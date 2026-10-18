@@ -89,7 +89,7 @@ impl Default for StackConfig {
     fn default() -> Self {
         let mut local_name = String::new();
         // The string is shorter than the fixed capacity.
-        let _ = local_name.push_str("bt-classic-sansio");
+        let _ = local_name.push_str("bt-classic-core");
         Self {
             local_name,
             class_of_device: ClassOfDevice::UNSPECIFIED,

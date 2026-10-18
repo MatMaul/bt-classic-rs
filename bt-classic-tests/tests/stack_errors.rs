@@ -1,6 +1,6 @@
 mod support;
 
-use bt_classic_sansio::{
+use bt_classic_core::{
     Command, DefaultStack, Error, Event, Instant, StackConfig, Status,
     hci::codes::{event_code, op},
 };
@@ -21,7 +21,7 @@ fn required_command_failure_reports_stage() {
     assert_eq!(
         stack.poll_event(),
         Some(Event::InitFailed {
-            stage: bt_classic_sansio::InitStage::Reset,
+            stage: bt_classic_core::InitStage::Reset,
             status: Status::HARDWARE_FAILURE,
         })
     );
@@ -65,7 +65,7 @@ fn command_status_failure_aborts_initialization() {
     assert_eq!(
         stack.poll_event(),
         Some(Event::InitFailed {
-            stage: bt_classic_sansio::InitStage::Reset,
+            stage: bt_classic_core::InitStage::Reset,
             status: Status::PAGE_TIMEOUT,
         })
     );

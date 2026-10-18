@@ -6,15 +6,15 @@
 
 mod support;
 
-use bt_classic_sansio::{
+use bt_classic_core::{
     ConnHandle, DefaultStack, Event, Instant, PbFlag, PsmPolicy, StackConfig, Status,
     hci::codes::op,
 };
 use bt_classic_test_vectors::{L2capScenario, load};
 use support::fake_controller::FakeController;
 
-const PEER_A: bt_classic_sansio::BdAddr =
-    bt_classic_sansio::BdAddr::new([0x11, 0x22, 0x33, 0x44, 0x55, 0x66]);
+const PEER_A: bt_classic_core::BdAddr =
+    bt_classic_core::BdAddr::new([0x11, 0x22, 0x33, 0x44, 0x55, 0x66]);
 const PSM: u16 = 0x1001;
 const SIGNALING_CID: u16 = 0x0001;
 
@@ -32,7 +32,7 @@ fn establish_link(
     controller: &FakeController,
     now: Instant,
     handle: ConnHandle,
-    peer: bt_classic_sansio::BdAddr,
+    peer: bt_classic_core::BdAddr,
 ) {
     controller.connection_complete(stack, now, Status::SUCCESS, handle, peer, 0x01, false);
 
@@ -252,7 +252,7 @@ fn stack_signaling_vectors_match_the_corpus() {
         if vector.expect.malformed {
             assert_eq!(
                 result,
-                Err(bt_classic_sansio::Error::Malformed),
+                Err(bt_classic_core::Error::Malformed),
                 "{}: expected a malformed PDU",
                 vector.id
             );

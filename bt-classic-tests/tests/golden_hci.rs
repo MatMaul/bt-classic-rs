@@ -4,7 +4,7 @@ mod support;
 
 use std::collections::BTreeSet;
 
-use bt_classic_sansio::{
+use bt_classic_core::{
     AclHeader, AclPacket, BdAddr, BroadcastFlag, ClassOfDevice, Command, ConnHandle, Error,
     IoCapabilities, LinkKey, PbFlag, PinCode, Role, ScanEnable, Status,
     hci::{self, HciEvent},

@@ -5,7 +5,7 @@
 //! synchronous: tests decide when each event is delivered.
 #![allow(dead_code)]
 
-use bt_classic_sansio::{
+use bt_classic_core::{
     BdAddr, ClassOfDevice, ConnHandle, DefaultStack, Event, Instant, LinkKey, LinkKeyType, Role,
     Status,
     hci::codes::{self, op},
@@ -164,7 +164,7 @@ impl FakeController {
         &self,
         stack: &mut DefaultStack,
         now: Instant,
-        handle: bt_classic_sansio::ConnHandle,
+        handle: bt_classic_core::ConnHandle,
         count: u16,
     ) {
         let mut event = Vec::with_capacity(5);

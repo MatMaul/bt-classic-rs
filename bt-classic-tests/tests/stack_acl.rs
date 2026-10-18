@@ -1,6 +1,6 @@
 mod support;
 
-use bt_classic_sansio::{ConnHandle, DefaultStack, Error, Instant, PbFlag, StackConfig};
+use bt_classic_core::{ConnHandle, DefaultStack, Error, Instant, PbFlag, StackConfig};
 use support::fake_controller::FakeController;
 
 fn initialized_stack(controller: &FakeController, now: Instant) -> DefaultStack {

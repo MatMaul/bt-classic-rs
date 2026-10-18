@@ -5,7 +5,7 @@ Classic (BR/EDR).
 
 The workspace currently contains three crates:
 
-- [`bt-classic-sansio`](bt-classic-sansio/) — the protocol core.
+- [`bt-classic-core`](bt-classic-core/) — the protocol core.
 - [`bt-classic-tests`](bt-classic-tests/) — integration tests and the scripted fake
   HCI controller. This crate is not published.
 - [`bt-classic-test-vectors`](bt-classic-test-vectors/) — the embedded,
@@ -37,7 +37,7 @@ controller before polling again. The caller should drain events promptly.
 ## Minimal usage sketch
 
 ```rust,ignore
-use bt_classic_sansio::{
+use bt_classic_core::{
     DefaultStack, Event, Instant, StackConfig, hci,
 };
 
@@ -136,5 +136,5 @@ cargo test --workspace --all-features
 cargo test -p bt-classic-test-vectors
 cargo test -p bt-classic-tests --test golden_hci --test golden_eir
 cargo clippy --workspace --all-targets --all-features -- -D warnings
-cargo build -p bt-classic-sansio --target riscv32imac-unknown-none-elf --no-default-features
+cargo build -p bt-classic-core --target riscv32imac-unknown-none-elf --no-default-features
 ```

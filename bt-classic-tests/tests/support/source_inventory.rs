@@ -9,8 +9,8 @@
 
 use std::collections::BTreeSet;
 
-const COMMAND_SOURCE: &str = include_str!("../../../bt-classic-sansio/src/hci/cmd.rs");
-const EVENT_SOURCE: &str = include_str!("../../../bt-classic-sansio/src/hci/event.rs");
+const COMMAND_SOURCE: &str = include_str!("../../../bt-classic-core/src/hci/cmd.rs");
+const EVENT_SOURCE: &str = include_str!("../../../bt-classic-core/src/hci/event.rs");
 
 /// Returns every `hci::Command` variant name.
 pub fn command_variants() -> BTreeSet<&'static str> {

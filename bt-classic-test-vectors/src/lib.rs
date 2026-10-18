@@ -1,9 +1,9 @@
-//! Independent golden-vector corpus for `bt-classic-sansio`.
+//! Independent golden-vector corpus for `bt-classic-core`.
 //!
 //! The crate embeds its JSONL files with [`include_str!`], so tests are
 //! hermetic and never read the filesystem or contact a network. The loader
 //! performs the schema validation that the corpus needs; there is deliberately
-//! no runtime dependency on `bt-classic-sansio`.
+//! no runtime dependency on `bt-classic-core`.
 //!
 //! Vectors are grouped by family:
 //!

@@ -1,6 +1,6 @@
 mod support;
 
-use bt_classic_sansio::{BdAddr, DefaultStack, Event, Instant, StackConfig, hci::codes::op};
+use bt_classic_core::{BdAddr, DefaultStack, Event, Instant, StackConfig, hci::codes::op};
 use support::fake_controller::FakeController;
 
 #[test]

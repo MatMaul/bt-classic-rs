@@ -3,7 +3,7 @@ name = "bt-classic-test-vectors"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
-description = "Golden packet vectors for the bt-classic-sansio test suite"
+description = "Golden packet vectors for the bt-classic-core test suite"
 publish = false
 
 [dependencies]

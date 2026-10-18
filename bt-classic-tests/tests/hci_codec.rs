@@ -1,4 +1,4 @@
-use bt_classic_sansio::{
+use bt_classic_core::{
     AclPacket, BdAddr, BroadcastFlag, Command, PbFlag, ScanEnable, Status,
     hci::{
         HciEvent,

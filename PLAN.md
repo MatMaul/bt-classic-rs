@@ -1,13 +1,13 @@
-# `bt-classic-sansio` — Core Protocol Implementation Plan
+# `bt-classic-core` — Core Protocol Implementation Plan
 
 **Status:** M0–M6 implemented; M7 is next. This document describes the full target architecture; §0.1 records the current implementation snapshot and deviations.  
 **Target:** BR/EDR (“Bluetooth Classic”) host stack, no LE  
-**Primary crate:** `bt-classic-sansio`  
+**Primary crate:** `bt-classic-core`  
 **Later adapter:** `bt-classic-embassy` (or similar), built on `bt-hci`
 
 ## 0. Executive summary
 
-- The repository is a Cargo workspace containing `bt-classic-sansio`, a `no_std`, allocation-free-by-default, non-async protocol core.
+- The repository is a Cargo workspace containing `bt-classic-core`, a `no_std`, allocation-free-by-default, non-async protocol core.
 - The core is **sans-IO**: the caller feeds it HCI events, ACL data, and time; the core returns HCI commands, ACL fragments, application events, and timer deadlines. It never performs I/O, never blocks, and owns no clock.
 - Implement the stack in layers: **HCI codec/core → L2CAP → GAP connectivity/security → SDP**. SDP runs over L2CAP; GAP provides discovery, connection, and security.
 - Use bounded storage (`heapless` collections and const-generic capacities) so the library works on embedded targets without a global allocator.
@@ -63,8 +63,8 @@ Current validation commands:
 - `cargo fmt --all -- --check`
 - `cargo clippy --workspace --all-targets --all-features -- -D warnings`
 - `cargo test --workspace --all-features`
-- `cargo build -p bt-classic-sansio --target riscv32imac-unknown-none-elf --no-default-features`
-- `RUSTDOCFLAGS='-D warnings' cargo doc -p bt-classic-sansio --no-deps --all-features` (local check; not in CI yet)
+- `cargo build -p bt-classic-core --target riscv32imac-unknown-none-elf --no-default-features`
+- `RUSTDOCFLAGS='-D warnings' cargo doc -p bt-classic-core --no-deps --all-features` (local check; not in CI yet)
 
 ## 1. Scope
 
@@ -122,7 +122,7 @@ Current validation commands:
 
 ## 3. Workspace and crate layout
 
-The root is now a virtual workspace; the protocol crate lives in `bt-classic-sansio/`, the integration tests live in the unpublished `bt-classic-tests/` crate, and the planned golden-vector corpus lives in the unpublished `bt-classic-test-vectors/` crate.
+The root is now a virtual workspace; the protocol crate lives in `bt-classic-core/`, the integration tests live in the unpublished `bt-classic-tests/` crate, and the planned golden-vector corpus lives in the unpublished `bt-classic-test-vectors/` crate.
 
 ```text
 bt-classic-rs/
@@ -134,7 +134,7 @@ bt-classic-rs/
 ├── rustfmt.toml
 ├── .github/
 │   └── workflows/ci.yml
-├── bt-classic-sansio/
+├── bt-classic-core/
 │   ├── Cargo.toml
 │   └── src/
 │       ├── lib.rs             # #![no_std], #![deny(unsafe_code)]
@@ -206,21 +206,21 @@ bt-classic-rs/
 
 The M4–M5 modules (`gap/security.rs`, `sdp/element.rs`, `sdp/pdu.rs`, `sdp/server.rs`, `sdp/client.rs`, `sdp/state.rs`, `sdp/uuid.rs`, and the security/SDP scenario test files) are present. L2CAP basic mode lives in `l2cap/signal.rs` and `l2cap/state.rs`; ERTM gets its own module later. The M6 golden-vector crate is present and currently contains the M6.1 HCI/ACL and M6.2 EIR corpus files; the L2CAP and SDP vector files arrive with M6.3 and M6.4.
 
-`bt-classic-test-vectors` is test-only: it is unpublished, may use `std`, and must never become a normal dependency of `bt-classic-sansio`. It embeds its JSONL corpus with `include_str!` so tests are hermetic; `bt-classic-sansio` and `bt-classic-tests` consume it as a dev-dependency only.
+`bt-classic-test-vectors` is test-only: it is unpublished, may use `std`, and must never become a normal dependency of `bt-classic-core`. It embeds its JSONL corpus with `include_str!` so tests are hermetic; `bt-classic-core` and `bt-classic-tests` consume it as a dev-dependency only.
 
 Root `Cargo.toml`:
 
 ```toml
 [workspace]
-members = ["bt-classic-sansio", "bt-classic-tests", "bt-classic-test-vectors"]
+members = ["bt-classic-core", "bt-classic-tests", "bt-classic-test-vectors"]
 resolver = "3"
 ```
 
-`bt-classic-sansio/Cargo.toml` (versions pinned to current stable at implementation time):
+`bt-classic-core/Cargo.toml` (versions pinned to current stable at implementation time):
 
 ```toml
 [package]
-name = "bt-classic-sansio"
+name = "bt-classic-core"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
@@ -1375,7 +1375,7 @@ Current CI (`.github/workflows/ci.yml`):
 - `cargo fmt --all -- --check`
 - `cargo clippy --workspace --all-targets --all-features -- -D warnings`
 - `cargo test --workspace --all-features`
-- `cargo build -p bt-classic-sansio --target riscv32imac-unknown-none-elf --no-default-features`
+- `cargo build -p bt-classic-core --target riscv32imac-unknown-none-elf --no-default-features`
 
 M6 adds (M6.1–M6.4 present):
 
@@ -1398,7 +1398,7 @@ Each milestone should be a reviewable PR (or a small series of PRs) with tests a
 
 **Status:** Complete.
 
-- Convert root to a virtual workspace; move the stub crate to `bt-classic-sansio`.
+- Convert root to a virtual workspace; move the stub crate to `bt-classic-core`.
 - Keep `#![no_std]` and `#![deny(unsafe_code)]`.
 - Add `heapless`, feature flags, CI, rustfmt/clippy configuration.
 - Add error/time/address types and empty module skeletons.
@@ -1406,7 +1406,7 @@ Each milestone should be a reviewable PR (or a small series of PRs) with tests a
 
 **Done when:** workspace builds on stable and for a `no_std` target; CI is green.
 
-Implementation note: tests live in `bt-classic-sansio/tests/` (the Cargo crate-local location). Future module files are created with the milestone that needs them rather than as empty placeholders.
+Implementation note: tests live in `bt-classic-core/tests/` (the Cargo crate-local location). Future module files are created with the milestone that needs them rather than as empty placeholders.
 
 ### M1 — HCI codec and Stack core
 
@@ -1529,10 +1529,10 @@ Implementation notes:
 
 **Status:** Complete.
 
-Add a new unpublished workspace crate, `bt-classic-test-vectors/`, containing a data-driven corpus of packet-level vectors whose expected bytes and decoded fields come from independent sources. The crate is test-only and must never become a normal dependency of `bt-classic-sansio`.
+Add a new unpublished workspace crate, `bt-classic-test-vectors/`, containing a data-driven corpus of packet-level vectors whose expected bytes and decoded fields come from independent sources. The crate is test-only and must never become a normal dependency of `bt-classic-core`.
 
 - Create the crate with `publish = false`, a std-only JSONL loader, schema validation, and a `README.md` describing how to add and update vectors. **Complete.**
-- Add it as a dev-dependency of `bt-classic-sansio` and `bt-classic-tests`. **Complete.**
+- Add it as a dev-dependency of `bt-classic-core` and `bt-classic-tests`. **Complete.**
 - M6.1 — HCI and ACL: one encode vector per command in §6.2, one decode vector per event in §6.3, malformed/truncated/trailing-byte variants, and ACL header/PB/BC/length vectors. **Complete.**
 - M6.2 — EIR: BlueZ/BTstack-derived records for flags, complete/shortened names, TX power, CoD, 16/32/128-bit UUID lists, service/manufacturer data, unknown records, and malformed length chains. **Complete.**
 - M6.3 — L2CAP signaling: codec-level vectors in `l2cap/signal.rs` unit tests and stack-level golden PDUs through the fake controller, covering every command/response, config options, unknown codes/CIDs, ERTM rejection, and length errors. **Complete.**

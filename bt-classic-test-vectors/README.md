@@ -1,9 +1,9 @@
 # `bt-classic-test-vectors`
 
-Golden packet vectors for the `bt-classic-sansio` test suite.
+Golden packet vectors for the `bt-classic-core` test suite.
 
 This crate is **test-only** and unpublished (`publish = false`). It must never
-become a normal dependency of `bt-classic-sansio`. It has no runtime
+become a normal dependency of `bt-classic-core`. It has no runtime
 dependencies and embeds its JSONL corpus with `include_str!`, so `cargo test`
 never reads the filesystem, invokes external tools, or contacts a network.
 
@@ -87,7 +87,7 @@ Conventions:
 {"id":"hci.command.reset","kind":"hci_command_encode","source":"...","command":"Reset","opcode":"0x0c03","arguments":{},"parameters":"","packet":"030c00"}
 ```
 
-`command` names a `bt_classic_sansio::hci::Command` variant. `arguments` holds
+`command` names a `bt_classic_core::hci::Command` variant. `arguments` holds
 the values needed to construct that variant. `parameters` and `packet` are the
 independently authored expected parameter bytes and complete HCI packet. The
 loader checks that the packet header, parameter length, opcode, and parameters
@@ -99,7 +99,7 @@ agree.
 {"id":"hci.event.inquiry_complete","kind":"hci_event_decode","source":"...","event":"InquiryComplete","code":"0x01","params":"00","expect":{"status":0}}
 ```
 
-`event` names a `bt_classic_sansio::hci::HciEvent` variant. `code` and `params`
+`event` names a `bt_classic_core::hci::HciEvent` variant. `code` and `params`
 are fed to `hci::event::parse`. `expect` holds decoded fields.
 
 Optional `outcome` values:
@@ -217,12 +217,12 @@ database used by the test is documented in `sdp::server`'s unit tests.
    ```sh
    cargo test -p bt-classic-test-vectors
    cargo test -p bt-classic-tests --test golden_hci --test golden_eir --test golden_l2cap --test golden_sdp
-   cargo test -p bt-classic-sansio --lib
+   cargo test -p bt-classic-core --lib
    ```
 
 Adding a new `hci::Command` or `hci::HciEvent` variant fails the coverage tests
 in `golden_hci.rs` until a vector is added. The coverage checks read the variant
-inventory directly from `bt-classic-sansio` sources with `include_str!`, rather
+inventory directly from `bt-classic-core` sources with `include_str!`, rather
 than keeping a second hard-coded list in the tests.
 
 ## Relationship to the implementation
@@ -234,5 +234,5 @@ does the same for EIR. `golden_l2cap.rs` drives the corpus scenarios through the
 fake controller and compares complete outgoing PDUs. `golden_sdp.rs` covers the
 public data-element and PDU codecs; `sdp::server`'s unit test covers the
 server's exact responses, including continuation. The crate itself does not
-depend on `bt-classic-sansio`, so the corpus cannot accidentally call the
+depend on `bt-classic-core`, so the corpus cannot accidentally call the
 implementation to produce expected values.

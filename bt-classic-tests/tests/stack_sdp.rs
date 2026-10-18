@@ -1,6 +1,6 @@
 mod support;
 
-use bt_classic_sansio::{
+use bt_classic_core::{
     Attribute, AttributeRange, BdAddr, ConnHandle, DefaultStack, ElementType, Event, Instant,
     SdpError, ServiceRecord, StackConfig, Status, Value, hci::codes::op, well_known,
 };
@@ -431,7 +431,7 @@ fn request_timeout_is_reported() {
         .unwrap();
     let deadline = pair.client.next_deadline().expect("SDP request deadline");
     pair.client
-        .handle_timeout(deadline.wrapping_add(bt_classic_sansio::Duration::from_micros(1)));
+        .handle_timeout(deadline.wrapping_add(bt_classic_core::Duration::from_micros(1)));
     let events = drain(&mut pair.client);
     assert!(
         events

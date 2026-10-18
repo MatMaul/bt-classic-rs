@@ -1,4 +1,4 @@
-//! `bt-classic-sansio` — a sans-IO Bluetooth Classic (BR/EDR) host core.
+//! `bt-classic-core` — a sans-IO Bluetooth Classic (BR/EDR) host core.
 //!
 //! The stack owns protocol state and bounded buffers, but never performs I/O
 //! and never reads a clock. The caller drives it with HCI events, HCI ACL data,
@@ -8,7 +8,7 @@
 //! # Driving the stack
 //!
 //! ```
-//! use bt_classic_sansio::{DefaultStack, Event, Instant, StackConfig};
+//! use bt_classic_core::{DefaultStack, Event, Instant, StackConfig};
 //!
 //! let now = Instant::from_micros(0);
 //! let mut stack = DefaultStack::new(StackConfig::default());

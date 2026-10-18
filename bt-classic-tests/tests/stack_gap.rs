@@ -1,6 +1,6 @@
 mod support;
 
-use bt_classic_sansio::{
+use bt_classic_core::{
     BdAddr, ClassOfDevice, ConnHandle, DefaultStack, Duration, Eir, Event, InquiryAccessCode,
     InquiryParams, Instant, Role, ScanEnable, StackConfig, Status, hci::codes::op,
 };
@@ -278,7 +278,7 @@ fn connection_status_failure_is_reported() {
     assert_eq!(stack.connections().count(), 0);
     assert_eq!(
         stack.cancel_connect(PEER),
-        Err(bt_classic_sansio::Error::NotFound)
+        Err(bt_classic_core::Error::NotFound)
     );
 }
 
@@ -442,7 +442,7 @@ fn inbound_connection_can_be_rejected() {
     assert_eq!(stack.connections().count(), 0);
     assert_eq!(
         stack.reject_connection(PEER, Status::UNSPECIFIED_ERROR),
-        Err(bt_classic_sansio::Error::NotFound)
+        Err(bt_classic_core::Error::NotFound)
     );
 }
 
@@ -470,7 +470,7 @@ fn inquiry_cancel_waits_for_completion_and_ignores_late_events() {
     );
     assert_eq!(
         stack.cancel_inquiry(),
-        Err(bt_classic_sansio::Error::NotFound)
+        Err(bt_classic_core::Error::NotFound)
     );
 
     controller.inquiry_complete(&mut stack, now, Status::SUCCESS);
@@ -622,19 +622,19 @@ fn not_initialized_requests_are_rejected() {
 
     assert_eq!(
         stack.start_inquiry(now, InquiryParams::default()),
-        Err(bt_classic_sansio::Error::NotInitialized)
+        Err(bt_classic_core::Error::NotInitialized)
     );
     assert_eq!(
         stack.connect(now, PEER),
-        Err(bt_classic_sansio::Error::NotInitialized)
+        Err(bt_classic_core::Error::NotInitialized)
     );
     assert_eq!(
         stack.remote_name(now, PEER),
-        Err(bt_classic_sansio::Error::NotInitialized)
+        Err(bt_classic_core::Error::NotInitialized)
     );
     assert_eq!(
         stack.set_local_name("name"),
-        Err(bt_classic_sansio::Error::NotInitialized)
+        Err(bt_classic_core::Error::NotInitialized)
     );
 }
 

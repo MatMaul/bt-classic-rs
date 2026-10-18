@@ -1,6 +1,6 @@
 mod support;
 
-use bt_classic_sansio::{
+use bt_classic_core::{
     BdAddr, ChannelId, ChannelState, ConnHandle, DefaultStack, Event, Instant, PbFlag, PsmPolicy,
     StackConfig, Status, hci::codes::op,
 };
@@ -343,7 +343,7 @@ fn sdu_larger_than_acl_mtu_is_fragmented_and_reassembled() {
     pair.a.l2cap_send(pair.cid_a, &payload).unwrap();
     assert_eq!(
         pair.a.l2cap_send(pair.cid_a, &[1, 2, 3]),
-        Err(bt_classic_sansio::Error::WouldBlock)
+        Err(bt_classic_core::Error::WouldBlock)
     );
 
     pump(&mut pair.a, &pair.ca, &mut pair.b, &pair.cb, pair.now);
@@ -399,7 +399,7 @@ fn channel_disconnect_is_clean() {
     assert!(pair.b.l2cap_channel(pair.cid_b).is_none());
     assert_eq!(
         pair.a.l2cap_disconnect(pair.cid_a),
-        Err(bt_classic_sansio::Error::NotFound)
+        Err(bt_classic_core::Error::NotFound)
     );
     assert_eq!(pair.a.outstanding_acl_packets_for(pair.handle), Some(0));
 }
@@ -467,7 +467,7 @@ fn malformed_pdu_is_rejected_and_stack_remains_usable() {
     let truncated = [0x04, 0x00, 0x01, 0x00, 0x01, 0x02];
     assert_eq!(
         stack.handle_acl_data(now, handle, PbFlag::Complete, &truncated),
-        Err(bt_classic_sansio::Error::Malformed)
+        Err(bt_classic_core::Error::Malformed)
     );
     assert_eq!(stack.l2cap_protocol_errors(), 1);
 
@@ -680,7 +680,7 @@ fn inbound_request_can_be_rejected() {
         .expect("no channel request");
 
     stack
-        .l2cap_reject(cid, bt_classic_sansio::ConnectionResult::PsmNotSupported)
+        .l2cap_reject(cid, bt_classic_core::ConnectionResult::PsmNotSupported)
         .unwrap();
     let response = poll_pdu(&mut stack, &controller, now);
     assert_eq!(&response[4..8], &[0x03, 1, 0x08, 0x00]);
@@ -695,7 +695,7 @@ fn l2cap_timeout_closes_the_channel() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
     let config = StackConfig {
-        l2cap_rtx: bt_classic_sansio::Duration::from_millis(100),
+        l2cap_rtx: bt_classic_core::Duration::from_millis(100),
         ..StackConfig::default()
     };
     let mut stack = DefaultStack::new(config);

@@ -4,7 +4,7 @@
 //! the public SDP codecs and, where the vector is canonical, re-encodes the
 //! declarative value and compares the result with the committed bytes.
 
-use bt_classic_sansio::{
+use bt_classic_core::{
     AttributeRange, Element, ElementType, SdpError, Uuid, Value,
     sdp::pdu::{self, AttributeList, Request, Response},
 };

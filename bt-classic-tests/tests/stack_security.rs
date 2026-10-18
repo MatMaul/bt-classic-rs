@@ -1,6 +1,6 @@
 mod support;
 
-use bt_classic_sansio::{
+use bt_classic_core::{
     BdAddr, ChannelState, ConnHandle, DefaultStack, Error, Event, Instant, IoCapabilities, LinkKey,
     LinkKeyType, OobData, PbFlag, PsmPolicy, SecurityRequirements, SecurityState, StackConfig,
     Status, hci::codes::op,
@@ -78,11 +78,11 @@ fn establish_link(
     while stack.poll_event().is_some() {}
 }
 
-fn poll_one(stack: &mut DefaultStack) -> bt_classic_sansio::hci::Command {
+fn poll_one(stack: &mut DefaultStack) -> bt_classic_core::hci::Command {
     stack.poll_command().expect("expected an HCI command")
 }
 
-fn encode(command: &bt_classic_sansio::hci::Command) -> Vec<u8> {
+fn encode(command: &bt_classic_core::hci::Command) -> Vec<u8> {
     let mut packet = [0u8; 259];
     let len = command.encode(&mut packet).unwrap();
     packet[..len].to_vec()
@@ -254,9 +254,9 @@ fn ssp_numeric_comparison_flow_completes() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
     let config = StackConfig {
-        security: bt_classic_sansio::SecurityConfig::new()
+        security: bt_classic_core::SecurityConfig::new()
             .with_io_capability(IoCapabilities::KeyboardDisplay)
-            .with_authentication_requirements(bt_classic_sansio::AUTH_REQUIREMENT_MITM),
+            .with_authentication_requirements(bt_classic_core::AUTH_REQUIREMENT_MITM),
         ..StackConfig::default()
     };
     let mut stack = initialized(&controller, config, now);
@@ -277,7 +277,7 @@ fn ssp_numeric_comparison_flow_completes() {
     assert_eq!(&packet[3..9], &PEER.octets());
     assert_eq!(packet[9], IoCapabilities::KeyboardDisplay.to_hci());
     assert_eq!(packet[10], 0); // OOB data present
-    assert_eq!(packet[11], bt_classic_sansio::AUTH_REQUIREMENT_MITM);
+    assert_eq!(packet[11], bt_classic_core::AUTH_REQUIREMENT_MITM);
     controller.command_complete(&mut stack, now, command.opcode(), &[Status::SUCCESS.raw()]);
 
     controller.io_capability_response(&mut stack, now, PEER, 0x02, 0x00, 0x02);
@@ -314,7 +314,7 @@ fn ssp_passkey_and_oob_flows() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
     let config = StackConfig {
-        security: bt_classic_sansio::SecurityConfig::new()
+        security: bt_classic_core::SecurityConfig::new()
             .with_oob_data(OobData::new([0x11; 16], [0x22; 16])),
         ..StackConfig::default()
     };
@@ -376,7 +376,7 @@ fn io_capability_can_be_answered_automatically() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
     let config = StackConfig {
-        security: bt_classic_sansio::SecurityConfig::new()
+        security: bt_classic_core::SecurityConfig::new()
             .with_io_capability(IoCapabilities::DisplayYesNo)
             .with_auto_reply_io_capability(true),
         ..StackConfig::default()

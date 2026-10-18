@@ -6,7 +6,7 @@ rust-version = "1.85"
 publish = false
 
 [dev-dependencies]
-bt-classic-sansio = { path = "../bt-classic-sansio" }
+bt-classic-core = { path = "../bt-classic-core" }
 bt-classic-test-vectors = { path = "../bt-classic-test-vectors" }
 heapless = "0.9"
 
