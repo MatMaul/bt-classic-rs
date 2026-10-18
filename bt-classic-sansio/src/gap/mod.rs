@@ -1,10 +1,180 @@
 //! Generic Access Profile (BR/EDR).
 //!
-//! M0/M1 provide the local configuration types needed by the initialization
-//! sequence. Discovery, connection management, device caching, and security
-//! procedures are added in later milestones.
+//! GAP covers local device configuration, device discovery, name discovery,
+//! connection management, link information, and security. This module provides
+//! the public GAP value types; the per-stack state machine lives in
+//! [`crate::stack::Stack`].
 
 pub mod config;
+pub mod eir;
+pub(crate) mod state;
 
 pub use crate::hci::ScanEnable;
 pub use config::SecurityConfig;
+pub use eir::{Eir, EirRecord, EirRecords, Uuids16, Uuids32, Uuids128};
+
+use crate::addr::{BdAddr, ClassOfDevice, ConnHandle, Role};
+use crate::hci::Status;
+use crate::time::{Duration, Instant};
+
+/// Maximum length of a cached device name, in octets.
+///
+/// HCI allows names up to 248 octets. The cache uses a smaller bound to keep
+/// the default memory footprint reasonable; applications that need the full
+/// name should request it explicitly and use the `RemoteName` event's raw
+/// bytes.
+pub const DEVICE_NAME_MAX: usize = 64;
+
+/// Maximum length of cached EIR data, in octets.
+pub const MAX_EIR_LEN: usize = 240;
+
+/// A Bluetooth inquiry access code (LAP).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct InquiryAccessCode(u32);
+
+impl InquiryAccessCode {
+    /// The General Inquiry Access Code.
+    pub const GIAC: Self = Self(0x009e_8b33);
+
+    /// The Limited Inquiry Access Code.
+    pub const LIAC: Self = Self(0x009e_8b00);
+
+    /// Creates an inquiry access code from a 24-bit LAP.
+    pub const fn new(lap: u32) -> Option<Self> {
+        if lap <= 0x00ff_ffff {
+            Some(Self(lap))
+        } else {
+            None
+        }
+    }
+
+    /// Returns the 24-bit LAP.
+    pub const fn lap(self) -> u32 {
+        self.0
+    }
+}
+
+/// Parameters for an inquiry procedure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct InquiryParams {
+    /// Inquiry access code (GIAC or LIAC).
+    pub lap: InquiryAccessCode,
+    /// Requested inquiry duration.
+    ///
+    /// HCI expresses the duration in 1.28-second units. The value is rounded
+    /// up and clamped to the valid range of 1–48 units.
+    pub duration: Duration,
+    /// Maximum number of responses, or zero for unlimited.
+    pub max_responses: u8,
+}
+
+impl InquiryParams {
+    /// The default inquiry duration (10.24 seconds).
+    pub const DEFAULT_DURATION: Duration = Duration::from_millis(10_240);
+
+    /// Creates inquiry parameters.
+    pub const fn new(lap: InquiryAccessCode, duration: Duration, max_responses: u8) -> Self {
+        Self {
+            lap,
+            duration,
+            max_responses,
+        }
+    }
+
+    /// Returns the inquiry duration in 1.28-second HCI units.
+    pub const fn duration_units(self) -> u8 {
+        let micros = self.duration.as_micros();
+        let mut units = micros / 1_280_000;
+        if micros % 1_280_000 != 0 {
+            units += 1;
+        }
+        if units == 0 {
+            1
+        } else if units > 0x30 {
+            0x30
+        } else {
+            units as u8
+        }
+    }
+}
+
+impl Default for InquiryParams {
+    fn default() -> Self {
+        Self {
+            lap: InquiryAccessCode::GIAC,
+            duration: Self::DEFAULT_DURATION,
+            max_responses: 0,
+        }
+    }
+}
+
+/// A discovered device, borrowed from the stack's bounded device cache.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeviceInfo<'a> {
+    /// Device address.
+    pub addr: BdAddr,
+    /// Last reported Class of Device.
+    pub class_of_device: ClassOfDevice,
+    /// Last reported RSSI, if available.
+    pub rssi: Option<i8>,
+    /// Last reported page scan repetition mode.
+    pub page_scan_repetition_mode: u8,
+    /// Last reported clock offset.
+    pub clock_offset: u16,
+    /// Cached name, if it is valid UTF-8.
+    pub name: Option<&'a str>,
+    /// Whether the stored name was truncated to fit the cache.
+    pub name_truncated: bool,
+    /// Raw EIR data, if a later inquiry result provided it.
+    pub eir: Option<Eir<'a>>,
+    /// Time of the most recent inquiry result for this device.
+    pub last_seen: Instant,
+}
+
+/// Remote LMP version information.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct RemoteVersion {
+    /// LMP version.
+    pub lmp_version: u8,
+    /// Manufacturer identifier.
+    pub manufacturer: u16,
+    /// LMP subversion.
+    pub lmp_subversion: u16,
+}
+
+/// Remote LMP feature pages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct RemoteFeatures {
+    /// Feature page 0, from `Read Remote Supported Features`.
+    pub page0: [u8; 8],
+    /// Feature page 1, when the peer exposes it.
+    pub page1: Option<[u8; 8]>,
+}
+
+/// A snapshot of an established ACL connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct ConnectionInfo {
+    /// Connection handle.
+    pub handle: ConnHandle,
+    /// Remote address.
+    pub addr: BdAddr,
+    /// Local role.
+    pub role: Role,
+    /// Whether the controller reported encryption enabled at connection setup.
+    pub encryption_enabled: bool,
+    /// Remote feature pages, once read.
+    pub features: Option<RemoteFeatures>,
+    /// Remote version information, once read.
+    pub version: Option<RemoteVersion>,
+}
+
+/// A reason for disconnecting a link.
+pub type DisconnectReason = Status;
+
+/// A reason for rejecting an incoming connection.
+pub type RejectReason = Status;

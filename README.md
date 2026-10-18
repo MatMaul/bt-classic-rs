@@ -103,6 +103,10 @@ Implemented milestones:
   header/PB helpers, command scheduling and correlation, command timeout, ACL
   credit tracking, bounded event queue, and a scripted fake HCI controller used
   by the tests.
+- **M2 — GAP connectivity and discovery**: local configuration requests,
+  inquiry and EIR parsing, bounded device cache, remote names, outbound and
+  inbound connection management, post-connection feature/version discovery,
+  and role tracking.
 
 See `PLAN.md` for the full architecture and milestone list.
 

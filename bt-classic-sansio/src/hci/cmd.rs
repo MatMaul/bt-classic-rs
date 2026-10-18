@@ -26,6 +26,36 @@ impl ScanEnable {
     pub const fn to_hci(self) -> u8 {
         self as u8
     }
+
+    /// Returns whether inquiry scan is enabled.
+    pub const fn inquiry_scan(self) -> bool {
+        self.to_hci() & 0x01 != 0
+    }
+
+    /// Returns whether page scan is enabled.
+    pub const fn page_scan(self) -> bool {
+        self.to_hci() & 0x02 != 0
+    }
+
+    /// Returns this mode with inquiry scan enabled or disabled.
+    pub const fn with_inquiry_scan(self, enabled: bool) -> Self {
+        match (enabled, self.page_scan()) {
+            (true, true) => Self::Both,
+            (true, false) => Self::Inquiry,
+            (false, true) => Self::Page,
+            (false, false) => Self::None,
+        }
+    }
+
+    /// Returns this mode with page scan enabled or disabled.
+    pub const fn with_page_scan(self, enabled: bool) -> Self {
+        match (self.inquiry_scan(), enabled) {
+            (true, true) => Self::Both,
+            (true, false) => Self::Inquiry,
+            (false, true) => Self::Page,
+            (false, false) => Self::None,
+        }
+    }
 }
 
 /// A typed HCI command supported by the core.

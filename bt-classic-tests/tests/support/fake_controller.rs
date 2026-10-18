@@ -6,7 +6,7 @@
 #![allow(dead_code)]
 
 use bt_classic_sansio::{
-    BdAddr, DefaultStack, Event, Instant, Status,
+    BdAddr, ClassOfDevice, ConnHandle, DefaultStack, Event, Instant, Role, Status,
     hci::codes::{self, op},
 };
 
@@ -173,6 +173,252 @@ impl FakeController {
         stack
             .handle_hci_event(now, codes::event_code::NUMBER_OF_COMPLETED_PACKETS, &event)
             .expect("completed packets event should parse");
+    }
+
+    /// Sends a raw event through the public ingress API.
+    pub fn event(&self, stack: &mut DefaultStack, now: Instant, code: u8, params: &[u8]) {
+        stack
+            .handle_hci_event(now, code, params)
+            .expect("event should parse");
+    }
+
+    /// Sends an `Inquiry Complete` event.
+    pub fn inquiry_complete(&self, stack: &mut DefaultStack, now: Instant, status: Status) {
+        self.event(
+            stack,
+            now,
+            codes::event_code::INQUIRY_COMPLETE,
+            &[status.raw()],
+        );
+    }
+
+    /// Sends an `Inquiry Result with RSSI` event containing one record.
+    #[allow(clippy::too_many_arguments)]
+    pub fn inquiry_result_with_rssi(
+        &self,
+        stack: &mut DefaultStack,
+        now: Instant,
+        addr: BdAddr,
+        page_scan_repetition_mode: u8,
+        class_of_device: ClassOfDevice,
+        clock_offset: u16,
+        rssi: i8,
+    ) {
+        let mut params = Vec::with_capacity(15);
+        params.push(1);
+        params.extend_from_slice(&addr.octets());
+        params.push(page_scan_repetition_mode);
+        params.push(0);
+        params.extend_from_slice(&class_of_device.to_hci_bytes());
+        params.extend_from_slice(&clock_offset.to_le_bytes());
+        params.push(rssi as u8);
+        self.event(
+            stack,
+            now,
+            codes::event_code::INQUIRY_RESULT_WITH_RSSI,
+            &params,
+        );
+    }
+
+    /// Sends an `Extended Inquiry Result` event.
+    #[allow(clippy::too_many_arguments)]
+    pub fn extended_inquiry_result(
+        &self,
+        stack: &mut DefaultStack,
+        now: Instant,
+        addr: BdAddr,
+        page_scan_repetition_mode: u8,
+        class_of_device: ClassOfDevice,
+        clock_offset: u16,
+        rssi: i8,
+        eir: &[u8],
+    ) {
+        let mut params = Vec::with_capacity(15 + eir.len());
+        params.push(1);
+        params.extend_from_slice(&addr.octets());
+        params.push(page_scan_repetition_mode);
+        params.push(0);
+        params.extend_from_slice(&class_of_device.to_hci_bytes());
+        params.extend_from_slice(&clock_offset.to_le_bytes());
+        params.push(rssi as u8);
+        params.extend_from_slice(eir);
+        self.event(
+            stack,
+            now,
+            codes::event_code::EXTENDED_INQUIRY_RESULT,
+            &params,
+        );
+    }
+
+    /// Sends a `Connection Complete` event.
+    #[allow(clippy::too_many_arguments)]
+    pub fn connection_complete(
+        &self,
+        stack: &mut DefaultStack,
+        now: Instant,
+        status: Status,
+        handle: ConnHandle,
+        addr: BdAddr,
+        link_type: u8,
+        encryption_enabled: bool,
+    ) {
+        let mut params = Vec::with_capacity(11);
+        params.push(status.raw());
+        params.extend_from_slice(&handle.raw().to_le_bytes());
+        params.extend_from_slice(&addr.octets());
+        params.push(link_type);
+        params.push(u8::from(encryption_enabled));
+        self.event(stack, now, codes::event_code::CONNECTION_COMPLETE, &params);
+    }
+
+    /// Sends a `Connection Request` event.
+    pub fn connection_request(
+        &self,
+        stack: &mut DefaultStack,
+        now: Instant,
+        addr: BdAddr,
+        class_of_device: ClassOfDevice,
+        link_type: u8,
+    ) {
+        let mut params = Vec::with_capacity(10);
+        params.extend_from_slice(&addr.octets());
+        params.extend_from_slice(&class_of_device.to_hci_bytes());
+        params.push(link_type);
+        self.event(stack, now, codes::event_code::CONNECTION_REQUEST, &params);
+    }
+
+    /// Sends a `Disconnection Complete` event.
+    pub fn disconnection_complete(
+        &self,
+        stack: &mut DefaultStack,
+        now: Instant,
+        status: Status,
+        handle: ConnHandle,
+        reason: Status,
+    ) {
+        let mut params = Vec::with_capacity(4);
+        params.push(status.raw());
+        params.extend_from_slice(&handle.raw().to_le_bytes());
+        params.push(reason.raw());
+        self.event(
+            stack,
+            now,
+            codes::event_code::DISCONNECTION_COMPLETE,
+            &params,
+        );
+    }
+
+    /// Sends a `Remote Name Request Complete` event.
+    pub fn remote_name_request_complete(
+        &self,
+        stack: &mut DefaultStack,
+        now: Instant,
+        status: Status,
+        addr: BdAddr,
+        name: &[u8],
+    ) {
+        let mut params = Vec::with_capacity(7 + name.len());
+        params.push(status.raw());
+        params.extend_from_slice(&addr.octets());
+        params.extend_from_slice(name);
+        if name.len() < 248 {
+            params.push(0);
+        }
+        self.event(
+            stack,
+            now,
+            codes::event_code::REMOTE_NAME_REQUEST_COMPLETE,
+            &params,
+        );
+    }
+
+    /// Sends a `Read Remote Supported Features Complete` event.
+    pub fn read_remote_supported_features_complete(
+        &self,
+        stack: &mut DefaultStack,
+        now: Instant,
+        status: Status,
+        handle: ConnHandle,
+        features: [u8; 8],
+    ) {
+        let mut params = Vec::with_capacity(11);
+        params.push(status.raw());
+        params.extend_from_slice(&handle.raw().to_le_bytes());
+        params.extend_from_slice(&features);
+        self.event(
+            stack,
+            now,
+            codes::event_code::READ_REMOTE_SUPPORTED_FEATURES_COMPLETE,
+            &params,
+        );
+    }
+
+    /// Sends a `Read Remote Extended Features Complete` event.
+    #[allow(clippy::too_many_arguments)]
+    pub fn read_remote_extended_features_complete(
+        &self,
+        stack: &mut DefaultStack,
+        now: Instant,
+        status: Status,
+        handle: ConnHandle,
+        page_number: u8,
+        max_page_number: u8,
+        features: [u8; 8],
+    ) {
+        let mut params = Vec::with_capacity(13);
+        params.push(status.raw());
+        params.extend_from_slice(&handle.raw().to_le_bytes());
+        params.push(page_number);
+        params.push(max_page_number);
+        params.extend_from_slice(&features);
+        self.event(
+            stack,
+            now,
+            codes::event_code::READ_REMOTE_EXTENDED_FEATURES_COMPLETE,
+            &params,
+        );
+    }
+
+    /// Sends a `Read Remote Version Information Complete` event.
+    #[allow(clippy::too_many_arguments)]
+    pub fn read_remote_version_information_complete(
+        &self,
+        stack: &mut DefaultStack,
+        now: Instant,
+        status: Status,
+        handle: ConnHandle,
+        version: u8,
+        manufacturer: u16,
+        subversion: u16,
+    ) {
+        let mut params = Vec::with_capacity(9);
+        params.push(status.raw());
+        params.extend_from_slice(&handle.raw().to_le_bytes());
+        params.push(version);
+        params.extend_from_slice(&manufacturer.to_le_bytes());
+        params.extend_from_slice(&subversion.to_le_bytes());
+        self.event(
+            stack,
+            now,
+            codes::event_code::READ_REMOTE_VERSION_INFORMATION_COMPLETE,
+            &params,
+        );
+    }
+
+    /// Sends a `Role Change` event.
+    pub fn role_change(
+        &self,
+        stack: &mut DefaultStack,
+        now: Instant,
+        status: Status,
+        addr: BdAddr,
+        role: Role,
+    ) {
+        let mut params = Vec::with_capacity(8);
+        params.push(status.raw());
+        params.extend_from_slice(&addr.octets());
+        params.push(role.to_hci());
+        self.event(stack, now, codes::event_code::ROLE_CHANGE, &params);
     }
 
     /// Drives the stack through initialization, answering every command with a

@@ -1,0 +1,501 @@
+//! Bounded GAP state: inquiry/connection procedures, the connection table, and
+//! the device cache.
+
+use heapless::Vec;
+
+use crate::addr::{BdAddr, ClassOfDevice, ConnHandle, Role};
+use crate::gap::{
+    ConnectionInfo, DEVICE_NAME_MAX, DeviceInfo, Eir, MAX_EIR_LEN, RemoteFeatures, RemoteVersion,
+};
+use crate::time::Instant;
+
+/// Maximum number of cached devices.
+pub(crate) const MAX_DEVICES: usize = 16;
+
+/// Maximum length of a raw remote-name result, in octets.
+const MAX_REMOTE_NAME_LEN: usize = 248;
+
+/// The state of the inquiry procedure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct InquiryState {
+    /// Whether an inquiry is currently active.
+    pub active: bool,
+    /// Safety deadline for the inquiry.
+    pub deadline: Instant,
+}
+
+impl InquiryState {
+    const fn idle() -> Self {
+        Self {
+            active: false,
+            deadline: Instant::ZERO,
+        }
+    }
+}
+
+/// An outbound connection procedure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PendingConnect {
+    /// Remote address.
+    pub addr: BdAddr,
+    /// Host-side safety deadline.
+    pub deadline: Instant,
+}
+
+/// An incoming connection request awaiting an application decision.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PendingIncoming {
+    /// Remote address.
+    pub addr: BdAddr,
+    /// Remote Class of Device.
+    pub class_of_device: ClassOfDevice,
+    /// Role requested by `accept_connection`, if accepted.
+    pub role: Option<Role>,
+    /// Connection accept timeout deadline.
+    pub deadline: Instant,
+}
+
+/// An outstanding remote name request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PendingRemoteName {
+    /// Remote address.
+    pub addr: BdAddr,
+    /// Host-side safety deadline.
+    pub deadline: Instant,
+}
+
+/// The most recent remote-name result.
+pub(crate) struct RemoteNameResult {
+    name: Vec<u8, MAX_REMOTE_NAME_LEN>,
+}
+
+impl RemoteNameResult {
+    const fn new() -> Self {
+        Self { name: Vec::new() }
+    }
+
+    pub fn clear(&mut self) {
+        self.name.clear();
+    }
+
+    pub fn set(&mut self, name: &[u8]) {
+        self.name.clear();
+        let len = name.len().min(MAX_REMOTE_NAME_LEN);
+        // The destination has exactly `MAX_REMOTE_NAME_LEN` capacity.
+        let _ = self.name.extend_from_slice(&name[..len]);
+    }
+
+    /// Returns the UTF-8 name (when valid and non-empty) and the raw bytes.
+    pub fn view(&self) -> (Option<&str>, &[u8]) {
+        let raw = self.name.as_slice();
+        (
+            core::str::from_utf8(raw)
+                .ok()
+                .filter(|name| !name.is_empty()),
+            raw,
+        )
+    }
+}
+
+/// A stage of the post-connection link information procedure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LinkInfoStage {
+    /// `Read Remote Supported Features`.
+    Features,
+    /// `Read Remote Extended Features` for a page.
+    ExtendedFeatures {
+        /// Feature page number.
+        page: u8,
+    },
+    /// `Read Remote Version Information`.
+    Version,
+}
+
+/// An established ACL connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Connection {
+    pub handle: ConnHandle,
+    pub addr: BdAddr,
+    pub role: Role,
+    pub encryption_enabled: bool,
+    pub features: Option<[u8; 8]>,
+    pub extended_features: [Option<[u8; 8]>; 2],
+    pub max_feature_page: u8,
+    pub version: Option<RemoteVersion>,
+    pub link_info: Option<LinkInfoStage>,
+    pub disconnecting: bool,
+}
+
+impl Connection {
+    /// Returns a public snapshot of the connection.
+    pub fn info(&self) -> ConnectionInfo {
+        ConnectionInfo {
+            handle: self.handle,
+            addr: self.addr,
+            role: self.role,
+            encryption_enabled: self.encryption_enabled,
+            features: self.features.map(|page0| RemoteFeatures {
+                page0,
+                page1: self.extended_features[1],
+            }),
+            version: self.version,
+        }
+    }
+}
+
+/// A cached discovery result.
+pub(crate) struct DeviceEntry {
+    pub addr: BdAddr,
+    pub class_of_device: ClassOfDevice,
+    pub rssi: Option<i8>,
+    pub page_scan_repetition_mode: u8,
+    pub clock_offset: u16,
+    pub name: Vec<u8, DEVICE_NAME_MAX>,
+    pub name_truncated: bool,
+    pub eir: Vec<u8, MAX_EIR_LEN>,
+    pub last_seen: Instant,
+}
+
+impl DeviceEntry {
+    fn new(addr: BdAddr, last_seen: Instant) -> Self {
+        Self {
+            addr,
+            class_of_device: ClassOfDevice::UNSPECIFIED,
+            rssi: None,
+            page_scan_repetition_mode: 0,
+            clock_offset: 0,
+            name: Vec::new(),
+            name_truncated: false,
+            eir: Vec::new(),
+            last_seen,
+        }
+    }
+
+    /// Stores a name, truncated to the cache capacity.
+    ///
+    /// When the input is valid UTF-8 and does not fit, the stored prefix ends
+    /// on a character boundary. Invalid UTF-8 is retained as raw bytes so the
+    /// application can still inspect it; [`DeviceInfo::name`] is `None` in
+    /// that case.
+    pub fn set_name(&mut self, bytes: &[u8]) {
+        let mut len = bytes.len().min(DEVICE_NAME_MAX);
+        if bytes.len() > DEVICE_NAME_MAX && core::str::from_utf8(bytes).is_ok() {
+            while len > 0 && core::str::from_utf8(&bytes[..len]).is_err() {
+                len -= 1;
+            }
+        }
+
+        self.name.clear();
+        let _ = self.name.extend_from_slice(&bytes[..len]);
+        self.name_truncated = bytes.len() > len;
+    }
+
+    /// Returns a public view of the cache entry.
+    pub fn info(&self) -> DeviceInfo<'_> {
+        DeviceInfo {
+            addr: self.addr,
+            class_of_device: self.class_of_device,
+            rssi: self.rssi,
+            page_scan_repetition_mode: self.page_scan_repetition_mode,
+            clock_offset: self.clock_offset,
+            name: core::str::from_utf8(&self.name)
+                .ok()
+                .filter(|name| !name.is_empty()),
+            name_truncated: self.name_truncated,
+            eir: (!self.eir.is_empty()).then(|| Eir::new(&self.eir)),
+            last_seen: self.last_seen,
+        }
+    }
+}
+
+/// GAP state owned by a [`crate::Stack`].
+pub(crate) struct GapState<const MAX_CONNECTIONS: usize> {
+    pub inquiry: InquiryState,
+    pub pending_connects: Vec<PendingConnect, MAX_CONNECTIONS>,
+    pub pending_incoming: Vec<PendingIncoming, MAX_CONNECTIONS>,
+    pub pending_remote_name: Option<PendingRemoteName>,
+    pub remote_name_result: RemoteNameResult,
+    pub connections: [Option<Connection>; MAX_CONNECTIONS],
+    pub devices: [Option<DeviceEntry>; MAX_DEVICES],
+}
+
+impl<const MAX_CONNECTIONS: usize> GapState<MAX_CONNECTIONS> {
+    pub fn new() -> Self {
+        Self {
+            inquiry: InquiryState::idle(),
+            pending_connects: Vec::new(),
+            pending_incoming: Vec::new(),
+            pending_remote_name: None,
+            remote_name_result: RemoteNameResult::new(),
+            connections: core::array::from_fn(|_| None),
+            devices: core::array::from_fn(|_| None),
+        }
+    }
+
+    // ---- connection table ----
+
+    pub fn connection(&self, handle: ConnHandle) -> Option<&Connection> {
+        self.connections
+            .iter()
+            .flatten()
+            .find(|connection| connection.handle == handle)
+    }
+
+    pub fn connection_mut(&mut self, handle: ConnHandle) -> Option<&mut Connection> {
+        self.connections
+            .iter_mut()
+            .flatten()
+            .find(|connection| connection.handle == handle)
+    }
+
+    pub fn connection_by_addr(&self, addr: BdAddr) -> Option<&Connection> {
+        self.connections
+            .iter()
+            .flatten()
+            .find(|connection| connection.addr == addr)
+    }
+
+    pub fn connection_mut_by_addr(&mut self, addr: BdAddr) -> Option<&mut Connection> {
+        self.connections
+            .iter_mut()
+            .flatten()
+            .find(|connection| connection.addr == addr)
+    }
+
+    pub fn connection_count(&self) -> usize {
+        self.connections.iter().flatten().count()
+    }
+
+    pub fn insert_connection(&mut self, connection: Connection) -> Option<usize> {
+        for (index, slot) in self.connections.iter_mut().enumerate() {
+            if slot.is_none() {
+                *slot = Some(connection);
+                return Some(index);
+            }
+        }
+        None
+    }
+
+    pub fn remove_connection(&mut self, handle: ConnHandle) -> Option<Connection> {
+        for slot in &mut self.connections {
+            if slot
+                .as_ref()
+                .is_some_and(|connection| connection.handle == handle)
+            {
+                return slot.take();
+            }
+        }
+        None
+    }
+
+    pub fn connection_infos(&self) -> impl Iterator<Item = ConnectionInfo> + '_ {
+        self.connections.iter().flatten().map(Connection::info)
+    }
+
+    pub fn connection_info(&self, handle: ConnHandle) -> Option<ConnectionInfo> {
+        self.connection(handle).map(Connection::info)
+    }
+
+    // ---- pending procedures ----
+
+    pub fn take_pending_connect(&mut self, addr: BdAddr) -> Option<PendingConnect> {
+        let index = self
+            .pending_connects
+            .iter()
+            .position(|pending| pending.addr == addr)?;
+        Some(self.pending_connects.swap_remove(index))
+    }
+
+    pub fn take_pending_incoming(&mut self, addr: BdAddr) -> Option<PendingIncoming> {
+        let index = self
+            .pending_incoming
+            .iter()
+            .position(|pending| pending.addr == addr)?;
+        Some(self.pending_incoming.swap_remove(index))
+    }
+
+    // ---- device cache ----
+
+    pub fn find_device(&self, addr: BdAddr) -> Option<usize> {
+        self.devices
+            .iter()
+            .position(|slot| slot.as_ref().is_some_and(|entry| entry.addr == addr))
+    }
+
+    /// Returns the cached page scan repetition mode and clock offset for an
+    /// address, or conservative defaults.
+    pub fn page_scan_info(&self, addr: BdAddr) -> (u8, u16) {
+        self.find_device(addr)
+            .and_then(|index| self.devices[index].as_ref())
+            .map(|entry| (entry.page_scan_repetition_mode, entry.clock_offset))
+            .unwrap_or((0, 0))
+    }
+
+    /// Finds an entry for `addr`, creating one if necessary.
+    ///
+    /// Slots that are referenced by an unconsumed event (`pinned`) are never
+    /// evicted. When every slot is pinned, the new result is dropped.
+    pub fn find_or_insert_device(
+        &mut self,
+        addr: BdAddr,
+        now: Instant,
+        pinned: u32,
+    ) -> Option<usize> {
+        if let Some(index) = self.find_device(addr) {
+            return Some(index);
+        }
+
+        let index = self.evictable_slot(pinned)?;
+        self.devices[index] = Some(DeviceEntry::new(addr, now));
+        Some(index)
+    }
+
+    fn evictable_slot(&self, pinned: u32) -> Option<usize> {
+        let mut candidate: Option<(usize, Instant)> = None;
+
+        for (index, slot) in self.devices.iter().enumerate() {
+            if pinned & (1 << index) != 0 {
+                continue;
+            }
+
+            let Some(entry) = slot else {
+                return Some(index);
+            };
+
+            let replace = match candidate {
+                None => true,
+                // `reached(candidate_time, entry_time)` means the candidate
+                // time is at or after the entry time, so the entry is older.
+                Some((_, candidate_time)) => Instant::reached(candidate_time, entry.last_seen),
+            };
+            if replace {
+                candidate = Some((index, entry.last_seen));
+            }
+        }
+
+        candidate.map(|(index, _)| index)
+    }
+
+    pub fn device_info(&self, index: usize) -> Option<DeviceInfo<'_>> {
+        self.devices
+            .get(index)
+            .and_then(Option::as_ref)
+            .map(DeviceEntry::info)
+    }
+
+    pub fn device_infos(&self) -> impl Iterator<Item = DeviceInfo<'_>> + '_ {
+        self.devices.iter().flatten().map(DeviceEntry::info)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state() -> GapState<4> {
+        GapState::new()
+    }
+
+    fn addr(value: u8) -> BdAddr {
+        BdAddr::new([value, 0, 0, 0, 0, 0])
+    }
+
+    #[test]
+    fn device_cache_deduplicates_and_updates_last_seen() {
+        let mut state = state();
+        let first = state.find_or_insert_device(addr(1), Instant::from_micros(10), 0);
+        let second = state.find_or_insert_device(addr(1), Instant::from_micros(20), 0);
+        assert_eq!(first, second);
+        assert_eq!(state.device_infos().count(), 1);
+        assert_eq!(
+            state.device_info(first.unwrap()).unwrap().last_seen,
+            Instant::from_micros(10)
+        );
+    }
+
+    #[test]
+    fn device_cache_evicts_oldest_unpinned_entry() {
+        let mut state = state();
+        for index in 0..MAX_DEVICES as u8 {
+            state
+                .find_or_insert_device(addr(index), Instant::from_micros(u64::from(index)), 0)
+                .unwrap();
+        }
+
+        let replacement = state
+            .find_or_insert_device(addr(99), Instant::from_micros(100), 0)
+            .unwrap();
+        assert_eq!(state.find_device(addr(0)), None);
+        assert_eq!(state.find_device(addr(99)), Some(replacement));
+    }
+
+    #[test]
+    fn pinned_device_is_not_evicted() {
+        let mut state = state();
+        for index in 0..MAX_DEVICES as u8 {
+            state
+                .find_or_insert_device(addr(index), Instant::from_micros(u64::from(index)), 0)
+                .unwrap();
+        }
+
+        // Pin the oldest entry; the next-oldest must be evicted instead.
+        let slot = state
+            .find_or_insert_device(addr(99), Instant::from_micros(100), 0b1)
+            .unwrap();
+        assert_eq!(slot, 1);
+        assert!(state.find_device(addr(0)).is_some());
+        assert_eq!(state.find_device(addr(1)), None);
+    }
+
+    #[test]
+    fn names_are_truncated_on_utf8_boundaries() {
+        let mut entry = DeviceEntry::new(addr(1), Instant::ZERO);
+        let mut name = [b'a'; DEVICE_NAME_MAX + 1];
+        name[DEVICE_NAME_MAX - 1] = 0xc3;
+        name[DEVICE_NAME_MAX] = 0xa9; // Two-octet 'é' straddling the limit.
+
+        entry.set_name(&name);
+        assert!(entry.name_truncated);
+        assert_eq!(
+            entry.info().name,
+            Some(core::str::from_utf8(&name[..DEVICE_NAME_MAX - 1]).unwrap())
+        );
+    }
+
+    #[test]
+    fn remote_name_result_reports_valid_utf8() {
+        let mut result = RemoteNameResult::new();
+        result.set(b"Peer");
+        assert_eq!(result.view(), (Some("Peer"), &b"Peer"[..]));
+
+        result.set(&[0xff, 0xfe]);
+        assert_eq!(result.view(), (None, &[0xff, 0xfe][..]));
+
+        result.clear();
+        assert_eq!(result.view(), (None, &[][..]));
+    }
+
+    #[test]
+    fn connection_table_allocates_and_releases() {
+        let mut state = state();
+        let handle = ConnHandle::new(1).unwrap();
+        let connection = Connection {
+            handle,
+            addr: addr(1),
+            role: Role::Central,
+            encryption_enabled: false,
+            features: None,
+            extended_features: [None; 2],
+            max_feature_page: 0,
+            version: None,
+            link_info: Some(LinkInfoStage::Features),
+            disconnecting: false,
+        };
+
+        assert!(state.insert_connection(connection).is_some());
+        assert_eq!(state.connection_count(), 1);
+        assert_eq!(state.connection_info(handle).unwrap().addr, addr(1));
+        assert_eq!(state.remove_connection(handle).unwrap().handle, handle);
+        assert_eq!(state.connection_count(), 0);
+    }
+}

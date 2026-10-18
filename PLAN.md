@@ -1,6 +1,6 @@
 # `bt-classic-sansio` — Core Protocol Implementation Plan
 
-**Status:** M0 and M1 implemented; M2 is next. This document describes the full target architecture; §0.1 records the current implementation snapshot and deviations.  
+**Status:** M0–M2 implemented; M3 is next. This document describes the full target architecture; §0.1 records the current implementation snapshot and deviations.  
 **Target:** BR/EDR (“Bluetooth Classic”) host stack, no LE  
 **Primary crate:** `bt-classic-sansio`  
 **Later adapter:** `bt-classic-embassy` (or similar), built on `bt-hci`
@@ -13,13 +13,13 @@
 - Use bounded storage (`heapless` collections and const-generic capacities) so the library works on embedded targets without a global allocator.
 - Keep the HCI boundary narrow and byte-oriented on ingress, typed on egress. The later `bt-hci`/embassy adapter is a translation layer, not a dependency of the core.
 
-### 0.1 Current implementation status (as of M1)
+### 0.1 Current implementation status (as of M2)
 
 | Milestone | Status |
 |---|---|
 | M0 — Workspace and skeleton | Complete |
 | M1 — HCI codec and Stack core | Complete |
-| M2 — GAP connectivity and discovery | Next |
+| M2 — GAP connectivity and discovery | Complete |
 | M3–M8 | Planned |
 
 Implemented now:
@@ -29,15 +29,21 @@ Implemented now:
 - Parsing for the full HCI event subset in §6.3, with bounds checks, malformed-input rejection, and tolerant handling of unknown events and trailing bytes.
 - ACL header/PB/broadcast helpers and outbound ACL fragmentation.
 - `Stack` initialization, command queue, command completion/status correlation, command timeout, command credit tracking, ACL credit tracking, and a bounded event queue.
-- A scripted fake HCI controller and tests for initialization, failures, timeouts, malformed events, event overflow, ACL credits, and fragmentation.
+- GAP local configuration requests (name, Class of Device, scan enable, page/accept timeouts).
+- Inquiry with cancel, inquiry-result handling, EIR parsing, and a bounded, deduplicating device cache with oldest-first eviction.
+- Remote name request/cancel and a bounded name result buffer.
+- Outbound connect/cancel, inbound accept/reject, auto-accept policy, disconnect cleanup, and host-side safety timeouts.
+- Post-connection remote feature/version discovery and role tracking.
+- A scripted fake HCI controller and tests for initialization, failures, timeouts, malformed events, event overflow, ACL credits, fragmentation, inquiry, names, connection, cancellation, and disconnection.
 
 Current deviations and notes:
 
-- Tests are under `bt-classic-sansio/tests/` (Cargo's crate-local test directory), not at the workspace root.
+- Tests live in `bt-classic-tests/` (integration tests plus the fake controller); unit tests remain alongside their modules in the library crate.
 - `Stack::queue_acl()` is exposed as a low-level M1 API for ACL flow-control tests and adapter use. L2CAP will use it internally in M3; applications should normally use higher-level APIs.
-- ACL completed-packet accounting is currently a global outstanding count. Per-connection accounting arrives with the connection table in M2/M3.
-- The application `Event` enum currently contains `Ready`, `InitFailed`, `HardwareError`, `DataBufferOverflow`, and `FlushOccurred`. Payload-bearing variants are added with their owning milestones.
-- `gap`, `l2cap`, and `sdp` contain the configuration/skeleton items needed now; their protocol state machines are not implemented yet.
+- ACL completed-packet accounting is currently a global outstanding count. Per-connection accounting arrives with the connection table in M3.
+- The application `Event` enum now carries the M1 variants plus `DeviceDiscovered`, `InquiryComplete`, `RemoteName`, `ConnectionRequest`, `Connected`, `ConnectionFailed`, and `Disconnected`. L2CAP, security, and SDP variants are added with their owning milestones.
+- `gap` now implements discovery and connection management. `l2cap` and `sdp` remain skeletons until M3 and M5.
+- The device cache holds 16 entries and stores names up to 64 octets and EIR up to 240 octets. Cache slots referenced by unconsumed events are never evicted; if every slot is pinned, the new discovery result is dropped rather than corrupting a pending event.
 - Initialization treats `Set Event Mask Page 2`, security setup, and controller-to-host flow-control setup as optional where the controller reports an unsupported command/feature. Required init stages abort with `Event::InitFailed`.
 
 Current validation commands:
@@ -123,7 +129,7 @@ bt-classic-rs/
 │       ├── error.rs
 │       ├── time.rs            # Instant, Duration, wrap-safe deadlines
 │       ├── addr.rs            # BdAddr, ConnHandle, ClassOfDevice, roles, keys
-│       ├── event.rs           # top-level application Event enum (M1 variants)
+│       ├── event.rs           # top-level application Event enum (M1/M2 variants)
 │       ├── stack.rs           # Stack, ingress/egress, scheduler, queues
 │       ├── hci/
 │       │   ├── mod.rs
@@ -132,8 +138,10 @@ bt-classic-rs/
 │       │   ├── acl.rs         # ACL header helpers, PB/BC flags
 │       │   └── codes.rs       # Status, opcodes, event codes, masks
 │       ├── gap/
-│       │   ├── mod.rs
-│       │   └── config.rs      # SecurityConfig, ScanEnable re-export
+│       │   ├── mod.rs         # GAP value types, inquiry params, device/connection views
+│       │   ├── config.rs      # SecurityConfig, ScanEnable re-export
+│       │   ├── eir.rs         # EIR record parser
+│       │   └── state.rs       # bounded GAP state (cache, connections, procedures)
 │       ├── l2cap/
 │       │   └── mod.rs         # M3 placeholder
 │       └── sdp/
@@ -147,10 +155,11 @@ bt-classic-rs/
         ├── hci_codec.rs
         ├── stack_init.rs
         ├── stack_errors.rs
-        └── stack_acl.rs
+        ├── stack_acl.rs
+        └── stack_gap.rs
 ```
 
-Future files listed in earlier drafts (`gap/discovery.rs`, `gap/connection.rs`, `gap/security.rs`, `gap/device.rs`, `gap/cod.rs`, `gap/eir.rs`, `l2cap/channel.rs`, `l2cap/signaling.rs`, `l2cap/config.rs`, `l2cap/psm.rs`, `l2cap/frag.rs`, `l2cap/ertm.rs`, `sdp/data.rs`, `sdp/pdu.rs`, `sdp/server.rs`, `sdp/client.rs`, `sdp/record.rs`, `sdp/uuid.rs`, and the corresponding scenario test files) are added with M2–M5 rather than created as empty files now.
+Files listed in this plan (`gap/security.rs`, `l2cap/channel.rs`, `l2cap/signaling.rs`, `l2cap/config.rs`, `l2cap/psm.rs`, `l2cap/frag.rs`, `l2cap/ertm.rs`, `sdp/data.rs`, `sdp/pdu.rs`, `sdp/server.rs`, `sdp/client.rs`, `sdp/record.rs`, `sdp/uuid.rs`, and the corresponding scenario test files) are added with M4–M5 rather than created as empty files now.
 
 Root `Cargo.toml`:
 
@@ -252,7 +261,7 @@ pub struct AclTx<'a> {
 }
 ```
 
-M1 implements `StackConfig`, the constructor, `init`, all ingress/egress methods above, `max_acl_fragment`, state accessors, and a low-level `queue_acl(handle, pb, data)` used by the ACL flow-control tests and future L2CAP. The GAP, security, L2CAP, and SDP methods shown later in this section are introduced in M2–M5.
+M1 implements `StackConfig`, the constructor, `init`, all ingress/egress methods above, `max_acl_fragment`, state accessors, and a low-level `queue_acl(handle, pb, data)` used by the ACL flow-control tests and future L2CAP. M2 adds the GAP requests (`start_inquiry`, `cancel_inquiry`, `connect`, `cancel_connect`, `accept_connection`, `reject_connection`, `disconnect`, `remote_name`, `cancel_remote_name`, and the local configuration setters) and the connection/device accessors. The security, L2CAP, and SDP methods shown later in this section are introduced in M4–M5.
 
 `poll_command` returns an owned, fixed-size command. The caller is expected to send every action it polls before polling again. The adapter must check its transport’s readiness before polling. This is the usual sans-IO “actions returned must be delivered” contract.
 
@@ -376,7 +385,7 @@ Events may carry variable-length data (device names, EIR, L2CAP payloads, SDP at
 - For L2CAP application data, one complete PDU per channel is held at a time. `l2cap_send` and received data both use bounded per-channel buffers.
 - SDP client continuation is app-driven in the first version: each response is surfaced, then the application calls `sdp_continue`. This guarantees a single response buffer per client transaction and avoids event/data aliasing.
 
-M1 events are all fixed-size. The queue stores compact `EventMeta` values, and `poll_event` maps them to `Event<'_>`; the lifetime parameter is already present so later payload-bearing variants can borrow stable stack storage without an API break.
+M1 events are all fixed-size. M2 adds the first payload-bearing variants: `DeviceDiscovered` and `RemoteName` store compact `EventMeta` indices and resolve their data from stable, bounded GAP storage in `poll_event`. The caller's borrow of the returned event prevents the storage from being reused by concurrent ingress.
 
 ### 4.6 Backpressure and error semantics
 
@@ -415,7 +424,7 @@ Stack
 └── events: fixed-size metadata queue
 ```
 
-This is the target layout. In M1 the `hci`, initialization, ACL TX, and event-queue parts exist; the `gap`, `l2cap`, and `sdp` state trees are added with their milestones.
+This is the target layout. As of M2 the `hci`, initialization, ACL TX, event-queue, and `gap` parts exist; the `l2cap` and `sdp` state trees are added with their milestones.
 
 ### 5.2 HCI command scheduler
 
@@ -435,7 +444,7 @@ This is the target layout. In M1 the `hci`, initialization, ACL TX, and event-qu
 - Track `Num_HCI_Command_Packets` from both event types. Do not issue a new command while the credit is zero.
 - A command completion timeout (default on the order of seconds, configurable) aborts the procedure and emits an error event. Do not reset the controller automatically.
 
-M1 implements only the `HciInit` context. Because every init command is synchronous and reports through `Command Complete`, a success `Command Status` for an init command is treated as a host protocol error. The remaining contexts and the asynchronous-wait path arrive with GAP/security.
+M1 implements the `HciInit` context. Because every init command is synchronous and reports through `Command Complete`, a success `Command Status` for an init command is treated as a host protocol error. M2 adds the `GapInquiry`, `GapInquiryCancel`, `GapRemoteName`, `GapRemoteNameCancel`, `GapConnect`, `GapConnectCancel`, `GapAccept`, `GapReject`, `GapDisconnect`, `GapDisconnectRaw`, `GapLinkInfo`, and `GapConfig` contexts, including the asynchronous-wait path and per-procedure safety timers.
 
 ### 5.3 ACL flow control
 
@@ -446,7 +455,7 @@ M1 implements only the `HciInit` context. Because every init command is synchron
 - A controller with a small ACL MTU simply produces more fragments; L2CAP segmentation must respect it.
 - If the host configures controller-to-host flow control (`Set Controller To Host Flow Control` / `Host Buffer Size`), the stack also limits received packets; the initial implementation can leave this disabled and rely on the transport/controller defaults. Document the choice.
 
-M1 uses a global outstanding count and saturates it when `Number Of Completed Packets` reports more completions than were outstanding. Per-handle accounting and unknown-handle diagnostics arrive with the connection table. Outbound data is queued with `Stack::queue_acl()` in a 2-entry ACL TX queue; `poll_acl` segments it according to the runtime fragment limit.
+M1 uses a global outstanding count and saturates it when `Number Of Completed Packets` reports more completions than were outstanding. Per-handle accounting and unknown-handle diagnostics arrive with L2CAP in M3. Outbound data is queued with `Stack::queue_acl()` in a 2-entry ACL TX queue; `poll_acl` segments it according to the runtime fragment limit.
 
 ### 5.4 Connection table
 
@@ -469,6 +478,8 @@ struct Connection {
 - Reject when the table is full, with the HCI “Connection Rejected due to Limited Resources” status.
 - On disconnection, close all L2CAP channels for that connection locally and emit the corresponding events before `Event::Disconnected`.
 
+M2 implements the table, pending inbound/outbound procedures, and bounded post-connection link discovery. L2CAP channel cleanup is added in M3.
+
 ### 5.5 Memory budget
 
 Illustrative defaults:
@@ -484,7 +495,7 @@ Illustrative defaults:
 | HCI/L2CAP/SDP state | — | ~1–2 KiB |
 | **Total** | | **~16–18 KiB** |
 
-- M1 implements the event, command, and ACL TX queues. Connection, device-cache, and per-channel L2CAP buffers are added with their milestones, so the final total depends on those implementations.
+- M1 implements the event, command, and ACL TX queues. M2 adds the connection table, pending GAP procedures, the device cache, and link-information state. Per-channel L2CAP buffers are added in M3, so the final total depends on those implementations.
 
 - Keep SDP PDU buffers within the L2CAP MTU. Use SDP continuation state for larger result sets rather than a large SDP buffer.
 - The per-channel RX/TX buffers dominate memory. Provide const generics so users can lower `MAX_L2CAP_CHANNELS` and `L2CAP_MTU` on small MCUs.
@@ -609,7 +620,7 @@ Implement parsing for the events needed by the above commands and by link/securi
 
 Unknown event codes are ignored safely. Events with extra trailing bytes are accepted; events with too few bytes return a parse error.
 
-M1 implements parsing for the full event subset above. The `Stack` currently acts on `Command Complete`, `Command Status`, `Number Of Completed Packets`, `Hardware Error`, `Data Buffer Overflow`, and `Flush Occurred`; the remaining parsed events are currently ignored and their handling arrives with the owning GAP/security/L2CAP milestones.
+M1 implements parsing for the full event subset above. M2 acts on the inquiry, connection, disconnection, remote-name, remote-feature/version, and role-change events in addition to the M1 events. Security events are handled in M4; L2CAP/SDP events are not HCI events.
 
 Parse rules:
 
@@ -646,7 +657,7 @@ Parse rules:
 
 If a command fails, emit `Event::InitFailed { stage, status }` and stop the sequence. Do not continue with an unknown controller configuration. Some controllers do not support every optional command; treat “unsupported” as a warning where the spec allows it and continue.
 
-Current M1 behavior:
+Current behavior (M1/M2):
 
 - Commands are issued one at a time; `poll_command()` never exposes a second command while one is in flight.
 - `Set Event Mask Page 2`, `Write Simple Pairing Mode`, `Write Secure Connections Host Support`, `Write Authentication Enable`, and the optional flow-control commands are treated as optional. An unsupported-command/feature or invalid-parameter status on those stages is tolerated and initialization continues; other failures abort.
@@ -1055,9 +1066,9 @@ pub enum Event<'a> {
 }
 ```
 
-M1 implements the `Ready`, `InitFailed`, `HardwareError`, `DataBufferOverflow`, and `FlushOccurred` variants. The remaining variants are added with their owning milestones. The enum is currently `#[non_exhaustive]` and carries a hidden lifetime marker so payload-bearing variants can be added without changing the `poll_event(&mut self) -> Option<Event<'_>>` signature.
+M1 implements the `Ready`, `InitFailed`, `HardwareError`, `DataBufferOverflow`, and `FlushOccurred` variants. M2 adds `DeviceDiscovered`, `InquiryComplete`, `RemoteName`, `ConnectionRequest`, `Connected`, `ConnectionFailed`, and `Disconnected`. The remaining variants are added with their owning milestones. The enum is `#[non_exhaustive]` and carries a hidden lifetime marker so payload-bearing variants can be added without changing the `poll_event(&mut self) -> Option<Event<'_>>` signature.
 
-Accessors (`connections()`, `devices()`, `connection(handle)`, `peer_features(handle)`) make cached state available without forcing everything through the event queue. M1 provides the initialization/flow-control accessors (`bd_addr`, `local_version`, `local_features`, `controller_acl_mtu`, `command_credits`, `outstanding_acl_packets`, `events_dropped`, `init_stage`); connection/device accessors arrive with M2. `LinkKey`, PINs, and passkeys must be redacted in `Debug`/`defmt` output; the application still receives the actual values through the event/reply APIs.
+Accessors (`connections()`, `devices()`, `connection(handle)`, `peer_features(handle)`) make cached state available without forcing everything through the event queue. M1 provides the initialization/flow-control accessors (`bd_addr`, `local_version`, `local_features`, `controller_acl_mtu`, `command_credits`, `outstanding_acl_packets`, `events_dropped`, `init_stage`); M2 adds the connection and device accessors. `LinkKey`, PINs, and passkeys must be redacted in `Debug`/`defmt` output; the application still receives the actual values through the event/reply APIs.
 
 ## 9. SDP
 
@@ -1351,13 +1362,13 @@ Implementation note: tests live in `bt-classic-sansio/tests/` (the Cargo crate-l
 
 Implementation notes:
 
-- Every command listed in §6.2 is encoded, and every event listed in §6.3 is parsed. `Stack` currently handles init, command credit/correlation/timeout, completed-packet accounting, hardware errors, data-buffer overflow, and flush events; the remaining parsed events are consumed by M2/M4.
+- Every command listed in §6.2 is encoded, and every event listed in §6.3 is parsed. `Stack` handles init, command credit/correlation/timeout, completed-packet accounting, hardware errors, data-buffer overflow, and flush events.
 - ACL egress is available through the low-level `Stack::queue_acl()` and a 2-entry TX queue. Fragmentation respects the runtime `min(ACL_MTU, controller ACL MTU, output buffer)` limit.
-- Current suite: 40 unit tests, 17 integration tests, and 1 doctest, all passing under `--all-features`.
+- Current suite (after M2): 53 unit tests, 32 integration tests, and 1 doctest, all passing under `--all-features`.
 
 ### M2 — GAP connectivity and discovery
 
-**Status:** Next.
+**Status:** Complete.
 
 - Local configuration commands (name, CoD, scan enable, timeouts).
 - Inquiry + result/EIR parsing + device cache.
@@ -1368,6 +1379,16 @@ Implementation notes:
 - Tests: simulated inquiry, connection, failure, cancel, and disconnect scenarios.
 
 **Done when:** a simulated peer can be discovered, connected, named, and disconnected, with bounded caches and correct events.
+
+Implementation notes:
+
+- `start_inquiry`/`cancel_inquiry` use the HCI `Inquiry`/`Inquiry Cancel` commands. Inquiry results are deduplicated in a 16-entry device cache and exposed both as `Event::DeviceDiscovered` and through `Stack::devices()`.
+- EIR is parsed with a bounds-checked record iterator. Flags, local names, TX power, Class of Device, 16/32/128-bit service UUID lists, service data, and manufacturer data have convenience accessors; unknown records remain available through `Eir::records()`.
+- Device names are bounded at 64 octets. Truncation respects UTF-8 boundaries when the input is valid UTF-8; the `RemoteName` event retains up to 248 raw octets. When the cache is full the least-recently-seen entry is evicted unless it is referenced by an unconsumed event.
+- Outbound connections use a conservative ACL packet-type mask, cached page-scan/clock-offset information, and a host safety timeout. `cancel_connect` sends `Create Connection Cancel` but still handles a late `Connection Complete`.
+- Incoming requests are accepted, rejected, or auto-accepted according to `StackConfig::auto_accept_connections` and the page-scan bit in `scan_enable`. Non-ACL completions and connections that do not fit the table are disconnected immediately.
+- After a connection, `Read Remote Supported Features`, `Read Remote Extended Features` (page 0 and page 1 when indicated), and `Read Remote Version Information` run sequentially. `Role Change` updates the recorded local role.
+- Tests cover simulated inquiry/EIR, remote names, outbound connect/failure/cancel/timeout, inbound accept/reject/auto-accept, non-ACL rejection, link-information discovery, role change, disconnection, and local configuration setters.
 
 ### M3 — L2CAP basic mode
 

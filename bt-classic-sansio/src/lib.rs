@@ -39,7 +39,8 @@
 //!
 //! - [`hci`] — HCI command encoding, event parsing, and ACL header helpers.
 //! - [`stack`] — the sans-IO state machine, command scheduler, and queues.
-//! - [`gap`] — GAP local configuration (discovery/security follow later).
+//! - [`gap`] — GAP local configuration, discovery, connection management, and
+//!   link information.
 //! - [`l2cap`] — L2CAP (implemented in M3).
 //! - [`sdp`] — SDP (implemented in M5).
 //!
@@ -66,7 +67,11 @@ pub use addr::{
 };
 pub use error::Error;
 pub use event::Event;
-pub use gap::SecurityConfig;
+pub use gap::{
+    ConnectionInfo, DeviceInfo, DisconnectReason, Eir, EirRecord, EirRecords, InquiryAccessCode,
+    InquiryParams, RejectReason, RemoteFeatures, RemoteVersion, SecurityConfig, Uuids16, Uuids32,
+    Uuids128,
+};
 pub use hci::{AclHeader, AclPacket, BroadcastFlag, Command, HciEvent, PbFlag, ScanEnable, Status};
 pub use stack::{AclTx, DefaultStack, InitStage, LocalVersion, Stack, StackConfig};
 pub use time::{Duration, Instant};

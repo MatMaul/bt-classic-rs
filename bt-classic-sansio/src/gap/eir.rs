@@ -1,0 +1,431 @@
+//! Extended Inquiry Response (EIR) parsing.
+//!
+//! EIR data is a sequence of length-type-value records. Parsing is
+//! allocation-free and bounds-checked: a record that claims more bytes than
+//! remain terminates iteration, and truncated records are skipped. Unknown
+//! record types are exposed through [`Eir::records`] and otherwise ignored.
+
+use core::iter::FusedIterator;
+
+use crate::addr::ClassOfDevice;
+
+/// EIR data type: flags.
+pub const EIR_FLAGS: u8 = 0x01;
+/// EIR data type: incomplete list of 16-bit service UUIDs.
+pub const EIR_UUID16_INCOMPLETE: u8 = 0x02;
+/// EIR data type: complete list of 16-bit service UUIDs.
+pub const EIR_UUID16_COMPLETE: u8 = 0x03;
+/// EIR data type: incomplete list of 32-bit service UUIDs.
+pub const EIR_UUID32_INCOMPLETE: u8 = 0x04;
+/// EIR data type: complete list of 32-bit service UUIDs.
+pub const EIR_UUID32_COMPLETE: u8 = 0x05;
+/// EIR data type: incomplete list of 128-bit service UUIDs.
+pub const EIR_UUID128_INCOMPLETE: u8 = 0x06;
+/// EIR data type: complete list of 128-bit service UUIDs.
+pub const EIR_UUID128_COMPLETE: u8 = 0x07;
+/// EIR data type: shortened local name.
+pub const EIR_NAME_SHORT: u8 = 0x08;
+/// EIR data type: complete local name.
+pub const EIR_NAME_COMPLETE: u8 = 0x09;
+/// EIR data type: transmit power level.
+pub const EIR_TX_POWER: u8 = 0x0a;
+/// EIR data type: Class of Device.
+pub const EIR_CLASS_OF_DEVICE: u8 = 0x0d;
+/// EIR data type: service data.
+pub const EIR_SERVICE_DATA: u8 = 0x16;
+/// EIR data type: manufacturer-specific data.
+pub const EIR_MANUFACTURER_DATA: u8 = 0xff;
+
+/// A single EIR length-type-value record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EirRecord<'a> {
+    /// Record data type.
+    pub data_type: u8,
+    /// Record payload, excluding the length and type octets.
+    pub data: &'a [u8],
+}
+
+/// Iterator over the records in an EIR blob.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EirRecords<'a> {
+    data: &'a [u8],
+}
+
+impl<'a> Iterator for EirRecords<'a> {
+    type Item = EirRecord<'a>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let (&length, rest) = self.data.split_first()?;
+        if length == 0 {
+            // A zero length octet marks the end of significant data.
+            self.data = &[];
+            return None;
+        }
+
+        let length = usize::from(length);
+        if rest.len() < length {
+            // Truncated record: stop rather than exposing a partial value.
+            self.data = &[];
+            return None;
+        }
+
+        let (record, remaining) = rest.split_at(length);
+        self.data = remaining;
+
+        Some(EirRecord {
+            data_type: record[0],
+            data: &record[1..],
+        })
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (0, Some(self.data.len()))
+    }
+}
+
+impl FusedIterator for EirRecords<'_> {}
+
+/// A parsed view over an EIR blob.
+///
+/// The view is cheap to copy and borrows the raw bytes. Use [`Eir::records`]
+/// for the full record list or the convenience accessors for common types.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Eir<'a> {
+    raw: &'a [u8],
+}
+
+impl<'a> Eir<'a> {
+    /// Creates a view over `raw` EIR bytes.
+    pub const fn new(raw: &'a [u8]) -> Self {
+        Self { raw }
+    }
+
+    /// Returns the raw EIR bytes.
+    pub const fn raw(self) -> &'a [u8] {
+        self.raw
+    }
+
+    /// Returns whether the EIR blob is empty.
+    pub const fn is_empty(self) -> bool {
+        self.raw.is_empty()
+    }
+
+    /// Iterates over the raw records.
+    pub const fn records(self) -> EirRecords<'a> {
+        EirRecords { data: self.raw }
+    }
+
+    /// Returns the flags value, if present.
+    pub fn flags(self) -> Option<u8> {
+        self.records()
+            .find(|record| record.data_type == EIR_FLAGS && !record.data.is_empty())
+            .map(|record| record.data[0])
+    }
+
+    /// Returns the complete local name if present, otherwise the shortened
+    /// name.
+    pub fn local_name(self) -> Option<&'a [u8]> {
+        let mut shortened = None;
+        for record in self.records() {
+            match record.data_type {
+                EIR_NAME_COMPLETE => return Some(record.data),
+                EIR_NAME_SHORT => shortened = Some(record.data),
+                _ => {}
+            }
+        }
+        shortened
+    }
+
+    /// Returns the transmit power level, if present.
+    pub fn tx_power(self) -> Option<i8> {
+        self.records()
+            .find(|record| record.data_type == EIR_TX_POWER && !record.data.is_empty())
+            .map(|record| record.data[0] as i8)
+    }
+
+    /// Returns the Class of Device, if present.
+    pub fn class_of_device(self) -> Option<ClassOfDevice> {
+        self.records()
+            .find(|record| record.data_type == EIR_CLASS_OF_DEVICE && record.data.len() >= 3)
+            .map(|record| {
+                ClassOfDevice::from_hci_bytes([record.data[0], record.data[1], record.data[2]])
+            })
+    }
+
+    /// Returns the first manufacturer-specific data payload, if present.
+    pub fn manufacturer_data(self) -> Option<&'a [u8]> {
+        self.records()
+            .find(|record| record.data_type == EIR_MANUFACTURER_DATA)
+            .map(|record| record.data)
+    }
+
+    /// Returns the first service-data entry as `(uuid16, data)`, if present.
+    pub fn service_data(self) -> Option<(u16, &'a [u8])> {
+        self.records()
+            .find(|record| record.data_type == EIR_SERVICE_DATA && record.data.len() >= 2)
+            .map(|record| {
+                let uuid = u16::from_le_bytes([record.data[0], record.data[1]]);
+                (uuid, &record.data[2..])
+            })
+    }
+
+    /// Iterates over the 16-bit service UUIDs in incomplete and complete
+    /// lists.
+    pub const fn service_uuids16(self) -> Uuids16<'a> {
+        Uuids16 {
+            records: self.records(),
+            current: &[],
+        }
+    }
+
+    /// Iterates over the 32-bit service UUIDs in incomplete and complete
+    /// lists.
+    pub const fn service_uuids32(self) -> Uuids32<'a> {
+        Uuids32 {
+            records: self.records(),
+            current: &[],
+        }
+    }
+
+    /// Iterates over the 128-bit service UUIDs in incomplete and complete
+    /// lists.
+    pub const fn service_uuids128(self) -> Uuids128<'a> {
+        Uuids128 {
+            records: self.records(),
+            current: &[],
+        }
+    }
+}
+
+/// Iterator over 16-bit EIR service UUIDs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Uuids16<'a> {
+    records: EirRecords<'a>,
+    current: &'a [u8],
+}
+
+impl Iterator for Uuids16<'_> {
+    type Item = u16;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            if self.current.len() >= 2 {
+                let (value, rest) = self.current.split_at(2);
+                self.current = rest;
+                return Some(u16::from_le_bytes([value[0], value[1]]));
+            }
+
+            self.current = &[];
+            let record = self.records.next()?;
+            if matches!(
+                record.data_type,
+                EIR_UUID16_INCOMPLETE | EIR_UUID16_COMPLETE
+            ) {
+                self.current = record.data;
+            }
+        }
+    }
+}
+
+impl FusedIterator for Uuids16<'_> {}
+
+/// Iterator over 32-bit EIR service UUIDs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Uuids32<'a> {
+    records: EirRecords<'a>,
+    current: &'a [u8],
+}
+
+impl Iterator for Uuids32<'_> {
+    type Item = u32;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            if self.current.len() >= 4 {
+                let (value, rest) = self.current.split_at(4);
+                self.current = rest;
+                return Some(u32::from_le_bytes([value[0], value[1], value[2], value[3]]));
+            }
+
+            self.current = &[];
+            let record = self.records.next()?;
+            if matches!(
+                record.data_type,
+                EIR_UUID32_INCOMPLETE | EIR_UUID32_COMPLETE
+            ) {
+                self.current = record.data;
+            }
+        }
+    }
+}
+
+impl FusedIterator for Uuids32<'_> {}
+
+/// Iterator over 128-bit EIR service UUIDs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Uuids128<'a> {
+    records: EirRecords<'a>,
+    current: &'a [u8],
+}
+
+impl Iterator for Uuids128<'_> {
+    type Item = [u8; 16];
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            if self.current.len() >= 16 {
+                let (value, rest) = self.current.split_at(16);
+                self.current = rest;
+                let mut uuid = [0u8; 16];
+                uuid.copy_from_slice(value);
+                return Some(uuid);
+            }
+
+            self.current = &[];
+            let record = self.records.next()?;
+            if matches!(
+                record.data_type,
+                EIR_UUID128_INCOMPLETE | EIR_UUID128_COMPLETE
+            ) {
+                self.current = record.data;
+            }
+        }
+    }
+}
+
+impl FusedIterator for Uuids128<'_> {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    extern crate std;
+    use std::{vec, vec::Vec};
+
+    fn eir(records: &[&[u8]]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for record in records {
+            out.push(record.len() as u8);
+            out.extend_from_slice(record);
+        }
+        out
+    }
+
+    #[test]
+    fn records_are_iterated_and_zero_terminates() {
+        let raw = eir(&[&[EIR_FLAGS, 0x06], &[EIR_TX_POWER, 0xf4]]);
+        let mut raw = raw;
+        raw.push(0); // padding
+        raw.push(0xff); // must not be parsed
+
+        let records: Vec<_> = Eir::new(&raw).records().collect();
+        assert_eq!(
+            records,
+            vec![
+                EirRecord {
+                    data_type: EIR_FLAGS,
+                    data: &[0x06],
+                },
+                EirRecord {
+                    data_type: EIR_TX_POWER,
+                    data: &[0xf4],
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn truncated_record_stops_iteration() {
+        let raw = [0x05, EIR_FLAGS, 0x06];
+        assert_eq!(Eir::new(&raw).records().next(), None);
+    }
+
+    #[test]
+    fn common_fields_are_parsed() {
+        let name = b"Peer";
+        let mut name_record = vec![EIR_NAME_COMPLETE];
+        name_record.extend_from_slice(name);
+        let raw = eir(&[
+            &[EIR_FLAGS, 0x06],
+            &[EIR_UUID16_COMPLETE, 0x01, 0x11, 0x02, 0x11],
+            &[EIR_CLASS_OF_DEVICE, 0x04, 0x03, 0x02],
+            &[EIR_TX_POWER, 0x04],
+            &name_record,
+        ]);
+
+        let view = Eir::new(&raw);
+        assert_eq!(view.flags(), Some(0x06));
+        assert_eq!(view.local_name(), Some(&b"Peer"[..]));
+        assert_eq!(
+            view.class_of_device(),
+            Some(ClassOfDevice::from_hci_bytes([0x04, 0x03, 0x02]))
+        );
+        assert_eq!(view.tx_power(), Some(4));
+        assert_eq!(
+            view.service_uuids16().collect::<Vec<_>>(),
+            vec![0x1101, 0x1102]
+        );
+    }
+
+    #[test]
+    fn complete_name_wins_over_shortened_name() {
+        let raw = eir(&[
+            &[EIR_NAME_SHORT, b'P'],
+            &[EIR_NAME_COMPLETE, b'P', b'e', b'e', b'r'],
+        ]);
+        assert_eq!(Eir::new(&raw).local_name(), Some(&b"Peer"[..]));
+    }
+
+    #[test]
+    fn uuid32_and_uuid128_are_parsed() {
+        let raw = eir(&[
+            &[EIR_UUID32_COMPLETE, 0x01, 0x00, 0x00, 0x00],
+            &[
+                EIR_UUID128_COMPLETE,
+                0,
+                1,
+                2,
+                3,
+                4,
+                5,
+                6,
+                7,
+                8,
+                9,
+                10,
+                11,
+                12,
+                13,
+                14,
+                15,
+            ],
+        ]);
+
+        let view = Eir::new(&raw);
+        assert_eq!(view.service_uuids32().collect::<Vec<_>>(), vec![1]);
+        assert_eq!(
+            view.service_uuids128().collect::<Vec<_>>(),
+            vec![[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]]
+        );
+    }
+
+    #[test]
+    fn service_and_manufacturer_data_are_exposed() {
+        let raw = eir(&[
+            &[EIR_SERVICE_DATA, 0x01, 0x11, 0xaa, 0xbb],
+            &[EIR_MANUFACTURER_DATA, 0x0f, 0x00, 0x42],
+        ]);
+
+        let view = Eir::new(&raw);
+        assert_eq!(view.service_data(), Some((0x1101, &[0xaa, 0xbb][..])));
+        assert_eq!(view.manufacturer_data(), Some(&[0x0f, 0x00, 0x42][..]));
+    }
+
+    #[test]
+    fn empty_eir_has_no_fields() {
+        let view = Eir::new(&[]);
+        assert!(view.is_empty());
+        assert_eq!(view.flags(), None);
+        assert_eq!(view.local_name(), None);
+        assert_eq!(view.service_uuids16().next(), None);
+    }
+}

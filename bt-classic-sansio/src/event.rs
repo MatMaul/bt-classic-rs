@@ -2,7 +2,8 @@
 
 use core::marker::PhantomData;
 
-use crate::addr::{BdAddr, ConnHandle};
+use crate::addr::{BdAddr, ClassOfDevice, ConnHandle, Role};
+use crate::gap::DeviceInfo;
 use crate::hci::Status;
 use crate::stack::InitStage;
 
@@ -28,6 +29,56 @@ pub enum Event<'a> {
         stage: InitStage,
         /// Failure status. Host-internal failures use synthetic `HOST_*` values.
         status: Status,
+    },
+    /// A device was discovered or an existing cache entry was updated.
+    DeviceDiscovered(DeviceInfo<'a>),
+    /// An inquiry procedure completed.
+    InquiryComplete {
+        /// Completion status.
+        status: Status,
+    },
+    /// A remote name request completed.
+    ///
+    /// A failed request has an empty `raw` slice and `name == None`.
+    RemoteName {
+        /// Remote address.
+        addr: BdAddr,
+        /// The name when it is valid UTF-8, truncated at the first NUL.
+        name: Option<&'a str>,
+        /// The raw name bytes, trimmed at the first NUL.
+        raw: &'a [u8],
+    },
+    /// A remote device requested an ACL connection.
+    ConnectionRequest {
+        /// Remote address.
+        addr: BdAddr,
+        /// Remote Class of Device.
+        cod: ClassOfDevice,
+    },
+    /// An ACL connection was established.
+    Connected {
+        /// Connection handle.
+        handle: ConnHandle,
+        /// Remote address.
+        addr: BdAddr,
+        /// Local role.
+        role: Role,
+    },
+    /// An outbound or accepted connection failed.
+    ConnectionFailed {
+        /// Remote address.
+        addr: BdAddr,
+        /// Failure status.
+        status: Status,
+    },
+    /// An ACL connection was released.
+    Disconnected {
+        /// Connection handle.
+        handle: ConnHandle,
+        /// Remote address.
+        addr: BdAddr,
+        /// Disconnect reason.
+        reason: Status,
     },
     /// Controller hardware error.
     HardwareError {
