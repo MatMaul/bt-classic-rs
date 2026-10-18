@@ -1,0 +1,233 @@
+//! Corpus metadata and schema tests.
+//!
+//! These tests run in CI via `cargo test -p bt-classic-test-vectors` and again
+//! as part of the workspace test command. The loader validates the schema; this
+//! file checks that the corpus actually contains every family.
+
+use std::collections::BTreeSet;
+
+use bt_classic_test_vectors::{
+    BcName, EventOutcome, L2capConfigOutcome, L2capDecodeOutcome, PbName, load,
+};
+
+#[test]
+fn embedded_corpus_loads() {
+    let corpus = load().expect("embedded corpus must satisfy the loader schema");
+    assert!(!corpus.hci_commands.is_empty());
+    assert!(!corpus.hci_events.is_empty());
+    assert!(!corpus.acl_headers.is_empty());
+    assert!(!corpus.acl_packets.is_empty());
+    assert!(!corpus.eir.is_empty());
+    assert!(!corpus.l2cap_signal_encode.is_empty());
+    assert!(!corpus.l2cap_signal_decode.is_empty());
+    assert!(!corpus.l2cap_config.is_empty());
+    assert!(!corpus.l2cap_stack.is_empty());
+    assert!(!corpus.sdp_elements.is_empty());
+    assert!(!corpus.sdp_requests.is_empty());
+    assert!(!corpus.sdp_responses.is_empty());
+    assert!(!corpus.sdp_server.is_empty());
+}
+
+#[test]
+fn every_vector_records_provenance() {
+    let corpus = load().expect("embedded corpus must validate");
+    for vector in &corpus.hci_commands {
+        assert!(!vector.source.trim().is_empty(), "{}", vector.id);
+        assert!(!vector.description.trim().is_empty(), "{}", vector.id);
+    }
+    for vector in &corpus.hci_events {
+        assert!(!vector.source.trim().is_empty(), "{}", vector.id);
+        assert!(!vector.description.trim().is_empty(), "{}", vector.id);
+    }
+    for vector in &corpus.acl_headers {
+        assert!(!vector.source.trim().is_empty(), "{}", vector.id);
+        assert!(!vector.description.trim().is_empty(), "{}", vector.id);
+    }
+    for vector in &corpus.acl_packets {
+        assert!(!vector.source.trim().is_empty(), "{}", vector.id);
+        assert!(!vector.description.trim().is_empty(), "{}", vector.id);
+    }
+    for vector in &corpus.eir {
+        assert!(!vector.source.trim().is_empty(), "{}", vector.id);
+        assert!(!vector.description.trim().is_empty(), "{}", vector.id);
+    }
+    for vector in &corpus.l2cap_signal_encode {
+        assert!(!vector.source.trim().is_empty(), "{}", vector.id);
+        assert!(!vector.description.trim().is_empty(), "{}", vector.id);
+    }
+    for vector in &corpus.l2cap_signal_decode {
+        assert!(!vector.source.trim().is_empty(), "{}", vector.id);
+        assert!(!vector.description.trim().is_empty(), "{}", vector.id);
+    }
+    for vector in &corpus.l2cap_config {
+        assert!(!vector.source.trim().is_empty(), "{}", vector.id);
+        assert!(!vector.description.trim().is_empty(), "{}", vector.id);
+    }
+    for vector in &corpus.l2cap_stack {
+        assert!(!vector.source.trim().is_empty(), "{}", vector.id);
+        assert!(!vector.description.trim().is_empty(), "{}", vector.id);
+    }
+    for vector in &corpus.sdp_elements {
+        assert!(!vector.source.trim().is_empty(), "{}", vector.id);
+        assert!(!vector.description.trim().is_empty(), "{}", vector.id);
+    }
+    for vector in &corpus.sdp_requests {
+        assert!(!vector.source.trim().is_empty(), "{}", vector.id);
+        assert!(!vector.description.trim().is_empty(), "{}", vector.id);
+    }
+    for vector in &corpus.sdp_responses {
+        assert!(!vector.source.trim().is_empty(), "{}", vector.id);
+        assert!(!vector.description.trim().is_empty(), "{}", vector.id);
+    }
+    for vector in &corpus.sdp_server {
+        assert!(!vector.source.trim().is_empty(), "{}", vector.id);
+        assert!(!vector.description.trim().is_empty(), "{}", vector.id);
+    }
+}
+
+#[test]
+fn command_tags_are_unique_and_opcodes_are_unique() {
+    let corpus = load().expect("embedded corpus must validate");
+    let tags: BTreeSet<&str> = corpus
+        .hci_commands
+        .iter()
+        .map(|vector| vector.command.as_str())
+        .collect();
+    let opcodes: BTreeSet<u16> = corpus
+        .hci_commands
+        .iter()
+        .map(|vector| vector.opcode)
+        .collect();
+    assert_eq!(tags.len(), corpus.hci_commands.len());
+    assert_eq!(opcodes.len(), corpus.hci_commands.len());
+}
+
+#[test]
+fn event_corpus_has_positive_and_negative_cases() {
+    let corpus = load().expect("embedded corpus must validate");
+    assert!(
+        corpus
+            .hci_events
+            .iter()
+            .any(|vector| matches!(&vector.outcome, EventOutcome::Parsed(_)))
+    );
+    assert!(
+        corpus
+            .hci_events
+            .iter()
+            .any(|vector| matches!(&vector.outcome, EventOutcome::Malformed))
+    );
+    assert!(
+        corpus
+            .hci_events
+            .iter()
+            .any(|vector| matches!(&vector.outcome, EventOutcome::Ignored))
+    );
+}
+
+#[test]
+fn acl_vectors_cover_every_flag_value() {
+    let corpus = load().expect("embedded corpus must validate");
+    let pb: BTreeSet<PbName> = corpus.acl_headers.iter().map(|vector| vector.pb).collect();
+    let bc: BTreeSet<BcName> = corpus.acl_headers.iter().map(|vector| vector.bc).collect();
+    assert_eq!(pb.len(), 4);
+    assert_eq!(bc.len(), 4);
+}
+
+#[test]
+fn l2cap_signaling_vectors_cover_every_command_code() {
+    let corpus = load().expect("embedded corpus must validate");
+    let codes: BTreeSet<u8> = corpus
+        .l2cap_signal_encode
+        .iter()
+        .map(|vector| vector.code)
+        .collect();
+    assert_eq!(codes, (0x01..=0x0b).collect());
+
+    assert!(
+        corpus
+            .l2cap_signal_decode
+            .iter()
+            .any(|vector| matches!(&vector.outcome, L2capDecodeOutcome::Parsed(_)))
+    );
+    assert!(
+        corpus
+            .l2cap_signal_decode
+            .iter()
+            .any(|vector| matches!(&vector.outcome, L2capDecodeOutcome::Malformed))
+    );
+    assert!(
+        corpus
+            .l2cap_config
+            .iter()
+            .any(|vector| matches!(&vector.outcome, L2capConfigOutcome::Parsed { .. }))
+    );
+    assert!(
+        corpus
+            .l2cap_config
+            .iter()
+            .any(|vector| matches!(&vector.outcome, L2capConfigOutcome::Malformed))
+    );
+    assert!(
+        corpus
+            .l2cap_stack
+            .iter()
+            .any(|vector| vector.expect.malformed)
+    );
+}
+
+#[test]
+fn sdp_element_vectors_cover_every_type_and_outcome() {
+    let corpus = load().expect("embedded corpus must validate");
+    let types: BTreeSet<&str> = corpus
+        .sdp_elements
+        .iter()
+        .filter_map(|vector| vector.value.as_ref().map(|value| value.type_name()))
+        .collect();
+    for expected in [
+        "Nil",
+        "Uint",
+        "Int",
+        "Uuid",
+        "Text",
+        "Bool",
+        "Sequence",
+        "Alternative",
+        "Url",
+    ] {
+        assert!(types.contains(expected), "missing element type {expected}");
+    }
+
+    assert!(corpus.sdp_elements.iter().any(|vector| vector.check_encode));
+    assert!(corpus.sdp_elements.iter().any(|vector| vector.malformed));
+    assert!(
+        corpus
+            .sdp_elements
+            .iter()
+            .any(|vector| vector.limits.sequence_depth.is_some())
+    );
+    assert!(
+        corpus
+            .sdp_elements
+            .iter()
+            .any(|vector| vector.limits.elements.is_some())
+    );
+}
+
+#[test]
+fn sdp_pdu_vectors_cover_every_message() {
+    let corpus = load().expect("embedded corpus must validate");
+    let requests: BTreeSet<u8> = corpus
+        .sdp_requests
+        .iter()
+        .map(|vector| vector.request.pdu_id())
+        .collect();
+    assert_eq!(requests, [0x02, 0x04, 0x06].into_iter().collect());
+
+    let responses: BTreeSet<u8> = corpus
+        .sdp_responses
+        .iter()
+        .map(|vector| vector.response.pdu_id())
+        .collect();
+    assert_eq!(responses, [0x01, 0x03, 0x05, 0x07].into_iter().collect());
+}

@@ -1,6 +1,6 @@
 # `bt-classic-sansio` — Core Protocol Implementation Plan
 
-**Status:** M0–M3 implemented; M4 is next. This document describes the full target architecture; §0.1 records the current implementation snapshot and deviations.  
+**Status:** M0–M6 implemented; M7 is next. This document describes the full target architecture; §0.1 records the current implementation snapshot and deviations.  
 **Target:** BR/EDR (“Bluetooth Classic”) host stack, no LE  
 **Primary crate:** `bt-classic-sansio`  
 **Later adapter:** `bt-classic-embassy` (or similar), built on `bt-hci`
@@ -13,7 +13,7 @@
 - Use bounded storage (`heapless` collections and const-generic capacities) so the library works on embedded targets without a global allocator.
 - Keep the HCI boundary narrow and byte-oriented on ingress, typed on egress. The later `bt-hci`/embassy adapter is a translation layer, not a dependency of the core.
 
-### 0.1 Current implementation status (as of M3)
+### 0.1 Current implementation status (as of M6.4)
 
 | Milestone | Status |
 |---|---|
@@ -22,7 +22,12 @@
 | M2 — GAP connectivity and discovery | Complete |
 | M3 — L2CAP basic mode | Complete |
 | M4 — GAP security | Complete |
-| M5–M8 | Planned |
+| M5 — SDP | Complete |
+| M6.1 — HCI and ACL golden vectors | Complete |
+| M6.2 — EIR golden vectors | Complete |
+| M6.3 — L2CAP signaling golden vectors | Complete |
+| M6.4 — SDP golden vectors | Complete |
+| M7–M9 | Planned |
 
 Implemented now:
 
@@ -38,16 +43,18 @@ Implemented now:
 - Post-connection remote feature/version discovery and role tracking.
 - L2CAP signaling (connection, configuration, disconnection, echo, and information requests), dynamic channel allocation, a bounded PSM registry, symmetric configuration, ACL segmentation/reassembly, application data events, TX backpressure, per-handle ACL accounting, and signaling timeouts.
 - GAP security state per connection, link-key request/reply/notification, Secure Simple Pairing (IO capability, numeric comparison, passkey, OOB, completion), legacy PIN pairing, authentication/encryption commands and events, per-PSM security requirements, and redacted secret values.
-- A scripted fake HCI controller and tests for initialization, failures, timeouts, malformed events, event overflow, ACL credits, fragmentation, inquiry, names, connection, cancellation, and disconnection.
+- SDP data elements and UUIDs, all request/response PDUs, a static server with continuation, a client transaction FSM, and SDP-over-L2CAP end-to-end tests.
+- A scripted fake HCI controller and tests for initialization, failures, timeouts, malformed events, event overflow, ACL credits, fragmentation, inquiry, names, connection, cancellation, disconnection, security, and SDP.
 - A two-stack simulated ACL link with a 27-byte ACL MTU for L2CAP open/configure/data/close scenarios, including rejection, overrun, and timeout paths.
+- An unpublished `bt-classic-test-vectors` crate with an embedded, std-only JSONL loader, schema validation, provenance documentation, and an independent corpus for HCI command encoding, HCI event decoding, ACL headers/packets, EIR, L2CAP signaling/configuration, SDP data elements/PDUs, and SDP server responses.
 
 Current deviations and notes:
 
-- Tests live in `bt-classic-tests/` (integration tests plus the fake controller); unit tests remain alongside their modules in the library crate.
+- Tests live in `bt-classic-tests/` (integration tests plus the fake controller); unit tests remain alongside their modules in the library crate. The M6 golden-vector corpus lives in the unpublished `bt-classic-test-vectors/` crate and covers HCI, EIR, L2CAP, and SDP.
 - `Stack::queue_acl()` is exposed as a low-level M1 API for ACL flow-control tests and adapter use. L2CAP uses its own channel TX path so SDUs can be segmented without an intermediate ACL-sized copy; applications should normally use the higher-level L2CAP or profile APIs.
 - ACL completed-packet accounting is global with per-connection tracking on each `Connection`; reports for unknown handles are counted and exposed through `unknown_completed_packets()`.
-- The application `Event` enum now carries the M1–M4 variants, including the L2CAP channel/data events and the security request/completion events. SDP variants are added with M5.
-- `gap`, `l2cap`, and the security procedures implement their milestones; `sdp` remains a skeleton until M5.
+- The application `Event` enum carries the M1–M5 variants, including the L2CAP channel/data events, the security request/completion events, and the SDP events.
+- `gap`, `l2cap`, the security procedures, and `sdp` implement their milestones (M2–M5).
 - The device cache holds 16 entries and stores names up to 64 octets and EIR up to 240 octets. Cache slots referenced by unconsumed events are never evicted; if every slot is pinned, the new discovery result is dropped rather than corrupting a pending event.
 - Initialization treats `Set Event Mask Page 2`, security setup, and controller-to-host flow-control setup as optional where the controller reports an unsupported command/feature. Required init stages abort with `Event::InitFailed`.
 
@@ -115,7 +122,7 @@ Current validation commands:
 
 ## 3. Workspace and crate layout
 
-The root is now a virtual workspace; the protocol crate lives in `bt-classic-sansio/` and the integration tests live in the unpublished `bt-classic-tests/` crate.
+The root is now a virtual workspace; the protocol crate lives in `bt-classic-sansio/`, the integration tests live in the unpublished `bt-classic-tests/` crate, and the planned golden-vector corpus lives in the unpublished `bt-classic-test-vectors/` crate.
 
 ```text
 bt-classic-rs/
@@ -134,7 +141,7 @@ bt-classic-rs/
 │       ├── error.rs
 │       ├── time.rs            # Instant, Duration, wrap-safe deadlines
 │       ├── addr.rs            # BdAddr, ConnHandle, ClassOfDevice, roles, keys
-│       ├── event.rs           # top-level application Event enum (M1/M2 variants)
+│       ├── event.rs           # top-level application Event enum (M1–M5 variants)
 │       ├── stack.rs           # Stack, ingress/egress, scheduler, queues
 │       ├── hci/
 │       │   ├── mod.rs
@@ -146,13 +153,37 @@ bt-classic-rs/
 │       │   ├── mod.rs         # GAP value types, inquiry params, device/connection views
 │       │   ├── config.rs      # SecurityConfig, ScanEnable re-export
 │       │   ├── eir.rs         # EIR record parser
+│       │   ├── security.rs    # security state and pairing procedures
 │       │   └── state.rs       # bounded GAP state (cache, connections, procedures)
 │       ├── l2cap/
 │       │   ├── mod.rs         # public value types and constants
 │       │   ├── signal.rs      # signaling command codec and config options
 │       │   └── state.rs       # channel table, PSM registry, FSM, TX/RX
 │       └── sdp/
-│           └── mod.rs         # M5 placeholder
+│           ├── mod.rs
+│           ├── element.rs     # data-element codec
+│           ├── error.rs
+│           ├── pdu.rs         # PDU codec
+│           ├── server.rs      # static service-record server
+│           ├── state.rs       # client transaction FSM
+│           ├── client.rs
+│           └── uuid.rs
+├── bt-classic-test-vectors/
+│   ├── Cargo.toml             # publish = false; std-only test support
+│   ├── README.md              # schema, contribution, and update workflow
+│   ├── schema/
+│   │   └── vector.schema.json
+│   ├── src/
+│   │   ├── lib.rs             # embedded JSONL loader and corpus validation
+│   │   └── json.rs            # minimal std-only JSON parser
+│   └── vectors/
+│       ├── hci_commands.jsonl # M6.1
+│       ├── hci_events.jsonl   # M6.1
+│       ├── acl.jsonl          # M6.1
+│       ├── eir.jsonl          # M6.2
+│       ├── l2cap_signaling.jsonl  # M6.3 (planned)
+│       ├── sdp_elements.jsonl     # M6.4 (planned)
+│       └── sdp_pdus.jsonl         # M6.4 (planned)
 └── bt-classic-tests/
     ├── Cargo.toml             # publish = false
     └── tests/
@@ -160,20 +191,28 @@ bt-classic-rs/
         │   ├── mod.rs
         │   └── fake_controller.rs
         ├── hci_codec.rs
+        ├── golden_hci.rs
+        ├── golden_eir.rs
+        ├── golden_sdp.rs
+        ├── golden_l2cap_link.rs
         ├── stack_init.rs
         ├── stack_errors.rs
         ├── stack_acl.rs
         ├── stack_gap.rs
-        └── stack_l2cap.rs
+        ├── stack_security.rs
+        ├── stack_l2cap.rs
+        └── stack_sdp.rs
 ```
 
-Files listed in this plan (`gap/security.rs`, `l2cap/ertm.rs`, `sdp/data.rs`, `sdp/pdu.rs`, `sdp/server.rs`, `sdp/client.rs`, `sdp/record.rs`, `sdp/uuid.rs`, and the corresponding scenario test files) are added with M4–M5 rather than created as empty files now. L2CAP basic mode currently lives in `l2cap/signal.rs` and `l2cap/state.rs`; ERTM gets its own module later.
+The M4–M5 modules (`gap/security.rs`, `sdp/element.rs`, `sdp/pdu.rs`, `sdp/server.rs`, `sdp/client.rs`, `sdp/state.rs`, `sdp/uuid.rs`, and the security/SDP scenario test files) are present. L2CAP basic mode lives in `l2cap/signal.rs` and `l2cap/state.rs`; ERTM gets its own module later. The M6 golden-vector crate is present and currently contains the M6.1 HCI/ACL and M6.2 EIR corpus files; the L2CAP and SDP vector files arrive with M6.3 and M6.4.
+
+`bt-classic-test-vectors` is test-only: it is unpublished, may use `std`, and must never become a normal dependency of `bt-classic-sansio`. It embeds its JSONL corpus with `include_str!` so tests are hermetic; `bt-classic-sansio` and `bt-classic-tests` consume it as a dev-dependency only.
 
 Root `Cargo.toml`:
 
 ```toml
 [workspace]
-members = ["bt-classic-sansio", "bt-classic-tests"]
+members = ["bt-classic-sansio", "bt-classic-tests", "bt-classic-test-vectors"]
 resolver = "3"
 ```
 
@@ -199,7 +238,7 @@ std = []                    # tests/tools only; core remains no_std
 unsafe_code = "deny"
 ```
 
-Do not add async runtimes, `std`, or `bt-hci` as dependencies of the core crate. The `std` feature only gates test/tooling conveniences and must never be required by the protocol code.
+Do not add async runtimes, `std`, or `bt-hci` as dependencies of the core crate. The `std` feature only gates test/tooling conveniences and must never be required by the protocol code. The new `bt-classic-test-vectors` crate is a dev-dependency only; it may use `std` and test-only dependencies without affecting the core's dependency graph.
 
 ## 4. Sans-IO API
 
@@ -432,7 +471,7 @@ Stack
 └── events: fixed-size metadata queue
 ```
 
-This is the target layout. As of M3 the `hci`, initialization, ACL TX, event-queue, `gap`, and `l2cap` parts exist; the `sdp` state tree is added with M5.
+This is the target layout. As of M5 the `hci`, initialization, ACL TX, event-queue, `gap`, `l2cap`, security, and `sdp` state trees exist.
 
 ### 5.2 HCI command scheduler
 
@@ -1288,19 +1327,27 @@ Implemented in M1:
 - Stack unit tests for initialization, command timeout, event-queue overflow, ACL credits, and ACL fragmentation.
 - Fake-controller integration tests in the `bt-classic-tests` crate (`bt-classic-tests/tests/`) for init sequence/`Ready`, required and optional command failures, command status, wrong-opcode completion, malformed events, ACL credits, and segmentation.
 
-The layers below describe the full target suite; items not present yet belong to later milestones.
+The layers below describe the full target suite; items not present yet belong to later milestones. M6 adds the independent golden-vector layer; it is test-only and does not change the core crate's normal dependencies. M6.1 through M6.4 are implemented.
 
 1. **Codec unit tests**
    - HCI commands/events against spec examples.
    - L2CAP signaling PDUs, including command reject, pending connection responses, config options, and malformed lengths.
    - SDP data elements (all types, all size encodings, nested sequences/alternatives, invalid/truncated encodings).
-   - SDP PDUs against golden byte vectors.
-2. **State-machine unit tests**
+   - SDP PDUs against independent golden byte vectors.
+2. **Independent golden-vector corpus (M6; M6.1–M6.4 implemented)**
+   - New unpublished `bt-classic-test-vectors/` crate with JSONL vectors, a std-only loader, and schema validation.
+   - Expected bytes and decoded fields come from the Bluetooth Core Specification, BlueZ/BTstack tests, `bt-hci`, and `tshark`/Scapy where applicable.
+   - Vectors cover HCI command encoding, HCI event parsing, ACL headers, EIR, L2CAP signaling, SDP data elements/PDUs, and SDP server responses. The corpus files are `hci_commands.jsonl`, `hci_events.jsonl`, `acl.jsonl`, `eir.jsonl`, `l2cap_signaling.jsonl`, `l2cap_stack.jsonl`, `sdp_elements.jsonl`, `sdp_pdus.jsonl`, and `sdp_server.jsonl`.
+   - Encode vectors must not be generated by our own encoder; round-trip tests are supplementary. The committed corpus and the development-only generator are independent of the Rust encoder under test.
+   - Default tests are hermetic: the corpus is embedded and `tshark`/Scapy are optional generation/audit tools.
+   - Because `l2cap::signal` is crate-private, its vectors run as unit tests in the core crate; public codecs are tested from `bt-classic-tests`.
+   - Coverage checks in `golden_hci.rs` read the `Command` and `HciEvent` variant inventory directly from the core sources, so adding a variant without a vector fails the suite.
+3. **State-machine unit tests**
    - L2CAP channel FSM: outbound/inbound open, simultaneous config, config rejection, disconnect during each state, timeout.
    - GAP: inquiry dedup, connect success/failure, cancel, incoming accept/reject, disconnect cleanup.
    - Security: link key request/reply, SSP confirmation/passkey, legacy PIN, encryption change, failure paths.
    - SDP: search, attribute ranges, continuation, invalid record handles, malformed continuation state, maximum byte counts.
-3. **End-to-end simulation**
+4. **End-to-end simulation**
    - A fake HCI controller/link harness that:
      - Responds to init commands.
      - Simulates `Create Connection`, `Connection Request`, `Connection Complete`, and `Disconnection Complete`.
@@ -1311,14 +1358,14 @@ The layers below describe the full target suite; items not present yet belong to
      - L2CAP open/configure/data/close with a 27-byte ACL MTU (forces fragmentation).
      - SDP client queries an SDP server over the simulated link; validate full record retrieval and continuation.
      - Security-required PSM rejection then authentication/encryption then retry.
-4. **Property and fuzz tests**
+5. **Property and fuzz tests**
    - Proptest (under `std` feature): arbitrary byte slices into every parser must not panic; encode/decode round-trips for data elements and L2CAP signaling.
    - `cargo fuzz` targets (nightly, optional CI job): HCI event parser, ACL reassembly, L2CAP signaling, SDP data/PDU parsers.
-5. **No-`std` build checks**
+6. **No-`std` build checks**
    - `cargo build --no-default-features`
    - `cargo build --no-default-features --target thumbv7em-none-eabihf`
    - Optionally `thumbv6m-none-eabi` for a smaller target.
-6. **Size check**
+7. **Size check**
    - A test or example prints `size_of::<DefaultStack>()` and key buffer sizes; document the budget.
 
 ### 10.2 CI matrix
@@ -1329,6 +1376,12 @@ Current CI (`.github/workflows/ci.yml`):
 - `cargo clippy --workspace --all-targets --all-features -- -D warnings`
 - `cargo test --workspace --all-features`
 - `cargo build -p bt-classic-sansio --target riscv32imac-unknown-none-elf --no-default-features`
+
+M6 adds (M6.1–M6.4 present):
+
+- `cargo test -p bt-classic-test-vectors` for corpus metadata and schema validation, run as an explicit CI step and also by the workspace test command.
+- The golden-vector tests in `bt-classic-tests` and the core unit tests for the L2CAP signaling codec and SDP server.
+- Optional: a `tshark` differential job. Committed vectors remain the source of truth for default CI, so the job is not required.
 
 Planned additions for later milestones:
 
@@ -1458,7 +1511,7 @@ Implementation notes:
 - Static service-record database, search matching, attribute ranges, continuation.
 - SDP server on PSM `0x0001`.
 - SDP client transaction FSM with app-driven continuation.
-- Tests: golden vectors, malformed data, continuation, end-to-end query over simulated L2CAP.
+- Tests: locally authored golden vectors, malformed data, continuation, end-to-end query over simulated L2CAP; M6 adds independently sourced vectors.
 
 **Done when:** a client can retrieve a complete, valid service record from the server over the simulated link, including a response that requires continuation.
 
@@ -1472,7 +1525,35 @@ Implementation notes:
 - `StackConfig::sdp` carries the static database and client limits. A valid database registers PSM `0x0001` automatically. An invalid database leaves the server disabled and emits `Event::SdpServerConfigError`.
 - Integration tests drive two stacks over a simulated ACL link for search, complete attribute retrieval, per-attribute continuation, per-record search-attribute continuation, malformed requests, invalid handles, configuration errors, and timeouts.
 
-### M6 — Hardening and release readiness
+### M6 — Independent golden-vector verification
+
+**Status:** Complete.
+
+Add a new unpublished workspace crate, `bt-classic-test-vectors/`, containing a data-driven corpus of packet-level vectors whose expected bytes and decoded fields come from independent sources. The crate is test-only and must never become a normal dependency of `bt-classic-sansio`.
+
+- Create the crate with `publish = false`, a std-only JSONL loader, schema validation, and a `README.md` describing how to add and update vectors. **Complete.**
+- Add it as a dev-dependency of `bt-classic-sansio` and `bt-classic-tests`. **Complete.**
+- M6.1 — HCI and ACL: one encode vector per command in §6.2, one decode vector per event in §6.3, malformed/truncated/trailing-byte variants, and ACL header/PB/BC/length vectors. **Complete.**
+- M6.2 — EIR: BlueZ/BTstack-derived records for flags, complete/shortened names, TX power, CoD, 16/32/128-bit UUID lists, service/manufacturer data, unknown records, and malformed length chains. **Complete.**
+- M6.3 — L2CAP signaling: codec-level vectors in `l2cap/signal.rs` unit tests and stack-level golden PDUs through the fake controller, covering every command/response, config options, unknown codes/CIDs, ERTM rejection, and length errors. **Complete.**
+- M6.4 — SDP: data elements for every type and size encoding, nested sequences/alternatives, depth/count limits; all three request/response pairs and error responses; server responses including continuation. **Complete.**
+- Add corpus validation and the vector tests to CI, and document the layer in §10. **Complete.**
+
+**Done when:** every HCI command and event in §6.2/§6.3 has at least one independent vector; L2CAP signaling, SDP data elements/PDUs, and SDP server responses are covered; every vector records provenance; no encode vector is generated by our own encoder; and `cargo test --workspace --all-features` passes without network access or external tools.
+
+Implementation notes:
+
+- M6.1 adds 45 command-encode vectors (one per `Command` variant), 41 event vectors covering every `HciEvent` variant plus malformed/truncated/trailing/unknown cases, and 13 ACL vectors covering every PB and BC value, header length fields, valid packets, trailing bytes, and truncation.
+- M6.2 adds 33 EIR vectors covering flags, complete/shortened/empty/non-UTF-8 names, TX power, Class of Device, complete and incomplete 16/32/128-bit UUID lists, service data, manufacturer data, unknown records, zero-length termination, and malformed length chains.
+- The loader (`bt-classic-test-vectors/src/lib.rs`) parses JSONL with a small std-only parser (`json.rs`), rejects duplicate keys/ids, validates per-kind fields and nested expectation objects, and cross-checks command packet headers against the declared opcode and parameters.
+- `golden_hci.rs` compares encoded packets, decodes events and ACL packets, and derives command/event coverage from the core sources with `include_str!` (`tests/support/source_inventory.rs`) instead of maintaining a second variant list.
+- `golden_eir.rs` asserts every EIR accessor and the complete record sequence from the corpus. `bt-classic-test-vectors/tests/corpus.rs` validates corpus metadata and family coverage.
+- `l2cap::signal` is `pub(crate)`, so its codec vectors run as `#[cfg(test)]` unit tests in the core crate (M6.3). Public HCI, EIR, and SDP codecs are exercised from `bt-classic-tests`.
+- M6.3 adds 11 command-encode and 5 decode vectors, 12 configuration-option vectors, and 29 stack-level exchanges. The stack vectors drive scripted scenarios (connected link, registered auto-accept and manual-accept PSMs, inbound configuration and open channels, and an outbound pending request) and compare complete outgoing L2CAP PDUs, protocol-error counts, and L2CAP event tags.
+- M6.4 adds 55 data-element encode/decode vectors (all types, non-canonical widths, nesting and count limits, malformed encodings), 11 request/response vectors including an error response, and 4 server exchanges. The server vectors run as a unit test in `sdp::server` so continuation tokens can be fed back exactly.
+- The existing `bt-classic-tests/tests/hci_codec.rs` assertions remain as focused unit-style tests; the corpus is the independent layer rather than a replacement.
+
+### M7 — Hardening and release readiness
 
 - Fuzz/property tests for all parsers.
 - no_std cross-build CI.
@@ -1483,7 +1564,7 @@ Implementation notes:
 
 **Done when:** no panics on fuzzed inputs, no_std CI green, documented memory/feature matrix.
 
-### M7 — `bt-classic-embassy` adapter
+### M8 — `bt-classic-embassy` adapter
 
 - Async runner task with `select` between HCI input and stack deadlines.
 - Raw `Transport` adapter path (preferred).
@@ -1493,7 +1574,7 @@ Implementation notes:
 
 **Done when:** the core can be driven unchanged by both an embassy async adapter and a blocking/simulated adapter.
 
-### M8 — Post-core extensions
+### M9 — Post-core extensions
 
 - L2CAP ERTM/streaming.
 - Fixed-channel registration for ATT/SMP.
@@ -1568,14 +1649,16 @@ select {
 - [x] 1. Create M0: workspace split, crate skeleton, features, CI, and the `Stack` type with no-op ingress/egress.
 - [x] 2. Implement `hci::codes`, `hci::Command::encode`, and HCI event parsing with unit tests.
 - [x] 3. Implement the Stack command scheduler and the fake HCI controller harness; make `init()` reach `Event::Ready`.
-- [ ] 4. Implement GAP inquiry + device cache; add a scripted inquiry test.
-- [ ] 5. Implement GAP connect/disconnect; add a simulated connection test.
-- [ ] 6. Implement L2CAP signaling and the channel FSM; test with a small ACL MTU.
-- [ ] 7. Implement SDP data elements and the server; test with golden vectors.
-- [ ] 8. Implement the SDP client and the end-to-end query test.
-- [ ] 9. Harden with fuzz/property tests and no_std CI.
-- [ ] 10. Build the `bt-classic-embassy` adapter and an example.
+- [x] 4. Implement GAP inquiry + device cache; add a scripted inquiry test.
+- [x] 5. Implement GAP connect/disconnect; add a simulated connection test.
+- [x] 6. Implement L2CAP signaling and the channel FSM; test with a small ACL MTU.
+- [x] 7. Implement SDP data elements and the server; test with golden vectors.
+- [x] 8. Implement the SDP client and the end-to-end query test.
+- [x] 9. Add `bt-classic-test-vectors` and the independent HCI/ACL/EIR/L2CAP/SDP corpus.
+- [ ] 10. Harden with fuzz/property tests and no_std CI (M7).
+- [ ] 11. Build the `bt-classic-embassy` adapter and an example (M8).
+- [ ] 12. Post-core extensions (M9).
 
-Steps 1–3 are complete. Step 4 (M2) is the next implementation step.
+Steps 1–8 are complete (M0–M5). Step 9 (M6) is the next implementation step.
 
 This order keeps each step testable and avoids building SDP before L2CAP and GAP are stable.

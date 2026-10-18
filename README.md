@@ -3,11 +3,14 @@
 A `no_std`, allocation-free-by-default, sans-IO host protocol core for Bluetooth
 Classic (BR/EDR).
 
-The workspace currently contains two crates:
+The workspace currently contains three crates:
 
 - [`bt-classic-sansio`](bt-classic-sansio/) — the protocol core.
 - [`bt-classic-tests`](bt-classic-tests/) — integration tests and the scripted fake
   HCI controller. This crate is not published.
+- [`bt-classic-test-vectors`](bt-classic-test-vectors/) — the embedded,
+  provenance-tracked golden-vector corpus used by the tests. This crate is not
+  published and is never a normal dependency of the core.
 
 ## Sans-IO contract
 
@@ -115,6 +118,14 @@ Implemented milestones:
   and notification, Secure Simple Pairing (IO capability, numeric comparison,
   passkey, OOB, completion), legacy PIN pairing, authentication/encryption
   commands and events, per-PSM security requirements, and redacted secrets.
+- **M5 — SDP**: data elements and UUIDs, all request/response PDUs, a static
+  server with continuation, and a client transaction FSM over simulated L2CAP.
+- **M6.1 — HCI and ACL golden vectors**: an independent JSONL corpus covering
+  every HCI command and event in the implemented subset, plus ACL headers,
+  PB/BC values, lengths, malformed packets, and trailing-byte cases.
+- **M6.2 — EIR golden vectors**: flags, names, TX power, Class of Device,
+  16/32/128-bit UUID lists, service/manufacturer data, unknown records, and
+  malformed length chains.
 
 See `PLAN.md` for the full architecture and milestone list.
 
@@ -122,6 +133,8 @@ See `PLAN.md` for the full architecture and milestone list.
 
 ```sh
 cargo test --workspace --all-features
+cargo test -p bt-classic-test-vectors
+cargo test -p bt-classic-tests --test golden_hci --test golden_eir
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo build -p bt-classic-sansio --target riscv32imac-unknown-none-elf --no-default-features
 ```

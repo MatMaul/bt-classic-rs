@@ -12,6 +12,9 @@ categories = ["embedded", "network-programming", "no-std"]
 heapless = "0.9"
 defmt = { version = "1", optional = true }
 
+[dev-dependencies]
+bt-classic-test-vectors = { path = "../bt-classic-test-vectors" }
+
 [features]
 default = []
 defmt = ["dep:defmt"]

@@ -813,4 +813,49 @@ mod tests {
         assert_eq!(response[0], pdu::PDU_SERVICE_SEARCH_ATTRIBUTE_RESPONSE);
         assert!(len <= response.len());
     }
+
+    static VECTOR_CLASSES: &[Value<'static>] = &[Value::Uuid(Uuid::Uuid16(0x1101))];
+    static VECTOR_ATTRS: &[Attribute] = &[
+        Attribute {
+            id: SERVICE_CLASS_ID_LIST,
+            value: Value::Sequence(VECTOR_CLASSES),
+        },
+        Attribute {
+            id: 0x0100,
+            value: Value::Text(b"hello"),
+        },
+        Attribute {
+            id: 0x0101,
+            value: Value::Text(b"world"),
+        },
+    ];
+    static VECTOR_RECORDS: &[ServiceRecord] = &[ServiceRecord {
+        handle: 0x0001_2345,
+        attributes: VECTOR_ATTRS,
+    }];
+
+    #[test]
+    fn golden_server_responses_match_the_corpus() {
+        let corpus =
+            bt_classic_test_vectors::load().expect("embedded SDP server vectors must validate");
+        assert!(!corpus.sdp_server.is_empty());
+
+        for vector in &corpus.sdp_server {
+            let mut server = ServerState::<4>::new();
+            let handle = ConnHandle::new(1).unwrap();
+            let cid = crate::ChannelId::new(0x40).unwrap();
+            let mut response = [0u8; 1024];
+
+            for (request, expected) in vector.requests.iter().zip(&vector.responses) {
+                let len =
+                    server.handle_pdu(handle, cid, request, VECTOR_RECORDS, 1024, &mut response);
+                assert_eq!(
+                    &response[..len],
+                    expected.as_slice(),
+                    "{}: response PDU",
+                    vector.id
+                );
+            }
+        }
+    }
 }

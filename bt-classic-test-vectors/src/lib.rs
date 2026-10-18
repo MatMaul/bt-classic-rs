@@ -1,0 +1,2855 @@
+//! Independent golden-vector corpus for `bt-classic-sansio`.
+//!
+//! The crate embeds its JSONL files with [`include_str!`], so tests are
+//! hermetic and never read the filesystem or contact a network. The loader
+//! performs the schema validation that the corpus needs; there is deliberately
+//! no runtime dependency on `bt-classic-sansio`.
+//!
+//! Vectors are grouped by family:
+//!
+//! - `hci_commands.jsonl`: one encoding vector per `hci::Command` variant.
+//! - `hci_events.jsonl`: one decoding vector per `hci::HciEvent` variant, plus
+//!   malformed, trailing-byte, and unknown-event cases.
+//! - `acl.jsonl`: ACL header encoding and ACL packet decoding vectors.
+//! - `eir.jsonl`: Extended Inquiry Response decoding vectors.
+//! - `l2cap_signaling.jsonl`: L2CAP signaling codec and configuration vectors.
+//! - `l2cap_stack.jsonl`: L2CAP signaling exchanges driven through the stack.
+//! - `sdp_elements.jsonl`: SDP data-element encoding and decoding vectors.
+//! - `sdp_pdus.jsonl`: SDP request, response, and error response vectors.
+//! - `sdp_server.jsonl`: SDP server request/response exchanges.
+//!
+//! See `README.md` for the schema and provenance rules.
+
+#![deny(unsafe_code)]
+
+pub mod json;
+
+use std::collections::HashSet;
+use std::fmt;
+
+pub use json::Json;
+
+const HCI_COMMANDS_JSONL: &str = include_str!("../vectors/hci_commands.jsonl");
+const HCI_EVENTS_JSONL: &str = include_str!("../vectors/hci_events.jsonl");
+const ACL_JSONL: &str = include_str!("../vectors/acl.jsonl");
+const EIR_JSONL: &str = include_str!("../vectors/eir.jsonl");
+const L2CAP_SIGNALING_JSONL: &str = include_str!("../vectors/l2cap_signaling.jsonl");
+const L2CAP_STACK_JSONL: &str = include_str!("../vectors/l2cap_stack.jsonl");
+const SDP_ELEMENTS_JSONL: &str = include_str!("../vectors/sdp_elements.jsonl");
+const SDP_PDUS_JSONL: &str = include_str!("../vectors/sdp_pdus.jsonl");
+const SDP_SERVER_JSONL: &str = include_str!("../vectors/sdp_server.jsonl");
+
+/// The validated, embedded vector corpus.
+#[derive(Clone, Debug, Default)]
+pub struct Corpus {
+    /// HCI command encoding vectors.
+    pub hci_commands: Vec<HciCommandVector>,
+    /// HCI event decoding vectors.
+    pub hci_events: Vec<HciEventVector>,
+    /// ACL header encoding vectors.
+    pub acl_headers: Vec<AclHeaderVector>,
+    /// ACL packet decoding vectors.
+    pub acl_packets: Vec<AclPacketVector>,
+    /// EIR decoding vectors.
+    pub eir: Vec<EirVector>,
+    /// L2CAP signaling command encoding vectors.
+    pub l2cap_signal_encode: Vec<L2capSignalEncodeVector>,
+    /// L2CAP signaling PDU decoding vectors.
+    pub l2cap_signal_decode: Vec<L2capSignalDecodeVector>,
+    /// L2CAP configuration-option vectors.
+    pub l2cap_config: Vec<L2capConfigVector>,
+    /// L2CAP signaling exchanges driven through a scripted stack.
+    pub l2cap_stack: Vec<L2capStackVector>,
+    /// SDP data-element vectors.
+    pub sdp_elements: Vec<SdpElementVector>,
+    /// SDP request vectors.
+    pub sdp_requests: Vec<SdpRequestVector>,
+    /// SDP response vectors.
+    pub sdp_responses: Vec<SdpResponseVector>,
+    /// SDP server exchanges.
+    pub sdp_server: Vec<SdpServerVector>,
+}
+
+/// A corpus loading or schema-validation error.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoadError {
+    /// Vector file name.
+    pub file: &'static str,
+    /// One-based line number.
+    pub line: usize,
+    /// Description of the problem.
+    pub message: String,
+}
+
+impl fmt::Display for LoadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}:{}: {}", self.file, self.line, self.message)
+    }
+}
+
+impl std::error::Error for LoadError {}
+
+/// Loads and validates the embedded corpus.
+pub fn load() -> Result<Corpus, LoadError> {
+    let mut loader = Loader::default();
+    loader.load_file("hci_commands.jsonl", HCI_COMMANDS_JSONL)?;
+    loader.load_file("hci_events.jsonl", HCI_EVENTS_JSONL)?;
+    loader.load_file("acl.jsonl", ACL_JSONL)?;
+    loader.load_file("eir.jsonl", EIR_JSONL)?;
+    loader.load_file("l2cap_signaling.jsonl", L2CAP_SIGNALING_JSONL)?;
+    loader.load_file("l2cap_stack.jsonl", L2CAP_STACK_JSONL)?;
+    loader.load_file("sdp_elements.jsonl", SDP_ELEMENTS_JSONL)?;
+    loader.load_file("sdp_pdus.jsonl", SDP_PDUS_JSONL)?;
+    loader.load_file("sdp_server.jsonl", SDP_SERVER_JSONL)?;
+    Ok(loader.corpus)
+}
+
+/// An HCI command encoding vector.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HciCommandVector {
+    /// Stable vector identifier.
+    pub id: String,
+    /// Provenance description.
+    pub source: String,
+    /// Human-readable description.
+    pub description: String,
+    /// `hci::Command` variant name.
+    pub command: String,
+    /// Expected 16-bit opcode.
+    pub opcode: u16,
+    /// Command arguments used to construct the typed value.
+    pub arguments: Json,
+    /// Expected raw parameter bytes.
+    pub parameters: Vec<u8>,
+    /// Expected complete HCI command packet.
+    pub packet: Vec<u8>,
+}
+
+impl HciCommandVector {
+    /// Returns an argument, panicking with the vector id when it is absent.
+    pub fn argument(&self, key: &str) -> &Json {
+        self.arguments
+            .get(key)
+            .unwrap_or_else(|| panic!("vector {} is missing argument `{key}`", self.id))
+    }
+
+    /// Returns an unsigned integer argument.
+    pub fn arg_u64(&self, key: &str) -> u64 {
+        value_u64(
+            Ctx {
+                file: "vector",
+                line: 0,
+            },
+            self.argument(key),
+            key,
+        )
+        .unwrap_or_else(|error| panic!("vector {}: {error}", self.id))
+    }
+
+    /// Returns an 8-bit unsigned integer argument.
+    pub fn arg_u8(&self, key: &str) -> u8 {
+        self.arg_u64(key)
+            .try_into()
+            .unwrap_or_else(|_| panic!("vector {}: argument `{key}` is not a u8", self.id))
+    }
+
+    /// Returns a 16-bit unsigned integer argument.
+    pub fn arg_u16(&self, key: &str) -> u16 {
+        self.arg_u64(key)
+            .try_into()
+            .unwrap_or_else(|_| panic!("vector {}: argument `{key}` is not a u16", self.id))
+    }
+
+    /// Returns a 32-bit unsigned integer argument.
+    pub fn arg_u32(&self, key: &str) -> u32 {
+        self.arg_u64(key)
+            .try_into()
+            .unwrap_or_else(|_| panic!("vector {}: argument `{key}` is not a u32", self.id))
+    }
+
+    /// Returns a boolean argument.
+    pub fn arg_bool(&self, key: &str) -> bool {
+        self.argument(key)
+            .as_bool()
+            .unwrap_or_else(|| panic!("vector {}: argument `{key}` is not a boolean", self.id))
+    }
+
+    /// Returns a string argument.
+    pub fn arg_str(&self, key: &str) -> &str {
+        self.argument(key)
+            .as_str()
+            .unwrap_or_else(|| panic!("vector {}: argument `{key}` is not a string", self.id))
+    }
+
+    /// Returns a hex-byte-string argument.
+    pub fn arg_bytes(&self, key: &str) -> Vec<u8> {
+        decode_hex(self.arg_str(key))
+            .unwrap_or_else(|error| panic!("vector {}: argument `{key}`: {error}", self.id))
+    }
+
+    /// Returns a fixed-size hex-byte-string argument.
+    pub fn arg_array<const N: usize>(&self, key: &str) -> [u8; N] {
+        let bytes = self.arg_bytes(key);
+        bytes.try_into().unwrap_or_else(|_| {
+            panic!(
+                "vector {}: argument `{key}` must contain {N} bytes",
+                self.id
+            )
+        })
+    }
+
+    /// Returns a BD_ADDR argument in HCI wire order.
+    pub fn arg_bd_addr(&self, key: &str) -> [u8; 6] {
+        decode_bd_addr(self.arg_str(key))
+            .unwrap_or_else(|error| panic!("vector {}: argument `{key}`: {error}", self.id))
+    }
+}
+
+/// An HCI event decoding vector.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HciEventVector {
+    /// Stable vector identifier.
+    pub id: String,
+    /// Provenance description.
+    pub source: String,
+    /// Human-readable description.
+    pub description: String,
+    /// `hci::HciEvent` variant name, or `Unknown` for an ignored event code.
+    pub event: String,
+    /// HCI event code.
+    pub code: u8,
+    /// Raw event parameter bytes.
+    pub params: Vec<u8>,
+    /// Expected parsing outcome.
+    pub outcome: EventOutcome,
+}
+
+/// The expected result of parsing an event vector.
+#[allow(clippy::large_enum_variant)] // Test-only corpus type; boxing would obscure the schema.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EventOutcome {
+    /// The event parses successfully with these fields.
+    Parsed(EventExpect),
+    /// The event code is unknown and parsing returns `Ok(None)`.
+    Ignored,
+    /// The event parameters are malformed and parsing returns `Malformed`.
+    Malformed,
+}
+
+/// Expected decoded fields for an HCI event vector.
+///
+/// The event tag selects the variant; fields that do not apply to that variant
+/// are absent. Loader validation ensures that the fields required by each
+/// variant are present and that no unknown fields appear.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EventExpect {
+    /// Completion or command status.
+    pub status: Option<u8>,
+    /// Connection handle.
+    pub handle: Option<u16>,
+    /// BD_ADDR in HCI wire order.
+    pub address: Option<[u8; 6]>,
+    /// Class of Device.
+    pub class_of_device: Option<u32>,
+    /// HCI link type value.
+    pub link_type: Option<u8>,
+    /// Whether encryption is enabled.
+    pub encryption_enabled: Option<bool>,
+    /// Disconnect reason.
+    pub reason: Option<u8>,
+    /// Remote name bytes (truncated at the first NUL).
+    pub name: Option<Vec<u8>>,
+    /// Whether encryption is enabled after a change.
+    pub enabled: Option<bool>,
+    /// Encryption key size for the v2 event.
+    pub key_size: Option<u8>,
+    /// Eight LMP feature octets.
+    pub features: Option<[u8; 8]>,
+    /// Extended feature page number.
+    pub page_number: Option<u8>,
+    /// Maximum extended feature page number.
+    pub max_page_number: Option<u8>,
+    /// LMP version.
+    pub version: Option<u8>,
+    /// Manufacturer identifier.
+    pub manufacturer: Option<u16>,
+    /// LMP subversion.
+    pub subversion: Option<u16>,
+    /// Role value.
+    pub role: Option<u8>,
+    /// Number of HCI command packets the controller can accept.
+    pub num_hci_command_packets: Option<u8>,
+    /// Command opcode.
+    pub opcode: Option<u16>,
+    /// Command Complete return parameters.
+    pub return_params: Option<Vec<u8>>,
+    /// Inquiry response records.
+    pub records: Option<Vec<InquiryRecordExpect>>,
+    /// Per-handle completed packet counts.
+    pub handles: Option<Vec<CompletedPacketExpect>>,
+    /// Link key octets.
+    pub key: Option<[u8; 16]>,
+    /// Link key type.
+    pub key_type: Option<u8>,
+    /// Peer IO capability value.
+    pub io_capability: Option<u8>,
+    /// OOB data present flags.
+    pub oob_data_present: Option<u8>,
+    /// Authentication requirements.
+    pub authentication_requirements: Option<u8>,
+    /// Numeric comparison value.
+    pub numeric_value: Option<u32>,
+    /// Passkey value.
+    pub passkey: Option<u32>,
+    /// Keypress notification type.
+    pub notification_type: Option<u8>,
+    /// Hardware error code.
+    pub error_code: Option<u8>,
+    /// Page scan repetition mode.
+    pub page_scan_repetition_mode: Option<u8>,
+    /// Clock offset.
+    pub clock_offset: Option<u16>,
+    /// RSSI value.
+    pub rssi: Option<i8>,
+    /// Extended inquiry response bytes.
+    pub eir: Option<Vec<u8>>,
+}
+
+/// Expected fields for one inquiry response record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InquiryRecordExpect {
+    /// BD_ADDR in HCI wire order.
+    pub address: [u8; 6],
+    /// Page scan repetition mode.
+    pub page_scan_repetition_mode: u8,
+    /// Class of Device.
+    pub class_of_device: u32,
+    /// Clock offset.
+    pub clock_offset: u16,
+    /// RSSI, for `Inquiry Result with RSSI`.
+    pub rssi: Option<i8>,
+}
+
+/// Expected fields for one completed-packet entry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompletedPacketExpect {
+    /// Connection handle.
+    pub handle: u16,
+    /// Completed packet count.
+    pub count: u16,
+}
+
+/// An ACL header encoding vector.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AclHeaderVector {
+    /// Stable vector identifier.
+    pub id: String,
+    /// Provenance description.
+    pub source: String,
+    /// Human-readable description.
+    pub description: String,
+    /// Connection handle.
+    pub handle: u16,
+    /// Packet-boundary flag.
+    pub pb: PbName,
+    /// Broadcast flag.
+    pub bc: BcName,
+    /// Declared payload length.
+    pub data_len: u16,
+    /// Expected four-byte header.
+    pub packet: Vec<u8>,
+}
+
+/// The packet-boundary flag names used in the corpus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum PbName {
+    /// First non-automatically-flushable fragment.
+    FirstNonFlushable,
+    /// Continuing fragment.
+    Continuing,
+    /// First automatically-flushable fragment.
+    FirstFlushable,
+    /// Complete L2CAP PDU.
+    Complete,
+}
+
+impl PbName {
+    /// Returns the two flag bits.
+    pub const fn bits(self) -> u8 {
+        match self {
+            Self::FirstNonFlushable => 0b00,
+            Self::Continuing => 0b01,
+            Self::FirstFlushable => 0b10,
+            Self::Complete => 0b11,
+        }
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        Some(match value {
+            "FirstNonFlushable" => Self::FirstNonFlushable,
+            "Continuing" => Self::Continuing,
+            "FirstFlushable" => Self::FirstFlushable,
+            "Complete" => Self::Complete,
+            _ => return None,
+        })
+    }
+}
+
+/// The broadcast flag names used in the corpus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum BcName {
+    /// Point-to-point.
+    PointToPoint,
+    /// Active peripheral broadcast.
+    ActivePeripheral,
+    /// Piconet broadcast.
+    Piconet,
+    /// Reserved value.
+    Reserved,
+}
+
+impl BcName {
+    /// Returns the two flag bits.
+    pub const fn bits(self) -> u8 {
+        match self {
+            Self::PointToPoint => 0b00,
+            Self::ActivePeripheral => 0b01,
+            Self::Piconet => 0b10,
+            Self::Reserved => 0b11,
+        }
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        Some(match value {
+            "PointToPoint" => Self::PointToPoint,
+            "ActivePeripheral" => Self::ActivePeripheral,
+            "Piconet" => Self::Piconet,
+            "Reserved" => Self::Reserved,
+            _ => return None,
+        })
+    }
+}
+
+/// An ACL packet decoding vector.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AclPacketVector {
+    /// Stable vector identifier.
+    pub id: String,
+    /// Provenance description.
+    pub source: String,
+    /// Human-readable description.
+    pub description: String,
+    /// Complete packet bytes.
+    pub packet: Vec<u8>,
+    /// Expected parsing outcome.
+    pub outcome: AclOutcome,
+}
+
+/// The expected result of parsing an ACL packet vector.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AclOutcome {
+    /// The packet parses successfully.
+    Parsed(AclPacketExpect),
+    /// The packet is truncated or otherwise malformed.
+    Malformed,
+}
+
+/// Expected fields for a parsed ACL packet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AclPacketExpect {
+    /// Connection handle.
+    pub handle: u16,
+    /// Packet-boundary flag.
+    pub pb: PbName,
+    /// Broadcast flag.
+    pub bc: BcName,
+    /// Declared payload bytes.
+    pub data: Vec<u8>,
+}
+
+/// An EIR decoding vector.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EirVector {
+    /// Stable vector identifier.
+    pub id: String,
+    /// Provenance description.
+    pub source: String,
+    /// Human-readable description.
+    pub description: String,
+    /// Raw EIR bytes.
+    pub raw: Vec<u8>,
+    /// Expected decoding results.
+    pub expect: EirExpect,
+}
+
+/// Expected EIR decoding results.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EirExpect {
+    /// Complete list of parsed length-type-value records.
+    pub records: Vec<EirRecordExpect>,
+    /// Flags value.
+    pub flags: Option<u8>,
+    /// Complete or shortened local name bytes.
+    pub local_name: Option<Vec<u8>>,
+    /// Transmit power level.
+    pub tx_power: Option<i8>,
+    /// Class of Device.
+    pub class_of_device: Option<u32>,
+    /// 16-bit service UUIDs.
+    pub service_uuids16: Vec<u16>,
+    /// 32-bit service UUIDs.
+    pub service_uuids32: Vec<u32>,
+    /// 128-bit service UUIDs.
+    pub service_uuids128: Vec<[u8; 16]>,
+    /// First service-data entry.
+    pub service_data: Option<(u16, Vec<u8>)>,
+    /// First manufacturer-specific payload.
+    pub manufacturer_data: Option<Vec<u8>>,
+}
+
+/// One expected EIR length-type-value record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EirRecordExpect {
+    /// Record data type.
+    pub data_type: u8,
+    /// Record payload bytes.
+    pub data: Vec<u8>,
+}
+
+/// An L2CAP signaling command encoding vector.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct L2capSignalEncodeVector {
+    /// Stable vector identifier.
+    pub id: String,
+    /// Provenance description.
+    pub source: String,
+    /// Human-readable description.
+    pub description: String,
+    /// Signaling command code.
+    pub code: u8,
+    /// Transaction identifier.
+    pub identifier: u8,
+    /// Command data bytes.
+    pub data: Vec<u8>,
+    /// Expected complete signaling PDU.
+    pub packet: Vec<u8>,
+}
+
+/// An L2CAP signaling PDU decoding vector.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct L2capSignalDecodeVector {
+    /// Stable vector identifier.
+    pub id: String,
+    /// Provenance description.
+    pub source: String,
+    /// Human-readable description.
+    pub description: String,
+    /// Complete signaling PDU bytes.
+    pub packet: Vec<u8>,
+    /// Expected decoding outcome.
+    pub outcome: L2capDecodeOutcome,
+}
+
+/// The expected result of decoding an L2CAP signaling PDU.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum L2capDecodeOutcome {
+    /// Every command in the PDU, in order.
+    Parsed(Vec<L2capCommandExpect>),
+    /// The PDU is truncated or otherwise malformed.
+    Malformed,
+}
+
+/// One expected signaling command.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct L2capCommandExpect {
+    /// Signaling command code.
+    pub code: u8,
+    /// Transaction identifier.
+    pub identifier: u8,
+    /// Command data bytes.
+    pub data: Vec<u8>,
+}
+
+/// An L2CAP configuration-option decoding vector.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct L2capConfigVector {
+    /// Stable vector identifier.
+    pub id: String,
+    /// Provenance description.
+    pub source: String,
+    /// Human-readable description.
+    pub description: String,
+    /// Raw configuration-option bytes.
+    pub options: Vec<u8>,
+    /// Expected decoding outcome.
+    pub outcome: L2capConfigOutcome,
+}
+
+/// The expected result of decoding L2CAP configuration options.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum L2capConfigOutcome {
+    /// The options were accepted, rejected, or ignored as described.
+    Parsed {
+        /// Peer receive MTU, when the MTU option was accepted.
+        mtu: Option<u16>,
+        /// Configuration response result code.
+        result: u16,
+        /// Option bytes echoed in the response.
+        echo: Vec<u8>,
+    },
+    /// The option list is structurally malformed.
+    Malformed,
+}
+
+/// The preconditions used by an L2CAP stack vector.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum L2capScenario {
+    /// An ACL link with no registered PSM and no channels.
+    Connected,
+    /// An ACL link with PSM `0x1001` registered for automatic acceptance.
+    AutoAcceptPsm,
+    /// An ACL link with PSM `0x1001` registered for manual acceptance.
+    ManualAcceptPsm,
+    /// An inbound channel in the configuration state.
+    InboundChannel,
+    /// An inbound channel that has completed configuration.
+    InboundOpen,
+    /// An outbound channel waiting for a Connection Response.
+    OutboundChannel,
+}
+
+impl L2capScenario {
+    fn parse(value: &str) -> Option<Self> {
+        Some(match value {
+            "connected" => Self::Connected,
+            "auto_accept_psm" => Self::AutoAcceptPsm,
+            "manual_accept_psm" => Self::ManualAcceptPsm,
+            "inbound_channel" => Self::InboundChannel,
+            "inbound_open" => Self::InboundOpen,
+            "outbound_channel" => Self::OutboundChannel,
+            _ => return None,
+        })
+    }
+}
+
+/// A stack-level L2CAP signaling exchange.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct L2capStackVector {
+    /// Stable vector identifier.
+    pub id: String,
+    /// Provenance description.
+    pub source: String,
+    /// Human-readable description.
+    pub description: String,
+    /// Preconditions applied before the injected PDU.
+    pub scenario: L2capScenario,
+    /// Complete L2CAP PDU delivered to the stack.
+    pub inject: Vec<u8>,
+    /// Expected stack behaviour.
+    pub expect: L2capStackExpect,
+}
+
+/// Expected behaviour for a stack-level L2CAP vector.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct L2capStackExpect {
+    /// Outgoing L2CAP PDUs, in order.
+    pub responses: Vec<Vec<u8>>,
+    /// Whether ingress must report a malformed PDU.
+    pub malformed: bool,
+    /// Expected protocol-error count.
+    pub protocol_errors: u32,
+    /// Expected L2CAP event tags, in order.
+    pub events: Vec<String>,
+}
+
+/// A declarative SDP data-element value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SdpValue {
+    /// Null value.
+    Nil,
+    /// Unsigned integer.
+    Uint(u64),
+    /// Signed integer.
+    Int(i64),
+    /// 16-bit UUID.
+    Uuid16(u16),
+    /// 32-bit UUID.
+    Uuid32(u32),
+    /// 128-bit UUID in big-endian byte order.
+    Uuid128([u8; 16]),
+    /// Text bytes.
+    Text(Vec<u8>),
+    /// Boolean.
+    Bool(bool),
+    /// Sequence of values.
+    Sequence(Vec<SdpValue>),
+    /// Alternative of values.
+    Alternative(Vec<SdpValue>),
+    /// URL bytes.
+    Url(Vec<u8>),
+}
+
+impl SdpValue {
+    /// Returns the SDP type name used by the corpus.
+    pub const fn type_name(&self) -> &'static str {
+        match self {
+            Self::Nil => "Nil",
+            Self::Uint(_) => "Uint",
+            Self::Int(_) => "Int",
+            Self::Uuid16(_) | Self::Uuid32(_) | Self::Uuid128(_) => "Uuid",
+            Self::Text(_) => "Text",
+            Self::Bool(_) => "Bool",
+            Self::Sequence(_) => "Sequence",
+            Self::Alternative(_) => "Alternative",
+            Self::Url(_) => "Url",
+        }
+    }
+}
+
+/// The optional traversal limits asserted for an element vector.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SdpElementLimits {
+    /// Expected number of successful nested-sequence traversals.
+    pub sequence_depth: Option<u8>,
+    /// Expected number of elements yielded by the top-level sequence iterator.
+    pub elements: Option<usize>,
+}
+
+/// An SDP data-element encoding or decoding vector.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SdpElementVector {
+    /// Stable vector identifier.
+    pub id: String,
+    /// Provenance description.
+    pub source: String,
+    /// Human-readable description.
+    pub description: String,
+    /// Expected or supplied encoding.
+    pub bytes: Vec<u8>,
+    /// Declarative value, absent for malformed vectors.
+    pub value: Option<SdpValue>,
+    /// Whether the value's canonical encoding must equal `bytes`.
+    pub check_encode: bool,
+    /// Whether decoding `bytes` must fail.
+    pub malformed: bool,
+    /// Optional traversal-limit assertions.
+    pub limits: SdpElementLimits,
+}
+
+/// A compact or 128-bit UUID in an SDP request vector.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SdpUuid {
+    /// 16-bit UUID.
+    Uuid16(u16),
+    /// 32-bit UUID.
+    Uuid32(u32),
+    /// 128-bit UUID in big-endian byte order.
+    Uuid128([u8; 16]),
+}
+
+/// An attribute ID or range in an SDP request vector.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SdpAttributeRange {
+    /// First attribute ID.
+    pub start: u16,
+    /// Last attribute ID, inclusive.
+    pub end: u16,
+}
+
+/// A declarative SDP request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SdpRequestExpect {
+    /// Service Search request.
+    ServiceSearch {
+        /// Search pattern.
+        pattern: Vec<SdpUuid>,
+        /// Maximum number of records.
+        max_records: u16,
+        /// Continuation state.
+        continuation: Vec<u8>,
+    },
+    /// Service Attribute request.
+    ServiceAttribute {
+        /// Service record handle.
+        record_handle: u32,
+        /// Maximum attribute byte count.
+        max_bytes: u16,
+        /// Requested attribute IDs and ranges.
+        attributes: Vec<SdpAttributeRange>,
+        /// Continuation state.
+        continuation: Vec<u8>,
+    },
+    /// Service Search Attribute request.
+    ServiceSearchAttribute {
+        /// Search pattern.
+        pattern: Vec<SdpUuid>,
+        /// Maximum attribute byte count.
+        max_bytes: u16,
+        /// Requested attribute IDs and ranges.
+        attributes: Vec<SdpAttributeRange>,
+        /// Continuation state.
+        continuation: Vec<u8>,
+    },
+}
+
+impl SdpRequestExpect {
+    /// Returns the SDP PDU identifier for this request.
+    pub const fn pdu_id(&self) -> u8 {
+        match self {
+            Self::ServiceSearch { .. } => 0x02,
+            Self::ServiceAttribute { .. } => 0x04,
+            Self::ServiceSearchAttribute { .. } => 0x06,
+        }
+    }
+}
+
+/// An SDP request encoding vector.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SdpRequestVector {
+    /// Stable vector identifier.
+    pub id: String,
+    /// Provenance description.
+    pub source: String,
+    /// Human-readable description.
+    pub description: String,
+    /// Transaction identifier.
+    pub transaction_id: u16,
+    /// Declarative request.
+    pub request: SdpRequestExpect,
+    /// Expected complete PDU.
+    pub bytes: Vec<u8>,
+}
+
+/// One attribute in an SDP response vector.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SdpAttributeExpect {
+    /// Attribute ID.
+    pub id: u16,
+    /// Attribute value.
+    pub value: SdpValue,
+}
+
+/// A declarative SDP response.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SdpResponseExpect {
+    /// Service Search response.
+    ServiceSearch {
+        /// Total number of matching records.
+        total_records: u16,
+        /// Record handles in this response.
+        handles: Vec<u32>,
+        /// Continuation state.
+        continuation: Vec<u8>,
+    },
+    /// Service Attribute response.
+    ServiceAttribute {
+        /// Returned attributes.
+        attributes: Vec<SdpAttributeExpect>,
+        /// Continuation state.
+        continuation: Vec<u8>,
+    },
+    /// Service Search Attribute response.
+    ServiceSearchAttribute {
+        /// Returned attribute lists, one per record.
+        records: Vec<Vec<SdpAttributeExpect>>,
+        /// Continuation state.
+        continuation: Vec<u8>,
+    },
+    /// Error response.
+    Error {
+        /// Error variant name.
+        error: String,
+        /// Additional information bytes.
+        info: Vec<u8>,
+    },
+}
+
+impl SdpResponseExpect {
+    /// Returns the SDP PDU identifier for this response.
+    pub const fn pdu_id(&self) -> u8 {
+        match self {
+            Self::ServiceSearch { .. } => 0x03,
+            Self::ServiceAttribute { .. } => 0x05,
+            Self::ServiceSearchAttribute { .. } => 0x07,
+            Self::Error { .. } => 0x01,
+        }
+    }
+}
+
+/// An SDP response encoding and decoding vector.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SdpResponseVector {
+    /// Stable vector identifier.
+    pub id: String,
+    /// Provenance description.
+    pub source: String,
+    /// Human-readable description.
+    pub description: String,
+    /// Transaction identifier.
+    pub transaction_id: u16,
+    /// Declarative response.
+    pub response: SdpResponseExpect,
+    /// Expected complete PDU.
+    pub bytes: Vec<u8>,
+}
+
+/// A scripted SDP server exchange.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SdpServerVector {
+    /// Stable vector identifier.
+    pub id: String,
+    /// Provenance description.
+    pub source: String,
+    /// Human-readable description.
+    pub description: String,
+    /// Request PDUs, in order.
+    pub requests: Vec<Vec<u8>>,
+    /// Expected response PDUs, one per request.
+    pub responses: Vec<Vec<u8>>,
+}
+
+#[derive(Default)]
+struct Loader {
+    corpus: Corpus,
+    ids: HashSet<String>,
+}
+
+#[derive(Clone, Copy)]
+struct Ctx {
+    file: &'static str,
+    line: usize,
+}
+
+impl Ctx {
+    fn err(self, message: impl Into<String>) -> LoadError {
+        LoadError {
+            file: self.file,
+            line: self.line,
+            message: message.into(),
+        }
+    }
+}
+
+impl Loader {
+    fn load_file(&mut self, file: &'static str, contents: &'static str) -> Result<(), LoadError> {
+        for (index, line) in contents.lines().enumerate() {
+            let ctx = Ctx {
+                file,
+                line: index + 1,
+            };
+            if line.trim().is_empty() {
+                continue;
+            }
+            let value = json::parse(line).map_err(|error| ctx.err(error.to_string()))?;
+            self.load_vector(ctx, &value)?;
+        }
+        Ok(())
+    }
+
+    fn load_vector(&mut self, ctx: Ctx, value: &Json) -> Result<(), LoadError> {
+        let object = value
+            .as_object()
+            .ok_or_else(|| ctx.err("vector must be a JSON object"))?;
+        let id = required_string(ctx, object, "id")?;
+        if id.is_empty() {
+            return Err(ctx.err("`id` must not be empty"));
+        }
+        if !self.ids.insert(id.clone()) {
+            return Err(ctx.err(format!("duplicate vector id `{id}`")));
+        }
+        let source = required_string(ctx, object, "source")?;
+        if source.is_empty() {
+            return Err(ctx.err("`source` must not be empty"));
+        }
+        let description = optional_string(ctx, object, "description")?.unwrap_or_default();
+        let kind = required_string(ctx, object, "kind")?;
+
+        match kind.as_str() {
+            "hci_command_encode" => {
+                check_known_keys(
+                    ctx,
+                    object,
+                    &[
+                        "id",
+                        "kind",
+                        "source",
+                        "description",
+                        "command",
+                        "opcode",
+                        "arguments",
+                        "parameters",
+                        "packet",
+                    ],
+                )?;
+                let command = required_string(ctx, object, "command")?;
+                let opcode = required_u16(ctx, object, "opcode")?;
+                let arguments = required(ctx, object, "arguments")?.clone();
+                let arguments_object = arguments
+                    .as_object()
+                    .ok_or_else(|| ctx.err("`arguments` must be an object"))?;
+                let argument_keys = command_argument_keys(&command)
+                    .ok_or_else(|| ctx.err(format!("unknown command variant `{command}`")))?;
+                check_known_keys(ctx, arguments_object, argument_keys)?;
+                for key in argument_keys {
+                    if !arguments_object.iter().any(|(name, _)| name == key) {
+                        return Err(ctx.err(format!("missing command argument `{key}`")));
+                    }
+                }
+
+                let parameters = required_bytes(ctx, object, "parameters")?;
+                let packet = required_bytes(ctx, object, "packet")?;
+                validate_command_packet(ctx, opcode, &parameters, &packet)?;
+
+                self.corpus.hci_commands.push(HciCommandVector {
+                    id,
+                    source,
+                    description,
+                    command,
+                    opcode,
+                    arguments,
+                    parameters,
+                    packet,
+                });
+            }
+            "hci_event_decode" => {
+                check_known_keys(
+                    ctx,
+                    object,
+                    &[
+                        "id",
+                        "kind",
+                        "source",
+                        "description",
+                        "event",
+                        "code",
+                        "params",
+                        "outcome",
+                        "expect",
+                    ],
+                )?;
+                let event = required_string(ctx, object, "event")?;
+                let code = required_u8(ctx, object, "code")?;
+                let params = required_bytes(ctx, object, "params")?;
+                let outcome_name =
+                    optional_string(ctx, object, "outcome")?.unwrap_or_else(|| "parsed".into());
+                let expect = optional(object, "expect");
+
+                let outcome = match outcome_name.as_str() {
+                    "parsed" => {
+                        let schema = event_expect_schema(&event).ok_or_else(|| {
+                            ctx.err(format!("unknown HCI event variant `{event}`"))
+                        })?;
+                        let expect = expect
+                            .ok_or_else(|| ctx.err("parsed event vectors require `expect`"))?;
+                        let expect_object = expect
+                            .as_object()
+                            .ok_or_else(|| ctx.err("`expect` must be an object"))?;
+                        check_known_keys(ctx, expect_object, schema.allowed)?;
+                        for key in schema.required {
+                            if !expect_object.iter().any(|(name, _)| name == key) {
+                                return Err(ctx.err(format!("missing expected field `{key}`")));
+                            }
+                        }
+                        if event == "RemoteNameRequestComplete" {
+                            let names = expect_object
+                                .iter()
+                                .filter(|(name, _)| name == "name" || name == "name_hex")
+                                .count();
+                            if names != 1 {
+                                return Err(ctx.err(
+                                    "RemoteNameRequestComplete requires exactly one of `name` or `name_hex`",
+                                ));
+                            }
+                        }
+                        EventOutcome::Parsed(EventExpect::parse(ctx, expect_object)?)
+                    }
+                    "malformed" => {
+                        event_expect_schema(&event).ok_or_else(|| {
+                            ctx.err(format!("unknown HCI event variant `{event}`"))
+                        })?;
+                        if expect.is_some() {
+                            return Err(ctx.err("malformed vectors must not contain `expect`"));
+                        }
+                        EventOutcome::Malformed
+                    }
+                    "ignored" => {
+                        if event != "Unknown" {
+                            return Err(ctx.err("ignored vectors must use the event tag `Unknown`"));
+                        }
+                        if expect.is_some() {
+                            return Err(ctx.err("ignored vectors must not contain `expect`"));
+                        }
+                        EventOutcome::Ignored
+                    }
+                    other => {
+                        return Err(ctx.err(format!(
+                            "unknown `outcome` value `{other}` (expected parsed, malformed, or ignored)"
+                        )));
+                    }
+                };
+
+                self.corpus.hci_events.push(HciEventVector {
+                    id,
+                    source,
+                    description,
+                    event,
+                    code,
+                    params,
+                    outcome,
+                });
+            }
+            "acl_header_encode" => {
+                check_known_keys(
+                    ctx,
+                    object,
+                    &[
+                        "id",
+                        "kind",
+                        "source",
+                        "description",
+                        "handle",
+                        "pb",
+                        "bc",
+                        "data_len",
+                        "packet",
+                    ],
+                )?;
+                let handle = required_u16(ctx, object, "handle")?;
+                if handle > 0x0fff {
+                    return Err(ctx.err("`handle` must fit in 12 bits"));
+                }
+                let pb_name = required_string(ctx, object, "pb")?;
+                let pb = PbName::parse(&pb_name)
+                    .ok_or_else(|| ctx.err(format!("unknown packet-boundary flag `{pb_name}`")))?;
+                let bc_name = required_string(ctx, object, "bc")?;
+                let bc = BcName::parse(&bc_name)
+                    .ok_or_else(|| ctx.err(format!("unknown broadcast flag `{bc_name}`")))?;
+                let data_len = required_u16(ctx, object, "data_len")?;
+                let packet = required_fixed::<4>(ctx, object, "packet")?;
+
+                let raw = handle | (u16::from(pb.bits()) << 12) | (u16::from(bc.bits()) << 14);
+                if u16::from_le_bytes([packet[0], packet[1]]) != raw {
+                    return Err(ctx.err("header packet does not match handle/pb/bc"));
+                }
+                if u16::from_le_bytes([packet[2], packet[3]]) != data_len {
+                    return Err(ctx.err("header packet does not match data_len"));
+                }
+
+                self.corpus.acl_headers.push(AclHeaderVector {
+                    id,
+                    source,
+                    description,
+                    handle,
+                    pb,
+                    bc,
+                    data_len,
+                    packet: packet.to_vec(),
+                });
+            }
+            "acl_packet_decode" => {
+                check_known_keys(
+                    ctx,
+                    object,
+                    &[
+                        "id",
+                        "kind",
+                        "source",
+                        "description",
+                        "packet",
+                        "outcome",
+                        "expect",
+                    ],
+                )?;
+                let packet = required_bytes(ctx, object, "packet")?;
+                let outcome_name =
+                    optional_string(ctx, object, "outcome")?.unwrap_or_else(|| "parsed".into());
+                let expect = optional(object, "expect");
+                let outcome = match outcome_name.as_str() {
+                    "parsed" => {
+                        let expect =
+                            expect.ok_or_else(|| ctx.err("parsed ACL vectors require `expect`"))?;
+                        let expect_object = expect
+                            .as_object()
+                            .ok_or_else(|| ctx.err("`expect` must be an object"))?;
+                        check_known_keys(ctx, expect_object, &["handle", "pb", "bc", "data"])?;
+                        for key in ["handle", "pb", "bc", "data"] {
+                            if !expect_object.iter().any(|(name, _)| name == key) {
+                                return Err(ctx.err(format!("missing expected field `{key}`")));
+                            }
+                        }
+                        let parsed = AclPacketExpect::parse(ctx, expect_object)?;
+                        validate_acl_packet(ctx, &packet, &parsed)?;
+                        AclOutcome::Parsed(parsed)
+                    }
+                    "malformed" => {
+                        if expect.is_some() {
+                            return Err(ctx.err("malformed vectors must not contain `expect`"));
+                        }
+                        AclOutcome::Malformed
+                    }
+                    other => {
+                        return Err(ctx.err(format!(
+                            "unknown `outcome` value `{other}` (expected parsed or malformed)"
+                        )));
+                    }
+                };
+
+                self.corpus.acl_packets.push(AclPacketVector {
+                    id,
+                    source,
+                    description,
+                    packet,
+                    outcome,
+                });
+            }
+            "eir_decode" => {
+                check_known_keys(
+                    ctx,
+                    object,
+                    &["id", "kind", "source", "description", "raw", "expect"],
+                )?;
+                let raw = required_bytes(ctx, object, "raw")?;
+                let expect = required(ctx, object, "expect")?;
+                let expect_object = expect
+                    .as_object()
+                    .ok_or_else(|| ctx.err("`expect` must be an object"))?;
+                self.corpus.eir.push(EirVector {
+                    id,
+                    source,
+                    description,
+                    raw,
+                    expect: EirExpect::parse(ctx, expect_object)?,
+                });
+            }
+            "l2cap_signal_encode" => {
+                check_known_keys(
+                    ctx,
+                    object,
+                    &[
+                        "id",
+                        "kind",
+                        "source",
+                        "description",
+                        "code",
+                        "identifier",
+                        "data",
+                        "packet",
+                    ],
+                )?;
+                let code = required_u8(ctx, object, "code")?;
+                let identifier = required_u8(ctx, object, "identifier")?;
+                let data = required_bytes(ctx, object, "data")?;
+                let packet = required_bytes(ctx, object, "packet")?;
+                validate_signal_packet(ctx, code, identifier, &data, &packet)?;
+
+                self.corpus
+                    .l2cap_signal_encode
+                    .push(L2capSignalEncodeVector {
+                        id,
+                        source,
+                        description,
+                        code,
+                        identifier,
+                        data,
+                        packet,
+                    });
+            }
+            "l2cap_signal_decode" => {
+                check_known_keys(
+                    ctx,
+                    object,
+                    &[
+                        "id",
+                        "kind",
+                        "source",
+                        "description",
+                        "packet",
+                        "outcome",
+                        "commands",
+                    ],
+                )?;
+                let packet = required_bytes(ctx, object, "packet")?;
+                let outcome_name =
+                    optional_string(ctx, object, "outcome")?.unwrap_or_else(|| "parsed".into());
+                let commands = optional(object, "commands");
+                let outcome = match outcome_name.as_str() {
+                    "parsed" => {
+                        let commands = commands.ok_or_else(|| {
+                            ctx.err("parsed signaling vectors require `commands`")
+                        })?;
+                        let commands = parse_signal_commands(ctx, &packet, commands)?;
+                        L2capDecodeOutcome::Parsed(commands)
+                    }
+                    "malformed" => {
+                        if commands.is_some() {
+                            return Err(
+                                ctx.err("malformed signaling vectors must not contain `commands`")
+                            );
+                        }
+                        L2capDecodeOutcome::Malformed
+                    }
+                    other => {
+                        return Err(ctx.err(format!(
+                            "unknown `outcome` value `{other}` (expected parsed or malformed)"
+                        )));
+                    }
+                };
+
+                self.corpus
+                    .l2cap_signal_decode
+                    .push(L2capSignalDecodeVector {
+                        id,
+                        source,
+                        description,
+                        packet,
+                        outcome,
+                    });
+            }
+            "l2cap_config" => {
+                check_known_keys(
+                    ctx,
+                    object,
+                    &[
+                        "id",
+                        "kind",
+                        "source",
+                        "description",
+                        "options",
+                        "outcome",
+                        "expect",
+                    ],
+                )?;
+                let options = required_bytes(ctx, object, "options")?;
+                let outcome_name =
+                    optional_string(ctx, object, "outcome")?.unwrap_or_else(|| "parsed".into());
+                let expect = optional(object, "expect");
+                let outcome = match outcome_name.as_str() {
+                    "parsed" => {
+                        let expect = expect.ok_or_else(|| {
+                            ctx.err("parsed configuration vectors require `expect`")
+                        })?;
+                        let expect = expect
+                            .as_object()
+                            .ok_or_else(|| ctx.err("`expect` must be an object"))?;
+                        check_known_keys(ctx, expect, &["mtu", "result", "echo"])?;
+                        let mtu = optional(expect, "mtu")
+                            .map(|value| u16_value(ctx, value, "mtu"))
+                            .transpose()?;
+                        let result = required_u16(ctx, expect, "result")?;
+                        let echo = optional(expect, "echo")
+                            .map(|value| bytes_value(ctx, value, "echo"))
+                            .transpose()?
+                            .unwrap_or_default();
+                        L2capConfigOutcome::Parsed { mtu, result, echo }
+                    }
+                    "malformed" => {
+                        if expect.is_some() {
+                            return Err(ctx
+                                .err("malformed configuration vectors must not contain `expect`"));
+                        }
+                        L2capConfigOutcome::Malformed
+                    }
+                    other => {
+                        return Err(ctx.err(format!(
+                            "unknown `outcome` value `{other}` (expected parsed or malformed)"
+                        )));
+                    }
+                };
+
+                self.corpus.l2cap_config.push(L2capConfigVector {
+                    id,
+                    source,
+                    description,
+                    options,
+                    outcome,
+                });
+            }
+            "l2cap_stack" => {
+                check_known_keys(
+                    ctx,
+                    object,
+                    &[
+                        "id",
+                        "kind",
+                        "source",
+                        "description",
+                        "scenario",
+                        "inject",
+                        "expect",
+                    ],
+                )?;
+                let scenario_name = required_string(ctx, object, "scenario")?;
+                let scenario = L2capScenario::parse(&scenario_name)
+                    .ok_or_else(|| ctx.err(format!("unknown L2CAP scenario `{scenario_name}`")))?;
+                let inject = required_bytes(ctx, object, "inject")?;
+                let expect = required(ctx, object, "expect")?;
+                let expect = expect
+                    .as_object()
+                    .ok_or_else(|| ctx.err("`expect` must be an object"))?;
+                check_known_keys(
+                    ctx,
+                    expect,
+                    &["responses", "outcome", "protocol_errors", "events"],
+                )?;
+                let responses = required(ctx, expect, "responses")?;
+                let mut parsed_responses = Vec::new();
+                for response in array_value(ctx, responses, "responses")? {
+                    let bytes = bytes_value(ctx, response, "responses")?;
+                    validate_l2cap_pdu(ctx, &bytes)?;
+                    parsed_responses.push(bytes);
+                }
+                let outcome =
+                    optional_string(ctx, expect, "outcome")?.unwrap_or_else(|| "ok".into());
+                let malformed = match outcome.as_str() {
+                    "ok" => false,
+                    "malformed" => true,
+                    other => {
+                        return Err(ctx.err(format!(
+                            "unknown `outcome` value `{other}` (expected ok or malformed)"
+                        )));
+                    }
+                };
+                let protocol_errors = optional(expect, "protocol_errors")
+                    .map(|value| u32_value(ctx, value, "protocol_errors"))
+                    .transpose()?
+                    .unwrap_or(0);
+                let mut events = Vec::new();
+                if let Some(value) = optional(expect, "events") {
+                    for event in array_value(ctx, value, "events")? {
+                        let name = string_value(ctx, event, "events")?;
+                        if !matches!(
+                            name.as_str(),
+                            "ChannelRequest"
+                                | "ChannelOpened"
+                                | "ChannelClosed"
+                                | "L2capData"
+                                | "L2capTxReady"
+                                | "RxOverrun"
+                                | "SecurityRequired"
+                        ) {
+                            return Err(ctx.err(format!("unknown L2CAP event tag `{name}`")));
+                        }
+                        events.push(name);
+                    }
+                }
+
+                if !malformed {
+                    validate_l2cap_pdu(ctx, &inject)?;
+                }
+
+                self.corpus.l2cap_stack.push(L2capStackVector {
+                    id,
+                    source,
+                    description,
+                    scenario,
+                    inject,
+                    expect: L2capStackExpect {
+                        responses: parsed_responses,
+                        malformed,
+                        protocol_errors,
+                        events,
+                    },
+                });
+            }
+            "sdp_element_encode" | "sdp_element_decode" => {
+                check_known_keys(
+                    ctx,
+                    object,
+                    &[
+                        "id",
+                        "kind",
+                        "source",
+                        "description",
+                        "bytes",
+                        "value",
+                        "outcome",
+                        "limits",
+                    ],
+                )?;
+                let bytes = required_bytes(ctx, object, "bytes")?;
+                let check_encode = kind == "sdp_element_encode";
+                let value = optional(object, "value")
+                    .map(|value| parse_sdp_value(ctx, value))
+                    .transpose()?;
+                let limits = match optional(object, "limits") {
+                    Some(value) => {
+                        let limits = value
+                            .as_object()
+                            .ok_or_else(|| ctx.err("`limits` must be an object"))?;
+                        check_known_keys(ctx, limits, &["sequence_depth", "elements"])?;
+                        Some(SdpElementLimits {
+                            sequence_depth: optional(limits, "sequence_depth")
+                                .map(|value| u8_value(ctx, value, "sequence_depth"))
+                                .transpose()?,
+                            elements: optional(limits, "elements")
+                                .map(|value| {
+                                    usize::try_from(value_u64(ctx, value, "elements")?)
+                                        .map_err(|_| ctx.err("`elements` is too large"))
+                                })
+                                .transpose()?,
+                        })
+                    }
+                    None => None,
+                };
+                let outcome =
+                    optional_string(ctx, object, "outcome")?.unwrap_or_else(|| "parsed".into());
+                if outcome == "malformed" {
+                    if value.is_some() {
+                        return Err(ctx.err("malformed element vectors must not contain `value`"));
+                    }
+                    if check_encode {
+                        return Err(ctx.err("encode element vectors cannot be malformed"));
+                    }
+                } else if outcome != "parsed" {
+                    return Err(ctx.err(format!(
+                        "unknown `outcome` value `{outcome}` (expected parsed or malformed)"
+                    )));
+                } else if value.is_none() && limits.is_none() {
+                    return Err(ctx.err("parsed element vectors require `value` or `limits`"));
+                }
+
+                self.corpus.sdp_elements.push(SdpElementVector {
+                    id,
+                    source,
+                    description,
+                    bytes,
+                    value,
+                    check_encode,
+                    malformed: outcome == "malformed",
+                    limits: limits.unwrap_or_default(),
+                });
+            }
+            "sdp_request" => {
+                check_known_keys(
+                    ctx,
+                    object,
+                    &[
+                        "id",
+                        "kind",
+                        "source",
+                        "description",
+                        "transaction_id",
+                        "request",
+                        "bytes",
+                    ],
+                )?;
+                let transaction_id = required_u16(ctx, object, "transaction_id")?;
+                let request = parse_sdp_request(ctx, required(ctx, object, "request")?)?;
+                let bytes = required_bytes(ctx, object, "bytes")?;
+                validate_sdp_pdu(ctx, &bytes, request.pdu_id(), transaction_id)?;
+                self.corpus.sdp_requests.push(SdpRequestVector {
+                    id,
+                    source,
+                    description,
+                    transaction_id,
+                    request,
+                    bytes,
+                });
+            }
+            "sdp_response" => {
+                check_known_keys(
+                    ctx,
+                    object,
+                    &[
+                        "id",
+                        "kind",
+                        "source",
+                        "description",
+                        "transaction_id",
+                        "response",
+                        "bytes",
+                    ],
+                )?;
+                let transaction_id = required_u16(ctx, object, "transaction_id")?;
+                let response = parse_sdp_response(ctx, required(ctx, object, "response")?)?;
+                let bytes = required_bytes(ctx, object, "bytes")?;
+                validate_sdp_pdu(ctx, &bytes, response.pdu_id(), transaction_id)?;
+                self.corpus.sdp_responses.push(SdpResponseVector {
+                    id,
+                    source,
+                    description,
+                    transaction_id,
+                    response,
+                    bytes,
+                });
+            }
+            "sdp_server" => {
+                check_known_keys(
+                    ctx,
+                    object,
+                    &[
+                        "id",
+                        "kind",
+                        "source",
+                        "description",
+                        "requests",
+                        "responses",
+                    ],
+                )?;
+                let requests = required_bytes_array(ctx, object, "requests")?;
+                let responses = required_bytes_array(ctx, object, "responses")?;
+                if requests.len() != responses.len() {
+                    return Err(ctx.err("`requests` and `responses` must have the same length"));
+                }
+                if requests.is_empty() {
+                    return Err(ctx.err("server vectors require at least one request"));
+                }
+                for request in &requests {
+                    if request.len() < 5 {
+                        return Err(ctx.err("SDP request PDU is shorter than the header"));
+                    }
+                }
+                for response in &responses {
+                    if response.len() < 5 {
+                        return Err(ctx.err("SDP response PDU is shorter than the header"));
+                    }
+                }
+                self.corpus.sdp_server.push(SdpServerVector {
+                    id,
+                    source,
+                    description,
+                    requests,
+                    responses,
+                });
+            }
+            other => return Err(ctx.err(format!("unknown vector kind `{other}`"))),
+        }
+
+        Ok(())
+    }
+}
+
+impl EventExpect {
+    fn parse(ctx: Ctx, object: &[(String, Json)]) -> Result<Self, LoadError> {
+        let mut expect = Self::default();
+        for (key, value) in object {
+            match key.as_str() {
+                "status" => expect.status = Some(u8_value(ctx, value, key)?),
+                "handle" => expect.handle = Some(u16_value(ctx, value, key)?),
+                "address" => expect.address = Some(bd_addr_value(ctx, value, key)?),
+                "class_of_device" => {
+                    expect.class_of_device = Some(u32_value(ctx, value, key)?);
+                }
+                "link_type" => expect.link_type = Some(u8_value(ctx, value, key)?),
+                "encryption_enabled" => {
+                    expect.encryption_enabled = Some(bool_value(ctx, value, key)?);
+                }
+                "reason" => expect.reason = Some(u8_value(ctx, value, key)?),
+                "name" => expect.name = Some(string_value(ctx, value, key)?.into_bytes()),
+                "name_hex" => expect.name = Some(bytes_value(ctx, value, key)?),
+                "enabled" => expect.enabled = Some(bool_value(ctx, value, key)?),
+                "key_size" => expect.key_size = Some(u8_value(ctx, value, key)?),
+                "features" => expect.features = Some(fixed_value::<8>(ctx, value, key)?),
+                "page_number" => expect.page_number = Some(u8_value(ctx, value, key)?),
+                "max_page_number" => expect.max_page_number = Some(u8_value(ctx, value, key)?),
+                "version" => expect.version = Some(u8_value(ctx, value, key)?),
+                "manufacturer" => expect.manufacturer = Some(u16_value(ctx, value, key)?),
+                "subversion" => expect.subversion = Some(u16_value(ctx, value, key)?),
+                "role" => expect.role = Some(u8_value(ctx, value, key)?),
+                "num_hci_command_packets" => {
+                    expect.num_hci_command_packets = Some(u8_value(ctx, value, key)?);
+                }
+                "opcode" => expect.opcode = Some(u16_value(ctx, value, key)?),
+                "return_params" => {
+                    expect.return_params = Some(bytes_value(ctx, value, key)?);
+                }
+                "records" => {
+                    expect.records = Some(
+                        array_value(ctx, value, key)?
+                            .iter()
+                            .map(|record| InquiryRecordExpect::parse(ctx, record))
+                            .collect::<Result<Vec<_>, _>>()?,
+                    );
+                }
+                "handles" => {
+                    expect.handles = Some(
+                        array_value(ctx, value, key)?
+                            .iter()
+                            .map(|record| CompletedPacketExpect::parse(ctx, record))
+                            .collect::<Result<Vec<_>, _>>()?,
+                    );
+                }
+                "key" => expect.key = Some(fixed_value::<16>(ctx, value, key)?),
+                "key_type" => expect.key_type = Some(u8_value(ctx, value, key)?),
+                "io_capability" => expect.io_capability = Some(u8_value(ctx, value, key)?),
+                "oob_data_present" => {
+                    expect.oob_data_present = Some(u8_value(ctx, value, key)?);
+                }
+                "authentication_requirements" => {
+                    expect.authentication_requirements = Some(u8_value(ctx, value, key)?);
+                }
+                "numeric_value" => expect.numeric_value = Some(u32_value(ctx, value, key)?),
+                "passkey" => expect.passkey = Some(u32_value(ctx, value, key)?),
+                "notification_type" => {
+                    expect.notification_type = Some(u8_value(ctx, value, key)?);
+                }
+                "error_code" => expect.error_code = Some(u8_value(ctx, value, key)?),
+                "page_scan_repetition_mode" => {
+                    expect.page_scan_repetition_mode = Some(u8_value(ctx, value, key)?);
+                }
+                "clock_offset" => expect.clock_offset = Some(u16_value(ctx, value, key)?),
+                "rssi" => expect.rssi = Some(i8_value(ctx, value, key)?),
+                "eir" => expect.eir = Some(bytes_value(ctx, value, key)?),
+                other => return Err(ctx.err(format!("unhandled expectation field `{other}`"))),
+            }
+        }
+        Ok(expect)
+    }
+}
+
+impl InquiryRecordExpect {
+    fn parse(ctx: Ctx, value: &Json) -> Result<Self, LoadError> {
+        let object = value
+            .as_object()
+            .ok_or_else(|| ctx.err("inquiry record must be an object"))?;
+        check_known_keys(
+            ctx,
+            object,
+            &[
+                "address",
+                "page_scan_repetition_mode",
+                "class_of_device",
+                "clock_offset",
+                "rssi",
+            ],
+        )?;
+        for key in [
+            "address",
+            "page_scan_repetition_mode",
+            "class_of_device",
+            "clock_offset",
+        ] {
+            if !object.iter().any(|(name, _)| name == key) {
+                return Err(ctx.err(format!("missing inquiry record field `{key}`")));
+            }
+        }
+
+        Ok(Self {
+            address: bd_addr_value(ctx, required(ctx, object, "address")?, "address")?,
+            page_scan_repetition_mode: u8_value(
+                ctx,
+                required(ctx, object, "page_scan_repetition_mode")?,
+                "page_scan_repetition_mode",
+            )?,
+            class_of_device: u32_value(
+                ctx,
+                required(ctx, object, "class_of_device")?,
+                "class_of_device",
+            )?,
+            clock_offset: u16_value(ctx, required(ctx, object, "clock_offset")?, "clock_offset")?,
+            rssi: optional(object, "rssi")
+                .map(|value| i8_value(ctx, value, "rssi"))
+                .transpose()?,
+        })
+    }
+}
+
+impl CompletedPacketExpect {
+    fn parse(ctx: Ctx, value: &Json) -> Result<Self, LoadError> {
+        let object = value
+            .as_object()
+            .ok_or_else(|| ctx.err("completed-packet entry must be an object"))?;
+        check_known_keys(ctx, object, &["handle", "count"])?;
+        Ok(Self {
+            handle: u16_value(ctx, required(ctx, object, "handle")?, "handle")?,
+            count: u16_value(ctx, required(ctx, object, "count")?, "count")?,
+        })
+    }
+}
+
+impl AclPacketExpect {
+    fn parse(ctx: Ctx, object: &[(String, Json)]) -> Result<Self, LoadError> {
+        let pb_name = required_string(ctx, object, "pb")?;
+        let pb = PbName::parse(&pb_name)
+            .ok_or_else(|| ctx.err(format!("unknown packet-boundary flag `{pb_name}`")))?;
+        let bc_name = required_string(ctx, object, "bc")?;
+        let bc = BcName::parse(&bc_name)
+            .ok_or_else(|| ctx.err(format!("unknown broadcast flag `{bc_name}`")))?;
+        let handle = required_u16(ctx, object, "handle")?;
+        if handle > 0x0fff {
+            return Err(ctx.err("`handle` must fit in 12 bits"));
+        }
+        Ok(Self {
+            handle,
+            pb,
+            bc,
+            data: required_bytes(ctx, object, "data")?,
+        })
+    }
+}
+
+impl EirExpect {
+    fn parse(ctx: Ctx, object: &[(String, Json)]) -> Result<Self, LoadError> {
+        check_known_keys(
+            ctx,
+            object,
+            &[
+                "records",
+                "flags",
+                "local_name",
+                "local_name_hex",
+                "tx_power",
+                "class_of_device",
+                "service_uuids16",
+                "service_uuids32",
+                "service_uuids128",
+                "service_data",
+                "manufacturer_data",
+            ],
+        )?;
+
+        let name_fields = object
+            .iter()
+            .filter(|(key, _)| key == "local_name" || key == "local_name_hex")
+            .count();
+        if name_fields > 1 {
+            return Err(ctx.err("use at most one of `local_name` or `local_name_hex`"));
+        }
+
+        let mut expect = Self::default();
+        for (key, value) in object {
+            match key.as_str() {
+                "records" => {
+                    expect.records = array_value(ctx, value, key)?
+                        .iter()
+                        .map(|record| EirRecordExpect::parse(ctx, record))
+                        .collect::<Result<Vec<_>, _>>()?;
+                }
+                "flags" => expect.flags = Some(u8_value(ctx, value, key)?),
+                "local_name" => {
+                    expect.local_name = Some(string_value(ctx, value, key)?.into_bytes())
+                }
+                "local_name_hex" => expect.local_name = Some(bytes_value(ctx, value, key)?),
+                "tx_power" => expect.tx_power = Some(i8_value(ctx, value, key)?),
+                "class_of_device" => {
+                    expect.class_of_device = Some(u32_value(ctx, value, key)?);
+                }
+                "service_uuids16" => {
+                    expect.service_uuids16 = array_value(ctx, value, key)?
+                        .iter()
+                        .map(|uuid| u16_value(ctx, uuid, key))
+                        .collect::<Result<Vec<_>, _>>()?;
+                }
+                "service_uuids32" => {
+                    expect.service_uuids32 = array_value(ctx, value, key)?
+                        .iter()
+                        .map(|uuid| u32_value(ctx, uuid, key))
+                        .collect::<Result<Vec<_>, _>>()?;
+                }
+                "service_uuids128" => {
+                    expect.service_uuids128 = array_value(ctx, value, key)?
+                        .iter()
+                        .map(|uuid| fixed_value::<16>(ctx, uuid, key))
+                        .collect::<Result<Vec<_>, _>>()?;
+                }
+                "service_data" => {
+                    let service = value
+                        .as_object()
+                        .ok_or_else(|| ctx.err("`service_data` must be an object"))?;
+                    check_known_keys(ctx, service, &["uuid", "data"])?;
+                    expect.service_data = Some((
+                        u16_value(ctx, required(ctx, service, "uuid")?, "uuid")?,
+                        bytes_value(ctx, required(ctx, service, "data")?, "data")?,
+                    ));
+                }
+                "manufacturer_data" => {
+                    expect.manufacturer_data = Some(bytes_value(ctx, value, key)?);
+                }
+                other => return Err(ctx.err(format!("unhandled EIR expectation field `{other}`"))),
+            }
+        }
+
+        if !object.iter().any(|(key, _)| key == "records") {
+            return Err(ctx.err("EIR expectations require `records`"));
+        }
+
+        Ok(expect)
+    }
+}
+
+impl EirRecordExpect {
+    fn parse(ctx: Ctx, value: &Json) -> Result<Self, LoadError> {
+        let object = value
+            .as_object()
+            .ok_or_else(|| ctx.err("EIR record must be an object"))?;
+        check_known_keys(ctx, object, &["type", "data"])?;
+        Ok(Self {
+            data_type: u8_value(ctx, required(ctx, object, "type")?, "type")?,
+            data: bytes_value(ctx, required(ctx, object, "data")?, "data")?,
+        })
+    }
+}
+
+struct EventSchema {
+    required: &'static [&'static str],
+    allowed: &'static [&'static str],
+}
+
+const NO_FIELDS: &[&str] = &[];
+
+fn event_expect_schema(event: &str) -> Option<EventSchema> {
+    Some(match event {
+        "InquiryComplete" => EventSchema {
+            required: &["status"],
+            allowed: &["status"],
+        },
+        "InquiryResult" | "InquiryResultWithRssi" => EventSchema {
+            required: &["records"],
+            allowed: &["records"],
+        },
+        "ExtendedInquiryResult" => EventSchema {
+            required: &[
+                "address",
+                "page_scan_repetition_mode",
+                "class_of_device",
+                "clock_offset",
+                "rssi",
+                "eir",
+            ],
+            allowed: &[
+                "address",
+                "page_scan_repetition_mode",
+                "class_of_device",
+                "clock_offset",
+                "rssi",
+                "eir",
+            ],
+        },
+        "ConnectionComplete" => EventSchema {
+            required: &[
+                "status",
+                "handle",
+                "address",
+                "link_type",
+                "encryption_enabled",
+            ],
+            allowed: &[
+                "status",
+                "handle",
+                "address",
+                "link_type",
+                "encryption_enabled",
+            ],
+        },
+        "ConnectionRequest" => EventSchema {
+            required: &["address", "class_of_device", "link_type"],
+            allowed: &["address", "class_of_device", "link_type"],
+        },
+        "DisconnectionComplete" => EventSchema {
+            required: &["status", "handle", "reason"],
+            allowed: &["status", "handle", "reason"],
+        },
+        "AuthenticationComplete" => EventSchema {
+            required: &["status", "handle"],
+            allowed: &["status", "handle"],
+        },
+        "RemoteNameRequestComplete" => EventSchema {
+            required: &["status", "address"],
+            allowed: &["status", "address", "name", "name_hex"],
+        },
+        "EncryptionChange" => EventSchema {
+            required: &["status", "handle", "enabled"],
+            allowed: &["status", "handle", "enabled", "key_size"],
+        },
+        "ReadRemoteSupportedFeaturesComplete" => EventSchema {
+            required: &["status", "handle", "features"],
+            allowed: &["status", "handle", "features"],
+        },
+        "ReadRemoteExtendedFeaturesComplete" => EventSchema {
+            required: &[
+                "status",
+                "handle",
+                "page_number",
+                "max_page_number",
+                "features",
+            ],
+            allowed: &[
+                "status",
+                "handle",
+                "page_number",
+                "max_page_number",
+                "features",
+            ],
+        },
+        "ReadRemoteVersionInformationComplete" => EventSchema {
+            required: &["status", "handle", "version", "manufacturer", "subversion"],
+            allowed: &["status", "handle", "version", "manufacturer", "subversion"],
+        },
+        "RoleChange" => EventSchema {
+            required: &["status", "address", "role"],
+            allowed: &["status", "address", "role"],
+        },
+        "CommandComplete" => EventSchema {
+            required: &["num_hci_command_packets", "opcode", "return_params"],
+            allowed: &["num_hci_command_packets", "opcode", "return_params"],
+        },
+        "CommandStatus" => EventSchema {
+            required: &["status", "num_hci_command_packets", "opcode"],
+            allowed: &["status", "num_hci_command_packets", "opcode"],
+        },
+        "NumberOfCompletedPackets" => EventSchema {
+            required: &["handles"],
+            allowed: &["handles"],
+        },
+        "LinkKeyRequest"
+        | "PinCodeRequest"
+        | "IoCapabilityRequest"
+        | "UserPasskeyRequest"
+        | "RemoteOobDataRequest" => EventSchema {
+            required: &["address"],
+            allowed: &["address"],
+        },
+        "LinkKeyNotification" => EventSchema {
+            required: &["address", "key", "key_type"],
+            allowed: &["address", "key", "key_type"],
+        },
+        "IoCapabilityResponse" => EventSchema {
+            required: &[
+                "address",
+                "io_capability",
+                "oob_data_present",
+                "authentication_requirements",
+            ],
+            allowed: &[
+                "address",
+                "io_capability",
+                "oob_data_present",
+                "authentication_requirements",
+            ],
+        },
+        "UserConfirmationRequest" => EventSchema {
+            required: &["address", "numeric_value"],
+            allowed: &["address", "numeric_value"],
+        },
+        "UserPasskeyNotification" => EventSchema {
+            required: &["address", "passkey"],
+            allowed: &["address", "passkey"],
+        },
+        "SimplePairingComplete" => EventSchema {
+            required: &["status", "address"],
+            allowed: &["status", "address"],
+        },
+        "KeypressNotification" => EventSchema {
+            required: &["address", "notification_type"],
+            allowed: &["address", "notification_type"],
+        },
+        "HardwareError" => EventSchema {
+            required: &["error_code"],
+            allowed: &["error_code"],
+        },
+        "DataBufferOverflow" => EventSchema {
+            required: &["link_type"],
+            allowed: &["link_type"],
+        },
+        "FlushOccurred" => EventSchema {
+            required: &["handle"],
+            allowed: &["handle"],
+        },
+        _ => return None,
+    })
+}
+
+fn command_argument_keys(command: &str) -> Option<&'static [&'static str]> {
+    Some(match command {
+        "Reset"
+        | "ReadLocalVersionInformation"
+        | "ReadBdAddr"
+        | "ReadBufferSize"
+        | "ReadLocalSupportedFeatures"
+        | "InquiryCancel" => NO_FIELDS,
+        "SetEventMask" | "SetEventMaskPage2" => &["mask"],
+        "WriteLocalName" => &["name"],
+        "WriteClassOfDevice" => &["class_of_device"],
+        "WriteScanEnable" => &["scan_enable"],
+        "WritePageTimeout" | "WriteConnectionAcceptTimeout" => &["timeout"],
+        "WriteSimplePairingMode"
+        | "WriteSecureConnectionsHostSupport"
+        | "WriteAuthenticationEnable" => &["enabled"],
+        "SetControllerToHostFlowControl" => &["mode"],
+        "HostBufferSize" => &["acl_mtu", "sco_mtu", "acl_packets", "sco_packets"],
+        "Inquiry" => &["lap", "duration", "max_responses"],
+        "RemoteNameRequest" => &["address", "page_scan_repetition_mode", "clock_offset"],
+        "RemoteNameRequestCancel" | "CreateConnectionCancel" => &["address"],
+        "CreateConnection" => &[
+            "address",
+            "packet_type",
+            "page_scan_repetition_mode",
+            "clock_offset",
+            "allow_role_switch",
+        ],
+        "AcceptConnectionRequest" => &["address", "role"],
+        "RejectConnectionRequest" => &["address", "reason"],
+        "Disconnect" => &["handle", "reason"],
+        "ReadRemoteSupportedFeatures"
+        | "ReadRemoteVersionInformation"
+        | "ReadClockOffset"
+        | "RoleDiscovery"
+        | "AuthenticationRequested" => &["handle"],
+        "ReadRemoteExtendedFeatures" => &["handle", "page_number"],
+        "SetConnectionEncryption" => &["handle", "enable"],
+        "LinkKeyRequestReply" => &["address", "key"],
+        "LinkKeyRequestNegativeReply" => &["address"],
+        "PinCodeRequestReply" => &["address", "pin"],
+        "PinCodeRequestNegativeReply" => &["address"],
+        "IoCapabilityRequestReply" => &[
+            "address",
+            "io_capability",
+            "oob_data_present",
+            "authentication_requirements",
+        ],
+        "IoCapabilityRequestNegativeReply" => &["address", "reason"],
+        "UserConfirmationRequestReply"
+        | "UserConfirmationRequestNegativeReply"
+        | "UserPasskeyRequestNegativeReply"
+        | "RemoteOobDataRequestNegativeReply" => &["address"],
+        "UserPasskeyRequestReply" => &["address", "passkey"],
+        "RemoteOobDataRequestReply" => &["address", "c", "r"],
+        _ => return None,
+    })
+}
+
+fn validate_command_packet(
+    ctx: Ctx,
+    opcode: u16,
+    parameters: &[u8],
+    packet: &[u8],
+) -> Result<(), LoadError> {
+    if packet.len() < 3 {
+        return Err(ctx.err("command packet is shorter than the HCI header"));
+    }
+    let packet_opcode = u16::from_le_bytes([packet[0], packet[1]]);
+    if packet_opcode != opcode {
+        return Err(ctx.err(format!(
+            "packet opcode 0x{packet_opcode:04x} does not match `opcode`"
+        )));
+    }
+    if usize::from(packet[2]) != parameters.len() {
+        return Err(ctx.err("packet parameter length does not match `parameters`"));
+    }
+    if packet[3..] != *parameters {
+        return Err(ctx.err("packet parameters do not match `parameters`"));
+    }
+    Ok(())
+}
+
+fn validate_acl_packet(
+    ctx: Ctx,
+    packet: &[u8],
+    expected: &AclPacketExpect,
+) -> Result<(), LoadError> {
+    if packet.len() < 4 {
+        return Err(ctx.err("parsed ACL packet is shorter than the header"));
+    }
+    let raw = u16::from_le_bytes([packet[0], packet[1]]);
+    if raw & 0x0fff != expected.handle {
+        return Err(ctx.err("ACL packet handle does not match `expect.handle`"));
+    }
+    if ((raw >> 12) & 0b11) as u8 != expected.pb.bits() {
+        return Err(ctx.err("ACL packet PB flag does not match `expect.pb`"));
+    }
+    if ((raw >> 14) & 0b11) as u8 != expected.bc.bits() {
+        return Err(ctx.err("ACL packet BC flag does not match `expect.bc`"));
+    }
+    let data_len = usize::from(u16::from_le_bytes([packet[2], packet[3]]));
+    let data = packet
+        .get(4..4 + data_len)
+        .ok_or_else(|| ctx.err("parsed ACL packet payload is truncated"))?;
+    if data != expected.data.as_slice() {
+        return Err(ctx.err("ACL packet payload does not match `expect.data`"));
+    }
+    Ok(())
+}
+
+fn validate_signal_packet(
+    ctx: Ctx,
+    code: u8,
+    identifier: u8,
+    data: &[u8],
+    packet: &[u8],
+) -> Result<(), LoadError> {
+    if packet.len() < 4 {
+        return Err(ctx.err("signaling packet is shorter than the command header"));
+    }
+    if packet[0] != code {
+        return Err(ctx.err("packet code does not match `code`"));
+    }
+    if packet[1] != identifier {
+        return Err(ctx.err("packet identifier does not match `identifier`"));
+    }
+    let length = usize::from(u16::from_le_bytes([packet[2], packet[3]]));
+    if length != data.len() {
+        return Err(ctx.err("packet length does not match `data`"));
+    }
+    if packet.len() != 4 + data.len() || packet[4..] != *data {
+        return Err(ctx.err("packet data does not match `data`"));
+    }
+    Ok(())
+}
+
+fn parse_signal_commands(
+    ctx: Ctx,
+    packet: &[u8],
+    value: &Json,
+) -> Result<Vec<L2capCommandExpect>, LoadError> {
+    let entries = array_value(ctx, value, "commands")?;
+    if entries.is_empty() {
+        return Err(ctx.err("`commands` must not be empty"));
+    }
+
+    let mut commands = Vec::new();
+    let mut offset = 0usize;
+    for entry in entries {
+        let object = entry
+            .as_object()
+            .ok_or_else(|| ctx.err("each command must be an object"))?;
+        check_known_keys(ctx, object, &["code", "identifier", "data"])?;
+        let code = required_u8(ctx, object, "code")?;
+        let identifier = required_u8(ctx, object, "identifier")?;
+        let data = required_bytes(ctx, object, "data")?;
+
+        let end = offset
+            .checked_add(4 + data.len())
+            .ok_or_else(|| ctx.err("command length overflow"))?;
+        let encoded = packet
+            .get(offset..end)
+            .ok_or_else(|| ctx.err("`commands` exceed the packet length"))?;
+        if encoded[0] != code || encoded[1] != identifier {
+            return Err(ctx.err("packet command header does not match `commands`"));
+        }
+        if usize::from(u16::from_le_bytes([encoded[2], encoded[3]])) != data.len()
+            || encoded[4..] != *data
+        {
+            return Err(ctx.err("packet command data does not match `commands`"));
+        }
+        offset = end;
+        commands.push(L2capCommandExpect {
+            code,
+            identifier,
+            data,
+        });
+    }
+
+    if offset != packet.len() {
+        return Err(ctx.err("`commands` do not cover the whole packet"));
+    }
+    Ok(commands)
+}
+
+fn validate_l2cap_pdu(ctx: Ctx, pdu: &[u8]) -> Result<(), LoadError> {
+    if pdu.len() < 4 {
+        return Err(ctx.err("L2CAP PDU is shorter than the header"));
+    }
+    let length = usize::from(u16::from_le_bytes([pdu[0], pdu[1]]));
+    if length != pdu.len() - 4 {
+        return Err(ctx.err("L2CAP PDU length does not match its payload"));
+    }
+    Ok(())
+}
+
+fn parse_sdp_value(ctx: Ctx, value: &Json) -> Result<SdpValue, LoadError> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| ctx.err("SDP value must be an object"))?;
+    let kind = required_string(ctx, object, "type")?;
+    match kind.as_str() {
+        "Nil" => {
+            check_known_keys(ctx, object, &["type"])?;
+            Ok(SdpValue::Nil)
+        }
+        "Uint" => {
+            check_known_keys(ctx, object, &["type", "value"])?;
+            Ok(SdpValue::Uint(value_u64(
+                ctx,
+                required(ctx, object, "value")?,
+                "value",
+            )?))
+        }
+        "Int" => {
+            check_known_keys(ctx, object, &["type", "value"])?;
+            let value = required(ctx, object, "value")?
+                .as_i64()
+                .ok_or_else(|| ctx.err("field `value` must be an integer"))?;
+            Ok(SdpValue::Int(value))
+        }
+        "Uuid16" => {
+            check_known_keys(ctx, object, &["type", "value"])?;
+            Ok(SdpValue::Uuid16(u16_value(
+                ctx,
+                required(ctx, object, "value")?,
+                "value",
+            )?))
+        }
+        "Uuid32" => {
+            check_known_keys(ctx, object, &["type", "value"])?;
+            Ok(SdpValue::Uuid32(u32_value(
+                ctx,
+                required(ctx, object, "value")?,
+                "value",
+            )?))
+        }
+        "Uuid128" => {
+            check_known_keys(ctx, object, &["type", "value"])?;
+            Ok(SdpValue::Uuid128(required_fixed::<16>(
+                ctx, object, "value",
+            )?))
+        }
+        "Text" | "Url" => {
+            check_known_keys(ctx, object, &["type", "value", "hex"])?;
+            let value = optional(object, "value");
+            let hex = optional(object, "hex");
+            if value.is_some() == hex.is_some() {
+                return Err(ctx.err("text values require exactly one of `value` or `hex`"));
+            }
+            let bytes = if let Some(value) = value {
+                string_value(ctx, value, "value")?.into_bytes()
+            } else {
+                bytes_value(ctx, hex.expect("checked above"), "hex")?
+            };
+            if kind == "Text" {
+                Ok(SdpValue::Text(bytes))
+            } else {
+                Ok(SdpValue::Url(bytes))
+            }
+        }
+        "Bool" => {
+            check_known_keys(ctx, object, &["type", "value"])?;
+            Ok(SdpValue::Bool(bool_value(
+                ctx,
+                required(ctx, object, "value")?,
+                "value",
+            )?))
+        }
+        "Sequence" | "Alternative" => {
+            check_known_keys(ctx, object, &["type", "items"])?;
+            let mut items = Vec::new();
+            for item in array_value(ctx, required(ctx, object, "items")?, "items")? {
+                items.push(parse_sdp_value(ctx, item)?);
+            }
+            if kind == "Sequence" {
+                Ok(SdpValue::Sequence(items))
+            } else {
+                Ok(SdpValue::Alternative(items))
+            }
+        }
+        other => Err(ctx.err(format!("unknown SDP value type `{other}`"))),
+    }
+}
+
+fn parse_sdp_uuid(ctx: Ctx, value: &Json) -> Result<SdpUuid, LoadError> {
+    let text = value
+        .as_str()
+        .ok_or_else(|| ctx.err("UUIDs must be hex strings"))?;
+    let mut cleaned: String = text
+        .chars()
+        .filter(|character| !matches!(character, '_' | ':' | '-'))
+        .collect();
+    if cleaned.starts_with("0x") || cleaned.starts_with("0X") {
+        cleaned.drain(..2);
+    }
+    if cleaned.is_empty() || cleaned.len() % 2 != 0 {
+        return Err(ctx.err("UUID must be an even number of hex digits"));
+    }
+    let bytes = decode_hex(&cleaned).map_err(|error| ctx.err(format!("UUID: {error}")))?;
+    match bytes.len() {
+        2 => Ok(SdpUuid::Uuid16(u16::from_be_bytes([bytes[0], bytes[1]]))),
+        4 => Ok(SdpUuid::Uuid32(u32::from_be_bytes([
+            bytes[0], bytes[1], bytes[2], bytes[3],
+        ]))),
+        16 => {
+            let mut uuid = [0u8; 16];
+            uuid.copy_from_slice(&bytes);
+            Ok(SdpUuid::Uuid128(uuid))
+        }
+        _ => Err(ctx.err("UUID must be 2, 4, or 16 bytes")),
+    }
+}
+
+fn parse_sdp_pattern(ctx: Ctx, value: &Json) -> Result<Vec<SdpUuid>, LoadError> {
+    let mut pattern = Vec::new();
+    for item in array_value(ctx, value, "pattern")? {
+        pattern.push(parse_sdp_uuid(ctx, item)?);
+    }
+    if pattern.is_empty() {
+        return Err(ctx.err("`pattern` must not be empty"));
+    }
+    Ok(pattern)
+}
+
+fn parse_sdp_ranges(ctx: Ctx, value: &Json) -> Result<Vec<SdpAttributeRange>, LoadError> {
+    let mut ranges = Vec::new();
+    for item in array_value(ctx, value, "attributes")? {
+        let range = if let Some(start) = item.as_u64() {
+            let start =
+                u16::try_from(start).map_err(|_| ctx.err("attribute ID does not fit in u16"))?;
+            SdpAttributeRange { start, end: start }
+        } else {
+            let object = item
+                .as_object()
+                .ok_or_else(|| ctx.err("attribute entries must be numbers or objects"))?;
+            check_known_keys(ctx, object, &["start", "end"])?;
+            let start = required_u16(ctx, object, "start")?;
+            let end = required_u16(ctx, object, "end")?;
+            if start > end {
+                return Err(ctx.err("attribute range start must not exceed end"));
+            }
+            SdpAttributeRange { start, end }
+        };
+        ranges.push(range);
+    }
+    if ranges.is_empty() {
+        return Err(ctx.err("`attributes` must not be empty"));
+    }
+    Ok(ranges)
+}
+
+fn parse_sdp_attribute(ctx: Ctx, value: &Json) -> Result<SdpAttributeExpect, LoadError> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| ctx.err("attribute must be an object"))?;
+    check_known_keys(ctx, object, &["id", "value"])?;
+    Ok(SdpAttributeExpect {
+        id: required_u16(ctx, object, "id")?,
+        value: parse_sdp_value(ctx, required(ctx, object, "value")?)?,
+    })
+}
+
+fn parse_sdp_request(ctx: Ctx, value: &Json) -> Result<SdpRequestExpect, LoadError> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| ctx.err("`request` must be an object"))?;
+    let kind = required_string(ctx, object, "type")?;
+    let continuation = optional(object, "continuation")
+        .map(|value| bytes_value(ctx, value, "continuation"))
+        .transpose()?
+        .unwrap_or_default();
+    match kind.as_str() {
+        "ServiceSearch" => {
+            check_known_keys(
+                ctx,
+                object,
+                &["type", "pattern", "max_records", "continuation"],
+            )?;
+            Ok(SdpRequestExpect::ServiceSearch {
+                pattern: parse_sdp_pattern(ctx, required(ctx, object, "pattern")?)?,
+                max_records: required_u16(ctx, object, "max_records")?,
+                continuation,
+            })
+        }
+        "ServiceAttribute" => {
+            check_known_keys(
+                ctx,
+                object,
+                &[
+                    "type",
+                    "record_handle",
+                    "max_bytes",
+                    "attributes",
+                    "continuation",
+                ],
+            )?;
+            Ok(SdpRequestExpect::ServiceAttribute {
+                record_handle: u32_value(
+                    ctx,
+                    required(ctx, object, "record_handle")?,
+                    "record_handle",
+                )?,
+                max_bytes: required_u16(ctx, object, "max_bytes")?,
+                attributes: parse_sdp_ranges(ctx, required(ctx, object, "attributes")?)?,
+                continuation,
+            })
+        }
+        "ServiceSearchAttribute" => {
+            check_known_keys(
+                ctx,
+                object,
+                &["type", "pattern", "max_bytes", "attributes", "continuation"],
+            )?;
+            Ok(SdpRequestExpect::ServiceSearchAttribute {
+                pattern: parse_sdp_pattern(ctx, required(ctx, object, "pattern")?)?,
+                max_bytes: required_u16(ctx, object, "max_bytes")?,
+                attributes: parse_sdp_ranges(ctx, required(ctx, object, "attributes")?)?,
+                continuation,
+            })
+        }
+        other => Err(ctx.err(format!("unknown SDP request type `{other}`"))),
+    }
+}
+
+fn parse_sdp_response(ctx: Ctx, value: &Json) -> Result<SdpResponseExpect, LoadError> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| ctx.err("`response` must be an object"))?;
+    let kind = required_string(ctx, object, "type")?;
+    match kind.as_str() {
+        "ServiceSearch" => {
+            check_known_keys(
+                ctx,
+                object,
+                &["type", "total_records", "handles", "continuation"],
+            )?;
+            let mut handles = Vec::new();
+            for handle in array_value(ctx, required(ctx, object, "handles")?, "handles")? {
+                handles.push(u32_value(ctx, handle, "handles")?);
+            }
+            Ok(SdpResponseExpect::ServiceSearch {
+                total_records: required_u16(ctx, object, "total_records")?,
+                handles,
+                continuation: optional(object, "continuation")
+                    .map(|value| bytes_value(ctx, value, "continuation"))
+                    .transpose()?
+                    .unwrap_or_default(),
+            })
+        }
+        "ServiceAttribute" => {
+            check_known_keys(ctx, object, &["type", "attributes", "continuation"])?;
+            let mut attributes = Vec::new();
+            for attribute in array_value(ctx, required(ctx, object, "attributes")?, "attributes")? {
+                attributes.push(parse_sdp_attribute(ctx, attribute)?);
+            }
+            Ok(SdpResponseExpect::ServiceAttribute {
+                attributes,
+                continuation: optional(object, "continuation")
+                    .map(|value| bytes_value(ctx, value, "continuation"))
+                    .transpose()?
+                    .unwrap_or_default(),
+            })
+        }
+        "ServiceSearchAttribute" => {
+            check_known_keys(ctx, object, &["type", "records", "continuation"])?;
+            let mut records = Vec::new();
+            for record in array_value(ctx, required(ctx, object, "records")?, "records")? {
+                let mut attributes = Vec::new();
+                for attribute in array_value(ctx, record, "records")? {
+                    attributes.push(parse_sdp_attribute(ctx, attribute)?);
+                }
+                records.push(attributes);
+            }
+            if records.is_empty() {
+                return Err(ctx.err("`records` must not be empty"));
+            }
+            Ok(SdpResponseExpect::ServiceSearchAttribute {
+                records,
+                continuation: optional(object, "continuation")
+                    .map(|value| bytes_value(ctx, value, "continuation"))
+                    .transpose()?
+                    .unwrap_or_default(),
+            })
+        }
+        "Error" => {
+            check_known_keys(ctx, object, &["type", "error", "info"])?;
+            let error = required_string(ctx, object, "error")?;
+            if sdp_error_from_name(&error).is_none() {
+                return Err(ctx.err(format!("unknown SDP error `{error}`")));
+            }
+            Ok(SdpResponseExpect::Error {
+                error,
+                info: optional(object, "info")
+                    .map(|value| bytes_value(ctx, value, "info"))
+                    .transpose()?
+                    .unwrap_or_default(),
+            })
+        }
+        other => Err(ctx.err(format!("unknown SDP response type `{other}`"))),
+    }
+}
+
+/// Returns the protocol-error code for an SDP error variant name.
+pub fn sdp_error_code(name: &str) -> Option<u16> {
+    Some(match name {
+        "InvalidSdpVersion" => 0x0001,
+        "InvalidServiceRecordHandle" => 0x0002,
+        "InvalidRequestSyntax" => 0x0003,
+        "InvalidPduSize" => 0x0004,
+        "InvalidContinuationState" => 0x0005,
+        "InsufficientResources" => 0x0006,
+        _ => return None,
+    })
+}
+
+fn sdp_error_from_name(name: &str) -> Option<u16> {
+    sdp_error_code(name)
+}
+
+fn validate_sdp_pdu(
+    ctx: Ctx,
+    pdu: &[u8],
+    expected_id: u8,
+    expected_transaction: u16,
+) -> Result<(), LoadError> {
+    if pdu.len() < 5 {
+        return Err(ctx.err("SDP PDU is shorter than the header"));
+    }
+    if pdu[0] != expected_id {
+        return Err(ctx.err("SDP PDU id does not match the declared message"));
+    }
+    let transaction = u16::from_be_bytes([pdu[1], pdu[2]]);
+    if transaction != expected_transaction {
+        return Err(ctx.err("SDP transaction id does not match `transaction_id`"));
+    }
+    let length = usize::from(u16::from_be_bytes([pdu[3], pdu[4]]));
+    if length != pdu.len() - 5 {
+        return Err(ctx.err("SDP PDU parameter length does not match its payload"));
+    }
+    Ok(())
+}
+
+fn required_bytes_array(
+    ctx: Ctx,
+    object: &[(String, Json)],
+    key: &str,
+) -> Result<Vec<Vec<u8>>, LoadError> {
+    let mut arrays = Vec::new();
+    for value in array_value(ctx, required(ctx, object, key)?, key)? {
+        arrays.push(bytes_value(ctx, value, key)?);
+    }
+    Ok(arrays)
+}
+
+fn check_known_keys(
+    ctx: Ctx,
+    object: &[(String, Json)],
+    allowed: &[&str],
+) -> Result<(), LoadError> {
+    for (key, _) in object {
+        if !allowed.contains(&key.as_str()) {
+            return Err(ctx.err(format!("unknown field `{key}`")));
+        }
+    }
+    Ok(())
+}
+
+fn required<'a>(ctx: Ctx, object: &'a [(String, Json)], key: &str) -> Result<&'a Json, LoadError> {
+    object
+        .iter()
+        .find(|(name, _)| name == key)
+        .map(|(_, value)| value)
+        .ok_or_else(|| ctx.err(format!("missing field `{key}`")))
+}
+
+fn optional<'a>(object: &'a [(String, Json)], key: &str) -> Option<&'a Json> {
+    object
+        .iter()
+        .find(|(name, _)| name == key)
+        .map(|(_, value)| value)
+}
+
+fn required_string(ctx: Ctx, object: &[(String, Json)], key: &str) -> Result<String, LoadError> {
+    string_value(ctx, required(ctx, object, key)?, key)
+}
+
+fn optional_string(
+    ctx: Ctx,
+    object: &[(String, Json)],
+    key: &str,
+) -> Result<Option<String>, LoadError> {
+    optional(object, key)
+        .map(|value| string_value(ctx, value, key))
+        .transpose()
+}
+
+fn required_u8(ctx: Ctx, object: &[(String, Json)], key: &str) -> Result<u8, LoadError> {
+    u8_value(ctx, required(ctx, object, key)?, key)
+}
+
+fn required_u16(ctx: Ctx, object: &[(String, Json)], key: &str) -> Result<u16, LoadError> {
+    u16_value(ctx, required(ctx, object, key)?, key)
+}
+
+fn required_bytes(ctx: Ctx, object: &[(String, Json)], key: &str) -> Result<Vec<u8>, LoadError> {
+    bytes_value(ctx, required(ctx, object, key)?, key)
+}
+
+fn required_fixed<const N: usize>(
+    ctx: Ctx,
+    object: &[(String, Json)],
+    key: &str,
+) -> Result<[u8; N], LoadError> {
+    fixed_value::<N>(ctx, required(ctx, object, key)?, key)
+}
+
+fn string_value(ctx: Ctx, value: &Json, field: &str) -> Result<String, LoadError> {
+    value
+        .as_str()
+        .map(String::from)
+        .ok_or_else(|| ctx.err(format!("field `{field}` must be a string")))
+}
+
+fn array_value<'a>(ctx: Ctx, value: &'a Json, field: &str) -> Result<&'a [Json], LoadError> {
+    value
+        .as_array()
+        .ok_or_else(|| ctx.err(format!("field `{field}` must be an array")))
+}
+
+fn bool_value(ctx: Ctx, value: &Json, field: &str) -> Result<bool, LoadError> {
+    value
+        .as_bool()
+        .ok_or_else(|| ctx.err(format!("field `{field}` must be a boolean")))
+}
+
+fn value_u64(ctx: Ctx, value: &Json, field: &str) -> Result<u64, LoadError> {
+    match value {
+        Json::Number(number) if *number >= 0 => Ok(*number as u64),
+        Json::String(text) => parse_hex_u64(text).map_err(|error| {
+            ctx.err(format!(
+                "field `{field}` is not a valid hex integer: {error}"
+            ))
+        }),
+        _ => Err(ctx.err(format!(
+            "field `{field}` must be a non-negative integer or a hex string"
+        ))),
+    }
+}
+
+fn u8_value(ctx: Ctx, value: &Json, field: &str) -> Result<u8, LoadError> {
+    value_u64(ctx, value, field)?
+        .try_into()
+        .map_err(|_| ctx.err(format!("field `{field}` does not fit in u8")))
+}
+
+fn u16_value(ctx: Ctx, value: &Json, field: &str) -> Result<u16, LoadError> {
+    value_u64(ctx, value, field)?
+        .try_into()
+        .map_err(|_| ctx.err(format!("field `{field}` does not fit in u16")))
+}
+
+fn u32_value(ctx: Ctx, value: &Json, field: &str) -> Result<u32, LoadError> {
+    value_u64(ctx, value, field)?
+        .try_into()
+        .map_err(|_| ctx.err(format!("field `{field}` does not fit in u32")))
+}
+
+fn i8_value(ctx: Ctx, value: &Json, field: &str) -> Result<i8, LoadError> {
+    value
+        .as_i64()
+        .ok_or_else(|| ctx.err(format!("field `{field}` must be an integer")))?
+        .try_into()
+        .map_err(|_| ctx.err(format!("field `{field}` does not fit in i8")))
+}
+
+fn bytes_value(ctx: Ctx, value: &Json, field: &str) -> Result<Vec<u8>, LoadError> {
+    let text = value
+        .as_str()
+        .ok_or_else(|| ctx.err(format!("field `{field}` must be a hex string")))?;
+    decode_hex(text).map_err(|error| ctx.err(format!("field `{field}`: {error}")))
+}
+
+fn fixed_value<const N: usize>(ctx: Ctx, value: &Json, field: &str) -> Result<[u8; N], LoadError> {
+    let bytes = bytes_value(ctx, value, field)?;
+    bytes
+        .try_into()
+        .map_err(|_| ctx.err(format!("field `{field}` must contain {N} bytes")))
+}
+
+fn bd_addr_value(ctx: Ctx, value: &Json, field: &str) -> Result<[u8; 6], LoadError> {
+    let text = value
+        .as_str()
+        .ok_or_else(|| ctx.err(format!("field `{field}` must be a BD_ADDR string")))?;
+    decode_bd_addr(text).map_err(|error| ctx.err(format!("field `{field}`: {error}")))
+}
+
+/// Decodes a hex byte string, ignoring whitespace and `:`, `-`, and `_`
+/// separators. An optional `0x` prefix is accepted.
+pub(crate) fn decode_hex(input: &str) -> Result<Vec<u8>, String> {
+    let mut cleaned = String::with_capacity(input.len());
+    for character in input.chars() {
+        match character {
+            ' ' | '\t' | '\r' | '\n' | ':' | '-' | '_' => {}
+            other => cleaned.push(other),
+        }
+    }
+    if cleaned.starts_with("0x") || cleaned.starts_with("0X") {
+        cleaned.drain(..2);
+    }
+    if cleaned.len() % 2 != 0 {
+        return Err("hex string has an odd number of digits".into());
+    }
+
+    let mut bytes = Vec::with_capacity(cleaned.len() / 2);
+    for index in (0..cleaned.len()).step_by(2) {
+        let byte = u8::from_str_radix(&cleaned[index..index + 2], 16)
+            .map_err(|_| format!("invalid hex digit at offset {index}"))?;
+        bytes.push(byte);
+    }
+    Ok(bytes)
+}
+
+fn parse_hex_u64(input: &str) -> Result<u64, String> {
+    let mut cleaned = String::with_capacity(input.len());
+    for character in input.chars() {
+        match character {
+            '_' => {}
+            other => cleaned.push(other),
+        }
+    }
+    if cleaned.starts_with("0x") || cleaned.starts_with("0X") {
+        cleaned.drain(..2);
+    }
+    if cleaned.is_empty() {
+        return Err("empty hex integer".into());
+    }
+    u64::from_str_radix(&cleaned, 16).map_err(|_| "invalid hex integer".into())
+}
+
+/// Decodes a BD_ADDR.
+///
+/// A string with `:` or `-` separators is interpreted in conventional display
+/// order (`AA:BB:CC:DD:EE:FF`) and reversed into HCI wire order. A plain
+/// twelve-digit hex string is interpreted as already being in wire order.
+pub(crate) fn decode_bd_addr(input: &str) -> Result<[u8; 6], String> {
+    let wire: Vec<u8> = if input.contains(':') || input.contains('-') {
+        let separator = if input.contains(':') { ':' } else { '-' };
+        let octets: Vec<&str> = input.split(separator).collect();
+        if octets.len() != 6 {
+            return Err("BD_ADDR must contain six octets".into());
+        }
+        let mut wire = Vec::with_capacity(6);
+        for octet in octets.iter().rev() {
+            if octet.len() != 2 {
+                return Err("each BD_ADDR octet must be two hex digits".into());
+            }
+            wire.push(
+                u8::from_str_radix(octet, 16)
+                    .map_err(|_| "invalid BD_ADDR hex digit".to_string())?,
+            );
+        }
+        wire
+    } else {
+        let bytes = decode_hex(input)?;
+        if bytes.len() != 6 {
+            return Err("BD_ADDR must contain six octets".into());
+        }
+        bytes
+    };
+
+    wire.try_into()
+        .map_err(|_| "BD_ADDR must contain six octets".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_addresses_in_display_order() {
+        assert_eq!(
+            decode_bd_addr("11:22:33:44:55:66").unwrap(),
+            [0x66, 0x55, 0x44, 0x33, 0x22, 0x11]
+        );
+    }
+
+    #[test]
+    fn decodes_addresses_in_wire_order() {
+        assert_eq!(
+            decode_bd_addr("665544332211").unwrap(),
+            [0x66, 0x55, 0x44, 0x33, 0x22, 0x11]
+        );
+    }
+
+    #[test]
+    fn decodes_hex_with_separators() {
+        assert_eq!(
+            decode_hex("0x00:01-02_03").unwrap(),
+            vec![0x00, 0x01, 0x02, 0x03]
+        );
+    }
+}

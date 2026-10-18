@@ -326,4 +326,86 @@ mod tests {
         );
         assert_eq!(parse_config_options(&[option::MTU]), Err(Error::Malformed));
     }
+
+    #[test]
+    fn golden_signal_encoding_matches_the_corpus() {
+        use bt_classic_test_vectors::load;
+
+        let corpus = load().expect("embedded signaling vectors must validate");
+        assert!(!corpus.l2cap_signal_encode.is_empty());
+        for vector in &corpus.l2cap_signal_encode {
+            let pdu = encode(vector.code, vector.identifier, &vector.data).unwrap();
+            assert_eq!(pdu.as_slice(), vector.packet.as_slice(), "{}", vector.id);
+        }
+    }
+
+    #[test]
+    fn golden_signal_decoding_matches_the_corpus() {
+        use bt_classic_test_vectors::{L2capDecodeOutcome, load};
+
+        let corpus = load().expect("embedded signaling vectors must validate");
+        assert!(!corpus.l2cap_signal_decode.is_empty());
+        for vector in &corpus.l2cap_signal_decode {
+            match &vector.outcome {
+                L2capDecodeOutcome::Parsed(expected) => {
+                    let actual: std::vec::Vec<_> = CommandIter::new(&vector.packet).collect();
+                    assert_eq!(actual.len(), expected.len(), "{}", vector.id);
+                    for (actual, expected) in actual.into_iter().zip(expected) {
+                        let actual = actual.unwrap_or_else(|error| {
+                            panic!("{}: unexpected decode error: {error:?}", vector.id)
+                        });
+                        assert_eq!(actual.code, expected.code, "{}: code", vector.id);
+                        assert_eq!(
+                            actual.identifier, expected.identifier,
+                            "{}: identifier",
+                            vector.id
+                        );
+                        assert_eq!(actual.data, expected.data.as_slice(), "{}: data", vector.id);
+                    }
+                }
+                L2capDecodeOutcome::Malformed => {
+                    let mut malformed = false;
+                    for command in CommandIter::new(&vector.packet) {
+                        if command.is_err() {
+                            malformed = true;
+                            break;
+                        }
+                    }
+                    assert!(malformed, "{}: expected a malformed command", vector.id);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn golden_config_options_match_the_corpus() {
+        use bt_classic_test_vectors::{L2capConfigOutcome, load};
+
+        let corpus = load().expect("embedded signaling vectors must validate");
+        assert!(!corpus.l2cap_config.is_empty());
+        for vector in &corpus.l2cap_config {
+            match &vector.outcome {
+                L2capConfigOutcome::Parsed { mtu, result, echo } => {
+                    let parsed = parse_config_options(&vector.options)
+                        .unwrap_or_else(|error| panic!("{}: {error:?}", vector.id));
+                    assert_eq!(parsed.mtu, *mtu, "{}: MTU", vector.id);
+                    assert_eq!(parsed.result, *result, "{}: result", vector.id);
+                    assert_eq!(
+                        parsed.echo.as_slice(),
+                        echo.as_slice(),
+                        "{}: echo",
+                        vector.id
+                    );
+                }
+                L2capConfigOutcome::Malformed => {
+                    assert_eq!(
+                        parse_config_options(&vector.options),
+                        Err(Error::Malformed),
+                        "{}",
+                        vector.id
+                    );
+                }
+            }
+        }
+    }
 }

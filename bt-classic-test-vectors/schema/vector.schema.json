@@ -1,0 +1,350 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://bt-classic-rs.invalid/schema/vector.schema.json",
+  "title": "bt-classic-test-vectors JSONL vector",
+  "description": "One JSON object per line in vectors/*.jsonl. The Rust loader in src/lib.rs is the authoritative validator; this schema documents the format for editors and external tools.",
+  "type": "object",
+  "required": ["id", "kind", "source"],
+  "properties": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Stable, unique vector identifier."
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "hci_command_encode",
+        "hci_event_decode",
+        "acl_header_encode",
+        "acl_packet_decode",
+        "eir_decode",
+        "l2cap_signal_encode",
+        "l2cap_signal_decode",
+        "l2cap_config",
+        "l2cap_stack",
+        "sdp_element_encode",
+        "sdp_element_decode",
+        "sdp_request",
+        "sdp_response",
+        "sdp_server"
+      ]
+    },
+    "source": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Provenance; the independent reference the bytes came from."
+    },
+    "description": {
+      "type": "string",
+      "description": "Human-readable note."
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "kind": { "const": "hci_command_encode" } }, "required": ["kind"] },
+      "then": {
+        "required": ["command", "opcode", "arguments", "parameters", "packet"],
+        "properties": {
+          "command": { "type": "string", "description": "hci::Command variant name." },
+          "opcode": { "$ref": "#/$defs/numberOrHex" },
+          "arguments": { "type": "object" },
+          "parameters": { "$ref": "#/$defs/hexBytes" },
+          "packet": { "$ref": "#/$defs/hexBytes" }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "kind": { "const": "hci_event_decode" } }, "required": ["kind"] },
+      "then": {
+        "required": ["event", "code", "params"],
+        "properties": {
+          "event": { "type": "string", "description": "hci::HciEvent variant name, or Unknown for ignored vectors." },
+          "code": { "$ref": "#/$defs/numberOrHex" },
+          "params": { "$ref": "#/$defs/hexBytes" },
+          "outcome": { "enum": ["parsed", "malformed", "ignored"], "default": "parsed" },
+          "expect": { "type": "object" }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "kind": { "const": "acl_header_encode" } }, "required": ["kind"] },
+      "then": {
+        "required": ["handle", "pb", "bc", "data_len", "packet"],
+        "properties": {
+          "handle": { "$ref": "#/$defs/numberOrHex" },
+          "pb": { "enum": ["FirstNonFlushable", "Continuing", "FirstFlushable", "Complete"] },
+          "bc": { "enum": ["PointToPoint", "ActivePeripheral", "Piconet", "Reserved"] },
+          "data_len": { "$ref": "#/$defs/numberOrHex" },
+          "packet": { "$ref": "#/$defs/hexBytes" }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "kind": { "const": "acl_packet_decode" } }, "required": ["kind"] },
+      "then": {
+        "required": ["packet"],
+        "properties": {
+          "packet": { "$ref": "#/$defs/hexBytes" },
+          "outcome": { "enum": ["parsed", "malformed"], "default": "parsed" },
+          "expect": { "type": "object" }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "kind": { "const": "eir_decode" } }, "required": ["kind"] },
+      "then": {
+        "required": ["raw", "expect"],
+        "properties": {
+          "raw": { "$ref": "#/$defs/hexBytes" },
+          "expect": {
+            "type": "object",
+            "required": ["records"],
+            "properties": {
+              "records": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["type", "data"],
+                  "properties": {
+                    "type": { "$ref": "#/$defs/numberOrHex" },
+                    "data": { "$ref": "#/$defs/hexBytes" }
+                  }
+                }
+              },
+              "flags": { "$ref": "#/$defs/numberOrHex" },
+              "local_name": { "type": "string" },
+              "local_name_hex": { "$ref": "#/$defs/hexBytes" },
+              "tx_power": { "type": "integer", "minimum": -128, "maximum": 127 },
+              "class_of_device": { "$ref": "#/$defs/numberOrHex" },
+              "service_uuids16": {
+                "type": "array",
+                "items": { "$ref": "#/$defs/numberOrHex" }
+              },
+              "service_uuids32": {
+                "type": "array",
+                "items": { "$ref": "#/$defs/numberOrHex" }
+              },
+              "service_uuids128": {
+                "type": "array",
+                "items": { "$ref": "#/$defs/hexBytes" }
+              },
+              "service_data": {
+                "type": "object",
+                "required": ["uuid", "data"],
+                "properties": {
+                  "uuid": { "$ref": "#/$defs/numberOrHex" },
+                  "data": { "$ref": "#/$defs/hexBytes" }
+                }
+              },
+              "manufacturer_data": { "$ref": "#/$defs/hexBytes" }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "kind": { "const": "l2cap_signal_encode" } },
+        "required": ["kind"]
+      },
+      "then": {
+        "required": ["code", "identifier", "data", "packet"],
+        "properties": {
+          "code": { "$ref": "#/$defs/numberOrHex" },
+          "identifier": { "$ref": "#/$defs/numberOrHex" },
+          "data": { "$ref": "#/$defs/hexBytes" },
+          "packet": { "$ref": "#/$defs/hexBytes" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "kind": { "const": "l2cap_signal_decode" } },
+        "required": ["kind"]
+      },
+      "then": {
+        "required": ["packet"],
+        "properties": {
+          "packet": { "$ref": "#/$defs/hexBytes" },
+          "outcome": { "enum": ["parsed", "malformed"], "default": "parsed" },
+          "commands": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["code", "identifier", "data"],
+              "properties": {
+                "code": { "$ref": "#/$defs/numberOrHex" },
+                "identifier": { "$ref": "#/$defs/numberOrHex" },
+                "data": { "$ref": "#/$defs/hexBytes" }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "kind": { "const": "l2cap_config" } },
+        "required": ["kind"]
+      },
+      "then": {
+        "required": ["options"],
+        "properties": {
+          "options": { "$ref": "#/$defs/hexBytes" },
+          "outcome": { "enum": ["parsed", "malformed"], "default": "parsed" },
+          "expect": {
+            "type": "object",
+            "properties": {
+              "mtu": { "$ref": "#/$defs/numberOrHex" },
+              "result": { "$ref": "#/$defs/numberOrHex" },
+              "echo": { "$ref": "#/$defs/hexBytes" }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "kind": { "const": "l2cap_stack" } },
+        "required": ["kind"]
+      },
+      "then": {
+        "required": ["scenario", "inject", "expect"],
+        "properties": {
+          "scenario": {
+            "enum": [
+              "connected",
+              "auto_accept_psm",
+              "manual_accept_psm",
+              "inbound_channel",
+              "inbound_open",
+              "outbound_channel"
+            ]
+          },
+          "inject": { "$ref": "#/$defs/hexBytes" },
+          "expect": {
+            "type": "object",
+            "required": ["responses"],
+            "properties": {
+              "responses": {
+                "type": "array",
+                "items": { "$ref": "#/$defs/hexBytes" }
+              },
+              "outcome": { "enum": ["ok", "malformed"], "default": "ok" },
+              "protocol_errors": { "type": "integer", "minimum": 0 },
+              "events": {
+                "type": "array",
+                "items": {
+                  "enum": [
+                    "ChannelRequest",
+                    "ChannelOpened",
+                    "ChannelClosed",
+                    "L2capData",
+                    "L2capTxReady",
+                    "RxOverrun",
+                    "SecurityRequired"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": { "enum": ["sdp_element_encode", "sdp_element_decode"] }
+        },
+        "required": ["kind"]
+      },
+      "then": {
+        "required": ["bytes"],
+        "properties": {
+          "bytes": { "$ref": "#/$defs/hexBytes" },
+          "value": { "$ref": "#/$defs/sdpValue" },
+          "outcome": { "enum": ["parsed", "malformed"], "default": "parsed" },
+          "limits": {
+            "type": "object",
+            "properties": {
+              "sequence_depth": { "type": "integer", "minimum": 0 },
+              "elements": { "type": "integer", "minimum": 0 }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "kind": { "const": "sdp_request" } },
+        "required": ["kind"]
+      },
+      "then": {
+        "required": ["transaction_id", "request", "bytes"],
+        "properties": {
+          "transaction_id": { "$ref": "#/$defs/numberOrHex" },
+          "request": { "type": "object" },
+          "bytes": { "$ref": "#/$defs/hexBytes" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "kind": { "const": "sdp_response" } },
+        "required": ["kind"]
+      },
+      "then": {
+        "required": ["transaction_id", "response", "bytes"],
+        "properties": {
+          "transaction_id": { "$ref": "#/$defs/numberOrHex" },
+          "response": { "type": "object" },
+          "bytes": { "$ref": "#/$defs/hexBytes" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "kind": { "const": "sdp_server" } },
+        "required": ["kind"]
+      },
+      "then": {
+        "required": ["requests", "responses"],
+        "properties": {
+          "requests": {
+            "type": "array",
+            "items": { "$ref": "#/$defs/hexBytes" }
+          },
+          "responses": {
+            "type": "array",
+            "items": { "$ref": "#/$defs/hexBytes" }
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "sdpValue": {
+      "type": "object",
+      "description": "Declarative SDP data element. `type` is one of Nil, Uint, Int, Uuid16, Uuid32, Uuid128, Text, Bool, Sequence, Alternative, or Url.",
+      "required": ["type"],
+      "properties": {
+        "type": { "type": "string" },
+        "value": {},
+        "hex": { "$ref": "#/$defs/hexBytes" },
+        "items": { "type": "array", "items": { "$ref": "#/$defs/sdpValue" } }
+      }
+    },
+    "hexBytes": {
+      "type": "string",
+      "description": "Hex bytes. Whitespace, ':', '-', and '_' separators are ignored; an optional 0x prefix is accepted.",
+      "pattern": "^(0[xX])?[0-9A-Fa-f _:-]*$"
+    },
+    "numberOrHex": {
+      "oneOf": [
+        { "type": "integer", "minimum": 0 },
+        { "type": "string", "pattern": "^0[xX][0-9A-Fa-f_]+$" }
+      ]
+    }
+  }
+}
