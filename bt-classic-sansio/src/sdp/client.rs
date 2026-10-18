@@ -1,0 +1,59 @@
+//! SDP client transaction types.
+
+use heapless::Vec;
+
+use crate::addr::ConnHandle;
+
+use super::Uuid;
+use super::error::SdpError;
+use super::pdu::{AttributeRange, MAX_ATTRIBUTE_RANGES, MAX_CONTINUATION_STATE, MAX_SERVICE_UUIDS};
+
+/// Maximum number of client events produced by one response.
+pub(crate) const SDP_EFFECTS: usize = 16;
+
+/// The kind of client request in flight.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RequestKind {
+    Search,
+    Attribute,
+    SearchAttributes,
+}
+
+/// Client request context retained for continuation.
+#[derive(Clone)]
+pub(crate) struct RequestContext {
+    pub kind: RequestKind,
+    pub pattern: Vec<Uuid, MAX_SERVICE_UUIDS>,
+    pub ranges: Vec<AttributeRange, MAX_ATTRIBUTE_RANGES>,
+    pub record_handle: u32,
+    pub max_records: u16,
+    pub max_bytes: u16,
+    pub continuation: Vec<u8, MAX_CONTINUATION_STATE>,
+}
+
+/// An event produced by the SDP client state machine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ClientEvent {
+    ServiceRecord {
+        handle: ConnHandle,
+        record_handle: u32,
+        offset: usize,
+        len: usize,
+    },
+    Complete {
+        handle: ConnHandle,
+        total_records: u16,
+    },
+    More {
+        handle: ConnHandle,
+    },
+    Error {
+        handle: ConnHandle,
+        error: SdpError,
+    },
+    Raw {
+        handle: ConnHandle,
+        offset: usize,
+        len: usize,
+    },
+}

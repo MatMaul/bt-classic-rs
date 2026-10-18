@@ -7,6 +7,7 @@ use crate::addr::{BdAddr, ClassOfDevice, ConnHandle, LinkKey, LinkKeyType, Role}
 use crate::gap::{DeviceInfo, SecurityRequirements};
 use crate::hci::Status;
 use crate::l2cap::ChannelId;
+use crate::sdp::{AttributeList, SdpError};
 use crate::stack::InitStage;
 
 /// An event produced by the stack for the application.
@@ -232,6 +233,51 @@ pub enum Event<'a> {
         /// Requirements that were not satisfied.
         requirements: SecurityRequirements,
     },
+    /// A service record returned by an SDP client transaction.
+    ///
+    /// `attributes` is a sequence of attribute-ID/value pairs. For service
+    /// search responses it is empty; the record handle is still reported.
+    SdpServiceRecord {
+        /// Connection handle.
+        handle: ConnHandle,
+        /// Service record handle.
+        record_handle: u32,
+        /// Attribute pairs, borrowed from the SDP client's response buffer.
+        attributes: AttributeList<'a>,
+    },
+    /// An SDP transaction completed.
+    SdpComplete {
+        /// Connection handle.
+        handle: ConnHandle,
+        /// Total number of records reported by the transaction.
+        total_records: u16,
+    },
+    /// An SDP response is partial and the application may call
+    /// [`crate::Stack::sdp_continue`].
+    SdpMore {
+        /// Connection handle.
+        handle: ConnHandle,
+    },
+    /// An SDP transaction failed.
+    SdpError {
+        /// Connection handle.
+        handle: ConnHandle,
+        /// Failure reason.
+        error: SdpError,
+    },
+    /// A raw response received in response to [`crate::Stack::sdp_send_raw_pdu`].
+    SdpRawResponse {
+        /// Connection handle.
+        handle: ConnHandle,
+        /// Raw PDU bytes.
+        data: &'a [u8],
+    },
+    /// The configured SDP server database is invalid and the server is
+    /// disabled.
+    SdpServerConfigError {
+        /// Configuration error.
+        error: SdpError,
+    },
     /// Reserved for future payload-bearing variants.
     #[doc(hidden)]
     __NonExhaustive(PhantomData<&'a ()>),
@@ -406,6 +452,39 @@ impl fmt::Debug for Event<'_> {
                 .field("handle", handle)
                 .field("psm", psm)
                 .field("requirements", requirements)
+                .finish(),
+            Self::SdpServiceRecord {
+                handle,
+                record_handle,
+                attributes,
+            } => f
+                .debug_struct("SdpServiceRecord")
+                .field("handle", handle)
+                .field("record_handle", record_handle)
+                .field("attributes", attributes)
+                .finish(),
+            Self::SdpComplete {
+                handle,
+                total_records,
+            } => f
+                .debug_struct("SdpComplete")
+                .field("handle", handle)
+                .field("total_records", total_records)
+                .finish(),
+            Self::SdpMore { handle } => f.debug_struct("SdpMore").field("handle", handle).finish(),
+            Self::SdpError { handle, error } => f
+                .debug_struct("SdpError")
+                .field("handle", handle)
+                .field("error", error)
+                .finish(),
+            Self::SdpRawResponse { handle, data } => f
+                .debug_struct("SdpRawResponse")
+                .field("handle", handle)
+                .field("data", data)
+                .finish(),
+            Self::SdpServerConfigError { error } => f
+                .debug_struct("SdpServerConfigError")
+                .field("error", error)
                 .finish(),
             Self::__NonExhaustive(_) => f.write_str("__NonExhaustive"),
         }

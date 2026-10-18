@@ -1450,6 +1450,8 @@ Implementation notes:
 
 ### M5 — SDP
 
+**Status:** Complete.
+
 - Data-element encode/decode with depth/count limits.
 - UUID types and well-known constants.
 - PDU codec for all three request/response pairs and error responses.
@@ -1459,6 +1461,16 @@ Implementation notes:
 - Tests: golden vectors, malformed data, continuation, end-to-end query over simulated L2CAP.
 
 **Done when:** a client can retrieve a complete, valid service record from the server over the simulated link, including a response that requires continuation.
+
+Implementation notes:
+
+- `sdp::element` encodes `Value` and decodes `Element` zero-copy with big-endian integers and UUIDs. Decoding enforces the SDP size/type table, a nesting limit of 8, and a per-sequence element limit.
+- `sdp::uuid` expands 16/32-bit UUIDs to the Bluetooth base UUID and includes a `well_known` module for common SDP/GAP/profile UUIDs.
+- `sdp::pdu` exposes the common header, all three request/response pairs, error responses, service-search patterns, attribute ID/ranges, and attribute-list iterators. All length fields must match exactly.
+- `sdp::server` validates the static database, synthesizes `ServiceRecordHandle` on request, matches records by `ServiceClassIDList`, expands attribute ranges, and emits self-contained continuation chunks that never split a data element. Each channel retains one bounded transaction.
+- `sdp::state` implements the client FSM (`Connecting`, `Idle`, `WaitingResponse`, `WaitingForContinue`, `WaitingRaw`), transaction IDs, response validation, app-driven continuation, response timeouts, a continuation-round limit, and a raw PDU escape hatch.
+- `StackConfig::sdp` carries the static database and client limits. A valid database registers PSM `0x0001` automatically. An invalid database leaves the server disabled and emits `Event::SdpServerConfigError`.
+- Integration tests drive two stacks over a simulated ACL link for search, complete attribute retrieval, per-attribute continuation, per-record search-attribute continuation, malformed requests, invalid handles, configuration errors, and timeouts.
 
 ### M6 — Hardening and release readiness
 

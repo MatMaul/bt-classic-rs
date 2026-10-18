@@ -42,7 +42,7 @@
 //! - [`gap`] — GAP local configuration, discovery, connection management, and
 //!   link information.
 //! - [`l2cap`] — L2CAP basic-mode signaling, channels, and segmentation.
-//! - [`sdp`] — SDP (implemented in M5).
+//! - [`sdp`] — SDP data elements, PDUs, the static server, and the client.
 //!
 //! The core is `no_std`, allocation-free by default, and denies `unsafe_code`.
 
@@ -77,6 +77,10 @@ pub use hci::{AclHeader, AclPacket, BroadcastFlag, Command, HciEvent, PbFlag, Sc
 pub use l2cap::{
     ChannelId, ChannelInfo, ChannelState, ConnectionResult, DEFAULT_MTU, MIN_DYNAMIC_CID, MIN_MTU,
     PsmPolicy, SIGNALING_CID,
+};
+pub use sdp::{
+    Attribute, AttributeList, AttributeLists, AttributeRange, Element, ElementIter, ElementType,
+    SdpConfig, SdpError, ServiceRecord, Uuid, Value, well_known,
 };
 pub use stack::{AclTx, DefaultStack, InitStage, LocalVersion, Stack, StackConfig};
 pub use time::{Duration, Instant};

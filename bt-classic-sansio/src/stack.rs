@@ -23,8 +23,12 @@ use crate::hci::{
     event::{self, HciEvent, InquiryResult},
 };
 use crate::l2cap::{
-    ChannelId, ChannelInfo, ConnectionResult, Effects as L2capEffects, L2capEvent, L2capState,
-    PsmPolicy,
+    ChannelId, ChannelInfo, ConnectionResult, DEFAULT_MTU, Effects as L2capEffects, L2capEvent,
+    L2capState, PsmPolicy,
+};
+use crate::sdp::{
+    AttributeList, AttributeRange, ClientEvent, SDP_EFFECTS, SDP_PSM, SdpConfig, SdpError,
+    SdpState, Uuid,
 };
 use crate::time::{Duration, Instant};
 
@@ -77,6 +81,8 @@ pub struct StackConfig {
     /// Maximum time to wait for authentication or encryption to complete after
     /// the controller accepted the command.
     pub security_timeout: Duration,
+    /// Service Discovery Protocol configuration.
+    pub sdp: SdpConfig,
 }
 
 impl Default for StackConfig {
@@ -100,6 +106,7 @@ impl Default for StackConfig {
             command_timeout: Duration::from_secs(5),
             l2cap_rtx: Duration::from_secs(30),
             security_timeout: Duration::from_secs(30),
+            sdp: SdpConfig::default(),
         }
     }
 }
@@ -232,6 +239,7 @@ pub struct Stack<
     init: InitState,
     gap: GapState<MAX_CONNECTIONS>,
     l2cap: L2capState<MAX_CONNECTIONS, MAX_L2CAP_CHANNELS, L2CAP_MTU>,
+    sdp: SdpState<MAX_CONNECTIONS, MAX_L2CAP_CHANNELS, L2CAP_MTU>,
     events: Deque<EventMeta, MAX_EVENTS>,
     pending_payload: Option<EventMeta>,
     events_dropped: u32,
@@ -253,21 +261,31 @@ impl<
 {
     /// Creates a stack in the uninitialized state.
     pub fn new(config: StackConfig) -> Self {
-        let l2cap = L2capState::new(config.l2cap_rtx);
-        Self {
+        let mut l2cap = L2capState::new(config.l2cap_rtx);
+        let sdp = SdpState::new(config.sdp);
+        let sdp_config_error = sdp.config_error();
+        if sdp.server_enabled() {
+            let _ = l2cap.register_psm(SDP_PSM, PsmPolicy::accepting(DEFAULT_MTU));
+        }
+        let mut stack = Self {
             config,
             now: Instant::ZERO,
             hci: HciState::new(),
             init: InitState::Idle,
             gap: GapState::new(),
             l2cap,
+            sdp,
             events: Deque::new(),
             pending_payload: None,
             events_dropped: 0,
             commands: Deque::new(),
             in_flight: None,
             acl_tx: AclTxState::new(),
+        };
+        if let Some(error) = sdp_config_error {
+            stack.push_event(EventMeta::SdpServerConfigError { error });
         }
+        stack
     }
 
     /// Starts the HCI initialization sequence.
@@ -601,6 +619,9 @@ impl<
 
         let effects = self.l2cap.handle_timeout(now);
         self.push_l2cap_effects(effects);
+
+        let sdp_effects = self.sdp.handle_timeout(now);
+        self.push_sdp_effects(sdp_effects);
     }
 
     // ---- egress ----
@@ -626,6 +647,9 @@ impl<
         }
         if let Some(l2cap_deadline) = self.l2cap.next_deadline() {
             deadline = Self::earlier(deadline, l2cap_deadline);
+        }
+        if let Some(sdp_deadline) = self.sdp.next_deadline() {
+            deadline = Self::earlier(deadline, sdp_deadline);
         }
 
         deadline
@@ -767,7 +791,9 @@ impl<
                 match event {
                     EventMeta::DeviceDiscovered { .. }
                     | EventMeta::RemoteName { .. }
-                    | EventMeta::L2capData { .. } => {
+                    | EventMeta::L2capData { .. }
+                    | EventMeta::SdpServiceRecord { .. }
+                    | EventMeta::SdpRawResponse { .. } => {
                         self.pending_payload = Some(event);
                         break;
                     }
@@ -800,6 +826,29 @@ impl<
                 self.l2cap.clear_rx(cid);
                 let data = self.l2cap.rx_data(cid)?;
                 Some(Event::L2capData { handle, cid, data })
+            }
+            EventMeta::SdpServiceRecord {
+                handle,
+                record_handle,
+                offset,
+                len,
+            } => {
+                self.sdp.note_event_resolved(handle);
+                let data = self.sdp.attributes(handle, offset, len)?;
+                Some(Event::SdpServiceRecord {
+                    handle,
+                    record_handle,
+                    attributes: AttributeList::new(data),
+                })
+            }
+            EventMeta::SdpRawResponse {
+                handle,
+                offset,
+                len,
+            } => {
+                self.sdp.note_event_resolved(handle);
+                let data = self.sdp.attributes(handle, offset, len)?;
+                Some(Event::SdpRawResponse { handle, data })
             }
             _ => None,
         }
@@ -1496,52 +1545,290 @@ impl<
         self.l2cap.protocol_errors()
     }
 
+    // ---- SDP requests ----
+
+    /// Opens the SDP L2CAP channel to `handle`.
+    ///
+    /// The channel is reported as [`Event::L2capChannelOpened`] and SDP
+    /// requests may be issued once it is open.
+    pub fn sdp_connect(&mut self, now: Instant, handle: ConnHandle) -> Result<(), Error> {
+        self.now = now;
+        self.require_ready()?;
+        if self.sdp.has_client(handle) {
+            return Err(Error::WouldBlock);
+        }
+        let cid = self.l2cap.connect(handle, SDP_PSM, now)?;
+        if let Err(error) = self.sdp.start_connect(handle, cid) {
+            if let Ok(effects) = self.l2cap.disconnect(cid, now) {
+                self.push_l2cap_effects(effects);
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// Issues a service search request.
+    pub fn sdp_search(
+        &mut self,
+        handle: ConnHandle,
+        pattern: &[Uuid],
+        max_records: u16,
+    ) -> Result<(), Error> {
+        self.require_ready()?;
+        let cid = self
+            .sdp
+            .prepare_search(handle, pattern, max_records, self.now)?;
+        let length = self.sdp.tx_scratch().len();
+        let result = self.l2cap.send(cid, &self.sdp.tx_scratch()[..length]);
+        if result.is_err() {
+            self.sdp.abort_request(handle);
+        }
+        result
+    }
+
+    /// Issues a service attribute request.
+    pub fn sdp_get_attributes(
+        &mut self,
+        handle: ConnHandle,
+        record_handle: u32,
+        attributes: &[AttributeRange],
+        max_bytes: u16,
+    ) -> Result<(), Error> {
+        self.require_ready()?;
+        let cid = self.sdp.prepare_get_attributes(
+            handle,
+            record_handle,
+            attributes,
+            max_bytes,
+            self.now,
+        )?;
+        let length = self.sdp.tx_scratch().len();
+        let result = self.l2cap.send(cid, &self.sdp.tx_scratch()[..length]);
+        if result.is_err() {
+            self.sdp.abort_request(handle);
+        }
+        result
+    }
+
+    /// Issues a combined service search and attribute request.
+    pub fn sdp_search_attributes(
+        &mut self,
+        handle: ConnHandle,
+        pattern: &[Uuid],
+        attributes: &[AttributeRange],
+        max_bytes: u16,
+    ) -> Result<(), Error> {
+        self.require_ready()?;
+        let cid = self
+            .sdp
+            .prepare_search_attributes(handle, pattern, attributes, max_bytes, self.now)?;
+        let length = self.sdp.tx_scratch().len();
+        let result = self.l2cap.send(cid, &self.sdp.tx_scratch()[..length]);
+        if result.is_err() {
+            self.sdp.abort_request(handle);
+        }
+        result
+    }
+
+    /// Continues an SDP transaction after [`Event::SdpMore`].
+    pub fn sdp_continue(&mut self, handle: ConnHandle) -> Result<(), Error> {
+        self.require_ready()?;
+        let cid = match self.sdp.prepare_continue(handle, self.now) {
+            Ok(cid) => cid,
+            Err(Error::Timeout) => {
+                self.push_event(EventMeta::SdpError {
+                    handle,
+                    error: SdpError::Timeout,
+                });
+                return Err(Error::Timeout);
+            }
+            Err(error) => return Err(error),
+        };
+        let length = self.sdp.tx_scratch().len();
+        let result = self.l2cap.send(cid, &self.sdp.tx_scratch()[..length]);
+        if result.is_err() {
+            self.sdp.abort_request(handle);
+        }
+        result
+    }
+
+    /// Closes the SDP channel for `handle`.
+    pub fn sdp_disconnect(&mut self, handle: ConnHandle) -> Result<(), Error> {
+        self.require_ready()?;
+        let cid = self.sdp.client_cid(handle).ok_or(Error::NotFound)?;
+        let effects = self.l2cap.disconnect(cid, self.now)?;
+        self.push_l2cap_effects(effects);
+        Ok(())
+    }
+
+    /// Sends a raw SDP PDU and reports the response with
+    /// [`Event::SdpRawResponse`].
+    pub fn sdp_send_raw_pdu(&mut self, handle: ConnHandle, pdu: &[u8]) -> Result<(), Error> {
+        self.require_ready()?;
+        let cid = self.sdp.prepare_raw(handle, pdu, self.now)?;
+        let length = self.sdp.tx_scratch().len();
+        let result = self.l2cap.send(cid, &self.sdp.tx_scratch()[..length]);
+        if result.is_err() {
+            self.sdp.abort_request(handle);
+        }
+        result
+    }
+
+    /// Returns the number of malformed SDP requests observed by the server.
+    pub const fn sdp_protocol_errors(&self) -> u32 {
+        self.sdp.protocol_errors()
+    }
+
+    /// Returns the SDP server configuration error, if the static database is
+    /// invalid.
+    pub const fn sdp_config_error(&self) -> Option<SdpError> {
+        self.sdp.config_error()
+    }
+
     // ---- internals ----
 
     fn push_l2cap_effects(&mut self, effects: L2capEffects) {
         for effect in effects {
-            let meta = match effect {
-                L2capEvent::ChannelRequest { handle, cid, psm } => {
-                    EventMeta::L2capChannelRequest { handle, cid, psm }
+            match effect {
+                L2capEvent::Data { handle, cid } => {
+                    if self.sdp.client_for_cid(cid).is_some() {
+                        let now = self.now;
+                        let sdp_effects = match self.l2cap.rx_data(cid) {
+                            Some(data) => self.sdp.client_receive(handle, cid, data, now),
+                            None => heapless::Vec::new(),
+                        };
+                        self.l2cap.mark_rx_consumed(cid);
+                        self.push_sdp_effects(sdp_effects);
+                        continue;
+                    }
+
+                    if self.sdp.server_enabled()
+                        && self
+                            .l2cap
+                            .channel(cid)
+                            .is_some_and(|info| info.psm == SDP_PSM)
+                    {
+                        let remote_mtu = self
+                            .l2cap
+                            .channel(cid)
+                            .and_then(|info| info.remote_mtu)
+                            .unwrap_or(DEFAULT_MTU);
+                        let length = match self.l2cap.rx_data(cid) {
+                            Some(data) => self.sdp.server_receive(handle, cid, data, remote_mtu),
+                            None => None,
+                        };
+                        self.l2cap.mark_rx_consumed(cid);
+                        if let Some(length) = length.filter(|length| *length > 0) {
+                            let _ = self.l2cap.send(cid, &self.sdp.tx_scratch()[..length]);
+                        }
+                        continue;
+                    }
+
+                    let meta = EventMeta::L2capData { handle, cid };
+                    if !self.push_event(meta) {
+                        self.l2cap.mark_rx_consumed(cid);
+                    }
                 }
                 L2capEvent::ChannelOpened {
                     handle,
                     cid,
                     psm,
                     mtu,
-                } => EventMeta::L2capChannelOpened {
-                    handle,
-                    cid,
-                    psm,
-                    mtu,
-                },
-                L2capEvent::Data { handle, cid } => EventMeta::L2capData { handle, cid },
+                } => {
+                    if psm == SDP_PSM {
+                        self.sdp.on_channel_opened(handle, cid);
+                    }
+                    let _ = self.push_event(EventMeta::L2capChannelOpened {
+                        handle,
+                        cid,
+                        psm,
+                        mtu,
+                    });
+                }
                 L2capEvent::ChannelClosed {
                     handle,
                     cid,
                     reason,
-                } => EventMeta::L2capChannelClosed {
-                    handle,
-                    cid,
-                    reason,
-                },
-                L2capEvent::TxReady { cid } => EventMeta::L2capTxReady { cid },
-                L2capEvent::RxOverrun { handle, cid } => EventMeta::RxOverrun { handle, cid },
+                } => {
+                    let sdp_effects = self.sdp.on_channel_closed(handle, cid);
+                    self.push_sdp_effects(sdp_effects);
+                    let _ = self.push_event(EventMeta::L2capChannelClosed {
+                        handle,
+                        cid,
+                        reason,
+                    });
+                }
+                L2capEvent::ChannelRequest { handle, cid, psm } => {
+                    let _ = self.push_event(EventMeta::L2capChannelRequest { handle, cid, psm });
+                }
+                L2capEvent::TxReady { cid } => {
+                    let _ = self.push_event(EventMeta::L2capTxReady { cid });
+                }
+                L2capEvent::RxOverrun { handle, cid } => {
+                    let _ = self.push_event(EventMeta::RxOverrun { handle, cid });
+                }
                 L2capEvent::SecurityRequired {
                     handle,
                     psm,
                     requirements,
-                } => EventMeta::SecurityRequired {
-                    handle,
-                    psm,
-                    requirements,
-                },
-            };
+                } => {
+                    let _ = self.push_event(EventMeta::SecurityRequired {
+                        handle,
+                        psm,
+                        requirements,
+                    });
+                }
+            }
+        }
+    }
 
-            let is_data = matches!(meta, EventMeta::L2capData { .. });
-            if !self.push_event(meta) && is_data {
-                if let EventMeta::L2capData { cid, .. } = meta {
-                    self.l2cap.mark_rx_consumed(cid);
+    fn push_sdp_effects(&mut self, effects: heapless::Vec<ClientEvent, SDP_EFFECTS>) {
+        for effect in effects {
+            match effect {
+                ClientEvent::ServiceRecord {
+                    handle,
+                    record_handle,
+                    offset,
+                    len,
+                } => {
+                    let enqueued = self.push_event(EventMeta::SdpServiceRecord {
+                        handle,
+                        record_handle,
+                        offset,
+                        len,
+                    });
+                    if enqueued {
+                        self.sdp.note_event_enqueued(handle);
+                    }
+                }
+                ClientEvent::Complete {
+                    handle,
+                    total_records,
+                } => {
+                    let _ = self.push_event(EventMeta::SdpComplete {
+                        handle,
+                        total_records,
+                    });
+                }
+                ClientEvent::More { handle } => {
+                    let _ = self.push_event(EventMeta::SdpMore { handle });
+                }
+                ClientEvent::Error { handle, error } => {
+                    let _ = self.push_event(EventMeta::SdpError { handle, error });
+                }
+                ClientEvent::Raw {
+                    handle,
+                    offset,
+                    len,
+                } => {
+                    let enqueued = self.push_event(EventMeta::SdpRawResponse {
+                        handle,
+                        offset,
+                        len,
+                    });
+                    if enqueued {
+                        self.sdp.note_event_enqueued(handle);
+                    }
                 }
             }
         }
@@ -2939,6 +3226,31 @@ enum EventMeta {
         psm: u16,
         requirements: SecurityRequirements,
     },
+    SdpServiceRecord {
+        handle: ConnHandle,
+        record_handle: u32,
+        offset: usize,
+        len: usize,
+    },
+    SdpComplete {
+        handle: ConnHandle,
+        total_records: u16,
+    },
+    SdpMore {
+        handle: ConnHandle,
+    },
+    SdpError {
+        handle: ConnHandle,
+        error: SdpError,
+    },
+    SdpRawResponse {
+        handle: ConnHandle,
+        offset: usize,
+        len: usize,
+    },
+    SdpServerConfigError {
+        error: SdpError,
+    },
 }
 
 impl EventMeta {
@@ -3045,10 +3357,22 @@ impl EventMeta {
                 psm,
                 requirements,
             }),
+            Self::SdpComplete {
+                handle,
+                total_records,
+            } => Some(Event::SdpComplete {
+                handle,
+                total_records,
+            }),
+            Self::SdpMore { handle } => Some(Event::SdpMore { handle }),
+            Self::SdpError { handle, error } => Some(Event::SdpError { handle, error }),
+            Self::SdpServerConfigError { error } => Some(Event::SdpServerConfigError { error }),
             // Payload-bearing variants are resolved in `poll_event`.
-            Self::DeviceDiscovered { .. } | Self::RemoteName { .. } | Self::L2capData { .. } => {
-                None
-            }
+            Self::DeviceDiscovered { .. }
+            | Self::RemoteName { .. }
+            | Self::L2capData { .. }
+            | Self::SdpServiceRecord { .. }
+            | Self::SdpRawResponse { .. } => None,
         }
     }
 }

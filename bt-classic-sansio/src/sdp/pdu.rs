@@ -1,0 +1,1228 @@
+//! SDP PDU headers, requests, responses, and bounded codecs.
+
+use crate::error::Error;
+
+use super::Uuid;
+use super::element::{Element, ElementType, Value};
+use super::error::SdpError;
+
+/// SDP error response PDU.
+pub const PDU_ERROR_RESPONSE: u8 = 0x01;
+/// SDP service search request PDU.
+pub const PDU_SERVICE_SEARCH_REQUEST: u8 = 0x02;
+/// SDP service search response PDU.
+pub const PDU_SERVICE_SEARCH_RESPONSE: u8 = 0x03;
+/// SDP service attribute request PDU.
+pub const PDU_SERVICE_ATTRIBUTE_REQUEST: u8 = 0x04;
+/// SDP service attribute response PDU.
+pub const PDU_SERVICE_ATTRIBUTE_RESPONSE: u8 = 0x05;
+/// SDP service search attribute request PDU.
+pub const PDU_SERVICE_SEARCH_ATTRIBUTE_REQUEST: u8 = 0x06;
+/// SDP service search attribute response PDU.
+pub const PDU_SERVICE_SEARCH_ATTRIBUTE_RESPONSE: u8 = 0x07;
+
+/// The common SDP PDU header length.
+pub const HEADER_LEN: usize = 5;
+
+/// The maximum number of UUIDs in a service search pattern.
+pub const MAX_SERVICE_UUIDS: usize = 12;
+
+/// The maximum number of attribute IDs or ranges accepted in one request.
+pub const MAX_ATTRIBUTE_RANGES: usize = 16;
+
+/// The maximum continuation state length.
+pub const MAX_CONTINUATION_STATE: usize = 16;
+
+/// A range of service attribute IDs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct AttributeRange {
+    /// First attribute ID.
+    pub start: u16,
+    /// Last attribute ID (inclusive).
+    pub end: u16,
+}
+
+impl AttributeRange {
+    /// Creates a single-attribute range.
+    pub const fn single(id: u16) -> Self {
+        Self { start: id, end: id }
+    }
+
+    /// Creates a range, returning `None` when `start > end`.
+    pub const fn range(start: u16, end: u16) -> Option<Self> {
+        if start <= end {
+            Some(Self { start, end })
+        } else {
+            None
+        }
+    }
+
+    /// Returns whether `id` is inside the range.
+    pub const fn contains(self, id: u16) -> bool {
+        self.start <= id && id <= self.end
+    }
+}
+
+impl From<u16> for AttributeRange {
+    fn from(id: u16) -> Self {
+        Self::single(id)
+    }
+}
+
+/// A parsed SDP PDU header.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct PduHeader {
+    /// PDU identifier.
+    pub pdu_id: u8,
+    /// Client-selected transaction identifier.
+    pub transaction_id: u16,
+    /// Length of the parameters that follow the header.
+    pub parameter_length: u16,
+}
+
+/// Splits a complete PDU into its header and parameters.
+pub fn parse_pdu(pdu: &[u8]) -> Result<(PduHeader, &[u8]), SdpError> {
+    if pdu.len() < HEADER_LEN {
+        return Err(SdpError::InvalidPduSize);
+    }
+    let parameter_length = u16::from_be_bytes([pdu[3], pdu[4]]);
+    if usize::from(parameter_length) != pdu.len() - HEADER_LEN {
+        return Err(SdpError::InvalidPduSize);
+    }
+    Ok((
+        PduHeader {
+            pdu_id: pdu[0],
+            transaction_id: u16::from_be_bytes([pdu[1], pdu[2]]),
+            parameter_length,
+        },
+        &pdu[HEADER_LEN..],
+    ))
+}
+
+/// Writes an SDP common header and returns the number of bytes written.
+pub fn write_header(
+    out: &mut [u8],
+    pdu_id: u8,
+    transaction_id: u16,
+    parameter_length: u16,
+) -> Result<usize, Error> {
+    if out.len() < HEADER_LEN {
+        return Err(Error::BufferTooSmall);
+    }
+    out[0] = pdu_id;
+    out[1..3].copy_from_slice(&transaction_id.to_be_bytes());
+    out[3..5].copy_from_slice(&parameter_length.to_be_bytes());
+    Ok(HEADER_LEN)
+}
+
+/// A zero-copy list of UUIDs from a service search pattern.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UuidList<'a> {
+    data: &'a [u8],
+}
+
+impl<'a> UuidList<'a> {
+    /// Creates a list from the payload of a data-element sequence.
+    pub const fn new(data: &'a [u8]) -> Self {
+        Self { data }
+    }
+
+    /// Iterates over the UUIDs.
+    pub const fn iter(&self) -> UuidIter<'a> {
+        UuidIter {
+            inner: Element::all(self.data),
+        }
+    }
+
+    /// Returns the number of UUIDs.
+    pub fn len(&self) -> usize {
+        self.iter().count()
+    }
+
+    /// Returns whether the list is empty.
+    pub fn is_empty(&self) -> bool {
+        self.data.is_empty()
+    }
+}
+
+/// Iterator over a service search pattern.
+#[derive(Clone, Debug)]
+pub struct UuidIter<'a> {
+    inner: super::element::ElementIter<'a>,
+}
+
+impl Iterator for UuidIter<'_> {
+    type Item = Uuid;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        for element in &mut self.inner {
+            if let Some(uuid) = element.as_uuid() {
+                return Some(uuid);
+            }
+        }
+        None
+    }
+}
+
+/// A zero-copy list of attribute IDs and ranges.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AttributeRangeList<'a> {
+    data: &'a [u8],
+}
+
+impl<'a> AttributeRangeList<'a> {
+    /// Creates a list from the payload of a data-element sequence.
+    pub const fn new(data: &'a [u8]) -> Self {
+        Self { data }
+    }
+
+    /// Iterates over the attribute ranges.
+    pub const fn iter(&self) -> AttributeRangeIter<'a> {
+        AttributeRangeIter {
+            inner: Element::all(self.data),
+        }
+    }
+
+    /// Returns the number of entries.
+    pub fn len(&self) -> usize {
+        self.iter().count()
+    }
+
+    /// Returns whether the list is empty.
+    pub fn is_empty(&self) -> bool {
+        self.data.is_empty()
+    }
+}
+
+/// Iterator over an attribute ID list.
+#[derive(Clone, Debug)]
+pub struct AttributeRangeIter<'a> {
+    inner: super::element::ElementIter<'a>,
+}
+
+impl Iterator for AttributeRangeIter<'_> {
+    type Item = AttributeRange;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let element = self.inner.next()?;
+        if element.element_type() != ElementType::Uint {
+            return None;
+        }
+        let value = element.as_uint()?;
+        match element.value_len() {
+            2 => Some(AttributeRange::single(value as u16)),
+            4 => {
+                let value = value as u32;
+                AttributeRange::range((value >> 16) as u16, value as u16)
+            }
+            _ => None,
+        }
+    }
+}
+
+/// A zero-copy attribute list: a sequence of attribute-ID/value pairs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AttributeList<'a> {
+    data: &'a [u8],
+}
+
+impl<'a> AttributeList<'a> {
+    /// Creates an attribute list from the sequence payload.
+    pub const fn new(data: &'a [u8]) -> Self {
+        Self { data }
+    }
+
+    /// Creates an empty attribute list.
+    pub const fn empty() -> Self {
+        Self { data: &[] }
+    }
+
+    /// Iterates over the attribute pairs.
+    pub const fn iter(&self) -> AttributeIter<'a> {
+        AttributeIter {
+            remaining: self.data,
+            count: 0,
+        }
+    }
+
+    /// Returns the raw sequence payload.
+    pub const fn as_bytes(&self) -> &'a [u8] {
+        self.data
+    }
+
+    /// Returns whether the list has no attributes.
+    pub const fn is_empty(&self) -> bool {
+        self.data.is_empty()
+    }
+
+    /// Returns an attribute value by ID.
+    pub fn get(&self, id: u16) -> Option<Element<'a>> {
+        self.iter()
+            .find_map(|(attribute_id, value)| (attribute_id == id).then_some(value))
+    }
+
+    /// Returns the synthesized ServiceRecordHandle value when present.
+    pub fn service_record_handle(&self) -> Option<u32> {
+        self.get(super::server::SERVICE_RECORD_HANDLE)
+            .and_then(|value| value.as_uint())
+            .and_then(|value| u32::try_from(value).ok())
+    }
+}
+
+/// Iterator over attribute pairs.
+#[derive(Clone, Debug)]
+pub struct AttributeIter<'a> {
+    remaining: &'a [u8],
+    count: usize,
+}
+
+impl<'a> Iterator for AttributeIter<'a> {
+    type Item = (u16, Element<'a>);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.remaining.is_empty() || self.count >= super::element::MAX_ELEMENTS {
+            return None;
+        }
+        let (id, used) = Element::decode(self.remaining).ok()?;
+        if id.element_type() != ElementType::Uint || id.value_len() != 2 {
+            return None;
+        }
+        let attribute_id = id.as_uint()? as u16;
+        let remaining = &self.remaining[used..];
+        let (value, used) = Element::decode(remaining).ok()?;
+        self.remaining = &remaining[used..];
+        self.count += 1;
+        Some((attribute_id, value))
+    }
+}
+
+/// A parsed SDP request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Request<'a> {
+    /// Service search request.
+    ServiceSearch(ServiceSearchRequest<'a>),
+    /// Service attribute request.
+    ServiceAttribute(ServiceAttributeRequest<'a>),
+    /// Service search attribute request.
+    ServiceSearchAttribute(ServiceSearchAttributeRequest<'a>),
+}
+
+/// A service search request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ServiceSearchRequest<'a> {
+    /// Service search pattern.
+    pub pattern: UuidList<'a>,
+    /// Maximum number of record handles requested.
+    pub max_records: u16,
+    /// Request continuation state.
+    pub continuation: &'a [u8],
+}
+
+/// A service attribute request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ServiceAttributeRequest<'a> {
+    /// Service record handle.
+    pub record_handle: u32,
+    /// Maximum attribute byte count.
+    pub max_bytes: u16,
+    /// Requested attribute IDs and ranges.
+    pub attributes: AttributeRangeList<'a>,
+    /// Request continuation state.
+    pub continuation: &'a [u8],
+}
+
+/// A service search attribute request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ServiceSearchAttributeRequest<'a> {
+    /// Service search pattern.
+    pub pattern: UuidList<'a>,
+    /// Maximum attribute byte count.
+    pub max_bytes: u16,
+    /// Requested attribute IDs and ranges.
+    pub attributes: AttributeRangeList<'a>,
+    /// Request continuation state.
+    pub continuation: &'a [u8],
+}
+
+/// Parses the parameters of an SDP request PDU.
+pub fn parse_request(pdu_id: u8, parameters: &[u8]) -> Result<Request<'_>, SdpError> {
+    match pdu_id {
+        PDU_SERVICE_SEARCH_REQUEST => {
+            let (pattern, rest) = parse_sequence(parameters)?;
+            validate_uuid_list(pattern.data())?;
+            if rest.len() < 2 {
+                return Err(SdpError::InvalidPduSize);
+            }
+            let max_records = u16::from_be_bytes([rest[0], rest[1]]);
+            if max_records == 0 {
+                return Err(SdpError::InvalidRequestSyntax);
+            }
+            let continuation = parse_continuation(&rest[2..])?;
+            Ok(Request::ServiceSearch(ServiceSearchRequest {
+                pattern: UuidList::new(pattern.data()),
+                max_records,
+                continuation,
+            }))
+        }
+        PDU_SERVICE_ATTRIBUTE_REQUEST => {
+            if parameters.len() < 6 {
+                return Err(SdpError::InvalidPduSize);
+            }
+            let record_handle =
+                u32::from_be_bytes([parameters[0], parameters[1], parameters[2], parameters[3]]);
+            let max_bytes = u16::from_be_bytes([parameters[4], parameters[5]]);
+            if max_bytes < 7 {
+                return Err(SdpError::InvalidRequestSyntax);
+            }
+            let (attributes, rest) = parse_sequence(&parameters[6..])?;
+            validate_attribute_list(attributes.data())?;
+            let continuation = parse_continuation(rest)?;
+            Ok(Request::ServiceAttribute(ServiceAttributeRequest {
+                record_handle,
+                max_bytes,
+                attributes: AttributeRangeList::new(attributes.data()),
+                continuation,
+            }))
+        }
+        PDU_SERVICE_SEARCH_ATTRIBUTE_REQUEST => {
+            let (pattern, rest) = parse_sequence(parameters)?;
+            validate_uuid_list(pattern.data())?;
+            if rest.len() < 2 {
+                return Err(SdpError::InvalidPduSize);
+            }
+            let max_bytes = u16::from_be_bytes([rest[0], rest[1]]);
+            if max_bytes < 7 {
+                return Err(SdpError::InvalidRequestSyntax);
+            }
+            let (attributes, rest) = parse_sequence(&rest[2..])?;
+            validate_attribute_list(attributes.data())?;
+            let continuation = parse_continuation(rest)?;
+            Ok(Request::ServiceSearchAttribute(
+                ServiceSearchAttributeRequest {
+                    pattern: UuidList::new(pattern.data()),
+                    max_bytes,
+                    attributes: AttributeRangeList::new(attributes.data()),
+                    continuation,
+                },
+            ))
+        }
+        _ => Err(SdpError::InvalidRequestSyntax),
+    }
+}
+
+/// A parsed SDP response.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Response<'a> {
+    /// Service search response.
+    ServiceSearch(ServiceSearchResponse<'a>),
+    /// Service attribute response.
+    ServiceAttribute(ServiceAttributeResponse<'a>),
+    /// Service search attribute response.
+    ServiceSearchAttribute(ServiceSearchAttributeResponse<'a>),
+    /// Error response.
+    Error(ErrorResponse<'a>),
+}
+
+/// A service search response.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ServiceSearchResponse<'a> {
+    /// Total number of matching records.
+    pub total_records: u16,
+    /// Number of handles in this response.
+    pub current_records: u16,
+    /// Raw list of 32-bit handles.
+    pub handles: &'a [u8],
+    /// Response continuation state.
+    pub continuation: &'a [u8],
+}
+
+impl<'a> ServiceSearchResponse<'a> {
+    /// Iterates over the returned record handles.
+    pub fn handle_iter(&self) -> impl Iterator<Item = u32> + 'a {
+        self.handles
+            .chunks_exact(4)
+            .map(|chunk| u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
+    }
+}
+
+/// A service attribute response.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ServiceAttributeResponse<'a> {
+    /// Returned attributes.
+    pub attributes: AttributeList<'a>,
+    /// Response continuation state.
+    pub continuation: &'a [u8],
+}
+
+/// A service search attribute response.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ServiceSearchAttributeResponse<'a> {
+    /// Attribute lists returned in this response.
+    pub records: AttributeLists<'a>,
+    /// Response continuation state.
+    pub continuation: &'a [u8],
+}
+
+/// A sequence of per-record attribute lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AttributeLists<'a> {
+    data: &'a [u8],
+}
+
+impl<'a> AttributeLists<'a> {
+    /// Creates a list from the outer sequence payload.
+    pub const fn new(data: &'a [u8]) -> Self {
+        Self { data }
+    }
+
+    /// Iterates over the per-record attribute lists.
+    pub const fn iter(&self) -> AttributeListsIter<'a> {
+        AttributeListsIter {
+            inner: Element::all(self.data),
+        }
+    }
+
+    /// Returns the number of attribute lists.
+    pub fn len(&self) -> usize {
+        self.iter().count()
+    }
+
+    /// Returns whether the list is empty.
+    pub fn is_empty(&self) -> bool {
+        self.data.is_empty()
+    }
+}
+
+/// Iterator over per-record attribute lists.
+#[derive(Clone, Debug)]
+pub struct AttributeListsIter<'a> {
+    inner: super::element::ElementIter<'a>,
+}
+
+impl<'a> Iterator for AttributeListsIter<'a> {
+    type Item = AttributeList<'a>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let element = self.inner.next()?;
+        if element.element_type() != ElementType::Sequence {
+            return None;
+        }
+        Some(AttributeList::new(element.data()))
+    }
+}
+
+/// An error response.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ErrorResponse<'a> {
+    /// Error code.
+    pub error: SdpError,
+    /// Optional additional information.
+    pub info: &'a [u8],
+}
+
+/// Parses the parameters of an SDP response PDU.
+pub fn parse_response(pdu_id: u8, parameters: &[u8]) -> Result<Response<'_>, SdpError> {
+    match pdu_id {
+        PDU_ERROR_RESPONSE => {
+            if parameters.len() < 2 {
+                return Err(SdpError::InvalidPduSize);
+            }
+            let code = u16::from_be_bytes([parameters[0], parameters[1]]);
+            let error = SdpError::from_raw(code).unwrap_or(SdpError::InvalidRequestSyntax);
+            Ok(Response::Error(ErrorResponse {
+                error,
+                info: &parameters[2..],
+            }))
+        }
+        PDU_SERVICE_SEARCH_RESPONSE => {
+            if parameters.len() < 4 {
+                return Err(SdpError::InvalidPduSize);
+            }
+            let total_records = u16::from_be_bytes([parameters[0], parameters[1]]);
+            let current_records = u16::from_be_bytes([parameters[2], parameters[3]]);
+            if current_records > total_records {
+                return Err(SdpError::Malformed);
+            }
+            let handles_len = usize::from(current_records) * 4;
+            let end = 4 + handles_len;
+            if end > parameters.len() {
+                return Err(SdpError::InvalidPduSize);
+            }
+            let continuation = parse_continuation(&parameters[end..])?;
+            Ok(Response::ServiceSearch(ServiceSearchResponse {
+                total_records,
+                current_records,
+                handles: &parameters[4..end],
+                continuation,
+            }))
+        }
+        PDU_SERVICE_ATTRIBUTE_RESPONSE => {
+            let (attributes, continuation) = parse_attribute_response(parameters)?;
+            Ok(Response::ServiceAttribute(ServiceAttributeResponse {
+                attributes,
+                continuation,
+            }))
+        }
+        PDU_SERVICE_SEARCH_ATTRIBUTE_RESPONSE => {
+            let (records, continuation) = parse_attribute_lists_response(parameters)?;
+            Ok(Response::ServiceSearchAttribute(
+                ServiceSearchAttributeResponse {
+                    records,
+                    continuation,
+                },
+            ))
+        }
+        _ => Err(SdpError::Malformed),
+    }
+}
+
+fn parse_attribute_response(parameters: &[u8]) -> Result<(AttributeList<'_>, &[u8]), SdpError> {
+    if parameters.len() < 2 {
+        return Err(SdpError::InvalidPduSize);
+    }
+    let count = usize::from(u16::from_be_bytes([parameters[0], parameters[1]]));
+    let end = 2 + count;
+    if end > parameters.len() {
+        return Err(SdpError::InvalidPduSize);
+    }
+    let (element, used) = Element::decode(&parameters[2..end]).map_err(|_| SdpError::Malformed)?;
+    if used != count || element.element_type() != ElementType::Sequence {
+        return Err(SdpError::Malformed);
+    }
+    validate_attribute_pairs(element.data())?;
+    let continuation = parse_continuation(&parameters[end..])?;
+    Ok((AttributeList::new(element.data()), continuation))
+}
+
+fn parse_attribute_lists_response(
+    parameters: &[u8],
+) -> Result<(AttributeLists<'_>, &[u8]), SdpError> {
+    if parameters.len() < 2 {
+        return Err(SdpError::InvalidPduSize);
+    }
+    let count = usize::from(u16::from_be_bytes([parameters[0], parameters[1]]));
+    let end = 2 + count;
+    if end > parameters.len() {
+        return Err(SdpError::InvalidPduSize);
+    }
+    let (element, used) = Element::decode(&parameters[2..end]).map_err(|_| SdpError::Malformed)?;
+    if used != count || element.element_type() != ElementType::Sequence {
+        return Err(SdpError::Malformed);
+    }
+    for list in AttributeLists::new(element.data()).iter() {
+        validate_attribute_pairs(list.as_bytes())?;
+    }
+    let continuation = parse_continuation(&parameters[end..])?;
+    Ok((AttributeLists::new(element.data()), continuation))
+}
+
+fn parse_sequence(input: &[u8]) -> Result<(Element<'_>, &[u8]), SdpError> {
+    let (element, used) = Element::decode(input).map_err(|_| SdpError::InvalidPduSize)?;
+    if element.element_type() != ElementType::Sequence {
+        return Err(SdpError::InvalidRequestSyntax);
+    }
+    Ok((element, &input[used..]))
+}
+
+fn parse_continuation(input: &[u8]) -> Result<&[u8], SdpError> {
+    let Some((&length, _)) = input.split_first() else {
+        return Err(SdpError::InvalidPduSize);
+    };
+    let length = usize::from(length);
+    if length > MAX_CONTINUATION_STATE {
+        return Err(SdpError::InvalidContinuationState);
+    }
+    if input.len() != 1 + length {
+        return Err(SdpError::InvalidPduSize);
+    }
+    Ok(&input[1..])
+}
+
+fn validate_uuid_list(data: &[u8]) -> Result<(), SdpError> {
+    let mut count = 0;
+    for element in Element::all(data) {
+        if element.element_type() != ElementType::Uuid {
+            return Err(SdpError::InvalidRequestSyntax);
+        }
+        count += 1;
+        if count > MAX_SERVICE_UUIDS {
+            return Err(SdpError::InvalidRequestSyntax);
+        }
+    }
+    if count == 0 {
+        return Err(SdpError::InvalidRequestSyntax);
+    }
+    Ok(())
+}
+
+fn validate_attribute_list(data: &[u8]) -> Result<(), SdpError> {
+    let mut count = 0;
+    for element in Element::all(data) {
+        if element.element_type() != ElementType::Uint {
+            return Err(SdpError::InvalidRequestSyntax);
+        }
+        let value = element.as_uint().ok_or(SdpError::InvalidRequestSyntax)?;
+        match element.value_len() {
+            2 => {}
+            4 => {
+                let start = (value >> 16) as u16;
+                let end = value as u16;
+                if start > end {
+                    return Err(SdpError::InvalidRequestSyntax);
+                }
+            }
+            _ => return Err(SdpError::InvalidRequestSyntax),
+        }
+        count += 1;
+        if count > MAX_ATTRIBUTE_RANGES {
+            return Err(SdpError::InvalidRequestSyntax);
+        }
+    }
+    Ok(())
+}
+
+fn validate_attribute_pairs(data: &[u8]) -> Result<(), SdpError> {
+    let mut remaining = data;
+    while !remaining.is_empty() {
+        let (id, used) = Element::decode(remaining).map_err(|_| SdpError::Malformed)?;
+        if id.element_type() != ElementType::Uint || id.value_len() != 2 {
+            return Err(SdpError::Malformed);
+        }
+        remaining = &remaining[used..];
+        let (_, used) = Element::decode(remaining).map_err(|_| SdpError::Malformed)?;
+        remaining = &remaining[used..];
+    }
+    Ok(())
+}
+
+// ---- encoders ----
+
+/// Returns the encoded size of a sequence header for `payload_len`.
+pub(crate) fn sequence_header_len(payload_len: usize) -> usize {
+    if payload_len <= u8::MAX as usize {
+        2
+    } else if payload_len <= u16::MAX as usize {
+        3
+    } else {
+        5
+    }
+}
+
+/// Writes a data-element sequence header.
+pub(crate) fn write_sequence_header(
+    out: &mut [u8],
+    payload_len: usize,
+    alternative: bool,
+) -> Result<usize, Error> {
+    let header = sequence_header_len(payload_len);
+    if out.len() < header {
+        return Err(Error::BufferTooSmall);
+    }
+    let type_bits = if alternative { 7 } else { 6 };
+    if payload_len <= u8::MAX as usize {
+        out[0] = (type_bits << 3) | 5;
+        out[1] = payload_len as u8;
+    } else if payload_len <= u16::MAX as usize {
+        out[0] = (type_bits << 3) | 6;
+        out[1..3].copy_from_slice(&(payload_len as u16).to_be_bytes());
+    } else {
+        out[0] = (type_bits << 3) | 7;
+        out[1..5].copy_from_slice(&(payload_len as u32).to_be_bytes());
+    }
+    Ok(header)
+}
+
+/// Writes an attribute ID as a 16-bit unsigned data element.
+pub(crate) fn write_attribute_id(out: &mut [u8], id: u16) -> Result<usize, Error> {
+    if out.len() < 3 {
+        return Err(Error::BufferTooSmall);
+    }
+    out[0] = 0x09;
+    out[1..3].copy_from_slice(&id.to_be_bytes());
+    Ok(3)
+}
+
+/// Returns the encoded size of an attribute pair.
+pub(crate) fn attribute_pair_len(id: u16, value: &Value<'_>) -> usize {
+    let _ = id;
+    3 + value.encoded_len()
+}
+
+/// Writes an attribute pair.
+pub(crate) fn write_attribute_pair(
+    out: &mut [u8],
+    id: u16,
+    value: &Value<'_>,
+) -> Result<usize, Error> {
+    let id_len = write_attribute_id(out, id)?;
+    let value_len = value.encode(&mut out[id_len..])?;
+    Ok(id_len + value_len)
+}
+
+/// Writes an attribute list as a data-element sequence.
+pub(crate) fn write_attribute_list(
+    out: &mut [u8],
+    pairs: &[(u16, Value<'_>)],
+) -> Result<usize, Error> {
+    let payload: usize = pairs
+        .iter()
+        .map(|(id, value)| attribute_pair_len(*id, value))
+        .sum();
+    let header = write_sequence_header(out, payload, false)?;
+    let mut offset = header;
+    for (id, value) in pairs {
+        offset += write_attribute_pair(&mut out[offset..], *id, value)?;
+    }
+    Ok(offset)
+}
+
+/// Writes a list of attribute lists as a data-element sequence.
+pub(crate) fn write_attribute_lists(
+    out: &mut [u8],
+    records: &[&[(u16, Value<'_>)]],
+) -> Result<usize, Error> {
+    let payload: usize = records
+        .iter()
+        .map(|pairs| {
+            let inner: usize = pairs
+                .iter()
+                .map(|(id, value)| attribute_pair_len(*id, value))
+                .sum();
+            sequence_header_len(inner) + inner
+        })
+        .sum();
+    let header = write_sequence_header(out, payload, false)?;
+    let mut offset = header;
+    for pairs in records {
+        offset += write_attribute_list(&mut out[offset..], pairs)?;
+    }
+    Ok(offset)
+}
+
+/// Encodes a full service search request.
+pub fn encode_service_search_request(
+    out: &mut [u8],
+    transaction_id: u16,
+    pattern: &[Uuid],
+    max_records: u16,
+    continuation: &[u8],
+) -> Result<usize, Error> {
+    if out.len() < HEADER_LEN {
+        return Err(Error::BufferTooSmall);
+    }
+    if pattern.is_empty() || pattern.len() > MAX_SERVICE_UUIDS {
+        return Err(Error::InvalidParameter);
+    }
+    if continuation.len() > MAX_CONTINUATION_STATE {
+        return Err(Error::InvalidParameter);
+    }
+    let mut offset = HEADER_LEN;
+    offset += encode_uuid_sequence(&mut out[offset..], pattern)?;
+    offset += write_u16(&mut out[offset..], max_records)?;
+    offset += write_continuation(&mut out[offset..], continuation)?;
+    let parameter_length = u16::try_from(offset - HEADER_LEN).map_err(|_| Error::BufferTooSmall)?;
+    write_header(
+        out,
+        PDU_SERVICE_SEARCH_REQUEST,
+        transaction_id,
+        parameter_length,
+    )?;
+    Ok(offset)
+}
+
+/// Encodes a full service attribute request.
+pub fn encode_service_attribute_request(
+    out: &mut [u8],
+    transaction_id: u16,
+    record_handle: u32,
+    max_bytes: u16,
+    attributes: &[AttributeRange],
+    continuation: &[u8],
+) -> Result<usize, Error> {
+    if out.len() < HEADER_LEN {
+        return Err(Error::BufferTooSmall);
+    }
+    if continuation.len() > MAX_CONTINUATION_STATE {
+        return Err(Error::InvalidParameter);
+    }
+    let mut offset = HEADER_LEN;
+    offset += write_u32(&mut out[offset..], record_handle)?;
+    offset += write_u16(&mut out[offset..], max_bytes)?;
+    offset += encode_attribute_ranges(&mut out[offset..], attributes)?;
+    offset += write_continuation(&mut out[offset..], continuation)?;
+    let parameter_length = u16::try_from(offset - HEADER_LEN).map_err(|_| Error::BufferTooSmall)?;
+    write_header(
+        out,
+        PDU_SERVICE_ATTRIBUTE_REQUEST,
+        transaction_id,
+        parameter_length,
+    )?;
+    Ok(offset)
+}
+
+/// Encodes a full service search attribute request.
+pub fn encode_service_search_attribute_request(
+    out: &mut [u8],
+    transaction_id: u16,
+    pattern: &[Uuid],
+    max_bytes: u16,
+    attributes: &[AttributeRange],
+    continuation: &[u8],
+) -> Result<usize, Error> {
+    if out.len() < HEADER_LEN {
+        return Err(Error::BufferTooSmall);
+    }
+    if pattern.is_empty() || pattern.len() > MAX_SERVICE_UUIDS {
+        return Err(Error::InvalidParameter);
+    }
+    if continuation.len() > MAX_CONTINUATION_STATE {
+        return Err(Error::InvalidParameter);
+    }
+    let mut offset = HEADER_LEN;
+    offset += encode_uuid_sequence(&mut out[offset..], pattern)?;
+    offset += write_u16(&mut out[offset..], max_bytes)?;
+    offset += encode_attribute_ranges(&mut out[offset..], attributes)?;
+    offset += write_continuation(&mut out[offset..], continuation)?;
+    let parameter_length = u16::try_from(offset - HEADER_LEN).map_err(|_| Error::BufferTooSmall)?;
+    write_header(
+        out,
+        PDU_SERVICE_SEARCH_ATTRIBUTE_REQUEST,
+        transaction_id,
+        parameter_length,
+    )?;
+    Ok(offset)
+}
+
+/// Encodes a full service search response.
+pub fn encode_service_search_response(
+    out: &mut [u8],
+    transaction_id: u16,
+    total_records: u16,
+    handles: &[u32],
+    continuation: &[u8],
+) -> Result<usize, Error> {
+    if out.len() < HEADER_LEN {
+        return Err(Error::BufferTooSmall);
+    }
+    let current = u16::try_from(handles.len()).map_err(|_| Error::InvalidParameter)?;
+    if current > total_records || continuation.len() > MAX_CONTINUATION_STATE {
+        return Err(Error::InvalidParameter);
+    }
+    let mut offset = HEADER_LEN;
+    offset += write_u16(&mut out[offset..], total_records)?;
+    offset += write_u16(&mut out[offset..], current)?;
+    for handle in handles {
+        offset += write_u32(&mut out[offset..], *handle)?;
+    }
+    offset += write_continuation(&mut out[offset..], continuation)?;
+    let parameter_length = u16::try_from(offset - HEADER_LEN).map_err(|_| Error::BufferTooSmall)?;
+    write_header(
+        out,
+        PDU_SERVICE_SEARCH_RESPONSE,
+        transaction_id,
+        parameter_length,
+    )?;
+    Ok(offset)
+}
+
+/// Encodes a full service attribute response.
+pub fn encode_service_attribute_response(
+    out: &mut [u8],
+    transaction_id: u16,
+    attributes: &[(u16, Value<'_>)],
+    continuation: &[u8],
+) -> Result<usize, Error> {
+    if out.len() < HEADER_LEN + 2 {
+        return Err(Error::BufferTooSmall);
+    }
+    if continuation.len() > MAX_CONTINUATION_STATE {
+        return Err(Error::InvalidParameter);
+    }
+    let mut offset = HEADER_LEN;
+    let count_at = offset;
+    offset += 2;
+    let written = write_attribute_list(&mut out[offset..], attributes)?;
+    let count = u16::try_from(written).map_err(|_| Error::BufferTooSmall)?;
+    out[count_at..count_at + 2].copy_from_slice(&count.to_be_bytes());
+    offset += written;
+    offset += write_continuation(&mut out[offset..], continuation)?;
+    let parameter_length = u16::try_from(offset - HEADER_LEN).map_err(|_| Error::BufferTooSmall)?;
+    write_header(
+        out,
+        PDU_SERVICE_ATTRIBUTE_RESPONSE,
+        transaction_id,
+        parameter_length,
+    )?;
+    Ok(offset)
+}
+
+/// Encodes a full service search attribute response.
+pub fn encode_service_search_attribute_response(
+    out: &mut [u8],
+    transaction_id: u16,
+    records: &[&[(u16, Value<'_>)]],
+    continuation: &[u8],
+) -> Result<usize, Error> {
+    if out.len() < HEADER_LEN + 2 {
+        return Err(Error::BufferTooSmall);
+    }
+    if continuation.len() > MAX_CONTINUATION_STATE {
+        return Err(Error::InvalidParameter);
+    }
+    let mut offset = HEADER_LEN;
+    let count_at = offset;
+    offset += 2;
+    let written = write_attribute_lists(&mut out[offset..], records)?;
+    let count = u16::try_from(written).map_err(|_| Error::BufferTooSmall)?;
+    out[count_at..count_at + 2].copy_from_slice(&count.to_be_bytes());
+    offset += written;
+    offset += write_continuation(&mut out[offset..], continuation)?;
+    let parameter_length = u16::try_from(offset - HEADER_LEN).map_err(|_| Error::BufferTooSmall)?;
+    write_header(
+        out,
+        PDU_SERVICE_SEARCH_ATTRIBUTE_RESPONSE,
+        transaction_id,
+        parameter_length,
+    )?;
+    Ok(offset)
+}
+
+/// Encodes an error response.
+pub fn encode_error_response(
+    out: &mut [u8],
+    transaction_id: u16,
+    error: SdpError,
+    info: &[u8],
+) -> Result<usize, Error> {
+    if out.len() < HEADER_LEN {
+        return Err(Error::BufferTooSmall);
+    }
+    let code = error.as_raw();
+    if !error.is_protocol_error() || info.len() + 2 > u16::MAX as usize {
+        return Err(Error::InvalidParameter);
+    }
+    let mut offset = HEADER_LEN;
+    offset += write_u16(&mut out[offset..], code)?;
+    offset += write_slice(&mut out[offset..], info)?;
+    let parameter_length = u16::try_from(offset - HEADER_LEN).map_err(|_| Error::BufferTooSmall)?;
+    write_header(out, PDU_ERROR_RESPONSE, transaction_id, parameter_length)?;
+    Ok(offset)
+}
+
+fn encode_uuid_sequence(out: &mut [u8], pattern: &[Uuid]) -> Result<usize, Error> {
+    let payload: usize = pattern.iter().map(|uuid| 1 + uuid.compact_len()).sum();
+    let header = write_sequence_header(out, payload, false)?;
+    let mut offset = header;
+    for uuid in pattern {
+        offset += Value::Uuid(*uuid).encode(&mut out[offset..])?;
+    }
+    Ok(offset)
+}
+
+fn encode_attribute_ranges(out: &mut [u8], ranges: &[AttributeRange]) -> Result<usize, Error> {
+    let payload: usize = ranges
+        .iter()
+        .map(|range| if range.start == range.end { 3 } else { 5 })
+        .sum();
+    let header = write_sequence_header(out, payload, false)?;
+    let mut offset = header;
+    for range in ranges {
+        if range.start == range.end {
+            offset += write_attribute_id(&mut out[offset..], range.start)?;
+        } else {
+            if out.len() < offset + 5 {
+                return Err(Error::BufferTooSmall);
+            }
+            out[offset] = 0x0a; // unsigned 32-bit integer
+            let value = (u32::from(range.start) << 16) | u32::from(range.end);
+            out[offset + 1..offset + 5].copy_from_slice(&value.to_be_bytes());
+            offset += 5;
+        }
+    }
+    Ok(offset)
+}
+
+fn write_u16(out: &mut [u8], value: u16) -> Result<usize, Error> {
+    if out.len() < 2 {
+        return Err(Error::BufferTooSmall);
+    }
+    out[..2].copy_from_slice(&value.to_be_bytes());
+    Ok(2)
+}
+
+fn write_u32(out: &mut [u8], value: u32) -> Result<usize, Error> {
+    if out.len() < 4 {
+        return Err(Error::BufferTooSmall);
+    }
+    out[..4].copy_from_slice(&value.to_be_bytes());
+    Ok(4)
+}
+
+fn write_continuation(out: &mut [u8], continuation: &[u8]) -> Result<usize, Error> {
+    if continuation.len() > MAX_CONTINUATION_STATE {
+        return Err(Error::InvalidParameter);
+    }
+    if out.len() < 1 + continuation.len() {
+        return Err(Error::BufferTooSmall);
+    }
+    out[0] = continuation.len() as u8;
+    out[1..1 + continuation.len()].copy_from_slice(continuation);
+    Ok(1 + continuation.len())
+}
+
+fn write_slice(out: &mut [u8], data: &[u8]) -> Result<usize, Error> {
+    if out.len() < data.len() {
+        return Err(Error::BufferTooSmall);
+    }
+    out[..data.len()].copy_from_slice(data);
+    Ok(data.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::vec::Vec;
+
+    #[test]
+    fn round_trip_service_search_request() {
+        let pattern = [Uuid::Uuid16(0x1101), Uuid::Uuid32(0x0000_0100)];
+        let mut buffer = [0u8; 128];
+        let len = encode_service_search_request(&mut buffer, 0x1234, &pattern, 8, &[]).unwrap();
+        let (header, parameters) = parse_pdu(&buffer[..len]).unwrap();
+        assert_eq!(header.pdu_id, PDU_SERVICE_SEARCH_REQUEST);
+        assert_eq!(header.transaction_id, 0x1234);
+        let Request::ServiceSearch(request) = parse_request(header.pdu_id, parameters).unwrap()
+        else {
+            panic!("wrong request type");
+        };
+        assert_eq!(request.max_records, 8);
+        assert_eq!(request.pattern.iter().collect::<Vec<_>>(), pattern.to_vec());
+        assert!(request.continuation.is_empty());
+    }
+
+    #[test]
+    fn round_trip_service_attribute_request() {
+        let ranges = [
+            AttributeRange::single(0x0000),
+            AttributeRange::range(0x0001, 0x0004).unwrap(),
+            AttributeRange::single(0x0100),
+        ];
+        let mut buffer = [0u8; 128];
+        let len = encode_service_attribute_request(
+            &mut buffer,
+            7,
+            0x0001_0002,
+            0x0200,
+            &ranges,
+            &[1, 2, 3],
+        )
+        .unwrap();
+        let (header, parameters) = parse_pdu(&buffer[..len]).unwrap();
+        let Request::ServiceAttribute(request) = parse_request(header.pdu_id, parameters).unwrap()
+        else {
+            panic!("wrong request type");
+        };
+        assert_eq!(request.record_handle, 0x0001_0002);
+        assert_eq!(request.max_bytes, 0x0200);
+        assert_eq!(
+            request.attributes.iter().collect::<Vec<_>>(),
+            ranges.to_vec()
+        );
+        assert_eq!(request.continuation, &[1, 2, 3]);
+    }
+
+    #[test]
+    fn golden_attribute_id_encoding() {
+        let mut buffer = [0u8; 64];
+        let len = encode_attribute_ranges(
+            &mut buffer,
+            &[
+                AttributeRange::single(0x0000),
+                AttributeRange::range(0x0001, 0x0004).unwrap(),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            &buffer[..len],
+            &[0x35, 0x08, 0x09, 0x00, 0x00, 0x0a, 0x00, 0x01, 0x00, 0x04]
+        );
+    }
+
+    #[test]
+    fn round_trip_service_search_attribute_response() {
+        let values = [Value::Uuid(super::super::Uuid::Uuid16(0x1101))];
+        let record_a = [
+            (0x0000u16, Value::Uint(0x0001_0000)),
+            (0x0001u16, Value::Sequence(&values)),
+        ];
+        let record_b = [(0x0000u16, Value::Uint(0x0001_0001))];
+        let records: [&[(u16, Value<'_>)]; 2] = [&record_a, &record_b];
+        let mut buffer = [0u8; 128];
+        let len = encode_service_search_attribute_response(&mut buffer, 9, &records, &[]).unwrap();
+        let (header, parameters) = parse_pdu(&buffer[..len]).unwrap();
+        let Response::ServiceSearchAttribute(response) =
+            parse_response(header.pdu_id, parameters).unwrap()
+        else {
+            panic!("wrong response type");
+        };
+        assert_eq!(response.records.len(), 2);
+        let mut iter = response.records.iter();
+        let first = iter.next().unwrap();
+        assert_eq!(first.service_record_handle(), Some(0x0001_0000));
+        assert_eq!(
+            first
+                .get(0x0001)
+                .unwrap()
+                .sequence()
+                .unwrap()
+                .next()
+                .unwrap()
+                .as_uuid(),
+            Some(super::super::Uuid::Uuid16(0x1101))
+        );
+        let second = iter.next().unwrap();
+        assert_eq!(second.service_record_handle(), Some(0x0001_0001));
+    }
+
+    #[test]
+    fn rejects_inconsistent_lengths() {
+        let mut buffer = [0u8; 32];
+        let len =
+            encode_error_response(&mut buffer, 1, SdpError::InvalidRequestSyntax, &[]).unwrap();
+        buffer[4] = buffer[4].wrapping_add(1);
+        assert_eq!(parse_pdu(&buffer[..len]), Err(SdpError::InvalidPduSize));
+    }
+
+    #[test]
+    fn arbitrary_bytes_do_not_panic() {
+        let mut state = 0x1234_5678u32;
+        let mut bytes = [0u8; 64];
+        for len in 0..=bytes.len() {
+            for byte in &mut bytes {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                *byte = (state >> 16) as u8;
+            }
+            let input = &bytes[..len];
+            let _ = Element::decode(input);
+            let _ = Element::all(input).count();
+            if let Ok((header, parameters)) = parse_pdu(input) {
+                let _ = parse_request(header.pdu_id, parameters);
+                let _ = parse_response(header.pdu_id, parameters);
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_oversized_attribute_range_list() {
+        let mut buffer = [0u8; 128];
+        let ranges = [AttributeRange::single(0); MAX_ATTRIBUTE_RANGES + 1];
+        let len = encode_service_attribute_request(&mut buffer, 1, 0, 16, &ranges, &[]).unwrap();
+        let (header, parameters) = parse_pdu(&buffer[..len]).unwrap();
+        assert_eq!(
+            parse_request(header.pdu_id, parameters),
+            Err(SdpError::InvalidRequestSyntax)
+        );
+    }
+}

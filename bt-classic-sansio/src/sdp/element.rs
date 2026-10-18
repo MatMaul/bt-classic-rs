@@ -1,0 +1,709 @@
+//! SDP data elements.
+//!
+//! Encoding is performed by [`Value`]. Decoding is zero-copy through
+//! [`Element`], which borrows the original packet. All multi-byte values are
+//! big-endian, as required by SDP.
+
+use core::fmt;
+
+use crate::error::Error;
+
+use super::Uuid;
+
+/// The maximum nesting depth accepted by the decoder.
+pub const MAX_ELEMENT_DEPTH: u8 = 8;
+
+/// The maximum number of elements returned by one sequence iterator.
+pub const MAX_ELEMENTS: usize = 128;
+
+/// An SDP data-element type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum ElementType {
+    /// Null value.
+    Nil,
+    /// Unsigned integer.
+    Uint,
+    /// Signed integer.
+    Int,
+    /// UUID.
+    Uuid,
+    /// UTF-8 text (not necessarily valid).
+    Text,
+    /// Boolean.
+    Bool,
+    /// Data-element sequence.
+    Sequence,
+    /// Data-element alternative.
+    Alternative,
+    /// URL.
+    Url,
+}
+
+impl ElementType {
+    const fn from_descriptor(value: u8) -> Option<Self> {
+        match value {
+            0 => Some(Self::Nil),
+            1 => Some(Self::Uint),
+            2 => Some(Self::Int),
+            3 => Some(Self::Uuid),
+            4 => Some(Self::Text),
+            5 => Some(Self::Bool),
+            6 => Some(Self::Sequence),
+            7 => Some(Self::Alternative),
+            8 => Some(Self::Url),
+            _ => None,
+        }
+    }
+
+    const fn descriptor(self) -> u8 {
+        match self {
+            Self::Nil => 0,
+            Self::Uint => 1,
+            Self::Int => 2,
+            Self::Uuid => 3,
+            Self::Text => 4,
+            Self::Bool => 5,
+            Self::Sequence => 6,
+            Self::Alternative => 7,
+            Self::Url => 8,
+        }
+    }
+
+    const fn is_variable(self) -> bool {
+        matches!(
+            self,
+            Self::Text | Self::Sequence | Self::Alternative | Self::Url
+        )
+    }
+}
+
+/// An owned (or statically borrowed) value used to build service records.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Value<'a> {
+    /// Null value.
+    Nil,
+    /// Unsigned integer. The smallest valid width is used.
+    Uint(u64),
+    /// Signed integer. The smallest valid width is used.
+    Int(i64),
+    /// UUID.
+    Uuid(Uuid),
+    /// Text bytes. Exposed as a string with [`Element::as_str`] when valid UTF-8.
+    Text(&'a [u8]),
+    /// Boolean.
+    Bool(bool),
+    /// Sequence of values.
+    Sequence(&'a [Value<'a>]),
+    /// Alternative of values.
+    Alternative(&'a [Value<'a>]),
+    /// URL bytes.
+    Url(&'a [u8]),
+}
+
+impl Value<'_> {
+    /// Returns the number of bytes used by the encoded data element.
+    pub fn encoded_len(&self) -> usize {
+        match self {
+            Self::Nil => 1,
+            Self::Uint(value) => 1 + uint_width(*value),
+            Self::Int(value) => 1 + int_width(*value),
+            Self::Uuid(uuid) => 1 + uuid.compact_len(),
+            Self::Text(text) | Self::Url(text) => variable_header_len(text.len()) + text.len(),
+            Self::Bool(_) => 2,
+            Self::Sequence(values) | Self::Alternative(values) => {
+                let payload: usize = values.iter().map(Value::encoded_len).sum();
+                variable_header_len(payload) + payload
+            }
+        }
+    }
+
+    /// Encodes the value at the start of `out` and returns the number of bytes
+    /// written.
+    pub fn encode(&self, out: &mut [u8]) -> Result<usize, Error> {
+        let needed = self.encoded_len();
+        if needed > out.len() {
+            return Err(Error::BufferTooSmall);
+        }
+
+        match self {
+            Self::Nil => {
+                out[0] = 0;
+                Ok(1)
+            }
+            Self::Uint(value) => {
+                let width = uint_width(*value);
+                let size = width_size_index(width);
+                out[0] = (ElementType::Uint.descriptor() << 3) | size;
+                out[1..1 + width].copy_from_slice(&value.to_be_bytes()[8 - width..]);
+                Ok(1 + width)
+            }
+            Self::Int(value) => {
+                let width = int_width(*value);
+                let size = width_size_index(width);
+                out[0] = (ElementType::Int.descriptor() << 3) | size;
+                out[1..1 + width].copy_from_slice(&value.to_be_bytes()[8 - width..]);
+                Ok(1 + width)
+            }
+            Self::Uuid(uuid) => {
+                let size = match uuid {
+                    Uuid::Uuid16(_) => 1,
+                    Uuid::Uuid32(_) => 2,
+                    Uuid::Uuid128(_) => 4,
+                };
+                out[0] = (ElementType::Uuid.descriptor() << 3) | size;
+                match uuid {
+                    Uuid::Uuid16(value) => {
+                        out[1..3].copy_from_slice(&value.to_be_bytes());
+                    }
+                    Uuid::Uuid32(value) => {
+                        out[1..5].copy_from_slice(&value.to_be_bytes());
+                    }
+                    Uuid::Uuid128(value) => {
+                        out[1..17].copy_from_slice(value);
+                    }
+                }
+                Ok(1 + uuid.compact_len())
+            }
+            Self::Text(text) => encode_variable(out, ElementType::Text, text),
+            Self::Url(text) => encode_variable(out, ElementType::Url, text),
+            Self::Bool(value) => {
+                out[0] = ElementType::Bool.descriptor() << 3;
+                out[1] = u8::from(*value);
+                Ok(2)
+            }
+            Self::Sequence(values) => encode_sequence(out, ElementType::Sequence, values),
+            Self::Alternative(values) => encode_sequence(out, ElementType::Alternative, values),
+        }
+    }
+}
+
+fn uint_width(value: u64) -> usize {
+    if value <= u8::MAX as u64 {
+        1
+    } else if value <= u16::MAX as u64 {
+        2
+    } else if value <= u32::MAX as u64 {
+        4
+    } else {
+        8
+    }
+}
+
+fn int_width(value: i64) -> usize {
+    if i8::try_from(value).is_ok() {
+        1
+    } else if i16::try_from(value).is_ok() {
+        2
+    } else if i32::try_from(value).is_ok() {
+        4
+    } else {
+        8
+    }
+}
+
+const fn width_size_index(width: usize) -> u8 {
+    match width {
+        1 => 0,
+        2 => 1,
+        4 => 2,
+        _ => 3,
+    }
+}
+
+const fn variable_header_len(len: usize) -> usize {
+    if len <= u8::MAX as usize {
+        2
+    } else if len <= u16::MAX as usize {
+        3
+    } else {
+        5
+    }
+}
+
+fn write_variable_header(out: &mut [u8], element_type: ElementType, len: usize) -> usize {
+    if len <= u8::MAX as usize {
+        out[0] = (element_type.descriptor() << 3) | 5;
+        out[1] = len as u8;
+        2
+    } else if len <= u16::MAX as usize {
+        out[0] = (element_type.descriptor() << 3) | 6;
+        out[1..3].copy_from_slice(&(len as u16).to_be_bytes());
+        3
+    } else {
+        out[0] = (element_type.descriptor() << 3) | 7;
+        out[1..5].copy_from_slice(&(len as u32).to_be_bytes());
+        5
+    }
+}
+
+fn encode_variable(out: &mut [u8], element_type: ElementType, data: &[u8]) -> Result<usize, Error> {
+    let header = variable_header_len(data.len());
+    if header + data.len() > out.len() {
+        return Err(Error::BufferTooSmall);
+    }
+    let header = write_variable_header(out, element_type, data.len());
+    out[header..header + data.len()].copy_from_slice(data);
+    Ok(header + data.len())
+}
+
+fn encode_sequence(
+    out: &mut [u8],
+    element_type: ElementType,
+    values: &[Value<'_>],
+) -> Result<usize, Error> {
+    let payload: usize = values.iter().map(Value::encoded_len).sum();
+    let header = variable_header_len(payload);
+    if header + payload > out.len() {
+        return Err(Error::BufferTooSmall);
+    }
+    let header = write_variable_header(out, element_type, payload);
+    let mut offset = header;
+    for value in values {
+        offset += value.encode(&mut out[offset..])?;
+    }
+    Ok(offset)
+}
+
+/// A decoded data element borrowing the packet.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Element<'a> {
+    element_type: ElementType,
+    data: &'a [u8],
+    depth: u8,
+}
+
+impl<'a> Element<'a> {
+    /// Decodes one data element from the start of `input`.
+    ///
+    /// Returns the element and the number of bytes consumed.
+    pub fn decode(input: &'a [u8]) -> Result<(Self, usize), Error> {
+        Self::decode_at(input, 0)
+    }
+
+    pub(crate) fn decode_at(input: &'a [u8], depth: u8) -> Result<(Self, usize), Error> {
+        if depth > MAX_ELEMENT_DEPTH {
+            return Err(Error::Malformed);
+        }
+        let Some((&descriptor, _)) = input.split_first() else {
+            return Err(Error::Malformed);
+        };
+
+        let type_bits = descriptor >> 3;
+        let size_index = descriptor & 0x07;
+        let Some(element_type) = ElementType::from_descriptor(type_bits) else {
+            return Err(Error::Malformed);
+        };
+
+        if element_type == ElementType::Nil {
+            if size_index != 0 {
+                return Err(Error::Malformed);
+            }
+            return Ok((
+                Self {
+                    element_type,
+                    data: &input[1..1],
+                    depth,
+                },
+                1,
+            ));
+        }
+
+        let (header_len, data_len) = match size_index {
+            0 => (1, 1),
+            1 => (1, 2),
+            2 => (1, 4),
+            3 => (1, 8),
+            4 => (1, 16),
+            5 => {
+                let Some(&len) = input.get(1) else {
+                    return Err(Error::Malformed);
+                };
+                (2, usize::from(len))
+            }
+            6 => {
+                let bytes = input.get(1..3).ok_or(Error::Malformed)?;
+                (3, usize::from(u16::from_be_bytes([bytes[0], bytes[1]])))
+            }
+            7 => {
+                let bytes = input.get(1..5).ok_or(Error::Malformed)?;
+                (
+                    5,
+                    usize::try_from(u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+                        .map_err(|_| Error::Malformed)?,
+                )
+            }
+            _ => unreachable!(),
+        };
+
+        validate_size(element_type, size_index, data_len)?;
+
+        let total = header_len + data_len;
+        if total > input.len() {
+            return Err(Error::Malformed);
+        }
+
+        Ok((
+            Self {
+                element_type,
+                data: &input[header_len..total],
+                depth,
+            },
+            total,
+        ))
+    }
+
+    /// Decodes every top-level element in `input`.
+    pub const fn all(input: &'a [u8]) -> ElementIter<'a> {
+        ElementIter {
+            remaining: input,
+            depth: 0,
+            count: 0,
+        }
+    }
+
+    /// Returns the element type.
+    pub const fn element_type(&self) -> ElementType {
+        self.element_type
+    }
+
+    /// Returns the raw value bytes (without the header).
+    pub const fn data(&self) -> &'a [u8] {
+        self.data
+    }
+
+    /// Returns the number of value bytes.
+    pub const fn value_len(&self) -> usize {
+        self.data.len()
+    }
+
+    /// Returns the total encoded length of this element.
+    pub const fn encoded_len(&self) -> usize {
+        match self.element_type {
+            ElementType::Nil => 1,
+            _ => self.header_len() + self.data.len(),
+        }
+    }
+
+    const fn header_len(&self) -> usize {
+        let size_index = header_size_index(self.element_type, self.data.len());
+        match size_index {
+            5 => 2,
+            6 => 3,
+            7 => 5,
+            _ => 1,
+        }
+    }
+
+    /// Returns the decoded UUID.
+    pub fn as_uuid(&self) -> Option<Uuid> {
+        if self.element_type != ElementType::Uuid {
+            return None;
+        }
+        match self.data.len() {
+            2 => Some(Uuid::Uuid16(u16::from_be_bytes([
+                self.data[0],
+                self.data[1],
+            ]))),
+            4 => Some(Uuid::Uuid32(u32::from_be_bytes([
+                self.data[0],
+                self.data[1],
+                self.data[2],
+                self.data[3],
+            ]))),
+            16 => {
+                let mut value = [0; 16];
+                value.copy_from_slice(self.data);
+                Some(Uuid::Uuid128(value))
+            }
+            _ => None,
+        }
+    }
+
+    /// Returns the unsigned integer value.
+    pub fn as_uint(&self) -> Option<u64> {
+        if self.element_type != ElementType::Uint || self.data.len() > 8 {
+            return None;
+        }
+        Some(read_uint(self.data))
+    }
+
+    /// Returns the signed integer value.
+    pub fn as_int(&self) -> Option<i64> {
+        if self.element_type != ElementType::Int || self.data.is_empty() || self.data.len() > 8 {
+            return None;
+        }
+        Some(read_int(self.data))
+    }
+
+    /// Returns the boolean value.
+    pub fn as_bool(&self) -> Option<bool> {
+        if self.element_type != ElementType::Bool || self.data.len() != 1 {
+            return None;
+        }
+        Some(self.data[0] != 0)
+    }
+
+    /// Returns the text bytes.
+    pub fn as_text(&self) -> Option<&'a [u8]> {
+        if self.element_type != ElementType::Text {
+            return None;
+        }
+        Some(self.data)
+    }
+
+    /// Returns the text as UTF-8 when it is valid.
+    pub fn as_str(&self) -> Option<&'a str> {
+        core::str::from_utf8(self.as_text()?).ok()
+    }
+
+    /// Returns an iterator over the elements of a sequence.
+    pub fn sequence(&self) -> Option<ElementIter<'a>> {
+        if self.element_type != ElementType::Sequence || self.depth >= MAX_ELEMENT_DEPTH {
+            return None;
+        }
+        Some(ElementIter {
+            remaining: self.data,
+            depth: self.depth + 1,
+            count: 0,
+        })
+    }
+
+    /// Returns an iterator over the elements of an alternative.
+    pub fn alternative(&self) -> Option<ElementIter<'a>> {
+        if self.element_type != ElementType::Alternative || self.depth >= MAX_ELEMENT_DEPTH {
+            return None;
+        }
+        Some(ElementIter {
+            remaining: self.data,
+            depth: self.depth + 1,
+            count: 0,
+        })
+    }
+}
+
+const fn header_size_index(element_type: ElementType, len: usize) -> u8 {
+    if element_type.is_variable() {
+        if len <= u8::MAX as usize {
+            5
+        } else if len <= u16::MAX as usize {
+            6
+        } else {
+            7
+        }
+    } else {
+        match len {
+            1 => 0,
+            2 => 1,
+            4 => 2,
+            8 => 3,
+            16 => 4,
+            _ => 5,
+        }
+    }
+}
+
+fn validate_size(element_type: ElementType, size_index: u8, data_len: usize) -> Result<(), Error> {
+    let valid = match element_type {
+        ElementType::Nil => size_index == 0,
+        ElementType::Uint | ElementType::Int => matches!(size_index, 0..=3),
+        ElementType::Uuid => matches!(size_index, 1 | 2 | 4),
+        ElementType::Text | ElementType::Sequence | ElementType::Alternative | ElementType::Url => {
+            matches!(size_index, 5..=7)
+        }
+        ElementType::Bool => size_index == 0,
+    };
+    if valid { Ok(()) } else { Err(Error::Malformed) }.and_then(|()| {
+        if element_type == ElementType::Uuid && !matches!(data_len, 2 | 4 | 16) {
+            Err(Error::Malformed)
+        } else {
+            Ok(())
+        }
+    })
+}
+
+fn read_uint(data: &[u8]) -> u64 {
+    let mut value = 0u64;
+    for &byte in data {
+        value = (value << 8) | u64::from(byte);
+    }
+    value
+}
+
+fn read_int(data: &[u8]) -> i64 {
+    let value = read_uint(data);
+    let bits = data.len() * 8;
+    if bits == 64 {
+        value as i64
+    } else {
+        let shift = 64 - bits;
+        ((value << shift) as i64) >> shift
+    }
+}
+
+impl fmt::Debug for Element<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Element")
+            .field("type", &self.element_type)
+            .field("data", &self.data)
+            .finish()
+    }
+}
+
+impl<'a> Iterator for ElementIter<'a> {
+    type Item = Element<'a>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.remaining.is_empty() || self.count >= MAX_ELEMENTS {
+            return None;
+        }
+        let (element, used) = Element::decode_at(self.remaining, self.depth).ok()?;
+        self.remaining = &self.remaining[used..];
+        self.count += 1;
+        Some(element)
+    }
+}
+
+/// A zero-copy iterator over decoded data elements.
+#[derive(Clone, Copy, Debug)]
+pub struct ElementIter<'a> {
+    remaining: &'a [u8],
+    depth: u8,
+    count: usize,
+}
+
+impl<'a> ElementIter<'a> {
+    /// Creates an iterator over a raw sequence payload.
+    pub const fn new(input: &'a [u8]) -> Self {
+        Self {
+            remaining: input,
+            depth: 0,
+            count: 0,
+        }
+    }
+
+    /// Returns whether no bytes remain.
+    pub const fn is_empty(&self) -> bool {
+        self.remaining.is_empty()
+    }
+
+    /// Returns the remaining unparsed bytes.
+    pub const fn remaining(&self) -> &'a [u8] {
+        self.remaining
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encodes_and_decodes_unsigned_integers() {
+        for value in [0u64, 1, 0xff, 0x100, 0xffff, 0x1_0000, u64::MAX] {
+            let mut buffer = [0u8; 16];
+            let len = Value::Uint(value).encode(&mut buffer).unwrap();
+            let (element, used) = Element::decode(&buffer[..len]).unwrap();
+            assert_eq!(used, len);
+            assert_eq!(element.element_type(), ElementType::Uint);
+            assert_eq!(element.as_uint(), Some(value));
+            assert_eq!(element.encoded_len(), len);
+        }
+    }
+
+    #[test]
+    fn encodes_and_decodes_signed_integers() {
+        for value in [0i64, -1, 127, -128, 128, -129, i64::MIN, i64::MAX] {
+            let mut buffer = [0u8; 16];
+            let len = Value::Int(value).encode(&mut buffer).unwrap();
+            let (element, used) = Element::decode(&buffer[..len]).unwrap();
+            assert_eq!(used, len);
+            assert_eq!(element.element_type(), ElementType::Int);
+            assert_eq!(element.as_int(), Some(value));
+        }
+    }
+
+    #[test]
+    fn golden_uuid_encodings() {
+        let mut buffer = [0u8; 32];
+        let len = Value::Uuid(Uuid::Uuid16(0x1101))
+            .encode(&mut buffer)
+            .unwrap();
+        assert_eq!(&buffer[..len], &[0x19, 0x11, 0x01]);
+
+        let len = Value::Uuid(Uuid::Uuid32(0x0000_1101))
+            .encode(&mut buffer)
+            .unwrap();
+        assert_eq!(&buffer[..len], &[0x1a, 0x00, 0x00, 0x11, 0x01]);
+
+        let custom = [0x12; 16];
+        Value::Uuid(Uuid::Uuid128(custom))
+            .encode(&mut buffer)
+            .unwrap();
+        assert_eq!(buffer[0], 0x1c);
+        assert_eq!(&buffer[1..17], &custom);
+    }
+
+    #[test]
+    fn sequence_round_trip() {
+        let values = [Value::Uuid(Uuid::Uuid16(0x0100)), Value::Uint(0x1001)];
+        let value = Value::Sequence(&values);
+        let mut buffer = [0u8; 32];
+        let len = value.encode(&mut buffer).unwrap();
+        let (element, used) = Element::decode(&buffer[..len]).unwrap();
+        assert_eq!(used, len);
+        let mut iter = element.sequence().unwrap();
+        assert_eq!(iter.next().unwrap().as_uuid(), Some(Uuid::Uuid16(0x0100)));
+        assert_eq!(iter.next().unwrap().as_uint(), Some(0x1001));
+        assert!(iter.next().is_none());
+    }
+
+    #[test]
+    fn rejects_truncated_and_invalid_elements() {
+        assert!(Element::decode(&[]).is_err());
+        assert!(Element::decode(&[0x19, 0x11]).is_err());
+        assert!(Element::decode(&[0x0b, 0x00]).is_err());
+        assert!(Element::decode(&[0x09, 0x00]).is_err());
+        assert!(Element::decode(&[0x00, 0xff]).is_ok());
+    }
+
+    #[test]
+    fn depth_limit_is_enforced() {
+        let l0 = [Value::Nil];
+        let l1 = [Value::Sequence(&l0)];
+        let l2 = [Value::Sequence(&l1)];
+        let l3 = [Value::Sequence(&l2)];
+        let l4 = [Value::Sequence(&l3)];
+        let l5 = [Value::Sequence(&l4)];
+        let l6 = [Value::Sequence(&l5)];
+        let l7 = [Value::Sequence(&l6)];
+        let l8 = [Value::Sequence(&l7)];
+        let l9 = [Value::Sequence(&l8)];
+        let nested = Value::Sequence(&l9);
+
+        let mut buffer = [0u8; 256];
+        let len = nested.encode(&mut buffer).unwrap();
+        let (element, _) = Element::decode(&buffer[..len]).unwrap();
+        let mut current = element;
+        let mut depth = 0;
+        while let Some(mut iter) = current.sequence() {
+            match iter.next() {
+                Some(next) => {
+                    current = next;
+                    depth += 1;
+                }
+                None => break,
+            }
+        }
+        assert!(depth <= usize::from(MAX_ELEMENT_DEPTH));
+    }
+
+    #[test]
+    fn invalid_utf8_is_raw_bytes() {
+        let value = Value::Text(&[0xff, 0xfe]);
+        let mut buffer = [0u8; 8];
+        let len = value.encode(&mut buffer).unwrap();
+        let (element, _) = Element::decode(&buffer[..len]).unwrap();
+        assert_eq!(element.as_text(), Some(&[0xff, 0xfe][..]));
+        assert_eq!(element.as_str(), None);
+    }
+}

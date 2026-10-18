@@ -1,0 +1,816 @@
+//! SDP server: static service records, matching, and continuation.
+//!
+//! The server database is a `&'static [ServiceRecord]` supplied through
+//! [`crate::StackConfig`]. Records are validated when the stack is created.
+//! Requests are processed synchronously into the caller's bounded buffer.
+
+use heapless::Vec;
+
+use crate::addr::ConnHandle;
+
+use super::Uuid;
+use super::element::Value;
+use super::error::SdpError;
+use super::pdu::{self, AttributeRange, HEADER_LEN, MAX_ATTRIBUTE_RANGES, MAX_SERVICE_UUIDS};
+
+/// The L2CAP PSM used by SDP.
+pub const SDP_PSM: u16 = 0x0001;
+
+/// ServiceRecordHandle attribute ID.
+pub const SERVICE_RECORD_HANDLE: u16 = 0x0000;
+/// ServiceClassIDList attribute ID.
+pub const SERVICE_CLASS_ID_LIST: u16 = 0x0001;
+/// ServiceRecordState attribute ID.
+pub const SERVICE_RECORD_STATE: u16 = 0x0002;
+/// ServiceID attribute ID.
+pub const SERVICE_ID: u16 = 0x0003;
+/// ProtocolDescriptorList attribute ID.
+pub const PROTOCOL_DESCRIPTOR_LIST: u16 = 0x0004;
+/// BrowseGroupList attribute ID.
+pub const BROWSE_GROUP_LIST: u16 = 0x0005;
+/// LanguageBaseAttributeIDList attribute ID.
+pub const LANGUAGE_BASE_ATTRIBUTE_ID_LIST: u16 = 0x0006;
+/// ServiceInfoTimeToLive attribute ID.
+pub const SERVICE_INFO_TIME_TO_LIVE: u16 = 0x0007;
+/// ServiceAvailability attribute ID.
+pub const SERVICE_AVAILABILITY: u16 = 0x0008;
+/// BluetoothProfileDescriptorList attribute ID.
+pub const BLUETOOTH_PROFILE_DESCRIPTOR_LIST: u16 = 0x0009;
+/// DocumentationURL attribute ID.
+pub const DOCUMENTATION_URL: u16 = 0x000a;
+/// ClientExecutableURL attribute ID.
+pub const CLIENT_EXECUTABLE_URL: u16 = 0x000b;
+/// IconURL attribute ID.
+pub const ICON_URL: u16 = 0x000c;
+/// AdditionalProtocolDescriptorLists attribute ID.
+pub const ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST: u16 = 0x000d;
+
+/// A service attribute in the static database.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Attribute {
+    /// Attribute ID.
+    pub id: u16,
+    /// Attribute value.
+    pub value: Value<'static>,
+}
+
+/// A service record in the static database.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ServiceRecord {
+    /// Unique record handle.
+    pub handle: u32,
+    /// Attributes in strictly ascending ID order.
+    pub attributes: &'static [Attribute],
+}
+
+impl ServiceRecord {
+    /// Returns an attribute by ID.
+    pub fn attribute(&self, id: u16) -> Option<&'static Attribute> {
+        self.attributes.iter().find(|attribute| attribute.id == id)
+    }
+
+    /// Iterates over the UUIDs in `ServiceClassIDList`.
+    pub fn service_class_ids(&self) -> impl Iterator<Item = Uuid> + '_ {
+        self.attribute(SERVICE_CLASS_ID_LIST)
+            .and_then(|attribute| match attribute.value {
+                Value::Sequence(values) => Some(values.iter()),
+                _ => None,
+            })
+            .into_iter()
+            .flatten()
+            .filter_map(|value| match value {
+                Value::Uuid(uuid) => Some(*uuid),
+                _ => None,
+            })
+    }
+
+    fn matches(&self, pattern: &[Uuid]) -> bool {
+        if pattern.is_empty() {
+            return false;
+        }
+        pattern.iter().all(|wanted| {
+            self.service_class_ids()
+                .any(|candidate| candidate.matches(*wanted))
+        })
+    }
+}
+
+/// Validates a static service database.
+///
+/// The check enforces unique record handles, strictly ascending unique
+/// attribute IDs, and a well-formed `ServiceClassIDList` when present.
+pub fn validate_records(records: &[ServiceRecord]) -> Result<(), SdpError> {
+    for (index, record) in records.iter().enumerate() {
+        for (other_index, other) in records.iter().enumerate() {
+            if other_index != index && other.handle == record.handle {
+                return Err(SdpError::InvalidServiceRecordHandle);
+            }
+        }
+
+        let mut previous_id = None;
+        for attribute in record.attributes {
+            if let Some(previous) = previous_id {
+                if attribute.id <= previous {
+                    return Err(SdpError::InvalidRequestSyntax);
+                }
+            }
+            previous_id = Some(attribute.id);
+
+            if attribute.id == SERVICE_RECORD_HANDLE {
+                match attribute.value {
+                    Value::Uint(value) if value == u64::from(record.handle) => {}
+                    _ => return Err(SdpError::InvalidServiceRecordHandle),
+                }
+            }
+
+            if attribute.id == SERVICE_CLASS_ID_LIST {
+                let Value::Sequence(values) = attribute.value else {
+                    return Err(SdpError::InvalidRequestSyntax);
+                };
+                if values.is_empty() {
+                    return Err(SdpError::InvalidRequestSyntax);
+                }
+                if !values.iter().all(|value| matches!(value, Value::Uuid(_))) {
+                    return Err(SdpError::InvalidRequestSyntax);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A server transaction retained across continuation requests.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RequestKind {
+    Search,
+    Attribute,
+    SearchAttribute,
+}
+
+#[derive(Clone)]
+struct Transaction {
+    cid: super::ChannelId,
+    kind: RequestKind,
+    token: [u8; 2],
+    pattern: Vec<Uuid, MAX_SERVICE_UUIDS>,
+    ranges: Vec<AttributeRange, MAX_ATTRIBUTE_RANGES>,
+    record_handle: u32,
+    total_matches: u16,
+    db_cursor: usize,
+    attr_cursor: usize,
+    returned: u16,
+}
+
+impl Transaction {
+    fn new(cid: super::ChannelId) -> Self {
+        Self {
+            cid,
+            kind: RequestKind::Search,
+            token: [0; 2],
+            pattern: Vec::new(),
+            ranges: Vec::new(),
+            record_handle: 0,
+            total_matches: 0,
+            db_cursor: 0,
+            attr_cursor: 0,
+            returned: 0,
+        }
+    }
+}
+
+/// The bounded SDP server state.
+pub(crate) struct ServerState<const MAX_CHANNELS: usize> {
+    transactions: Vec<Transaction, MAX_CHANNELS>,
+    next_token: u16,
+    protocol_errors: u32,
+}
+
+impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
+    pub(crate) const fn new() -> Self {
+        Self {
+            transactions: Vec::new(),
+            next_token: 1,
+            protocol_errors: 0,
+        }
+    }
+
+    pub(crate) const fn protocol_errors(&self) -> u32 {
+        self.protocol_errors
+    }
+
+    pub(crate) fn remove_channel(&mut self, cid: super::ChannelId) {
+        let mut kept = Vec::new();
+        for transaction in &self.transactions {
+            if transaction.cid != cid {
+                let _ = kept.push(transaction.clone());
+            }
+        }
+        self.transactions = kept;
+    }
+
+    /// Processes one SDP PDU and writes a response into `out`.
+    ///
+    /// Returns the response length, or zero when the PDU must be dropped.
+    pub(crate) fn handle_pdu(
+        &mut self,
+        _handle: ConnHandle,
+        cid: super::ChannelId,
+        pdu: &[u8],
+        records: &'static [ServiceRecord],
+        remote_mtu: u16,
+        out: &mut [u8],
+    ) -> usize {
+        let Ok((header, parameters)) = pdu::parse_pdu(pdu) else {
+            self.protocol_errors = self.protocol_errors.saturating_add(1);
+            if pdu.len() >= HEADER_LEN {
+                let transaction_id = u16::from_be_bytes([pdu[1], pdu[2]]);
+                return self.error_response(transaction_id, SdpError::InvalidPduSize, out);
+            }
+            return 0;
+        };
+
+        let request = match pdu::parse_request(header.pdu_id, parameters) {
+            Ok(request) => request,
+            Err(error) => {
+                self.protocol_errors = self.protocol_errors.saturating_add(1);
+                return self.error_response(header.transaction_id, error, out);
+            }
+        };
+
+        let mtu = usize::from(remote_mtu).min(out.len());
+        if mtu < HEADER_LEN + 4 {
+            return self.error_response(
+                header.transaction_id,
+                SdpError::InsufficientResources,
+                out,
+            );
+        }
+
+        match self.handle_request(cid, request, records, mtu, out) {
+            Ok(length) => {
+                if length >= HEADER_LEN {
+                    out[1..3].copy_from_slice(&header.transaction_id.to_be_bytes());
+                }
+                length
+            }
+            Err(error) => {
+                self.protocol_errors = self.protocol_errors.saturating_add(1);
+                self.error_response(header.transaction_id, error, out)
+            }
+        }
+    }
+
+    fn handle_request(
+        &mut self,
+        cid: super::ChannelId,
+        request: pdu::Request<'_>,
+        records: &'static [ServiceRecord],
+        mtu: usize,
+        out: &mut [u8],
+    ) -> Result<usize, SdpError> {
+        match request {
+            pdu::Request::ServiceSearch(request) => {
+                let mut transaction = self.begin(
+                    cid,
+                    RequestKind::Search,
+                    request.continuation,
+                    |transaction| {
+                        transaction.pattern.clear();
+                        for uuid in request.pattern.iter() {
+                            transaction
+                                .pattern
+                                .push(uuid)
+                                .map_err(|_| SdpError::InsufficientResources)?;
+                        }
+                        let total = records
+                            .iter()
+                            .filter(|record| record.matches(&transaction.pattern))
+                            .count();
+                        transaction.total_matches = u16::try_from(total)
+                            .unwrap_or(u16::MAX)
+                            .min(request.max_records);
+                        Ok(())
+                    },
+                )?;
+                self.write_search_response(&mut transaction, records, mtu, out)
+            }
+            pdu::Request::ServiceAttribute(request) => {
+                if records
+                    .iter()
+                    .all(|record| record.handle != request.record_handle)
+                {
+                    return Err(SdpError::InvalidServiceRecordHandle);
+                }
+                let mut transaction = self.begin(
+                    cid,
+                    RequestKind::Attribute,
+                    request.continuation,
+                    |transaction| {
+                        transaction.record_handle = request.record_handle;
+                        transaction.ranges.clear();
+                        for range in request.attributes.iter() {
+                            transaction
+                                .ranges
+                                .push(range)
+                                .map_err(|_| SdpError::InsufficientResources)?;
+                        }
+                        Ok(())
+                    },
+                )?;
+                self.write_attribute_response(
+                    &mut transaction,
+                    records,
+                    request.max_bytes,
+                    mtu,
+                    out,
+                )
+            }
+            pdu::Request::ServiceSearchAttribute(request) => {
+                let mut transaction = self.begin(
+                    cid,
+                    RequestKind::SearchAttribute,
+                    request.continuation,
+                    |transaction| {
+                        transaction.pattern.clear();
+                        for uuid in request.pattern.iter() {
+                            transaction
+                                .pattern
+                                .push(uuid)
+                                .map_err(|_| SdpError::InsufficientResources)?;
+                        }
+                        transaction.ranges.clear();
+                        for range in request.attributes.iter() {
+                            transaction
+                                .ranges
+                                .push(range)
+                                .map_err(|_| SdpError::InsufficientResources)?;
+                        }
+                        let total = records
+                            .iter()
+                            .filter(|record| record.matches(&transaction.pattern))
+                            .count();
+                        transaction.total_matches = u16::try_from(total).unwrap_or(u16::MAX);
+                        Ok(())
+                    },
+                )?;
+                self.write_search_attribute_response(
+                    &mut transaction,
+                    records,
+                    request.max_bytes,
+                    mtu,
+                    out,
+                )
+            }
+        }
+    }
+
+    fn begin<F>(
+        &mut self,
+        cid: super::ChannelId,
+        kind: RequestKind,
+        continuation: &[u8],
+        configure: F,
+    ) -> Result<Transaction, SdpError>
+    where
+        F: FnOnce(&mut Transaction) -> Result<(), SdpError>,
+    {
+        if continuation.is_empty() {
+            self.remove_channel(cid);
+            let mut transaction = Transaction::new(cid);
+            transaction.kind = kind;
+            configure(&mut transaction)?;
+            Ok(transaction)
+        } else {
+            if continuation.len() != 2 {
+                return Err(SdpError::InvalidContinuationState);
+            }
+            let transaction = self
+                .transactions
+                .iter()
+                .find(|transaction| transaction.cid == cid)
+                .cloned()
+                .ok_or(SdpError::InvalidContinuationState)?;
+            if transaction.kind != kind || transaction.token != [continuation[0], continuation[1]] {
+                return Err(SdpError::InvalidContinuationState);
+            }
+            Ok(transaction)
+        }
+    }
+
+    fn commit(&mut self, transaction: &Transaction, more: bool) -> [u8; 2] {
+        self.remove_channel(transaction.cid);
+        if !more {
+            return [0; 2];
+        }
+        let token = self.next_token.to_be_bytes();
+        self.next_token = self.next_token.wrapping_add(1);
+        let mut stored = transaction.clone();
+        stored.token = token;
+        let _ = self.transactions.push(stored);
+        token
+    }
+
+    fn write_search_response(
+        &mut self,
+        transaction: &mut Transaction,
+        records: &'static [ServiceRecord],
+        mtu: usize,
+        out: &mut [u8],
+    ) -> Result<usize, SdpError> {
+        let reserved = HEADER_LEN + 4 + 3;
+        if mtu < reserved {
+            return Err(SdpError::InsufficientResources);
+        }
+        let mut offset = HEADER_LEN + 4;
+        let limit = mtu.saturating_sub(3);
+        let mut current = 0u16;
+
+        let mut index = transaction.db_cursor;
+        while index < records.len() {
+            let record = &records[index];
+            index += 1;
+            if !record.matches(&transaction.pattern) {
+                continue;
+            }
+            if transaction.returned >= transaction.total_matches {
+                break;
+            }
+            if offset + 4 > limit {
+                break;
+            }
+            out[offset..offset + 4].copy_from_slice(&record.handle.to_be_bytes());
+            offset += 4;
+            transaction.returned += 1;
+            transaction.db_cursor = index;
+            current += 1;
+        }
+
+        let more = transaction.returned < transaction.total_matches;
+        let token = self.commit(transaction, more);
+        if more {
+            out[offset] = 2;
+            out[offset + 1..offset + 3].copy_from_slice(&token);
+            offset += 3;
+        } else {
+            out[offset] = 0;
+            offset += 1;
+        }
+
+        out[HEADER_LEN..HEADER_LEN + 2].copy_from_slice(&transaction.total_matches.to_be_bytes());
+        out[HEADER_LEN + 2..HEADER_LEN + 4].copy_from_slice(&current.to_be_bytes());
+        let parameter_length =
+            u16::try_from(offset - HEADER_LEN).map_err(|_| SdpError::InsufficientResources)?;
+        out[0] = pdu::PDU_SERVICE_SEARCH_RESPONSE;
+        out[3..5].copy_from_slice(&parameter_length.to_be_bytes());
+        Ok(offset)
+    }
+
+    fn write_attribute_response(
+        &mut self,
+        transaction: &mut Transaction,
+        records: &'static [ServiceRecord],
+        requested_max: u16,
+        mtu: usize,
+        out: &mut [u8],
+    ) -> Result<usize, SdpError> {
+        let record = records
+            .iter()
+            .find(|record| record.handle == transaction.record_handle)
+            .ok_or(SdpError::InvalidServiceRecordHandle)?;
+        let fixed = HEADER_LEN + 2 + 3;
+        if mtu < fixed {
+            return Err(SdpError::InsufficientResources);
+        }
+        let max_list = usize::from(requested_max).min(mtu - fixed);
+        if max_list < 2 {
+            return Err(SdpError::InsufficientResources);
+        }
+
+        let total = count_selected(record, &transaction.ranges, 0);
+        let cursor = transaction.attr_cursor;
+        if cursor > total {
+            return Err(SdpError::InvalidContinuationState);
+        }
+
+        let mut payload = 0usize;
+        let mut end = cursor;
+        let selected = selected_attributes(record, &transaction.ranges, cursor);
+        for (id, value) in selected {
+            let needed = pdu::attribute_pair_len(id, &value);
+            let header = pdu::sequence_header_len(payload + needed);
+            if header + payload + needed > max_list {
+                break;
+            }
+            payload += needed;
+            end += 1;
+        }
+        if end == cursor && cursor < total {
+            return Err(SdpError::InsufficientResources);
+        }
+
+        let header = pdu::write_sequence_header(&mut out[HEADER_LEN + 2..], payload, false)
+            .map_err(|_| SdpError::InsufficientResources)?;
+        let mut offset = HEADER_LEN + 2 + header;
+        let mut selected = selected_attributes(record, &transaction.ranges, cursor);
+        for _ in cursor..end {
+            let (id, value) = selected.next().ok_or(SdpError::InvalidContinuationState)?;
+            offset += pdu::write_attribute_pair(&mut out[offset..], id, &value)
+                .map_err(|_| SdpError::InsufficientResources)?;
+        }
+        let list_len = offset - (HEADER_LEN + 2);
+        transaction.attr_cursor = end;
+
+        let more = end < total;
+        let token = self.commit(transaction, more);
+        if more {
+            if offset + 3 > mtu {
+                return Err(SdpError::InsufficientResources);
+            }
+            out[offset] = 2;
+            out[offset + 1..offset + 3].copy_from_slice(&token);
+            offset += 3;
+        } else {
+            out[offset] = 0;
+            offset += 1;
+        }
+
+        let list_len = u16::try_from(list_len).map_err(|_| SdpError::InsufficientResources)?;
+        out[HEADER_LEN..HEADER_LEN + 2].copy_from_slice(&list_len.to_be_bytes());
+        let parameter_length =
+            u16::try_from(offset - HEADER_LEN).map_err(|_| SdpError::InsufficientResources)?;
+        out[0] = pdu::PDU_SERVICE_ATTRIBUTE_RESPONSE;
+        out[3..5].copy_from_slice(&parameter_length.to_be_bytes());
+        Ok(offset)
+    }
+
+    fn write_search_attribute_response(
+        &mut self,
+        transaction: &mut Transaction,
+        records: &'static [ServiceRecord],
+        requested_max: u16,
+        mtu: usize,
+        out: &mut [u8],
+    ) -> Result<usize, SdpError> {
+        let fixed = HEADER_LEN + 2 + 3;
+        if mtu < fixed + 1 {
+            return Err(SdpError::InsufficientResources);
+        }
+        let max_lists = usize::from(requested_max).min(mtu - fixed);
+        if max_lists < 3 {
+            return Err(SdpError::InsufficientResources);
+        }
+        let limit = (HEADER_LEN + 2 + max_lists).min(mtu.saturating_sub(3));
+        let payload_start = HEADER_LEN + 2 + 3;
+        let mut offset = payload_start;
+        let mut index = transaction.db_cursor;
+        let mut written_records = 0usize;
+
+        while index < records.len() {
+            let record = &records[index];
+            index += 1;
+            if !record.matches(&transaction.pattern) {
+                continue;
+            }
+            let payload: usize = selected_attributes(record, &transaction.ranges, 0)
+                .map(|(id, value)| pdu::attribute_pair_len(id, &value))
+                .sum();
+            if payload == 0 {
+                continue;
+            }
+            let record_len = pdu::sequence_header_len(payload) + payload;
+            if offset + record_len > limit {
+                if written_records == 0 {
+                    return Err(SdpError::InsufficientResources);
+                }
+                break;
+            }
+            let header = pdu::write_sequence_header(&mut out[offset..], payload, false)
+                .map_err(|_| SdpError::InsufficientResources)?;
+            offset += header;
+            for (id, value) in selected_attributes(record, &transaction.ranges, 0) {
+                offset += pdu::write_attribute_pair(&mut out[offset..], id, &value)
+                    .map_err(|_| SdpError::InsufficientResources)?;
+            }
+            transaction.db_cursor = index;
+            written_records += 1;
+        }
+
+        let more = next_matching_record(
+            records,
+            &transaction.pattern,
+            &transaction.ranges,
+            transaction.db_cursor,
+        )
+        .is_some();
+        let token = self.commit(transaction, more);
+
+        let payload =
+            u16::try_from(offset - payload_start).map_err(|_| SdpError::InsufficientResources)?;
+        out[HEADER_LEN + 2] = 0x36; // sequence, 16-bit length
+        out[HEADER_LEN + 3..HEADER_LEN + 5].copy_from_slice(&payload.to_be_bytes());
+        let list_len = 3 + payload;
+
+        if more {
+            if offset + 3 > mtu {
+                return Err(SdpError::InsufficientResources);
+            }
+            out[offset] = 2;
+            out[offset + 1..offset + 3].copy_from_slice(&token);
+            offset += 3;
+        } else {
+            out[offset] = 0;
+            offset += 1;
+        }
+
+        out[HEADER_LEN..HEADER_LEN + 2].copy_from_slice(&list_len.to_be_bytes());
+        let parameter_length =
+            u16::try_from(offset - HEADER_LEN).map_err(|_| SdpError::InsufficientResources)?;
+        out[0] = pdu::PDU_SERVICE_SEARCH_ATTRIBUTE_RESPONSE;
+        out[3..5].copy_from_slice(&parameter_length.to_be_bytes());
+        Ok(offset)
+    }
+
+    fn error_response(&self, transaction_id: u16, error: SdpError, out: &mut [u8]) -> usize {
+        if !error.is_protocol_error() {
+            return 0;
+        }
+        pdu::encode_error_response(out, transaction_id, error, &[]).unwrap_or(0)
+    }
+}
+
+fn count_selected(record: &ServiceRecord, ranges: &[AttributeRange], skip: usize) -> usize {
+    selected_attributes(record, ranges, skip).count()
+}
+
+fn selected_attributes<'a>(
+    record: &'a ServiceRecord,
+    ranges: &'a [AttributeRange],
+    skip: usize,
+) -> SelectedAttributes<'a> {
+    SelectedAttributes::new(record, ranges, skip)
+}
+
+struct SelectedAttributes<'a> {
+    record: &'a ServiceRecord,
+    ranges: &'a [AttributeRange],
+    synthesize_handle: bool,
+    index: usize,
+    skip: usize,
+}
+
+impl<'a> SelectedAttributes<'a> {
+    fn new(record: &'a ServiceRecord, ranges: &'a [AttributeRange], skip: usize) -> Self {
+        let synthesize_handle = record.attribute(SERVICE_RECORD_HANDLE).is_none()
+            && ranges
+                .iter()
+                .any(|range| range.contains(SERVICE_RECORD_HANDLE));
+        Self {
+            record,
+            ranges,
+            synthesize_handle,
+            index: 0,
+            skip,
+        }
+    }
+}
+
+impl Iterator for SelectedAttributes<'_> {
+    type Item = (u16, Value<'static>);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            let item = if self.synthesize_handle {
+                self.synthesize_handle = false;
+                Some((
+                    SERVICE_RECORD_HANDLE,
+                    Value::Uint(u64::from(self.record.handle)),
+                ))
+            } else if self.index < self.record.attributes.len() {
+                let attribute = self.record.attributes[self.index];
+                self.index += 1;
+                Some((attribute.id, attribute.value))
+            } else {
+                None
+            }?;
+
+            if !self.ranges.iter().any(|range| range.contains(item.0)) {
+                continue;
+            }
+            if self.skip > 0 {
+                self.skip -= 1;
+                continue;
+            }
+            return Some(item);
+        }
+    }
+}
+
+fn next_matching_record(
+    records: &[ServiceRecord],
+    pattern: &[Uuid],
+    ranges: &[AttributeRange],
+    start: usize,
+) -> Option<usize> {
+    records
+        .iter()
+        .enumerate()
+        .skip(start)
+        .find(|(_, record)| record.matches(pattern) && count_selected(record, ranges, 0) > 0)
+        .map(|(index, _)| index)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sdp::pdu;
+
+    static CLASSES: &[Value<'static>] = &[Value::Uuid(Uuid::Uuid16(0x1101))];
+    static ATTRS: &[Attribute] = &[
+        Attribute {
+            id: SERVICE_CLASS_ID_LIST,
+            value: Value::Sequence(CLASSES),
+        },
+        Attribute {
+            id: 0x0100,
+            value: Value::Text(b"hello"),
+        },
+        Attribute {
+            id: 0x0101,
+            value: Value::Text(b"world"),
+        },
+    ];
+    static RECORDS: &[ServiceRecord] = &[
+        ServiceRecord {
+            handle: 0x1000,
+            attributes: ATTRS,
+        },
+        ServiceRecord {
+            handle: 0x1001,
+            attributes: ATTRS,
+        },
+    ];
+
+    #[test]
+    fn selected_sizes_are_small() {
+        let ranges = [
+            AttributeRange::single(0),
+            AttributeRange::single(1),
+            AttributeRange::single(0x100),
+        ];
+        let payload: usize = selected_attributes(&RECORDS[0], &ranges, 0)
+            .map(|(id, value)| pdu::attribute_pair_len(id, &value))
+            .collect::<std::vec::Vec<_>>()
+            .iter()
+            .sum();
+        assert_eq!(payload, 24);
+    }
+
+    #[test]
+    fn arbitrary_requests_do_not_panic() {
+        let mut state = 0x9e37_79b9u32;
+        let mut server = ServerState::<8>::new();
+        let handle = ConnHandle::new(1).unwrap();
+        let cid = crate::ChannelId::new(0x40).unwrap();
+        let mut bytes = [0u8; 64];
+        let mut response = [0u8; 672];
+        for len in 0..=bytes.len() {
+            for byte in &mut bytes {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                *byte = (state >> 16) as u8;
+            }
+            let _ = server.handle_pdu(handle, cid, &bytes[..len], RECORDS, 672, &mut response);
+        }
+    }
+
+    #[test]
+    fn search_attribute_response_fits() {
+        let pattern = [Uuid::Uuid16(0x1101)];
+        let ranges = [
+            AttributeRange::single(0),
+            AttributeRange::single(1),
+            AttributeRange::single(0x100),
+        ];
+        let mut request = [0u8; 128];
+        let request_len = pdu::encode_service_search_attribute_request(
+            &mut request,
+            1,
+            &pattern,
+            30,
+            &ranges,
+            &[],
+        )
+        .unwrap();
+        let mut server = ServerState::<8>::new();
+        let mut response = [0u8; 672];
+        let len = server.handle_pdu(
+            ConnHandle::new(1).unwrap(),
+            super::super::ChannelId::new(0x40).unwrap(),
+            &request[..request_len],
+            RECORDS,
+            672,
+            &mut response,
+        );
+        assert_eq!(response[0], pdu::PDU_SERVICE_SEARCH_ATTRIBUTE_RESPONSE);
+        assert!(len <= response.len());
+    }
+}
