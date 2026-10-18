@@ -1,0 +1,2032 @@
+//! The bounded L2CAP state machine.
+//!
+//! One [`L2capState`] is owned by the stack. It contains the channel table, the
+//! PSM registry, and per-connection signaling and reassembly state. All buffers
+//! are fixed-size; no allocation is required.
+
+use heapless::{Deque, Vec};
+
+use super::signal::{
+    self, Command, CommandIter, MAX_PDU, code, config_result, info_result, info_type, option,
+};
+use super::{
+    ChannelId, ChannelInfo, ChannelState, ConnectionResult, DEFAULT_MTU, MIN_DYNAMIC_CID, MIN_MTU,
+    PsmPolicy, SIGNALING_CID,
+};
+use crate::addr::ConnHandle;
+use crate::error::Error;
+use crate::hci::{PbFlag, Status};
+use crate::time::{Duration, Instant};
+
+/// Maximum number of registered PSMs.
+pub(crate) const MAX_PSMS: usize = 8;
+
+/// Maximum number of signaling PDUs waiting to be sent per connection.
+const MAX_SIGNALING_TX: usize = 4;
+
+/// Maximum number of application events produced by one operation.
+pub(crate) const MAX_EFFECTS: usize = 16;
+
+/// An L2CAP state transition reported to the stack.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum L2capEvent {
+    ChannelRequest {
+        handle: ConnHandle,
+        cid: ChannelId,
+        psm: u16,
+    },
+    ChannelOpened {
+        handle: ConnHandle,
+        cid: ChannelId,
+        psm: u16,
+        mtu: u16,
+    },
+    Data {
+        handle: ConnHandle,
+        cid: ChannelId,
+    },
+    ChannelClosed {
+        handle: ConnHandle,
+        cid: ChannelId,
+        reason: Status,
+    },
+    TxReady {
+        cid: ChannelId,
+    },
+    RxOverrun {
+        handle: ConnHandle,
+        cid: Option<ChannelId>,
+    },
+}
+
+/// Bounded collection of effects produced by a state transition.
+pub(crate) type Effects = Vec<L2capEvent, MAX_EFFECTS>;
+
+fn emit(effects: &mut Effects, event: L2capEvent) {
+    // Overflow only happens with an unusually large signaling PDU. Dropping
+    // the notification does not corrupt protocol state.
+    let _ = effects.push(event);
+}
+
+/// Metadata returned when a fragment has been written to the caller's buffer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct L2capTx {
+    pub handle: ConnHandle,
+    pub pb: PbFlag,
+    pub len: usize,
+    pub completed: Option<ChannelId>,
+}
+
+/// A registered PSM.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PsmEntry {
+    psm: u16,
+    policy: PsmPolicy,
+}
+
+/// The transaction kind of an outstanding outbound signaling request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PendingKind {
+    Connect(usize),
+    Configure(usize),
+    Disconnect(usize),
+}
+
+impl PendingKind {
+    const fn channel(self) -> usize {
+        match self {
+            Self::Connect(index) | Self::Configure(index) | Self::Disconnect(index) => index,
+        }
+    }
+}
+
+/// One outstanding outbound signaling request per connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PendingRequest {
+    identifier: u8,
+    kind: PendingKind,
+}
+
+/// A signaling PDU waiting for ACL credit.
+struct SignalPdu {
+    data: Vec<u8, MAX_PDU>,
+    /// The channel that owns an outbound request, if any. Responses have no
+    /// owner and are never discarded when a channel closes.
+    channel: Option<usize>,
+}
+
+/// The source of the PDU currently being fragmented for a connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TxSource {
+    Signal,
+    Channel(usize),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TxActive {
+    source: TxSource,
+    offset: usize,
+}
+
+/// Where the payload of the PDU being reassembled belongs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RxTarget {
+    None,
+    Signaling,
+    Channel(usize),
+    Discard,
+}
+
+/// Incremental L2CAP PDU reassembly state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RxPdu {
+    active: bool,
+    header: [u8; signal::HEADER_LEN],
+    header_len: usize,
+    expected: usize,
+    received: usize,
+    cid: u16,
+    target: RxTarget,
+}
+
+impl RxPdu {
+    const fn new() -> Self {
+        Self {
+            active: false,
+            header: [0; signal::HEADER_LEN],
+            header_len: 0,
+            expected: 0,
+            received: 0,
+            cid: 0,
+            target: RxTarget::None,
+        }
+    }
+
+    fn start(&mut self) {
+        self.active = true;
+        self.header_len = 0;
+        self.expected = 0;
+        self.received = 0;
+        self.cid = 0;
+        self.target = RxTarget::None;
+    }
+
+    fn reset(&mut self) {
+        self.active = false;
+        self.header_len = 0;
+        self.expected = 0;
+        self.received = 0;
+        self.cid = 0;
+        self.target = RxTarget::None;
+    }
+}
+
+/// Per-connection L2CAP state.
+struct ConnectionState {
+    handle: ConnHandle,
+    next_identifier: u8,
+    pending: Option<PendingRequest>,
+    signal_rx: Vec<u8, MAX_PDU>,
+    signal_tx: Deque<SignalPdu, MAX_SIGNALING_TX>,
+    tx_active: Option<TxActive>,
+    rx: RxPdu,
+}
+
+impl ConnectionState {
+    fn new(handle: ConnHandle) -> Self {
+        Self {
+            handle,
+            next_identifier: 1,
+            pending: None,
+            signal_rx: Vec::new(),
+            signal_tx: Deque::new(),
+            tx_active: None,
+            rx: RxPdu::new(),
+        }
+    }
+
+    fn allocate_identifier(&mut self) -> u8 {
+        let identifier = self.next_identifier;
+        self.next_identifier = if identifier == u8::MAX {
+            1
+        } else {
+            identifier + 1
+        };
+        identifier
+    }
+}
+
+/// A connection-oriented L2CAP channel.
+struct Channel<const L2CAP_MTU: usize> {
+    handle: ConnHandle,
+    local_cid: u16,
+    remote_cid: Option<u16>,
+    psm: u16,
+    state: ChannelState,
+    local_mtu: u16,
+    remote_mtu: Option<u16>,
+    rx_buf: Vec<u8, L2CAP_MTU>,
+    rx_ready: bool,
+    tx_buf: Vec<u8, L2CAP_MTU>,
+    tx_pending: bool,
+    local_cfg_sent: bool,
+    local_cfg_rsp_received: bool,
+    remote_cfg_received: bool,
+    remote_cfg_rsp_sent: bool,
+    connect_request_id: Option<u8>,
+    deadline: Option<Instant>,
+}
+
+impl<const L2CAP_MTU: usize> Channel<L2CAP_MTU> {
+    fn new(
+        handle: ConnHandle,
+        local_cid: u16,
+        remote_cid: Option<u16>,
+        psm: u16,
+        state: ChannelState,
+        local_mtu: u16,
+        deadline: Option<Instant>,
+    ) -> Self {
+        Self {
+            handle,
+            local_cid,
+            remote_cid,
+            psm,
+            state,
+            local_mtu,
+            remote_mtu: None,
+            rx_buf: Vec::new(),
+            rx_ready: false,
+            tx_buf: Vec::new(),
+            tx_pending: false,
+            local_cfg_sent: false,
+            local_cfg_rsp_received: false,
+            remote_cfg_received: false,
+            remote_cfg_rsp_sent: false,
+            connect_request_id: None,
+            deadline,
+        }
+    }
+
+    fn info(&self) -> ChannelInfo {
+        ChannelInfo {
+            handle: self.handle,
+            local_cid: ChannelId::from_raw(self.local_cid),
+            remote_cid: self.remote_cid,
+            psm: self.psm,
+            state: self.state,
+            local_mtu: self.local_mtu,
+            remote_mtu: self.remote_mtu,
+        }
+    }
+}
+
+/// The L2CAP layer state owned by the stack.
+pub(crate) struct L2capState<
+    const MAX_CONNECTIONS: usize,
+    const MAX_CHANNELS: usize,
+    const L2CAP_MTU: usize,
+> {
+    channels: [Option<Channel<L2CAP_MTU>>; MAX_CHANNELS],
+    connections: [Option<ConnectionState>; MAX_CONNECTIONS],
+    psms: Vec<PsmEntry, MAX_PSMS>,
+    next_cid: u16,
+    rtx: Duration,
+    protocol_errors: u32,
+}
+
+impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: usize>
+    L2capState<MAX_CONNECTIONS, MAX_CHANNELS, L2CAP_MTU>
+{
+    /// Creates an empty L2CAP state with the given signaling retransmission
+    /// timeout.
+    pub(crate) fn new(rtx: Duration) -> Self {
+        Self {
+            channels: core::array::from_fn(|_| None),
+            connections: core::array::from_fn(|_| None),
+            psms: Vec::new(),
+            next_cid: MIN_DYNAMIC_CID,
+            rtx,
+            protocol_errors: 0,
+        }
+    }
+
+    /// Maximum local MTU allowed by the compile-time buffer capacity.
+    fn max_mtu(&self) -> u16 {
+        if L2CAP_MTU > usize::from(u16::MAX) {
+            u16::MAX
+        } else {
+            L2CAP_MTU as u16
+        }
+    }
+
+    fn clamp_mtu(&self, mtu: u16) -> u16 {
+        mtu.max(MIN_MTU).min(self.max_mtu())
+    }
+
+    fn valid_psm(psm: u16) -> bool {
+        psm != 0 && psm & 1 == 1
+    }
+
+    fn psm_policy(&self, psm: u16) -> Option<PsmPolicy> {
+        self.psms
+            .iter()
+            .find(|entry| entry.psm == psm)
+            .map(|entry| entry.policy)
+    }
+
+    fn local_mtu_for_psm(&self, psm: u16) -> u16 {
+        self.psm_policy(psm)
+            .map(|policy| self.clamp_mtu(policy.mtu))
+            .unwrap_or_else(|| self.max_mtu())
+    }
+
+    fn connection_index(&self, handle: ConnHandle) -> Option<usize> {
+        self.connections
+            .iter()
+            .position(|slot| slot.as_ref().is_some_and(|conn| conn.handle == handle))
+    }
+
+    fn channel_index(&self, local_cid: u16) -> Option<usize> {
+        self.channels
+            .iter()
+            .position(|slot| slot.as_ref().is_some_and(|ch| ch.local_cid == local_cid))
+    }
+
+    fn free_channel_slot(&self) -> Option<usize> {
+        self.channels.iter().position(Option::is_none)
+    }
+
+    fn allocate_cid(&mut self) -> Option<u16> {
+        let start = self.next_cid.max(MIN_DYNAMIC_CID);
+        let base = usize::from(start - MIN_DYNAMIC_CID);
+        let count = usize::from(u16::MAX - MIN_DYNAMIC_CID) + 1;
+        for offset in 0..count {
+            let candidate = MIN_DYNAMIC_CID.wrapping_add(((base + offset) % count) as u16);
+            if self.channel_index(candidate).is_none() {
+                self.next_cid = candidate.wrapping_add(1).max(MIN_DYNAMIC_CID);
+                return Some(candidate);
+            }
+        }
+        None
+    }
+
+    // ---- public operations ----
+
+    /// Registers or updates a PSM policy.
+    pub(crate) fn register_psm(&mut self, psm: u16, policy: PsmPolicy) -> Result<(), Error> {
+        if !Self::valid_psm(psm) {
+            return Err(Error::InvalidParameter);
+        }
+
+        let policy = PsmPolicy {
+            auto_accept: policy.auto_accept,
+            mtu: self.clamp_mtu(policy.mtu),
+        };
+
+        if let Some(entry) = self.psms.iter_mut().find(|entry| entry.psm == psm) {
+            entry.policy = policy;
+            return Ok(());
+        }
+
+        self.psms
+            .push(PsmEntry { psm, policy })
+            .map_err(|_| Error::NoResources)
+    }
+
+    /// Creates an outbound channel and sends a Connection Request.
+    pub(crate) fn connect(
+        &mut self,
+        handle: ConnHandle,
+        psm: u16,
+        now: Instant,
+    ) -> Result<ChannelId, Error> {
+        if !Self::valid_psm(psm) {
+            return Err(Error::InvalidParameter);
+        }
+
+        let conn_index = self.connection_index(handle).ok_or(Error::NotFound)?;
+        if self.connections[conn_index]
+            .as_ref()
+            .is_some_and(|conn| conn.pending.is_some())
+        {
+            return Err(Error::WouldBlock);
+        }
+
+        let channel_index = self.free_channel_slot().ok_or(Error::NoResources)?;
+        let local_cid = self.allocate_cid().ok_or(Error::NoResources)?;
+        let local_mtu = self.local_mtu_for_psm(psm);
+        let deadline = now.wrapping_add(self.rtx);
+
+        self.channels[channel_index] = Some(Channel::new(
+            handle,
+            local_cid,
+            None,
+            psm,
+            ChannelState::WaitConnectRsp,
+            local_mtu,
+            Some(deadline),
+        ));
+
+        let request = [
+            psm.to_le_bytes()[0],
+            psm.to_le_bytes()[1],
+            local_cid.to_le_bytes()[0],
+            local_cid.to_le_bytes()[1],
+        ];
+        if let Err(error) = self.send_request(
+            conn_index,
+            PendingKind::Connect(channel_index),
+            code::CONNECTION_REQUEST,
+            &request,
+        ) {
+            self.channels[channel_index] = None;
+            return Err(error);
+        }
+
+        Ok(ChannelId::from_raw(local_cid))
+    }
+
+    /// Accepts an inbound channel request.
+    pub(crate) fn accept(&mut self, cid: ChannelId, now: Instant) -> Result<(), Error> {
+        let index = self.channel_index(cid.raw()).ok_or(Error::NotFound)?;
+        let (handle, remote_cid, request_id) = {
+            let channel = self.channels[index].as_ref().ok_or(Error::NotFound)?;
+            if channel.state != ChannelState::WaitConnect {
+                return Err(Error::UnexpectedEvent);
+            }
+            (
+                channel.handle,
+                channel.remote_cid.ok_or(Error::UnexpectedEvent)?,
+                channel.connect_request_id.ok_or(Error::UnexpectedEvent)?,
+            )
+        };
+
+        let conn_index = self.connection_index(handle).ok_or(Error::NotFound)?;
+        let response = response_data(cid.raw(), remote_cid, ConnectionResult::Success.as_raw(), 0);
+        self.send_response(conn_index, request_id, code::CONNECTION_RESPONSE, &response)?;
+
+        if let Some(channel) = self.channels[index].as_mut() {
+            channel.state = ChannelState::Config;
+            channel.local_cfg_sent = false;
+            channel.local_cfg_rsp_received = false;
+            channel.remote_cfg_received = false;
+            channel.remote_cfg_rsp_sent = false;
+            channel.deadline = Some(now.wrapping_add(self.rtx));
+        }
+
+        self.start_next_configuration(conn_index, now);
+        Ok(())
+    }
+
+    /// Rejects an inbound channel request.
+    pub(crate) fn reject(
+        &mut self,
+        cid: ChannelId,
+        result: ConnectionResult,
+        now: Instant,
+    ) -> Result<Effects, Error> {
+        let mut effects = Effects::new();
+        let index = self.channel_index(cid.raw()).ok_or(Error::NotFound)?;
+        let (handle, remote_cid, request_id) = {
+            let channel = self.channels[index].as_ref().ok_or(Error::NotFound)?;
+            if channel.state != ChannelState::WaitConnect {
+                return Err(Error::UnexpectedEvent);
+            }
+            (
+                channel.handle,
+                channel.remote_cid.ok_or(Error::UnexpectedEvent)?,
+                channel.connect_request_id.ok_or(Error::UnexpectedEvent)?,
+            )
+        };
+
+        if result == ConnectionResult::Success {
+            return Err(Error::InvalidParameter);
+        }
+
+        let conn_index = self.connection_index(handle).ok_or(Error::NotFound)?;
+        let response = response_data(0, remote_cid, result.as_raw(), 0);
+        self.send_response(conn_index, request_id, code::CONNECTION_RESPONSE, &response)?;
+
+        if result == ConnectionResult::Pending {
+            if let Some(channel) = self.channels[index].as_mut() {
+                channel.deadline = Some(now.wrapping_add(self.rtx));
+            }
+        } else {
+            self.remove_channel(index, result.status(), &mut effects);
+        }
+
+        Ok(effects)
+    }
+
+    /// Sends an SDU on an open channel.
+    pub(crate) fn send(&mut self, cid: ChannelId, data: &[u8]) -> Result<(), Error> {
+        let max_mtu = self.max_mtu();
+        let index = self.channel_index(cid.raw()).ok_or(Error::NotFound)?;
+        let channel = self.channels[index].as_mut().ok_or(Error::NotFound)?;
+
+        if channel.state != ChannelState::Open {
+            return Err(Error::UnexpectedEvent);
+        }
+        if channel.tx_pending {
+            return Err(Error::WouldBlock);
+        }
+        if data.len() > L2CAP_MTU {
+            return Err(Error::BufferTooSmall);
+        }
+
+        let remote_mtu = channel.remote_mtu.unwrap_or(DEFAULT_MTU).min(max_mtu);
+        if data.len() > usize::from(remote_mtu) {
+            return Err(Error::InvalidParameter);
+        }
+
+        channel.tx_buf.clear();
+        channel
+            .tx_buf
+            .extend_from_slice(data)
+            .map_err(|_| Error::BufferTooSmall)?;
+        channel.tx_pending = true;
+        Ok(())
+    }
+
+    /// Closes a channel, sending a Disconnection Request when appropriate.
+    pub(crate) fn disconnect(&mut self, cid: ChannelId, now: Instant) -> Result<Effects, Error> {
+        let mut effects = Effects::new();
+        let index = self.channel_index(cid.raw()).ok_or(Error::NotFound)?;
+        let (handle, state, remote_cid) = {
+            let channel = self.channels[index].as_ref().ok_or(Error::NotFound)?;
+            (channel.handle, channel.state, channel.remote_cid)
+        };
+        let conn_index = self.connection_index(handle).ok_or(Error::NotFound)?;
+
+        match state {
+            ChannelState::Open => {
+                if self.connections[conn_index]
+                    .as_ref()
+                    .is_some_and(|conn| conn.pending.is_some())
+                {
+                    self.remove_channel(index, Status::SUCCESS, &mut effects);
+                    return Ok(effects);
+                }
+                let remote_cid = remote_cid.ok_or(Error::UnexpectedEvent)?;
+                let data = [
+                    cid.raw().to_le_bytes()[0],
+                    cid.raw().to_le_bytes()[1],
+                    remote_cid.to_le_bytes()[0],
+                    remote_cid.to_le_bytes()[1],
+                ];
+                self.send_request(
+                    conn_index,
+                    PendingKind::Disconnect(index),
+                    code::DISCONNECTION_REQUEST,
+                    &data,
+                )?;
+                if let Some(channel) = self.channels[index].as_mut() {
+                    channel.state = ChannelState::WaitDisconnect;
+                    channel.deadline = Some(now.wrapping_add(self.rtx));
+                }
+                Ok(effects)
+            }
+            ChannelState::WaitDisconnect => Err(Error::WouldBlock),
+            _ => {
+                self.remove_channel(index, Status::SUCCESS, &mut effects);
+                self.start_next_configuration(conn_index, now);
+                Ok(effects)
+            }
+        }
+    }
+
+    /// Returns a snapshot of one channel.
+    pub(crate) fn channel(&self, cid: ChannelId) -> Option<ChannelInfo> {
+        self.channel_index(cid.raw())
+            .and_then(|index| self.channels[index].as_ref())
+            .map(Channel::info)
+    }
+
+    /// Iterates over the current channels.
+    pub(crate) fn channels(&self) -> impl Iterator<Item = ChannelInfo> + '_ {
+        self.channels.iter().flatten().map(Channel::info)
+    }
+
+    /// Returns the number of malformed or out-of-sequence PDUs observed.
+    pub(crate) const fn protocol_errors(&self) -> u32 {
+        self.protocol_errors
+    }
+
+    /// Marks a received SDU as consumed by the application.
+    pub(crate) fn mark_rx_consumed(&mut self, cid: ChannelId) {
+        if let Some(channel) = self
+            .channel_index(cid.raw())
+            .and_then(|index| self.channels[index].as_mut())
+        {
+            channel.rx_ready = false;
+        }
+    }
+
+    /// Returns whether a complete SDU is waiting on `cid`.
+    pub(crate) fn has_rx(&self, cid: ChannelId) -> bool {
+        self.channel_index(cid.raw())
+            .and_then(|index| self.channels[index].as_ref())
+            .is_some_and(|channel| channel.rx_ready)
+    }
+
+    /// Marks the buffered SDU as consumed without discarding it.
+    pub(crate) fn clear_rx(&mut self, cid: ChannelId) {
+        if let Some(channel) = self
+            .channel_index(cid.raw())
+            .and_then(|index| self.channels[index].as_mut())
+        {
+            channel.rx_ready = false;
+        }
+    }
+
+    /// Borrows the buffered SDU on `cid`.
+    pub(crate) fn rx_data(&self, cid: ChannelId) -> Option<&[u8]> {
+        self.channel_index(cid.raw())
+            .and_then(|index| self.channels[index].as_ref())
+            .map(|channel| channel.rx_buf.as_slice())
+    }
+
+    // ---- ingress ----
+
+    /// Reassembles and processes an incoming ACL payload.
+    pub(crate) fn receive(
+        &mut self,
+        handle: ConnHandle,
+        pb: PbFlag,
+        data: &[u8],
+        now: Instant,
+    ) -> Result<Effects, Error> {
+        let conn_index = self.connection_index(handle).ok_or(Error::NotFound)?;
+        let mut effects = Effects::new();
+
+        if pb.is_first() {
+            {
+                let conn = self.connections[conn_index]
+                    .as_mut()
+                    .ok_or(Error::NotFound)?;
+                if conn.rx.active {
+                    conn.rx.reset();
+                    self.protocol_errors = self.protocol_errors.saturating_add(1);
+                }
+                conn.rx.start();
+            }
+        } else if !self.connections[conn_index]
+            .as_ref()
+            .is_some_and(|conn| conn.rx.active)
+        {
+            self.protocol_errors = self.protocol_errors.saturating_add(1);
+            return Err(Error::Malformed);
+        }
+
+        let complete = pb.is_complete();
+        let mut offset = 0usize;
+        let mut close_channel = None;
+
+        // Collect the four-byte L2CAP header, possibly across fragments.
+        let initial_header_len = self.connections[conn_index]
+            .as_ref()
+            .map_or(0, |conn| conn.rx.header_len);
+        if initial_header_len < signal::HEADER_LEN {
+            let header_len = initial_header_len;
+
+            let take = (signal::HEADER_LEN - header_len).min(data.len() - offset);
+            if take == 0 {
+                if complete {
+                    self.connections[conn_index]
+                        .as_mut()
+                        .ok_or(Error::NotFound)?
+                        .rx
+                        .reset();
+                    self.protocol_errors = self.protocol_errors.saturating_add(1);
+                    return Err(Error::Malformed);
+                }
+                return Ok(effects);
+            }
+
+            {
+                let conn = self.connections[conn_index]
+                    .as_mut()
+                    .ok_or(Error::NotFound)?;
+                conn.rx.header[header_len..header_len + take]
+                    .copy_from_slice(&data[offset..offset + take]);
+                conn.rx.header_len += take;
+                conn.rx.received += take;
+            }
+            offset += take;
+
+            if header_len + take < signal::HEADER_LEN {
+                if complete {
+                    self.connections[conn_index]
+                        .as_mut()
+                        .ok_or(Error::NotFound)?
+                        .rx
+                        .reset();
+                    self.protocol_errors = self.protocol_errors.saturating_add(1);
+                    return Err(Error::Malformed);
+                }
+                return Ok(effects);
+            }
+
+            let (length, cid) = {
+                let header = self.connections[conn_index]
+                    .as_ref()
+                    .ok_or(Error::NotFound)?
+                    .rx
+                    .header;
+                (
+                    usize::from(u16::from_le_bytes([header[0], header[1]])),
+                    u16::from_le_bytes([header[2], header[3]]),
+                )
+            };
+            let expected = signal::HEADER_LEN + length;
+
+            let mut target = RxTarget::Discard;
+            if cid == SIGNALING_CID {
+                if length <= signal::MAX_PDU {
+                    target = RxTarget::Signaling;
+                } else {
+                    self.protocol_errors = self.protocol_errors.saturating_add(1);
+                    emit(&mut effects, L2capEvent::RxOverrun { handle, cid: None });
+                }
+            } else if let Some(index) = self.channel_index(cid) {
+                let (channel_handle, state, busy, capacity) = {
+                    let channel = self.channels[index].as_ref().ok_or(Error::NotFound)?;
+                    (
+                        channel.handle,
+                        channel.state,
+                        channel.rx_ready,
+                        usize::from(channel.local_mtu).min(L2CAP_MTU),
+                    )
+                };
+
+                if channel_handle != handle {
+                    self.protocol_errors = self.protocol_errors.saturating_add(1);
+                    emit(
+                        &mut effects,
+                        L2capEvent::RxOverrun {
+                            handle,
+                            cid: ChannelId::new(cid),
+                        },
+                    );
+                } else if state != ChannelState::Open {
+                    self.protocol_errors = self.protocol_errors.saturating_add(1);
+                    close_channel = Some(index);
+                } else if busy || length > capacity {
+                    self.protocol_errors = self.protocol_errors.saturating_add(1);
+                    emit(
+                        &mut effects,
+                        L2capEvent::RxOverrun {
+                            handle,
+                            cid: ChannelId::new(cid),
+                        },
+                    );
+                } else {
+                    target = RxTarget::Channel(index);
+                }
+            } else {
+                self.protocol_errors = self.protocol_errors.saturating_add(1);
+                emit(
+                    &mut effects,
+                    L2capEvent::RxOverrun {
+                        handle,
+                        cid: ChannelId::new(cid),
+                    },
+                );
+            }
+
+            {
+                let conn = self.connections[conn_index]
+                    .as_mut()
+                    .ok_or(Error::NotFound)?;
+                conn.rx.cid = cid;
+                conn.rx.expected = expected;
+                conn.rx.target = target;
+            }
+
+            match target {
+                RxTarget::Signaling => {
+                    self.connections[conn_index]
+                        .as_mut()
+                        .ok_or(Error::NotFound)?
+                        .signal_rx
+                        .clear();
+                }
+                RxTarget::Channel(index) => {
+                    if let Some(channel) = self.channels[index].as_mut() {
+                        channel.rx_buf.clear();
+                    }
+                }
+                RxTarget::None | RxTarget::Discard => {}
+            }
+
+            if let Some(index) = close_channel.take() {
+                self.remove_channel(index, Status::HOST_PROTOCOL_ERROR, &mut effects);
+                self.start_next_configuration(conn_index, now);
+            }
+        }
+
+        // Copy the PDU payload into its destination buffer.
+        loop {
+            let (received, expected, target) = {
+                let conn = self.connections[conn_index]
+                    .as_ref()
+                    .ok_or(Error::NotFound)?;
+                (conn.rx.received, conn.rx.expected, conn.rx.target)
+            };
+            if received >= expected {
+                break;
+            }
+            if offset >= data.len() {
+                if complete {
+                    self.connections[conn_index]
+                        .as_mut()
+                        .ok_or(Error::NotFound)?
+                        .rx
+                        .reset();
+                    self.protocol_errors = self.protocol_errors.saturating_add(1);
+                    return Err(Error::Malformed);
+                }
+                return Ok(effects);
+            }
+
+            let count = (expected - received).min(data.len() - offset);
+            match target {
+                RxTarget::Signaling => {
+                    let conn = self.connections[conn_index]
+                        .as_mut()
+                        .ok_or(Error::NotFound)?;
+                    let _ = conn
+                        .signal_rx
+                        .extend_from_slice(&data[offset..offset + count]);
+                    conn.rx.received += count;
+                }
+                RxTarget::Channel(index) => {
+                    if let Some(channel) = self.channels[index].as_mut() {
+                        let _ = channel
+                            .rx_buf
+                            .extend_from_slice(&data[offset..offset + count]);
+                    }
+                    self.connections[conn_index]
+                        .as_mut()
+                        .ok_or(Error::NotFound)?
+                        .rx
+                        .received += count;
+                }
+                RxTarget::None | RxTarget::Discard => {
+                    self.connections[conn_index]
+                        .as_mut()
+                        .ok_or(Error::NotFound)?
+                        .rx
+                        .received += count;
+                }
+            }
+            offset += count;
+        }
+
+        let (target, _cid) = {
+            let conn = self.connections[conn_index]
+                .as_ref()
+                .ok_or(Error::NotFound)?;
+            (conn.rx.target, conn.rx.cid)
+        };
+        self.connections[conn_index]
+            .as_mut()
+            .ok_or(Error::NotFound)?
+            .rx
+            .reset();
+
+        match target {
+            RxTarget::Signaling => {
+                let mut pdu = [0u8; signal::MAX_PDU];
+                let length = {
+                    let conn = self.connections[conn_index]
+                        .as_ref()
+                        .ok_or(Error::NotFound)?;
+                    pdu[..conn.signal_rx.len()].copy_from_slice(&conn.signal_rx);
+                    conn.signal_rx.len()
+                };
+                if self
+                    .process_signaling(conn_index, &pdu[..length], now, &mut effects)
+                    .is_err()
+                {
+                    self.protocol_errors = self.protocol_errors.saturating_add(1);
+                }
+            }
+            RxTarget::Channel(index) => {
+                if let Some(channel) = self.channels[index].as_mut() {
+                    if channel.state == ChannelState::Open && !channel.rx_ready {
+                        channel.rx_ready = true;
+                        emit(
+                            &mut effects,
+                            L2capEvent::Data {
+                                handle,
+                                cid: ChannelId::from_raw(channel.local_cid),
+                            },
+                        );
+                    }
+                }
+            }
+            RxTarget::None | RxTarget::Discard => {}
+        }
+
+        if offset < data.len() {
+            // A complete PDU was already processed; trailing bytes are
+            // malformed but must not discard events produced by the PDU.
+            self.protocol_errors = self.protocol_errors.saturating_add(1);
+        }
+
+        Ok(effects)
+    }
+
+    // ---- timers ----
+
+    /// Returns the earliest channel deadline.
+    pub(crate) fn next_deadline(&self) -> Option<Instant> {
+        let mut deadline = None;
+        for channel in self.channels.iter().flatten() {
+            if let Some(channel_deadline) = channel.deadline {
+                deadline = Some(match deadline {
+                    Some(current) => {
+                        if Instant::reached(channel_deadline, current) {
+                            channel_deadline
+                        } else {
+                            current
+                        }
+                    }
+                    None => channel_deadline,
+                });
+            }
+        }
+        deadline
+    }
+
+    /// Expires channels whose configuration or connection deadline has passed.
+    pub(crate) fn handle_timeout(&mut self, now: Instant) -> Effects {
+        let mut effects = Effects::new();
+        for index in 0..MAX_CHANNELS {
+            let Some((handle, expired)) = self.channels[index].as_ref().map(|channel| {
+                (
+                    channel.handle,
+                    channel
+                        .deadline
+                        .is_some_and(|deadline| Instant::reached(now, deadline)),
+                )
+            }) else {
+                continue;
+            };
+            if !expired {
+                continue;
+            }
+
+            let conn_index = self.connection_index(handle);
+            if let Some(conn_index) = conn_index {
+                if let Some(conn) = self.connections[conn_index].as_mut() {
+                    if conn
+                        .pending
+                        .is_some_and(|pending| pending.kind.channel() == index)
+                    {
+                        conn.pending = None;
+                    }
+                }
+            }
+
+            self.remove_channel(index, Status::HOST_TIMEOUT, &mut effects);
+            if let Some(conn_index) = conn_index {
+                self.start_next_configuration(conn_index, now);
+            }
+        }
+        effects
+    }
+
+    // ---- connection lifecycle ----
+
+    /// Creates the per-connection L2CAP state.
+    pub(crate) fn add_connection(&mut self, handle: ConnHandle) -> Result<(), Error> {
+        if self.connection_index(handle).is_some() {
+            return Ok(());
+        }
+        let index = self
+            .connections
+            .iter()
+            .position(Option::is_none)
+            .ok_or(Error::NoResources)?;
+        self.connections[index] = Some(ConnectionState::new(handle));
+        Ok(())
+    }
+
+    /// Closes every channel on a connection and releases its signaling state.
+    pub(crate) fn remove_connection(&mut self, handle: ConnHandle, reason: Status) -> Effects {
+        let mut effects = Effects::new();
+        for index in 0..MAX_CHANNELS {
+            if self.channels[index]
+                .as_ref()
+                .is_some_and(|channel| channel.handle == handle)
+            {
+                self.remove_channel(index, reason, &mut effects);
+            }
+        }
+        if let Some(index) = self.connection_index(handle) {
+            self.connections[index] = None;
+        }
+        effects
+    }
+
+    /// Discards in-flight TX state after a controller flush.
+    pub(crate) fn flush(&mut self, handle: ConnHandle) -> Effects {
+        let mut effects = Effects::new();
+        if let Some(index) = self.connection_index(handle) {
+            if let Some(conn) = self.connections[index].as_mut() {
+                conn.tx_active = None;
+                conn.signal_tx.clear();
+            }
+        }
+
+        for channel in self.channels.iter_mut().flatten() {
+            if channel.handle == handle && channel.tx_pending {
+                channel.tx_pending = false;
+                channel.tx_buf.clear();
+                emit(
+                    &mut effects,
+                    L2capEvent::TxReady {
+                        cid: ChannelId::from_raw(channel.local_cid),
+                    },
+                );
+            }
+        }
+        effects
+    }
+
+    // ---- egress ----
+
+    /// Writes the next L2CAP fragment into `out`.
+    pub(crate) fn poll_tx(&mut self, out: &mut [u8], max: usize) -> Option<L2capTx> {
+        let max = max.min(out.len());
+        if max == 0 {
+            return None;
+        }
+
+        for conn_index in 0..MAX_CONNECTIONS {
+            let Some(handle) = self.connections[conn_index]
+                .as_ref()
+                .map(|conn| conn.handle)
+            else {
+                continue;
+            };
+
+            let source = match self.connections[conn_index]
+                .as_ref()
+                .and_then(|conn| conn.tx_active)
+            {
+                Some(active) => active.source,
+                None => {
+                    let has_signal = self.connections[conn_index]
+                        .as_ref()
+                        .is_some_and(|conn| !conn.signal_tx.is_empty());
+                    if has_signal {
+                        TxSource::Signal
+                    } else {
+                        match self.channels.iter().position(|slot| {
+                            slot.as_ref()
+                                .is_some_and(|ch| ch.handle == handle && ch.tx_pending)
+                        }) {
+                            Some(index) => TxSource::Channel(index),
+                            None => continue,
+                        }
+                    }
+                }
+            };
+
+            let offset = self.connections[conn_index]
+                .as_ref()
+                .and_then(|conn| conn.tx_active)
+                .map_or(0, |active| active.offset);
+
+            let total = match source {
+                TxSource::Signal => {
+                    4 + self.connections[conn_index]
+                        .as_ref()
+                        .and_then(|conn| conn.signal_tx.front())
+                        .map(|pdu| pdu.data.len())?
+                }
+                TxSource::Channel(index) => {
+                    4 + self.channels[index].as_ref().map(|ch| ch.tx_buf.len())?
+                }
+            };
+
+            if offset >= total {
+                if let Some(conn) = self.connections[conn_index].as_mut() {
+                    conn.tx_active = None;
+                }
+                continue;
+            }
+
+            let len = (total - offset).min(max);
+            let pb = if offset == 0 {
+                if len == total {
+                    PbFlag::Complete
+                } else {
+                    PbFlag::FirstFlushable
+                }
+            } else {
+                PbFlag::Continuing
+            };
+
+            match source {
+                TxSource::Signal => {
+                    let conn = self.connections[conn_index].as_ref()?;
+                    let pdu = conn.signal_tx.front()?;
+                    let header = [
+                        (pdu.data.len() as u16).to_le_bytes()[0],
+                        (pdu.data.len() as u16).to_le_bytes()[1],
+                        SIGNALING_CID.to_le_bytes()[0],
+                        SIGNALING_CID.to_le_bytes()[1],
+                    ];
+                    for (position, out_byte) in out[..len].iter_mut().enumerate() {
+                        let pdu_offset = offset + position;
+                        *out_byte = if pdu_offset < 4 {
+                            header[pdu_offset]
+                        } else {
+                            pdu.data[pdu_offset - 4]
+                        };
+                    }
+                }
+                TxSource::Channel(index) => {
+                    let channel = self.channels[index].as_ref()?;
+                    let header = [
+                        (channel.tx_buf.len() as u16).to_le_bytes()[0],
+                        (channel.tx_buf.len() as u16).to_le_bytes()[1],
+                        channel.local_cid.to_le_bytes()[0],
+                        channel.local_cid.to_le_bytes()[1],
+                    ];
+                    for (position, out_byte) in out[..len].iter_mut().enumerate() {
+                        let pdu_offset = offset + position;
+                        *out_byte = if pdu_offset < 4 {
+                            header[pdu_offset]
+                        } else {
+                            channel.tx_buf[pdu_offset - 4]
+                        };
+                    }
+                }
+            }
+
+            let end = offset + len;
+            let completed = if end == total {
+                match source {
+                    TxSource::Signal => {
+                        self.connections[conn_index].as_mut()?.signal_tx.pop_front();
+                        None
+                    }
+                    TxSource::Channel(index) => {
+                        let channel = self.channels[index].as_mut()?;
+                        channel.tx_pending = false;
+                        channel.tx_buf.clear();
+                        Some(ChannelId::from_raw(channel.local_cid))
+                    }
+                }
+            } else {
+                None
+            };
+
+            if let Some(conn) = self.connections[conn_index].as_mut() {
+                conn.tx_active = if end == total {
+                    None
+                } else {
+                    Some(TxActive {
+                        source,
+                        offset: end,
+                    })
+                };
+            }
+
+            return Some(L2capTx {
+                handle,
+                pb,
+                len,
+                completed,
+            });
+        }
+
+        None
+    }
+
+    // ---- signaling helpers ----
+
+    fn send_request(
+        &mut self,
+        conn_index: usize,
+        kind: PendingKind,
+        command: u8,
+        data: &[u8],
+    ) -> Result<(), Error> {
+        let conn = self.connections[conn_index]
+            .as_mut()
+            .ok_or(Error::NotFound)?;
+        if conn.pending.is_some() {
+            return Err(Error::WouldBlock);
+        }
+
+        let identifier = conn.allocate_identifier();
+        let pdu = signal::encode(command, identifier, data)?;
+        conn.signal_tx
+            .push_back(SignalPdu {
+                data: pdu,
+                channel: Some(kind.channel()),
+            })
+            .map_err(|_| Error::NoResources)?;
+        conn.pending = Some(PendingRequest { identifier, kind });
+        Ok(())
+    }
+
+    fn send_response(
+        &mut self,
+        conn_index: usize,
+        identifier: u8,
+        command: u8,
+        data: &[u8],
+    ) -> Result<(), Error> {
+        let conn = self.connections[conn_index]
+            .as_mut()
+            .ok_or(Error::NotFound)?;
+        let pdu = signal::encode(command, identifier, data)?;
+        conn.signal_tx
+            .push_back(SignalPdu {
+                data: pdu,
+                channel: None,
+            })
+            .map_err(|_| Error::NoResources)
+    }
+
+    fn start_next_configuration(&mut self, conn_index: usize, now: Instant) {
+        let Some(handle) = self.connections[conn_index]
+            .as_ref()
+            .map(|conn| conn.handle)
+        else {
+            return;
+        };
+        if self.connections[conn_index]
+            .as_ref()
+            .is_some_and(|conn| conn.pending.is_some())
+        {
+            return;
+        }
+
+        let Some(index) = self.channels.iter().position(|slot| {
+            slot.as_ref().is_some_and(|channel| {
+                channel.handle == handle
+                    && channel.state == ChannelState::Config
+                    && !channel.local_cfg_sent
+            })
+        }) else {
+            return;
+        };
+
+        let (remote_cid, local_mtu) = {
+            let Some(channel) = self.channels[index].as_ref() else {
+                return;
+            };
+            let Some(remote_cid) = channel.remote_cid else {
+                return;
+            };
+            (remote_cid, channel.local_mtu)
+        };
+
+        let mut request = Vec::<u8, 8>::new();
+        let _ = request.extend_from_slice(&remote_cid.to_le_bytes());
+        let _ = request.extend_from_slice(&0u16.to_le_bytes());
+        let _ = request.extend_from_slice(&[option::MTU, 2]);
+        let _ = request.extend_from_slice(&local_mtu.to_le_bytes());
+
+        if self
+            .send_request(
+                conn_index,
+                PendingKind::Configure(index),
+                code::CONFIGURE_REQUEST,
+                &request,
+            )
+            .is_ok()
+        {
+            if let Some(channel) = self.channels[index].as_mut() {
+                channel.local_cfg_sent = true;
+                channel.deadline = Some(now.wrapping_add(self.rtx));
+            }
+        }
+    }
+
+    fn try_open(&mut self, index: usize, effects: &mut Effects) {
+        let Some(channel) = self.channels[index].as_ref() else {
+            return;
+        };
+        if channel.state != ChannelState::Config
+            || !channel.local_cfg_sent
+            || !channel.local_cfg_rsp_received
+            || !channel.remote_cfg_received
+            || !channel.remote_cfg_rsp_sent
+        {
+            return;
+        }
+
+        let handle = channel.handle;
+        let local_cid = channel.local_cid;
+        let psm = channel.psm;
+        let mtu = channel.remote_mtu.unwrap_or(DEFAULT_MTU);
+
+        if let Some(channel) = self.channels[index].as_mut() {
+            channel.state = ChannelState::Open;
+            channel.deadline = None;
+        }
+
+        emit(
+            effects,
+            L2capEvent::ChannelOpened {
+                handle,
+                cid: ChannelId::from_raw(local_cid),
+                psm,
+                mtu,
+            },
+        );
+    }
+
+    fn remove_channel(&mut self, index: usize, reason: Status, effects: &mut Effects) {
+        let Some(channel) = self.channels[index].take() else {
+            return;
+        };
+
+        if let Some(conn_index) = self.connection_index(channel.handle) {
+            if let Some(conn) = self.connections[conn_index].as_mut() {
+                if conn
+                    .pending
+                    .is_some_and(|pending| pending.kind.channel() == index)
+                {
+                    conn.pending = None;
+                }
+                if conn
+                    .tx_active
+                    .is_some_and(|active| active.source == TxSource::Channel(index))
+                {
+                    conn.tx_active = None;
+                }
+
+                let active_signal = conn
+                    .tx_active
+                    .is_some_and(|active| active.source == TxSource::Signal);
+                let active_removed = active_signal
+                    && conn
+                        .signal_tx
+                        .front()
+                        .is_some_and(|pdu| pdu.channel == Some(index));
+                if active_removed {
+                    conn.tx_active = None;
+                }
+
+                let mut kept = Deque::new();
+                while let Some(pdu) = conn.signal_tx.pop_front() {
+                    if pdu.channel != Some(index) {
+                        let _ = kept.push_back(pdu);
+                    }
+                }
+                conn.signal_tx = kept;
+            }
+        }
+
+        emit(
+            effects,
+            L2capEvent::ChannelClosed {
+                handle: channel.handle,
+                cid: ChannelId::from_raw(channel.local_cid),
+                reason,
+            },
+        );
+    }
+
+    // ---- signaling ingress ----
+
+    fn process_signaling(
+        &mut self,
+        conn_index: usize,
+        pdu: &[u8],
+        now: Instant,
+        effects: &mut Effects,
+    ) -> Result<(), Error> {
+        for command in CommandIter::new(pdu) {
+            self.handle_command(conn_index, command?, now, effects)?;
+        }
+        Ok(())
+    }
+
+    fn handle_command(
+        &mut self,
+        conn_index: usize,
+        command: Command<'_>,
+        now: Instant,
+        effects: &mut Effects,
+    ) -> Result<(), Error> {
+        match command.code {
+            code::CONNECTION_REQUEST => {
+                self.handle_connection_request(conn_index, command, now, effects)
+            }
+            code::CONNECTION_RESPONSE => {
+                self.handle_connection_response(conn_index, command, now, effects)
+            }
+            code::CONFIGURE_REQUEST => {
+                self.handle_configure_request(conn_index, command, now, effects)
+            }
+            code::CONFIGURE_RESPONSE => {
+                self.handle_configure_response(conn_index, command, now, effects)
+            }
+            code::DISCONNECTION_REQUEST => {
+                self.handle_disconnection_request(conn_index, command, now, effects)
+            }
+            code::DISCONNECTION_RESPONSE => {
+                self.handle_disconnection_response(conn_index, command, now, effects)
+            }
+            code::ECHO_REQUEST => {
+                self.send_response(
+                    conn_index,
+                    command.identifier,
+                    code::ECHO_RESPONSE,
+                    command.data,
+                )?;
+                Ok(())
+            }
+            code::ECHO_RESPONSE => Ok(()),
+            code::INFORMATION_REQUEST => self.handle_information_request(conn_index, command),
+            code::COMMAND_REJECT => {
+                self.handle_command_reject(conn_index, command, now, effects);
+                Ok(())
+            }
+            _ => {
+                let reject = signal::reject_reason::NOT_UNDERSTOOD.to_le_bytes();
+                self.send_response(
+                    conn_index,
+                    command.identifier,
+                    code::COMMAND_REJECT,
+                    &reject,
+                )?;
+                Ok(())
+            }
+        }
+    }
+
+    fn handle_connection_request(
+        &mut self,
+        conn_index: usize,
+        command: Command<'_>,
+        now: Instant,
+        effects: &mut Effects,
+    ) -> Result<(), Error> {
+        if command.data.len() != 4 {
+            return self.send_command_reject(
+                conn_index,
+                command.identifier,
+                signal::reject_reason::NOT_UNDERSTOOD,
+            );
+        }
+        let psm = signal::read_u16(command.data, 0)?;
+        let source_cid = signal::read_u16(command.data, 2)?;
+        let handle = self.connections[conn_index]
+            .as_ref()
+            .ok_or(Error::NotFound)?
+            .handle;
+
+        let reject = if !Self::valid_psm(psm) || self.psm_policy(psm).is_none() {
+            Some(ConnectionResult::PsmNotSupported)
+        } else if ChannelId::new(source_cid).is_none() {
+            Some(ConnectionResult::InvalidSourceCid)
+        } else if self
+            .channels
+            .iter()
+            .flatten()
+            .any(|channel| channel.handle == handle && channel.remote_cid == Some(source_cid))
+        {
+            Some(ConnectionResult::SourceCidAlreadyAllocated)
+        } else if self.free_channel_slot().is_none() {
+            Some(ConnectionResult::NoResourcesAvailable)
+        } else {
+            None
+        };
+
+        if let Some(result) = reject {
+            let response = response_data(0, source_cid, result.as_raw(), 0);
+            self.send_response(
+                conn_index,
+                command.identifier,
+                code::CONNECTION_RESPONSE,
+                &response,
+            )?;
+            return Ok(());
+        }
+
+        let Some(channel_index) = self.free_channel_slot() else {
+            let response = response_data(
+                0,
+                source_cid,
+                ConnectionResult::NoResourcesAvailable.as_raw(),
+                0,
+            );
+            self.send_response(
+                conn_index,
+                command.identifier,
+                code::CONNECTION_RESPONSE,
+                &response,
+            )?;
+            return Ok(());
+        };
+        let Some(local_cid) = self.allocate_cid() else {
+            let response = response_data(
+                0,
+                source_cid,
+                ConnectionResult::NoResourcesAvailable.as_raw(),
+                0,
+            );
+            self.send_response(
+                conn_index,
+                command.identifier,
+                code::CONNECTION_RESPONSE,
+                &response,
+            )?;
+            return Ok(());
+        };
+        let policy = self.psm_policy(psm).ok_or(Error::InvalidParameter)?;
+        let local_mtu = self.clamp_mtu(policy.mtu);
+        let deadline = now.wrapping_add(self.rtx);
+
+        let mut channel = Channel::new(
+            handle,
+            local_cid,
+            Some(source_cid),
+            psm,
+            ChannelState::WaitConnect,
+            local_mtu,
+            Some(deadline),
+        );
+        channel.connect_request_id = Some(command.identifier);
+        self.channels[channel_index] = Some(channel);
+
+        if policy.auto_accept {
+            let response =
+                response_data(local_cid, source_cid, ConnectionResult::Success.as_raw(), 0);
+            self.send_response(
+                conn_index,
+                command.identifier,
+                code::CONNECTION_RESPONSE,
+                &response,
+            )?;
+
+            if let Some(channel) = self.channels[channel_index].as_mut() {
+                channel.state = ChannelState::Config;
+                channel.deadline = Some(now.wrapping_add(self.rtx));
+            }
+            self.start_next_configuration(conn_index, now);
+        } else {
+            emit(
+                effects,
+                L2capEvent::ChannelRequest {
+                    handle,
+                    cid: ChannelId::from_raw(local_cid),
+                    psm,
+                },
+            );
+        }
+
+        Ok(())
+    }
+
+    fn handle_connection_response(
+        &mut self,
+        conn_index: usize,
+        command: Command<'_>,
+        now: Instant,
+        effects: &mut Effects,
+    ) -> Result<(), Error> {
+        if command.data.len() < 8 {
+            return self.send_command_reject(
+                conn_index,
+                command.identifier,
+                signal::reject_reason::NOT_UNDERSTOOD,
+            );
+        }
+
+        let destination_cid = signal::read_u16(command.data, 0)?;
+        let source_cid = signal::read_u16(command.data, 2)?;
+        let result = signal::read_u16(command.data, 4)?;
+
+        let Some(pending) = self.connections[conn_index]
+            .as_ref()
+            .and_then(|conn| conn.pending)
+        else {
+            self.protocol_errors = self.protocol_errors.saturating_add(1);
+            return Ok(());
+        };
+        if pending.identifier != command.identifier {
+            self.protocol_errors = self.protocol_errors.saturating_add(1);
+            return Ok(());
+        }
+        let PendingKind::Connect(index) = pending.kind else {
+            self.protocol_errors = self.protocol_errors.saturating_add(1);
+            return Ok(());
+        };
+
+        if result == ConnectionResult::Pending.as_raw() {
+            if let Some(channel) = self.channels[index].as_mut() {
+                channel.deadline = Some(now.wrapping_add(self.rtx));
+            }
+            return Ok(());
+        }
+
+        self.connections[conn_index]
+            .as_mut()
+            .ok_or(Error::NotFound)?
+            .pending = None;
+
+        if result != ConnectionResult::Success.as_raw() {
+            let reason = ConnectionResult::from_raw(result)
+                .map(ConnectionResult::status)
+                .unwrap_or(Status::UNSPECIFIED_ERROR);
+            self.remove_channel(index, reason, effects);
+            self.start_next_configuration(conn_index, now);
+            return Ok(());
+        }
+
+        let Some(channel) = self.channels[index].as_mut() else {
+            return Ok(());
+        };
+        if source_cid != channel.local_cid || ChannelId::new(destination_cid).is_none() {
+            self.protocol_errors = self.protocol_errors.saturating_add(1);
+            self.remove_channel(index, Status::HOST_PROTOCOL_ERROR, effects);
+            self.start_next_configuration(conn_index, now);
+            return Ok(());
+        }
+
+        channel.remote_cid = Some(destination_cid);
+        channel.state = ChannelState::Config;
+        channel.local_cfg_sent = false;
+        channel.local_cfg_rsp_received = false;
+        channel.remote_cfg_received = false;
+        channel.remote_cfg_rsp_sent = false;
+        channel.deadline = Some(now.wrapping_add(self.rtx));
+
+        self.start_next_configuration(conn_index, now);
+        Ok(())
+    }
+
+    fn handle_configure_request(
+        &mut self,
+        conn_index: usize,
+        command: Command<'_>,
+        now: Instant,
+        effects: &mut Effects,
+    ) -> Result<(), Error> {
+        if command.data.len() < 4 {
+            return self.send_command_reject(
+                conn_index,
+                command.identifier,
+                signal::reject_reason::NOT_UNDERSTOOD,
+            );
+        }
+        let destination_cid = signal::read_u16(command.data, 0)?;
+        let _flags = signal::read_u16(command.data, 2)?;
+        let handle = self.connections[conn_index]
+            .as_ref()
+            .ok_or(Error::NotFound)?
+            .handle;
+
+        let Some(index) = self.channel_index(destination_cid) else {
+            return self.send_command_reject(
+                conn_index,
+                command.identifier,
+                signal::reject_reason::INVALID_CID_IN_REQUEST,
+            );
+        };
+        let Some(channel) = self.channels[index].as_ref() else {
+            return Ok(());
+        };
+        if channel.handle != handle
+            || !matches!(channel.state, ChannelState::Config | ChannelState::Open)
+        {
+            return self.send_command_reject(
+                conn_index,
+                command.identifier,
+                signal::reject_reason::INVALID_CID_IN_REQUEST,
+            );
+        }
+
+        let parsed = match signal::parse_config_options(&command.data[4..]) {
+            Ok(parsed) => parsed,
+            Err(_) => {
+                let response =
+                    configure_response_data(destination_cid, config_result::REJECTED, &[]);
+                self.send_response(
+                    conn_index,
+                    command.identifier,
+                    code::CONFIGURE_RESPONSE,
+                    &response,
+                )?;
+                self.remove_channel(index, Status::HOST_PROTOCOL_ERROR, effects);
+                return Ok(());
+            }
+        };
+
+        if parsed.result != config_result::SUCCESS {
+            let response = configure_response_data(destination_cid, parsed.result, &parsed.echo);
+            self.send_response(
+                conn_index,
+                command.identifier,
+                code::CONFIGURE_RESPONSE,
+                &response,
+            )?;
+            self.remove_channel(index, Status::INVALID_HCI_COMMAND_PARAMETERS, effects);
+            self.start_next_configuration(conn_index, now);
+            return Ok(());
+        }
+
+        let response = configure_response_data(destination_cid, config_result::SUCCESS, &[]);
+        self.send_response(
+            conn_index,
+            command.identifier,
+            code::CONFIGURE_RESPONSE,
+            &response,
+        )?;
+
+        if let Some(channel) = self.channels[index].as_mut() {
+            channel.remote_mtu = Some(parsed.mtu.unwrap_or(DEFAULT_MTU));
+            channel.remote_cfg_received = true;
+            channel.remote_cfg_rsp_sent = true;
+        }
+        self.try_open(index, effects);
+
+        Ok(())
+    }
+
+    fn handle_configure_response(
+        &mut self,
+        conn_index: usize,
+        command: Command<'_>,
+        now: Instant,
+        effects: &mut Effects,
+    ) -> Result<(), Error> {
+        if command.data.len() < 6 {
+            return self.send_command_reject(
+                conn_index,
+                command.identifier,
+                signal::reject_reason::NOT_UNDERSTOOD,
+            );
+        }
+
+        let source_cid = signal::read_u16(command.data, 0)?;
+        let _flags = signal::read_u16(command.data, 2)?;
+        let result = signal::read_u16(command.data, 4)?;
+
+        let Some(pending) = self.connections[conn_index]
+            .as_ref()
+            .and_then(|conn| conn.pending)
+        else {
+            self.protocol_errors = self.protocol_errors.saturating_add(1);
+            return Ok(());
+        };
+        if pending.identifier != command.identifier {
+            self.protocol_errors = self.protocol_errors.saturating_add(1);
+            return Ok(());
+        }
+        let PendingKind::Configure(index) = pending.kind else {
+            self.protocol_errors = self.protocol_errors.saturating_add(1);
+            return Ok(());
+        };
+
+        if self.channels[index]
+            .as_ref()
+            .is_none_or(|channel| channel.local_cid != source_cid)
+        {
+            self.protocol_errors = self.protocol_errors.saturating_add(1);
+            self.connections[conn_index]
+                .as_mut()
+                .ok_or(Error::NotFound)?
+                .pending = None;
+            self.remove_channel(index, Status::HOST_PROTOCOL_ERROR, effects);
+            self.start_next_configuration(conn_index, now);
+            return Ok(());
+        }
+
+        self.connections[conn_index]
+            .as_mut()
+            .ok_or(Error::NotFound)?
+            .pending = None;
+
+        if result == config_result::SUCCESS {
+            if let Some(channel) = self.channels[index].as_mut() {
+                channel.local_cfg_rsp_received = true;
+            }
+            self.try_open(index, effects);
+        } else {
+            self.remove_channel(index, Status::INVALID_HCI_COMMAND_PARAMETERS, effects);
+        }
+
+        self.start_next_configuration(conn_index, now);
+        Ok(())
+    }
+
+    fn handle_disconnection_request(
+        &mut self,
+        conn_index: usize,
+        command: Command<'_>,
+        now: Instant,
+        effects: &mut Effects,
+    ) -> Result<(), Error> {
+        if command.data.len() != 4 {
+            return self.send_command_reject(
+                conn_index,
+                command.identifier,
+                signal::reject_reason::NOT_UNDERSTOOD,
+            );
+        }
+        let destination_cid = signal::read_u16(command.data, 0)?;
+        let source_cid = signal::read_u16(command.data, 2)?;
+        let handle = self.connections[conn_index]
+            .as_ref()
+            .ok_or(Error::NotFound)?
+            .handle;
+
+        let Some(index) = self.channel_index(destination_cid) else {
+            return self.send_command_reject(
+                conn_index,
+                command.identifier,
+                signal::reject_reason::INVALID_CID_IN_REQUEST,
+            );
+        };
+        let Some(channel) = self.channels[index].as_ref() else {
+            return Ok(());
+        };
+        if channel.handle != handle {
+            return self.send_command_reject(
+                conn_index,
+                command.identifier,
+                signal::reject_reason::INVALID_CID_IN_REQUEST,
+            );
+        }
+        let local_cid = channel.local_cid;
+
+        let response = disconnection_data(local_cid, source_cid);
+        self.send_response(
+            conn_index,
+            command.identifier,
+            code::DISCONNECTION_RESPONSE,
+            &response,
+        )?;
+        self.remove_channel(index, Status::SUCCESS, effects);
+        self.start_next_configuration(conn_index, now);
+        Ok(())
+    }
+
+    fn handle_disconnection_response(
+        &mut self,
+        conn_index: usize,
+        command: Command<'_>,
+        now: Instant,
+        effects: &mut Effects,
+    ) -> Result<(), Error> {
+        if command.data.len() != 4 {
+            return self.send_command_reject(
+                conn_index,
+                command.identifier,
+                signal::reject_reason::NOT_UNDERSTOOD,
+            );
+        }
+
+        let Some(pending) = self.connections[conn_index]
+            .as_ref()
+            .and_then(|conn| conn.pending)
+        else {
+            self.protocol_errors = self.protocol_errors.saturating_add(1);
+            return Ok(());
+        };
+        if pending.identifier != command.identifier {
+            self.protocol_errors = self.protocol_errors.saturating_add(1);
+            return Ok(());
+        }
+        let PendingKind::Disconnect(index) = pending.kind else {
+            self.protocol_errors = self.protocol_errors.saturating_add(1);
+            return Ok(());
+        };
+
+        self.connections[conn_index]
+            .as_mut()
+            .ok_or(Error::NotFound)?
+            .pending = None;
+        self.remove_channel(index, Status::SUCCESS, effects);
+        self.start_next_configuration(conn_index, now);
+        Ok(())
+    }
+
+    fn handle_information_request(
+        &mut self,
+        conn_index: usize,
+        command: Command<'_>,
+    ) -> Result<(), Error> {
+        if command.data.len() != 2 {
+            return self.send_command_reject(
+                conn_index,
+                command.identifier,
+                signal::reject_reason::NOT_UNDERSTOOD,
+            );
+        }
+        let info_type_value = signal::read_u16(command.data, 0)?;
+
+        let mut response = Vec::<u8, 8>::new();
+        let _ = response.extend_from_slice(&info_type_value.to_le_bytes());
+        match info_type_value {
+            info_type::EXTENDED_FEATURES => {
+                let _ = response.extend_from_slice(&info_result::SUCCESS.to_le_bytes());
+                // No ERTM/streaming features are supported in basic mode.
+                let _ = response.extend_from_slice(&0u32.to_le_bytes());
+            }
+            info_type::FIXED_CHANNELS_SUPPORTED => {
+                let _ = response.extend_from_slice(&info_result::SUCCESS.to_le_bytes());
+                // Bit 0: the signaling channel.
+                let _ = response.extend_from_slice(&1u32.to_le_bytes());
+            }
+            _ => {
+                let _ = response.extend_from_slice(&info_result::NOT_SUPPORTED.to_le_bytes());
+            }
+        }
+
+        self.send_response(
+            conn_index,
+            command.identifier,
+            code::INFORMATION_RESPONSE,
+            &response,
+        )
+    }
+
+    fn handle_command_reject(
+        &mut self,
+        conn_index: usize,
+        command: Command<'_>,
+        now: Instant,
+        effects: &mut Effects,
+    ) {
+        let Some(pending) = self.connections[conn_index]
+            .as_ref()
+            .and_then(|conn| conn.pending)
+        else {
+            self.protocol_errors = self.protocol_errors.saturating_add(1);
+            return;
+        };
+        if pending.identifier != command.identifier {
+            self.protocol_errors = self.protocol_errors.saturating_add(1);
+            return;
+        }
+
+        self.connections[conn_index]
+            .as_mut()
+            .expect("connection still exists")
+            .pending = None;
+        self.remove_channel(pending.kind.channel(), Status::UNSUPPORTED_FEATURE, effects);
+        self.start_next_configuration(conn_index, now);
+    }
+
+    fn send_command_reject(
+        &mut self,
+        conn_index: usize,
+        identifier: u8,
+        reason: u16,
+    ) -> Result<(), Error> {
+        self.send_response(
+            conn_index,
+            identifier,
+            code::COMMAND_REJECT,
+            &reason.to_le_bytes(),
+        )
+    }
+}
+
+fn response_data(destination_cid: u16, source_cid: u16, result: u16, status: u16) -> [u8; 8] {
+    let destination = destination_cid.to_le_bytes();
+    let source = source_cid.to_le_bytes();
+    let result = result.to_le_bytes();
+    let status = status.to_le_bytes();
+    [
+        destination[0],
+        destination[1],
+        source[0],
+        source[1],
+        result[0],
+        result[1],
+        status[0],
+        status[1],
+    ]
+}
+
+fn disconnection_data(destination_cid: u16, source_cid: u16) -> [u8; 4] {
+    let destination = destination_cid.to_le_bytes();
+    let source = source_cid.to_le_bytes();
+    [destination[0], destination[1], source[0], source[1]]
+}
+
+fn configure_response_data(source_cid: u16, result: u16, echo: &[u8]) -> Vec<u8, MAX_PDU> {
+    let mut data = Vec::new();
+    let _ = data.extend_from_slice(&source_cid.to_le_bytes());
+    let _ = data.extend_from_slice(&0u16.to_le_bytes());
+    let _ = data.extend_from_slice(&result.to_le_bytes());
+    let _ = data.extend_from_slice(echo);
+    data
+}

@@ -19,6 +19,10 @@ use crate::hci::{
     codes::{EVENT_MASK_DEFAULT, EVENT_MASK_PAGE_2_DEFAULT},
     event::{self, HciEvent, InquiryResult},
 };
+use crate::l2cap::{
+    ChannelId, ChannelInfo, ConnectionResult, Effects as L2capEffects, L2capEvent, L2capState,
+    PsmPolicy,
+};
 use crate::time::{Duration, Instant};
 
 /// The maximum number of queued HCI commands.
@@ -64,6 +68,9 @@ pub struct StackConfig {
     pub host_acl_packets: u16,
     /// Maximum time to wait for a command completion or status event.
     pub command_timeout: Duration,
+    /// Signaling retransmission timeout for L2CAP connection and configuration
+    /// procedures.
+    pub l2cap_rtx: Duration,
 }
 
 impl Default for StackConfig {
@@ -85,6 +92,7 @@ impl Default for StackConfig {
             host_acl_mtu: 1024,
             host_acl_packets: 8,
             command_timeout: Duration::from_secs(5),
+            l2cap_rtx: Duration::from_secs(30),
         }
     }
 }
@@ -199,9 +207,9 @@ pub struct AclTx<'a> {
 /// The type parameters bound all dynamic state:
 ///
 /// - `MAX_CONNECTIONS`: ACL connection table capacity.
-/// - `MAX_L2CAP_CHANNELS`: L2CAP channel capacity (used from M3).
+/// - `MAX_L2CAP_CHANNELS`: L2CAP channel capacity.
 /// - `ACL_MTU`: maximum HCI ACL payload buffered by the host.
-/// - `L2CAP_MTU`: maximum L2CAP PDU size (used from M3).
+/// - `L2CAP_MTU`: maximum L2CAP SDU size buffered per channel.
 /// - `MAX_EVENTS`: application event queue capacity.
 #[allow(clippy::type_complexity)]
 pub struct Stack<
@@ -216,7 +224,9 @@ pub struct Stack<
     hci: HciState,
     init: InitState,
     gap: GapState<MAX_CONNECTIONS>,
+    l2cap: L2capState<MAX_CONNECTIONS, MAX_L2CAP_CHANNELS, L2CAP_MTU>,
     events: Deque<EventMeta, MAX_EVENTS>,
+    pending_payload: Option<EventMeta>,
     events_dropped: u32,
     commands: Deque<QueuedCommand, MAX_PENDING_COMMANDS>,
     in_flight: Option<InFlight>,
@@ -236,13 +246,16 @@ impl<
 {
     /// Creates a stack in the uninitialized state.
     pub fn new(config: StackConfig) -> Self {
+        let l2cap = L2capState::new(config.l2cap_rtx);
         Self {
             config,
             now: Instant::ZERO,
             hci: HciState::new(),
             init: InitState::Idle,
             gap: GapState::new(),
+            l2cap,
             events: Deque::new(),
+            pending_payload: None,
             events_dropped: 0,
             commands: Deque::new(),
             in_flight: None,
@@ -285,8 +298,17 @@ impl<
                 opcode,
             } => self.handle_command_status(status, num_hci_command_packets, opcode),
             HciEvent::NumberOfCompletedPackets { handles } => {
-                for (_, completed) in handles {
+                for (handle, completed) in handles {
                     self.hci.acl_outstanding = self.hci.acl_outstanding.saturating_sub(completed);
+                    if let Some(connection) = self.gap.connection_mut(handle) {
+                        connection.outstanding_acl =
+                            connection.outstanding_acl.saturating_sub(completed);
+                    } else {
+                        self.hci.unknown_completed_packets = self
+                            .hci
+                            .unknown_completed_packets
+                            .saturating_add(u32::from(completed));
+                    }
                 }
                 Ok(())
             }
@@ -299,6 +321,15 @@ impl<
                 Ok(())
             }
             HciEvent::FlushOccurred { handle } => {
+                if let Some(connection) = self.gap.connection_mut(handle) {
+                    self.hci.acl_outstanding = self
+                        .hci
+                        .acl_outstanding
+                        .saturating_sub(connection.outstanding_acl);
+                    connection.outstanding_acl = 0;
+                }
+                let effects = self.l2cap.flush(handle);
+                self.push_l2cap_effects(effects);
                 self.push_event(EventMeta::FlushOccurred { handle });
                 Ok(())
             }
@@ -414,8 +445,8 @@ impl<
 
     /// Handles an HCI ACL packet.
     ///
-    /// L2CAP reassembly is added in M3; until then the payload is validated for
-    /// size and ignored.
+    /// The payload is reassembled into an L2CAP PDU and routed to the
+    /// signaling channel or to the target connection-oriented channel.
     pub fn handle_acl_data(
         &mut self,
         now: Instant,
@@ -424,10 +455,11 @@ impl<
         data: &[u8],
     ) -> Result<(), Error> {
         self.now = now;
-        let _ = (handle, pb);
         if data.len() > ACL_MTU {
             return Err(Error::BufferTooSmall);
         }
+        let effects = self.l2cap.receive(handle, pb, data, now)?;
+        self.push_l2cap_effects(effects);
         Ok(())
     }
 
@@ -488,6 +520,9 @@ impl<
                 self.finish_remote_name(pending.addr, Status::HOST_TIMEOUT);
             }
         }
+
+        let effects = self.l2cap.handle_timeout(now);
+        self.push_l2cap_effects(effects);
     }
 
     // ---- egress ----
@@ -507,6 +542,9 @@ impl<
         }
         if let Some(pending) = self.gap.pending_remote_name {
             deadline = Self::earlier(deadline, pending.deadline);
+        }
+        if let Some(l2cap_deadline) = self.l2cap.next_deadline() {
+            deadline = Self::earlier(deadline, l2cap_deadline);
         }
 
         deadline
@@ -566,8 +604,9 @@ impl<
     /// available.
     ///
     /// `out` must have room for the next fragment; see
-    /// [`Self::max_acl_fragment`]. If the queued message is larger than `out`,
-    /// it is split and subsequent fragments use [`PbFlag::Continuing`].
+    /// [`Self::max_acl_fragment`]. Raw queued messages are drained first, then
+    /// pending L2CAP PDUs. A message larger than `out` is split and subsequent
+    /// fragments use [`PbFlag::Continuing`].
     pub fn poll_acl<'a>(&'a mut self, out: &'a mut [u8]) -> Option<AclTx<'a>> {
         if self.hci.acl_total_packets == 0 || self.hci.acl_outstanding >= self.hci.acl_total_packets
         {
@@ -579,7 +618,34 @@ impl<
             return None;
         }
 
-        let pending = self.acl_tx.queue.front_mut()?;
+        if let Some((handle, pb, len)) = Self::poll_raw_acl(&mut self.acl_tx, out, max) {
+            self.note_acl_sent(handle);
+            return Some(AclTx {
+                handle,
+                pb,
+                data: &out[..len],
+            });
+        }
+
+        let tx = self.l2cap.poll_tx(out, max)?;
+        self.note_acl_sent(tx.handle);
+        if let Some(cid) = tx.completed {
+            self.push_event(EventMeta::L2capTxReady { cid });
+        }
+
+        Some(AclTx {
+            handle: tx.handle,
+            pb: tx.pb,
+            data: &out[..tx.len],
+        })
+    }
+
+    fn poll_raw_acl(
+        state: &mut AclTxState<ACL_MTU>,
+        out: &mut [u8],
+        max: usize,
+    ) -> Option<(ConnHandle, PbFlag, usize)> {
+        let pending = state.queue.front_mut()?;
         let remaining = pending.data.len() - pending.offset;
         let len = remaining.min(max);
         let pb = if pending.offset == 0 {
@@ -597,39 +663,63 @@ impl<
 
         out[..len].copy_from_slice(&pending.data[pending.offset..pending.offset + len]);
         pending.offset += len;
-
         if pending.offset == pending.data.len() {
-            self.acl_tx.queue.pop_front();
+            state.queue.pop_front();
         }
-        self.hci.acl_outstanding = self.hci.acl_outstanding.saturating_add(1);
 
-        Some(AclTx {
-            handle,
-            pb,
-            data: &out[..len],
-        })
+        Some((handle, pb, len))
+    }
+
+    fn note_acl_sent(&mut self, handle: ConnHandle) {
+        self.hci.acl_outstanding = self.hci.acl_outstanding.saturating_add(1);
+        if let Some(connection) = self.gap.connection_mut(handle) {
+            connection.outstanding_acl = connection.outstanding_acl.saturating_add(1);
+        }
     }
 
     /// Returns the next application event.
     pub fn poll_event(&mut self) -> Option<Event<'_>> {
-        loop {
-            let event = self.events.pop_front()?;
-            match event {
-                EventMeta::DeviceDiscovered { slot } => {
-                    if let Some(info) = self.gap.device_info(slot) {
-                        return Some(Event::DeviceDiscovered(info));
+        if self.pending_payload.is_none() {
+            loop {
+                let event = self.events.pop_front()?;
+                match event {
+                    EventMeta::DeviceDiscovered { .. }
+                    | EventMeta::RemoteName { .. }
+                    | EventMeta::L2capData { .. } => {
+                        self.pending_payload = Some(event);
+                        break;
                     }
-                }
-                EventMeta::RemoteName { addr } => {
-                    let (name, raw) = self.gap.remote_name_result.view();
-                    return Some(Event::RemoteName { addr, name, raw });
-                }
-                event => {
-                    if let Some(event) = event.to_event() {
-                        return Some(event);
+                    event => {
+                        if let Some(event) = event.to_event() {
+                            return Some(event);
+                        }
                     }
                 }
             }
+        }
+
+        let event = self.pending_payload.take()?;
+        self.resolve_payload(event)
+    }
+
+    fn resolve_payload(&mut self, event: EventMeta) -> Option<Event<'_>> {
+        match event {
+            EventMeta::DeviceDiscovered { slot } => {
+                self.gap.device_info(slot).map(Event::DeviceDiscovered)
+            }
+            EventMeta::RemoteName { addr } => {
+                let (name, raw) = self.gap.remote_name_result.view();
+                Some(Event::RemoteName { addr, name, raw })
+            }
+            EventMeta::L2capData { handle, cid } => {
+                if !self.l2cap.has_rx(cid) {
+                    return None;
+                }
+                self.l2cap.clear_rx(cid);
+                let data = self.l2cap.rx_data(cid)?;
+                Some(Event::L2capData { handle, cid, data })
+            }
+            _ => None,
         }
     }
 
@@ -677,6 +767,18 @@ impl<
     /// Returns the number of ACL fragments awaiting a completion event.
     pub const fn outstanding_acl_packets(&self) -> u16 {
         self.hci.acl_outstanding
+    }
+
+    /// Returns the number of ACL fragments outstanding on one connection.
+    pub fn outstanding_acl_packets_for(&self, handle: ConnHandle) -> Option<u16> {
+        self.gap
+            .connection(handle)
+            .map(|connection| connection.outstanding_acl)
+    }
+
+    /// Returns the number of completed-packet reports for unknown handles.
+    pub const fn unknown_completed_packets(&self) -> u32 {
+        self.hci.unknown_completed_packets
     }
 
     /// Returns the local supported LMP features once they have been read.
@@ -1026,7 +1128,120 @@ impl<
         Ok(())
     }
 
+    // ---- L2CAP requests ----
+
+    /// Registers or updates a PSM policy.
+    ///
+    /// PSMs are 16-bit values with the least-significant bit set. Registering
+    /// an existing PSM replaces its policy.
+    pub fn register_psm(&mut self, psm: u16, policy: PsmPolicy) -> Result<(), Error> {
+        self.require_ready()?;
+        self.l2cap.register_psm(psm, policy)
+    }
+
+    /// Opens an outbound L2CAP channel to `psm` on an established ACL link.
+    pub fn l2cap_connect(
+        &mut self,
+        now: Instant,
+        handle: ConnHandle,
+        psm: u16,
+    ) -> Result<ChannelId, Error> {
+        self.now = now;
+        self.require_ready()?;
+        self.l2cap.connect(handle, psm, now)
+    }
+
+    /// Accepts an inbound channel request signalled by
+    /// [`Event::L2capChannelRequest`].
+    pub fn l2cap_accept(&mut self, cid: ChannelId) -> Result<(), Error> {
+        self.require_ready()?;
+        self.l2cap.accept(cid, self.now)
+    }
+
+    /// Rejects an inbound channel request.
+    pub fn l2cap_reject(&mut self, cid: ChannelId, result: ConnectionResult) -> Result<(), Error> {
+        self.require_ready()?;
+        let effects = self.l2cap.reject(cid, result, self.now)?;
+        self.push_l2cap_effects(effects);
+        Ok(())
+    }
+
+    /// Queues an SDU on an open channel.
+    ///
+    /// Returns [`Error::WouldBlock`] while the previous SDU is still being
+    /// segmented. [`Event::L2capTxReady`] reports that the buffer is free again.
+    pub fn l2cap_send(&mut self, cid: ChannelId, data: &[u8]) -> Result<(), Error> {
+        self.require_ready()?;
+        self.l2cap.send(cid, data)
+    }
+
+    /// Closes a channel.
+    ///
+    /// Open channels send a Disconnection Request; channels that have not
+    /// completed configuration are closed locally.
+    pub fn l2cap_disconnect(&mut self, cid: ChannelId) -> Result<(), Error> {
+        self.require_ready()?;
+        let effects = self.l2cap.disconnect(cid, self.now)?;
+        self.push_l2cap_effects(effects);
+        Ok(())
+    }
+
+    /// Returns a snapshot of a channel.
+    pub fn l2cap_channel(&self, cid: ChannelId) -> Option<ChannelInfo> {
+        self.l2cap.channel(cid)
+    }
+
+    /// Iterates over the current L2CAP channels.
+    pub fn l2cap_channels(&self) -> impl Iterator<Item = ChannelInfo> + '_ {
+        self.l2cap.channels()
+    }
+
+    /// Returns the number of malformed or out-of-sequence L2CAP PDUs observed.
+    pub const fn l2cap_protocol_errors(&self) -> u32 {
+        self.l2cap.protocol_errors()
+    }
+
     // ---- internals ----
+
+    fn push_l2cap_effects(&mut self, effects: L2capEffects) {
+        for effect in effects {
+            let meta = match effect {
+                L2capEvent::ChannelRequest { handle, cid, psm } => {
+                    EventMeta::L2capChannelRequest { handle, cid, psm }
+                }
+                L2capEvent::ChannelOpened {
+                    handle,
+                    cid,
+                    psm,
+                    mtu,
+                } => EventMeta::L2capChannelOpened {
+                    handle,
+                    cid,
+                    psm,
+                    mtu,
+                },
+                L2capEvent::Data { handle, cid } => EventMeta::L2capData { handle, cid },
+                L2capEvent::ChannelClosed {
+                    handle,
+                    cid,
+                    reason,
+                } => EventMeta::L2capChannelClosed {
+                    handle,
+                    cid,
+                    reason,
+                },
+                L2capEvent::TxReady { cid } => EventMeta::L2capTxReady { cid },
+                L2capEvent::RxOverrun { handle, cid } => EventMeta::RxOverrun { handle, cid },
+            };
+
+            let is_data = matches!(meta, EventMeta::L2capData { .. });
+            if !self.push_event(meta) && is_data {
+                if let EventMeta::L2capData { cid, .. } = meta {
+                    self.l2cap.mark_rx_consumed(cid);
+                }
+            }
+        }
+    }
 
     fn enqueue_command(&mut self, context: CommandContext, command: Command) -> Result<(), Error> {
         self.commands
@@ -1059,9 +1274,12 @@ impl<
             .map_err(|_| Error::NoResources)
     }
 
-    fn push_event(&mut self, event: EventMeta) {
+    fn push_event(&mut self, event: EventMeta) -> bool {
         if self.events.push_back(event).is_err() {
             self.events_dropped = self.events_dropped.saturating_add(1);
+            false
+        } else {
+            true
         }
     }
 
@@ -1069,6 +1287,11 @@ impl<
     /// events. Such slots must not be evicted.
     fn pinned_device_slots(&self) -> u32 {
         let mut mask = 0u32;
+        if let Some(EventMeta::DeviceDiscovered { slot }) = self.pending_payload {
+            if slot < 32 {
+                mask |= 1 << slot;
+            }
+        }
         for event in &self.events {
             if let EventMeta::DeviceDiscovered { slot } = event {
                 if *slot < 32 {
@@ -1080,9 +1303,11 @@ impl<
     }
 
     fn remote_name_event_pending(&self) -> bool {
-        self.events
-            .iter()
-            .any(|event| matches!(event, EventMeta::RemoteName { .. }))
+        matches!(self.pending_payload, Some(EventMeta::RemoteName { .. }))
+            || self
+                .events
+                .iter()
+                .any(|event| matches!(event, EventMeta::RemoteName { .. }))
     }
 
     /// Converts a baseband timeout in 0.625 ms slots to a host safety deadline
@@ -1336,9 +1561,26 @@ impl<
             version: None,
             link_info: Some(LinkInfoStage::Features),
             disconnecting: false,
+            outstanding_acl: 0,
         };
 
         if self.gap.insert_connection(connection).is_none() {
+            let _ = self.enqueue_command(
+                CommandContext::GapDisconnectRaw(handle),
+                Command::Disconnect {
+                    handle,
+                    reason: Status::MEMORY_CAPACITY_EXCEEDED,
+                },
+            );
+            self.push_event(EventMeta::ConnectionFailed {
+                addr,
+                status: Status::MEMORY_CAPACITY_EXCEEDED,
+            });
+            return Ok(());
+        }
+
+        if self.l2cap.add_connection(handle).is_err() {
+            let _ = self.gap.remove_connection(handle);
             let _ = self.enqueue_command(
                 CommandContext::GapDisconnectRaw(handle),
                 Command::Disconnect {
@@ -1365,6 +1607,8 @@ impl<
         reason: Status,
     ) -> Result<(), Error> {
         if status.is_success() {
+            let effects = self.l2cap.remove_connection(handle, reason);
+            self.push_l2cap_effects(effects);
             if let Some(connection) = self.gap.remove_connection(handle) {
                 self.push_event(EventMeta::Disconnected {
                     handle,
@@ -1947,6 +2191,7 @@ struct HciState {
     command_credits: u8,
     local_version: Option<LocalVersion>,
     local_features: [u8; 8],
+    unknown_completed_packets: u32,
 }
 
 impl HciState {
@@ -1962,6 +2207,7 @@ impl HciState {
             command_credits: 1,
             local_version: None,
             local_features: [0; 8],
+            unknown_completed_packets: 0,
         }
     }
 }
@@ -2031,6 +2277,33 @@ enum EventMeta {
     FlushOccurred {
         handle: ConnHandle,
     },
+    L2capChannelRequest {
+        handle: ConnHandle,
+        cid: ChannelId,
+        psm: u16,
+    },
+    L2capChannelOpened {
+        handle: ConnHandle,
+        cid: ChannelId,
+        psm: u16,
+        mtu: u16,
+    },
+    L2capData {
+        handle: ConnHandle,
+        cid: ChannelId,
+    },
+    L2capChannelClosed {
+        handle: ConnHandle,
+        cid: ChannelId,
+        reason: Status,
+    },
+    L2capTxReady {
+        cid: ChannelId,
+    },
+    RxOverrun {
+        handle: ConnHandle,
+        cid: Option<ChannelId>,
+    },
 }
 
 impl EventMeta {
@@ -2062,8 +2335,35 @@ impl EventMeta {
             Self::HardwareError { code } => Some(Event::HardwareError { code }),
             Self::DataBufferOverflow { link_type } => Some(Event::DataBufferOverflow { link_type }),
             Self::FlushOccurred { handle } => Some(Event::FlushOccurred { handle }),
+            Self::L2capChannelRequest { handle, cid, psm } => {
+                Some(Event::L2capChannelRequest { handle, cid, psm })
+            }
+            Self::L2capChannelOpened {
+                handle,
+                cid,
+                psm,
+                mtu,
+            } => Some(Event::L2capChannelOpened {
+                handle,
+                cid,
+                psm,
+                mtu,
+            }),
+            Self::L2capChannelClosed {
+                handle,
+                cid,
+                reason,
+            } => Some(Event::L2capChannelClosed {
+                handle,
+                cid,
+                reason,
+            }),
+            Self::L2capTxReady { cid } => Some(Event::L2capTxReady { cid }),
+            Self::RxOverrun { handle, cid } => Some(Event::RxOverrun { handle, cid }),
             // Payload-bearing variants are resolved in `poll_event`.
-            Self::DeviceDiscovered { .. } | Self::RemoteName { .. } => None,
+            Self::DeviceDiscovered { .. } | Self::RemoteName { .. } | Self::L2capData { .. } => {
+                None
+            }
         }
     }
 }

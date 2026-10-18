@@ -5,6 +5,7 @@ use core::marker::PhantomData;
 use crate::addr::{BdAddr, ClassOfDevice, ConnHandle, Role};
 use crate::gap::DeviceInfo;
 use crate::hci::Status;
+use crate::l2cap::ChannelId;
 use crate::stack::InitStage;
 
 /// An event produced by the stack for the application.
@@ -94,6 +95,59 @@ pub enum Event<'a> {
     FlushOccurred {
         /// Connection handle.
         handle: ConnHandle,
+    },
+    /// A remote device requested a connection-oriented L2CAP channel.
+    L2capChannelRequest {
+        /// Connection handle.
+        handle: ConnHandle,
+        /// Local channel identifier allocated for the request.
+        cid: ChannelId,
+        /// Requested PSM.
+        psm: u16,
+    },
+    /// An L2CAP channel completed configuration.
+    L2capChannelOpened {
+        /// Connection handle.
+        handle: ConnHandle,
+        /// Local channel identifier.
+        cid: ChannelId,
+        /// Channel PSM.
+        psm: u16,
+        /// Peer receive MTU.
+        mtu: u16,
+    },
+    /// A complete SDU was received on an open channel.
+    L2capData {
+        /// Connection handle.
+        handle: ConnHandle,
+        /// Local channel identifier.
+        cid: ChannelId,
+        /// SDU bytes, borrowed from the channel RX buffer.
+        data: &'a [u8],
+    },
+    /// An L2CAP channel was closed.
+    L2capChannelClosed {
+        /// Connection handle.
+        handle: ConnHandle,
+        /// Local channel identifier.
+        cid: ChannelId,
+        /// Closure reason. Clean local or remote disconnects use
+        /// [`Status::SUCCESS`]; timeouts and protocol errors use the
+        /// corresponding status.
+        reason: Status,
+    },
+    /// The channel TX buffer is free again.
+    L2capTxReady {
+        /// Local channel identifier.
+        cid: ChannelId,
+    },
+    /// Incoming data was dropped because a channel or reassembly buffer was
+    /// unavailable.
+    RxOverrun {
+        /// Connection handle.
+        handle: ConnHandle,
+        /// Channel identifier when it could be determined.
+        cid: Option<ChannelId>,
     },
     /// Reserved for future payload-bearing variants.
     #[doc(hidden)]

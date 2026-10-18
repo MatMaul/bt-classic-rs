@@ -124,6 +124,9 @@ pub(crate) struct Connection {
     pub version: Option<RemoteVersion>,
     pub link_info: Option<LinkInfoStage>,
     pub disconnecting: bool,
+    /// ACL fragments outstanding on this connection according to the
+    /// controller's completed-packet reports.
+    pub outstanding_acl: u16,
 }
 
 impl Connection {
@@ -490,6 +493,7 @@ mod tests {
             version: None,
             link_info: Some(LinkInfoStage::Features),
             disconnecting: false,
+            outstanding_acl: 0,
         };
 
         assert!(state.insert_connection(connection).is_some());

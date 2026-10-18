@@ -107,6 +107,10 @@ Implemented milestones:
   inquiry and EIR parsing, bounded device cache, remote names, outbound and
   inbound connection management, post-connection feature/version discovery,
   and role tracking.
+- **M3 — L2CAP basic mode**: signaling codec and transactions, bounded channel
+  table and PSM registry, symmetric configuration, ACL segmentation and
+  reassembly, echo/information requests, application data events, TX
+  backpressure, and timeouts.
 
 See `PLAN.md` for the full architecture and milestone list.
 

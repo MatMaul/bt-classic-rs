@@ -41,7 +41,7 @@
 //! - [`stack`] — the sans-IO state machine, command scheduler, and queues.
 //! - [`gap`] — GAP local configuration, discovery, connection management, and
 //!   link information.
-//! - [`l2cap`] — L2CAP (implemented in M3).
+//! - [`l2cap`] — L2CAP basic-mode signaling, channels, and segmentation.
 //! - [`sdp`] — SDP (implemented in M5).
 //!
 //! The core is `no_std`, allocation-free by default, and denies `unsafe_code`.
@@ -73,5 +73,9 @@ pub use gap::{
     Uuids128,
 };
 pub use hci::{AclHeader, AclPacket, BroadcastFlag, Command, HciEvent, PbFlag, ScanEnable, Status};
+pub use l2cap::{
+    ChannelId, ChannelInfo, ChannelState, ConnectionResult, DEFAULT_MTU, MIN_DYNAMIC_CID, MIN_MTU,
+    PsmPolicy, SIGNALING_CID,
+};
 pub use stack::{AclTx, DefaultStack, InitStage, LocalVersion, Stack, StackConfig};
 pub use time::{Duration, Instant};

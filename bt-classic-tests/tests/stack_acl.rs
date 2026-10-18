@@ -84,3 +84,16 @@ fn acl_payload_larger_than_host_buffer_is_rejected() {
         Err(Error::BufferTooSmall)
     );
 }
+
+#[test]
+fn completed_packets_for_unknown_handles_is_counted() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized_stack(&controller, now);
+    let unknown = ConnHandle::new(0x0abc).unwrap();
+
+    controller.completed_packets(&mut stack, now, unknown, 3);
+
+    assert_eq!(stack.outstanding_acl_packets(), 0);
+    assert_eq!(stack.unknown_completed_packets(), 3);
+}
