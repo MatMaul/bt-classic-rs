@@ -1,0 +1,21 @@
+[package]
+name = "bt-classic-sansio"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Sans-IO Bluetooth BR/EDR host protocol core"
+license = "MIT OR Apache-2.0"
+keywords = ["bluetooth", "hci", "sans-io", "no-std"]
+categories = ["embedded", "network-programming", "no-std"]
+
+[dependencies]
+heapless = "0.9"
+defmt = { version = "1", optional = true }
+
+[features]
+default = []
+defmt = ["dep:defmt"]
+std = []
+
+[lints.rust]
+unsafe_code = "deny"

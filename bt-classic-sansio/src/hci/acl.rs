@@ -1,0 +1,213 @@
+//! HCI ACL packet header helpers.
+
+use crate::addr::ConnHandle;
+use crate::error::Error;
+
+/// The ACL packet-boundary flag.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[repr(u8)]
+pub enum PbFlag {
+    /// First fragment of a higher-layer PDU; not automatically flushable.
+    FirstNonFlushable = 0b00,
+    /// Continuing fragment.
+    Continuing = 0b01,
+    /// First fragment of a higher-layer PDU; automatically flushable.
+    FirstFlushable = 0b10,
+    /// Complete higher-layer PDU in a single packet.
+    Complete = 0b11,
+}
+
+impl PbFlag {
+    /// Decodes the two flag bits.
+    pub const fn from_bits(bits: u8) -> Self {
+        match bits & 0b11 {
+            0b00 => Self::FirstNonFlushable,
+            0b01 => Self::Continuing,
+            0b10 => Self::FirstFlushable,
+            _ => Self::Complete,
+        }
+    }
+
+    /// Returns the two flag bits.
+    pub const fn to_bits(self) -> u8 {
+        self as u8
+    }
+
+    /// Returns whether this is the first fragment of a higher-layer PDU.
+    pub const fn is_first(self) -> bool {
+        !matches!(self, Self::Continuing)
+    }
+
+    /// Returns whether this is a complete higher-layer PDU.
+    pub const fn is_complete(self) -> bool {
+        matches!(self, Self::Complete)
+    }
+}
+
+/// The ACL broadcast flag.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[repr(u8)]
+pub enum BroadcastFlag {
+    /// Point-to-point.
+    PointToPoint = 0b00,
+    /// Active peripheral broadcast.
+    ActivePeripheral = 0b01,
+    /// Piconet broadcast.
+    Piconet = 0b10,
+    /// Reserved.
+    Reserved = 0b11,
+}
+
+impl BroadcastFlag {
+    /// Decodes the two broadcast bits.
+    pub const fn from_bits(bits: u8) -> Self {
+        match bits & 0b11 {
+            0b00 => Self::PointToPoint,
+            0b01 => Self::ActivePeripheral,
+            0b10 => Self::Piconet,
+            _ => Self::Reserved,
+        }
+    }
+
+    /// Returns the two broadcast bits.
+    pub const fn to_bits(self) -> u8 {
+        self as u8
+    }
+}
+
+/// The four-byte ACL packet header.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct AclHeader {
+    /// Connection handle.
+    pub handle: ConnHandle,
+    /// Packet-boundary flag.
+    pub pb: PbFlag,
+    /// Broadcast flag.
+    pub bc: BroadcastFlag,
+}
+
+impl AclHeader {
+    /// The ACL packet header length.
+    pub const LEN: usize = 4;
+
+    /// Creates a header from its fields.
+    pub const fn new(handle: ConnHandle, pb: PbFlag, bc: BroadcastFlag) -> Self {
+        Self { handle, pb, bc }
+    }
+
+    /// Decodes the 16-bit handle/flags field.
+    pub const fn from_raw(raw: u16) -> Self {
+        Self {
+            handle: ConnHandle::from_bits(raw),
+            pb: PbFlag::from_bits(((raw >> 12) & 0b11) as u8),
+            bc: BroadcastFlag::from_bits(((raw >> 14) & 0b11) as u8),
+        }
+    }
+
+    /// Encodes the 16-bit handle/flags field.
+    pub const fn to_raw(self) -> u16 {
+        self.handle.raw() | ((self.pb.to_bits() as u16) << 12) | ((self.bc.to_bits() as u16) << 14)
+    }
+
+    /// Writes the complete four-byte ACL header.
+    ///
+    /// Returns the number of bytes written.
+    pub fn write(self, out: &mut [u8], data_len: u16) -> Result<usize, Error> {
+        if out.len() < Self::LEN {
+            return Err(Error::BufferTooSmall);
+        }
+
+        out[..2].copy_from_slice(&self.to_raw().to_le_bytes());
+        out[2..4].copy_from_slice(&data_len.to_le_bytes());
+        Ok(Self::LEN)
+    }
+}
+
+/// A parsed ACL packet, borrowing from the input buffer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AclPacket<'a> {
+    /// Parsed header.
+    pub header: AclHeader,
+    /// ACL payload.
+    pub data: &'a [u8],
+}
+
+impl<'a> AclPacket<'a> {
+    /// Parses a complete ACL packet.
+    ///
+    /// Extra trailing bytes after the declared payload length are ignored.
+    pub fn parse(packet: &'a [u8]) -> Result<Self, Error> {
+        if packet.len() < AclHeader::LEN {
+            return Err(Error::Malformed);
+        }
+
+        let raw = u16::from_le_bytes([packet[0], packet[1]]);
+        let data_len = usize::from(u16::from_le_bytes([packet[2], packet[3]]));
+        let end = AclHeader::LEN
+            .checked_add(data_len)
+            .ok_or(Error::Malformed)?;
+        let data = packet.get(AclHeader::LEN..end).ok_or(Error::Malformed)?;
+
+        Ok(Self {
+            header: AclHeader::from_raw(raw),
+            data,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn header_round_trips() {
+        let header = AclHeader::new(
+            ConnHandle::new(0x0123).unwrap(),
+            PbFlag::FirstFlushable,
+            BroadcastFlag::PointToPoint,
+        );
+        assert_eq!(header.to_raw(), 0x2123);
+        assert_eq!(AclHeader::from_raw(0x2123), header);
+    }
+
+    #[test]
+    fn parse_packet_returns_payload() {
+        let packet = [0x23, 0x21, 0x03, 0x00, 1, 2, 3];
+        let parsed = AclPacket::parse(&packet).unwrap();
+        assert_eq!(parsed.header.handle.raw(), 0x0123);
+        assert_eq!(parsed.header.pb, PbFlag::FirstFlushable);
+        assert_eq!(parsed.header.bc, BroadcastFlag::PointToPoint);
+        assert_eq!(parsed.data, &[1, 2, 3]);
+    }
+
+    #[test]
+    fn parse_packet_accepts_trailing_bytes() {
+        let packet = [0x23, 0x21, 0x01, 0x00, 0xaa, 0xbb, 0xcc];
+        let parsed = AclPacket::parse(&packet).unwrap();
+        assert_eq!(parsed.data, &[0xaa]);
+    }
+
+    #[test]
+    fn parse_packet_rejects_truncation() {
+        assert_eq!(AclPacket::parse(&[0x23, 0x21, 0x03]), Err(Error::Malformed));
+        assert_eq!(
+            AclPacket::parse(&[0x23, 0x21, 0x03, 0x00, 1, 2]),
+            Err(Error::Malformed)
+        );
+    }
+
+    #[test]
+    fn write_header() {
+        let header = AclHeader::new(
+            ConnHandle::new(0x0123).unwrap(),
+            PbFlag::FirstFlushable,
+            BroadcastFlag::PointToPoint,
+        );
+        let mut out = [0u8; 4];
+        header.write(&mut out, 0x1234).unwrap();
+        assert_eq!(out, [0x23, 0x21, 0x34, 0x12]);
+    }
+}

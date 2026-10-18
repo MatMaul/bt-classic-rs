@@ -1,0 +1,12 @@
+[package]
+name = "bt-classic-tests"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+
+[dev-dependencies]
+bt-classic-sansio = { path = "../bt-classic-sansio" }
+
+[lints.rust]
+unsafe_code = "deny"

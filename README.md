@@ -1,0 +1,115 @@
+# bt-classic-rs
+
+A `no_std`, allocation-free-by-default, sans-IO host protocol core for Bluetooth
+Classic (BR/EDR).
+
+The workspace currently contains two crates:
+
+- [`bt-classic-sansio`](bt-classic-sansio/) — the protocol core.
+- [`bt-classic-tests`](bt-classic-tests/) — integration tests and the scripted fake
+  HCI controller. This crate is not published.
+
+## Sans-IO contract
+
+The core never performs I/O, never blocks, and never reads a clock. The caller
+owns the HCI transport, the time source, and the application loop.
+
+The core consumes:
+
+- HCI events: `(event_code: u8, params: &[u8])`
+- HCI ACL data: `(handle: ConnHandle, pb: PbFlag, data: &[u8])`
+- Time: `Instant`
+- Application requests through `Stack` methods
+
+The core produces:
+
+- HCI commands: typed `hci::Command` values, encodable to HCI packet bytes
+- HCI ACL fragments: `AclTx`, borrowing a caller-supplied output buffer
+- Application events: `Event<'_>`
+- Timer state: `next_deadline() -> Option<Instant>`
+
+Actions returned by `poll_command` and `poll_acl` must be delivered to the
+controller before polling again. The caller should drain events promptly.
+
+## Minimal usage sketch
+
+```rust,ignore
+use bt_classic_sansio::{
+    DefaultStack, Event, Instant, StackConfig, hci,
+};
+
+let now = Instant::from_micros(0);
+let mut stack = DefaultStack::new(StackConfig::default());
+stack.init(now);
+
+loop {
+    // 1. Deliver everything the stack wants to send.
+    while let Some(command) = stack.poll_command() {
+        let mut packet = [0u8; 259];
+        let len = command.encode(&mut packet).expect("command buffer too small");
+        controller.send_command(&packet[..len]);
+    }
+
+    let mut acl = [0u8; 1024];
+    while let Some(tx) = stack.poll_acl(&mut acl) {
+        controller.send_acl(tx.handle, tx.pb, tx.data);
+    }
+
+    // 2. Deliver application events.
+    while let Some(event) = stack.poll_event() {
+        match event {
+            Event::Ready { bd_addr, acl_mtu } => {
+                // The controller is initialized.
+            }
+            _ => {}
+        }
+    }
+
+    // 3. Wait for controller input or the next deadline, whichever is first.
+    match controller.next_input(stack.next_deadline()) {
+        Input::Event { code, params } => {
+            stack.handle_hci_event(now, code, params).unwrap();
+        }
+        Input::Acl { handle, pb, data } => {
+            stack.handle_acl_data(now, handle, pb, data).unwrap();
+        }
+        Input::Timeout => stack.handle_timeout(now),
+        Input::None => {}
+    }
+}
+```
+
+The sketch omits the controller and application definitions: the core has no
+dependency on any transport crate, async runtime, or HCI library.
+
+## Features
+
+- `default = []`
+- `defmt` — derive `defmt::Format` for logging-friendly value types. Secret
+  material (`LinkKey`, `PinCode`) is redacted.
+- `std` — reserved for host-side test/tooling conveniences. The protocol code
+  never requires it.
+
+The core builds for targets without `std` and denies `unsafe_code`.
+
+## Status
+
+Implemented milestones:
+
+- **M0 — Workspace and skeleton**: workspace split, crate layout, feature flags,
+  CI, formatting/lint configuration, common error/time/address types, module
+  skeletons.
+- **M1 — HCI codec and Stack core**: HCI command encoding, event parsing, ACL
+  header/PB helpers, command scheduling and correlation, command timeout, ACL
+  credit tracking, bounded event queue, and a scripted fake HCI controller used
+  by the tests.
+
+See `PLAN.md` for the full architecture and milestone list.
+
+## Development
+
+```sh
+cargo test --workspace --all-features
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo build -p bt-classic-sansio --target riscv32imac-unknown-none-elf --no-default-features
+```

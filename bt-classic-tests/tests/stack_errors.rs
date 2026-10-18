@@ -1,0 +1,154 @@
+mod support;
+
+use bt_classic_sansio::{
+    Command, DefaultStack, Error, Event, Instant, StackConfig, Status,
+    hci::codes::{event_code, op},
+};
+use support::fake_controller::FakeController;
+
+#[test]
+fn required_command_failure_reports_stage() {
+    let now = Instant::from_micros(0);
+    let mut stack = DefaultStack::new(StackConfig::default());
+    let mut controller = FakeController::default();
+    controller.set_status(op::RESET, Status::HARDWARE_FAILURE.raw());
+
+    stack.init(now);
+    let commands = controller.poll_commands(&mut stack);
+    assert_eq!(commands.len(), 1);
+    controller.complete_default(&mut stack, now, &commands[0]);
+
+    assert_eq!(
+        stack.poll_event(),
+        Some(Event::InitFailed {
+            stage: bt_classic_sansio::InitStage::Reset,
+            status: Status::HARDWARE_FAILURE,
+        })
+    );
+    assert!(!stack.is_initialized());
+    assert!(stack.next_deadline().is_none());
+    assert!(controller.poll_commands(&mut stack).is_empty());
+}
+
+#[test]
+fn unsupported_optional_command_does_not_fail_initialization() {
+    let now = Instant::from_micros(0);
+    let mut stack = DefaultStack::new(StackConfig::default());
+    let mut controller = FakeController::default();
+    controller.set_status(
+        op::WRITE_SIMPLE_PAIRING_MODE,
+        Status::UNSUPPORTED_FEATURE.raw(),
+    );
+
+    stack.init(now);
+    let outcome = controller.run_until_ready(&mut stack, now).unwrap();
+    assert!(
+        outcome
+            .commands
+            .iter()
+            .any(|command| command.opcode == op::WRITE_SIMPLE_PAIRING_MODE)
+    );
+    assert!(stack.is_initialized());
+}
+
+#[test]
+fn command_status_failure_aborts_initialization() {
+    let now = Instant::from_micros(0);
+    let mut stack = DefaultStack::new(StackConfig::default());
+    let controller = FakeController::default();
+
+    stack.init(now);
+    let commands = controller.poll_commands(&mut stack);
+    assert_eq!(commands.len(), 1);
+    controller.command_status(&mut stack, now, commands[0].opcode, Status::PAGE_TIMEOUT);
+
+    assert_eq!(
+        stack.poll_event(),
+        Some(Event::InitFailed {
+            stage: bt_classic_sansio::InitStage::Reset,
+            status: Status::PAGE_TIMEOUT,
+        })
+    );
+    assert!(!stack.is_initialized());
+}
+
+#[test]
+fn malformed_event_leaves_stack_usable() {
+    let now = Instant::from_micros(0);
+    let mut stack = DefaultStack::new(StackConfig::default());
+    let controller = FakeController::default();
+
+    assert_eq!(
+        stack.handle_hci_event(now, event_code::COMMAND_COMPLETE, &[0x01]),
+        Err(Error::Malformed)
+    );
+    assert_eq!(
+        stack.handle_hci_event(now, event_code::COMMAND_STATUS, &[0x00]),
+        Err(Error::Malformed)
+    );
+    assert!(!stack.is_initialized());
+
+    stack.init(now);
+    controller.run_until_ready(&mut stack, now).unwrap();
+    assert!(stack.is_initialized());
+}
+
+#[test]
+fn unknown_event_is_ignored() {
+    let now = Instant::from_micros(0);
+    let mut stack = DefaultStack::new(StackConfig::default());
+    assert_eq!(stack.handle_hci_event(now, 0xfe, &[1, 2, 3]), Ok(()));
+    assert!(stack.poll_event().is_none());
+}
+
+#[test]
+fn completion_for_wrong_opcode_is_ignored() {
+    let now = Instant::from_micros(0);
+    let mut stack = DefaultStack::new(StackConfig::default());
+    let controller = FakeController::default();
+
+    stack.init(now);
+    let commands = controller.poll_commands(&mut stack);
+    assert_eq!(commands[0].opcode, op::RESET);
+    let deadline = stack.next_deadline().unwrap();
+
+    controller.command_complete(&mut stack, now, op::READ_BD_ADDR, &[0x00]);
+    assert_eq!(
+        stack.next_deadline(),
+        Some(deadline),
+        "the in-flight command must still be waiting"
+    );
+
+    controller.command_complete(&mut stack, now, op::RESET, &[0x00]);
+    controller.run_until_ready(&mut stack, now).unwrap();
+    assert!(stack.is_initialized());
+}
+
+#[test]
+fn hardware_error_event_is_delivered() {
+    let now = Instant::from_micros(0);
+    let mut stack = DefaultStack::new(StackConfig::default());
+
+    stack
+        .handle_hci_event(now, event_code::HARDWARE_ERROR, &[0x42])
+        .unwrap();
+    assert_eq!(
+        stack.poll_event(),
+        Some(Event::HardwareError { code: 0x42 })
+    );
+}
+
+#[test]
+fn init_is_idempotent() {
+    let now = Instant::from_micros(0);
+    let mut stack = DefaultStack::new(StackConfig::default());
+
+    stack.init(now);
+    let first = stack.poll_command().expect("Reset should be queued");
+    stack.init(now);
+    assert!(
+        stack.poll_command().is_none(),
+        "a repeated init must not queue another command while one is in flight"
+    );
+    assert_eq!(first, Command::Reset);
+}

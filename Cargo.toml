@@ -1,0 +1,3 @@
+[workspace]
+members = ["bt-classic-sansio", "bt-classic-tests"]
+resolver = "3"

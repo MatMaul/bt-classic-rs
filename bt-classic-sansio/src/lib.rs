@@ -1,0 +1,72 @@
+//! `bt-classic-sansio` — a sans-IO Bluetooth Classic (BR/EDR) host core.
+//!
+//! The stack owns protocol state and bounded buffers, but never performs I/O
+//! and never reads a clock. The caller drives it with HCI events, HCI ACL data,
+//! time, and application requests. In return it produces typed HCI commands,
+//! ACL fragments, application events, and timer deadlines.
+//!
+//! # Driving the stack
+//!
+//! ```
+//! use bt_classic_sansio::{DefaultStack, Event, Instant, StackConfig};
+//!
+//! let now = Instant::from_micros(0);
+//! let mut stack = DefaultStack::new(StackConfig::default());
+//! stack.init(now);
+//!
+//! // Deliver every command the stack wants to send.
+//! while let Some(command) = stack.poll_command() {
+//!     let mut packet = [0u8; 259];
+//!     let len = command.encode(&mut packet).unwrap();
+//!     // Send `packet[..len]` over the HCI transport.
+//!     let _ = (command, len);
+//! }
+//!
+//! // Deliver application events.
+//! while let Some(event) = stack.poll_event() {
+//!     match event {
+//!         Event::Ready { bd_addr, acl_mtu } => {
+//!             let _ = (bd_addr, acl_mtu);
+//!         }
+//!         _ => {}
+//!     }
+//! }
+//!
+//! // Feed controller input or call `handle_timeout` at `next_deadline()`.
+//! ```
+//!
+//! # Layers
+//!
+//! - [`hci`] — HCI command encoding, event parsing, and ACL header helpers.
+//! - [`stack`] — the sans-IO state machine, command scheduler, and queues.
+//! - [`gap`] — GAP local configuration (discovery/security follow later).
+//! - [`l2cap`] — L2CAP (implemented in M3).
+//! - [`sdp`] — SDP (implemented in M5).
+//!
+//! The core is `no_std`, allocation-free by default, and denies `unsafe_code`.
+
+#![no_std]
+#![deny(unsafe_code)]
+
+#[cfg(test)]
+extern crate std;
+
+pub mod addr;
+pub mod error;
+pub mod event;
+pub mod gap;
+pub mod hci;
+pub mod l2cap;
+pub mod sdp;
+pub mod stack;
+pub mod time;
+
+pub use addr::{
+    BdAddr, ClassOfDevice, ConnHandle, IoCapabilities, LinkKey, LinkKeyType, PinCode, Role,
+};
+pub use error::Error;
+pub use event::Event;
+pub use gap::SecurityConfig;
+pub use hci::{AclHeader, AclPacket, BroadcastFlag, Command, HciEvent, PbFlag, ScanEnable, Status};
+pub use stack::{AclTx, DefaultStack, InitStage, LocalVersion, Stack, StackConfig};
+pub use time::{Duration, Instant};

@@ -1,0 +1,84 @@
+mod support;
+
+use bt_classic_sansio::{BdAddr, DefaultStack, Event, Instant, StackConfig, hci::codes::op};
+use support::fake_controller::FakeController;
+
+#[test]
+fn initialization_reaches_ready() {
+    let now = Instant::from_micros(0);
+    let mut stack = DefaultStack::new(StackConfig::default());
+    let controller = FakeController::default();
+
+    stack.init(now);
+    let outcome = controller
+        .run_until_ready(&mut stack, now)
+        .expect("initialization should succeed");
+
+    let opcodes: Vec<u16> = outcome
+        .commands
+        .iter()
+        .map(|command| command.opcode)
+        .collect();
+    assert_eq!(
+        opcodes,
+        vec![
+            op::RESET,
+            op::READ_LOCAL_VERSION_INFORMATION,
+            op::READ_BD_ADDR,
+            op::READ_BUFFER_SIZE,
+            op::READ_LOCAL_SUPPORTED_FEATURES,
+            op::SET_EVENT_MASK,
+            op::SET_EVENT_MASK_PAGE_2,
+            op::WRITE_LOCAL_NAME,
+            op::WRITE_CLASS_OF_DEVICE,
+            op::WRITE_SCAN_ENABLE,
+            op::WRITE_PAGE_TIMEOUT,
+            op::WRITE_CONNECTION_ACCEPT_TIMEOUT,
+            op::WRITE_SIMPLE_PAIRING_MODE,
+            op::WRITE_SECURE_CONNECTIONS_HOST_SUPPORT,
+        ]
+    );
+
+    assert!(stack.is_initialized());
+    assert_eq!(outcome.ready.0, BdAddr::new(controller.bd_addr));
+    assert_eq!(outcome.ready.1, 1024);
+    assert_eq!(stack.bd_addr(), Some(BdAddr::new(controller.bd_addr)));
+    assert_eq!(stack.controller_acl_mtu(), 1024);
+    assert_eq!(stack.local_version().unwrap().lmp_version, 0x0b);
+    assert_eq!(stack.local_features(), controller.local_features);
+    assert_eq!(stack.command_credits(), 1);
+    assert_eq!(stack.init_stage(), None);
+    assert!(stack.next_deadline().is_none());
+
+    let mut ready_events = 0;
+    while let Some(event) = stack.poll_event() {
+        if let Event::Ready { .. } = event {
+            ready_events += 1;
+        }
+    }
+    assert_eq!(ready_events, 0, "the controller harness drained Ready");
+}
+
+#[test]
+fn local_name_command_carries_config() {
+    let now = Instant::from_micros(0);
+    let mut config = StackConfig::default();
+    config.local_name.clear();
+    config.local_name.push_str("test-device").unwrap();
+
+    let mut stack = DefaultStack::new(config);
+    let controller = FakeController::default();
+
+    stack.init(now);
+    let outcome = controller.run_until_ready(&mut stack, now).unwrap();
+    let write_name = outcome
+        .commands
+        .iter()
+        .find(|command| command.opcode == op::WRITE_LOCAL_NAME)
+        .expect("Write Local Name should be sent");
+
+    assert_eq!(write_name.packet[0..2], [0x13, 0x0c]);
+    assert_eq!(usize::from(write_name.packet[2]), 248);
+    assert_eq!(&write_name.packet[3..14], b"test-device");
+    assert!(write_name.packet[14..].iter().all(|byte| *byte == 0));
+}

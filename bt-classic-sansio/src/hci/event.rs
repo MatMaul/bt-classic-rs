@@ -1,0 +1,827 @@
+//! HCI event parsing.
+//!
+//! Parsers are byte-oriented and bounds-checked. Unknown event codes are
+//! ignored, as required by the HCI specification. Known events with too few
+//! parameter bytes are rejected with [`Error::Malformed`]; extra trailing bytes
+//! are accepted.
+
+use core::iter::FusedIterator;
+
+use crate::addr::{BdAddr, ClassOfDevice, ConnHandle, IoCapabilities, LinkKey, LinkKeyType, Role};
+use crate::error::Error;
+use crate::hci::codes::{self, Status};
+
+/// A parsed HCI event.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HciEvent<'a> {
+    /// Inquiry completed.
+    InquiryComplete {
+        /// Completion status.
+        status: Status,
+    },
+    /// One or more inquiry responses.
+    InquiryResult {
+        /// Parsed response records.
+        results: InquiryResults<'a>,
+    },
+    /// One or more inquiry responses with RSSI.
+    InquiryResultWithRssi {
+        /// Parsed response records.
+        results: InquiryResults<'a>,
+    },
+    /// Extended inquiry response with EIR data.
+    ExtendedInquiryResult {
+        /// Responding device address.
+        addr: BdAddr,
+        /// Page scan repetition mode.
+        page_scan_repetition_mode: u8,
+        /// Class of Device.
+        class_of_device: ClassOfDevice,
+        /// Clock offset.
+        clock_offset: u16,
+        /// Received signal strength.
+        rssi: i8,
+        /// Extended inquiry response bytes.
+        eir: &'a [u8],
+    },
+    /// ACL connection completed (successfully or not).
+    ConnectionComplete {
+        /// Completion status.
+        status: Status,
+        /// Connection handle.
+        handle: ConnHandle,
+        /// Remote address.
+        addr: BdAddr,
+        /// Link type value.
+        link_type: u8,
+        /// Whether encryption is enabled.
+        encryption_enabled: bool,
+    },
+    /// Incoming connection request.
+    ConnectionRequest {
+        /// Remote address.
+        addr: BdAddr,
+        /// Class of Device.
+        class_of_device: ClassOfDevice,
+        /// Link type value.
+        link_type: u8,
+    },
+    /// ACL link disconnected.
+    DisconnectionComplete {
+        /// Completion status.
+        status: Status,
+        /// Connection handle.
+        handle: ConnHandle,
+        /// Disconnect reason.
+        reason: Status,
+    },
+    /// Authentication completed.
+    AuthenticationComplete {
+        /// Completion status.
+        status: Status,
+        /// Connection handle.
+        handle: ConnHandle,
+    },
+    /// Remote name request completed.
+    RemoteNameRequestComplete {
+        /// Completion status.
+        status: Status,
+        /// Remote address.
+        addr: BdAddr,
+        /// Name bytes, truncated at the first NUL.
+        name: &'a [u8],
+    },
+    /// Encryption changed.
+    EncryptionChange {
+        /// Completion status.
+        status: Status,
+        /// Connection handle.
+        handle: ConnHandle,
+        /// Whether encryption is enabled.
+        enabled: bool,
+        /// Encryption key size for the v2 event, otherwise `None`.
+        key_size: Option<u8>,
+    },
+    /// Remote supported features were read.
+    ReadRemoteSupportedFeaturesComplete {
+        /// Completion status.
+        status: Status,
+        /// Connection handle.
+        handle: ConnHandle,
+        /// LMP feature bits.
+        features: [u8; 8],
+    },
+    /// Remote extended features were read.
+    ReadRemoteExtendedFeaturesComplete {
+        /// Completion status.
+        status: Status,
+        /// Connection handle.
+        handle: ConnHandle,
+        /// Feature page number.
+        page_number: u8,
+        /// Maximum feature page number.
+        max_page_number: u8,
+        /// Feature bits.
+        features: [u8; 8],
+    },
+    /// Remote version information was read.
+    ReadRemoteVersionInformationComplete {
+        /// Completion status.
+        status: Status,
+        /// Connection handle.
+        handle: ConnHandle,
+        /// LMP version.
+        version: u8,
+        /// Manufacturer identifier.
+        manufacturer: u16,
+        /// LMP subversion.
+        subversion: u16,
+    },
+    /// The local role for a link changed.
+    RoleChange {
+        /// Completion status.
+        status: Status,
+        /// Remote address.
+        addr: BdAddr,
+        /// New local role.
+        new_role: Role,
+    },
+    /// A command completed.
+    CommandComplete {
+        /// Number of HCI command packets the controller can accept.
+        num_hci_command_packets: u8,
+        /// Completed command opcode.
+        opcode: u16,
+        /// Return parameters, including the status octet where present.
+        return_params: &'a [u8],
+    },
+    /// A command was accepted and will complete asynchronously.
+    CommandStatus {
+        /// Command status.
+        status: Status,
+        /// Number of HCI command packets the controller can accept.
+        num_hci_command_packets: u8,
+        /// Command opcode.
+        opcode: u16,
+    },
+    /// One or more ACL packets completed.
+    NumberOfCompletedPackets {
+        /// Per-handle completed packet counts.
+        handles: CompletedPackets<'a>,
+    },
+    /// The controller requests a link key.
+    LinkKeyRequest {
+        /// Remote address.
+        addr: BdAddr,
+    },
+    /// The controller reports a link key.
+    LinkKeyNotification {
+        /// Remote address.
+        addr: BdAddr,
+        /// Link key.
+        key: LinkKey,
+        /// Link key type.
+        key_type: LinkKeyType,
+    },
+    /// The controller requests a PIN code.
+    PinCodeRequest {
+        /// Remote address.
+        addr: BdAddr,
+    },
+    /// The controller requests IO capabilities.
+    IoCapabilityRequest {
+        /// Remote address.
+        addr: BdAddr,
+    },
+    /// The peer's IO capabilities were received.
+    IoCapabilityResponse {
+        /// Remote address.
+        addr: BdAddr,
+        /// Peer IO capability value.
+        io_capability: u8,
+        /// OOB data present flags.
+        oob_data_present: u8,
+        /// Authentication requirements.
+        authentication_requirements: u8,
+    },
+    /// User confirmation is required.
+    UserConfirmationRequest {
+        /// Remote address.
+        addr: BdAddr,
+        /// Numeric comparison value.
+        numeric_value: u32,
+    },
+    /// A passkey is required.
+    UserPasskeyRequest {
+        /// Remote address.
+        addr: BdAddr,
+    },
+    /// A passkey should be displayed.
+    UserPasskeyNotification {
+        /// Remote address.
+        addr: BdAddr,
+        /// Passkey value.
+        passkey: u32,
+    },
+    /// Remote OOB data is required.
+    RemoteOobDataRequest {
+        /// Remote address.
+        addr: BdAddr,
+    },
+    /// Simple Pairing completed.
+    SimplePairingComplete {
+        /// Completion status.
+        status: Status,
+        /// Remote address.
+        addr: BdAddr,
+    },
+    /// Keypress notification.
+    KeypressNotification {
+        /// Remote address.
+        addr: BdAddr,
+        /// Notification type.
+        notification_type: u8,
+    },
+    /// Controller hardware error.
+    HardwareError {
+        /// Hardware error code.
+        code: u8,
+    },
+    /// The controller's receive buffer overflowed.
+    DataBufferOverflow {
+        /// Link type value.
+        link_type: u8,
+    },
+    /// An ACL packet was flushed.
+    FlushOccurred {
+        /// Connection handle.
+        handle: ConnHandle,
+    },
+}
+
+/// A single inquiry response record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InquiryResult {
+    /// Responding device address.
+    pub addr: BdAddr,
+    /// Page scan repetition mode.
+    pub page_scan_repetition_mode: u8,
+    /// Class of Device.
+    pub class_of_device: ClassOfDevice,
+    /// Clock offset.
+    pub clock_offset: u16,
+    /// Received signal strength, when present.
+    pub rssi: Option<i8>,
+}
+
+/// Iterator over the response records in an Inquiry Result event.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InquiryResults<'a> {
+    data: &'a [u8],
+    count: u8,
+    index: u8,
+    with_rssi: bool,
+}
+
+impl<'a> InquiryResults<'a> {
+    fn new(data: &'a [u8], count: u8, with_rssi: bool) -> Result<Self, Error> {
+        let record_len = if with_rssi { 14 } else { 13 };
+        let needed = usize::from(count) * record_len;
+        if data.len() < needed {
+            return Err(Error::Malformed);
+        }
+
+        Ok(Self {
+            data,
+            count,
+            index: 0,
+            with_rssi,
+        })
+    }
+
+    /// Returns the number of records.
+    pub const fn len(&self) -> usize {
+        self.count as usize
+    }
+
+    /// Returns whether there are no records.
+    pub const fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+}
+
+impl Iterator for InquiryResults<'_> {
+    type Item = InquiryResult;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.index >= self.count {
+            return None;
+        }
+
+        let record_len = if self.with_rssi { 14 } else { 13 };
+        let offset = usize::from(self.index) * record_len;
+        let record = &self.data[offset..offset + record_len];
+        self.index += 1;
+
+        let addr = BdAddr::new([
+            record[0], record[1], record[2], record[3], record[4], record[5],
+        ]);
+        let class_of_device = ClassOfDevice::from_hci_bytes([record[8], record[9], record[10]]);
+        let clock_offset = u16::from_le_bytes([record[11], record[12]]);
+        let rssi = self.with_rssi.then(|| record[13] as i8);
+
+        Some(InquiryResult {
+            addr,
+            page_scan_repetition_mode: record[6],
+            class_of_device,
+            clock_offset,
+            rssi,
+        })
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let remaining = usize::from(self.count - self.index);
+        (remaining, Some(remaining))
+    }
+}
+
+impl ExactSizeIterator for InquiryResults<'_> {}
+impl FusedIterator for InquiryResults<'_> {}
+
+/// Iterator over the per-handle counts in a Number Of Completed Packets event.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompletedPackets<'a> {
+    data: &'a [u8],
+    count: u8,
+    index: u8,
+}
+
+impl<'a> CompletedPackets<'a> {
+    fn new(data: &'a [u8], count: u8) -> Result<Self, Error> {
+        let needed = usize::from(count) * 4;
+        if data.len() < needed {
+            return Err(Error::Malformed);
+        }
+
+        Ok(Self {
+            data,
+            count,
+            index: 0,
+        })
+    }
+
+    /// Returns the number of handle/count pairs.
+    pub const fn len(&self) -> usize {
+        self.count as usize
+    }
+
+    /// Returns whether there are no pairs.
+    pub const fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+}
+
+impl Iterator for CompletedPackets<'_> {
+    type Item = (ConnHandle, u16);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.index >= self.count {
+            return None;
+        }
+
+        let offset = usize::from(self.index) * 4;
+        let record = &self.data[offset..offset + 4];
+        self.index += 1;
+
+        let handle = ConnHandle::from_bits(u16::from_le_bytes([record[0], record[1]]));
+        let completed = u16::from_le_bytes([record[2], record[3]]);
+        Some((handle, completed))
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let remaining = usize::from(self.count - self.index);
+        (remaining, Some(remaining))
+    }
+}
+
+impl ExactSizeIterator for CompletedPackets<'_> {}
+impl FusedIterator for CompletedPackets<'_> {}
+
+/// Parses an HCI event.
+///
+/// Returns `Ok(None)` for event codes that this core does not recognize.
+pub fn parse(code: u8, params: &[u8]) -> Result<Option<HciEvent<'_>>, Error> {
+    use codes::event_code as ev;
+
+    let mut reader = Reader::new(params);
+    let event = match code {
+        ev::INQUIRY_COMPLETE => HciEvent::InquiryComplete {
+            status: reader.status()?,
+        },
+        ev::INQUIRY_RESULT => {
+            let count = reader.u8()?;
+            HciEvent::InquiryResult {
+                results: InquiryResults::new(reader.rest(), count, false)?,
+            }
+        }
+        ev::INQUIRY_RESULT_WITH_RSSI => {
+            let count = reader.u8()?;
+            HciEvent::InquiryResultWithRssi {
+                results: InquiryResults::new(reader.rest(), count, true)?,
+            }
+        }
+        ev::EXTENDED_INQUIRY_RESULT => {
+            let _num_responses = reader.u8()?;
+            let addr = reader.addr()?;
+            let page_scan_repetition_mode = reader.u8()?;
+            let _reserved = reader.u8()?;
+            HciEvent::ExtendedInquiryResult {
+                addr,
+                page_scan_repetition_mode,
+                class_of_device: reader.class_of_device()?,
+                clock_offset: reader.u16()?,
+                rssi: reader.u8()? as i8,
+                eir: reader.rest(),
+            }
+        }
+        ev::CONNECTION_COMPLETE => HciEvent::ConnectionComplete {
+            status: reader.status()?,
+            handle: reader.handle()?,
+            addr: reader.addr()?,
+            link_type: reader.u8()?,
+            encryption_enabled: reader.u8()? != 0,
+        },
+        ev::CONNECTION_REQUEST => HciEvent::ConnectionRequest {
+            addr: reader.addr()?,
+            class_of_device: reader.class_of_device()?,
+            link_type: reader.u8()?,
+        },
+        ev::DISCONNECTION_COMPLETE => HciEvent::DisconnectionComplete {
+            status: reader.status()?,
+            handle: reader.handle()?,
+            reason: reader.status()?,
+        },
+        ev::AUTHENTICATION_COMPLETE => HciEvent::AuthenticationComplete {
+            status: reader.status()?,
+            handle: reader.handle()?,
+        },
+        ev::REMOTE_NAME_REQUEST_COMPLETE => {
+            let status = reader.status()?;
+            let addr = reader.addr()?;
+            let raw = reader.rest();
+            let raw = if raw.len() > 248 { &raw[..248] } else { raw };
+            let name = match raw.iter().position(|byte| *byte == 0) {
+                Some(end) => &raw[..end],
+                None => raw,
+            };
+            HciEvent::RemoteNameRequestComplete { status, addr, name }
+        }
+        ev::ENCRYPTION_CHANGE => HciEvent::EncryptionChange {
+            status: reader.status()?,
+            handle: reader.handle()?,
+            enabled: reader.u8()? != 0,
+            key_size: None,
+        },
+        ev::ENCRYPTION_CHANGE_V2 => HciEvent::EncryptionChange {
+            status: reader.status()?,
+            handle: reader.handle()?,
+            enabled: reader.u8()? != 0,
+            key_size: Some(reader.u8()?),
+        },
+        ev::READ_REMOTE_SUPPORTED_FEATURES_COMPLETE => {
+            HciEvent::ReadRemoteSupportedFeaturesComplete {
+                status: reader.status()?,
+                handle: reader.handle()?,
+                features: reader.array()?,
+            }
+        }
+        ev::READ_REMOTE_EXTENDED_FEATURES_COMPLETE => {
+            HciEvent::ReadRemoteExtendedFeaturesComplete {
+                status: reader.status()?,
+                handle: reader.handle()?,
+                page_number: reader.u8()?,
+                max_page_number: reader.u8()?,
+                features: reader.array()?,
+            }
+        }
+        ev::READ_REMOTE_VERSION_INFORMATION_COMPLETE => {
+            HciEvent::ReadRemoteVersionInformationComplete {
+                status: reader.status()?,
+                handle: reader.handle()?,
+                version: reader.u8()?,
+                manufacturer: reader.u16()?,
+                subversion: reader.u16()?,
+            }
+        }
+        ev::ROLE_CHANGE => {
+            let status = reader.status()?;
+            let addr = reader.addr()?;
+            let raw_role = reader.u8()?;
+            let new_role = Role::from_hci(raw_role).ok_or(Error::Malformed)?;
+            HciEvent::RoleChange {
+                status,
+                addr,
+                new_role,
+            }
+        }
+        ev::COMMAND_COMPLETE => HciEvent::CommandComplete {
+            num_hci_command_packets: reader.u8()?,
+            opcode: reader.u16()?,
+            return_params: reader.rest(),
+        },
+        ev::COMMAND_STATUS => HciEvent::CommandStatus {
+            status: reader.status()?,
+            num_hci_command_packets: reader.u8()?,
+            opcode: reader.u16()?,
+        },
+        ev::NUMBER_OF_COMPLETED_PACKETS => {
+            let count = reader.u8()?;
+            HciEvent::NumberOfCompletedPackets {
+                handles: CompletedPackets::new(reader.rest(), count)?,
+            }
+        }
+        ev::LINK_KEY_REQUEST => HciEvent::LinkKeyRequest {
+            addr: reader.addr()?,
+        },
+        ev::LINK_KEY_NOTIFICATION => {
+            let addr = reader.addr()?;
+            let key = LinkKey::new(reader.array()?);
+            let raw_type = reader.u8()?;
+            let key_type = LinkKeyType::from_hci(raw_type).ok_or(Error::Malformed)?;
+            HciEvent::LinkKeyNotification {
+                addr,
+                key,
+                key_type,
+            }
+        }
+        ev::PIN_CODE_REQUEST => HciEvent::PinCodeRequest {
+            addr: reader.addr()?,
+        },
+        ev::IO_CAPABILITY_REQUEST => HciEvent::IoCapabilityRequest {
+            addr: reader.addr()?,
+        },
+        ev::IO_CAPABILITY_RESPONSE => HciEvent::IoCapabilityResponse {
+            addr: reader.addr()?,
+            io_capability: reader.u8()?,
+            oob_data_present: reader.u8()?,
+            authentication_requirements: reader.u8()?,
+        },
+        ev::USER_CONFIRMATION_REQUEST => HciEvent::UserConfirmationRequest {
+            addr: reader.addr()?,
+            numeric_value: reader.u32()?,
+        },
+        ev::USER_PASSKEY_REQUEST => HciEvent::UserPasskeyRequest {
+            addr: reader.addr()?,
+        },
+        ev::REMOTE_OOB_DATA_REQUEST => HciEvent::RemoteOobDataRequest {
+            addr: reader.addr()?,
+        },
+        ev::SIMPLE_PAIRING_COMPLETE => HciEvent::SimplePairingComplete {
+            status: reader.status()?,
+            addr: reader.addr()?,
+        },
+        ev::USER_PASSKEY_NOTIFICATION => HciEvent::UserPasskeyNotification {
+            addr: reader.addr()?,
+            passkey: reader.u32()?,
+        },
+        ev::KEYPRESS_NOTIFICATION => HciEvent::KeypressNotification {
+            addr: reader.addr()?,
+            notification_type: reader.u8()?,
+        },
+        ev::HARDWARE_ERROR => HciEvent::HardwareError { code: reader.u8()? },
+        ev::DATA_BUFFER_OVERFLOW => HciEvent::DataBufferOverflow {
+            link_type: reader.u8()?,
+        },
+        ev::FLUSH_OCCURRED => HciEvent::FlushOccurred {
+            handle: reader.handle()?,
+        },
+        _ => return Ok(None),
+    };
+
+    Ok(Some(event))
+}
+
+struct Reader<'a> {
+    data: &'a [u8],
+}
+
+impl<'a> Reader<'a> {
+    fn new(data: &'a [u8]) -> Self {
+        Self { data }
+    }
+
+    fn take(&mut self, len: usize) -> Result<&'a [u8], Error> {
+        if self.data.len() < len {
+            return Err(Error::Malformed);
+        }
+
+        let (taken, rest) = self.data.split_at(len);
+        self.data = rest;
+        Ok(taken)
+    }
+
+    fn u8(&mut self) -> Result<u8, Error> {
+        Ok(self.take(1)?[0])
+    }
+
+    fn u16(&mut self) -> Result<u16, Error> {
+        let bytes = self.take(2)?;
+        Ok(u16::from_le_bytes([bytes[0], bytes[1]]))
+    }
+
+    fn u32(&mut self) -> Result<u32, Error> {
+        let bytes = self.take(4)?;
+        Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+    }
+
+    fn array<const N: usize>(&mut self) -> Result<[u8; N], Error> {
+        let bytes = self.take(N)?;
+        let mut array = [0u8; N];
+        array.copy_from_slice(bytes);
+        Ok(array)
+    }
+
+    fn status(&mut self) -> Result<Status, Error> {
+        Ok(Status::new(self.u8()?))
+    }
+
+    fn handle(&mut self) -> Result<ConnHandle, Error> {
+        Ok(ConnHandle::from_bits(self.u16()?))
+    }
+
+    fn addr(&mut self) -> Result<BdAddr, Error> {
+        Ok(BdAddr::new(self.array()?))
+    }
+
+    fn class_of_device(&mut self) -> Result<ClassOfDevice, Error> {
+        Ok(ClassOfDevice::from_hci_bytes(self.array()?))
+    }
+
+    fn rest(&mut self) -> &'a [u8] {
+        let rest = self.data;
+        self.data = &[];
+        rest
+    }
+}
+
+/// Returns whether an IO capability value is known to this core.
+pub const fn is_known_io_capability(value: u8) -> bool {
+    IoCapabilities::from_hci(value).is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn command_complete_parses_return_params() {
+        let params = [0x01, 0x03, 0x0c, 0x00];
+        let event = parse(codes::event_code::COMMAND_COMPLETE, &params)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            event,
+            HciEvent::CommandComplete {
+                num_hci_command_packets: 1,
+                opcode: codes::op::RESET,
+                return_params: &[0x00],
+            }
+        );
+    }
+
+    #[test]
+    fn command_complete_rejects_truncated_header() {
+        let params = [0x01, 0x03];
+        assert_eq!(
+            parse(codes::event_code::COMMAND_COMPLETE, &params),
+            Err(Error::Malformed)
+        );
+    }
+
+    #[test]
+    fn command_status_parses() {
+        let params = [0x00, 0x01, 0x01, 0x04];
+        let event = parse(codes::event_code::COMMAND_STATUS, &params)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            event,
+            HciEvent::CommandStatus {
+                status: Status::SUCCESS,
+                num_hci_command_packets: 1,
+                opcode: codes::op::INQUIRY,
+            }
+        );
+    }
+
+    #[test]
+    fn inquiry_result_iterates_records() {
+        let params = [
+            0x02, // count
+            1, 2, 3, 4, 5, 6, 0x01, 0x00, 0x34, 0x12, 0x00, 0x78, 0x56, //
+            7, 8, 9, 10, 11, 12, 0x02, 0x00, 0x78, 0x56, 0x00, 0x34, 0x12,
+        ];
+        let event = parse(codes::event_code::INQUIRY_RESULT, &params)
+            .unwrap()
+            .unwrap();
+        let HciEvent::InquiryResult { mut results } = event else {
+            panic!("wrong event");
+        };
+        assert_eq!(results.len(), 2);
+        let first = results.next().unwrap();
+        let second = results.next().unwrap();
+        assert_eq!(first.addr, BdAddr::new([1, 2, 3, 4, 5, 6]));
+        assert_eq!(first.class_of_device.raw(), 0x1234);
+        assert_eq!(first.clock_offset, 0x5678);
+        assert_eq!(second.addr, BdAddr::new([7, 8, 9, 10, 11, 12]));
+        assert_eq!(second.rssi, None);
+    }
+
+    #[test]
+    fn inquiry_result_with_rssi() {
+        let params = [
+            0x01, 1, 2, 3, 4, 5, 6, 0x01, 0x00, 0x34, 0x12, 0x00, 0x78, 0x56, 0xbc,
+        ];
+        let event = parse(codes::event_code::INQUIRY_RESULT_WITH_RSSI, &params)
+            .unwrap()
+            .unwrap();
+        let HciEvent::InquiryResultWithRssi { results } = event else {
+            panic!("wrong event");
+        };
+        let record = results.into_iter().next().unwrap();
+        assert_eq!(record.rssi, Some(-68));
+    }
+
+    #[test]
+    fn inquiry_result_rejects_short_record() {
+        let params = [0x01, 1, 2, 3];
+        assert_eq!(
+            parse(codes::event_code::INQUIRY_RESULT, &params),
+            Err(Error::Malformed)
+        );
+    }
+
+    #[test]
+    fn extended_inquiry_result_parses_eir() {
+        let params = [
+            0x01, 1, 2, 3, 4, 5, 6, 0x01, 0x00, 0x34, 0x12, 0x00, 0x78, 0x56, 0xbc, 0x02, 0x01,
+            0x06,
+        ];
+        let event = parse(codes::event_code::EXTENDED_INQUIRY_RESULT, &params)
+            .unwrap()
+            .unwrap();
+        let HciEvent::ExtendedInquiryResult { eir, rssi, .. } = event else {
+            panic!("wrong event");
+        };
+        assert_eq!(rssi, -68);
+        assert_eq!(eir, &[0x02, 0x01, 0x06]);
+    }
+
+    #[test]
+    fn number_of_completed_packets_iterates() {
+        let params = [0x02, 0x01, 0x00, 0x03, 0x00, 0x02, 0x00, 0x01, 0x00];
+        let event = parse(codes::event_code::NUMBER_OF_COMPLETED_PACKETS, &params)
+            .unwrap()
+            .unwrap();
+        let HciEvent::NumberOfCompletedPackets { mut handles } = event else {
+            panic!("wrong event");
+        };
+        let first = handles.next().unwrap();
+        let second = handles.next().unwrap();
+        assert_eq!(first, (ConnHandle::new(1).unwrap(), 3));
+        assert_eq!(second, (ConnHandle::new(2).unwrap(), 1));
+    }
+
+    #[test]
+    fn remote_name_is_nul_terminated() {
+        let mut params = [0u8; 255];
+        params[..7].copy_from_slice(&[0x00, 1, 2, 3, 4, 5, 6]);
+        params[7..12].copy_from_slice(b"phone");
+        let event = parse(codes::event_code::REMOTE_NAME_REQUEST_COMPLETE, &params)
+            .unwrap()
+            .unwrap();
+        let HciEvent::RemoteNameRequestComplete { name, .. } = event else {
+            panic!("wrong event");
+        };
+        assert_eq!(name, b"phone");
+    }
+
+    #[test]
+    fn unknown_events_are_ignored() {
+        assert_eq!(parse(0xfe, &[1, 2, 3]), Ok(None));
+    }
+
+    #[test]
+    fn extra_trailing_bytes_are_accepted() {
+        let params = [0x00, 0x01, 0x01, 0x04, 0xff, 0xff];
+        assert!(parse(codes::event_code::COMMAND_STATUS, &params).is_ok());
+    }
+
+    #[test]
+    fn hardware_error_parses() {
+        let event = parse(codes::event_code::HARDWARE_ERROR, &[0x42])
+            .unwrap()
+            .unwrap();
+        assert_eq!(event, HciEvent::HardwareError { code: 0x42 });
+    }
+}

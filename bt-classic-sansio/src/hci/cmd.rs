@@ -1,0 +1,704 @@
+//! Typed HCI commands and their wire encoding.
+
+use heapless::String;
+
+use crate::addr::{BdAddr, ClassOfDevice, ConnHandle, IoCapabilities, LinkKey, PinCode, Role};
+use crate::error::Error;
+use crate::hci::codes::{self, Status};
+
+/// Scan enable modes for the `Write Scan Enable` command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[repr(u8)]
+pub enum ScanEnable {
+    /// Neither inquiry nor page scan.
+    None = 0x00,
+    /// Inquiry scan only.
+    Inquiry = 0x01,
+    /// Page scan only.
+    Page = 0x02,
+    /// Inquiry and page scan.
+    Both = 0x03,
+}
+
+impl ScanEnable {
+    /// Returns the HCI parameter value.
+    pub const fn to_hci(self) -> u8 {
+        self as u8
+    }
+}
+
+/// A typed HCI command supported by the core.
+///
+/// Commands carry fixed-size inline parameter storage. This keeps
+/// `poll_command` allocation-free; the largest variants are the local-name and
+/// PIN commands.
+#[allow(clippy::large_enum_variant)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Command {
+    /// Reset the controller.
+    Reset,
+    /// Read the local HCI/LMP version information.
+    ReadLocalVersionInformation,
+    /// Read the local BD_ADDR.
+    ReadBdAddr,
+    /// Read the controller ACL/SCO buffer sizes and packet counts.
+    ReadBufferSize,
+    /// Read the local supported LMP feature bits.
+    ReadLocalSupportedFeatures,
+    /// Set the page-0 event mask.
+    SetEventMask(u64),
+    /// Set the page-2 event mask.
+    SetEventMaskPage2(u64),
+    /// Write the local device name.
+    WriteLocalName(String<248>),
+    /// Write the Class of Device.
+    WriteClassOfDevice(ClassOfDevice),
+    /// Set inquiry/page scan enable.
+    WriteScanEnable(ScanEnable),
+    /// Set the page timeout, in baseband slots.
+    WritePageTimeout(u16),
+    /// Set the connection accept timeout, in baseband slots.
+    WriteConnectionAcceptTimeout(u16),
+    /// Enable or disable Secure Simple Pairing mode.
+    WriteSimplePairingMode(bool),
+    /// Set Secure Connections host support.
+    WriteSecureConnectionsHostSupport(bool),
+    /// Set the legacy authentication enable policy.
+    WriteAuthenticationEnable(bool),
+    /// Configure controller-to-host flow control.
+    SetControllerToHostFlowControl(u8),
+    /// Configure the host's ACL/SCO buffer sizes.
+    HostBufferSize {
+        /// Host ACL data packet length.
+        acl_mtu: u16,
+        /// Host synchronous data packet length.
+        sco_mtu: u8,
+        /// Total host ACL data packets.
+        acl_packets: u16,
+        /// Total host synchronous data packets.
+        sco_packets: u16,
+    },
+    /// Start an inquiry.
+    Inquiry {
+        /// Inquiry Access Code LAP.
+        lap: u32,
+        /// Inquiry duration in units of 1.28 seconds.
+        duration: u8,
+        /// Maximum number of responses, or zero for unlimited.
+        max_responses: u8,
+    },
+    /// Cancel an active inquiry.
+    InquiryCancel,
+    /// Request the remote device name.
+    RemoteNameRequest {
+        /// Remote address.
+        addr: BdAddr,
+        /// Page scan repetition mode.
+        page_scan_repetition_mode: u8,
+        /// Clock offset.
+        clock_offset: u16,
+    },
+    /// Cancel an outstanding remote name request.
+    RemoteNameRequestCancel(BdAddr),
+    /// Create an ACL connection.
+    CreateConnection {
+        /// Remote address.
+        addr: BdAddr,
+        /// Packet type mask.
+        packet_type: u16,
+        /// Page scan repetition mode.
+        page_scan_repetition_mode: u8,
+        /// Clock offset.
+        clock_offset: u16,
+        /// Whether a role switch is allowed.
+        allow_role_switch: bool,
+    },
+    /// Cancel an outstanding create-connection procedure.
+    CreateConnectionCancel(BdAddr),
+    /// Accept an incoming connection request.
+    AcceptConnectionRequest {
+        /// Remote address.
+        addr: BdAddr,
+        /// Requested local role.
+        role: Role,
+    },
+    /// Reject an incoming connection request.
+    RejectConnectionRequest {
+        /// Remote address.
+        addr: BdAddr,
+        /// Rejection reason.
+        reason: Status,
+    },
+    /// Disconnect an ACL link.
+    Disconnect {
+        /// Connection handle.
+        handle: ConnHandle,
+        /// Disconnect reason.
+        reason: Status,
+    },
+    /// Read the remote supported features.
+    ReadRemoteSupportedFeatures(ConnHandle),
+    /// Read a page of remote extended features.
+    ReadRemoteExtendedFeatures {
+        /// Connection handle.
+        handle: ConnHandle,
+        /// Feature page number.
+        page_number: u8,
+    },
+    /// Read the remote version information.
+    ReadRemoteVersionInformation(ConnHandle),
+    /// Read the remote clock offset.
+    ReadClockOffset(ConnHandle),
+    /// Discover the current role.
+    RoleDiscovery(ConnHandle),
+    /// Request authentication of an ACL link.
+    AuthenticationRequested(ConnHandle),
+    /// Enable or disable link encryption.
+    SetConnectionEncryption {
+        /// Connection handle.
+        handle: ConnHandle,
+        /// Whether encryption should be enabled.
+        enable: bool,
+    },
+    /// Reply to a link key request.
+    LinkKeyRequestReply {
+        /// Remote address.
+        addr: BdAddr,
+        /// Stored link key.
+        key: LinkKey,
+    },
+    /// Reject a link key request.
+    LinkKeyRequestNegativeReply(BdAddr),
+    /// Reply to a legacy PIN code request.
+    PinCodeRequestReply {
+        /// Remote address.
+        addr: BdAddr,
+        /// PIN code.
+        pin: PinCode,
+    },
+    /// Reject a legacy PIN code request.
+    PinCodeRequestNegativeReply(BdAddr),
+    /// Reply to an IO capability request.
+    IoCapabilityRequestReply {
+        /// Remote address.
+        addr: BdAddr,
+        /// Local IO capabilities.
+        io_capability: IoCapabilities,
+        /// OOB data present flags.
+        oob_data_present: u8,
+        /// Authentication requirements.
+        authentication_requirements: u8,
+    },
+    /// Reject an IO capability request.
+    IoCapabilityRequestNegativeReply {
+        /// Remote address.
+        addr: BdAddr,
+        /// Rejection reason.
+        reason: Status,
+    },
+    /// Confirm a numeric comparison.
+    UserConfirmationRequestReply(BdAddr),
+    /// Reject a numeric comparison.
+    UserConfirmationRequestNegativeReply(BdAddr),
+    /// Reply to a passkey request.
+    UserPasskeyRequestReply {
+        /// Remote address.
+        addr: BdAddr,
+        /// Passkey value.
+        passkey: u32,
+    },
+    /// Reject a passkey request.
+    UserPasskeyRequestNegativeReply(BdAddr),
+    /// Reply to a remote OOB data request.
+    RemoteOobDataRequestReply {
+        /// Remote address.
+        addr: BdAddr,
+        /// OOB data C.
+        c: [u8; 16],
+        /// OOB data R.
+        r: [u8; 16],
+    },
+    /// Reject a remote OOB data request.
+    RemoteOobDataRequestNegativeReply(BdAddr),
+}
+
+impl Command {
+    /// Returns the 16-bit HCI opcode.
+    pub const fn opcode(&self) -> u16 {
+        match self {
+            Self::Reset => codes::op::RESET,
+            Self::ReadLocalVersionInformation => codes::op::READ_LOCAL_VERSION_INFORMATION,
+            Self::ReadBdAddr => codes::op::READ_BD_ADDR,
+            Self::ReadBufferSize => codes::op::READ_BUFFER_SIZE,
+            Self::ReadLocalSupportedFeatures => codes::op::READ_LOCAL_SUPPORTED_FEATURES,
+            Self::SetEventMask(_) => codes::op::SET_EVENT_MASK,
+            Self::SetEventMaskPage2(_) => codes::op::SET_EVENT_MASK_PAGE_2,
+            Self::WriteLocalName(_) => codes::op::WRITE_LOCAL_NAME,
+            Self::WriteClassOfDevice(_) => codes::op::WRITE_CLASS_OF_DEVICE,
+            Self::WriteScanEnable(_) => codes::op::WRITE_SCAN_ENABLE,
+            Self::WritePageTimeout(_) => codes::op::WRITE_PAGE_TIMEOUT,
+            Self::WriteConnectionAcceptTimeout(_) => codes::op::WRITE_CONNECTION_ACCEPT_TIMEOUT,
+            Self::WriteSimplePairingMode(_) => codes::op::WRITE_SIMPLE_PAIRING_MODE,
+            Self::WriteSecureConnectionsHostSupport(_) => {
+                codes::op::WRITE_SECURE_CONNECTIONS_HOST_SUPPORT
+            }
+            Self::WriteAuthenticationEnable(_) => codes::op::WRITE_AUTHENTICATION_ENABLE,
+            Self::SetControllerToHostFlowControl(_) => {
+                codes::op::SET_CONTROLLER_TO_HOST_FLOW_CONTROL
+            }
+            Self::HostBufferSize { .. } => codes::op::HOST_BUFFER_SIZE,
+            Self::Inquiry { .. } => codes::op::INQUIRY,
+            Self::InquiryCancel => codes::op::INQUIRY_CANCEL,
+            Self::RemoteNameRequest { .. } => codes::op::REMOTE_NAME_REQUEST,
+            Self::RemoteNameRequestCancel(_) => codes::op::REMOTE_NAME_REQUEST_CANCEL,
+            Self::CreateConnection { .. } => codes::op::CREATE_CONNECTION,
+            Self::CreateConnectionCancel(_) => codes::op::CREATE_CONNECTION_CANCEL,
+            Self::AcceptConnectionRequest { .. } => codes::op::ACCEPT_CONNECTION_REQUEST,
+            Self::RejectConnectionRequest { .. } => codes::op::REJECT_CONNECTION_REQUEST,
+            Self::Disconnect { .. } => codes::op::DISCONNECT,
+            Self::ReadRemoteSupportedFeatures(_) => codes::op::READ_REMOTE_SUPPORTED_FEATURES,
+            Self::ReadRemoteExtendedFeatures { .. } => codes::op::READ_REMOTE_EXTENDED_FEATURES,
+            Self::ReadRemoteVersionInformation(_) => codes::op::READ_REMOTE_VERSION_INFORMATION,
+            Self::ReadClockOffset(_) => codes::op::READ_CLOCK_OFFSET,
+            Self::RoleDiscovery(_) => codes::op::ROLE_DISCOVERY,
+            Self::AuthenticationRequested(_) => codes::op::AUTHENTICATION_REQUESTED,
+            Self::SetConnectionEncryption { .. } => codes::op::SET_CONNECTION_ENCRYPTION,
+            Self::LinkKeyRequestReply { .. } => codes::op::LINK_KEY_REQUEST_REPLY,
+            Self::LinkKeyRequestNegativeReply(_) => codes::op::LINK_KEY_REQUEST_NEGATIVE_REPLY,
+            Self::PinCodeRequestReply { .. } => codes::op::PIN_CODE_REQUEST_REPLY,
+            Self::PinCodeRequestNegativeReply(_) => codes::op::PIN_CODE_REQUEST_NEGATIVE_REPLY,
+            Self::IoCapabilityRequestReply { .. } => codes::op::IO_CAPABILITY_REQUEST_REPLY,
+            Self::IoCapabilityRequestNegativeReply { .. } => {
+                codes::op::IO_CAPABILITY_REQUEST_NEGATIVE_REPLY
+            }
+            Self::UserConfirmationRequestReply(_) => codes::op::USER_CONFIRMATION_REQUEST_REPLY,
+            Self::UserConfirmationRequestNegativeReply(_) => {
+                codes::op::USER_CONFIRMATION_REQUEST_NEGATIVE_REPLY
+            }
+            Self::UserPasskeyRequestReply { .. } => codes::op::USER_PASSKEY_REQUEST_REPLY,
+            Self::UserPasskeyRequestNegativeReply(_) => {
+                codes::op::USER_PASSKEY_REQUEST_NEGATIVE_REPLY
+            }
+            Self::RemoteOobDataRequestReply { .. } => codes::op::REMOTE_OOB_DATA_REQUEST_REPLY,
+            Self::RemoteOobDataRequestNegativeReply(_) => {
+                codes::op::REMOTE_OOB_DATA_REQUEST_NEGATIVE_REPLY
+            }
+        }
+    }
+
+    /// Returns the total encoded packet length, including the 3-byte HCI
+    /// command header.
+    pub const fn encoded_len(&self) -> usize {
+        3 + self.parameter_len()
+    }
+
+    /// Returns the parameter length.
+    pub const fn parameter_len(&self) -> usize {
+        match self {
+            Self::Reset
+            | Self::ReadLocalVersionInformation
+            | Self::ReadBdAddr
+            | Self::ReadBufferSize
+            | Self::ReadLocalSupportedFeatures
+            | Self::InquiryCancel => 0,
+
+            Self::SetEventMask(_) | Self::SetEventMaskPage2(_) => 8,
+            Self::WriteLocalName(_) => 248,
+            Self::WriteClassOfDevice(_) => 3,
+            Self::WriteScanEnable(_)
+            | Self::WriteSimplePairingMode(_)
+            | Self::WriteSecureConnectionsHostSupport(_)
+            | Self::WriteAuthenticationEnable(_)
+            | Self::SetControllerToHostFlowControl(_) => 1,
+            Self::WritePageTimeout(_) | Self::WriteConnectionAcceptTimeout(_) => 2,
+            Self::HostBufferSize { .. } => 7,
+            Self::Inquiry { .. } => 5,
+            Self::RemoteNameRequest { .. } => 10,
+            Self::RemoteNameRequestCancel(_) | Self::CreateConnectionCancel(_) => 6,
+            Self::CreateConnection { .. } => 13,
+            Self::AcceptConnectionRequest { .. } | Self::RejectConnectionRequest { .. } => 7,
+            Self::Disconnect { .. } => 3,
+            Self::ReadRemoteSupportedFeatures(_)
+            | Self::ReadRemoteVersionInformation(_)
+            | Self::ReadClockOffset(_)
+            | Self::RoleDiscovery(_)
+            | Self::AuthenticationRequested(_) => 2,
+            Self::ReadRemoteExtendedFeatures { .. } => 3,
+            Self::SetConnectionEncryption { .. } => 3,
+            Self::LinkKeyRequestReply { .. } => 22,
+            Self::LinkKeyRequestNegativeReply(_)
+            | Self::UserConfirmationRequestReply(_)
+            | Self::UserConfirmationRequestNegativeReply(_)
+            | Self::UserPasskeyRequestNegativeReply(_)
+            | Self::RemoteOobDataRequestNegativeReply(_) => 6,
+            Self::PinCodeRequestReply { .. } => 23,
+            Self::PinCodeRequestNegativeReply(_) => 6,
+            Self::IoCapabilityRequestReply { .. } => 9,
+            Self::IoCapabilityRequestNegativeReply { .. } => 7,
+            Self::UserPasskeyRequestReply { .. } => 10,
+            Self::RemoteOobDataRequestReply { .. } => 38,
+        }
+    }
+
+    /// Encodes the complete HCI command packet into `out`.
+    ///
+    /// Returns the number of bytes written, including the opcode and parameter
+    /// length header.
+    pub fn encode(&self, out: &mut [u8]) -> Result<usize, Error> {
+        let len = self.encoded_len();
+        if out.len() < len {
+            return Err(Error::BufferTooSmall);
+        }
+
+        let opcode = self.opcode();
+        out[0..2].copy_from_slice(&opcode.to_le_bytes());
+        out[2] = self.parameter_len() as u8;
+
+        let mut writer = Writer {
+            out: &mut out[3..len],
+            pos: 0,
+        };
+        self.encode_parameters(&mut writer)?;
+        debug_assert_eq!(writer.pos, self.parameter_len());
+        Ok(len)
+    }
+
+    fn encode_parameters(&self, out: &mut Writer<'_>) -> Result<(), Error> {
+        match self {
+            Self::Reset
+            | Self::ReadLocalVersionInformation
+            | Self::ReadBdAddr
+            | Self::ReadBufferSize
+            | Self::ReadLocalSupportedFeatures
+            | Self::InquiryCancel => {}
+            Self::SetEventMask(mask) | Self::SetEventMaskPage2(mask) => out.u64(*mask)?,
+            Self::WriteLocalName(name) => {
+                out.bytes(name.as_bytes())?;
+                out.zeros(248 - name.len())?;
+            }
+            Self::WriteClassOfDevice(cod) => out.bytes(&cod.to_hci_bytes())?,
+            Self::WriteScanEnable(mode) => out.u8(mode.to_hci())?,
+            Self::WritePageTimeout(timeout) | Self::WriteConnectionAcceptTimeout(timeout) => {
+                out.u16(*timeout)?;
+            }
+            Self::WriteSimplePairingMode(enabled)
+            | Self::WriteSecureConnectionsHostSupport(enabled)
+            | Self::WriteAuthenticationEnable(enabled) => out.u8(u8::from(*enabled))?,
+            Self::SetControllerToHostFlowControl(mode) => out.u8(*mode)?,
+            Self::HostBufferSize {
+                acl_mtu,
+                sco_mtu,
+                acl_packets,
+                sco_packets,
+            } => {
+                out.u16(*acl_mtu)?;
+                out.u8(*sco_mtu)?;
+                out.u16(*acl_packets)?;
+                out.u16(*sco_packets)?;
+            }
+            Self::Inquiry {
+                lap,
+                duration,
+                max_responses,
+            } => {
+                let lap = lap.to_le_bytes();
+                out.bytes(&lap[..3])?;
+                out.u8(*duration)?;
+                out.u8(*max_responses)?;
+            }
+            Self::RemoteNameRequest {
+                addr,
+                page_scan_repetition_mode,
+                clock_offset,
+            } => {
+                out.addr(*addr)?;
+                out.u8(*page_scan_repetition_mode)?;
+                out.u8(0)?;
+                out.u16(*clock_offset)?;
+            }
+            Self::RemoteNameRequestCancel(addr) => out.addr(*addr)?,
+            Self::CreateConnection {
+                addr,
+                packet_type,
+                page_scan_repetition_mode,
+                clock_offset,
+                allow_role_switch,
+            } => {
+                out.addr(*addr)?;
+                out.u16(*packet_type)?;
+                out.u8(*page_scan_repetition_mode)?;
+                out.u8(0)?;
+                out.u16(*clock_offset)?;
+                out.u8(u8::from(*allow_role_switch))?;
+            }
+            Self::CreateConnectionCancel(addr) => out.addr(*addr)?,
+            Self::AcceptConnectionRequest { addr, role } => {
+                out.addr(*addr)?;
+                out.u8(role.to_hci())?;
+            }
+            Self::RejectConnectionRequest { addr, reason } => {
+                out.addr(*addr)?;
+                out.u8(reason.raw())?;
+            }
+            Self::Disconnect { handle, reason } => {
+                out.u16(handle.raw())?;
+                out.u8(reason.raw())?;
+            }
+            Self::ReadRemoteSupportedFeatures(handle)
+            | Self::ReadRemoteVersionInformation(handle)
+            | Self::ReadClockOffset(handle)
+            | Self::RoleDiscovery(handle)
+            | Self::AuthenticationRequested(handle) => out.u16(handle.raw())?,
+            Self::ReadRemoteExtendedFeatures {
+                handle,
+                page_number,
+            } => {
+                out.u16(handle.raw())?;
+                out.u8(*page_number)?;
+            }
+            Self::SetConnectionEncryption { handle, enable } => {
+                out.u16(handle.raw())?;
+                out.u8(u8::from(*enable))?;
+            }
+            Self::LinkKeyRequestReply { addr, key } => {
+                out.addr(*addr)?;
+                out.bytes(key.as_bytes())?;
+            }
+            Self::LinkKeyRequestNegativeReply(addr) => out.addr(*addr)?,
+            Self::PinCodeRequestReply { addr, pin } => {
+                out.addr(*addr)?;
+                out.u8(pin.len() as u8)?;
+                out.bytes(pin.as_bytes())?;
+                out.zeros(PinCode::MAX_LEN - pin.len())?;
+            }
+            Self::PinCodeRequestNegativeReply(addr) => out.addr(*addr)?,
+            Self::IoCapabilityRequestReply {
+                addr,
+                io_capability,
+                oob_data_present,
+                authentication_requirements,
+            } => {
+                out.addr(*addr)?;
+                out.u8(io_capability.to_hci())?;
+                out.u8(*oob_data_present)?;
+                out.u8(*authentication_requirements)?;
+            }
+            Self::IoCapabilityRequestNegativeReply { addr, reason } => {
+                out.addr(*addr)?;
+                out.u8(reason.raw())?;
+            }
+            Self::UserConfirmationRequestReply(addr)
+            | Self::UserConfirmationRequestNegativeReply(addr)
+            | Self::UserPasskeyRequestNegativeReply(addr)
+            | Self::RemoteOobDataRequestNegativeReply(addr) => out.addr(*addr)?,
+            Self::UserPasskeyRequestReply { addr, passkey } => {
+                out.addr(*addr)?;
+                out.u32(*passkey)?;
+            }
+            Self::RemoteOobDataRequestReply { addr, c, r } => {
+                out.addr(*addr)?;
+                out.bytes(c)?;
+                out.bytes(r)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+struct Writer<'a> {
+    out: &'a mut [u8],
+    pos: usize,
+}
+
+impl Writer<'_> {
+    fn u8(&mut self, value: u8) -> Result<(), Error> {
+        self.bytes(&[value])
+    }
+
+    fn u16(&mut self, value: u16) -> Result<(), Error> {
+        self.bytes(&value.to_le_bytes())
+    }
+
+    fn u32(&mut self, value: u32) -> Result<(), Error> {
+        self.bytes(&value.to_le_bytes())
+    }
+
+    fn u64(&mut self, value: u64) -> Result<(), Error> {
+        self.bytes(&value.to_le_bytes())
+    }
+
+    fn addr(&mut self, addr: BdAddr) -> Result<(), Error> {
+        self.bytes(&addr.octets())
+    }
+
+    fn bytes(&mut self, bytes: &[u8]) -> Result<(), Error> {
+        let end = self
+            .pos
+            .checked_add(bytes.len())
+            .ok_or(Error::BufferTooSmall)?;
+        let target = self
+            .out
+            .get_mut(self.pos..end)
+            .ok_or(Error::BufferTooSmall)?;
+        target.copy_from_slice(bytes);
+        self.pos = end;
+        Ok(())
+    }
+
+    fn zeros(&mut self, count: usize) -> Result<(), Error> {
+        let end = self.pos.checked_add(count).ok_or(Error::BufferTooSmall)?;
+        let target = self
+            .out
+            .get_mut(self.pos..end)
+            .ok_or(Error::BufferTooSmall)?;
+        target.fill(0);
+        self.pos = end;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn encoded<'a>(command: &Command, buffer: &'a mut [u8]) -> &'a [u8] {
+        let len = command.encode(buffer).unwrap();
+        &buffer[..len]
+    }
+
+    #[test]
+    fn reset_encoding() {
+        let mut buffer = [0u8; 8];
+        assert_eq!(encoded(&Command::Reset, &mut buffer), &[0x03, 0x0c, 0x00]);
+    }
+
+    #[test]
+    fn write_scan_enable_encoding() {
+        let mut buffer = [0u8; 8];
+        assert_eq!(
+            encoded(&Command::WriteScanEnable(ScanEnable::Both), &mut buffer),
+            &[0x1a, 0x0c, 0x01, 0x03]
+        );
+    }
+
+    #[test]
+    fn inquiry_encoding() {
+        let mut buffer = [0u8; 16];
+        let command = Command::Inquiry {
+            lap: 0x9e8b33,
+            duration: 0x08,
+            max_responses: 0,
+        };
+        assert_eq!(
+            encoded(&command, &mut buffer),
+            &[0x01, 0x04, 0x05, 0x33, 0x8b, 0x9e, 0x08, 0x00]
+        );
+    }
+
+    #[test]
+    fn create_connection_encoding() {
+        let mut buffer = [0u8; 32];
+        let command = Command::CreateConnection {
+            addr: BdAddr::new([0x06, 0x05, 0x04, 0x03, 0x02, 0x01]),
+            packet_type: 0xcc18,
+            page_scan_repetition_mode: 0x01,
+            clock_offset: 0x1234,
+            allow_role_switch: true,
+        };
+        assert_eq!(
+            encoded(&command, &mut buffer),
+            &[
+                0x05, 0x04, 0x0d, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01, 0x18, 0xcc, 0x01, 0x00, 0x34,
+                0x12, 0x01,
+            ]
+        );
+    }
+
+    #[test]
+    fn local_name_is_null_padded() {
+        let mut name = String::new();
+        name.push_str("hi").unwrap();
+        let mut buffer = [0u8; 260];
+        let packet = encoded(&Command::WriteLocalName(name), &mut buffer);
+        assert_eq!(packet[0..2], [0x13, 0x0c]);
+        assert_eq!(packet[2], 248);
+        assert_eq!(&packet[3..5], b"hi");
+        assert!(packet[5..].iter().all(|byte| *byte == 0));
+    }
+
+    #[test]
+    fn link_key_reply_encoding() {
+        let mut buffer = [0u8; 32];
+        let command = Command::LinkKeyRequestReply {
+            addr: BdAddr::new([1, 2, 3, 4, 5, 6]),
+            key: LinkKey::new([0xaa; 16]),
+        };
+        let packet = encoded(&command, &mut buffer);
+        assert_eq!(packet[0..2], [0x0b, 0x04]);
+        assert_eq!(packet[2], 22);
+        assert_eq!(&packet[3..9], &[1, 2, 3, 4, 5, 6]);
+        assert_eq!(&packet[9..25], &[0xaa; 16]);
+    }
+
+    #[test]
+    fn pin_reply_encoding_pads_pin() {
+        let mut buffer = [0u8; 32];
+        let command = Command::PinCodeRequestReply {
+            addr: BdAddr::new([1, 2, 3, 4, 5, 6]),
+            pin: PinCode::new(b"1234").unwrap(),
+        };
+        let packet = encoded(&command, &mut buffer);
+        assert_eq!(packet[0..2], [0x0d, 0x04]);
+        assert_eq!(packet[2], 23);
+        assert_eq!(packet[9], 4);
+        assert_eq!(&packet[10..14], b"1234");
+        assert!(packet[14..].iter().all(|byte| *byte == 0));
+    }
+
+    #[test]
+    fn buffer_too_small_is_reported() {
+        let mut buffer = [0u8; 2];
+        assert_eq!(
+            Command::Reset.encode(&mut buffer),
+            Err(Error::BufferTooSmall)
+        );
+    }
+
+    #[test]
+    fn opcode_and_lengths_are_consistent() {
+        let commands = [
+            Command::Reset,
+            Command::ReadLocalVersionInformation,
+            Command::ReadBdAddr,
+            Command::ReadBufferSize,
+            Command::ReadLocalSupportedFeatures,
+            Command::SetEventMask(0),
+            Command::SetEventMaskPage2(0),
+            Command::WriteLocalName(String::new()),
+            Command::WriteClassOfDevice(ClassOfDevice::UNSPECIFIED),
+            Command::WriteScanEnable(ScanEnable::None),
+            Command::WritePageTimeout(0),
+            Command::WriteConnectionAcceptTimeout(0),
+            Command::WriteSimplePairingMode(false),
+            Command::WriteSecureConnectionsHostSupport(false),
+            Command::WriteAuthenticationEnable(false),
+            Command::SetControllerToHostFlowControl(0),
+            Command::HostBufferSize {
+                acl_mtu: 0,
+                sco_mtu: 0,
+                acl_packets: 0,
+                sco_packets: 0,
+            },
+            Command::InquiryCancel,
+        ];
+
+        for command in commands {
+            let mut buffer = [0u8; 259];
+            let len = command.encode(&mut buffer).unwrap();
+            assert_eq!(len, command.encoded_len());
+            assert_eq!(u16::from_le_bytes([buffer[0], buffer[1]]), command.opcode());
+            assert_eq!(usize::from(buffer[2]), command.parameter_len());
+        }
+    }
+}
