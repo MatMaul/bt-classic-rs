@@ -6,11 +6,15 @@ use heapless::Vec;
 use crate::addr::{BdAddr, ClassOfDevice, ConnHandle, Role};
 use crate::gap::{
     ConnectionInfo, DEVICE_NAME_MAX, DeviceInfo, Eir, MAX_EIR_LEN, RemoteFeatures, RemoteVersion,
+    SecurityState,
 };
 use crate::time::Instant;
 
 /// Maximum number of cached devices.
 pub(crate) const MAX_DEVICES: usize = 16;
+
+/// Maximum number of security requests awaiting an application reply.
+pub(crate) const MAX_PENDING_SECURITY: usize = 8;
 
 /// Maximum length of a raw remote-name result, in octets.
 const MAX_REMOTE_NAME_LEN: usize = 248;
@@ -97,6 +101,48 @@ impl RemoteNameResult {
     }
 }
 
+/// A security procedure running on an established connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SecurityProcedure {
+    /// `Authentication Requested` is outstanding.
+    Authenticate {
+        /// Host-side safety deadline.
+        deadline: Instant,
+    },
+    /// `Set Connection Encryption` is outstanding.
+    Encrypt {
+        /// Requested encryption state.
+        enable: bool,
+        /// Host-side safety deadline.
+        deadline: Instant,
+    },
+}
+
+impl SecurityProcedure {
+    pub const fn deadline(self) -> Instant {
+        match self {
+            Self::Authenticate { deadline } | Self::Encrypt { deadline, .. } => deadline,
+        }
+    }
+}
+
+/// The kind of controller security request awaiting an application reply.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SecurityRequestKind {
+    LinkKey,
+    PinCode,
+    IoCapability,
+    UserConfirmation,
+    UserPasskey,
+}
+
+/// A controller security request awaiting an application reply.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PendingSecurityRequest {
+    pub addr: BdAddr,
+    pub kind: SecurityRequestKind,
+}
+
 /// A stage of the post-connection link information procedure.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LinkInfoStage {
@@ -118,6 +164,11 @@ pub(crate) struct Connection {
     pub addr: BdAddr,
     pub role: Role,
     pub encryption_enabled: bool,
+    pub security: SecurityState,
+    pub security_procedure: Option<SecurityProcedure>,
+    pub remote_io_capability: Option<u8>,
+    pub remote_oob_data_present: u8,
+    pub remote_authentication_requirements: u8,
     pub features: Option<[u8; 8]>,
     pub extended_features: [Option<[u8; 8]>; 2],
     pub max_feature_page: u8,
@@ -137,6 +188,7 @@ impl Connection {
             addr: self.addr,
             role: self.role,
             encryption_enabled: self.encryption_enabled,
+            security: self.security,
             features: self.features.map(|page0| RemoteFeatures {
                 page0,
                 page1: self.extended_features[1],
@@ -218,6 +270,7 @@ pub(crate) struct GapState<const MAX_CONNECTIONS: usize> {
     pub pending_incoming: Vec<PendingIncoming, MAX_CONNECTIONS>,
     pub pending_remote_name: Option<PendingRemoteName>,
     pub remote_name_result: RemoteNameResult,
+    pub pending_security: Vec<PendingSecurityRequest, MAX_PENDING_SECURITY>,
     pub connections: [Option<Connection>; MAX_CONNECTIONS],
     pub devices: [Option<DeviceEntry>; MAX_DEVICES],
 }
@@ -230,6 +283,7 @@ impl<const MAX_CONNECTIONS: usize> GapState<MAX_CONNECTIONS> {
             pending_incoming: Vec::new(),
             pending_remote_name: None,
             remote_name_result: RemoteNameResult::new(),
+            pending_security: Vec::new(),
             connections: core::array::from_fn(|_| None),
             devices: core::array::from_fn(|_| None),
         }
@@ -315,6 +369,81 @@ impl<const MAX_CONNECTIONS: usize> GapState<MAX_CONNECTIONS> {
             .iter()
             .position(|pending| pending.addr == addr)?;
         Some(self.pending_incoming.swap_remove(index))
+    }
+
+    // ---- security requests ----
+
+    /// Records a controller security request awaiting an application reply.
+    ///
+    /// A repeated request for the same address and kind replaces the existing
+    /// entry; the table is bounded and drops the new entry when full.
+    pub fn push_security_request(&mut self, request: PendingSecurityRequest) {
+        if let Some(existing) = self
+            .pending_security
+            .iter_mut()
+            .find(|pending| pending.addr == request.addr && pending.kind == request.kind)
+        {
+            *existing = request;
+            return;
+        }
+        let _ = self.pending_security.push(request);
+    }
+
+    /// Returns the pending request for `addr` of `kind`, without removing it.
+    pub fn security_request(
+        &self,
+        addr: BdAddr,
+        kind: SecurityRequestKind,
+    ) -> Option<&PendingSecurityRequest> {
+        self.pending_security
+            .iter()
+            .find(|pending| pending.addr == addr && pending.kind == kind)
+    }
+
+    /// Removes and returns the pending request for `addr` of `kind`.
+    pub fn take_security_request(
+        &mut self,
+        addr: BdAddr,
+        kind: SecurityRequestKind,
+    ) -> Option<PendingSecurityRequest> {
+        let index = self
+            .pending_security
+            .iter()
+            .position(|pending| pending.addr == addr && pending.kind == kind)?;
+        Some(self.pending_security.swap_remove(index))
+    }
+
+    /// Removes and returns any pending request for `addr`.
+    pub fn take_any_security_request(&mut self, addr: BdAddr) -> Option<PendingSecurityRequest> {
+        let index = self
+            .pending_security
+            .iter()
+            .position(|pending| pending.addr == addr)?;
+        Some(self.pending_security.swap_remove(index))
+    }
+
+    /// Drops every pending request for `addr` (for example on disconnection).
+    pub fn remove_security_requests(&mut self, addr: BdAddr) {
+        self.pending_security.retain(|pending| pending.addr != addr);
+    }
+
+    /// Returns the earliest security procedure deadline.
+    pub fn security_deadline(&self) -> Option<Instant> {
+        self.connections
+            .iter()
+            .flatten()
+            .filter_map(|connection| {
+                connection
+                    .security_procedure
+                    .map(SecurityProcedure::deadline)
+            })
+            .reduce(|current, deadline| {
+                if Instant::reached(deadline, current) {
+                    current
+                } else {
+                    deadline
+                }
+            })
     }
 
     // ---- device cache ----
@@ -487,6 +616,11 @@ mod tests {
             addr: addr(1),
             role: Role::Central,
             encryption_enabled: false,
+            security: SecurityState::NONE,
+            security_procedure: None,
+            remote_io_capability: None,
+            remote_oob_data_present: 0,
+            remote_authentication_requirements: 0,
             features: None,
             extended_features: [None; 2],
             max_feature_page: 0,

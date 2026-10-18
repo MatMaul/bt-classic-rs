@@ -30,6 +30,8 @@ pub enum Error {
     Unsupported,
     /// The requested connection, channel, or procedure does not exist.
     NotFound,
+    /// The link does not satisfy the security requirements of the operation.
+    InsufficientSecurity,
     /// A procedure timed out.
     Timeout,
 }
@@ -47,6 +49,7 @@ impl fmt::Display for Error {
             Self::AlreadyInitialized => "stack is already initialized",
             Self::Unsupported => "unsupported operation",
             Self::NotFound => "not found",
+            Self::InsufficientSecurity => "insufficient link security",
             Self::Timeout => "timed out",
         };
         f.write_str(text)

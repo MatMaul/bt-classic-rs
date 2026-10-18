@@ -15,6 +15,7 @@ use super::{
 };
 use crate::addr::ConnHandle;
 use crate::error::Error;
+use crate::gap::{SecurityRequirements, SecurityState};
 use crate::hci::{PbFlag, Status};
 use crate::time::{Duration, Instant};
 
@@ -56,6 +57,11 @@ pub(crate) enum L2capEvent {
     RxOverrun {
         handle: ConnHandle,
         cid: Option<ChannelId>,
+    },
+    SecurityRequired {
+        handle: ConnHandle,
+        psm: u16,
+        requirements: SecurityRequirements,
     },
 }
 
@@ -184,6 +190,7 @@ impl RxPdu {
 /// Per-connection L2CAP state.
 struct ConnectionState {
     handle: ConnHandle,
+    security: SecurityState,
     next_identifier: u8,
     pending: Option<PendingRequest>,
     signal_rx: Vec<u8, MAX_PDU>,
@@ -196,6 +203,7 @@ impl ConnectionState {
     fn new(handle: ConnHandle) -> Self {
         Self {
             handle,
+            security: SecurityState::NONE,
             next_identifier: 1,
             pending: None,
             signal_rx: Vec::new(),
@@ -335,6 +343,29 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             .map(|entry| entry.policy)
     }
 
+    /// Returns the security requirements registered for `psm`.
+    pub(crate) fn psm_security(&self, psm: u16) -> Option<SecurityRequirements> {
+        self.psm_policy(psm).map(|policy| policy.security)
+    }
+
+    /// Updates the cached security state used for the PSM security check.
+    pub(crate) fn set_security(&mut self, handle: ConnHandle, security: SecurityState) {
+        if let Some(index) = self.connection_index(handle) {
+            if let Some(connection) = self.connections[index].as_mut() {
+                connection.security = security;
+            }
+        }
+    }
+
+    /// Returns the cached security state for a connection.
+    pub(crate) fn connection_security(&self, handle: ConnHandle) -> Option<SecurityState> {
+        self.connections
+            .iter()
+            .flatten()
+            .find(|connection| connection.handle == handle)
+            .map(|connection| connection.security)
+    }
+
     fn local_mtu_for_psm(&self, psm: u16) -> u16 {
         self.psm_policy(psm)
             .map(|policy| self.clamp_mtu(policy.mtu))
@@ -381,6 +412,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
 
         let policy = PsmPolicy {
             auto_accept: policy.auto_accept,
+            security: policy.security,
             mtu: self.clamp_mtu(policy.mtu),
         };
 
@@ -411,6 +443,16 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             .is_some_and(|conn| conn.pending.is_some())
         {
             return Err(Error::WouldBlock);
+        }
+
+        if let Some(requirements) = self.psm_security(psm) {
+            let security = self.connections[conn_index]
+                .as_ref()
+                .map(|connection| connection.security)
+                .unwrap_or(SecurityState::NONE);
+            if !requirements.is_satisfied_by(security) {
+                return Err(Error::InsufficientSecurity);
+            }
         }
 
         let channel_index = self.free_channel_slot().ok_or(Error::NoResources)?;
@@ -1484,12 +1526,15 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         }
         let psm = signal::read_u16(command.data, 0)?;
         let source_cid = signal::read_u16(command.data, 2)?;
-        let handle = self.connections[conn_index]
-            .as_ref()
-            .ok_or(Error::NotFound)?
-            .handle;
+        let (handle, security) = {
+            let connection = self.connections[conn_index]
+                .as_ref()
+                .ok_or(Error::NotFound)?;
+            (connection.handle, connection.security)
+        };
+        let policy = self.psm_policy(psm);
 
-        let reject = if !Self::valid_psm(psm) || self.psm_policy(psm).is_none() {
+        let reject = if !Self::valid_psm(psm) || policy.is_none() {
             Some(ConnectionResult::PsmNotSupported)
         } else if ChannelId::new(source_cid).is_none() {
             Some(ConnectionResult::InvalidSourceCid)
@@ -1508,6 +1553,28 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
 
         if let Some(result) = reject {
             let response = response_data(0, source_cid, result.as_raw(), 0);
+            self.send_response(
+                conn_index,
+                command.identifier,
+                code::CONNECTION_RESPONSE,
+                &response,
+            )?;
+            return Ok(());
+        }
+
+        let policy = policy.ok_or(Error::InvalidParameter)?;
+        let authorization_blocks_auto_accept = policy.auto_accept && policy.security.authorization;
+        if !policy.security.is_satisfied_by(security) || authorization_blocks_auto_accept {
+            emit(
+                effects,
+                L2capEvent::SecurityRequired {
+                    handle,
+                    psm,
+                    requirements: policy.security,
+                },
+            );
+            let response =
+                response_data(0, source_cid, ConnectionResult::SecurityBlock.as_raw(), 0);
             self.send_response(
                 conn_index,
                 command.identifier,
@@ -1547,7 +1614,6 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             )?;
             return Ok(());
         };
-        let policy = self.psm_policy(psm).ok_or(Error::InvalidParameter)?;
         let local_mtu = self.clamp_mtu(policy.mtu);
         let deadline = now.wrapping_add(self.rtx);
 

@@ -21,7 +21,8 @@
 | M1 — HCI codec and Stack core | Complete |
 | M2 — GAP connectivity and discovery | Complete |
 | M3 — L2CAP basic mode | Complete |
-| M4–M8 | Planned |
+| M4 — GAP security | Complete |
+| M5–M8 | Planned |
 
 Implemented now:
 
@@ -36,6 +37,7 @@ Implemented now:
 - Outbound connect/cancel, inbound accept/reject, auto-accept policy, disconnect cleanup, and host-side safety timeouts.
 - Post-connection remote feature/version discovery and role tracking.
 - L2CAP signaling (connection, configuration, disconnection, echo, and information requests), dynamic channel allocation, a bounded PSM registry, symmetric configuration, ACL segmentation/reassembly, application data events, TX backpressure, per-handle ACL accounting, and signaling timeouts.
+- GAP security state per connection, link-key request/reply/notification, Secure Simple Pairing (IO capability, numeric comparison, passkey, OOB, completion), legacy PIN pairing, authentication/encryption commands and events, per-PSM security requirements, and redacted secret values.
 - A scripted fake HCI controller and tests for initialization, failures, timeouts, malformed events, event overflow, ACL credits, fragmentation, inquiry, names, connection, cancellation, and disconnection.
 - A two-stack simulated ACL link with a 27-byte ACL MTU for L2CAP open/configure/data/close scenarios, including rejection, overrun, and timeout paths.
 
@@ -44,8 +46,8 @@ Current deviations and notes:
 - Tests live in `bt-classic-tests/` (integration tests plus the fake controller); unit tests remain alongside their modules in the library crate.
 - `Stack::queue_acl()` is exposed as a low-level M1 API for ACL flow-control tests and adapter use. L2CAP uses its own channel TX path so SDUs can be segmented without an intermediate ACL-sized copy; applications should normally use the higher-level L2CAP or profile APIs.
 - ACL completed-packet accounting is global with per-connection tracking on each `Connection`; reports for unknown handles are counted and exposed through `unknown_completed_packets()`.
-- The application `Event` enum now carries the M1/M2 variants plus `L2capChannelRequest`, `L2capChannelOpened`, `L2capData`, `L2capChannelClosed`, `L2capTxReady`, and `RxOverrun`. Security and SDP variants are added with their owning milestones.
-- `gap` and `l2cap` implement their milestones; `sdp` remains a skeleton until M5.
+- The application `Event` enum now carries the M1–M4 variants, including the L2CAP channel/data events and the security request/completion events. SDP variants are added with M5.
+- `gap`, `l2cap`, and the security procedures implement their milestones; `sdp` remains a skeleton until M5.
 - The device cache holds 16 entries and stores names up to 64 octets and EIR up to 240 octets. Cache slots referenced by unconsumed events are never evicted; if every slot is pinned, the new discovery result is dropped rather than corrupting a pending event.
 - Initialization treats `Set Event Mask Page 2`, security setup, and controller-to-host flow-control setup as optional where the controller reports an unsupported command/feature. Required init stages abort with `Event::InitFailed`.
 
@@ -1425,6 +1427,8 @@ Implementation notes:
 
 ### M4 — GAP security
 
+**Status:** Complete.
+
 - Security state tracking per connection.
 - Link key request/reply and notification events.
 - SSP IO capability, confirmation, passkey, OOB, and completion flows.
@@ -1434,6 +1438,15 @@ Implementation notes:
 - Tests: successful/failed pairing, confirmation/passkey paths, encryption state, key request before connection, redacted logging.
 
 **Done when:** scripted SSP and legacy pairing flows complete through the public API; no key material is logged; security failures are reported deterministically.
+
+Implementation notes:
+
+- `gap::security` defines `SecurityState`, `SecurityRequirements`, and redacted `OobData`. Each connection carries its security snapshot; `ConnectionInfo` exposes it and `Stack::security(handle)` returns it directly.
+- `Link Key Request`, `PIN Code Request`, `IO Capability Request`, `User Confirmation Request`, and `User Passkey Request` are recorded as bounded pending requests and surfaced as events. Replies are validated against the pending request kind, and `reject_pairing` selects the matching negative reply.
+- `IO Capability Request` can be answered automatically from `SecurityConfig`; `Remote OOB Data Request` is answered from configured OOB data or rejected automatically. `Link Key Notification`, `IO Capability Response`, and `Keypress Notification` are handled without storing link keys.
+- `Simple Pairing Complete` and `Authentication Complete` update `authenticated`/`mitm_protected` and emit `AuthenticationComplete`; `Encryption Change` (v1/v2) updates `encrypted`/`key_size` and emits `EncryptionChanged`. Authentication and encryption procedures have configurable host-side timeouts and report `HOST_TIMEOUT` deterministically.
+- `PsmPolicy` carries `SecurityRequirements`. Inbound requests that do not satisfy them receive a Security Block response plus `SecurityRequired`; outbound `l2cap_connect` returns `Error::InsufficientSecurity` and emits the same event. The link security snapshot is mirrored into L2CAP on every change.
+- Secret values are redacted in `Debug`/`defmt`: `LinkKey`, `PinCode`, `OobData`, and passkeys surfaced in events. The stack never persists link keys.
 
 ### M5 — SDP
 

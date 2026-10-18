@@ -6,7 +6,8 @@
 #![allow(dead_code)]
 
 use bt_classic_sansio::{
-    BdAddr, ClassOfDevice, ConnHandle, DefaultStack, Event, Instant, Role, Status,
+    BdAddr, ClassOfDevice, ConnHandle, DefaultStack, Event, Instant, LinkKey, LinkKeyType, Role,
+    Status,
     hci::codes::{self, op},
 };
 
@@ -419,6 +420,229 @@ impl FakeController {
         params.extend_from_slice(&addr.octets());
         params.push(role.to_hci());
         self.event(stack, now, codes::event_code::ROLE_CHANGE, &params);
+    }
+
+    /// Sends a `Link Key Request` event.
+    pub fn link_key_request(&self, stack: &mut DefaultStack, now: Instant, addr: BdAddr) {
+        self.event(
+            stack,
+            now,
+            codes::event_code::LINK_KEY_REQUEST,
+            &addr.octets(),
+        );
+    }
+
+    /// Sends a `Link Key Notification` event.
+    pub fn link_key_notification(
+        &self,
+        stack: &mut DefaultStack,
+        now: Instant,
+        addr: BdAddr,
+        key: &LinkKey,
+        key_type: LinkKeyType,
+    ) {
+        let mut params = Vec::with_capacity(23);
+        params.extend_from_slice(&addr.octets());
+        params.extend_from_slice(key.as_bytes());
+        params.push(key_type.to_hci());
+        self.event(
+            stack,
+            now,
+            codes::event_code::LINK_KEY_NOTIFICATION,
+            &params,
+        );
+    }
+
+    /// Sends a `PIN Code Request` event.
+    pub fn pin_code_request(&self, stack: &mut DefaultStack, now: Instant, addr: BdAddr) {
+        self.event(
+            stack,
+            now,
+            codes::event_code::PIN_CODE_REQUEST,
+            &addr.octets(),
+        );
+    }
+
+    /// Sends an `IO Capability Request` event.
+    pub fn io_capability_request(&self, stack: &mut DefaultStack, now: Instant, addr: BdAddr) {
+        self.event(
+            stack,
+            now,
+            codes::event_code::IO_CAPABILITY_REQUEST,
+            &addr.octets(),
+        );
+    }
+
+    /// Sends an `IO Capability Response` event.
+    pub fn io_capability_response(
+        &self,
+        stack: &mut DefaultStack,
+        now: Instant,
+        addr: BdAddr,
+        io_capability: u8,
+        oob_data_present: u8,
+        authentication_requirements: u8,
+    ) {
+        let mut params = Vec::with_capacity(9);
+        params.extend_from_slice(&addr.octets());
+        params.push(io_capability);
+        params.push(oob_data_present);
+        params.push(authentication_requirements);
+        self.event(
+            stack,
+            now,
+            codes::event_code::IO_CAPABILITY_RESPONSE,
+            &params,
+        );
+    }
+
+    /// Sends a `User Confirmation Request` event.
+    pub fn user_confirmation_request(
+        &self,
+        stack: &mut DefaultStack,
+        now: Instant,
+        addr: BdAddr,
+        numeric_value: u32,
+    ) {
+        let mut params = Vec::with_capacity(10);
+        params.extend_from_slice(&addr.octets());
+        params.extend_from_slice(&numeric_value.to_le_bytes());
+        self.event(
+            stack,
+            now,
+            codes::event_code::USER_CONFIRMATION_REQUEST,
+            &params,
+        );
+    }
+
+    /// Sends a `User Passkey Request` event.
+    pub fn user_passkey_request(&self, stack: &mut DefaultStack, now: Instant, addr: BdAddr) {
+        self.event(
+            stack,
+            now,
+            codes::event_code::USER_PASSKEY_REQUEST,
+            &addr.octets(),
+        );
+    }
+
+    /// Sends a `User Passkey Notification` event.
+    pub fn user_passkey_notification(
+        &self,
+        stack: &mut DefaultStack,
+        now: Instant,
+        addr: BdAddr,
+        passkey: u32,
+    ) {
+        let mut params = Vec::with_capacity(10);
+        params.extend_from_slice(&addr.octets());
+        params.extend_from_slice(&passkey.to_le_bytes());
+        self.event(
+            stack,
+            now,
+            codes::event_code::USER_PASSKEY_NOTIFICATION,
+            &params,
+        );
+    }
+
+    /// Sends a `Remote OOB Data Request` event.
+    pub fn remote_oob_data_request(&self, stack: &mut DefaultStack, now: Instant, addr: BdAddr) {
+        self.event(
+            stack,
+            now,
+            codes::event_code::REMOTE_OOB_DATA_REQUEST,
+            &addr.octets(),
+        );
+    }
+
+    /// Sends a `Simple Pairing Complete` event.
+    pub fn simple_pairing_complete(
+        &self,
+        stack: &mut DefaultStack,
+        now: Instant,
+        status: Status,
+        addr: BdAddr,
+    ) {
+        let mut params = Vec::with_capacity(7);
+        params.push(status.raw());
+        params.extend_from_slice(&addr.octets());
+        self.event(
+            stack,
+            now,
+            codes::event_code::SIMPLE_PAIRING_COMPLETE,
+            &params,
+        );
+    }
+
+    /// Sends an `Authentication Complete` event.
+    pub fn authentication_complete(
+        &self,
+        stack: &mut DefaultStack,
+        now: Instant,
+        status: Status,
+        handle: ConnHandle,
+    ) {
+        let mut params = Vec::with_capacity(3);
+        params.push(status.raw());
+        params.extend_from_slice(&handle.raw().to_le_bytes());
+        self.event(
+            stack,
+            now,
+            codes::event_code::AUTHENTICATION_COMPLETE,
+            &params,
+        );
+    }
+
+    /// Sends a version 1 `Encryption Change` event.
+    pub fn encryption_change(
+        &self,
+        stack: &mut DefaultStack,
+        now: Instant,
+        status: Status,
+        handle: ConnHandle,
+        enabled: bool,
+    ) {
+        let mut params = Vec::with_capacity(4);
+        params.push(status.raw());
+        params.extend_from_slice(&handle.raw().to_le_bytes());
+        params.push(u8::from(enabled));
+        self.event(stack, now, codes::event_code::ENCRYPTION_CHANGE, &params);
+    }
+
+    /// Sends a version 2 `Encryption Change` event with a key size.
+    pub fn encryption_change_v2(
+        &self,
+        stack: &mut DefaultStack,
+        now: Instant,
+        status: Status,
+        handle: ConnHandle,
+        enabled: bool,
+        key_size: u8,
+    ) {
+        let mut params = Vec::with_capacity(5);
+        params.push(status.raw());
+        params.extend_from_slice(&handle.raw().to_le_bytes());
+        params.push(u8::from(enabled));
+        params.push(key_size);
+        self.event(stack, now, codes::event_code::ENCRYPTION_CHANGE_V2, &params);
+    }
+
+    /// Sends a `Keypress Notification` event.
+    pub fn keypress_notification(
+        &self,
+        stack: &mut DefaultStack,
+        now: Instant,
+        addr: BdAddr,
+        notification_type: u8,
+    ) {
+        let mut params = Vec::with_capacity(7);
+        params.extend_from_slice(&addr.octets());
+        params.push(notification_type);
+        self.event(
+            stack,
+            now,
+            codes::event_code::KEYPRESS_NOTIFICATION,
+            &params,
+        );
     }
 
     /// Drives the stack through initialization, answering every command with a

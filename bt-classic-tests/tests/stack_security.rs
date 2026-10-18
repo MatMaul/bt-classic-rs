@@ -1,0 +1,598 @@
+mod support;
+
+use bt_classic_sansio::{
+    BdAddr, ChannelState, ConnHandle, DefaultStack, Error, Event, Instant, IoCapabilities, LinkKey,
+    LinkKeyType, OobData, PbFlag, PsmPolicy, SecurityRequirements, SecurityState, StackConfig,
+    Status, hci::codes::op,
+};
+use support::fake_controller::FakeController;
+
+const PEER: BdAddr = BdAddr::new([0x99, 0x88, 0x77, 0x66, 0x55, 0x44]);
+const PSM: u16 = 0x1001;
+const SIGNALING_CID: u16 = 0x0001;
+
+fn initialized(controller: &FakeController, config: StackConfig, now: Instant) -> DefaultStack {
+    let mut stack = DefaultStack::new(config);
+    stack.init(now);
+    controller.run_until_ready(&mut stack, now).unwrap();
+    stack
+}
+
+/// Injects an ACL connection and completes the post-connection link-information
+/// sequence. Pending application events are drained.
+fn establish_link(
+    stack: &mut DefaultStack,
+    controller: &FakeController,
+    now: Instant,
+    handle: ConnHandle,
+    peer: BdAddr,
+) {
+    controller.connection_complete(stack, now, Status::SUCCESS, handle, peer, 0x01, false);
+
+    for _ in 0..8 {
+        let commands = controller.poll_commands(stack);
+        if commands.is_empty() {
+            break;
+        }
+        for command in commands {
+            match command.opcode {
+                op::READ_REMOTE_SUPPORTED_FEATURES => {
+                    controller.command_status(stack, now, command.opcode, Status::SUCCESS);
+                    controller.read_remote_supported_features_complete(
+                        stack,
+                        now,
+                        Status::SUCCESS,
+                        handle,
+                        [0x11; 8],
+                    );
+                }
+                op::READ_REMOTE_EXTENDED_FEATURES => {
+                    controller.command_status(stack, now, command.opcode, Status::SUCCESS);
+                    controller.read_remote_extended_features_complete(
+                        stack,
+                        now,
+                        Status::SUCCESS,
+                        handle,
+                        0,
+                        0,
+                        [0x22; 8],
+                    );
+                }
+                op::READ_REMOTE_VERSION_INFORMATION => {
+                    controller.command_status(stack, now, command.opcode, Status::SUCCESS);
+                    controller.read_remote_version_information_complete(
+                        stack,
+                        now,
+                        Status::SUCCESS,
+                        handle,
+                        0x0b,
+                        0x000f,
+                        0x1234,
+                    );
+                }
+                other => panic!("unexpected link-info opcode 0x{other:04x}"),
+            }
+        }
+    }
+
+    while stack.poll_event().is_some() {}
+}
+
+fn poll_one(stack: &mut DefaultStack) -> bt_classic_sansio::hci::Command {
+    stack.poll_command().expect("expected an HCI command")
+}
+
+fn encode(command: &bt_classic_sansio::hci::Command) -> Vec<u8> {
+    let mut packet = [0u8; 259];
+    let len = command.encode(&mut packet).unwrap();
+    packet[..len].to_vec()
+}
+
+fn l2cap_connection_request(identifier: u8, psm: u16, source_cid: u16) -> Vec<u8> {
+    let payload = [
+        psm.to_le_bytes()[0],
+        psm.to_le_bytes()[1],
+        source_cid.to_le_bytes()[0],
+        source_cid.to_le_bytes()[1],
+    ];
+    let mut signal = Vec::new();
+    signal.push(0x02); // Connection Request
+    signal.push(identifier);
+    signal.extend_from_slice(&(payload.len() as u16).to_le_bytes());
+    signal.extend_from_slice(&payload);
+
+    let mut pdu = Vec::new();
+    pdu.extend_from_slice(&(signal.len() as u16).to_le_bytes());
+    pdu.extend_from_slice(&SIGNALING_CID.to_le_bytes());
+    pdu.extend_from_slice(&signal);
+    pdu
+}
+
+#[test]
+fn link_key_request_before_connection_is_answered_and_notified() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized(&controller, StackConfig::default(), now);
+
+    // The controller may request a key while a connection is still being set
+    // up, before this stack has a connection table entry.
+    controller.link_key_request(&mut stack, now, PEER);
+    assert_eq!(
+        stack.poll_event(),
+        Some(Event::LinkKeyRequest { addr: PEER })
+    );
+
+    let key = LinkKey::new([0x5a; 16]);
+    stack.reply_link_key(PEER, &key).unwrap();
+    let command = poll_one(&mut stack);
+    assert_eq!(command.opcode(), op::LINK_KEY_REQUEST_REPLY);
+    let packet = encode(&command);
+    assert_eq!(&packet[3..9], &PEER.octets());
+    assert_eq!(&packet[9..25], key.as_bytes());
+
+    // A duplicate reply is rejected deterministically.
+    assert_eq!(stack.reply_link_key(PEER, &key), Err(Error::NotFound));
+
+    controller.link_key_notification(
+        &mut stack,
+        now,
+        PEER,
+        &key,
+        LinkKeyType::AuthenticatedCombination,
+    );
+    match stack.poll_event().unwrap() {
+        Event::LinkKeyNotification {
+            addr,
+            key: reported,
+            key_type,
+        } => {
+            assert_eq!(addr, PEER);
+            assert_eq!(reported.as_bytes(), key.as_bytes());
+            assert_eq!(key_type, LinkKeyType::AuthenticatedCombination);
+            // The key must never appear in debug output.
+            let text = std::format!(
+                "{:?}",
+                Event::LinkKeyNotification {
+                    addr,
+                    key: reported,
+                    key_type,
+                }
+            );
+            assert!(!text.contains("5a"), "{text}");
+            assert!(text.contains("LinkKey(***)"), "{text}");
+        }
+        other => panic!("expected LinkKeyNotification, got {other:?}"),
+    }
+}
+
+#[test]
+fn link_key_request_can_be_rejected() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized(&controller, StackConfig::default(), now);
+
+    controller.link_key_request(&mut stack, now, PEER);
+    assert_eq!(
+        stack.poll_event(),
+        Some(Event::LinkKeyRequest { addr: PEER })
+    );
+
+    stack
+        .reject_pairing(PEER, Status::PIN_OR_KEY_MISSING)
+        .unwrap();
+    assert_eq!(
+        poll_one(&mut stack).opcode(),
+        op::LINK_KEY_REQUEST_NEGATIVE_REPLY
+    );
+    assert_eq!(
+        stack.reject_pairing(PEER, Status::PIN_OR_KEY_MISSING),
+        Err(Error::NotFound)
+    );
+}
+
+#[test]
+fn legacy_pin_and_authentication_update_security_state() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized(&controller, StackConfig::default(), now);
+    let handle = ConnHandle::new(1).unwrap();
+    establish_link(&mut stack, &controller, now, handle, PEER);
+
+    controller.pin_code_request(&mut stack, now, PEER);
+    assert_eq!(
+        stack.poll_event(),
+        Some(Event::PinCodeRequest { addr: PEER })
+    );
+
+    stack.reply_pin(PEER, b"1234").unwrap();
+    let command = poll_one(&mut stack);
+    assert_eq!(command.opcode(), op::PIN_CODE_REQUEST_REPLY);
+    let packet = encode(&command);
+    assert_eq!(&packet[3..9], &PEER.octets());
+    assert_eq!(packet[9], 4);
+    assert_eq!(&packet[10..14], b"1234");
+    assert!(packet[14..].iter().all(|byte| *byte == 0));
+
+    // An over-long PIN is rejected without consuming the request.
+    controller.pin_code_request(&mut stack, now, PEER);
+    assert_eq!(
+        stack.poll_event(),
+        Some(Event::PinCodeRequest { addr: PEER })
+    );
+    assert_eq!(
+        stack.reply_pin(PEER, &[0u8; 17]),
+        Err(Error::InvalidParameter)
+    );
+    assert!(stack.reply_pin(PEER, b"0000").is_ok());
+
+    controller.authentication_complete(&mut stack, now, Status::SUCCESS, handle);
+    assert_eq!(
+        stack.poll_event(),
+        Some(Event::AuthenticationComplete {
+            handle: Some(handle),
+            addr: PEER,
+            status: Status::SUCCESS,
+        })
+    );
+    assert!(stack.security(handle).unwrap().authenticated);
+
+    // A failed re-authentication clears the authenticated state.
+    controller.authentication_complete(&mut stack, now, Status::AUTHENTICATION_FAILURE, handle);
+    assert_eq!(
+        stack.poll_event(),
+        Some(Event::AuthenticationComplete {
+            handle: Some(handle),
+            addr: PEER,
+            status: Status::AUTHENTICATION_FAILURE,
+        })
+    );
+    assert!(!stack.security(handle).unwrap().authenticated);
+}
+
+#[test]
+fn ssp_numeric_comparison_flow_completes() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let config = StackConfig {
+        security: bt_classic_sansio::SecurityConfig::new()
+            .with_io_capability(IoCapabilities::KeyboardDisplay)
+            .with_authentication_requirements(bt_classic_sansio::AUTH_REQUIREMENT_MITM),
+        ..StackConfig::default()
+    };
+    let mut stack = initialized(&controller, config, now);
+    let handle = ConnHandle::new(2).unwrap();
+    establish_link(&mut stack, &controller, now, handle, PEER);
+
+    controller.io_capability_request(&mut stack, now, PEER);
+    assert_eq!(
+        stack.poll_event(),
+        Some(Event::IoCapabilityRequest { addr: PEER })
+    );
+    stack
+        .reply_io_capability(PEER, IoCapabilities::KeyboardDisplay)
+        .unwrap();
+    let command = poll_one(&mut stack);
+    assert_eq!(command.opcode(), op::IO_CAPABILITY_REQUEST_REPLY);
+    let packet = encode(&command);
+    assert_eq!(&packet[3..9], &PEER.octets());
+    assert_eq!(packet[9], IoCapabilities::KeyboardDisplay.to_hci());
+    assert_eq!(packet[10], 0); // OOB data present
+    assert_eq!(packet[11], bt_classic_sansio::AUTH_REQUIREMENT_MITM);
+    controller.command_complete(&mut stack, now, command.opcode(), &[Status::SUCCESS.raw()]);
+
+    controller.io_capability_response(&mut stack, now, PEER, 0x02, 0x00, 0x02);
+
+    controller.user_confirmation_request(&mut stack, now, PEER, 123456);
+    assert_eq!(
+        stack.poll_event(),
+        Some(Event::UserConfirmationRequest {
+            addr: PEER,
+            numeric_value: 123456,
+        })
+    );
+    stack.reply_user_confirmation(PEER, true).unwrap();
+    let command = poll_one(&mut stack);
+    assert_eq!(command.opcode(), op::USER_CONFIRMATION_REQUEST_REPLY);
+    controller.command_complete(&mut stack, now, command.opcode(), &[Status::SUCCESS.raw()]);
+
+    controller.simple_pairing_complete(&mut stack, now, Status::SUCCESS, PEER);
+    assert_eq!(
+        stack.poll_event(),
+        Some(Event::AuthenticationComplete {
+            handle: Some(handle),
+            addr: PEER,
+            status: Status::SUCCESS,
+        })
+    );
+    let security = stack.security(handle).unwrap();
+    assert!(security.authenticated);
+    assert!(security.mitm_protected);
+}
+
+#[test]
+fn ssp_passkey_and_oob_flows() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let config = StackConfig {
+        security: bt_classic_sansio::SecurityConfig::new()
+            .with_oob_data(OobData::new([0x11; 16], [0x22; 16])),
+        ..StackConfig::default()
+    };
+    let mut stack = initialized(&controller, config, now);
+
+    controller.user_passkey_request(&mut stack, now, PEER);
+    assert_eq!(
+        stack.poll_event(),
+        Some(Event::UserPasskeyRequest { addr: PEER })
+    );
+    stack.reply_passkey(PEER, 42).unwrap();
+    let command = poll_one(&mut stack);
+    assert_eq!(command.opcode(), op::USER_PASSKEY_REQUEST_REPLY);
+    let packet = encode(&command);
+    assert_eq!(&packet[9..13], &42u32.to_le_bytes());
+    controller.command_complete(&mut stack, now, command.opcode(), &[Status::SUCCESS.raw()]);
+
+    assert_eq!(
+        stack.reply_passkey(PEER, 1_000_000),
+        Err(Error::InvalidParameter)
+    );
+
+    controller.user_passkey_notification(&mut stack, now, PEER, 987654);
+    match stack.poll_event().unwrap() {
+        Event::UserPasskeyNotification { addr, passkey } => {
+            assert_eq!(addr, PEER);
+            assert_eq!(passkey, 987654);
+            let text = std::format!("{:?}", Event::UserPasskeyNotification { addr, passkey });
+            assert!(!text.contains("987654"), "{text}");
+            assert!(text.contains("***"), "{text}");
+        }
+        other => panic!("expected UserPasskeyNotification, got {other:?}"),
+    }
+
+    // OOB data is configured, so the request is answered automatically.
+    controller.remote_oob_data_request(&mut stack, now, PEER);
+    let command = poll_one(&mut stack);
+    assert_eq!(command.opcode(), op::REMOTE_OOB_DATA_REQUEST_REPLY);
+    let packet = encode(&command);
+    assert_eq!(&packet[9..25], &[0x11; 16]);
+    assert_eq!(&packet[25..41], &[0x22; 16]);
+}
+
+#[test]
+fn oob_request_is_rejected_when_not_configured() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized(&controller, StackConfig::default(), now);
+
+    controller.remote_oob_data_request(&mut stack, now, PEER);
+    assert_eq!(
+        poll_one(&mut stack).opcode(),
+        op::REMOTE_OOB_DATA_REQUEST_NEGATIVE_REPLY
+    );
+}
+
+#[test]
+fn io_capability_can_be_answered_automatically() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let config = StackConfig {
+        security: bt_classic_sansio::SecurityConfig::new()
+            .with_io_capability(IoCapabilities::DisplayYesNo)
+            .with_auto_reply_io_capability(true),
+        ..StackConfig::default()
+    };
+    let mut stack = initialized(&controller, config, now);
+
+    controller.io_capability_request(&mut stack, now, PEER);
+    let command = poll_one(&mut stack);
+    assert_eq!(command.opcode(), op::IO_CAPABILITY_REQUEST_REPLY);
+    let packet = encode(&command);
+    assert_eq!(packet[9], IoCapabilities::DisplayYesNo.to_hci());
+    // No application event is needed for an automatic reply.
+    assert_eq!(stack.poll_event(), None);
+}
+
+#[test]
+fn authenticate_and_encrypt_commands_update_state() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized(&controller, StackConfig::default(), now);
+    let handle = ConnHandle::new(3).unwrap();
+    establish_link(&mut stack, &controller, now, handle, PEER);
+
+    stack.authenticate(now, handle).unwrap();
+    assert_eq!(poll_one(&mut stack).opcode(), op::AUTHENTICATION_REQUESTED);
+    assert_eq!(stack.authenticate(now, handle), Err(Error::WouldBlock));
+    controller.command_status(
+        &mut stack,
+        now,
+        op::AUTHENTICATION_REQUESTED,
+        Status::SUCCESS,
+    );
+    controller.authentication_complete(&mut stack, now, Status::SUCCESS, handle);
+    assert_eq!(
+        stack.poll_event(),
+        Some(Event::AuthenticationComplete {
+            handle: Some(handle),
+            addr: PEER,
+            status: Status::SUCCESS,
+        })
+    );
+    assert!(stack.security(handle).unwrap().authenticated);
+
+    stack.encrypt(now, handle, true).unwrap();
+    assert_eq!(poll_one(&mut stack).opcode(), op::SET_CONNECTION_ENCRYPTION);
+    assert_eq!(stack.encrypt(now, handle, false), Err(Error::WouldBlock));
+    controller.command_status(
+        &mut stack,
+        now,
+        op::SET_CONNECTION_ENCRYPTION,
+        Status::SUCCESS,
+    );
+
+    controller.encryption_change_v2(&mut stack, now, Status::SUCCESS, handle, true, 16);
+    assert_eq!(
+        stack.poll_event(),
+        Some(Event::EncryptionChanged {
+            handle,
+            enabled: true,
+            key_size: 16,
+        })
+    );
+    let security = stack.security(handle).unwrap();
+    assert!(security.encrypted);
+    assert_eq!(security.key_size, 16);
+
+    controller.encryption_change(&mut stack, now, Status::SUCCESS, handle, false);
+    assert_eq!(
+        stack.poll_event(),
+        Some(Event::EncryptionChanged {
+            handle,
+            enabled: false,
+            key_size: 0,
+        })
+    );
+    assert!(!stack.security(handle).unwrap().encrypted);
+}
+
+#[test]
+fn authentication_failure_is_reported_from_the_command() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized(&controller, StackConfig::default(), now);
+    let handle = ConnHandle::new(4).unwrap();
+    establish_link(&mut stack, &controller, now, handle, PEER);
+
+    stack.authenticate(now, handle).unwrap();
+    assert_eq!(poll_one(&mut stack).opcode(), op::AUTHENTICATION_REQUESTED);
+    controller.command_status(
+        &mut stack,
+        now,
+        op::AUTHENTICATION_REQUESTED,
+        Status::AUTHENTICATION_FAILURE,
+    );
+    assert_eq!(
+        stack.poll_event(),
+        Some(Event::AuthenticationComplete {
+            handle: Some(handle),
+            addr: PEER,
+            status: Status::AUTHENTICATION_FAILURE,
+        })
+    );
+    assert!(!stack.security(handle).unwrap().authenticated);
+}
+
+#[test]
+fn psm_security_requirement_blocks_and_reports() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized(&controller, StackConfig::default(), now);
+    let handle = ConnHandle::new(5).unwrap();
+    establish_link(&mut stack, &controller, now, handle, PEER);
+    while stack.poll_event().is_some() {}
+
+    let requirements = SecurityRequirements {
+        authentication: true,
+        ..SecurityRequirements::NONE
+    };
+    stack
+        .register_psm(PSM, PsmPolicy::accepting(672).with_security(requirements))
+        .unwrap();
+
+    // An unauthenticated inbound request is rejected with Security Block and
+    // surfaced to the application.
+    let request = l2cap_connection_request(1, PSM, 0x0040);
+    stack
+        .handle_acl_data(now, handle, PbFlag::Complete, &request)
+        .unwrap();
+
+    assert_eq!(
+        stack.poll_event(),
+        Some(Event::SecurityRequired {
+            handle,
+            psm: PSM,
+            requirements,
+        })
+    );
+
+    let mut buffer = [0u8; 1024];
+    let tx = stack
+        .poll_acl(&mut buffer)
+        .expect("expected a response PDU");
+    let response = tx.data.to_vec();
+    controller.completed_packets(&mut stack, now, handle, 1);
+    assert_eq!(&response[4..6], &[0x03, 0x01]); // Connection Response, identifier 1
+    assert_eq!(&response[12..14], &0x0003u16.to_le_bytes()); // Security Block
+    assert_eq!(stack.l2cap_channels().count(), 0);
+
+    // Outbound channels with the same requirement are refused until the link is
+    // authenticated.
+    assert_eq!(
+        stack.l2cap_connect(now, handle, PSM),
+        Err(Error::InsufficientSecurity)
+    );
+    assert_eq!(
+        stack.poll_event(),
+        Some(Event::SecurityRequired {
+            handle,
+            psm: PSM,
+            requirements,
+        })
+    );
+
+    // Authenticate the link, then the same service is accepted.
+    controller.authentication_complete(&mut stack, now, Status::SUCCESS, handle);
+    assert!(matches!(
+        stack.poll_event(),
+        Some(Event::AuthenticationComplete { .. })
+    ));
+
+    let cid = stack.l2cap_connect(now, handle, PSM).unwrap();
+    assert!(stack.l2cap_channel(cid).is_some());
+    assert_eq!(
+        stack.l2cap_channel(cid).map(|channel| channel.state),
+        Some(ChannelState::WaitConnectRsp)
+    );
+}
+
+#[test]
+fn disconnect_clears_security_state_and_pending_requests() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized(&controller, StackConfig::default(), now);
+    let handle = ConnHandle::new(6).unwrap();
+    establish_link(&mut stack, &controller, now, handle, PEER);
+
+    controller.link_key_request(&mut stack, now, PEER);
+    assert_eq!(
+        stack.poll_event(),
+        Some(Event::LinkKeyRequest { addr: PEER })
+    );
+
+    controller.disconnection_complete(
+        &mut stack,
+        now,
+        Status::SUCCESS,
+        handle,
+        Status::REMOTE_USER_TERMINATED_CONNECTION,
+    );
+    assert_eq!(
+        stack.poll_event(),
+        Some(Event::Disconnected {
+            handle,
+            addr: PEER,
+            reason: Status::REMOTE_USER_TERMINATED_CONNECTION,
+        })
+    );
+    assert_eq!(stack.security(handle), None);
+    assert_eq!(
+        stack.reply_link_key(PEER, &LinkKey::new([0; 16])),
+        Err(Error::NotFound)
+    );
+}
+
+#[test]
+fn security_state_defaults_are_empty() {
+    assert_eq!(SecurityState::default(), SecurityState::NONE);
+    assert!(SecurityRequirements::NONE.is_satisfied_by(SecurityState::NONE));
+}

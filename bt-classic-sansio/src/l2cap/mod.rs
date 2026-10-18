@@ -17,6 +17,7 @@ pub(crate) mod state;
 pub(crate) use state::{Effects, L2capEvent, L2capState};
 
 use crate::addr::ConnHandle;
+use crate::gap::SecurityRequirements;
 
 /// The fixed signaling channel identifier.
 pub const SIGNALING_CID: u16 = 0x0001;
@@ -83,6 +84,8 @@ pub struct PsmPolicy {
     /// [`crate::Event::L2capChannelRequest`] and waits for
     /// [`crate::Stack::l2cap_accept`] or [`crate::Stack::l2cap_reject`].
     pub auto_accept: bool,
+    /// Security properties required before the channel is accepted or opened.
+    pub security: SecurityRequirements,
     /// Local receive MTU advertised in the configuration procedure.
     ///
     /// The value is clamped to the stack's `L2CAP_MTU` capacity and to the
@@ -91,9 +94,19 @@ pub struct PsmPolicy {
 }
 
 impl PsmPolicy {
-    /// Creates a policy with an explicit MTU.
+    /// Creates a policy with an explicit MTU and no security requirements.
     pub const fn new(auto_accept: bool, mtu: u16) -> Self {
-        Self { auto_accept, mtu }
+        Self {
+            auto_accept,
+            security: SecurityRequirements::NONE,
+            mtu,
+        }
+    }
+
+    /// Sets the security requirements for the service.
+    pub const fn with_security(mut self, security: SecurityRequirements) -> Self {
+        self.security = security;
+        self
     }
 
     /// Creates an auto-accept policy.
@@ -111,6 +124,7 @@ impl Default for PsmPolicy {
     fn default() -> Self {
         Self {
             auto_accept: false,
+            security: SecurityRequirements::NONE,
             mtu: DEFAULT_MTU,
         }
     }

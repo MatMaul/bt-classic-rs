@@ -7,11 +7,16 @@
 
 pub mod config;
 pub mod eir;
+pub mod security;
 pub(crate) mod state;
 
 pub use crate::hci::ScanEnable;
-pub use config::SecurityConfig;
+pub use config::{
+    AUTH_REQUIREMENT_BONDING, AUTH_REQUIREMENT_DEDICATED_BONDING, AUTH_REQUIREMENT_MITM,
+    SecurityConfig,
+};
 pub use eir::{Eir, EirRecord, EirRecords, Uuids16, Uuids32, Uuids128};
+pub use security::{OobData, SecurityRequirements, SecurityState};
 
 use crate::addr::{BdAddr, ClassOfDevice, ConnHandle, Role};
 use crate::hci::Status;
@@ -167,6 +172,8 @@ pub struct ConnectionInfo {
     pub role: Role,
     /// Whether the controller reported encryption enabled at connection setup.
     pub encryption_enabled: bool,
+    /// Current link security properties.
+    pub security: SecurityState,
     /// Remote feature pages, once read.
     pub features: Option<RemoteFeatures>,
     /// Remote version information, once read.

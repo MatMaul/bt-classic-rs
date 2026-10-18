@@ -68,9 +68,10 @@ pub use addr::{
 pub use error::Error;
 pub use event::Event;
 pub use gap::{
+    AUTH_REQUIREMENT_BONDING, AUTH_REQUIREMENT_DEDICATED_BONDING, AUTH_REQUIREMENT_MITM,
     ConnectionInfo, DeviceInfo, DisconnectReason, Eir, EirRecord, EirRecords, InquiryAccessCode,
-    InquiryParams, RejectReason, RemoteFeatures, RemoteVersion, SecurityConfig, Uuids16, Uuids32,
-    Uuids128,
+    InquiryParams, OobData, RejectReason, RemoteFeatures, RemoteVersion, SecurityConfig,
+    SecurityRequirements, SecurityState, Uuids16, Uuids32, Uuids128,
 };
 pub use hci::{AclHeader, AclPacket, BroadcastFlag, Command, HciEvent, PbFlag, ScanEnable, Status};
 pub use l2cap::{

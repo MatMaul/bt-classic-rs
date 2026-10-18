@@ -1,9 +1,10 @@
 //! Application-facing events.
 
+use core::fmt;
 use core::marker::PhantomData;
 
-use crate::addr::{BdAddr, ClassOfDevice, ConnHandle, Role};
-use crate::gap::DeviceInfo;
+use crate::addr::{BdAddr, ClassOfDevice, ConnHandle, LinkKey, LinkKeyType, Role};
+use crate::gap::{DeviceInfo, SecurityRequirements};
 use crate::hci::Status;
 use crate::l2cap::ChannelId;
 use crate::stack::InitStage;
@@ -14,7 +15,7 @@ use crate::stack::InitStage;
 /// payload-bearing variants that borrow stable internal storage; the lifetime on
 /// this type makes that borrow explicit and prevents ingress methods from being
 /// called while an event is alive.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Event<'a> {
     /// Initialization completed and the controller is ready.
@@ -149,7 +150,264 @@ pub enum Event<'a> {
         /// Channel identifier when it could be determined.
         cid: Option<ChannelId>,
     },
+    /// The controller requests a link key for `addr`.
+    ///
+    /// Reply with [`crate::Stack::reply_link_key`] or
+    /// [`crate::Stack::reject_pairing`].
+    LinkKeyRequest {
+        /// Remote address.
+        addr: BdAddr,
+    },
+    /// The controller generated a link key.
+    ///
+    /// The application owns key persistence. The event never stores the key in
+    /// the stack, and its `Debug` representation is redacted.
+    LinkKeyNotification {
+        /// Remote address.
+        addr: BdAddr,
+        /// Generated link key.
+        key: LinkKey,
+        /// Link key type.
+        key_type: LinkKeyType,
+    },
+    /// The controller requests the local Secure Simple Pairing IO capability.
+    IoCapabilityRequest {
+        /// Remote address.
+        addr: BdAddr,
+    },
+    /// Numeric comparison confirmation is required.
+    UserConfirmationRequest {
+        /// Remote address.
+        addr: BdAddr,
+        /// Six-digit numeric value.
+        numeric_value: u32,
+    },
+    /// A passkey must be entered for the peer.
+    UserPasskeyRequest {
+        /// Remote address.
+        addr: BdAddr,
+    },
+    /// A passkey should be displayed to the user.
+    ///
+    /// The passkey is redacted from `Debug` output.
+    UserPasskeyNotification {
+        /// Remote address.
+        addr: BdAddr,
+        /// Passkey value.
+        passkey: u32,
+    },
+    /// The controller requests a legacy PIN code.
+    PinCodeRequest {
+        /// Remote address.
+        addr: BdAddr,
+    },
+    /// Authentication or Secure Simple Pairing completed.
+    AuthenticationComplete {
+        /// Connection handle when the link is known.
+        handle: Option<ConnHandle>,
+        /// Remote address.
+        addr: BdAddr,
+        /// Completion status.
+        status: Status,
+    },
+    /// Link encryption changed.
+    EncryptionChanged {
+        /// Connection handle.
+        handle: ConnHandle,
+        /// Whether encryption is now enabled.
+        enabled: bool,
+        /// Negotiated key size in octets, or zero when unknown.
+        key_size: u8,
+    },
+    /// An L2CAP service was blocked because the link does not meet its security
+    /// requirements.
+    ///
+    /// The application may start authentication/encryption and retry. Deferred
+    /// automatic acceptance is a later enhancement.
+    SecurityRequired {
+        /// Connection handle.
+        handle: ConnHandle,
+        /// Requested service PSM.
+        psm: u16,
+        /// Requirements that were not satisfied.
+        requirements: SecurityRequirements,
+    },
     /// Reserved for future payload-bearing variants.
     #[doc(hidden)]
     __NonExhaustive(PhantomData<&'a ()>),
+}
+
+impl fmt::Debug for Event<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Ready { bd_addr, acl_mtu } => f
+                .debug_struct("Ready")
+                .field("bd_addr", bd_addr)
+                .field("acl_mtu", acl_mtu)
+                .finish(),
+            Self::InitFailed { stage, status } => f
+                .debug_struct("InitFailed")
+                .field("stage", stage)
+                .field("status", status)
+                .finish(),
+            Self::DeviceDiscovered(info) => f.debug_tuple("DeviceDiscovered").field(info).finish(),
+            Self::InquiryComplete { status } => f
+                .debug_struct("InquiryComplete")
+                .field("status", status)
+                .finish(),
+            Self::RemoteName { addr, name, raw } => f
+                .debug_struct("RemoteName")
+                .field("addr", addr)
+                .field("name", name)
+                .field("raw", raw)
+                .finish(),
+            Self::ConnectionRequest { addr, cod } => f
+                .debug_struct("ConnectionRequest")
+                .field("addr", addr)
+                .field("cod", cod)
+                .finish(),
+            Self::Connected { handle, addr, role } => f
+                .debug_struct("Connected")
+                .field("handle", handle)
+                .field("addr", addr)
+                .field("role", role)
+                .finish(),
+            Self::ConnectionFailed { addr, status } => f
+                .debug_struct("ConnectionFailed")
+                .field("addr", addr)
+                .field("status", status)
+                .finish(),
+            Self::Disconnected {
+                handle,
+                addr,
+                reason,
+            } => f
+                .debug_struct("Disconnected")
+                .field("handle", handle)
+                .field("addr", addr)
+                .field("reason", reason)
+                .finish(),
+            Self::HardwareError { code } => {
+                f.debug_struct("HardwareError").field("code", code).finish()
+            }
+            Self::DataBufferOverflow { link_type } => f
+                .debug_struct("DataBufferOverflow")
+                .field("link_type", link_type)
+                .finish(),
+            Self::FlushOccurred { handle } => f
+                .debug_struct("FlushOccurred")
+                .field("handle", handle)
+                .finish(),
+            Self::L2capChannelRequest { handle, cid, psm } => f
+                .debug_struct("L2capChannelRequest")
+                .field("handle", handle)
+                .field("cid", cid)
+                .field("psm", psm)
+                .finish(),
+            Self::L2capChannelOpened {
+                handle,
+                cid,
+                psm,
+                mtu,
+            } => f
+                .debug_struct("L2capChannelOpened")
+                .field("handle", handle)
+                .field("cid", cid)
+                .field("psm", psm)
+                .field("mtu", mtu)
+                .finish(),
+            Self::L2capData { handle, cid, data } => f
+                .debug_struct("L2capData")
+                .field("handle", handle)
+                .field("cid", cid)
+                .field("data", data)
+                .finish(),
+            Self::L2capChannelClosed {
+                handle,
+                cid,
+                reason,
+            } => f
+                .debug_struct("L2capChannelClosed")
+                .field("handle", handle)
+                .field("cid", cid)
+                .field("reason", reason)
+                .finish(),
+            Self::L2capTxReady { cid } => f.debug_struct("L2capTxReady").field("cid", cid).finish(),
+            Self::RxOverrun { handle, cid } => f
+                .debug_struct("RxOverrun")
+                .field("handle", handle)
+                .field("cid", cid)
+                .finish(),
+            Self::LinkKeyRequest { addr } => f
+                .debug_struct("LinkKeyRequest")
+                .field("addr", addr)
+                .finish(),
+            Self::LinkKeyNotification {
+                addr,
+                key,
+                key_type,
+            } => f
+                .debug_struct("LinkKeyNotification")
+                .field("addr", addr)
+                .field("key", key)
+                .field("key_type", key_type)
+                .finish(),
+            Self::IoCapabilityRequest { addr } => f
+                .debug_struct("IoCapabilityRequest")
+                .field("addr", addr)
+                .finish(),
+            Self::UserConfirmationRequest {
+                addr,
+                numeric_value,
+            } => f
+                .debug_struct("UserConfirmationRequest")
+                .field("addr", addr)
+                .field("numeric_value", numeric_value)
+                .finish(),
+            Self::UserPasskeyRequest { addr } => f
+                .debug_struct("UserPasskeyRequest")
+                .field("addr", addr)
+                .finish(),
+            Self::UserPasskeyNotification { addr, .. } => f
+                .debug_struct("UserPasskeyNotification")
+                .field("addr", addr)
+                .field("passkey", &"***")
+                .finish(),
+            Self::PinCodeRequest { addr } => f
+                .debug_struct("PinCodeRequest")
+                .field("addr", addr)
+                .finish(),
+            Self::AuthenticationComplete {
+                handle,
+                addr,
+                status,
+            } => f
+                .debug_struct("AuthenticationComplete")
+                .field("handle", handle)
+                .field("addr", addr)
+                .field("status", status)
+                .finish(),
+            Self::EncryptionChanged {
+                handle,
+                enabled,
+                key_size,
+            } => f
+                .debug_struct("EncryptionChanged")
+                .field("handle", handle)
+                .field("enabled", enabled)
+                .field("key_size", key_size)
+                .finish(),
+            Self::SecurityRequired {
+                handle,
+                psm,
+                requirements,
+            } => f
+                .debug_struct("SecurityRequired")
+                .field("handle", handle)
+                .field("psm", psm)
+                .field("requirements", requirements)
+                .finish(),
+            Self::__NonExhaustive(_) => f.write_str("__NonExhaustive"),
+        }
+    }
 }

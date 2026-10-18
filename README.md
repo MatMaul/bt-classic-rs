@@ -111,6 +111,10 @@ Implemented milestones:
   table and PSM registry, symmetric configuration, ACL segmentation and
   reassembly, echo/information requests, application data events, TX
   backpressure, and timeouts.
+- **M4 — GAP security**: per-connection security state, link-key request/reply
+  and notification, Secure Simple Pairing (IO capability, numeric comparison,
+  passkey, OOB, completion), legacy PIN pairing, authentication/encryption
+  commands and events, per-PSM security requirements, and redacted secrets.
 
 See `PLAN.md` for the full architecture and milestone list.
 
