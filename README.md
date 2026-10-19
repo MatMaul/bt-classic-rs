@@ -126,6 +126,10 @@ Implemented milestones:
 - **M6.2 — EIR golden vectors**: flags, names, TX power, Class of Device,
   16/32/128-bit UUID lists, service/manufacturer data, unknown records, and
   malformed length chains.
+- **M7.1 — L2CAP ERTM negotiation**: `L2capMode`, bounded `ErtmParams`,
+  Retransmission and Flow Control (0x04) and FCS (0x05) option codecs,
+  per-channel Basic/ERTM negotiation with policy enforcement, extended-feature
+  advertisement, and negotiated mode/parameter accessors.
 
 See `PLAN.md` for the full architecture and milestone list.
 

@@ -11,6 +11,7 @@
 
 use heapless::Vec;
 
+use super::{ErtmParams, MIN_MTU};
 use crate::error::Error;
 
 /// The signaling PDU header length.
@@ -66,6 +67,23 @@ pub(crate) mod option {
     pub const FLUSH_TIMEOUT: u8 = 0x02;
     pub const QOS: u8 = 0x03;
     pub const RETRANSMISSION_AND_FLOW_CONTROL: u8 = 0x04;
+    pub const FCS: u8 = 0x05;
+}
+
+/// The length of the Retransmission and Flow Control option value.
+pub(crate) const RFC_OPTION_LEN: usize = 9;
+
+/// The length of the FCS option value.
+pub(crate) const FCS_OPTION_LEN: usize = 1;
+
+/// Bits advertised in the Information Response extended-features mask.
+pub(crate) mod extended_features {
+    /// Bit 0: Enhanced Retransmission mode.
+    pub const ENHANCED_RETRANSMISSION: u32 = 1 << 0;
+    /// Bit 2: the FCS option.
+    pub const FCS: u32 = 1 << 2;
+    /// The features supported by this implementation.
+    pub const SUPPORTED: u32 = ENHANCED_RETRANSMISSION | FCS;
 }
 
 /// A decoded signaling command.
@@ -152,22 +170,71 @@ pub(crate) fn encode(code: u8, identifier: u8, data: &[u8]) -> Result<Vec<u8, MA
 pub(crate) struct ConfigOptions {
     /// Peer receive MTU, if it sent the MTU option.
     pub mtu: Option<u16>,
+    /// Peer flush timeout, if it sent the flush timeout option.
+    pub flush_timeout: Option<u16>,
+    /// Requested mode, if the peer sent a valid Retransmission and Flow Control
+    /// option. `None` means the option was absent, which implies Basic mode.
+    pub mode: Option<super::L2capMode>,
+    /// Requested ERTM parameters, when the mode is Enhanced Retransmission.
+    pub ertm: Option<ErtmParams>,
+    /// FCS option value, when the peer sent a valid FCS option.
+    pub fcs: Option<bool>,
     /// Result to place in the Configure Response.
     pub result: u16,
     /// Option bytes to echo in a non-successful Configure Response.
     pub echo: Vec<u8, MAX_PDU>,
+    /// Raw Retransmission and Flow Control option bytes, for negotiation
+    /// failures detected by the channel state machine.
+    pub rfc_bytes: Option<[u8; 11]>,
+    /// Raw FCS option bytes, for negotiation failures detected by the channel
+    /// state machine.
+    pub fcs_bytes: Option<[u8; 3]>,
+}
+
+/// Encodes a Retransmission and Flow Control option (type `0x04`).
+pub(crate) fn encode_rfc_option(params: &ErtmParams) -> [u8; 11] {
+    let retransmission = params.retransmission_timeout.to_le_bytes();
+    let monitor = params.monitor_timeout.to_le_bytes();
+    let mps = params.mps.to_le_bytes();
+    [
+        option::RETRANSMISSION_AND_FLOW_CONTROL,
+        RFC_OPTION_LEN as u8,
+        super::L2capMode::EnhancedRetransmission.as_raw(),
+        params.tx_window,
+        params.max_transmit,
+        retransmission[0],
+        retransmission[1],
+        monitor[0],
+        monitor[1],
+        mps[0],
+        mps[1],
+    ]
+}
+
+/// Encodes the FCS option (type `0x05`).
+pub(crate) fn encode_fcs_option(fcs: bool) -> [u8; 3] {
+    [option::FCS, FCS_OPTION_LEN as u8, u8::from(fcs)]
 }
 
 /// Parses configuration options.
 ///
-/// The MTU is accepted, flush timeout and QoS are ignored for basic-mode
-/// interoperability, and ERTM flow-control options are rejected. Unknown
-/// option types produce `Unknown Options` and are echoed back.
+/// The MTU is accepted, flush timeout and QoS are stored or accepted, and the
+/// Retransmission and Flow Control and FCS options are decoded for mode
+/// negotiation. Unknown option types produce `Unknown Options` and are echoed
+/// back. Structurally invalid option lengths are malformed; option values that
+/// are out of range or use an unsupported mode produce `Unacceptable
+/// Parameters`.
 pub(crate) fn parse_config_options(data: &[u8]) -> Result<ConfigOptions, Error> {
     let mut options = ConfigOptions {
         mtu: None,
+        flush_timeout: None,
+        mode: None,
+        ertm: None,
+        fcs: None,
         result: config_result::SUCCESS,
         echo: Vec::new(),
+        rfc_bytes: None,
+        fcs_bytes: None,
     };
 
     let mut offset = 0;
@@ -179,13 +246,7 @@ pub(crate) fn parse_config_options(data: &[u8]) -> Result<ConfigOptions, Error> 
         let length = usize::from(data[offset + 1]);
         let end = offset.checked_add(2 + length).ok_or(Error::Malformed)?;
         let value = data.get(offset + 2..end).ok_or(Error::Malformed)?;
-
-        let fail = |result: u16, options: &mut ConfigOptions| {
-            if options.result == config_result::SUCCESS {
-                options.result = result;
-            }
-            let _ = options.echo.extend_from_slice(&data[offset..end]);
-        };
+        let raw = &data[offset..end];
 
         match kind {
             option::MTU => {
@@ -193,8 +254,8 @@ pub(crate) fn parse_config_options(data: &[u8]) -> Result<ConfigOptions, Error> 
                     return Err(Error::Malformed);
                 }
                 let mtu = u16::from_le_bytes([value[0], value[1]]);
-                if mtu < super::MIN_MTU {
-                    fail(config_result::UNACCEPTABLE_PARAMETERS, &mut options);
+                if mtu < MIN_MTU {
+                    mark_failure(&mut options, config_result::UNACCEPTABLE_PARAMETERS, raw);
                 } else {
                     options.mtu = Some(mtu);
                 }
@@ -203,6 +264,7 @@ pub(crate) fn parse_config_options(data: &[u8]) -> Result<ConfigOptions, Error> 
                 if length != 2 {
                     return Err(Error::Malformed);
                 }
+                options.flush_timeout = Some(u16::from_le_bytes([value[0], value[1]]));
             }
             option::QOS => {
                 if length != 22 {
@@ -210,15 +272,84 @@ pub(crate) fn parse_config_options(data: &[u8]) -> Result<ConfigOptions, Error> 
                 }
             }
             option::RETRANSMISSION_AND_FLOW_CONTROL => {
-                fail(config_result::UNACCEPTABLE_PARAMETERS, &mut options);
+                if length != RFC_OPTION_LEN {
+                    return Err(Error::Malformed);
+                }
+                let bytes: [u8; 11] = raw.try_into().expect("validated option length");
+                options.rfc_bytes = Some(bytes);
+
+                match super::L2capMode::from_raw(value[0]) {
+                    Some(super::L2capMode::Basic) => {
+                        options.mode = Some(super::L2capMode::Basic);
+                    }
+                    Some(super::L2capMode::EnhancedRetransmission) => {
+                        let params = ErtmParams {
+                            tx_window: value[1],
+                            max_transmit: value[2],
+                            retransmission_timeout: u16::from_le_bytes([value[3], value[4]]),
+                            monitor_timeout: u16::from_le_bytes([value[5], value[6]]),
+                            mps: u16::from_le_bytes([value[7], value[8]]),
+                            fcs: false,
+                        };
+                        if params.is_valid() {
+                            options.mode = Some(super::L2capMode::EnhancedRetransmission);
+                            options.ertm = Some(params);
+                        } else {
+                            mark_failure(&mut options, config_result::UNACCEPTABLE_PARAMETERS, raw);
+                        }
+                    }
+                    None => {
+                        mark_failure(&mut options, config_result::UNACCEPTABLE_PARAMETERS, raw);
+                    }
+                }
             }
-            _ => fail(config_result::UNKNOWN_OPTIONS, &mut options),
+            option::FCS => {
+                if length != FCS_OPTION_LEN {
+                    return Err(Error::Malformed);
+                }
+                let bytes: [u8; 3] = raw.try_into().expect("validated option length");
+                options.fcs_bytes = Some(bytes);
+                match value[0] {
+                    0 => options.fcs = Some(false),
+                    1 => options.fcs = Some(true),
+                    _ => {
+                        mark_failure(&mut options, config_result::UNACCEPTABLE_PARAMETERS, raw);
+                    }
+                }
+            }
+            _ => mark_failure(&mut options, config_result::UNKNOWN_OPTIONS, raw),
         }
 
         offset = end;
     }
 
+    if options.result == config_result::SUCCESS {
+        match options.mode {
+            Some(super::L2capMode::EnhancedRetransmission) => {
+                if let (Some(params), Some(fcs)) = (options.ertm.as_mut(), options.fcs) {
+                    params.fcs = fcs;
+                }
+            }
+            _ => {
+                // The FCS option is only valid in ERTM and Streaming mode.
+                if options.fcs.is_some() {
+                    let raw = options
+                        .fcs_bytes
+                        .unwrap_or([option::FCS, FCS_OPTION_LEN as u8, 0]);
+                    mark_failure(&mut options, config_result::UNACCEPTABLE_PARAMETERS, &raw);
+                }
+            }
+        }
+    }
+
     Ok(options)
+}
+
+fn mark_failure(options: &mut ConfigOptions, result: u16, raw: &[u8]) {
+    if options.result == config_result::SUCCESS {
+        options.result = result;
+    }
+    let _ = options.echo.extend_from_slice(raw);
 }
 
 /// Reads a little-endian `u16` at `offset`.
@@ -286,12 +417,28 @@ mod tests {
         ];
         let options = parse_config_options(&data).unwrap();
         assert_eq!(options.mtu, Some(672));
+        assert_eq!(options.flush_timeout, Some(u16::MAX));
+        assert_eq!(options.mode, None);
         assert_eq!(options.result, config_result::SUCCESS);
         assert!(options.echo.is_empty());
     }
 
+    const ERTM_OPTION: [u8; 11] = [
+        option::RETRANSMISSION_AND_FLOW_CONTROL,
+        9,
+        0x03,
+        8,
+        3,
+        (200u16).to_le_bytes()[0],
+        (200u16).to_le_bytes()[1],
+        (12_000u16).to_le_bytes()[0],
+        (12_000u16).to_le_bytes()[1],
+        (672u16).to_le_bytes()[0],
+        (672u16).to_le_bytes()[1],
+    ];
+
     #[test]
-    fn config_options_reject_ertm() {
+    fn config_options_accept_basic_rfc() {
         let data = [
             option::RETRANSMISSION_AND_FLOW_CONTROL,
             9,
@@ -306,8 +453,114 @@ mod tests {
             0,
         ];
         let options = parse_config_options(&data).unwrap();
+        assert_eq!(options.result, config_result::SUCCESS);
+        assert_eq!(options.mode, Some(super::super::L2capMode::Basic));
+        assert_eq!(options.ertm, None);
+        assert!(options.echo.is_empty());
+    }
+
+    #[test]
+    fn config_options_accept_ertm_and_fcs() {
+        let mut data = [0u8; 14];
+        data[..11].copy_from_slice(&ERTM_OPTION);
+        data[11..].copy_from_slice(&[option::FCS, 1, 1]);
+        let options = parse_config_options(&data).unwrap();
+        assert_eq!(options.result, config_result::SUCCESS);
+        assert_eq!(
+            options.mode,
+            Some(super::super::L2capMode::EnhancedRetransmission)
+        );
+        let params = options.ertm.expect("ERTM parameters");
+        assert_eq!(params.tx_window, 8);
+        assert_eq!(params.max_transmit, 3);
+        assert_eq!(params.retransmission_timeout, 200);
+        assert_eq!(params.monitor_timeout, 12_000);
+        assert_eq!(params.mps, 672);
+        assert!(params.fcs);
+    }
+
+    #[test]
+    fn config_options_reject_unsupported_mode() {
+        let mut data = ERTM_OPTION;
+        data[2] = 0x01;
+        let options = parse_config_options(&data).unwrap();
         assert_eq!(options.result, config_result::UNACCEPTABLE_PARAMETERS);
         assert_eq!(options.echo.as_slice(), &data[..]);
+        assert_eq!(options.mode, None);
+    }
+
+    #[test]
+    fn config_options_reject_out_of_range_rfc_fields() {
+        for (offset, value) in [
+            (3, 0u8),  // TX window below minimum
+            (3, 64),   // TX window above maximum
+            (4, 0),    // Max Transmit below minimum
+            (5, 0xc7), // Retransmission timeout (199 ms)
+            (7, 0xe7), // Monitor timeout (999 ms)
+            (9, 0x00), // MPS 0
+        ] {
+            let mut data = ERTM_OPTION;
+            data[offset] = value;
+            if offset == 9 {
+                data[10] = 0;
+            }
+            if offset == 5 {
+                data[6] = 0;
+            }
+            if offset == 7 {
+                data[8] = 0x03;
+            }
+            let options = parse_config_options(&data).unwrap();
+            assert_eq!(
+                options.result,
+                config_result::UNACCEPTABLE_PARAMETERS,
+                "offset {offset}"
+            );
+            assert_eq!(options.echo.as_slice(), &data[..], "offset {offset}");
+        }
+    }
+
+    #[test]
+    fn config_options_reject_fcs_in_basic_mode() {
+        let data = [
+            option::RETRANSMISSION_AND_FLOW_CONTROL,
+            9,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            option::FCS,
+            1,
+            1,
+        ];
+        let options = parse_config_options(&data).unwrap();
+        assert_eq!(options.result, config_result::UNACCEPTABLE_PARAMETERS);
+        assert_eq!(options.echo.as_slice(), &[option::FCS, 1, 1]);
+    }
+
+    #[test]
+    fn rfc_and_fcs_option_encoding_matches_the_specification() {
+        let params = ErtmParams {
+            tx_window: 8,
+            max_transmit: 3,
+            retransmission_timeout: 200,
+            monitor_timeout: 12_000,
+            mps: 672,
+            fcs: true,
+        };
+        assert_eq!(
+            encode_rfc_option(&params),
+            [
+                0x04, 0x09, 0x03, 0x08, 0x03, 0xc8, 0x00, 0xe0, 0x2e, 0xa0, 0x02
+            ]
+        );
+        assert_eq!(encode_fcs_option(true), [0x05, 0x01, 0x01]);
+        assert_eq!(encode_fcs_option(false), [0x05, 0x01, 0x00]);
     }
 
     #[test]
@@ -385,10 +638,59 @@ mod tests {
         assert!(!corpus.l2cap_config.is_empty());
         for vector in &corpus.l2cap_config {
             match &vector.outcome {
-                L2capConfigOutcome::Parsed { mtu, result, echo } => {
+                L2capConfigOutcome::Parsed {
+                    mtu,
+                    flush_timeout,
+                    mode,
+                    ertm,
+                    result,
+                    echo,
+                } => {
                     let parsed = parse_config_options(&vector.options)
                         .unwrap_or_else(|error| panic!("{}: {error:?}", vector.id));
                     assert_eq!(parsed.mtu, *mtu, "{}: MTU", vector.id);
+                    assert_eq!(
+                        parsed.flush_timeout, *flush_timeout,
+                        "{}: flush timeout",
+                        vector.id
+                    );
+                    assert_eq!(
+                        parsed.mode.map(super::super::L2capMode::as_raw),
+                        *mode,
+                        "{}: mode",
+                        vector.id
+                    );
+                    match (&parsed.ertm, ertm) {
+                        (None, None) => {}
+                        (Some(actual), Some(expected)) => {
+                            assert_eq!(
+                                actual.tx_window, expected.tx_window,
+                                "{}: tx_window",
+                                vector.id
+                            );
+                            assert_eq!(
+                                actual.max_transmit, expected.max_transmit,
+                                "{}: max_transmit",
+                                vector.id
+                            );
+                            assert_eq!(
+                                actual.retransmission_timeout, expected.retransmission_timeout,
+                                "{}: retransmission_timeout",
+                                vector.id
+                            );
+                            assert_eq!(
+                                actual.monitor_timeout, expected.monitor_timeout,
+                                "{}: monitor_timeout",
+                                vector.id
+                            );
+                            assert_eq!(actual.mps, expected.mps, "{}: mps", vector.id);
+                            assert_eq!(actual.fcs, expected.fcs != 0, "{}: fcs", vector.id);
+                        }
+                        (actual, expected) => panic!(
+                            "{}: ERTM parameters mismatch: actual {actual:?}, expected {expected:?}",
+                            vector.id
+                        ),
+                    }
                     assert_eq!(parsed.result, *result, "{}: result", vector.id);
                     assert_eq!(
                         parsed.echo.as_slice(),

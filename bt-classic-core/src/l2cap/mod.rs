@@ -1,15 +1,21 @@
-//! Logical Link Control and Adaptation Protocol (basic mode).
+//! Logical Link Control and Adaptation Protocol.
 //!
 //! This module provides the public L2CAP value types. The per-stack state
 //! machine is driven by [`crate::Stack`]:
 //!
 //! - the signaling channel (`CID 0x0001`) with request/response matching,
 //! - dynamic connection-oriented channels in basic mode,
+//! - Enhanced Retransmission Mode (ERTM) configuration and mode negotiation,
 //! - a bounded PSM registry,
 //! - segmentation and reassembly across the HCI ACL MTU.
 //!
 //! Only one L2CAP PDU per channel is buffered in each direction. The
 //! application is notified through [`crate::Event`] variants.
+//!
+//! M7.1 implements ERTM mode negotiation and the configuration options that
+//! select the channel mode. ERTM frame encoding, reliability, and retransmission
+//! are added in M7.2 and M7.3; until then [`crate::Stack::l2cap_send`] rejects
+//! ERTM channels with [`crate::Error::Unsupported`].
 
 pub(crate) mod signal;
 pub(crate) mod state;
@@ -30,6 +36,261 @@ pub const DEFAULT_MTU: u16 = 672;
 
 /// The minimum L2CAP MTU required by the specification.
 pub const MIN_MTU: u16 = 48;
+
+/// The smallest valid ERTM transmit window.
+pub const ERTM_MIN_TX_WINDOW: u8 = 1;
+
+/// The largest valid ERTM transmit window.
+pub const ERTM_MAX_TX_WINDOW: u8 = 63;
+
+/// The smallest valid ERTM retransmission timeout, in milliseconds.
+pub const ERTM_MIN_RETRANSMISSION_TIMEOUT: u16 = 200;
+
+/// The largest valid ERTM retransmission timeout, in milliseconds.
+pub const ERTM_MAX_RETRANSMISSION_TIMEOUT: u16 = 12_000;
+
+/// The smallest valid ERTM monitor timeout, in milliseconds.
+pub const ERTM_MIN_MONITOR_TIMEOUT: u16 = 1_000;
+
+/// The largest valid ERTM monitor timeout, in milliseconds.
+pub const ERTM_MAX_MONITOR_TIMEOUT: u16 = 12_000;
+
+/// The default ERTM transmit window.
+pub const ERTM_DEFAULT_TX_WINDOW: u8 = ERTM_MAX_TX_WINDOW;
+
+/// The default ERTM maximum transmit count.
+pub const ERTM_DEFAULT_MAX_TRANSMIT: u8 = 3;
+
+/// The default ERTM retransmission timeout, in milliseconds.
+pub const ERTM_DEFAULT_RETRANSMISSION_TIMEOUT: u16 = ERTM_MIN_RETRANSMISSION_TIMEOUT;
+
+/// The default ERTM monitor timeout, in milliseconds.
+pub const ERTM_DEFAULT_MONITOR_TIMEOUT: u16 = ERTM_MAX_MONITOR_TIMEOUT;
+
+/// The default Maximum PDU Size (MPS) advertised for ERTM channels.
+pub const ERTM_DEFAULT_MPS: u16 = DEFAULT_MTU;
+
+/// The L2CAP channel mode.
+///
+/// Streaming mode is intentionally not implemented.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum L2capMode {
+    /// Basic mode (the default for signaling, SDP, and application channels).
+    Basic,
+    /// Enhanced Retransmission Mode, used by A2DP media transport.
+    EnhancedRetransmission,
+}
+
+impl L2capMode {
+    /// Returns the mode value used by the Retransmission and Flow Control option.
+    pub const fn as_raw(self) -> u8 {
+        match self {
+            Self::Basic => 0x00,
+            Self::EnhancedRetransmission => 0x03,
+        }
+    }
+
+    /// Decodes a mode value.
+    ///
+    /// Retransmission, flow-control, streaming, and reserved values return
+    /// `None`; they are rejected during configuration.
+    pub const fn from_raw(raw: u8) -> Option<Self> {
+        match raw {
+            0x00 => Some(Self::Basic),
+            0x03 => Some(Self::EnhancedRetransmission),
+            _ => None,
+        }
+    }
+
+    /// Returns whether this is Enhanced Retransmission Mode.
+    pub const fn is_ertm(self) -> bool {
+        matches!(self, Self::EnhancedRetransmission)
+    }
+}
+
+/// A set of L2CAP modes.
+///
+/// Used by [`PsmPolicy::accept_modes`] to advertise which modes a PSM accepts
+/// for inbound channels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct L2capModeMask(u8);
+
+impl L2capModeMask {
+    /// The empty set.
+    pub const NONE: Self = Self(0);
+    /// Basic mode.
+    pub const BASIC: Self = Self(1 << 0);
+    /// Enhanced Retransmission Mode.
+    pub const ENHANCED_RETRANSMISSION: Self = Self(1 << 1);
+    /// Both Basic and Enhanced Retransmission modes.
+    pub const ALL: Self = Self(Self::BASIC.0 | Self::ENHANCED_RETRANSMISSION.0);
+
+    /// Returns the mask containing exactly `mode`.
+    pub const fn from_mode(mode: L2capMode) -> Self {
+        match mode {
+            L2capMode::Basic => Self::BASIC,
+            L2capMode::EnhancedRetransmission => Self::ENHANCED_RETRANSMISSION,
+        }
+    }
+
+    /// Returns whether `mode` is present.
+    pub const fn contains(self, mode: L2capMode) -> bool {
+        self.0 & Self::from_mode(mode).0 != 0
+    }
+
+    /// Returns the union of two masks.
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    /// Returns whether the mask is empty.
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// Returns the raw bit mask.
+    pub const fn bits(self) -> u8 {
+        self.0
+    }
+}
+
+impl core::ops::BitOr for L2capModeMask {
+    type Output = Self;
+
+    fn bitor(self, rhs: Self) -> Self {
+        self.union(rhs)
+    }
+}
+
+/// Bounded Enhanced Retransmission Mode parameters.
+///
+/// Timeouts are expressed in milliseconds. The same parameter set is used in a
+/// Configure Request and exposed through [`ChannelInfo::ertm`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct ErtmParams {
+    /// Transmit window size (1-63).
+    pub tx_window: u8,
+    /// Maximum number of transmissions (1-255).
+    pub max_transmit: u8,
+    /// Retransmission timeout in milliseconds (200-12000).
+    pub retransmission_timeout: u16,
+    /// Monitor timeout in milliseconds (1000-12000).
+    pub monitor_timeout: u16,
+    /// Maximum PDU Size: the largest I-frame payload (1-65535).
+    pub mps: u16,
+    /// Whether I-frames and S-frames carry a 16-bit FCS.
+    pub fcs: bool,
+}
+
+impl ErtmParams {
+    /// Creates a parameter set with the default ERTM values.
+    pub const fn new() -> Self {
+        Self {
+            tx_window: ERTM_DEFAULT_TX_WINDOW,
+            max_transmit: ERTM_DEFAULT_MAX_TRANSMIT,
+            retransmission_timeout: ERTM_DEFAULT_RETRANSMISSION_TIMEOUT,
+            monitor_timeout: ERTM_DEFAULT_MONITOR_TIMEOUT,
+            mps: ERTM_DEFAULT_MPS,
+            fcs: true,
+        }
+    }
+
+    /// Returns whether every field is within the specification range.
+    ///
+    /// The MPS is additionally required to be non-zero; upper bounds relative
+    /// to the local MTU are checked when a channel is created.
+    pub const fn is_valid(&self) -> bool {
+        self.tx_window >= ERTM_MIN_TX_WINDOW
+            && self.tx_window <= ERTM_MAX_TX_WINDOW
+            && self.max_transmit >= 1
+            && self.retransmission_timeout >= ERTM_MIN_RETRANSMISSION_TIMEOUT
+            && self.retransmission_timeout <= ERTM_MAX_RETRANSMISSION_TIMEOUT
+            && self.monitor_timeout >= ERTM_MIN_MONITOR_TIMEOUT
+            && self.monitor_timeout <= ERTM_MAX_MONITOR_TIMEOUT
+            && self.mps >= 1
+    }
+}
+
+impl Default for ErtmParams {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Per-channel L2CAP parameters.
+///
+/// The default is a Basic-mode channel with the default MTU, no flush timeout,
+/// and default ERTM parameters that are only used when [`Self::mode`] is
+/// [`L2capMode::EnhancedRetransmission`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct L2capChannelParams {
+    /// Requested channel mode.
+    pub mode: L2capMode,
+    /// Local receive MTU advertised in the configuration procedure.
+    ///
+    /// The value is clamped to the stack's `L2CAP_MTU` capacity and to the
+    /// specification minimum of 48 octets.
+    pub mtu: u16,
+    /// Flush timeout in milliseconds, when the option should be sent.
+    pub flush_timeout: Option<u16>,
+    /// ERTM parameters, used when `mode` is Enhanced Retransmission.
+    pub ertm: ErtmParams,
+}
+
+impl L2capChannelParams {
+    /// Creates Basic-mode parameters with the given MTU.
+    pub const fn basic(mtu: u16) -> Self {
+        Self {
+            mode: L2capMode::Basic,
+            mtu,
+            flush_timeout: None,
+            ertm: ErtmParams::new(),
+        }
+    }
+
+    /// Creates Enhanced Retransmission-mode parameters.
+    pub const fn enhanced_retransmission(mtu: u16, ertm: ErtmParams) -> Self {
+        Self {
+            mode: L2capMode::EnhancedRetransmission,
+            mtu,
+            flush_timeout: None,
+            ertm,
+        }
+    }
+
+    /// Sets the flush timeout option value.
+    pub const fn with_flush_timeout(mut self, timeout: u16) -> Self {
+        self.flush_timeout = Some(timeout);
+        self
+    }
+
+    /// Sets the ERTM parameters and selects Enhanced Retransmission mode.
+    pub const fn with_ertm(mut self, ertm: ErtmParams) -> Self {
+        self.mode = L2capMode::EnhancedRetransmission;
+        self.ertm = ertm;
+        self
+    }
+
+    /// Derives the parameters advertised by a PSM policy.
+    pub(crate) const fn from_policy(policy: PsmPolicy, mtu: u16) -> Self {
+        Self {
+            mode: policy.mode,
+            mtu,
+            flush_timeout: policy.flush_timeout,
+            ertm: policy.ertm,
+        }
+    }
+}
+
+impl Default for L2capChannelParams {
+    fn default() -> Self {
+        Self::basic(DEFAULT_MTU)
+    }
+}
 
 /// A local L2CAP channel identifier.
 ///
@@ -91,6 +352,20 @@ pub struct PsmPolicy {
     /// The value is clamped to the stack's `L2CAP_MTU` capacity and to the
     /// specification minimum of 48 octets.
     pub mtu: u16,
+    /// Mode used for automatically accepted inbound channels and as the default
+    /// for outbound connections to this PSM.
+    pub mode: L2capMode,
+    /// Modes that inbound channels may select.
+    ///
+    /// An application accepting manually can choose any mode in this set with
+    /// [`crate::Stack::l2cap_accept_with_params`]. Auto-accepted channels use
+    /// [`Self::mode`], which must therefore be part of this set when
+    /// [`Self::auto_accept`] is true.
+    pub accept_modes: L2capModeMask,
+    /// Flush timeout advertised for channels using this policy.
+    pub flush_timeout: Option<u16>,
+    /// ERTM parameters used when the selected mode is Enhanced Retransmission.
+    pub ertm: ErtmParams,
 }
 
 impl PsmPolicy {
@@ -100,6 +375,10 @@ impl PsmPolicy {
             auto_accept,
             security: SecurityRequirements::NONE,
             mtu,
+            mode: L2capMode::Basic,
+            accept_modes: L2capModeMask::BASIC,
+            flush_timeout: None,
+            ertm: ErtmParams::new(),
         }
     }
 
@@ -107,6 +386,43 @@ impl PsmPolicy {
     pub const fn with_security(mut self, security: SecurityRequirements) -> Self {
         self.security = security;
         self
+    }
+
+    /// Sets the default channel mode and adds it to the accepted modes.
+    pub const fn with_mode(mut self, mode: L2capMode) -> Self {
+        self.mode = mode;
+        self.accept_modes = self.accept_modes.union(L2capModeMask::from_mode(mode));
+        self
+    }
+
+    /// Sets the modes that inbound channels may select.
+    ///
+    /// The set must be non-empty. For auto-accepted channels it must also
+    /// contain the default [`Self::mode`].
+    pub const fn with_accept_modes(mut self, accept_modes: L2capModeMask) -> Self {
+        self.accept_modes = accept_modes;
+        self
+    }
+
+    /// Sets the flush timeout option value.
+    pub const fn with_flush_timeout(mut self, timeout: u16) -> Self {
+        self.flush_timeout = Some(timeout);
+        self
+    }
+
+    /// Sets the ERTM parameters used when an ERTM channel is selected.
+    pub const fn with_ertm(mut self, ertm: ErtmParams) -> Self {
+        self.mode = L2capMode::EnhancedRetransmission;
+        self.accept_modes = self
+            .accept_modes
+            .union(L2capModeMask::ENHANCED_RETRANSMISSION);
+        self.ertm = ertm;
+        self
+    }
+
+    /// Creates an auto-accept policy for Enhanced Retransmission mode.
+    pub const fn accepting_ertm(mtu: u16, ertm: ErtmParams) -> Self {
+        Self::new(true, mtu).with_ertm(ertm)
     }
 
     /// Creates an auto-accept policy.
@@ -122,11 +438,7 @@ impl PsmPolicy {
 
 impl Default for PsmPolicy {
     fn default() -> Self {
-        Self {
-            auto_accept: false,
-            security: SecurityRequirements::NONE,
-            mtu: DEFAULT_MTU,
-        }
+        Self::new(false, DEFAULT_MTU)
     }
 }
 
@@ -188,6 +500,15 @@ pub struct ChannelInfo {
     pub local_mtu: u16,
     /// Peer receive MTU, once it has been advertised.
     pub remote_mtu: Option<u16>,
+    /// Negotiated channel mode.
+    pub mode: L2capMode,
+    /// Flush timeout advertised for this channel.
+    pub flush_timeout: Option<u16>,
+    /// Local ERTM parameters, present when `mode` is Enhanced Retransmission.
+    pub ertm: Option<ErtmParams>,
+    /// Peer ERTM parameters, present once the peer has configured an ERTM
+    /// channel.
+    pub remote_ertm: Option<ErtmParams>,
 }
 
 impl ConnectionResult {

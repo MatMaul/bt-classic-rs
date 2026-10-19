@@ -23,8 +23,8 @@ use crate::hci::{
     event::{self, HciEvent, InquiryResult},
 };
 use crate::l2cap::{
-    ChannelId, ChannelInfo, ConnectionResult, DEFAULT_MTU, Effects as L2capEffects, L2capEvent,
-    L2capState, PsmPolicy,
+    ChannelId, ChannelInfo, ConnectionResult, DEFAULT_MTU, Effects as L2capEffects,
+    L2capChannelParams, L2capEvent, L2capState, PsmPolicy,
 };
 use crate::sdp::{
     AttributeList, AttributeRange, ClientEvent, SDP_EFFECTS, SDP_PSM, SdpConfig, SdpError,
@@ -1472,6 +1472,22 @@ impl<
         handle: ConnHandle,
         psm: u16,
     ) -> Result<ChannelId, Error> {
+        let params = self.l2cap.default_params(psm);
+        self.l2cap_connect_with_params(now, handle, psm, params)
+    }
+
+    /// Opens an outbound L2CAP channel with explicit channel parameters.
+    ///
+    /// Use this method to request Enhanced Retransmission Mode, a specific MTU,
+    /// a flush timeout, or a non-default ERTM parameter set. The PSM policy is
+    /// still consulted for security requirements.
+    pub fn l2cap_connect_with_params(
+        &mut self,
+        now: Instant,
+        handle: ConnHandle,
+        psm: u16,
+        params: L2capChannelParams,
+    ) -> Result<ChannelId, Error> {
         self.now = now;
         self.require_ready()?;
 
@@ -1492,7 +1508,7 @@ impl<
             return Err(Error::InsufficientSecurity);
         }
 
-        self.l2cap.connect(handle, psm, now)
+        self.l2cap.connect_with(handle, psm, params, now)
     }
 
     /// Accepts an inbound channel request signalled by
@@ -1500,6 +1516,19 @@ impl<
     pub fn l2cap_accept(&mut self, cid: ChannelId) -> Result<(), Error> {
         self.require_ready()?;
         self.l2cap.accept(cid, self.now)
+    }
+
+    /// Accepts an inbound channel request with explicit channel parameters.
+    ///
+    /// The requested mode must be included in the PSM policy's
+    /// [`crate::PsmPolicy::accept_modes`].
+    pub fn l2cap_accept_with_params(
+        &mut self,
+        cid: ChannelId,
+        params: L2capChannelParams,
+    ) -> Result<(), Error> {
+        self.require_ready()?;
+        self.l2cap.accept_with(cid, params, self.now)
     }
 
     /// Rejects an inbound channel request.
@@ -1530,7 +1559,8 @@ impl<
         Ok(())
     }
 
-    /// Returns a snapshot of a channel.
+    /// Returns a snapshot of a channel, including its negotiated mode and ERTM
+    /// parameters.
     pub fn l2cap_channel(&self, cid: ChannelId) -> Option<ChannelInfo> {
         self.l2cap.channel(cid)
     }

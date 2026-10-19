@@ -559,7 +559,7 @@ fn echo_and_information_requests_are_answered() {
     assert_eq!(&extended[4..8], &[0x0b, 2, 0x08, 0x00]);
     assert_eq!(&extended[8..10], &[0x02, 0x00]); // info type
     assert_eq!(&extended[10..12], &[0x00, 0x00]); // success
-    assert_eq!(&extended[12..16], &[0x00, 0x00, 0x00, 0x00]);
+    assert_eq!(&extended[12..16], &[0x05, 0x00, 0x00, 0x00]); // ERTM + FCS
 
     inject_signaling(
         &mut stack,

@@ -7,11 +7,13 @@
 use heapless::{Deque, Vec};
 
 use super::signal::{
-    self, Command, CommandIter, MAX_PDU, code, config_result, info_result, info_type, option,
+    self, Command, CommandIter, MAX_PDU, code, config_result, extended_features, info_result,
+    info_type, option,
 };
 use super::{
-    ChannelId, ChannelInfo, ChannelState, ConnectionResult, DEFAULT_MTU, MIN_DYNAMIC_CID, MIN_MTU,
-    PsmPolicy, SIGNALING_CID,
+    ChannelId, ChannelInfo, ChannelState, ConnectionResult, DEFAULT_MTU, ErtmParams,
+    L2capChannelParams, L2capMode, L2capModeMask, MIN_DYNAMIC_CID, MIN_MTU, PsmPolicy,
+    SIGNALING_CID,
 };
 use crate::addr::ConnHandle;
 use crate::error::Error;
@@ -231,8 +233,13 @@ struct Channel<const L2CAP_MTU: usize> {
     remote_cid: Option<u16>,
     psm: u16,
     state: ChannelState,
+    mode: L2capMode,
+    params: L2capChannelParams,
+    accept_modes: L2capModeMask,
     local_mtu: u16,
     remote_mtu: Option<u16>,
+    remote_mode: Option<L2capMode>,
+    remote_ertm: Option<ErtmParams>,
     rx_buf: Vec<u8, L2CAP_MTU>,
     rx_ready: bool,
     tx_buf: Vec<u8, L2CAP_MTU>,
@@ -246,13 +253,15 @@ struct Channel<const L2CAP_MTU: usize> {
 }
 
 impl<const L2CAP_MTU: usize> Channel<L2CAP_MTU> {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         handle: ConnHandle,
         local_cid: u16,
         remote_cid: Option<u16>,
         psm: u16,
         state: ChannelState,
-        local_mtu: u16,
+        params: L2capChannelParams,
+        accept_modes: L2capModeMask,
         deadline: Option<Instant>,
     ) -> Self {
         Self {
@@ -261,8 +270,13 @@ impl<const L2CAP_MTU: usize> Channel<L2CAP_MTU> {
             remote_cid,
             psm,
             state,
-            local_mtu,
+            mode: params.mode,
+            params,
+            accept_modes,
+            local_mtu: params.mtu,
             remote_mtu: None,
+            remote_mode: None,
+            remote_ertm: None,
             rx_buf: Vec::new(),
             rx_ready: false,
             tx_buf: Vec::new(),
@@ -285,7 +299,17 @@ impl<const L2CAP_MTU: usize> Channel<L2CAP_MTU> {
             state: self.state,
             local_mtu: self.local_mtu,
             remote_mtu: self.remote_mtu,
+            mode: self.mode,
+            flush_timeout: self.params.flush_timeout,
+            ertm: self.mode.is_ertm().then_some(self.params.ertm),
+            remote_ertm: self.remote_ertm,
         }
+    }
+
+    fn set_params(&mut self, params: L2capChannelParams) {
+        self.mode = params.mode;
+        self.local_mtu = params.mtu;
+        self.params = params;
     }
 }
 
@@ -372,6 +396,33 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             .unwrap_or_else(|| self.max_mtu())
     }
 
+    /// Returns the default channel parameters for an outbound connection to
+    /// `psm`.
+    pub(crate) fn default_params(&self, psm: u16) -> L2capChannelParams {
+        match self.psm_policy(psm) {
+            Some(policy) => L2capChannelParams::from_policy(policy, self.local_mtu_for_psm(psm)),
+            None => L2capChannelParams::basic(self.max_mtu()),
+        }
+    }
+
+    /// Clamps the MTU and validates the mode-specific parameters.
+    ///
+    /// The MPS is bounded by the local MTU so the advertised parameter never
+    /// exceeds the channel buffer capacity.
+    fn normalize_params(
+        &self,
+        mut params: L2capChannelParams,
+    ) -> Result<L2capChannelParams, Error> {
+        params.mtu = self.clamp_mtu(params.mtu);
+        if params.mode.is_ertm() {
+            if !params.ertm.is_valid() {
+                return Err(Error::InvalidParameter);
+            }
+            params.ertm.mps = params.ertm.mps.min(params.mtu);
+        }
+        Ok(params)
+    }
+
     fn connection_index(&self, handle: ConnHandle) -> Option<usize> {
         self.connections
             .iter()
@@ -410,10 +461,37 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             return Err(Error::InvalidParameter);
         }
 
+        let mtu = self.clamp_mtu(policy.mtu);
+        if policy.accept_modes.is_empty() {
+            return Err(Error::InvalidParameter);
+        }
+        // Auto-accept has no application-supplied parameters, so its default
+        // mode must be permitted by the policy. Manual accept validates the
+        // selected mode when `l2cap_accept`/`l2cap_accept_with_params` is called.
+        if policy.auto_accept && !policy.accept_modes.contains(policy.mode) {
+            return Err(Error::InvalidParameter);
+        }
+
+        let mut ertm = policy.ertm;
+        if policy.mode.is_ertm()
+            || policy
+                .accept_modes
+                .contains(L2capMode::EnhancedRetransmission)
+        {
+            if !ertm.is_valid() {
+                return Err(Error::InvalidParameter);
+            }
+            ertm.mps = ertm.mps.min(mtu);
+        }
+
         let policy = PsmPolicy {
             auto_accept: policy.auto_accept,
             security: policy.security,
-            mtu: self.clamp_mtu(policy.mtu),
+            mtu,
+            mode: policy.mode,
+            accept_modes: policy.accept_modes,
+            flush_timeout: policy.flush_timeout,
+            ertm,
         };
 
         if let Some(entry) = self.psms.iter_mut().find(|entry| entry.psm == psm) {
@@ -433,10 +511,23 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         psm: u16,
         now: Instant,
     ) -> Result<ChannelId, Error> {
+        let params = self.default_params(psm);
+        self.connect_with(handle, psm, params, now)
+    }
+
+    /// Creates an outbound channel with explicit parameters.
+    pub(crate) fn connect_with(
+        &mut self,
+        handle: ConnHandle,
+        psm: u16,
+        params: L2capChannelParams,
+        now: Instant,
+    ) -> Result<ChannelId, Error> {
         if !Self::valid_psm(psm) {
             return Err(Error::InvalidParameter);
         }
 
+        let params = self.normalize_params(params)?;
         let conn_index = self.connection_index(handle).ok_or(Error::NotFound)?;
         if self.connections[conn_index]
             .as_ref()
@@ -457,7 +548,6 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
 
         let channel_index = self.free_channel_slot().ok_or(Error::NoResources)?;
         let local_cid = self.allocate_cid().ok_or(Error::NoResources)?;
-        let local_mtu = self.local_mtu_for_psm(psm);
         let deadline = now.wrapping_add(self.rtx);
 
         self.channels[channel_index] = Some(Channel::new(
@@ -466,7 +556,8 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             None,
             psm,
             ChannelState::WaitConnectRsp,
-            local_mtu,
+            params,
+            L2capModeMask::from_mode(params.mode),
             Some(deadline),
         ));
 
@@ -489,10 +580,29 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         Ok(ChannelId::from_raw(local_cid))
     }
 
-    /// Accepts an inbound channel request.
+    /// Accepts an inbound channel request with the policy's default parameters.
     pub(crate) fn accept(&mut self, cid: ChannelId, now: Instant) -> Result<(), Error> {
+        self.accept_inner(cid, None, now)
+    }
+
+    /// Accepts an inbound channel request with explicit parameters.
+    pub(crate) fn accept_with(
+        &mut self,
+        cid: ChannelId,
+        params: L2capChannelParams,
+        now: Instant,
+    ) -> Result<(), Error> {
+        self.accept_inner(cid, Some(params), now)
+    }
+
+    fn accept_inner(
+        &mut self,
+        cid: ChannelId,
+        params: Option<L2capChannelParams>,
+        now: Instant,
+    ) -> Result<(), Error> {
         let index = self.channel_index(cid.raw()).ok_or(Error::NotFound)?;
-        let (handle, remote_cid, request_id) = {
+        let (handle, remote_cid, request_id, accept_modes, current_params) = {
             let channel = self.channels[index].as_ref().ok_or(Error::NotFound)?;
             if channel.state != ChannelState::WaitConnect {
                 return Err(Error::UnexpectedEvent);
@@ -501,7 +611,25 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 channel.handle,
                 channel.remote_cid.ok_or(Error::UnexpectedEvent)?,
                 channel.connect_request_id.ok_or(Error::UnexpectedEvent)?,
+                channel.accept_modes,
+                channel.params,
             )
+        };
+
+        let params = match params {
+            Some(params) => {
+                let params = self.normalize_params(params)?;
+                if !accept_modes.contains(params.mode) {
+                    return Err(Error::InvalidParameter);
+                }
+                params
+            }
+            None => {
+                if !accept_modes.contains(current_params.mode) {
+                    return Err(Error::InvalidParameter);
+                }
+                current_params
+            }
         };
 
         let conn_index = self.connection_index(handle).ok_or(Error::NotFound)?;
@@ -509,6 +637,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         self.send_response(conn_index, request_id, code::CONNECTION_RESPONSE, &response)?;
 
         if let Some(channel) = self.channels[index].as_mut() {
+            channel.set_params(params);
             channel.state = ChannelState::Config;
             channel.local_cfg_sent = false;
             channel.local_cfg_rsp_received = false;
@@ -569,6 +698,11 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
 
         if channel.state != ChannelState::Open {
             return Err(Error::UnexpectedEvent);
+        }
+        // ERTM framing is introduced in M7.2/M7.3. Refusing here prevents a
+        // Basic-mode PDU from being emitted on a negotiated ERTM channel.
+        if channel.mode.is_ertm() {
+            return Err(Error::Unsupported);
         }
         if channel.tx_pending {
             return Err(Error::WouldBlock);
@@ -792,11 +926,12 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                     emit(&mut effects, L2capEvent::RxOverrun { handle, cid: None });
                 }
             } else if let Some(index) = self.channel_index(cid) {
-                let (channel_handle, state, busy, capacity) = {
+                let (channel_handle, state, mode, busy, capacity) = {
                     let channel = self.channels[index].as_ref().ok_or(Error::NotFound)?;
                     (
                         channel.handle,
                         channel.state,
+                        channel.mode,
                         channel.rx_ready,
                         usize::from(channel.local_mtu).min(L2CAP_MTU),
                     )
@@ -814,6 +949,11 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 } else if state != ChannelState::Open {
                     self.protocol_errors = self.protocol_errors.saturating_add(1);
                     close_channel = Some(index);
+                } else if mode.is_ertm() {
+                    // ERTM frame handling is introduced in M7.2. Discard the
+                    // PDU instead of treating the control field as Basic-mode
+                    // payload.
+                    self.protocol_errors = self.protocol_errors.saturating_add(1);
                 } else if busy || length > capacity {
                     self.protocol_errors = self.protocol_errors.saturating_add(1);
                     emit(
@@ -1323,21 +1463,31 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             return;
         };
 
-        let (remote_cid, local_mtu) = {
+        let (remote_cid, local_mtu, params) = {
             let Some(channel) = self.channels[index].as_ref() else {
                 return;
             };
             let Some(remote_cid) = channel.remote_cid else {
                 return;
             };
-            (remote_cid, channel.local_mtu)
+            (remote_cid, channel.local_mtu, channel.params)
         };
 
-        let mut request = Vec::<u8, 8>::new();
+        // MTU (4) + flush timeout (4) + RFC (11) + FCS (3) + the fixed
+        // destination CID and flags (4).
+        let mut request = Vec::<u8, 32>::new();
         let _ = request.extend_from_slice(&remote_cid.to_le_bytes());
         let _ = request.extend_from_slice(&0u16.to_le_bytes());
         let _ = request.extend_from_slice(&[option::MTU, 2]);
         let _ = request.extend_from_slice(&local_mtu.to_le_bytes());
+        if let Some(flush_timeout) = params.flush_timeout {
+            let _ = request.extend_from_slice(&[option::FLUSH_TIMEOUT, 2]);
+            let _ = request.extend_from_slice(&flush_timeout.to_le_bytes());
+        }
+        if params.mode.is_ertm() {
+            let _ = request.extend_from_slice(&signal::encode_rfc_option(&params.ertm));
+            let _ = request.extend_from_slice(&signal::encode_fcs_option(params.ertm.fcs));
+        }
 
         if self
             .send_request(
@@ -1364,6 +1514,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             || !channel.local_cfg_rsp_received
             || !channel.remote_cfg_received
             || !channel.remote_cfg_rsp_sent
+            || channel.remote_mode != Some(channel.mode)
         {
             return;
         }
@@ -1615,6 +1766,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             return Ok(());
         };
         let local_mtu = self.clamp_mtu(policy.mtu);
+        let params = L2capChannelParams::from_policy(policy, local_mtu);
         let deadline = now.wrapping_add(self.rtx);
 
         let mut channel = Channel::new(
@@ -1623,7 +1775,8 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             Some(source_cid),
             psm,
             ChannelState::WaitConnect,
-            local_mtu,
+            params,
+            policy.accept_modes,
             Some(deadline),
         );
         channel.connect_request_id = Some(command.identifier);
@@ -1806,6 +1959,38 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             return Ok(());
         }
 
+        let (local_mode, local_mtu) = {
+            let Some(channel) = self.channels[index].as_ref() else {
+                return Ok(());
+            };
+            (channel.mode, channel.local_mtu)
+        };
+        let requested_mode = parsed.mode.unwrap_or(L2capMode::Basic);
+        let mode_mismatch = requested_mode != local_mode;
+        let oversized_mps =
+            requested_mode.is_ertm() && !parsed.ertm.is_some_and(|ertm| ertm.mps <= local_mtu);
+
+        if mode_mismatch || oversized_mps {
+            let mut echo = Vec::<u8, 11>::new();
+            if let Some(rfc) = parsed.rfc_bytes {
+                let _ = echo.extend_from_slice(&rfc);
+            }
+            let response = configure_response_data(
+                destination_cid,
+                config_result::UNACCEPTABLE_PARAMETERS,
+                &echo,
+            );
+            self.send_response(
+                conn_index,
+                command.identifier,
+                code::CONFIGURE_RESPONSE,
+                &response,
+            )?;
+            self.remove_channel(index, Status::INVALID_HCI_COMMAND_PARAMETERS, effects);
+            self.start_next_configuration(conn_index, now);
+            return Ok(());
+        }
+
         let response = configure_response_data(destination_cid, config_result::SUCCESS, &[]);
         self.send_response(
             conn_index,
@@ -1814,8 +1999,15 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             &response,
         )?;
 
+        let remote_ertm = if requested_mode.is_ertm() {
+            parsed.ertm
+        } else {
+            None
+        };
         if let Some(channel) = self.channels[index].as_mut() {
             channel.remote_mtu = Some(parsed.mtu.unwrap_or(DEFAULT_MTU));
+            channel.remote_mode = Some(requested_mode);
+            channel.remote_ertm = remote_ertm;
             channel.remote_cfg_received = true;
             channel.remote_cfg_rsp_sent = true;
         }
@@ -2002,8 +2194,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         match info_type_value {
             info_type::EXTENDED_FEATURES => {
                 let _ = response.extend_from_slice(&info_result::SUCCESS.to_le_bytes());
-                // No ERTM/streaming features are supported in basic mode.
-                let _ = response.extend_from_slice(&0u32.to_le_bytes());
+                let _ = response.extend_from_slice(&extended_features::SUPPORTED.to_le_bytes());
             }
             info_type::FIXED_CHANNELS_SUPPORTED => {
                 let _ = response.extend_from_slice(&info_result::SUCCESS.to_le_bytes());

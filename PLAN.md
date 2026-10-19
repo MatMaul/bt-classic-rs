@@ -1,6 +1,6 @@
 # `bt-classic-core` — Core Protocol Implementation Plan
 
-**Status:** M0–M6 implemented; the A2DP track (M7–M11) is next, followed by hardening, adapters, and post-core extensions (M12–M14). This document describes the full target architecture; §0.1 records the current implementation snapshot and deviations.
+**Status:** M0–M6 and M7.1 implemented; the rest of the A2DP track (M7.2–M11) is next, followed by hardening, adapters, and post-core extensions (M12–M14). This document describes the full target architecture; §0.1 records the current implementation snapshot and deviations.
 
 **Target:** BR/EDR (“Bluetooth Classic”) host stack, no LE
 
@@ -19,7 +19,7 @@
 - Use bounded storage (`heapless` collections and const-generic capacities) so the library works on embedded targets without a global allocator.
 - Keep the HCI boundary narrow and byte-oriented on ingress, typed on egress. The later `bt-hci`/embassy adapter is a translation layer, not a dependency of the core.
 
-### 0.1 Current implementation status (as of M6.4)
+### 0.1 Current implementation status (as of M7.1)
 
 | Milestone | Status |
 |---|---|
@@ -33,7 +33,10 @@
 | M6.2 — EIR golden vectors | Complete |
 | M6.3 — L2CAP signaling golden vectors | Complete |
 | M6.4 — SDP golden vectors | Complete |
-| M7 — L2CAP ERTM and A2DP transport prerequisites | Planned (next) |
+| M7.1 — ERTM mode negotiation and configuration options | Complete |
+| M7.2 — ERTM frame codec and segmentation | Planned (next) |
+| M7.3 — ERTM reliability state machine | Planned |
+| M7.4 — Multiple channels per PSM and transport plumbing | Planned |
 | M8 — AVDTP signaling and stream endpoints | Planned |
 | M9 — SBC codec | Planned |
 | M10 — A2DP source and sink (SBC) | Planned |
@@ -55,13 +58,14 @@ Implemented now:
 - Outbound connect/cancel, inbound accept/reject, auto-accept policy, disconnect cleanup, and host-side safety timeouts.
 - Post-connection remote feature/version discovery and role tracking.
 - L2CAP signaling (connection, configuration, disconnection, echo, and information requests), dynamic channel allocation, a bounded PSM registry, symmetric configuration, ACL segmentation/reassembly, application data events, TX backpressure, per-handle ACL accounting, and signaling timeouts.
+- L2CAP ERTM mode negotiation: `L2capMode`/`ErtmParams`/`L2capChannelParams`, Retransmission and Flow Control (0x04) and FCS (0x05) option codecs, per-channel Basic/ERTM negotiation with policy enforcement, ERTM/FCS advertisement in the extended-features response, and negotiated mode/parameter accessors.
 - GAP security state per connection, link-key request/reply/notification, Secure Simple Pairing (IO capability, numeric comparison, passkey, OOB, completion), legacy PIN pairing, authentication/encryption commands and events, per-PSM security requirements, and redacted secret values.
 - SDP data elements and UUIDs, all request/response PDUs, a static server with continuation, a client transaction FSM, and SDP-over-L2CAP end-to-end tests.
 - A scripted fake HCI controller and tests for initialization, failures, timeouts, malformed events, event overflow, ACL credits, fragmentation, inquiry, names, connection, cancellation, disconnection, security, and SDP.
 - A two-stack simulated ACL link with a 27-byte ACL MTU for L2CAP open/configure/data/close scenarios, including rejection, overrun, and timeout paths.
-- An unpublished `bt-classic-test-vectors` crate with an embedded, std-only JSONL loader, schema validation, provenance documentation, and an independent corpus for HCI command encoding, HCI event decoding, ACL headers/packets, EIR, L2CAP signaling/configuration, SDP data elements/PDUs, and SDP server responses.
+- An unpublished `bt-classic-test-vectors` crate with an embedded, std-only JSONL loader, schema validation, provenance documentation, and an independent corpus for HCI command encoding, HCI event decoding, ACL headers/packets, EIR, L2CAP signaling/configuration and ERTM options, SDP data elements/PDUs, and SDP server responses.
 
-A2DP is **not** implemented yet. The next track (M7–M11) adds L2CAP ERTM, AVDTP, the SBC codec, RTP, and the `bt-classic-a2dp` profile crate without changing the core's HCI/L2CAP/GAP/SDP contracts. See §1, §4.7, §7.9, §9.8, and §11.
+A2DP is **not** implemented yet. The next track (M7.2–M11) adds ERTM framing and reliability, AVDTP, the SBC codec, RTP, and the `bt-classic-a2dp` profile crate without changing the core's HCI/L2CAP/GAP/SDP contracts. See §1, §4.7, §7.9, §9.8, and §11.
 
 Current deviations and notes:
 
@@ -238,7 +242,7 @@ bt-classic-rs/
 │       ├── sdp_elements.jsonl     # M6.4
 │       ├── sdp_pdus.jsonl         # M6.4
 │       ├── sdp_server.jsonl       # M6.4
-│       ├── l2cap_ertm.jsonl       # M7
+│       ├── l2cap_ertm.jsonl       # M7.1–M7.2
 │       ├── avdtp.jsonl            # M8
 │       ├── sbc.jsonl              # M9
 │       ├── rtp.jsonl              # M10
@@ -267,7 +271,7 @@ bt-classic-rs/
         └── stack_a2dp.rs
 ```
 
-The M4–M5 modules (`gap/security.rs`, `sdp/element.rs`, `sdp/pdu.rs`, `sdp/server.rs`, `sdp/client.rs`, `sdp/state.rs`, `sdp/uuid.rs`, and the security/SDP scenario test files) are present. L2CAP basic mode lives in `l2cap/signal.rs` and `l2cap/state.rs`; ERTM is added to those modules in M7. The M6 golden-vector crate is present and contains the M6.1–M6.4 corpus. The `bt-classic-a2dp` crate is introduced in M8; M7 only extends the core.
+The M4–M5 modules (`gap/security.rs`, `sdp/element.rs`, `sdp/pdu.rs`, `sdp/server.rs`, `sdp/client.rs`, `sdp/state.rs`, `sdp/uuid.rs`, and the security/SDP scenario test files) are present. L2CAP basic mode lives in `l2cap/signal.rs` and `l2cap/state.rs`; ERTM is added to those modules in M7.1–M7.3. The M6 golden-vector crate is present and contains the M6.1–M6.4 corpus. The `bt-classic-a2dp` crate is introduced in M8; the M7.1–M7.4 milestones only extend the core.
 
 `bt-classic-test-vectors` is test-only: it is unpublished, may use `std`, and must never become a normal dependency of `bt-classic-core` or `bt-classic-a2dp`. It embeds its JSONL corpus with `include_str!` so tests are hermetic; `bt-classic-core`, `bt-classic-a2dp`, and `bt-classic-tests` consume it as a dev-dependency only.
 
@@ -459,7 +463,7 @@ pub fn sdp_disconnect(&mut self, handle: ConnHandle) -> Result<(), Error>;
 
 `ChannelId` is a newtype around the local L2CAP CID. `ConnHandle` is a newtype around the 12-bit HCI connection handle.
 
-M7 extends the L2CAP API with `L2capChannelParams` for `l2cap_connect`/`l2cap_accept`, and extends `PsmPolicy` with the same mode, flush-timeout, and ERTM fields for `register_psm`, so callers can request Basic or ERTM mode, an MTU, a flush timeout, and ERTM parameters (TX window, MPS, FCS, retransmission/monitor timeouts, maximum transmit). The existing signatures remain available through defaults.
+M7.1 extends the L2CAP API with `L2capChannelParams` for `l2cap_connect`/`l2cap_accept`, and extends `PsmPolicy` with the same mode, flush-timeout, and ERTM fields for `register_psm`, so callers can request Basic or ERTM mode, an MTU, a flush timeout, and ERTM parameters (TX window, MPS, FCS, retransmission/monitor timeouts, maximum transmit). The existing signatures remain available through defaults.
 
 ### 4.3 Driving loop
 
@@ -897,7 +901,7 @@ Current behavior (M1/M2):
 
 - BR/EDR only.
 - Fixed channels: signaling (`0x0001`); reserve routing hooks for ATT/SMP channels but do not implement those protocols initially.
-- Dynamic connection-oriented channels in basic mode; M7 adds Enhanced Retransmission Mode for A2DP media channels.
+- Dynamic connection-oriented channels in basic mode; M7.1–M7.3 add Enhanced Retransmission Mode for A2DP media channels.
 - One L2CAP PDU at a time per channel in each direction.
 - L2CAP is the transport for SDP, A2DP/AVDTP, and future profiles (RFCOMM, HID, etc.).
 
@@ -995,7 +999,7 @@ stateDiagram-v2
 
 - Send a Configure Request containing the MTU option with our local RX MTU.
 - Parse MTU, flush timeout, and QoS options. Accept MTU; accept/ignore flush timeout and QoS for basic-mode interoperability.
-- After M7, parse the Retransmission and Flow Control option and negotiate Basic or ERTM mode. Basic-mode-only peers keep working unchanged; ERTM is requested only by callers that need it (A2DP media).
+- M7.1 parses the Retransmission and Flow Control option and negotiates Basic or ERTM mode. Basic-mode-only peers keep working unchanged; ERTM is requested only by callers that need it (A2DP media).
 - Unknown option types: respond with “Unknown Options” and include the unknown option bytes, as required by the spec.
 - Record the peer’s MTU for TX sizing. If the peer does not send an MTU option, use the default 672 (or the spec default) and document it.
 - Validate option lengths; reject malformed options.
@@ -1052,11 +1056,11 @@ stateDiagram-v2
 - The GAP security module exposes an internal `ensure_security(handle, requirements)` helper; the initial version reports the requirement instead of automatically blocking the L2CAP state machine.
 - Future enhancement: queue an incoming channel request while authentication/encryption completes, then continue automatically.
 
-### 7.9 ERTM for A2DP media transport (M7)
+### 7.9 ERTM for A2DP media transport (M7.1–M7.4)
 
-Basic-mode L2CAP remains the default for signaling, SDP, and application channels. A2DP media transport requires Enhanced Retransmission Mode (ERTM), so M7 implements it in the core before the A2DP profile work starts. ERTM is a generic L2CAP feature; the core must not contain A2DP-specific hooks.
+Basic-mode L2CAP remains the default for signaling, SDP, and application channels. A2DP media transport requires Enhanced Retransmission Mode (ERTM), so M7.1–M7.3 implement it in the core before the A2DP profile work starts, and M7.4 lifts the one-channel-per-PSM restriction that AVDTP needs for its separate signaling and media channels. ERTM is a generic L2CAP feature; the core must not contain A2DP-specific hooks.
 
-**Configuration and mode negotiation**
+**Configuration and mode negotiation (M7.1)**
 
 - Add an `L2capMode` (`Basic`, `EnhancedRetransmission`, later `Streaming`) to channel parameters and `PsmPolicy`. Mode is per channel, not per PSM: the PSM policy advertises which modes are allowed, and each channel negotiates its own mode during configuration.
 - Parse and encode the Retransmission and Flow Control configuration option (option type `0x04`): mode, TX window, maximum transmit, retransmission timeout, monitor timeout, and MPS.
@@ -1065,7 +1069,7 @@ Basic-mode L2CAP remains the default for signaling, SDP, and application channel
 - A peer that requests ERTM when we do not support it receives “Unacceptable Parameters”; a peer that requires basic mode can still use basic-mode channels.
 - A2DP media channels request ERTM explicitly. If the peer refuses ERTM, A2DP stream setup fails with a clear profile error rather than silently degrading.
 
-**Frame handling**
+**Frame handling (M7.2; reliability state machine in M7.3)**
 
 - Extended control field: frame type (I-frame, RR, RNR, REJ, SREJ), SAR (complete/start/continue/end), request sequence number, transmit sequence number, poll, and final.
 - I-frames carry the L2CAP SDU fragments; sequence numbers are validated per channel.
@@ -1075,7 +1079,7 @@ Basic-mode L2CAP remains the default for signaling, SDP, and application channel
 - Retransmission timer, monitor timer, maximum transmit count, and flush timeout are configurable per channel.
 - On HCI `Flush Occurred`, reset the affected ERTM TX state and report the loss; do not reuse stale sequence numbers.
 
-**Interaction with the rest of L2CAP**
+**Interaction with the rest of L2CAP (M7.3–M7.4)**
 
 - The signaling channel stays in basic mode.
 - Channel teardown, connection loss, and timeout cleanup must release ERTM timers and buffers.
@@ -1084,10 +1088,11 @@ Basic-mode L2CAP remains the default for signaling, SDP, and application channel
 
 **Tests**
 
-- Golden vectors for ERTM configuration options, extended control fields, I/S-frame headers, and rejection paths (`l2cap_ertm.jsonl`).
-- Simulated two-stack tests under loss, duplication, reordering, and window exhaustion.
-- Timer tests for retransmission and monitor timeout.
-- Regression tests proving basic-mode channels are unchanged.
+- Golden vectors for ERTM configuration options, extended control fields, I/S-frame headers, and rejection paths (`l2cap_ertm.jsonl`; M7.1–M7.2).
+- Simulated two-stack tests under loss, duplication, reordering, and window exhaustion (M7.3).
+- Timer tests for retransmission and monitor timeout (M7.3).
+- Two independent ERTM channels to one PSM on one connection, including interleaved data and independent teardown (M7.4; the basic-mode variant can run before M7.3).
+- Regression tests proving basic-mode channels are unchanged (all sub-milestones).
 
 Do not start A2DP profile work until ERTM is stable and tested.
 
@@ -1211,7 +1216,7 @@ After a successful connection, queue:
 3. `Read Remote Version Information`
 4. Optionally `Read Clock Offset` if needed for future paging optimizations.
 
-Cache the results in the connection and expose them via events or accessors. These are needed by M7 ERTM capability negotiation and by profiles that check remote features.
+Cache the results in the connection and expose them via events or accessors. These are needed by M7.1 ERTM capability negotiation and by profiles that check remote features.
 
 ### 8.7 Security
 
@@ -1790,17 +1795,58 @@ Implementation notes:
 
 ### M7 — L2CAP ERTM and A2DP transport prerequisites
 
-**Status:** Next.
+**Status:** M7.1 complete. Split into four independently reviewable sub-milestones. M7.2 (frame codec) and M7.4 (multi-channel plumbing) can be reviewed and tested independently; M7.3 requires M7.1 and M7.2. No A2DP profile work starts until M7.1–M7.4 are complete.
 
-- Implement L2CAP Enhanced Retransmission Mode (ERTM) in the core (see §7.9).
-- Add mode selection to `L2capChannelParams`/`PsmPolicy`: Basic or ERTM, TX window, MPS, FCS, maximum transmit, retransmission timeout, monitor timeout, and flush timeout.
-- Implement extended control fields, I/S frames, sequence validation, retransmission, SREJ/REJ, window accounting, and ERTM timers.
-- Expose ERTM counters/accessors and surface window stalls/retransmissions.
-- Allow multiple channels to the same PSM so AVDTP can use separate signaling and media channels.
-- Tests: option negotiation, I/S-frame exchanges, loss/duplication/reordering, window exhaustion, timer expiry, FCS/MPS boundaries, flush handling, and basic-mode regressions.
-- Golden vectors: `l2cap_ertm.jsonl`.
+#### M7.1 — ERTM mode negotiation and configuration options
 
-**Done when:** two stacks can open an ERTM channel, exchange SDUs larger than the ACL MTU under simulated loss/reordering, and recover or fail deterministically, while basic-mode channels are unchanged.
+**Status:** Complete.
+
+- Add `L2capMode` (`Basic`, `EnhancedRetransmission`; `Streaming` stays out of scope) and a bounded ERTM parameter set (TX window, maximum transmit, retransmission timeout, monitor timeout, MPS, FCS).
+- Add mode, parameters, and flush timeout to `L2capChannelParams` and `PsmPolicy`, defaulting to Basic so existing callers and signatures are unchanged.
+- Implement encode/decode for the Retransmission and Flow Control configuration option (type `0x04`) and the FCS option (type `0x05`), including length/range validation and rejection of unknown modes.
+- Negotiate the mode per channel during configuration: Basic/Basic stays basic, ERTM/ERTM is accepted, a request for a mode the peer or policy does not allow is rejected with the correct signaling response, and unsupported option types keep the existing `Unknown Options` behavior.
+- Advertise ERTM in the Information Request extended-features response and expose the negotiated mode/parameters through an accessor.
+- Tests: option codec unit tests and golden `l2cap_ertm.jsonl` configuration vectors; a negotiation matrix (basic, ERTM, mixed, rejected, malformed); regression tests proving basic-mode channels are unchanged.
+
+**Done when:** two stacks negotiate Basic or ERTM configuration deterministically, illegal mode/parameter combinations are rejected with the correct signaling response, and the negotiated mode is observable before any I-frame is sent.
+
+#### M7.2 — ERTM frame codec and segmentation
+
+**Status:** Planned (self-contained codec; can be reviewed and tested without the negotiation logic).
+
+- Implement the ERTM extended control field and frame codec: I-frames and S-frames (RR, RNR, REJ, SREJ), request/transmit sequence numbers, poll/final bits, and supervisory functions.
+- Implement SAR handling for complete/start/continue/end frames and the MPS boundary rules; a single SDU may span multiple frames and a frame may span ACL fragments.
+- Implement FCS generation and verification, returning a clear error on mismatch.
+- Enforce bounds checks, maximum PDU/frame sizes, and malformed-length rejection; all decoders must be panic-free on hostile input.
+- Keep the codec independent of channel state so it can be unit-tested in isolation.
+- Tests: golden `l2cap_ertm.jsonl` vectors for every frame type, extended control field, SAR, and FCS; round-trip, truncation, oversized-frame, and bad-FCS cases.
+
+**Done when:** every ERTM frame type round-trips against independent golden vectors, malformed frames return errors without panicking, and an SDU larger than MPS fragments and reassembles correctly in isolation.
+
+#### M7.3 — ERTM reliability state machine
+
+**Status:** Planned (requires M7.1 and M7.2).
+
+- Implement per-channel TX state: sequence assignment, unacked window, retransmission queue, remote-busy handling, retransmission timer, monitor timer, maximum-transmit limit, and flush timeout.
+- Implement per-channel RX state: expected sequence, duplicate discard with acknowledgement, out-of-order detection, REJ/SREJ recovery, receive window, and RR/RNR generation.
+- Bound outstanding frames by the negotiated TX window and remote buffer accounting; stall TX when the window is full and surface the stall through an event/accessor.
+- Handle HCI `Flush Occurred` by resetting the affected ERTM TX state and reporting the lost range; never reuse stale sequence numbers.
+- Release ERTM buffers and timers on channel close, connection loss, and timeout; expose counters for retransmissions, sequence errors, window stalls, and monitor timeouts.
+- Tests: two-stack simulated exchanges under loss, duplication, reordering, and window exhaustion; retransmission and monitor timer expiry, maximum transmit, flush, and disconnect in every state; basic-mode regressions.
+
+**Done when:** two stacks exchange SDUs larger than the ACL MTU over an ERTM channel and recover deterministically from simulated loss/reordering/duplication, or fail with a deterministic monitor timeout when recovery is impossible; all timers and buffers are released on teardown.
+
+#### M7.4 — Multiple channels per PSM and transport plumbing
+
+**Status:** Planned (independent of ERTM; may land after M6 and be tested with basic-mode channels).
+
+- Allow several simultaneous channels to the same PSM on one connection so AVDTP can use separate signaling and media channels; resolve mode and parameters per channel rather than per PSM.
+- Keep the fixed signaling channel in basic mode and ensure ERTM channels do not change its behavior or CID allocation.
+- Validate that channel lookup, TX backpressure, ACL fragment scheduling, and teardown are independent per channel; closing one channel must not disturb its siblings.
+- Handle connection loss and channel-table exhaustion deterministically, with per-channel cleanup.
+- Tests: two stacks open two ERTM channels to the same PSM, exchange interleaved data with independent windows and timers, close one while the other continues, and disconnect the link with both open; basic-mode multi-channel regression tests can run before M7.3, and the ERTM variant runs once M7.3 is available.
+
+**Done when:** two independent channels to the same PSM can be opened, used, and torn down on one connection without interfering (verified first with basic-mode channels and again once M7.3 lands for ERTM), and the core exposes enough state (CID, PSM, mode) for the future AVDTP layer to distinguish signaling from media.
 
 ### M8 — AVDTP signaling and stream endpoints
 
@@ -1968,7 +2014,7 @@ select {
 8. **HCI feature variability.** Not every controller supports SSP, secure connections, or all link commands. The init sequence must tolerate “unsupported” responses where safe and report the capability state to the application.
 9. **Role discovery.** The exact initial role reporting varies. Confirm whether `Role Discovery` is needed for all supported controllers.
 10. **Rust/MSRV.** Edition 2024 requires a recent toolchain. Decide whether to support an older MSRV for embedded users.
-11. **ERTM complexity.** A2DP media reliability and flow control depend on ERTM, which is a substantial state machine. Mitigation: implement and test ERTM independently in M7, keep basic mode the default for non-A2DP channels, and never start A2DP profile work until ERTM is stable.
+11. **ERTM complexity.** A2DP media reliability and flow control depend on ERTM, which is a substantial state machine. Mitigation: split ERTM into independent negotiation (M7.1), codec (M7.2), state-machine (M7.3), and multi-channel (M7.4) milestones; keep basic mode the default for non-A2DP channels; never start A2DP profile work until ERTM is stable.
 12. **Codec licensing and patents.** SBC is the safe default. AAC, aptX, LDAC, and Opus carry licensing/patent or implementation constraints. Keep optional codecs feature-gated and disabled by default; document licensing before enabling them.
 13. **Audio pacing in a sans-IO design.** The stack owns no clock, so the application must pace PCM and media. Mitigation: expose `next_deadline`, document buffer sizing/latency, and provide an example adapter.
 14. **A2DP interoperability variance.** SBC bitpool negotiation, ERTM timers, delay reporting, and codec preference order vary across sinks. Mitigation: deterministic preference order, conservative defaults, override knobs, and interop tests in M11.
@@ -1985,7 +2031,11 @@ select {
 - [x] 7. Implement SDP data elements and the server; test with golden vectors.
 - [x] 8. Implement the SDP client and the end-to-end query test.
 - [x] 9. Add `bt-classic-test-vectors` and the independent HCI/ACL/EIR/L2CAP/SDP corpus.
-- [ ] 10. Implement L2CAP ERTM and the A2DP transport prerequisites (M7).
+- [ ] 10. Implement L2CAP ERTM and the A2DP transport prerequisites (M7), split into:
+  - [ ] 10a. ERTM mode negotiation and configuration options (M7.1).
+  - [ ] 10b. ERTM frame codec and segmentation (M7.2).
+  - [ ] 10c. ERTM reliability state machine (M7.3).
+  - [ ] 10d. Multiple channels per PSM and transport plumbing (M7.4).
 - [ ] 11. Add `bt-classic-a2dp` with AVDTP signaling and stream endpoints (M8).
 - [ ] 12. Implement the SBC encoder/decoder and independent golden vectors (M9).
 - [ ] 13. Implement RTP, A2DP SDP records, and the source/sink profile (M10).
@@ -1994,6 +2044,6 @@ select {
 - [ ] 16. Build the `bt-classic-embassy` adapter and an A2DP example (M13).
 - [ ] 17. Post-core extensions (M14).
 
-Steps 1–9 are complete (M0–M6). Step 10 (M7) is the next implementation step. M7 and M8 establish the transport and signaling; M9 can proceed in parallel because SBC is independent of the link layer. Do not attempt A2DP source/sink integration until M7–M9 are complete.
+Steps 1–9 are complete (M0–M6). Steps 10a–10d (M7.1–M7.4) are the next implementation steps; 10d is independent of 10a–10c and can proceed in parallel. M7.1–M7.4 and M8 establish the transport and signaling; M9 can proceed in parallel because SBC is independent of the link layer. Do not attempt A2DP source/sink integration until M7.1–M7.4 and M8–M9 are complete.
 
 This order keeps each step testable, preserves the sans-IO core contract, and adds A2DP as a profile crate rather than a core dependency.

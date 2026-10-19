@@ -197,6 +197,27 @@
             "type": "object",
             "properties": {
               "mtu": { "$ref": "#/$defs/numberOrHex" },
+              "flush_timeout": { "$ref": "#/$defs/numberOrHex" },
+              "mode": { "$ref": "#/$defs/numberOrHex" },
+              "ertm": {
+                "type": "object",
+                "required": [
+                  "tx_window",
+                  "max_transmit",
+                  "retransmission_timeout",
+                  "monitor_timeout",
+                  "mps",
+                  "fcs"
+                ],
+                "properties": {
+                  "tx_window": { "$ref": "#/$defs/numberOrHex" },
+                  "max_transmit": { "$ref": "#/$defs/numberOrHex" },
+                  "retransmission_timeout": { "$ref": "#/$defs/numberOrHex" },
+                  "monitor_timeout": { "$ref": "#/$defs/numberOrHex" },
+                  "mps": { "$ref": "#/$defs/numberOrHex" },
+                  "fcs": { "$ref": "#/$defs/numberOrHex" }
+                }
+              },
               "result": { "$ref": "#/$defs/numberOrHex" },
               "echo": { "$ref": "#/$defs/hexBytes" }
             }

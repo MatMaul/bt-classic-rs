@@ -44,6 +44,7 @@ bt-classic-test-vectors/
     ├── acl.jsonl               # M6.1: ACL header and packet vectors
     ├── eir.jsonl               # M6.2: EIR records and malformed length chains
     ├── l2cap_signaling.jsonl   # M6.3: signaling codec and config options
+    ├── l2cap_ertm.jsonl        # M7.1: ERTM configuration options and negotiation
     ├── l2cap_stack.jsonl       # M6.3: scripted stack-level signaling PDUs
     ├── sdp_elements.jsonl      # M6.4: data-element encodings and limits
     ├── sdp_pdus.jsonl          # M6.4: request/response/error PDUs
@@ -156,9 +157,16 @@ commands reconstruct the packet exactly.
 ### `l2cap_config`
 
 `options` is the raw configuration-option byte string. For a parsed vector,
-`expect` holds the optional accepted `mtu`, the response `result`, and the
-echoed option bytes. `outcome: "malformed"` means the option list is
-structurally invalid.
+`expect` holds the optional accepted `mtu` and `flush_timeout`, the response
+`result`, and the echoed option bytes. Optional `mode` (`0x00` basic, `0x03`
+enhanced retransmission) and `ertm` fields describe a decoded Retransmission and
+Flow Control option. `ertm` is an object with `tx_window`, `max_transmit`,
+`retransmission_timeout`, `monitor_timeout`, `mps`, and `fcs` (`0` or `1`).
+`outcome: "malformed"` means the option list is structurally invalid.
+
+M7.1 ERTM option vectors live in `l2cap_ertm.jsonl`; they cover valid Basic and
+ERTM options, the FCS option, range violations, unsupported modes, and malformed
+lengths.
 
 ### `l2cap_stack`
 

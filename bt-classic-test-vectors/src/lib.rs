@@ -34,6 +34,7 @@ const HCI_EVENTS_JSONL: &str = include_str!("../vectors/hci_events.jsonl");
 const ACL_JSONL: &str = include_str!("../vectors/acl.jsonl");
 const EIR_JSONL: &str = include_str!("../vectors/eir.jsonl");
 const L2CAP_SIGNALING_JSONL: &str = include_str!("../vectors/l2cap_signaling.jsonl");
+const L2CAP_ERTM_JSONL: &str = include_str!("../vectors/l2cap_ertm.jsonl");
 const L2CAP_STACK_JSONL: &str = include_str!("../vectors/l2cap_stack.jsonl");
 const SDP_ELEMENTS_JSONL: &str = include_str!("../vectors/sdp_elements.jsonl");
 const SDP_PDUS_JSONL: &str = include_str!("../vectors/sdp_pdus.jsonl");
@@ -97,6 +98,7 @@ pub fn load() -> Result<Corpus, LoadError> {
     loader.load_file("acl.jsonl", ACL_JSONL)?;
     loader.load_file("eir.jsonl", EIR_JSONL)?;
     loader.load_file("l2cap_signaling.jsonl", L2CAP_SIGNALING_JSONL)?;
+    loader.load_file("l2cap_ertm.jsonl", L2CAP_ERTM_JSONL)?;
     loader.load_file("l2cap_stack.jsonl", L2CAP_STACK_JSONL)?;
     loader.load_file("sdp_elements.jsonl", SDP_ELEMENTS_JSONL)?;
     loader.load_file("sdp_pdus.jsonl", SDP_PDUS_JSONL)?;
@@ -592,6 +594,13 @@ pub enum L2capConfigOutcome {
     Parsed {
         /// Peer receive MTU, when the MTU option was accepted.
         mtu: Option<u16>,
+        /// Peer flush timeout, when the flush timeout option was accepted.
+        flush_timeout: Option<u16>,
+        /// Raw Retransmission and Flow Control mode value, when the option was
+        /// present and valid (`0x00` basic, `0x03` enhanced retransmission).
+        mode: Option<u8>,
+        /// Decoded ERTM parameters, when the mode is enhanced retransmission.
+        ertm: Option<L2capErtmExpect>,
         /// Configuration response result code.
         result: u16,
         /// Option bytes echoed in the response.
@@ -599,6 +608,23 @@ pub enum L2capConfigOutcome {
     },
     /// The option list is structurally malformed.
     Malformed,
+}
+
+/// Expected ERTM parameters from a Retransmission and Flow Control option.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct L2capErtmExpect {
+    /// Transmit window size.
+    pub tx_window: u8,
+    /// Maximum transmit count.
+    pub max_transmit: u8,
+    /// Retransmission timeout in milliseconds.
+    pub retransmission_timeout: u16,
+    /// Monitor timeout in milliseconds.
+    pub monitor_timeout: u16,
+    /// Maximum PDU Size.
+    pub mps: u16,
+    /// FCS option value (`0` or `1`).
+    pub fcs: u8,
 }
 
 /// The preconditions used by an L2CAP stack vector.
@@ -1331,16 +1357,65 @@ impl Loader {
                         let expect = expect
                             .as_object()
                             .ok_or_else(|| ctx.err("`expect` must be an object"))?;
-                        check_known_keys(ctx, expect, &["mtu", "result", "echo"])?;
+                        check_known_keys(
+                            ctx,
+                            expect,
+                            &["mtu", "flush_timeout", "mode", "ertm", "result", "echo"],
+                        )?;
                         let mtu = optional(expect, "mtu")
                             .map(|value| u16_value(ctx, value, "mtu"))
                             .transpose()?;
+                        let flush_timeout = optional(expect, "flush_timeout")
+                            .map(|value| u16_value(ctx, value, "flush_timeout"))
+                            .transpose()?;
+                        let mode = optional(expect, "mode")
+                            .map(|value| u8_value(ctx, value, "mode"))
+                            .transpose()?;
+                        let ertm = match optional(expect, "ertm") {
+                            Some(value) => {
+                                let object = value
+                                    .as_object()
+                                    .ok_or_else(|| ctx.err("`ertm` must be an object"))?;
+                                check_known_keys(
+                                    ctx,
+                                    object,
+                                    &[
+                                        "tx_window",
+                                        "max_transmit",
+                                        "retransmission_timeout",
+                                        "monitor_timeout",
+                                        "mps",
+                                        "fcs",
+                                    ],
+                                )?;
+                                Some(L2capErtmExpect {
+                                    tx_window: required_u8(ctx, object, "tx_window")?,
+                                    max_transmit: required_u8(ctx, object, "max_transmit")?,
+                                    retransmission_timeout: required_u16(
+                                        ctx,
+                                        object,
+                                        "retransmission_timeout",
+                                    )?,
+                                    monitor_timeout: required_u16(ctx, object, "monitor_timeout")?,
+                                    mps: required_u16(ctx, object, "mps")?,
+                                    fcs: required_u8(ctx, object, "fcs")?,
+                                })
+                            }
+                            None => None,
+                        };
                         let result = required_u16(ctx, expect, "result")?;
                         let echo = optional(expect, "echo")
                             .map(|value| bytes_value(ctx, value, "echo"))
                             .transpose()?
                             .unwrap_or_default();
-                        L2capConfigOutcome::Parsed { mtu, result, echo }
+                        L2capConfigOutcome::Parsed {
+                            mtu,
+                            flush_timeout,
+                            mode,
+                            ertm,
+                            result,
+                            echo,
+                        }
                     }
                     "malformed" => {
                         if expect.is_some() {
