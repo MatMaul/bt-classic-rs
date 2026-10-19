@@ -42,6 +42,7 @@ const SDP_ELEMENTS_JSONL: &str = include_str!("../vectors/sdp_elements.jsonl");
 const SDP_PDUS_JSONL: &str = include_str!("../vectors/sdp_pdus.jsonl");
 const SDP_SERVER_JSONL: &str = include_str!("../vectors/sdp_server.jsonl");
 const AVDTP_JSONL: &str = include_str!("../vectors/avdtp.jsonl");
+const SBC_JSONL: &str = include_str!("../vectors/sbc.jsonl");
 
 /// The validated, embedded vector corpus.
 #[derive(Clone, Debug, Default)]
@@ -84,6 +85,12 @@ pub struct Corpus {
     pub avdtp_signal_data: Vec<AvdtpSignalDataVector>,
     /// AVDTP SEP Information vectors.
     pub avdtp_sep_info: Vec<AvdtpSepInfoVector>,
+    /// SBC Media Codec capability vectors.
+    pub sbc_capabilities: Vec<SbcCapabilitiesVector>,
+    /// SBC configuration and frame-length vectors.
+    pub sbc_configs: Vec<SbcConfigVector>,
+    /// SBC frame decoding vectors.
+    pub sbc_frames: Vec<SbcFrameVector>,
 }
 
 /// A corpus loading or schema-validation error.
@@ -119,6 +126,7 @@ pub fn load() -> Result<Corpus, LoadError> {
     loader.load_file("sdp_pdus.jsonl", SDP_PDUS_JSONL)?;
     loader.load_file("sdp_server.jsonl", SDP_SERVER_JSONL)?;
     loader.load_file("avdtp.jsonl", AVDTP_JSONL)?;
+    loader.load_file("sbc.jsonl", SBC_JSONL)?;
     Ok(loader.corpus)
 }
 
@@ -1420,6 +1428,223 @@ pub struct AvdtpSepInfoVector {
     pub bytes: Vec<u8>,
 }
 
+/// An SBC sampling frequency name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SbcFrequency {
+    /// 16 kHz.
+    Hz16000,
+    /// 32 kHz.
+    Hz32000,
+    /// 44.1 kHz.
+    Hz44100,
+    /// 48 kHz.
+    Hz48000,
+}
+
+impl SbcFrequency {
+    /// The two-bit frame-header value.
+    pub const fn as_raw(self) -> u8 {
+        match self {
+            Self::Hz16000 => 0,
+            Self::Hz32000 => 1,
+            Self::Hz44100 => 2,
+            Self::Hz48000 => 3,
+        }
+    }
+
+    fn parse(name: &str) -> Option<Self> {
+        match name {
+            "Hz16000" => Some(Self::Hz16000),
+            "Hz32000" => Some(Self::Hz32000),
+            "Hz44100" => Some(Self::Hz44100),
+            "Hz48000" => Some(Self::Hz48000),
+            _ => None,
+        }
+    }
+}
+
+/// An SBC channel-mode name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SbcChannelMode {
+    /// Mono.
+    Mono,
+    /// Dual channel.
+    DualChannel,
+    /// Stereo.
+    Stereo,
+    /// Joint stereo.
+    JointStereo,
+}
+
+impl SbcChannelMode {
+    /// The two-bit frame-header value.
+    pub const fn as_raw(self) -> u8 {
+        match self {
+            Self::Mono => 0,
+            Self::DualChannel => 1,
+            Self::Stereo => 2,
+            Self::JointStereo => 3,
+        }
+    }
+
+    /// The number of coded channels.
+    pub const fn channels(self) -> usize {
+        match self {
+            Self::Mono => 1,
+            Self::DualChannel | Self::Stereo | Self::JointStereo => 2,
+        }
+    }
+
+    fn parse(name: &str) -> Option<Self> {
+        match name {
+            "Mono" => Some(Self::Mono),
+            "DualChannel" => Some(Self::DualChannel),
+            "Stereo" => Some(Self::Stereo),
+            "JointStereo" => Some(Self::JointStereo),
+            _ => None,
+        }
+    }
+}
+
+/// An SBC allocation-method name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SbcAllocation {
+    /// SNR allocation.
+    Snr,
+    /// Loudness allocation.
+    Loudness,
+}
+
+impl SbcAllocation {
+    /// The one-bit frame-header value.
+    pub const fn as_raw(self) -> u8 {
+        match self {
+            Self::Loudness => 0,
+            Self::Snr => 1,
+        }
+    }
+
+    fn parse(name: &str) -> Option<Self> {
+        match name {
+            "Snr" => Some(Self::Snr),
+            "Loudness" => Some(Self::Loudness),
+            _ => None,
+        }
+    }
+}
+
+/// Expected SBC Media Codec capability fields.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SbcCapabilitiesExpect {
+    /// Sampling-frequency mask.
+    pub sampling_frequencies: u8,
+    /// Channel-mode mask.
+    pub channel_modes: u8,
+    /// Block-length mask.
+    pub blocks: u8,
+    /// Subband mask.
+    pub subbands: u8,
+    /// Allocation-method mask.
+    pub allocation_methods: u8,
+    /// Minimum bitpool.
+    pub min_bitpool: u8,
+    /// Maximum bitpool.
+    pub max_bitpool: u8,
+}
+
+/// The outcome of an SBC capability vector.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SbcCapabilitiesOutcome {
+    /// The capability element parses to these fields.
+    Parsed(SbcCapabilitiesExpect),
+    /// The capability element is malformed.
+    Malformed,
+}
+
+/// An SBC Media Codec capability vector.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SbcCapabilitiesVector {
+    /// Stable vector identifier.
+    pub id: String,
+    /// Provenance description.
+    pub source: String,
+    /// Human-readable description.
+    pub description: String,
+    /// Encoded capability element.
+    pub bytes: Vec<u8>,
+    /// Expected parse result.
+    pub outcome: SbcCapabilitiesOutcome,
+}
+
+/// Expected SBC configuration fields.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SbcConfigExpect {
+    /// Sampling frequency.
+    pub frequency: SbcFrequency,
+    /// Channel mode.
+    pub channel_mode: SbcChannelMode,
+    /// Number of blocks.
+    pub blocks: u8,
+    /// Number of subbands.
+    pub subbands: u8,
+    /// Allocation method.
+    pub allocation: SbcAllocation,
+    /// Bitpool.
+    pub bitpool: u8,
+}
+
+/// An SBC configuration validation vector.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SbcConfigVector {
+    /// Stable vector identifier.
+    pub id: String,
+    /// Provenance description.
+    pub source: String,
+    /// Human-readable description.
+    pub description: String,
+    /// Configuration fields.
+    pub config: SbcConfigExpect,
+    /// Expected frame length for a valid configuration.
+    pub frame_len: Option<usize>,
+    /// Whether the configuration is valid.
+    pub valid: bool,
+}
+
+/// Expected decoded SBC frame output.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SbcFrameExpect {
+    /// Configuration of every frame in the vector.
+    pub config: SbcConfigExpect,
+    /// Expected interleaved PCM samples for every frame.
+    pub pcm: Vec<i16>,
+}
+
+/// The outcome of an SBC frame vector.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SbcFrameOutcome {
+    /// The frame sequence decodes to these samples.
+    Parsed(SbcFrameExpect),
+    /// The header CRC does not match.
+    BadCrc,
+    /// The frame is structurally invalid.
+    Malformed,
+}
+
+/// An SBC frame decoding vector.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SbcFrameVector {
+    /// Stable vector identifier.
+    pub id: String,
+    /// Provenance description.
+    pub source: String,
+    /// Human-readable description.
+    pub description: String,
+    /// One or more concatenated frames.
+    pub bytes: Vec<u8>,
+    /// Expected outcome.
+    pub outcome: SbcFrameOutcome,
+}
+
 #[derive(Default)]
 struct Loader {
     corpus: Corpus,
@@ -2561,11 +2786,343 @@ impl Loader {
                     bytes: bytes.to_vec(),
                 });
             }
+            "sbc_capabilities" => {
+                check_known_keys(
+                    ctx,
+                    object,
+                    &[
+                        "id",
+                        "kind",
+                        "source",
+                        "description",
+                        "bytes",
+                        "outcome",
+                        "expect",
+                    ],
+                )?;
+                let bytes = required_bytes(ctx, object, "bytes")?;
+                let outcome_name =
+                    optional_string(ctx, object, "outcome")?.unwrap_or_else(|| "parsed".into());
+                let outcome = match outcome_name.as_str() {
+                    "parsed" => {
+                        let expect = optional(object, "expect")
+                            .ok_or_else(|| ctx.err("parsed capability vectors require `expect`"))?;
+                        let expect = expect
+                            .as_object()
+                            .ok_or_else(|| ctx.err("`expect` must be an object"))?;
+                        check_known_keys(
+                            ctx,
+                            expect,
+                            &[
+                                "sampling_frequencies",
+                                "channel_modes",
+                                "blocks",
+                                "subbands",
+                                "allocation_methods",
+                                "min_bitpool",
+                                "max_bitpool",
+                            ],
+                        )?;
+                        let expect = SbcCapabilitiesExpect {
+                            sampling_frequencies: required_u8(ctx, expect, "sampling_frequencies")?,
+                            channel_modes: required_u8(ctx, expect, "channel_modes")?,
+                            blocks: required_u8(ctx, expect, "blocks")?,
+                            subbands: required_u8(ctx, expect, "subbands")?,
+                            allocation_methods: required_u8(ctx, expect, "allocation_methods")?,
+                            min_bitpool: required_u8(ctx, expect, "min_bitpool")?,
+                            max_bitpool: required_u8(ctx, expect, "max_bitpool")?,
+                        };
+                        validate_sbc_capabilities(ctx, &bytes, &expect)?;
+                        SbcCapabilitiesOutcome::Parsed(expect)
+                    }
+                    "malformed" => {
+                        if optional(object, "expect").is_some() {
+                            return Err(ctx.err("malformed vectors must not contain `expect`"));
+                        }
+                        SbcCapabilitiesOutcome::Malformed
+                    }
+                    other => {
+                        return Err(ctx.err(format!(
+                            "unknown `outcome` value `{other}` (expected parsed or malformed)"
+                        )));
+                    }
+                };
+                self.corpus.sbc_capabilities.push(SbcCapabilitiesVector {
+                    id,
+                    source,
+                    description,
+                    bytes,
+                    outcome,
+                });
+            }
+            "sbc_config" => {
+                check_known_keys(
+                    ctx,
+                    object,
+                    &[
+                        "id",
+                        "kind",
+                        "source",
+                        "description",
+                        "frequency",
+                        "channel_mode",
+                        "blocks",
+                        "subbands",
+                        "allocation",
+                        "bitpool",
+                        "outcome",
+                        "frame_len",
+                    ],
+                )?;
+                let config = sbc_config_expect(ctx, object)?;
+                let outcome_name =
+                    optional_string(ctx, object, "outcome")?.unwrap_or_else(|| "valid".into());
+                let (valid, frame_len) = match outcome_name.as_str() {
+                    "valid" => {
+                        let frame_len = sbc_frame_len(ctx, &config)?;
+                        let expected = optional(object, "frame_len")
+                            .ok_or_else(|| ctx.err("valid config vectors require `frame_len`"))?;
+                        let expected = value_u64(ctx, expected, "frame_len")? as usize;
+                        if expected != frame_len {
+                            return Err(ctx.err(format!(
+                                "`frame_len` {expected} does not match the SBC formula {frame_len}"
+                            )));
+                        }
+                        (true, Some(frame_len))
+                    }
+                    "invalid" => {
+                        if optional(object, "frame_len").is_some() {
+                            return Err(
+                                ctx.err("invalid config vectors must not contain `frame_len`")
+                            );
+                        }
+                        if sbc_frame_len(ctx, &config).is_ok() {
+                            return Err(ctx.err(
+                                "invalid config vector decodes as a supported configuration",
+                            ));
+                        }
+                        (false, None)
+                    }
+                    other => {
+                        return Err(ctx.err(format!(
+                            "unknown `outcome` value `{other}` (expected valid or invalid)"
+                        )));
+                    }
+                };
+                self.corpus.sbc_configs.push(SbcConfigVector {
+                    id,
+                    source,
+                    description,
+                    config,
+                    frame_len,
+                    valid,
+                });
+            }
+            "sbc_frame_decode" => {
+                check_known_keys(
+                    ctx,
+                    object,
+                    &[
+                        "id",
+                        "kind",
+                        "source",
+                        "description",
+                        "bytes",
+                        "outcome",
+                        "expect",
+                    ],
+                )?;
+                let bytes = required_bytes(ctx, object, "bytes")?;
+                let outcome_name =
+                    optional_string(ctx, object, "outcome")?.unwrap_or_else(|| "parsed".into());
+                let outcome = match outcome_name.as_str() {
+                    "parsed" => {
+                        let expect = optional(object, "expect")
+                            .ok_or_else(|| ctx.err("parsed frame vectors require `expect`"))?;
+                        let expect = expect
+                            .as_object()
+                            .ok_or_else(|| ctx.err("`expect` must be an object"))?;
+                        check_known_keys(ctx, expect, &["config", "pcm"])?;
+                        let config_value = required(ctx, expect, "config")?;
+                        let config_object = config_value
+                            .as_object()
+                            .ok_or_else(|| ctx.err("`config` must be an object"))?;
+                        let config = sbc_config_expect(ctx, config_object)?;
+                        let frame_len = sbc_frame_len(ctx, &config)?;
+                        if bytes.is_empty() || bytes.len() % frame_len != 0 {
+                            return Err(
+                                ctx.err("frame bytes must contain one or more complete frames")
+                            );
+                        }
+                        let frames = bytes.len() / frame_len;
+                        let header = (config.frequency.as_raw() << 6)
+                            | (block_raw(config.blocks).map_err(|message| ctx.err(message))? << 4)
+                            | (config.channel_mode.as_raw() << 2)
+                            | (config.allocation.as_raw() << 1)
+                            | u8::from(config.subbands == 8);
+                        for frame in bytes.chunks(frame_len) {
+                            if frame[0] != 0x9C || frame[1] != header || frame[2] != config.bitpool
+                            {
+                                return Err(ctx.err(
+                                    "frame header does not match the expected configuration",
+                                ));
+                            }
+                        }
+                        let mut pcm = Vec::new();
+                        for value in array_value(ctx, required(ctx, expect, "pcm")?, "pcm")? {
+                            pcm.push(i16_value(ctx, value, "pcm")?);
+                        }
+                        let expected_samples = frames
+                            * config.blocks as usize
+                            * config.subbands as usize
+                            * config.channel_mode.channels();
+                        if pcm.len() != expected_samples {
+                            return Err(ctx.err(format!(
+                                "`pcm` contains {} samples, expected {expected_samples}",
+                                pcm.len()
+                            )));
+                        }
+                        SbcFrameOutcome::Parsed(SbcFrameExpect { config, pcm })
+                    }
+                    "bad_crc" => {
+                        if optional(object, "expect").is_some() {
+                            return Err(ctx.err("bad_crc vectors must not contain `expect`"));
+                        }
+                        SbcFrameOutcome::BadCrc
+                    }
+                    "malformed" => {
+                        if optional(object, "expect").is_some() {
+                            return Err(ctx.err("malformed vectors must not contain `expect`"));
+                        }
+                        SbcFrameOutcome::Malformed
+                    }
+                    other => {
+                        return Err(ctx.err(format!(
+                            "unknown `outcome` value `{other}` (expected parsed, bad_crc, or malformed)"
+                        )));
+                    }
+                };
+                self.corpus.sbc_frames.push(SbcFrameVector {
+                    id,
+                    source,
+                    description,
+                    bytes,
+                    outcome,
+                });
+            }
             other => return Err(ctx.err(format!("unknown vector kind `{other}`"))),
         }
 
         Ok(())
     }
+}
+
+fn sbc_frequency(
+    ctx: Ctx,
+    object: &[(String, Json)],
+    key: &str,
+) -> Result<SbcFrequency, LoadError> {
+    let name = required_string(ctx, object, key)?;
+    SbcFrequency::parse(&name).ok_or_else(|| ctx.err(format!("unknown SBC frequency `{name}`")))
+}
+
+fn sbc_channel_mode(
+    ctx: Ctx,
+    object: &[(String, Json)],
+    key: &str,
+) -> Result<SbcChannelMode, LoadError> {
+    let name = required_string(ctx, object, key)?;
+    SbcChannelMode::parse(&name)
+        .ok_or_else(|| ctx.err(format!("unknown SBC channel mode `{name}`")))
+}
+
+fn sbc_allocation(
+    ctx: Ctx,
+    object: &[(String, Json)],
+    key: &str,
+) -> Result<SbcAllocation, LoadError> {
+    let name = required_string(ctx, object, key)?;
+    SbcAllocation::parse(&name)
+        .ok_or_else(|| ctx.err(format!("unknown SBC allocation method `{name}`")))
+}
+
+fn sbc_config_expect(ctx: Ctx, object: &[(String, Json)]) -> Result<SbcConfigExpect, LoadError> {
+    Ok(SbcConfigExpect {
+        frequency: sbc_frequency(ctx, object, "frequency")?,
+        channel_mode: sbc_channel_mode(ctx, object, "channel_mode")?,
+        blocks: required_u8(ctx, object, "blocks")?,
+        subbands: required_u8(ctx, object, "subbands")?,
+        allocation: sbc_allocation(ctx, object, "allocation")?,
+        bitpool: required_u8(ctx, object, "bitpool")?,
+    })
+}
+
+fn block_raw(blocks: u8) -> Result<u8, &'static str> {
+    match blocks {
+        4 => Ok(0),
+        8 => Ok(1),
+        12 => Ok(2),
+        16 => Ok(3),
+        _ => Err("blocks must be 4, 8, 12, or 16"),
+    }
+}
+
+fn sbc_frame_len(ctx: Ctx, config: &SbcConfigExpect) -> Result<usize, LoadError> {
+    if config.subbands != 4 && config.subbands != 8 {
+        return Err(ctx.err("subbands must be 4 or 8"));
+    }
+    if !(2..=53).contains(&config.bitpool) {
+        return Err(ctx.err("bitpool must be in 2..=53"));
+    }
+    block_raw(config.blocks).map_err(|message| ctx.err(message))?;
+    let channels = config.channel_mode.channels();
+    let dual = usize::from(matches!(config.channel_mode, SbcChannelMode::DualChannel));
+    let joint = usize::from(matches!(config.channel_mode, SbcChannelMode::JointStereo));
+    let frame_len = 4
+        + (4 * config.subbands as usize * channels) / 8
+        + (config.blocks as usize * config.bitpool as usize * (1 + dual)
+            + joint * config.subbands as usize)
+            .div_ceil(8);
+    if frame_len > 224 {
+        return Err(ctx.err("frame length exceeds the supported maximum"));
+    }
+    Ok(frame_len)
+}
+
+fn validate_sbc_capabilities(
+    ctx: Ctx,
+    bytes: &[u8],
+    expect: &SbcCapabilitiesExpect,
+) -> Result<(), LoadError> {
+    if bytes.len() != 6 {
+        return Err(ctx.err("SBC capabilities must be six octets"));
+    }
+    if bytes[0] != 0 || bytes[1] != 0 {
+        return Err(ctx.err("SBC capabilities must use audio media and the SBC codec type"));
+    }
+    if bytes[2] & 0xF0 != expect.sampling_frequencies
+        || bytes[2] & 0x0F != expect.channel_modes
+        || bytes[3] & 0xF0 != expect.blocks
+        || bytes[3] & 0x0C != expect.subbands
+        || bytes[3] & 0x03 != expect.allocation_methods
+        || bytes[4] != expect.min_bitpool
+        || bytes[5] != expect.max_bitpool
+    {
+        return Err(ctx.err("`expect` does not match the capability bytes"));
+    }
+    if expect.min_bitpool < 2 || expect.max_bitpool > 53 || expect.min_bitpool > expect.max_bitpool
+    {
+        return Err(ctx.err("capability bitpool range must be inside 2..=53"));
+    }
+    Ok(())
+}
+
+fn i16_value(ctx: Ctx, value: &Json, field: &str) -> Result<i16, LoadError> {
+    value
+        .as_i64()
+        .ok_or_else(|| ctx.err(format!("field `{field}` must be an integer")))?
+        .try_into()
+        .map_err(|_| ctx.err(format!("field `{field}` does not fit in i16")))
 }
 
 fn avdtp_packet_well_formed(packet: &[u8]) -> bool {

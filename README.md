@@ -3,11 +3,14 @@
 A `no_std`, allocation-free-by-default, sans-IO host protocol core for Bluetooth
 Classic (BR/EDR).
 
-The workspace currently contains four crates:
+The workspace currently contains five crates:
 
 - [`bt-classic-core`](bt-classic-core/) — the protocol core.
 - [`bt-classic-a2dp`](bt-classic-a2dp/) — the sans-IO A2DP profile crate. As of
-  M8 it provides AVDTP signaling and stream endpoints; SBC and RTP follow.
+  M8 it provides AVDTP signaling and stream endpoints; RTP and the source/sink
+  facade follow in M10.
+- [`bt-classic-sbc`](bt-classic-sbc/) — a standalone fixed-point, allocation-free
+  SBC encoder/decoder with AVDTP capability negotiation and a bitpool policy.
 - [`bt-classic-tests`](bt-classic-tests/) — integration tests and the scripted fake
   HCI controller. This crate is not published.
 - [`bt-classic-test-vectors`](bt-classic-test-vectors/) — the embedded,
@@ -158,6 +161,12 @@ Implemented milestones:
   close/abort lifecycle, ERTM media-channel creation and association, signaling
   fragmentation/reassembly, response timeouts, security gating, inbound and
   outbound role support, and golden-vector plus two-stack tests.
+- **M9 — SBC codec**: the standalone `bt-classic-sbc` crate with fixed-point
+  encoding and decoding for every mandatory A2DP configuration, CRC
+  verification, AVDTP SBC capability parsing/encoding/intersection, deterministic
+  configuration selection, a documented bitpool policy, FFmpeg-generated golden
+  vectors, comprehensive codec tests, and an optional FFmpeg interoperability
+  harness.
 
 See `PLAN.md` for the full architecture and milestone list.
 
@@ -167,7 +176,8 @@ See `PLAN.md` for the full architecture and milestone list.
 cargo test --workspace --all-features
 cargo test -p bt-classic-test-vectors
 cargo test -p bt-classic-tests --test golden_hci --test golden_eir
-cargo test -p bt-classic-tests --test golden_avdtp --test stack_avdtp
+cargo test -p bt-classic-tests --test golden_avdtp --test stack_avdtp --test golden_sbc
+cargo test -p bt-classic-sbc --all-targets
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo build -p bt-classic-core --target riscv32imac-unknown-none-elf --no-default-features
 ```

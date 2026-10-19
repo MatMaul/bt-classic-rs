@@ -33,7 +33,10 @@
         "avdtp_signal_decode",
         "avdtp_capabilities",
         "avdtp_signal_data",
-        "avdtp_sep_info"
+        "avdtp_sep_info",
+        "sbc_capabilities",
+        "sbc_config",
+        "sbc_frame_decode"
       ]
     },
     "source": {
@@ -500,6 +503,91 @@
           "media_type": { "enum": ["audio", "video", "multimedia"] },
           "tsep": { "enum": ["source", "sink"] },
           "bytes": { "$ref": "#/$defs/hexBytes" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "kind": { "const": "sbc_capabilities" } },
+        "required": ["kind"]
+      },
+      "then": {
+        "required": ["bytes", "outcome"],
+        "properties": {
+          "bytes": { "$ref": "#/$defs/hexBytes" },
+          "outcome": { "enum": ["parsed", "malformed"] },
+          "expect": {
+            "type": "object",
+            "required": [
+              "sampling_frequencies",
+              "channel_modes",
+              "blocks",
+              "subbands",
+              "allocation_methods",
+              "min_bitpool",
+              "max_bitpool"
+            ],
+            "properties": {
+              "sampling_frequencies": { "$ref": "#/$defs/numberOrHex" },
+              "channel_modes": { "$ref": "#/$defs/numberOrHex" },
+              "blocks": { "$ref": "#/$defs/numberOrHex" },
+              "subbands": { "$ref": "#/$defs/numberOrHex" },
+              "allocation_methods": { "$ref": "#/$defs/numberOrHex" },
+              "min_bitpool": { "type": "integer", "minimum": 2, "maximum": 53 },
+              "max_bitpool": { "type": "integer", "minimum": 2, "maximum": 53 }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "kind": { "const": "sbc_config" } },
+        "required": ["kind"]
+      },
+      "then": {
+        "required": [
+          "frequency",
+          "channel_mode",
+          "blocks",
+          "subbands",
+          "allocation",
+          "bitpool",
+          "outcome"
+        ],
+        "properties": {
+          "frequency": { "enum": ["Hz16000", "Hz32000", "Hz44100", "Hz48000"] },
+          "channel_mode": { "enum": ["Mono", "DualChannel", "Stereo", "JointStereo"] },
+          "blocks": { "enum": [4, 8, 12, 16] },
+          "subbands": { "enum": [4, 8] },
+          "allocation": { "enum": ["Snr", "Loudness"] },
+          "bitpool": { "type": "integer", "minimum": 0, "maximum": 255 },
+          "outcome": { "enum": ["valid", "invalid"] },
+          "frame_len": { "type": "integer", "minimum": 4 }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "kind": { "const": "sbc_frame_decode" } },
+        "required": ["kind"]
+      },
+      "then": {
+        "required": ["bytes", "outcome"],
+        "properties": {
+          "bytes": { "$ref": "#/$defs/hexBytes" },
+          "outcome": { "enum": ["parsed", "bad_crc", "malformed"] },
+          "expect": {
+            "type": "object",
+            "required": ["config", "pcm"],
+            "properties": {
+              "config": { "type": "object" },
+              "pcm": {
+                "type": "array",
+                "items": { "type": "integer", "minimum": -32768, "maximum": 32767 }
+              }
+            }
+          }
         }
       }
     }

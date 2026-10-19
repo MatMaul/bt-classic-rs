@@ -49,7 +49,8 @@ bt-classic-test-vectors/
     ├── sdp_elements.jsonl      # M6.4: data-element encodings and limits
     ├── sdp_pdus.jsonl          # M6.4: request/response/error PDUs
     ├── sdp_server.jsonl        # M6.4: server exchanges including continuation
-    └── avdtp.jsonl             # M8: signaling, capabilities, bodies, SEP info
+    ├── avdtp.jsonl             # M8: signaling, capabilities, bodies, SEP info
+    └── sbc.jsonl               # M9: capabilities, configurations, frames, PCM
 ```
 
 L2CAP signaling and ERTM codec vectors run as unit tests in the core crate
@@ -57,7 +58,9 @@ because `l2cap::signal` and `l2cap::ertm` are crate-private. SDP vectors run
 from `bt-classic-tests`; the server exchanges run as a unit test in
 `sdp::server` because `ServerState` is crate-private. AVDTP vectors run from
 `bt-classic-tests/tests/golden_avdtp.rs` against the public
-`bt-classic-a2dp::avdtp` codecs.
+`bt-classic-a2dp::avdtp` codecs. SBC vectors run from
+`bt-classic-tests/tests/golden_sbc.rs` against the public `bt-classic-sbc`
+capability, configuration, and decoder APIs.
 
 ## Vector format
 
@@ -278,6 +281,31 @@ the loader validates each signal/message-type combination against the bytes.
 Information entry committed in `bytes`. The entry encodes the in-use bit and the
 source/sink bit alongside the media type.
 
+### `sbc_capabilities`
+
+`bytes` is the six-octet SBC Media Codec capability element: media type, codec
+type, sampling-frequency/channel-mode mask, block/subband/allocation mask, and
+minimum/maximum bitpool. Parsed vectors carry `expect` with the masks and the
+bitpool range. `outcome: "malformed"` covers wrong media/codec types, empty
+masks, an inverted bitpool range, and values outside 2-53.
+
+### `sbc_config`
+
+`frequency`, `channel_mode`, `blocks`, `subbands`, `allocation`, and `bitpool`
+describe a configuration. `outcome: "valid"` requires `frame_len`, which must
+match the A2DP frame-length formula. `outcome: "invalid"` requires a
+configuration the codec rejects (bitpool outside 2-53, unsupported block or
+subband count, or an oversized frame).
+
+### `sbc_frame_decode`
+
+`bytes` contains one or more complete concatenated SBC frames. Parsed vectors
+carry `expect` with the `config` shared by every frame and the interleaved `pcm`
+samples produced by an independent decoder for the whole sequence. The test
+decodes each frame through `Decoder::frame_len` and compares every sample.
+`outcome: "bad_crc"` means the header CRC is wrong; `outcome: "malformed"`
+covers a missing sync word, a truncated frame, and an invalid header.
+
 ## Adding or updating vectors
 
 1. Add or edit the declarative entry in JSONL files.
@@ -286,9 +314,10 @@ source/sink bit alongside the media type.
 
    ```sh
    cargo test -p bt-classic-test-vectors
-   cargo test -p bt-classic-tests --test golden_hci --test golden_eir --test golden_l2cap --test golden_sdp --test golden_avdtp
+   cargo test -p bt-classic-tests --test golden_hci --test golden_eir --test golden_l2cap --test golden_sdp --test golden_avdtp --test golden_sbc
    cargo test -p bt-classic-core --lib
    cargo test -p bt-classic-a2dp --lib
+   cargo test -p bt-classic-sbc --lib --test codec
    ```
 
 Adding a new `hci::Command` or `hci::HciEvent` variant fails the coverage tests
@@ -305,6 +334,9 @@ does the same for EIR. `golden_l2cap.rs` drives the corpus scenarios through the
 fake controller and compares complete outgoing PDUs. `golden_sdp.rs` covers the
 public data-element and PDU codecs; `sdp::server`'s unit test covers the
 server's exact responses, including continuation. `golden_avdtp.rs` exercises
-the AVDTP signaling, capability, body, and SEP-information codecs. The crate
-itself does not depend on `bt-classic-core` or `bt-classic-a2dp`, so the corpus
-cannot accidentally call the implementation to produce expected values.
+the AVDTP signaling, capability, body, and SEP-information codecs.
+`golden_sbc.rs` exercises capability decoding, configuration validation, and
+frame decoding; the expected PCM comes from an independent FFmpeg decoder. The
+crate itself does not depend on `bt-classic-core`, `bt-classic-a2dp`, or
+`bt-classic-sbc`, so the corpus cannot accidentally call the implementation to
+produce expected values.

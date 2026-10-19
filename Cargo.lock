@@ -28,6 +28,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "bt-classic-sbc"
+version = "0.1.0"
+dependencies = [
+ "bt-classic-test-vectors",
+ "defmt",
+]
+
+[[package]]
 name = "bt-classic-test-vectors"
 version = "0.1.0"
 
@@ -37,6 +45,7 @@ version = "0.1.0"
 dependencies = [
  "bt-classic-a2dp",
  "bt-classic-core",
+ "bt-classic-sbc",
  "bt-classic-test-vectors",
  "heapless",
 ]

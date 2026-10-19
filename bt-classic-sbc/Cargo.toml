@@ -1,0 +1,23 @@
+[package]
+name = "bt-classic-sbc"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Fixed-point SBC encoder, decoder, and AVDTP capabilities for A2DP"
+license = "MIT OR Apache-2.0"
+keywords = ["bluetooth", "a2dp", "sbc", "codec", "no-std"]
+categories = ["embedded", "multimedia", "no-std"]
+
+[dependencies]
+defmt = { version = "1", optional = true }
+
+[dev-dependencies]
+bt-classic-test-vectors = { path = "../bt-classic-test-vectors" }
+
+[features]
+default = []
+defmt = ["dep:defmt"]
+std = []
+
+[lints.rust]
+unsafe_code = "deny"

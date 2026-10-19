@@ -34,6 +34,9 @@ fn embedded_corpus_loads() {
     assert!(!corpus.avdtp_capabilities.is_empty());
     assert!(!corpus.avdtp_signal_data.is_empty());
     assert!(!corpus.avdtp_sep_info.is_empty());
+    assert!(!corpus.sbc_capabilities.is_empty());
+    assert!(!corpus.sbc_configs.is_empty());
+    assert!(!corpus.sbc_frames.is_empty());
 }
 
 #[test]
@@ -112,6 +115,18 @@ fn every_vector_records_provenance() {
         assert!(!vector.description.trim().is_empty(), "{}", vector.id);
     }
     for vector in &corpus.avdtp_sep_info {
+        assert!(!vector.source.trim().is_empty(), "{}", vector.id);
+        assert!(!vector.description.trim().is_empty(), "{}", vector.id);
+    }
+    for vector in &corpus.sbc_capabilities {
+        assert!(!vector.source.trim().is_empty(), "{}", vector.id);
+        assert!(!vector.description.trim().is_empty(), "{}", vector.id);
+    }
+    for vector in &corpus.sbc_configs {
+        assert!(!vector.source.trim().is_empty(), "{}", vector.id);
+        assert!(!vector.description.trim().is_empty(), "{}", vector.id);
+    }
+    for vector in &corpus.sbc_frames {
         assert!(!vector.source.trim().is_empty(), "{}", vector.id);
         assert!(!vector.description.trim().is_empty(), "{}", vector.id);
     }
