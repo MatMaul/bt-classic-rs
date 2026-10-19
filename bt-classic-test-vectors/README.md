@@ -44,17 +44,17 @@ bt-classic-test-vectors/
     ├── acl.jsonl               # M6.1: ACL header and packet vectors
     ├── eir.jsonl               # M6.2: EIR records and malformed length chains
     ├── l2cap_signaling.jsonl   # M6.3: signaling codec and config options
-    ├── l2cap_ertm.jsonl        # M7.1: ERTM configuration options and negotiation
+    ├── l2cap_ertm.jsonl        # M7.1-M7.2: ERTM configuration and frame codec
     ├── l2cap_stack.jsonl       # M6.3: scripted stack-level signaling PDUs
     ├── sdp_elements.jsonl      # M6.4: data-element encodings and limits
     ├── sdp_pdus.jsonl          # M6.4: request/response/error PDUs
     └── sdp_server.jsonl        # M6.4: server exchanges including continuation
 ```
 
-L2CAP signaling codec vectors run as unit tests in the core crate because
-`l2cap::signal` is crate-private. SDP vectors run from `bt-classic-tests`; the
-server exchanges run as a unit test in `sdp::server` because `ServerState` is
-crate-private.
+L2CAP signaling and ERTM codec vectors run as unit tests in the core crate
+because `l2cap::signal` and `l2cap::ertm` are crate-private. SDP vectors run
+from `bt-classic-tests`; the server exchanges run as a unit test in
+`sdp::server` because `ServerState` is crate-private.
 
 ## Vector format
 
@@ -167,6 +167,36 @@ Flow Control option. `ertm` is an object with `tx_window`, `max_transmit`,
 M7.1 ERTM option vectors live in `l2cap_ertm.jsonl`; they cover valid Basic and
 ERTM options, the FCS option, range violations, unsupported modes, and malformed
 lengths.
+
+### `l2cap_frame`
+
+`packet` is a complete ERTM L2CAP PDU. `fcs` (default `true`) selects whether the
+last two octets are the optional FCS. A parsed vector carries a `frame` object:
+
+| Field         | Type    | Meaning                                              |
+|---------------|---------|------------------------------------------------------|
+| `cid`         | integer | Channel identifier                                   |
+| `type`        | string  | `i` or `s`                                           |
+| `sar`         | string  | I-frames: `complete`, `start`, `end`, or `continue`  |
+| `function`    | string  | S-frames: `rr`, `rej`, `rnr`, or `srej`              |
+| `req_seq`     | integer | Request sequence number (0-63)                       |
+| `tx_seq`      | integer | Transmit sequence number (0-63), I-frames only       |
+| `poll`        | boolean | Poll bit, S-frames only                              |
+| `final`       | boolean | Final bit, I-frames and S-frames                     |
+| `information` | hex     | I-frame information field; a Start frame begins with the two-octet SDU length; omitted when empty |
+
+`outcome: "malformed"` means the PDU structure or control field is invalid, and
+`outcome: "bad_fcs"` means the structure is valid but the FCS is wrong. The
+loader checks the packet's length, CID, control word, and information field
+against `frame`. The core test also asserts that decoding and re-encoding the
+frame reproduces `packet` exactly.
+
+M7.2 frame vectors cover every I-frame SAR value, every supervisory function,
+zero-length and maximum sequence numbers, poll and final bits, FCS and no-FCS
+channels, truncation, length mismatches, supervisory information, and corrupted
+FCS values. A Start frame's information field begins with the two-octet SDU
+length and carries `MPS - 2` data octets. SAR segmentation and MPS-boundary
+reassembly are covered by unit tests in `l2cap::ertm`.
 
 ### `l2cap_stack`
 

@@ -7,7 +7,8 @@
 use std::collections::BTreeSet;
 
 use bt_classic_test_vectors::{
-    BcName, EventOutcome, L2capConfigOutcome, L2capDecodeOutcome, PbName, load,
+    BcName, EventOutcome, L2capConfigOutcome, L2capDecodeOutcome, L2capFrameControl,
+    L2capFrameOutcome, L2capSar, PbName, load,
 };
 
 #[test]
@@ -21,6 +22,7 @@ fn embedded_corpus_loads() {
     assert!(!corpus.l2cap_signal_encode.is_empty());
     assert!(!corpus.l2cap_signal_decode.is_empty());
     assert!(!corpus.l2cap_config.is_empty());
+    assert!(!corpus.l2cap_frames.is_empty());
     assert!(!corpus.l2cap_stack.is_empty());
     assert!(!corpus.sdp_elements.is_empty());
     assert!(!corpus.sdp_requests.is_empty());
@@ -60,6 +62,10 @@ fn every_vector_records_provenance() {
         assert!(!vector.description.trim().is_empty(), "{}", vector.id);
     }
     for vector in &corpus.l2cap_config {
+        assert!(!vector.source.trim().is_empty(), "{}", vector.id);
+        assert!(!vector.description.trim().is_empty(), "{}", vector.id);
+    }
+    for vector in &corpus.l2cap_frames {
         assert!(!vector.source.trim().is_empty(), "{}", vector.id);
         assert!(!vector.description.trim().is_empty(), "{}", vector.id);
     }
@@ -174,6 +180,57 @@ fn l2cap_signaling_vectors_cover_every_command_code() {
             .iter()
             .any(|vector| vector.expect.malformed)
     );
+}
+
+#[test]
+fn l2cap_frame_vectors_cover_every_frame_type_sar_and_outcome() {
+    let corpus = load().expect("embedded corpus must validate");
+
+    let sars: BTreeSet<L2capSar> = corpus
+        .l2cap_frames
+        .iter()
+        .filter_map(|vector| match &vector.outcome {
+            L2capFrameOutcome::Parsed(expected) => match expected.control {
+                L2capFrameControl::I { sar, .. } => Some(sar),
+                L2capFrameControl::S { .. } => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sars.len(), 4, "missing an SAR value");
+
+    let functions: BTreeSet<_> = corpus
+        .l2cap_frames
+        .iter()
+        .filter_map(|vector| match &vector.outcome {
+            L2capFrameOutcome::Parsed(expected) => match expected.control {
+                L2capFrameControl::S { function, .. } => Some(function),
+                L2capFrameControl::I { .. } => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(functions.len(), 4, "missing a supervisory function");
+
+    assert!(
+        corpus
+            .l2cap_frames
+            .iter()
+            .any(|vector| matches!(&vector.outcome, L2capFrameOutcome::Parsed(_)))
+    );
+    assert!(
+        corpus
+            .l2cap_frames
+            .iter()
+            .any(|vector| matches!(&vector.outcome, L2capFrameOutcome::Malformed))
+    );
+    assert!(
+        corpus
+            .l2cap_frames
+            .iter()
+            .any(|vector| matches!(&vector.outcome, L2capFrameOutcome::BadFcs))
+    );
+    assert!(corpus.l2cap_frames.iter().any(|vector| !vector.fcs));
 }
 
 #[test]

@@ -22,6 +22,7 @@
         "l2cap_signal_encode",
         "l2cap_signal_decode",
         "l2cap_config",
+        "l2cap_frame",
         "l2cap_stack",
         "sdp_element_encode",
         "sdp_element_decode",
@@ -220,6 +221,48 @@
               },
               "result": { "$ref": "#/$defs/numberOrHex" },
               "echo": { "$ref": "#/$defs/hexBytes" }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "kind": { "const": "l2cap_frame" } },
+        "required": ["kind"]
+      },
+      "then": {
+        "required": ["packet"],
+        "properties": {
+          "fcs": {
+            "type": "boolean",
+            "default": true,
+            "description": "Whether the negotiated channel carries the optional FCS."
+          },
+          "packet": { "$ref": "#/$defs/hexBytes" },
+          "outcome": {
+            "enum": ["parsed", "malformed", "bad_fcs"],
+            "default": "parsed"
+          },
+          "frame": {
+            "type": "object",
+            "required": ["cid", "type", "req_seq"],
+            "properties": {
+              "cid": { "$ref": "#/$defs/numberOrHex" },
+              "type": { "enum": ["i", "s"] },
+              "sar": { "enum": ["complete", "start", "end", "continue"] },
+              "function": { "enum": ["rr", "rej", "rnr", "srej"] },
+              "req_seq": { "$ref": "#/$defs/numberOrHex" },
+              "tx_seq": { "$ref": "#/$defs/numberOrHex" },
+              "poll": {
+                "type": "boolean",
+                "description": "Poll bit; valid for S-frames."
+              },
+              "final": {
+                "type": "boolean",
+                "description": "Final bit; valid for I-frames and S-frames."
+              },
+              "information": { "$ref": "#/$defs/hexBytes" }
             }
           }
         }

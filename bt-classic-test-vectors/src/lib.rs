@@ -12,7 +12,8 @@
 //!   malformed, trailing-byte, and unknown-event cases.
 //! - `acl.jsonl`: ACL header encoding and ACL packet decoding vectors.
 //! - `eir.jsonl`: Extended Inquiry Response decoding vectors.
-//! - `l2cap_signaling.jsonl`: L2CAP signaling codec and configuration vectors.
+//! - `l2cap_signaling.jsonl`: L2CAP signaling codec vectors.
+//! - `l2cap_ertm.jsonl`: L2CAP ERTM configuration options and frame codec vectors.
 //! - `l2cap_stack.jsonl`: L2CAP signaling exchanges driven through the stack.
 //! - `sdp_elements.jsonl`: SDP data-element encoding and decoding vectors.
 //! - `sdp_pdus.jsonl`: SDP request, response, and error response vectors.
@@ -59,6 +60,8 @@ pub struct Corpus {
     pub l2cap_signal_decode: Vec<L2capSignalDecodeVector>,
     /// L2CAP configuration-option vectors.
     pub l2cap_config: Vec<L2capConfigVector>,
+    /// ERTM frame codec vectors.
+    pub l2cap_frames: Vec<L2capFrameVector>,
     /// L2CAP signaling exchanges driven through a scripted stack.
     pub l2cap_stack: Vec<L2capStackVector>,
     /// SDP data-element vectors.
@@ -625,6 +628,140 @@ pub struct L2capErtmExpect {
     pub mps: u16,
     /// FCS option value (`0` or `1`).
     pub fcs: u8,
+}
+
+/// An ERTM frame codec vector.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct L2capFrameVector {
+    /// Stable vector identifier.
+    pub id: String,
+    /// Provenance description.
+    pub source: String,
+    /// Human-readable description.
+    pub description: String,
+    /// Whether the negotiated channel uses the FCS option.
+    pub fcs: bool,
+    /// The complete L2CAP PDU, including the basic header and optional FCS.
+    pub packet: Vec<u8>,
+    /// Expected decoding outcome.
+    pub outcome: L2capFrameOutcome,
+}
+
+/// The expected result of decoding an ERTM frame.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum L2capFrameOutcome {
+    /// The frame decoded successfully.
+    Parsed(L2capFrameExpect),
+    /// The frame is structurally invalid.
+    Malformed,
+    /// The frame is structurally valid but the FCS does not match.
+    BadFcs,
+}
+
+/// The decoded fields of an ERTM frame.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct L2capFrameExpect {
+    /// Channel identifier from the basic header.
+    pub cid: u16,
+    /// Enhanced control field.
+    pub control: L2capFrameControl,
+    /// I-frame information payload.
+    pub information: Vec<u8>,
+}
+
+/// The enhanced control field of an ERTM frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum L2capFrameControl {
+    /// An information frame.
+    I {
+        /// Segmentation and reassembly value.
+        sar: L2capSar,
+        /// Request sequence number.
+        req_seq: u8,
+        /// Transmit sequence number.
+        tx_seq: u8,
+        /// Final bit.
+        final_bit: bool,
+    },
+    /// A supervisory frame.
+    S {
+        /// Supervisory function.
+        function: L2capSupervisory,
+        /// Request sequence number.
+        req_seq: u8,
+        /// Poll bit.
+        poll: bool,
+        /// Final bit.
+        final_bit: bool,
+    },
+}
+
+/// The ERTM Segmentation and Reassembly value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum L2capSar {
+    /// A complete SDU.
+    Complete,
+    /// The first fragment of a segmented SDU.
+    Start,
+    /// The last fragment of a segmented SDU.
+    End,
+    /// A middle fragment of a segmented SDU.
+    Continue,
+}
+
+impl L2capSar {
+    fn parse(value: &str) -> Option<Self> {
+        Some(match value {
+            "complete" => Self::Complete,
+            "start" => Self::Start,
+            "end" => Self::End,
+            "continue" => Self::Continue,
+            _ => return None,
+        })
+    }
+
+    const fn as_raw(self) -> u8 {
+        match self {
+            Self::Complete => 0b00,
+            Self::Start => 0b01,
+            Self::End => 0b10,
+            Self::Continue => 0b11,
+        }
+    }
+}
+
+/// The ERTM supervisory frame function.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum L2capSupervisory {
+    /// Receive Ready.
+    Rr,
+    /// Reject.
+    Rej,
+    /// Receive Not Ready.
+    Rnr,
+    /// Selective Reject.
+    Srej,
+}
+
+impl L2capSupervisory {
+    fn parse(value: &str) -> Option<Self> {
+        Some(match value {
+            "rr" => Self::Rr,
+            "rej" => Self::Rej,
+            "rnr" => Self::Rnr,
+            "srej" => Self::Srej,
+            _ => return None,
+        })
+    }
+
+    const fn as_raw(self) -> u8 {
+        match self {
+            Self::Rr => 0b00,
+            Self::Rej => 0b01,
+            Self::Rnr => 0b10,
+            Self::Srej => 0b11,
+        }
+    }
 }
 
 /// The preconditions used by an L2CAP stack vector.
@@ -1436,6 +1573,65 @@ impl Loader {
                     source,
                     description,
                     options,
+                    outcome,
+                });
+            }
+            "l2cap_frame" => {
+                check_known_keys(
+                    ctx,
+                    object,
+                    &[
+                        "id",
+                        "kind",
+                        "source",
+                        "description",
+                        "fcs",
+                        "frame",
+                        "packet",
+                        "outcome",
+                    ],
+                )?;
+                let fcs = optional(object, "fcs")
+                    .map(|value| bool_value(ctx, value, "fcs"))
+                    .transpose()?
+                    .unwrap_or(true);
+                let packet = required_bytes(ctx, object, "packet")?;
+                let frame = optional(object, "frame");
+                let outcome_name =
+                    optional_string(ctx, object, "outcome")?.unwrap_or_else(|| "parsed".into());
+                let outcome = match outcome_name.as_str() {
+                    "parsed" => {
+                        let frame =
+                            frame.ok_or_else(|| ctx.err("parsed frame vectors require `frame`"))?;
+                        let expected = parse_frame_expect(ctx, frame)?;
+                        validate_frame_packet(ctx, &expected, fcs, &packet)?;
+                        L2capFrameOutcome::Parsed(expected)
+                    }
+                    "malformed" => {
+                        if frame.is_some() {
+                            return Err(ctx.err("malformed frame vectors must not contain `frame`"));
+                        }
+                        L2capFrameOutcome::Malformed
+                    }
+                    "bad_fcs" => {
+                        if frame.is_some() {
+                            return Err(ctx.err("bad_fcs frame vectors must not contain `frame`"));
+                        }
+                        L2capFrameOutcome::BadFcs
+                    }
+                    other => {
+                        return Err(ctx.err(format!(
+                            "unknown `outcome` value `{other}` (expected parsed, malformed, or bad_fcs)"
+                        )));
+                    }
+                };
+
+                self.corpus.l2cap_frames.push(L2capFrameVector {
+                    id,
+                    source,
+                    description,
+                    fcs,
+                    packet,
                     outcome,
                 });
             }
@@ -2317,6 +2513,144 @@ fn validate_l2cap_pdu(ctx: Ctx, pdu: &[u8]) -> Result<(), LoadError> {
     let length = usize::from(u16::from_le_bytes([pdu[0], pdu[1]]));
     if length != pdu.len() - 4 {
         return Err(ctx.err("L2CAP PDU length does not match its payload"));
+    }
+    Ok(())
+}
+
+fn parse_frame_expect(ctx: Ctx, value: &Json) -> Result<L2capFrameExpect, LoadError> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| ctx.err("`frame` must be an object"))?;
+    let frame_type = required_string(ctx, object, "type")?;
+    let cid = required_u16(ctx, object, "cid")?;
+    let req_seq = required_u8(ctx, object, "req_seq")?;
+    if req_seq > 63 {
+        return Err(ctx.err("`req_seq` must be at most 63"));
+    }
+    let poll = optional(object, "poll")
+        .map(|value| bool_value(ctx, value, "poll"))
+        .transpose()?
+        .unwrap_or(false);
+    let final_bit = optional(object, "final")
+        .map(|value| bool_value(ctx, value, "final"))
+        .transpose()?
+        .unwrap_or(false);
+
+    match frame_type.as_str() {
+        "i" => {
+            check_known_keys(
+                ctx,
+                object,
+                &[
+                    "cid",
+                    "type",
+                    "sar",
+                    "req_seq",
+                    "tx_seq",
+                    "final",
+                    "information",
+                ],
+            )?;
+            let sar_name = required_string(ctx, object, "sar")?;
+            let sar = L2capSar::parse(&sar_name)
+                .ok_or_else(|| ctx.err(format!("unknown SAR value `{sar_name}`")))?;
+            let tx_seq = required_u8(ctx, object, "tx_seq")?;
+            if tx_seq > 63 {
+                return Err(ctx.err("`tx_seq` must be at most 63"));
+            }
+            let information = optional(object, "information")
+                .map(|value| bytes_value(ctx, value, "information"))
+                .transpose()?
+                .unwrap_or_default();
+            Ok(L2capFrameExpect {
+                cid,
+                control: L2capFrameControl::I {
+                    sar,
+                    req_seq,
+                    tx_seq,
+                    final_bit,
+                },
+                information,
+            })
+        }
+        "s" => {
+            check_known_keys(
+                ctx,
+                object,
+                &["cid", "type", "function", "req_seq", "poll", "final"],
+            )?;
+            let function_name = required_string(ctx, object, "function")?;
+            let function = L2capSupervisory::parse(&function_name).ok_or_else(|| {
+                ctx.err(format!("unknown supervisory function `{function_name}`"))
+            })?;
+            Ok(L2capFrameExpect {
+                cid,
+                control: L2capFrameControl::S {
+                    function,
+                    req_seq,
+                    poll,
+                    final_bit,
+                },
+                information: Vec::new(),
+            })
+        }
+        other => Err(ctx.err(format!("unknown frame type `{other}` (expected i or s)"))),
+    }
+}
+
+fn validate_frame_packet(
+    ctx: Ctx,
+    expected: &L2capFrameExpect,
+    fcs: bool,
+    packet: &[u8],
+) -> Result<(), LoadError> {
+    if packet.len() < 6 {
+        return Err(ctx.err("ERTM frame is shorter than the basic header and control field"));
+    }
+    let length = usize::from(u16::from_le_bytes([packet[0], packet[1]]));
+    if length != packet.len() - 4 {
+        return Err(ctx.err("ERTM frame length does not match its payload"));
+    }
+    if u16::from_le_bytes([packet[2], packet[3]]) != expected.cid {
+        return Err(ctx.err("packet CID does not match `frame.cid`"));
+    }
+    let fcs_len = if fcs { 2 } else { 0 };
+    let Some(information_len) = length.checked_sub(2 + fcs_len) else {
+        return Err(ctx.err("ERTM frame is shorter than its control field and FCS"));
+    };
+    if information_len != expected.information.len() {
+        return Err(ctx.err("packet information length does not match `frame.information`"));
+    }
+    let control = match expected.control {
+        L2capFrameControl::I {
+            sar,
+            req_seq,
+            tx_seq,
+            final_bit,
+        } => {
+            (u16::from(sar.as_raw()) << 14)
+                | (u16::from(req_seq) << 8)
+                | (u16::from(final_bit) << 7)
+                | (u16::from(tx_seq) << 1)
+        }
+        L2capFrameControl::S {
+            function,
+            req_seq,
+            poll,
+            final_bit,
+        } => {
+            0x0001
+                | (u16::from(function.as_raw()) << 2)
+                | (u16::from(poll) << 4)
+                | (u16::from(final_bit) << 7)
+                | (u16::from(req_seq) << 8)
+        }
+    };
+    if u16::from_le_bytes([packet[4], packet[5]]) != control {
+        return Err(ctx.err("packet control field does not match `frame`"));
+    }
+    if &packet[6..6 + information_len] != expected.information.as_slice() {
+        return Err(ctx.err("packet information does not match `frame.information`"));
     }
     Ok(())
 }

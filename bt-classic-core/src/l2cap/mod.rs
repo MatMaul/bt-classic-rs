@@ -13,10 +13,15 @@
 //! application is notified through [`crate::Event`] variants.
 //!
 //! M7.1 implements ERTM mode negotiation and the configuration options that
-//! select the channel mode. ERTM frame encoding, reliability, and retransmission
-//! are added in M7.2 and M7.3; until then [`crate::Stack::l2cap_send`] rejects
-//! ERTM channels with [`crate::Error::Unsupported`].
+//! select the channel mode. M7.2 adds the state-independent ERTM frame codec
+//! (extended control field, SAR, MPS boundaries, and FCS); the reliability state
+//! machine is added in M7.3. Until it is wired into the channel state machine,
+//! [`crate::Stack::l2cap_send`] rejects ERTM channels with
+//! [`crate::Error::Unsupported`].
 
+// The M7.2 codec is not yet wired into the channel state machine; M7.3 uses it.
+#[allow(dead_code)]
+pub(crate) mod ertm;
 pub(crate) mod signal;
 pub(crate) mod state;
 

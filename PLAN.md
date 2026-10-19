@@ -1,6 +1,6 @@
 # `bt-classic-core` — Core Protocol Implementation Plan
 
-**Status:** M0–M6 and M7.1 implemented; the rest of the A2DP track (M7.2–M11) is next, followed by hardening, adapters, and post-core extensions (M12–M14). This document describes the full target architecture; §0.1 records the current implementation snapshot and deviations.
+**Status:** M0–M6, M7.1, and M7.2 implemented; the rest of the A2DP track (M7.3–M11) is next, followed by hardening, adapters, and post-core extensions (M12–M14). This document describes the full target architecture; §0.1 records the current implementation snapshot and deviations.
 
 **Target:** BR/EDR (“Bluetooth Classic”) host stack, no LE
 
@@ -19,7 +19,7 @@
 - Use bounded storage (`heapless` collections and const-generic capacities) so the library works on embedded targets without a global allocator.
 - Keep the HCI boundary narrow and byte-oriented on ingress, typed on egress. The later `bt-hci`/embassy adapter is a translation layer, not a dependency of the core.
 
-### 0.1 Current implementation status (as of M7.1)
+### 0.1 Current implementation status (as of M7.2)
 
 | Milestone | Status |
 |---|---|
@@ -34,7 +34,7 @@
 | M6.3 — L2CAP signaling golden vectors | Complete |
 | M6.4 — SDP golden vectors | Complete |
 | M7.1 — ERTM mode negotiation and configuration options | Complete |
-| M7.2 — ERTM frame codec and segmentation | Planned (next) |
+| M7.2 — ERTM frame codec and segmentation | Complete |
 | M7.3 — ERTM reliability state machine | Planned |
 | M7.4 — Multiple channels per PSM and transport plumbing | Planned |
 | M8 — AVDTP signaling and stream endpoints | Planned |
@@ -59,13 +59,14 @@ Implemented now:
 - Post-connection remote feature/version discovery and role tracking.
 - L2CAP signaling (connection, configuration, disconnection, echo, and information requests), dynamic channel allocation, a bounded PSM registry, symmetric configuration, ACL segmentation/reassembly, application data events, TX backpressure, per-handle ACL accounting, and signaling timeouts.
 - L2CAP ERTM mode negotiation: `L2capMode`/`ErtmParams`/`L2capChannelParams`, Retransmission and Flow Control (0x04) and FCS (0x05) option codecs, per-channel Basic/ERTM negotiation with policy enforcement, ERTM/FCS advertisement in the extended-features response, and negotiated mode/parameter accessors.
+- L2CAP ERTM frame codec: I-frames and supervisory frames (RR, RNR, REJ, SREJ), the extended control field, SAR segmentation and MPS-boundary reassembly, and 16-bit FCS generation and verification. The codec is independent of channel state and panic-free on hostile input; it is wired into the channel state machine in M7.3.
 - GAP security state per connection, link-key request/reply/notification, Secure Simple Pairing (IO capability, numeric comparison, passkey, OOB, completion), legacy PIN pairing, authentication/encryption commands and events, per-PSM security requirements, and redacted secret values.
 - SDP data elements and UUIDs, all request/response PDUs, a static server with continuation, a client transaction FSM, and SDP-over-L2CAP end-to-end tests.
 - A scripted fake HCI controller and tests for initialization, failures, timeouts, malformed events, event overflow, ACL credits, fragmentation, inquiry, names, connection, cancellation, disconnection, security, and SDP.
 - A two-stack simulated ACL link with a 27-byte ACL MTU for L2CAP open/configure/data/close scenarios, including rejection, overrun, and timeout paths.
 - An unpublished `bt-classic-test-vectors` crate with an embedded, std-only JSONL loader, schema validation, provenance documentation, and an independent corpus for HCI command encoding, HCI event decoding, ACL headers/packets, EIR, L2CAP signaling/configuration and ERTM options, SDP data elements/PDUs, and SDP server responses.
 
-A2DP is **not** implemented yet. The next track (M7.2–M11) adds ERTM framing and reliability, AVDTP, the SBC codec, RTP, and the `bt-classic-a2dp` profile crate without changing the core's HCI/L2CAP/GAP/SDP contracts. See §1, §4.7, §7.9, §9.8, and §11.
+A2DP is **not** implemented yet. The next track (M7.3–M11) adds ERTM reliability, AVDTP, the SBC codec, RTP, and the `bt-classic-a2dp` profile crate without changing the core's HCI/L2CAP/GAP/SDP contracts. See §1, §4.7, §7.9, §9.8, and §11.
 
 Current deviations and notes:
 
@@ -271,7 +272,7 @@ bt-classic-rs/
         └── stack_a2dp.rs
 ```
 
-The M4–M5 modules (`gap/security.rs`, `sdp/element.rs`, `sdp/pdu.rs`, `sdp/server.rs`, `sdp/client.rs`, `sdp/state.rs`, `sdp/uuid.rs`, and the security/SDP scenario test files) are present. L2CAP basic mode lives in `l2cap/signal.rs` and `l2cap/state.rs`; ERTM is added to those modules in M7.1–M7.3. The M6 golden-vector crate is present and contains the M6.1–M6.4 corpus. The `bt-classic-a2dp` crate is introduced in M8; the M7.1–M7.4 milestones only extend the core.
+The M4–M5 modules (`gap/security.rs`, `sdp/element.rs`, `sdp/pdu.rs`, `sdp/server.rs`, `sdp/client.rs`, `sdp/state.rs`, `sdp/uuid.rs`, and the security/SDP scenario test files) are present. L2CAP basic mode lives in `l2cap/signal.rs` and `l2cap/state.rs`; ERTM configuration lives in `l2cap/signal.rs`, the frame codec in `l2cap/ertm.rs`, and the reliability state machine is added in M7.3. The M6 golden-vector crate is present and contains the M6.1–M6.4 corpus. The `bt-classic-a2dp` crate is introduced in M8; the M7.1–M7.4 milestones only extend the core.
 
 `bt-classic-test-vectors` is test-only: it is unpublished, may use `std`, and must never become a normal dependency of `bt-classic-core` or `bt-classic-a2dp`. It embeds its JSONL corpus with `include_str!` so tests are hermetic; `bt-classic-core`, `bt-classic-a2dp`, and `bt-classic-tests` consume it as a dev-dependency only.
 
@@ -1072,7 +1073,7 @@ Basic-mode L2CAP remains the default for signaling, SDP, and application channel
 **Frame handling (M7.2; reliability state machine in M7.3)**
 
 - Extended control field: frame type (I-frame, RR, RNR, REJ, SREJ), SAR (complete/start/continue/end), request sequence number, transmit sequence number, poll, and final.
-- I-frames carry the L2CAP SDU fragments; sequence numbers are validated per channel.
+- I-frames carry the L2CAP SDU fragments; sequence numbers are validated per channel. A segmented SDU starts with a Start frame whose information field begins with the two-octet SDU length and carries at most `MPS - 2` data octets; Continue frames carry `MPS` octets and the End frame carries the remainder.
 - S-frames implement receive-ready, receive-not-ready, reject, and selective-reject behavior.
 - Duplicate I-frames are discarded and acknowledged; out-of-order frames trigger REJ/SREJ according to the receive window.
 - TX window and remote buffer accounting bound outstanding I-frames. A full window stalls TX and is observable through an event/accessor.
@@ -1795,7 +1796,7 @@ Implementation notes:
 
 ### M7 — L2CAP ERTM and A2DP transport prerequisites
 
-**Status:** M7.1 complete. Split into four independently reviewable sub-milestones. M7.2 (frame codec) and M7.4 (multi-channel plumbing) can be reviewed and tested independently; M7.3 requires M7.1 and M7.2. No A2DP profile work starts until M7.1–M7.4 are complete.
+**Status:** M7.1 and M7.2 complete. Split into four independently reviewable sub-milestones. M7.4 (multi-channel plumbing) can be reviewed and tested independently; M7.3 requires M7.1 and M7.2. No A2DP profile work starts until M7.1–M7.4 are complete.
 
 #### M7.1 — ERTM mode negotiation and configuration options
 
@@ -1812,7 +1813,7 @@ Implementation notes:
 
 #### M7.2 — ERTM frame codec and segmentation
 
-**Status:** Planned (self-contained codec; can be reviewed and tested without the negotiation logic).
+**Status:** Complete. The codec lives in `l2cap::ertm` and is independent of channel state; M7.3 wires it into the reliability state machine.
 
 - Implement the ERTM extended control field and frame codec: I-frames and S-frames (RR, RNR, REJ, SREJ), request/transmit sequence numbers, poll/final bits, and supervisory functions.
 - Implement SAR handling for complete/start/continue/end frames and the MPS boundary rules; a single SDU may span multiple frames and a frame may span ACL fragments.
