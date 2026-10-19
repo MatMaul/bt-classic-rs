@@ -1,0 +1,949 @@
+//! The A2DP source facade: SDP discovery, AVDTP setup, SBC encoding, and RTP
+//! packetization.
+
+use bt_classic_core::{BdAddr, ConnHandle, Duration, Instant, sdp::well_known};
+use bt_classic_sbc::{Encoder, Preferences};
+use heapless::Deque;
+
+use crate::avdtp::{self, MediaType, SepType, Session, SessionConfig};
+use crate::error::Error;
+use crate::profile::{
+    A2dpAction, A2dpEvent, A2dpInput, CodecConfig, MAX_EVENTS, MediaTx, SdpDiscovery,
+    encode_sbc_capabilities,
+};
+use crate::rtp;
+
+/// Maximum number of interleaved PCM samples buffered by the default source.
+pub const DEFAULT_PCM_SAMPLES: usize = 8192;
+
+/// Maximum media packet size buffered by the default source.
+pub const DEFAULT_MEDIA_LEN: usize = 672;
+
+/// The source stream state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum SourceState {
+    /// No link or stream is active.
+    Idle,
+    /// `connect` was requested and the ACL handle is not known yet.
+    WaitingForLink,
+    /// SDP discovery is in progress.
+    Discovering,
+    /// The AVDTP signaling channel is opening.
+    Connecting,
+    /// Stream setup is waiting for the application to satisfy the security policy.
+    WaitingForSecurity,
+    /// Remote stream endpoints are being discovered.
+    FindingEndpoint,
+    /// Codec capabilities are being exchanged.
+    Negotiating,
+    /// The media transport channel is opening.
+    Opening,
+    /// Audio is streaming.
+    Streaming,
+    /// The stream is open but suspended.
+    Suspended,
+}
+
+/// Source configuration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct SourceConfig {
+    /// AVDTP session configuration, including security and media MTU.
+    pub avdtp: SessionConfig,
+    /// Local SBC capabilities advertised through AVDTP.
+    pub local_capabilities: bt_classic_sbc::Capabilities,
+    /// Codec preferences used to select the negotiated configuration.
+    pub preferences: Preferences,
+    /// RTP payload type.
+    pub payload_type: u8,
+    /// RTP synchronization source identifier.
+    pub ssrc: u32,
+    /// Initial RTP sequence number.
+    pub initial_sequence: u16,
+    /// Initial RTP timestamp.
+    pub initial_timestamp: u32,
+    /// SBC frames per RTP packet. Zero selects a packet size from the MTU.
+    pub frames_per_packet: u8,
+    /// Maximum size of one RTP packet, including the header.
+    pub max_media_packet: u16,
+}
+
+impl Default for SourceConfig {
+    fn default() -> Self {
+        Self {
+            avdtp: SessionConfig::default(),
+            local_capabilities: bt_classic_sbc::Capabilities::a2dp_mandatory(),
+            preferences: Preferences::default(),
+            payload_type: rtp::DEFAULT_PAYLOAD_TYPE,
+            ssrc: 0x1234_5678,
+            initial_sequence: 0,
+            initial_timestamp: 0,
+            frames_per_packet: 0,
+            max_media_packet: 672,
+        }
+    }
+}
+
+impl SourceConfig {
+    /// Validates the configuration.
+    pub fn validate(&self) -> Result<(), Error> {
+        if self.payload_type > 0x7f
+            || self.max_media_packet as usize <= rtp::HEADER_LEN
+            || self.max_media_packet < 64
+            || self.local_capabilities.validate().is_err()
+        {
+            return Err(Error::InvalidParameter);
+        }
+        Ok(())
+    }
+}
+
+/// A sans-IO A2DP source.
+///
+/// `PCM_SAMPLES` is the capacity of the interleaved PCM ring and `MEDIA_LEN` is
+/// the size of the packet buffer returned by [`poll_media`](Self::poll_media).
+pub struct A2dpSource<
+    const PCM_SAMPLES: usize = DEFAULT_PCM_SAMPLES,
+    const MEDIA_LEN: usize = DEFAULT_MEDIA_LEN,
+> {
+    config: SourceConfig,
+    avdtp: Session,
+    discovery: SdpDiscovery,
+    local_seid: u8,
+    remote_seid: Option<u8>,
+    encoder: Option<Encoder>,
+    codec: Option<CodecConfig>,
+    now: Instant,
+    handle: Option<ConnHandle>,
+    addr: Option<BdAddr>,
+    connect_requested: bool,
+    awaiting_security: bool,
+    pending_start: bool,
+    state: SourceState,
+    pcm: Deque<i16, PCM_SAMPLES>,
+    scratch: [i16; bt_classic_sbc::MAX_PCM_SAMPLES],
+    media: [u8; MEDIA_LEN],
+    sequence: u16,
+    timestamp: u32,
+    next_packet: Option<Instant>,
+    marker: bool,
+    underrun_reported: bool,
+    events: Deque<A2dpEvent, MAX_EVENTS>,
+    events_dropped: u32,
+}
+
+impl<const PCM_SAMPLES: usize, const MEDIA_LEN: usize> A2dpSource<PCM_SAMPLES, MEDIA_LEN> {
+    /// Creates a source.
+    pub fn new(config: SourceConfig) -> Result<Self, Error> {
+        config.validate()?;
+        let avdtp = Session::new(config.avdtp)?;
+        let mut source = Self {
+            config,
+            avdtp,
+            discovery: SdpDiscovery::new(true),
+            local_seid: 0,
+            remote_seid: None,
+            encoder: None,
+            codec: None,
+            now: Instant::ZERO,
+            handle: None,
+            addr: None,
+            connect_requested: false,
+            awaiting_security: false,
+            pending_start: false,
+            state: SourceState::Idle,
+            pcm: Deque::new(),
+            scratch: [0; bt_classic_sbc::MAX_PCM_SAMPLES],
+            media: [0; MEDIA_LEN],
+            sequence: config.initial_sequence,
+            timestamp: config.initial_timestamp,
+            next_packet: None,
+            marker: true,
+            underrun_reported: false,
+            events: Deque::new(),
+            events_dropped: 0,
+        };
+        let mut capabilities = [0u8; 10];
+        let len = encode_sbc_capabilities(&source.config.local_capabilities, &mut capabilities)?;
+        source.local_seid = source
+            .avdtp
+            .add_audio_sep(SepType::Source, &capabilities[..len])?;
+        Ok(source)
+    }
+
+    /// Returns the source configuration.
+    pub const fn config(&self) -> SourceConfig {
+        self.config
+    }
+
+    /// Returns the current source state.
+    pub const fn state(&self) -> SourceState {
+        self.state
+    }
+
+    /// Returns the negotiated codec, once configured.
+    pub const fn codec(&self) -> Option<CodecConfig> {
+        self.codec
+    }
+
+    /// Returns the media transport channel, once open.
+    pub const fn media_cid(&self) -> Option<bt_classic_core::ChannelId> {
+        self.avdtp.media_cid()
+    }
+
+    /// Returns the next RTP sequence number.
+    pub const fn sequence(&self) -> u16 {
+        self.sequence
+    }
+
+    /// Returns the next RTP timestamp.
+    pub const fn timestamp(&self) -> u32 {
+        self.timestamp
+    }
+
+    /// Returns the AVDTP session for advanced use.
+    pub const fn session(&self) -> &Session {
+        &self.avdtp
+    }
+
+    /// Connects to `addr`.
+    ///
+    /// The source starts SDP discovery as soon as the ACL connection handle is
+    /// known (through [`A2dpInput::Connected`]) and then follows the AVDTP
+    /// stream setup sequence automatically.
+    pub fn connect(&mut self, now: Instant, addr: BdAddr) -> Result<(), Error> {
+        if !matches!(self.state, SourceState::Idle) {
+            return Err(Error::UnexpectedState);
+        }
+        self.now = now;
+        self.addr = Some(addr);
+        self.connect_requested = true;
+        match self.handle {
+            Some(handle) => {
+                self.connect_requested = false;
+                self.begin_discovery(handle)
+            }
+            None => {
+                self.state = SourceState::WaitingForLink;
+                Ok(())
+            }
+        }
+    }
+
+    /// Skips SDP discovery and connects to an already-known ACL `handle`.
+    pub fn connect_direct(
+        &mut self,
+        now: Instant,
+        handle: ConnHandle,
+        addr: BdAddr,
+    ) -> Result<(), Error> {
+        if !matches!(self.state, SourceState::Idle) {
+            return Err(Error::UnexpectedState);
+        }
+        self.now = now;
+        self.handle = Some(handle);
+        self.addr = Some(addr);
+        self.connect_requested = false;
+        self.begin_signaling(handle)
+    }
+
+    /// Suspends an active stream.
+    pub fn suspend(&mut self, now: Instant) -> Result<(), Error> {
+        let seid = self.remote_seid.ok_or(Error::UnexpectedState)?;
+        self.now = now;
+        if self.state != SourceState::Streaming {
+            return Err(Error::UnexpectedState);
+        }
+        self.avdtp.suspend(now, seid)?;
+        self.next_packet = None;
+        Ok(())
+    }
+
+    /// Resumes a suspended stream.
+    pub fn resume(&mut self, now: Instant) -> Result<(), Error> {
+        let seid = self.remote_seid.ok_or(Error::UnexpectedState)?;
+        self.now = now;
+        if self.state != SourceState::Suspended {
+            return Err(Error::UnexpectedState);
+        }
+        self.avdtp.start(now, seid)
+    }
+
+    /// Closes the stream and returns to idle.
+    pub fn close(&mut self, now: Instant) -> Result<(), Error> {
+        self.now = now;
+        if let Some(seid) = self.remote_seid {
+            let _ = self.avdtp.close(now, seid);
+        }
+        self.stop_stream();
+        Ok(())
+    }
+
+    /// Disconnects the stream and signaling channel.
+    pub fn disconnect(&mut self, now: Instant) -> Result<(), Error> {
+        self.now = now;
+        if let Some(handle) = self.handle {
+            self.discovery.abort(handle);
+        }
+        self.avdtp.disconnect()?;
+        self.stop_stream();
+        self.awaiting_security = false;
+        self.state = SourceState::Idle;
+        Ok(())
+    }
+
+    /// Copies interleaved `i16` samples into the PCM ring.
+    ///
+    /// Returns the number of samples accepted. The remainder is dropped and
+    /// reported as [`A2dpEvent::PcmOverrun`].
+    pub fn write_pcm(&mut self, samples: &[i16]) -> Result<usize, Error> {
+        let mut written = 0;
+        for &sample in samples {
+            if self.pcm.push_back(sample).is_err() {
+                break;
+            }
+            written += 1;
+        }
+        if written < samples.len() {
+            let channels = self.codec.map(|codec| codec.channels()).unwrap_or(2).max(1);
+            let frames = (samples.len() - written) / channels;
+            if frames > 0 {
+                if let Some(handle) = self.handle {
+                    self.emit(A2dpEvent::PcmOverrun { handle, frames });
+                }
+            }
+        }
+        Ok(written)
+    }
+
+    /// Returns the number of complete SBC frames currently buffered.
+    pub fn buffered_frames(&self) -> usize {
+        match self.codec {
+            Some(codec) => self.pcm.len() / codec.pcm_samples().max(1),
+            None => 0,
+        }
+    }
+
+    /// Returns one RTP packet when the pacing deadline has been reached.
+    ///
+    /// The returned packet borrows the internal media buffer. The caller
+    /// applies it with `Stack::l2cap_send`. If the L2CAP channel cannot accept
+    /// the SDU, the packet is lost; callers should poll actions and events
+    /// before asking for media.
+    pub fn poll_media(&mut self) -> Option<MediaTx<'_>> {
+        let cid = self.avdtp.media_cid()?;
+        if self.state != SourceState::Streaming {
+            return None;
+        }
+        let deadline = self.next_packet?;
+        if !Instant::reached(self.now, deadline) {
+            return None;
+        }
+        let codec = self.codec?;
+        let frame_samples = codec.pcm_samples();
+        let frame_len = codec.sbc.frame_len();
+        let sample_rate = codec.sample_rate();
+        let available = self.pcm.len() / frame_samples;
+        let max_packet = (self.config.max_media_packet as usize).min(MEDIA_LEN);
+        let payload = max_packet.saturating_sub(rtp::HEADER_LEN + 1);
+        let max_frames = payload / frame_len;
+        if max_frames == 0 {
+            self.fail(Error::NoResources);
+            return None;
+        }
+        let configured = if self.config.frames_per_packet == 0 {
+            max_frames.min(8)
+        } else {
+            usize::from(self.config.frames_per_packet)
+                .min(max_frames)
+                .max(1)
+        };
+        let frames = available.min(configured);
+
+        if frames == 0 {
+            if !self.underrun_reported {
+                self.underrun_reported = true;
+                if let Some(handle) = self.handle {
+                    self.emit(A2dpEvent::PcmUnderrun {
+                        handle,
+                        frames: configured,
+                    });
+                }
+            }
+            self.next_packet = Some(self.advance_deadline(1, sample_rate));
+            return None;
+        }
+
+        self.underrun_reported = false;
+        let header = rtp::Header {
+            marker: self.marker,
+            payload_type: self.config.payload_type,
+            sequence: self.sequence,
+            timestamp: self.timestamp,
+            ssrc: self.config.ssrc,
+        };
+        let mut offset = header.encode(&mut self.media[..]).ok()?;
+        self.media[offset] = frames as u8;
+        offset += 1;
+
+        let mut encode_error = None;
+        {
+            let encoder = self.encoder.as_mut()?;
+            for _ in 0..frames {
+                for sample in self.scratch.iter_mut().take(frame_samples) {
+                    *sample = self.pcm.pop_front().unwrap_or(0);
+                }
+                let end = offset + frame_len;
+                if end > self.media.len() {
+                    encode_error = Some(Error::NoResources);
+                    break;
+                }
+                match encoder.encode(&self.scratch[..frame_samples], &mut self.media[offset..end]) {
+                    Ok(len) => offset += len,
+                    Err(error) => {
+                        encode_error = Some(Error::Sbc(error));
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some(error) = encode_error {
+            self.fail(error);
+            return None;
+        }
+
+        self.sequence = self.sequence.wrapping_add(1);
+        self.timestamp = self
+            .timestamp
+            .wrapping_add(rtp::TIMESTAMP_STEP * frames as u32);
+        self.marker = false;
+        self.next_packet = Some(self.advance_deadline(frames, sample_rate));
+
+        Some(MediaTx {
+            cid,
+            data: &self.media[..offset],
+            frames: frames as u8,
+        })
+    }
+
+    /// Returns the next profile deadline.
+    pub fn next_deadline(&self) -> Option<Instant> {
+        let mut deadline = self.avdtp.next_deadline();
+        if self.pending_start {
+            deadline = Some(earlier(deadline, self.now));
+        }
+        if self.state == SourceState::Streaming {
+            if let Some(media) = self.next_packet {
+                deadline = Some(earlier(deadline, media));
+            }
+        }
+        deadline
+    }
+
+    /// Expires timers and retries deferred operations.
+    pub fn handle_timeout(&mut self, now: Instant) {
+        self.now = now;
+        if self.pending_start {
+            self.try_start();
+        }
+        self.avdtp.handle_timeout(now);
+        self.drain_avdtp();
+    }
+
+    /// Returns the next queued action.
+    pub fn poll_action(&mut self) -> Option<A2dpAction<'_>> {
+        if let Some(action) = self.discovery.pop_action() {
+            return Some(action);
+        }
+        let action = self.avdtp.poll_action()?;
+        Some(match action {
+            avdtp::Action::L2capConnect {
+                handle,
+                psm,
+                params,
+            } => A2dpAction::L2capConnect {
+                handle,
+                psm,
+                params,
+            },
+            avdtp::Action::L2capAccept { cid, params } => A2dpAction::L2capAccept { cid, params },
+            avdtp::Action::L2capReject { cid, result } => A2dpAction::L2capReject { cid, result },
+            avdtp::Action::L2capSend { cid, data } => A2dpAction::L2capSend { cid, data },
+            avdtp::Action::L2capDisconnect { cid } => A2dpAction::L2capDisconnect { cid },
+        })
+    }
+
+    /// Returns the next application event.
+    pub fn poll_event(&mut self) -> Option<A2dpEvent> {
+        self.events.pop_front()
+    }
+
+    /// Returns the number of events dropped because the queue was full.
+    pub const fn events_dropped(&self) -> u32 {
+        self.events_dropped
+    }
+
+    /// Consumes one normalized core event.
+    pub fn handle_core_event(&mut self, now: Instant, input: A2dpInput<'_>) -> Result<(), Error> {
+        self.now = now;
+        match input {
+            A2dpInput::Connected { handle, addr } => {
+                if let Some(current) = self.handle {
+                    if current != handle {
+                        return Ok(());
+                    }
+                }
+                self.handle = Some(handle);
+                self.addr = Some(addr);
+                self.emit(A2dpEvent::Connected { handle, addr });
+                if self.connect_requested {
+                    self.connect_requested = false;
+                    if let Err(error) = self.begin_discovery(handle) {
+                        self.emit(A2dpEvent::Error(error));
+                        return Err(error);
+                    }
+                }
+                return Ok(());
+            }
+            A2dpInput::Disconnected { handle, reason } => {
+                if self.handle == Some(handle) || self.handle.is_none() {
+                    let _ = self
+                        .avdtp
+                        .handle_core_event(now, avdtp::Input::Disconnected { handle, reason });
+                    self.drain_avdtp();
+                    self.reset_link();
+                    self.emit(A2dpEvent::Disconnected { handle, reason });
+                }
+                return Ok(());
+            }
+            _ => {}
+        }
+
+        if self.is_sdp_input(input) {
+            match self.discovery.handle_input(input) {
+                Ok(Some(info)) => {
+                    let _ = info;
+                    if let Some(handle) = self.handle {
+                        if let Err(error) = self.begin_signaling(handle) {
+                            self.emit(A2dpEvent::Error(error));
+                            return Err(error);
+                        }
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    self.emit(A2dpEvent::Error(error));
+                    return Err(error);
+                }
+            }
+            return Ok(());
+        }
+
+        if let A2dpInput::SecurityState { state, .. } = input {
+            if let Some(input) = input.avdtp() {
+                let _ = self.avdtp.handle_core_event(now, input);
+                self.drain_avdtp();
+            }
+            if self.awaiting_security && self.config.avdtp.security.is_satisfied_by(state) {
+                self.awaiting_security = false;
+                if let Some(handle) = self.handle {
+                    self.begin_signaling(handle)?;
+                }
+            }
+            return Ok(());
+        }
+
+        if let Some(input) = input.avdtp() {
+            let result = self.avdtp.handle_core_event(now, input);
+            self.drain_avdtp();
+            if let Err(error) = result {
+                self.emit(A2dpEvent::Error(error));
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
+    fn is_sdp_input(&self, input: A2dpInput<'_>) -> bool {
+        match input {
+            A2dpInput::L2capChannelOpened {
+                psm: bt_classic_core::sdp::SDP_PSM,
+                ..
+            }
+            | A2dpInput::SdpServiceRecord { .. }
+            | A2dpInput::SdpComplete { .. }
+            | A2dpInput::SdpMore { .. }
+            | A2dpInput::SdpError { .. } => true,
+            A2dpInput::L2capChannelClosed { cid, .. } => self.discovery.cid() == Some(cid),
+            _ => false,
+        }
+    }
+
+    fn begin_discovery(&mut self, handle: ConnHandle) -> Result<(), Error> {
+        self.state = SourceState::Discovering;
+        self.discovery.start(handle)
+    }
+
+    fn begin_signaling(&mut self, handle: ConnHandle) -> Result<(), Error> {
+        self.state = SourceState::Connecting;
+        match self.avdtp.connect_signaling(self.now, handle) {
+            Ok(()) => Ok(()),
+            Err(Error::InsufficientSecurity) => {
+                self.awaiting_security = true;
+                self.state = SourceState::WaitingForSecurity;
+                self.drain_avdtp();
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn drain_avdtp(&mut self) {
+        while let Some(event) = self.avdtp.poll_event() {
+            self.handle_avdtp_event(event);
+        }
+    }
+
+    fn handle_avdtp_event(&mut self, event: avdtp::Event) {
+        match event {
+            avdtp::Event::SignalingConnected { .. } => {
+                self.state = SourceState::FindingEndpoint;
+                if let Err(error) = self.avdtp.discover(self.now) {
+                    self.fail(error);
+                }
+            }
+            avdtp::Event::DiscoveryComplete { .. } => {
+                let Some(seid) = self.choose_sink_sep() else {
+                    self.fail(Error::NotFound);
+                    return;
+                };
+                self.remote_seid = Some(seid);
+                self.state = SourceState::Negotiating;
+                if let Err(error) = self.avdtp.get_capabilities(self.now, seid) {
+                    self.fail(error);
+                }
+            }
+            avdtp::Event::CapabilitiesReceived { seid } => self.negotiate(seid),
+            avdtp::Event::Configured { .. } => {
+                if self.codec.is_none() {
+                    if let Err(error) = self.adopt_configuration() {
+                        self.fail(error);
+                        return;
+                    }
+                }
+                let Some(codec) = self.codec else {
+                    self.fail(Error::UnexpectedState);
+                    return;
+                };
+                if let Some(handle) = self.handle {
+                    self.emit(A2dpEvent::Configured { handle, codec });
+                }
+                let initiator = self
+                    .avdtp
+                    .stream()
+                    .map(|stream| stream.initiator)
+                    .unwrap_or(false);
+                if initiator {
+                    if let Some(seid) = self.remote_seid {
+                        self.state = SourceState::Opening;
+                        if let Err(error) = self.avdtp.open(self.now, seid) {
+                            if error != Error::WouldBlock {
+                                self.fail(error);
+                            }
+                        }
+                    }
+                }
+            }
+            avdtp::Event::Opened { .. } | avdtp::Event::MediaConnected { .. } => {
+                let initiator = self
+                    .avdtp
+                    .stream()
+                    .map(|stream| stream.initiator)
+                    .unwrap_or(false);
+                if initiator {
+                    self.try_start();
+                }
+            }
+            avdtp::Event::Started { .. } => {
+                self.state = SourceState::Streaming;
+                self.next_packet = Some(self.now);
+                self.marker = true;
+                self.underrun_reported = false;
+                if let Some(handle) = self.handle {
+                    self.emit(A2dpEvent::Streaming { handle });
+                }
+            }
+            avdtp::Event::Suspended { .. } => {
+                self.state = SourceState::Suspended;
+                self.next_packet = None;
+                if let Some(handle) = self.handle {
+                    self.emit(A2dpEvent::Suspended { handle });
+                }
+            }
+            avdtp::Event::Closed { .. } | avdtp::Event::Aborted { .. } => self.stop_stream(),
+            avdtp::Event::SignalingClosed { .. } => {
+                if self.state != SourceState::Idle {
+                    self.stop_stream();
+                    self.state = SourceState::Idle;
+                }
+            }
+            avdtp::Event::SecurityRequired {
+                handle,
+                requirements,
+            } => self.emit(A2dpEvent::SecurityRequired {
+                handle,
+                requirements,
+            }),
+            avdtp::Event::Rejected { signal: _, error } => {
+                self.fail(Error::Rejected(error));
+            }
+            avdtp::Event::Timeout { .. } => self.fail(Error::Timeout),
+            avdtp::Event::ProtocolError { error } => self.fail(Error::Malformed(error)),
+            avdtp::Event::Disconnected { handle, reason } => {
+                self.reset_link();
+                self.emit(A2dpEvent::Disconnected { handle, reason });
+            }
+            _ => {}
+        }
+    }
+
+    fn choose_sink_sep(&self) -> Option<u8> {
+        self.avdtp
+            .remote_seps()
+            .iter()
+            .find(|sep| {
+                sep.tsep == SepType::Sink && sep.media_type == MediaType::Audio && !sep.in_use
+            })
+            .map(|sep| sep.seid)
+    }
+
+    fn negotiate(&mut self, seid: u8) {
+        let result = (|| -> Result<(), Error> {
+            let remote = self.avdtp.remote_sep(seid).ok_or(Error::NotFound)?;
+            let capability = crate::sdp::sbc_capability(remote.capabilities())?;
+            let remote_capabilities = bt_classic_sbc::Capabilities::decode(capability)?;
+            let common = self
+                .config
+                .local_capabilities
+                .intersect(&remote_capabilities)?;
+            let config = common.select(&self.config.preferences)?;
+            let encoder = Encoder::new(config)?;
+            let mut capabilities = [0u8; 10];
+            let len = encode_sbc_capabilities(
+                &bt_classic_sbc::Capabilities::from_config(config),
+                &mut capabilities,
+            )?;
+            self.avdtp
+                .set_configuration(self.now, seid, self.local_seid, &capabilities[..len])?;
+            self.encoder = Some(encoder);
+            self.codec = Some(CodecConfig::sbc(config));
+            self.state = SourceState::Negotiating;
+            Ok(())
+        })();
+        if let Err(error) = result {
+            self.fail(error);
+        }
+    }
+
+    fn adopt_configuration(&mut self) -> Result<(), Error> {
+        let stream = self.avdtp.stream().ok_or(Error::UnexpectedState)?;
+        let capability = crate::sdp::sbc_capability(stream.capabilities)?;
+        let remote_capabilities = bt_classic_sbc::Capabilities::decode(capability)?;
+        let common = self
+            .config
+            .local_capabilities
+            .intersect(&remote_capabilities)?;
+        let config = common.select(&self.config.preferences)?;
+        self.encoder = Some(Encoder::new(config)?);
+        self.codec = Some(CodecConfig::sbc(config));
+        Ok(())
+    }
+
+    fn try_start(&mut self) {
+        if self.pending_start {
+            self.pending_start = false;
+        }
+        if self.state == SourceState::Streaming {
+            return;
+        }
+        if self.avdtp.media_cid().is_none() {
+            self.pending_start = true;
+            return;
+        }
+        let Some(seid) = self.remote_seid else {
+            return;
+        };
+        match self.avdtp.start(self.now, seid) {
+            Ok(()) => {}
+            Err(Error::WouldBlock) => self.pending_start = true,
+            Err(error) => self.fail(error),
+        }
+    }
+
+    fn stop_stream(&mut self) {
+        self.state = SourceState::Idle;
+        self.encoder = None;
+        self.codec = None;
+        self.remote_seid = None;
+        self.pending_start = false;
+        self.next_packet = None;
+        self.marker = true;
+        self.pcm.clear();
+        self.underrun_reported = false;
+    }
+
+    fn reset_link(&mut self) {
+        self.stop_stream();
+        self.discovery.reset();
+        self.handle = None;
+        self.addr = None;
+        self.connect_requested = false;
+        self.awaiting_security = false;
+        self.state = SourceState::Idle;
+    }
+
+    fn advance_deadline(&self, frames: usize, sample_rate: u32) -> Instant {
+        let duration = packet_duration(frames, sample_rate);
+        let base = self.next_packet.unwrap_or(self.now);
+        let next = base.wrapping_add(duration);
+        let late = duration.as_micros().saturating_mul(2);
+        if Instant::reached(self.now, next) && self.now.elapsed_since(next).as_micros() > late {
+            self.now.wrapping_add(duration)
+        } else {
+            next
+        }
+    }
+
+    fn fail(&mut self, error: Error) {
+        self.emit(A2dpEvent::Error(error));
+    }
+
+    fn emit(&mut self, event: A2dpEvent) {
+        if self.events.push_back(event).is_err() {
+            self.events_dropped = self.events_dropped.saturating_add(1);
+        }
+    }
+}
+
+fn packet_duration(frames: usize, sample_rate: u32) -> Duration {
+    let samples = (frames * rtp::TIMESTAMP_STEP as usize) as u64;
+    Duration::from_micros(samples.saturating_mul(1_000_000) / u64::from(sample_rate.max(1)))
+}
+
+fn earlier(a: Option<Instant>, b: Instant) -> Instant {
+    match a {
+        Some(a) if Instant::reached(a, b) => b,
+        Some(a) => a,
+        None => b,
+    }
+}
+
+// Keep the well-known UUID constants in this module's public surface for
+// applications that configure discovery themselves.
+pub use well_known::{A2DP_SINK, A2DP_SOURCE};
+
+/// A source that uses the default buffer sizes.
+pub type DefaultSource = A2dpSource<DEFAULT_PCM_SAMPLES, DEFAULT_MEDIA_LEN>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::AVDTP_PSM;
+    use bt_classic_core::sdp::SDP_PSM;
+    use bt_classic_core::{SecurityRequirements, SecurityState};
+
+    #[test]
+    fn configuration_validation() {
+        assert!(SourceConfig::default().validate().is_ok());
+        assert!(
+            SourceConfig {
+                payload_type: 0x80,
+                ..SourceConfig::default()
+            }
+            .validate()
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn write_pcm_is_bounded() {
+        let mut source = A2dpSource::<8, 128>::new(SourceConfig::default()).unwrap();
+        assert_eq!(source.write_pcm(&[1, 2, 3, 4]).unwrap(), 4);
+        assert_eq!(source.write_pcm(&[5, 6, 7, 8, 9, 10]).unwrap(), 4);
+    }
+
+    #[test]
+    fn pacing_keeps_cadence_but_resynchronizes_when_far_behind() {
+        let mut source = A2dpSource::<8, 128>::new(SourceConfig::default()).unwrap();
+        source.next_packet = Some(Instant::from_micros(10_000));
+        source.now = Instant::from_micros(5_000);
+        assert_eq!(
+            source.advance_deadline(1, 44_100),
+            Instant::from_micros(10_000 + 2_902)
+        );
+
+        source.next_packet = Some(Instant::from_micros(1_000));
+        source.now = Instant::from_micros(100_000);
+        assert_eq!(
+            source.advance_deadline(1, 44_100),
+            Instant::from_micros(100_000 + 2_902)
+        );
+    }
+
+    #[test]
+    fn sdp_inputs_are_not_forwarded_to_avdtp() {
+        let mut source = A2dpSource::<8, 128>::new(SourceConfig::default()).unwrap();
+        let handle = ConnHandle::new(1).unwrap();
+        source
+            .handle_core_event(
+                Instant::ZERO,
+                A2dpInput::L2capChannelOpened {
+                    handle,
+                    cid: bt_classic_core::ChannelId::new(0x40).unwrap(),
+                    psm: SDP_PSM,
+                    mtu: 672,
+                },
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn security_requirement_is_retried_after_the_link_is_secured() {
+        let config = SourceConfig {
+            avdtp: SessionConfig {
+                security: SecurityRequirements::authenticated(),
+                ..SessionConfig::default()
+            },
+            ..SourceConfig::default()
+        };
+        let mut source = A2dpSource::<8, 128>::new(config).unwrap();
+        let handle = ConnHandle::new(1).unwrap();
+        source
+            .connect_direct(Instant::ZERO, handle, BdAddr::NULL)
+            .unwrap();
+        assert_eq!(source.state(), SourceState::WaitingForSecurity);
+        assert!(matches!(
+            source.poll_event(),
+            Some(A2dpEvent::SecurityRequired { .. })
+        ));
+        assert!(source.poll_action().is_none());
+
+        source
+            .handle_core_event(
+                Instant::ZERO,
+                A2dpInput::SecurityState {
+                    handle,
+                    state: SecurityState {
+                        authenticated: true,
+                        ..SecurityState::NONE
+                    },
+                },
+            )
+            .unwrap();
+        assert!(matches!(
+            source.poll_action(),
+            Some(A2dpAction::L2capConnect { psm: AVDTP_PSM, .. })
+        ));
+    }
+}

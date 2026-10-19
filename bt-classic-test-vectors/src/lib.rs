@@ -18,7 +18,9 @@
 //! - `sdp_elements.jsonl`: SDP data-element encoding and decoding vectors.
 //! - `sdp_pdus.jsonl`: SDP request, response, and error response vectors.
 //! - `sdp_server.jsonl`: SDP server request/response exchanges.
-//! - `avdtp.jsonl`: AVDTP signaling, capability, SEP-info, and body vectors.
+//! - `sbc.jsonl`: SBC capability, configuration, and frame vectors.
+//! - `rtp.jsonl`: RTP header and A2DP media payload vectors.
+//! - `a2dp_sdp.jsonl`: Audio Source and Audio Sink SDP record vectors.
 //!
 //! See `README.md` for the schema and provenance rules.
 
@@ -43,6 +45,8 @@ const SDP_PDUS_JSONL: &str = include_str!("../vectors/sdp_pdus.jsonl");
 const SDP_SERVER_JSONL: &str = include_str!("../vectors/sdp_server.jsonl");
 const AVDTP_JSONL: &str = include_str!("../vectors/avdtp.jsonl");
 const SBC_JSONL: &str = include_str!("../vectors/sbc.jsonl");
+const RTP_JSONL: &str = include_str!("../vectors/rtp.jsonl");
+const A2DP_SDP_JSONL: &str = include_str!("../vectors/a2dp_sdp.jsonl");
 
 /// The validated, embedded vector corpus.
 #[derive(Clone, Debug, Default)]
@@ -91,6 +95,12 @@ pub struct Corpus {
     pub sbc_configs: Vec<SbcConfigVector>,
     /// SBC frame decoding vectors.
     pub sbc_frames: Vec<SbcFrameVector>,
+    /// RTP header and A2DP media packet vectors.
+    pub rtp_headers: Vec<RtpHeaderVector>,
+    /// RTP decoding vectors.
+    pub rtp_decode: Vec<RtpDecodeVector>,
+    /// A2DP SDP service-record vectors.
+    pub a2dp_sdp: Vec<A2dpSdpVector>,
 }
 
 /// A corpus loading or schema-validation error.
@@ -127,6 +137,8 @@ pub fn load() -> Result<Corpus, LoadError> {
     loader.load_file("sdp_server.jsonl", SDP_SERVER_JSONL)?;
     loader.load_file("avdtp.jsonl", AVDTP_JSONL)?;
     loader.load_file("sbc.jsonl", SBC_JSONL)?;
+    loader.load_file("rtp.jsonl", RTP_JSONL)?;
+    loader.load_file("a2dp_sdp.jsonl", A2DP_SDP_JSONL)?;
     Ok(loader.corpus)
 }
 
@@ -1645,6 +1657,96 @@ pub struct SbcFrameVector {
     pub outcome: SbcFrameOutcome,
 }
 
+/// Expected RTP header fields.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RtpHeaderExpect {
+    /// Marker bit.
+    pub marker: bool,
+    /// Payload type.
+    pub payload_type: u8,
+    /// Sequence number.
+    pub sequence: u16,
+    /// Timestamp.
+    pub timestamp: u32,
+    /// Synchronization source.
+    pub ssrc: u32,
+}
+
+/// An RTP header encoding vector.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RtpHeaderVector {
+    /// Stable vector identifier.
+    pub id: String,
+    /// Provenance description.
+    pub source: String,
+    /// Human-readable description.
+    pub description: String,
+    /// Header fields.
+    pub header: RtpHeaderExpect,
+    /// Expected complete packet.
+    pub packet: Vec<u8>,
+    /// Optional SBC frame count for a media packet vector.
+    pub frame_count: Option<u8>,
+    /// Optional concatenated SBC frames for a media packet vector.
+    pub frames: Option<Vec<u8>>,
+}
+
+/// The outcome of an RTP decoding vector.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RtpDecodeOutcome {
+    /// The packet decodes to this header.
+    Parsed(RtpHeaderExpect),
+    /// The packet is structurally invalid.
+    Malformed,
+}
+
+/// An RTP decoding vector.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RtpDecodeVector {
+    /// Stable vector identifier.
+    pub id: String,
+    /// Provenance description.
+    pub source: String,
+    /// Human-readable description.
+    pub description: String,
+    /// Packet bytes.
+    pub packet: Vec<u8>,
+    /// Expected outcome.
+    pub outcome: RtpDecodeOutcome,
+}
+
+/// The A2DP role of a service record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum A2dpRole {
+    /// Audio Source.
+    Source,
+    /// Audio Sink.
+    Sink,
+}
+
+/// An A2DP SDP service-record vector.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct A2dpSdpVector {
+    /// Stable vector identifier.
+    pub id: String,
+    /// Provenance description.
+    pub source: String,
+    /// Human-readable description.
+    pub description: String,
+    /// Expected role.
+    pub role: A2dpRole,
+    /// Record handle.
+    pub handle: u32,
+    /// Supported features mask.
+    pub features: u16,
+    /// A2DP profile version.
+    pub profile_version: u16,
+    /// AVDTP PSM.
+    pub avdtp_psm: u16,
+    /// Service class UUIDs.
+    pub service_class_ids: Vec<u16>,
+}
+
 #[derive(Default)]
 struct Loader {
     corpus: Corpus,
@@ -3010,6 +3112,155 @@ impl Loader {
                     outcome,
                 });
             }
+            "rtp_header_encode" | "rtp_media_packet" => {
+                check_known_keys(
+                    ctx,
+                    object,
+                    &[
+                        "id",
+                        "kind",
+                        "source",
+                        "description",
+                        "header",
+                        "packet",
+                        "frame_count",
+                        "frames",
+                    ],
+                )?;
+                let header = rtp_header_expect(ctx, required(ctx, object, "header")?)?;
+                let packet = required_bytes(ctx, object, "packet")?;
+                let frame_count = optional(object, "frame_count")
+                    .map(|value| u8_value(ctx, value, "frame_count"))
+                    .transpose()?;
+                let frames = optional(object, "frames")
+                    .map(|value| bytes_value(ctx, value, "frames"))
+                    .transpose()?;
+                validate_rtp_packet(ctx, &header, &packet)?;
+                match (frame_count, &frames) {
+                    (Some(count), Some(frames)) => {
+                        if count == 0 {
+                            return Err(ctx.err("`frame_count` must be non-zero"));
+                        }
+                        if packet.len() < 13 || packet[12] != count {
+                            return Err(ctx.err("packet does not carry the declared frame count"));
+                        }
+                        if packet[13..] != frames[..] {
+                            return Err(ctx.err("packet frames do not match `frames`"));
+                        }
+                    }
+                    (None, None) => {}
+                    _ => {
+                        return Err(ctx.err("`frame_count` and `frames` must appear together"));
+                    }
+                }
+                self.corpus.rtp_headers.push(RtpHeaderVector {
+                    id,
+                    source,
+                    description,
+                    header,
+                    packet,
+                    frame_count,
+                    frames,
+                });
+            }
+            "rtp_header_decode" => {
+                check_known_keys(
+                    ctx,
+                    object,
+                    &[
+                        "id",
+                        "kind",
+                        "source",
+                        "description",
+                        "packet",
+                        "outcome",
+                        "header",
+                    ],
+                )?;
+                let packet = required_bytes(ctx, object, "packet")?;
+                let outcome_name =
+                    optional_string(ctx, object, "outcome")?.unwrap_or_else(|| "parsed".into());
+                let outcome = match outcome_name.as_str() {
+                    "parsed" => {
+                        let header = rtp_header_expect(ctx, required(ctx, object, "header")?)?;
+                        validate_rtp_packet(ctx, &header, &packet)?;
+                        RtpDecodeOutcome::Parsed(header)
+                    }
+                    "malformed" => {
+                        if optional(object, "header").is_some() {
+                            return Err(ctx.err("malformed vectors must not contain `header`"));
+                        }
+                        RtpDecodeOutcome::Malformed
+                    }
+                    other => {
+                        return Err(ctx.err(format!(
+                            "unknown `outcome` value `{other}` (expected parsed or malformed)"
+                        )));
+                    }
+                };
+                self.corpus.rtp_decode.push(RtpDecodeVector {
+                    id,
+                    source,
+                    description,
+                    packet,
+                    outcome,
+                });
+            }
+            "a2dp_sdp" => {
+                check_known_keys(
+                    ctx,
+                    object,
+                    &[
+                        "id",
+                        "kind",
+                        "source",
+                        "description",
+                        "role",
+                        "handle",
+                        "features",
+                        "profile_version",
+                        "avdtp_psm",
+                        "service_class_ids",
+                    ],
+                )?;
+                let role = match required_string(ctx, object, "role")?.as_str() {
+                    "source" => A2dpRole::Source,
+                    "sink" => A2dpRole::Sink,
+                    other => {
+                        return Err(ctx.err(format!(
+                            "unknown `role` value `{other}` (expected source or sink)"
+                        )));
+                    }
+                };
+                let mut service_class_ids = Vec::new();
+                for value in array_value(
+                    ctx,
+                    required(ctx, object, "service_class_ids")?,
+                    "service_class_ids",
+                )? {
+                    service_class_ids.push(u16_value(ctx, value, "service_class_ids")?);
+                }
+                let expected = match role {
+                    A2dpRole::Source => 0x110a,
+                    A2dpRole::Sink => 0x110b,
+                };
+                if !service_class_ids.contains(&expected) || !service_class_ids.contains(&0x110d) {
+                    return Err(ctx.err("service classes must contain the role and A2DP UUIDs"));
+                }
+                self.corpus.a2dp_sdp.push(A2dpSdpVector {
+                    id,
+                    source,
+                    description,
+                    role,
+                    handle: value_u64(ctx, required(ctx, object, "handle")?, "handle")?
+                        .try_into()
+                        .map_err(|_| ctx.err("`handle` must fit in 32 bits"))?,
+                    features: required_u16(ctx, object, "features")?,
+                    profile_version: required_u16(ctx, object, "profile_version")?,
+                    avdtp_psm: required_u16(ctx, object, "avdtp_psm")?,
+                    service_class_ids,
+                });
+            }
             other => return Err(ctx.err(format!("unknown vector kind `{other}`"))),
         }
 
@@ -3087,6 +3338,50 @@ fn sbc_frame_len(ctx: Ctx, config: &SbcConfigExpect) -> Result<usize, LoadError>
         return Err(ctx.err("frame length exceeds the supported maximum"));
     }
     Ok(frame_len)
+}
+
+fn rtp_header_expect(ctx: Ctx, value: &Json) -> Result<RtpHeaderExpect, LoadError> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| ctx.err("`header` must be an object"))?;
+    check_known_keys(
+        ctx,
+        object,
+        &["marker", "payload_type", "sequence", "timestamp", "ssrc"],
+    )?;
+    Ok(RtpHeaderExpect {
+        marker: bool_value(ctx, required(ctx, object, "marker")?, "marker")?,
+        payload_type: required_u8(ctx, object, "payload_type")?,
+        sequence: required_u16(ctx, object, "sequence")?,
+        timestamp: u32_value(ctx, required(ctx, object, "timestamp")?, "timestamp")?,
+        ssrc: u32_value(ctx, required(ctx, object, "ssrc")?, "ssrc")?,
+    })
+}
+
+fn validate_rtp_packet(ctx: Ctx, header: &RtpHeaderExpect, packet: &[u8]) -> Result<(), LoadError> {
+    if packet.len() < 12 {
+        return Err(ctx.err("RTP packet must be at least 12 octets"));
+    }
+    if packet[0] != 0x80 {
+        return Err(ctx.err("RTP version 2 without padding/extension/CSRC is required"));
+    }
+    if header.payload_type > 0x7f {
+        return Err(ctx.err("`payload_type` must fit in 7 bits"));
+    }
+    let expected_first = (u8::from(header.marker) << 7) | header.payload_type;
+    if packet[1] != expected_first {
+        return Err(ctx.err("RTP marker/payload type does not match the header"));
+    }
+    if packet[2..4] != header.sequence.to_be_bytes() {
+        return Err(ctx.err("RTP sequence does not match the header"));
+    }
+    if packet[4..8] != header.timestamp.to_be_bytes() {
+        return Err(ctx.err("RTP timestamp does not match the header"));
+    }
+    if packet[8..12] != header.ssrc.to_be_bytes() {
+        return Err(ctx.err("RTP SSRC does not match the header"));
+    }
+    Ok(())
 }
 
 fn validate_sbc_capabilities(

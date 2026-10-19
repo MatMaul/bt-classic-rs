@@ -1,0 +1,1094 @@
+//! The A2DP sink facade: AVDTP setup, RTP reception, SBC decoding, and PCM
+//! output buffering.
+
+use bt_classic_core::{BdAddr, ChannelId, ConnHandle, Instant};
+use bt_classic_sbc::{Decoder, Preferences};
+use heapless::Deque;
+
+use crate::avdtp::{self, MediaType, SepType, Session, SessionConfig};
+use crate::error::Error;
+use crate::profile::{
+    A2dpAction, A2dpEvent, A2dpInput, CodecConfig, MAX_EVENTS, SdpDiscovery,
+    encode_sbc_capabilities,
+};
+use crate::rtp;
+
+/// Maximum number of interleaved PCM samples buffered by the default sink.
+pub const DEFAULT_PCM_SAMPLES: usize = 8192;
+
+/// The default reordering window, in RTP timestamp units.
+pub const DEFAULT_JITTER_TARGET: u32 = rtp::TIMESTAMP_STEP * 8;
+
+/// The sink stream state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum SinkState {
+    /// No link or stream is active.
+    Idle,
+    /// `listen` or `connect` was requested and the ACL handle is unknown.
+    WaitingForLink,
+    /// Waiting for an inbound AVDTP signaling channel.
+    Listening,
+    /// SDP discovery is in progress.
+    Discovering,
+    /// The AVDTP signaling channel is opening.
+    Connecting,
+    /// Stream setup is waiting for the application to satisfy the security policy.
+    WaitingForSecurity,
+    /// Remote stream endpoints are being discovered.
+    FindingEndpoint,
+    /// Codec capabilities are being exchanged.
+    Negotiating,
+    /// The media transport channel is opening.
+    Opening,
+    /// Audio is streaming.
+    Streaming,
+    /// The stream is open but suspended.
+    Suspended,
+}
+
+/// Sink configuration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SinkConfig {
+    /// AVDTP session configuration, including security and media MTU.
+    pub avdtp: SessionConfig,
+    /// Local SBC capabilities advertised through AVDTP.
+    pub local_capabilities: bt_classic_sbc::Capabilities,
+    /// Codec preferences used when the sink initiates setup.
+    pub preferences: Preferences,
+    /// Expected RTP payload type.
+    pub payload_type: u8,
+    /// Reordering window in RTP timestamp units.
+    pub jitter_target: u32,
+}
+
+impl Default for SinkConfig {
+    fn default() -> Self {
+        Self {
+            avdtp: SessionConfig::default(),
+            local_capabilities: bt_classic_sbc::Capabilities::a2dp_mandatory(),
+            preferences: Preferences::default(),
+            payload_type: rtp::DEFAULT_PAYLOAD_TYPE,
+            jitter_target: DEFAULT_JITTER_TARGET,
+        }
+    }
+}
+
+impl SinkConfig {
+    /// Validates the configuration.
+    pub fn validate(&self) -> Result<(), Error> {
+        if self.payload_type > 0x7f || self.local_capabilities.validate().is_err() {
+            return Err(Error::InvalidParameter);
+        }
+        Ok(())
+    }
+}
+
+/// Counters describing sink reception quality.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct SinkStats {
+    /// RTP packets accepted and decoded.
+    pub received: u32,
+    /// SBC frames reported lost by sequence or timestamp gaps.
+    pub lost: u32,
+    /// Packets dropped because they arrived after the jitter window.
+    pub late: u32,
+    /// Packets accepted out of sequence order.
+    pub reordered: u32,
+    /// Packets that failed RTP or SBC validation.
+    pub malformed: u32,
+    /// PCM frames dropped because the output ring was full.
+    pub overruns: u32,
+}
+
+/// A sans-IO A2DP sink.
+pub struct A2dpSink<const PCM_SAMPLES: usize = DEFAULT_PCM_SAMPLES> {
+    config: SinkConfig,
+    avdtp: Session,
+    discovery: SdpDiscovery,
+    local_seid: u8,
+    remote_seid: Option<u8>,
+    codec: Option<CodecConfig>,
+    decoder: Option<Decoder>,
+    now: Instant,
+    handle: Option<ConnHandle>,
+    addr: Option<BdAddr>,
+    connect_requested: bool,
+    initiated: bool,
+    awaiting_security: bool,
+    listening: bool,
+    pending_start: bool,
+    state: SinkState,
+    pcm: Deque<i16, PCM_SAMPLES>,
+    scratch: [i16; bt_classic_sbc::MAX_PCM_SAMPLES],
+    last_sequence: u16,
+    seen: u32,
+    highest_timestamp: u32,
+    have_sequence: bool,
+    have_timestamp: bool,
+    ssrc: Option<u32>,
+    stats: SinkStats,
+    events: Deque<A2dpEvent, MAX_EVENTS>,
+    events_dropped: u32,
+}
+
+impl<const PCM_SAMPLES: usize> A2dpSink<PCM_SAMPLES> {
+    /// Creates a sink.
+    pub fn new(config: SinkConfig) -> Result<Self, Error> {
+        config.validate()?;
+        let avdtp = Session::new(config.avdtp)?;
+        let mut sink = Self {
+            config,
+            avdtp,
+            discovery: SdpDiscovery::new(false),
+            local_seid: 0,
+            remote_seid: None,
+            codec: None,
+            decoder: None,
+            now: Instant::ZERO,
+            handle: None,
+            addr: None,
+            connect_requested: false,
+            initiated: false,
+            awaiting_security: false,
+            listening: false,
+            pending_start: false,
+            state: SinkState::Idle,
+            pcm: Deque::new(),
+            scratch: [0; bt_classic_sbc::MAX_PCM_SAMPLES],
+            last_sequence: 0,
+            seen: 0,
+            highest_timestamp: 0,
+            have_sequence: false,
+            have_timestamp: false,
+            ssrc: None,
+            stats: SinkStats::default(),
+            events: Deque::new(),
+            events_dropped: 0,
+        };
+        let mut capabilities = [0u8; 10];
+        let len = encode_sbc_capabilities(&sink.config.local_capabilities, &mut capabilities)?;
+        sink.local_seid = sink
+            .avdtp
+            .add_audio_sep(SepType::Sink, &capabilities[..len])?;
+        Ok(sink)
+    }
+
+    /// Returns the sink configuration.
+    pub const fn config(&self) -> SinkConfig {
+        self.config
+    }
+
+    /// Returns the current sink state.
+    pub const fn state(&self) -> SinkState {
+        self.state
+    }
+
+    /// Returns the negotiated codec, once configured.
+    pub const fn codec(&self) -> Option<CodecConfig> {
+        self.codec
+    }
+
+    /// Returns the media transport channel, once open.
+    pub const fn media_cid(&self) -> Option<ChannelId> {
+        self.avdtp.media_cid()
+    }
+
+    /// Returns the reception counters.
+    pub const fn stats(&self) -> SinkStats {
+        self.stats
+    }
+
+    /// Returns the AVDTP session for advanced use.
+    pub const fn session(&self) -> &Session {
+        &self.avdtp
+    }
+
+    /// Starts listening for an inbound stream.
+    pub fn listen(&mut self, now: Instant) -> Result<(), Error> {
+        self.now = now;
+        if !matches!(self.state, SinkState::Idle) {
+            return Err(Error::UnexpectedState);
+        }
+        self.listening = true;
+        self.state = if self.handle.is_some() {
+            SinkState::Listening
+        } else {
+            SinkState::WaitingForLink
+        };
+        Ok(())
+    }
+
+    /// Connects to a peer that provides an Audio Source service.
+    pub fn connect(&mut self, now: Instant, addr: BdAddr) -> Result<(), Error> {
+        if !matches!(self.state, SinkState::Idle) {
+            return Err(Error::UnexpectedState);
+        }
+        self.now = now;
+        self.addr = Some(addr);
+        self.connect_requested = true;
+        match self.handle {
+            Some(handle) => {
+                self.connect_requested = false;
+                self.begin_discovery(handle)
+            }
+            None => {
+                self.state = SinkState::WaitingForLink;
+                Ok(())
+            }
+        }
+    }
+
+    /// Skips SDP discovery and connects to an already-known ACL `handle`.
+    pub fn connect_direct(
+        &mut self,
+        now: Instant,
+        handle: ConnHandle,
+        addr: BdAddr,
+    ) -> Result<(), Error> {
+        if !matches!(self.state, SinkState::Idle) {
+            return Err(Error::UnexpectedState);
+        }
+        self.now = now;
+        self.handle = Some(handle);
+        self.addr = Some(addr);
+        self.connect_requested = false;
+        self.begin_signaling(handle)
+    }
+
+    /// Disconnects the stream and signaling channel.
+    pub fn disconnect(&mut self, now: Instant) -> Result<(), Error> {
+        self.now = now;
+        if let Some(handle) = self.handle {
+            self.discovery.abort(handle);
+        }
+        self.avdtp.disconnect()?;
+        self.stop_stream();
+        self.listening = false;
+        self.awaiting_security = false;
+        self.state = SinkState::Idle;
+        Ok(())
+    }
+
+    /// Reads interleaved `i16` samples from the PCM ring.
+    ///
+    /// Returns the number of samples written. A short read while streaming is
+    /// reported as [`A2dpEvent::PcmUnderrun`].
+    pub fn read_pcm(&mut self, out: &mut [i16]) -> usize {
+        let mut read = 0;
+        while read < out.len() {
+            let Some(sample) = self.pcm.pop_front() else {
+                break;
+            };
+            out[read] = sample;
+            read += 1;
+        }
+        if read < out.len() && self.state == SinkState::Streaming {
+            let channels = self.codec.map(|codec| codec.channels()).unwrap_or(2).max(1);
+            let frames = (out.len() - read) / channels;
+            if frames > 0 {
+                if let Some(handle) = self.handle {
+                    self.emit(A2dpEvent::PcmUnderrun { handle, frames });
+                }
+            }
+        }
+        read
+    }
+
+    /// Returns the number of buffered PCM samples.
+    pub fn buffered_samples(&self) -> usize {
+        self.pcm.len()
+    }
+
+    /// Returns the next profile deadline.
+    pub fn next_deadline(&self) -> Option<Instant> {
+        let mut deadline = self.avdtp.next_deadline();
+        if self.pending_start {
+            deadline = Some(match deadline {
+                Some(current) if Instant::reached(current, self.now) => self.now,
+                Some(current) => current,
+                None => self.now,
+            });
+        }
+        deadline
+    }
+
+    /// Expires timers and retries deferred operations.
+    pub fn handle_timeout(&mut self, now: Instant) {
+        self.now = now;
+        if self.pending_start {
+            self.try_start();
+        }
+        self.avdtp.handle_timeout(now);
+        self.drain_avdtp();
+    }
+
+    /// Returns the next queued action.
+    pub fn poll_action(&mut self) -> Option<A2dpAction<'_>> {
+        if let Some(action) = self.discovery.pop_action() {
+            return Some(action);
+        }
+        let action = self.avdtp.poll_action()?;
+        Some(match action {
+            avdtp::Action::L2capConnect {
+                handle,
+                psm,
+                params,
+            } => A2dpAction::L2capConnect {
+                handle,
+                psm,
+                params,
+            },
+            avdtp::Action::L2capAccept { cid, params } => A2dpAction::L2capAccept { cid, params },
+            avdtp::Action::L2capReject { cid, result } => A2dpAction::L2capReject { cid, result },
+            avdtp::Action::L2capSend { cid, data } => A2dpAction::L2capSend { cid, data },
+            avdtp::Action::L2capDisconnect { cid } => A2dpAction::L2capDisconnect { cid },
+        })
+    }
+
+    /// Returns the next application event.
+    pub fn poll_event(&mut self) -> Option<A2dpEvent> {
+        self.events.pop_front()
+    }
+
+    /// Returns the number of events dropped because the queue was full.
+    pub const fn events_dropped(&self) -> u32 {
+        self.events_dropped
+    }
+
+    /// Consumes one normalized core event.
+    pub fn handle_core_event(&mut self, now: Instant, input: A2dpInput<'_>) -> Result<(), Error> {
+        self.now = now;
+        match input {
+            A2dpInput::Connected { handle, addr } => {
+                if let Some(current) = self.handle {
+                    if current != handle {
+                        return Ok(());
+                    }
+                }
+                self.handle = Some(handle);
+                self.addr = Some(addr);
+                self.emit(A2dpEvent::Connected { handle, addr });
+                if self.connect_requested {
+                    self.connect_requested = false;
+                    if let Err(error) = self.begin_discovery(handle) {
+                        self.emit(A2dpEvent::Error(error));
+                        return Err(error);
+                    }
+                } else if self.listening {
+                    self.state = SinkState::Listening;
+                }
+                return Ok(());
+            }
+            A2dpInput::Disconnected { handle, reason } => {
+                if self.handle == Some(handle) || self.handle.is_none() {
+                    let _ = self
+                        .avdtp
+                        .handle_core_event(now, avdtp::Input::Disconnected { handle, reason });
+                    self.drain_avdtp();
+                    self.reset_link();
+                    self.emit(A2dpEvent::Disconnected { handle, reason });
+                }
+                return Ok(());
+            }
+            _ => {}
+        }
+
+        if self.is_sdp_input(input) {
+            match self.discovery.handle_input(input) {
+                Ok(Some(info)) => {
+                    let _ = info;
+                    if let Some(handle) = self.handle {
+                        if let Err(error) = self.begin_signaling(handle) {
+                            self.emit(A2dpEvent::Error(error));
+                            return Err(error);
+                        }
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    self.emit(A2dpEvent::Error(error));
+                    return Err(error);
+                }
+            }
+            return Ok(());
+        }
+
+        let media = matches!(
+            input,
+            A2dpInput::L2capData { cid, .. } if Some(cid) == self.avdtp.media_cid()
+        );
+
+        if let A2dpInput::SecurityState { state, .. } = input {
+            if let Some(input) = input.avdtp() {
+                let _ = self.avdtp.handle_core_event(now, input);
+                self.drain_avdtp();
+            }
+            if self.awaiting_security && self.config.avdtp.security.is_satisfied_by(state) {
+                self.awaiting_security = false;
+                if let Some(handle) = self.handle {
+                    self.begin_signaling(handle)?;
+                }
+            }
+            return Ok(());
+        }
+
+        if let Some(input) = input.avdtp() {
+            let result = self.avdtp.handle_core_event(now, input);
+            self.drain_avdtp();
+            if let Err(error) = result {
+                self.emit(A2dpEvent::Error(error));
+                return Err(error);
+            }
+        }
+
+        if let A2dpInput::L2capData { data, .. } = input {
+            if media && self.state == SinkState::Streaming {
+                self.receive_media(data);
+            }
+        }
+        Ok(())
+    }
+
+    fn is_sdp_input(&self, input: A2dpInput<'_>) -> bool {
+        match input {
+            A2dpInput::L2capChannelOpened {
+                psm: bt_classic_core::sdp::SDP_PSM,
+                ..
+            }
+            | A2dpInput::SdpServiceRecord { .. }
+            | A2dpInput::SdpComplete { .. }
+            | A2dpInput::SdpMore { .. }
+            | A2dpInput::SdpError { .. } => true,
+            A2dpInput::L2capChannelClosed { cid, .. } => self.discovery.cid() == Some(cid),
+            _ => false,
+        }
+    }
+
+    fn begin_discovery(&mut self, handle: ConnHandle) -> Result<(), Error> {
+        self.state = SinkState::Discovering;
+        self.discovery.start(handle)
+    }
+
+    fn begin_signaling(&mut self, handle: ConnHandle) -> Result<(), Error> {
+        self.state = SinkState::Connecting;
+        self.initiated = true;
+        match self.avdtp.connect_signaling(self.now, handle) {
+            Ok(()) => Ok(()),
+            Err(Error::InsufficientSecurity) => {
+                self.awaiting_security = true;
+                self.state = SinkState::WaitingForSecurity;
+                self.drain_avdtp();
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn drain_avdtp(&mut self) {
+        while let Some(event) = self.avdtp.poll_event() {
+            self.handle_avdtp_event(event);
+        }
+    }
+
+    fn handle_avdtp_event(&mut self, event: avdtp::Event) {
+        match event {
+            avdtp::Event::SignalingConnected { .. } => {
+                if self.initiated {
+                    self.state = SinkState::FindingEndpoint;
+                    if let Err(error) = self.avdtp.discover(self.now) {
+                        self.fail(error);
+                    }
+                } else if self.listening {
+                    self.state = SinkState::Listening;
+                }
+            }
+            avdtp::Event::DiscoveryComplete { .. } => {
+                let Some(seid) = self.choose_source_sep() else {
+                    self.fail(Error::NotFound);
+                    return;
+                };
+                self.remote_seid = Some(seid);
+                self.state = SinkState::Negotiating;
+                if let Err(error) = self.avdtp.get_capabilities(self.now, seid) {
+                    self.fail(error);
+                }
+            }
+            avdtp::Event::CapabilitiesReceived { seid } => self.negotiate(seid),
+            avdtp::Event::Configured { .. } => {
+                if self.codec.is_none() {
+                    if let Err(error) = self.adopt_configuration() {
+                        self.fail(error);
+                        return;
+                    }
+                }
+                let Some(codec) = self.codec else {
+                    self.fail(Error::UnexpectedState);
+                    return;
+                };
+                if let Some(handle) = self.handle {
+                    self.emit(A2dpEvent::Configured { handle, codec });
+                }
+                let initiator = self
+                    .avdtp
+                    .stream()
+                    .map(|stream| stream.initiator)
+                    .unwrap_or(false);
+                if initiator {
+                    if let Some(seid) = self.remote_seid {
+                        self.state = SinkState::Opening;
+                        if let Err(error) = self.avdtp.open(self.now, seid) {
+                            if error != Error::WouldBlock {
+                                self.fail(error);
+                            }
+                        }
+                    }
+                }
+            }
+            avdtp::Event::Opened { .. } | avdtp::Event::MediaConnected { .. } => {
+                let initiator = self
+                    .avdtp
+                    .stream()
+                    .map(|stream| stream.initiator)
+                    .unwrap_or(false);
+                if initiator {
+                    self.try_start();
+                }
+            }
+            avdtp::Event::Started { .. } => {
+                self.state = SinkState::Streaming;
+                self.reset_reception();
+                self.decoder = Some(Decoder::new());
+                if let Some(handle) = self.handle {
+                    self.emit(A2dpEvent::Streaming { handle });
+                }
+            }
+            avdtp::Event::Suspended { .. } => {
+                self.state = SinkState::Suspended;
+                if let Some(handle) = self.handle {
+                    self.emit(A2dpEvent::Suspended { handle });
+                }
+            }
+            avdtp::Event::Closed { .. } | avdtp::Event::Aborted { .. } => {
+                self.stop_stream();
+                self.state = if self.listening {
+                    SinkState::Listening
+                } else {
+                    SinkState::Idle
+                };
+            }
+            avdtp::Event::SignalingClosed { .. } => {
+                self.stop_stream();
+                self.state = if self.listening {
+                    SinkState::Listening
+                } else {
+                    SinkState::Idle
+                };
+            }
+            avdtp::Event::SecurityRequired {
+                handle,
+                requirements,
+            } => self.emit(A2dpEvent::SecurityRequired {
+                handle,
+                requirements,
+            }),
+            avdtp::Event::Rejected { signal: _, error } => {
+                self.fail(Error::Rejected(error));
+            }
+            avdtp::Event::Timeout { .. } => self.fail(Error::Timeout),
+            avdtp::Event::ProtocolError { error } => self.fail(Error::Malformed(error)),
+            avdtp::Event::Disconnected { handle, reason } => {
+                self.reset_link();
+                self.emit(A2dpEvent::Disconnected { handle, reason });
+            }
+            _ => {}
+        }
+    }
+
+    fn choose_source_sep(&self) -> Option<u8> {
+        self.avdtp
+            .remote_seps()
+            .iter()
+            .find(|sep| {
+                sep.tsep == SepType::Source && sep.media_type == MediaType::Audio && !sep.in_use
+            })
+            .map(|sep| sep.seid)
+    }
+
+    fn negotiate(&mut self, seid: u8) {
+        let result = (|| -> Result<(), Error> {
+            let remote = self.avdtp.remote_sep(seid).ok_or(Error::NotFound)?;
+            let capability = crate::sdp::sbc_capability(remote.capabilities())?;
+            let remote_capabilities = bt_classic_sbc::Capabilities::decode(capability)?;
+            let common = self
+                .config
+                .local_capabilities
+                .intersect(&remote_capabilities)?;
+            let config = common.select(&self.config.preferences)?;
+            let mut capabilities = [0u8; 10];
+            let len = encode_sbc_capabilities(
+                &bt_classic_sbc::Capabilities::from_config(config),
+                &mut capabilities,
+            )?;
+            self.avdtp
+                .set_configuration(self.now, seid, self.local_seid, &capabilities[..len])?;
+            self.codec = Some(CodecConfig::sbc(config));
+            self.decoder = Some(Decoder::new());
+            self.state = SinkState::Negotiating;
+            Ok(())
+        })();
+        if let Err(error) = result {
+            self.fail(error);
+        }
+    }
+
+    fn adopt_configuration(&mut self) -> Result<(), Error> {
+        let stream = self.avdtp.stream().ok_or(Error::UnexpectedState)?;
+        let capability = crate::sdp::sbc_capability(stream.capabilities)?;
+        let remote_capabilities = bt_classic_sbc::Capabilities::decode(capability)?;
+        let common = self
+            .config
+            .local_capabilities
+            .intersect(&remote_capabilities)?;
+        let config = common.select(&self.config.preferences)?;
+        self.codec = Some(CodecConfig::sbc(config));
+        self.decoder = Some(Decoder::new());
+        Ok(())
+    }
+
+    fn try_start(&mut self) {
+        if self.pending_start {
+            self.pending_start = false;
+        }
+        if self.state == SinkState::Streaming {
+            return;
+        }
+        if self.avdtp.media_cid().is_none() {
+            self.pending_start = true;
+            return;
+        }
+        let Some(seid) = self.remote_seid else {
+            return;
+        };
+        match self.avdtp.start(self.now, seid) {
+            Ok(()) => {}
+            Err(Error::WouldBlock) => self.pending_start = true,
+            Err(error) => self.fail(error),
+        }
+    }
+
+    fn receive_media(&mut self, data: &[u8]) {
+        let packet = match rtp::Packet::parse(data) {
+            Ok(packet) => packet,
+            Err(_) => {
+                self.stats.malformed = self.stats.malformed.saturating_add(1);
+                return;
+            }
+        };
+        if packet.header.payload_type != self.config.payload_type {
+            self.stats.malformed = self.stats.malformed.saturating_add(1);
+            return;
+        }
+        let payload = match rtp::MediaPayload::parse(packet.payload) {
+            Ok(payload) => payload,
+            Err(_) => {
+                self.stats.malformed = self.stats.malformed.saturating_add(1);
+                return;
+            }
+        };
+
+        if let Some(ssrc) = self.ssrc {
+            if ssrc != packet.header.ssrc {
+                self.reset_reception();
+                self.ssrc = Some(packet.header.ssrc);
+            }
+        } else {
+            self.ssrc = Some(packet.header.ssrc);
+        }
+
+        let (accepted, lost, reordered) = self.classify(&packet.header, payload.frame_count);
+        if !accepted {
+            self.stats.late = self.stats.late.saturating_add(1);
+            return;
+        }
+        if reordered {
+            self.stats.reordered = self.stats.reordered.saturating_add(1);
+        }
+
+        let Some(codec) = self.codec else {
+            return;
+        };
+        let Some(decoder) = self.decoder.as_mut() else {
+            return;
+        };
+
+        let mut remaining = payload.data;
+        let mut dropped = 0usize;
+        for _ in 0..payload.frame_count {
+            let frame_len = match Decoder::frame_len(remaining) {
+                Ok(len) if len <= remaining.len() => len,
+                _ => {
+                    self.stats.malformed = self.stats.malformed.saturating_add(1);
+                    return;
+                }
+            };
+            match decoder.decode(&remaining[..frame_len], &mut self.scratch) {
+                Ok(info) if info.config == codec.sbc => {}
+                Ok(_) => {
+                    self.stats.malformed = self.stats.malformed.saturating_add(1);
+                    return;
+                }
+                Err(_) => {
+                    self.stats.malformed = self.stats.malformed.saturating_add(1);
+                    return;
+                }
+            }
+            let samples = codec.pcm_samples();
+            if self.pcm.len() + samples > PCM_SAMPLES {
+                dropped += samples / codec.channels().max(1);
+            } else {
+                for &sample in &self.scratch[..samples] {
+                    let _ = self.pcm.push_back(sample);
+                }
+            }
+            remaining = &remaining[frame_len..];
+        }
+
+        if !remaining.is_empty() {
+            self.stats.malformed = self.stats.malformed.saturating_add(1);
+            return;
+        }
+
+        self.stats.received = self.stats.received.saturating_add(1);
+        self.stats.lost = self.stats.lost.saturating_add(u32::from(lost));
+        if lost > 0 {
+            if let Some(handle) = self.handle {
+                self.emit(A2dpEvent::RtpLoss { handle, lost });
+            }
+        }
+        if dropped > 0 {
+            self.stats.overruns = self.stats.overruns.saturating_add(dropped as u32);
+            if let Some(handle) = self.handle {
+                self.emit(A2dpEvent::PcmOverrun {
+                    handle,
+                    frames: dropped,
+                });
+            }
+        }
+    }
+
+    /// Validates sequence and timestamp ordering.
+    ///
+    /// Returns `(accepted, lost_frames, reordered)`.
+    fn classify(&mut self, header: &rtp::Header, frame_count: u8) -> (bool, u16, bool) {
+        let span = u32::from(frame_count) * rtp::TIMESTAMP_STEP;
+
+        if !self.have_sequence {
+            self.have_sequence = true;
+            self.last_sequence = header.sequence;
+            self.seen = 1;
+            self.have_timestamp = true;
+            self.highest_timestamp = header.timestamp.wrapping_add(span);
+            return (true, 0, false);
+        }
+
+        let ahead = header.sequence.wrapping_sub(self.last_sequence);
+        let (accepted, mut lost, reordered) = if ahead == 0 {
+            (false, 0, false) // duplicate of the newest packet
+        } else if ahead < 0x8000 {
+            // A forward jump. Missing sequence numbers are lost frames.
+            let lost = ahead.saturating_sub(1);
+            (true, lost, false)
+        } else {
+            let back = self.last_sequence.wrapping_sub(header.sequence);
+            if back < 32 && (self.seen >> back) & 1 != 0 {
+                (false, 0, false) // duplicate
+            } else if back < 0x8000 {
+                (true, 0, true) // reordered
+            } else {
+                (false, 0, false)
+            }
+        };
+
+        if !accepted {
+            return (false, 0, false);
+        }
+
+        let delta = header.timestamp.wrapping_sub(self.highest_timestamp) as i32;
+        if delta < 0 && delta.unsigned_abs() > self.config.jitter_target {
+            return (false, 0, false);
+        }
+        if !reordered && delta > 0 {
+            let timestamp_lost = (delta as u32 / rtp::TIMESTAMP_STEP)
+                .saturating_sub(1)
+                .min(u32::from(u16::MAX)) as u16;
+            lost = lost.max(timestamp_lost);
+        }
+
+        let back = self.last_sequence.wrapping_sub(header.sequence);
+        if reordered {
+            if back >= 32 {
+                return (false, 0, false);
+            }
+            self.seen |= 1 << back;
+        } else {
+            self.seen = if ahead >= 32 {
+                1
+            } else {
+                (self.seen << ahead) | 1
+            };
+            self.last_sequence = header.sequence;
+            if delta >= 0 {
+                self.highest_timestamp = header.timestamp.wrapping_add(span);
+            }
+        }
+
+        (true, lost, reordered)
+    }
+
+    fn reset_reception(&mut self) {
+        self.last_sequence = 0;
+        self.seen = 0;
+        self.highest_timestamp = 0;
+        self.have_sequence = false;
+        self.have_timestamp = false;
+        self.ssrc = None;
+        self.pcm.clear();
+    }
+
+    fn stop_stream(&mut self) {
+        self.codec = None;
+        self.decoder = None;
+        self.remote_seid = None;
+        self.pending_start = false;
+        self.reset_reception();
+    }
+
+    fn reset_link(&mut self) {
+        self.stop_stream();
+        self.discovery.reset();
+        self.handle = None;
+        self.addr = None;
+        self.connect_requested = false;
+        self.initiated = false;
+        self.awaiting_security = false;
+        self.state = if self.listening {
+            SinkState::WaitingForLink
+        } else {
+            SinkState::Idle
+        };
+    }
+
+    fn fail(&mut self, error: Error) {
+        self.emit(A2dpEvent::Error(error));
+    }
+
+    fn emit(&mut self, event: A2dpEvent) {
+        if self.events.push_back(event).is_err() {
+            self.events_dropped = self.events_dropped.saturating_add(1);
+        }
+    }
+}
+
+/// A sink that uses the default buffer size.
+pub type DefaultSink = A2dpSink<DEFAULT_PCM_SAMPLES>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::AVDTP_PSM;
+    use bt_classic_core::{SecurityRequirements, SecurityState};
+    use std::{vec, vec::Vec};
+
+    fn sbc_config() -> bt_classic_sbc::Config {
+        bt_classic_sbc::Config {
+            frequency: bt_classic_sbc::SamplingFrequency::Hz44100,
+            channel_mode: bt_classic_sbc::ChannelMode::JointStereo,
+            blocks: bt_classic_sbc::Blocks::Sixteen,
+            subbands: bt_classic_sbc::Subbands::Eight,
+            allocation: bt_classic_sbc::AllocationMethod::Loudness,
+            bitpool: 53,
+        }
+    }
+
+    fn frame() -> Vec<u8> {
+        let config = sbc_config();
+        let mut encoder = bt_classic_sbc::Encoder::new(config).unwrap();
+        let pcm = [0i16; 256];
+        let mut frame = [0u8; bt_classic_sbc::MAX_FRAME_LEN];
+        let len = encoder.encode(&pcm, &mut frame).unwrap();
+        frame[..len].to_vec()
+    }
+
+    fn packet(sequence: u16, timestamp: u32, frame: &[u8]) -> Vec<u8> {
+        let header = rtp::Header::new(sequence, timestamp, 0x1234_5678);
+        let mut packet = vec![0u8; rtp::HEADER_LEN];
+        header.encode(&mut packet).unwrap();
+        packet.push(1);
+        packet.extend_from_slice(frame);
+        packet
+    }
+
+    fn ready_sink<const PCM_SAMPLES: usize>() -> A2dpSink<PCM_SAMPLES> {
+        let config = sbc_config();
+        let mut sink = A2dpSink::<PCM_SAMPLES>::new(SinkConfig::default()).unwrap();
+        sink.handle = ConnHandle::new(1);
+        sink.state = SinkState::Streaming;
+        sink.codec = Some(CodecConfig::sbc(config));
+        sink.decoder = Some(Decoder::new());
+        sink
+    }
+
+    fn header(sequence: u16, timestamp: u32) -> rtp::Header {
+        rtp::Header::new(sequence, timestamp, 0x1234_5678)
+    }
+
+    #[test]
+    fn configuration_validation() {
+        assert!(SinkConfig::default().validate().is_ok());
+        assert!(
+            SinkConfig {
+                payload_type: 0x80,
+                ..SinkConfig::default()
+            }
+            .validate()
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn sequence_window_detects_duplicates_and_reordering() {
+        let mut sink = A2dpSink::<16>::new(SinkConfig::default()).unwrap();
+        assert_eq!(sink.classify(&header(10, 0), 1), (true, 0, false));
+        assert_eq!(sink.classify(&header(11, 128), 1), (true, 0, false));
+        assert_eq!(sink.classify(&header(11, 128), 1), (false, 0, false));
+        assert_eq!(sink.classify(&header(10, 0), 1), (false, 0, false));
+        assert_eq!(sink.classify(&header(9, 0), 1), (true, 0, true));
+        assert_eq!(sink.classify(&header(13, 384), 1), (true, 1, false));
+    }
+
+    #[test]
+    fn late_packets_outside_the_jitter_window_are_dropped() {
+        let mut sink = A2dpSink::<16>::new(SinkConfig::default()).unwrap();
+        assert_eq!(sink.classify(&header(100, 0), 1), (true, 0, false));
+        assert_eq!(
+            sink.classify(
+                &header(
+                    99,
+                    0u32.wrapping_sub(DEFAULT_JITTER_TARGET + rtp::TIMESTAMP_STEP)
+                ),
+                1
+            ),
+            (false, 0, false),
+            "a timestamp far behind the window is dropped"
+        );
+        assert_eq!(sink.classify(&header(101, 128), 1), (true, 0, false));
+    }
+
+    #[test]
+    fn sequence_and_timestamp_wrap_are_accepted() {
+        let mut sink = A2dpSink::<16>::new(SinkConfig::default()).unwrap();
+        assert_eq!(
+            sink.classify(&header(65534, u32::MAX - 128), 1),
+            (true, 0, false)
+        );
+        assert_eq!(sink.classify(&header(65535, u32::MAX), 1), (true, 0, false));
+        assert_eq!(sink.classify(&header(0, 0), 1), (true, 0, false));
+        assert_eq!(sink.classify(&header(1, 128), 1), (true, 0, false));
+    }
+
+    #[test]
+    fn forward_gap_reports_loss() {
+        let mut sink = A2dpSink::<16>::new(SinkConfig::default()).unwrap();
+        assert_eq!(sink.classify(&header(1, 0), 1), (true, 0, false));
+        assert_eq!(sink.classify(&header(5, 512), 1), (true, 3, false));
+    }
+
+    #[test]
+    fn reordered_packets_inside_the_window_are_accepted_once() {
+        let mut sink = A2dpSink::<16>::new(SinkConfig::default()).unwrap();
+        assert_eq!(sink.classify(&header(10, 0), 1), (true, 0, false));
+        assert_eq!(sink.classify(&header(12, 256), 1), (true, 1, false));
+        // Sequence 11 was skipped by the forward jump, so it is not marked as
+        // seen and may still arrive as a reordered packet.
+        assert_eq!(sink.classify(&header(11, 128), 1), (true, 0, true));
+        assert_eq!(sink.classify(&header(11, 128), 1), (false, 0, false));
+    }
+
+    #[test]
+    fn security_requirement_is_retried_after_the_link_is_secured() {
+        let config = SinkConfig {
+            avdtp: SessionConfig {
+                security: SecurityRequirements::authenticated(),
+                ..SessionConfig::default()
+            },
+            ..SinkConfig::default()
+        };
+        let mut sink = A2dpSink::<16>::new(config).unwrap();
+        let handle = ConnHandle::new(1).unwrap();
+        sink.connect_direct(Instant::ZERO, handle, BdAddr::NULL)
+            .unwrap();
+        assert_eq!(sink.state(), SinkState::WaitingForSecurity);
+        assert!(matches!(
+            sink.poll_event(),
+            Some(A2dpEvent::SecurityRequired { .. })
+        ));
+        assert!(sink.poll_action().is_none());
+
+        sink.handle_core_event(
+            Instant::ZERO,
+            A2dpInput::SecurityState {
+                handle,
+                state: SecurityState {
+                    authenticated: true,
+                    ..SecurityState::NONE
+                },
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            sink.poll_action(),
+            Some(A2dpAction::L2capConnect { psm: AVDTP_PSM, .. })
+        ));
+    }
+
+    #[test]
+    fn receive_media_decodes_and_reports_loss_duplicates_and_overrun() {
+        let frame = frame();
+        let mut sink = ready_sink::<8192>();
+
+        sink.receive_media(&packet(1, 0, &frame));
+        assert_eq!(sink.stats().received, 1);
+        assert_eq!(sink.buffered_samples(), 256);
+
+        sink.receive_media(&packet(3, 256, &frame));
+        assert_eq!(sink.stats().received, 2);
+        assert_eq!(sink.stats().lost, 1);
+        let mut events = Vec::new();
+        while let Some(event) = sink.poll_event() {
+            events.push(event);
+        }
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, A2dpEvent::RtpLoss { lost: 1, .. }))
+        );
+
+        sink.receive_media(&packet(3, 256, &frame));
+        assert_eq!(sink.stats().late, 1);
+        assert_eq!(sink.stats().received, 2);
+
+        sink.receive_media(&[]);
+        assert_eq!(sink.stats().malformed, 1);
+
+        let mut small = ready_sink::<16>();
+        small.receive_media(&packet(1, 0, &frame));
+        assert_eq!(small.buffered_samples(), 0);
+        assert_eq!(small.stats().overruns, 128);
+        assert!(matches!(
+            small.poll_event(),
+            Some(A2dpEvent::PcmOverrun { frames: 128, .. })
+        ));
+    }
+}

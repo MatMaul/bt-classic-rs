@@ -1,0 +1,258 @@
+//! RTP framing for A2DP media transport.
+//!
+//! A2DP carries SBC frames in the payload of an RTP packet whose payload type
+//! is negotiated out of band (96 by default). Every packet starts with one
+//! octet holding the number of SBC frames that follow. The timestamp advances
+//! by 128 samples per SBC frame, independent of the channel mode and sampling
+//! frequency.
+//!
+//! This module implements the fixed 12-octet RTP header and the A2DP media
+//! payload header. It never allocates and rejects padding, header extensions,
+//! CSRC lists, and version mismatches.
+
+use core::fmt;
+
+/// The RTP version carried by A2DP media packets.
+pub const VERSION: u8 = 2;
+
+/// The length of the fixed RTP header, in octets.
+pub const HEADER_LEN: usize = 12;
+
+/// The default A2DP SBC payload type.
+pub const DEFAULT_PAYLOAD_TYPE: u8 = 96;
+
+/// The maximum number of SBC frames addressable by the A2DP frame-count octet.
+pub const MAX_FRAMES: usize = u8::MAX as usize;
+
+/// The number of RTP timestamp units advanced by one SBC frame.
+pub const TIMESTAMP_STEP: u32 = 128;
+
+/// An error produced while parsing or encoding RTP data.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum RtpError {
+    /// The input is shorter than the fixed header or payload header.
+    Truncated,
+    /// The packet does not carry RTP version 2.
+    BadVersion,
+    /// Padding, a header extension, or a CSRC list is present.
+    Unsupported,
+    /// The caller-provided buffer is too small.
+    BufferTooSmall,
+    /// The media payload is malformed.
+    BadPayload,
+}
+
+impl fmt::Display for RtpError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Truncated => f.write_str("truncated RTP data"),
+            Self::BadVersion => f.write_str("unsupported RTP version"),
+            Self::Unsupported => f.write_str("unsupported RTP header feature"),
+            Self::BufferTooSmall => f.write_str("RTP output buffer too small"),
+            Self::BadPayload => f.write_str("malformed A2DP media payload"),
+        }
+    }
+}
+
+impl core::error::Error for RtpError {}
+
+/// A fixed RTP header.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct Header {
+    /// Whether this packet starts a talkspurt.
+    pub marker: bool,
+    /// The 7-bit payload type.
+    pub payload_type: u8,
+    /// The 16-bit sequence number.
+    pub sequence: u16,
+    /// The 32-bit RTP timestamp.
+    pub timestamp: u32,
+    /// The synchronization source identifier.
+    pub ssrc: u32,
+}
+
+impl Header {
+    /// Creates a header with the A2DP defaults.
+    pub const fn new(sequence: u16, timestamp: u32, ssrc: u32) -> Self {
+        Self {
+            marker: false,
+            payload_type: DEFAULT_PAYLOAD_TYPE,
+            sequence,
+            timestamp,
+            ssrc,
+        }
+    }
+
+    /// Returns the number of octets written by [`Header::encode`].
+    pub const fn encoded_len(&self) -> usize {
+        HEADER_LEN
+    }
+
+    /// Encodes the header at the start of `out`.
+    pub fn encode(&self, out: &mut [u8]) -> Result<usize, RtpError> {
+        if out.len() < HEADER_LEN {
+            return Err(RtpError::BufferTooSmall);
+        }
+        if self.payload_type > 0x7f {
+            return Err(RtpError::Unsupported);
+        }
+        out[0] = VERSION << 6;
+        out[1] = (u8::from(self.marker) << 7) | self.payload_type;
+        out[2..4].copy_from_slice(&self.sequence.to_be_bytes());
+        out[4..8].copy_from_slice(&self.timestamp.to_be_bytes());
+        out[8..12].copy_from_slice(&self.ssrc.to_be_bytes());
+        Ok(HEADER_LEN)
+    }
+
+    /// Decodes a fixed header from the start of `data`.
+    pub fn decode(data: &[u8]) -> Result<Self, RtpError> {
+        if data.len() < HEADER_LEN {
+            return Err(RtpError::Truncated);
+        }
+        let first = data[0];
+        if first >> 6 != VERSION {
+            return Err(RtpError::BadVersion);
+        }
+        if first & 0x20 != 0 || first & 0x10 != 0 || first & 0x0f != 0 {
+            return Err(RtpError::Unsupported);
+        }
+        Ok(Self {
+            marker: data[1] & 0x80 != 0,
+            payload_type: data[1] & 0x7f,
+            sequence: u16::from_be_bytes([data[2], data[3]]),
+            timestamp: u32::from_be_bytes([data[4], data[5], data[6], data[7]]),
+            ssrc: u32::from_be_bytes([data[8], data[9], data[10], data[11]]),
+        })
+    }
+}
+
+/// An RTP packet borrowing its payload.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Packet<'a> {
+    /// The fixed header.
+    pub header: Header,
+    /// The payload after the fixed header.
+    pub payload: &'a [u8],
+}
+
+impl<'a> Packet<'a> {
+    /// Parses a complete RTP packet.
+    pub fn parse(data: &'a [u8]) -> Result<Self, RtpError> {
+        let header = Header::decode(data)?;
+        Ok(Self {
+            header,
+            payload: &data[HEADER_LEN..],
+        })
+    }
+}
+
+/// The A2DP media payload header: one octet carrying the SBC frame count.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MediaPayload<'a> {
+    /// The number of SBC frames that follow.
+    pub frame_count: u8,
+    /// The concatenated SBC frames.
+    pub data: &'a [u8],
+}
+
+impl<'a> MediaPayload<'a> {
+    /// Parses the payload of an A2DP RTP packet.
+    pub fn parse(payload: &'a [u8]) -> Result<Self, RtpError> {
+        let Some((&frame_count, data)) = payload.split_first() else {
+            return Err(RtpError::Truncated);
+        };
+        if frame_count == 0 {
+            return Err(RtpError::BadPayload);
+        }
+        Ok(Self { frame_count, data })
+    }
+
+    /// Returns the number of RTP timestamp units covered by this payload.
+    pub const fn timestamp_span(&self) -> u32 {
+        self.frame_count as u32 * TIMESTAMP_STEP
+    }
+}
+
+/// Returns the payload length for `frame_count` frames whose total is
+/// `frames_len` octets, including the frame-count octet.
+pub fn media_payload_len(frame_count: usize, frames_len: usize) -> Option<usize> {
+    if frame_count == 0 || frame_count > MAX_FRAMES {
+        return None;
+    }
+    Some(1 + frames_len)
+}
+
+/// Writes the A2DP media payload header into `out` and returns its length.
+pub fn write_media_header(out: &mut [u8], frame_count: u8) -> Result<usize, RtpError> {
+    if frame_count == 0 {
+        return Err(RtpError::BadPayload);
+    }
+    if out.is_empty() {
+        return Err(RtpError::BufferTooSmall);
+    }
+    out[0] = frame_count;
+    Ok(1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn header_round_trips() {
+        let header = Header {
+            marker: true,
+            payload_type: 96,
+            sequence: 0x1234,
+            timestamp: 0x89ab_cdef,
+            ssrc: 0x0102_0304,
+        };
+        let mut bytes = [0u8; HEADER_LEN];
+        assert_eq!(header.encode(&mut bytes), Ok(HEADER_LEN));
+        assert_eq!(
+            bytes,
+            [
+                0x80, 0xe0, 0x12, 0x34, 0x89, 0xab, 0xcd, 0xef, 0x01, 0x02, 0x03, 0x04
+            ]
+        );
+        assert_eq!(Header::decode(&bytes), Ok(header));
+    }
+
+    #[test]
+    fn rejects_unsupported_headers() {
+        let mut bytes = [0u8; HEADER_LEN];
+        Header::new(1, 0, 0).encode(&mut bytes).unwrap();
+
+        let mut padding = bytes;
+        padding[0] |= 0x20;
+        assert_eq!(Header::decode(&padding), Err(RtpError::Unsupported));
+
+        let mut extension = bytes;
+        extension[0] |= 0x10;
+        assert_eq!(Header::decode(&extension), Err(RtpError::Unsupported));
+
+        let mut csrc = bytes;
+        csrc[0] |= 1;
+        assert_eq!(Header::decode(&csrc), Err(RtpError::Unsupported));
+
+        let mut version = bytes;
+        version[0] = 0x40;
+        assert_eq!(Header::decode(&version), Err(RtpError::BadVersion));
+
+        assert_eq!(Header::decode(&bytes[..11]), Err(RtpError::Truncated));
+    }
+
+    #[test]
+    fn media_payload_round_trips() {
+        let payload = [2u8, 0x9c, 1, 2, 3, 0x9c, 4, 5, 6];
+        let media = MediaPayload::parse(&payload).unwrap();
+        assert_eq!(media.frame_count, 2);
+        assert_eq!(media.data, &payload[1..]);
+        assert_eq!(media.timestamp_span(), 256);
+
+        assert_eq!(MediaPayload::parse(&[]).unwrap_err(), RtpError::Truncated);
+        assert_eq!(MediaPayload::parse(&[0]).unwrap_err(), RtpError::BadPayload);
+    }
+}

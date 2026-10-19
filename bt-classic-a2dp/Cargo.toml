@@ -3,13 +3,14 @@ name = "bt-classic-a2dp"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
-description = "Sans-IO A2DP profile with AVDTP signaling and stream endpoints"
+description = "Sans-IO A2DP profile with AVDTP signaling, RTP, and SBC source/sink"
 license = "MIT OR Apache-2.0"
-keywords = ["bluetooth", "a2dp", "avdtp", "sans-io", "no-std"]
+keywords = ["bluetooth", "a2dp", "avdtp", "rtp", "no-std"]
 categories = ["embedded", "network-programming", "no-std"]
 
 [dependencies]
 bt-classic-core = { path = "../bt-classic-core" }
+bt-classic-sbc = { path = "../bt-classic-sbc" }
 heapless = "0.9"
 defmt = { version = "1", optional = true }
 
@@ -18,7 +19,7 @@ bt-classic-test-vectors = { path = "../bt-classic-test-vectors" }
 
 [features]
 default = []
-defmt = ["dep:defmt", "bt-classic-core/defmt"]
+defmt = ["dep:defmt", "bt-classic-core/defmt", "bt-classic-sbc/defmt"]
 std = []
 
 [lints.rust]

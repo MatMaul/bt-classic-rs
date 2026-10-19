@@ -1,0 +1,682 @@
+//! Two-stack A2DP source/sink tests over the simulated ACL link.
+
+mod support;
+
+use bt_classic_a2dp::{
+    A2dpAction, A2dpEvent, A2dpInput, A2dpSink, A2dpSource, SinkConfig, SourceConfig, rtp, sdp,
+};
+use bt_classic_core::{
+    AttributeList, ChannelId, ConnHandle, DefaultStack, Duration, ErtmParams, Event as CoreEvent,
+    Instant, L2capModeMask, PsmPolicy, SecurityRequirements, StackConfig, Status,
+};
+use support::stack::Pair;
+
+const PSM: u16 = 0x0019;
+
+fn policy() -> PsmPolicy {
+    PsmPolicy::manual(672)
+        .with_accept_modes(L2capModeMask::BASIC.union(L2capModeMask::ENHANCED_RETRANSMISSION))
+        .with_ertm(ErtmParams::default())
+}
+
+#[derive(Debug)]
+enum Forwarded {
+    Connected {
+        handle: ConnHandle,
+        addr: bt_classic_core::BdAddr,
+    },
+    Request {
+        handle: ConnHandle,
+        cid: ChannelId,
+        psm: u16,
+    },
+    Opened {
+        handle: ConnHandle,
+        cid: ChannelId,
+        psm: u16,
+        mtu: u16,
+    },
+    Data {
+        handle: ConnHandle,
+        cid: ChannelId,
+        data: Vec<u8>,
+    },
+    Closed {
+        handle: ConnHandle,
+        cid: ChannelId,
+        reason: Status,
+    },
+    TxReady {
+        cid: ChannelId,
+    },
+    SecurityRequired {
+        handle: ConnHandle,
+        requirements: SecurityRequirements,
+    },
+    Disconnected {
+        handle: ConnHandle,
+        reason: Status,
+    },
+    SdpRecord {
+        handle: ConnHandle,
+        record_handle: u32,
+        attributes: Vec<u8>,
+    },
+    SdpComplete {
+        handle: ConnHandle,
+        total_records: u16,
+    },
+    SdpMore {
+        handle: ConnHandle,
+    },
+    SdpError {
+        handle: ConnHandle,
+        error: bt_classic_core::SdpError,
+    },
+}
+
+impl Forwarded {
+    fn as_input(&self) -> A2dpInput<'_> {
+        match self {
+            Self::Connected { handle, addr } => A2dpInput::Connected {
+                handle: *handle,
+                addr: *addr,
+            },
+            Self::Request { handle, cid, psm } => A2dpInput::L2capChannelRequest {
+                handle: *handle,
+                cid: *cid,
+                psm: *psm,
+            },
+            Self::Opened {
+                handle,
+                cid,
+                psm,
+                mtu,
+            } => A2dpInput::L2capChannelOpened {
+                handle: *handle,
+                cid: *cid,
+                psm: *psm,
+                mtu: *mtu,
+            },
+            Self::Data { handle, cid, data } => A2dpInput::L2capData {
+                handle: *handle,
+                cid: *cid,
+                data,
+            },
+            Self::Closed {
+                handle,
+                cid,
+                reason,
+            } => A2dpInput::L2capChannelClosed {
+                handle: *handle,
+                cid: *cid,
+                reason: *reason,
+            },
+            Self::TxReady { cid } => A2dpInput::L2capTxReady { cid: *cid },
+            Self::SecurityRequired {
+                handle,
+                requirements,
+            } => A2dpInput::SecurityRequired {
+                handle: *handle,
+                requirements: *requirements,
+            },
+            Self::Disconnected { handle, reason } => A2dpInput::Disconnected {
+                handle: *handle,
+                reason: *reason,
+            },
+            Self::SdpRecord {
+                handle,
+                record_handle,
+                attributes,
+            } => A2dpInput::SdpServiceRecord {
+                handle: *handle,
+                record_handle: *record_handle,
+                attributes: AttributeList::new(attributes),
+            },
+            Self::SdpComplete {
+                handle,
+                total_records,
+            } => A2dpInput::SdpComplete {
+                handle: *handle,
+                total_records: *total_records,
+            },
+            Self::SdpMore { handle } => A2dpInput::SdpMore { handle: *handle },
+            Self::SdpError { handle, error } => A2dpInput::SdpError {
+                handle: *handle,
+                error: *error,
+            },
+        }
+    }
+}
+
+fn drain_core(stack: &mut DefaultStack) -> Vec<Forwarded> {
+    let mut forwarded = Vec::new();
+    while let Some(event) = stack.poll_event() {
+        match event {
+            CoreEvent::Connected { handle, addr, .. } => {
+                forwarded.push(Forwarded::Connected { handle, addr });
+            }
+            CoreEvent::L2capChannelRequest { handle, cid, psm } => {
+                forwarded.push(Forwarded::Request { handle, cid, psm });
+            }
+            CoreEvent::L2capChannelOpened {
+                handle,
+                cid,
+                psm,
+                mtu,
+            } => forwarded.push(Forwarded::Opened {
+                handle,
+                cid,
+                psm,
+                mtu,
+            }),
+            CoreEvent::L2capData { handle, cid, data } => forwarded.push(Forwarded::Data {
+                handle,
+                cid,
+                data: data.to_vec(),
+            }),
+            CoreEvent::L2capChannelClosed {
+                handle,
+                cid,
+                reason,
+            } => forwarded.push(Forwarded::Closed {
+                handle,
+                cid,
+                reason,
+            }),
+            CoreEvent::L2capTxReady { cid } => forwarded.push(Forwarded::TxReady { cid }),
+            CoreEvent::SecurityRequired {
+                handle,
+                psm: _,
+                requirements,
+            } => forwarded.push(Forwarded::SecurityRequired {
+                handle,
+                requirements,
+            }),
+            CoreEvent::Disconnected {
+                handle,
+                addr: _,
+                reason,
+            } => forwarded.push(Forwarded::Disconnected { handle, reason }),
+            CoreEvent::SdpServiceRecord {
+                handle,
+                record_handle,
+                attributes,
+            } => forwarded.push(Forwarded::SdpRecord {
+                handle,
+                record_handle,
+                attributes: attributes.as_bytes().to_vec(),
+            }),
+            CoreEvent::SdpComplete {
+                handle,
+                total_records,
+            } => forwarded.push(Forwarded::SdpComplete {
+                handle,
+                total_records,
+            }),
+            CoreEvent::SdpMore { handle } => forwarded.push(Forwarded::SdpMore { handle }),
+            CoreEvent::SdpError { handle, error } => {
+                forwarded.push(Forwarded::SdpError { handle, error })
+            }
+            _ => {}
+        }
+    }
+    forwarded
+}
+
+fn apply(
+    stack: &mut DefaultStack,
+    now: Instant,
+    action: A2dpAction<'_>,
+    retry: &mut Vec<(ChannelId, Vec<u8>)>,
+    retry_connect: &mut Vec<(ConnHandle, u16, bt_classic_core::L2capChannelParams)>,
+) {
+    match action {
+        A2dpAction::SdpConnect { handle } => {
+            if stack.sdp_connect(now, handle) == Err(bt_classic_core::Error::WouldBlock) {
+                // The test harness retries by driving again.
+            }
+        }
+        A2dpAction::SdpSearch {
+            handle,
+            pattern,
+            attributes,
+            max_bytes,
+        } => {
+            let _ = stack.sdp_search_attributes(handle, pattern, attributes, max_bytes);
+        }
+        A2dpAction::SdpContinue { handle } => {
+            let _ = stack.sdp_continue(handle);
+        }
+        A2dpAction::SdpDisconnect { handle } => {
+            let _ = stack.sdp_disconnect(handle);
+        }
+        A2dpAction::L2capConnect {
+            handle,
+            psm,
+            params,
+        } => match stack.l2cap_connect_with_params(now, handle, psm, params) {
+            Ok(_) => {}
+            Err(bt_classic_core::Error::WouldBlock) => {
+                retry_connect.push((handle, psm, params));
+            }
+            Err(error) => panic!("outbound L2CAP connect: {error:?}"),
+        },
+        A2dpAction::L2capAccept { cid, params } => {
+            stack
+                .l2cap_accept_with_params(cid, params)
+                .expect("inbound L2CAP accept");
+        }
+        A2dpAction::L2capReject { cid, result } => {
+            stack
+                .l2cap_reject(cid, result)
+                .unwrap_or_else(|_| panic!("inbound L2CAP reject failed"));
+        }
+        A2dpAction::L2capSend { cid, data } => {
+            if stack.l2cap_send(cid, data) == Err(bt_classic_core::Error::WouldBlock) {
+                retry.push((cid, data.to_vec()));
+            }
+        }
+        A2dpAction::L2capDisconnect { cid } => {
+            let _ = stack.l2cap_disconnect(cid);
+        }
+    }
+}
+
+struct Harness {
+    pair: Pair,
+    source: A2dpSource,
+    sink: A2dpSink,
+    source_events: Vec<A2dpEvent>,
+    sink_events: Vec<A2dpEvent>,
+    retry_a: Vec<(ChannelId, Vec<u8>)>,
+    retry_b: Vec<(ChannelId, Vec<u8>)>,
+    retry_connect_a: Vec<(ConnHandle, u16, bt_classic_core::L2capChannelParams)>,
+    retry_connect_b: Vec<(ConnHandle, u16, bt_classic_core::L2capChannelParams)>,
+}
+
+impl Harness {
+    fn new() -> Self {
+        let mut config_a = StackConfig::default();
+        config_a.sdp.server = Some(&sdp::A2DP_RECORDS);
+        let mut config_b = StackConfig::default();
+        config_b.sdp.server = Some(&sdp::A2DP_RECORDS);
+
+        let mut pair = Pair::with_configs(1024, config_a, config_b);
+        pair.a.register_psm(PSM, policy()).unwrap();
+        pair.b.register_psm(PSM, policy()).unwrap();
+        pair.pump();
+
+        let source = A2dpSource::new(SourceConfig::default()).unwrap();
+        let sink = A2dpSink::new(SinkConfig::default()).unwrap();
+        let handle = pair.handle;
+        let now = pair.now;
+        let mut harness = Self {
+            pair,
+            source,
+            sink,
+            source_events: Vec::new(),
+            sink_events: Vec::new(),
+            retry_a: Vec::new(),
+            retry_b: Vec::new(),
+            retry_connect_a: Vec::new(),
+            retry_connect_b: Vec::new(),
+        };
+        let addr_a = support::stack::PEER_A;
+        let addr_b = support::stack::PEER_B;
+        harness
+            .source
+            .handle_core_event(
+                now,
+                A2dpInput::Connected {
+                    handle,
+                    addr: addr_b,
+                },
+            )
+            .unwrap();
+        harness
+            .sink
+            .handle_core_event(
+                now,
+                A2dpInput::Connected {
+                    handle,
+                    addr: addr_a,
+                },
+            )
+            .unwrap();
+        harness.source_events.clear();
+        harness.sink_events.clear();
+        harness
+    }
+
+    fn forward(&mut self) {
+        for event in drain_core(&mut self.pair.a) {
+            let input = event.as_input();
+            if self.source.handle_core_event(self.pair.now, input).is_err() {
+                // Errors are reported through the event queue.
+            }
+        }
+        for event in drain_core(&mut self.pair.b) {
+            let input = event.as_input();
+            if self.sink.handle_core_event(self.pair.now, input).is_err() {}
+        }
+    }
+
+    fn apply_actions(&mut self) {
+        let now = self.pair.now;
+        self.retry_connect_a.retain(|(handle, psm, params)| {
+            match self
+                .pair
+                .a
+                .l2cap_connect_with_params(now, *handle, *psm, *params)
+            {
+                Ok(_) | Err(bt_classic_core::Error::NotFound) => false,
+                Err(_) => true,
+            }
+        });
+        self.retry_connect_b.retain(|(handle, psm, params)| {
+            match self
+                .pair
+                .b
+                .l2cap_connect_with_params(now, *handle, *psm, *params)
+            {
+                Ok(_) | Err(bt_classic_core::Error::NotFound) => false,
+                Err(_) => true,
+            }
+        });
+        self.retry_a.retain(|(cid, data)| {
+            self.pair.a.l2cap_send(*cid, data) == Err(bt_classic_core::Error::WouldBlock)
+        });
+        self.retry_b.retain(|(cid, data)| {
+            self.pair.b.l2cap_send(*cid, data) == Err(bt_classic_core::Error::WouldBlock)
+        });
+        while let Some(action) = self.source.poll_action() {
+            let now = self.pair.now;
+            apply(
+                &mut self.pair.a,
+                now,
+                action,
+                &mut self.retry_a,
+                &mut self.retry_connect_a,
+            );
+        }
+        while let Some(action) = self.sink.poll_action() {
+            let now = self.pair.now;
+            apply(
+                &mut self.pair.b,
+                now,
+                action,
+                &mut self.retry_b,
+                &mut self.retry_connect_b,
+            );
+        }
+    }
+
+    fn collect_events(&mut self) {
+        while let Some(event) = self.source.poll_event() {
+            self.source_events.push(event);
+        }
+        while let Some(event) = self.sink.poll_event() {
+            self.sink_events.push(event);
+        }
+    }
+
+    fn drive(&mut self) {
+        let mut idle = 0;
+        for _ in 0..512 {
+            let mut progressed = false;
+            let before_a = self.source_events.len();
+            let before_b = self.sink_events.len();
+            self.forward();
+            self.apply_actions();
+            self.pair.pump();
+            self.collect_events();
+            progressed |= self.source_events.len() != before_a;
+            progressed |= self.sink_events.len() != before_b;
+            progressed |= !self.retry_a.is_empty();
+            progressed |= !self.retry_b.is_empty();
+            progressed |= !self.retry_connect_a.is_empty();
+            progressed |= !self.retry_connect_b.is_empty();
+            if progressed {
+                idle = 0;
+            } else {
+                idle += 1;
+                if idle >= 3 {
+                    return;
+                }
+            }
+        }
+        panic!("A2DP simulation did not settle");
+    }
+
+    fn setup(&mut self) {
+        self.sink.listen(self.pair.now).unwrap();
+        let addr = support::stack::PEER_B;
+        self.source.connect(self.pair.now, addr).unwrap();
+        for _ in 0..64 {
+            self.drive();
+            if self.source.state() == bt_classic_a2dp::SourceState::Streaming
+                && self.sink.state() == bt_classic_a2dp::SinkState::Streaming
+            {
+                return;
+            }
+            self.pair.now = self.pair.now.wrapping_add(Duration::from_millis(5));
+        }
+        panic!(
+            "stream did not start: source={:?} sink={:?} source events {:?} sink events {:?}",
+            self.source.state(),
+            self.sink.state(),
+            self.source_events,
+            self.sink_events
+        );
+    }
+}
+
+fn stereo_sine(frames: usize) -> Vec<i16> {
+    let mut samples = Vec::with_capacity(frames * 2);
+    for index in 0..frames {
+        let phase = (index % 64) as f64 / 64.0 * core::f64::consts::TAU;
+        let left = (phase.sin() * 8000.0) as i16;
+        let right = ((phase * 2.0).sin() * 6000.0) as i16;
+        samples.push(left);
+        samples.push(right);
+    }
+    samples
+}
+
+fn snr(reference: &[i16], decoded: &[i16]) -> f64 {
+    let mut signal = 0.0;
+    let mut noise = 0.0;
+    for (&expected, &actual) in reference.iter().zip(decoded) {
+        let expected = f64::from(expected);
+        let actual = f64::from(actual);
+        signal += expected * expected;
+        noise += (expected - actual) * (expected - actual);
+    }
+    if noise <= f64::EPSILON {
+        return f64::INFINITY;
+    }
+    10.0 * (signal / noise).log10()
+}
+
+#[test]
+fn source_streams_to_sink_over_simulated_link() {
+    let mut harness = Harness::new();
+    harness.setup();
+    assert!(
+        harness
+            .source_events
+            .iter()
+            .any(|event| matches!(event, A2dpEvent::Configured { .. }))
+    );
+    assert!(
+        harness
+            .source_events
+            .iter()
+            .any(|event| matches!(event, A2dpEvent::Streaming { .. }))
+    );
+    assert!(
+        harness
+            .sink_events
+            .iter()
+            .any(|event| matches!(event, A2dpEvent::Streaming { .. }))
+    );
+
+    let input = stereo_sine(44_100);
+    let mut cursor = 0;
+    let mut decoded = Vec::new();
+    let mut packets = 0usize;
+
+    for _ in 0..40 {
+        harness.pair.now = harness.pair.now.wrapping_add(Duration::from_millis(24));
+        harness.source.handle_timeout(harness.pair.now);
+        harness.sink.handle_timeout(harness.pair.now);
+        harness.forward();
+
+        let end = (cursor + 2048).min(input.len());
+        let written = harness.source.write_pcm(&input[cursor..end]).unwrap();
+        cursor += written;
+        assert!(written > 0);
+
+        let packet = harness
+            .source
+            .poll_media()
+            .map(|media| (media.cid, media.data.to_vec()));
+        if let Some((cid, data)) = packet {
+            if packets == 0 {
+                let parsed = rtp::Packet::parse(&data).expect("first media packet parses");
+                assert!(parsed.header.marker, "first packet sets the marker bit");
+                assert_eq!(parsed.header.payload_type, rtp::DEFAULT_PAYLOAD_TYPE);
+                assert_eq!(parsed.header.timestamp, 0);
+                assert_eq!(parsed.header.sequence, 0);
+                let media = rtp::MediaPayload::parse(parsed.payload).unwrap();
+                assert!(media.frame_count > 0);
+            }
+            harness.pair.a.l2cap_send(cid, &data).unwrap();
+            packets += 1;
+        }
+
+        harness.apply_actions();
+        harness.pair.pump();
+        harness.forward();
+        harness.collect_events();
+
+        let mut buffer = vec![0i16; 4096];
+        let read = harness.sink.read_pcm(&mut buffer);
+        decoded.extend_from_slice(&buffer[..read]);
+    }
+
+    assert!(packets > 0, "the source produced no RTP packets");
+    assert!(
+        decoded.len() > 1000,
+        "the sink decoded only {} samples",
+        decoded.len()
+    );
+    assert!(
+        harness.sink.stats().received > 0,
+        "the sink accepted no RTP packets"
+    );
+    assert!(
+        decoded.iter().any(|sample| *sample != 0),
+        "decoded PCM is silent"
+    );
+
+    // SBC is lossy and the analysis/synthesis filters introduce a group delay.
+    // Find the alignment with the best SNR, then require a modest match.
+    let compare = 4000.min(decoded.len() / 2).min(input.len() / 2);
+    let mut best = f64::NEG_INFINITY;
+    for offset in 0..1024 {
+        if offset + compare > input.len() {
+            break;
+        }
+        best = best.max(snr(&input[offset..offset + compare], &decoded[..compare]));
+    }
+    assert!(
+        best > 10.0,
+        "decoded PCM SNR is only {best:.1} dB; expected an SBC-tolerant match"
+    );
+}
+
+#[test]
+fn suspend_resume_and_close() {
+    let mut harness = Harness::new();
+    harness.setup();
+
+    harness.source.suspend(harness.pair.now).unwrap();
+    harness.drive();
+    assert_eq!(
+        harness.source.state(),
+        bt_classic_a2dp::SourceState::Suspended
+    );
+    assert_eq!(harness.sink.state(), bt_classic_a2dp::SinkState::Suspended);
+    assert!(
+        harness
+            .sink_events
+            .iter()
+            .any(|event| matches!(event, A2dpEvent::Suspended { .. }))
+    );
+
+    harness.source.resume(harness.pair.now).unwrap();
+    harness.drive();
+    assert_eq!(
+        harness.source.state(),
+        bt_classic_a2dp::SourceState::Streaming
+    );
+    assert_eq!(harness.sink.state(), bt_classic_a2dp::SinkState::Streaming);
+
+    harness.source.close(harness.pair.now).unwrap();
+    harness.drive();
+    assert_eq!(harness.source.state(), bt_classic_a2dp::SourceState::Idle);
+    assert_eq!(harness.sink.state(), bt_classic_a2dp::SinkState::Listening);
+    assert!(harness.source.session().stream().is_none());
+    assert!(harness.sink.session().stream().is_none());
+}
+
+#[test]
+fn disconnect_during_streaming_is_clean() {
+    let mut harness = Harness::new();
+    harness.setup();
+
+    let channel = harness
+        .source
+        .media_cid()
+        .expect("streaming source has a media channel");
+    let handle = harness.pair.handle;
+    let now = harness.pair.now;
+    harness.pair.ca.disconnection_complete(
+        &mut harness.pair.a,
+        now,
+        Status::SUCCESS,
+        handle,
+        Status::REMOTE_USER_TERMINATED_CONNECTION,
+    );
+    harness.pair.cb.disconnection_complete(
+        &mut harness.pair.b,
+        now,
+        Status::SUCCESS,
+        handle,
+        Status::REMOTE_USER_TERMINATED_CONNECTION,
+    );
+    harness.pair.pump();
+    harness.forward();
+    harness.collect_events();
+
+    assert_eq!(harness.source.state(), bt_classic_a2dp::SourceState::Idle);
+    assert_eq!(
+        harness.sink.state(),
+        bt_classic_a2dp::SinkState::WaitingForLink
+    );
+    assert!(
+        harness
+            .source_events
+            .iter()
+            .any(|event| matches!(event, A2dpEvent::Disconnected { .. }))
+    );
+    assert!(
+        harness
+            .sink_events
+            .iter()
+            .any(|event| matches!(event, A2dpEvent::Disconnected { .. }))
+    );
+    let _ = channel;
+}

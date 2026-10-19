@@ -36,7 +36,11 @@
         "avdtp_sep_info",
         "sbc_capabilities",
         "sbc_config",
-        "sbc_frame_decode"
+        "sbc_frame_decode",
+        "rtp_header_encode",
+        "rtp_media_packet",
+        "rtp_header_decode",
+        "a2dp_sdp"
       ]
     },
     "source": {
@@ -590,9 +594,89 @@
           }
         }
       }
+    },
+    {
+      "if": {
+        "properties": { "kind": { "const": "rtp_header_encode" } },
+        "required": ["kind"]
+      },
+      "then": {
+        "required": ["header", "packet"],
+        "properties": {
+          "header": { "$ref": "#/$defs/rtpHeader" },
+          "packet": { "$ref": "#/$defs/hexBytes" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "kind": { "const": "rtp_media_packet" } },
+        "required": ["kind"]
+      },
+      "then": {
+        "required": ["header", "frame_count", "frames", "packet"],
+        "properties": {
+          "header": { "$ref": "#/$defs/rtpHeader" },
+          "frame_count": { "type": "integer", "minimum": 1, "maximum": 255 },
+          "frames": { "$ref": "#/$defs/hexBytes" },
+          "packet": { "$ref": "#/$defs/hexBytes" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "kind": { "const": "rtp_header_decode" } },
+        "required": ["kind"]
+      },
+      "then": {
+        "required": ["packet", "outcome"],
+        "properties": {
+          "packet": { "$ref": "#/$defs/hexBytes" },
+          "outcome": { "enum": ["parsed", "malformed"] },
+          "header": { "$ref": "#/$defs/rtpHeader" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "kind": { "const": "a2dp_sdp" } },
+        "required": ["kind"]
+      },
+      "then": {
+        "required": [
+          "role",
+          "handle",
+          "features",
+          "profile_version",
+          "avdtp_psm",
+          "service_class_ids"
+        ],
+        "properties": {
+          "role": { "enum": ["source", "sink"] },
+          "handle": { "$ref": "#/$defs/numberOrHex" },
+          "features": { "$ref": "#/$defs/numberOrHex" },
+          "profile_version": { "$ref": "#/$defs/numberOrHex" },
+          "avdtp_psm": { "$ref": "#/$defs/numberOrHex" },
+          "service_class_ids": {
+            "type": "array",
+            "items": { "$ref": "#/$defs/numberOrHex" }
+          }
+        }
+      }
     }
   ],
   "$defs": {
+    "rtpHeader": {
+      "type": "object",
+      "required": ["marker", "payload_type", "sequence", "timestamp", "ssrc"],
+      "properties": {
+        "marker": { "type": "boolean" },
+        "payload_type": { "type": "integer", "minimum": 0, "maximum": 127 },
+        "sequence": { "$ref": "#/$defs/numberOrHex" },
+        "timestamp": { "$ref": "#/$defs/numberOrHex" },
+        "ssrc": { "$ref": "#/$defs/numberOrHex" }
+      }
+    },
     "sdpValue": {
       "type": "object",
       "description": "Declarative SDP data element. `type` is one of Nil, Uint, Int, Uuid16, Uuid32, Uuid128, Text, Bool, Sequence, Alternative, or Url.",

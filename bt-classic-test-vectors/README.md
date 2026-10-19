@@ -306,6 +306,25 @@ decodes each frame through `Decoder::frame_len` and compares every sample.
 `outcome: "bad_crc"` means the header CRC is wrong; `outcome: "malformed"`
 covers a missing sync word, a truncated frame, and an invalid header.
 
+### `rtp_header_encode` and `rtp_media_packet`
+
+`header` contains `marker`, `payload_type`, `sequence`, `timestamp`, and `ssrc`.
+`packet` is the complete byte sequence. `rtp_media_packet` additionally carries
+`frame_count` and the concatenated `frames`, and the packet must contain the
+A2DP frame-count octet followed by exactly those frames.
+
+### `rtp_header_decode`
+
+`packet` is decoded with the fixed RTP header parser. `outcome: "parsed"`
+requires `header`; `outcome: "malformed"` covers truncation, a wrong version,
+and unsupported padding/extension/CSRC fields.
+
+### `a2dp_sdp`
+
+Describes an Audio Source or Audio Sink service record: `role`, `handle`,
+`features`, `profile_version`, `avdtp_psm`, and the `service_class_ids`. The
+test validates the static records in `bt-classic-a2dp::sdp`.
+
 ## Adding or updating vectors
 
 1. Add or edit the declarative entry in JSONL files.
@@ -314,7 +333,7 @@ covers a missing sync word, a truncated frame, and an invalid header.
 
    ```sh
    cargo test -p bt-classic-test-vectors
-   cargo test -p bt-classic-tests --test golden_hci --test golden_eir --test golden_l2cap --test golden_sdp --test golden_avdtp --test golden_sbc
+   cargo test -p bt-classic-tests --test golden_hci --test golden_eir --test golden_l2cap --test golden_sdp --test golden_avdtp --test golden_sbc --test golden_a2dp
    cargo test -p bt-classic-core --lib
    cargo test -p bt-classic-a2dp --lib
    cargo test -p bt-classic-sbc --lib --test codec

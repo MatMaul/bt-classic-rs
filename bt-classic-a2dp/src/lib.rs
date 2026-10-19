@@ -1,25 +1,32 @@
 //! `bt-classic-a2dp` — a sans-IO A2DP profile built on `bt-classic-core`.
 //!
-//! M8 provides the AVDTP signaling layer and stream-endpoint model. The crate
-//! is codec-agnostic: service capabilities are carried as bounded opaque blobs
-//! so the profile layer (M9–M10) can supply and validate the media-codec
-//! category.
+//! The crate is layered:
+//!
+//! - [`avdtp`] — AVDTP signaling, stream endpoints, and the stream state
+//!   machine. It is codec-agnostic.
+//! - [`rtp`] — RTP header and A2DP media-payload framing.
+//! - [`sdp`] — Audio Source and Audio Sink service records for the core SDP
+//!   server, plus record validation.
+//! - [`source`] / [`sink`] — the [`A2dpSource`] and [`A2dpSink`] facades with
+//!   SBC encoding/decoding, bounded PCM rings, and RTP packetization.
+//! - [`bt_classic_sbc`] is re-exported as [`codec`] for applications that
+//!   configure the codec directly.
 //!
 //! # Contract
 //!
-//! The application drives the core L2CAP layer as usual and forwards the
-//! relevant core events to an [`avdtp::Session`] through
-//! [`avdtp::Session::handle_core_event`]. The session emits
-//! [`avdtp::Action`] values that are applied to the core (`l2cap_connect`,
-//! `l2cap_accept`, `l2cap_reject`, `l2cap_send`, `l2cap_disconnect`).
+//! The application drives the core `Stack` as usual and forwards the relevant
+//! core events through [`A2dpInput`] to the profile. The profile returns
+//! [`A2dpAction`] values that are applied to the core (`sdp_connect`, `sdp_search_attributes`, `sdp_continue`,
+//! `sdp_disconnect`, `l2cap_connect`, `l2cap_accept`, `l2cap_reject`,
+//! `l2cap_send`, `l2cap_disconnect`).
 //!
-//! The session owns no clock and performs no I/O.
+//! Media is separate: a source returns complete RTP packets from
+//! [`A2dpSource::poll_media`](source::A2dpSource::poll_media) and the
+//! application sends them with `Stack::l2cap_send`; a sink receives them as
+//! `L2capData` events and exposes decoded PCM through
+//! [`A2dpSink::read_pcm`](sink::A2dpSink::read_pcm).
 //!
-//! # Layers
-//!
-//! - [`avdtp::signal`] — AVDTP signaling, capability, and SEP-info codecs.
-//! - [`avdtp::sep`] — stream endpoints and bounded capability stores.
-//! - [`avdtp::Session`] — signaling and stream state machines.
+//! The profile owns no clock and performs no I/O.
 //!
 //! The crate is `no_std`, allocation-free, and denies `unsafe_code`.
 
@@ -31,8 +38,22 @@ extern crate std;
 
 pub mod avdtp;
 pub mod error;
+pub mod profile;
+pub mod rtp;
+pub mod sdp;
+pub mod sink;
+pub mod source;
+
+/// The SBC codec, re-exported for profile users.
+pub use bt_classic_sbc as codec;
 
 pub use error::Error;
+/// Alias for [`Error`] using the name from the implementation plan.
+pub type A2dpError = Error;
+pub use profile::{A2dpAction, A2dpEvent, A2dpInput, Codec, CodecConfig, MAX_EVENTS, MediaTx};
+pub use sdp::{A2DP_RECORDS, AUDIO_SINK_RECORD, AUDIO_SOURCE_RECORD, RecordInfo};
+pub use sink::{A2dpSink, DefaultSink, SinkConfig, SinkState, SinkStats};
+pub use source::{A2dpSource, DefaultSource, SourceConfig, SourceState};
 
 /// The L2CAP PSM used by AVDTP signaling and media transport.
 pub const AVDTP_PSM: u16 = avdtp::signal::AVDTP_PSM;

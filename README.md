@@ -6,9 +6,9 @@ Classic (BR/EDR).
 The workspace currently contains five crates:
 
 - [`bt-classic-core`](bt-classic-core/) — the protocol core.
-- [`bt-classic-a2dp`](bt-classic-a2dp/) — the sans-IO A2DP profile crate. As of
-  M8 it provides AVDTP signaling and stream endpoints; RTP and the source/sink
-  facade follow in M10.
+- [`bt-classic-a2dp`](bt-classic-a2dp/) — the sans-IO A2DP profile crate:
+  AVDTP signaling and stream endpoints, RTP framing, Audio Source/Sink SDP
+  records, and the SBC `A2dpSource`/`A2dpSink` facades.
 - [`bt-classic-sbc`](bt-classic-sbc/) — a standalone fixed-point, allocation-free
   SBC encoder/decoder with AVDTP capability negotiation and a bitpool policy.
 - [`bt-classic-tests`](bt-classic-tests/) — integration tests and the scripted fake
@@ -167,6 +167,14 @@ Implemented milestones:
   configuration selection, a documented bitpool policy, FFmpeg-generated golden
   vectors, comprehensive codec tests, and an optional FFmpeg interoperability
   harness.
+- **M10 — A2DP source and sink (SBC)**: RTP v2 header and A2DP media-payload
+  framing, Audio Source and Audio Sink SDP records with record validation,
+  SDP discovery and capability negotiation, the sans-IO `A2dpSource` and
+  `A2dpSink` facades with bounded PCM rings, SBC encode/decode, pacing, RTP
+  sequence/timestamp validation (wrap, loss, reorder, duplicates), a
+  configurable jitter window, security gating, deterministic events, and
+  simulated source-to-sink PCM streaming plus golden `rtp.jsonl` and
+  `a2dp_sdp.jsonl` vectors.
 
 See `PLAN.md` for the full architecture and milestone list.
 
@@ -177,6 +185,7 @@ cargo test --workspace --all-features
 cargo test -p bt-classic-test-vectors
 cargo test -p bt-classic-tests --test golden_hci --test golden_eir
 cargo test -p bt-classic-tests --test golden_avdtp --test stack_avdtp --test golden_sbc
+cargo test -p bt-classic-tests --test golden_a2dp --test stack_a2dp
 cargo test -p bt-classic-sbc --all-targets
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo build -p bt-classic-core --target riscv32imac-unknown-none-elf --no-default-features
