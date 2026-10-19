@@ -5,78 +5,14 @@ use bt_classic_core::{
     LinkKeyType, OobData, PbFlag, PsmPolicy, SecurityRequirements, SecurityState, StackConfig,
     Status, hci::codes::op,
 };
-use support::fake_controller::FakeController;
+use support::{
+    fake_controller::FakeController,
+    stack::{establish_link, initialized_with, l2cap_pdu, signal_command},
+};
 
 const PEER: BdAddr = BdAddr::new([0x99, 0x88, 0x77, 0x66, 0x55, 0x44]);
 const PSM: u16 = 0x1001;
 const SIGNALING_CID: u16 = 0x0001;
-
-fn initialized(controller: &FakeController, config: StackConfig, now: Instant) -> DefaultStack {
-    let mut stack = DefaultStack::new(config);
-    stack.init(now);
-    controller.run_until_ready(&mut stack, now).unwrap();
-    stack
-}
-
-/// Injects an ACL connection and completes the post-connection link-information
-/// sequence. Pending application events are drained.
-fn establish_link(
-    stack: &mut DefaultStack,
-    controller: &FakeController,
-    now: Instant,
-    handle: ConnHandle,
-    peer: BdAddr,
-) {
-    controller.connection_complete(stack, now, Status::SUCCESS, handle, peer, 0x01, false);
-
-    for _ in 0..8 {
-        let commands = controller.poll_commands(stack);
-        if commands.is_empty() {
-            break;
-        }
-        for command in commands {
-            match command.opcode {
-                op::READ_REMOTE_SUPPORTED_FEATURES => {
-                    controller.command_status(stack, now, command.opcode, Status::SUCCESS);
-                    controller.read_remote_supported_features_complete(
-                        stack,
-                        now,
-                        Status::SUCCESS,
-                        handle,
-                        [0x11; 8],
-                    );
-                }
-                op::READ_REMOTE_EXTENDED_FEATURES => {
-                    controller.command_status(stack, now, command.opcode, Status::SUCCESS);
-                    controller.read_remote_extended_features_complete(
-                        stack,
-                        now,
-                        Status::SUCCESS,
-                        handle,
-                        0,
-                        0,
-                        [0x22; 8],
-                    );
-                }
-                op::READ_REMOTE_VERSION_INFORMATION => {
-                    controller.command_status(stack, now, command.opcode, Status::SUCCESS);
-                    controller.read_remote_version_information_complete(
-                        stack,
-                        now,
-                        Status::SUCCESS,
-                        handle,
-                        0x0b,
-                        0x000f,
-                        0x1234,
-                    );
-                }
-                other => panic!("unexpected link-info opcode 0x{other:04x}"),
-            }
-        }
-    }
-
-    while stack.poll_event().is_some() {}
-}
 
 fn poll_one(stack: &mut DefaultStack) -> bt_classic_core::hci::Command {
     stack.poll_command().expect("expected an HCI command")
@@ -89,30 +25,17 @@ fn encode(command: &bt_classic_core::hci::Command) -> Vec<u8> {
 }
 
 fn l2cap_connection_request(identifier: u8, psm: u16, source_cid: u16) -> Vec<u8> {
-    let payload = [
-        psm.to_le_bytes()[0],
-        psm.to_le_bytes()[1],
-        source_cid.to_le_bytes()[0],
-        source_cid.to_le_bytes()[1],
-    ];
-    let mut signal = Vec::new();
-    signal.push(0x02); // Connection Request
-    signal.push(identifier);
-    signal.extend_from_slice(&(payload.len() as u16).to_le_bytes());
-    signal.extend_from_slice(&payload);
-
-    let mut pdu = Vec::new();
-    pdu.extend_from_slice(&(signal.len() as u16).to_le_bytes());
-    pdu.extend_from_slice(&SIGNALING_CID.to_le_bytes());
-    pdu.extend_from_slice(&signal);
-    pdu
+    let mut payload = Vec::new();
+    payload.extend_from_slice(&psm.to_le_bytes());
+    payload.extend_from_slice(&source_cid.to_le_bytes());
+    l2cap_pdu(SIGNALING_CID, &signal_command(0x02, identifier, &payload))
 }
 
 #[test]
 fn link_key_request_before_connection_is_answered_and_notified() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
-    let mut stack = initialized(&controller, StackConfig::default(), now);
+    let mut stack = initialized_with(&controller, StackConfig::default(), now);
 
     // The controller may request a key while a connection is still being set
     // up, before this stack has a connection table entry.
@@ -169,7 +92,7 @@ fn link_key_request_before_connection_is_answered_and_notified() {
 fn link_key_request_can_be_rejected() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
-    let mut stack = initialized(&controller, StackConfig::default(), now);
+    let mut stack = initialized_with(&controller, StackConfig::default(), now);
 
     controller.link_key_request(&mut stack, now, PEER);
     assert_eq!(
@@ -194,7 +117,7 @@ fn link_key_request_can_be_rejected() {
 fn legacy_pin_and_authentication_update_security_state() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
-    let mut stack = initialized(&controller, StackConfig::default(), now);
+    let mut stack = initialized_with(&controller, StackConfig::default(), now);
     let handle = ConnHandle::new(1).unwrap();
     establish_link(&mut stack, &controller, now, handle, PEER);
 
@@ -259,7 +182,7 @@ fn ssp_numeric_comparison_flow_completes() {
             .with_authentication_requirements(bt_classic_core::AUTH_REQUIREMENT_MITM),
         ..StackConfig::default()
     };
-    let mut stack = initialized(&controller, config, now);
+    let mut stack = initialized_with(&controller, config, now);
     let handle = ConnHandle::new(2).unwrap();
     establish_link(&mut stack, &controller, now, handle, PEER);
 
@@ -318,7 +241,7 @@ fn ssp_passkey_and_oob_flows() {
             .with_oob_data(OobData::new([0x11; 16], [0x22; 16])),
         ..StackConfig::default()
     };
-    let mut stack = initialized(&controller, config, now);
+    let mut stack = initialized_with(&controller, config, now);
 
     controller.user_passkey_request(&mut stack, now, PEER);
     assert_eq!(
@@ -362,7 +285,7 @@ fn ssp_passkey_and_oob_flows() {
 fn oob_request_is_rejected_when_not_configured() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
-    let mut stack = initialized(&controller, StackConfig::default(), now);
+    let mut stack = initialized_with(&controller, StackConfig::default(), now);
 
     controller.remote_oob_data_request(&mut stack, now, PEER);
     assert_eq!(
@@ -381,7 +304,7 @@ fn io_capability_can_be_answered_automatically() {
             .with_auto_reply_io_capability(true),
         ..StackConfig::default()
     };
-    let mut stack = initialized(&controller, config, now);
+    let mut stack = initialized_with(&controller, config, now);
 
     controller.io_capability_request(&mut stack, now, PEER);
     let command = poll_one(&mut stack);
@@ -396,7 +319,7 @@ fn io_capability_can_be_answered_automatically() {
 fn authenticate_and_encrypt_commands_update_state() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
-    let mut stack = initialized(&controller, StackConfig::default(), now);
+    let mut stack = initialized_with(&controller, StackConfig::default(), now);
     let handle = ConnHandle::new(3).unwrap();
     establish_link(&mut stack, &controller, now, handle, PEER);
 
@@ -459,7 +382,7 @@ fn authenticate_and_encrypt_commands_update_state() {
 fn authentication_failure_is_reported_from_the_command() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
-    let mut stack = initialized(&controller, StackConfig::default(), now);
+    let mut stack = initialized_with(&controller, StackConfig::default(), now);
     let handle = ConnHandle::new(4).unwrap();
     establish_link(&mut stack, &controller, now, handle, PEER);
 
@@ -486,7 +409,7 @@ fn authentication_failure_is_reported_from_the_command() {
 fn psm_security_requirement_blocks_and_reports() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
-    let mut stack = initialized(&controller, StackConfig::default(), now);
+    let mut stack = initialized_with(&controller, StackConfig::default(), now);
     let handle = ConnHandle::new(5).unwrap();
     establish_link(&mut stack, &controller, now, handle, PEER);
     while stack.poll_event().is_some() {}
@@ -559,7 +482,7 @@ fn psm_security_requirement_blocks_and_reports() {
 fn disconnect_clears_security_state_and_pending_requests() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
-    let mut stack = initialized(&controller, StackConfig::default(), now);
+    let mut stack = initialized_with(&controller, StackConfig::default(), now);
     let handle = ConnHandle::new(6).unwrap();
     establish_link(&mut stack, &controller, now, handle, PEER);
 

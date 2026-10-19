@@ -1,21 +1,14 @@
 mod support;
 
-use bt_classic_core::{ConnHandle, DefaultStack, Error, Instant, PbFlag, StackConfig};
-use support::fake_controller::FakeController;
-
-fn initialized_stack(controller: &FakeController, now: Instant) -> DefaultStack {
-    let mut stack = DefaultStack::new(StackConfig::default());
-    stack.init(now);
-    controller.run_until_ready(&mut stack, now).unwrap();
-    stack
-}
+use bt_classic_core::{ConnHandle, Error, Instant, PbFlag};
+use support::{fake_controller::FakeController, stack::initialized};
 
 #[test]
 fn acl_credits_limit_and_restore_transmission() {
     let now = Instant::from_micros(0);
     let mut controller = FakeController::default();
     controller.acl_packets = 1;
-    let mut stack = initialized_stack(&controller, now);
+    let mut stack = initialized(&controller, now);
     let handle = ConnHandle::new(1).unwrap();
 
     stack
@@ -49,7 +42,7 @@ fn acl_message_larger_than_controller_mtu_is_fragmented() {
     let now = Instant::from_micros(0);
     let mut controller = FakeController::default();
     controller.acl_mtu = 4;
-    let mut stack = initialized_stack(&controller, now);
+    let mut stack = initialized(&controller, now);
     let handle = ConnHandle::new(2).unwrap();
     let data = [0u8, 1, 2, 3, 4, 5, 6, 7, 8, 9];
 
@@ -75,7 +68,7 @@ fn acl_message_larger_than_controller_mtu_is_fragmented() {
 fn acl_payload_larger_than_host_buffer_is_rejected() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
-    let mut stack = initialized_stack(&controller, now);
+    let mut stack = initialized(&controller, now);
     let handle = ConnHandle::new(1).unwrap();
     let data = [0u8; 1025];
 
@@ -89,7 +82,7 @@ fn acl_payload_larger_than_host_buffer_is_rejected() {
 fn completed_packets_for_unknown_handles_is_counted() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
-    let mut stack = initialized_stack(&controller, now);
+    let mut stack = initialized(&controller, now);
     let unknown = ConnHandle::new(0x0abc).unwrap();
 
     controller.completed_packets(&mut stack, now, unknown, 3);

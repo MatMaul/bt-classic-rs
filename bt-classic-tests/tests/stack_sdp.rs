@@ -1,13 +1,11 @@
 mod support;
 
 use bt_classic_core::{
-    Attribute, AttributeRange, BdAddr, ConnHandle, DefaultStack, ElementType, Event, Instant,
-    SdpError, ServiceRecord, StackConfig, Status, Value, hci::codes::op, well_known,
+    Attribute, AttributeRange, DefaultStack, ElementType, Event, Instant, SdpError, ServiceRecord,
+    StackConfig, Value, well_known,
 };
-use support::fake_controller::FakeController;
+use support::{fake_controller::FakeController, stack::Pair};
 
-const PEER_A: BdAddr = BdAddr::new([0x11, 0x22, 0x33, 0x44, 0x55, 0x66]);
-const PEER_B: BdAddr = BdAddr::new([0x66, 0x55, 0x44, 0x33, 0x22, 0x11]);
 const RECORD_HANDLE: u32 = 0x0001_2345;
 
 static SERVICE_CLASSES: &[Value<'static>] = &[Value::Uuid(well_known::SERIAL_PORT)];
@@ -89,149 +87,23 @@ fn drain(stack: &mut DefaultStack) -> Vec<TestEvent> {
     events
 }
 
-fn initialized(
-    controller: &FakeController,
-    now: Instant,
-    records: Option<&'static [ServiceRecord]>,
-) -> DefaultStack {
-    let mut config = StackConfig::default();
-    config.sdp.server = records;
-    let mut stack = DefaultStack::new(config);
-    stack.init(now);
-    controller.run_until_ready(&mut stack, now).unwrap();
-    stack
-}
-
-fn establish_link(
-    stack: &mut DefaultStack,
-    controller: &FakeController,
-    now: Instant,
-    handle: ConnHandle,
-    peer: BdAddr,
-) {
-    controller.connection_complete(stack, now, Status::SUCCESS, handle, peer, 0x01, false);
-
-    for _ in 0..8 {
-        let commands = controller.poll_commands(stack);
-        if commands.is_empty() {
-            break;
-        }
-        for command in commands {
-            match command.opcode {
-                op::READ_REMOTE_SUPPORTED_FEATURES => {
-                    controller.command_status(stack, now, command.opcode, Status::SUCCESS);
-                    controller.read_remote_supported_features_complete(
-                        stack,
-                        now,
-                        Status::SUCCESS,
-                        handle,
-                        [0x11; 8],
-                    );
-                }
-                op::READ_REMOTE_EXTENDED_FEATURES => {
-                    controller.command_status(stack, now, command.opcode, Status::SUCCESS);
-                    controller.read_remote_extended_features_complete(
-                        stack,
-                        now,
-                        Status::SUCCESS,
-                        handle,
-                        0,
-                        0,
-                        [0x22; 8],
-                    );
-                }
-                op::READ_REMOTE_VERSION_INFORMATION => {
-                    controller.command_status(stack, now, command.opcode, Status::SUCCESS);
-                    controller.read_remote_version_information_complete(
-                        stack,
-                        now,
-                        Status::SUCCESS,
-                        handle,
-                        0x0b,
-                        0x000f,
-                        0x1234,
-                    );
-                }
-                other => panic!("unexpected link-info opcode 0x{other:04x}"),
-            }
-        }
-    }
-}
-
-fn pump(
-    a: &mut DefaultStack,
-    ca: &FakeController,
-    b: &mut DefaultStack,
-    cb: &FakeController,
-    now: Instant,
-) {
-    let mut buffer = [0u8; 1024];
-    for _ in 0..512 {
-        let mut progressed = false;
-        while let Some(tx) = a.poll_acl(&mut buffer) {
-            let handle = tx.handle;
-            let pb = tx.pb;
-            let data = tx.data.to_vec();
-            b.handle_acl_data(now, handle, pb, &data).unwrap();
-            ca.completed_packets(a, now, handle, 1);
-            progressed = true;
-        }
-        while let Some(tx) = b.poll_acl(&mut buffer) {
-            let handle = tx.handle;
-            let pb = tx.pb;
-            let data = tx.data.to_vec();
-            a.handle_acl_data(now, handle, pb, &data).unwrap();
-            cb.completed_packets(b, now, handle, 1);
-            progressed = true;
-        }
-        if !progressed {
-            return;
-        }
-    }
-    panic!("simulated link did not settle");
-}
-
-struct Pair {
-    client: DefaultStack,
-    cc: FakeController,
-    server: DefaultStack,
-    cs: FakeController,
-    now: Instant,
-    handle: ConnHandle,
-}
-
 fn connected_pair(server_records: Option<&'static [ServiceRecord]>, acl_mtu: u16) -> Pair {
-    let now = Instant::from_micros(0);
-    let mut cc = FakeController::default();
-    let mut cs = FakeController::default();
-    cc.acl_mtu = acl_mtu;
-    cs.acl_mtu = acl_mtu;
+    let mut server_config = StackConfig::default();
+    server_config.sdp.server = server_records;
+    let mut pair = Pair::with_configs(acl_mtu, StackConfig::default(), server_config);
 
-    let mut client = initialized(&cc, now, None);
-    let mut server = initialized(&cs, now, server_records);
-    let handle = ConnHandle::new(1).unwrap();
-    establish_link(&mut client, &cc, now, handle, PEER_A);
-    establish_link(&mut server, &cs, now, handle, PEER_B);
-
-    client.sdp_connect(now, handle).unwrap();
-    pump(&mut client, &cc, &mut server, &cs, now);
-    let client_events = drain(&mut client);
+    pair.a.sdp_connect(pair.now, pair.handle).unwrap();
+    pair.pump();
+    let client_events = drain(&mut pair.a);
     assert!(
         client_events
             .iter()
             .any(|event| matches!(event, TestEvent::Opened)),
         "SDP channel did not open: {client_events:?}"
     );
-    drain(&mut server);
+    drain(&mut pair.b);
 
-    Pair {
-        client,
-        cc,
-        server,
-        cs,
-        now,
-        handle,
-    }
+    pair
 }
 
 fn record_events(events: &[TestEvent]) -> Vec<(u32, Vec<AttributeView>)> {
@@ -250,18 +122,12 @@ fn record_events(events: &[TestEvent]) -> Vec<(u32, Vec<AttributeView>)> {
 #[test]
 fn search_finds_a_record() {
     let mut pair = connected_pair(Some(RECORDS), 1024);
-    pair.client
+    pair.a
         .sdp_search(pair.handle, &[well_known::SERIAL_PORT], 4)
         .unwrap();
-    pump(
-        &mut pair.client,
-        &pair.cc,
-        &mut pair.server,
-        &pair.cs,
-        pair.now,
-    );
+    pair.pump();
 
-    let events = drain(&mut pair.client);
+    let events = drain(&mut pair.a);
     let records = record_events(&events);
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].0, RECORD_HANDLE);
@@ -279,7 +145,7 @@ fn search_finds_a_record() {
 #[test]
 fn get_attributes_returns_a_complete_record() {
     let mut pair = connected_pair(Some(RECORDS), 1024);
-    pair.client
+    pair.a
         .sdp_get_attributes(
             pair.handle,
             RECORD_HANDLE,
@@ -287,15 +153,9 @@ fn get_attributes_returns_a_complete_record() {
             256,
         )
         .unwrap();
-    pump(
-        &mut pair.client,
-        &pair.cc,
-        &mut pair.server,
-        &pair.cs,
-        pair.now,
-    );
+    pair.pump();
 
-    let events = drain(&mut pair.client);
+    let events = drain(&mut pair.a);
     let records = record_events(&events);
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].0, RECORD_HANDLE);
@@ -330,7 +190,7 @@ fn get_attributes_returns_a_complete_record() {
 #[test]
 fn continuation_retrieves_a_large_attribute_list() {
     let mut pair = connected_pair(Some(RECORDS), 1024);
-    pair.client
+    pair.a
         .sdp_get_attributes(
             pair.handle,
             RECORD_HANDLE,
@@ -342,29 +202,17 @@ fn continuation_retrieves_a_large_attribute_list() {
             20,
         )
         .unwrap();
-    pump(
-        &mut pair.client,
-        &pair.cc,
-        &mut pair.server,
-        &pair.cs,
-        pair.now,
-    );
+    pair.pump();
 
-    let events = drain(&mut pair.client);
+    let events = drain(&mut pair.a);
     let records = record_events(&events);
     assert_eq!(records.len(), 1, "first partial response");
     assert!(events.iter().any(|event| matches!(event, TestEvent::More)));
 
-    pair.client.sdp_continue(pair.handle).unwrap();
-    pump(
-        &mut pair.client,
-        &pair.cc,
-        &mut pair.server,
-        &pair.cs,
-        pair.now,
-    );
+    pair.a.sdp_continue(pair.handle).unwrap();
+    pair.pump();
 
-    let events = drain(&mut pair.client);
+    let events = drain(&mut pair.a);
     let records = record_events(&events);
     assert_eq!(records.len(), 1, "second partial response");
     assert_eq!(records[0].1[0].0, 0x0101);
@@ -378,7 +226,7 @@ fn continuation_retrieves_a_large_attribute_list() {
 #[test]
 fn search_attributes_continues_across_records() {
     let mut pair = connected_pair(Some(RECORDS_TWO), 1024);
-    pair.client
+    pair.a
         .sdp_search_attributes(
             pair.handle,
             &[well_known::SERIAL_PORT],
@@ -390,29 +238,17 @@ fn search_attributes_continues_across_records() {
             34,
         )
         .unwrap();
-    pump(
-        &mut pair.client,
-        &pair.cc,
-        &mut pair.server,
-        &pair.cs,
-        pair.now,
-    );
+    pair.pump();
 
-    let first = drain(&mut pair.client);
+    let first = drain(&mut pair.a);
     let first_records = record_events(&first);
     assert_eq!(first_records.len(), 1);
     assert!(first.iter().any(|event| matches!(event, TestEvent::More)));
 
-    pair.client.sdp_continue(pair.handle).unwrap();
-    pump(
-        &mut pair.client,
-        &pair.cc,
-        &mut pair.server,
-        &pair.cs,
-        pair.now,
-    );
+    pair.a.sdp_continue(pair.handle).unwrap();
+    pair.pump();
 
-    let second = drain(&mut pair.client);
+    let second = drain(&mut pair.a);
     let second_records = record_events(&second);
     assert_eq!(second_records.len(), 1);
     assert!(
@@ -426,13 +262,13 @@ fn search_attributes_continues_across_records() {
 #[test]
 fn request_timeout_is_reported() {
     let mut pair = connected_pair(Some(RECORDS), 1024);
-    pair.client
+    pair.a
         .sdp_search(pair.handle, &[well_known::SERIAL_PORT], 4)
         .unwrap();
-    let deadline = pair.client.next_deadline().expect("SDP request deadline");
-    pair.client
+    let deadline = pair.a.next_deadline().expect("SDP request deadline");
+    pair.a
         .handle_timeout(deadline.wrapping_add(bt_classic_core::Duration::from_micros(1)));
-    let events = drain(&mut pair.client);
+    let events = drain(&mut pair.a);
     assert!(
         events
             .iter()
@@ -444,18 +280,12 @@ fn request_timeout_is_reported() {
 fn malformed_request_gets_an_error_response() {
     let mut pair = connected_pair(Some(RECORDS), 1024);
     // Service Search Request with an empty parameter length.
-    pair.client
+    pair.a
         .sdp_send_raw_pdu(pair.handle, &[0x02, 0x00, 0x2a, 0x00, 0x00])
         .unwrap();
-    pump(
-        &mut pair.client,
-        &pair.cc,
-        &mut pair.server,
-        &pair.cs,
-        pair.now,
-    );
+    pair.pump();
 
-    let events = drain(&mut pair.client);
+    let events = drain(&mut pair.a);
     let raw = events
         .iter()
         .find_map(|event| match event {
@@ -471,7 +301,7 @@ fn malformed_request_gets_an_error_response() {
 #[test]
 fn missing_record_reports_invalid_handle() {
     let mut pair = connected_pair(Some(RECORDS), 1024);
-    pair.client
+    pair.a
         .sdp_get_attributes(
             pair.handle,
             0xdead_beef,
@@ -479,15 +309,9 @@ fn missing_record_reports_invalid_handle() {
             64,
         )
         .unwrap();
-    pump(
-        &mut pair.client,
-        &pair.cc,
-        &mut pair.server,
-        &pair.cs,
-        pair.now,
-    );
+    pair.pump();
 
-    let events = drain(&mut pair.client);
+    let events = drain(&mut pair.a);
     assert!(events.iter().any(|event| matches!(
         event,
         TestEvent::SdpError(SdpError::InvalidServiceRecordHandle)

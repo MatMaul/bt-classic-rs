@@ -8,14 +8,11 @@
 mod support;
 
 use bt_classic_core::{
-    BdAddr, ChannelId, ChannelState, ConnHandle, DefaultStack, Duration, ErtmParams, Event,
-    Instant, L2capChannelParams, L2capMode, L2capModeMask, PbFlag, PsmPolicy, StackConfig, Status,
-    hci::codes::op,
+    ChannelId, ChannelState, DefaultStack, Duration, ErtmParams, Event, L2capChannelParams,
+    L2capMode, L2capModeMask, PbFlag, PsmPolicy, Status,
 };
-use support::fake_controller::FakeController;
+use support::stack::Pair;
 
-const PEER_A: BdAddr = BdAddr::new([0x11, 0x22, 0x33, 0x44, 0x55, 0x66]);
-const PEER_B: BdAddr = BdAddr::new([0x66, 0x55, 0x44, 0x33, 0x22, 0x11]);
 /// A single PSM shared by every channel, as AVDTP does for signaling and media.
 const PSM: u16 = 0x0019;
 
@@ -47,101 +44,6 @@ fn drain(stack: &mut DefaultStack) -> Vec<TestEvent> {
     events
 }
 
-fn initialized(controller: &FakeController, now: Instant) -> DefaultStack {
-    let mut stack = DefaultStack::new(StackConfig::default());
-    stack.init(now);
-    controller.run_until_ready(&mut stack, now).unwrap();
-    stack
-}
-
-fn establish_link(
-    stack: &mut DefaultStack,
-    controller: &FakeController,
-    now: Instant,
-    handle: ConnHandle,
-    peer: BdAddr,
-) {
-    controller.connection_complete(stack, now, Status::SUCCESS, handle, peer, 0x01, false);
-
-    for _ in 0..8 {
-        let commands = controller.poll_commands(stack);
-        if commands.is_empty() {
-            break;
-        }
-        for command in commands {
-            match command.opcode {
-                op::READ_REMOTE_SUPPORTED_FEATURES => {
-                    controller.command_status(stack, now, command.opcode, Status::SUCCESS);
-                    controller.read_remote_supported_features_complete(
-                        stack,
-                        now,
-                        Status::SUCCESS,
-                        handle,
-                        [0x11; 8],
-                    );
-                }
-                op::READ_REMOTE_EXTENDED_FEATURES => {
-                    controller.command_status(stack, now, command.opcode, Status::SUCCESS);
-                    controller.read_remote_extended_features_complete(
-                        stack,
-                        now,
-                        Status::SUCCESS,
-                        handle,
-                        0,
-                        0,
-                        [0x22; 8],
-                    );
-                }
-                op::READ_REMOTE_VERSION_INFORMATION => {
-                    controller.command_status(stack, now, command.opcode, Status::SUCCESS);
-                    controller.read_remote_version_information_complete(
-                        stack,
-                        now,
-                        Status::SUCCESS,
-                        handle,
-                        0x0b,
-                        0x000f,
-                        0x1234,
-                    );
-                }
-                other => panic!("unexpected link-info opcode 0x{other:04x}"),
-            }
-        }
-    }
-}
-
-fn pump(pair: &mut Pair) {
-    let mut buffer = [0u8; 1024];
-
-    for _ in 0..4096 {
-        let mut progressed = false;
-
-        while let Some(tx) = pair.a.poll_acl(&mut buffer) {
-            let handle = tx.handle;
-            let pb = tx.pb;
-            let data = tx.data.to_vec();
-            pair.b.handle_acl_data(pair.now, handle, pb, &data).unwrap();
-            pair.ca.completed_packets(&mut pair.a, pair.now, handle, 1);
-            progressed = true;
-        }
-
-        while let Some(tx) = pair.b.poll_acl(&mut buffer) {
-            let handle = tx.handle;
-            let pb = tx.pb;
-            let data = tx.data.to_vec();
-            pair.a.handle_acl_data(pair.now, handle, pb, &data).unwrap();
-            pair.cb.completed_packets(&mut pair.b, pair.now, handle, 1);
-            progressed = true;
-        }
-
-        if !progressed {
-            return;
-        }
-    }
-
-    panic!("simulated link did not settle");
-}
-
 fn ertm_params(tx_window: u8, retransmission_timeout: u16) -> ErtmParams {
     ErtmParams {
         tx_window,
@@ -153,46 +55,19 @@ fn ertm_params(tx_window: u8, retransmission_timeout: u16) -> ErtmParams {
     }
 }
 
-struct Pair {
-    a: DefaultStack,
-    ca: FakeController,
-    b: DefaultStack,
-    cb: FakeController,
-    handle: ConnHandle,
-    now: Instant,
-}
-
 fn new_pair(acl_mtu: u16) -> Pair {
-    let now = Instant::from_micros(0);
-    let mut ca = FakeController::default();
-    let mut cb = FakeController::default();
-    ca.acl_mtu = acl_mtu;
-    cb.acl_mtu = acl_mtu;
-
-    let mut a = initialized(&ca, now);
-    let mut b = initialized(&cb, now);
-    let handle = ConnHandle::new(1).unwrap();
-    establish_link(&mut a, &ca, now, handle, PEER_A);
-    establish_link(&mut b, &cb, now, handle, PEER_B);
-    drain(&mut a);
-    drain(&mut b);
+    let mut pair = Pair::new(acl_mtu);
 
     // The responder accepts each channel explicitly so a test can pick Basic
     // or ERTM per channel even though all channels share the PSM.
-    b.register_psm(
-        PSM,
-        PsmPolicy::manual(672).with_accept_modes(L2capModeMask::ALL),
-    )
-    .unwrap();
+    pair.b
+        .register_psm(
+            PSM,
+            PsmPolicy::manual(672).with_accept_modes(L2capModeMask::ALL),
+        )
+        .unwrap();
 
-    Pair {
-        a,
-        ca,
-        b,
-        cb,
-        handle,
-        now,
-    }
+    pair
 }
 
 /// Opens one outbound channel to [`PSM`] and accepts it with `params`.
@@ -201,7 +76,7 @@ fn open_channel(pair: &mut Pair, params: L2capChannelParams) -> (ChannelId, Chan
         .a
         .l2cap_connect_with_params(pair.now, pair.handle, PSM, params)
         .unwrap();
-    pump(pair);
+    pair.pump();
 
     let request_cid = drain(&mut pair.b)
         .into_iter()
@@ -217,7 +92,7 @@ fn open_channel(pair: &mut Pair, params: L2capChannelParams) -> (ChannelId, Chan
     pair.b
         .l2cap_accept_with_params(request_cid, params)
         .unwrap();
-    pump(pair);
+    pair.pump();
 
     let cid_b = drain(&mut pair.b)
         .into_iter()
@@ -260,7 +135,7 @@ fn send_and_expect(
 ) {
     let sender = if from_a { &mut pair.a } else { &mut pair.b };
     sender.l2cap_send(send_cid, payload).unwrap();
-    pump(pair);
+    pair.pump();
 
     let receiver = if from_a { &mut pair.b } else { &mut pair.a };
     let events = drain(receiver);
@@ -275,33 +150,6 @@ fn send_and_expect(
     // Keep the sender's event queue drained as well.
     let sender = if from_a { &mut pair.a } else { &mut pair.b };
     drain(sender);
-}
-
-/// Polls one complete ACL PDU from one stack and releases the controller credit.
-fn poll_pdu(pair: &mut Pair, from_a: bool) -> Option<(ConnHandle, PbFlag, Vec<u8>)> {
-    let mut buffer = [0u8; 1024];
-    if from_a {
-        let tx = pair.a.poll_acl(&mut buffer)?;
-        let result = (tx.handle, tx.pb, tx.data.to_vec());
-        pair.ca
-            .completed_packets(&mut pair.a, pair.now, result.0, 1);
-        Some(result)
-    } else {
-        let tx = pair.b.poll_acl(&mut buffer)?;
-        let result = (tx.handle, tx.pb, tx.data.to_vec());
-        pair.cb
-            .completed_packets(&mut pair.b, pair.now, result.0, 1);
-        Some(result)
-    }
-}
-
-fn deliver(pair: &mut Pair, from_a: bool, packet: (ConnHandle, PbFlag, Vec<u8>)) {
-    let (handle, pb, data) = packet;
-    if from_a {
-        pair.b.handle_acl_data(pair.now, handle, pb, &data).unwrap();
-    } else {
-        pair.a.handle_acl_data(pair.now, handle, pb, &data).unwrap();
-    }
 }
 
 fn basic(mtu: u16) -> L2capChannelParams {
@@ -330,7 +178,7 @@ fn two_basic_channels_to_the_same_psm_are_independent() {
 
     // Closing one channel must not disturb its sibling.
     pair.a.l2cap_disconnect(cid_a2).unwrap();
-    pump(&mut pair);
+    pair.pump();
 
     assert!(pair.a.l2cap_channel(cid_a2).is_none());
     assert!(pair.b.l2cap_channel(cid_b2).is_none());
@@ -404,8 +252,10 @@ fn ertm_channels_have_independent_transmit_windows() {
 
     // The first frame fills the one-frame window of the first channel. Its
     // stall must not prevent the second channel from transmitting.
-    let first = poll_pdu(&mut pair, true).expect("the first channel did not send");
-    let second = poll_pdu(&mut pair, true).expect("the second channel was blocked by its sibling");
+    let first = pair.poll_pdu(true).expect("the first channel did not send");
+    let second = pair
+        .poll_pdu(true)
+        .expect("the second channel was blocked by its sibling");
     assert!(first.2.len() <= 1024 && second.2.len() <= 1024);
 
     let info1 = pair.a.l2cap_channel(cid_a1).unwrap();
@@ -425,9 +275,9 @@ fn ertm_channels_have_independent_transmit_windows() {
 
     // Releasing the first frame unblocks the first channel while the second
     // keeps its own state.
-    deliver(&mut pair, true, first);
-    deliver(&mut pair, true, second);
-    pump(&mut pair);
+    pair.deliver(true, first);
+    pair.deliver(true, second);
+    pair.pump();
 
     let events = drain(&mut pair.b);
     assert!(
@@ -461,15 +311,17 @@ fn ertm_channels_have_independent_timers() {
     pair.a.l2cap_send(cid_a2, &sdu2).unwrap();
 
     // Drop the initial frames to force both channels into retransmission.
-    let _ = poll_pdu(&mut pair, true).expect("first channel did not send");
-    let _ = poll_pdu(&mut pair, true).expect("second channel did not send");
+    let _ = pair.poll_pdu(true).expect("first channel did not send");
+    let _ = pair.poll_pdu(true).expect("second channel did not send");
 
     // 250 ms: only the first channel's retransmission timer has expired.
     pair.now = pair.now.wrapping_add(Duration::from_millis(250));
     pair.a.handle_timeout(pair.now);
-    let retransmission = poll_pdu(&mut pair, true).expect("the first channel did not retransmit");
-    deliver(&mut pair, true, retransmission);
-    pump(&mut pair);
+    let retransmission = pair
+        .poll_pdu(true)
+        .expect("the first channel did not retransmit");
+    pair.deliver(true, retransmission);
+    pair.pump();
 
     assert_eq!(
         pair.a
@@ -493,9 +345,11 @@ fn ertm_channels_have_independent_timers() {
     // 550 ms: the second channel's timer expires independently.
     pair.now = pair.now.wrapping_add(Duration::from_millis(300));
     pair.a.handle_timeout(pair.now);
-    let retransmission = poll_pdu(&mut pair, true).expect("the second channel did not retransmit");
-    deliver(&mut pair, true, retransmission);
-    pump(&mut pair);
+    let retransmission = pair
+        .poll_pdu(true)
+        .expect("the second channel did not retransmit");
+    pair.deliver(true, retransmission);
+    pair.pump();
 
     assert_eq!(
         pair.a
@@ -529,7 +383,7 @@ fn closing_one_ertm_channel_keeps_its_sibling_usable() {
     send_and_expect(&mut pair, true, cid_a2, cid_b2, b"before close too");
 
     pair.a.l2cap_disconnect(cid_a1).unwrap();
-    pump(&mut pair);
+    pair.pump();
 
     assert!(pair.a.l2cap_channel(cid_a1).is_none());
     assert!(pair.b.l2cap_channel(cid_b1).is_none());
@@ -570,7 +424,7 @@ fn disconnect_is_deferred_while_a_sibling_configures() {
         .a
         .l2cap_connect_with_params(pair.now, pair.handle, PSM, basic(672))
         .unwrap();
-    pump(&mut pair);
+    pair.pump();
     let request_cid = drain(&mut pair.b)
         .into_iter()
         .find_map(|event| match event {
@@ -582,8 +436,8 @@ fn disconnect_is_deferred_while_a_sibling_configures() {
 
     // Deliver only the Connection Response, so the sibling's Configure
     // Request becomes the outstanding signaling transaction.
-    let response = poll_pdu(&mut pair, false).expect("no Connection Response");
-    deliver(&mut pair, false, response);
+    let response = pair.poll_pdu(false).expect("no Connection Response");
+    pair.deliver(false, response);
     assert_eq!(
         pair.a.l2cap_channel(cid_a2).map(|info| info.state),
         Some(ChannelState::Config)
@@ -597,7 +451,7 @@ fn disconnect_is_deferred_while_a_sibling_configures() {
         Some(ChannelState::WaitDisconnect)
     );
 
-    pump(&mut pair);
+    pair.pump();
 
     assert!(pair.a.l2cap_channel(cid_a1).is_none());
     assert!(
@@ -629,7 +483,7 @@ fn disconnect_uses_the_peer_cid_with_asymmetric_identifiers() {
         .a
         .l2cap_connect_with_params(pair.now, pair.handle, 0x0fff, basic(672))
         .unwrap();
-    pump(&mut pair);
+    pair.pump();
     assert!(pair.a.l2cap_channel(rejected).is_none());
     drain(&mut pair.a);
     drain(&mut pair.b);
@@ -638,7 +492,7 @@ fn disconnect_uses_the_peer_cid_with_asymmetric_identifiers() {
     assert_ne!(cid_a, cid_b, "the test needs asymmetric CIDs");
 
     pair.a.l2cap_disconnect(cid_a).unwrap();
-    pump(&mut pair);
+    pair.pump();
 
     assert!(
         pair.a.l2cap_channel(cid_a).is_none(),
@@ -668,7 +522,7 @@ fn signaling_stays_basic_while_ertm_channels_are_open() {
         .handle_acl_data(pair.now, pair.handle, PbFlag::Complete, &pdu)
         .unwrap();
 
-    let response = poll_pdu(&mut pair, true).expect("no Echo Response was sent");
+    let response = pair.poll_pdu(true).expect("no Echo Response was sent");
     let response = response.2;
     assert_eq!(response[4], 0x09, "expected an Echo Response");
     assert_eq!(response[5], 0x33, "the identifier was not echoed");
@@ -769,7 +623,9 @@ fn channel_table_exhaustion_is_deterministic() {
         .handle_acl_data(pair.now, pair.handle, PbFlag::Complete, &pdu)
         .unwrap();
 
-    let response = poll_pdu(&mut pair, true).expect("no Connection Response was sent");
+    let response = pair
+        .poll_pdu(true)
+        .expect("no Connection Response was sent");
     let response = response.2;
     // L2CAP header (4) + command code, identifier, length (4).
     assert_eq!(response[4], 0x03, "expected a Connection Response");

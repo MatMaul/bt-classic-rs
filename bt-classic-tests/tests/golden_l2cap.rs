@@ -6,112 +6,15 @@
 
 mod support;
 
-use bt_classic_core::{
-    ConnHandle, DefaultStack, Event, Instant, PbFlag, PsmPolicy, StackConfig, Status,
-    hci::codes::op,
-};
+use bt_classic_core::{ConnHandle, DefaultStack, Event, Instant, PbFlag, PsmPolicy};
 use bt_classic_test_vectors::{L2capScenario, load};
-use support::fake_controller::FakeController;
+use support::{
+    fake_controller::FakeController,
+    stack::{PEER_A, establish_link, initialized, l2cap_pdu, poll_pdu, signal_command},
+};
 
-const PEER_A: bt_classic_core::BdAddr =
-    bt_classic_core::BdAddr::new([0x11, 0x22, 0x33, 0x44, 0x55, 0x66]);
 const PSM: u16 = 0x1001;
 const SIGNALING_CID: u16 = 0x0001;
-
-fn initialized(controller: &FakeController, now: Instant) -> DefaultStack {
-    let mut stack = DefaultStack::new(StackConfig::default());
-    stack.init(now);
-    controller.run_until_ready(&mut stack, now).unwrap();
-    stack
-}
-
-/// Injects an ACL connection and completes the post-connection HCI link
-/// information sequence so the stack has no commands in flight.
-fn establish_link(
-    stack: &mut DefaultStack,
-    controller: &FakeController,
-    now: Instant,
-    handle: ConnHandle,
-    peer: bt_classic_core::BdAddr,
-) {
-    controller.connection_complete(stack, now, Status::SUCCESS, handle, peer, 0x01, false);
-
-    for _ in 0..8 {
-        let commands = controller.poll_commands(stack);
-        if commands.is_empty() {
-            break;
-        }
-        for command in commands {
-            match command.opcode {
-                op::READ_REMOTE_SUPPORTED_FEATURES => {
-                    controller.command_status(stack, now, command.opcode, Status::SUCCESS);
-                    controller.read_remote_supported_features_complete(
-                        stack,
-                        now,
-                        Status::SUCCESS,
-                        handle,
-                        [0x11; 8],
-                    );
-                }
-                op::READ_REMOTE_EXTENDED_FEATURES => {
-                    controller.command_status(stack, now, command.opcode, Status::SUCCESS);
-                    controller.read_remote_extended_features_complete(
-                        stack,
-                        now,
-                        Status::SUCCESS,
-                        handle,
-                        0,
-                        0,
-                        [0x22; 8],
-                    );
-                }
-                op::READ_REMOTE_VERSION_INFORMATION => {
-                    controller.command_status(stack, now, command.opcode, Status::SUCCESS);
-                    controller.read_remote_version_information_complete(
-                        stack,
-                        now,
-                        Status::SUCCESS,
-                        handle,
-                        0x0b,
-                        0x000f,
-                        0x1234,
-                    );
-                }
-                other => panic!("unexpected link-info opcode 0x{other:04x}"),
-            }
-        }
-    }
-}
-
-fn l2cap_pdu(cid: u16, payload: &[u8]) -> Vec<u8> {
-    let mut pdu = Vec::new();
-    pdu.extend_from_slice(&(payload.len() as u16).to_le_bytes());
-    pdu.extend_from_slice(&cid.to_le_bytes());
-    pdu.extend_from_slice(payload);
-    pdu
-}
-
-fn signal_command(code: u8, identifier: u8, data: &[u8]) -> Vec<u8> {
-    let mut pdu = Vec::new();
-    pdu.push(code);
-    pdu.push(identifier);
-    pdu.extend_from_slice(&(data.len() as u16).to_le_bytes());
-    pdu.extend_from_slice(data);
-    pdu
-}
-
-/// Polls one complete outgoing PDU and acknowledges the ACL fragment.
-fn poll_pdu(stack: &mut DefaultStack, controller: &FakeController, now: Instant) -> Vec<u8> {
-    let mut buffer = [0u8; 1024];
-    let tx = stack
-        .poll_acl(&mut buffer)
-        .expect("expected an outgoing PDU");
-    assert_eq!(tx.pb, PbFlag::Complete, "test expects a single fragment");
-    let handle = tx.handle;
-    let data = tx.data.to_vec();
-    controller.completed_packets(stack, now, handle, 1);
-    data
-}
 
 fn event_tag(event: Event<'_>) -> Option<&'static str> {
     Some(match event {

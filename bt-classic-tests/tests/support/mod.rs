@@ -1,2 +1,3 @@
 pub mod fake_controller;
 pub mod source_inventory;
+pub mod stack;

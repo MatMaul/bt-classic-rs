@@ -4,92 +4,19 @@ use bt_classic_core::{
     BdAddr, ClassOfDevice, ConnHandle, DefaultStack, Duration, Eir, Event, InquiryAccessCode,
     InquiryParams, Instant, Role, ScanEnable, StackConfig, Status, hci::codes::op,
 };
-use support::fake_controller::FakeController;
+use support::{
+    fake_controller::FakeController,
+    stack::{complete_link_info, initialized, initialized_with},
+};
 
 const PEER: BdAddr = BdAddr::new([0x99, 0x88, 0x77, 0x66, 0x55, 0x44]);
 const COD: ClassOfDevice = ClassOfDevice::new(0x0024_0404);
-
-fn initialized(controller: &FakeController, config: StackConfig, now: Instant) -> DefaultStack {
-    let mut stack = DefaultStack::new(config);
-    stack.init(now);
-    controller.run_until_ready(&mut stack, now).unwrap();
-    stack
-}
-
-fn initialized_default(controller: &FakeController, now: Instant) -> DefaultStack {
-    initialized(controller, StackConfig::default(), now)
-}
-
-/// Completes the post-connection feature/version discovery sequence.
-fn complete_link_info(
-    stack: &mut DefaultStack,
-    controller: &FakeController,
-    now: Instant,
-    handle: ConnHandle,
-) {
-    let commands = controller.poll_commands(stack);
-    assert_eq!(commands.len(), 1);
-    assert_eq!(commands[0].opcode, op::READ_REMOTE_SUPPORTED_FEATURES);
-    controller.command_status(
-        stack,
-        now,
-        op::READ_REMOTE_SUPPORTED_FEATURES,
-        Status::SUCCESS,
-    );
-    controller.read_remote_supported_features_complete(
-        stack,
-        now,
-        Status::SUCCESS,
-        handle,
-        [0x11; 8],
-    );
-
-    let commands = controller.poll_commands(stack);
-    assert_eq!(commands.len(), 1);
-    assert_eq!(commands[0].opcode, op::READ_REMOTE_EXTENDED_FEATURES);
-    controller.command_status(
-        stack,
-        now,
-        op::READ_REMOTE_EXTENDED_FEATURES,
-        Status::SUCCESS,
-    );
-    controller.read_remote_extended_features_complete(
-        stack,
-        now,
-        Status::SUCCESS,
-        handle,
-        0,
-        0,
-        [0x22; 8],
-    );
-
-    let commands = controller.poll_commands(stack);
-    assert_eq!(commands.len(), 1);
-    assert_eq!(commands[0].opcode, op::READ_REMOTE_VERSION_INFORMATION);
-    controller.command_status(
-        stack,
-        now,
-        op::READ_REMOTE_VERSION_INFORMATION,
-        Status::SUCCESS,
-    );
-    controller.read_remote_version_information_complete(
-        stack,
-        now,
-        Status::SUCCESS,
-        handle,
-        0x0b,
-        0x000f,
-        0x1234,
-    );
-
-    assert!(controller.poll_commands(stack).is_empty());
-}
 
 #[test]
 fn inquiry_discovers_devices_and_parses_eir() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
-    let mut stack = initialized_default(&controller, now);
+    let mut stack = initialized(&controller, now);
 
     stack
         .start_inquiry(
@@ -162,7 +89,7 @@ fn inquiry_discovers_devices_and_parses_eir() {
 fn remote_name_updates_the_device_cache() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
-    let mut stack = initialized_default(&controller, now);
+    let mut stack = initialized(&controller, now);
 
     stack.remote_name(now, PEER).unwrap();
     let commands = controller.poll_commands(&mut stack);
@@ -193,7 +120,7 @@ fn remote_name_updates_the_device_cache() {
 fn outbound_connection_discovers_link_information_and_disconnects() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
-    let mut stack = initialized_default(&controller, now);
+    let mut stack = initialized(&controller, now);
     let handle = ConnHandle::new(1).unwrap();
 
     stack.connect(now, PEER).unwrap();
@@ -261,7 +188,7 @@ fn outbound_connection_discovers_link_information_and_disconnects() {
 fn connection_status_failure_is_reported() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
-    let mut stack = initialized_default(&controller, now);
+    let mut stack = initialized(&controller, now);
 
     stack.connect(now, PEER).unwrap();
     let commands = controller.poll_commands(&mut stack);
@@ -286,7 +213,7 @@ fn connection_status_failure_is_reported() {
 fn connection_complete_failure_is_reported() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
-    let mut stack = initialized_default(&controller, now);
+    let mut stack = initialized(&controller, now);
     let handle = ConnHandle::new(1).unwrap();
 
     stack.connect(now, PEER).unwrap();
@@ -316,7 +243,7 @@ fn connection_complete_failure_is_reported() {
 fn cancel_connect_tolerates_a_late_completion() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
-    let mut stack = initialized_default(&controller, now);
+    let mut stack = initialized(&controller, now);
     let handle = ConnHandle::new(2).unwrap();
 
     stack.connect(now, PEER).unwrap();
@@ -363,7 +290,7 @@ fn inbound_connection_can_be_accepted() {
         scan_enable: ScanEnable::Both,
         ..StackConfig::default()
     };
-    let mut stack = initialized(&controller, config, now);
+    let mut stack = initialized_with(&controller, config, now);
     let handle = ConnHandle::new(3).unwrap();
 
     controller.connection_request(&mut stack, now, PEER, COD, 0x01);
@@ -408,7 +335,7 @@ fn inbound_connection_can_be_rejected() {
         scan_enable: ScanEnable::Both,
         ..StackConfig::default()
     };
-    let mut stack = initialized(&controller, config, now);
+    let mut stack = initialized_with(&controller, config, now);
     let handle = ConnHandle::new(4).unwrap();
 
     controller.connection_request(&mut stack, now, PEER, COD, 0x01);
@@ -450,7 +377,7 @@ fn inbound_connection_can_be_rejected() {
 fn inquiry_cancel_waits_for_completion_and_ignores_late_events() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
-    let mut stack = initialized_default(&controller, now);
+    let mut stack = initialized(&controller, now);
 
     stack.start_inquiry(now, InquiryParams::default()).unwrap();
     let commands = controller.poll_commands(&mut stack);
@@ -485,7 +412,7 @@ fn connect_timeout_reports_failure_and_cancels_the_procedure() {
         connect_timeout: Duration::from_millis(100),
         ..StackConfig::default()
     };
-    let mut stack = initialized(&controller, config, now);
+    let mut stack = initialized_with(&controller, config, now);
 
     stack.connect(now, PEER).unwrap();
     let commands = controller.poll_commands(&mut stack);
@@ -514,7 +441,7 @@ fn connect_timeout_reports_failure_and_cancels_the_procedure() {
 fn configuration_setters_queue_hci_commands() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
-    let mut stack = initialized_default(&controller, now);
+    let mut stack = initialized(&controller, now);
 
     stack.set_local_name("new-name").unwrap();
     let commands = controller.poll_commands(&mut stack);
@@ -548,7 +475,7 @@ fn configuration_setters_queue_hci_commands() {
 fn non_acl_completion_is_rejected_and_disconnected() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
-    let mut stack = initialized_default(&controller, now);
+    let mut stack = initialized(&controller, now);
     let handle = ConnHandle::new(7).unwrap();
 
     stack.connect(now, PEER).unwrap();
@@ -583,7 +510,7 @@ fn auto_accept_connects_without_an_application_request() {
         auto_accept_connections: true,
         ..StackConfig::default()
     };
-    let mut stack = initialized(&controller, config, now);
+    let mut stack = initialized_with(&controller, config, now);
     let handle = ConnHandle::new(8).unwrap();
 
     controller.connection_request(&mut stack, now, PEER, COD, 0x01);
