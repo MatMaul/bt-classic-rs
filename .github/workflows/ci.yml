@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - name: Golden vectors
+        run: |
+          cargo test -p bt-classic-test-vectors
+          cargo test -p bt-classic-core --lib
+          cargo test -p bt-classic-tests --test golden_hci --test golden_eir --test golden_l2cap --test golden_sdp
+      - run: cargo test --workspace --all-features
+
+  no_std:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: riscv32imac-unknown-none-elf
+      - run: cargo build -p bt-classic-core --target riscv32imac-unknown-none-elf --no-default-features
