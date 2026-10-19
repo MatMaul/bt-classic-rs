@@ -41,7 +41,8 @@
 //! - [`stack`] — the sans-IO state machine, command scheduler, and queues.
 //! - [`gap`] — GAP local configuration, discovery, connection management, and
 //!   link information.
-//! - [`l2cap`] — L2CAP basic mode and ERTM configuration negotiation.
+//! - [`l2cap`] — L2CAP basic mode, ERTM negotiation/reliability, and multiple
+//!   independent channels per PSM.
 //! - [`sdp`] — SDP data elements, PDUs, the static server, and the client.
 //!
 //! The core is `no_std`, allocation-free by default, and denies `unsafe_code`.

@@ -143,6 +143,11 @@ Implemented milestones:
   RR/RNR generation, retransmission and monitor timers, maximum-transmit
   enforcement, flush recovery with a reported lost range, and observability
   counters.
+- **M7.4 — Multiple channels per PSM**: any number of simultaneous channels to
+  one PSM on a connection with per-channel mode, parameters, windows, timers,
+  and teardown; deferred Disconnection Requests behind outstanding signaling;
+  spec-correct CID fields for asymmetric allocation; deterministic channel-table
+  exhaustion; and per-channel cleanup on link loss.
 
 See `PLAN.md` for the full architecture and milestone list.
 

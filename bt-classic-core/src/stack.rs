@@ -1466,6 +1466,9 @@ impl<
     }
 
     /// Opens an outbound L2CAP channel to `psm` on an established ACL link.
+    ///
+    /// Multiple channels may target the same PSM on the same connection; each
+    /// one negotiates its own mode and parameters.
     pub fn l2cap_connect(
         &mut self,
         now: Instant,

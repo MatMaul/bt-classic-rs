@@ -14,12 +14,12 @@
 //!
 //! M7.1 implements ERTM mode negotiation and the configuration options that
 //! select the channel mode. M7.2 adds the state-independent ERTM frame codec
-//! (extended control field, SAR, MPS boundaries, and FCS); the reliability state
-//! machine is added in M7.3. Until it is wired into the channel state machine,
-//! [`crate::Stack::l2cap_send`] rejects ERTM channels with
-//! [`crate::Error::Unsupported`].
+//! (extended control field, SAR, MPS boundaries, and FCS); M7.3 adds the
+//! per-channel reliability state machine. M7.4 allows several simultaneous
+//! channels to the same PSM on one connection, each with its own negotiated
+//! mode, parameters, windows, timers, and teardown.
 
-// The M7.2 codec is not yet wired into the channel state machine; M7.3 uses it.
+// Some standalone codec helpers are exercised only by unit tests.
 #[allow(dead_code)]
 pub(crate) mod ertm;
 pub(crate) mod reliability;

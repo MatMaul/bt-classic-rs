@@ -19,7 +19,7 @@
 - Use bounded storage (`heapless` collections and const-generic capacities) so the library works on embedded targets without a global allocator.
 - Keep the HCI boundary narrow and byte-oriented on ingress, typed on egress. The later `bt-hci`/embassy adapter is a translation layer, not a dependency of the core.
 
-### 0.1 Current implementation status (as of M7.3)
+### 0.1 Current implementation status (as of M7.4)
 
 | Milestone | Status |
 |---|---|
@@ -36,7 +36,7 @@
 | M7.1 — ERTM mode negotiation and configuration options | Complete |
 | M7.2 — ERTM frame codec and segmentation | Complete |
 | M7.3 — ERTM reliability state machine | Complete |
-| M7.4 — Multiple channels per PSM and transport plumbing | Planned |
+| M7.4 — Multiple channels per PSM and transport plumbing | Complete |
 | M8 — AVDTP signaling and stream endpoints | Planned |
 | M9 — SBC codec | Planned |
 | M10 — A2DP source and sink (SBC) | Planned |
@@ -61,13 +61,14 @@ Implemented now:
 - L2CAP ERTM mode negotiation: `L2capMode`/`ErtmParams`/`L2capChannelParams`, Retransmission and Flow Control (0x04) and FCS (0x05) option codecs, per-channel Basic/ERTM negotiation with policy enforcement, ERTM/FCS advertisement in the extended-features response, and negotiated mode/parameter accessors.
 - L2CAP ERTM frame codec: I-frames and supervisory frames (RR, RNR, REJ, SREJ), the extended control field, SAR segmentation and MPS-boundary reassembly, and 16-bit FCS generation and verification. The codec is independent of channel state and panic-free on hostile input; the reliability state machine layers on top of it.
 - L2CAP ERTM reliability: per-channel transmit and receive sequence state, a bounded window-driven retransmission queue, go-back-N and selective retransmission, duplicate discard with acknowledgement, SREJ recovery for reordering, RR/RNR generation and remote-busy handling, retransmission and monitor timers, maximum-transmit enforcement, controller-flush recovery with a reported lost range, per-channel and accumulated counters, and deterministic teardown.
+- L2CAP multi-channel plumbing: any number of channels to the same PSM on one connection, per-channel mode and parameters, per-channel transfer state, independent windows and timers, per-channel teardown with deferred Disconnection Requests behind an outstanding signaling transaction, spec-correct connection/configuration/disconnection CID fields for asymmetric identifier allocation, deterministic channel-table exhaustion, and per-channel cleanup on link loss.
 - GAP security state per connection, link-key request/reply/notification, Secure Simple Pairing (IO capability, numeric comparison, passkey, OOB, completion), legacy PIN pairing, authentication/encryption commands and events, per-PSM security requirements, and redacted secret values.
 - SDP data elements and UUIDs, all request/response PDUs, a static server with continuation, a client transaction FSM, and SDP-over-L2CAP end-to-end tests.
 - A scripted fake HCI controller and tests for initialization, failures, timeouts, malformed events, event overflow, ACL credits, fragmentation, inquiry, names, connection, cancellation, disconnection, security, and SDP.
 - A two-stack simulated ACL link with a 27-byte ACL MTU for L2CAP open/configure/data/close scenarios, including rejection, overrun, and timeout paths.
 - An unpublished `bt-classic-test-vectors` crate with an embedded, std-only JSONL loader, schema validation, provenance documentation, and an independent corpus for HCI command encoding, HCI event decoding, ACL headers/packets, EIR, L2CAP signaling/configuration and ERTM options, SDP data elements/PDUs, and SDP server responses.
 
-A2DP is **not** implemented yet. The next track (M7.4–M11) adds multi-channel plumbing, AVDTP, the SBC codec, RTP, and the `bt-classic-a2dp` profile crate without changing the core's HCI/L2CAP/GAP/SDP contracts. See §1, §4.7, §7.9, §9.8, and §11.
+A2DP is **not** implemented yet. The next track (M8–M11) adds AVDTP, the SBC codec, RTP, and the `bt-classic-a2dp` profile crate without changing the core's HCI/L2CAP/GAP/SDP contracts. See §1, §4.7, §7.9, §9.8, and §11.
 
 Current deviations and notes:
 
@@ -1798,7 +1799,7 @@ Implementation notes:
 
 ### M7 — L2CAP ERTM and A2DP transport prerequisites
 
-**Status:** M7.1, M7.2, and M7.3 complete. Split into four independently reviewable sub-milestones. M7.4 (multi-channel plumbing) can be reviewed and tested independently; M7.3 requires M7.1 and M7.2. No A2DP profile work starts until M7.1–M7.4 are complete.
+**Status:** M7.1, M7.2, M7.3, and M7.4 complete. Split into four independently reviewable sub-milestones. No A2DP profile work starts until M7.1–M7.4 are complete.
 
 #### M7.1 — ERTM mode negotiation and configuration options
 
@@ -1841,7 +1842,9 @@ Implementation notes:
 
 #### M7.4 — Multiple channels per PSM and transport plumbing
 
-**Status:** Planned (independent of ERTM; may land after M6 and be tested with basic-mode channels).
+**Status:** Complete. Channels are independent entries in the bounded table; the PSM registry only selects default/acceptable modes and parameters, and every channel negotiates its own values. The signaling channel keeps its dedicated basic-mode path, and closing a channel releases only its own transfer state, timers, and queued signaling PDUs.
+
+Implementation notes: the `Channel` entry owns the mode, ERTM parameters, transfer buffers, timers, and window state; `L2capState` looks channels up by local CID across the whole table, so several channels can share a handle and PSM. A local disconnect for an open channel is deferred behind any outstanding signaling transaction instead of being dropped locally, and Disconnection Requests use the peer's CID as Destination CID and the local CID as Source CID. Configuration responses carry the requester's local CID as Source CID, so asymmetric CID allocation between the two stacks is handled correctly. `bt-classic-tests/tests/stack_l2cap_multi.rs` covers Basic and ERTM channels on one shared PSM, mixed modes, interleaved data with independent windows and timers, sibling teardown, link loss, and channel-table exhaustion.
 
 - Allow several simultaneous channels to the same PSM on one connection so AVDTP can use separate signaling and media channels; resolve mode and parameters per channel rather than per PSM.
 - Keep the fixed signaling channel in basic mode and ensure ERTM channels do not change its behavior or CID allocation.
@@ -2035,10 +2038,10 @@ select {
 - [x] 8. Implement the SDP client and the end-to-end query test.
 - [x] 9. Add `bt-classic-test-vectors` and the independent HCI/ACL/EIR/L2CAP/SDP corpus.
 - [ ] 10. Implement L2CAP ERTM and the A2DP transport prerequisites (M7), split into:
-  - [ ] 10a. ERTM mode negotiation and configuration options (M7.1).
-  - [ ] 10b. ERTM frame codec and segmentation (M7.2).
+  - [x] 10a. ERTM mode negotiation and configuration options (M7.1).
+  - [x] 10b. ERTM frame codec and segmentation (M7.2).
   - [x] 10c. ERTM reliability state machine (M7.3).
-  - [ ] 10d. Multiple channels per PSM and transport plumbing (M7.4).
+  - [x] 10d. Multiple channels per PSM and transport plumbing (M7.4).
 - [ ] 11. Add `bt-classic-a2dp` with AVDTP signaling and stream endpoints (M8).
 - [ ] 12. Implement the SBC encoder/decoder and independent golden vectors (M9).
 - [ ] 13. Implement RTP, A2DP SDP records, and the source/sink profile (M10).

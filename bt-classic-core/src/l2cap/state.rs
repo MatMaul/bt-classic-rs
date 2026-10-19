@@ -259,6 +259,9 @@ struct Channel<const L2CAP_MTU: usize> {
     remote_cfg_received: bool,
     remote_cfg_rsp_sent: bool,
     connect_request_id: Option<u8>,
+    /// A local disconnect could not be sent yet because another signaling
+    /// transaction was outstanding. It is sent when that transaction finishes.
+    disconnect_deferred: bool,
     deadline: Option<Instant>,
 }
 
@@ -297,6 +300,7 @@ impl<const L2CAP_MTU: usize> Channel<L2CAP_MTU> {
             remote_cfg_received: false,
             remote_cfg_rsp_sent: false,
             connect_request_id: None,
+            disconnect_deferred: false,
             deadline,
         }
     }
@@ -770,15 +774,24 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                     .as_ref()
                     .is_some_and(|conn| conn.pending.is_some())
                 {
-                    self.remove_channel(index, Status::SUCCESS, &mut effects);
+                    // Another channel owns the single outstanding signaling
+                    // transaction. Keep the channel open and send the
+                    // Disconnection Request as soon as that transaction
+                    // completes; dropping it locally would leave the peer with
+                    // a stale channel.
+                    if let Some(channel) = self.channels[index].as_mut() {
+                        channel.state = ChannelState::WaitDisconnect;
+                        channel.disconnect_deferred = true;
+                        channel.deadline = Some(now.wrapping_add(self.rtx));
+                    }
                     return Ok(effects);
                 }
                 let remote_cid = remote_cid.ok_or(Error::UnexpectedEvent)?;
                 let data = [
-                    cid.raw().to_le_bytes()[0],
-                    cid.raw().to_le_bytes()[1],
                     remote_cid.to_le_bytes()[0],
                     remote_cid.to_le_bytes()[1],
+                    cid.raw().to_le_bytes()[0],
+                    cid.raw().to_le_bytes()[1],
                 ];
                 self.send_request(
                     conn_index,
@@ -1707,6 +1720,44 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             return;
         }
 
+        // A disconnect deferred behind another signaling transaction takes
+        // priority over starting a new configuration.
+        if let Some(index) = self.channels.iter().position(|slot| {
+            slot.as_ref().is_some_and(|channel| {
+                channel.handle == handle
+                    && channel.state == ChannelState::WaitDisconnect
+                    && channel.disconnect_deferred
+            })
+        }) {
+            let Some(channel) = self.channels[index].as_ref() else {
+                return;
+            };
+            let (Some(remote_cid), local_cid) = (channel.remote_cid, channel.local_cid) else {
+                return;
+            };
+            let data = [
+                remote_cid.to_le_bytes()[0],
+                remote_cid.to_le_bytes()[1],
+                local_cid.to_le_bytes()[0],
+                local_cid.to_le_bytes()[1],
+            ];
+            if self
+                .send_request(
+                    conn_index,
+                    PendingKind::Disconnect(index),
+                    code::DISCONNECTION_REQUEST,
+                    &data,
+                )
+                .is_ok()
+            {
+                if let Some(channel) = self.channels[index].as_mut() {
+                    channel.disconnect_deferred = false;
+                    channel.deadline = Some(now.wrapping_add(self.rtx));
+                }
+            }
+            return;
+        }
+
         let Some(index) = self.channels.iter().position(|slot| {
             slot.as_ref().is_some_and(|channel| {
                 channel.handle == handle
@@ -2199,12 +2250,14 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 signal::reject_reason::INVALID_CID_IN_REQUEST,
             );
         }
+        // Configure Response Source CID is the requester's local CID, which is
+        // this channel's remote CID.
+        let remote_cid = channel.remote_cid.ok_or(Error::UnexpectedEvent)?;
 
         let parsed = match signal::parse_config_options(&command.data[4..]) {
             Ok(parsed) => parsed,
             Err(_) => {
-                let response =
-                    configure_response_data(destination_cid, config_result::REJECTED, &[]);
+                let response = configure_response_data(remote_cid, config_result::REJECTED, &[]);
                 self.send_response(
                     conn_index,
                     command.identifier,
@@ -2217,7 +2270,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         };
 
         if parsed.result != config_result::SUCCESS {
-            let response = configure_response_data(destination_cid, parsed.result, &parsed.echo);
+            let response = configure_response_data(remote_cid, parsed.result, &parsed.echo);
             self.send_response(
                 conn_index,
                 command.identifier,
@@ -2245,11 +2298,8 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             if let Some(rfc) = parsed.rfc_bytes {
                 let _ = echo.extend_from_slice(&rfc);
             }
-            let response = configure_response_data(
-                destination_cid,
-                config_result::UNACCEPTABLE_PARAMETERS,
-                &echo,
-            );
+            let response =
+                configure_response_data(remote_cid, config_result::UNACCEPTABLE_PARAMETERS, &echo);
             self.send_response(
                 conn_index,
                 command.identifier,
@@ -2261,7 +2311,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             return Ok(());
         }
 
-        let response = configure_response_data(destination_cid, config_result::SUCCESS, &[]);
+        let response = configure_response_data(remote_cid, config_result::SUCCESS, &[]);
         self.send_response(
             conn_index,
             command.identifier,
