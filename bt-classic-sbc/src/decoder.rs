@@ -12,6 +12,34 @@ use crate::tables::{
 const V_BUFFER_SIZE: usize = 170;
 const DECODE_EXTRA_BITS: u32 = 2;
 
+/// Extra shift for the fixed-point reciprocals in [`LEVELS_RECIPROCAL`].
+const RECIPROCAL_SHIFT_BASE: u32 = 19;
+
+/// Exact fixed-point reciprocals for `levels = 2^bits - 1`, indexed by `bits`.
+///
+/// Dequantization computes `floor((x << shift) / levels)` for
+/// `x = 2 * audio + 1` (so `x < 2^(bits + 1)`) and `shift <= 18`. Entry `bits`
+/// is `ceil(2^(2 * bits + 19) / levels)`, which makes
+///
+/// ```text
+/// floor((x << shift) / levels) == (x * entry) >> (2 * bits + 19 - shift)
+/// ```
+///
+/// exact for every valid `x` and `shift`. The product fits in 64 bits.
+const LEVELS_RECIPROCAL: [u64; 17] = build_levels_reciprocals();
+
+const fn build_levels_reciprocals() -> [u64; 17] {
+    let mut table = [0u64; 17];
+    let mut bits = 1u32;
+    while bits <= 16 {
+        let levels = (1u64 << bits) - 1;
+        let shift = 2 * bits + RECIPROCAL_SHIFT_BASE;
+        table[bits as usize] = (1u64 << shift).div_ceil(levels);
+        bits += 1;
+    }
+    table
+}
+
 /// Metadata returned after decoding one SBC frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -163,11 +191,13 @@ impl Decoder {
                         sample[blk][ch][sb] = 0;
                         continue;
                     }
-                    let levels = (1u32 << coded_bits) - 1;
                     let audio = reader.read(coded_bits as u8)?;
                     let shift = scale_factor[ch][sb] as u32 + 1 + DECODE_EXTRA_BITS;
-                    let value = ((((audio as u64) << 1) | 1) << shift) / levels as u64;
-                    let value = value.wrapping_sub(1u64 << shift);
+                    let bits = coded_bits as u32;
+                    let x = ((audio as u64) << 1) | 1;
+                    let quotient = (x * LEVELS_RECIPROCAL[bits as usize])
+                        >> (2 * bits + RECIPROCAL_SHIFT_BASE - shift);
+                    let value = quotient.wrapping_sub(1u64 << shift);
                     sample[blk][ch][sb] = value as i32;
                 }
             }
@@ -679,6 +709,22 @@ mod tests {
 
         let mut reader = BitReader::new(&[]);
         assert_eq!(reader.read(1), Err(Error::Truncated));
+    }
+
+    #[test]
+    fn levels_reciprocals_are_exact() {
+        for bits in 1..=16u32 {
+            let levels = (1u64 << bits) - 1;
+            let reciprocal = LEVELS_RECIPROCAL[bits as usize];
+            for audio in 0..(1u32 << bits) {
+                let x = ((audio as u64) << 1) | 1;
+                for shift in 3..=18u32 {
+                    let expected = (x << shift) / levels;
+                    let actual = (x * reciprocal) >> (2 * bits + RECIPROCAL_SHIFT_BASE - shift);
+                    assert_eq!(actual, expected, "bits={bits} audio={audio} shift={shift}");
+                }
+            }
+        }
     }
 
     #[test]
