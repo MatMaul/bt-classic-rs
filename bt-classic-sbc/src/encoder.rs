@@ -710,36 +710,61 @@ pub const fn max_frame_len() -> usize {
     MAX_FRAME_LEN
 }
 
+/// MSB-first bit writer backed by a machine word.
+///
+/// Bits are accumulated in `acc` and flushed one byte at a time, which avoids
+/// the per-bit branch and shift of a naive writer.
 struct BitWriter<'a> {
     out: &'a mut [u8],
-    bit: usize,
+    /// Index of the next byte to flush.
+    byte: usize,
+    /// Pending bits, right-aligned in the low `nbits` bits.
+    acc: u64,
+    /// Number of pending bits. It is below eight between writes.
+    nbits: u32,
 }
 
 impl<'a> BitWriter<'a> {
     fn new(out: &'a mut [u8]) -> Self {
-        Self { out, bit: 0 }
+        Self {
+            out,
+            byte: 0,
+            acc: 0,
+            nbits: 0,
+        }
     }
 
     fn write(&mut self, value: u32, bits: u8) -> Result<(), Error> {
-        if self.bit + bits as usize > self.out.len() * 8 {
+        let bits = bits as u32;
+        debug_assert!(bits <= 32);
+        let pending = self.byte * 8 + self.nbits as usize;
+        if pending + bits as usize > self.out.len() * 8 {
             return Err(Error::BufferTooSmall);
         }
-        let mut index = bits;
-        while index > 0 {
-            index -= 1;
-            let bit = (value >> index) & 1;
-            let byte = self.bit >> 3;
-            let shift = 7 - (self.bit & 7);
-            if bit != 0 {
-                self.out[byte] |= 1 << shift;
-            }
-            self.bit += 1;
+
+        let mask = (1u64 << bits) - 1;
+        self.acc = (self.acc << bits) | (value as u64 & mask);
+        self.nbits += bits;
+        while self.nbits >= 8 {
+            self.nbits -= 8;
+            self.out[self.byte] = (self.acc >> self.nbits) as u8;
+            self.byte += 1;
         }
+        // Drop the bits that were just flushed; only the low `nbits` remain
+        // pending for the next write.
+        self.acc &= (1u64 << self.nbits) - 1;
         Ok(())
     }
 
+    /// Writes the pending bits and zero-fills the rest of the last byte.
     fn pad(&mut self) {
-        self.bit = (self.bit + 7) & !7;
+        if self.nbits != 0 {
+            let shift = 8 - self.nbits;
+            self.out[self.byte] = (self.acc << shift) as u8;
+            self.byte += 1;
+            self.nbits = 0;
+            self.acc = 0;
+        }
     }
 }
 
@@ -769,6 +794,72 @@ mod tests {
         assert_eq!(first[0], SYNC_WORD);
         assert_eq!(first[1], 0xBD);
         assert_eq!(first[2], 53);
+    }
+
+    fn write_bits_reference(out: &mut [u8], fields: &[(u32, u8)]) -> usize {
+        let mut bit = 0;
+        for &(value, bits) in fields {
+            let mut index = bits;
+            while index > 0 {
+                index -= 1;
+                let byte = bit >> 3;
+                let shift = 7 - (bit & 7);
+                if (value >> index) & 1 != 0 {
+                    out[byte] |= 1 << shift;
+                }
+                bit += 1;
+            }
+        }
+        bit.div_ceil(8)
+    }
+
+    #[test]
+    fn bit_writer_matches_a_bit_by_bit_reference() {
+        let fields = [
+            (0b0, 1u8),
+            (0b101, 3),
+            (0xFFFF, 16),
+            (0xDEAD_BEEF, 32),
+            (0, 0),
+            (0xABCD, 12),
+            (0x7F, 7),
+            (0x1F, 5),
+            (0x00, 8),
+            (0b1111_1111_1111, 5),
+        ];
+
+        let mut actual = [0u8; 64];
+        let mut writer = BitWriter::new(&mut actual);
+        for &(value, bits) in &fields {
+            writer.write(value, bits).unwrap();
+        }
+        writer.pad();
+
+        let mut expected = [0u8; 64];
+        let used = write_bits_reference(&mut expected, &fields);
+        assert_eq!(&actual[..used], &expected[..used]);
+        assert!(actual[used..].iter().all(|&byte| byte == 0));
+    }
+
+    #[test]
+    fn bit_writer_zero_pads_the_last_byte() {
+        let mut out = [0u8; 1];
+        let mut writer = BitWriter::new(&mut out);
+        writer.write(0b101, 3).unwrap();
+        writer.pad();
+        assert_eq!(out, [0b1010_0000]);
+    }
+
+    #[test]
+    fn bit_writer_rejects_a_write_that_does_not_fit() {
+        let mut out = [0u8; 1];
+        let mut writer = BitWriter::new(&mut out);
+        writer.write(0xF, 4).unwrap();
+        assert_eq!(writer.write(0xFF, 5), Err(Error::BufferTooSmall));
+        // A failed write must not consume any bits.
+        writer.write(0xA, 4).unwrap();
+        writer.pad();
+        assert_eq!(out, [0xFA]);
     }
 
     #[test]

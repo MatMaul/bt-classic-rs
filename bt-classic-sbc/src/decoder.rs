@@ -357,30 +357,45 @@ impl Decoder {
     }
 }
 
+/// MSB-first bit reader backed by a machine word.
+///
+/// Bytes are loaded into `acc` and fields are extracted directly, which avoids
+/// the per-bit loop of a naive reader.
 struct BitReader<'a> {
     data: &'a [u8],
-    bit: usize,
+    /// Index of the next byte to load.
+    byte: usize,
+    /// Buffered bits, right-aligned in the low `nbits` bits.
+    acc: u64,
+    /// Number of buffered bits.
+    nbits: u32,
 }
 
 impl<'a> BitReader<'a> {
     const fn new(data: &'a [u8]) -> Self {
-        Self { data, bit: 0 }
+        Self {
+            data,
+            byte: 0,
+            acc: 0,
+            nbits: 0,
+        }
     }
 
     fn read(&mut self, bits: u8) -> Result<u32, Error> {
-        if self.bit + bits as usize > self.data.len() * 8 {
+        let bits = bits as u32;
+        debug_assert!(bits <= 32);
+        while self.nbits < bits && self.byte < self.data.len() {
+            self.acc = (self.acc << 8) | self.data[self.byte] as u64;
+            self.byte += 1;
+            self.nbits += 8;
+        }
+        if self.nbits < bits {
             return Err(Error::Truncated);
         }
-        let mut value = 0u32;
-        let mut index = bits;
-        while index > 0 {
-            index -= 1;
-            let byte = self.data[self.bit >> 3];
-            let bit = (byte >> (7 - (self.bit & 7))) & 1;
-            value = (value << 1) | bit as u32;
-            self.bit += 1;
-        }
-        Ok(value)
+
+        self.nbits -= bits;
+        let value = (self.acc >> self.nbits) & ((1u64 << bits) - 1);
+        Ok(value as u32)
     }
 }
 
@@ -608,6 +623,63 @@ fn calculate_shared_bits(
 mod tests {
     use super::*;
     use crate::config::ChannelMode;
+
+    fn read_bits_reference(data: &[u8], bit: &mut usize, bits: u8) -> u32 {
+        let mut value = 0u32;
+        let mut index = bits;
+        while index > 0 {
+            index -= 1;
+            let byte = data[*bit >> 3];
+            let bit_value = (byte >> (7 - (*bit & 7))) & 1;
+            value = (value << 1) | bit_value as u32;
+            *bit += 1;
+        }
+        value
+    }
+
+    #[test]
+    fn bit_reader_matches_a_bit_by_bit_reference() {
+        let data = [0b1011_0010, 0b0100_1111, 0xDE, 0xAD, 0xBE, 0xEF, 0x55, 0xAA];
+        let widths = [3u8, 5, 8, 4, 4, 1, 7, 12, 16, 4];
+
+        let mut reader = BitReader::new(&data);
+        let mut bit = 0;
+        for &bits in &widths {
+            assert_eq!(
+                reader.read(bits),
+                Ok(read_bits_reference(&data, &mut bit, bits))
+            );
+        }
+    }
+
+    #[test]
+    fn bit_reader_reads_unaligned_fields() {
+        let data = [0xDE, 0xAD, 0xBE, 0xEF, 0x12];
+        let widths = [3u8, 1, 32, 4];
+
+        let mut reader = BitReader::new(&data);
+        let mut bit = 0;
+        for &bits in &widths {
+            assert_eq!(
+                reader.read(bits),
+                Ok(read_bits_reference(&data, &mut bit, bits))
+            );
+        }
+    }
+
+    #[test]
+    fn bit_reader_rejects_truncated_fields() {
+        let mut reader = BitReader::new(&[0xFF]);
+        assert_eq!(reader.read(8), Ok(0xFF));
+        assert_eq!(reader.read(1), Err(Error::Truncated));
+
+        let mut reader = BitReader::new(&[0xFF, 0x00]);
+        assert_eq!(reader.read(12), Ok(0xFF0));
+        assert_eq!(reader.read(5), Err(Error::Truncated));
+
+        let mut reader = BitReader::new(&[]);
+        assert_eq!(reader.read(1), Err(Error::Truncated));
+    }
 
     #[test]
     fn parses_a_minimal_header() {
