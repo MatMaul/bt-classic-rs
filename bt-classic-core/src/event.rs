@@ -151,6 +151,22 @@ pub enum Event<'a> {
         /// Channel identifier when it could be determined.
         cid: Option<ChannelId>,
     },
+    /// The controller flushed ACL packets carrying ERTM frames.
+    ///
+    /// The affected transmit SDU was aborted; `first_seq` and `last_seq`
+    /// identify the lost sequence range. The sequence numbers are never reused
+    /// for the aborted SDU. The channel remains open and reports
+    /// [`Self::L2capTxReady`] so the application can resend.
+    L2capFlush {
+        /// Connection handle.
+        handle: ConnHandle,
+        /// Local channel identifier.
+        cid: ChannelId,
+        /// First lost transmit sequence number.
+        first_seq: u8,
+        /// Last lost transmit sequence number.
+        last_seq: u8,
+    },
     /// The controller requests a link key for `addr`.
     ///
     /// Reply with [`crate::Stack::reply_link_key`] or
@@ -383,6 +399,18 @@ impl fmt::Debug for Event<'_> {
                 .debug_struct("RxOverrun")
                 .field("handle", handle)
                 .field("cid", cid)
+                .finish(),
+            Self::L2capFlush {
+                handle,
+                cid,
+                first_seq,
+                last_seq,
+            } => f
+                .debug_struct("L2capFlush")
+                .field("handle", handle)
+                .field("cid", cid)
+                .field("first_seq", first_seq)
+                .field("last_seq", last_seq)
                 .finish(),
             Self::LinkKeyRequest { addr } => f
                 .debug_struct("LinkKeyRequest")

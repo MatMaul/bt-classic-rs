@@ -324,8 +324,17 @@ fn ertm_pair_negotiates_mode_and_parameters() {
     assert_eq!(b.ertm, Some(b_params.ertm));
     assert_eq!(b.remote_ertm, Some(a_params.ertm));
 
-    // M7.1 only negotiates the mode; ERTM frame transmission arrives in M7.2.
-    assert_eq!(pair.a.l2cap_send(cid_a, &[0x00]), Err(Error::Unsupported));
+    // M7.3 transmits ERTM I-frames over the negotiated channel.
+    pair.a.l2cap_send(cid_a, &[0x00, 0x01, 0x02]).unwrap();
+    pair.pump();
+    let data = drain(&mut pair.b)
+        .into_iter()
+        .find_map(|event| match event {
+            TestEvent::Data { cid, data } if cid == cid_b => Some(data),
+            _ => None,
+        })
+        .expect("responder did not receive the ERTM SDU");
+    assert_eq!(data, [0x00, 0x01, 0x02]);
 }
 
 #[test]

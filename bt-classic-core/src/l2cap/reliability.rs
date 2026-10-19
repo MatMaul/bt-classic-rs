@@ -1,0 +1,1143 @@
+//! Enhanced Retransmission Mode reliability state machine.
+//!
+//! This module layers transmit and receive reliability on top of the stateless
+//! frame codec in [`super::ertm`]. It owns the 6-bit sequence space, the
+//! transmit window, retransmission and monitor timers, and receive-window
+//! tracking. The SDU buffers themselves live in [`super::state::Channel`] so
+//! that Basic and ERTM channels share the same per-channel storage.
+
+use heapless::Vec;
+
+use super::ertm::{self, Control, MAX_SEQ, Sar, Supervisory};
+use super::{ErtmCounters, ErtmParams};
+use crate::time::{Duration, Instant};
+
+/// The width of the ERTM sequence space.
+const SEQ_MODULUS: u8 = 64;
+
+/// Returns the forward distance from `base` to `seq` in the 6-bit sequence
+/// space.
+fn distance(base: u8, seq: u8) -> u8 {
+    seq.wrapping_sub(base) & (SEQ_MODULUS - 1)
+}
+
+/// An I-frame or supervisory frame selected for transmission.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ErtmTxFrame {
+    /// An information frame.
+    I {
+        /// Transmit sequence number.
+        seq: u8,
+        /// Next sequence number expected by the receiver.
+        req_seq: u8,
+        /// Segmentation value.
+        sar: Sar,
+        /// Offset of the payload in the retained SDU.
+        data_offset: usize,
+        /// Number of SDU octets carried by this frame.
+        data_len: usize,
+        /// SDU length prefix for a Start frame.
+        sdu_length: Option<u16>,
+    },
+    /// A supervisory frame.
+    S {
+        /// Supervisory function.
+        function: Supervisory,
+        /// Next sequence number expected by the receiver.
+        req_seq: u8,
+        /// Poll bit.
+        poll: bool,
+        /// Final bit.
+        final_bit: bool,
+    },
+}
+
+impl ErtmTxFrame {
+    /// Returns the length of the information field.
+    const fn information_len(self) -> usize {
+        match self {
+            Self::I {
+                data_len,
+                sdu_length,
+                ..
+            } => data_len + if sdu_length.is_some() { 2 } else { 0 },
+            Self::S { .. } => 0,
+        }
+    }
+
+    /// Returns the complete encoded L2CAP PDU length.
+    pub(crate) const fn encoded_len(self, fcs: bool) -> usize {
+        4 + 2 + self.information_len() + if fcs { 2 } else { 0 }
+    }
+}
+
+/// The outcome of a retransmission-timer expiry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ErtmTimeout {
+    /// No deadline expired, or a retransmission was scheduled or suppressed.
+    None,
+    /// A retransmission was scheduled.
+    Retransmit,
+    /// The channel must be closed.
+    Fatal,
+}
+
+/// The result of processing one complete ERTM PDU.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ErtmRxResult {
+    /// A complete SDU is available in the channel receive buffer.
+    pub data: bool,
+    /// The current transmit SDU is fully acknowledged.
+    pub tx_complete: bool,
+}
+
+/// The outcome of a controller flush.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ErtmFlush {
+    /// The lost transmit sequence range, when frames were outstanding.
+    pub lost: Option<(u8, u8)>,
+    /// Whether an SDU was aborted and the TX buffer should be released.
+    pub aborted: bool,
+}
+
+/// The receive-side action selected once the control field is known.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RxAction {
+    Pending,
+    Deliver,
+    Duplicate,
+    OutOfOrder,
+    RemoteBusy,
+    Supervisory,
+    Discard,
+}
+
+/// State for the PDU currently being reassembled from ACL fragments.
+#[derive(Clone, Copy, Debug)]
+struct RxPdu {
+    info_len: usize,
+    fcs_len: usize,
+    control: [u8; 2],
+    control_len: u8,
+    decoded: Option<Control>,
+    start_len: [u8; 2],
+    fcs: [u8; 2],
+    fcs_seen: u8,
+    crc: u16,
+    action: RxAction,
+    malformed: bool,
+    needs_clear: bool,
+    sdu_len_before: usize,
+    sdu_expected_before: Option<usize>,
+}
+
+/// The per-channel ERTM reliability state.
+pub(crate) struct ErtmChannel {
+    // Effective, negotiated parameters.
+    tx_fcs: bool,
+    rx_fcs: bool,
+    remote_mps: u16,
+    local_mps: u16,
+    tx_window: u8,
+    rx_window: u8,
+    max_transmit: u8,
+    retransmission_timeout: Duration,
+    monitor_timeout: Duration,
+
+    // Transmit state.
+    tx_active: bool,
+    seg_count: u16,
+    seg_base: u16,
+    base_seq: u8,
+    next_seq: u8,
+    send_seq: u8,
+    unacked: u8,
+    tx_counts: [u8; SEQ_MODULUS as usize],
+    remote_busy: bool,
+    selective: Option<u8>,
+    retransmission_deadline: Option<Instant>,
+    monitor_deadline: Option<Instant>,
+    stalled: bool,
+
+    // Receive state.
+    rx_expected: u8,
+    rx_highest: Option<u8>,
+    rx_sdu_len: usize,
+    rx_sdu_expected: Option<usize>,
+    rx_pdu: Option<RxPdu>,
+    pending_ack: bool,
+    pending_rnr: bool,
+    pending_srej: Option<u8>,
+    respond_poll: bool,
+
+    counters: ErtmCounters,
+}
+
+impl ErtmChannel {
+    /// Creates the reliability state from the negotiated local and peer
+    /// parameters.
+    pub(crate) fn new(local: &ErtmParams, remote: &ErtmParams) -> Self {
+        Self {
+            tx_fcs: remote.fcs,
+            rx_fcs: local.fcs,
+            remote_mps: remote.mps,
+            local_mps: local.mps,
+            // The peer's TX window bounds our outstanding frames; our own TX
+            // window is the receive window we advertised.
+            tx_window: remote.tx_window,
+            rx_window: local.tx_window,
+            max_transmit: local.max_transmit,
+            retransmission_timeout: Duration::from_millis(u64::from(local.retransmission_timeout)),
+            monitor_timeout: Duration::from_millis(u64::from(local.monitor_timeout)),
+            tx_active: false,
+            seg_count: 0,
+            seg_base: 0,
+            base_seq: 0,
+            next_seq: 0,
+            send_seq: 0,
+            unacked: 0,
+            tx_counts: [0; SEQ_MODULUS as usize],
+            remote_busy: false,
+            selective: None,
+            retransmission_deadline: None,
+            monitor_deadline: None,
+            stalled: false,
+            rx_expected: 0,
+            rx_highest: None,
+            rx_sdu_len: 0,
+            rx_sdu_expected: None,
+            rx_pdu: None,
+            pending_ack: false,
+            pending_rnr: false,
+            pending_srej: None,
+            respond_poll: false,
+            counters: ErtmCounters::default(),
+        }
+    }
+
+    /// Returns the transmit FCS setting negotiated with the peer.
+    pub(crate) const fn tx_fcs(&self) -> bool {
+        self.tx_fcs
+    }
+
+    /// Returns the receive FCS setting advertised to the peer.
+    pub(crate) const fn rx_fcs(&self) -> bool {
+        self.rx_fcs
+    }
+
+    /// Returns the local receive MPS.
+    pub(crate) const fn local_mps(&self) -> u16 {
+        self.local_mps
+    }
+
+    /// Returns whether an SDU is awaiting acknowledgement.
+    pub(crate) const fn tx_active(&self) -> bool {
+        self.tx_active
+    }
+
+    /// Returns whether transmission is currently stalled.
+    pub(crate) const fn stalled(&self) -> bool {
+        self.stalled
+    }
+
+    /// Returns a copy of the reliability counters.
+    pub(crate) const fn counters(&self) -> ErtmCounters {
+        self.counters
+    }
+
+    /// Returns whether the channel has a control or information frame ready.
+    pub(crate) fn has_tx(&self) -> bool {
+        if self.pending_ack || self.pending_rnr || self.pending_srej.is_some() {
+            return true;
+        }
+        if !self.tx_active {
+            return false;
+        }
+        if self.selective.is_some() {
+            return true;
+        }
+        if self.remote_busy {
+            return false;
+        }
+        self.send_seq != self.next_seq
+            || (usize::from(self.unacked) < usize::from(self.tx_window)
+                && usize::from(self.seg_base) + usize::from(self.unacked)
+                    < usize::from(self.seg_count))
+    }
+
+    /// Returns the earliest retransmission or monitor deadline.
+    pub(crate) fn next_deadline(&self) -> Option<Instant> {
+        match (self.retransmission_deadline, self.monitor_deadline) {
+            (Some(a), Some(b)) => Some(if Instant::reached(a, b) { a } else { b }),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        }
+    }
+
+    /// Starts a new SDU.
+    ///
+    /// `len` is the SDU length. The caller has already validated that the SDU
+    /// fits in the channel buffer.
+    pub(crate) fn start_sdu(&mut self, len: usize) -> Result<(), crate::error::Error> {
+        if len > usize::from(u16::MAX) {
+            return Err(crate::error::Error::InvalidParameter);
+        }
+        let seg_count =
+            segment_count(len, self.remote_mps).ok_or(crate::error::Error::InvalidParameter)?;
+        self.seg_count = seg_count;
+        self.seg_base = 0;
+        self.base_seq = self.next_seq;
+        self.send_seq = self.next_seq;
+        self.unacked = 0;
+        self.selective = None;
+        // A remote-busy condition persists across SDUs until the peer sends RR.
+        self.retransmission_deadline = None;
+        self.monitor_deadline = None;
+        self.stalled = false;
+        self.tx_counts = [0; SEQ_MODULUS as usize];
+        self.tx_active = true;
+        self.update_stall();
+        Ok(())
+    }
+
+    /// Selects the next frame to transmit.
+    ///
+    /// Control frames take priority over information frames. When there is
+    /// nothing to send, `None` is returned.
+    pub(crate) fn next_frame(&mut self, now: Instant, sdu: &[u8]) -> Option<ErtmTxFrame> {
+        if let Some(req_seq) = self.pending_srej.take() {
+            let final_bit = core::mem::take(&mut self.respond_poll);
+            return Some(ErtmTxFrame::S {
+                function: Supervisory::Srej,
+                req_seq,
+                poll: false,
+                final_bit,
+            });
+        }
+        if self.pending_rnr {
+            self.pending_rnr = false;
+            let final_bit = core::mem::take(&mut self.respond_poll);
+            return Some(ErtmTxFrame::S {
+                function: Supervisory::Rnr,
+                req_seq: self.rx_expected,
+                poll: false,
+                final_bit,
+            });
+        }
+        if self.pending_ack {
+            self.pending_ack = false;
+            let final_bit = core::mem::take(&mut self.respond_poll);
+            return Some(ErtmTxFrame::S {
+                function: Supervisory::Rr,
+                req_seq: self.rx_expected,
+                poll: false,
+                final_bit,
+            });
+        }
+
+        if !self.tx_active {
+            return None;
+        }
+
+        if let Some(seq) = self.selective.take() {
+            if distance(self.base_seq, seq) < self.unacked {
+                return self.build_i_frame(now, sdu, seq, false);
+            }
+        }
+
+        if self.remote_busy {
+            self.update_stall();
+            return None;
+        }
+
+        if self.send_seq != self.next_seq {
+            return self.build_i_frame(now, sdu, self.send_seq, true);
+        }
+
+        if usize::from(self.unacked) < usize::from(self.tx_window)
+            && usize::from(self.seg_base) + usize::from(self.unacked) < usize::from(self.seg_count)
+        {
+            return self.build_i_frame(now, sdu, self.next_seq, true);
+        }
+
+        self.update_stall();
+        None
+    }
+
+    fn build_i_frame(
+        &mut self,
+        now: Instant,
+        sdu: &[u8],
+        seq: u8,
+        advance: bool,
+    ) -> Option<ErtmTxFrame> {
+        let offset = distance(self.base_seq, seq);
+        if offset > self.unacked {
+            return None;
+        }
+        let seg_index = u32::from(self.seg_base) + u32::from(offset);
+        if seg_index >= u32::from(self.seg_count) {
+            return None;
+        }
+        let (sar, data_offset, data_len, sdu_length) =
+            segment_layout(sdu.len(), self.remote_mps, seg_index as u16)?;
+
+        let new = seq == self.next_seq && offset == self.unacked;
+        let count = self.tx_counts[usize::from(seq)].saturating_add(1);
+        self.tx_counts[usize::from(seq)] = count;
+
+        if new {
+            self.next_seq = seq.wrapping_add(1) & MAX_SEQ;
+            self.send_seq = self.next_seq;
+            self.unacked = self.unacked.saturating_add(1);
+        } else {
+            self.counters.retransmissions = self.counters.retransmissions.saturating_add(1);
+            if advance {
+                self.send_seq = seq.wrapping_add(1) & MAX_SEQ;
+            }
+        }
+
+        if self.retransmission_deadline.is_none() {
+            self.retransmission_deadline = Some(now.wrapping_add(self.retransmission_timeout));
+        }
+        if self.monitor_deadline.is_none() {
+            self.monitor_deadline = Some(now.wrapping_add(self.monitor_timeout));
+        }
+        self.update_stall();
+
+        Some(ErtmTxFrame::I {
+            seq,
+            req_seq: self.rx_expected,
+            sar,
+            data_offset,
+            data_len,
+            sdu_length,
+        })
+    }
+
+    fn update_stall(&mut self) {
+        let sent = u32::from(self.seg_base) + u32::from(self.unacked);
+        let unsent = self.tx_active && sent < u32::from(self.seg_count);
+        let window_full = unsent && usize::from(self.unacked) >= usize::from(self.tx_window);
+        let remote_busy = self.remote_busy && self.tx_active;
+        let stalled = self.tx_active && (window_full || remote_busy);
+        if stalled && !self.stalled {
+            self.counters.window_stalls = self.counters.window_stalls.saturating_add(1);
+        }
+        self.stalled = stalled;
+    }
+
+    /// Acknowledges every frame before `req_seq`.
+    ///
+    /// Returns `true` when the current transmit SDU is fully acknowledged.
+    fn acknowledge(&mut self, req_seq: u8, now: Instant) -> bool {
+        let count = distance(self.base_seq, req_seq);
+        if count > self.unacked {
+            self.counters.sequence_errors = self.counters.sequence_errors.saturating_add(1);
+            return false;
+        }
+        if count == 0 {
+            return false;
+        }
+
+        let mut seq = self.base_seq;
+        for _ in 0..count {
+            self.tx_counts[usize::from(seq)] = 0;
+            seq = seq.wrapping_add(1) & MAX_SEQ;
+        }
+
+        self.base_seq = req_seq;
+        self.unacked -= count;
+        self.seg_base = self.seg_base.saturating_add(u16::from(count));
+
+        if distance(self.base_seq, self.send_seq) >= self.unacked {
+            self.send_seq = self.next_seq;
+        }
+        if let Some(seq) = self.selective {
+            if distance(self.base_seq, seq) >= self.unacked {
+                self.selective = None;
+            }
+        }
+
+        if self.unacked == 0 {
+            self.retransmission_deadline = None;
+            self.monitor_deadline = None;
+        } else {
+            self.retransmission_deadline = Some(now.wrapping_add(self.retransmission_timeout));
+            self.monitor_deadline = Some(now.wrapping_add(self.monitor_timeout));
+        }
+
+        if self.tx_active && self.seg_base >= self.seg_count {
+            self.tx_active = false;
+            self.stalled = false;
+            return true;
+        }
+        false
+    }
+
+    /// Handles a retransmission or monitor timer expiry.
+    pub(crate) fn handle_timeout(&mut self, now: Instant) -> ErtmTimeout {
+        if self.unacked == 0 {
+            self.retransmission_deadline = None;
+            self.monitor_deadline = None;
+            return ErtmTimeout::None;
+        }
+        if !self.tx_active {
+            return ErtmTimeout::None;
+        }
+        if self
+            .monitor_deadline
+            .is_some_and(|deadline| Instant::reached(now, deadline))
+        {
+            self.counters.monitor_timeouts = self.counters.monitor_timeouts.saturating_add(1);
+            return ErtmTimeout::Fatal;
+        }
+        if !self
+            .retransmission_deadline
+            .is_some_and(|deadline| Instant::reached(now, deadline))
+        {
+            return ErtmTimeout::None;
+        }
+        if self.remote_busy {
+            self.retransmission_deadline = Some(now.wrapping_add(self.retransmission_timeout));
+            return ErtmTimeout::None;
+        }
+        if self.tx_counts[usize::from(self.base_seq)] >= self.max_transmit {
+            self.counters.max_transmit_exceeded =
+                self.counters.max_transmit_exceeded.saturating_add(1);
+            return ErtmTimeout::Fatal;
+        }
+
+        self.send_seq = self.base_seq;
+        self.retransmission_deadline = Some(now.wrapping_add(self.retransmission_timeout));
+        ErtmTimeout::Retransmit
+    }
+
+    /// Releases the transmit SDU after a controller flush.
+    pub(crate) fn flush(&mut self) -> ErtmFlush {
+        self.counters.flushes = self.counters.flushes.saturating_add(1);
+        let lost = (self.tx_active && self.unacked > 0).then(|| {
+            (
+                self.base_seq,
+                self.next_seq.wrapping_add(SEQ_MODULUS - 1) & MAX_SEQ,
+            )
+        });
+        let aborted = self.tx_active;
+
+        self.tx_active = false;
+        self.seg_count = 0;
+        self.seg_base = 0;
+        self.base_seq = self.next_seq;
+        self.send_seq = self.next_seq;
+        self.unacked = 0;
+        self.selective = None;
+        self.remote_busy = false;
+        self.retransmission_deadline = None;
+        self.monitor_deadline = None;
+        self.stalled = false;
+        self.tx_counts = [0; SEQ_MODULUS as usize];
+
+        ErtmFlush { lost, aborted }
+    }
+
+    /// Marks the receive buffer as consumed and acknowledges it on the next
+    /// opportunity.
+    pub(crate) fn rx_consumed(&mut self) {
+        self.pending_rnr = false;
+        self.pending_ack = true;
+    }
+
+    // ---- receive path ----
+
+    /// Begins reassembling an ERTM PDU.
+    pub(crate) fn begin_pdu(&mut self, header: &[u8; 4], info_len: usize, fcs_len: usize) {
+        self.rx_pdu = Some(RxPdu {
+            info_len,
+            fcs_len,
+            control: [0; 2],
+            control_len: 0,
+            decoded: None,
+            start_len: [0; 2],
+            fcs: [0; 2],
+            fcs_seen: 0,
+            crc: ertm::compute_fcs(header),
+            action: RxAction::Pending,
+            malformed: false,
+            needs_clear: false,
+            sdu_len_before: self.rx_sdu_len,
+            sdu_expected_before: self.rx_sdu_expected,
+        });
+    }
+
+    /// Consumes payload bytes of the current PDU.
+    ///
+    /// `offset` is the offset of the first byte within the PDU payload
+    /// (excluding the four-octet L2CAP header).
+    pub(crate) fn ingest<const N: usize>(
+        &mut self,
+        sdu: &mut Vec<u8, N>,
+        rx_ready: bool,
+        offset: usize,
+        bytes: &[u8],
+    ) {
+        let local_mps = self.local_mps;
+        let rx_window = self.rx_window;
+        let rx_expected = self.rx_expected;
+        let rx_sdu_len = self.rx_sdu_len;
+        let rx_sdu_expected = self.rx_sdu_expected;
+
+        let Some(pdu) = self.rx_pdu.as_mut() else {
+            return;
+        };
+
+        for (index, &byte) in bytes.iter().enumerate() {
+            let position = offset + index;
+            let info_end = 2 + pdu.info_len;
+            let fcs_end = info_end + pdu.fcs_len;
+
+            if position < 2 {
+                pdu.control[position] = byte;
+                pdu.crc = ertm::update_fcs(pdu.crc, byte);
+                pdu.control_len += 1;
+                if pdu.control_len == 2 {
+                    decide(
+                        pdu,
+                        rx_ready,
+                        local_mps,
+                        rx_window,
+                        rx_expected,
+                        rx_sdu_len,
+                        rx_sdu_expected,
+                    );
+                    if pdu.action == RxAction::Deliver && pdu.needs_clear {
+                        sdu.clear();
+                        self.rx_sdu_len = 0;
+                        pdu.needs_clear = false;
+                    }
+                }
+            } else if position < info_end {
+                pdu.crc = ertm::update_fcs(pdu.crc, byte);
+                if pdu.action == RxAction::Deliver {
+                    push_info(
+                        pdu,
+                        sdu,
+                        position - 2,
+                        byte,
+                        &mut self.rx_sdu_len,
+                        &mut self.rx_sdu_expected,
+                    );
+                }
+            } else if position < fcs_end {
+                if usize::from(pdu.fcs_seen) < pdu.fcs.len() {
+                    pdu.fcs[usize::from(pdu.fcs_seen)] = byte;
+                }
+                pdu.fcs_seen = pdu.fcs_seen.saturating_add(1);
+            } else {
+                pdu.malformed = true;
+            }
+        }
+    }
+
+    /// Completes the current PDU, validating the FCS and updating reliability
+    /// state.
+    pub(crate) fn finish_pdu<const N: usize>(
+        &mut self,
+        sdu: &mut Vec<u8, N>,
+        now: Instant,
+    ) -> ErtmRxResult {
+        let Some(pdu) = self.rx_pdu.take() else {
+            return ErtmRxResult::default();
+        };
+
+        if pdu.fcs_len > 0
+            && (usize::from(pdu.fcs_seen) != pdu.fcs_len || pdu.crc != u16::from_le_bytes(pdu.fcs))
+        {
+            self.rollback(sdu, &pdu);
+            self.counters.fcs_errors = self.counters.fcs_errors.saturating_add(1);
+            return ErtmRxResult::default();
+        }
+
+        let Some(control) = pdu.decoded else {
+            self.rollback(sdu, &pdu);
+            self.counters.sequence_errors = self.counters.sequence_errors.saturating_add(1);
+            return ErtmRxResult::default();
+        };
+
+        if pdu.malformed {
+            if pdu.action == RxAction::Deliver {
+                self.rollback(sdu, &pdu);
+            }
+            self.counters.sequence_errors = self.counters.sequence_errors.saturating_add(1);
+            if matches!(control, Control::I { .. }) {
+                self.pending_ack = true;
+            }
+            return ErtmRxResult::default();
+        }
+
+        let req_seq = match control {
+            Control::I { req_seq, .. } | Control::S { req_seq, .. } => req_seq,
+        };
+        let tx_complete = self.acknowledge(req_seq, now);
+        let mut result = ErtmRxResult {
+            data: false,
+            tx_complete,
+        };
+
+        match pdu.action {
+            RxAction::Deliver => {
+                let Control::I { sar, tx_seq, .. } = control else {
+                    return result;
+                };
+                let complete = match sar {
+                    Sar::Complete => {
+                        self.rx_sdu_len = pdu.info_len;
+                        self.rx_sdu_expected = None;
+                        true
+                    }
+                    Sar::Start | Sar::Continue => false,
+                    Sar::End => {
+                        if self
+                            .rx_sdu_expected
+                            .is_some_and(|expected| self.rx_sdu_len == expected)
+                        {
+                            self.rx_sdu_expected = None;
+                            true
+                        } else {
+                            self.rollback(sdu, &pdu);
+                            self.counters.sequence_errors =
+                                self.counters.sequence_errors.saturating_add(1);
+                            false
+                        }
+                    }
+                };
+
+                self.rx_expected = tx_seq.wrapping_add(1) & MAX_SEQ;
+                self.pending_ack = true;
+                if complete {
+                    self.rx_sdu_len = 0;
+                    result.data = true;
+                }
+
+                if let Some(highest) = self.rx_highest {
+                    if distance(self.rx_expected, highest) < self.rx_window {
+                        self.pending_srej = Some(self.rx_expected);
+                    } else {
+                        self.rx_highest = None;
+                    }
+                }
+            }
+            RxAction::OutOfOrder => {
+                let Control::I { tx_seq, .. } = control else {
+                    return result;
+                };
+                let ahead = distance(self.rx_expected, tx_seq);
+                match self.rx_highest {
+                    Some(highest) if distance(self.rx_expected, highest) >= ahead => {}
+                    _ => self.rx_highest = Some(tx_seq),
+                }
+                self.pending_srej = Some(self.rx_expected);
+            }
+            RxAction::Duplicate => {
+                self.pending_ack = true;
+            }
+            RxAction::RemoteBusy => {
+                self.pending_rnr = true;
+            }
+            RxAction::Supervisory => {
+                let Control::S { function, poll, .. } = control else {
+                    return result;
+                };
+                match function {
+                    Supervisory::Rr => self.remote_busy = false,
+                    Supervisory::Rnr => {
+                        self.remote_busy = true;
+                        if self.unacked > 0 {
+                            self.send_seq = self.base_seq;
+                        }
+                    }
+                    Supervisory::Rej => {
+                        self.remote_busy = false;
+                        if self.unacked > 0 {
+                            self.send_seq = self.base_seq;
+                            self.retransmission_deadline =
+                                Some(now.wrapping_add(self.retransmission_timeout));
+                        }
+                    }
+                    Supervisory::Srej => {
+                        self.remote_busy = false;
+                        if distance(self.base_seq, req_seq) < self.unacked {
+                            self.selective = Some(req_seq);
+                        } else {
+                            self.counters.sequence_errors =
+                                self.counters.sequence_errors.saturating_add(1);
+                        }
+                    }
+                }
+                if poll {
+                    self.pending_ack = true;
+                    self.respond_poll = true;
+                }
+            }
+            RxAction::Pending | RxAction::Discard => {}
+        }
+
+        if self.unacked > 0 {
+            self.monitor_deadline = Some(now.wrapping_add(self.monitor_timeout));
+        }
+        self.update_stall();
+        result
+    }
+
+    /// Abandons a partially received PDU and restores the reassembly state.
+    pub(crate) fn abort_pdu<const N: usize>(&mut self, sdu: &mut Vec<u8, N>) {
+        if let Some(pdu) = self.rx_pdu.take() {
+            self.rollback(sdu, &pdu);
+        }
+    }
+
+    fn rollback<const N: usize>(&mut self, sdu: &mut Vec<u8, N>, pdu: &RxPdu) {
+        sdu.truncate(pdu.sdu_len_before);
+        self.rx_sdu_len = pdu.sdu_len_before;
+        self.rx_sdu_expected = pdu.sdu_expected_before;
+    }
+}
+
+/// Selects the receive action for a frame once its control field is known.
+fn decide(
+    pdu: &mut RxPdu,
+    rx_ready: bool,
+    local_mps: u16,
+    rx_window: u8,
+    rx_expected: u8,
+    rx_sdu_len: usize,
+    rx_sdu_expected: Option<usize>,
+) {
+    let control = Control::decode(u16::from_le_bytes(pdu.control));
+    pdu.decoded = Some(control);
+
+    match control {
+        Control::S { .. } => {
+            if pdu.info_len == 0 {
+                pdu.action = RxAction::Supervisory;
+            } else {
+                pdu.malformed = true;
+                pdu.action = RxAction::Discard;
+            }
+        }
+        Control::I { sar, tx_seq, .. } => {
+            let shape_valid = pdu.info_len <= usize::from(local_mps)
+                && match sar {
+                    Sar::Complete => true,
+                    Sar::Start => local_mps >= 2 && pdu.info_len == usize::from(local_mps),
+                    Sar::Continue => pdu.info_len == usize::from(local_mps),
+                    Sar::End => pdu.info_len > 0,
+                };
+
+            let offset = distance(rx_expected, tx_seq);
+            if offset == 0 {
+                let state_valid = match sar {
+                    Sar::Complete | Sar::Start => rx_sdu_expected.is_none(),
+                    Sar::Continue => rx_sdu_expected
+                        .is_some_and(|expected| rx_sdu_len + pdu.info_len <= expected),
+                    Sar::End => rx_sdu_expected
+                        .is_some_and(|expected| rx_sdu_len + pdu.info_len == expected),
+                };
+                if !shape_valid || !state_valid {
+                    pdu.malformed = true;
+                    pdu.action = RxAction::Discard;
+                    return;
+                }
+                if rx_ready {
+                    pdu.action = RxAction::RemoteBusy;
+                } else {
+                    pdu.action = RxAction::Deliver;
+                    pdu.needs_clear = matches!(sar, Sar::Complete | Sar::Start);
+                }
+            } else if offset < rx_window {
+                // Out-of-order frames are discarded and selectively rejected.
+                // Reassembly constraints depend on the missing frames, so only
+                // the frame shape is validated here.
+                if !shape_valid {
+                    pdu.malformed = true;
+                    pdu.action = RxAction::Discard;
+                    return;
+                }
+                pdu.action = RxAction::OutOfOrder;
+            } else {
+                pdu.action = RxAction::Duplicate;
+            }
+        }
+    }
+}
+
+/// Appends one information byte to the receive SDU.
+fn push_info<const N: usize>(
+    pdu: &mut RxPdu,
+    sdu: &mut Vec<u8, N>,
+    info_offset: usize,
+    byte: u8,
+    rx_sdu_len: &mut usize,
+    rx_sdu_expected: &mut Option<usize>,
+) {
+    let Some(Control::I { sar, .. }) = pdu.decoded else {
+        pdu.malformed = true;
+        pdu.action = RxAction::Discard;
+        return;
+    };
+
+    if sar == Sar::Start && info_offset < 2 {
+        pdu.start_len[info_offset] = byte;
+        if info_offset == 1 {
+            let expected = usize::from(u16::from_le_bytes(pdu.start_len));
+            let data_len = pdu.info_len.saturating_sub(2);
+            if expected <= data_len || expected > sdu.capacity() || rx_sdu_expected.is_some() {
+                pdu.malformed = true;
+                pdu.action = RxAction::Discard;
+                return;
+            }
+            *rx_sdu_len = 0;
+            *rx_sdu_expected = Some(expected);
+        }
+        return;
+    }
+
+    if sdu.push(byte).is_err() {
+        pdu.malformed = true;
+        pdu.action = RxAction::Discard;
+        return;
+    }
+    *rx_sdu_len += 1;
+}
+
+/// Returns the number of I-frames required to carry `sdu_len` octets.
+pub(crate) fn segment_count(sdu_len: usize, mps: u16) -> Option<u16> {
+    let mps = usize::from(mps);
+    if sdu_len > usize::from(u16::MAX) || mps == 0 {
+        return None;
+    }
+    if sdu_len <= mps {
+        return Some(1);
+    }
+    if mps < 2 {
+        return None;
+    }
+    let first = mps - 2;
+    let remaining = sdu_len - first;
+    let continuations = remaining.div_ceil(mps);
+    let total = 1 + continuations;
+    u16::try_from(total).ok()
+}
+
+/// Returns the SAR value and payload range for one segment.
+///
+/// The returned tuple is `(SAR, data offset in the SDU, data length, SDU length
+/// prefix)`. A Start frame carries the two-octet SDU length followed by
+/// `MPS - 2` data octets; Continue frames carry `MPS`; the End frame carries the
+/// remainder.
+fn segment_layout(
+    sdu_len: usize,
+    mps: u16,
+    index: u16,
+) -> Option<(Sar, usize, usize, Option<u16>)> {
+    let mps = usize::from(mps);
+    if mps == 0 || sdu_len > usize::from(u16::MAX) {
+        return None;
+    }
+    if sdu_len <= mps {
+        return (index == 0).then_some((Sar::Complete, 0, sdu_len, None));
+    }
+    if mps < 2 {
+        return None;
+    }
+
+    if index == 0 {
+        return Some((Sar::Start, 0, mps - 2, Some(sdu_len as u16)));
+    }
+
+    let start = mps - 2;
+    let offset = start + (usize::from(index) - 1) * mps;
+    if offset >= sdu_len {
+        return None;
+    }
+    let end = (offset + mps).min(sdu_len);
+    let sar = if end == sdu_len {
+        Sar::End
+    } else {
+        Sar::Continue
+    };
+    Some((sar, offset, end - offset, None))
+}
+
+/// Writes a slice of an encoded ERTM frame into `out` and returns the number of
+/// bytes written.
+pub(crate) fn write_frame(
+    frame: &ErtmTxFrame,
+    cid: u16,
+    fcs: bool,
+    sdu: &[u8],
+    offset: usize,
+    out: &mut [u8],
+) -> usize {
+    let total = frame.encoded_len(fcs);
+    if offset >= total || out.is_empty() {
+        return 0;
+    }
+    let len = out.len().min(total - offset);
+    let info_len = frame.information_len();
+    let fcs_start = 4 + 2 + info_len;
+
+    let crc = if fcs && offset + len > fcs_start {
+        let mut crc = 0u16;
+        for position in 0..fcs_start {
+            crc = ertm::update_fcs(crc, frame_byte(frame, cid, fcs, sdu, position));
+        }
+        Some(crc)
+    } else {
+        None
+    };
+
+    for (index, slot) in out[..len].iter_mut().enumerate() {
+        let position = offset + index;
+        *slot = if position < fcs_start {
+            frame_byte(frame, cid, fcs, sdu, position)
+        } else {
+            crc.unwrap_or(0).to_le_bytes()[position - fcs_start]
+        };
+    }
+    len
+}
+
+fn frame_byte(frame: &ErtmTxFrame, cid: u16, fcs: bool, sdu: &[u8], position: usize) -> u8 {
+    let info_len = frame.information_len();
+    let length = (2 + info_len + if fcs { 2 } else { 0 }) as u16;
+    let length = length.to_le_bytes();
+    let cid = cid.to_le_bytes();
+
+    match position {
+        0 => length[0],
+        1 => length[1],
+        2 => cid[0],
+        3 => cid[1],
+        4 | 5 => {
+            let control = match *frame {
+                ErtmTxFrame::I {
+                    seq, req_seq, sar, ..
+                } => Control::I {
+                    sar,
+                    req_seq,
+                    tx_seq: seq,
+                    final_bit: false,
+                },
+                ErtmTxFrame::S {
+                    function,
+                    req_seq,
+                    poll,
+                    final_bit,
+                } => Control::S {
+                    function,
+                    req_seq,
+                    poll,
+                    final_bit,
+                },
+            };
+            let control = control.encode().unwrap_or(0).to_le_bytes();
+            control[position - 4]
+        }
+        _ => {
+            let info_offset = position - 6;
+            match *frame {
+                ErtmTxFrame::I {
+                    data_offset,
+                    data_len,
+                    sdu_length,
+                    ..
+                } => {
+                    let prefix = sdu_length.map(u16::to_le_bytes);
+                    if let Some(prefix) = prefix {
+                        if info_offset < 2 {
+                            return prefix[info_offset];
+                        }
+                        let data_offset_in_info = info_offset - 2;
+                        if data_offset_in_info < data_len {
+                            return sdu[data_offset + data_offset_in_info];
+                        }
+                    } else if info_offset < data_len {
+                        return sdu[data_offset + info_offset];
+                    }
+                    0
+                }
+                ErtmTxFrame::S { .. } => 0,
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn segmentation_matches_the_codec_iterator() {
+        let sdu = [0u8; 1200];
+        for len in [0usize, 1, 10, 31, 32, 33, 100, 671, 672, 673, 1200] {
+            for mps in [2u16, 3, 10, 30, 64, 672] {
+                let count = segment_count(len, mps).unwrap();
+                let mut index = 0u16;
+                for segment in ertm::SduSegments::new(&sdu[..len], mps).unwrap() {
+                    let (sar, offset, data_len, sdu_length) =
+                        segment_layout(len, mps, index).unwrap();
+                    assert_eq!(sar, segment.sar, "len {len} mps {mps} index {index}");
+                    assert_eq!(data_len, segment.data.len(), "len {len} mps {mps}");
+                    assert_eq!(sdu_length, segment.sdu_length, "len {len} mps {mps}");
+                    assert_eq!(
+                        &sdu[offset..offset + data_len],
+                        segment.data,
+                        "len {len} mps {mps} index {index}"
+                    );
+                    index += 1;
+                }
+                assert_eq!(
+                    usize::from(count),
+                    usize::from(index),
+                    "len {len} mps {mps}"
+                );
+                assert!(segment_layout(len, mps, index).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn frame_bytes_match_the_codec_encoder() {
+        let sdu = [0x11u8; 40];
+        let frame = ErtmTxFrame::I {
+            seq: 7,
+            req_seq: 3,
+            sar: Sar::Start,
+            data_offset: 0,
+            data_len: 8,
+            sdu_length: Some(40),
+        };
+        let mut encoded = [0u8; 32];
+        let len = write_frame(&frame, 0x0040, true, &sdu, 0, &mut encoded);
+        assert_eq!(len, frame.encoded_len(true));
+        let decoded = ertm::Frame::decode(&encoded[..len], true).unwrap();
+        assert_eq!(
+            decoded.control,
+            Control::I {
+                sar: Sar::Start,
+                req_seq: 3,
+                tx_seq: 7,
+                final_bit: false,
+            }
+        );
+        assert_eq!(decoded.information.len(), 10);
+    }
+
+    #[test]
+    fn sequence_arithmetic_wraps_at_sixty_four() {
+        assert_eq!(distance(63, 0), 1);
+        assert_eq!(distance(0, 63), 63);
+        assert_eq!(distance(10, 10), 0);
+    }
+}

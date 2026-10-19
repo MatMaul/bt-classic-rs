@@ -23,7 +23,7 @@ use crate::hci::{
     event::{self, HciEvent, InquiryResult},
 };
 use crate::l2cap::{
-    ChannelId, ChannelInfo, ConnectionResult, DEFAULT_MTU, Effects as L2capEffects,
+    ChannelId, ChannelInfo, ConnectionResult, DEFAULT_MTU, Effects as L2capEffects, ErtmCounters,
     L2capChannelParams, L2capEvent, L2capState, PsmPolicy,
 };
 use crate::sdp::{
@@ -733,7 +733,7 @@ impl<
             });
         }
 
-        let tx = self.l2cap.poll_tx(out, max)?;
+        let tx = self.l2cap.poll_tx(out, max, self.now)?;
         self.note_acl_sent(tx.handle);
         if let Some(cid) = tx.completed {
             self.push_event(EventMeta::L2capTxReady { cid });
@@ -1542,7 +1542,8 @@ impl<
     /// Queues an SDU on an open channel.
     ///
     /// Returns [`Error::WouldBlock`] while the previous SDU is still being
-    /// segmented. [`Event::L2capTxReady`] reports that the buffer is free again.
+    /// segmented (Basic mode) or acknowledged (ERTM).
+    /// [`Event::L2capTxReady`] reports that the buffer is free again.
     pub fn l2cap_send(&mut self, cid: ChannelId, data: &[u8]) -> Result<(), Error> {
         self.require_ready()?;
         self.l2cap.send(cid, data)
@@ -1573,6 +1574,17 @@ impl<
     /// Returns the number of malformed or out-of-sequence L2CAP PDUs observed.
     pub const fn l2cap_protocol_errors(&self) -> u32 {
         self.l2cap.protocol_errors()
+    }
+
+    /// Returns the ERTM reliability counters for `cid`.
+    pub fn l2cap_ertm_counters(&self, cid: ChannelId) -> Option<ErtmCounters> {
+        self.l2cap.ertm_counters(cid)
+    }
+
+    /// Returns ERTM reliability counters accumulated across all channels,
+    /// including channels that have been torn down.
+    pub fn l2cap_ertm_totals(&self) -> ErtmCounters {
+        self.l2cap.ertm_totals()
     }
 
     // ---- SDP requests ----
@@ -1796,6 +1808,19 @@ impl<
                 }
                 L2capEvent::RxOverrun { handle, cid } => {
                     let _ = self.push_event(EventMeta::RxOverrun { handle, cid });
+                }
+                L2capEvent::ErtmFlush {
+                    handle,
+                    cid,
+                    first_seq,
+                    last_seq,
+                } => {
+                    let _ = self.push_event(EventMeta::L2capFlush {
+                        handle,
+                        cid,
+                        first_seq,
+                        last_seq,
+                    });
                 }
                 L2capEvent::SecurityRequired {
                     handle,
@@ -3216,6 +3241,12 @@ enum EventMeta {
         handle: ConnHandle,
         cid: Option<ChannelId>,
     },
+    L2capFlush {
+        handle: ConnHandle,
+        cid: ChannelId,
+        first_seq: u8,
+        last_seq: u8,
+    },
     LinkKeyRequest {
         addr: BdAddr,
     },
@@ -3337,6 +3368,17 @@ impl EventMeta {
             }),
             Self::L2capTxReady { cid } => Some(Event::L2capTxReady { cid }),
             Self::RxOverrun { handle, cid } => Some(Event::RxOverrun { handle, cid }),
+            Self::L2capFlush {
+                handle,
+                cid,
+                first_seq,
+                last_seq,
+            } => Some(Event::L2capFlush {
+                handle,
+                cid,
+                first_seq,
+                last_seq,
+            }),
             Self::LinkKeyRequest { addr } => Some(Event::LinkKeyRequest { addr }),
             Self::LinkKeyNotification {
                 addr,

@@ -79,8 +79,8 @@ pub use l2cap::{
     ERTM_DEFAULT_MONITOR_TIMEOUT, ERTM_DEFAULT_MPS, ERTM_DEFAULT_RETRANSMISSION_TIMEOUT,
     ERTM_DEFAULT_TX_WINDOW, ERTM_MAX_MONITOR_TIMEOUT, ERTM_MAX_RETRANSMISSION_TIMEOUT,
     ERTM_MAX_TX_WINDOW, ERTM_MIN_MONITOR_TIMEOUT, ERTM_MIN_RETRANSMISSION_TIMEOUT,
-    ERTM_MIN_TX_WINDOW, ErtmParams, L2capChannelParams, L2capMode, L2capModeMask, MIN_DYNAMIC_CID,
-    MIN_MTU, PsmPolicy, SIGNALING_CID,
+    ERTM_MIN_TX_WINDOW, ErtmCounters, ErtmParams, L2capChannelParams, L2capMode, L2capModeMask,
+    MIN_DYNAMIC_CID, MIN_MTU, PsmPolicy, SIGNALING_CID,
 };
 pub use sdp::{
     Attribute, AttributeList, AttributeLists, AttributeRange, Element, ElementIter, ElementType,

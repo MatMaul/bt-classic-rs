@@ -6,12 +6,13 @@
 
 use heapless::{Deque, Vec};
 
+use super::reliability::{self, ErtmChannel, ErtmRxResult, ErtmTimeout, ErtmTxFrame};
 use super::signal::{
     self, Command, CommandIter, MAX_PDU, code, config_result, extended_features, info_result,
     info_type, option,
 };
 use super::{
-    ChannelId, ChannelInfo, ChannelState, ConnectionResult, DEFAULT_MTU, ErtmParams,
+    ChannelId, ChannelInfo, ChannelState, ConnectionResult, DEFAULT_MTU, ErtmCounters, ErtmParams,
     L2capChannelParams, L2capMode, L2capModeMask, MIN_DYNAMIC_CID, MIN_MTU, PsmPolicy,
     SIGNALING_CID,
 };
@@ -59,6 +60,12 @@ pub(crate) enum L2capEvent {
     RxOverrun {
         handle: ConnHandle,
         cid: Option<ChannelId>,
+    },
+    ErtmFlush {
+        handle: ConnHandle,
+        cid: ChannelId,
+        first_seq: u8,
+        last_seq: u8,
     },
     SecurityRequired {
         handle: ConnHandle,
@@ -128,6 +135,7 @@ struct SignalPdu {
 enum TxSource {
     Signal,
     Channel(usize),
+    Ertm { index: usize, frame: ErtmTxFrame },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -142,6 +150,7 @@ enum RxTarget {
     None,
     Signaling,
     Channel(usize),
+    Ertm(usize),
     Discard,
 }
 
@@ -240,6 +249,7 @@ struct Channel<const L2CAP_MTU: usize> {
     remote_mtu: Option<u16>,
     remote_mode: Option<L2capMode>,
     remote_ertm: Option<ErtmParams>,
+    ertm: Option<ErtmChannel>,
     rx_buf: Vec<u8, L2CAP_MTU>,
     rx_ready: bool,
     tx_buf: Vec<u8, L2CAP_MTU>,
@@ -277,6 +287,7 @@ impl<const L2CAP_MTU: usize> Channel<L2CAP_MTU> {
             remote_mtu: None,
             remote_mode: None,
             remote_ertm: None,
+            ertm: None,
             rx_buf: Vec::new(),
             rx_ready: false,
             tx_buf: Vec::new(),
@@ -303,6 +314,8 @@ impl<const L2CAP_MTU: usize> Channel<L2CAP_MTU> {
             flush_timeout: self.params.flush_timeout,
             ertm: self.mode.is_ertm().then_some(self.params.ertm),
             remote_ertm: self.remote_ertm,
+            ertm_stalled: self.ertm.as_ref().is_some_and(ErtmChannel::stalled),
+            ertm_counters: self.ertm.as_ref().map(ErtmChannel::counters),
         }
     }
 
@@ -325,6 +338,7 @@ pub(crate) struct L2capState<
     next_cid: u16,
     rtx: Duration,
     protocol_errors: u32,
+    removed_ertm: ErtmCounters,
 }
 
 impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: usize>
@@ -340,6 +354,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             next_cid: MIN_DYNAMIC_CID,
             rtx,
             protocol_errors: 0,
+            removed_ertm: ErtmCounters::default(),
         }
     }
 
@@ -699,14 +714,6 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         if channel.state != ChannelState::Open {
             return Err(Error::UnexpectedEvent);
         }
-        // ERTM framing is introduced in M7.2/M7.3. Refusing here prevents a
-        // Basic-mode PDU from being emitted on a negotiated ERTM channel.
-        if channel.mode.is_ertm() {
-            return Err(Error::Unsupported);
-        }
-        if channel.tx_pending {
-            return Err(Error::WouldBlock);
-        }
         if data.len() > L2CAP_MTU {
             return Err(Error::BufferTooSmall);
         }
@@ -716,12 +723,34 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             return Err(Error::InvalidParameter);
         }
 
-        channel.tx_buf.clear();
-        channel
-            .tx_buf
+        let Channel {
+            ertm,
+            tx_buf,
+            tx_pending,
+            mode,
+            ..
+        } = channel;
+        if mode.is_ertm() {
+            let ertm = ertm.as_mut().ok_or(Error::UnexpectedEvent)?;
+            if ertm.tx_active() {
+                return Err(Error::WouldBlock);
+            }
+            ertm.start_sdu(data.len())?;
+            tx_buf.clear();
+            tx_buf
+                .extend_from_slice(data)
+                .map_err(|_| Error::BufferTooSmall)?;
+            return Ok(());
+        }
+
+        if *tx_pending {
+            return Err(Error::WouldBlock);
+        }
+        tx_buf.clear();
+        tx_buf
             .extend_from_slice(data)
             .map_err(|_| Error::BufferTooSmall)?;
-        channel.tx_pending = true;
+        *tx_pending = true;
         Ok(())
     }
 
@@ -789,6 +818,26 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         self.protocol_errors
     }
 
+    /// Returns the reliability counters for `cid`, if it is an ERTM channel.
+    pub(crate) fn ertm_counters(&self, cid: ChannelId) -> Option<ErtmCounters> {
+        self.channel_index(cid.raw())
+            .and_then(|index| self.channels[index].as_ref())
+            .and_then(|channel| channel.ertm.as_ref())
+            .map(ErtmChannel::counters)
+    }
+
+    /// Returns reliability counters accumulated across all channels, including
+    /// channels that have been torn down.
+    pub(crate) fn ertm_totals(&self) -> ErtmCounters {
+        let mut totals = self.removed_ertm;
+        for channel in self.channels.iter().flatten() {
+            if let Some(ertm) = channel.ertm.as_ref() {
+                totals.accumulate(ertm.counters());
+            }
+        }
+        totals
+    }
+
     /// Marks a received SDU as consumed by the application.
     pub(crate) fn mark_rx_consumed(&mut self, cid: ChannelId) {
         if let Some(channel) = self
@@ -796,6 +845,9 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             .and_then(|index| self.channels[index].as_mut())
         {
             channel.rx_ready = false;
+            if let Some(ertm) = channel.ertm.as_mut() {
+                ertm.rx_consumed();
+            }
         }
     }
 
@@ -813,6 +865,9 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             .and_then(|index| self.channels[index].as_mut())
         {
             channel.rx_ready = false;
+            if let Some(ertm) = channel.ertm.as_mut() {
+                ertm.rx_consumed();
+            }
         }
     }
 
@@ -821,6 +876,36 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         self.channel_index(cid.raw())
             .and_then(|index| self.channels[index].as_ref())
             .map(|channel| channel.rx_buf.as_slice())
+    }
+
+    /// Resets the connection-level reassembly state, rolling back a partial
+    /// ERTM PDU if one was in progress.
+    fn reset_rx_pdu(&mut self, conn_index: usize) -> Result<(), Error> {
+        let target = self
+            .connections
+            .get(conn_index)
+            .and_then(Option::as_ref)
+            .map_or(RxTarget::None, |conn| conn.rx.target);
+        self.connections
+            .get_mut(conn_index)
+            .and_then(Option::as_mut)
+            .ok_or(Error::NotFound)?
+            .rx
+            .reset();
+        self.abort_ertm_rx(target);
+        Ok(())
+    }
+
+    /// Discards a partial ERTM PDU and restores the SDU reassembly snapshot.
+    fn abort_ertm_rx(&mut self, target: RxTarget) {
+        if let RxTarget::Ertm(index) = target {
+            if let Some(channel) = self.channels[index].as_mut() {
+                let Channel { ertm, rx_buf, .. } = channel;
+                if let Some(ertm) = ertm.as_mut() {
+                    ertm.abort_pdu(rx_buf);
+                }
+            }
+        }
     }
 
     // ---- ingress ----
@@ -837,16 +922,23 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         let mut effects = Effects::new();
 
         if pb.is_first() {
-            {
+            let abandoned = {
                 let conn = self.connections[conn_index]
                     .as_mut()
                     .ok_or(Error::NotFound)?;
+                let abandoned = if conn.rx.active {
+                    conn.rx.target
+                } else {
+                    RxTarget::None
+                };
                 if conn.rx.active {
                     conn.rx.reset();
                     self.protocol_errors = self.protocol_errors.saturating_add(1);
                 }
                 conn.rx.start();
-            }
+                abandoned
+            };
+            self.abort_ertm_rx(abandoned);
         } else if !self.connections[conn_index]
             .as_ref()
             .is_some_and(|conn| conn.rx.active)
@@ -869,11 +961,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             let take = (signal::HEADER_LEN - header_len).min(data.len() - offset);
             if take == 0 {
                 if complete {
-                    self.connections[conn_index]
-                        .as_mut()
-                        .ok_or(Error::NotFound)?
-                        .rx
-                        .reset();
+                    self.reset_rx_pdu(conn_index)?;
                     self.protocol_errors = self.protocol_errors.saturating_add(1);
                     return Err(Error::Malformed);
                 }
@@ -893,11 +981,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
 
             if header_len + take < signal::HEADER_LEN {
                 if complete {
-                    self.connections[conn_index]
-                        .as_mut()
-                        .ok_or(Error::NotFound)?
-                        .rx
-                        .reset();
+                    self.reset_rx_pdu(conn_index)?;
                     self.protocol_errors = self.protocol_errors.saturating_add(1);
                     return Err(Error::Malformed);
                 }
@@ -926,14 +1010,21 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                     emit(&mut effects, L2capEvent::RxOverrun { handle, cid: None });
                 }
             } else if let Some(index) = self.channel_index(cid) {
-                let (channel_handle, state, mode, busy, capacity) = {
+                let (channel_handle, state, mode, busy, capacity, local_mps, fcs) = {
                     let channel = self.channels[index].as_ref().ok_or(Error::NotFound)?;
+                    let (local_mps, fcs) = channel
+                        .ertm
+                        .as_ref()
+                        .map(|ertm| (ertm.local_mps(), ertm.rx_fcs()))
+                        .unwrap_or((channel.params.ertm.mps, channel.params.ertm.fcs));
                     (
                         channel.handle,
                         channel.state,
                         channel.mode,
                         channel.rx_ready,
                         usize::from(channel.local_mtu).min(L2CAP_MTU),
+                        local_mps,
+                        fcs,
                     )
                 };
 
@@ -950,10 +1041,30 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                     self.protocol_errors = self.protocol_errors.saturating_add(1);
                     close_channel = Some(index);
                 } else if mode.is_ertm() {
-                    // ERTM frame handling is introduced in M7.2. Discard the
-                    // PDU instead of treating the control field as Basic-mode
-                    // payload.
-                    self.protocol_errors = self.protocol_errors.saturating_add(1);
+                    let fcs_len = if fcs { 2 } else { 0 };
+                    if length < 2 + fcs_len || length - 2 - fcs_len > usize::from(local_mps) {
+                        self.protocol_errors = self.protocol_errors.saturating_add(1);
+                        emit(
+                            &mut effects,
+                            L2capEvent::RxOverrun {
+                                handle,
+                                cid: ChannelId::new(cid),
+                            },
+                        );
+                    } else {
+                        let info_len = length - 2 - fcs_len;
+                        let header = self.connections[conn_index]
+                            .as_ref()
+                            .ok_or(Error::NotFound)?
+                            .rx
+                            .header;
+                        if let Some(channel) = self.channels[index].as_mut() {
+                            if let Some(ertm) = channel.ertm.as_mut() {
+                                ertm.begin_pdu(&header, info_len, fcs_len);
+                                target = RxTarget::Ertm(index);
+                            }
+                        }
+                    }
                 } else if busy || length > capacity {
                     self.protocol_errors = self.protocol_errors.saturating_add(1);
                     emit(
@@ -999,6 +1110,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                         channel.rx_buf.clear();
                     }
                 }
+                RxTarget::Ertm(_) => {}
                 RxTarget::None | RxTarget::Discard => {}
             }
 
@@ -1021,11 +1133,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             }
             if offset >= data.len() {
                 if complete {
-                    self.connections[conn_index]
-                        .as_mut()
-                        .ok_or(Error::NotFound)?
-                        .rx
-                        .reset();
+                    self.reset_rx_pdu(conn_index)?;
                     self.protocol_errors = self.protocol_errors.saturating_add(1);
                     return Err(Error::Malformed);
                 }
@@ -1048,6 +1156,26 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                         let _ = channel
                             .rx_buf
                             .extend_from_slice(&data[offset..offset + count]);
+                    }
+                    self.connections[conn_index]
+                        .as_mut()
+                        .ok_or(Error::NotFound)?
+                        .rx
+                        .received += count;
+                }
+                RxTarget::Ertm(index) => {
+                    let payload_offset = received.saturating_sub(signal::HEADER_LEN);
+                    if let Some(channel) = self.channels[index].as_mut() {
+                        let ready = channel.rx_ready;
+                        let Channel { ertm, rx_buf, .. } = channel;
+                        if let Some(ertm) = ertm.as_mut() {
+                            ertm.ingest(
+                                rx_buf,
+                                ready,
+                                payload_offset,
+                                &data[offset..offset + count],
+                            );
+                        }
                     }
                     self.connections[conn_index]
                         .as_mut()
@@ -1109,6 +1237,37 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                     }
                 }
             }
+            RxTarget::Ertm(index) => {
+                let mut result = ErtmRxResult::default();
+                let mut cid = None;
+                if let Some(channel) = self.channels[index].as_mut() {
+                    cid = Some(ChannelId::from_raw(channel.local_cid));
+                    let Channel {
+                        ertm,
+                        rx_buf,
+                        tx_buf,
+                        rx_ready,
+                        ..
+                    } = channel;
+                    if let Some(ertm) = ertm.as_mut() {
+                        result = ertm.finish_pdu(rx_buf, now);
+                    }
+                    if result.tx_complete {
+                        tx_buf.clear();
+                    }
+                    if result.data && !*rx_ready {
+                        *rx_ready = true;
+                    }
+                }
+                if let Some(cid) = cid {
+                    if result.data {
+                        emit(&mut effects, L2capEvent::Data { handle, cid });
+                    }
+                    if result.tx_complete {
+                        emit(&mut effects, L2capEvent::TxReady { cid });
+                    }
+                }
+            }
             RxTarget::None | RxTarget::Discard => {}
         }
 
@@ -1127,7 +1286,18 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
     pub(crate) fn next_deadline(&self) -> Option<Instant> {
         let mut deadline = None;
         for channel in self.channels.iter().flatten() {
-            if let Some(channel_deadline) = channel.deadline {
+            let channel_deadline = match (channel.deadline, channel.ertm.as_ref()) {
+                (Some(protocol), Some(ertm)) => match ertm.next_deadline() {
+                    Some(reliability) if Instant::reached(reliability, protocol) => {
+                        Some(reliability)
+                    }
+                    _ => Some(protocol),
+                },
+                (Some(protocol), None) => Some(protocol),
+                (None, Some(ertm)) => ertm.next_deadline(),
+                (None, None) => None,
+            };
+            if let Some(channel_deadline) = channel_deadline {
                 deadline = Some(match deadline {
                     Some(current) => {
                         if Instant::reached(channel_deadline, current) {
@@ -1174,6 +1344,25 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             }
 
             self.remove_channel(index, Status::HOST_TIMEOUT, &mut effects);
+            if let Some(conn_index) = conn_index {
+                self.start_next_configuration(conn_index, now);
+            }
+        }
+
+        for index in 0..MAX_CHANNELS {
+            let Some(handle) = self.channels[index].as_ref().map(|channel| channel.handle) else {
+                continue;
+            };
+            let timeout = self.channels[index]
+                .as_mut()
+                .and_then(|channel| channel.ertm.as_mut())
+                .map_or(ErtmTimeout::None, |ertm| ertm.handle_timeout(now));
+            if timeout != ErtmTimeout::Fatal {
+                continue;
+            }
+
+            let conn_index = self.connection_index(handle);
+            self.remove_channel(index, Status::CONNECTION_TIMEOUT, &mut effects);
             if let Some(conn_index) = conn_index {
                 self.start_next_configuration(conn_index, now);
             }
@@ -1225,7 +1414,32 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         }
 
         for channel in self.channels.iter_mut().flatten() {
-            if channel.handle == handle && channel.tx_pending {
+            if channel.handle != handle {
+                continue;
+            }
+            if let Some(ertm) = channel.ertm.as_mut() {
+                let flushed = ertm.flush();
+                if flushed.aborted {
+                    channel.tx_buf.clear();
+                    emit(
+                        &mut effects,
+                        L2capEvent::TxReady {
+                            cid: ChannelId::from_raw(channel.local_cid),
+                        },
+                    );
+                }
+                if let Some((first_seq, last_seq)) = flushed.lost {
+                    emit(
+                        &mut effects,
+                        L2capEvent::ErtmFlush {
+                            handle,
+                            cid: ChannelId::from_raw(channel.local_cid),
+                            first_seq,
+                            last_seq,
+                        },
+                    );
+                }
+            } else if channel.tx_pending {
                 channel.tx_pending = false;
                 channel.tx_buf.clear();
                 emit(
@@ -1242,7 +1456,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
     // ---- egress ----
 
     /// Writes the next L2CAP fragment into `out`.
-    pub(crate) fn poll_tx(&mut self, out: &mut [u8], max: usize) -> Option<L2capTx> {
+    pub(crate) fn poll_tx(&mut self, out: &mut [u8], max: usize, now: Instant) -> Option<L2capTx> {
         let max = max.min(out.len());
         if max == 0 {
             return None;
@@ -1268,12 +1482,33 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                     if has_signal {
                         TxSource::Signal
                     } else {
-                        match self.channels.iter().position(|slot| {
-                            slot.as_ref()
-                                .is_some_and(|ch| ch.handle == handle && ch.tx_pending)
-                        }) {
-                            Some(index) => TxSource::Channel(index),
-                            None => continue,
+                        let ertm =
+                            self.channels
+                                .iter_mut()
+                                .enumerate()
+                                .find_map(|(index, slot)| {
+                                    let channel = slot.as_mut()?;
+                                    if channel.handle != handle {
+                                        return None;
+                                    }
+                                    let Channel { ertm, tx_buf, .. } = channel;
+                                    let ertm = ertm.as_mut()?;
+                                    if !ertm.has_tx() {
+                                        return None;
+                                    }
+                                    let frame = ertm.next_frame(now, tx_buf)?;
+                                    Some(TxSource::Ertm { index, frame })
+                                });
+                        match ertm {
+                            Some(source) => source,
+                            None => match self.channels.iter().position(|slot| {
+                                slot.as_ref().is_some_and(|ch| {
+                                    ch.handle == handle && ch.tx_pending && ch.ertm.is_none()
+                                })
+                            }) {
+                                Some(index) => TxSource::Channel(index),
+                                None => continue,
+                            },
                         }
                     }
                 }
@@ -1293,6 +1528,11 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 }
                 TxSource::Channel(index) => {
                     4 + self.channels[index].as_ref().map(|ch| ch.tx_buf.len())?
+                }
+                TxSource::Ertm { index, frame } => {
+                    let channel = self.channels[index].as_ref()?;
+                    let fcs = channel.ertm.as_ref().is_some_and(ErtmChannel::tx_fcs);
+                    frame.encoded_len(fcs)
                 }
             };
 
@@ -1350,6 +1590,19 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                         };
                     }
                 }
+                TxSource::Ertm { index, frame } => {
+                    let channel = self.channels[index].as_ref()?;
+                    let fcs = channel.ertm.as_ref().is_some_and(ErtmChannel::tx_fcs);
+                    let cid = channel.remote_cid.unwrap_or(channel.local_cid);
+                    reliability::write_frame(
+                        &frame,
+                        cid,
+                        fcs,
+                        &channel.tx_buf,
+                        offset,
+                        &mut out[..len],
+                    );
+                }
             }
 
             let end = offset + len;
@@ -1365,6 +1618,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                         channel.tx_buf.clear();
                         Some(ChannelId::from_raw(channel.local_cid))
                     }
+                    TxSource::Ertm { .. } => None,
                 }
             } else {
                 None
@@ -1523,10 +1777,18 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         let local_cid = channel.local_cid;
         let psm = channel.psm;
         let mtu = channel.remote_mtu.unwrap_or(DEFAULT_MTU);
+        let mode = channel.mode;
+        let params = channel.params;
+        let remote_ertm = channel.remote_ertm;
 
         if let Some(channel) = self.channels[index].as_mut() {
             channel.state = ChannelState::Open;
             channel.deadline = None;
+            if mode.is_ertm() {
+                if let Some(remote) = remote_ertm {
+                    channel.ertm = Some(ErtmChannel::new(&params.ertm, &remote));
+                }
+            }
         }
 
         emit(
@@ -1553,10 +1815,14 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 {
                     conn.pending = None;
                 }
-                if conn
-                    .tx_active
-                    .is_some_and(|active| active.source == TxSource::Channel(index))
-                {
+                if conn.tx_active.is_some_and(|active| match active.source {
+                    TxSource::Channel(active_index) => active_index == index,
+                    TxSource::Ertm {
+                        index: active_index,
+                        ..
+                    } => active_index == index,
+                    TxSource::Signal => false,
+                }) {
                     conn.tx_active = None;
                 }
 
@@ -1580,6 +1846,10 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 }
                 conn.signal_tx = kept;
             }
+        }
+
+        if let Some(ertm) = channel.ertm.as_ref() {
+            self.removed_ertm.accumulate(ertm.counters());
         }
 
         emit(

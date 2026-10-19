@@ -396,16 +396,18 @@ impl<'a> Frame<'a> {
 /// It is computed over the entire PDU up to the FCS field and transmitted
 /// little-endian.
 pub(crate) fn compute_fcs(data: &[u8]) -> u16 {
-    let mut crc: u16 = 0;
-    for &byte in data {
-        crc ^= u16::from(byte);
-        for _ in 0..8 {
-            crc = if crc & 0x0001 != 0 {
-                (crc >> 1) ^ 0xa001
-            } else {
-                crc >> 1
-            };
-        }
+    data.iter().fold(0, |crc, &byte| update_fcs(crc, byte))
+}
+
+/// Folds one byte into an ERTM FCS state.
+pub(crate) fn update_fcs(crc: u16, byte: u8) -> u16 {
+    let mut crc = crc ^ u16::from(byte);
+    for _ in 0..8 {
+        crc = if crc & 0x0001 != 0 {
+            (crc >> 1) ^ 0xa001
+        } else {
+            crc >> 1
+        };
     }
     crc
 }

@@ -22,6 +22,7 @@
 // The M7.2 codec is not yet wired into the channel state machine; M7.3 uses it.
 #[allow(dead_code)]
 pub(crate) mod ertm;
+pub(crate) mod reliability;
 pub(crate) mod signal;
 pub(crate) mod state;
 
@@ -487,6 +488,45 @@ pub enum ChannelState {
     Closed,
 }
 
+/// Counters for an Enhanced Retransmission Mode channel.
+///
+/// Counters are monotonically increasing for the lifetime of a channel. They
+/// are also accumulated by the L2CAP layer when a channel is torn down, so a
+/// monitor timeout remains observable after the channel is gone.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct ErtmCounters {
+    /// I-frames retransmitted because of a timeout, REJ, or SREJ.
+    pub retransmissions: u32,
+    /// Frames or acknowledgements rejected as out of sequence or malformed.
+    pub sequence_errors: u32,
+    /// Times sending stalled because the negotiated transmit window was full.
+    pub window_stalls: u32,
+    /// Monitor timeouts that terminated the channel.
+    pub monitor_timeouts: u32,
+    /// Times the maximum-transmit limit terminated the channel.
+    pub max_transmit_exceeded: u32,
+    /// Frames discarded because their FCS did not match.
+    pub fcs_errors: u32,
+    /// Controller flushes that affected this channel.
+    pub flushes: u32,
+}
+
+impl ErtmCounters {
+    /// Adds the counters from another channel to this one.
+    pub(crate) fn accumulate(&mut self, other: Self) {
+        self.retransmissions = self.retransmissions.saturating_add(other.retransmissions);
+        self.sequence_errors = self.sequence_errors.saturating_add(other.sequence_errors);
+        self.window_stalls = self.window_stalls.saturating_add(other.window_stalls);
+        self.monitor_timeouts = self.monitor_timeouts.saturating_add(other.monitor_timeouts);
+        self.max_transmit_exceeded = self
+            .max_transmit_exceeded
+            .saturating_add(other.max_transmit_exceeded);
+        self.fcs_errors = self.fcs_errors.saturating_add(other.fcs_errors);
+        self.flushes = self.flushes.saturating_add(other.flushes);
+    }
+}
+
 /// A snapshot of a connection-oriented L2CAP channel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -514,6 +554,11 @@ pub struct ChannelInfo {
     /// Peer ERTM parameters, present once the peer has configured an ERTM
     /// channel.
     pub remote_ertm: Option<ErtmParams>,
+    /// Whether ERTM transmission is currently stalled by a full transmit window
+    /// or a remote-busy condition.
+    pub ertm_stalled: bool,
+    /// ERTM reliability counters, present for ERTM channels.
+    pub ertm_counters: Option<ErtmCounters>,
 }
 
 impl ConnectionResult {
