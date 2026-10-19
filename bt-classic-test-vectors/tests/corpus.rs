@@ -4,11 +4,12 @@
 //! as part of the workspace test command. The loader validates the schema; this
 //! file checks that the corpus actually contains every family.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use bt_classic_test_vectors::{
-    BcName, EventOutcome, L2capConfigOutcome, L2capDecodeOutcome, L2capFrameControl,
-    L2capFrameOutcome, L2capSar, PbName, load,
+    AvdtpDecodeOutcome, AvdtpMediaType, AvdtpMessageType, AvdtpPacketType, AvdtpSepType, BcName,
+    EventOutcome, L2capConfigOutcome, L2capDecodeOutcome, L2capFrameControl, L2capFrameOutcome,
+    L2capSar, PbName, load,
 };
 
 #[test]
@@ -28,6 +29,11 @@ fn embedded_corpus_loads() {
     assert!(!corpus.sdp_requests.is_empty());
     assert!(!corpus.sdp_responses.is_empty());
     assert!(!corpus.sdp_server.is_empty());
+    assert!(!corpus.avdtp_signal_encode.is_empty());
+    assert!(!corpus.avdtp_signal_decode.is_empty());
+    assert!(!corpus.avdtp_capabilities.is_empty());
+    assert!(!corpus.avdtp_signal_data.is_empty());
+    assert!(!corpus.avdtp_sep_info.is_empty());
 }
 
 #[test]
@@ -86,6 +92,26 @@ fn every_vector_records_provenance() {
         assert!(!vector.description.trim().is_empty(), "{}", vector.id);
     }
     for vector in &corpus.sdp_server {
+        assert!(!vector.source.trim().is_empty(), "{}", vector.id);
+        assert!(!vector.description.trim().is_empty(), "{}", vector.id);
+    }
+    for vector in &corpus.avdtp_signal_encode {
+        assert!(!vector.source.trim().is_empty(), "{}", vector.id);
+        assert!(!vector.description.trim().is_empty(), "{}", vector.id);
+    }
+    for vector in &corpus.avdtp_signal_decode {
+        assert!(!vector.source.trim().is_empty(), "{}", vector.id);
+        assert!(!vector.description.trim().is_empty(), "{}", vector.id);
+    }
+    for vector in &corpus.avdtp_capabilities {
+        assert!(!vector.source.trim().is_empty(), "{}", vector.id);
+        assert!(!vector.description.trim().is_empty(), "{}", vector.id);
+    }
+    for vector in &corpus.avdtp_signal_data {
+        assert!(!vector.source.trim().is_empty(), "{}", vector.id);
+        assert!(!vector.description.trim().is_empty(), "{}", vector.id);
+    }
+    for vector in &corpus.avdtp_sep_info {
         assert!(!vector.source.trim().is_empty(), "{}", vector.id);
         assert!(!vector.description.trim().is_empty(), "{}", vector.id);
     }
@@ -287,4 +313,74 @@ fn sdp_pdu_vectors_cover_every_message() {
         .map(|vector| vector.response.pdu_id())
         .collect();
     assert_eq!(responses, [0x01, 0x03, 0x05, 0x07].into_iter().collect());
+}
+
+#[test]
+fn avdtp_vectors_cover_every_signal_packet_and_outcome() {
+    let corpus = load().expect("embedded corpus must validate");
+
+    let mut signals: BTreeSet<u8> = corpus
+        .avdtp_signal_encode
+        .iter()
+        .filter_map(|vector| vector.signal)
+        .collect();
+    signals.extend(
+        corpus
+            .avdtp_signal_data
+            .iter()
+            .map(|vector| vector.signal.as_raw()),
+    );
+    assert_eq!(signals, (0x01..=0x0d).collect(), "missing a signal id");
+
+    let packet_types: HashSet<AvdtpPacketType> = corpus
+        .avdtp_signal_encode
+        .iter()
+        .map(|vector| vector.packet_type)
+        .collect();
+    assert_eq!(packet_types.len(), 4, "missing a packet type");
+
+    let message_types: HashSet<AvdtpMessageType> = corpus
+        .avdtp_signal_encode
+        .iter()
+        .map(|vector| vector.message_type)
+        .collect();
+    assert_eq!(message_types.len(), 4, "missing a message type");
+
+    assert!(
+        corpus
+            .avdtp_signal_decode
+            .iter()
+            .any(|vector| matches!(&vector.outcome, AvdtpDecodeOutcome::Parsed(_)))
+    );
+    assert!(
+        corpus
+            .avdtp_signal_decode
+            .iter()
+            .any(|vector| matches!(&vector.outcome, AvdtpDecodeOutcome::Malformed))
+    );
+    assert!(
+        corpus
+            .avdtp_capabilities
+            .iter()
+            .any(|vector| vector.capabilities.is_some())
+    );
+    assert!(
+        corpus
+            .avdtp_capabilities
+            .iter()
+            .any(|vector| vector.capabilities.is_none())
+    );
+
+    let media_types: HashSet<AvdtpMediaType> = corpus
+        .avdtp_sep_info
+        .iter()
+        .map(|vector| vector.media_type)
+        .collect();
+    assert_eq!(media_types.len(), 3, "missing a media type");
+    let sep_types: HashSet<AvdtpSepType> = corpus
+        .avdtp_sep_info
+        .iter()
+        .map(|vector| vector.tsep)
+        .collect();
+    assert_eq!(sep_types.len(), 2, "missing a SEP type");
 }

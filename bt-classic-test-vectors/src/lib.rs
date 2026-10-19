@@ -18,6 +18,7 @@
 //! - `sdp_elements.jsonl`: SDP data-element encoding and decoding vectors.
 //! - `sdp_pdus.jsonl`: SDP request, response, and error response vectors.
 //! - `sdp_server.jsonl`: SDP server request/response exchanges.
+//! - `avdtp.jsonl`: AVDTP signaling, capability, SEP-info, and body vectors.
 //!
 //! See `README.md` for the schema and provenance rules.
 
@@ -40,6 +41,7 @@ const L2CAP_STACK_JSONL: &str = include_str!("../vectors/l2cap_stack.jsonl");
 const SDP_ELEMENTS_JSONL: &str = include_str!("../vectors/sdp_elements.jsonl");
 const SDP_PDUS_JSONL: &str = include_str!("../vectors/sdp_pdus.jsonl");
 const SDP_SERVER_JSONL: &str = include_str!("../vectors/sdp_server.jsonl");
+const AVDTP_JSONL: &str = include_str!("../vectors/avdtp.jsonl");
 
 /// The validated, embedded vector corpus.
 #[derive(Clone, Debug, Default)]
@@ -72,6 +74,16 @@ pub struct Corpus {
     pub sdp_responses: Vec<SdpResponseVector>,
     /// SDP server exchanges.
     pub sdp_server: Vec<SdpServerVector>,
+    /// AVDTP signaling packet encoding vectors.
+    pub avdtp_signal_encode: Vec<AvdtpSignalEncodeVector>,
+    /// AVDTP signaling packet decoding vectors.
+    pub avdtp_signal_decode: Vec<AvdtpSignalDecodeVector>,
+    /// AVDTP service capability lists.
+    pub avdtp_capabilities: Vec<AvdtpCapabilityVector>,
+    /// AVDTP signal-specific body vectors.
+    pub avdtp_signal_data: Vec<AvdtpSignalDataVector>,
+    /// AVDTP SEP Information vectors.
+    pub avdtp_sep_info: Vec<AvdtpSepInfoVector>,
 }
 
 /// A corpus loading or schema-validation error.
@@ -106,6 +118,7 @@ pub fn load() -> Result<Corpus, LoadError> {
     loader.load_file("sdp_elements.jsonl", SDP_ELEMENTS_JSONL)?;
     loader.load_file("sdp_pdus.jsonl", SDP_PDUS_JSONL)?;
     loader.load_file("sdp_server.jsonl", SDP_SERVER_JSONL)?;
+    loader.load_file("avdtp.jsonl", AVDTP_JSONL)?;
     Ok(loader.corpus)
 }
 
@@ -1071,6 +1084,342 @@ pub struct SdpServerVector {
     pub responses: Vec<Vec<u8>>,
 }
 
+/// An AVDTP packet type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AvdtpPacketType {
+    /// A complete message.
+    Single,
+    /// The first fragment.
+    Start,
+    /// A continuation fragment.
+    Continue,
+    /// The final fragment.
+    End,
+}
+
+impl AvdtpPacketType {
+    /// Returns the two-bit wire value.
+    pub const fn as_raw(self) -> u8 {
+        match self {
+            Self::Single => 0,
+            Self::Start => 1,
+            Self::Continue => 2,
+            Self::End => 3,
+        }
+    }
+
+    fn parse(name: &str) -> Option<Self> {
+        match name {
+            "single" => Some(Self::Single),
+            "start" => Some(Self::Start),
+            "continue" => Some(Self::Continue),
+            "end" => Some(Self::End),
+            _ => None,
+        }
+    }
+}
+
+/// An AVDTP message type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AvdtpMessageType {
+    /// A command.
+    Command,
+    /// A general reject.
+    GeneralReject,
+    /// A positive response.
+    Accept,
+    /// A negative response.
+    Reject,
+}
+
+impl AvdtpMessageType {
+    /// Returns the two-bit wire value.
+    pub const fn as_raw(self) -> u8 {
+        match self {
+            Self::Command => 0,
+            Self::GeneralReject => 1,
+            Self::Accept => 2,
+            Self::Reject => 3,
+        }
+    }
+
+    fn parse(name: &str) -> Option<Self> {
+        match name {
+            "command" => Some(Self::Command),
+            "general_reject" => Some(Self::GeneralReject),
+            "accept" => Some(Self::Accept),
+            "reject" => Some(Self::Reject),
+            _ => None,
+        }
+    }
+}
+
+/// A known AVDTP signal identifier.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AvdtpSignal {
+    /// Discover.
+    Discover,
+    /// Get Capabilities.
+    GetCapabilities,
+    /// Set Configuration.
+    SetConfiguration,
+    /// Get Configuration.
+    GetConfiguration,
+    /// Reconfigure.
+    Reconfigure,
+    /// Open.
+    Open,
+    /// Start.
+    Start,
+    /// Close.
+    Close,
+    /// Suspend.
+    Suspend,
+    /// Abort.
+    Abort,
+    /// Security Control.
+    SecurityControl,
+    /// Get All Capabilities.
+    GetAllCapabilities,
+    /// Delay Reporting.
+    DelayReporting,
+}
+
+impl AvdtpSignal {
+    /// Returns the six-bit wire value.
+    pub const fn as_raw(self) -> u8 {
+        match self {
+            Self::Discover => 0x01,
+            Self::GetCapabilities => 0x02,
+            Self::SetConfiguration => 0x03,
+            Self::GetConfiguration => 0x04,
+            Self::Reconfigure => 0x05,
+            Self::Open => 0x06,
+            Self::Start => 0x07,
+            Self::Close => 0x08,
+            Self::Suspend => 0x09,
+            Self::Abort => 0x0a,
+            Self::SecurityControl => 0x0b,
+            Self::GetAllCapabilities => 0x0c,
+            Self::DelayReporting => 0x0d,
+        }
+    }
+
+    fn parse(name: &str) -> Option<Self> {
+        match name {
+            "discover" => Some(Self::Discover),
+            "get_capabilities" => Some(Self::GetCapabilities),
+            "set_configuration" => Some(Self::SetConfiguration),
+            "get_configuration" => Some(Self::GetConfiguration),
+            "reconfigure" => Some(Self::Reconfigure),
+            "open" => Some(Self::Open),
+            "start" => Some(Self::Start),
+            "close" => Some(Self::Close),
+            "suspend" => Some(Self::Suspend),
+            "abort" => Some(Self::Abort),
+            "security_control" => Some(Self::SecurityControl),
+            "get_all_capabilities" => Some(Self::GetAllCapabilities),
+            "delay_reporting" => Some(Self::DelayReporting),
+            _ => None,
+        }
+    }
+}
+
+/// An AVDTP media type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AvdtpMediaType {
+    /// Audio.
+    Audio,
+    /// Video.
+    Video,
+    /// Multimedia.
+    Multimedia,
+}
+
+impl AvdtpMediaType {
+    /// Returns the four-bit wire value.
+    pub const fn as_raw(self) -> u8 {
+        match self {
+            Self::Audio => 0,
+            Self::Video => 1,
+            Self::Multimedia => 2,
+        }
+    }
+
+    fn parse(name: &str) -> Option<Self> {
+        match name {
+            "audio" => Some(Self::Audio),
+            "video" => Some(Self::Video),
+            "multimedia" => Some(Self::Multimedia),
+            _ => None,
+        }
+    }
+}
+
+/// An AVDTP stream endpoint type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AvdtpSepType {
+    /// Source.
+    Source,
+    /// Sink.
+    Sink,
+}
+
+impl AvdtpSepType {
+    fn parse(name: &str) -> Option<Self> {
+        match name {
+            "source" => Some(Self::Source),
+            "sink" => Some(Self::Sink),
+            _ => None,
+        }
+    }
+}
+
+/// An AVDTP signaling packet encoding vector.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AvdtpSignalEncodeVector {
+    /// Stable vector identifier.
+    pub id: String,
+    /// Provenance description.
+    pub source: String,
+    /// Human-readable description.
+    pub description: String,
+    /// Transaction label.
+    pub transaction: u8,
+    /// Packet type.
+    pub packet_type: AvdtpPacketType,
+    /// Message type.
+    pub message_type: AvdtpMessageType,
+    /// Signal identifier (absent for continue/end and general reject).
+    pub signal: Option<u8>,
+    /// Signal-specific data.
+    pub data: Vec<u8>,
+    /// Expected complete packet.
+    pub packet: Vec<u8>,
+}
+
+/// Expected fields of a decoded AVDTP packet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AvdtpSignalExpect {
+    /// Transaction label.
+    pub transaction: u8,
+    /// Packet type.
+    pub packet_type: AvdtpPacketType,
+    /// Message type.
+    pub message_type: AvdtpMessageType,
+    /// Signal identifier, when present.
+    pub signal: Option<u8>,
+    /// Signal-specific data.
+    pub data: Vec<u8>,
+    /// Number of signal structures announced by a Start packet.
+    pub num_signal_structures: Option<u8>,
+}
+
+/// An AVDTP signaling packet decoding outcome.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AvdtpDecodeOutcome {
+    /// The packet decoded successfully.
+    Parsed(AvdtpSignalExpect),
+    /// The packet is malformed.
+    Malformed,
+}
+
+/// An AVDTP signaling packet decoding vector.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AvdtpSignalDecodeVector {
+    /// Stable vector identifier.
+    pub id: String,
+    /// Provenance description.
+    pub source: String,
+    /// Human-readable description.
+    pub description: String,
+    /// Complete packet.
+    pub packet: Vec<u8>,
+    /// Expected result.
+    pub outcome: AvdtpDecodeOutcome,
+}
+
+/// One service capability in a capability-list vector.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AvdtpCapabilityExpect {
+    /// Service category.
+    pub category: u8,
+    /// Category-specific data.
+    pub data: Vec<u8>,
+}
+
+/// An AVDTP capability-list vector.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AvdtpCapabilityVector {
+    /// Stable vector identifier.
+    pub id: String,
+    /// Provenance description.
+    pub source: String,
+    /// Human-readable description.
+    pub description: String,
+    /// Encoded capability list.
+    pub bytes: Vec<u8>,
+    /// Parsed capabilities, or `None` when malformed.
+    pub capabilities: Option<Vec<AvdtpCapabilityExpect>>,
+}
+
+/// The signal-specific body expected by an AVDTP body vector.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AvdtpBodyExpect {
+    /// Acceptor endpoint identifier.
+    pub acp_seid: Option<u8>,
+    /// Initiator endpoint identifier.
+    pub int_seid: Option<u8>,
+    /// Service capability list.
+    pub capabilities: Option<Vec<u8>>,
+    /// Raw body data (Discover response or capability response).
+    pub data: Option<Vec<u8>>,
+    /// Reported delay.
+    pub delay: Option<u16>,
+    /// AVDTP error code.
+    pub error: Option<u8>,
+}
+
+/// An AVDTP signal-specific body vector.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AvdtpSignalDataVector {
+    /// Stable vector identifier.
+    pub id: String,
+    /// Provenance description.
+    pub source: String,
+    /// Human-readable description.
+    pub description: String,
+    /// Signal identifier.
+    pub signal: AvdtpSignal,
+    /// Message type.
+    pub message_type: AvdtpMessageType,
+    /// Expected body fields.
+    pub parameters: AvdtpBodyExpect,
+    /// Encoded body.
+    pub bytes: Vec<u8>,
+}
+
+/// An AVDTP SEP Information vector.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AvdtpSepInfoVector {
+    /// Stable vector identifier.
+    pub id: String,
+    /// Provenance description.
+    pub source: String,
+    /// Human-readable description.
+    pub description: String,
+    /// Endpoint identifier.
+    pub seid: u8,
+    /// Whether the endpoint is in use.
+    pub in_use: bool,
+    /// Media type.
+    pub media_type: AvdtpMediaType,
+    /// Endpoint type.
+    pub tsep: AvdtpSepType,
+    /// Encoded two-octet SEP Information entry.
+    pub bytes: Vec<u8>,
+}
+
 #[derive(Default)]
 struct Loader {
     corpus: Corpus,
@@ -1883,11 +2232,659 @@ impl Loader {
                     responses,
                 });
             }
+            "avdtp_signal_encode" => {
+                check_known_keys(
+                    ctx,
+                    object,
+                    &[
+                        "id",
+                        "kind",
+                        "source",
+                        "description",
+                        "transaction",
+                        "packet_type",
+                        "message_type",
+                        "signal",
+                        "data",
+                        "packet",
+                    ],
+                )?;
+                let transaction = required_u8(ctx, object, "transaction")?;
+                if transaction > 0x0f {
+                    return Err(ctx.err("`transaction` must fit in 4 bits"));
+                }
+                let packet_type_name = required_string(ctx, object, "packet_type")?;
+                let packet_type = AvdtpPacketType::parse(&packet_type_name).ok_or_else(|| {
+                    ctx.err(format!("unknown AVDTP packet type `{packet_type_name}`"))
+                })?;
+                let message_type_name = required_string(ctx, object, "message_type")?;
+                let message_type =
+                    AvdtpMessageType::parse(&message_type_name).ok_or_else(|| {
+                        ctx.err(format!("unknown AVDTP message type `{message_type_name}`"))
+                    })?;
+                let signal = optional(object, "signal")
+                    .map(|value| u8_value(ctx, value, "signal"))
+                    .transpose()?;
+                let data = required_bytes(ctx, object, "data")?;
+                let packet = required_bytes(ctx, object, "packet")?;
+                let expect = AvdtpSignalExpect {
+                    transaction,
+                    packet_type,
+                    message_type,
+                    signal,
+                    data: data.clone(),
+                    num_signal_structures: match packet_type {
+                        AvdtpPacketType::Start => Some(1),
+                        _ => None,
+                    },
+                };
+                validate_avdtp_packet(ctx, &packet, &expect)?;
+                self.corpus
+                    .avdtp_signal_encode
+                    .push(AvdtpSignalEncodeVector {
+                        id,
+                        source,
+                        description,
+                        transaction,
+                        packet_type,
+                        message_type,
+                        signal,
+                        data,
+                        packet,
+                    });
+            }
+            "avdtp_signal_decode" => {
+                check_known_keys(
+                    ctx,
+                    object,
+                    &[
+                        "id",
+                        "kind",
+                        "source",
+                        "description",
+                        "packet",
+                        "outcome",
+                        "expect",
+                    ],
+                )?;
+                let packet = required_bytes(ctx, object, "packet")?;
+                let outcome_name =
+                    optional_string(ctx, object, "outcome")?.unwrap_or_else(|| "parsed".into());
+                let expect = optional(object, "expect");
+                let outcome = match outcome_name.as_str() {
+                    "parsed" => {
+                        let expect = expect
+                            .ok_or_else(|| ctx.err("parsed AVDTP vectors require `expect`"))?;
+                        let expect = expect
+                            .as_object()
+                            .ok_or_else(|| ctx.err("`expect` must be an object"))?;
+                        check_known_keys(
+                            ctx,
+                            expect,
+                            &[
+                                "transaction",
+                                "packet_type",
+                                "message_type",
+                                "signal",
+                                "data",
+                                "num_signal_structures",
+                            ],
+                        )?;
+                        let transaction = required_u8(ctx, expect, "transaction")?;
+                        if transaction > 0x0f {
+                            return Err(ctx.err("`transaction` must fit in 4 bits"));
+                        }
+                        let packet_type_name = required_string(ctx, expect, "packet_type")?;
+                        let packet_type =
+                            AvdtpPacketType::parse(&packet_type_name).ok_or_else(|| {
+                                ctx.err(format!("unknown AVDTP packet type `{packet_type_name}`"))
+                            })?;
+                        let message_type_name = required_string(ctx, expect, "message_type")?;
+                        let message_type =
+                            AvdtpMessageType::parse(&message_type_name).ok_or_else(|| {
+                                ctx.err(format!("unknown AVDTP message type `{message_type_name}`"))
+                            })?;
+                        let signal = optional(expect, "signal")
+                            .map(|value| u8_value(ctx, value, "signal"))
+                            .transpose()?;
+                        let data = required_bytes(ctx, expect, "data")?;
+                        let num_signal_structures = optional(expect, "num_signal_structures")
+                            .map(|value| u8_value(ctx, value, "num_signal_structures"))
+                            .transpose()?;
+                        let parsed = AvdtpSignalExpect {
+                            transaction,
+                            packet_type,
+                            message_type,
+                            signal,
+                            data,
+                            num_signal_structures,
+                        };
+                        validate_avdtp_packet(ctx, &packet, &parsed)?;
+                        AvdtpDecodeOutcome::Parsed(parsed)
+                    }
+                    "malformed" => {
+                        if expect.is_some() {
+                            return Err(
+                                ctx.err("malformed AVDTP vectors must not contain `expect`")
+                            );
+                        }
+                        if avdtp_packet_well_formed(&packet) {
+                            return Err(
+                                ctx.err("malformed AVDTP vectors must not decode as well-formed")
+                            );
+                        }
+                        AvdtpDecodeOutcome::Malformed
+                    }
+                    other => {
+                        return Err(ctx.err(format!(
+                            "unknown `outcome` value `{other}` (expected parsed or malformed)"
+                        )));
+                    }
+                };
+                self.corpus
+                    .avdtp_signal_decode
+                    .push(AvdtpSignalDecodeVector {
+                        id,
+                        source,
+                        description,
+                        packet,
+                        outcome,
+                    });
+            }
+            "avdtp_capabilities" => {
+                check_known_keys(
+                    ctx,
+                    object,
+                    &[
+                        "id",
+                        "kind",
+                        "source",
+                        "description",
+                        "bytes",
+                        "outcome",
+                        "capabilities",
+                    ],
+                )?;
+                let bytes = required_bytes(ctx, object, "bytes")?;
+                let outcome_name =
+                    optional_string(ctx, object, "outcome")?.unwrap_or_else(|| "parsed".into());
+                let parsed = parse_avdtp_capabilities(&bytes);
+                let capabilities = match outcome_name.as_str() {
+                    "parsed" => {
+                        let parsed = parsed.map_err(|message| ctx.err(message))?;
+                        let value = optional(object, "capabilities").ok_or_else(|| {
+                            ctx.err("parsed capability vectors require `capabilities`")
+                        })?;
+                        let mut expected = Vec::new();
+                        for capability in array_value(ctx, value, "capabilities")? {
+                            let capability = capability
+                                .as_object()
+                                .ok_or_else(|| ctx.err("capability must be an object"))?;
+                            check_known_keys(ctx, capability, &["category", "data"])?;
+                            expected.push(AvdtpCapabilityExpect {
+                                category: required_u8(ctx, capability, "category")?,
+                                data: required_bytes(ctx, capability, "data")?,
+                            });
+                        }
+                        if parsed != expected {
+                            return Err(ctx
+                                .err("`capabilities` does not match the encoded capability list"));
+                        }
+                        Some(expected)
+                    }
+                    "malformed" => {
+                        if parsed.is_ok() {
+                            return Err(ctx.err(
+                                "malformed capability vectors must not decode as well-formed",
+                            ));
+                        }
+                        if optional(object, "capabilities").is_some() {
+                            return Err(ctx.err(
+                                "malformed capability vectors must not contain `capabilities`",
+                            ));
+                        }
+                        None
+                    }
+                    other => {
+                        return Err(ctx.err(format!(
+                            "unknown `outcome` value `{other}` (expected parsed or malformed)"
+                        )));
+                    }
+                };
+                self.corpus.avdtp_capabilities.push(AvdtpCapabilityVector {
+                    id,
+                    source,
+                    description,
+                    bytes,
+                    capabilities,
+                });
+            }
+            "avdtp_signal_data" => {
+                check_known_keys(
+                    ctx,
+                    object,
+                    &[
+                        "id",
+                        "kind",
+                        "source",
+                        "description",
+                        "signal",
+                        "message_type",
+                        "parameters",
+                        "bytes",
+                    ],
+                )?;
+                let signal_name = required_string(ctx, object, "signal")?;
+                let signal = AvdtpSignal::parse(&signal_name)
+                    .ok_or_else(|| ctx.err(format!("unknown AVDTP signal `{signal_name}`")))?;
+                let message_type_name = required_string(ctx, object, "message_type")?;
+                let message_type =
+                    AvdtpMessageType::parse(&message_type_name).ok_or_else(|| {
+                        ctx.err(format!("unknown AVDTP message type `{message_type_name}`"))
+                    })?;
+                let parameters = required(ctx, object, "parameters")?;
+                let parameters = parameters
+                    .as_object()
+                    .ok_or_else(|| ctx.err("`parameters` must be an object"))?;
+                check_known_keys(
+                    ctx,
+                    parameters,
+                    &[
+                        "acp_seid",
+                        "int_seid",
+                        "capabilities",
+                        "data",
+                        "delay",
+                        "error",
+                    ],
+                )?;
+                let bytes = required_bytes(ctx, object, "bytes")?;
+                let parameters = parse_avdtp_body(ctx, signal, message_type, parameters, &bytes)?;
+                self.corpus.avdtp_signal_data.push(AvdtpSignalDataVector {
+                    id,
+                    source,
+                    description,
+                    signal,
+                    message_type,
+                    parameters,
+                    bytes,
+                });
+            }
+            "avdtp_sep_info" => {
+                check_known_keys(
+                    ctx,
+                    object,
+                    &[
+                        "id",
+                        "kind",
+                        "source",
+                        "description",
+                        "seid",
+                        "in_use",
+                        "media_type",
+                        "tsep",
+                        "bytes",
+                    ],
+                )?;
+                let seid = required_u8(ctx, object, "seid")?;
+                if seid == 0 || seid > 62 {
+                    return Err(ctx.err("`seid` must be in 1..=62"));
+                }
+                let in_use = bool_value(ctx, required(ctx, object, "in_use")?, "in_use")?;
+                let media_type_name = required_string(ctx, object, "media_type")?;
+                let media_type = AvdtpMediaType::parse(&media_type_name).ok_or_else(|| {
+                    ctx.err(format!("unknown AVDTP media type `{media_type_name}`"))
+                })?;
+                let tsep_name = required_string(ctx, object, "tsep")?;
+                let tsep = AvdtpSepType::parse(&tsep_name)
+                    .ok_or_else(|| ctx.err(format!("unknown AVDTP SEP type `{tsep_name}`")))?;
+                let bytes = required_fixed::<2>(ctx, object, "bytes")?;
+                let expected = [
+                    (seid << 2) | if in_use { 0x02 } else { 0 },
+                    (media_type.as_raw() << 4)
+                        | match tsep {
+                            AvdtpSepType::Source => 0,
+                            AvdtpSepType::Sink => 0x08,
+                        },
+                ];
+                if bytes != expected {
+                    return Err(ctx.err("`bytes` does not match the SEP Information fields"));
+                }
+                self.corpus.avdtp_sep_info.push(AvdtpSepInfoVector {
+                    id,
+                    source,
+                    description,
+                    seid,
+                    in_use,
+                    media_type,
+                    tsep,
+                    bytes: bytes.to_vec(),
+                });
+            }
             other => return Err(ctx.err(format!("unknown vector kind `{other}`"))),
         }
 
         Ok(())
     }
+}
+
+fn avdtp_packet_well_formed(packet: &[u8]) -> bool {
+    let Some(first) = packet.first() else {
+        return false;
+    };
+    let packet_type = (first >> 2) & 0x03;
+    let message_type = first & 0x03;
+    match packet_type {
+        0 => {
+            if message_type == 1 {
+                true
+            } else {
+                packet.len() >= 2 && packet[1] & 0x03 == 0
+            }
+        }
+        1 => message_type != 1 && packet.len() >= 3 && packet[1] == 1 && packet[2] & 0x03 == 0,
+        _ => true,
+    }
+}
+
+fn validate_avdtp_packet(
+    ctx: Ctx,
+    packet: &[u8],
+    expect: &AvdtpSignalExpect,
+) -> Result<(), LoadError> {
+    if packet.is_empty() {
+        return Err(ctx.err("packet must not be empty"));
+    }
+    let first = packet[0];
+    if first >> 4 != expect.transaction {
+        return Err(ctx.err("packet transaction does not match `transaction`"));
+    }
+    if (first >> 2) & 0x03 != expect.packet_type.as_raw() {
+        return Err(ctx.err("packet type does not match `packet_type`"));
+    }
+    if first & 0x03 != expect.message_type.as_raw() {
+        return Err(ctx.err("message type does not match `message_type`"));
+    }
+
+    match expect.packet_type {
+        AvdtpPacketType::Single => {
+            if expect.message_type == AvdtpMessageType::GeneralReject {
+                if expect.signal.is_some() {
+                    return Err(ctx.err("general reject packets must not declare `signal`"));
+                }
+                if packet[1..] != expect.data[..] {
+                    return Err(ctx.err("packet data does not match `data`"));
+                }
+            } else {
+                if packet.len() < 2 {
+                    return Err(ctx.err("single packet is shorter than its header"));
+                }
+                if packet[1] & 0x03 != 0 {
+                    return Err(ctx.err("reserved signal-identifier bits are set"));
+                }
+                let signal = packet[1] >> 2;
+                if expect.signal != Some(signal) {
+                    return Err(ctx.err("packet signal does not match `signal`"));
+                }
+                if packet[2..] != expect.data[..] {
+                    return Err(ctx.err("packet data does not match `data`"));
+                }
+            }
+        }
+        AvdtpPacketType::Start => {
+            if expect.message_type == AvdtpMessageType::GeneralReject {
+                return Err(ctx.err("general reject packets cannot use the start type"));
+            }
+            if packet.len() < 3 {
+                return Err(ctx.err("start packet is shorter than its header"));
+            }
+            if packet[1] != 1 {
+                return Err(ctx.err("start packet must announce one signal structure"));
+            }
+            if packet[2] & 0x03 != 0 {
+                return Err(ctx.err("reserved signal-identifier bits are set"));
+            }
+            let signal = packet[2] >> 2;
+            if expect.signal != Some(signal) {
+                return Err(ctx.err("packet signal does not match `signal`"));
+            }
+            if expect.num_signal_structures != Some(1) {
+                return Err(ctx.err("start packets require `num_signal_structures` equal to 1"));
+            }
+            if packet[3..] != expect.data[..] {
+                return Err(ctx.err("packet data does not match `data`"));
+            }
+        }
+        AvdtpPacketType::Continue | AvdtpPacketType::End => {
+            if expect.signal.is_some() {
+                return Err(ctx.err("continue/end packets must not declare `signal`"));
+            }
+            if expect.num_signal_structures.is_some() {
+                return Err(
+                    ctx.err("continue/end packets must not declare `num_signal_structures`")
+                );
+            }
+            if packet[1..] != expect.data[..] {
+                return Err(ctx.err("packet data does not match `data`"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn parse_avdtp_capabilities(bytes: &[u8]) -> Result<Vec<AvdtpCapabilityExpect>, String> {
+    let mut capabilities = Vec::new();
+    let mut offset = 0;
+    while offset < bytes.len() {
+        if bytes.len() - offset < 2 {
+            return Err("capability list ends inside a header".into());
+        }
+        let category = bytes[offset];
+        if category == 0 {
+            return Err("service category zero is reserved".into());
+        }
+        let length = usize::from(bytes[offset + 1]);
+        if bytes.len() - offset - 2 < length {
+            return Err("capability data is truncated".into());
+        }
+        capabilities.push(AvdtpCapabilityExpect {
+            category,
+            data: bytes[offset + 2..offset + 2 + length].to_vec(),
+        });
+        offset += 2 + length;
+    }
+    Ok(capabilities)
+}
+
+fn parse_avdtp_body(
+    ctx: Ctx,
+    signal: AvdtpSignal,
+    message_type: AvdtpMessageType,
+    object: &[(String, Json)],
+    bytes: &[u8],
+) -> Result<AvdtpBodyExpect, LoadError> {
+    let acp_seid = optional(object, "acp_seid")
+        .map(|value| u8_value(ctx, value, "acp_seid"))
+        .transpose()?;
+    let int_seid = optional(object, "int_seid")
+        .map(|value| u8_value(ctx, value, "int_seid"))
+        .transpose()?;
+    let capabilities = optional(object, "capabilities")
+        .map(|value| bytes_value(ctx, value, "capabilities"))
+        .transpose()?;
+    let data = optional(object, "data")
+        .map(|value| bytes_value(ctx, value, "data"))
+        .transpose()?;
+    let delay = optional(object, "delay")
+        .map(|value| u16_value(ctx, value, "delay"))
+        .transpose()?;
+    let error = optional(object, "error")
+        .map(|value| u8_value(ctx, value, "error"))
+        .transpose()?;
+
+    let expect = AvdtpBodyExpect {
+        acp_seid,
+        int_seid,
+        capabilities: capabilities.clone(),
+        data: data.clone(),
+        delay,
+        error,
+    };
+
+    let no_extra = |fields: &[&str], ctx: Ctx| -> Result<(), LoadError> {
+        if let Some(acp) = acp_seid {
+            if !fields.contains(&"acp_seid") {
+                return Err(ctx.err(format!("unexpected `acp_seid` ({acp})")));
+            }
+        }
+        if int_seid.is_some() && !fields.contains(&"int_seid") {
+            return Err(ctx.err("unexpected `int_seid`"));
+        }
+        if capabilities.is_some() && !fields.contains(&"capabilities") {
+            return Err(ctx.err("unexpected `capabilities`"));
+        }
+        if data.is_some() && !fields.contains(&"data") {
+            return Err(ctx.err("unexpected `data`"));
+        }
+        if delay.is_some() && !fields.contains(&"delay") {
+            return Err(ctx.err("unexpected `delay`"));
+        }
+        if error.is_some() && !fields.contains(&"error") {
+            return Err(ctx.err("unexpected `error`"));
+        }
+        Ok(())
+    };
+
+    match message_type {
+        AvdtpMessageType::GeneralReject | AvdtpMessageType::Reject => {
+            no_extra(&["error"], ctx)?;
+            let error = error.ok_or_else(|| ctx.err("reject vectors require `error`"))?;
+            if bytes != [error] {
+                return Err(ctx.err("`bytes` does not match `error`"));
+            }
+            return Ok(expect);
+        }
+        AvdtpMessageType::Command => match signal {
+            AvdtpSignal::Discover => {
+                no_extra(&[], ctx)?;
+                if !bytes.is_empty() {
+                    return Err(ctx.err("Discover commands have an empty body"));
+                }
+            }
+            AvdtpSignal::GetCapabilities
+            | AvdtpSignal::GetAllCapabilities
+            | AvdtpSignal::GetConfiguration
+            | AvdtpSignal::Open
+            | AvdtpSignal::Start
+            | AvdtpSignal::Close
+            | AvdtpSignal::Suspend
+            | AvdtpSignal::Abort => {
+                no_extra(&["acp_seid"], ctx)?;
+                let acp = acp_seid.ok_or_else(|| ctx.err("command requires `acp_seid`"))?;
+                if bytes != [(acp << 2)] {
+                    return Err(ctx.err("`bytes` does not match `acp_seid`"));
+                }
+            }
+            AvdtpSignal::SetConfiguration => {
+                no_extra(&["acp_seid", "int_seid", "capabilities"], ctx)?;
+                let acp = acp_seid.ok_or_else(|| ctx.err("command requires `acp_seid`"))?;
+                let int = int_seid.ok_or_else(|| ctx.err("command requires `int_seid`"))?;
+                let capabilities =
+                    capabilities.ok_or_else(|| ctx.err("command requires `capabilities`"))?;
+                parse_avdtp_capabilities(&capabilities).map_err(|message| ctx.err(message))?;
+                let mut expected = vec![acp << 2, int << 2];
+                expected.extend_from_slice(&capabilities);
+                if bytes != expected {
+                    return Err(
+                        ctx.err("`bytes` does not match `acp_seid`/`int_seid`/`capabilities`")
+                    );
+                }
+            }
+            AvdtpSignal::Reconfigure => {
+                no_extra(&["acp_seid", "capabilities"], ctx)?;
+                let acp = acp_seid.ok_or_else(|| ctx.err("command requires `acp_seid`"))?;
+                let capabilities =
+                    capabilities.ok_or_else(|| ctx.err("command requires `capabilities`"))?;
+                parse_avdtp_capabilities(&capabilities).map_err(|message| ctx.err(message))?;
+                let mut expected = vec![acp << 2];
+                expected.extend_from_slice(&capabilities);
+                if bytes != expected {
+                    return Err(ctx.err("`bytes` does not match `acp_seid`/`capabilities`"));
+                }
+            }
+            AvdtpSignal::SecurityControl => {
+                no_extra(&["acp_seid", "data"], ctx)?;
+                let acp = acp_seid.ok_or_else(|| ctx.err("command requires `acp_seid`"))?;
+                let data = data.ok_or_else(|| ctx.err("command requires `data`"))?;
+                let mut expected = vec![acp << 2];
+                expected.extend_from_slice(&data);
+                if bytes != expected {
+                    return Err(ctx.err("`bytes` does not match `acp_seid`/`data`"));
+                }
+            }
+            AvdtpSignal::DelayReporting => {
+                no_extra(&["acp_seid", "delay"], ctx)?;
+                let acp = acp_seid.ok_or_else(|| ctx.err("command requires `acp_seid`"))?;
+                let delay = delay.ok_or_else(|| ctx.err("command requires `delay`"))?;
+                let expected = [acp << 2, (delay >> 8) as u8, delay as u8];
+                if bytes != expected {
+                    return Err(ctx.err("`bytes` does not match `acp_seid`/`delay`"));
+                }
+            }
+        },
+        AvdtpMessageType::Accept => match signal {
+            AvdtpSignal::Discover => {
+                no_extra(&["data"], ctx)?;
+                let data = data.ok_or_else(|| ctx.err("response requires `data`"))?;
+                if data.len() % 2 != 0 {
+                    return Err(ctx.err("Discover response data must contain SEP entries"));
+                }
+                if bytes != data {
+                    return Err(ctx.err("`bytes` does not match `data`"));
+                }
+            }
+            AvdtpSignal::GetCapabilities | AvdtpSignal::GetAllCapabilities => {
+                no_extra(&["data"], ctx)?;
+                let data = data.ok_or_else(|| ctx.err("response requires `data`"))?;
+                parse_avdtp_capabilities(&data).map_err(|message| ctx.err(message))?;
+                if bytes != data {
+                    return Err(ctx.err("`bytes` does not match `data`"));
+                }
+            }
+            AvdtpSignal::GetConfiguration => {
+                no_extra(&["acp_seid", "int_seid", "capabilities"], ctx)?;
+                let acp = acp_seid.ok_or_else(|| ctx.err("response requires `acp_seid`"))?;
+                let int = int_seid.ok_or_else(|| ctx.err("response requires `int_seid`"))?;
+                let capabilities =
+                    capabilities.ok_or_else(|| ctx.err("response requires `capabilities`"))?;
+                parse_avdtp_capabilities(&capabilities).map_err(|message| ctx.err(message))?;
+                let mut expected = vec![acp << 2, int << 2];
+                expected.extend_from_slice(&capabilities);
+                if bytes != expected {
+                    return Err(
+                        ctx.err("`bytes` does not match `acp_seid`/`int_seid`/`capabilities`")
+                    );
+                }
+            }
+            AvdtpSignal::SetConfiguration
+            | AvdtpSignal::Reconfigure
+            | AvdtpSignal::Open
+            | AvdtpSignal::Start
+            | AvdtpSignal::Close
+            | AvdtpSignal::Suspend
+            | AvdtpSignal::SecurityControl
+            | AvdtpSignal::DelayReporting => {
+                no_extra(&[], ctx)?;
+                if !bytes.is_empty() {
+                    return Err(ctx.err("accept response has an empty body"));
+                }
+            }
+            AvdtpSignal::Abort => {
+                return Err(ctx.err("Abort has no response"));
+            }
+        },
+    }
+    Ok(expect)
 }
 
 impl EventExpect {

@@ -1,6 +1,6 @@
 # `bt-classic-core` — Core Protocol Implementation Plan
 
-**Status:** M0–M6, M7.1, M7.2, and M7.3 implemented; the rest of the A2DP track (M7.4–M11) is next, followed by hardening, adapters, and post-core extensions (M12–M14). This document describes the full target architecture; §0.1 records the current implementation snapshot and deviations.
+**Status:** M0–M6, M7.1–M7.4, and M8 implemented; the rest of the A2DP track (M9–M11) is next, followed by hardening, adapters, and post-core extensions (M12–M14). This document describes the full target architecture; §0.1 records the current implementation snapshot and deviations.
 
 **Target:** BR/EDR (“Bluetooth Classic”) host stack, no LE
 
@@ -19,7 +19,7 @@
 - Use bounded storage (`heapless` collections and const-generic capacities) so the library works on embedded targets without a global allocator.
 - Keep the HCI boundary narrow and byte-oriented on ingress, typed on egress. The later `bt-hci`/embassy adapter is a translation layer, not a dependency of the core.
 
-### 0.1 Current implementation status (as of M7.4)
+### 0.1 Current implementation status (as of M8)
 
 | Milestone | Status |
 |---|---|
@@ -37,7 +37,7 @@
 | M7.2 — ERTM frame codec and segmentation | Complete |
 | M7.3 — ERTM reliability state machine | Complete |
 | M7.4 — Multiple channels per PSM and transport plumbing | Complete |
-| M8 — AVDTP signaling and stream endpoints | Planned |
+| M8 — AVDTP signaling and stream endpoints | Complete |
 | M9 — SBC codec | Planned |
 | M10 — A2DP source and sink (SBC) | Planned |
 | M11 — A2DP interoperability and optional codecs | Planned |
@@ -66,9 +66,10 @@ Implemented now:
 - SDP data elements and UUIDs, all request/response PDUs, a static server with continuation, a client transaction FSM, and SDP-over-L2CAP end-to-end tests.
 - A scripted fake HCI controller and tests for initialization, failures, timeouts, malformed events, event overflow, ACL credits, fragmentation, inquiry, names, connection, cancellation, disconnection, security, and SDP.
 - A two-stack simulated ACL link with a 27-byte ACL MTU for L2CAP open/configure/data/close scenarios, including rejection, overrun, and timeout paths.
-- An unpublished `bt-classic-test-vectors` crate with an embedded, std-only JSONL loader, schema validation, provenance documentation, and an independent corpus for HCI command encoding, HCI event decoding, ACL headers/packets, EIR, L2CAP signaling/configuration and ERTM options, SDP data elements/PDUs, and SDP server responses.
+- An unpublished `bt-classic-test-vectors` crate with an embedded, std-only JSONL loader, schema validation, provenance documentation, and an independent corpus for HCI command encoding, HCI event decoding, ACL headers/packets, EIR, L2CAP signaling/configuration and ERTM options, SDP data elements/PDUs, SDP server responses, and AVDTP signaling/capabilities/SEP information.
+- The `bt-classic-a2dp` crate with an allocation-free AVDTP signaling codec, service-capability and SEP models, transaction-label matching with a response timeout, signaling fragmentation and reassembly, inbound and outbound signaling/media channel roles, stream-endpoint discovery and capability caching, the per-SEP stream lifecycle (configure/open/start/suspend/close/abort), ERTM media-channel creation, security gating, and golden-vector plus two-stack ERTM tests.
 
-A2DP is **not** implemented yet. The next track (M8–M11) adds AVDTP, the SBC codec, RTP, and the `bt-classic-a2dp` profile crate without changing the core's HCI/L2CAP/GAP/SDP contracts. See §1, §4.7, §7.9, §9.8, and §11.
+M8 is implemented. The next track (M9–M11) adds the SBC codec, RTP media framing, and the `A2dpSource`/`A2dpSink` profile facade without changing the core's HCI/L2CAP/GAP/SDP contracts. See §1, §4.7, §7.9, §9.8, and §11.
 
 Current deviations and notes:
 
@@ -275,7 +276,7 @@ bt-classic-rs/
         └── stack_a2dp.rs
 ```
 
-The M4–M5 modules (`gap/security.rs`, `sdp/element.rs`, `sdp/pdu.rs`, `sdp/server.rs`, `sdp/client.rs`, `sdp/state.rs`, `sdp/uuid.rs`, and the security/SDP scenario test files) are present. L2CAP basic mode lives in `l2cap/signal.rs` and `l2cap/state.rs`; ERTM configuration lives in `l2cap/signal.rs`, the frame codec in `l2cap/ertm.rs`, and the reliability state machine in `l2cap/reliability.rs`. The M6 golden-vector crate is present and contains the M6.1–M6.4 corpus. The `bt-classic-a2dp` crate is introduced in M8; the M7.1–M7.4 milestones only extend the core.
+The M4–M5 modules (`gap/security.rs`, `sdp/element.rs`, `sdp/pdu.rs`, `sdp/server.rs`, `sdp/client.rs`, `sdp/state.rs`, `sdp/uuid.rs`, and the security/SDP scenario test files) are present. L2CAP basic mode lives in `l2cap/signal.rs` and `l2cap/state.rs`; ERTM configuration lives in `l2cap/signal.rs`, the frame codec in `l2cap/ertm.rs`, and the reliability state machine in `l2cap/reliability.rs`. The M6 golden-vector crate is present and contains the M6.1–M6.4 corpus. The `bt-classic-a2dp` crate and its AVDTP layer are present as of M8; M9–M11 extend the profile crate.
 
 `bt-classic-test-vectors` is test-only: it is unpublished, may use `std`, and must never become a normal dependency of `bt-classic-core` or `bt-classic-a2dp`. It embeds its JSONL corpus with `include_str!` so tests are hermetic; `bt-classic-core`, `bt-classic-a2dp`, and `bt-classic-tests` consume it as a dev-dependency only.
 
@@ -711,7 +712,7 @@ Illustrative defaults:
 | ACL TX queue | 2 × `ACL_MTU` | ~2 KiB (M1) |
 | HCI/L2CAP/SDP state | — | ~1–2 KiB |
 | ERTM retransmission queue | per ERTM channel | TX window × MPS (configurable) |
-| AVDTP state + SEP table (profile crate) | 1 stream, 4 SEPs | < 1 KiB |
+| AVDTP state + SEP table (profile crate) | 1 stream, 4 local / 8 remote SEPs | ~2.8 KiB |
 | SBC encoder/decoder state | per stream | ~1–2 KiB |
 | A2DP media/RTP buffers | 1 packet | ~1 KiB |
 | A2DP PCM ring | 20–50 ms stereo | ~3.5–8.8 KiB |
@@ -1856,7 +1857,9 @@ Implementation notes: the `Channel` entry owns the mode, ERTM parameters, transf
 
 ### M8 — AVDTP signaling and stream endpoints
 
-**Status:** Planned.
+**Status:** Complete.
+
+Implementation notes: `bt-classic-a2dp/src/avdtp/signal.rs` holds the signaling, capability, SEP-information, and signal-body codecs; `sep.rs` holds local/remote endpoint models and bounded capability stores; `state.rs` holds the per-link signaling and stream state machines. A session emits `Action` values and consumes normalized `Input` values, so it never borrows the core stack. Signaling uses PSM `0x0019` in Basic mode and is fragmented into Start/Continue/End packets when a message exceeds `SessionConfig::max_signal_packet`. Responses are matched by transaction label and signal identifier with a configurable timeout. Inbound and outbound signaling channels are both accepted; the stream initiator opens the ERTM media channel after Open, while the responder validates and accepts it. The media channel is associated with the active stream and torn down with it. The first media SDU must carry RTP version 2, which distinguishes it from a signaling packet on the wrong channel. Capabilities remain opaque bounded blobs; the profile layer validates the media-codec category in M9–M10. `avdtp.jsonl` supplies independent golden vectors, and `stack_avdtp.rs` exercises two stacks over simulated L2CAP Basic signaling and ERTM media.
 
 - Add the `bt-classic-a2dp` workspace crate.
 - Implement AVDTP signaling over L2CAP PSM `0x0019`: header codec, transaction labels, packet types (single/start/continue/end), message types (command/accept/reject), and the signal identifiers `Discover`, `Get Capabilities`, `Set Configuration`, `Get Configuration`, `Reconfigure`, `Open`, `Start`, `Close`, `Suspend`, `Abort`, `Security Control`, `Get All Capabilities`, and `Delay Reporting`.
@@ -1879,7 +1882,7 @@ Implementation notes: the `Channel` entry owns the mode, ERTM parameters, transf
 
 **Status:** Planned.
 
-- Implement the SBC encoder and decoder in `bt-classic-a2dp::codec::sbc` (see §4.7).
+- Implement the SBC encoder and decoder in `bt-classic-sbc` (see §4.7). The codec should be independent from the rest of the stack and usuable standalone if needed.
 - Fixed-point, `no_std`, no allocation, no `unsafe`; deterministic output.
 - Support the A2DP mandatory configurations: 44.1/48 kHz, mono/dual/stereo/joint stereo, 4/8/12/16 blocks, 4/8 subbands, SNR/loudness allocation, bitpool range 2–53, and CRC.
 - Implement `SbcCapabilities` parsing/encoding for AVDTP and deterministic local/remote capability intersection.
@@ -1887,6 +1890,7 @@ Implementation notes: the `Channel` entry owns the mode, ERTM parameters, transf
 - Validate `SbcConfig` and reject unsupported combinations without panicking.
 - Tests: independent golden vectors, every mandatory configuration, bitpool extremes, CRC errors, malformed frames, round-trip, and decoder fuzzing.
 - Golden vectors: `sbc.jsonl`.
+- Harness to test against an independent decoder/encoder (probably ffmpeg) should be written in `bt-classic-sbc/tests`.
 
 **Done when:** our decoder matches an independent decoder for the same SBC frame within a documented tolerance (bit-exact where the reference implementation allows), our encoder output decodes in an independent decoder within a documented SNR/tolerance, and hostile input never panics.
 

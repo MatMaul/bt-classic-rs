@@ -48,13 +48,16 @@ bt-classic-test-vectors/
     ├── l2cap_stack.jsonl       # M6.3: scripted stack-level signaling PDUs
     ├── sdp_elements.jsonl      # M6.4: data-element encodings and limits
     ├── sdp_pdus.jsonl          # M6.4: request/response/error PDUs
-    └── sdp_server.jsonl        # M6.4: server exchanges including continuation
+    ├── sdp_server.jsonl        # M6.4: server exchanges including continuation
+    └── avdtp.jsonl             # M8: signaling, capabilities, bodies, SEP info
 ```
 
 L2CAP signaling and ERTM codec vectors run as unit tests in the core crate
 because `l2cap::signal` and `l2cap::ertm` are crate-private. SDP vectors run
 from `bt-classic-tests`; the server exchanges run as a unit test in
-`sdp::server` because `ServerState` is crate-private.
+`sdp::server` because `ServerState` is crate-private. AVDTP vectors run from
+`bt-classic-tests/tests/golden_avdtp.rs` against the public
+`bt-classic-a2dp::avdtp` codecs.
 
 ## Vector format
 
@@ -246,6 +249,35 @@ request. The test feeds each request to the server in order, so a continuation
 token from one response is carried into the next request. The reference
 database used by the test is documented in `sdp::server`'s unit tests.
 
+### `avdtp_signal_encode` and `avdtp_signal_decode`
+
+These vectors cover the one-octet AVDTP signaling header (transaction label,
+packet type, message type), the signal identifier octet, and Start/Continue/End
+fragmentation. `signal` is present for single/start packets and absent for
+continue/end and General Reject packets. Decode vectors carry `expect` with the
+header fields, optional `signal`, `data`, and `num_signal_structures` for Start
+packets. `outcome: "malformed"` covers empty, truncated, reserved-bit, and
+invalid Start packets.
+
+### `avdtp_capabilities`
+
+`bytes` is a service-capability list encoded as `category, length, data`.
+Parsed vectors list the expected `capabilities`; malformed vectors omit the
+list. Category zero and truncated lengths are rejected.
+
+### `avdtp_signal_data`
+
+`signal`, `message_type`, `parameters`, and `bytes` cover the signal-specific
+body. Six-bit SEIDs are left-aligned (`seid << 2`) in their octet. Parameter
+keys are `acp_seid`, `int_seid`, `capabilities`, `data`, `delay`, and `error`;
+the loader validates each signal/message-type combination against the bytes.
+
+### `avdtp_sep_info`
+
+`seid`, `in_use`, `media_type`, and `tsep` describe the two-octet SEP
+Information entry committed in `bytes`. The entry encodes the in-use bit and the
+source/sink bit alongside the media type.
+
 ## Adding or updating vectors
 
 1. Add or edit the declarative entry in JSONL files.
@@ -254,8 +286,9 @@ database used by the test is documented in `sdp::server`'s unit tests.
 
    ```sh
    cargo test -p bt-classic-test-vectors
-   cargo test -p bt-classic-tests --test golden_hci --test golden_eir --test golden_l2cap --test golden_sdp
+   cargo test -p bt-classic-tests --test golden_hci --test golden_eir --test golden_l2cap --test golden_sdp --test golden_avdtp
    cargo test -p bt-classic-core --lib
+   cargo test -p bt-classic-a2dp --lib
    ```
 
 Adding a new `hci::Command` or `hci::HciEvent` variant fails the coverage tests
@@ -271,6 +304,7 @@ It then decodes event and ACL vectors through the public API. `golden_eir.rs`
 does the same for EIR. `golden_l2cap.rs` drives the corpus scenarios through the
 fake controller and compares complete outgoing PDUs. `golden_sdp.rs` covers the
 public data-element and PDU codecs; `sdp::server`'s unit test covers the
-server's exact responses, including continuation. The crate itself does not
-depend on `bt-classic-core`, so the corpus cannot accidentally call the
-implementation to produce expected values.
+server's exact responses, including continuation. `golden_avdtp.rs` exercises
+the AVDTP signaling, capability, body, and SEP-information codecs. The crate
+itself does not depend on `bt-classic-core` or `bt-classic-a2dp`, so the corpus
+cannot accidentally call the implementation to produce expected values.

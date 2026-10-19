@@ -28,7 +28,12 @@
         "sdp_element_decode",
         "sdp_request",
         "sdp_response",
-        "sdp_server"
+        "sdp_server",
+        "avdtp_signal_encode",
+        "avdtp_signal_decode",
+        "avdtp_capabilities",
+        "avdtp_signal_data",
+        "avdtp_sep_info"
       ]
     },
     "source": {
@@ -383,6 +388,118 @@
             "type": "array",
             "items": { "$ref": "#/$defs/hexBytes" }
           }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "kind": { "const": "avdtp_signal_encode" } },
+        "required": ["kind"]
+      },
+      "then": {
+        "required": ["transaction", "packet_type", "message_type", "data", "packet"],
+        "properties": {
+          "transaction": { "type": "integer", "minimum": 0, "maximum": 15 },
+          "packet_type": { "enum": ["single", "start", "continue", "end"] },
+          "message_type": { "enum": ["command", "general_reject", "accept", "reject"] },
+          "signal": { "$ref": "#/$defs/numberOrHex" },
+          "data": { "$ref": "#/$defs/hexBytes" },
+          "packet": { "$ref": "#/$defs/hexBytes" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "kind": { "const": "avdtp_signal_decode" } },
+        "required": ["kind"]
+      },
+      "then": {
+        "required": ["packet"],
+        "properties": {
+          "packet": { "$ref": "#/$defs/hexBytes" },
+          "outcome": { "enum": ["parsed", "malformed"], "default": "parsed" },
+          "expect": {
+            "type": "object",
+            "properties": {
+              "transaction": { "type": "integer", "minimum": 0, "maximum": 15 },
+              "packet_type": { "enum": ["single", "start", "continue", "end"] },
+              "message_type": { "enum": ["command", "general_reject", "accept", "reject"] },
+              "signal": { "$ref": "#/$defs/numberOrHex" },
+              "data": { "$ref": "#/$defs/hexBytes" },
+              "num_signal_structures": { "$ref": "#/$defs/numberOrHex" }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "kind": { "const": "avdtp_capabilities" } },
+        "required": ["kind"]
+      },
+      "then": {
+        "required": ["bytes"],
+        "properties": {
+          "bytes": { "$ref": "#/$defs/hexBytes" },
+          "outcome": { "enum": ["parsed", "malformed"], "default": "parsed" },
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["category", "data"],
+              "properties": {
+                "category": { "$ref": "#/$defs/numberOrHex" },
+                "data": { "$ref": "#/$defs/hexBytes" }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "kind": { "const": "avdtp_signal_data" } },
+        "required": ["kind"]
+      },
+      "then": {
+        "required": ["signal", "message_type", "parameters", "bytes"],
+        "properties": {
+          "signal": {
+            "enum": [
+              "discover",
+              "get_capabilities",
+              "set_configuration",
+              "get_configuration",
+              "reconfigure",
+              "open",
+              "start",
+              "close",
+              "suspend",
+              "abort",
+              "security_control",
+              "get_all_capabilities",
+              "delay_reporting"
+            ]
+          },
+          "message_type": { "enum": ["command", "general_reject", "accept", "reject"] },
+          "parameters": { "type": "object" },
+          "bytes": { "$ref": "#/$defs/hexBytes" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "kind": { "const": "avdtp_sep_info" } },
+        "required": ["kind"]
+      },
+      "then": {
+        "required": ["seid", "in_use", "media_type", "tsep", "bytes"],
+        "properties": {
+          "seid": { "type": "integer", "minimum": 1, "maximum": 62 },
+          "in_use": { "type": "boolean" },
+          "media_type": { "enum": ["audio", "video", "multimedia"] },
+          "tsep": { "enum": ["source", "sink"] },
+          "bytes": { "$ref": "#/$defs/hexBytes" }
         }
       }
     }
