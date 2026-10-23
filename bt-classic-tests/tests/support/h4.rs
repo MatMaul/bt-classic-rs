@@ -246,10 +246,7 @@ mod tests {
         let command = Command::ReadBdAddr;
         let packet = encode_command(&command);
         assert_eq!(packet[0], HCI_COMMAND_PACKET);
-        assert_eq!(
-            u16::from_le_bytes([packet[1], packet[2]]),
-            op::READ_BD_ADDR
-        );
+        assert_eq!(u16::from_le_bytes([packet[1], packet[2]]), op::READ_BD_ADDR);
         assert_eq!(packet[3], 0);
 
         let mut reader = H4Reader::new(io::Cursor::new(packet));

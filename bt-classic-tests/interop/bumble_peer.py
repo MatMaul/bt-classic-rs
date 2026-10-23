@@ -24,7 +24,7 @@ import sys
 import time
 import traceback
 
-from bumble import a2dp, avdtp
+from bumble import a2dp, avdtp, hci
 from bumble.a2dp import (
     A2DP_SBC_CODEC_TYPE,
     SbcMediaCodecInformation,
@@ -39,6 +39,72 @@ from bumble.link import LocalLink
 from bumble.rtp import MediaPacket
 from bumble.transport import open_transport
 from bumble.transport.common import AsyncPipeSink
+
+# -----------------------------------------------------------------------------
+# Controller
+# -----------------------------------------------------------------------------
+def _classic_controller_class() -> type[Controller]:
+    """Returns a controller that accepts BR/EDR baseband configuration commands.
+
+    Bumble's generic controller only implements the LE-oriented command set, so
+    ``Write Page Timeout`` and ``Write Connection Accept Timeout`` are rejected
+    with ``UNKNOWN_HCI_COMMAND_ERROR``. A real BR/EDR controller supports both,
+    and hosts are entitled to treat their rejection as fatal during
+    initialization, so emulate them here.
+    """
+
+    class ClassicController(Controller):
+        page_timeout = 0x2000
+        connection_accept_timeout = 0x1FA0
+        secure_connections_host_support = 0
+
+        def on_hci_write_page_timeout_command(
+            self, command: hci.HCI_Write_Page_Timeout_Command
+        ) -> hci.HCI_StatusReturnParameters:
+            self.page_timeout = command.page_timeout
+            return hci.HCI_StatusReturnParameters(hci.HCI_ErrorCode.SUCCESS)
+
+        def on_hci_write_connection_accept_timeout_command(
+            self, command: hci.HCI_Write_Connection_Accept_Timeout_Command
+        ) -> hci.HCI_StatusReturnParameters:
+            self.connection_accept_timeout = command.connection_accept_timeout
+            return hci.HCI_StatusReturnParameters(hci.HCI_ErrorCode.SUCCESS)
+
+        def on_hci_write_secure_connections_host_support_command(
+            self, command: hci.HCI_Write_Secure_Connections_Host_Support_Command
+        ) -> hci.HCI_StatusReturnParameters:
+            self.secure_connections_host_support = command.secure_connections_host_support
+            return hci.HCI_StatusReturnParameters(hci.HCI_ErrorCode.SUCCESS)
+
+        def on_hci_read_remote_version_information_command(
+            self, command: hci.HCI_Read_Remote_Version_Information_Command
+        ) -> None:
+            connection = self.find_classic_connection_by_handle(
+                command.connection_handle
+            )
+            if connection is None:
+                self._send_hci_command_status(
+                    hci.HCI_ErrorCode.UNKNOWN_CONNECTION_IDENTIFIER_ERROR,
+                    command.op_code,
+                )
+                return None
+
+            self._send_hci_command_status(
+                hci.HCI_COMMAND_STATUS_PENDING, command.op_code
+            )
+            self.send_hci_packet(
+                hci.HCI_Read_Remote_Version_Information_Complete_Event(
+                    status=hci.HCI_ErrorCode.SUCCESS,
+                    connection_handle=connection.handle,
+                    version=self.hci_version,
+                    manufacturer_name=self.manufacturer_company_identifier,
+                    subversion=self.lmp_subversion,
+                )
+            )
+            return None
+
+    return ClassicController
+
 
 # -----------------------------------------------------------------------------
 # Logging
@@ -105,7 +171,7 @@ def narrow_source_capabilities():
             channel_mode=SbcMediaCodecInformation.ChannelMode.JOINT_STEREO,
             block_length=SbcMediaCodecInformation.BlockLength.BL_16,
             subbands=SbcMediaCodecInformation.Subbands.S_4,
-            allocation_method=SbcMediaCodecInformation.AllocationMethod.SNR,
+            allocation_method=SbcMediaCodecInformation.AllocationMethod.LOUDNESS,
             minimum_bitpool_value=41,
             maximum_bitpool_value=41,
         ),
@@ -318,10 +384,11 @@ async def async_main(args) -> int:
     result.set("scenario", args.scenario)
 
     link = LocalLink()
-    peer_controller = Controller(
+    controller_class = _classic_controller_class()
+    peer_controller = controller_class(
         "peer-controller", link=link, public_address=args.peer_address
     )
-    rust_controller = Controller(
+    rust_controller = controller_class(
         "rust-controller", link=link, public_address=args.rust_address
     )
 

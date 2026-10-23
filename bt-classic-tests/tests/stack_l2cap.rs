@@ -178,6 +178,44 @@ fn inject_signaling(stack: &mut DefaultStack, now: Instant, handle: ConnHandle, 
 }
 
 #[test]
+fn outbound_pdu_targets_the_peer_channel_cid() {
+    let now = Instant::from_micros(0);
+    let ca = FakeController::default();
+    let cb = FakeController::default();
+    let mut a = initialized(&ca, now);
+    let mut b = initialized(&cb, now);
+    let handle = ConnHandle::new(1).unwrap();
+    establish_link(&mut a, &ca, now, handle, PEER_A);
+    establish_link(&mut b, &cb, now, handle, PEER_B);
+
+    // Burn the first local CID with a connection that the peer rejects, so the
+    // two sides allocate different local CIDs for the channel below.
+    let _ = a.l2cap_connect(now, handle, PSM).unwrap();
+    pump(&mut a, &ca, &mut b, &cb, now);
+    drain(&mut a);
+
+    b.register_psm(PSM, PsmPolicy::accepting(672)).unwrap();
+    let local = a.l2cap_connect(now, handle, PSM).unwrap();
+    pump(&mut a, &ca, &mut b, &cb, now);
+    let remote = drain(&mut b)
+        .into_iter()
+        .find_map(|event| match event {
+            TestEvent::Opened { cid, .. } => Some(cid),
+            _ => None,
+        })
+        .expect("peer did not open the channel");
+    assert_ne!(local, remote, "test needs distinct local and remote CIDs");
+
+    a.l2cap_send(local, &[0xaa, 0xbb]).unwrap();
+    let pdu = poll_pdu(&mut a, &ca, now);
+    assert_eq!(
+        u16::from_le_bytes([pdu[2], pdu[3]]),
+        remote.raw(),
+        "the L2CAP CID must name the peer's channel endpoint"
+    );
+}
+
+#[test]
 fn outbound_channel_opens_with_auto_accept() {
     let pair = open_pair(1024, true);
     assert_eq!(pair.a.l2cap_channels().count(), 1);

@@ -347,14 +347,14 @@ pub fn decode(packet: &[u8]) -> Result<SignalPacket<'_>, ProtocolError> {
                 });
             }
             let signal_octet = *packet.get(1).ok_or(ProtocolError::BadLength)?;
-            if signal_octet & 0x03 != 0 {
+            if signal_octet & 0xc0 != 0 {
                 return Err(ProtocolError::BadHeaderFormat);
             }
             Ok(SignalPacket {
                 transaction: header.transaction,
                 packet_type: header.packet_type,
                 message_type: header.message_type,
-                signal: Some(SignalId::from_raw(signal_octet >> 2)),
+                signal: Some(SignalId::from_raw(signal_octet)),
                 data: &packet[2..],
                 num_signal_structures: None,
             })
@@ -368,14 +368,14 @@ pub fn decode(packet: &[u8]) -> Result<SignalPacket<'_>, ProtocolError> {
                 return Err(ProtocolError::BadLength);
             }
             let signal_octet = *packet.get(2).ok_or(ProtocolError::BadLength)?;
-            if signal_octet & 0x03 != 0 {
+            if signal_octet & 0xc0 != 0 {
                 return Err(ProtocolError::BadHeaderFormat);
             }
             Ok(SignalPacket {
                 transaction: header.transaction,
                 packet_type: header.packet_type,
                 message_type: header.message_type,
-                signal: Some(SignalId::from_raw(signal_octet >> 2)),
+                signal: Some(SignalId::from_raw(signal_octet)),
                 data: &packet[3..],
                 num_signal_structures: Some(num),
             })
@@ -417,7 +417,7 @@ pub fn encode_single(
     if header.message_type == MessageType::GeneralReject {
         out[1..total].copy_from_slice(data);
     } else {
-        out[1] = signal.map_or(0, |signal| signal.as_raw() << 2);
+        out[1] = signal.map_or(0, |signal| signal.as_raw());
         out[2..total].copy_from_slice(data);
     }
     Ok(total)
@@ -439,7 +439,7 @@ pub fn encode_start(
     }
     out[0] = header.encode();
     out[1] = 1;
-    out[2] = signal.as_raw() << 2;
+    out[2] = signal.as_raw();
     out[3..total].copy_from_slice(data);
     Ok(total)
 }
@@ -966,7 +966,7 @@ mod tests {
         let mut buffer = [0u8; 16];
         let header = header(PacketType::Single, MessageType::Command);
         let len = encode_single(&mut buffer, header, Some(SignalId::Open), &[0x21]).unwrap();
-        assert_eq!(&buffer[..len], &[0x30, 0x18, 0x21]);
+        assert_eq!(&buffer[..len], &[0x30, 0x06, 0x21]);
         let decoded = decode(&buffer[..len]).unwrap();
         assert_eq!(decoded.transaction, 3);
         assert_eq!(decoded.signal, Some(SignalId::Open));
@@ -974,11 +974,29 @@ mod tests {
     }
 
     #[test]
+    fn signal_identifier_uses_the_low_six_bits() {
+        // AVDTP 1.3, section 8.4: the signal identifier occupies bits 5..0 of
+        // the second octet; bits 7..6 are reserved.
+        let decoded = decode(&[0x00, 0x01]).unwrap();
+        assert_eq!(decoded.signal, Some(SignalId::Discover));
+
+        let mut buffer = [0u8; 2];
+        let len = encode_single(
+            &mut buffer,
+            header(PacketType::Single, MessageType::Command),
+            Some(SignalId::Discover),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(&buffer[..len], &[0x30, 0x01]);
+    }
+
+    #[test]
     fn start_packet_round_trips() {
         let mut buffer = [0u8; 16];
         let header = header(PacketType::Start, MessageType::Command);
         let len = encode_start(&mut buffer, header, SignalId::SetConfiguration, &[1, 2]).unwrap();
-        assert_eq!(&buffer[..len], &[0x34, 0x01, 0x0c, 1, 2]);
+        assert_eq!(&buffer[..len], &[0x34, 0x01, 0x03, 1, 2]);
         let decoded = decode(&buffer[..len]).unwrap();
         assert_eq!(decoded.num_signal_structures, Some(1));
         assert_eq!(decoded.signal, Some(SignalId::SetConfiguration));

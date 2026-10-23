@@ -25,9 +25,7 @@ use std::time::{Duration as StdDuration, Instant as StdInstant};
 use bt_classic_a2dp::{
     A2dpEvent, A2dpSink, A2dpSource, SinkConfig, SourceConfig, SourceState, sdp,
 };
-use bt_classic_core::{
-    ErtmParams, Instant, L2capModeMask, PsmPolicy, ScanEnable, StackConfig,
-};
+use bt_classic_core::{ErtmParams, Instant, L2capModeMask, PsmPolicy, ScanEnable, StackConfig};
 use bt_classic_sbc::{
     AllocationMethod, BitpoolPolicy, Blocks, Capabilities, ChannelMode, Config as SbcConfig,
     Preferences, SamplingFrequency, Subbands,
@@ -67,7 +65,7 @@ fn narrow_sbc_config() -> SbcConfig {
         channel_mode: ChannelMode::JointStereo,
         blocks: Blocks::Sixteen,
         subbands: Subbands::Four,
-        allocation: AllocationMethod::Snr,
+        allocation: AllocationMethod::Loudness,
         bitpool: 41,
     }
 }
@@ -90,8 +88,11 @@ fn narrow_sink_config() -> SinkConfig {
 
 fn connect_link(peer: &Peer, incoming: bool, clock: &Clock) -> HciLink {
     let stream = UnixStream::connect(peer.socket_path()).expect("connect to peer HCI socket");
-    let mut link = HciLink::new(stream, bt_classic_core::DefaultStack::new(stack_config(incoming)))
-        .expect("wrap HCI socket");
+    let mut link = HciLink::new(
+        stream,
+        bt_classic_core::DefaultStack::new(stack_config(incoming)),
+    )
+    .expect("wrap HCI socket");
     link.stack.init(clock.now());
     link
 }
@@ -117,11 +118,7 @@ fn wait_initialized(link: &mut HciLink, clock: &Clock, timeout: StdDuration) -> 
     ))
 }
 
-fn pump_source(
-    link: &mut HciLink,
-    source: &mut A2dpSource,
-    now: Instant,
-) -> Result<(), String> {
+fn pump_source(link: &mut HciLink, source: &mut A2dpSource, now: Instant) -> Result<(), String> {
     link.service(now, |now, event| forward_source(source, now, event))?;
     while let Some(action) = source.poll_action() {
         link.apply(now, action)?;
@@ -233,8 +230,7 @@ fn our_source_streams_to_a_bumble_sink() {
         .expect("peer should become ready");
 
     let mut link = connect_link(&peer, false, &clock);
-    wait_initialized(&mut link, &clock, StdDuration::from_secs(10))
-        .expect("HCI initialization");
+    wait_initialized(&mut link, &clock, StdDuration::from_secs(10)).expect("HCI initialization");
     peer.signal_rust_ready().expect("signal rust ready");
 
     let mut source = A2dpSource::new(SourceConfig::default()).expect("create source");
@@ -279,7 +275,9 @@ fn our_source_streams_to_a_bumble_sink() {
     let outcome = peer
         .finish(StdDuration::from_secs(10))
         .expect("peer should finish");
-    outcome.require_success().expect("Bumble sink should succeed");
+    outcome
+        .require_success()
+        .expect("Bumble sink should succeed");
     assert!(
         outcome.bool("valid").expect("valid field"),
         "Bumble rejected the RTP stream: {:?}",
@@ -312,8 +310,7 @@ fn a_bumble_source_streams_to_our_sink() {
         .expect("peer should become ready");
 
     let mut link = connect_link(&peer, true, &clock);
-    wait_initialized(&mut link, &clock, StdDuration::from_secs(10))
-        .expect("HCI initialization");
+    wait_initialized(&mut link, &clock, StdDuration::from_secs(10)).expect("HCI initialization");
 
     let mut sink = A2dpSink::new(narrow_sink_config()).expect("create sink");
     sink.listen(clock.now()).expect("listen for a stream");
@@ -346,7 +343,9 @@ fn a_bumble_source_streams_to_our_sink() {
     let outcome = peer
         .finish(StdDuration::from_secs(10))
         .expect("peer should finish");
-    outcome.require_success().expect("Bumble source should succeed");
+    outcome
+        .require_success()
+        .expect("Bumble source should succeed");
     assert_eq!(stats.malformed, 0, "sink rejected malformed media");
     assert_eq!(stats.lost, 0, "sink reported lost media: {stats:?}");
     assert!(
@@ -354,10 +353,7 @@ fn a_bumble_source_streams_to_our_sink() {
         "sink received only {} packets: {stats:?}",
         stats.received
     );
-    assert!(
-        non_silent > 0,
-        "the sink decoded only silence: {stats:?}"
-    );
+    assert!(non_silent > 0, "the sink decoded only silence: {stats:?}");
     assert!(
         outcome.text("configured") == Some("true"),
         "Bumble did not configure the stream: {:?}",
@@ -380,8 +376,7 @@ fn our_source_suspend_resume_and_close() {
         .expect("peer should become ready");
 
     let mut link = connect_link(&peer, false, &clock);
-    wait_initialized(&mut link, &clock, StdDuration::from_secs(10))
-        .expect("HCI initialization");
+    wait_initialized(&mut link, &clock, StdDuration::from_secs(10)).expect("HCI initialization");
     peer.signal_rust_ready().expect("signal rust ready");
 
     let mut source = A2dpSource::new(SourceConfig::default()).expect("create source");
@@ -463,7 +458,9 @@ fn our_source_suspend_resume_and_close() {
     let outcome = peer
         .finish(StdDuration::from_secs(10))
         .expect("peer should finish");
-    outcome.require_success().expect("Bumble sink should succeed");
+    outcome
+        .require_success()
+        .expect("Bumble sink should succeed");
 
     let events = outcome.text("events").unwrap_or_default();
     let starts = events.split(',').filter(|event| *event == "start").count();
@@ -485,4 +482,3 @@ fn our_source_suspend_resume_and_close() {
         "Bumble received only {received} packets"
     );
 }
-

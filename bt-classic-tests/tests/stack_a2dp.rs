@@ -7,7 +7,7 @@ use bt_classic_a2dp::{
 };
 use bt_classic_core::{
     AttributeList, ChannelId, ConnHandle, DefaultStack, Duration, ErtmParams, Event as CoreEvent,
-    Instant, L2capModeMask, PsmPolicy, SecurityRequirements, StackConfig, Status,
+    Instant, L2capMode, L2capModeMask, PsmPolicy, SecurityRequirements, StackConfig, Status,
 };
 use support::stack::Pair;
 
@@ -297,6 +297,10 @@ struct Harness {
 
 impl Harness {
     fn new() -> Self {
+        Self::with_configs(SourceConfig::default(), SinkConfig::default())
+    }
+
+    fn with_configs(source_config: SourceConfig, sink_config: SinkConfig) -> Self {
         let mut config_a = StackConfig::default();
         config_a.sdp.server = Some(&sdp::A2DP_RECORDS);
         let mut config_b = StackConfig::default();
@@ -307,8 +311,8 @@ impl Harness {
         pair.b.register_psm(PSM, policy()).unwrap();
         pair.pump();
 
-        let source = A2dpSource::new(SourceConfig::default()).unwrap();
-        let sink = A2dpSink::new(SinkConfig::default()).unwrap();
+        let source = A2dpSource::new(source_config).unwrap();
+        let sink = A2dpSink::new(sink_config).unwrap();
         let handle = pair.handle;
         let now = pair.now;
         let mut harness = Self {
@@ -497,6 +501,52 @@ fn snr(reference: &[i16], decoded: &[i16]) -> f64 {
         return f64::INFINITY;
     }
     10.0 * (signal / noise).log10()
+}
+
+#[test]
+fn media_transport_defaults_to_basic_mode() {
+    let mut harness = Harness::new();
+    harness.setup();
+
+    let modes: Vec<_> = harness
+        .pair
+        .a
+        .l2cap_channels()
+        .filter(|channel| channel.psm == PSM)
+        .map(|channel| channel.mode)
+        .collect();
+    assert_eq!(modes.len(), 2, "expected signaling and media channels");
+    assert!(
+        modes.iter().all(|mode| *mode == L2capMode::Basic),
+        "media transport should default to Basic mode, got {modes:?}"
+    );
+}
+
+#[test]
+fn media_transport_can_use_ertm() {
+    let avdtp = bt_classic_a2dp::avdtp::SessionConfig {
+        media_mode: L2capMode::EnhancedRetransmission,
+        ..bt_classic_a2dp::avdtp::SessionConfig::default()
+    };
+    let source_config = SourceConfig {
+        avdtp,
+        ..SourceConfig::default()
+    };
+    let sink_config = SinkConfig {
+        avdtp,
+        ..SinkConfig::default()
+    };
+    let mut harness = Harness::with_configs(source_config, sink_config);
+    harness.setup();
+
+    assert!(
+        harness
+            .pair
+            .a
+            .l2cap_channels()
+            .any(|channel| channel.psm == PSM && channel.mode == L2capMode::EnhancedRetransmission),
+        "the media transport should use ERTM when configured"
+    );
 }
 
 #[test]

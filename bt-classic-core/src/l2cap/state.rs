@@ -1588,11 +1588,14 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 }
                 TxSource::Channel(index) => {
                     let channel = self.channels[index].as_ref()?;
+                    // The CID field names the peer's channel endpoint, not the
+                    // local one.
+                    let cid = channel.remote_cid?;
                     let header = [
                         (channel.tx_buf.len() as u16).to_le_bytes()[0],
                         (channel.tx_buf.len() as u16).to_le_bytes()[1],
-                        channel.local_cid.to_le_bytes()[0],
-                        channel.local_cid.to_le_bytes()[1],
+                        cid.to_le_bytes()[0],
+                        cid.to_le_bytes()[1],
                     ];
                     for (position, out_byte) in out[..len].iter_mut().enumerate() {
                         let pdu_offset = offset + position;

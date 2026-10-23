@@ -30,6 +30,16 @@ fn commands_encode_to_hci_packets() {
 }
 
 #[test]
+fn secure_connections_host_support_uses_the_spec_opcode() {
+    // Core spec, Vol 4, Part E, 7.3.92: OGF 0x03, OCF 0x007A.
+    let mut out = [0u8; 4];
+    let len = Command::WriteSecureConnectionsHostSupport(true)
+        .encode(&mut out)
+        .unwrap();
+    assert_eq!(&out[..len], &[0x7a, 0x0c, 0x01, 0x01]);
+}
+
+#[test]
 fn events_parse_through_the_public_api() {
     let params = [0x00, 0x01, 0x01, 0x04];
     let parsed = event::parse(event_code::COMMAND_STATUS, &params)

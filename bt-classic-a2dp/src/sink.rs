@@ -944,6 +944,61 @@ mod tests {
         rtp::Header::new(sequence, timestamp, 0x1234_5678)
     }
 
+    fn narrow_config() -> bt_classic_sbc::Config {
+        bt_classic_sbc::Config {
+            frequency: bt_classic_sbc::SamplingFrequency::Hz44100,
+            channel_mode: bt_classic_sbc::ChannelMode::JointStereo,
+            blocks: bt_classic_sbc::Blocks::Sixteen,
+            subbands: bt_classic_sbc::Subbands::Four,
+            allocation: bt_classic_sbc::AllocationMethod::Loudness,
+            bitpool: 41,
+        }
+    }
+
+    /// An FFmpeg-generated frame used by the Bumble interoperability peer.
+    const BUMBLE_FRAME: &[u8] = &[
+        0x9c, 0xbc, 0x29, 0x98, 0xec, 0x65, 0x90, 0x00, 0x97, 0xff, 0x7e, 0xfb, 0xfb, 0xfc, 0x01,
+        0x3e, 0x81, 0xfd, 0xfe, 0x02, 0xdd, 0x3c, 0xfa, 0xfb, 0x06, 0x93, 0x19, 0x79, 0x79, 0x8a,
+        0x52, 0xe8, 0xb2, 0x32, 0x52, 0x4a, 0xee, 0xce, 0x4e, 0x6f, 0x29, 0xfb, 0xe5, 0x65, 0x79,
+        0xf4, 0xfe, 0x22, 0x32, 0x3d, 0xf1, 0x7a, 0xf9, 0x39, 0x3f, 0x53, 0xbf, 0x7c, 0xd8, 0xdb,
+        0xc6, 0x9f, 0xbe, 0x9c, 0x9d, 0xe9, 0x6f, 0xdf, 0x6c, 0x6c, 0xf4, 0x17, 0xef, 0xc5, 0xc5,
+        0xf8, 0x33, 0xf7, 0xe9, 0xa9, 0xba, 0x99, 0xf3, 0xf6, 0xd6, 0xdc, 0x5c, 0xf9, 0xfb, 0x7b,
+        0x70,
+    ];
+
+    #[test]
+    fn bumble_narrowband_frame_is_decoded() {
+        let config = narrow_config();
+        let parsed = Decoder::parse_config(BUMBLE_FRAME).expect("Bumble frame header parses");
+        assert_eq!(parsed, config, "Bumble frame header configuration");
+        assert_eq!(
+            parsed.frame_len(),
+            BUMBLE_FRAME.len(),
+            "Bumble frame length"
+        );
+        let mut decoder = Decoder::new();
+        let mut pcm = [0i16; 2048];
+        let decoded = decoder
+            .decode(BUMBLE_FRAME, &mut pcm)
+            .expect("Bumble SBC frame decodes");
+        assert_eq!(decoded.config, config);
+
+        let mut sink = A2dpSink::<2048>::new(SinkConfig {
+            local_capabilities: bt_classic_sbc::Capabilities::from_config(config),
+            ..SinkConfig::default()
+        })
+        .unwrap();
+        sink.handle = ConnHandle::new(1);
+        sink.state = SinkState::Streaming;
+        sink.codec = Some(CodecConfig::sbc(config));
+        sink.decoder = Some(Decoder::new());
+
+        sink.receive_media(&packet(0, 0, BUMBLE_FRAME));
+        assert_eq!(sink.stats().malformed, 0, "Bumble's SBC frame must decode");
+        assert_eq!(sink.stats().received, 1);
+        assert!(sink.buffered_samples() > 0);
+    }
+
     #[test]
     fn configuration_validation() {
         assert!(SinkConfig::default().validate().is_ok());

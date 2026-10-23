@@ -72,10 +72,11 @@ Implemented now:
 - The `bt-classic-a2dp` profile layer: RTP v2 header and A2DP media-payload framing, Audio Source and Audio Sink SDP records (`sdp::A2DP_RECORDS`) with peer-record validation, SDP-driven discovery, the sans-IO `A2dpSource` and `A2dpSink` facades with bounded PCM rings, SBC encode/decode, RTP packetization and pacing, sequence/timestamp validation (wrap, loss, reorder, duplicates), a configurable jitter window, security gating, deterministic events, and golden `rtp.jsonl` and `a2dp_sdp.jsonl` vectors.
 - Live A2DP interoperability against Bumble: a test-only H4 shim (`bt-classic-tests/tests/support/h4.rs`), an HCI harness that drives a real `DefaultStack` over a Unix-domain socket (`support/interop.rs`), a Bumble peer driver (`bt-classic-tests/interop/bumble_peer.py`) acting as an A2DP source or sink, three `#[ignore]`d tests in `interop_bumble.rs` covering our source → Bumble sink, Bumble source → our sink, and our source's suspend/resume/close lifecycle, and a `uv`-based runner (`scripts/interop-bumble.sh`) that installs the pinned Bumble commit and runs them.
 
-M10 is implemented, and M11's Bumble interoperability layer is present. The
-remaining M11 work adds Basic-mode media and optional peers, hermetic transcript
-replay, a pinned-Bumble runner/CI job, and parser fuzzing, without changing the
-core's HCI/L2CAP/GAP/SDP contracts. See §1, §4.7, §7.9, §9.8, §10, and §11.
+M10 is implemented, and the live Bumble interoperability tests pass in both
+directions, including the suspend/resume/close lifecycle. The remaining M11
+work adds optional peers, hermetic transcript replay, a pinned-Bumble CI job,
+and parser fuzzing, without changing the core's HCI/L2CAP/GAP/SDP contracts.
+See §1, §4.7, §7.9, §9.8, §10, and §11.
 
 Current deviations and notes:
 
@@ -1974,7 +1975,7 @@ Bumble is an independent, pure-Python Bluetooth stack with BR/EDR, SDP, L2CAP, A
 **Remaining for M11:**
 
 - Add the optional CI job that invokes `scripts/interop-bumble.sh`.
-- Add a media-transport mode knob. The profile currently always requests ERTM for the media channel; BlueZ and BTstack default to L2CAP Basic, so Basic-mode media is required before those peers are attempted. The harness itself is mode-agnostic.
+- ~~Add a media-transport mode knob.~~ Implemented: `SessionConfig::media_mode` selects Basic or ERTM for the media channel and defaults to Basic, matching BlueZ and BTstack. `media_flush_timeout` defaults to `None` because some peers reject the option.
 - Optional additional peers: BlueZ `btvirtr` with `avinfo`/`avtest` (privileged nightly job) and BTstack over `posix-h4`.
 - Commit interop transcripts and replay them hermetically, add `tshark` differential checks, and add independent SDP/SBC oracles.
 - Fuzz the AVDTP, SBC, and RTP decoders (shared with M12) and document quirks and knobs: bitpool preference, ERTM timers/window, delay reporting, and codec preference order.

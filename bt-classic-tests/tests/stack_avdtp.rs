@@ -373,7 +373,7 @@ fn discover_configure_open_stream_and_close() {
     let media = a.media_cid().unwrap();
     assert_eq!(
         pair.a.l2cap_channel(media).unwrap().mode,
-        bt_classic_core::L2capMode::EnhancedRetransmission
+        bt_classic_core::L2capMode::Basic
     );
 
     a.start(pair.now, 1).unwrap();
@@ -596,7 +596,7 @@ fn unknown_signal_gets_a_general_reject() {
     connect(&mut pair, &mut a, &mut b);
     let signaling = a.signaling_cid().unwrap();
     // A single command with an undefined signal identifier (0x3f).
-    let packet = [0x00, 0xfc];
+    let packet = [0x00, 0x3f];
     a.handle_core_event(
         pair.now,
         Input::L2capData {
@@ -676,12 +676,57 @@ fn media_payload_is_surfaced() {
 }
 
 #[test]
+fn peer_close_leaves_the_media_channel_to_the_initiator() {
+    let (mut pair, mut a, mut b) = setup();
+    connect(&mut pair, &mut a, &mut b);
+    a.discover(pair.now).unwrap();
+    drive(&mut pair, &mut a, &mut b);
+    a.get_capabilities(pair.now, 1).unwrap();
+    drive(&mut pair, &mut a, &mut b);
+    a.set_configuration(pair.now, 1, 1, CAPS).unwrap();
+    drive(&mut pair, &mut a, &mut b);
+    a.open(pair.now, 1).unwrap();
+    drive(&mut pair, &mut a, &mut b);
+    assert!(b.media_cid().is_some(), "sink media channel should be open");
+
+    // Inject a Close command from the peer and inspect the responder's actions.
+    let signaling = b.signaling_cid().unwrap();
+    let packet = [0x00, 0x08, 0x04];
+    b.handle_core_event(
+        pair.now,
+        Input::L2capData {
+            handle: pair.handle,
+            cid: signaling,
+            data: &packet,
+        },
+    )
+    .unwrap();
+
+    let mut accepted = false;
+    while let Some(action) = b.poll_action() {
+        match action {
+            Action::L2capSend { cid, data } => {
+                assert_eq!(cid, signaling);
+                assert_eq!(data, &[0x02, 0x08]);
+                accepted = true;
+            }
+            Action::L2capDisconnect { cid } => panic!(
+                "the Close responder must not disconnect the transport channel (cid {cid:?})"
+            ),
+            _ => {}
+        }
+    }
+    assert!(accepted, "the responder should accept the Close command");
+    let _ = &mut a;
+}
+
+#[test]
 fn security_control_is_rejected() {
     let (mut pair, mut a, mut b) = setup();
     connect(&mut pair, &mut a, &mut b);
     let signaling = b.signaling_cid().unwrap();
     // Command, signal 0x0b (Security Control), ACP SEID 1, one data octet.
-    let packet = [0x00, 0x2c, 0x04, 0xaa];
+    let packet = [0x00, 0x0b, 0x04, 0xaa];
     b.handle_core_event(
         pair.now,
         Input::L2capData {
@@ -696,7 +741,7 @@ fn security_control_is_rejected() {
         Action::L2capSend { cid, data } => {
             assert_eq!(cid, signaling);
             // Reject, same transaction, signal 0x0b, NOT_SUPPORTED_COMMAND.
-            assert_eq!(data, &[0x03, 0x2c, 0x19]);
+            assert_eq!(data, &[0x03, 0x0b, 0x19]);
         }
         other => panic!("unexpected action {other:?}"),
     }
@@ -709,7 +754,7 @@ fn malformed_signal_gets_a_general_reject() {
     connect(&mut pair, &mut a, &mut b);
     let signaling = b.signaling_cid().unwrap();
     // Reserved bits are set in the signal-identifier octet.
-    let packet = [0x00, 0x05];
+    let packet = [0x00, 0xc1];
     b.handle_core_event(
         pair.now,
         Input::L2capData {
@@ -781,7 +826,7 @@ fn delay_reporting_is_accepted() {
 
     let signaling = b.signaling_cid().unwrap();
     // Command, Delay Reporting, ACP SEID 1, delay 200.
-    let packet = [0x00, 0x34, 0x04, 0x00, 0xc8];
+    let packet = [0x00, 0x0d, 0x04, 0x00, 0xc8];
     b.handle_core_event(
         pair.now,
         Input::L2capData {
@@ -795,7 +840,7 @@ fn delay_reporting_is_accepted() {
     match action {
         Action::L2capSend { cid, data } => {
             assert_eq!(cid, signaling);
-            assert_eq!(data, &[0x02, 0x34]);
+            assert_eq!(data, &[0x02, 0x0d]);
         }
         other => panic!("unexpected action {other:?}"),
     }

@@ -35,7 +35,7 @@
 //! Distribution). Set these through the core GAP configuration APIs.
 
 use bt_classic_core::{
-    Attribute, ServiceRecord, Uuid, Value,
+    Attribute, AttributeList, ServiceRecord, Uuid, Value,
     sdp::{
         BLUETOOTH_PROFILE_DESCRIPTOR_LIST, BROWSE_GROUP_LIST, PROTOCOL_DESCRIPTOR_LIST,
         SERVICE_CLASS_ID_LIST, SERVICE_RECORD_HANDLE, well_known,
@@ -254,7 +254,7 @@ impl RecordInfo {
 /// information needed to validate a peer. A missing AVDTP protocol descriptor
 /// or an A2DP PSM other than `0x0019` is rejected with [`Error::NotFound`]; a
 /// structurally malformed record is rejected with [`Error::Malformed`].
-pub fn parse_record(attributes: bt_classic_core::AttributeList<'_>) -> Result<RecordInfo, Error> {
+pub fn parse_record(attributes: AttributeList<'_>) -> Result<RecordInfo, Error> {
     let classes = attributes
         .get(SERVICE_CLASS_ID_LIST)
         .and_then(|element| element.sequence())
@@ -263,7 +263,6 @@ pub fn parse_record(attributes: bt_classic_core::AttributeList<'_>) -> Result<Re
         ))?;
 
     let mut info = RecordInfo::default();
-    let mut has_a2dp = false;
     for class in classes {
         let Some(uuid) = class.as_uuid() else {
             return Err(Error::Malformed(
@@ -274,14 +273,12 @@ pub fn parse_record(attributes: bt_classic_core::AttributeList<'_>) -> Result<Re
             info.source = true;
         } else if uuid.matches(well_known::A2DP_SINK) {
             info.sink = true;
-        } else if uuid.matches(A2DP_PROFILE) {
-            has_a2dp = true;
         }
     }
-    if !has_a2dp {
-        return Err(Error::NotFound);
-    }
 
+    // The A2DP profile UUID normally appears in both the service class list and
+    // the profile descriptor list, but some stacks (including Bumble) only put
+    // it in the latter. The profile descriptor below is authoritative.
     let descriptors = attributes
         .get(BLUETOOTH_PROFILE_DESCRIPTOR_LIST)
         .and_then(|element| element.sequence())
@@ -346,7 +343,7 @@ pub fn parse_record(attributes: bt_classic_core::AttributeList<'_>) -> Result<Re
 /// the same checks as [`parse_record`].
 pub fn inspect_record(record: &ServiceRecord) -> Result<RecordInfo, Error> {
     let mut info = RecordInfo::default();
-    let mut has_a2dp = false;
+    let mut has_profile = false;
 
     for attribute in record.attributes {
         match attribute.id {
@@ -362,8 +359,6 @@ pub fn inspect_record(record: &ServiceRecord) -> Result<RecordInfo, Error> {
                         info.source = true;
                     } else if uuid.matches(well_known::A2DP_SINK) {
                         info.sink = true;
-                    } else if uuid.matches(A2DP_PROFILE) {
-                        has_a2dp = true;
                     }
                 }
             }
@@ -379,6 +374,7 @@ pub fn inspect_record(record: &ServiceRecord) -> Result<RecordInfo, Error> {
                         continue;
                     };
                     if uuid.matches(A2DP_PROFILE) {
+                        has_profile = true;
                         info.profile_version = fields
                             .get(1)
                             .and_then(|value| match value {
@@ -420,7 +416,7 @@ pub fn inspect_record(record: &ServiceRecord) -> Result<RecordInfo, Error> {
         }
     }
 
-    if !has_a2dp || info.avdtp_psm != AVDTP_PSM {
+    if !has_profile || info.avdtp_psm != AVDTP_PSM {
         return Err(Error::NotFound);
     }
     Ok(info)
@@ -454,5 +450,50 @@ mod tests {
             assert_eq!(info.avdtp_psm, AVDTP_PSM);
             assert!(info.usable_for(!source));
         }
+    }
+
+    #[test]
+    fn record_without_profile_uuid_in_class_list_is_accepted() {
+        // Bumble (and some other stacks) list only the role UUID in
+        // ServiceClassIDList and advertise A2DP solely through
+        // BluetoothProfileDescriptorList.
+        let class_ids = [Value::Uuid(well_known::A2DP_SINK)];
+        let l2cap = [
+            Value::Uuid(well_known::L2CAP),
+            Value::Uint(AVDTP_PSM as u64),
+        ];
+        let avdtp = [
+            Value::Uuid(AVDTP_PROTOCOL),
+            Value::Uint(AVDTP_VERSION as u64),
+        ];
+        let protocols = [Value::Sequence(&l2cap), Value::Sequence(&avdtp)];
+        let profile = [
+            Value::Uuid(A2DP_PROFILE),
+            Value::Uint(A2DP_PROFILE_VERSION as u64),
+        ];
+        let profiles = [Value::Sequence(&profile)];
+
+        let mut buffer = [0u8; 256];
+        let mut len = 0;
+        for (id, value) in [
+            (SERVICE_CLASS_ID_LIST, Value::Sequence(&class_ids)),
+            (PROTOCOL_DESCRIPTOR_LIST, Value::Sequence(&protocols)),
+            (
+                BLUETOOTH_PROFILE_DESCRIPTOR_LIST,
+                Value::Sequence(&profiles),
+            ),
+        ] {
+            // Attribute IDs are encoded as 16-bit unsigned integers.
+            buffer[len] = 0x09;
+            buffer[len + 1..len + 3].copy_from_slice(&id.to_be_bytes());
+            len += 3;
+            len += value.encode(&mut buffer[len..]).unwrap();
+        }
+
+        let info = parse_record(AttributeList::new(&buffer[..len])).unwrap();
+        assert!(info.sink);
+        assert_eq!(info.profile_version, A2DP_PROFILE_VERSION);
+        assert_eq!(info.avdtp_psm, AVDTP_PSM);
+        assert!(info.usable_for(true));
     }
 }

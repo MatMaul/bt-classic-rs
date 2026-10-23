@@ -24,8 +24,7 @@ use std::time::{Duration as StdDuration, Instant as StdInstant};
 
 use bt_classic_a2dp::{A2dpAction, A2dpInput, Error as A2dpError};
 use bt_classic_core::{
-    BdAddr, ChannelId, ConnHandle, DefaultStack, Event as CoreEvent, Instant,
-    L2capChannelParams,
+    BdAddr, ChannelId, ConnHandle, DefaultStack, Event as CoreEvent, Instant, L2capChannelParams,
 };
 
 use super::h4::{H4Packet, H4Reader, H4Writer};
@@ -578,7 +577,9 @@ pub fn forward_source(
     event: CoreEvent<'_>,
 ) -> Result<(), String> {
     if let CoreEvent::InitFailed { stage, status } = &event {
-        return Err(format!("HCI initialization failed at {stage:?}: {status:?}"));
+        return Err(format!(
+            "HCI initialization failed at {stage:?}: {status:?}"
+        ));
     }
     if let CoreEvent::ConnectionFailed { addr, status } = &event {
         return Err(format!("connection to {addr} failed: {status:?}"));
@@ -643,7 +644,9 @@ pub fn forward_sink(
     event: CoreEvent<'_>,
 ) -> Result<(), String> {
     if let CoreEvent::InitFailed { stage, status } = &event {
-        return Err(format!("HCI initialization failed at {stage:?}: {status:?}"));
+        return Err(format!(
+            "HCI initialization failed at {stage:?}: {status:?}"
+        ));
     }
     if let Some(input) = input_for_event(event) {
         sink.handle_core_event(now, input)
@@ -676,9 +679,7 @@ fn input_for_event<'a>(event: CoreEvent<'a>) -> Option<A2dpInput<'a>> {
         | CoreEvent::L2capFlush { .. }
         | CoreEvent::SdpRawResponse { .. }
         | CoreEvent::SdpServerConfigError { .. } => None,
-        CoreEvent::Connected { handle, addr, .. } => {
-            Some(A2dpInput::Connected { handle, addr })
-        }
+        CoreEvent::Connected { handle, addr, .. } => Some(A2dpInput::Connected { handle, addr }),
         CoreEvent::Disconnected {
             handle,
             addr: _,
@@ -705,7 +706,11 @@ fn input_for_event<'a>(event: CoreEvent<'a>) -> Option<A2dpInput<'a>> {
             handle,
             cid,
             reason,
-        } => Some(A2dpInput::L2capChannelClosed { handle, cid, reason }),
+        } => Some(A2dpInput::L2capChannelClosed {
+            handle,
+            cid,
+            reason,
+        }),
         CoreEvent::L2capTxReady { cid } => Some(A2dpInput::L2capTxReady { cid }),
         CoreEvent::SecurityRequired {
             handle,

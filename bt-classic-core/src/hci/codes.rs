@@ -40,7 +40,7 @@ pub mod op {
     pub const HOST_BUFFER_SIZE: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x0033);
     pub const WRITE_SIMPLE_PAIRING_MODE: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x0056);
     pub const SET_EVENT_MASK_PAGE_2: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x0063);
-    pub const WRITE_SECURE_CONNECTIONS_HOST_SUPPORT: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x006a);
+    pub const WRITE_SECURE_CONNECTIONS_HOST_SUPPORT: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x007a);
 
     // Informational Parameters.
     pub const READ_LOCAL_VERSION_INFORMATION: u16 = opcode(ogf::INFO_PARAMETERS, 0x0001);

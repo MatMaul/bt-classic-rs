@@ -9,7 +9,7 @@ use core::fmt;
 
 use bt_classic_core::{
     ChannelId, ConnHandle, ConnectionResult, Duration, ErtmParams, Instant, L2capChannelParams,
-    SecurityRequirements, SecurityState, Status,
+    L2capMode, SecurityRequirements, SecurityState, Status,
 };
 use heapless::{Deque, Vec};
 
@@ -52,8 +52,18 @@ pub struct SessionConfig {
     /// Local receive MTU advertised for the media transport channel.
     pub media_mtu: u16,
     /// Optional flush timeout for the media transport channel.
+    ///
+    /// `None` by default: some peers reject the configuration option
+    /// outright, and ERTM does not use it.
     pub media_flush_timeout: Option<u16>,
-    /// ERTM parameters for the media transport channel.
+    /// L2CAP mode used for the media transport channel.
+    ///
+    /// Basic mode interoperates with stacks that do not support Enhanced
+    /// Retransmission and is the default, matching BlueZ and BTstack. Set this
+    /// to [`L2capMode::EnhancedRetransmission`] to use [`Self::media_ertm`].
+    pub media_mode: L2capMode,
+    /// ERTM parameters, used when [`Self::media_mode`] is
+    /// [`L2capMode::EnhancedRetransmission`].
     pub media_ertm: ErtmParams,
     /// Time to wait for a signaling response.
     pub response_timeout: Duration,
@@ -67,7 +77,8 @@ impl Default for SessionConfig {
             security: SecurityRequirements::NONE,
             signaling_mtu: 672,
             media_mtu: 672,
-            media_flush_timeout: Some(0xffff),
+            media_flush_timeout: None,
+            media_mode: L2capMode::Basic,
             media_ertm: ErtmParams::new(),
             response_timeout: Duration::from_secs(30),
             max_signal_packet: 672,
@@ -1852,7 +1863,9 @@ impl Session {
         }
         let (local_seid, remote_seid) = (stream.local_seid, stream.remote_seid);
         self.send_accept(transaction, SignalId::Close, Body::Empty)?;
-        self.teardown_stream(true)?;
+        // The peer that sent Close owns the transport-channel teardown; closing
+        // it here would race with the peer's L2CAP Disconnection Request.
+        self.teardown_stream(false)?;
         self.emit(Event::Closed {
             local_seid,
             remote_seid,
@@ -2298,10 +2311,13 @@ impl Session {
     }
 
     fn media_params(&self) -> L2capChannelParams {
-        let params = L2capChannelParams::enhanced_retransmission(
-            self.config.media_mtu,
-            self.config.media_ertm,
-        );
+        let params = match self.config.media_mode {
+            L2capMode::Basic => L2capChannelParams::basic(self.config.media_mtu),
+            L2capMode::EnhancedRetransmission => L2capChannelParams::enhanced_retransmission(
+                self.config.media_mtu,
+                self.config.media_ertm,
+            ),
+        };
         match self.config.media_flush_timeout {
             Some(timeout) => params.with_flush_timeout(timeout),
             None => params,
@@ -2414,6 +2430,14 @@ mod tests {
     use crate::avdtp::signal::category;
 
     const AUDIO_CAPS: &[u8] = &[category::MEDIA_TRANSPORT, 0];
+
+    #[test]
+    fn default_media_transport_is_basic_without_optional_options() {
+        let session = Session::new(SessionConfig::default()).unwrap();
+        let params = session.media_params();
+        assert_eq!(params.mode, L2capMode::Basic);
+        assert_eq!(params.flush_timeout, None);
+    }
 
     #[test]
     fn invalid_config_is_rejected() {
