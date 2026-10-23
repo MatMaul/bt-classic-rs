@@ -1,0 +1,434 @@
+#!/usr/bin/env python3
+"""Bumble peer for the bt-classic-rs A2DP interoperability tests.
+
+This script runs one independent Bumble device and exposes its controller as a
+raw H4 transport over a Unix socket. The Rust test process connects that socket
+and drives `bt-classic-core` against the Bumble controller.
+
+The peer can act as an A2DP sink (the Rust side is a source) or as an A2DP
+source (the Rust side is a sink). It validates RTP framing semantically and
+records stream lifecycle events in a `key=value` result file.
+
+This is test infrastructure, not a product. Bumble is pinned by
+`scripts/interop-bumble.sh` because its API is still evolving.
+"""
+
+# -----------------------------------------------------------------------------
+# Imports
+# -----------------------------------------------------------------------------
+import argparse
+import asyncio
+import logging
+import os
+import sys
+import time
+import traceback
+
+from bumble import a2dp, avdtp
+from bumble.a2dp import (
+    A2DP_SBC_CODEC_TYPE,
+    SbcMediaCodecInformation,
+    make_audio_sink_service_sdp_records,
+    make_audio_source_service_sdp_records,
+)
+from bumble.controller import Controller
+from bumble.core import PhysicalTransport
+from bumble.device import Device
+from bumble.host import Host
+from bumble.link import LocalLink
+from bumble.rtp import MediaPacket
+from bumble.transport import open_transport
+from bumble.transport.common import AsyncPipeSink
+
+# -----------------------------------------------------------------------------
+# Logging
+# -----------------------------------------------------------------------------
+logger = logging.getLogger("bumble-peer")
+
+# The peer's SBC frames come from the committed FFmpeg-generated
+# `bt-classic-test-vectors/vectors/sbc.jsonl` corpus (44.1 kHz, joint stereo,
+# 16 blocks, 4 subbands, bitpool 41). Two frames are enough: the test only needs
+# a valid, non-silent stream, and repeating a frame exercises decoder state.
+SBC_FRAMES = [
+    bytes.fromhex(
+        "9cbc2998ec65900097ff7efbfbfc013e81fdfe02dd3cfafb06931979798a52e8"
+        "b232524aeece4e6f29fbe56579f4fe22323df17af9393f53bf7cd8dbc69fbe9c"
+        "9de96fdf6c6cf417efc5c5f833f7e9a9ba99f3f6d6dc5cf9fb7b70"
+    ),
+    bytes.fromhex(
+        "9cbc2920cc10c000cda92109e13e8fcf80500b266b3cb79783429c1b83ba0a2c"
+        "bd97d95915aeb5eace728250546b4d1c2389aaa680500c87543c478a184e1e13"
+        "c2f4475002006d73a8f51eb0423530a614fd23096129128dc638c0"
+    ),
+]
+
+# One SBC frame carries 128 PCM samples.
+FRAME_SAMPLES = 128
+SAMPLE_RATE = 44100
+PAYLOAD_TYPE = 96
+
+
+# -----------------------------------------------------------------------------
+# Result file
+# -----------------------------------------------------------------------------
+class Result:
+    """Accumulates `key=value` result lines and writes them atomically."""
+
+    def __init__(self, path: str) -> None:
+        self.path = path
+        self.fields: dict[str, str] = {}
+
+    def set(self, key: str, value) -> None:
+        if isinstance(value, bool):
+            value = "true" if value else "false"
+        self.fields[key] = str(value)
+        self.flush()
+
+    def flush(self) -> None:
+        temporary = self.path + ".tmp"
+        with open(temporary, "w", encoding="utf-8") as output:
+            for key, value in self.fields.items():
+                output.write(f"{key}={value}\n")
+        os.replace(temporary, self.path)
+
+
+# -----------------------------------------------------------------------------
+# Codec capabilities
+# -----------------------------------------------------------------------------
+def narrow_source_capabilities():
+    """The exact configuration of `SBC_FRAMES`."""
+    return avdtp.MediaCodecCapabilities(
+        media_type=avdtp.MediaType.AUDIO,
+        media_codec_type=A2DP_SBC_CODEC_TYPE,
+        media_codec_information=SbcMediaCodecInformation(
+            sampling_frequency=SbcMediaCodecInformation.SamplingFrequency.SF_44100,
+            channel_mode=SbcMediaCodecInformation.ChannelMode.JOINT_STEREO,
+            block_length=SbcMediaCodecInformation.BlockLength.BL_16,
+            subbands=SbcMediaCodecInformation.Subbands.S_4,
+            allocation_method=SbcMediaCodecInformation.AllocationMethod.SNR,
+            minimum_bitpool_value=41,
+            maximum_bitpool_value=41,
+        ),
+    )
+
+
+def broad_sink_capabilities():
+    """The mandatory A2DP SBC capability set."""
+    return avdtp.MediaCodecCapabilities(
+        media_type=avdtp.MediaType.AUDIO,
+        media_codec_type=A2DP_SBC_CODEC_TYPE,
+        media_codec_information=SbcMediaCodecInformation(
+            sampling_frequency=SbcMediaCodecInformation.SamplingFrequency.SF_44100
+            | SbcMediaCodecInformation.SamplingFrequency.SF_48000
+            | SbcMediaCodecInformation.SamplingFrequency.SF_32000
+            | SbcMediaCodecInformation.SamplingFrequency.SF_16000,
+            channel_mode=SbcMediaCodecInformation.ChannelMode.MONO
+            | SbcMediaCodecInformation.ChannelMode.DUAL_CHANNEL
+            | SbcMediaCodecInformation.ChannelMode.STEREO
+            | SbcMediaCodecInformation.ChannelMode.JOINT_STEREO,
+            block_length=SbcMediaCodecInformation.BlockLength.BL_4
+            | SbcMediaCodecInformation.BlockLength.BL_8
+            | SbcMediaCodecInformation.BlockLength.BL_12
+            | SbcMediaCodecInformation.BlockLength.BL_16,
+            subbands=SbcMediaCodecInformation.Subbands.S_4
+            | SbcMediaCodecInformation.Subbands.S_8,
+            allocation_method=SbcMediaCodecInformation.AllocationMethod.LOUDNESS
+            | SbcMediaCodecInformation.AllocationMethod.SNR,
+            minimum_bitpool_value=2,
+            maximum_bitpool_value=53,
+        ),
+    )
+
+
+# -----------------------------------------------------------------------------
+# Helpers
+# -----------------------------------------------------------------------------
+def write_marker(path: str) -> None:
+    with open(path, "w", encoding="utf-8") as marker:
+        marker.write("ready\n")
+
+
+async def wait_for_path(path: str, timeout: float) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if os.path.exists(path):
+            return
+        await asyncio.sleep(0.01)
+    raise TimeoutError(f"timed out waiting for {path}")
+
+
+def sdp_records(role: str):
+    handle = 0x00010001
+    if role == "sink":
+        return {handle: make_audio_sink_service_sdp_records(handle)}
+    return {handle: make_audio_source_service_sdp_records(handle)}
+
+
+def validate_rtp(packet: MediaPacket, state: dict) -> None:
+    """Checks the semantic RTP properties the Rust source must provide."""
+    if packet.version != 2:
+        state["error"] = f"version={packet.version}"
+        return
+    if packet.payload_type != PAYLOAD_TYPE:
+        state["error"] = f"payload_type={packet.payload_type}"
+        return
+    if not packet.payload:
+        state["error"] = "empty payload"
+        return
+
+    header = packet.payload[0]
+    fragmented = header >> 7
+    frames = header & 0x0F
+    if fragmented:
+        state["error"] = "unexpected fragmented media packet"
+        return
+    if frames == 0:
+        state["error"] = "zero-frame media packet"
+        return
+    if len(packet.payload) < 1 + frames:
+        state["error"] = "payload shorter than its frame count"
+        return
+    if packet.payload[1] != 0x9C:
+        state["error"] = f"missing SBC sync word: {packet.payload[1]:02x}"
+        return
+
+    if state["last_sequence"] is not None:
+        expected_sequence = (state["last_sequence"] + 1) & 0xFFFF
+        if packet.sequence_number != expected_sequence:
+            state["error"] = (
+                f"sequence {packet.sequence_number} != {expected_sequence}"
+            )
+            return
+        expected_timestamp = (
+            state["last_timestamp"] + FRAME_SAMPLES * state["last_frames"]
+        ) & 0xFFFFFFFF
+        if packet.timestamp != expected_timestamp:
+            state["error"] = (
+                f"timestamp {packet.timestamp} != {expected_timestamp}"
+            )
+            return
+
+    state["last_sequence"] = packet.sequence_number
+    state["last_timestamp"] = packet.timestamp
+    state["last_frames"] = frames
+
+
+def serve_sink(peer_device: Device, args, result: Result):
+    """Configures the peer as an A2DP sink and starts waiting for a connection."""
+    state = {
+        "last_sequence": None,
+        "last_timestamp": 0,
+        "last_frames": 0,
+        "valid": True,
+        "error": "",
+        "streaming": False,
+        "events": [],
+        "frames": 0,
+        "packets": 0,
+    }
+
+    def on_rtp(packet):
+        state["packets"] += 1
+        if packet.payload:
+            state["frames"] += packet.payload[0] & 0x0F
+        validate_rtp(packet, state)
+        result.set("rtp_packets", state["packets"])
+        if not state["valid"]:
+            result.set("error", state["error"])
+
+    def on_connection(server):
+        sink = server.add_sink(broad_sink_capabilities())
+        sink.on("start", lambda: state["events"].append("start"))
+        sink.on("suspend", lambda: state["events"].append("suspend"))
+        sink.on("close", lambda: state["events"].append("close"))
+        sink.on("abort", lambda: state["events"].append("abort"))
+        sink.on("rtp_packet", on_rtp)
+        state["streaming"] = True
+
+    listener = avdtp.Listener.for_device(peer_device)
+    listener.on("connection", on_connection)
+
+    accept_task = asyncio.create_task(peer_device.accept(args.rust_address))
+    return state, accept_task
+
+
+async def stream_packets(count: int):
+    """Generates valid RTP/SBC packets for the Rust sink."""
+    sequence = 0
+    timestamp = 0
+    for index in range(count):
+        frame = SBC_FRAMES[index % len(SBC_FRAMES)]
+        payload = bytes([1]) + frame
+        packet = MediaPacket(
+            2, 0, 0, 0, sequence, timestamp, 0x12345678, [], PAYLOAD_TYPE, payload
+        )
+        packet.timestamp_seconds = timestamp / SAMPLE_RATE
+        sequence = (sequence + 1) & 0xFFFF
+        timestamp = (timestamp + FRAME_SAMPLES) & 0xFFFFFFFF
+        yield packet
+
+
+async def run_source(peer_device: Device, args, result: Result) -> dict:
+    """The peer is an A2DP source; the Rust side is a sink."""
+    state = {"streaming": False, "error": "", "packets_sent": 0, "events": []}
+
+    connection = await peer_device.connect(
+        args.rust_address, transport=PhysicalTransport.BR_EDR
+    )
+    state["connection"] = "connected"
+
+    protocol = await avdtp.Protocol.connect(connection)
+    endpoints = await protocol.discover_remote_endpoints()
+    state["remote_endpoints"] = len(endpoints)
+    if not endpoints:
+        raise RuntimeError("the Rust sink exposed no AVDTP endpoints")
+
+    sink = protocol.find_remote_sink_by_codec(
+        avdtp.MediaType.AUDIO, A2DP_SBC_CODEC_TYPE
+    )
+    if sink is None:
+        raise RuntimeError("the Rust sink exposed no SBC sink endpoint")
+    state["remote_seid"] = sink.seid
+
+    pump = avdtp.MediaPacketPump(stream_packets(args.packets))
+    source = protocol.add_source(narrow_source_capabilities(), pump)
+    stream = await protocol.create_stream(source, sink)
+    state["configured"] = True
+
+    await stream.start()
+    state["streaming"] = True
+    result.set("streaming", True)
+    result.set("configured", True)
+
+    await asyncio.wait_for(pump.completed.wait(), timeout=args.duration)
+    state["packets_sent"] = args.packets
+    await asyncio.sleep(0.2)
+    await stream.stop()
+    await asyncio.sleep(0.05)
+    await stream.close()
+    return state
+
+
+# -----------------------------------------------------------------------------
+# Main
+# -----------------------------------------------------------------------------
+async def async_main(args) -> int:
+    result = Result(args.result)
+    result.set("role", args.role)
+    result.set("scenario", args.scenario)
+
+    link = LocalLink()
+    peer_controller = Controller(
+        "peer-controller", link=link, public_address=args.peer_address
+    )
+    rust_controller = Controller(
+        "rust-controller", link=link, public_address=args.rust_address
+    )
+
+    peer_device = Device(
+        address=args.peer_address,
+        host=Host(peer_controller, AsyncPipeSink(peer_controller)),
+    )
+    peer_device.classic_enabled = True
+    peer_device.sdp_service_records = sdp_records(args.role)
+
+    await peer_device.power_on()
+    await peer_device.set_connectable(True)
+
+    sink_state = None
+    accept_task = None
+    if args.role == "sink":
+        sink_state, accept_task = serve_sink(peer_device, args, result)
+
+    # Create the HCI server last so the peer is fully configured before the
+    # Rust process can connect and begin initialization.
+    transport = await open_transport(f"unix-server:{args.socket}")
+    transport.source.set_packet_sink(rust_controller)
+    rust_controller.set_packet_sink(transport.sink)
+
+    write_marker(args.ready)
+
+    try:
+        if args.role == "sink":
+            assert accept_task is not None and sink_state is not None
+            await wait_for_path(args.rust_ready, args.duration)
+
+            deadline = time.monotonic() + args.duration
+            while time.monotonic() < deadline:
+                if args.scenario == "stream" and sink_state["packets"] >= args.packets:
+                    break
+                if args.scenario == "lifecycle" and "close" in sink_state["events"]:
+                    break
+                if accept_task.done() and not accept_task.cancelled():
+                    exception = accept_task.exception()
+                    if exception is not None:
+                        raise exception
+                if transport.source.terminated.done():
+                    break
+                await asyncio.sleep(0.01)
+
+            result.set("streaming", sink_state["streaming"])
+            result.set("rtp_packets", sink_state["packets"])
+            result.set("sbc_frames", sink_state["frames"])
+            result.set("events", ",".join(sink_state["events"]))
+            result.set("valid", sink_state["valid"])
+            if not sink_state["valid"]:
+                result.set("error", sink_state["error"])
+            elif args.scenario == "stream" and sink_state["packets"] < args.packets:
+                # The Rust side may have produced its last packet just as the
+                # deadline expired; report the shortfall instead of hanging.
+                result.set(
+                    "error",
+                    f"received {sink_state['packets']} of {args.packets} packets",
+                )
+        else:
+            await wait_for_path(args.rust_ready, args.duration)
+            state = await run_source(peer_device, args, result)
+            result.set("streaming", state["streaming"])
+            result.set("packets_sent", state["packets_sent"])
+            result.set("remote_endpoints", state.get("remote_endpoints", 0))
+            result.set("configured", state.get("configured", False))
+    finally:
+        result.flush()
+        await transport.close()
+        if accept_task is not None and not accept_task.done():
+            accept_task.cancel()
+
+    return 0
+
+
+def parse_args(argv):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--socket", required=True)
+    parser.add_argument("--ready", required=True)
+    parser.add_argument("--rust-ready", required=True)
+    parser.add_argument("--result", required=True)
+    parser.add_argument("--role", choices=("sink", "source"), required=True)
+    parser.add_argument("--scenario", choices=("stream", "lifecycle"), default="stream")
+    parser.add_argument("--rust-address", required=True)
+    parser.add_argument("--peer-address", required=True)
+    parser.add_argument("--packets", type=int, default=50)
+    parser.add_argument("--duration", type=float, default=20.0)
+    return parser.parse_args(argv)
+
+
+def main(argv) -> int:
+    args = parse_args(argv)
+    logging.basicConfig(
+        level=os.environ.get("BUMBLE_LOGLEVEL", "WARNING").upper(),
+        format="%(levelname)s %(name)s: %(message)s",
+    )
+    try:
+        return asyncio.run(async_main(args))
+    except Exception as error:  # noqa: BLE001 - the test needs the exact failure
+        traceback.print_exc()
+        try:
+            result = Result(args.result)
+            result.set("error", f"{type(error).__name__}: {error}")
+        except Exception:
+            pass
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

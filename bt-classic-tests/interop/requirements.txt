@@ -1,0 +1,4 @@
+# Bumble is pinned to the commit this harness currently targets. Bumble is
+# still alpha and its Python API changes frequently; update this pin
+# deliberately, together with bumble_peer.py, and rerun the live tests.
+bumble @ git+https://github.com/google/bumble.git@e1fe43c9b44be0d974a6fd533ac6d494fc50510a

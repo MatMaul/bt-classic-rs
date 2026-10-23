@@ -1,1 +1,9 @@
 /target
+
+# Python interop test environment and local Bumble checkouts
+/.interop-venv/
+/.bumble-src/
+/.bumble-venv/
+.venv/
+__pycache__/
+*.py[cod]

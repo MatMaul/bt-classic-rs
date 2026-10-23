@@ -1,0 +1,824 @@
+//! Helpers for live interoperability tests against an independent peer.
+//!
+//! The peer runs in a separate process and exposes a raw H4 transport over a
+//! Unix socket. These helpers spawn and supervise that process, connect the
+//! socket, and shuttle HCI packets between the transport and the sans-IO
+//! [`DefaultStack`]. They contain no Bumble-specific knowledge, so a different
+//! peer can reuse them.
+//!
+//! The tests that use this module are `#[ignore]`d because they need Python and
+//! a pinned Bumble installation. See `scripts/interop-bumble.sh`.
+#![allow(dead_code)]
+
+use std::collections::HashMap;
+use std::env;
+use std::fs;
+use std::io;
+use std::net::Shutdown;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::thread;
+use std::time::{Duration as StdDuration, Instant as StdInstant};
+
+use bt_classic_a2dp::{A2dpAction, A2dpInput, Error as A2dpError};
+use bt_classic_core::{
+    BdAddr, ChannelId, ConnHandle, DefaultStack, Event as CoreEvent, Instant,
+    L2capChannelParams,
+};
+
+use super::h4::{H4Packet, H4Reader, H4Writer};
+
+/// The address the Rust host presents. The peer's HCI controller must use the
+/// same address.
+pub const RUST_ADDR: BdAddr = BdAddr::new([0x66, 0x55, 0x44, 0x33, 0x22, 0x11]);
+/// The address of the independent peer, in HCI wire order.
+pub const PEER_ADDR: BdAddr = BdAddr::new([0xf5, 0xf4, 0xf3, 0xf2, 0xf1, 0xf0]);
+
+const SOCKET_READ_TIMEOUT: StdDuration = StdDuration::from_millis(2);
+
+/// The role the independent peer plays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PeerRole {
+    /// The peer is an A2DP sink and the Rust side is a source.
+    Sink,
+    /// The peer is an A2DP source and the Rust side is a sink.
+    Source,
+}
+
+impl PeerRole {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Sink => "sink",
+            Self::Source => "source",
+        }
+    }
+}
+
+/// The scenario the peer runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PeerScenario {
+    /// Stream until `packets` RTP packets have been observed.
+    Stream,
+    /// Record stream lifecycle events until the Rust side closes the stream.
+    Lifecycle,
+}
+
+impl PeerScenario {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Stream => "stream",
+            Self::Lifecycle => "lifecycle",
+        }
+    }
+}
+
+/// Options for spawning the Bumble peer.
+#[derive(Clone, Copy, Debug)]
+pub struct PeerOptions {
+    /// Peer role.
+    pub role: PeerRole,
+    /// Peer scenario.
+    pub scenario: PeerScenario,
+    /// Number of RTP packets the peer should observe or send.
+    pub packets: u32,
+    /// Maximum wall-clock time the peer runs.
+    pub duration: StdDuration,
+}
+
+/// A supervised peer process.
+pub struct Peer {
+    child: Child,
+    socket_path: PathBuf,
+    ready_path: PathBuf,
+    rust_ready_path: PathBuf,
+    result_path: PathBuf,
+    log_path: PathBuf,
+}
+
+/// The result reported by the peer's `key=value` result file.
+pub struct PeerOutcome {
+    /// Process exit status.
+    pub status: ExitStatus,
+    /// Parsed result fields.
+    pub fields: HashMap<String, String>,
+    /// Tail of the peer log, for diagnostics.
+    pub log_tail: String,
+}
+
+impl PeerOutcome {
+    /// Fails unless the peer exited successfully.
+    pub fn require_success(&self) -> Result<(), String> {
+        if self.status.success() {
+            Ok(())
+        } else {
+            Err(format!(
+                "peer exited with {}; log:\n{}",
+                self.status, self.log_tail
+            ))
+        }
+    }
+
+    /// Reads an unsigned integer field.
+    pub fn u32(&self, key: &str) -> Result<u32, String> {
+        self.fields
+            .get(key)
+            .ok_or_else(|| format!("peer result is missing `{key}`; fields: {:?}", self.fields))?
+            .parse()
+            .map_err(|error| format!("peer field `{key}` is not an integer: {error}"))
+    }
+
+    /// Reads a boolean field.
+    pub fn bool(&self, key: &str) -> Result<bool, String> {
+        match self
+            .fields
+            .get(key)
+            .ok_or_else(|| format!("peer result is missing `{key}`; fields: {:?}", self.fields))?
+            .as_str()
+        {
+            "true" => Ok(true),
+            "false" => Ok(false),
+            other => Err(format!("peer field `{key}` is not a boolean: {other}")),
+        }
+    }
+
+    /// Reads a text field.
+    pub fn text(&self, key: &str) -> Option<&str> {
+        self.fields.get(key).map(String::as_str)
+    }
+}
+
+impl Peer {
+    /// Spawns the peer process.
+    pub fn spawn(options: PeerOptions) -> io::Result<Self> {
+        static COUNTER: AtomicU32 = AtomicU32::new(0);
+        let unique = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let base = env::temp_dir().join(format!(
+            "bt-classic-interop-{}-{unique}",
+            std::process::id()
+        ));
+        let socket_path = base.with_extension("sock");
+        let ready_path = base.with_extension("ready");
+        let rust_ready_path = base.with_extension("rust-ready");
+        let result_path = base.with_extension("result");
+        let log_path = base.with_extension("log");
+
+        for path in [
+            &socket_path,
+            &ready_path,
+            &rust_ready_path,
+            &result_path,
+            &log_path,
+        ] {
+            let _ = fs::remove_file(path);
+        }
+
+        let python = env::var_os("BT_INTEROP_PYTHON").unwrap_or_else(|| "python3".into());
+        let script = env::var_os("BT_INTEROP_PEER").unwrap_or_else(|| {
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("interop")
+                .join("bumble_peer.py")
+                .into_os_string()
+        });
+
+        let log = fs::File::create(&log_path)?;
+        let log_err = log.try_clone()?;
+
+        let child = Command::new(python)
+            .arg(script)
+            .arg("--socket")
+            .arg(&socket_path)
+            .arg("--ready")
+            .arg(&ready_path)
+            .arg("--rust-ready")
+            .arg(&rust_ready_path)
+            .arg("--result")
+            .arg(&result_path)
+            .arg("--role")
+            .arg(options.role.as_str())
+            .arg("--scenario")
+            .arg(options.scenario.as_str())
+            .arg("--rust-address")
+            .arg(RUST_ADDR.to_string())
+            .arg("--peer-address")
+            .arg(PEER_ADDR.to_string())
+            .arg("--packets")
+            .arg(options.packets.to_string())
+            .arg("--duration")
+            .arg(options.duration.as_secs_f64().to_string())
+            .stdout(Stdio::from(log))
+            .stderr(Stdio::from(log_err))
+            .spawn()?;
+
+        Ok(Self {
+            child,
+            socket_path,
+            ready_path,
+            rust_ready_path,
+            result_path,
+            log_path,
+        })
+    }
+
+    /// Returns the Unix socket the peer is serving.
+    pub fn socket_path(&self) -> &Path {
+        &self.socket_path
+    }
+
+    /// Waits until the peer has finished its own setup.
+    pub fn wait_ready(&mut self, timeout: StdDuration) -> Result<(), String> {
+        let deadline = StdInstant::now() + timeout;
+        while StdInstant::now() < deadline {
+            if self.ready_path.exists() {
+                return Ok(());
+            }
+            if let Some(status) = self
+                .child
+                .try_wait()
+                .map_err(|error| format!("cannot poll peer: {error}"))?
+            {
+                return Err(format!(
+                    "peer exited before becoming ready ({status}); log:\n{}",
+                    self.log_tail()
+                ));
+            }
+            thread::sleep(StdDuration::from_millis(10));
+        }
+        Err(format!(
+            "peer did not become ready within {timeout:?}; log:\n{}",
+            self.log_tail()
+        ))
+    }
+
+    /// Tells the peer that the Rust stack finished initialization.
+    pub fn signal_rust_ready(&self) -> io::Result<()> {
+        fs::write(&self.rust_ready_path, b"ready\n")
+    }
+
+    /// Waits for the peer to exit and returns its result.
+    pub fn finish(&mut self, timeout: StdDuration) -> Result<PeerOutcome, String> {
+        let deadline = StdInstant::now() + timeout;
+        let status = loop {
+            match self
+                .child
+                .try_wait()
+                .map_err(|error| format!("cannot poll peer: {error}"))?
+            {
+                Some(status) => break status,
+                None if StdInstant::now() >= deadline => {
+                    let _ = self.child.kill();
+                    let _ = self.child.wait();
+                    return Err(format!(
+                        "peer did not exit within {timeout:?}; log:\n{}",
+                        self.log_tail()
+                    ));
+                }
+                None => thread::sleep(StdDuration::from_millis(10)),
+            }
+        };
+
+        let mut fields = HashMap::new();
+        if let Ok(contents) = fs::read_to_string(&self.result_path) {
+            for line in contents.lines() {
+                if let Some((key, value)) = line.split_once('=') {
+                    fields.insert(key.trim().to_string(), value.trim().to_string());
+                }
+            }
+        }
+
+        Ok(PeerOutcome {
+            status,
+            fields,
+            log_tail: self.log_tail(),
+        })
+    }
+
+    fn log_tail(&self) -> String {
+        let contents = fs::read_to_string(&self.log_path).unwrap_or_default();
+        let start = contents.len().saturating_sub(4_000);
+        contents[start..].to_string()
+    }
+}
+
+impl Drop for Peer {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        for path in [
+            &self.socket_path,
+            &self.ready_path,
+            &self.rust_ready_path,
+            &self.result_path,
+        ] {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+/// A monotonic clock mapped onto the core's microsecond [`Instant`].
+pub struct Clock {
+    start: StdInstant,
+}
+
+impl Clock {
+    /// Starts the clock at `Instant::ZERO`.
+    pub fn new() -> Self {
+        Self {
+            start: StdInstant::now(),
+        }
+    }
+
+    /// Returns the current time.
+    pub fn now(&self) -> Instant {
+        Instant::from_micros(self.start.elapsed().as_micros() as u64)
+    }
+}
+
+impl Default for Clock {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+type PendingSends = Vec<(ChannelId, Vec<u8>)>;
+type PendingConnects = Vec<(ConnHandle, u16, L2capChannelParams)>;
+
+/// An HCI link to a peer controller and the stack it drives.
+pub struct HciLink {
+    /// The sans-IO stack.
+    pub stack: DefaultStack,
+    reader: H4Reader<UnixStream>,
+    writer: H4Writer<UnixStream>,
+    control: UnixStream,
+    /// Sends deferred because the L2CAP channel was busy.
+    pub pending_sends: PendingSends,
+    /// Connections deferred because the L2CAP layer was busy.
+    pub pending_connects: PendingConnects,
+    closed: bool,
+}
+
+impl HciLink {
+    /// Wraps an established Unix socket and the stack it will drive.
+    pub fn new(stream: UnixStream, stack: DefaultStack) -> io::Result<Self> {
+        let reader_stream = stream.try_clone()?;
+        let control = stream.try_clone()?;
+        reader_stream.set_read_timeout(Some(SOCKET_READ_TIMEOUT))?;
+        Ok(Self {
+            stack,
+            reader: H4Reader::new(reader_stream),
+            writer: H4Writer::new(stream),
+            control,
+            pending_sends: Vec::new(),
+            pending_connects: Vec::new(),
+            closed: false,
+        })
+    }
+
+    /// Returns whether the peer closed the transport.
+    pub const fn is_closed(&self) -> bool {
+        self.closed
+    }
+
+    /// Closes the transport.
+    pub fn shutdown(&mut self) {
+        self.closed = true;
+        let _ = self.writer.flush();
+        let _ = self.control.shutdown(Shutdown::Both);
+    }
+
+    /// Services deferred sends and connections, sends queued HCI traffic, and
+    /// consumes controller input.
+    ///
+    /// `on_event` receives every application event the core produces. The
+    /// closure must not call back into the stack.
+    pub fn service<F>(&mut self, now: Instant, mut on_event: F) -> Result<(), String>
+    where
+        F: FnMut(Instant, CoreEvent<'_>) -> Result<(), String>,
+    {
+        if self.closed {
+            return Ok(());
+        }
+
+        self.retry_pending(now)?;
+        self.send_pending()?;
+
+        for _ in 0..128 {
+            match self.reader.next_packet() {
+                Ok(H4Packet::Event { code, params }) => {
+                    self.stack
+                        .handle_hci_event(now, code, &params)
+                        .map_err(|error| format!("HCI event 0x{code:02x} rejected: {error:?}"))?;
+                }
+                Ok(H4Packet::Acl { handle, pb, data }) => {
+                    self.stack
+                        .handle_acl_data(now, handle, pb, &data)
+                        .map_err(|error| format!("ACL fragment rejected: {error:?}"))?;
+                }
+                Ok(H4Packet::Command { opcode, .. }) => {
+                    return Err(format!("peer sent an HCI command 0x{opcode:04x}"));
+                }
+                Err(error) if is_timeout(&error) => break,
+                Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => {
+                    self.closed = true;
+                    break;
+                }
+                Err(error) => return Err(format!("HCI read failed: {error}")),
+            }
+
+            while let Some(event) = self.stack.poll_event() {
+                on_event(now, event)?;
+            }
+        }
+
+        self.stack.handle_timeout(now);
+        Ok(())
+    }
+
+    /// Applies one profile action to the stack.
+    pub fn apply(&mut self, now: Instant, action: A2dpAction<'_>) -> Result<(), String> {
+        match action {
+            A2dpAction::SdpConnect { handle } => {
+                let _ = self.stack.sdp_connect(now, handle);
+            }
+            A2dpAction::SdpSearch {
+                handle,
+                pattern,
+                attributes,
+                max_bytes,
+            } => {
+                let _ = self
+                    .stack
+                    .sdp_search_attributes(handle, pattern, attributes, max_bytes);
+            }
+            A2dpAction::SdpContinue { handle } => {
+                let _ = self.stack.sdp_continue(handle);
+            }
+            A2dpAction::SdpDisconnect { handle } => {
+                let _ = self.stack.sdp_disconnect(handle);
+            }
+            A2dpAction::L2capConnect {
+                handle,
+                psm,
+                params,
+            } => match self
+                .stack
+                .l2cap_connect_with_params(now, handle, psm, params)
+            {
+                Ok(_) | Err(bt_classic_core::Error::NotFound) => {}
+                Err(bt_classic_core::Error::WouldBlock) => {
+                    self.pending_connects.push((handle, psm, params));
+                }
+                Err(error) => return Err(format!("outbound L2CAP connect failed: {error:?}")),
+            },
+            A2dpAction::L2capAccept { cid, params } => {
+                self.stack
+                    .l2cap_accept_with_params(cid, params)
+                    .map_err(|error| format!("inbound L2CAP accept failed: {error:?}"))?;
+            }
+            A2dpAction::L2capReject { cid, result } => {
+                let _ = self.stack.l2cap_reject(cid, result);
+            }
+            A2dpAction::L2capSend { cid, data } => match self.stack.l2cap_send(cid, data) {
+                Ok(()) | Err(bt_classic_core::Error::NotFound) => {}
+                Err(bt_classic_core::Error::WouldBlock) => {
+                    self.pending_sends.push((cid, data.to_vec()));
+                }
+                Err(error) => return Err(format!("L2CAP send failed: {error:?}")),
+            },
+            A2dpAction::L2capDisconnect { cid } => {
+                let _ = self.stack.l2cap_disconnect(cid);
+            }
+        }
+        Ok(())
+    }
+
+    /// Sends media bytes produced by the profile, deferring backpressure.
+    pub fn send_media(&mut self, cid: ChannelId, data: &[u8]) -> Result<(), String> {
+        match self.stack.l2cap_send(cid, data) {
+            Ok(()) | Err(bt_classic_core::Error::NotFound) => Ok(()),
+            Err(bt_classic_core::Error::WouldBlock) => {
+                self.pending_sends.push((cid, data.to_vec()));
+                Ok(())
+            }
+            Err(error) => Err(format!("media send failed: {error:?}")),
+        }
+    }
+
+    /// Returns whether any L2CAP send is still waiting for room.
+    pub fn has_pending_sends(&self) -> bool {
+        !self.pending_sends.is_empty()
+    }
+
+    fn retry_pending(&mut self, now: Instant) -> Result<(), String> {
+        let mut connects = std::mem::take(&mut self.pending_connects);
+        let mut remaining_connects = Vec::with_capacity(connects.len());
+        for (handle, psm, params) in connects.drain(..) {
+            match self
+                .stack
+                .l2cap_connect_with_params(now, handle, psm, params)
+            {
+                Ok(_) | Err(bt_classic_core::Error::NotFound) => {}
+                Err(bt_classic_core::Error::WouldBlock) => {
+                    remaining_connects.push((handle, psm, params));
+                }
+                Err(error) => return Err(format!("outbound L2CAP connect failed: {error:?}")),
+            }
+        }
+        self.pending_connects = remaining_connects;
+
+        let mut sends = std::mem::take(&mut self.pending_sends);
+        let mut remaining_sends = Vec::with_capacity(sends.len());
+        for (cid, data) in sends.drain(..) {
+            match self.stack.l2cap_send(cid, &data) {
+                Ok(()) | Err(bt_classic_core::Error::NotFound) => {}
+                Err(bt_classic_core::Error::WouldBlock) => {
+                    remaining_sends.push((cid, data));
+                }
+                Err(error) => return Err(format!("L2CAP send failed: {error:?}")),
+            }
+        }
+        self.pending_sends = remaining_sends;
+        Ok(())
+    }
+
+    fn send_pending(&mut self) -> Result<(), String> {
+        while let Some(command) = self.stack.poll_command() {
+            self.writer
+                .write_command(&command)
+                .map_err(|error| format!("HCI command write failed: {error}"))?;
+        }
+
+        let mut buffer = [0u8; 1024];
+        while let Some(tx) = self.stack.poll_acl(&mut buffer) {
+            let handle = tx.handle;
+            let pb = tx.pb;
+            self.writer
+                .write_acl(handle, pb, tx.data)
+                .map_err(|error| format!("ACL write failed: {error}"))?;
+        }
+
+        self.writer
+            .flush()
+            .map_err(|error| format!("HCI flush failed: {error}"))
+    }
+}
+
+fn is_timeout(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted
+    )
+}
+
+/// Forwards one core event to an A2DP source.
+pub fn forward_source(
+    source: &mut bt_classic_a2dp::A2dpSource,
+    now: Instant,
+    event: CoreEvent<'_>,
+) -> Result<(), String> {
+    if let CoreEvent::InitFailed { stage, status } = &event {
+        return Err(format!("HCI initialization failed at {stage:?}: {status:?}"));
+    }
+    if let CoreEvent::ConnectionFailed { addr, status } = &event {
+        return Err(format!("connection to {addr} failed: {status:?}"));
+    }
+    let kind = event_kind(&event);
+    if let Some(input) = input_for_event(event) {
+        source.handle_core_event(now, input).map_err(|error| {
+            format!(
+                "source rejected {kind}: {error:?} state={}",
+                source.state_name()
+            )
+        })?;
+    }
+    Ok(())
+}
+
+fn event_kind(event: &CoreEvent<'_>) -> &'static str {
+    match event {
+        CoreEvent::Ready { .. } => "Ready",
+        CoreEvent::InitFailed { .. } => "InitFailed",
+        CoreEvent::DeviceDiscovered { .. } => "DeviceDiscovered",
+        CoreEvent::InquiryComplete { .. } => "InquiryComplete",
+        CoreEvent::RemoteName { .. } => "RemoteName",
+        CoreEvent::ConnectionRequest { .. } => "ConnectionRequest",
+        CoreEvent::Connected { .. } => "Connected",
+        CoreEvent::ConnectionFailed { .. } => "ConnectionFailed",
+        CoreEvent::Disconnected { .. } => "Disconnected",
+        CoreEvent::HardwareError { .. } => "HardwareError",
+        CoreEvent::DataBufferOverflow { .. } => "DataBufferOverflow",
+        CoreEvent::FlushOccurred { .. } => "FlushOccurred",
+        CoreEvent::L2capChannelRequest { .. } => "L2capChannelRequest",
+        CoreEvent::L2capChannelOpened { .. } => "L2capChannelOpened",
+        CoreEvent::L2capData { .. } => "L2capData",
+        CoreEvent::L2capChannelClosed { .. } => "L2capChannelClosed",
+        CoreEvent::L2capTxReady { .. } => "L2capTxReady",
+        CoreEvent::RxOverrun { .. } => "RxOverrun",
+        CoreEvent::L2capFlush { .. } => "L2capFlush",
+        CoreEvent::LinkKeyRequest { .. } => "LinkKeyRequest",
+        CoreEvent::LinkKeyNotification { .. } => "LinkKeyNotification",
+        CoreEvent::IoCapabilityRequest { .. } => "IoCapabilityRequest",
+        CoreEvent::UserConfirmationRequest { .. } => "UserConfirmationRequest",
+        CoreEvent::UserPasskeyRequest { .. } => "UserPasskeyRequest",
+        CoreEvent::UserPasskeyNotification { .. } => "UserPasskeyNotification",
+        CoreEvent::PinCodeRequest { .. } => "PinCodeRequest",
+        CoreEvent::AuthenticationComplete { .. } => "AuthenticationComplete",
+        CoreEvent::EncryptionChanged { .. } => "EncryptionChanged",
+        CoreEvent::SecurityRequired { .. } => "SecurityRequired",
+        CoreEvent::SdpServiceRecord { .. } => "SdpServiceRecord",
+        CoreEvent::SdpComplete { .. } => "SdpComplete",
+        CoreEvent::SdpMore { .. } => "SdpMore",
+        CoreEvent::SdpError { .. } => "SdpError",
+        CoreEvent::SdpRawResponse { .. } => "SdpRawResponse",
+        CoreEvent::SdpServerConfigError { .. } => "SdpServerConfigError",
+        _ => "Unknown",
+    }
+}
+
+/// Forwards one core event to an A2DP sink.
+pub fn forward_sink(
+    sink: &mut bt_classic_a2dp::A2dpSink,
+    now: Instant,
+    event: CoreEvent<'_>,
+) -> Result<(), String> {
+    if let CoreEvent::InitFailed { stage, status } = &event {
+        return Err(format!("HCI initialization failed at {stage:?}: {status:?}"));
+    }
+    if let Some(input) = input_for_event(event) {
+        sink.handle_core_event(now, input)
+            .map_err(|error| format!("sink rejected a core event: {error:?}"))?;
+    }
+    Ok(())
+}
+
+fn input_for_event<'a>(event: CoreEvent<'a>) -> Option<A2dpInput<'a>> {
+    match event {
+        CoreEvent::Ready { .. }
+        | CoreEvent::ConnectionRequest { .. }
+        | CoreEvent::ConnectionFailed { .. }
+        | CoreEvent::DeviceDiscovered { .. }
+        | CoreEvent::InquiryComplete { .. }
+        | CoreEvent::RemoteName { .. }
+        | CoreEvent::LinkKeyRequest { .. }
+        | CoreEvent::LinkKeyNotification { .. }
+        | CoreEvent::IoCapabilityRequest { .. }
+        | CoreEvent::UserConfirmationRequest { .. }
+        | CoreEvent::UserPasskeyRequest { .. }
+        | CoreEvent::UserPasskeyNotification { .. }
+        | CoreEvent::PinCodeRequest { .. }
+        | CoreEvent::AuthenticationComplete { .. }
+        | CoreEvent::EncryptionChanged { .. }
+        | CoreEvent::HardwareError { .. }
+        | CoreEvent::DataBufferOverflow { .. }
+        | CoreEvent::FlushOccurred { .. }
+        | CoreEvent::RxOverrun { .. }
+        | CoreEvent::L2capFlush { .. }
+        | CoreEvent::SdpRawResponse { .. }
+        | CoreEvent::SdpServerConfigError { .. } => None,
+        CoreEvent::Connected { handle, addr, .. } => {
+            Some(A2dpInput::Connected { handle, addr })
+        }
+        CoreEvent::Disconnected {
+            handle,
+            addr: _,
+            reason,
+        } => Some(A2dpInput::Disconnected { handle, reason }),
+        CoreEvent::L2capChannelRequest { handle, cid, psm } => {
+            Some(A2dpInput::L2capChannelRequest { handle, cid, psm })
+        }
+        CoreEvent::L2capChannelOpened {
+            handle,
+            cid,
+            psm,
+            mtu,
+        } => Some(A2dpInput::L2capChannelOpened {
+            handle,
+            cid,
+            psm,
+            mtu,
+        }),
+        CoreEvent::L2capData { handle, cid, data } => {
+            Some(A2dpInput::L2capData { handle, cid, data })
+        }
+        CoreEvent::L2capChannelClosed {
+            handle,
+            cid,
+            reason,
+        } => Some(A2dpInput::L2capChannelClosed { handle, cid, reason }),
+        CoreEvent::L2capTxReady { cid } => Some(A2dpInput::L2capTxReady { cid }),
+        CoreEvent::SecurityRequired {
+            handle,
+            psm: _,
+            requirements,
+        } => Some(A2dpInput::SecurityRequired {
+            handle,
+            requirements,
+        }),
+        CoreEvent::SdpServiceRecord {
+            handle,
+            record_handle,
+            attributes,
+        } => Some(A2dpInput::SdpServiceRecord {
+            handle,
+            record_handle,
+            attributes,
+        }),
+        CoreEvent::SdpComplete {
+            handle,
+            total_records,
+        } => Some(A2dpInput::SdpComplete {
+            handle,
+            total_records,
+        }),
+        CoreEvent::SdpMore { handle } => Some(A2dpInput::SdpMore { handle }),
+        CoreEvent::SdpError { handle, error } => Some(A2dpInput::SdpError { handle, error }),
+        _ => None,
+    }
+}
+
+/// A profile-neutral view of the two A2DP facades.
+pub trait InteropProfile {
+    /// Polls one action.
+    fn poll_action(&mut self) -> Option<A2dpAction<'_>>;
+    /// Reports a deadline.
+    fn next_deadline(&self) -> Option<Instant>;
+    /// Expires timers.
+    fn handle_timeout(&mut self, now: Instant);
+    /// Returns whether the profile is streaming.
+    fn is_streaming(&self) -> bool;
+    /// Returns a diagnostic state name.
+    fn state_name(&self) -> &'static str;
+}
+
+impl InteropProfile for bt_classic_a2dp::A2dpSource {
+    fn poll_action(&mut self) -> Option<A2dpAction<'_>> {
+        bt_classic_a2dp::A2dpSource::poll_action(self)
+    }
+
+    fn next_deadline(&self) -> Option<Instant> {
+        bt_classic_a2dp::A2dpSource::next_deadline(self)
+    }
+
+    fn handle_timeout(&mut self, now: Instant) {
+        bt_classic_a2dp::A2dpSource::handle_timeout(self, now);
+    }
+
+    fn is_streaming(&self) -> bool {
+        self.state() == bt_classic_a2dp::SourceState::Streaming
+    }
+
+    fn state_name(&self) -> &'static str {
+        match self.state() {
+            bt_classic_a2dp::SourceState::Idle => "Idle",
+            bt_classic_a2dp::SourceState::WaitingForLink => "WaitingForLink",
+            bt_classic_a2dp::SourceState::Discovering => "Discovering",
+            bt_classic_a2dp::SourceState::Connecting => "Connecting",
+            bt_classic_a2dp::SourceState::WaitingForSecurity => "WaitingForSecurity",
+            bt_classic_a2dp::SourceState::FindingEndpoint => "FindingEndpoint",
+            bt_classic_a2dp::SourceState::Negotiating => "Negotiating",
+            bt_classic_a2dp::SourceState::Opening => "Opening",
+            bt_classic_a2dp::SourceState::Streaming => "Streaming",
+            bt_classic_a2dp::SourceState::Suspended => "Suspended",
+        }
+    }
+}
+
+impl InteropProfile for bt_classic_a2dp::A2dpSink {
+    fn poll_action(&mut self) -> Option<A2dpAction<'_>> {
+        bt_classic_a2dp::A2dpSink::poll_action(self)
+    }
+
+    fn next_deadline(&self) -> Option<Instant> {
+        bt_classic_a2dp::A2dpSink::next_deadline(self)
+    }
+
+    fn handle_timeout(&mut self, now: Instant) {
+        bt_classic_a2dp::A2dpSink::handle_timeout(self, now);
+    }
+
+    fn is_streaming(&self) -> bool {
+        self.state() == bt_classic_a2dp::SinkState::Streaming
+    }
+
+    fn state_name(&self) -> &'static str {
+        match self.state() {
+            bt_classic_a2dp::SinkState::Idle => "Idle",
+            bt_classic_a2dp::SinkState::WaitingForLink => "WaitingForLink",
+            bt_classic_a2dp::SinkState::Listening => "Listening",
+            bt_classic_a2dp::SinkState::Discovering => "Discovering",
+            bt_classic_a2dp::SinkState::Connecting => "Connecting",
+            bt_classic_a2dp::SinkState::WaitingForSecurity => "WaitingForSecurity",
+            bt_classic_a2dp::SinkState::FindingEndpoint => "FindingEndpoint",
+            bt_classic_a2dp::SinkState::Negotiating => "Negotiating",
+            bt_classic_a2dp::SinkState::Opening => "Opening",
+            bt_classic_a2dp::SinkState::Streaming => "Streaming",
+            bt_classic_a2dp::SinkState::Suspended => "Suspended",
+        }
+    }
+}
+
+/// Formats a profile error for a failed test.
+pub fn format_error(error: A2dpError) -> String {
+    format!("{error:?}")
+}
