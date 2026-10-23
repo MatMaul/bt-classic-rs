@@ -325,8 +325,8 @@ pub struct SignalPacket<'a> {
     pub signal: Option<SignalId>,
     /// Signal-specific data carried by this packet.
     pub data: &'a [u8],
-    /// Number of signal structures announced by a Start packet.
-    pub num_signal_structures: Option<u8>,
+    /// Number of signal packets announced by a Start packet.
+    pub num_packets: Option<u8>,
 }
 
 /// Decodes one signaling packet.
@@ -343,7 +343,7 @@ pub fn decode(packet: &[u8]) -> Result<SignalPacket<'_>, ProtocolError> {
                     message_type: header.message_type,
                     signal: None,
                     data: &packet[1..],
-                    num_signal_structures: None,
+                    num_packets: None,
                 });
             }
             let signal_octet = *packet.get(1).ok_or(ProtocolError::BadLength)?;
@@ -356,20 +356,20 @@ pub fn decode(packet: &[u8]) -> Result<SignalPacket<'_>, ProtocolError> {
                 message_type: header.message_type,
                 signal: Some(SignalId::from_raw(signal_octet)),
                 data: &packet[2..],
-                num_signal_structures: None,
+                num_packets: None,
             })
         }
         PacketType::Start => {
             if header.message_type == MessageType::GeneralReject {
                 return Err(ProtocolError::BadHeaderFormat);
             }
-            let num = *packet.get(1).ok_or(ProtocolError::BadLength)?;
-            if num != 1 {
-                return Err(ProtocolError::BadLength);
-            }
-            let signal_octet = *packet.get(2).ok_or(ProtocolError::BadLength)?;
+            let signal_octet = *packet.get(1).ok_or(ProtocolError::BadLength)?;
             if signal_octet & 0xc0 != 0 {
                 return Err(ProtocolError::BadHeaderFormat);
+            }
+            let num = *packet.get(2).ok_or(ProtocolError::BadLength)?;
+            if num == 0 {
+                return Err(ProtocolError::BadLength);
             }
             Ok(SignalPacket {
                 transaction: header.transaction,
@@ -377,7 +377,7 @@ pub fn decode(packet: &[u8]) -> Result<SignalPacket<'_>, ProtocolError> {
                 message_type: header.message_type,
                 signal: Some(SignalId::from_raw(signal_octet)),
                 data: &packet[3..],
-                num_signal_structures: Some(num),
+                num_packets: Some(num),
             })
         }
         PacketType::Continue | PacketType::End => Ok(SignalPacket {
@@ -386,7 +386,7 @@ pub fn decode(packet: &[u8]) -> Result<SignalPacket<'_>, ProtocolError> {
             message_type: header.message_type,
             signal: None,
             data: &packet[1..],
-            num_signal_structures: None,
+            num_packets: None,
         }),
     }
 }
@@ -428,9 +428,10 @@ pub fn encode_start(
     out: &mut [u8],
     header: Header,
     signal: SignalId,
+    num_packets: u8,
     data: &[u8],
 ) -> Result<usize, ProtocolError> {
-    if header.message_type == MessageType::GeneralReject {
+    if header.message_type == MessageType::GeneralReject || num_packets == 0 {
         return Err(ProtocolError::BadHeaderFormat);
     }
     let total = 3 + data.len();
@@ -438,8 +439,8 @@ pub fn encode_start(
         return Err(ProtocolError::BadLength);
     }
     out[0] = header.encode();
-    out[1] = 1;
-    out[2] = signal.as_raw();
+    out[1] = signal.as_raw();
+    out[2] = num_packets;
     out[3..total].copy_from_slice(data);
     Ok(total)
 }
@@ -465,17 +466,21 @@ pub fn encode_end(out: &mut [u8], header: Header, data: &[u8]) -> Result<usize, 
 }
 
 /// Encodes a packet of the given type.
+///
+/// `num_packets` is only meaningful for a Start packet, where it announces the
+/// total number of fragments in the message.
 pub fn encode(
     out: &mut [u8],
     header: Header,
     signal: Option<SignalId>,
+    num_packets: u8,
     data: &[u8],
 ) -> Result<usize, ProtocolError> {
     match header.packet_type {
         PacketType::Single => encode_single(out, header, signal, data),
         PacketType::Start => {
             let signal = signal.ok_or(ProtocolError::BadHeaderFormat)?;
-            encode_start(out, header, signal, data)
+            encode_start(out, header, signal, num_packets, data)
         }
         PacketType::Continue => encode_continue(out, header, data),
         PacketType::End => encode_end(out, header, data),
@@ -995,11 +1000,24 @@ mod tests {
     fn start_packet_round_trips() {
         let mut buffer = [0u8; 16];
         let header = header(PacketType::Start, MessageType::Command);
-        let len = encode_start(&mut buffer, header, SignalId::SetConfiguration, &[1, 2]).unwrap();
-        assert_eq!(&buffer[..len], &[0x34, 0x01, 0x03, 1, 2]);
+        let len =
+            encode_start(&mut buffer, header, SignalId::SetConfiguration, 1, &[1, 2]).unwrap();
+        assert_eq!(&buffer[..len], &[0x34, 0x03, 0x01, 1, 2]);
         let decoded = decode(&buffer[..len]).unwrap();
-        assert_eq!(decoded.num_signal_structures, Some(1));
+        assert_eq!(decoded.num_packets, Some(1));
         assert_eq!(decoded.signal, Some(SignalId::SetConfiguration));
+    }
+
+    #[test]
+    fn start_packet_carries_the_signal_before_the_packet_count() {
+        let mut buffer = [0u8; 16];
+        let header = header(PacketType::Start, MessageType::Command);
+        let len = encode_start(&mut buffer, header, SignalId::GetCapabilities, 3, &[1]).unwrap();
+        assert_eq!(&buffer[..len], &[0x34, 0x02, 0x03, 1]);
+        let decoded = decode(&buffer[..len]).unwrap();
+        assert_eq!(decoded.signal, Some(SignalId::GetCapabilities));
+        assert_eq!(decoded.num_packets, Some(3));
+        assert_eq!(decoded.data, &[1]);
     }
 
     #[test]

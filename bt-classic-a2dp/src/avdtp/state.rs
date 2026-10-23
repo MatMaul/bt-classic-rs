@@ -495,6 +495,10 @@ struct RxFragment {
     transaction: u8,
     message_type: MessageType,
     signal: SignalId,
+    /// Number of signal packets announced by the Start packet.
+    packets: u8,
+    /// Number of signal packets received so far.
+    received: u8,
     data: Vec<u8, MAX_SIGNAL_MESSAGE>,
     deadline: Instant,
 }
@@ -506,6 +510,8 @@ impl RxFragment {
             transaction: 0,
             message_type: MessageType::Command,
             signal: SignalId::Unknown(0),
+            packets: 0,
+            received: 0,
             data: Vec::new(),
             deadline: Instant::ZERO,
         }
@@ -513,8 +519,22 @@ impl RxFragment {
 
     fn reset(&mut self) {
         self.active = false;
+        self.packets = 0;
+        self.received = 0;
         self.data.clear();
     }
+}
+
+/// Returns the number of signal packets needed for a fragmented message.
+fn fragmented_packet_count(body_len: usize, max: usize) -> Result<u8, Error> {
+    let first = max.checked_sub(3).ok_or(Error::InvalidParameter)?;
+    if body_len <= first {
+        return Ok(1);
+    }
+    let per_packet = max - 1;
+    let remaining = body_len - first;
+    let packets = 1 + remaining.div_ceil(per_packet);
+    u8::try_from(packets).map_err(|_| Error::InvalidParameter)
 }
 
 #[derive(Clone, Copy)]
@@ -1182,10 +1202,12 @@ impl Session {
                 };
                 let chunk = max - 3;
                 let end = message.offset + chunk;
+                let packets = fragmented_packet_count(message.body_len, max)?;
                 let len = signal::encode_start(
                     &mut packet,
                     header,
                     signal,
+                    packets,
                     &message.body[message.offset..end],
                 )?;
                 (len, end, true, false)
@@ -1414,11 +1436,16 @@ impl Session {
                 let Some(signal) = packet.signal else {
                     return self.protocol_failure(ProtocolError::BadHeaderFormat);
                 };
+                let Some(packets) = packet.num_packets else {
+                    return self.protocol_failure(ProtocolError::BadHeaderFormat);
+                };
                 self.rx_fragment.reset();
                 self.rx_fragment.active = true;
                 self.rx_fragment.transaction = packet.transaction;
                 self.rx_fragment.message_type = packet.message_type;
                 self.rx_fragment.signal = signal;
+                self.rx_fragment.packets = packets;
+                self.rx_fragment.received = 1;
                 self.rx_fragment.deadline = self.now.wrapping_add(self.config.response_timeout);
                 if self
                     .rx_fragment
@@ -1435,10 +1462,12 @@ impl Session {
                 if !self.rx_fragment.active
                     || self.rx_fragment.transaction != packet.transaction
                     || self.rx_fragment.message_type != packet.message_type
+                    || self.rx_fragment.received >= self.rx_fragment.packets
                 {
                     self.rx_fragment.reset();
                     return self.protocol_failure(ProtocolError::BadLength);
                 }
+                self.rx_fragment.received = self.rx_fragment.received.saturating_add(1);
                 if self
                     .rx_fragment
                     .data
@@ -1449,6 +1478,10 @@ impl Session {
                     return self.protocol_failure(ProtocolError::BadLength);
                 }
                 if packet.packet_type == PacketType::End {
+                    if self.rx_fragment.received != self.rx_fragment.packets {
+                        self.rx_fragment.reset();
+                        return self.protocol_failure(ProtocolError::BadLength);
+                    }
                     let mut buffer = [0u8; MAX_SIGNAL_MESSAGE];
                     let len = self.rx_fragment.data.len();
                     buffer[..len].copy_from_slice(&self.rx_fragment.data);
@@ -2465,6 +2498,14 @@ mod tests {
             .add_local_sep(4, SepType::Source, MediaType::Audio, AUDIO_CAPS)
             .unwrap();
         assert_eq!(session.allocate_seid(), Some(3));
+    }
+
+    #[test]
+    fn fragment_count_matches_the_emitted_packets() {
+        assert_eq!(fragmented_packet_count(5, 8), Ok(1));
+        assert_eq!(fragmented_packet_count(10, 8), Ok(2));
+        assert_eq!(fragmented_packet_count(13, 8), Ok(3));
+        assert_eq!(fragmented_packet_count(20, 8), Ok(4));
     }
 
     #[test]

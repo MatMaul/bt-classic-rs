@@ -62,6 +62,13 @@ pub enum PeerScenario {
     Stream,
     /// Record stream lifecycle events until the Rust side closes the stream.
     Lifecycle,
+    /// Stream while advertising an oversized capability list, forcing AVDTP
+    /// signaling fragmentation in both directions.
+    Fragmented,
+    /// Advertise an incompatible AAC endpoint before the SBC endpoint.
+    MultiEndpoint,
+    /// The peer source drives suspend, resume, and close against our sink.
+    SourceLifecycle,
 }
 
 impl PeerScenario {
@@ -69,6 +76,9 @@ impl PeerScenario {
         match self {
             Self::Stream => "stream",
             Self::Lifecycle => "lifecycle",
+            Self::Fragmented => "fragmented",
+            Self::MultiEndpoint => "multi-endpoint",
+            Self::SourceLifecycle => "source-lifecycle",
         }
     }
 }

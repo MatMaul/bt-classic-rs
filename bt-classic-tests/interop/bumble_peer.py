@@ -206,6 +206,38 @@ def broad_sink_capabilities():
     )
 
 
+def aac_sink_capabilities():
+    """An AAC sink endpoint used to test endpoint selection."""
+    return avdtp.MediaCodecCapabilities(
+        media_type=avdtp.MediaType.AUDIO,
+        media_codec_type=a2dp.A2DP_MPEG_2_4_AAC_CODEC_TYPE,
+        media_codec_information=a2dp.AacMediaCodecInformation(
+            object_type=a2dp.AacMediaCodecInformation.ObjectType.MPEG_4_AAC_LC,
+            sampling_frequency=a2dp.AacMediaCodecInformation.SamplingFrequency.SF_44100,
+            channels=a2dp.AacMediaCodecInformation.Channels.STEREO,
+            vbr=0,
+            bitrate=320_000,
+        ),
+    )
+
+
+# A large unknown service capability used to force fragmented AVDTP responses.
+# Category 0x06 (Multiplexing) is unused by A2DP, so the Rust side ignores it.
+FRAGMENTATION_FILLER = avdtp.ServiceCapabilities(0x06, bytes(40))
+
+
+def configured_codec(endpoint) -> str:
+    """Returns the codec type a local endpoint received in SetConfiguration."""
+    for capability in endpoint.configuration:
+        if isinstance(capability, avdtp.MediaCodecCapabilities):
+            if capability.media_codec_type == A2DP_SBC_CODEC_TYPE:
+                return "sbc"
+            if capability.media_codec_type == a2dp.A2DP_MPEG_2_4_AAC_CODEC_TYPE:
+                return "aac"
+            return str(int(capability.media_codec_type))
+    return ""
+
+
 # -----------------------------------------------------------------------------
 # Helpers
 # -----------------------------------------------------------------------------
@@ -291,6 +323,8 @@ def serve_sink(peer_device: Device, args, result: Result):
         "events": [],
         "frames": 0,
         "packets": 0,
+        "configured_seid": 0,
+        "configured_codec": "",
     }
 
     def on_rtp(packet):
@@ -303,7 +337,25 @@ def serve_sink(peer_device: Device, args, result: Result):
             result.set("error", state["error"])
 
     def on_connection(server):
+        endpoints = []
+        if args.scenario == "multi-endpoint":
+            # The first endpoint is deliberately incompatible with the Rust
+            # source, which must skip it and configure the SBC endpoint below.
+            endpoints.append(server.add_sink(aac_sink_capabilities()))
         sink = server.add_sink(broad_sink_capabilities())
+        if args.scenario == "fragmented":
+            # A large capability makes GetCapabilities responses exceed the
+            # peer's small L2CAP MTU, exercising AVDTP reassembly on our side.
+            sink.capabilities = list(sink.capabilities) + [FRAGMENTATION_FILLER]
+        endpoints.append(sink)
+
+        for endpoint in endpoints:
+            def on_configuration(endpoint=endpoint):
+                state["configured_seid"] = endpoint.seid
+                state["configured_codec"] = configured_codec(endpoint)
+
+            endpoint.on(endpoint.EVENT_CONFIGURATION, on_configuration)
+
         sink.on("start", lambda: state["events"].append("start"))
         sink.on("suspend", lambda: state["events"].append("suspend"))
         sink.on("close", lambda: state["events"].append("close"))
@@ -318,10 +370,10 @@ def serve_sink(peer_device: Device, args, result: Result):
     return state, accept_task
 
 
-async def stream_packets(count: int):
-    """Generates valid RTP/SBC packets for the Rust sink."""
-    sequence = 0
-    timestamp = 0
+async def packet_series(start_sequence: int, start_timestamp: int, count: int):
+    """Generates valid RTP/SBC packets, continuing an existing sequence."""
+    sequence = start_sequence
+    timestamp = start_timestamp
     for index in range(count):
         frame = SBC_FRAMES[index % len(SBC_FRAMES)]
         payload = bytes([1]) + frame
@@ -336,14 +388,28 @@ async def stream_packets(count: int):
 
 async def run_source(peer_device: Device, args, result: Result) -> dict:
     """The peer is an A2DP source; the Rust side is a sink."""
-    state = {"streaming": False, "error": "", "packets_sent": 0, "events": []}
+    state = {
+        "streaming": False,
+        "error": "",
+        "packets_sent": 0,
+        "events": [],
+        "sdp_version": "",
+    }
 
     connection = await peer_device.connect(
         args.rust_address, transport=PhysicalTransport.BR_EDR
     )
     state["connection"] = "connected"
 
-    protocol = await avdtp.Protocol.connect(connection)
+    # A real source locates the sink through SDP before opening AVDTP. This also
+    # validates the Rust side's Audio Sink service record.
+    version = await avdtp.find_avdtp_service_with_connection(connection)
+    if version is None:
+        raise RuntimeError("the Rust sink advertises no A2DP service through SDP")
+    state["sdp_version"] = f"{version[0]}.{version[1]}"
+    result.set("sdp_version", state["sdp_version"])
+
+    protocol = await avdtp.Protocol.connect(connection, version)
     endpoints = await protocol.discover_remote_endpoints()
     state["remote_endpoints"] = len(endpoints)
     if not endpoints:
@@ -356,16 +422,50 @@ async def run_source(peer_device: Device, args, result: Result) -> dict:
         raise RuntimeError("the Rust sink exposed no SBC sink endpoint")
     state["remote_seid"] = sink.seid
 
-    pump = avdtp.MediaPacketPump(stream_packets(args.packets))
-    source = protocol.add_source(narrow_source_capabilities(), pump)
+    source = protocol.add_source(
+        narrow_source_capabilities(), avdtp.MediaPacketPump(packet_series(0, 0, 0))
+    )
     stream = await protocol.create_stream(source, sink)
     state["configured"] = True
+    result.set("configured", True)
 
+    if args.scenario == "source-lifecycle":
+        total = args.packets
+        first = max(1, total // 2)
+        second = max(0, total - first)
+
+        pump = avdtp.MediaPacketPump(packet_series(0, 0, first))
+        source.packet_pump = pump
+        await stream.start()
+        state["streaming"] = True
+        result.set("streaming", True)
+        state["events"].append("start")
+        await asyncio.wait_for(pump.completed.wait(), timeout=args.duration)
+
+        await asyncio.sleep(0.2)
+        await stream.stop()
+        state["events"].append("suspend")
+        await asyncio.sleep(0.2)
+
+        pump = avdtp.MediaPacketPump(
+            packet_series(first, first * FRAME_SAMPLES, second)
+        )
+        source.packet_pump = pump
+        await stream.start()
+        state["events"].append("start")
+        await asyncio.wait_for(pump.completed.wait(), timeout=args.duration)
+
+        state["packets_sent"] = total
+        await asyncio.sleep(0.2)
+        await stream.close()
+        state["events"].append("close")
+        return state
+
+    pump = avdtp.MediaPacketPump(packet_series(0, 0, args.packets))
+    source.packet_pump = pump
     await stream.start()
     state["streaming"] = True
     result.set("streaming", True)
-    result.set("configured", True)
-
     await asyncio.wait_for(pump.completed.wait(), timeout=args.duration)
     state["packets_sent"] = args.packets
     await asyncio.sleep(0.2)
@@ -422,7 +522,10 @@ async def async_main(args) -> int:
 
             deadline = time.monotonic() + args.duration
             while time.monotonic() < deadline:
-                if args.scenario == "stream" and sink_state["packets"] >= args.packets:
+                if (
+                    args.scenario in ("stream", "fragmented", "multi-endpoint")
+                    and sink_state["packets"] >= args.packets
+                ):
                     break
                 if args.scenario == "lifecycle" and "close" in sink_state["events"]:
                     break
@@ -438,10 +541,15 @@ async def async_main(args) -> int:
             result.set("rtp_packets", sink_state["packets"])
             result.set("sbc_frames", sink_state["frames"])
             result.set("events", ",".join(sink_state["events"]))
+            result.set("configured_seid", sink_state["configured_seid"])
+            result.set("configured_codec", sink_state["configured_codec"])
             result.set("valid", sink_state["valid"])
             if not sink_state["valid"]:
                 result.set("error", sink_state["error"])
-            elif args.scenario == "stream" and sink_state["packets"] < args.packets:
+            elif (
+                args.scenario in ("stream", "fragmented", "multi-endpoint")
+                and sink_state["packets"] < args.packets
+            ):
                 # The Rust side may have produced its last packet just as the
                 # deadline expired; report the shortfall instead of hanging.
                 result.set(
@@ -455,6 +563,8 @@ async def async_main(args) -> int:
             result.set("packets_sent", state["packets_sent"])
             result.set("remote_endpoints", state.get("remote_endpoints", 0))
             result.set("configured", state.get("configured", False))
+            result.set("sdp_version", state.get("sdp_version", ""))
+            result.set("events", ",".join(state["events"]))
     finally:
         result.flush()
         await transport.close()
@@ -471,7 +581,11 @@ def parse_args(argv):
     parser.add_argument("--rust-ready", required=True)
     parser.add_argument("--result", required=True)
     parser.add_argument("--role", choices=("sink", "source"), required=True)
-    parser.add_argument("--scenario", choices=("stream", "lifecycle"), default="stream")
+    parser.add_argument(
+        "--scenario",
+        choices=("stream", "lifecycle", "fragmented", "multi-endpoint", "source-lifecycle"),
+        default="stream",
+    )
     parser.add_argument("--rust-address", required=True)
     parser.add_argument("--peer-address", required=True)
     parser.add_argument("--packets", type=int, default=50)

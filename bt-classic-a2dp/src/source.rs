@@ -112,6 +112,8 @@ pub struct A2dpSource<
     discovery: SdpDiscovery,
     local_seid: u8,
     remote_seid: Option<u8>,
+    /// Remote endpoints already probed while looking for an SBC-capable sink.
+    tried_seps: u64,
     encoder: Option<Encoder>,
     codec: Option<CodecConfig>,
     now: Instant,
@@ -144,6 +146,7 @@ impl<const PCM_SAMPLES: usize, const MEDIA_LEN: usize> A2dpSource<PCM_SAMPLES, M
             discovery: SdpDiscovery::new(true),
             local_seid: 0,
             remote_seid: None,
+            tried_seps: 0,
             encoder: None,
             codec: None,
             now: Instant::ZERO,
@@ -614,17 +617,26 @@ impl<const PCM_SAMPLES: usize, const MEDIA_LEN: usize> A2dpSource<PCM_SAMPLES, M
                 }
             }
             avdtp::Event::DiscoveryComplete { .. } => {
-                let Some(seid) = self.choose_sink_sep() else {
-                    self.fail(Error::NotFound);
-                    return;
-                };
-                self.remote_seid = Some(seid);
-                self.state = SourceState::Negotiating;
-                if let Err(error) = self.avdtp.get_capabilities(self.now, seid) {
+                self.tried_seps = 0;
+                if let Err(error) = self.try_next_sink_sep() {
                     self.fail(error);
                 }
             }
-            avdtp::Event::CapabilitiesReceived { seid } => self.negotiate(seid),
+            avdtp::Event::CapabilitiesReceived { seid } => {
+                if self.remote_seid != Some(seid) {
+                    return;
+                }
+                let has_sbc = self
+                    .avdtp
+                    .remote_sep(seid)
+                    .map(|sep| crate::sdp::sbc_capability(sep.capabilities()).is_ok())
+                    .unwrap_or(false);
+                if has_sbc {
+                    self.negotiate(seid);
+                } else if let Err(error) = self.try_next_sink_sep() {
+                    self.fail(error);
+                }
+            }
             avdtp::Event::Configured { .. } => {
                 if self.codec.is_none() {
                     if let Err(error) = self.adopt_configuration() {
@@ -708,14 +720,34 @@ impl<const PCM_SAMPLES: usize, const MEDIA_LEN: usize> A2dpSource<PCM_SAMPLES, M
         }
     }
 
-    fn choose_sink_sep(&self) -> Option<u8> {
-        self.avdtp
+    /// Probes the next untried remote sink endpoint.
+    ///
+    /// A peer may expose several sink endpoints of the same media type, and only
+    /// some of them may advertise SBC. Walk the candidates until one carries an
+    /// SBC media codec rather than failing on the first incompatible endpoint.
+    fn try_next_sink_sep(&mut self) -> Result<(), Error> {
+        let Some(seid) = self
+            .avdtp
             .remote_seps()
             .iter()
             .find(|sep| {
-                sep.tsep == SepType::Sink && sep.media_type == MediaType::Audio && !sep.in_use
+                sep.tsep == SepType::Sink
+                    && sep.media_type == MediaType::Audio
+                    && !sep.in_use
+                    && !self.sep_tried(sep.seid)
             })
             .map(|sep| sep.seid)
+        else {
+            return Err(Error::NotFound);
+        };
+        self.tried_seps |= 1u64 << seid;
+        self.remote_seid = Some(seid);
+        self.state = SourceState::Negotiating;
+        self.avdtp.get_capabilities(self.now, seid)
+    }
+
+    const fn sep_tried(&self, seid: u8) -> bool {
+        self.tried_seps & (1u64 << seid) != 0
     }
 
     fn negotiate(&mut self, seid: u8) {
@@ -786,6 +818,7 @@ impl<const PCM_SAMPLES: usize, const MEDIA_LEN: usize> A2dpSource<PCM_SAMPLES, M
         self.encoder = None;
         self.codec = None;
         self.remote_seid = None;
+        self.tried_seps = 0;
         self.pending_start = false;
         self.next_packet = None;
         self.marker = true;
