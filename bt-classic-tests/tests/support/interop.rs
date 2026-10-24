@@ -69,6 +69,9 @@ pub enum PeerScenario {
     MultiEndpoint,
     /// The peer source drives suspend, resume, and close against our sink.
     SourceLifecycle,
+    /// The peer is a passive A2DP source that waits for our sink to initiate
+    /// discovery, configuration, and streaming.
+    Acceptor,
 }
 
 impl PeerScenario {
@@ -79,6 +82,7 @@ impl PeerScenario {
             Self::Fragmented => "fragmented",
             Self::MultiEndpoint => "multi-endpoint",
             Self::SourceLifecycle => "source-lifecycle",
+            Self::Acceptor => "acceptor",
         }
     }
 }

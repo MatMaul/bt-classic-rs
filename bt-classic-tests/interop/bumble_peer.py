@@ -370,6 +370,68 @@ def serve_sink(peer_device: Device, args, result: Result):
     return state, accept_task
 
 
+def serve_source(peer_device: Device, args, result: Result):
+    """Configures the peer as a passive A2DP source for a sink-initiated setup.
+
+    The Rust sink resolves our Audio Source record through SDP, then drives
+    Discover, GetCapabilities, SetConfiguration, Open, and Start. Bumble's
+    LocalSource starts its packet pump when Start arrives, so the peer only has
+    to expose a source endpoint and observe the inbound commands.
+    """
+    state = {
+        "configured": False,
+        "streaming": False,
+        "packets_sent": 0,
+        "events": [],
+        "configured_codec": "",
+        "pump": None,
+    }
+
+    async def counted_packets():
+        async for packet in packet_series(0, 0, args.packets):
+            state["packets_sent"] += 1
+            yield packet
+
+    def on_connection(server):
+        source = server.add_source(
+            narrow_source_capabilities(), avdtp.MediaPacketPump(counted_packets())
+        )
+        state["pump"] = source.packet_pump
+
+        def on_configuration():
+            state["configured"] = True
+            state["configured_codec"] = configured_codec(source)
+
+        source.on(source.EVENT_CONFIGURATION, on_configuration)
+
+        original_start = source.on_start_command
+        original_suspend = source.on_suspend_command
+        original_close = source.on_close_command
+
+        async def on_start_command():
+            state["streaming"] = True
+            state["events"].append("start")
+            return await original_start()
+
+        async def on_suspend_command():
+            state["events"].append("suspend")
+            return await original_suspend()
+
+        async def on_close_command():
+            state["events"].append("close")
+            return await original_close()
+
+        source.on_start_command = on_start_command
+        source.on_suspend_command = on_suspend_command
+        source.on_close_command = on_close_command
+
+    listener = avdtp.Listener.for_device(peer_device)
+    listener.on("connection", on_connection)
+
+    accept_task = asyncio.create_task(peer_device.accept(args.rust_address))
+    return state, accept_task
+
+
 async def packet_series(start_sequence: int, start_timestamp: int, count: int):
     """Generates valid RTP/SBC packets, continuing an existing sequence."""
     sequence = start_sequence
@@ -503,9 +565,12 @@ async def async_main(args) -> int:
     await peer_device.set_connectable(True)
 
     sink_state = None
+    source_state = None
     accept_task = None
     if args.role == "sink":
         sink_state, accept_task = serve_sink(peer_device, args, result)
+    elif args.scenario == "acceptor":
+        source_state, accept_task = serve_source(peer_device, args, result)
 
     # Create the HCI server last so the peer is fully configured before the
     # Rust process can connect and begin initialization.
@@ -556,6 +621,28 @@ async def async_main(args) -> int:
                     "error",
                     f"received {sink_state['packets']} of {args.packets} packets",
                 )
+        elif args.scenario == "acceptor":
+            assert source_state is not None and accept_task is not None
+            await wait_for_path(args.rust_ready, args.duration)
+
+            deadline = time.monotonic() + args.duration
+            while time.monotonic() < deadline:
+                pump = source_state["pump"]
+                if pump is not None and pump.completed.is_set():
+                    break
+                if accept_task.done() and not accept_task.cancelled():
+                    exception = accept_task.exception()
+                    if exception is not None:
+                        raise exception
+                if transport.source.terminated.done():
+                    break
+                await asyncio.sleep(0.01)
+
+            result.set("configured", source_state["configured"])
+            result.set("streaming", source_state["streaming"])
+            result.set("packets_sent", source_state["packets_sent"])
+            result.set("configured_codec", source_state["configured_codec"])
+            result.set("events", ",".join(source_state["events"]))
         else:
             await wait_for_path(args.rust_ready, args.duration)
             state = await run_source(peer_device, args, result)
@@ -583,7 +670,14 @@ def parse_args(argv):
     parser.add_argument("--role", choices=("sink", "source"), required=True)
     parser.add_argument(
         "--scenario",
-        choices=("stream", "lifecycle", "fragmented", "multi-endpoint", "source-lifecycle"),
+        choices=(
+            "stream",
+            "lifecycle",
+            "fragmented",
+            "multi-endpoint",
+            "source-lifecycle",
+            "acceptor",
+        ),
         default="stream",
     )
     parser.add_argument("--rust-address", required=True)

@@ -444,6 +444,93 @@ fn a_bumble_source_streams_to_our_sink() {
 
 #[test]
 #[ignore = "requires Python and a pinned Bumble install; run scripts/interop-bumble.sh"]
+fn our_sink_connects_to_a_bumble_source() {
+    let clock = Clock::new();
+    let mut peer = Peer::spawn(PeerOptions {
+        role: PeerRole::Source,
+        scenario: PeerScenario::Acceptor,
+        packets: PACKETS,
+        duration: StdDuration::from_secs(30),
+    })
+    .expect("spawn Bumble peer");
+    peer.wait_ready(StdDuration::from_secs(10))
+        .expect("peer should become ready");
+
+    let mut link = connect_link(&peer, false, &clock);
+    wait_initialized(&mut link, &clock, StdDuration::from_secs(10)).expect("HCI initialization");
+
+    // This is the sink-initiated path: our sink resolves the Bumble source
+    // through SDP, then drives Discover/GetCapabilities/SetConfiguration/Open/
+    // Start while Bumble's LocalSource waits as the acceptor.
+    let mut sink = A2dpSink::new(narrow_sink_config()).expect("create sink");
+    sink.connect(clock.now(), PEER_ADDR)
+        .expect("start A2DP sink");
+    link.stack
+        .connect(clock.now(), PEER_ADDR)
+        .expect("page the peer");
+    peer.signal_rust_ready().expect("signal rust ready");
+
+    let mut pcm = [0i16; 2048];
+    let mut non_silent = 0u64;
+    let deadline = StdInstant::now() + StdDuration::from_secs(20);
+    while StdInstant::now() < deadline {
+        let now = clock.now();
+        pump_sink(&mut link, &mut sink, now).expect("pump sink");
+        let read = sink.read_pcm(&mut pcm);
+        non_silent += pcm[..read].iter().filter(|sample| **sample != 0).count() as u64;
+
+        if sink.stats().received >= PACKETS || link.is_closed() {
+            break;
+        }
+    }
+
+    // Drain packets that may still be in flight while the peer closes.
+    let grace = StdInstant::now() + StdDuration::from_secs(2);
+    while StdInstant::now() < grace && !link.is_closed() {
+        let now = clock.now();
+        pump_sink(&mut link, &mut sink, now).expect("drain sink");
+        let read = sink.read_pcm(&mut pcm);
+        non_silent += pcm[..read].iter().filter(|sample| **sample != 0).count() as u64;
+    }
+
+    let stats = sink.stats();
+    let outcome = peer
+        .finish(StdDuration::from_secs(10))
+        .expect("peer should finish");
+    outcome
+        .require_success()
+        .expect("Bumble source should succeed");
+    assert_eq!(
+        outcome.text("configured"),
+        Some("true"),
+        "Bumble did not accept our SetConfiguration: {:?}",
+        outcome.text("error")
+    );
+    assert_eq!(
+        outcome.text("streaming"),
+        Some("true"),
+        "Bumble did not receive Start: {:?}",
+        outcome.text("error")
+    );
+    assert_eq!(
+        outcome.text("configured_codec"),
+        Some("sbc"),
+        "the sink configured the wrong codec"
+    );
+    let sent = outcome.u32("packets_sent").expect("packets_sent field");
+    assert!(sent >= PACKETS - 10, "Bumble sent only {sent} packets");
+    assert_eq!(stats.malformed, 0, "sink rejected malformed media");
+    assert_eq!(stats.lost, 0, "sink reported lost media: {stats:?}");
+    assert!(
+        stats.received >= PACKETS - 10,
+        "sink received only {} packets: {stats:?}",
+        stats.received
+    );
+    assert!(non_silent > 0, "the sink decoded only silence: {stats:?}");
+}
+
+#[test]
+#[ignore = "requires Python and a pinned Bumble install; run scripts/interop-bumble.sh"]
 fn our_source_suspend_resume_and_close() {
     let clock = Clock::new();
     let mut peer = Peer::spawn(PeerOptions {

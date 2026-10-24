@@ -454,9 +454,26 @@ impl Harness {
     }
 
     fn setup(&mut self) {
-        self.sink.listen(self.pair.now).unwrap();
-        let addr = support::stack::PEER_B;
-        self.source.connect(self.pair.now, addr).unwrap();
+        self.setup_with(false);
+    }
+
+    /// Starts a session where the sink initiates discovery and stream setup and
+    /// the source accepts inbound AVDTP commands.
+    fn setup_sink_initiated(&mut self) {
+        self.setup_with(true);
+    }
+
+    fn setup_with(&mut self, sink_initiates: bool) {
+        if sink_initiates {
+            self.sink
+                .connect(self.pair.now, support::stack::PEER_A)
+                .unwrap();
+        } else {
+            self.sink.listen(self.pair.now).unwrap();
+            self.source
+                .connect(self.pair.now, support::stack::PEER_B)
+                .unwrap();
+        }
         for _ in 0..64 {
             self.drive();
             if self.source.state() == bt_classic_a2dp::SourceState::Streaming
@@ -644,6 +661,81 @@ fn source_streams_to_sink_over_simulated_link() {
     assert!(
         best > 10.0,
         "decoded PCM SNR is only {best:.1} dB; expected an SBC-tolerant match"
+    );
+}
+
+#[test]
+fn sink_initiates_stream_to_source_over_simulated_link() {
+    let mut harness = Harness::new();
+    harness.setup_sink_initiated();
+
+    assert_eq!(
+        harness.source.state(),
+        bt_classic_a2dp::SourceState::Streaming
+    );
+    assert_eq!(harness.sink.state(), bt_classic_a2dp::SinkState::Streaming);
+    assert!(
+        harness
+            .sink_events
+            .iter()
+            .any(|event| matches!(event, A2dpEvent::Configured { .. }))
+    );
+    assert!(
+        harness
+            .sink_events
+            .iter()
+            .any(|event| matches!(event, A2dpEvent::Streaming { .. }))
+    );
+    assert!(
+        harness
+            .source_events
+            .iter()
+            .any(|event| matches!(event, A2dpEvent::Streaming { .. }))
+    );
+
+    let input = stereo_sine(44_100);
+    let mut cursor = 0;
+    let mut decoded = Vec::new();
+    let mut packets = 0usize;
+
+    for _ in 0..20 {
+        harness.pair.now = harness.pair.now.wrapping_add(Duration::from_millis(24));
+        harness.source.handle_timeout(harness.pair.now);
+        harness.sink.handle_timeout(harness.pair.now);
+        harness.forward();
+
+        let end = (cursor + 2048).min(input.len());
+        let written = harness.source.write_pcm(&input[cursor..end]).unwrap();
+        cursor += written;
+        assert!(written > 0);
+
+        let packet = harness
+            .source
+            .poll_media()
+            .map(|media| (media.cid, media.data.to_vec()));
+        if let Some((cid, data)) = packet {
+            harness.pair.a.l2cap_send(cid, &data).unwrap();
+            packets += 1;
+        }
+
+        harness.apply_actions();
+        harness.pair.pump();
+        harness.forward();
+        harness.collect_events();
+
+        let mut buffer = vec![0i16; 4096];
+        let read = harness.sink.read_pcm(&mut buffer);
+        decoded.extend_from_slice(&buffer[..read]);
+    }
+
+    assert!(packets > 0, "the source produced no RTP packets");
+    assert!(
+        harness.sink.stats().received > 0,
+        "the sink accepted no RTP packets"
+    );
+    assert!(
+        decoded.iter().any(|sample| *sample != 0),
+        "decoded PCM is silent"
     );
 }
 

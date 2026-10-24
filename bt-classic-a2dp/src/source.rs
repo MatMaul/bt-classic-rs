@@ -120,6 +120,8 @@ pub struct A2dpSource<
     handle: Option<ConnHandle>,
     addr: Option<BdAddr>,
     connect_requested: bool,
+    /// The source opened the AVDTP signaling channel and must drive discovery.
+    initiated: bool,
     awaiting_security: bool,
     pending_start: bool,
     state: SourceState,
@@ -153,6 +155,7 @@ impl<const PCM_SAMPLES: usize, const MEDIA_LEN: usize> A2dpSource<PCM_SAMPLES, M
             handle: None,
             addr: None,
             connect_requested: false,
+            initiated: false,
             awaiting_security: false,
             pending_start: false,
             state: SourceState::Idle,
@@ -292,6 +295,7 @@ impl<const PCM_SAMPLES: usize, const MEDIA_LEN: usize> A2dpSource<PCM_SAMPLES, M
         self.avdtp.disconnect()?;
         self.stop_stream();
         self.awaiting_security = false;
+        self.initiated = false;
         self.state = SourceState::Idle;
         Ok(())
     }
@@ -590,6 +594,7 @@ impl<const PCM_SAMPLES: usize, const MEDIA_LEN: usize> A2dpSource<PCM_SAMPLES, M
 
     fn begin_signaling(&mut self, handle: ConnHandle) -> Result<(), Error> {
         self.state = SourceState::Connecting;
+        self.initiated = true;
         match self.avdtp.connect_signaling(self.now, handle) {
             Ok(()) => Ok(()),
             Err(Error::InsufficientSecurity) => {
@@ -611,9 +616,15 @@ impl<const PCM_SAMPLES: usize, const MEDIA_LEN: usize> A2dpSource<PCM_SAMPLES, M
     fn handle_avdtp_event(&mut self, event: avdtp::Event) {
         match event {
             avdtp::Event::SignalingConnected { .. } => {
-                self.state = SourceState::FindingEndpoint;
-                if let Err(error) = self.avdtp.discover(self.now) {
-                    self.fail(error);
+                // Only the side that opened the signaling channel starts
+                // discovery. A source that accepted an inbound channel waits
+                // for the remote initiator (for example a sink using
+                // `A2dpSink::connect`) to drive the stream setup.
+                if self.initiated {
+                    self.state = SourceState::FindingEndpoint;
+                    if let Err(error) = self.avdtp.discover(self.now) {
+                        self.fail(error);
+                    }
                 }
             }
             avdtp::Event::DiscoveryComplete { .. } => {
@@ -695,6 +706,7 @@ impl<const PCM_SAMPLES: usize, const MEDIA_LEN: usize> A2dpSource<PCM_SAMPLES, M
             }
             avdtp::Event::Closed { .. } | avdtp::Event::Aborted { .. } => self.stop_stream(),
             avdtp::Event::SignalingClosed { .. } => {
+                self.initiated = false;
                 if self.state != SourceState::Idle {
                     self.stop_stream();
                     self.state = SourceState::Idle;
@@ -833,6 +845,7 @@ impl<const PCM_SAMPLES: usize, const MEDIA_LEN: usize> A2dpSource<PCM_SAMPLES, M
         self.addr = None;
         self.connect_requested = false;
         self.awaiting_security = false;
+        self.initiated = false;
         self.state = SourceState::Idle;
     }
 
