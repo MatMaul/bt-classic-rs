@@ -1,0 +1,881 @@
+/*
+ * BTstack peer for the bt-classic-rs A2DP interoperability tests.
+ *
+ * This program is a thin, test-only A2DP source/sink built on BlueKitchen
+ * BTstack. It is not a product example: it exists to put an independent C
+ * implementation of BR/EDR, L2CAP, SDP, AVDTP, RTP, and SBC on the other side
+ * of the HCI transport from `bt-classic-core`.
+ *
+ * The peer talks H4 over a POSIX UART (`--uart`, normally a PTY slave created
+ * by `btstack_peer.py`). It reports `key=value` observations to `--result` and
+ * writes `--ready` once BTstack reaches `HCI_STATE_WORKING`. For the source
+ * role it waits for `--start` before paging the Rust device, so the Rust stack
+ * can finish its own HCI initialization first.
+ */
+
+#include <errno.h>
+#include <getopt.h>
+#include <inttypes.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "btstack.h"
+#include "btstack_audio_generator.h"
+#include "btstack_run_loop_posix.h"
+#include "classic/btstack_sbc_bluedroid.h"
+#include "hci_transport_h4.h"
+
+#define MAX_EVENTS 16
+#define EVENT_NAME_MAX 16
+#define MAX_PACKETS 4096
+#define SBC_STORAGE_SIZE 1030
+#define MAX_SBC_FRAMES_PER_PACKET 15
+
+typedef enum {
+    PEER_ROLE_SINK,
+    PEER_ROLE_SOURCE,
+} peer_role_t;
+
+typedef enum {
+    PEER_SCENARIO_STREAM,
+    PEER_SCENARIO_LIFECYCLE,
+    PEER_SCENARIO_SOURCE_LIFECYCLE,
+    PEER_SCENARIO_ACCEPTOR,
+} peer_scenario_t;
+
+static peer_role_t role;
+static peer_scenario_t scenario;
+static const char * result_path;
+static const char * ready_path;
+static const char * start_path;
+static const char * uart_path;
+static bd_addr_t rust_addr;
+static uint32_t target_packets = 60;
+static uint32_t duration_seconds = 30;
+
+static uint16_t a2dp_cid;
+static uint8_t local_seid;
+static uint8_t remote_seid;
+
+static bool configured;
+static bool streaming;
+static bool stream_opened;
+static bool valid = true;
+static char error_message[256];
+static char events[MAX_EVENTS][EVENT_NAME_MAX];
+static unsigned int event_count;
+
+static uint32_t rtp_packets;
+static uint32_t sbc_frames;
+static uint32_t decoded_samples;
+static uint32_t packets_sent;
+
+static bool have_last_rtp;
+static uint16_t last_sequence;
+static uint32_t last_timestamp;
+static uint8_t last_frames;
+static uint8_t sbc_blocks = 16;
+static uint8_t sbc_subbands = 4;
+
+static btstack_packet_callback_registration_t hci_event_callback_registration;
+static btstack_timer_source_t deadline_timer;
+static btstack_timer_source_t finish_timer;
+static btstack_timer_source_t start_timer;
+static btstack_timer_source_t audio_timer;
+static btstack_timer_source_t lifecycle_timer;
+
+static uint8_t sink_codec_capabilities[] = { 0xFF, 0xFF, 2, 53 };
+static uint8_t sink_codec_configuration[4];
+static uint8_t source_codec_capabilities[] = { 0xFF, 0xFF, 2, 53 };
+static uint8_t source_codec_configuration[4];
+static uint8_t sdp_service_buffer[200];
+
+static const btstack_sbc_decoder_t * sbc_decoder;
+static btstack_sbc_decoder_bluedroid_t sbc_decoder_context;
+
+static const btstack_sbc_encoder_t * sbc_encoder;
+static btstack_sbc_encoder_bluedroid_t sbc_encoder_context;
+static btstack_audio_generator_sine_t sine_generator;
+static bool sine_initialized;
+static uint32_t source_sample_rate = 44100;
+static uint8_t source_channels = 2;
+static uint32_t source_timestamp;
+static uint32_t samples_ready;
+static uint32_t sample_remainder;
+static uint32_t last_audio_ms;
+static uint8_t sbc_storage[SBC_STORAGE_SIZE];
+static uint16_t sbc_storage_count;
+static uint8_t sbc_queued_frames;
+static uint16_t source_max_payload = 672;
+static bool sbc_ready_to_send;
+static int source_phase;
+
+/* ------------------------------------------------------------------------- */
+/* Results                                                                   */
+/* ------------------------------------------------------------------------- */
+
+static void add_event(const char * name) {
+    if (event_count == MAX_EVENTS) return;
+    snprintf(events[event_count], EVENT_NAME_MAX, "%s", name);
+    event_count++;
+}
+
+static void set_error(const char * message) {
+    snprintf(error_message, sizeof(error_message), "%s", message);
+    valid = false;
+}
+
+static void write_result(void) {
+    if (!result_path) return;
+
+    char temporary[512];
+    snprintf(temporary, sizeof(temporary), "%s.tmp", result_path);
+    FILE * output = fopen(temporary, "w");
+    if (!output) return;
+
+    fprintf(output, "role=%s\n", role == PEER_ROLE_SINK ? "sink" : "source");
+    fprintf(output, "scenario=%s\n",
+            scenario == PEER_SCENARIO_STREAM ? "stream" :
+            scenario == PEER_SCENARIO_LIFECYCLE ? "lifecycle" :
+            scenario == PEER_SCENARIO_SOURCE_LIFECYCLE ? "source-lifecycle" : "acceptor");
+    fprintf(output, "configured=%s\n", configured ? "true" : "false");
+    fprintf(output, "configured_codec=%s\n", configured ? "sbc" : "");
+    fprintf(output, "streaming=%s\n", streaming ? "true" : "false");
+    fprintf(output, "events=");
+    for (unsigned int i = 0; i < event_count; i++) {
+        fprintf(output, "%s%s", i == 0 ? "" : ",", events[i]);
+    }
+    fprintf(output, "\n");
+    if (role == PEER_ROLE_SINK) {
+        fprintf(output, "rtp_packets=%" PRIu32 "\n", rtp_packets);
+        fprintf(output, "sbc_frames=%" PRIu32 "\n", sbc_frames);
+        fprintf(output, "decoded_samples=%" PRIu32 "\n", decoded_samples);
+        fprintf(output, "valid=%s\n", valid ? "true" : "false");
+    } else {
+        fprintf(output, "packets_sent=%" PRIu32 "\n", packets_sent);
+    }
+    if (error_message[0]) {
+        fprintf(output, "error=%s\n", error_message);
+    }
+    fclose(output);
+    rename(temporary, result_path);
+}
+
+static void finish(int status) {
+    write_result();
+    exit(status);
+}
+
+static void finish_from_timer(btstack_timer_source_t * timer) {
+    (void) timer;
+    finish(0);
+}
+
+static void schedule_finish(uint32_t delay_ms) {
+    btstack_run_loop_remove_timer(&finish_timer);
+    btstack_run_loop_set_timer_handler(&finish_timer, &finish_from_timer);
+    btstack_run_loop_set_timer(&finish_timer, delay_ms);
+    btstack_run_loop_add_timer(&finish_timer);
+}
+
+static void deadline_handler(btstack_timer_source_t * timer) {
+    (void) timer;
+    if (role == PEER_ROLE_SOURCE && packets_sent < target_packets) {
+        snprintf(error_message, sizeof(error_message),
+                 "source sent %" PRIu32 " of %" PRIu32 " packets",
+                 packets_sent, target_packets);
+    }
+    if (role == PEER_ROLE_SINK && rtp_packets < target_packets) {
+        snprintf(error_message, sizeof(error_message),
+                 "sink received %" PRIu32 " of %" PRIu32 " packets",
+                 rtp_packets, target_packets);
+        valid = false;
+    }
+    finish(0);
+}
+
+static void service_started(void) {
+    btstack_run_loop_remove_timer(&deadline_timer);
+    btstack_run_loop_set_timer_handler(&deadline_timer, &deadline_handler);
+    btstack_run_loop_set_timer(&deadline_timer, duration_seconds * 1000);
+    btstack_run_loop_add_timer(&deadline_timer);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Sink                                                                      */
+/* ------------------------------------------------------------------------- */
+
+static void sink_pcm_handler(int16_t * data, int num_samples, int num_channels,
+                             int sample_rate, void * context) {
+    (void) data;
+    (void) num_channels;
+    (void) sample_rate;
+    (void) context;
+    decoded_samples += (uint32_t) num_samples;
+}
+
+static void sink_media_handler(uint8_t seid, uint8_t * packet, uint16_t size) {
+    (void) seid;
+
+    rtp_packets++;
+
+    if (size < 14) {
+        set_error("RTP packet shorter than its header");
+        if (rtp_packets >= target_packets) schedule_finish(300);
+        return;
+    }
+    if (((packet[0] >> 6) & 0x03) != 2) {
+        set_error("RTP version is not 2");
+        if (rtp_packets >= target_packets) schedule_finish(300);
+        return;
+    }
+    if ((packet[1] & 0x7F) != 96) {
+        set_error("unexpected RTP payload type");
+        if (rtp_packets >= target_packets) schedule_finish(300);
+        return;
+    }
+
+    uint16_t sequence = big_endian_read_16(packet, 2);
+    uint32_t timestamp = big_endian_read_32(packet, 4);
+    uint8_t header = packet[12];
+    uint8_t frames = header & 0x0F;
+
+    if ((header & 0x80) != 0) {
+        set_error("unexpected fragmented RTP media packet");
+        if (rtp_packets >= target_packets) schedule_finish(300);
+        return;
+    }
+    if (frames == 0) {
+        set_error("RTP media packet contains no SBC frames");
+        if (rtp_packets >= target_packets) schedule_finish(300);
+        return;
+    }
+    if (packet[13] != 0x9C) {
+        set_error("RTP media payload does not start with an SBC sync word");
+        if (rtp_packets >= target_packets) schedule_finish(300);
+        return;
+    }
+
+    if (have_last_rtp) {
+        uint16_t expected_sequence = (uint16_t) (last_sequence + 1);
+        if (sequence != expected_sequence) {
+            set_error("RTP sequence discontinuity");
+            if (rtp_packets >= target_packets) schedule_finish(300);
+            return;
+        }
+        uint32_t samples_per_frame = (uint32_t) sbc_blocks * sbc_subbands;
+        uint32_t expected_timestamp = last_timestamp + samples_per_frame * last_frames;
+        if (timestamp != expected_timestamp) {
+            set_error("RTP timestamp discontinuity");
+            if (rtp_packets >= target_packets) schedule_finish(300);
+            return;
+        }
+    }
+
+    have_last_rtp = true;
+    last_sequence = sequence;
+    last_timestamp = timestamp;
+    last_frames = frames;
+
+    sbc_frames += frames;
+
+    if (sbc_decoder) {
+        sbc_decoder->decode_signed_16(&sbc_decoder_context, 0, packet + 13,
+                                      (uint16_t) (size - 13));
+    }
+
+    if (scenario == PEER_SCENARIO_STREAM && rtp_packets >= target_packets) {
+        schedule_finish(300);
+    }
+}
+
+static void sink_packet_handler(uint8_t packet_type, uint16_t channel,
+                                uint8_t * packet, uint16_t size) {
+    (void) channel;
+    (void) size;
+    if (packet_type != HCI_EVENT_PACKET) return;
+    if (hci_event_packet_get_type(packet) != HCI_EVENT_A2DP_META) return;
+
+    switch (hci_event_a2dp_meta_get_subevent_code(packet)) {
+        case A2DP_SUBEVENT_SIGNALING_MEDIA_CODEC_SBC_CONFIGURATION:
+            configured = true;
+            sbc_blocks = a2dp_subevent_signaling_media_codec_sbc_configuration_get_block_length(packet);
+            sbc_subbands = a2dp_subevent_signaling_media_codec_sbc_configuration_get_subbands(packet);
+            add_event("configure");
+            break;
+
+        case A2DP_SUBEVENT_STREAM_ESTABLISHED:
+            if (a2dp_subevent_stream_established_get_status(packet) != ERROR_CODE_SUCCESS) {
+                set_error("BTstack sink failed to establish the stream");
+                break;
+            }
+            a2dp_cid = a2dp_subevent_stream_established_get_a2dp_cid(packet);
+            local_seid = a2dp_subevent_stream_established_get_local_seid(packet);
+            stream_opened = true;
+            add_event("establish");
+            break;
+
+        case A2DP_SUBEVENT_STREAM_STARTED:
+            streaming = true;
+            add_event("start");
+            break;
+
+        case A2DP_SUBEVENT_STREAM_SUSPENDED:
+            streaming = false;
+            add_event("suspend");
+            break;
+
+        case A2DP_SUBEVENT_STREAM_RELEASED:
+            streaming = false;
+            add_event("close");
+            if (scenario == PEER_SCENARIO_LIFECYCLE) {
+                schedule_finish(300);
+            }
+            break;
+
+        case A2DP_SUBEVENT_SIGNALING_CONNECTION_RELEASED:
+            streaming = false;
+            if (scenario == PEER_SCENARIO_LIFECYCLE) {
+                schedule_finish(300);
+            }
+            break;
+
+        default:
+            break;
+    }
+}
+
+static void sink_setup(void) {
+    l2cap_init();
+    sdp_init();
+    a2dp_sink_init();
+
+    a2dp_sink_register_packet_handler(&sink_packet_handler);
+    a2dp_sink_register_media_handler(&sink_media_handler);
+
+    avdtp_stream_endpoint_t * endpoint = a2dp_sink_create_stream_endpoint(
+        AVDTP_AUDIO, AVDTP_CODEC_SBC,
+        sink_codec_capabilities, sizeof(sink_codec_capabilities),
+        sink_codec_configuration, sizeof(sink_codec_configuration));
+    if (!endpoint) {
+        set_error("could not create the BTstack sink stream endpoint");
+        finish(1);
+    }
+    local_seid = avdtp_local_seid(endpoint);
+
+    a2dp_sink_create_sdp_record(sdp_service_buffer,
+                                sdp_create_service_record_handle(),
+                                AVDTP_SINK_FEATURE_MASK_HEADPHONE, NULL, NULL);
+    sdp_register_service(sdp_service_buffer);
+
+    gap_set_local_name("bt-classic BTstack sink");
+    gap_set_class_of_device(0x240404);
+    gap_connectable_control(1);
+
+    sbc_decoder = btstack_sbc_decoder_bluedroid_init_instance(&sbc_decoder_context);
+    sbc_decoder->configure(&sbc_decoder_context, SBC_MODE_STANDARD,
+                           &sink_pcm_handler, NULL);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Source                                                                    */
+/* ------------------------------------------------------------------------- */
+
+static btstack_sbc_channel_mode_t sbc_channel_mode(uint8_t avdtp_mode) {
+    switch (avdtp_mode) {
+        case AVDTP_CHANNEL_MODE_JOINT_STEREO:
+            return SBC_CHANNEL_MODE_JOINT_STEREO;
+        case AVDTP_CHANNEL_MODE_STEREO:
+            return SBC_CHANNEL_MODE_STEREO;
+        case AVDTP_CHANNEL_MODE_DUAL_CHANNEL:
+            return SBC_CHANNEL_MODE_DUAL_CHANNEL;
+        default:
+            return SBC_CHANNEL_MODE_MONO;
+    }
+}
+
+static void send_media_packet(void) {
+    if (!sbc_encoder || sbc_storage_count == 0 || sbc_queued_frames == 0) {
+        sbc_ready_to_send = 0;
+        return;
+    }
+
+    uint8_t frames = sbc_queued_frames;
+    if (frames > MAX_SBC_FRAMES_PER_PACKET) {
+        frames = MAX_SBC_FRAMES_PER_PACKET;
+    }
+
+    uint16_t payload_size = sbc_storage_count;
+    sbc_storage[0] = frames;
+    uint8_t status = a2dp_source_stream_send_media_payload_rtp(
+        a2dp_cid, local_seid, 0, source_timestamp, sbc_storage,
+        (uint16_t) (payload_size + 1));
+    if (status != ERROR_CODE_SUCCESS) {
+        return;
+    }
+
+    source_timestamp +=
+        (uint32_t) frames * sbc_encoder->num_audio_frames(&sbc_encoder_context);
+    packets_sent++;
+    sbc_storage_count = 0;
+    sbc_queued_frames = 0;
+    sbc_ready_to_send = 0;
+
+    if (scenario == PEER_SCENARIO_SOURCE_LIFECYCLE) {
+        if (source_phase == 0 && packets_sent >= target_packets / 2) {
+            source_phase = 1;
+            btstack_run_loop_remove_timer(&audio_timer);
+            a2dp_source_pause_stream(a2dp_cid, local_seid);
+        } else if (source_phase == 1 && packets_sent >= target_packets) {
+            source_phase = 2;
+            btstack_run_loop_remove_timer(&audio_timer);
+            a2dp_source_disconnect(a2dp_cid);
+            schedule_finish(500);
+        }
+    } else if (scenario == PEER_SCENARIO_ACCEPTOR) {
+        if (packets_sent >= target_packets) {
+            btstack_run_loop_remove_timer(&audio_timer);
+            schedule_finish(500);
+        }
+    } else if (packets_sent >= target_packets) {
+        btstack_run_loop_remove_timer(&audio_timer);
+        a2dp_source_disconnect(a2dp_cid);
+        schedule_finish(500);
+    }
+}
+
+static void audio_timer_handler(btstack_timer_source_t * timer) {
+    btstack_run_loop_set_timer(timer, 10);
+    btstack_run_loop_add_timer(timer);
+
+    uint32_t now = btstack_run_loop_get_time_ms();
+    uint32_t elapsed = now - last_audio_ms;
+    last_audio_ms = now;
+
+    uint32_t samples = (elapsed * source_sample_rate) / 1000;
+    sample_remainder += (elapsed * source_sample_rate) % 1000;
+    while (sample_remainder >= 1000) {
+        samples++;
+        sample_remainder -= 1000;
+    }
+    samples_ready += samples;
+
+    if (sbc_ready_to_send) return;
+    if (!sbc_encoder || !sine_initialized) return;
+
+    uint16_t frames_per_sbc = sbc_encoder->num_audio_frames(&sbc_encoder_context);
+    if (frames_per_sbc == 0 || frames_per_sbc > 256) return;
+
+    // BTstack's Bluedroid encoder only reports its frame length after the
+    // first encode, so reserve room for the largest possible SBC frame instead
+    // of dividing by a not-yet-initialized value.
+    while (samples_ready >= frames_per_sbc &&
+           sbc_queued_frames < MAX_SBC_FRAMES_PER_PACKET &&
+           sbc_storage_count + 1 + SBC_MAX_FRAME_LEN <= source_max_payload) {
+        int16_t pcm[256 * 2];
+        btstack_audio_generator_generate(&sine_generator.base, pcm, frames_per_sbc);
+        sbc_encoder->encode_signed_16(&sbc_encoder_context, pcm,
+                                      &sbc_storage[1 + sbc_storage_count]);
+        uint16_t frame_length = sbc_encoder->sbc_buffer_length(&sbc_encoder_context);
+        if (frame_length == 0) break;
+        sbc_storage_count += frame_length;
+        sbc_queued_frames++;
+        samples_ready -= frames_per_sbc;
+    }
+
+    if (sbc_storage_count > 0 &&
+        (sbc_queued_frames >= MAX_SBC_FRAMES_PER_PACKET ||
+         sbc_storage_count + 1 + SBC_MAX_FRAME_LEN > source_max_payload)) {
+        sbc_ready_to_send = 1;
+        a2dp_source_stream_endpoint_request_can_send_now(a2dp_cid, local_seid);
+    }
+}
+
+static void source_start_audio(void) {
+    if (sine_initialized) {
+        btstack_audio_generator_finalize(&sine_generator.base);
+    }
+    btstack_audio_generator_sine_init(&sine_generator, (uint16_t) source_sample_rate,
+                                      source_channels, 441);
+    sine_initialized = true;
+
+    int max_payload = a2dp_max_media_payload_size(a2dp_cid, local_seid);
+    if (max_payload <= 0 || max_payload > SBC_STORAGE_SIZE - 1) {
+        max_payload = SBC_STORAGE_SIZE - 1;
+    }
+    source_max_payload = (uint16_t) max_payload;
+
+    sbc_storage_count = 0;
+    sbc_queued_frames = 0;
+    sbc_ready_to_send = 0;
+    samples_ready = 0;
+    sample_remainder = 0;
+    last_audio_ms = btstack_run_loop_get_time_ms();
+
+    btstack_run_loop_remove_timer(&audio_timer);
+    btstack_run_loop_set_timer_handler(&audio_timer, &audio_timer_handler);
+    btstack_run_loop_set_timer(&audio_timer, 10);
+    btstack_run_loop_add_timer(&audio_timer);
+}
+
+static void resume_timer_handler(btstack_timer_source_t * timer) {
+    (void) timer;
+    if (source_phase == 1) {
+        a2dp_source_start_stream(a2dp_cid, local_seid);
+    }
+}
+
+static void source_packet_handler(uint8_t packet_type, uint16_t channel,
+                                  uint8_t * packet, uint16_t size) {
+    (void) channel;
+    (void) size;
+    if (packet_type != HCI_EVENT_PACKET) return;
+    if (hci_event_packet_get_type(packet) != HCI_EVENT_A2DP_META) return;
+
+    switch (hci_event_a2dp_meta_get_subevent_code(packet)) {
+        case A2DP_SUBEVENT_SIGNALING_CONNECTION_ESTABLISHED: {
+            uint8_t status = a2dp_subevent_signaling_connection_established_get_status(packet);
+            if (status != ERROR_CODE_SUCCESS) {
+                set_error("BTstack source could not open the AVDTP signaling channel");
+                finish(1);
+            }
+            a2dp_cid = a2dp_subevent_signaling_connection_established_get_a2dp_cid(packet);
+            add_event("signaling");
+            break;
+        }
+
+        case A2DP_SUBEVENT_SIGNALING_MEDIA_CODEC_SBC_CONFIGURATION: {
+            configured = true;
+            remote_seid = a2dp_subevent_signaling_media_codec_sbc_configuration_get_remote_seid(packet);
+            source_sample_rate =
+                a2dp_subevent_signaling_media_codec_sbc_configuration_get_sampling_frequency(packet);
+            source_channels =
+                a2dp_subevent_signaling_media_codec_sbc_configuration_get_num_channels(packet);
+            sbc_blocks =
+                a2dp_subevent_signaling_media_codec_sbc_configuration_get_block_length(packet);
+            sbc_subbands =
+                a2dp_subevent_signaling_media_codec_sbc_configuration_get_subbands(packet);
+
+            uint8_t allocation =
+                a2dp_subevent_signaling_media_codec_sbc_configuration_get_allocation_method(packet);
+            uint8_t channel_mode =
+                a2dp_subevent_signaling_media_codec_sbc_configuration_get_channel_mode(packet);
+            uint8_t bitpool =
+                a2dp_subevent_signaling_media_codec_sbc_configuration_get_max_bitpool_value(packet);
+
+            sbc_encoder = btstack_sbc_encoder_bluedroid_init_instance(&sbc_encoder_context);
+            uint8_t configure_status = sbc_encoder->configure(
+                &sbc_encoder_context, SBC_MODE_STANDARD,
+                sbc_blocks, sbc_subbands,
+                (btstack_sbc_allocation_method_t) (allocation - 1),
+                (uint16_t) source_sample_rate, bitpool,
+                sbc_channel_mode(channel_mode));
+            if (configure_status != ERROR_CODE_SUCCESS) {
+                set_error("BTstack could not configure the SBC encoder");
+            }
+            add_event("configure");
+            break;
+        }
+
+        case A2DP_SUBEVENT_STREAM_ESTABLISHED:
+            if (a2dp_subevent_stream_established_get_status(packet) != ERROR_CODE_SUCCESS) {
+                set_error("BTstack source failed to establish the stream");
+                break;
+            }
+            a2dp_cid = a2dp_subevent_stream_established_get_a2dp_cid(packet);
+            local_seid = a2dp_subevent_stream_established_get_local_seid(packet);
+            stream_opened = true;
+            add_event("establish");
+            // In the acceptor scenario the Rust sink drives Open and Start.
+            if (scenario != PEER_SCENARIO_ACCEPTOR) {
+                a2dp_source_start_stream(a2dp_cid, local_seid);
+            }
+            break;
+
+        case A2DP_SUBEVENT_STREAM_STARTED:
+            streaming = true;
+            add_event("start");
+            source_start_audio();
+            break;
+
+        case A2DP_SUBEVENT_STREAMING_CAN_SEND_MEDIA_PACKET_NOW:
+            send_media_packet();
+            break;
+
+        case A2DP_SUBEVENT_STREAM_SUSPENDED:
+            streaming = false;
+            add_event("suspend");
+            btstack_run_loop_remove_timer(&audio_timer);
+            if (scenario == PEER_SCENARIO_SOURCE_LIFECYCLE && source_phase == 1) {
+                btstack_run_loop_remove_timer(&lifecycle_timer);
+                btstack_run_loop_set_timer_handler(&lifecycle_timer, &resume_timer_handler);
+                btstack_run_loop_set_timer(&lifecycle_timer, 200);
+                btstack_run_loop_add_timer(&lifecycle_timer);
+            }
+            break;
+
+        case A2DP_SUBEVENT_STREAM_RELEASED:
+            streaming = false;
+            add_event("close");
+            btstack_run_loop_remove_timer(&audio_timer);
+            if (source_phase >= 2) {
+                schedule_finish(300);
+            }
+            break;
+
+        case A2DP_SUBEVENT_SIGNALING_CONNECTION_RELEASED:
+            streaming = false;
+            btstack_run_loop_remove_timer(&audio_timer);
+            if (source_phase >= 2) {
+                schedule_finish(300);
+            }
+            break;
+
+        default:
+            break;
+    }
+}
+
+static void source_setup(void) {
+    l2cap_init();
+    sdp_init();
+    a2dp_source_init();
+
+    a2dp_source_register_packet_handler(&source_packet_handler);
+
+    avdtp_stream_endpoint_t * endpoint = a2dp_source_create_stream_endpoint(
+        AVDTP_AUDIO, AVDTP_CODEC_SBC,
+        source_codec_capabilities, sizeof(source_codec_capabilities),
+        source_codec_configuration, sizeof(source_codec_configuration));
+    if (!endpoint) {
+        set_error("could not create the BTstack source stream endpoint");
+        finish(1);
+    }
+    local_seid = avdtp_local_seid(endpoint);
+    avdtp_set_preferred_sampling_frequency(endpoint, 44100);
+
+    a2dp_source_create_sdp_record(sdp_service_buffer,
+                                  sdp_create_service_record_handle(),
+                                  AVDTP_SOURCE_FEATURE_MASK_PLAYER, NULL, NULL);
+    sdp_register_service(sdp_service_buffer);
+
+    gap_set_local_name("bt-classic BTstack source");
+    gap_set_class_of_device(0x200408);
+    gap_connectable_control(1);
+}
+
+/* ------------------------------------------------------------------------- */
+/* HCI and startup                                                           */
+/* ------------------------------------------------------------------------- */
+
+static void start_timer_handler(btstack_timer_source_t * timer) {
+    if (start_path && access(start_path, F_OK) != 0) {
+        btstack_run_loop_set_timer(timer, 50);
+        btstack_run_loop_add_timer(timer);
+        return;
+    }
+    if (scenario == PEER_SCENARIO_ACCEPTOR) {
+        // Wait for the Rust sink to discover and configure this source.
+        return;
+    }
+    uint8_t status = a2dp_source_establish_stream(rust_addr, &a2dp_cid);
+    if (status != ERROR_CODE_SUCCESS) {
+        set_error("BTstack source could not start the connection");
+        finish(1);
+    }
+}
+
+static void hci_packet_handler(uint8_t packet_type, uint16_t channel,
+                               uint8_t * packet, uint16_t size) {
+    (void) channel;
+    (void) size;
+    if (packet_type != HCI_EVENT_PACKET) return;
+
+    switch (hci_event_packet_get_type(packet)) {
+        case BTSTACK_EVENT_STATE:
+            if (btstack_event_state_get_state(packet) != HCI_STATE_WORKING) return;
+            if (ready_path) {
+                FILE * marker = fopen(ready_path, "w");
+                if (marker) {
+                    fprintf(marker, "ready\n");
+                    fclose(marker);
+                }
+            }
+            service_started();
+            if (role == PEER_ROLE_SOURCE) {
+                if (start_path) {
+                    btstack_run_loop_remove_timer(&start_timer);
+                    btstack_run_loop_set_timer_handler(&start_timer, &start_timer_handler);
+                    btstack_run_loop_set_timer(&start_timer, 50);
+                    btstack_run_loop_add_timer(&start_timer);
+                } else {
+                    a2dp_source_establish_stream(rust_addr, &a2dp_cid);
+                }
+            }
+            break;
+
+        case BTSTACK_EVENT_POWERON_FAILED:
+            set_error("BTstack HCI power-on failed");
+            finish(1);
+            break;
+
+        default:
+            break;
+    }
+}
+
+static void usage(const char * program) {
+    fprintf(stderr,
+            "usage: %s --uart PATH --role sink|source --rust-address ADDR "
+            "--result PATH [--ready PATH] [--start PATH] [--scenario NAME] "
+            "[--packets N] [--duration SECONDS]\n",
+            program);
+}
+
+static int parse_role(const char * value) {
+    if (strcmp(value, "sink") == 0) {
+        role = PEER_ROLE_SINK;
+        return 1;
+    }
+    if (strcmp(value, "source") == 0) {
+        role = PEER_ROLE_SOURCE;
+        return 1;
+    }
+    return 0;
+}
+
+static int parse_scenario(const char * value) {
+    if (strcmp(value, "stream") == 0) {
+        scenario = PEER_SCENARIO_STREAM;
+        return 1;
+    }
+    if (strcmp(value, "lifecycle") == 0) {
+        scenario = PEER_SCENARIO_LIFECYCLE;
+        return 1;
+    }
+    if (strcmp(value, "source-lifecycle") == 0) {
+        scenario = PEER_SCENARIO_SOURCE_LIFECYCLE;
+        return 1;
+    }
+    if (strcmp(value, "acceptor") == 0) {
+        scenario = PEER_SCENARIO_ACCEPTOR;
+        return 1;
+    }
+    return 0;
+}
+
+int main(int argc, char ** argv) {
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    setvbuf(stderr, NULL, _IONBF, 0);
+
+    static const struct option options[] = {
+        { "uart", required_argument, NULL, 'u' },
+        { "role", required_argument, NULL, 'r' },
+        { "scenario", required_argument, NULL, 's' },
+        { "rust-address", required_argument, NULL, 'a' },
+        { "result", required_argument, NULL, 'o' },
+        { "ready", required_argument, NULL, 'R' },
+        { "start", required_argument, NULL, 'S' },
+        { "packets", required_argument, NULL, 'p' },
+        { "duration", required_argument, NULL, 'd' },
+        { "help", no_argument, NULL, 'h' },
+        { NULL, 0, NULL, 0 },
+    };
+
+    int option;
+    while ((option = getopt_long(argc, argv, "u:r:s:a:o:R:S:p:d:h", options, NULL)) != -1) {
+        switch (option) {
+            case 'u':
+                uart_path = optarg;
+                break;
+            case 'r':
+                if (!parse_role(optarg)) {
+                    usage(argv[0]);
+                    return 2;
+                }
+                break;
+            case 's':
+                if (!parse_scenario(optarg)) {
+                    usage(argv[0]);
+                    return 2;
+                }
+                break;
+            case 'a':
+                if (!sscanf_bd_addr(optarg, rust_addr)) {
+                    fprintf(stderr, "invalid Rust address: %s\n", optarg);
+                    return 2;
+                }
+                break;
+            case 'o':
+                result_path = optarg;
+                break;
+            case 'R':
+                ready_path = optarg;
+                break;
+            case 'S':
+                start_path = optarg;
+                break;
+            case 'p':
+                target_packets = (uint32_t) strtoul(optarg, NULL, 0);
+                break;
+            case 'd':
+                duration_seconds = (uint32_t) strtoul(optarg, NULL, 0);
+                break;
+            case 'h':
+                usage(argv[0]);
+                return 0;
+            default:
+                usage(argv[0]);
+                return 2;
+        }
+    }
+
+    if (!uart_path || !result_path || !rust_addr[0]) {
+        usage(argv[0]);
+        return 2;
+    }
+    if (target_packets == 0) target_packets = 1;
+    if (duration_seconds == 0) duration_seconds = 30;
+
+    btstack_run_loop_init(btstack_run_loop_posix_get_instance());
+
+    static hci_transport_config_uart_t transport_config = {
+        .type = HCI_TRANSPORT_CONFIG_UART,
+        .device_name = NULL,
+        .baudrate_init = 115200,
+        .baudrate_main = 0,
+        .flowcontrol = BTSTACK_UART_FLOWCONTROL_OFF,
+        .parity = BTSTACK_UART_PARITY_OFF,
+    };
+    transport_config.device_name = uart_path;
+
+    // hci_init must precede the protocol stack: it initializes the HCI event
+    // handler list that l2cap_init, sdp_init, and the A2DP services register on.
+    hci_init(hci_transport_h4_instance_for_uart(btstack_uart_posix_instance()),
+             &transport_config);
+
+    hci_event_callback_registration.callback = &hci_packet_handler;
+    hci_add_event_handler(&hci_event_callback_registration);
+
+    // BTstack defaults every L2CAP service (including AVDTP) to security level
+    // 2, which starts SSP as soon as an A2DP channel is opened. The Rust peer
+    // is configured without a security requirement, so disable the default
+    // here rather than adding a pairing exchange to this transport test.
+    gap_set_security_level(LEVEL_0);
+
+    if (role == PEER_ROLE_SINK) {
+        sink_setup();
+    } else {
+        source_setup();
+    }
+
+    hci_power_control(HCI_POWER_ON);
+
+    btstack_run_loop_execute();
+    write_result();
+    return 0;
+}

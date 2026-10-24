@@ -1,0 +1,66 @@
+# Live interoperability peers
+
+These tests put an independent Bluetooth stack on the other side of the HCI
+transport from `bt-classic-core`. They are `#[ignore]`d by default because they
+need external toolchains and only run on Unix.
+
+## Bumble
+
+`bumble_peer.py` is a pure-Python A2DP source/sink. Install it with:
+
+```sh
+bt-classic-tests/scripts/install-interop-bumble.sh
+```
+
+Run the Bumble suite from the repository root:
+
+```sh
+BT_INTEROP_PYTHON="$PWD/.interop-venv/bin/python" \
+BT_INTEROP_PEER=bt-classic-tests/interop/bumble_peer.py \
+    cargo test -p bt-classic-tests --test interop_bumble -- --ignored --test-threads=1
+```
+
+## BTstack
+
+`btstack_peer.c` is a classic-only A2DP source/sink built on BlueKitchen
+BTstack. `btstack_peer.py` runs it behind a PTY and bridges its H4 transport to
+a Bumble virtual BR/EDR controller. Bumble supplies only the controller/link
+emulation here; SDP, AVDTP, RTP, and SBC on the peer side are BTstack.
+
+Build the peer with:
+
+```sh
+bt-classic-tests/scripts/build-interop-btstack.sh
+```
+
+The script clones the pinned BTstack commit into `.btstack-src/` and writes
+`.btstack-build/btstack_peer`. The default `.btstack-src/` and
+`.btstack-build/` directories are git-ignored. Run the suite from the repository
+root:
+
+```sh
+    BT_INTEROP_PYTHON="$PWD/.interop-venv/bin/python" \
+    BT_INTEROP_PEER=$PWD/bt-classic-tests/interop/btstack_peer.py \
+        cargo test -p bt-classic-tests --test interop_btstack -- --ignored --test-threads=1
+```
+
+`BT_INTEROP_BTSTACK_BINARY` overrides the peer binary path. The BTstack suite
+reuses the Bumble virtual controllers, so install Bumble as well.
+
+Scenarios:
+
+- `stream`: stream until the requested number of RTP packets.
+- `lifecycle`: record Start/Suspend/Close from our source.
+- `acceptor`: wait for our sink to discover, configure, and start the stream.
+  This is the reverse-direction test, because BTstack's SDP client currently
+  rejects the one-byte AVDTP PSM encoding used by `bt-classic-core`; see the
+  module documentation in `../tests/interop_btstack.rs`.
+
+## Environment
+
+- `BT_INTEROP_PYTHON` — Python interpreter with Bumble installed.
+- `BT_INTEROP_PEER` — Python driver script (`bumble_peer.py` or
+  `btstack_peer.py`).
+- `BT_INTEROP_BTSTACK_BINARY` — optional BTstack peer binary override.
+- `BTSTACK_LOGLEVEL` — Python/Bumble log level for the BTstack driver.
+- `BUMBLE_LOGLEVEL` — Python/Bumble log level for the Bumble driver.

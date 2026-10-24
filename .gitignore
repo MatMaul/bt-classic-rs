@@ -4,6 +4,10 @@
 /.interop-venv/
 /.bumble-src/
 /.bumble-venv/
+
+# BTstack interop checkout and build
+/.btstack-src/
+/.btstack-build/
 .venv/
 __pycache__/
 *.py[cod]

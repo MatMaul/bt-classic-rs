@@ -190,3 +190,8 @@ cargo test -p bt-classic-sbc --all-targets
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo build -p bt-classic-core --target riscv32imac-unknown-none-elf --no-default-features
 ```
+
+Live interoperability tests are ignored by default. See
+[`bt-classic-tests/interop/README.md`](bt-classic-tests/interop/README.md) for
+the Bumble and BlueKitchen BTstack peers, their install/build scripts, and the
+exact `cargo test` invocations.
