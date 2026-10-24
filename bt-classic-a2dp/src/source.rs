@@ -949,6 +949,7 @@ mod tests {
                     cid: bt_classic_core::ChannelId::new(0x40).unwrap(),
                     psm: SDP_PSM,
                     mtu: 672,
+                    direction: bt_classic_core::ChannelDirection::Outbound,
                 },
             )
             .unwrap();

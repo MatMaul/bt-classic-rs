@@ -5,8 +5,8 @@
 //! applies to the core `Stack`.
 
 use bt_classic_core::{
-    AttributeList, AttributeRange, ChannelId, ConnHandle, ConnectionResult, L2capChannelParams,
-    SdpError, SecurityRequirements, SecurityState, Status, Uuid,
+    AttributeList, AttributeRange, ChannelDirection, ChannelId, ConnHandle, ConnectionResult,
+    L2capChannelParams, SdpError, SecurityRequirements, SecurityState, Status, Uuid,
     sdp::{SDP_PSM, well_known},
 };
 use heapless::Deque;
@@ -236,6 +236,9 @@ pub enum A2dpInput<'a> {
         psm: u16,
         /// Peer receive MTU.
         mtu: u16,
+        /// Whether the local stack opened the channel or accepted it from the
+        /// peer.
+        direction: ChannelDirection,
     },
     /// A complete L2CAP SDU was received.
     L2capData {
@@ -323,6 +326,7 @@ impl<'a> A2dpInput<'a> {
                 cid,
                 psm,
                 mtu,
+                ..
             } => avdtp::Input::L2capChannelOpened {
                 handle,
                 cid,
@@ -456,6 +460,10 @@ impl SdpDiscovery {
 
     /// Consumes one core input.
     ///
+    /// Only locally initiated SDP channels are adopted; an inbound channel
+    /// belongs to the core SDP server and can complete concurrently with
+    /// discovery on the same link.
+    ///
     /// Returns `Some(info)` exactly once, when discovery completes with a
     /// usable record.
     pub(crate) fn handle_input(
@@ -464,7 +472,11 @@ impl SdpDiscovery {
     ) -> Result<Option<RecordInfo>, Error> {
         match input {
             A2dpInput::L2capChannelOpened {
-                handle, cid, psm, ..
+                handle,
+                cid,
+                psm,
+                direction: ChannelDirection::Outbound,
+                ..
             } if psm == SDP_PSM => {
                 if self.is_active() {
                     self.cid = Some(cid);

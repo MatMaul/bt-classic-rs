@@ -56,6 +56,7 @@ fn drain(stack: &mut DefaultStack) -> Vec<TestEvent> {
                 cid,
                 psm,
                 mtu,
+                ..
             } => TestEvent::Opened {
                 handle,
                 cid,

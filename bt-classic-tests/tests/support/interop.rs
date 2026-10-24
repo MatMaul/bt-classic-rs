@@ -707,11 +707,13 @@ fn input_for_event<'a>(event: CoreEvent<'a>) -> Option<A2dpInput<'a>> {
             cid,
             psm,
             mtu,
+            direction,
         } => Some(A2dpInput::L2capChannelOpened {
             handle,
             cid,
             psm,
             mtu,
+            direction,
         }),
         CoreEvent::L2capData { handle, cid, data } => {
             Some(A2dpInput::L2capData { handle, cid, data })

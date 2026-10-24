@@ -69,6 +69,7 @@ fn drain_core(stack: &mut DefaultStack) -> Vec<Forwarded> {
                 cid,
                 psm,
                 mtu,
+                ..
             } => forwarded.push(Forwarded::Opened {
                 handle,
                 cid,

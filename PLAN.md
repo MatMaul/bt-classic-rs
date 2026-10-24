@@ -1343,7 +1343,7 @@ pub enum Event<'a> {
     EncryptionChanged { handle: ConnHandle, enabled: bool, key_size: u8 },
 
     L2capChannelRequest { handle: ConnHandle, cid: ChannelId, psm: u16 },
-    L2capChannelOpened { handle: ConnHandle, cid: ChannelId, psm: u16, mtu: u16 },
+    L2capChannelOpened { handle: ConnHandle, cid: ChannelId, psm: u16, mtu: u16, direction: ChannelDirection },
     L2capData { handle: ConnHandle, cid: ChannelId, data: &'a [u8] },
     L2capChannelClosed { handle: ConnHandle, cid: ChannelId, reason: Status },
     L2capTxReady { cid: ChannelId },

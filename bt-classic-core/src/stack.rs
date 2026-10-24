@@ -23,8 +23,8 @@ use crate::hci::{
     event::{self, HciEvent, InquiryResult},
 };
 use crate::l2cap::{
-    ChannelId, ChannelInfo, ConnectionResult, DEFAULT_MTU, Effects as L2capEffects, ErtmCounters,
-    L2capChannelParams, L2capEvent, L2capState, PsmPolicy,
+    ChannelDirection, ChannelId, ChannelInfo, ConnectionResult, DEFAULT_MTU,
+    Effects as L2capEffects, ErtmCounters, L2capChannelParams, L2capEvent, L2capState, PsmPolicy,
 };
 use crate::sdp::{
     AttributeList, AttributeRange, ClientEvent, SDP_EFFECTS, SDP_PSM, SdpConfig, SdpError,
@@ -1779,6 +1779,7 @@ impl<
                     cid,
                     psm,
                     mtu,
+                    direction,
                 } => {
                     if psm == SDP_PSM {
                         self.sdp.on_channel_opened(handle, cid);
@@ -1788,6 +1789,7 @@ impl<
                         cid,
                         psm,
                         mtu,
+                        direction,
                     });
                 }
                 L2capEvent::ChannelClosed {
@@ -3227,6 +3229,7 @@ enum EventMeta {
         cid: ChannelId,
         psm: u16,
         mtu: u16,
+        direction: ChannelDirection,
     },
     L2capData {
         handle: ConnHandle,
@@ -3354,11 +3357,13 @@ impl EventMeta {
                 cid,
                 psm,
                 mtu,
+                direction,
             } => Some(Event::L2capChannelOpened {
                 handle,
                 cid,
                 psm,
                 mtu,
+                direction,
             }),
             Self::L2capChannelClosed {
                 handle,

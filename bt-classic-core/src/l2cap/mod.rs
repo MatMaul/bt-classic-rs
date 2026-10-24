@@ -488,6 +488,16 @@ pub enum ChannelState {
     Closed,
 }
 
+/// Whether a connection-oriented channel was opened locally or by the peer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum ChannelDirection {
+    /// The local stack sent the connection request.
+    Outbound,
+    /// The peer sent the connection request and the local stack accepted it.
+    Inbound,
+}
+
 /// Counters for an Enhanced Retransmission Mode channel.
 ///
 /// Counters are monotonically increasing for the lifetime of a channel. They
@@ -541,6 +551,9 @@ pub struct ChannelInfo {
     pub psm: u16,
     /// Current channel state.
     pub state: ChannelState,
+    /// Whether the local stack opened this channel or accepted it from the
+    /// peer.
+    pub direction: ChannelDirection,
     /// Local receive MTU advertised to the peer.
     pub local_mtu: u16,
     /// Peer receive MTU, once it has been advertised.

@@ -6,8 +6,9 @@ use bt_classic_a2dp::{
     A2dpAction, A2dpEvent, A2dpInput, A2dpSink, A2dpSource, SinkConfig, SourceConfig, rtp, sdp,
 };
 use bt_classic_core::{
-    AttributeList, ChannelId, ConnHandle, DefaultStack, Duration, ErtmParams, Event as CoreEvent,
-    Instant, L2capMode, L2capModeMask, PsmPolicy, SecurityRequirements, StackConfig, Status,
+    AttributeList, AttributeRange, ChannelDirection, ChannelId, ConnHandle, DefaultStack, Duration,
+    ErtmParams, Event as CoreEvent, Instant, L2capMode, L2capModeMask, PsmPolicy,
+    SecurityRequirements, StackConfig, Status,
 };
 use support::stack::Pair;
 
@@ -35,6 +36,7 @@ enum Forwarded {
         cid: ChannelId,
         psm: u16,
         mtu: u16,
+        direction: ChannelDirection,
     },
     Data {
         handle: ConnHandle,
@@ -92,11 +94,13 @@ impl Forwarded {
                 cid,
                 psm,
                 mtu,
+                direction,
             } => A2dpInput::L2capChannelOpened {
                 handle: *handle,
                 cid: *cid,
                 psm: *psm,
                 mtu: *mtu,
+                direction: *direction,
             },
             Self::Data { handle, cid, data } => A2dpInput::L2capData {
                 handle: *handle,
@@ -164,11 +168,13 @@ fn drain_core(stack: &mut DefaultStack) -> Vec<Forwarded> {
                 cid,
                 psm,
                 mtu,
+                direction,
             } => forwarded.push(Forwarded::Opened {
                 handle,
                 cid,
                 psm,
                 mtu,
+                direction,
             }),
             CoreEvent::L2capData { handle, cid, data } => forwarded.push(Forwarded::Data {
                 handle,
@@ -474,6 +480,10 @@ impl Harness {
                 .connect(self.pair.now, support::stack::PEER_B)
                 .unwrap();
         }
+        self.wait_for_streaming();
+    }
+
+    fn wait_for_streaming(&mut self) {
         for _ in 0..64 {
             self.drive();
             if self.source.state() == bt_classic_a2dp::SourceState::Streaming
@@ -662,6 +672,79 @@ fn source_streams_to_sink_over_simulated_link() {
         best > 10.0,
         "decoded PCM SNR is only {best:.1} dB; expected an SBC-tolerant match"
     );
+}
+
+#[test]
+fn inbound_sdp_query_during_discovery_does_not_corrupt_source() {
+    let mut harness = Harness::new();
+    let handle = harness.pair.handle;
+    let now = harness.pair.now;
+
+    // Start discovery but leave its SDP connect action pending, so the source
+    // is still in the Connecting phase when the peer queries our server.
+    harness.source.connect(now, support::stack::PEER_B).unwrap();
+    harness.forward();
+
+    harness.pair.b.sdp_connect(now, handle).unwrap();
+    harness.pair.pump();
+    assert!(
+        harness.pair.a.l2cap_channels().any(|channel| {
+            channel.psm == bt_classic_core::sdp::SDP_PSM
+                && channel.direction == ChannelDirection::Inbound
+        }),
+        "the peer's SDP channel should be open on stack A"
+    );
+    harness.forward();
+
+    harness
+        .pair
+        .b
+        .sdp_search_attributes(
+            handle,
+            &[bt_classic_core::sdp::well_known::A2DP_SOURCE],
+            &[AttributeRange::single(
+                bt_classic_core::sdp::SERVICE_CLASS_ID_LIST,
+            )],
+            512,
+        )
+        .unwrap();
+    harness.pair.pump();
+    harness.pair.b.sdp_disconnect(handle).unwrap();
+    harness.pair.pump();
+    harness.forward();
+    harness.collect_events();
+
+    assert_eq!(
+        harness.source.state(),
+        bt_classic_a2dp::SourceState::Discovering
+    );
+    assert!(
+        !harness
+            .source_events
+            .iter()
+            .any(|event| matches!(event, A2dpEvent::Error(bt_classic_a2dp::Error::NotFound))),
+        "an inbound SDP channel must not abort discovery: {:?}",
+        harness.source_events
+    );
+
+    // Discovery then runs normally; the source opens its own outbound channel.
+    harness.sink.listen(now).unwrap();
+    harness.apply_actions();
+    harness.pair.pump();
+    assert!(
+        harness.pair.a.l2cap_channels().any(|channel| {
+            channel.psm == bt_classic_core::sdp::SDP_PSM
+                && channel.direction == ChannelDirection::Outbound
+        }),
+        "the source should open its own outbound SDP channel"
+    );
+
+    harness.wait_for_streaming();
+    assert_eq!(
+        harness.source.state(),
+        bt_classic_a2dp::SourceState::Streaming
+    );
+    assert_eq!(harness.sink.state(), bt_classic_a2dp::SinkState::Streaming);
 }
 
 #[test]

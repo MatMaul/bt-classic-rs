@@ -6,7 +6,7 @@ use core::marker::PhantomData;
 use crate::addr::{BdAddr, ClassOfDevice, ConnHandle, LinkKey, LinkKeyType, Role};
 use crate::gap::{DeviceInfo, SecurityRequirements};
 use crate::hci::Status;
-use crate::l2cap::ChannelId;
+use crate::l2cap::{ChannelDirection, ChannelId};
 use crate::sdp::{AttributeList, SdpError};
 use crate::stack::InitStage;
 
@@ -117,6 +117,9 @@ pub enum Event<'a> {
         psm: u16,
         /// Peer receive MTU.
         mtu: u16,
+        /// Whether the local stack opened the channel or accepted it from the
+        /// peer.
+        direction: ChannelDirection,
     },
     /// A complete SDU was received on an open channel.
     L2capData {
@@ -371,12 +374,14 @@ impl fmt::Debug for Event<'_> {
                 cid,
                 psm,
                 mtu,
+                direction,
             } => f
                 .debug_struct("L2capChannelOpened")
                 .field("handle", handle)
                 .field("cid", cid)
                 .field("psm", psm)
                 .field("mtu", mtu)
+                .field("direction", direction)
                 .finish(),
             Self::L2capData { handle, cid, data } => f
                 .debug_struct("L2capData")

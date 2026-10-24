@@ -12,9 +12,9 @@ use super::signal::{
     info_type, option,
 };
 use super::{
-    ChannelId, ChannelInfo, ChannelState, ConnectionResult, DEFAULT_MTU, ErtmCounters, ErtmParams,
-    L2capChannelParams, L2capMode, L2capModeMask, MIN_DYNAMIC_CID, MIN_MTU, PsmPolicy,
-    SIGNALING_CID,
+    ChannelDirection, ChannelId, ChannelInfo, ChannelState, ConnectionResult, DEFAULT_MTU,
+    ErtmCounters, ErtmParams, L2capChannelParams, L2capMode, L2capModeMask, MIN_DYNAMIC_CID,
+    MIN_MTU, PsmPolicy, SIGNALING_CID,
 };
 use crate::addr::ConnHandle;
 use crate::error::Error;
@@ -44,6 +44,7 @@ pub(crate) enum L2capEvent {
         cid: ChannelId,
         psm: u16,
         mtu: u16,
+        direction: ChannelDirection,
     },
     Data {
         handle: ConnHandle,
@@ -241,6 +242,7 @@ struct Channel<const L2CAP_MTU: usize> {
     local_cid: u16,
     remote_cid: Option<u16>,
     psm: u16,
+    direction: ChannelDirection,
     state: ChannelState,
     mode: L2capMode,
     params: L2capChannelParams,
@@ -272,6 +274,7 @@ impl<const L2CAP_MTU: usize> Channel<L2CAP_MTU> {
         local_cid: u16,
         remote_cid: Option<u16>,
         psm: u16,
+        direction: ChannelDirection,
         state: ChannelState,
         params: L2capChannelParams,
         accept_modes: L2capModeMask,
@@ -282,6 +285,7 @@ impl<const L2CAP_MTU: usize> Channel<L2CAP_MTU> {
             local_cid,
             remote_cid,
             psm,
+            direction,
             state,
             mode: params.mode,
             params,
@@ -312,6 +316,7 @@ impl<const L2CAP_MTU: usize> Channel<L2CAP_MTU> {
             remote_cid: self.remote_cid,
             psm: self.psm,
             state: self.state,
+            direction: self.direction,
             local_mtu: self.local_mtu,
             remote_mtu: self.remote_mtu,
             mode: self.mode,
@@ -574,6 +579,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             local_cid,
             None,
             psm,
+            ChannelDirection::Outbound,
             ChannelState::WaitConnectRsp,
             params,
             L2capModeMask::from_mode(params.mode),
@@ -1830,6 +1836,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         let handle = channel.handle;
         let local_cid = channel.local_cid;
         let psm = channel.psm;
+        let direction = channel.direction;
         let mtu = channel.remote_mtu.unwrap_or(DEFAULT_MTU);
         let mode = channel.mode;
         let params = channel.params;
@@ -1852,6 +1859,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 cid: ChannelId::from_raw(local_cid),
                 psm,
                 mtu,
+                direction,
             },
         );
     }
@@ -2098,6 +2106,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             local_cid,
             Some(source_cid),
             psm,
+            ChannelDirection::Inbound,
             ChannelState::WaitConnect,
             params,
             policy.accept_modes,
