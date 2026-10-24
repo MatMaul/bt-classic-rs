@@ -484,7 +484,7 @@ def parse_args(argv):
     parser.add_argument("--ready", required=True)
     parser.add_argument("--rust-ready", required=True)
     parser.add_argument("--result", required=True)
-    parser.add_argument("--role", choices=("sink", "source"), required=True)
+    parser.add_argument("--role", choices=("sink", "source", "ertm"), required=True)
     parser.add_argument(
         "--scenario",
         choices=("stream", "lifecycle", "source-lifecycle", "acceptor"),

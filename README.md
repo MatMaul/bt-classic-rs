@@ -137,9 +137,10 @@ Implemented milestones:
 - **M6.4 — SDP golden vectors**: data-element encodings, request/response PDUs,
   and static-server responses.
 - **M7.1 — L2CAP ERTM negotiation**: `L2capMode`, bounded `ErtmParams`,
-  Retransmission and Flow Control (0x04) and FCS (0x05) option codecs,
-  per-channel Basic/ERTM negotiation with policy enforcement, extended-feature
-  advertisement, and negotiated mode/parameter accessors.
+  Retransmission and Flow Control (0x04), FCS (0x05), and Extended Flow
+  Specification (0x06) option codecs, per-channel Basic/ERTM negotiation with
+  policy enforcement, extended-feature advertisement, and negotiated
+  mode/parameter accessors.
 - **M7.2 — ERTM frame codec**: I-frames and supervisory frames, the extended
   control field, SAR segmentation and MPS-boundary reassembly, and 16-bit FCS
   generation and verification.

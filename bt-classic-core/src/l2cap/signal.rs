@@ -68,6 +68,7 @@ pub(crate) mod option {
     pub const QOS: u8 = 0x03;
     pub const RETRANSMISSION_AND_FLOW_CONTROL: u8 = 0x04;
     pub const FCS: u8 = 0x05;
+    pub const EXTENDED_FLOW_SPECIFICATION: u8 = 0x06;
 }
 
 /// The length of the Retransmission and Flow Control option value.
@@ -76,14 +77,24 @@ pub(crate) const RFC_OPTION_LEN: usize = 9;
 /// The length of the FCS option value.
 pub(crate) const FCS_OPTION_LEN: usize = 1;
 
+/// The length of the Extended Flow Specification option value.
+pub(crate) const EFS_OPTION_LEN: usize = 16;
+
 /// Bits advertised in the Information Response extended-features mask.
 pub(crate) mod extended_features {
     /// Bit 0: Enhanced Retransmission mode.
     pub const ENHANCED_RETRANSMISSION: u32 = 1 << 0;
     /// Bit 2: the FCS option.
     pub const FCS: u32 = 1 << 2;
+    /// Bit 3: the Extended Flow Specification option.
+    ///
+    /// The sans-IO core accepts the option and leaves traffic shaping to the
+    /// application. The bit is also required by some stacks, notably
+    /// BlueKitchen BTstack, which treats it as an additional ERTM capability
+    /// indicator and refuses ERTM channels when it is absent.
+    pub const EXTENDED_FLOW_SPECIFICATION: u32 = 1 << 3;
     /// The features supported by this implementation.
-    pub const SUPPORTED: u32 = ENHANCED_RETRANSMISSION | FCS;
+    pub const SUPPORTED: u32 = ENHANCED_RETRANSMISSION | FCS | EXTENDED_FLOW_SPECIFICATION;
 }
 
 /// A decoded signaling command.
@@ -268,6 +279,14 @@ pub(crate) fn parse_config_options(data: &[u8]) -> Result<ConfigOptions, Error> 
             }
             option::QOS => {
                 if length != 22 {
+                    return Err(Error::Malformed);
+                }
+            }
+            option::EXTENDED_FLOW_SPECIFICATION => {
+                // Accept the option for interoperability. Its traffic-shaping
+                // parameters are advisory for a sans-IO host; the application
+                // owns pacing and the flush timeout is carried separately.
+                if length != EFS_OPTION_LEN {
                     return Err(Error::Malformed);
                 }
             }
@@ -561,6 +580,32 @@ mod tests {
         );
         assert_eq!(encode_fcs_option(true), [0x05, 0x01, 0x01]);
         assert_eq!(encode_fcs_option(false), [0x05, 0x01, 0x00]);
+    }
+
+    #[test]
+    fn config_options_accept_extended_flow_specification() {
+        // Identifier, service type, maximum SDU size, SDU inter-arrival time,
+        // access latency, and flush timeout: 16 value octets.
+        let mut data = [0u8; 18];
+        data[..2].copy_from_slice(&[option::EXTENDED_FLOW_SPECIFICATION, 16]);
+        data[2] = 0x01; // Identifier
+        data[3] = 0x01; // Best-effort service type
+        data[4..6].copy_from_slice(&672u16.to_le_bytes());
+        data[6..10].copy_from_slice(&1000u32.to_le_bytes());
+        data[10..14].copy_from_slice(&10_000u32.to_le_bytes());
+        data[14..18].copy_from_slice(&u32::MAX.to_le_bytes());
+
+        let options = parse_config_options(&data).unwrap();
+        assert_eq!(options.result, config_result::SUCCESS);
+        assert!(options.echo.is_empty());
+    }
+
+    #[test]
+    fn config_options_reject_malformed_extended_flow_specification() {
+        let mut data = [0u8; 19];
+        data[0] = option::EXTENDED_FLOW_SPECIFICATION;
+        data[1] = 17;
+        assert_eq!(parse_config_options(&data), Err(Error::Malformed));
     }
 
     #[test]

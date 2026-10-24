@@ -22,10 +22,11 @@ BT_INTEROP_PEER=bt-classic-tests/interop/bumble_peer.py \
 
 ## BTstack
 
-`btstack_peer.c` is a classic-only A2DP source/sink built on BlueKitchen
-BTstack. `btstack_peer.py` runs it behind a PTY and bridges its H4 transport to
-a Bumble virtual BR/EDR controller. Bumble supplies only the controller/link
-emulation here; SDP, AVDTP, RTP, and SBC on the peer side are BTstack.
+`btstack_peer.c` is a classic-only A2DP source/sink and raw L2CAP ERTM server
+built on BlueKitchen BTstack. `btstack_peer.py` runs it behind a PTY and bridges
+its H4 transport to a Bumble virtual BR/EDR controller. Bumble supplies only the
+controller/link emulation here; SDP, AVDTP, RTP, SBC, and ERTM on the peer side
+are BTstack.
 
 Build the peer with:
 
@@ -55,6 +56,20 @@ Scenarios:
   This is the reverse-direction test, because BTstack's SDP client currently
   rejects the one-byte AVDTP PSM encoding used by `bt-classic-core`; see the
   module documentation in `../tests/interop_btstack.rs`.
+
+`--role ertm` runs a raw L2CAP Enhanced Retransmission Mode server instead of
+an A2DP profile. It registers a private PSM, accepts our outbound ERTM channel,
+echoes every SDU it receives, and sends a deterministic SDU sequence of its
+own. The ERTM tests use it because BTstack's A2DP media channel is basic-mode
+L2CAP, so A2DP alone cannot exercise ERTM between the two stacks. The role
+reports `sdus_sent`, `bytes_sent`, `sdus_received`, `bytes_received`, and
+`valid` in its result file.
+
+Known ERTM finding: BTstack tests bit 3 (`0x08`) of the L2CAP
+extended-features mask for ERTM support, while the specification assigns ERTM
+to bit 0 (`0x01`). `bt-classic-core` advertises both bits (plus FCS at bit 2)
+and accepts the Extended Flow Specification option implied by bit 3, so
+BTstack accepts our mandatory-ERTM channel.
 
 ## Encryption
 

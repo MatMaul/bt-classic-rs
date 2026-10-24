@@ -38,6 +38,7 @@
 typedef enum {
     PEER_ROLE_SINK,
     PEER_ROLE_SOURCE,
+    PEER_ROLE_ERTM,
 } peer_role_t;
 
 typedef enum {
@@ -117,6 +118,42 @@ static bool sbc_ready_to_send;
 static int source_phase;
 
 /* ------------------------------------------------------------------------- */
+/* Raw L2CAP ERTM peer                                                       */
+/* ------------------------------------------------------------------------- */
+
+#define ERTM_PSM 0x1001
+#define ERTM_MTU 672
+#define ERTM_STORAGE_SIZE 4096
+#define ERTM_TX_BUFFERS 8
+#define ERTM_RX_BUFFERS 8
+
+static uint16_t ertm_cid;
+static bool ertm_channel_open;
+static bool ertm_echo_pending;
+static uint16_t ertm_echo_length;
+static uint8_t ertm_echo[ERTM_MTU];
+static uint32_t ertm_sdus_sent;
+static uint32_t ertm_bytes_sent;
+static uint32_t ertm_sdus_received;
+static uint32_t ertm_bytes_received;
+static btstack_timer_source_t ertm_pump_timer;
+
+// The ERTM state and packet buffers live in this storage. It must be aligned
+// because BTstack stores typed state arrays at its start.
+static uint8_t ertm_storage[ERTM_STORAGE_SIZE] __attribute__((aligned(16)));
+
+static l2cap_ertm_config_t ertm_config = {
+    .ertm_mandatory = 1,
+    .max_transmit = 8,
+    .retransmission_timeout_ms = 2000,
+    .monitor_timeout_ms = 12000,
+    .local_mtu = ERTM_MTU,
+    .num_tx_buffers = ERTM_TX_BUFFERS,
+    .num_rx_buffers = ERTM_RX_BUFFERS,
+    .fcs_option = 1,
+};
+
+/* ------------------------------------------------------------------------- */
 /* Results                                                                   */
 /* ------------------------------------------------------------------------- */
 
@@ -139,7 +176,9 @@ static void write_result(void) {
     FILE * output = fopen(temporary, "w");
     if (!output) return;
 
-    fprintf(output, "role=%s\n", role == PEER_ROLE_SINK ? "sink" : "source");
+    fprintf(output, "role=%s\n",
+            role == PEER_ROLE_SINK ? "sink" :
+            role == PEER_ROLE_SOURCE ? "source" : "ertm");
     fprintf(output, "scenario=%s\n",
             scenario == PEER_SCENARIO_STREAM ? "stream" :
             scenario == PEER_SCENARIO_LIFECYCLE ? "lifecycle" :
@@ -158,8 +197,15 @@ static void write_result(void) {
         fprintf(output, "sbc_frames=%" PRIu32 "\n", sbc_frames);
         fprintf(output, "decoded_samples=%" PRIu32 "\n", decoded_samples);
         fprintf(output, "valid=%s\n", valid ? "true" : "false");
-    } else {
+    } else if (role == PEER_ROLE_SOURCE) {
         fprintf(output, "packets_sent=%" PRIu32 "\n", packets_sent);
+    } else {
+        fprintf(output, "ertm_channel_open=%s\n", ertm_channel_open ? "true" : "false");
+        fprintf(output, "sdus_sent=%" PRIu32 "\n", ertm_sdus_sent);
+        fprintf(output, "bytes_sent=%" PRIu32 "\n", ertm_bytes_sent);
+        fprintf(output, "sdus_received=%" PRIu32 "\n", ertm_sdus_received);
+        fprintf(output, "bytes_received=%" PRIu32 "\n", ertm_bytes_received);
+        fprintf(output, "valid=%s\n", valid ? "true" : "false");
     }
     if (error_message[0]) {
         fprintf(output, "error=%s\n", error_message);
@@ -187,6 +233,14 @@ static void schedule_finish(uint32_t delay_ms) {
 
 static void deadline_handler(btstack_timer_source_t * timer) {
     (void) timer;
+    if (role == PEER_ROLE_ERTM) {
+        if (!ertm_channel_open || ertm_sdus_sent < target_packets ||
+            ertm_sdus_received < target_packets) {
+            set_error("the ERTM exchange did not complete");
+        }
+        finish(0);
+        return;
+    }
     if (role == PEER_ROLE_SOURCE && packets_sent < target_packets) {
         snprintf(error_message, sizeof(error_message),
                  "source sent %" PRIu32 " of %" PRIu32 " packets",
@@ -672,6 +726,159 @@ static void source_setup(void) {
 }
 
 /* ------------------------------------------------------------------------- */
+/* Raw L2CAP ERTM peer                                                       */
+/* ------------------------------------------------------------------------- */
+
+// Builds a deterministic SDU for the Rust side to verify. The caller supplies
+// the index; the same sequence is reproduced in the Rust test.
+static uint16_t ertm_sdu_payload(uint32_t index, uint8_t * out, uint16_t capacity) {
+    uint16_t length = (uint16_t) (160u + (index % 4u) * 80u);
+    if (length > capacity) {
+        length = capacity;
+    }
+    for (uint16_t offset = 0; offset < length; offset++) {
+        uint32_t value = index * 37u + (uint32_t) offset * 11u + 5u;
+        out[offset] = (uint8_t) (value & 0xffu);
+    }
+    return length;
+}
+
+static void schedule_ertm_pump(void);
+
+static void ertm_pump(void) {
+    if (!ertm_channel_open) return;
+
+    if (ertm_echo_pending) {
+        uint8_t status = l2cap_send(ertm_cid, ertm_echo, ertm_echo_length);
+        if (status == ERROR_CODE_SUCCESS) {
+            ertm_echo_pending = false;
+        } else if (status != BTSTACK_ACL_BUFFERS_FULL) {
+            set_error("BTstack could not echo an ERTM SDU");
+        }
+    }
+
+    while (!ertm_echo_pending && ertm_sdus_sent < target_packets) {
+        uint16_t length = ertm_sdu_payload(ertm_sdus_sent, ertm_echo, sizeof(ertm_echo));
+        uint8_t status = l2cap_send(ertm_cid, ertm_echo, length);
+        if (status == ERROR_CODE_SUCCESS) {
+            ertm_sdus_sent++;
+            ertm_bytes_sent += length;
+        } else if (status == BTSTACK_ACL_BUFFERS_FULL) {
+            break;
+        } else {
+            set_error("BTstack could not send an ERTM SDU");
+            break;
+        }
+    }
+
+    if (ertm_echo_pending || ertm_sdus_sent < target_packets) {
+        schedule_ertm_pump();
+    }
+}
+
+static void ertm_pump_timer_handler(btstack_timer_source_t * timer) {
+    (void) timer;
+    ertm_pump();
+}
+
+static void schedule_ertm_pump(void) {
+    btstack_run_loop_remove_timer(&ertm_pump_timer);
+    btstack_run_loop_set_timer_handler(&ertm_pump_timer, &ertm_pump_timer_handler);
+    btstack_run_loop_set_timer(&ertm_pump_timer, 5);
+    btstack_run_loop_add_timer(&ertm_pump_timer);
+}
+
+static void ertm_packet_handler(uint8_t packet_type, uint16_t channel,
+                                uint8_t * packet, uint16_t size) {
+    switch (packet_type) {
+        case L2CAP_DATA_PACKET:
+            if (!ertm_channel_open || channel != ertm_cid) break;
+            if (size > sizeof(ertm_echo)) {
+                set_error("received an oversized ERTM SDU");
+                break;
+            }
+            if (ertm_echo_pending) {
+                set_error("received overlapping ERTM SDUs");
+                break;
+            }
+            memcpy(ertm_echo, packet, size);
+            ertm_echo_length = size;
+            ertm_echo_pending = true;
+            ertm_sdus_received++;
+            ertm_bytes_received += size;
+            ertm_pump();
+            break;
+
+        case HCI_EVENT_PACKET:
+            switch (hci_event_packet_get_type(packet)) {
+                case L2CAP_EVENT_INCOMING_CONNECTION: {
+                    uint16_t psm = l2cap_event_incoming_connection_get_psm(packet);
+                    uint16_t local_cid = l2cap_event_incoming_connection_get_local_cid(packet);
+                    if (psm != ERTM_PSM) {
+                        l2cap_decline_connection(local_cid);
+                        break;
+                    }
+                    uint8_t status = l2cap_ertm_accept_connection(
+                        local_cid, &ertm_config, ertm_storage, sizeof(ertm_storage));
+                    if (status != ERROR_CODE_SUCCESS) {
+                        set_error("BTstack could not accept the ERTM channel");
+                        l2cap_decline_connection(local_cid);
+                    }
+                    break;
+                }
+
+                case L2CAP_EVENT_CHANNEL_OPENED: {
+                    if (l2cap_event_channel_opened_get_psm(packet) != ERTM_PSM) break;
+                    uint8_t status = l2cap_event_channel_opened_get_status(packet);
+                    if (status != ERROR_CODE_SUCCESS) {
+                        set_error("BTstack failed to open the ERTM channel");
+                        schedule_finish(300);
+                        break;
+                    }
+                    ertm_cid = l2cap_event_channel_opened_get_local_cid(packet);
+                    ertm_channel_open = true;
+                    add_event("open");
+                    ertm_pump();
+                    break;
+                }
+
+                case L2CAP_EVENT_CHANNEL_CLOSED: {
+                    if (l2cap_event_channel_closed_get_local_cid(packet) != ertm_cid) break;
+                    ertm_channel_open = false;
+                    add_event("close");
+                    btstack_run_loop_remove_timer(&ertm_pump_timer);
+                    if (ertm_sdus_received < target_packets) {
+                        set_error("BTstack received fewer ERTM SDUs than expected");
+                    }
+                    schedule_finish(300);
+                    break;
+                }
+
+                default:
+                    break;
+            }
+            break;
+
+        default:
+            break;
+    }
+}
+
+static void ertm_setup(void) {
+    l2cap_init();
+
+    uint8_t status = l2cap_register_service(&ertm_packet_handler, ERTM_PSM, ERTM_MTU, LEVEL_0);
+    if (status != ERROR_CODE_SUCCESS) {
+        set_error("BTstack could not register the ERTM test PSM");
+        finish(1);
+    }
+
+    gap_set_local_name("bt-classic BTstack ERTM peer");
+    gap_set_class_of_device(0x240404);
+    gap_connectable_control(1);
+}
+
+/* ------------------------------------------------------------------------- */
 /* HCI and startup                                                           */
 /* ------------------------------------------------------------------------- */
 
@@ -739,7 +946,7 @@ static void hci_packet_handler(uint8_t packet_type, uint16_t channel,
 
 static void usage(const char * program) {
     fprintf(stderr,
-            "usage: %s --uart PATH --role sink|source --rust-address ADDR "
+            "usage: %s --uart PATH --role sink|source|ertm --rust-address ADDR "
             "--result PATH [--ready PATH] [--start PATH] [--scenario NAME] "
             "[--encrypt] [--packets N] [--duration SECONDS]\n",
             program);
@@ -752,6 +959,10 @@ static int parse_role(const char * value) {
     }
     if (strcmp(value, "source") == 0) {
         role = PEER_ROLE_SOURCE;
+        return 1;
+    }
+    if (strcmp(value, "ertm") == 0) {
+        role = PEER_ROLE_ERTM;
         return 1;
     }
     return 0;
@@ -888,8 +1099,10 @@ int main(int argc, char ** argv) {
 
     if (role == PEER_ROLE_SINK) {
         sink_setup();
-    } else {
+    } else if (role == PEER_ROLE_SOURCE) {
         source_setup();
+    } else {
+        ertm_setup();
     }
 
     hci_power_control(HCI_POWER_ON);

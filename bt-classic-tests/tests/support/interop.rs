@@ -26,7 +26,7 @@ use std::time::{Duration as StdDuration, Instant as StdInstant};
 use bt_classic_a2dp::{A2dpAction, A2dpInput, Error as A2dpError};
 use bt_classic_core::{
     BdAddr, ChannelId, ConnHandle, DefaultStack, Event as CoreEvent, Instant, IoCapabilities,
-    L2capChannelParams, Status,
+    L2capChannelParams, PbFlag, Status,
 };
 
 use super::h4::{H4Packet, H4Reader, H4Writer};
@@ -46,6 +46,8 @@ pub enum PeerRole {
     Sink,
     /// The peer is an A2DP source and the Rust side is a sink.
     Source,
+    /// The peer is a raw L2CAP Enhanced Retransmission Mode server.
+    Ertm,
 }
 
 impl PeerRole {
@@ -53,6 +55,7 @@ impl PeerRole {
         match self {
             Self::Sink => "sink",
             Self::Source => "source",
+            Self::Ertm => "ertm",
         }
     }
 }
@@ -389,6 +392,8 @@ pub struct HciLink {
     pub pending_connects: PendingConnects,
     answer_security: bool,
     closed: bool,
+    drop_outgoing_acl: Option<(u16, usize)>,
+    drop_incoming_acl: Option<(u16, usize)>,
 }
 
 impl HciLink {
@@ -406,6 +411,8 @@ impl HciLink {
             pending_connects: Vec::new(),
             answer_security: false,
             closed: false,
+            drop_outgoing_acl: None,
+            drop_incoming_acl: None,
         })
     }
 
@@ -417,6 +424,26 @@ impl HciLink {
     /// Simple Pairing, which is what the interop peers support.
     pub fn answer_security(&mut self, enabled: bool) {
         self.answer_security = enabled;
+    }
+
+    /// Drops the next `fragments` outbound ACL fragments that carry ERTM
+    /// I-frame bytes for the channel whose L2CAP destination CID is `cid`.
+    ///
+    /// The destination CID of an outbound PDU is the peer's local CID, which is
+    /// [`ChannelInfo::remote_cid`](bt_classic_core::ChannelInfo::remote_cid).
+    /// Dropping the first fragment of an I-frame forces the stack to exercise
+    /// its retransmission path against a live peer.
+    pub fn drop_next_outgoing_acl(&mut self, cid: u16, fragments: usize) {
+        self.drop_outgoing_acl = (fragments != 0).then_some((cid, fragments));
+    }
+
+    /// Drops the next `fragments` inbound ACL fragments that carry ERTM
+    /// I-frame bytes for the local channel `cid`.
+    ///
+    /// This discards data before the stack sees it and forces the live peer to
+    /// retransmit.
+    pub fn drop_next_incoming_acl(&mut self, cid: u16, fragments: usize) {
+        self.drop_incoming_acl = (fragments != 0).then_some((cid, fragments));
     }
 
     /// Returns whether the peer closed the transport.
@@ -455,6 +482,9 @@ impl HciLink {
                         .map_err(|error| format!("HCI event 0x{code:02x} rejected: {error:?}"))?;
                 }
                 Ok(H4Packet::Acl { handle, pb, data }) => {
+                    if consume_drop(&mut self.drop_incoming_acl, pb, &data) {
+                        continue;
+                    }
                     self.stack
                         .handle_acl_data(now, handle, pb, &data)
                         .map_err(|error| format!("ACL fragment rejected: {error:?}"))?;
@@ -630,6 +660,10 @@ impl HciLink {
         while let Some(tx) = self.stack.poll_acl(&mut buffer) {
             let handle = tx.handle;
             let pb = tx.pb;
+            let dropped = consume_drop(&mut self.drop_outgoing_acl, pb, tx.data);
+            if dropped {
+                continue;
+            }
             self.writer
                 .write_acl(handle, pb, tx.data)
                 .map_err(|error| format!("ACL write failed: {error}"))?;
@@ -763,6 +797,31 @@ fn service_without_profile(link: &mut HciLink, now: Instant) -> Result<(), Strin
         Some(error) => Err(error),
         None => Ok(()),
     }
+}
+
+/// Returns whether an ACL fragment starts an ERTM I-frame for `cid`.
+fn carries_ertm_iframe(pb: PbFlag, data: &[u8], cid: u16) -> bool {
+    pb.is_first()
+        && data.len() >= 6
+        && u16::from_le_bytes([data[2], data[3]]) == cid
+        && u16::from_le_bytes([data[4], data[5]]) & 0x0001 == 0
+}
+
+/// Consumes one matching fragment from a drop filter.
+fn consume_drop(slot: &mut Option<(u16, usize)>, pb: PbFlag, data: &[u8]) -> bool {
+    let mut cleared = false;
+    let dropped = match slot.as_mut() {
+        Some((cid, remaining)) if carries_ertm_iframe(pb, data, *cid) => {
+            *remaining -= 1;
+            cleared = *remaining == 0;
+            true
+        }
+        _ => false,
+    };
+    if cleared {
+        *slot = None;
+    }
+    dropped
 }
 
 fn is_timeout(error: &io::Error) -> bool {
