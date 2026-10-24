@@ -912,14 +912,10 @@ pub fn decode_body(
                 Ok(Body::Capabilities(data))
             }
             SignalId::GetConfiguration => {
-                if data.len() < 2 {
+                if data.is_empty() {
                     return Err(ProtocolError::BadLength);
                 }
-                Ok(Body::Configuration {
-                    acp_seid: decode_seid(data[0])?,
-                    int_seid: Some(decode_seid(data[1])?),
-                    capabilities: &data[2..],
-                })
+                Ok(Body::Capabilities(data))
             }
             SignalId::SetConfiguration
             | SignalId::Reconfigure

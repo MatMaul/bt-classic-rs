@@ -3715,18 +3715,12 @@ fn parse_avdtp_body(
                 }
             }
             AvdtpSignal::GetConfiguration => {
-                no_extra(&["acp_seid", "int_seid", "capabilities"], ctx)?;
-                let acp = acp_seid.ok_or_else(|| ctx.err("response requires `acp_seid`"))?;
-                let int = int_seid.ok_or_else(|| ctx.err("response requires `int_seid`"))?;
+                no_extra(&["capabilities"], ctx)?;
                 let capabilities =
                     capabilities.ok_or_else(|| ctx.err("response requires `capabilities`"))?;
                 parse_avdtp_capabilities(&capabilities).map_err(|message| ctx.err(message))?;
-                let mut expected = vec![acp << 2, int << 2];
-                expected.extend_from_slice(&capabilities);
-                if bytes != expected {
-                    return Err(
-                        ctx.err("`bytes` does not match `acp_seid`/`int_seid`/`capabilities`")
-                    );
+                if bytes != capabilities {
+                    return Err(ctx.err("`bytes` does not match `capabilities`"));
                 }
             }
             AvdtpSignal::SetConfiguration

@@ -79,11 +79,9 @@ fn expected_body(
             SignalId::GetCapabilities | SignalId::GetAllCapabilities => {
                 Body::Capabilities(parameters.data.as_deref().unwrap_or_default())
             }
-            SignalId::GetConfiguration => Body::Configuration {
-                acp_seid: parameters.acp_seid.unwrap_or_default(),
-                int_seid: parameters.int_seid,
-                capabilities: parameters.capabilities.as_deref().unwrap_or_default(),
-            },
+            SignalId::GetConfiguration => {
+                Body::Capabilities(parameters.capabilities.as_deref().unwrap_or_default())
+            }
             _ => Body::Empty,
         },
         MessageType::GeneralReject | MessageType::Reject => unreachable!(),

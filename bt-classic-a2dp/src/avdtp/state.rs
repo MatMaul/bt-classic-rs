@@ -1775,11 +1775,7 @@ impl Session {
         self.send_accept(
             transaction,
             SignalId::GetConfiguration,
-            Body::Configuration {
-                acp_seid: stream.local_seid,
-                int_seid: Some(stream.remote_seid),
-                capabilities: &buffer[..len],
-            },
+            Body::Capabilities(&buffer[..len]),
         )
     }
 
@@ -2051,7 +2047,7 @@ impl Session {
                 });
                 Ok(())
             }
-            (TxContext::GetConfiguration { seid }, Body::Configuration { capabilities, .. }) => {
+            (TxContext::GetConfiguration { seid }, Body::Capabilities(capabilities)) => {
                 self.handle_capabilities_response(seid, capabilities)
             }
             (TxContext::Reconfigure { seid, capabilities }, Body::Empty) => {
