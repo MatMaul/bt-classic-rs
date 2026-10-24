@@ -354,6 +354,34 @@ fn our_source_streams_to_a_bumble_sink() {
     outcome
         .require_success()
         .expect("Bumble sink should succeed");
+    assert_eq!(
+        outcome.text("sdp_version"),
+        Some("1.3"),
+        "Bumble did not resolve our Audio Source record: {:?}",
+        outcome.text("sdp_error")
+    );
+    assert!(
+        outcome
+            .bool("sdp_source_class")
+            .expect("sdp_source_class field"),
+        "our record does not advertise the Audio Source service class"
+    );
+    assert!(
+        !outcome
+            .bool("sdp_sink_class")
+            .expect("sdp_sink_class field"),
+        "our Audio Source record also advertises the Audio Sink class"
+    );
+    assert_eq!(
+        outcome.u32("sdp_avdtp_psm").expect("sdp_avdtp_psm field"),
+        0x0019,
+        "our Audio Source record advertises the wrong AVDTP PSM"
+    );
+    let features = outcome.u32("sdp_features").expect("sdp_features field");
+    assert!(
+        features & 0x0001 != 0,
+        "our Audio Source record does not advertise the Player feature: 0x{features:04x}"
+    );
     assert!(
         outcome.bool("valid").expect("valid field"),
         "Bumble rejected the RTP stream: {:?}",
