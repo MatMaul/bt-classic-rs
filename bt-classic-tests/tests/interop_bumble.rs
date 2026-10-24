@@ -5,10 +5,18 @@
 //! `bt-classic-core` through the same H4 framing a real transport would use.
 //!
 //! These tests are `#[ignore]`d by default because they need Python and a
-//! pinned Bumble installation. Run them with:
+//! pinned Bumble installation. Install it once with:
 //!
 //! ```text
-//! scripts/interop-bumble.sh
+//! bt-classic-tests/scripts/install-interop-bumble.sh
+//! ```
+//!
+//! Then run the tests against the resulting environment:
+//!
+//! ```text
+//! BT_INTEROP_PYTHON="$PWD/.interop-venv/bin/python" \
+//! BT_INTEROP_PEER=bt-classic-tests/interop/bumble_peer.py \
+//!     cargo test -p bt-classic-tests --test interop_bumble -- --ignored --test-threads=1
 //! ```
 //!
 //! The tests assert semantics, not byte identity: AVDTP state transitions, RTP
@@ -292,7 +300,7 @@ fn stream_our_source(scenario: PeerScenario, config: SourceConfig) -> (PeerOutco
 }
 
 #[test]
-#[ignore = "requires Python and a pinned Bumble install; run scripts/interop-bumble.sh"]
+#[ignore = "requires Python and a pinned Bumble install; see bt-classic-tests/scripts/install-interop-bumble.sh"]
 fn our_source_streams_to_a_bumble_sink() {
     let clock = Clock::new();
     let mut peer = Peer::spawn(PeerOptions {
@@ -400,7 +408,7 @@ fn our_source_streams_to_a_bumble_sink() {
 }
 
 #[test]
-#[ignore = "requires Python and a pinned Bumble install; run scripts/interop-bumble.sh"]
+#[ignore = "requires Python and a pinned Bumble install; see bt-classic-tests/scripts/install-interop-bumble.sh"]
 fn a_bumble_source_streams_to_our_sink() {
     let clock = Clock::new();
     let mut peer = Peer::spawn(PeerOptions {
@@ -471,7 +479,7 @@ fn a_bumble_source_streams_to_our_sink() {
 }
 
 #[test]
-#[ignore = "requires Python and a pinned Bumble install; run scripts/interop-bumble.sh"]
+#[ignore = "requires Python and a pinned Bumble install; see bt-classic-tests/scripts/install-interop-bumble.sh"]
 fn our_sink_connects_to_a_bumble_source() {
     let clock = Clock::new();
     let mut peer = Peer::spawn(PeerOptions {
@@ -558,7 +566,7 @@ fn our_sink_connects_to_a_bumble_source() {
 }
 
 #[test]
-#[ignore = "requires Python and a pinned Bumble install; run scripts/interop-bumble.sh"]
+#[ignore = "requires Python and a pinned Bumble install; see bt-classic-tests/scripts/install-interop-bumble.sh"]
 fn our_source_suspend_resume_and_close() {
     let clock = Clock::new();
     let mut peer = Peer::spawn(PeerOptions {
@@ -680,7 +688,7 @@ fn our_source_suspend_resume_and_close() {
 }
 
 #[test]
-#[ignore = "requires Python and a pinned Bumble install; run scripts/interop-bumble.sh"]
+#[ignore = "requires Python and a pinned Bumble install; see bt-classic-tests/scripts/install-interop-bumble.sh"]
 fn a_bumble_source_drives_our_sink_lifecycle() {
     let clock = Clock::new();
     let mut peer = Peer::spawn(PeerOptions {
@@ -785,7 +793,7 @@ fn a_bumble_source_drives_our_sink_lifecycle() {
 }
 
 #[test]
-#[ignore = "requires Python and a pinned Bumble install; run scripts/interop-bumble.sh"]
+#[ignore = "requires Python and a pinned Bumble install; see bt-classic-tests/scripts/install-interop-bumble.sh"]
 fn our_source_fragments_and_reassembles_avdtp_signaling() {
     // The 48-byte MTU is the smallest AVDTP accepts. With a tiny
     // max_signal_packet our SetConfiguration is split into Start/Continue/End,
@@ -812,7 +820,7 @@ fn our_source_fragments_and_reassembles_avdtp_signaling() {
 }
 
 #[test]
-#[ignore = "requires Python and a pinned Bumble install; run scripts/interop-bumble.sh"]
+#[ignore = "requires Python and a pinned Bumble install; see bt-classic-tests/scripts/install-interop-bumble.sh"]
 fn our_source_skips_incompatible_sink_endpoints() {
     let (outcome, produced) =
         stream_our_source(PeerScenario::MultiEndpoint, SourceConfig::default());

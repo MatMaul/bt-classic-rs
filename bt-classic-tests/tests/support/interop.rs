@@ -7,7 +7,8 @@
 //! peer can reuse them.
 //!
 //! The tests that use this module are `#[ignore]`d because they need Python and
-//! a pinned Bumble installation. See `scripts/interop-bumble.sh`.
+//! a pinned Bumble installation. See
+//! `bt-classic-tests/scripts/install-interop-bumble.sh`.
 #![allow(dead_code)]
 
 use std::collections::HashMap;

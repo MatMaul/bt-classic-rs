@@ -10,7 +10,7 @@ source (the Rust side is a sink). It validates RTP framing semantically and
 records stream lifecycle events in a `key=value` result file.
 
 This is test infrastructure, not a product. Bumble is pinned by
-`scripts/interop-bumble.sh` because its API is still evolving.
+`bt-classic-tests/scripts/install-interop-bumble.sh` because its API is still evolving.
 """
 
 # -----------------------------------------------------------------------------
