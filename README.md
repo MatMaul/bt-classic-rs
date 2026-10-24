@@ -11,6 +11,8 @@ The workspace currently contains five crates:
   records, and the SBC `A2dpSource`/`A2dpSink` facades.
 - [`bt-classic-sbc`](bt-classic-sbc/) — a standalone fixed-point, allocation-free
   SBC encoder/decoder with AVDTP capability negotiation and a bitpool policy.
+  It also implements mSBC for HFP wideband speech, including the fixed 15-block
+  configuration, H2 packet framing, sequence tracking, and concealment.
 - [`bt-classic-tests`](bt-classic-tests/) — integration tests and the scripted fake
   HCI controller. This crate is not published.
 - [`bt-classic-test-vectors`](bt-classic-test-vectors/) — the embedded,
@@ -127,7 +129,8 @@ Implemented:
   Source/Sink SDP records, SBC source/sink facades, bounded PCM rings,
   pacing, delay reporting, and RTP loss/reorder validation.
 - **SBC** — fixed-point, allocation-free encoder/decoder, AVDTP capability
-  negotiation, and a bitpool policy.
+  negotiation, a bitpool policy, and mSBC (H2 framing, sequence tracking, and
+  packet-loss concealment) for HFP wideband speech.
 - **Testing** — fake HCI controller, two-stack simulation, an independent
   golden-vector corpus, and live Bumble/BTstack A2DP interoperability.
 

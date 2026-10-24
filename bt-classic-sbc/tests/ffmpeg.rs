@@ -10,7 +10,8 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use bt_classic_sbc::{
-    AllocationMethod, Blocks, ChannelMode, Config, Decoder, Encoder, SamplingFrequency, Subbands,
+    AllocationMethod, Blocks, ChannelMode, Config, Decoder, Encoder, H2_HEADER_LEN, MSBC_FRAME_LEN,
+    MSBC_PACKET_LEN, MSBC_PCM_SAMPLES, MsbcDecoder, MsbcEncoder, SamplingFrequency, Subbands,
 };
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
@@ -81,6 +82,19 @@ fn generate_pcm(channels: usize, frames: usize, samples_per_frame: usize) -> Vec
         for channel in 0..channels {
             pcm.push(if channel == 0 { left } else { right } as i16);
         }
+    }
+    pcm
+}
+
+/// Generates 16 kHz mono PCM content for mSBC interop tests.
+fn generate_msbc_pcm(frames: usize) -> Vec<i16> {
+    let rate = 16_000.0;
+    let mut pcm = Vec::with_capacity(frames * MSBC_PCM_SAMPLES);
+    for frame in 0..frames * MSBC_PCM_SAMPLES {
+        let time = frame as f64 / rate;
+        let value = (core::f64::consts::TAU * 440.0 * time).sin() * 8_000.0
+            + (core::f64::consts::TAU * 1_200.0 * time).sin() * 3_000.0;
+        pcm.push(value as i16);
     }
     pcm
 }
@@ -220,5 +234,189 @@ fn ffmpeg_encoder_is_decoded_identically() {
         let _ = std::fs::remove_file(pcm_path);
         let _ = std::fs::remove_file(sbc_path);
         let _ = std::fs::remove_file(reference_path);
+    }
+}
+
+/// Encodes 16 kHz mono PCM and returns the concatenated raw mSBC frames plus
+/// our own decode of them.
+fn encode_msbc(input: &[i16]) -> (Vec<u8>, Vec<i16>) {
+    let mut encoder = MsbcEncoder::new();
+    let mut decoder = MsbcDecoder::new();
+    let mut frame = [0u8; MSBC_FRAME_LEN];
+    let mut frame_pcm = vec![0i16; MSBC_PCM_SAMPLES];
+    let mut stream = Vec::new();
+    let mut ours = Vec::new();
+    for chunk in input.chunks(MSBC_PCM_SAMPLES) {
+        let len = encoder.encode_frame(chunk, &mut frame).unwrap();
+        assert_eq!(len, MSBC_FRAME_LEN);
+        assert_eq!(frame[0], 0xAD);
+        assert_eq!(&frame[1..3], &[0x00, 0x00]);
+        stream.extend_from_slice(&frame[..len]);
+        decoder.decode_frame(&frame[..len], &mut frame_pcm).unwrap();
+        ours.extend_from_slice(&frame_pcm);
+    }
+    (stream, ours)
+}
+
+/// Returns the best integer delay and SNR (dB) between two mono streams.
+///
+/// A negative delay means `output` leads `input`, which is the usual SBC
+/// analysis/synthesis alignment.
+fn best_lag_snr(input: &[i16], output: &[i16]) -> (isize, f64) {
+    let mut best = (0isize, f64::NEG_INFINITY);
+    for lag in -256isize..=256 {
+        let start = 200usize;
+        let end = input.len().saturating_sub(200);
+        let mut signal = 0f64;
+        let mut noise = 0f64;
+        for (frame, expected) in input.iter().enumerate().take(end).skip(start) {
+            let index = frame as isize + lag;
+            if index < 0 || index as usize >= output.len() {
+                continue;
+            }
+            let expected = *expected as f64;
+            let actual = output[index as usize] as f64;
+            signal += expected * expected;
+            noise += (expected - actual) * (expected - actual);
+        }
+        if signal > 0.0 {
+            let snr = 10.0 * (signal / noise.max(1.0)).log10();
+            if snr > best.1 {
+                best = (lag, snr);
+            }
+        }
+    }
+    best
+}
+
+#[test]
+fn our_msbc_encoder_decodes_identically_in_ffmpeg() {
+    let Some(ffmpeg) = ffmpeg_path() else {
+        eprintln!("skipping FFmpeg interoperability test: ffmpeg is not installed");
+        return;
+    };
+
+    let frames = 16;
+    let input = generate_msbc_pcm(frames);
+    let (stream, ours) = encode_msbc(&input);
+    assert_eq!(stream.len(), frames * MSBC_FRAME_LEN);
+
+    let sbc_path = temp_path("ours.msbc");
+    let pcm_path = temp_path("ours-msbc.pcm");
+    std::fs::write(&sbc_path, &stream).unwrap();
+    run(Command::new(&ffmpeg)
+        .args(["-hide_banner", "-loglevel", "error", "-f", "sbc", "-i"])
+        .arg(&sbc_path)
+        .args(["-f", "s16le", "-acodec", "pcm_s16le", "-y"])
+        .arg(&pcm_path));
+    let reference = read_pcm(&pcm_path);
+    assert!(reference.len() >= ours.len());
+    assert_close(&ours, &reference, "our mSBC encoder -> FFmpeg decoder");
+
+    // Also check that the encoded stream actually reconstructs the input. A
+    // decoder comparison alone cannot catch an encoder that produces the same
+    // wrong audio in both implementations.
+    let (lag, snr) = best_lag_snr(&input, &reference);
+    assert!(
+        snr > 20.0,
+        "our mSBC encoder quality is too low: lag {lag}, {snr:.1} dB"
+    );
+
+    let _ = std::fs::remove_file(sbc_path);
+    let _ = std::fs::remove_file(pcm_path);
+}
+
+#[test]
+fn ffmpeg_msbc_encoder_is_decoded_identically() {
+    let Some(ffmpeg) = ffmpeg_path() else {
+        eprintln!("skipping FFmpeg interoperability test: ffmpeg is not installed");
+        return;
+    };
+    if !has_sbc_encoder(&ffmpeg) {
+        eprintln!("skipping FFmpeg interoperability test: the SBC encoder is unavailable");
+        return;
+    }
+
+    let frames = 16;
+    let input = generate_msbc_pcm(frames);
+    let pcm_path = temp_path("ffmpeg-msbc-input.pcm");
+    let sbc_path = temp_path("ffmpeg.msbc");
+    let reference_path = temp_path("ffmpeg-msbc-reference.pcm");
+    write_pcm(&pcm_path, &input);
+
+    run(Command::new(&ffmpeg)
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "s16le",
+            "-ar",
+            "16000",
+        ])
+        .args(["-ac", "1", "-i"])
+        .arg(&pcm_path)
+        .args(["-c:a", "sbc", "-profile:a", "msbc", "-f", "sbc", "-y"])
+        .arg(&sbc_path));
+    run(Command::new(&ffmpeg)
+        .args(["-hide_banner", "-loglevel", "error", "-f", "sbc", "-i"])
+        .arg(&sbc_path)
+        .args(["-f", "s16le", "-acodec", "pcm_s16le", "-y"])
+        .arg(&reference_path));
+
+    let stream = std::fs::read(&sbc_path).unwrap();
+    assert!(!stream.is_empty(), "FFmpeg produced no mSBC frames");
+    assert_eq!(
+        stream[0], 0xAD,
+        "FFmpeg fell back to standard SBC instead of mSBC"
+    );
+    assert_eq!(stream.len() % MSBC_FRAME_LEN, 0);
+
+    let reference = read_pcm(&reference_path);
+    let mut decoder = Decoder::new();
+    let mut ours = Vec::new();
+    for chunk in stream.chunks_exact(MSBC_FRAME_LEN) {
+        let config = Decoder::parse_config(chunk).unwrap();
+        assert_eq!(config, Config::msbc());
+        let mut decoded = vec![0i16; config.pcm_samples()];
+        decoder.decode(chunk, &mut decoded).unwrap();
+        ours.extend_from_slice(&decoded);
+    }
+    assert!(reference.len() >= ours.len());
+    assert_close(&ours, &reference, "FFmpeg mSBC encoder -> our decoder");
+
+    let _ = std::fs::remove_file(pcm_path);
+    let _ = std::fs::remove_file(sbc_path);
+    let _ = std::fs::remove_file(reference_path);
+}
+
+#[test]
+fn our_msbc_h2_packets_round_trip_through_raw_frames() {
+    let frames = 8;
+    let input = generate_msbc_pcm(frames);
+    let mut encoder = MsbcEncoder::new();
+    let mut decoder = MsbcDecoder::new();
+    let mut packet = [0u8; MSBC_PACKET_LEN];
+    let mut frame = [0u8; MSBC_FRAME_LEN];
+    let mut raw_decoder = MsbcDecoder::new();
+    let mut from_packet = vec![0i16; MSBC_PCM_SAMPLES];
+    let mut from_frame = vec![0i16; MSBC_PCM_SAMPLES];
+    for chunk in input.chunks(MSBC_PCM_SAMPLES) {
+        let mut frame_encoder = encoder.clone();
+        assert_eq!(
+            encoder.encode_packet(chunk, &mut packet),
+            Ok(MSBC_PACKET_LEN)
+        );
+        let len = frame_encoder.encode_frame(chunk, &mut frame).unwrap();
+        assert_eq!(
+            &packet[H2_HEADER_LEN..H2_HEADER_LEN + MSBC_FRAME_LEN],
+            &frame[..len],
+            "H2 framing must not alter the SBC frame"
+        );
+        decoder.decode_packet(&packet, &mut from_packet).unwrap();
+        raw_decoder
+            .decode_frame(&frame[..len], &mut from_frame)
+            .unwrap();
+        assert_eq!(from_packet, from_frame);
     }
 }

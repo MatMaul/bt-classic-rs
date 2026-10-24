@@ -1,4 +1,5 @@
-//! `bt-classic-sbc` — a fixed-point, allocation-free SBC codec for A2DP.
+//! `bt-classic-sbc` — a fixed-point, allocation-free SBC codec for A2DP and
+//! HFP wideband speech.
 //!
 //! The crate is independent of the rest of the Bluetooth stack and can be used
 //! standalone. It provides:
@@ -9,7 +10,10 @@
 //! - a [`BitpoolPolicy`] that picks a bitpool from the negotiated range;
 //! - [`Encoder`] and [`Decoder`] implementations of the A2DP mandatory SBC
 //!   configurations (44.1/48 kHz, mono/dual/stereo/joint stereo, 4/8/12/16
-//!   blocks, 4/8 subbands, SNR/loudness allocation, bitpool 2-53, CRC).
+//!   blocks, 4/8 subbands, SNR/loudness allocation, bitpool 2-53, CRC);
+//! - mSBC (HFP wideband speech) support: the fixed 16 kHz mono codec
+//!   configuration in [`Config::msbc`], plus the H2 packet framing, sequence
+//!   tracking, and packet-loss concealment in [`msbc`].
 //!
 //! The codec uses fixed-point arithmetic, fixed-size state, no heap, and no
 //! `unsafe` code. Encoder output is deterministic for a given input and
@@ -57,6 +61,7 @@ pub mod config;
 pub mod decoder;
 pub mod encoder;
 pub mod error;
+pub mod msbc;
 
 mod crc;
 mod tables;
@@ -64,11 +69,16 @@ mod tables;
 pub use capabilities::{CAPABILITY_LEN, Capabilities, choose_bitpool};
 pub use config::{
     AllocationMethod, BitpoolPolicy, Blocks, ChannelMode, Config, MAX_BITPOOL, MAX_FRAME_LEN,
-    MAX_PCM_SAMPLES, MIN_BITPOOL, Preferences, SamplingFrequency, Subbands,
+    MAX_PCM_SAMPLES, MIN_BITPOOL, MSBC_BITPOOL, MSBC_SYNC_WORD, Preferences, SBC_SYNC_WORD,
+    SamplingFrequency, Subbands,
 };
 pub use decoder::{DecodedFrame, Decoder};
 pub use encoder::{Encoder, SYNC_WORD};
 pub use error::Error;
+pub use msbc::{
+    H2_HEADER_LEN, MSBC_FRAME_LEN, MSBC_PACKET_LEN, MSBC_PADDING_LEN, MSBC_PCM_SAMPLES,
+    MsbcDecoder, MsbcEncoder, MsbcFrame, h2_header, h2_second_byte, h2_sequence,
+};
 
 /// Alias for [`Config`] using the name from the implementation plan.
 pub type SbcConfig = Config;

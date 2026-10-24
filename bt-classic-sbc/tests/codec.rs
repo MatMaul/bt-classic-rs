@@ -6,7 +6,8 @@
 
 use bt_classic_sbc::{
     AllocationMethod, BitpoolPolicy, Blocks, Capabilities, ChannelMode, Config, Decoder, Encoder,
-    Error, MAX_FRAME_LEN, Preferences, SamplingFrequency, Subbands,
+    Error, MAX_FRAME_LEN, MSBC_PACKET_LEN, MSBC_PCM_SAMPLES, MSBC_SYNC_WORD, MsbcDecoder,
+    MsbcEncoder, Preferences, SamplingFrequency, Subbands,
 };
 
 const FREQUENCIES: [SamplingFrequency; 4] = [
@@ -381,5 +382,177 @@ fn capabilities_negotiate_and_select() {
     assert_eq!(
         BitpoolPolicy::Fixed(54).choose(selected, 2, 53),
         Err(Error::InvalidParameter)
+    );
+}
+
+#[test]
+fn msbc_configuration_is_fixed_and_rejects_other_fifteen_block_configs() {
+    let config = Config::msbc();
+    assert_eq!(config.validate(), Ok(()));
+    assert_eq!(config.frequency, SamplingFrequency::Hz16000);
+    assert_eq!(config.channel_mode, ChannelMode::Mono);
+    assert_eq!(config.blocks, Blocks::Fifteen);
+    assert_eq!(config.subbands, Subbands::Eight);
+    assert_eq!(config.allocation, AllocationMethod::Loudness);
+    assert_eq!(config.bitpool, 26);
+    assert_eq!(config.frame_len(), 57);
+    assert_eq!(config.pcm_samples(), MSBC_PCM_SAMPLES);
+    assert!(config.is_msbc());
+    assert_eq!(config.sync_word(), MSBC_SYNC_WORD);
+
+    // Blocks::Fifteen has no standard header encoding or capability bit, and
+    // is deliberately absent from Blocks::ALL.
+    assert_eq!(Blocks::Fifteen.raw(), 0);
+    assert_eq!(Blocks::Fifteen.mask(), 0);
+    assert!(!Blocks::ALL.contains(&Blocks::Fifteen));
+
+    // Every other 15-block combination is rejected rather than silently
+    // producing a frame the receiver cannot interpret.
+    let mut variants = [Config::msbc(); 5];
+    variants[0].bitpool = 27;
+    variants[1].subbands = Subbands::Four;
+    variants[2].allocation = AllocationMethod::Snr;
+    variants[3].frequency = SamplingFrequency::Hz32000;
+    variants[4].channel_mode = ChannelMode::JointStereo;
+    for variant in variants {
+        assert_eq!(variant.validate(), Err(Error::UnsupportedConfiguration));
+        assert_eq!(
+            Encoder::new(variant).err(),
+            Some(Error::UnsupportedConfiguration)
+        );
+    }
+}
+
+#[test]
+fn msbc_round_trip_has_reasonable_snr() {
+    let config = Config::msbc();
+    let frames = 64;
+    let input = tone_pcm(config, frames);
+    let mut encoder = MsbcEncoder::new();
+    let mut decoder = MsbcDecoder::new();
+    let mut packet = [0u8; MSBC_PACKET_LEN];
+    let mut output = Vec::new();
+    for chunk in input.chunks(MSBC_PCM_SAMPLES) {
+        let len = encoder.encode_packet(chunk, &mut packet).unwrap();
+        assert_eq!(len, MSBC_PACKET_LEN);
+        assert_eq!(packet[0], 0x01);
+        assert_eq!(packet[MSBC_PACKET_LEN - 1], 0);
+        let mut decoded = vec![0i16; MSBC_PCM_SAMPLES];
+        let frame = decoder.decode_packet(&packet[..len], &mut decoded).unwrap();
+        assert!(!frame.concealed);
+        assert_eq!(frame.lost, 0);
+        output.extend_from_slice(&decoded);
+    }
+    let (lag, snr) = best_lag_snr(&input, &output, 1);
+    assert!(snr > 20.0, "mSBC round-trip SNR too low: lag {lag}, {snr}");
+}
+
+#[test]
+fn msbc_h2_sequence_wraps_and_reports_gaps() {
+    let mut encoder = MsbcEncoder::new();
+    let mut decoder = MsbcDecoder::new();
+    let pcm = vec![1_234i16; MSBC_PCM_SAMPLES];
+    let mut packets = vec![[0u8; MSBC_PACKET_LEN]; 6];
+    for (index, packet) in packets.iter_mut().enumerate() {
+        encoder.encode_packet(&pcm, packet).unwrap();
+        assert_eq!(packet[1], [0x08u8, 0x38, 0xC8, 0xF8][index % 4]);
+    }
+    assert_eq!(encoder.sequence(), 6 % 4);
+
+    let mut decoded = vec![0i16; MSBC_PCM_SAMPLES];
+    let first = decoder.decode_packet(&packets[0], &mut decoded).unwrap();
+    assert_eq!(first.sequence, Some(0));
+    assert_eq!(first.lost, 0);
+
+    // Skip sequence 1: the receiver learns one packet is missing.
+    let third = decoder.decode_packet(&packets[2], &mut decoded).unwrap();
+    assert_eq!(third.sequence, Some(2));
+    assert_eq!(third.lost, 1);
+
+    let fourth = decoder.decode_packet(&packets[3], &mut decoded).unwrap();
+    assert_eq!(fourth.lost, 0);
+
+    // Sequence wraps from 3 to 0 without reporting a gap.
+    let fifth = decoder.decode_packet(&packets[4], &mut decoded).unwrap();
+    assert_eq!(fifth.sequence, Some(0));
+    assert_eq!(fifth.lost, 0);
+
+    // A skipped wrap-back to the same sequence number wraps to 3.
+    let mut decoder = MsbcDecoder::new();
+    decoder.decode_packet(&packets[0], &mut decoded).unwrap();
+    let repeated = decoder.decode_packet(&packets[0], &mut decoded).unwrap();
+    assert_eq!(repeated.lost, 3);
+}
+
+#[test]
+fn msbc_corrupt_packets_are_concealed_and_bounded() {
+    let config = Config::msbc();
+    let mut seed = 0x5EED_F00Du32;
+    let pcm = noise_pcm(config, 1, &mut seed, 12_000);
+    let mut encoder = MsbcEncoder::new();
+    let mut packet = [0u8; MSBC_PACKET_LEN];
+    encoder.encode_packet(&pcm, &mut packet).unwrap();
+
+    let mut decoder = MsbcDecoder::new();
+    let mut decoded = vec![0i16; MSBC_PCM_SAMPLES];
+    decoder.decode_packet(&packet, &mut decoded).unwrap();
+
+    // A corrupted SBC payload fails the CRC and yields concealment output
+    // rather than an error, so the caller keeps a contiguous PCM stream.
+    let mut corrupt = packet;
+    corrupt[8] ^= 0xFF;
+    let frame = decoder.decode_packet(&corrupt, &mut decoded).unwrap();
+    assert!(frame.concealed);
+    assert_eq!(frame.samples, MSBC_PCM_SAMPLES);
+    assert!(decoded.iter().any(|sample| *sample != 0));
+
+    // Successive concealment decays to silence and never exceeds the sample
+    // range.
+    let mut previous = u32::MAX;
+    for _ in 0..20 {
+        let mut concealed = vec![0i16; MSBC_PCM_SAMPLES];
+        decoder.conceal(&mut concealed).unwrap();
+        let peak = concealed
+            .iter()
+            .map(|sample| (*sample as i32).unsigned_abs())
+            .max()
+            .unwrap();
+        assert!(peak <= previous);
+        previous = peak;
+    }
+    assert_eq!(previous, 0);
+}
+
+#[test]
+fn msbc_hostile_packets_never_panic() {
+    let mut decoder = MsbcDecoder::new();
+    let mut output = [0i16; MSBC_PCM_SAMPLES];
+    let mut seed = 0x0BAD_5EEDu32;
+    for length in 0..=MSBC_PACKET_LEN {
+        for _ in 0..16 {
+            let mut bytes = vec![0u8; length];
+            for byte in &mut bytes {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                *byte = (seed >> 24) as u8;
+            }
+            let _ = decoder.decode_packet(&bytes, &mut output);
+        }
+    }
+
+    // Mutate every octet of a valid packet, including the H2 header.
+    let mut encoder = MsbcEncoder::new();
+    let pcm = vec![1_000i16; MSBC_PCM_SAMPLES];
+    let mut packet = [0u8; MSBC_PACKET_LEN];
+    encoder.encode_packet(&pcm, &mut packet).unwrap();
+    for index in 0..MSBC_PACKET_LEN {
+        let mut corrupted = packet;
+        corrupted[index] ^= 0xFF;
+        let _ = decoder.decode_packet(&corrupted, &mut output);
+    }
+
+    let mut tiny = [0i16; 1];
+    assert_eq!(
+        decoder.decode_packet(&packet, &mut tiny),
+        Err(Error::BufferTooSmall)
     );
 }

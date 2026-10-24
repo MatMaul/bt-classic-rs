@@ -1,8 +1,10 @@
 //! Fixed-point SBC decoder.
 
-use crate::config::{AllocationMethod, Blocks, ChannelMode, Config, SamplingFrequency, Subbands};
+use crate::config::{
+    AllocationMethod, Blocks, ChannelMode, Config, MSBC_SYNC_WORD, SBC_SYNC_WORD,
+    SamplingFrequency, Subbands,
+};
 use crate::crc::Crc8;
-use crate::encoder::SYNC_WORD;
 use crate::error::Error;
 use crate::tables::{
     OFFSET_4, OFFSET_8, SYNTH_MATRIX_4, SYNTH_MATRIX_8, SYNTH_PROTO_4_M0, SYNTH_PROTO_4_M1,
@@ -108,11 +110,20 @@ impl Decoder {
     }
 
     /// Parses an SBC frame header without decoding the payload.
+    ///
+    /// Frames with the mSBC sync word are decoded with the fixed mSBC
+    /// configuration. The mSBC header octets are not parsed because the codec
+    /// parameters are implied by the sync word.
     pub fn parse_config(frame: &[u8]) -> Result<Config, Error> {
         if frame.len() < 4 {
             return Err(Error::Truncated);
         }
-        if frame[0] != SYNC_WORD {
+        if frame[0] == MSBC_SYNC_WORD {
+            let config = Config::msbc();
+            config.validate()?;
+            return Ok(config);
+        }
+        if frame[0] != SBC_SYNC_WORD {
             return Err(Error::BadSyncWord);
         }
         let config = Config {
@@ -653,6 +664,7 @@ fn calculate_shared_bits(
 mod tests {
     use super::*;
     use crate::config::ChannelMode;
+    use crate::encoder::{Encoder, SYNC_WORD};
 
     fn read_bits_reference(data: &[u8], bit: &mut usize, bits: u8) -> u32 {
         let mut value = 0u32;
@@ -737,6 +749,29 @@ mod tests {
         assert_eq!(config.subbands, Subbands::Eight);
         assert_eq!(config.bitpool, 53);
         assert_eq!(Decoder::frame_len(&frame), Ok(119));
+    }
+
+    #[test]
+    fn parses_and_round_trips_msbc() {
+        let frame = [MSBC_SYNC_WORD, 0, 0, 0];
+        let config = Decoder::parse_config(&frame).unwrap();
+        assert_eq!(config, Config::msbc());
+        assert_eq!(Decoder::frame_len(&frame), Ok(57));
+
+        let pcm = [0i16; 120];
+        let mut encoder = Encoder::new(Config::msbc()).unwrap();
+        let mut encoded = [0u8; 57];
+        let len = encoder.encode(&pcm, &mut encoded).unwrap();
+        assert_eq!(len, 57);
+        assert_eq!(encoded[0], MSBC_SYNC_WORD);
+        assert_eq!(&encoded[..3], &[MSBC_SYNC_WORD, 0, 0]);
+
+        let mut decoder = Decoder::new();
+        let mut decoded = [0i16; 120];
+        let info = decoder.decode(&encoded, &mut decoded).unwrap();
+        assert_eq!(info.config, Config::msbc());
+        assert_eq!(info.samples, 120);
+        assert_eq!(info.bytes_consumed, 57);
     }
 
     #[test]

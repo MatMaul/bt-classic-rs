@@ -14,10 +14,16 @@ pub enum Blocks {
     Twelve,
     /// Sixteen blocks.
     Sixteen,
+    /// Fifteen blocks, used only by mSBC.
+    ///
+    /// mSBC does not encode the block count in its frame header, so this
+    /// variant is not part of [`Blocks::ALL`] and is never advertised in an
+    /// AVDTP capability mask.
+    Fifteen,
 }
 
 impl Blocks {
-    /// All block lengths in ascending order.
+    /// All standard A2DP block lengths in ascending order.
     pub const ALL: [Self; 4] = [Self::Four, Self::Eight, Self::Twelve, Self::Sixteen];
 
     /// The number of blocks.
@@ -27,21 +33,35 @@ impl Blocks {
             Self::Eight => 8,
             Self::Twelve => 12,
             Self::Sixteen => 16,
+            Self::Fifteen => 15,
         }
     }
 
     /// The two-bit frame-header encoding.
+    ///
+    /// [`Blocks::Fifteen`] is mSBC-only and has no standard frame-header
+    /// encoding; this returns zero because the mSBC header bytes are fixed.
     pub const fn raw(self) -> u8 {
-        (self.count() as u8 / 4) - 1
+        match self {
+            Self::Four => 0,
+            Self::Eight => 1,
+            Self::Twelve => 2,
+            Self::Sixteen => 3,
+            Self::Fifteen => 0,
+        }
     }
 
     /// The AVDTP capability bit.
+    ///
+    /// mSBC is negotiated by HFP rather than AVDTP, so
+    /// [`Blocks::Fifteen`] has no capability bit.
     pub const fn mask(self) -> u8 {
         match self {
             Self::Four => 0x80,
             Self::Eight => 0x40,
             Self::Twelve => 0x20,
             Self::Sixteen => 0x10,
+            Self::Fifteen => 0x00,
         }
     }
 
@@ -271,6 +291,15 @@ pub const MIN_BITPOOL: u8 = 2;
 /// The maximum bitpool accepted by the A2DP mandatory profile.
 pub const MAX_BITPOOL: u8 = 53;
 
+/// The mSBC bitpool.
+pub const MSBC_BITPOOL: u8 = 26;
+
+/// The SBC frame sync word.
+pub const SBC_SYNC_WORD: u8 = 0x9C;
+
+/// The mSBC frame sync word.
+pub const MSBC_SYNC_WORD: u8 = 0xAD;
+
 /// The largest supported SBC frame, in bytes.
 pub const MAX_FRAME_LEN: usize = 224;
 
@@ -296,8 +325,43 @@ pub struct Config {
 }
 
 impl Config {
+    /// The fixed mSBC configuration: 16 kHz, mono, 15 blocks, 8 subbands,
+    /// loudness allocation, and bitpool 26.
+    pub const fn msbc() -> Self {
+        Self {
+            frequency: SamplingFrequency::Hz16000,
+            channel_mode: ChannelMode::Mono,
+            blocks: Blocks::Fifteen,
+            subbands: Subbands::Eight,
+            allocation: AllocationMethod::Loudness,
+            bitpool: MSBC_BITPOOL,
+        }
+    }
+
+    /// Returns `true` if this is the mSBC configuration.
+    pub const fn is_msbc(&self) -> bool {
+        matches!(self.blocks, Blocks::Fifteen)
+    }
+
+    /// Returns the sync word for this configuration.
+    pub const fn sync_word(&self) -> u8 {
+        if self.is_msbc() {
+            MSBC_SYNC_WORD
+        } else {
+            SBC_SYNC_WORD
+        }
+    }
+
     /// Validates the configuration.
     pub fn validate(&self) -> Result<(), Error> {
+        if self.is_msbc() {
+            // mSBC has exactly one configuration. Rejecting everything else
+            // keeps `Blocks::Fifteen` from leaking into standard SBC paths.
+            if *self != Self::msbc() {
+                return Err(Error::UnsupportedConfiguration);
+            }
+            return Ok(());
+        }
         if self.bitpool < MIN_BITPOOL || self.bitpool > MAX_BITPOOL {
             return Err(Error::InvalidParameter);
         }
@@ -350,12 +414,26 @@ impl Config {
     }
 
     /// Returns the first frame-header octet after the sync word.
+    ///
+    /// mSBC fixes this octet to zero; its codec parameters are implied by the
+    /// `0xAD` sync word.
     pub const fn header_octet(&self) -> u8 {
+        if self.is_msbc() {
+            return 0;
+        }
         (self.frequency.raw() << 6)
             | (self.blocks.raw() << 4)
             | (self.channel_mode.raw() << 2)
             | (self.allocation.raw() << 1)
             | self.subbands.raw()
+    }
+
+    /// Returns the bitpool octet written in the frame header.
+    ///
+    /// mSBC fixes this octet to zero; the coded bitpool is still
+    /// [`Config::bitpool`].
+    pub const fn header_bitpool(&self) -> u8 {
+        if self.is_msbc() { 0 } else { self.bitpool }
     }
 
     /// Returns a copy of this configuration with a different bitpool.
@@ -457,6 +535,36 @@ const fn best_fit_bitpool(config: Config, min: u8, max: u8, budget: usize) -> u8
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn msbc_configuration_is_fixed() {
+        let config = Config::msbc();
+        assert!(config.is_msbc());
+        assert_eq!(config.sync_word(), MSBC_SYNC_WORD);
+        assert_eq!(config.frame_len(), 57);
+        assert_eq!(config.pcm_samples(), 120);
+        assert_eq!(config.pcm_frames(), 120);
+        assert_eq!(config.header_octet(), 0);
+        assert_eq!(config.header_bitpool(), 0);
+        assert_eq!(config.validate(), Ok(()));
+        assert_eq!(Blocks::Fifteen.count(), 15);
+        assert_eq!(Blocks::Fifteen.mask(), 0);
+        assert!(!Blocks::ALL.contains(&Blocks::Fifteen));
+
+        let wrong_frequency = Config {
+            frequency: SamplingFrequency::Hz44100,
+            ..config
+        };
+        assert_eq!(
+            wrong_frequency.validate(),
+            Err(Error::UnsupportedConfiguration)
+        );
+        let wrong_bitpool = config.with_bitpool(27);
+        assert_eq!(
+            wrong_bitpool.validate(),
+            Err(Error::UnsupportedConfiguration)
+        );
+    }
 
     #[test]
     fn header_round_trips() {

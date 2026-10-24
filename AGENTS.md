@@ -10,7 +10,8 @@ Bluetooth Classic (BR/EDR) host stack, plus profile crates.
 Library crates:
 
 - `bt-classic-core` — HCI, GAP, L2CAP (basic + ERTM), and SDP.
-- `bt-classic-sbc` — fixed-point SBC codec and AVDTP SBC capability negotiation.
+- `bt-classic-sbc` — fixed-point SBC codec, AVDTP SBC capability negotiation,
+  and mSBC wideband speech (H2 framing, sequence tracking, concealment).
 - `bt-classic-a2dp` — AVDTP, RTP, Audio Source/Sink SDP records, and the
   `A2dpSource`/`A2dpSink` facades.
 
@@ -63,6 +64,9 @@ Implemented:
 - SDP server/client with static records and continuation.
 - A2DP/AVDTP/SBC/RTP source and sink, delay reporting, and live Bumble/BTstack
   interoperability.
+- mSBC for HFP wideband speech: the fixed 15-block configuration, raw `AD`
+  frames, H2 packet framing, sequence-gap reporting, and packet-loss
+  concealment, verified against FFmpeg in both directions.
 
 Not implemented yet:
 
@@ -98,7 +102,8 @@ Profiles:
 - `bt-classic-a2dp/src/avdtp/` — AVDTP signaling and stream state.
 - `bt-classic-a2dp/src/source.rs`, `sink.rs` — profile facades.
 - `bt-classic-a2dp/src/rtp.rs`, `sdp.rs` — RTP and SDP records.
-- `bt-classic-sbc/src/` — SBC codec and AVDTP capability handling.
+- `bt-classic-sbc/src/` — SBC codec, AVDTP capability handling, and `msbc.rs`
+  for HFP wideband framing and concealment.
 
 Tests:
 
@@ -163,8 +168,12 @@ invocations.
 - **H4 framing:** synchronous data uses H4 indicator `0x03`, and its HCI header
   differs from ACL.
 - **mSBC:** it uses 15 blocks, 8 subbands, bitpool 26, 16 kHz mono, plus H2
-  framing, CRC, and packet-loss concealment. `bt-classic-sbc`'s `Blocks` enum
-  only supports 4/8/12/16, so mSBC needs a dedicated path.
+  framing, CRC, and packet-loss concealment. `Blocks::Fifteen` is mSBC-only and
+  stays out of `Blocks::ALL`; the codec is reachable through `Config::msbc()`
+  or `MsbcEncoder`, and H2 framing plus concealment live in
+  `bt-classic-sbc::msbc`. The encoder's odd/even analysis constants carry
+  across frames because a 15-block frame toggles parity; do not reset that state
+  per frame, and keep an FFmpeg round-trip check to catch it.
 - **RFCOMM:** credit-based flow control inserts a credit octet in UIH frames
   when negotiated. Get this and FCS handling right before building HFP.
 - **SDP composition:** `SdpConfig.server` is one `&'static [ServiceRecord]`.
@@ -188,8 +197,8 @@ The detailed per-milestone implementation notes that used to live in `PLAN.md`
 were removed once the work landed. In short:
 
 - The core HCI/L2CAP/GAP/SDP stack, ERTM, the A2DP/AVDTP/SBC/RTP stack, the
-  golden-vector corpus, and the Bumble/BTstack A2DP interop harness are
-  complete.
+  mSBC codec and H2 framing, the golden-vector corpus, and the Bumble/BTstack
+  A2DP interop harness are complete.
 - The remaining A2DP interop items (pinned CI job, hermetic transcript replay,
   optional BlueZ peer, and A2DP parser fuzzing) are tracked under the
   interoperability milestone in `PLAN.md`.

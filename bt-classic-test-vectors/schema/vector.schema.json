@@ -37,6 +37,8 @@
         "sbc_capabilities",
         "sbc_config",
         "sbc_frame_decode",
+        "msbc_frame_encode",
+        "msbc_packet_decode",
         "rtp_header_encode",
         "rtp_media_packet",
         "rtp_header_decode",
@@ -562,7 +564,7 @@
         "properties": {
           "frequency": { "enum": ["Hz16000", "Hz32000", "Hz44100", "Hz48000"] },
           "channel_mode": { "enum": ["Mono", "DualChannel", "Stereo", "JointStereo"] },
-          "blocks": { "enum": [4, 8, 12, 16] },
+          "blocks": { "enum": [4, 8, 12, 15, 16] },
           "subbands": { "enum": [4, 8] },
           "allocation": { "enum": ["Snr", "Loudness"] },
           "bitpool": { "type": "integer", "minimum": 0, "maximum": 255 },
@@ -589,6 +591,52 @@
               "pcm": {
                 "type": "array",
                 "items": { "type": "integer", "minimum": -32768, "maximum": 32767 }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "kind": { "const": "msbc_frame_encode" } },
+        "required": ["kind"]
+      },
+      "then": {
+        "required": ["pcm", "frames"],
+        "properties": {
+          "pcm": {
+            "type": "array",
+            "items": { "type": "integer", "minimum": -32768, "maximum": 32767 }
+          },
+          "frames": { "$ref": "#/$defs/hexBytes" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "kind": { "const": "msbc_packet_decode" } },
+        "required": ["kind"]
+      },
+      "then": {
+        "required": ["bytes", "expect"],
+        "properties": {
+          "bytes": { "$ref": "#/$defs/hexBytes" },
+          "expect": {
+            "type": "object",
+            "required": ["pcm", "sequences", "lost"],
+            "properties": {
+              "pcm": {
+                "type": "array",
+                "items": { "type": "integer", "minimum": -32768, "maximum": 32767 }
+              },
+              "sequences": {
+                "type": "array",
+                "items": { "type": "integer", "minimum": 0, "maximum": 3 }
+              },
+              "lost": {
+                "type": "array",
+                "items": { "type": "integer", "minimum": 0, "maximum": 3 }
               }
             }
           }

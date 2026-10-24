@@ -19,6 +19,7 @@
 //! - `sdp_pdus.jsonl`: SDP request, response, and error response vectors.
 //! - `sdp_server.jsonl`: SDP server request/response exchanges.
 //! - `sbc.jsonl`: SBC capability, configuration, and frame vectors.
+//! - `msbc.jsonl`: mSBC frame encoding and H2 packet decoding vectors.
 //! - `rtp.jsonl`: RTP header and A2DP media payload vectors.
 //! - `a2dp_sdp.jsonl`: Audio Source and Audio Sink SDP record vectors.
 //!
@@ -45,6 +46,7 @@ const SDP_PDUS_JSONL: &str = include_str!("../vectors/sdp_pdus.jsonl");
 const SDP_SERVER_JSONL: &str = include_str!("../vectors/sdp_server.jsonl");
 const AVDTP_JSONL: &str = include_str!("../vectors/avdtp.jsonl");
 const SBC_JSONL: &str = include_str!("../vectors/sbc.jsonl");
+const MSBC_JSONL: &str = include_str!("../vectors/msbc.jsonl");
 const RTP_JSONL: &str = include_str!("../vectors/rtp.jsonl");
 const A2DP_SDP_JSONL: &str = include_str!("../vectors/a2dp_sdp.jsonl");
 
@@ -95,6 +97,10 @@ pub struct Corpus {
     pub sbc_configs: Vec<SbcConfigVector>,
     /// SBC frame decoding vectors.
     pub sbc_frames: Vec<SbcFrameVector>,
+    /// mSBC frame encoding vectors.
+    pub msbc_frames: Vec<MsbcFrameEncodeVector>,
+    /// mSBC H2 packet decoding vectors.
+    pub msbc_packets: Vec<MsbcPacketDecodeVector>,
     /// RTP header and A2DP media packet vectors.
     pub rtp_headers: Vec<RtpHeaderVector>,
     /// RTP decoding vectors.
@@ -137,6 +143,7 @@ pub fn load() -> Result<Corpus, LoadError> {
     loader.load_file("sdp_server.jsonl", SDP_SERVER_JSONL)?;
     loader.load_file("avdtp.jsonl", AVDTP_JSONL)?;
     loader.load_file("sbc.jsonl", SBC_JSONL)?;
+    loader.load_file("msbc.jsonl", MSBC_JSONL)?;
     loader.load_file("rtp.jsonl", RTP_JSONL)?;
     loader.load_file("a2dp_sdp.jsonl", A2DP_SDP_JSONL)?;
     Ok(loader.corpus)
@@ -1668,6 +1675,47 @@ pub struct SbcFrameVector {
     pub outcome: SbcFrameOutcome,
 }
 
+/// An mSBC frame encoding vector.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MsbcFrameEncodeVector {
+    /// Stable vector identifier.
+    pub id: String,
+    /// Provenance description.
+    pub source: String,
+    /// Human-readable description.
+    pub description: String,
+    /// Interleaved 16 kHz mono PCM samples, a whole number of frames.
+    pub pcm: Vec<i16>,
+    /// Concatenated raw 57-octet mSBC frames produced for `pcm`.
+    pub frames: Vec<u8>,
+}
+
+/// Expected output of an mSBC H2 packet decode vector.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MsbcPacketExpect {
+    /// Interleaved PCM for the decoded packets.
+    pub pcm: Vec<i16>,
+    /// H2 sequence number of every packet.
+    pub sequences: Vec<u8>,
+    /// Number of packets missing before each packet, in `0..=3`.
+    pub lost: Vec<u8>,
+}
+
+/// An mSBC H2 packet decoding vector.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MsbcPacketDecodeVector {
+    /// Stable vector identifier.
+    pub id: String,
+    /// Provenance description.
+    pub source: String,
+    /// Human-readable description.
+    pub description: String,
+    /// Concatenated fixed 60-octet H2 packets.
+    pub bytes: Vec<u8>,
+    /// Expected decode result.
+    pub expect: MsbcPacketExpect,
+}
+
 /// Expected RTP header fields.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RtpHeaderExpect {
@@ -3123,6 +3171,58 @@ impl Loader {
                     outcome,
                 });
             }
+            "msbc_frame_encode" => {
+                check_known_keys(
+                    ctx,
+                    object,
+                    &["id", "kind", "source", "description", "pcm", "frames"],
+                )?;
+                let pcm = array_value(ctx, required(ctx, object, "pcm")?, "pcm")?
+                    .iter()
+                    .map(|value| i16_value(ctx, value, "pcm"))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let frames = required_bytes(ctx, object, "frames")?;
+                validate_msbc_encode(ctx, &pcm, &frames)?;
+                self.corpus.msbc_frames.push(MsbcFrameEncodeVector {
+                    id,
+                    source,
+                    description,
+                    pcm,
+                    frames,
+                });
+            }
+            "msbc_packet_decode" => {
+                check_known_keys(
+                    ctx,
+                    object,
+                    &["id", "kind", "source", "description", "bytes", "expect"],
+                )?;
+                let bytes = required_bytes(ctx, object, "bytes")?;
+                let expect = optional(object, "expect")
+                    .ok_or_else(|| ctx.err("mSBC packet vectors require `expect`"))?;
+                let expect = expect
+                    .as_object()
+                    .ok_or_else(|| ctx.err("`expect` must be an object"))?;
+                check_known_keys(ctx, expect, &["pcm", "sequences", "lost"])?;
+                let pcm = array_value(ctx, required(ctx, expect, "pcm")?, "pcm")?
+                    .iter()
+                    .map(|value| i16_value(ctx, value, "pcm"))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let sequences = u8_array(ctx, required(ctx, expect, "sequences")?, "sequences")?;
+                let lost = u8_array(ctx, required(ctx, expect, "lost")?, "lost")?;
+                validate_msbc_packets(ctx, &bytes, &pcm, &sequences, &lost)?;
+                self.corpus.msbc_packets.push(MsbcPacketDecodeVector {
+                    id,
+                    source,
+                    description,
+                    bytes,
+                    expect: MsbcPacketExpect {
+                        pcm,
+                        sequences,
+                        lost,
+                    },
+                });
+            }
             "rtp_header_encode" | "rtp_media_packet" => {
                 check_known_keys(
                     ctx,
@@ -3330,6 +3430,14 @@ fn block_raw(blocks: u8) -> Result<u8, &'static str> {
 }
 
 fn sbc_frame_len(ctx: Ctx, config: &SbcConfigExpect) -> Result<usize, LoadError> {
+    if config.blocks == MSBC_BLOCKS {
+        if !is_msbc_config(config) {
+            return Err(ctx.err(
+                "15 blocks are only valid for the fixed mSBC configuration (16 kHz, mono, 8 subbands, loudness, bitpool 26)",
+            ));
+        }
+        return Ok(MSBC_FRAME_LEN);
+    }
     if config.subbands != 4 && config.subbands != 8 {
         return Err(ctx.err("subbands must be 4 or 8"));
     }
@@ -3349,6 +3457,118 @@ fn sbc_frame_len(ctx: Ctx, config: &SbcConfigExpect) -> Result<usize, LoadError>
         return Err(ctx.err("frame length exceeds the supported maximum"));
     }
     Ok(frame_len)
+}
+
+const MSBC_BLOCKS: u8 = 15;
+const MSBC_FRAME_LEN: usize = 57;
+const MSBC_PCM_SAMPLES: usize = 120;
+const MSBC_PACKET_LEN: usize = 60;
+
+fn is_msbc_config(config: &SbcConfigExpect) -> bool {
+    config.blocks == MSBC_BLOCKS
+        && config.frequency == SbcFrequency::Hz16000
+        && config.channel_mode == SbcChannelMode::Mono
+        && config.subbands == 8
+        && config.allocation == SbcAllocation::Loudness
+        && config.bitpool == 26
+}
+
+fn u8_array(ctx: Ctx, value: &Json, field: &str) -> Result<Vec<u8>, LoadError> {
+    array_value(ctx, value, field)?
+        .iter()
+        .map(|value| {
+            u8::try_from(value_u64(ctx, value, field)?)
+                .map_err(|_| ctx.err(format!("`{field}` values must fit in an octet")))
+        })
+        .collect()
+}
+
+fn msbc_h2_sequence(second: u8) -> Option<u8> {
+    if second & 0x0F != 0x08 {
+        return None;
+    }
+    let high = second >> 4;
+    if ((high >> 1) & 0x05) != (high & 0x05) {
+        return None;
+    }
+    Some(((high & 0x04) >> 1) | (high & 0x01))
+}
+
+fn validate_msbc_encode(ctx: Ctx, pcm: &[i16], frames: &[u8]) -> Result<(), LoadError> {
+    if frames.is_empty() || frames.len() % MSBC_FRAME_LEN != 0 {
+        return Err(ctx.err("`frames` must contain one or more complete mSBC frames"));
+    }
+    let count = frames.len() / MSBC_FRAME_LEN;
+    if pcm.len() != count * MSBC_PCM_SAMPLES {
+        return Err(ctx.err(format!(
+            "`pcm` contains {} samples, expected {}",
+            pcm.len(),
+            count * MSBC_PCM_SAMPLES
+        )));
+    }
+    for frame in frames.chunks_exact(MSBC_FRAME_LEN) {
+        if frame[0] != 0xAD || frame[1] != 0 || frame[2] != 0 {
+            return Err(ctx.err("mSBC frames must start with `AD 00 00`"));
+        }
+    }
+    Ok(())
+}
+
+fn validate_msbc_packets(
+    ctx: Ctx,
+    bytes: &[u8],
+    pcm: &[i16],
+    sequences: &[u8],
+    lost: &[u8],
+) -> Result<(), LoadError> {
+    if bytes.is_empty() || bytes.len() % MSBC_PACKET_LEN != 0 {
+        return Err(ctx.err("`bytes` must contain one or more complete 60-octet H2 packets"));
+    }
+    let count = bytes.len() / MSBC_PACKET_LEN;
+    if pcm.len() != count * MSBC_PCM_SAMPLES {
+        return Err(ctx.err(format!(
+            "`pcm` contains {} samples, expected {}",
+            pcm.len(),
+            count * MSBC_PCM_SAMPLES
+        )));
+    }
+    if sequences.len() != count {
+        return Err(ctx.err("`sequences` must have one entry per packet"));
+    }
+    if lost.len() != count {
+        return Err(ctx.err("`lost` must have one entry per packet"));
+    }
+    for (index, packet) in bytes.chunks_exact(MSBC_PACKET_LEN).enumerate() {
+        if packet[0] != 0x01 {
+            return Err(ctx.err("H2 packets must start with the `0x01` sync octet"));
+        }
+        let sequence =
+            msbc_h2_sequence(packet[1]).ok_or_else(|| ctx.err("invalid H2 sequence octet"))?;
+        if sequence != sequences[index] {
+            return Err(ctx.err(format!(
+                "packet {index} declares sequence {sequence}, expected {}",
+                sequences[index]
+            )));
+        }
+        if packet[2] != 0xAD || packet[3] != 0 || packet[4] != 0 {
+            return Err(ctx.err("H2 packet payload must start with `AD 00 00`"));
+        }
+        if packet[MSBC_PACKET_LEN - 1] != 0 {
+            return Err(ctx.err("H2 packets must end with a zero pad octet"));
+        }
+        let expected_lost = if index == 0 {
+            0
+        } else {
+            (sequence + 4 - (sequences[index - 1] + 1)) & 0x03
+        };
+        if lost[index] != expected_lost {
+            return Err(ctx.err(format!(
+                "packet {index} reports {} lost, expected {expected_lost}",
+                lost[index]
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn rtp_header_expect(ctx: Ctx, value: &Json) -> Result<RtpHeaderExpect, LoadError> {

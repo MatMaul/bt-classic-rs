@@ -1,6 +1,6 @@
 //! Fixed-point SBC encoder.
 
-use crate::config::{AllocationMethod, Config, MAX_FRAME_LEN, Subbands};
+use crate::config::{AllocationMethod, Config, MAX_FRAME_LEN, SBC_SYNC_WORD, Subbands};
 use crate::crc::Crc8;
 use crate::error::Error;
 use crate::tables::{
@@ -8,7 +8,7 @@ use crate::tables::{
 };
 
 /// The SBC frame sync word.
-pub const SYNC_WORD: u8 = 0x9C;
+pub const SYNC_WORD: u8 = SBC_SYNC_WORD;
 
 const X_BUFFER_SIZE: usize = 328;
 const SCALE_OUT_BITS: u32 = 15;
@@ -27,26 +27,41 @@ pub struct Encoder {
     sample: [[[i32; 8]; 2]; 16],
     scale_factor: [[u8; 8]; 2],
     bits: [[i32; 8]; 2],
+    // Analysis constants alternate odd/even with every block. Standard SBC
+    // block counts are multiples of four, so a frame always starts on the odd
+    // set and this stays true. mSBC uses fifteen blocks, which toggles the
+    // parity once per frame, so it has to persist across frames.
+    analysis_odd: bool,
 }
 
 impl Encoder {
     /// Creates an encoder for `config`.
     pub fn new(config: Config) -> Result<Self, Error> {
         config.validate()?;
+        Ok(Self::from_config(config))
+    }
+
+    /// Creates an encoder for the fixed mSBC configuration.
+    pub(crate) fn new_msbc() -> Self {
+        Self::from_config(Config::msbc())
+    }
+
+    fn from_config(config: Config) -> Self {
         let mut x = [[0i16; X_BUFFER_SIZE]; 2];
         let position = (X_BUFFER_SIZE - config.subbands.count() * 9) & !7;
         // The C reference initializes its history to zero; keep that explicit.
         for channel in &mut x {
             channel.fill(0);
         }
-        Ok(Self {
+        Self {
             config,
             x,
             position,
             sample: [[[0; 8]; 2]; 16],
             scale_factor: [[0; 8]; 2],
             bits: [[0; 8]; 2],
-        })
+            analysis_odd: true,
+        }
     }
 
     /// Returns the encoder configuration.
@@ -62,6 +77,18 @@ impl Encoder {
     /// Returns the number of interleaved PCM samples consumed by one frame.
     pub const fn pcm_samples(&self) -> usize {
         self.config.pcm_samples()
+    }
+
+    /// Resets the analysis-filter history.
+    pub fn reset(&mut self) {
+        for channel in &mut self.x {
+            channel.fill(0);
+        }
+        self.position = (X_BUFFER_SIZE - self.config.subbands.count() * 9) & !7;
+        self.sample = [[[0; 8]; 2]; 16];
+        self.scale_factor = [[0; 8]; 2];
+        self.bits = [[0; 8]; 2];
+        self.analysis_odd = true;
     }
 
     /// Encodes one frame from interleaved PCM samples.
@@ -92,9 +119,9 @@ impl Encoder {
         self.calculate_bits();
 
         let header = self.config.header_octet();
-        let bitpool = self.config.bitpool;
+        let bitpool = self.config.header_bitpool();
         out[..frame_len].fill(0);
-        out[0] = SYNC_WORD;
+        out[0] = self.config.sync_word();
         out[1] = header;
         out[2] = bitpool;
 
@@ -258,29 +285,66 @@ impl Encoder {
     fn analyze(&mut self) {
         let channels = self.config.channels();
         let blocks = self.config.blocks.count();
+        // mSBC alone uses a block count that is not a multiple of four. Its
+        // analysis parity carries across the frame boundary, mirroring the
+        // reference encoder's one-block-at-a-time path.
+        let per_block = blocks % 4 != 0;
         match self.config.subbands {
             Subbands::Four => {
                 for ch in 0..channels {
-                    let mut x = self.position as isize - 16 + (blocks * 4) as isize;
-                    let mut blk = 0;
-                    while blk < blocks {
-                        self.analyze_4b_4s(ch, x, blk);
-                        x -= 16;
-                        blk += 4;
+                    if per_block {
+                        let mut x = self.position as isize - 4 + (blocks * 4) as isize;
+                        let mut odd = self.analysis_odd;
+                        for blk in 0..blocks {
+                            let constants = if odd {
+                                &ANALYSIS_4_ODD
+                            } else {
+                                &ANALYSIS_4_EVEN
+                            };
+                            self.analyze_4(ch, x, blk, constants);
+                            odd = !odd;
+                            x -= 4;
+                        }
+                    } else {
+                        let mut x = self.position as isize - 16 + (blocks * 4) as isize;
+                        let mut blk = 0;
+                        while blk < blocks {
+                            self.analyze_4b_4s(ch, x, blk);
+                            x -= 16;
+                            blk += 4;
+                        }
                     }
                 }
             }
             Subbands::Eight => {
                 for ch in 0..channels {
-                    let mut x = self.position as isize - 32 + (blocks * 8) as isize;
-                    let mut blk = 0;
-                    while blk < blocks {
-                        self.analyze_4b_8s(ch, x, blk);
-                        x -= 32;
-                        blk += 4;
+                    if per_block {
+                        let mut x = self.position as isize - 8 + (blocks * 8) as isize;
+                        let mut odd = self.analysis_odd;
+                        for blk in 0..blocks {
+                            let constants = if odd {
+                                &ANALYSIS_8_ODD
+                            } else {
+                                &ANALYSIS_8_EVEN
+                            };
+                            self.analyze_8(ch, x, blk, constants);
+                            odd = !odd;
+                            x -= 8;
+                        }
+                    } else {
+                        let mut x = self.position as isize - 32 + (blocks * 8) as isize;
+                        let mut blk = 0;
+                        while blk < blocks {
+                            self.analyze_4b_8s(ch, x, blk);
+                            x -= 32;
+                            blk += 4;
+                        }
                     }
                 }
             }
+        }
+        if per_block && blocks % 2 != 0 {
+            self.analysis_odd = !self.analysis_odd;
         }
     }
 

@@ -51,6 +51,7 @@ bt-classic-test-vectors/
     ├── sdp_server.jsonl        # server exchanges including continuation
     ├── avdtp.jsonl             # signaling, capabilities, bodies, SEP info
     ├── sbc.jsonl               # capabilities, configurations, frames, PCM
+    ├── msbc.jsonl              # mSBC frame encoding and H2 packet decoding
     ├── rtp.jsonl               # RTP headers and A2DP media payloads
     └── a2dp_sdp.jsonl          # Audio Source/Sink SDP records
 ```
@@ -62,7 +63,8 @@ from `bt-classic-tests`; the server exchanges run as a unit test in
 `bt-classic-tests/tests/golden_avdtp.rs` against the public
 `bt-classic-a2dp::avdtp` codecs. SBC vectors run from
 `bt-classic-tests/tests/golden_sbc.rs` against the public `bt-classic-sbc`
-capability, configuration, and decoder APIs.
+capability, configuration, and decoder APIs. mSBC vectors run from the same test
+file against `MsbcEncoder` and `MsbcDecoder`.
 
 ## Vector format
 
@@ -297,7 +299,9 @@ masks, an inverted bitpool range, and values outside 2-53.
 describe a configuration. `outcome: "valid"` requires `frame_len`, which must
 match the A2DP frame-length formula. `outcome: "invalid"` requires a
 configuration the codec rejects (bitpool outside 2-53, unsupported block or
-subband count, or an oversized frame).
+subband count, or an oversized frame). The fixed mSBC configuration is written
+as `blocks: 15` with 16 kHz, mono, 8 subbands, loudness allocation, and bitpool
+26; every other 15-block combination is invalid.
 
 ### `sbc_frame_decode`
 
@@ -307,6 +311,25 @@ samples produced by an independent decoder for the whole sequence. The test
 decodes each frame through `Decoder::frame_len` and compares every sample.
 `outcome: "bad_crc"` means the header CRC is wrong; `outcome: "malformed"`
 covers a missing sync word, a truncated frame, and an invalid header.
+
+### `msbc_frame_encode`
+
+`pcm` is a whole number of 120-sample blocks of 16 kHz mono PCM. `frames` is the
+concatenated raw 57-octet mSBC output, committed from an independent FFmpeg
+encoder for exactly that PCM. Every frame starts with `AD 00 00`. The test
+encodes `pcm` frame by frame with `MsbcEncoder` and requires byte-for-byte
+equality with `frames`, which also covers the odd/even analysis-state carry
+across consecutive frames.
+
+### `msbc_packet_decode`
+
+`bytes` is one or more fixed 60-octet HFP H2 packets: `01`, the H2 sequence
+octet, the 57-octet SBC frame, and a zero pad octet. `expect` carries the
+interleaved `pcm` from an independent FFmpeg decode of the raw frames, the H2
+`sequences`, and the number of `lost` packets before each one. The test decodes
+every packet with `MsbcDecoder` and compares the PCM, sequence, and gap
+metadata. The loader validates the H2 checksum bits, the `AD 00 00` frame
+header, the pad octet, and the reported loss counts.
 
 ### `rtp_header_encode` and `rtp_media_packet`
 
@@ -338,7 +361,7 @@ test validates the static records in `bt-classic-a2dp::sdp`.
    cargo test -p bt-classic-tests --test golden_hci --test golden_eir --test golden_l2cap --test golden_sdp --test golden_avdtp --test golden_sbc --test golden_a2dp
    cargo test -p bt-classic-core --lib
    cargo test -p bt-classic-a2dp --lib
-   cargo test -p bt-classic-sbc --lib --test codec
+   cargo test -p bt-classic-sbc --lib --test codec --test ffmpeg
    ```
 
 Adding a new `hci::Command` or `hci::HciEvent` variant fails the coverage tests
@@ -356,8 +379,9 @@ fake controller and compares complete outgoing PDUs. `golden_sdp.rs` covers the
 public data-element and PDU codecs; `sdp::server`'s unit test covers the
 server's exact responses, including continuation. `golden_avdtp.rs` exercises
 the AVDTP signaling, capability, body, and SEP-information codecs.
-`golden_sbc.rs` exercises capability decoding, configuration validation, and
-frame decoding; the expected PCM comes from an independent FFmpeg decoder. The
-crate itself does not depend on `bt-classic-core`, `bt-classic-a2dp`, or
+`golden_sbc.rs` exercises capability decoding, configuration validation, frame
+decoding, mSBC frame encoding, and H2 packet decoding; the expected PCM and
+encoded mSBC frames come from an independent FFmpeg encoder/decoder. The crate
+itself does not depend on `bt-classic-core`, `bt-classic-a2dp`, or
 `bt-classic-sbc`, so the corpus cannot accidentally call the implementation to
 produce expected values.
