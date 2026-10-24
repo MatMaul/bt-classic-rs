@@ -469,6 +469,7 @@ enum TxContext {
     Suspend {
         seid: u8,
     },
+    DelayReporting,
 }
 
 #[derive(Clone, Copy)]
@@ -984,6 +985,29 @@ impl Session {
             SignalId::Suspend,
             TxContext::Suspend { seid },
             Body::Seid(seid),
+        )
+    }
+
+    /// Reports the sink latency to the peer, in tenths of a millisecond.
+    ///
+    /// The ACP SEID is the peer's stream endpoint. This succeeds only when the
+    /// negotiated stream capabilities include Delay Reporting.
+    pub fn report_delay(&mut self, now: Instant, delay: u16) -> Result<(), Error> {
+        let Some(stream) = self.stream else {
+            return Err(Error::UnexpectedState);
+        };
+        if !stream
+            .capabilities
+            .contains_category(category::DELAY_REPORTING)
+        {
+            return Err(Error::Unsupported);
+        }
+        let acp_seid = stream.remote_seid;
+        self.send_command(
+            now,
+            SignalId::DelayReporting,
+            TxContext::DelayReporting,
+            Body::Delay { acp_seid, delay },
         )
     }
 
@@ -2050,6 +2074,7 @@ impl Session {
             (TxContext::Start { seid }, Body::Empty) => self.handle_start_response(seid),
             (TxContext::Close { seid }, Body::Empty) => self.handle_close_response(seid),
             (TxContext::Suspend { seid }, Body::Empty) => self.handle_suspend_response(seid),
+            (TxContext::DelayReporting, Body::Empty) => Ok(()),
             (_, _) => self.protocol_failure(ProtocolError::BadLength),
         }
     }

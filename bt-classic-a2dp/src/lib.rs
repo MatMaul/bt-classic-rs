@@ -50,7 +50,10 @@ pub use bt_classic_sbc as codec;
 pub use error::Error;
 /// Alias for [`Error`] using the name from the implementation plan.
 pub type A2dpError = Error;
-pub use profile::{A2dpAction, A2dpEvent, A2dpInput, Codec, CodecConfig, MAX_EVENTS, MediaTx};
+pub use profile::{
+    A2dpAction, A2dpEvent, A2dpInput, Codec, CodecConfig, MAX_EVENTS, MAX_SBC_CAPABILITIES_LEN,
+    MediaTx,
+};
 pub use sdp::{A2DP_RECORDS, AUDIO_SINK_RECORD, AUDIO_SOURCE_RECORD, RecordInfo};
 pub use sink::{A2dpSink, DefaultSink, SinkConfig, SinkState, SinkStats};
 pub use source::{A2dpSource, DefaultSource, SourceConfig, SourceState};

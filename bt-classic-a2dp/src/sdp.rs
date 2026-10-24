@@ -114,15 +114,14 @@ static SINK_CLASS_IDS: [Value<'static>; 2] = [
     Value::Uuid(A2DP_PROFILE),
 ];
 
-static L2CAP_PROTOCOL: [Value<'static>; 2] = [
-    Value::Uuid(well_known::L2CAP),
-    Value::Uint(AVDTP_PSM as u64),
-];
+// The L2CAP PSM and AVDTP version are 16-bit protocol parameters. They must
+// keep a fixed width even when their value fits in one octet, because strict
+// SDP clients (for example BTstack's) read them with a 16-bit accessor.
+static L2CAP_PROTOCOL: [Value<'static>; 2] =
+    [Value::Uuid(well_known::L2CAP), Value::Uint16(AVDTP_PSM)];
 
-static AVDTP_PROTOCOL_DESCRIPTOR: [Value<'static>; 2] = [
-    Value::Uuid(AVDTP_PROTOCOL),
-    Value::Uint(AVDTP_VERSION as u64),
-];
+static AVDTP_PROTOCOL_DESCRIPTOR: [Value<'static>; 2] =
+    [Value::Uuid(AVDTP_PROTOCOL), Value::Uint16(AVDTP_VERSION)];
 
 static PROTOCOL_DESCRIPTORS: [Value<'static>; 2] = [
     Value::Sequence(&L2CAP_PROTOCOL),
@@ -131,7 +130,7 @@ static PROTOCOL_DESCRIPTORS: [Value<'static>; 2] = [
 
 static PROFILE_DESCRIPTOR: [Value<'static>; 2] = [
     Value::Uuid(A2DP_PROFILE),
-    Value::Uint(A2DP_PROFILE_VERSION as u64),
+    Value::Uint16(A2DP_PROFILE_VERSION),
 ];
 
 static PROFILE_DESCRIPTORS: [Value<'static>; 1] = [Value::Sequence(&PROFILE_DESCRIPTOR)];
@@ -165,7 +164,7 @@ static SOURCE_ATTRIBUTES: [Attribute; 7] = [
     },
     Attribute {
         id: SUPPORTED_FEATURES,
-        value: Value::Uint(source_features::DEFAULT as u64),
+        value: Value::Uint16(source_features::DEFAULT),
     },
 ];
 
@@ -196,7 +195,7 @@ static SINK_ATTRIBUTES: [Attribute; 7] = [
     },
     Attribute {
         id: SUPPORTED_FEATURES,
-        value: Value::Uint(sink_features::DEFAULT as u64),
+        value: Value::Uint16(sink_features::DEFAULT),
     },
 ];
 
@@ -379,6 +378,7 @@ pub fn inspect_record(record: &ServiceRecord) -> Result<RecordInfo, Error> {
                             .get(1)
                             .and_then(|value| match value {
                                 Value::Uint(version) => u16::try_from(*version).ok(),
+                                Value::Uint16(version) => Some(*version),
                                 _ => None,
                             })
                             .unwrap_or(0);
@@ -401,17 +401,18 @@ pub fn inspect_record(record: &ServiceRecord) -> Result<RecordInfo, Error> {
                             .get(1)
                             .and_then(|value| match value {
                                 Value::Uint(psm) => u16::try_from(*psm).ok(),
+                                Value::Uint16(psm) => Some(*psm),
                                 _ => None,
                             })
                             .unwrap_or(0);
                     }
                 }
             }
-            SUPPORTED_FEATURES => {
-                if let Value::Uint(features) = attribute.value {
-                    info.features = u16::try_from(features).unwrap_or(0);
-                }
-            }
+            SUPPORTED_FEATURES => match attribute.value {
+                Value::Uint(features) => info.features = u16::try_from(features).unwrap_or(0),
+                Value::Uint16(features) => info.features = features,
+                _ => {}
+            },
             _ => {}
         }
     }
@@ -439,6 +440,14 @@ pub fn sbc_capability(capabilities: &[u8]) -> Result<&[u8], Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn avdtp_psm_uses_a_fixed_16_bit_encoding() {
+        let mut bytes = [0u8; 8];
+        let len = L2CAP_PROTOCOL[1].encode(&mut bytes).unwrap();
+        assert_eq!(len, 3);
+        assert_eq!(&bytes[..len], &[0x09, 0x00, 0x19]);
+    }
 
     #[test]
     fn default_records_are_valid() {

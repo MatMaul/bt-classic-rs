@@ -950,3 +950,21 @@ fn disconnect_during_streaming_is_clean() {
     );
     let _ = channel;
 }
+
+#[test]
+fn sink_reports_delay_to_the_source() {
+    let mut harness = Harness::new();
+    harness.setup();
+
+    let now = harness.pair.now;
+    harness.sink.report_delay(now, 150).unwrap();
+    harness.drive();
+
+    assert_eq!(harness.source.last_delay(), 150);
+    assert!(
+        harness
+            .source_events
+            .iter()
+            .any(|event| matches!(event, A2dpEvent::DelayReported { delay: 150, .. }))
+    );
+}

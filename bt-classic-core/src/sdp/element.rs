@@ -85,6 +85,11 @@ pub enum Value<'a> {
     Nil,
     /// Unsigned integer. The smallest valid width is used.
     Uint(u64),
+    /// Unsigned integer encoded as exactly 16 bits.
+    ///
+    /// Use this for attributes whose size is fixed by a profile, such as an
+    /// L2CAP PSM or a 16-bit protocol/profile version.
+    Uint16(u16),
     /// Signed integer. The smallest valid width is used.
     Int(i64),
     /// UUID.
@@ -107,6 +112,7 @@ impl Value<'_> {
         match self {
             Self::Nil => 1,
             Self::Uint(value) => 1 + uint_width(*value),
+            Self::Uint16(_) => 3,
             Self::Int(value) => 1 + int_width(*value),
             Self::Uuid(uuid) => 1 + uuid.compact_len(),
             Self::Text(text) | Self::Url(text) => variable_header_len(text.len()) + text.len(),
@@ -137,6 +143,11 @@ impl Value<'_> {
                 out[0] = (ElementType::Uint.descriptor() << 3) | size;
                 out[1..1 + width].copy_from_slice(&value.to_be_bytes()[8 - width..]);
                 Ok(1 + width)
+            }
+            Self::Uint16(value) => {
+                out[0] = (ElementType::Uint.descriptor() << 3) | width_size_index(2);
+                out[1..3].copy_from_slice(&value.to_be_bytes());
+                Ok(3)
             }
             Self::Int(value) => {
                 let width = int_width(*value);
@@ -608,6 +619,19 @@ mod tests {
             assert_eq!(element.as_uint(), Some(value));
             assert_eq!(element.encoded_len(), len);
         }
+    }
+
+    #[test]
+    fn uint16_is_always_two_bytes() {
+        let mut buffer = [0u8; 4];
+        let len = Value::Uint16(0x19).encode(&mut buffer).unwrap();
+        assert_eq!(len, 3);
+        assert_eq!(&buffer[..len], &[0x09, 0x00, 0x19]);
+        let (element, used) = Element::decode(&buffer[..len]).unwrap();
+        assert_eq!(used, len);
+        assert_eq!(element.element_type(), ElementType::Uint);
+        assert_eq!(element.value_len(), 2);
+        assert_eq!(element.as_uint(), Some(0x19));
     }
 
     #[test]

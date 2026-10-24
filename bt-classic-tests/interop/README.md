@@ -53,9 +53,10 @@ Scenarios:
 - `stream`: stream until the requested number of RTP packets.
 - `lifecycle`: record Start/Suspend/Close from our source.
 - `acceptor`: wait for our sink to discover, configure, and start the stream.
-  This is the reverse-direction test, because BTstack's SDP client currently
-  rejects the one-byte AVDTP PSM encoding used by `bt-classic-core`; see the
-  module documentation in `../tests/interop_btstack.rs`.
+  This is the reverse-direction test: our sink drives SDP and AVDTP while the
+  BTstack source accepts. The fixed-width 16-bit AVDTP PSM in our SDP record is
+  what makes BTstack's SDP client accept the record; there is currently no
+  BTstack-initiated peer scenario in the suite.
 
 `--role ertm` runs a raw L2CAP Enhanced Retransmission Mode server instead of
 an A2DP profile. It registers a private PSM, accepts our outbound ERTM channel,

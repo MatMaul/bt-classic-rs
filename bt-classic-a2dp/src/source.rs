@@ -8,8 +8,8 @@ use heapless::Deque;
 use crate::avdtp::{self, MediaType, SepType, Session, SessionConfig};
 use crate::error::Error;
 use crate::profile::{
-    A2dpAction, A2dpEvent, A2dpInput, CodecConfig, MAX_EVENTS, MediaTx, SdpDiscovery,
-    encode_sbc_capabilities,
+    A2dpAction, A2dpEvent, A2dpInput, CodecConfig, MAX_EVENTS, MAX_SBC_CAPABILITIES_LEN, MediaTx,
+    SdpDiscovery, encode_sbc_capabilities,
 };
 use crate::rtp;
 
@@ -170,8 +170,9 @@ impl<const PCM_SAMPLES: usize, const MEDIA_LEN: usize> A2dpSource<PCM_SAMPLES, M
             events: Deque::new(),
             events_dropped: 0,
         };
-        let mut capabilities = [0u8; 10];
-        let len = encode_sbc_capabilities(&source.config.local_capabilities, &mut capabilities)?;
+        let mut capabilities = [0u8; MAX_SBC_CAPABILITIES_LEN];
+        let len =
+            encode_sbc_capabilities(&source.config.local_capabilities, true, &mut capabilities)?;
         source.local_seid = source
             .avdtp
             .add_audio_sep(SepType::Source, &capabilities[..len])?;
@@ -206,6 +207,12 @@ impl<const PCM_SAMPLES: usize, const MEDIA_LEN: usize> A2dpSource<PCM_SAMPLES, M
     /// Returns the next RTP timestamp.
     pub const fn timestamp(&self) -> u32 {
         self.timestamp
+    }
+
+    /// Returns the most recently reported sink delay, in tenths of a
+    /// millisecond.
+    pub const fn last_delay(&self) -> u16 {
+        self.avdtp.last_delay()
     }
 
     /// Returns the AVDTP session for advanced use.
@@ -349,6 +356,7 @@ impl<const PCM_SAMPLES: usize, const MEDIA_LEN: usize> A2dpSource<PCM_SAMPLES, M
         }
         let codec = self.codec?;
         let frame_samples = codec.pcm_samples();
+        let samples_per_frame = codec.sbc.pcm_frames() as u32;
         let frame_len = codec.sbc.frame_len();
         let sample_rate = codec.sample_rate();
         let available = self.pcm.len() / frame_samples;
@@ -378,7 +386,7 @@ impl<const PCM_SAMPLES: usize, const MEDIA_LEN: usize> A2dpSource<PCM_SAMPLES, M
                     });
                 }
             }
-            self.next_packet = Some(self.advance_deadline(1, sample_rate));
+            self.next_packet = Some(self.advance_deadline(1, samples_per_frame, sample_rate));
             return None;
         }
 
@@ -423,9 +431,9 @@ impl<const PCM_SAMPLES: usize, const MEDIA_LEN: usize> A2dpSource<PCM_SAMPLES, M
         self.sequence = self.sequence.wrapping_add(1);
         self.timestamp = self
             .timestamp
-            .wrapping_add(rtp::TIMESTAMP_STEP * frames as u32);
+            .wrapping_add(samples_per_frame * frames as u32);
         self.marker = false;
-        self.next_packet = Some(self.advance_deadline(frames, sample_rate));
+        self.next_packet = Some(self.advance_deadline(frames, samples_per_frame, sample_rate));
 
         Some(MediaTx {
             cid,
@@ -704,6 +712,11 @@ impl<const PCM_SAMPLES: usize, const MEDIA_LEN: usize> A2dpSource<PCM_SAMPLES, M
                     self.emit(A2dpEvent::Suspended { handle });
                 }
             }
+            avdtp::Event::DelayReported { delay } => {
+                if let Some(handle) = self.handle {
+                    self.emit(A2dpEvent::DelayReported { handle, delay });
+                }
+            }
             avdtp::Event::Closed { .. } | avdtp::Event::Aborted { .. } => self.stop_stream(),
             avdtp::Event::SignalingClosed { .. } => {
                 self.initiated = false;
@@ -773,9 +786,12 @@ impl<const PCM_SAMPLES: usize, const MEDIA_LEN: usize> A2dpSource<PCM_SAMPLES, M
                 .intersect(&remote_capabilities)?;
             let config = common.select(&self.config.preferences)?;
             let encoder = Encoder::new(config)?;
-            let mut capabilities = [0u8; 10];
+            let delay_reporting =
+                remote.contains_category(crate::avdtp::signal::category::DELAY_REPORTING);
+            let mut capabilities = [0u8; MAX_SBC_CAPABILITIES_LEN];
             let len = encode_sbc_capabilities(
                 &bt_classic_sbc::Capabilities::from_config(config),
+                delay_reporting,
                 &mut capabilities,
             )?;
             self.avdtp
@@ -849,8 +865,8 @@ impl<const PCM_SAMPLES: usize, const MEDIA_LEN: usize> A2dpSource<PCM_SAMPLES, M
         self.state = SourceState::Idle;
     }
 
-    fn advance_deadline(&self, frames: usize, sample_rate: u32) -> Instant {
-        let duration = packet_duration(frames, sample_rate);
+    fn advance_deadline(&self, frames: usize, samples_per_frame: u32, sample_rate: u32) -> Instant {
+        let duration = packet_duration(frames, samples_per_frame, sample_rate);
         let base = self.next_packet.unwrap_or(self.now);
         let next = base.wrapping_add(duration);
         let late = duration.as_micros().saturating_mul(2);
@@ -872,8 +888,8 @@ impl<const PCM_SAMPLES: usize, const MEDIA_LEN: usize> A2dpSource<PCM_SAMPLES, M
     }
 }
 
-fn packet_duration(frames: usize, sample_rate: u32) -> Duration {
-    let samples = (frames * rtp::TIMESTAMP_STEP as usize) as u64;
+fn packet_duration(frames: usize, samples_per_frame: u32, sample_rate: u32) -> Duration {
+    let samples = (frames as u64).saturating_mul(u64::from(samples_per_frame));
     Duration::from_micros(samples.saturating_mul(1_000_000) / u64::from(sample_rate.max(1)))
 }
 
@@ -925,15 +941,26 @@ mod tests {
         source.next_packet = Some(Instant::from_micros(10_000));
         source.now = Instant::from_micros(5_000);
         assert_eq!(
-            source.advance_deadline(1, 44_100),
+            source.advance_deadline(1, 128, 44_100),
             Instant::from_micros(10_000 + 2_902)
         );
 
         source.next_packet = Some(Instant::from_micros(1_000));
         source.now = Instant::from_micros(100_000);
         assert_eq!(
-            source.advance_deadline(1, 44_100),
+            source.advance_deadline(1, 128, 44_100),
             Instant::from_micros(100_000 + 2_902)
+        );
+    }
+
+    #[test]
+    fn pacing_uses_the_negotiated_samples_per_frame() {
+        let mut source = A2dpSource::<8, 128>::new(SourceConfig::default()).unwrap();
+        source.next_packet = Some(Instant::ZERO);
+        // 16 blocks × 4 subbands = 64 samples per frame at 44.1 kHz.
+        assert_eq!(
+            source.advance_deadline(1, 64, 44_100),
+            Instant::from_micros(1_451)
         );
     }
 

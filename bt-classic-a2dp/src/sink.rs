@@ -8,8 +8,8 @@ use heapless::Deque;
 use crate::avdtp::{self, MediaType, SepType, Session, SessionConfig};
 use crate::error::Error;
 use crate::profile::{
-    A2dpAction, A2dpEvent, A2dpInput, CodecConfig, MAX_EVENTS, SdpDiscovery,
-    encode_sbc_capabilities,
+    A2dpAction, A2dpEvent, A2dpInput, CodecConfig, MAX_EVENTS, MAX_SBC_CAPABILITIES_LEN,
+    SdpDiscovery, encode_sbc_capabilities,
 };
 use crate::rtp;
 
@@ -17,7 +17,11 @@ use crate::rtp;
 pub const DEFAULT_PCM_SAMPLES: usize = 8192;
 
 /// The default reordering window, in RTP timestamp units.
-pub const DEFAULT_JITTER_TARGET: u32 = rtp::TIMESTAMP_STEP * 8;
+///
+/// This is eight 16-block/8-subband frames, or about 23 ms at 44.1 kHz. It is
+/// a configuration default, not a derived codec property; callers can scale it
+/// for other SBC configurations.
+pub const DEFAULT_JITTER_TARGET: u32 = 128 * 8;
 
 /// The sink stream state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -170,8 +174,9 @@ impl<const PCM_SAMPLES: usize> A2dpSink<PCM_SAMPLES> {
             events: Deque::new(),
             events_dropped: 0,
         };
-        let mut capabilities = [0u8; 10];
-        let len = encode_sbc_capabilities(&sink.config.local_capabilities, &mut capabilities)?;
+        let mut capabilities = [0u8; MAX_SBC_CAPABILITIES_LEN];
+        let len =
+            encode_sbc_capabilities(&sink.config.local_capabilities, true, &mut capabilities)?;
         sink.local_seid = sink
             .avdtp
             .add_audio_sep(SepType::Sink, &capabilities[..len])?;
@@ -221,6 +226,18 @@ impl<const PCM_SAMPLES: usize> A2dpSink<PCM_SAMPLES> {
             SinkState::WaitingForLink
         };
         Ok(())
+    }
+
+    /// Reports the sink's current audio delay to the source, in tenths of a
+    /// millisecond.
+    ///
+    /// This requires Delay Reporting to have been negotiated for the active
+    /// stream; otherwise [`Error::Unsupported`] is returned. A report is a
+    /// normal AVDTP transaction, so [`Error::WouldBlock`] means another
+    /// signaling command is outstanding and the caller should retry later.
+    pub fn report_delay(&mut self, now: Instant, delay: u16) -> Result<(), Error> {
+        self.now = now;
+        self.avdtp.report_delay(now, delay)
     }
 
     /// Connects to a peer that provides an Audio Source service.
@@ -582,6 +599,11 @@ impl<const PCM_SAMPLES: usize> A2dpSink<PCM_SAMPLES> {
                     self.emit(A2dpEvent::Suspended { handle });
                 }
             }
+            avdtp::Event::DelayReported { delay } => {
+                if let Some(handle) = self.handle {
+                    self.emit(A2dpEvent::DelayReported { handle, delay });
+                }
+            }
             avdtp::Event::Closed { .. } | avdtp::Event::Aborted { .. } => {
                 self.stop_stream();
                 self.state = if self.listening {
@@ -659,9 +681,12 @@ impl<const PCM_SAMPLES: usize> A2dpSink<PCM_SAMPLES> {
                 .local_capabilities
                 .intersect(&remote_capabilities)?;
             let config = common.select(&self.config.preferences)?;
-            let mut capabilities = [0u8; 10];
+            let delay_reporting =
+                remote.contains_category(crate::avdtp::signal::category::DELAY_REPORTING);
+            let mut capabilities = [0u8; MAX_SBC_CAPABILITIES_LEN];
             let len = encode_sbc_capabilities(
                 &bt_classic_sbc::Capabilities::from_config(config),
+                delay_reporting,
                 &mut capabilities,
             )?;
             self.avdtp
@@ -740,7 +765,14 @@ impl<const PCM_SAMPLES: usize> A2dpSink<PCM_SAMPLES> {
             self.ssrc = Some(packet.header.ssrc);
         }
 
-        let (accepted, lost, reordered) = self.classify(&packet.header, payload.frame_count);
+        let Some(codec) = self.codec else {
+            return;
+        };
+        let (accepted, lost, reordered) = self.classify(
+            &packet.header,
+            payload.frame_count,
+            codec.sbc.pcm_frames() as u32,
+        );
         if !accepted {
             self.stats.late = self.stats.late.saturating_add(1);
             return;
@@ -749,9 +781,6 @@ impl<const PCM_SAMPLES: usize> A2dpSink<PCM_SAMPLES> {
             self.stats.reordered = self.stats.reordered.saturating_add(1);
         }
 
-        let Some(codec) = self.codec else {
-            return;
-        };
         let Some(decoder) = self.decoder.as_mut() else {
             return;
         };
@@ -814,8 +843,14 @@ impl<const PCM_SAMPLES: usize> A2dpSink<PCM_SAMPLES> {
     /// Validates sequence and timestamp ordering.
     ///
     /// Returns `(accepted, lost_frames, reordered)`.
-    fn classify(&mut self, header: &rtp::Header, frame_count: u8) -> (bool, u16, bool) {
-        let span = u32::from(frame_count) * rtp::TIMESTAMP_STEP;
+    fn classify(
+        &mut self,
+        header: &rtp::Header,
+        frame_count: u8,
+        samples_per_frame: u32,
+    ) -> (bool, u16, bool) {
+        let samples_per_frame = samples_per_frame.max(1);
+        let span = u32::from(frame_count) * samples_per_frame;
 
         if !self.have_sequence {
             self.have_sequence = true;
@@ -853,7 +888,7 @@ impl<const PCM_SAMPLES: usize> A2dpSink<PCM_SAMPLES> {
             return (false, 0, false);
         }
         if !reordered && delta > 0 {
-            let timestamp_lost = (delta as u32 / rtp::TIMESTAMP_STEP)
+            let timestamp_lost = (delta as u32 / samples_per_frame)
                 .saturating_sub(1)
                 .min(u32::from(u16::MAX)) as u16;
             lost = lost.max(timestamp_lost);
@@ -1049,60 +1084,66 @@ mod tests {
     #[test]
     fn sequence_window_detects_duplicates_and_reordering() {
         let mut sink = A2dpSink::<16>::new(SinkConfig::default()).unwrap();
-        assert_eq!(sink.classify(&header(10, 0), 1), (true, 0, false));
-        assert_eq!(sink.classify(&header(11, 128), 1), (true, 0, false));
-        assert_eq!(sink.classify(&header(11, 128), 1), (false, 0, false));
-        assert_eq!(sink.classify(&header(10, 0), 1), (false, 0, false));
-        assert_eq!(sink.classify(&header(9, 0), 1), (true, 0, true));
-        assert_eq!(sink.classify(&header(13, 384), 1), (true, 1, false));
+        assert_eq!(sink.classify(&header(10, 0), 1, 128), (true, 0, false));
+        assert_eq!(sink.classify(&header(11, 128), 1, 128), (true, 0, false));
+        assert_eq!(sink.classify(&header(11, 128), 1, 128), (false, 0, false));
+        assert_eq!(sink.classify(&header(10, 0), 1, 128), (false, 0, false));
+        assert_eq!(sink.classify(&header(9, 0), 1, 128), (true, 0, true));
+        assert_eq!(sink.classify(&header(13, 384), 1, 128), (true, 1, false));
     }
 
     #[test]
     fn late_packets_outside_the_jitter_window_are_dropped() {
         let mut sink = A2dpSink::<16>::new(SinkConfig::default()).unwrap();
-        assert_eq!(sink.classify(&header(100, 0), 1), (true, 0, false));
+        assert_eq!(sink.classify(&header(100, 0), 1, 128), (true, 0, false));
         assert_eq!(
             sink.classify(
-                &header(
-                    99,
-                    0u32.wrapping_sub(DEFAULT_JITTER_TARGET + rtp::TIMESTAMP_STEP)
-                ),
-                1
+                &header(99, 0u32.wrapping_sub(DEFAULT_JITTER_TARGET + 128)),
+                1,
+                128
             ),
             (false, 0, false),
             "a timestamp far behind the window is dropped"
         );
-        assert_eq!(sink.classify(&header(101, 128), 1), (true, 0, false));
+        assert_eq!(sink.classify(&header(101, 128), 1, 128), (true, 0, false));
     }
 
     #[test]
     fn sequence_and_timestamp_wrap_are_accepted() {
         let mut sink = A2dpSink::<16>::new(SinkConfig::default()).unwrap();
         assert_eq!(
-            sink.classify(&header(65534, u32::MAX - 128), 1),
+            sink.classify(&header(65534, u32::MAX - 128), 1, 128),
             (true, 0, false)
         );
-        assert_eq!(sink.classify(&header(65535, u32::MAX), 1), (true, 0, false));
-        assert_eq!(sink.classify(&header(0, 0), 1), (true, 0, false));
-        assert_eq!(sink.classify(&header(1, 128), 1), (true, 0, false));
+        assert_eq!(
+            sink.classify(&header(65535, u32::MAX), 1, 128),
+            (true, 0, false)
+        );
+        assert_eq!(sink.classify(&header(0, 0), 1, 128), (true, 0, false));
+        assert_eq!(sink.classify(&header(1, 128), 1, 128), (true, 0, false));
     }
 
     #[test]
     fn forward_gap_reports_loss() {
         let mut sink = A2dpSink::<16>::new(SinkConfig::default()).unwrap();
-        assert_eq!(sink.classify(&header(1, 0), 1), (true, 0, false));
-        assert_eq!(sink.classify(&header(5, 512), 1), (true, 3, false));
+        assert_eq!(sink.classify(&header(1, 0), 1, 128), (true, 0, false));
+        assert_eq!(sink.classify(&header(5, 512), 1, 128), (true, 3, false));
     }
 
     #[test]
     fn reordered_packets_inside_the_window_are_accepted_once() {
         let mut sink = A2dpSink::<16>::new(SinkConfig::default()).unwrap();
-        assert_eq!(sink.classify(&header(10, 0), 1), (true, 0, false));
-        assert_eq!(sink.classify(&header(12, 256), 1), (true, 1, false));
+        assert_eq!(sink.classify(&header(10, 0), 1, 128), (true, 0, false));
+        assert_eq!(sink.classify(&header(12, 256), 1, 128), (true, 1, false));
         // Sequence 11 was skipped by the forward jump, so it is not marked as
         // seen and may still arrive as a reordered packet.
-        assert_eq!(sink.classify(&header(11, 128), 1), (true, 0, true));
-        assert_eq!(sink.classify(&header(11, 128), 1), (false, 0, false));
+        assert_eq!(sink.classify(&header(11, 128), 1, 128), (true, 0, true));
+        assert_eq!(sink.classify(&header(11, 128), 1, 128), (false, 0, false));
+
+        let mut narrow = A2dpSink::<16>::new(SinkConfig::default()).unwrap();
+        assert_eq!(narrow.classify(&header(1, 0), 1, 64), (true, 0, false));
+        assert_eq!(narrow.classify(&header(2, 64), 1, 64), (true, 0, false));
+        assert_eq!(narrow.classify(&header(4, 192), 1, 64), (true, 1, false));
     }
 
     #[test]

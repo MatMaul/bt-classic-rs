@@ -50,16 +50,16 @@
 //! bit 2, and bit 3, and accepts the Extended Flow Specification option that
 //! bit 3 implies. This is what lets BTstack accept our mandatory-ERTM channel.
 //!
-//! ## Known limitation
+//! ## Reverse-direction coverage
 //!
 //! The reverse direction uses BTstack's passive A2DP source (the acceptor
 //! scenario): our sink discovers the BTstack Audio Source record through SDP
-//! and drives AVDTP. BTstack cannot *initiate* against our sink yet because its
-//! SDP client requires the AVDTP PSM to be encoded as a 16-bit integer
-//! (`de_element_get_uint16`), while `bt-classic-core` currently minimizes
-//! `Value::Uint(0x0019)` to one byte. Bumble accepts the shorter encoding;
-//! BTstack reports `SDP_SERVICE_NOT_FOUND`. That is a real interoperability
-//! finding, not a harness limitation.
+//! and drives AVDTP. BTstack's SDP client requires the AVDTP PSM to be encoded
+//! as a 16-bit integer (`de_element_get_uint16`); `bt-classic-core` now emits
+//! fixed-width 16-bit protocol parameters, so that previous
+//! `SDP_SERVICE_NOT_FOUND` blocker no longer applies. The peer does not
+//! currently expose a BTstack-initiated A2DP scenario, so that path is not
+//! exercised here; the suite drives the acceptor path explicitly.
 
 #![cfg(unix)]
 

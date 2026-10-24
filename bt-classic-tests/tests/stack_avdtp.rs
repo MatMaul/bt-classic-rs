@@ -2,6 +2,7 @@
 
 mod support;
 
+use bt_classic_a2dp::Error;
 use bt_classic_a2dp::avdtp::{
     Action, Event, Input, MediaType, SepType, Session, SessionConfig, StreamState,
 };
@@ -15,8 +16,15 @@ use support::stack::Pair;
 const PSM: u16 = 0x0019;
 
 /// Media Transport + SBC Media Codec (44.1/48 kHz, all channel modes, 16
-/// blocks, 8 subbands, SNR/loudness, bitpool 2..53).
+/// blocks, 8 subbands, SNR/loudness, bitpool 2..53) + Delay Reporting.
 const CAPS: &[u8] = &[
+    0x01, 0x00, // Media Transport
+    0x07, 0x06, 0x00, 0x00, 0x33, 0x27, 0x02, 0x35, // SBC
+    0x08, 0x00, // Delay Reporting
+];
+
+/// The same capabilities without Delay Reporting.
+const CAPS_NO_DELAY: &[u8] = &[
     0x01, 0x00, // Media Transport
     0x07, 0x06, 0x00, 0x00, 0x33, 0x27, 0x02, 0x35, // SBC
 ];
@@ -852,6 +860,41 @@ fn delay_reporting_is_accepted() {
             .any(|event| matches!(event, Event::DelayReported { delay: 200 }))
     );
     let _ = &mut a;
+}
+
+#[test]
+fn delay_reporting_is_sent_by_the_sink() {
+    let (mut pair, mut a, mut b) = setup();
+    connect(&mut pair, &mut a, &mut b);
+    a.discover(pair.now).unwrap();
+    drive(&mut pair, &mut a, &mut b);
+    a.set_configuration(pair.now, 1, 1, CAPS).unwrap();
+    drive(&mut pair, &mut a, &mut b);
+    a.open(pair.now, 1).unwrap();
+    drive(&mut pair, &mut a, &mut b);
+
+    b.report_delay(pair.now, 250).unwrap();
+    drive(&mut pair, &mut a, &mut b);
+    assert_eq!(a.last_delay(), 250);
+    assert!(
+        drain_events(&mut a)
+            .iter()
+            .any(|event| matches!(event, Event::DelayReported { delay: 250 }))
+    );
+}
+
+#[test]
+fn delay_reporting_requires_the_negotiated_capability() {
+    let (mut pair, mut a, mut b) = setup();
+    connect(&mut pair, &mut a, &mut b);
+    a.discover(pair.now).unwrap();
+    drive(&mut pair, &mut a, &mut b);
+    a.set_configuration(pair.now, 1, 1, CAPS_NO_DELAY).unwrap();
+    drive(&mut pair, &mut a, &mut b);
+    a.open(pair.now, 1).unwrap();
+    drive(&mut pair, &mut a, &mut b);
+
+    assert_eq!(b.report_delay(pair.now, 250), Err(Error::Unsupported));
 }
 
 #[test]

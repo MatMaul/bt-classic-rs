@@ -260,8 +260,11 @@ SBC_FRAMES = [
     ),
 ]
 
-# One SBC frame carries 128 PCM samples.
-FRAME_SAMPLES = 128
+# The committed narrowband frames are 44.1 kHz, joint stereo, 16 blocks,
+# 4 subbands, bitpool 41. A 16×4 SBC frame carries 64 PCM samples.
+SBC_BLOCKS = 16
+SBC_SUBBANDS = 4
+NARROW_FRAME_SAMPLES = SBC_BLOCKS * SBC_SUBBANDS
 SAMPLE_RATE = 44100
 PAYLOAD_TYPE = 96
 
@@ -422,6 +425,14 @@ def validate_rtp(packet: MediaPacket, state: dict) -> None:
         state["error"] = f"missing SBC sync word: {packet.payload[1]:02x}"
         return
 
+    # Derive the timestamp step from the SBC frame header instead of assuming
+    # the common 16×8 configuration. header[1] carries the block count in bits
+    # 5:4 and the subband count in bit 0.
+    sbc_header = packet.payload[2] if len(packet.payload) > 2 else 0
+    blocks = 4 * (1 + ((sbc_header >> 4) & 0x03))
+    subbands = 8 if (sbc_header & 0x01) else 4
+    frame_samples = blocks * subbands
+
     if state["last_sequence"] is not None:
         expected_sequence = (state["last_sequence"] + 1) & 0xFFFF
         if packet.sequence_number != expected_sequence:
@@ -430,7 +441,8 @@ def validate_rtp(packet: MediaPacket, state: dict) -> None:
             )
             return
         expected_timestamp = (
-            state["last_timestamp"] + FRAME_SAMPLES * state["last_frames"]
+            state["last_timestamp"]
+            + state["last_frame_samples"] * state["last_frames"]
         ) & 0xFFFFFFFF
         if packet.timestamp != expected_timestamp:
             state["error"] = (
@@ -441,6 +453,7 @@ def validate_rtp(packet: MediaPacket, state: dict) -> None:
     state["last_sequence"] = packet.sequence_number
     state["last_timestamp"] = packet.timestamp
     state["last_frames"] = frames
+    state["last_frame_samples"] = frame_samples
 
 
 def _profile_version(profile_descriptors) -> str:
@@ -566,6 +579,7 @@ def serve_sink(peer_device: Device, args, result: Result):
         "last_sequence": None,
         "last_timestamp": 0,
         "last_frames": 0,
+        "last_frame_samples": 0,
         "valid": True,
         "error": "",
         "streaming": False,
@@ -709,7 +723,7 @@ async def packet_series(start_sequence: int, start_timestamp: int, count: int):
         )
         packet.timestamp_seconds = timestamp / SAMPLE_RATE
         sequence = (sequence + 1) & 0xFFFF
-        timestamp = (timestamp + FRAME_SAMPLES) & 0xFFFFFFFF
+        timestamp = (timestamp + NARROW_FRAME_SAMPLES) & 0xFFFFFFFF
         yield packet
 
 
@@ -775,7 +789,7 @@ async def run_source(peer_device: Device, args, result: Result) -> dict:
         await asyncio.sleep(0.2)
 
         pump = avdtp.MediaPacketPump(
-            packet_series(first, first * FRAME_SAMPLES, second)
+            packet_series(first, first * NARROW_FRAME_SAMPLES, second)
         )
         source.packet_pump = pump
         await stream.start()

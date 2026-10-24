@@ -168,6 +168,13 @@ pub enum A2dpEvent {
         /// ACL connection handle.
         handle: ConnHandle,
     },
+    /// The peer reported its audio delay.
+    DelayReported {
+        /// ACL connection handle.
+        handle: ConnHandle,
+        /// Reported delay in tenths of a millisecond.
+        delay: u16,
+    },
     /// The ACL link disconnected.
     Disconnected {
         /// ACL connection handle.
@@ -563,15 +570,23 @@ impl SdpDiscovery {
     }
 }
 
-/// Encodes a local SBC capability list in AVDTP form.
+/// Maximum encoded length of an SBC capability list, including Delay Reporting.
+pub const MAX_SBC_CAPABILITIES_LEN: usize = 12;
+
+/// Encodes an SBC capability list in AVDTP form.
 ///
 /// The result contains the Media Transport and SBC Media Codec service
-/// categories, ready to pass to `Session::add_audio_sep`.
+/// categories, plus the Delay Reporting category when `delay_reporting` is set.
+/// It is ready to pass to `Session::add_audio_sep` or `Session::set_configuration`.
+/// Delay Reporting belongs in a configuration only when the peer advertised it;
+/// local endpoints can advertise it unconditionally.
 pub fn encode_sbc_capabilities(
     capabilities: &bt_classic_sbc::Capabilities,
+    delay_reporting: bool,
     out: &mut [u8],
 ) -> Result<usize, Error> {
-    if out.len() < 10 {
+    let len = if delay_reporting { 12 } else { 10 };
+    if out.len() < len {
         return Err(Error::InvalidParameter);
     }
     capabilities.encode(&mut out[4..10])?;
@@ -579,7 +594,11 @@ pub fn encode_sbc_capabilities(
     out[1] = 0;
     out[2] = category::MEDIA_CODEC;
     out[3] = bt_classic_sbc::CAPABILITY_LEN as u8;
-    Ok(10)
+    if delay_reporting {
+        out[10] = category::DELAY_REPORTING;
+        out[11] = 0;
+    }
+    Ok(len)
 }
 
 #[cfg(test)]
@@ -588,13 +607,25 @@ mod tests {
 
     #[test]
     fn local_capabilities_are_avdtp_shaped() {
-        let mut bytes = [0u8; 16];
-        let len =
-            encode_sbc_capabilities(&bt_classic_sbc::Capabilities::a2dp_mandatory(), &mut bytes)
-                .unwrap();
-        assert_eq!(len, 10);
+        let mut bytes = [0u8; MAX_SBC_CAPABILITIES_LEN];
+        let len = encode_sbc_capabilities(
+            &bt_classic_sbc::Capabilities::a2dp_mandatory(),
+            true,
+            &mut bytes,
+        )
+        .unwrap();
+        assert_eq!(len, MAX_SBC_CAPABILITIES_LEN);
         assert_eq!(&bytes[..2], &[category::MEDIA_TRANSPORT, 0]);
         assert_eq!(&bytes[2..4], &[category::MEDIA_CODEC, 6]);
         assert_eq!(&bytes[4..10], &[0x00, 0x00, 0x3f, 0xff, 0x02, 0x35]);
+        assert_eq!(&bytes[10..12], &[category::DELAY_REPORTING, 0]);
+
+        let len = encode_sbc_capabilities(
+            &bt_classic_sbc::Capabilities::a2dp_mandatory(),
+            false,
+            &mut bytes,
+        )
+        .unwrap();
+        assert_eq!(len, 10);
     }
 }

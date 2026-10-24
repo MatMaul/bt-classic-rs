@@ -3,8 +3,8 @@
 //! A2DP carries SBC frames in the payload of an RTP packet whose payload type
 //! is negotiated out of band (96 by default). Every packet starts with one
 //! octet holding the number of SBC frames that follow. The timestamp advances
-//! by 128 samples per SBC frame, independent of the channel mode and sampling
-//! frequency.
+//! by the number of PCM samples in one SBC frame, which is
+//! `blocks × subbands` (128 only for the common 16-block/8-subband config).
 //!
 //! This module implements the fixed 12-octet RTP header and the A2DP media
 //! payload header. It never allocates and rejects padding, header extensions,
@@ -23,9 +23,6 @@ pub const DEFAULT_PAYLOAD_TYPE: u8 = 96;
 
 /// The maximum number of SBC frames addressable by the A2DP frame-count octet.
 pub const MAX_FRAMES: usize = u8::MAX as usize;
-
-/// The number of RTP timestamp units advanced by one SBC frame.
-pub const TIMESTAMP_STEP: u32 = 128;
 
 /// An error produced while parsing or encoding RTP data.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -170,8 +167,12 @@ impl<'a> MediaPayload<'a> {
     }
 
     /// Returns the number of RTP timestamp units covered by this payload.
-    pub const fn timestamp_span(&self) -> u32 {
-        self.frame_count as u32 * TIMESTAMP_STEP
+    ///
+    /// `samples_per_frame` is the negotiated SBC frame size in PCM samples per
+    /// channel (`blocks × subbands`). It is 128 for 16 blocks and 8 subbands,
+    /// 64 for 16 blocks and 4 subbands, and so on.
+    pub const fn timestamp_span(&self, samples_per_frame: u32) -> u32 {
+        self.frame_count as u32 * samples_per_frame
     }
 }
 
@@ -250,7 +251,8 @@ mod tests {
         let media = MediaPayload::parse(&payload).unwrap();
         assert_eq!(media.frame_count, 2);
         assert_eq!(media.data, &payload[1..]);
-        assert_eq!(media.timestamp_span(), 256);
+        assert_eq!(media.timestamp_span(128), 256);
+        assert_eq!(media.timestamp_span(64), 128);
 
         assert_eq!(MediaPayload::parse(&[]).unwrap_err(), RtpError::Truncated);
         assert_eq!(MediaPayload::parse(&[0]).unwrap_err(), RtpError::BadPayload);
