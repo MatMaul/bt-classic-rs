@@ -25,7 +25,8 @@ use std::time::{Duration as StdDuration, Instant as StdInstant};
 
 use bt_classic_a2dp::{A2dpAction, A2dpInput, Error as A2dpError};
 use bt_classic_core::{
-    BdAddr, ChannelId, ConnHandle, DefaultStack, Event as CoreEvent, Instant, L2capChannelParams,
+    BdAddr, ChannelId, ConnHandle, DefaultStack, Event as CoreEvent, Instant, IoCapabilities,
+    L2capChannelParams, Status,
 };
 
 use super::h4::{H4Packet, H4Reader, H4Writer};
@@ -166,6 +167,18 @@ impl PeerOutcome {
 impl Peer {
     /// Spawns the peer process.
     pub fn spawn(options: PeerOptions) -> io::Result<Self> {
+        Self::spawn_with(options, false)
+    }
+
+    /// Spawns the peer process and asks it to accept an encrypted link.
+    ///
+    /// The peer still drives the same A2DP scenario; `--encrypt` only relaxes
+    /// its pairing policy so the Rust host can run SSP and enable encryption.
+    pub fn spawn_encrypted(options: PeerOptions) -> io::Result<Self> {
+        Self::spawn_with(options, true)
+    }
+
+    fn spawn_with(options: PeerOptions, encrypt: bool) -> io::Result<Self> {
         static COUNTER: AtomicU32 = AtomicU32::new(0);
         let unique = COUNTER.fetch_add(1, Ordering::Relaxed);
         let base = env::temp_dir().join(format!(
@@ -199,7 +212,8 @@ impl Peer {
         let log = fs::File::create(&log_path)?;
         let log_err = log.try_clone()?;
 
-        let child = Command::new(python)
+        let mut command = Command::new(python);
+        command
             .arg(script)
             .arg("--socket")
             .arg(&socket_path)
@@ -220,7 +234,11 @@ impl Peer {
             .arg("--packets")
             .arg(options.packets.to_string())
             .arg("--duration")
-            .arg(options.duration.as_secs_f64().to_string())
+            .arg(options.duration.as_secs_f64().to_string());
+        if encrypt {
+            command.arg("--encrypt");
+        }
+        let child = command
             .stdout(Stdio::from(log))
             .stderr(Stdio::from(log_err))
             .spawn()?;
@@ -369,6 +387,7 @@ pub struct HciLink {
     pub pending_sends: PendingSends,
     /// Connections deferred because the L2CAP layer was busy.
     pub pending_connects: PendingConnects,
+    answer_security: bool,
     closed: bool,
 }
 
@@ -385,8 +404,19 @@ impl HciLink {
             control,
             pending_sends: Vec::new(),
             pending_connects: Vec::new(),
+            answer_security: false,
             closed: false,
         })
+    }
+
+    /// Answers authentication and encryption prompts automatically.
+    ///
+    /// When enabled, `IO Capability Request`, `User Confirmation Request`, and
+    /// `Link Key Request` events are answered without application involvement.
+    /// A missing link key is rejected so the controller falls back to Secure
+    /// Simple Pairing, which is what the interop peers support.
+    pub fn answer_security(&mut self, enabled: bool) {
+        self.answer_security = enabled;
     }
 
     /// Returns whether the peer closed the transport.
@@ -440,8 +470,41 @@ impl HciLink {
                 Err(error) => return Err(format!("HCI read failed: {error}")),
             }
 
+            let mut security_replies = Vec::new();
             while let Some(event) = self.stack.poll_event() {
+                if self.answer_security {
+                    match &event {
+                        CoreEvent::IoCapabilityRequest { addr } => {
+                            security_replies.push(SecurityReply::IoCapability(*addr));
+                        }
+                        CoreEvent::UserConfirmationRequest { addr, .. } => {
+                            security_replies.push(SecurityReply::UserConfirmation(*addr));
+                        }
+                        CoreEvent::LinkKeyRequest { addr } => {
+                            security_replies.push(SecurityReply::RejectLinkKey(*addr));
+                        }
+                        _ => {}
+                    }
+                }
                 on_event(now, event)?;
+            }
+            if !security_replies.is_empty() {
+                for reply in security_replies {
+                    match reply {
+                        SecurityReply::IoCapability(addr) => {
+                            let _ = self
+                                .stack
+                                .reply_io_capability(addr, IoCapabilities::NoInputNoOutput);
+                        }
+                        SecurityReply::UserConfirmation(addr) => {
+                            let _ = self.stack.reply_user_confirmation(addr, true);
+                        }
+                        SecurityReply::RejectLinkKey(addr) => {
+                            let _ = self.stack.reject_pairing(addr, Status::PIN_OR_KEY_MISSING);
+                        }
+                    }
+                }
+                self.send_pending()?;
             }
         }
 
@@ -575,6 +638,130 @@ impl HciLink {
         self.writer
             .flush()
             .map_err(|error| format!("HCI flush failed: {error}"))
+    }
+}
+
+enum SecurityReply {
+    IoCapability(BdAddr),
+    UserConfirmation(BdAddr),
+    RejectLinkKey(BdAddr),
+}
+
+/// Pages `addr`, authenticates, and enables encryption on the link.
+///
+/// SSP prompts are answered automatically. Returns the connection handle once
+/// the link reports both authentication and encryption.
+pub fn connect_encrypted(
+    link: &mut HciLink,
+    clock: &Clock,
+    addr: BdAddr,
+    timeout: StdDuration,
+) -> Result<ConnHandle, String> {
+    link.answer_security(true);
+    link.stack
+        .connect(clock.now(), addr)
+        .map_err(|error| format!("cannot page the peer: {error:?}"))?;
+
+    let handle = wait_for_link(link, clock, timeout)?;
+    link.stack
+        .authenticate(clock.now(), handle)
+        .map_err(|error| format!("cannot authenticate the link: {error:?}"))?;
+    wait_for_security(
+        link,
+        clock,
+        timeout,
+        handle,
+        SecurityProperty::Authenticated,
+    )?;
+
+    link.stack
+        .encrypt(clock.now(), handle, true)
+        .map_err(|error| format!("cannot enable encryption: {error:?}"))?;
+    wait_for_security(link, clock, timeout, handle, SecurityProperty::Encrypted)?;
+    Ok(handle)
+}
+
+fn wait_for_link(
+    link: &mut HciLink,
+    clock: &Clock,
+    timeout: StdDuration,
+) -> Result<ConnHandle, String> {
+    let start = StdInstant::now();
+    loop {
+        let now = clock.now();
+        service_without_profile(link, now)?;
+        if let Some(connection) = link.stack.connections().next() {
+            return Ok(connection.handle);
+        }
+        if link.is_closed() {
+            return Err("peer closed the transport before the link was established".into());
+        }
+        if start.elapsed() >= timeout {
+            return Err("the link was not established in time".into());
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum SecurityProperty {
+    Authenticated,
+    Encrypted,
+}
+
+fn wait_for_security(
+    link: &mut HciLink,
+    clock: &Clock,
+    timeout: StdDuration,
+    handle: ConnHandle,
+    property: SecurityProperty,
+) -> Result<(), String> {
+    let start = StdInstant::now();
+    loop {
+        let now = clock.now();
+        service_without_profile(link, now)?;
+        let state = link.stack.security(handle);
+        let satisfied = match property {
+            SecurityProperty::Authenticated => state.is_some_and(|state| state.authenticated),
+            SecurityProperty::Encrypted => state.is_some_and(|state| state.encrypted),
+        };
+        if satisfied {
+            return Ok(());
+        }
+        if link.is_closed() {
+            return Err("peer closed the transport during authentication".into());
+        }
+        if start.elapsed() >= timeout {
+            return Err(match property {
+                SecurityProperty::Authenticated => "the link did not authenticate in time".into(),
+                SecurityProperty::Encrypted => "the link did not encrypt in time".into(),
+            });
+        }
+    }
+}
+
+/// Services the link while no A2DP profile exists yet.
+///
+/// Application events are intentionally discarded except for failures, which
+/// are surfaced instead of waiting for the timeout.
+fn service_without_profile(link: &mut HciLink, now: Instant) -> Result<(), String> {
+    let mut failure = None;
+    link.service(now, |_, event| {
+        match event {
+            CoreEvent::InitFailed { stage, status } => {
+                failure = Some(format!(
+                    "HCI initialization failed at {stage:?}: {status:?}"
+                ));
+            }
+            CoreEvent::ConnectionFailed { addr, status } => {
+                failure = Some(format!("connection to {addr} failed: {status:?}"));
+            }
+            _ => {}
+        }
+        Ok(())
+    })?;
+    match failure {
+        Some(error) => Err(error),
+        None => Ok(()),
     }
 }
 

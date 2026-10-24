@@ -56,6 +56,16 @@ Scenarios:
   rejects the one-byte AVDTP PSM encoding used by `bt-classic-core`; see the
   module documentation in `../tests/interop_btstack.rs`.
 
+## Encryption
+
+The Rust tests can authenticate and encrypt the link before A2DP starts by
+spawning the peer with `Peer::spawn_encrypted` (passed through as `--encrypt`).
+Bumble's virtual controller implements only LE encryption, so both peer scripts
+emulate the BR/EDR `Set Connection Encryption` command and mirror the resulting
+encryption change to the independent host. In this mode the BTstack peer
+auto-accepts SSP; Bumble's own host already accepts it through its default
+pairing delegate.
+
 ## Environment
 
 - `BT_INTEROP_PYTHON` — Python interpreter with Bumble installed.

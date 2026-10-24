@@ -64,6 +64,8 @@ static uint8_t remote_seid;
 static bool configured;
 static bool streaming;
 static bool stream_opened;
+static bool encrypted;
+static bool encrypt_link;
 static bool valid = true;
 static char error_message[256];
 static char events[MAX_EVENTS][EVENT_NAME_MAX];
@@ -145,6 +147,7 @@ static void write_result(void) {
     fprintf(output, "configured=%s\n", configured ? "true" : "false");
     fprintf(output, "configured_codec=%s\n", configured ? "sbc" : "");
     fprintf(output, "streaming=%s\n", streaming ? "true" : "false");
+    fprintf(output, "encrypted=%s\n", encrypted ? "true" : "false");
     fprintf(output, "events=");
     for (unsigned int i = 0; i < event_count; i++) {
         fprintf(output, "%s%s", i == 0 ? "" : ",", events[i]);
@@ -718,6 +721,12 @@ static void hci_packet_handler(uint8_t packet_type, uint16_t channel,
             }
             break;
 
+        case HCI_EVENT_ENCRYPTION_CHANGE:
+        case HCI_EVENT_ENCRYPTION_CHANGE_V2:
+            encrypted = hci_event_encryption_change_get_encryption_enabled(packet) != 0;
+            add_event("encryption");
+            break;
+
         case BTSTACK_EVENT_POWERON_FAILED:
             set_error("BTstack HCI power-on failed");
             finish(1);
@@ -732,7 +741,7 @@ static void usage(const char * program) {
     fprintf(stderr,
             "usage: %s --uart PATH --role sink|source --rust-address ADDR "
             "--result PATH [--ready PATH] [--start PATH] [--scenario NAME] "
-            "[--packets N] [--duration SECONDS]\n",
+            "[--encrypt] [--packets N] [--duration SECONDS]\n",
             program);
 }
 
@@ -774,6 +783,7 @@ int main(int argc, char ** argv) {
 
     static const struct option options[] = {
         { "uart", required_argument, NULL, 'u' },
+        { "encrypt", no_argument, NULL, 'e' },
         { "role", required_argument, NULL, 'r' },
         { "scenario", required_argument, NULL, 's' },
         { "rust-address", required_argument, NULL, 'a' },
@@ -787,10 +797,13 @@ int main(int argc, char ** argv) {
     };
 
     int option;
-    while ((option = getopt_long(argc, argv, "u:r:s:a:o:R:S:p:d:h", options, NULL)) != -1) {
+    while ((option = getopt_long(argc, argv, "u:r:s:a:o:R:S:p:d:eh", options, NULL)) != -1) {
         switch (option) {
             case 'u':
                 uart_path = optarg;
+                break;
+            case 'e':
+                encrypt_link = true;
                 break;
             case 'r':
                 if (!parse_role(optarg)) {
@@ -866,6 +879,12 @@ int main(int argc, char ** argv) {
     // is configured without a security requirement, so disable the default
     // here rather than adding a pairing exchange to this transport test.
     gap_set_security_level(LEVEL_0);
+
+    if (encrypt_link) {
+        // The Rust host initiates Secure Simple Pairing. Accept the resulting
+        // numeric comparison automatically so the peer needs no operator.
+        gap_ssp_set_auto_accept(1);
+    }
 
     if (role == PEER_ROLE_SINK) {
         sink_setup();

@@ -259,6 +259,10 @@ pub enum LinkKeyType {
     AuthenticatedCombination = 0x05,
     /// Changed combination key.
     ChangedCombination = 0x06,
+    /// Unauthenticated combination key generated from P-256 (Secure Connections).
+    UnauthenticatedCombinationP256 = 0x07,
+    /// Authenticated combination key generated from P-256 (Secure Connections).
+    AuthenticatedCombinationP256 = 0x08,
 }
 
 impl LinkKeyType {
@@ -272,6 +276,8 @@ impl LinkKeyType {
             0x04 => Some(Self::UnauthenticatedCombination),
             0x05 => Some(Self::AuthenticatedCombination),
             0x06 => Some(Self::ChangedCombination),
+            0x07 => Some(Self::UnauthenticatedCombinationP256),
+            0x08 => Some(Self::AuthenticatedCombinationP256),
             _ => None,
         }
     }

@@ -102,6 +102,87 @@ def _classic_controller_class() -> type[Controller]:
             )
             return None
 
+        def on_hci_set_connection_encryption_command(
+            self, command: hci.HCI_Set_Connection_Encryption_Command
+        ) -> None:
+            """Emulates the link-encryption procedure the virtual link lacks.
+
+            Bumble's controller only implements the LE encryption path. The
+            hosts on both ends of this virtual BR/EDR link still need the
+            standard HCI command to complete, and the peer host must observe
+            the same link state a real controller would report.
+            """
+            connection = self.find_classic_connection_by_handle(
+                command.connection_handle
+            )
+            if connection is None:
+                self._send_hci_command_status(
+                    hci.HCI_ErrorCode.UNKNOWN_CONNECTION_IDENTIFIER_ERROR,
+                    command.op_code,
+                )
+                return
+
+            self._send_hci_command_status(
+                hci.HCI_COMMAND_STATUS_PENDING, command.op_code
+            )
+            if command.encryption_enable not in (0, 1):
+                self._send_encryption_change(
+                    connection,
+                    False,
+                    hci.HCI_ErrorCode.INVALID_COMMAND_PARAMETERS_ERROR,
+                )
+                return
+            if command.encryption_enable and not connection.ssp_state.authenticated:
+                self._send_encryption_change(
+                    connection,
+                    False,
+                    hci.HCI_ErrorCode.INSUFFICIENT_SECURITY_ERROR,
+                )
+                return
+            self._send_encryption_change(connection, bool(command.encryption_enable))
+
+        def _send_encryption_change(
+            self, connection, enabled, status=hci.HCI_ErrorCode.SUCCESS
+        ) -> None:
+            success = status == hci.HCI_ErrorCode.SUCCESS
+            encryption_enabled = (
+                hci.HCI_Encryption_Change_Event.Enabled.AES_CCM
+                if enabled and success
+                else hci.HCI_Encryption_Change_Event.Enabled.OFF
+            )
+            encryption_key_size = 16 if enabled and success else 0
+
+            self.send_hci_packet(
+                hci.HCI_Encryption_Change_V2_Event(
+                    status=status,
+                    connection_handle=connection.handle,
+                    encryption_enabled=encryption_enabled,
+                    encryption_key_size=encryption_key_size,
+                )
+            )
+
+            # Mirror the completed LMP procedure on the peer controller so the
+            # independent host sees its link become encrypted as well.
+            link = getattr(connection, "link", None)
+            if link is None:
+                return
+            for controller in link.controllers:
+                if controller is self:
+                    continue
+                peer_connection = controller.classic_connections.get(
+                    connection.self_address
+                )
+                if peer_connection is None:
+                    continue
+                controller.send_hci_packet(
+                    hci.HCI_Encryption_Change_V2_Event(
+                        status=status,
+                        connection_handle=peer_connection.handle,
+                        encryption_enabled=encryption_enabled,
+                        encryption_key_size=encryption_key_size,
+                    )
+                )
+
     return ClassicController
 
 
@@ -309,6 +390,8 @@ async def async_main(args) -> int:
     ]
     if args.role == "source":
         command.extend(["--start", c_start_path])
+    if args.encrypt:
+        command.append("--encrypt")
 
     child = subprocess.Popen(
         command,
@@ -411,6 +494,7 @@ def parse_args(argv):
     parser.add_argument("--peer-address", required=True)
     parser.add_argument("--packets", type=int, default=50)
     parser.add_argument("--duration", type=float, default=20.0)
+    parser.add_argument("--encrypt", action="store_true")
     return parser.parse_args(argv)
 
 

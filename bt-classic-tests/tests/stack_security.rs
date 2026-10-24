@@ -1,9 +1,9 @@
 mod support;
 
 use bt_classic_core::{
-    BdAddr, ChannelState, ConnHandle, DefaultStack, Error, Event, Instant, IoCapabilities, LinkKey,
-    LinkKeyType, OobData, PbFlag, PsmPolicy, SecurityRequirements, SecurityState, StackConfig,
-    Status, hci::codes::op,
+    BdAddr, ChannelState, ConnHandle, DefaultStack, Duration, Error, Event, Instant,
+    IoCapabilities, LinkKey, LinkKeyType, OobData, PbFlag, PsmPolicy, SecurityRequirements,
+    SecurityState, StackConfig, Status, hci::codes::op,
 };
 use support::{
     fake_controller::FakeController,
@@ -376,6 +376,158 @@ fn authenticate_and_encrypt_commands_update_state() {
         })
     );
     assert!(!stack.security(handle).unwrap().encrypted);
+}
+
+#[test]
+fn encryption_requirement_blocks_until_link_is_encrypted() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized_with(&controller, StackConfig::default(), now);
+    let handle = ConnHandle::new(7).unwrap();
+    establish_link(&mut stack, &controller, now, handle, PEER);
+
+    let requirements = SecurityRequirements::encrypted();
+    stack
+        .register_psm(PSM, PsmPolicy::accepting(672).with_security(requirements))
+        .unwrap();
+
+    // An unencrypted inbound request is rejected and reported to the
+    // application, even though the link may already be authenticated.
+    controller.authentication_complete(&mut stack, now, Status::SUCCESS, handle);
+    assert!(matches!(
+        stack.poll_event(),
+        Some(Event::AuthenticationComplete {
+            status: Status::SUCCESS,
+            ..
+        })
+    ));
+
+    let request = l2cap_connection_request(1, PSM, 0x0040);
+    stack
+        .handle_acl_data(now, handle, PbFlag::Complete, &request)
+        .unwrap();
+    assert_eq!(
+        stack.poll_event(),
+        Some(Event::SecurityRequired {
+            handle,
+            psm: PSM,
+            requirements,
+        })
+    );
+
+    let mut buffer = [0u8; 1024];
+    let tx = stack
+        .poll_acl(&mut buffer)
+        .expect("expected a response PDU");
+    let response = tx.data.to_vec();
+    controller.completed_packets(&mut stack, now, handle, 1);
+    assert_eq!(&response[12..14], &0x0003u16.to_le_bytes()); // Security Block
+    assert_eq!(stack.l2cap_channels().count(), 0);
+
+    // Outbound channels are refused with the same event.
+    assert_eq!(
+        stack.l2cap_connect(now, handle, PSM),
+        Err(Error::InsufficientSecurity)
+    );
+    assert_eq!(
+        stack.poll_event(),
+        Some(Event::SecurityRequired {
+            handle,
+            psm: PSM,
+            requirements,
+        })
+    );
+
+    // Encryption alone satisfies the requirement.
+    controller.encryption_change_v2(&mut stack, now, Status::SUCCESS, handle, true, 16);
+    assert_eq!(
+        stack.poll_event(),
+        Some(Event::EncryptionChanged {
+            handle,
+            enabled: true,
+            key_size: 16,
+        })
+    );
+    let cid = stack.l2cap_connect(now, handle, PSM).unwrap();
+    assert!(stack.l2cap_channel(cid).is_some());
+}
+
+#[test]
+fn encryption_failure_is_reported_and_can_be_retried() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized_with(&controller, StackConfig::default(), now);
+    let handle = ConnHandle::new(8).unwrap();
+    establish_link(&mut stack, &controller, now, handle, PEER);
+
+    stack.encrypt(now, handle, true).unwrap();
+    assert_eq!(poll_one(&mut stack).opcode(), op::SET_CONNECTION_ENCRYPTION);
+    controller.command_status(
+        &mut stack,
+        now,
+        op::SET_CONNECTION_ENCRYPTION,
+        Status::SUCCESS,
+    );
+    controller.encryption_change_v2(
+        &mut stack,
+        now,
+        Status::AUTHENTICATION_FAILURE,
+        handle,
+        false,
+        0,
+    );
+
+    assert_eq!(
+        stack.poll_event(),
+        Some(Event::EncryptionChanged {
+            handle,
+            enabled: false,
+            key_size: 0,
+        })
+    );
+    assert!(!stack.security(handle).unwrap().encrypted);
+
+    // The failed procedure is complete, so the application may retry.
+    stack.encrypt(now, handle, true).unwrap();
+    assert_eq!(poll_one(&mut stack).opcode(), op::SET_CONNECTION_ENCRYPTION);
+}
+
+#[test]
+fn encryption_timeout_clears_the_procedure() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let config = StackConfig {
+        security_timeout: Duration::from_millis(1_000),
+        ..StackConfig::default()
+    };
+    let mut stack = initialized_with(&controller, config, now);
+    let handle = ConnHandle::new(9).unwrap();
+    establish_link(&mut stack, &controller, now, handle, PEER);
+
+    stack.encrypt(now, handle, true).unwrap();
+    assert_eq!(poll_one(&mut stack).opcode(), op::SET_CONNECTION_ENCRYPTION);
+    controller.command_status(
+        &mut stack,
+        now,
+        op::SET_CONNECTION_ENCRYPTION,
+        Status::SUCCESS,
+    );
+
+    let expired = now.wrapping_add(Duration::from_millis(1_001));
+    stack.handle_timeout(expired);
+    assert_eq!(
+        stack.poll_event(),
+        Some(Event::EncryptionChanged {
+            handle,
+            enabled: false,
+            key_size: 0,
+        })
+    );
+    assert!(!stack.security(handle).unwrap().encrypted);
+
+    // The procedure no longer blocks a retry.
+    stack.encrypt(expired, handle, true).unwrap();
+    assert_eq!(poll_one(&mut stack).opcode(), op::SET_CONNECTION_ENCRYPTION);
 }
 
 #[test]

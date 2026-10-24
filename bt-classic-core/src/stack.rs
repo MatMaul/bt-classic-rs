@@ -2569,7 +2569,10 @@ impl<
     fn handle_link_key_notification(&mut self, addr: BdAddr, key: LinkKey, key_type: LinkKeyType) {
         if let Some(connection) = self.gap.connection_mut_by_addr(addr) {
             connection.security.bonded = true;
-            if key_type == LinkKeyType::AuthenticatedCombination {
+            if matches!(
+                key_type,
+                LinkKeyType::AuthenticatedCombination | LinkKeyType::AuthenticatedCombinationP256
+            ) {
                 connection.security.authenticated = true;
                 connection.security.mitm_protected = true;
             }
