@@ -102,8 +102,12 @@ fn signal_encode_vectors() {
         )
         .expect("valid transaction label");
         let signal = vector.signal.map(SignalId::from_raw);
+        let num_packets = match vector.packet_type {
+            AvdtpPacketType::Start => 1,
+            _ => 0,
+        };
         let mut buffer = [0u8; 512];
-        let len = signal::encode(&mut buffer, header, signal, &vector.data)
+        let len = signal::encode(&mut buffer, header, signal, num_packets, &vector.data)
             .unwrap_or_else(|error| panic!("{}: {error:?}", vector.id));
         assert_eq!(
             &buffer[..len],
@@ -144,7 +148,7 @@ fn signal_decode_vectors() {
                 );
                 assert_eq!(decoded.data, &expect.data[..], "{}", vector.id);
                 assert_eq!(
-                    decoded.num_signal_structures, expect.num_signal_structures,
+                    decoded.num_packets, expect.num_signal_structures,
                     "{}",
                     vector.id
                 );
