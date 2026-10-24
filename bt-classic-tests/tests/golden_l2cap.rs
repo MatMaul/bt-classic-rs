@@ -1,4 +1,4 @@
-//! M6.3 golden vectors: L2CAP signaling through the stack.
+//! Golden vectors: L2CAP signaling through the stack.
 //!
 //! The corpus supplies complete L2CAP PDUs and the expected outgoing PDUs for
 //! scripted scenarios. Scenario setup is deterministic: the link is

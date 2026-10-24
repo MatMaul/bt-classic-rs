@@ -1,4 +1,4 @@
-//! M6.4 golden vectors: SDP data elements, PDUs, and server responses.
+//! Golden vectors: SDP data elements, PDUs, and server responses.
 //!
 //! The corpus stores the expected wire bytes; this test decodes them through
 //! the public SDP codecs and, where the vector is canonical, re-encodes the

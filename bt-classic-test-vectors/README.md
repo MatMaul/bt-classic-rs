@@ -39,18 +39,20 @@ bt-classic-test-vectors/
 │   ├── lib.rs                  # embedded loader, types, schema validation
 │   └── json.rs                 # minimal std-only JSON parser
 └── vectors/
-    ├── hci_commands.jsonl      # M6.1: one encode vector per command
-    ├── hci_events.jsonl        # M6.1: one decode vector per event + edge cases
-    ├── acl.jsonl               # M6.1: ACL header and packet vectors
-    ├── eir.jsonl               # M6.2: EIR records and malformed length chains
-    ├── l2cap_signaling.jsonl   # M6.3: signaling codec and config options
-    ├── l2cap_ertm.jsonl        # M7.1-M7.2: ERTM configuration and frame codec
-    ├── l2cap_stack.jsonl       # M6.3: scripted stack-level signaling PDUs
-    ├── sdp_elements.jsonl      # M6.4: data-element encodings and limits
-    ├── sdp_pdus.jsonl          # M6.4: request/response/error PDUs
-    ├── sdp_server.jsonl        # M6.4: server exchanges including continuation
-    ├── avdtp.jsonl             # M8: signaling, capabilities, bodies, SEP info
-    └── sbc.jsonl               # M9: capabilities, configurations, frames, PCM
+    ├── hci_commands.jsonl      # one encode vector per command
+    ├── hci_events.jsonl        # one decode vector per event + edge cases
+    ├── acl.jsonl               # ACL header and packet vectors
+    ├── eir.jsonl               # EIR records and malformed length chains
+    ├── l2cap_signaling.jsonl   # signaling codec and config options
+    ├── l2cap_ertm.jsonl        # ERTM configuration and frame codec
+    ├── l2cap_stack.jsonl       # scripted stack-level signaling PDUs
+    ├── sdp_elements.jsonl      # data-element encodings and limits
+    ├── sdp_pdus.jsonl          # request/response/error PDUs
+    ├── sdp_server.jsonl        # server exchanges including continuation
+    ├── avdtp.jsonl             # signaling, capabilities, bodies, SEP info
+    ├── sbc.jsonl               # capabilities, configurations, frames, PCM
+    ├── rtp.jsonl               # RTP headers and A2DP media payloads
+    └── a2dp_sdp.jsonl          # Audio Source/Sink SDP records
 ```
 
 L2CAP signaling and ERTM codec vectors run as unit tests in the core crate
@@ -170,8 +172,8 @@ Flow Control option. `ertm` is an object with `tx_window`, `max_transmit`,
 `retransmission_timeout`, `monitor_timeout`, `mps`, and `fcs` (`0` or `1`).
 `outcome: "malformed"` means the option list is structurally invalid.
 
-M7.1 ERTM option vectors live in `l2cap_ertm.jsonl`; they cover valid Basic and
-ERTM options, the FCS option, range violations, unsupported modes, and malformed
+ERTM option vectors live in `l2cap_ertm.jsonl`; they cover valid Basic and ERTM
+options, the FCS option, range violations, unsupported modes, and malformed
 lengths.
 
 ### `l2cap_frame`
@@ -197,7 +199,7 @@ loader checks the packet's length, CID, control word, and information field
 against `frame`. The core test also asserts that decoding and re-encoding the
 frame reproduces `packet` exactly.
 
-M7.2 frame vectors cover every I-frame SAR value, every supervisory function,
+ERTM frame vectors cover every I-frame SAR value, every supervisory function,
 zero-length and maximum sequence numbers, poll and final bits, FCS and no-FCS
 channels, truncation, length mismatches, supervisory information, and corrupted
 FCS values. A Start frame's information field begins with the two-octet SDU

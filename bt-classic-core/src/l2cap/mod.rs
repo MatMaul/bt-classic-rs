@@ -12,12 +12,12 @@
 //! Only one L2CAP PDU per channel is buffered in each direction. The
 //! application is notified through [`crate::Event`] variants.
 //!
-//! M7.1 implements ERTM mode negotiation and the configuration options that
-//! select the channel mode. M7.2 adds the state-independent ERTM frame codec
-//! (extended control field, SAR, MPS boundaries, and FCS); M7.3 adds the
-//! per-channel reliability state machine. M7.4 allows several simultaneous
-//! channels to the same PSM on one connection, each with its own negotiated
-//! mode, parameters, windows, timers, and teardown.
+//! ERTM mode negotiation selects the channel mode through the L2CAP
+//! configuration options. The state-independent ERTM frame codec handles the
+//! extended control field, SAR, MPS boundaries, and FCS; the per-channel
+//! reliability state machine adds retransmission and flow control. Several
+//! simultaneous channels may share a PSM on one connection, each with its own
+//! negotiated mode, parameters, windows, timers, and teardown.
 
 // Some standalone codec helpers are exercised only by unit tests.
 #[allow(dead_code)]

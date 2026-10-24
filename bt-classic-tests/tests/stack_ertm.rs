@@ -1,4 +1,4 @@
-//! M7.1 ERTM mode negotiation through the public stack API.
+//! ERTM mode negotiation through the public stack API.
 //!
 //! The tests drive two sans-IO stacks over a simulated ACL link. They cover
 //! the Basic/ERTM negotiation matrix, manual mode selection, policy rejection,
@@ -152,7 +152,7 @@ fn ertm_pair_negotiates_mode_and_parameters() {
     assert_eq!(b.ertm, Some(b_params.ertm));
     assert_eq!(b.remote_ertm, Some(a_params.ertm));
 
-    // M7.3 transmits ERTM I-frames over the negotiated channel.
+    // ERTM transmits I-frames over the negotiated channel.
     pair.a.l2cap_send(cid_a, &[0x00, 0x01, 0x02]).unwrap();
     pair.pump();
     let data = drain(&mut pair.b)

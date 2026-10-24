@@ -17,6 +17,17 @@ The workspace currently contains five crates:
   provenance-tracked golden-vector corpus used by the tests. This crate is not
   published and is never a normal dependency of the core or profile crate.
 
+Planned profile crates:
+
+- `bt-classic-rfcomm` — TS 07.10 multiplexer and DLCs.
+- `bt-classic-hfp` — HFP and HSP facades, AT engine, and mSBC.
+- `bt-classic-obex` — OBEX/GOEP and BIP Image Pull for cover art.
+- `bt-classic-avrcp` — AVCTP and AVRCP through version 1.6, including cover art.
+- `bt-classic-hid` — HID Profile (HIDP) host/device over L2CAP.
+
+See [`PLAN.md`](PLAN.md) for the architecture and roadmap, and
+[`AGENTS.md`](AGENTS.md) for the working notes and current implementation state.
+
 ## Sans-IO contract
 
 The core never performs I/O, never blocks, and never reads a clock. The caller
@@ -36,8 +47,12 @@ The core produces:
 - Application events: `Event<'_>`
 - Timer state: `next_deadline() -> Option<Instant>`
 
-Actions returned by `poll_command` and `poll_acl` must be delivered to the
-controller before polling again. The caller should drain events promptly.
+The planned synchronous-audio extension adds HCI SCO/eSCO data
+`(handle, packet_status, data)`, `ScoTx` output, and SCO buffer credits.
+
+Actions returned by `poll_command` and `poll_acl` (and, once available,
+`poll_sco`) must be delivered to the controller before polling again. The
+caller should drain events promptly.
 
 ## Minimal usage sketch
 
@@ -102,86 +117,43 @@ The core builds for targets without `std` and denies `unsafe_code`.
 
 ## Status
 
-Implemented milestones:
+Implemented:
 
-- **M0 — Workspace and skeleton**: workspace split, crate layout, feature flags,
-  CI, formatting/lint configuration, common error/time/address types, module
-  skeletons.
-- **M1 — HCI codec and Stack core**: HCI command encoding, event parsing, ACL
-  header/PB helpers, command scheduling and correlation, command timeout, ACL
-  credit tracking, bounded event queue, and a scripted fake HCI controller used
-  by the tests.
-- **M2 — GAP connectivity and discovery**: local configuration requests,
-  inquiry and EIR parsing, bounded device cache, remote names, outbound and
-  inbound connection management, post-connection feature/version discovery,
-  and role tracking.
-- **M3 — L2CAP basic mode**: signaling codec and transactions, bounded channel
-  table and PSM registry, symmetric configuration, ACL segmentation and
-  reassembly, echo/information requests, application data events, TX
-  backpressure, and timeouts.
-- **M4 — GAP security**: per-connection security state, link-key request/reply
-  and notification, Secure Simple Pairing (IO capability, numeric comparison,
-  passkey, OOB, completion), legacy PIN pairing, authentication/encryption
-  commands and events, per-PSM security requirements, and redacted secrets.
-- **M5 — SDP**: data elements and UUIDs, all request/response PDUs, a static
-  server with continuation, and a client transaction FSM over simulated L2CAP.
-- **M6.1 — HCI and ACL golden vectors**: an independent JSONL corpus covering
-  every HCI command and event in the implemented subset, plus ACL headers,
-  PB/BC values, lengths, malformed packets, and trailing-byte cases.
-- **M6.2 — EIR golden vectors**: flags, names, TX power, Class of Device,
-  16/32/128-bit UUID lists, service/manufacturer data, unknown records, and
-  malformed length chains.
-- **M6.3 — L2CAP signaling golden vectors**: connection, configuration,
-  disconnection, echo, information, and command-reject PDUs, including ERTM
-  configuration options and malformed inputs.
-- **M6.4 — SDP golden vectors**: data-element encodings, request/response PDUs,
-  and static-server responses.
-- **M7.1 — L2CAP ERTM negotiation**: `L2capMode`, bounded `ErtmParams`,
-  Retransmission and Flow Control (0x04), FCS (0x05), and Extended Flow
-  Specification (0x06) option codecs, per-channel Basic/ERTM negotiation with
-  policy enforcement, extended-feature advertisement, and negotiated
-  mode/parameter accessors.
-- **M7.2 — ERTM frame codec**: I-frames and supervisory frames, the extended
-  control field, SAR segmentation and MPS-boundary reassembly, and 16-bit FCS
-  generation and verification.
-- **M7.3 — ERTM reliability**: transmit and receive sequence state, window-driven
-  retransmission with go-back-N and selective reject, duplicate discard,
-  RR/RNR generation, retransmission and monitor timers, maximum-transmit
-  enforcement, flush recovery with a reported lost range, and observability
-  counters.
-- **M7.4 — Multiple channels per PSM**: any number of simultaneous channels to
-  one PSM on a connection with per-channel mode, parameters, windows, timers,
-  and teardown; deferred Disconnection Requests behind outstanding signaling;
-  spec-correct CID fields for asymmetric allocation; deterministic channel-table
-  exhaustion; and per-channel cleanup on link loss.
-- **M8 — AVDTP signaling and stream endpoints**: the `bt-classic-a2dp` crate with
-  the AVDTP signaling codec (single/start/continue/end, transaction labels, and
-  all signal identifiers), service-capability and SEP-information codecs,
-  bounded local/remote endpoint tables with automatic SEID allocation,
-  discovery and capability caching, the per-SEP configure/open/start/suspend/
-  close/abort lifecycle, ERTM media-channel creation and association, signaling
-  fragmentation/reassembly, response timeouts, security gating, inbound and
-  outbound role support, and golden-vector plus two-stack tests.
-- **M9 — SBC codec**: the standalone `bt-classic-sbc` crate with fixed-point
-  encoding and decoding for every mandatory A2DP configuration, CRC
-  verification, AVDTP SBC capability parsing/encoding/intersection, deterministic
-  configuration selection, a documented bitpool policy, FFmpeg-generated golden
-  vectors, comprehensive codec tests, and an optional FFmpeg interoperability
-  harness.
-- **M10 — A2DP source and sink (SBC)**: RTP v2 header and A2DP media-payload
-  framing, Audio Source and Audio Sink SDP records with record validation,
-  SDP discovery and capability negotiation, the sans-IO `A2dpSource` and
-  `A2dpSink` facades with bounded PCM rings, SBC encode/decode, pacing, RTP
-  sequence/timestamp validation (wrap, loss, reorder, duplicates), a
-  configurable jitter window, security gating, deterministic events, and
-  simulated source-to-sink PCM streaming plus golden `rtp.jsonl` and
-  `a2dp_sdp.jsonl` vectors.
+- **Core** — HCI command/event codec, initialization and command scheduling,
+  ACL flow control, GAP discovery/connection/security, L2CAP basic mode and
+  ERTM (including multiple channels per PSM), and an SDP server/client with
+  continuation.
+- **A2DP** — AVDTP signaling and stream endpoints, RTP framing, Audio
+  Source/Sink SDP records, SBC source/sink facades, bounded PCM rings,
+  pacing, delay reporting, and RTP loss/reorder validation.
+- **SBC** — fixed-point, allocation-free encoder/decoder, AVDTP capability
+  negotiation, and a bitpool policy.
+- **Testing** — fake HCI controller, two-stack simulation, an independent
+  golden-vector corpus, and live Bumble/BTstack A2DP interoperability.
 
-See `PLAN.md` for the full architecture and milestone list.
+Planned:
+
+- Core SCO/eSCO synchronous audio transport.
+- RFCOMM, HSP, and HFP.
+- AVCTP and AVRCP through version 1.6, including cover art over OBEX/BIP.
+- HID host/device (keyboards, mice, gamepads, and other HIDP devices).
+- Local EIR advertisement and dynamic SDP record registration.
+
+Still outside the roadmap after those land:
+
+- SPP (a thin serial-port facade over RFCOMM), PAN/BNEP, and DUN.
+- OBEX profiles such as OPP, FTP, PBAP, MAP, and SYNC. The OBEX layer is in
+  scope for AVRCP cover art, but their profile facades are not.
+- SAP (SIM Access Profile) and Device ID/PnP records.
+- Optional A2DP codecs beyond SBC (AAC, aptX, LDAC).
+- GATT over BR/EDR (ATT fixed-channel support).
+
+See [`PLAN.md`](PLAN.md) for the full architecture and roadmap.
 
 ## Development
 
 ```sh
+cargo fmt --all -- --check
 cargo test --workspace --all-features
 cargo test -p bt-classic-test-vectors
 cargo test -p bt-classic-tests --test golden_hci --test golden_eir

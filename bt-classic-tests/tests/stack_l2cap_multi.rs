@@ -1,4 +1,4 @@
-//! M7.4 multi-channel L2CAP plumbing through the public stack API.
+//! Multi-channel L2CAP plumbing through the public stack API.
 //!
 //! The tests drive two sans-IO stacks over a simulated ACL link and exercise
 //! several independent channels to the same PSM on one connection: mixed

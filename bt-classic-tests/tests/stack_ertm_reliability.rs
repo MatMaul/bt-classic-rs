@@ -1,4 +1,4 @@
-//! M7.3 ERTM reliability through the public stack API.
+//! ERTM reliability through the public stack API.
 //!
 //! These tests drive two sans-IO stacks over a simulated ACL link. They cover
 //! segmentation across ACL fragments, loss, duplication, reordering, FCS

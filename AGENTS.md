@@ -1,0 +1,199 @@
+# AGENTS.md
+
+Working notes for future agents on `bt-classic-rs`.
+
+## What this repository is
+
+A Cargo workspace implementing a `no_std`, allocation-free-by-default, sans-IO
+Bluetooth Classic (BR/EDR) host stack, plus profile crates.
+
+Library crates:
+
+- `bt-classic-core` — HCI, GAP, L2CAP (basic + ERTM), and SDP.
+- `bt-classic-sbc` — fixed-point SBC codec and AVDTP SBC capability negotiation.
+- `bt-classic-a2dp` — AVDTP, RTP, Audio Source/Sink SDP records, and the
+  `A2dpSource`/`A2dpSink` facades.
+
+Planned profile crates:
+
+- `bt-classic-rfcomm` — TS 07.10 multiplexer and DLCs.
+- `bt-classic-hfp` — HFP and HSP facades, AT engine, and mSBC.
+- `bt-classic-obex` — OBEX/GOEP and BIP Image Pull for AVRCP cover art.
+- `bt-classic-avrcp` — AVCTP and AVRCP through version 1.6, including cover art.
+- `bt-classic-hid` — HID Profile (HIDP) host/device over L2CAP.
+
+Test-only crates:
+
+- `bt-classic-tests` — integration tests, fake HCI controller, H4 shim, and
+  live interop harness.
+- `bt-classic-test-vectors` — embedded JSONL golden-vector corpus.
+
+Read `PLAN.md` for the architecture and roadmap. This file is the quick
+orientation and working-rule sheet.
+
+## Non-negotiable invariants
+
+- Library crates are `#![no_std]`, deny `unsafe_code`, and do not allocate.
+- The stack is sans-IO: no I/O, no blocking, no clock reads, no async, no
+  callbacks into application code.
+- The caller supplies `Instant`; deadines are wrap-safe.
+- Every queue, table, buffer, and parser has a compile-time bound.
+- Untrusted input must never panic.
+- Secret material (`LinkKey`, `PinCode`, OOB data, passkeys) stays redacted in
+  `Debug`/`defmt`.
+- Profile crates depend on `bt-classic-core`; the core never depends on a
+  profile.
+- Actions returned by `poll_*` must be delivered before polling again.
+- Do not add milestone labels (`M1`, `M7.2`, etc.) to source comments or test
+  headers. Describe the behavior instead. Milestone numbers belong in
+  `PLAN.md`, not in code or tests.
+
+## Current state
+
+Implemented:
+
+- HCI command encoding and event parsing for the BR/EDR subset used by GAP,
+  L2CAP, SDP, and A2DP.
+- Initialization, command scheduling/correlation/timeouts, ACL credits, and
+  bounded event queues.
+- GAP discovery, names, ACL connections, link information, roles, SSP/legacy
+  pairing, authentication, and encryption.
+- L2CAP basic mode and ERTM, including multi-channel-per-PSM support, FCS,
+  retransmission/reliability, and per-channel cleanup.
+- SDP server/client with static records and continuation.
+- A2DP/AVDTP/SBC/RTP source and sink, delay reporting, and live Bumble/BTstack
+  interoperability.
+
+Not implemented yet:
+
+- SCO/eSCO synchronous audio in the core.
+- RFCOMM.
+- HSP.
+- HFP.
+- AVCTP/AVRCP through 1.6, including cover art over OBEX/BIP.
+- HIDP host/device (keyboards, mice, gamepads, and other HID devices).
+- Local EIR advertisement (`Write Extended Inquiry Response`).
+- Dynamic SDP record registration and multi-profile record composition.
+- Remaining classic profiles: SPP, PAN/BNEP, OPP/FTP/PBAP/MAP/SYNC, DUN, SAP, and Device ID/PnP.
+
+Next work: M1 (core SCO/eSCO transport) in `PLAN.md`, then M2 (profile
+infrastructure) and M3 (RFCOMM). AVRCP (M6) and HID (M7) can proceed after M2
+in parallel with the SCO/RFCOMM track.
+
+## Where things live
+
+Core:
+
+- `bt-classic-core/src/stack.rs` — `Stack`, ingress/egress, scheduler, queues,
+  connection state, and application events.
+- `bt-classic-core/src/hci/` — `cmd.rs` typed commands, `event.rs` parsing,
+  `acl.rs` ACL headers, `codes.rs` opcodes/event codes/status.
+- `bt-classic-core/src/gap/` — local config, EIR, security, connection state.
+- `bt-classic-core/src/l2cap/` — public types, signaling, ERTM codec, and
+  reliability state.
+- `bt-classic-core/src/sdp/` — elements, PDUs, server, client, UUIDs.
+
+Profiles:
+
+- `bt-classic-a2dp/src/avdtp/` — AVDTP signaling and stream state.
+- `bt-classic-a2dp/src/source.rs`, `sink.rs` — profile facades.
+- `bt-classic-a2dp/src/rtp.rs`, `sdp.rs` — RTP and SDP records.
+- `bt-classic-sbc/src/` — SBC codec and AVDTP capability handling.
+
+Tests:
+
+- `bt-classic-tests/tests/support/fake_controller.rs` — scripted controller.
+- `bt-classic-tests/tests/support/h4.rs` — H4 framing.
+- `bt-classic-tests/tests/support/interop.rs` — live peer harness.
+- `bt-classic-tests/interop/` — Bumble and BTstack peer drivers.
+
+## Commands
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo test --workspace --all-features
+cargo test -p bt-classic-test-vectors
+cargo build -p bt-classic-core --target riscv32imac-unknown-none-elf --no-default-features
+```
+
+Live interoperability is `#[ignore]`d. See
+`bt-classic-tests/interop/README.md` for Bumble/BTstack setup and the exact
+invocations.
+
+## Style and implementation notes
+
+- Prefer small, focused changes that preserve the existing public API.
+- Keep error handling explicit; return `Error::Malformed`, `WouldBlock`,
+  `NoResources`, or the relevant protocol error instead of panicking.
+- Use `heapless` collections and const-generic capacities. Do not introduce
+  `alloc` in a library crate without an explicit feature.
+- Use fixed-size buffers for PDUs and parser state. Document overflow behavior.
+- For new HCI commands, add:
+  - a `Command` variant and opcode constant,
+  - encoding and unit tests,
+  - a golden vector in `bt-classic-test-vectors`,
+  - the corresponding `Stack` command context if it is asynchronous.
+- For new HCI events, add:
+  - an `HciEvent` variant and parser branch,
+  - event-code and event-mask coverage,
+  - a golden vector,
+  - stack handling or a deliberate ignore path.
+- For new profile crates, follow the A2DP facade pattern:
+  - `Action` values that the application applies to the core,
+  - borrowed `Event` values,
+  - a normalized `Input` enum for core events,
+  - `handle_timeout`/`next_deadline`,
+  - no direct access to core internals.
+- Keep profile SDP records in the profile crate and use disjoint record-handle
+  ranges per profile.
+- Add tests at the lowest layer that can catch the regression, then add a
+  simulated end-to-end test.
+
+## Known pitfalls
+
+- **SCO event mask:** the current default `Set Event Mask` value does not
+  enable `Synchronous Connection Complete` (`0x2C`) or
+  `Synchronous Connection Changed` (`0x2D`). Extend the mask when adding SCO.
+- **SCO buffer sizes:** `Read Buffer Size` currently discards the SCO MTU and
+  packet count, and `Host Buffer Size` advertises zero SCO buffers. Both must
+  change for HFP/HSP.
+- **SCO handles:** SCO links have their own HCI handles. Keep a separate
+  bounded SCO table and map it to the owning ACL link.
+- **H4 framing:** synchronous data uses H4 indicator `0x03`, and its HCI header
+  differs from ACL.
+- **mSBC:** it uses 15 blocks, 8 subbands, bitpool 26, 16 kHz mono, plus H2
+  framing, CRC, and packet-loss concealment. `bt-classic-sbc`'s `Blocks` enum
+  only supports 4/8/12/16, so mSBC needs a dedicated path.
+- **RFCOMM:** credit-based flow control inserts a credit octet in UIH frames
+  when negotiated. Get this and FCS handling right before building HFP.
+- **SDP composition:** `SdpConfig.server` is one `&'static [ServiceRecord]`.
+  Records from separate profile crates cannot be indexed in a `static`
+  initializer. Add a composition helper or dynamic registration.
+- **AVRCP 1.6 cover art:** it is BIP Image Pull over OBEX/GOEP on a separate
+  L2CAP channel discovered through SDP, not an AVCTP PDU. Plan for OBEX
+  fragmentation/SRM, image handles, and bounded chunked image transfer.
+- **HID:** HIDP uses separate L2CAP control (`0x0011`) and interrupt (`0x0013`)
+  channels. Keep boot and report protocol paths separate, and treat the report
+  descriptor as application data with an optional bounded walker.
+- **Static SDP DB:** validate record handles and attribute ordering at startup.
+- **Event borrow model:** payload events borrow internal storage. Do not call
+  ingress while an event is alive.
+- **One command in flight:** the scheduler deliberately serializes HCI
+  commands. Do not assume concurrent command completion.
+
+## Milestone history
+
+The detailed per-milestone implementation notes that used to live in `PLAN.md`
+were removed once the work landed. In short:
+
+- The core HCI/L2CAP/GAP/SDP stack, ERTM, the A2DP/AVDTP/SBC/RTP stack, the
+  golden-vector corpus, and the Bumble/BTstack A2DP interop harness are
+  complete.
+- The remaining A2DP interop items (pinned CI job, hermetic transcript replay,
+  optional BlueZ peer, and A2DP parser fuzzing) are tracked under the
+  interoperability milestone in `PLAN.md`.
+
+When a milestone lands, update `PLAN.md`, this file's "Current state" and
+"Known pitfalls" sections, and `README.md` if the crate list or public usage
+changed.

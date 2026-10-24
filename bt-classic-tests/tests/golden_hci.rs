@@ -1,4 +1,4 @@
-//! M6.1 golden vectors: HCI commands, HCI events, and ACL headers.
+//! Golden vectors: HCI commands, HCI events, and ACL headers.
 
 mod support;
 

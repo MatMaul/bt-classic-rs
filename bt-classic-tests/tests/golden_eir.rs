@@ -1,4 +1,4 @@
-//! M6.2 golden vectors: Extended Inquiry Response decoding.
+//! Golden vectors: Extended Inquiry Response decoding.
 //!
 //! The vectors are BlueZ/BTstack-derived record layouts and malformed length
 //! chains. Expected fields are stored in the corpus rather than hard-coded in

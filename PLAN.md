@@ -1,316 +1,190 @@
-# `bt-classic-core` — Core Protocol Implementation Plan
+# `bt-classic-rs` — Implementation Plan
 
-**Status:** M0–M10 implemented, and the Bumble and BTstack live-interoperability layer of M11 is in place; the remaining A2DP interoperability work, hardening, adapters, and post-core extensions (M12–M14) are next. This document describes the full target architecture; §0.1 records the current implementation snapshot and deviations.
+**Status:** The core, A2DP, SBC, and live A2DP interoperability layers are implemented. The next track adds synchronous audio (SCO/eSCO), RFCOMM, HSP, HFP, and AVCTP/AVRCP through **AVRCP 1.6**, including cover art over OBEX/BIP.
 
-**Target:** BR/EDR (“Bluetooth Classic”) host stack, no LE
+**Target:** BR/EDR (“Bluetooth Classic”) host stack, no LE.
 
 **Primary crate:** `bt-classic-core`
 
-**A2DP profile crate:** `bt-classic-a2dp` (M7–M11)
+**Profile crates:** `bt-classic-a2dp` (implemented), `bt-classic-rfcomm` (planned), `bt-classic-hfp` (HFP + HSP, planned), `bt-classic-obex` (OBEX/GOEP + BIP, planned), `bt-classic-avrcp` (planned), and `bt-classic-hid` (planned).
 
-**Later adapter:** `bt-classic-embassy` (or similar), built on `bt-hci`
+**Later adapter:** `bt-classic-embassy` (or similar), built on `bt-hci`.
 
-## 0. Executive summary
+## 0. Current state and roadmap
 
-- The repository is a Cargo workspace containing `bt-classic-core`, a `no_std`, allocation-free-by-default, non-async protocol core.
-- The core is **sans-IO**: the caller feeds it HCI events, ACL data, and time; the core returns HCI commands, ACL fragments, application events, and timer deadlines. It never performs I/O, never blocks, and owns no clock.
-- Implement the stack in layers: **HCI codec/core → L2CAP → GAP connectivity/security → SDP**. SDP runs over L2CAP; GAP provides discovery, connection, and security.
-- A2DP is a follow-on profile track: **L2CAP ERTM → AVDTP → SBC/RTP → `bt-classic-a2dp`**. It builds on the core's public L2CAP/SDP APIs and keeps the core profile-neutral.
-- Use bounded storage (`heapless` collections and const-generic capacities) so the library works on embedded targets without a global allocator.
-- Keep the HCI boundary narrow and byte-oriented on ingress, typed on egress. The later `bt-hci`/embassy adapter is a translation layer, not a dependency of the core.
+### 0.1 Implemented baseline
 
-### 0.1 Current implementation status (as of M11)
+The repository is a Cargo workspace with `bt-classic-core`, `bt-classic-a2dp`, `bt-classic-sbc`, `bt-classic-tests`, and `bt-classic-test-vectors`.
 
-| Milestone | Status |
-|---|---|
-| M0 — Workspace and skeleton | Complete |
-| M1 — HCI codec and Stack core | Complete |
-| M2 — GAP connectivity and discovery | Complete |
-| M3 — L2CAP basic mode | Complete |
-| M4 — GAP security | Complete |
-| M5 — SDP | Complete |
-| M6.1 — HCI and ACL golden vectors | Complete |
-| M6.2 — EIR golden vectors | Complete |
-| M6.3 — L2CAP signaling golden vectors | Complete |
-| M6.4 — SDP golden vectors | Complete |
-| M7.1 — ERTM mode negotiation and configuration options | Complete |
-| M7.2 — ERTM frame codec and segmentation | Complete |
-| M7.3 — ERTM reliability state machine | Complete |
-| M7.4 — Multiple channels per PSM and transport plumbing | Complete |
-| M8 — AVDTP signaling and stream endpoints | Complete |
-| M9 — SBC codec | Complete |
-| M10 — A2DP source and sink (SBC) | Complete |
-| M11 — A2DP interoperability | In progress (Bumble and BTstack peers implemented) |
-| M12 — Hardening and release readiness | Planned |
-| M13 — `bt-classic-embassy` adapter | Planned |
-| M14 — Post-core extensions | Planned |
+Implemented in the core:
 
-Implemented now:
+- HCI command encoding and event parsing for the BR/EDR subset used by GAP, L2CAP, SDP, and A2DP, including command scheduling, command timeouts, command credits, ACL flow control, and bounded event queues.
+- GAP local configuration, inquiry and EIR parsing, bounded device cache, remote names, ACL connection management, link feature/version discovery, role tracking, SSP/legacy pairing, authentication, and encryption.
+- L2CAP basic mode and ERTM: signaling, dynamic CIDs, PSM registry, symmetric configuration, ACL segmentation/reassembly, multiple channels per PSM, retransmission/reliability state, FCS, and per-channel cleanup.
+- SDP: data elements and UUIDs, all request/response PDUs, a static server with continuation, and a client transaction FSM.
+- A fake HCI controller, a two-stack simulated ACL link, and an independently sourced golden-vector corpus.
 
-- Workspace split, crate skeleton, feature flags, formatting/lint configuration, CI, and README.
-- The full HCI command subset in §6.2, including byte encoding.
-- Parsing for the full HCI event subset in §6.3, with bounds checks, malformed-input rejection, and tolerant handling of unknown events and trailing bytes.
-- ACL header/PB/broadcast helpers and outbound ACL fragmentation.
-- `Stack` initialization, command queue, command completion/status correlation, command timeout, command credit tracking, ACL credit tracking, and a bounded event queue.
-- GAP local configuration requests (name, Class of Device, scan enable, page/accept timeouts).
-- Inquiry with cancel, inquiry-result handling, EIR parsing, and a bounded, deduplicating device cache with oldest-first eviction.
-- Remote name request/cancel and a bounded name result buffer.
-- Outbound connect/cancel, inbound accept/reject, auto-accept policy, disconnect cleanup, and host-side safety timeouts.
-- Post-connection remote feature/version discovery and role tracking.
-- L2CAP signaling (connection, configuration, disconnection, echo, and information requests), dynamic channel allocation, a bounded PSM registry, symmetric configuration, ACL segmentation/reassembly, application data events, TX backpressure, per-handle ACL accounting, and signaling timeouts.
-- L2CAP ERTM mode negotiation: `L2capMode`/`ErtmParams`/`L2capChannelParams`, Retransmission and Flow Control (0x04), FCS (0x05), and Extended Flow Specification (0x06) option codecs, per-channel Basic/ERTM negotiation with policy enforcement, ERTM/FCS/Extended Flow Specification advertisement in the extended-features response, and negotiated mode/parameter accessors.
-- L2CAP ERTM frame codec: I-frames and supervisory frames (RR, RNR, REJ, SREJ), the extended control field, SAR segmentation and MPS-boundary reassembly, and 16-bit FCS generation and verification. The codec is independent of channel state and panic-free on hostile input; the reliability state machine layers on top of it.
-- L2CAP ERTM reliability: per-channel transmit and receive sequence state, a bounded window-driven retransmission queue, go-back-N and selective retransmission, duplicate discard with acknowledgement, SREJ recovery for reordering, RR/RNR generation and remote-busy handling, retransmission and monitor timers, maximum-transmit enforcement, controller-flush recovery with a reported lost range, per-channel and accumulated counters, and deterministic teardown.
-- L2CAP multi-channel plumbing: any number of channels to the same PSM on one connection, per-channel mode and parameters, per-channel transfer state, independent windows and timers, per-channel teardown with deferred Disconnection Requests behind an outstanding signaling transaction, spec-correct connection/configuration/disconnection CID fields for asymmetric identifier allocation, deterministic channel-table exhaustion, and per-channel cleanup on link loss.
-- GAP security state per connection, link-key request/reply/notification, Secure Simple Pairing (IO capability, numeric comparison, passkey, OOB, completion), legacy PIN pairing, authentication/encryption commands and events, per-PSM security requirements, and redacted secret values.
-- SDP data elements and UUIDs, all request/response PDUs, a static server with continuation, a client transaction FSM, and SDP-over-L2CAP end-to-end tests.
-- A scripted fake HCI controller and tests for initialization, failures, timeouts, malformed events, event overflow, ACL credits, fragmentation, inquiry, names, connection, cancellation, disconnection, security, and SDP.
-- A two-stack simulated ACL link with a 27-byte ACL MTU for L2CAP open/configure/data/close scenarios, including rejection, overrun, and timeout paths.
-- An unpublished `bt-classic-test-vectors` crate with an embedded, std-only JSONL loader, schema validation, provenance documentation, and an independent corpus for HCI command encoding, HCI event decoding, ACL headers/packets, EIR, L2CAP signaling/configuration and ERTM options, SDP data elements/PDUs, SDP server responses, and AVDTP signaling/capabilities/SEP information.
-- The `bt-classic-a2dp` crate with an allocation-free AVDTP signaling codec, service-capability and SEP models, transaction-label matching with a response timeout, signaling fragmentation and reassembly, inbound and outbound signaling/media channel roles, stream-endpoint discovery and capability caching, the per-SEP stream lifecycle (configure/open/start/suspend/close/abort), ERTM media-channel creation, security gating, and golden-vector plus two-stack ERTM tests.
-- The `bt-classic-sbc` crate with fixed-point, allocation-free SBC encoding and decoding for every mandatory A2DP configuration, CRC verification, AVDTP SBC capability parsing/encoding/intersection, deterministic configuration selection, a documented bitpool policy, a golden `sbc.jsonl` corpus generated by FFmpeg, and an optional FFmpeg interoperability harness.
-- The `bt-classic-a2dp` profile layer: RTP v2 header and A2DP media-payload framing, Audio Source and Audio Sink SDP records (`sdp::A2DP_RECORDS`) with peer-record validation, SDP-driven discovery, the sans-IO `A2dpSource` and `A2dpSink` facades with bounded PCM rings, SBC encode/decode, RTP packetization and pacing, sequence/timestamp validation (wrap, loss, reorder, duplicates), a configurable jitter window, security gating, deterministic events, and golden `rtp.jsonl` and `a2dp_sdp.jsonl` vectors. RTP timestamps and packet pacing are derived from the negotiated SBC frame size (`blocks × subbands`) rather than assuming the common 16×8 configuration. Delay Reporting is supported in both directions: a source exposes received reports and a sink can send them once the capability is negotiated. Capability discovery uses `GetAllCapabilities` so non-basic categories such as Delay Reporting are visible, with a fallback to `GetCapabilities` for peers that reject it. SDP protocol parameters whose width is fixed by the profile (AVDTP PSM and version, A2DP profile version, Supported Features) are encoded at 16 bits, so strict SDP clients accept the records.
-- Live A2DP interoperability against Bumble: a test-only H4 shim (`bt-classic-tests/tests/support/h4.rs`), an HCI harness that drives a real `DefaultStack` over a Unix-domain socket (`support/interop.rs`), a Bumble peer driver (`bt-classic-tests/interop/bumble_peer.py`) acting as an A2DP source or sink, ten `#[ignore]`d tests in `interop_bumble.rs` covering our source → Bumble sink (including independent validation of our Audio Source SDP record), a narrowband 16×4 sink that validates 64-sample RTP timing, Bumble source → our sink (resolved through SDP), a sink-initiated session against a Bumble source acceptor, both lifecycle directions, AVDTP signaling fragmentation, and multi-endpoint codec selection, and a `uv`-based installer (`bt-classic-tests/scripts/install-interop-bumble.sh`) for the pinned Bumble commit.
-- Live A2DP interoperability against BlueKitchen BTstack: a classic-only C peer (`bt-classic-tests/interop/btstack_peer.c`) built from a pinned BTstack commit by `bt-classic-tests/scripts/build-interop-btstack.sh`, a Python H4/PTY bridge (`btstack_peer.py`) that pairs two Bumble virtual controllers with BTstack's POSIX UART transport, and twenty-eight `#[ignore]`d tests in `interop_btstack.rs`: our source → BTstack sink (plain and encrypted, direct connect, RTP header knobs, media packet limit, media flush timeout, PCM underrun/overrun, every mandatory SBC configuration, and an incompatible AAC endpoint ahead of the SBC one), our source suspend/resume/close → BTstack sink, our sink → BTstack source acceptor (plain and encrypted, direct connect, jitter/reordering/loss/malformed media, PCM overrun/underrun, disconnect, and an incompatible AAC endpoint ahead of the SBC one), a raw AVDTP session covering GetAllCapabilities/GetConfiguration/Reconfigure/Abort plus SetConfiguration and Reconfigure rejections, and three raw L2CAP ERTM tests against a BTstack ERTM server. The raw ERTM peer is needed because BTstack's A2DP media channel is Basic-mode L2CAP. The AVDTP PSM is now encoded as a fixed 16-bit SDP value, removing the previous BTstack SDP-client blocker for BTstack-initiated setup; the suite still exercises the BTstack source-acceptor scenario rather than a BTstack-initiated connection. The suite also validates Delay Reporting in both directions: the BTstack sink sends a report that our source exposes, and our sink sends a report that the BTstack source observes.
+Implemented in the profiles:
 
-M10 is implemented, and the live Bumble interoperability tests pass in both
-directions, including the suspend/resume/close lifecycle. The BTstack suite
-passes in both directions exercised by the peer, and the fixed-width SDP PSM
-removes the previous BTstack-initiated blocker. The remaining M11 work adds
-hermetic transcript replay, a pinned interop CI job, BlueZ coverage, and parser
-fuzzing, without changing the core's HCI/L2CAP/GAP/SDP contracts. See §1, §4.7,
-§7.9, §9.8, §10, and §11.
+- `bt-classic-sbc`: fixed-point, allocation-free SBC encoder/decoder, AVDTP SBC capability negotiation, bitpool policy, and golden vectors.
+- `bt-classic-a2dp`: AVDTP signaling and stream endpoints, RTP framing, Audio Source/Sink SDP records, `A2dpSource`/`A2dpSink` facades, bounded PCM rings, pacing, delay reporting, and RTP loss/reorder/validation.
+- Live A2DP interoperability against Bumble and BlueKitchen BTstack, including encrypted links and raw L2CAP ERTM exchanges.
 
-Current deviations and notes:
-
-- Tests live in `bt-classic-tests/` (integration tests plus the fake controller); unit tests remain alongside their modules in the library crate. The M6 golden-vector corpus lives in the unpublished `bt-classic-test-vectors/` crate and covers HCI, EIR, L2CAP, and SDP.
-- `Stack::queue_acl()` is exposed as a low-level M1 API for ACL flow-control tests and adapter use. L2CAP uses its own channel TX path so SDUs can be segmented without an intermediate ACL-sized copy; applications should normally use the higher-level L2CAP or profile APIs.
-- ACL completed-packet accounting is global with per-connection tracking on each `Connection`; reports for unknown handles are counted and exposed through `unknown_completed_packets()`.
-- The application `Event` enum carries the M1–M5 variants, including the L2CAP channel/data events, the security request/completion events, and the SDP events.
-- `gap`, `l2cap`, the security procedures, and `sdp` implement their milestones (M2–M5).
-- The device cache holds 16 entries and stores names up to 64 octets and EIR up to 240 octets. Cache slots referenced by unconsumed events are never evicted; if every slot is pinned, the new discovery result is dropped rather than corrupting a pending event.
-- Initialization treats `Set Event Mask Page 2`, security setup, and controller-to-host flow-control setup as optional where the controller reports an unsupported command/feature. Required init stages abort with `Event::InitFailed`.
-- ERTM keeps one SDU in each direction per channel. Outstanding I-frames are regenerated from the retained SDU on retransmission, so the per-channel memory cost is bounded by `L2CAP_MTU` rather than `TX window × MPS`; the negotiated TX window still bounds how many frames are outstanding. Applications may queue the next SDU once `Event::L2capTxReady` reports that the previous SDU is fully acknowledged.
-
-Current validation commands:
+Current validation:
 
 - `cargo fmt --all -- --check`
 - `cargo clippy --workspace --all-targets --all-features -- -D warnings`
 - `cargo test --workspace --all-features`
 - `cargo build -p bt-classic-core --target riscv32imac-unknown-none-elf --no-default-features`
-- `RUSTDOCFLAGS='-D warnings' cargo doc -p bt-classic-core --no-deps --all-features` (local check; not in CI yet)
-- Optional live interop: `bt-classic-tests/scripts/install-interop-bumble.sh` provisions a uv-managed environment with a pinned Bumble commit; then run the ignored `interop_bumble` tests with `BT_INTEROP_PYTHON` and `BT_INTEROP_PEER` as described in §10.1.
+- Optional live interop as described in `bt-classic-tests/interop/README.md`.
+
+### 0.2 Roadmap
+
+| Milestone | Area | Status |
+|---|---|---|
+| M1 | Core SCO/eSCO synchronous transport | Planned |
+| M2 | Profile infrastructure: SDP composition, UUIDs, EIR, harness | Planned |
+| M3 | RFCOMM | Planned |
+| M4 | HSP 1.2 | Planned |
+| M5 | HFP (CVSD baseline, then mSBC/wideband) | Planned |
+| M6 | AVCTP, AVRCP 1.6, and cover art (OBEX/BIP) | Planned |
+| M7 | HID profile (HIDP host/device) | Planned |
+| M8 | Interoperability and conformance completion | Planned |
+| M9 | Hardening and release readiness | Planned |
+| M10 | `bt-classic-embassy` adapter | Planned |
+| M11 | Post-core extensions and remaining classic profiles | Planned |
+
+M6 and M7 are independent of SCO and RFCOMM and can proceed after M2 in parallel with M1 and M3. M4 depends on M1, M2, and M3. M5 depends on M4.
+
+### 0.3 Standing conventions and deviations
+
+- The core is `no_std`, allocation-free by default, sans-IO, and denies `unsafe_code`. Profile crates follow the same rules.
+- One `Stack` represents one BR/EDR controller. The application owns the HCI transport, the clock, link keys, PCM capture/playback, and application policy.
+- The core keeps at most one HCI command in flight. L2CAP keeps one SDU buffered per channel and direction.
+- The SDP server database is static (`&'static [ServiceRecord]`). Record composition and local EIR advertisement are addressed in M2; full dynamic registration remains a post-core extension (M11). Profiles must work with static records until then.
+- L2CAP basic mode is sufficient for SDP and RFCOMM. AVCTP uses L2CAP basic mode. ERTM is available for A2DP media and for applications that request it.
+- AVRCP 1.6 cover art is not an AVCTP extension: it uses BIP Image Pull over OBEX/GOEP on a separate L2CAP channel discovered through SDP.
+- Secret material (`LinkKey`, `PinCode`, OOB data, passkeys) is redacted in `Debug`/`defmt`.
+- Milestone numbers below describe planned work only. Completed per-milestone history is intentionally not retained in this document; see `AGENTS.md` for the feature-to-file map and working notes.
 
 ## 1. Scope
 
-### In scope for the first complete core
+### In scope
 
-- BR/EDR HCI command/event/ACL subset needed by GAP, L2CAP, and SDP.
-- L2CAP BR/EDR:
-  - Signaling channel (CID `0x0001`).
-  - Basic mode (Mode 0) connection-oriented channels.
-  - Connection, configuration, disconnection, echo, information requests.
-  - MTU negotiation, ACL segmentation/reassembly, PSM registry.
-- GAP BR/EDR:
-  - Local device configuration (name, class of device, discoverable/connectable).
-  - Inquiry-based device discovery and EIR parsing.
-  - Remote name discovery and a bounded device cache.
-  - ACL connection establishment, incoming connection accept/reject, disconnection.
-  - Remote feature/version discovery and role tracking.
-  - Security state tracking, legacy PIN and Secure Simple Pairing (SSP) host-side event handling.
-- SDP:
-  - Data-element codec and UUID types.
-  - SDP server with a static service-record database, search, attribute retrieval, search-attribute, continuation state, and error responses.
-  - SDP client for the same PDUs, with app-driven continuation.
-  - SDP over L2CAP PSM `0x0001`.
+- The implemented BR/EDR core: HCI, GAP connectivity/security, L2CAP basic/ERTM, and SDP.
+- The implemented A2DP track: AVDTP, SBC, RTP, source/sink facades, and Audio Source/Sink SDP records.
+- **Synchronous audio:** SCO and eSCO setup/teardown, voice settings, voice PCM transport, SCO buffer flow control, and transparent eSCO data for host-side codecs.
+- **RFCOMM:** the TS 07.10 multiplexer, DLCI state machines, modem status, parameter negotiation, and credit-based flow control over L2CAP PSM `0x0003`.
+- **HSP 1.2:** Headset and Audio Gateway roles, RFCOMM, SCO audio, and the HSP SDP record.
+- **HFP:** Hands-Free and Audio Gateway roles, SLC establishment, indicators, call control, volume, CVSD audio, and optional mSBC/wideband speech. The baseline target is HFP 1.5; mSBC is the extension toward HFP 1.6/1.7.
+- **AVRCP through 1.6:** AVCTP over L2CAP PSM `0x0017`, optional browsing over PSM `0x001B`, AV/C frames, passthrough, capabilities, player settings, metadata, play status, notifications, absolute volume (1.4+), browsing (1.4+), and AVRCP 1.6 cover art through BIP Image Pull over OBEX/GOEP. AVRCP 1.0, 1.3, 1.4, 1.5, and 1.6 are the target versions.
+- **OBEX/GOEP and BIP:** the OBEX session layer and BIP Image Pull client/server needed for AVRCP 1.6 cover art, including image handles, image-property/type headers, chunked transfers, and Single Response Mode.
+- **HID:** the HID Profile (HIDP) host and device roles over L2CAP control (`0x0011`) and interrupt (`0x0013`) channels, boot and report protocols, input/output/feature reports, virtual cable, reconnect handling, and HID SDP records with report descriptors.
+- Separate `no_std`, allocation-free, sans-IO profile crates that compose the core through its public L2CAP/SDP/HCI APIs.
+- Hardware-free simulation tests, golden vectors, and live Bumble/BTstack interoperability where the peer supports the profile.
 
-### In scope for the A2DP track (M7–M11)
-
-The completed core above remains the foundation. A2DP is added as a separate profile track so the core stays profile-neutral.
-
-- L2CAP Enhanced Retransmission Mode (ERTM) for the A2DP media transport: mode negotiation, extended control fields, I/S frames, retransmission, flow control, and monitor/retransmission timers.
-- AVDTP (Audio/Video Distribution Transport Protocol) over L2CAP PSM `0x0019`: signaling framing and fragmentation, transaction labels, stream-endpoint discovery, capabilities, configuration, and the stream state machine.
-- A2DP source and sink roles, with media transported as RTP over a separate L2CAP channel.
-- SBC (the mandatory A2DP codec): encoder and decoder, capability negotiation, and all mandatory sample rates, channel modes, block lengths, subbands, and allocation methods.
-- SDP Audio Source and Audio Sink service records, including the A2DP profile descriptor and supported-features attribute.
-- Security integration: AVDTP stream setup requires the link to satisfy the configured authentication/encryption policy, reusing the existing GAP security flow.
-- A separate `bt-classic-a2dp` profile crate that composes the core through its public L2CAP/SDP APIs and remains `no_std`, allocation-free, and sans-IO.
-- A hardware-free interoperability harness: a test-only H4 transport shim and a live Bumble peer acting as an A2DP source or sink over a Unix-domain socket.
-
-### Explicitly out of scope for the first milestones
+### Out of scope
 
 - LE, LE Audio, ISO, and dual-mode controller management.
-- SCO/eSCO audio, voice settings, and synchronous links.
-- L2CAP Streaming Mode (SM). ERTM is implemented in M7 because A2DP media transport requires it; basic-mode-only peers remain supported.
-- L2CAP connectionless/broadcast and AMP.
-- RFCOMM, AVRCP, HID, PAN, OBEX, and other profiles. A2DP itself is planned in M7–M11; optional non-SBC codecs are not in scope. AVRCP remote control, absolute volume, and metadata remain out of scope; A2DP alone is the target.
+- PAN, OBEX profiles other than the BIP Image Pull used by AVRCP cover art, and other profiles not listed above.
 - Audio resampling, mixing, acoustic echo cancellation, and audio device drivers. The application supplies and consumes PCM.
-- Content protection (SCMS-T) in the first A2DP milestone; unsupported AVDTP Security Control requests are rejected explicitly.
-- Multiple simultaneous A2DP streams per connection; the first implementation supports one active stream per connection.
-- Host-side cryptographic pairing computations. BR/EDR pairing is controller-assisted; the host handles the HCI event flow and key storage policy.
-- Persistent link-key storage. The application owns persistence; the stack emits events and exposes reply APIs.
-- Link policy (sniff, park, role switch policy) and power management.
-- HCI transport framing (UART, USB, SDIO, Linux sockets). The adapter/transport handles framing, CRC, and packet boundaries.
+- Host-side cryptographic pairing computations. BR/EDR pairing remains controller-assisted.
+- Persistent link-key storage. The application owns persistence.
+- Link policy (sniff, park, role-switch policy) and general power management. Role switching is observed but not driven by the stack.
+- HCI transport framing (UART, USB, SDIO, Linux sockets). The adapter owns framing, CRC, and packet boundaries.
+- Multiple simultaneous SCO links per ACL connection. The first implementation supports one active synchronous link per ACL connection.
+- Dynamic SDP registration, local EIR advertisement, fixed ATT/SMP channels, and an `alloc` feature are not required for the first profile milestones; see M2 and M11 for the intended sequencing.
+
+### Deferred classic profiles
+
+The following common BR/EDR profiles are not in the first roadmap and remain candidates for M11 or later:
+
+- **SPP (Serial Port Profile):** RFCOMM plus the Serial Port SDP record (`0x1101`) and a small serial-port facade. RFCOMM itself is in scope, but SPP is not a separate milestone.
+- **PAN/BNEP:** Bluetooth Network Encapsulation Protocol over L2CAP PSM `0x000F`, with NAP/PANU/GN roles and SDP records (`0x1115`/`0x1116`/`0x1117`). Common for tethering.
+- **OBEX profiles:** OPP (`0x1105`), FTP (`0x1106`), PBAP (`0x1130`/`0x1131`), MAP (`0x1132`/`0x1133`), and SYNC. The OBEX layer is in scope for AVRCP cover art, but these profile facades are not.
+- **DUN:** Dial-up Networking over RFCOMM (`0x1103`). Mostly legacy, but still used by some modems and automotive units.
+- **SAP:** SIM Access Profile over RFCOMM (`0x112D`). Automotive telematics use it.
+- **Device ID / PnP:** the SDP Device ID service record (`0x1200`) with vendor/product/version attributes. Simple and commonly used for identification.
+- **Optional A2DP codecs:** AAC, aptX, and LDAC are outside the SBC-first implementation.
+- **GATT over BR/EDR:** ATT fixed-channel support (`0x0004`) and GATT-over-BREDR profiles. The plan currently defers fixed ATT/SMP channels.
 
 ### Assumptions
 
 - One `Stack` instance represents one BR/EDR controller/host.
 - A controller can have multiple simultaneous ACL connections, bounded by configuration.
 - The application drives the stack from a single task/thread. No internal locking or interior mutability.
-- Time is supplied by the caller. The crate never reads a clock.
-- A link-key store, if any, lives in the application and is accessed in response to stack events.
-- A2DP signaling uses L2CAP basic mode. The media transport defaults to L2CAP Basic mode for compatibility with BlueZ and BTstack, and can opt into ERTM through `SessionConfig::media_mode`; an optional flush timeout is also configurable.
-- SBC is the mandatory codec and the default.
-- The application owns PCM capture/playback, the audio clock, resampling, and device drivers. The profile crate works in PCM frames and does not read a clock.
-- One active A2DP stream per connection is supported initially; additional streams are a later extension.
+- Time is supplied by the caller. The core never reads a clock.
+- The application owns PCM capture/playback, the audio clock, resampling, and codec/device policy.
+- A2DP signaling uses L2CAP basic mode. Media defaults to basic mode for BlueZ/BTstack compatibility and can opt into ERTM.
+- HFP/HSP audio uses SCO or eSCO depending on the negotiated codec and controller support. CVSD is controller-side; mSBC is host-side.
+- RFCOMM and AVCTP use L2CAP basic mode.
+- AVRCP 1.6 cover art uses BIP Image Pull over OBEX/GOEP. OBEX may run over L2CAP (including ERTM) or RFCOMM depending on the peer's SDP record; the first implementation should support the L2CAP bearer and follow the PSM/application parameters discovered through SDP.
+- SDP records are static and selected at build/config time.
 
 ## 2. Design principles
 
-1. **Sans-IO, always.** Core APIs are synchronous functions over `&mut self`. No `async`, no futures, no blocking calls, no callbacks into user code.
+1. **Sans-IO, always.** Core and profile APIs are synchronous functions over `&mut self`. No `async`, no futures, no blocking calls, no callbacks into user code.
 2. **Deterministic and testable.** All output is a function of inputs and supplied time. A simulated HCI link produces reproducible tests.
-3. **`no_std`, no heap by default.** `heapless` collections and const generics provide bounded storage. An optional `alloc` feature may be added later for hosts that want dynamic capacity, but it must not change the protocol API.
-4. **HCI-implementation agnostic.** The core does not depend on `bt-hci`, `embassy`, or any transport crate. Ingress is raw HCI event/ACL data; egress is a typed command enum that can be encoded to bytes or mapped to another HCI API.
-5. **No panics on untrusted input.** Malformed packets, invalid CIDs, overflowing lengths, and bad SDP data are rejected and reported, never indexed unchecked.
-6. **No `unsafe` in this crate.** Prefer safe slice operations. Dependencies may use `unsafe` internally, but the protocol code must not.
-7. **Bounded resource use.** Every queue, table, buffer, and parser depth has a compile-time limit. Overflow behavior is documented and observable.
-8. **Layered, but not over-abstracted.** L2CAP, GAP, and SDP are internal modules with clear interfaces; the public `Stack` remains the primary API. Profile crates such as `bt-classic-a2dp` use the lower-level L2CAP/SDP APIs.
-9. **Profiles are additive.** A2DP lives in `bt-classic-a2dp`; the core remains profile-neutral. Core changes needed by A2DP, such as ERTM and L2CAP mode options, are generic L2CAP features rather than A2DP-specific hooks.
-10. **Codecs are deterministic and bounded.** SBC uses fixed-point arithmetic, fixed-size state, and no heap. The same input produces the same output on host and embedded targets.
+3. **`no_std`, no heap by default.** `heapless` collections and const generics provide bounded storage. An optional `alloc` feature may be added later without changing the protocol API.
+4. **HCI-implementation agnostic.** The core does not depend on `bt-hci`, `embassy`, or any transport crate.
+5. **No panics on untrusted input.** Malformed packets, invalid CIDs, overflowing lengths, and bad SDP data are rejected and reported.
+6. **No `unsafe` in protocol crates.** Dependencies may use `unsafe` internally; the protocol code must not.
+7. **Bounded resource use.** Every queue, table, buffer, and parser depth has a compile-time limit.
+8. **Layered, but not over-abstracted.** HCI, L2CAP, GAP, and SDP are internal core modules; the public `Stack` is the primary API. Profile crates use the public core APIs.
+9. **Profiles are additive.** A2DP, RFCOMM, HSP/HFP, and AVRCP live in separate crates. Transport features that belong to the radio (ERTM, SCO/eSCO) live in the core, not in a profile.
+10. **Codecs are deterministic and bounded.** SBC and mSBC use fixed-point arithmetic, fixed-size state, and no heap.
 
 ## 3. Workspace and crate layout
 
-The root is now a virtual workspace; the protocol crate lives in `bt-classic-core/`, the integration tests live in the unpublished `bt-classic-tests/` crate, and the planned golden-vector corpus lives in the unpublished `bt-classic-test-vectors/` crate.
+Current workspace:
 
 ```text
 bt-classic-rs/
-├── Cargo.toml                 # [workspace]
-├── Cargo.lock
+├── Cargo.toml
 ├── PLAN.md
-├── README.md                  # sans-IO contract + minimal usage sketch
-├── clippy.toml
-├── rustfmt.toml
-├── .github/
-│   └── workflows/ci.yml
+├── README.md
+├── AGENTS.md
 ├── bt-classic-core/
-│   ├── Cargo.toml
-│   └── src/
-│       ├── lib.rs             # #![no_std], #![deny(unsafe_code)]
-│       ├── error.rs
-│       ├── time.rs            # Instant, Duration, wrap-safe deadlines
-│       ├── addr.rs            # BdAddr, ConnHandle, ClassOfDevice, roles, keys
-│       ├── event.rs           # top-level application Event enum (M1–M5 variants)
-│       ├── stack.rs           # Stack, ingress/egress, scheduler, queues
-│       ├── hci/
-│       │   ├── mod.rs
-│       │   ├── cmd.rs         # typed HCI Command + encode
-│       │   ├── event.rs       # HCI event parsing
-│       │   ├── acl.rs         # ACL header helpers, PB/BC flags
-│       │   └── codes.rs       # Status, opcodes, event codes, masks
-│       ├── gap/
-│       │   ├── mod.rs         # GAP value types, inquiry params, device/connection views
-│       │   ├── config.rs      # SecurityConfig, ScanEnable re-export
-│       │   ├── eir.rs         # EIR record parser
-│       │   ├── security.rs    # security state and pairing procedures
-│       │   └── state.rs       # bounded GAP state (cache, connections, procedures)
-│       ├── l2cap/
-│       │   ├── mod.rs         # public value types and constants
-│       │   ├── signal.rs      # signaling command codec and config options
-│       │   └── state.rs       # channel table, PSM registry, FSM, TX/RX
-│       └── sdp/
-│           ├── mod.rs
-│           ├── element.rs     # data-element codec
-│           ├── error.rs
-│           ├── pdu.rs         # PDU codec
-│           ├── server.rs      # static service-record server
-│           ├── state.rs       # client transaction FSM
-│           ├── client.rs
-│           └── uuid.rs
-├── bt-classic-sbc/
-│   ├── Cargo.toml             # standalone no_std, no alloc SBC codec
-│   └── src/
-│       ├── lib.rs             # public API and crate documentation
-│       ├── config.rs          # configuration, frame length, bitpool policy
-│       ├── capabilities.rs    # AVDTP capability codec and negotiation
-│       ├── encoder.rs         # fixed-point analysis, allocation, packing
-│       ├── decoder.rs         # unpacking, dequantization, synthesis
-│       ├── error.rs           # codec errors
-│       ├── crc.rs             # SBC header CRC-8
-│       └── tables.rs          # quantized prototype/cosine tables
 ├── bt-classic-a2dp/
-│   ├── Cargo.toml             # no_std; depends on bt-classic-core and bt-classic-sbc
-│   └── src/
-│       ├── lib.rs             # crate facade and re-exports
-│       ├── error.rs           # profile, RTP, codec, and SDP errors
-│       ├── profile.rs         # actions, events, inputs, and SDP discovery
-│       ├── avdtp/
-│       │   ├── mod.rs
-│       │   ├── signal.rs      # AVDTP signaling codec + fragmentation
-│       │   ├── sep.rs         # stream endpoints, capabilities, negotiation
-│       │   └── state.rs       # signaling and stream state machines
-│       ├── rtp.rs             # RTP header and A2DP media payload
-│       ├── source.rs          # PCM -> SBC -> RTP
-│       ├── sink.rs            # RTP -> SBC -> PCM
-│       └── sdp.rs             # Audio Source / Audio Sink records
-├── bt-classic-test-vectors/
-│   ├── Cargo.toml             # publish = false; std-only test support
-│   ├── README.md              # schema, contribution, and update workflow
-│   ├── schema/
-│   │   └── vector.schema.json
-│   ├── src/
-│   │   ├── lib.rs             # embedded JSONL loader and corpus validation
-│   │   └── json.rs            # minimal std-only JSON parser
-│   └── vectors/
-│       ├── hci_commands.jsonl # M6.1
-│       ├── hci_events.jsonl   # M6.1
-│       ├── acl.jsonl          # M6.1
-│       ├── eir.jsonl          # M6.2
-│       ├── l2cap_signaling.jsonl  # M6.3
-│       ├── l2cap_stack.jsonl      # M6.3
-│       ├── sdp_elements.jsonl     # M6.4
-│       ├── sdp_pdus.jsonl         # M6.4
-│       ├── sdp_server.jsonl       # M6.4
-│       ├── l2cap_ertm.jsonl       # M7.1–M7.2
-│       ├── avdtp.jsonl            # M8
-│       ├── sbc.jsonl              # M9
-│       ├── rtp.jsonl              # M10
-│       └── a2dp_sdp.jsonl         # M10
-└── bt-classic-tests/
-    ├── Cargo.toml             # publish = false
-    ├── interop/
-    │   ├── bumble_peer.py     # independent A2DP source/sink over an HCI socket
-    │   └── requirements.txt   # pinned Bumble commit, installed with uv
-    ├── scripts/
-    │   └── install-interop-bumble.sh  # uv venv + pinned Bumble (install only)
-    └── tests/
-        ├── support/
-        │   ├── mod.rs
-        │   ├── fake_controller.rs
-        │   ├── h4.rs          # H4 framing for a real controller transport
-        │   └── interop.rs     # Bumble peer process, HCI link, and profiles
-        ├── hci_codec.rs
-        ├── golden_hci.rs
-        ├── golden_eir.rs
-        ├── golden_sdp.rs
-        ├── golden_l2cap_link.rs
-        ├── stack_init.rs
-        ├── stack_errors.rs
-        ├── stack_acl.rs
-        ├── stack_gap.rs
-        ├── stack_security.rs
-        ├── stack_l2cap.rs
-        ├── stack_sdp.rs
-        ├── golden_avdtp.rs
-        ├── golden_sbc.rs
-        ├── golden_rtp.rs
-        ├── stack_a2dp.rs
-        └── interop_bumble.rs  # live tests against the Bumble peer
+├── bt-classic-sbc/
+├── bt-classic-tests/
+└── bt-classic-test-vectors/
 ```
 
-The M4–M5 modules (`gap/security.rs`, `sdp/element.rs`, `sdp/pdu.rs`, `sdp/server.rs`, `sdp/client.rs`, `sdp/state.rs`, `sdp/uuid.rs`, and the security/SDP scenario test files) are present. L2CAP basic mode lives in `l2cap/signal.rs` and `l2cap/state.rs`; ERTM configuration lives in `l2cap/signal.rs`, the frame codec in `l2cap/ertm.rs`, and the reliability state machine in `l2cap/reliability.rs`. The M6 golden-vector crate is present and contains the M6.1–M6.4 corpus. The `bt-classic-a2dp` crate and its AVDTP layer are present as of M8. The standalone `bt-classic-sbc` crate is present as of M9, together with the `sbc.jsonl` corpus and `golden_sbc.rs`. M10 adds the RTP, SDP-record, source, and sink modules to `bt-classic-a2dp`, with `rtp.jsonl`, `a2dp_sdp.jsonl`, `golden_a2dp.rs`, and `stack_a2dp.rs`. M11 adds the live interoperability layer: `support/h4.rs` (H4 framing), `support/interop.rs` (peer process and HCI link), `interop/bumble_peer.py` (independent Bumble source/sink), and `interop_bumble.rs` (the ignored live tests).
+Planned additions:
 
-`bt-classic-test-vectors` is test-only: it is unpublished, may use `std`, and must never become a normal dependency of `bt-classic-core`, `bt-classic-a2dp`, or `bt-classic-sbc`. It embeds its JSONL corpus with `include_str!` so tests are hermetic; the protocol and codec crates consume it as a dev-dependency only.
+```text
+├── bt-classic-rfcomm/       # TS 07.10 multiplexer and DLCs
+├── bt-classic-hfp/          # HFP and HSP facades, AT engine, mSBC
+├── bt-classic-obex/         # OBEX/GOEP and BIP Image Pull
+├── bt-classic-avrcp/        # AVCTP + AVRCP 1.6, including cover art
+└── bt-classic-hid/          # HIDP host/device over L2CAP
+```
 
-Root `Cargo.toml`:
+Dependency direction:
+
+```text
+bt-classic-core
+├── bt-classic-sbc
+│   ├── bt-classic-a2dp
+│   └── bt-classic-hfp        (mSBC module)
+├── bt-classic-rfcomm
+│   └── bt-classic-hfp
+├── bt-classic-obex
+│   └── bt-classic-avrcp
+├── bt-classic-avrcp
+└── bt-classic-hid
+```
+
+- Profile crates do not depend on each other’s profile logic; shared lower-level crates (`bt-classic-rfcomm`, `bt-classic-sbc`, `bt-classic-obex`) are dependencies where appropriate.
+- `bt-classic-hfp` may depend on `bt-classic-rfcomm` and `bt-classic-sbc`.
+- `bt-classic-avrcp` depends on `bt-classic-obex` for AVRCP 1.6 cover art.
+- `bt-classic-hid` depends only on `bt-classic-core` (L2CAP and SDP).
+- HSP and HFP share RFCOMM, SCO, and AT infrastructure, so they start in one crate with separate `hsp` and `hfp` modules. Split HSP into `bt-classic-hsp` if the shared code does not justify combining them.
+- `bt-classic-a2dp` and `bt-classic-avrcp` remain independent; an application can compose them.
+- `bt-classic-tests` and `bt-classic-test-vectors` are unpublished test-only crates.
+
+Root `Cargo.toml` currently has:
 
 ```toml
 [workspace]
@@ -318,56 +192,11 @@ members = ["bt-classic-core", "bt-classic-a2dp", "bt-classic-sbc", "bt-classic-t
 resolver = "3"
 ```
 
-`bt-classic-core/Cargo.toml` (versions pinned to current stable at implementation time):
+Add the planned crates to `members` as they are created. Do not add a planned crate until its skeleton compiles.
 
-```toml
-[package]
-name = "bt-classic-core"
-version = "0.1.0"
-edition = "2024"
-rust-version = "1.85"
-
-[dependencies]
-heapless = "0.8"            # latest compatible at implementation time
-defmt = { version = "0.3", optional = true }
-
-[features]
-default = []
-defmt = ["dep:defmt"]
-std = []                    # tests/tools only; core remains no_std
-
-[lints.rust]
-unsafe_code = "deny"
-```
-
-Do not add async runtimes, `std`, or `bt-hci` as dependencies of the core crate. The `std` feature only gates test/tooling conveniences and must never be required by the protocol code. The new `bt-classic-test-vectors` crate is a dev-dependency only; it may use `std` and test-only dependencies without affecting the core or profile dependency graphs.
-
-`bt-classic-a2dp/Cargo.toml` is a normal `no_std` library that depends on the core. The dependency direction is always core ← profile, never the reverse:
-
-```toml
-[package]
-name = "bt-classic-a2dp"
-version = "0.1.0"
-edition = "2024"
-rust-version = "1.85"
-
-[dependencies]
-bt-classic-core = { path = "../bt-classic-core" }
-heapless = "0.8"
-defmt = { version = "0.3", optional = true }
-
-[features]
-default = []
-defmt = ["dep:defmt", "bt-classic-core/defmt"]
-std = []                    # tests/tools only; profile remains no_std
-
-[lints.rust]
-unsafe_code = "deny"
-```
+Each library crate is `no_std` and denies `unsafe_code`. Test-only crates may use `std`.
 
 ## 4. Sans-IO API
-
-The API below is illustrative; names may change during the first prototype. The semantic contract is what matters.
 
 ### 4.1 Contract
 
@@ -375,211 +204,148 @@ The core consumes:
 
 - HCI events: `(event_code: u8, params: &[u8])`
 - HCI ACL data: `(handle: ConnHandle, pb: PbFlag, data: &[u8])`
+- HCI synchronous data: `(handle: ConnHandle, packet_status: u8, data: &[u8])`
 - Time: `now: Instant`
-- Application requests (`connect`, `send`, `start_inquiry`, `sdp_query`, …)
+- Application requests through `Stack` methods
 
 The core produces:
 
-- HCI commands: typed `hci::Command` values; encodable to bytes or mappable to an HCI library.
-- HCI ACL fragments: `(handle, pb, &[u8])`, borrowing a caller-supplied output buffer.
+- HCI commands: typed `hci::Command` values, encodable to bytes or mappable to an HCI library.
+- HCI ACL fragments: `AclTx { handle, pb, data }`, borrowing a caller buffer.
+- HCI synchronous packets: `ScoTx { handle, data }`, borrowing a caller buffer.
 - Application events: `Event<'_>`, borrowing stable internal storage.
 - Timer state: `next_deadline() -> Option<Instant>`.
 
 No method calls into the application, the controller, or a clock.
 
-### 4.2 Public types
+### 4.2 Core `Stack` API
+
+The current API includes:
 
 ```rust
-pub struct Stack<
-    const MAX_CONNECTIONS: usize = 4,
-    const MAX_L2CAP_CHANNELS: usize = 8,
-    const ACL_MTU: usize = 1024,
-    const L2CAP_MTU: usize = 672,
-    const MAX_EVENTS: usize = 16,
-> { /* private */ }
-
+pub struct Stack<const MAX_CONNECTIONS: usize = 4, ...> { /* private */ }
 pub type DefaultStack = Stack<4, 8, 1024, 672, 16>;
 
-impl<...> Stack<...> {
+impl Stack<...> {
     pub fn new(config: StackConfig) -> Self;
-
-    /// Queue the HCI initialization sequence. Emits `Event::Ready` when complete.
     pub fn init(&mut self, now: Instant);
 
-    // ---- ingress ----
     pub fn handle_hci_event(&mut self, now: Instant, code: u8, params: &[u8]) -> Result<(), Error>;
-    pub fn handle_acl_data(
-        &mut self,
-        now: Instant,
-        handle: ConnHandle,
-        pb: PbFlag,
-        data: &[u8],
-    ) -> Result<(), Error>;
+    pub fn handle_acl_data(&mut self, now: Instant, handle: ConnHandle, pb: PbFlag, data: &[u8]) -> Result<(), Error>;
     pub fn handle_timeout(&mut self, now: Instant);
 
-    // ---- egress ----
     pub fn next_deadline(&self) -> Option<Instant>;
     pub fn poll_command(&mut self) -> Option<hci::Command>;
-    /// `out` must have room for the next fragment; see `max_acl_fragment()`.
     pub fn poll_acl<'a>(&'a mut self, out: &'a mut [u8]) -> Option<AclTx<'a>>;
     pub fn poll_event(&mut self) -> Option<Event<'_>>;
     pub fn max_acl_fragment(&self) -> usize;
 }
+```
 
-pub struct AclTx<'a> {
+The planned synchronous-audio extension adds:
+
+```rust
+pub struct ScoParams {
+    pub link_type: ScoLinkType,          // SCO or eSCO
+    pub packet_type: u16,
+    pub voice_setting: VoiceSetting,
+    pub esco: Option<EscoParams>,
+}
+
+pub struct ScoTx<'a> {
     pub handle: ConnHandle,
-    pub pb: PbFlag,
     pub data: &'a [u8],
+}
+
+impl Stack<...> {
+    pub fn handle_sco_data(&mut self, now: Instant, handle: ConnHandle, packet_status: u8, data: &[u8]) -> Result<(), Error>;
+    pub fn setup_sco(&mut self, now: Instant, handle: ConnHandle, params: ScoParams) -> Result<(), Error>;
+    pub fn accept_sco(&mut self, now: Instant, handle: ConnHandle, params: ScoParams) -> Result<(), Error>;
+    pub fn reject_sco(&mut self, handle: ConnHandle, reason: Status) -> Result<(), Error>;
+    pub fn disconnect_sco(&mut self, handle: ConnHandle) -> Result<(), Error>;
+    pub fn poll_sco<'a>(&'a mut self, out: &'a mut [u8]) -> Option<ScoTx<'a>>;
+    pub fn max_sco_packet(&self) -> usize;
+    pub fn sco_connection(&self, handle: ConnHandle) -> Option<ScoInfo>;
+    pub fn sco_connections(&self) -> impl Iterator<Item = ScoInfo> + '_;
 }
 ```
 
-M1 implements `StackConfig`, the constructor, `init`, all ingress/egress methods above, `max_acl_fragment`, state accessors, and a low-level `queue_acl(handle, pb, data)` used by the ACL flow-control tests and future L2CAP. M2 adds the GAP requests (`start_inquiry`, `cancel_inquiry`, `connect`, `cancel_connect`, `accept_connection`, `reject_connection`, `disconnect`, `remote_name`, `cancel_remote_name`, and the local configuration setters) and the connection/device accessors. M3 adds the L2CAP API (`register_psm`, `l2cap_connect`, `l2cap_accept`, `l2cap_reject`, `l2cap_send`, `l2cap_disconnect`, and channel accessors). The security and SDP methods shown later in this section are introduced in M4–M5.
+`AclTx` remains unchanged. `ScoTx` is data-only because HCI synchronous packets have no packet-boundary flag.
 
-`poll_command` returns an owned, fixed-size command. The caller is expected to send every action it polls before polling again. The adapter must check its transport’s readiness before polling. This is the usual sans-IO “actions returned must be delivered” contract.
-
-Application-facing API is grouped by feature but implemented as `Stack` methods to avoid borrow conflicts:
-
-```rust
-// GAP
-pub fn start_inquiry(&mut self, now: Instant, params: InquiryParams) -> Result<(), Error>;
-pub fn cancel_inquiry(&mut self) -> Result<(), Error>;
-pub fn connect(&mut self, now: Instant, addr: BdAddr) -> Result<(), Error>;
-pub fn cancel_connect(&mut self, addr: BdAddr) -> Result<(), Error>;
-pub fn accept_connection(&mut self, addr: BdAddr, role: Role) -> Result<(), Error>;
-pub fn reject_connection(&mut self, addr: BdAddr, reason: RejectReason) -> Result<(), Error>;
-pub fn disconnect(&mut self, handle: ConnHandle, reason: DisconnectReason) -> Result<(), Error>;
-pub fn remote_name(&mut self, now: Instant, addr: BdAddr) -> Result<(), Error>;
-
-// Security
-pub fn authenticate(&mut self, now: Instant, handle: ConnHandle) -> Result<(), Error>;
-pub fn encrypt(&mut self, now: Instant, handle: ConnHandle, enable: bool) -> Result<(), Error>;
-pub fn reply_io_capability(&mut self, addr: BdAddr, caps: IoCapabilities) -> Result<(), Error>;
-pub fn reply_user_confirmation(&mut self, addr: BdAddr, accept: bool) -> Result<(), Error>;
-pub fn reply_passkey(&mut self, addr: BdAddr, passkey: u32) -> Result<(), Error>;
-pub fn reply_pin(&mut self, addr: BdAddr, pin: &[u8]) -> Result<(), Error>;
-pub fn reply_link_key(&mut self, addr: BdAddr, key: &LinkKey) -> Result<(), Error>;
-pub fn reject_pairing(&mut self, addr: BdAddr, reason: Status) -> Result<(), Error>;
-
-// L2CAP
-pub fn register_psm(&mut self, psm: u16, policy: PsmPolicy) -> Result<(), Error>;
-pub fn l2cap_connect(&mut self, now: Instant, handle: ConnHandle, psm: u16) -> Result<ChannelId, Error>;
-pub fn l2cap_accept(&mut self, cid: ChannelId) -> Result<(), Error>;
-pub fn l2cap_reject(&mut self, cid: ChannelId, result: ConnectionResult) -> Result<(), Error>;
-pub fn l2cap_send(&mut self, cid: ChannelId, data: &[u8]) -> Result<(), Error>;
-pub fn l2cap_disconnect(&mut self, cid: ChannelId) -> Result<(), Error>;
-
-// SDP
-pub fn sdp_connect(&mut self, now: Instant, handle: ConnHandle) -> Result<(), Error>;
-pub fn sdp_search(
-    &mut self,
-    handle: ConnHandle,
-    pattern: &[Uuid],
-    max_records: u16,
-) -> Result<(), Error>;
-pub fn sdp_get_attributes(
-    &mut self,
-    handle: ConnHandle,
-    record_handle: u32,
-    attributes: &[AttributeRange],
-    max_bytes: u16,
-) -> Result<(), Error>;
-pub fn sdp_search_attributes(
-    &mut self,
-    handle: ConnHandle,
-    pattern: &[Uuid],
-    attributes: &[AttributeRange],
-    max_bytes: u16,
-) -> Result<(), Error>;
-pub fn sdp_continue(&mut self, handle: ConnHandle) -> Result<(), Error>;
-pub fn sdp_disconnect(&mut self, handle: ConnHandle) -> Result<(), Error>;
-```
-
-`ChannelId` is a newtype around the local L2CAP CID. `ConnHandle` is a newtype around the 12-bit HCI connection handle.
-
-M7.1 extends the L2CAP API with `L2capChannelParams` for `l2cap_connect`/`l2cap_accept`, and extends `PsmPolicy` with the same mode, flush-timeout, and ERTM fields for `register_psm`, so callers can request Basic or ERTM mode, an MTU, a flush timeout, and ERTM parameters (TX window, MPS, FCS, retransmission/monitor timeouts, maximum transmit). The existing signatures remain available through defaults.
+The existing GAP, security, L2CAP, and SDP request methods remain available. New profile crates should use these public APIs rather than adding profile-specific hooks to the core.
 
 ### 4.3 Driving loop
-
-An async adapter and a blocking adapter both reduce to the same loop shape:
 
 ```rust
 stack.init(now);
 
 loop {
-    // 1. Deliver everything the stack wants to send.
     while let Some(cmd) = stack.poll_command() {
         controller.send_command(&cmd)?;
     }
-    let mut buf = [0u8; MAX_ACL];
-    while let Some(tx) = stack.poll_acl(&mut buf) {
+
+    let mut acl = [0u8; MAX_ACL];
+    while let Some(tx) = stack.poll_acl(&mut acl) {
         controller.send_acl(tx.handle, tx.pb, tx.data)?;
     }
 
-    // 2. Deliver application events.
+    let mut sco = [0u8; MAX_SCO];
+    while let Some(tx) = stack.poll_sco(&mut sco) {
+        controller.send_sco(tx.handle, tx.data)?;
+    }
+
     while let Some(event) = stack.poll_event() {
         application.handle(event);
     }
 
-    // 3. Wait for controller input or the next stack deadline, whichever is first.
     match controller.next_input(stack.next_deadline()) {
         Input::Event(code, params) => stack.handle_hci_event(now, code, params)?,
         Input::Acl(handle, pb, data) => stack.handle_acl_data(now, handle, pb, data)?,
+        Input::Sco(handle, status, data) => stack.handle_sco_data(now, handle, status, data)?,
         Input::Timeout => stack.handle_timeout(now),
         Input::None => {}
     }
 }
 ```
 
-The adapter owns the time source and the controller. The core owns only protocol state.
+Actions returned by `poll_*` must be delivered before polling again. The caller should drain events promptly.
 
 ### 4.4 Time and timers
 
-- `Instant` is a `u64` microsecond counter since an arbitrary epoch, wrapped in a newtype.
-- `Duration` is `u64` microseconds.
-- Deadline comparisons must be wrap-safe. Store absolute deadlines and compare with wrapping subtraction, or use a documented monotonic assumption. Prefer wrap-safe helpers from `time.rs`.
-- Internal timers are plain fields in the owning state machine:
-  - HCI command completion timeout.
-  - GAP connect/authentication/encryption procedures.
-  - L2CAP signaling RTX.
-  - SDP response timeout.
-- `next_deadline()` returns the minimum active deadline. `handle_timeout(now)` expires all due timers and drives the affected state machines. There is no global timer wheel.
-- Timer durations are configurable with spec-recommended defaults. Do not hard-code a single aggressive timeout that breaks slow controllers.
-
-M1 implements wrap-safe `Instant::reached`/`elapsed_since` helpers and a configurable command timeout (default 5 s). Because `poll_command()` has no `now` parameter, the stack records the most recent `Instant` supplied to `init`, ingress, or a request method and uses it when arming the in-flight command deadline.
+- `Instant` is a `u64` microsecond counter since an arbitrary epoch; `Duration` is `u64` microseconds.
+- Deadline comparisons are wrap-safe.
+- Internal timers cover HCI command completion, GAP connect/security procedures, L2CAP signaling RTX, SDP responses, AVCTP/AVRCP transactions, RFCOMM response timers, and profile pacing.
+- `next_deadline()` returns the minimum active deadline; `handle_timeout(now)` expires all due timers.
+- The stack records the most recent `Instant` supplied to ingress or request methods because `poll_command()` has no `now` parameter.
 
 ### 4.5 Event delivery and borrow model
 
-Events may carry variable-length data (device names, EIR, L2CAP payloads, SDP attribute lists). Copying all of it into an event queue would waste RAM. The chosen model:
-
-- The event queue stores **small metadata only** (event kind, indices, lengths, handles).
-- Variable payloads live in stable internal storage (device cache entry, per-channel RX buffer, SDP response buffer).
-- `poll_event(&mut self) -> Option<Event<'_>>` resolves the metadata into a borrowed `Event` view.
-- While an event is pending, the owning buffer is not reused. If new ingress would overwrite an unconsumed payload, the stack drops the new data and increments an overrun counter (and may emit `Event::RxOverrun`).
-- The caller should drain events promptly. The borrow checker prevents calling ingress methods while a returned event is alive, which makes the invariant hard to violate.
-- For L2CAP application data, one complete PDU per channel is held at a time. `l2cap_send` and received data both use bounded per-channel buffers.
-- SDP client continuation is app-driven in the first version: each response is surfaced, then the application calls `sdp_continue`. This guarantees a single response buffer per client transaction and avoids event/data aliasing.
-
-M1 events are all fixed-size. M2 adds the first payload-bearing variants: `DeviceDiscovered` and `RemoteName` store compact `EventMeta` indices and resolve their data from stable, bounded GAP storage in `poll_event`. M3 adds `L2capData`, which resolves from the channel RX buffer. The caller's borrow of the returned event prevents the storage from being reused by concurrent ingress.
+- The event queue stores small metadata only.
+- Variable payloads live in stable internal storage (device cache, per-channel RX buffer, SDP response buffer, SCO RX buffer, AVCTP/AVRCP message buffer).
+- `poll_event(&mut self) -> Option<Event<'_>>` resolves metadata into a borrowed view.
+- While an event is pending, the owning buffer is not reused. If new ingress would overwrite an unconsumed payload, the new data is dropped and an overrun counter/event records it.
+- The borrow checker prevents ingress while a returned event is alive.
+- For L2CAP application data, one complete PDU per channel is held at a time.
+- SDP continuation is application-driven.
 
 ### 4.6 Backpressure and error semantics
 
-- `l2cap_send` returns `Error::WouldBlock` when the channel TX buffer is busy; the application retries after the next poll cycle or after `Event::TxReady`.
+- `l2cap_send` returns `Error::WouldBlock` when the channel TX buffer is busy.
 - `l2cap_connect` returns `Error::NoResources` when the channel table is full.
-- `handle_hci_event` / `handle_acl_data` return `Err` for malformed input but must not leave the stack in an inconsistent state. A malformed packet is dropped; the connection/channel remains usable where the spec allows it.
-- Event queue overflow is observable: increment `events_dropped` and coalesce where possible. Discovery results are also retained in the device cache, so a lost notification does not lose the discovered device.
-- Unknown HCI events, unknown L2CAP signaling commands, and unsupported SDP PDUs are handled per spec (ignore or send the proper error/reject), not treated as fatal.
+- `sco_send`/`poll_sco` use controller SCO credits and a bounded TX queue; no silent drops.
+- Malformed input returns `Err` without corrupting unrelated state.
+- Event queue overflow is observable through `events_dropped` and coalescing where possible.
+- Unknown HCI events, L2CAP signaling commands, and unsupported SDP/AVCTP/RFCOMM PDUs are handled per spec (ignore or reject), not treated as fatal.
 
-M1 implements these rules for HCI ingress, initialization, and `queue_acl` (`NoResources` when the ACL TX queue is full, `BufferTooSmall` for oversized payloads). M3 implements the L2CAP-specific behavior: `l2cap_send` returns `WouldBlock` while the channel TX buffer is busy, `l2cap_connect` returns `NoResources` when the channel table is exhausted, and malformed L2CAP PDUs are dropped without disturbing other channels.
+### 4.7 A2DP profile API (implemented)
 
-### 4.7 A2DP profile API (M7–M11)
-
-A2DP is implemented in a separate `bt-classic-a2dp` crate. It is sans-IO in the same sense as the core: the caller supplies time, core events, and PCM; the profile returns AVDTP/L2CAP actions and RTP media packets. The core never depends on the profile crate.
+`bt-classic-a2dp` is sans-IO: the caller supplies time, core events, and PCM; the profile returns AVDTP/L2CAP actions and RTP media packets. The core never depends on the profile crate.
 
 Representative types:
 
 ```rust
-pub struct A2dpSource<...> { /* AVDTP + SBC + RTP + PCM ring */ }
-pub struct A2dpSink<...> { /* AVDTP + SBC + RTP + PCM ring */ }
+pub struct A2dpSource<...>;
+pub struct A2dpSink<...>;
 
 pub enum A2dpAction<'a> {
     SdpSearch { handle: ConnHandle, pattern: ..., attributes: ... },
@@ -603,48 +369,218 @@ pub enum A2dpEvent {
     PcmOverrun { handle: ConnHandle, frames: usize },
     RtpLoss { handle: ConnHandle, lost: u16 },
     Error(A2dpError),
-    // ...
-}
-
-impl A2dpSource<...> {
-    pub fn new(config: SourceConfig) -> Result<Self, A2dpError>;
-    pub fn connect(&mut self, now: Instant, addr: BdAddr) -> Result<(), A2dpError>;
-    pub fn disconnect(&mut self, now: Instant) -> Result<(), A2dpError>;
-    pub fn write_pcm(&mut self, samples: &[i16]) -> Result<usize, A2dpError>;
-    pub fn poll_media<'a>(&'a mut self, out: &'a mut [u8]) -> Option<MediaTx<'a>>;
-    pub fn poll_action(&mut self) -> Option<A2dpAction<'_>>;
-    pub fn poll_event(&mut self) -> Option<A2dpEvent>;
-    pub fn handle_core_event(&mut self, now: Instant, input: A2dpInput<'_>) -> Result<(), A2dpError>;
-    pub fn handle_timeout(&mut self, now: Instant);
-    pub fn next_deadline(&self) -> Option<Instant>;
-}
-
-impl A2dpSink<...> {
-    pub fn new(config: SinkConfig) -> Result<Self, A2dpError>;
-    pub fn listen(&mut self, now: Instant) -> Result<(), A2dpError>;
-    pub fn connect(&mut self, now: Instant, addr: BdAddr) -> Result<(), A2dpError>;
-    pub fn disconnect(&mut self, now: Instant) -> Result<(), A2dpError>;
-    pub fn read_pcm(&mut self, out: &mut [i16]) -> usize;
-    pub fn report_delay(&mut self, now: Instant, delay: u16) -> Result<(), A2dpError>;
-    pub fn poll_action(&mut self) -> Option<A2dpAction<'_>>;
-    pub fn poll_event(&mut self) -> Option<A2dpEvent>;
-    pub fn handle_core_event(&mut self, now: Instant, input: A2dpInput<'_>) -> Result<(), A2dpError>;
-    pub fn handle_timeout(&mut self, now: Instant);
-    pub fn next_deadline(&self) -> Option<Instant>;
 }
 ```
 
 Semantics:
 
-- The application drives the core `Stack` as usual. It forwards the core events that matter to the profile through `handle_core_event` using a normalized `A2dpInput<'_>` (SDP results, L2CAP channel opened/data/closed, security changes, disconnection). This avoids holding a borrow of the core stack while the profile is processed.
-- The profile emits `A2dpAction` values. The application applies them to the core (`sdp_search`, `l2cap_connect`, `l2cap_accept`, `l2cap_send`, `l2cap_disconnect`). Actions borrow profile buffers and must be delivered before the next poll, matching the core's sans-IO contract.
-- `A2dpSource::connect` performs an SDP search for the Audio Sink service, then opens the AVDTP signaling channel, discovers remote endpoints, and configures/opens/starts the stream using the configured codec preferences. `connect_direct` is an escape hatch for peers that do not answer SDP.
-- `write_pcm` copies interleaved `i16` samples into a bounded ring. Encoding is paced by caller-supplied time and the negotiated sample rate; RTP timestamps and pacing use the negotiated SBC frame size (`blocks × subbands`), not a fixed 128-sample assumption. `poll_media` returns one RTP packet at a time, borrowing an internal buffer.
-- `A2dpSink` receives RTP through core L2CAP data events, decodes SBC into a bounded PCM ring, and lets the application read PCM. Loss, reorder, underrun, and overrun are observable and never panic.
-- Delay Reporting is negotiated as an AVDTP service category. A source emits `A2dpEvent::DelayReported` for received reports (and exposes `last_delay`); a sink calls `A2dpSink::report_delay` to send a report. Reporting is rejected with `Unsupported` when the category was not negotiated.
-- Security is checked before stream setup. The profile emits `SecurityRequired` and waits for the application to authenticate/encrypt and retry; it never performs pairing itself.
-- The profile owns no clock. `next_deadline` describes the next media/AVDTP timer; the caller drives `handle_timeout` with a consistent `Instant`.
-- The low-level `avdtp` module and the standalone `bt-classic-sbc` crate are public for applications that need custom stream or codec handling; M10 re-exports the codec from `bt-classic-a2dp` as `codec` for convenience.
+- The application forwards relevant core events through `A2dpInput`; this avoids holding a core borrow while the profile runs.
+- Actions borrow profile buffers and must be applied before the next poll.
+- `A2dpSource::connect` performs SDP discovery, opens AVDTP signaling, discovers endpoints, and configures/opens/starts the stream.
+- `write_pcm` fills a bounded ring; encoding is paced by supplied time and the negotiated sample rate. `poll_media` returns one RTP packet at a time.
+- `A2dpSink` decodes RTP/SBC into a bounded PCM ring and reports loss, reorder, underrun, and overrun.
+- Security is checked before stream setup; the profile emits `SecurityRequired` and never pairs by itself.
+- Delay Reporting is negotiated as an AVDTP service category.
+
+### 4.8 Synchronous audio API
+
+SCO/eSCO support belongs to the core. Profiles use it as follows:
+
+- The application sets up or accepts an SCO/eSCO link with `ScoParams` (link type, packet type, voice setting, optional eSCO parameters).
+- The controller performs CVSD encoding/decoding for CVSD links; the application/host performs mSBC encoding/decoding for mSBC links.
+- HFP/HSP facades read/write 8 kHz or 16 kHz mono PCM through bounded rings and call the core's SCO send/receive APIs.
+- The core exposes SCO packet credits and a `ScoTxReady`-style event so the profile can pace audio without blocking.
+- The profile never reads a clock and never touches audio hardware.
+
+### 4.9 RFCOMM API (planned)
+
+`bt-classic-rfcomm` exposes a sans-IO session per ACL connection:
+
+```rust
+pub struct RfcommSession<...>;
+
+pub enum RfcommAction<'a> {
+    L2capConnect { handle: ConnHandle, psm: u16 },
+    L2capAccept { cid: ChannelId },
+    L2capReject { cid: ChannelId, result: ConnectionResult },
+    L2capSend { cid: ChannelId, data: &'a [u8] },
+    L2capDisconnect { cid: ChannelId },
+}
+
+pub enum RfcommEvent {
+    Connected { handle: ConnHandle, dlci: u8 },
+    ChannelOpened { handle: ConnHandle, dlci: u8 },
+    Data { handle: ConnHandle, dlci: u8, data: &[u8] },
+    Closed { handle: ConnHandle, dlci: u8, reason: Status },
+    Credit { handle: ConnHandle, dlci: u8, credits: u8 },
+    Error(RfcommError),
+}
+
+impl RfcommSession<...> {
+    pub fn new(config: RfcommConfig) -> Self;
+    pub fn listen(&mut self, now: Instant, handle: ConnHandle, server_channel: u8) -> Result<(), RfcommError>;
+    pub fn connect(&mut self, now: Instant, handle: ConnHandle, server_channel: u8) -> Result<(), RfcommError>;
+    pub fn accept(&mut self, now: Instant, dlci: u8) -> Result<(), RfcommError>;
+    pub fn send(&mut self, dlci: u8, data: &[u8]) -> Result<(), RfcommError>;
+    pub fn close(&mut self, dlci: u8) -> Result<(), RfcommError>;
+    pub fn poll_action(&mut self) -> Option<RfcommAction<'_>>;
+    pub fn poll_event(&mut self) -> Option<RfcommEvent<'_>>;
+    pub fn handle_core_event(&mut self, now: Instant, input: RfcommInput<'_>) -> Result<(), RfcommError>;
+    pub fn handle_timeout(&mut self, now: Instant);
+    pub fn next_deadline(&self) -> Option<Instant>;
+}
+```
+
+The profile handles L2CAP PSM `0x0003` and passes DLCIs, server channels, credits, and data to the application.
+
+### 4.10 HFP and HSP API (planned)
+
+`bt-classic-hfp` provides facades for both profiles:
+
+```rust
+pub struct HfpHandsFree<...>;
+pub struct HfpAudioGateway<...>;
+pub struct HspHeadset<...>;
+pub struct HspAudioGateway<...>;
+
+pub enum HfpAction<'a> {
+    Rfcomm(RfcommAction<'a>),
+    SetupSco { handle: ConnHandle, params: ScoParams },
+    AcceptSco { handle: ConnHandle, params: ScoParams },
+    RejectSco { handle: ConnHandle, reason: Status },
+    SendSco { handle: ConnHandle, data: &'a [u8] },
+    DisconnectSco { handle: ConnHandle },
+}
+
+pub enum HfpEvent {
+    ServiceLevelConnection { handle: ConnHandle },
+    AudioConnected { handle: ConnHandle, codec: AudioCodec },
+    AudioDisconnected { handle: ConnHandle },
+    Indicators { handle: ConnHandle, indicators: Indicators },
+    CallState { handle: ConnHandle, state: CallState },
+    Volume { handle: ConnHandle, speaker: u8, microphone: u8 },
+    SecurityRequired { handle: ConnHandle, requirements: SecurityRequirements },
+    Error(HfpError),
+}
+```
+
+- The application owns telephone/call state and supplies it through explicit calls; the profile serializes AT responses and unsolicited results.
+- The profile owns the SLC state machine, feature/indicator negotiation, codec negotiation, and audio routing.
+- HSP uses a small subset of the same AT engine and SCO plumbing.
+- Audio PCM is application-owned; the profile reports underrun/overrun and state changes.
+
+### 4.11 AVCTP and AVRCP API (planned)
+
+`bt-classic-avrcp` contains the AVCTP transport and the AVRCP protocol/facades:
+
+```rust
+pub struct AvrcpController<...>;   // CT
+pub struct AvrcpTarget<...>;       // TG
+
+pub enum AvrcpAction<'a> {
+    SdpSearch { handle: ConnHandle, pattern: ... },
+    SdpContinue { handle: ConnHandle },
+    SdpDisconnect { handle: ConnHandle },
+    L2capConnect { handle: ConnHandle, psm: u16, params: L2capChannelParams },
+    L2capAccept { cid: ChannelId },
+    L2capSend { cid: ChannelId, data: &'a [u8] },
+    L2capDisconnect { cid: ChannelId },
+}
+
+pub enum AvrcpEvent {
+    Connected { handle: ConnHandle, role: AvrcpRole },
+    BrowsingConnected { handle: ConnHandle },
+    Passthrough { handle: ConnHandle, operation: PassthroughOperation, pressed: bool },
+    Notification { handle: ConnHandle, event: NotificationEvent },
+    Volume { handle: ConnHandle, absolute: u8 },
+    Metadata { handle: ConnHandle, attributes: ... },
+    PlayStatus { handle: ConnHandle, status: PlayStatus },
+    CoverArtConnected { handle: ConnHandle },
+    CoverArtRequest { handle: ConnHandle, image_handle: [u8; 8], kind: CoverArtKind },
+    CoverArtData { handle: ConnHandle, data: &'a [u8] },
+    CoverArtComplete { handle: ConnHandle },
+    Disconnected { handle: ConnHandle, reason: Status },
+    SecurityRequired { handle: ConnHandle, requirements: SecurityRequirements },
+    Error(AvrcpError),
+}
+```
+
+- CT and TG are separate roles but share the AVCTP transaction layer and AV/C codec.
+- The control channel uses L2CAP PSM `0x0017`; browsing (AVRCP 1.4+) uses PSM `0x001B`.
+- AVRCP 1.6 cover art uses a separate OBEX/BIP channel. The target returns a cover-art image handle through the `DefaultCoverArt` element attribute; the controller uses it with BIP Image Pull. The AVRCP facade exposes cover-art connection/request/data events and lets the application supply image bytes for the target role.
+- Applications own the player/browsing database and cover-art image store; the facade provides defaults for common metadata and player settings.
+
+### 4.12 OBEX/GOEP and BIP API (planned)
+
+`bt-classic-obex` provides a sans-IO OBEX session and BIP Image Pull client/server. AVRCP cover art is its first consumer; the layer is intentionally independent so other OBEX profiles can reuse it later.
+
+```rust
+pub struct ObexSession<...>;
+
+pub enum ObexAction<'a> {
+    L2capConnect { handle: ConnHandle, psm: u16, params: L2capChannelParams },
+    L2capAccept { cid: ChannelId },
+    L2capSend { cid: ChannelId, data: &'a [u8] },
+    L2capDisconnect { cid: ChannelId },
+}
+
+pub enum ObexEvent<'a> {
+    Connected { handle: ConnHandle },
+    Request { handle: ConnHandle, request: ObexRequest },
+    Data { handle: ConnHandle, data: &'a [u8] },
+    Complete { handle: ConnHandle },
+    Disconnected { handle: ConnHandle, reason: Status },
+    Error(ObexError),
+}
+```
+
+- Implement OBEX CONNECT, DISCONNECT, GET, PUT, ABORT, and SETPATH as needed by BIP Image Pull; reject unsupported operations with the proper OBEX response.
+- Support the OBEX headers used by BIP: Name, Type, Length, Body/EndOfBody, ConnectionId, single-response-mode headers, image handle (`0x30`), and image descriptor (`0x71`).
+- BIP Image Pull client: connect to the peer's BIP service, GET image properties (`x-bt/img-properties`), images (`x-bt/img-img`), and linked thumbnails (`x-bt/img-thm`) by image handle.
+- BIP Image Pull server: answer CONNECT/GET, expose image properties and image bytes, and stream large objects in bounded chunks.
+- Use the Cover Art OBEX target UUID `7163DD54-4A7E-11E2-B47C-0050C2490048`.
+- Support Single Response Mode (SRM/SRMP) where negotiated; otherwise use normal GET continuation.
+- The application supplies and consumes image data in bounded chunks; the OBEX layer never allocates an image-sized buffer.
+
+### 4.13 HID API (planned)
+
+`bt-classic-hid` provides sans-IO HIDP host and device facades. It depends only on the core's L2CAP and SDP APIs.
+
+```rust
+pub struct HidHost<...>;
+pub struct HidDevice<...>;
+
+pub enum HidAction<'a> {
+    SdpSearch { handle: ConnHandle, pattern: ..., attributes: ... },
+    SdpContinue { handle: ConnHandle },
+    SdpDisconnect { handle: ConnHandle },
+    L2capConnect { handle: ConnHandle, psm: u16, params: L2capChannelParams },
+    L2capAccept { cid: ChannelId },
+    L2capSend { cid: ChannelId, data: &'a [u8] },
+    L2capDisconnect { cid: ChannelId },
+}
+
+pub enum HidEvent<'a> {
+    Connected { handle: ConnHandle, channels: HidChannels },
+    InputReport { handle: ConnHandle, report_type: ReportType, report_id: u8, data: &'a [u8] },
+    OutputReport { handle: ConnHandle, report_id: u8, data: &'a [u8] },
+    FeatureReport { handle: ConnHandle, report_id: u8, data: &'a [u8] },
+    ReportRequest { handle: ConnHandle, request: HidReportRequest },
+    Handshake { handle: ConnHandle, status: HidStatus },
+    ProtocolChanged { handle: ConnHandle, protocol: HidProtocol },
+    IdleChanged { handle: ConnHandle, idle: u8 },
+    VirtualCableUnplug { handle: ConnHandle },
+    Disconnected { handle: ConnHandle, reason: Status },
+    SecurityRequired { handle: ConnHandle, requirements: SecurityRequirements },
+    Error(HidError),
+}
+```
+
+- Host: discover the HID Device SDP record, open the control (`0x0011`) and interrupt (`0x0013`) L2CAP channels, set boot or report protocol, request/set reports, and receive input reports.
+- Device: advertise the HID SDP record, accept control/interrupt channels, answer GET/SET requests, and send input reports.
+- Boot protocol and report protocol are both supported. The application owns the report descriptor and report data; a bounded descriptor walker may be provided as an optional helper, but the profile must not require a full HID parser to move bytes.
+- Virtual cable, reconnect-initiate, normally-connectable, and remote-wake flags are exposed from SDP and reflected in events/accessors.
+- The application owns device-specific policy (report maps, output-report handling, idle timers) and supplies reports in bounded chunks.
 
 ## 5. Core state and memory
 
@@ -653,14 +589,16 @@ Semantics:
 ```text
 Stack
 ├── hci: HciState
-│   ├── buffer sizes, supported features, local bd_addr
+│   ├── local buffer sizes, features, bd_addr
 │   ├── command queue + in-flight command + command credits
 │   ├── ACL credit counters
+│   ├── SCO credit counters
 │   └── init procedure
 ├── gap: GapState
-│   ├── local config (name, CoD, scan enable)
+│   ├── local config
 │   ├── inquiry/discovery state
-│   ├── connections table
+│   ├── ACL connection table
+│   ├── SCO connection table (planned)
 │   ├── device cache
 │   └── security state
 ├── l2cap: L2capState
@@ -673,61 +611,57 @@ Stack
 └── events: fixed-size metadata queue
 ```
 
-This is the target layout. As of M5 the `hci`, initialization, ACL TX, event-queue, `gap`, `l2cap`, security, and `sdp` state trees exist.
+SCO connections have their own HCI handles. The core must map an SCO handle to the owning ACL link/address so disconnection, security, and profile events can be attributed correctly. A separate bounded SCO table is preferable to overloading the ACL `Connection` entry.
 
 ### 5.2 HCI command scheduler
 
-- The core keeps at most one HCI command in flight. This is sufficient for the initial scope and avoids a complex command-credit scheduler.
-- A small bounded queue (`MAX_PENDING_COMMANDS`, default 4) holds commands generated by initialization, GAP, and security procedures.
-- Each queued command carries a `CommandContext` identifying its owner:
-  - `HciInit`
-  - `GapInquiry`
-  - `GapConnect`
-  - `GapDisconnect`
-  - `GapRemoteName`
-  - `GapLinkInfo`
-  - `GapSecurity`
-  - `GapSecurityReply`
-- On `Command Status`, check the status. If it is success, record that the controller accepted the command, release the in-flight slot, and keep the procedure waiting for its asynchronous completion event. If it is an error, abort the procedure and emit the corresponding failure event.
-- On `Command Complete`, parse the return parameters according to the opcode and release the in-flight slot.
-- Track `Num_HCI_Command_Packets` from both event types. Do not issue a new command while the credit is zero.
-- A command completion timeout (default on the order of seconds, configurable) aborts the procedure and emits an error event. Do not reset the controller automatically.
+- At most one HCI command is in flight.
+- A bounded command queue holds commands generated by initialization, GAP, security, SCO setup, and profile requests.
+- `CommandContext` identifies the owner. Add contexts for synchronous setup/accept/reject, voice setting, and profile-initiated commands.
+- On `Command Status`, record success and keep the procedure waiting for its asynchronous completion event. On error, abort and emit the corresponding failure event.
+- On `Command Complete`, parse the return parameters and release the slot.
+- Track `Num_HCI_Command_Packets` from both event types.
+- A command completion timeout aborts the procedure and emits an error event.
 
-M1 implements the `HciInit` context. Because every init command is synchronous and reports through `Command Complete`, a success `Command Status` for an init command is treated as a host protocol error. M2 adds the `GapInquiry`, `GapInquiryCancel`, `GapRemoteName`, `GapRemoteNameCancel`, `GapConnect`, `GapConnectCancel`, `GapAccept`, `GapReject`, `GapDisconnect`, `GapDisconnectRaw`, `GapLinkInfo`, and `GapConfig` contexts, including the asynchronous-wait path and per-procedure safety timers.
+### 5.3 ACL and SCO flow control
 
-### 5.3 ACL flow control
-
-- `Read Buffer Size` supplies the controller ACL payload limit and `Total_Num_ACL_Data_Packets`.
-- The compile-time `ACL_MTU` const is an upper bound for buffers and advertised capability; the runtime fragment size is `min(ACL_MTU, controller ACL payload limit, caller output buffer)`.
-- The stack maintains a global count of outstanding ACL fragments and only emits fragments while `outstanding < total`.
-- `Number Of Completed Packets` decrements the count per connection handle. Log/handle handles that are not in the connection table.
-- A controller with a small ACL MTU simply produces more fragments; L2CAP segmentation must respect it.
-- If the host configures controller-to-host flow control (`Set Controller To Host Flow Control` / `Host Buffer Size`), the stack also limits received packets; the initial implementation can leave this disabled and rely on the transport/controller defaults. Document the choice.
-
-M1 uses a global outstanding count and saturates it when `Number Of Completed Packets` reports more completions than were outstanding. M3 adds per-handle accounting on each `Connection` (visible through `outstanding_acl_packets_for`) and counts reports for unknown handles. Outbound data is queued with `Stack::queue_acl()` in a 2-entry ACL TX queue; L2CAP PDUs are segmented directly from their channel buffers. `poll_acl` segments according to the runtime fragment limit.
+- `Read Buffer Size` supplies the controller ACL MTU, SCO MTU, ACL packet count, and SCO packet count. The current core discards the SCO fields; M1 must retain them.
+- `Host Buffer Size` currently advertises zero SCO buffers. M1 must make the SCO values configurable.
+- The stack maintains outstanding ACL and SCO counts. `Number Of Completed Packets` decrements the matching counter; reports for unknown handles are counted and exposed.
+- `ACL_MTU` and `SCO_MTU` const generics bound host buffers. The runtime fragment/packet size is `min(const, controller limit, caller buffer)`.
+- SCO packets are not fragmented by L2CAP; they are HCI synchronous data with a 2-byte handle/length header and a received packet-status byte.
+- If controller-to-host flow control is configured, the host advertises both ACL and SCO buffers.
 
 ### 5.4 Connection table
 
 ```rust
 struct Connection {
-    handle: ConnHandle,
+    handle: ConnHandle,          // ACL handle
     addr: BdAddr,
     role: Role,
-    state: LinkState,          // Connected, Disconnecting, ...
-    security: SecurityState,   // authenticated/encrypted/mitm/key size
+    state: LinkState,
+    security: SecurityState,
     features: RemoteFeatures,
     version: Option<RemoteVersion>,
     l2cap: L2capConnectionState,
-    // procedure state (connect, auth, encrypt) and timers
+    sco: Option<ScoLink>,        // planned
+    // procedure state and timers
+}
+
+struct ScoLink {
+    handle: ConnHandle,          // SCO/eSCO handle
+    link_type: ScoLinkType,
+    params: ScoParams,
+    outstanding: u16,
+    state: ScoState,
 }
 ```
 
-- Allocate a slot on `Connection Complete`; release on `Disconnection Complete`.
-- Incoming `Connection Request` uses a pending-request state until the application accepts/rejects or the policy auto-accepts.
-- Reject when the table is full, with the HCI “Connection Rejected due to Limited Resources” status.
-- On disconnection, close all L2CAP channels for that connection locally and emit the corresponding events before `Event::Disconnected`.
-
-M2 implements the table, pending inbound/outbound procedures, and bounded post-connection link discovery. M3 closes all L2CAP channels on that connection locally, emits `L2capChannelClosed` for each, and releases the per-connection signaling state before `Event::Disconnected`.
+- Allocate an ACL slot on `Connection Complete`; release on `Disconnection Complete`.
+- Incoming ACL `Connection Request` uses the pending-request state until accepted/rejected or auto-accepted.
+- Incoming SCO `Connection Request` is routed to the synchronous-audio path when the profile has enabled it; otherwise it is rejected.
+- Reject when the relevant table is full, with the appropriate HCI status.
+- On ACL disconnection, close all L2CAP channels and any associated SCO link locally, emit the corresponding events, then emit `Event::Disconnected`.
 
 ### 5.5 Memory budget
 
@@ -737,163 +671,88 @@ Illustrative defaults:
 |---|---:|---:|
 | `MAX_CONNECTIONS` | 4 | < 1 KiB |
 | `MAX_L2CAP_CHANNELS` | 8 | ~10.7 KiB (8 × 2 × 672 B) |
-| `MAX_DEVICES` | 16 | ~1–2 KiB (bounded names) |
+| `MAX_DEVICES` | 16 | ~1–2 KiB |
 | Event metadata queue | 16 entries | < 1 KiB |
 | Command queue | 4 commands | ~1 KiB |
-| ACL TX queue | 2 × `ACL_MTU` | ~2 KiB (M1) |
-| HCI/L2CAP/SDP state | — | ~1–2 KiB |
-| ERTM retransmission queue | per ERTM channel | TX window × MPS (configurable) |
-| AVDTP state + SEP table (profile crate) | 1 stream, 4 local / 8 remote SEPs | ~2.8 KiB |
-| SBC encoder/decoder state | per stream | ~1–2 KiB |
-| A2DP media/RTP buffers | 1 packet | ~1 KiB |
-| A2DP PCM ring | 20–50 ms stereo | ~3.5–8.8 KiB |
-| **Core total** | | **~16–18 KiB** |
-| **A2DP profile total** | | **~6–13 KiB + PCM ring** |
+| ACL TX queue | 2 × `ACL_MTU` | ~2 KiB |
+| SCO RX/TX buffers | 2 × `SCO_MTU` per link | ~0.3–1 KiB |
+| HCI/L2CAP/GAP/SDP state | — | ~1–2 KiB |
+| ERTM retransmission queue | per ERTM channel | bounded by `L2CAP_MTU` |
+| RFCOMM session | 1 per ACL link, several DLCs | ~1–3 KiB + frame buffers |
+| HFP/HSP state + AT buffers | 1 session | ~1–3 KiB + PCM ring |
+| AVRCP state + AVCTP buffers | 1 session, control + browsing | ~2–4 KiB |
+| OBEX/BIP cover-art state | 1 session, chunked object buffer | ~1–3 KiB + chunk buffer |
+| HID host/device state | 1 session, control + interrupt | ~1–2 KiB + report buffers |
+| A2DP profile | 1 stream | ~6–13 KiB + PCM ring |
+| **Core total** | | **~16–20 KiB** |
+| **Profile totals** | | application-dependent |
 
-- M1 implements the event, command, and ACL TX queues. M2 adds the connection table, pending GAP procedures, the device cache, and link-information state. M3 adds two `L2CAP_MTU` buffers per channel plus the per-connection signaling buffers, bringing `DefaultStack` close to the estimate above.
-- The A2DP profile crate has its own memory budget and does not increase `size_of::<DefaultStack>()`. PCM ring buffers dominate and are const-generic/configuration-driven.
-- ERTM adds a bounded retransmission queue per channel. The implementation retains one SDU per direction and regenerates its frames on demand, so the queue is bounded by `L2CAP_MTU` while the negotiated TX window still limits outstanding frames. A2DP users can lower both for small MCUs; the defaults should favor robust media delivery.
-- SBC state is fixed-size; the maximum SBC frame buffer is bounded for mandatory configurations. ERTM media channels add the usual per-channel L2CAP buffers.
-
-- Keep SDP PDU buffers within the L2CAP MTU. Use SDP continuation state for larger result sets rather than a large SDP buffer.
-- The per-channel RX/TX buffers dominate memory. Provide const generics so users can lower `MAX_L2CAP_CHANNELS` and `L2CAP_MTU` on small MCUs.
-- Future optimization (not first milestone): a shared buffer pool, caller-supplied per-channel buffers, or an `alloc` feature.
-- Add a `size_of::<DefaultStack>()` reporting test/doc so regressions are visible.
+- Keep SDP PDU buffers within the L2CAP MTU and use continuation for larger sets.
+- Per-channel RX/TX buffers dominate core memory; keep `MAX_L2CAP_CHANNELS` and `L2CAP_MTU` configurable.
+- PCM rings dominate profile memory; use const-generic sizes and document latency/memory tradeoffs.
+- Add a `size_of` reporting test/documentation so regressions are visible.
 
 ## 6. HCI layer
 
 ### 6.1 Boundary
 
-The core deliberately does **not** define an HCI transport trait. The adapter boundary is packet-shaped:
+The core deliberately does not define an HCI transport trait. The adapter boundary is packet-shaped:
 
 - Ingress event: event code plus parameter bytes.
 - Ingress ACL: connection handle, packet-boundary flag, data bytes.
+- Ingress SCO: connection handle, packet-status byte, data bytes.
 - Egress command: typed `hci::Command`.
 - Egress ACL: handle, packet-boundary flag, data bytes.
+- Egress SCO: handle, data bytes.
 
-This maps cleanly to:
-
-- `bt-hci`: `ControllerToHostPacket::Event(EventPacket { kind, data })` and `AclPacket` accessors.
-- A blocking UART implementation that parses HCI packet headers itself.
-- A simulator that scripts packets.
-
-`hci::Command` provides:
-
-```rust
-impl Command {
-    pub fn opcode(&self) -> u16;
-    pub fn encode(&self, out: &mut [u8]) -> Result<usize, Error>;
-}
-```
-
-The adapter can either map `Command` to a typed HCI library or encode it to raw HCI bytes. This keeps the core usable with a raw-only HCI implementation while giving `bt-hci` users a typed path.
+The adapter maps these to `bt-hci`, a blocking UART, or a simulator. H4 framing uses indicator `0x01` for commands, `0x02` for ACL, and `0x03` for synchronous data.
 
 ### 6.2 Command subset
 
-Group the commands implemented in the first core:
+Implemented controller/baseband, discovery, connection, link-information, and security commands are listed by `hci::Command` in `bt-classic-core/src/hci/cmd.rs`.
 
-- **Controller/baseband initialization**
-  - `Reset`
-  - `Read Local Version Information`
-  - `Read BD_ADDR`
-  - `Read Buffer Size`
-  - `Read Local Supported Features`
-  - `Set Event Mask`
-  - `Set Event Mask Page 2`
-  - `Write Local Name`
-  - `Write Class of Device`
-  - `Write Scan Enable`
-  - `Write Page Timeout`
-  - `Write Connection Accept Timeout`
-  - `Write Simple Pairing Mode`
-  - `Write Secure Connections Host Support`
-  - `Write Authentication Enable` (legacy pairing policy)
-  - `Set Controller To Host Flow Control` / `Host Buffer Size` (optional, feature-gated or config-driven)
-- **Discovery**
-  - `Inquiry`
-  - `Inquiry Cancel`
-  - `Remote Name Request`
-  - `Remote Name Request Cancel`
-- **Connection**
-  - `Create Connection`
-  - `Create Connection Cancel`
-  - `Accept Connection Request`
-  - `Reject Connection Request`
-  - `Disconnect`
-- **Link information**
-  - `Read Remote Supported Features`
-  - `Read Remote Extended Features`
-  - `Read Remote Version Information`
-  - `Read Clock Offset`
-  - `Role Discovery` (if needed to learn the initial role)
-- **Security**
-  - `Authentication Requested`
-  - `Set Connection Encryption`
-  - `Link Key Request Reply` / `Link Key Request Negative Reply`
-  - `PIN Code Request Reply` / `PIN Code Request Negative Reply`
-  - `IO Capability Request Reply` / `IO Capability Request Negative Reply`
-  - `User Confirmation Request Reply` / `User Confirmation Request Negative Reply`
-  - `User Passkey Request Reply` / `User Passkey Request Negative Reply`
-  - `Remote OOB Data Request Reply` / `Remote OOB Data Request Negative Reply`
+M1 adds the synchronous-audio commands:
 
-`Command` variants carry fixed-size inline parameter data. The largest is the local-name/PIN path; keep the command queue small because a `Command` value includes that inline storage. If this becomes too large, split large-payload commands into a small command kind plus a stack-owned payload buffer; do not hide allocations.
+- `Setup Synchronous Connection`
+- `Accept Synchronous Connection Request`
+- `Reject Synchronous Connection Request`
+- `Enhanced Setup Synchronous Connection` (eSCO)
+- `Enhanced Accept Synchronous Connection Request` (eSCO)
+- `Read Voice Setting`
+- `Write Voice Setting`
+- `Write Link Supervision Timeout` (optional, for link tuning)
+- `Write Extended Inquiry Response` (M2, local EIR advertisement)
 
-M1 encodes every command in this list. It keeps inline storage and uses a 4-entry command queue; Clippy's `large_enum_variant` is explicitly allowed for `Command` for now.
+Use `Command` variants with fixed-size inline parameter data. Keep the command queue small; do not hide allocations.
 
 ### 6.3 Event subset
 
-Implement parsing for the events needed by the above commands and by link/security management:
+Implemented events cover inquiry, ACL connection/disconnection, authentication/encryption, remote features/version, role changes, command completion/status, completed packets, pairing, hardware errors, data-buffer overflow, and flush.
 
-- `Inquiry Complete`
-- `Inquiry Result`
-- `Inquiry Result with RSSI`
-- `Extended Inquiry Result`
-- `Connection Complete`
-- `Connection Request`
-- `Disconnection Complete`
-- `Authentication Complete`
-- `Remote Name Request Complete`
-- `Encryption Change` (v1 and v2)
-- `Read Remote Supported Features Complete`
-- `Read Remote Extended Features Complete`
-- `Read Remote Version Information Complete`
-- `Role Change`
-- `Command Complete`
-- `Command Status`
-- `Number Of Completed Packets`
-- `Link Key Request`
-- `Link Key Notification`
-- `PIN Code Request`
-- `IO Capability Request`
-- `IO Capability Response`
-- `User Confirmation Request`
-- `User Passkey Request`
-- `User Passkey Notification`
-- `Remote OOB Data Request`
-- `Simple Pairing Complete`
-- `Keypress Notification` (optional; keep or ignore safely)
-- `Hardware Error`
-- `Data Buffer Overflow`
-- `Flush Occurred`
+M1 adds:
 
-Unknown event codes are ignored safely. Events with extra trailing bytes are accepted; events with too few bytes return a parse error.
+- `Synchronous Connection Complete` (code `0x2C`)
+- `Synchronous Connection Changed` (code `0x2D`)
+- `Connection Request` with `link_type == 0x00` (SCO)
+- `Disconnection Complete` for SCO handles
+- `Number Of Completed Packets` for SCO handles
 
-M1 implements parsing for the full event subset above. M2 acts on the inquiry, connection, disconnection, remote-name, remote-feature/version, and role-change events in addition to the M1 events. Security events are handled in M4; L2CAP/SDP events are not HCI events.
+Important: the current default `Set Event Mask` value does not enable event codes `0x2C`/`0x2D`. M1 must extend the mask, or the controller will never deliver synchronous-link events.
 
 Parse rules:
 
 - Little-endian multi-byte fields.
-- `Command Complete`: `num_hci_cmd_pkts`, `opcode`, return parameters. Treat the first return byte as `Status` for the implemented command subset; use opcode-specific layouts where needed.
+- `Command Complete`: `num_hci_cmd_pkts`, `opcode`, return parameters. Treat the first return byte as `Status` and use opcode-specific layouts where needed.
 - `Command Status`: `status`, `num_hci_cmd_pkts`, `opcode`.
-- `Inquiry Result` / `Inquiry Result with RSSI`: multiple fixed-size records in one event; expose an iterator over records.
-- `Extended Inquiry Result`: one record plus EIR bytes; parse EIR with bounds checks.
-- `Remote Name Request Complete`: truncate the raw name at the first NUL and cap it at 248 bytes. M1 exposes the raw bytes; UTF-8 validation and the `Option<&str>` application view arrive with the GAP event in M2.
-- `Connection Complete`: M1 exposes the raw link type so GAP can flag/reject non-ACL links in M2.
-- `Disconnection Complete`: the reason is exposed as a `Status`; the typed `DisconnectReason` mapping arrives with GAP connection handling in M2.
+- Inquiry results may contain multiple fixed-size records; expose an iterator.
+- Extended inquiry results carry EIR bytes; parse with bounds checks.
+- Remote names are truncated at the first NUL and capped at 248 bytes.
+- Connection Complete exposes the raw link type; non-ACL links are routed to the SCO path when supported, otherwise rejected.
+- Unknown event codes are ignored safely. Trailing bytes are accepted; missing bytes return a parse error.
 
 ### 6.4 Initialization sequence
 
-`Stack::init(now)` starts an initialization procedure that issues the following commands **sequentially, one after the previous one completes**. It does not enqueue the whole list at once (the command queue is deliberately small):
+`Stack::init(now)` issues commands sequentially:
 
 1. `Reset`
 2. `Read Local Version Information`
@@ -902,106 +761,64 @@ Parse rules:
 5. `Read Local Supported Features`
 6. `Set Event Mask`
 7. `Set Event Mask Page 2`
-8. `Write Local Name` (from config)
-9. `Write Class of Device` (from config)
-10. `Write Scan Enable` (from config)
-11. `Write Page Timeout` (from config)
-12. `Write Connection Accept Timeout` (from config)
-13. `Write Simple Pairing Mode` (if security enabled)
-14. `Write Secure Connections Host Support` (if security enabled and supported)
-15. `Write Authentication Enable` (legacy pairing policy)
+8. `Write Local Name`
+9. `Write Class of Device`
+10. `Write Scan Enable`
+11. `Write Page Timeout`
+12. `Write Connection Accept Timeout`
+13. `Write Simple Pairing Mode` (if enabled)
+14. `Write Secure Connections Host Support` (if enabled and supported)
+15. `Write Authentication Enable` (legacy policy)
 16. Optional flow-control setup
-17. Emit `Event::Ready { bd_addr, ... }`
+17. Optional voice setting for synchronous audio (M1)
+18. Optional extended inquiry response (M2)
+19. Emit `Event::Ready { bd_addr, ... }`
 
-If a command fails, emit `Event::InitFailed { stage, status }` and stop the sequence. Do not continue with an unknown controller configuration. Some controllers do not support every optional command; treat “unsupported” as a warning where the spec allows it and continue.
-
-Current behavior (M1/M2):
-
-- Commands are issued one at a time; `poll_command()` never exposes a second command while one is in flight.
-- `Set Event Mask Page 2`, `Write Simple Pairing Mode`, `Write Secure Connections Host Support`, `Write Authentication Enable`, and the optional flow-control commands are treated as optional. An unsupported-command/feature or invalid-parameter status on those stages is tolerated and initialization continues; other failures abort.
-- `Write Simple Pairing Mode` is skipped unless enabled in `SecurityConfig` and the controller reports LMP 2.1+.
-- `Write Secure Connections Host Support` is skipped unless enabled and the controller reports LMP 4.1+.
-- `Write Authentication Enable` is skipped unless enabled in `SecurityConfig`.
-- Flow-control setup is skipped unless `StackConfig::controller_to_host_flow_control` is true.
-- `Read Local Version Information`, `Read BD_ADDR`, `Read Buffer Size`, and `Read Local Supported Features` populate the stack's cached controller state; malformed or short return parameters fail initialization with a host protocol error.
+Some controllers do not support every optional command; treat “unsupported” as a warning where the spec allows it and continue. Required failures abort initialization with `Event::InitFailed`.
 
 ### 6.5 HCI status and error codes
 
-- `Status(u8)` newtype with well-known constants and a human-readable name for common codes.
+- `Status(u8)` with well-known constants and human-readable names.
 - No detailed error strings in the core; use `defmt`/`Debug` mappings.
-- Security-sensitive values (link keys, PINs) must not be logged. Redact them in `Debug`/`defmt` output.
+- Redact security-sensitive values.
 
 ## 7. L2CAP
 
 ### 7.1 Scope and layering
 
 - BR/EDR only.
-- Fixed channels: signaling (`0x0001`); reserve routing hooks for ATT/SMP channels but do not implement those protocols initially.
-- Dynamic connection-oriented channels in basic mode; M7.1–M7.3 add Enhanced Retransmission Mode for A2DP media channels.
+- Fixed channel: signaling (`0x0001`). ATT/SMP routing hooks remain a post-core extension.
+- Dynamic connection-oriented channels in basic mode and ERTM.
 - One L2CAP PDU at a time per channel in each direction.
-- L2CAP is the transport for SDP, A2DP/AVDTP, and future profiles (RFCOMM, HID, etc.).
+- L2CAP is the transport for SDP, A2DP/AVDTP, RFCOMM, and AVCTP.
 
 ### 7.2 CIDs and channel table
 
 - Signaling CID: `0x0001`.
-- Dynamic local CIDs: allocate from a configurable range starting at `0x0040`, avoiding CIDs already in use. Wrap safely and return `NoResources` if none are free.
-- A `Channel` records:
-
-```rust
-struct Channel<const L2CAP_MTU: usize> {
-    local_cid: u16,
-    remote_cid: Option<u16>,
-    psm: u16,
-    owner: ChannelOwner,       // App, SdpServer, SdpClient
-    state: ChannelState,
-    local_mtu: u16,            // our RX capacity, advertised in Configure Request
-    remote_mtu: Option<u16>,   // peer's RX capacity, our TX limit
-    security: SecurityRequirements,
-    rx: RxState,
-    tx: TxState,
-    rx_buf: [u8; L2CAP_MTU],
-    tx_buf: [u8; L2CAP_MTU],
-}
-```
-
-- `L2CAP_MTU` is the payload (SDU) capacity, not including the 4-byte L2CAP header.
-- The signaling channel uses a small dedicated buffer (spec minimum MTU is 48 bytes) and its own transaction state.
-- When a connection is disconnected, all its channels are closed locally without sending L2CAP disconnection requests.
+- Dynamic local CIDs: allocate from a configurable range starting at `0x0040`, avoiding CIDs in use; return `NoResources` if none are free.
+- A `Channel` records local/remote CID, PSM, owner, state, MTUs, security, RX/TX state, and per-direction buffers.
+- `L2CAP_MTU` is the SDU capacity, excluding the 4-byte L2CAP header.
+- When a connection is disconnected, all its channels are closed locally without sending disconnection requests.
 
 ### 7.3 Signaling channel
 
-Signaling PDU format:
+PDU format:
 
 ```text
 Command Code (1) | Identifier (1) | Length (2) | Data (Length)
 ```
 
-Commands to implement:
-
-| Code | Command | Purpose |
-|---:|---|---|
-| `0x01` | Command Reject | Unknown/invalid command |
-| `0x02` | Connection Request | PSM + source CID |
-| `0x03` | Connection Response | Destination CID + source CID + result/status |
-| `0x04` | Configure Request | Destination CID + flags + options |
-| `0x05` | Configure Response | Source CID + flags + result + options |
-| `0x06` | Disconnection Request | Destination/source CID |
-| `0x07` | Disconnection Response | Destination/source CID |
-| `0x08` | Echo Request | Echo data |
-| `0x09` | Echo Response | Echo data |
-| `0x0A` | Information Request | Info type |
-| `0x0B` | Information Response | Info type + result + data |
+Commands: Command Reject, Connection Request/Response, Configure Request/Response, Disconnection Request/Response, Echo Request/Response, Information Request/Response.
 
 Implementation details:
 
-- Command identifiers are allocated per connection, 1–255, wrapping. Avoid reusing an identifier while a response is outstanding.
-- The first implementation keeps **one outstanding outbound signaling request per connection**. Inbound requests are answered independently, so the peer can still have requests in flight.
-- Responses are matched by identifier and expected command type. Unknown identifiers are ignored with a warning counter; malformed responses send `Command Reject` where the spec requires it.
-- `Connection Response` with `Pending` keeps the channel in a waiting state; a final response with the same identifier completes it, with a timeout.
-- Unknown command codes result in `Command Reject` with “Command Not Understood”.
-- Requests referencing unknown CIDs result in `Command Reject` with “Invalid CID In Request” for Configure/Disconnection/Information requests. A `Connection Request` with an invalid source CID is answered with a `Connection Response` carrying “Invalid Source CID” rather than a Command Reject.
-- Implement `Echo Request/Response` and `Information Request/Response` (extended features, fixed channels) for interoperability and later ERTM detection.
-- All multi-byte fields are little-endian. Enforce the signaled length exactly; reject trailing garbage or short data.
+- Command identifiers are per connection, 1–255, wrapping. Do not reuse an identifier while a response is outstanding.
+- Keep one outstanding outbound signaling request per connection. Inbound requests are answered independently.
+- Match responses by identifier and expected command type. Unknown identifiers are ignored and counted.
+- `Connection Response` with `Pending` keeps the channel waiting; a final response completes it.
+- Unknown command codes produce a Command Reject.
+- Requests referencing unknown CIDs produce the appropriate Command Reject or Connection Response error.
+- Multi-byte fields are little-endian; enforce the signaled length exactly.
 
 ### 7.4 Channel state machine
 
@@ -1022,355 +839,215 @@ stateDiagram-v2
     Config --> Closed: disconnect / failure
 ```
 
-- `Config` covers both directions independently:
-  - `local_cfg_sent` / `local_cfg_rsp_received`
-  - `remote_cfg_received` / `remote_cfg_rsp_sent`
-  - Both sides may send Configure Requests simultaneously; this is normal.
-- `Open` is reached when our Configure Request has been accepted and we have responded to the peer’s Configure Request.
-- `WaitConnect` for inbound requests can either auto-accept (SDP server, configurable PSMs) or emit `Event::L2capChannelRequest` and wait for `l2cap_accept`/`l2cap_reject`.
-- A state transition that would violate the spec (e.g., data before `Open`) closes/rejects the channel and emits an error.
-- Timeouts use a configurable RTX value; do not leave a half-open channel forever.
+- Configuration directions are independent; both sides may send Configure Requests simultaneously.
+- `WaitConnect` may auto-accept (SDP, configured PSMs) or emit `Event::L2capChannelRequest`.
+- Protocol violations close/reject the channel and emit an error.
+- Timeouts use a configurable RTX value.
 
 ### 7.5 Configuration
 
-- Send a Configure Request containing the MTU option with our local RX MTU.
-- Parse MTU, flush timeout, and QoS options. Accept MTU; accept/ignore flush timeout and QoS for basic-mode interoperability.
-- M7.1 parses the Retransmission and Flow Control option and negotiates Basic or ERTM mode. Basic-mode-only peers keep working unchanged; ERTM is requested only by callers that need it (A2DP media).
-- Unknown option types: respond with “Unknown Options” and include the unknown option bytes, as required by the spec.
-- Record the peer’s MTU for TX sizing. If the peer does not send an MTU option, use the default 672 (or the spec default) and document it.
-- Validate option lengths; reject malformed options.
+- Send a Configure Request with the MTU option carrying the local RX MTU.
+- Parse MTU, flush timeout, QoS, and Retransmission/Flow Control options. Basic-mode peers keep working unchanged; ERTM is requested only by callers that need it.
+- Unknown option types receive an “Unknown Options” response containing the unknown bytes.
+- Record the peer’s MTU for TX sizing. Validate option lengths and reject malformed options.
 
 ### 7.6 Fragmentation and reassembly
 
-**TX**
+TX:
 
-- For a single-fragment PDU, emit one ACL packet with `PbFlag::Complete`.
-- For a multi-fragment PDU:
-  - first fragment: `PbFlag::FirstFlushable` (or non-flushable if configured)
-  - subsequent fragments: `PbFlag::Continuing`
-- Each ACL fragment payload is at most `min(controller ACL MTU, 4 + remaining L2CAP bytes)`.
-- The first fragment starts with the 4-byte L2CAP header (length, CID).
-- Only emit a fragment when the controller has ACL credit and the caller’s output buffer is large enough.
-- If an HCI `Flush Occurred` event discards in-flight fragments, basic mode cannot recover; report the loss and reset the channel TX state.
+- Single-fragment PDUs use `PbFlag::Complete`.
+- Multi-fragment PDUs use `FirstFlushable`/`FirstNonFlushable` followed by `Continuing`.
+- Each fragment is at most `min(controller ACL MTU, output buffer, remaining L2CAP bytes)`.
+- Only emit when the controller has ACL credit; if a flush discards fragments, report the loss and reset TX state.
 
-**RX**
+RX:
 
-- `PbFlag::Complete`: the whole L2CAP PDU is in this ACL packet.
-- `PbFlag::FirstFlushable` / `FirstNonFlushable`: parse the 4-byte L2CAP header, validate the length against `L2CAP_MTU`, route by CID, and copy the payload.
-- `PbFlag::Continuing`: append to the current reassembly state for that connection.
-- Incoming ACL data is serialized per connection. If a new start arrives while a previous PDU is incomplete, discard the incomplete PDU and increment an error counter.
-- Reject PDUs with a length that exceeds the destination channel’s RX capacity; do not truncate silently.
-- Delivering a complete PDU sets a per-channel “RX ready” flag. The stack processes signaling immediately; application PDUs are surfaced as events; SDP PDUs are routed to the SDP client/server.
+- `Complete` carries the whole PDU.
+- `First*` starts reassembly from the 4-byte L2CAP header.
+- `Continuing` appends to the per-connection reassembly state.
+- A new start while incomplete discards the incomplete PDU and increments an error counter.
+- Reject PDUs larger than the destination channel RX capacity; never truncate silently.
+- Signaling is processed immediately; application PDUs become events; SDP PDUs are routed to the SDP client/server.
 
 ### 7.7 PSM registry and data API
 
-- `register_psm(psm, PsmPolicy)` stores a bounded entry in a fixed-size registry.
-- Validate PSM values (dynamic/well-known ranges; the low bit rules per the Assigned Numbers).
-- `PsmPolicy` includes:
-  - `auto_accept: bool`
-  - `security: SecurityRequirements`
-  - `mtu: u16`
-  - `mode: L2capMode` for outbound defaults and `accept_modes: L2capModeMask` for inbound channels. AVDTP registers PSM `0x0019` with both Basic (signaling) and ERTM (media) allowed, then selects the mode when accepting each channel.
-  - optional `ErtmParams` (TX window, MPS, FCS, retransmission/monitor timeouts, maximum transmit)
-  - optional flush timeout
-- The SDP server automatically registers PSM `0x0001` when enabled.
-- Incoming `Connection Request`:
+- `register_psm(psm, PsmPolicy)` stores a bounded entry.
+- `PsmPolicy` includes auto-accept, security requirements, MTU, mode/accept-modes, ERTM parameters, and flush timeout.
+- The SDP server automatically registers PSM `0x0001`.
+- Add profile PSMs as they are implemented:
+  - RFCOMM: `0x0003`
+  - HID control: `0x0011`
+  - HID interrupt: `0x0013`
+  - AVCTP control: `0x0017`
+  - AVCTP browsing: `0x001B`
+  - AVDTP: `0x0019`
+- Incoming Connection Request:
   - Unknown PSM → `PSM Not Supported`.
   - No free channel → `No Resources Available`.
-  - Security not satisfied → `Security Block` (initial behavior) plus `Event::SecurityRequired`; deferred auto-authentication is a later enhancement.
-  - Policy auto-accept → accept, allocate a local CID, start configuration.
-  - Manual policy → hold the request, emit `Event::L2capChannelRequest`, await the application.
-- `l2cap_send` copies the SDU into the channel TX buffer and returns `WouldBlock` if busy. It must not silently drop data.
-- `poll_acl` drains one fragment at a time and updates the TX cursor. The caller sends the fragment before polling again.
-- Received app data is surfaced as `Event::L2capData { cid, data }`; the data borrows the channel RX buffer.
-- `Event::L2capChannelOpened`, `Event::L2capChannelClosed`, and `Event::L2capTxReady` provide lifecycle/backpressure notifications.
+  - Security not satisfied → `Security Block` plus `Event::SecurityRequired`.
+  - Auto-accept → accept and configure.
+  - Manual → hold and emit `Event::L2capChannelRequest`.
+- `l2cap_send` copies the SDU into the channel TX buffer and returns `WouldBlock` if busy.
+- `poll_acl` drains one fragment at a time.
+- Received data is surfaced as `Event::L2capData`; lifecycle and backpressure use `L2capChannelOpened`, `L2capChannelClosed`, and `L2capTxReady`.
 
 ### 7.8 Security hook
 
 - Each PSM can require authentication, encryption, MITM protection, and/or authorization.
-- The L2CAP layer queries the connection’s `SecurityState` before accepting/opening a channel.
-- The GAP security module exposes an internal `ensure_security(handle, requirements)` helper; the initial version reports the requirement instead of automatically blocking the L2CAP state machine.
-- Future enhancement: queue an incoming channel request while authentication/encryption completes, then continue automatically.
+- L2CAP checks the connection’s `SecurityState` before accepting/opening.
+- Security failures are reported explicitly; automatic deferred acceptance is a later enhancement.
+- RFCOMM, HFP/HSP, and AVRCP should normally require an authenticated and encrypted link.
 
-### 7.9 ERTM for A2DP media transport (M7.1–M7.4)
+### 7.9 ERTM (implemented)
 
-Basic-mode L2CAP remains the default for signaling, SDP, and application channels. A2DP media transport requires Enhanced Retransmission Mode (ERTM), so M7.1–M7.3 implement it in the core before the A2DP profile work starts, and M7.4 lifts the one-channel-per-PSM restriction that AVDTP needs for its separate signaling and media channels. ERTM is a generic L2CAP feature; the core must not contain A2DP-specific hooks.
+Basic mode remains the default for signaling, SDP, RFCOMM, AVCTP, and application channels. ERTM is implemented as a generic L2CAP feature in `l2cap/ertm.rs` and `l2cap/reliability.rs` and is used by A2DP media when configured.
 
-**Configuration and mode negotiation (M7.1)**
-
-- Add an `L2capMode` (`Basic`, `EnhancedRetransmission`, later `Streaming`) to channel parameters and `PsmPolicy`. Mode is per channel, not per PSM: the PSM policy advertises which modes are allowed, and each channel negotiates its own mode during configuration.
-- Parse and encode the Retransmission and Flow Control configuration option (option type `0x04`): mode, TX window, maximum transmit, retransmission timeout, monitor timeout, and MPS.
-- Parse and encode the FCS option (option type `0x05`). Default to FCS enabled for ERTM and reject mismatched modes.
-- Advertise ERTM and FCS support through the Information Request extended-features response. Also advertise Extended Flow Specification (bit 3) and accept the option, because some stacks (notably BlueKitchen BTstack) treat that bit as an additional ERTM capability indicator.
-- A peer that requests ERTM when we do not support it receives “Unacceptable Parameters”; a peer that requires basic mode can still use basic-mode channels.
-- A2DP media channels request ERTM explicitly. If the peer refuses ERTM, A2DP stream setup fails with a clear profile error rather than silently degrading.
-
-**Frame handling (M7.2–M7.3)**
-
-- Extended control field: frame type (I-frame, RR, RNR, REJ, SREJ), SAR (complete/start/continue/end), request sequence number, transmit sequence number, poll, and final.
-- I-frames carry the L2CAP SDU fragments; sequence numbers are validated per channel. A segmented SDU starts with a Start frame whose information field begins with the two-octet SDU length and carries at most `MPS - 2` data octets; Continue frames carry `MPS` octets and the End frame carries the remainder.
-- S-frames implement receive-ready, receive-not-ready, reject, and selective-reject behavior.
-- Duplicate I-frames are discarded and acknowledged; out-of-order frames trigger REJ/SREJ according to the receive window.
-- TX window and remote buffer accounting bound outstanding I-frames. A full window stalls TX and is observable through an event/accessor.
-- Retransmission timer, monitor timer, maximum transmit count, and flush timeout are configurable per channel.
-- On HCI `Flush Occurred`, reset the affected ERTM TX state and report the loss; do not reuse stale sequence numbers.
-
-**Interaction with the rest of L2CAP (M7.3–M7.4)**
-
-- The signaling channel stays in basic mode.
-- Channel teardown, connection loss, and timeout cleanup must release ERTM timers and buffers.
-- ERTM channels use the same MTU, segmentation, and backpressure rules as basic-mode channels, with the ERTM header instead of the basic L2CAP header.
-- Add counters/accessors for retransmissions, sequence errors, window stalls, and monitor timeouts.
-
-**Tests**
-
-- Golden vectors for ERTM configuration options, extended control fields, I/S-frame headers, and rejection paths (`l2cap_ertm.jsonl`; M7.1–M7.2).
-- Simulated two-stack tests under loss, duplication, reordering, and window exhaustion (M7.3).
-- Timer tests for retransmission and monitor timeout (M7.3).
-- Two independent ERTM channels to one PSM on one connection, including interleaved data and independent teardown (M7.4; the basic-mode variant can run before M7.3).
-- Regression tests proving basic-mode channels are unchanged (all sub-milestones).
-
-Do not start A2DP profile work until ERTM is stable and tested.
+- Mode negotiation uses the Retransmission and Flow Control option (`0x04`), FCS option (`0x05`), and extended-feature advertisement.
+- The frame codec supports I-frames and S-frames (RR, RNR, REJ, SREJ), the extended control field, SAR, MPS-boundary rules, and FCS.
+- The reliability state machine covers sequence assignment, retransmission, duplicate discard, reordering recovery, RR/RNR, retransmission/monitor timers, maximum transmit, flush recovery, and per-channel counters.
+- Several channels may share a PSM; each negotiates its own mode, parameters, windows, and timers.
+- The signaling channel remains in basic mode.
+- ERTM buffers are bounded by `L2CAP_MTU`; the negotiated TX window bounds outstanding frames.
+- ERTM is not required for RFCOMM, HSP/HFP, or AVCTP.
 
 ## 8. GAP
 
 ### 8.1 Scope
 
-GAP for BR/EDR covers device configuration, discoverability, connectability, device discovery, name discovery, connection establishment/teardown, link information, and security. Service discovery is provided by SDP, not GAP.
+GAP covers local configuration, discoverability, connectability, discovery, name discovery, connection establishment/teardown, link information, and security. Service discovery is SDP.
 
 ### 8.2 Local configuration
 
 `StackConfig` includes:
 
-- Local name (bounded, max 248 bytes per HCI).
+- Local name (bounded, max 248 bytes).
 - Class of Device.
-- Discoverable/connectable mode:
-  - `Off`
-  - `Connectable`
-  - `Discoverable` (general)
-  - Limited discoverable may be added later with proper CoD/EIR flag handling.
+- Discoverable/connectable mode.
 - Page timeout and connection accept timeout.
-- Security configuration:
-  - IO capability
-  - OOB data present
-  - authentication requirements (bonding, MITM)
-  - SSP/secure-connections policy
-  - optional auto-reply for IO capability requests
-- SDP server records (static slice) and whether the SDP server is enabled.
+- Security configuration (IO capability, OOB data, authentication requirements, SSP policy, optional auto-reply).
+- SDP server records and whether SDP is enabled.
 - L2CAP capacity/PSM configuration.
+- Host ACL/SCO buffer sizes when controller-to-host flow control is enabled.
+- Voice setting / synchronous-audio defaults (M1).
 
-`set_local_name`, `set_class_of_device`, `set_discoverable`, and `set_connectable` update state and queue the corresponding HCI command. They return `WouldBlock` or comparable if the HCI command queue is full; they do not allocate.
+Local configuration setters update state and queue the corresponding HCI command. They return `WouldBlock` or comparable if the command queue is full; they do not allocate.
 
-`Write Scan Enable` bits:
-
-- Bit 0: inquiry scan enabled.
-- Bit 1: page scan enabled.
-- Discoverable implies inquiry scan; connectable implies page scan.
+`Write Scan Enable` bits: bit 0 inquiry scan, bit 1 page scan. Discoverable implies inquiry scan; connectable implies page scan.
 
 ### 8.3 Discovery
 
-```rust
-pub struct InquiryParams {
-    pub lap: InquiryAccessCode, // GIAC / LIAC
-    pub duration: Duration,     // converted to 1.28 s HCI units
-    pub max_responses: u8,      // 0 = unlimited
-}
-```
-
-- `start_inquiry` sends `Inquiry`, marks the discovery procedure active, and starts a safety timeout.
+- `start_inquiry` sends `Inquiry`, tracks a safety timeout, and emits `InquiryComplete`.
 - Handle `Inquiry Result`, `Inquiry Result with RSSI`, and `Extended Inquiry Result`.
-- Deduplicate by `BdAddr` in the bounded device cache. Update RSSI/CoD/name/EIR data when a later result provides more information.
-- Emit `Event::DeviceDiscovered(DeviceInfo<'_>)` for new or updated entries.
-- `Inquiry Complete` clears the active procedure and emits `Event::InquiryComplete { status }`.
-- `cancel_inquiry` sends `Inquiry Cancel` and tolerates a late completion event.
-- Parse EIR length-type-value records with bounds checks:
-  - Flags
-  - 16/32/128-bit service UUIDs (incomplete/complete lists)
-  - Shortened/complete local name
-  - TX power
-  - Class of Device
-  - Manufacturer data / service data (expose raw slices; do not attempt to interpret vendor data)
-  - Unknown types are ignored.
-- The event should expose both parsed fields and the raw EIR slice so applications can implement vendor-specific policy.
+- Deduplicate by `BdAddr` in the bounded device cache; update RSSI/CoD/name/EIR.
+- Emit `Event::DeviceDiscovered` for new or updated entries.
+- EIR parsing covers flags, 16/32/128-bit service UUIDs, names, TX power, CoD, service/manufacturer data, and unknown records.
+- Expose both parsed fields and the raw EIR slice.
 
 ### 8.4 Remote names and device cache
 
-- `remote_name(addr)` sends `Remote Name Request` using cached page-scan mode/clock offset if known, otherwise conservative defaults.
-- `Remote Name Request Complete` yields the name and status. Trim at the first NUL, validate UTF-8, and store a bounded name.
-- The device cache is keyed by `BdAddr` and stores:
-  - address
-  - class of device
-  - last RSSI
-  - name (bounded; truncate if necessary)
-  - last seen time
-  - optional link key type/security hint? (Keys are application-owned.)
-- Provide an iterator over discovered devices so applications can list results without relying solely on the event queue.
-- When the cache is full, evict the oldest/least-recently-seen entry; document the policy.
-- Names longer than the configured storage are truncated at a valid UTF-8 boundary; include a `truncated` flag.
+- `remote_name(addr)` uses cached page-scan mode/clock offset when known.
+- `Remote Name Request Complete` trims at the first NUL, validates UTF-8, and stores a bounded name.
+- The cache is keyed by `BdAddr` and stores address, CoD, RSSI, name, last-seen time, and EIR.
+- Evict the oldest/least-recently-seen entry unless it is referenced by an unconsumed event.
+- Provide an iterator over discovered devices.
+- Names longer than storage are truncated at a valid UTF-8 boundary with a `truncated` flag.
 
 ### 8.5 Connection management
 
-**Outbound**
+Outbound:
 
-- `connect(addr)`:
-  - Reject if a connection to that address is already pending/connected.
-  - Send `Create Connection` with a conservative packet type, page-scan repetition mode from cache (or default), clock offset from cache (or zero), and configured role-switch policy.
-  - Track a connect timeout.
-- On `Connection Complete`:
-  - Success: allocate a connection, record handle/address/encryption state, emit `Event::Connected { handle, addr, role }`, then queue link-information discovery.
-  - Failure: release the pending state and emit `Event::ConnectionFailed { addr, status }`.
-- `cancel_connect(addr)` sends `Create Connection Cancel` and tolerates a late `Connection Complete`.
+- `connect(addr)` rejects duplicate pending/connected addresses, sends `Create Connection`, and tracks a timeout.
+- On success, allocate a connection, emit `Event::Connected`, and queue link-information discovery.
+- On failure, release pending state and emit `Event::ConnectionFailed`.
+- `cancel_connect` sends `Create Connection Cancel` and tolerates a late completion.
 
-**Inbound**
+Inbound:
 
 - `Connection Request` includes address, CoD, and link type.
-- If the link type is not ACL (e.g., SCO), reject or ignore per scope.
-- If the stack is not connectable or the connection table is full, reject with a meaningful HCI reason.
-- Otherwise:
-  - Auto-accept if configured by policy; or
-  - Emit `Event::ConnectionRequest { addr, cod }` and wait for `accept_connection` / `reject_connection`.
-- The controller may time out if the host does not respond; document that applications should respond promptly.
+- ACL with link type `0x01` follows the normal accept/reject/auto-accept path.
+- SCO with link type `0x00` is routed to the synchronous-audio path when enabled; otherwise reject it.
+- If the stack is not connectable or the table is full, reject with a meaningful HCI reason.
 
-**Disconnection**
+Disconnection:
 
 - `disconnect(handle, reason)` sends `Disconnect`.
-- `Disconnection Complete` releases the connection, cleans up L2CAP channels, and emits channel-closed events followed by `Event::Disconnected { handle, addr, reason }`.
-- A disconnect during connection setup/configuration must clean up all partial state.
+- `Disconnection Complete` releases the connection, closes L2CAP channels and any associated SCO link, emits cleanup events, then `Event::Disconnected`.
+- Partial state is cleaned up on disconnects during setup/configuration.
 
-**Roles**
+Roles:
 
 - Track the requested role and update it on `Role Change`.
-- Use `Role Discovery` if the controller/connection setup does not provide a reliable initial role.
-- Role switching policy is out of scope; only observe/record role changes.
+- Use `Role Discovery` if needed.
+- Do not drive role-switch policy.
 
 ### 8.6 Link information
 
-After a successful connection, queue:
+After a successful ACL connection, queue:
 
 1. `Read Remote Supported Features`
-2. `Read Remote Extended Features` (page 0, then additional pages if indicated)
+2. `Read Remote Extended Features` (page 0 and additional pages when indicated)
 3. `Read Remote Version Information`
-4. Optionally `Read Clock Offset` if needed for future paging optimizations.
+4. Optionally `Read Clock Offset`
 
-Cache the results in the connection and expose them via events or accessors. These are needed by M7.1 ERTM capability negotiation and by profiles that check remote features.
+Cache results in the connection and expose them. These are used by ERTM negotiation and by profiles that check remote features (for example, eSCO support for HFP mSBC).
 
 ### 8.7 Security
 
 The stack implements the host side of the HCI security flow; cryptographic operations remain in the controller.
 
-**State per connection**
+Per-connection `SecurityState`: `authenticated`, `encrypted`, `mitm_protected`, `key_size`, `bonded`.
 
-```rust
-struct SecurityState {
-    authenticated: bool,
-    encrypted: bool,
-    mitm_protected: bool,
-    key_size: u8,
-    bonded: bool,
-}
-```
+Link key handling:
 
-**Link key handling**
+- `Link Key Request` is address-based; emit `Event::LinkKeyRequest`.
+- The application calls `reply_link_key` or `reject_pairing`.
+- `Link Key Notification` is emitted so the application can persist the key.
+- Authentication and Simple Pairing completion update state and emit results.
+- The stack does not store link keys.
 
-- `Link Key Request` is address-based. Emit `Event::LinkKeyRequest { addr }`.
-- Application calls `reply_link_key(addr, key)` or `reject_pairing(addr, status)`.
-- `Link Key Notification` is address-based. Emit `Event::LinkKeyNotification { addr, key, key_type }` so the application can persist it.
-- `Authentication Complete` and `Simple Pairing Complete` update security state and emit results.
-- The stack does **not** store link keys; persistence is application policy. A future optional `LinkKeyStore` trait can be added, but it must remain free of I/O and blocking.
-
-**Secure Simple Pairing**
+SSP and legacy pairing:
 
 - Enable SSP/secure connections during init when configured.
-- Handle:
-  - `IO Capability Request`: auto-reply from configuration if enabled; otherwise emit `Event::IoCapabilityRequest { addr }`.
-  - `IO Capability Response`: store remote capabilities.
-  - `User Confirmation Request`: emit `Event::UserConfirmationRequest { addr, numeric_value }`; application calls `reply_user_confirmation(addr, accept)`. Display the numeric value as six digits with leading zeros.
-  - `User Passkey Request`: emit `Event::UserPasskeyRequest { addr }`; application calls `reply_passkey(addr, passkey)`.
-  - `User Passkey Notification`: emit `Event::UserPasskeyNotification { addr, passkey }` for display-only devices.
-  - `Remote OOB Data Request`: emit an event or reject if OOB is not configured.
-  - `Simple Pairing Complete`: final pairing result.
-  - `Keypress Notification`: expose or ignore safely.
+- Handle IO capability, user confirmation, passkey, OOB, Simple Pairing Complete, and keypress notifications.
+- Handle legacy PIN requests.
 - Do not log keys, PINs, or passkeys.
 
-**Legacy pairing**
-
-- Handle `PIN Code Request` with `Event::PinCodeRequest { addr }`; application calls `reply_pin(addr, pin)`.
-- Keep `Write Authentication Enable` and `PIN Code Request Negative Reply` available for legacy interoperability.
-- Legacy pairing and SSP share the same `SecurityState` update path.
-
-**Encryption**
+Encryption:
 
 - `encrypt(handle, enable)` sends `Set Connection Encryption`.
-- `Encryption Change` (v1/v2) updates `encrypted` and `key_size`.
-- Emit `Event::EncryptionChanged { handle, enabled, key_size }`.
+- `Encryption Change` (v1/v2) updates state and emits `Event::EncryptionChanged`.
 
-**Security requirements**
+Security requirements:
 
 - Per-PSM requirements are checked by L2CAP.
-- `Event::SecurityRequired { handle, psm, requirements }` lets the application initiate authentication/encryption and retry.
-- Deferred automatic acceptance while security completes is a later enhancement; the first version reports the block explicitly.
+- `Event::SecurityRequired` lets the application authenticate/encrypt and retry.
+- Automatic deferred acceptance is a later enhancement.
 
 ### 8.8 GAP events and accessors
 
-Representative events:
+Representative events include `Ready`, `InitFailed`, `DeviceDiscovered`, `InquiryComplete`, `RemoteName`, `ConnectionRequest`, `Connected`, `ConnectionFailed`, `Disconnected`, security request/completion events, L2CAP channel/data events, SDP events, and hardware errors.
 
-```rust
-pub enum Event<'a> {
-    Ready { bd_addr: BdAddr, acl_mtu: u16 },
-    InitFailed { stage: InitStage, status: Status },
+M1 adds SCO events (see §4.2): `ScoConnectionRequest`, `ScoConnected`, `ScoConnectionFailed`, `ScoDisconnected`, and `ScoTxReady`.
 
-    DeviceDiscovered(DeviceInfo<'a>),
-    InquiryComplete { status: Status },
-    RemoteName { addr: BdAddr, name: Option<&'a str>, raw: &'a [u8] },
+Accessors (`connections()`, `devices()`, `connection(handle)`, `peer_features(handle)`, and the planned SCO equivalents) expose cached state without forcing everything through the event queue. Secret material remains redacted.
 
-    ConnectionRequest { addr: BdAddr, cod: ClassOfDevice },
-    Connected { handle: ConnHandle, addr: BdAddr, role: Role },
-    ConnectionFailed { addr: BdAddr, status: Status },
-    Disconnected { handle: ConnHandle, addr: BdAddr, reason: Status },
+### 8.9 Local EIR advertisement (deferred)
 
-    LinkKeyRequest { addr: BdAddr },
-    LinkKeyNotification { addr: BdAddr, key: LinkKey, key_type: LinkKeyType },
-    IoCapabilityRequest { addr: BdAddr },
-    UserConfirmationRequest { addr: BdAddr, numeric_value: u32 },
-    UserPasskeyRequest { addr: BdAddr },
-    UserPasskeyNotification { addr: BdAddr, passkey: u32 },
-    PinCodeRequest { addr: BdAddr },
-    AuthenticationComplete { handle: Option<ConnHandle>, addr: BdAddr, status: Status },
-    EncryptionChanged { handle: ConnHandle, enabled: bool, key_size: u8 },
-
-    L2capChannelRequest { handle: ConnHandle, cid: ChannelId, psm: u16 },
-    L2capChannelOpened { handle: ConnHandle, cid: ChannelId, psm: u16, mtu: u16, direction: ChannelDirection },
-    L2capData { handle: ConnHandle, cid: ChannelId, data: &'a [u8] },
-    L2capChannelClosed { handle: ConnHandle, cid: ChannelId, reason: Status },
-    L2capTxReady { cid: ChannelId },
-    SecurityRequired { handle: ConnHandle, psm: u16, requirements: SecurityRequirements },
-
-    SdpServiceRecord { handle: ConnHandle, record_handle: u32, attributes: AttributeList<'a> },
-    SdpComplete { handle: ConnHandle, total_records: u16 },
-    SdpMore { handle: ConnHandle },
-    SdpError { handle: ConnHandle, error: SdpError },
-
-    RxOverrun { handle: ConnHandle, cid: Option<ChannelId> },
-    HardwareError { code: u8 },
-}
-```
-
-M1 implements the `Ready`, `InitFailed`, `HardwareError`, `DataBufferOverflow`, and `FlushOccurred` variants. M2 adds `DeviceDiscovered`, `InquiryComplete`, `RemoteName`, `ConnectionRequest`, `Connected`, `ConnectionFailed`, and `Disconnected`. The remaining variants are added with their owning milestones. The enum is `#[non_exhaustive]` and carries a hidden lifetime marker so payload-bearing variants can be added without changing the `poll_event(&mut self) -> Option<Event<'_>>` signature.
-
-Accessors (`connections()`, `devices()`, `connection(handle)`, `peer_features(handle)`) make cached state available without forcing everything through the event queue. M1 provides the initialization/flow-control accessors (`bd_addr`, `local_version`, `local_features`, `controller_acl_mtu`, `command_credits`, `outstanding_acl_packets`, `events_dropped`, `init_stage`); M2 adds the connection and device accessors. `LinkKey`, PINs, and passkeys must be redacted in `Debug`/`defmt` output; the application still receives the actual values through the event/reply APIs.
+The core parses remote EIR but does not currently build or advertise a local Extended Inquiry Response. Profiles rely on SDP for discovery. Local EIR advertisement (`Write Extended Inquiry Response`) is planned for M2/M11 so devices can advertise service UUIDs such as A2DP, AVRCP, HFP, HSP, and HID. Until then, document that service discovery uses SDP.
 
 ## 9. SDP
 
 ### 9.1 Scope
 
 - SDP server and client over L2CAP PSM `0x0001`.
-- Basic-mode L2CAP is sufficient; SDP does not require ERTM.
-- Initial server database is static (`&'static [ServiceRecord]`) with a bounded number of records/attributes. Dynamic registration can be added later.
-- Initial client API covers the three request/response pairs and app-driven continuation.
+- Basic-mode L2CAP is sufficient.
+- Initial server database is static (`&'static [ServiceRecord]`).
+- Dynamic registration and record composition helpers are planned for M2/M11.
+- Client support covers the three request/response pairs and app-driven continuation.
 
 ### 9.2 Data elements and UUIDs
 
-**Encoding types** (for application-provided service records):
+Encoding types for application-provided records:
 
 ```rust
 pub enum Value<'a> {
@@ -1378,7 +1055,7 @@ pub enum Value<'a> {
     Uint(u64),
     Int(i64),
     Uuid(Uuid),
-    Text(&'a [u8]),        // UTF-8, exposed as str when valid
+    Text(&'a [u8]),
     Bool(bool),
     Sequence(&'a [Value<'a>]),
     Alternative(&'a [Value<'a>]),
@@ -1386,11 +1063,10 @@ pub enum Value<'a> {
 }
 ```
 
-**Decoding** must be zero-copy and non-recursive:
+Decoding is zero-copy and non-recursive:
 
 ```rust
-pub struct Element<'a> { /* raw slice + type */ }
-
+pub struct Element<'a>;
 impl<'a> Element<'a> {
     pub fn element_type(&self) -> ElementType;
     pub fn as_uuid(&self) -> Option<Uuid>;
@@ -1404,13 +1080,12 @@ impl<'a> Element<'a> {
 }
 ```
 
-- The decoder enforces a maximum nesting depth (e.g., 8) and a maximum element count to prevent stack/CPU abuse. Use an explicit stack or recursive calls with a depth parameter; do not rely on unbounded recursion.
-- Type descriptor: 5-bit type, 3-bit size index.
-- Size index 0–4 mean 1, 2, 4, 8, 16 bytes. Size index 5–7 mean an additional 1, 2, or 4-byte length follows.
-- Reject truncated elements and invalid size/type combinations.
-- Text/URL are byte slices; `as_str` validates UTF-8. Invalid UTF-8 is surfaced as raw bytes rather than causing a parse failure.
+- Enforce a maximum nesting depth (for example 8) and a maximum element count.
+- Size index 0–4 means 1/2/4/8/16 bytes; 5–7 means an additional 1/2/4-byte length.
+- Reject truncated elements and invalid type/size combinations.
+- Text/URL are byte slices; `as_str` validates UTF-8 without failing the raw view.
 
-**UUIDs**
+UUIDs:
 
 ```rust
 pub enum Uuid {
@@ -1421,8 +1096,17 @@ pub enum Uuid {
 ```
 
 - Encode 16/32-bit UUIDs compactly; encode custom UUIDs as 128-bit.
-- Expand 16/32-bit UUIDs to 128-bit for comparison using the Bluetooth base UUID `00000000-0000-1000-8000-00805F9B34FB`.
-- Provide constants for common UUIDs used by GAP/SDP records (Public Browse Group, L2CAP, RFCOMM, SDP, etc.) in a `uuid::well_known` module.
+- Expand 16/32-bit UUIDs to 128-bit using the Bluetooth base UUID.
+- Provide constants for common UUIDs.
+
+M2 adds or verifies the profile UUID constants:
+
+- RFCOMM protocol `0x0003`
+- HSP Headset `0x1108` and HSP Audio Gateway `0x1112`
+- HFP Handsfree `0x111E` and HFP Audio Gateway `0x111F`
+- AVRCP Target `0x110C`, AVRCP `0x110E`, AVRCP Controller `0x110F`
+- AVCTP protocol UUID `0x0017` and the AVCTP browsing PSM `0x001B`
+- A2DP Source `0x110A`, A2DP Sink `0x110B`, Advanced Audio Distribution `0x110D`
 
 ### 9.3 SDP PDUs
 
@@ -1440,47 +1124,22 @@ Common header: `PDU ID (1) | Transaction ID (2) | Parameter Length (2) | Paramet
 
 Request/response details:
 
-- **Service Search Request**
-  - Service search pattern: sequence of UUIDs.
-  - Maximum service record count (u16).
-  - Continuation state (1-byte length + up to 16 bytes).
-- **Service Search Response**
-  - Total service record count (u16).
-  - Current service record count (u16).
-  - Service record handle list (u32 each).
-  - Continuation state.
-- **Service Attribute Request**
-  - Service record handle (u32).
-  - Maximum attribute byte count (u16).
-  - Attribute ID list: sequence of 16-bit IDs or 32-bit ID ranges.
-  - Continuation state.
-- **Service Attribute Response**
-  - Attribute list byte count (u16).
-  - Attribute list: sequence of `(attribute ID u16, data element)`.
-  - Continuation state.
-- **Service Search Attribute Request**
-  - Service search pattern.
-  - Maximum attribute byte count.
-  - Attribute ID list.
-  - Continuation state.
-- **Service Search Attribute Response**
-  - Attribute lists byte count (u16).
-  - Attribute lists: sequence of `(service record handle u32, attribute list)`.
-  - Continuation state.
-- **Error Response**
-  - Error code (u16).
-  - Optional additional info.
+- Search pattern: sequence of UUIDs; max record count (u16); continuation state.
+- Search response: total/current record count, record handle list, continuation state.
+- Attribute request: record handle (u32), max attribute byte count (u16), attribute ID/ranges, continuation state.
+- Attribute response: attribute list byte count, `(attribute ID, data element)` list, continuation state.
+- Search-attribute request/response combine the search pattern with attribute selection.
+- Error response: error code (u16) plus optional info.
 
 Implementation notes:
 
-- Transaction IDs are client-selected and echoed by the server.
-- Continuation state length is at most 16 bytes. It is opaque to the client; the client must echo it unchanged.
-- The server retains the original request context for a transaction because continuation requests do not repeat the search pattern/attribute list. Store it in a bounded per-channel transaction entry.
-- The client retains its request context as well, so it can validate the response and issue continuation requests.
-- The server may return fewer attributes than requested to fit `MaximumAttributeByteCount`; it must include a continuation state if more remain.
-- Attribute ID `0x0000` (`ServiceRecordHandle`) is always available and is synthesized from the record handle if not explicitly stored.
-- Service search matching: a record matches when its `ServiceClassIDList` (`0x0001`) contains every UUID in the search pattern. Document this and test it. Attribute-based search beyond `ServiceClassIDList` is not part of SDP's search semantics.
-- Attribute ID list may contain individual IDs and ranges; expand ranges when generating attribute lists, but enforce a maximum expansion/count.
+- Transaction IDs are client-selected and echoed.
+- Continuation state is at most 16 bytes and opaque to the client.
+- The server retains the original request context because continuation requests do not repeat it.
+- The server may return fewer attributes to fit the maximum byte count and must include continuation state if more remain.
+- `ServiceRecordHandle` (`0x0000`) is always available and synthesized from the record handle.
+- A record matches when its `ServiceClassIDList` contains every UUID in the search pattern.
+- Attribute ID lists may contain individual IDs and ranges; enforce expansion limits.
 
 ### 9.4 Server
 
@@ -1496,535 +1155,516 @@ pub struct Attribute {
 }
 ```
 
-- `StackConfig` carries `sdp: Option<&'static [ServiceRecord]>` or a dedicated `SdpServerConfig`.
-- The server is registered on L2CAP PSM `0x0001` automatically when enabled.
-- Per SDP channel, the server stores:
-  - current transaction ID
-  - request kind
-  - retained request parameters (bounded UUID list / attribute range list)
-  - continuation cursor (record index, attribute index, byte offset)
-  - response continuation state bytes
-- Request processing happens synchronously when a complete SDP PDU arrives on the server channel:
-  1. Validate PDU size and transaction ID.
-  2. Parse the request (and continuation state).
-  3. Run the search/attribute query against the static database.
-  4. Encode the response into the L2CAP channel TX buffer, capped by `MaximumAttributeByteCount` and the channel MTU.
-  5. If more data remains, store/emit continuation state.
-  6. Queue the L2CAP send.
-- Respond with `ErrorResponse` for invalid record handles, malformed request syntax, invalid continuation state, oversized PDUs, and insufficient resources.
-- A record with an invalid or duplicate handle is a configuration error; validate the static DB at startup/init and emit a configuration error rather than misbehaving at runtime.
-- The server must tolerate a client that sends a continuation request with a stale/unknown continuation state: return “Invalid Continuation State”.
-- Bound the number of simultaneous server transactions per connection (one per SDP channel is sufficient because SDP requests on a channel are sequential).
+- `StackConfig` carries the static database and SDP client limits.
+- The server registers on L2CAP PSM `0x0001` when enabled.
+- Per SDP channel, store transaction ID, request kind, retained parameters, continuation cursor, and continuation state.
+- Validate the static DB at startup; emit a configuration error rather than misbehaving at runtime.
+- Respond with `ErrorResponse` for invalid record handles, malformed requests, stale continuation state, oversized PDUs, and insufficient resources.
+- Bound simultaneous server transactions per connection.
 
 ### 9.5 Client
 
-State per connection:
-
-```text
-Idle
-ConnectingL2cap
-WaitingResponse { transaction_id, request_kind }
-Parsing
-EmittingEvents
-WaitingForContinue
-```
+States: `Idle`, `ConnectingL2cap`, `WaitingResponse`, `Parsing`, `EmittingEvents`, `WaitingForContinue`, `WaitingRaw`.
 
 - `sdp_connect(handle)` opens an L2CAP channel to PSM `0x0001`.
-- Once open, `sdp_search`, `sdp_get_attributes`, or `sdp_search_attributes` encode a request into the L2CAP TX buffer and send it.
-- Incoming responses are validated:
-  - transaction ID matches
-  - PDU type matches the request
-  - length fields are consistent
-  - continuation state is within bounds
-- Emit results as `Event::SdpServiceRecord` / `Event::SdpComplete` / `Event::SdpMore`.
-- If `SdpMore` is emitted, the application calls `sdp_continue(handle)`; the client resends the original request with the returned continuation state.
-- Enforce a configurable response timeout and a maximum number of continuation rounds (to prevent a malicious peer from keeping a transaction alive forever).
-- `sdp_disconnect(handle)` closes the L2CAP channel.
-- Provide a raw escape hatch for advanced users: `sdp_send_raw_pdu(handle, pdu_bytes)` and raw response access, while keeping the typed helpers as the primary API.
+- `sdp_search`, `sdp_get_attributes`, and `sdp_search_attributes` encode requests.
+- Validate transaction ID, PDU type, lengths, and continuation state.
+- Emit `Event::SdpServiceRecord`, `Event::SdpComplete`, and `Event::SdpMore`.
+- `sdp_continue(handle)` resends the original request with the returned continuation state.
+- Enforce a response timeout and a continuation-round limit.
+- `sdp_disconnect(handle)` closes the channel.
+- Provide `sdp_send_raw_pdu` and raw response access as an escape hatch.
 
 ### 9.6 Memory and continuation
 
-- SDP request/response PDUs fit within the L2CAP MTU. The client uses the L2CAP channel TX/RX buffers; no separate large SDP buffers are required.
+- SDP PDUs fit within the L2CAP MTU; the client uses the channel buffers.
 - The server generates responses directly into the channel TX buffer.
-- The server’s retained request context and continuation cursor are small (bounded UUID/attribute lists).
-- If a response cannot fit `MaximumAttributeByteCount` or the channel MTU, return fewer complete attributes and a continuation state. Never emit a truncated data element.
-- Default SDP max attributes response size should be chosen to fit the default 672-byte L2CAP MTU; applications can request more via larger L2CAP MTU configuration.
+- Retained request context and continuation cursors are small and bounded.
+- Never emit a truncated data element; use continuation instead.
+- Choose the default maximum response size to fit the default 672-byte L2CAP MTU.
 
 ### 9.7 Robustness
 
 - Enforce PDU/parameter length consistency exactly.
-- Reject nested data elements beyond the configured depth.
-- Reject UUID lists/attribute lists beyond configured counts rather than allocating.
+- Reject nesting beyond the configured depth.
+- Reject oversized UUID/attribute lists rather than allocating.
 - Reject continuation state longer than 16 bytes.
-- Treat unknown PDU IDs as an error response or drop with a counter, per spec.
-- Fuzz all SDP parsers with arbitrary bytes; the stack must never panic.
+- Treat unknown PDU IDs as an error response or drop with a counter.
+- Fuzz all SDP parsers.
 
-### 9.8 A2DP service records (M10)
+### 9.8 A2DP service records (implemented)
 
-The core SDP server remains generic. `bt-classic-a2dp` provides the Audio Source and Audio Sink records and registers them through the existing static database API.
+- Audio Source: `ServiceClassIDList` contains Audio Source (`0x110A`) and Advanced Audio Distribution (`0x110D`); protocol descriptor is L2CAP with AVDTP PSM `0x0019`; profile descriptor carries the A2DP version (default 1.3); `SupportedFeatures` (`0x0311`) advertises source features.
+- Audio Sink: `ServiceClassIDList` contains Audio Sink (`0x110B`) and Advanced Audio Distribution (`0x110D`); same protocol/profile descriptors with sink feature bits.
+- A2DP source searches for Audio Sink; A2DP sink searches for Audio Source.
+- Codec capabilities are discovered through AVDTP, not SDP.
+- Records are static; runtime changes require M11 dynamic registration/composition.
 
-**Audio Source record**
+### 9.9 HSP service records (planned)
 
-- `ServiceClassIDList` contains `AudioSource` (`0x110A`) and `AdvancedAudioDistribution` (`0x110D`).
-- `ProtocolDescriptorList` contains L2CAP with PSM `0x0019` (AVDTP).
-- `BluetoothProfileDescriptorList` contains the A2DP profile UUID and version (default 1.3; configurable).
-- `SupportedFeatures` (`0x0311`) advertises source features (player, microphone, tuner, mixer, etc.).
-- Optional `ServiceName`, `ProviderName`, and browse-group attributes.
+For an HSP Headset:
 
-**Audio Sink record**
+- `ServiceClassIDList` contains Headset (`0x1108`).
+- `ProtocolDescriptorList` contains L2CAP + RFCOMM with the allocated server channel.
+- `BluetoothProfileDescriptorList` contains the HSP UUID and version (1.2).
+- `RemoteAudioVolumeControl` (`0x0302`) is set when volume control is supported.
 
-- `ServiceClassIDList` contains `AudioSink` (`0x110B`) and `AdvancedAudioDistribution` (`0x110D`).
-- The same protocol/profile descriptors, with sink feature bits (headphone, speaker, recorder, amplifier, etc.).
+For an HSP Audio Gateway:
 
-**Discovery**
+- `ServiceClassIDList` contains Headset Audio Gateway (`0x1112`).
+- Same RFCOMM and profile descriptors; include the volume-control attribute when supported.
 
-- An A2DP source searches for `AudioSink` (`0x110B`) and validates the A2DP profile descriptor before connecting.
-- An A2DP sink searches for `AudioSource` (`0x110A`) when initiating a connection.
-- Codec capabilities are not inferred from SDP; they are discovered with AVDTP `Get Capabilities`/`Get All Capabilities` after the signaling channel opens.
-- Record validation (duplicate handles, missing mandatory attributes) uses the existing SDP server startup checks. A missing AVDTP PSM is a configuration error.
-- Records are `&'static` and selected at build/config time, matching the core's static SDP database. Runtime feature changes require the dynamic SDP registration extension in M14.
+### 9.10 HFP service records (planned)
 
-## 10. Testing and CI
+For a Hands-Free unit:
 
-### 10.1 Test layers
+- `ServiceClassIDList` contains Handsfree (`0x111E`).
+- `ProtocolDescriptorList` contains L2CAP + RFCOMM with the allocated server channel.
+- `BluetoothProfileDescriptorList` contains HFP and the supported version (baseline 1.5).
+- `SupportedFeatures` (`0x0311`) advertises HF feature bits (echo cancellation/noise reduction, call waiting, caller ID, voice recognition, wideband speech when enabled, etc.).
 
-Implemented in M1:
+For an Audio Gateway:
 
-- Codec unit tests for every M1 HCI command, the full M1 event subset, ACL headers, and malformed/truncated input.
-- Stack unit tests for initialization, command timeout, event-queue overflow, ACL credits, and ACL fragmentation.
-- Fake-controller integration tests in the `bt-classic-tests` crate (`bt-classic-tests/tests/`) for init sequence/`Ready`, required and optional command failures, command status, wrong-opcode completion, malformed events, ACL credits, and segmentation.
+- `ServiceClassIDList` contains Handsfree Audio Gateway (`0x111F`).
+- Same RFCOMM and profile descriptors; `SupportedFeatures` advertises AG feature bits.
+- If mSBC is supported, advertise wideband speech in both feature masks and negotiate it with `AT+BAC`/`AT+BCS`.
 
-The layers below describe the full target suite; items not present yet belong to later milestones. M6 adds the independent golden-vector layer; it is test-only and does not change the core crate's normal dependencies. M6.1 through M6.4 are implemented. M7–M11 extend the corpus and test layers to ERTM, AVDTP, SBC, RTP, and A2DP.
+### 9.11 AVRCP service records (planned)
+
+For an AVRCP Controller (CT):
+
+- `ServiceClassIDList` contains A/V Remote Control (`0x110E`) and, as appropriate, A/V Remote Control Controller (`0x110F`).
+- `ProtocolDescriptorList` contains L2CAP + AVCTP over PSM `0x0017`.
+- `BluetoothProfileDescriptorList` contains AVRCP and the supported version (up to 1.6).
+- `SupportedFeatures` (`0x0311`) advertises CT feature bits for the selected version. For AVRCP 1.6 cover art, advertise the CT cover-art bits: `GET_IMAGE_PROPERTIES`, `GET_IMAGE`, and `GET_LINKED_THUMBNAIL`.
+- Add an `AdditionalProtocolDescriptorList` (`0x000D`) for the browsing channel (L2CAP + AVCTP over PSM `0x001B`) when AVRCP 1.4+ browsing is supported.
+- When cover art is supported, add the cover-art L2CAP PSM to the additional protocol descriptor list or publish a separate BIP service record (see §9.12).
+
+For an AVRCP Target (TG):
+
+- `ServiceClassIDList` contains A/V Remote Control Target (`0x110C`).
+- Same AVCTP protocol/profile descriptors, with TG feature bits and the browsing channel when supported.
+- The target advertises only the feature bits for features it actually implements. For AVRCP 1.6 cover art, advertise the TG `COVER_ART` feature bit and expose image handles through the `DefaultCoverArt` media attribute.
+
+### 9.12 OBEX/BIP cover-art service records (planned)
+
+AVRCP 1.6 cover art uses a BIP Image Pull service. Publish a BIP/Imaging Responder record when the target provides cover art:
+
+- `ServiceClassIDList` contains Basic Imaging Profile (`0x111A`) and Imaging Responder (`0x111B`) as appropriate.
+- `ProtocolDescriptorList` contains L2CAP + OBEX.
+- `BluetoothProfileDescriptorList` contains BIP with the supported version.
+- Advertise the OBEX-over-L2CAP PSM through the `GoepL2capPsm` attribute (`0x0200`) or through the AVRCP cover-art protocol descriptor, matching the peer convention.
+- The AVRCP target's `GetElementAttributes` response for `DefaultCoverArt` returns the image handle used by BIP Image Pull.
+
+### 9.13 HID service records (planned)
+
+A HID Device advertises the Human Interface Device service (`0x1124`):
+
+- `ServiceClassIDList` contains `0x1124`.
+- `ProtocolDescriptorList` contains L2CAP with the HID control PSM `0x0011`.
+- `AdditionalProtocolDescriptorList` contains L2CAP with the HID interrupt PSM `0x0013`.
+- `BluetoothProfileDescriptorList` contains the HID profile UUID and version (1.1).
+- HID-specific attributes include the report descriptor (`HIDDescriptorList`, `0x0206`), device release number (`0x0200`), parser version (`0x0201`), device subclass (`0x0202`), country code (`0x0203`), virtual cable (`0x0204`), reconnect-initiate (`0x0205`), SDP-disable (`0x0208`), battery-power (`0x0209`), remote-wake (`0x020A`), profile version (`0x020B`), supervision timeout (`0x020C`), normally-connectable (`0x020D`), and boot-device (`0x020E`) as applicable.
+- The report descriptor is a static or application-supplied SDP data element; it is not inferred from the HIDP traffic.
+
+### 9.14 Record composition and registration
+
+The current `SdpConfig.server` accepts one `&'static [ServiceRecord]`. A device that implements several profiles must combine records. Because profile records are emitted as `static` arrays, they cannot be indexed in a `static` initializer.
+
+M2 should provide one of:
+
+- `const` record constructors so applications can compose a single static array, or
+- a bounded `ServiceDatabase` builder that copies record handles and attribute references, or
+- dynamic SDP registration (M11).
+
+Until then, each profile crate should expose its records and document how to combine them. Use disjoint record-handle ranges per profile.
+
+## 10. Profile designs
+
+### 10.1 RFCOMM (planned)
+
+RFCOMM provides serial-port emulation over L2CAP PSM `0x0003`, based on TS 07.10.
+
+Required behavior:
+
+- L2CAP channel establishment to PSM `0x0003`; inbound and outbound roles.
+- Multiplexer control channel DLCI 0 and data DLCIs 2–61.
+- Frame coding: address, control, length (1- or 2-octet), optional credits, information, FCS.
+- Link control commands: SABM, UA, DM, DISC, and unnumbered UIH data.
+- MCC commands: Parameter Negotiation (PN), Remote Port Negotiation (RPN), Modem Status (MSC), Flow Control (FC), and Non-Supported Command (NSC).
+- DLC state machine: disconnected, connecting, connected, disconnecting.
+- Credit-based flow control when negotiated; bounded TX queue and credit accounting.
+- Server channel allocation and SDP RFCOMM protocol descriptor support.
+- Per-DLC RX/TX buffers and backpressure; no silent drops.
+- Security: RFCOMM sessions can require authentication/encryption through the L2CAP PSM policy.
+- Timers for SABM/UA/DISC responses and multiplexer startup.
+- Robustness: malformed frames, unknown MCC commands, invalid DLCIs, FCS errors, and credit exhaustion are reported without panicking.
+
+### 10.2 HSP (planned)
+
+HSP 1.2 has two roles: Headset (HS) and Audio Gateway (AG). It uses RFCOMM for AT commands and SCO for audio.
+
+Headset:
+
+- Connect to the AG's RFCOMM server channel found through SDP.
+- Send `AT+CKPD=200` for button presses and `AT+VGS=` / `AT+VGM=` for volume.
+- Handle `RING`, `+VGS=`, and `+VGM=`.
+- Set up SCO audio when the AG indicates an active call; the application supplies 8 kHz PCM.
+
+Audio Gateway:
+
+- Listen on an RFCOMM server channel and accept SLC-less HSP connections.
+- Send `RING` for incoming calls and `+VGS=` / `+VGM=` for volume.
+- Respond to `AT+CKPD` and volume commands.
+- Set up SCO audio for the active call.
+
+HSP needs no codec negotiation and no indicators beyond volume/ring.
+
+### 10.3 HFP (planned)
+
+The baseline target is HFP 1.5 with CVSD. mSBC/wideband speech is the extension toward HFP 1.6/1.7.
+
+Hands-Free (HF) role:
+
+- Connect to the AG, establish the Service Level Connection (SLC), and negotiate features.
+- AT commands include `AT+BRSF`, `AT+CIND=?`, `AT+CIND?`, `AT+CMER`, `AT+CHLD=?`, `AT+CLIP`, `AT+CCWA`, `AT+NREC`, `AT+CMEE`, `AT+BIA`, `AT+VGS`, `AT+VGM`, `AT+CHUP`, `AT+ATA`, `AT+BDD`, `AT+BCC`, `AT+BAC`, and `AT+BCS`.
+- Handle AG responses and unsolicited results: `+BRSF`, `+CIND`, `+CMER`, `+CHLD`, `+CLIP`, `+CCWA`, `+NREC`, `+VGS`, `+VGM`, `+BAC`, `+BCS`, `+BIA`, `+CIEV`, `RING`, `OK`, `ERROR`, and `+CME ERROR`.
+- Maintain indicators: service, call, call setup, battery, signal, roam, and call held.
+- Support call answer, hang up, dial, redial, hold, and multi-party operations.
+- Negotiate CVSD or mSBC; set up SCO/eSCO and route PCM.
+- Optional HF indicators (`AT+BIND`, `AT+BIEV`, `+BIND`) for later HFP versions.
+
+Audio Gateway (AG) role:
+
+- Listen on an RFCOMM server channel, accept the SLC, and respond to HF commands.
+- Advertise features and indicators consistent with the application's telephony capabilities.
+- Emit `RING`/`+CIEV` based on application call state.
+- Negotiate codecs and set up SCO/eSCO.
+- Handle volume and microphone gain commands.
+
+Audio:
+
+- CVSD is controller-side; configure the voice setting and SCO/eSCO parameters.
+- mSBC is host-side: 16 kHz mono, 8 subbands, bitpool 26, 15 blocks, H2 framing, CRC, and packet-loss concealment.
+- The existing `bt-classic-sbc` crate supports standard SBC configurations but not the mSBC 15-block profile; add an `msbc` module or a separate mSBC implementation.
+- PCM rings are application-owned and bounded; report underrun/overrun.
+
+### 10.4 AVCTP and AVRCP 1.6 (planned)
+
+AVCTP:
+
+- L2CAP PSM `0x0017` for the control channel and `0x001B` for browsing.
+- Frame header with transaction label, packet type (single/start/continue/end), and profile identifier (`0x110E` for AVRCP).
+- Command/response bit and response matching.
+- Fragmentation/reassembly with bounded buffers and transaction timeouts.
+- One or more outstanding transactions per role, bounded by configuration.
+
+AVRCP:
+
+- AV/C frame codec: `ctype`, subunit type/ID, opcode, and operands.
+- Unit Info and Subunit Info.
+- Passthrough commands: play, pause, stop, next, previous, fast-forward, rewind, volume up/down.
+- AVRCP PDUs:
+  - Get Capabilities
+  - List/Get/Set Player Application Setting attributes and values
+  - Get Element Attributes
+  - Get Play Status
+  - Register Notification
+  - Set Absolute Volume (AVRCP 1.4+)
+  - Set Addressed Player
+  - Browsing PDUs for AVRCP 1.4+: SetBrowsedPlayer, GetFolderItems, ChangePath, GetItemAttributes, GetTotalNumberOfItems, Search
+- Roles:
+  - Controller (CT): sends commands, receives responses and notifications.
+  - Target (TG): receives commands, sends responses and notifications.
+- Applications own the player state, metadata, play status, browsing database, and cover-art image store. The facade provides default target behavior for common cases.
+- Security: require an authenticated/encrypted link before control/browsing/cover-art channels open.
+
+Cover art (AVRCP 1.6):
+
+- The TG advertises the `COVER_ART` feature and returns a `DefaultCoverArt` image handle in `GetElementAttributes`.
+- The CT advertises `GET_IMAGE_PROPERTIES`, `GET_IMAGE`, and `GET_LINKED_THUMBNAIL` and uses BIP Image Pull to fetch images by handle.
+- Cover art travels over a separate OBEX/GOEP session, not over AVCTP. The OBEX layer is implemented in `bt-classic-obex`.
+- The application provides/consumes image bytes in bounded chunks; the profile does not allocate image-sized buffers.
+
+### 10.5 OBEX/GOEP and BIP Image Pull (planned)
+
+- OBEX session over L2CAP (preferred) or RFCOMM when the peer's SDP record selects it.
+- Operations: CONNECT, DISCONNECT, GET, ABORT, and the subset of PUT/SETPATH needed for interoperability.
+- Headers: Name, Type, Length, Body/EndOfBody, ConnectionId, SRM/SRMP, image handle (`0x30`), image descriptor (`0x71`), and target UUID.
+- BIP Image Pull client: connect to the BIP/Imaging Responder service, request image properties (`x-bt/img-properties`), images (`x-bt/img-img`), and linked thumbnails (`x-bt/img-thm`).
+- BIP Image Pull server: answer CONNECT/GET, expose image properties and image bytes, and stream large objects in bounded chunks.
+- Cover Art OBEX target UUID: `7163DD54-4A7E-11E2-B47C-0050C2490048`.
+- Single Response Mode is supported when negotiated; otherwise use normal GET continuation.
+- Bounded state: header parser, object buffer, and per-connection queues all have compile-time limits. Large images are streamed, not buffered whole.
+- Security: cover art requires an authenticated/encrypted link.
+
+### 10.6 HID (planned)
+
+HIDP uses two L2CAP channels:
+
+- Control channel PSM `0x0011` for HID_CONTROL transactions.
+- Interrupt channel PSM `0x0013` for HID_DATA transactions and input reports.
+
+Host role:
+
+- Resolve the HID Device SDP record, read the report descriptor and device flags, then open the control and interrupt channels.
+- Send GET_REPORT, SET_REPORT, GET_PROTOCOL, SET_PROTOCOL, GET_IDLE, and SET_IDLE requests as needed.
+- Set boot protocol or report protocol; handle protocol-change responses and idle behavior.
+- Receive input reports and surface them to the application; handle HANDSHAKE and HID_CONTROL responses.
+- Support virtual-cable unplug, reconnect-initiate, normally-connectable, remote-wake, and supervision-timeout policy.
+
+Device role:
+
+- Advertise the HID SDP record with the report descriptor, subclass, country code, boot-device flag, and virtual-cable/reconnect flags.
+- Accept control and interrupt channels and respond to GET/SET requests.
+- Send input reports on the interrupt channel; apply output and feature reports supplied by the application.
+- Support boot protocol and report protocol, including the standard boot keyboard/mouse report formats.
+
+Protocol details:
+
+- HIDP header: transaction type and parameter, with the report type, report ID, and data size where applicable.
+- HANDSHAKE responses: success, not-ready, invalid report ID, unsupported request, invalid parameter, unknown, and fatal.
+- HID_CONTROL operations: NOP, HARD_RESET, SOFT_RESET, RESUME, SUSPEND, EXIT_SUSPEND, and VIRTUAL_CABLE_UNPLUG.
+- Report descriptor parsing is application-owned. Optionally provide a bounded descriptor walker for common usages, but never require a heap or an unbounded parser.
+- Security: HID normally requires an authenticated/encrypted link; apply the configured PSM policy.
+- Bound the number of HID devices a host can track and the report size per channel.
+
+## 11. Testing and CI
+
+### 11.1 Test layers
 
 1. **Codec unit tests**
-   - HCI commands/events against spec examples.
-   - L2CAP signaling PDUs, including command reject, pending connection responses, config options, and malformed lengths.
-   - SDP data elements (all types, all size encodings, nested sequences/alternatives, invalid/truncated encodings).
-   - SDP PDUs against independent golden byte vectors.
-   - AVDTP signaling messages, fragmentation, transaction labels, and error responses (M8).
-   - RTP headers and A2DP media payload framing (M10).
-   - SBC header, frame length, and codec round-trip tests (M9).
-2. **Independent golden-vector corpus (M6; M6.1–M6.4 implemented)**
-   - New unpublished `bt-classic-test-vectors/` crate with JSONL vectors, a std-only loader, and schema validation.
-   - Expected bytes and decoded fields come from the Bluetooth Core Specification, BlueZ/BTstack tests, `bt-hci`, and `tshark`/Scapy where applicable.
-   - Vectors cover HCI command encoding, HCI event parsing, ACL headers, EIR, L2CAP signaling/ERTM, SDP data elements/PDUs, SDP server responses, AVDTP signaling, SBC frames, RTP packets, and A2DP SDP records. The corpus files are `hci_commands.jsonl`, `hci_events.jsonl`, `acl.jsonl`, `eir.jsonl`, `l2cap_signaling.jsonl`, `l2cap_stack.jsonl`, `l2cap_ertm.jsonl`, `sdp_elements.jsonl`, `sdp_pdus.jsonl`, `sdp_server.jsonl`, `avdtp.jsonl`, `sbc.jsonl`, `rtp.jsonl`, and `a2dp_sdp.jsonl`.
-   - Encode vectors must not be generated by our own encoder; round-trip tests are supplementary. The committed corpus and the development-only generator are independent of the Rust encoder under test.
-   - Default tests are hermetic: the corpus is embedded and `tshark`/Scapy are optional generation/audit tools.
-   - Because `l2cap::signal` is crate-private, its vectors run as unit tests in the core crate; public codecs are tested from `bt-classic-tests`.
-   - Coverage checks in `golden_hci.rs` read the `Command` and `HciEvent` variant inventory directly from the core sources, so adding a variant without a vector fails the suite.
+   - HCI commands/events, ACL and SCO headers, L2CAP signaling/ERTM, SDP elements/PDUs, AVDTP, RTP, SBC, RFCOMM frames, AT commands, AVCTP, AVRCP, OBEX headers/operations, BIP image pull, HIDP messages, and mSBC.
+   - Malformed/truncated/oversized inputs must never panic.
+
+2. **Independent golden-vector corpus**
+   - `bt-classic-test-vectors` is test-only and embedded with `include_str!`.
+   - Existing corpus: HCI commands/events, ACL, EIR, L2CAP signaling/ERTM, SDP elements/PDUs/server, AVDTP, SBC, RTP, A2DP SDP.
+   - Planned corpus: SCO connection packets, RFCOMM frames/MCC commands, HFP/HSP AT sequences, AVCTP frames, AVRCP AV/C and AVRCP PDUs, OBEX messages, BIP image-pull exchanges, HIDP control/data/handshake messages, HID SDP records, and mSBC frames.
+   - Encode vectors must not be generated by our own encoder; round-trip tests are supplementary.
+
 3. **State-machine unit tests**
-   - L2CAP channel FSM: outbound/inbound open, simultaneous config, config rejection, disconnect during each state, timeout.
-   - GAP: inquiry dedup, connect success/failure, cancel, incoming accept/reject, disconnect cleanup.
-   - Security: link key request/reply, SSP confirmation/passkey, legacy PIN, encryption change, failure paths.
-   - SDP: search, attribute ranges, continuation, invalid record handles, malformed continuation state, maximum byte counts.
-   - AVDTP: SEP discovery, capability negotiation, configuration/open/start/suspend/close, invalid SEIDs, transaction-label mismatch, signaling fragmentation, and timeout in every state.
-   - A2DP: codec selection, stream setup rejection, media pacing, packet loss/reorder, PCM underrun/overrun, and disconnect during streaming.
+   - L2CAP channel FSM, GAP discovery/connection/security, SDP server/client, AVDTP/A2DP.
+   - Planned: SCO setup/teardown, RFCOMM multiplexer/DLC/credit states, HFP SLC/indicators/codec negotiation, HSP call/audio states, AVCTP transaction matching, AVRCP CT/TG command/notification states, OBEX/BIP cover-art transfer states, and HID host/device transaction states.
+
 4. **End-to-end simulation**
-   - A fake HCI controller/link harness that:
-     - Responds to init commands.
-     - Simulates `Create Connection`, `Connection Request`, `Connection Complete`, and `Disconnection Complete`.
-     - Delivers ACL packets between two stack instances (or between a stack and a scripted peer).
-     - Provides a deterministic virtual `Instant`.
-   - Scenario tests:
-     - Inquiry → connect → remote name → disconnect.
-     - L2CAP open/configure/data/close with a 27-byte ACL MTU (forces fragmentation).
-     - SDP client queries an SDP server over the simulated link; validate full record retrieval and continuation.
-     - Security-required PSM rejection then authentication/encryption then retry.
-     - A2DP source streams SBC/RTP PCM to an A2DP sink over the simulated link; validate capability negotiation, stream state transitions, packet loss/reorder handling, and decoded PCM tolerance.
+   - Fake HCI controller responds to init, ACL, SCO, and synchronous connection commands.
+   - Two-stack simulated links cover L2CAP, SDP, A2DP, RFCOMM, HFP/HSP, AVRCP, OBEX/BIP, and HID.
+   - Scenario tests include inquiry/connect/disconnect, RFCOMM channel setup and data, HSP ring/audio, HFP SLC/call/audio, AVRCP passthrough/volume/notifications, AVRCP 1.6 cover-art image transfer, and HID keyboard/mouse boot/report traffic.
+
 5. **Property and fuzz tests**
-   - Proptest (under `std` feature): arbitrary byte slices into every parser must not panic; encode/decode round-trips for data elements and L2CAP signaling.
-   - `cargo fuzz` targets (nightly, optional CI job): HCI event parser, ACL reassembly, L2CAP signaling/ERTM, SDP data/PDU parsers, AVDTP signaling, SBC decoder, and RTP parser.
+   - Proptest under `std`: arbitrary bytes into every parser.
+   - `cargo fuzz` targets for HCI, ACL/SCO, L2CAP, SDP, AVDTP, SBC, RTP, RFCOMM, AT, AVCTP, AVRCP, OBEX/BIP, HIDP, and mSBC.
+
 6. **No-`std` build checks**
-   - `cargo build --no-default-features`
-   - `cargo build --no-default-features --target thumbv7em-none-eabihf`
-   - `cargo build -p bt-classic-a2dp --no-default-features --target thumbv7em-none-eabihf`
-   - Optionally `thumbv6m-none-eabi` for a smaller target.
-7. **Size check**
-   - A test or example prints `size_of::<DefaultStack>()`, `size_of::<A2dpSource<...>>()`, `size_of::<A2dpSink<...>>()`, and key buffer sizes; document the budgets.
-8. **Live interoperability (M11, implemented for Bumble and BTstack)**
-   - `bt-classic-tests/tests/interop_bumble.rs` runs a real `DefaultStack` plus `A2dpSource`/`A2dpSink` against an independent Bumble stack. One Python process hosts two Bumble controllers linked by `LocalLink`; the Rust side reaches one controller through a `unix-server:` HCI transport using the H4 shim in `support/h4.rs`.
-   - The peer driver (`bt-classic-tests/interop/bumble_peer.py`) acts as an A2DP sink (AVDTP listener with SBC capabilities and semantic RTP checks), as an A2DP source (discovers our endpoints, configures/opens/starts a stream, and sends committed SBC frames), or as a passive source acceptor that waits for our sink to drive SDP and AVDTP. It also searches our Audio Source SDP record as an independent client and reports the service class, AVDTP PSM, profile version, and supported features. It reports its observations as `key=value` lines that the Rust test asserts on.
-   - The tests are `#[ignore]`d so the default suite stays hermetic and Python-free. They read `BT_INTEROP_PYTHON` (default `python3`) and `BT_INTEROP_PEER` (default `interop/bumble_peer.py`), so a pinned virtual environment can be selected without changing the test code.
-   - `bt-classic-tests/scripts/install-interop-bumble.sh` provisions that environment with `uv` and installs the Bumble commit pinned in `bt-classic-tests/interop/requirements.txt`. It only installs; run the ignored tests yourself with `BT_INTEROP_PYTHON="$INTEROP_VENV/bin/python"` and `BT_INTEROP_PEER=bt-classic-tests/interop/bumble_peer.py`. `PYTHON` selects the interpreter/version and `INTEROP_VENV` overrides the default `.interop-venv` location.
-   - Assertions are semantic, never byte-identical across stacks: AVDTP state transitions, RTP sequence/timestamp progression, SBC frame counts, decoded non-silent PCM, and bounded loss. RTP SSRC/timestamps, pacing, and bitpool choices legitimately differ between implementations.
-   - Coverage: our source to a Bumble sink, a Bumble source to our sink (which finds our Audio Sink record through SDP first), a sink-initiated session where our sink resolves the Bumble source record and drives the AVDTP setup, independent verification of our Audio Source SDP record, suspend/resume/close in both directions, AVDTP signaling fragmentation and reassembly, and selection between incompatible and SBC endpoints.
+   - Core, profiles, and codec crates on `thumbv7em-none-eabihf` and/or `riscv32imac-unknown-none-elf`.
 
-   - `bt-classic-tests/tests/interop_btstack.rs` runs the same Rust profiles against BlueKitchen BTstack. `bt-classic-tests/interop/btstack_peer.c` is a classic-only A2DP source/sink and raw L2CAP ERTM server; `btstack_peer.py` bridges its H4 transport over a PTY to a second Bumble virtual controller. Bumble supplies only controller/link emulation, while SDP/AVDTP/RTP/SBC and ERTM on the peer side are BTstack. `build-interop-btstack.sh` clones and compiles the pinned peer. Coverage includes our source to a BTstack sink (streaming, suspend/resume/close, direct connect, RTP header knobs, media packet limits, flush timeout, PCM underrun/overrun, every mandatory SBC configuration, and multi-endpoint codec selection), a sink-initiated session against a BTstack source acceptor (including direct connect, jitter/reordering/loss/malformed media, PCM overrun/underrun, disconnect, and multi-endpoint codec selection), raw AVDTP GetAllCapabilities/GetConfiguration/Reconfigure/Abort transactions plus SetConfiguration and Reconfigure rejections, and raw ERTM data exchange plus retransmission recovery in both directions. The raw ERTM peer exists because BTstack's A2DP media channel is Basic-mode L2CAP. The AVDTP PSM is now encoded as a fixed-width 16-bit SDP value, so BTstack's SDP client accepts our Audio Source record; the suite still drives the source-acceptor path rather than a BTstack-initiated connection.
+7. **Size checks**
+   - Report `size_of::<DefaultStack>()` and profile facade sizes.
 
-### 10.2 CI matrix
+8. **Live interoperability**
+   - Existing: Bumble and BTstack A2DP.
+   - Planned: BTstack RFCOMM/HFP/HSP/AVRCP/HID scenarios and Bumble RFCOMM/HFP/AVRCP/HID scenarios where the pinned versions support them. BTstack's cover-art client can be used against our AVRCP target; our controller can use a test BIP server or a peer with cover-art support.
+   - Add SCO data support to the H4 shim (`0x03` indicator) and the interop harness.
+   - Assertions are semantic, not byte-identical across stacks.
 
-Current CI (`.github/workflows/ci.yml`):
+### 11.2 CI matrix
+
+Current CI:
 
 - `cargo fmt --all -- --check`
 - `cargo clippy --workspace --all-targets --all-features -- -D warnings`
 - `cargo test --workspace --all-features`
 - `cargo build -p bt-classic-core --target riscv32imac-unknown-none-elf --no-default-features`
 
-M6 adds (M6.1–M6.4 present):
+Planned additions:
 
-- `cargo test -p bt-classic-test-vectors` for corpus metadata and schema validation, run as an explicit CI step and also by the workspace test command.
-- The golden-vector tests in `bt-classic-tests` and the core unit tests for the L2CAP signaling codec and SDP server.
-- Optional: a `tshark` differential job. Committed vectors remain the source of truth for default CI, so the job is not required.
+- Golden-vector and profile tests as crates land.
+- Cross-builds for profile crates on a `thumbv*` target.
+- `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps`.
+- Optional fuzz smoke job.
+- Pinned interoperability job for Bumble/BTstack, including new profile scenarios.
+- Optional BlueZ peer job for A2DP.
 
-Planned additions for later milestones:
+## 12. Milestones
 
-- `cargo test -p bt-classic-a2dp` and golden A2DP/AVDTP/SBC/RTP vectors (M7–M11).
-- Cross-builds for one or more `thumbv*` targets for both `bt-classic-core` and `bt-classic-a2dp`.
-- `cargo doc --no-deps` with `RUSTDOCFLAGS="-D warnings"` (currently verified locally, not in CI).
-- Optional: fuzz smoke test with a time limit for core and A2DP parsers.
-- A pinned-interoperability job that runs `install-interop-bumble.sh`, `build-interop-btstack.sh`, and then the ignored `interop_bumble` and `interop_btstack` tests. The live tests stay out of the default job so the workspace remains hermetic when Python, `uv`, Git, or a C toolchain is unavailable.
-- Optional: a BlueZ peer job (`btvirtr` + `avinfo`/`avtest`) for A2DP SBC.
+Each milestone should be a reviewable PR (or a small series) with tests and docs. Completed milestones are removed from this section once landed; `AGENTS.md` keeps the feature-to-file map.
 
-## 11. Milestones
+### M1 — Core SCO/eSCO synchronous transport
 
-Each milestone should be a reviewable PR (or a small series of PRs) with tests and docs.
+**Status:** Planned.
 
-### M0 — Workspace and skeleton
+- Add HCI commands and events for SCO/eSCO setup, accept/reject, voice setting, and synchronous connection changes.
+- Extend the default event mask so synchronous events are delivered.
+- Add `handle_sco_data`, `poll_sco`, `ScoTx`, `ScoInfo`, `ScoParams`, `VoiceSetting`, and `EscoParams`.
+- Add SCO MTU/packet-count tracking from `Read Buffer Size` and configurable `Host Buffer Size` SCO fields.
+- Add a bounded SCO connection table and map SCO handles to ACL links.
+- Add SCO TX/RX buffers, credit accounting, and backpressure.
+- Add synchronous-link setup/teardown contexts to the command scheduler and timers.
+- Update the fake controller and H4 shim with SCO support.
+- Tests: SCO/eSCO setup and teardown, incoming SCO request, packet flow, credit exhaustion, disconnect, event-mask coverage, and malformed events.
 
-**Status:** Complete.
+**Done when:** a simulated controller can establish an SCO link, exchange PCM packets in both directions with bounded buffers and credits, and tear it down cleanly; all new HCI commands/events have golden vectors.
 
-- Convert root to a virtual workspace; move the stub crate to `bt-classic-core`.
-- Keep `#![no_std]` and `#![deny(unsafe_code)]`.
-- Add `heapless`, feature flags, CI, rustfmt/clippy configuration.
-- Add error/time/address types and empty module skeletons.
-- Add a README with the sans-IO contract and a minimal usage sketch.
+### M2 — Profile infrastructure
 
-**Done when:** workspace builds on stable and for a `no_std` target; CI is green.
+**Status:** Planned.
 
-Implementation note: tests live in `bt-classic-core/tests/` (the Cargo crate-local location). Future module files are created with the milestone that needs them rather than as empty placeholders.
+- Add missing SDP UUID constants for HSP, HFP, AVRCP, AVCTP, RFCOMM, OBEX, BIP, and the Cover Art OBEX target UUID.
+- Add a static SDP record composition helper or const record constructors, so a device can serve A2DP + HFP/HSP + AVRCP + BIP cover-art records together.
+- Add `Write Extended Inquiry Response` and a `set_eir`/service-UUID advertisement API, or explicitly defer it with documentation. (If deferred, keep SDP discovery as the supported path.)
+- Extend `bt-classic-test-vectors` with profile vector families and update the loader/schema.
+- Document record-handle ranges and Class of Device/service UUID recommendations for audio, phone, and A/V devices.
 
-### M1 — HCI codec and Stack core
+**Done when:** multiple profile record sets can be served from one static SDP database without duplicate handles or compile-time composition problems; local EIR advertisement is either implemented or explicitly documented as deferred.
 
-**Status:** Complete.
+### M3 — RFCOMM
 
-- Implement `hci::Command` subset + `encode`.
-- Implement HCI event parsing for the subset.
-- Implement ACL header/PB helpers.
-- Implement `Stack` ingress/egress, command queue, command status/complete correlation, command timeout, ACL credit tracking, and event queue.
-- Build the fake HCI controller harness.
-- Tests: init sequence, command completion/status, ACL credits, malformed events.
+**Status:** Planned.
 
-**Done when:** a scripted controller can take the stack through initialization and emit `Event::Ready`; all HCI codecs have unit tests.
+- Add the `bt-classic-rfcomm` crate.
+- Implement TS 07.10 frame coding, FCS, multiplexer startup, DLCI management, MCC commands, modem status, and credit-based flow control.
+- Register L2CAP PSM `0x0003`; support inbound and outbound RFCOMM sessions.
+- Provide server-channel allocation for SDP.
+- Add per-DLC bounded buffers, TX backpressure, and timers.
+- Tests: frame codec golden vectors, multiplexer/DLC state machines, credit flow control, malformed frames, server channel setup, and two-stack data exchange.
+- Interop: optional BTstack RFCOMM peer.
 
-Implementation notes:
+**Done when:** two stacks open an RFCOMM session, establish a DLC, exchange data larger than the frame size under credit control, and close cleanly; malformed input never panics.
 
-- Every command listed in §6.2 is encoded, and every event listed in §6.3 is parsed. `Stack` handles init, command credit/correlation/timeout, completed-packet accounting, hardware errors, data-buffer overflow, and flush events.
-- ACL egress is available through the low-level `Stack::queue_acl()` and a 2-entry TX queue. Fragmentation respects the runtime `min(ACL_MTU, controller ACL MTU, output buffer)` limit.
-- Current suite (after M3): 60 unit tests, 48 integration tests, and 1 doctest, all passing under `--all-features`.
+### M4 — HSP 1.2
 
-### M2 — GAP connectivity and discovery
+**Status:** Planned.
 
-**Status:** Complete.
+- Add the `bt-classic-hfp` crate with an `hsp` module.
+- Implement Headset and Audio Gateway roles, minimal AT command handling (`AT+CKPD`, `AT+VGS`, `AT+VGM`, `RING`), and volume control.
+- Integrate RFCOMM and SCO: audio setup/teardown, PCM rings, and underrun/overrun reporting.
+- Add HSP SDP records with the RFCOMM server channel and volume-control attribute.
+- Tests: simulated HS↔AG ring/answer/audio flows, volume changes, disconnect, and security gating.
+- Interop: BTstack HSP peer if practical.
 
-- Local configuration commands (name, CoD, scan enable, timeouts).
-- Inquiry + result/EIR parsing + device cache.
-- Remote name request/cancel.
-- Outbound connect/cancel; inbound accept/reject; disconnect cleanup.
-- Link feature/version discovery.
-- Role tracking.
-- Tests: simulated inquiry, connection, failure, cancel, and disconnect scenarios.
+**Done when:** a simulated headset and audio gateway can establish RFCOMM, exchange HSP AT commands, set up SCO audio in both directions, and tear down cleanly.
 
-**Done when:** a simulated peer can be discovered, connected, named, and disconnected, with bounded caches and correct events.
+### M5 — HFP
 
-Implementation notes:
+**Status:** Planned.
 
-- `start_inquiry`/`cancel_inquiry` use the HCI `Inquiry`/`Inquiry Cancel` commands. Inquiry results are deduplicated in a 16-entry device cache and exposed both as `Event::DeviceDiscovered` and through `Stack::devices()`.
-- EIR is parsed with a bounds-checked record iterator. Flags, local names, TX power, Class of Device, 16/32/128-bit service UUID lists, service data, and manufacturer data have convenience accessors; unknown records remain available through `Eir::records()`.
-- Device names are bounded at 64 octets. Truncation respects UTF-8 boundaries when the input is valid UTF-8; the `RemoteName` event retains up to 248 raw octets. When the cache is full the least-recently-seen entry is evicted unless it is referenced by an unconsumed event.
-- Outbound connections use a conservative ACL packet-type mask, cached page-scan/clock-offset information, and a host safety timeout. `cancel_connect` sends `Create Connection Cancel` but still handles a late `Connection Complete`.
-- Incoming requests are accepted, rejected, or auto-accepted according to `StackConfig::auto_accept_connections` and the page-scan bit in `scan_enable`. Non-ACL completions and connections that do not fit the table are disconnected immediately.
-- After a connection, `Read Remote Supported Features`, `Read Remote Extended Features` (page 0 and page 1 when indicated), and `Read Remote Version Information` run sequentially. `Role Change` updates the recorded local role.
-- Tests cover simulated inquiry/EIR, remote names, outbound connect/failure/cancel/timeout, inbound accept/reject/auto-accept, non-ACL rejection, link-information discovery, role change, disconnection, and local configuration setters.
+- Implement the HF and AG roles and the SLC state machine.
+- Implement the shared AT parser/emitter with bounded buffers.
+- Implement feature/indicator negotiation, call control, volume, and codec negotiation.
+- Implement CVSD audio first; add mSBC/wideband speech as a second step.
+- Add mSBC framing, CRC, and packet-loss concealment; extend `bt-classic-sbc` or add an mSBC module.
+- Add HFP SDP records with RFCOMM channel, profile version, supported features, and wideband-speech bits when applicable.
+- Tests: SLC establishment, indicators, call lifecycle, codec negotiation, SCO/eSCO audio, mSBC encode/decode, disconnect, and security gating.
+- Interop: BTstack HFP HF/AG peer.
 
-### M3 — L2CAP basic mode
+**Done when:** a simulated HF and AG establish an SLC, negotiate indicators and CVSD, place/answer/hang up a call with SCO audio, and optionally negotiate mSBC; the same flows interoperate with an independent peer.
 
-**Status:** Complete.
+### M6 — AVCTP and AVRCP 1.6
 
-- Signaling command codec and transaction state.
-- Channel table, CID allocation, PSM registry.
-- Channel FSM and configuration.
-- Segmentation/reassembly with small ACL MTUs.
-- Echo and information requests.
-- Application data events and TX backpressure.
-- Tests: outbound/inbound open, simultaneous config, config rejection, unknown PSM/CID, disconnect in each state, fragmentation, malformed PDUs.
+**Status:** Planned. Can start after M2 and proceed in parallel with M1/M3–M5. Split into two reviewable sub-milestones.
 
-**Done when:** two stack instances (or a stack and a scripted peer) can open a channel, exchange an SDU larger than the ACL MTU, and close it cleanly.
+#### M6.1 — AVCTP and AVRCP control/browsing through 1.5
 
-Implementation notes:
+**Status:** Planned.
 
-- `l2cap::signal` implements the command codec, strict signaled-length iteration, and configuration-option parsing. ERTM flow-control options are rejected; unknown options are echoed in a `Unknown Options` response.
-- Dynamic local CIDs start at `0x0040` and wrap safely, skipping CIDs in use. PSMs must be odd and nonzero; `register_psm` updates an existing policy in place.
-- Each connection keeps one outstanding outbound signaling request with identifier wrapping and response-type matching. Inbound requests are answered independently, and one PDU may contain several commands.
-- The channel FSM covers wait-connect, wait-connect-response, configuration, open, and wait-disconnect. Inbound requests are auto-accepted or surfaced as `L2capChannelRequest`, then accepted or rejected by the application.
-- Configuration is symmetric: both sides may send Configure Requests simultaneously. MTU is recorded for TX sizing; flush timeout and QoS are accepted for interoperability; malformed option lengths and ERTM are rejected.
-- TX PDUs are emitted directly from the channel buffers and respect `min(ACL_MTU, controller MTU, caller buffer)`. RX reassembly is per connection; the four-byte L2CAP header may itself span fragments.
-- Application SDUs are surfaced as borrowed `L2capData` events. A new PDU that would overwrite an unconsumed SDU is dropped and reported as `RxOverrun`. `L2capTxReady` provides backpressure relief.
-- Echo and information requests (extended features and fixed channels) are answered. Unknown command codes and unknown CIDs produce Command Reject responses.
-- Timeouts use `StackConfig::l2cap_rtx` (default 30 s) and close the affected channel with `Status::HOST_TIMEOUT`.
-- Integration tests drive two stacks over a simulated ACL link with a 27-byte ACL MTU, covering open, simultaneous configuration, rejection, fragmentation, data delivery, backpressure, overrun, rejection, timeouts, and clean disconnect.
+- Add the `bt-classic-avrcp` crate.
+- Implement AVCTP over L2CAP PSM `0x0017`, including transaction labels, packet types, fragmentation, response matching, and timeouts.
+- Implement optional AVCTP browsing over PSM `0x001B`.
+- Implement the AV/C frame codec for CT and TG roles.
+- Implement passthrough, unit/subunit info, capabilities, player application settings, metadata, play status, notifications, absolute volume (1.4+), and browsing PDUs (1.4+).
+- Add AVRCP CT/TG SDP records through version 1.5, including the browsing channel in the additional protocol descriptor list.
+- Target AVRCP 1.0, 1.3, 1.4, and 1.5 for the control and browsing channel behavior.
+- Tests: AVCTP golden frames, transaction matching, fragmentation, AV/C/AVRCP PDU golden vectors, CT→TG control and notifications, browsing, absolute volume, malformed messages, and disconnect.
+- Interop: BTstack AVRCP CT/TG peer; Bumble AVRCP peer where supported.
 
-### M4 — GAP security
+**Done when:** a simulated controller and target exchange AVRCP 1.4/1.5 commands, notifications, absolute volume, and browsing messages, and the same flows interoperate with an independent peer.
 
-**Status:** Complete.
+#### M6.2 — AVRCP 1.6 cover art (OBEX/BIP)
 
-- Security state tracking per connection.
-- Link key request/reply and notification events.
-- SSP IO capability, confirmation, passkey, OOB, and completion flows.
-- Legacy PIN flow.
-- Authentication and encryption commands/events.
-- Per-PSM security requirements and `SecurityRequired` event.
-- Tests: successful/failed pairing, confirmation/passkey paths, encryption state, key request before connection, redacted logging.
+**Status:** Planned. Depends on M6.1; can run after the control/browsing path is stable.
 
-**Done when:** scripted SSP and legacy pairing flows complete through the public API; no key material is logged; security failures are reported deterministically.
+- Add the `bt-classic-obex` crate with OBEX/GOEP sessions and BIP Image Pull client/server.
+- Implement OBEX CONNECT/DISCONNECT/GET/ABORT plus the headers and SRM/SRMP behavior needed by BIP Image Pull.
+- Discover the peer's BIP/Imaging Responder service through SDP, including the OBEX-over-L2CAP PSM. RFCOMM fallback is optional and follows M3.
+- Add the AVRCP 1.6 SDP profile version and feature bits: TG `COVER_ART`; CT `GET_IMAGE_PROPERTIES`, `GET_IMAGE`, and `GET_LINKED_THUMBNAIL`.
+- Return/expose the `DefaultCoverArt` image handle through `GetElementAttributes`.
+- Implement BIP Image Pull for image properties, images, and linked thumbnails, with bounded chunked transfers and application-supplied/consumed image data.
+- Wire cover-art actions/events through the AVRCP facade without putting image bytes in AVCTP messages.
+- Tests: OBEX golden headers/operations, BIP image-property/image/thumbnail exchanges, cover-art end-to-end transfer in both roles, large-image chunking, malformed headers, SRM/no-SRM paths, and disconnect.
+- Interop: BTstack cover-art client against our target; our controller against a test BIP server or a peer with cover-art support. Document any peer that implements only the AVCTP side.
 
-Implementation notes:
+**Done when:** a simulated AVRCP 1.6 controller fetches cover art from our target and our controller fetches cover art from a BIP Image Pull server; image handles, properties, chunked bodies, and teardown are covered by tests, and at least one independent peer path is exercised.
 
-- `gap::security` defines `SecurityState`, `SecurityRequirements`, and redacted `OobData`. Each connection carries its security snapshot; `ConnectionInfo` exposes it and `Stack::security(handle)` returns it directly.
-- `Link Key Request`, `PIN Code Request`, `IO Capability Request`, `User Confirmation Request`, and `User Passkey Request` are recorded as bounded pending requests and surfaced as events. Replies are validated against the pending request kind, and `reject_pairing` selects the matching negative reply.
-- `IO Capability Request` can be answered automatically from `SecurityConfig`; `Remote OOB Data Request` is answered from configured OOB data or rejected automatically. `Link Key Notification`, `IO Capability Response`, and `Keypress Notification` are handled without storing link keys.
-- `Simple Pairing Complete` and `Authentication Complete` update `authenticated`/`mitm_protected` and emit `AuthenticationComplete`; `Encryption Change` (v1/v2) updates `encrypted`/`key_size` and emits `EncryptionChanged`. Authentication and encryption procedures have configurable host-side timeouts and report `HOST_TIMEOUT` deterministically.
-- `PsmPolicy` carries `SecurityRequirements`. Inbound requests that do not satisfy them receive a Security Block response plus `SecurityRequired`; outbound `l2cap_connect` returns `Error::InsufficientSecurity` and emits the same event. The link security snapshot is mirrored into L2CAP on every change.
-- Secret values are redacted in `Debug`/`defmt`: `LinkKey`, `PinCode`, `OobData`, and passkeys surfaced in events. The stack never persists link keys.
+### M7 — HID profile (HIDP host/device)
 
-### M5 — SDP
+**Status:** Planned. Can start after M2 and proceed in parallel with M1/M3–M6; it depends only on L2CAP and SDP.
 
-**Status:** Complete.
+- Add the `bt-classic-hid` crate.
+- Implement HIDP over L2CAP control PSM `0x0011` and interrupt PSM `0x0013`.
+- Implement HID_CONTROL and HID_DATA transactions, HANDSHAKE responses, GET/SET report, GET/SET protocol, and GET/SET idle.
+- Implement boot protocol and report protocol for host and device roles.
+- Add HID SDP records with the report descriptor, subclass, country code, boot-device, virtual-cable, reconnect-initiate, remote-wake, and normally-connectable attributes.
+- Model input, output, and feature reports with bounded report buffers.
+- Implement virtual-cable unplug, reconnect-initiate, and host-side multi-device tracking within configured bounds.
+- Provide an optional bounded report-descriptor walker for common usages; keep the profile usable without a full HID parser.
+- Tests: HIDP golden messages, HID SDP records, boot keyboard/mouse reports, report-protocol input/output/feature reports, GET/SET report and protocol, idle handling, handshake paths, virtual-cable unplug, reconnect, malformed messages, and disconnect.
+- Interop: BTstack HID host/device where practical; Bumble HID where supported.
 
-- Data-element encode/decode with depth/count limits.
-- UUID types and well-known constants.
-- PDU codec for all three request/response pairs and error responses.
-- Static service-record database, search matching, attribute ranges, continuation.
-- SDP server on PSM `0x0001`.
-- SDP client transaction FSM with app-driven continuation.
-- Tests: locally authored golden vectors, malformed data, continuation, end-to-end query over simulated L2CAP; M6 adds independently sourced vectors.
+**Done when:** a simulated HID host and device exchange boot and report-protocol traffic over control/interrupt L2CAP channels, output/feature reports and handshakes are handled, and at least one independent peer path is exercised.
 
-**Done when:** a client can retrieve a complete, valid service record from the server over the simulated link, including a response that requires continuation.
+### M8 — Interoperability and conformance completion
 
-Implementation notes:
+**Status:** Planned.
 
-- `sdp::element` encodes `Value` and decodes `Element` zero-copy with big-endian integers and UUIDs. Decoding enforces the SDP size/type table, a nesting limit of 8, and a per-sequence element limit.
-- `sdp::uuid` expands 16/32-bit UUIDs to the Bluetooth base UUID and includes a `well_known` module for common SDP/GAP/profile UUIDs.
-- `sdp::pdu` exposes the common header, all three request/response pairs, error responses, service-search patterns, attribute ID/ranges, and attribute-list iterators. All length fields must match exactly.
-- `sdp::server` validates the static database, synthesizes `ServiceRecordHandle` on request, matches records by `ServiceClassIDList`, expands attribute ranges, and emits self-contained continuation chunks that never split a data element. Each channel retains one bounded transaction.
-- `sdp::state` implements the client FSM (`Connecting`, `Idle`, `WaitingResponse`, `WaitingForContinue`, `WaitingRaw`), transaction IDs, response validation, app-driven continuation, response timeouts, a continuation-round limit, and a raw PDU escape hatch.
-- `StackConfig::sdp` carries the static database and client limits. A valid database registers PSM `0x0001` automatically. An invalid database leaves the server disabled and emits `Event::SdpServerConfigError`.
-- Integration tests drive two stacks over a simulated ACL link for search, complete attribute retrieval, per-attribute continuation, per-record search-attribute continuation, malformed requests, invalid handles, configuration errors, and timeouts.
+- Complete the remaining A2DP interoperability work: pinned CI job, hermetic transcript replay, optional BlueZ peer, and AVDTP/SBC/RTP fuzzing.
+- Add RFCOMM/HSP/HFP/AVRCP interop scenarios to the BTstack harness and, where practical, Bumble.
+- Add AVRCP 1.6 cover-art interop: use BTstack's cover-art client against our target and a BIP Image Pull test server for our controller.
+- Add SCO data support to the live HCI harness.
+- Add golden vectors for all new protocols and cross-check against independent dissectors where applicable.
+- Document known peer quirks and configuration knobs.
 
-### M6 — Independent golden-vector verification
+**Done when:** the supported profiles pass live interoperability in both directions with at least one independent peer, and the hermetic suite covers the same protocol paths.
 
-**Status:** Complete.
+### M9 — Hardening and release readiness
 
-Add a new unpublished workspace crate, `bt-classic-test-vectors/`, containing a data-driven corpus of packet-level vectors whose expected bytes and decoded fields come from independent sources. The crate is test-only and must never become a normal dependency of `bt-classic-core`.
+**Status:** Planned.
 
-- Create the crate with `publish = false`, a std-only JSONL loader, schema validation, and a `README.md` describing how to add and update vectors. **Complete.**
-- Add it as a dev-dependency of `bt-classic-core` and `bt-classic-tests`. **Complete.**
-- M6.1 — HCI and ACL: one encode vector per command in §6.2, one decode vector per event in §6.3, malformed/truncated/trailing-byte variants, and ACL header/PB/BC/length vectors. **Complete.**
-- M6.2 — EIR: BlueZ/BTstack-derived records for flags, complete/shortened names, TX power, CoD, 16/32/128-bit UUID lists, service/manufacturer data, unknown records, and malformed length chains. **Complete.**
-- M6.3 — L2CAP signaling: codec-level vectors in `l2cap/signal.rs` unit tests and stack-level golden PDUs through the fake controller, covering every command/response, config options, unknown codes/CIDs, ERTM rejection, and length errors. **Complete.**
-- M6.4 — SDP: data elements for every type and size encoding, nested sequences/alternatives, depth/count limits; all three request/response pairs and error responses; server responses including continuation. **Complete.**
-- Add corpus validation and the vector tests to CI, and document the layer in §10. **Complete.**
-
-**Done when:** every HCI command and event in §6.2/§6.3 has at least one independent vector; L2CAP signaling, SDP data elements/PDUs, and SDP server responses are covered; every vector records provenance; no encode vector is generated by our own encoder; and `cargo test --workspace --all-features` passes without network access or external tools.
-
-Implementation notes:
-
-- M6.1 adds 45 command-encode vectors (one per `Command` variant), 41 event vectors covering every `HciEvent` variant plus malformed/truncated/trailing/unknown cases, and 13 ACL vectors covering every PB and BC value, header length fields, valid packets, trailing bytes, and truncation.
-- M6.2 adds 33 EIR vectors covering flags, complete/shortened/empty/non-UTF-8 names, TX power, Class of Device, complete and incomplete 16/32/128-bit UUID lists, service data, manufacturer data, unknown records, zero-length termination, and malformed length chains.
-- The loader (`bt-classic-test-vectors/src/lib.rs`) parses JSONL with a small std-only parser (`json.rs`), rejects duplicate keys/ids, validates per-kind fields and nested expectation objects, and cross-checks command packet headers against the declared opcode and parameters.
-- `golden_hci.rs` compares encoded packets, decodes events and ACL packets, and derives command/event coverage from the core sources with `include_str!` (`tests/support/source_inventory.rs`) instead of maintaining a second variant list.
-- `golden_eir.rs` asserts every EIR accessor and the complete record sequence from the corpus. `bt-classic-test-vectors/tests/corpus.rs` validates corpus metadata and family coverage.
-- `l2cap::signal` is `pub(crate)`, so its codec vectors run as `#[cfg(test)]` unit tests in the core crate (M6.3). Public HCI, EIR, and SDP codecs are exercised from `bt-classic-tests`.
-- M6.3 adds 11 command-encode and 5 decode vectors, 12 configuration-option vectors, and 29 stack-level exchanges. The stack vectors drive scripted scenarios (connected link, registered auto-accept and manual-accept PSMs, inbound configuration and open channels, and an outbound pending request) and compare complete outgoing L2CAP PDUs, protocol-error counts, and L2CAP event tags.
-- M6.4 adds 55 data-element encode/decode vectors (all types, non-canonical widths, nesting and count limits, malformed encodings), 11 request/response vectors including an error response, and 4 server exchanges. The server vectors run as a unit test in `sdp::server` so continuation tokens can be fed back exactly.
-- The existing `bt-classic-tests/tests/hci_codec.rs` assertions remain as focused unit-style tests; the corpus is the independent layer rather than a replacement.
-
-### M7 — L2CAP ERTM and A2DP transport prerequisites
-
-**Status:** M7.1, M7.2, M7.3, and M7.4 complete. Split into four independently reviewable sub-milestones. No A2DP profile work starts until M7.1–M7.4 are complete.
-
-#### M7.1 — ERTM mode negotiation and configuration options
-
-**Status:** Complete.
-
-- Add `L2capMode` (`Basic`, `EnhancedRetransmission`; `Streaming` stays out of scope) and a bounded ERTM parameter set (TX window, maximum transmit, retransmission timeout, monitor timeout, MPS, FCS).
-- Add mode, parameters, and flush timeout to `L2capChannelParams` and `PsmPolicy`, defaulting to Basic so existing callers and signatures are unchanged.
-- Implement encode/decode for the Retransmission and Flow Control configuration option (type `0x04`) and the FCS option (type `0x05`), including length/range validation and rejection of unknown modes.
-- Negotiate the mode per channel during configuration: Basic/Basic stays basic, ERTM/ERTM is accepted, a request for a mode the peer or policy does not allow is rejected with the correct signaling response, and unsupported option types keep the existing `Unknown Options` behavior.
-- Advertise ERTM and FCS in the Information Request extended-features response, plus Extended Flow Specification (bit 3) for BTstack interoperability, and expose the negotiated mode/parameters through an accessor.
-- Tests: option codec unit tests and golden `l2cap_ertm.jsonl` configuration vectors; a negotiation matrix (basic, ERTM, mixed, rejected, malformed); regression tests proving basic-mode channels are unchanged.
-
-**Done when:** two stacks negotiate Basic or ERTM configuration deterministically, illegal mode/parameter combinations are rejected with the correct signaling response, and the negotiated mode is observable before any I-frame is sent.
-
-#### M7.2 — ERTM frame codec and segmentation
-
-**Status:** Complete. The codec lives in `l2cap::ertm` and is independent of channel state; M7.3 wires it into the reliability state machine.
-
-- Implement the ERTM extended control field and frame codec: I-frames and S-frames (RR, RNR, REJ, SREJ), request/transmit sequence numbers, poll/final bits, and supervisory functions.
-- Implement SAR handling for complete/start/continue/end frames and the MPS boundary rules; a single SDU may span multiple frames and a frame may span ACL fragments.
-- Implement FCS generation and verification, returning a clear error on mismatch.
-- Enforce bounds checks, maximum PDU/frame sizes, and malformed-length rejection; all decoders must be panic-free on hostile input.
-- Keep the codec independent of channel state so it can be unit-tested in isolation.
-- Tests: golden `l2cap_ertm.jsonl` vectors for every frame type, extended control field, SAR, and FCS; round-trip, truncation, oversized-frame, and bad-FCS cases.
-
-**Done when:** every ERTM frame type round-trips against independent golden vectors, malformed frames return errors without panicking, and an SDU larger than MPS fragments and reassembles correctly in isolation.
-
-#### M7.3 — ERTM reliability state machine
-
-**Status:** Complete. The reliability state machine lives in `l2cap::reliability` and shares the per-channel Basic-mode SDU buffers; the negotiation parameters from M7.1 provide the effective window, MPS, FCS, and timers.
-
-- Implement per-channel TX state: sequence assignment, unacked window, retransmission queue, remote-busy handling, retransmission timer, monitor timer, maximum-transmit limit, and flush timeout.
-- Implement per-channel RX state: expected sequence, duplicate discard with acknowledgement, out-of-order detection, REJ/SREJ recovery, receive window, and RR/RNR generation.
-- Bound outstanding frames by the negotiated TX window and remote buffer accounting; stall TX when the window is full and surface the stall through an event/accessor.
-- Handle HCI `Flush Occurred` by resetting the affected ERTM TX state and reporting the lost range; never reuse stale sequence numbers.
-- Release ERTM buffers and timers on channel close, connection loss, and timeout; expose counters for retransmissions, sequence errors, window stalls, and monitor timeouts.
-- Tests: two-stack simulated exchanges under loss, duplication, reordering, and window exhaustion; retransmission and monitor timer expiry, maximum transmit, flush, and disconnect in every state; basic-mode regressions.
-
-**Done when:** two stacks exchange SDUs larger than the ACL MTU over an ERTM channel and recover deterministically from simulated loss/reordering/duplication, or fail with a deterministic monitor timeout when recovery is impossible; all timers and buffers are released on teardown.
-
-#### M7.4 — Multiple channels per PSM and transport plumbing
-
-**Status:** Complete. Channels are independent entries in the bounded table; the PSM registry only selects default/acceptable modes and parameters, and every channel negotiates its own values. The signaling channel keeps its dedicated basic-mode path, and closing a channel releases only its own transfer state, timers, and queued signaling PDUs.
-
-Implementation notes: the `Channel` entry owns the mode, ERTM parameters, transfer buffers, timers, and window state; `L2capState` looks channels up by local CID across the whole table, so several channels can share a handle and PSM. A local disconnect for an open channel is deferred behind any outstanding signaling transaction instead of being dropped locally, and Disconnection Requests use the peer's CID as Destination CID and the local CID as Source CID. Configuration responses carry the requester's local CID as Source CID, so asymmetric CID allocation between the two stacks is handled correctly. `bt-classic-tests/tests/stack_l2cap_multi.rs` covers Basic and ERTM channels on one shared PSM, mixed modes, interleaved data with independent windows and timers, sibling teardown, link loss, and channel-table exhaustion.
-
-- Allow several simultaneous channels to the same PSM on one connection so AVDTP can use separate signaling and media channels; resolve mode and parameters per channel rather than per PSM.
-- Keep the fixed signaling channel in basic mode and ensure ERTM channels do not change its behavior or CID allocation.
-- Validate that channel lookup, TX backpressure, ACL fragment scheduling, and teardown are independent per channel; closing one channel must not disturb its siblings.
-- Handle connection loss and channel-table exhaustion deterministically, with per-channel cleanup.
-- Tests: two stacks open two ERTM channels to the same PSM, exchange interleaved data with independent windows and timers, close one while the other continues, and disconnect the link with both open; basic-mode multi-channel regression tests can run before M7.3, and the ERTM variant runs once M7.3 is available.
-
-**Done when:** two independent channels to the same PSM can be opened, used, and torn down on one connection without interfering (verified first with basic-mode channels and again once M7.3 lands for ERTM), and the core exposes enough state (CID, PSM, mode) for the future AVDTP layer to distinguish signaling from media.
-
-### M8 — AVDTP signaling and stream endpoints
-
-**Status:** Complete.
-
-Implementation notes: `bt-classic-a2dp/src/avdtp/signal.rs` holds the signaling, capability, SEP-information, and signal-body codecs; `sep.rs` holds local/remote endpoint models and bounded capability stores; `state.rs` holds the per-link signaling and stream state machines. A session emits `Action` values and consumes normalized `Input` values, so it never borrows the core stack. Signaling uses PSM `0x0019` in Basic mode and is fragmented into Start/Continue/End packets when a message exceeds `SessionConfig::max_signal_packet`. Responses are matched by transaction label and signal identifier with a configurable timeout. Inbound and outbound signaling channels are both accepted; the stream initiator opens the ERTM media channel after Open, while the responder validates and accepts it. The media channel is associated with the active stream and torn down with it. The first media SDU must carry RTP version 2, which distinguishes it from a signaling packet on the wrong channel. Capabilities remain opaque bounded blobs; the profile layer validates the media-codec category in M9–M10. `avdtp.jsonl` supplies independent golden vectors, and `stack_avdtp.rs` exercises two stacks over simulated L2CAP Basic signaling and ERTM media.
-
-- Add the `bt-classic-a2dp` workspace crate.
-- Implement AVDTP signaling over L2CAP PSM `0x0019`: header codec, transaction labels, packet types (single/start/continue/end), message types (command/accept/reject), and the signal identifiers `Discover`, `Get Capabilities`, `Set Configuration`, `Get Configuration`, `Reconfigure`, `Open`, `Start`, `Close`, `Suspend`, `Abort`, `Security Control`, `Get All Capabilities`, and `Delay Reporting`.
-- Keep one outstanding signaling transaction per channel, with a response timeout and transaction-label matching.
-- Implement stream-endpoint discovery, capability caching, configuration, and the stream lifecycle.
-- Model local SEPs with media type audio, TSEP source/sink, and SEID allocation; video endpoints are out of scope.
-- Keep AVDTP codec-agnostic: encode/decode capability categories as bounded blobs, and let the profile layer supply/validate the media-codec category.
-- Implement the per-SEP state machine and a bounded local/remote SEP table.
-- After `Open`, create the media transport channel as a second L2CAP channel to PSM `0x0019` using ERTM; associate it with the SEP and tear both down together.
-- Accept inbound AVDTP signaling and media channels as well as initiating outbound ones, so both source and sink roles work in either direction.
-- Distinguish signaling from media channels despite the shared PSM: associate a channel with a role when it opens, and validate the first packet against the expected AVDTP role. Document the association and reject mismatches.
-- Reject unsupported signals (`Security Control`, `Reconfigure` if unsupported, etc.) with the correct AVDTP error code.
-- Integrate security: require the configured authentication/encryption before stream setup; emit `SecurityRequired` and wait.
-- Tests: golden AVDTP vectors, two-instance discovery/negotiation/open/start/suspend/close, malformed signaling, wrong transaction labels, fragmentation, timeouts, and disconnect in every state.
-- Golden vectors: `avdtp.jsonl`; extend the `bt-classic-test-vectors` schema/loader for the A2DP families (AVDTP, SBC, RTP, A2DP SDP).
-
-**Done when:** two peers can go from endpoint discovery to streaming and back to idle over simulated L2CAP ERTM, with no codec knowledge in AVDTP.
-
-### M9 — SBC codec
-
-**Status:** Complete.
-
-Implementation notes: the standalone `bt-classic-sbc` crate provides the fixed-point encoder and decoder, typed configuration values, AVDTP SBC capability parsing/encoding/intersection, deterministic configuration selection, and a bitpool policy. The codec is `no_std`, allocation-free, denies `unsafe`, and is deterministic. In cross-checks, the encoder was byte-for-byte identical to FFmpeg's SBC encoder for the same PCM and configuration, and the decoder matched FFmpeg's decoder bit-for-bit on the committed corpus and on FFmpeg-encoded streams. `sbc.jsonl` contains FFmpeg-generated frame/PCM vectors for 16/32/44.1/48 kHz, mono/stereo/dual/joint, 4/8/12/16 blocks, 4/8 subbands, and bitpool extremes, plus capability, configuration, bad-CRC, and malformed vectors. `bt-classic-sbc/tests/codec.rs` covers every mandatory configuration, bitpool 2/53, CRC errors, malformed and fuzzed input, and round-trip SNR; `bt-classic-sbc/tests/ffmpeg.rs` is an optional FFmpeg interoperability harness that skips when FFmpeg is unavailable.
-
-- Implement the SBC encoder and decoder in `bt-classic-sbc` (see §4.7). The codec should be independent from the rest of the stack and usuable standalone if needed.
-- Fixed-point, `no_std`, no allocation, no `unsafe`; deterministic output.
-- Support the A2DP mandatory configurations: 44.1/48 kHz, mono/dual/stereo/joint stereo, 4/8/12/16 blocks, 4/8 subbands, SNR/loudness allocation, bitpool range 2–53, and CRC.
-- Implement `SbcCapabilities` parsing/encoding for AVDTP and deterministic local/remote capability intersection.
-- Choose the bitpool from the negotiated range using a documented target bitrate/packet-size policy, and expose an override for interoperability tuning.
-- Validate `SbcConfig` and reject unsupported combinations without panicking.
-- Tests: independent golden vectors, every mandatory configuration, bitpool extremes, CRC errors, malformed frames, round-trip, and decoder fuzzing.
-- Golden vectors: `sbc.jsonl`.
-- Harness to test against an independent decoder/encoder (probably ffmpeg) should be written in `bt-classic-sbc/tests`.
-
-**Done when:** our decoder matches an independent decoder for the same SBC frame within a documented tolerance (bit-exact where the reference implementation allows), our encoder output decodes in an independent decoder within a documented SNR/tolerance, and hostile input never panics.
-
-### M10 — A2DP source and sink (SBC)
-
-**Status:** Complete.
-
-Implementation notes: `bt-classic-a2dp/src/rtp.rs` implements the fixed RTP v2 header and the A2DP frame-count media payload, rejecting padding, extensions, CSRC lists, and version mismatches. `sdp.rs` defines the static Audio Source and Audio Sink records (AVDTP PSM `0x0019`, A2DP 1.3, `SupportedFeatures`) plus `parse_record`/`inspect_record` validation used before connecting. `profile.rs` holds `A2dpAction`, `A2dpEvent`, `A2dpInput`, `CodecConfig`, and the shared SDP discovery state machine. `source.rs` drives SDP discovery, AVDTP setup, SBC encoding, RTP packetization, a bounded interleaved-PCM ring, and timestamp/`Instant` pacing. `sink.rs` validates RTP sequence and timestamps (including wraparound, forward loss, duplicates, and reordering inside a configurable jitter window), decodes SBC into a bounded PCM ring, and reports loss, underrun, and overrun. Both facades gate stream setup on the AVDTP security policy, surface `SecurityRequired`, clean up deterministically on disconnect, and expose their AVDTP session for advanced use. `stack_a2dp.rs` exercises end-to-end simulated streaming and disconnect cleanup; `golden_a2dp.rs` validates `rtp.jsonl` and `a2dp_sdp.jsonl`.
-
-- Add Audio Source and Audio Sink SDP records (see §9.8) and register them with the core SDP server. Document the recommended Class of Device (audio major class) and EIR service UUIDs; both are set through the existing GAP configuration APIs.
-- Implement RTP header encoding/decoding and the A2DP SBC media payload framing: version 2, negotiated payload type (default 96), sequence number, timestamp, SSRC, marker bit, frame count plus SBC frames, a timestamp advance of 128 samples per SBC frame, and one packet carrying one or more frames within the L2CAP MTU.
-- Implement `A2dpSource`: SDP discovery, AVDTP setup, bounded PCM input ring, SBC encode, RTP packetization, pacing via `Instant`/RTP timestamps, and `poll_media`.
-- Implement `A2dpSink`: AVDTP setup, RTP receive, sequence/timestamp validation (including wraparound and duplicates), SBC decode, bounded PCM output ring, and loss/reorder/underrun/overrun reporting. Add a configurable jitter/latency target; packets outside the window are dropped or handled by policy.
-- Define `A2dpAction`, `A2dpEvent`, `A2dpInput`, `SourceConfig`, and `SinkConfig`; keep the sans-IO action/event contract.
-- Integrate security: surface `SecurityRequired`, reject setup until the link meets policy, and clean up on disconnect.
-- Tests: simulated source→sink PCM streaming, SDP discovery, capability negotiation, start/suspend/close, packet loss/reorder, buffer limits, disconnect during streaming, and security rejection/retry.
-- Golden vectors: `rtp.jsonl`, `a2dp_sdp.jsonl`.
-
-**Done when:** an application can stream 44.1 kHz stereo PCM from a source to a sink over the simulated link with bounded memory and deterministic events, and decoded PCM matches within SBC tolerance.
-
-### M11 — A2DP interoperability
-
-**Status:** In progress. Option 1 (Bumble as the independent peer) is implemented; the remaining items are listed below.
-
-**Implemented: live Bumble interoperability (Option 1).**
-
-Bumble is an independent, pure-Python Bluetooth stack with BR/EDR, SDP, L2CAP, AVDTP, A2DP source/sink, and SBC. The harness needs no root, no `/dev/vhci`, and no hardware:
-
-```text
-┌──────────────────────────────┐  HCI over Unix socket  ┌──────────────────────────────┐
-│ Rust test binary             │◀──────────────────────▶│ Bumble controller (HCI)      │
-│ bt-classic-core Stack        │      H4 framing        │        ↕ LocalLink           │
-│ + A2dpSource / A2dpSink      │                        │ Bumble controller (peer)     │
-│ + H4 shim (support/h4.rs)    │                        │        ↕ Host + A2DP profile │
-└──────────────────────────────┘                        └──────────────────────────────┘
-```
-
-- `bt-classic-tests/tests/support/h4.rs` is the test-only H4 shim. It encodes typed `Command`s and `AclTx` fragments with the H4 packet indicators, and buffers inbound bytes so partial reads and socket timeouts do not lose events or ACL fragments. The framing has its own unit tests.
-- `bt-classic-tests/tests/support/interop.rs` owns the harness. It spawns the peer process with temporary socket/ready/result/log paths, waits for readiness, maps a monotonic clock onto the core's `Instant`, services the stack (events, ACL, timeouts), applies `A2dpAction` values, queues L2CAP sends/connects that hit `WouldBlock`, and forwards core events into the profile.
-
-- `bt-classic-tests/interop/bumble_peer.py` hosts two Bumble controllers on a `LocalLink` and exposes one of them as `unix-server:<socket>`. It can be an A2DP sink (AVDTP listener with broad SBC capabilities and semantic RTP validation), an A2DP source that resolves our sink through SDP, discovers our endpoints, and sends committed SBC frames, or a passive source acceptor that waits for our sink to drive discovery and stream setup. Scenarios add an incompatible AAC endpoint ahead of the SBC endpoint, advertise an oversized capability list to force AVDTP fragmentation, drive suspend/resume/close from the peer side, or expose an accepting source endpoint. Results are written as `key=value` lines.
-- `bt-classic-tests/tests/interop_bumble.rs` contains seven tests, all `#[ignore]`d so the default suite remains hermetic:
-  - `our_source_streams_to_a_bumble_sink` validates SDP discovery, AVDTP configure/open/start, RTP sequence and timestamp progression, SBC framing, and a bounded packet-count tolerance. The Bumble sink also searches our Audio Source record through SDP and verifies the Audio Source class (without the Audio Sink class), the AVDTP PSM, the A2DP profile version, and a non-zero source feature mask.
-  - `a_bumble_source_streams_to_our_sink` has Bumble resolve our Audio Sink record through SDP, discover and configure our sink; our sink must decode non-silent PCM with no malformed or lost media.
-  - `our_sink_connects_to_a_bumble_source` is the reverse initiation path: our sink resolves the Bumble Audio Source record through SDP, then drives Discover/GetCapabilities/SetConfiguration/Open/Start while Bumble's `LocalSource` waits as the acceptor. The source only starts discovery when it opened the signaling channel, so an accepted inbound channel waits for the remote initiator. The simulated-link equivalent is `sink_initiates_stream_to_source_over_simulated_link` in `stack_a2dp.rs`.
-  - `our_source_suspend_resume_and_close` validates suspend, resume, and close as observed by Bumble, plus media delivery across the lifecycle.
-  - `a_bumble_source_drives_our_sink_lifecycle` has the Bumble source drive suspend, resume, and close against our listening sink, validating the inbound command path and media delivery across both streaming periods.
-  - `our_source_fragments_and_reassembles_avdtp_signaling` runs with a 48-byte signaling MTU and an 8-byte maximum signal packet. The peer advertises an oversized capability list, so GetCapabilities responses fragment, while our SetConfiguration is split into Start/Continue/End.
-  - `our_source_skips_incompatible_sink_endpoints` exposes an AAC sink endpoint before the SBC endpoint. The source must probe and skip the AAC endpoint rather than failing on it.
-- Assertions are semantic, not byte-identical: AVDTP signal IDs and state transitions, RTP field progression, SBC frame counts, and decoded PCM. RTP SSRC/timestamps, pacing, and bitpool choices legitimately differ between stacks.
-- `bt-classic-tests/scripts/install-interop-bumble.sh` provisions a `uv` environment (default `.interop-venv`) and installs the Bumble commit pinned in `bt-classic-tests/interop/requirements.txt`; it does not run the tests. Run the ignored tests with `--test-threads=1` and `BT_INTEROP_PYTHON`/`BT_INTEROP_PEER` exported.
-
-**Remaining for M11:**
-
-- Add the optional CI job that invokes `bt-classic-tests/scripts/install-interop-bumble.sh` and then the ignored tests.
-- ~~Add a media-transport mode knob.~~ Implemented: `SessionConfig::media_mode` selects Basic or ERTM for the media channel and defaults to Basic, matching BlueZ and BTstack. `media_flush_timeout` defaults to `None` because some peers reject the option.
-- Optional additional peers: BlueZ `btvirtr` with `avinfo`/`avtest` (privileged nightly job). BTstack over `posix-h4` is implemented via the live harness above; its source-initiated direction is blocked by the SDP PSM encoding finding.
-- Commit interop transcripts and replay them hermetically, add `tshark` differential checks, and add independent SDP/SBC oracles.
-- Fuzz the AVDTP, SBC, and RTP decoders (shared with M12) and document quirks and knobs: bitpool preference, ERTM timers/window, delay reporting, and codec preference order.
-
-**Done when:** SBC A2DP interoperates with at least one independent peer in both directions, the interop runner is available, and all A2DP parsers pass fuzzing.
-
-### M12 — Hardening and release readiness
-
-- Fuzz/property tests for all parsers (HCI, ACL, L2CAP including ERTM, SDP, AVDTP, SBC, RTP).
-- no_std cross-build CI for the core and `bt-classic-a2dp`.
-- Memory budget documentation and size tests for the core and profile crates.
-- rustdoc examples, architecture notes, adapter integration guide, and an A2DP usage example.
+- Fuzz/property tests for every parser: HCI, ACL/SCO, L2CAP, SDP, AVDTP, SBC/mSBC, RTP, RFCOMM, AT, AVCTP, AVRCP, OBEX, and BIP.
+- `no_std` cross-build CI for all library crates.
+- Memory budget documentation and size tests.
+- Rustdoc examples, architecture notes, and usage examples for A2DP, HFP/HSP, and AVRCP 1.6 cover art.
 - Address clippy/docs warnings.
-- Optional: benchmark fragmentation/reassembly and SBC throughput on a host.
+- Optional benchmarks for RFCOMM throughput, SBC/mSBC, and SCO pacing.
 
-**Done when:** no panics on fuzzed inputs, no_std CI is green for the core and A2DP, and the memory/feature matrix is documented.
+**Done when:** no panics on fuzzed inputs, `no_std` CI is green for all library crates, and memory/feature matrices are documented.
 
-### M13 — `bt-classic-embassy` adapter
+### M10 — `bt-classic-embassy` adapter
 
-- Async runner task with `select` between HCI input, stack deadlines, and profile/media pacing.
+**Status:** Planned.
+
+- Async runner task with `select` between HCI input (events, ACL, SCO), stack deadlines, and profile/media pacing.
 - Raw `Transport` adapter path (preferred).
 - `Controller`-based adapter path, including command-completion synthesis if needed.
-- Example: inquiry + SDP query, then A2DP source streaming to a sink.
-- Tests: adapter loop with a fake transport; A2DP source/sink example over the simulated link.
+- Examples: inquiry + SDP query + A2DP streaming; HFP/HSP audio session.
+- Tests: adapter loop with a fake transport; profile examples over the simulated link.
 
-**Done when:** the core and `bt-classic-a2dp` can be driven unchanged by both an embassy async adapter and a blocking/simulated adapter.
+**Done when:** the core and profile crates can be driven unchanged by both an embassy async adapter and a blocking/simulated adapter.
 
-### M14 — Post-core extensions
+### M11 — Post-core extensions and remaining classic profiles
 
+**Status:** Planned.
+
+- Dynamic SDP record registration (if not already provided by M2).
+- Local EIR advertisement as a first-class API (if not already provided by M2).
 - Fixed-channel registration for ATT/SMP.
-- Dynamic SDP record registration.
 - A2DP multi-stream/bidirectional audio and runtime role changes.
-- Profile crates for RFCOMM, HID, AVRCP, and others.
+- Remaining classic profiles: SPP, PAN/BNEP, OPP, FTP, PBAP, MAP, SYNC, DUN, SAP, and Device ID/PnP.
+- Optional A2DP codecs beyond SBC (AAC, aptX, LDAC).
 - Optional `alloc` feature or shared buffer pool.
+- AVRCP versions above 1.6, if a future specification requires them.
 
-## 12. Adapter plan for `bt-hci` / embassy
+## 13. Adapter plan for `bt-hci` / embassy
 
 The core must not depend on `bt-hci`. The adapter translates at the packet boundary.
 
@@ -2033,26 +1673,25 @@ The core must not depend on `bt-hci`. The adapter translates at the packet bound
 - Read `ControllerToHostPacket` directly:
   - `Event(EventPacket { kind, data })` → `stack.handle_hci_event(now, kind.0, data)`
   - `Acl(AclPacket)` → `stack.handle_acl_data(now, packet.handle(), packet.boundary_flag(), packet.data())`
+  - Synchronous data → `stack.handle_sco_data(now, handle, packet_status, data)` once the adapter exposes SCO packets.
 - Write commands:
   - Either map `hci::Command` to `bt_hci::cmd::*` types, or define a small `RawCommand<'_>` implementing `bt_hci_transport::PacketToController` and write the encoded bytes.
 - Write ACL:
-  - Build `bt_hci::data::AclPacket::new(handle, pb, bt_hci::data::AclBroadcastFlag::PointToPoint, data)` from the stack’s `AclTx`.
+  - Build `bt_hci::data::AclPacket::new(handle, pb, bt_hci::data::AclBroadcastFlag::PointToPoint, data)` from `AclTx`.
+- Write SCO:
+  - Encode the HCI synchronous-data header and payload from `ScoTx`.
 - This path preserves all HCI packets, including `Command Complete`/`Command Status`, so the stack owns command correlation and flow control.
-
-Some GAP-required commands (for example `Write Local Name`, `Write Class Of Device`, `Write Scan Enable`, and `Write Simple Pairing Mode`) are not present in `bt-hci`’s typed `cmd` modules in the version reviewed. The `Transport` path plus `Command::encode` avoids that gap; a `Controller`-based path would need upstream command additions or a raw-command escape hatch.
 
 ### Alternative path: `bt_hci::Controller`
 
-Important caveat found in `bt-hci`: `Controller::read()` consumes `Command Complete` and `Command Status` events internally to complete its command slots. It does not return them to the caller. Therefore an adapter built on the `Controller` trait cannot simply forward HCI events to the sans-IO stack.
+`Controller::read()` consumes `Command Complete`/`Command Status` events internally, so an adapter built on it cannot simply forward HCI events to the sans-IO stack.
 
 Options:
 
-1. Use `ControllerCmdSync::exec` / `ControllerCmdAsync::exec` for each stack command, then synthesize a completion for the stack:
-   - Sync command: map the typed return value back into HCI return-parameter bytes, or have the stack accept a typed completion. This requires a mapping layer for every command.
-   - Async command: `exec` resolves on `Command Status`; then the stack proceeds to wait for the asynchronous event, which still arrives through `read()`.
-2. Or use the lower-level `Transport` path above.
+1. Use `ControllerCmdSync::exec` / `ControllerCmdAsync::exec` and synthesize completions for the stack. This requires a mapping layer for every command.
+2. Use the lower-level `Transport` path.
 
-Recommendation: implement the `Transport` path first; treat the `Controller` path as a convenience wrapper only if needed. Do not weaken the core API to accommodate the `Controller` semantics.
+Recommendation: implement the `Transport` path first; treat the `Controller` path as a convenience wrapper only if needed.
 
 ### Async runner shape
 
@@ -2060,70 +1699,65 @@ Recommendation: implement the `Transport` path first; treat the `Controller` pat
 select {
     packet = controller.read()       => stack.handle_*;
     _ = timer(next_deadline)         => stack.handle_timeout(now);
-    _ = outbound_ready               => drain poll_command/poll_acl;
+    _ = outbound_ready               => drain poll_command/poll_acl/poll_sco;
 }
 ```
 
-- Because the stack has no internal clock, the runner must pass `now` consistently from `embassy_time`.
-- `poll_acl` borrows a caller buffer; write it to the controller before the next poll.
+- Pass `now` consistently from `embassy_time`.
+- `poll_acl`/`poll_sco` borrow caller buffers; write them before polling again.
 - Backpressure: if the controller write queue is full, do not poll new actions until it drains.
 
 ### Blocking adapter shape
 
-- A simple loop with `try_read`/`try_write` and a monotonic timer demonstrates that the core is not async-specific.
-- This adapter is also useful as a test/simulation backend.
+A simple loop with `try_read`/`try_write` and a monotonic timer demonstrates that the core is not async-specific.
 
-### A2DP media pacing
+### Media and audio pacing
 
-- A2DP adds a second L2CAP channel for RTP media. The adapter drains it through the same `poll_acl` path; no special transport support is required.
-- The profile's `next_deadline` covers media pacing and AVDTP timers. Do not busy-loop: the adapter should sleep until the next deadline or the next PCM buffer threshold.
-- PCM capture/playback is application-owned. The adapter examples use a dummy PCM source/sink or a platform audio callback; the core and profile never touch audio hardware.
-- Backpressure: if the media channel's ERTM window or L2CAP TX buffer is full, keep the PCM ring bounded and report underrun/overrun rather than blocking the executor.
+- A2DP media and HFP/HSP audio both use profile timers and bounded rings.
+- The adapter drains media through `poll_acl` and voice through `poll_sco`; no special transport support is required beyond SCO framing.
+- The profile’s `next_deadline` covers media/RTP/AVDTP pacing and HFP/HSP audio timers.
+- PCM capture/playback is application-owned. The core and profiles never touch audio hardware.
+- Backpressure: keep PCM rings bounded and report underrun/overrun rather than blocking the executor.
 
-## 13. Risks and open decisions
+## 14. Risks and open decisions
 
-1. **No-alloc vs. optional alloc.** The plan assumes no-alloc by default. Confirm whether an `alloc` feature is acceptable for desktop users or whether all capacity must remain const-generic.
-2. **ERTM.** A2DP media transport requires ERTM, so it moves from a deferred extension to M7. Confirm that basic mode remains the default for non-A2DP channels and that the ERTM state machine is independently testable before profile work starts.
-3. **Security depth.** SSP Secure Connections, OOB, and legacy pairing have many edge cases. Confirm whether M4 should cover only “just works”/numeric comparison and defer OOB/secure-connections policy.
-4. **SDP database model.** Static `&'static` records are simple and embedded-friendly but not runtime-dynamic. Confirm whether dynamic registration is needed early.
-5. **Buffer strategy.** Per-channel RX/TX buffers are simple but memory-heavy (≈10.7 KiB at the defaults). Consider a shared pool or caller-provided buffers after the first working version.
-6. **HCI command concurrency.** One command in flight is simple but may reduce throughput during security/connection setup. Revisit if profiling shows a problem.
-7. **Event payload lifetime.** The “borrow stable internal storage” model is efficient but requires applications to drain events promptly. Validate this ergonomics choice with a small example; if it is awkward, consider a caller-provided event buffer instead.
-8. **HCI feature variability.** Not every controller supports SSP, secure connections, or all link commands. The init sequence must tolerate “unsupported” responses where safe and report the capability state to the application.
-9. **Role discovery.** The exact initial role reporting varies. Confirm whether `Role Discovery` is needed for all supported controllers.
-10. **Rust/MSRV.** Edition 2024 requires a recent toolchain. Decide whether to support an older MSRV for embedded users.
-11. **ERTM complexity.** A2DP media reliability and flow control depend on ERTM, which is a substantial state machine. Mitigation: split ERTM into independent negotiation (M7.1), codec (M7.2), state-machine (M7.3), and multi-channel (M7.4) milestones; keep basic mode the default for non-A2DP channels; never start A2DP profile work until ERTM is stable.
-13. **Audio pacing in a sans-IO design.** The stack owns no clock, so the application must pace PCM and media. Mitigation: expose `next_deadline`, document buffer sizing/latency, and provide an example adapter.
-14. **A2DP interoperability variance.** SBC bitpool negotiation, ERTM timers, delay reporting, codec preference order, and L2CAP media mode (Basic versus ERTM) vary across sinks. Mitigation: deterministic preference order, conservative defaults, override knobs, and live interop tests in M11 (Bumble is implemented; BlueZ and BTstack peers are optional follow-ups).
-15. **Profile memory.** PCM rings and codec state can dominate small-MCU budgets. Mitigation: const-generic buffer sizes, documented memory profiles, and the option to run A2DP with smaller PCM buffers/bitpool limits.
+1. **SCO/eSCO controller variability.** Voice setting, eSCO support, packet types, and transparent-mode behavior vary. Mitigation: feature checks from local/remote features, conservative defaults, configurable `ScoParams`, and live interop.
+2. **HFP scope.** HFP is much larger than HSP. The plan targets HFP 1.5 CVSD first, then mSBC/wideband. Confirm whether HFP 1.6/1.7 features (HF indicators, link-loss handling, etc.) are required.
+3. **mSBC complexity.** mSBC uses a non-standard 15-block SBC profile plus H2 framing, CRC, and PLC. The current `bt-classic-sbc` configuration cannot represent 15 blocks; a dedicated module or separate codec is required.
+4. **RFCOMM interoperability.** Credit-based flow control, PN/RPN defaults, and multiplexer startup ordering vary across stacks. Mitigation: conservative defaults, explicit credit accounting, and BTstack interop.
+5. **AVRCP version/features.** The target is AVRCP 1.6. Browsing and absolute volume are 1.4+ features; cover art is 1.6 and uses BIP/OBEX rather than AVCTP. Do not advertise cover art unless the OBEX/BIP path is implemented and the image store is available.
+6. **OBEX/BIP complexity.** Cover art adds an OBEX session layer, BIP Image Pull semantics, image handles, SRM, chunked transfers, and a second L2CAP connection. Mitigation: keep the OBEX/BIP layer independent, bound every buffer, stream images in chunks, and test SRM and non-SRM paths.
+7. **Cover-art memory.** Image data can be much larger than audio/control PDUs. Mitigation: never buffer a whole image; expose bounded chunks and let the application own the image store.
+8. **HID report descriptors.** A full HID parser can be large and stateful. Mitigation: treat descriptors as application data, provide an optional bounded walker, and keep the transport usable without one.
+9. **HID interoperability.** Boot protocol, report IDs, virtual cable, reconnect, output reports, and remote wake vary across devices. Mitigation: implement boot and report modes, expose SDP flags, and test against a real host/device where possible.
+10. **SDP record composition.** The static single-slice database makes multi-profile devices awkward. Mitigation: M2 composition helper or M11 dynamic registration.
+11. **Local EIR advertisement.** The core does not currently write a local EIR. Profiles can rely on SDP, but advertising service UUIDs is recommended. Mitigation: M2 or M11.
+12. **Buffer strategy.** Per-channel and per-DLC buffers are memory-heavy. Mitigation: const-generic capacities, shared pools/`alloc` later, and documented memory profiles.
+13. **HCI command concurrency.** One command in flight may slow SCO/call setup. Revisit if profiling shows a problem.
+14. **Event payload lifetime.** The borrow model requires prompt event draining. Validate with examples; consider a caller-provided event buffer if awkward.
+15. **Role and link policy.** HFP/HSP may benefit from role switching and sniff mode, but these are out of scope initially. Observe role changes and leave policy to the application.
+16. **Audio pacing in sans-IO.** The application owns the clock and PCM. Expose `next_deadline`, document buffer sizing, and report underrun/overrun.
+17. **Profile memory.** PCM rings, codec state, OBEX/BIP buffers, and HID report buffers dominate small-MCU budgets. Keep them const-generic and document tradeoffs.
+18. **Rust/MSRV.** Edition 2024 requires a recent toolchain. Confirm the supported MSRV.
 
-## 14. Suggested first implementation steps
+## 15. Suggested first implementation steps
 
-- [x] 1. Create M0: workspace split, crate skeleton, features, CI, and the `Stack` type with no-op ingress/egress.
-- [x] 2. Implement `hci::codes`, `hci::Command::encode`, and HCI event parsing with unit tests.
-- [x] 3. Implement the Stack command scheduler and the fake HCI controller harness; make `init()` reach `Event::Ready`.
-- [x] 4. Implement GAP inquiry + device cache; add a scripted inquiry test.
-- [x] 5. Implement GAP connect/disconnect; add a simulated connection test.
-- [x] 6. Implement L2CAP signaling and the channel FSM; test with a small ACL MTU.
-- [x] 7. Implement SDP data elements and the server; test with golden vectors.
-- [x] 8. Implement the SDP client and the end-to-end query test.
-- [x] 9. Add `bt-classic-test-vectors` and the independent HCI/ACL/EIR/L2CAP/SDP corpus.
-- [x] 10. Implement L2CAP ERTM and the A2DP transport prerequisites (M7), split into:
-  - [x] 10a. ERTM mode negotiation and configuration options (M7.1).
-  - [x] 10b. ERTM frame codec and segmentation (M7.2).
-  - [x] 10c. ERTM reliability state machine (M7.3).
-  - [x] 10d. Multiple channels per PSM and transport plumbing (M7.4).
-- [x] 11. Add `bt-classic-a2dp` with AVDTP signaling and stream endpoints (M8).
-- [x] 12. Implement the SBC encoder/decoder and independent golden vectors (M9).
-- [x] 13. Implement RTP, A2DP SDP records, and the source/sink profile (M10).
-- [ ] 14. Add A2DP interoperability tests (M11).
-  - [x] 14a. Bumble live interop: H4 shim, HCI harness, peer driver, `uv` runner, and bidirectional streaming plus lifecycle tests (Option 1).
-  - [x] 14b. BTstack peer: classic-only C source/sink, PTY/Python H4 bridge, build script, and streaming plus lifecycle tests. BTstack-initiated setup remains blocked by the core's one-byte AVDTP PSM encoding.
-  - [ ] 14c. Basic-mode CI job, optional BlueZ peer, hermetic transcripts, and parser fuzzing.
-- [ ] 15. Harden with fuzz/property tests and no_std CI (M12).
-- [ ] 16. Build the `bt-classic-embassy` adapter and an A2DP example (M13).
-- [ ] 17. Post-core extensions (M14).
+Baseline (complete):
 
-Steps 1–13 are complete (M0–M10), along with M11's Bumble and BTstack interoperability layers (step 14a/14b). Steps 14c and 15 are next; the remaining M11 items do not change the core contracts, and M12 hardening can proceed in parallel.
+- [x] Workspace, core HCI/L2CAP/GAP/SDP, A2DP/AVDTP/SBC/RTP, golden vectors, and A2DP interop.
 
-This order keeps each step testable, preserves the sans-IO core contract, and adds A2DP as a profile crate rather than a core dependency.
+Next:
+
+- [ ] 1. M1: Add SCO/eSCO HCI commands/events, data path, credits, voice setting, and fake-controller support.
+- [ ] 2. M2: Add profile UUIDs, SDP record composition, EIR advertisement (or document deferral), and test-vector plumbing.
+- [ ] 3. M3: Implement RFCOMM frame/multiplexer/DLC/credit handling with golden vectors.
+- [ ] 4. M4: Implement HSP Headset/Audio Gateway on RFCOMM + SCO.
+- [ ] 5. M5: Implement HFP HF/AG with CVSD, then mSBC/wideband.
+- [ ] 6. M6: Implement AVCTP and AVRCP 1.6, including cover art. Split into M6.1 (control/browsing through 1.5) and M6.2 (OBEX/BIP cover art). Can run in parallel with M1/M3–M5 after M2.
+- [ ] 7. M7: Implement HIDP host/device, boot/report protocols, and HID SDP records. Can run in parallel with M1/M3–M6 after M2.
+- [ ] 8. M8: Complete A2DP interop work and add RFCOMM/HSP/HFP/AVRCP/HID interop.
+- [ ] 9. M9: Harden, fuzz, cross-build, document memory/size.
+- [ ] 10. M10: Build the embassy adapter and examples.
+- [ ] 11. M11: Post-core extensions and remaining classic profiles (SPP, PAN/BNEP, OBEX profiles, DUN, SAP, Device ID).
+
+Recommended dependency order: M1 → M3 → M4 → M5, with M2 in parallel, M6 and M7 after M2, and M8–M11 once the profile stack is functional.

@@ -12,10 +12,10 @@ use crate::stack::InitStage;
 
 /// An event produced by the stack for the application.
 ///
-/// Events are drained with [`crate::Stack::poll_event`]. Later milestones add
-/// payload-bearing variants that borrow stable internal storage; the lifetime on
-/// this type makes that borrow explicit and prevents ingress methods from being
-/// called while an event is alive.
+/// Events are drained with [`crate::Stack::poll_event`]. Payload-bearing
+/// variants borrow stable internal storage; the lifetime on this type makes that
+/// borrow explicit and prevents ingress methods from being called while an event
+/// is alive.
 #[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Event<'a> {
