@@ -968,7 +968,13 @@ fn acl_header_vectors_match_reference_encoding() {
 
         let raw = u16::from_le_bytes([vector.packet[0], vector.packet[1]]);
         assert_eq!(header.to_raw(), raw, "{}", vector.id);
-        assert_eq!(AclHeader::from_raw(raw), header, "{}", vector.id);
+        // `Complete` is a host-side convenience that is written as
+        // `FirstFlushable`, so compare the re-encoded wire value for that case.
+        let decoded = AclHeader::from_raw(raw);
+        assert_eq!(decoded.to_raw(), raw, "{}", vector.id);
+        if header.pb != PbFlag::Complete {
+            assert_eq!(decoded, header, "{}", vector.id);
+        }
     }
 }
 

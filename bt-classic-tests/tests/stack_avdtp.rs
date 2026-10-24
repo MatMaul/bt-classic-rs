@@ -464,7 +464,7 @@ fn wrong_transaction_label_is_reported() {
     let action = a.poll_action().expect("discover command");
     assert!(matches!(action, Action::L2capSend { cid, .. } if cid == signaling));
     // Inject a response with the wrong transaction label directly.
-    let packet = [0x12, 0x04, 0x04, 0x00];
+    let packet = [0x12, 0x01, 0x04, 0x00];
     a.handle_core_event(
         pair.now,
         Input::L2capData {

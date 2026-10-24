@@ -111,7 +111,8 @@ impl AclHeader {
     ///
     /// [`PbFlag::Complete`] is a host-side convenience for an unfragmented
     /// higher-layer PDU; the controller-facing value for such a PDU is
-    /// [`PbFlag::FirstFlushable`], because `0b11` is reserved on the wire.
+    /// [`PbFlag::FirstFlushable`], because `0b11` was previously used and is no
+    /// longer a valid packet-boundary value.
     pub const fn to_raw(self) -> u16 {
         let pb = match self.pb {
             PbFlag::Complete => PbFlag::FirstFlushable,
@@ -209,8 +210,9 @@ mod tests {
 
     #[test]
     fn complete_flag_is_encoded_as_first_flushable() {
-        // Core spec, Vol 4, Part E, 5.4.2: the `0b11` packet-boundary value is
-        // reserved for ACL data, so a whole PDU uses the first-flushable value.
+        // Core spec, Vol 4, Part E, 5.4.2: `0b11` was previously used and is
+        // not a valid packet-boundary value, so a whole PDU uses the
+        // first-flushable value on the wire.
         let header = AclHeader::new(
             ConnHandle::new(0x0123).unwrap(),
             PbFlag::Complete,

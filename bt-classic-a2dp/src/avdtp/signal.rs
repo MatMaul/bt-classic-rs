@@ -9,10 +9,11 @@
 //! ```
 //!
 //! A single packet carries the signal identifier in the next octet followed by
-//! the signal-specific data. Start packets additionally carry the number of
-//! signal structures; this implementation accepts the A2DP convention of one
-//! structure per message. Continue and end packets carry raw signal data only.
-//! General Reject packets carry no signal identifier.
+//! the signal-specific data. Start packets carry the number of signal packets
+//! after the header, then the signal identifier, then the signal-specific data;
+//! this implementation accepts the A2DP convention of one structure per
+//! message. Continue and end packets carry raw signal data only. General Reject
+//! packets carry no signal identifier.
 //!
 //! Service capabilities use AVDTP's `category, length, data` encoding. The
 //! codec never interprets the data bytes, so media-codec knowledge stays in the
@@ -363,13 +364,13 @@ pub fn decode(packet: &[u8]) -> Result<SignalPacket<'_>, ProtocolError> {
             if header.message_type == MessageType::GeneralReject {
                 return Err(ProtocolError::BadHeaderFormat);
             }
-            let signal_octet = *packet.get(1).ok_or(ProtocolError::BadLength)?;
-            if signal_octet & 0xc0 != 0 {
-                return Err(ProtocolError::BadHeaderFormat);
-            }
-            let num = *packet.get(2).ok_or(ProtocolError::BadLength)?;
+            let num = *packet.get(1).ok_or(ProtocolError::BadLength)?;
             if num == 0 {
                 return Err(ProtocolError::BadLength);
+            }
+            let signal_octet = *packet.get(2).ok_or(ProtocolError::BadLength)?;
+            if signal_octet & 0xc0 != 0 {
+                return Err(ProtocolError::BadHeaderFormat);
             }
             Ok(SignalPacket {
                 transaction: header.transaction,
@@ -439,8 +440,8 @@ pub fn encode_start(
         return Err(ProtocolError::BadLength);
     }
     out[0] = header.encode();
-    out[1] = signal.as_raw();
-    out[2] = num_packets;
+    out[1] = num_packets;
+    out[2] = signal.as_raw();
     out[3..total].copy_from_slice(data);
     Ok(total)
 }
@@ -1002,18 +1003,18 @@ mod tests {
         let header = header(PacketType::Start, MessageType::Command);
         let len =
             encode_start(&mut buffer, header, SignalId::SetConfiguration, 1, &[1, 2]).unwrap();
-        assert_eq!(&buffer[..len], &[0x34, 0x03, 0x01, 1, 2]);
+        assert_eq!(&buffer[..len], &[0x34, 0x01, 0x03, 1, 2]);
         let decoded = decode(&buffer[..len]).unwrap();
         assert_eq!(decoded.num_packets, Some(1));
         assert_eq!(decoded.signal, Some(SignalId::SetConfiguration));
     }
 
     #[test]
-    fn start_packet_carries_the_signal_before_the_packet_count() {
+    fn start_packet_carries_the_packet_count_before_the_signal() {
         let mut buffer = [0u8; 16];
         let header = header(PacketType::Start, MessageType::Command);
         let len = encode_start(&mut buffer, header, SignalId::GetCapabilities, 3, &[1]).unwrap();
-        assert_eq!(&buffer[..len], &[0x34, 0x02, 0x03, 1]);
+        assert_eq!(&buffer[..len], &[0x34, 0x03, 0x02, 1]);
         let decoded = decode(&buffer[..len]).unwrap();
         assert_eq!(decoded.signal, Some(SignalId::GetCapabilities));
         assert_eq!(decoded.num_packets, Some(3));

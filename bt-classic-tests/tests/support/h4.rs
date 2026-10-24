@@ -267,8 +267,8 @@ mod tests {
         assert_eq!(u16::from_le_bytes([packet[3], packet[4]]), 4);
 
         let mut reader = H4Reader::new(io::Cursor::new(packet));
-        // HCI has no distinct "complete" packet-boundary value; a
-        // single-packet PDU uses the first-flushable value on the wire.
+        // HCI has no valid distinct packet-boundary value for an unfragmented
+        // PDU; `Complete` is written as the first-flushable value on the wire.
         assert_eq!(
             reader.next_packet().unwrap(),
             H4Packet::Acl {

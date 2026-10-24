@@ -422,6 +422,17 @@ impl PbName {
         }
     }
 
+    /// Returns the two flag bits used when encoding a header.
+    ///
+    /// `Complete` is a host-side convenience for an unfragmented PDU; it is
+    /// written as the first-flushable value because `0b11` was previously used.
+    pub const fn wire_bits(self) -> u8 {
+        match self {
+            Self::Complete => 0b10,
+            other => other.bits(),
+        }
+    }
+
     fn parse(value: &str) -> Option<Self> {
         Some(match value {
             "FirstNonFlushable" => Self::FirstNonFlushable,
@@ -1966,7 +1977,7 @@ impl Loader {
                 let data_len = required_u16(ctx, object, "data_len")?;
                 let packet = required_fixed::<4>(ctx, object, "packet")?;
 
-                let raw = handle | (u16::from(pb.bits()) << 12) | (u16::from(bc.bits()) << 14);
+                let raw = handle | (u16::from(pb.wire_bits()) << 12) | (u16::from(bc.bits()) << 14);
                 if u16::from_le_bytes([packet[0], packet[1]]) != raw {
                     return Err(ctx.err("header packet does not match handle/pb/bc"));
                 }
@@ -3431,10 +3442,10 @@ fn avdtp_packet_well_formed(packet: &[u8]) -> bool {
             if message_type == 1 {
                 true
             } else {
-                packet.len() >= 2 && packet[1] & 0x03 == 0
+                packet.len() >= 2 && packet[1] & 0xc0 == 0
             }
         }
-        1 => message_type != 1 && packet.len() >= 3 && packet[1] == 1 && packet[2] & 0x03 == 0,
+        1 => message_type != 1 && packet.len() >= 3 && packet[1] != 0 && packet[2] & 0xc0 == 0,
         _ => true,
     }
 }
@@ -3471,10 +3482,10 @@ fn validate_avdtp_packet(
                 if packet.len() < 2 {
                     return Err(ctx.err("single packet is shorter than its header"));
                 }
-                if packet[1] & 0x03 != 0 {
+                if packet[1] & 0xc0 != 0 {
                     return Err(ctx.err("reserved signal-identifier bits are set"));
                 }
-                let signal = packet[1] >> 2;
+                let signal = packet[1] & 0x3f;
                 if expect.signal != Some(signal) {
                     return Err(ctx.err("packet signal does not match `signal`"));
                 }
@@ -3493,10 +3504,10 @@ fn validate_avdtp_packet(
             if packet[1] != 1 {
                 return Err(ctx.err("start packet must announce one signal structure"));
             }
-            if packet[2] & 0x03 != 0 {
+            if packet[2] & 0xc0 != 0 {
                 return Err(ctx.err("reserved signal-identifier bits are set"));
             }
-            let signal = packet[2] >> 2;
+            let signal = packet[2] & 0x3f;
             if expect.signal != Some(signal) {
                 return Err(ctx.err("packet signal does not match `signal`"));
             }
