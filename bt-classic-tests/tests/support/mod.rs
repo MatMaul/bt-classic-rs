@@ -1,3 +1,4 @@
+pub mod ertm;
 pub mod fake_controller;
 pub mod h4;
 #[cfg(unix)]

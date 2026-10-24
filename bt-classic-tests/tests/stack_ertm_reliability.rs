@@ -1,17 +1,19 @@
 //! M7.3 ERTM reliability through the public stack API.
 //!
 //! These tests drive two sans-IO stacks over a simulated ACL link. They cover
-//! segmentation across ACL fragments, loss, duplication, reordering, window
-//! exhaustion, retransmission and monitor timers, the maximum-transmit limit,
-//! controller flush handling, and teardown.
+//! segmentation across ACL fragments, loss, duplication, reordering, FCS
+//! corruption, SREJ/REJ recovery, window exhaustion, retransmission and monitor
+//! timers, the maximum-transmit limit, sequence-number wrap, asymmetric
+//! negotiated parameters, SDU size boundaries, controller flush handling, and
+//! teardown.
 
 mod support;
 
 use bt_classic_core::{
     ChannelId, ChannelState, DefaultStack, Duration, ErtmCounters, ErtmParams, Event,
-    L2capChannelParams, L2capMode, PsmPolicy, Status, hci::codes::event_code,
+    L2capChannelParams, L2capMode, PbFlag, PsmPolicy, Status, hci::codes::event_code,
 };
-use support::stack::Pair;
+use support::{ertm, stack::Pair};
 
 const PSM: u16 = 0x1001;
 
@@ -88,9 +90,18 @@ fn params(
 }
 
 fn establish_pair(acl_mtu: u16, params: ErtmParams) -> (Pair, ChannelId, ChannelId) {
+    establish_pair_with(acl_mtu, params, params)
+}
+
+/// Establishes an ERTM pair with independent parameter sets on each side.
+fn establish_pair_with(
+    acl_mtu: u16,
+    a_params: ErtmParams,
+    b_params: ErtmParams,
+) -> (Pair, ChannelId, ChannelId) {
     let mut pair = Pair::new(acl_mtu);
     pair.b
-        .register_psm(PSM, PsmPolicy::accepting_ertm(672, params))
+        .register_psm(PSM, PsmPolicy::accepting_ertm(672, b_params))
         .unwrap();
     let cid_a = pair
         .a
@@ -98,7 +109,7 @@ fn establish_pair(acl_mtu: u16, params: ErtmParams) -> (Pair, ChannelId, Channel
             pair.now,
             pair.handle,
             PSM,
-            L2capChannelParams::enhanced_retransmission(672, params),
+            L2capChannelParams::enhanced_retransmission(672, a_params),
         )
         .unwrap();
     pair.pump();
@@ -114,8 +125,57 @@ fn establish_pair(acl_mtu: u16, params: ErtmParams) -> (Pair, ChannelId, Channel
     let info = pair.a.l2cap_channel(cid_a).unwrap();
     assert_eq!(info.state, ChannelState::Open);
     assert_eq!(info.mode, L2capMode::EnhancedRetransmission);
+    assert_eq!(info.ertm, Some(a_params));
+    assert_eq!(info.remote_ertm, Some(b_params));
 
     (pair, cid_a, cid_b)
+}
+
+type Packet = (bt_classic_core::ConnHandle, PbFlag, Vec<u8>);
+
+/// Polls every PDU the stack currently wants to send.
+fn poll_all(pair: &mut Pair, from_a: bool) -> Vec<Packet> {
+    let mut packets = Vec::new();
+    while let Some(packet) = pair.poll_pdu(from_a) {
+        packets.push(packet);
+    }
+    packets
+}
+
+/// Injects a complete L2CAP PDU as if it came from the peer.
+fn inject(pair: &mut Pair, from_a: bool, pdu: &[u8]) {
+    let now = pair.now;
+    let handle = pair.handle;
+    let stack = if from_a { &mut pair.b } else { &mut pair.a };
+    stack
+        .handle_acl_data(now, handle, PbFlag::Complete, pdu)
+        .unwrap();
+}
+
+/// Drains an SDU delivered on `cid` to the responder.
+fn received_on_b(pair: &mut Pair, cid: ChannelId) -> Option<Vec<u8>> {
+    drain(&mut pair.b)
+        .into_iter()
+        .find_map(|event| match event {
+            TestEvent::Data {
+                cid: event_cid,
+                data,
+            } if event_cid == cid => Some(data),
+            _ => None,
+        })
+}
+
+/// Drains an SDU delivered on `cid` to the initiator.
+fn received_on_a(pair: &mut Pair, cid: ChannelId) -> Option<Vec<u8>> {
+    drain(&mut pair.a)
+        .into_iter()
+        .find_map(|event| match event {
+            TestEvent::Data {
+                cid: event_cid,
+                data,
+            } if event_cid == cid => Some(data),
+            _ => None,
+        })
 }
 
 #[test]
@@ -541,4 +601,304 @@ fn basic_mode_counters_are_absent() {
     assert_eq!(info.ertm_counters, None);
     assert_eq!(pair.a.l2cap_ertm_counters(cid_a), None);
     assert_eq!(pair.a.l2cap_ertm_totals(), ErtmCounters::default());
+}
+
+#[test]
+fn corrupted_i_frame_is_dropped_and_recovered() {
+    let sdu = [0x5au8; 150];
+    let (mut pair, cid_a, cid_b) = establish_pair(1024, params(4, 64, 3, 200, 12_000));
+    pair.a.l2cap_send(cid_a, &sdu).unwrap();
+
+    let mut first = pair.poll_pdu(true).expect("no first frame");
+    ertm::corrupt_fcs(&mut first.2);
+    pair.deliver(true, first);
+
+    assert_eq!(
+        received_on_b(&mut pair, cid_b),
+        None,
+        "corrupt SDU delivered"
+    );
+    assert_eq!(
+        pair.b.l2cap_ertm_counters(cid_b).unwrap().fcs_errors,
+        1,
+        "the FCS error was not counted"
+    );
+    assert!(
+        pair.poll_pdu(false).is_none(),
+        "the receiver acknowledged a corrupt frame"
+    );
+
+    // The retransmission timer recovers the dropped frame.
+    pair.now = pair.now.wrapping_add(Duration::from_millis(250));
+    pair.a.handle_timeout(pair.now);
+    pair.pump();
+
+    assert_eq!(
+        received_on_b(&mut pair, cid_b).as_deref(),
+        Some(sdu.as_slice()),
+        "the retransmission did not recover the SDU"
+    );
+    assert!(
+        pair.a.l2cap_ertm_counters(cid_a).unwrap().retransmissions > 0,
+        "no retransmission was counted"
+    );
+    assert_eq!(pair.b.l2cap_ertm_counters(cid_b).unwrap().fcs_errors, 1);
+}
+
+#[test]
+fn corrupted_supervisory_frame_does_not_acknowledge() {
+    let sdu = [0x33u8; 40];
+    let (mut pair, cid_a, cid_b) = establish_pair(1024, params(4, 64, 3, 200, 12_000));
+    pair.a.l2cap_send(cid_a, &sdu).unwrap();
+
+    let frame = pair.poll_pdu(true).expect("no I-frame");
+    pair.deliver(true, frame);
+
+    // The receiver offers RR to acknowledge the SDU; corrupt it in flight.
+    let mut rr = pair.poll_pdu(false).expect("no RR");
+    assert!(ertm::is_supervisory(&rr.2));
+    ertm::corrupt_fcs(&mut rr.2);
+    pair.deliver(false, rr);
+
+    assert_eq!(
+        pair.a.l2cap_ertm_counters(cid_a).unwrap().fcs_errors,
+        1,
+        "the corrupt RR was not counted"
+    );
+    assert!(
+        !drain(&mut pair.a)
+            .iter()
+            .any(|event| matches!(event, TestEvent::TxReady { .. })),
+        "a corrupt RR acknowledged the SDU"
+    );
+
+    // The timer retransmits; the receiver discards the duplicate and acks.
+    pair.now = pair.now.wrapping_add(Duration::from_millis(250));
+    pair.a.handle_timeout(pair.now);
+    pair.pump();
+
+    assert!(
+        drain(&mut pair.a)
+            .iter()
+            .any(|event| matches!(event, TestEvent::TxReady { cid } if *cid == cid_a)),
+        "the SDU was never acknowledged after the corrupt RR"
+    );
+    let delivered: Vec<_> = drain(&mut pair.b)
+        .into_iter()
+        .filter_map(|event| match event {
+            TestEvent::Data { cid, data } if cid == cid_b => Some(data),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(delivered, vec![sdu.to_vec()], "duplicate SDU delivered");
+}
+
+#[test]
+fn srej_is_emitted_for_a_gap_and_retransmits_from_the_requested_sequence() {
+    let sdu: Vec<u8> = (0..300).map(|value| value as u8).collect();
+    let (mut pair, cid_a, cid_b) = establish_pair(1024, params(8, 64, 3, 200, 12_000));
+    pair.a.l2cap_send(cid_a, &sdu).unwrap();
+
+    let frames = poll_all(&mut pair, true);
+    assert_eq!(frames.len(), 5, "expected five I-frames");
+
+    // Deliver the first frame and everything after the gap.
+    pair.deliver(true, frames[0].clone());
+    for frame in &frames[2..] {
+        pair.deliver(true, frame.clone());
+    }
+
+    let srej = pair.poll_pdu(false).expect("no supervisory frame");
+    assert_eq!(
+        ertm::supervisory_function(&srej.2),
+        Some(ertm::Supervisory::Srej),
+        "the receiver did not request the missing sequence"
+    );
+    assert_eq!(ertm::req_seq(&srej.2), 1);
+
+    pair.deliver(false, srej);
+    let retransmission = pair.poll_pdu(true).expect("no retransmission");
+    assert!(!ertm::is_supervisory(&retransmission.2));
+    assert_eq!(
+        ertm::tx_seq(&retransmission.2),
+        1,
+        "selective retransmission did not start at the rejected sequence"
+    );
+    pair.deliver(true, retransmission);
+    pair.pump();
+
+    assert_eq!(
+        received_on_b(&mut pair, cid_b).as_deref(),
+        Some(sdu.as_slice()),
+        "the SREJ recovery did not reassemble the SDU"
+    );
+    assert_eq!(
+        pair.a.l2cap_ertm_counters(cid_a).unwrap().retransmissions,
+        4,
+        "expected each discarded frame to be retransmitted once"
+    );
+}
+
+#[test]
+fn rej_restarts_transmission_from_the_requested_sequence() {
+    let sdu: Vec<u8> = (0..300).map(|value| value as u8).collect();
+    let (mut pair, cid_a, cid_b) = establish_pair(1024, params(8, 64, 3, 200, 12_000));
+    pair.a.l2cap_send(cid_a, &sdu).unwrap();
+
+    let frames = poll_all(&mut pair, true);
+    assert_eq!(frames.len(), 5, "expected five I-frames");
+
+    // Acknowledge the first two frames so the sender's base advances to 2.
+    for frame in &frames[..2] {
+        pair.deliver(true, frame.clone());
+    }
+    pair.pump();
+
+    // The peer asks for go-back-N from sequence 2.
+    let rej = ertm::s_frame(cid_a.raw(), ertm::Supervisory::Rej, 2, false, false, true);
+    inject(&mut pair, false, &rej);
+
+    let retransmission = pair.poll_pdu(true).expect("no retransmission");
+    assert_eq!(
+        ertm::tx_seq(&retransmission.2),
+        2,
+        "REJ did not restart transmission at the requested sequence"
+    );
+
+    pair.deliver(true, retransmission);
+    pair.pump();
+
+    assert_eq!(
+        received_on_b(&mut pair, cid_b).as_deref(),
+        Some(sdu.as_slice()),
+        "the REJ recovery did not reassemble the SDU"
+    );
+    assert_eq!(
+        pair.a.l2cap_ertm_counters(cid_a).unwrap().retransmissions,
+        3,
+        "expected go-back-N over the three outstanding frames"
+    );
+}
+
+#[test]
+fn sequence_numbers_wrap_after_sixty_four_frames() {
+    let (mut pair, cid_a, cid_b) = establish_pair(1024, params(8, 64, 3, 200, 12_000));
+    let mut received = Vec::new();
+
+    for index in 0..100u16 {
+        let payload = [index as u8, (index >> 8) as u8];
+        let mut attempts = 0;
+        loop {
+            match pair.a.l2cap_send(cid_a, &payload) {
+                Ok(()) => break,
+                Err(bt_classic_core::Error::WouldBlock) => {
+                    pair.pump();
+                    attempts += 1;
+                    assert!(attempts < 16, "transmit buffer never freed");
+                }
+                Err(error) => panic!("send failed: {error:?}"),
+            }
+        }
+        pair.pump();
+        if let Some(data) = received_on_b(&mut pair, cid_b) {
+            received.push(data);
+        }
+        // Consume TxReady and the other initiator events.
+        drain(&mut pair.a);
+    }
+
+    let expected: Vec<Vec<u8>> = (0..100u16)
+        .map(|index| vec![index as u8, (index >> 8) as u8])
+        .collect();
+    assert_eq!(
+        received, expected,
+        "SDUs were not delivered across the wrap"
+    );
+
+    let counters = pair.a.l2cap_ertm_counters(cid_a).unwrap();
+    assert_eq!(counters.retransmissions, 0);
+    assert_eq!(counters.sequence_errors, 0);
+}
+
+#[test]
+fn asymmetric_mps_and_window_are_applied_per_direction() {
+    // A receives 100-byte payloads; B receives 32-byte payloads. A may have two
+    // frames outstanding, while B may have eight.
+    let a_params = params(8, 32, 3, 200, 12_000);
+    let b_params = params(2, 100, 3, 200, 12_000);
+    let (mut pair, cid_a, cid_b) = establish_pair_with(1024, a_params, b_params);
+
+    let sdu: Vec<u8> = (0..250u8).collect();
+
+    // A segments at B's MPS and is bounded by B's window.
+    pair.a.l2cap_send(cid_a, &sdu).unwrap();
+    let frames = poll_all(&mut pair, true);
+    assert_eq!(frames.len(), 2, "the peer's TX window was not applied");
+    assert_eq!(ertm::information_len(&frames[0].2, true), 100);
+    assert_eq!(ertm::information_len(&frames[1].2, true), 100);
+    for frame in frames {
+        pair.deliver(true, frame);
+    }
+    pair.pump();
+    assert_eq!(
+        received_on_b(&mut pair, cid_b).as_deref(),
+        Some(sdu.as_slice()),
+        "the receiver's MPS was not used for segmentation"
+    );
+
+    // B segments at A's MPS, which is smaller than its own. Any supervisory
+    // frame queued from the previous transfer is delivered first.
+    pair.b.l2cap_send(cid_b, &sdu).unwrap();
+    let first = loop {
+        let packet = pair.poll_pdu(false).expect("no frame from B");
+        if !ertm::is_supervisory(&packet.2) {
+            break packet;
+        }
+        pair.deliver(false, packet);
+    };
+    assert_eq!(ertm::information_len(&first.2, true), 32);
+    pair.deliver(false, first);
+    pair.pump();
+    assert_eq!(
+        received_on_a(&mut pair, cid_a).as_deref(),
+        Some(sdu.as_slice()),
+        "the sender did not use the peer's MPS"
+    );
+}
+
+#[test]
+fn sdu_size_boundaries_are_handled() {
+    let (mut pair, cid_a, cid_b) = establish_pair(1024, params(8, 64, 3, 200, 12_000));
+
+    let cases: Vec<Vec<u8>> = vec![
+        Vec::new(),
+        vec![0x11; 64],  // exactly MPS
+        vec![0x22; 65],  // MPS + 1
+        vec![0x33; 672], // exactly MTU
+    ];
+    for case in &cases {
+        pair.a.l2cap_send(cid_a, case).unwrap();
+        pair.pump();
+        assert_eq!(
+            received_on_b(&mut pair, cid_b).as_deref(),
+            Some(case.as_slice()),
+            "failed for an SDU of {} octets",
+            case.len()
+        );
+        drain(&mut pair.a);
+    }
+
+    assert_eq!(
+        pair.a.l2cap_send(cid_a, &vec![0u8; 673]),
+        Err(bt_classic_core::Error::BufferTooSmall),
+        "an SDU larger than the MTU was accepted"
+    );
+
+    // The rejected send must not corrupt the channel.
+    pair.a.l2cap_send(cid_a, &[0x44; 10]).unwrap();
+    pair.pump();
+    assert_eq!(
+        received_on_b(&mut pair, cid_b).as_deref(),
+        Some([0x44u8; 10].as_slice())
+    );
 }

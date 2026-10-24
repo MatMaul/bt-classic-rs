@@ -549,20 +549,30 @@ fn media_transport_defaults_to_basic_mode() {
     );
 }
 
-#[test]
-fn media_transport_can_use_ertm() {
-    let avdtp = bt_classic_a2dp::avdtp::SessionConfig {
+fn ertm_session() -> bt_classic_a2dp::avdtp::SessionConfig {
+    bt_classic_a2dp::avdtp::SessionConfig {
         media_mode: L2capMode::EnhancedRetransmission,
         ..bt_classic_a2dp::avdtp::SessionConfig::default()
-    };
-    let source_config = SourceConfig {
-        avdtp,
-        ..SourceConfig::default()
-    };
-    let sink_config = SinkConfig {
-        avdtp,
-        ..SinkConfig::default()
-    };
+    }
+}
+
+fn ertm_configs() -> (SourceConfig, SinkConfig) {
+    let avdtp = ertm_session();
+    (
+        SourceConfig {
+            avdtp,
+            ..SourceConfig::default()
+        },
+        SinkConfig {
+            avdtp,
+            ..SinkConfig::default()
+        },
+    )
+}
+
+#[test]
+fn media_transport_can_use_ertm() {
+    let (source_config, sink_config) = ertm_configs();
     let mut harness = Harness::with_configs(source_config, sink_config);
     harness.setup();
 
@@ -574,6 +584,36 @@ fn media_transport_can_use_ertm() {
             .any(|channel| channel.psm == PSM && channel.mode == L2capMode::EnhancedRetransmission),
         "the media transport should use ERTM when configured"
     );
+}
+
+#[test]
+fn media_streams_over_ertm() {
+    let (source_config, sink_config) = ertm_configs();
+    let mut harness = Harness::with_configs(source_config, sink_config);
+    harness.setup();
+
+    assert!(
+        harness
+            .pair
+            .a
+            .l2cap_channels()
+            .any(|channel| channel.psm == PSM && channel.mode == L2capMode::EnhancedRetransmission),
+        "the media transport should use ERTM when configured"
+    );
+    assert!(
+        harness
+            .source_events
+            .iter()
+            .any(|event| matches!(event, A2dpEvent::Streaming { .. }))
+    );
+    assert!(
+        harness
+            .sink_events
+            .iter()
+            .any(|event| matches!(event, A2dpEvent::Streaming { .. }))
+    );
+
+    stream_pcm_and_validate(&mut harness);
 }
 
 #[test]
@@ -599,6 +639,11 @@ fn source_streams_to_sink_over_simulated_link() {
             .any(|event| matches!(event, A2dpEvent::Streaming { .. }))
     );
 
+    stream_pcm_and_validate(&mut harness);
+}
+
+/// Streams PCM through the harness and validates that the sink decoded it.
+fn stream_pcm_and_validate(harness: &mut Harness) {
     let input = stereo_sine(44_100);
     let mut cursor = 0;
     let mut decoded = Vec::new();
