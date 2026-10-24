@@ -7,7 +7,7 @@ use crate::config::{
 use crate::crc::Crc8;
 use crate::error::Error;
 use crate::tables::{
-    OFFSET_4, OFFSET_8, SYNTH_MATRIX_4, SYNTH_MATRIX_8, SYNTH_PROTO_4_M0, SYNTH_PROTO_4_M1,
+    OFFSET_4, OFFSET_8, SYNTH_MATRIX_4_T, SYNTH_MATRIX_8_T, SYNTH_PROTO_4_M0, SYNTH_PROTO_4_M1,
     SYNTH_PROTO_8_M0, SYNTH_PROTO_8_M1,
 };
 
@@ -268,6 +268,15 @@ impl Decoder {
         {
             let v = &mut self.v[ch];
             let offset = &mut self.offset[ch];
+            let source = &sample[blk][ch];
+            let mut acc = [0i32; 8];
+            for k in 0..4 {
+                let value = source[k];
+                let row = &SYNTH_MATRIX_4_T[k];
+                for i in 0..8 {
+                    acc[i] = acc[i].wrapping_add(row[i].wrapping_mul(value));
+                }
+            }
             for i in 0..8 {
                 if offset[i] == 0 {
                     offset[i] = 79;
@@ -277,52 +286,39 @@ impl Decoder {
                 } else {
                     offset[i] -= 1;
                 }
-
-                let mut acc = 0u32;
-                for k in 0..4 {
-                    acc = acc.wrapping_add(
-                        (SYNTH_MATRIX_4[i][k] as u32).wrapping_mul(sample[blk][ch][k] as u32),
-                    );
-                }
-                v[offset[i]] = (acc as i32) >> 15;
+                v[offset[i]] = acc[i] >> 15;
             }
 
+            let mut values = [0i16; 4];
             for i in 0..4 {
                 let k = (i + 4) & 0xF;
                 let idx = i * 5;
-                let mut acc = 0u32;
-                acc = acc
-                    .wrapping_add((v[offset[i]] as u32).wrapping_mul(SYNTH_PROTO_4_M0[idx] as u32));
-                acc = acc.wrapping_add(
-                    (v[offset[k] + 1] as u32).wrapping_mul(SYNTH_PROTO_4_M1[idx] as u32),
-                );
-                acc = acc.wrapping_add(
-                    (v[offset[i] + 2] as u32).wrapping_mul(SYNTH_PROTO_4_M0[idx + 1] as u32),
-                );
-                acc = acc.wrapping_add(
-                    (v[offset[k] + 3] as u32).wrapping_mul(SYNTH_PROTO_4_M1[idx + 1] as u32),
-                );
-                acc = acc.wrapping_add(
-                    (v[offset[i] + 4] as u32).wrapping_mul(SYNTH_PROTO_4_M0[idx + 2] as u32),
-                );
-                acc = acc.wrapping_add(
-                    (v[offset[k] + 5] as u32).wrapping_mul(SYNTH_PROTO_4_M1[idx + 2] as u32),
-                );
-                acc = acc.wrapping_add(
-                    (v[offset[i] + 6] as u32).wrapping_mul(SYNTH_PROTO_4_M0[idx + 3] as u32),
-                );
-                acc = acc.wrapping_add(
-                    (v[offset[k] + 7] as u32).wrapping_mul(SYNTH_PROTO_4_M1[idx + 3] as u32),
-                );
-                acc = acc.wrapping_add(
-                    (v[offset[i] + 8] as u32).wrapping_mul(SYNTH_PROTO_4_M0[idx + 4] as u32),
-                );
-                acc = acc.wrapping_add(
-                    (v[offset[k] + 9] as u32).wrapping_mul(SYNTH_PROTO_4_M1[idx + 4] as u32),
-                );
+                let a: &[i32; 10] = v[offset[i]..offset[i] + 10]
+                    .try_into()
+                    .expect("synthesis window is in bounds");
+                let b: &[i32; 10] = v[offset[k]..offset[k] + 10]
+                    .try_into()
+                    .expect("synthesis window is in bounds");
+                let mut acc0 = 0u32;
+                let mut acc1 = 0u32;
+                for j in 0..5 {
+                    acc0 = acc0.wrapping_add(
+                        (a[2 * j] as u32).wrapping_mul(SYNTH_PROTO_4_M0[idx + j] as u32),
+                    );
+                    acc1 = acc1.wrapping_add(
+                        (b[2 * j + 1] as u32).wrapping_mul(SYNTH_PROTO_4_M1[idx + j] as u32),
+                    );
+                }
+                let acc = acc0.wrapping_add(acc1);
                 let value = (acc as i32) >> 15;
-                out[(blk * 4 + i) * channels + ch] =
-                    value.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+                values[i] = value.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+            }
+            if channels == 1 {
+                out[blk * 4..blk * 4 + 4].copy_from_slice(&values);
+            } else {
+                for i in 0..4 {
+                    out[(blk * 4 + i) * channels + ch] = values[i];
+                }
             }
         }
     }
@@ -338,6 +334,15 @@ impl Decoder {
         {
             let v = &mut self.v[ch];
             let offset = &mut self.offset[ch];
+            let source = &sample[blk][ch];
+            let mut acc = [0i32; 16];
+            for k in 0..8 {
+                let value = source[k];
+                let row = &SYNTH_MATRIX_8_T[k];
+                for i in 0..16 {
+                    acc[i] = acc[i].wrapping_add(row[i].wrapping_mul(value));
+                }
+            }
             for i in 0..16 {
                 if offset[i] == 0 {
                     offset[i] = 159;
@@ -347,52 +352,39 @@ impl Decoder {
                 } else {
                     offset[i] -= 1;
                 }
-
-                let mut acc = 0u32;
-                for k in 0..8 {
-                    acc = acc.wrapping_add(
-                        (SYNTH_MATRIX_8[i][k] as u32).wrapping_mul(sample[blk][ch][k] as u32),
-                    );
-                }
-                v[offset[i]] = (acc as i32) >> 15;
+                v[offset[i]] = acc[i] >> 15;
             }
 
+            let mut values = [0i16; 8];
             for i in 0..8 {
                 let k = (i + 8) & 0xF;
                 let idx = i * 5;
-                let mut acc = 0u32;
-                acc = acc
-                    .wrapping_add((v[offset[i]] as u32).wrapping_mul(SYNTH_PROTO_8_M0[idx] as u32));
-                acc = acc.wrapping_add(
-                    (v[offset[k] + 1] as u32).wrapping_mul(SYNTH_PROTO_8_M1[idx] as u32),
-                );
-                acc = acc.wrapping_add(
-                    (v[offset[i] + 2] as u32).wrapping_mul(SYNTH_PROTO_8_M0[idx + 1] as u32),
-                );
-                acc = acc.wrapping_add(
-                    (v[offset[k] + 3] as u32).wrapping_mul(SYNTH_PROTO_8_M1[idx + 1] as u32),
-                );
-                acc = acc.wrapping_add(
-                    (v[offset[i] + 4] as u32).wrapping_mul(SYNTH_PROTO_8_M0[idx + 2] as u32),
-                );
-                acc = acc.wrapping_add(
-                    (v[offset[k] + 5] as u32).wrapping_mul(SYNTH_PROTO_8_M1[idx + 2] as u32),
-                );
-                acc = acc.wrapping_add(
-                    (v[offset[i] + 6] as u32).wrapping_mul(SYNTH_PROTO_8_M0[idx + 3] as u32),
-                );
-                acc = acc.wrapping_add(
-                    (v[offset[k] + 7] as u32).wrapping_mul(SYNTH_PROTO_8_M1[idx + 3] as u32),
-                );
-                acc = acc.wrapping_add(
-                    (v[offset[i] + 8] as u32).wrapping_mul(SYNTH_PROTO_8_M0[idx + 4] as u32),
-                );
-                acc = acc.wrapping_add(
-                    (v[offset[k] + 9] as u32).wrapping_mul(SYNTH_PROTO_8_M1[idx + 4] as u32),
-                );
+                let a: &[i32; 10] = v[offset[i]..offset[i] + 10]
+                    .try_into()
+                    .expect("synthesis window is in bounds");
+                let b: &[i32; 10] = v[offset[k]..offset[k] + 10]
+                    .try_into()
+                    .expect("synthesis window is in bounds");
+                let mut acc0 = 0u32;
+                let mut acc1 = 0u32;
+                for j in 0..5 {
+                    acc0 = acc0.wrapping_add(
+                        (a[2 * j] as u32).wrapping_mul(SYNTH_PROTO_8_M0[idx + j] as u32),
+                    );
+                    acc1 = acc1.wrapping_add(
+                        (b[2 * j + 1] as u32).wrapping_mul(SYNTH_PROTO_8_M1[idx + j] as u32),
+                    );
+                }
+                let acc = acc0.wrapping_add(acc1);
                 let value = (acc as i32) >> 15;
-                out[(blk * 8 + i) * channels + ch] =
-                    value.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+                values[i] = value.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+            }
+            if channels == 1 {
+                out[blk * 8..blk * 8 + 8].copy_from_slice(&values);
+            } else {
+                for i in 0..8 {
+                    out[(blk * 8 + i) * channels + ch] = values[i];
+                }
             }
         }
     }

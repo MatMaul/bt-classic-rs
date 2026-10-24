@@ -129,39 +129,59 @@ impl Encoder {
         crc.update_bits(header as u32, 8);
         crc.update_bits(bitpool as u32, 8);
 
+        let channels = self.config.channels();
+        let subbands = self.config.subbands.count();
+        let blocks = self.config.blocks.count();
+
         let mut writer = BitWriter::new(&mut out[4..]);
         if self.config.is_joint_stereo() {
-            writer.write(joint as u32, self.config.subbands.count() as u8)?;
-            crc.update_bits(joint as u32, self.config.subbands.count() as u8);
+            writer.write(joint as u32, subbands as u8)?;
+            crc.update_bits(joint as u32, subbands as u8);
         }
 
-        for ch in 0..self.config.channels() {
-            for sb in 0..self.config.subbands.count() {
+        for ch in 0..channels {
+            for sb in 0..subbands {
                 let scale_factor = self.scale_factor[ch][sb] as u32;
                 writer.write(scale_factor, 4)?;
                 crc.update_bits(scale_factor, 4);
             }
         }
 
-        for blk in 0..self.config.blocks.count() {
-            for ch in 0..self.config.channels() {
-                for sb in 0..self.config.subbands.count() {
-                    let bits = self.bits[ch][sb];
+        // The quantizer constants only depend on the bit allocation and the
+        // scale factors, so compute them once per subband instead of once per
+        // sample.
+        let mut levels = [[0u32; 8]; 2];
+        let mut deltas = [[0u32; 8]; 2];
+        let mut masks = [[0u32; 8]; 2];
+        for ch in 0..channels {
+            for sb in 0..subbands {
+                let bits = self.bits[ch][sb];
+                if bits == 0 {
+                    continue;
+                }
+                let scale_factor = self.scale_factor[ch][sb] as u32;
+                levels[ch][sb] = ((1u32 << bits) - 1) << (32 - (scale_factor + SCALE_OUT_BITS + 2));
+                deltas[ch][sb] = 1u32 << (scale_factor + SCALE_OUT_BITS + 1);
+                masks[ch][sb] = if bits >= 32 {
+                    u32::MAX
+                } else {
+                    (1u32 << bits) - 1
+                };
+            }
+        }
+
+        for blk in 0..blocks {
+            for ch in 0..channels {
+                let bits_row = &self.bits[ch];
+                let sample_row = &self.sample[blk][ch];
+                for sb in 0..subbands {
+                    let bits = bits_row[sb];
                     if bits == 0 {
                         continue;
                     }
-                    let scale_factor = self.scale_factor[ch][sb] as u32;
-                    let levels = ((1u32 << bits) - 1) << (32 - (scale_factor + SCALE_OUT_BITS + 2));
-                    let delta = 1u32 << (scale_factor + SCALE_OUT_BITS + 1);
-                    let sample = (delta.wrapping_add(self.sample[blk][ch][sb] as u32)) as u64;
-                    let quantized = ((levels as u64 * sample) >> 32) as u32;
-                    let mask = if bits >= 32 {
-                        u32::MAX
-                    } else {
-                        (1u32 << bits) - 1
-                    };
-
-                    writer.write(quantized & mask, bits as u8)?;
+                    let sample = deltas[ch][sb].wrapping_add(sample_row[sb] as u32) as u64;
+                    let quantized = ((levels[ch][sb] as u64 * sample) >> 32) as u32;
+                    writer.write(quantized & masks[ch][sb], bits as u8)?;
                 }
             }
         }
@@ -293,18 +313,8 @@ impl Encoder {
             Subbands::Four => {
                 for ch in 0..channels {
                     if per_block {
-                        let mut x = self.position as isize - 4 + (blocks * 4) as isize;
-                        let mut odd = self.analysis_odd;
-                        for blk in 0..blocks {
-                            let constants = if odd {
-                                &ANALYSIS_4_ODD
-                            } else {
-                                &ANALYSIS_4_EVEN
-                            };
-                            self.analyze_4(ch, x, blk, constants);
-                            odd = !odd;
-                            x -= 4;
-                        }
+                        let x = self.position as isize - 4 + (blocks * 4) as isize;
+                        self.analyze_blocks_4s(ch, x, blocks, self.analysis_odd);
                     } else {
                         let mut x = self.position as isize - 16 + (blocks * 4) as isize;
                         let mut blk = 0;
@@ -319,18 +329,8 @@ impl Encoder {
             Subbands::Eight => {
                 for ch in 0..channels {
                     if per_block {
-                        let mut x = self.position as isize - 8 + (blocks * 8) as isize;
-                        let mut odd = self.analysis_odd;
-                        for blk in 0..blocks {
-                            let constants = if odd {
-                                &ANALYSIS_8_ODD
-                            } else {
-                                &ANALYSIS_8_EVEN
-                            };
-                            self.analyze_8(ch, x, blk, constants);
-                            odd = !odd;
-                            x -= 8;
-                        }
+                        let x = self.position as isize - 8 + (blocks * 8) as isize;
+                        self.analyze_blocks_8s(ch, x, blocks, self.analysis_odd);
                     } else {
                         let mut x = self.position as isize - 32 + (blocks * 8) as isize;
                         let mut blk = 0;
@@ -345,6 +345,61 @@ impl Encoder {
         }
         if per_block && blocks % 2 != 0 {
             self.analysis_odd = !self.analysis_odd;
+        }
+    }
+
+    /// Analyzes one block at a time with statically selected constants.
+    ///
+    /// The starting parity is the only thing that varies at runtime, so the
+    /// branch is taken once per frame instead of once per block and the
+    /// constant tables stay visible to the optimizer.
+    fn analyze_blocks_4s(&mut self, ch: usize, mut x: isize, blocks: usize, start_odd: bool) {
+        let mut blk = 0;
+        if start_odd {
+            while blk + 2 <= blocks {
+                self.analyze_4(ch, x, blk, &ANALYSIS_4_ODD);
+                self.analyze_4(ch, x - 4, blk + 1, &ANALYSIS_4_EVEN);
+                x -= 8;
+                blk += 2;
+            }
+            if blk < blocks {
+                self.analyze_4(ch, x, blk, &ANALYSIS_4_ODD);
+            }
+        } else {
+            while blk + 2 <= blocks {
+                self.analyze_4(ch, x, blk, &ANALYSIS_4_EVEN);
+                self.analyze_4(ch, x - 4, blk + 1, &ANALYSIS_4_ODD);
+                x -= 8;
+                blk += 2;
+            }
+            if blk < blocks {
+                self.analyze_4(ch, x, blk, &ANALYSIS_4_EVEN);
+            }
+        }
+    }
+
+    fn analyze_blocks_8s(&mut self, ch: usize, mut x: isize, blocks: usize, start_odd: bool) {
+        let mut blk = 0;
+        if start_odd {
+            while blk + 2 <= blocks {
+                self.analyze_8(ch, x, blk, &ANALYSIS_8_ODD);
+                self.analyze_8(ch, x - 8, blk + 1, &ANALYSIS_8_EVEN);
+                x -= 16;
+                blk += 2;
+            }
+            if blk < blocks {
+                self.analyze_8(ch, x, blk, &ANALYSIS_8_ODD);
+            }
+        } else {
+            while blk + 2 <= blocks {
+                self.analyze_8(ch, x, blk, &ANALYSIS_8_EVEN);
+                self.analyze_8(ch, x - 8, blk + 1, &ANALYSIS_8_ODD);
+                x -= 16;
+                blk += 2;
+            }
+            if blk < blocks {
+                self.analyze_8(ch, x, blk, &ANALYSIS_8_EVEN);
+            }
         }
     }
 
@@ -363,85 +418,89 @@ impl Encoder {
     }
 
     fn analyze_4(&mut self, ch: usize, x: isize, blk: usize, constants: &[i16; 56]) {
+        // The caller guarantees that a full 40-sample analysis window is in
+        // bounds. Taking a fixed-size reference once removes the per-tap bounds
+        // checks and exposes the paired multiply-accumulate pattern to the
+        // auto-vectorizer.
+        let start = x as usize;
+        let window: &[i16; 40] = self.x[ch][start..start + 40]
+            .try_into()
+            .expect("analysis window is in bounds");
+
         let mut t1 = [1i32 << (16 - 1); 4];
-        let mut hop = 0;
-        while hop < 40 {
-            let mut i = 0;
-            while i < 8 {
-                let sample = self.x[ch][(x + hop as isize + i as isize) as usize] as i32;
-                t1[i >> 1] =
-                    t1[i >> 1].wrapping_add(sample.wrapping_mul(constants[hop + i] as i32));
-                i += 1;
+        for hop in (0..40).step_by(8) {
+            for j in 0..4 {
+                let pair = (window[hop + 2 * j] as i32)
+                    .wrapping_mul(constants[hop + 2 * j] as i32)
+                    .wrapping_add(
+                        (window[hop + 2 * j + 1] as i32)
+                            .wrapping_mul(constants[hop + 2 * j + 1] as i32),
+                    );
+                t1[j] = t1[j].wrapping_add(pair);
             }
-            hop += 8;
         }
 
         let mut t2 = [0i16; 4];
-        let mut i = 0;
-        while i < 4 {
+        for i in 0..4 {
             t2[i] = (t1[i] >> 16) as i16;
-            i += 1;
         }
 
         let mut out = [0i32; 4];
-        let mut i = 0;
-        while i < 2 {
-            let mut j = 0;
-            while j < 8 {
-                let value = t2[i * 2 + (j & 1)] as i32;
-                out[j >> 1] =
-                    out[j >> 1].wrapping_add(value.wrapping_mul(constants[40 + i * 8 + j] as i32));
-                j += 1;
+        for i in 0..2 {
+            let even = t2[i * 2] as i32;
+            let odd = t2[i * 2 + 1] as i32;
+            let base = 40 + i * 8;
+            for j in 0..4 {
+                let pair = even
+                    .wrapping_mul(constants[base + 2 * j] as i32)
+                    .wrapping_add(odd.wrapping_mul(constants[base + 2 * j + 1] as i32));
+                out[j] = out[j].wrapping_add(pair);
             }
-            i += 1;
         }
 
-        let mut i = 0;
-        while i < 4 {
-            self.sample[blk][ch][i] = out[i];
-            i += 1;
-        }
+        self.sample[blk][ch][..4].copy_from_slice(&out);
     }
 
     fn analyze_8(&mut self, ch: usize, x: isize, blk: usize, constants: &[i16; 144]) {
+        // See `analyze_4`: one fixed-size window reference, paired
+        // multiply-accumulates, no per-tap bounds checks.
+        let start = x as usize;
+        let window: &[i16; 80] = self.x[ch][start..start + 80]
+            .try_into()
+            .expect("analysis window is in bounds");
+
         let mut t1 = [1i32 << (16 - 1); 8];
-        let mut hop = 0;
-        while hop < 80 {
-            let mut i = 0;
-            while i < 16 {
-                let sample = self.x[ch][(x + hop as isize + i as isize) as usize] as i32;
-                t1[i >> 1] =
-                    t1[i >> 1].wrapping_add(sample.wrapping_mul(constants[hop + i] as i32));
-                i += 1;
+        for hop in (0..80).step_by(16) {
+            for j in 0..8 {
+                let pair = (window[hop + 2 * j] as i32)
+                    .wrapping_mul(constants[hop + 2 * j] as i32)
+                    .wrapping_add(
+                        (window[hop + 2 * j + 1] as i32)
+                            .wrapping_mul(constants[hop + 2 * j + 1] as i32),
+                    );
+                t1[j] = t1[j].wrapping_add(pair);
             }
-            hop += 16;
         }
 
         let mut t2 = [0i16; 8];
-        let mut i = 0;
-        while i < 8 {
+        for i in 0..8 {
             t2[i] = (t1[i] >> 16) as i16;
-            i += 1;
         }
 
         let mut out = [0i32; 8];
-        let mut i = 0;
-        while i < 4 {
-            let mut j = 0;
-            while j < 16 {
-                let value = t2[i * 2 + (j & 1)] as i32;
-                out[j >> 1] =
-                    out[j >> 1].wrapping_add(value.wrapping_mul(constants[80 + i * 16 + j] as i32));
-                j += 1;
+        for i in 0..4 {
+            let even = t2[i * 2] as i32;
+            let odd = t2[i * 2 + 1] as i32;
+            let base = 80 + i * 16;
+            for j in 0..8 {
+                let pair = even
+                    .wrapping_mul(constants[base + 2 * j] as i32)
+                    .wrapping_add(odd.wrapping_mul(constants[base + 2 * j + 1] as i32));
+                out[j] = out[j].wrapping_add(pair);
             }
-            i += 1;
         }
 
-        let mut i = 0;
-        while i < 8 {
-            self.sample[blk][ch][i] = out[i];
-            i += 1;
-        }
+        self.sample[blk][ch].copy_from_slice(&out);
     }
 
     fn calculate_scale_factors(&mut self) {
@@ -449,15 +508,17 @@ impl Encoder {
         let subbands = self.config.subbands.count();
         let blocks = self.config.blocks.count();
         for ch in 0..channels {
-            for sb in 0..subbands {
-                let mut x = 1u32 << SCALE_OUT_BITS;
-                for blk in 0..blocks {
-                    let value = self.sample[blk][ch][sb].unsigned_abs();
-                    if value != 0 {
-                        x |= value - 1;
-                    }
+            // Accumulate all subbands in one pass so the block loop exposes
+            // eight independent, branch-free maximum searches.
+            let mut x = [1u32 << SCALE_OUT_BITS; 8];
+            for blk in 0..blocks {
+                let sample = &self.sample[blk][ch];
+                for sb in 0..subbands {
+                    x[sb] |= sample[sb].unsigned_abs().saturating_sub(1);
                 }
-                let scale_factor = 31 - SCALE_OUT_BITS - x.leading_zeros();
+            }
+            for sb in 0..subbands {
+                let scale_factor = 31 - SCALE_OUT_BITS - x[sb].leading_zeros();
                 self.scale_factor[ch][sb] = clamp_scale_factor(scale_factor);
             }
         }
@@ -798,6 +859,7 @@ impl<'a> BitWriter<'a> {
         }
     }
 
+    #[inline]
     fn write(&mut self, value: u32, bits: u8) -> Result<(), Error> {
         let bits = bits as u32;
         debug_assert!(bits <= 32);

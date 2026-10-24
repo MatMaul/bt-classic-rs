@@ -110,6 +110,40 @@ pub(crate) const SYNTH_MATRIX_8: [[i32; 8]; 16] = [
     [-6812, 1598, 8034, 4551, -4552, -8035, -1599, 6811],
 ];
 
+/// Transposed [`SYNTH_MATRIX_4`].
+///
+/// The decoder applies the matrix to one block at a time. Storing it
+/// column-major turns that into eight independent accumulators and lets the
+/// inner loop auto-vectorize.
+pub(crate) const SYNTH_MATRIX_4_T: [[i32; 8]; 4] = {
+    let mut out = [[0i32; 8]; 4];
+    let mut i = 0;
+    while i < 8 {
+        let mut k = 0;
+        while k < 4 {
+            out[k][i] = SYNTH_MATRIX_4[i][k];
+            k += 1;
+        }
+        i += 1;
+    }
+    out
+};
+
+/// Transposed [`SYNTH_MATRIX_8`].
+pub(crate) const SYNTH_MATRIX_8_T: [[i32; 16]; 8] = {
+    let mut out = [[0i32; 16]; 8];
+    let mut i = 0;
+    while i < 16 {
+        let mut k = 0;
+        while k < 8 {
+            out[k][i] = SYNTH_MATRIX_8[i][k];
+            k += 1;
+        }
+        i += 1;
+    }
+    out
+};
+
 /// Loudness offsets for four subbands, indexed by sampling frequency.
 pub(crate) const OFFSET_4: [[i8; 4]; 4] =
     [[-1, 0, 0, 0], [-2, 0, 0, 1], [-2, 0, 0, 1], [-2, 0, 0, 1]];
