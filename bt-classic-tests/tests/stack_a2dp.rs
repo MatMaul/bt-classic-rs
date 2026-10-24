@@ -12,7 +12,7 @@ use bt_classic_core::{
 };
 use bt_classic_sbc::{
     AllocationMethod, BitpoolPolicy, Blocks, Capabilities, ChannelMode, Config as SbcConfig,
-    Preferences, SamplingFrequency, Subbands,
+    Encoder, MAX_FRAME_LEN, Preferences, SamplingFrequency, Subbands,
 };
 use support::stack::Pair;
 
@@ -435,6 +435,22 @@ impl Harness {
         }
     }
 
+    /// Sends an already-framed RTP packet from the source's media channel and
+    /// delivers it to the sink through the simulated L2CAP transport.
+    fn send_media(&mut self, packet: &[u8]) {
+        let cid = self
+            .source
+            .media_cid()
+            .expect("streaming source media channel");
+        self.pair
+            .a
+            .l2cap_send(cid, packet)
+            .expect("media packet fits the channel MTU");
+        self.pair.pump();
+        self.forward();
+        self.collect_events();
+    }
+
     fn drive(&mut self) {
         let mut idle = 0;
         for _ in 0..512 {
@@ -532,6 +548,42 @@ fn snr(reference: &[i16], decoded: &[i16]) -> f64 {
         return f64::INFINITY;
     }
     10.0 * (signal / noise).log10()
+}
+
+/// Encodes one silent SBC frame with the configuration negotiated by the
+/// running harness, so hand-built media packets decode on the peer.
+fn sbc_frame(harness: &Harness) -> Vec<u8> {
+    let config = harness.sink.codec().expect("stream is configured").sbc;
+    let mut encoder = Encoder::new(config).unwrap();
+    let pcm = vec![0i16; config.pcm_samples()];
+    let mut frame = [0u8; MAX_FRAME_LEN];
+    let len = encoder.encode(&pcm, &mut frame).unwrap();
+    frame[..len].to_vec()
+}
+
+/// Builds an RTP packet carrying `frame_count` copies of `frame`.
+fn media_packet(
+    sequence: u16,
+    timestamp: u32,
+    ssrc: u32,
+    payload_type: u8,
+    frame: &[u8],
+    frame_count: u8,
+) -> Vec<u8> {
+    let header = rtp::Header {
+        marker: false,
+        payload_type,
+        sequence,
+        timestamp,
+        ssrc,
+    };
+    let mut packet = vec![0u8; rtp::HEADER_LEN];
+    header.encode(&mut packet).unwrap();
+    packet.push(frame_count);
+    for _ in 0..frame_count {
+        packet.extend_from_slice(frame);
+    }
+    packet
 }
 
 #[test]
@@ -1095,4 +1147,364 @@ fn sink_reports_delay_to_the_source() {
             .iter()
             .any(|event| matches!(event, A2dpEvent::DelayReported { delay: 150, .. }))
     );
+}
+
+#[test]
+fn source_stamps_configured_rtp_identifiers() {
+    let source_config = SourceConfig {
+        payload_type: 0x60,
+        ssrc: 0x0bad_1234,
+        initial_sequence: 0x1234,
+        initial_timestamp: 0x0100_0000,
+        frames_per_packet: 3,
+        ..SourceConfig::default()
+    };
+    let sink_config = SinkConfig {
+        payload_type: 0x60,
+        ..SinkConfig::default()
+    };
+    let mut harness = Harness::with_configs(source_config, sink_config);
+    harness.setup();
+
+    assert_eq!(harness.source.sequence(), 0x1234);
+    assert_eq!(harness.source.timestamp(), 0x0100_0000);
+
+    let codec = harness.source.codec().unwrap().sbc;
+    harness.pair.now = harness.pair.now.wrapping_add(Duration::from_millis(10));
+    harness.source.handle_timeout(harness.pair.now);
+    let input = stereo_sine(codec.pcm_samples() * 2);
+    harness.source.write_pcm(&input).unwrap();
+
+    let (frame_count, header) = {
+        let media = harness.source.poll_media().expect("first RTP packet");
+        let packet = rtp::Packet::parse(media.data).expect("RTP packet parses");
+        let payload = rtp::MediaPayload::parse(packet.payload).expect("media payload parses");
+        (payload.frame_count, packet.header)
+    };
+
+    assert_eq!(header.payload_type, 0x60);
+    assert_eq!(header.ssrc, 0x0bad_1234);
+    assert_eq!(header.sequence, 0x1234);
+    assert_eq!(header.timestamp, 0x0100_0000);
+    assert_eq!(frame_count, 3);
+    assert_eq!(harness.source.sequence(), 0x1235);
+    assert_eq!(
+        harness.source.timestamp(),
+        0x0100_0000 + 3 * codec.pcm_frames() as u32
+    );
+}
+
+#[test]
+fn source_packet_limit_caps_frames_per_packet() {
+    let source_config = SourceConfig {
+        frames_per_packet: 8,
+        max_media_packet: 300,
+        ..SourceConfig::default()
+    };
+    let mut harness = Harness::with_configs(source_config, SinkConfig::default());
+    harness.setup();
+
+    let codec = harness.source.codec().unwrap().sbc;
+    let max_frames = (300 - rtp::HEADER_LEN - 1) / codec.frame_len();
+    assert!(
+        max_frames < 8,
+        "the packet limit must bind before frames_per_packet"
+    );
+
+    harness.pair.now = harness.pair.now.wrapping_add(Duration::from_millis(10));
+    harness.source.handle_timeout(harness.pair.now);
+    let input = stereo_sine(codec.pcm_samples() * 4);
+    harness.source.write_pcm(&input).unwrap();
+
+    let media = harness.source.poll_media().expect("first RTP packet");
+    assert!(media.data.len() <= 300, "packet exceeds max_media_packet");
+    let packet = rtp::Packet::parse(media.data).expect("RTP packet parses");
+    let payload = rtp::MediaPayload::parse(packet.payload).expect("media payload parses");
+    assert_eq!(payload.frame_count as usize, max_frames);
+}
+
+#[test]
+fn source_reports_pcm_overrun() {
+    let mut harness = Harness::new();
+    harness.setup();
+
+    let overflow = vec![0i16; bt_classic_a2dp::source::DEFAULT_PCM_SAMPLES + 808];
+    let written = harness.source.write_pcm(&overflow).unwrap();
+    assert_eq!(
+        written,
+        bt_classic_a2dp::source::DEFAULT_PCM_SAMPLES,
+        "the PCM ring accepts exactly its capacity"
+    );
+    harness.collect_events();
+
+    assert!(
+        harness
+            .source_events
+            .iter()
+            .any(|event| matches!(event, A2dpEvent::PcmOverrun { frames: 404, .. })),
+        "source did not report the dropped PCM: {:?}",
+        harness.source_events
+    );
+}
+
+#[test]
+fn sink_reports_pcm_overrun() {
+    let mut harness = Harness::new();
+    harness.setup();
+
+    let frame = sbc_frame(&harness);
+    // One 16x8 frame carries 256 interleaved samples and the ring holds 8192,
+    // so more than 32 packets fill the output. Keep each SDU below the MTU.
+    for sequence in 0..40u16 {
+        let packet = media_packet(
+            sequence,
+            u32::from(sequence) * 128,
+            0x1234_5678,
+            rtp::DEFAULT_PAYLOAD_TYPE,
+            &frame,
+            1,
+        );
+        harness.send_media(&packet);
+    }
+
+    let stats = harness.sink.stats();
+    assert_eq!(stats.received, 40);
+    assert!(stats.overruns > 0, "no overrun was counted: {stats:?}");
+    assert!(
+        harness.sink_events.iter().any(|event| matches!(
+            event,
+            A2dpEvent::PcmOverrun { frames, .. } if *frames > 0
+        )),
+        "sink did not report the overrun: {:?}",
+        harness.sink_events
+    );
+}
+
+#[test]
+fn sink_reports_rtp_loss_and_reordering() {
+    let mut harness = Harness::new();
+    harness.setup();
+
+    let frame = sbc_frame(&harness);
+    harness.send_media(&media_packet(
+        10,
+        0,
+        0x1234_5678,
+        rtp::DEFAULT_PAYLOAD_TYPE,
+        &frame,
+        1,
+    ));
+    // A forward jump of two sequences skips one frame.
+    harness.send_media(&media_packet(
+        12,
+        256,
+        0x1234_5678,
+        rtp::DEFAULT_PAYLOAD_TYPE,
+        &frame,
+        1,
+    ));
+    // The skipped packet then arrives within the jitter window.
+    harness.send_media(&media_packet(
+        11,
+        256,
+        0x1234_5678,
+        rtp::DEFAULT_PAYLOAD_TYPE,
+        &frame,
+        1,
+    ));
+
+    let stats = harness.sink.stats();
+    assert_eq!(stats.received, 3);
+    assert_eq!(stats.lost, 1);
+    assert_eq!(stats.reordered, 1);
+    assert_eq!(stats.late, 0);
+    assert!(
+        harness
+            .sink_events
+            .iter()
+            .any(|event| matches!(event, A2dpEvent::RtpLoss { lost: 1, .. })),
+        "sink did not report the sequence gap: {:?}",
+        harness.sink_events
+    );
+}
+
+#[test]
+fn sink_jitter_target_drops_late_packets() {
+    let tight_config = SinkConfig {
+        jitter_target: 64,
+        ..SinkConfig::default()
+    };
+    let mut tight = Harness::with_configs(SourceConfig::default(), tight_config);
+    tight.setup();
+
+    let frame = sbc_frame(&tight);
+    tight.send_media(&media_packet(
+        1,
+        0,
+        0x1234_5678,
+        rtp::DEFAULT_PAYLOAD_TYPE,
+        &frame,
+        1,
+    ));
+    tight.send_media(&media_packet(
+        2,
+        128,
+        0x1234_5678,
+        rtp::DEFAULT_PAYLOAD_TYPE,
+        &frame,
+        1,
+    ));
+    // 64 samples behind the newest timestamp exceeds the configured window.
+    tight.send_media(&media_packet(
+        3,
+        64,
+        0x1234_5678,
+        rtp::DEFAULT_PAYLOAD_TYPE,
+        &frame,
+        1,
+    ));
+
+    let tight_stats = tight.sink.stats();
+    assert_eq!(tight_stats.received, 2);
+    assert_eq!(tight_stats.late, 1);
+
+    // The same packet is inside the default 1024-unit window.
+    let mut relaxed = Harness::new();
+    relaxed.setup();
+    let frame = sbc_frame(&relaxed);
+    for (sequence, timestamp) in [(1, 0), (2, 128), (3, 64)] {
+        relaxed.send_media(&media_packet(
+            sequence,
+            timestamp,
+            0x1234_5678,
+            rtp::DEFAULT_PAYLOAD_TYPE,
+            &frame,
+            1,
+        ));
+    }
+
+    let relaxed_stats = relaxed.sink.stats();
+    assert_eq!(relaxed_stats.received, 3);
+    assert_eq!(relaxed_stats.late, 0);
+}
+
+#[test]
+fn sink_counts_malformed_rtp_and_sbc_packets() {
+    let mut harness = Harness::new();
+    harness.setup();
+
+    let frame = sbc_frame(&harness);
+    let ssrc = 0x1234_5678;
+    let payload_type = rtp::DEFAULT_PAYLOAD_TYPE;
+
+    // The first media packet validates the channel; subsequent malformed
+    // packets exercise the profile's own parsing without tearing down AVDTP.
+    harness.send_media(&media_packet(1, 0, ssrc, payload_type, &frame, 1));
+    assert_eq!(harness.sink.stats().received, 1);
+
+    // Truncated fixed header.
+    harness.send_media(&[0x80, 0x60, 0x00]);
+
+    // Unsupported RTP version (1).
+    let mut bad_version = media_packet(2, 128, ssrc, payload_type, &frame, 1);
+    bad_version[0] = 0x40;
+    harness.send_media(&bad_version);
+
+    // Payload type that was not negotiated.
+    harness.send_media(&media_packet(3, 256, ssrc, payload_type + 1, &frame, 1));
+
+    // A zero frame count is not a valid A2DP media payload.
+    let mut zero_frames = media_packet(4, 384, ssrc, payload_type, &frame, 1);
+    zero_frames[rtp::HEADER_LEN] = 0;
+    zero_frames.truncate(rtp::HEADER_LEN + 1);
+    harness.send_media(&zero_frames);
+
+    // Header without a media payload.
+    let mut no_payload = media_packet(5, 512, ssrc, payload_type, &frame, 1);
+    no_payload.truncate(rtp::HEADER_LEN);
+    harness.send_media(&no_payload);
+
+    // A frame whose SBC sync word is corrupted.
+    let mut bad_sbc = media_packet(6, 640, ssrc, payload_type, &frame, 1);
+    bad_sbc[rtp::HEADER_LEN + 1] = 0;
+    harness.send_media(&bad_sbc);
+
+    // Claims two frames but carries one.
+    let mut short_payload = media_packet(7, 768, ssrc, payload_type, &frame, 1);
+    short_payload[rtp::HEADER_LEN] = 2;
+    harness.send_media(&short_payload);
+
+    let stats = harness.sink.stats();
+    assert_eq!(stats.received, 1, "only the valid packet was decoded");
+    assert_eq!(stats.malformed, 7, "every malformed packet was counted");
+    assert_eq!(
+        harness.sink.state(),
+        bt_classic_a2dp::SinkState::Streaming,
+        "malformed media must not tear down the stream"
+    );
+}
+
+#[test]
+fn source_connect_direct_skips_sdp_discovery() {
+    let mut harness = Harness::new();
+    let handle = harness.pair.handle;
+    let now = harness.pair.now;
+    harness.sink.listen(now).unwrap();
+
+    harness
+        .source
+        .connect_direct(now, handle, support::stack::PEER_B)
+        .unwrap();
+    assert_eq!(
+        harness.source.state(),
+        bt_classic_a2dp::SourceState::Connecting,
+        "connect_direct must open AVDTP without an SDP pass"
+    );
+
+    harness.wait_for_streaming();
+    assert_eq!(
+        harness.source.state(),
+        bt_classic_a2dp::SourceState::Streaming
+    );
+    assert_eq!(harness.sink.state(), bt_classic_a2dp::SinkState::Streaming);
+}
+
+#[test]
+fn sink_connect_direct_skips_sdp_discovery() {
+    let mut harness = Harness::new();
+    let handle = harness.pair.handle;
+    let now = harness.pair.now;
+
+    harness
+        .sink
+        .connect_direct(now, handle, support::stack::PEER_A)
+        .unwrap();
+    assert_eq!(
+        harness.sink.state(),
+        bt_classic_a2dp::SinkState::Connecting,
+        "connect_direct must open AVDTP without an SDP pass"
+    );
+
+    harness.wait_for_streaming();
+    assert_eq!(
+        harness.source.state(),
+        bt_classic_a2dp::SourceState::Streaming
+    );
+    assert_eq!(harness.sink.state(), bt_classic_a2dp::SinkState::Streaming);
+}
+
+#[test]
+fn sink_disconnect_tears_down_the_session() {
+    let mut harness = Harness::new();
+    harness.setup();
+
+    harness.sink.disconnect(harness.pair.now).unwrap();
+    harness.drive();
+
+    assert_eq!(harness.sink.state(), bt_classic_a2dp::SinkState::Idle);
+    assert_eq!(harness.source.state(), bt_classic_a2dp::SourceState::Idle);
+    assert!(harness.sink.session().stream().is_none());
+    assert!(harness.source.session().stream().is_none());
+    assert!(harness.sink.media_cid().is_none());
+    assert!(harness.source.media_cid().is_none());
 }

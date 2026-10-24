@@ -424,6 +424,50 @@ fn get_all_capabilities_returns_the_endpoint_capabilities() {
 }
 
 #[test]
+fn media_flush_timeout_is_advertised_for_media_only() {
+    let config = SessionConfig {
+        media_flush_timeout: Some(150),
+        ..SessionConfig::default()
+    };
+    let mut pair = Pair::new(1024);
+    pair.a.register_psm(PSM, policy()).unwrap();
+    pair.b.register_psm(PSM, policy()).unwrap();
+    pair.pump();
+
+    let mut a = Session::new(config).unwrap();
+    let mut b = Session::new(config).unwrap();
+    a.add_local_sep(1, SepType::Source, MediaType::Audio, CAPS)
+        .unwrap();
+    b.add_local_sep(1, SepType::Sink, MediaType::Audio, CAPS)
+        .unwrap();
+
+    connect(&mut pair, &mut a, &mut b);
+    a.discover(pair.now).unwrap();
+    drive(&mut pair, &mut a, &mut b);
+    a.set_configuration(pair.now, 1, 1, CAPS).unwrap();
+    drive(&mut pair, &mut a, &mut b);
+    a.open(pair.now, 1).unwrap();
+    drive(&mut pair, &mut a, &mut b);
+
+    let signaling = a.signaling_cid().unwrap();
+    let media_a = a.media_cid().unwrap();
+    let media_b = b.media_cid().unwrap();
+    assert_eq!(
+        pair.a.l2cap_channel(signaling).unwrap().flush_timeout,
+        None,
+        "signaling stays Basic without the optional flush timeout"
+    );
+    assert_eq!(
+        pair.a.l2cap_channel(media_a).unwrap().flush_timeout,
+        Some(150)
+    );
+    assert_eq!(
+        pair.b.l2cap_channel(media_b).unwrap().flush_timeout,
+        Some(150)
+    );
+}
+
+#[test]
 fn inbound_setup_is_accepted_and_streams() {
     let (mut pair, mut a, mut b) = setup();
     connect(&mut pair, &mut a, &mut b);
