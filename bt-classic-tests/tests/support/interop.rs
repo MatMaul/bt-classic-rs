@@ -70,6 +70,9 @@ pub enum PeerScenario {
     /// Stream while advertising an oversized capability list, forcing AVDTP
     /// signaling fragmentation in both directions.
     Fragmented,
+    /// Advertise a 16-block/4-subband sink so the source must use 64 samples
+    /// per SBC frame instead of the common 128.
+    NarrowSink,
     /// Advertise an incompatible AAC endpoint before the SBC endpoint.
     MultiEndpoint,
     /// The peer source drives suspend, resume, and close against our sink.
@@ -85,6 +88,7 @@ impl PeerScenario {
             Self::Stream => "stream",
             Self::Lifecycle => "lifecycle",
             Self::Fragmented => "fragmented",
+            Self::NarrowSink => "narrow-sink",
             Self::MultiEndpoint => "multi-endpoint",
             Self::SourceLifecycle => "source-lifecycle",
             Self::Acceptor => "acceptor",

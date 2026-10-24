@@ -406,6 +406,24 @@ fn discover_configure_open_stream_and_close() {
 }
 
 #[test]
+fn get_all_capabilities_returns_the_endpoint_capabilities() {
+    let (mut pair, mut a, mut b) = setup();
+    connect(&mut pair, &mut a, &mut b);
+    a.discover(pair.now).unwrap();
+    drive(&mut pair, &mut a, &mut b);
+
+    a.get_all_capabilities(pair.now, 1).unwrap();
+    drive(&mut pair, &mut a, &mut b);
+
+    assert_eq!(a.remote_sep(1).unwrap().capabilities(), CAPS);
+    assert!(
+        drain_events(&mut a)
+            .iter()
+            .any(|event| matches!(event, Event::CapabilitiesReceived { seid: 1 }))
+    );
+}
+
+#[test]
 fn inbound_setup_is_accepted_and_streams() {
     let (mut pair, mut a, mut b) = setup();
     connect(&mut pair, &mut a, &mut b);
@@ -874,6 +892,7 @@ fn delay_reporting_is_sent_by_the_sink() {
     drive(&mut pair, &mut a, &mut b);
 
     b.report_delay(pair.now, 250).unwrap();
+    assert_eq!(b.report_delay(pair.now, 251), Err(Error::WouldBlock));
     drive(&mut pair, &mut a, &mut b);
     assert_eq!(a.last_delay(), 250);
     assert!(

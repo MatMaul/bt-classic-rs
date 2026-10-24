@@ -367,6 +367,15 @@ fn our_source_streams_to_a_btstack_sink() {
             > 0,
         "BTstack decoded no PCM samples"
     );
+    assert!(
+        outcome.bool("delay_sent").expect("delay_sent field"),
+        "BTstack sink did not send a delay report"
+    );
+    assert_eq!(
+        source.last_delay(),
+        1500,
+        "our source did not receive BTstack's delay report"
+    );
 }
 
 #[test]
@@ -523,10 +532,22 @@ fn our_sink_connects_to_a_btstack_source() {
     let mut events = Vec::new();
     let mut pcm = [0i16; 2048];
     let mut non_silent = 0u64;
+    let mut delay_sent = false;
     let deadline = StdInstant::now() + StdDuration::from_secs(20);
     while StdInstant::now() < deadline {
         let now = clock.now();
         pump_sink_recording(&mut link, &mut sink, now, &mut events).expect("pump sink");
+        if !delay_sent
+            && events
+                .iter()
+                .any(|event| matches!(event, A2dpEvent::Streaming { .. }))
+        {
+            match sink.report_delay(now, 1500) {
+                Ok(()) => delay_sent = true,
+                Err(bt_classic_a2dp::Error::WouldBlock) => {}
+                Err(error) => panic!("delay report failed: {error:?}"),
+            }
+        }
         let read = sink.read_pcm(&mut pcm);
         non_silent += pcm[..read].iter().filter(|sample| **sample != 0).count() as u64;
         if sink.stats().received >= PACKETS || link.is_closed() {
@@ -587,6 +608,14 @@ fn our_sink_connects_to_a_btstack_source() {
             .any(|event| matches!(event, A2dpEvent::Streaming { .. })),
         "sink saw no Streaming event: {events:?}"
     );
+    assert!(delay_sent, "our sink did not send a delay report");
+    assert!(
+        outcome
+            .bool("delay_received")
+            .expect("delay_received field"),
+        "BTstack source did not receive the delay report"
+    );
+    assert_eq!(outcome.u32("delay_100us").expect("delay_100us field"), 1500);
 }
 
 #[test]

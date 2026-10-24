@@ -341,6 +341,23 @@ def broad_sink_capabilities():
     )
 
 
+def narrow_sink_capabilities():
+    """A 16-block/4-subband sink, forcing 64 samples per SBC frame."""
+    return avdtp.MediaCodecCapabilities(
+        media_type=avdtp.MediaType.AUDIO,
+        media_codec_type=A2DP_SBC_CODEC_TYPE,
+        media_codec_information=SbcMediaCodecInformation(
+            sampling_frequency=SbcMediaCodecInformation.SamplingFrequency.SF_44100,
+            channel_mode=SbcMediaCodecInformation.ChannelMode.JOINT_STEREO,
+            block_length=SbcMediaCodecInformation.BlockLength.BL_16,
+            subbands=SbcMediaCodecInformation.Subbands.S_4,
+            allocation_method=SbcMediaCodecInformation.AllocationMethod.LOUDNESS,
+            minimum_bitpool_value=41,
+            maximum_bitpool_value=41,
+        ),
+    )
+
+
 def aac_sink_capabilities():
     """An AAC sink endpoint used to test endpoint selection."""
     return avdtp.MediaCodecCapabilities(
@@ -606,7 +623,12 @@ def serve_sink(peer_device: Device, args, result: Result):
             # The first endpoint is deliberately incompatible with the Rust
             # source, which must skip it and configure the SBC endpoint below.
             endpoints.append(server.add_sink(aac_sink_capabilities()))
-        sink = server.add_sink(broad_sink_capabilities())
+        capabilities = (
+            narrow_sink_capabilities()
+            if args.scenario == "narrow-sink"
+            else broad_sink_capabilities()
+        )
+        sink = server.add_sink(capabilities)
         if args.scenario == "fragmented":
             # A large capability makes GetCapabilities responses exceed the
             # peer's small L2CAP MTU, exercising AVDTP reassembly on our side.
@@ -881,7 +903,12 @@ async def async_main(args) -> int:
             deadline = time.monotonic() + args.duration
             while time.monotonic() < deadline:
                 if (
-                    args.scenario in ("stream", "fragmented", "multi-endpoint")
+                    args.scenario in (
+                        "stream",
+                        "fragmented",
+                        "narrow-sink",
+                        "multi-endpoint",
+                    )
                     and sink_state["packets"] >= args.packets
                 ):
                     break
@@ -905,7 +932,12 @@ async def async_main(args) -> int:
             if not sink_state["valid"]:
                 result.set("error", sink_state["error"])
             elif (
-                args.scenario in ("stream", "fragmented", "multi-endpoint")
+                args.scenario in (
+                    "stream",
+                    "fragmented",
+                    "narrow-sink",
+                    "multi-endpoint",
+                )
                 and sink_state["packets"] < args.packets
             ):
                 # The Rust side may have produced its last packet just as the
@@ -967,6 +999,7 @@ def parse_args(argv):
             "stream",
             "lifecycle",
             "fragmented",
+            "narrow-sink",
             "multi-endpoint",
             "source-lifecycle",
             "acceptor",

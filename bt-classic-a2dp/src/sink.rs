@@ -627,6 +627,18 @@ impl<const PCM_SAMPLES: usize> A2dpSink<PCM_SAMPLES> {
                 handle,
                 requirements,
             }),
+            avdtp::Event::Rejected {
+                signal: avdtp::SignalId::GetAllCapabilities,
+                error: _,
+            } => {
+                let Some(seid) = self.remote_seid else {
+                    self.fail(Error::UnexpectedState);
+                    return;
+                };
+                if let Err(error) = self.avdtp.get_capabilities(self.now, seid) {
+                    self.fail(error);
+                }
+            }
             avdtp::Event::Rejected { signal: _, error } => {
                 self.fail(Error::Rejected(error));
             }
@@ -664,7 +676,10 @@ impl<const PCM_SAMPLES: usize> A2dpSink<PCM_SAMPLES> {
         self.tried_seps |= 1u64 << seid;
         self.remote_seid = Some(seid);
         self.state = SinkState::Negotiating;
-        self.avdtp.get_capabilities(self.now, seid)
+        // GetCapabilities omits non-basic categories such as Delay Reporting.
+        // Ask for the complete list; older peers that reject GetAllCapabilities
+        // fall back to GetCapabilities below.
+        self.avdtp.get_all_capabilities(self.now, seid)
     }
 
     const fn sep_tried(&self, seid: u8) -> bool {
@@ -1220,5 +1235,40 @@ mod tests {
             small.poll_event(),
             Some(A2dpEvent::PcmOverrun { frames: 128, .. })
         ));
+    }
+
+    #[test]
+    fn receive_media_counts_reordered_packets() {
+        let frame = frame();
+        let mut sink = ready_sink::<8192>();
+
+        sink.receive_media(&packet(1, 0, &frame));
+        sink.receive_media(&packet(3, 256, &frame));
+        sink.receive_media(&packet(2, 128, &frame));
+
+        assert_eq!(sink.stats().received, 3);
+        assert_eq!(sink.stats().reordered, 1);
+        assert_eq!(sink.stats().late, 0);
+    }
+
+    #[test]
+    fn read_pcm_reports_underrun_while_streaming() {
+        let mut sink = ready_sink::<16>();
+        let mut out = [0i16; 16];
+
+        assert_eq!(sink.read_pcm(&mut out), 0);
+        assert!(matches!(
+            sink.poll_event(),
+            Some(A2dpEvent::PcmUnderrun { frames: 8, .. })
+        ));
+    }
+
+    #[test]
+    fn report_delay_without_a_stream_is_rejected() {
+        let mut sink = A2dpSink::<16>::new(SinkConfig::default()).unwrap();
+        assert_eq!(
+            sink.report_delay(Instant::ZERO, 10),
+            Err(Error::UnexpectedState)
+        );
     }
 }

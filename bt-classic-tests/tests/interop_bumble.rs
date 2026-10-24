@@ -409,6 +409,28 @@ fn our_source_streams_to_a_bumble_sink() {
 
 #[test]
 #[ignore = "requires Python and a pinned Bumble install; see bt-classic-tests/scripts/install-interop-bumble.sh"]
+fn our_source_streams_narrowband_to_a_bumble_sink() {
+    let (outcome, produced) = stream_our_source(PeerScenario::NarrowSink, SourceConfig::default());
+    outcome
+        .require_success()
+        .expect("Bumble narrowband sink should succeed");
+
+    assert_eq!(outcome.text("configured_codec"), Some("sbc"));
+    assert!(
+        outcome.bool("valid").expect("valid field"),
+        "Bumble rejected the narrowband RTP stream: {:?}",
+        outcome.text("error")
+    );
+    let received = outcome.u32("rtp_packets").expect("rtp_packets field");
+    assert!(
+        received >= PACKETS - 10,
+        "Bumble received {received} of {produced} produced packets"
+    );
+    assert!(produced >= PACKETS - 10, "source produced only {produced}");
+}
+
+#[test]
+#[ignore = "requires Python and a pinned Bumble install; see bt-classic-tests/scripts/install-interop-bumble.sh"]
 fn our_source_streams_to_an_encrypted_bumble_sink() {
     let clock = Clock::new();
     let mut peer = Peer::spawn_encrypted(PeerOptions {

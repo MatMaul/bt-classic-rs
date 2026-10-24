@@ -1,7 +1,7 @@
 //! Golden RTP and A2DP SDP vectors.
 
 use bt_classic_a2dp::{rtp, sdp};
-use bt_classic_core::{Uuid, Value, well_known};
+use bt_classic_core::{Uuid, Value, sdp::PROTOCOL_DESCRIPTOR_LIST, well_known};
 use bt_classic_test_vectors::{A2dpRole, RtpDecodeOutcome, load};
 
 #[test]
@@ -85,6 +85,43 @@ fn class_ids(record: &bt_classic_core::ServiceRecord) -> Vec<u16> {
             _ => None,
         })
         .collect()
+}
+
+#[test]
+fn encoded_protocol_parameters_keep_their_profile_widths() {
+    for record in [&sdp::AUDIO_SOURCE_RECORD, &sdp::AUDIO_SINK_RECORD] {
+        let protocol_descriptors = record
+            .attributes
+            .iter()
+            .find(|attribute| attribute.id == PROTOCOL_DESCRIPTOR_LIST)
+            .and_then(|attribute| match attribute.value {
+                Value::Sequence(values) => Some(values),
+                _ => None,
+            })
+            .expect("protocol descriptor list");
+
+        let Value::Sequence(l2cap) = protocol_descriptors[0] else {
+            panic!("L2CAP descriptor is not a sequence");
+        };
+        assert_eq!(l2cap[1].encoded_len(), 3, "L2CAP PSM is not a uint16");
+        let mut bytes = [0u8; 8];
+        let len = l2cap[1].encode(&mut bytes).unwrap();
+        assert_eq!(&bytes[..len], &[0x09, 0x00, 0x19]);
+
+        let Value::Sequence(avdtp) = protocol_descriptors[1] else {
+            panic!("AVDTP descriptor is not a sequence");
+        };
+        assert_eq!(avdtp[1].encoded_len(), 3, "AVDTP version is not a uint16");
+        let len = avdtp[1].encode(&mut bytes).unwrap();
+        assert_eq!(&bytes[..len], &[0x09, 0x01, 0x03]);
+
+        let features = record
+            .attributes
+            .iter()
+            .find(|attribute| attribute.id == sdp::SUPPORTED_FEATURES)
+            .expect("supported features");
+        assert_eq!(features.value.encoded_len(), 3, "features are not a uint16");
+    }
 }
 
 #[test]

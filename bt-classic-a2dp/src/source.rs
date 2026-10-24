@@ -732,6 +732,18 @@ impl<const PCM_SAMPLES: usize, const MEDIA_LEN: usize> A2dpSource<PCM_SAMPLES, M
                 handle,
                 requirements,
             }),
+            avdtp::Event::Rejected {
+                signal: avdtp::SignalId::GetAllCapabilities,
+                error: _,
+            } => {
+                let Some(seid) = self.remote_seid else {
+                    self.fail(Error::UnexpectedState);
+                    return;
+                };
+                if let Err(error) = self.avdtp.get_capabilities(self.now, seid) {
+                    self.fail(error);
+                }
+            }
             avdtp::Event::Rejected { signal: _, error } => {
                 self.fail(Error::Rejected(error));
             }
@@ -768,7 +780,10 @@ impl<const PCM_SAMPLES: usize, const MEDIA_LEN: usize> A2dpSource<PCM_SAMPLES, M
         self.tried_seps |= 1u64 << seid;
         self.remote_seid = Some(seid);
         self.state = SourceState::Negotiating;
-        self.avdtp.get_capabilities(self.now, seid)
+        // GetCapabilities omits non-basic categories such as Delay Reporting.
+        // Ask for the complete list; older peers that reject GetAllCapabilities
+        // fall back to GetCapabilities below.
+        self.avdtp.get_all_capabilities(self.now, seid)
     }
 
     const fn sep_tried(&self, seid: u8) -> bool {
@@ -933,6 +948,18 @@ mod tests {
         let mut source = A2dpSource::<8, 128>::new(SourceConfig::default()).unwrap();
         assert_eq!(source.write_pcm(&[1, 2, 3, 4]).unwrap(), 4);
         assert_eq!(source.write_pcm(&[5, 6, 7, 8, 9, 10]).unwrap(), 4);
+    }
+
+    #[test]
+    fn write_pcm_reports_overrun() {
+        let mut source = A2dpSource::<8, 128>::new(SourceConfig::default()).unwrap();
+        source.handle = Some(ConnHandle::new(1).unwrap());
+
+        assert_eq!(source.write_pcm(&[0i16; 20]).unwrap(), 8);
+        assert!(matches!(
+            source.poll_event(),
+            Some(A2dpEvent::PcmOverrun { frames: 6, .. })
+        ));
     }
 
     #[test]

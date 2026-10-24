@@ -76,6 +76,10 @@ static uint32_t rtp_packets;
 static uint32_t sbc_frames;
 static uint32_t decoded_samples;
 static uint32_t packets_sent;
+static bool delay_sent;
+static bool delay_received;
+static uint16_t delay_100us;
+static unsigned int delay_attempts;
 
 static bool have_last_rtp;
 static uint16_t last_sequence;
@@ -90,6 +94,7 @@ static btstack_timer_source_t finish_timer;
 static btstack_timer_source_t start_timer;
 static btstack_timer_source_t audio_timer;
 static btstack_timer_source_t lifecycle_timer;
+static btstack_timer_source_t delay_timer;
 
 static uint8_t sink_codec_capabilities[] = { 0xFF, 0xFF, 2, 53 };
 static uint8_t sink_codec_configuration[4];
@@ -187,6 +192,9 @@ static void write_result(void) {
     fprintf(output, "configured_codec=%s\n", configured ? "sbc" : "");
     fprintf(output, "streaming=%s\n", streaming ? "true" : "false");
     fprintf(output, "encrypted=%s\n", encrypted ? "true" : "false");
+    fprintf(output, "delay_sent=%s\n", delay_sent ? "true" : "false");
+    fprintf(output, "delay_received=%s\n", delay_received ? "true" : "false");
+    fprintf(output, "delay_100us=%u\n", delay_received ? delay_100us : 0);
     fprintf(output, "events=");
     for (unsigned int i = 0; i < event_count; i++) {
         fprintf(output, "%s%s", i == 0 ? "" : ",", events[i]);
@@ -350,6 +358,33 @@ static void sink_media_handler(uint8_t seid, uint8_t * packet, uint16_t size) {
     }
 }
 
+static void delay_timer_handler(btstack_timer_source_t * timer) {
+    if (!streaming) return;
+
+    uint8_t status = a2dp_sink_delay_report(a2dp_cid, local_seid, 1500);
+    if (status == ERROR_CODE_SUCCESS) {
+        delay_sent = true;
+        add_event("delay-report");
+        return;
+    }
+
+    if (status == ERROR_CODE_COMMAND_DISALLOWED && delay_attempts++ < 20) {
+        btstack_run_loop_set_timer(timer, 50);
+        btstack_run_loop_add_timer(timer);
+        return;
+    }
+
+    set_error("BTstack sink could not send a delay report");
+}
+
+static void schedule_delay_report(void) {
+    delay_attempts = 0;
+    btstack_run_loop_remove_timer(&delay_timer);
+    btstack_run_loop_set_timer_handler(&delay_timer, &delay_timer_handler);
+    btstack_run_loop_set_timer(&delay_timer, 50);
+    btstack_run_loop_add_timer(&delay_timer);
+}
+
 static void sink_packet_handler(uint8_t packet_type, uint16_t channel,
                                 uint8_t * packet, uint16_t size) {
     (void) channel;
@@ -379,6 +414,7 @@ static void sink_packet_handler(uint8_t packet_type, uint16_t channel,
         case A2DP_SUBEVENT_STREAM_STARTED:
             streaming = true;
             add_event("start");
+            schedule_delay_report();
             break;
 
         case A2DP_SUBEVENT_STREAM_SUSPENDED:
@@ -661,6 +697,12 @@ static void source_packet_handler(uint8_t packet_type, uint16_t channel,
 
         case A2DP_SUBEVENT_STREAMING_CAN_SEND_MEDIA_PACKET_NOW:
             send_media_packet();
+            break;
+
+        case A2DP_SUBEVENT_SIGNALING_DELAY_REPORT:
+            delay_received = true;
+            delay_100us = a2dp_subevent_signaling_delay_report_get_delay_100us(packet);
+            add_event("delay-report");
             break;
 
         case A2DP_SUBEVENT_STREAM_SUSPENDED:

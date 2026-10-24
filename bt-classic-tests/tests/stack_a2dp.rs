@@ -10,6 +10,10 @@ use bt_classic_core::{
     ErtmParams, Event as CoreEvent, Instant, L2capMode, L2capModeMask, PsmPolicy,
     SecurityRequirements, StackConfig, Status,
 };
+use bt_classic_sbc::{
+    AllocationMethod, BitpoolPolicy, Blocks, Capabilities, ChannelMode, Config as SbcConfig,
+    Preferences, SamplingFrequency, Subbands,
+};
 use support::stack::Pair;
 
 const PSM: u16 = 0x0019;
@@ -570,6 +574,42 @@ fn ertm_configs() -> (SourceConfig, SinkConfig) {
     )
 }
 
+fn narrow_sbc_config() -> SbcConfig {
+    SbcConfig {
+        frequency: SamplingFrequency::Hz44100,
+        channel_mode: ChannelMode::JointStereo,
+        blocks: Blocks::Sixteen,
+        subbands: Subbands::Four,
+        allocation: AllocationMethod::Loudness,
+        bitpool: 41,
+    }
+}
+
+fn narrow_configs() -> (SourceConfig, SinkConfig) {
+    let config = narrow_sbc_config();
+    let capabilities = Capabilities::from_config(config);
+    let preferences = Preferences {
+        frequency: config.frequency,
+        channel_mode: config.channel_mode,
+        blocks: config.blocks,
+        subbands: config.subbands,
+        allocation: config.allocation,
+        bitpool: BitpoolPolicy::Fixed(config.bitpool),
+    };
+    (
+        SourceConfig {
+            local_capabilities: capabilities,
+            preferences,
+            ..SourceConfig::default()
+        },
+        SinkConfig {
+            local_capabilities: capabilities,
+            preferences,
+            ..SinkConfig::default()
+        },
+    )
+}
+
 #[test]
 fn media_transport_can_use_ertm() {
     let (source_config, sink_config) = ertm_configs();
@@ -614,6 +654,94 @@ fn media_streams_over_ertm() {
     );
 
     stream_pcm_and_validate(&mut harness);
+}
+
+#[test]
+fn source_uses_narrowband_frame_timing() {
+    let (source_config, sink_config) = narrow_configs();
+    let mut harness = Harness::with_configs(source_config, sink_config);
+    harness.setup();
+
+    let expected = narrow_sbc_config();
+    assert_eq!(harness.source.codec().unwrap().sbc, expected);
+    assert_eq!(harness.sink.codec().unwrap().sbc, expected);
+
+    let input = stereo_sine(16_384);
+    let mut cursor = 0;
+    let mut previous: Option<(u32, u8)> = None;
+    let mut packets = 0u32;
+
+    for _ in 0..40 {
+        harness.pair.now = harness.pair.now.wrapping_add(Duration::from_millis(2));
+        harness.source.handle_timeout(harness.pair.now);
+        harness.sink.handle_timeout(harness.pair.now);
+        harness.forward();
+
+        // Roughly 2 ms of 44.1 kHz stereo audio per step.
+        let end = (cursor + 176).min(input.len());
+        cursor += harness.source.write_pcm(&input[cursor..end]).unwrap();
+
+        if let Some(media) = harness.source.poll_media() {
+            let packet = rtp::Packet::parse(media.data).expect("media packet parses");
+            let payload = rtp::MediaPayload::parse(packet.payload).expect("media payload parses");
+            if let Some((last_timestamp, last_frames)) = previous {
+                let step = packet.header.timestamp.wrapping_sub(last_timestamp);
+                assert_eq!(
+                    step,
+                    u32::from(last_frames) * expected.pcm_frames() as u32,
+                    "16x4 packets must advance by 64 samples per frame"
+                );
+            }
+            previous = Some((packet.header.timestamp, payload.frame_count));
+            packets += 1;
+        }
+
+        harness.apply_actions();
+        harness.pair.pump();
+        harness.forward();
+        harness.collect_events();
+    }
+
+    assert!(packets >= 2, "only produced {packets} RTP packets");
+}
+
+#[test]
+fn source_reports_pcm_underrun() {
+    let mut harness = Harness::new();
+    harness.setup();
+
+    harness.pair.now = harness.pair.now.wrapping_add(Duration::from_millis(50));
+    harness.source.handle_timeout(harness.pair.now);
+    assert!(harness.source.poll_media().is_none());
+    harness.collect_events();
+
+    assert!(
+        harness
+            .source_events
+            .iter()
+            .any(|event| matches!(event, A2dpEvent::PcmUnderrun { .. })),
+        "source did not report an underrun: {:?}",
+        harness.source_events
+    );
+}
+
+#[test]
+fn sink_reports_pcm_underrun() {
+    let mut harness = Harness::new();
+    harness.setup();
+
+    let mut pcm = [0i16; 16];
+    assert_eq!(harness.sink.read_pcm(&mut pcm), 0);
+    harness.collect_events();
+
+    assert!(
+        harness
+            .sink_events
+            .iter()
+            .any(|event| matches!(event, A2dpEvent::PcmUnderrun { .. })),
+        "sink did not report an underrun: {:?}",
+        harness.sink_events
+    );
 }
 
 #[test]
