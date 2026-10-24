@@ -657,11 +657,11 @@ impl<const PCM_SAMPLES: usize, const MEDIA_LEN: usize> A2dpSource<PCM_SAMPLES, M
                 }
             }
             avdtp::Event::Configured { .. } => {
-                if self.codec.is_none() {
-                    if let Err(error) = self.adopt_configuration() {
-                        self.fail(error);
-                        return;
-                    }
+                // This event also arrives after a peer-initiated Reconfigure, so
+                // always rebuild the encoder from the current configuration.
+                if let Err(error) = self.adopt_configuration() {
+                    self.fail(error);
+                    return;
                 }
                 let Some(codec) = self.codec else {
                     self.fail(Error::UnexpectedState);

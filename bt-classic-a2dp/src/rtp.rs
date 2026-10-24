@@ -157,9 +157,16 @@ pub struct MediaPayload<'a> {
 impl<'a> MediaPayload<'a> {
     /// Parses the payload of an A2DP RTP packet.
     pub fn parse(payload: &'a [u8]) -> Result<Self, RtpError> {
-        let Some((&frame_count, data)) = payload.split_first() else {
+        let Some((&header, data)) = payload.split_first() else {
             return Err(RtpError::Truncated);
         };
+        // Bit 7 is the fragmentation flag and bits 6..4 are reserved. This
+        // implementation does not reassemble fragmented SBC frames, so reject
+        // both before they can affect RTP ordering state.
+        if header & 0xF0 != 0 {
+            return Err(RtpError::BadPayload);
+        }
+        let frame_count = header & 0x0F;
         if frame_count == 0 {
             return Err(RtpError::BadPayload);
         }
@@ -256,5 +263,13 @@ mod tests {
 
         assert_eq!(MediaPayload::parse(&[]).unwrap_err(), RtpError::Truncated);
         assert_eq!(MediaPayload::parse(&[0]).unwrap_err(), RtpError::BadPayload);
+        assert_eq!(
+            MediaPayload::parse(&[0x80, 0x9c, 1, 2, 3]).unwrap_err(),
+            RtpError::BadPayload
+        );
+        assert_eq!(
+            MediaPayload::parse(&[0x10, 0x9c, 1, 2, 3]).unwrap_err(),
+            RtpError::BadPayload
+        );
     }
 }

@@ -52,11 +52,28 @@ Scenarios:
 
 - `stream`: stream until the requested number of RTP packets.
 - `lifecycle`: record Start/Suspend/Close from our source.
+- `source-lifecycle`: the BTstack source suspends, resumes, and closes the
+  stream against our sink.
+- `source-reconfigure`: the BTstack source suspends, reconfigures the sampling
+  frequency, resumes, and then disconnects.
+- `source-abort`: the BTstack source aborts the stream mid-flight.
 - `acceptor`: wait for our sink to discover, configure, and start the stream.
   This is the reverse-direction test: our sink drives SDP and AVDTP while the
   BTstack source accepts. The fixed-width 16-bit AVDTP PSM in our SDP record is
   what makes BTstack's SDP client accept the record; there is currently no
   BTstack-initiated peer scenario in the suite.
+- `multi-endpoint`: expose an incompatible AAC endpoint before the SBC endpoint
+  in either role, so our source and sink must discover past it.
+- `signaling`: a sink that accepts AVDTP transactions but expects no media. Our
+  side drives `GetAllCapabilities`, `GetConfiguration`, `Reconfigure`, and
+  `Abort` directly against BTstack's endpoint state machine.
+- `inject`: a passive source that sends a deterministic RTP/SBC script after
+  our sink starts the stream. The script mixes valid packets with reordered
+  packets, forward sequence/timestamp gaps, and malformed RTP headers, payload
+  types, SBC sync words, a fragmented SBC payload, a zero frame count, and
+  reserved payload-header bits. It lets the suite check the sink's `late`,
+  `reordered`, `lost`, `malformed`, and `overruns` counters and its
+  `RtpLoss`, `PcmOverrun`, and `PcmUnderrun` events against a live peer.
 
 `--role ertm` runs a raw L2CAP Enhanced Retransmission Mode server instead of
 an A2DP profile. It registers a private PSM, accepts our outbound ERTM channel,
@@ -66,11 +83,16 @@ L2CAP, so A2DP alone cannot exercise ERTM between the two stacks. The role
 reports `sdus_sent`, `bytes_sent`, `sdus_received`, `bytes_received`, and
 `valid` in its result file.
 
-Known ERTM finding: BTstack tests bit 3 (`0x08`) of the L2CAP
-extended-features mask for ERTM support, while the specification assigns ERTM
-to bit 0 (`0x01`). `bt-classic-core` advertises both bits (plus FCS at bit 2)
-and accepts the Extended Flow Specification option implied by bit 3, so
-BTstack accepts our mandatory-ERTM channel.
+Known Abort finding: BTstack sends an Abort Accept response even though the
+AVDTP specification describes Abort as unacknowledged. Our `Session` has
+already torn the stream down by then and treats the extra response as a
+benign `BadState` protocol event, so the live test confirms the teardown on
+both sides without requiring BTstack to change.
+
+Known GetConfiguration finding: BTstack returns only the configured capability
+bytes in a GetConfiguration Accept, with no SEIDs. That matches AVDTP 1.3 and
+Bumble; the live test pins the response shape so a regression cannot silently
+restore the older two-SEID body.
 
 ## Encryption
 

@@ -77,9 +77,21 @@ pub enum PeerScenario {
     MultiEndpoint,
     /// The peer source drives suspend, resume, and close against our sink.
     SourceLifecycle,
+    /// The peer source suspends, reconfigures the sampling frequency, and
+    /// resumes against our sink.
+    SourceReconfigure,
+    /// The peer source aborts the stream against our sink.
+    SourceAbort,
     /// The peer is a passive A2DP source that waits for our sink to initiate
     /// discovery, configuration, and streaming.
     Acceptor,
+    /// The peer is an A2DP sink that accepts AVDTP signaling transactions but
+    /// does not expect media. Our side drives GetConfiguration, Reconfigure, and
+    /// Abort directly.
+    Signaling,
+    /// The peer is a passive A2DP source that streams a deterministic script of
+    /// valid, reordered, lost, and malformed RTP/SBC packets.
+    Inject,
 }
 
 impl PeerScenario {
@@ -91,7 +103,11 @@ impl PeerScenario {
             Self::NarrowSink => "narrow-sink",
             Self::MultiEndpoint => "multi-endpoint",
             Self::SourceLifecycle => "source-lifecycle",
+            Self::SourceReconfigure => "source-reconfigure",
+            Self::SourceAbort => "source-abort",
             Self::Acceptor => "acceptor",
+            Self::Signaling => "signaling",
+            Self::Inject => "inject",
         }
     }
 }
@@ -701,6 +717,21 @@ pub fn connect_encrypted(
         .map_err(|error| format!("cannot page the peer: {error:?}"))?;
 
     let handle = wait_for_link(link, clock, timeout)?;
+    secure_link(link, clock, handle, timeout)?;
+    Ok(handle)
+}
+
+/// Authenticates and encrypts an already-established link.
+///
+/// SSP prompts are answered automatically. This is the application step the
+/// A2DP facades expect after they report `SecurityRequired`.
+pub fn secure_link(
+    link: &mut HciLink,
+    clock: &Clock,
+    handle: ConnHandle,
+    timeout: StdDuration,
+) -> Result<(), String> {
+    link.answer_security(true);
     link.stack
         .authenticate(clock.now(), handle)
         .map_err(|error| format!("cannot authenticate the link: {error:?}"))?;
@@ -715,8 +746,7 @@ pub fn connect_encrypted(
     link.stack
         .encrypt(clock.now(), handle, true)
         .map_err(|error| format!("cannot enable encryption: {error:?}"))?;
-    wait_for_security(link, clock, timeout, handle, SecurityProperty::Encrypted)?;
-    Ok(handle)
+    wait_for_security(link, clock, timeout, handle, SecurityProperty::Encrypted)
 }
 
 fn wait_for_link(

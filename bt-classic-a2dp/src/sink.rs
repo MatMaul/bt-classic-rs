@@ -546,11 +546,18 @@ impl<const PCM_SAMPLES: usize> A2dpSink<PCM_SAMPLES> {
                 }
             }
             avdtp::Event::Configured { .. } => {
-                if self.codec.is_none() {
-                    if let Err(error) = self.adopt_configuration() {
-                        self.fail(error);
-                        return;
-                    }
+                // This event also arrives after a peer-initiated Reconfigure, so
+                // always adopt the current stream configuration instead of only
+                // doing it on the first negotiation.
+                let previous = self.codec;
+                if let Err(error) = self.adopt_configuration() {
+                    self.fail(error);
+                    return;
+                }
+                if self.codec != previous {
+                    // Re-baseline RTP ordering and drop PCM decoded with the old
+                    // configuration.
+                    self.reset_reception();
                 }
                 let Some(codec) = self.codec else {
                     self.fail(Error::UnexpectedState);

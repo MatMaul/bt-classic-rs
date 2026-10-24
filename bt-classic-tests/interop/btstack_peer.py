@@ -487,7 +487,17 @@ def parse_args(argv):
     parser.add_argument("--role", choices=("sink", "source", "ertm"), required=True)
     parser.add_argument(
         "--scenario",
-        choices=("stream", "lifecycle", "source-lifecycle", "acceptor"),
+        choices=(
+            "stream",
+            "lifecycle",
+            "source-lifecycle",
+            "acceptor",
+            "signaling",
+            "inject",
+            "source-reconfigure",
+            "source-abort",
+            "multi-endpoint",
+        ),
         default="stream",
     )
     parser.add_argument("--rust-address", required=True)

@@ -1797,7 +1797,9 @@ impl Session {
                 return self.send_reject(transaction, SignalId::Reconfigure, error);
             }
         };
-        if !capabilities.contains_category(category::MEDIA_TRANSPORT) {
+        if !capabilities.contains_category(category::MEDIA_CODEC)
+            && !capabilities.contains_category(category::CONTENT_PROTECTION)
+        {
             return self.send_reject(
                 transaction,
                 SignalId::Reconfigure,
@@ -2120,7 +2122,7 @@ impl Session {
             };
             if self.remote_seps.push(RemoteSep::new(info)).is_err() {
                 self.remote_seps.clear();
-                return self.protocol_failure(ProtocolError::InvalidState);
+                return self.protocol_failure(ProtocolError::BadState);
             }
         }
         let count = self.remote_seps.len() as u8;

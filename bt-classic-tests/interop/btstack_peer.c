@@ -30,7 +30,7 @@
 #include "hci_transport_h4.h"
 
 #define MAX_EVENTS 16
-#define EVENT_NAME_MAX 16
+#define EVENT_NAME_MAX 32
 #define MAX_PACKETS 4096
 #define SBC_STORAGE_SIZE 1030
 #define MAX_SBC_FRAMES_PER_PACKET 15
@@ -46,6 +46,11 @@ typedef enum {
     PEER_SCENARIO_LIFECYCLE,
     PEER_SCENARIO_SOURCE_LIFECYCLE,
     PEER_SCENARIO_ACCEPTOR,
+    PEER_SCENARIO_SIGNALING,
+    PEER_SCENARIO_INJECT,
+    PEER_SCENARIO_SOURCE_RECONFIGURE,
+    PEER_SCENARIO_SOURCE_ABORT,
+    PEER_SCENARIO_MULTI_ENDPOINT,
 } peer_scenario_t;
 
 static peer_role_t role;
@@ -87,6 +92,22 @@ static uint32_t last_timestamp;
 static uint8_t last_frames;
 static uint8_t sbc_blocks = 16;
 static uint8_t sbc_subbands = 4;
+static uint8_t sbc_allocation = 0;
+static uint8_t sbc_channel_mode_value = AVDTP_CHANNEL_MODE_JOINT_STEREO;
+static uint8_t sbc_bitpool = 53;
+static bool reconfigured;
+static uint32_t reconfigure_sampling_frequency;
+
+// First and largest RTP header values observed by the sink. The Rust tests use
+// these to check the source-side configuration knobs.
+static bool have_first_rtp;
+static uint16_t first_sequence;
+static uint32_t first_timestamp;
+static uint32_t first_ssrc;
+static uint8_t first_payload_type;
+static uint8_t first_frames;
+static uint8_t max_frames_per_packet;
+static uint16_t max_rtp_size;
 
 static btstack_packet_callback_registration_t hci_event_callback_registration;
 static btstack_timer_source_t deadline_timer;
@@ -95,11 +116,17 @@ static btstack_timer_source_t start_timer;
 static btstack_timer_source_t audio_timer;
 static btstack_timer_source_t lifecycle_timer;
 static btstack_timer_source_t delay_timer;
+static btstack_timer_source_t inject_timer;
+static btstack_timer_source_t reconfigure_timer;
 
 static uint8_t sink_codec_capabilities[] = { 0xFF, 0xFF, 2, 53 };
 static uint8_t sink_codec_configuration[4];
 static uint8_t source_codec_capabilities[] = { 0xFF, 0xFF, 2, 53 };
 static uint8_t source_codec_configuration[4];
+// An AAC endpoint that the Rust side must skip while looking for SBC. The
+// bytes encode MPEG-4 AAC LC at 44.1 kHz stereo.
+static uint8_t aac_codec_capabilities[] = { 0x40, 0x01, 0x04, 0x00, 0xE2, 0x04 };
+static uint8_t aac_codec_configuration[6];
 static uint8_t sdp_service_buffer[200];
 
 static const btstack_sbc_decoder_t * sbc_decoder;
@@ -187,7 +214,13 @@ static void write_result(void) {
     fprintf(output, "scenario=%s\n",
             scenario == PEER_SCENARIO_STREAM ? "stream" :
             scenario == PEER_SCENARIO_LIFECYCLE ? "lifecycle" :
-            scenario == PEER_SCENARIO_SOURCE_LIFECYCLE ? "source-lifecycle" : "acceptor");
+            scenario == PEER_SCENARIO_SOURCE_LIFECYCLE ? "source-lifecycle" :
+            scenario == PEER_SCENARIO_ACCEPTOR ? "acceptor" :
+            scenario == PEER_SCENARIO_SIGNALING ? "signaling" :
+            scenario == PEER_SCENARIO_INJECT ? "inject" :
+            scenario == PEER_SCENARIO_SOURCE_RECONFIGURE ? "source-reconfigure" :
+            scenario == PEER_SCENARIO_MULTI_ENDPOINT ? "multi-endpoint" :
+            "source-abort");
     fprintf(output, "configured=%s\n", configured ? "true" : "false");
     fprintf(output, "configured_codec=%s\n", configured ? "sbc" : "");
     fprintf(output, "streaming=%s\n", streaming ? "true" : "false");
@@ -204,9 +237,21 @@ static void write_result(void) {
         fprintf(output, "rtp_packets=%" PRIu32 "\n", rtp_packets);
         fprintf(output, "sbc_frames=%" PRIu32 "\n", sbc_frames);
         fprintf(output, "decoded_samples=%" PRIu32 "\n", decoded_samples);
+        if (have_first_rtp) {
+            fprintf(output, "first_sequence=%u\n", first_sequence);
+            fprintf(output, "first_timestamp=%" PRIu32 "\n", first_timestamp);
+            fprintf(output, "first_ssrc=%" PRIu32 "\n", first_ssrc);
+            fprintf(output, "first_payload_type=%u\n", first_payload_type);
+            fprintf(output, "first_frames=%u\n", first_frames);
+            fprintf(output, "max_frames_per_packet=%u\n", max_frames_per_packet);
+            fprintf(output, "max_rtp_size=%u\n", max_rtp_size);
+        }
         fprintf(output, "valid=%s\n", valid ? "true" : "false");
     } else if (role == PEER_ROLE_SOURCE) {
         fprintf(output, "packets_sent=%" PRIu32 "\n", packets_sent);
+        fprintf(output, "reconfigured=%s\n", reconfigured ? "true" : "false");
+        fprintf(output, "reconfigure_sampling_frequency=%" PRIu32 "\n",
+                reconfigure_sampling_frequency);
     } else {
         fprintf(output, "ertm_channel_open=%s\n", ertm_channel_open ? "true" : "false");
         fprintf(output, "sdus_sent=%" PRIu32 "\n", ertm_sdus_sent);
@@ -249,12 +294,14 @@ static void deadline_handler(btstack_timer_source_t * timer) {
         finish(0);
         return;
     }
-    if (role == PEER_ROLE_SOURCE && packets_sent < target_packets) {
+    if (role == PEER_ROLE_SOURCE && packets_sent < target_packets &&
+        scenario != PEER_SCENARIO_SOURCE_ABORT) {
         snprintf(error_message, sizeof(error_message),
                  "source sent %" PRIu32 " of %" PRIu32 " packets",
                  packets_sent, target_packets);
     }
-    if (role == PEER_ROLE_SINK && rtp_packets < target_packets) {
+    if (role == PEER_ROLE_SINK && scenario != PEER_SCENARIO_SIGNALING &&
+        rtp_packets < target_packets) {
         snprintf(error_message, sizeof(error_message),
                  "sink received %" PRIu32 " of %" PRIu32 " packets",
                  rtp_packets, target_packets);
@@ -298,11 +345,6 @@ static void sink_media_handler(uint8_t seid, uint8_t * packet, uint16_t size) {
         if (rtp_packets >= target_packets) schedule_finish(300);
         return;
     }
-    if ((packet[1] & 0x7F) != 96) {
-        set_error("unexpected RTP payload type");
-        if (rtp_packets >= target_packets) schedule_finish(300);
-        return;
-    }
 
     uint16_t sequence = big_endian_read_16(packet, 2);
     uint32_t timestamp = big_endian_read_32(packet, 4);
@@ -324,6 +366,19 @@ static void sink_media_handler(uint8_t seid, uint8_t * packet, uint16_t size) {
         if (rtp_packets >= target_packets) schedule_finish(300);
         return;
     }
+
+    // The payload type is reported rather than rejected so the Rust tests can
+    // exercise a non-default RTP payload type against a live stack.
+    if (!have_first_rtp) {
+        have_first_rtp = true;
+        first_sequence = sequence;
+        first_timestamp = timestamp;
+        first_ssrc = big_endian_read_32(packet, 8);
+        first_payload_type = packet[1] & 0x7F;
+        first_frames = frames;
+    }
+    if (frames > max_frames_per_packet) max_frames_per_packet = frames;
+    if (size > max_rtp_size) max_rtp_size = size;
 
     if (have_last_rtp) {
         uint16_t expected_sequence = (uint16_t) (last_sequence + 1);
@@ -353,7 +408,9 @@ static void sink_media_handler(uint8_t seid, uint8_t * packet, uint16_t size) {
                                       (uint16_t) (size - 13));
     }
 
-    if (scenario == PEER_SCENARIO_STREAM && rtp_packets >= target_packets) {
+    if ((scenario == PEER_SCENARIO_STREAM ||
+         scenario == PEER_SCENARIO_MULTI_ENDPOINT) &&
+        rtp_packets >= target_packets) {
         schedule_finish(300);
     }
 }
@@ -393,6 +450,23 @@ static void sink_packet_handler(uint8_t packet_type, uint16_t channel,
     if (hci_event_packet_get_type(packet) != HCI_EVENT_A2DP_META) return;
 
     switch (hci_event_a2dp_meta_get_subevent_code(packet)) {
+        case A2DP_SUBEVENT_SIGNALING_CONNECTION_ESTABLISHED: {
+            if (scenario == PEER_SCENARIO_SIGNALING) {
+                // Keep the sink passive so the Rust test is the only side that
+                // drives AVDTP. BTstack starts its own SEP discovery for an
+                // incoming AVDTP channel unless the other role's config
+                // process is marked as the originator.
+                uint16_t cid =
+                    a2dp_subevent_signaling_connection_established_get_a2dp_cid(packet);
+                avdtp_connection_t * connection = avdtp_get_connection_for_avdtp_cid(cid);
+                if (connection != NULL) {
+                    connection->a2dp_source_config_process.outgoing_active = true;
+                }
+            }
+            add_event("signaling");
+            break;
+        }
+
         case A2DP_SUBEVENT_SIGNALING_MEDIA_CODEC_SBC_CONFIGURATION:
             configured = true;
             sbc_blocks = a2dp_subevent_signaling_media_codec_sbc_configuration_get_block_length(packet);
@@ -414,12 +488,23 @@ static void sink_packet_handler(uint8_t packet_type, uint16_t channel,
         case A2DP_SUBEVENT_STREAM_STARTED:
             streaming = true;
             add_event("start");
-            schedule_delay_report();
+            if (scenario != PEER_SCENARIO_SIGNALING) {
+                schedule_delay_report();
+            }
             break;
 
         case A2DP_SUBEVENT_STREAM_SUSPENDED:
             streaming = false;
             add_event("suspend");
+            break;
+
+        case A2DP_SUBEVENT_STREAM_RECONFIGURED:
+            add_event("reconfigure");
+            break;
+
+        case A2DP_SUBEVENT_STREAM_STOPPED:
+            streaming = false;
+            add_event("stream-stopped");
             break;
 
         case A2DP_SUBEVENT_STREAM_RELEASED:
@@ -432,7 +517,9 @@ static void sink_packet_handler(uint8_t packet_type, uint16_t channel,
 
         case A2DP_SUBEVENT_SIGNALING_CONNECTION_RELEASED:
             streaming = false;
-            if (scenario == PEER_SCENARIO_LIFECYCLE) {
+            add_event("signaling-close");
+            if (scenario == PEER_SCENARIO_LIFECYCLE ||
+                scenario == PEER_SCENARIO_SIGNALING) {
                 schedule_finish(300);
             }
             break;
@@ -449,6 +536,19 @@ static void sink_setup(void) {
 
     a2dp_sink_register_packet_handler(&sink_packet_handler);
     a2dp_sink_register_media_handler(&sink_media_handler);
+
+    if (scenario == PEER_SCENARIO_MULTI_ENDPOINT) {
+        // Expose an incompatible AAC endpoint first so the Rust source must
+        // walk past it before configuring the SBC endpoint below.
+        avdtp_stream_endpoint_t * aac = a2dp_sink_create_stream_endpoint(
+            AVDTP_AUDIO, AVDTP_CODEC_MPEG_2_4_AAC,
+            aac_codec_capabilities, sizeof(aac_codec_capabilities),
+            aac_codec_configuration, sizeof(aac_codec_configuration));
+        if (!aac) {
+            set_error("could not create the BTstack sink AAC endpoint");
+            finish(1);
+        }
+    }
 
     avdtp_stream_endpoint_t * endpoint = a2dp_sink_create_stream_endpoint(
         AVDTP_AUDIO, AVDTP_CODEC_SBC,
@@ -533,6 +633,30 @@ static void send_media_packet(void) {
         if (packets_sent >= target_packets) {
             btstack_run_loop_remove_timer(&audio_timer);
             schedule_finish(500);
+        }
+    } else if (scenario == PEER_SCENARIO_SOURCE_RECONFIGURE) {
+        if (source_phase == 0 && packets_sent >= target_packets / 2) {
+            source_phase = 1;
+            btstack_run_loop_remove_timer(&audio_timer);
+            a2dp_source_pause_stream(a2dp_cid, local_seid);
+        } else if (source_phase == 3 && packets_sent >= target_packets) {
+            source_phase = 4;
+            btstack_run_loop_remove_timer(&audio_timer);
+            a2dp_source_disconnect(a2dp_cid);
+            schedule_finish(500);
+        }
+    } else if (scenario == PEER_SCENARIO_SOURCE_ABORT) {
+        if (source_phase == 0 && packets_sent >= target_packets / 2) {
+            source_phase = 1;
+            btstack_run_loop_remove_timer(&audio_timer);
+            uint8_t abort_status = avdtp_abort_stream(a2dp_cid, local_seid);
+            if (abort_status == ERROR_CODE_SUCCESS) {
+                add_event("abort");
+                schedule_finish(800);
+            } else {
+                set_error("BTstack could not abort the stream");
+                schedule_finish(300);
+            }
         }
     } else if (packets_sent >= target_packets) {
         btstack_run_loop_remove_timer(&audio_timer);
@@ -622,6 +746,214 @@ static void resume_timer_handler(btstack_timer_source_t * timer) {
     }
 }
 
+static void reconfigure_timer_handler(btstack_timer_source_t * timer) {
+    (void) timer;
+    if (scenario != PEER_SCENARIO_SOURCE_RECONFIGURE || source_phase != 1) return;
+
+    uint8_t status =
+        a2dp_source_reconfigure_stream_sampling_frequency(a2dp_cid, 48000);
+    if (status == ERROR_CODE_SUCCESS) {
+        source_phase = 2;
+        add_event("reconfigure-request");
+        return;
+    }
+    set_error("BTstack could not start Reconfigure");
+    schedule_finish(300);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Deterministic media injection                                             */
+/* ------------------------------------------------------------------------- */
+
+// One packet in the injected script carries four SBC frames. With the 16-block
+// 4-subband sink configuration used by the Rust tests this is 256 PCM samples
+// per packet, so a short burst overflows the sink's PCM ring.
+#define INJECT_FRAMES 4
+#define INJECT_PACKET_SIZE 1024
+
+static uint8_t inject_packet[INJECT_PACKET_SIZE];
+
+static void inject_timer_handler(btstack_timer_source_t * timer);
+
+static uint16_t inject_build_packet(uint8_t * out, uint16_t sequence,
+                                    uint32_t timestamp, uint8_t payload_type,
+                                    bool bad_version, bool bad_sync,
+                                    uint16_t truncated, uint8_t payload_flags,
+                                    uint8_t frame_count) {
+    out[0] = bad_version ? 0x40 : 0x80;
+    out[1] = payload_type;
+    big_endian_store_16(out, 2, sequence);
+    big_endian_store_32(out, 4, timestamp);
+    big_endian_store_32(out, 8, 0x12345678u);
+    if (truncated != 0) {
+        return truncated;
+    }
+
+    out[12] = payload_flags | frame_count;
+    uint16_t offset = 13;
+    uint16_t frames_per_sbc = sbc_encoder->num_audio_frames(&sbc_encoder_context);
+    if (frames_per_sbc == 0 || frames_per_sbc > 256) return 0;
+
+    for (uint8_t index = 0; index < frame_count; index++) {
+        int16_t pcm[256 * 2];
+        btstack_audio_generator_generate(&sine_generator.base, pcm, frames_per_sbc);
+        sbc_encoder->encode_signed_16(&sbc_encoder_context, pcm, &out[offset]);
+        uint16_t frame_length = sbc_encoder->sbc_buffer_length(&sbc_encoder_context);
+        if (frame_length == 0 || offset + frame_length > INJECT_PACKET_SIZE) {
+            return 0;
+        }
+        offset += frame_length;
+    }
+
+    if (bad_sync) {
+        out[13] = 0x00;
+    }
+    return offset;
+}
+
+static void schedule_inject(void) {
+    btstack_run_loop_remove_timer(&inject_timer);
+    btstack_run_loop_set_timer_handler(&inject_timer, &inject_timer_handler);
+    btstack_run_loop_set_timer(&inject_timer, 1);
+    btstack_run_loop_add_timer(&inject_timer);
+}
+
+static void inject_timer_handler(btstack_timer_source_t * timer) {
+    (void) timer;
+
+    if (!streaming || !sbc_encoder) {
+        schedule_inject();
+        return;
+    }
+    if (packets_sent >= target_packets) {
+        schedule_finish(500);
+        return;
+    }
+
+    avdtp_stream_endpoint_t * endpoint = avdtp_get_stream_endpoint_for_seid(local_seid);
+    if (endpoint == NULL || endpoint->l2cap_media_cid == 0) {
+        schedule_inject();
+        return;
+    }
+
+    uint32_t span = (uint32_t) INJECT_FRAMES *
+                    sbc_encoder->num_audio_frames(&sbc_encoder_context);
+    uint16_t index = (uint16_t) packets_sent;
+    uint16_t sequence = index;
+    uint32_t timestamp = (uint32_t) index * span;
+    uint8_t payload_type = 96;
+    bool bad_version = false;
+    bool bad_sync = false;
+    uint16_t truncated = 0;
+    uint8_t payload_flags = 0;
+    uint8_t frame_count = INJECT_FRAMES;
+
+    switch (index) {
+        case 4:
+            bad_version = true;
+            sequence = 4;
+            timestamp = 4 * span;
+            break;
+        case 5:
+            payload_type = 97;
+            sequence = 4;
+            timestamp = 4 * span;
+            break;
+        case 6:
+            truncated = 8;
+            sequence = 4;
+            timestamp = 4 * span;
+            break;
+        case 7:
+            bad_sync = true;
+            sequence = 4;
+            timestamp = 4 * span;
+            break;
+        case 8:
+            sequence = 6;
+            timestamp = 6 * span;
+            break;
+        case 9:
+            sequence = 10;
+            timestamp = 10 * span;
+            break;
+        case 10:
+            // Deliberately precedes the packet with sequence 10.
+            sequence = 9;
+            timestamp = 9 * span;
+            break;
+        case 11:
+            sequence = 11;
+            timestamp = 11 * span;
+            break;
+        case 12:
+            // Fragmented SBC frames are not reassembled.
+            payload_flags = 0x80;
+            break;
+        case 13:
+            // A zero frame count is not a valid A2DP media payload.
+            frame_count = 0;
+            break;
+        case 14:
+            // Bits 6..4 of the payload header are reserved.
+            payload_flags = 0x10;
+            break;
+        case 16:
+            // Jump over sequence 16 so it can arrive reordered below.
+            sequence = 17;
+            timestamp = 17 * span;
+            break;
+        case 17:
+            // Reordered by one sequence number, still inside the jitter window.
+            sequence = 16;
+            timestamp = 16 * span;
+            break;
+        default:
+            break;
+    }
+
+    uint16_t length = inject_build_packet(inject_packet, sequence, timestamp,
+                                          payload_type, bad_version, bad_sync,
+                                          truncated, payload_flags, frame_count);
+    if (length == 0) {
+        set_error("could not build an injected media packet");
+        schedule_finish(300);
+        return;
+    }
+
+    uint8_t status = l2cap_send(endpoint->l2cap_media_cid, inject_packet, length);
+    if (status == ERROR_CODE_SUCCESS) {
+        packets_sent++;
+        if (packets_sent >= target_packets) {
+            schedule_finish(500);
+            return;
+        }
+        schedule_inject();
+        return;
+    }
+    if (status == BTSTACK_ACL_BUFFERS_FULL) {
+        // Retry the same packet without advancing the script.
+        btstack_run_loop_remove_timer(&inject_timer);
+        btstack_run_loop_set_timer_handler(&inject_timer, &inject_timer_handler);
+        btstack_run_loop_set_timer(&inject_timer, 5);
+        btstack_run_loop_add_timer(&inject_timer);
+        return;
+    }
+
+    set_error("BTstack could not send an injected media packet");
+    schedule_finish(300);
+}
+
+static void source_start_injection(void) {
+    if (sine_initialized) {
+        btstack_audio_generator_finalize(&sine_generator.base);
+    }
+    btstack_audio_generator_sine_init(&sine_generator, (uint16_t) source_sample_rate,
+                                      source_channels, 441);
+    sine_initialized = true;
+    schedule_inject();
+}
+
 static void source_packet_handler(uint8_t packet_type, uint16_t channel,
                                   uint8_t * packet, uint16_t size) {
     (void) channel;
@@ -659,6 +991,9 @@ static void source_packet_handler(uint8_t packet_type, uint16_t channel,
                 a2dp_subevent_signaling_media_codec_sbc_configuration_get_channel_mode(packet);
             uint8_t bitpool =
                 a2dp_subevent_signaling_media_codec_sbc_configuration_get_max_bitpool_value(packet);
+            sbc_allocation = allocation;
+            sbc_channel_mode_value = channel_mode;
+            sbc_bitpool = bitpool;
 
             sbc_encoder = btstack_sbc_encoder_bluedroid_init_instance(&sbc_encoder_context);
             uint8_t configure_status = sbc_encoder->configure(
@@ -683,8 +1018,11 @@ static void source_packet_handler(uint8_t packet_type, uint16_t channel,
             local_seid = a2dp_subevent_stream_established_get_local_seid(packet);
             stream_opened = true;
             add_event("establish");
-            // In the acceptor scenario the Rust sink drives Open and Start.
-            if (scenario != PEER_SCENARIO_ACCEPTOR) {
+            // In the acceptor, injection, and multi-endpoint scenarios the
+            // Rust sink drives Open and Start.
+            if (scenario != PEER_SCENARIO_ACCEPTOR &&
+                scenario != PEER_SCENARIO_INJECT &&
+                scenario != PEER_SCENARIO_MULTI_ENDPOINT) {
                 a2dp_source_start_stream(a2dp_cid, local_seid);
             }
             break;
@@ -692,7 +1030,11 @@ static void source_packet_handler(uint8_t packet_type, uint16_t channel,
         case A2DP_SUBEVENT_STREAM_STARTED:
             streaming = true;
             add_event("start");
-            source_start_audio();
+            if (scenario == PEER_SCENARIO_INJECT) {
+                source_start_injection();
+            } else {
+                source_start_audio();
+            }
             break;
 
         case A2DP_SUBEVENT_STREAMING_CAN_SEND_MEDIA_PACKET_NOW:
@@ -705,31 +1047,86 @@ static void source_packet_handler(uint8_t packet_type, uint16_t channel,
             add_event("delay-report");
             break;
 
+        case A2DP_SUBEVENT_STREAM_RECONFIGURED: {
+            uint8_t status = a2dp_subevent_stream_reconfigured_get_status(packet);
+            if (status != ERROR_CODE_SUCCESS) {
+                add_event("reconfigure-failed");
+                set_error("BTstack source Reconfigure failed");
+                schedule_finish(300);
+                break;
+            }
+            if (!sbc_encoder) {
+                set_error("BTstack source has no SBC encoder to reconfigure");
+                schedule_finish(300);
+                break;
+            }
+            source_sample_rate = 48000;
+            reconfigured = true;
+            reconfigure_sampling_frequency = 48000;
+            uint8_t configure_status = sbc_encoder->configure(
+                &sbc_encoder_context, SBC_MODE_STANDARD,
+                sbc_blocks, sbc_subbands,
+                (btstack_sbc_allocation_method_t) (sbc_allocation - 1),
+                (uint16_t) source_sample_rate, sbc_bitpool,
+                sbc_channel_mode(sbc_channel_mode_value));
+            if (configure_status != ERROR_CODE_SUCCESS) {
+                set_error("BTstack could not reconfigure the SBC encoder");
+                schedule_finish(300);
+                break;
+            }
+            add_event("reconfigure");
+            if (scenario == PEER_SCENARIO_SOURCE_RECONFIGURE && source_phase == 2) {
+                source_phase = 3;
+                a2dp_source_start_stream(a2dp_cid, local_seid);
+            }
+            break;
+        }
+
         case A2DP_SUBEVENT_STREAM_SUSPENDED:
             streaming = false;
             add_event("suspend");
             btstack_run_loop_remove_timer(&audio_timer);
+            btstack_run_loop_remove_timer(&inject_timer);
             if (scenario == PEER_SCENARIO_SOURCE_LIFECYCLE && source_phase == 1) {
                 btstack_run_loop_remove_timer(&lifecycle_timer);
                 btstack_run_loop_set_timer_handler(&lifecycle_timer, &resume_timer_handler);
                 btstack_run_loop_set_timer(&lifecycle_timer, 200);
                 btstack_run_loop_add_timer(&lifecycle_timer);
             }
+            if (scenario == PEER_SCENARIO_SOURCE_RECONFIGURE && source_phase == 1) {
+                btstack_run_loop_remove_timer(&reconfigure_timer);
+                btstack_run_loop_set_timer_handler(&reconfigure_timer,
+                                                   &reconfigure_timer_handler);
+                btstack_run_loop_set_timer(&reconfigure_timer, 200);
+                btstack_run_loop_add_timer(&reconfigure_timer);
+            }
+            break;
+
+        case A2DP_SUBEVENT_STREAM_STOPPED:
+            streaming = false;
+            add_event("stream-stopped");
+            btstack_run_loop_remove_timer(&audio_timer);
+            btstack_run_loop_remove_timer(&inject_timer);
+            schedule_finish(300);
             break;
 
         case A2DP_SUBEVENT_STREAM_RELEASED:
             streaming = false;
             add_event("close");
             btstack_run_loop_remove_timer(&audio_timer);
-            if (source_phase >= 2) {
+            btstack_run_loop_remove_timer(&inject_timer);
+            if (source_phase >= 2 || scenario == PEER_SCENARIO_INJECT) {
                 schedule_finish(300);
             }
             break;
 
         case A2DP_SUBEVENT_SIGNALING_CONNECTION_RELEASED:
             streaming = false;
+            add_event("signaling-close");
             btstack_run_loop_remove_timer(&audio_timer);
-            if (source_phase >= 2) {
+            btstack_run_loop_remove_timer(&inject_timer);
+            if (source_phase >= 2 || scenario == PEER_SCENARIO_ACCEPTOR ||
+                scenario == PEER_SCENARIO_INJECT) {
                 schedule_finish(300);
             }
             break;
@@ -745,6 +1142,19 @@ static void source_setup(void) {
     a2dp_source_init();
 
     a2dp_source_register_packet_handler(&source_packet_handler);
+
+    if (scenario == PEER_SCENARIO_MULTI_ENDPOINT) {
+        // Expose an incompatible AAC endpoint first so the Rust sink must walk
+        // past it before configuring the SBC endpoint below.
+        avdtp_stream_endpoint_t * aac = a2dp_source_create_stream_endpoint(
+            AVDTP_AUDIO, AVDTP_CODEC_MPEG_2_4_AAC,
+            aac_codec_capabilities, sizeof(aac_codec_capabilities),
+            aac_codec_configuration, sizeof(aac_codec_configuration));
+        if (!aac) {
+            set_error("could not create the BTstack source AAC endpoint");
+            finish(1);
+        }
+    }
 
     avdtp_stream_endpoint_t * endpoint = a2dp_source_create_stream_endpoint(
         AVDTP_AUDIO, AVDTP_CODEC_SBC,
@@ -930,7 +1340,8 @@ static void start_timer_handler(btstack_timer_source_t * timer) {
         btstack_run_loop_add_timer(timer);
         return;
     }
-    if (scenario == PEER_SCENARIO_ACCEPTOR) {
+    if (scenario == PEER_SCENARIO_ACCEPTOR || scenario == PEER_SCENARIO_INJECT ||
+        scenario == PEER_SCENARIO_MULTI_ENDPOINT) {
         // Wait for the Rust sink to discover and configure this source.
         return;
     }
@@ -1025,6 +1436,26 @@ static int parse_scenario(const char * value) {
     }
     if (strcmp(value, "acceptor") == 0) {
         scenario = PEER_SCENARIO_ACCEPTOR;
+        return 1;
+    }
+    if (strcmp(value, "signaling") == 0) {
+        scenario = PEER_SCENARIO_SIGNALING;
+        return 1;
+    }
+    if (strcmp(value, "inject") == 0) {
+        scenario = PEER_SCENARIO_INJECT;
+        return 1;
+    }
+    if (strcmp(value, "source-reconfigure") == 0) {
+        scenario = PEER_SCENARIO_SOURCE_RECONFIGURE;
+        return 1;
+    }
+    if (strcmp(value, "source-abort") == 0) {
+        scenario = PEER_SCENARIO_SOURCE_ABORT;
+        return 1;
+    }
+    if (strcmp(value, "multi-endpoint") == 0) {
+        scenario = PEER_SCENARIO_MULTI_ENDPOINT;
         return 1;
     }
     return 0;

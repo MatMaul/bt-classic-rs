@@ -229,10 +229,12 @@ pub enum ProtocolError {
     BadPayloadFormat,
     /// The signal identifier is not supported.
     NotSupportedCommand,
-    /// The signal is not valid on the current link.
-    InvalidState,
+    /// A capability is not valid in this context.
+    InvalidCapabilities,
     /// The signal is not valid for the current stream state.
     BadState,
+    /// A codec-specific error code from a media-codec reject.
+    CodecSpecific(u8),
 }
 
 impl ProtocolError {
@@ -247,8 +249,9 @@ impl ProtocolError {
             Self::BadServiceCategory => 0x17,
             Self::BadPayloadFormat => 0x18,
             Self::NotSupportedCommand => 0x19,
-            Self::InvalidState => 0x31,
-            Self::BadState => 0x32,
+            Self::InvalidCapabilities => 0x1A,
+            Self::BadState => 0x31,
+            Self::CodecSpecific(raw) => raw,
         }
     }
 
@@ -262,8 +265,9 @@ impl ProtocolError {
             0x17 => Self::BadServiceCategory,
             0x18 => Self::BadPayloadFormat,
             0x19 => Self::NotSupportedCommand,
-            0x31 => Self::InvalidState,
-            0x32 => Self::BadState,
+            0x1A => Self::InvalidCapabilities,
+            0x31 => Self::BadState,
+            0xC0..=0xE5 => Self::CodecSpecific(raw),
             _ => Self::BadHeaderFormat,
         }
     }
@@ -840,12 +844,34 @@ pub fn decode_body(
     data: &[u8],
 ) -> Result<Body<'_>, ProtocolError> {
     match message_type {
-        MessageType::GeneralReject | MessageType::Reject => {
+        MessageType::GeneralReject => {
             if data.len() != 1 {
                 return Err(ProtocolError::BadLength);
             }
             Ok(Body::Error(data[0]))
         }
+        MessageType::Reject => match signal {
+            SignalId::SetConfiguration | SignalId::Reconfigure => {
+                // Service Category (1) + Error Code (1).
+                if data.len() != 2 {
+                    return Err(ProtocolError::BadLength);
+                }
+                Ok(Body::Error(data[1]))
+            }
+            SignalId::Start | SignalId::Suspend => {
+                // ACP SEID (1) + Error Code (1).
+                if data.len() != 2 {
+                    return Err(ProtocolError::BadLength);
+                }
+                Ok(Body::Error(data[1]))
+            }
+            _ => {
+                if data.len() != 1 {
+                    return Err(ProtocolError::BadLength);
+                }
+                Ok(Body::Error(data[0]))
+            }
+        },
         MessageType::Command => match signal {
             SignalId::Discover => {
                 if !data.is_empty() {
@@ -1094,5 +1120,44 @@ mod tests {
             let len = encode_body(&mut buffer, body).unwrap();
             assert_eq!(len, body.encoded_len());
         }
+    }
+
+    #[test]
+    fn reject_bodies_are_signal_specific() {
+        assert_eq!(
+            decode_body(SignalId::GetCapabilities, MessageType::Reject, &[0x12]),
+            Ok(Body::Error(0x12))
+        );
+        assert_eq!(
+            decode_body(SignalId::Start, MessageType::Reject, &[0x04, 0x32]),
+            Ok(Body::Error(0x32))
+        );
+        assert_eq!(
+            decode_body(SignalId::Suspend, MessageType::Reject, &[0x04, 0x13]),
+            Ok(Body::Error(0x13))
+        );
+        assert_eq!(
+            decode_body(
+                SignalId::SetConfiguration,
+                MessageType::Reject,
+                &[category::MEDIA_CODEC, 0xC3]
+            ),
+            Ok(Body::Error(0xC3))
+        );
+        assert_eq!(
+            decode_body(SignalId::Reconfigure, MessageType::Reject, &[0, 0x32]),
+            Ok(Body::Error(0x32))
+        );
+        assert_eq!(
+            decode_body(SignalId::Start, MessageType::Reject, &[0x32]),
+            Err(ProtocolError::BadLength)
+        );
+    }
+
+    #[test]
+    fn codec_specific_errors_round_trip() {
+        let error = ProtocolError::from_raw(0xC3);
+        assert_eq!(error, ProtocolError::CodecSpecific(0xC3));
+        assert_eq!(error.as_raw(), 0xC3);
     }
 }

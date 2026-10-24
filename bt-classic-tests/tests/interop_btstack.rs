@@ -60,6 +60,30 @@
 //! `SDP_SERVICE_NOT_FOUND` blocker no longer applies. The peer does not
 //! currently expose a BTstack-initiated A2DP scenario, so that path is not
 //! exercised here; the suite drives the acceptor path explicitly.
+//!
+//! ## AVDTP transactions and media statistics
+//!
+//! The `signaling` scenario keeps BTstack in the A2DP sink role without media
+//! and lets the suite drive `GetAllCapabilities`, `GetConfiguration`,
+//! `Reconfigure`, and `Abort` through a raw `Session`. This covers the
+//! transaction paths that the streaming tests never issue. It also pins the
+//! wire format of the GetConfiguration response: AVDTP carries only the
+//! configured capability list, with no SEIDs (BTstack and Bumble agree).
+//!
+//! The `inject` scenario makes BTstack send a deterministic media script with
+//! reordering, forward sequence/timestamp gaps, and malformed RTP and SBC
+//! packets (bad version, payload type, truncated header, bad SBC sync word,
+//! fragmented frames, a zero frame count, and reserved payload-header bits).
+//! The suite uses it to check the sink's jitter window, `late`, `reordered`,
+//! `lost`, and `malformed` counters, and its `RtpLoss`, `PcmOverrun`, and
+//! `PcmUnderrun` events. Source-side `PcmUnderrun` and `PcmOverrun`, the RTP
+//! header knobs (`payload_type`, `ssrc`, initial sequence/timestamp,
+//! `frames_per_packet`, `max_media_packet`), the media flush timeout, and both
+//! `connect_direct` paths are also exercised against BTstack.
+//!
+//! The `multi-endpoint` scenario advertises an incompatible AAC endpoint ahead
+//! of the SBC endpoint in both roles. The suite checks that our source and our
+//! sink discover past it and configure the SBC endpoint.
 
 #![cfg(unix)]
 
@@ -68,13 +92,18 @@ mod support;
 use std::os::unix::net::UnixStream;
 use std::time::{Duration as StdDuration, Instant as StdInstant};
 
+use bt_classic_a2dp::avdtp::{
+    self, Action as AvdtpAction, Input as AvdtpInput, MediaType, SepType, Session, SessionConfig,
+    StreamState,
+};
 use bt_classic_a2dp::{
-    A2dpEvent, A2dpInput, A2dpSink, A2dpSource, SinkConfig, SourceConfig, SourceState, sdp,
+    A2dpEvent, A2dpInput, A2dpSink, A2dpSource, SinkConfig, SinkState, SourceConfig, SourceState,
+    sdp,
 };
 use bt_classic_core::{
     ChannelId, ChannelState, ConnHandle, Error, ErtmCounters, ErtmParams, Event as CoreEvent,
-    Instant, L2capChannelParams, L2capMode, L2capModeMask, PsmPolicy, ScanEnable, StackConfig,
-    Status,
+    Instant, L2capChannelParams, L2capMode, L2capModeMask, PsmPolicy, ScanEnable,
+    SecurityRequirements, StackConfig, Status,
 };
 use bt_classic_sbc::{
     AllocationMethod, BitpoolPolicy, Blocks, Capabilities, ChannelMode, Config as SbcConfig,
@@ -82,8 +111,8 @@ use bt_classic_sbc::{
 };
 
 use support::interop::{
-    Clock, HciLink, InteropProfile, PEER_ADDR, Peer, PeerOptions, PeerRole, PeerScenario,
-    connect_encrypted, forward_sink, forward_source,
+    Clock, HciLink, InteropProfile, PEER_ADDR, Peer, PeerOptions, PeerOutcome, PeerRole,
+    PeerScenario, connect_encrypted, forward_sink, forward_source, secure_link,
 };
 
 const PSM: u16 = 0x0019;
@@ -272,6 +301,429 @@ fn event_count(events: &str, name: &str) -> usize {
     events.split(',').filter(|event| *event == name).count()
 }
 
+/// Builds an AVDTP capability list for one SBC configuration.
+fn configuration_capabilities(config: SbcConfig, delay_reporting: bool) -> Vec<u8> {
+    let mut sbc = [0u8; 6];
+    let len = Capabilities::from_config(config)
+        .encode(&mut sbc)
+        .expect("encode SBC capabilities");
+    let mut capabilities = vec![
+        0x01,
+        0x00,
+        0x07,
+        u8::try_from(len).expect("capability length"),
+    ];
+    capabilities.extend_from_slice(&sbc[..len]);
+    if delay_reporting {
+        capabilities.extend_from_slice(&[0x08, 0x00]);
+    }
+    capabilities
+}
+
+/// Builds the Media Codec capability that Reconfigure allows.
+fn codec_capabilities(config: SbcConfig) -> Vec<u8> {
+    let mut sbc = [0u8; 6];
+    let len = Capabilities::from_config(config)
+        .encode(&mut sbc)
+        .expect("encode SBC capabilities");
+    let mut capabilities = vec![0x07, u8::try_from(len).expect("capability length")];
+    capabilities.extend_from_slice(&sbc[..len]);
+    capabilities
+}
+
+/// Builds the full mandatory SBC capability list plus Delay Reporting.
+fn mandatory_capabilities() -> Vec<u8> {
+    let mut sbc = [0u8; 6];
+    let len = Capabilities::a2dp_mandatory()
+        .encode(&mut sbc)
+        .expect("encode SBC capabilities");
+    let mut capabilities = vec![
+        0x01,
+        0x00,
+        0x07,
+        u8::try_from(len).expect("capability length"),
+    ];
+    capabilities.extend_from_slice(&sbc[..len]);
+    capabilities.extend_from_slice(&[0x08, 0x00]);
+    capabilities
+}
+
+fn sbc_config(
+    frequency: SamplingFrequency,
+    channel_mode: ChannelMode,
+    blocks: Blocks,
+    subbands: Subbands,
+    allocation: AllocationMethod,
+) -> SbcConfig {
+    SbcConfig {
+        frequency,
+        channel_mode,
+        blocks,
+        subbands,
+        allocation,
+        bitpool: 32,
+    }
+}
+
+/// Builds a source that advertises exactly `config` and selects it.
+fn source_config_for(config: SbcConfig) -> SourceConfig {
+    SourceConfig {
+        local_capabilities: Capabilities::from_config(config),
+        preferences: Preferences {
+            frequency: config.frequency,
+            channel_mode: config.channel_mode,
+            blocks: config.blocks,
+            subbands: config.subbands,
+            allocation: config.allocation,
+            bitpool: BitpoolPolicy::Fixed(config.bitpool),
+        },
+        ..SourceConfig::default()
+    }
+}
+
+/// Pumps the source and records its application events.
+fn pump_source_recording(
+    link: &mut HciLink,
+    source: &mut A2dpSource,
+    now: Instant,
+    events: &mut Vec<A2dpEvent>,
+) -> Result<(), String> {
+    link.service(now, |now, event| forward_source(source, now, event))?;
+    while let Some(action) = source.poll_action() {
+        link.apply(now, action)?;
+    }
+    source.handle_timeout(now);
+    while let Some(event) = source.poll_event() {
+        match event {
+            A2dpEvent::Error(error) => return Err(format!("source reported {error:?}")),
+            other => events.push(other),
+        }
+    }
+    Ok(())
+}
+
+/// Pages the peer and returns the ACL handle as soon as the link exists.
+fn page_peer(
+    link: &mut HciLink,
+    clock: &Clock,
+    timeout: StdDuration,
+) -> Result<ConnHandle, String> {
+    link.stack
+        .connect(clock.now(), PEER_ADDR)
+        .map_err(|error| format!("cannot page the peer: {error:?}"))?;
+    let start = StdInstant::now();
+    while start.elapsed() < timeout {
+        link.service(clock.now(), |_, _| Ok(()))?;
+        if let Some(connection) = link.stack.connections().next() {
+            return Ok(connection.handle);
+        }
+        if link.is_closed() {
+            return Err("peer closed the transport before the link was established".into());
+        }
+    }
+    Err("the link was not established in time".into())
+}
+
+/// Sends one RTP packet if the source has one ready and the ACL has room.
+fn send_media(link: &mut HciLink, source: &mut A2dpSource) -> Result<bool, String> {
+    if link.has_pending_sends() {
+        return Ok(false);
+    }
+    let Some(tx) = source.poll_media() else {
+        return Ok(false);
+    };
+    let cid = tx.cid;
+    let data = tx.data.to_vec();
+    link.send_media(cid, &data)?;
+    Ok(true)
+}
+
+/// A source-to-BTstack-sink session used by the configuration tests.
+struct SourceHarness {
+    peer: Peer,
+    link: HciLink,
+    clock: Clock,
+    source: A2dpSource,
+    phase: u32,
+    produced: u32,
+}
+
+impl SourceHarness {
+    fn start(config: SourceConfig, packets: u32, direct: bool) -> Result<Self, String> {
+        let mut peer = Peer::spawn(PeerOptions {
+            role: PeerRole::Sink,
+            scenario: PeerScenario::Stream,
+            packets,
+            duration: StdDuration::from_secs(30),
+        })
+        .map_err(|error| format!("spawn BTstack peer: {error}"))?;
+        peer.wait_ready(StdDuration::from_secs(20))?;
+
+        let clock = Clock::new();
+        let mut link = connect_link(&peer, false, &clock);
+        wait_initialized(&mut link, &clock, StdDuration::from_secs(10))?;
+        peer.signal_rust_ready()
+            .map_err(|error| format!("signal rust ready: {error}"))?;
+
+        let mut source =
+            A2dpSource::new(config).map_err(|error| format!("create source: {error:?}"))?;
+        if direct {
+            let handle = page_peer(&mut link, &clock, StdDuration::from_secs(10))?;
+            source
+                .connect_direct(clock.now(), handle, PEER_ADDR)
+                .map_err(|error| format!("connect directly: {error:?}"))?;
+        } else {
+            source
+                .connect(clock.now(), PEER_ADDR)
+                .map_err(|error| format!("start source: {error:?}"))?;
+            link.stack
+                .connect(clock.now(), PEER_ADDR)
+                .map_err(|error| format!("page the peer: {error:?}"))?;
+        }
+        wait_source_streaming(&mut link, &mut source, &clock, StdDuration::from_secs(15))?;
+
+        Ok(Self {
+            peer,
+            link,
+            clock,
+            source,
+            phase: 0,
+            produced: 0,
+        })
+    }
+
+    fn pump_media(&mut self) -> Result<(), String> {
+        let now = self.clock.now();
+        pump_source(&mut self.link, &mut self.source, now)?;
+        fill_pcm(&mut self.source, &mut self.phase);
+        if send_media(&mut self.link, &mut self.source)? {
+            self.produced += 1;
+        }
+        Ok(())
+    }
+
+    fn run_to(&mut self, packets: u32) -> Result<(), String> {
+        let deadline = StdInstant::now() + StdDuration::from_secs(20);
+        while self.produced < packets {
+            self.pump_media()?;
+            if self.link.is_closed() {
+                break;
+            }
+            if StdInstant::now() >= deadline {
+                return Err(format!(
+                    "source produced {} of {packets} packets",
+                    self.produced
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn drain(&mut self) -> Result<(), String> {
+        let grace = StdInstant::now() + StdDuration::from_secs(1);
+        while StdInstant::now() < grace && !self.link.is_closed() {
+            let now = self.clock.now();
+            pump_source(&mut self.link, &mut self.source, now)?;
+        }
+        Ok(())
+    }
+
+    fn finish(mut self) -> Result<PeerOutcome, String> {
+        self.peer.finish(StdDuration::from_secs(10))
+    }
+}
+
+/// Pumps our sink until it reports that audio is streaming.
+fn wait_sink_streaming(
+    link: &mut HciLink,
+    sink: &mut A2dpSink,
+    clock: &Clock,
+    timeout: StdDuration,
+) -> Result<Vec<A2dpEvent>, String> {
+    let mut events = Vec::new();
+    let start = StdInstant::now();
+    while start.elapsed() < timeout {
+        let now = clock.now();
+        pump_sink_recording(link, sink, now, &mut events)?;
+        if sink.state() == SinkState::Streaming {
+            return Ok(events);
+        }
+        if link.is_closed() {
+            return Err("peer closed the transport before streaming".into());
+        }
+    }
+    Err(format!(
+        "sink did not reach Streaming; state={:?}",
+        sink.state()
+    ))
+}
+
+/// The narrow 16-block/4-subband sink configuration used by media tests.
+fn inject_sink_config(jitter_target: u32) -> SinkConfig {
+    SinkConfig {
+        jitter_target,
+        ..narrow_sink_config()
+    }
+}
+
+/// A sink that accepts both 44.1 and 48 kHz so a peer can reconfigure it.
+fn reconfigure_sink_config() -> SinkConfig {
+    let base = SbcConfig {
+        frequency: SamplingFrequency::Hz44100,
+        channel_mode: ChannelMode::JointStereo,
+        blocks: Blocks::Sixteen,
+        subbands: Subbands::Eight,
+        allocation: AllocationMethod::Loudness,
+        bitpool: 41,
+    };
+    let mut local_capabilities = Capabilities::from_config(base);
+    local_capabilities.sampling_frequencies |= SamplingFrequency::Hz48000.mask();
+    SinkConfig {
+        local_capabilities,
+        preferences: Preferences {
+            frequency: SamplingFrequency::Hz44100,
+            channel_mode: base.channel_mode,
+            blocks: base.blocks,
+            subbands: base.subbands,
+            allocation: base.allocation,
+            bitpool: BitpoolPolicy::Fixed(base.bitpool),
+        },
+        ..SinkConfig::default()
+    }
+}
+
+/// Forwards one core event to an AVDTP session.
+fn forward_avdtp(session: &mut Session, now: Instant, event: CoreEvent<'_>) -> Result<(), String> {
+    let result = match event {
+        CoreEvent::L2capChannelRequest { handle, cid, psm } => {
+            session.handle_core_event(now, AvdtpInput::L2capChannelRequest { handle, cid, psm })
+        }
+        CoreEvent::L2capChannelOpened {
+            handle,
+            cid,
+            psm,
+            mtu,
+            ..
+        } => session.handle_core_event(
+            now,
+            AvdtpInput::L2capChannelOpened {
+                handle,
+                cid,
+                psm,
+                mtu,
+            },
+        ),
+        CoreEvent::L2capData { handle, cid, data } => {
+            session.handle_core_event(now, AvdtpInput::L2capData { handle, cid, data })
+        }
+        CoreEvent::L2capChannelClosed {
+            handle,
+            cid,
+            reason,
+        } => session.handle_core_event(
+            now,
+            AvdtpInput::L2capChannelClosed {
+                handle,
+                cid,
+                reason,
+            },
+        ),
+        CoreEvent::L2capTxReady { cid } => {
+            session.handle_core_event(now, AvdtpInput::L2capTxReady { cid })
+        }
+        CoreEvent::SecurityRequired {
+            handle,
+            requirements,
+            ..
+        } => session.handle_core_event(
+            now,
+            AvdtpInput::SecurityRequired {
+                handle,
+                requirements,
+            },
+        ),
+        CoreEvent::Disconnected { handle, reason, .. } => {
+            session.handle_core_event(now, AvdtpInput::Disconnected { handle, reason })
+        }
+        _ => Ok(()),
+    };
+    result.map_err(|error| format!("AVDTP session rejected a core event: {error:?}"))
+}
+
+/// Applies one AVDTP action to the core stack.
+fn apply_avdtp(link: &mut HciLink, now: Instant, action: AvdtpAction<'_>) -> Result<(), String> {
+    match action {
+        AvdtpAction::L2capConnect {
+            handle,
+            psm,
+            params,
+        } => match link
+            .stack
+            .l2cap_connect_with_params(now, handle, psm, params)
+        {
+            Ok(_) => {}
+            Err(Error::WouldBlock) => link.pending_connects.push((handle, psm, params)),
+            Err(error) => return Err(format!("AVDTP L2CAP connect failed: {error:?}")),
+        },
+        AvdtpAction::L2capAccept { cid, params } => {
+            link.stack
+                .l2cap_accept_with_params(cid, params)
+                .map_err(|error| format!("AVDTP L2CAP accept failed: {error:?}"))?;
+        }
+        AvdtpAction::L2capReject { cid, result } => {
+            link.stack
+                .l2cap_reject(cid, result)
+                .map_err(|error| format!("AVDTP L2CAP reject failed: {error:?}"))?;
+        }
+        AvdtpAction::L2capSend { cid, data } => match link.stack.l2cap_send(cid, data) {
+            Ok(()) => {}
+            Err(Error::WouldBlock) => link.pending_sends.push((cid, data.to_vec())),
+            Err(error) => return Err(format!("AVDTP L2CAP send failed: {error:?}")),
+        },
+        AvdtpAction::L2capDisconnect { cid } => {
+            let _ = link.stack.l2cap_disconnect(cid);
+        }
+    }
+    Ok(())
+}
+
+fn pump_avdtp(link: &mut HciLink, session: &mut Session, clock: &Clock) -> Result<(), String> {
+    let now = clock.now();
+    link.service(now, |now, event| forward_avdtp(session, now, event))?;
+    while let Some(action) = session.poll_action() {
+        apply_avdtp(link, now, action)?;
+    }
+    session.handle_timeout(now);
+    Ok(())
+}
+
+/// Drives an AVDTP session until `matches` accepts an event.
+fn wait_avdtp_event(
+    link: &mut HciLink,
+    session: &mut Session,
+    clock: &Clock,
+    timeout: StdDuration,
+    mut matches: impl FnMut(&avdtp::Event) -> bool,
+) -> Result<avdtp::Event, String> {
+    let start = StdInstant::now();
+    while start.elapsed() < timeout {
+        pump_avdtp(link, session, clock)?;
+        while let Some(event) = session.poll_event() {
+            if matches(&event) {
+                return Ok(event);
+            }
+        }
+        if link.is_closed() {
+            return Err("peer closed the transport while waiting for AVDTP".into());
+        }
+    }
+    Err(format!(
+        "AVDTP transaction did not complete; stream={:?} counters={:?}",
+        session.stream().map(|stream| stream.state),
+        session.counters()
+    ))
+}
+
 #[test]
 #[ignore = "requires a built BTstack peer; see bt-classic-tests/scripts/build-interop-btstack.sh"]
 fn our_source_streams_to_a_btstack_sink() {
@@ -375,6 +827,30 @@ fn our_source_streams_to_a_btstack_sink() {
         source.last_delay(),
         1500,
         "our source did not receive BTstack's delay report"
+    );
+    assert_eq!(
+        outcome
+            .u32("first_payload_type")
+            .expect("first_payload_type field"),
+        96,
+        "the default RTP payload type changed"
+    );
+    assert_eq!(
+        outcome.u32("first_ssrc").expect("first_ssrc field"),
+        0x1234_5678,
+        "the default SSRC changed"
+    );
+    assert_eq!(
+        outcome.u32("first_sequence").expect("first_sequence field"),
+        0,
+        "the default initial sequence changed"
+    );
+    assert_eq!(
+        outcome
+            .u32("first_timestamp")
+            .expect("first_timestamp field"),
+        0,
+        "the default initial timestamp changed"
     );
 }
 
@@ -503,6 +979,127 @@ fn our_source_streams_to_an_encrypted_btstack_sink() {
 
 #[test]
 #[ignore = "requires a built BTstack peer; see bt-classic-tests/scripts/build-interop-btstack.sh"]
+fn our_source_retries_after_security_required_from_btstack() {
+    let clock = Clock::new();
+    let mut peer = Peer::spawn_encrypted(PeerOptions {
+        role: PeerRole::Sink,
+        scenario: PeerScenario::Stream,
+        packets: PACKETS,
+        duration: StdDuration::from_secs(30),
+    })
+    .expect("spawn BTstack peer");
+    peer.wait_ready(StdDuration::from_secs(20))
+        .expect("peer should become ready");
+
+    let mut link = connect_link(&peer, false, &clock);
+    wait_initialized(&mut link, &clock, StdDuration::from_secs(10)).expect("HCI initialization");
+    peer.signal_rust_ready().expect("signal rust ready");
+
+    let config = SourceConfig {
+        avdtp: SessionConfig {
+            security: SecurityRequirements {
+                authentication: true,
+                encryption: true,
+                ..SecurityRequirements::NONE
+            },
+            ..SessionConfig::default()
+        },
+        ..SourceConfig::default()
+    };
+    let mut source = A2dpSource::new(config).expect("create source");
+    source
+        .connect(clock.now(), PEER_ADDR)
+        .expect("start source");
+    link.stack
+        .connect(clock.now(), PEER_ADDR)
+        .expect("page the peer");
+
+    // SDP succeeds, then AVDTP signaling is blocked until the link is secured.
+    let mut events = Vec::new();
+    let deadline = StdInstant::now() + StdDuration::from_secs(10);
+    let mut handle = None;
+    while StdInstant::now() < deadline {
+        let now = clock.now();
+        pump_source_recording(&mut link, &mut source, now, &mut events).expect("pump source");
+        if let Some(required) = events.iter().rev().find_map(|event| match event {
+            A2dpEvent::SecurityRequired { handle, .. } => Some(*handle),
+            _ => None,
+        }) {
+            handle = Some(required);
+            break;
+        }
+        assert!(
+            !link.is_closed(),
+            "peer closed the transport before reporting SecurityRequired"
+        );
+    }
+    let handle = handle.expect("source never reported SecurityRequired");
+    assert_eq!(source.state(), SourceState::WaitingForSecurity);
+
+    secure_link(&mut link, &clock, handle, StdDuration::from_secs(10))
+        .expect("the link should authenticate and encrypt");
+    let security = link.stack.security(handle).expect("security state");
+    assert!(security.authenticated, "link is not authenticated");
+    assert!(security.encrypted, "link is not encrypted");
+
+    source
+        .handle_core_event(
+            clock.now(),
+            A2dpInput::SecurityState {
+                handle,
+                state: security,
+            },
+        )
+        .expect("deliver the security state");
+
+    wait_source_streaming(&mut link, &mut source, &clock, StdDuration::from_secs(15))
+        .expect("source should reach Streaming after the security retry");
+
+    let mut phase = 0u32;
+    let mut produced = 0u32;
+    let deadline = StdInstant::now() + StdDuration::from_secs(15);
+    while produced < PACKETS {
+        let now = clock.now();
+        pump_source(&mut link, &mut source, now).expect("pump source");
+        fill_pcm(&mut source, &mut phase);
+        if send_media(&mut link, &mut source).expect("send media") {
+            produced += 1;
+        }
+        if link.is_closed() || StdInstant::now() >= deadline {
+            break;
+        }
+    }
+
+    let grace = StdInstant::now() + StdDuration::from_secs(1);
+    while StdInstant::now() < grace && !link.is_closed() {
+        let now = clock.now();
+        pump_source(&mut link, &mut source, now).expect("drain source");
+    }
+
+    let outcome = peer
+        .finish(StdDuration::from_secs(10))
+        .expect("peer should finish");
+    outcome
+        .require_success()
+        .expect("BTstack sink should succeed");
+
+    assert_eq!(outcome.text("configured"), Some("true"));
+    assert_eq!(outcome.text("streaming"), Some("true"));
+    assert!(outcome.bool("valid").expect("valid field"));
+    let peer_events = outcome.text("events").unwrap_or_default();
+    assert!(
+        event_count(peer_events, "encryption") >= 1,
+        "BTstack did not observe encryption: `{peer_events}`"
+    );
+    let received = outcome.u32("rtp_packets").expect("rtp_packets field");
+    assert!(
+        received >= PACKETS - 10,
+        "BTstack received {received} of {produced} produced packets"
+    );
+}
+
+#[test]
+#[ignore = "requires a built BTstack peer; see bt-classic-tests/scripts/build-interop-btstack.sh"]
 fn our_sink_connects_to_a_btstack_source() {
     let clock = Clock::new();
     let mut peer = Peer::spawn(PeerOptions {
@@ -616,6 +1213,426 @@ fn our_sink_connects_to_a_btstack_source() {
         "BTstack source did not receive the delay report"
     );
     assert_eq!(outcome.u32("delay_100us").expect("delay_100us field"), 1500);
+}
+
+#[test]
+#[ignore = "requires a built BTstack peer; see bt-classic-tests/scripts/build-interop-btstack.sh"]
+fn a_btstack_source_streams_to_our_listening_sink() {
+    let clock = Clock::new();
+    let mut peer = Peer::spawn(PeerOptions {
+        role: PeerRole::Source,
+        scenario: PeerScenario::Stream,
+        packets: PACKETS,
+        duration: StdDuration::from_secs(30),
+    })
+    .expect("spawn BTstack peer");
+    peer.wait_ready(StdDuration::from_secs(20))
+        .expect("peer should become ready");
+
+    // The BTstack source pages us, opens AVDTP, and drives the stream setup.
+    let mut link = connect_link(&peer, true, &clock);
+    wait_initialized(&mut link, &clock, StdDuration::from_secs(10)).expect("HCI initialization");
+
+    let mut sink = A2dpSink::new(narrow_sink_config()).expect("create sink");
+    sink.listen(clock.now()).expect("sink should listen");
+    peer.signal_rust_ready().expect("signal rust ready");
+
+    let mut events = wait_sink_streaming(&mut link, &mut sink, &clock, StdDuration::from_secs(15))
+        .expect("sink should reach Streaming");
+    assert_eq!(sink.state(), SinkState::Streaming);
+
+    let mut pcm = [0i16; 2048];
+    let mut non_silent = 0u64;
+    let mut delay_sent = false;
+    let mut delay_available = true;
+    let deadline = StdInstant::now() + StdDuration::from_secs(20);
+    while StdInstant::now() < deadline {
+        let now = clock.now();
+        pump_sink_recording(&mut link, &mut sink, now, &mut events).expect("pump sink");
+        if delay_available
+            && !delay_sent
+            && events
+                .iter()
+                .any(|event| matches!(event, A2dpEvent::Streaming { .. }))
+        {
+            match sink.report_delay(now, 1500) {
+                Ok(()) => delay_sent = true,
+                Err(bt_classic_a2dp::Error::WouldBlock) => {}
+                // BTstack's source discovers endpoints with GetCapabilities,
+                // which omits the non-basic Delay Reporting category.
+                Err(bt_classic_a2dp::Error::Unsupported) => delay_available = false,
+                Err(error) => panic!("delay report failed: {error:?}"),
+            }
+        }
+        let read = sink.read_pcm(&mut pcm);
+        non_silent += pcm[..read].iter().filter(|sample| **sample != 0).count() as u64;
+        if sink.stats().received >= PACKETS || link.is_closed() {
+            break;
+        }
+    }
+
+    let grace = StdInstant::now() + StdDuration::from_secs(1);
+    while StdInstant::now() < grace && !link.is_closed() {
+        let now = clock.now();
+        pump_sink_recording(&mut link, &mut sink, now, &mut events).expect("drain sink");
+        let read = sink.read_pcm(&mut pcm);
+        non_silent += pcm[..read].iter().filter(|sample| **sample != 0).count() as u64;
+    }
+
+    let stats = sink.stats();
+    let outcome = peer
+        .finish(StdDuration::from_secs(10))
+        .expect("peer should finish");
+    outcome
+        .require_success()
+        .expect("BTstack source should succeed");
+
+    assert_eq!(outcome.text("configured"), Some("true"));
+    let peer_events = outcome.text("events").unwrap_or_default();
+    assert!(
+        event_count(peer_events, "signaling") >= 1,
+        "BTstack did not open AVDTP signaling: `{peer_events}`"
+    );
+    assert!(
+        event_count(peer_events, "configure") >= 1,
+        "BTstack did not configure a stream: `{peer_events}`"
+    );
+    assert!(
+        event_count(peer_events, "start") >= 1,
+        "BTstack did not start the stream: `{peer_events}`"
+    );
+    let sent = outcome.u32("packets_sent").expect("packets_sent field");
+    assert!(sent >= PACKETS - 10, "BTstack sent only {sent} packets");
+    assert_eq!(
+        stats.malformed, 0,
+        "sink rejected malformed media: {stats:?}"
+    );
+    assert_eq!(stats.lost, 0, "sink reported lost media: {stats:?}");
+    assert!(
+        stats.received >= PACKETS - 10,
+        "sink received only {} packets: {stats:?}",
+        stats.received
+    );
+    assert!(non_silent > 0, "the sink decoded only silence: {stats:?}");
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, A2dpEvent::Streaming { .. })),
+        "sink saw no Streaming event: {events:?}"
+    );
+    assert!(
+        delay_sent || !delay_available,
+        "our sink did not send a delay report"
+    );
+    if delay_available {
+        assert!(
+            outcome
+                .bool("delay_received")
+                .expect("delay_received field"),
+            "BTstack source did not receive the delay report"
+        );
+        assert_eq!(outcome.u32("delay_100us").expect("delay_100us field"), 1500);
+    }
+}
+
+#[test]
+#[ignore = "requires a built BTstack peer; see bt-classic-tests/scripts/build-interop-btstack.sh"]
+fn a_btstack_source_drives_our_sink_lifecycle() {
+    let clock = Clock::new();
+    let mut peer = Peer::spawn(PeerOptions {
+        role: PeerRole::Source,
+        scenario: PeerScenario::SourceLifecycle,
+        packets: PACKETS,
+        duration: StdDuration::from_secs(30),
+    })
+    .expect("spawn BTstack peer");
+    peer.wait_ready(StdDuration::from_secs(20))
+        .expect("peer should become ready");
+
+    let mut link = connect_link(&peer, true, &clock);
+    wait_initialized(&mut link, &clock, StdDuration::from_secs(10)).expect("HCI initialization");
+
+    let mut sink = A2dpSink::new(narrow_sink_config()).expect("create sink");
+    sink.listen(clock.now()).expect("sink should listen");
+    peer.signal_rust_ready().expect("signal rust ready");
+
+    let mut events = wait_sink_streaming(&mut link, &mut sink, &clock, StdDuration::from_secs(15))
+        .expect("sink should reach Streaming");
+
+    let mut pcm = [0i16; 2048];
+    let mut non_silent = 0u64;
+    let mut reported_on = 0usize;
+    let mut delay_reports = 0usize;
+    let mut delay_available = true;
+    let deadline = StdInstant::now() + StdDuration::from_secs(20);
+    while StdInstant::now() < deadline {
+        let now = clock.now();
+        pump_sink_recording(&mut link, &mut sink, now, &mut events).expect("pump sink");
+
+        let streaming_events = events
+            .iter()
+            .filter(|event| matches!(event, A2dpEvent::Streaming { .. }))
+            .count();
+        if delay_available && streaming_events > reported_on {
+            reported_on = streaming_events;
+            match sink.report_delay(now, 1500) {
+                Ok(()) => delay_reports += 1,
+                Err(bt_classic_a2dp::Error::WouldBlock) => reported_on -= 1,
+                Err(bt_classic_a2dp::Error::Unsupported) => delay_available = false,
+                Err(error) => panic!("delay report failed: {error:?}"),
+            }
+        }
+
+        let read = sink.read_pcm(&mut pcm);
+        non_silent += pcm[..read].iter().filter(|sample| **sample != 0).count() as u64;
+        if link.is_closed() {
+            break;
+        }
+    }
+
+    let stats = sink.stats();
+    let outcome = peer
+        .finish(StdDuration::from_secs(10))
+        .expect("peer should finish");
+    outcome
+        .require_success()
+        .expect("BTstack source should succeed");
+
+    assert_eq!(outcome.text("configured"), Some("true"));
+    let peer_events = outcome.text("events").unwrap_or_default();
+    assert!(
+        event_count(peer_events, "start") >= 2,
+        "BTstack saw {} Start transitions, expected two: `{peer_events}`",
+        event_count(peer_events, "start")
+    );
+    assert!(
+        event_count(peer_events, "suspend") >= 1,
+        "BTstack saw no Suspend transition: `{peer_events}`"
+    );
+    assert!(
+        event_count(peer_events, "close") >= 1,
+        "BTstack saw no Close transition: `{peer_events}`"
+    );
+
+    let streaming = events
+        .iter()
+        .filter(|event| matches!(event, A2dpEvent::Streaming { .. }))
+        .count();
+    assert!(
+        streaming >= 2,
+        "sink saw {streaming} Streaming events, expected two: {events:?}"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, A2dpEvent::Suspended { .. })),
+        "sink saw no Suspended event: {events:?}"
+    );
+    assert!(
+        delay_reports >= 1 || !delay_available,
+        "our sink sent no delay report"
+    );
+    assert!(
+        stats.received >= PACKETS - 10,
+        "sink received only {} packets: {stats:?}",
+        stats.received
+    );
+    assert!(non_silent > 0, "the sink decoded only silence: {stats:?}");
+    assert_eq!(
+        sink.state(),
+        SinkState::Listening,
+        "the sink should return to Listening after the peer disconnects"
+    );
+}
+
+#[test]
+#[ignore = "requires a built BTstack peer; see bt-classic-tests/scripts/build-interop-btstack.sh"]
+fn a_btstack_source_reconfigures_our_sink() {
+    let clock = Clock::new();
+    let mut peer = Peer::spawn(PeerOptions {
+        role: PeerRole::Source,
+        scenario: PeerScenario::SourceReconfigure,
+        packets: PACKETS,
+        duration: StdDuration::from_secs(30),
+    })
+    .expect("spawn BTstack peer");
+    peer.wait_ready(StdDuration::from_secs(20))
+        .expect("peer should become ready");
+
+    let mut link = connect_link(&peer, true, &clock);
+    wait_initialized(&mut link, &clock, StdDuration::from_secs(10)).expect("HCI initialization");
+
+    let mut sink = A2dpSink::new(reconfigure_sink_config()).expect("create sink");
+    sink.listen(clock.now()).expect("sink should listen");
+    peer.signal_rust_ready().expect("signal rust ready");
+
+    let mut events = wait_sink_streaming(&mut link, &mut sink, &clock, StdDuration::from_secs(15))
+        .expect("sink should reach Streaming");
+    assert_eq!(
+        sink.codec().expect("negotiated codec").sbc.frequency,
+        SamplingFrequency::Hz44100,
+        "the initial configuration should use 44.1 kHz"
+    );
+
+    let mut pcm = [0i16; 2048];
+    let mut non_silent = 0u64;
+    let mut saw_48k = false;
+    let deadline = StdInstant::now() + StdDuration::from_secs(20);
+    while StdInstant::now() < deadline {
+        let now = clock.now();
+        pump_sink_recording(&mut link, &mut sink, now, &mut events).expect("pump sink");
+        for event in &events {
+            if let A2dpEvent::Configured { codec, .. } = event {
+                if codec.sbc.frequency == SamplingFrequency::Hz48000 {
+                    saw_48k = true;
+                }
+            }
+        }
+        let read = sink.read_pcm(&mut pcm);
+        non_silent += pcm[..read].iter().filter(|sample| **sample != 0).count() as u64;
+        if link.is_closed() {
+            break;
+        }
+    }
+
+    let stats = sink.stats();
+    let outcome = peer
+        .finish(StdDuration::from_secs(10))
+        .expect("peer should finish");
+    outcome
+        .require_success()
+        .expect("BTstack source should succeed");
+
+    assert!(
+        outcome.bool("reconfigured").expect("reconfigured field"),
+        "BTstack did not complete Reconfigure: {:?}",
+        outcome.text("error")
+    );
+    assert_eq!(
+        outcome
+            .u32("reconfigure_sampling_frequency")
+            .expect("reconfigure_sampling_frequency field"),
+        48_000
+    );
+    let peer_events = outcome.text("events").unwrap_or_default();
+    assert!(
+        event_count(peer_events, "start") >= 2,
+        "BTstack saw {} Start transitions: `{peer_events}`",
+        event_count(peer_events, "start")
+    );
+    assert!(
+        event_count(peer_events, "suspend") >= 1,
+        "BTstack saw no Suspend transition: `{peer_events}`"
+    );
+    assert!(
+        event_count(peer_events, "reconfigure") >= 1,
+        "BTstack saw no Reconfigure transition: `{peer_events}`"
+    );
+
+    assert!(
+        events
+            .iter()
+            .filter(|event| matches!(event, A2dpEvent::Streaming { .. }))
+            .count()
+            >= 2,
+        "sink saw fewer than two Streaming events: {events:?}"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, A2dpEvent::Suspended { .. })),
+        "sink saw no Suspended event: {events:?}"
+    );
+    assert!(
+        saw_48k,
+        "sink did not adopt the reconfigured 48 kHz codec: {events:?}"
+    );
+    assert_eq!(
+        stats.malformed, 0,
+        "sink rejected media after Reconfigure: {stats:?}"
+    );
+    assert_eq!(
+        stats.lost, 0,
+        "sink reported loss after Reconfigure: {stats:?}"
+    );
+    assert!(
+        stats.received >= PACKETS - 10,
+        "sink received only {} packets: {stats:?}",
+        stats.received
+    );
+    assert!(non_silent > 0, "the sink decoded only silence: {stats:?}");
+    assert_eq!(sink.state(), SinkState::Listening);
+}
+
+#[test]
+#[ignore = "requires a built BTstack peer; see bt-classic-tests/scripts/build-interop-btstack.sh"]
+fn a_btstack_source_aborts_our_sink() {
+    let clock = Clock::new();
+    let mut peer = Peer::spawn(PeerOptions {
+        role: PeerRole::Source,
+        scenario: PeerScenario::SourceAbort,
+        packets: PACKETS,
+        duration: StdDuration::from_secs(30),
+    })
+    .expect("spawn BTstack peer");
+    peer.wait_ready(StdDuration::from_secs(20))
+        .expect("peer should become ready");
+
+    let mut link = connect_link(&peer, true, &clock);
+    wait_initialized(&mut link, &clock, StdDuration::from_secs(10)).expect("HCI initialization");
+
+    let mut sink = A2dpSink::new(narrow_sink_config()).expect("create sink");
+    sink.listen(clock.now()).expect("sink should listen");
+    peer.signal_rust_ready().expect("signal rust ready");
+
+    let mut events = wait_sink_streaming(&mut link, &mut sink, &clock, StdDuration::from_secs(15))
+        .expect("sink should reach Streaming");
+
+    let mut pcm = [0i16; 2048];
+    let mut non_silent = 0u64;
+    let deadline = StdInstant::now() + StdDuration::from_secs(20);
+    while StdInstant::now() < deadline {
+        let now = clock.now();
+        pump_sink_recording(&mut link, &mut sink, now, &mut events).expect("pump sink");
+        let read = sink.read_pcm(&mut pcm);
+        non_silent += pcm[..read].iter().filter(|sample| **sample != 0).count() as u64;
+        if link.is_closed() {
+            break;
+        }
+    }
+
+    let stats = sink.stats();
+    let outcome = peer
+        .finish(StdDuration::from_secs(10))
+        .expect("peer should finish");
+    outcome
+        .require_success()
+        .expect("BTstack source should succeed");
+
+    assert_eq!(outcome.text("configured"), Some("true"));
+    let peer_events = outcome.text("events").unwrap_or_default();
+    assert!(
+        event_count(peer_events, "abort") >= 1,
+        "BTstack did not send Abort: `{peer_events}`"
+    );
+    assert!(
+        event_count(peer_events, "stream-stopped") >= 1 || event_count(peer_events, "close") >= 1,
+        "BTstack did not observe the stream stopping: `{peer_events}`"
+    );
+    assert!(
+        stats.received > 0,
+        "sink received no media before Abort: {stats:?}"
+    );
+    assert!(
+        stats.received < PACKETS,
+        "the source sent the full stream instead of aborting: {stats:?}"
+    );
+    assert!(non_silent > 0, "the sink decoded only silence: {stats:?}");
+    assert_eq!(
+        sink.state(),
+        SinkState::Listening,
+        "the sink should return to Listening after Abort"
+    );
 }
 
 #[test]
@@ -857,6 +1874,1229 @@ fn our_source_suspend_resume_and_close_against_a_btstack_sink() {
         received >= PACKETS - 10,
         "BTstack received only {received} packets"
     );
+}
+
+// ---------------------------------------------------------------------------
+// AVDTP transactions, direct connects, configuration knobs, and media stats
+// ---------------------------------------------------------------------------
+
+#[test]
+#[ignore = "requires a built BTstack peer; see bt-classic-tests/scripts/build-interop-btstack.sh"]
+fn our_source_connects_directly_to_a_btstack_sink() {
+    let mut harness = SourceHarness::start(SourceConfig::default(), PACKETS, true)
+        .expect("source should connect and stream without SDP");
+
+    // `connect_direct` skips SDP, so the endpoint information comes from the
+    // live AVDTP Discover and GetAllCapabilities exchange.
+    let stream = harness.source.session().stream().expect("active stream");
+    let remote = harness
+        .source
+        .session()
+        .remote_sep(stream.remote_seid)
+        .expect("cached remote endpoint");
+    assert!(remote.has_capabilities, "no capabilities cached");
+    assert!(remote.contains_category(0x01), "Media Transport missing");
+    assert!(remote.contains_category(0x07), "Media Codec missing");
+    assert!(
+        remote.contains_category(0x08),
+        "GetAllCapabilities did not return Delay Reporting"
+    );
+
+    harness.run_to(PACKETS).expect("source should stream");
+    harness.drain().expect("drain source");
+    let produced = harness.produced;
+    let outcome = harness.finish().expect("peer should finish");
+    outcome
+        .require_success()
+        .expect("BTstack sink should succeed");
+    assert_eq!(outcome.text("configured"), Some("true"));
+    assert_eq!(outcome.text("streaming"), Some("true"));
+    assert!(outcome.bool("valid").expect("valid field"));
+    let received = outcome.u32("rtp_packets").expect("rtp_packets field");
+    assert!(
+        received >= PACKETS - 10,
+        "BTstack received {received} of {produced} packets"
+    );
+}
+
+#[test]
+#[ignore = "requires a built BTstack peer; see bt-classic-tests/scripts/build-interop-btstack.sh"]
+fn our_sink_connects_directly_to_a_btstack_source() {
+    let clock = Clock::new();
+    let mut peer = Peer::spawn(PeerOptions {
+        role: PeerRole::Source,
+        scenario: PeerScenario::Acceptor,
+        packets: 8,
+        duration: StdDuration::from_secs(30),
+    })
+    .expect("spawn BTstack peer");
+    peer.wait_ready(StdDuration::from_secs(20))
+        .expect("peer should become ready");
+
+    let mut link = connect_link(&peer, false, &clock);
+    wait_initialized(&mut link, &clock, StdDuration::from_secs(10)).expect("HCI initialization");
+    peer.signal_rust_ready().expect("signal rust ready");
+
+    let handle = page_peer(&mut link, &clock, StdDuration::from_secs(10))
+        .expect("the ACL link should come up");
+    let mut sink = A2dpSink::new(narrow_sink_config()).expect("create sink");
+    sink.connect_direct(clock.now(), handle, PEER_ADDR)
+        .expect("sink should connect without SDP");
+
+    let mut events = wait_sink_streaming(&mut link, &mut sink, &clock, StdDuration::from_secs(15))
+        .expect("sink should reach Streaming");
+
+    let mut pcm = [0i16; 2048];
+    let mut non_silent = 0u64;
+    let deadline = StdInstant::now() + StdDuration::from_secs(15);
+    while StdInstant::now() < deadline {
+        let now = clock.now();
+        pump_sink_recording(&mut link, &mut sink, now, &mut events).expect("pump sink");
+        let read = sink.read_pcm(&mut pcm);
+        non_silent += pcm[..read].iter().filter(|sample| **sample != 0).count() as u64;
+        if sink.stats().received >= 8 || link.is_closed() {
+            break;
+        }
+    }
+
+    let stats = sink.stats();
+    sink.disconnect(clock.now()).expect("disconnect sink");
+    assert_eq!(sink.state(), SinkState::Idle);
+
+    let close_window = StdInstant::now() + StdDuration::from_secs(2);
+    while StdInstant::now() < close_window && !link.is_closed() {
+        let now = clock.now();
+        pump_sink_recording(&mut link, &mut sink, now, &mut events).expect("pump disconnect");
+    }
+
+    let outcome = peer
+        .finish(StdDuration::from_secs(10))
+        .expect("peer should finish");
+    outcome
+        .require_success()
+        .expect("BTstack source should succeed");
+    assert_eq!(outcome.text("configured"), Some("true"));
+    let peer_events = outcome.text("events").unwrap_or_default();
+    assert!(
+        event_count(peer_events, "start") >= 1,
+        "BTstack did not start the stream: `{peer_events}`"
+    );
+    assert!(
+        stats.received >= 6,
+        "sink received only {} packets: {stats:?}",
+        stats.received
+    );
+    assert!(non_silent > 0, "the sink decoded only silence");
+    assert!(
+        event_count(peer_events, "signaling-close") >= 1,
+        "BTstack did not observe the AVDTP signaling channel closing: `{peer_events}`"
+    );
+}
+
+#[test]
+#[ignore = "requires a built BTstack peer; see bt-classic-tests/scripts/build-interop-btstack.sh"]
+fn our_source_skips_an_incompatible_endpoint_on_a_btstack_sink() {
+    let clock = Clock::new();
+    let mut peer = Peer::spawn(PeerOptions {
+        role: PeerRole::Sink,
+        scenario: PeerScenario::MultiEndpoint,
+        packets: 20,
+        duration: StdDuration::from_secs(20),
+    })
+    .expect("spawn BTstack peer");
+    peer.wait_ready(StdDuration::from_secs(20))
+        .expect("peer should become ready");
+
+    let mut link = connect_link(&peer, false, &clock);
+    wait_initialized(&mut link, &clock, StdDuration::from_secs(10)).expect("HCI initialization");
+    peer.signal_rust_ready().expect("signal rust ready");
+
+    // BTstack exposes an AAC sink endpoint before its SBC endpoint. Our source
+    // must discover past the AAC endpoint and configure the SBC one.
+    let mut source = A2dpSource::new(SourceConfig::default()).expect("create source");
+    let now = clock.now();
+    source.connect(now, PEER_ADDR).expect("start A2DP source");
+    link.stack.connect(now, PEER_ADDR).expect("page the peer");
+    wait_source_streaming(&mut link, &mut source, &clock, StdDuration::from_secs(15))
+        .expect("source should reach Streaming");
+
+    let mut phase = 0u32;
+    let deadline = StdInstant::now() + StdDuration::from_secs(15);
+    while StdInstant::now() < deadline {
+        let now = clock.now();
+        pump_source(&mut link, &mut source, now).expect("pump source");
+        fill_pcm(&mut source, &mut phase);
+        if !link.has_pending_sends() {
+            if let Some(tx) = source.poll_media() {
+                let cid = tx.cid;
+                let data = tx.data.to_vec();
+                link.send_media(cid, &data).expect("send media");
+            }
+        }
+        if u32::from(source.sequence()) >= 20 || link.is_closed() {
+            break;
+        }
+    }
+
+    let grace = StdInstant::now() + StdDuration::from_secs(2);
+    while StdInstant::now() < grace && !link.is_closed() {
+        let now = clock.now();
+        pump_source(&mut link, &mut source, now).expect("drain source");
+    }
+
+    let produced = u32::from(source.sequence());
+    let outcome = peer
+        .finish(StdDuration::from_secs(10))
+        .expect("peer should finish");
+    outcome
+        .require_success()
+        .expect("BTstack sink should succeed");
+    assert_eq!(
+        outcome.text("configured"),
+        Some("true"),
+        "BTstack never configured the SBC endpoint: {:?}",
+        outcome.text("error")
+    );
+    assert_eq!(
+        outcome.text("configured_codec"),
+        Some("sbc"),
+        "BTstack configured the wrong codec"
+    );
+    assert_eq!(outcome.text("streaming"), Some("true"));
+    assert!(
+        outcome.bool("valid").expect("valid field"),
+        "BTstack rejected the RTP stream: {:?}",
+        outcome.text("error")
+    );
+    let received = outcome.u32("rtp_packets").expect("rtp_packets field");
+    assert!(
+        received >= produced.saturating_sub(5),
+        "BTstack received {received} of {produced} produced packets"
+    );
+    assert!(
+        outcome.u32("sbc_frames").expect("sbc_frames field") > 0,
+        "BTstack decoded no SBC frames"
+    );
+}
+
+#[test]
+#[ignore = "requires a built BTstack peer; see bt-classic-tests/scripts/build-interop-btstack.sh"]
+fn our_sink_skips_an_incompatible_endpoint_on_a_btstack_source() {
+    let clock = Clock::new();
+    let mut peer = Peer::spawn(PeerOptions {
+        role: PeerRole::Source,
+        scenario: PeerScenario::MultiEndpoint,
+        packets: 20,
+        duration: StdDuration::from_secs(20),
+    })
+    .expect("spawn BTstack peer");
+    peer.wait_ready(StdDuration::from_secs(20))
+        .expect("peer should become ready");
+
+    let mut link = connect_link(&peer, false, &clock);
+    wait_initialized(&mut link, &clock, StdDuration::from_secs(10)).expect("HCI initialization");
+
+    // BTstack exposes an AAC source endpoint before its SBC endpoint. Our sink
+    // must skip the AAC endpoint and configure the SBC one.
+    let mut sink = A2dpSink::new(narrow_sink_config()).expect("create sink");
+    sink.connect(clock.now(), PEER_ADDR).expect("start sink");
+    link.stack
+        .connect(clock.now(), PEER_ADDR)
+        .expect("page the peer");
+    peer.signal_rust_ready().expect("signal rust ready");
+
+    let mut events = wait_sink_streaming(&mut link, &mut sink, &clock, StdDuration::from_secs(15))
+        .expect("sink should reach Streaming");
+
+    let mut pcm = [0i16; 2048];
+    let mut non_silent = 0u64;
+    let deadline = StdInstant::now() + StdDuration::from_secs(15);
+    while StdInstant::now() < deadline {
+        let now = clock.now();
+        pump_sink_recording(&mut link, &mut sink, now, &mut events).expect("pump sink");
+        let read = sink.read_pcm(&mut pcm);
+        non_silent += pcm[..read].iter().filter(|sample| **sample != 0).count() as u64;
+        if sink.stats().received >= 20 || link.is_closed() {
+            break;
+        }
+    }
+
+    let stats = sink.stats();
+    let outcome = peer
+        .finish(StdDuration::from_secs(10))
+        .expect("peer should finish");
+    outcome
+        .require_success()
+        .expect("BTstack source should succeed");
+    assert_eq!(outcome.text("configured"), Some("true"));
+    assert_eq!(outcome.text("streaming"), Some("true"));
+    let sent = outcome.u32("packets_sent").expect("packets_sent field");
+    assert!(sent >= 15, "BTstack sent only {sent} packets");
+    assert_eq!(
+        stats.malformed, 0,
+        "sink rejected malformed media: {stats:?}"
+    );
+    assert_eq!(stats.lost, 0, "sink reported lost media: {stats:?}");
+    assert!(
+        stats.received >= 15,
+        "sink received only {} packets: {stats:?}",
+        stats.received
+    );
+    assert!(non_silent > 0, "the sink decoded only silence: {stats:?}");
+}
+
+#[test]
+#[ignore = "requires a built BTstack peer; see bt-classic-tests/scripts/build-interop-btstack.sh"]
+fn our_source_applies_rtp_header_configuration_to_a_btstack_sink() {
+    let config = SourceConfig {
+        payload_type: 104,
+        ssrc: 0xDEAD_BEEF,
+        initial_sequence: 500,
+        initial_timestamp: 0x0100_0000,
+        frames_per_packet: 2,
+        ..SourceConfig::default()
+    };
+
+    let mut harness = SourceHarness::start(config, 30, false).expect("source should start");
+    harness.run_to(30).expect("source should stream");
+    harness.drain().expect("drain source");
+    let outcome = harness.finish().expect("peer should finish");
+    outcome
+        .require_success()
+        .expect("BTstack sink should succeed");
+
+    assert_eq!(outcome.text("configured"), Some("true"));
+    assert_eq!(outcome.text("streaming"), Some("true"));
+    assert!(outcome.bool("valid").expect("valid field"));
+    assert_eq!(
+        outcome.u32("first_sequence").expect("first_sequence field"),
+        500
+    );
+    assert_eq!(
+        outcome
+            .u32("first_timestamp")
+            .expect("first_timestamp field"),
+        0x0100_0000
+    );
+    assert_eq!(
+        outcome.u32("first_ssrc").expect("first_ssrc field"),
+        0xDEAD_BEEF
+    );
+    assert_eq!(
+        outcome
+            .u32("first_payload_type")
+            .expect("first_payload_type field"),
+        104
+    );
+    assert_eq!(outcome.u32("first_frames").expect("first_frames field"), 2);
+    assert_eq!(
+        outcome
+            .u32("max_frames_per_packet")
+            .expect("max_frames_per_packet field"),
+        2
+    );
+}
+
+#[test]
+#[ignore = "requires a built BTstack peer; see bt-classic-tests/scripts/build-interop-btstack.sh"]
+fn our_source_limits_media_packet_size_for_a_btstack_sink() {
+    let codec = SbcConfig {
+        frequency: SamplingFrequency::Hz44100,
+        channel_mode: ChannelMode::JointStereo,
+        blocks: Blocks::Sixteen,
+        subbands: Subbands::Eight,
+        allocation: AllocationMethod::Loudness,
+        bitpool: 53,
+    };
+    let mut config = source_config_for(codec);
+    config.frames_per_packet = 8;
+    config.max_media_packet = 200;
+
+    let mut harness = SourceHarness::start(config, 20, false).expect("source should start");
+    harness.run_to(20).expect("source should stream");
+    let frame_len = harness
+        .source
+        .codec()
+        .expect("negotiated codec")
+        .sbc
+        .frame_len();
+    let expected_frames = ((200 - 13) / frame_len).clamp(1, 8) as u32;
+    harness.drain().expect("drain source");
+    let outcome = harness.finish().expect("peer should finish");
+    outcome
+        .require_success()
+        .expect("BTstack sink should succeed");
+
+    assert!(outcome.bool("valid").expect("valid field"));
+    assert!(
+        outcome.u32("max_rtp_size").expect("max_rtp_size field") <= 200,
+        "the source emitted a packet larger than max_media_packet"
+    );
+    assert_eq!(
+        outcome
+            .u32("max_frames_per_packet")
+            .expect("max_frames_per_packet field"),
+        expected_frames,
+        "max_media_packet did not constrain the packet to {expected_frames} frames"
+    );
+}
+
+#[test]
+#[ignore = "requires a built BTstack peer; see bt-classic-tests/scripts/build-interop-btstack.sh"]
+fn our_source_advertises_a_media_flush_timeout_to_a_btstack_sink() {
+    let config = SourceConfig {
+        avdtp: SessionConfig {
+            media_flush_timeout: Some(150),
+            ..SessionConfig::default()
+        },
+        ..SourceConfig::default()
+    };
+
+    let mut harness = SourceHarness::start(config, 20, false).expect("source should start");
+    let cid = harness.source.media_cid().expect("media channel");
+    let info = harness
+        .link
+        .stack
+        .l2cap_channel(cid)
+        .expect("media channel info");
+    assert_eq!(
+        info.flush_timeout,
+        Some(150),
+        "the media channel did not carry the configured flush timeout"
+    );
+
+    harness.run_to(20).expect("source should stream");
+    harness.drain().expect("drain source");
+    let outcome = harness.finish().expect("peer should finish");
+    outcome
+        .require_success()
+        .expect("BTstack sink should accept the flush timeout");
+    assert_eq!(outcome.text("configured"), Some("true"));
+    assert_eq!(outcome.text("streaming"), Some("true"));
+    assert!(outcome.bool("valid").expect("valid field"));
+}
+
+#[test]
+#[ignore = "requires a built BTstack peer; see bt-classic-tests/scripts/build-interop-btstack.sh"]
+fn our_source_reports_pcm_underrun_and_overrun_against_a_btstack_sink() {
+    let clock = Clock::new();
+    let mut peer = Peer::spawn(PeerOptions {
+        role: PeerRole::Sink,
+        scenario: PeerScenario::Lifecycle,
+        packets: 8,
+        duration: StdDuration::from_secs(30),
+    })
+    .expect("spawn BTstack peer");
+    peer.wait_ready(StdDuration::from_secs(20))
+        .expect("peer should become ready");
+
+    let mut link = connect_link(&peer, false, &clock);
+    wait_initialized(&mut link, &clock, StdDuration::from_secs(10)).expect("HCI initialization");
+    peer.signal_rust_ready().expect("signal rust ready");
+
+    let mut source = A2dpSource::new(SourceConfig::default()).expect("create source");
+    source
+        .connect(clock.now(), PEER_ADDR)
+        .expect("start source");
+    link.stack
+        .connect(clock.now(), PEER_ADDR)
+        .expect("page the peer");
+    wait_source_streaming(&mut link, &mut source, &clock, StdDuration::from_secs(15))
+        .expect("source should reach Streaming");
+
+    let mut phase = 0u32;
+    let mut sent = 0u32;
+    while sent < 10 {
+        let now = clock.now();
+        pump_source(&mut link, &mut source, now).expect("pump source");
+        fill_pcm(&mut source, &mut phase);
+        if send_media(&mut link, &mut source).expect("send media") {
+            sent += 1;
+        }
+    }
+
+    // Stop feeding PCM. The source must report the empty ring exactly as a
+    // PcmUnderrun rather than silently producing silence.
+    let mut events = Vec::new();
+    let deadline = StdInstant::now() + StdDuration::from_secs(2);
+    while !events
+        .iter()
+        .any(|event| matches!(event, A2dpEvent::PcmUnderrun { .. }))
+    {
+        assert!(
+            StdInstant::now() < deadline,
+            "source never reported a PCM underrun"
+        );
+        let now = clock.now();
+        pump_source_recording(&mut link, &mut source, now, &mut events).expect("pump source");
+        let _ = source.poll_media();
+    }
+
+    let oversized = vec![0i16; bt_classic_a2dp::source::DEFAULT_PCM_SAMPLES + 4];
+    let written = source.write_pcm(&oversized).expect("write PCM");
+    assert!(
+        written < oversized.len(),
+        "the PCM ring accepted every sample"
+    );
+    let now = clock.now();
+    pump_source_recording(&mut link, &mut source, now, &mut events).expect("pump source");
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, A2dpEvent::PcmOverrun { .. })),
+        "source never reported a PCM overrun: {events:?}"
+    );
+
+    source.close(clock.now()).expect("close stream");
+    let close_window = StdInstant::now() + StdDuration::from_millis(500);
+    while StdInstant::now() < close_window {
+        let now = clock.now();
+        pump_source(&mut link, &mut source, now).expect("pump close");
+    }
+    let _ = source.disconnect(clock.now());
+    let finish_window = StdInstant::now() + StdDuration::from_secs(1);
+    while StdInstant::now() < finish_window && !link.is_closed() {
+        let now = clock.now();
+        pump_source(&mut link, &mut source, now).expect("pump disconnect");
+    }
+
+    let outcome = peer
+        .finish(StdDuration::from_secs(10))
+        .expect("peer should finish");
+    outcome
+        .require_success()
+        .expect("BTstack sink should succeed");
+    assert_eq!(outcome.text("configured"), Some("true"));
+    let peer_events = outcome.text("events").unwrap_or_default();
+    assert!(
+        event_count(peer_events, "start") >= 1,
+        "BTstack did not start the stream: `{peer_events}`"
+    );
+}
+
+/// Connects our sink to the BTstack `inject` source and returns the running
+/// test state. The peer sends a deterministic script that includes malformed,
+/// reordered, and lost packets.
+fn start_inject_sink(jitter_target: u32) -> (Peer, HciLink, Clock, A2dpSink, Vec<A2dpEvent>) {
+    let clock = Clock::new();
+    let mut peer = Peer::spawn(PeerOptions {
+        role: PeerRole::Source,
+        scenario: PeerScenario::Inject,
+        packets: 60,
+        duration: StdDuration::from_secs(40),
+    })
+    .expect("spawn BTstack peer");
+    peer.wait_ready(StdDuration::from_secs(20))
+        .expect("peer should become ready");
+
+    let mut link = connect_link(&peer, false, &clock);
+    wait_initialized(&mut link, &clock, StdDuration::from_secs(10)).expect("HCI initialization");
+    peer.signal_rust_ready().expect("signal rust ready");
+
+    let mut sink = A2dpSink::new(inject_sink_config(jitter_target)).expect("create sink");
+    sink.connect(clock.now(), PEER_ADDR).expect("start sink");
+    link.stack
+        .connect(clock.now(), PEER_ADDR)
+        .expect("page the peer");
+    let events = wait_sink_streaming(&mut link, &mut sink, &clock, StdDuration::from_secs(15))
+        .expect("sink should reach Streaming");
+
+    (peer, link, clock, sink, events)
+}
+
+#[test]
+#[ignore = "requires a built BTstack peer; see bt-classic-tests/scripts/build-interop-btstack.sh"]
+fn our_sink_handles_reordering_loss_and_malformed_media_from_a_btstack_source() {
+    let (mut peer, mut link, clock, mut sink, mut events) = start_inject_sink(1024);
+
+    let mut pcm = [0i16; 4096];
+    let mut non_silent = 0u64;
+    let deadline = StdInstant::now() + StdDuration::from_secs(20);
+    while StdInstant::now() < deadline {
+        let now = clock.now();
+        pump_sink_recording(&mut link, &mut sink, now, &mut events).expect("pump sink");
+        let read = sink.read_pcm(&mut pcm);
+        non_silent += pcm[..read].iter().filter(|sample| **sample != 0).count() as u64;
+        if sink.stats().received >= 50 || link.is_closed() {
+            break;
+        }
+    }
+
+    let stats = sink.stats();
+    let outcome = peer
+        .finish(StdDuration::from_secs(10))
+        .expect("peer should finish");
+    outcome
+        .require_success()
+        .expect("BTstack source should succeed");
+    assert_eq!(outcome.text("configured"), Some("true"));
+    assert_eq!(outcome.text("streaming"), Some("true"));
+    assert_eq!(outcome.u32("packets_sent").expect("packets_sent field"), 60);
+
+    // Packets 4..=7, 12, 13, and 14 are malformed: bad RTP version, wrong
+    // payload type, truncated header, bad SBC sync word, a fragmented SBC
+    // payload, a zero frame count, and reserved payload-header bits.
+    assert!(
+        stats.malformed >= 7,
+        "sink accepted malformed RTP/SBC packets: {stats:?}"
+    );
+    assert!(
+        stats.reordered >= 2,
+        "sink did not accept reordered packets inside the jitter window: {stats:?}"
+    );
+    assert_eq!(
+        stats.late, 0,
+        "sink dropped packets inside the jitter window: {stats:?}"
+    );
+    assert!(
+        stats.lost >= 5,
+        "sink did not report the sequence and timestamp gaps: {stats:?}"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, A2dpEvent::RtpLoss { .. })),
+        "sink never emitted RtpLoss: {events:?}"
+    );
+    assert!(non_silent > 0, "the sink decoded only silence");
+}
+
+#[test]
+#[ignore = "requires a built BTstack peer; see bt-classic-tests/scripts/build-interop-btstack.sh"]
+fn our_sink_drops_late_media_outside_a_small_jitter_target() {
+    let (mut peer, mut link, clock, mut sink, mut events) = start_inject_sink(0);
+
+    let mut pcm = [0i16; 4096];
+    let deadline = StdInstant::now() + StdDuration::from_secs(20);
+    while StdInstant::now() < deadline {
+        let now = clock.now();
+        pump_sink_recording(&mut link, &mut sink, now, &mut events).expect("pump sink");
+        let _ = sink.read_pcm(&mut pcm);
+        if sink.stats().received >= 50 || link.is_closed() {
+            break;
+        }
+    }
+
+    let stats = sink.stats();
+    let outcome = peer
+        .finish(StdDuration::from_secs(10))
+        .expect("peer should finish");
+    outcome
+        .require_success()
+        .expect("BTstack source should succeed");
+
+    assert!(
+        stats.late >= 1,
+        "sink accepted a packet outside the jitter window: {stats:?}"
+    );
+    assert_eq!(
+        stats.reordered, 0,
+        "sink accepted a reordered packet with a zero jitter target: {stats:?}"
+    );
+}
+
+#[test]
+#[ignore = "requires a built BTstack peer; see bt-classic-tests/scripts/build-interop-btstack.sh"]
+fn our_sink_reports_pcm_overrun_and_underrun_against_a_btstack_source() {
+    let (mut peer, mut link, clock, mut sink, mut events) = start_inject_sink(1024);
+
+    // Do not read PCM until the receive ring has overflowed.
+    let deadline = StdInstant::now() + StdDuration::from_secs(20);
+    while StdInstant::now() < deadline {
+        let now = clock.now();
+        pump_sink_recording(&mut link, &mut sink, now, &mut events).expect("pump sink");
+        if sink.stats().overruns > 0 || sink.stats().received >= 50 || link.is_closed() {
+            break;
+        }
+    }
+
+    let stats = sink.stats();
+    assert!(
+        stats.overruns > 0,
+        "the sink never overflowed its PCM ring: {stats:?}"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, A2dpEvent::PcmOverrun { .. })),
+        "sink never emitted PcmOverrun: {events:?}"
+    );
+
+    // Draining more than one ring worth while streaming is a short read, so the
+    // sink must report an underrun too.
+    let mut pcm = [0i16; 16384];
+    let read = sink.read_pcm(&mut pcm);
+    assert!(read > 0, "the PCM ring was empty after an overrun");
+    while let Some(event) = sink.poll_event() {
+        events.push(event);
+    }
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, A2dpEvent::PcmUnderrun { .. })),
+        "sink never emitted PcmUnderrun: {events:?}"
+    );
+
+    let deadline = StdInstant::now() + StdDuration::from_secs(10);
+    while StdInstant::now() < deadline && !link.is_closed() && sink.stats().received < 50 {
+        let now = clock.now();
+        pump_sink_recording(&mut link, &mut sink, now, &mut events).expect("drain sink");
+        let _ = sink.read_pcm(&mut pcm);
+    }
+
+    let outcome = peer
+        .finish(StdDuration::from_secs(10))
+        .expect("peer should finish");
+    outcome
+        .require_success()
+        .expect("BTstack source should succeed");
+}
+
+#[test]
+#[ignore = "requires a built BTstack peer; see bt-classic-tests/scripts/build-interop-btstack.sh"]
+fn our_session_exercises_get_configuration_reconfigure_and_abort_with_btstack() {
+    let clock = Clock::new();
+    let mut peer = Peer::spawn(PeerOptions {
+        role: PeerRole::Sink,
+        scenario: PeerScenario::Signaling,
+        packets: 1,
+        duration: StdDuration::from_secs(20),
+    })
+    .expect("spawn BTstack peer");
+    peer.wait_ready(StdDuration::from_secs(20))
+        .expect("peer should become ready");
+
+    let mut link = connect_link(&peer, false, &clock);
+    wait_initialized(&mut link, &clock, StdDuration::from_secs(10)).expect("HCI initialization");
+    peer.signal_rust_ready().expect("signal rust ready");
+    let handle = page_peer(&mut link, &clock, StdDuration::from_secs(10))
+        .expect("the ACL link should come up");
+
+    let local_capabilities = mandatory_capabilities();
+    let mut session = Session::new(SessionConfig::default()).expect("create AVDTP session");
+    let local_seid = session
+        .add_audio_sep(SepType::Source, &local_capabilities)
+        .expect("add source endpoint");
+
+    session
+        .connect_signaling(clock.now(), handle)
+        .expect("open AVDTP signaling");
+    wait_avdtp_event(
+        &mut link,
+        &mut session,
+        &clock,
+        StdDuration::from_secs(10),
+        |event| matches!(event, avdtp::Event::SignalingConnected { .. }),
+    )
+    .expect("signaling should connect");
+
+    let signaling_cid = session.signaling_cid();
+
+    session.discover(clock.now()).expect("discover endpoints");
+    wait_avdtp_event(
+        &mut link,
+        &mut session,
+        &clock,
+        StdDuration::from_secs(10),
+        |event| matches!(event, avdtp::Event::DiscoveryComplete { .. }),
+    )
+    .expect("discovery should complete");
+
+    let seid = session
+        .remote_seps()
+        .iter()
+        .find(|sep| sep.tsep == SepType::Sink && sep.media_type == MediaType::Audio)
+        .map(|sep| sep.seid)
+        .expect("BTstack should expose an audio sink endpoint");
+
+    // GetAllCapabilities is the only way to see Delay Reporting, which
+    // GetCapabilities omits.
+    session
+        .get_all_capabilities(clock.now(), seid)
+        .expect("request all capabilities");
+    wait_avdtp_event(
+        &mut link,
+        &mut session,
+        &clock,
+        StdDuration::from_secs(10),
+        |event| matches!(event, avdtp::Event::CapabilitiesReceived { seid: received } if *received == seid),
+    )
+    .expect("all capabilities should arrive");
+    let remote = session.remote_sep(seid).expect("cached endpoint");
+    assert!(remote.contains_category(0x01), "Media Transport missing");
+    assert!(remote.contains_category(0x07), "Media Codec missing");
+    assert!(
+        remote.contains_category(0x08),
+        "GetAllCapabilities did not return Delay Reporting"
+    );
+
+    let configuration = configuration_capabilities(
+        sbc_config(
+            SamplingFrequency::Hz44100,
+            ChannelMode::JointStereo,
+            Blocks::Sixteen,
+            Subbands::Eight,
+            AllocationMethod::Loudness,
+        ),
+        true,
+    );
+    session
+        .set_configuration(clock.now(), seid, local_seid, &configuration)
+        .expect("configure the stream");
+    wait_avdtp_event(
+        &mut link,
+        &mut session,
+        &clock,
+        StdDuration::from_secs(10),
+        |event| matches!(event, avdtp::Event::Configured { .. }),
+    )
+    .expect("SetConfiguration should be accepted");
+
+    session.open(clock.now(), seid).expect("open the stream");
+    wait_avdtp_event(
+        &mut link,
+        &mut session,
+        &clock,
+        StdDuration::from_secs(10),
+        |event| matches!(event, avdtp::Event::Opened { .. }),
+    )
+    .expect("Open should be accepted");
+
+    let media_cid = match wait_avdtp_event(
+        &mut link,
+        &mut session,
+        &clock,
+        StdDuration::from_secs(10),
+        |event| matches!(event, avdtp::Event::MediaConnected { .. }),
+    )
+    .expect("the media channel should connect")
+    {
+        avdtp::Event::MediaConnected { cid } => cid,
+        other => panic!("unexpected AVDTP event: {other:?}"),
+    };
+
+    session
+        .get_configuration(clock.now(), seid)
+        .expect("request the configuration");
+    wait_avdtp_event(
+        &mut link,
+        &mut session,
+        &clock,
+        StdDuration::from_secs(10),
+        |event| matches!(event, avdtp::Event::CapabilitiesReceived { seid: received } if *received == seid),
+    )
+    .expect("GetConfiguration should return a configuration");
+    assert!(
+        session
+            .remote_sep(seid)
+            .expect("cached endpoint")
+            .contains_category(0x07),
+        "GetConfiguration response has no Media Codec"
+    );
+
+    let reconfigured = codec_capabilities(sbc_config(
+        SamplingFrequency::Hz44100,
+        ChannelMode::JointStereo,
+        Blocks::Sixteen,
+        Subbands::Four,
+        AllocationMethod::Loudness,
+    ));
+    session
+        .reconfigure(clock.now(), seid, &reconfigured)
+        .expect("reconfigure the stream");
+    wait_avdtp_event(
+        &mut link,
+        &mut session,
+        &clock,
+        StdDuration::from_secs(10),
+        |event| matches!(event, avdtp::Event::Configured { .. }),
+    )
+    .expect("Reconfigure should be accepted");
+    assert_eq!(
+        session.stream().expect("active stream").capabilities,
+        reconfigured.as_slice()
+    );
+
+    session.start(clock.now(), seid).expect("start the stream");
+    wait_avdtp_event(
+        &mut link,
+        &mut session,
+        &clock,
+        StdDuration::from_secs(10),
+        |event| matches!(event, avdtp::Event::Started { .. }),
+    )
+    .expect("Start should be accepted");
+
+    session.abort(clock.now(), seid).expect("abort the stream");
+    assert!(session.stream().is_none(), "Abort kept a stream");
+    assert!(
+        session.media_cid().is_none(),
+        "Abort kept the media channel"
+    );
+
+    // Let Abort complete on both sides before closing the signaling channel.
+    // BTstack acknowledges Abort and tears down its media channel, and the
+    // single outstanding L2CAP signaling transaction must finish first.
+    let settle = StdInstant::now() + StdDuration::from_secs(1);
+    while StdInstant::now() < settle && link.stack.l2cap_channel(media_cid).is_some() {
+        pump_avdtp(&mut link, &mut session, &clock).expect("pump abort");
+    }
+    assert!(
+        link.stack.l2cap_channel(media_cid).is_none(),
+        "the media channel did not close after Abort"
+    );
+
+    session.disconnect().expect("disconnect signaling");
+
+    // A local `Session::disconnect` tears the session down immediately, so it
+    // does not emit `SignalingClosed`; wait for the L2CAP channel itself.
+    let signaling_cid = signaling_cid.expect("signaling channel");
+    let settle = StdInstant::now() + StdDuration::from_secs(2);
+    while StdInstant::now() < settle
+        && !link.is_closed()
+        && link.stack.l2cap_channel(signaling_cid).is_some()
+    {
+        pump_avdtp(&mut link, &mut session, &clock).expect("pump disconnect");
+    }
+    assert!(
+        link.stack.l2cap_channel(signaling_cid).is_none() || link.is_closed(),
+        "the signaling channel did not close"
+    );
+
+    let finish_window = StdInstant::now() + StdDuration::from_secs(2);
+    while StdInstant::now() < finish_window && !link.is_closed() {
+        pump_avdtp(&mut link, &mut session, &clock).expect("pump signaling");
+    }
+
+    let outcome = peer
+        .finish(StdDuration::from_secs(10))
+        .expect("peer should finish");
+    outcome
+        .require_success()
+        .expect("BTstack sink should succeed");
+    let peer_events = outcome.text("events").unwrap_or_default();
+    assert!(
+        event_count(peer_events, "configure") >= 2,
+        "BTstack did not report the SetConfiguration and Reconfigure: `{peer_events}`"
+    );
+    assert!(
+        event_count(peer_events, "close") >= 1,
+        "BTstack did not release the stream on Abort: `{peer_events}`"
+    );
+    assert!(
+        event_count(peer_events, "signaling-close") >= 1,
+        "BTstack did not observe the signaling channel closing: `{peer_events}`"
+    );
+}
+
+#[test]
+#[ignore = "requires a built BTstack peer; see bt-classic-tests/scripts/build-interop-btstack.sh"]
+fn our_session_observes_a_set_configuration_rejection_from_btstack() {
+    let clock = Clock::new();
+    let mut peer = Peer::spawn(PeerOptions {
+        role: PeerRole::Sink,
+        scenario: PeerScenario::Signaling,
+        packets: 1,
+        duration: StdDuration::from_secs(20),
+    })
+    .expect("spawn BTstack peer");
+    peer.wait_ready(StdDuration::from_secs(20))
+        .expect("peer should become ready");
+
+    let mut link = connect_link(&peer, false, &clock);
+    wait_initialized(&mut link, &clock, StdDuration::from_secs(10)).expect("HCI initialization");
+    peer.signal_rust_ready().expect("signal rust ready");
+    let handle = page_peer(&mut link, &clock, StdDuration::from_secs(10))
+        .expect("the ACL link should come up");
+
+    let local_capabilities = mandatory_capabilities();
+    let mut session = Session::new(SessionConfig::default()).expect("create AVDTP session");
+    let local_seid = session
+        .add_audio_sep(SepType::Source, &local_capabilities)
+        .expect("add source endpoint");
+    session
+        .connect_signaling(clock.now(), handle)
+        .expect("open AVDTP signaling");
+    wait_avdtp_event(
+        &mut link,
+        &mut session,
+        &clock,
+        StdDuration::from_secs(10),
+        |event| matches!(event, avdtp::Event::SignalingConnected { .. }),
+    )
+    .expect("signaling should connect");
+
+    session.discover(clock.now()).expect("discover endpoints");
+    wait_avdtp_event(
+        &mut link,
+        &mut session,
+        &clock,
+        StdDuration::from_secs(10),
+        |event| matches!(event, avdtp::Event::DiscoveryComplete { .. }),
+    )
+    .expect("discovery should complete");
+    let seid = session
+        .remote_seps()
+        .iter()
+        .find(|sep| sep.tsep == SepType::Sink && sep.media_type == MediaType::Audio)
+        .map(|sep| sep.seid)
+        .expect("BTstack should expose an audio sink endpoint");
+
+    // Two sampling-frequency bits set: BTstack reports a codec-specific error.
+    let invalid_configuration = [0x01, 0x00, 0x07, 0x06, 0x00, 0x00, 0x31, 0x15, 0x20, 0x20];
+    session
+        .set_configuration(clock.now(), seid, local_seid, &invalid_configuration)
+        .expect("send an invalid configuration");
+    let rejected = wait_avdtp_event(
+        &mut link,
+        &mut session,
+        &clock,
+        StdDuration::from_secs(10),
+        |event| matches!(event, avdtp::Event::Rejected { .. }),
+    )
+    .expect("BTstack should reject the invalid SBC configuration");
+    assert_eq!(
+        rejected,
+        avdtp::Event::Rejected {
+            signal: avdtp::SignalId::SetConfiguration,
+            error: bt_classic_a2dp::avdtp::ProtocolError::CodecSpecific(0xC3),
+        }
+    );
+    assert!(
+        session.stream().is_none(),
+        "a rejected configuration kept a stream"
+    );
+    assert_eq!(
+        session.local_seps()[0].state,
+        StreamState::Idle,
+        "a rejected configuration changed the local endpoint state"
+    );
+
+    // BTstack records a remotely-initiated configuration even when it rejects
+    // that configuration, so a retry on the same signaling channel is answered
+    // with BadState. Recovery is therefore covered on a fresh connection by the
+    // other AVDTP tests.
+    let signaling_cid = session.signaling_cid().expect("signaling channel");
+    session.disconnect().expect("disconnect signaling");
+    let settle = StdInstant::now() + StdDuration::from_secs(2);
+    while StdInstant::now() < settle
+        && !link.is_closed()
+        && link.stack.l2cap_channel(signaling_cid).is_some()
+    {
+        pump_avdtp(&mut link, &mut session, &clock).expect("pump disconnect");
+    }
+
+    let outcome = peer
+        .finish(StdDuration::from_secs(10))
+        .expect("peer should finish");
+    outcome
+        .require_success()
+        .expect("BTstack sink should succeed");
+}
+
+#[test]
+#[ignore = "requires a built BTstack peer; see bt-classic-tests/scripts/build-interop-btstack.sh"]
+fn our_session_observes_a_reconfigure_rejection_from_btstack() {
+    let clock = Clock::new();
+    let mut peer = Peer::spawn(PeerOptions {
+        role: PeerRole::Sink,
+        scenario: PeerScenario::Signaling,
+        packets: 1,
+        duration: StdDuration::from_secs(20),
+    })
+    .expect("spawn BTstack peer");
+    peer.wait_ready(StdDuration::from_secs(20))
+        .expect("peer should become ready");
+
+    let mut link = connect_link(&peer, false, &clock);
+    wait_initialized(&mut link, &clock, StdDuration::from_secs(10)).expect("HCI initialization");
+    peer.signal_rust_ready().expect("signal rust ready");
+    let handle = page_peer(&mut link, &clock, StdDuration::from_secs(10))
+        .expect("the ACL link should come up");
+
+    let local_capabilities = mandatory_capabilities();
+    let mut session = Session::new(SessionConfig::default()).expect("create AVDTP session");
+    let local_seid = session
+        .add_audio_sep(SepType::Source, &local_capabilities)
+        .expect("add source endpoint");
+    session
+        .connect_signaling(clock.now(), handle)
+        .expect("open AVDTP signaling");
+    wait_avdtp_event(
+        &mut link,
+        &mut session,
+        &clock,
+        StdDuration::from_secs(10),
+        |event| matches!(event, avdtp::Event::SignalingConnected { .. }),
+    )
+    .expect("signaling should connect");
+
+    session.discover(clock.now()).expect("discover endpoints");
+    wait_avdtp_event(
+        &mut link,
+        &mut session,
+        &clock,
+        StdDuration::from_secs(10),
+        |event| matches!(event, avdtp::Event::DiscoveryComplete { .. }),
+    )
+    .expect("discovery should complete");
+    let seid = session
+        .remote_seps()
+        .iter()
+        .find(|sep| sep.tsep == SepType::Sink && sep.media_type == MediaType::Audio)
+        .map(|sep| sep.seid)
+        .expect("BTstack should expose an audio sink endpoint");
+
+    let configuration = configuration_capabilities(
+        sbc_config(
+            SamplingFrequency::Hz44100,
+            ChannelMode::JointStereo,
+            Blocks::Sixteen,
+            Subbands::Eight,
+            AllocationMethod::Loudness,
+        ),
+        true,
+    );
+    session
+        .set_configuration(clock.now(), seid, local_seid, &configuration)
+        .expect("configure the stream");
+    wait_avdtp_event(
+        &mut link,
+        &mut session,
+        &clock,
+        StdDuration::from_secs(10),
+        |event| matches!(event, avdtp::Event::Configured { .. }),
+    )
+    .expect("SetConfiguration should be accepted");
+    session.open(clock.now(), seid).expect("open the stream");
+    wait_avdtp_event(
+        &mut link,
+        &mut session,
+        &clock,
+        StdDuration::from_secs(10),
+        |event| matches!(event, avdtp::Event::Opened { .. }),
+    )
+    .expect("Open should be accepted");
+
+    // Reconfigure may only carry Media Codec or Content Protection.
+    session
+        .reconfigure(clock.now(), seid, &[0x01, 0x00])
+        .expect("send an invalid reconfigure");
+    let rejected = wait_avdtp_event(
+        &mut link,
+        &mut session,
+        &clock,
+        StdDuration::from_secs(10),
+        |event| matches!(event, avdtp::Event::Rejected { .. }),
+    )
+    .expect("BTstack should reject a Reconfigure with Media Transport");
+    assert_eq!(
+        rejected,
+        avdtp::Event::Rejected {
+            signal: avdtp::SignalId::Reconfigure,
+            error: bt_classic_a2dp::avdtp::ProtocolError::InvalidCapabilities,
+        }
+    );
+    assert_eq!(
+        session.stream().expect("active stream").state,
+        StreamState::Open,
+        "a rejected Reconfigure changed the stream state"
+    );
+    assert_eq!(
+        session.stream().expect("active stream").capabilities,
+        configuration.as_slice(),
+        "a rejected Reconfigure changed the stream capabilities"
+    );
+
+    let signaling_cid = session.signaling_cid().expect("signaling channel");
+    session.disconnect().expect("disconnect signaling");
+    let settle = StdInstant::now() + StdDuration::from_secs(2);
+    while StdInstant::now() < settle
+        && !link.is_closed()
+        && link.stack.l2cap_channel(signaling_cid).is_some()
+    {
+        pump_avdtp(&mut link, &mut session, &clock).expect("pump disconnect");
+    }
+
+    let outcome = peer
+        .finish(StdDuration::from_secs(10))
+        .expect("peer should finish");
+    outcome
+        .require_success()
+        .expect("BTstack sink should succeed");
+}
+
+#[test]
+#[ignore = "requires a built BTstack peer; see bt-classic-tests/scripts/build-interop-btstack.sh"]
+fn our_source_streams_every_mandatory_sbc_configuration_to_a_btstack_sink() {
+    let frequencies = [SamplingFrequency::Hz44100, SamplingFrequency::Hz48000];
+    let modes = [
+        ChannelMode::Mono,
+        ChannelMode::DualChannel,
+        ChannelMode::Stereo,
+        ChannelMode::JointStereo,
+    ];
+    let blocks = [Blocks::Four, Blocks::Eight, Blocks::Twelve, Blocks::Sixteen];
+    let subbands = [Subbands::Four, Subbands::Eight];
+    let allocations = [AllocationMethod::Snr, AllocationMethod::Loudness];
+
+    for frequency in frequencies {
+        for channel_mode in modes {
+            for block_count in blocks {
+                for subband_count in subbands {
+                    for allocation in allocations {
+                        let config = sbc_config(
+                            frequency,
+                            channel_mode,
+                            block_count,
+                            subband_count,
+                            allocation,
+                        );
+                        let mut harness = SourceHarness::start(source_config_for(config), 4, false)
+                            .unwrap_or_else(|error| panic!("{config:?}: {error}"));
+                        assert_eq!(
+                            harness.source.codec().expect("negotiated codec").sbc,
+                            config,
+                            "source negotiated a different configuration"
+                        );
+                        harness
+                            .run_to(4)
+                            .unwrap_or_else(|error| panic!("{config:?}: {error}"));
+                        harness
+                            .drain()
+                            .unwrap_or_else(|error| panic!("{config:?}: {error}"));
+                        let outcome = harness
+                            .finish()
+                            .unwrap_or_else(|error| panic!("{config:?}: {error}"));
+                        outcome
+                            .require_success()
+                            .unwrap_or_else(|error| panic!("{config:?}: {error}"));
+                        assert_eq!(outcome.text("configured_codec"), Some("sbc"), "{config:?}");
+                        assert!(
+                            outcome.u32("rtp_packets").expect("rtp_packets field") >= 1,
+                            "{config:?}: BTstack received no media"
+                        );
+                        assert!(
+                            outcome.u32("sbc_frames").expect("sbc_frames field") > 0,
+                            "{config:?}: BTstack decoded no SBC frames"
+                        );
+                        assert!(
+                            outcome
+                                .u32("decoded_samples")
+                                .expect("decoded_samples field")
+                                > 0,
+                            "{config:?}: BTstack decoded no PCM"
+                        );
+                        assert!(
+                            outcome.bool("valid").expect("valid field"),
+                            "{config:?}: BTstack rejected the media: {:?}",
+                            outcome.text("error")
+                        );
+                    }
+                }
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
