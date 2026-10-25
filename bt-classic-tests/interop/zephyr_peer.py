@@ -159,7 +159,7 @@ async def async_main(args) -> int:
         return 1
 
     defer_launch = (
-        args.role in ("source", "rfcomm-client", "hsp-hs")
+        args.role in ("source", "rfcomm-client", "hsp-hs", "hfp-hf")
         and args.scenario not in _IMMEDIATE_SCENARIOS
     )
 
@@ -344,6 +344,8 @@ def parse_args(argv):
             "rfcomm-client",
             "hsp-ag",
             "hsp-hs",
+            "hfp-ag",
+            "hfp-hf",
         ),
         required=True,
     )
@@ -362,6 +364,7 @@ def parse_args(argv):
             "multi-endpoint",
             "rfcomm-exchange",
             "hsp-session",
+            "hfp-session",
         ),
         default="stream",
     )

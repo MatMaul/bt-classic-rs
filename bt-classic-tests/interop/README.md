@@ -125,10 +125,69 @@ Known peer differences:
   uses) to create and accept the audio link. Zephyr's host drops incoming HCI
   SCO payload packets, so the peer reports the audio link without PCM counts.
 
+## HFP
+
+All three peers implement HFP in both roles. Each `interop_*.rs` file runs the
+four shared tests from `support/hfp.rs`:
+
+| Test | Bumble | BTstack | Zephyr |
+| --- | --- | --- | --- |
+| Our Hands-Free unit connects to the peer Audio Gateway (CVSD) | yes | yes | yes |
+| Our Audio Gateway accepts the peer Hands-Free unit (CVSD) | yes | yes | yes |
+| Our Hands-Free unit negotiates mSBC with the peer Audio Gateway | yes | yes | yes |
+| Our Audio Gateway negotiates mSBC with the peer Hands-Free unit | yes | yes | yes |
+
+Both directions exercise SDP discovery, the SLC (`AT+BRSF`, `AT+BAC`,
+`AT+CIND=?`/`?`, `AT+CMER`, `AT+CHLD=?`, and the optional `AT+CLIP`/`AT+CCWA`/
+`AT+NREC`/`AT+CMEE` steps), an incoming call (`RING`, indicators, and `ATA`),
+volume reports, SCO/eSCO establishment, and teardown. The Bumble peer also
+transports the deterministic PCM sequence in both directions, so its CVSD tests
+validate the facade's PCM rings and pacing over a live SCO link. BTstack's and
+Zephyr's HFP integrations expose the audio link's control plane but not a
+host-side SCO payload path, so their tests assert the link state and leave PCM
+coverage to Bumble.
+
+The mSBC tests are negotiation-only: both sides advertise CVSD and mSBC, the
+session asserts `AudioConnected { codec: Msbc }` and the peer's reported
+`hfp_codec=msbc`, then tears down without exchanging PCM. `PeerOptions::wideband`
+(rendered as `--wideband` on the peer command line) enables this mode. Our Audio
+Gateway publishes the HFP Audio Gateway service record and listens on RFCOMM
+channel `3`; our Hands-Free unit discovers the peer Audio Gateway's advertised
+channel through SDP. Our Hands-Free unit also publishes its own HFP record so the
+Zephyr Audio Gateway's SDP query succeeds. Wideband sessions advertise HFP 1.6,
+because older profile versions do not carry codec negotiation.
+
+Known peer differences:
+
+- BTstack must be built with `ENABLE_HFP_WIDE_BAND_SPEECH`. The build script
+  rebuilds objects when `btstack_config.h` changes. The peer's Audio Gateway
+  leaves the in-band ring-tone feature disabled, because BTstack would otherwise
+  open a CVSD SCO link before the call is answered and block a later mSBC
+  negotiation.
+- Zephyr needs `CONFIG_BT_HFP_HF_CODEC_NEG`/`_CODEC_MSBC` and the matching AG
+  options. Its Audio Gateway only advertises codec negotiation when the
+  application supplies a `.codec` callback.
+- Zephyr strips wideband and codec-negotiation features from an SDP record whose
+  profile version is 1.5 or older, so wideband sessions advertise HFP 1.6.
+- BTstack and Zephyr use the legacy `Setup Synchronous Connection` command even
+  for transparent-codec links. `peer_common.py` maps a transparent voice setting
+  onto an LMP eSCO request so the Rust side sees an eSCO link.
+- Zephyr's HFP implementation parses only one AT command per RFCOMM frame. The
+  HFP engine therefore emits one complete AT line per frame and never appends a
+  second line behind a frame that is still waiting for RFCOMM credits.
+- HFP responses and unsolicited results use `<CR><LF>` framing; AT commands end
+  with a lone `<CR>`. Zephyr's Hands-Free parser requires the CRLF form.
+- `HfpConfig` raises the RFCOMM information-field size to 512 bytes because the
+  `+CIND` indicator list does not fit in the generic 127-byte default.
+- Zephyr's HFP Audio Gateway resets its internal call-setup indicator after the
+  application's `connected` callback returns. The peer therefore defers
+  `bt_hfp_ag_remote_incoming` to a work item and disables in-band ringing.
+- BTstack and Zephyr report the call and audio-link state but no PCM counts.
+
 ## Bumble
 
-`bumble_peer.py` is a pure-Python A2DP source/sink, RFCOMM peer, and HSP
-Audio Gateway/Headset. Install it with:
+`bumble_peer.py` is a pure-Python A2DP source/sink, RFCOMM peer, HSP
+Audio Gateway/Headset, and HFP Audio Gateway/Hands-Free unit. Install it with:
 
 ```sh
 bt-classic-tests/scripts/install-interop-bumble.sh
@@ -145,7 +204,8 @@ BT_INTEROP_PEER="$PWD/bt-classic-tests/interop/bumble_peer.py" \
 ## BTstack
 
 `btstack_peer.c` is a classic-only A2DP source/sink, RFCOMM server/client, HSP
-Audio Gateway/Headset, and raw L2CAP ERTM server built on BlueKitchen BTstack.
+Audio Gateway/Headset, HFP Audio Gateway/Hands-Free unit, and raw L2CAP ERTM
+server built on BlueKitchen BTstack.
 `btstack_peer.py` runs it behind a PTY and bridges its H4 transport to a Bumble
 virtual BR/EDR controller.
 Bumble supplies only the controller/link emulation here; SDP, AVDTP, RTP, SBC,
@@ -227,7 +287,8 @@ restore the older two-SEID body.
 
 `zephyr_peer.py` runs Zephyr's BR/EDR host on the `native_sim/native/64` board
 as a normal Linux process. The peer application also implements the HSP AT
-state machine and uses Zephyr's internal SCO channel API in both HSP roles. It
+state machine and uses Zephyr's internal SCO channel API in both HSP roles, and
+it uses Zephyr's built-in HFP Hands-Free and Audio Gateway implementations. It
 connects to the harness over an HCI H4 Unix socket, so no root, kernel module,
 `/dev/vhci`, emulator, or hardware is required. Bumble still supplies both
 virtual controllers: one is served to the Rust stack and the other to Zephyr
@@ -280,6 +341,11 @@ rfcomm-client` waits for the Rust host to finish initialization, then pages it
 and opens channel `3`. Both roles echo the deterministic payload and report
 `rfcomm_open`, `rfcomm_bytes_received`, `rfcomm_bytes_sent`, and
 `rfcomm_valid` through the normal `RESULT` lines.
+
+`--role hfp-ag` registers Zephyr's HFP Audio Gateway and waits for our
+Hands-Free unit; `--role hfp-hf` pages our Audio Gateway and drives Zephyr's
+Hands-Free implementation. Both roles report `hfp_slc`, `hfp_ring`,
+`hfp_answer`, `hfp_volume`, `hfp_audio`, and `hfp_valid`.
 
 The peer runs Zephyr with `--rt` so its timers track wall-clock time. The
 application selects its role, scenario, addresses, packet target, and deadline

@@ -1,10 +1,11 @@
 /*
  * BTstack peer for the bt-classic-rs A2DP interoperability tests.
  *
- * This program is a thin, test-only A2DP source/sink built on BlueKitchen
- * BTstack. It is not a product example: it exists to put an independent C
- * implementation of BR/EDR, L2CAP, SDP, AVDTP, RTP, and SBC on the other side
- * of the HCI transport from `bt-classic-core`.
+ * This program is a thin, test-only A2DP source/sink, RFCOMM peer, and HSP/HFP
+ * Audio Gateway/Headset built on BlueKitchen BTstack. It is not a product
+ * example: it exists to put an independent C implementation of BR/EDR, L2CAP,
+ * SDP, AVDTP, RTP, SBC, RFCOMM, and HFP on the other side of the HCI transport
+ * from `bt-classic-core`.
  *
  * The peer talks H4 over a POSIX UART (`--uart`, normally a PTY slave created
  * by `btstack_peer.py`). It reports `key=value` observations to `--result` and
@@ -27,6 +28,8 @@
 #include "btstack_audio_generator.h"
 #include "btstack_run_loop_posix.h"
 #include "classic/btstack_sbc_bluedroid.h"
+#include "classic/hfp_ag.h"
+#include "classic/hfp_hf.h"
 #include "hci_transport_h4.h"
 
 #define MAX_EVENTS 16
@@ -43,6 +46,8 @@ typedef enum {
     PEER_ROLE_RFCOMM_CLIENT,
     PEER_ROLE_HSP_AG,
     PEER_ROLE_HSP_HS,
+    PEER_ROLE_HFP_AG,
+    PEER_ROLE_HFP_HF,
 } peer_role_t;
 
 typedef enum {
@@ -57,6 +62,7 @@ typedef enum {
     PEER_SCENARIO_MULTI_ENDPOINT,
     PEER_SCENARIO_RFCOMM_EXCHANGE,
     PEER_SCENARIO_HSP_SESSION,
+    PEER_SCENARIO_HFP_SESSION,
 } peer_scenario_t;
 
 static peer_role_t role;
@@ -217,6 +223,22 @@ static bool hsp_volume;
 static bool hsp_audio;
 static hci_con_handle_t hsp_sco_handle = HCI_CON_HANDLE_INVALID;
 
+/* ------------------------------------------------------------------------- */
+/* HFP peer                                                                  */
+/* ------------------------------------------------------------------------- */
+
+#define HFP_SERVER_CHANNEL 3
+
+static uint8_t hfp_sdp_buffer[400];
+static bool hfp_slc;
+static bool hfp_ring;
+static bool hfp_answer;
+static bool hfp_volume;
+static bool hfp_audio;
+static bool hfp_codec_msbc;
+static hci_con_handle_t hfp_acl_handle = HCI_CON_HANDLE_INVALID;
+static hci_con_handle_t hfp_sco_handle = HCI_CON_HANDLE_INVALID;
+
 static uint16_t rfcomm_cid;
 static bool rfcomm_open;
 static bool rfcomm_echo_done;
@@ -259,7 +281,9 @@ static void write_result(void) {
             role == PEER_ROLE_ERTM ? "ertm" :
             role == PEER_ROLE_RFCOMM_SERVER ? "rfcomm-server" :
             role == PEER_ROLE_RFCOMM_CLIENT ? "rfcomm-client" :
-            role == PEER_ROLE_HSP_AG ? "hsp-ag" : "hsp-hs");
+            role == PEER_ROLE_HSP_AG ? "hsp-ag" :
+            role == PEER_ROLE_HSP_HS ? "hsp-hs" :
+            role == PEER_ROLE_HFP_AG ? "hfp-ag" : "hfp-hf");
     fprintf(output, "scenario=%s\n",
             scenario == PEER_SCENARIO_STREAM ? "stream" :
             scenario == PEER_SCENARIO_LIFECYCLE ? "lifecycle" :
@@ -271,6 +295,7 @@ static void write_result(void) {
             scenario == PEER_SCENARIO_MULTI_ENDPOINT ? "multi-endpoint" :
             scenario == PEER_SCENARIO_RFCOMM_EXCHANGE ? "rfcomm-exchange" :
             scenario == PEER_SCENARIO_HSP_SESSION ? "hsp-session" :
+            scenario == PEER_SCENARIO_HFP_SESSION ? "hfp-session" :
             "source-abort");
     fprintf(output, "configured=%s\n", configured ? "true" : "false");
     fprintf(output, "configured_codec=%s\n", configured ? "sbc" : "");
@@ -320,6 +345,19 @@ static void write_result(void) {
         fprintf(output, "hsp_audio_valid=%s\n", hsp_audio ? "true" : "false");
         fprintf(output, "hsp_valid=%s\n",
                 (valid && hsp_slc && hsp_audio) ? "true" : "false");
+    } else if (role == PEER_ROLE_HFP_AG || role == PEER_ROLE_HFP_HF) {
+        fprintf(output, "hfp_slc=%s\n", hfp_slc ? "true" : "false");
+        fprintf(output, "hfp_ring=%s\n", hfp_ring ? "true" : "false");
+        fprintf(output, "hfp_answer=%s\n", hfp_answer ? "true" : "false");
+        fprintf(output, "hfp_volume=%s\n", hfp_volume ? "true" : "false");
+        fprintf(output, "hfp_audio=%s\n", hfp_audio ? "true" : "false");
+        fprintf(output, "hfp_audio_rx=0\n");
+        fprintf(output, "hfp_audio_tx=0\n");
+        fprintf(output, "hfp_audio_valid=%s\n", hfp_audio ? "true" : "false");
+        fprintf(output, "hfp_codec=%s\n", hfp_codec_msbc ? "msbc" : "cvsd");
+        fprintf(output, "hfp_valid=%s\n",
+                (valid && hfp_slc && hfp_ring && hfp_answer && hfp_audio)
+                    ? "true" : "false");
     } else {
         fprintf(output, "ertm_channel_open=%s\n", ertm_channel_open ? "true" : "false");
         fprintf(output, "sdus_sent=%" PRIu32 "\n", ertm_sdus_sent);
@@ -374,6 +412,13 @@ static void deadline_handler(btstack_timer_source_t * timer) {
     if (role == PEER_ROLE_HSP_AG || role == PEER_ROLE_HSP_HS) {
         if (!hsp_slc || !hsp_audio) {
             set_error("the HSP session did not complete");
+        }
+        finish(0);
+        return;
+    }
+    if (role == PEER_ROLE_HFP_AG || role == PEER_ROLE_HFP_HF) {
+        if (!hfp_slc || !hfp_ring || !hfp_answer || !hfp_audio) {
+            set_error("the HFP session did not complete");
         }
         finish(0);
         return;
@@ -1638,6 +1683,191 @@ static void hsp_setup(void) {
     gap_connectable_control(1);
 }
 
+/* ------------------------------------------------------------------------- */
+/* HFP peer                                                                  */
+/* ------------------------------------------------------------------------- */
+
+static const uint8_t hfp_codecs_cvsd[] = { HFP_CODEC_CVSD };
+static const uint8_t hfp_codecs_wideband[] = { HFP_CODEC_CVSD, HFP_CODEC_MSBC };
+static bool wideband_speech;
+
+/* In-band ring tone is deliberately absent: BTstack would open a CVSD SCO
+ * link before the call is answered, which prevents a later mSBC negotiation.
+ * The Rust harness drives ring/answer through +CIEV and RING instead. */
+static const uint32_t hfp_ag_features =
+    (1u << HFP_AGSF_THREE_WAY_CALLING) |
+    (1u << HFP_AGSF_EC_NR_FUNCTION) |
+    (1u << HFP_AGSF_ABILITY_TO_REJECT_A_CALL) |
+    (1u << HFP_AGSF_ENHANCED_CALL_STATUS) |
+    (1u << HFP_AGSF_ENHANCED_CALL_CONTROL) |
+    (1u << HFP_AGSF_EXTENDED_ERROR_RESULT_CODES);
+
+static const uint32_t hfp_hf_features =
+    (1u << HFP_HFSF_EC_NR_FUNCTION) |
+    (1u << HFP_HFSF_THREE_WAY_CALLING) |
+    (1u << HFP_HFSF_CLI_PRESENTATION_CAPABILITY) |
+    (1u << HFP_HFSF_REMOTE_VOLUME_CONTROL) |
+    (1u << HFP_HFSF_ENHANCED_CALL_STATUS) |
+    (1u << HFP_HFSF_ENHANCED_CALL_CONTROL);
+
+static hfp_ag_indicator_t hfp_ag_indicators[] = {
+    /* index, name, min range, max range, status, mandatory, enabled, changed */
+    {1, "service",   0, 1, 1, 0, 0, 0},
+    {2, "call",      0, 1, 0, 1, 1, 0},
+    {3, "callsetup", 0, 3, 0, 1, 1, 0},
+    {4, "battchg",   0, 5, 3, 0, 0, 0},
+    {5, "signal",    0, 5, 5, 0, 1, 0},
+    {6, "roam",      0, 1, 0, 0, 1, 0},
+    {7, "callheld",  0, 2, 0, 1, 1, 0}
+};
+
+static const char * hfp_call_hold_services[] = { "1", "1x", "2", "2x", "3" };
+
+static void hfp_packet_handler(uint8_t packet_type, uint16_t channel,
+                               uint8_t * packet, uint16_t size) {
+    (void) channel;
+    (void) size;
+
+    if (packet_type != HCI_EVENT_PACKET) return;
+    if (hci_event_packet_get_type(packet) != HCI_EVENT_HFP_META) return;
+
+    switch (hci_event_hfp_meta_get_subevent_code(packet)) {
+        case HFP_SUBEVENT_SERVICE_LEVEL_CONNECTION_ESTABLISHED:
+            if (hfp_subevent_service_level_connection_established_get_status(packet) !=
+                ERROR_CODE_SUCCESS) {
+                set_error("BTstack could not establish the HFP service level connection");
+                break;
+            }
+            hfp_slc = true;
+            hfp_acl_handle =
+                hfp_subevent_service_level_connection_established_get_acl_handle(packet);
+            add_event("slc");
+            if (role == PEER_ROLE_HFP_AG) {
+                /* Simulate an incoming call from the Audio Gateway. */
+                hfp_ring = true;
+                add_event("ring");
+                hfp_ag_incoming_call();
+            } else {
+                /* Exercise the Rust Audio Gateway's AT+VGS/AT+VGM parsing. */
+                hfp_hf_set_speaker_gain(hfp_acl_handle, 5);
+                hfp_hf_set_microphone_gain(hfp_acl_handle, 12);
+            }
+            break;
+
+        case HFP_SUBEVENT_RING:
+            hfp_ring = true;
+            add_event("ring");
+            if (role == PEER_ROLE_HFP_HF) {
+                hfp_answer = true;
+                add_event("answer");
+                hfp_hf_answer_incoming_call(
+                    hfp_subevent_ring_get_acl_handle(packet));
+            }
+            break;
+
+        case HFP_SUBEVENT_CALL_ANSWERED:
+            hfp_answer = true;
+            add_event("answer");
+            break;
+
+        case HFP_SUBEVENT_CALL_TERMINATED:
+            add_event("call-terminated");
+            break;
+
+        case HFP_SUBEVENT_SPEAKER_VOLUME:
+        case HFP_SUBEVENT_MICROPHONE_VOLUME:
+            hfp_volume = true;
+            add_event("volume");
+            break;
+
+        case HFP_SUBEVENT_AUDIO_CONNECTION_ESTABLISHED:
+            if (hfp_subevent_audio_connection_established_get_status(packet) !=
+                ERROR_CODE_SUCCESS) {
+                set_error("BTstack could not establish the HFP audio link");
+                break;
+            }
+            hfp_audio = true;
+            hfp_codec_msbc =
+                hfp_subevent_audio_connection_established_get_negotiated_codec(packet) ==
+                HFP_CODEC_MSBC;
+            hfp_sco_handle =
+                hfp_subevent_audio_connection_established_get_sco_handle(packet);
+            add_event("audio");
+            break;
+
+        case HFP_SUBEVENT_AUDIO_CONNECTION_RELEASED:
+            hfp_sco_handle = HCI_CON_HANDLE_INVALID;
+            add_event("audio-close");
+            break;
+
+        case HFP_SUBEVENT_SERVICE_LEVEL_CONNECTION_RELEASED:
+            add_event("close");
+            schedule_finish(500);
+            break;
+
+        default:
+            break;
+    }
+}
+
+static void hfp_setup(void) {
+    l2cap_init();
+    sdp_init();
+    rfcomm_init();
+
+    const uint8_t * codecs = wideband_speech ? hfp_codecs_wideband : hfp_codecs_cvsd;
+    const uint8_t codecs_nr = wideband_speech ?
+        (uint8_t) (sizeof(hfp_codecs_wideband) / sizeof(hfp_codecs_wideband[0])) :
+        (uint8_t) (sizeof(hfp_codecs_cvsd) / sizeof(hfp_codecs_cvsd[0]));
+    uint32_t ag_features = hfp_ag_features;
+    uint32_t hf_features = hfp_hf_features;
+    if (wideband_speech) {
+        ag_features |= 1u << HFP_AGSF_CODEC_NEGOTIATION;
+        hf_features |= 1u << HFP_HFSF_CODEC_NEGOTIATION;
+    }
+
+    memset(hfp_sdp_buffer, 0, sizeof(hfp_sdp_buffer));
+    if (role == PEER_ROLE_HFP_AG) {
+        hfp_ag_create_sdp_record_with_codecs(
+            hfp_sdp_buffer, sdp_create_service_record_handle(),
+            HFP_SERVER_CHANNEL, "bt-classic HFP AG", 1,
+            (uint16_t) ag_features, codecs_nr, codecs);
+    } else {
+        hfp_hf_create_sdp_record_with_codecs(
+            hfp_sdp_buffer, sdp_create_service_record_handle(),
+            HFP_SERVER_CHANNEL, "bt-classic HFP HF",
+            (uint16_t) hf_features, codecs_nr, codecs);
+    }
+    if (sdp_register_service(hfp_sdp_buffer) != ERROR_CODE_SUCCESS) {
+        set_error("BTstack could not register the HFP SDP record");
+        finish(1);
+    }
+
+    if (role == PEER_ROLE_HFP_AG) {
+        hfp_ag_init(HFP_SERVER_CHANNEL);
+        hfp_ag_init_supported_features(ag_features);
+        hfp_ag_init_codecs(codecs_nr, codecs);
+        hfp_ag_init_ag_indicators(
+            (int) (sizeof(hfp_ag_indicators) / sizeof(hfp_ag_indicators[0])),
+            hfp_ag_indicators);
+        hfp_ag_init_call_hold_services(
+            (int) (sizeof(hfp_call_hold_services) / sizeof(hfp_call_hold_services[0])),
+            hfp_call_hold_services);
+        hfp_ag_register_packet_handler(&hfp_packet_handler);
+    } else {
+        hfp_hf_init(HFP_SERVER_CHANNEL);
+        hfp_hf_init_supported_features(hf_features);
+        hfp_hf_init_codecs(codecs_nr, codecs);
+        hfp_hf_set_default_speaker_gain(5);
+        hfp_hf_set_default_microphone_gain(12);
+        hfp_hf_register_packet_handler(&hfp_packet_handler);
+    }
+
+    gap_set_local_name("bt-classic BTstack HFP peer");
+    gap_set_class_of_device(0x200404);
+    gap_connectable_control(1);
+}
+
 static void rfcomm_setup(void) {
     l2cap_init();
     sdp_init();
@@ -1676,6 +1906,14 @@ static void start_timer_handler(btstack_timer_source_t * timer) {
     }
     if (role == PEER_ROLE_HSP_HS) {
         hsp_hs_connect(rust_addr);
+        return;
+    }
+    if (role == PEER_ROLE_HFP_HF) {
+        uint8_t status = hfp_hf_establish_service_level_connection(rust_addr);
+        if (status != ERROR_CODE_SUCCESS) {
+            set_error("BTstack could not start the HFP service level connection");
+            finish(1);
+        }
         return;
     }
     if (role == PEER_ROLE_RFCOMM_CLIENT) {
@@ -1718,7 +1956,7 @@ static void hci_packet_handler(uint8_t packet_type, uint16_t channel,
             }
             service_started();
             if (role == PEER_ROLE_SOURCE || role == PEER_ROLE_RFCOMM_CLIENT ||
-                role == PEER_ROLE_HSP_HS) {
+                role == PEER_ROLE_HSP_HS || role == PEER_ROLE_HFP_HF) {
                 if (start_path) {
                     btstack_run_loop_remove_timer(&start_timer);
                     btstack_run_loop_set_timer_handler(&start_timer, &start_timer_handler);
@@ -1757,10 +1995,10 @@ static void hci_packet_handler(uint8_t packet_type, uint16_t channel,
 static void usage(const char * program) {
     fprintf(stderr,
             "usage: %s --uart PATH "
-            "--role sink|source|ertm|rfcomm-server|rfcomm-client|hsp-ag|hsp-hs "
+            "--role sink|source|ertm|rfcomm-server|rfcomm-client|hsp-ag|hsp-hs|hfp-ag|hfp-hf "
             "--rust-address ADDR "
             "--result PATH [--ready PATH] [--start PATH] [--scenario NAME] "
-            "[--encrypt] [--packets N] [--duration SECONDS]\n",
+            "[--encrypt] [--wideband] [--packets N] [--duration SECONDS]\n",
             program);
 }
 
@@ -1791,6 +2029,14 @@ static int parse_role(const char * value) {
     }
     if (strcmp(value, "hsp-hs") == 0) {
         role = PEER_ROLE_HSP_HS;
+        return 1;
+    }
+    if (strcmp(value, "hfp-ag") == 0) {
+        role = PEER_ROLE_HFP_AG;
+        return 1;
+    }
+    if (strcmp(value, "hfp-hf") == 0) {
+        role = PEER_ROLE_HFP_HF;
         return 1;
     }
     return 0;
@@ -1841,6 +2087,10 @@ static int parse_scenario(const char * value) {
         scenario = PEER_SCENARIO_HSP_SESSION;
         return 1;
     }
+    if (strcmp(value, "hfp-session") == 0) {
+        scenario = PEER_SCENARIO_HFP_SESSION;
+        return 1;
+    }
     return 0;
 }
 
@@ -1859,12 +2109,13 @@ int main(int argc, char ** argv) {
         { "start", required_argument, NULL, 'S' },
         { "packets", required_argument, NULL, 'p' },
         { "duration", required_argument, NULL, 'd' },
+        { "wideband", no_argument, NULL, 'w' },
         { "help", no_argument, NULL, 'h' },
         { NULL, 0, NULL, 0 },
     };
 
     int option;
-    while ((option = getopt_long(argc, argv, "u:r:s:a:o:R:S:p:d:eh", options, NULL)) != -1) {
+    while ((option = getopt_long(argc, argv, "u:r:s:a:o:R:S:p:d:ewh", options, NULL)) != -1) {
         switch (option) {
             case 'u':
                 uart_path = optarg;
@@ -1904,6 +2155,9 @@ int main(int argc, char ** argv) {
                 break;
             case 'd':
                 duration_seconds = (uint32_t) strtoul(optarg, NULL, 0);
+                break;
+            case 'w':
+                wideband_speech = true;
                 break;
             case 'h':
                 usage(argv[0]);
@@ -1961,6 +2215,8 @@ int main(int argc, char ** argv) {
         ertm_setup();
     } else if (role == PEER_ROLE_HSP_AG || role == PEER_ROLE_HSP_HS) {
         hsp_setup();
+    } else if (role == PEER_ROLE_HFP_AG || role == PEER_ROLE_HFP_HF) {
+        hfp_setup();
     } else {
         rfcomm_setup();
     }

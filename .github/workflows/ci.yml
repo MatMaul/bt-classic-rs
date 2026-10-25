@@ -19,6 +19,7 @@ jobs:
           cargo test -p bt-classic-test-vectors
           cargo test -p bt-classic-core --lib
           cargo test -p bt-classic-a2dp --lib
+          cargo test -p bt-classic-hfp --lib
           cargo test -p bt-classic-sbc --all-targets
           cargo test -p bt-classic-tests --test golden_hci --test golden_eir --test golden_l2cap --test golden_sdp --test golden_avdtp --test stack_avdtp --test golden_sbc
       - run: cargo test --workspace --all-features
@@ -33,3 +34,4 @@ jobs:
       - run: cargo build -p bt-classic-core --target riscv32imac-unknown-none-elf --no-default-features
       - run: cargo build -p bt-classic-a2dp --target riscv32imac-unknown-none-elf --no-default-features
       - run: cargo build -p bt-classic-sbc --target riscv32imac-unknown-none-elf --no-default-features
+      - run: cargo build -p bt-classic-hfp --target riscv32imac-unknown-none-elf --no-default-features

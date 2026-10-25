@@ -65,7 +65,7 @@ OBJECTS=""
 compile() {
     for source in "$@"; do
         object="$BTSTACK_BUILD/obj/$(printf '%s' "$source" | tr '/.' '__').o"
-        if [ ! -f "$object" ] || [ "$source" -nt "$object" ]; then
+        if [ ! -f "$object" ] || [ "$source" -nt "$object" ] || [ "$INTEROP/btstack_config.h" -nt "$object" ]; then
             $CC $BASE_CFLAGS ${CFLAGS:-} -c "$source" -o "$object"
         fi
         OBJECTS="$OBJECTS $object"

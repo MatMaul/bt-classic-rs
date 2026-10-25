@@ -91,6 +91,7 @@ impl RfcommHarness {
             scenario,
             packets: CHUNKS,
             duration: StdDuration::from_secs(30),
+            wideband: false,
         })
         .map_err(|error| format!("spawn peer: {error}"))?;
         peer.wait_ready(StdDuration::from_secs(20))?;

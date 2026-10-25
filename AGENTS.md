@@ -16,8 +16,9 @@ Library crates:
   `A2dpSource`/`A2dpSink` facades.
 - `bt-classic-rfcomm` — TS 07.10 frame and MCC coding, the multiplexer and DLC
   state machines, credit-based flow control, timers, and RFCOMM SDP helpers.
-- `bt-classic-hfp` — HSP 1.2 Headset/Audio Gateway facades, the AT engine, HSP
-  SDP records, and PCM rings over SCO audio. HFP is planned in the same crate.
+- `bt-classic-hfp` — HSP 1.2 and HFP Hands-Free unit/Audio Gateway facades,
+  bounded AT engines, the SLC state machine, CVSD and mSBC codec negotiation,
+  HSP/HFP SDP records, and PCM rings over SCO/eSCO audio.
 
 Planned profile crates:
 
@@ -90,19 +91,29 @@ Implemented:
   `hsp_headset_record!`, `hsp_audio_gateway_record!`, or `hsp_records!`. Live
   HSP interoperability covers both roles against Bumble, BTstack, and Zephyr;
   Bumble also exchanges PCM over the virtual SCO link.
+- HFP: `HfpHandsFree`/`HfpAudioGateway` facades, SDP discovery of the Audio
+  Gateway, the SLC state machine (`AT+BRSF`, `AT+CIND=?`/`?`, `AT+CMER`,
+  `AT+CHLD=?`, `AT+CLIP`, `AT+CCWA`, `AT+NREC`, `AT+CMEE`), indicator and call
+  state tracking, call control (`ATA`, `AT+CHUP`, `ATD`, `AT+BLDN`, `AT+CHLD`),
+  volume control, CVSD and mSBC codec negotiation (`AT+BAC`/`AT+BCC`/`AT+BCS`),
+  and bounded 8-bit/16-bit PCM rings over SCO/eSCO. HFP SDP records are built
+  with `hfp_hands_free_record!`, `hfp_audio_gateway_record!`, or `hfp_records!`.
+  Simulated two-stack tests cover SLC setup, indicators, call lifecycle, both
+  codecs, underrun/overrun, security gating, and teardown. Live HFP
+  interoperability covers both roles against Bumble, BTstack, and Zephyr on
+  CVSD and on mSBC negotiation-only sessions; Bumble also exchanges CVSD PCM
+  over the virtual SCO link.
 
 Not implemented yet:
 
-- HFP.
 - AVCTP/AVRCP through 1.6, including cover art over OBEX/BIP.
 - HIDP host/device (keyboards, mice, gamepads, and other HID devices).
 - Dynamic SDP record registration (static multi-profile composition is
   implemented).
 - Remaining classic profiles: SPP, PAN/BNEP, OPP/FTP/PBAP/MAP/SYNC, DUN, SAP, and Device ID/PnP.
 
-Next work: M5 (HFP). It builds on the completed RFCOMM, SCO, and HSP layers.
-AVRCP (M6) and HID (M7) can proceed in parallel with the HFP track now that the
-profile infrastructure is in place.
+Next work: M6 (AVRCP) and M7 (HID) can proceed in parallel now that the profile
+infrastructure and the HSP/HFP audio paths are in place.
 
 ## Where things live
 
@@ -136,6 +147,10 @@ Profiles:
 - `bt-classic-hfp/src/hsp/` — HSP facades (`headset.rs`, `audio_gateway.rs`),
   the shared state machine (`session.rs`), the AT parser (`at.rs`), SDP records
   and discovery (`sdp.rs`), and the bounded byte ring (`queue.rs`).
+- `bt-classic-hfp/src/hfp/` — HFP facades (`hands_free.rs`,
+  `audio_gateway.rs`), the shared SLC/audio engine (`session.rs`), the bounded
+  HFP AT parser and writer (`at.rs`), HFP SDP records and discovery (`sdp.rs`),
+  and the 16-bit PCM ring (`pcm.rs`).
 - `bt-classic-sbc/src/` — SBC codec, AVDTP capability handling, and `msbc.rs`
   for HFP wideband framing and concealment.
 
@@ -151,9 +166,14 @@ Tests:
 - `bt-classic-tests/tests/stack_hsp.rs` — two-stack HSP SDP discovery, RFCOMM
   AT exchange, volume, ring/answer, SCO audio, PCM flow, security gating,
   incoming SCO policy, and teardown.
+- `bt-classic-tests/tests/stack_hfp.rs` — two-stack HFP SLC establishment,
+  feature/indicator exchange, call lifecycle, dialling, CVSD and mSBC audio,
+  codec fallback, underrun/overrun, security gating, and teardown.
 - `bt-classic-tests/tests/support/hsp.rs` — shared live HSP harness and the two
   peer-independent role tests used by `interop_bumble.rs`, `interop_btstack.rs`,
   and `interop_zephyr.rs`.
+- `bt-classic-tests/tests/support/hfp.rs` — shared live HFP harness and the two
+  peer-independent role tests used by every peer suite.
 - `bt-classic-tests/tests/profile_infrastructure.rs` — EIR builder vectors,
   profile UUID constants, record-handle ranges, and multi-profile SDP
   composition.
@@ -180,6 +200,7 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-features
 cargo test -p bt-classic-test-vectors
 cargo test -p bt-classic-tests --test golden_rfcomm --test stack_rfcomm
+cargo test -p bt-classic-tests --test stack_hsp --test stack_hfp
 cargo build -p bt-classic-core --target riscv32imac-unknown-none-elf --no-default-features
 cargo build -p bt-classic-hfp --target riscv32imac-unknown-none-elf --no-default-features
 ```
@@ -355,6 +376,38 @@ BT_INTEROP_PEER="$PWD/bt-classic-tests/interop/zephyr_peer.py" \
   default, which makes the core believe it can never submit an SCO packet. The
   shared `ClassicController` therefore advertises 60-byte buffers and handles
   both legacy SCO and enhanced eSCO setup/accept commands.
+- **HFP SLC ordering:** the Audio Gateway marks the SLC established when it
+  receives `AT+CMER`, then sends `AT+BAC` if both sides advertise codec
+  negotiation. The Hands-Free unit finishes its optional `AT+CLIP`/`AT+CCWA`/
+  `AT+NREC`/`AT+CMEE` steps before it reports `ServiceLevelConnection`. Do not
+  assume the two sides emit that event on the same RFCOMM frame.
+- **HFP codec negotiation:** when both sides advertise codec negotiation and
+  mSBC is enabled, the Hands-Free unit sends `AT+BAC=<codec list>` during SLC.
+  The Audio Gateway selects a codec with the `+BCS: <id>` unsolicited result,
+  and the Hands-Free unit confirms with `AT+BCS=<id>` before the gateway opens
+  eSCO. The Hands-Free unit may request setup with `AT+BCC`. An unsupported
+  `+BCS` offer makes the unit re-send `AT+BAC`; do not invert these directions.
+- **HFP incoming eSCO:** when accepting an incoming eSCO request, use the codec
+  selected by the `+BCS`/`AT+BCS` exchange. Re-deriving it from the peer's
+  advertised codec list falls back to CVSD after a successful mSBC negotiation.
+- **HFP mSBC interop:** live peers need an explicit wideband mode
+  (`PeerOptions::wideband`, passed as `--wideband`). BTstack needs
+  `ENABLE_HFP_WIDE_BAND_SPEECH` and a clean rebuild when `btstack_config.h`
+  changes; its peer disables the in-band ring tone because BTstack otherwise
+  opens a CVSD SCO link before the call is answered. Zephyr needs
+  `CONFIG_BT_HFP_*_CODEC_NEG`/`_CODEC_MSBC`, an AG `.codec` callback, and HFP 1.6
+  or newer in the SDP record so its HF keeps the wideband features. BTstack and
+  Zephyr use the legacy setup command for transparent-codec links;
+  `peer_common.py` maps a transparent voice setting onto an LMP eSCO request.
+- **HFP PCM format:** `write_pcm`/`read_pcm` use 8-bit samples and are intended
+  for CVSD. mSBC is 16 kHz and needs `write_pcm_i16`/`read_pcm_i16`; the ring
+  stores signed 16-bit samples for both codecs. Pacing is 7.5 ms per packet
+  (60 samples at 8 kHz, 120 samples at 16 kHz).
+- **HFP indicator layout:** `+CIEV` indices follow the Audio Gateway's
+  `+CIND=?` declaration. The Hands-Free unit must map names to indices instead
+  of assuming the fixed AG order.
+- **HFP SCO fallback:** an SCO link cannot carry mSBC. If the negotiated codec
+  is mSBC but the link comes up as SCO, the profile falls back to CVSD.
 - **HSP peer AT framing:** BTstack's HSP parsers accept one AT line per RFCOMM
   packet. The shared Audio Gateway test waits for the peer's answer before
   sending `+VGS`/`+VGM` so the profile cannot coalesce them into one frame.
@@ -362,6 +415,24 @@ BT_INTEROP_PEER="$PWD/bt-classic-tests/interop/zephyr_peer.py" \
   AT state machine and includes the host's internal `sco_internal.h` (the build
   adds the classic host include directory). Zephyr's host drops incoming SCO
   payload packets, so those tests assert the audio link without PCM telemetry.
+- **HFP AT framing:** responses and unsolicited results use `<CR><LF>` framing;
+  AT commands end with a lone `<CR>`. The Audio Gateway emits one complete AT
+  line per RFCOMM frame and never appends a second line behind a frame that is
+  still waiting for credits. Zephyr's HFP implementation parses only one AT
+  command per RFCOMM frame, so coalescing breaks it.
+- **HFP RFCOMM size:** `HfpConfig` raises the RFCOMM information-field size to
+  `HFP_RFCOMM_FRAME_SIZE` (512). The generic RFCOMM default of 127 cannot carry
+  the `+CIND` indicator list, and Zephyr rejects an oversized send.
+- **HFP unknown commands:** syntactically valid commands the profile does not
+  implement are `AtCommand::Unsupported`, not `AtCommand::Invalid`. The Audio
+  Gateway answers `ERROR` without incrementing `protocol_errors`. Peers query
+  optional commands such as `AT+COPS?` during SLC.
+- **Zephyr HFP AG:** its `connected` callback runs before
+  `notify_ongoing_calls`, which resets the internal call-setup indicator. The
+  test peer defers `bt_hfp_ag_remote_incoming` to a work item and disables
+  in-band ringing so the call and SCO setup stay deterministic.
+- **HFP interop PCM:** only Bumble exchanges PCM. BTstack and Zephyr assert the
+  SLC, call, and audio-link control plane in this harness.
 
 ## Milestone history
 
@@ -380,6 +451,12 @@ were removed once the work landed. In short:
   discovery, RFCOMM AT setup, volume, ring/answer, SCO audio, PCM flow, security
   gating, and teardown. Live HSP interop now covers both roles against Bumble,
   BTstack, and Zephyr; Bumble also exchanges PCM over the virtual SCO link.
+- HFP (M5) is implemented and covered by two-stack simulated tests: SLC
+  establishment, feature and indicator negotiation, call lifecycle, dialling,
+  CVSD and mSBC codecs, codec fallback, PCM flow, security gating, and teardown.
+  Live HFP interop now covers both roles against Bumble, BTstack, and Zephyr on
+  CVSD and on mSBC negotiation-only sessions; Bumble also exchanges CVSD PCM
+  over the virtual SCO link.
 - The remaining A2DP interop items (pinned CI job, hermetic transcript replay,
   optional BlueZ peer, and A2DP parser fuzzing) are tracked under the
   interoperability milestone in `PLAN.md`.

@@ -107,10 +107,12 @@ async def async_main(args) -> int:
         "--duration",
         str(max(1, int(args.duration))),
     ]
-    if args.role in ("source", "rfcomm-client", "hsp-hs"):
+    if args.role in ("source", "rfcomm-client", "hsp-hs", "hfp-hf"):
         command.extend(["--start", c_start_path])
     if args.encrypt:
         command.append("--encrypt")
+    if args.wideband:
+        command.append("--wideband")
 
     child = subprocess.Popen(
         command,
@@ -128,7 +130,7 @@ async def async_main(args) -> int:
         write_marker(args.ready)
 
         await wait_for_path(args.rust_ready, args.duration, child)
-        if args.role in ("source", "rfcomm-client", "hsp-hs"):
+        if args.role in ("source", "rfcomm-client", "hsp-hs", "hfp-hf"):
             with open(c_start_path, "w", encoding="utf-8") as start:
                 start.write("start\n")
 
@@ -209,6 +211,8 @@ def parse_args(argv):
             "rfcomm-client",
             "hsp-ag",
             "hsp-hs",
+            "hfp-ag",
+            "hfp-hf",
         ),
         required=True,
     )
@@ -226,6 +230,7 @@ def parse_args(argv):
             "multi-endpoint",
             "rfcomm-exchange",
             "hsp-session",
+            "hfp-session",
         ),
         default="stream",
     )

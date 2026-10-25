@@ -5,9 +5,10 @@ This script runs one independent Bumble device and exposes its controller as a
 raw H4 transport over a Unix socket. The Rust test process connects that socket
 and drives `bt-classic-core` against the Bumble controller.
 
-The peer can act as an A2DP sink (the Rust side is a source) or as an A2DP
-source (the Rust side is a sink). It validates RTP framing semantically and
-records stream lifecycle events in a `key=value` result file.
+The peer can act as an A2DP sink (the Rust side is a source), an A2DP
+source (the Rust side is a sink), an RFCOMM server or client, or an HSP/HFP
+Audio Gateway or Headset/Hands-Free unit. It validates RTP framing semantically
+and records protocol events in a `key=value` result file.
 
 This is test infrastructure, not a product. Bumble is pinned by
 `bt-classic-tests/scripts/install-interop-bumble.sh` because its API is still evolving.
@@ -23,7 +24,7 @@ import os
 import sys
 import time
 
-from bumble import a2dp, avdtp, core, hci, rfcomm, sdp
+from bumble import a2dp, avdtp, core, hci, hfp, rfcomm, sdp
 from bumble.a2dp import (
     A2DP_SBC_CODEC_TYPE,
     SbcMediaCodecInformation,
@@ -143,6 +144,11 @@ HSP_PROFILE_UUID = core.UUID.from_16_bits(0x1108, 'Headset')
 HSP_AUDIO_GATEWAY_UUID = core.UUID.from_16_bits(0x1112, 'HeadsetAudioGateway')
 HSP_VERSION = 0x0102
 
+# HFP interoperability parameters. The Rust harness uses the same server
+# channel, packet count, and PCM byte sequence.
+HFP_SERVER_CHANNEL = 3
+HFP_AUDIO_SAMPLES = 60
+
 
 def rfcomm_payload(length: int) -> bytes:
     """Returns the deterministic payload both RFCOMM sides exchange."""
@@ -152,6 +158,68 @@ def rfcomm_payload(length: int) -> bytes:
 def hsp_audio_payload(length: int) -> bytes:
     """Returns the deterministic PCM bytes both HSP sides exchange."""
     return bytes((index * 3) & 0xFF for index in range(length))
+
+
+def hfp_audio_payload(length: int) -> bytes:
+    """Returns the deterministic PCM bytes both HFP sides exchange."""
+    return bytes((index * 3) & 0xFF for index in range(length))
+
+
+def hfp_hf_configuration(wideband: bool = False) -> hfp.HfConfiguration:
+    """The Hands-Free capabilities the peer advertises."""
+    codecs = [hfp.AudioCodec.CVSD]
+    features = [
+        hfp.HfFeature.EC_NR,
+        hfp.HfFeature.THREE_WAY_CALLING,
+        hfp.HfFeature.CLI_PRESENTATION_CAPABILITY,
+        hfp.HfFeature.REMOTE_VOLUME_CONTROL,
+        hfp.HfFeature.ENHANCED_CALL_STATUS,
+        hfp.HfFeature.ENHANCED_CALL_CONTROL,
+    ]
+    if wideband:
+        codecs.append(hfp.AudioCodec.MSBC)
+        features.append(hfp.HfFeature.CODEC_NEGOTIATION)
+    return hfp.HfConfiguration(
+        supported_hf_features=features,
+        supported_hf_indicators=[],
+        supported_audio_codecs=codecs,
+    )
+
+
+def hfp_ag_configuration(wideband: bool = False) -> hfp.AgConfiguration:
+    """The Audio Gateway capabilities the peer advertises."""
+    codecs = [hfp.AudioCodec.CVSD]
+    features = [
+        hfp.AgFeature.THREE_WAY_CALLING,
+        hfp.AgFeature.EC_NR,
+        hfp.AgFeature.IN_BAND_RING_TONE_CAPABILITY,
+        hfp.AgFeature.REJECT_CALL,
+        hfp.AgFeature.ENHANCED_CALL_STATUS,
+        hfp.AgFeature.ENHANCED_CALL_CONTROL,
+        hfp.AgFeature.EXTENDED_ERROR_RESULT_CODES,
+    ]
+    if wideband:
+        codecs.append(hfp.AudioCodec.MSBC)
+        features.append(hfp.AgFeature.CODEC_NEGOTIATION)
+    return hfp.AgConfiguration(
+        supported_ag_features=features,
+        supported_ag_indicators=[
+            hfp.AgIndicatorState.service(),
+            hfp.AgIndicatorState.call(),
+            hfp.AgIndicatorState.callsetup(),
+            hfp.AgIndicatorState.callheld(),
+            hfp.AgIndicatorState.signal(),
+            hfp.AgIndicatorState.roam(),
+            hfp.AgIndicatorState.battchg(),
+        ],
+        supported_hf_indicators=[],
+        supported_ag_call_hold_operations=[
+            hfp.CallHoldOperation.RELEASE_ALL_HELD_CALLS,
+            hfp.CallHoldOperation.HOLD_ALL_ACTIVE_CALLS,
+            hfp.CallHoldOperation.ADD_HELD_CALL,
+        ],
+        supported_audio_codecs=codecs,
+    )
 
 
 # -----------------------------------------------------------------------------
@@ -318,9 +386,21 @@ def hsp_sdp_record(role: str):
     ]
 
 
-def sdp_records(role: str):
+def sdp_records(role: str, wideband: bool = False):
     if role in ("hsp-ag", "hsp-hs"):
         return {0x00010003: hsp_sdp_record(role)}
+    if role == "hfp-ag":
+        return {
+            0x00010003: hfp.make_ag_sdp_records(
+                0x00010003, HFP_SERVER_CHANNEL, hfp_ag_configuration(wideband)
+            )
+        }
+    if role == "hfp-hf":
+        return {
+            0x00010004: hfp.make_hf_sdp_records(
+                0x00010004, HFP_SERVER_CHANNEL, hfp_hf_configuration(wideband)
+            )
+        }
     handle = 0x00010001
     if role == "sink":
         return {handle: make_audio_sink_service_sdp_records(handle)}
@@ -1112,6 +1192,348 @@ def run_hsp(peer_device: Device, args, result: Result):
     return state, task
 
 
+def run_hfp(peer_device: Device, args, result: Result):
+    """Runs a complete HFP session in the role selected by ``--role``.
+
+    ``--role hfp-ag`` waits for our Hands-Free unit; ``--role hfp-hf`` pages
+    our Audio Gateway after the Rust host is ready. The peer uses Bumble's HFP
+    protocol implementation on top of its RFCOMM and SDP stacks, and
+    establishes or accepts the SCO link through Bumble's virtual controller.
+    """
+    is_ag = args.role == "hfp-ag"
+    wideband = args.wideband
+    expected = hfp_audio_payload(args.packets * HFP_AUDIO_SAMPLES)
+    state = {
+        "slc": False,
+        "ring": False,
+        "answer": False,
+        "volume": False,
+        "audio": False,
+        "audio_active": False,
+        "audio_rx": 0,
+        "audio_tx": 0,
+        "audio_valid": True,
+        "codec": "cvsd",
+        "done": False,
+        "valid": True,
+        "error": "",
+        "events": [],
+    }
+    done = asyncio.Event()
+    acl_connection = {"connection": None}
+    dlc_ref = {"dlc": None}
+    sco_ref = {"link": None}
+
+    def record(name: str) -> None:
+        state["events"].append(name)
+
+    def on_connection(connection) -> None:
+        acl_connection["connection"] = connection
+
+    peer_device.on(peer_device.EVENT_CONNECTION, on_connection)
+
+    def on_sco_packet(packet: hci.HCI_SynchronousDataPacket) -> None:
+        offset = state["audio_rx"]
+        state["audio_rx"] = offset + len(packet.data)
+        if offset + len(packet.data) <= len(expected):
+            if packet.data != expected[offset : offset + len(packet.data)]:
+                state["audio_valid"] = False
+        result.set("hfp_audio_rx", state["audio_rx"])
+
+    async def send_audio(sco_link) -> None:
+        try:
+            for offset in range(0, len(expected), HFP_AUDIO_SAMPLES):
+                chunk = expected[offset : offset + HFP_AUDIO_SAMPLES]
+                peer_device.host.send_sco_sdu(sco_link.handle, chunk)
+                state["audio_tx"] += len(chunk)
+                result.set("hfp_audio_tx", state["audio_tx"])
+                await asyncio.sleep(0.0075)
+        except Exception as error:  # noqa: BLE001 - the link may close mid-burst
+            state["error"] = f"{type(error).__name__}: {error}"
+
+    def on_sco_connection(sco_link) -> None:
+        sco_ref["link"] = sco_link
+        state["audio"] = True
+        state["audio_active"] = True
+        state["events"].append("audio")
+        result.set("hfp_audio", True)
+        sco_link.sink = on_sco_packet
+
+        def on_disconnection(_reason) -> None:
+            state["audio_active"] = False
+            sco_ref["link"] = None
+
+        sco_link.on(sco_link.EVENT_DISCONNECTION, on_disconnection)
+        asyncio.create_task(send_audio(sco_link))
+
+    peer_device.on(peer_device.EVENT_SCO_CONNECTION, on_sco_connection)
+
+    async def establish_sco() -> None:
+        connection = acl_connection["connection"]
+        if connection is None:
+            state["error"] = "no ACL connection for SCO setup"
+            return
+        if wideband:
+            coding_format = hci.CodingFormat(codec_id=hci.CodecID.MSBC)
+            bandwidth = 32000
+            packet_type = (
+                hci.HCI_Enhanced_Setup_Synchronous_Connection_Command.PacketType.EV3
+                | hci.HCI_Enhanced_Setup_Synchronous_Connection_Command.PacketType.NO_2_EV3
+                | hci.HCI_Enhanced_Setup_Synchronous_Connection_Command.PacketType.NO_3_EV3
+                | hci.HCI_Enhanced_Setup_Synchronous_Connection_Command.PacketType.NO_2_EV5
+                | hci.HCI_Enhanced_Setup_Synchronous_Connection_Command.PacketType.NO_3_EV5
+            )
+        else:
+            coding_format = hci.CodingFormat(codec_id=hci.CodecID.CVSD)
+            bandwidth = 8000
+            packet_type = 0x0008
+        try:
+            await peer_device.send_command(
+                hci.HCI_Enhanced_Setup_Synchronous_Connection_Command(
+                    connection_handle=connection.handle,
+                    transmit_bandwidth=bandwidth,
+                    receive_bandwidth=bandwidth,
+                    transmit_coding_format=coding_format,
+                    receive_coding_format=coding_format,
+                    transmit_codec_frame_size=HFP_AUDIO_SAMPLES,
+                    receive_codec_frame_size=HFP_AUDIO_SAMPLES,
+                    input_bandwidth=bandwidth,
+                    output_bandwidth=bandwidth,
+                    input_coding_format=hci.CodingFormat(
+                        codec_id=hci.CodecID.LINEAR_PCM
+                    ),
+                    output_coding_format=hci.CodingFormat(
+                        codec_id=hci.CodecID.LINEAR_PCM
+                    ),
+                    input_coded_data_size=8,
+                    output_coded_data_size=8,
+                    input_pcm_data_format=hci.PcmDataFormat.TWOS_COMPLEMENT,
+                    output_pcm_data_format=hci.PcmDataFormat.TWOS_COMPLEMENT,
+                    input_pcm_sample_payload_msb_position=0,
+                    output_pcm_sample_payload_msb_position=0,
+                    input_data_path=0,
+                    output_data_path=0,
+                    input_transport_unit_size=0,
+                    output_transport_unit_size=0,
+                    max_latency=0xFFFF,
+                    packet_type=packet_type,
+                    retransmission_effort=0xFF,
+                )
+            )
+        except Exception as error:  # noqa: BLE001 - report the exact failure
+            state["error"] = f"{type(error).__name__}: {error}"
+
+    def on_sco_request(connection, link_type) -> None:
+        del connection, link_type
+
+        async def accept() -> None:
+            try:
+                await peer_device.send_command(
+                    hci.HCI_Accept_Synchronous_Connection_Request_Command(
+                        bd_addr=hci.Address(
+                            args.rust_address, hci.Address.PUBLIC_DEVICE_ADDRESS
+                        ),
+                        transmit_bandwidth=8000,
+                        receive_bandwidth=8000,
+                        max_latency=0xFFFF,
+                        voice_setting=0x0060,
+                        retransmission_effort=0xFF,
+                        packet_type=0x0004,
+                    )
+                )
+            except Exception as error:  # noqa: BLE001
+                state["error"] = f"{type(error).__name__}: {error}"
+
+        asyncio.create_task(accept())
+
+    if not is_ag:
+        peer_device.on(peer_device.EVENT_SCO_REQUEST, on_sco_request)
+
+    def mark_volume(_level: int) -> None:
+        state["volume"] = True
+        result.set("hfp_volume", True)
+        record("volume")
+
+    def watch_codec(protocol) -> None:
+        def on_codec(codec) -> None:
+            state["codec"] = "msbc" if codec == hfp.AudioCodec.MSBC else "cvsd"
+            result.set("hfp_codec", state["codec"])
+            record("codec")
+
+        protocol.on(protocol.EVENT_CODEC_NEGOTIATION, on_codec)
+
+    def make_ag_protocol(dlc):
+        protocol = hfp.AgProtocol(dlc, hfp_ag_configuration(wideband))
+        watch_codec(protocol)
+
+        def on_slc() -> None:
+            state["slc"] = True
+            result.set("hfp_slc", True)
+            record("slc")
+
+            async def ring() -> None:
+                # Wait until the Hands-Free unit enabled indicator reporting
+                # with AT+CMER before sending the first +CIEV.
+                while not protocol.indicator_report_enabled:
+                    await asyncio.sleep(0.01)
+                protocol.update_ag_indicator(hfp.AgIndicator.CALL_SETUP, 1)
+                protocol.send_ring()
+                state["ring"] = True
+                result.set("hfp_ring", True)
+                record("ring")
+
+            asyncio.create_task(ring())
+
+        def on_answer() -> None:
+            state["answer"] = True
+            result.set("hfp_answer", True)
+            record("answer")
+            protocol.update_ag_indicator(hfp.AgIndicator.CALL_SETUP, 0)
+            protocol.update_ag_indicator(hfp.AgIndicator.CALL, 1)
+
+            async def start_audio() -> None:
+                if wideband:
+                    try:
+                        await protocol.negotiate_codec(hfp.AudioCodec.MSBC)
+                    except Exception as error:  # noqa: BLE001
+                        state["error"] = f"{type(error).__name__}: {error}"
+                        return
+                await establish_sco()
+
+            asyncio.create_task(start_audio())
+
+        def on_hang_up() -> None:
+            record("hangup")
+            protocol.update_ag_indicator(hfp.AgIndicator.CALL, 0)
+            link = sco_ref["link"]
+            if link is not None:
+                asyncio.create_task(link.disconnect())
+
+        protocol.on(protocol.EVENT_SLC_COMPLETE, on_slc)
+        protocol.on(protocol.EVENT_ANSWER, on_answer)
+        protocol.on(protocol.EVENT_HANG_UP, on_hang_up)
+        protocol.on(protocol.EVENT_SPEAKER_VOLUME, mark_volume)
+        protocol.on(protocol.EVENT_MICROPHONE_VOLUME, mark_volume)
+        return protocol
+
+    def make_hf_protocol(dlc):
+        protocol = hfp.HfProtocol(dlc, hfp_hf_configuration(wideband))
+        watch_codec(protocol)
+
+        def on_ring() -> None:
+            state["ring"] = True
+            result.set("hfp_ring", True)
+            record("ring")
+            if not state["answer"]:
+                state["answer"] = True
+                result.set("hfp_answer", True)
+
+                async def answer() -> None:
+                    try:
+                        await protocol.answer_incoming_call()
+                    except Exception as error:  # noqa: BLE001
+                        state["error"] = f"{type(error).__name__}: {error}"
+
+                asyncio.create_task(answer())
+
+        def on_indicator(indicator) -> None:
+            if (
+                indicator.indicator == hfp.AgIndicator.CALL
+                and indicator.current_status == 1
+            ):
+                state["answer"] = True
+                result.set("hfp_answer", True)
+                record("active")
+
+        protocol.on(protocol.EVENT_RING, on_ring)
+        protocol.on(protocol.EVENT_AG_INDICATOR, on_indicator)
+        protocol.on(protocol.EVENT_SPEAKER_VOLUME, mark_volume)
+        protocol.on(protocol.EVENT_MICROPHONE_VOLUME, mark_volume)
+
+        async def watch_slc() -> None:
+            while not protocol._slc_initialized:  # noqa: SLF001 - pinned Bumble API
+                await asyncio.sleep(0.01)
+            state["slc"] = True
+            result.set("hfp_slc", True)
+            record("slc")
+
+        asyncio.create_task(watch_slc())
+        return protocol
+
+    def service_opened(dlc) -> None:
+        dlc_ref["dlc"] = dlc
+
+        def on_close() -> None:
+            record("close")
+
+            async def finish_later() -> None:
+                await asyncio.sleep(0.1)
+                state["done"] = True
+                done.set()
+
+            asyncio.create_task(finish_later())
+
+        dlc.on(dlc.EVENT_CLOSE, on_close)
+
+        if is_ag:
+            make_ag_protocol(dlc)
+        else:
+            protocol = make_hf_protocol(dlc)
+            asyncio.create_task(protocol.run())
+
+    async def run() -> None:
+        try:
+            if is_ag:
+                server = rfcomm.Server(peer_device)
+                dlc_future = asyncio.get_running_loop().create_future()
+
+                def on_dlc(dlc) -> None:
+                    if not dlc_future.done():
+                        dlc_future.set_result(dlc)
+
+                server.listen(
+                    on_dlc,
+                    channel=HFP_SERVER_CHANNEL,
+                    max_frame_size=RFCOMM_MAX_FRAME_SIZE,
+                    initial_credits=RFCOMM_INITIAL_CREDITS,
+                )
+                rust_address = hci.Address(
+                    args.rust_address, hci.Address.PUBLIC_DEVICE_ADDRESS
+                )
+                asyncio.create_task(peer_device.accept(rust_address))
+                dlc = await asyncio.wait_for(dlc_future, timeout=args.duration)
+                service_opened(dlc)
+            else:
+                await wait_for_path(args.rust_ready, args.duration)
+                connection = await peer_device.connect(
+                    args.rust_address, transport=PhysicalTransport.BR_EDR
+                )
+                record_info = await hfp.find_ag_sdp_record(connection)
+                if record_info is None:
+                    raise RuntimeError(
+                        "the Rust Audio Gateway advertises no HFP service"
+                    )
+                channel, _version, _features = record_info
+                client = rfcomm.Client(connection)
+                multiplexer = await client.start()
+                dlc = await multiplexer.open_dlc(
+                    channel,
+                    max_frame_size=RFCOMM_MAX_FRAME_SIZE,
+                    initial_credits=RFCOMM_INITIAL_CREDITS,
+                )
+                service_opened(dlc)
+
+            await asyncio.wait_for(done.wait(), timeout=args.duration)
+        except Exception as error:  # noqa: BLE001 - the test needs the exact failure
+            state["valid"] = False
+            state["error"] = f"{type(error).__name__}: {error}"
+            state["done"] = True
+            done.set()
+
+    task = asyncio.create_task(run())
+    return state, task
+
+
 async def run_source(peer_device: Device, args, result: Result) -> dict:
     """The peer is an A2DP source; the Rust side is a sink."""
     state = {
@@ -1226,7 +1648,7 @@ async def async_main(args) -> int:
         host=Host(peer_controller, AsyncPipeSink(peer_controller)),
     )
     peer_device.classic_enabled = True
-    peer_device.sdp_service_records = sdp_records(args.role)
+    peer_device.sdp_service_records = sdp_records(args.role, args.wideband)
 
     def on_connection(connection):
         result.set("encrypted", False)
@@ -1252,10 +1674,14 @@ async def async_main(args) -> int:
     rfcomm_task = None
     hsp_state = None
     hsp_task = None
+    hfp_state = None
+    hfp_task = None
     if args.role in ("rfcomm-server", "rfcomm-client"):
         rfcomm_state, rfcomm_task = run_rfcomm(peer_device, args, result)
     elif args.role in ("hsp-ag", "hsp-hs"):
         hsp_state, hsp_task = run_hsp(peer_device, args, result)
+    elif args.role in ("hfp-ag", "hfp-hf"):
+        hfp_state, hfp_task = run_hfp(peer_device, args, result)
     elif args.role == "sink":
         sink_state, accept_task = serve_sink(peer_device, args, result)
     elif args.scenario == "acceptor":
@@ -1332,6 +1758,46 @@ async def async_main(args) -> int:
                 result.set("error", hsp_state["error"])
             elif not hsp_state["done"]:
                 result.set("error", "the HSP session did not complete")
+        elif hfp_state is not None:
+            assert hfp_task is not None
+            deadline = time.monotonic() + args.duration
+            while time.monotonic() < deadline:
+                if hfp_state["done"]:
+                    break
+                if hfp_task.done() and not hfp_task.cancelled():
+                    exception = hfp_task.exception()
+                    if exception is not None:
+                        raise exception
+                if transport.source.terminated.done():
+                    break
+                await asyncio.sleep(0.01)
+
+            result.set("hfp_slc", hfp_state["slc"])
+            result.set("hfp_ring", hfp_state["ring"])
+            result.set("hfp_answer", hfp_state["answer"])
+            result.set("hfp_volume", hfp_state["volume"])
+            result.set("hfp_audio", hfp_state["audio"])
+            result.set("hfp_audio_rx", hfp_state["audio_rx"])
+            result.set("hfp_audio_tx", hfp_state["audio_tx"])
+            result.set("hfp_codec", hfp_state["codec"])
+            result.set(
+                "hfp_audio_valid",
+                hfp_state["audio_valid"] and hfp_state["audio"],
+            )
+            result.set(
+                "hfp_valid",
+                hfp_state["valid"]
+                and hfp_state["slc"]
+                and hfp_state["ring"]
+                and hfp_state["answer"]
+                and hfp_state["audio"]
+                and hfp_state["done"],
+            )
+            result.set("events", ",".join(hfp_state["events"]))
+            if hfp_state["error"]:
+                result.set("error", hfp_state["error"])
+            elif not hfp_state["done"]:
+                result.set("error", "the HFP session did not complete")
         elif args.role == "sink":
             assert accept_task is not None and sink_state is not None
             await wait_for_path(args.rust_ready, args.duration)
@@ -1422,6 +1888,8 @@ async def async_main(args) -> int:
             rfcomm_task.cancel()
         if hsp_task is not None and not hsp_task.done():
             hsp_task.cancel()
+        if hfp_task is not None and not hfp_task.done():
+            hfp_task.cancel()
 
     return 0
 
@@ -1438,6 +1906,8 @@ def parse_args(argv):
             "rfcomm-client",
             "hsp-ag",
             "hsp-hs",
+            "hfp-ag",
+            "hfp-hf",
         ),
         required=True,
     )
@@ -1453,6 +1923,7 @@ def parse_args(argv):
             "acceptor",
             "rfcomm-exchange",
             "hsp-session",
+            "hfp-session",
         ),
         default="stream",
     )

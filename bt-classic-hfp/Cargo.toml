@@ -11,6 +11,7 @@ categories = ["embedded", "network-programming", "no-std"]
 [dependencies]
 bt-classic-core = { path = "../bt-classic-core" }
 bt-classic-rfcomm = { path = "../bt-classic-rfcomm" }
+bt-classic-sbc = { path = "../bt-classic-sbc" }
 heapless = "0.9"
 defmt = { version = "1", optional = true }
 
@@ -19,7 +20,7 @@ bt-classic-test-vectors = { path = "../bt-classic-test-vectors" }
 
 [features]
 default = []
-defmt = ["dep:defmt", "bt-classic-core/defmt", "bt-classic-rfcomm/defmt"]
+defmt = ["dep:defmt", "bt-classic-core/defmt", "bt-classic-rfcomm/defmt", "bt-classic-sbc/defmt"]
 std = []
 
 [lints.rust]

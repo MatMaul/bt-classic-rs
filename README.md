@@ -17,10 +17,12 @@ The workspace currently contains seven crates:
   multiplexer: frame and MCC coding, DLC state machines, parameter and port
   negotiation, modem status, credit-based flow control, timers, and RFCOMM SDP
   server-channel helpers.
-- [`bt-classic-hfp`](bt-classic-hfp/) — the sans-IO HSP 1.2 profile:
-  `HspHeadset`/`HspAudioGateway` facades, the bounded AT command engine, HSP SDP
-  records, link security gating, and 8 kHz PCM rings over SCO audio. HFP is
-  planned in the same crate.
+- [`bt-classic-hfp`](bt-classic-hfp/) — the sans-IO HSP 1.2 and HFP profiles:
+  `HspHeadset`/`HspAudioGateway` and `HfpHandsFree`/`HfpAudioGateway`
+  facades, the bounded AT command engines, the HFP SLC state machine,
+  feature/indicator negotiation, call control, CVSD and mSBC codec negotiation,
+  HSP/HFP SDP records, link security gating, and 8 kHz/16 kHz PCM rings over
+  SCO/eSCO audio.
 - [`bt-classic-tests`](bt-classic-tests/) — integration tests and the scripted fake
   HCI controller. This crate is not published.
 - [`bt-classic-test-vectors`](bt-classic-test-vectors/) — the embedded,
@@ -161,13 +163,16 @@ Implemented:
 - **HSP** — HSP 1.2 Headset/Audio Gateway facades, SDP discovery, the bounded
   `AT+CKPD`/`AT+VGS`/`AT+VGM`/`RING` engine, security gating, 8 kHz PCM rings,
   SCO setup/teardown, and HSP SDP record macros.
+- **HFP** — Hands-Free unit/Audio Gateway facades, the SLC state machine,
+  feature and indicator negotiation, call control, volume, CVSD and mSBC codec
+  negotiation with `bt-classic-sbc` H2 framing/concealment, security gating,
+  bounded 8-bit/16-bit PCM rings, SCO/eSCO routing, and HFP SDP record macros.
 - **Testing** — fake HCI controller, two-stack simulation, an independent
-  golden-vector corpus, and live A2DP, RFCOMM, and HSP interoperability against
-  Bumble, BTstack, and Zephyr.
+  golden-vector corpus, and live A2DP, RFCOMM, HSP, and HFP interoperability
+  against Bumble, BTstack, and Zephyr.
 
 Planned:
 
-- HFP.
 - AVCTP and AVRCP through version 1.6, including cover art over OBEX/BIP.
 - HID host/device (keyboards, mice, gamepads, and other HIDP devices).
 - Dynamic SDP record registration (static multi-profile composition is

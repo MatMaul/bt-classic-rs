@@ -39,8 +39,8 @@ its configuration from environment variables:
 
 | Variable | Meaning |
 |---|---|
-| `BT_ZEPHYR_ROLE` | `sink`, `source`, `rfcomm-server`, `rfcomm-client`, `hsp-ag`, or `hsp-hs` |
-| `BT_ZEPHYR_SCENARIO` | `stream`, `lifecycle`, `direct-connect`, `acceptor`, `signaling`, `inject`, `source-lifecycle`, `source-reconfigure`, `source-abort`, `multi-endpoint`, `rfcomm-exchange`, or `hsp-session` |
+| `BT_ZEPHYR_ROLE` | `sink`, `source`, `rfcomm-server`, `rfcomm-client`, `hsp-ag`, `hsp-hs`, `hfp-ag`, or `hfp-hf` |
+| `BT_ZEPHYR_SCENARIO` | `stream`, `lifecycle`, `direct-connect`, `acceptor`, `signaling`, `inject`, `source-lifecycle`, `source-reconfigure`, `source-abort`, `multi-endpoint`, `rfcomm-exchange`, `hsp-session`, or `hfp-session` |
 | `BT_ZEPHYR_RUST_ADDRESS` | Rust-side controller address |
 | `BT_ZEPHYR_PEER_ADDRESS` | expected local controller address |
 | `BT_ZEPHYR_PACKETS` | target RTP packet count |
@@ -96,6 +96,12 @@ supervisor terminates it.
   to create or accept the audio link. The host does not carry SCO payload
   packets in this configuration, so the peer reports the audio link without
   PCM telemetry.
+- `hfp-ag` / `hfp-hf`: exercise Zephyr's built-in HFP Audio Gateway and
+  Hands-Free implementations. The Audio Gateway role defers its simulated
+  incoming call until after Zephyr's SLC callback returns and disables in-band
+  ringing so the call and SCO setup stay deterministic. The host does not carry
+  SCO payload packets in this configuration, so the peer reports the audio link
+  without PCM telemetry.
 
 ## Internal SCO API
 

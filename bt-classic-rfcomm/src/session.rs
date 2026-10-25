@@ -738,6 +738,18 @@ impl<
         Ok(())
     }
 
+    /// Returns whether a DLC has no information bytes waiting for a frame.
+    ///
+    /// Profile engines use this to avoid appending a new AT line to a frame
+    /// that is still waiting for RFCOMM credits; some peers (Zephyr's HFP
+    /// implementation, for example) parse only one AT line per RFCOMM frame.
+    pub fn tx_is_empty(&self, dlci: u8) -> bool {
+        match self.dlc_index(dlci) {
+            Some(index) => self.dlcs[index].tx.is_empty(),
+            None => true,
+        }
+    }
+
     /// Closes a DLC.
     ///
     /// The session uses the most recent `now` supplied by another call.

@@ -37,7 +37,7 @@ use crate::error::Error;
 pub mod at;
 pub mod audio_gateway;
 pub mod headset;
-mod queue;
+pub(crate) mod queue;
 pub mod sdp;
 mod session;
 

@@ -34,6 +34,7 @@ version = "0.1.0"
 dependencies = [
  "bt-classic-core",
  "bt-classic-rfcomm",
+ "bt-classic-sbc",
  "bt-classic-test-vectors",
  "defmt",
  "heapless",

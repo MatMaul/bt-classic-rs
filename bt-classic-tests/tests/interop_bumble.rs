@@ -74,6 +74,13 @@
 //! our Audio Gateway accepts a Bumble Headset. Bumble is the only peer that can
 //! exchange SCO payload bytes over the harness link, so both tests additionally
 //! check the deterministic PCM sequence in both directions.
+//!
+//! ## HFP coverage
+//!
+//! Bumble's HFP Hands-Free and Audio Gateway implementations are driven in both
+//! directions on top of the same RFCOMM, SDP, and virtual SCO stacks. Each test
+//! exercises SLC establishment, an incoming call, answer, volume reports, and
+//! PCM in both directions.
 
 #![cfg(unix)]
 
@@ -161,6 +168,47 @@ fn our_rfcomm_client_exchanges_data_with_a_bumble_server() {
 fn our_rfcomm_server_exchanges_data_with_a_bumble_client() {
     support::rfcomm::server_exchanges_data_with_a_peer_client()
         .expect("RFCOMM server interop with Bumble");
+}
+
+// ---------------------------------------------------------------------------
+// HFP coverage
+// ---------------------------------------------------------------------------
+//
+// Bumble implements both HFP roles on top of its RFCOMM, SDP, and virtual SCO
+// stacks, so both directions run a full SLC, call, and audio session. Bumble is
+// also the PCM-capable peer: the shared harness exchanges the deterministic SCO
+// payload in both directions.
+
+#[test]
+#[ignore = "requires Python and a pinned Bumble install; see bt-classic-tests/scripts/install-interop-bumble.sh"]
+fn our_hands_free_connects_to_a_bumble_audio_gateway() {
+    support::hfp::hands_free_connects_to_a_peer_audio_gateway(support::hfp::HfpCapabilities::FULL)
+        .expect("HFP Hands-Free interop with Bumble");
+}
+
+#[test]
+#[ignore = "requires Python and a pinned Bumble install; see bt-classic-tests/scripts/install-interop-bumble.sh"]
+fn our_audio_gateway_accepts_a_bumble_hands_free() {
+    support::hfp::audio_gateway_accepts_a_peer_hands_free(support::hfp::HfpCapabilities::FULL)
+        .expect("HFP Audio Gateway interop with Bumble");
+}
+
+#[test]
+#[ignore = "requires Python and a pinned Bumble install; see bt-classic-tests/scripts/install-interop-bumble.sh"]
+fn our_hands_free_negotiates_msbc_with_a_bumble_audio_gateway() {
+    support::hfp::hands_free_negotiates_msbc_with_a_peer_audio_gateway(
+        support::hfp::HfpCapabilities::CONTROL_ONLY,
+    )
+    .expect("HFP mSBC Hands-Free interop with Bumble");
+}
+
+#[test]
+#[ignore = "requires Python and a pinned Bumble install; see bt-classic-tests/scripts/install-interop-bumble.sh"]
+fn our_audio_gateway_negotiates_msbc_with_a_bumble_hands_free() {
+    support::hfp::audio_gateway_negotiates_msbc_with_a_peer_hands_free(
+        support::hfp::HfpCapabilities::CONTROL_ONLY,
+    )
+    .expect("HFP mSBC Audio Gateway interop with Bumble");
 }
 
 // ---------------------------------------------------------------------------

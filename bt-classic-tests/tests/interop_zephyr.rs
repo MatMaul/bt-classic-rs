@@ -177,6 +177,49 @@ suite_tests! {
 }
 
 // ---------------------------------------------------------------------------
+// HFP coverage
+// ---------------------------------------------------------------------------
+//
+// Zephyr implements both HFP roles on top of its RFCOMM, SDP, and SCO stacks.
+// The peer application exercises the service-level connection, an incoming
+// call, the answer, and the audio link in both directions. Zephyr's host does
+// not carry SCO payload bytes in this configuration, so these tests assert the
+// audio link's control plane; Bumble is the PCM peer.
+
+const ZEPHYR_HFP: support::hfp::HfpCapabilities = support::hfp::HfpCapabilities {
+    audio_data: false,
+    peer_volume: true,
+};
+
+#[test]
+#[ignore = "requires a built Zephyr peer; see bt-classic-tests/scripts/build-interop-zephyr.sh"]
+fn our_hands_free_connects_to_a_zephyr_audio_gateway() {
+    support::hfp::hands_free_connects_to_a_peer_audio_gateway(ZEPHYR_HFP)
+        .expect("HFP Hands-Free interop with Zephyr");
+}
+
+#[test]
+#[ignore = "requires a built Zephyr peer; see bt-classic-tests/scripts/build-interop-zephyr.sh"]
+fn our_audio_gateway_accepts_a_zephyr_hands_free() {
+    support::hfp::audio_gateway_accepts_a_peer_hands_free(ZEPHYR_HFP)
+        .expect("HFP Audio Gateway interop with Zephyr");
+}
+
+#[test]
+#[ignore = "requires a built Zephyr peer; see bt-classic-tests/scripts/build-interop-zephyr.sh"]
+fn our_hands_free_negotiates_msbc_with_a_zephyr_audio_gateway() {
+    support::hfp::hands_free_negotiates_msbc_with_a_peer_audio_gateway(ZEPHYR_HFP)
+        .expect("HFP mSBC Hands-Free interop with Zephyr");
+}
+
+#[test]
+#[ignore = "requires a built Zephyr peer; see bt-classic-tests/scripts/build-interop-zephyr.sh"]
+fn our_audio_gateway_negotiates_msbc_with_a_zephyr_hands_free() {
+    support::hfp::audio_gateway_negotiates_msbc_with_a_peer_hands_free(ZEPHYR_HFP)
+        .expect("HFP mSBC Audio Gateway interop with Zephyr");
+}
+
+// ---------------------------------------------------------------------------
 // HSP coverage
 // ---------------------------------------------------------------------------
 //
@@ -185,6 +228,16 @@ suite_tests! {
 // to establish and accept the audio link. Zephyr's host does not carry SCO
 // payload bytes in this configuration, so these tests assert the audio link's
 // control plane; Bumble is the PCM peer.
+//
+// ---------------------------------------------------------------------------
+// HFP coverage
+// ---------------------------------------------------------------------------
+//
+// Zephyr's built-in HFP Audio Gateway and Hands-Free implementations are driven
+// in both directions. The peer Audio Gateway defers its simulated incoming call
+// until Zephyr's SLC callback returns and disables in-band ringing so the call
+// and SCO setup stay deterministic. Zephyr does not carry SCO payload bytes in
+// this configuration, so the tests assert the control plane.
 
 #[test]
 #[ignore = "requires a built Zephyr peer; see bt-classic-tests/scripts/build-interop-zephyr.sh"]

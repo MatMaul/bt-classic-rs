@@ -1,0 +1,1521 @@
+//! Two-stack HFP tests: SLC establishment, indicators, call lifecycle, codec
+//! negotiation, SCO/eSCO audio, mSBC, security gating, and teardown.
+
+mod support;
+
+use std::collections::VecDeque;
+
+use bt_classic_core::{
+    AttributeList, BdAddr, ChannelDirection, ChannelId, ConnHandle, DefaultStack, Duration,
+    Event as CoreEvent, Instant, PsmPolicy, ScoLinkType, ScoParams, SdpConfig,
+    SecurityRequirements, SecurityState, ServiceRecord, StackConfig, Status, VoiceSetting,
+    hci::codes::op, sdp::well_known,
+};
+use bt_classic_hfp::{
+    AudioCodec, CallState, DefaultHfpHandsFree, HfpAudioGateway, HfpConfig, HfpEvent, HfpFacade,
+    HfpHandsFree, HfpInput, Indicators, PhoneNumber,
+    hfp::{HfpAction, sdp::SUPPORTED_FEATURES},
+    hfp_hands_free_record,
+};
+use bt_classic_rfcomm::{frame, sdp::server_channel_from_record};
+use support::fake_controller::FakeController;
+use support::stack::{PEER_A, PEER_B, Pair, initialized_with};
+
+const RFCOMM_PSM: u16 = 0x0003;
+const SERVER_CHANNEL: u8 = 3;
+const CVSD_AG_FEATURES: u16 = 0x01eb;
+const WIDEBAND_AG_FEATURES: u16 = 0x0beb;
+const WIDEBAND_HF_FEATURES: u16 = 0x02f7;
+
+static AG_RECORDS: [ServiceRecord; 1] =
+    *bt_classic_hfp::hfp_audio_gateway_record!(SERVER_CHANNEL, CVSD_AG_FEATURES, 0x0105);
+static AG_DATABASE: &[ServiceRecord] = &AG_RECORDS;
+static WIDEBAND_AG_RECORDS: [ServiceRecord; 1] =
+    *bt_classic_hfp::hfp_audio_gateway_record!(SERVER_CHANNEL, WIDEBAND_AG_FEATURES, 0x0106);
+static WIDEBAND_AG_DATABASE: &[ServiceRecord] = &WIDEBAND_AG_RECORDS;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AtOrigin {
+    AudioGateway,
+    HandsFree,
+}
+
+#[derive(Clone, Debug)]
+enum Forwarded {
+    Connected {
+        handle: ConnHandle,
+        addr: BdAddr,
+    },
+    Request {
+        handle: ConnHandle,
+        cid: ChannelId,
+        psm: u16,
+    },
+    Opened {
+        handle: ConnHandle,
+        cid: ChannelId,
+        psm: u16,
+        mtu: u16,
+        direction: ChannelDirection,
+    },
+    Data {
+        handle: ConnHandle,
+        cid: ChannelId,
+        data: Vec<u8>,
+    },
+    Closed {
+        handle: ConnHandle,
+        cid: ChannelId,
+        reason: Status,
+    },
+    TxReady {
+        cid: ChannelId,
+    },
+    SecurityRequired {
+        handle: ConnHandle,
+        requirements: SecurityRequirements,
+    },
+    Disconnected {
+        handle: ConnHandle,
+        reason: Status,
+    },
+    SdpRecord {
+        handle: ConnHandle,
+        record_handle: u32,
+        attributes: Vec<u8>,
+    },
+    SdpComplete {
+        handle: ConnHandle,
+        total_records: u16,
+    },
+    SdpMore {
+        handle: ConnHandle,
+    },
+    SdpError {
+        handle: ConnHandle,
+        error: bt_classic_core::SdpError,
+    },
+    ScoRequest {
+        addr: BdAddr,
+        link_type: ScoLinkType,
+    },
+    ScoConnected {
+        handle: ConnHandle,
+        acl_handle: ConnHandle,
+        addr: BdAddr,
+        link_type: ScoLinkType,
+    },
+    ScoFailed {
+        addr: BdAddr,
+        status: Status,
+    },
+    ScoDisconnected {
+        handle: ConnHandle,
+        reason: Status,
+    },
+    ScoData {
+        handle: ConnHandle,
+        packet_status: u8,
+        data: Vec<u8>,
+    },
+    ScoTxReady {
+        handle: ConnHandle,
+    },
+}
+
+impl Forwarded {
+    fn as_input(&self) -> HfpInput<'_> {
+        match self {
+            Self::Connected { handle, addr } => HfpInput::Connected {
+                handle: *handle,
+                addr: *addr,
+            },
+            Self::Request { handle, cid, psm } => HfpInput::L2capChannelRequest {
+                handle: *handle,
+                cid: *cid,
+                psm: *psm,
+            },
+            Self::Opened {
+                handle,
+                cid,
+                psm,
+                mtu,
+                direction,
+            } => HfpInput::L2capChannelOpened {
+                handle: *handle,
+                cid: *cid,
+                psm: *psm,
+                mtu: *mtu,
+                direction: *direction,
+            },
+            Self::Data { handle, cid, data } => HfpInput::L2capData {
+                handle: *handle,
+                cid: *cid,
+                data,
+            },
+            Self::Closed {
+                handle,
+                cid,
+                reason,
+            } => HfpInput::L2capChannelClosed {
+                handle: *handle,
+                cid: *cid,
+                reason: *reason,
+            },
+            Self::TxReady { cid } => HfpInput::L2capTxReady { cid: *cid },
+            Self::SecurityRequired {
+                handle,
+                requirements,
+            } => HfpInput::SecurityRequired {
+                handle: *handle,
+                requirements: *requirements,
+            },
+            Self::Disconnected { handle, reason } => HfpInput::Disconnected {
+                handle: *handle,
+                reason: *reason,
+            },
+            Self::SdpRecord {
+                handle,
+                record_handle,
+                attributes,
+            } => HfpInput::SdpServiceRecord {
+                handle: *handle,
+                record_handle: *record_handle,
+                attributes: AttributeList::new(attributes),
+            },
+            Self::SdpComplete {
+                handle,
+                total_records,
+            } => HfpInput::SdpComplete {
+                handle: *handle,
+                total_records: *total_records,
+            },
+            Self::SdpMore { handle } => HfpInput::SdpMore { handle: *handle },
+            Self::SdpError { handle, error } => HfpInput::SdpError {
+                handle: *handle,
+                error: *error,
+            },
+            Self::ScoRequest { addr, link_type } => HfpInput::ScoConnectionRequest {
+                addr: *addr,
+                link_type: *link_type,
+            },
+            Self::ScoConnected {
+                handle,
+                acl_handle,
+                addr,
+                link_type,
+            } => HfpInput::ScoConnected {
+                handle: *handle,
+                acl_handle: *acl_handle,
+                addr: *addr,
+                link_type: *link_type,
+            },
+            Self::ScoFailed { addr, status } => HfpInput::ScoConnectionFailed {
+                addr: *addr,
+                status: *status,
+            },
+            Self::ScoDisconnected { handle, reason } => HfpInput::ScoDisconnected {
+                handle: *handle,
+                reason: *reason,
+            },
+            Self::ScoData {
+                handle,
+                packet_status,
+                data,
+            } => HfpInput::ScoData {
+                handle: *handle,
+                packet_status: *packet_status,
+                data,
+            },
+            Self::ScoTxReady { handle } => HfpInput::ScoTxReady { handle: *handle },
+        }
+    }
+}
+
+fn drain_core(stack: &mut DefaultStack) -> Vec<Forwarded> {
+    let mut forwarded = Vec::new();
+    while let Some(event) = stack.poll_event() {
+        match event {
+            CoreEvent::Connected { handle, addr, .. } => {
+                forwarded.push(Forwarded::Connected { handle, addr })
+            }
+            CoreEvent::L2capChannelRequest { handle, cid, psm } => {
+                forwarded.push(Forwarded::Request { handle, cid, psm })
+            }
+            CoreEvent::L2capChannelOpened {
+                handle,
+                cid,
+                psm,
+                mtu,
+                direction,
+            } => forwarded.push(Forwarded::Opened {
+                handle,
+                cid,
+                psm,
+                mtu,
+                direction,
+            }),
+            CoreEvent::L2capData { handle, cid, data } => forwarded.push(Forwarded::Data {
+                handle,
+                cid,
+                data: data.to_vec(),
+            }),
+            CoreEvent::L2capChannelClosed {
+                handle,
+                cid,
+                reason,
+            } => forwarded.push(Forwarded::Closed {
+                handle,
+                cid,
+                reason,
+            }),
+            CoreEvent::L2capTxReady { cid } => forwarded.push(Forwarded::TxReady { cid }),
+            CoreEvent::SecurityRequired {
+                handle,
+                requirements,
+                ..
+            } => forwarded.push(Forwarded::SecurityRequired {
+                handle,
+                requirements,
+            }),
+            CoreEvent::Disconnected { handle, reason, .. } => {
+                forwarded.push(Forwarded::Disconnected { handle, reason })
+            }
+            CoreEvent::SdpServiceRecord {
+                handle,
+                record_handle,
+                attributes,
+            } => forwarded.push(Forwarded::SdpRecord {
+                handle,
+                record_handle,
+                attributes: attributes.as_bytes().to_vec(),
+            }),
+            CoreEvent::SdpComplete {
+                handle,
+                total_records,
+            } => forwarded.push(Forwarded::SdpComplete {
+                handle,
+                total_records,
+            }),
+            CoreEvent::SdpMore { handle } => forwarded.push(Forwarded::SdpMore { handle }),
+            CoreEvent::SdpError { handle, error } => {
+                forwarded.push(Forwarded::SdpError { handle, error })
+            }
+            CoreEvent::ScoConnectionRequest { addr, link_type } => {
+                forwarded.push(Forwarded::ScoRequest { addr, link_type })
+            }
+            CoreEvent::ScoConnected {
+                handle,
+                acl_handle,
+                addr,
+                link_type,
+            } => forwarded.push(Forwarded::ScoConnected {
+                handle,
+                acl_handle,
+                addr,
+                link_type,
+            }),
+            CoreEvent::ScoConnectionFailed { addr, status } => {
+                forwarded.push(Forwarded::ScoFailed { addr, status })
+            }
+            CoreEvent::ScoDisconnected { handle, reason } => {
+                forwarded.push(Forwarded::ScoDisconnected { handle, reason })
+            }
+            CoreEvent::ScoData {
+                handle,
+                packet_status,
+                data,
+            } => forwarded.push(Forwarded::ScoData {
+                handle,
+                packet_status,
+                data: data.to_vec(),
+            }),
+            CoreEvent::ScoTxReady { handle } => forwarded.push(Forwarded::ScoTxReady { handle }),
+            _ => {}
+        }
+    }
+    forwarded
+}
+
+struct Harness {
+    pair: Pair,
+    agent: HfpAudioGateway,
+    hands_free: HfpHandsFree,
+    agent_events: Vec<HfpEvent>,
+    hands_free_events: Vec<HfpEvent>,
+    retry_a: VecDeque<(ChannelId, Vec<u8>)>,
+    retry_b: VecDeque<(ChannelId, Vec<u8>)>,
+    retry_connect_a: VecDeque<(ConnHandle, u16, bt_classic_core::L2capChannelParams)>,
+    retry_connect_b: VecDeque<(ConnHandle, u16, bt_classic_core::L2capChannelParams)>,
+    to_hands_free: VecDeque<Vec<u8>>,
+    to_agent: VecDeque<Vec<u8>>,
+    at_trace: Vec<(AtOrigin, Vec<u8>)>,
+    sco_handle: ConnHandle,
+    hands_free_audio: bool,
+}
+
+impl Harness {
+    fn new() -> Self {
+        Self::with_configs(
+            HfpConfig::audio_gateway(SERVER_CHANNEL),
+            HfpConfig::hands_free(),
+            AG_DATABASE,
+        )
+    }
+
+    fn wideband() -> Self {
+        Self::with_configs(
+            HfpConfig::audio_gateway(SERVER_CHANNEL).with_wideband(true),
+            HfpConfig::hands_free().with_wideband(true),
+            WIDEBAND_AG_DATABASE,
+        )
+    }
+
+    fn with_configs(
+        agent_config: HfpConfig,
+        hands_free_config: HfpConfig,
+        database: &'static [ServiceRecord],
+    ) -> Self {
+        let mut agent_stack = StackConfig::default();
+        agent_stack.sdp.server = Some(database);
+
+        let mut pair = Pair::with_configs(1024, agent_stack, StackConfig::default());
+        pair.a
+            .register_psm(RFCOMM_PSM, PsmPolicy::manual(672))
+            .unwrap();
+        pair.b
+            .register_psm(RFCOMM_PSM, PsmPolicy::manual(672))
+            .unwrap();
+
+        let handle = pair.handle;
+        let now = pair.now;
+        let mut agent = HfpAudioGateway::new(agent_config).unwrap();
+        let mut hands_free = HfpHandsFree::new(hands_free_config).unwrap();
+
+        agent
+            .handle_core_event(
+                now,
+                HfpInput::Connected {
+                    handle,
+                    addr: PEER_A,
+                },
+            )
+            .unwrap();
+        hands_free
+            .handle_core_event(
+                now,
+                HfpInput::Connected {
+                    handle,
+                    addr: PEER_B,
+                },
+            )
+            .unwrap();
+        agent.listen(now).unwrap();
+        hands_free.connect(now, PEER_B).unwrap();
+
+        let mut harness = Self {
+            pair,
+            agent,
+            hands_free,
+            agent_events: Vec::new(),
+            hands_free_events: Vec::new(),
+            retry_a: VecDeque::new(),
+            retry_b: VecDeque::new(),
+            retry_connect_a: VecDeque::new(),
+            retry_connect_b: VecDeque::new(),
+            to_hands_free: VecDeque::new(),
+            to_agent: VecDeque::new(),
+            at_trace: Vec::new(),
+            sco_handle: ConnHandle::new(2).unwrap(),
+            hands_free_audio: false,
+        };
+        harness.drain_initial_events();
+        harness
+    }
+
+    fn drain_initial_events(&mut self) {
+        while self.agent.poll_event().is_some() {}
+        while self.hands_free.poll_event().is_some() {}
+    }
+
+    fn forward(&mut self) {
+        let now = self.pair.now;
+        for event in drain_core(&mut self.pair.a) {
+            if let Forwarded::Data { data, .. } = &event {
+                // Data delivered to the Audio Gateway was sent by the Hands-Free
+                // unit.
+                self.record_at(AtOrigin::HandsFree, data);
+            }
+            let input = event.as_input();
+            if self.agent.handle_core_event(now, input).is_err() {
+                // Errors are reported through the event queue.
+            }
+        }
+        for event in drain_core(&mut self.pair.b) {
+            if let Forwarded::Data { data, .. } = &event {
+                // Data delivered to the Hands-Free unit was sent by the Audio
+                // Gateway.
+                self.record_at(AtOrigin::AudioGateway, data);
+            }
+            let input = event.as_input();
+            if self.hands_free.handle_core_event(now, input).is_err() {}
+        }
+
+        // The simulated link does not carry SCO packets between the two
+        // stacks, so mirror the audio link state on the hands-free side.
+        let link_type = if self.agent.codec() == AudioCodec::Msbc {
+            ScoLinkType::Esco
+        } else {
+            ScoLinkType::Sco
+        };
+        if self.agent.is_audio_active() && !self.hands_free_audio {
+            self.hands_free_audio = true;
+            self.hands_free
+                .handle_core_event(
+                    now,
+                    HfpInput::ScoConnected {
+                        handle: self.sco_handle,
+                        acl_handle: self.pair.handle,
+                        addr: PEER_B,
+                        link_type,
+                    },
+                )
+                .unwrap();
+        } else if !self.agent.is_audio_active() && self.hands_free_audio {
+            self.hands_free_audio = false;
+            self.hands_free
+                .handle_core_event(
+                    now,
+                    HfpInput::ScoDisconnected {
+                        handle: self.sco_handle,
+                        reason: Status::CONNECTION_TERMINATED_BY_LOCAL_HOST,
+                    },
+                )
+                .unwrap();
+        }
+    }
+
+    fn apply_actions(&mut self) {
+        let now = self.pair.now;
+
+        self.retry_connect_a.retain(|(handle, psm, params)| {
+            matches!(
+                self.pair
+                    .a
+                    .l2cap_connect_with_params(now, *handle, *psm, *params),
+                Err(bt_classic_core::Error::WouldBlock)
+            )
+        });
+        self.retry_connect_b.retain(|(handle, psm, params)| {
+            matches!(
+                self.pair
+                    .b
+                    .l2cap_connect_with_params(now, *handle, *psm, *params),
+                Err(bt_classic_core::Error::WouldBlock)
+            )
+        });
+
+        self.retry_a.retain(|(cid, data)| {
+            self.pair.a.l2cap_send(*cid, data) == Err(bt_classic_core::Error::WouldBlock)
+        });
+        self.retry_b.retain(|(cid, data)| {
+            self.pair.b.l2cap_send(*cid, data) == Err(bt_classic_core::Error::WouldBlock)
+        });
+
+        while let Some(action) = self.agent.poll_action() {
+            apply_action(
+                action,
+                &mut self.pair.a,
+                &mut self.retry_a,
+                &mut self.retry_connect_a,
+                &mut self.to_hands_free,
+                now,
+            );
+        }
+        while let Some(action) = self.hands_free.poll_action() {
+            apply_action(
+                action,
+                &mut self.pair.b,
+                &mut self.retry_b,
+                &mut self.retry_connect_b,
+                &mut self.to_agent,
+                now,
+            );
+        }
+
+        while let Some(data) = self.to_hands_free.pop_front() {
+            self.hands_free
+                .handle_core_event(
+                    now,
+                    HfpInput::ScoData {
+                        handle: self.sco_handle,
+                        packet_status: 0,
+                        data: &data,
+                    },
+                )
+                .unwrap();
+        }
+        while let Some(data) = self.to_agent.pop_front() {
+            self.agent
+                .handle_core_event(
+                    now,
+                    HfpInput::ScoData {
+                        handle: self.sco_handle,
+                        packet_status: 0,
+                        data: &data,
+                    },
+                )
+                .unwrap();
+        }
+    }
+
+    fn service_hci(&mut self) {
+        self.service_hci_side(true);
+        self.service_hci_side(false);
+    }
+
+    fn service_hci_side(&mut self, agent_side: bool) {
+        let now = self.pair.now;
+        let (stack, controller, peer) = if agent_side {
+            (&mut self.pair.a, &mut self.pair.ca, PEER_A)
+        } else {
+            (&mut self.pair.b, &mut self.pair.cb, PEER_B)
+        };
+        for command in controller.poll_commands(stack) {
+            match command.opcode {
+                op::SETUP_SYNCHRONOUS_CONNECTION => {
+                    assert_eq!(
+                        u16::from_le_bytes([command.packet[15], command.packet[16]]),
+                        VoiceSetting::CVSD.raw(),
+                    );
+                    assert_eq!(
+                        u16::from_le_bytes([command.packet[18], command.packet[19]]),
+                        ScoParams::SCO_PACKET_HV3,
+                    );
+                    controller.command_status(stack, now, command.opcode, Status::SUCCESS);
+                    controller.synchronous_connection_complete(
+                        stack,
+                        now,
+                        Status::SUCCESS,
+                        self.sco_handle,
+                        peer,
+                        ScoLinkType::Sco.to_hci(),
+                        0x0c,
+                        0x04,
+                        60,
+                        60,
+                        0x02,
+                    );
+                }
+                op::ENHANCED_SETUP_SYNCHRONOUS_CONNECTION => {
+                    controller.command_status(stack, now, command.opcode, Status::SUCCESS);
+                    controller.synchronous_connection_complete(
+                        stack,
+                        now,
+                        Status::SUCCESS,
+                        self.sco_handle,
+                        peer,
+                        ScoLinkType::Esco.to_hci(),
+                        0x0c,
+                        0x04,
+                        60,
+                        60,
+                        0x02,
+                    );
+                }
+                op::DISCONNECT => {
+                    controller.command_status(stack, now, command.opcode, Status::SUCCESS);
+                    controller.disconnection_complete(
+                        stack,
+                        now,
+                        Status::SUCCESS,
+                        self.sco_handle,
+                        Status::CONNECTION_TERMINATED_BY_LOCAL_HOST,
+                    );
+                }
+                other => panic!("unexpected HCI command 0x{other:04x}"),
+            }
+        }
+    }
+
+    /// Records the AT lines carried by an RFCOMM data channel.
+    fn record_at(&mut self, origin: AtOrigin, data: &[u8]) {
+        let mut rest = data;
+        while let Ok((frame, used)) = frame::parse(rest) {
+            if frame.frame_type.is_uih() && frame::is_data_dlci(frame.dlci) {
+                for line in frame.info.split(|byte| *byte == b'\r' || *byte == b'\n') {
+                    if !line.is_empty() {
+                        self.at_trace.push((origin, line.to_vec()));
+                    }
+                }
+            }
+            rest = &rest[used..];
+        }
+    }
+
+    fn at_position(&self, origin: AtOrigin, line: &[u8]) -> Option<usize> {
+        self.at_trace
+            .iter()
+            .position(|(from, bytes)| *from == origin && bytes.as_slice() == line)
+    }
+
+    fn at_lines(&self, origin: AtOrigin) -> impl Iterator<Item = &[u8]> + '_ {
+        self.at_trace
+            .iter()
+            .filter(move |(from, _)| *from == origin)
+            .map(|(_, line)| line.as_slice())
+    }
+
+    fn collect_events(&mut self) {
+        while let Some(event) = self.agent.poll_event() {
+            self.agent_events.push(event);
+        }
+        while let Some(event) = self.hands_free.poll_event() {
+            self.hands_free_events.push(event);
+        }
+    }
+
+    fn drive(&mut self) {
+        let mut idle = 0;
+        for _ in 0..512 {
+            let before_a = self.agent_events.len();
+            let before_b = self.hands_free_events.len();
+            self.forward();
+            self.apply_actions();
+            self.service_hci();
+            self.pair.pump();
+            self.forward();
+            let now = self.pair.now;
+            self.agent.handle_timeout(now);
+            self.hands_free.handle_timeout(now);
+            self.collect_events();
+
+            let progressed = self.agent_events.len() != before_a
+                || self.hands_free_events.len() != before_b
+                || !self.retry_a.is_empty()
+                || !self.retry_b.is_empty()
+                || !self.retry_connect_a.is_empty()
+                || !self.retry_connect_b.is_empty()
+                || !self.to_hands_free.is_empty()
+                || !self.to_agent.is_empty();
+            if progressed {
+                idle = 0;
+            } else {
+                idle += 1;
+                if idle >= 3 {
+                    return;
+                }
+            }
+        }
+        panic!("HFP simulation did not settle");
+    }
+
+    fn advance(&mut self, duration: Duration) {
+        self.pair.now = self.pair.now.wrapping_add(duration);
+    }
+
+    fn wait_for_slc(&mut self) {
+        for _ in 0..64 {
+            self.drive();
+            if self.agent.is_connected() && self.hands_free.is_connected() {
+                return;
+            }
+            self.advance(Duration::from_millis(5));
+        }
+        panic!(
+            "HFP SLC did not open: agent {:?} hands-free {:?} events {:?} {:?}",
+            self.agent.state(),
+            self.hands_free.state(),
+            self.agent_events,
+            self.hands_free_events
+        );
+    }
+
+    fn wait_for_audio(&mut self) {
+        for _ in 0..64 {
+            self.drive();
+            if self.agent.is_audio_active() && self.hands_free.is_audio_active() {
+                return;
+            }
+            self.advance(Duration::from_millis(5));
+        }
+        panic!(
+            "HFP audio did not start: agent {:?} hands-free {:?} events {:?} {:?}",
+            self.agent.state(),
+            self.hands_free.state(),
+            self.agent_events,
+            self.hands_free_events
+        );
+    }
+
+    fn transfer_samples(&mut self, expected: usize) -> Vec<i16> {
+        let mut received = Vec::new();
+        let mut buffer = [0i16; 256];
+        for _ in 0..64 {
+            self.advance(Duration::from_millis(10));
+            self.drive();
+            loop {
+                let read = self.hands_free.read_pcm_i16(&mut buffer);
+                if read == 0 {
+                    break;
+                }
+                received.extend_from_slice(&buffer[..read]);
+            }
+            if received.len() >= expected {
+                received.truncate(expected);
+                break;
+            }
+        }
+        received
+    }
+}
+
+fn apply_action(
+    action: HfpAction<'_>,
+    stack: &mut DefaultStack,
+    retry: &mut VecDeque<(ChannelId, Vec<u8>)>,
+    retry_connect: &mut VecDeque<(ConnHandle, u16, bt_classic_core::L2capChannelParams)>,
+    audio: &mut VecDeque<Vec<u8>>,
+    now: Instant,
+) {
+    match action {
+        HfpAction::Rfcomm(action) => apply_rfcomm(stack, action, now, retry, retry_connect),
+        HfpAction::SdpConnect { handle } => {
+            let _ = stack.sdp_connect(now, handle);
+        }
+        HfpAction::SdpSearch {
+            handle,
+            pattern,
+            attributes,
+            max_bytes,
+        } => {
+            let _ = stack.sdp_search_attributes(handle, pattern, attributes, max_bytes);
+        }
+        HfpAction::SdpContinue { handle } => {
+            let _ = stack.sdp_continue(handle);
+        }
+        HfpAction::SdpDisconnect { handle } => {
+            let _ = stack.sdp_disconnect(handle);
+        }
+        HfpAction::SetupSco { handle, params } => {
+            let _ = stack.setup_sco(now, handle, params);
+        }
+        HfpAction::AcceptSco { handle, params } => {
+            let _ = stack.accept_sco(now, handle, params);
+        }
+        HfpAction::RejectSco { handle, reason } => {
+            let _ = stack.reject_sco(handle, reason);
+        }
+        HfpAction::SendSco { handle, data } => {
+            // The simulated link does not model the core SCO queue, so capture
+            // the payload even when the other stack has no matching SCO link.
+            let _ = stack.sco_send(handle, data);
+            audio.push_back(data.to_vec());
+        }
+        HfpAction::DisconnectSco { handle } => {
+            let _ = stack.disconnect_sco(handle);
+        }
+    }
+}
+
+fn apply_rfcomm(
+    stack: &mut DefaultStack,
+    action: bt_classic_rfcomm::RfcommAction<'_>,
+    now: Instant,
+    retry: &mut VecDeque<(ChannelId, Vec<u8>)>,
+    retry_connect: &mut VecDeque<(ConnHandle, u16, bt_classic_core::L2capChannelParams)>,
+) {
+    use bt_classic_rfcomm::RfcommAction;
+    match action {
+        RfcommAction::L2capConnect {
+            handle,
+            psm,
+            params,
+        } => {
+            if stack.l2cap_connect_with_params(now, handle, psm, params)
+                == Err(bt_classic_core::Error::WouldBlock)
+            {
+                retry_connect.push_back((handle, psm, params));
+            }
+        }
+        RfcommAction::L2capAccept { cid, .. } => {
+            stack.l2cap_accept(cid).unwrap();
+        }
+        RfcommAction::L2capReject { cid, result } => {
+            stack.l2cap_reject(cid, result).unwrap();
+        }
+        RfcommAction::L2capSend { cid, data } => {
+            if stack.l2cap_send(cid, data) == Err(bt_classic_core::Error::WouldBlock) {
+                retry.push_back((cid, data.to_vec()));
+            }
+        }
+        RfcommAction::L2capDisconnect { cid } => {
+            let _ = stack.l2cap_disconnect(cid);
+        }
+    }
+}
+
+#[test]
+fn hands_free_and_gateway_run_the_full_cvsd_flow() {
+    let mut harness = Harness::new();
+    harness.wait_for_slc();
+
+    assert!(harness.agent.is_connected());
+    assert!(harness.hands_free.is_connected());
+    assert!(
+        harness
+            .hands_free_events
+            .iter()
+            .any(|event| matches!(event, HfpEvent::ServiceLevelConnection { .. }))
+    );
+    assert!(
+        harness
+            .agent_events
+            .iter()
+            .any(|event| matches!(event, HfpEvent::ServiceLevelConnection { .. }))
+    );
+
+    // Feature exchange must have populated both feature masks.
+    assert_ne!(harness.hands_free.peer_features(), 0);
+    assert_eq!(harness.hands_free.peer_features() as u16, CVSD_AG_FEATURES);
+    assert_eq!(harness.agent.peer_features() as u16, 0x0077);
+
+    // The Audio Gateway publishes indicators.
+    harness.agent.set_service(harness.pair.now, 1).unwrap();
+    harness.agent.set_signal(harness.pair.now, 4).unwrap();
+    harness.agent.set_battery(harness.pair.now, 3).unwrap();
+    harness.drive();
+    let indicators = harness.hands_free.indicators();
+    assert_eq!(indicators.service, 1);
+    assert_eq!(indicators.signal, 4);
+    assert_eq!(indicators.battery, 3);
+    assert!(
+        harness
+            .hands_free_events
+            .iter()
+            .any(|event| matches!(event, HfpEvent::Indicators { .. }))
+    );
+
+    // Volume control works in both directions.
+    harness.agent.set_speaker_gain(harness.pair.now, 6).unwrap();
+    harness.drive();
+    assert_eq!(harness.hands_free.peer_gains().0, 6);
+    assert!(
+        harness
+            .hands_free_events
+            .iter()
+            .any(|event| matches!(event, HfpEvent::Volume { speaker: 6, .. }))
+    );
+    harness
+        .hands_free
+        .set_microphone_gain(harness.pair.now, 11)
+        .unwrap();
+    harness.drive();
+    assert_eq!(harness.agent.peer_gains().1, 11);
+    assert!(
+        harness
+            .agent_events
+            .iter()
+            .any(|event| matches!(event, HfpEvent::Volume { microphone: 11, .. }))
+    );
+
+    // An incoming call is announced with +CIEV, +CLIP, and RING.
+    let number = PhoneNumber::from_bytes(b"+331234").unwrap();
+    harness
+        .agent
+        .incoming_call(harness.pair.now, Some(number))
+        .unwrap();
+    harness.drive();
+    assert_eq!(harness.hands_free.call_state(), CallState::Incoming);
+    assert!(
+        harness
+            .hands_free_events
+            .iter()
+            .any(|event| matches!(event, HfpEvent::Ring { .. }))
+    );
+    assert!(
+        harness
+            .hands_free_events
+            .iter()
+            .any(|event| matches!(event, HfpEvent::Clip { number: seen, .. } if *seen == number))
+    );
+
+    // The Hands-Free unit answers.
+    harness.hands_free.answer(harness.pair.now).unwrap();
+    harness.wait_for_audio();
+    assert_eq!(harness.agent.call_state(), CallState::Active);
+    assert_eq!(harness.hands_free.call_state(), CallState::Active);
+    assert_eq!(harness.agent.codec(), AudioCodec::Cvsd);
+    assert_eq!(harness.hands_free.codec(), AudioCodec::Cvsd);
+    assert!(harness.agent_events.iter().any(|event| matches!(
+        event,
+        HfpEvent::AudioConnected {
+            codec: AudioCodec::Cvsd,
+            ..
+        }
+    )));
+    assert!(harness.hands_free_events.iter().any(|event| matches!(
+        event,
+        HfpEvent::AudioConnected {
+            codec: AudioCodec::Cvsd,
+            ..
+        }
+    )));
+
+    // One narrowband packet travels in each direction.
+    let samples: Vec<i8> = (0..60).map(|index| (index as i8).wrapping_mul(3)).collect();
+    assert_eq!(harness.agent.write_pcm(&samples).unwrap(), samples.len());
+    let mut received = [0i8; 60];
+    let mut read = 0;
+    for _ in 0..8 {
+        harness.advance(Duration::from_millis(10));
+        harness.drive();
+        read = harness.hands_free.read_pcm(&mut received);
+        if read == samples.len() {
+            break;
+        }
+    }
+    assert_eq!(&received[..read], &samples[..]);
+
+    let samples: Vec<i8> = (0..60)
+        .map(|index| 100i8.wrapping_sub(index as i8))
+        .collect();
+    assert_eq!(
+        harness.hands_free.write_pcm(&samples).unwrap(),
+        samples.len()
+    );
+    let mut received = [0i8; 60];
+    let mut read = 0;
+    for _ in 0..8 {
+        harness.advance(Duration::from_millis(10));
+        harness.drive();
+        read = harness.agent.read_pcm(&mut received);
+        if read == samples.len() {
+            break;
+        }
+    }
+    assert_eq!(&received[..read], &samples[..]);
+
+    // Hanging up tears down SCO and returns both sides to idle.
+    harness.hands_free.hang_up(harness.pair.now).unwrap();
+    harness.drive();
+    assert_eq!(harness.agent.call_state(), CallState::Idle);
+    assert!(!harness.agent.is_audio_active());
+    assert!(!harness.hands_free.is_audio_active());
+    assert!(
+        harness
+            .agent_events
+            .iter()
+            .any(|event| matches!(event, HfpEvent::AudioDisconnected { .. }))
+    );
+    assert!(
+        harness
+            .hands_free_events
+            .iter()
+            .any(|event| matches!(event, HfpEvent::AudioDisconnected { .. }))
+    );
+
+    // Closing the session tears down RFCOMM.
+    harness.agent.disconnect(harness.pair.now).unwrap();
+    harness.drive();
+    assert!(!harness.agent.is_connected());
+    assert!(!harness.hands_free.is_connected());
+    assert!(
+        harness
+            .agent_events
+            .iter()
+            .any(|event| matches!(event, HfpEvent::Disconnected { .. }))
+    );
+    assert!(
+        harness
+            .hands_free_events
+            .iter()
+            .any(|event| matches!(event, HfpEvent::Disconnected { .. }))
+    );
+
+    assert_eq!(harness.agent.protocol_errors(), 0);
+    assert_eq!(harness.hands_free.protocol_errors(), 0);
+}
+
+#[test]
+fn wideband_codec_negotiation_uses_msbc() {
+    let mut harness = Harness::wideband();
+    harness.wait_for_slc();
+
+    assert_eq!(
+        harness.hands_free.peer_features() as u16,
+        WIDEBAND_AG_FEATURES
+    );
+    assert_eq!(harness.agent.peer_features() as u16, WIDEBAND_HF_FEATURES);
+
+    harness.agent.incoming_call(harness.pair.now, None).unwrap();
+    harness.drive();
+    harness.hands_free.answer(harness.pair.now).unwrap();
+    harness.wait_for_audio();
+
+    assert_eq!(harness.agent.codec(), AudioCodec::Msbc);
+    assert_eq!(harness.hands_free.codec(), AudioCodec::Msbc);
+    assert!(harness.agent_events.iter().any(|event| matches!(
+        event,
+        HfpEvent::AudioConnected {
+            codec: AudioCodec::Msbc,
+            ..
+        }
+    )));
+    assert!(harness.hands_free_events.iter().any(|event| matches!(
+        event,
+        HfpEvent::AudioConnected {
+            codec: AudioCodec::Msbc,
+            ..
+        }
+    )));
+
+    // Feed two mSBC frames through the encoder and decoder.
+    let samples: Vec<i16> = (0..240)
+        .map(|index| ((index as i16) * 40).wrapping_sub(4000))
+        .collect();
+    assert_eq!(
+        harness.agent.write_pcm_i16(&samples).unwrap(),
+        samples.len()
+    );
+    let received = harness.transfer_samples(240);
+    assert_eq!(received.len(), 240);
+    assert!(
+        received.iter().any(|sample| *sample != 0),
+        "the mSBC decoder produced silence"
+    );
+
+    // The reverse direction exercises the Hands-Free unit's encoder.
+    let samples: Vec<i16> = (0..240)
+        .map(|index| 3000i16.wrapping_sub((index as i16) * 25))
+        .collect();
+    assert_eq!(
+        harness.hands_free.write_pcm_i16(&samples).unwrap(),
+        samples.len()
+    );
+    let mut received = Vec::new();
+    let mut buffer = [0i16; 256];
+    for _ in 0..64 {
+        harness.advance(Duration::from_millis(10));
+        harness.drive();
+        loop {
+            let read = harness.agent.read_pcm_i16(&mut buffer);
+            if read == 0 {
+                break;
+            }
+            received.extend_from_slice(&buffer[..read]);
+        }
+        if received.len() >= 240 {
+            break;
+        }
+    }
+    assert_eq!(received.len(), 240);
+    assert!(received.iter().any(|sample| *sample != 0));
+
+    harness.agent.disconnect(harness.pair.now).unwrap();
+    harness.drive();
+    assert_eq!(harness.agent.protocol_errors(), 0);
+    assert_eq!(harness.hands_free.protocol_errors(), 0);
+}
+
+#[test]
+fn wideband_codec_negotiation_follows_the_hfp_message_directions() {
+    let mut harness = Harness::wideband();
+    harness.wait_for_slc();
+
+    // The Hands-Free unit advertises its codecs with AT+BAC during SLC, after
+    // the feature exchange and before the indicator setup.
+    let brsf = harness
+        .at_position(AtOrigin::HandsFree, b"AT+BRSF=759")
+        .expect("the Hands-Free unit must report its features");
+    let bac = harness
+        .at_position(AtOrigin::HandsFree, b"AT+BAC=1,2")
+        .expect("the Hands-Free unit must advertise CVSD and mSBC with AT+BAC");
+    let cind = harness
+        .at_position(AtOrigin::HandsFree, b"AT+CIND=?")
+        .expect("the Hands-Free unit must query the indicators");
+    assert!(brsf < bac, "AT+BAC must follow AT+BRSF");
+    assert!(bac < cind, "AT+BAC must precede AT+CIND=?");
+
+    // Only the Hands-Free unit sends AT commands. The Audio Gateway selects a
+    // codec with the `+BCS` unsolicited result instead of AT+BCC/AT+BCS/AT+BAC.
+    assert!(
+        harness.at_lines(AtOrigin::AudioGateway).all(|line| {
+            line != &b"AT+BCC"[..] && !line.starts_with(b"AT+BCS=") && !line.starts_with(b"AT+BAC=")
+        }),
+        "the Audio Gateway sent a Hands-Free command: {:?}",
+        harness.at_lines(AtOrigin::AudioGateway).collect::<Vec<_>>()
+    );
+    assert!(
+        harness
+            .at_lines(AtOrigin::HandsFree)
+            .all(|line| !line.starts_with(b"+BCS:")),
+        "the Hands-Free unit sent an Audio Gateway result"
+    );
+
+    harness.agent.incoming_call(harness.pair.now, None).unwrap();
+    harness.drive();
+    harness.hands_free.answer(harness.pair.now).unwrap();
+    harness.wait_for_audio();
+
+    // The Audio Gateway offers mSBC with `+BCS`, and the Hands-Free unit
+    // confirms with `AT+BCS`.
+    let offer = harness
+        .at_position(AtOrigin::AudioGateway, b"+BCS: 2")
+        .expect("the Audio Gateway must offer mSBC with +BCS");
+    let confirmation = harness
+        .at_position(AtOrigin::HandsFree, b"AT+BCS=2")
+        .expect("the Hands-Free unit must confirm the codec with AT+BCS");
+    assert!(offer < confirmation, "+BCS must precede AT+BCS");
+
+    assert_eq!(harness.agent.codec(), AudioCodec::Msbc);
+    assert_eq!(harness.hands_free.codec(), AudioCodec::Msbc);
+}
+
+#[test]
+fn hands_free_requests_audio_with_bcc() {
+    let mut harness = Harness::wideband();
+    harness.wait_for_slc();
+
+    harness.hands_free.start_audio(harness.pair.now).unwrap();
+    harness.wait_for_audio();
+
+    // The Audio Gateway answers the Hands-Free unit's AT+BCC with OK and then
+    // offers its codec using `+BCS`; the Hands-Free unit confirms with AT+BCS.
+    let request = harness
+        .at_position(AtOrigin::HandsFree, b"AT+BCC")
+        .expect("the Hands-Free unit must request codec setup with AT+BCC");
+    let offer = harness
+        .at_position(AtOrigin::AudioGateway, b"+BCS: 2")
+        .expect("the Audio Gateway must offer mSBC with +BCS");
+    let confirmation = harness
+        .at_position(AtOrigin::HandsFree, b"AT+BCS=2")
+        .expect("the Hands-Free unit must confirm the codec with AT+BCS");
+    assert!(request < offer, "AT+BCC must precede +BCS");
+    assert!(offer < confirmation, "+BCS must precede AT+BCS");
+
+    assert_eq!(harness.agent.codec(), AudioCodec::Msbc);
+    assert_eq!(harness.hands_free.codec(), AudioCodec::Msbc);
+}
+
+#[test]
+fn narrowband_peer_falls_back_to_cvsd() {
+    let mut harness = Harness::with_configs(
+        HfpConfig::audio_gateway(SERVER_CHANNEL).with_wideband(true),
+        HfpConfig::hands_free(),
+        WIDEBAND_AG_DATABASE,
+    );
+    harness.wait_for_slc();
+
+    harness.agent.incoming_call(harness.pair.now, None).unwrap();
+    harness.drive();
+    harness.hands_free.answer(harness.pair.now).unwrap();
+    harness.wait_for_audio();
+
+    assert_eq!(harness.agent.codec(), AudioCodec::Cvsd);
+    assert_eq!(harness.hands_free.codec(), AudioCodec::Cvsd);
+}
+
+#[test]
+fn hands_free_dials_a_number() {
+    let mut harness = Harness::new();
+    harness.wait_for_slc();
+
+    let number = PhoneNumber::from_bytes(b"0123456789").unwrap();
+    harness.hands_free.dial(harness.pair.now, number).unwrap();
+    harness.drive();
+
+    assert!(
+        harness
+            .agent_events
+            .iter()
+            .any(|event| matches!(event, HfpEvent::Dial { number: seen, .. } if *seen == number))
+    );
+    assert_eq!(harness.agent.call_state(), CallState::Dialing);
+
+    harness
+        .agent
+        .set_call_state(harness.pair.now, CallState::Active)
+        .unwrap();
+    harness.wait_for_audio();
+    assert_eq!(harness.agent.call_state(), CallState::Active);
+
+    // Hold and release exercise AT+CHLD.
+    harness.hands_free.hold(harness.pair.now).unwrap();
+    harness.drive();
+    assert_eq!(harness.agent.call_state(), CallState::Held);
+    assert!(!harness.agent.is_audio_active());
+    harness.hands_free.release(harness.pair.now).unwrap();
+    harness.drive();
+    assert_eq!(harness.agent.call_state(), CallState::Idle);
+}
+
+#[test]
+fn security_is_required_before_discovery() {
+    let mut config = HfpConfig::hands_free();
+    config.security = Some(SecurityRequirements::encrypted());
+    let mut hands_free: DefaultHfpHandsFree = HfpHandsFree::new(config).unwrap();
+    let handle = ConnHandle::new(1).unwrap();
+    let now = Instant::from_micros(0);
+
+    hands_free.connect(now, PEER_B).unwrap();
+    hands_free
+        .handle_core_event(
+            now,
+            HfpInput::Connected {
+                handle,
+                addr: PEER_B,
+            },
+        )
+        .unwrap();
+
+    assert!(matches!(
+        hands_free.poll_event(),
+        Some(HfpEvent::SecurityRequired { .. })
+    ));
+    assert!(hands_free.poll_action().is_none());
+
+    let mut state = SecurityState::NONE;
+    state.authenticated = true;
+    state.encrypted = true;
+    hands_free
+        .handle_core_event(now, HfpInput::SecurityState { handle, state })
+        .unwrap();
+
+    assert!(matches!(
+        hands_free.poll_action(),
+        Some(HfpAction::SdpConnect { .. })
+    ));
+}
+
+#[test]
+fn hfp_records_are_valid_for_the_stack() {
+    use bt_classic_core::sdp::{BLUETOOTH_PROFILE_DESCRIPTOR_LIST, Value};
+    use bt_classic_hfp::hfp::sdp::{HFP_PROFILE, HFP_VERSION_CVSD, HFP_VERSION_WIDEBAND};
+
+    static RECORDS: [ServiceRecord; 2] = *bt_classic_hfp::hfp_records!(
+        SERVER_CHANNEL,
+        0x0077,
+        WIDEBAND_AG_FEATURES,
+        HFP_VERSION_WIDEBAND
+    );
+    static DATABASE: &[ServiceRecord] = &RECORDS;
+
+    let hands_free = &RECORDS[0];
+    let gateway = &RECORDS[1];
+    assert!(
+        hands_free
+            .service_class_ids()
+            .any(|uuid| uuid.matches(well_known::HANDS_FREE))
+    );
+    assert!(
+        gateway
+            .service_class_ids()
+            .any(|uuid| uuid.matches(well_known::HANDS_FREE_AUDIO_GATEWAY))
+    );
+    assert_eq!(server_channel_from_record(hands_free), Some(SERVER_CHANNEL));
+    assert_eq!(server_channel_from_record(gateway), Some(SERVER_CHANNEL));
+    assert_eq!(
+        hands_free.attribute(SUPPORTED_FEATURES).unwrap().value,
+        Value::Uint16(0x0077)
+    );
+    assert_eq!(
+        gateway.attribute(SUPPORTED_FEATURES).unwrap().value,
+        Value::Uint16(WIDEBAND_AG_FEATURES)
+    );
+
+    for record in [hands_free, gateway] {
+        let attribute = record
+            .attribute(BLUETOOTH_PROFILE_DESCRIPTOR_LIST)
+            .expect("profile descriptor list");
+        let Value::Sequence(profiles) = attribute.value else {
+            panic!("profile descriptor list is not a sequence");
+        };
+        let Value::Sequence(fields) = profiles[0] else {
+            panic!("profile descriptor is not a sequence");
+        };
+        assert!(matches!(fields[0], Value::Uuid(uuid) if uuid.matches(HFP_PROFILE)));
+        assert_eq!(fields[1], Value::Uint16(HFP_VERSION_WIDEBAND));
+    }
+
+    // The narrowband record advertises 1.5.
+    static NARROWBAND: [ServiceRecord; 1] =
+        *hfp_hands_free_record!(SERVER_CHANNEL, 0x0077, HFP_VERSION_CVSD);
+    let attribute = NARROWBAND[0]
+        .attribute(BLUETOOTH_PROFILE_DESCRIPTOR_LIST)
+        .unwrap();
+    let Value::Sequence(profiles) = attribute.value else {
+        panic!("profile descriptor list is not a sequence");
+    };
+    let Value::Sequence(fields) = profiles[0] else {
+        panic!("profile descriptor is not a sequence");
+    };
+    assert_eq!(fields[1], Value::Uint16(HFP_VERSION_CVSD));
+
+    let config = StackConfig {
+        sdp: SdpConfig {
+            server: Some(DATABASE),
+            ..SdpConfig::default()
+        },
+        ..StackConfig::default()
+    };
+    let controller = FakeController::default();
+    let stack = initialized_with(&controller, config, Instant::ZERO);
+    assert_eq!(stack.sdp_config_error(), None);
+}
+
+#[test]
+fn incoming_sco_request_is_accepted_or_rejected_by_policy() {
+    let handle = ConnHandle::new(1).unwrap();
+    let now = Instant::from_micros(0);
+
+    let mut hands_free: DefaultHfpHandsFree = HfpHandsFree::new(HfpConfig::hands_free()).unwrap();
+    hands_free
+        .handle_core_event(
+            now,
+            HfpInput::Connected {
+                handle,
+                addr: PEER_B,
+            },
+        )
+        .unwrap();
+    hands_free
+        .handle_core_event(
+            now,
+            HfpInput::ScoConnectionRequest {
+                addr: PEER_B,
+                link_type: ScoLinkType::Sco,
+            },
+        )
+        .unwrap();
+    assert!(matches!(
+        hands_free.poll_action(),
+        Some(HfpAction::AcceptSco { handle: acl, .. }) if acl == handle
+    ));
+
+    let mut config = HfpConfig::hands_free();
+    config.accept_sco = false;
+    let mut hands_free: DefaultHfpHandsFree = HfpHandsFree::new(config).unwrap();
+    hands_free
+        .handle_core_event(
+            now,
+            HfpInput::Connected {
+                handle,
+                addr: PEER_B,
+            },
+        )
+        .unwrap();
+    hands_free
+        .handle_core_event(
+            now,
+            HfpInput::ScoConnectionRequest {
+                addr: PEER_B,
+                link_type: ScoLinkType::Sco,
+            },
+        )
+        .unwrap();
+    assert!(matches!(
+        hands_free.poll_action(),
+        Some(HfpAction::RejectSco { handle: acl, .. }) if acl == handle
+    ));
+}
+
+#[test]
+fn transmit_underrun_is_reported_once() {
+    let handle = ConnHandle::new(1).unwrap();
+    let sco = ConnHandle::new(2).unwrap();
+    let now = Instant::from_micros(0);
+    let mut hands_free: DefaultHfpHandsFree = HfpHandsFree::new(HfpConfig::hands_free()).unwrap();
+    hands_free
+        .handle_core_event(
+            now,
+            HfpInput::Connected {
+                handle,
+                addr: PEER_B,
+            },
+        )
+        .unwrap();
+    hands_free
+        .handle_core_event(
+            now,
+            HfpInput::ScoConnected {
+                handle: sco,
+                acl_handle: handle,
+                addr: PEER_B,
+                link_type: ScoLinkType::Sco,
+            },
+        )
+        .unwrap();
+    while hands_free.poll_event().is_some() {}
+
+    assert!(hands_free.poll_action().is_none());
+    assert!(matches!(
+        hands_free.poll_event(),
+        Some(HfpEvent::PcmUnderrun { .. })
+    ));
+
+    let deadline = hands_free.next_deadline().unwrap();
+    hands_free.handle_timeout(deadline);
+    assert!(hands_free.poll_action().is_none());
+    assert!(hands_free.poll_event().is_none());
+}
+
+#[test]
+fn pcm_overrun_is_reported() {
+    let mut config = HfpConfig::hands_free();
+    config.security = None;
+    let mut hands_free = HfpHandsFree::<8, 60, 16>::new(config).unwrap();
+    let handle = ConnHandle::new(1).unwrap();
+    let now = Instant::from_micros(0);
+    hands_free
+        .handle_core_event(
+            now,
+            HfpInput::Connected {
+                handle,
+                addr: PEER_B,
+            },
+        )
+        .unwrap();
+    hands_free
+        .handle_core_event(
+            now,
+            HfpInput::ScoConnected {
+                handle: ConnHandle::new(2).unwrap(),
+                acl_handle: handle,
+                addr: PEER_B,
+                link_type: ScoLinkType::Sco,
+            },
+        )
+        .unwrap();
+
+    assert_eq!(hands_free.write_pcm(&[1, 2, 3, 4, 5]).unwrap(), 5);
+    assert_eq!(hands_free.write_pcm(&[6, 7, 8, 9]).unwrap(), 3);
+    let mut events = Vec::new();
+    while let Some(event) = hands_free.poll_event() {
+        events.push(event);
+    }
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, HfpEvent::PcmOverrun { frames: 1, .. }))
+    );
+}
+
+#[test]
+fn default_indicators_match_the_ag_layout() {
+    assert_eq!(Indicators::DEFAULT.service, 1);
+    assert_eq!(Indicators::DEFAULT.call, 0);
+    assert_eq!(Indicators::DEFAULT.call_setup, 0);
+    assert_eq!(Indicators::DEFAULT.call_held, 0);
+    assert_eq!(Indicators::DEFAULT.signal, 5);
+    assert_eq!(Indicators::DEFAULT.roam, 0);
+    assert_eq!(Indicators::DEFAULT.battery, 5);
+    assert_eq!(
+        CallState::from_indicators(CallState::Incoming.apply(Indicators::DEFAULT)),
+        CallState::Incoming
+    );
+    assert_eq!(
+        CallState::from_indicators(CallState::ActiveAndHeld.apply(Indicators::DEFAULT)),
+        CallState::ActiveAndHeld
+    );
+}

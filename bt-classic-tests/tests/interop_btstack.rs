@@ -65,6 +65,13 @@
 //! exposes the SCO link state but not SCO payload bytes, so these tests assert
 //! the audio link's control plane and let Bumble cover PCM telemetry.
 //!
+//! ## HFP coverage
+//!
+//! BTstack's built-in HFP Audio Gateway and Hands-Free unit are driven in both
+//! directions: SLC establishment, indicators, an incoming call, answer, volume,
+//! and the SCO control plane. BTstack exposes no SCO payload path here, so PCM
+//! telemetry remains Bumble-only.
+//!
 //! ## Reverse-direction coverage
 //!
 //! The reverse direction uses BTstack's passive A2DP source (the acceptor
@@ -179,6 +186,48 @@ suite_tests! {
     our_ertm_channel_exchanges_data => ertm_channel_exchanges_data,
     our_ertm_channel_retransmits => ertm_channel_retransmits,
     our_ertm_channel_accepts_retransmissions => ertm_channel_accepts_retransmissions,
+}
+
+// ---------------------------------------------------------------------------
+// HFP coverage
+// ---------------------------------------------------------------------------
+//
+// BTstack's built-in HFP Audio Gateway and Hands-Free unit are driven in both
+// directions. BTstack does not expose SCO payload bytes through this harness,
+// so these tests assert the audio link's control plane and let Bumble cover PCM
+// telemetry.
+
+const BTSTACK_HFP: support::hfp::HfpCapabilities = support::hfp::HfpCapabilities {
+    audio_data: false,
+    peer_volume: true,
+};
+
+#[test]
+#[ignore = "requires a built BTstack peer; see bt-classic-tests/scripts/build-interop-btstack.sh"]
+fn our_hands_free_connects_to_a_btstack_audio_gateway() {
+    support::hfp::hands_free_connects_to_a_peer_audio_gateway(BTSTACK_HFP)
+        .expect("HFP Hands-Free interop with BTstack");
+}
+
+#[test]
+#[ignore = "requires a built BTstack peer; see bt-classic-tests/scripts/build-interop-btstack.sh"]
+fn our_audio_gateway_accepts_a_btstack_hands_free() {
+    support::hfp::audio_gateway_accepts_a_peer_hands_free(BTSTACK_HFP)
+        .expect("HFP Audio Gateway interop with BTstack");
+}
+
+#[test]
+#[ignore = "requires a built BTstack peer; see bt-classic-tests/scripts/build-interop-btstack.sh"]
+fn our_hands_free_negotiates_msbc_with_a_btstack_audio_gateway() {
+    support::hfp::hands_free_negotiates_msbc_with_a_peer_audio_gateway(BTSTACK_HFP)
+        .expect("HFP mSBC Hands-Free interop with BTstack");
+}
+
+#[test]
+#[ignore = "requires a built BTstack peer; see bt-classic-tests/scripts/build-interop-btstack.sh"]
+fn our_audio_gateway_negotiates_msbc_with_a_btstack_hands_free() {
+    support::hfp::audio_gateway_negotiates_msbc_with_a_peer_hands_free(BTSTACK_HFP)
+        .expect("HFP mSBC Audio Gateway interop with BTstack");
 }
 
 // ---------------------------------------------------------------------------

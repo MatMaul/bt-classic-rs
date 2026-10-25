@@ -190,6 +190,7 @@ impl InteropSession {
             scenario: options.scenario,
             packets: options.packets,
             duration: options.duration,
+            wideband: false,
         };
         let mut peer = if options.encrypt {
             Peer::spawn_encrypted(peer_options)

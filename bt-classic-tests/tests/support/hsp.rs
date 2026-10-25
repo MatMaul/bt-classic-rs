@@ -194,6 +194,7 @@ impl HspHarness {
             scenario: PeerScenario::HspSession,
             packets: AUDIO_PACKETS,
             duration: PEER_DURATION,
+            wideband: false,
         })
         .map_err(|error| format!("spawn peer: {error}"))?;
         peer.wait_ready(StdDuration::from_secs(20))?;

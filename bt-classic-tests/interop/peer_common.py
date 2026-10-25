@@ -236,7 +236,9 @@ def classic_controller_class(
 
             Bumble only implements the enhanced eSCO variant. BTstack and
             Zephyr use the legacy SCO command, so map it onto an LMP SCO link
-            request and report the resulting link normally.
+            request and report the resulting link normally. A transparent air
+            coding format means the host runs a wideband codec such as mSBC,
+            which needs an eSCO link, so map that case onto LMP eSCO instead.
             """
             if len(command.parameters) < 2:
                 self._send_hci_command_status(
@@ -253,26 +255,58 @@ def classic_controller_class(
                 )
                 return None
 
+            # bytes 12..14 are the voice setting. Either the air coding
+            # format (bits 9:8) or the input coding format (bits 1:0) equal
+            # to 0b11 means transparent data. BTstack uses 0x0043 (input
+            # coding transparent) for mSBC, while Zephyr sets the air coding
+            # format.
+            voice_setting = (
+                struct.unpack_from('<H', command.parameters, 12)[0]
+                if len(command.parameters) >= 14
+                else 0
+            )
+            transparent = (
+                ((voice_setting >> 8) & 0x03) == 0x03
+                or (voice_setting & 0x03) == 0x03
+            )
+
             self._send_hci_command_status(
                 hci.HCI_COMMAND_STATUS_PENDING, command.op_code
             )
-            future = self.send_lmp_packet(
-                connection.peer_address,
-                lmp.LmpScoLinkReq(
+            if transparent:
+                request = lmp.LmpEscoLinkReq(
+                    esco_handle=0,
+                    esco_lt_addr=0,
+                    timing_control_flags=0,
+                    d_esco=0,
+                    t_esco=0,
+                    w_esco=0,
+                    esco_packet_type_c_to_p=0,
+                    esco_packet_type_p_to_c=0,
+                    packet_length_c_to_p=0,
+                    packet_length_p_to_c=0,
+                    air_mode=0,
+                    negotiation_state=0,
+                )
+                link_type = hci.HCI_Connection_Complete_Event.LinkType.ESCO
+            else:
+                request = lmp.LmpScoLinkReq(
                     sco_handle=0,
                     timing_control_flags=0,
                     d_sco=0,
                     t_sco=0,
                     sco_packet=0,
                     air_mode=0,
-                ),
-            )
+                )
+                link_type = hci.HCI_Connection_Complete_Event.LinkType.SCO
+
+            future = self.send_lmp_packet(connection.peer_address, request)
 
             def on_response(response: asyncio.Future[int]) -> None:
                 self.on_classic_sco_connection_complete(
                     connection.peer_address,
                     response.result(),
-                    hci.HCI_Connection_Complete_Event.LinkType.SCO,
+                    link_type,
                 )
 
             future.add_done_callback(on_response)
@@ -683,6 +717,11 @@ def add_common_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--packets", type=int, default=50)
     parser.add_argument("--duration", type=float, default=20.0)
     parser.add_argument("--encrypt", action="store_true")
+    parser.add_argument(
+        "--wideband",
+        action="store_true",
+        help="Offer mSBC in addition to CVSD (HFP only)",
+    )
 
 
 def run_supervisor(entry, args, loglevel_env: str) -> int:

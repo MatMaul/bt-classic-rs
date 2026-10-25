@@ -4,20 +4,24 @@
 //!
 //! - [`hsp`] — Headset Profile 1.2: the Headset and Audio Gateway facades, the
 //!   bounded AT command engine, HSP SDP records, and SCO audio routing.
+//! - [`hfp`] — Hands-Free Profile: the Hands-Free unit and Audio Gateway
+//!   facades, the SLC state machine, indicator and call control, CVSD and mSBC
+//!   codec negotiation, HFP SDP records, and SCO/eSCO audio routing.
 //!
 //! # Contract
 //!
 //! The application drives the core `Stack` as usual and forwards the relevant
-//! core events through [`hsp::HspInput`] to one facade per ACL connection. The
-//! facade returns [`hsp::HspAction`] values that are applied to the core:
-//! SDP, L2CAP/RFCOMM, and SCO operations. Actions must be delivered before
-//! polling again.
+//! core events through [`hsp::HspInput`] or [`hfp::HfpInput`] to one facade per
+//! ACL connection. The facade returns [`hsp::HspAction`] or
+//! [`hfp::HfpAction`] values that are applied to the core: SDP, L2CAP/RFCOMM,
+//! and SCO operations. Actions must be delivered before polling again.
 //!
-//! PCM is application-owned. Both roles expose a bounded ring of 8 kHz, 8-bit
-//! mono samples; the controller applies CVSD for an HSP SCO link. The profile
-//! reports underrun, overrun, and audio-link state changes.
+//! PCM is application-owned. HSP exposes a bounded ring of 8 kHz, 8-bit mono
+//! samples; the controller applies CVSD. HFP exposes 8-bit and 16-bit accessors
+//! over the same bounded rings so narrowband CVSD and wideband mSBC can share
+//! one pacing loop.
 //!
-//! The profile owns no clock and performs no I/O.
+//! The profiles own no clock and perform no I/O.
 //!
 //! The crate is `no_std`, allocation-free, and denies `unsafe_code`.
 
@@ -28,11 +32,17 @@
 extern crate std;
 
 pub mod error;
+pub mod hfp;
 pub mod hsp;
 
 pub use error::Error;
 /// Alias for [`Error`] using the name from the implementation plan.
 pub type HfpError = Error;
+pub use hfp::{
+    AudioCodec, CallState, CodecSet, DefaultHfpAudioGateway, DefaultHfpHandsFree, HfpAction,
+    HfpAudioGateway, HfpConfig, HfpEvent, HfpFacade, HfpFeatureConfig, HfpHandsFree, HfpInput,
+    HfpRole, HfpState, Indicators, PhoneNumber,
+};
 pub use hsp::{
     DEFAULT_MAX_EVENTS, DEFAULT_PCM_SAMPLES, DEFAULT_SCO_PACKET, DefaultHspAudioGateway,
     DefaultHspHeadset, HspAction, HspAudioGateway, HspConfig, HspEvent, HspFacade, HspHeadset,

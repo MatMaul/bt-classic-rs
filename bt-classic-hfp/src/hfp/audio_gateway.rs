@@ -1,0 +1,114 @@
+//! The HFP Audio Gateway facade.
+
+use bt_classic_core::Instant;
+
+use super::at::PhoneNumber;
+use super::session::Engine;
+use super::{
+    CallState, DEFAULT_MAX_EVENTS, DEFAULT_PCM_SAMPLES, DEFAULT_SCO_PACKET, HfpConfig, HfpRole,
+};
+use crate::error::Error;
+
+/// A sans-IO HFP Audio Gateway.
+///
+/// `PCM_SAMPLES` is the capacity of each PCM ring, `SCO_PACKET` is the largest
+/// narrowband audio packet the facade can return, and `EVENTS` bounds the event
+/// queue.
+pub struct HfpAudioGateway<
+    const PCM_SAMPLES: usize = DEFAULT_PCM_SAMPLES,
+    const SCO_PACKET: usize = DEFAULT_SCO_PACKET,
+    const EVENTS: usize = DEFAULT_MAX_EVENTS,
+> {
+    pub(super) engine: Engine<PCM_SAMPLES, SCO_PACKET, EVENTS>,
+}
+
+/// The default Audio Gateway capacities.
+pub type DefaultHfpAudioGateway =
+    HfpAudioGateway<DEFAULT_PCM_SAMPLES, DEFAULT_SCO_PACKET, DEFAULT_MAX_EVENTS>;
+
+impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
+    HfpAudioGateway<PCM_SAMPLES, SCO_PACKET, EVENTS>
+{
+    /// Creates an Audio Gateway.
+    pub fn new(config: HfpConfig) -> Result<Self, Error> {
+        Ok(Self {
+            engine: Engine::new(HfpRole::AudioGateway, config)?,
+        })
+    }
+
+    /// Starts listening on the configured RFCOMM server channel.
+    pub fn listen(&mut self, now: Instant) -> Result<(), Error> {
+        self.engine.listen(now)
+    }
+
+    /// Sends `RING`.
+    pub fn ring(&mut self, now: Instant) -> Result<(), Error> {
+        self.engine.ring(now)
+    }
+
+    /// Reports an incoming call and sends `RING`.
+    ///
+    /// When `number` is present, a `+CLIP` result is sent first.
+    pub fn incoming_call(
+        &mut self,
+        now: Instant,
+        number: Option<PhoneNumber>,
+    ) -> Result<(), Error> {
+        self.engine.incoming_call(now, number)
+    }
+
+    /// Sends a `+CLIP` calling line identity result.
+    pub fn clip(&mut self, now: Instant, number: PhoneNumber) -> Result<(), Error> {
+        self.engine.clip(now, number)
+    }
+
+    /// Publishes a new call state through the HFP indicators.
+    pub fn set_call_state(&mut self, now: Instant, state: CallState) -> Result<(), Error> {
+        self.engine.set_call_state(now, state)
+    }
+
+    /// Publishes the network service indicator.
+    pub fn set_service(&mut self, now: Instant, value: u8) -> Result<(), Error> {
+        self.engine.set_service(now, value)
+    }
+
+    /// Publishes the signal-strength indicator.
+    pub fn set_signal(&mut self, now: Instant, value: u8) -> Result<(), Error> {
+        self.engine.set_signal(now, value)
+    }
+
+    /// Publishes the battery-charge indicator.
+    pub fn set_battery(&mut self, now: Instant, value: u8) -> Result<(), Error> {
+        self.engine.set_battery(now, value)
+    }
+
+    /// Publishes the roaming indicator.
+    pub fn set_roam(&mut self, now: Instant, value: u8) -> Result<(), Error> {
+        self.engine.set_roam(now, value)
+    }
+
+    /// Answers a call by marking it active and setting up audio.
+    pub fn answer(&mut self, now: Instant) -> Result<(), Error> {
+        self.engine.answer(now)
+    }
+
+    /// Hangs up by marking the call idle and tearing down audio.
+    pub fn hang_up(&mut self, now: Instant) -> Result<(), Error> {
+        self.engine.hang_up(now)
+    }
+
+    /// Sends `+VGS: <gain>`.
+    pub fn set_speaker_gain(&mut self, now: Instant, gain: u8) -> Result<(), Error> {
+        self.engine.set_speaker_gain(now, gain)
+    }
+
+    /// Sends `+VGM: <gain>`.
+    pub fn set_microphone_gain(&mut self, now: Instant, gain: u8) -> Result<(), Error> {
+        self.engine.set_microphone_gain(now, gain)
+    }
+
+    /// Starts SCO/eSCO setup, negotiating the codec first when possible.
+    pub fn start_audio(&mut self, now: Instant) -> Result<(), Error> {
+        self.engine.start_audio(now)
+    }
+}

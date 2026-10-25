@@ -1,12 +1,12 @@
 # `bt-classic-rs` — Implementation Plan
 
-**Status:** The core, A2DP, SBC/mSBC, RFCOMM, and live A2DP interoperability layers are implemented. The next track adds HSP, HFP, and AVCTP/AVRCP through **AVRCP 1.6**, including cover art over OBEX/BIP.
+**Status:** The core, A2DP, SBC/mSBC, RFCOMM, HSP, HFP, and live profile interoperability layers are implemented. The next track adds AVCTP/AVRCP through **AVRCP 1.6**, including cover art over OBEX/BIP.
 
 **Target:** BR/EDR (“Bluetooth Classic”) host stack, no LE.
 
 **Primary crate:** `bt-classic-core`
 
-**Profile crates:** `bt-classic-a2dp` (implemented), `bt-classic-rfcomm` (implemented), `bt-classic-hfp` (HFP + HSP, planned), `bt-classic-obex` (OBEX/GOEP + BIP, planned), `bt-classic-avrcp` (planned), and `bt-classic-hid` (planned).
+**Profile crates:** `bt-classic-a2dp` (implemented), `bt-classic-rfcomm` (implemented), `bt-classic-hfp` (HFP + HSP, implemented), `bt-classic-obex` (OBEX/GOEP + BIP, planned), `bt-classic-avrcp` (planned), and `bt-classic-hid` (planned).
 
 **Later adapter:** `bt-classic-embassy` (or similar), built on `bt-hci`.
 
@@ -30,8 +30,8 @@ Implemented in the profiles:
 - `bt-classic-sbc`: fixed-point, allocation-free SBC encoder/decoder, AVDTP SBC capability negotiation, bitpool policy, mSBC (HFP wideband speech) encoding with H2 framing and packet-loss concealment, and golden vectors.
 - `bt-classic-a2dp`: AVDTP signaling and stream endpoints, RTP framing, Audio Source/Sink SDP records, `A2dpSource`/`A2dpSink` facades, bounded PCM rings, pacing, delay reporting, and RTP loss/reorder/validation.
 - `bt-classic-rfcomm`: TS 07.10 frame/MCC coding, the multiplexer and DLC state machines, parameter and port negotiation, modem status, credit-based flow control, bounded TX/RX buffers, timers, and RFCOMM SDP server-channel helpers.
-- `bt-classic-hfp`: HSP 1.2 Headset and Audio Gateway facades, the bounded AT engine (`AT+CKPD`, `AT+VGS`, `AT+VGM`, `RING`), HSP SDP records, link security gating, and 8 kHz PCM rings over SCO audio. HFP remains planned.
-- Live A2DP and HSP interoperability against Bumble, BlueKitchen BTstack, and Zephyr's classic host. A2DP covers encrypted links and raw L2CAP ERTM exchanges; HSP covers SDP discovery, the service-level AT exchange, SCO setup/teardown, and (against Bumble) bidirectional PCM over the virtual SCO link. The Zephyr peer runs on `native_sim/native/64` over the rootless `BT_USERCHAN` Unix-socket transport.
+- `bt-classic-hfp`: HSP 1.2 Headset and Audio Gateway facades, the bounded AT engine (`AT+CKPD`, `AT+VGS`, `AT+VGM`, `RING`), HSP SDP records, link security gating, and 8 kHz PCM rings over SCO audio. The same crate implements HFP: Hands-Free unit and Audio Gateway facades, the SLC state machine, feature/indicator negotiation, call control, CVSD and mSBC codec negotiation, HFP SDP records, and bounded narrowband/wideband PCM rings over SCO/eSCO.
+- Live A2DP, HSP, and HFP interoperability against Bumble, BlueKitchen BTstack, and Zephyr's classic host. A2DP covers encrypted links and raw L2CAP ERTM exchanges; HSP and HFP cover SDP discovery, the service-level AT exchange, call/audio setup and teardown, and (against Bumble) bidirectional PCM over the virtual SCO link. The Zephyr peer runs on `native_sim/native/64` over the rootless `BT_USERCHAN` Unix-socket transport.
 
 Current validation:
 
@@ -51,7 +51,7 @@ Current validation:
 | M2 | Profile infrastructure: SDP composition, UUIDs, EIR, harness | Implemented |
 | M3 | RFCOMM | Implemented |
 | M4 | HSP 1.2 | Implemented (simulated and live interop) |
-| M5 | HFP (CVSD baseline; mSBC codec available) | Planned |
+| M5 | HFP (CVSD and mSBC) | Implemented (simulated and live interop) |
 | M6 | AVCTP, AVRCP 1.6, and cover art (OBEX/BIP) | Planned |
 | M7 | HID profile (HIDP host/device) | Planned |
 | M8 | Interoperability and conformance completion | Planned |
@@ -59,7 +59,7 @@ Current validation:
 | M10 | `bt-classic-embassy` adapter | Planned |
 | M11 | Post-core extensions and remaining classic profiles | Planned |
 
-M6 and M7 are independent of SCO and RFCOMM and can proceed in parallel with the HFP track. M4 is implemented; M5 builds on its AT engine and SCO plumbing.
+M6 and M7 are independent of SCO and RFCOMM and can proceed in parallel. M4 and M5 are implemented.
 
 ### 0.3 Standing conventions and deviations
 
@@ -71,7 +71,7 @@ M6 and M7 are independent of SCO and RFCOMM and can proceed in parallel with the
 - AVRCP 1.6 cover art is not an AVCTP extension: it uses BIP Image Pull over OBEX/GOEP on a separate L2CAP channel discovered through SDP.
 - Secret material (`LinkKey`, `PinCode`, OOB data, passkeys) is redacted in `Debug`/`defmt`.
 - Milestone numbers below describe planned work only. Completed per-milestone history is intentionally not retained in this document; see `AGENTS.md` for the feature-to-file map and working notes.
-- The mSBC codec, H2 framing, sequence tracking, and concealment are implemented in `bt-classic-sbc` ahead of HFP. HFP still owns codec negotiation, SCO routing, and PCM pacing.
+- The mSBC codec, H2 framing, sequence tracking, and concealment live in `bt-classic-sbc`. HFP owns codec negotiation, SCO/eSCO routing, and PCM pacing.
 
 ## 1. Scope
 
@@ -443,9 +443,9 @@ impl RfcommSession<...> {
 
 The profile handles L2CAP PSM `0x0003` and passes DLCIs, server channels, credits, and data to the application. Inbound DLCs are reported with `Incoming` so the application can call `accept` or `reject`; setting `RfcommConfig::auto_accept` accepts them automatically on a listened server channel. Data larger than the negotiated frame size is fragmented across UIH frames and paced by the peer's credit grants.
 
-### 4.10 HSP and HFP API (HSP implemented, HFP planned)
+### 4.10 HSP and HFP API (implemented)
 
-`bt-classic-hfp` provides facades for both profiles. HSP 1.2 is implemented:
+`bt-classic-hfp` provides facades for both profiles. HSP 1.2 and HFP are implemented:
 
 ```rust
 pub struct HspHeadset<...>;
@@ -484,13 +484,17 @@ pub enum HspEvent {
 - `SetupSco`, `AcceptSco`, and `RejectSco` carry the ACL handle; `SendSco` and `DisconnectSco` carry the SCO handle.
 - HSP PCM is 8 kHz, 8-bit mono. The controller applies CVSD; the profile buffers PCM and reports underrun/overrun and audio state changes.
 
-HFP (planned) will reuse the AT engine and SCO plumbing:
+HFP reuses the AT engine and SCO plumbing:
 
 ```rust
 pub struct HfpHandsFree<...>;
 pub struct HfpAudioGateway<...>;
 
 pub enum HfpAction<'a> {
+    SdpConnect { handle: ConnHandle },
+    SdpSearch { handle: ConnHandle, pattern: &'a [Uuid], attributes: &'a [AttributeRange], max_bytes: u16 },
+    SdpContinue { handle: ConnHandle },
+    SdpDisconnect { handle: ConnHandle },
     Rfcomm(RfcommAction<'a>),
     SetupSco { handle: ConnHandle, params: ScoParams },
     AcceptSco { handle: ConnHandle, params: ScoParams },
@@ -506,14 +510,23 @@ pub enum HfpEvent {
     Indicators { handle: ConnHandle, indicators: Indicators },
     CallState { handle: ConnHandle, state: CallState },
     Volume { handle: ConnHandle, speaker: u8, microphone: u8 },
+    Ring { handle: ConnHandle },
+    Clip { handle: ConnHandle, number: PhoneNumber },
+    Dial { handle: ConnHandle, number: PhoneNumber },
+    Redial { handle: ConnHandle },
+    PcmUnderrun { handle: ConnHandle, frames: usize },
+    PcmOverrun { handle: ConnHandle, frames: usize },
     SecurityRequired { handle: ConnHandle, requirements: SecurityRequirements },
+    Disconnected { handle: ConnHandle, reason: Status },
     Error(HfpError),
 }
 ```
 
 - The application owns telephone/call state and supplies it through explicit calls; the profile serializes AT responses and unsolicited results.
 - The profile owns the SLC state machine, feature/indicator negotiation, codec negotiation, and audio routing.
-- Audio PCM is application-owned; the profile reports underrun/overrun and state changes.
+- The Hands-Free unit runs `AT+BRSF`, `AT+CIND=?`, `AT+CIND?`, `AT+CMER`, `AT+CHLD=?`, the optional `AT+CLIP`/`AT+CCWA`/`AT+NREC`/`AT+CMEE` steps, and call/volume commands. The Audio Gateway answers those and publishes `+BRSF`, `+CIND`, `+CIEV`, `+CLIP`, `+BAC`, and `+BCS`.
+- CVSD is controller-side. mSBC is host-side and uses the `bt-classic-sbc::msbc` encoder/decoder with H2 framing, sequence tracking, and concealment. Codec negotiation follows `AT+BAC`/`AT+BCC`/`AT+BCS` before SCO/eSCO setup.
+- Audio PCM is application-owned and bounded. The facade exposes 8-bit accessors for narrowband CVSD and 16-bit accessors for wideband mSBC, and reports underrun/overrun and state changes.
 
 ### 4.11 AVCTP and AVRCP API (planned)
 
@@ -1268,20 +1281,22 @@ For an HSP Audio Gateway:
 - `ServiceClassIDList` contains Headset Audio Gateway (`0x1112`).
 - Same RFCOMM and profile descriptors; the volume-control attribute is included.
 
-### 9.10 HFP service records (planned)
+### 9.10 HFP service records (implemented)
 
 For a Hands-Free unit:
 
 - `ServiceClassIDList` contains Handsfree (`0x111E`).
 - `ProtocolDescriptorList` contains L2CAP + RFCOMM with the allocated server channel.
-- `BluetoothProfileDescriptorList` contains HFP and the supported version (baseline 1.5).
-- `SupportedFeatures` (`0x0311`) advertises HF feature bits (echo cancellation/noise reduction, call waiting, caller ID, voice recognition, wideband speech when enabled, etc.).
+- `BluetoothProfileDescriptorList` contains HFP (`0x111E`) and the supported version (1.5, or 1.6 when mSBC is enabled).
+- `SupportedFeatures` (`0x0311`) advertises HF feature bits (echo cancellation/noise reduction, call waiting, caller ID, remote volume control, enhanced call status/control, and codec negotiation plus eSCO S4 when mSBC is enabled).
 
 For an Audio Gateway:
 
 - `ServiceClassIDList` contains Handsfree Audio Gateway (`0x111F`).
-- Same RFCOMM and profile descriptors; `SupportedFeatures` advertises AG feature bits.
-- If mSBC is supported, advertise wideband speech in both feature masks and negotiate it with `AT+BAC`/`AT+BCS`.
+- The same RFCOMM and profile descriptors; `SupportedFeatures` advertises AG feature bits.
+- If mSBC is supported, both feature masks carry the codec-negotiation and wideband bits, and the profile negotiates with `AT+BAC`/`AT+BCC`/`AT+BCS`.
+
+Records are built with `hfp_hands_free_record!`, `hfp_audio_gateway_record!`, or `hfp_records!` and use the `HFP_HANDLE_RANGE` handles.
 
 ### 9.11 AVRCP service records (planned)
 
@@ -1379,9 +1394,9 @@ Audio Gateway:
 
 HSP needs no codec negotiation and no indicators beyond volume/ring.
 
-### 10.3 HFP (planned)
+### 10.3 HFP (implemented)
 
-The baseline target is HFP 1.5 with CVSD. mSBC/wideband speech is the extension toward HFP 1.6/1.7.
+The baseline is HFP 1.5 with CVSD; mSBC/wideband speech is implemented as the HFP 1.6 extension.
 
 Hands-Free (HF) role:
 
@@ -1562,7 +1577,7 @@ Each milestone should be a reviewable PR (or a small series) with tests and docs
 
 ### M4 — HSP 1.2
 
-**Status:** Library and simulated tests implemented. Live HSP interop remains under M8.
+**Status:** Library and simulated tests implemented. Live HSP interop is implemented.
 
 - Add the `bt-classic-hfp` crate with an `hsp` module.
 - Implement Headset and Audio Gateway roles, minimal AT command handling (`AT+CKPD`, `AT+VGS`, `AT+VGM`, `RING`), and volume control.
@@ -1575,7 +1590,7 @@ Each milestone should be a reviewable PR (or a small series) with tests and docs
 
 ### M5 — HFP
 
-**Status:** Planned.
+**Status:** Library and simulated tests implemented. Live HFP interop is implemented.
 
 - Implement the HF and AG roles and the SLC state machine.
 - Implement the shared AT parser/emitter with bounded buffers.
@@ -1646,8 +1661,8 @@ Each milestone should be a reviewable PR (or a small series) with tests and docs
 **Status:** Planned.
 
 - Complete the remaining A2DP interoperability work: pinned CI job, hermetic transcript replay, optional BlueZ peer, and AVDTP/SBC/RTP fuzzing.
-- Extend the rootless Zephyr peer (`native_sim/native/64` plus `BT_USERCHAN` over a Unix HCI endpoint) from A2DP stream/lifecycle coverage to the reverse SDP path, source lifecycle, encryption variants, and RFCOMM/HFP/AVRCP/HID/OBEX as those land. The design and remaining phases are in `bt-classic-tests/interop/ZEPHYR.md`.
-- Add RFCOMM/HSP/HFP/AVRCP interop scenarios to the BTstack harness and, where practical, Bumble and Zephyr.
+- Extend the rootless Zephyr peer (`native_sim/native/64` plus `BT_USERCHAN` over a Unix HCI endpoint) from A2DP stream/lifecycle coverage to the reverse SDP path, source lifecycle, encryption variants, and RFCOMM/HSP/HFP/AVRCP/HID/OBEX as those land. RFCOMM, HSP, and HFP are now covered. The design and remaining phases are in `bt-classic-tests/interop/ZEPHYR.md`.
+- Add AVRCP interop scenarios to the BTstack, Bumble, and Zephyr harnesses. RFCOMM, HSP, and HFP scenarios are now covered.
 - Add AVRCP 1.6 cover-art interop: use BTstack's cover-art client against our target and a BIP Image Pull test server for our controller.
 - Add SCO data support to the live HCI harness.
 - Add golden vectors for all new protocols and cross-check against independent dissectors where applicable.

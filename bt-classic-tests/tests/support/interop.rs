@@ -58,6 +58,10 @@ pub enum PeerRole {
     HspAudioGateway,
     /// The peer is an HSP Headset; the Rust side is an Audio Gateway.
     HspHeadset,
+    /// The peer is an HFP Audio Gateway; the Rust side is a Hands-Free unit.
+    HfpAudioGateway,
+    /// The peer is an HFP Hands-Free unit; the Rust side is an Audio Gateway.
+    HfpHandsFree,
 }
 
 impl PeerRole {
@@ -70,6 +74,8 @@ impl PeerRole {
             Self::RfcommClient => "rfcomm-client",
             Self::HspAudioGateway => "hsp-ag",
             Self::HspHeadset => "hsp-hs",
+            Self::HfpAudioGateway => "hfp-ag",
+            Self::HfpHandsFree => "hfp-hf",
         }
     }
 }
@@ -114,6 +120,9 @@ pub enum PeerScenario {
     /// The peer runs a complete HSP service-level and audio session in the role
     /// selected by [`PeerRole`].
     HspSession,
+    /// The peer runs a complete HFP service-level, call, and audio session in
+    /// the role selected by [`PeerRole`].
+    HfpSession,
 }
 
 impl PeerScenario {
@@ -133,6 +142,7 @@ impl PeerScenario {
             Self::Inject => "inject",
             Self::RfcommExchange => "rfcomm-exchange",
             Self::HspSession => "hsp-session",
+            Self::HfpSession => "hfp-session",
         }
     }
 }
@@ -148,6 +158,8 @@ pub struct PeerOptions {
     pub packets: u32,
     /// Maximum wall-clock time the peer runs.
     pub duration: StdDuration,
+    /// Ask an HFP peer to offer mSBC in addition to CVSD.
+    pub wideband: bool,
 }
 
 /// A supervised peer process.
@@ -285,6 +297,9 @@ impl Peer {
             .arg(options.duration.as_secs_f64().to_string());
         if encrypt {
             command.arg("--encrypt");
+        }
+        if options.wideband {
+            command.arg("--wideband");
         }
         let child = command
             .stdout(Stdio::from(log))

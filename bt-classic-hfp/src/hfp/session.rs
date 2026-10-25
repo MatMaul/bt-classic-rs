@@ -1,0 +1,2140 @@
+//! The role-neutral HFP state machine shared by both facades.
+
+use bt_classic_core::{
+    BdAddr, ChannelDirection, ConnHandle, Duration, Instant, ScoLinkType, ScoParams, SecurityState,
+    Status, sdp::SDP_PSM,
+};
+use bt_classic_rfcomm::{MAX_DATA_EVENT, RfcommEvent, RfcommInput, RfcommSession};
+use bt_classic_sbc::msbc::{MSBC_PACKET_LEN, MSBC_PCM_SAMPLES, MsbcDecoder, MsbcEncoder};
+use heapless::Deque;
+
+use super::at::{
+    AtCommand, AtParser, IndicatorLayout, IndicatorValues, LineBuilder, PhoneNumber, push_line,
+    push_response_line,
+};
+use super::pcm::PcmRing;
+use super::sdp::{Discovery, SdpAction};
+use super::{
+    AT_TX_CAPACITY, AudioCodec, CONTROL_ACTIONS, CallState, HfpAction, HfpConfig, HfpEvent,
+    HfpInput, HfpRole, HfpState, Indicators,
+};
+use crate::error::Error;
+use crate::hsp::queue::ByteQueue;
+
+type Rfcomm = RfcommSession<2, 512, 512, 8>;
+
+const HF_FEATURE_CODEC_NEGOTIATION: u32 = 1 << 7;
+const AG_FEATURE_THREE_WAY: u32 = 1 << 0;
+const AG_FEATURE_CODEC_NEGOTIATION: u32 = 1 << 9;
+
+const CIND_TEST: &[u8] = b"+CIND: (\"service\",(0-1)),(\"call\",(0-1)),(\"callsetup\",(0-3)),(\"callheld\",(0-2)),(\"signal\",(0-5)),(\"roam\",(0-1)),(\"battchg\",(0-5))";
+const CHLD_TEST: &[u8] = b"+CHLD: (0,1,2,3)";
+
+#[derive(Clone, Copy, Debug)]
+enum ControlAction {
+    Setup {
+        handle: ConnHandle,
+        params: ScoParams,
+    },
+    Accept {
+        handle: ConnHandle,
+        params: ScoParams,
+    },
+    Reject {
+        handle: ConnHandle,
+        reason: Status,
+    },
+    Disconnect {
+        handle: ConnHandle,
+    },
+}
+
+#[derive(Clone, Copy, Debug)]
+enum RfcommStep {
+    None,
+    Incoming(u8),
+    Opened(ConnHandle, u8),
+    Data(usize),
+    Closed(ConnHandle, u8, Status),
+    Error(bt_classic_rfcomm::Error),
+}
+
+/// The command the Hands-Free unit is waiting for a result on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HfPending {
+    None,
+    Brsf,
+    Bac,
+    CindTest,
+    CindRead,
+    Cmer,
+    ChldTest,
+    Clip,
+    Ccwa,
+    Nrec,
+    Cmee,
+    User,
+}
+
+/// The Audio Gateway command awaiting a result from the Hands-Free unit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AgAwait {
+    None,
+    Bcs(AudioCodec),
+}
+
+/// The shared HFP implementation.
+pub(crate) struct Engine<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize> {
+    role: HfpRole,
+    config: HfpConfig,
+    rfcomm: Rfcomm,
+    discovery: Discovery,
+    at: AtParser,
+    at_tx: ByteQueue<AT_TX_CAPACITY>,
+    now: Instant,
+    handle: Option<ConnHandle>,
+    addr: Option<BdAddr>,
+    dlci: Option<u8>,
+    sco_handle: Option<ConnHandle>,
+    state: HfpState,
+    connect_requested: bool,
+    listening: bool,
+    awaiting_security: bool,
+    security: SecurityState,
+    session_active: bool,
+    slc_established: bool,
+    peer_features: u32,
+    peer_chld: u8,
+    peer_codecs: u16,
+    indicator_layout: IndicatorLayout,
+    indicator_mode: bool,
+    peer_cli: bool,
+    indicators: Indicators,
+    call_state: CallState,
+    hf_pending: HfPending,
+    hf_optional_clip: bool,
+    hf_optional_ccwa: bool,
+    hf_optional_nrec: bool,
+    hf_optional_cmee: bool,
+    ag_await: AgAwait,
+    local_speaker_gain: u8,
+    local_microphone_gain: u8,
+    peer_speaker_gain: u8,
+    peer_microphone_gain: u8,
+    selected_codec: AudioCodec,
+    tx_pcm: PcmRing<PCM_SAMPLES>,
+    rx_pcm: PcmRing<PCM_SAMPLES>,
+    encoder: MsbcEncoder,
+    decoder: MsbcDecoder,
+    tx_pcm_scratch: [i16; MSBC_PCM_SAMPLES],
+    rx_pcm_scratch: [i16; MSBC_PCM_SAMPLES],
+    tx_scratch: [u8; SCO_PACKET],
+    next_audio: Option<Instant>,
+    tx_underrun_reported: bool,
+    rx_underrun_reported: bool,
+    sco_pending: bool,
+    control: Deque<ControlAction, CONTROL_ACTIONS>,
+    events: Deque<HfpEvent, EVENTS>,
+    events_dropped: u32,
+    protocol_errors: u32,
+}
+
+impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
+    Engine<PCM_SAMPLES, SCO_PACKET, EVENTS>
+{
+    pub(crate) fn new(role: HfpRole, config: HfpConfig) -> Result<Self, Error> {
+        config.validate()?;
+        Ok(Self {
+            role,
+            config,
+            rfcomm: RfcommSession::new(config.rfcomm)?,
+            discovery: Discovery::new(),
+            at: AtParser::new(),
+            at_tx: ByteQueue::new(),
+            now: Instant::ZERO,
+            handle: None,
+            addr: None,
+            dlci: None,
+            sco_handle: None,
+            state: HfpState::Idle,
+            connect_requested: false,
+            listening: false,
+            awaiting_security: false,
+            security: SecurityState::NONE,
+            session_active: false,
+            slc_established: false,
+            peer_features: 0,
+            peer_chld: 0,
+            peer_codecs: 1 << 1,
+            indicator_layout: IndicatorLayout::DEFAULT,
+            indicator_mode: false,
+            peer_cli: false,
+            indicators: Indicators::DEFAULT,
+            call_state: CallState::Idle,
+            hf_pending: HfPending::None,
+            hf_optional_clip: false,
+            hf_optional_ccwa: false,
+            hf_optional_nrec: false,
+            hf_optional_cmee: false,
+            ag_await: AgAwait::None,
+            local_speaker_gain: config.speaker_gain,
+            local_microphone_gain: config.microphone_gain,
+            peer_speaker_gain: config.speaker_gain,
+            peer_microphone_gain: config.microphone_gain,
+            selected_codec: AudioCodec::Cvsd,
+            tx_pcm: PcmRing::new(),
+            rx_pcm: PcmRing::new(),
+            encoder: MsbcEncoder::new(),
+            decoder: MsbcDecoder::new(),
+            tx_pcm_scratch: [0; MSBC_PCM_SAMPLES],
+            rx_pcm_scratch: [0; MSBC_PCM_SAMPLES],
+            tx_scratch: [0; SCO_PACKET],
+            next_audio: None,
+            tx_underrun_reported: false,
+            rx_underrun_reported: false,
+            sco_pending: false,
+            control: Deque::new(),
+            events: Deque::new(),
+            events_dropped: 0,
+            protocol_errors: 0,
+        })
+    }
+
+    pub(crate) const fn role(&self) -> HfpRole {
+        self.role
+    }
+
+    pub(crate) const fn config(&self) -> HfpConfig {
+        self.config
+    }
+
+    pub(crate) const fn state(&self) -> HfpState {
+        self.state
+    }
+
+    pub(crate) const fn handle(&self) -> Option<ConnHandle> {
+        self.handle
+    }
+
+    pub(crate) const fn dlci(&self) -> Option<u8> {
+        self.dlci
+    }
+
+    pub(crate) const fn is_connected(&self) -> bool {
+        self.slc_established
+    }
+
+    pub(crate) const fn is_audio_active(&self) -> bool {
+        self.sco_handle.is_some()
+    }
+
+    pub(crate) const fn codec(&self) -> AudioCodec {
+        self.selected_codec
+    }
+
+    pub(crate) const fn speaker_gain(&self) -> u8 {
+        self.local_speaker_gain
+    }
+
+    pub(crate) const fn microphone_gain(&self) -> u8 {
+        self.local_microphone_gain
+    }
+
+    pub(crate) const fn peer_gains(&self) -> (u8, u8) {
+        (self.peer_speaker_gain, self.peer_microphone_gain)
+    }
+
+    pub(crate) const fn peer_features(&self) -> u32 {
+        self.peer_features
+    }
+
+    pub(crate) const fn call_state(&self) -> CallState {
+        self.call_state
+    }
+
+    pub(crate) const fn indicators(&self) -> Indicators {
+        self.indicators
+    }
+
+    pub(crate) const fn events_dropped(&self) -> u32 {
+        self.events_dropped
+    }
+
+    pub(crate) const fn protocol_errors(&self) -> u32 {
+        self.protocol_errors
+    }
+
+    pub(crate) const fn buffered_samples(&self) -> usize {
+        self.tx_pcm.len()
+    }
+
+    // ---- Role commands -------------------------------------------------
+
+    pub(crate) fn listen(&mut self, now: Instant) -> Result<(), Error> {
+        self.now = now;
+        if self.role != HfpRole::AudioGateway {
+            return Err(Error::UnexpectedState);
+        }
+        if !matches!(
+            self.state,
+            HfpState::Idle
+                | HfpState::WaitingForLink
+                | HfpState::WaitingForSecurity
+                | HfpState::Listening
+        ) {
+            return Err(Error::UnexpectedState);
+        }
+        self.listening = true;
+        if self.handle.is_some() {
+            if !self.security_satisfied() {
+                self.require_security();
+                return Ok(());
+            }
+            self.link_ready()?;
+        } else {
+            self.state = HfpState::WaitingForLink;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn connect(&mut self, now: Instant, addr: BdAddr) -> Result<(), Error> {
+        self.now = now;
+        if self.role != HfpRole::HandsFree {
+            return Err(Error::UnexpectedState);
+        }
+        if !matches!(
+            self.state,
+            HfpState::Idle | HfpState::WaitingForLink | HfpState::WaitingForSecurity
+        ) {
+            return Err(Error::UnexpectedState);
+        }
+        self.addr = Some(addr);
+        self.connect_requested = true;
+        match self.handle {
+            Some(handle) => {
+                if !self.security_satisfied() {
+                    self.require_security();
+                    return Ok(());
+                }
+                self.connect_requested = false;
+                self.begin_discovery(handle)
+            }
+            None => {
+                self.state = HfpState::WaitingForLink;
+                Ok(())
+            }
+        }
+    }
+
+    pub(crate) fn ring(&mut self, now: Instant) -> Result<(), Error> {
+        self.now = now;
+        if self.role != HfpRole::AudioGateway || !self.slc_established {
+            return Err(Error::UnexpectedState);
+        }
+        self.send_line(b"RING")
+    }
+
+    pub(crate) fn incoming_call(
+        &mut self,
+        now: Instant,
+        number: Option<PhoneNumber>,
+    ) -> Result<(), Error> {
+        self.now = now;
+        if self.role != HfpRole::AudioGateway || !self.slc_established {
+            return Err(Error::UnexpectedState);
+        }
+        self.set_indicators(CallState::Incoming.apply(self.indicators))?;
+        if self.peer_cli {
+            if let Some(number) = number {
+                self.send_clip(&number)?;
+            }
+        }
+        self.send_line(b"RING")
+    }
+
+    pub(crate) fn clip(&mut self, now: Instant, number: PhoneNumber) -> Result<(), Error> {
+        self.now = now;
+        if self.role != HfpRole::AudioGateway || !self.slc_established {
+            return Err(Error::UnexpectedState);
+        }
+        if !self.peer_cli {
+            return Err(Error::UnexpectedState);
+        }
+        self.send_clip(&number)
+    }
+
+    pub(crate) fn set_call_state(&mut self, now: Instant, state: CallState) -> Result<(), Error> {
+        self.now = now;
+        if self.role != HfpRole::AudioGateway || !self.slc_established {
+            return Err(Error::UnexpectedState);
+        }
+        self.apply_call_state(state)
+    }
+
+    pub(crate) fn set_service(&mut self, now: Instant, value: u8) -> Result<(), Error> {
+        self.now = now;
+        self.set_indicator_field(IndicatorField::Service, value)
+    }
+
+    pub(crate) fn set_signal(&mut self, now: Instant, value: u8) -> Result<(), Error> {
+        self.now = now;
+        self.set_indicator_field(IndicatorField::Signal, value)
+    }
+
+    pub(crate) fn set_battery(&mut self, now: Instant, value: u8) -> Result<(), Error> {
+        self.now = now;
+        self.set_indicator_field(IndicatorField::Battery, value)
+    }
+
+    pub(crate) fn set_roam(&mut self, now: Instant, value: u8) -> Result<(), Error> {
+        self.now = now;
+        self.set_indicator_field(IndicatorField::Roam, value)
+    }
+
+    pub(crate) fn answer(&mut self, now: Instant) -> Result<(), Error> {
+        self.now = now;
+        if !self.slc_established {
+            return Err(Error::UnexpectedState);
+        }
+        match self.role {
+            HfpRole::HandsFree => self.send_command(b"ATA", HfPending::User),
+            HfpRole::AudioGateway => self.apply_call_state(CallState::Active),
+        }
+    }
+
+    pub(crate) fn hang_up(&mut self, now: Instant) -> Result<(), Error> {
+        self.now = now;
+        if !self.slc_established {
+            return Err(Error::UnexpectedState);
+        }
+        match self.role {
+            HfpRole::HandsFree => self.send_command(b"AT+CHUP", HfPending::User),
+            HfpRole::AudioGateway => self.apply_call_state(CallState::Idle),
+        }
+    }
+
+    pub(crate) fn dial(&mut self, now: Instant, number: PhoneNumber) -> Result<(), Error> {
+        self.now = now;
+        if self.role != HfpRole::HandsFree || !self.slc_established {
+            return Err(Error::UnexpectedState);
+        }
+        let mut line = LineBuilder::new();
+        line.push(b"ATD").map_err(|_| Error::NoResources)?;
+        line.push(number.as_bytes())
+            .map_err(|_| Error::NoResources)?;
+        line.push(b";").map_err(|_| Error::NoResources)?;
+        self.hf_pending = HfPending::User;
+        self.send_built(&line)
+    }
+
+    pub(crate) fn redial(&mut self, now: Instant) -> Result<(), Error> {
+        self.now = now;
+        if self.role != HfpRole::HandsFree || !self.slc_established {
+            return Err(Error::UnexpectedState);
+        }
+        self.send_command(b"AT+BLDN", HfPending::User)
+    }
+
+    pub(crate) fn hold(&mut self, now: Instant) -> Result<(), Error> {
+        self.now = now;
+        if self.role != HfpRole::HandsFree || !self.slc_established {
+            return Err(Error::UnexpectedState);
+        }
+        self.send_u8_command(b"AT+CHLD=", 2, HfPending::User)
+    }
+
+    pub(crate) fn release(&mut self, now: Instant) -> Result<(), Error> {
+        self.now = now;
+        if self.role != HfpRole::HandsFree || !self.slc_established {
+            return Err(Error::UnexpectedState);
+        }
+        self.send_u8_command(b"AT+CHLD=", 0, HfPending::User)
+    }
+
+    pub(crate) fn start_audio(&mut self, now: Instant) -> Result<(), Error> {
+        self.now = now;
+        if !self.slc_established {
+            return Err(Error::UnexpectedState);
+        }
+        match self.role {
+            HfpRole::AudioGateway => self.start_ag_audio(),
+            HfpRole::HandsFree => self.start_hf_audio(),
+        }
+    }
+
+    pub(crate) fn set_speaker_gain(&mut self, now: Instant, gain: u8) -> Result<(), Error> {
+        self.now = now;
+        if gain > 15 || !self.slc_established {
+            return Err(Error::UnexpectedState);
+        }
+        self.local_speaker_gain = gain;
+        match self.role {
+            HfpRole::HandsFree => self.send_u8_command(b"AT+VGS=", gain, HfPending::User),
+            HfpRole::AudioGateway => self.send_u8_report(b"+VGS: ", gain),
+        }
+    }
+
+    pub(crate) fn set_microphone_gain(&mut self, now: Instant, gain: u8) -> Result<(), Error> {
+        self.now = now;
+        if gain > 15 || !self.slc_established {
+            return Err(Error::UnexpectedState);
+        }
+        self.local_microphone_gain = gain;
+        match self.role {
+            HfpRole::HandsFree => self.send_u8_command(b"AT+VGM=", gain, HfPending::User),
+            HfpRole::AudioGateway => self.send_u8_report(b"+VGM: ", gain),
+        }
+    }
+
+    pub(crate) fn disconnect(&mut self, now: Instant) -> Result<(), Error> {
+        self.now = now;
+        if let Some(handle) = self.handle {
+            self.discovery.abort(handle);
+        }
+        let _ = self.stop_audio();
+        let result = self.rfcomm.disconnect(now);
+        self.dlci = None;
+        self.slc_established = false;
+        if self.session_active {
+            self.session_active = false;
+            self.state = HfpState::Disconnecting;
+            if let Some(handle) = self.handle {
+                self.emit(HfpEvent::Disconnected {
+                    handle,
+                    reason: Status::CONNECTION_TERMINATED_BY_LOCAL_HOST,
+                });
+            }
+        } else {
+            self.state = HfpState::Idle;
+        }
+        match result {
+            Ok(()) => Ok(()),
+            Err(bt_classic_rfcomm::Error::UnexpectedState)
+            | Err(bt_classic_rfcomm::Error::NotFound) => Ok(()),
+            Err(error) => Err(Error::Rfcomm(error)),
+        }
+    }
+
+    // ---- PCM -----------------------------------------------------------
+
+    pub(crate) fn write_pcm(&mut self, samples: &[i8]) -> Result<usize, Error> {
+        let mut written = 0;
+        for &sample in samples {
+            if self.tx_pcm.push(i16::from(sample) << 8).is_err() {
+                break;
+            }
+            written += 1;
+        }
+        self.finish_write(written, samples.len());
+        Ok(written)
+    }
+
+    pub(crate) fn write_pcm_i16(&mut self, samples: &[i16]) -> Result<usize, Error> {
+        let mut written = 0;
+        for &sample in samples {
+            if self.tx_pcm.push(sample).is_err() {
+                break;
+            }
+            written += 1;
+        }
+        self.finish_write(written, samples.len());
+        Ok(written)
+    }
+
+    fn finish_write(&mut self, written: usize, total: usize) {
+        if written > 0 {
+            self.tx_underrun_reported = false;
+        }
+        if written < total {
+            if let Some(handle) = self.handle {
+                self.emit(HfpEvent::PcmOverrun {
+                    handle,
+                    frames: total - written,
+                });
+            }
+        }
+    }
+
+    pub(crate) fn read_pcm(&mut self, out: &mut [i8]) -> usize {
+        let mut read = 0;
+        while read < out.len() {
+            match self.rx_pcm.pop() {
+                Some(sample) => {
+                    out[read] = (sample >> 8) as i8;
+                    read += 1;
+                }
+                None => break,
+            }
+        }
+        self.finish_read(read, out.len());
+        read
+    }
+
+    pub(crate) fn read_pcm_i16(&mut self, out: &mut [i16]) -> usize {
+        let mut read = 0;
+        while read < out.len() {
+            match self.rx_pcm.pop() {
+                Some(sample) => {
+                    out[read] = sample;
+                    read += 1;
+                }
+                None => break,
+            }
+        }
+        self.finish_read(read, out.len());
+        read
+    }
+
+    fn finish_read(&mut self, read: usize, total: usize) {
+        if read < total && self.is_audio_active() && !self.rx_underrun_reported {
+            self.rx_underrun_reported = true;
+            if let Some(handle) = self.handle {
+                self.emit(HfpEvent::PcmUnderrun {
+                    handle,
+                    frames: total - read,
+                });
+            }
+        }
+    }
+
+    // ---- Polling -------------------------------------------------------
+
+    pub(crate) fn poll_action(&mut self) -> Option<HfpAction<'_>> {
+        self.flush_at();
+
+        if let Some(action) = self.control.pop_front() {
+            return Some(match action {
+                ControlAction::Setup { handle, params } => HfpAction::SetupSco { handle, params },
+                ControlAction::Accept { handle, params } => HfpAction::AcceptSco { handle, params },
+                ControlAction::Reject { handle, reason } => HfpAction::RejectSco { handle, reason },
+                ControlAction::Disconnect { handle } => HfpAction::DisconnectSco { handle },
+            });
+        }
+
+        if let Some(action) = self.discovery.pop_action() {
+            return Some(match action {
+                SdpAction::Connect(handle) => HfpAction::SdpConnect { handle },
+                SdpAction::Search(handle) => HfpAction::SdpSearch {
+                    handle,
+                    pattern: self.discovery.pattern(),
+                    attributes: self.discovery.attributes(),
+                    max_bytes: self.config.sdp_max_bytes,
+                },
+                SdpAction::Continue(handle) => HfpAction::SdpContinue { handle },
+                SdpAction::Disconnect(handle) => HfpAction::SdpDisconnect { handle },
+            });
+        }
+
+        if self.audio_due() && !self.tx_pcm.is_empty() {
+            return self.take_audio();
+        }
+        if self.audio_due() {
+            self.note_audio_underrun();
+        }
+
+        if let Some(action) = self.rfcomm.poll_action() {
+            return Some(HfpAction::Rfcomm(action));
+        }
+
+        None
+    }
+
+    pub(crate) fn poll_event(&mut self) -> Option<HfpEvent> {
+        self.events.pop_front()
+    }
+
+    pub(crate) fn handle_core_event(
+        &mut self,
+        now: Instant,
+        input: HfpInput<'_>,
+    ) -> Result<(), Error> {
+        self.now = now;
+        match input {
+            HfpInput::Connected { handle, addr } => self.on_connected(handle, addr),
+            HfpInput::Disconnected { handle, reason } => self.on_disconnected(handle, reason),
+            HfpInput::SecurityState { handle, state } => self.on_security(handle, state),
+            HfpInput::SecurityRequired {
+                handle,
+                requirements,
+            } => {
+                self.awaiting_security = true;
+                self.emit(HfpEvent::SecurityRequired {
+                    handle,
+                    requirements,
+                });
+                Ok(())
+            }
+            HfpInput::ScoConnectionRequest { addr, link_type } => {
+                self.on_sco_request(addr, link_type)
+            }
+            HfpInput::ScoConnected {
+                handle,
+                acl_handle,
+                addr,
+                link_type,
+            } => {
+                self.on_sco_connected(handle, acl_handle, addr, link_type);
+                Ok(())
+            }
+            HfpInput::ScoConnectionFailed { addr, status } => {
+                self.on_sco_failed(addr, status);
+                Ok(())
+            }
+            HfpInput::ScoDisconnected { handle, reason } => {
+                self.on_sco_disconnected(handle, reason);
+                Ok(())
+            }
+            HfpInput::ScoData {
+                handle,
+                packet_status,
+                data,
+            } => {
+                self.on_sco_data(handle, packet_status, data);
+                Ok(())
+            }
+            HfpInput::ScoTxReady { .. } => Ok(()),
+            _ => {
+                if self.is_sdp_input(input) {
+                    match self.discovery.handle_input(input) {
+                        Ok(Some(info)) => {
+                            self.peer_features = info.features;
+                            if let Some(handle) = self.handle {
+                                let channel =
+                                    info.server_channel.unwrap_or(self.config.server_channel);
+                                self.begin_rfcomm(handle, channel)?;
+                            }
+                        }
+                        Ok(None) => {}
+                        Err(error) => {
+                            self.emit(HfpEvent::Error(error));
+                            return Err(error);
+                        }
+                    }
+                    self.flush_at();
+                    return Ok(());
+                }
+
+                let Some(rfcomm_input) = input.rfcomm() else {
+                    return Ok(());
+                };
+                let result = self.rfcomm.handle_core_event(now, rfcomm_input);
+                self.drain_rfcomm();
+                self.flush_at();
+                if let Err(error) = result {
+                    self.emit(HfpEvent::Error(Error::Rfcomm(error)));
+                    return Err(Error::Rfcomm(error));
+                }
+                Ok(())
+            }
+        }
+    }
+
+    pub(crate) fn handle_timeout(&mut self, now: Instant) {
+        self.now = now;
+        self.rfcomm.handle_timeout(now);
+        self.drain_rfcomm();
+        self.flush_at();
+    }
+
+    pub(crate) fn next_deadline(&self) -> Option<Instant> {
+        let mut deadline = self.rfcomm.next_deadline();
+        if self.sco_handle.is_some() {
+            if let Some(audio) = self.next_audio {
+                deadline = Some(match deadline {
+                    Some(current) if Instant::reached(audio, current) => current,
+                    _ => audio,
+                });
+            }
+        }
+        deadline
+    }
+
+    // ---- Link handling -------------------------------------------------
+
+    fn on_connected(&mut self, handle: ConnHandle, addr: BdAddr) -> Result<(), Error> {
+        if self.handle.is_some() && self.handle != Some(handle) {
+            return Ok(());
+        }
+        self.handle = Some(handle);
+        self.addr = Some(addr);
+        self.session_active = false;
+        if !self.security_satisfied() {
+            self.require_security();
+            return Ok(());
+        }
+        self.link_ready()
+    }
+
+    fn on_disconnected(&mut self, handle: ConnHandle, reason: Status) -> Result<(), Error> {
+        if self.handle.is_some() && self.handle != Some(handle) {
+            return Ok(());
+        }
+        let acl = self.handle.unwrap_or(handle);
+        let audio = self.sco_handle.is_some();
+        let session_active = self.session_active;
+        let _ = self
+            .rfcomm
+            .handle_core_event(self.now, RfcommInput::Disconnected { handle, reason });
+        self.drain_rfcomm_quiet();
+        if audio {
+            self.emit(HfpEvent::AudioDisconnected { handle: acl });
+        }
+        if session_active {
+            self.emit(HfpEvent::Disconnected {
+                handle: acl,
+                reason,
+            });
+        }
+        self.reset_link();
+        Ok(())
+    }
+
+    fn on_security(&mut self, handle: ConnHandle, state: SecurityState) -> Result<(), Error> {
+        if self.handle.is_some() && self.handle != Some(handle) {
+            return Ok(());
+        }
+        self.security = state;
+        if self.awaiting_security && self.security_satisfied() {
+            self.awaiting_security = false;
+            self.link_ready()?;
+        }
+        Ok(())
+    }
+
+    fn link_ready(&mut self) -> Result<(), Error> {
+        let Some(handle) = self.handle else {
+            return Err(Error::UnexpectedState);
+        };
+        match self.role {
+            HfpRole::HandsFree => {
+                if self.connect_requested {
+                    self.connect_requested = false;
+                    self.begin_discovery(handle)
+                } else {
+                    Ok(())
+                }
+            }
+            HfpRole::AudioGateway => {
+                if self.listening {
+                    self.rfcomm
+                        .listen(self.now, handle, self.config.server_channel)?;
+                    self.state = HfpState::Listening;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn begin_discovery(&mut self, handle: ConnHandle) -> Result<(), Error> {
+        self.state = HfpState::Discovering;
+        self.discovery.start(handle)
+    }
+
+    fn begin_rfcomm(&mut self, handle: ConnHandle, channel: u8) -> Result<(), Error> {
+        self.state = HfpState::Connecting;
+        self.rfcomm.connect(self.now, handle, channel)?;
+        Ok(())
+    }
+
+    fn security_satisfied(&self) -> bool {
+        match self.config.security {
+            Some(requirements) => requirements.is_satisfied_by(self.security),
+            None => true,
+        }
+    }
+
+    fn require_security(&mut self) {
+        self.state = HfpState::WaitingForSecurity;
+        if self.awaiting_security {
+            return;
+        }
+        self.awaiting_security = true;
+        if let (Some(handle), Some(requirements)) = (self.handle, self.config.security) {
+            self.emit(HfpEvent::SecurityRequired {
+                handle,
+                requirements,
+            });
+        }
+    }
+
+    fn reset_link(&mut self) {
+        self.discovery.reset();
+        self.handle = None;
+        self.addr = None;
+        self.dlci = None;
+        self.sco_handle = None;
+        self.state = HfpState::Idle;
+        self.connect_requested = false;
+        self.awaiting_security = false;
+        self.security = SecurityState::NONE;
+        self.session_active = false;
+        self.slc_established = false;
+        self.peer_features = 0;
+        self.peer_chld = 0;
+        self.peer_codecs = 1 << 1;
+        self.indicator_layout = IndicatorLayout::DEFAULT;
+        self.indicator_mode = false;
+        self.peer_cli = false;
+        self.indicators = Indicators::DEFAULT;
+        self.call_state = CallState::Idle;
+        self.hf_pending = HfPending::None;
+        self.hf_optional_clip = false;
+        self.hf_optional_ccwa = false;
+        self.hf_optional_nrec = false;
+        self.hf_optional_cmee = false;
+        self.ag_await = AgAwait::None;
+        self.selected_codec = AudioCodec::Cvsd;
+        self.at.reset();
+        self.at_tx.clear();
+        self.tx_pcm.clear();
+        self.rx_pcm.clear();
+        self.encoder.reset();
+        self.decoder.reset();
+        self.next_audio = None;
+        self.tx_underrun_reported = false;
+        self.rx_underrun_reported = false;
+        self.sco_pending = false;
+        self.control.clear();
+    }
+
+    // ---- RFCOMM and AT -------------------------------------------------
+
+    fn is_sdp_input(&self, input: HfpInput<'_>) -> bool {
+        match input {
+            HfpInput::L2capChannelOpened {
+                psm: SDP_PSM,
+                direction: ChannelDirection::Outbound,
+                ..
+            }
+            | HfpInput::SdpServiceRecord { .. }
+            | HfpInput::SdpComplete { .. }
+            | HfpInput::SdpMore { .. }
+            | HfpInput::SdpError { .. } => true,
+            HfpInput::L2capChannelClosed { cid, .. } => self.discovery.cid() == Some(cid),
+            _ => false,
+        }
+    }
+
+    // The explicit `loop` keeps the RFCOMM event borrow short enough to copy
+    // its payload before the session is mutated again.
+    #[allow(clippy::while_let_loop)]
+    fn drain_rfcomm(&mut self) {
+        loop {
+            let Some(event) = self.rfcomm.poll_event() else {
+                break;
+            };
+            let mut step = RfcommStep::None;
+            let mut data = [0u8; MAX_DATA_EVENT];
+            match event {
+                RfcommEvent::Connected { .. } => {}
+                RfcommEvent::Incoming { dlci, .. } => step = RfcommStep::Incoming(dlci),
+                RfcommEvent::ChannelOpened { handle, dlci } => {
+                    step = RfcommStep::Opened(handle, dlci)
+                }
+                RfcommEvent::Data { data: bytes, .. } => {
+                    let len = bytes.len().min(MAX_DATA_EVENT);
+                    data[..len].copy_from_slice(&bytes[..len]);
+                    step = RfcommStep::Data(len);
+                }
+                RfcommEvent::Closed {
+                    handle,
+                    dlci,
+                    reason,
+                } => step = RfcommStep::Closed(handle, dlci, reason),
+                RfcommEvent::Credit { .. } => {}
+                RfcommEvent::Error(error) => step = RfcommStep::Error(error),
+            }
+
+            match step {
+                RfcommStep::None => {}
+                RfcommStep::Incoming(dlci) => {
+                    if self.role == HfpRole::AudioGateway {
+                        let _ = self.rfcomm.accept(self.now, dlci);
+                    }
+                }
+                RfcommStep::Opened(handle, dlci) => self.on_slc_opened(handle, dlci),
+                RfcommStep::Data(len) => self.handle_at_bytes(&data[..len]),
+                RfcommStep::Closed(handle, dlci, reason) => {
+                    self.on_rfcomm_closed(handle, dlci, reason)
+                }
+                RfcommStep::Error(error) => self.emit(HfpEvent::Error(Error::Rfcomm(error))),
+            }
+        }
+    }
+
+    fn drain_rfcomm_quiet(&mut self) {
+        while self.rfcomm.poll_event().is_some() {}
+    }
+
+    fn on_slc_opened(&mut self, handle: ConnHandle, dlci: u8) {
+        if self.handle.is_some() && self.handle != Some(handle) {
+            return;
+        }
+        self.handle = Some(handle);
+        self.dlci = Some(dlci);
+        self.session_active = true;
+        self.state = HfpState::Connecting;
+        if self.role == HfpRole::HandsFree {
+            let _ = self.send_brsf();
+        }
+    }
+
+    fn on_rfcomm_closed(&mut self, handle: ConnHandle, dlci: u8, reason: Status) {
+        let is_data_dlc = self.dlci == Some(dlci);
+        if !is_data_dlc && dlci != 0 {
+            return;
+        }
+        self.dlci = None;
+        self.slc_established = false;
+        self.hf_pending = HfPending::None;
+        self.ag_await = AgAwait::None;
+        self.at.reset();
+        self.at_tx.clear();
+        self.tx_pcm.clear();
+        self.rx_pcm.clear();
+        self.next_audio = None;
+        self.encoder.reset();
+        self.decoder.reset();
+
+        let audio = self.sco_handle.take();
+        if let Some(sco) = audio {
+            let _ = self.push_control(ControlAction::Disconnect { handle: sco });
+            self.emit(HfpEvent::AudioDisconnected { handle });
+        }
+
+        if self.session_active {
+            self.emit(HfpEvent::Disconnected { handle, reason });
+        }
+        self.session_active = false;
+        self.state = if self.role == HfpRole::AudioGateway && self.listening {
+            HfpState::Listening
+        } else {
+            HfpState::Idle
+        };
+    }
+
+    fn handle_at_bytes(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            if let Some(command) = self.at.push(byte) {
+                self.handle_at_command(command);
+            }
+        }
+    }
+
+    fn handle_at_command(&mut self, command: AtCommand) {
+        match command {
+            AtCommand::Invalid => {
+                self.protocol_errors = self.protocol_errors.saturating_add(1);
+                if self.role == HfpRole::AudioGateway && self.dlci.is_some() {
+                    let _ = self.send_line(b"ERROR");
+                }
+            }
+            AtCommand::Overflow => {
+                self.protocol_errors = self.protocol_errors.saturating_add(1);
+            }
+            _ => {}
+        }
+
+        match self.role {
+            HfpRole::HandsFree => self.handle_hf_at(command),
+            HfpRole::AudioGateway => self.handle_ag_at(command),
+        }
+        self.flush_at();
+    }
+
+    fn handle_hf_at(&mut self, command: AtCommand) {
+        match command {
+            AtCommand::Ok => self.on_hf_ok(),
+            AtCommand::Error | AtCommand::CmeError(_) => self.on_hf_error(),
+            AtCommand::BrsfReport(features) => self.peer_features = features,
+            AtCommand::CindTestReport(layout) => self.indicator_layout = layout,
+            AtCommand::CindValuesReport(values) => {
+                let indicators = self.indicators_from_values(values);
+                self.apply_indicators(indicators);
+            }
+            AtCommand::ChldReport(actions) => self.peer_chld = actions,
+            AtCommand::Ciev(index, value) => self.apply_ciev(index, value),
+            AtCommand::SpeakerGainReport(gain) => {
+                self.peer_speaker_gain = gain;
+                self.emit_volume();
+            }
+            AtCommand::MicrophoneGainReport(gain) => {
+                self.peer_microphone_gain = gain;
+                self.emit_volume();
+            }
+            AtCommand::Ring => {
+                if let Some(handle) = self.handle {
+                    self.emit(HfpEvent::Ring { handle });
+                }
+            }
+            AtCommand::ClipReport(number) | AtCommand::CcwaReport(number) => {
+                if let Some(handle) = self.handle {
+                    self.emit(HfpEvent::Clip { handle, number });
+                }
+            }
+            AtCommand::BacReport(mask) => self.peer_codecs = mask,
+            AtCommand::BcsReport(id) => {
+                let Some(codec) = AudioCodec::from_id(id) else {
+                    return;
+                };
+                if self.config.codecs.supports(codec) {
+                    self.select_codec_state(codec);
+                    self.sco_pending = true;
+                    let _ = self.send_u8_command(b"AT+BCS=", id, HfPending::User);
+                } else {
+                    // The Audio Gateway suggested a codec we do not support.
+                    // Re-advertise our codec list so it can choose again.
+                    if let Err(error) = self.send_hf_codecs() {
+                        self.emit(HfpEvent::Error(error));
+                    }
+                }
+            }
+            // Commands an Audio Gateway may send to a Hands-Free unit.
+            AtCommand::Bcc => {
+                self.sco_pending = true;
+                let _ = self.send_line(b"OK");
+            }
+            AtCommand::Bac(mask) => {
+                self.peer_codecs = mask;
+                let _ = self.send_line(b"OK");
+            }
+            AtCommand::Bcs(id) => {
+                if let Some(codec) = AudioCodec::from_id(id) {
+                    self.select_codec_state(codec);
+                    let _ = self.send_line(b"OK");
+                } else {
+                    let _ = self.send_line(b"ERROR");
+                }
+            }
+            AtCommand::Invalid | AtCommand::Overflow => {}
+            _ => {}
+        }
+    }
+
+    fn handle_ag_at(&mut self, command: AtCommand) {
+        match command {
+            AtCommand::Ok => self.on_ag_ok(),
+            AtCommand::Error | AtCommand::CmeError(_) => self.on_ag_error(),
+            AtCommand::At => {
+                let _ = self.send_line(b"OK");
+            }
+            AtCommand::Brsf(features) => {
+                self.peer_features = features;
+                let ag_features = u32::from(self.config.ag_features());
+                let _ = self.send_u32_report(b"+BRSF: ", ag_features);
+                let _ = self.send_line(b"OK");
+            }
+            AtCommand::CindTest => {
+                let _ = self.send_line(CIND_TEST);
+                let _ = self.send_line(b"OK");
+            }
+            AtCommand::CindRead => {
+                let _ = self.send_cind_values();
+                let _ = self.send_line(b"OK");
+            }
+            AtCommand::Cmer { indicators } => {
+                self.indicator_mode = indicators;
+                let _ = self.send_line(b"OK");
+                self.mark_ag_established();
+            }
+            AtCommand::ChldTest => {
+                let _ = self.send_line(CHLD_TEST);
+                let _ = self.send_line(b"OK");
+            }
+            AtCommand::Chld(action) => {
+                let _ = self.handle_chld(action);
+                let _ = self.send_line(b"OK");
+            }
+            AtCommand::Clip(enabled) => {
+                self.peer_cli = enabled;
+                let _ = self.send_line(b"OK");
+            }
+            AtCommand::Ccwa(_) | AtCommand::Nrec(_) | AtCommand::Cmee(_) | AtCommand::Bia => {
+                let _ = self.send_line(b"OK");
+            }
+            AtCommand::SpeakerGain(gain) => {
+                self.peer_speaker_gain = gain;
+                let _ = self.send_line(b"OK");
+                self.emit_volume();
+            }
+            AtCommand::MicrophoneGain(gain) => {
+                self.peer_microphone_gain = gain;
+                let _ = self.send_line(b"OK");
+                self.emit_volume();
+            }
+            AtCommand::Chup => {
+                let _ = self.send_line(b"OK");
+                let _ = self.apply_call_state(CallState::Idle);
+            }
+            AtCommand::Answer => {
+                let _ = self.send_line(b"OK");
+                let _ = self.apply_call_state(CallState::Active);
+            }
+            AtCommand::Dial(number) => {
+                let _ = self.send_line(b"OK");
+                if let Some(handle) = self.handle {
+                    self.emit(HfpEvent::Dial { handle, number });
+                }
+                let _ = self.apply_call_state(CallState::Dialing);
+            }
+            AtCommand::Redial => {
+                let _ = self.send_line(b"OK");
+                if let Some(handle) = self.handle {
+                    self.emit(HfpEvent::Redial { handle });
+                }
+                let _ = self.apply_call_state(CallState::Dialing);
+            }
+            AtCommand::Bcc => {
+                if self.codec_negotiation_supported() {
+                    let _ = self.send_line(b"OK");
+                    self.sco_pending = true;
+                    let codec = self.select_codec();
+                    if let Err(error) = self.send_u8_report(b"+BCS: ", codec.id()) {
+                        self.sco_pending = false;
+                        self.emit(HfpEvent::Error(error));
+                    } else {
+                        self.ag_await = AgAwait::Bcs(codec);
+                    }
+                } else {
+                    let _ = self.send_line(b"ERROR");
+                }
+            }
+            AtCommand::Bac(mask) => {
+                self.peer_codecs = mask;
+                let _ = self.send_line(b"OK");
+                // The Hands-Free unit rejected the suggested codec and sent
+                // its own list instead. Suggest again from the new list.
+                if let AgAwait::Bcs(_) = self.ag_await {
+                    self.ag_await = AgAwait::None;
+                    let codec = self.select_codec();
+                    self.sco_pending = true;
+                    if let Err(error) = self.send_u8_report(b"+BCS: ", codec.id()) {
+                        self.sco_pending = false;
+                        self.emit(HfpEvent::Error(error));
+                    } else {
+                        self.ag_await = AgAwait::Bcs(codec);
+                    }
+                }
+            }
+            AtCommand::Bcs(id) => self.on_hf_confirmed_codec(id),
+            AtCommand::Invalid | AtCommand::Overflow => {}
+            AtCommand::Unsupported => {
+                let _ = self.send_line(b"ERROR");
+            }
+            _ => {
+                let _ = self.send_line(b"OK");
+            }
+        }
+    }
+
+    // ---- SLC -----------------------------------------------------------
+
+    fn send_brsf(&mut self) -> Result<(), Error> {
+        let features = u32::from(self.config.hf_features());
+        self.send_u32_command(b"AT+BRSF=", features, HfPending::Brsf)
+    }
+
+    fn send_cind_test(&mut self) -> Result<(), Error> {
+        self.send_command(b"AT+CIND=?", HfPending::CindTest)
+    }
+
+    fn send_cind_read(&mut self) -> Result<(), Error> {
+        self.send_command(b"AT+CIND?", HfPending::CindRead)
+    }
+
+    fn send_cmer(&mut self) -> Result<(), Error> {
+        self.send_command(b"AT+CMER=3,0,0,1", HfPending::Cmer)
+    }
+
+    fn send_chld_test(&mut self) -> Result<(), Error> {
+        self.send_command(b"AT+CHLD=?", HfPending::ChldTest)
+    }
+
+    fn on_hf_ok(&mut self) {
+        let pending = self.hf_pending;
+        self.hf_pending = HfPending::None;
+        let result = match pending {
+            HfPending::Brsf => {
+                if self.codec_negotiation_supported() {
+                    self.send_hf_codecs()
+                } else {
+                    self.send_cind_test()
+                }
+            }
+            HfPending::Bac => self.send_cind_test(),
+            HfPending::CindTest => self.send_cind_read(),
+            HfPending::CindRead => self.send_cmer(),
+            HfPending::Cmer => {
+                if self.peer_features & AG_FEATURE_THREE_WAY != 0 {
+                    self.send_chld_test()
+                } else {
+                    self.begin_hf_optional()
+                }
+            }
+            HfPending::ChldTest
+            | HfPending::Clip
+            | HfPending::Ccwa
+            | HfPending::Nrec
+            | HfPending::Cmee => self.begin_hf_optional(),
+            HfPending::None | HfPending::User => Ok(()),
+        };
+        if let Err(error) = result {
+            self.emit(HfpEvent::Error(error));
+        }
+    }
+
+    fn on_hf_error(&mut self) {
+        let pending = self.hf_pending;
+        self.hf_pending = HfPending::None;
+        match pending {
+            HfPending::Brsf | HfPending::CindTest | HfPending::CindRead | HfPending::Cmer => {
+                self.emit(HfpEvent::Error(Error::Protocol));
+            }
+            HfPending::Bac => {
+                // Codec negotiation is optional; keep building the SLC.
+                if let Err(error) = self.send_cind_test() {
+                    self.emit(HfpEvent::Error(error));
+                }
+            }
+            HfPending::ChldTest
+            | HfPending::Clip
+            | HfPending::Ccwa
+            | HfPending::Nrec
+            | HfPending::Cmee => {
+                if let Err(error) = self.begin_hf_optional() {
+                    self.emit(HfpEvent::Error(error));
+                }
+            }
+            HfPending::None | HfPending::User => {}
+        }
+    }
+
+    fn begin_hf_optional(&mut self) -> Result<(), Error> {
+        if self.config.features.caller_id && !self.hf_optional_clip {
+            self.hf_optional_clip = true;
+            return self.send_command(b"AT+CLIP=1", HfPending::Clip);
+        }
+        if self.config.features.call_waiting
+            && self.peer_features & AG_FEATURE_THREE_WAY != 0
+            && !self.hf_optional_ccwa
+        {
+            self.hf_optional_ccwa = true;
+            return self.send_command(b"AT+CCWA=1", HfPending::Ccwa);
+        }
+        if self.config.features.echo_cancel_noise_reduction && !self.hf_optional_nrec {
+            self.hf_optional_nrec = true;
+            return self.send_command(b"AT+NREC=0", HfPending::Nrec);
+        }
+        if self.config.features.extended_errors && !self.hf_optional_cmee {
+            self.hf_optional_cmee = true;
+            return self.send_command(b"AT+CMEE=1", HfPending::Cmee);
+        }
+        self.mark_hf_established();
+        Ok(())
+    }
+
+    fn mark_hf_established(&mut self) {
+        if self.slc_established {
+            return;
+        }
+        self.slc_established = true;
+        self.hf_pending = HfPending::None;
+        self.state = HfpState::Connected;
+        if let Some(handle) = self.handle {
+            self.emit(HfpEvent::ServiceLevelConnection { handle });
+        }
+    }
+
+    fn mark_ag_established(&mut self) {
+        if !self.slc_established {
+            self.slc_established = true;
+            self.state = HfpState::Connected;
+            if let Some(handle) = self.handle {
+                self.emit(HfpEvent::ServiceLevelConnection { handle });
+            }
+        }
+    }
+
+    /// Sends the Hands-Free unit's available codec list during SLC.
+    fn send_hf_codecs(&mut self) -> Result<(), Error> {
+        if !self.config.codecs.msbc || self.peer_features & AG_FEATURE_CODEC_NEGOTIATION == 0 {
+            return Ok(());
+        }
+        let mut line = LineBuilder::new();
+        line.push(b"AT+BAC=").map_err(|_| Error::NoResources)?;
+        self.push_codec_list(&mut line, self.config.codecs.mask())?;
+        self.hf_pending = HfPending::Bac;
+        self.send_built(&line)
+    }
+
+    fn push_codec_list(&self, line: &mut LineBuilder, mask: u16) -> Result<(), Error> {
+        let mut first = true;
+        for id in 1..16u8 {
+            if mask & (1 << id) == 0 {
+                continue;
+            }
+            if !first {
+                line.push_byte(b',').map_err(|_| Error::NoResources)?;
+            }
+            first = false;
+            line.push_decimal(u32::from(id))
+                .map_err(|_| Error::NoResources)?;
+        }
+        Ok(())
+    }
+
+    // ---- Indicators and call state -------------------------------------
+
+    fn indicators_from_values(&self, values: IndicatorValues) -> Indicators {
+        let mut indicators = self.indicators;
+        let layout = self.indicator_layout;
+        if let Some(value) = layout.service.and_then(|index| values.get(index)) {
+            indicators.service = value;
+        }
+        if let Some(value) = layout.call.and_then(|index| values.get(index)) {
+            indicators.call = value;
+        }
+        if let Some(value) = layout.call_setup.and_then(|index| values.get(index)) {
+            indicators.call_setup = value;
+        }
+        if let Some(value) = layout.call_held.and_then(|index| values.get(index)) {
+            indicators.call_held = value;
+        }
+        if let Some(value) = layout.signal.and_then(|index| values.get(index)) {
+            indicators.signal = value;
+        }
+        if let Some(value) = layout.roam.and_then(|index| values.get(index)) {
+            indicators.roam = value;
+        }
+        if let Some(value) = layout.battery.and_then(|index| values.get(index)) {
+            indicators.battery = value;
+        }
+        indicators
+    }
+
+    fn apply_ciev(&mut self, index: u8, value: u8) {
+        let mut indicators = self.indicators;
+        let layout = self.indicator_layout;
+        if layout.service == Some(index) {
+            indicators.service = value;
+        } else if layout.call == Some(index) {
+            indicators.call = value;
+        } else if layout.call_setup == Some(index) {
+            indicators.call_setup = value;
+        } else if layout.call_held == Some(index) {
+            indicators.call_held = value;
+        } else if layout.signal == Some(index) {
+            indicators.signal = value;
+        } else if layout.roam == Some(index) {
+            indicators.roam = value;
+        } else if layout.battery == Some(index) {
+            indicators.battery = value;
+        } else {
+            return;
+        }
+        self.apply_indicators(indicators);
+    }
+
+    fn apply_indicators(&mut self, indicators: Indicators) {
+        if indicators == self.indicators {
+            return;
+        }
+        self.indicators = indicators;
+        if let Some(handle) = self.handle {
+            self.emit(HfpEvent::Indicators { handle, indicators });
+        }
+        let state = CallState::from_indicators(indicators);
+        if state != self.call_state {
+            self.call_state = state;
+            if let Some(handle) = self.handle {
+                self.emit(HfpEvent::CallState { handle, state });
+            }
+        }
+    }
+
+    fn set_indicators(&mut self, indicators: Indicators) -> Result<(), Error> {
+        let old = self.indicators;
+        if indicators == old {
+            return Ok(());
+        }
+        if self.role == HfpRole::AudioGateway && self.indicator_mode && self.slc_established {
+            if indicators.service != old.service {
+                self.send_ciev(1, indicators.service)?;
+            }
+            if indicators.call != old.call {
+                self.send_ciev(2, indicators.call)?;
+            }
+            if indicators.call_setup != old.call_setup {
+                self.send_ciev(3, indicators.call_setup)?;
+            }
+            if indicators.call_held != old.call_held {
+                self.send_ciev(4, indicators.call_held)?;
+            }
+            if indicators.signal != old.signal {
+                self.send_ciev(5, indicators.signal)?;
+            }
+            if indicators.roam != old.roam {
+                self.send_ciev(6, indicators.roam)?;
+            }
+            if indicators.battery != old.battery {
+                self.send_ciev(7, indicators.battery)?;
+            }
+            self.flush_at();
+        }
+        self.apply_indicators(indicators);
+        Ok(())
+    }
+
+    fn set_indicator_field(&mut self, field: IndicatorField, value: u8) -> Result<(), Error> {
+        if self.role != HfpRole::AudioGateway || !self.slc_established {
+            return Err(Error::UnexpectedState);
+        }
+        let mut indicators = self.indicators;
+        match field {
+            IndicatorField::Service => indicators.service = value,
+            IndicatorField::Signal => indicators.signal = value,
+            IndicatorField::Battery => indicators.battery = value,
+            IndicatorField::Roam => indicators.roam = value,
+        }
+        self.set_indicators(indicators)
+    }
+
+    fn apply_call_state(&mut self, state: CallState) -> Result<(), Error> {
+        let indicators = state.apply(self.indicators);
+        self.set_indicators(indicators)?;
+        if self.call_state != state {
+            self.call_state = state;
+            if let Some(handle) = self.handle {
+                self.emit(HfpEvent::CallState { handle, state });
+            }
+        }
+        if matches!(state, CallState::Active | CallState::ActiveAndHeld) {
+            self.start_ag_audio()?;
+        } else {
+            self.stop_audio()?;
+        }
+        Ok(())
+    }
+
+    fn handle_chld(&mut self, action: u8) -> Result<(), Error> {
+        match action {
+            0 => match self.call_state {
+                CallState::ActiveAndHeld => self.apply_call_state(CallState::Active),
+                CallState::Held => self.apply_call_state(CallState::Idle),
+                _ => Ok(()),
+            },
+            1 => self.apply_call_state(CallState::Idle),
+            2 => match self.call_state {
+                CallState::Active => self.apply_call_state(CallState::Held),
+                CallState::ActiveAndHeld => self.apply_call_state(CallState::Held),
+                _ => Ok(()),
+            },
+            3 => match self.call_state {
+                CallState::Held => self.apply_call_state(CallState::ActiveAndHeld),
+                CallState::Active | CallState::ActiveAndHeld => {
+                    self.apply_call_state(CallState::ActiveAndHeld)
+                }
+                _ => Ok(()),
+            },
+            _ => Ok(()),
+        }
+    }
+
+    fn emit_volume(&mut self) {
+        if let Some(handle) = self.handle {
+            self.emit(HfpEvent::Volume {
+                handle,
+                speaker: self.peer_speaker_gain,
+                microphone: self.peer_microphone_gain,
+            });
+        }
+    }
+
+    // ---- Output --------------------------------------------------------
+
+    fn send_line(&mut self, bytes: &[u8]) -> Result<(), Error> {
+        push_response_line(&mut self.at_tx, bytes).map_err(|_| Error::NoResources)?;
+        self.flush_at();
+        Ok(())
+    }
+
+    fn send_command(&mut self, line: &[u8], pending: HfPending) -> Result<(), Error> {
+        push_line(&mut self.at_tx, line).map_err(|_| Error::NoResources)?;
+        self.hf_pending = pending;
+        self.flush_at();
+        Ok(())
+    }
+
+    fn send_u8_command(
+        &mut self,
+        prefix: &[u8],
+        value: u8,
+        pending: HfPending,
+    ) -> Result<(), Error> {
+        let mut line = LineBuilder::new();
+        line.push(prefix).map_err(|_| Error::NoResources)?;
+        line.push_decimal(u32::from(value))
+            .map_err(|_| Error::NoResources)?;
+        self.hf_pending = pending;
+        self.send_built(&line)
+    }
+
+    fn send_u32_command(
+        &mut self,
+        prefix: &[u8],
+        value: u32,
+        pending: HfPending,
+    ) -> Result<(), Error> {
+        let mut line = LineBuilder::new();
+        line.push(prefix).map_err(|_| Error::NoResources)?;
+        line.push_decimal(value).map_err(|_| Error::NoResources)?;
+        self.hf_pending = pending;
+        self.send_built(&line)
+    }
+
+    fn send_u8_report(&mut self, prefix: &[u8], value: u8) -> Result<(), Error> {
+        let mut line = LineBuilder::new();
+        line.push(prefix).map_err(|_| Error::NoResources)?;
+        line.push_decimal(u32::from(value))
+            .map_err(|_| Error::NoResources)?;
+        self.send_built_response(&line)
+    }
+
+    fn send_u32_report(&mut self, prefix: &[u8], value: u32) -> Result<(), Error> {
+        let mut line = LineBuilder::new();
+        line.push(prefix).map_err(|_| Error::NoResources)?;
+        line.push_decimal(value).map_err(|_| Error::NoResources)?;
+        self.send_built_response(&line)
+    }
+
+    fn send_clip(&mut self, number: &PhoneNumber) -> Result<(), Error> {
+        let mut line = LineBuilder::new();
+        line.push(b"+CLIP: \"").map_err(|_| Error::NoResources)?;
+        line.push(number.as_bytes())
+            .map_err(|_| Error::NoResources)?;
+        line.push(b"\",145").map_err(|_| Error::NoResources)?;
+        self.send_built_response(&line)
+    }
+
+    fn send_cind_values(&mut self) -> Result<(), Error> {
+        let mut line = LineBuilder::new();
+        line.push(b"+CIND: ").map_err(|_| Error::NoResources)?;
+        let values = [
+            self.indicators.service,
+            self.indicators.call,
+            self.indicators.call_setup,
+            self.indicators.call_held,
+            self.indicators.signal,
+            self.indicators.roam,
+            self.indicators.battery,
+        ];
+        let mut first = true;
+        for value in values {
+            if !first {
+                line.push_byte(b',').map_err(|_| Error::NoResources)?;
+            }
+            first = false;
+            line.push_decimal(u32::from(value))
+                .map_err(|_| Error::NoResources)?;
+        }
+        self.send_built_response(&line)
+    }
+
+    fn send_ciev(&mut self, index: u8, value: u8) -> Result<(), Error> {
+        let mut line = LineBuilder::new();
+        line.push(b"+CIEV: ").map_err(|_| Error::NoResources)?;
+        line.push_decimal(u32::from(index))
+            .map_err(|_| Error::NoResources)?;
+        line.push_byte(b',').map_err(|_| Error::NoResources)?;
+        line.push_decimal(u32::from(value))
+            .map_err(|_| Error::NoResources)?;
+        self.send_built_response(&line)
+    }
+
+    fn send_built(&mut self, line: &LineBuilder) -> Result<(), Error> {
+        push_line(&mut self.at_tx, line.as_slice()).map_err(|_| Error::NoResources)?;
+        self.flush_at();
+        Ok(())
+    }
+
+    fn send_built_response(&mut self, line: &LineBuilder) -> Result<(), Error> {
+        push_response_line(&mut self.at_tx, line.as_slice()).map_err(|_| Error::NoResources)?;
+        self.flush_at();
+        Ok(())
+    }
+
+    fn flush_at(&mut self) {
+        let Some(dlci) = self.dlci else {
+            return;
+        };
+        // Emit one complete AT line per RFCOMM frame. Appending a second line
+        // while the first is still waiting for credits makes peers that parse
+        // a single command per frame (Zephyr, for example) drop the second. A
+        // response is framed as `<CR><LF>line<CR><LF>`; a command ends with a
+        // single `<CR>`.
+        loop {
+            let slice = self.at_tx.as_slice();
+            if slice.is_empty() {
+                break;
+            }
+            if !self.rfcomm.tx_is_empty(dlci) {
+                break;
+            }
+            let end = if let Some(rest) = slice.strip_prefix(b"\r\n") {
+                match rest.windows(2).position(|pair| pair == b"\r\n") {
+                    Some(index) => 2 + index + 2,
+                    None => break,
+                }
+            } else {
+                match slice.iter().position(|&byte| byte == b'\r') {
+                    Some(index) => index + 1,
+                    None => break,
+                }
+            };
+            let len = end.min(slice.len());
+            match self.rfcomm.send(dlci, &slice[..len]) {
+                Ok(()) => self.at_tx.remove_prefix(len),
+                Err(_) => break,
+            }
+        }
+    }
+
+    // ---- Codec negotiation ---------------------------------------------
+
+    fn codec_negotiation_supported(&self) -> bool {
+        if !self.config.codecs.msbc {
+            return false;
+        }
+        match self.role {
+            HfpRole::HandsFree => self.peer_features & AG_FEATURE_CODEC_NEGOTIATION != 0,
+            HfpRole::AudioGateway => self.peer_features & HF_FEATURE_CODEC_NEGOTIATION != 0,
+        }
+    }
+
+    fn select_codec(&self) -> AudioCodec {
+        if !self.codec_negotiation_supported() {
+            return AudioCodec::Cvsd;
+        }
+        if self.peer_codecs & (1 << 2) != 0 {
+            AudioCodec::Msbc
+        } else {
+            AudioCodec::Cvsd
+        }
+    }
+
+    fn select_codec_state(&mut self, codec: AudioCodec) {
+        self.selected_codec = codec;
+        self.encoder.reset();
+        self.decoder.reset();
+        self.tx_pcm.clear();
+        self.rx_pcm.clear();
+        self.next_audio = None;
+        self.tx_underrun_reported = false;
+        self.rx_underrun_reported = false;
+    }
+
+    fn sco_params(&self, codec: AudioCodec) -> ScoParams {
+        match codec {
+            AudioCodec::Cvsd => self.config.sco_cvsd,
+            AudioCodec::Msbc => self.config.sco_msbc,
+        }
+    }
+
+    // ---- Audio ---------------------------------------------------------
+
+    fn start_ag_audio(&mut self) -> Result<(), Error> {
+        if self.role != HfpRole::AudioGateway || !self.slc_established {
+            return Err(Error::UnexpectedState);
+        }
+        if self.sco_handle.is_some() || self.sco_pending {
+            return Ok(());
+        }
+        let Some(handle) = self.handle else {
+            return Err(Error::UnexpectedState);
+        };
+        self.sco_pending = true;
+        if self.codec_negotiation_supported() {
+            let codec = self.select_codec();
+            match self.send_u8_report(b"+BCS: ", codec.id()) {
+                Ok(()) => {
+                    self.ag_await = AgAwait::Bcs(codec);
+                    Ok(())
+                }
+                Err(error) => {
+                    self.sco_pending = false;
+                    Err(error)
+                }
+            }
+        } else {
+            self.select_codec_state(AudioCodec::Cvsd);
+            self.push_control(ControlAction::Setup {
+                handle,
+                params: self.sco_params(AudioCodec::Cvsd),
+            })
+        }
+    }
+
+    fn start_hf_audio(&mut self) -> Result<(), Error> {
+        if self.role != HfpRole::HandsFree || !self.slc_established {
+            return Err(Error::UnexpectedState);
+        }
+        if self.sco_handle.is_some() || self.sco_pending {
+            return Ok(());
+        }
+        self.sco_pending = true;
+        if self.codec_negotiation_supported() {
+            if let Err(error) = self.send_command(b"AT+BCC", HfPending::User) {
+                self.sco_pending = false;
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
+    fn on_ag_ok(&mut self) {
+        let await_state = self.ag_await;
+        self.ag_await = AgAwait::None;
+        let result = match await_state {
+            AgAwait::None => Ok(()),
+            // Some peers answer `+BCS` with `OK` instead of `AT+BCS`. Accept
+            // that as a confirmation so a tolerant Hands-Free unit still gets
+            // audio.
+            AgAwait::Bcs(codec) => self.open_codec_audio(codec),
+        };
+        if let Err(error) = result {
+            self.emit(HfpEvent::Error(error));
+        }
+    }
+
+    fn on_hf_confirmed_codec(&mut self, id: u8) {
+        let awaited = match self.ag_await {
+            AgAwait::Bcs(codec) => Some(codec),
+            AgAwait::None => None,
+        };
+        let Some(expected) = awaited else {
+            let _ = self.send_line(b"ERROR");
+            return;
+        };
+        self.ag_await = AgAwait::None;
+        match AudioCodec::from_id(id) {
+            Some(codec) if codec == expected => {
+                self.select_codec_state(codec);
+                let _ = self.send_line(b"OK");
+                self.sco_pending = true;
+                if let Some(handle) = self.handle {
+                    if let Err(error) = self.push_control(ControlAction::Setup {
+                        handle,
+                        params: self.sco_params(codec),
+                    }) {
+                        self.sco_pending = false;
+                        self.emit(HfpEvent::Error(error));
+                    }
+                }
+            }
+            _ => {
+                let _ = self.send_line(b"ERROR");
+                self.sco_pending = false;
+                if let Err(error) = self.open_codec_audio(AudioCodec::Cvsd) {
+                    self.emit(HfpEvent::Error(error));
+                }
+            }
+        }
+    }
+
+    fn open_codec_audio(&mut self, codec: AudioCodec) -> Result<(), Error> {
+        self.select_codec_state(codec);
+        self.sco_pending = true;
+        let Some(handle) = self.handle else {
+            self.sco_pending = false;
+            return Err(Error::UnexpectedState);
+        };
+        self.push_control(ControlAction::Setup {
+            handle,
+            params: self.sco_params(codec),
+        })
+    }
+
+    fn on_ag_error(&mut self) {
+        let await_state = self.ag_await;
+        self.ag_await = AgAwait::None;
+        if matches!(await_state, AgAwait::Bcs(_)) {
+            self.select_codec_state(AudioCodec::Cvsd);
+            self.sco_pending = true;
+            if let Some(handle) = self.handle {
+                let _ = self.push_control(ControlAction::Setup {
+                    handle,
+                    params: self.sco_params(AudioCodec::Cvsd),
+                });
+            }
+        }
+    }
+
+    fn stop_audio(&mut self) -> Result<(), Error> {
+        self.ag_await = AgAwait::None;
+        if let Some(handle) = self.sco_handle.take() {
+            self.next_audio = None;
+            self.sco_pending = false;
+            self.push_control(ControlAction::Disconnect { handle })?;
+            if let Some(acl) = self.handle {
+                self.emit(HfpEvent::AudioDisconnected { handle: acl });
+            }
+        } else {
+            self.sco_pending = false;
+        }
+        Ok(())
+    }
+
+    fn on_sco_request(&mut self, addr: BdAddr, link_type: ScoLinkType) -> Result<(), Error> {
+        let Some(handle) = self.handle else {
+            return Ok(());
+        };
+        if self.addr.is_some() && self.addr != Some(addr) {
+            return Ok(());
+        }
+        if !self.config.accept_sco || self.sco_handle.is_some() {
+            return self.push_control(ControlAction::Reject {
+                handle,
+                reason: Status::CONNECTION_REJECTED_LIMITED_RESOURCES,
+            });
+        }
+        // An incoming eSCO link carries the codec selected during the `+BCS`
+        // exchange; re-deriving it from the peer's advertised list would fall
+        // back to CVSD after a successful mSBC negotiation.
+        let codec = if link_type == ScoLinkType::Esco
+            && self.codec_negotiation_supported()
+            && self.selected_codec == AudioCodec::Msbc
+        {
+            AudioCodec::Msbc
+        } else {
+            AudioCodec::Cvsd
+        };
+        self.select_codec_state(codec);
+        let mut params = self.sco_params(codec);
+        params.link_type = link_type;
+        self.sco_pending = true;
+        self.push_control(ControlAction::Accept { handle, params })
+    }
+
+    fn on_sco_connected(
+        &mut self,
+        handle: ConnHandle,
+        acl_handle: ConnHandle,
+        addr: BdAddr,
+        link_type: ScoLinkType,
+    ) {
+        if self.sco_handle.is_some() || self.handle != Some(acl_handle) {
+            return;
+        }
+        if self.addr.is_some() && self.addr != Some(addr) {
+            return;
+        }
+        if link_type == ScoLinkType::Sco && self.selected_codec == AudioCodec::Msbc {
+            // An SCO link cannot carry mSBC. Fall back to narrowband speech.
+            self.select_codec_state(AudioCodec::Cvsd);
+        }
+        self.sco_handle = Some(handle);
+        self.sco_pending = false;
+        self.ag_await = AgAwait::None;
+        self.next_audio = Some(self.now);
+        self.tx_underrun_reported = false;
+        self.rx_underrun_reported = false;
+        self.state = HfpState::Audio;
+        let codec = self.selected_codec;
+        self.emit(HfpEvent::AudioConnected {
+            handle: acl_handle,
+            codec,
+        });
+    }
+
+    fn on_sco_failed(&mut self, addr: BdAddr, status: Status) {
+        if self.addr.is_some() && self.addr != Some(addr) {
+            return;
+        }
+        self.sco_pending = false;
+        self.ag_await = AgAwait::None;
+        self.emit(HfpEvent::Error(Error::Status(status)));
+    }
+
+    fn on_sco_disconnected(&mut self, handle: ConnHandle, _reason: Status) {
+        if self.sco_handle != Some(handle) {
+            return;
+        }
+        self.sco_handle = None;
+        self.next_audio = None;
+        self.sco_pending = false;
+        self.ag_await = AgAwait::None;
+        if self.state == HfpState::Audio {
+            self.state = if self.slc_established {
+                HfpState::Connected
+            } else {
+                HfpState::Idle
+            };
+        }
+        if let Some(acl) = self.handle {
+            self.emit(HfpEvent::AudioDisconnected { handle: acl });
+        }
+    }
+
+    fn on_sco_data(&mut self, handle: ConnHandle, packet_status: u8, data: &[u8]) {
+        if self.sco_handle != Some(handle) || packet_status != 0 {
+            return;
+        }
+        let mut dropped = 0;
+        match self.selected_codec {
+            AudioCodec::Cvsd => {
+                for &byte in data {
+                    if self.rx_pcm.push((byte as i8 as i16) << 8).is_err() {
+                        dropped += 1;
+                    }
+                }
+            }
+            AudioCodec::Msbc => {
+                let Self {
+                    decoder,
+                    rx_pcm_scratch,
+                    rx_pcm,
+                    ..
+                } = self;
+                let samples = match decoder.decode_packet(data, rx_pcm_scratch) {
+                    Ok(frame) => frame.samples,
+                    Err(_) => {
+                        let _ = decoder.conceal(rx_pcm_scratch);
+                        MSBC_PCM_SAMPLES
+                    }
+                };
+                for &sample in &rx_pcm_scratch[..samples] {
+                    if rx_pcm.push(sample).is_err() {
+                        dropped += 1;
+                    }
+                }
+            }
+        }
+        self.rx_underrun_reported = false;
+        if dropped > 0 {
+            if let Some(acl) = self.handle {
+                self.emit(HfpEvent::PcmOverrun {
+                    handle: acl,
+                    frames: dropped,
+                });
+            }
+        }
+    }
+
+    fn audio_due(&self) -> bool {
+        if self.sco_handle.is_none() {
+            return false;
+        }
+        let Some(deadline) = self.next_audio else {
+            return false;
+        };
+        Instant::reached(self.now, deadline)
+    }
+
+    fn take_audio(&mut self) -> Option<HfpAction<'_>> {
+        let handle = self.sco_handle?;
+        let codec = self.selected_codec;
+        let packet_samples = match codec {
+            AudioCodec::Cvsd => usize::from(self.config.sco_packet_len)
+                .min(SCO_PACKET)
+                .max(1),
+            AudioCodec::Msbc => MSBC_PCM_SAMPLES,
+        };
+
+        if self.tx_pcm.len() < packet_samples {
+            self.note_audio_underrun();
+            return None;
+        }
+
+        let len = match codec {
+            AudioCodec::Cvsd => {
+                let len = packet_samples.min(self.tx_pcm.len()).min(SCO_PACKET);
+                self.tx_pcm.copy_prefix(&mut self.tx_pcm_scratch[..len]);
+                self.tx_pcm.remove_prefix(len);
+                for (out, &sample) in self.tx_scratch[..len]
+                    .iter_mut()
+                    .zip(&self.tx_pcm_scratch[..len])
+                {
+                    *out = (sample >> 8) as u8;
+                }
+                self.advance_audio(codec, len);
+                len
+            }
+            AudioCodec::Msbc => {
+                if SCO_PACKET < MSBC_PACKET_LEN {
+                    return None;
+                }
+                self.tx_pcm
+                    .copy_prefix(&mut self.tx_pcm_scratch[..MSBC_PCM_SAMPLES]);
+                self.tx_pcm.remove_prefix(MSBC_PCM_SAMPLES);
+                let Self {
+                    encoder,
+                    tx_pcm_scratch,
+                    tx_scratch,
+                    ..
+                } = self;
+                let result =
+                    encoder.encode_packet(tx_pcm_scratch, &mut tx_scratch[..MSBC_PACKET_LEN]);
+                let len = match result {
+                    Ok(len) => len,
+                    Err(_) => {
+                        self.note_audio_underrun();
+                        return None;
+                    }
+                };
+                self.advance_audio(codec, MSBC_PCM_SAMPLES);
+                len
+            }
+        };
+
+        Some(HfpAction::SendSco {
+            handle,
+            data: &self.tx_scratch[..len],
+        })
+    }
+
+    fn note_audio_underrun(&mut self) {
+        let samples = match self.selected_codec {
+            AudioCodec::Cvsd => usize::from(self.config.sco_packet_len)
+                .min(SCO_PACKET)
+                .max(1),
+            AudioCodec::Msbc => MSBC_PCM_SAMPLES,
+        };
+        if !self.tx_underrun_reported {
+            self.tx_underrun_reported = true;
+            if let Some(handle) = self.handle {
+                self.emit(HfpEvent::PcmUnderrun {
+                    handle,
+                    frames: samples,
+                });
+            }
+        }
+        self.advance_audio(self.selected_codec, samples);
+    }
+
+    fn advance_audio(&mut self, codec: AudioCodec, samples: usize) {
+        let micros = (samples as u64).saturating_mul(1_000_000) / u64::from(codec.sample_rate());
+        self.next_audio = Some(self.now.wrapping_add(Duration::from_micros(micros.max(1))));
+    }
+
+    // ---- Events --------------------------------------------------------
+
+    fn emit(&mut self, event: HfpEvent) {
+        if self.events.push_back(event).is_err() {
+            self.events_dropped = self.events_dropped.saturating_add(1);
+        }
+    }
+
+    fn push_control(&mut self, action: ControlAction) -> Result<(), Error> {
+        self.control
+            .push_back(action)
+            .map_err(|_| Error::NoResources)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum IndicatorField {
+    Service,
+    Signal,
+    Battery,
+    Roam,
+}

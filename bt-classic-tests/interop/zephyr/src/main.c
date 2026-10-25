@@ -7,10 +7,12 @@
  * packet target come from environment variables so one image can serve every
  * scenario:
  *
- *   BT_ZEPHYR_ROLE          sink | source | rfcomm-server | rfcomm-client
+ *   BT_ZEPHYR_ROLE          sink | source | rfcomm-server | rfcomm-client |
+ *                           hsp-ag | hsp-hs | hfp-ag | hfp-hf
  *   BT_ZEPHYR_SCENARIO      stream | lifecycle | source-lifecycle |
  *                           source-reconfigure | source-abort | acceptor |
- *                           signaling | inject | rfcomm-exchange
+ *                           signaling | inject | rfcomm-exchange |
+ *                           hsp-session | hfp-session
  *   BT_ZEPHYR_RUST_ADDRESS  Rust-side controller address
  *   BT_ZEPHYR_PEER_ADDRESS  expected local controller address
  *   BT_ZEPHYR_PACKETS       target RTP packet count
@@ -46,6 +48,8 @@
 #include <zephyr/bluetooth/classic/a2dp.h>
 #include <zephyr/bluetooth/classic/a2dp_codec_sbc.h>
 #include <zephyr/bluetooth/classic/classic.h>
+#include <zephyr/bluetooth/classic/hfp_ag.h>
+#include <zephyr/bluetooth/classic/hfp_hf.h>
 #include <zephyr/bluetooth/classic/rfcomm.h>
 #include <zephyr/bluetooth/classic/sdp.h>
 #include <zephyr/bluetooth/conn.h>
@@ -78,6 +82,10 @@
 #define HSP_AUDIO_SAMPLES 60
 #define HSP_LINE_MAX 64
 
+/* HFP parameters. The Rust Audio Gateway listens on this fixed channel. */
+#define HFP_SERVER_CHANNEL 3
+#define HFP_REMOTE_NUMBER "1234567"
+
 /* ------------------------------------------------------------------------- */
 /* Runtime configuration                                                     */
 /* ------------------------------------------------------------------------- */
@@ -90,6 +98,9 @@ static bool role_is_rfcomm;
 static bool role_is_hsp_ag;
 static bool role_is_hsp_hs;
 static bool role_is_hsp;
+static bool role_is_hfp_ag;
+static bool role_is_hfp_hf;
+static bool role_is_hfp;
 
 /* HSP state. Declared before the reporting helpers so both the periodic
  * result writer and the protocol callbacks can see it. */
@@ -99,6 +110,18 @@ static bool hsp_button;
 static bool hsp_volume;
 static bool hsp_audio;
 static bool hsp_closed;
+
+/* HFP state. Declared before the reporting helpers for the same reason. */
+static bool hfp_slc;
+static bool hfp_ring;
+static bool hfp_answer;
+static bool hfp_volume;
+static bool hfp_audio;
+static bool hfp_codec_msbc;
+static bool hfp_closed;
+static struct bt_hfp_hf *hfp_hf;
+static struct bt_hfp_ag *hfp_ag;
+static bool hfp_hf_connecting;
 static bool accepting;               /* Passive source: our sink drives AVDTP. */
 static bool multi_endpoint_scenario;
 static bool inject_scenario;
@@ -461,6 +484,27 @@ static void report_results(void)
 		return;
 	}
 	reported = true;
+
+	if (role_is_hfp) {
+		bool hfp_valid_result =
+			!saw_error && hfp_slc && hfp_ring && hfp_answer && hfp_audio;
+
+		printk("RESULT hfp_slc=%s\n", hfp_slc ? "true" : "false");
+		printk("RESULT hfp_ring=%s\n", hfp_ring ? "true" : "false");
+		printk("RESULT hfp_answer=%s\n", hfp_answer ? "true" : "false");
+		printk("RESULT hfp_volume=%s\n", hfp_volume ? "true" : "false");
+		printk("RESULT hfp_audio=%s\n", hfp_audio ? "true" : "false");
+		printk("RESULT hfp_audio_rx=0\n");
+		printk("RESULT hfp_audio_tx=0\n");
+		printk("RESULT hfp_audio_valid=%s\n", hfp_audio ? "true" : "false");
+		printk("RESULT hfp_codec=%s\n", hfp_codec_msbc ? "msbc" : "cvsd");
+		printk("RESULT hfp_valid=%s\n",
+		       hfp_valid_result ? "true" : "false");
+		printk("RESULT encrypted=%s\n", encrypted ? "true" : "false");
+		printk("RESULT events=%s\n", events);
+		printk("RESULT done=true\n");
+		return;
+	}
 
 	if (role_is_hsp) {
 		bool hsp_valid_result = !saw_error && hsp_slc && hsp_audio;
@@ -1280,6 +1324,226 @@ static struct bt_rfcomm_server hsp_server = {
 	.accept = hsp_accept,
 };
 
+/* ------------------------------------------------------------------------- */
+/* HFP peer                                                                  */
+/* ------------------------------------------------------------------------- */
+
+static void hfp_hf_connected(struct bt_conn *conn, struct bt_hfp_hf *hf)
+{
+	ARG_UNUSED(conn);
+
+	hfp_hf = hf;
+	hfp_slc = true;
+	record_event("slc");
+	/* Exercise the Rust Audio Gateway's AT+VGS/AT+VGM parsing. */
+	(void)bt_hfp_hf_vgs(hf, 5);
+	(void)bt_hfp_hf_vgm(hf, 12);
+}
+
+static void hfp_hf_disconnected(struct bt_hfp_hf *hf)
+{
+	ARG_UNUSED(hf);
+
+	hfp_hf = NULL;
+	hfp_closed = true;
+	record_event("close");
+}
+
+static void hfp_hf_sco_connected(struct bt_hfp_hf *hf, struct bt_conn *sco_conn)
+{
+	ARG_UNUSED(hf);
+	ARG_UNUSED(sco_conn);
+
+	hfp_audio = true;
+	record_event("audio");
+}
+
+static void hfp_hf_codec_negotiate(struct bt_hfp_hf *hf, uint8_t id)
+{
+	hfp_codec_msbc = id == BT_HFP_HF_CODEC_MSBC;
+	record_event("codec");
+	if (bt_hfp_hf_select_codec(hf, id) != 0) {
+		print_error("cannot select the HFP codec");
+	}
+}
+
+static void hfp_hf_sco_disconnected(struct bt_conn *sco_conn, uint8_t reason)
+{
+	ARG_UNUSED(sco_conn);
+	ARG_UNUSED(reason);
+
+	record_event("audio-close");
+}
+
+static void hfp_hf_ring(struct bt_hfp_hf_call *call)
+{
+	hfp_ring = true;
+	hfp_answer = true;
+	record_event("ring");
+	record_event("answer");
+	if (bt_hfp_hf_accept(call) != 0) {
+		print_error("cannot answer the HFP call");
+	}
+}
+
+static void hfp_hf_accept(struct bt_hfp_hf_call *call)
+{
+	ARG_UNUSED(call);
+
+	hfp_answer = true;
+	record_event("answer");
+}
+
+static void hfp_hf_vgs(struct bt_hfp_hf *hf, uint8_t gain)
+{
+	ARG_UNUSED(hf);
+	ARG_UNUSED(gain);
+
+	hfp_volume = true;
+	record_event("volume");
+}
+
+static void hfp_hf_vgm(struct bt_hfp_hf *hf, uint8_t gain)
+{
+	ARG_UNUSED(hf);
+	ARG_UNUSED(gain);
+
+	hfp_volume = true;
+	record_event("volume");
+}
+
+static struct bt_hfp_hf_cb hfp_hf_callbacks = {
+	.connected = hfp_hf_connected,
+	.disconnected = hfp_hf_disconnected,
+	.sco_connected = hfp_hf_sco_connected,
+	.sco_disconnected = hfp_hf_sco_disconnected,
+	.ring_indication = hfp_hf_ring,
+	.codec_negotiate = hfp_hf_codec_negotiate,
+	.accept = hfp_hf_accept,
+	.vgs = hfp_hf_vgs,
+	.vgm = hfp_hf_vgm,
+};
+
+static void hfp_ag_incoming_work_handler(struct k_work *work)
+{
+	ARG_UNUSED(work);
+
+	if (hfp_ag == NULL) {
+		return;
+	}
+	if (bt_hfp_ag_remote_incoming(hfp_ag, HFP_REMOTE_NUMBER) != 0) {
+		print_error("cannot announce an incoming HFP call");
+	}
+}
+
+static K_WORK_DEFINE(hfp_incoming_work, hfp_ag_incoming_work_handler);
+
+static void hfp_ag_connected(struct bt_conn *conn, struct bt_hfp_ag *ag)
+{
+	ARG_UNUSED(conn);
+
+	hfp_ag = ag;
+	hfp_slc = true;
+	record_event("slc");
+	/* Zephyr resets its call-setup indicator while it notifies the SLC's
+	 * ongoing calls, so start the simulated call after this callback returns.
+	 */
+	k_work_submit(&hfp_incoming_work);
+}
+
+static void hfp_ag_disconnected(struct bt_hfp_ag *ag)
+{
+	ARG_UNUSED(ag);
+
+	hfp_ag = NULL;
+	hfp_closed = true;
+	record_event("close");
+}
+
+static void hfp_ag_sco_connected(struct bt_hfp_ag *ag, struct bt_conn *sco_conn)
+{
+	ARG_UNUSED(ag);
+	ARG_UNUSED(sco_conn);
+
+	hfp_audio = true;
+	record_event("audio");
+}
+
+static void hfp_ag_codec(struct bt_hfp_ag *ag, uint32_t ids)
+{
+	ARG_UNUSED(ag);
+
+	hfp_codec_msbc = (ids & BIT(BT_HFP_AG_CODEC_MSBC)) != 0;
+	record_event("codec");
+}
+
+static void hfp_ag_codec_negotiate(struct bt_hfp_ag *ag, int err)
+{
+	ARG_UNUSED(ag);
+
+	if (err != 0) {
+		hfp_codec_msbc = false;
+	}
+}
+
+static void hfp_ag_sco_disconnected(struct bt_conn *sco_conn, uint8_t reason)
+{
+	ARG_UNUSED(sco_conn);
+	ARG_UNUSED(reason);
+
+	record_event("audio-close");
+}
+
+static void hfp_ag_incoming(struct bt_hfp_ag *ag, struct bt_hfp_ag_call *call,
+			    const char *number)
+{
+	ARG_UNUSED(ag);
+	ARG_UNUSED(call);
+	ARG_UNUSED(number);
+
+	hfp_ring = true;
+	record_event("ring");
+}
+
+static void hfp_ag_accept(struct bt_hfp_ag_call *call)
+{
+	ARG_UNUSED(call);
+
+	hfp_answer = true;
+	record_event("answer");
+}
+
+static void hfp_ag_vgs(struct bt_hfp_ag *ag, uint8_t gain)
+{
+	ARG_UNUSED(ag);
+	ARG_UNUSED(gain);
+
+	hfp_volume = true;
+	record_event("volume");
+}
+
+static void hfp_ag_vgm(struct bt_hfp_ag *ag, uint8_t gain)
+{
+	ARG_UNUSED(ag);
+	ARG_UNUSED(gain);
+
+	hfp_volume = true;
+	record_event("volume");
+}
+
+static struct bt_hfp_ag_cb hfp_ag_callbacks = {
+	.connected = hfp_ag_connected,
+	.disconnected = hfp_ag_disconnected,
+	.sco_connected = hfp_ag_sco_connected,
+	.sco_disconnected = hfp_ag_sco_disconnected,
+	.incoming = hfp_ag_incoming,
+	.codec = hfp_ag_codec,
+	.codec_negotiate = hfp_ag_codec_negotiate,
+	.accept = hfp_ag_accept,
+	.vgs = hfp_ag_vgs,
+	.vgm = hfp_ag_vgm,
+};
+
 static void delay_timer_handler(struct k_timer *timer)
 {
 	ARG_UNUSED(timer);
@@ -1307,6 +1571,16 @@ static bool scenario_done(void)
 
 	if (role_is_hsp) {
 		if (!hsp_closed) {
+			return false;
+		}
+		if (report_deadline_ms == 0) {
+			report_deadline_ms = now + DRAIN_GRACE_MS;
+		}
+		return now >= report_deadline_ms;
+	}
+
+	if (role_is_hfp) {
+		if (!hfp_closed) {
 			return false;
 		}
 		if (report_deadline_ms == 0) {
@@ -1797,6 +2071,14 @@ static void connected(struct bt_conn *conn, uint8_t err)
 
 	record_event("connected");
 
+	if (role_is_hfp_hf && !hfp_hf_connecting) {
+		hfp_hf_connecting = true;
+		if (bt_hfp_hf_connect(conn, &hfp_hf, HFP_SERVER_CHANNEL) != 0) {
+			print_error("cannot open the HFP RFCOMM channel");
+		}
+		return;
+	}
+
 	if (role_is_hsp_hs && hsp_conn == NULL) {
 		hsp_conn = bt_conn_ref(conn);
 		if (bt_rfcomm_dlc_connect(conn, &hsp_dlc,
@@ -1838,6 +2120,9 @@ static void disconnected(struct bt_conn *conn, uint8_t reason)
 	}
 	if (role_is_hsp) {
 		hsp_closed = true;
+	}
+	if (role_is_hfp) {
+		hfp_closed = true;
 	}
 	stop_media();
 	k_timer_stop(&delay_timer);
@@ -1952,6 +2237,8 @@ static void ready(void)
 		start_paging();
 	} else if (role_is_hsp_hs) {
 		start_paging();
+	} else if (role_is_hfp_hf) {
+		start_paging();
 	}
 }
 
@@ -1965,6 +2252,28 @@ static void bt_ready(int err)
 	bt_conn_cb_register(&conn_callbacks);
 	bt_conn_auth_cb_register(&auth_cb);
 	bt_conn_auth_info_cb_register(&auth_info_cb);
+
+	if (role_is_hfp) {
+		if (role_is_hfp_ag) {
+			if (bt_hfp_ag_register(&hfp_ag_callbacks) != 0) {
+				print_error("cannot register the HFP Audio Gateway");
+				return;
+			}
+			if (bt_br_set_connectable(true, NULL) != 0) {
+				print_error("cannot make the HFP Audio Gateway connectable");
+				return;
+			}
+			(void)bt_br_set_discoverable(true, false);
+		} else if (bt_hfp_hf_register(&hfp_hf_callbacks) != 0) {
+			print_error("cannot register the HFP Hands-Free unit");
+			return;
+		}
+
+		started_at_ms = k_uptime_get();
+		k_work_reschedule(&report_work, K_MSEC(REPORT_INTERVAL_MS));
+		ready();
+		return;
+	}
 
 	if (role_is_hsp) {
 		if (bt_sdp_register_service(role_is_hsp_ag ? &hsp_ag_rec
@@ -2078,6 +2387,9 @@ static void read_environment(void)
 	role_is_hsp_ag = strcmp(role, "hsp-ag") == 0;
 	role_is_hsp_hs = strcmp(role, "hsp-hs") == 0;
 	role_is_hsp = role_is_hsp_ag || role_is_hsp_hs;
+	role_is_hfp_ag = strcmp(role, "hfp-ag") == 0;
+	role_is_hfp_hf = strcmp(role, "hfp-hf") == 0;
+	role_is_hfp = role_is_hfp_ag || role_is_hfp_hf;
 
 	value = getenv("BT_ZEPHYR_SCENARIO");
 	if (value != NULL) {
