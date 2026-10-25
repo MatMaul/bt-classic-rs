@@ -138,9 +138,10 @@ The core builds for targets without `std` and denies `unsafe_code`.
 Implemented:
 
 - **Core** — HCI command/event codec, initialization and command scheduling,
-  ACL flow control, GAP discovery/connection/security, L2CAP basic mode and
-  ERTM (including multiple channels per PSM), SCO/eSCO synchronous audio, and
-  an SDP server/client with continuation.
+  ACL flow control, GAP discovery/connection/security, local EIR advertisement,
+  L2CAP basic mode and ERTM (including multiple channels per PSM), SCO/eSCO
+  synchronous audio, and an SDP server/client with continuation, profile UUID
+  constants, and static multi-profile record composition.
 - **A2DP** — AVDTP signaling and stream endpoints, RTP framing, Audio
   Source/Sink SDP records, SBC source/sink facades, bounded PCM rings,
   pacing, delay reporting, and RTP loss/reorder validation.
@@ -155,7 +156,8 @@ Planned:
 - RFCOMM, HSP, and HFP.
 - AVCTP and AVRCP through version 1.6, including cover art over OBEX/BIP.
 - HID host/device (keyboards, mice, gamepads, and other HIDP devices).
-- Local EIR advertisement and dynamic SDP record registration.
+- Dynamic SDP record registration (static multi-profile composition is
+  implemented).
 
 Still outside the roadmap after those land:
 
@@ -175,6 +177,7 @@ cargo fmt --all -- --check
 cargo test --workspace --all-features
 cargo test -p bt-classic-test-vectors
 cargo test -p bt-classic-tests --test golden_hci --test golden_eir
+cargo test -p bt-classic-tests --test profile_infrastructure
 cargo test -p bt-classic-tests --test stack_sco
 cargo test -p bt-classic-tests --test golden_avdtp --test stack_avdtp --test golden_sbc
 cargo test -p bt-classic-tests --test golden_a2dp --test stack_a2dp

@@ -19,10 +19,10 @@ The repository is a Cargo workspace with `bt-classic-core`, `bt-classic-a2dp`, `
 Implemented in the core:
 
 - HCI command encoding and event parsing for the BR/EDR subset used by GAP, L2CAP, SDP, and A2DP, including command scheduling, command timeouts, command credits, ACL flow control, and bounded event queues.
-- GAP local configuration, inquiry and EIR parsing, bounded device cache, remote names, ACL connection management, link feature/version discovery, role tracking, SSP/legacy pairing, authentication, and encryption.
+- GAP local configuration, inquiry and EIR parsing, local EIR construction and advertisement (`Write Extended Inquiry Response`), bounded device cache, remote names, ACL connection management, link feature/version discovery, role tracking, SSP/legacy pairing, authentication, and encryption.
 - L2CAP basic mode and ERTM: signaling, dynamic CIDs, PSM registry, symmetric configuration, ACL segmentation/reassembly, multiple channels per PSM, retransmission/reliability state, FCS, and per-channel cleanup.
 - Synchronous audio: SCO/eSCO setup, accept/reject, enhanced eSCO coding formats, voice settings, per-link TX/RX buffers, and SCO packet-credit flow control.
-- SDP: data elements and UUIDs, all request/response PDUs, a static server with continuation, and a client transaction FSM.
+- SDP: data elements and UUIDs, all request/response PDUs, a static server with continuation, a client transaction FSM, profile UUID constants, and static multi-profile record composition with `sdp_records!`.
 - A fake HCI controller, a two-stack simulated ACL link, and an independently sourced golden-vector corpus.
 
 Implemented in the profiles:
@@ -44,7 +44,7 @@ Current validation:
 | Milestone | Area | Status |
 |---|---|---|
 | M1 | Core SCO/eSCO synchronous transport | Implemented |
-| M2 | Profile infrastructure: SDP composition, UUIDs, EIR, harness | Planned |
+| M2 | Profile infrastructure: SDP composition, UUIDs, EIR, harness | Implemented |
 | M3 | RFCOMM | Planned |
 | M4 | HSP 1.2 | Planned |
 | M5 | HFP (CVSD baseline; mSBC codec available) | Planned |
@@ -55,14 +55,14 @@ Current validation:
 | M10 | `bt-classic-embassy` adapter | Planned |
 | M11 | Post-core extensions and remaining classic profiles | Planned |
 
-M6 and M7 are independent of SCO and RFCOMM and can proceed after M2 in parallel with the RFCOMM track. M4 depends on the completed SCO transport, M2, and M3. M5 depends on M4.
+M6 and M7 are independent of SCO and RFCOMM and can proceed in parallel with the RFCOMM track. M4 depends on the completed SCO transport, profile infrastructure, and M3. M5 depends on M4.
 
 ### 0.3 Standing conventions and deviations
 
 - The core is `no_std`, allocation-free by default, sans-IO, and denies `unsafe_code`. Profile crates follow the same rules.
 - One `Stack` represents one BR/EDR controller. The application owns the HCI transport, the clock, link keys, PCM capture/playback, and application policy.
 - The core keeps at most one HCI command in flight. L2CAP keeps one SDU buffered per channel and direction.
-- The SDP server database is static (`&'static [ServiceRecord]`). Record composition and local EIR advertisement are addressed in M2; full dynamic registration remains a post-core extension (M11). Profiles must work with static records until then.
+- The SDP server database is static (`&'static [ServiceRecord]`). The `sdp_records!` macro composes records from several profile crates into one static database, and local EIR advertisement is implemented. Full dynamic registration remains a post-core extension (M11). Profiles must work with static records until then.
 - L2CAP basic mode is sufficient for SDP and RFCOMM. AVCTP uses L2CAP basic mode. ERTM is available for A2DP media and for applications that request it.
 - AVRCP 1.6 cover art is not an AVCTP extension: it uses BIP Image Pull over OBEX/GOEP on a separate L2CAP channel discovered through SDP.
 - Secret material (`LinkKey`, `PinCode`, OOB data, passkeys) is redacted in `Debug`/`defmt`.
@@ -95,7 +95,7 @@ M6 and M7 are independent of SCO and RFCOMM and can proceed after M2 in parallel
 - Link policy (sniff, park, role-switch policy) and general power management. Role switching is observed but not driven by the stack.
 - HCI transport framing (UART, USB, SDIO, Linux sockets). The adapter owns framing, CRC, and packet boundaries.
 - Multiple simultaneous SCO links per ACL connection. The first implementation supports one active synchronous link per ACL connection.
-- Dynamic SDP registration, local EIR advertisement, fixed ATT/SMP channels, and an `alloc` feature are not required for the first profile milestones; see M2 and M11 for the intended sequencing.
+- Dynamic SDP registration, fixed ATT/SMP channels, and an `alloc` feature are not required for the first profile milestones; see M11 for the intended sequencing.
 
 ### Deferred classic profiles
 
@@ -274,7 +274,7 @@ impl Stack<...> {
 
 `AclTx` remains unchanged. `ScoTx` is data-only because HCI synchronous packets have no packet-boundary flag.
 
-The existing GAP, security, L2CAP, and SDP request methods remain available. New profile crates should use these public APIs rather than adding profile-specific hooks to the core.
+The existing GAP, security, L2CAP, and SDP request methods remain available. Local GAP configuration includes `set_local_name`, `set_class_of_device`, `set_scan_enable`, `set_eir(EirAdvertisement)`, `set_page_timeout`, `set_connection_accept_timeout`, and `set_voice_setting`. New profile crates should use these public APIs rather than adding profile-specific hooks to the core.
 
 ### 4.3 Driving loop
 
@@ -725,7 +725,7 @@ The core implements the synchronous-audio commands:
 - `Read Voice Setting`
 - `Write Voice Setting`
 
-`Write Link Supervision Timeout` remains optional for later link tuning, and `Write Extended Inquiry Response` is part of M2 (local EIR advertisement).
+`Write Extended Inquiry Response` is implemented for local EIR advertisement. `Write Link Supervision Timeout` remains optional for later link tuning.
 
 Use `Command` variants with fixed-size inline parameter data. Keep the command queue small; do not hide allocations.
 
@@ -767,15 +767,15 @@ Parse rules:
 7. `Set Event Mask Page 2`
 8. `Write Local Name`
 9. `Write Class of Device`
-10. `Write Scan Enable`
-11. `Write Page Timeout`
-12. `Write Connection Accept Timeout`
-13. `Write Simple Pairing Mode` (if enabled)
-14. `Write Secure Connections Host Support` (if enabled and supported)
-15. `Write Authentication Enable` (legacy policy)
-16. Optional flow-control setup
-17. Optional voice setting for synchronous audio
-18. Optional extended inquiry response (M2)
+10. Optional `Write Extended Inquiry Response` (when `StackConfig::eir` is set)
+11. `Write Scan Enable`
+12. `Write Page Timeout`
+13. `Write Connection Accept Timeout`
+14. `Write Simple Pairing Mode` (if enabled)
+15. `Write Secure Connections Host Support` (if enabled and supported)
+16. `Write Authentication Enable` (legacy policy)
+17. Optional flow-control setup
+18. Optional voice setting for synchronous audio
 19. Emit `Event::Ready { bd_addr, ... }`
 
 Some controllers do not support every optional command; treat “unsupported” as a warning where the spec allows it and continue. Required failures abort initialization with `Event::InitFailed`.
@@ -1035,9 +1035,11 @@ The core also emits SCO events (see §4.2): `ScoConnectionRequest`, `ScoConnecte
 
 Accessors (`connections()`, `devices()`, `connection(handle)`, `peer_features(handle)`, and the planned SCO equivalents) expose cached state without forcing everything through the event queue. Secret material remains redacted.
 
-### 8.9 Local EIR advertisement (deferred)
+### 8.9 Local EIR advertisement
 
-The core parses remote EIR but does not currently build or advertise a local Extended Inquiry Response. Profiles rely on SDP for discovery. Local EIR advertisement (`Write Extended Inquiry Response`) is planned for M2/M11 so devices can advertise service UUIDs such as A2DP, AVRCP, HFP, HSP, and HID. Until then, document that service discovery uses SDP.
+The core builds and advertises a local Extended Inquiry Response with `EirAdvertisement` and `Write Extended Inquiry Response`. `StackConfig::eir` writes the configured advertisement during initialization; `Stack::set_eir` updates it at runtime. The builder covers flags, complete and incomplete 16/32/128-bit service UUID lists, local names, Class of Device, transmit power, service data, and manufacturer data. Records that do not fit the 240-octet EIR limit are rejected rather than truncated.
+
+Local EIR is an optimization: a controller that rejects the command leaves the stack initialized, and SDP discovery remains the authoritative service-discovery path.
 
 ## 9. SDP
 
@@ -1046,7 +1048,7 @@ The core parses remote EIR but does not currently build or advertise a local Ext
 - SDP server and client over L2CAP PSM `0x0001`.
 - Basic-mode L2CAP is sufficient.
 - Initial server database is static (`&'static [ServiceRecord]`).
-- Dynamic registration and record composition helpers are planned for M2/M11.
+- Dynamic registration remains a post-core extension (M11).
 - Client support covers the three request/response pairs and app-driven continuation.
 
 ### 9.2 Data elements and UUIDs
@@ -1103,7 +1105,7 @@ pub enum Uuid {
 - Expand 16/32-bit UUIDs to 128-bit using the Bluetooth base UUID.
 - Provide constants for common UUIDs.
 
-M2 adds or verifies the profile UUID constants:
+The core provides these profile UUID constants:
 
 - RFCOMM protocol `0x0003`
 - HSP Headset `0x1108` and HSP Audio Gateway `0x1112`
@@ -1111,6 +1113,8 @@ M2 adds or verifies the profile UUID constants:
 - AVRCP Target `0x110C`, AVRCP `0x110E`, AVRCP Controller `0x110F`
 - AVCTP protocol UUID `0x0017` and the AVCTP browsing PSM `0x001B`
 - A2DP Source `0x110A`, A2DP Sink `0x110B`, Advanced Audio Distribution `0x110D`
+- OBEX protocol `0x0008`, BIP `0x111A`, Imaging Responder `0x111B`, Imaging Automatic Archive `0x111C`, and Imaging Referenced Objects `0x111D`
+- AVRCP 1.6 Cover Art OBEX target `7163dd54-4a7e-11e2-b47c-0050c2490048`
 
 ### 9.3 SDP PDUs
 
@@ -1273,15 +1277,20 @@ A HID Device advertises the Human Interface Device service (`0x1124`):
 
 ### 9.14 Record composition and registration
 
-The current `SdpConfig.server` accepts one `&'static [ServiceRecord]`. A device that implements several profiles must combine records. Because profile records are emitted as `static` arrays, they cannot be indexed in a `static` initializer.
+`SdpConfig.server` accepts one `&'static [ServiceRecord]`. The `sdp_records!` macro composes records exported by several profile crates into a single static database:
 
-M2 should provide one of:
+```rust
+static DATABASE: &[ServiceRecord] = sdp_records![
+    a2dp::sdp::AUDIO_SINK_RECORD,
+    hfp::sdp::HANDS_FREE_RECORD,
+    avrcp::sdp::TARGET_RECORD,
+    bip::sdp::COVER_ART_RECORD,
+];
+```
 
-- `const` record constructors so applications can compose a single static array, or
-- a bounded `ServiceDatabase` builder that copies record handles and attribute references, or
-- dynamic SDP registration (M11).
+`ServiceRecord::new` and `Attribute::new` are `const` constructors for application records. The server validates the database when the stack is created: handles must be unique, attribute IDs strictly ascending, and `ServiceClassIDList` well formed. Profile crates allocate handles from the disjoint ranges documented in `bt-classic-core::sdp` (`A2DP_HANDLE_RANGE`, `HSP_HANDLE_RANGE`, `HFP_HANDLE_RANGE`, `AVRCP_HANDLE_RANGE`, `OBEX_HANDLE_RANGE`, `RFCOMM_HANDLE_RANGE`, and `HID_HANDLE_RANGE`).
 
-Until then, each profile crate should expose its records and document how to combine them. Use disjoint record-handle ranges per profile.
+Dynamic SDP registration remains a post-core extension (M11).
 
 ## 10. Profile designs
 
@@ -1504,18 +1513,6 @@ Planned additions:
 
 Each milestone should be a reviewable PR (or a small series) with tests and docs. Completed milestones are removed from this section once landed; `AGENTS.md` keeps the feature-to-file map.
 
-### M2 — Profile infrastructure
-
-**Status:** Planned.
-
-- Add missing SDP UUID constants for HSP, HFP, AVRCP, AVCTP, RFCOMM, OBEX, BIP, and the Cover Art OBEX target UUID.
-- Add a static SDP record composition helper or const record constructors, so a device can serve A2DP + HFP/HSP + AVRCP + BIP cover-art records together.
-- Add `Write Extended Inquiry Response` and a `set_eir`/service-UUID advertisement API, or explicitly defer it with documentation. (If deferred, keep SDP discovery as the supported path.)
-- Extend `bt-classic-test-vectors` with profile vector families and update the loader/schema.
-- Document record-handle ranges and Class of Device/service UUID recommendations for audio, phone, and A/V devices.
-
-**Done when:** multiple profile record sets can be served from one static SDP database without duplicate handles or compile-time composition problems; local EIR advertisement is either implemented or explicitly documented as deferred.
-
 ### M3 — RFCOMM
 
 **Status:** Planned.
@@ -1539,7 +1536,7 @@ Each milestone should be a reviewable PR (or a small series) with tests and docs
 - Integrate RFCOMM and SCO: audio setup/teardown, PCM rings, and underrun/overrun reporting.
 - Add HSP SDP records with the RFCOMM server channel and volume-control attribute.
 - Tests: simulated HS↔AG ring/answer/audio flows, volume changes, disconnect, and security gating.
-- Interop: BTstack HSP peer for all possible interops.
+- Interop: HSP peer for all possible interops.
 
 **Done when:** a simulated headset and audio gateway can establish RFCOMM, exchange HSP AT commands, set up SCO audio in both directions, and tear down cleanly.
 
@@ -1560,7 +1557,7 @@ Each milestone should be a reviewable PR (or a small series) with tests and docs
 
 ### M6 — AVCTP and AVRCP 1.6
 
-**Status:** Planned. Can start after M2 and proceed in parallel with M3–M5. Split into two reviewable sub-milestones.
+**Status:** Planned. Can start now and proceed in parallel with M3–M5. Split into two reviewable sub-milestones.
 
 #### M6.1 — AVCTP and AVRCP control/browsing through 1.5
 
@@ -1596,7 +1593,7 @@ Each milestone should be a reviewable PR (or a small series) with tests and docs
 
 ### M7 — HID profile (HIDP host/device)
 
-**Status:** Planned. Can start after M2 and proceed in parallel with M3–M6; it depends only on L2CAP and SDP.
+**Status:** Planned. Can start now and proceed in parallel with M3–M6; it depends only on L2CAP and SDP.
 
 - Add the `bt-classic-hid` crate.
 - Implement HIDP over L2CAP control PSM `0x0011` and interrupt PSM `0x0013`.
@@ -1654,8 +1651,7 @@ Each milestone should be a reviewable PR (or a small series) with tests and docs
 
 **Status:** Planned.
 
-- Dynamic SDP record registration (if not already provided by M2).
-- Local EIR advertisement as a first-class API (if not already provided by M2).
+- Dynamic SDP record registration.
 - Fixed-channel registration for ATT/SMP.
 - A2DP multi-stream/bidirectional audio and runtime role changes.
 - Remaining classic profiles: SPP, PAN/BNEP, OPP, FTP, PBAP, MAP, SYNC, DUN, SAP, and Device ID/PnP.
@@ -1728,8 +1724,8 @@ A simple loop with `try_read`/`try_write` and a monotonic timer demonstrates tha
 7. **Cover-art memory.** Image data can be much larger than audio/control PDUs. Mitigation: never buffer a whole image; expose bounded chunks and let the application own the image store.
 8. **HID report descriptors.** A full HID parser can be large and stateful. Mitigation: treat descriptors as application data, provide an optional bounded walker, and keep the transport usable without one.
 9. **HID interoperability.** Boot protocol, report IDs, virtual cable, reconnect, output reports, and remote wake vary across devices. Mitigation: implement boot and report modes, expose SDP flags, and test against a real host/device where possible.
-10. **SDP record composition.** The static single-slice database makes multi-profile devices awkward. Mitigation: M2 composition helper or M11 dynamic registration.
-11. **Local EIR advertisement.** The core does not currently write a local EIR. Profiles can rely on SDP, but advertising service UUIDs is recommended. Mitigation: M2 or M11.
+10. **SDP record composition.** The static single-slice database makes multi-profile devices awkward. Mitigation: the `sdp_records!` composition macro and per-profile handle ranges; dynamic registration remains available in M11.
+11. **Local EIR advertisement.** Controllers may reject `Write Extended Inquiry Response`. Mitigation: initialization treats the stage as optional and SDP remains authoritative.
 12. **Buffer strategy.** Per-channel and per-DLC buffers are memory-heavy. Mitigation: const-generic capacities, shared pools/`alloc` later, and documented memory profiles.
 13. **HCI command concurrency.** One command in flight may slow SCO/call setup. Revisit if profiling shows a problem.
 14. **Event payload lifetime.** The borrow model requires prompt event draining. Validate with examples; consider a caller-provided event buffer if awkward.
@@ -1746,15 +1742,15 @@ Baseline (complete):
 Next:
 
 - [x] 1. M1: Add SCO/eSCO HCI commands/events, data path, credits, voice setting, and fake-controller support.
-- [ ] 2. M2: Add profile UUIDs, SDP record composition, EIR advertisement (or document deferral), and test-vector plumbing.
+- [x] 2. M2: Add profile UUIDs, SDP record composition, EIR advertisement, and test-vector plumbing.
 - [ ] 3. M3: Implement RFCOMM frame/multiplexer/DLC/credit handling with golden vectors.
 - [ ] 4. M4: Implement HSP Headset/Audio Gateway on RFCOMM + SCO.
 - [ ] 5. M5: Implement HFP HF/AG with CVSD, then mSBC/wideband.
-- [ ] 6. M6: Implement AVCTP and AVRCP 1.6, including cover art. Split into M6.1 (control/browsing through 1.5) and M6.2 (OBEX/BIP cover art). Can run in parallel with M3–M5 after M2.
-- [ ] 7. M7: Implement HIDP host/device, boot/report protocols, and HID SDP records. Can run in parallel with M3–M6 after M2.
+- [ ] 6. M6: Implement AVCTP and AVRCP 1.6, including cover art. Split into M6.1 (control/browsing through 1.5) and M6.2 (OBEX/BIP cover art). Can run in parallel with M3–M5.
+- [ ] 7. M7: Implement HIDP host/device, boot/report protocols, and HID SDP records. Can run in parallel with M3–M6.
 - [ ] 8. M8: Complete the remaining A2DP interop work (pinned CI, transcript replay, BlueZ peer, fuzzing), extend the Zephyr peer, and add RFCOMM/HSP/HFP/AVRCP/HID interop.
 - [ ] 9. M9: Harden, fuzz, cross-build, document memory/size.
 - [ ] 10. M10: Build the embassy adapter and examples.
 - [ ] 11. M11: Post-core extensions and remaining classic profiles (SPP, PAN/BNEP, OBEX profiles, DUN, SAP, Device ID).
 
-Recommended dependency order: M3 → M4 → M5, with M2 in parallel, M6 and M7 after M2, and M8–M11 once the profile stack is functional.
+Recommended dependency order: M3 → M4 → M5, with M6 and M7 in parallel with the RFCOMM track, and M8–M11 once the profile stack is functional.

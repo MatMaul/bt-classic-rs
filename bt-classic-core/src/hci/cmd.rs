@@ -85,6 +85,13 @@ pub enum Command {
     WriteLocalName(String<248>),
     /// Write the Class of Device.
     WriteClassOfDevice(ClassOfDevice),
+    /// Write the Extended Inquiry Response.
+    WriteExtendedInquiryResponse {
+        /// Whether the controller must transmit the EIR with FEC.
+        fec_required: bool,
+        /// Zero-padded Extended Inquiry Response data.
+        data: [u8; 240],
+    },
     /// Set inquiry/page scan enable.
     WriteScanEnable(ScanEnable),
     /// Set the page timeout, in baseband slots.
@@ -328,6 +335,7 @@ impl Command {
             Self::SetEventMaskPage2(_) => codes::op::SET_EVENT_MASK_PAGE_2,
             Self::WriteLocalName(_) => codes::op::WRITE_LOCAL_NAME,
             Self::WriteClassOfDevice(_) => codes::op::WRITE_CLASS_OF_DEVICE,
+            Self::WriteExtendedInquiryResponse { .. } => codes::op::WRITE_EXTENDED_INQUIRY_RESPONSE,
             Self::WriteScanEnable(_) => codes::op::WRITE_SCAN_ENABLE,
             Self::WritePageTimeout(_) => codes::op::WRITE_PAGE_TIMEOUT,
             Self::WriteConnectionAcceptTimeout(_) => codes::op::WRITE_CONNECTION_ACCEPT_TIMEOUT,
@@ -414,6 +422,7 @@ impl Command {
             Self::SetEventMask(_) | Self::SetEventMaskPage2(_) => 8,
             Self::WriteLocalName(_) => 248,
             Self::WriteClassOfDevice(_) => 3,
+            Self::WriteExtendedInquiryResponse { .. } => 241,
             Self::WriteScanEnable(_)
             | Self::WriteSimplePairingMode(_)
             | Self::WriteSecureConnectionsHostSupport(_)
@@ -493,6 +502,10 @@ impl Command {
                 out.zeros(248 - name.len())?;
             }
             Self::WriteClassOfDevice(cod) => out.bytes(&cod.to_hci_bytes())?,
+            Self::WriteExtendedInquiryResponse { fec_required, data } => {
+                out.u8(u8::from(*fec_required))?;
+                out.bytes(data)?;
+            }
             Self::WriteScanEnable(mode) => out.u8(mode.to_hci())?,
             Self::WritePageTimeout(timeout) | Self::WriteConnectionAcceptTimeout(timeout) => {
                 out.u16(*timeout)?;
@@ -821,6 +834,25 @@ mod tests {
     }
 
     #[test]
+    fn extended_inquiry_response_encoding() {
+        let mut data = [0u8; 240];
+        data[..3].copy_from_slice(&[0x02, 0x01, 0x06]);
+        let mut buffer = [0u8; 260];
+        let packet = encoded(
+            &Command::WriteExtendedInquiryResponse {
+                fec_required: true,
+                data,
+            },
+            &mut buffer,
+        );
+        assert_eq!(packet[0..2], [0x52, 0x0c]);
+        assert_eq!(packet[2], 241);
+        assert_eq!(packet[3], 1);
+        assert_eq!(&packet[4..7], &[0x02, 0x01, 0x06]);
+        assert!(packet[7..].iter().all(|byte| *byte == 0));
+    }
+
+    #[test]
     fn link_key_reply_encoding() {
         let mut buffer = [0u8; 32];
         let command = Command::LinkKeyRequestReply {
@@ -915,6 +947,10 @@ mod tests {
             Command::SetEventMaskPage2(0),
             Command::WriteLocalName(String::new()),
             Command::WriteClassOfDevice(ClassOfDevice::UNSPECIFIED),
+            Command::WriteExtendedInquiryResponse {
+                fec_required: false,
+                data: [0; 240],
+            },
             Command::WriteScanEnable(ScanEnable::None),
             Command::WritePageTimeout(0),
             Command::WriteConnectionAcceptTimeout(0),

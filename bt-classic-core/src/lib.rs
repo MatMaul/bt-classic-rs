@@ -39,13 +39,14 @@
 //!
 //! - [`hci`] — HCI command encoding, event parsing, and ACL header helpers.
 //! - [`stack`] — the sans-IO state machine, command scheduler, and queues.
-//! - [`gap`] — GAP local configuration, discovery, connection management, and
-//!   link information.
+//! - [`gap`] — GAP local configuration, discovery, EIR parsing and
+//!   construction, connection management, and link information.
 //! - [`l2cap`] — L2CAP basic mode, ERTM negotiation/reliability, and multiple
 //!   independent channels per PSM.
 //! - [`sco`] — SCO/eSCO synchronous audio parameters, bounded link state, and
 //!   packet buffers.
-//! - [`sdp`] — SDP data elements, PDUs, the static server, and the client.
+//! - [`sdp`] — SDP data elements, PDUs, the static server, the client, profile
+//!   UUID constants, and static record composition with `sdp_records!`.
 //!
 //! The core is `no_std`, allocation-free by default, and denies `unsafe_code`.
 
@@ -73,9 +74,9 @@ pub use error::Error;
 pub use event::Event;
 pub use gap::{
     AUTH_REQUIREMENT_BONDING, AUTH_REQUIREMENT_DEDICATED_BONDING, AUTH_REQUIREMENT_MITM,
-    ConnectionInfo, DeviceInfo, DisconnectReason, Eir, EirRecord, EirRecords, InquiryAccessCode,
-    InquiryParams, OobData, RejectReason, RemoteFeatures, RemoteVersion, SecurityConfig,
-    SecurityRequirements, SecurityState, Uuids16, Uuids32, Uuids128,
+    ConnectionInfo, DeviceInfo, DisconnectReason, Eir, EirAdvertisement, EirRecord, EirRecords,
+    InquiryAccessCode, InquiryParams, OobData, RejectReason, RemoteFeatures, RemoteVersion,
+    SecurityConfig, SecurityRequirements, SecurityState, Uuids16, Uuids32, Uuids128,
 };
 pub use hci::{AclHeader, AclPacket, BroadcastFlag, Command, HciEvent, PbFlag, ScanEnable, Status};
 pub use l2cap::{
@@ -91,8 +92,10 @@ pub use sco::{
     CodingFormat, DataPath, EscoParams, ScoInfo, ScoLinkType, ScoParams, ScoTx, VoiceSetting,
 };
 pub use sdp::{
-    Attribute, AttributeList, AttributeLists, AttributeRange, Element, ElementIter, ElementType,
-    SdpConfig, SdpError, ServiceRecord, Uuid, Value, well_known,
+    A2DP_HANDLE_RANGE, AVRCP_HANDLE_RANGE, Attribute, AttributeList, AttributeLists,
+    AttributeRange, Element, ElementIter, ElementType, HFP_HANDLE_RANGE, HID_HANDLE_RANGE,
+    HSP_HANDLE_RANGE, OBEX_HANDLE_RANGE, OBEX_PSM, RFCOMM_HANDLE_RANGE, SdpConfig, SdpError,
+    ServiceRecord, Uuid, Value, well_known,
 };
 pub use stack::{AclTx, DefaultStack, InitStage, LocalVersion, Stack, StackConfig};
 pub use time::{Duration, Instant};

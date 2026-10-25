@@ -54,6 +54,13 @@ pub struct Attribute {
     pub value: Value<'static>,
 }
 
+impl Attribute {
+    /// Creates a service attribute. Usable in `static` initializers.
+    pub const fn new(id: u16, value: Value<'static>) -> Self {
+        Self { id, value }
+    }
+}
+
 /// A service record in the static database.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ServiceRecord {
@@ -64,6 +71,11 @@ pub struct ServiceRecord {
 }
 
 impl ServiceRecord {
+    /// Creates a service record. Usable in `static` initializers.
+    pub const fn new(handle: u32, attributes: &'static [Attribute]) -> Self {
+        Self { handle, attributes }
+    }
+
     /// Returns an attribute by ID.
     pub fn attribute(&self, id: u16) -> Option<&'static Attribute> {
         self.attributes.iter().find(|attribute| attribute.id == id)

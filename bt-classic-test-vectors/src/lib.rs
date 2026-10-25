@@ -22,6 +22,9 @@
 //! - `msbc.jsonl`: mSBC frame encoding and H2 packet decoding vectors.
 //! - `rtp.jsonl`: RTP header and A2DP media payload vectors.
 //! - `a2dp_sdp.jsonl`: Audio Source and Audio Sink SDP record vectors.
+//! - `eir_encode.jsonl`: Local EIR advertisement builder vectors.
+//! - `profile_sdp.jsonl`: Profile service-class and record-handle-range vectors.
+//! - `profile_uuid.jsonl`: Named profile UUID constants.
 //!
 //! See `README.md` for the schema and provenance rules.
 
@@ -49,6 +52,9 @@ const SBC_JSONL: &str = include_str!("../vectors/sbc.jsonl");
 const MSBC_JSONL: &str = include_str!("../vectors/msbc.jsonl");
 const RTP_JSONL: &str = include_str!("../vectors/rtp.jsonl");
 const A2DP_SDP_JSONL: &str = include_str!("../vectors/a2dp_sdp.jsonl");
+const EIR_ENCODE_JSONL: &str = include_str!("../vectors/eir_encode.jsonl");
+const PROFILE_SDP_JSONL: &str = include_str!("../vectors/profile_sdp.jsonl");
+const PROFILE_UUID_JSONL: &str = include_str!("../vectors/profile_uuid.jsonl");
 
 /// The validated, embedded vector corpus.
 #[derive(Clone, Debug, Default)]
@@ -107,6 +113,12 @@ pub struct Corpus {
     pub rtp_decode: Vec<RtpDecodeVector>,
     /// A2DP SDP service-record vectors.
     pub a2dp_sdp: Vec<A2dpSdpVector>,
+    /// Local EIR advertisement builder vectors.
+    pub eir_encode: Vec<EirEncodeVector>,
+    /// Profile SDP service-class and handle-range vectors.
+    pub profile_sdp: Vec<ProfileSdpVector>,
+    /// Named profile UUID constants.
+    pub profile_uuids: Vec<ProfileUuidVector>,
 }
 
 /// A corpus loading or schema-validation error.
@@ -146,6 +158,9 @@ pub fn load() -> Result<Corpus, LoadError> {
     loader.load_file("msbc.jsonl", MSBC_JSONL)?;
     loader.load_file("rtp.jsonl", RTP_JSONL)?;
     loader.load_file("a2dp_sdp.jsonl", A2DP_SDP_JSONL)?;
+    loader.load_file("eir_encode.jsonl", EIR_ENCODE_JSONL)?;
+    loader.load_file("profile_sdp.jsonl", PROFILE_SDP_JSONL)?;
+    loader.load_file("profile_uuid.jsonl", PROFILE_UUID_JSONL)?;
     Ok(loader.corpus)
 }
 
@@ -1816,6 +1831,134 @@ pub struct A2dpSdpVector {
     pub service_class_ids: Vec<u16>,
 }
 
+/// One record-building operation in an EIR advertisement vector.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EirBuildOp {
+    /// Flags record.
+    Flags(u8),
+    /// 16-bit service UUID list.
+    ServiceUuids16 {
+        /// Whether the list is complete.
+        complete: bool,
+        /// UUIDs in host order.
+        uuids: Vec<u16>,
+    },
+    /// 32-bit service UUID list.
+    ServiceUuids32 {
+        /// Whether the list is complete.
+        complete: bool,
+        /// UUIDs in host order.
+        uuids: Vec<u32>,
+    },
+    /// 128-bit service UUID list in EIR wire order.
+    ServiceUuids128 {
+        /// Whether the list is complete.
+        complete: bool,
+        /// UUIDs in EIR little-endian wire order.
+        uuids: Vec<[u8; 16]>,
+    },
+    /// Complete local name.
+    LocalName(String),
+    /// Shortened local name.
+    ShortenedLocalName(String),
+    /// Class of Device.
+    ClassOfDevice(u32),
+    /// Transmit power in dBm.
+    TxPower(i8),
+    /// 16-bit service data.
+    ServiceData {
+        /// Service UUID.
+        uuid: u16,
+        /// Service data payload.
+        data: Vec<u8>,
+    },
+    /// Manufacturer-specific data.
+    ManufacturerData(Vec<u8>),
+}
+
+/// A local EIR advertisement builder vector.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EirEncodeVector {
+    /// Stable vector identifier.
+    pub id: String,
+    /// Provenance description.
+    pub source: String,
+    /// Human-readable description.
+    pub description: String,
+    /// FEC-required flag written with the advertisement.
+    pub fec_required: bool,
+    /// Ordered record-building operations.
+    pub build: Vec<EirBuildOp>,
+    /// Expected encoded EIR bytes.
+    pub raw: Vec<u8>,
+}
+
+/// A profile that owns an SDP record-handle range.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ProfileKind {
+    /// Headset Profile.
+    Hsp,
+    /// Hands-Free Profile.
+    Hfp,
+    /// Audio/Video Remote Control Profile.
+    Avrcp,
+    /// Basic Imaging Profile.
+    Bip,
+    /// Advanced Audio Distribution Profile.
+    A2dp,
+}
+
+/// A profile service-class and record-handle-range vector.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProfileSdpVector {
+    /// Stable vector identifier.
+    pub id: String,
+    /// Provenance description.
+    pub source: String,
+    /// Human-readable description.
+    pub description: String,
+    /// Owning profile.
+    pub profile: ProfileKind,
+    /// Role within the profile.
+    pub role: String,
+    /// Inclusive record-handle range.
+    pub handle_range: (u32, u32),
+    /// `ServiceClassIDList` UUIDs.
+    pub service_class_ids: Vec<u16>,
+    /// Protocol UUIDs used by the record's `ProtocolDescriptorList`.
+    pub protocols: Vec<u16>,
+    /// Profile identifier UUID, when it differs from a role UUID.
+    pub profile_uuid: Option<u16>,
+    /// Advertised profile version.
+    pub profile_version: Option<u16>,
+    /// 16-bit service UUIDs recommended for the local EIR.
+    pub eir_uuids16: Vec<u16>,
+}
+
+/// A UUID value used by a profile vector.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProfileUuid {
+    /// A 16-bit UUID.
+    Uuid16(u16),
+    /// A 128-bit UUID in canonical big-endian order.
+    Uuid128([u8; 16]),
+}
+
+/// A named profile UUID constant.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProfileUuidVector {
+    /// Stable vector identifier.
+    pub id: String,
+    /// Provenance description.
+    pub source: String,
+    /// Human-readable description.
+    pub description: String,
+    /// Stable name matching a `well_known` constant.
+    pub name: String,
+    /// UUID value.
+    pub uuid: ProfileUuid,
+}
+
 #[derive(Default)]
 struct Loader {
     corpus: Corpus,
@@ -3382,6 +3525,183 @@ impl Loader {
                     service_class_ids,
                 });
             }
+            "eir_encode" => {
+                check_known_keys(
+                    ctx,
+                    object,
+                    &[
+                        "id",
+                        "kind",
+                        "source",
+                        "description",
+                        "fec_required",
+                        "build",
+                        "raw",
+                    ],
+                )?;
+                let fec_required = match optional(object, "fec_required") {
+                    Some(value) => bool_value(ctx, value, "fec_required")?,
+                    None => false,
+                };
+                let mut build = Vec::new();
+                for item in array_value(ctx, required(ctx, object, "build")?, "build")? {
+                    build.push(parse_eir_build_op(ctx, item)?);
+                }
+                let raw = bytes_value(ctx, required(ctx, object, "raw")?, "raw")?;
+                validate_eir_raw(ctx, &raw)?;
+                self.corpus.eir_encode.push(EirEncodeVector {
+                    id,
+                    source,
+                    description,
+                    fec_required,
+                    build,
+                    raw,
+                });
+            }
+            "profile_sdp" => {
+                check_known_keys(
+                    ctx,
+                    object,
+                    &[
+                        "id",
+                        "kind",
+                        "source",
+                        "description",
+                        "profile",
+                        "role",
+                        "handle_range",
+                        "service_class_ids",
+                        "protocols",
+                        "profile_uuid",
+                        "profile_version",
+                        "eir_uuids16",
+                    ],
+                )?;
+                let profile = match required_string(ctx, object, "profile")?.as_str() {
+                    "hsp" => ProfileKind::Hsp,
+                    "hfp" => ProfileKind::Hfp,
+                    "avrcp" => ProfileKind::Avrcp,
+                    "bip" => ProfileKind::Bip,
+                    "a2dp" => ProfileKind::A2dp,
+                    other => {
+                        return Err(ctx.err(format!(
+                            "unknown `profile` value `{other}` (expected hsp, hfp, avrcp, bip, or a2dp)"
+                        )));
+                    }
+                };
+                let role = required_string(ctx, object, "role")?;
+                if role.trim().is_empty() {
+                    return Err(ctx.err("`role` must not be empty"));
+                }
+
+                let range =
+                    array_value(ctx, required(ctx, object, "handle_range")?, "handle_range")?;
+                if range.len() != 2 {
+                    return Err(ctx.err("`handle_range` must contain exactly two handles"));
+                }
+                let start = u32_value(ctx, &range[0], "handle_range")?;
+                let end = u32_value(ctx, &range[1], "handle_range")?;
+                if start > end {
+                    return Err(ctx.err("`handle_range` start must not exceed end"));
+                }
+                if start >> 16 != end >> 16 {
+                    return Err(ctx.err("`handle_range` must stay within one 16-bit page"));
+                }
+
+                let mut service_class_ids = Vec::new();
+                for value in array_value(
+                    ctx,
+                    required(ctx, object, "service_class_ids")?,
+                    "service_class_ids",
+                )? {
+                    let uuid = u16_value(ctx, value, "service_class_ids")?;
+                    if service_class_ids.contains(&uuid) {
+                        return Err(ctx.err("`service_class_ids` must not contain duplicates"));
+                    }
+                    service_class_ids.push(uuid);
+                }
+                if service_class_ids.is_empty() {
+                    return Err(ctx.err("`service_class_ids` must not be empty"));
+                }
+
+                let mut protocols = Vec::new();
+                for value in array_value(ctx, required(ctx, object, "protocols")?, "protocols")? {
+                    let uuid = u16_value(ctx, value, "protocols")?;
+                    if protocols.contains(&uuid) {
+                        return Err(ctx.err("`protocols` must not contain duplicates"));
+                    }
+                    protocols.push(uuid);
+                }
+                if protocols.is_empty() {
+                    return Err(ctx.err("`protocols` must not be empty"));
+                }
+                let profile_uuid = optional(object, "profile_uuid")
+                    .map(|value| u16_value(ctx, value, "profile_uuid"))
+                    .transpose()?;
+                if let Some(uuid) = profile_uuid {
+                    if !service_class_ids.contains(&uuid) {
+                        return Err(
+                            ctx.err("`profile_uuid` must also appear in `service_class_ids`")
+                        );
+                    }
+                }
+                let profile_version = optional(object, "profile_version")
+                    .map(|value| u16_value(ctx, value, "profile_version"))
+                    .transpose()?;
+
+                let mut eir_uuids16 = Vec::new();
+                if let Some(value) = optional(object, "eir_uuids16") {
+                    for item in array_value(ctx, value, "eir_uuids16")? {
+                        eir_uuids16.push(u16_value(ctx, item, "eir_uuids16")?);
+                    }
+                }
+
+                self.corpus.profile_sdp.push(ProfileSdpVector {
+                    id,
+                    source,
+                    description,
+                    profile,
+                    role,
+                    handle_range: (start, end),
+                    service_class_ids,
+                    protocols,
+                    profile_uuid,
+                    profile_version,
+                    eir_uuids16,
+                });
+            }
+            "profile_uuid" => {
+                check_known_keys(
+                    ctx,
+                    object,
+                    &["id", "kind", "source", "description", "name", "uuid"],
+                )?;
+                let name = required_string(ctx, object, "name")?;
+                if name.trim().is_empty() {
+                    return Err(ctx.err("`name` must not be empty"));
+                }
+                let text = required_string(ctx, object, "uuid")?;
+                let bytes =
+                    decode_hex(&text).map_err(|error| ctx.err(format!("field `uuid`: {error}")))?;
+                let uuid = match bytes.len() {
+                    2 => ProfileUuid::Uuid16(u16::from_be_bytes([bytes[0], bytes[1]])),
+                    16 => {
+                        let mut value = [0u8; 16];
+                        value.copy_from_slice(&bytes);
+                        ProfileUuid::Uuid128(value)
+                    }
+                    _ => {
+                        return Err(ctx.err("`uuid` must be 2 or 16 octets"));
+                    }
+                };
+                self.corpus.profile_uuids.push(ProfileUuidVector {
+                    id,
+                    source,
+                    description,
+                    name,
+                    uuid,
+                });
+            }
             other => return Err(ctx.err(format!("unknown vector kind `{other}`"))),
         }
 
@@ -4470,6 +4790,7 @@ fn command_argument_keys(command: &str) -> Option<&'static [&'static str]> {
         "SetEventMask" | "SetEventMaskPage2" => &["mask"],
         "WriteLocalName" => &["name"],
         "WriteClassOfDevice" => &["class_of_device"],
+        "WriteExtendedInquiryResponse" => &["fec_required", "data"],
         "WriteScanEnable" => &["scan_enable"],
         "WritePageTimeout" | "WriteConnectionAcceptTimeout" => &["timeout"],
         "WriteSimplePairingMode"
@@ -4825,6 +5146,130 @@ fn validate_frame_packet(
     }
     if &packet[6..6 + information_len] != expected.information.as_slice() {
         return Err(ctx.err("packet information does not match `frame.information`"));
+    }
+    Ok(())
+}
+
+fn parse_eir_build_op(ctx: Ctx, value: &Json) -> Result<EirBuildOp, LoadError> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| ctx.err("EIR build operation must be an object"))?;
+    let op = required_string(ctx, object, "op")?;
+    match op.as_str() {
+        "flags" => {
+            check_known_keys(ctx, object, &["op", "value"])?;
+            Ok(EirBuildOp::Flags(required_u8(ctx, object, "value")?))
+        }
+        "service_uuids16" => {
+            check_known_keys(ctx, object, &["op", "complete", "uuids"])?;
+            let complete = match optional(object, "complete") {
+                Some(value) => bool_value(ctx, value, "complete")?,
+                None => true,
+            };
+            let mut uuids = Vec::new();
+            for item in array_value(ctx, required(ctx, object, "uuids")?, "uuids")? {
+                uuids.push(u16_value(ctx, item, "uuids")?);
+            }
+            if uuids.is_empty() {
+                return Err(ctx.err("`uuids` must not be empty"));
+            }
+            Ok(EirBuildOp::ServiceUuids16 { complete, uuids })
+        }
+        "service_uuids32" => {
+            check_known_keys(ctx, object, &["op", "complete", "uuids"])?;
+            let complete = match optional(object, "complete") {
+                Some(value) => bool_value(ctx, value, "complete")?,
+                None => true,
+            };
+            let mut uuids = Vec::new();
+            for item in array_value(ctx, required(ctx, object, "uuids")?, "uuids")? {
+                uuids.push(u32_value(ctx, item, "uuids")?);
+            }
+            if uuids.is_empty() {
+                return Err(ctx.err("`uuids` must not be empty"));
+            }
+            Ok(EirBuildOp::ServiceUuids32 { complete, uuids })
+        }
+        "service_uuids128" => {
+            check_known_keys(ctx, object, &["op", "complete", "uuids"])?;
+            let complete = match optional(object, "complete") {
+                Some(value) => bool_value(ctx, value, "complete")?,
+                None => true,
+            };
+            let mut uuids = Vec::new();
+            for item in array_value(ctx, required(ctx, object, "uuids")?, "uuids")? {
+                uuids.push(fixed_value::<16>(ctx, item, "uuids")?);
+            }
+            if uuids.is_empty() {
+                return Err(ctx.err("`uuids` must not be empty"));
+            }
+            Ok(EirBuildOp::ServiceUuids128 { complete, uuids })
+        }
+        "local_name" => {
+            check_known_keys(ctx, object, &["op", "value"])?;
+            Ok(EirBuildOp::LocalName(required_string(
+                ctx, object, "value",
+            )?))
+        }
+        "shortened_local_name" => {
+            check_known_keys(ctx, object, &["op", "value"])?;
+            Ok(EirBuildOp::ShortenedLocalName(required_string(
+                ctx, object, "value",
+            )?))
+        }
+        "class_of_device" => {
+            check_known_keys(ctx, object, &["op", "value"])?;
+            Ok(EirBuildOp::ClassOfDevice(u32_value(
+                ctx,
+                required(ctx, object, "value")?,
+                "value",
+            )?))
+        }
+        "tx_power" => {
+            check_known_keys(ctx, object, &["op", "value"])?;
+            Ok(EirBuildOp::TxPower(i8_value(
+                ctx,
+                required(ctx, object, "value")?,
+                "value",
+            )?))
+        }
+        "service_data" => {
+            check_known_keys(ctx, object, &["op", "uuid", "data"])?;
+            Ok(EirBuildOp::ServiceData {
+                uuid: required_u16(ctx, object, "uuid")?,
+                data: bytes_value(ctx, required(ctx, object, "data")?, "data")?,
+            })
+        }
+        "manufacturer_data" => {
+            check_known_keys(ctx, object, &["op", "data"])?;
+            Ok(EirBuildOp::ManufacturerData(bytes_value(
+                ctx,
+                required(ctx, object, "data")?,
+                "data",
+            )?))
+        }
+        other => Err(ctx.err(format!("unknown EIR build operation `{other}`"))),
+    }
+}
+
+fn validate_eir_raw(ctx: Ctx, raw: &[u8]) -> Result<(), LoadError> {
+    if raw.len() > 240 {
+        return Err(ctx.err("`raw` exceeds the 240-octet EIR limit"));
+    }
+
+    let mut offset = 0;
+    while offset < raw.len() {
+        let length = usize::from(raw[offset]);
+        if length == 0 {
+            break;
+        }
+        let end = offset
+            .checked_add(length + 1)
+            .ok_or_else(|| ctx.err("EIR record length overflows"))?;
+        if end > raw.len() {
+            return Err(ctx.err("EIR record exceeds `raw`"));
+        }
+        offset = end;
     }
     Ok(())
 }

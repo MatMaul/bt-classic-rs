@@ -53,7 +53,10 @@ bt-classic-test-vectors/
     ├── sbc.jsonl               # capabilities, configurations, frames, PCM
     ├── msbc.jsonl              # mSBC frame encoding and H2 packet decoding
     ├── rtp.jsonl               # RTP headers and A2DP media payloads
-    └── a2dp_sdp.jsonl          # Audio Source/Sink SDP records
+    ├── a2dp_sdp.jsonl          # Audio Source/Sink SDP records
+    ├── eir_encode.jsonl        # local EIR advertisement builder vectors
+    ├── profile_sdp.jsonl       # profile service classes and handle ranges
+    └── profile_uuid.jsonl      # named profile UUID constants
 ```
 
 L2CAP signaling and ERTM codec vectors run as unit tests in the core crate
@@ -64,7 +67,9 @@ from `bt-classic-tests`; the server exchanges run as a unit test in
 `bt-classic-a2dp::avdtp` codecs. SBC vectors run from
 `bt-classic-tests/tests/golden_sbc.rs` against the public `bt-classic-sbc`
 capability, configuration, and decoder APIs. mSBC vectors run from the same test
-file against `MsbcEncoder` and `MsbcDecoder`.
+file against `MsbcEncoder` and `MsbcDecoder`. Local EIR and profile vector
+families run from `bt-classic-tests/tests/profile_infrastructure.rs` against the
+public core APIs, so they stay independent of any profile crate.
 
 ## Vector format
 
@@ -350,6 +355,32 @@ Describes an Audio Source or Audio Sink service record: `role`, `handle`,
 `features`, `profile_version`, `avdtp_psm`, and the `service_class_ids`. The
 test validates the static records in `bt-classic-a2dp::sdp`.
 
+### `eir_encode`
+
+Describes a local EIR advertisement as an ordered `build` array of operations:
+`flags`, `service_uuids16`, `service_uuids32`, `service_uuids128`, `local_name`,
+`shortened_local_name`, `class_of_device`, `tx_power`, `service_data`, and
+`manufacturer_data`. UUID lists take `complete` (default `true`) and `uuids`;
+128-bit UUIDs are written in EIR little-endian wire order. `raw` is the expected
+encoded EIR, and `fec_required` defaults to `false`. The test rebuilds the
+advertisement with `EirAdvertisement` and compares it byte for byte.
+
+### `profile_sdp`
+
+Describes a profile service record's identity and handle allocation: `profile`
+(`hsp`, `hfp`, `avrcp`, `bip`, or `a2dp`), `role`, the inclusive
+`handle_range`, the `service_class_ids`, the `protocols` used by the protocol
+descriptor list, the optional `profile_uuid` and `profile_version`, and the
+16-bit `eir_uuids16` recommended for the local advertisement. Ranges must stay
+within one 16-bit page. Records of the same profile share a range; different
+profiles use disjoint ranges.
+
+### `profile_uuid`
+
+Names a single profile UUID constant (`name`) and its value (`uuid`, a 2- or
+16-octet big-endian hex string). The test checks each entry against
+`bt_classic_core::sdp::well_known`.
+
 ## Adding or updating vectors
 
 1. Add or edit the declarative entry in JSONL files.
@@ -358,7 +389,7 @@ test validates the static records in `bt-classic-a2dp::sdp`.
 
    ```sh
    cargo test -p bt-classic-test-vectors
-   cargo test -p bt-classic-tests --test golden_hci --test golden_eir --test golden_l2cap --test golden_sdp --test golden_avdtp --test golden_sbc --test golden_a2dp
+   cargo test -p bt-classic-tests --test golden_hci --test golden_eir --test golden_l2cap --test golden_sdp --test golden_avdtp --test golden_sbc --test golden_a2dp --test profile_infrastructure
    cargo test -p bt-classic-core --lib
    cargo test -p bt-classic-a2dp --lib
    cargo test -p bt-classic-sbc --lib --test codec --test ffmpeg

@@ -1,13 +1,21 @@
-//! Extended Inquiry Response (EIR) parsing.
+//! Extended Inquiry Response (EIR) parsing and construction.
 //!
 //! EIR data is a sequence of length-type-value records. Parsing is
 //! allocation-free and bounds-checked: a record that claims more bytes than
 //! remain terminates iteration, and truncated records are skipped. Unknown
 //! record types are exposed through [`Eir::records`] and otherwise ignored.
+//!
+//! [`EirAdvertisement`] builds the local EIR written with `Write Extended
+//! Inquiry Response`. It owns a fixed 240-octet buffer and rejects records that
+//! do not fit or that would exceed the one-octet record length.
 
+use core::fmt;
 use core::iter::FusedIterator;
 
 use crate::addr::ClassOfDevice;
+use crate::error::Error;
+
+use super::MAX_EIR_LEN;
 
 /// EIR data type: flags.
 pub const EIR_FLAGS: u8 = 0x01;
@@ -35,6 +43,217 @@ pub const EIR_CLASS_OF_DEVICE: u8 = 0x0d;
 pub const EIR_SERVICE_DATA: u8 = 0x16;
 /// EIR data type: manufacturer-specific data.
 pub const EIR_MANUFACTURER_DATA: u8 = 0xff;
+
+/// A local Extended Inquiry Response advertisement.
+///
+/// The advertisement is a fixed-size buffer so it can live in [`StackConfig`].
+/// Build it with the `add_*` methods, which append length-type-value records and
+/// return [`Error::BufferTooSmall`] rather than truncating. The EIR wire format
+/// allows at most 240 octets of records.
+///
+/// [`StackConfig`]: crate::StackConfig
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct EirAdvertisement {
+    data: [u8; MAX_EIR_LEN],
+    len: u8,
+    fec_required: bool,
+}
+
+impl EirAdvertisement {
+    /// Creates an empty advertisement.
+    pub const fn new() -> Self {
+        Self {
+            data: [0; MAX_EIR_LEN],
+            len: 0,
+            fec_required: false,
+        }
+    }
+
+    /// Returns whether the controller should transmit with FEC required.
+    pub const fn fec_required(&self) -> bool {
+        self.fec_required
+    }
+
+    /// Sets whether the controller should require FEC.
+    pub fn set_fec_required(&mut self, required: bool) {
+        self.fec_required = required;
+    }
+
+    /// Returns the encoded record length in octets.
+    pub const fn len(&self) -> usize {
+        self.len as usize
+    }
+
+    /// Returns whether the advertisement contains no records.
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Returns the encoded EIR bytes.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.data[..usize::from(self.len)]
+    }
+
+    /// Removes every record. The FEC setting is preserved.
+    pub fn clear(&mut self) {
+        self.len = 0;
+    }
+
+    /// Appends an arbitrary length-type-value record.
+    ///
+    /// The `data` slice is the record payload; the data-type octet is supplied
+    /// separately. A record whose payload exceeds 254 octets, or that does not
+    /// fit in the remaining EIR space, is rejected.
+    pub fn add_record(&mut self, data_type: u8, data: &[u8]) -> Result<(), Error> {
+        let record_len = data.len().checked_add(1).ok_or(Error::InvalidParameter)?;
+        if record_len > usize::from(u8::MAX) {
+            return Err(Error::InvalidParameter);
+        }
+        let start = usize::from(self.len);
+        let end = start
+            .checked_add(record_len + 1)
+            .ok_or(Error::InvalidParameter)?;
+        if end > MAX_EIR_LEN {
+            return Err(Error::BufferTooSmall);
+        }
+
+        self.data[start] = record_len as u8;
+        self.data[start + 1] = data_type;
+        self.data[start + 2..end].copy_from_slice(data);
+        self.len = end as u8;
+        Ok(())
+    }
+
+    /// Appends a flags record.
+    pub fn add_flags(&mut self, flags: u8) -> Result<(), Error> {
+        self.add_record(EIR_FLAGS, &[flags])
+    }
+
+    /// Appends a 16-bit service UUID list.
+    ///
+    /// Set `complete` when the list contains every 16-bit service UUID the
+    /// device advertises, or clear it for an incomplete list.
+    pub fn add_service_uuids16(&mut self, complete: bool, uuids: &[u16]) -> Result<(), Error> {
+        let payload_len = uuids.len().checked_mul(2).ok_or(Error::InvalidParameter)?;
+        let mut bytes = [0u8; MAX_EIR_LEN];
+        let bytes = bytes.get_mut(..payload_len).ok_or(Error::BufferTooSmall)?;
+        for (index, uuid) in uuids.iter().enumerate() {
+            bytes[index * 2..index * 2 + 2].copy_from_slice(&uuid.to_le_bytes());
+        }
+        self.add_record(
+            if complete {
+                EIR_UUID16_COMPLETE
+            } else {
+                EIR_UUID16_INCOMPLETE
+            },
+            bytes,
+        )
+    }
+
+    /// Appends a 32-bit service UUID list.
+    pub fn add_service_uuids32(&mut self, complete: bool, uuids: &[u32]) -> Result<(), Error> {
+        let payload_len = uuids.len().checked_mul(4).ok_or(Error::InvalidParameter)?;
+        let mut bytes = [0u8; MAX_EIR_LEN];
+        let bytes = bytes.get_mut(..payload_len).ok_or(Error::BufferTooSmall)?;
+        for (index, uuid) in uuids.iter().enumerate() {
+            bytes[index * 4..index * 4 + 4].copy_from_slice(&uuid.to_le_bytes());
+        }
+        self.add_record(
+            if complete {
+                EIR_UUID32_COMPLETE
+            } else {
+                EIR_UUID32_INCOMPLETE
+            },
+            bytes,
+        )
+    }
+
+    /// Appends a 128-bit service UUID list in EIR wire order (little-endian).
+    ///
+    /// Use [`crate::sdp::Uuid::to_le_128`] to convert a canonical UUID.
+    pub fn add_service_uuids128(
+        &mut self,
+        complete: bool,
+        uuids: &[[u8; 16]],
+    ) -> Result<(), Error> {
+        let payload_len = uuids.len().checked_mul(16).ok_or(Error::InvalidParameter)?;
+        let mut bytes = [0u8; MAX_EIR_LEN];
+        let bytes = bytes.get_mut(..payload_len).ok_or(Error::BufferTooSmall)?;
+        for (index, uuid) in uuids.iter().enumerate() {
+            bytes[index * 16..index * 16 + 16].copy_from_slice(uuid);
+        }
+        self.add_record(
+            if complete {
+                EIR_UUID128_COMPLETE
+            } else {
+                EIR_UUID128_INCOMPLETE
+            },
+            bytes,
+        )
+    }
+
+    /// Appends a complete local name record.
+    pub fn add_local_name(&mut self, name: &str) -> Result<(), Error> {
+        self.add_record(EIR_NAME_COMPLETE, name.as_bytes())
+    }
+
+    /// Appends a shortened local name record.
+    pub fn add_shortened_local_name(&mut self, name: &str) -> Result<(), Error> {
+        self.add_record(EIR_NAME_SHORT, name.as_bytes())
+    }
+
+    /// Appends a Class of Device record.
+    pub fn add_class_of_device(&mut self, class_of_device: ClassOfDevice) -> Result<(), Error> {
+        self.add_record(EIR_CLASS_OF_DEVICE, &class_of_device.to_hci_bytes())
+    }
+
+    /// Appends a transmit-power record.
+    pub fn add_tx_power(&mut self, power: i8) -> Result<(), Error> {
+        self.add_record(EIR_TX_POWER, &[power as u8])
+    }
+
+    /// Appends a 16-bit service-data record.
+    pub fn add_service_data(&mut self, uuid: u16, data: &[u8]) -> Result<(), Error> {
+        let payload_len = data.len().checked_add(2).ok_or(Error::InvalidParameter)?;
+        let mut bytes = [0u8; MAX_EIR_LEN];
+        let bytes = bytes.get_mut(..payload_len).ok_or(Error::BufferTooSmall)?;
+        bytes[..2].copy_from_slice(&uuid.to_le_bytes());
+        bytes[2..].copy_from_slice(data);
+        self.add_record(EIR_SERVICE_DATA, bytes)
+    }
+
+    /// Appends a manufacturer-specific data record.
+    pub fn add_manufacturer_data(&mut self, data: &[u8]) -> Result<(), Error> {
+        self.add_record(EIR_MANUFACTURER_DATA, data)
+    }
+}
+
+impl Default for EirAdvertisement {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl fmt::Debug for EirAdvertisement {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EirAdvertisement")
+            .field("fec_required", &self.fec_required)
+            .field("data", &self.as_bytes())
+            .finish()
+    }
+}
+
+#[cfg(feature = "defmt")]
+impl defmt::Format for EirAdvertisement {
+    fn format(&self, f: defmt::Formatter<'_>) {
+        defmt::write!(
+            f,
+            "EirAdvertisement {{ fec_required: {}, data: {=[u8]} }}",
+            self.fec_required,
+            self.as_bytes()
+        )
+    }
+}
 
 /// A single EIR length-type-value record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -427,5 +646,91 @@ mod tests {
         assert_eq!(view.flags(), None);
         assert_eq!(view.local_name(), None);
         assert_eq!(view.service_uuids16().next(), None);
+    }
+
+    #[test]
+    fn advertisement_encodes_records() {
+        let mut advertisement = EirAdvertisement::new();
+        advertisement.add_flags(0x06).unwrap();
+        advertisement
+            .add_service_uuids16(true, &[0x110a, 0x110d])
+            .unwrap();
+        advertisement.add_local_name("Audio Sink").unwrap();
+
+        assert_eq!(
+            advertisement.as_bytes(),
+            &[
+                0x02, 0x01, 0x06, 0x05, 0x03, 0x0a, 0x11, 0x0d, 0x11, 0x0b, 0x09, b'A', b'u', b'd',
+                b'i', b'o', b' ', b'S', b'i', b'n', b'k',
+            ]
+        );
+
+        let view = Eir::new(advertisement.as_bytes());
+        assert_eq!(view.flags(), Some(0x06));
+        assert_eq!(
+            view.service_uuids16().collect::<Vec<_>>(),
+            vec![0x110a, 0x110d]
+        );
+        assert_eq!(view.local_name(), Some(&b"Audio Sink"[..]));
+    }
+
+    #[test]
+    fn advertisement_rejects_overflow() {
+        let mut advertisement = EirAdvertisement::new();
+        let payload = [0u8; 238];
+        advertisement.add_record(0xff, &payload).unwrap();
+        assert_eq!(advertisement.len(), MAX_EIR_LEN);
+        assert_eq!(
+            advertisement.add_record(0xff, &[0]),
+            Err(Error::BufferTooSmall)
+        );
+
+        let mut advertisement = EirAdvertisement::new();
+        assert_eq!(
+            advertisement.add_record(0xff, &[0; 255]),
+            Err(Error::InvalidParameter)
+        );
+
+        let mut advertisement = EirAdvertisement::new();
+        let uuids = [0u16; 121];
+        assert_eq!(
+            advertisement.add_service_uuids16(true, &uuids),
+            Err(Error::BufferTooSmall)
+        );
+    }
+
+    #[test]
+    fn advertisement_clears_without_changing_fec() {
+        let mut advertisement = EirAdvertisement::new();
+        advertisement.set_fec_required(true);
+        advertisement.add_tx_power(-12).unwrap();
+        advertisement.clear();
+        assert!(advertisement.is_empty());
+        assert!(advertisement.fec_required());
+    }
+
+    #[test]
+    fn advertisement_encodes_wide_uuids_and_data() {
+        let mut advertisement = EirAdvertisement::new();
+        advertisement
+            .add_service_uuids32(false, &[1, 0x1122_3344])
+            .unwrap();
+        advertisement
+            .add_service_uuids128(true, &[[0x11; 16]])
+            .unwrap();
+        advertisement.add_service_data(0x180f, &[0xaa]).unwrap();
+        advertisement.add_manufacturer_data(&[0x4c, 0x00]).unwrap();
+
+        let view = Eir::new(advertisement.as_bytes());
+        assert_eq!(
+            view.service_uuids32().collect::<Vec<_>>(),
+            vec![1, 0x1122_3344]
+        );
+        assert_eq!(
+            view.service_uuids128().collect::<Vec<_>>(),
+            vec![[0x11; 16]]
+        );
+        assert_eq!(view.service_data(), Some((0x180f, &[0xaa][..])));
+        assert_eq!(view.manufacturer_data(), Some(&[0x4c, 0x00][..]));
     }
 }

@@ -9,7 +9,7 @@ use std::collections::{BTreeSet, HashSet};
 use bt_classic_test_vectors::{
     AvdtpDecodeOutcome, AvdtpMediaType, AvdtpMessageType, AvdtpPacketType, AvdtpSepType, BcName,
     EventOutcome, L2capConfigOutcome, L2capDecodeOutcome, L2capFrameControl, L2capFrameOutcome,
-    L2capSar, PbName, load,
+    L2capSar, PbName, ProfileKind, load,
 };
 
 #[test]
@@ -40,6 +40,9 @@ fn embedded_corpus_loads() {
     assert!(!corpus.rtp_headers.is_empty());
     assert!(!corpus.rtp_decode.is_empty());
     assert!(!corpus.a2dp_sdp.is_empty());
+    assert!(!corpus.eir_encode.is_empty());
+    assert!(!corpus.profile_sdp.is_empty());
+    assert!(!corpus.profile_uuids.is_empty());
 }
 
 #[test]
@@ -142,6 +145,18 @@ fn every_vector_records_provenance() {
         assert!(!vector.description.trim().is_empty(), "{}", vector.id);
     }
     for vector in &corpus.a2dp_sdp {
+        assert!(!vector.source.trim().is_empty(), "{}", vector.id);
+        assert!(!vector.description.trim().is_empty(), "{}", vector.id);
+    }
+    for vector in &corpus.eir_encode {
+        assert!(!vector.source.trim().is_empty(), "{}", vector.id);
+        assert!(!vector.description.trim().is_empty(), "{}", vector.id);
+    }
+    for vector in &corpus.profile_sdp {
+        assert!(!vector.source.trim().is_empty(), "{}", vector.id);
+        assert!(!vector.description.trim().is_empty(), "{}", vector.id);
+    }
+    for vector in &corpus.profile_uuids {
         assert!(!vector.source.trim().is_empty(), "{}", vector.id);
         assert!(!vector.description.trim().is_empty(), "{}", vector.id);
     }
@@ -287,6 +302,59 @@ fn l2cap_frame_vectors_cover_every_frame_type_sar_and_outcome() {
             .any(|vector| matches!(&vector.outcome, L2capFrameOutcome::BadFcs))
     );
     assert!(corpus.l2cap_frames.iter().any(|vector| !vector.fcs));
+}
+
+#[test]
+fn profile_vectors_are_consistent() {
+    let corpus = load().expect("embedded corpus must validate");
+
+    let mut names = BTreeSet::new();
+    for vector in &corpus.profile_uuids {
+        assert!(
+            names.insert(vector.name.as_str()),
+            "duplicate {}",
+            vector.name
+        );
+    }
+
+    let mut ranges: Vec<(ProfileKind, u32, u32)> = Vec::new();
+    for vector in &corpus.profile_sdp {
+        let (start, end) = vector.handle_range;
+        assert!(start <= end, "{}", vector.id);
+        assert_eq!(start >> 16, end >> 16, "{}", vector.id);
+        for (profile, other_start, other_end) in &ranges {
+            if *profile == vector.profile {
+                assert_eq!(
+                    (*other_start, *other_end),
+                    (start, end),
+                    "{} uses a different range than another record of its profile",
+                    vector.id
+                );
+                continue;
+            }
+            assert!(
+                end < *other_start || start > *other_end,
+                "{} overlaps another profile's range",
+                vector.id
+            );
+        }
+        ranges.push((vector.profile, start, end));
+
+        if let Some(uuid) = vector.profile_uuid {
+            assert!(
+                vector.service_class_ids.contains(&uuid),
+                "{} is missing its profile UUID",
+                vector.id
+            );
+        }
+        for uuid in &vector.eir_uuids16 {
+            assert!(
+                vector.service_class_ids.contains(uuid),
+                "{} advertises {uuid:#06x} in EIR but not in SDP",
+                vector.id
+            );
+        }
+    }
 }
 
 #[test]

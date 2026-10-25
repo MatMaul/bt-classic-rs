@@ -87,6 +87,10 @@ fn command_from(vector: &bt_classic_test_vectors::HciCommandVector) -> Command {
         "WriteClassOfDevice" => {
             Command::WriteClassOfDevice(ClassOfDevice::new(vector.arg_u32("class_of_device")))
         }
+        "WriteExtendedInquiryResponse" => Command::WriteExtendedInquiryResponse {
+            fec_required: vector.arg_bool("fec_required"),
+            data: vector.arg_array::<240>("data"),
+        },
         "WriteScanEnable" => Command::WriteScanEnable(scan_enable(vector.arg_u8("scan_enable"))),
         "WritePageTimeout" => Command::WritePageTimeout(vector.arg_u16("timeout")),
         "WriteConnectionAcceptTimeout" => {

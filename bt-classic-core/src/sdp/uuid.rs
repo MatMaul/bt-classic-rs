@@ -43,6 +43,19 @@ impl Uuid {
         value
     }
 
+    /// Expands the UUID to its 128-bit little-endian representation, as used in
+    /// EIR service-UUID lists.
+    pub const fn to_le_128(self) -> [u8; 16] {
+        let value = self.to_128();
+        let mut reversed = [0u8; 16];
+        let mut index = 0;
+        while index < 16 {
+            reversed[index] = value[15 - index];
+            index += 1;
+        }
+        reversed
+    }
+
     /// Returns the 16-bit alias when the UUID has the Bluetooth base prefix.
     pub const fn as_u16(self) -> Option<u16> {
         match self {
@@ -131,24 +144,49 @@ pub mod well_known {
     pub const RFCOMM: Uuid = Uuid::Uuid16(0x0003);
     /// OBEX protocol.
     pub const OBEX: Uuid = Uuid::Uuid16(0x0008);
+    /// AVCTP protocol.
+    pub const AVCTP: Uuid = Uuid::Uuid16(0x0017);
+    /// AVDTP protocol.
+    pub const AVDTP: Uuid = Uuid::Uuid16(0x0019);
     /// L2CAP protocol.
     pub const L2CAP: Uuid = Uuid::Uuid16(0x0100);
     /// Serial Port profile.
     pub const SERIAL_PORT: Uuid = Uuid::Uuid16(0x1101);
     /// Dial-up Networking profile.
     pub const DIAL_UP_NETWORKING: Uuid = Uuid::Uuid16(0x1103);
+    /// Headset Profile (HSP) headset role.
+    pub const HEADSET: Uuid = Uuid::Uuid16(0x1108);
     /// Advanced Audio Distribution Source.
     pub const A2DP_SOURCE: Uuid = Uuid::Uuid16(0x110a);
     /// Advanced Audio Distribution Sink.
     pub const A2DP_SINK: Uuid = Uuid::Uuid16(0x110b);
     /// A/V Remote Control Target.
     pub const AVRCP_TARGET: Uuid = Uuid::Uuid16(0x110c);
+    /// Advanced Audio Distribution profile.
+    pub const ADVANCED_AUDIO_DISTRIBUTION: Uuid = Uuid::Uuid16(0x110d);
     /// A/V Remote Control.
     pub const AVRCP: Uuid = Uuid::Uuid16(0x110e);
+    /// A/V Remote Control Controller.
+    pub const AVRCP_CONTROLLER: Uuid = Uuid::Uuid16(0x110f);
+    /// Headset Profile (HSP) audio gateway role.
+    pub const HEADSET_AUDIO_GATEWAY: Uuid = Uuid::Uuid16(0x1112);
+    /// Basic Imaging Profile (BIP).
+    pub const BASIC_IMAGING: Uuid = Uuid::Uuid16(0x111a);
+    /// BIP imaging responder role.
+    pub const IMAGING_RESPONDER: Uuid = Uuid::Uuid16(0x111b);
+    /// BIP imaging automatic archive role.
+    pub const IMAGING_AUTOMATIC_ARCHIVE: Uuid = Uuid::Uuid16(0x111c);
+    /// BIP imaging referenced objects role.
+    pub const IMAGING_REFERENCED_OBJECTS: Uuid = Uuid::Uuid16(0x111d);
     /// Hands-Free Profile.
     pub const HANDS_FREE: Uuid = Uuid::Uuid16(0x111e);
     /// Hands-Free Audio Gateway.
     pub const HANDS_FREE_AUDIO_GATEWAY: Uuid = Uuid::Uuid16(0x111f);
+    /// AVRCP 1.6 cover-art OBEX target.
+    pub const COVER_ART_OBEX: Uuid = Uuid::Uuid128([
+        0x71, 0x63, 0xdd, 0x54, 0x4a, 0x7e, 0x11, 0xe2, 0xb4, 0x7c, 0x00, 0x50, 0xc2, 0x49, 0x00,
+        0x48,
+    ]);
     /// Human Interface Device service.
     pub const HUMAN_INTERFACE_DEVICE: Uuid = Uuid::Uuid16(0x1124);
     /// PnP Information service.
@@ -182,6 +220,18 @@ mod tests {
         let uuid = Uuid::Uuid32(0x0000_1101);
         assert_eq!(uuid.to_128()[0..4], [0x00, 0x00, 0x11, 0x01]);
         assert!(uuid.matches(Uuid::Uuid16(0x1101)));
+    }
+
+    #[test]
+    fn little_endian_expansion_is_reversed() {
+        let uuid = Uuid::Uuid16(0x110a);
+        assert_eq!(
+            uuid.to_le_128(),
+            [
+                0xfb, 0x34, 0x9b, 0x5f, 0x80, 0x00, 0x00, 0x80, 0x00, 0x10, 0x00, 0x00, 0x0a, 0x11,
+                0x00, 0x00,
+            ]
+        );
     }
 
     #[test]

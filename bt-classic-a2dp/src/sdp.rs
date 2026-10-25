@@ -32,7 +32,9 @@
 //! Audio minor class; for a sink use the same classes plus the Audio service
 //! bit. The recommended 16-bit EIR service UUIDs are `0x110A` (Audio Source)
 //! or `0x110B` (Audio Sink), together with `0x110D` (Advanced Audio
-//! Distribution). Set these through the core GAP configuration APIs.
+//! Distribution). Add them to an [`bt_classic_core::EirAdvertisement`] and set it
+//! through [`bt_classic_core::StackConfig::eir`] or
+//! [`bt_classic_core::Stack::set_eir`].
 
 use bt_classic_core::{
     Attribute, AttributeList, ServiceRecord, Uuid, Value,

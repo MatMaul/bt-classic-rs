@@ -42,7 +42,10 @@
         "rtp_header_encode",
         "rtp_media_packet",
         "rtp_header_decode",
-        "a2dp_sdp"
+        "a2dp_sdp",
+        "eir_encode",
+        "profile_sdp",
+        "profile_uuid"
       ]
     },
     "source": {
@@ -709,6 +712,101 @@
             "type": "array",
             "items": { "$ref": "#/$defs/numberOrHex" }
           }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "kind": { "const": "eir_encode" } },
+        "required": ["kind"]
+      },
+      "then": {
+        "required": ["build", "raw"],
+        "properties": {
+          "fec_required": { "type": "boolean" },
+          "build": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["op"],
+              "properties": {
+                "op": {
+                  "enum": [
+                    "flags",
+                    "service_uuids16",
+                    "service_uuids32",
+                    "service_uuids128",
+                    "local_name",
+                    "shortened_local_name",
+                    "class_of_device",
+                    "tx_power",
+                    "service_data",
+                    "manufacturer_data"
+                  ]
+                },
+                "complete": { "type": "boolean" },
+                "value": {},
+                "uuid": { "$ref": "#/$defs/numberOrHex" },
+                "uuids": { "type": "array" },
+                "data": { "$ref": "#/$defs/hexBytes" }
+              }
+            }
+          },
+          "raw": { "$ref": "#/$defs/hexBytes" }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "kind": { "const": "profile_sdp" } },
+        "required": ["kind"]
+      },
+      "then": {
+        "required": [
+          "profile",
+          "role",
+          "handle_range",
+          "service_class_ids",
+          "protocols"
+        ],
+        "properties": {
+          "profile": { "enum": ["hsp", "hfp", "avrcp", "bip", "a2dp"] },
+          "role": { "type": "string", "minLength": 1 },
+          "handle_range": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "items": { "$ref": "#/$defs/numberOrHex" }
+          },
+          "service_class_ids": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "$ref": "#/$defs/numberOrHex" }
+          },
+          "protocols": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "$ref": "#/$defs/numberOrHex" }
+          },
+          "profile_uuid": { "$ref": "#/$defs/numberOrHex" },
+          "profile_version": { "$ref": "#/$defs/numberOrHex" },
+          "eir_uuids16": {
+            "type": "array",
+            "items": { "$ref": "#/$defs/numberOrHex" }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "kind": { "const": "profile_uuid" } },
+        "required": ["kind"]
+      },
+      "then": {
+        "required": ["name", "uuid"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "uuid": { "$ref": "#/$defs/hexBytes" }
         }
       }
     }

@@ -40,6 +40,7 @@ pub mod op {
     pub const WRITE_VOICE_SETTING: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x0026);
     pub const SET_CONTROLLER_TO_HOST_FLOW_CONTROL: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x0031);
     pub const HOST_BUFFER_SIZE: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x0033);
+    pub const WRITE_EXTENDED_INQUIRY_RESPONSE: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x0052);
     pub const WRITE_SIMPLE_PAIRING_MODE: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x0056);
     pub const SET_EVENT_MASK_PAGE_2: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x0063);
     pub const WRITE_SECURE_CONNECTIONS_HOST_SUPPORT: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x007a);
@@ -284,6 +285,7 @@ mod tests {
         assert_eq!(op::INQUIRY, 0x0401);
         assert_eq!(op::CREATE_CONNECTION, 0x0405);
         assert_eq!(op::WRITE_SCAN_ENABLE, 0x0c1a);
+        assert_eq!(op::WRITE_EXTENDED_INQUIRY_RESPONSE, 0x0c52);
     }
 
     #[test]

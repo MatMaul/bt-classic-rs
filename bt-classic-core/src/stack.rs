@@ -9,9 +9,9 @@ use crate::addr::{
 use crate::error::Error;
 use crate::event::Event;
 use crate::gap::{
-    AUTH_REQUIREMENT_MITM, ConnectionInfo, DeviceInfo, DisconnectReason, Eir, InquiryParams,
-    MAX_EIR_LEN, RejectReason, RemoteVersion, ScanEnable, SecurityConfig, SecurityRequirements,
-    SecurityState,
+    AUTH_REQUIREMENT_MITM, ConnectionInfo, DeviceInfo, DisconnectReason, Eir, EirAdvertisement,
+    InquiryParams, MAX_EIR_LEN, RejectReason, RemoteVersion, ScanEnable, SecurityConfig,
+    SecurityRequirements, SecurityState,
     state::{
         Connection, GapState, InquiryState, LinkInfoStage, PendingConnect, PendingIncoming,
         PendingRemoteName, PendingSecurityRequest, SecurityProcedure, SecurityRequestKind,
@@ -62,6 +62,11 @@ pub struct StackConfig {
     pub local_name: String<248>,
     /// Local Class of Device.
     pub class_of_device: ClassOfDevice,
+    /// Local Extended Inquiry Response written during initialization.
+    ///
+    /// When `None`, the controller keeps its default (empty) EIR. SDP discovery
+    /// remains the authoritative service-discovery path either way.
+    pub eir: Option<EirAdvertisement>,
     /// Inquiry/page scan enable setting.
     pub scan_enable: ScanEnable,
     /// Page timeout in baseband slots (0.625 ms units).
@@ -123,6 +128,7 @@ impl Default for StackConfig {
         Self {
             local_name,
             class_of_device: ClassOfDevice::UNSPECIFIED,
+            eir: None,
             scan_enable: ScanEnable::None,
             page_timeout: 0x2000,
             connection_accept_timeout: 0x1fa0,
@@ -167,6 +173,8 @@ pub enum InitStage {
     WriteLocalName,
     /// `Write Class of Device`
     WriteClassOfDevice,
+    /// `Write Extended Inquiry Response`
+    WriteExtendedInquiryResponse,
     /// `Write Scan Enable`
     WriteScanEnable,
     /// `Write Page Timeout`
@@ -200,7 +208,8 @@ impl InitStage {
             Self::SetEventMask => Self::SetEventMaskPage2,
             Self::SetEventMaskPage2 => Self::WriteLocalName,
             Self::WriteLocalName => Self::WriteClassOfDevice,
-            Self::WriteClassOfDevice => Self::WriteScanEnable,
+            Self::WriteClassOfDevice => Self::WriteExtendedInquiryResponse,
+            Self::WriteExtendedInquiryResponse => Self::WriteScanEnable,
             Self::WriteScanEnable => Self::WritePageTimeout,
             Self::WritePageTimeout => Self::WriteConnectionAcceptTimeout,
             Self::WriteConnectionAcceptTimeout => Self::WriteSimplePairingMode,
@@ -222,6 +231,7 @@ impl InitStage {
                 | Self::WriteAuthenticationEnable
                 | Self::SetControllerToHostFlowControl
                 | Self::HostBufferSize
+                | Self::WriteExtendedInquiryResponse
                 | Self::WriteVoiceSetting
         )
     }
@@ -1720,6 +1730,32 @@ impl<
             Command::WriteClassOfDevice(class_of_device),
         )?;
         self.config.class_of_device = class_of_device;
+        Ok(())
+    }
+
+    /// Returns the configured local Extended Inquiry Response.
+    pub const fn eir(&self) -> Option<&EirAdvertisement> {
+        self.config.eir.as_ref()
+    }
+
+    /// Updates the local Extended Inquiry Response and queues
+    /// `Write Extended Inquiry Response`.
+    ///
+    /// Local EIR advertisement is optional; SDP discovery remains the supported
+    /// service-discovery path when the controller does not support the command.
+    pub fn set_eir(&mut self, eir: EirAdvertisement) -> Result<(), Error> {
+        self.require_ready()?;
+        let mut data = [0u8; MAX_EIR_LEN];
+        let bytes = eir.as_bytes();
+        data[..bytes.len()].copy_from_slice(bytes);
+        self.enqueue_command(
+            CommandContext::GapConfig(ConfigKind::ExtendedInquiryResponse),
+            Command::WriteExtendedInquiryResponse {
+                fec_required: eir.fec_required(),
+                data,
+            },
+        )?;
+        self.config.eir = Some(eir);
         Ok(())
     }
 
@@ -3765,6 +3801,7 @@ impl<
                 self.config.security.secure_connections && lmp_version >= 0x07
             }
             InitStage::WriteAuthenticationEnable => self.config.security.authentication,
+            InitStage::WriteExtendedInquiryResponse => self.config.eir.is_some(),
             InitStage::SetControllerToHostFlowControl | InitStage::HostBufferSize => {
                 self.config.controller_to_host_flow_control
             }
@@ -3785,6 +3822,16 @@ impl<
             InitStage::WriteLocalName => Command::WriteLocalName(self.config.local_name.clone()),
             InitStage::WriteClassOfDevice => {
                 Command::WriteClassOfDevice(self.config.class_of_device)
+            }
+            InitStage::WriteExtendedInquiryResponse => {
+                let eir = self.config.eir?;
+                let mut data = [0u8; MAX_EIR_LEN];
+                let bytes = eir.as_bytes();
+                data[..bytes.len()].copy_from_slice(bytes);
+                Command::WriteExtendedInquiryResponse {
+                    fec_required: eir.fec_required(),
+                    data,
+                }
             }
             InitStage::WriteScanEnable => Command::WriteScanEnable(self.config.scan_enable),
             InitStage::WritePageTimeout => Command::WritePageTimeout(self.config.page_timeout),
@@ -3999,6 +4046,7 @@ enum CommandContext {
 enum ConfigKind {
     LocalName,
     ClassOfDevice,
+    ExtendedInquiryResponse,
     ScanEnable,
     PageTimeout,
     ConnectionAcceptTimeout,

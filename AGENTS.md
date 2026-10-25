@@ -59,11 +59,16 @@ Implemented:
   bounded event queues.
 - GAP discovery, names, ACL connections, link information, roles, SSP/legacy
   pairing, authentication, and encryption.
+- Local EIR construction and advertisement (`Write Extended Inquiry Response`),
+  including `EirAdvertisement`, `StackConfig::eir`, and `Stack::set_eir`.
 - L2CAP basic mode and ERTM, including multi-channel-per-PSM support, FCS,
   retransmission/reliability, and per-channel cleanup.
 - SCO/eSCO synchronous audio: setup, accept/reject, enhanced eSCO parameters,
   voice settings, bounded per-link TX/RX buffers, and SCO packet credits.
 - SDP server/client with static records and continuation.
+- Profile SDP UUID constants (HSP, HFP, AVRCP, AVCTP, AVDTP, RFCOMM, OBEX, BIP,
+  and AVRCP cover art), const record constructors, the `sdp_records!`
+  composition macro, and documented per-profile record-handle ranges.
 - A2DP/AVDTP/SBC/RTP source and sink, delay reporting, and live Bumble/BTstack/Zephyr
   interoperability. The Zephyr peer covers streams and source-driven lifecycle
   in both directions, plus multi-endpoint discovery, injected media, RTP header
@@ -79,12 +84,12 @@ Not implemented yet:
 - HFP.
 - AVCTP/AVRCP through 1.6, including cover art over OBEX/BIP.
 - HIDP host/device (keyboards, mice, gamepads, and other HID devices).
-- Local EIR advertisement (`Write Extended Inquiry Response`).
-- Dynamic SDP record registration and multi-profile record composition.
+- Dynamic SDP record registration (static multi-profile composition is
+  implemented).
 - Remaining classic profiles: SPP, PAN/BNEP, OPP/FTP/PBAP/MAP/SYNC, DUN, SAP, and Device ID/PnP.
 
-Next work: M2 (profile infrastructure) and M3 (RFCOMM). AVRCP (M6) and HID
-(M7) can proceed after M2 in parallel with the RFCOMM track.
+Next work: M3 (RFCOMM). AVRCP (M6) and HID (M7) can proceed in parallel with
+the RFCOMM track now that the profile infrastructure is in place.
 
 ## Where things live
 
@@ -94,12 +99,14 @@ Core:
   connection state, and application events.
 - `bt-classic-core/src/hci/` — `cmd.rs` typed commands, `event.rs` parsing,
   `acl.rs` ACL headers, `codes.rs` opcodes/event codes/status.
-- `bt-classic-core/src/gap/` — local config, EIR, security, connection state.
+- `bt-classic-core/src/gap/` — local config, EIR parsing and the
+  `EirAdvertisement` builder, security, connection state.
 - `bt-classic-core/src/l2cap/` — public types, signaling, ERTM codec, and
   reliability state.
 - `bt-classic-core/src/sco.rs` — SCO/eSCO public types, the bounded link table,
   TX/RX buffers, and packet-credit state.
-- `bt-classic-core/src/sdp/` — elements, PDUs, server, client, UUIDs.
+- `bt-classic-core/src/sdp/` — elements, PDUs, server, client, UUIDs, the
+  `sdp_records!` database composition macro, and record-handle ranges.
 
 Profiles:
 
@@ -113,6 +120,9 @@ Tests:
 
 - `bt-classic-tests/tests/stack_sco.rs` — SCO/eSCO setup, incoming requests,
   packet flow, credits, and teardown.
+- `bt-classic-tests/tests/profile_infrastructure.rs` — EIR builder vectors,
+  profile UUID constants, record-handle ranges, and multi-profile SDP
+  composition.
 - `bt-classic-tests/tests/support/fake_controller.rs` — scripted controller.
 - `bt-classic-tests/tests/support/h4.rs` — H4 framing.
 - `bt-classic-tests/tests/support/interop.rs` — live peer spawning and HCI link.
@@ -204,8 +214,15 @@ BT_INTEROP_PEER=bt-classic-tests/interop/zephyr_peer.py \
 - **RFCOMM:** credit-based flow control inserts a credit octet in UIH frames
   when negotiated. Get this and FCS handling right before building HFP.
 - **SDP composition:** `SdpConfig.server` is one `&'static [ServiceRecord]`.
-  Records from separate profile crates cannot be indexed in a `static`
-  initializer. Add a composition helper or dynamic registration.
+  Combine records from separate profile crates with the `sdp_records!` macro;
+  it expands to a `const` block, so it works in both `static` initializers and
+  function scope. Keep handles inside each profile's documented range. Dynamic
+  registration is not implemented.
+- **Local EIR:** the wire format allows at most 240 octets, including the
+  length and type octets. `EirAdvertisement` rejects records that do not fit and
+  `Write Extended Inquiry Response` zero-pads the payload to 240 octets. The
+  initialization stage is optional, so old controllers that reject the command
+  still reach `Ready`; SDP remains the authoritative discovery path.
 - **AVRCP 1.6 cover art:** it is BIP Image Pull over OBEX/GOEP on a separate
   L2CAP channel discovered through SDP, not an AVCTP PDU. Plan for OBEX
   fragmentation/SRM, image handles, and bounded chunked image transfer.
@@ -260,6 +277,11 @@ were removed once the work landed. In short:
   its A2DP stream/lifecycle tests are also complete. SCO/eSCO synchronous
   transport (M1) is complete: commands, events, the bounded link table, SCO
   flow control, the fake controller, the H4 shim, and golden vectors all landed.
+- Profile infrastructure (M2) is complete: the profile UUID constants, the
+  `sdp_records!` composition macro and const record constructors, local EIR
+  advertisement through `Write Extended Inquiry Response`, the profile and EIR
+  vector families, and the documented record-handle and Class of Device
+  conventions all landed.
 - The remaining A2DP interop items (pinned CI job, hermetic transcript replay,
   optional BlueZ peer, and A2DP parser fuzzing) are tracked under the
   interoperability milestone in `PLAN.md`.
