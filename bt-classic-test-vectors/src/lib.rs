@@ -298,6 +298,16 @@ pub struct EventExpect {
     pub class_of_device: Option<u32>,
     /// HCI link type value.
     pub link_type: Option<u8>,
+    /// Synchronous transmission interval in slots.
+    pub transmission_interval: Option<u8>,
+    /// Synchronous retransmission window in slots.
+    pub retransmission_window: Option<u8>,
+    /// Synchronous receive packet length in octets.
+    pub rx_packet_length: Option<u16>,
+    /// Synchronous transmit packet length in octets.
+    pub tx_packet_length: Option<u16>,
+    /// Synchronous air mode.
+    pub air_mode: Option<u8>,
     /// Whether encryption is enabled.
     pub encryption_enabled: Option<bool>,
     /// Disconnect reason.
@@ -3976,6 +3986,19 @@ impl EventExpect {
                     expect.class_of_device = Some(u32_value(ctx, value, key)?);
                 }
                 "link_type" => expect.link_type = Some(u8_value(ctx, value, key)?),
+                "transmission_interval" => {
+                    expect.transmission_interval = Some(u8_value(ctx, value, key)?);
+                }
+                "retransmission_window" => {
+                    expect.retransmission_window = Some(u8_value(ctx, value, key)?);
+                }
+                "rx_packet_length" => {
+                    expect.rx_packet_length = Some(u16_value(ctx, value, key)?);
+                }
+                "tx_packet_length" => {
+                    expect.tx_packet_length = Some(u16_value(ctx, value, key)?);
+                }
+                "air_mode" => expect.air_mode = Some(u8_value(ctx, value, key)?),
                 "encryption_enabled" => {
                     expect.encryption_enabled = Some(bool_value(ctx, value, key)?);
                 }
@@ -4280,6 +4303,48 @@ fn event_expect_schema(event: &str) -> Option<EventSchema> {
             required: &["address", "class_of_device", "link_type"],
             allowed: &["address", "class_of_device", "link_type"],
         },
+        "SynchronousConnectionComplete" => EventSchema {
+            required: &[
+                "status",
+                "handle",
+                "address",
+                "link_type",
+                "transmission_interval",
+                "retransmission_window",
+                "rx_packet_length",
+                "tx_packet_length",
+                "air_mode",
+            ],
+            allowed: &[
+                "status",
+                "handle",
+                "address",
+                "link_type",
+                "transmission_interval",
+                "retransmission_window",
+                "rx_packet_length",
+                "tx_packet_length",
+                "air_mode",
+            ],
+        },
+        "SynchronousConnectionChanged" => EventSchema {
+            required: &[
+                "status",
+                "handle",
+                "transmission_interval",
+                "retransmission_window",
+                "rx_packet_length",
+                "tx_packet_length",
+            ],
+            allowed: &[
+                "status",
+                "handle",
+                "transmission_interval",
+                "retransmission_window",
+                "rx_packet_length",
+                "tx_packet_length",
+            ],
+        },
         "DisconnectionComplete" => EventSchema {
             required: &["status", "handle", "reason"],
             allowed: &["status", "handle", "reason"],
@@ -4412,6 +4477,41 @@ fn command_argument_keys(command: &str) -> Option<&'static [&'static str]> {
         | "WriteAuthenticationEnable" => &["enabled"],
         "SetControllerToHostFlowControl" => &["mode"],
         "HostBufferSize" => &["acl_mtu", "sco_mtu", "acl_packets", "sco_packets"],
+        "SetupSynchronousConnection" => &[
+            "handle",
+            "transmit_bandwidth",
+            "receive_bandwidth",
+            "max_latency",
+            "voice_setting",
+            "retransmission_effort",
+            "packet_type",
+        ],
+        "AcceptSynchronousConnectionRequest" => &[
+            "address",
+            "transmit_bandwidth",
+            "receive_bandwidth",
+            "max_latency",
+            "voice_setting",
+            "retransmission_effort",
+            "packet_type",
+        ],
+        "RejectSynchronousConnectionRequest" => &["address", "reason"],
+        "EnhancedSetupSynchronousConnection" => &[
+            "handle",
+            "link_type",
+            "packet_type",
+            "voice_setting",
+            "esco_parameters",
+        ],
+        "EnhancedAcceptSynchronousConnectionRequest" => &[
+            "address",
+            "link_type",
+            "packet_type",
+            "voice_setting",
+            "esco_parameters",
+        ],
+        "ReadVoiceSetting" => NO_FIELDS,
+        "WriteVoiceSetting" => &["voice_setting"],
         "Inquiry" => &["lap", "duration", "max_responses"],
         "RemoteNameRequest" => &["address", "page_scan_repetition_mode", "clock_offset"],
         "RemoteNameRequestCancel" | "CreateConnectionCancel" => &["address"],

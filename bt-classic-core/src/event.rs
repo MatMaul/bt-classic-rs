@@ -7,6 +7,7 @@ use crate::addr::{BdAddr, ClassOfDevice, ConnHandle, LinkKey, LinkKeyType, Role}
 use crate::gap::{DeviceInfo, SecurityRequirements};
 use crate::hci::Status;
 use crate::l2cap::{ChannelDirection, ChannelId};
+use crate::sco::ScoLinkType;
 use crate::sdp::{AttributeList, SdpError};
 use crate::stack::InitStage;
 
@@ -82,6 +83,75 @@ pub enum Event<'a> {
         addr: BdAddr,
         /// Disconnect reason.
         reason: Status,
+    },
+    /// A remote device requested a synchronous connection.
+    ///
+    /// Reply with [`crate::Stack::accept_sco`] or
+    /// [`crate::Stack::reject_sco`]. Incoming requests are only reported when
+    /// [`crate::Stack::set_sco_acceptance`] enables them.
+    ScoConnectionRequest {
+        /// Remote address.
+        addr: BdAddr,
+        /// Requested link type.
+        link_type: ScoLinkType,
+    },
+    /// A synchronous link was established.
+    ScoConnected {
+        /// SCO/eSCO connection handle.
+        handle: ConnHandle,
+        /// Owning ACL connection handle.
+        acl_handle: ConnHandle,
+        /// Remote address.
+        addr: BdAddr,
+        /// SCO or eSCO.
+        link_type: ScoLinkType,
+    },
+    /// An outbound or accepted synchronous connection failed.
+    ScoConnectionFailed {
+        /// Remote address.
+        addr: BdAddr,
+        /// Failure status.
+        status: Status,
+    },
+    /// A synchronous link was released.
+    ScoDisconnected {
+        /// SCO/eSCO connection handle.
+        handle: ConnHandle,
+        /// Disconnect reason.
+        reason: Status,
+    },
+    /// A synchronous packet was received.
+    ScoData {
+        /// SCO/eSCO connection handle.
+        handle: ConnHandle,
+        /// HCI received packet status.
+        packet_status: u8,
+        /// Payload bytes, borrowed from the link RX buffer.
+        data: &'a [u8],
+    },
+    /// The synchronous TX queue has room again.
+    ScoTxReady {
+        /// SCO/eSCO connection handle.
+        handle: ConnHandle,
+    },
+    /// A received synchronous packet was dropped because the previous RX
+    /// packet had not been consumed.
+    ScoRxOverrun {
+        /// SCO/eSCO connection handle.
+        handle: ConnHandle,
+    },
+    /// The parameters of a synchronous link changed.
+    ScoConnectionChanged {
+        /// SCO/eSCO connection handle.
+        handle: ConnHandle,
+        /// Transmission interval in slots.
+        transmission_interval: u8,
+        /// Retransmission window in slots.
+        retransmission_window: u8,
+        /// Receive packet length in octets.
+        rx_packet_length: u16,
+        /// Transmit packet length in octets.
+        tx_packet_length: u16,
     },
     /// Controller hardware error.
     HardwareError {
@@ -351,6 +421,65 @@ impl fmt::Debug for Event<'_> {
                 .field("handle", handle)
                 .field("addr", addr)
                 .field("reason", reason)
+                .finish(),
+            Self::ScoConnectionRequest { addr, link_type } => f
+                .debug_struct("ScoConnectionRequest")
+                .field("addr", addr)
+                .field("link_type", link_type)
+                .finish(),
+            Self::ScoConnected {
+                handle,
+                acl_handle,
+                addr,
+                link_type,
+            } => f
+                .debug_struct("ScoConnected")
+                .field("handle", handle)
+                .field("acl_handle", acl_handle)
+                .field("addr", addr)
+                .field("link_type", link_type)
+                .finish(),
+            Self::ScoConnectionFailed { addr, status } => f
+                .debug_struct("ScoConnectionFailed")
+                .field("addr", addr)
+                .field("status", status)
+                .finish(),
+            Self::ScoDisconnected { handle, reason } => f
+                .debug_struct("ScoDisconnected")
+                .field("handle", handle)
+                .field("reason", reason)
+                .finish(),
+            Self::ScoData {
+                handle,
+                packet_status,
+                data,
+            } => f
+                .debug_struct("ScoData")
+                .field("handle", handle)
+                .field("packet_status", packet_status)
+                .field("data", data)
+                .finish(),
+            Self::ScoTxReady { handle } => f
+                .debug_struct("ScoTxReady")
+                .field("handle", handle)
+                .finish(),
+            Self::ScoRxOverrun { handle } => f
+                .debug_struct("ScoRxOverrun")
+                .field("handle", handle)
+                .finish(),
+            Self::ScoConnectionChanged {
+                handle,
+                transmission_interval,
+                retransmission_window,
+                rx_packet_length,
+                tx_packet_length,
+            } => f
+                .debug_struct("ScoConnectionChanged")
+                .field("handle", handle)
+                .field("transmission_interval", transmission_interval)
+                .field("retransmission_window", retransmission_window)
+                .field("rx_packet_length", rx_packet_length)
+                .field("tx_packet_length", tx_packet_length)
                 .finish(),
             Self::HardwareError { code } => {
                 f.debug_struct("HardwareError").field("code", code).finish()

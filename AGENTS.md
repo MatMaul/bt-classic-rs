@@ -61,6 +61,8 @@ Implemented:
   pairing, authentication, and encryption.
 - L2CAP basic mode and ERTM, including multi-channel-per-PSM support, FCS,
   retransmission/reliability, and per-channel cleanup.
+- SCO/eSCO synchronous audio: setup, accept/reject, enhanced eSCO parameters,
+  voice settings, bounded per-link TX/RX buffers, and SCO packet credits.
 - SDP server/client with static records and continuation.
 - A2DP/AVDTP/SBC/RTP source and sink, delay reporting, and live Bumble/BTstack/Zephyr
   interoperability. The Zephyr peer covers streams and source-driven lifecycle
@@ -72,7 +74,6 @@ Implemented:
 
 Not implemented yet:
 
-- SCO/eSCO synchronous audio in the core.
 - RFCOMM.
 - HSP.
 - HFP.
@@ -82,9 +83,8 @@ Not implemented yet:
 - Dynamic SDP record registration and multi-profile record composition.
 - Remaining classic profiles: SPP, PAN/BNEP, OPP/FTP/PBAP/MAP/SYNC, DUN, SAP, and Device ID/PnP.
 
-Next work: M1 (core SCO/eSCO transport) in `PLAN.md`, then M2 (profile
-infrastructure) and M3 (RFCOMM). AVRCP (M6) and HID (M7) can proceed after M2
-in parallel with the SCO/RFCOMM track.
+Next work: M2 (profile infrastructure) and M3 (RFCOMM). AVRCP (M6) and HID
+(M7) can proceed after M2 in parallel with the RFCOMM track.
 
 ## Where things live
 
@@ -97,6 +97,8 @@ Core:
 - `bt-classic-core/src/gap/` — local config, EIR, security, connection state.
 - `bt-classic-core/src/l2cap/` — public types, signaling, ERTM codec, and
   reliability state.
+- `bt-classic-core/src/sco.rs` — SCO/eSCO public types, the bounded link table,
+  TX/RX buffers, and packet-credit state.
 - `bt-classic-core/src/sdp/` — elements, PDUs, server, client, UUIDs.
 
 Profiles:
@@ -109,6 +111,8 @@ Profiles:
 
 Tests:
 
+- `bt-classic-tests/tests/stack_sco.rs` — SCO/eSCO setup, incoming requests,
+  packet flow, credits, and teardown.
 - `bt-classic-tests/tests/support/fake_controller.rs` — scripted controller.
 - `bt-classic-tests/tests/support/h4.rs` — H4 framing.
 - `bt-classic-tests/tests/support/interop.rs` — live peer spawning and HCI link.
@@ -175,16 +179,21 @@ BT_INTEROP_PEER=bt-classic-tests/interop/zephyr_peer.py \
 
 ## Known pitfalls
 
-- **SCO event mask:** the current default `Set Event Mask` value does not
-  enable `Synchronous Connection Complete` (`0x2C`) or
-  `Synchronous Connection Changed` (`0x2D`). Extend the mask when adding SCO.
-- **SCO buffer sizes:** `Read Buffer Size` currently discards the SCO MTU and
-  packet count, and `Host Buffer Size` advertises zero SCO buffers. Both must
-  change for HFP/HSP.
-- **SCO handles:** SCO links have their own HCI handles. Keep a separate
-  bounded SCO table and map it to the owning ACL link.
-- **H4 framing:** synchronous data uses H4 indicator `0x03`, and its HCI header
-  differs from ACL.
+- **SCO buffering:** `SCO_MTU` is a `Stack` const generic that bounds both the
+  per-link TX queue and the RX buffer. `poll_sco` does not fragment, so the
+  caller's output buffer must hold a complete `max_sco_packet()` payload.
+- **One SCO per ACL:** the SCO table is sized like the ACL connection table and
+  each ACL link owns at most one synchronous link. Opening a second one returns
+  `WouldBlock`.
+- **SCO RX lifetime:** a received packet is moved into the link's `delivered`
+  buffer when `Event::ScoData` is produced and is not reused until the next
+  `poll_event` call. Do not queue new ingress while an `ScoData` event is alive.
+- **SCO command timeouts:** a host command timeout frees the in-flight slot but
+  does not restore the controller command credit. A late `Command Status`/`Command Complete`
+  restores it; adapters must keep servicing the transport after a timeout.
+- **H4 framing:** synchronous data uses indicator `0x03`, a 2-byte handle, and
+  a 1-byte length. Controller-to-host packets prefix the payload with the
+  received packet-status octet; host-to-controller packets do not.
 - **mSBC:** it uses 15 blocks, 8 subbands, bitpool 26, 16 kHz mono, plus H2
   framing, CRC, and packet-loss concealment. `Blocks::Fifteen` is mSBC-only and
   stays out of `Blocks::ALL`; the codec is reachable through `Config::msbc()`
@@ -248,7 +257,9 @@ were removed once the work landed. In short:
 - The core HCI/L2CAP/GAP/SDP stack, ERTM, the A2DP/AVDTP/SBC/RTP stack, the
   mSBC codec and H2 framing, the golden-vector corpus, and the Bumble/BTstack
   A2DP interop harness are complete. The Zephyr `native_sim/native/64` peer and
-  its A2DP stream/lifecycle tests are also complete.
+  its A2DP stream/lifecycle tests are also complete. SCO/eSCO synchronous
+  transport (M1) is complete: commands, events, the bounded link table, SCO
+  flow control, the fake controller, the H4 shim, and golden vectors all landed.
 - The remaining A2DP interop items (pinned CI job, hermetic transcript replay,
   optional BlueZ peer, and A2DP parser fuzzing) are tracked under the
   interoperability milestone in `PLAN.md`.

@@ -49,12 +49,14 @@ The core produces:
 - Application events: `Event<'_>`
 - Timer state: `next_deadline() -> Option<Instant>`
 
-The planned synchronous-audio extension adds HCI SCO/eSCO data
-`(handle, packet_status, data)`, `ScoTx` output, and SCO buffer credits.
+The core exchanges SCO/eSCO data as HCI synchronous packets:
+`handle_sco_data(now, handle, packet_status, data)` on ingress and
+`poll_sco(out)` on egress. `ScoTx` is data-only because synchronous packets
+have no packet-boundary flag. SCO credits come from `Read Buffer Size` and are
+returned through `Number Of Completed Packets`.
 
-Actions returned by `poll_command` and `poll_acl` (and, once available,
-`poll_sco`) must be delivered to the controller before polling again. The
-caller should drain events promptly.
+Actions returned by `poll_command`, `poll_acl`, and `poll_sco` must be delivered
+to the controller before polling again. The caller should drain events promptly.
 
 ## Minimal usage sketch
 
@@ -80,6 +82,11 @@ loop {
         controller.send_acl(tx.handle, tx.pb, tx.data);
     }
 
+    let mut sco = [0u8; 64];
+    while let Some(tx) = stack.poll_sco(&mut sco) {
+        controller.send_sco(tx.handle, tx.data);
+    }
+
     // 2. Deliver application events.
     while let Some(event) = stack.poll_event() {
         match event {
@@ -97,6 +104,15 @@ loop {
         }
         Input::Acl { handle, pb, data } => {
             stack.handle_acl_data(now, handle, pb, data).unwrap();
+        }
+        Input::Sco {
+            handle,
+            packet_status,
+            data,
+        } => {
+            stack
+                .handle_sco_data(now, handle, packet_status, data)
+                .unwrap();
         }
         Input::Timeout => stack.handle_timeout(now),
         Input::None => {}
@@ -123,8 +139,8 @@ Implemented:
 
 - **Core** — HCI command/event codec, initialization and command scheduling,
   ACL flow control, GAP discovery/connection/security, L2CAP basic mode and
-  ERTM (including multiple channels per PSM), and an SDP server/client with
-  continuation.
+  ERTM (including multiple channels per PSM), SCO/eSCO synchronous audio, and
+  an SDP server/client with continuation.
 - **A2DP** — AVDTP signaling and stream endpoints, RTP framing, Audio
   Source/Sink SDP records, SBC source/sink facades, bounded PCM rings,
   pacing, delay reporting, and RTP loss/reorder validation.
@@ -136,7 +152,6 @@ Implemented:
 
 Planned:
 
-- Core SCO/eSCO synchronous audio transport.
 - RFCOMM, HSP, and HFP.
 - AVCTP and AVRCP through version 1.6, including cover art over OBEX/BIP.
 - HID host/device (keyboards, mice, gamepads, and other HIDP devices).
@@ -160,6 +175,7 @@ cargo fmt --all -- --check
 cargo test --workspace --all-features
 cargo test -p bt-classic-test-vectors
 cargo test -p bt-classic-tests --test golden_hci --test golden_eir
+cargo test -p bt-classic-tests --test stack_sco
 cargo test -p bt-classic-tests --test golden_avdtp --test stack_avdtp --test golden_sbc
 cargo test -p bt-classic-tests --test golden_a2dp --test stack_a2dp
 cargo test -p bt-classic-sbc --all-targets

@@ -1,0 +1,597 @@
+//! Synchronous audio (SCO/eSCO) value types and bounded link state.
+//!
+//! The stack owns the HCI-side synchronous transport: command scheduling,
+//! the bounded link table, packet credits, and the TX/RX buffers. Audio codecs
+//! (CVSD in the controller, mSBC in the host) and PCM pacing belong to the
+//! profile crates.
+
+use core::fmt;
+
+use heapless::{Deque, Vec};
+
+use crate::addr::{BdAddr, ConnHandle};
+use crate::time::Instant;
+
+/// The HCI link type value for an SCO link.
+pub const SCO_LINK_TYPE: u8 = 0x00;
+
+/// The HCI link type value for an eSCO link.
+pub const ESCO_LINK_TYPE: u8 = 0x02;
+
+/// The kind of synchronous link to establish.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum ScoLinkType {
+    /// SCO (Synchronous Connection Oriented).
+    Sco,
+    /// eSCO (Extended Synchronous Connection Oriented).
+    Esco,
+}
+
+impl ScoLinkType {
+    /// Decodes an HCI link type value.
+    pub const fn from_hci(value: u8) -> Option<Self> {
+        match value {
+            SCO_LINK_TYPE => Some(Self::Sco),
+            ESCO_LINK_TYPE => Some(Self::Esco),
+            _ => None,
+        }
+    }
+
+    /// Returns the HCI link type value.
+    pub const fn to_hci(self) -> u8 {
+        match self {
+            Self::Sco => SCO_LINK_TYPE,
+            Self::Esco => ESCO_LINK_TYPE,
+        }
+    }
+}
+
+/// An HCI `Voice_Setting` value.
+///
+/// The raw 16-bit field is preserved so applications can express any
+/// controller-supported combination of input coding, sample size, and air
+/// coding. [`Self::CVSD`] is the controller default for narrowband speech and
+/// [`Self::TRANSPARENT`] is the value commonly used for host-side codecs such
+/// as mSBC.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct VoiceSetting(u16);
+
+impl VoiceSetting {
+    /// The controller default for CVSD narrowband speech (`0x0060`).
+    pub const CVSD: Self = Self(0x0060);
+
+    /// The value used for transparent host-side codecs such as mSBC
+    /// (`0x0063`).
+    pub const TRANSPARENT: Self = Self(0x0063);
+
+    /// Creates a voice setting from its raw 16-bit value.
+    pub const fn new(raw: u16) -> Self {
+        Self(raw)
+    }
+
+    /// Returns the raw 16-bit value.
+    pub const fn raw(self) -> u16 {
+        self.0
+    }
+}
+
+impl fmt::Debug for VoiceSetting {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "VoiceSetting(0x{:04x})", self.0)
+    }
+}
+
+impl Default for VoiceSetting {
+    fn default() -> Self {
+        Self::CVSD
+    }
+}
+
+/// An HCI `Coding_Format` value.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct CodingFormat {
+    /// Coding format identifier.
+    pub coding_format: u8,
+    /// Company identifier for vendor-specific formats.
+    pub company_id: u16,
+    /// Vendor-specific codec identifier.
+    pub vendor_specific_codec_id: u16,
+}
+
+impl CodingFormat {
+    /// µ-law log.
+    pub const MU_LAW: Self = Self::new(0x00);
+    /// A-law log.
+    pub const A_LAW: Self = Self::new(0x01);
+    /// CVSD.
+    pub const CVSD: Self = Self::new(0x02);
+    /// Transparent (host-side codec).
+    pub const TRANSPARENT: Self = Self::new(0x03);
+    /// Linear PCM.
+    pub const LINEAR_PCM: Self = Self::new(0x04);
+    /// mSBC.
+    pub const MSBC: Self = Self::new(0x05);
+
+    /// Creates a format with a zero company and vendor codec identifier.
+    pub const fn new(coding_format: u8) -> Self {
+        Self {
+            coding_format,
+            company_id: 0,
+            vendor_specific_codec_id: 0,
+        }
+    }
+
+    /// Returns the five HCI octets.
+    pub const fn to_hci_bytes(self) -> [u8; 5] {
+        let company = self.company_id.to_le_bytes();
+        let codec = self.vendor_specific_codec_id.to_le_bytes();
+        [
+            self.coding_format,
+            company[0],
+            company[1],
+            codec[0],
+            codec[1],
+        ]
+    }
+}
+
+/// An HCI `Data_Path` value.
+///
+/// Only [`Self::HCI`] is meaningful for a host-side codec. The newtype keeps
+/// controller- or vendor-specific paths representable.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct DataPath(u8);
+
+impl DataPath {
+    /// Audio data is transported over HCI.
+    pub const HCI: Self = Self(0x00);
+
+    /// Creates a data path from its raw value.
+    pub const fn new(raw: u8) -> Self {
+        Self(raw)
+    }
+
+    /// Returns the raw value.
+    pub const fn raw(self) -> u8 {
+        self.0
+    }
+}
+
+impl fmt::Debug for DataPath {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "DataPath(0x{:02x})", self.0)
+    }
+}
+
+/// The enhanced (eSCO) parameters of `Enhanced Setup Synchronous Connection`.
+///
+/// The defaults describe the common host-side-codec configuration: transparent
+/// coding over the HCI data path with 16-bit linear PCM input. Use
+/// [`Self::transparent`] to fill in the bandwidth, frame size, latency, and
+/// retransmission fields.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct EscoParams {
+    /// Transmit bandwidth in bytes per second.
+    pub transmit_bandwidth: u32,
+    /// Receive bandwidth in bytes per second.
+    pub receive_bandwidth: u32,
+    /// Transmit coding format.
+    pub transmit_coding_format: CodingFormat,
+    /// Receive coding format.
+    pub receive_coding_format: CodingFormat,
+    /// Transmit codec frame size in octets.
+    pub transmit_codec_frame_size: u16,
+    /// Receive codec frame size in octets.
+    pub receive_codec_frame_size: u16,
+    /// Input bandwidth in bytes per second.
+    pub input_bandwidth: u32,
+    /// Output bandwidth in bytes per second.
+    pub output_bandwidth: u32,
+    /// Input coding format.
+    pub input_coding_format: CodingFormat,
+    /// Output coding format.
+    pub output_coding_format: CodingFormat,
+    /// Input coded data size in octets.
+    pub input_coded_data_size: u16,
+    /// Output coded data size in octets.
+    pub output_coded_data_size: u16,
+    /// Input PCM data format.
+    pub input_pcm_data_format: u8,
+    /// Output PCM data format.
+    pub output_pcm_data_format: u8,
+    /// Input PCM sample payload MSB position.
+    pub input_pcm_sample_payload_msb_position: u8,
+    /// Output PCM sample payload MSB position.
+    pub output_pcm_sample_payload_msb_position: u8,
+    /// Input data path.
+    pub input_data_path: DataPath,
+    /// Output data path.
+    pub output_data_path: DataPath,
+    /// Input transport unit size in octets.
+    pub input_transport_unit_size: u8,
+    /// Output transport unit size in octets.
+    pub output_transport_unit_size: u8,
+    /// Maximum latency in milliseconds.
+    pub max_latency: u16,
+    /// Retransmission effort value.
+    pub retransmission_effort: u8,
+}
+
+impl EscoParams {
+    /// Builds transparent eSCO parameters for a host-side codec.
+    ///
+    /// `bandwidth` is used for both directions in bytes per second. The codec
+    /// frame size is used for both directions, and the PCM side is configured
+    /// for 16-bit linear PCM over the HCI data path.
+    pub const fn transparent(
+        bandwidth: u32,
+        codec_frame_size: u16,
+        max_latency: u16,
+        retransmission_effort: u8,
+    ) -> Self {
+        Self {
+            transmit_bandwidth: bandwidth,
+            receive_bandwidth: bandwidth,
+            transmit_coding_format: CodingFormat::TRANSPARENT,
+            receive_coding_format: CodingFormat::TRANSPARENT,
+            transmit_codec_frame_size: codec_frame_size,
+            receive_codec_frame_size: codec_frame_size,
+            input_bandwidth: bandwidth,
+            output_bandwidth: bandwidth,
+            input_coding_format: CodingFormat::LINEAR_PCM,
+            output_coding_format: CodingFormat::LINEAR_PCM,
+            input_coded_data_size: 16,
+            output_coded_data_size: 16,
+            input_pcm_data_format: 0,
+            output_pcm_data_format: 0,
+            input_pcm_sample_payload_msb_position: 0,
+            output_pcm_sample_payload_msb_position: 0,
+            input_data_path: DataPath::HCI,
+            output_data_path: DataPath::HCI,
+            input_transport_unit_size: 0,
+            output_transport_unit_size: 0,
+            max_latency,
+            retransmission_effort,
+        }
+    }
+}
+
+/// Parameters for setting up or accepting a synchronous link.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct ScoParams {
+    /// SCO or eSCO.
+    pub link_type: ScoLinkType,
+    /// Packet-type bitmask offered to the controller.
+    pub packet_type: u16,
+    /// Voice setting used for controller-side audio.
+    pub voice_setting: VoiceSetting,
+    /// Enhanced eSCO parameters.
+    ///
+    /// When present, the stack sends `Enhanced Setup Synchronous Connection`
+    /// (or `Enhanced Accept Synchronous Connection Request`) instead of the
+    /// basic command.
+    pub esco: Option<EscoParams>,
+}
+
+impl ScoParams {
+    /// The default HV3 SCO packet-type bit.
+    pub const SCO_PACKET_HV3: u16 = 0x0020;
+
+    /// The default EV3 eSCO packet-type bit.
+    pub const ESCO_PACKET_EV3: u16 = 0x0008;
+
+    /// Creates SCO parameters for a narrowband CVSD link.
+    pub const fn cvsd() -> Self {
+        Self {
+            link_type: ScoLinkType::Sco,
+            packet_type: Self::SCO_PACKET_HV3,
+            voice_setting: VoiceSetting::CVSD,
+            esco: None,
+        }
+    }
+
+    /// Creates eSCO parameters for a transparent host-side codec such as mSBC.
+    pub const fn transparent_esco(esco: EscoParams) -> Self {
+        Self {
+            link_type: ScoLinkType::Esco,
+            packet_type: Self::ESCO_PACKET_EV3,
+            voice_setting: VoiceSetting::TRANSPARENT,
+            esco: Some(esco),
+        }
+    }
+}
+
+impl Default for ScoParams {
+    fn default() -> Self {
+        Self::cvsd()
+    }
+}
+
+/// A snapshot of an established synchronous link.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct ScoInfo {
+    /// SCO/eSCO connection handle.
+    pub handle: ConnHandle,
+    /// Owning ACL connection handle.
+    pub acl_handle: ConnHandle,
+    /// Remote address.
+    pub addr: BdAddr,
+    /// SCO or eSCO.
+    pub link_type: ScoLinkType,
+    /// Voice setting used for the link.
+    pub voice_setting: VoiceSetting,
+    /// Packet-type bitmask.
+    pub packet_type: u16,
+    /// Transmission interval in slots (eSCO only).
+    pub transmission_interval: u8,
+    /// Retransmission window in slots (eSCO only).
+    pub retransmission_window: u8,
+    /// Receive packet length in octets.
+    pub rx_packet_length: u16,
+    /// Transmit packet length in octets.
+    pub tx_packet_length: u16,
+    /// Air mode reported by the controller.
+    pub air_mode: u8,
+    /// Synchronous packets awaiting a completion event.
+    pub outstanding: u16,
+}
+
+/// An outbound synchronous packet.
+#[derive(Debug)]
+pub struct ScoTx<'a> {
+    /// SCO/eSCO connection handle.
+    pub handle: ConnHandle,
+    /// Payload bytes, borrowed from the caller's output buffer.
+    pub data: &'a [u8],
+}
+
+/// The maximum number of queued synchronous packets per link.
+pub(crate) const MAX_SCO_TX_PACKETS: usize = 2;
+
+/// An outbound setup procedure.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PendingScoSetup {
+    /// Owning ACL connection handle.
+    pub acl_handle: ConnHandle,
+    /// Remote address.
+    pub addr: BdAddr,
+    /// Requested parameters.
+    pub params: ScoParams,
+    /// Host-side safety deadline.
+    pub deadline: Instant,
+}
+
+/// An incoming synchronous connection request awaiting a decision.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PendingScoIncoming {
+    /// Owning ACL connection handle.
+    pub acl_handle: ConnHandle,
+    /// Remote address.
+    pub addr: BdAddr,
+    /// Requested link type.
+    pub link_type: ScoLinkType,
+    /// Parameters supplied by `accept_sco`, if any.
+    pub params: Option<ScoParams>,
+    /// Connection accept timeout deadline.
+    pub deadline: Instant,
+}
+
+/// An established synchronous link and its bounded buffers.
+pub(crate) struct ScoLink<const SCO_MTU: usize> {
+    pub handle: ConnHandle,
+    pub acl_handle: ConnHandle,
+    pub addr: BdAddr,
+    pub link_type: ScoLinkType,
+    pub params: ScoParams,
+    pub transmission_interval: u8,
+    pub retransmission_window: u8,
+    pub rx_packet_length: u16,
+    pub tx_packet_length: u16,
+    pub air_mode: u8,
+    pub outstanding: u16,
+    pub disconnecting: bool,
+    pub tx: Deque<Vec<u8, SCO_MTU>, MAX_SCO_TX_PACKETS>,
+    pub rx: Option<Vec<u8, SCO_MTU>>,
+    pub delivered: Option<Vec<u8, SCO_MTU>>,
+    pub rx_status: u8,
+    pub rx_queued: bool,
+}
+
+impl<const SCO_MTU: usize> ScoLink<SCO_MTU> {
+    pub fn info(&self) -> ScoInfo {
+        ScoInfo {
+            handle: self.handle,
+            acl_handle: self.acl_handle,
+            addr: self.addr,
+            link_type: self.link_type,
+            voice_setting: self.params.voice_setting,
+            packet_type: self.params.packet_type,
+            transmission_interval: self.transmission_interval,
+            retransmission_window: self.retransmission_window,
+            rx_packet_length: self.rx_packet_length,
+            tx_packet_length: self.tx_packet_length,
+            air_mode: self.air_mode,
+            outstanding: self.outstanding,
+        }
+    }
+}
+
+/// Bounded synchronous-link state.
+pub(crate) struct ScoState<const MAX_LINKS: usize, const SCO_MTU: usize> {
+    pub links: [Option<ScoLink<SCO_MTU>>; MAX_LINKS],
+    pub pending_setups: Vec<PendingScoSetup, MAX_LINKS>,
+    pub pending_incoming: Vec<PendingScoIncoming, MAX_LINKS>,
+    pub next_link: usize,
+    pub rx_overruns: u32,
+    pub protocol_errors: u32,
+    pub accept_incoming: bool,
+}
+
+impl<const MAX_LINKS: usize, const SCO_MTU: usize> ScoState<MAX_LINKS, SCO_MTU> {
+    pub fn new(accept_incoming: bool) -> Self {
+        Self {
+            links: core::array::from_fn(|_| None),
+            pending_setups: Vec::new(),
+            pending_incoming: Vec::new(),
+            next_link: 0,
+            rx_overruns: 0,
+            protocol_errors: 0,
+            accept_incoming,
+        }
+    }
+
+    pub fn link(&self, handle: ConnHandle) -> Option<&ScoLink<SCO_MTU>> {
+        self.links
+            .iter()
+            .flatten()
+            .find(|link| link.handle == handle)
+    }
+
+    pub fn link_mut(&mut self, handle: ConnHandle) -> Option<&mut ScoLink<SCO_MTU>> {
+        self.links
+            .iter_mut()
+            .flatten()
+            .find(|link| link.handle == handle)
+    }
+
+    pub fn link_for_acl(&self, acl_handle: ConnHandle) -> Option<&ScoLink<SCO_MTU>> {
+        self.links
+            .iter()
+            .flatten()
+            .find(|link| link.acl_handle == acl_handle)
+    }
+
+    pub fn has_free_slot(&self) -> bool {
+        self.links.iter().any(Option::is_none)
+    }
+
+    pub fn insert(&mut self, link: ScoLink<SCO_MTU>) -> Option<ConnHandle> {
+        let slot = self.links.iter_mut().find(|slot| slot.is_none())?;
+        let handle = link.handle;
+        *slot = Some(link);
+        Some(handle)
+    }
+
+    pub fn remove(&mut self, handle: ConnHandle) -> Option<ScoLink<SCO_MTU>> {
+        let slot = self
+            .links
+            .iter_mut()
+            .find(|slot| slot.as_ref().is_some_and(|link| link.handle == handle))?;
+        slot.take()
+    }
+
+    pub fn remove_for_acl(&mut self, acl_handle: ConnHandle) -> Option<ScoLink<SCO_MTU>> {
+        let slot = self.links.iter_mut().find(|slot| {
+            slot.as_ref()
+                .is_some_and(|link| link.acl_handle == acl_handle)
+        })?;
+        slot.take()
+    }
+
+    pub fn pending_setup_for_acl(&self, acl_handle: ConnHandle) -> Option<usize> {
+        self.pending_setups
+            .iter()
+            .position(|pending| pending.acl_handle == acl_handle)
+    }
+
+    pub fn pending_incoming_for_acl(&self, acl_handle: ConnHandle) -> Option<usize> {
+        self.pending_incoming
+            .iter()
+            .position(|pending| pending.acl_handle == acl_handle)
+    }
+
+    pub fn pending_incoming_for_addr(&self, addr: BdAddr) -> Option<usize> {
+        self.pending_incoming
+            .iter()
+            .position(|pending| pending.addr == addr)
+    }
+
+    pub fn infos(&self) -> impl Iterator<Item = ScoInfo> + '_ {
+        self.links.iter().flatten().map(ScoLink::info)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn link_types_round_trip_hci_values() {
+        assert_eq!(ScoLinkType::Sco.to_hci(), 0x00);
+        assert_eq!(ScoLinkType::Esco.to_hci(), 0x02);
+        assert_eq!(ScoLinkType::from_hci(0x00), Some(ScoLinkType::Sco));
+        assert_eq!(ScoLinkType::from_hci(0x02), Some(ScoLinkType::Esco));
+        assert_eq!(ScoLinkType::from_hci(0x01), None);
+    }
+
+    #[test]
+    fn voice_setting_preserves_raw_value() {
+        assert_eq!(VoiceSetting::new(0x1234).raw(), 0x1234);
+        assert_eq!(VoiceSetting::CVSD.raw(), 0x0060);
+        assert_eq!(VoiceSetting::TRANSPARENT.raw(), 0x0063);
+    }
+
+    #[test]
+    fn coding_format_encodes_five_octets() {
+        let format = CodingFormat {
+            coding_format: 0xff,
+            company_id: 0x1234,
+            vendor_specific_codec_id: 0xabcd,
+        };
+        assert_eq!(format.to_hci_bytes(), [0xff, 0x34, 0x12, 0xcd, 0xab]);
+    }
+
+    #[test]
+    fn sco_table_is_bounded() {
+        let mut state = ScoState::<1, 8>::new(true);
+        let link = ScoLink {
+            handle: ConnHandle::new(1).unwrap(),
+            acl_handle: ConnHandle::new(2).unwrap(),
+            addr: BdAddr::NULL,
+            link_type: ScoLinkType::Sco,
+            params: ScoParams::default(),
+            transmission_interval: 0,
+            retransmission_window: 0,
+            rx_packet_length: 0,
+            tx_packet_length: 0,
+            air_mode: 0,
+            outstanding: 0,
+            disconnecting: false,
+            tx: Deque::new(),
+            rx: None,
+            delivered: None,
+            rx_status: 0,
+            rx_queued: false,
+        };
+        assert_eq!(state.insert(link), Some(ConnHandle::new(1).unwrap()));
+        assert!(!state.has_free_slot());
+
+        let link = ScoLink {
+            handle: ConnHandle::new(3).unwrap(),
+            acl_handle: ConnHandle::new(4).unwrap(),
+            addr: BdAddr::NULL,
+            link_type: ScoLinkType::Esco,
+            params: ScoParams::default(),
+            transmission_interval: 0,
+            retransmission_window: 0,
+            rx_packet_length: 0,
+            tx_packet_length: 0,
+            air_mode: 0,
+            outstanding: 0,
+            disconnecting: false,
+            tx: Deque::new(),
+            rx: None,
+            delivered: None,
+            rx_status: 0,
+            rx_queued: false,
+        };
+        assert_eq!(state.insert(link), None);
+    }
+}

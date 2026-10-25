@@ -26,6 +26,10 @@ use crate::l2cap::{
     ChannelDirection, ChannelId, ChannelInfo, ConnectionResult, DEFAULT_MTU,
     Effects as L2capEffects, ErtmCounters, L2capChannelParams, L2capEvent, L2capState, PsmPolicy,
 };
+use crate::sco::{
+    ESCO_LINK_TYPE, PendingScoIncoming, PendingScoSetup, SCO_LINK_TYPE, ScoInfo, ScoLink,
+    ScoLinkType, ScoParams, ScoState, ScoTx, VoiceSetting,
+};
 use crate::sdp::{
     AttributeList, AttributeRange, ClientEvent, SDP_EFFECTS, SDP_PSM, SdpConfig, SdpError,
     SdpState, Uuid,
@@ -37,6 +41,16 @@ const MAX_PENDING_COMMANDS: usize = 4;
 
 /// The maximum number of queued outbound ACL messages.
 const MAX_PENDING_ACL: usize = 2;
+
+/// The default bandwidth used for basic SCO/eSCO setup commands, in bytes per
+/// second.
+const DEFAULT_SCO_BANDWIDTH: u32 = 8_000;
+
+/// The default maximum latency used for basic SCO/eSCO setup commands.
+const DEFAULT_SCO_MAX_LATENCY: u16 = 0xffff;
+
+/// The default retransmission effort used for basic SCO/eSCO setup commands.
+const DEFAULT_SCO_RETRANSMISSION_EFFORT: u8 = 0x00;
 
 /// The HCI link type value for an ACL link.
 const ACL_LINK_TYPE: u8 = 0x01;
@@ -73,6 +87,22 @@ pub struct StackConfig {
     /// Host ACL packet count advertised when controller-to-host flow control is
     /// configured.
     pub host_acl_packets: u16,
+    /// Host synchronous data packet length advertised when controller-to-host
+    /// flow control is configured.
+    pub host_sco_mtu: u8,
+    /// Host synchronous data packet count advertised when controller-to-host
+    /// flow control is configured.
+    pub host_sco_packets: u16,
+    /// Voice setting written during initialization.
+    ///
+    /// When `None`, the controller keeps its default voice setting.
+    pub voice_setting: Option<VoiceSetting>,
+    /// Accept incoming SCO/eSCO connection requests.
+    ///
+    /// When disabled, incoming synchronous connection requests are rejected.
+    /// This can also be changed at runtime with
+    /// [`Stack::set_sco_acceptance`].
+    pub accept_incoming_sco: bool,
     /// Maximum time to wait for a command completion or status event.
     pub command_timeout: Duration,
     /// Signaling retransmission timeout for L2CAP connection and configuration
@@ -103,6 +133,10 @@ impl Default for StackConfig {
             controller_to_host_flow_control: false,
             host_acl_mtu: 1024,
             host_acl_packets: 8,
+            host_sco_mtu: 64,
+            host_sco_packets: 4,
+            voice_setting: None,
+            accept_incoming_sco: false,
             command_timeout: Duration::from_secs(5),
             l2cap_rtx: Duration::from_secs(30),
             security_timeout: Duration::from_secs(30),
@@ -149,6 +183,8 @@ pub enum InitStage {
     SetControllerToHostFlowControl,
     /// `Host Buffer Size`
     HostBufferSize,
+    /// `Write Voice Setting`
+    WriteVoiceSetting,
     /// Initialization is complete.
     Ready,
 }
@@ -172,7 +208,8 @@ impl InitStage {
             Self::WriteSecureConnectionsHostSupport => Self::WriteAuthenticationEnable,
             Self::WriteAuthenticationEnable => Self::SetControllerToHostFlowControl,
             Self::SetControllerToHostFlowControl => Self::HostBufferSize,
-            Self::HostBufferSize | Self::Ready => Self::Ready,
+            Self::HostBufferSize => Self::WriteVoiceSetting,
+            Self::WriteVoiceSetting | Self::Ready => Self::Ready,
         }
     }
 
@@ -185,6 +222,7 @@ impl InitStage {
                 | Self::WriteAuthenticationEnable
                 | Self::SetControllerToHostFlowControl
                 | Self::HostBufferSize
+                | Self::WriteVoiceSetting
         )
     }
 }
@@ -225,6 +263,7 @@ pub struct AclTx<'a> {
 /// - `ACL_MTU`: maximum HCI ACL payload buffered by the host.
 /// - `L2CAP_MTU`: maximum L2CAP SDU size buffered per channel.
 /// - `MAX_EVENTS`: application event queue capacity.
+/// - `SCO_MTU`: maximum HCI synchronous payload buffered per link.
 #[allow(clippy::type_complexity)]
 pub struct Stack<
     const MAX_CONNECTIONS: usize = 4,
@@ -232,6 +271,7 @@ pub struct Stack<
     const ACL_MTU: usize = 1024,
     const L2CAP_MTU: usize = 672,
     const MAX_EVENTS: usize = 16,
+    const SCO_MTU: usize = 64,
 > {
     config: StackConfig,
     now: Instant,
@@ -240,6 +280,8 @@ pub struct Stack<
     gap: GapState<MAX_CONNECTIONS>,
     l2cap: L2capState<MAX_CONNECTIONS, MAX_L2CAP_CHANNELS, L2CAP_MTU>,
     sdp: SdpState<MAX_CONNECTIONS, MAX_L2CAP_CHANNELS, L2CAP_MTU>,
+    sco: ScoState<MAX_CONNECTIONS, SCO_MTU>,
+    sco_delivered: Option<ConnHandle>,
     events: Deque<EventMeta, MAX_EVENTS>,
     pending_payload: Option<EventMeta>,
     events_dropped: u32,
@@ -249,7 +291,7 @@ pub struct Stack<
 }
 
 /// The default stack capacities from the architecture plan.
-pub type DefaultStack = Stack<4, 8, 1024, 672, 16>;
+pub type DefaultStack = Stack<4, 8, 1024, 672, 16, 64>;
 
 impl<
     const MAX_CONNECTIONS: usize,
@@ -257,7 +299,8 @@ impl<
     const ACL_MTU: usize,
     const L2CAP_MTU: usize,
     const MAX_EVENTS: usize,
-> Stack<MAX_CONNECTIONS, MAX_L2CAP_CHANNELS, ACL_MTU, L2CAP_MTU, MAX_EVENTS>
+    const SCO_MTU: usize,
+> Stack<MAX_CONNECTIONS, MAX_L2CAP_CHANNELS, ACL_MTU, L2CAP_MTU, MAX_EVENTS, SCO_MTU>
 {
     /// Creates a stack in the uninitialized state.
     pub fn new(config: StackConfig) -> Self {
@@ -267,6 +310,7 @@ impl<
         if sdp.server_enabled() {
             let _ = l2cap.register_psm(SDP_PSM, PsmPolicy::accepting(DEFAULT_MTU));
         }
+        let accept_incoming_sco = config.accept_incoming_sco;
         let mut stack = Self {
             config,
             now: Instant::ZERO,
@@ -275,6 +319,8 @@ impl<
             gap: GapState::new(),
             l2cap,
             sdp,
+            sco: ScoState::new(accept_incoming_sco),
+            sco_delivered: None,
             events: Deque::new(),
             pending_payload: None,
             events_dropped: 0,
@@ -324,6 +370,19 @@ impl<
             } => self.handle_command_status(status, num_hci_command_packets, opcode),
             HciEvent::NumberOfCompletedPackets { handles } => {
                 for (handle, completed) in handles {
+                    let mut sco_ready = false;
+                    if let Some(link) = self.sco.link_mut(handle) {
+                        self.hci.sco_outstanding =
+                            self.hci.sco_outstanding.saturating_sub(completed);
+                        link.outstanding = link.outstanding.saturating_sub(completed);
+                        sco_ready = true;
+                    }
+
+                    if sco_ready {
+                        self.push_event(EventMeta::ScoTxReady { handle });
+                        continue;
+                    }
+
                     self.hci.acl_outstanding = self.hci.acl_outstanding.saturating_sub(completed);
                     if let Some(connection) = self.gap.connection_mut(handle) {
                         connection.outstanding_acl =
@@ -400,6 +459,48 @@ impl<
                 encryption_enabled,
             } => {
                 self.handle_connection_complete(status, handle, addr, link_type, encryption_enabled)
+            }
+            HciEvent::SynchronousConnectionComplete {
+                status,
+                handle,
+                addr,
+                link_type,
+                transmission_interval,
+                retransmission_window,
+                rx_packet_length,
+                tx_packet_length,
+                air_mode,
+            } => {
+                self.handle_synchronous_connection_complete(
+                    status,
+                    handle,
+                    addr,
+                    link_type,
+                    transmission_interval,
+                    retransmission_window,
+                    rx_packet_length,
+                    tx_packet_length,
+                    air_mode,
+                );
+                Ok(())
+            }
+            HciEvent::SynchronousConnectionChanged {
+                status,
+                handle,
+                transmission_interval,
+                retransmission_window,
+                rx_packet_length,
+                tx_packet_length,
+            } => {
+                self.handle_synchronous_connection_changed(
+                    status,
+                    handle,
+                    transmission_interval,
+                    retransmission_window,
+                    rx_packet_length,
+                    tx_packet_length,
+                );
+                Ok(())
             }
             HciEvent::ConnectionRequest {
                 addr,
@@ -557,6 +658,60 @@ impl<
         Ok(())
     }
 
+    /// Handles an HCI synchronous data packet.
+    ///
+    /// `packet_status` is the HCI received packet-status byte. Unknown handles
+    /// are ignored and counted in [`Self::sco_protocol_errors`]. If the link's
+    /// previous RX packet has not been consumed yet, the new packet is dropped
+    /// and reported with [`Event::ScoRxOverrun`].
+    pub fn handle_sco_data(
+        &mut self,
+        now: Instant,
+        handle: ConnHandle,
+        packet_status: u8,
+        data: &[u8],
+    ) -> Result<(), Error> {
+        self.now = now;
+        if data.len() > SCO_MTU {
+            self.sco.protocol_errors = self.sco.protocol_errors.saturating_add(1);
+            return Err(Error::BufferTooSmall);
+        }
+
+        let Some(full) = self
+            .sco
+            .link(handle)
+            .map(|link| link.rx.is_some() || link.rx_queued)
+        else {
+            self.sco.protocol_errors = self.sco.protocol_errors.saturating_add(1);
+            return Ok(());
+        };
+
+        if full {
+            self.sco.rx_overruns = self.sco.rx_overruns.saturating_add(1);
+            self.push_event(EventMeta::ScoRxOverrun { handle });
+            return Ok(());
+        }
+
+        let len = data.len();
+        let mut buffer = Vec::new();
+        buffer
+            .extend_from_slice(&data[..len])
+            .map_err(|_| Error::BufferTooSmall)?;
+        if let Some(link) = self.sco.link_mut(handle) {
+            link.rx = Some(buffer);
+            link.rx_status = packet_status;
+            link.rx_queued = true;
+        }
+
+        if !self.push_event(EventMeta::ScoData { handle }) {
+            if let Some(link) = self.sco.link_mut(handle) {
+                link.rx = None;
+                link.rx_queued = false;
+            }
+        }
+        Ok(())
+    }
+
     /// Expires all timers that have reached their deadline.
     pub fn handle_timeout(&mut self, now: Instant) {
         self.now = now;
@@ -617,6 +772,35 @@ impl<
 
         self.expire_security_procedures(now);
 
+        let mut index = 0;
+        while index < self.sco.pending_setups.len() {
+            if Instant::reached(now, self.sco.pending_setups[index].deadline) {
+                let pending = self.sco.pending_setups.swap_remove(index);
+                self.push_event(EventMeta::ScoConnectionFailed {
+                    addr: pending.addr,
+                    status: Status::HOST_TIMEOUT,
+                });
+            } else {
+                index += 1;
+            }
+        }
+
+        let mut index = 0;
+        while index < self.sco.pending_incoming.len() {
+            if Instant::reached(now, self.sco.pending_incoming[index].deadline) {
+                let pending = self.sco.pending_incoming.swap_remove(index);
+                let _ = self.enqueue_command(
+                    CommandContext::ScoReject { addr: pending.addr },
+                    Command::RejectSynchronousConnectionRequest {
+                        addr: pending.addr,
+                        reason: Status::CONNECTION_ACCEPT_TIMEOUT_EXCEEDED,
+                    },
+                );
+            } else {
+                index += 1;
+            }
+        }
+
         let effects = self.l2cap.handle_timeout(now);
         self.push_l2cap_effects(effects);
 
@@ -644,6 +828,12 @@ impl<
         }
         if let Some(security_deadline) = self.gap.security_deadline() {
             deadline = Self::earlier(deadline, security_deadline);
+        }
+        for pending in &self.sco.pending_setups {
+            deadline = Self::earlier(deadline, pending.deadline);
+        }
+        for pending in &self.sco.pending_incoming {
+            deadline = Self::earlier(deadline, pending.deadline);
         }
         if let Some(l2cap_deadline) = self.l2cap.next_deadline() {
             deadline = Self::earlier(deadline, l2cap_deadline);
@@ -702,6 +892,11 @@ impl<
                 .pending_incoming
                 .iter()
                 .any(|pending| pending.addr == addr),
+            CommandContext::ScoSetup { acl_handle } => self.gap.connection(acl_handle).is_none(),
+            CommandContext::ScoAccept { addr } => {
+                self.sco.pending_incoming_for_addr(addr).is_none()
+            }
+            CommandContext::ScoDisconnect { handle } => self.sco.link(handle).is_none(),
             _ => false,
         }
     }
@@ -785,6 +980,14 @@ impl<
 
     /// Returns the next application event.
     pub fn poll_event(&mut self) -> Option<Event<'_>> {
+        // The previous synchronous packet has been dropped by the caller; its
+        // buffer can be reused.
+        if let Some(handle) = self.sco_delivered.take() {
+            if let Some(link) = self.sco.link_mut(handle) {
+                link.delivered = None;
+            }
+        }
+
         if self.pending_payload.is_none() {
             loop {
                 let event = self.events.pop_front()?;
@@ -792,6 +995,7 @@ impl<
                     EventMeta::DeviceDiscovered { .. }
                     | EventMeta::RemoteName { .. }
                     | EventMeta::L2capData { .. }
+                    | EventMeta::ScoData { .. }
                     | EventMeta::SdpServiceRecord { .. }
                     | EventMeta::SdpRawResponse { .. } => {
                         self.pending_payload = Some(event);
@@ -826,6 +1030,22 @@ impl<
                 self.l2cap.clear_rx(cid);
                 let data = self.l2cap.rx_data(cid)?;
                 Some(Event::L2capData { handle, cid, data })
+            }
+            EventMeta::ScoData { handle } => {
+                let link = self.sco.link_mut(handle)?;
+                if !link.rx_queued {
+                    return None;
+                }
+                link.delivered = link.rx.take();
+                link.rx_queued = false;
+                let packet_status = link.rx_status;
+                let data = link.delivered.as_deref()?;
+                self.sco_delivered = Some(handle);
+                Some(Event::ScoData {
+                    handle,
+                    packet_status,
+                    data,
+                })
             }
             EventMeta::SdpServiceRecord {
                 handle,
@@ -862,6 +1082,93 @@ impl<
             usize::from(self.hci.acl_mtu)
         };
         runtime.min(ACL_MTU)
+    }
+
+    /// Queues one synchronous packet on an established link.
+    ///
+    /// HCI synchronous packets are not fragmented. The packet must fit in
+    /// [`Self::max_sco_packet`]. Returns [`Error::WouldBlock`] when the
+    /// per-link TX queue is full; [`Event::ScoTxReady`] reports when space is
+    /// available again.
+    pub fn sco_send(&mut self, handle: ConnHandle, data: &[u8]) -> Result<(), Error> {
+        self.require_ready()?;
+        if data.is_empty() {
+            return Err(Error::InvalidParameter);
+        }
+        if data.len() > self.max_sco_packet() {
+            return Err(Error::BufferTooSmall);
+        }
+
+        let mut packet = Vec::new();
+        packet
+            .extend_from_slice(data)
+            .map_err(|_| Error::BufferTooSmall)?;
+        let Some(link) = self.sco.link_mut(handle) else {
+            return Err(Error::NotFound);
+        };
+        if link.disconnecting {
+            return Err(Error::WouldBlock);
+        }
+        link.tx.push_back(packet).map_err(|_| Error::WouldBlock)
+    }
+
+    /// Returns the next synchronous packet to send, if controller SCO credit is
+    /// available.
+    ///
+    /// `out` must hold the complete packet; use [`Self::max_sco_packet`] to
+    /// size it. Packets are not fragmented.
+    pub fn poll_sco<'a>(&'a mut self, out: &'a mut [u8]) -> Option<ScoTx<'a>> {
+        if self.hci.sco_total_packets == 0 || self.hci.sco_outstanding >= self.hci.sco_total_packets
+        {
+            return None;
+        }
+
+        let max = self.max_sco_packet().min(out.len());
+        if max == 0 {
+            return None;
+        }
+
+        let (handle, len) = self.take_pending_sco(out, max)?;
+        self.hci.sco_outstanding = self.hci.sco_outstanding.saturating_add(1);
+        self.push_event(EventMeta::ScoTxReady { handle });
+        Some(ScoTx {
+            handle,
+            data: &out[..len],
+        })
+    }
+
+    fn take_pending_sco(&mut self, out: &mut [u8], max: usize) -> Option<(ConnHandle, usize)> {
+        let start = self.sco.next_link % MAX_CONNECTIONS;
+        for offset in 0..MAX_CONNECTIONS {
+            let index = (start + offset) % MAX_CONNECTIONS;
+            let Some(link) = self.sco.links[index].as_mut() else {
+                continue;
+            };
+            let Some(packet) = link.tx.front() else {
+                continue;
+            };
+            let len = packet.len();
+            if len > max {
+                continue;
+            }
+            out[..len].copy_from_slice(packet);
+            let handle = link.handle;
+            link.tx.pop_front();
+            link.outstanding = link.outstanding.saturating_add(1);
+            self.sco.next_link = (index + 1) % MAX_CONNECTIONS;
+            return Some((handle, len));
+        }
+        None
+    }
+
+    /// Returns the current maximum synchronous packet size.
+    pub fn max_sco_packet(&self) -> usize {
+        let runtime = if self.hci.sco_mtu == 0 {
+            SCO_MTU
+        } else {
+            usize::from(self.hci.sco_mtu)
+        };
+        runtime.min(SCO_MTU)
     }
 
     // ---- state accessors ----
@@ -905,6 +1212,54 @@ impl<
         self.gap
             .connection(handle)
             .map(|connection| connection.outstanding_acl)
+    }
+
+    /// Returns the controller synchronous payload limit, or zero before it is
+    /// known.
+    pub const fn controller_sco_mtu(&self) -> u8 {
+        self.hci.sco_mtu
+    }
+
+    /// Returns the number of synchronous packets awaiting a completion event.
+    pub const fn outstanding_sco_packets(&self) -> u16 {
+        self.hci.sco_outstanding
+    }
+
+    /// Returns the number of synchronous packets outstanding on one link.
+    pub fn outstanding_sco_packets_for(&self, handle: ConnHandle) -> Option<u16> {
+        self.sco.link(handle).map(|link| link.outstanding)
+    }
+
+    /// Returns a snapshot of an established synchronous link.
+    pub fn sco_connection(&self, handle: ConnHandle) -> Option<ScoInfo> {
+        self.sco.link(handle).map(ScoLink::info)
+    }
+
+    /// Iterates over the established synchronous links.
+    pub fn sco_connections(&self) -> impl Iterator<Item = ScoInfo> + '_ {
+        self.sco.infos()
+    }
+
+    /// Returns whether incoming synchronous connection requests are accepted.
+    pub const fn sco_acceptance(&self) -> bool {
+        self.sco.accept_incoming
+    }
+
+    /// Enables or disables acceptance of incoming SCO/eSCO connection requests.
+    pub fn set_sco_acceptance(&mut self, enabled: bool) {
+        self.sco.accept_incoming = enabled;
+    }
+
+    /// Returns the number of malformed or orphaned synchronous packets and
+    /// events observed.
+    pub const fn sco_protocol_errors(&self) -> u32 {
+        self.sco.protocol_errors
+    }
+
+    /// Returns the number of synchronous packets dropped because the previous
+    /// RX packet had not been consumed.
+    pub const fn sco_rx_overruns(&self) -> u32 {
+        self.sco.rx_overruns
     }
 
     /// Returns the number of completed-packet reports for unknown handles.
@@ -1148,6 +1503,152 @@ impl<
         Ok(())
     }
 
+    /// Sets up a synchronous link on an established ACL connection.
+    ///
+    /// The outcome is reported through [`Event::ScoConnected`] or
+    /// [`Event::ScoConnectionFailed`]. Only one synchronous link per ACL
+    /// connection is supported.
+    pub fn setup_sco(
+        &mut self,
+        now: Instant,
+        handle: ConnHandle,
+        params: ScoParams,
+    ) -> Result<(), Error> {
+        self.now = now;
+        self.require_ready()?;
+        let Some(addr) = self
+            .gap
+            .connection(handle)
+            .map(|connection| connection.addr)
+        else {
+            return Err(Error::NotFound);
+        };
+        if params.esco.is_some() && params.link_type != ScoLinkType::Esco {
+            return Err(Error::InvalidParameter);
+        }
+        if self.sco.link_for_acl(handle).is_some()
+            || self.sco.pending_setup_for_acl(handle).is_some()
+        {
+            return Err(Error::WouldBlock);
+        }
+        if !self.sco.has_free_slot() || self.sco.pending_setups.is_full() {
+            return Err(Error::NoResources);
+        }
+
+        self.enqueue_command(
+            CommandContext::ScoSetup { acl_handle: handle },
+            Self::sco_setup_command(handle, params),
+        )?;
+        let _ = self.sco.pending_setups.push(PendingScoSetup {
+            acl_handle: handle,
+            addr,
+            params,
+            deadline: now.wrapping_add(self.config.connect_timeout),
+        });
+        Ok(())
+    }
+
+    /// Accepts an incoming synchronous connection request for an ACL link.
+    pub fn accept_sco(
+        &mut self,
+        now: Instant,
+        handle: ConnHandle,
+        params: ScoParams,
+    ) -> Result<(), Error> {
+        self.now = now;
+        self.require_ready()?;
+        let Some(index) = self.sco.pending_incoming_for_acl(handle) else {
+            return Err(Error::NotFound);
+        };
+        if params.esco.is_some() && params.link_type != ScoLinkType::Esco {
+            return Err(Error::InvalidParameter);
+        }
+
+        let addr = self.sco.pending_incoming[index].addr;
+        self.enqueue_command(
+            CommandContext::ScoAccept { addr },
+            Self::sco_accept_command(addr, params),
+        )?;
+
+        let deadline = self
+            .now
+            .wrapping_add(self.timeout_from_slots(self.config.connection_accept_timeout));
+        let pending = &mut self.sco.pending_incoming[index];
+        pending.params = Some(params);
+        pending.deadline = deadline;
+        Ok(())
+    }
+
+    /// Rejects an incoming synchronous connection request for an ACL link.
+    pub fn reject_sco(&mut self, handle: ConnHandle, reason: Status) -> Result<(), Error> {
+        self.require_ready()?;
+        let Some(index) = self.sco.pending_incoming_for_acl(handle) else {
+            return Err(Error::NotFound);
+        };
+        let addr = self.sco.pending_incoming[index].addr;
+        self.enqueue_command(
+            CommandContext::ScoReject { addr },
+            Command::RejectSynchronousConnectionRequest { addr, reason },
+        )?;
+        let _ = self.sco.pending_incoming.swap_remove(index);
+        Ok(())
+    }
+
+    /// Disconnects an established synchronous link.
+    pub fn disconnect_sco(&mut self, handle: ConnHandle) -> Result<(), Error> {
+        self.require_ready()?;
+        let Some(link) = self.sco.link(handle) else {
+            return Err(Error::NotFound);
+        };
+        if link.disconnecting {
+            return Err(Error::WouldBlock);
+        }
+
+        self.enqueue_command(
+            CommandContext::ScoDisconnect { handle },
+            Command::Disconnect {
+                handle,
+                reason: Status::CONNECTION_TERMINATED_BY_LOCAL_HOST,
+            },
+        )?;
+        if let Some(link) = self.sco.link_mut(handle) {
+            link.disconnecting = true;
+        }
+        Ok(())
+    }
+
+    fn sco_setup_command(handle: ConnHandle, params: ScoParams) -> Command {
+        if params.esco.is_some() {
+            Command::EnhancedSetupSynchronousConnection { handle, params }
+        } else {
+            Command::SetupSynchronousConnection {
+                handle,
+                transmit_bandwidth: DEFAULT_SCO_BANDWIDTH,
+                receive_bandwidth: DEFAULT_SCO_BANDWIDTH,
+                max_latency: DEFAULT_SCO_MAX_LATENCY,
+                voice_setting: params.voice_setting,
+                retransmission_effort: DEFAULT_SCO_RETRANSMISSION_EFFORT,
+                packet_type: params.packet_type,
+            }
+        }
+    }
+
+    fn sco_accept_command(addr: BdAddr, params: ScoParams) -> Command {
+        if params.esco.is_some() {
+            Command::EnhancedAcceptSynchronousConnectionRequest { addr, params }
+        } else {
+            Command::AcceptSynchronousConnectionRequest {
+                addr,
+                transmit_bandwidth: DEFAULT_SCO_BANDWIDTH,
+                receive_bandwidth: DEFAULT_SCO_BANDWIDTH,
+                max_latency: DEFAULT_SCO_MAX_LATENCY,
+                voice_setting: params.voice_setting,
+                retransmission_effort: DEFAULT_SCO_RETRANSMISSION_EFFORT,
+                packet_type: params.packet_type,
+            }
+        }
+    }
+
     /// Requests the remote device name.
     pub fn remote_name(&mut self, now: Instant, addr: BdAddr) -> Result<(), Error> {
         self.now = now;
@@ -1263,6 +1764,18 @@ impl<
             Command::WriteConnectionAcceptTimeout(timeout),
         )?;
         self.config.connection_accept_timeout = timeout;
+        Ok(())
+    }
+
+    /// Updates the voice setting used for synchronous links and queues
+    /// `Write Voice Setting`.
+    pub fn set_voice_setting(&mut self, voice_setting: VoiceSetting) -> Result<(), Error> {
+        self.require_ready()?;
+        self.enqueue_command(
+            CommandContext::GapConfig(ConfigKind::VoiceSetting),
+            Command::WriteVoiceSetting(voice_setting),
+        )?;
+        self.config.voice_setting = Some(voice_setting);
         Ok(())
     }
 
@@ -2042,6 +2555,10 @@ impl<
         class_of_device: ClassOfDevice,
         link_type: u8,
     ) -> Result<(), Error> {
+        if link_type == SCO_LINK_TYPE || link_type == ESCO_LINK_TYPE {
+            return self.handle_sco_connection_request(addr, link_type);
+        }
+
         if link_type != ACL_LINK_TYPE {
             let _ = self.enqueue_command(
                 CommandContext::GapReject(addr),
@@ -2136,6 +2653,233 @@ impl<
         Ok(())
     }
 
+    fn handle_sco_connection_request(&mut self, addr: BdAddr, link_type: u8) -> Result<(), Error> {
+        let Some(link_type) = ScoLinkType::from_hci(link_type) else {
+            let _ = self.enqueue_command(
+                CommandContext::ScoReject { addr },
+                Command::RejectSynchronousConnectionRequest {
+                    addr,
+                    reason: Status::UNSUPPORTED_FEATURE,
+                },
+            );
+            return Ok(());
+        };
+
+        let Some(acl_handle) = self
+            .gap
+            .connection_by_addr(addr)
+            .map(|connection| connection.handle)
+        else {
+            let _ = self.enqueue_command(
+                CommandContext::ScoReject { addr },
+                Command::RejectSynchronousConnectionRequest {
+                    addr,
+                    reason: Status::CONNECTION_REJECTED_LIMITED_RESOURCES,
+                },
+            );
+            return Ok(());
+        };
+
+        let occupied = !self.sco.accept_incoming
+            || self.sco.link_for_acl(acl_handle).is_some()
+            || self.sco.pending_setup_for_acl(acl_handle).is_some()
+            || self.sco.pending_incoming_for_addr(addr).is_some()
+            || !self.sco.has_free_slot()
+            || self.sco.pending_incoming.is_full();
+        if occupied {
+            let reason = if self.sco.accept_incoming {
+                Status::CONNECTION_REJECTED_LIMITED_RESOURCES
+            } else {
+                Status::UNSUPPORTED_FEATURE
+            };
+            let _ = self.enqueue_command(
+                CommandContext::ScoReject { addr },
+                Command::RejectSynchronousConnectionRequest { addr, reason },
+            );
+            return Ok(());
+        }
+
+        let _ = self.sco.pending_incoming.push(PendingScoIncoming {
+            acl_handle,
+            addr,
+            link_type,
+            params: None,
+            deadline: self
+                .now
+                .wrapping_add(self.timeout_from_slots(self.config.connection_accept_timeout)),
+        });
+        self.push_event(EventMeta::ScoConnectionRequest { addr, link_type });
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn handle_synchronous_connection_complete(
+        &mut self,
+        status: Status,
+        handle: ConnHandle,
+        addr: BdAddr,
+        link_type: u8,
+        transmission_interval: u8,
+        retransmission_window: u8,
+        rx_packet_length: u16,
+        tx_packet_length: u16,
+        air_mode: u8,
+    ) {
+        let setup_index = self
+            .sco
+            .pending_setups
+            .iter()
+            .position(|pending| pending.addr == addr);
+        let incoming_index = self.sco.pending_incoming_for_addr(addr);
+
+        if !status.is_success() {
+            let found = if let Some(index) = setup_index {
+                self.sco.pending_setups.swap_remove(index);
+                true
+            } else if let Some(index) = incoming_index {
+                self.sco.pending_incoming.swap_remove(index);
+                true
+            } else {
+                false
+            };
+            if found {
+                self.push_event(EventMeta::ScoConnectionFailed { addr, status });
+            }
+            return;
+        }
+
+        let (acl_handle, params) = if let Some(index) = setup_index {
+            let pending = self.sco.pending_setups.swap_remove(index);
+            (pending.acl_handle, pending.params)
+        } else if let Some(index) = incoming_index {
+            let pending = self.sco.pending_incoming.swap_remove(index);
+            let params = pending.params.unwrap_or(ScoParams {
+                link_type: pending.link_type,
+                packet_type: match pending.link_type {
+                    ScoLinkType::Sco => ScoParams::SCO_PACKET_HV3,
+                    ScoLinkType::Esco => ScoParams::ESCO_PACKET_EV3,
+                },
+                voice_setting: VoiceSetting::CVSD,
+                esco: None,
+            });
+            (pending.acl_handle, params)
+        } else {
+            // No request is outstanding; the controller established an
+            // unexpected link. Tear it down without exposing it.
+            self.sco.protocol_errors = self.sco.protocol_errors.saturating_add(1);
+            let _ = self.enqueue_command(
+                CommandContext::ScoDisconnectRaw(handle),
+                Command::Disconnect {
+                    handle,
+                    reason: Status::CONNECTION_REJECTED_LIMITED_RESOURCES,
+                },
+            );
+            return;
+        };
+
+        let Some(link_type) = ScoLinkType::from_hci(link_type) else {
+            self.push_event(EventMeta::ScoConnectionFailed {
+                addr,
+                status: Status::UNSUPPORTED_FEATURE,
+            });
+            let _ = self.enqueue_command(
+                CommandContext::ScoDisconnectRaw(handle),
+                Command::Disconnect {
+                    handle,
+                    reason: Status::UNSUPPORTED_FEATURE,
+                },
+            );
+            return;
+        };
+
+        if self.sco.link(handle).is_some() || self.sco.link_for_acl(acl_handle).is_some() {
+            let _ = self.enqueue_command(
+                CommandContext::ScoDisconnectRaw(handle),
+                Command::Disconnect {
+                    handle,
+                    reason: Status::CONNECTION_REJECTED_LIMITED_RESOURCES,
+                },
+            );
+            self.push_event(EventMeta::ScoConnectionFailed {
+                addr,
+                status: Status::CONNECTION_REJECTED_LIMITED_RESOURCES,
+            });
+            return;
+        }
+
+        let link = ScoLink {
+            handle,
+            acl_handle,
+            addr,
+            link_type,
+            params,
+            transmission_interval,
+            retransmission_window,
+            rx_packet_length,
+            tx_packet_length,
+            air_mode,
+            outstanding: 0,
+            disconnecting: false,
+            tx: Deque::new(),
+            rx: None,
+            delivered: None,
+            rx_status: 0,
+            rx_queued: false,
+        };
+
+        if self.sco.insert(link).is_none() {
+            let _ = self.enqueue_command(
+                CommandContext::ScoDisconnectRaw(handle),
+                Command::Disconnect {
+                    handle,
+                    reason: Status::MEMORY_CAPACITY_EXCEEDED,
+                },
+            );
+            self.push_event(EventMeta::ScoConnectionFailed {
+                addr,
+                status: Status::MEMORY_CAPACITY_EXCEEDED,
+            });
+            return;
+        }
+
+        self.push_event(EventMeta::ScoConnected {
+            handle,
+            acl_handle,
+            addr,
+            link_type,
+        });
+        self.push_event(EventMeta::ScoTxReady { handle });
+    }
+
+    fn handle_synchronous_connection_changed(
+        &mut self,
+        status: Status,
+        handle: ConnHandle,
+        transmission_interval: u8,
+        retransmission_window: u8,
+        rx_packet_length: u16,
+        tx_packet_length: u16,
+    ) {
+        if !status.is_success() {
+            return;
+        }
+        let Some(link) = self.sco.link_mut(handle) else {
+            self.sco.protocol_errors = self.sco.protocol_errors.saturating_add(1);
+            return;
+        };
+        link.transmission_interval = transmission_interval;
+        link.retransmission_window = retransmission_window;
+        link.rx_packet_length = rx_packet_length;
+        link.tx_packet_length = tx_packet_length;
+        self.push_event(EventMeta::ScoConnectionChanged {
+            handle,
+            transmission_interval,
+            retransmission_window,
+            rx_packet_length,
+            tx_packet_length,
+        });
+    }
+
     fn handle_connection_complete(
         &mut self,
         status: Status,
@@ -2144,6 +2888,29 @@ impl<
         link_type: u8,
         encryption_enabled: bool,
     ) -> Result<(), Error> {
+        if link_type == SCO_LINK_TYPE || link_type == ESCO_LINK_TYPE {
+            // Some controllers report synchronous links through the generic
+            // Connection Complete event. Route them to the synchronous path only
+            // when a synchronous procedure is outstanding; otherwise treat the
+            // link as unexpected and fail any ACL procedure for the address.
+            let sco_pending = self
+                .sco
+                .pending_setups
+                .iter()
+                .any(|pending| pending.addr == addr)
+                || self
+                    .sco
+                    .pending_incoming
+                    .iter()
+                    .any(|pending| pending.addr == addr);
+            if sco_pending {
+                self.handle_synchronous_connection_complete(
+                    status, handle, addr, link_type, 0, 0, 0, 0, 0,
+                );
+                return Ok(());
+            }
+        }
+
         let pending_incoming = self.gap.take_pending_incoming(addr);
         let pending_connect = self.gap.take_pending_connect(addr);
 
@@ -2268,22 +3035,72 @@ impl<
         handle: ConnHandle,
         reason: Status,
     ) -> Result<(), Error> {
-        if status.is_success() {
-            let effects = self.l2cap.remove_connection(handle, reason);
-            self.push_l2cap_effects(effects);
-            if let Some(connection) = self.gap.remove_connection(handle) {
-                self.gap.remove_security_requests(connection.addr);
-                self.push_event(EventMeta::Disconnected {
-                    handle,
-                    addr: connection.addr,
-                    reason,
-                });
+        if self.gap.connection(handle).is_some() {
+            if status.is_success() {
+                let effects = self.l2cap.remove_connection(handle, reason);
+                self.push_l2cap_effects(effects);
+
+                if let Some(link) = self.sco.remove_for_acl(handle) {
+                    self.push_event(EventMeta::ScoDisconnected {
+                        handle: link.handle,
+                        reason,
+                    });
+                }
+                self.fail_pending_sco_for_acl(handle, reason);
+
+                if let Some(connection) = self.gap.remove_connection(handle) {
+                    self.gap.remove_security_requests(connection.addr);
+                    self.push_event(EventMeta::Disconnected {
+                        handle,
+                        addr: connection.addr,
+                        reason,
+                    });
+                }
+            } else if let Some(connection) = self.gap.connection_mut(handle) {
+                // The link is still up; allow the application to retry.
+                connection.disconnecting = false;
             }
-        } else if let Some(connection) = self.gap.connection_mut(handle) {
-            // The link is still up; allow the application to retry.
-            connection.disconnecting = false;
+            return Ok(());
+        }
+
+        if self.sco.link(handle).is_some() {
+            if status.is_success() {
+                if self.sco.remove(handle).is_some() {
+                    self.push_event(EventMeta::ScoDisconnected { handle, reason });
+                }
+            } else if let Some(link) = self.sco.link_mut(handle) {
+                link.disconnecting = false;
+            }
         }
         Ok(())
+    }
+
+    fn fail_pending_sco_for_acl(&mut self, acl_handle: ConnHandle, status: Status) {
+        let mut index = 0;
+        while index < self.sco.pending_setups.len() {
+            if self.sco.pending_setups[index].acl_handle == acl_handle {
+                let pending = self.sco.pending_setups.swap_remove(index);
+                self.push_event(EventMeta::ScoConnectionFailed {
+                    addr: pending.addr,
+                    status,
+                });
+            } else {
+                index += 1;
+            }
+        }
+
+        let mut index = 0;
+        while index < self.sco.pending_incoming.len() {
+            if self.sco.pending_incoming[index].acl_handle == acl_handle {
+                let pending = self.sco.pending_incoming.swap_remove(index);
+                self.push_event(EventMeta::ScoConnectionFailed {
+                    addr: pending.addr,
+                    status,
+                });
+            } else {
+                index += 1;
+            }
+        }
     }
 
     fn handle_remote_name_complete(&mut self, status: Status, addr: BdAddr, name: &[u8]) {
@@ -2788,6 +3605,30 @@ impl<
                 self.emit_encryption_state(handle);
             }
             CommandContext::GapSecurity => {}
+            CommandContext::ScoSetup { acl_handle } => {
+                if let Some(index) = self.sco.pending_setup_for_acl(acl_handle) {
+                    let pending = self.sco.pending_setups.swap_remove(index);
+                    self.push_event(EventMeta::ScoConnectionFailed {
+                        addr: pending.addr,
+                        status: Status::HOST_TIMEOUT,
+                    });
+                }
+            }
+            CommandContext::ScoAccept { addr } => {
+                if let Some(index) = self.sco.pending_incoming_for_addr(addr) {
+                    self.sco.pending_incoming.swap_remove(index);
+                    self.push_event(EventMeta::ScoConnectionFailed {
+                        addr,
+                        status: Status::HOST_TIMEOUT,
+                    });
+                }
+            }
+            CommandContext::ScoReject { .. } | CommandContext::ScoDisconnectRaw(_) => {}
+            CommandContext::ScoDisconnect { handle } => {
+                if let Some(link) = self.sco.link_mut(handle) {
+                    link.disconnecting = false;
+                }
+            }
         }
     }
 
@@ -2849,6 +3690,34 @@ impl<
                 self.emit_encryption_state(handle);
             }
             CommandContext::GapSecurity => {}
+            CommandContext::ScoSetup { acl_handle } => {
+                if let Some(index) = self.sco.pending_setup_for_acl(acl_handle) {
+                    let pending = self.sco.pending_setups.swap_remove(index);
+                    self.push_event(EventMeta::ScoConnectionFailed {
+                        addr: pending.addr,
+                        status,
+                    });
+                }
+            }
+            CommandContext::ScoAccept { addr } => {
+                if let Some(index) = self.sco.pending_incoming_for_addr(addr) {
+                    self.sco.pending_incoming.swap_remove(index);
+                    self.push_event(EventMeta::ScoConnectionFailed { addr, status });
+                }
+            }
+            CommandContext::ScoReject { .. } | CommandContext::ScoDisconnectRaw(_) => {}
+            CommandContext::ScoDisconnect { handle } => {
+                if status == Status::UNKNOWN_CONNECTION_IDENTIFIER {
+                    if self.sco.remove(handle).is_some() {
+                        self.push_event(EventMeta::ScoDisconnected {
+                            handle,
+                            reason: status,
+                        });
+                    }
+                } else if let Some(link) = self.sco.link_mut(handle) {
+                    link.disconnecting = false;
+                }
+            }
         }
     }
 
@@ -2899,6 +3768,7 @@ impl<
             InitStage::SetControllerToHostFlowControl | InitStage::HostBufferSize => {
                 self.config.controller_to_host_flow_control
             }
+            InitStage::WriteVoiceSetting => self.config.voice_setting.is_some(),
             _ => true,
         }
     }
@@ -2931,12 +3801,16 @@ impl<
             }
             InitStage::HostBufferSize => {
                 let max_mtu = ACL_MTU.min(usize::from(u16::MAX)) as u16;
+                let max_sco_mtu = SCO_MTU.min(usize::from(u8::MAX)) as u8;
                 Command::HostBufferSize {
                     acl_mtu: self.config.host_acl_mtu.min(max_mtu),
-                    sco_mtu: 0,
+                    sco_mtu: self.config.host_sco_mtu.min(max_sco_mtu),
                     acl_packets: self.config.host_acl_packets,
-                    sco_packets: 0,
+                    sco_packets: self.config.host_sco_packets,
                 }
+            }
+            InitStage::WriteVoiceSetting => {
+                Command::WriteVoiceSetting(self.config.voice_setting.unwrap_or_default())
             }
             InitStage::Ready => return None,
         };
@@ -3050,7 +3924,9 @@ impl<
             InitStage::ReadBufferSize => {
                 let bytes = payload.get(..7).ok_or(Error::Malformed)?;
                 self.hci.acl_mtu = u16::from_le_bytes([bytes[0], bytes[1]]);
+                self.hci.sco_mtu = bytes[2];
                 self.hci.acl_total_packets = u16::from_le_bytes([bytes[3], bytes[4]]);
+                self.hci.sco_total_packets = u16::from_le_bytes([bytes[5], bytes[6]]);
             }
             InitStage::ReadLocalSupportedFeatures => {
                 let bytes = payload.get(..8).ok_or(Error::Malformed)?;
@@ -3104,6 +3980,19 @@ enum CommandContext {
         enable: bool,
     },
     GapSecurity,
+    ScoSetup {
+        acl_handle: ConnHandle,
+    },
+    ScoAccept {
+        addr: BdAddr,
+    },
+    ScoReject {
+        addr: BdAddr,
+    },
+    ScoDisconnect {
+        handle: ConnHandle,
+    },
+    ScoDisconnectRaw(ConnHandle),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3113,6 +4002,7 @@ enum ConfigKind {
     ScanEnable,
     PageTimeout,
     ConnectionAcceptTimeout,
+    VoiceSetting,
 }
 
 struct QueuedCommand {
@@ -3131,8 +4021,11 @@ struct HciState {
     bd_addr: BdAddr,
     has_bd_addr: bool,
     acl_mtu: u16,
+    sco_mtu: u8,
     acl_total_packets: u16,
+    sco_total_packets: u16,
     acl_outstanding: u16,
+    sco_outstanding: u16,
     command_credits: u8,
     local_version: Option<LocalVersion>,
     local_features: [u8; 8],
@@ -3145,8 +4038,11 @@ impl HciState {
             bd_addr: BdAddr::NULL,
             has_bd_addr: false,
             acl_mtu: 0,
+            sco_mtu: 0,
             acl_total_packets: 0,
+            sco_total_packets: 0,
             acl_outstanding: 0,
+            sco_outstanding: 0,
             // The host starts with one command credit until the controller
             // reports the real value.
             command_credits: 1,
@@ -3212,6 +4108,40 @@ enum EventMeta {
         handle: ConnHandle,
         addr: BdAddr,
         reason: Status,
+    },
+    ScoConnectionRequest {
+        addr: BdAddr,
+        link_type: ScoLinkType,
+    },
+    ScoConnected {
+        handle: ConnHandle,
+        acl_handle: ConnHandle,
+        addr: BdAddr,
+        link_type: ScoLinkType,
+    },
+    ScoConnectionFailed {
+        addr: BdAddr,
+        status: Status,
+    },
+    ScoDisconnected {
+        handle: ConnHandle,
+        reason: Status,
+    },
+    ScoData {
+        handle: ConnHandle,
+    },
+    ScoTxReady {
+        handle: ConnHandle,
+    },
+    ScoRxOverrun {
+        handle: ConnHandle,
+    },
+    ScoConnectionChanged {
+        handle: ConnHandle,
+        transmission_interval: u8,
+        retransmission_window: u8,
+        rx_packet_length: u16,
+        tx_packet_length: u16,
     },
     HardwareError {
         code: u8,
@@ -3349,6 +4279,41 @@ impl EventMeta {
                 addr,
                 reason,
             }),
+            Self::ScoConnectionRequest { addr, link_type } => {
+                Some(Event::ScoConnectionRequest { addr, link_type })
+            }
+            Self::ScoConnected {
+                handle,
+                acl_handle,
+                addr,
+                link_type,
+            } => Some(Event::ScoConnected {
+                handle,
+                acl_handle,
+                addr,
+                link_type,
+            }),
+            Self::ScoConnectionFailed { addr, status } => {
+                Some(Event::ScoConnectionFailed { addr, status })
+            }
+            Self::ScoDisconnected { handle, reason } => {
+                Some(Event::ScoDisconnected { handle, reason })
+            }
+            Self::ScoTxReady { handle } => Some(Event::ScoTxReady { handle }),
+            Self::ScoRxOverrun { handle } => Some(Event::ScoRxOverrun { handle }),
+            Self::ScoConnectionChanged {
+                handle,
+                transmission_interval,
+                retransmission_window,
+                rx_packet_length,
+                tx_packet_length,
+            } => Some(Event::ScoConnectionChanged {
+                handle,
+                transmission_interval,
+                retransmission_window,
+                rx_packet_length,
+                tx_packet_length,
+            }),
             Self::HardwareError { code } => Some(Event::HardwareError { code }),
             Self::DataBufferOverflow { link_type } => Some(Event::DataBufferOverflow { link_type }),
             Self::FlushOccurred { handle } => Some(Event::FlushOccurred { handle }),
@@ -3454,6 +4419,7 @@ impl EventMeta {
             Self::DeviceDiscovered { .. }
             | Self::RemoteName { .. }
             | Self::L2capData { .. }
+            | Self::ScoData { .. }
             | Self::SdpServiceRecord { .. }
             | Self::SdpRawResponse { .. } => None,
         }

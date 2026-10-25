@@ -57,6 +57,42 @@ pub enum HciEvent<'a> {
         /// Whether encryption is enabled.
         encryption_enabled: bool,
     },
+    /// Synchronous connection completed (successfully or not).
+    SynchronousConnectionComplete {
+        /// Completion status.
+        status: Status,
+        /// SCO/eSCO connection handle.
+        handle: ConnHandle,
+        /// Remote address.
+        addr: BdAddr,
+        /// Link type value (`0x00` SCO, `0x02` eSCO).
+        link_type: u8,
+        /// Transmission interval in slots (eSCO only).
+        transmission_interval: u8,
+        /// Retransmission window in slots (eSCO only).
+        retransmission_window: u8,
+        /// Receive packet length in octets.
+        rx_packet_length: u16,
+        /// Transmit packet length in octets.
+        tx_packet_length: u16,
+        /// Air mode.
+        air_mode: u8,
+    },
+    /// The parameters of a synchronous link changed.
+    SynchronousConnectionChanged {
+        /// Completion status.
+        status: Status,
+        /// SCO/eSCO connection handle.
+        handle: ConnHandle,
+        /// Transmission interval in slots.
+        transmission_interval: u8,
+        /// Retransmission window in slots.
+        retransmission_window: u8,
+        /// Receive packet length in octets.
+        rx_packet_length: u16,
+        /// Transmit packet length in octets.
+        tx_packet_length: u16,
+    },
     /// Incoming connection request.
     ConnectionRequest {
         /// Remote address.
@@ -456,6 +492,25 @@ pub fn parse(code: u8, params: &[u8]) -> Result<Option<HciEvent<'_>>, Error> {
             class_of_device: reader.class_of_device()?,
             link_type: reader.u8()?,
         },
+        ev::SYNCHRONOUS_CONNECTION_COMPLETE => HciEvent::SynchronousConnectionComplete {
+            status: reader.status()?,
+            handle: reader.handle()?,
+            addr: reader.addr()?,
+            link_type: reader.u8()?,
+            transmission_interval: reader.u8()?,
+            retransmission_window: reader.u8()?,
+            rx_packet_length: reader.u16()?,
+            tx_packet_length: reader.u16()?,
+            air_mode: reader.u8()?,
+        },
+        ev::SYNCHRONOUS_CONNECTION_CHANGED => HciEvent::SynchronousConnectionChanged {
+            status: reader.status()?,
+            handle: reader.handle()?,
+            transmission_interval: reader.u8()?,
+            retransmission_window: reader.u8()?,
+            rx_packet_length: reader.u16()?,
+            tx_packet_length: reader.u16()?,
+        },
         ev::DISCONNECTION_COMPLETE => HciEvent::DisconnectionComplete {
             status: reader.status()?,
             handle: reader.handle()?,
@@ -823,5 +878,60 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(event, HciEvent::HardwareError { code: 0x42 });
+    }
+
+    #[test]
+    fn synchronous_connection_complete_parses() {
+        let params = [
+            0x00, 0x23, 0x01, 0xf6, 0xe5, 0xd4, 0xc3, 0xb2, 0xa1, 0x02, 0x0c, 0x04, 0x3c, 0x00,
+            0x3c, 0x00, 0x02,
+        ];
+        let event = parse(codes::event_code::SYNCHRONOUS_CONNECTION_COMPLETE, &params)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            event,
+            HciEvent::SynchronousConnectionComplete {
+                status: Status::SUCCESS,
+                handle: ConnHandle::new(0x0123).unwrap(),
+                addr: BdAddr::new([0xf6, 0xe5, 0xd4, 0xc3, 0xb2, 0xa1]),
+                link_type: 0x02,
+                transmission_interval: 0x0c,
+                retransmission_window: 0x04,
+                rx_packet_length: 60,
+                tx_packet_length: 60,
+                air_mode: 0x02,
+            }
+        );
+    }
+
+    #[test]
+    fn synchronous_connection_complete_rejects_truncation() {
+        let params = [
+            0x00, 0x23, 0x01, 0xf6, 0xe5, 0xd4, 0xc3, 0xb2, 0xa1, 0x02, 0x0c,
+        ];
+        assert_eq!(
+            parse(codes::event_code::SYNCHRONOUS_CONNECTION_COMPLETE, &params),
+            Err(Error::Malformed)
+        );
+    }
+
+    #[test]
+    fn synchronous_connection_changed_parses() {
+        let params = [0x00, 0x23, 0x01, 0x0c, 0x04, 0x3c, 0x00, 0x3c, 0x00];
+        let event = parse(codes::event_code::SYNCHRONOUS_CONNECTION_CHANGED, &params)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            event,
+            HciEvent::SynchronousConnectionChanged {
+                status: Status::SUCCESS,
+                handle: ConnHandle::new(0x0123).unwrap(),
+                transmission_interval: 0x0c,
+                retransmission_window: 0x04,
+                rx_packet_length: 60,
+                tx_packet_length: 60,
+            }
+        );
     }
 }

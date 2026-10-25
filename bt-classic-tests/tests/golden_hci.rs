@@ -5,8 +5,9 @@ mod support;
 use std::collections::BTreeSet;
 
 use bt_classic_core::{
-    AclHeader, AclPacket, BdAddr, BroadcastFlag, ClassOfDevice, Command, ConnHandle, Error,
-    IoCapabilities, LinkKey, PbFlag, PinCode, Role, ScanEnable, Status,
+    AclHeader, AclPacket, BdAddr, BroadcastFlag, ClassOfDevice, CodingFormat, Command, ConnHandle,
+    Error, IoCapabilities, LinkKey, PbFlag, PinCode, Role, ScanEnable, ScoLinkType, ScoParams,
+    Status, VoiceSetting,
     hci::{self, HciEvent},
 };
 use bt_classic_test_vectors::{
@@ -52,6 +53,22 @@ fn command_from(vector: &bt_classic_test_vectors::HciCommandVector) -> Command {
             .unwrap_or_else(|| panic!("vector {}: handle is not 12 bits", vector.id))
     };
     let address = || BdAddr::new(vector.arg_bd_addr("address"));
+    let link_type = || {
+        ScoLinkType::from_hci(vector.arg_u8("link_type"))
+            .unwrap_or_else(|| panic!("vector {}: unknown synchronous link type", vector.id))
+    };
+    let esco = || {
+        Some(esco_params_from(
+            &vector.arg_bytes("esco_parameters"),
+            &vector.id,
+        ))
+    };
+    let sco_params = || ScoParams {
+        link_type: link_type(),
+        packet_type: vector.arg_u16("packet_type"),
+        voice_setting: VoiceSetting::new(vector.arg_u16("voice_setting")),
+        esco: esco(),
+    };
 
     match vector.command.as_str() {
         "Reset" => Command::Reset,
@@ -119,6 +136,42 @@ fn command_from(vector: &bt_classic_test_vectors::HciCommandVector) -> Command {
             addr: address(),
             reason: Status::new(vector.arg_u8("reason")),
         },
+        "SetupSynchronousConnection" => Command::SetupSynchronousConnection {
+            handle: handle(),
+            transmit_bandwidth: vector.arg_u32("transmit_bandwidth"),
+            receive_bandwidth: vector.arg_u32("receive_bandwidth"),
+            max_latency: vector.arg_u16("max_latency"),
+            voice_setting: VoiceSetting::new(vector.arg_u16("voice_setting")),
+            retransmission_effort: vector.arg_u8("retransmission_effort"),
+            packet_type: vector.arg_u16("packet_type"),
+        },
+        "AcceptSynchronousConnectionRequest" => Command::AcceptSynchronousConnectionRequest {
+            addr: address(),
+            transmit_bandwidth: vector.arg_u32("transmit_bandwidth"),
+            receive_bandwidth: vector.arg_u32("receive_bandwidth"),
+            max_latency: vector.arg_u16("max_latency"),
+            voice_setting: VoiceSetting::new(vector.arg_u16("voice_setting")),
+            retransmission_effort: vector.arg_u8("retransmission_effort"),
+            packet_type: vector.arg_u16("packet_type"),
+        },
+        "RejectSynchronousConnectionRequest" => Command::RejectSynchronousConnectionRequest {
+            addr: address(),
+            reason: Status::new(vector.arg_u8("reason")),
+        },
+        "EnhancedSetupSynchronousConnection" => Command::EnhancedSetupSynchronousConnection {
+            handle: handle(),
+            params: sco_params(),
+        },
+        "EnhancedAcceptSynchronousConnectionRequest" => {
+            Command::EnhancedAcceptSynchronousConnectionRequest {
+                addr: address(),
+                params: sco_params(),
+            }
+        }
+        "ReadVoiceSetting" => Command::ReadVoiceSetting,
+        "WriteVoiceSetting" => {
+            Command::WriteVoiceSetting(VoiceSetting::new(vector.arg_u16("voice_setting")))
+        }
         "Disconnect" => Command::Disconnect {
             handle: handle(),
             reason: Status::new(vector.arg_u8("reason")),
@@ -175,6 +228,53 @@ fn command_from(vector: &bt_classic_test_vectors::HciCommandVector) -> Command {
             Command::RemoteOobDataRequestNegativeReply(address())
         }
         other => panic!("vector {}: no dispatcher for command `{other}`", vector.id),
+    }
+}
+
+fn esco_params_from(bytes: &[u8], id: &str) -> bt_classic_core::EscoParams {
+    assert_eq!(
+        bytes.len(),
+        55,
+        "vector {id}: esco_parameters must be 55 bytes"
+    );
+    let u16_at = |offset: usize| u16::from_le_bytes([bytes[offset], bytes[offset + 1]]);
+    let u32_at = |offset: usize| {
+        u32::from_le_bytes([
+            bytes[offset],
+            bytes[offset + 1],
+            bytes[offset + 2],
+            bytes[offset + 3],
+        ])
+    };
+    let coding_format = |offset: usize| CodingFormat {
+        coding_format: bytes[offset],
+        company_id: u16_at(offset + 1),
+        vendor_specific_codec_id: u16_at(offset + 3),
+    };
+
+    bt_classic_core::EscoParams {
+        transmit_bandwidth: u32_at(0),
+        receive_bandwidth: u32_at(4),
+        transmit_coding_format: coding_format(8),
+        receive_coding_format: coding_format(13),
+        transmit_codec_frame_size: u16_at(18),
+        receive_codec_frame_size: u16_at(20),
+        input_bandwidth: u32_at(22),
+        output_bandwidth: u32_at(26),
+        input_coding_format: coding_format(30),
+        output_coding_format: coding_format(35),
+        input_coded_data_size: u16_at(40),
+        output_coded_data_size: u16_at(42),
+        input_pcm_data_format: bytes[44],
+        output_pcm_data_format: bytes[45],
+        input_pcm_sample_payload_msb_position: bytes[46],
+        output_pcm_sample_payload_msb_position: bytes[47],
+        input_data_path: bt_classic_core::DataPath::new(bytes[48]),
+        output_data_path: bt_classic_core::DataPath::new(bytes[49]),
+        input_transport_unit_size: bytes[50],
+        output_transport_unit_size: bytes[51],
+        max_latency: u16_at(52),
+        retransmission_effort: bytes[54],
     }
 }
 
@@ -385,6 +485,139 @@ fn assert_event(vector: &HciEventVector, expected: &EventExpect) {
             assert_eq!(
                 encryption_enabled,
                 required(vector, "encryption_enabled", expected.encryption_enabled),
+                "{}",
+                vector.id
+            );
+        }
+        (
+            "SynchronousConnectionComplete",
+            HciEvent::SynchronousConnectionComplete {
+                status,
+                handle,
+                addr,
+                link_type,
+                transmission_interval,
+                retransmission_window,
+                rx_packet_length,
+                tx_packet_length,
+                air_mode,
+            },
+        ) => {
+            assert_eq!(
+                status.raw(),
+                required(vector, "status", expected.status),
+                "{}",
+                vector.id
+            );
+            assert_eq!(
+                handle.raw(),
+                required(vector, "handle", expected.handle),
+                "{}",
+                vector.id
+            );
+            assert_eq!(
+                addr,
+                BdAddr::new(required(vector, "address", expected.address)),
+                "{}",
+                vector.id
+            );
+            assert_eq!(
+                link_type,
+                required(vector, "link_type", expected.link_type),
+                "{}",
+                vector.id
+            );
+            assert_eq!(
+                transmission_interval,
+                required(
+                    vector,
+                    "transmission_interval",
+                    expected.transmission_interval
+                ),
+                "{}",
+                vector.id
+            );
+            assert_eq!(
+                retransmission_window,
+                required(
+                    vector,
+                    "retransmission_window",
+                    expected.retransmission_window
+                ),
+                "{}",
+                vector.id
+            );
+            assert_eq!(
+                rx_packet_length,
+                required(vector, "rx_packet_length", expected.rx_packet_length),
+                "{}",
+                vector.id
+            );
+            assert_eq!(
+                tx_packet_length,
+                required(vector, "tx_packet_length", expected.tx_packet_length),
+                "{}",
+                vector.id
+            );
+            assert_eq!(
+                air_mode,
+                required(vector, "air_mode", expected.air_mode),
+                "{}",
+                vector.id
+            );
+        }
+        (
+            "SynchronousConnectionChanged",
+            HciEvent::SynchronousConnectionChanged {
+                status,
+                handle,
+                transmission_interval,
+                retransmission_window,
+                rx_packet_length,
+                tx_packet_length,
+            },
+        ) => {
+            assert_eq!(
+                status.raw(),
+                required(vector, "status", expected.status),
+                "{}",
+                vector.id
+            );
+            assert_eq!(
+                handle.raw(),
+                required(vector, "handle", expected.handle),
+                "{}",
+                vector.id
+            );
+            assert_eq!(
+                transmission_interval,
+                required(
+                    vector,
+                    "transmission_interval",
+                    expected.transmission_interval
+                ),
+                "{}",
+                vector.id
+            );
+            assert_eq!(
+                retransmission_window,
+                required(
+                    vector,
+                    "retransmission_window",
+                    expected.retransmission_window
+                ),
+                "{}",
+                vector.id
+            );
+            assert_eq!(
+                rx_packet_length,
+                required(vector, "rx_packet_length", expected.rx_packet_length),
+                "{}",
+                vector.id
+            );
+            assert_eq!(
+                tx_packet_length,
+                required(vector, "tx_packet_length", expected.tx_packet_length),
                 "{}",
                 vector.id
             );

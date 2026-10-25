@@ -1,0 +1,560 @@
+//! Synchronous audio transport tests driven through the scripted controller.
+
+mod support;
+
+use bt_classic_core::{
+    ConnHandle, DefaultStack, Error, Event, Instant, ScoLinkType, ScoParams, StackConfig, Status,
+    VoiceSetting, hci::codes::op,
+};
+use support::fake_controller::FakeController;
+use support::stack::{PEER_A, establish_link, initialized};
+
+const ACL_HANDLE: u16 = 1;
+const SCO_HANDLE: u16 = 2;
+
+fn acl_handle() -> ConnHandle {
+    ConnHandle::new(ACL_HANDLE).unwrap()
+}
+
+fn sco_handle() -> ConnHandle {
+    ConnHandle::new(SCO_HANDLE).unwrap()
+}
+
+fn connected(controller: &FakeController, now: Instant) -> DefaultStack {
+    let mut stack = initialized(controller, now);
+    establish_link(&mut stack, controller, now, acl_handle(), PEER_A);
+    stack
+}
+
+fn establish_sco(
+    stack: &mut DefaultStack,
+    controller: &FakeController,
+    now: Instant,
+    params: ScoParams,
+) {
+    stack.setup_sco(now, acl_handle(), params).unwrap();
+
+    let commands = controller.poll_commands(stack);
+    assert_eq!(commands.len(), 1, "expected one synchronous setup command");
+    assert_eq!(
+        commands[0].opcode,
+        if params.esco.is_some() {
+            op::ENHANCED_SETUP_SYNCHRONOUS_CONNECTION
+        } else {
+            op::SETUP_SYNCHRONOUS_CONNECTION
+        }
+    );
+    controller.command_status(stack, now, commands[0].opcode, Status::SUCCESS);
+
+    controller.synchronous_connection_complete(
+        stack,
+        now,
+        Status::SUCCESS,
+        sco_handle(),
+        PEER_A,
+        params.link_type.to_hci(),
+        0x0c,
+        0x04,
+        60,
+        60,
+        0x02,
+    );
+
+    let mut connected = false;
+    while let Some(event) = stack.poll_event() {
+        if let Event::ScoConnected { handle, .. } = event {
+            assert_eq!(handle, sco_handle());
+            connected = true;
+        }
+    }
+    assert!(connected, "expected an ScoConnected event");
+}
+
+#[test]
+fn read_buffer_size_retains_sco_limits() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let stack = initialized(&controller, now);
+
+    assert_eq!(stack.controller_sco_mtu(), controller.sco_mtu);
+    assert_eq!(stack.outstanding_sco_packets(), 0);
+    assert_eq!(stack.max_sco_packet(), usize::from(controller.sco_mtu));
+    assert_eq!(stack.sco_connections().count(), 0);
+}
+
+#[test]
+fn setup_and_teardown_sco_link() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = connected(&controller, now);
+
+    establish_sco(&mut stack, &controller, now, ScoParams::default());
+
+    let info = stack.sco_connection(sco_handle()).unwrap();
+    assert_eq!(info.handle, sco_handle());
+    assert_eq!(info.acl_handle, acl_handle());
+    assert_eq!(info.addr, PEER_A);
+    assert_eq!(info.link_type, ScoLinkType::Sco);
+    assert_eq!(info.voice_setting, VoiceSetting::CVSD);
+    assert_eq!(info.tx_packet_length, 60);
+    assert_eq!(info.rx_packet_length, 60);
+    assert_eq!(stack.sco_connections().count(), 1);
+
+    stack.disconnect_sco(sco_handle()).unwrap();
+    let commands = controller.poll_commands(&mut stack);
+    assert_eq!(commands.len(), 1);
+    assert_eq!(commands[0].opcode, op::DISCONNECT);
+    controller.complete_default(&mut stack, now, &commands[0]);
+
+    controller.disconnection_complete(
+        &mut stack,
+        now,
+        Status::SUCCESS,
+        sco_handle(),
+        Status::SUCCESS,
+    );
+
+    let mut disconnected = false;
+    while let Some(event) = stack.poll_event() {
+        if let Event::ScoDisconnected { handle, reason } = event {
+            assert_eq!(handle, sco_handle());
+            assert_eq!(reason, Status::SUCCESS);
+            disconnected = true;
+        }
+    }
+    assert!(disconnected);
+    assert!(stack.sco_connection(sco_handle()).is_none());
+    assert!(stack.sco_connections().next().is_none());
+}
+
+#[test]
+fn setup_uses_enhanced_command_for_esco() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = connected(&controller, now);
+
+    let params = ScoParams::transparent_esco(bt_classic_core::EscoParams::transparent(
+        8_000, 60, 0xffff, 0x02,
+    ));
+    establish_sco(&mut stack, &controller, now, params);
+
+    let info = stack.sco_connection(sco_handle()).unwrap();
+    assert_eq!(info.link_type, ScoLinkType::Esco);
+    assert_eq!(info.voice_setting, VoiceSetting::TRANSPARENT);
+}
+
+#[test]
+fn synchronous_link_change_updates_the_link() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = connected(&controller, now);
+    establish_sco(&mut stack, &controller, now, ScoParams::default());
+
+    controller.synchronous_connection_changed(
+        &mut stack,
+        now,
+        Status::SUCCESS,
+        sco_handle(),
+        0x0c,
+        0x08,
+        72,
+        72,
+    );
+
+    let info = stack.sco_connection(sco_handle()).unwrap();
+    assert_eq!(info.retransmission_window, 0x08);
+    assert_eq!(info.tx_packet_length, 72);
+
+    let mut changed = false;
+    while let Some(event) = stack.poll_event() {
+        if let Event::ScoConnectionChanged {
+            handle,
+            retransmission_window,
+            ..
+        } = event
+        {
+            assert_eq!(handle, sco_handle());
+            assert_eq!(retransmission_window, 0x08);
+            changed = true;
+        }
+    }
+    assert!(changed);
+}
+
+#[test]
+fn packet_flow_uses_controller_credits() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = connected(&controller, now);
+    establish_sco(&mut stack, &controller, now, ScoParams::default());
+    while stack.poll_event().is_some() {}
+
+    stack.sco_send(sco_handle(), &[1, 2, 3]).unwrap();
+    stack.sco_send(sco_handle(), &[4, 5, 6]).unwrap();
+    assert_eq!(stack.sco_send(sco_handle(), &[7]), Err(Error::WouldBlock));
+
+    let mut out = [0u8; 64];
+    let tx = stack.poll_sco(&mut out).unwrap();
+    assert_eq!(tx.handle, sco_handle());
+    assert_eq!(tx.data, &[1, 2, 3]);
+    assert_eq!(stack.outstanding_sco_packets(), 1);
+    assert_eq!(stack.outstanding_sco_packets_for(sco_handle()), Some(1));
+
+    controller.completed_packets(&mut stack, now, sco_handle(), 1);
+    assert_eq!(stack.outstanding_sco_packets(), 0);
+
+    let tx = stack.poll_sco(&mut out).unwrap();
+    assert_eq!(tx.data, &[4, 5, 6]);
+}
+
+#[test]
+fn controller_packet_limit_is_enforced() {
+    let now = Instant::from_micros(0);
+    let mut controller = FakeController::default();
+    controller.sco_packets = 1;
+    let mut stack = connected(&controller, now);
+    establish_sco(&mut stack, &controller, now, ScoParams::default());
+    while stack.poll_event().is_some() {}
+
+    stack.sco_send(sco_handle(), &[1]).unwrap();
+    stack.sco_send(sco_handle(), &[2]).unwrap();
+
+    let mut out = [0u8; 64];
+    assert_eq!(stack.poll_sco(&mut out).map(|tx| tx.data), Some(&[1u8][..]));
+    assert!(stack.poll_sco(&mut out).is_none());
+
+    controller.completed_packets(&mut stack, now, sco_handle(), 1);
+    assert_eq!(stack.poll_sco(&mut out).map(|tx| tx.data), Some(&[2u8][..]));
+}
+
+#[test]
+fn received_packets_are_delivered_and_overruns_are_visible() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = connected(&controller, now);
+    establish_sco(&mut stack, &controller, now, ScoParams::default());
+    while stack.poll_event().is_some() {}
+
+    stack
+        .handle_sco_data(now, sco_handle(), 0x00, &[9, 8, 7])
+        .unwrap();
+
+    {
+        let event = stack.poll_event().unwrap();
+        match event {
+            Event::ScoData {
+                handle,
+                packet_status,
+                data,
+            } => {
+                assert_eq!(handle, sco_handle());
+                assert_eq!(packet_status, 0x00);
+                assert_eq!(data, &[9, 8, 7]);
+            }
+            other => panic!("expected ScoData, got {other:?}"),
+        }
+    }
+
+    // The previous packet has been consumed, so a new one is accepted.
+    stack
+        .handle_sco_data(now, sco_handle(), 0x01, &[6, 5])
+        .unwrap();
+    assert!(matches!(
+        stack.poll_event(),
+        Some(Event::ScoData {
+            packet_status: 0x01,
+            ..
+        })
+    ));
+
+    // Queue a packet and then queue another without consuming it.
+    stack
+        .handle_sco_data(now, sco_handle(), 0x00, &[1])
+        .unwrap();
+    stack
+        .handle_sco_data(now, sco_handle(), 0x00, &[2])
+        .unwrap();
+    assert_eq!(stack.sco_rx_overruns(), 1);
+    assert!(matches!(
+        stack.poll_event(),
+        Some(Event::ScoData { data, .. }) if data == [1]
+    ));
+    assert!(matches!(
+        stack.poll_event(),
+        Some(Event::ScoRxOverrun { .. })
+    ));
+}
+
+#[test]
+fn unknown_synchronous_handles_are_counted_and_ignored() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = connected(&controller, now);
+
+    stack
+        .handle_sco_data(now, ConnHandle::new(0x0fff).unwrap(), 0x00, &[1])
+        .unwrap();
+    assert_eq!(stack.sco_protocol_errors(), 1);
+}
+
+#[test]
+fn incoming_sco_request_can_be_accepted() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = connected(&controller, now);
+    stack.set_sco_acceptance(true);
+
+    controller.connection_request(
+        &mut stack,
+        now,
+        PEER_A,
+        bt_classic_core::ClassOfDevice::UNSPECIFIED,
+        0x00,
+    );
+
+    let request = stack.poll_event().unwrap();
+    match request {
+        Event::ScoConnectionRequest { addr, link_type } => {
+            assert_eq!(addr, PEER_A);
+            assert_eq!(link_type, ScoLinkType::Sco);
+        }
+        other => panic!("expected ScoConnectionRequest, got {other:?}"),
+    }
+
+    stack
+        .accept_sco(now, acl_handle(), ScoParams::default())
+        .unwrap();
+    let commands = controller.poll_commands(&mut stack);
+    assert_eq!(commands.len(), 1);
+    assert_eq!(
+        commands[0].opcode,
+        op::ACCEPT_SYNCHRONOUS_CONNECTION_REQUEST
+    );
+    controller.command_status(&mut stack, now, commands[0].opcode, Status::SUCCESS);
+
+    controller.synchronous_connection_complete(
+        &mut stack,
+        now,
+        Status::SUCCESS,
+        sco_handle(),
+        PEER_A,
+        0x00,
+        0,
+        0,
+        60,
+        60,
+        0,
+    );
+    assert!(stack.sco_connection(sco_handle()).is_some());
+}
+
+#[test]
+fn incoming_sco_request_can_be_rejected() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = connected(&controller, now);
+    stack.set_sco_acceptance(true);
+
+    controller.connection_request(
+        &mut stack,
+        now,
+        PEER_A,
+        bt_classic_core::ClassOfDevice::UNSPECIFIED,
+        0x00,
+    );
+    while stack.poll_event().is_some() {}
+
+    stack
+        .reject_sco(acl_handle(), Status::CONNECTION_REJECTED_LIMITED_RESOURCES)
+        .unwrap();
+    let commands = controller.poll_commands(&mut stack);
+    assert_eq!(commands.len(), 1);
+    assert_eq!(
+        commands[0].opcode,
+        op::REJECT_SYNCHRONOUS_CONNECTION_REQUEST
+    );
+    controller.complete_default(&mut stack, now, &commands[0]);
+
+    assert!(stack.sco_connection(sco_handle()).is_none());
+}
+
+#[test]
+fn incoming_sco_request_is_rejected_when_disabled() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = connected(&controller, now);
+
+    controller.connection_request(
+        &mut stack,
+        now,
+        PEER_A,
+        bt_classic_core::ClassOfDevice::UNSPECIFIED,
+        0x00,
+    );
+
+    let commands = controller.poll_commands(&mut stack);
+    assert_eq!(commands.len(), 1);
+    assert_eq!(
+        commands[0].opcode,
+        op::REJECT_SYNCHRONOUS_CONNECTION_REQUEST
+    );
+}
+
+#[test]
+fn setup_failure_is_reported() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = connected(&controller, now);
+
+    stack
+        .setup_sco(now, acl_handle(), ScoParams::default())
+        .unwrap();
+    let commands = controller.poll_commands(&mut stack);
+    controller.command_status(&mut stack, now, commands[0].opcode, Status::SUCCESS);
+    controller.synchronous_connection_complete(
+        &mut stack,
+        now,
+        Status::CONNECTION_REJECTED_LIMITED_RESOURCES,
+        ConnHandle::new(0).unwrap(),
+        PEER_A,
+        0x00,
+        0,
+        0,
+        0,
+        0,
+        0,
+    );
+
+    let mut failed = false;
+    while let Some(event) = stack.poll_event() {
+        if let Event::ScoConnectionFailed { addr, status } = event {
+            assert_eq!(addr, PEER_A);
+            assert_eq!(status, Status::CONNECTION_REJECTED_LIMITED_RESOURCES);
+            failed = true;
+        }
+    }
+    assert!(failed);
+    assert!(stack.sco_connections().next().is_none());
+}
+
+#[test]
+fn setup_timeout_reports_failure() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = connected(&controller, now);
+
+    stack
+        .setup_sco(now, acl_handle(), ScoParams::default())
+        .unwrap();
+    let _ = controller.poll_commands(&mut stack);
+
+    let deadline = stack.next_deadline().unwrap();
+    stack.handle_timeout(deadline);
+
+    let mut failed = false;
+    while let Some(event) = stack.poll_event() {
+        if let Event::ScoConnectionFailed { status, .. } = event {
+            assert_eq!(status, Status::HOST_TIMEOUT);
+            failed = true;
+        }
+    }
+    assert!(failed);
+
+    // Deliver a late Command Status so the host regains its command credit.
+    controller.command_status(
+        &mut stack,
+        now,
+        op::SETUP_SYNCHRONOUS_CONNECTION,
+        Status::SUCCESS,
+    );
+
+    // A late completion for the timed-out request is torn down.
+    controller.synchronous_connection_complete(
+        &mut stack,
+        now,
+        Status::SUCCESS,
+        sco_handle(),
+        PEER_A,
+        0x00,
+        0,
+        0,
+        60,
+        60,
+        0,
+    );
+    let commands = controller.poll_commands(&mut stack);
+    assert_eq!(commands.len(), 1);
+    assert_eq!(commands[0].opcode, op::DISCONNECT);
+}
+
+#[test]
+fn acl_disconnection_releases_the_synchronous_link() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = connected(&controller, now);
+    establish_sco(&mut stack, &controller, now, ScoParams::default());
+    while stack.poll_event().is_some() {}
+
+    controller.disconnection_complete(
+        &mut stack,
+        now,
+        Status::SUCCESS,
+        acl_handle(),
+        Status::REMOTE_USER_TERMINATED_CONNECTION,
+    );
+
+    let mut sco_disconnected = false;
+    let mut acl_disconnected = false;
+    while let Some(event) = stack.poll_event() {
+        match event {
+            Event::ScoDisconnected { handle, reason } => {
+                assert_eq!(handle, sco_handle());
+                assert_eq!(reason, Status::REMOTE_USER_TERMINATED_CONNECTION);
+                sco_disconnected = true;
+            }
+            Event::Disconnected { handle, .. } => {
+                assert_eq!(handle, acl_handle());
+                acl_disconnected = true;
+            }
+            _ => {}
+        }
+    }
+    assert!(sco_disconnected);
+    assert!(acl_disconnected);
+    assert!(stack.sco_connection(sco_handle()).is_none());
+}
+
+#[test]
+fn malformed_synchronous_events_are_rejected() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = connected(&controller, now);
+
+    let result = stack.handle_hci_event(now, 0x2c, &[0x00, 0x02, 0x00]);
+    assert_eq!(result, Err(Error::Malformed));
+    assert!(stack.sco_connections().next().is_none());
+}
+
+#[test]
+fn voice_setting_is_written_during_initialization_when_configured() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let config = StackConfig {
+        voice_setting: Some(VoiceSetting::TRANSPARENT),
+        ..StackConfig::default()
+    };
+
+    let mut stack = DefaultStack::new(config);
+    stack.init(now);
+    let outcome = controller.run_until_ready(&mut stack, now).unwrap();
+
+    let command = outcome
+        .commands
+        .iter()
+        .find(|command| command.opcode == op::WRITE_VOICE_SETTING)
+        .expect("Write Voice Setting should be sent");
+    assert_eq!(
+        command.packet[3..5],
+        VoiceSetting::TRANSPARENT.raw().to_le_bytes()
+    );
+}

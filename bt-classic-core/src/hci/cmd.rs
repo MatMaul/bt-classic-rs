@@ -5,6 +5,7 @@ use heapless::String;
 use crate::addr::{BdAddr, ClassOfDevice, ConnHandle, IoCapabilities, LinkKey, PinCode, Role};
 use crate::error::Error;
 use crate::hci::codes::{self, Status};
+use crate::sco::{EscoParams, ScoParams, VoiceSetting};
 
 /// Scan enable modes for the `Write Scan Enable` command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -160,6 +161,67 @@ pub enum Command {
         /// Rejection reason.
         reason: Status,
     },
+    /// Set up a synchronous connection to an established ACL link.
+    SetupSynchronousConnection {
+        /// ACL connection handle.
+        handle: ConnHandle,
+        /// Transmit bandwidth in bytes per second.
+        transmit_bandwidth: u32,
+        /// Receive bandwidth in bytes per second.
+        receive_bandwidth: u32,
+        /// Maximum latency in milliseconds.
+        max_latency: u16,
+        /// Voice setting.
+        voice_setting: VoiceSetting,
+        /// Retransmission effort.
+        retransmission_effort: u8,
+        /// Packet-type bitmask.
+        packet_type: u16,
+    },
+    /// Accept an incoming synchronous connection request.
+    AcceptSynchronousConnectionRequest {
+        /// Remote address.
+        addr: BdAddr,
+        /// Transmit bandwidth in bytes per second.
+        transmit_bandwidth: u32,
+        /// Receive bandwidth in bytes per second.
+        receive_bandwidth: u32,
+        /// Maximum latency in milliseconds.
+        max_latency: u16,
+        /// Voice setting.
+        voice_setting: VoiceSetting,
+        /// Retransmission effort.
+        retransmission_effort: u8,
+        /// Packet-type bitmask.
+        packet_type: u16,
+    },
+    /// Reject an incoming synchronous connection request.
+    RejectSynchronousConnectionRequest {
+        /// Remote address.
+        addr: BdAddr,
+        /// Rejection reason.
+        reason: Status,
+    },
+    /// Set up an enhanced synchronous connection.
+    EnhancedSetupSynchronousConnection {
+        /// ACL connection handle.
+        handle: ConnHandle,
+        /// Synchronous parameters. The enhanced fields come from
+        /// `params.esco`.
+        params: ScoParams,
+    },
+    /// Accept an incoming enhanced synchronous connection request.
+    EnhancedAcceptSynchronousConnectionRequest {
+        /// Remote address.
+        addr: BdAddr,
+        /// Synchronous parameters. The enhanced fields come from
+        /// `params.esco`.
+        params: ScoParams,
+    },
+    /// Read the controller voice setting.
+    ReadVoiceSetting,
+    /// Write the controller voice setting.
+    WriteVoiceSetting(VoiceSetting),
     /// Disconnect an ACL link.
     Disconnect {
         /// Connection handle.
@@ -286,6 +348,21 @@ impl Command {
             Self::CreateConnectionCancel(_) => codes::op::CREATE_CONNECTION_CANCEL,
             Self::AcceptConnectionRequest { .. } => codes::op::ACCEPT_CONNECTION_REQUEST,
             Self::RejectConnectionRequest { .. } => codes::op::REJECT_CONNECTION_REQUEST,
+            Self::SetupSynchronousConnection { .. } => codes::op::SETUP_SYNCHRONOUS_CONNECTION,
+            Self::AcceptSynchronousConnectionRequest { .. } => {
+                codes::op::ACCEPT_SYNCHRONOUS_CONNECTION_REQUEST
+            }
+            Self::RejectSynchronousConnectionRequest { .. } => {
+                codes::op::REJECT_SYNCHRONOUS_CONNECTION_REQUEST
+            }
+            Self::EnhancedSetupSynchronousConnection { .. } => {
+                codes::op::ENHANCED_SETUP_SYNCHRONOUS_CONNECTION
+            }
+            Self::EnhancedAcceptSynchronousConnectionRequest { .. } => {
+                codes::op::ENHANCED_ACCEPT_SYNCHRONOUS_CONNECTION_REQUEST
+            }
+            Self::ReadVoiceSetting => codes::op::READ_VOICE_SETTING,
+            Self::WriteVoiceSetting(_) => codes::op::WRITE_VOICE_SETTING,
             Self::Disconnect { .. } => codes::op::DISCONNECT,
             Self::ReadRemoteSupportedFeatures(_) => codes::op::READ_REMOTE_SUPPORTED_FEATURES,
             Self::ReadRemoteExtendedFeatures { .. } => codes::op::READ_REMOTE_EXTENDED_FEATURES,
@@ -331,7 +408,8 @@ impl Command {
             | Self::ReadBdAddr
             | Self::ReadBufferSize
             | Self::ReadLocalSupportedFeatures
-            | Self::InquiryCancel => 0,
+            | Self::InquiryCancel
+            | Self::ReadVoiceSetting => 0,
 
             Self::SetEventMask(_) | Self::SetEventMaskPage2(_) => 8,
             Self::WriteLocalName(_) => 248,
@@ -342,6 +420,12 @@ impl Command {
             | Self::WriteAuthenticationEnable(_)
             | Self::SetControllerToHostFlowControl(_) => 1,
             Self::WritePageTimeout(_) | Self::WriteConnectionAcceptTimeout(_) => 2,
+            Self::SetupSynchronousConnection { .. } => 17,
+            Self::AcceptSynchronousConnectionRequest { .. } => 21,
+            Self::RejectSynchronousConnectionRequest { .. } => 7,
+            Self::EnhancedSetupSynchronousConnection { .. } => 59,
+            Self::EnhancedAcceptSynchronousConnectionRequest { .. } => 63,
+            Self::WriteVoiceSetting(_) => 2,
             Self::HostBufferSize { .. } => 7,
             Self::Inquiry { .. } => 5,
             Self::RemoteNameRequest { .. } => 10,
@@ -401,7 +485,8 @@ impl Command {
             | Self::ReadBdAddr
             | Self::ReadBufferSize
             | Self::ReadLocalSupportedFeatures
-            | Self::InquiryCancel => {}
+            | Self::InquiryCancel
+            | Self::ReadVoiceSetting => {}
             Self::SetEventMask(mask) | Self::SetEventMaskPage2(mask) => out.u64(*mask)?,
             Self::WriteLocalName(name) => {
                 out.bytes(name.as_bytes())?;
@@ -471,6 +556,53 @@ impl Command {
                 out.addr(*addr)?;
                 out.u8(reason.raw())?;
             }
+            Self::SetupSynchronousConnection {
+                handle,
+                transmit_bandwidth,
+                receive_bandwidth,
+                max_latency,
+                voice_setting,
+                retransmission_effort,
+                packet_type,
+            } => {
+                out.u16(handle.raw())?;
+                out.u32(*transmit_bandwidth)?;
+                out.u32(*receive_bandwidth)?;
+                out.u16(*max_latency)?;
+                out.u16(voice_setting.raw())?;
+                out.u8(*retransmission_effort)?;
+                out.u16(*packet_type)?;
+            }
+            Self::AcceptSynchronousConnectionRequest {
+                addr,
+                transmit_bandwidth,
+                receive_bandwidth,
+                max_latency,
+                voice_setting,
+                retransmission_effort,
+                packet_type,
+            } => {
+                out.addr(*addr)?;
+                out.u32(*transmit_bandwidth)?;
+                out.u32(*receive_bandwidth)?;
+                out.u16(*max_latency)?;
+                out.u16(voice_setting.raw())?;
+                out.u8(*retransmission_effort)?;
+                out.u16(*packet_type)?;
+            }
+            Self::RejectSynchronousConnectionRequest { addr, reason } => {
+                out.addr(*addr)?;
+                out.u8(reason.raw())?;
+            }
+            Self::EnhancedSetupSynchronousConnection { handle, params } => {
+                out.u16(handle.raw())?;
+                encode_esco_parameters(out, *params)?;
+            }
+            Self::EnhancedAcceptSynchronousConnectionRequest { addr, params } => {
+                out.addr(*addr)?;
+                encode_esco_parameters(out, *params)?;
+            }
+            Self::WriteVoiceSetting(voice_setting) => out.u16(voice_setting.raw())?,
             Self::Disconnect { handle, reason } => {
                 out.u16(handle.raw())?;
                 out.u8(reason.raw())?;
@@ -534,6 +666,37 @@ impl Command {
         }
         Ok(())
     }
+}
+
+fn encode_esco_parameters(out: &mut Writer<'_>, params: ScoParams) -> Result<(), Error> {
+    let esco = params
+        .esco
+        .unwrap_or(EscoParams::transparent(8000, 0, 0xffff, 0));
+
+    out.u32(esco.transmit_bandwidth)?;
+    out.u32(esco.receive_bandwidth)?;
+    out.bytes(&esco.transmit_coding_format.to_hci_bytes())?;
+    out.bytes(&esco.receive_coding_format.to_hci_bytes())?;
+    out.u16(esco.transmit_codec_frame_size)?;
+    out.u16(esco.receive_codec_frame_size)?;
+    out.u32(esco.input_bandwidth)?;
+    out.u32(esco.output_bandwidth)?;
+    out.bytes(&esco.input_coding_format.to_hci_bytes())?;
+    out.bytes(&esco.output_coding_format.to_hci_bytes())?;
+    out.u16(esco.input_coded_data_size)?;
+    out.u16(esco.output_coded_data_size)?;
+    out.u8(esco.input_pcm_data_format)?;
+    out.u8(esco.output_pcm_data_format)?;
+    out.u8(esco.input_pcm_sample_payload_msb_position)?;
+    out.u8(esco.output_pcm_sample_payload_msb_position)?;
+    out.u8(esco.input_data_path.raw())?;
+    out.u8(esco.output_data_path.raw())?;
+    out.u8(esco.input_transport_unit_size)?;
+    out.u8(esco.output_transport_unit_size)?;
+    out.u16(esco.max_latency)?;
+    out.u8(esco.retransmission_effort)?;
+    out.u16(params.packet_type)?;
+    Ok(())
 }
 
 struct Writer<'a> {
@@ -696,6 +859,51 @@ mod tests {
     }
 
     #[test]
+    fn setup_synchronous_connection_encoding() {
+        let mut buffer = [0u8; 32];
+        let command = Command::SetupSynchronousConnection {
+            handle: ConnHandle::new(0x0123).unwrap(),
+            transmit_bandwidth: 8_000,
+            receive_bandwidth: 8_000,
+            max_latency: 0xffff,
+            voice_setting: VoiceSetting::CVSD,
+            retransmission_effort: 0x00,
+            packet_type: 0x0020,
+        };
+        assert_eq!(
+            encoded(&command, &mut buffer),
+            &[
+                0x28, 0x04, 0x11, 0x23, 0x01, 0x40, 0x1f, 0x00, 0x00, 0x40, 0x1f, 0x00, 0x00, 0xff,
+                0xff, 0x60, 0x00, 0x00, 0x20, 0x00,
+            ]
+        );
+    }
+
+    #[test]
+    fn enhanced_synchronous_connection_uses_esco_parameters() {
+        let mut buffer = [0u8; 64];
+        let params = ScoParams::transparent_esco(EscoParams::transparent(8_000, 60, 0xffff, 0x02));
+        let command = Command::EnhancedSetupSynchronousConnection {
+            handle: ConnHandle::new(0x0123).unwrap(),
+            params,
+        };
+
+        assert_eq!(
+            command.opcode(),
+            codes::op::ENHANCED_SETUP_SYNCHRONOUS_CONNECTION
+        );
+        assert_eq!(command.parameter_len(), 59);
+
+        let packet = encoded(&command, &mut buffer);
+        assert_eq!(packet.len(), 62);
+        assert_eq!(&packet[..5], &[0x3d, 0x04, 0x3b, 0x23, 0x01]);
+        // Transmit bandwidth, coding format, and packet type.
+        assert_eq!(&packet[5..9], &8_000u32.to_le_bytes());
+        assert_eq!(&packet[13..18], &[0x03, 0x00, 0x00, 0x00, 0x00]);
+        assert_eq!(&packet[60..62], &0x0008u16.to_le_bytes());
+    }
+
+    #[test]
     fn opcode_and_lengths_are_consistent() {
         let commands = [
             Command::Reset,
@@ -721,6 +929,38 @@ mod tests {
                 sco_packets: 0,
             },
             Command::InquiryCancel,
+            Command::ReadVoiceSetting,
+            Command::WriteVoiceSetting(VoiceSetting::CVSD),
+            Command::SetupSynchronousConnection {
+                handle: ConnHandle::new(1).unwrap(),
+                transmit_bandwidth: 8_000,
+                receive_bandwidth: 8_000,
+                max_latency: 0xffff,
+                voice_setting: VoiceSetting::CVSD,
+                retransmission_effort: 0,
+                packet_type: 0x20,
+            },
+            Command::AcceptSynchronousConnectionRequest {
+                addr: BdAddr::NULL,
+                transmit_bandwidth: 8_000,
+                receive_bandwidth: 8_000,
+                max_latency: 0xffff,
+                voice_setting: VoiceSetting::CVSD,
+                retransmission_effort: 0,
+                packet_type: 0x20,
+            },
+            Command::RejectSynchronousConnectionRequest {
+                addr: BdAddr::NULL,
+                reason: Status::SUCCESS,
+            },
+            Command::EnhancedSetupSynchronousConnection {
+                handle: ConnHandle::new(1).unwrap(),
+                params: ScoParams::default(),
+            },
+            Command::EnhancedAcceptSynchronousConnectionRequest {
+                addr: BdAddr::NULL,
+                params: ScoParams::default(),
+            },
         ];
 
         for command in commands {

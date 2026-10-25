@@ -60,6 +60,34 @@ fn initialization_reaches_ready() {
 }
 
 #[test]
+fn host_buffer_size_advertises_configured_sco_buffers() {
+    let now = Instant::from_micros(0);
+    let config = StackConfig {
+        controller_to_host_flow_control: true,
+        host_acl_mtu: 512,
+        host_sco_mtu: 40,
+        host_sco_packets: 3,
+        ..StackConfig::default()
+    };
+
+    let mut stack = DefaultStack::new(config);
+    let controller = FakeController::default();
+
+    stack.init(now);
+    let outcome = controller.run_until_ready(&mut stack, now).unwrap();
+    let command = outcome
+        .commands
+        .iter()
+        .find(|command| command.opcode == op::HOST_BUFFER_SIZE)
+        .expect("Host Buffer Size should be sent");
+
+    assert_eq!(
+        &command.packet[3..],
+        &[0x00, 0x02, 40, 0x08, 0x00, 0x03, 0x00]
+    );
+}
+
+#[test]
 fn local_name_command_carries_config() {
     let now = Instant::from_micros(0);
     let mut config = StackConfig::default();

@@ -43,6 +43,8 @@
 //!   link information.
 //! - [`l2cap`] — L2CAP basic mode, ERTM negotiation/reliability, and multiple
 //!   independent channels per PSM.
+//! - [`sco`] — SCO/eSCO synchronous audio parameters, bounded link state, and
+//!   packet buffers.
 //! - [`sdp`] — SDP data elements, PDUs, the static server, and the client.
 //!
 //! The core is `no_std`, allocation-free by default, and denies `unsafe_code`.
@@ -59,6 +61,7 @@ pub mod event;
 pub mod gap;
 pub mod hci;
 pub mod l2cap;
+pub mod sco;
 pub mod sdp;
 pub mod stack;
 pub mod time;
@@ -83,6 +86,9 @@ pub use l2cap::{
     ERTM_MIN_RETRANSMISSION_TIMEOUT, ERTM_MIN_TX_WINDOW, ErtmCounters, ErtmParams,
     L2capChannelParams, L2capMode, L2capModeMask, MIN_DYNAMIC_CID, MIN_MTU, PsmPolicy,
     SIGNALING_CID,
+};
+pub use sco::{
+    CodingFormat, DataPath, EscoParams, ScoInfo, ScoLinkType, ScoParams, ScoTx, VoiceSetting,
 };
 pub use sdp::{
     Attribute, AttributeList, AttributeLists, AttributeRange, Element, ElementIter, ElementType,

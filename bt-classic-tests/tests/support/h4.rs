@@ -16,6 +16,8 @@ use bt_classic_core::{AclHeader, BroadcastFlag, Command, ConnHandle, PbFlag};
 pub const HCI_COMMAND_PACKET: u8 = 0x01;
 /// HCI ACL Data packet indicator.
 pub const HCI_ACL_DATA_PACKET: u8 = 0x02;
+/// HCI Synchronous Data packet indicator.
+pub const HCI_SYNC_DATA_PACKET: u8 = 0x03;
 /// HCI Event packet indicator.
 pub const HCI_EVENT_PACKET: u8 = 0x04;
 
@@ -45,6 +47,19 @@ pub enum H4Packet {
         /// Event parameters.
         params: Vec<u8>,
     },
+    /// A synchronous data packet in either direction.
+    ///
+    /// The reader treats the first payload octet as the controller-to-host
+    /// `Packet_Status_Flag`; host-to-controller packets written with
+    /// [`encode_sco`] do not carry it.
+    Sco {
+        /// SCO/eSCO connection handle.
+        handle: ConnHandle,
+        /// Received packet status for controller-to-host packets.
+        packet_status: Option<u8>,
+        /// Synchronous payload.
+        data: Vec<u8>,
+    },
 }
 
 /// Encodes a typed command as a complete H4 packet.
@@ -71,6 +86,30 @@ pub fn encode_acl(handle: ConnHandle, pb: PbFlag, data: &[u8]) -> Vec<u8> {
     packet
 }
 
+/// Encodes one host-to-controller synchronous packet as a complete H4 packet.
+pub fn encode_sco(handle: ConnHandle, data: &[u8]) -> Vec<u8> {
+    let len = u8::try_from(data.len()).expect("synchronous packet fits in u8");
+    let mut packet = vec![0u8; 4 + data.len()];
+    packet[0] = HCI_SYNC_DATA_PACKET;
+    packet[1..3].copy_from_slice(&handle.raw().to_le_bytes());
+    packet[3] = len;
+    packet[4..].copy_from_slice(data);
+    packet
+}
+
+/// Encodes one controller-to-host synchronous packet, including the received
+/// packet-status octet.
+pub fn encode_sco_event(handle: ConnHandle, packet_status: u8, data: &[u8]) -> Vec<u8> {
+    let len = u8::try_from(data.len() + 1).expect("synchronous packet fits in u8");
+    let mut packet = vec![0u8; 4 + data.len() + 1];
+    packet[0] = HCI_SYNC_DATA_PACKET;
+    packet[1..3].copy_from_slice(&handle.raw().to_le_bytes());
+    packet[3] = len;
+    packet[4] = packet_status;
+    packet[5..].copy_from_slice(data);
+    packet
+}
+
 /// Writes H4 packets to a transport, one `write_all` per packet.
 pub struct H4Writer<W: Write> {
     output: W,
@@ -90,6 +129,11 @@ impl<W: Write> H4Writer<W> {
     /// Sends one ACL fragment.
     pub fn write_acl(&mut self, handle: ConnHandle, pb: PbFlag, data: &[u8]) -> io::Result<()> {
         self.output.write_all(&encode_acl(handle, pb, data))
+    }
+
+    /// Sends one host-to-controller synchronous packet.
+    pub fn write_sco(&mut self, handle: ConnHandle, data: &[u8]) -> io::Result<()> {
+        self.output.write_all(&encode_sco(handle, data))
     }
 
     /// Flushes the underlying transport.
@@ -212,6 +256,30 @@ fn parse(buffer: &[u8]) -> io::Result<Option<(H4Packet, usize)>> {
                 total,
             )))
         }
+        HCI_SYNC_DATA_PACKET => {
+            if buffer.len() < 4 {
+                return Ok(None);
+            }
+            let raw = u16::from_le_bytes([buffer[1], buffer[2]]);
+            let len = usize::from(buffer[3]);
+            let total = 4 + len;
+            if buffer.len() < total {
+                return Ok(None);
+            }
+            let payload = &buffer[4..total];
+            let (packet_status, data) = match payload.split_first() {
+                Some((status, rest)) => (Some(*status), rest.to_vec()),
+                None => (None, Vec::new()),
+            };
+            Ok(Some((
+                H4Packet::Sco {
+                    handle: ConnHandle::from_bits(raw),
+                    packet_status,
+                    data,
+                },
+                total,
+            )))
+        }
         other => Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!("unknown HCI packet type 0x{other:02x}"),
@@ -306,6 +374,35 @@ mod tests {
             }
         );
         assert_eq!(reader.buffered_len(), 0);
+    }
+
+    #[test]
+    fn sco_framing_round_trips() {
+        let handle = ConnHandle::new(0x0042).unwrap();
+        let packet = encode_sco_event(handle, 0x00, &[0xaa, 0xbb]);
+        assert_eq!(packet[0], HCI_SYNC_DATA_PACKET);
+        assert_eq!(packet[3], 3);
+
+        let mut reader = H4Reader::new(io::Cursor::new(packet));
+        assert_eq!(
+            reader.next_packet().unwrap(),
+            H4Packet::Sco {
+                handle,
+                packet_status: Some(0x00),
+                data: vec![0xaa, 0xbb],
+            }
+        );
+
+        let packet = encode_sco(handle, &[0xcc, 0xdd]);
+        let mut reader = H4Reader::new(io::Cursor::new(packet));
+        assert_eq!(
+            reader.next_packet().unwrap(),
+            H4Packet::Sco {
+                handle,
+                packet_status: Some(0xcc),
+                data: vec![0xdd],
+            }
+        );
     }
 
     #[test]

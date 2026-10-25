@@ -36,6 +36,8 @@ pub mod op {
     pub const WRITE_SCAN_ENABLE: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x001a);
     pub const WRITE_AUTHENTICATION_ENABLE: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x0020);
     pub const WRITE_CLASS_OF_DEVICE: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x0024);
+    pub const READ_VOICE_SETTING: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x0025);
+    pub const WRITE_VOICE_SETTING: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x0026);
     pub const SET_CONTROLLER_TO_HOST_FLOW_CONTROL: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x0031);
     pub const HOST_BUFFER_SIZE: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x0033);
     pub const WRITE_SIMPLE_PAIRING_MODE: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x0056);
@@ -56,6 +58,12 @@ pub mod op {
     pub const CREATE_CONNECTION_CANCEL: u16 = opcode(ogf::LINK_CONTROL, 0x0008);
     pub const ACCEPT_CONNECTION_REQUEST: u16 = opcode(ogf::LINK_CONTROL, 0x0009);
     pub const REJECT_CONNECTION_REQUEST: u16 = opcode(ogf::LINK_CONTROL, 0x000a);
+    pub const SETUP_SYNCHRONOUS_CONNECTION: u16 = opcode(ogf::LINK_CONTROL, 0x0028);
+    pub const ACCEPT_SYNCHRONOUS_CONNECTION_REQUEST: u16 = opcode(ogf::LINK_CONTROL, 0x0029);
+    pub const REJECT_SYNCHRONOUS_CONNECTION_REQUEST: u16 = opcode(ogf::LINK_CONTROL, 0x002a);
+    pub const ENHANCED_SETUP_SYNCHRONOUS_CONNECTION: u16 = opcode(ogf::LINK_CONTROL, 0x003d);
+    pub const ENHANCED_ACCEPT_SYNCHRONOUS_CONNECTION_REQUEST: u16 =
+        opcode(ogf::LINK_CONTROL, 0x003e);
     pub const LINK_KEY_REQUEST_REPLY: u16 = opcode(ogf::LINK_CONTROL, 0x000b);
     pub const LINK_KEY_REQUEST_NEGATIVE_REPLY: u16 = opcode(ogf::LINK_CONTROL, 0x000c);
     pub const PIN_CODE_REQUEST_REPLY: u16 = opcode(ogf::LINK_CONTROL, 0x000d);
@@ -97,6 +105,8 @@ pub mod event_code {
     pub const FLUSH_OCCURRED: u8 = 0x11;
     pub const ROLE_CHANGE: u8 = 0x12;
     pub const NUMBER_OF_COMPLETED_PACKETS: u8 = 0x13;
+    pub const SYNCHRONOUS_CONNECTION_COMPLETE: u8 = 0x2c;
+    pub const SYNCHRONOUS_CONNECTION_CHANGED: u8 = 0x2d;
     pub const PIN_CODE_REQUEST: u8 = 0x16;
     pub const LINK_KEY_REQUEST: u8 = 0x17;
     pub const LINK_KEY_NOTIFICATION: u8 = 0x18;
@@ -118,9 +128,13 @@ pub mod event_code {
 /// Default page-0 event mask.
 ///
 /// Bit `n` enables the event with code `n + 1`. This mask enables the BR/EDR
-/// events needed by GAP, L2CAP, and security handling.
-pub const EVENT_MASK_DEFAULT: u64 =
-    ((1u64 << 0x23) - 1) | (((1u64 << 0x3c) - 1) & !((1u64 << 0x2e) - 1));
+/// events needed by GAP, L2CAP, synchronous audio, and security handling.
+pub const EVENT_MASK_DEFAULT: u64 = ((1u64 << 0x23) - 1)
+    // Synchronous Connection Complete (0x2C) and Changed (0x2D) sit between
+    // the page-0 gap and the page-2 events enabled by the second range.
+    | (1u64 << (event_code::SYNCHRONOUS_CONNECTION_COMPLETE - 1))
+    | (1u64 << (event_code::SYNCHRONOUS_CONNECTION_CHANGED - 1))
+    | (((1u64 << 0x3c) - 1) & !((1u64 << 0x2e) - 1));
 
 /// Default page-2 event mask.
 ///
@@ -281,6 +295,8 @@ mod tests {
         assert!(has(event_code::INQUIRY_RESULT_WITH_RSSI));
         assert!(has(event_code::EXTENDED_INQUIRY_RESULT));
         assert!(has(event_code::SIMPLE_PAIRING_COMPLETE));
+        assert!(has(event_code::SYNCHRONOUS_CONNECTION_COMPLETE));
+        assert!(has(event_code::SYNCHRONOUS_CONNECTION_CHANGED));
         assert!(!has(0x3e));
     }
 

@@ -21,6 +21,7 @@ Implemented in the core:
 - HCI command encoding and event parsing for the BR/EDR subset used by GAP, L2CAP, SDP, and A2DP, including command scheduling, command timeouts, command credits, ACL flow control, and bounded event queues.
 - GAP local configuration, inquiry and EIR parsing, bounded device cache, remote names, ACL connection management, link feature/version discovery, role tracking, SSP/legacy pairing, authentication, and encryption.
 - L2CAP basic mode and ERTM: signaling, dynamic CIDs, PSM registry, symmetric configuration, ACL segmentation/reassembly, multiple channels per PSM, retransmission/reliability state, FCS, and per-channel cleanup.
+- Synchronous audio: SCO/eSCO setup, accept/reject, enhanced eSCO coding formats, voice settings, per-link TX/RX buffers, and SCO packet-credit flow control.
 - SDP: data elements and UUIDs, all request/response PDUs, a static server with continuation, and a client transaction FSM.
 - A fake HCI controller, a two-stack simulated ACL link, and an independently sourced golden-vector corpus.
 
@@ -42,7 +43,7 @@ Current validation:
 
 | Milestone | Area | Status |
 |---|---|---|
-| M1 | Core SCO/eSCO synchronous transport | Planned |
+| M1 | Core SCO/eSCO synchronous transport | Implemented |
 | M2 | Profile infrastructure: SDP composition, UUIDs, EIR, harness | Planned |
 | M3 | RFCOMM | Planned |
 | M4 | HSP 1.2 | Planned |
@@ -54,7 +55,7 @@ Current validation:
 | M10 | `bt-classic-embassy` adapter | Planned |
 | M11 | Post-core extensions and remaining classic profiles | Planned |
 
-M6 and M7 are independent of SCO and RFCOMM and can proceed after M2 in parallel with M1 and M3. M4 depends on M1, M2, and M3. M5 depends on M4.
+M6 and M7 are independent of SCO and RFCOMM and can proceed after M2 in parallel with the RFCOMM track. M4 depends on the completed SCO transport, M2, and M3. M5 depends on M4.
 
 ### 0.3 Standing conventions and deviations
 
@@ -243,7 +244,7 @@ impl Stack<...> {
 }
 ```
 
-The planned synchronous-audio extension adds:
+The synchronous-audio extension adds:
 
 ```rust
 pub struct ScoParams {
@@ -626,8 +627,8 @@ SCO connections have their own HCI handles. The core must map an SCO handle to t
 
 ### 5.3 ACL and SCO flow control
 
-- `Read Buffer Size` supplies the controller ACL MTU, SCO MTU, ACL packet count, and SCO packet count. The current core discards the SCO fields; M1 must retain them.
-- `Host Buffer Size` currently advertises zero SCO buffers. M1 must make the SCO values configurable.
+- `Read Buffer Size` supplies the controller ACL MTU, SCO MTU, ACL packet count, and SCO packet count. The stack retains all four.
+- `Host Buffer Size` advertises configurable ACL and SCO buffer sizes.
 - The stack maintains outstanding ACL and SCO counts. `Number Of Completed Packets` decrements the matching counter; reports for unknown handles are counted and exposed.
 - `ACL_MTU` and `SCO_MTU` const generics bound host buffers. The runtime fragment/packet size is `min(const, controller limit, caller buffer)`.
 - SCO packets are not fragmented by L2CAP; they are HCI synchronous data with a 2-byte handle/length header and a received packet-status byte.
@@ -645,12 +646,14 @@ struct Connection {
     features: RemoteFeatures,
     version: Option<RemoteVersion>,
     l2cap: L2capConnectionState,
-    sco: Option<ScoLink>,        // planned
     // procedure state and timers
 }
 
+// The synchronous table is separate and bounded by MAX_CONNECTIONS; each
+// link records the ACL handle that owns it.
 struct ScoLink {
     handle: ConnHandle,          // SCO/eSCO handle
+    acl_handle: ConnHandle,      // owning ACL link
     link_type: ScoLinkType,
     params: ScoParams,
     outstanding: u16,
@@ -712,7 +715,7 @@ The adapter maps these to `bt-hci`, a blocking UART, or a simulator. H4 framing 
 
 Implemented controller/baseband, discovery, connection, link-information, and security commands are listed by `hci::Command` in `bt-classic-core/src/hci/cmd.rs`.
 
-M1 adds the synchronous-audio commands:
+The core implements the synchronous-audio commands:
 
 - `Setup Synchronous Connection`
 - `Accept Synchronous Connection Request`
@@ -721,8 +724,8 @@ M1 adds the synchronous-audio commands:
 - `Enhanced Accept Synchronous Connection Request` (eSCO)
 - `Read Voice Setting`
 - `Write Voice Setting`
-- `Write Link Supervision Timeout` (optional, for link tuning)
-- `Write Extended Inquiry Response` (M2, local EIR advertisement)
+
+`Write Link Supervision Timeout` remains optional for later link tuning, and `Write Extended Inquiry Response` is part of M2 (local EIR advertisement).
 
 Use `Command` variants with fixed-size inline parameter data. Keep the command queue small; do not hide allocations.
 
@@ -730,7 +733,7 @@ Use `Command` variants with fixed-size inline parameter data. Keep the command q
 
 Implemented events cover inquiry, ACL connection/disconnection, authentication/encryption, remote features/version, role changes, command completion/status, completed packets, pairing, hardware errors, data-buffer overflow, and flush.
 
-M1 adds:
+The core implements the synchronous-audio events:
 
 - `Synchronous Connection Complete` (code `0x2C`)
 - `Synchronous Connection Changed` (code `0x2D`)
@@ -738,7 +741,7 @@ M1 adds:
 - `Disconnection Complete` for SCO handles
 - `Number Of Completed Packets` for SCO handles
 
-Important: the current default `Set Event Mask` value does not enable event codes `0x2C`/`0x2D`. M1 must extend the mask, or the controller will never deliver synchronous-link events.
+The default `Set Event Mask` value enables event codes `0x2C` and `0x2D`, so controllers deliver synchronous-link events without application configuration.
 
 Parse rules:
 
@@ -771,7 +774,7 @@ Parse rules:
 14. `Write Secure Connections Host Support` (if enabled and supported)
 15. `Write Authentication Enable` (legacy policy)
 16. Optional flow-control setup
-17. Optional voice setting for synchronous audio (M1)
+17. Optional voice setting for synchronous audio
 18. Optional extended inquiry response (M2)
 19. Emit `Event::Ready { bd_addr, ... }`
 
@@ -929,7 +932,7 @@ GAP covers local configuration, discoverability, connectability, discovery, name
 - SDP server records and whether SDP is enabled.
 - L2CAP capacity/PSM configuration.
 - Host ACL/SCO buffer sizes when controller-to-host flow control is enabled.
-- Voice setting / synchronous-audio defaults (M1).
+- Voice setting / synchronous-audio defaults.
 
 Local configuration setters update state and queue the corresponding HCI command. They return `WouldBlock` or comparable if the command queue is full; they do not allocate.
 
@@ -1028,7 +1031,7 @@ Security requirements:
 
 Representative events include `Ready`, `InitFailed`, `DeviceDiscovered`, `InquiryComplete`, `RemoteName`, `ConnectionRequest`, `Connected`, `ConnectionFailed`, `Disconnected`, security request/completion events, L2CAP channel/data events, SDP events, and hardware errors.
 
-M1 adds SCO events (see §4.2): `ScoConnectionRequest`, `ScoConnected`, `ScoConnectionFailed`, `ScoDisconnected`, and `ScoTxReady`.
+The core also emits SCO events (see §4.2): `ScoConnectionRequest`, `ScoConnected`, `ScoConnectionFailed`, `ScoDisconnected`, `ScoData`, `ScoTxReady`, `ScoRxOverrun`, and `ScoConnectionChanged`.
 
 Accessors (`connections()`, `devices()`, `connection(handle)`, `peer_features(handle)`, and the planned SCO equivalents) expose cached state without forcing everything through the event queue. Secret material remains redacted.
 
@@ -1501,22 +1504,6 @@ Planned additions:
 
 Each milestone should be a reviewable PR (or a small series) with tests and docs. Completed milestones are removed from this section once landed; `AGENTS.md` keeps the feature-to-file map.
 
-### M1 — Core SCO/eSCO synchronous transport
-
-**Status:** Planned.
-
-- Add HCI commands and events for SCO/eSCO setup, accept/reject, voice setting, and synchronous connection changes.
-- Extend the default event mask so synchronous events are delivered.
-- Add `handle_sco_data`, `poll_sco`, `ScoTx`, `ScoInfo`, `ScoParams`, `VoiceSetting`, and `EscoParams`.
-- Add SCO MTU/packet-count tracking from `Read Buffer Size` and configurable `Host Buffer Size` SCO fields.
-- Add a bounded SCO connection table and map SCO handles to ACL links.
-- Add SCO TX/RX buffers, credit accounting, and backpressure.
-- Add synchronous-link setup/teardown contexts to the command scheduler and timers.
-- Update the fake controller and H4 shim with SCO support.
-- Tests: SCO/eSCO setup and teardown, incoming SCO request, packet flow, credit exhaustion, disconnect, event-mask coverage, and malformed events.
-
-**Done when:** a simulated controller can establish an SCO link, exchange PCM packets in both directions with bounded buffers and credits, and tear it down cleanly; all new HCI commands/events have golden vectors.
-
 ### M2 — Profile infrastructure
 
 **Status:** Planned.
@@ -1539,7 +1526,7 @@ Each milestone should be a reviewable PR (or a small series) with tests and docs
 - Provide server-channel allocation for SDP.
 - Add per-DLC bounded buffers, TX backpressure, and timers.
 - Tests: frame codec golden vectors, multiplexer/DLC state machines, credit flow control, malformed frames, server channel setup, and two-stack data exchange.
-- Interop: optional BTstack RFCOMM peer.
+- Interop: RFCOMM peer for all possible interops.
 
 **Done when:** two stacks open an RFCOMM session, establish a DLC, exchange data larger than the frame size under credit control, and close cleanly; malformed input never panics.
 
@@ -1552,7 +1539,7 @@ Each milestone should be a reviewable PR (or a small series) with tests and docs
 - Integrate RFCOMM and SCO: audio setup/teardown, PCM rings, and underrun/overrun reporting.
 - Add HSP SDP records with the RFCOMM server channel and volume-control attribute.
 - Tests: simulated HS↔AG ring/answer/audio flows, volume changes, disconnect, and security gating.
-- Interop: BTstack HSP peer if practical.
+- Interop: BTstack HSP peer for all possible interops.
 
 **Done when:** a simulated headset and audio gateway can establish RFCOMM, exchange HSP AT commands, set up SCO audio in both directions, and tear down cleanly.
 
@@ -1567,13 +1554,13 @@ Each milestone should be a reviewable PR (or a small series) with tests and docs
 - Wire the existing `bt-classic-sbc::msbc` encoder/decoder (H2 framing, CRC, sequence tracking, and concealment) into codec negotiation and SCO routing.
 - Add HFP SDP records with RFCOMM channel, profile version, supported features, and wideband-speech bits when applicable.
 - Tests: SLC establishment, indicators, call lifecycle, codec negotiation, SCO/eSCO audio, mSBC encode/decode, disconnect, and security gating.
-- Interop: BTstack HFP HF/AG peer.
+- Interop: HFP HF/AG peer for all possible interops.
 
 **Done when:** a simulated HF and AG establish an SLC, negotiate indicators and CVSD, place/answer/hang up a call with SCO audio, and optionally negotiate mSBC; the same flows interoperate with an independent peer.
 
 ### M6 — AVCTP and AVRCP 1.6
 
-**Status:** Planned. Can start after M2 and proceed in parallel with M1/M3–M5. Split into two reviewable sub-milestones.
+**Status:** Planned. Can start after M2 and proceed in parallel with M3–M5. Split into two reviewable sub-milestones.
 
 #### M6.1 — AVCTP and AVRCP control/browsing through 1.5
 
@@ -1587,7 +1574,7 @@ Each milestone should be a reviewable PR (or a small series) with tests and docs
 - Add AVRCP CT/TG SDP records through version 1.5, including the browsing channel in the additional protocol descriptor list.
 - Target AVRCP 1.0, 1.3, 1.4, and 1.5 for the control and browsing channel behavior.
 - Tests: AVCTP golden frames, transaction matching, fragmentation, AV/C/AVRCP PDU golden vectors, CT→TG control and notifications, browsing, absolute volume, malformed messages, and disconnect.
-- Interop: BTstack AVRCP CT/TG peer; Bumble AVRCP peer where supported.
+- Interop: AVRCP CT/TG peer for all possible interops.
 
 **Done when:** a simulated controller and target exchange AVRCP 1.4/1.5 commands, notifications, absolute volume, and browsing messages, and the same flows interoperate with an independent peer.
 
@@ -1603,13 +1590,13 @@ Each milestone should be a reviewable PR (or a small series) with tests and docs
 - Implement BIP Image Pull for image properties, images, and linked thumbnails, with bounded chunked transfers and application-supplied/consumed image data.
 - Wire cover-art actions/events through the AVRCP facade without putting image bytes in AVCTP messages.
 - Tests: OBEX golden headers/operations, BIP image-property/image/thumbnail exchanges, cover-art end-to-end transfer in both roles, large-image chunking, malformed headers, SRM/no-SRM paths, and disconnect.
-- Interop: BTstack cover-art client against our target; our controller against a test BIP server or a peer with cover-art support. Document any peer that implements only the AVCTP side.
+- Interop: for all possible interops, cover-art client against our target; our controller against a test BIP server or a peer with cover-art support. Document any peer that implements only the AVCTP side.
 
 **Done when:** a simulated AVRCP 1.6 controller fetches cover art from our target and our controller fetches cover art from a BIP Image Pull server; image handles, properties, chunked bodies, and teardown are covered by tests, and at least one independent peer path is exercised.
 
 ### M7 — HID profile (HIDP host/device)
 
-**Status:** Planned. Can start after M2 and proceed in parallel with M1/M3–M6; it depends only on L2CAP and SDP.
+**Status:** Planned. Can start after M2 and proceed in parallel with M3–M6; it depends only on L2CAP and SDP.
 
 - Add the `bt-classic-hid` crate.
 - Implement HIDP over L2CAP control PSM `0x0011` and interrupt PSM `0x0013`.
@@ -1620,7 +1607,7 @@ Each milestone should be a reviewable PR (or a small series) with tests and docs
 - Implement virtual-cable unplug, reconnect-initiate, and host-side multi-device tracking within configured bounds.
 - Provide an optional bounded report-descriptor walker for common usages; keep the profile usable without a full HID parser.
 - Tests: HIDP golden messages, HID SDP records, boot keyboard/mouse reports, report-protocol input/output/feature reports, GET/SET report and protocol, idle handling, handshake paths, virtual-cable unplug, reconnect, malformed messages, and disconnect.
-- Interop: BTstack HID host/device where practical; Bumble HID where supported.
+- Interop: HID host/device where practical for all possible interops.
 
 **Done when:** a simulated HID host and device exchange boot and report-protocol traffic over control/interrupt L2CAP channels, output/feature reports and handshakes are handled, and at least one independent peer path is exercised.
 
@@ -1735,7 +1722,6 @@ A simple loop with `try_read`/`try_write` and a monotonic timer demonstrates tha
 
 1. **SCO/eSCO controller variability.** Voice setting, eSCO support, packet types, and transparent-mode behavior vary. Mitigation: feature checks from local/remote features, conservative defaults, configurable `ScoParams`, and live interop.
 2. **HFP scope.** HFP is much larger than HSP. The plan targets HFP 1.5 CVSD first, then mSBC/wideband. Confirm whether HFP 1.6/1.7 features (HF indicators, link-loss handling, etc.) are required.
-3. **mSBC complexity.** mSBC uses a non-standard 15-block SBC profile plus H2 framing, CRC, and PLC. `bt-classic-sbc` now represents it with `Blocks::Fifteen`, a dedicated fixed configuration, and an `msbc` module for H2 sequencing and concealment. The remaining risk is HFP codec negotiation and SCO pacing, not the codec itself.
 4. **RFCOMM interoperability.** Credit-based flow control, PN/RPN defaults, and multiplexer startup ordering vary across stacks. Mitigation: conservative defaults, explicit credit accounting, and BTstack interop.
 5. **AVRCP version/features.** The target is AVRCP 1.6. Browsing and absolute volume are 1.4+ features; cover art is 1.6 and uses BIP/OBEX rather than AVCTP. Do not advertise cover art unless the OBEX/BIP path is implemented and the image store is available.
 6. **OBEX/BIP complexity.** Cover art adds an OBEX session layer, BIP Image Pull semantics, image handles, SRM, chunked transfers, and a second L2CAP connection. Mitigation: keep the OBEX/BIP layer independent, bound every buffer, stream images in chunks, and test SRM and non-SRM paths.
@@ -1750,7 +1736,6 @@ A simple loop with `try_read`/`try_write` and a monotonic timer demonstrates tha
 15. **Role and link policy.** HFP/HSP may benefit from role switching and sniff mode, but these are out of scope initially. Observe role changes and leave policy to the application.
 16. **Audio pacing in sans-IO.** The application owns the clock and PCM. Expose `next_deadline`, document buffer sizing, and report underrun/overrun.
 17. **Profile memory.** PCM rings, codec state, OBEX/BIP buffers, and HID report buffers dominate small-MCU budgets. Keep them const-generic and document tradeoffs.
-18. **Rust/MSRV.** Edition 2024 requires a recent toolchain. Confirm the supported MSRV.
 
 ## 15. Suggested first implementation steps
 
@@ -1760,16 +1745,16 @@ Baseline (complete):
 
 Next:
 
-- [ ] 1. M1: Add SCO/eSCO HCI commands/events, data path, credits, voice setting, and fake-controller support.
+- [x] 1. M1: Add SCO/eSCO HCI commands/events, data path, credits, voice setting, and fake-controller support.
 - [ ] 2. M2: Add profile UUIDs, SDP record composition, EIR advertisement (or document deferral), and test-vector plumbing.
 - [ ] 3. M3: Implement RFCOMM frame/multiplexer/DLC/credit handling with golden vectors.
 - [ ] 4. M4: Implement HSP Headset/Audio Gateway on RFCOMM + SCO.
 - [ ] 5. M5: Implement HFP HF/AG with CVSD, then mSBC/wideband.
-- [ ] 6. M6: Implement AVCTP and AVRCP 1.6, including cover art. Split into M6.1 (control/browsing through 1.5) and M6.2 (OBEX/BIP cover art). Can run in parallel with M1/M3–M5 after M2.
-- [ ] 7. M7: Implement HIDP host/device, boot/report protocols, and HID SDP records. Can run in parallel with M1/M3–M6 after M2.
+- [ ] 6. M6: Implement AVCTP and AVRCP 1.6, including cover art. Split into M6.1 (control/browsing through 1.5) and M6.2 (OBEX/BIP cover art). Can run in parallel with M3–M5 after M2.
+- [ ] 7. M7: Implement HIDP host/device, boot/report protocols, and HID SDP records. Can run in parallel with M3–M6 after M2.
 - [ ] 8. M8: Complete the remaining A2DP interop work (pinned CI, transcript replay, BlueZ peer, fuzzing), extend the Zephyr peer, and add RFCOMM/HSP/HFP/AVRCP/HID interop.
 - [ ] 9. M9: Harden, fuzz, cross-build, document memory/size.
 - [ ] 10. M10: Build the embassy adapter and examples.
 - [ ] 11. M11: Post-core extensions and remaining classic profiles (SPP, PAN/BNEP, OBEX profiles, DUN, SAP, Device ID).
 
-Recommended dependency order: M1 → M3 → M4 → M5, with M2 in parallel, M6 and M7 after M2, and M8–M11 once the profile stack is functional.
+Recommended dependency order: M3 → M4 → M5, with M2 in parallel, M6 and M7 after M2, and M8–M11 once the profile stack is functional.

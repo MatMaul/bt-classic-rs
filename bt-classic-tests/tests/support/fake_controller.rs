@@ -36,6 +36,12 @@ pub struct FakeController {
     pub acl_mtu: u16,
     /// ACL packet count reported by `Read Buffer Size`.
     pub acl_packets: u16,
+    /// Synchronous payload limit reported by `Read Buffer Size`.
+    pub sco_mtu: u8,
+    /// Synchronous packet count reported by `Read Buffer Size`.
+    pub sco_packets: u16,
+    /// Voice setting returned by `Read Voice Setting`.
+    pub voice_setting: u16,
     /// Local version return parameters (excluding status).
     pub local_version: [u8; 8],
     /// BD_ADDR in HCI wire order.
@@ -50,6 +56,9 @@ impl Default for FakeController {
         Self {
             acl_mtu: 1024,
             acl_packets: 8,
+            sco_mtu: 60,
+            sco_packets: 4,
+            voice_setting: 0x0060,
             local_version: [
                 0x0b, // HCI version 5.2
                 0x00, 0x00, // HCI revision
@@ -110,9 +119,12 @@ impl FakeController {
                 op::READ_BD_ADDR => params.extend_from_slice(&self.bd_addr),
                 op::READ_BUFFER_SIZE => {
                     params.extend_from_slice(&self.acl_mtu.to_le_bytes());
-                    params.push(0); // SCO payload length
+                    params.push(self.sco_mtu);
                     params.extend_from_slice(&self.acl_packets.to_le_bytes());
-                    params.extend_from_slice(&0u16.to_le_bytes()); // SCO packets
+                    params.extend_from_slice(&self.sco_packets.to_le_bytes());
+                }
+                op::READ_VOICE_SETTING => {
+                    params.extend_from_slice(&self.voice_setting.to_le_bytes());
                 }
                 op::READ_LOCAL_SUPPORTED_FEATURES => {
                     params.extend_from_slice(&self.local_features);
@@ -270,6 +282,68 @@ impl FakeController {
         params.push(link_type);
         params.push(u8::from(encryption_enabled));
         self.event(stack, now, codes::event_code::CONNECTION_COMPLETE, &params);
+    }
+
+    /// Sends a `Synchronous Connection Complete` event.
+    #[allow(clippy::too_many_arguments)]
+    pub fn synchronous_connection_complete(
+        &self,
+        stack: &mut DefaultStack,
+        now: Instant,
+        status: Status,
+        handle: ConnHandle,
+        addr: BdAddr,
+        link_type: u8,
+        transmission_interval: u8,
+        retransmission_window: u8,
+        rx_packet_length: u16,
+        tx_packet_length: u16,
+        air_mode: u8,
+    ) {
+        let mut params = Vec::with_capacity(17);
+        params.push(status.raw());
+        params.extend_from_slice(&handle.raw().to_le_bytes());
+        params.extend_from_slice(&addr.octets());
+        params.push(link_type);
+        params.push(transmission_interval);
+        params.push(retransmission_window);
+        params.extend_from_slice(&rx_packet_length.to_le_bytes());
+        params.extend_from_slice(&tx_packet_length.to_le_bytes());
+        params.push(air_mode);
+        self.event(
+            stack,
+            now,
+            codes::event_code::SYNCHRONOUS_CONNECTION_COMPLETE,
+            &params,
+        );
+    }
+
+    /// Sends a `Synchronous Connection Changed` event.
+    #[allow(clippy::too_many_arguments)]
+    pub fn synchronous_connection_changed(
+        &self,
+        stack: &mut DefaultStack,
+        now: Instant,
+        status: Status,
+        handle: ConnHandle,
+        transmission_interval: u8,
+        retransmission_window: u8,
+        rx_packet_length: u16,
+        tx_packet_length: u16,
+    ) {
+        let mut params = Vec::with_capacity(9);
+        params.push(status.raw());
+        params.extend_from_slice(&handle.raw().to_le_bytes());
+        params.push(transmission_interval);
+        params.push(retransmission_window);
+        params.extend_from_slice(&rx_packet_length.to_le_bytes());
+        params.extend_from_slice(&tx_packet_length.to_le_bytes());
+        self.event(
+            stack,
+            now,
+            codes::event_code::SYNCHRONOUS_CONNECTION_CHANGED,
+            &params,
+        );
     }
 
     /// Sends a `Connection Request` event.
