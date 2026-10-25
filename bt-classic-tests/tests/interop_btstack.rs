@@ -170,3 +170,26 @@ suite_tests! {
     our_ertm_channel_retransmits => ertm_channel_retransmits,
     our_ertm_channel_accepts_retransmissions => ertm_channel_accepts_retransmissions,
 }
+
+// ---------------------------------------------------------------------------
+// RFCOMM coverage
+// ---------------------------------------------------------------------------
+//
+// BTstack's RFCOMM implementation is independent of ours, so both multiplexer
+// roles are exercised: our client connects to BTstack's server and our server
+// accepts BTstack's client. Each side exchanges a deterministic payload and
+// checks the echo before closing the DLC and multiplexer.
+
+#[test]
+#[ignore = "requires a built BTstack peer; see bt-classic-tests/scripts/build-interop-btstack.sh"]
+fn our_rfcomm_client_exchanges_data_with_a_btstack_server() {
+    support::rfcomm::client_exchanges_data_with_a_peer_server()
+        .expect("RFCOMM client interop with BTstack");
+}
+
+#[test]
+#[ignore = "requires a built BTstack peer; see bt-classic-tests/scripts/build-interop-btstack.sh"]
+fn our_rfcomm_server_exchanges_data_with_a_btstack_client() {
+    support::rfcomm::server_exchanges_data_with_a_peer_client()
+        .expect("RFCOMM server interop with BTstack");
+}

@@ -55,6 +55,7 @@ const A2DP_SDP_JSONL: &str = include_str!("../vectors/a2dp_sdp.jsonl");
 const EIR_ENCODE_JSONL: &str = include_str!("../vectors/eir_encode.jsonl");
 const PROFILE_SDP_JSONL: &str = include_str!("../vectors/profile_sdp.jsonl");
 const PROFILE_UUID_JSONL: &str = include_str!("../vectors/profile_uuid.jsonl");
+const RFCOMM_JSONL: &str = include_str!("../vectors/rfcomm.jsonl");
 
 /// The validated, embedded vector corpus.
 #[derive(Clone, Debug, Default)]
@@ -119,6 +120,10 @@ pub struct Corpus {
     pub profile_sdp: Vec<ProfileSdpVector>,
     /// Named profile UUID constants.
     pub profile_uuids: Vec<ProfileUuidVector>,
+    /// RFCOMM frame coding vectors.
+    pub rfcomm_frames: Vec<RfcommFrameVector>,
+    /// RFCOMM MCC command vectors.
+    pub rfcomm_mcc: Vec<RfcommMccVector>,
 }
 
 /// A corpus loading or schema-validation error.
@@ -161,6 +166,7 @@ pub fn load() -> Result<Corpus, LoadError> {
     loader.load_file("eir_encode.jsonl", EIR_ENCODE_JSONL)?;
     loader.load_file("profile_sdp.jsonl", PROFILE_SDP_JSONL)?;
     loader.load_file("profile_uuid.jsonl", PROFILE_UUID_JSONL)?;
+    loader.load_file("rfcomm.jsonl", RFCOMM_JSONL)?;
     Ok(loader.corpus)
 }
 
@@ -1959,6 +1965,82 @@ pub struct ProfileUuidVector {
     pub uuid: ProfileUuid,
 }
 
+/// The expected contents of a parsed RFCOMM frame.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RfcommFrameExpect {
+    /// Data-link connection identifier.
+    pub dlci: u8,
+    /// C/R bit.
+    pub command: bool,
+    /// Frame type name (`sabm`, `ua`, `dm`, `disc`, or `uih`).
+    pub frame_type: String,
+    /// P/F bit.
+    pub pf: bool,
+    /// Credit octet, present only on UIH frames with P/F set.
+    pub credit: Option<u8>,
+    /// Information field.
+    pub info: Vec<u8>,
+}
+
+/// The expected outcome of decoding an RFCOMM frame.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RfcommFrameOutcome {
+    /// The frame decodes to these fields.
+    Parsed(RfcommFrameExpect),
+    /// The frame is malformed or incomplete.
+    Malformed,
+}
+
+/// An RFCOMM frame coding vector.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RfcommFrameVector {
+    /// Stable vector identifier.
+    pub id: String,
+    /// Provenance description.
+    pub source: String,
+    /// Human-readable description.
+    pub description: String,
+    /// Encoded frame bytes.
+    pub packet: Vec<u8>,
+    /// Expected outcome.
+    pub outcome: RfcommFrameOutcome,
+}
+
+/// The expected contents of a parsed MCC command.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RfcommMccExpect {
+    /// Command type name (`pn`, `rpn`, `rls`, `msc`, `fcon`, `fcoff`, `test`, or `nsc`).
+    pub kind: String,
+    /// Whether the command bit is set.
+    pub command: bool,
+    /// Command value.
+    pub value: Vec<u8>,
+}
+
+/// The expected outcome of decoding an MCC command.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RfcommMccOutcome {
+    /// The command decodes to these fields.
+    Parsed(RfcommMccExpect),
+    /// The command is malformed.
+    Malformed,
+}
+
+/// An RFCOMM MCC command vector.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RfcommMccVector {
+    /// Stable vector identifier.
+    pub id: String,
+    /// Provenance description.
+    pub source: String,
+    /// Human-readable description.
+    pub description: String,
+    /// MCC information field.
+    pub info: Vec<u8>,
+    /// Expected outcome.
+    pub outcome: RfcommMccOutcome,
+}
+
 #[derive(Default)]
 struct Loader {
     corpus: Corpus,
@@ -3700,6 +3782,153 @@ impl Loader {
                     description,
                     name,
                     uuid,
+                });
+            }
+            "rfcomm_frame" => {
+                check_known_keys(
+                    ctx,
+                    object,
+                    &[
+                        "id",
+                        "kind",
+                        "source",
+                        "description",
+                        "packet",
+                        "outcome",
+                        "expect",
+                    ],
+                )?;
+                let packet = required_bytes(ctx, object, "packet")?;
+                let outcome_name =
+                    optional_string(ctx, object, "outcome")?.unwrap_or_else(|| "parsed".into());
+                let outcome = match outcome_name.as_str() {
+                    "parsed" => {
+                        let expect = optional(object, "expect")
+                            .ok_or_else(|| ctx.err("parsed RFCOMM vectors require `expect`"))?;
+                        let expect = expect
+                            .as_object()
+                            .ok_or_else(|| ctx.err("`expect` must be an object"))?;
+                        check_known_keys(
+                            ctx,
+                            expect,
+                            &["dlci", "command", "frame_type", "pf", "credit", "info"],
+                        )?;
+                        let dlci = required_u8(ctx, expect, "dlci")?;
+                        if dlci != 0 && !(2..=61).contains(&dlci) {
+                            return Err(ctx.err("`dlci` must be 0 or 2 through 61"));
+                        }
+                        let command =
+                            bool_value(ctx, required(ctx, expect, "command")?, "command")?;
+                        let frame_type = required_string(ctx, expect, "frame_type")?;
+                        if !matches!(frame_type.as_str(), "sabm" | "ua" | "dm" | "disc" | "uih") {
+                            return Err(
+                                ctx.err(format!("unknown RFCOMM frame type `{frame_type}`"))
+                            );
+                        }
+                        let pf = bool_value(ctx, required(ctx, expect, "pf")?, "pf")?;
+                        let credit = optional(expect, "credit")
+                            .map(|value| u8_value(ctx, value, "credit"))
+                            .transpose()?;
+                        if credit.is_some() && frame_type != "uih" {
+                            return Err(ctx.err("`credit` is only valid for UIH frames"));
+                        }
+                        let info = optional(expect, "info")
+                            .map(|value| bytes_value(ctx, value, "info"))
+                            .transpose()?
+                            .unwrap_or_default();
+                        RfcommFrameOutcome::Parsed(RfcommFrameExpect {
+                            dlci,
+                            command,
+                            frame_type,
+                            pf,
+                            credit,
+                            info,
+                        })
+                    }
+                    "malformed" => {
+                        if optional(object, "expect").is_some() {
+                            return Err(
+                                ctx.err("malformed RFCOMM vectors must not contain `expect`")
+                            );
+                        }
+                        RfcommFrameOutcome::Malformed
+                    }
+                    other => {
+                        return Err(ctx.err(format!(
+                            "unknown `outcome` value `{other}` (expected parsed or malformed)"
+                        )));
+                    }
+                };
+                self.corpus.rfcomm_frames.push(RfcommFrameVector {
+                    id,
+                    source,
+                    description,
+                    packet,
+                    outcome,
+                });
+            }
+            "rfcomm_mcc" => {
+                check_known_keys(
+                    ctx,
+                    object,
+                    &[
+                        "id",
+                        "kind",
+                        "source",
+                        "description",
+                        "info",
+                        "outcome",
+                        "expect",
+                    ],
+                )?;
+                let info = required_bytes(ctx, object, "info")?;
+                let outcome_name =
+                    optional_string(ctx, object, "outcome")?.unwrap_or_else(|| "parsed".into());
+                let outcome = match outcome_name.as_str() {
+                    "parsed" => {
+                        let expect = optional(object, "expect")
+                            .ok_or_else(|| ctx.err("parsed MCC vectors require `expect`"))?;
+                        let expect = expect
+                            .as_object()
+                            .ok_or_else(|| ctx.err("`expect` must be an object"))?;
+                        check_known_keys(ctx, expect, &["kind", "command", "value"])?;
+                        let kind = required_string(ctx, expect, "kind")?;
+                        if !matches!(
+                            kind.as_str(),
+                            "pn" | "rpn" | "rls" | "msc" | "fcon" | "fcoff" | "test" | "nsc"
+                        ) {
+                            return Err(ctx.err(format!("unknown MCC kind `{kind}`")));
+                        }
+                        let command =
+                            bool_value(ctx, required(ctx, expect, "command")?, "command")?;
+                        let value = optional(expect, "value")
+                            .map(|value| bytes_value(ctx, value, "value"))
+                            .transpose()?
+                            .unwrap_or_default();
+                        RfcommMccOutcome::Parsed(RfcommMccExpect {
+                            kind,
+                            command,
+                            value,
+                        })
+                    }
+                    "malformed" => {
+                        if optional(object, "expect").is_some() {
+                            return Err(ctx.err("malformed MCC vectors must not contain `expect`"));
+                        }
+                        RfcommMccOutcome::Malformed
+                    }
+                    other => {
+                        return Err(ctx.err(format!(
+                            "unknown `outcome` value `{other}` (expected parsed or malformed)"
+                        )));
+                    }
+                };
+                self.corpus.rfcomm_mcc.push(RfcommMccVector {
+                    id,
+                    source,
+                    description,
+                    info,
+                    outcome,
                 });
             }
             other => return Err(ctx.err(format!("unknown vector kind `{other}`"))),

@@ -8,6 +8,7 @@ publish = false
 [dev-dependencies]
 bt-classic-core = { path = "../bt-classic-core" }
 bt-classic-a2dp = { path = "../bt-classic-a2dp" }
+bt-classic-rfcomm = { path = "../bt-classic-rfcomm" }
 bt-classic-sbc = { path = "../bt-classic-sbc" }
 bt-classic-test-vectors = { path = "../bt-classic-test-vectors" }
 heapless = "0.9"

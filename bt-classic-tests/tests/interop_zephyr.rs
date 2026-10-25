@@ -176,6 +176,29 @@ suite_tests! {
     our_sink_reports_pcm_overrun_and_underrun => sink_reports_pcm_overrun_and_underrun,
 }
 
+// ---------------------------------------------------------------------------
+// RFCOMM coverage
+// ---------------------------------------------------------------------------
+//
+// Zephyr's RFCOMM implementation is independent of ours. Both multiplexer
+// roles are exercised: our client connects to Zephyr's server and our server
+// accepts Zephyr's client. The exchange payload is echoed and checked on both
+// sides before the DLC and multiplexer close.
+
+#[test]
+#[ignore = "requires a built Zephyr peer; see bt-classic-tests/scripts/build-interop-zephyr.sh"]
+fn our_rfcomm_client_exchanges_data_with_a_zephyr_server() {
+    support::rfcomm::client_exchanges_data_with_a_peer_server()
+        .expect("RFCOMM client interop with Zephyr");
+}
+
+#[test]
+#[ignore = "requires a built Zephyr peer; see bt-classic-tests/scripts/build-interop-zephyr.sh"]
+fn our_rfcomm_server_exchanges_data_with_a_zephyr_client() {
+    support::rfcomm::server_exchanges_data_with_a_peer_client()
+        .expect("RFCOMM server interop with Zephyr");
+}
+
 fn zephyr_sink_config() -> SinkConfig {
     // Zephyr's default SBC source endpoint advertises 16 blocks, 8 subbands,
     // loudness allocation, joint stereo, and 44.1/48 kHz. Its encoder runs at

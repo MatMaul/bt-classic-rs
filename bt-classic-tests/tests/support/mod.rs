@@ -7,5 +7,7 @@ pub mod h4;
 pub mod interop;
 #[cfg(unix)]
 pub mod interop_suite;
+#[cfg(unix)]
+pub mod rfcomm;
 pub mod source_inventory;
 pub mod stack;

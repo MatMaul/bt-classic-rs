@@ -58,6 +58,13 @@
 //!
 //! Bumble-only coverage remains for the narrowband sink configuration and AVDTP
 //! signaling fragmentation, which neither BTstack nor Zephyr currently exposes.
+//!
+//! ## RFCOMM coverage
+//!
+//! Bumble's independent RFCOMM implementation is driven in both directions:
+//! our client connects to a Bumble server, and our server accepts a Bumble
+//! client. Both tests exchange [`support::rfcomm::EXCHANGE_BYTES`] in each
+//! direction, check the echo, and close the DLC and multiplexer.
 
 #![cfg(unix)]
 
@@ -131,6 +138,20 @@ fn stream_our_source(
     let produced = harness.produced;
     let outcome = harness.finish().expect("peer should finish");
     (outcome, produced)
+}
+
+#[test]
+#[ignore = "requires Python and a pinned Bumble install; see bt-classic-tests/scripts/install-interop-bumble.sh"]
+fn our_rfcomm_client_exchanges_data_with_a_bumble_server() {
+    support::rfcomm::client_exchanges_data_with_a_peer_server()
+        .expect("RFCOMM client interop with Bumble");
+}
+
+#[test]
+#[ignore = "requires Python and a pinned Bumble install; see bt-classic-tests/scripts/install-interop-bumble.sh"]
+fn our_rfcomm_server_exchanges_data_with_a_bumble_client() {
+    support::rfcomm::server_exchanges_data_with_a_peer_client()
+        .expect("RFCOMM server interop with Bumble");
 }
 
 #[test]

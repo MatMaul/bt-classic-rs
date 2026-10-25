@@ -65,9 +65,33 @@ Bumble-only coverage for the narrowband (16-block/4-subband) sink and AVDTP
 signaling fragmentation remains in `interop_bumble.rs`. Zephyr-only coverage for
 a peer-initiated direct-connect source remains in `interop_zephyr.rs`.
 
+## RFCOMM
+
+Every peer in this harness implements RFCOMM, so each `interop_*.rs` file also
+runs two shared tests from `support/rfcomm.rs`:
+
+| Test | Bumble | BTstack | Zephyr |
+| --- | --- | --- | --- |
+| Our client connects to the peer server | yes | yes | yes |
+| Our server accepts a peer client | yes | yes | yes |
+
+Both directions open server channel `3` directly (no SDP query), exchange a
+deterministic 512-byte payload (8 × 64 bytes, passed through `--packets`), check
+the peer's echo byte-for-byte, then close the DLC and the multiplexer. The tests
+verify the peer's own `rfcomm_open`, `rfcomm_bytes_received`,
+`rfcomm_bytes_sent`, and `rfcomm_valid` result fields in addition to the Rust
+session's events.
+
+The RFCOMM tests deliberately keep the peer alive until the Rust side has closed
+the DLC and the multiplexer, so the peer's supervisor must not exit as soon as
+the DLC closes. The test harness keeps pumping the HCI link while waiting for
+the peer process, which is what lets a deferred `L2CAP Disconnection Request`
+reach the peer.
+
 ## Bumble
 
-`bumble_peer.py` is a pure-Python A2DP source/sink. Install it with:
+`bumble_peer.py` is a pure-Python A2DP source/sink and RFCOMM peer. Install it
+with:
 
 ```sh
 bt-classic-tests/scripts/install-interop-bumble.sh
@@ -77,17 +101,17 @@ Run the Bumble suite from the repository root:
 
 ```sh
 BT_INTEROP_PYTHON="$PWD/.interop-venv/bin/python" \
-BT_INTEROP_PEER=bt-classic-tests/interop/bumble_peer.py \
+BT_INTEROP_PEER="$PWD/bt-classic-tests/interop/bumble_peer.py" \
     cargo test -p bt-classic-tests --test interop_bumble -- --ignored --test-threads=1
 ```
 
 ## BTstack
 
-`btstack_peer.c` is a classic-only A2DP source/sink and raw L2CAP ERTM server
-built on BlueKitchen BTstack. `btstack_peer.py` runs it behind a PTY and bridges
-its H4 transport to a Bumble virtual BR/EDR controller. Bumble supplies only the
-controller/link emulation here; SDP, AVDTP, RTP, SBC, and ERTM on the peer side
-are BTstack.
+`btstack_peer.c` is a classic-only A2DP source/sink, RFCOMM server/client, and
+raw L2CAP ERTM server built on BlueKitchen BTstack. `btstack_peer.py` runs it
+behind a PTY and bridges its H4 transport to a Bumble virtual BR/EDR controller.
+Bumble supplies only the controller/link emulation here; SDP, AVDTP, RTP, SBC,
+RFCOMM, and ERTM on the peer side are BTstack.
 
 Build the peer with:
 
@@ -136,6 +160,12 @@ Scenarios:
   `reordered`, `lost`, `malformed`, and `overruns` counters and its
   `RtpLoss`, `PcmOverrun`, and `PcmUnderrun` events against a live peer.
 
+`--role rfcomm-server` registers RFCOMM server channel `3` and lets our client
+open the multiplexer and DLC. `--role rfcomm-client` pages the Rust host and
+opens channel `3` against our listening server. In both roles the peer verifies
+the payload, echoes it back, and reports the byte counts; the Rust side closes
+the DLC and multiplexer afterwards.
+
 `--role ertm` runs a raw L2CAP Enhanced Retransmission Mode server instead of
 an A2DP profile. It registers a private PSM, accepts our outbound ERTM channel,
 echoes every SDU it receives, and sends a deterministic SDU sequence of its
@@ -180,7 +210,7 @@ Run the suite from the repository root:
 
 ```sh
 BT_INTEROP_PYTHON="$PWD/.interop-venv/bin/python" \
-BT_INTEROP_PEER=bt-classic-tests/interop/zephyr_peer.py \
+BT_INTEROP_PEER="$PWD/bt-classic-tests/interop/zephyr_peer.py" \
     cargo test -p bt-classic-tests --test interop_zephyr -- --ignored --test-threads=1
 ```
 
@@ -204,6 +234,12 @@ Implemented scenarios:
 - `inject`: a passive source sends a deterministic 60-packet media script with
   malformed SBC payloads, a forward sequence jump, and reordered packets.
 - `signaling`: a passive sink for raw AVDTP transactions and rejection tests.
+
+`--role rfcomm-server` registers RFCOMM server channel `3`; `--role
+rfcomm-client` waits for the Rust host to finish initialization, then pages it
+and opens channel `3`. Both roles echo the deterministic payload and report
+`rfcomm_open`, `rfcomm_bytes_received`, `rfcomm_bytes_sent`, and
+`rfcomm_valid` through the normal `RESULT` lines.
 
 The peer runs Zephyr with `--rt` so its timers track wall-clock time. The
 application selects its role, scenario, addresses, packet target, and deadline

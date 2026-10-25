@@ -56,7 +56,8 @@ bt-classic-test-vectors/
     ├── a2dp_sdp.jsonl          # Audio Source/Sink SDP records
     ├── eir_encode.jsonl        # local EIR advertisement builder vectors
     ├── profile_sdp.jsonl       # profile service classes and handle ranges
-    └── profile_uuid.jsonl      # named profile UUID constants
+    ├── profile_uuid.jsonl      # named profile UUID constants
+    └── rfcomm.jsonl            # TS 07.10 frames and MCC commands
 ```
 
 L2CAP signaling and ERTM codec vectors run as unit tests in the core crate
@@ -381,6 +382,22 @@ Names a single profile UUID constant (`name`) and its value (`uuid`, a 2- or
 16-octet big-endian hex string). The test checks each entry against
 `bt_classic_core::sdp::well_known`.
 
+### `rfcomm_frame`
+
+`packet` is a complete TS 07.10 frame. `outcome: "parsed"` requires `expect`
+with `dlci`, `command` (the C/R bit), `frame_type` (`sabm`, `ua`, `dm`, `disc`,
+or `uih`), `pf`, optional `credit` (UIH only), and optional `info` (hex). The
+test decodes the frame, compares every field, and re-encodes it byte-for-byte.
+`outcome: "malformed"` covers bad FCS, reserved DLCIs, and truncation.
+
+### `rfcomm_mcc`
+
+`info` is the information field of a UIH frame on DLCI 0. `outcome: "parsed"`
+requires `expect` with `kind` (`pn`, `rpn`, `rls`, `msc`, `fcon`, `fcoff`,
+`test`, or `nsc`), `command` (the MCC C/R bit), and `value` (hex). The test
+decodes the command, compares every field, and re-encodes it. `outcome:
+"malformed"` covers a cleared EA bit and a length that exceeds the value.
+
 ## Adding or updating vectors
 
 1. Add or edit the declarative entry in JSONL files.
@@ -389,7 +406,7 @@ Names a single profile UUID constant (`name`) and its value (`uuid`, a 2- or
 
    ```sh
    cargo test -p bt-classic-test-vectors
-   cargo test -p bt-classic-tests --test golden_hci --test golden_eir --test golden_l2cap --test golden_sdp --test golden_avdtp --test golden_sbc --test golden_a2dp --test profile_infrastructure
+   cargo test -p bt-classic-tests --test golden_hci --test golden_eir --test golden_l2cap --test golden_sdp --test golden_avdtp --test golden_sbc --test golden_a2dp --test golden_rfcomm --test profile_infrastructure
    cargo test -p bt-classic-core --lib
    cargo test -p bt-classic-a2dp --lib
    cargo test -p bt-classic-sbc --lib --test codec --test ffmpeg

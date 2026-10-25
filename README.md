@@ -3,7 +3,7 @@
 A `no_std`, allocation-free-by-default, sans-IO host protocol core for Bluetooth
 Classic (BR/EDR).
 
-The workspace currently contains five crates:
+The workspace currently contains six crates:
 
 - [`bt-classic-core`](bt-classic-core/) — the protocol core.
 - [`bt-classic-a2dp`](bt-classic-a2dp/) — the sans-IO A2DP profile crate:
@@ -13,6 +13,10 @@ The workspace currently contains five crates:
   SBC encoder/decoder with AVDTP capability negotiation and a bitpool policy.
   It also implements mSBC for HFP wideband speech, including the fixed 15-block
   configuration, H2 packet framing, sequence tracking, and concealment.
+- [`bt-classic-rfcomm`](bt-classic-rfcomm/) — the sans-IO RFCOMM (TS 07.10)
+  multiplexer: frame and MCC coding, DLC state machines, parameter and port
+  negotiation, modem status, credit-based flow control, timers, and RFCOMM SDP
+  server-channel helpers.
 - [`bt-classic-tests`](bt-classic-tests/) — integration tests and the scripted fake
   HCI controller. This crate is not published.
 - [`bt-classic-test-vectors`](bt-classic-test-vectors/) — the embedded,
@@ -21,7 +25,6 @@ The workspace currently contains five crates:
 
 Planned profile crates:
 
-- `bt-classic-rfcomm` — TS 07.10 multiplexer and DLCs.
 - `bt-classic-hfp` — HFP and HSP facades, AT engine, and mSBC.
 - `bt-classic-obex` — OBEX/GOEP and BIP Image Pull for cover art.
 - `bt-classic-avrcp` — AVCTP and AVRCP through version 1.6, including cover art.
@@ -148,12 +151,16 @@ Implemented:
 - **SBC** — fixed-point, allocation-free encoder/decoder, AVDTP capability
   negotiation, a bitpool policy, and mSBC (H2 framing, sequence tracking, and
   packet-loss concealment) for HFP wideband speech.
+- **RFCOMM** — TS 07.10 frame and MCC coding, multiplexer and DLC state
+  machines, PN/RPN/RLS/MSC/FCON/FCOFF/TEST/NSC handling, credit-based flow
+  control, bounded per-DLC buffers, retry timers, and RFCOMM SDP server-channel
+  helpers.
 - **Testing** — fake HCI controller, two-stack simulation, an independent
   golden-vector corpus, and live Bumble/BTstack A2DP interoperability.
 
 Planned:
 
-- RFCOMM, HSP, and HFP.
+- HSP and HFP.
 - AVCTP and AVRCP through version 1.6, including cover art over OBEX/BIP.
 - HID host/device (keyboards, mice, gamepads, and other HIDP devices).
 - Dynamic SDP record registration (static multi-profile composition is
@@ -179,11 +186,13 @@ cargo test -p bt-classic-test-vectors
 cargo test -p bt-classic-tests --test golden_hci --test golden_eir
 cargo test -p bt-classic-tests --test profile_infrastructure
 cargo test -p bt-classic-tests --test stack_sco
+cargo test -p bt-classic-tests --test golden_rfcomm --test stack_rfcomm
 cargo test -p bt-classic-tests --test golden_avdtp --test stack_avdtp --test golden_sbc
 cargo test -p bt-classic-tests --test golden_a2dp --test stack_a2dp
 cargo test -p bt-classic-sbc --all-targets
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo build -p bt-classic-core --target riscv32imac-unknown-none-elf --no-default-features
+cargo build -p bt-classic-rfcomm --target riscv32imac-unknown-none-elf --no-default-features
 ```
 
 Live interoperability tests are ignored by default. See

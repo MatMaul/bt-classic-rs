@@ -39,6 +39,8 @@ typedef enum {
     PEER_ROLE_SINK,
     PEER_ROLE_SOURCE,
     PEER_ROLE_ERTM,
+    PEER_ROLE_RFCOMM_SERVER,
+    PEER_ROLE_RFCOMM_CLIENT,
 } peer_role_t;
 
 typedef enum {
@@ -51,6 +53,7 @@ typedef enum {
     PEER_SCENARIO_SOURCE_RECONFIGURE,
     PEER_SCENARIO_SOURCE_ABORT,
     PEER_SCENARIO_MULTI_ENDPOINT,
+    PEER_SCENARIO_RFCOMM_EXCHANGE,
 } peer_scenario_t;
 
 static peer_role_t role;
@@ -186,6 +189,31 @@ static l2cap_ertm_config_t ertm_config = {
 };
 
 /* ------------------------------------------------------------------------- */
+/* RFCOMM peer                                                               */
+/* ------------------------------------------------------------------------- */
+
+// The Rust test uses the same server channel, frame size, credit grant, and
+// ``--packets * 64`` payload length.
+#define RFCOMM_SERVER_CHANNEL 3
+#define RFCOMM_MAX_FRAME_SIZE 127
+#define RFCOMM_INITIAL_CREDITS 7
+#define RFCOMM_CHUNK_BYTES 64
+#define RFCOMM_MAX_PAYLOAD 1024
+
+static uint16_t rfcomm_cid;
+static bool rfcomm_open;
+static bool rfcomm_echo_done;
+static bool rfcomm_valid = true;
+static uint16_t rfcomm_expected_length;
+static uint8_t rfcomm_rx[RFCOMM_MAX_PAYLOAD];
+static uint16_t rfcomm_rx_len;
+static uint8_t rfcomm_tx[RFCOMM_MAX_PAYLOAD];
+static uint16_t rfcomm_tx_len;
+static uint16_t rfcomm_tx_offset;
+static uint32_t rfcomm_bytes_received;
+static uint32_t rfcomm_bytes_sent;
+
+/* ------------------------------------------------------------------------- */
 /* Results                                                                   */
 /* ------------------------------------------------------------------------- */
 
@@ -210,7 +238,9 @@ static void write_result(void) {
 
     fprintf(output, "role=%s\n",
             role == PEER_ROLE_SINK ? "sink" :
-            role == PEER_ROLE_SOURCE ? "source" : "ertm");
+            role == PEER_ROLE_SOURCE ? "source" :
+            role == PEER_ROLE_ERTM ? "ertm" :
+            role == PEER_ROLE_RFCOMM_SERVER ? "rfcomm-server" : "rfcomm-client");
     fprintf(output, "scenario=%s\n",
             scenario == PEER_SCENARIO_STREAM ? "stream" :
             scenario == PEER_SCENARIO_LIFECYCLE ? "lifecycle" :
@@ -220,6 +250,7 @@ static void write_result(void) {
             scenario == PEER_SCENARIO_INJECT ? "inject" :
             scenario == PEER_SCENARIO_SOURCE_RECONFIGURE ? "source-reconfigure" :
             scenario == PEER_SCENARIO_MULTI_ENDPOINT ? "multi-endpoint" :
+            scenario == PEER_SCENARIO_RFCOMM_EXCHANGE ? "rfcomm-exchange" :
             "source-abort");
     fprintf(output, "configured=%s\n", configured ? "true" : "false");
     fprintf(output, "configured_codec=%s\n", configured ? "sbc" : "");
@@ -252,6 +283,12 @@ static void write_result(void) {
         fprintf(output, "reconfigured=%s\n", reconfigured ? "true" : "false");
         fprintf(output, "reconfigure_sampling_frequency=%" PRIu32 "\n",
                 reconfigure_sampling_frequency);
+    } else if (role == PEER_ROLE_RFCOMM_SERVER || role == PEER_ROLE_RFCOMM_CLIENT) {
+        fprintf(output, "rfcomm_open=%s\n", rfcomm_open ? "true" : "false");
+        fprintf(output, "rfcomm_bytes_received=%" PRIu32 "\n", rfcomm_bytes_received);
+        fprintf(output, "rfcomm_bytes_sent=%" PRIu32 "\n", rfcomm_bytes_sent);
+        fprintf(output, "rfcomm_valid=%s\n",
+                (rfcomm_valid && rfcomm_echo_done) ? "true" : "false");
     } else {
         fprintf(output, "ertm_channel_open=%s\n", ertm_channel_open ? "true" : "false");
         fprintf(output, "sdus_sent=%" PRIu32 "\n", ertm_sdus_sent);
@@ -290,6 +327,15 @@ static void deadline_handler(btstack_timer_source_t * timer) {
         if (!ertm_channel_open || ertm_sdus_sent < target_packets ||
             ertm_sdus_received < target_packets) {
             set_error("the ERTM exchange did not complete");
+        }
+        finish(0);
+        return;
+    }
+    if (role == PEER_ROLE_RFCOMM_SERVER || role == PEER_ROLE_RFCOMM_CLIENT) {
+        if (!rfcomm_open || !rfcomm_echo_done ||
+            rfcomm_bytes_received < rfcomm_expected_length ||
+            rfcomm_bytes_sent < rfcomm_expected_length) {
+            set_error("the RFCOMM exchange did not complete");
         }
         finish(0);
         return;
@@ -1331,6 +1377,133 @@ static void ertm_setup(void) {
 }
 
 /* ------------------------------------------------------------------------- */
+/* RFCOMM peer                                                               */
+/* ------------------------------------------------------------------------- */
+
+static uint8_t rfcomm_payload_byte(uint16_t index) {
+    return (uint8_t) (index & 0xff);
+}
+
+static void rfcomm_pump_tx(void) {
+    while (rfcomm_tx_offset < rfcomm_tx_len) {
+        uint16_t remaining = (uint16_t) (rfcomm_tx_len - rfcomm_tx_offset);
+        uint16_t chunk = remaining > RFCOMM_MAX_FRAME_SIZE ? RFCOMM_MAX_FRAME_SIZE : remaining;
+        uint8_t status = rfcomm_send(rfcomm_cid, rfcomm_tx + rfcomm_tx_offset, chunk);
+        if (status == ERROR_CODE_SUCCESS) {
+            rfcomm_tx_offset = (uint16_t) (rfcomm_tx_offset + chunk);
+            rfcomm_bytes_sent = rfcomm_tx_offset;
+            continue;
+        }
+        if (status == BTSTACK_ACL_BUFFERS_FULL || status == RFCOMM_NO_OUTGOING_CREDITS ||
+            status == RFCOMM_AGGREGATE_FLOW_OFF) {
+            rfcomm_request_can_send_now_event(rfcomm_cid);
+            return;
+        }
+        set_error("BTstack could not send RFCOMM data");
+        return;
+    }
+
+    if (!rfcomm_echo_done) {
+        rfcomm_echo_done = true;
+        add_event("rfcomm-echo");
+    }
+}
+
+static void rfcomm_packet_handler(uint8_t packet_type, uint16_t channel,
+                                  uint8_t * packet, uint16_t size) {
+    (void) channel;
+
+    if (packet_type == RFCOMM_DATA_PACKET) {
+        if (rfcomm_rx_len + size > RFCOMM_MAX_PAYLOAD) {
+            set_error("RFCOMM payload exceeded the peer buffer");
+            return;
+        }
+        memcpy(rfcomm_rx + rfcomm_rx_len, packet, size);
+        rfcomm_rx_len = (uint16_t) (rfcomm_rx_len + size);
+        rfcomm_bytes_received = rfcomm_rx_len;
+
+        if (rfcomm_rx_len < rfcomm_expected_length || rfcomm_echo_done) return;
+
+        for (uint16_t i = 0; i < rfcomm_expected_length; i++) {
+            if (rfcomm_rx[i] != rfcomm_payload_byte(i)) {
+                rfcomm_valid = false;
+                set_error("the Rust RFCOMM payload did not match");
+                return;
+            }
+        }
+
+        memcpy(rfcomm_tx, rfcomm_rx, rfcomm_expected_length);
+        rfcomm_tx_len = rfcomm_expected_length;
+        rfcomm_tx_offset = 0;
+        rfcomm_pump_tx();
+        return;
+    }
+
+    if (packet_type != HCI_EVENT_PACKET) return;
+
+    switch (hci_event_packet_get_type(packet)) {
+        case RFCOMM_EVENT_INCOMING_CONNECTION:
+            rfcomm_cid = rfcomm_event_incoming_connection_get_rfcomm_cid(packet);
+            rfcomm_accept_connection(rfcomm_cid);
+            break;
+
+        case RFCOMM_EVENT_CHANNEL_OPENED:
+            if (rfcomm_event_channel_opened_get_status(packet) != ERROR_CODE_SUCCESS) {
+                set_error("BTstack could not open the RFCOMM channel");
+                break;
+            }
+            rfcomm_cid = rfcomm_event_channel_opened_get_rfcomm_cid(packet);
+            rfcomm_open = true;
+            add_event("rfcomm-open");
+            break;
+
+        case RFCOMM_EVENT_CAN_SEND_NOW:
+            if (rfcomm_event_can_send_now_get_rfcomm_cid(packet) == rfcomm_cid) {
+                rfcomm_pump_tx();
+            }
+            break;
+
+        case RFCOMM_EVENT_CHANNEL_CLOSED:
+            if (rfcomm_event_channel_closed_get_rfcomm_cid(packet) == rfcomm_cid) {
+                add_event("rfcomm-close");
+                // Give the Rust side time to tear down the multiplexer before
+                // this process exits and closes the HCI transport.
+                schedule_finish(1000);
+            }
+            break;
+
+        default:
+            break;
+    }
+}
+
+static void rfcomm_setup(void) {
+    l2cap_init();
+    sdp_init();
+    rfcomm_init();
+
+    rfcomm_expected_length = (uint16_t) (target_packets * RFCOMM_CHUNK_BYTES);
+    if (rfcomm_expected_length > RFCOMM_MAX_PAYLOAD) {
+        set_error("the requested RFCOMM payload is too large");
+        finish(1);
+    }
+
+    if (role == PEER_ROLE_RFCOMM_SERVER) {
+        uint8_t status = rfcomm_register_service(rfcomm_packet_handler,
+                                                 RFCOMM_SERVER_CHANNEL,
+                                                 RFCOMM_MAX_FRAME_SIZE);
+        if (status != ERROR_CODE_SUCCESS) {
+            set_error("BTstack could not register the RFCOMM server channel");
+            finish(1);
+        }
+    }
+
+    gap_set_local_name("bt-classic BTstack RFCOMM peer");
+    gap_set_class_of_device(0x200404);
+    gap_connectable_control(1);
+}
+
+/* ------------------------------------------------------------------------- */
 /* HCI and startup                                                           */
 /* ------------------------------------------------------------------------- */
 
@@ -1338,6 +1511,16 @@ static void start_timer_handler(btstack_timer_source_t * timer) {
     if (start_path && access(start_path, F_OK) != 0) {
         btstack_run_loop_set_timer(timer, 50);
         btstack_run_loop_add_timer(timer);
+        return;
+    }
+    if (role == PEER_ROLE_RFCOMM_CLIENT) {
+        uint8_t status = rfcomm_create_channel_with_initial_credits(
+            rfcomm_packet_handler, rust_addr, RFCOMM_SERVER_CHANNEL, RFCOMM_INITIAL_CREDITS,
+            &rfcomm_cid);
+        if (status != ERROR_CODE_SUCCESS) {
+            set_error("BTstack could not start the RFCOMM connection");
+            finish(1);
+        }
         return;
     }
     if (scenario == PEER_SCENARIO_ACCEPTOR || scenario == PEER_SCENARIO_INJECT ||
@@ -1369,12 +1552,20 @@ static void hci_packet_handler(uint8_t packet_type, uint16_t channel,
                 }
             }
             service_started();
-            if (role == PEER_ROLE_SOURCE) {
+            if (role == PEER_ROLE_SOURCE || role == PEER_ROLE_RFCOMM_CLIENT) {
                 if (start_path) {
                     btstack_run_loop_remove_timer(&start_timer);
                     btstack_run_loop_set_timer_handler(&start_timer, &start_timer_handler);
                     btstack_run_loop_set_timer(&start_timer, 50);
                     btstack_run_loop_add_timer(&start_timer);
+                } else if (role == PEER_ROLE_RFCOMM_CLIENT) {
+                    uint8_t status = rfcomm_create_channel_with_initial_credits(
+                        rfcomm_packet_handler, rust_addr, RFCOMM_SERVER_CHANNEL,
+                        RFCOMM_INITIAL_CREDITS, &rfcomm_cid);
+                    if (status != ERROR_CODE_SUCCESS) {
+                        set_error("BTstack could not start the RFCOMM connection");
+                        finish(1);
+                    }
                 } else {
                     a2dp_source_establish_stream(rust_addr, &a2dp_cid);
                 }
@@ -1399,7 +1590,8 @@ static void hci_packet_handler(uint8_t packet_type, uint16_t channel,
 
 static void usage(const char * program) {
     fprintf(stderr,
-            "usage: %s --uart PATH --role sink|source|ertm --rust-address ADDR "
+            "usage: %s --uart PATH --role sink|source|ertm|rfcomm-server|rfcomm-client "
+            "--rust-address ADDR "
             "--result PATH [--ready PATH] [--start PATH] [--scenario NAME] "
             "[--encrypt] [--packets N] [--duration SECONDS]\n",
             program);
@@ -1416,6 +1608,14 @@ static int parse_role(const char * value) {
     }
     if (strcmp(value, "ertm") == 0) {
         role = PEER_ROLE_ERTM;
+        return 1;
+    }
+    if (strcmp(value, "rfcomm-server") == 0) {
+        role = PEER_ROLE_RFCOMM_SERVER;
+        return 1;
+    }
+    if (strcmp(value, "rfcomm-client") == 0) {
+        role = PEER_ROLE_RFCOMM_CLIENT;
         return 1;
     }
     return 0;
@@ -1456,6 +1656,10 @@ static int parse_scenario(const char * value) {
     }
     if (strcmp(value, "multi-endpoint") == 0) {
         scenario = PEER_SCENARIO_MULTI_ENDPOINT;
+        return 1;
+    }
+    if (strcmp(value, "rfcomm-exchange") == 0) {
+        scenario = PEER_SCENARIO_RFCOMM_EXCHANGE;
         return 1;
     }
     return 0;
@@ -1574,8 +1778,10 @@ int main(int argc, char ** argv) {
         sink_setup();
     } else if (role == PEER_ROLE_SOURCE) {
         source_setup();
-    } else {
+    } else if (role == PEER_ROLE_ERTM) {
         ertm_setup();
+    } else {
+        rfcomm_setup();
     }
 
     hci_power_control(HCI_POWER_ON);

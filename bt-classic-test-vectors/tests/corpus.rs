@@ -9,7 +9,7 @@ use std::collections::{BTreeSet, HashSet};
 use bt_classic_test_vectors::{
     AvdtpDecodeOutcome, AvdtpMediaType, AvdtpMessageType, AvdtpPacketType, AvdtpSepType, BcName,
     EventOutcome, L2capConfigOutcome, L2capDecodeOutcome, L2capFrameControl, L2capFrameOutcome,
-    L2capSar, PbName, ProfileKind, load,
+    L2capSar, PbName, ProfileKind, RfcommFrameOutcome, RfcommMccOutcome, load,
 };
 
 #[test]
@@ -157,6 +157,14 @@ fn every_vector_records_provenance() {
         assert!(!vector.description.trim().is_empty(), "{}", vector.id);
     }
     for vector in &corpus.profile_uuids {
+        assert!(!vector.source.trim().is_empty(), "{}", vector.id);
+        assert!(!vector.description.trim().is_empty(), "{}", vector.id);
+    }
+    for vector in &corpus.rfcomm_frames {
+        assert!(!vector.source.trim().is_empty(), "{}", vector.id);
+        assert!(!vector.description.trim().is_empty(), "{}", vector.id);
+    }
+    for vector in &corpus.rfcomm_mcc {
         assert!(!vector.source.trim().is_empty(), "{}", vector.id);
         assert!(!vector.description.trim().is_empty(), "{}", vector.id);
     }
@@ -411,6 +419,55 @@ fn sdp_pdu_vectors_cover_every_message() {
         .map(|vector| vector.response.pdu_id())
         .collect();
     assert_eq!(responses, [0x01, 0x03, 0x05, 0x07].into_iter().collect());
+}
+
+#[test]
+fn rfcomm_vectors_cover_every_frame_type_and_outcome() {
+    let corpus = load().expect("embedded corpus must validate");
+    let mut frame_types: HashSet<&str> = HashSet::new();
+    let mut frame_outcomes: HashSet<&str> = HashSet::new();
+    for vector in &corpus.rfcomm_frames {
+        match &vector.outcome {
+            RfcommFrameOutcome::Parsed(expect) => {
+                frame_types.insert(expect.frame_type.as_str());
+                frame_outcomes.insert("parsed");
+            }
+            RfcommFrameOutcome::Malformed => {
+                frame_outcomes.insert("malformed");
+            }
+        }
+    }
+    assert_eq!(
+        frame_types,
+        ["sabm", "ua", "dm", "disc", "uih"].into_iter().collect(),
+        "missing an RFCOMM frame type"
+    );
+    assert_eq!(
+        frame_outcomes,
+        ["parsed", "malformed"].into_iter().collect()
+    );
+
+    let mut mcc_kinds: HashSet<&str> = HashSet::new();
+    let mut mcc_outcomes: HashSet<&str> = HashSet::new();
+    for vector in &corpus.rfcomm_mcc {
+        match &vector.outcome {
+            RfcommMccOutcome::Parsed(expect) => {
+                mcc_kinds.insert(expect.kind.as_str());
+                mcc_outcomes.insert("parsed");
+            }
+            RfcommMccOutcome::Malformed => {
+                mcc_outcomes.insert("malformed");
+            }
+        }
+    }
+    assert_eq!(
+        mcc_kinds,
+        ["pn", "rpn", "rls", "msc", "fcon", "fcoff", "test", "nsc"]
+            .into_iter()
+            .collect(),
+        "missing an MCC command type"
+    );
+    assert_eq!(mcc_outcomes, ["parsed", "malformed"].into_iter().collect());
 }
 
 #[test]

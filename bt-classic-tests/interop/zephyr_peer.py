@@ -158,7 +158,9 @@ async def async_main(args) -> int:
         write_result(args.result, result_fields)
         return 1
 
-    defer_launch = args.role == "source" and args.scenario not in _IMMEDIATE_SCENARIOS
+    defer_launch = (args.role == "source" or args.role == "rfcomm-client") and (
+        args.scenario not in _IMMEDIATE_SCENARIOS
+    )
 
     link = LocalLink()
     controller_class = classic_controller_class()
@@ -332,7 +334,11 @@ async def async_main(args) -> int:
 def parse_args(argv):
     parser = argparse.ArgumentParser(description=__doc__)
     add_common_arguments(parser)
-    parser.add_argument("--role", choices=("sink", "source"), required=True)
+    parser.add_argument(
+        "--role",
+        choices=("sink", "source", "rfcomm-server", "rfcomm-client"),
+        required=True,
+    )
     parser.add_argument(
         "--scenario",
         choices=(
@@ -346,6 +352,7 @@ def parse_args(argv):
             "source-abort",
             "direct-connect",
             "multi-endpoint",
+            "rfcomm-exchange",
         ),
         default="stream",
     )

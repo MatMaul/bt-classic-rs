@@ -7,10 +7,10 @@
  * packet target come from environment variables so one image can serve every
  * scenario:
  *
- *   BT_ZEPHYR_ROLE          sink | source
+ *   BT_ZEPHYR_ROLE          sink | source | rfcomm-server | rfcomm-client
  *   BT_ZEPHYR_SCENARIO      stream | lifecycle | source-lifecycle |
  *                           source-reconfigure | source-abort | acceptor |
- *                           signaling | inject
+ *                           signaling | inject | rfcomm-exchange
  *   BT_ZEPHYR_RUST_ADDRESS  Rust-side controller address
  *   BT_ZEPHYR_PEER_ADDRESS  expected local controller address
  *   BT_ZEPHYR_PACKETS       target RTP packet count
@@ -44,6 +44,7 @@
 #include <zephyr/bluetooth/classic/a2dp.h>
 #include <zephyr/bluetooth/classic/a2dp_codec_sbc.h>
 #include <zephyr/bluetooth/classic/classic.h>
+#include <zephyr/bluetooth/classic/rfcomm.h>
 #include <zephyr/bluetooth/classic/sdp.h>
 #include <zephyr/bluetooth/conn.h>
 #include <zephyr/bluetooth/sbc.h>
@@ -57,12 +58,23 @@
 #define DELAY_REPORT_100US 1500
 #define EVENT_TEXT_LEN 512
 
+/* RFCOMM parameters. The Rust test uses the same fixed server channel, frame
+ * size, credit grant, and BT_ZEPHYR_PACKETS * 64 payload length.
+ */
+#define RFCOMM_SERVER_CHANNEL 3
+#define RFCOMM_MAX_FRAME_SIZE 127
+#define RFCOMM_CHUNK_BYTES 64
+#define RFCOMM_MAX_PAYLOAD 1024
+
 /* ------------------------------------------------------------------------- */
 /* Runtime configuration                                                     */
 /* ------------------------------------------------------------------------- */
 static const char *role = "sink";
 static const char *scenario = "stream";
 static bool role_is_source;
+static bool role_is_rfcomm_server;
+static bool role_is_rfcomm_client;
+static bool role_is_rfcomm;
 static bool accepting;               /* Passive source: our sink drives AVDTP. */
 static bool multi_endpoint_scenario;
 static bool inject_scenario;
@@ -126,6 +138,22 @@ static uint8_t first_frames;
 static uint8_t max_frames_per_packet;
 static uint32_t max_rtp_size;
 static uint64_t started_at_ms;
+
+/* RFCOMM state. The same DLC object serves both the server and client roles. */
+static bool rfcomm_open;
+static bool rfcomm_echo_done;
+static bool rfcomm_closed;
+static bool rfcomm_started;
+static bool rfcomm_valid = true;
+static uint16_t rfcomm_expected_length;
+static uint8_t rfcomm_rx[RFCOMM_MAX_PAYLOAD];
+static uint16_t rfcomm_rx_len;
+static uint8_t rfcomm_tx[RFCOMM_MAX_PAYLOAD];
+static uint16_t rfcomm_tx_len;
+static uint16_t rfcomm_tx_offset;
+static uint32_t rfcomm_bytes_received;
+static uint32_t rfcomm_bytes_sent;
+static struct bt_conn *rfcomm_conn;
 
 static uint8_t sink_channels = 2;
 static uint8_t sink_blocks = 16;
@@ -327,6 +355,21 @@ static void report_results(void)
 		return;
 	}
 	reported = true;
+
+	if (role_is_rfcomm) {
+		bool rfcomm_valid_result =
+			!saw_error && rfcomm_open && rfcomm_echo_done && rfcomm_valid;
+
+		printk("RESULT rfcomm_open=%s\n", rfcomm_open ? "true" : "false");
+		printk("RESULT rfcomm_bytes_received=%u\n", rfcomm_bytes_received);
+		printk("RESULT rfcomm_bytes_sent=%u\n", rfcomm_bytes_sent);
+		printk("RESULT rfcomm_valid=%s\n",
+		       rfcomm_valid_result ? "true" : "false");
+		printk("RESULT encrypted=%s\n", encrypted ? "true" : "false");
+		printk("RESULT events=%s\n", events);
+		printk("RESULT done=true\n");
+		return;
+	}
 
 	if (role_is_source) {
 		valid = !saw_error && packets_sent > 0 && encoder_ready;
@@ -725,6 +768,125 @@ static void delay_work_handler(struct k_work *work)
 
 static K_WORK_DELAYABLE_DEFINE(delay_work, delay_work_handler);
 
+/* ------------------------------------------------------------------------- */
+/* RFCOMM                                                                    */
+/* ------------------------------------------------------------------------- */
+NET_BUF_POOL_FIXED_DEFINE(rfcomm_tx_pool, 8,
+			  BT_RFCOMM_BUF_SIZE(RFCOMM_MAX_FRAME_SIZE),
+			  CONFIG_BT_CONN_TX_USER_DATA_SIZE, NULL);
+
+static void rfcomm_recv(struct bt_rfcomm_dlc *dlc, struct net_buf *buf);
+static void rfcomm_connected(struct bt_rfcomm_dlc *dlc);
+static void rfcomm_disconnected(struct bt_rfcomm_dlc *dlc);
+
+static struct bt_rfcomm_dlc_ops rfcomm_ops = {
+	.recv = rfcomm_recv,
+	.connected = rfcomm_connected,
+	.disconnected = rfcomm_disconnected,
+};
+
+static struct bt_rfcomm_dlc rfcomm_dlc = {
+	.ops = &rfcomm_ops,
+	.mtu = RFCOMM_MAX_FRAME_SIZE,
+};
+
+static void rfcomm_send_next(void)
+{
+	while (rfcomm_tx_offset < rfcomm_tx_len) {
+		size_t chunk = MIN(RFCOMM_MAX_FRAME_SIZE,
+				   (size_t)(rfcomm_tx_len - rfcomm_tx_offset));
+		struct net_buf *buf = bt_rfcomm_create_pdu(&rfcomm_tx_pool);
+		int err;
+
+		if (buf == NULL) {
+			print_error("no RFCOMM TX buffer available");
+			return;
+		}
+		net_buf_add_mem(buf, &rfcomm_tx[rfcomm_tx_offset], chunk);
+		err = bt_rfcomm_dlc_send(&rfcomm_dlc, buf);
+		if (err < 0) {
+			net_buf_unref(buf);
+			print_error("cannot send RFCOMM data");
+			return;
+		}
+		rfcomm_tx_offset += chunk;
+		rfcomm_bytes_sent = rfcomm_tx_offset;
+	}
+
+	if (!rfcomm_echo_done) {
+		rfcomm_echo_done = true;
+		record_event("rfcomm-echo");
+	}
+}
+
+static void rfcomm_recv(struct bt_rfcomm_dlc *dlc, struct net_buf *buf)
+{
+	uint16_t index;
+
+	ARG_UNUSED(dlc);
+
+	if ((size_t)rfcomm_rx_len + buf->len > sizeof(rfcomm_rx)) {
+		print_error("RFCOMM payload exceeded the peer buffer");
+		return;
+	}
+
+	memcpy(&rfcomm_rx[rfcomm_rx_len], buf->data, buf->len);
+	rfcomm_rx_len += buf->len;
+	rfcomm_bytes_received = rfcomm_rx_len;
+
+	if (rfcomm_rx_len < rfcomm_expected_length || rfcomm_echo_done) {
+		return;
+	}
+
+	for (index = 0; index < rfcomm_expected_length; index++) {
+		if (rfcomm_rx[index] != (uint8_t)index) {
+			rfcomm_valid = false;
+			print_error("the Rust RFCOMM payload did not match");
+			return;
+		}
+	}
+
+	memcpy(rfcomm_tx, rfcomm_rx, rfcomm_expected_length);
+	rfcomm_tx_len = rfcomm_expected_length;
+	rfcomm_tx_offset = 0;
+	rfcomm_send_next();
+}
+
+static void rfcomm_connected(struct bt_rfcomm_dlc *dlc)
+{
+	ARG_UNUSED(dlc);
+
+	rfcomm_open = true;
+	record_event("rfcomm-open");
+}
+
+static void rfcomm_disconnected(struct bt_rfcomm_dlc *dlc)
+{
+	ARG_UNUSED(dlc);
+
+	rfcomm_closed = true;
+	record_event("rfcomm-close");
+	if (rfcomm_conn != NULL) {
+		bt_conn_unref(rfcomm_conn);
+		rfcomm_conn = NULL;
+	}
+}
+
+static int rfcomm_accept(struct bt_conn *conn, struct bt_rfcomm_server *server,
+			 struct bt_rfcomm_dlc **dlc)
+{
+	ARG_UNUSED(conn);
+	ARG_UNUSED(server);
+
+	*dlc = &rfcomm_dlc;
+	return 0;
+}
+
+static struct bt_rfcomm_server rfcomm_server = {
+	.channel = RFCOMM_SERVER_CHANNEL,
+	.accept = rfcomm_accept,
+};
+
 static void delay_timer_handler(struct k_timer *timer)
 {
 	ARG_UNUSED(timer);
@@ -748,6 +910,16 @@ static bool scenario_done(void)
 
 	if (now - started_at_ms >= target_duration_ms) {
 		return true;
+	}
+
+	if (role_is_rfcomm) {
+		if (!rfcomm_closed) {
+			return false;
+		}
+		if (report_deadline_ms == 0) {
+			report_deadline_ms = now + DRAIN_GRACE_MS;
+		}
+		return now >= report_deadline_ms;
 	}
 
 	if (role_is_source) {
@@ -1222,6 +1394,16 @@ static void connected(struct bt_conn *conn, uint8_t err)
 
 	record_event("connected");
 
+	if (role_is_rfcomm_client && !rfcomm_started) {
+		rfcomm_started = true;
+		rfcomm_conn = bt_conn_ref(conn);
+		if (bt_rfcomm_dlc_connect(conn, &rfcomm_dlc,
+					 RFCOMM_SERVER_CHANNEL) != 0) {
+			print_error("cannot open the RFCOMM channel");
+		}
+		return;
+	}
+
 	if (role_is_source && !accepting) {
 		if (strcmp(scenario, "direct-connect") == 0) {
 			if (bt_a2dp_connect(conn) == NULL) {
@@ -1239,6 +1421,9 @@ static void disconnected(struct bt_conn *conn, uint8_t reason)
 	ARG_UNUSED(reason);
 
 	record_event("disconnected");
+	if (role_is_rfcomm) {
+		rfcomm_closed = true;
+	}
 	stop_media();
 	k_timer_stop(&delay_timer);
 }
@@ -1348,6 +1533,8 @@ static void ready(void)
 
 	if (role_is_source && !accepting) {
 		start_paging();
+	} else if (role_is_rfcomm_client) {
+		start_paging();
 	}
 }
 
@@ -1361,6 +1548,32 @@ static void bt_ready(int err)
 	bt_conn_cb_register(&conn_callbacks);
 	bt_conn_auth_cb_register(&auth_cb);
 	bt_conn_auth_info_cb_register(&auth_info_cb);
+
+	if (role_is_rfcomm) {
+		rfcomm_expected_length =
+			(uint16_t)(target_packets * RFCOMM_CHUNK_BYTES);
+		if ((size_t)rfcomm_expected_length > sizeof(rfcomm_rx)) {
+			print_error("the requested RFCOMM payload is too large");
+			return;
+		}
+
+		if (role_is_rfcomm_server &&
+		    bt_rfcomm_server_register(&rfcomm_server) != 0) {
+			print_error("cannot register the RFCOMM server channel");
+			return;
+		}
+
+		if (bt_br_set_connectable(true, NULL) != 0) {
+			print_error("cannot make the peer connectable");
+			return;
+		}
+		(void)bt_br_set_discoverable(true, false);
+
+		started_at_ms = k_uptime_get();
+		k_work_reschedule(&report_work, K_MSEC(REPORT_INTERVAL_MS));
+		ready();
+		return;
+	}
 
 	if (bt_sdp_register_service(role_is_source ? &a2dp_source_rec
 						    : &a2dp_sink_rec) != 0) {
@@ -1412,6 +1625,9 @@ static void read_environment(void)
 		role = value;
 	}
 	role_is_source = strcmp(role, "source") == 0;
+	role_is_rfcomm_server = strcmp(role, "rfcomm-server") == 0;
+	role_is_rfcomm_client = strcmp(role, "rfcomm-client") == 0;
+	role_is_rfcomm = role_is_rfcomm_server || role_is_rfcomm_client;
 
 	value = getenv("BT_ZEPHYR_SCENARIO");
 	if (value != NULL) {
@@ -1466,7 +1682,7 @@ int main(void)
 	read_environment();
 	initialize_discover_param();
 
-	printk("Zephyr A2DP peer: role=%s scenario=%s packets=%u duration=%ums\n",
+	printk("Zephyr peer: role=%s scenario=%s packets=%u duration=%ums\n",
 	       role, scenario, target_packets, target_duration_ms);
 
 	/* The auth callbacks only matter for the encrypted scenario. */

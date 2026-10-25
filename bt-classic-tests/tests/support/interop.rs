@@ -48,6 +48,12 @@ pub enum PeerRole {
     Source,
     /// The peer is a raw L2CAP Enhanced Retransmission Mode server.
     Ertm,
+    /// The peer is an RFCOMM server (multiplexer acceptor); the Rust side
+    /// connects as the RFCOMM client.
+    RfcommServer,
+    /// The peer is an RFCOMM client (multiplexer initiator); the Rust side
+    /// listens as the RFCOMM server.
+    RfcommClient,
 }
 
 impl PeerRole {
@@ -56,6 +62,8 @@ impl PeerRole {
             Self::Sink => "sink",
             Self::Source => "source",
             Self::Ertm => "ertm",
+            Self::RfcommServer => "rfcomm-server",
+            Self::RfcommClient => "rfcomm-client",
         }
     }
 }
@@ -94,6 +102,9 @@ pub enum PeerScenario {
     /// The peer is a passive A2DP source that streams a deterministic script of
     /// valid, reordered, lost, and malformed RTP/SBC packets.
     Inject,
+    /// The peer opens an RFCOMM data channel, verifies the Rust payload, echoes
+    /// it back, and reports the byte counts.
+    RfcommExchange,
 }
 
 impl PeerScenario {
@@ -111,6 +122,7 @@ impl PeerScenario {
             Self::Acceptor => "acceptor",
             Self::Signaling => "signaling",
             Self::Inject => "inject",
+            Self::RfcommExchange => "rfcomm-exchange",
         }
     }
 }
@@ -317,23 +329,30 @@ impl Peer {
     /// Waits for the peer to exit and returns its result.
     pub fn finish(&mut self, timeout: StdDuration) -> Result<PeerOutcome, String> {
         let deadline = StdInstant::now() + timeout;
-        let status = loop {
-            match self
-                .child
-                .try_wait()
-                .map_err(|error| format!("cannot poll peer: {error}"))?
-            {
-                Some(status) => break status,
-                None if StdInstant::now() >= deadline => {
-                    let _ = self.child.kill();
-                    let _ = self.child.wait();
-                    return Err(format!(
-                        "peer did not exit within {timeout:?}; log:\n{}",
-                        self.log_tail()
-                    ));
-                }
-                None => thread::sleep(StdDuration::from_millis(10)),
+        loop {
+            if let Some(outcome) = self.try_finish()? {
+                return Ok(outcome);
             }
+            if StdInstant::now() >= deadline {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+                return Err(format!(
+                    "peer did not exit within {timeout:?}; log:\n{}",
+                    self.log_tail()
+                ));
+            }
+            thread::sleep(StdDuration::from_millis(10));
+        }
+    }
+
+    /// Returns the peer result if the process has already exited.
+    pub fn try_finish(&mut self) -> Result<Option<PeerOutcome>, String> {
+        let Some(status) = self
+            .child
+            .try_wait()
+            .map_err(|error| format!("cannot poll peer: {error}"))?
+        else {
+            return Ok(None);
         };
 
         let mut fields = HashMap::new();
@@ -345,14 +364,15 @@ impl Peer {
             }
         }
 
-        Ok(PeerOutcome {
+        Ok(Some(PeerOutcome {
             status,
             fields,
             log_tail: self.log_tail(),
-        })
+        }))
     }
 
-    fn log_tail(&self) -> String {
+    /// Returns the tail of the peer log, for diagnostics.
+    pub fn log_tail(&self) -> String {
         let contents = fs::read_to_string(&self.log_path).unwrap_or_default();
         let start = contents.len().saturating_sub(4_000);
         contents[start..].to_string()
@@ -413,6 +433,8 @@ pub struct HciLink {
     pub pending_sends: PendingSends,
     /// Connections deferred because the L2CAP layer was busy.
     pub pending_connects: PendingConnects,
+    /// Disconnections deferred because the L2CAP layer was busy.
+    pub pending_disconnects: Vec<ChannelId>,
     answer_security: bool,
     closed: bool,
     drop_outgoing_acl: Option<(u16, usize)>,
@@ -432,6 +454,7 @@ impl HciLink {
             control,
             pending_sends: Vec::new(),
             pending_connects: Vec::new(),
+            pending_disconnects: Vec::new(),
             answer_security: false,
             closed: false,
             drop_outgoing_acl: None,
@@ -665,6 +688,19 @@ impl HciLink {
             }
         }
         self.pending_connects = remaining_connects;
+
+        let mut disconnects = std::mem::take(&mut self.pending_disconnects);
+        let mut remaining_disconnects = Vec::with_capacity(disconnects.len());
+        for cid in disconnects.drain(..) {
+            match self.stack.l2cap_disconnect(cid) {
+                Ok(()) | Err(bt_classic_core::Error::NotFound) => {}
+                Err(bt_classic_core::Error::WouldBlock) => {
+                    remaining_disconnects.push(cid);
+                }
+                Err(error) => return Err(format!("L2CAP disconnect failed: {error:?}")),
+            }
+        }
+        self.pending_disconnects = remaining_disconnects;
 
         let mut sends = std::mem::take(&mut self.pending_sends);
         let mut remaining_sends = Vec::with_capacity(sends.len());

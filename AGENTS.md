@@ -14,10 +14,11 @@ Library crates:
   and mSBC wideband speech (H2 framing, sequence tracking, concealment).
 - `bt-classic-a2dp` — AVDTP, RTP, Audio Source/Sink SDP records, and the
   `A2dpSource`/`A2dpSink` facades.
+- `bt-classic-rfcomm` — TS 07.10 frame and MCC coding, the multiplexer and DLC
+  state machines, credit-based flow control, timers, and RFCOMM SDP helpers.
 
 Planned profile crates:
 
-- `bt-classic-rfcomm` — TS 07.10 multiplexer and DLCs.
 - `bt-classic-hfp` — HFP and HSP facades, AT engine, and mSBC.
 - `bt-classic-obex` — OBEX/GOEP and BIP Image Pull for AVRCP cover art.
 - `bt-classic-avrcp` — AVCTP and AVRCP through version 1.6, including cover art.
@@ -73,13 +74,17 @@ Implemented:
   interoperability. The Zephyr peer covers streams and source-driven lifecycle
   in both directions, plus multi-endpoint discovery, injected media, RTP header
   status, rejections, and raw AVDTP transactions.
+- RFCOMM: TS 07.10 frame/FCS coding, multiplexer startup, DLC setup and
+  teardown, PN/RPN/RLS/MSC/FCON/FCOFF/TEST/NSC commands, credit-based flow
+  control, per-DLC bounded TX buffers, retry timers, inbound acceptance, and
+  RFCOMM SDP server-channel helpers. Live interoperability covers both
+  multiplexer roles against Bumble, BTstack, and Zephyr.
 - mSBC for HFP wideband speech: the fixed 15-block configuration, raw `AD`
   frames, H2 packet framing, sequence-gap reporting, and packet-loss
   concealment, verified against FFmpeg in both directions.
 
 Not implemented yet:
 
-- RFCOMM.
 - HSP.
 - HFP.
 - AVCTP/AVRCP through 1.6, including cover art over OBEX/BIP.
@@ -88,8 +93,9 @@ Not implemented yet:
   implemented).
 - Remaining classic profiles: SPP, PAN/BNEP, OPP/FTP/PBAP/MAP/SYNC, DUN, SAP, and Device ID/PnP.
 
-Next work: M3 (RFCOMM). AVRCP (M6) and HID (M7) can proceed in parallel with
-the RFCOMM track now that the profile infrastructure is in place.
+Next work: M4 (HSP). HFP (M5) follows on the completed RFCOMM and SCO layers.
+AVRCP (M6) and HID (M7) can proceed in parallel with the HSP/HFP track now
+that the profile infrastructure is in place.
 
 ## Where things live
 
@@ -113,11 +119,23 @@ Profiles:
 - `bt-classic-a2dp/src/avdtp/` — AVDTP signaling and stream state.
 - `bt-classic-a2dp/src/source.rs`, `sink.rs` — profile facades.
 - `bt-classic-a2dp/src/rtp.rs`, `sdp.rs` — RTP and SDP records.
+- `bt-classic-rfcomm/src/frame.rs` — TS 07.10 address/control/length/credit/
+  FCS coding.
+- `bt-classic-rfcomm/src/mcc.rs` — PN, RPN, RLS, MSC, FCON/FCOFF, TEST, and NSC.
+- `bt-classic-rfcomm/src/session.rs` — multiplexer and DLC state machines,
+  credits, timers, and bounded buffers.
+- `bt-classic-rfcomm/src/sdp.rs` — server-channel allocation and RFCOMM
+  `ProtocolDescriptorList` helpers.
 - `bt-classic-sbc/src/` — SBC codec, AVDTP capability handling, and `msbc.rs`
   for HFP wideband framing and concealment.
 
 Tests:
 
+- `bt-classic-tests/tests/stack_rfcomm.rs` — two-stack RFCOMM multiplexer/DLC
+  setup, credit-controlled data exchange, teardown, malformed input, and SDP
+  server-channel records.
+- `bt-classic-tests/tests/golden_rfcomm.rs` — RFCOMM frame and MCC golden
+  vectors.
 - `bt-classic-tests/tests/stack_sco.rs` — SCO/eSCO setup, incoming requests,
   packet flow, credits, and teardown.
 - `bt-classic-tests/tests/profile_infrastructure.rs` — EIR builder vectors,
@@ -128,6 +146,8 @@ Tests:
 - `bt-classic-tests/tests/support/interop.rs` — live peer spawning and HCI link.
 - `bt-classic-tests/tests/support/a2dp.rs` — shared A2DP setup and pumping helpers
   for the live Bumble, BTstack, and Zephyr suites.
+- `bt-classic-tests/tests/support/rfcomm.rs` — shared live RFCOMM harness and the
+  two multiplexer-role test bodies used by every peer suite.
 - `bt-classic-tests/tests/support/interop_suite.rs` — the peer-independent A2DP
   interop test bodies plus the `Backend` capability description and test macro.
   Each `interop_*.rs` file instantiates only the tests its peer supports.
@@ -143,6 +163,7 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-features
 cargo test -p bt-classic-test-vectors
+cargo test -p bt-classic-tests --test golden_rfcomm --test stack_rfcomm
 cargo build -p bt-classic-core --target riscv32imac-unknown-none-elf --no-default-features
 ```
 
@@ -154,7 +175,7 @@ build:
 ```sh
 bt-classic-tests/scripts/build-interop-zephyr.sh
 BT_INTEROP_PYTHON="$PWD/.interop-venv/bin/python" \
-BT_INTEROP_PEER=bt-classic-tests/interop/zephyr_peer.py \
+BT_INTEROP_PEER="$PWD/bt-classic-tests/interop/zephyr_peer.py" \
     cargo test -p bt-classic-tests --test interop_zephyr -- --ignored --test-threads=1
 ```
 
@@ -213,6 +234,29 @@ BT_INTEROP_PEER=bt-classic-tests/interop/zephyr_peer.py \
   per frame, and keep an FFmpeg round-trip check to catch it.
 - **RFCOMM:** credit-based flow control inserts a credit octet in UIH frames
   when negotiated. Get this and FCS handling right before building HFP.
+- **RFCOMM FCS coverage:** UIH frames compute the FCS over the address and
+  control octets only; SABM/UA/DM/DISC frames include the first length octet.
+  The credit octet and information field are never part of the FCS.
+- **RFCOMM DLCI direction:** the multiplexer initiator uses direction bit `0`
+  and the responder uses `1`. UIH C/R equals the initiator flag; UA/DM use the
+  response C/R. This matches BlueZ and Zephyr; do not derive it from BTstack's
+  older `outgoing` naming.
+- **RFCOMM framing boundary:** an L2CAP SDU carries one or more complete
+  RFCOMM frames. RFCOMM frames are never split across L2CAP SDUs; an incomplete
+  trailing frame is malformed.
+- **RFCOMM credit control:** PN commands use flow-control value `0xF0` and PN
+  responses use `0xE0`. The PN credit field grants the peer its initial TX
+  credits; later grants travel in UIH frames with P/F set and a credit octet.
+  Keep `RfcommConfig::initial_credits` at or below 7: Bumble masks the PN
+  credit octet with `0x07`, so a grant of 8 arrives as zero and the peer cannot
+  send. The live harness uses 7.
+- **RFCOMM session policy:** register PSM `0x0003` with a manual policy so the
+  session sees `L2capChannelRequest` and can accept or reject inbound sessions.
+  An `auto_accept` policy also works when at least one server channel is
+  registered with `RfcommSession::listen`.
+- **RFCOMM teardown:** `close(dlci)` closes one DLC; `disconnect(now)` closes
+  the multiplexer and releases the L2CAP channel. The session emits `Closed`
+  with `dlci == 0` for the multiplexer.
 - **SDP composition:** `SdpConfig.server` is one `&'static [ServiceRecord]`.
   Combine records from separate profile crates with the `sdp_records!` macro;
   it expands to a `const` block, so it works in both `static` initializers and
@@ -273,15 +317,12 @@ were removed once the work landed. In short:
 
 - The core HCI/L2CAP/GAP/SDP stack, ERTM, the A2DP/AVDTP/SBC/RTP stack, the
   mSBC codec and H2 framing, the golden-vector corpus, and the Bumble/BTstack
-  A2DP interop harness are complete. The Zephyr `native_sim/native/64` peer and
-  its A2DP stream/lifecycle tests are also complete. SCO/eSCO synchronous
-  transport (M1) is complete: commands, events, the bounded link table, SCO
-  flow control, the fake controller, the H4 shim, and golden vectors all landed.
-- Profile infrastructure (M2) is complete: the profile UUID constants, the
-  `sdp_records!` composition macro and const record constructors, local EIR
-  advertisement through `Write Extended Inquiry Response`, the profile and EIR
-  vector families, and the documented record-handle and Class of Device
-  conventions all landed.
+  A2DP interop harness are complete. SCO/eSCO synchronous transport (M1) is
+  complete. Profile infrastructure (M2) is complete. RFCOMM (M3) is complete:
+  the frame/MCC codec, multiplexer and DLC state machines, credit flow control,
+  SDP server-channel helpers, golden vectors, and two-stack integration tests
+  landed. Live RFCOMM interop peers remain under the interoperability milestone
+  (M8).
 - The remaining A2DP interop items (pinned CI job, hermetic transcript replay,
   optional BlueZ peer, and A2DP parser fuzzing) are tracked under the
   interoperability milestone in `PLAN.md`.

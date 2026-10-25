@@ -1,12 +1,12 @@
 # `bt-classic-rs` — Implementation Plan
 
-**Status:** The core, A2DP, SBC/mSBC, and live A2DP interoperability layers are implemented. The next track adds synchronous audio (SCO/eSCO), RFCOMM, HSP, HFP, and AVCTP/AVRCP through **AVRCP 1.6**, including cover art over OBEX/BIP.
+**Status:** The core, A2DP, SBC/mSBC, RFCOMM, and live A2DP interoperability layers are implemented. The next track adds HSP, HFP, and AVCTP/AVRCP through **AVRCP 1.6**, including cover art over OBEX/BIP.
 
 **Target:** BR/EDR (“Bluetooth Classic”) host stack, no LE.
 
 **Primary crate:** `bt-classic-core`
 
-**Profile crates:** `bt-classic-a2dp` (implemented), `bt-classic-rfcomm` (planned), `bt-classic-hfp` (HFP + HSP, planned), `bt-classic-obex` (OBEX/GOEP + BIP, planned), `bt-classic-avrcp` (planned), and `bt-classic-hid` (planned).
+**Profile crates:** `bt-classic-a2dp` (implemented), `bt-classic-rfcomm` (implemented), `bt-classic-hfp` (HFP + HSP, planned), `bt-classic-obex` (OBEX/GOEP + BIP, planned), `bt-classic-avrcp` (planned), and `bt-classic-hid` (planned).
 
 **Later adapter:** `bt-classic-embassy` (or similar), built on `bt-hci`.
 
@@ -14,7 +14,7 @@
 
 ### 0.1 Implemented baseline
 
-The repository is a Cargo workspace with `bt-classic-core`, `bt-classic-a2dp`, `bt-classic-sbc`, `bt-classic-tests`, and `bt-classic-test-vectors`.
+The repository is a Cargo workspace with `bt-classic-core`, `bt-classic-a2dp`, `bt-classic-sbc`, `bt-classic-rfcomm`, `bt-classic-tests`, and `bt-classic-test-vectors`.
 
 Implemented in the core:
 
@@ -29,6 +29,7 @@ Implemented in the profiles:
 
 - `bt-classic-sbc`: fixed-point, allocation-free SBC encoder/decoder, AVDTP SBC capability negotiation, bitpool policy, mSBC (HFP wideband speech) encoding with H2 framing and packet-loss concealment, and golden vectors.
 - `bt-classic-a2dp`: AVDTP signaling and stream endpoints, RTP framing, Audio Source/Sink SDP records, `A2dpSource`/`A2dpSink` facades, bounded PCM rings, pacing, delay reporting, and RTP loss/reorder/validation.
+- `bt-classic-rfcomm`: TS 07.10 frame/MCC coding, the multiplexer and DLC state machines, parameter and port negotiation, modem status, credit-based flow control, bounded TX/RX buffers, timers, and RFCOMM SDP server-channel helpers.
 - Live A2DP interoperability against Bumble, BlueKitchen BTstack, and Zephyr's classic host, including encrypted links and raw L2CAP ERTM exchanges. The Zephyr peer runs on `native_sim/native/64` over the rootless `BT_USERCHAN` Unix-socket transport.
 
 Current validation:
@@ -37,6 +38,7 @@ Current validation:
 - `cargo clippy --workspace --all-targets --all-features -- -D warnings`
 - `cargo test --workspace --all-features`
 - `cargo build -p bt-classic-core --target riscv32imac-unknown-none-elf --no-default-features`
+- `cargo build -p bt-classic-rfcomm --target riscv32imac-unknown-none-elf --no-default-features`
 - Optional live interop as described in `bt-classic-tests/interop/README.md`.
 
 ### 0.2 Roadmap
@@ -45,7 +47,7 @@ Current validation:
 |---|---|---|
 | M1 | Core SCO/eSCO synchronous transport | Implemented |
 | M2 | Profile infrastructure: SDP composition, UUIDs, EIR, harness | Implemented |
-| M3 | RFCOMM | Planned |
+| M3 | RFCOMM | Implemented |
 | M4 | HSP 1.2 | Planned |
 | M5 | HFP (CVSD baseline; mSBC codec available) | Planned |
 | M6 | AVCTP, AVRCP 1.6, and cover art (OBEX/BIP) | Planned |
@@ -55,7 +57,7 @@ Current validation:
 | M10 | `bt-classic-embassy` adapter | Planned |
 | M11 | Post-core extensions and remaining classic profiles | Planned |
 
-M6 and M7 are independent of SCO and RFCOMM and can proceed in parallel with the RFCOMM track. M4 depends on the completed SCO transport, profile infrastructure, and M3. M5 depends on M4.
+M6 and M7 are independent of SCO and RFCOMM and can proceed in parallel with the HSP/HFP track. M4 depends on the completed SCO transport, profile infrastructure, and RFCOMM. M5 depends on M4.
 
 ### 0.3 Standing conventions and deviations
 
@@ -149,6 +151,7 @@ bt-classic-rs/
 ├── bt-classic-core/
 ├── bt-classic-a2dp/
 ├── bt-classic-sbc/
+├── bt-classic-rfcomm/
 ├── bt-classic-tests/
 └── bt-classic-test-vectors/
 ```
@@ -156,7 +159,6 @@ bt-classic-rs/
 Planned additions:
 
 ```text
-├── bt-classic-rfcomm/       # TS 07.10 multiplexer and DLCs
 ├── bt-classic-hfp/          # HFP and HSP facades and AT engine
 ├── bt-classic-obex/         # OBEX/GOEP and BIP Image Pull
 ├── bt-classic-avrcp/        # AVCTP + AVRCP 1.6, including cover art
@@ -190,7 +192,7 @@ Root `Cargo.toml` currently has:
 
 ```toml
 [workspace]
-members = ["bt-classic-core", "bt-classic-a2dp", "bt-classic-sbc", "bt-classic-tests", "bt-classic-test-vectors"]
+members = ["bt-classic-core", "bt-classic-a2dp", "bt-classic-sbc", "bt-classic-rfcomm", "bt-classic-tests", "bt-classic-test-vectors"]
 resolver = "3"
 ```
 
@@ -394,7 +396,7 @@ SCO/eSCO support belongs to the core. Profiles use it as follows:
 - The core exposes SCO packet credits and a `ScoTxReady`-style event so the profile can pace audio without blocking.
 - The profile never reads a clock and never touches audio hardware.
 
-### 4.9 RFCOMM API (planned)
+### 4.9 RFCOMM API (implemented)
 
 `bt-classic-rfcomm` exposes a sans-IO session per ACL connection:
 
@@ -402,29 +404,33 @@ SCO/eSCO support belongs to the core. Profiles use it as follows:
 pub struct RfcommSession<...>;
 
 pub enum RfcommAction<'a> {
-    L2capConnect { handle: ConnHandle, psm: u16 },
-    L2capAccept { cid: ChannelId },
+    L2capConnect { handle: ConnHandle, psm: u16, params: L2capChannelParams },
+    L2capAccept { cid: ChannelId, params: L2capChannelParams },
     L2capReject { cid: ChannelId, result: ConnectionResult },
     L2capSend { cid: ChannelId, data: &'a [u8] },
     L2capDisconnect { cid: ChannelId },
 }
 
-pub enum RfcommEvent {
+pub enum RfcommEvent<'a> {
     Connected { handle: ConnHandle, dlci: u8 },
+    Incoming { handle: ConnHandle, dlci: u8, server_channel: u8 },
     ChannelOpened { handle: ConnHandle, dlci: u8 },
-    Data { handle: ConnHandle, dlci: u8, data: &[u8] },
+    Data { handle: ConnHandle, dlci: u8, data: &'a [u8] },
     Closed { handle: ConnHandle, dlci: u8, reason: Status },
     Credit { handle: ConnHandle, dlci: u8, credits: u8 },
     Error(RfcommError),
 }
 
 impl RfcommSession<...> {
-    pub fn new(config: RfcommConfig) -> Self;
+    pub fn new(config: RfcommConfig) -> Result<Self, RfcommError>;
     pub fn listen(&mut self, now: Instant, handle: ConnHandle, server_channel: u8) -> Result<(), RfcommError>;
+    pub fn unlisten(&mut self, server_channel: u8) -> Result<(), RfcommError>;
     pub fn connect(&mut self, now: Instant, handle: ConnHandle, server_channel: u8) -> Result<(), RfcommError>;
     pub fn accept(&mut self, now: Instant, dlci: u8) -> Result<(), RfcommError>;
+    pub fn reject(&mut self, now: Instant, dlci: u8) -> Result<(), RfcommError>;
     pub fn send(&mut self, dlci: u8, data: &[u8]) -> Result<(), RfcommError>;
     pub fn close(&mut self, dlci: u8) -> Result<(), RfcommError>;
+    pub fn disconnect(&mut self, now: Instant) -> Result<(), RfcommError>;
     pub fn poll_action(&mut self) -> Option<RfcommAction<'_>>;
     pub fn poll_event(&mut self) -> Option<RfcommEvent<'_>>;
     pub fn handle_core_event(&mut self, now: Instant, input: RfcommInput<'_>) -> Result<(), RfcommError>;
@@ -433,7 +439,7 @@ impl RfcommSession<...> {
 }
 ```
 
-The profile handles L2CAP PSM `0x0003` and passes DLCIs, server channels, credits, and data to the application.
+The profile handles L2CAP PSM `0x0003` and passes DLCIs, server channels, credits, and data to the application. Inbound DLCs are reported with `Incoming` so the application can call `accept` or `reject`; setting `RfcommConfig::auto_accept` accepts them automatically on a listened server channel. Data larger than the negotiated frame size is fragmented across UIH frames and paced by the peer's credit grants.
 
 ### 4.10 HFP and HSP API (planned)
 
@@ -1294,7 +1300,7 @@ Dynamic SDP registration remains a post-core extension (M11).
 
 ## 10. Profile designs
 
-### 10.1 RFCOMM (planned)
+### 10.1 RFCOMM (implemented)
 
 RFCOMM provides serial-port emulation over L2CAP PSM `0x0003`, based on TS 07.10.
 
@@ -1452,13 +1458,13 @@ Protocol details:
 
 2. **Independent golden-vector corpus**
    - `bt-classic-test-vectors` is test-only and embedded with `include_str!`.
-   - Existing corpus: HCI commands/events, ACL, EIR, L2CAP signaling/ERTM, SDP elements/PDUs/server, AVDTP, SBC, mSBC, RTP, A2DP SDP.
-   - Planned corpus: SCO connection packets, RFCOMM frames/MCC commands, HFP/HSP AT sequences, AVCTP frames, AVRCP AV/C and AVRCP PDUs, OBEX messages, BIP image-pull exchanges, HIDP control/data/handshake messages, and HID SDP records.
+   - Existing corpus: HCI commands/events, ACL, EIR, L2CAP signaling/ERTM, SDP elements/PDUs/server, AVDTP, SBC, mSBC, RTP, A2DP SDP, RFCOMM frames/MCC commands.
+   - Planned corpus: SCO connection packets, HFP/HSP AT sequences, AVCTP frames, AVRCP AV/C and AVRCP PDUs, OBEX messages, BIP image-pull exchanges, HIDP control/data/handshake messages, and HID SDP records.
    - Encode vectors must not be generated by our own encoder; round-trip tests are supplementary.
 
 3. **State-machine unit tests**
-   - L2CAP channel FSM, GAP discovery/connection/security, SDP server/client, AVDTP/A2DP.
-   - Planned: SCO setup/teardown, RFCOMM multiplexer/DLC/credit states, HFP SLC/indicators/codec negotiation, HSP call/audio states, AVCTP transaction matching, AVRCP CT/TG command/notification states, OBEX/BIP cover-art transfer states, and HID host/device transaction states.
+   - L2CAP channel FSM, GAP discovery/connection/security, SDP server/client, AVDTP/A2DP, RFCOMM multiplexer/DLC/credit states.
+   - Planned: HFP SLC/indicators/codec negotiation, HSP call/audio states, AVCTP transaction matching, AVRCP CT/TG command/notification states, OBEX/BIP cover-art transfer states, and HID host/device transaction states.
 
 4. **End-to-end simulation**
    - Fake HCI controller responds to init, ACL, SCO, and synchronous connection commands.
@@ -1483,8 +1489,9 @@ Protocol details:
      endpoint. Zephyr's AVDTP server requires `BT_SECURITY_L2`, so its A2DP
      scenarios authenticate and encrypt the link first. Zephyr's SDP client uses
      a 64-byte receive MTU, so the SDP server fragments Service Search Attribute
-     responses with continuation state. Extend the peer to RFCOMM/SDP/HFP/
-     AVRCP/HID/OBEX as the corresponding profile crates land. See
+     responses with continuation state. Live RFCOMM peers are still outstanding
+     under the interoperability milestone; extend the peer to RFCOMM/SDP/HFP/
+     AVRCP/HID/OBEX as that milestone progresses. See
      `bt-classic-tests/interop/README.md`.
    - Planned: BTstack RFCOMM/HFP/HSP/AVRCP/HID scenarios and Bumble RFCOMM/HFP/AVRCP/HID scenarios where the pinned versions support them. BTstack's cover-art client can be used against our AVRCP target; our controller can use a test BIP server or a peer with cover-art support.
    - Add SCO data support to the H4 shim (`0x03` indicator) and the interop harness.
@@ -1512,20 +1519,6 @@ Planned additions:
 ## 12. Milestones
 
 Each milestone should be a reviewable PR (or a small series) with tests and docs. Completed milestones are removed from this section once landed; `AGENTS.md` keeps the feature-to-file map.
-
-### M3 — RFCOMM
-
-**Status:** Planned.
-
-- Add the `bt-classic-rfcomm` crate.
-- Implement TS 07.10 frame coding, FCS, multiplexer startup, DLCI management, MCC commands, modem status, and credit-based flow control.
-- Register L2CAP PSM `0x0003`; support inbound and outbound RFCOMM sessions.
-- Provide server-channel allocation for SDP.
-- Add per-DLC bounded buffers, TX backpressure, and timers.
-- Tests: frame codec golden vectors, multiplexer/DLC state machines, credit flow control, malformed frames, server channel setup, and two-stack data exchange.
-- Interop: RFCOMM peer for all possible interops.
-
-**Done when:** two stacks open an RFCOMM session, establish a DLC, exchange data larger than the frame size under credit control, and close cleanly; malformed input never panics.
 
 ### M4 — HSP 1.2
 

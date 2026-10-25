@@ -23,7 +23,7 @@ import os
 import sys
 import time
 
-from bumble import a2dp, avdtp, core, hci, sdp
+from bumble import a2dp, avdtp, core, hci, rfcomm, sdp
 from bumble.a2dp import (
     A2DP_SBC_CODEC_TYPE,
     SbcMediaCodecInformation,
@@ -127,6 +127,18 @@ SBC_SUBBANDS = 4
 NARROW_FRAME_SAMPLES = SBC_BLOCKS * SBC_SUBBANDS
 SAMPLE_RATE = 44100
 PAYLOAD_TYPE = 96
+
+# RFCOMM interoperability parameters. The Rust test uses the same fixed server
+# channel, frame size, credit grant, and ``--packets * 64`` payload length.
+RFCOMM_SERVER_CHANNEL = 3
+RFCOMM_MAX_FRAME_SIZE = 127
+RFCOMM_INITIAL_CREDITS = 7
+RFCOMM_CHUNK_BYTES = 64
+
+
+def rfcomm_payload(length: int) -> bytes:
+    """Returns the deterministic payload both RFCOMM sides exchange."""
+    return bytes(index & 0xFF for index in range(length))
 
 
 # -----------------------------------------------------------------------------
@@ -571,6 +583,126 @@ async def packet_series(start_sequence: int, start_timestamp: int, count: int):
         yield packet
 
 
+def run_rfcomm(peer_device: Device, args, result: Result):
+    """Serves or initiates one RFCOMM DLC and echoes the Rust payload.
+
+    ``--role rfcomm-server`` registers channel 3 and waits for the Rust client;
+    ``--role rfcomm-client`` pages the Rust server and opens channel 3 itself.
+    In both cases the peer verifies the bytes it receives, echoes them back, and
+    reports the byte counts once the DLC and L2CAP channel are gone.
+    """
+    expected_length = args.packets * RFCOMM_CHUNK_BYTES
+    expected = rfcomm_payload(expected_length)
+    state = {
+        "open": False,
+        "received": 0,
+        "sent": 0,
+        "valid": True,
+        "done": False,
+        "events": [],
+        "error": "",
+    }
+
+    async def exchange(dlc) -> None:
+        buffer = bytearray()
+        complete = asyncio.Event()
+
+        def on_data(data: bytes) -> None:
+            buffer.extend(data)
+            state["received"] = len(buffer)
+            result.set("rfcomm_bytes_received", state["received"])
+            if len(buffer) < expected_length or complete.is_set():
+                return
+            if bytes(buffer[:expected_length]) != expected:
+                state["valid"] = False
+                state["error"] = "the Rust payload did not match"
+                state["done"] = True
+                complete.set()
+                return
+            dlc.write(bytes(buffer[:expected_length]))
+            state["sent"] = len(buffer[:expected_length])
+            result.set("rfcomm_bytes_sent", state["sent"])
+            complete.set()
+
+        dlc.sink = on_data
+        await asyncio.wait_for(complete.wait(), timeout=args.duration)
+        await dlc.drain()
+
+    async def run() -> None:
+        try:
+            if args.role == "rfcomm-server":
+                server = rfcomm.Server(peer_device)
+                dlc_future = asyncio.get_running_loop().create_future()
+                l2cap_closed = asyncio.Event()
+
+                def on_start(multiplexer) -> None:
+                    multiplexer.l2cap_channel.on(
+                        multiplexer.l2cap_channel.EVENT_CLOSE, l2cap_closed.set
+                    )
+
+                def on_dlc(dlc) -> None:
+                    state["open"] = True
+                    state["events"].append("open")
+                    result.set("rfcomm_open", True)
+                    if not dlc_future.done():
+                        dlc_future.set_result(dlc)
+
+                server.on(server.EVENT_START, on_start)
+                server.listen(
+                    on_dlc,
+                    channel=RFCOMM_SERVER_CHANNEL,
+                    max_frame_size=RFCOMM_MAX_FRAME_SIZE,
+                    initial_credits=RFCOMM_INITIAL_CREDITS,
+                )
+                rust_address = hci.Address(
+                    args.rust_address, hci.Address.PUBLIC_DEVICE_ADDRESS
+                )
+                accept_task = asyncio.create_task(peer_device.accept(rust_address))
+                dlc = await asyncio.wait_for(dlc_future, timeout=args.duration)
+                await exchange(dlc)
+                if not state["valid"]:
+                    return
+                await asyncio.wait_for(l2cap_closed.wait(), timeout=args.duration)
+                state["events"].append("close")
+                state["done"] = True
+                return
+
+            await wait_for_path(args.rust_ready, args.duration)
+            connection = await peer_device.connect(
+                args.rust_address, transport=PhysicalTransport.BR_EDR
+            )
+            client = rfcomm.Client(connection)
+            multiplexer = await client.start()
+            l2cap_closed = asyncio.Event()
+            multiplexer.l2cap_channel.on(
+                multiplexer.l2cap_channel.EVENT_CLOSE, l2cap_closed.set
+            )
+            dlc = await multiplexer.open_dlc(
+                RFCOMM_SERVER_CHANNEL,
+                max_frame_size=RFCOMM_MAX_FRAME_SIZE,
+                initial_credits=RFCOMM_INITIAL_CREDITS,
+            )
+            state["open"] = True
+            state["events"].append("open")
+            result.set("rfcomm_open", True)
+            await exchange(dlc)
+            if not state["valid"]:
+                return
+            # The Rust server closes the DLC and multiplexer after checking the
+            # echo. Wait for the L2CAP channel to go away before reporting
+            # success, so the peer cannot exit mid-teardown.
+            await asyncio.wait_for(l2cap_closed.wait(), timeout=args.duration)
+            state["events"].append("close")
+            state["done"] = True
+        except Exception as error:  # noqa: BLE001 - the test needs the exact failure
+            state["valid"] = False
+            state["error"] = f"{type(error).__name__}: {error}"
+            state["done"] = True
+
+    task = asyncio.create_task(run())
+    return state, task
+
+
 async def run_source(peer_device: Device, args, result: Result) -> dict:
     """The peer is an A2DP source; the Rust side is a sink."""
     state = {
@@ -704,7 +836,11 @@ async def async_main(args) -> int:
     sink_state = None
     source_state = None
     accept_task = None
-    if args.role == "sink":
+    rfcomm_state = None
+    rfcomm_task = None
+    if args.role in ("rfcomm-server", "rfcomm-client"):
+        rfcomm_state, rfcomm_task = run_rfcomm(peer_device, args, result)
+    elif args.role == "sink":
         sink_state, accept_task = serve_sink(peer_device, args, result)
     elif args.scenario == "acceptor":
         source_state, accept_task = serve_source(peer_device, args, result)
@@ -718,7 +854,32 @@ async def async_main(args) -> int:
     write_marker(args.ready)
 
     try:
-        if args.role == "sink":
+        if rfcomm_state is not None:
+            assert rfcomm_task is not None
+            deadline = time.monotonic() + args.duration
+            while time.monotonic() < deadline:
+                if rfcomm_state["done"]:
+                    break
+                if rfcomm_task.done() and not rfcomm_task.cancelled():
+                    exception = rfcomm_task.exception()
+                    if exception is not None:
+                        raise exception
+                if transport.source.terminated.done():
+                    break
+                await asyncio.sleep(0.01)
+
+            result.set("rfcomm_open", rfcomm_state["open"])
+            result.set("rfcomm_bytes_received", rfcomm_state["received"])
+            result.set("rfcomm_bytes_sent", rfcomm_state["sent"])
+            result.set(
+                "rfcomm_valid", rfcomm_state["valid"] and rfcomm_state["done"]
+            )
+            result.set("events", ",".join(rfcomm_state["events"]))
+            if rfcomm_state["error"]:
+                result.set("error", rfcomm_state["error"])
+            elif not rfcomm_state["done"]:
+                result.set("error", "the RFCOMM exchange did not complete")
+        elif args.role == "sink":
             assert accept_task is not None and sink_state is not None
             await wait_for_path(args.rust_ready, args.duration)
 
@@ -804,6 +965,8 @@ async def async_main(args) -> int:
         await transport.close()
         if accept_task is not None and not accept_task.done():
             accept_task.cancel()
+        if rfcomm_task is not None and not rfcomm_task.done():
+            rfcomm_task.cancel()
 
     return 0
 
@@ -811,7 +974,11 @@ async def async_main(args) -> int:
 def parse_args(argv):
     parser = argparse.ArgumentParser(description=__doc__)
     add_common_arguments(parser)
-    parser.add_argument("--role", choices=("sink", "source"), required=True)
+    parser.add_argument(
+        "--role",
+        choices=("sink", "source", "rfcomm-server", "rfcomm-client"),
+        required=True,
+    )
     parser.add_argument(
         "--scenario",
         choices=(
@@ -822,6 +989,7 @@ def parse_args(argv):
             "multi-endpoint",
             "source-lifecycle",
             "acceptor",
+            "rfcomm-exchange",
         ),
         default="stream",
     )
