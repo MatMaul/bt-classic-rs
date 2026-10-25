@@ -7,6 +7,11 @@
 //! supplies only the controller/baseband emulation; SDP, AVDTP, RTP, and SBC on
 //! the peer side are Zephyr.
 //!
+//! The test bodies live in [`support::interop_suite`]. This file declares the
+//! Zephyr backend and instantiates the subset of the suite that the pinned
+//! Zephyr application can drive, plus a Zephyr-only direct-connect peer-source
+//! test below.
+//!
 //! These tests are `#[ignore]`d by default because they need Python, a pinned
 //! Bumble installation, and a built Zephyr peer. Prepare them with:
 //!
@@ -27,10 +32,42 @@
 //! `BT_INTEROP_ZEPHYR_SOURCE_BINARY` and `BT_INTEROP_ZEPHYR_SINK_BINARY` allow
 //! role-specific images.
 //!
-//! Zephyr's AVDTP L2CAP server requires `BT_SECURITY_L2`, so every Zephyr A2DP
-//! scenario authenticates and encrypts the ACL first. That is a Zephyr limit,
-//! not a harness choice; the peer is therefore always started with
-//! `Peer::spawn_encrypted`.
+//! ## Encryption
+//!
+//! Zephyr's AVDTP L2CAP server requires `BT_SECURITY_L2`, so every scenario
+//! authenticates and encrypts the ACL first. That is a Zephyr limit, not a
+//! harness choice, so [`Backend::REQUIRES_LINK_ENCRYPTION`] is set and the
+//! suite always starts the peer with `--encrypt` and secures Rust-initiated
+//! links.
+//!
+//! ## Suite coverage
+//!
+//! Zephyr supports Rust-initiated streaming, encryption, lifecycle, direct
+//! connect, the passive (`acceptor`) source paths, raw AVDTP transactions, and
+//! PCM underrun/overrun reporting. It reports delay telemetry and decoded SBC
+//! frame/sample counts.
+//!
+//! The following suite tests are deliberately not instantiated:
+//!
+//! - `a_source_streams_to_our_listening_sink`, `a_source_drives_our_sink_lifecycle`,
+//!   `a_source_reconfigures_our_sink`, and `a_source_aborts_our_sink`: when
+//!   Zephyr initiates A2DP it first queries our SDP server. Its Service Search
+//!   Attribute request is currently rejected by `bt-classic-core`, so
+//!   Zephyr-initiated source scenarios cannot run. The `acceptor` paths above
+//!   and the direct-connect test below are the workaround.
+//! - `our_sink_skips_an_incompatible_endpoint` and the `inject` tests: the
+//!   pinned app accepts the `multi-endpoint` and `inject` scenario names but
+//!   does not implement either behavior.
+//! - `our_session_observes_a_set_configuration_rejection` and
+//!   `our_session_observes_a_reconfigure_rejection`: the Zephyr app accepts the
+//!   codec parameters without validating them, so there is no rejection to
+//!   observe.
+//! - `our_source_applies_rtp_header_configuration`,
+//!   `our_source_limits_media_packet_size`, and
+//!   `our_source_advertises_a_media_flush_timeout`: Zephyr does not report the
+//!   first-RTP/max-packet fields, and the flush-timeout path has not been
+//!   verified against Zephyr.
+//! - The raw ERTM tests: the Zephyr peer has no raw L2CAP ERTM role.
 
 #![cfg(unix)]
 
@@ -38,21 +75,83 @@ mod support;
 
 use std::time::{Duration as StdDuration, Instant as StdInstant};
 
-use bt_classic_a2dp::{
-    A2dpEvent, A2dpInput, A2dpSink, A2dpSource, SinkConfig, SinkState, SourceConfig, SourceState,
+use bt_classic_a2dp::{A2dpEvent, A2dpSink, SinkConfig, SinkState};
+use bt_classic_sbc::{
+    AllocationMethod, BitpoolPolicy, Blocks, ChannelMode, Config as SbcConfig, Preferences,
+    SamplingFrequency, Subbands,
 };
-use bt_classic_core::ConnHandle;
-use bt_classic_sbc::{BitpoolPolicy, Preferences};
 
 use support::a2dp::{
-    InteropSession, PACKETS, SessionOptions, event_count, fill_pcm, pump_sink_recording,
-    pump_source, send_media, wait_sink_streaming, wait_source_state, wait_source_streaming,
+    InteropSession, PACKETS, SessionOptions, pump_sink_recording, wait_sink_streaming,
 };
-use support::interop::{
-    Clock, HciLink, PEER_ADDR, Peer, PeerRole, PeerScenario, connect_encrypted,
-};
+use support::interop::{PeerRole, PeerScenario};
+use support::interop_suite::{Backend, Events, Reports, suite_tests};
 
-fn sink_config() -> SinkConfig {
+struct Zephyr;
+
+impl Backend for Zephyr {
+    const NAME: &'static str = "Zephyr";
+    const REQUIRES_LINK_ENCRYPTION: bool = true;
+
+    const REPORTS: Reports = Reports {
+        configured: true,
+        configured_codec: true,
+        sbc_frames: true,
+        decoded_samples: true,
+        delay_sent: true,
+        delay_received: true,
+        delay_100us: true,
+        ..Reports::NONE
+    };
+
+    const EVENTS: Events = Events {
+        start: true,
+        suspend: true,
+        close: true,
+        configure: true,
+        signaling: true,
+        security: true,
+        delay: true,
+        reconfigure: true,
+        ..Events::NONE
+    };
+
+    fn sink_config() -> SinkConfig {
+        zephyr_sink_config()
+    }
+
+    fn reconfigure_config() -> SbcConfig {
+        // Zephyr's sink endpoint only advertises 8 subbands, so reconfigure to
+        // the other supported sampling frequency instead of narrowing the
+        // subband count.
+        SbcConfig {
+            frequency: SamplingFrequency::Hz48000,
+            channel_mode: ChannelMode::JointStereo,
+            blocks: Blocks::Sixteen,
+            subbands: Subbands::Eight,
+            allocation: AllocationMethod::Loudness,
+            bitpool: 32,
+        }
+    }
+}
+
+suite_tests! {
+    backend = Zephyr;
+    ignore = "requires a built Zephyr peer; see bt-classic-tests/scripts/build-interop-zephyr.sh";
+
+    our_source_streams_to_a_sink => source_streams_to_sink,
+    our_source_streams_to_an_encrypted_sink => source_streams_to_encrypted_sink,
+    our_source_retries_after_security_required => source_retries_after_security_required,
+    our_sink_connects_to_a_source => sink_connects_to_source,
+    our_sink_connects_to_an_encrypted_source => sink_connects_to_encrypted_source,
+    our_source_suspend_resume_and_close => source_suspend_resume_and_close,
+    our_source_connects_directly_to_a_sink => source_connects_directly_to_sink,
+    our_sink_connects_directly_to_a_source => sink_connects_directly_to_source,
+    our_session_exercises_get_configuration_reconfigure_and_abort => session_exercises_get_configuration_reconfigure_and_abort,
+    our_source_reports_pcm_underrun_and_overrun => source_reports_pcm_underrun_and_overrun,
+}
+
+fn zephyr_sink_config() -> SinkConfig {
     // Zephyr's default SBC source endpoint advertises 16 blocks, 8 subbands,
     // loudness allocation, joint stereo, and 44.1/48 kHz. Its encoder runs at
     // 229 kbps in this peer and therefore emits bitpool 35; pin the sink's
@@ -66,127 +165,17 @@ fn sink_config() -> SinkConfig {
     }
 }
 
-/// Encrypts the link, tells Zephyr to proceed, and starts our source.
-///
-/// Zephyr requires an authenticated, encrypted link before it opens AVDTP, and
-/// the harness consumes the `Connected` event while securing the link, so the
-/// source receives it explicitly here.
-fn start_source(link: &mut HciLink, clock: &Clock, peer: &Peer) -> (A2dpSource, ConnHandle) {
-    let handle = connect_encrypted(link, clock, PEER_ADDR, StdDuration::from_secs(15))
-        .expect("link should authenticate and encrypt");
-    let security = link.stack.security(handle).expect("security state");
-    assert!(
-        security.authenticated,
-        "link is not authenticated: {security:?}"
-    );
-    assert!(security.encrypted, "link is not encrypted: {security:?}");
-
-    peer.signal_rust_ready().expect("signal rust ready");
-
-    let mut source = A2dpSource::new(SourceConfig::default()).expect("create source");
-    let now = clock.now();
-    source.connect(now, PEER_ADDR).expect("start A2DP source");
-    source
-        .handle_core_event(
-            now,
-            A2dpInput::Connected {
-                handle,
-                addr: PEER_ADDR,
-            },
-        )
-        .expect("deliver connected event");
-
-    (source, handle)
-}
-
 #[test]
 #[ignore = "requires a built Zephyr peer; see bt-classic-tests/scripts/build-interop-zephyr.sh"]
-fn our_source_streams_to_a_zephyr_sink() {
+fn a_source_connects_directly_and_streams_to_our_sink() {
+    // Zephyr's SDP client is currently incompatible with our SDP server, so the
+    // Zephyr-initiated source path uses `direct-connect` and skips SDP.
     let InteropSession {
         mut peer,
         mut link,
         clock,
-    } = InteropSession::start_with(
-        SessionOptions::new(PeerRole::Sink, PeerScenario::Stream).encrypted(),
-    )
-    .expect("start Zephyr peer");
-
-    let (mut source, _handle) = start_source(&mut link, &clock, &peer);
-    wait_source_streaming(&mut link, &mut source, &clock, StdDuration::from_secs(20))
-        .expect("source should reach Streaming");
-
-    let mut phase = 0u32;
-    let deadline = StdInstant::now() + StdDuration::from_secs(20);
-    while StdInstant::now() < deadline {
-        let now = clock.now();
-        pump_source(&mut link, &mut source, now).expect("pump source");
-        fill_pcm(&mut source, &mut phase);
-        let _ = send_media(&mut link, &mut source).expect("send media");
-        if u32::from(source.sequence()) >= PACKETS || link.is_closed() {
-            break;
-        }
-    }
-
-    let grace = StdInstant::now() + StdDuration::from_secs(2);
-    while StdInstant::now() < grace && !link.is_closed() {
-        let now = clock.now();
-        pump_source(&mut link, &mut source, now).expect("drain source");
-    }
-
-    let produced = u32::from(source.sequence());
-    let outcome = peer
-        .finish(StdDuration::from_secs(15))
-        .expect("peer should finish");
-    outcome
-        .require_success()
-        .expect("Zephyr sink should succeed");
-
-    assert!(
-        outcome.bool("encrypted").expect("encrypted field"),
-        "Zephyr did not observe an encrypted link: {:?}",
-        outcome.text("error")
-    );
-    assert_eq!(outcome.text("configured_codec"), Some("sbc"));
-    assert_eq!(outcome.text("streaming"), Some("true"));
-    assert!(
-        outcome.bool("valid").expect("valid field"),
-        "Zephyr rejected the RTP stream: {:?}",
-        outcome.text("error")
-    );
-    let received = outcome.u32("rtp_packets").expect("rtp_packets field");
-    assert!(
-        received >= PACKETS - 10,
-        "Zephyr received {received} of {produced} produced packets"
-    );
-    assert!(
-        outcome.u32("sbc_frames").expect("sbc_frames field") > 0,
-        "Zephyr decoded no SBC frames"
-    );
-    assert!(
-        outcome
-            .u32("decoded_samples")
-            .expect("decoded_samples field")
-            > 0,
-        "Zephyr decoded no PCM samples"
-    );
-    assert!(
-        outcome.bool("delay_sent").unwrap_or(false),
-        "Zephyr sink sent no delay report: {:?}",
-        outcome.text("error")
-    );
-}
-
-#[test]
-#[ignore = "requires a built Zephyr peer; see bt-classic-tests/scripts/build-interop-zephyr.sh"]
-fn a_zephyr_source_connects_directly_and_streams_to_our_sink() {
-    let InteropSession {
-        mut peer,
-        mut link,
-        clock,
-    } = InteropSession::start_with(
-        SessionOptions::new(PeerRole::Source, PeerScenario::DirectConnect)
-            .encrypted()
-            .incoming(),
+    } = Zephyr::start(
+        SessionOptions::new(PeerRole::Source, PeerScenario::DirectConnect).incoming(),
     )
     .expect("start Zephyr peer");
 
@@ -194,7 +183,7 @@ fn a_zephyr_source_connects_directly_and_streams_to_our_sink() {
     // Its host initiates the SSP procedure; answer the prompts.
     link.answer_security(true);
 
-    let mut sink = A2dpSink::new(sink_config()).expect("create sink");
+    let mut sink = A2dpSink::new(zephyr_sink_config()).expect("create sink");
     sink.listen(clock.now()).expect("sink should listen");
     peer.signal_rust_ready().expect("signal rust ready");
 
@@ -240,7 +229,7 @@ fn a_zephyr_source_connects_directly_and_streams_to_our_sink() {
     assert_eq!(outcome.text("streaming"), Some("true"));
     let events_text = outcome.text("events").unwrap_or_default();
     assert!(
-        event_count(events_text, "start") >= 1,
+        events_text.split(',').any(|event| event == "start"),
         "Zephyr saw no Start transition: `{events_text}`"
     );
     let sent = outcome.u32("packets_sent").expect("packets_sent field");
@@ -258,109 +247,5 @@ fn a_zephyr_source_connects_directly_and_streams_to_our_sink() {
             .iter()
             .any(|event| matches!(event, A2dpEvent::Streaming { .. })),
         "sink saw no Streaming event: {events:?}"
-    );
-}
-
-#[test]
-#[ignore = "requires a built Zephyr peer; see bt-classic-tests/scripts/build-interop-zephyr.sh"]
-fn our_source_suspend_resume_and_close_against_a_zephyr_sink() {
-    let InteropSession {
-        mut peer,
-        mut link,
-        clock,
-    } = InteropSession::start_with(
-        SessionOptions::new(PeerRole::Sink, PeerScenario::Lifecycle).encrypted(),
-    )
-    .expect("start Zephyr peer");
-
-    let (mut source, _handle) = start_source(&mut link, &clock, &peer);
-    wait_source_streaming(&mut link, &mut source, &clock, StdDuration::from_secs(20))
-        .expect("source should reach Streaming");
-
-    let mut phase = 0u32;
-    let mut stream_packets = 0u32;
-
-    while stream_packets < PACKETS / 2 {
-        let now = clock.now();
-        pump_source(&mut link, &mut source, now).expect("pump source");
-        fill_pcm(&mut source, &mut phase);
-        let _ = send_media(&mut link, &mut source).expect("send media");
-        stream_packets = u32::from(source.sequence());
-    }
-
-    source.suspend(clock.now()).expect("suspend stream");
-    wait_source_state(
-        &mut link,
-        &mut source,
-        &clock,
-        SourceState::Suspended,
-        StdDuration::from_secs(10),
-    )
-    .expect("source should suspend");
-
-    let quiet = StdInstant::now() + StdDuration::from_millis(200);
-    while StdInstant::now() < quiet {
-        let now = clock.now();
-        pump_source(&mut link, &mut source, now).expect("pump suspended source");
-    }
-
-    source.resume(clock.now()).expect("resume stream");
-    wait_source_streaming(&mut link, &mut source, &clock, StdDuration::from_secs(10))
-        .expect("source should resume");
-
-    while stream_packets < PACKETS {
-        let now = clock.now();
-        pump_source(&mut link, &mut source, now).expect("pump source");
-        fill_pcm(&mut source, &mut phase);
-        let _ = send_media(&mut link, &mut source).expect("send media");
-        stream_packets = u32::from(source.sequence());
-    }
-
-    source.close(clock.now()).expect("close stream");
-    let close_window = StdInstant::now() + StdDuration::from_millis(500);
-    while StdInstant::now() < close_window {
-        let now = clock.now();
-        pump_source(&mut link, &mut source, now).expect("pump close");
-    }
-    let _ = source.disconnect(clock.now());
-    let finish_window = StdInstant::now() + StdDuration::from_millis(500);
-    while StdInstant::now() < finish_window {
-        let now = clock.now();
-        pump_source(&mut link, &mut source, now).expect("pump disconnect");
-        if link.is_closed() {
-            break;
-        }
-    }
-
-    let outcome = peer
-        .finish(StdDuration::from_secs(15))
-        .expect("peer should finish");
-    outcome
-        .require_success()
-        .expect("Zephyr sink should succeed");
-
-    assert!(
-        outcome.bool("encrypted").expect("encrypted field"),
-        "Zephyr did not observe an encrypted link: {:?}",
-        outcome.text("error")
-    );
-    let events = outcome.text("events").unwrap_or_default();
-    assert!(
-        event_count(events, "start") >= 2,
-        "Zephyr saw {} Start transitions, expected two: `{events}`",
-        event_count(events, "start")
-    );
-    assert!(
-        event_count(events, "suspend") >= 1,
-        "Zephyr saw no Suspend transition: `{events}`"
-    );
-    assert!(
-        event_count(events, "close") >= 1,
-        "Zephyr saw no Close transition: `{events}`"
-    );
-    let received = outcome.u32("rtp_packets").expect("rtp_packets field");
-    assert!(
-        received >= PACKETS - 10,
-        "Zephyr received only {received} packets"
     );
 }

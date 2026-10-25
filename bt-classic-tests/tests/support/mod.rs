@@ -5,5 +5,7 @@ pub mod fake_controller;
 pub mod h4;
 #[cfg(unix)]
 pub mod interop;
+#[cfg(unix)]
+pub mod interop_suite;
 pub mod source_inventory;
 pub mod stack;

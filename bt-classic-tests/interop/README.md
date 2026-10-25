@@ -4,6 +4,68 @@ These tests put an independent Bluetooth stack on the other side of the HCI
 transport from `bt-classic-core`. They are `#[ignore]`d by default because they
 need external toolchains and only run on Unix.
 
+## Shared test suite
+
+The peer-independent test bodies live in
+`bt-classic-tests/tests/support/interop_suite.rs`. Each `interop_*.rs` file
+declares a `Backend` (encryption requirements, optional result fields, optional
+peer events, and expected protocol errors) and instantiates the subset of the
+suite that peer implements. A test for an unsupported feature is not generated
+at all, so it cannot silently pass; the module documentation in each
+`interop_*.rs` file records why it is absent.
+
+The suite asserts Rust-side behavior everywhere (state machines, PCM
+statistics, counters, and application events). Peer-side assertions are layered
+on only where the peer reports the relevant field or event.
+
+Coverage matrix (`yes` means the suite test is generated for that peer):
+
+| Suite test | Bumble | BTstack | Zephyr |
+| --- | --- | --- | --- |
+| Our source streams to the peer sink | yes | yes | yes |
+| Our source streams over an encrypted link | yes | yes | yes |
+| Our source retries after `SecurityRequired` | yes | yes | yes |
+| Our sink connects to a peer source | yes | yes | yes |
+| A peer source streams to our listening sink | yes | yes | no |
+| A peer source drives suspend/resume/close | yes | yes | no |
+| A peer source reconfigures our sink | no | yes | no |
+| A peer source aborts our sink | no | yes | no |
+| Our sink connects to an encrypted source | yes | yes | yes |
+| Our source suspend/resume/close | yes | yes | yes |
+| Our source connects directly to a sink | yes | yes | yes |
+| Our sink connects directly to a source | yes | yes | yes |
+| Our source skips an incompatible sink endpoint | yes | yes | no |
+| Our sink skips an incompatible source endpoint | no | yes | no |
+| RTP header configuration knobs | no | yes | no |
+| Maximum media packet size | no | yes | no |
+| Media flush timeout | no | yes | no |
+| Our source reports PCM underrun/overrun | yes | yes | yes |
+| Injected reordering/loss/malformed media | no | yes | no |
+| Late media outside a small jitter target | no | yes | no |
+| Our sink reports PCM overrun/underrun | no | yes | no |
+| Raw `GetConfiguration`/`Reconfigure`/`Abort` | no | yes | yes |
+| `SetConfiguration` rejection | no | yes | no |
+| `Reconfigure` rejection | no | yes | no |
+| Raw L2CAP ERTM (3 tests) | no | yes | no |
+
+The gaps are deliberate:
+
+- Bumble's peer has no `source-reconfigure`, `source-abort`, `signaling`, or
+  `inject` scenario, no second source endpoint, and no ERTM role. Its sink does
+  not report the first-RTP/max-packet fields or send a delay report.
+- Zephyr's peer-initiated source scenarios are blocked by its SDP client, which
+  sends a Service Search Attribute request our SDP server currently rejects.
+  The passive (`acceptor`) paths, where our side drives SDP, do run. The pinned
+  app also accepts `inject` and `multi-endpoint` as scenario names without
+  implementing either behavior, and it accepts codec parameters without
+  validating them, so the two rejection tests have nothing to observe.
+- The flush-timeout test is currently BTstack-only until the path is verified
+  against the other peers.
+
+Bumble-only coverage for the narrowband (16-block/4-subband) sink and AVDTP
+signaling fragmentation remains in `interop_bumble.rs`. Zephyr-only coverage for
+a peer-initiated direct-connect source remains in `interop_zephyr.rs`.
+
 ## Bumble
 
 `bumble_peer.py` is a pure-Python A2DP source/sink. Install it with:

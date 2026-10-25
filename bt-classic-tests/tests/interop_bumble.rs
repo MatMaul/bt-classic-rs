@@ -4,6 +4,10 @@
 //! `bumble_peer.py`, connects its HCI controller over a Unix socket, and drives
 //! `bt-classic-core` through the same H4 framing a real transport would use.
 //!
+//! The test bodies live in [`support::interop_suite`]. This file declares the
+//! Bumble backend and instantiates the subset of the suite that
+//! `bumble_peer.py` implements, plus two Bumble-only scenarios below.
+//!
 //! These tests are `#[ignore]`d by default because they need Python and a
 //! pinned Bumble installation. Install it once with:
 //!
@@ -22,24 +26,102 @@
 //! The tests assert semantics, not byte identity: AVDTP state transitions, RTP
 //! sequence/timestamp advance, SBC framing, and decoded PCM. They deliberately
 //! do not compare RTP packets or PCM sample-for-sample with Bumble.
+//!
+//! ## Suite coverage
+//!
+//! Bumble supports the common streaming, encryption, lifecycle, direct-connect,
+//! and source-multi-endpoint paths. It reports SDP probe results and
+//! encryption key size, so those assertions stay enabled.
+//!
+//! The following suite tests are deliberately not instantiated because
+//! `bumble_peer.py` does not implement the required scenario or telemetry:
+//!
+//! - `a_source_reconfigures_our_sink` and `a_source_aborts_our_sink`: the
+//!   Bumble peer source only implements `stream`, `source-lifecycle`, and
+//!   `acceptor`.
+//! - `our_sink_skips_an_incompatible_endpoint`: the Bumble passive source
+//!   advertises a single SBC endpoint.
+//! - `our_source_applies_rtp_header_configuration`,
+//!   `our_source_limits_media_packet_size`, and
+//!   `our_source_advertises_a_media_flush_timeout`: the Bumble sink does not
+//!   report the first-RTP/max-packet fields, and the flush-timeout path has not
+//!   been verified against Bumble.
+//! - `our_sink_handles_reordering_loss_and_malformed_media`,
+//!   `our_sink_drops_late_media_outside_a_small_jitter_target`, and
+//!   `our_sink_reports_pcm_overrun_and_underrun`: Bumble has no `inject`
+//!   scenario.
+//! - `our_session_exercises_get_configuration_reconfigure_and_abort`,
+//!   `our_session_observes_a_set_configuration_rejection`, and
+//!   `our_session_observes_a_reconfigure_rejection`: Bumble has no `signaling`
+//!   scenario.
+//! - The raw ERTM tests: `bumble_peer.py` has no ERTM role.
+//!
+//! Bumble-only coverage remains for the narrowband sink configuration and AVDTP
+//! signaling fragmentation, which neither BTstack nor Zephyr currently exposes.
 
 #![cfg(unix)]
 
 mod support;
 
-use std::time::{Duration as StdDuration, Instant as StdInstant};
+use std::time::Duration as StdDuration;
 
-use bt_classic_a2dp::{A2dpEvent, A2dpInput, A2dpSink, A2dpSource, SourceConfig, SourceState};
+use bt_classic_a2dp::SourceConfig;
 
-use support::a2dp::{
-    InteropSession, PACKETS, SessionOptions, SourceHarness, fill_pcm, narrow_sink_config,
-    pump_sink, pump_sink_recording, pump_source, send_media, wait_source_state,
-    wait_source_streaming,
-};
-use support::interop::{PEER_ADDR, PeerOutcome, PeerRole, PeerScenario, connect_encrypted};
+use support::a2dp::{PACKETS, SourceHarness};
+use support::interop::PeerScenario;
+use support::interop_suite::{Backend, Events, Reports, suite_tests};
+
+struct Bumble;
+
+impl Backend for Bumble {
+    const NAME: &'static str = "Bumble";
+
+    const REPORTS: Reports = Reports {
+        sdp_version: true,
+        sdp_source_class: true,
+        sdp_sink_class: true,
+        sdp_avdtp_psm: true,
+        sdp_features: true,
+        configured: true,
+        configured_codec: true,
+        configured_seid: true,
+        sbc_frames: true,
+        encryption_key_size: true,
+        ..Reports::NONE
+    };
+
+    const EVENTS: Events = Events {
+        start: true,
+        suspend: true,
+        close: true,
+        abort: true,
+        ..Events::NONE
+    };
+}
+
+suite_tests! {
+    backend = Bumble;
+    ignore = "requires Python and a pinned Bumble install; see bt-classic-tests/scripts/install-interop-bumble.sh";
+
+    our_source_streams_to_a_sink => source_streams_to_sink,
+    our_source_streams_to_an_encrypted_sink => source_streams_to_encrypted_sink,
+    our_source_retries_after_security_required => source_retries_after_security_required,
+    our_sink_connects_to_a_source => sink_connects_to_source,
+    a_source_streams_to_our_listening_sink => source_streams_to_listening_sink,
+    a_source_drives_our_sink_lifecycle => source_drives_sink_lifecycle,
+    our_sink_connects_to_an_encrypted_source => sink_connects_to_encrypted_source,
+    our_source_suspend_resume_and_close => source_suspend_resume_and_close,
+    our_source_connects_directly_to_a_sink => source_connects_directly_to_sink,
+    our_sink_connects_directly_to_a_source => sink_connects_directly_to_source,
+    our_source_skips_an_incompatible_endpoint => source_skips_incompatible_endpoint,
+    our_source_reports_pcm_underrun_and_overrun => source_reports_pcm_underrun_and_overrun,
+}
 
 /// Runs our source against a Bumble sink and returns both sides' observations.
-fn stream_our_source(scenario: PeerScenario, config: SourceConfig) -> (PeerOutcome, u32) {
+fn stream_our_source(
+    scenario: PeerScenario,
+    config: SourceConfig,
+) -> (support::interop::PeerOutcome, u32) {
     let mut harness = SourceHarness::start(scenario, config, PACKETS, false)
         .expect("source should connect and stream");
     harness.run_to(PACKETS).expect("source should stream");
@@ -53,56 +135,9 @@ fn stream_our_source(scenario: PeerScenario, config: SourceConfig) -> (PeerOutco
 
 #[test]
 #[ignore = "requires Python and a pinned Bumble install; see bt-classic-tests/scripts/install-interop-bumble.sh"]
-fn our_source_streams_to_a_bumble_sink() {
-    let (outcome, produced) = stream_our_source(PeerScenario::Stream, SourceConfig::default());
-    outcome
-        .require_success()
-        .expect("Bumble sink should succeed");
-    assert_eq!(
-        outcome.text("sdp_version"),
-        Some("1.3"),
-        "Bumble did not resolve our Audio Source record: {:?}",
-        outcome.text("sdp_error")
-    );
-    assert!(
-        outcome
-            .bool("sdp_source_class")
-            .expect("sdp_source_class field"),
-        "our record does not advertise the Audio Source service class"
-    );
-    assert!(
-        !outcome
-            .bool("sdp_sink_class")
-            .expect("sdp_sink_class field"),
-        "our Audio Source record also advertises the Audio Sink class"
-    );
-    assert_eq!(
-        outcome.u32("sdp_avdtp_psm").expect("sdp_avdtp_psm field"),
-        0x0019,
-        "our Audio Source record advertises the wrong AVDTP PSM"
-    );
-    let features = outcome.u32("sdp_features").expect("sdp_features field");
-    assert!(
-        features & 0x0001 != 0,
-        "our Audio Source record does not advertise the Player feature: 0x{features:04x}"
-    );
-    assert!(
-        outcome.bool("valid").expect("valid field"),
-        "Bumble rejected the RTP stream: {:?}",
-        outcome.text("error")
-    );
-    let received = outcome.u32("rtp_packets").expect("rtp_packets field");
-    assert!(
-        received >= PACKETS - 10,
-        "Bumble received {received} of {produced} produced packets"
-    );
-    assert!(produced >= PACKETS - 10, "source produced only {produced}");
-    assert!(produced > 0, "source did not produce any media packets");
-}
-
-#[test]
-#[ignore = "requires Python and a pinned Bumble install; see bt-classic-tests/scripts/install-interop-bumble.sh"]
-fn our_source_streams_narrowband_to_a_bumble_sink() {
+fn our_source_streams_narrowband_to_a_sink() {
+    // The Bumble sink advertises 16 blocks and 4 subbands, so one SBC frame
+    // carries 64 samples instead of the common 128.
     let (outcome, produced) = stream_our_source(PeerScenario::NarrowSink, SourceConfig::default());
     outcome
         .require_success()
@@ -120,566 +155,6 @@ fn our_source_streams_narrowband_to_a_bumble_sink() {
         "Bumble received {received} of {produced} produced packets"
     );
     assert!(produced >= PACKETS - 10, "source produced only {produced}");
-}
-
-#[test]
-#[ignore = "requires Python and a pinned Bumble install; see bt-classic-tests/scripts/install-interop-bumble.sh"]
-fn our_source_streams_to_an_encrypted_bumble_sink() {
-    let InteropSession {
-        mut peer,
-        mut link,
-        clock,
-    } = InteropSession::start_with(
-        SessionOptions::new(PeerRole::Sink, PeerScenario::Stream).encrypted(),
-    )
-    .expect("start Bumble peer");
-
-    // Authenticate and encrypt the ACL before the stream starts, so the whole
-    // AVDTP/RTP exchange runs over an encrypted link.
-    let handle = connect_encrypted(&mut link, &clock, PEER_ADDR, StdDuration::from_secs(10))
-        .expect("link should authenticate and encrypt");
-    let security = link.stack.security(handle).expect("security state");
-    assert!(
-        security.authenticated,
-        "link is not authenticated: {security:?}"
-    );
-    assert!(security.encrypted, "link is not encrypted: {security:?}");
-    assert_eq!(security.key_size, 16, "unexpected key size: {security:?}");
-
-    peer.signal_rust_ready().expect("signal rust ready");
-
-    let mut source = A2dpSource::new(SourceConfig::default()).expect("create source");
-    let now = clock.now();
-    source.connect(now, PEER_ADDR).expect("start A2DP source");
-    // The harness consumed the link's `Connected` event while securing it.
-    source
-        .handle_core_event(
-            now,
-            A2dpInput::Connected {
-                handle,
-                addr: PEER_ADDR,
-            },
-        )
-        .expect("deliver connected event");
-
-    wait_source_streaming(&mut link, &mut source, &clock, StdDuration::from_secs(15))
-        .expect("source should reach Streaming");
-
-    let mut phase = 0u32;
-    let deadline = StdInstant::now() + StdDuration::from_secs(15);
-    while StdInstant::now() < deadline {
-        let now = clock.now();
-        pump_source(&mut link, &mut source, now).expect("pump source");
-        fill_pcm(&mut source, &mut phase);
-        send_media(&mut link, &mut source).expect("send media");
-        if u32::from(source.sequence()) >= PACKETS || link.is_closed() {
-            break;
-        }
-    }
-
-    let grace = StdInstant::now() + StdDuration::from_secs(2);
-    while StdInstant::now() < grace && !link.is_closed() {
-        let now = clock.now();
-        pump_source(&mut link, &mut source, now).expect("drain source");
-    }
-
-    assert!(
-        link.stack
-            .security(handle)
-            .is_some_and(|state| state.encrypted),
-        "the link stopped being encrypted while streaming"
-    );
-
-    let produced = u32::from(source.sequence());
-    let outcome = peer
-        .finish(StdDuration::from_secs(10))
-        .expect("peer should finish");
-    outcome
-        .require_success()
-        .expect("Bumble sink should succeed");
-
-    assert!(
-        outcome.bool("encrypted").expect("encrypted field"),
-        "Bumble did not observe an encrypted link: {:?}",
-        outcome.text("error")
-    );
-    assert_eq!(
-        outcome
-            .u32("encryption_key_size")
-            .expect("encryption_key_size field"),
-        16
-    );
-    assert_eq!(
-        outcome.text("configured_codec"),
-        Some("sbc"),
-        "Bumble configured the wrong codec"
-    );
-    assert_eq!(
-        outcome.text("streaming"),
-        Some("true"),
-        "Bumble did not receive Start"
-    );
-    assert!(
-        outcome.bool("valid").expect("valid field"),
-        "Bumble rejected the RTP stream: {:?}",
-        outcome.text("error")
-    );
-    let received = outcome.u32("rtp_packets").expect("rtp_packets field");
-    assert!(
-        received >= PACKETS - 10,
-        "Bumble received {received} of {produced} produced packets"
-    );
-    assert!(produced >= PACKETS - 10, "source produced only {produced}");
-}
-
-#[test]
-#[ignore = "requires Python and a pinned Bumble install; see bt-classic-tests/scripts/install-interop-bumble.sh"]
-fn a_bumble_source_streams_to_our_sink() {
-    let InteropSession {
-        mut peer,
-        mut link,
-        clock,
-    } = InteropSession::start_with(
-        SessionOptions::new(PeerRole::Source, PeerScenario::Stream).incoming(),
-    )
-    .expect("start Bumble peer");
-
-    let mut sink = A2dpSink::new(narrow_sink_config()).expect("create sink");
-    sink.listen(clock.now()).expect("listen for a stream");
-    peer.signal_rust_ready().expect("signal rust ready");
-
-    let mut pcm = [0i16; 2048];
-    let mut non_silent = 0u64;
-    let deadline = StdInstant::now() + StdDuration::from_secs(20);
-    while StdInstant::now() < deadline {
-        let now = clock.now();
-        pump_sink(&mut link, &mut sink, now).expect("pump sink");
-        let read = sink.read_pcm(&mut pcm);
-        non_silent += pcm[..read].iter().filter(|sample| **sample != 0).count() as u64;
-
-        if sink.stats().received >= PACKETS || link.is_closed() {
-            break;
-        }
-    }
-
-    // Drain packets that may still be in flight while the peer closes.
-    let grace = StdInstant::now() + StdDuration::from_secs(2);
-    while StdInstant::now() < grace && !link.is_closed() {
-        let now = clock.now();
-        pump_sink(&mut link, &mut sink, now).expect("drain sink");
-        let read = sink.read_pcm(&mut pcm);
-        non_silent += pcm[..read].iter().filter(|sample| **sample != 0).count() as u64;
-    }
-
-    let stats = sink.stats();
-    let outcome = peer
-        .finish(StdDuration::from_secs(10))
-        .expect("peer should finish");
-    outcome
-        .require_success()
-        .expect("Bumble source should succeed");
-    assert_eq!(
-        outcome.text("sdp_version"),
-        Some("1.3"),
-        "Bumble did not resolve our Audio Sink record through SDP"
-    );
-    assert_eq!(stats.malformed, 0, "sink rejected malformed media");
-    assert_eq!(stats.lost, 0, "sink reported lost media: {stats:?}");
-    assert!(
-        stats.received >= PACKETS - 10,
-        "sink received only {} packets: {stats:?}",
-        stats.received
-    );
-    assert!(non_silent > 0, "the sink decoded only silence: {stats:?}");
-    assert!(
-        outcome.text("configured") == Some("true"),
-        "Bumble did not configure the stream: {:?}",
-        outcome.text("error")
-    );
-}
-
-#[test]
-#[ignore = "requires Python and a pinned Bumble install; see bt-classic-tests/scripts/install-interop-bumble.sh"]
-fn our_sink_connects_to_a_bumble_source() {
-    let InteropSession {
-        mut peer,
-        mut link,
-        clock,
-    } = InteropSession::start(PeerRole::Source, PeerScenario::Acceptor).expect("start Bumble peer");
-
-    // This is the sink-initiated path: our sink resolves the Bumble source
-    // through SDP, then drives Discover/GetCapabilities/SetConfiguration/Open/
-    // Start while Bumble's LocalSource waits as the acceptor.
-    let mut sink = A2dpSink::new(narrow_sink_config()).expect("create sink");
-    sink.connect(clock.now(), PEER_ADDR)
-        .expect("start A2DP sink");
-    link.stack
-        .connect(clock.now(), PEER_ADDR)
-        .expect("page the peer");
-    peer.signal_rust_ready().expect("signal rust ready");
-
-    let mut pcm = [0i16; 2048];
-    let mut non_silent = 0u64;
-    let deadline = StdInstant::now() + StdDuration::from_secs(20);
-    while StdInstant::now() < deadline {
-        let now = clock.now();
-        pump_sink(&mut link, &mut sink, now).expect("pump sink");
-        let read = sink.read_pcm(&mut pcm);
-        non_silent += pcm[..read].iter().filter(|sample| **sample != 0).count() as u64;
-
-        if sink.stats().received >= PACKETS || link.is_closed() {
-            break;
-        }
-    }
-
-    // Drain packets that may still be in flight while the peer closes.
-    let grace = StdInstant::now() + StdDuration::from_secs(2);
-    while StdInstant::now() < grace && !link.is_closed() {
-        let now = clock.now();
-        pump_sink(&mut link, &mut sink, now).expect("drain sink");
-        let read = sink.read_pcm(&mut pcm);
-        non_silent += pcm[..read].iter().filter(|sample| **sample != 0).count() as u64;
-    }
-
-    let stats = sink.stats();
-    let outcome = peer
-        .finish(StdDuration::from_secs(10))
-        .expect("peer should finish");
-    outcome
-        .require_success()
-        .expect("Bumble source should succeed");
-    assert_eq!(
-        outcome.text("configured"),
-        Some("true"),
-        "Bumble did not accept our SetConfiguration: {:?}",
-        outcome.text("error")
-    );
-    assert_eq!(
-        outcome.text("streaming"),
-        Some("true"),
-        "Bumble did not receive Start: {:?}",
-        outcome.text("error")
-    );
-    assert_eq!(
-        outcome.text("configured_codec"),
-        Some("sbc"),
-        "the sink configured the wrong codec"
-    );
-    let sent = outcome.u32("packets_sent").expect("packets_sent field");
-    assert!(sent >= PACKETS - 10, "Bumble sent only {sent} packets");
-    assert_eq!(stats.malformed, 0, "sink rejected malformed media");
-    assert_eq!(stats.lost, 0, "sink reported lost media: {stats:?}");
-    assert!(
-        stats.received >= PACKETS - 10,
-        "sink received only {} packets: {stats:?}",
-        stats.received
-    );
-    assert!(non_silent > 0, "the sink decoded only silence: {stats:?}");
-}
-
-#[test]
-#[ignore = "requires Python and a pinned Bumble install; see bt-classic-tests/scripts/install-interop-bumble.sh"]
-fn our_sink_connects_to_an_encrypted_bumble_source() {
-    let InteropSession {
-        mut peer,
-        mut link,
-        clock,
-    } = InteropSession::start_with(
-        SessionOptions::new(PeerRole::Source, PeerScenario::Acceptor).encrypted(),
-    )
-    .expect("start Bumble peer");
-
-    // Encrypt the link before the sink starts SDP and AVDTP, so media from the
-    // Bumble source arrives over an encrypted link.
-    let handle = connect_encrypted(&mut link, &clock, PEER_ADDR, StdDuration::from_secs(10))
-        .expect("link should authenticate and encrypt");
-    let security = link.stack.security(handle).expect("security state");
-    assert!(
-        security.authenticated,
-        "link is not authenticated: {security:?}"
-    );
-    assert!(security.encrypted, "link is not encrypted: {security:?}");
-    assert_eq!(security.key_size, 16, "unexpected key size: {security:?}");
-
-    peer.signal_rust_ready().expect("signal rust ready");
-
-    let mut sink = A2dpSink::new(narrow_sink_config()).expect("create sink");
-    let now = clock.now();
-    sink.connect(now, PEER_ADDR).expect("start A2DP sink");
-    // The harness consumed the link's `Connected` event while securing it.
-    sink.handle_core_event(
-        now,
-        A2dpInput::Connected {
-            handle,
-            addr: PEER_ADDR,
-        },
-    )
-    .expect("deliver connected event");
-
-    let mut pcm = [0i16; 2048];
-    let mut non_silent = 0u64;
-    let deadline = StdInstant::now() + StdDuration::from_secs(20);
-    while StdInstant::now() < deadline {
-        let now = clock.now();
-        pump_sink(&mut link, &mut sink, now).expect("pump sink");
-        let read = sink.read_pcm(&mut pcm);
-        non_silent += pcm[..read].iter().filter(|sample| **sample != 0).count() as u64;
-        if sink.stats().received >= PACKETS || link.is_closed() {
-            break;
-        }
-    }
-
-    let grace = StdInstant::now() + StdDuration::from_secs(2);
-    while StdInstant::now() < grace && !link.is_closed() {
-        let now = clock.now();
-        pump_sink(&mut link, &mut sink, now).expect("drain sink");
-        let read = sink.read_pcm(&mut pcm);
-        non_silent += pcm[..read].iter().filter(|sample| **sample != 0).count() as u64;
-    }
-
-    assert!(
-        link.stack
-            .security(handle)
-            .is_some_and(|state| state.encrypted),
-        "the link stopped being encrypted while streaming"
-    );
-
-    let stats = sink.stats();
-    let outcome = peer
-        .finish(StdDuration::from_secs(10))
-        .expect("peer should finish");
-    outcome
-        .require_success()
-        .expect("Bumble source should succeed");
-    assert!(
-        outcome.bool("encrypted").expect("encrypted field"),
-        "Bumble did not observe an encrypted link: {:?}",
-        outcome.text("error")
-    );
-    assert_eq!(
-        outcome
-            .u32("encryption_key_size")
-            .expect("encryption_key_size field"),
-        16
-    );
-    assert_eq!(
-        outcome.text("configured"),
-        Some("true"),
-        "Bumble did not accept our SetConfiguration: {:?}",
-        outcome.text("error")
-    );
-    let sent = outcome.u32("packets_sent").expect("packets_sent field");
-    assert!(sent >= PACKETS - 10, "Bumble sent only {sent} packets");
-    assert_eq!(stats.malformed, 0, "sink rejected malformed media");
-    assert_eq!(stats.lost, 0, "sink reported lost media: {stats:?}");
-    assert!(
-        stats.received >= PACKETS - 10,
-        "sink received only {} packets: {stats:?}",
-        stats.received
-    );
-    assert!(non_silent > 0, "the sink decoded only silence: {stats:?}");
-}
-
-#[test]
-#[ignore = "requires Python and a pinned Bumble install; see bt-classic-tests/scripts/install-interop-bumble.sh"]
-fn our_source_suspend_resume_and_close() {
-    let InteropSession {
-        mut peer,
-        mut link,
-        clock,
-    } = InteropSession::start(PeerRole::Sink, PeerScenario::Lifecycle).expect("start Bumble peer");
-    peer.signal_rust_ready().expect("signal rust ready");
-
-    let mut source = A2dpSource::new(SourceConfig::default()).expect("create source");
-    let now = clock.now();
-    source.connect(now, PEER_ADDR).expect("start A2DP source");
-    link.stack.connect(now, PEER_ADDR).expect("page the peer");
-    wait_source_streaming(&mut link, &mut source, &clock, StdDuration::from_secs(15))
-        .expect("source should reach Streaming");
-
-    let mut phase = 0u32;
-    let mut stream_packets = 0u32;
-
-    // First streaming period.
-    while stream_packets < PACKETS / 2 {
-        let now = clock.now();
-        pump_source(&mut link, &mut source, now).expect("pump source");
-        fill_pcm(&mut source, &mut phase);
-        send_media(&mut link, &mut source).expect("send media");
-        stream_packets = u32::from(source.sequence());
-    }
-
-    source.suspend(clock.now()).expect("suspend stream");
-    wait_source_state(
-        &mut link,
-        &mut source,
-        &clock,
-        SourceState::Suspended,
-        StdDuration::from_secs(10),
-    )
-    .expect("source should suspend");
-
-    // Give the peer time to observe the Suspend command.
-    let quiet = StdInstant::now() + StdDuration::from_millis(200);
-    while StdInstant::now() < quiet {
-        let now = clock.now();
-        pump_source(&mut link, &mut source, now).expect("pump suspended source");
-    }
-
-    source.resume(clock.now()).expect("resume stream");
-    wait_source_streaming(&mut link, &mut source, &clock, StdDuration::from_secs(10))
-        .expect("source should resume");
-
-    while stream_packets < PACKETS {
-        let now = clock.now();
-        pump_source(&mut link, &mut source, now).expect("pump source");
-        fill_pcm(&mut source, &mut phase);
-        send_media(&mut link, &mut source).expect("send media");
-        stream_packets = u32::from(source.sequence());
-    }
-
-    source.close(clock.now()).expect("close stream");
-    let close_window = StdInstant::now() + StdDuration::from_millis(500);
-    while StdInstant::now() < close_window {
-        let now = clock.now();
-        pump_source(&mut link, &mut source, now).expect("pump close");
-    }
-    let _ = source.disconnect(clock.now());
-    let finish_window = StdInstant::now() + StdDuration::from_millis(500);
-    while StdInstant::now() < finish_window {
-        let now = clock.now();
-        pump_source(&mut link, &mut source, now).expect("pump disconnect");
-        if link.is_closed() {
-            break;
-        }
-    }
-
-    let outcome = peer
-        .finish(StdDuration::from_secs(10))
-        .expect("peer should finish");
-    outcome
-        .require_success()
-        .expect("Bumble sink should succeed");
-
-    let events = outcome.text("events").unwrap_or_default();
-    let starts = events.split(',').filter(|event| *event == "start").count();
-    assert!(
-        starts >= 2,
-        "expected two start transitions, got `{events}`"
-    );
-    assert!(
-        events.split(',').any(|event| event == "suspend"),
-        "expected a suspend transition, got `{events}`"
-    );
-    assert!(
-        events.split(',').any(|event| event == "close"),
-        "expected a close transition, got `{events}`"
-    );
-    let received = outcome.u32("rtp_packets").expect("rtp_packets field");
-    assert!(
-        received >= PACKETS - 10,
-        "Bumble received only {received} packets"
-    );
-}
-
-#[test]
-#[ignore = "requires Python and a pinned Bumble install; see bt-classic-tests/scripts/install-interop-bumble.sh"]
-fn a_bumble_source_drives_our_sink_lifecycle() {
-    let InteropSession {
-        mut peer,
-        mut link,
-        clock,
-    } = InteropSession::start_with(
-        SessionOptions::new(PeerRole::Source, PeerScenario::SourceLifecycle).incoming(),
-    )
-    .expect("start Bumble peer");
-
-    let mut sink = A2dpSink::new(narrow_sink_config()).expect("create sink");
-    sink.listen(clock.now()).expect("listen for a stream");
-    peer.signal_rust_ready().expect("signal rust ready");
-
-    let mut events = Vec::new();
-    let mut pcm = [0i16; 2048];
-    let mut non_silent = 0u64;
-    let deadline = StdInstant::now() + StdDuration::from_secs(20);
-    while StdInstant::now() < deadline {
-        let now = clock.now();
-        pump_sink_recording(&mut link, &mut sink, now, &mut events).expect("pump sink");
-        let read = sink.read_pcm(&mut pcm);
-        non_silent += pcm[..read].iter().filter(|sample| **sample != 0).count() as u64;
-
-        let streaming = events
-            .iter()
-            .filter(|event| matches!(event, A2dpEvent::Streaming { .. }))
-            .count();
-        let suspended = events
-            .iter()
-            .filter(|event| matches!(event, A2dpEvent::Suspended { .. }))
-            .count();
-        if streaming >= 2 && suspended >= 1 && sink.stats().received >= PACKETS - 10 {
-            break;
-        }
-        if link.is_closed() {
-            break;
-        }
-    }
-
-    // Drain the close and any packets still in flight.
-    let grace = StdInstant::now() + StdDuration::from_secs(2);
-    while StdInstant::now() < grace && !link.is_closed() {
-        let now = clock.now();
-        pump_sink_recording(&mut link, &mut sink, now, &mut events).expect("drain sink");
-        let read = sink.read_pcm(&mut pcm);
-        non_silent += pcm[..read].iter().filter(|sample| **sample != 0).count() as u64;
-    }
-
-    let stats = sink.stats();
-    let outcome = peer
-        .finish(StdDuration::from_secs(10))
-        .expect("peer should finish");
-    outcome
-        .require_success()
-        .expect("Bumble source should succeed");
-    assert_eq!(
-        outcome.text("sdp_version"),
-        Some("1.3"),
-        "Bumble did not resolve our Audio Sink record through SDP"
-    );
-    assert_eq!(stats.malformed, 0, "sink rejected malformed media");
-    assert_eq!(stats.lost, 0, "sink reported lost media: {stats:?}");
-    assert!(
-        stats.received >= PACKETS - 10,
-        "sink received only {} packets: {stats:?}",
-        stats.received
-    );
-    assert!(non_silent > 0, "the sink decoded only silence: {stats:?}");
-
-    let streaming = events
-        .iter()
-        .filter(|event| matches!(event, A2dpEvent::Streaming { .. }))
-        .count();
-    let suspended = events
-        .iter()
-        .filter(|event| matches!(event, A2dpEvent::Suspended { .. }))
-        .count();
-    assert!(
-        streaming >= 2,
-        "sink saw {streaming} start transitions, events: {events:?}"
-    );
-    assert!(
-        suspended >= 1,
-        "sink saw {suspended} suspend transitions, events: {events:?}"
-    );
-
-    let peer_events = outcome.text("events").unwrap_or_default();
-    assert!(
-        peer_events.split(',').any(|event| event == "suspend"),
-        "peer did not suspend: `{peer_events}`"
-    );
-    assert!(
-        peer_events.split(',').any(|event| event == "close"),
-        "peer did not close: `{peer_events}`"
-    );
 }
 
 #[test]
@@ -707,36 +182,4 @@ fn our_source_fragments_and_reassembles_avdtp_signaling() {
         "Bumble received {received} of {produced} produced packets"
     );
     assert!(produced >= PACKETS - 10, "source produced only {produced}");
-}
-
-#[test]
-#[ignore = "requires Python and a pinned Bumble install; see bt-classic-tests/scripts/install-interop-bumble.sh"]
-fn our_source_skips_incompatible_sink_endpoints() {
-    let (outcome, produced) =
-        stream_our_source(PeerScenario::MultiEndpoint, SourceConfig::default());
-    outcome
-        .require_success()
-        .expect("Bumble sink should succeed");
-    assert!(
-        outcome.bool("valid").expect("valid field"),
-        "Bumble rejected the RTP stream: {:?}",
-        outcome.text("error")
-    );
-    assert_eq!(
-        outcome
-            .u32("configured_seid")
-            .expect("configured_seid field"),
-        2,
-        "the source did not skip the AAC endpoint"
-    );
-    assert_eq!(
-        outcome.text("configured_codec"),
-        Some("sbc"),
-        "the source configured the wrong codec"
-    );
-    let received = outcome.u32("rtp_packets").expect("rtp_packets field");
-    assert!(
-        received >= PACKETS - 10,
-        "Bumble received {received} of {produced} produced packets"
-    );
 }

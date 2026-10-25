@@ -113,6 +113,9 @@ Tests:
 - `bt-classic-tests/tests/support/interop.rs` — live peer spawning and HCI link.
 - `bt-classic-tests/tests/support/a2dp.rs` — shared A2DP setup and pumping helpers
   for the live Bumble, BTstack, and Zephyr suites.
+- `bt-classic-tests/tests/support/interop_suite.rs` — the peer-independent A2DP
+  interop test bodies plus the `Backend` capability description and test macro.
+  Each `interop_*.rs` file instantiates only the tests its peer supports.
 - `bt-classic-tests/interop/` — Bumble, BTstack, and Zephyr peer drivers.
   `peer_common.py` holds the shared Bumble classic-controller workarounds;
   `zephyr/` is the out-of-tree Zephyr application and its pinned-upstream
