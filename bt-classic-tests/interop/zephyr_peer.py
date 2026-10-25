@@ -38,7 +38,7 @@ from peer_common import (
 )
 
 # Roles whose Zephyr process must be running before the Rust side connects.
-_IMMEDIATE_SCENARIOS = {"acceptor", "signaling"}
+_IMMEDIATE_SCENARIOS = {"acceptor", "signaling", "multi-endpoint", "inject"}
 
 
 def peer_binary(role: str) -> Path:

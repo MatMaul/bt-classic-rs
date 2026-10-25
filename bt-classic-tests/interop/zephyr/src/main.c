@@ -64,6 +64,8 @@ static const char *role = "sink";
 static const char *scenario = "stream";
 static bool role_is_source;
 static bool accepting;               /* Passive source: our sink drives AVDTP. */
+static bool multi_endpoint_scenario;
+static bool inject_scenario;
 static bool lifecycle_scenario;
 static bool reconfigure_scenario;
 static bool abort_scenario;
@@ -103,6 +105,7 @@ static uint32_t timestamp_gaps;
 static uint32_t malformed;
 static uint32_t packets_sent;
 static uint32_t sbc_frames_sent;
+static uint32_t inject_index;
 static uint16_t send_sequence;
 static uint32_t send_timestamp;
 static uint16_t last_sequence;
@@ -111,6 +114,17 @@ static bool have_last_sequence;
 static uint32_t peer_delay_100us;
 static bool delay_received;
 static bool delay_sent;
+static bool reconfig_done;
+static uint32_t negotiated_sampling_frequency;
+static bool have_first_rtp;
+static bool have_first_frames;
+static uint8_t first_payload_type;
+static uint16_t first_rtp_sequence;
+static uint32_t first_rtp_timestamp;
+static uint32_t first_rtp_ssrc;
+static uint8_t first_frames;
+static uint8_t max_frames_per_packet;
+static uint32_t max_rtp_size;
 static uint64_t started_at_ms;
 
 static uint8_t sink_channels = 2;
@@ -129,6 +143,17 @@ static bool encoder_ready;
 /* ------------------------------------------------------------------------- */
 BT_A2DP_SBC_SINK_EP_DEFAULT(sbc_sink_ep);
 BT_A2DP_SBC_SOURCE_EP_DEFAULT(sbc_source_ep);
+
+/* An endpoint of a codec this stack does not implement. The multi-endpoint
+ * scenario registers it first so the Rust side must discover past it. */
+static struct bt_a2dp_codec_ie incompatible_cap_ie = {
+	.len = BT_A2DP_MPEG_2_4_IE_LENGTH,
+	.codec_ie = {0x00, 0x00, 0x00, 0x00, 0x00, 0x00},
+};
+static struct bt_a2dp_ep incompatible_sink_ep =
+	BT_A2DP_SINK_EP_INIT(BT_A2DP_MPEG2, &incompatible_cap_ie, false);
+static struct bt_a2dp_ep incompatible_source_ep =
+	BT_A2DP_SOURCE_EP_INIT(BT_A2DP_MPEG2, &incompatible_cap_ie, false);
 
 /* ------------------------------------------------------------------------- */
 /* SDP records                                                               */
@@ -324,6 +349,16 @@ static void report_results(void)
 	printk("RESULT delay_received=%s\n", delay_received ? "true" : "false");
 	printk("RESULT delay_sent=%s\n", delay_sent ? "true" : "false");
 	printk("RESULT delay_100us=%u\n", peer_delay_100us);
+	printk("RESULT reconfigured=%s\n", reconfig_done ? "true" : "false");
+	printk("RESULT reconfigure_sampling_frequency=%u\n",
+	       negotiated_sampling_frequency);
+	printk("RESULT first_payload_type=%u\n", first_payload_type);
+	printk("RESULT first_sequence=%u\n", first_rtp_sequence);
+	printk("RESULT first_timestamp=%u\n", first_rtp_timestamp);
+	printk("RESULT first_ssrc=%u\n", first_rtp_ssrc);
+	printk("RESULT first_frames=%u\n", first_frames);
+	printk("RESULT max_frames_per_packet=%u\n", max_frames_per_packet);
+	printk("RESULT max_rtp_size=%u\n", max_rtp_size);
 	printk("RESULT encrypted=%s\n", encrypted ? "true" : "false");
 	printk("RESULT events=%s\n", events);
 	printk("RESULT done=true\n");
@@ -370,6 +405,7 @@ NET_BUF_POOL_DEFINE(a2dp_tx_pool, 10, BT_L2CAP_BUF_SIZE(700),
 		    CONFIG_BT_CONN_TX_USER_DATA_SIZE, NULL);
 
 static void media_work_handler(struct k_work *work);
+static void inject_send_next(void);
 static K_WORK_DELAYABLE_DEFINE(media_work, media_work_handler);
 
 static void resume_work_handler(struct k_work *work);
@@ -406,6 +442,112 @@ static void begin_send_stream(void)
 	start_media_work();
 }
 
+static void inject_send_next(void)
+{
+	struct net_buf *buf;
+	uint8_t *media_hdr;
+	uint16_t sequence;
+	uint32_t timestamp;
+	uint8_t frames = 2;
+	bool bad_sync = false;
+	bool zero_frames = false;
+	uint32_t index = inject_index;
+
+	if (index >= target_packets) {
+		stop_media();
+		return;
+	}
+
+	/* The script mixes malformed payloads, a forward sequence jump, and two
+	 * reordered packets. Packets 0..9 are malformed; the remaining 50 carry
+	 * valid SBC frames so the sink also has media to decode and buffer. */
+	if (index < 7) {
+		bad_sync = true;
+		sequence = (uint16_t)index;
+	} else if (index == 7) {
+		zero_frames = true;
+		sequence = (uint16_t)index;
+	} else if (index == 8) {
+		bad_sync = true;
+		sequence = (uint16_t)index;
+	} else if (index == 9) {
+		zero_frames = true;
+		sequence = (uint16_t)index;
+	} else if (index == 10) {
+		sequence = 10;
+	} else if (index == 11) {
+		sequence = 11;
+	} else if (index == 12) {
+		sequence = 50;
+	} else if (index == 13) {
+		sequence = 49;
+	} else if (index == 14) {
+		sequence = 52;
+	} else if (index == 15) {
+		sequence = 51;
+	} else {
+		sequence = (uint16_t)(index + 40);
+	}
+
+	buf = bt_a2dp_stream_create_pdu(&a2dp_tx_pool, K_NO_WAIT);
+	if (buf == NULL) {
+		k_work_reschedule(&media_work, K_MSEC(SEND_INTERVAL_MS));
+		return;
+	}
+
+	media_hdr = net_buf_add(buf, 1);
+	if (bad_sync) {
+		uint8_t *payload = net_buf_add(buf, 4);
+
+		memset(payload, 0, 4);
+		frames = 1;
+	} else if (zero_frames) {
+		frames = 0;
+	} else {
+		uint32_t samples_per_frame = sbc_frame_samples(&encoder);
+		uint32_t frame_size = sbc_frame_encoded_bytes(&encoder);
+		uint32_t i;
+
+		for (i = 0; i < frames * samples_per_frame; i++) {
+			pcm_buffer[i] = next_pcm_sample();
+		}
+		for (i = 0; i < frames; i++) {
+			uint32_t out_size = sbc_encode(
+				&encoder,
+				&pcm_buffer[i * samples_per_frame * sink_channels],
+				net_buf_tail(buf));
+
+			if (out_size != frame_size) {
+				print_error("SBC encode produced an unexpected frame size");
+				net_buf_unref(buf);
+				stop_media();
+				return;
+			}
+			net_buf_add(buf, frame_size);
+		}
+	}
+	*media_hdr = BT_A2DP_SBC_MEDIA_HDR_ENCODE(frames, 0, 0, 0);
+
+	/* Every packet carries two frames' worth of timestamp, regardless of the
+	 * malformed payload, so the reordered packets keep a consistent timestamp. */
+	timestamp = (uint32_t)sequence * 2U * sbc_frame_samples(&encoder);
+	if (bt_a2dp_stream_send(&sbc_stream, buf, sequence, timestamp) != 0) {
+		net_buf_unref(buf);
+		print_error("cannot send injected A2DP media");
+		stop_media();
+		return;
+	}
+
+	packets_sent++;
+	sbc_frames_sent += frames;
+	inject_index++;
+	if (inject_index >= target_packets) {
+		stop_media();
+	} else {
+		k_work_reschedule(&media_work, K_MSEC(SEND_INTERVAL_MS));
+	}
+}
+
 static void media_work_handler(struct k_work *work)
 {
 	struct net_buf *buf;
@@ -420,6 +562,11 @@ static void media_work_handler(struct k_work *work)
 	ARG_UNUSED(work);
 
 	if (!streaming || default_a2dp == NULL || !encoder_ready) {
+		return;
+	}
+
+	if (inject_scenario) {
+		inject_send_next();
 		return;
 	}
 
@@ -476,16 +623,23 @@ static void media_work_handler(struct k_work *work)
 
 	maybe_advance_source_scenario();
 
-	if (packets_sent >= target_packets) {
-		if (abort_scenario) {
-			if (!phase_aborted) {
-				phase_aborted = true;
-				if (bt_a2dp_stream_abort(&sbc_stream) != 0) {
-					print_error("cannot abort the stream");
-				}
+	if (abort_scenario && !phase_aborted) {
+		uint32_t third = target_packets / 3;
+
+		if (third == 0) {
+			third = 1;
+		}
+		if (packets_sent >= third) {
+			phase_aborted = true;
+			stop_media();
+			if (bt_a2dp_stream_abort(&sbc_stream) != 0) {
+				print_error("cannot abort the stream");
 			}
-		} else if ((lifecycle_scenario || reconfigure_scenario) && !phase_released) {
+		}
+	} else if (packets_sent >= target_packets) {
+		if ((lifecycle_scenario || reconfigure_scenario) && !phase_released) {
 			phase_released = true;
+			stop_media();
 			if (bt_a2dp_stream_release(&sbc_stream) != 0) {
 				print_error("cannot release the stream");
 			}
@@ -643,6 +797,8 @@ static void report_work_handler(struct k_work *work)
 /* ------------------------------------------------------------------------- */
 static void stream_configured(struct bt_a2dp_stream *stream)
 {
+	bool first_configure = !configured;
+
 	configured = true;
 	record_event("configure");
 
@@ -650,6 +806,7 @@ static void stream_configured(struct bt_a2dp_stream *stream)
 		struct bt_a2dp_codec_sbc_params *params =
 			(struct bt_a2dp_codec_sbc_params *)&stream->codec_config.codec_ie[0];
 		sink_channels = bt_a2dp_sbc_get_channel_num(params);
+		negotiated_sampling_frequency = bt_a2dp_sbc_get_sampling_frequency(params);
 		if (!setup_encoder()) {
 			return;
 		}
@@ -661,9 +818,20 @@ static void stream_configured(struct bt_a2dp_stream *stream)
 		sink_subbands = bt_a2dp_sbc_get_subband_num(params);
 	}
 
-	if (role_is_source && !accepting) {
+	if (!first_configure) {
+		record_event("reconfigure");
+	}
+
+	if (role_is_source && !accepting && first_configure) {
 		if (bt_a2dp_stream_establish(stream) != 0) {
 			print_error("cannot establish the stream");
+		}
+	} else if (role_is_source && !accepting && pending_start_after_reconfigure) {
+		/* The stream is already open, so a successful Reconfigure only needs
+		 * a new Start to resume media with the updated codec configuration. */
+		if (bt_a2dp_stream_start(stream) != 0) {
+			pending_start_after_reconfigure = false;
+			print_error("cannot resume the stream");
 		}
 	}
 }
@@ -704,6 +872,7 @@ static void stream_started(struct bt_a2dp_stream *stream)
 	if (pending_start_after_reconfigure) {
 		pending_start_after_reconfigure = false;
 		phase_resumed = true;
+		reconfig_done = true;
 	}
 }
 
@@ -719,11 +888,39 @@ static void stream_suspended(struct bt_a2dp_stream *stream)
 static void stream_recv(struct bt_a2dp_stream *stream, struct net_buf *buf,
 			uint16_t sequence_number, uint32_t time_stamp)
 {
+	/* Zephyr's A2DP layer removes the 12-byte RTP header before calling the
+	 * sink. It is still contiguous in the net_buf headroom, so push it back to
+	 * report the header fields the interop suite inspects. */
+	struct rtp_header_view {
+		uint8_t flags;
+		uint8_t payload_type;
+		uint16_t sequence_number;
+		uint32_t time_stamp;
+		uint32_t synchronization_source;
+	} __packed;
+	struct rtp_header_view *rtp;
 	uint8_t media_header;
 	uint8_t frames;
 	bool fragmented;
 
 	ARG_UNUSED(stream);
+
+	rtp = net_buf_headroom(buf) >= sizeof(*rtp)
+		      ? net_buf_push(buf, sizeof(*rtp))
+		      : NULL;
+	if (rtp != NULL) {
+		if (!have_first_rtp) {
+			have_first_rtp = true;
+			first_payload_type = rtp->payload_type & 0x7F;
+			first_rtp_sequence = sequence_number;
+			first_rtp_timestamp = time_stamp;
+			first_rtp_ssrc = sys_be32_to_cpu(rtp->synchronization_source);
+		}
+		if (buf->len > max_rtp_size) {
+			max_rtp_size = buf->len;
+		}
+		net_buf_pull(buf, sizeof(*rtp));
+	}
 
 	if (buf->len < 1) {
 		malformed++;
@@ -733,6 +930,14 @@ static void stream_recv(struct bt_a2dp_stream *stream, struct net_buf *buf,
 	media_header = net_buf_pull_u8(buf);
 	frames = BT_A2DP_SBC_MEDIA_HDR_NUM_FRAMES_GET(media_header);
 	fragmented = BT_A2DP_SBC_MEDIA_HDR_F_GET(media_header) != 0;
+
+	if (frames > max_frames_per_packet) {
+		max_frames_per_packet = frames;
+	}
+	if (!have_first_frames) {
+		have_first_frames = true;
+		first_frames = frames;
+	}
 
 	if (buf->len == 0 || (frames == 0 && !fragmented)) {
 		malformed++;
@@ -1163,6 +1368,16 @@ static void bt_ready(int err)
 		return;
 	}
 
+	if (multi_endpoint_scenario) {
+		if (bt_a2dp_register_ep(role_is_source ? &incompatible_source_ep
+						      : &incompatible_sink_ep,
+					BT_AVDTP_AUDIO,
+					role_is_source ? BT_AVDTP_SOURCE : BT_AVDTP_SINK) != 0) {
+			print_error("cannot register the incompatible endpoint");
+			return;
+		}
+	}
+
 	if (bt_a2dp_register_ep(role_is_source ? &sbc_source_ep : &sbc_sink_ep,
 				BT_AVDTP_AUDIO,
 				role_is_source ? BT_AVDTP_SOURCE : BT_AVDTP_SINK) != 0) {
@@ -1203,11 +1418,16 @@ static void read_environment(void)
 		scenario = value;
 	}
 	accepting = strcmp(scenario, "acceptor") == 0 ||
-		    strcmp(scenario, "signaling") == 0;
+		    strcmp(scenario, "signaling") == 0 ||
+		    (role_is_source &&
+		     (strcmp(scenario, "multi-endpoint") == 0 ||
+		      strcmp(scenario, "inject") == 0));
 	lifecycle_scenario = strcmp(scenario, "lifecycle") == 0 ||
 			     strcmp(scenario, "source-lifecycle") == 0;
 	reconfigure_scenario = strcmp(scenario, "source-reconfigure") == 0;
 	abort_scenario = strcmp(scenario, "source-abort") == 0;
+	multi_endpoint_scenario = strcmp(scenario, "multi-endpoint") == 0;
+	inject_scenario = strcmp(scenario, "inject") == 0;
 
 	value = getenv("BT_ZEPHYR_RUST_ADDRESS");
 	if (value != NULL) {

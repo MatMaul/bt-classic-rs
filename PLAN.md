@@ -1464,8 +1464,16 @@ Protocol details:
    - Report `size_of::<DefaultStack>()` and profile facade sizes.
 
 8. **Live interoperability**
-   - Existing: Bumble and BTstack A2DP, plus Zephyr A2DP stream and lifecycle coverage.
-   - The rootless Zephyr peer runs the BR/EDR host on `native_sim/native/64` and connects through `BT_USERCHAN` over a Unix HCI endpoint. Zephyr's AVDTP server requires `BT_SECURITY_L2`, so its A2DP scenarios authenticate and encrypt the link first. The Zephyr-initiated reverse direction currently uses the direct-connect scenario because our SDP server rejects Zephyr's Service Search Attribute request. Extend it to RFCOMM/SDP/HFP/AVRCP/HID/OBEX as the corresponding profile crates land. See `bt-classic-tests/interop/ZEPHYR.md`.
+   - Existing: Bumble and BTstack A2DP, plus Zephyr A2DP streaming, lifecycle,
+     reverse-direction, multi-endpoint, injected-media, RTP-header, and
+     signaling coverage. The rootless Zephyr peer runs the BR/EDR host on
+     `native_sim/native/64` and connects through `BT_USERCHAN` over a Unix HCI
+     endpoint. Zephyr's AVDTP server requires `BT_SECURITY_L2`, so its A2DP
+     scenarios authenticate and encrypt the link first. Zephyr's SDP client uses
+     a 64-byte receive MTU, so the SDP server fragments Service Search Attribute
+     responses with continuation state. Extend the peer to RFCOMM/SDP/HFP/
+     AVRCP/HID/OBEX as the corresponding profile crates land. See
+     `bt-classic-tests/interop/README.md`.
    - Planned: BTstack RFCOMM/HFP/HSP/AVRCP/HID scenarios and Bumble RFCOMM/HFP/AVRCP/HID scenarios where the pinned versions support them. BTstack's cover-art client can be used against our AVRCP target; our controller can use a test BIP server or a peer with cover-art support.
    - Add SCO data support to the H4 shim (`0x03` indicator) and the interop harness.
    - Assertions are semantic, not byte-identical across stacks.

@@ -26,25 +26,25 @@ Coverage matrix (`yes` means the suite test is generated for that peer):
 | Our source streams over an encrypted link | yes | yes | yes |
 | Our source retries after `SecurityRequired` | yes | yes | yes |
 | Our sink connects to a peer source | yes | yes | yes |
-| A peer source streams to our listening sink | yes | yes | no |
-| A peer source drives suspend/resume/close | yes | yes | no |
-| A peer source reconfigures our sink | no | yes | no |
-| A peer source aborts our sink | no | yes | no |
+| A peer source streams to our listening sink | yes | yes | yes |
+| A peer source drives suspend/resume/close | yes | yes | yes |
+| A peer source reconfigures our sink | no | yes | yes |
+| A peer source aborts our sink | no | yes | yes |
 | Our sink connects to an encrypted source | yes | yes | yes |
 | Our source suspend/resume/close | yes | yes | yes |
 | Our source connects directly to a sink | yes | yes | yes |
 | Our sink connects directly to a source | yes | yes | yes |
-| Our source skips an incompatible sink endpoint | yes | yes | no |
-| Our sink skips an incompatible source endpoint | no | yes | no |
-| RTP header configuration knobs | no | yes | no |
-| Maximum media packet size | no | yes | no |
-| Media flush timeout | no | yes | no |
+| Our source skips an incompatible sink endpoint | yes | yes | yes |
+| Our sink skips an incompatible source endpoint | no | yes | yes |
+| RTP header configuration knobs | no | yes | yes |
+| Maximum media packet size | no | yes | yes |
+| Media flush timeout | no | yes | yes |
 | Our source reports PCM underrun/overrun | yes | yes | yes |
-| Injected reordering/loss/malformed media | no | yes | no |
-| Late media outside a small jitter target | no | yes | no |
-| Our sink reports PCM overrun/underrun | no | yes | no |
+| Injected reordering/loss/malformed media | no | yes | yes |
+| Late media outside a small jitter target | no | yes | yes |
+| Our sink reports PCM overrun/underrun | no | yes | yes |
 | Raw `GetConfiguration`/`Reconfigure`/`Abort` | no | yes | yes |
-| `SetConfiguration` rejection | no | yes | no |
+| `SetConfiguration` rejection | no | yes | yes |
 | `Reconfigure` rejection | no | yes | no |
 | Raw L2CAP ERTM (3 tests) | no | yes | no |
 
@@ -53,14 +53,13 @@ The gaps are deliberate:
 - Bumble's peer has no `source-reconfigure`, `source-abort`, `signaling`, or
   `inject` scenario, no second source endpoint, and no ERTM role. Its sink does
   not report the first-RTP/max-packet fields or send a delay report.
-- Zephyr's peer-initiated source scenarios are blocked by its SDP client, which
-  sends a Service Search Attribute request our SDP server currently rejects.
-  The passive (`acceptor`) paths, where our side drives SDP, do run. The pinned
-  app also accepts `inject` and `multi-endpoint` as scenario names without
-  implementing either behavior, and it accepts codec parameters without
-  validating them, so the two rejection tests have nothing to observe.
-- The flush-timeout test is currently BTstack-only until the path is verified
-  against the other peers.
+- Zephyr's Reconfigure rejection test is absent because Zephyr's host crashes
+  when the AVDTP signaling channel is torn down while a stream is still Open.
+  Zephyr validates the SetConfiguration parameters and that test runs; BTstack
+  covers the Reconfigure rejection path. The Zephyr peer also has no raw L2CAP
+  ERTM role, so the ERTM tests remain BTstack-only.
+- BTstack is currently the only peer whose raw ERTM service can be driven by the
+  suite. Bumble and Zephyr expose A2DP only.
 
 Bumble-only coverage for the narrowband (16-block/4-subband) sink and AVDTP
 signaling fragmentation remains in `interop_bumble.rs`. Zephyr-only coverage for
@@ -195,7 +194,16 @@ Implemented scenarios:
   our sink.
 - `lifecycle`: our source starts, suspends, resumes, and closes against
   Zephyr's sink.
-- `direct-connect`: Zephyr's source opens AVDTP without an SDP query.
+- `source-lifecycle`, `source-reconfigure`, `source-abort`: Zephyr's source
+  drives suspend/resume/reconfigure/abort against our sink.
+- `acceptor`: Zephyr's source stays passive while our sink discovers and drives
+  the stream.
+- `direct-connect`: both roles open AVDTP without an SDP query.
+- `multi-endpoint`: an incompatible MPEG-2/4 endpoint is registered before the
+  SBC endpoint in either role, so our side must discover past it.
+- `inject`: a passive source sends a deterministic 60-packet media script with
+  malformed SBC payloads, a forward sequence jump, and reordered packets.
+- `signaling`: a passive sink for raw AVDTP transactions and rejection tests.
 
 The peer runs Zephyr with `--rt` so its timers track wall-clock time. The
 application selects its role, scenario, addresses, packet target, and deadline
@@ -206,10 +214,11 @@ Zephyr-specific notes:
 - Zephyr's AVDTP L2CAP server requires `BT_SECURITY_L2`, so every Zephyr A2DP
   scenario authenticates and encrypts the link first. The tests start the peer
   with `Peer::spawn_encrypted`; plain `Peer::spawn` would leave Zephyr waiting
-  for security.
-- The reverse direction currently uses `direct-connect`: Zephyr's SDP client
-  sends a Service Search Attribute request that our SDP server rejects. Remove
-  the workaround once the server accepts that request.
+  for security. The `SourceHarness` path also secures the link when the backend
+  sets [`Backend::REQUIRES_LINK_ENCRYPTION`].
+- Zephyr's SDP client uses a 64-byte L2CAP receive MTU. The SDP server now
+  fragments Service Search Attribute responses with continuation state at
+  attribute boundaries, so Zephyr-initiated source scenarios work normally.
 - The two patches in `interop/zephyr/patches/` work around 64-bit `native_sim`
   issues in the pinned Zephyr 4.4.2: `br_sig_pool` reserves too little net_buf
   user data for two pointers, and the userchan read frame is capped at 512

@@ -122,7 +122,7 @@ fn stream_our_source(
     scenario: PeerScenario,
     config: SourceConfig,
 ) -> (support::interop::PeerOutcome, u32) {
-    let mut harness = SourceHarness::start(scenario, config, PACKETS, false)
+    let mut harness = SourceHarness::start(scenario, config, PACKETS, false, false)
         .expect("source should connect and stream");
     harness.run_to(PACKETS).expect("source should stream");
     harness

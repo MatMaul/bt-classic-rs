@@ -43,31 +43,23 @@
 //! ## Suite coverage
 //!
 //! Zephyr supports Rust-initiated streaming, encryption, lifecycle, direct
-//! connect, the passive (`acceptor`) source paths, raw AVDTP transactions, and
-//! PCM underrun/overrun reporting. It reports delay telemetry and decoded SBC
-//! frame/sample counts.
+//! connect, Zephyr-initiated source scenarios, incompatible-endpoint discovery,
+//! raw AVDTP transactions, RTP header configuration, injected media, and PCM
+//! underrun/overrun reporting. It reports delay telemetry, decoded SBC
+//! frame/sample counts, and the RTP header fields our source emits.
 //!
 //! The following suite tests are deliberately not instantiated:
 //!
-//! - `a_source_streams_to_our_listening_sink`, `a_source_drives_our_sink_lifecycle`,
-//!   `a_source_reconfigures_our_sink`, and `a_source_aborts_our_sink`: when
-//!   Zephyr initiates A2DP it first queries our SDP server. Its Service Search
-//!   Attribute request is currently rejected by `bt-classic-core`, so
-//!   Zephyr-initiated source scenarios cannot run. The `acceptor` paths above
-//!   and the direct-connect test below are the workaround.
-//! - `our_sink_skips_an_incompatible_endpoint` and the `inject` tests: the
-//!   pinned app accepts the `multi-endpoint` and `inject` scenario names but
-//!   does not implement either behavior.
-//! - `our_session_observes_a_set_configuration_rejection` and
-//!   `our_session_observes_a_reconfigure_rejection`: the Zephyr app accepts the
-//!   codec parameters without validating them, so there is no rejection to
-//!   observe.
-//! - `our_source_applies_rtp_header_configuration`,
-//!   `our_source_limits_media_packet_size`, and
-//!   `our_source_advertises_a_media_flush_timeout`: Zephyr does not report the
-//!   first-RTP/max-packet fields, and the flush-timeout path has not been
-//!   verified against Zephyr.
+//! - `our_session_observes_a_reconfigure_rejection`: Zephyr rejects the invalid
+//!   Reconfigure correctly, but its host crashes when the signaling channel is
+//!   torn down while the stream is still Open. The SetConfiguration rejection
+//!   path is covered, and the BTstack peer covers the Reconfigure rejection.
 //! - The raw ERTM tests: the Zephyr peer has no raw L2CAP ERTM role.
+//!
+//! Zephyr's SDP client uses a 64-byte receive MTU. The SDP server fragments a
+//! Service Search Attribute response with continuation state at attribute
+//! boundaries, which is what lets Zephyr-initiated source scenarios discover
+//! our sink.
 
 #![cfg(unix)]
 
@@ -75,10 +67,11 @@ mod support;
 
 use std::time::{Duration as StdDuration, Instant as StdInstant};
 
+use bt_classic_a2dp::avdtp;
 use bt_classic_a2dp::{A2dpEvent, A2dpSink, SinkConfig, SinkState};
 use bt_classic_sbc::{
-    AllocationMethod, BitpoolPolicy, Blocks, ChannelMode, Config as SbcConfig, Preferences,
-    SamplingFrequency, Subbands,
+    AllocationMethod, BitpoolPolicy, Blocks, Capabilities, ChannelMode, Config as SbcConfig,
+    MAX_BITPOOL, MIN_BITPOOL, Preferences, SamplingFrequency, Subbands,
 };
 
 use support::a2dp::{
@@ -101,6 +94,8 @@ impl Backend for Zephyr {
         delay_sent: true,
         delay_received: true,
         delay_100us: true,
+        reconfigure: true,
+        rtp_header: true,
         ..Reports::NONE
     };
 
@@ -120,6 +115,17 @@ impl Backend for Zephyr {
         zephyr_sink_config()
     }
 
+    fn reconfigure_sink_config() -> SinkConfig {
+        zephyr_reconfigure_sink_config()
+    }
+
+    fn inject_sink_config(jitter_target: u32) -> SinkConfig {
+        SinkConfig {
+            jitter_target,
+            ..zephyr_sink_config()
+        }
+    }
+
     fn reconfigure_config() -> SbcConfig {
         // Zephyr's sink endpoint only advertises 8 subbands, so reconfigure to
         // the other supported sampling frequency instead of narrowing the
@@ -133,6 +139,12 @@ impl Backend for Zephyr {
             bitpool: 32,
         }
     }
+
+    fn set_configuration_rejection() -> Option<avdtp::ProtocolError> {
+        // A configuration with two sampling-frequency bits set is rejected by
+        // Zephyr's SBC parameter validation.
+        Some(avdtp::ProtocolError::CodecSpecific(0xC3))
+    }
 }
 
 suite_tests! {
@@ -143,12 +155,25 @@ suite_tests! {
     our_source_streams_to_an_encrypted_sink => source_streams_to_encrypted_sink,
     our_source_retries_after_security_required => source_retries_after_security_required,
     our_sink_connects_to_a_source => sink_connects_to_source,
+    a_source_streams_to_our_listening_sink => source_streams_to_listening_sink,
+    a_source_drives_our_sink_lifecycle => source_drives_sink_lifecycle,
+    a_source_reconfigures_our_sink => source_reconfigures_sink,
+    a_source_aborts_our_sink => source_aborts_sink,
     our_sink_connects_to_an_encrypted_source => sink_connects_to_encrypted_source,
     our_source_suspend_resume_and_close => source_suspend_resume_and_close,
     our_source_connects_directly_to_a_sink => source_connects_directly_to_sink,
     our_sink_connects_directly_to_a_source => sink_connects_directly_to_source,
     our_session_exercises_get_configuration_reconfigure_and_abort => session_exercises_get_configuration_reconfigure_and_abort,
+    our_session_observes_a_set_configuration_rejection => session_observes_set_configuration_rejection,
     our_source_reports_pcm_underrun_and_overrun => source_reports_pcm_underrun_and_overrun,
+    our_source_skips_an_incompatible_endpoint => source_skips_incompatible_endpoint,
+    our_sink_skips_an_incompatible_endpoint => sink_skips_incompatible_endpoint,
+    our_source_applies_rtp_header_configuration => source_applies_rtp_header_configuration,
+    our_source_limits_media_packet_size => source_limits_media_packet_size,
+    our_source_advertises_a_media_flush_timeout => source_advertises_a_media_flush_timeout,
+    our_sink_handles_reordering_loss_and_malformed_media => sink_handles_reordering_loss_and_malformed_media,
+    our_sink_drops_late_media_outside_a_small_jitter_target => sink_drops_late_media_outside_a_small_jitter_target,
+    our_sink_reports_pcm_overrun_and_underrun => sink_reports_pcm_overrun_and_underrun,
 }
 
 fn zephyr_sink_config() -> SinkConfig {
@@ -165,11 +190,44 @@ fn zephyr_sink_config() -> SinkConfig {
     }
 }
 
+fn zephyr_reconfigure_sink_config() -> SinkConfig {
+    // The reconfigure test starts at 44.1 kHz and moves to 48 kHz. Keep the
+    // same 35-bitpool envelope as `zephyr_sink_config` so Zephyr's 229 kbps
+    // encoder can initialize, and advertise both sampling frequencies.
+    let base = SbcConfig {
+        frequency: SamplingFrequency::Hz44100,
+        channel_mode: ChannelMode::JointStereo,
+        blocks: Blocks::Sixteen,
+        subbands: Subbands::Eight,
+        allocation: AllocationMethod::Loudness,
+        bitpool: 35,
+    };
+    let mut local_capabilities = Capabilities::from_config(base);
+    local_capabilities.sampling_frequencies |= SamplingFrequency::Hz48000.mask();
+    // Zephyr derives the bitpool from a fixed 229 kbps bit rate, so moving to
+    // 48 kHz without changing that rate yields a lower bitpool than 35. Advertise
+    // the full SBC range while preferring 35 for the initial 44.1 kHz stream.
+    local_capabilities.min_bitpool = MIN_BITPOOL;
+    local_capabilities.max_bitpool = MAX_BITPOOL;
+    SinkConfig {
+        local_capabilities,
+        preferences: Preferences {
+            frequency: SamplingFrequency::Hz44100,
+            channel_mode: base.channel_mode,
+            blocks: base.blocks,
+            subbands: base.subbands,
+            allocation: base.allocation,
+            bitpool: BitpoolPolicy::Fixed(base.bitpool),
+        },
+        ..SinkConfig::default()
+    }
+}
+
 #[test]
 #[ignore = "requires a built Zephyr peer; see bt-classic-tests/scripts/build-interop-zephyr.sh"]
 fn a_source_connects_directly_and_streams_to_our_sink() {
-    // Zephyr's SDP client is currently incompatible with our SDP server, so the
-    // Zephyr-initiated source path uses `direct-connect` and skips SDP.
+    // Zephyr-initiated sources normally use SDP. This test keeps the
+    // direct-connect path covered by skipping the SDP query explicitly.
     let InteropSession {
         mut peer,
         mut link,

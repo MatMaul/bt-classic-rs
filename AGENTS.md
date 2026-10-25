@@ -64,7 +64,8 @@ Implemented:
 - SDP server/client with static records and continuation.
 - A2DP/AVDTP/SBC/RTP source and sink, delay reporting, and live Bumble/BTstack/Zephyr
   interoperability. The Zephyr peer covers streams and source-driven lifecycle
-  in both directions.
+  in both directions, plus multi-endpoint discovery, injected media, RTP header
+  status, rejections, and raw AVDTP transactions.
 - mSBC for HFP wideband speech: the fixed 15-block configuration, raw `AD`
   frames, H2 packet framing, sequence-gap reporting, and packet-loss
   concealment, verified against FFmpeg in both directions.
@@ -210,10 +211,19 @@ BT_INTEROP_PEER=bt-classic-tests/interop/zephyr_peer.py \
 - **Zephyr security:** Zephyr's AVDTP L2CAP server requires `BT_SECURITY_L2`,
   so every Zephyr A2DP test authenticates and encrypts before A2DP. Start the
   peer with `Peer::spawn_encrypted` and answer SSP on the Rust side.
-- **Zephyr reverse direction:** Zephyr's SDP client sends a Service Search
-  Attribute request that our SDP server currently rejects. The Zephyr source
-  test therefore uses the `direct-connect` scenario and skips SDP. Remove that
-  workaround once the SDP server accepts the request.
+- **Zephyr SDP:** Zephyr's SDP client uses a 64-byte L2CAP receive MTU. The
+  SDP server must split a Service Search Attribute response across continuation
+  chunks at attribute boundaries and advertise the total outer sequence length
+  in the first chunk. Whole-record responses remain the default when a record
+  fits. Do not require Zephyr to skip SDP.
+- **Zephyr Reconfigure teardown:** Zephyr's host crashes if the AVDTP signaling
+  channel is disconnected while a stream is still Open. The Reconfigure
+  rejection test is therefore BTstack-only; keep the SetConfiguration
+  rejection coverage against Zephyr.
+- **Zephyr RTP telemetry:** Zephyr's A2DP `recv` callback strips the RTP header.
+  The peer app briefly pushes it back from the net_buf headroom to report the
+  payload type, SSRC, and packet size. Re-check that assumption when moving the
+  Zephyr pin.
 - **Zephyr pinned patches:** `bt-classic-tests/interop/zephyr/patches/` fixes
   two 64-bit `native_sim` issues in Zephyr 4.4.2 (BR/EDR signaling-pool user
   data and the userchan read frame). The build script applies them to the

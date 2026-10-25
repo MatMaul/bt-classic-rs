@@ -7,7 +7,7 @@
 
 use std::time::{Duration as StdDuration, Instant as StdInstant};
 
-use bt_classic_a2dp::{A2dpEvent, A2dpSink, A2dpSource, SinkConfig, SourceConfig, sdp};
+use bt_classic_a2dp::{A2dpEvent, A2dpInput, A2dpSink, A2dpSource, SinkConfig, SourceConfig, sdp};
 use bt_classic_core::{
     ConnHandle, ErtmParams, Instant, L2capModeMask, PsmPolicy, ScanEnable, StackConfig,
 };
@@ -18,7 +18,7 @@ use bt_classic_sbc::{
 
 use super::interop::{
     Clock, HciLink, InteropProfile, PEER_ADDR, Peer, PeerOptions, PeerRole, PeerScenario,
-    forward_sink, forward_source,
+    connect_encrypted, forward_sink, forward_source,
 };
 
 /// The AVDTP PSM every live peer registers.
@@ -416,15 +416,21 @@ impl SourceHarness {
     /// Starts a source against a streaming peer sink.
     ///
     /// `direct` skips SDP and opens AVDTP on an already established ACL link.
+    /// `secure` spawns the peer with `--encrypt` and authenticates/encrypts the
+    /// link before the source starts; peers that require link security (Zephyr)
+    /// need this path even when the scenario itself does not involve security.
     pub fn start(
         scenario: PeerScenario,
         config: SourceConfig,
         packets: u32,
         direct: bool,
+        secure: bool,
     ) -> Result<Self, String> {
-        let mut session = InteropSession::start_with(
-            SessionOptions::new(PeerRole::Sink, scenario).packets(packets),
-        )?;
+        let mut options = SessionOptions::new(PeerRole::Sink, scenario).packets(packets);
+        if secure {
+            options = options.encrypted();
+        }
+        let mut session = InteropSession::start_with(options)?;
         session
             .peer
             .signal_rust_ready()
@@ -432,7 +438,27 @@ impl SourceHarness {
 
         let mut source =
             A2dpSource::new(config).map_err(|error| format!("create source: {error:?}"))?;
-        if direct {
+        if secure {
+            let handle = connect_encrypted(
+                &mut session.link,
+                &session.clock,
+                PEER_ADDR,
+                StdDuration::from_secs(10),
+            )?;
+            let now = session.clock.now();
+            source
+                .connect(now, PEER_ADDR)
+                .map_err(|error| format!("start source: {error:?}"))?;
+            source
+                .handle_core_event(
+                    now,
+                    A2dpInput::Connected {
+                        handle,
+                        addr: PEER_ADDR,
+                    },
+                )
+                .map_err(|error| format!("deliver connected event: {error:?}"))?;
+        } else if direct {
             let handle = page_peer(
                 &mut session.link,
                 &session.clock,

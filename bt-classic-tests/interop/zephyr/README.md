@@ -69,7 +69,7 @@ supervisor terminates it.
 ## Scenarios
 
 - `sink` + `stream`: accept discovery, configuration, and media, then report
-  RTP/SBC counters and delay-report status.
+  RTP/SBC counters, RTP header fields, and delay-report status.
 - `sink` + `lifecycle`: record `start`, `suspend`, and `close` while the Rust
   source drives the stream lifecycle.
 - `source` + `stream`: page the Rust host, discover and configure its sink, and
@@ -79,6 +79,15 @@ supervisor terminates it.
   configuration.
 - `source` + `source-lifecycle`, `source-reconfigure`, `source-abort`: drive the
   corresponding AVDTP transitions after streaming starts.
+- `source` + `multi-endpoint`: register an incompatible MPEG-2/4 source before
+  the SBC source, then stay passive for the Rust sink.
+- `source` + `inject`: stay passive, then send a deterministic 60-packet script
+  with malformed SBC payloads, a forward sequence jump, and two reordered
+  packets.
+- `sink` + `multi-endpoint`: register an incompatible MPEG-2/4 sink before the
+  SBC sink.
+- `sink` + `signaling`: stay passive for raw AVDTP transactions and rejection
+  tests.
 
 ## Security
 
@@ -106,6 +115,16 @@ the fixes are upstream.
 
 ## Known limitation
 
-The Zephyr-initiated reverse direction uses `direct-connect` because our SDP
-server currently rejects Zephyr's Service Search Attribute request. Once the
-server accepts it, switch that test back to the normal SDP path.
+The `source` + `multi-endpoint`, `inject`, `acceptor`, and `signaling` scenarios
+are passive: the Zephyr process starts immediately and waits for the Rust side
+to page it. The Rust `sink` drives SDP/AVDTP discovery and Open/Start.
+
+The Reconfigure-rejection suite test is not run against Zephyr: Zephyr rejects
+the invalid Reconfigure, but its host crashes when the AVDTP signaling channel
+is disconnected while the stream is still Open. The SetConfiguration rejection
+path is covered against Zephyr, and BTstack covers Reconfigure rejection.
+
+The `recv` callback receives the media buffer after Zephyr removed the 12-byte
+RTP header. The app pushes it back transiently to report payload type, SSRC,
+packet size, and frame counts; this depends on the header staying contiguous in
+the net_buf headroom in the pinned Zephyr revision.

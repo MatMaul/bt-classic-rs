@@ -186,6 +186,19 @@ pub trait Backend {
         narrow_sink_config()
     }
 
+    /// The sink configuration used by [`source_reconfigures_sink`].
+    ///
+    /// Peers whose source encoder only supports a particular bitpool range can
+    /// override this while still accepting both sampling frequencies.
+    fn reconfigure_sink_config() -> SinkConfig {
+        default_reconfigure_sink_config()
+    }
+
+    /// The sink configuration used by the injected-media tests.
+    fn inject_sink_config(jitter_target: u32) -> SinkConfig {
+        default_inject_sink_config(jitter_target)
+    }
+
     /// Spawns the peer and brings up an initialized stack.
     fn start(mut options: SessionOptions) -> Result<InteropSession, String> {
         if Self::REQUIRES_LINK_ENCRYPTION {
@@ -1128,8 +1141,14 @@ pub fn source_applies_rtp_header_configuration<B: Backend>() {
         ..SourceConfig::default()
     };
 
-    let mut harness =
-        SourceHarness::start(PeerScenario::Stream, config, 30, false).expect("source should start");
+    let mut harness = SourceHarness::start(
+        PeerScenario::Stream,
+        config,
+        30,
+        false,
+        B::REQUIRES_LINK_ENCRYPTION,
+    )
+    .expect("source should start");
     harness.run_to(30).expect("source should stream");
     harness
         .drain(StdDuration::from_secs(1))
@@ -1182,8 +1201,14 @@ pub fn source_limits_media_packet_size<B: Backend>() {
     config.frames_per_packet = 8;
     config.max_media_packet = 200;
 
-    let mut harness =
-        SourceHarness::start(PeerScenario::Stream, config, 20, false).expect("source should start");
+    let mut harness = SourceHarness::start(
+        PeerScenario::Stream,
+        config,
+        20,
+        false,
+        B::REQUIRES_LINK_ENCRYPTION,
+    )
+    .expect("source should start");
     harness.run_to(20).expect("source should stream");
     let frame_len = harness
         .source
@@ -1223,8 +1248,14 @@ pub fn source_advertises_a_media_flush_timeout<B: Backend>() {
         ..SourceConfig::default()
     };
 
-    let mut harness =
-        SourceHarness::start(PeerScenario::Stream, config, 20, false).expect("source should start");
+    let mut harness = SourceHarness::start(
+        PeerScenario::Stream,
+        config,
+        20,
+        false,
+        B::REQUIRES_LINK_ENCRYPTION,
+    )
+    .expect("source should start");
     let cid = harness.source.media_cid().expect("media channel");
     let info = harness
         .session
@@ -1525,7 +1556,7 @@ pub fn source_reconfigures_sink<B: Backend>() {
         B::start(SessionOptions::new(PeerRole::Source, PeerScenario::SourceReconfigure).incoming())
             .expect("start peer");
     let (mut session, mut sink, mut events) =
-        listen_sink::<B>(session, reconfigure_sink_config()).expect("sink should listen");
+        listen_sink::<B>(session, B::reconfigure_sink_config()).expect("sink should listen");
     assert_eq!(
         sink.codec().expect("negotiated codec").sbc.frequency,
         SamplingFrequency::Hz44100,
@@ -1826,7 +1857,7 @@ fn start_inject_sink<B: Backend>(jitter_target: u32) -> (InteropSession, A2dpSin
     )
     .expect("start peer");
     let (session, sink, events, _) =
-        start_sink::<B>(session, inject_sink_config(jitter_target), false, false)
+        start_sink::<B>(session, B::inject_sink_config(jitter_target), false, false)
             .expect("sink should start");
     (session, sink, events)
 }
@@ -2507,7 +2538,7 @@ fn source_config_for(config: SbcConfig) -> SourceConfig {
 }
 
 /// The narrow 16-block/4-subband sink configuration used by media tests.
-fn inject_sink_config(jitter_target: u32) -> SinkConfig {
+fn default_inject_sink_config(jitter_target: u32) -> SinkConfig {
     SinkConfig {
         jitter_target,
         ..narrow_sink_config()
@@ -2515,7 +2546,7 @@ fn inject_sink_config(jitter_target: u32) -> SinkConfig {
 }
 
 /// A sink that accepts both 44.1 and 48 kHz so a peer can reconfigure it.
-fn reconfigure_sink_config() -> SinkConfig {
+fn default_reconfigure_sink_config() -> SinkConfig {
     let base = SbcConfig {
         frequency: SamplingFrequency::Hz44100,
         channel_mode: ChannelMode::JointStereo,
