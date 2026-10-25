@@ -1,0 +1,1111 @@
+//! The role-neutral HSP state machine shared by both facades.
+
+use bt_classic_core::{
+    BdAddr, ChannelDirection, ConnHandle, Duration, Instant, ScoLinkType, ScoParams, SecurityState,
+    Status, sdp::SDP_PSM,
+};
+use bt_classic_rfcomm::{MAX_DATA_EVENT, RfcommEvent, RfcommInput, RfcommSession};
+use heapless::Deque;
+
+use super::at::{AtCommand, AtParser};
+use super::queue::ByteQueue;
+use super::sdp::{Discovery, SdpAction};
+use super::{
+    AT_TX_CAPACITY, CONTROL_ACTIONS, HspAction, HspConfig, HspEvent, HspInput, HspRole, HspState,
+};
+use crate::error::Error;
+
+type Rfcomm = RfcommSession<2, 512, 512, 8>;
+
+const PCM_SAMPLE_RATE: u64 = 8_000;
+
+#[derive(Clone, Copy, Debug)]
+enum ControlAction {
+    Setup {
+        handle: ConnHandle,
+        params: ScoParams,
+    },
+    Accept {
+        handle: ConnHandle,
+        params: ScoParams,
+    },
+    Reject {
+        handle: ConnHandle,
+        reason: Status,
+    },
+    Disconnect {
+        handle: ConnHandle,
+    },
+}
+
+#[derive(Clone, Copy, Debug)]
+enum RfcommStep {
+    None,
+    Incoming(u8),
+    Opened(ConnHandle, u8),
+    Data(usize),
+    Closed(ConnHandle, u8, Status),
+    Error(bt_classic_rfcomm::Error),
+}
+
+/// The shared HSP implementation.
+pub(crate) struct Engine<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize> {
+    role: HspRole,
+    config: HspConfig,
+    rfcomm: Rfcomm,
+    discovery: Discovery,
+    at: AtParser,
+    at_tx: ByteQueue<AT_TX_CAPACITY>,
+    now: Instant,
+    handle: Option<ConnHandle>,
+    addr: Option<BdAddr>,
+    dlci: Option<u8>,
+    sco_handle: Option<ConnHandle>,
+    state: HspState,
+    connect_requested: bool,
+    listening: bool,
+    awaiting_security: bool,
+    security: SecurityState,
+    session_active: bool,
+    local_speaker_gain: u8,
+    local_microphone_gain: u8,
+    peer_speaker_gain: u8,
+    peer_microphone_gain: u8,
+    peer_volume_control: Option<bool>,
+    tx_pcm: ByteQueue<PCM_SAMPLES>,
+    rx_pcm: ByteQueue<PCM_SAMPLES>,
+    tx_scratch: [u8; SCO_PACKET],
+    next_audio: Option<Instant>,
+    tx_underrun_reported: bool,
+    rx_underrun_reported: bool,
+    sco_pending: bool,
+    control: Deque<ControlAction, CONTROL_ACTIONS>,
+    events: Deque<HspEvent, EVENTS>,
+    events_dropped: u32,
+    protocol_errors: u32,
+}
+
+impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
+    Engine<PCM_SAMPLES, SCO_PACKET, EVENTS>
+{
+    pub(crate) fn new(role: HspRole, config: HspConfig) -> Result<Self, Error> {
+        config.validate()?;
+        Ok(Self {
+            role,
+            config,
+            rfcomm: RfcommSession::new(config.rfcomm)?,
+            discovery: Discovery::new(),
+            at: AtParser::new(),
+            at_tx: ByteQueue::new(),
+            now: Instant::ZERO,
+            handle: None,
+            addr: None,
+            dlci: None,
+            sco_handle: None,
+            state: HspState::Idle,
+            connect_requested: false,
+            listening: false,
+            awaiting_security: false,
+            security: SecurityState::NONE,
+            session_active: false,
+            local_speaker_gain: config.speaker_gain,
+            local_microphone_gain: config.microphone_gain,
+            peer_speaker_gain: config.speaker_gain,
+            peer_microphone_gain: config.microphone_gain,
+            peer_volume_control: None,
+            tx_pcm: ByteQueue::new(),
+            rx_pcm: ByteQueue::new(),
+            tx_scratch: [0; SCO_PACKET],
+            next_audio: None,
+            tx_underrun_reported: false,
+            rx_underrun_reported: false,
+            sco_pending: false,
+            control: Deque::new(),
+            events: Deque::new(),
+            events_dropped: 0,
+            protocol_errors: 0,
+        })
+    }
+
+    pub(crate) const fn role(&self) -> HspRole {
+        self.role
+    }
+
+    pub(crate) const fn config(&self) -> HspConfig {
+        self.config
+    }
+
+    pub(crate) const fn state(&self) -> HspState {
+        self.state
+    }
+
+    pub(crate) const fn handle(&self) -> Option<ConnHandle> {
+        self.handle
+    }
+
+    pub(crate) const fn dlci(&self) -> Option<u8> {
+        self.dlci
+    }
+
+    pub(crate) const fn is_connected(&self) -> bool {
+        self.dlci.is_some()
+    }
+
+    pub(crate) const fn is_audio_active(&self) -> bool {
+        self.sco_handle.is_some()
+    }
+
+    pub(crate) const fn speaker_gain(&self) -> u8 {
+        self.local_speaker_gain
+    }
+
+    pub(crate) const fn microphone_gain(&self) -> u8 {
+        self.local_microphone_gain
+    }
+
+    pub(crate) const fn peer_gains(&self) -> (u8, u8) {
+        (self.peer_speaker_gain, self.peer_microphone_gain)
+    }
+
+    pub(crate) const fn peer_volume_control(&self) -> Option<bool> {
+        self.peer_volume_control
+    }
+
+    pub(crate) const fn events_dropped(&self) -> u32 {
+        self.events_dropped
+    }
+
+    pub(crate) const fn protocol_errors(&self) -> u32 {
+        self.protocol_errors
+    }
+
+    pub(crate) const fn buffered_samples(&self) -> usize {
+        self.tx_pcm.len()
+    }
+
+    // ---- Role commands -------------------------------------------------
+
+    pub(crate) fn listen(&mut self, now: Instant) -> Result<(), Error> {
+        self.now = now;
+        if self.role != HspRole::AudioGateway {
+            return Err(Error::UnexpectedState);
+        }
+        if !matches!(
+            self.state,
+            HspState::Idle
+                | HspState::WaitingForLink
+                | HspState::WaitingForSecurity
+                | HspState::Listening
+        ) {
+            return Err(Error::UnexpectedState);
+        }
+        self.listening = true;
+        if self.handle.is_some() {
+            if !self.security_satisfied() {
+                self.require_security();
+                return Ok(());
+            }
+            self.link_ready()?;
+        } else {
+            self.state = HspState::WaitingForLink;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn connect(&mut self, now: Instant, addr: BdAddr) -> Result<(), Error> {
+        self.now = now;
+        if self.role != HspRole::Headset {
+            return Err(Error::UnexpectedState);
+        }
+        if !matches!(
+            self.state,
+            HspState::Idle | HspState::WaitingForLink | HspState::WaitingForSecurity
+        ) {
+            return Err(Error::UnexpectedState);
+        }
+        self.addr = Some(addr);
+        self.connect_requested = true;
+        match self.handle {
+            Some(handle) => {
+                if !self.security_satisfied() {
+                    self.require_security();
+                    return Ok(());
+                }
+                self.connect_requested = false;
+                self.begin_discovery(handle)
+            }
+            None => {
+                self.state = HspState::WaitingForLink;
+                Ok(())
+            }
+        }
+    }
+
+    pub(crate) fn ring(&mut self, now: Instant) -> Result<(), Error> {
+        self.now = now;
+        if self.role != HspRole::AudioGateway || !self.is_connected() {
+            return Err(Error::UnexpectedState);
+        }
+        self.queue_at(b"RING\r")?;
+        self.flush_at();
+        Ok(())
+    }
+
+    pub(crate) fn press_button(&mut self, now: Instant, duration: u8) -> Result<(), Error> {
+        self.now = now;
+        if !self.is_connected() {
+            return Err(Error::UnexpectedState);
+        }
+        let mut buffer = [0u8; 16];
+        let len = format_ckpd(duration, &mut buffer);
+        self.queue_at(&buffer[..len])?;
+        self.flush_at();
+        Ok(())
+    }
+
+    pub(crate) fn answer(&mut self, now: Instant) -> Result<(), Error> {
+        self.now = now;
+        match self.role {
+            HspRole::Headset => self.press_button(now, 200),
+            HspRole::AudioGateway => self.start_audio(),
+        }
+    }
+
+    pub(crate) fn hang_up(&mut self, now: Instant) -> Result<(), Error> {
+        self.now = now;
+        if self.role == HspRole::Headset && self.is_connected() {
+            let _ = self.press_button(now, 200);
+        }
+        self.stop_audio()
+    }
+
+    pub(crate) fn set_speaker_gain(&mut self, now: Instant, gain: u8) -> Result<(), Error> {
+        self.now = now;
+        if gain > 15 || !self.is_connected() {
+            return Err(Error::UnexpectedState);
+        }
+        self.local_speaker_gain = gain;
+        let mut buffer = [0u8; 16];
+        let len = match self.role {
+            HspRole::Headset => format_gain(b"AT+VGS=", gain, &mut buffer),
+            HspRole::AudioGateway => format_gain(b"+VGS=", gain, &mut buffer),
+        };
+        self.queue_at(&buffer[..len])?;
+        self.flush_at();
+        Ok(())
+    }
+
+    pub(crate) fn set_microphone_gain(&mut self, now: Instant, gain: u8) -> Result<(), Error> {
+        self.now = now;
+        if gain > 15 || !self.is_connected() {
+            return Err(Error::UnexpectedState);
+        }
+        self.local_microphone_gain = gain;
+        let mut buffer = [0u8; 16];
+        let len = match self.role {
+            HspRole::Headset => format_gain(b"AT+VGM=", gain, &mut buffer),
+            HspRole::AudioGateway => format_gain(b"+VGM=", gain, &mut buffer),
+        };
+        self.queue_at(&buffer[..len])?;
+        self.flush_at();
+        Ok(())
+    }
+
+    pub(crate) fn disconnect(&mut self, now: Instant) -> Result<(), Error> {
+        self.now = now;
+        if let Some(handle) = self.handle {
+            self.discovery.abort(handle);
+        }
+        if self.sco_handle.is_some() {
+            self.stop_audio()?;
+        }
+        let result = self.rfcomm.disconnect(now);
+        self.dlci = None;
+        if self.session_active {
+            self.session_active = false;
+            self.state = HspState::Disconnecting;
+            if let Some(handle) = self.handle {
+                self.emit(HspEvent::Disconnected {
+                    handle,
+                    reason: Status::CONNECTION_TERMINATED_BY_LOCAL_HOST,
+                });
+            }
+        } else {
+            self.state = HspState::Idle;
+        }
+        match result {
+            Ok(()) => Ok(()),
+            Err(bt_classic_rfcomm::Error::UnexpectedState)
+            | Err(bt_classic_rfcomm::Error::NotFound) => Ok(()),
+            Err(error) => Err(Error::Rfcomm(error)),
+        }
+    }
+
+    // ---- PCM -----------------------------------------------------------
+
+    pub(crate) fn write_pcm(&mut self, samples: &[i8]) -> Result<usize, Error> {
+        let mut written = 0;
+        for &sample in samples {
+            if self.tx_pcm.push(sample as u8).is_err() {
+                break;
+            }
+            written += 1;
+        }
+        if written > 0 {
+            self.tx_underrun_reported = false;
+        }
+        if written < samples.len() {
+            if let Some(handle) = self.handle {
+                self.emit(HspEvent::PcmOverrun {
+                    handle,
+                    frames: samples.len() - written,
+                });
+            }
+        }
+        Ok(written)
+    }
+
+    pub(crate) fn read_pcm(&mut self, out: &mut [i8]) -> usize {
+        let mut read = 0;
+        while read < out.len() {
+            match self.rx_pcm.pop() {
+                Some(byte) => {
+                    out[read] = byte as i8;
+                    read += 1;
+                }
+                None => break,
+            }
+        }
+        if read < out.len() && self.is_audio_active() && !self.rx_underrun_reported {
+            self.rx_underrun_reported = true;
+            if let Some(handle) = self.handle {
+                self.emit(HspEvent::PcmUnderrun {
+                    handle,
+                    frames: out.len() - read,
+                });
+            }
+        }
+        read
+    }
+
+    // ---- Polling -------------------------------------------------------
+
+    pub(crate) fn poll_action(&mut self) -> Option<HspAction<'_>> {
+        self.flush_at();
+
+        if let Some(action) = self.control.pop_front() {
+            return Some(match action {
+                ControlAction::Setup { handle, params } => HspAction::SetupSco { handle, params },
+                ControlAction::Accept { handle, params } => HspAction::AcceptSco { handle, params },
+                ControlAction::Reject { handle, reason } => HspAction::RejectSco { handle, reason },
+                ControlAction::Disconnect { handle } => HspAction::DisconnectSco { handle },
+            });
+        }
+
+        if let Some(action) = self.discovery.pop_action() {
+            return Some(match action {
+                SdpAction::Connect(handle) => HspAction::SdpConnect { handle },
+                SdpAction::Search(handle) => HspAction::SdpSearch {
+                    handle,
+                    pattern: self.discovery.pattern(),
+                    attributes: self.discovery.attributes(),
+                    max_bytes: self.config.sdp_max_bytes,
+                },
+                SdpAction::Continue(handle) => HspAction::SdpContinue { handle },
+                SdpAction::Disconnect(handle) => HspAction::SdpDisconnect { handle },
+            });
+        }
+
+        if self.audio_due() && !self.tx_pcm.is_empty() {
+            return self.take_audio();
+        }
+        if self.audio_due() {
+            self.note_audio_underrun();
+        }
+
+        if let Some(action) = self.rfcomm.poll_action() {
+            return Some(HspAction::Rfcomm(action));
+        }
+
+        None
+    }
+
+    pub(crate) fn poll_event(&mut self) -> Option<HspEvent> {
+        self.events.pop_front()
+    }
+
+    pub(crate) fn handle_core_event(
+        &mut self,
+        now: Instant,
+        input: HspInput<'_>,
+    ) -> Result<(), Error> {
+        self.now = now;
+        match input {
+            HspInput::Connected { handle, addr } => self.on_connected(handle, addr),
+            HspInput::Disconnected { handle, reason } => self.on_disconnected(handle, reason),
+            HspInput::SecurityState { handle, state } => self.on_security(handle, state),
+            HspInput::SecurityRequired {
+                handle,
+                requirements,
+            } => {
+                self.awaiting_security = true;
+                self.emit(HspEvent::SecurityRequired {
+                    handle,
+                    requirements,
+                });
+                Ok(())
+            }
+            HspInput::ScoConnectionRequest { addr, link_type } => {
+                self.on_sco_request(addr, link_type)
+            }
+            HspInput::ScoConnected {
+                handle,
+                acl_handle,
+                addr,
+                link_type,
+            } => {
+                self.on_sco_connected(handle, acl_handle, addr, link_type);
+                Ok(())
+            }
+            HspInput::ScoConnectionFailed { addr, status } => {
+                self.on_sco_failed(addr, status);
+                Ok(())
+            }
+            HspInput::ScoDisconnected { handle, reason } => {
+                self.on_sco_disconnected(handle, reason);
+                Ok(())
+            }
+            HspInput::ScoData {
+                handle,
+                packet_status,
+                data,
+            } => {
+                self.on_sco_data(handle, packet_status, data);
+                Ok(())
+            }
+            HspInput::ScoTxReady { .. } => Ok(()),
+            _ => {
+                if self.is_sdp_input(input) {
+                    match self.discovery.handle_input(input) {
+                        Ok(Some(info)) => {
+                            self.peer_volume_control = Some(info.volume_control);
+                            if let Some(handle) = self.handle {
+                                let channel =
+                                    info.server_channel.unwrap_or(self.config.server_channel);
+                                self.begin_rfcomm(handle, channel)?;
+                            }
+                        }
+                        Ok(None) => {}
+                        Err(error) => {
+                            self.emit(HspEvent::Error(error));
+                            return Err(error);
+                        }
+                    }
+                    self.flush_at();
+                    return Ok(());
+                }
+
+                let Some(rfcomm_input) = input.rfcomm() else {
+                    return Ok(());
+                };
+                let result = self.rfcomm.handle_core_event(now, rfcomm_input);
+                self.drain_rfcomm();
+                self.flush_at();
+                if let Err(error) = result {
+                    self.emit(HspEvent::Error(Error::Rfcomm(error)));
+                    return Err(Error::Rfcomm(error));
+                }
+                Ok(())
+            }
+        }
+    }
+
+    pub(crate) fn handle_timeout(&mut self, now: Instant) {
+        self.now = now;
+        self.rfcomm.handle_timeout(now);
+        self.drain_rfcomm();
+        self.flush_at();
+    }
+
+    pub(crate) fn next_deadline(&self) -> Option<Instant> {
+        let mut deadline = self.rfcomm.next_deadline();
+        if self.sco_handle.is_some() {
+            if let Some(audio) = self.next_audio {
+                deadline = Some(match deadline {
+                    Some(current) if Instant::reached(audio, current) => current,
+                    _ => audio,
+                });
+            }
+        }
+        deadline
+    }
+
+    // ---- Link handling -------------------------------------------------
+
+    fn on_connected(&mut self, handle: ConnHandle, addr: BdAddr) -> Result<(), Error> {
+        if self.handle.is_some() && self.handle != Some(handle) {
+            return Ok(());
+        }
+        self.handle = Some(handle);
+        self.addr = Some(addr);
+        self.session_active = false;
+        if !self.security_satisfied() {
+            self.require_security();
+            return Ok(());
+        }
+        self.link_ready()
+    }
+
+    fn on_disconnected(&mut self, handle: ConnHandle, reason: Status) -> Result<(), Error> {
+        if self.handle.is_some() && self.handle != Some(handle) {
+            return Ok(());
+        }
+        let acl = self.handle.unwrap_or(handle);
+        let audio = self.sco_handle.is_some();
+        let session_active = self.session_active;
+        let _ = self
+            .rfcomm
+            .handle_core_event(self.now, RfcommInput::Disconnected { handle, reason });
+        self.drain_rfcomm_quiet();
+        if audio {
+            self.emit(HspEvent::AudioDisconnected { handle: acl });
+        }
+        if session_active {
+            self.emit(HspEvent::Disconnected {
+                handle: acl,
+                reason,
+            });
+        }
+        self.reset_link();
+        Ok(())
+    }
+
+    fn on_security(&mut self, handle: ConnHandle, state: SecurityState) -> Result<(), Error> {
+        if self.handle.is_some() && self.handle != Some(handle) {
+            return Ok(());
+        }
+        self.security = state;
+        if self.awaiting_security && self.security_satisfied() {
+            self.awaiting_security = false;
+            self.link_ready()?;
+        }
+        Ok(())
+    }
+
+    fn link_ready(&mut self) -> Result<(), Error> {
+        let Some(handle) = self.handle else {
+            return Err(Error::UnexpectedState);
+        };
+        match self.role {
+            HspRole::Headset => {
+                if self.connect_requested {
+                    self.connect_requested = false;
+                    self.begin_discovery(handle)
+                } else {
+                    Ok(())
+                }
+            }
+            HspRole::AudioGateway => {
+                if self.listening {
+                    self.rfcomm
+                        .listen(self.now, handle, self.config.server_channel)?;
+                    self.state = HspState::Listening;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn begin_discovery(&mut self, handle: ConnHandle) -> Result<(), Error> {
+        self.state = HspState::Discovering;
+        self.discovery.start(handle)
+    }
+
+    fn begin_rfcomm(&mut self, handle: ConnHandle, channel: u8) -> Result<(), Error> {
+        self.state = HspState::Connecting;
+        self.rfcomm.connect(self.now, handle, channel)?;
+        Ok(())
+    }
+
+    fn security_satisfied(&self) -> bool {
+        match self.config.security {
+            Some(requirements) => requirements.is_satisfied_by(self.security),
+            None => true,
+        }
+    }
+
+    fn require_security(&mut self) {
+        self.state = HspState::WaitingForSecurity;
+        if self.awaiting_security {
+            return;
+        }
+        self.awaiting_security = true;
+        if let (Some(handle), Some(requirements)) = (self.handle, self.config.security) {
+            self.emit(HspEvent::SecurityRequired {
+                handle,
+                requirements,
+            });
+        }
+    }
+
+    fn reset_link(&mut self) {
+        self.discovery.reset();
+        self.handle = None;
+        self.addr = None;
+        self.dlci = None;
+        self.sco_handle = None;
+        self.state = HspState::Idle;
+        self.connect_requested = false;
+        self.awaiting_security = false;
+        self.security = SecurityState::NONE;
+        self.session_active = false;
+        self.peer_volume_control = None;
+        self.at.reset();
+        self.at_tx.clear();
+        self.tx_pcm.clear();
+        self.rx_pcm.clear();
+        self.next_audio = None;
+        self.tx_underrun_reported = false;
+        self.rx_underrun_reported = false;
+        self.sco_pending = false;
+        self.control.clear();
+    }
+
+    // ---- RFCOMM and AT -------------------------------------------------
+
+    fn is_sdp_input(&self, input: HspInput<'_>) -> bool {
+        match input {
+            HspInput::L2capChannelOpened {
+                psm: SDP_PSM,
+                direction: ChannelDirection::Outbound,
+                ..
+            }
+            | HspInput::SdpServiceRecord { .. }
+            | HspInput::SdpComplete { .. }
+            | HspInput::SdpMore { .. }
+            | HspInput::SdpError { .. } => true,
+            HspInput::L2capChannelClosed { cid, .. } => self.discovery.cid() == Some(cid),
+            _ => false,
+        }
+    }
+
+    // The explicit `loop` keeps the RFCOMM event borrow short enough to copy
+    // its payload before the session is mutated again.
+    #[allow(clippy::while_let_loop)]
+    fn drain_rfcomm(&mut self) {
+        loop {
+            let Some(event) = self.rfcomm.poll_event() else {
+                break;
+            };
+            let mut step = RfcommStep::None;
+            let mut data = [0u8; MAX_DATA_EVENT];
+            match event {
+                RfcommEvent::Connected { .. } => {}
+                RfcommEvent::Incoming { dlci, .. } => step = RfcommStep::Incoming(dlci),
+                RfcommEvent::ChannelOpened { handle, dlci } => {
+                    step = RfcommStep::Opened(handle, dlci)
+                }
+                RfcommEvent::Data { data: bytes, .. } => {
+                    let len = bytes.len().min(MAX_DATA_EVENT);
+                    data[..len].copy_from_slice(&bytes[..len]);
+                    step = RfcommStep::Data(len);
+                }
+                RfcommEvent::Closed {
+                    handle,
+                    dlci,
+                    reason,
+                } => step = RfcommStep::Closed(handle, dlci, reason),
+                RfcommEvent::Credit { .. } => {}
+                RfcommEvent::Error(error) => step = RfcommStep::Error(error),
+            }
+
+            match step {
+                RfcommStep::None => {}
+                RfcommStep::Incoming(dlci) => {
+                    if self.role == HspRole::AudioGateway {
+                        let _ = self.rfcomm.accept(self.now, dlci);
+                    }
+                }
+                RfcommStep::Opened(handle, dlci) => self.on_slc_opened(handle, dlci),
+                RfcommStep::Data(len) => self.handle_at_bytes(&data[..len]),
+                RfcommStep::Closed(handle, dlci, reason) => {
+                    self.on_rfcomm_closed(handle, dlci, reason)
+                }
+                RfcommStep::Error(error) => self.emit(HspEvent::Error(Error::Rfcomm(error))),
+            }
+        }
+    }
+
+    fn drain_rfcomm_quiet(&mut self) {
+        while self.rfcomm.poll_event().is_some() {}
+    }
+
+    fn on_slc_opened(&mut self, handle: ConnHandle, dlci: u8) {
+        if self.handle.is_some() && self.handle != Some(handle) {
+            return;
+        }
+        self.handle = Some(handle);
+        self.dlci = Some(dlci);
+        self.session_active = true;
+        self.state = HspState::Connected;
+        self.emit(HspEvent::ServiceLevelConnection { handle });
+        self.flush_at();
+    }
+
+    fn on_rfcomm_closed(&mut self, handle: ConnHandle, dlci: u8, reason: Status) {
+        let is_data_dlc = self.dlci == Some(dlci);
+        if !is_data_dlc && dlci != 0 {
+            return;
+        }
+        self.dlci = None;
+        self.at.reset();
+        self.at_tx.clear();
+        self.tx_pcm.clear();
+        self.rx_pcm.clear();
+        self.next_audio = None;
+
+        let audio = self.sco_handle.take();
+        if let Some(sco) = audio {
+            let _ = self.push_control(ControlAction::Disconnect { handle: sco });
+            self.emit(HspEvent::AudioDisconnected { handle });
+        }
+
+        if self.session_active {
+            self.emit(HspEvent::Disconnected { handle, reason });
+        }
+        self.session_active = false;
+        self.state = if self.role == HspRole::AudioGateway && self.listening {
+            HspState::Listening
+        } else {
+            HspState::Idle
+        };
+    }
+
+    fn handle_at_bytes(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            if let Some(command) = self.at.push(byte) {
+                self.handle_at_command(command);
+            }
+        }
+    }
+
+    fn handle_at_command(&mut self, command: AtCommand) {
+        match command {
+            AtCommand::Ring => {
+                if self.role == HspRole::Headset {
+                    if let Some(handle) = self.handle {
+                        self.emit(HspEvent::Ring { handle });
+                    }
+                }
+            }
+            AtCommand::Ckpd(duration) => {
+                if self.role == HspRole::AudioGateway {
+                    if let Some(handle) = self.handle {
+                        self.emit(HspEvent::ButtonPressed { handle, duration });
+                    }
+                }
+                let _ = self.queue_at(b"OK\r");
+            }
+            AtCommand::SpeakerGain { gain, command } => {
+                self.peer_speaker_gain = gain;
+                if command {
+                    let _ = self.queue_at(b"OK\r");
+                }
+                if let Some(handle) = self.handle {
+                    self.emit(HspEvent::Volume {
+                        handle,
+                        speaker: gain,
+                        microphone: self.peer_microphone_gain,
+                    });
+                }
+            }
+            AtCommand::MicrophoneGain { gain, command } => {
+                self.peer_microphone_gain = gain;
+                if command {
+                    let _ = self.queue_at(b"OK\r");
+                }
+                if let Some(handle) = self.handle {
+                    self.emit(HspEvent::Volume {
+                        handle,
+                        speaker: self.peer_speaker_gain,
+                        microphone: gain,
+                    });
+                }
+            }
+            AtCommand::Invalid => {
+                self.protocol_errors = self.protocol_errors.saturating_add(1);
+                let _ = self.queue_at(b"ERROR\r");
+            }
+            AtCommand::Overflow => {
+                self.protocol_errors = self.protocol_errors.saturating_add(1);
+            }
+            AtCommand::Ok | AtCommand::Error | AtCommand::Unknown => {}
+        }
+        self.flush_at();
+    }
+
+    fn queue_at(&mut self, bytes: &[u8]) -> Result<(), Error> {
+        self.at_tx.push_slice(bytes).map_err(|_| Error::NoResources)
+    }
+
+    fn flush_at(&mut self) {
+        let Some(dlci) = self.dlci else {
+            return;
+        };
+        loop {
+            let slice = self.at_tx.as_slice();
+            if slice.is_empty() {
+                break;
+            }
+            let len = slice.len();
+            match self.rfcomm.send(dlci, slice) {
+                Ok(()) => self.at_tx.remove_prefix(len),
+                Err(_) => break,
+            }
+        }
+    }
+
+    // ---- Audio ---------------------------------------------------------
+
+    fn start_audio(&mut self) -> Result<(), Error> {
+        if !self.is_connected() {
+            return Err(Error::UnexpectedState);
+        }
+        let Some(handle) = self.handle else {
+            return Err(Error::UnexpectedState);
+        };
+        if self.sco_handle.is_some() || self.sco_pending {
+            return Ok(());
+        }
+        self.sco_pending = true;
+        self.push_control(ControlAction::Setup {
+            handle,
+            params: self.config.sco,
+        })
+    }
+
+    fn stop_audio(&mut self) -> Result<(), Error> {
+        if let Some(handle) = self.sco_handle.take() {
+            self.next_audio = None;
+            self.sco_pending = false;
+            self.push_control(ControlAction::Disconnect { handle })?;
+            if let Some(acl) = self.handle {
+                self.emit(HspEvent::AudioDisconnected { handle: acl });
+            }
+        }
+        Ok(())
+    }
+
+    fn on_sco_request(&mut self, addr: BdAddr, link_type: ScoLinkType) -> Result<(), Error> {
+        let Some(handle) = self.handle else {
+            return Ok(());
+        };
+        if self.addr.is_some() && self.addr != Some(addr) {
+            return Ok(());
+        }
+        if !self.config.accept_sco || self.sco_handle.is_some() || self.sco_pending {
+            return self.push_control(ControlAction::Reject {
+                handle,
+                reason: Status::CONNECTION_REJECTED_LIMITED_RESOURCES,
+            });
+        }
+        let mut params = self.config.sco;
+        params.link_type = link_type;
+        self.sco_pending = true;
+        self.push_control(ControlAction::Accept { handle, params })
+    }
+
+    fn on_sco_connected(
+        &mut self,
+        handle: ConnHandle,
+        acl_handle: ConnHandle,
+        addr: BdAddr,
+        _link_type: ScoLinkType,
+    ) {
+        if self.sco_handle.is_some() || self.handle != Some(acl_handle) {
+            return;
+        }
+        if self.addr.is_some() && self.addr != Some(addr) {
+            return;
+        }
+        self.sco_handle = Some(handle);
+        self.sco_pending = false;
+        self.next_audio = Some(self.now);
+        self.tx_underrun_reported = false;
+        self.rx_underrun_reported = false;
+        self.state = HspState::Audio;
+        self.emit(HspEvent::AudioConnected { handle: acl_handle });
+    }
+
+    fn on_sco_failed(&mut self, addr: BdAddr, status: Status) {
+        if self.addr.is_some() && self.addr != Some(addr) {
+            return;
+        }
+        self.sco_pending = false;
+        self.emit(HspEvent::Error(Error::Status(status)));
+    }
+
+    fn on_sco_disconnected(&mut self, handle: ConnHandle, _reason: Status) {
+        if self.sco_handle != Some(handle) {
+            return;
+        }
+        self.sco_handle = None;
+        self.next_audio = None;
+        self.sco_pending = false;
+        if self.state == HspState::Audio {
+            self.state = HspState::Connected;
+        }
+        if let Some(acl) = self.handle {
+            self.emit(HspEvent::AudioDisconnected { handle: acl });
+        }
+    }
+
+    fn on_sco_data(&mut self, handle: ConnHandle, packet_status: u8, data: &[u8]) {
+        if self.sco_handle != Some(handle) || packet_status != 0 {
+            return;
+        }
+        let mut dropped = 0;
+        for &byte in data {
+            if self.rx_pcm.push(byte).is_err() {
+                dropped += 1;
+            }
+        }
+        self.rx_underrun_reported = false;
+        if dropped > 0 {
+            if let Some(acl) = self.handle {
+                self.emit(HspEvent::PcmOverrun {
+                    handle: acl,
+                    frames: dropped,
+                });
+            }
+        }
+    }
+
+    fn audio_due(&self) -> bool {
+        if self.sco_handle.is_none() {
+            return false;
+        }
+        let Some(deadline) = self.next_audio else {
+            return false;
+        };
+        Instant::reached(self.now, deadline)
+    }
+
+    fn take_audio(&mut self) -> Option<HspAction<'_>> {
+        let handle = self.sco_handle?;
+        let packet_len = usize::from(self.config.sco_packet_len)
+            .min(SCO_PACKET)
+            .max(1);
+
+        if self.tx_pcm.is_empty() {
+            self.note_audio_underrun();
+            return None;
+        }
+
+        let len = packet_len.min(self.tx_pcm.len());
+        self.tx_pcm.copy_prefix(&mut self.tx_scratch[..len]);
+        self.tx_pcm.remove_prefix(len);
+        self.advance_audio(len);
+        Some(HspAction::SendSco {
+            handle,
+            data: &self.tx_scratch[..len],
+        })
+    }
+
+    fn note_audio_underrun(&mut self) {
+        let packet_len = usize::from(self.config.sco_packet_len)
+            .min(SCO_PACKET)
+            .max(1);
+        if !self.tx_underrun_reported {
+            self.tx_underrun_reported = true;
+            if let Some(handle) = self.handle {
+                self.emit(HspEvent::PcmUnderrun {
+                    handle,
+                    frames: packet_len,
+                });
+            }
+        }
+        self.advance_audio(packet_len);
+    }
+
+    fn advance_audio(&mut self, samples: usize) {
+        let micros = (samples as u64).saturating_mul(1_000_000) / PCM_SAMPLE_RATE;
+        self.next_audio = Some(self.now.wrapping_add(Duration::from_micros(micros.max(1))));
+    }
+
+    // ---- Events --------------------------------------------------------
+
+    fn emit(&mut self, event: HspEvent) {
+        if self.events.push_back(event).is_err() {
+            self.events_dropped = self.events_dropped.saturating_add(1);
+        }
+    }
+
+    fn push_control(&mut self, action: ControlAction) -> Result<(), Error> {
+        self.control
+            .push_back(action)
+            .map_err(|_| Error::NoResources)
+    }
+}
+
+fn format_ckpd(duration: u8, out: &mut [u8; 16]) -> usize {
+    const PREFIX: &[u8] = b"AT+CKPD=";
+    out[..PREFIX.len()].copy_from_slice(PREFIX);
+    let mut offset = PREFIX.len();
+    offset += write_decimal(duration, &mut out[offset..]);
+    out[offset] = b'\r';
+    offset + 1
+}
+
+fn format_gain(prefix: &[u8], gain: u8, out: &mut [u8; 16]) -> usize {
+    out[..prefix.len()].copy_from_slice(prefix);
+    let mut offset = prefix.len();
+    offset += write_decimal(gain, &mut out[offset..]);
+    out[offset] = b'\r';
+    offset + 1
+}
+
+fn write_decimal(value: u8, out: &mut [u8]) -> usize {
+    if value >= 100 {
+        out[0] = b'0' + value / 100;
+        out[1] = b'0' + (value / 10) % 10;
+        out[2] = b'0' + value % 10;
+        3
+    } else if value >= 10 {
+        out[0] = b'0' + value / 10;
+        out[1] = b'0' + value % 10;
+        2
+    } else {
+        out[0] = b'0' + value;
+        1
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_ckpd_and_gain_lines() {
+        let mut buffer = [0u8; 16];
+        let len = format_ckpd(200, &mut buffer);
+        assert_eq!(&buffer[..len], b"AT+CKPD=200\r");
+
+        let len = format_gain(b"AT+VGS=", 9, &mut buffer);
+        assert_eq!(&buffer[..len], b"AT+VGS=9\r");
+
+        let len = format_gain(b"+VGM=", 15, &mut buffer);
+        assert_eq!(&buffer[..len], b"+VGM=15\r");
+    }
+
+    #[test]
+    fn writes_decimal_values_without_padding() {
+        let mut buffer = [0u8; 3];
+        assert_eq!(write_decimal(0, &mut buffer), 1);
+        assert_eq!(&buffer[..1], b"0");
+        assert_eq!(write_decimal(10, &mut buffer), 2);
+        assert_eq!(&buffer[..2], b"10");
+        assert_eq!(write_decimal(255, &mut buffer), 3);
+        assert_eq!(&buffer[..3], b"255");
+    }
+}

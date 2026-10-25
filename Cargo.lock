@@ -29,6 +29,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "bt-classic-hfp"
+version = "0.1.0"
+dependencies = [
+ "bt-classic-core",
+ "bt-classic-rfcomm",
+ "bt-classic-test-vectors",
+ "defmt",
+ "heapless",
+]
+
+[[package]]
 name = "bt-classic-rfcomm"
 version = "0.1.0"
 dependencies = [
@@ -56,6 +67,7 @@ version = "0.1.0"
 dependencies = [
  "bt-classic-a2dp",
  "bt-classic-core",
+ "bt-classic-hfp",
  "bt-classic-rfcomm",
  "bt-classic-sbc",
  "bt-classic-test-vectors",

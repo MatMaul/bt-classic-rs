@@ -1,0 +1,26 @@
+[package]
+name = "bt-classic-hfp"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Sans-IO HSP/HFP profiles for Bluetooth Classic, built on RFCOMM and SCO"
+license = "MIT OR Apache-2.0"
+keywords = ["bluetooth", "hsp", "hfp", "rfcomm", "no-std"]
+categories = ["embedded", "network-programming", "no-std"]
+
+[dependencies]
+bt-classic-core = { path = "../bt-classic-core" }
+bt-classic-rfcomm = { path = "../bt-classic-rfcomm" }
+heapless = "0.9"
+defmt = { version = "1", optional = true }
+
+[dev-dependencies]
+bt-classic-test-vectors = { path = "../bt-classic-test-vectors" }
+
+[features]
+default = []
+defmt = ["dep:defmt", "bt-classic-core/defmt", "bt-classic-rfcomm/defmt"]
+std = []
+
+[lints.rust]
+unsafe_code = "deny"

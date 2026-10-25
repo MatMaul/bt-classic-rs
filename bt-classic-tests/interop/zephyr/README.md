@@ -39,8 +39,8 @@ its configuration from environment variables:
 
 | Variable | Meaning |
 |---|---|
-| `BT_ZEPHYR_ROLE` | `sink` or `source` |
-| `BT_ZEPHYR_SCENARIO` | `stream`, `lifecycle`, `direct-connect`, `acceptor`, `signaling`, `inject`, `source-lifecycle`, `source-reconfigure`, `source-abort`, `multi-endpoint` |
+| `BT_ZEPHYR_ROLE` | `sink`, `source`, `rfcomm-server`, `rfcomm-client`, `hsp-ag`, or `hsp-hs` |
+| `BT_ZEPHYR_SCENARIO` | `stream`, `lifecycle`, `direct-connect`, `acceptor`, `signaling`, `inject`, `source-lifecycle`, `source-reconfigure`, `source-abort`, `multi-endpoint`, `rfcomm-exchange`, or `hsp-session` |
 | `BT_ZEPHYR_RUST_ADDRESS` | Rust-side controller address |
 | `BT_ZEPHYR_PEER_ADDRESS` | expected local controller address |
 | `BT_ZEPHYR_PACKETS` | target RTP packet count |
@@ -88,6 +88,21 @@ supervisor terminates it.
   SBC sink.
 - `sink` + `signaling`: stay passive for raw AVDTP transactions and rejection
   tests.
+- `rfcomm-server` / `rfcomm-client`: exercise the RFCOMM multiplexer and DLC in
+  both roles with a deterministic echo payload.
+- `hsp-ag` / `hsp-hs`: exercise the Headset Profile in both roles. Zephyr has no
+  HSP profile, so the application implements the AT state machine over
+  Zephyr's RFCOMM and SDP layers and uses the host's internal SCO channel API
+  to create or accept the audio link. The host does not carry SCO payload
+  packets in this configuration, so the peer reports the audio link without
+  PCM telemetry.
+
+## Internal SCO API
+
+The HSP roles include `sco_internal.h` from the pinned Zephyr host. The build
+adds `${ZEPHYR_BASE}/subsys/bluetooth/host/classic` to the include path. This is
+the same internal API the in-tree HFP profiles use to create and accept SCO
+links; re-check it when moving the Zephyr pin.
 
 ## Security
 

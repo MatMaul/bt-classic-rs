@@ -65,6 +65,15 @@
 //! our client connects to a Bumble server, and our server accepts a Bumble
 //! client. Both tests exchange [`support::rfcomm::EXCHANGE_BYTES`] in each
 //! direction, check the echo, and close the DLC and multiplexer.
+//!
+//! ## HSP coverage
+//!
+//! `bumble_peer.py` implements both HSP roles on top of Bumble's RFCOMM and
+//! SDP implementations and Bumble's virtual SCO link. Our Headset connects to
+//! a Bumble Audio Gateway (SDP discovery, RING, AT commands, and audio), and
+//! our Audio Gateway accepts a Bumble Headset. Bumble is the only peer that can
+//! exchange SCO payload bytes over the harness link, so both tests additionally
+//! check the deterministic PCM sequence in both directions.
 
 #![cfg(unix)]
 
@@ -152,6 +161,28 @@ fn our_rfcomm_client_exchanges_data_with_a_bumble_server() {
 fn our_rfcomm_server_exchanges_data_with_a_bumble_client() {
     support::rfcomm::server_exchanges_data_with_a_peer_client()
         .expect("RFCOMM server interop with Bumble");
+}
+
+// ---------------------------------------------------------------------------
+// HSP coverage
+// ---------------------------------------------------------------------------
+//
+// Bumble is the PCM-capable HSP peer: the shared harness exchanges the
+// deterministic SCO payload in both directions in addition to the service-level
+// and audio-link checks.
+
+#[test]
+#[ignore = "requires Python and a pinned Bumble install; see bt-classic-tests/scripts/install-interop-bumble.sh"]
+fn our_headset_connects_to_a_bumble_audio_gateway() {
+    support::hsp::headset_connects_to_a_peer_audio_gateway(support::hsp::HspCapabilities::FULL)
+        .expect("HSP headset interop with Bumble");
+}
+
+#[test]
+#[ignore = "requires Python and a pinned Bumble install; see bt-classic-tests/scripts/install-interop-bumble.sh"]
+fn our_audio_gateway_accepts_a_bumble_headset() {
+    support::hsp::audio_gateway_accepts_a_peer_headset(support::hsp::HspCapabilities::FULL)
+        .expect("HSP Audio Gateway interop with Bumble");
 }
 
 #[test]

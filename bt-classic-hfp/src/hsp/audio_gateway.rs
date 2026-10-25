@@ -1,0 +1,67 @@
+//! The HSP Audio Gateway facade.
+
+use bt_classic_core::Instant;
+
+use super::session::Engine;
+use super::{DEFAULT_MAX_EVENTS, DEFAULT_PCM_SAMPLES, DEFAULT_SCO_PACKET, HspConfig, HspRole};
+use crate::error::Error;
+
+/// A sans-IO HSP Audio Gateway.
+///
+/// `PCM_SAMPLES` is the capacity of each PCM ring, `SCO_PACKET` is the largest
+/// audio packet the facade can return, and `EVENTS` bounds the event queue.
+pub struct HspAudioGateway<
+    const PCM_SAMPLES: usize = DEFAULT_PCM_SAMPLES,
+    const SCO_PACKET: usize = DEFAULT_SCO_PACKET,
+    const EVENTS: usize = DEFAULT_MAX_EVENTS,
+> {
+    pub(super) engine: Engine<PCM_SAMPLES, SCO_PACKET, EVENTS>,
+}
+
+/// The default Audio Gateway capacities.
+pub type DefaultHspAudioGateway =
+    HspAudioGateway<DEFAULT_PCM_SAMPLES, DEFAULT_SCO_PACKET, DEFAULT_MAX_EVENTS>;
+
+impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
+    HspAudioGateway<PCM_SAMPLES, SCO_PACKET, EVENTS>
+{
+    /// Creates an Audio Gateway.
+    pub fn new(config: HspConfig) -> Result<Self, Error> {
+        Ok(Self {
+            engine: Engine::new(HspRole::AudioGateway, config)?,
+        })
+    }
+
+    /// Starts listening on the configured RFCOMM server channel.
+    ///
+    /// The session binds to the ACL handle when it becomes known through
+    /// [`HspInput::Connected`](super::HspInput::Connected).
+    pub fn listen(&mut self, now: Instant) -> Result<(), Error> {
+        self.engine.listen(now)
+    }
+
+    /// Sends `RING` to the headset.
+    pub fn ring(&mut self, now: Instant) -> Result<(), Error> {
+        self.engine.ring(now)
+    }
+
+    /// Answers a call by setting up SCO audio.
+    pub fn answer(&mut self, now: Instant) -> Result<(), Error> {
+        self.engine.answer(now)
+    }
+
+    /// Hangs up by tearing down SCO audio.
+    pub fn hang_up(&mut self, now: Instant) -> Result<(), Error> {
+        self.engine.hang_up(now)
+    }
+
+    /// Sends `+VGS=<gain>`.
+    pub fn set_speaker_gain(&mut self, now: Instant, gain: u8) -> Result<(), Error> {
+        self.engine.set_speaker_gain(now, gain)
+    }
+
+    /// Sends `+VGM=<gain>`.
+    pub fn set_microphone_gain(&mut self, now: Instant, gain: u8) -> Result<(), Error> {
+        self.engine.set_microphone_gain(now, gain)
+    }
+}

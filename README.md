@@ -3,7 +3,7 @@
 A `no_std`, allocation-free-by-default, sans-IO host protocol core for Bluetooth
 Classic (BR/EDR).
 
-The workspace currently contains six crates:
+The workspace currently contains seven crates:
 
 - [`bt-classic-core`](bt-classic-core/) — the protocol core.
 - [`bt-classic-a2dp`](bt-classic-a2dp/) — the sans-IO A2DP profile crate:
@@ -17,6 +17,10 @@ The workspace currently contains six crates:
   multiplexer: frame and MCC coding, DLC state machines, parameter and port
   negotiation, modem status, credit-based flow control, timers, and RFCOMM SDP
   server-channel helpers.
+- [`bt-classic-hfp`](bt-classic-hfp/) — the sans-IO HSP 1.2 profile:
+  `HspHeadset`/`HspAudioGateway` facades, the bounded AT command engine, HSP SDP
+  records, link security gating, and 8 kHz PCM rings over SCO audio. HFP is
+  planned in the same crate.
 - [`bt-classic-tests`](bt-classic-tests/) — integration tests and the scripted fake
   HCI controller. This crate is not published.
 - [`bt-classic-test-vectors`](bt-classic-test-vectors/) — the embedded,
@@ -25,7 +29,6 @@ The workspace currently contains six crates:
 
 Planned profile crates:
 
-- `bt-classic-hfp` — HFP and HSP facades, AT engine, and mSBC.
 - `bt-classic-obex` — OBEX/GOEP and BIP Image Pull for cover art.
 - `bt-classic-avrcp` — AVCTP and AVRCP through version 1.6, including cover art.
 - `bt-classic-hid` — HID Profile (HIDP) host/device over L2CAP.
@@ -155,12 +158,16 @@ Implemented:
   machines, PN/RPN/RLS/MSC/FCON/FCOFF/TEST/NSC handling, credit-based flow
   control, bounded per-DLC buffers, retry timers, and RFCOMM SDP server-channel
   helpers.
+- **HSP** — HSP 1.2 Headset/Audio Gateway facades, SDP discovery, the bounded
+  `AT+CKPD`/`AT+VGS`/`AT+VGM`/`RING` engine, security gating, 8 kHz PCM rings,
+  SCO setup/teardown, and HSP SDP record macros.
 - **Testing** — fake HCI controller, two-stack simulation, an independent
-  golden-vector corpus, and live Bumble/BTstack A2DP interoperability.
+  golden-vector corpus, and live A2DP, RFCOMM, and HSP interoperability against
+  Bumble, BTstack, and Zephyr.
 
 Planned:
 
-- HSP and HFP.
+- HFP.
 - AVCTP and AVRCP through version 1.6, including cover art over OBEX/BIP.
 - HID host/device (keyboards, mice, gamepads, and other HIDP devices).
 - Dynamic SDP record registration (static multi-profile composition is
@@ -187,12 +194,14 @@ cargo test -p bt-classic-tests --test golden_hci --test golden_eir
 cargo test -p bt-classic-tests --test profile_infrastructure
 cargo test -p bt-classic-tests --test stack_sco
 cargo test -p bt-classic-tests --test golden_rfcomm --test stack_rfcomm
+cargo test -p bt-classic-tests --test stack_hsp
 cargo test -p bt-classic-tests --test golden_avdtp --test stack_avdtp --test golden_sbc
 cargo test -p bt-classic-tests --test golden_a2dp --test stack_a2dp
 cargo test -p bt-classic-sbc --all-targets
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo build -p bt-classic-core --target riscv32imac-unknown-none-elf --no-default-features
 cargo build -p bt-classic-rfcomm --target riscv32imac-unknown-none-elf --no-default-features
+cargo build -p bt-classic-hfp --target riscv32imac-unknown-none-elf --no-default-features
 ```
 
 Live interoperability tests are ignored by default. See

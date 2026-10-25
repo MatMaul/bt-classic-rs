@@ -55,6 +55,16 @@
 //! bit 2, and bit 3, and accepts the Extended Flow Specification option that
 //! bit 3 implies. This is what lets BTstack accept our mandatory-ERTM channel.
 //!
+//! ## HSP coverage
+//!
+//! BTstack's built-in HSP Audio Gateway and Headset are driven in both
+//! directions: our Headset discovers and connects to a BTstack Audio Gateway,
+//! and our Audio Gateway accepts a BTstack Headset. BTstack's HSP Audio Gateway
+//! record does not advertise `RemoteAudioVolumeControl`, so the Headset test
+//! expects no volume-control capability from that peer. BTstack's HSP stack
+//! exposes the SCO link state but not SCO payload bytes, so these tests assert
+//! the audio link's control plane and let Bumble cover PCM telemetry.
+//!
 //! ## Reverse-direction coverage
 //!
 //! The reverse direction uses BTstack's passive A2DP source (the acceptor
@@ -169,6 +179,33 @@ suite_tests! {
     our_ertm_channel_exchanges_data => ertm_channel_exchanges_data,
     our_ertm_channel_retransmits => ertm_channel_retransmits,
     our_ertm_channel_accepts_retransmissions => ertm_channel_accepts_retransmissions,
+}
+
+// ---------------------------------------------------------------------------
+// HSP coverage
+// ---------------------------------------------------------------------------
+//
+// BTstack's built-in HSP Audio Gateway and Headset are driven in both
+// directions. BTstack does not expose SCO payload bytes through its HSP
+// helpers, so these tests assert the audio link's control plane.
+
+const BTSTACK_HSP: support::hsp::HspCapabilities = support::hsp::HspCapabilities {
+    peer_volume_control: false,
+    audio_data: false,
+};
+
+#[test]
+#[ignore = "requires a built BTstack peer; see bt-classic-tests/scripts/build-interop-btstack.sh"]
+fn our_headset_connects_to_a_btstack_audio_gateway() {
+    support::hsp::headset_connects_to_a_peer_audio_gateway(BTSTACK_HSP)
+        .expect("HSP headset interop with BTstack");
+}
+
+#[test]
+#[ignore = "requires a built BTstack peer; see bt-classic-tests/scripts/build-interop-btstack.sh"]
+fn our_audio_gateway_accepts_a_btstack_headset() {
+    support::hsp::audio_gateway_accepts_a_peer_headset(BTSTACK_HSP)
+        .expect("HSP Audio Gateway interop with BTstack");
 }
 
 // ---------------------------------------------------------------------------

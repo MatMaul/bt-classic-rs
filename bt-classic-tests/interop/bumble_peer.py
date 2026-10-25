@@ -135,10 +135,23 @@ RFCOMM_MAX_FRAME_SIZE = 127
 RFCOMM_INITIAL_CREDITS = 7
 RFCOMM_CHUNK_BYTES = 64
 
+# HSP interoperability parameters. The Rust harness uses the same server
+# channel, packet count, and PCM byte sequence.
+HSP_SERVER_CHANNEL = 3
+HSP_AUDIO_SAMPLES = 60
+HSP_PROFILE_UUID = core.UUID.from_16_bits(0x1108, 'Headset')
+HSP_AUDIO_GATEWAY_UUID = core.UUID.from_16_bits(0x1112, 'HeadsetAudioGateway')
+HSP_VERSION = 0x0102
+
 
 def rfcomm_payload(length: int) -> bytes:
     """Returns the deterministic payload both RFCOMM sides exchange."""
     return bytes(index & 0xFF for index in range(length))
+
+
+def hsp_audio_payload(length: int) -> bytes:
+    """Returns the deterministic PCM bytes both HSP sides exchange."""
+    return bytes((index * 3) & 0xFF for index in range(length))
 
 
 # -----------------------------------------------------------------------------
@@ -241,7 +254,73 @@ def configured_codec(endpoint) -> str:
 # -----------------------------------------------------------------------------
 # Helpers
 # -----------------------------------------------------------------------------
+def hsp_sdp_record(role: str):
+    """Builds the HSP Headset or Audio Gateway service record."""
+    handle = 0x00010003
+    is_ag = role == "hsp-ag"
+    service_class = HSP_AUDIO_GATEWAY_UUID if is_ag else HSP_PROFILE_UUID
+    return [
+        sdp.ServiceAttribute(
+            sdp.SDP_SERVICE_RECORD_HANDLE_ATTRIBUTE_ID,
+            sdp.DataElement.unsigned_integer_32(handle),
+        ),
+        sdp.ServiceAttribute(
+            sdp.SDP_BROWSE_GROUP_LIST_ATTRIBUTE_ID,
+            sdp.DataElement.sequence(
+                [sdp.DataElement.uuid(sdp.SDP_PUBLIC_BROWSE_ROOT)]
+            ),
+        ),
+        sdp.ServiceAttribute(
+            sdp.SDP_SERVICE_CLASS_ID_LIST_ATTRIBUTE_ID,
+            sdp.DataElement.sequence([sdp.DataElement.uuid(service_class)]),
+        ),
+        sdp.ServiceAttribute(
+            sdp.SDP_PROTOCOL_DESCRIPTOR_LIST_ATTRIBUTE_ID,
+            sdp.DataElement.sequence(
+                [
+                    sdp.DataElement.sequence(
+                        [
+                            sdp.DataElement.uuid(core.BT_L2CAP_PROTOCOL_ID),
+                            sdp.DataElement.unsigned_integer_16(0x0003),
+                        ]
+                    ),
+                    sdp.DataElement.sequence(
+                        [
+                            sdp.DataElement.uuid(core.BT_RFCOMM_PROTOCOL_ID),
+                            sdp.DataElement.unsigned_integer_8(HSP_SERVER_CHANNEL),
+                        ]
+                    ),
+                ]
+            ),
+        ),
+        sdp.ServiceAttribute(
+            sdp.SDP_BLUETOOTH_PROFILE_DESCRIPTOR_LIST_ATTRIBUTE_ID,
+            sdp.DataElement.sequence(
+                [
+                    sdp.DataElement.sequence(
+                        [
+                            sdp.DataElement.uuid(HSP_PROFILE_UUID),
+                            sdp.DataElement.unsigned_integer_16(HSP_VERSION),
+                        ]
+                    )
+                ]
+            ),
+        ),
+        sdp.ServiceAttribute(
+            0x0302, sdp.DataElement.boolean(True)
+        ),
+        sdp.ServiceAttribute(
+            0x0100,  # ServiceName (base language offset zero)
+            sdp.DataElement.text_string(
+                b'Headset Audio Gateway' if is_ag else b'Headset'
+            ),
+        ),
+    ]
+
+
 def sdp_records(role: str):
+    if role in ("hsp-ag", "hsp-hs"):
+        return {0x00010003: hsp_sdp_record(role)}
     handle = 0x00010001
     if role == "sink":
         return {handle: make_audio_sink_service_sdp_records(handle)}
@@ -703,6 +782,336 @@ def run_rfcomm(peer_device: Device, args, result: Result):
     return state, task
 
 
+async def hsp_find_rfcomm_channel(connection) -> int | None:
+    """Finds the Audio Gateway's RFCOMM channel via its service class.
+
+    Bumble's generic RFCOMM helper searches for the RFCOMM *protocol* UUID,
+    but SDP service search patterns match the ServiceClassIDList. Search for
+    the HSP Audio Gateway service class directly so the peer interoperates
+    with a spec-conforming SDP server.
+    """
+    async with sdp.Client(connection) as sdp_client:
+        records = await sdp_client.search_attributes(
+            uuids=[HSP_AUDIO_GATEWAY_UUID],
+            attribute_ids=[sdp.SDP_PROTOCOL_DESCRIPTOR_LIST_ATTRIBUTE_ID],
+        )
+        for attributes in records:
+            for attribute in attributes:
+                if attribute.id != sdp.SDP_PROTOCOL_DESCRIPTOR_LIST_ATTRIBUTE_ID:
+                    continue
+                for protocol in attribute.value.value:
+                    fields = protocol.value
+                    if (
+                        len(fields) >= 2
+                        and fields[0].value == core.BT_RFCOMM_PROTOCOL_ID
+                    ):
+                        return int(fields[1].value)
+    return None
+
+
+def run_hsp(peer_device: Device, args, result: Result):
+    """Runs a complete HSP session in the role selected by ``--role``.
+
+    The peer speaks the HSP AT commands directly over Bumble's RFCOMM
+    implementation and establishes or accepts the SCO link through Bumble's
+    virtual controller. ``--role hsp-ag`` waits for our Headset; ``--role
+    hsp-hs`` pages our Audio Gateway after the Rust host is ready.
+    """
+    is_ag = args.role == "hsp-ag"
+    expected = hsp_audio_payload(args.packets * HSP_AUDIO_SAMPLES)
+    state = {
+        "slc": False,
+        "ring": False,
+        "button": False,
+        "volume": False,
+        "audio": False,
+        "audio_active": False,
+        "audio_rx": 0,
+        "audio_tx": 0,
+        "audio_valid": True,
+        "answered": False,
+        "done": False,
+        "valid": True,
+        "error": "",
+        "events": [],
+    }
+    done = asyncio.Event()
+    acl_connection = {"connection": None}
+    dlc_ref = {"dlc": None}
+
+    def record(name: str) -> None:
+        state["events"].append(name)
+
+    def on_connection(connection) -> None:
+        acl_connection["connection"] = connection
+
+    peer_device.on(peer_device.EVENT_CONNECTION, on_connection)
+
+    def send_line(text: str) -> None:
+        dlc = dlc_ref["dlc"]
+        if dlc is None:
+            return
+
+        async def write() -> None:
+            try:
+                dlc.write((text + "\r").encode("ascii"))
+                await dlc.drain()
+            except Exception:  # noqa: BLE001 - teardown races are expected
+                pass
+
+        asyncio.create_task(write())
+
+    def on_sco_packet(packet: hci.HCI_SynchronousDataPacket) -> None:
+        offset = state["audio_rx"]
+        state["audio_rx"] = offset + len(packet.data)
+        if offset + len(packet.data) <= len(expected):
+            if packet.data != expected[offset : offset + len(packet.data)]:
+                state["audio_valid"] = False
+        result.set("hsp_audio_rx", state["audio_rx"])
+
+    async def send_audio(sco_link) -> None:
+        try:
+            for offset in range(0, len(expected), HSP_AUDIO_SAMPLES):
+                chunk = expected[offset : offset + HSP_AUDIO_SAMPLES]
+                peer_device.host.send_sco_sdu(sco_link.handle, chunk)
+                state["audio_tx"] += len(chunk)
+                result.set("hsp_audio_tx", state["audio_tx"])
+                await asyncio.sleep(0.0075)
+        except Exception as error:  # noqa: BLE001 - the link may close mid-burst
+            state["error"] = f"{type(error).__name__}: {error}"
+
+    def on_sco_connection(sco_link) -> None:
+        state["audio"] = True
+        state["audio_active"] = True
+        state["events"].append("audio")
+        result.set("hsp_audio", True)
+        sco_link.sink = on_sco_packet
+
+        def on_disconnection(_reason) -> None:
+            state["audio_active"] = False
+
+        sco_link.on(sco_link.EVENT_DISCONNECTION, on_disconnection)
+        asyncio.create_task(send_audio(sco_link))
+
+    peer_device.on(peer_device.EVENT_SCO_CONNECTION, on_sco_connection)
+
+    async def establish_sco() -> None:
+        connection = acl_connection["connection"]
+        if connection is None:
+            state["error"] = "no ACL connection for SCO setup"
+            return
+        try:
+            await peer_device.send_command(
+                hci.HCI_Enhanced_Setup_Synchronous_Connection_Command(
+                    connection_handle=connection.handle,
+                    transmit_bandwidth=8000,
+                    receive_bandwidth=8000,
+                    transmit_coding_format=hci.CodingFormat(
+                        codec_id=hci.CodecID.CVSD
+                    ),
+                    receive_coding_format=hci.CodingFormat(
+                        codec_id=hci.CodecID.CVSD
+                    ),
+                    transmit_codec_frame_size=HSP_AUDIO_SAMPLES,
+                    receive_codec_frame_size=HSP_AUDIO_SAMPLES,
+                    input_bandwidth=8000,
+                    output_bandwidth=8000,
+                    input_coding_format=hci.CodingFormat(
+                        codec_id=hci.CodecID.LINEAR_PCM
+                    ),
+                    output_coding_format=hci.CodingFormat(
+                        codec_id=hci.CodecID.LINEAR_PCM
+                    ),
+                    input_coded_data_size=8,
+                    output_coded_data_size=8,
+                    input_pcm_data_format=hci.PcmDataFormat.TWOS_COMPLEMENT,
+                    output_pcm_data_format=hci.PcmDataFormat.TWOS_COMPLEMENT,
+                    input_pcm_sample_payload_msb_position=0,
+                    output_pcm_sample_payload_msb_position=0,
+                    input_data_path=0,
+                    output_data_path=0,
+                    input_transport_unit_size=0,
+                    output_transport_unit_size=0,
+                    max_latency=0xFFFF,
+                    packet_type=0x0008,
+                    retransmission_effort=0xFF,
+                )
+            )
+        except Exception as error:  # noqa: BLE001 - report the exact failure
+            state["error"] = f"{type(error).__name__}: {error}"
+
+    def on_sco_request(connection, link_type) -> None:
+        del connection, link_type
+
+        async def accept() -> None:
+            try:
+                await peer_device.send_command(
+                    hci.HCI_Accept_Synchronous_Connection_Request_Command(
+                        bd_addr=hci.Address(
+                            args.rust_address, hci.Address.PUBLIC_DEVICE_ADDRESS
+                        ),
+                        transmit_bandwidth=8000,
+                        receive_bandwidth=8000,
+                        max_latency=0xFFFF,
+                        voice_setting=0x0060,
+                        retransmission_effort=0xFF,
+                        packet_type=0x0004,
+                    )
+                )
+            except Exception as error:  # noqa: BLE001
+                state["error"] = f"{type(error).__name__}: {error}"
+
+        asyncio.create_task(accept())
+
+    if not is_ag:
+        peer_device.on(peer_device.EVENT_SCO_REQUEST, on_sco_request)
+
+    def make_line_handler():
+        buffer = bytearray()
+
+        def on_line(line: str) -> None:
+            upper = line.strip().upper()
+            if not upper:
+                return
+            if is_ag:
+                if upper.startswith("AT+CKPD="):
+                    state["button"] = True
+                    result.set("hsp_button", True)
+                    record("button")
+                    send_line("OK")
+                    try:
+                        duration = int(upper[len("AT+CKPD=") :])
+                    except ValueError:
+                        duration = 0
+                    # A later AT+CKPD=200 is the Rust side's hang-up; only the
+                    # first one answers the call and creates SCO audio.
+                    if duration >= 200 and not state["answered"]:
+                        state["answered"] = True
+                        asyncio.create_task(establish_sco())
+                elif upper.startswith("AT+VGS="):
+                    state["volume"] = True
+                    result.set("hsp_volume", True)
+                    record("volume")
+                    send_line("OK")
+                elif upper.startswith("AT+VGM="):
+                    state["volume"] = True
+                    result.set("hsp_volume", True)
+                    record("volume")
+                    send_line("OK")
+                elif upper == "AT":
+                    send_line("OK")
+                return
+
+            if upper == "RING":
+                state["ring"] = True
+                result.set("hsp_ring", True)
+                record("ring")
+                send_line("AT+CKPD=200")
+                state["button"] = True
+                result.set("hsp_button", True)
+                record("button")
+            elif upper.startswith("+VGS=") or upper.startswith("+VGM="):
+                state["volume"] = True
+                result.set("hsp_volume", True)
+                record("volume")
+
+        def feed(data: bytes) -> None:
+            buffer.extend(data)
+            while True:
+                positions = [
+                    index for index in (buffer.find(b"\r"), buffer.find(b"\n")) if index >= 0
+                ]
+                if not positions:
+                    return
+                index = min(positions)
+                line = bytes(buffer[:index]).decode("ascii", "replace")
+                del buffer[: index + 1]
+                on_line(line)
+
+        return feed
+
+    def service_opened(dlc) -> None:
+        dlc_ref["dlc"] = dlc
+        dlc.sink = make_line_handler()
+        state["slc"] = True
+        result.set("hsp_slc", True)
+        record("slc")
+
+        def on_close() -> None:
+            record("close")
+
+            async def finish_later() -> None:
+                await asyncio.sleep(0.1)
+                state["done"] = True
+                done.set()
+
+            asyncio.create_task(finish_later())
+
+        dlc.on(dlc.EVENT_CLOSE, on_close)
+
+        if is_ag:
+            send_line("+VGS=7")
+            send_line("+VGM=7")
+            send_line("RING")
+            state["ring"] = True
+            result.set("hsp_ring", True)
+            record("ring")
+        else:
+            send_line("AT+VGS=5")
+            send_line("AT+VGM=12")
+
+    async def run() -> None:
+        try:
+            if is_ag:
+                server = rfcomm.Server(peer_device)
+                dlc_future = asyncio.get_running_loop().create_future()
+
+                def on_dlc(dlc) -> None:
+                    if not dlc_future.done():
+                        dlc_future.set_result(dlc)
+
+                server.listen(
+                    on_dlc,
+                    channel=HSP_SERVER_CHANNEL,
+                    max_frame_size=RFCOMM_MAX_FRAME_SIZE,
+                    initial_credits=RFCOMM_INITIAL_CREDITS,
+                )
+                rust_address = hci.Address(
+                    args.rust_address, hci.Address.PUBLIC_DEVICE_ADDRESS
+                )
+                asyncio.create_task(peer_device.accept(rust_address))
+                dlc = await asyncio.wait_for(dlc_future, timeout=args.duration)
+                service_opened(dlc)
+            else:
+                await wait_for_path(args.rust_ready, args.duration)
+                connection = await peer_device.connect(
+                    args.rust_address, transport=PhysicalTransport.BR_EDR
+                )
+                channel = await hsp_find_rfcomm_channel(connection)
+                if channel is None:
+                    raise RuntimeError(
+                        "the Rust Audio Gateway advertises no HSP service"
+                    )
+                client = rfcomm.Client(connection)
+                multiplexer = await client.start()
+                dlc = await multiplexer.open_dlc(
+                    channel,
+                    max_frame_size=RFCOMM_MAX_FRAME_SIZE,
+                    initial_credits=RFCOMM_INITIAL_CREDITS,
+                )
+                service_opened(dlc)
+
+            await asyncio.wait_for(done.wait(), timeout=args.duration)
+        except Exception as error:  # noqa: BLE001 - the test needs the exact failure
+            state["valid"] = False
+            state["error"] = f"{type(error).__name__}: {error}"
+            state["done"] = True
+            done.set()
+
+    task = asyncio.create_task(run())
+    return state, task
+
+
 async def run_source(peer_device: Device, args, result: Result) -> dict:
     """The peer is an A2DP source; the Rust side is a sink."""
     state = {
@@ -808,6 +1217,9 @@ async def async_main(args) -> int:
     rust_controller = controller_class(
         "rust-controller", link=link, public_address=args.rust_address
     )
+    # The Rust H4 reader expects the packet-status octet as an SCO payload
+    # prefix. Bumble's own host uses the handle flags instead.
+    rust_controller.sco_status_prefix = True
 
     peer_device = Device(
         address=args.peer_address,
@@ -838,8 +1250,12 @@ async def async_main(args) -> int:
     accept_task = None
     rfcomm_state = None
     rfcomm_task = None
+    hsp_state = None
+    hsp_task = None
     if args.role in ("rfcomm-server", "rfcomm-client"):
         rfcomm_state, rfcomm_task = run_rfcomm(peer_device, args, result)
+    elif args.role in ("hsp-ag", "hsp-hs"):
+        hsp_state, hsp_task = run_hsp(peer_device, args, result)
     elif args.role == "sink":
         sink_state, accept_task = serve_sink(peer_device, args, result)
     elif args.scenario == "acceptor":
@@ -879,6 +1295,43 @@ async def async_main(args) -> int:
                 result.set("error", rfcomm_state["error"])
             elif not rfcomm_state["done"]:
                 result.set("error", "the RFCOMM exchange did not complete")
+        elif hsp_state is not None:
+            assert hsp_task is not None
+            deadline = time.monotonic() + args.duration
+            while time.monotonic() < deadline:
+                if hsp_state["done"]:
+                    break
+                if hsp_task.done() and not hsp_task.cancelled():
+                    exception = hsp_task.exception()
+                    if exception is not None:
+                        raise exception
+                if transport.source.terminated.done():
+                    break
+                await asyncio.sleep(0.01)
+
+            result.set("hsp_slc", hsp_state["slc"])
+            result.set("hsp_ring", hsp_state["ring"])
+            result.set("hsp_button", hsp_state["button"])
+            result.set("hsp_volume", hsp_state["volume"])
+            result.set("hsp_audio", hsp_state["audio"])
+            result.set("hsp_audio_rx", hsp_state["audio_rx"])
+            result.set("hsp_audio_tx", hsp_state["audio_tx"])
+            result.set(
+                "hsp_audio_valid",
+                hsp_state["audio_valid"] and hsp_state["audio"],
+            )
+            result.set(
+                "hsp_valid",
+                hsp_state["valid"]
+                and hsp_state["slc"]
+                and hsp_state["audio"]
+                and hsp_state["done"],
+            )
+            result.set("events", ",".join(hsp_state["events"]))
+            if hsp_state["error"]:
+                result.set("error", hsp_state["error"])
+            elif not hsp_state["done"]:
+                result.set("error", "the HSP session did not complete")
         elif args.role == "sink":
             assert accept_task is not None and sink_state is not None
             await wait_for_path(args.rust_ready, args.duration)
@@ -967,6 +1420,8 @@ async def async_main(args) -> int:
             accept_task.cancel()
         if rfcomm_task is not None and not rfcomm_task.done():
             rfcomm_task.cancel()
+        if hsp_task is not None and not hsp_task.done():
+            hsp_task.cancel()
 
     return 0
 
@@ -976,7 +1431,14 @@ def parse_args(argv):
     add_common_arguments(parser)
     parser.add_argument(
         "--role",
-        choices=("sink", "source", "rfcomm-server", "rfcomm-client"),
+        choices=(
+            "sink",
+            "source",
+            "rfcomm-server",
+            "rfcomm-client",
+            "hsp-ag",
+            "hsp-hs",
+        ),
         required=True,
     )
     parser.add_argument(
@@ -990,6 +1452,7 @@ def parse_args(argv):
             "source-lifecycle",
             "acceptor",
             "rfcomm-exchange",
+            "hsp-session",
         ),
         default="stream",
     )

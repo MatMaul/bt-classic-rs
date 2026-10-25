@@ -88,10 +88,47 @@ the DLC closes. The test harness keeps pumping the HCI link while waiting for
 the peer process, which is what lets a deferred `L2CAP Disconnection Request`
 reach the peer.
 
+## HSP
+
+All three peers implement HSP in both roles. Each `interop_*.rs` file runs the
+two shared tests from `support/hsp.rs`:
+
+| Test | Bumble | BTstack | Zephyr |
+| --- | --- | --- | --- |
+| Our Headset connects to the peer Audio Gateway | yes | yes | yes |
+| Our Audio Gateway accepts the peer Headset | yes | yes | yes |
+
+Both directions exercise SDP discovery, the RFCOMM service-level connection,
+`RING`, `AT+CKPD`, `AT+VGS`/`AT+VGM`, SCO establishment, and teardown. The
+Bumble peer also transports the deterministic PCM sequence in both directions,
+so its tests validate the facade's PCM rings and pacing over a live SCO link.
+BTstack's and Zephyr's HSP integrations expose the audio link's control plane
+but not a host-side SCO payload path, so their tests assert the link state and
+leave PCM coverage to Bumble.
+
+The HSP peers use a fixed RFCOMM server channel (`3`). Our Audio Gateway also
+publishes the HSP Audio Gateway service record through SDP, which the Bumble and
+BTstack Headset implementations discover. The Zephyr Headset uses the fixed
+channel because Zephyr has no HSP profile; the peer application implements the
+AT state machine itself.
+
+Known peer differences:
+
+- BTstack's HSP Audio Gateway record does not advertise
+  `RemoteAudioVolumeControl` (attribute `0x0302`), so the Headset test expects no
+  volume-control capability from that peer.
+- BTstack's HSP parsers accept one AT line per RFCOMM packet. The shared
+  Audio Gateway test waits for the peer's answer before sending gain changes so
+  back-to-back lines cannot be coalesced into one RFCOMM frame.
+- Zephyr has no HSP profile. `main.c` drives the AT commands over Zephyr's
+  RFCOMM layer and uses the host's internal SCO channel API (the same one HFP
+  uses) to create and accept the audio link. Zephyr's host drops incoming HCI
+  SCO payload packets, so the peer reports the audio link without PCM counts.
+
 ## Bumble
 
-`bumble_peer.py` is a pure-Python A2DP source/sink and RFCOMM peer. Install it
-with:
+`bumble_peer.py` is a pure-Python A2DP source/sink, RFCOMM peer, and HSP
+Audio Gateway/Headset. Install it with:
 
 ```sh
 bt-classic-tests/scripts/install-interop-bumble.sh
@@ -107,9 +144,10 @@ BT_INTEROP_PEER="$PWD/bt-classic-tests/interop/bumble_peer.py" \
 
 ## BTstack
 
-`btstack_peer.c` is a classic-only A2DP source/sink, RFCOMM server/client, and
-raw L2CAP ERTM server built on BlueKitchen BTstack. `btstack_peer.py` runs it
-behind a PTY and bridges its H4 transport to a Bumble virtual BR/EDR controller.
+`btstack_peer.c` is a classic-only A2DP source/sink, RFCOMM server/client, HSP
+Audio Gateway/Headset, and raw L2CAP ERTM server built on BlueKitchen BTstack.
+`btstack_peer.py` runs it behind a PTY and bridges its H4 transport to a Bumble
+virtual BR/EDR controller.
 Bumble supplies only the controller/link emulation here; SDP, AVDTP, RTP, SBC,
 RFCOMM, and ERTM on the peer side are BTstack.
 
@@ -188,10 +226,12 @@ restore the older two-SEID body.
 ## Zephyr
 
 `zephyr_peer.py` runs Zephyr's BR/EDR host on the `native_sim/native/64` board
-as a normal Linux process. It connects to the harness over an HCI H4 Unix
-socket, so no root, kernel module, `/dev/vhci`, emulator, or hardware is
-required. Bumble still supplies both virtual controllers: one is served to the
-Rust stack and the other to Zephyr over `--bt-dev=<socket>`.
+as a normal Linux process. The peer application also implements the HSP AT
+state machine and uses Zephyr's internal SCO channel API in both HSP roles. It
+connects to the harness over an HCI H4 Unix socket, so no root, kernel module,
+`/dev/vhci`, emulator, or hardware is required. Bumble still supplies both
+virtual controllers: one is served to the Rust stack and the other to Zephyr
+over `--bt-dev=<socket>`.
 
 Build the pinned Zephyr app with:
 

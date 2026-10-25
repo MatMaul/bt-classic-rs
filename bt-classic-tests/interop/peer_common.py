@@ -16,13 +16,14 @@ import logging
 import os
 import pty
 import signal
+import struct
 import subprocess
 import sys
 import time
 import traceback
 from pathlib import Path
 
-from bumble import hci
+from bumble import hci, lmp
 from bumble.controller import Controller
 from bumble.transport.common import PacketParser
 
@@ -103,6 +104,15 @@ def classic_controller_class(
         inquiry_mode = 0
         default_link_policy_settings = 0
         advertise_ssp = True
+        # HSP Audio Gateway and Headset roles need the controller to advertise
+        # synchronous buffers. Bumble reports zero by default, which makes a
+        # sans-IO host believe it can never submit an SCO packet.
+        synchronous_data_packet_length = 60
+        total_num_synchronous_data_packets = 8
+        # The Rust H4 reader expects the controller-to-host packet-status octet
+        # as a payload prefix for synchronous packets. Set this only on the
+        # controller that serves the Rust stack.
+        sco_status_prefix = False
 
         def on_hci_write_page_timeout_command(
             self, command: hci.HCI_Write_Page_Timeout_Command
@@ -184,6 +194,8 @@ def classic_controller_class(
             opcodes, so the normal ``on_hci_<name>_command`` dispatch cannot
             reach them.
             """
+            if command.op_code == hci.HCI_SETUP_SYNCHRONOUS_CONNECTION_COMMAND:
+                return self._on_setup_synchronous_connection(command)
             if command.op_code == hci.HCI_HOST_NUMBER_OF_COMPLETED_PACKETS_COMMAND:
                 # Asynchronous, no Command Complete is expected.
                 return None
@@ -207,6 +219,149 @@ def classic_controller_class(
                 )
             )
             return None
+
+        def on_hci_read_buffer_size_command(
+            self, _command: hci.HCI_Read_Buffer_Size_Command
+        ) -> hci.HCI_Read_Buffer_Size_ReturnParameters:
+            return hci.HCI_Read_Buffer_Size_ReturnParameters(
+                status=hci.HCI_ErrorCode.SUCCESS,
+                hc_acl_data_packet_length=self.acl_data_packet_length,
+                hc_synchronous_data_packet_length=self.synchronous_data_packet_length,
+                hc_total_num_acl_data_packets=self.total_num_acl_data_packets,
+                hc_total_num_synchronous_data_packets=self.total_num_synchronous_data_packets,
+            )
+
+        def _on_setup_synchronous_connection(self, command: hci.HCI_Command) -> None:
+            """Emulates the legacy Setup Synchronous Connection command.
+
+            Bumble only implements the enhanced eSCO variant. BTstack and
+            Zephyr use the legacy SCO command, so map it onto an LMP SCO link
+            request and report the resulting link normally.
+            """
+            if len(command.parameters) < 2:
+                self._send_hci_command_status(
+                    hci.HCI_ErrorCode.INVALID_COMMAND_PARAMETERS_ERROR,
+                    command.op_code,
+                )
+                return None
+            handle = struct.unpack_from('<H', command.parameters, 0)[0]
+            connection = self.find_classic_connection_by_handle(handle)
+            if connection is None:
+                self._send_hci_command_status(
+                    hci.HCI_ErrorCode.UNKNOWN_CONNECTION_IDENTIFIER_ERROR,
+                    command.op_code,
+                )
+                return None
+
+            self._send_hci_command_status(
+                hci.HCI_COMMAND_STATUS_PENDING, command.op_code
+            )
+            future = self.send_lmp_packet(
+                connection.peer_address,
+                lmp.LmpScoLinkReq(
+                    sco_handle=0,
+                    timing_control_flags=0,
+                    d_sco=0,
+                    t_sco=0,
+                    sco_packet=0,
+                    air_mode=0,
+                ),
+            )
+
+            def on_response(response: asyncio.Future[int]) -> None:
+                self.on_classic_sco_connection_complete(
+                    connection.peer_address,
+                    response.result(),
+                    hci.HCI_Connection_Complete_Event.LinkType.SCO,
+                )
+
+            future.add_done_callback(on_response)
+            return None
+
+        def on_hci_accept_synchronous_connection_request_command(
+            self, command: hci.HCI_Accept_Synchronous_Connection_Request_Command
+        ) -> None:
+            """Accepts an incoming legacy SCO or enhanced eSCO link request."""
+            connection = self.classic_connections.get(command.bd_addr)
+            if connection is None:
+                self._send_hci_command_status(
+                    hci.HCI_ErrorCode.UNKNOWN_CONNECTION_IDENTIFIER_ERROR,
+                    command.op_code,
+                )
+                return None
+
+            self._send_hci_command_status(
+                hci.HCI_COMMAND_STATUS_PENDING, command.op_code
+            )
+            sco_link = self.sco_links.get(command.bd_addr)
+            link_type = (
+                sco_link.link_type
+                if sco_link is not None
+                else hci.HCI_Connection_Complete_Event.LinkType.SCO
+            )
+            if link_type == hci.HCI_Connection_Complete_Event.LinkType.ESCO:
+                self.send_lmp_packet(
+                    command.bd_addr,
+                    lmp.LmpAcceptedExt(lmp.Opcode.LMP_ESCO_LINK_REQ),
+                )
+            else:
+                self.send_lmp_packet(
+                    command.bd_addr,
+                    lmp.LmpAccepted(response_opcode=lmp.Opcode.LMP_SCO_LINK_REQ),
+                )
+            self.on_classic_sco_connection_complete(
+                command.bd_addr, hci.HCI_ErrorCode.SUCCESS, link_type
+            )
+            return None
+
+        def on_hci_packet(self, packet: hci.HCI_Packet) -> None:
+            if isinstance(packet, hci.HCI_SynchronousDataPacket):
+                self._route_synchronous_data(packet)
+                return
+            super().on_hci_packet(packet)
+
+        def _route_synchronous_data(
+            self, packet: hci.HCI_SynchronousDataPacket
+        ) -> None:
+            """Forwards an HCI SCO packet to the peer controller's host."""
+            if self.link is None:
+                return
+            if self.find_classic_sco_link_by_handle(packet.connection_handle) is None:
+                return
+            for controller in self.link.controllers:
+                if controller is self:
+                    continue
+                peer_link = controller.sco_links.get(self.public_address)
+                if peer_link is None:
+                    continue
+                controller.send_hci_packet(
+                    hci.HCI_SynchronousDataPacket(
+                        connection_handle=peer_link.handle,
+                        packet_status=packet.packet_status,
+                        data_total_length=len(packet.data),
+                        data=packet.data,
+                    )
+                )
+
+        def send_hci_packet(self, packet: hci.HCI_Packet) -> None:
+            """Sends a packet, adding the Rust H4 SCO packet-status prefix."""
+            if self.sco_status_prefix and isinstance(
+                packet, hci.HCI_SynchronousDataPacket
+            ):
+                data = (
+                    struct.pack(
+                        '<BHB',
+                        hci.HCI_SYNCHRONOUS_DATA_PACKET,
+                        packet.connection_handle,
+                        packet.data_total_length + 1,
+                    )
+                    + bytes([int(packet.packet_status)])
+                    + packet.data
+                )
+                if self.host:
+                    asyncio.get_running_loop().call_soon(self.host.on_packet, data)
+                return
+            super().send_hci_packet(packet)
 
         def on_hci_read_encryption_key_size_command(
             self, command: hci.HCI_Read_Encryption_Key_Size_Command

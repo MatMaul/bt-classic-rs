@@ -177,6 +177,32 @@ suite_tests! {
 }
 
 // ---------------------------------------------------------------------------
+// HSP coverage
+// ---------------------------------------------------------------------------
+//
+// Zephyr has no HSP profile. The peer therefore drives the HSP AT commands over
+// Zephyr's RFCOMM and SDP implementations and uses the host's internal SCO APIs
+// to establish and accept the audio link. Zephyr's host does not carry SCO
+// payload bytes in this configuration, so these tests assert the audio link's
+// control plane; Bumble is the PCM peer.
+
+#[test]
+#[ignore = "requires a built Zephyr peer; see bt-classic-tests/scripts/build-interop-zephyr.sh"]
+fn our_headset_connects_to_a_zephyr_audio_gateway() {
+    support::hsp::headset_connects_to_a_peer_audio_gateway(
+        support::hsp::HspCapabilities::CONTROL_ONLY,
+    )
+    .expect("HSP headset interop with Zephyr");
+}
+
+#[test]
+#[ignore = "requires a built Zephyr peer; see bt-classic-tests/scripts/build-interop-zephyr.sh"]
+fn our_audio_gateway_accepts_a_zephyr_headset() {
+    support::hsp::audio_gateway_accepts_a_peer_headset(support::hsp::HspCapabilities::CONTROL_ONLY)
+        .expect("HSP Audio Gateway interop with Zephyr");
+}
+
+// ---------------------------------------------------------------------------
 // RFCOMM coverage
 // ---------------------------------------------------------------------------
 //

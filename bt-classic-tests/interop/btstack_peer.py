@@ -107,7 +107,7 @@ async def async_main(args) -> int:
         "--duration",
         str(max(1, int(args.duration))),
     ]
-    if args.role in ("source", "rfcomm-client"):
+    if args.role in ("source", "rfcomm-client", "hsp-hs"):
         command.extend(["--start", c_start_path])
     if args.encrypt:
         command.append("--encrypt")
@@ -128,7 +128,7 @@ async def async_main(args) -> int:
         write_marker(args.ready)
 
         await wait_for_path(args.rust_ready, args.duration, child)
-        if args.role in ("source", "rfcomm-client"):
+        if args.role in ("source", "rfcomm-client", "hsp-hs"):
             with open(c_start_path, "w", encoding="utf-8") as start:
                 start.write("start\n")
 
@@ -201,7 +201,15 @@ def parse_args(argv):
     add_common_arguments(parser)
     parser.add_argument(
         "--role",
-        choices=("sink", "source", "ertm", "rfcomm-server", "rfcomm-client"),
+        choices=(
+            "sink",
+            "source",
+            "ertm",
+            "rfcomm-server",
+            "rfcomm-client",
+            "hsp-ag",
+            "hsp-hs",
+        ),
         required=True,
     )
     parser.add_argument(
@@ -217,6 +225,7 @@ def parse_args(argv):
             "source-abort",
             "multi-endpoint",
             "rfcomm-exchange",
+            "hsp-session",
         ),
         default="stream",
     )

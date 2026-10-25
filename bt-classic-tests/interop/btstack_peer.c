@@ -41,6 +41,8 @@ typedef enum {
     PEER_ROLE_ERTM,
     PEER_ROLE_RFCOMM_SERVER,
     PEER_ROLE_RFCOMM_CLIENT,
+    PEER_ROLE_HSP_AG,
+    PEER_ROLE_HSP_HS,
 } peer_role_t;
 
 typedef enum {
@@ -54,6 +56,7 @@ typedef enum {
     PEER_SCENARIO_SOURCE_ABORT,
     PEER_SCENARIO_MULTI_ENDPOINT,
     PEER_SCENARIO_RFCOMM_EXCHANGE,
+    PEER_SCENARIO_HSP_SESSION,
 } peer_scenario_t;
 
 static peer_role_t role;
@@ -200,6 +203,20 @@ static l2cap_ertm_config_t ertm_config = {
 #define RFCOMM_CHUNK_BYTES 64
 #define RFCOMM_MAX_PAYLOAD 1024
 
+/* ------------------------------------------------------------------------- */
+/* HSP peer                                                                  */
+/* ------------------------------------------------------------------------- */
+
+#define HSP_SERVER_CHANNEL 3
+
+static uint8_t hsp_sdp_buffer[400];
+static bool hsp_slc;
+static bool hsp_ring;
+static bool hsp_button;
+static bool hsp_volume;
+static bool hsp_audio;
+static hci_con_handle_t hsp_sco_handle = HCI_CON_HANDLE_INVALID;
+
 static uint16_t rfcomm_cid;
 static bool rfcomm_open;
 static bool rfcomm_echo_done;
@@ -240,7 +257,9 @@ static void write_result(void) {
             role == PEER_ROLE_SINK ? "sink" :
             role == PEER_ROLE_SOURCE ? "source" :
             role == PEER_ROLE_ERTM ? "ertm" :
-            role == PEER_ROLE_RFCOMM_SERVER ? "rfcomm-server" : "rfcomm-client");
+            role == PEER_ROLE_RFCOMM_SERVER ? "rfcomm-server" :
+            role == PEER_ROLE_RFCOMM_CLIENT ? "rfcomm-client" :
+            role == PEER_ROLE_HSP_AG ? "hsp-ag" : "hsp-hs");
     fprintf(output, "scenario=%s\n",
             scenario == PEER_SCENARIO_STREAM ? "stream" :
             scenario == PEER_SCENARIO_LIFECYCLE ? "lifecycle" :
@@ -251,6 +270,7 @@ static void write_result(void) {
             scenario == PEER_SCENARIO_SOURCE_RECONFIGURE ? "source-reconfigure" :
             scenario == PEER_SCENARIO_MULTI_ENDPOINT ? "multi-endpoint" :
             scenario == PEER_SCENARIO_RFCOMM_EXCHANGE ? "rfcomm-exchange" :
+            scenario == PEER_SCENARIO_HSP_SESSION ? "hsp-session" :
             "source-abort");
     fprintf(output, "configured=%s\n", configured ? "true" : "false");
     fprintf(output, "configured_codec=%s\n", configured ? "sbc" : "");
@@ -289,6 +309,17 @@ static void write_result(void) {
         fprintf(output, "rfcomm_bytes_sent=%" PRIu32 "\n", rfcomm_bytes_sent);
         fprintf(output, "rfcomm_valid=%s\n",
                 (rfcomm_valid && rfcomm_echo_done) ? "true" : "false");
+    } else if (role == PEER_ROLE_HSP_AG || role == PEER_ROLE_HSP_HS) {
+        fprintf(output, "hsp_slc=%s\n", hsp_slc ? "true" : "false");
+        fprintf(output, "hsp_ring=%s\n", hsp_ring ? "true" : "false");
+        fprintf(output, "hsp_button=%s\n", hsp_button ? "true" : "false");
+        fprintf(output, "hsp_volume=%s\n", hsp_volume ? "true" : "false");
+        fprintf(output, "hsp_audio=%s\n", hsp_audio ? "true" : "false");
+        fprintf(output, "hsp_audio_rx=0\n");
+        fprintf(output, "hsp_audio_tx=0\n");
+        fprintf(output, "hsp_audio_valid=%s\n", hsp_audio ? "true" : "false");
+        fprintf(output, "hsp_valid=%s\n",
+                (valid && hsp_slc && hsp_audio) ? "true" : "false");
     } else {
         fprintf(output, "ertm_channel_open=%s\n", ertm_channel_open ? "true" : "false");
         fprintf(output, "sdus_sent=%" PRIu32 "\n", ertm_sdus_sent);
@@ -336,6 +367,13 @@ static void deadline_handler(btstack_timer_source_t * timer) {
             rfcomm_bytes_received < rfcomm_expected_length ||
             rfcomm_bytes_sent < rfcomm_expected_length) {
             set_error("the RFCOMM exchange did not complete");
+        }
+        finish(0);
+        return;
+    }
+    if (role == PEER_ROLE_HSP_AG || role == PEER_ROLE_HSP_HS) {
+        if (!hsp_slc || !hsp_audio) {
+            set_error("the HSP session did not complete");
         }
         finish(0);
         return;
@@ -1477,6 +1515,129 @@ static void rfcomm_packet_handler(uint8_t packet_type, uint16_t channel,
     }
 }
 
+/* ------------------------------------------------------------------------- */
+/* HSP peer                                                                  */
+/* ------------------------------------------------------------------------- */
+
+static void hsp_packet_handler(uint8_t packet_type, uint16_t channel,
+                               uint8_t * packet, uint16_t size) {
+    (void) channel;
+    (void) size;
+
+    if (packet_type != HCI_EVENT_PACKET) return;
+    if (hci_event_packet_get_type(packet) != HCI_EVENT_HSP_META) return;
+
+    switch (hci_event_hsp_meta_get_subevent_code(packet)) {
+        case HSP_SUBEVENT_RFCOMM_CONNECTION_COMPLETE:
+            if (hsp_subevent_rfcomm_connection_complete_get_status(packet) != ERROR_CODE_SUCCESS) {
+                set_error("BTstack could not open the HSP RFCOMM channel");
+                break;
+            }
+            hsp_slc = true;
+            add_event("slc");
+            if (role == PEER_ROLE_HSP_AG) {
+                /* Ring the headset and push the AG's initial gains. */
+                hsp_ring = true;
+                add_event("ring");
+                hsp_ag_start_ringing();
+                hsp_ag_set_speaker_gain(7);
+                hsp_ag_set_microphone_gain(7);
+            } else {
+                /* The Rust Audio Gateway sends RING and +VGS/+VGM; report
+                 * our own gains so the AG exercises AT+VGS/AT+VGM. */
+                hsp_hs_set_speaker_gain(5);
+                hsp_hs_set_microphone_gain(12);
+            }
+            break;
+
+        case HSP_SUBEVENT_RING:
+            hsp_ring = true;
+            add_event("ring");
+            if (role == PEER_ROLE_HSP_HS) {
+                hsp_button = true;
+                add_event("button");
+                hsp_hs_send_button_press();
+            }
+            break;
+
+        case HSP_SUBEVENT_BUTTON_PRESSED:
+            hsp_button = true;
+            add_event("button");
+            if (role == PEER_ROLE_HSP_AG) {
+                if (!hsp_audio) {
+                    /* The first button press answers the call. */
+                    hsp_ag_stop_ringing();
+                    hsp_ag_establish_audio_connection();
+                } else if (hsp_sco_handle != HCI_CON_HANDLE_INVALID) {
+                    /* A later press hangs up the active call. */
+                    hsp_ag_release_audio_connection();
+                }
+            }
+            break;
+
+        case HSP_SUBEVENT_SPEAKER_GAIN_CHANGED:
+        case HSP_SUBEVENT_MICROPHONE_GAIN_CHANGED:
+            hsp_volume = true;
+            add_event("volume");
+            break;
+
+        case HSP_SUBEVENT_AUDIO_CONNECTION_COMPLETE:
+            if (hsp_subevent_audio_connection_complete_get_status(packet) != ERROR_CODE_SUCCESS) {
+                set_error("BTstack could not establish the SCO link");
+                break;
+            }
+            hsp_audio = true;
+            hsp_sco_handle =
+                hsp_subevent_audio_connection_complete_get_sco_handle(packet);
+            add_event("audio");
+            break;
+
+        case HSP_SUBEVENT_AUDIO_DISCONNECTION_COMPLETE:
+            hsp_sco_handle = HCI_CON_HANDLE_INVALID;
+            add_event("audio-close");
+            break;
+
+        case HSP_SUBEVENT_RFCOMM_DISCONNECTION_COMPLETE:
+            add_event("close");
+            schedule_finish(500);
+            break;
+
+        default:
+            break;
+    }
+}
+
+static void hsp_setup(void) {
+    l2cap_init();
+    sdp_init();
+    rfcomm_init();
+
+    memset(hsp_sdp_buffer, 0, sizeof(hsp_sdp_buffer));
+    if (role == PEER_ROLE_HSP_AG) {
+        hsp_ag_create_sdp_record(hsp_sdp_buffer, sdp_create_service_record_handle(),
+                                 HSP_SERVER_CHANNEL, "bt-classic HSP AG");
+    } else {
+        hsp_hs_create_sdp_record(hsp_sdp_buffer, sdp_create_service_record_handle(),
+                                 HSP_SERVER_CHANNEL, "bt-classic HSP HS", 1);
+    }
+    if (sdp_register_service(hsp_sdp_buffer) != ERROR_CODE_SUCCESS) {
+        set_error("BTstack could not register the HSP SDP record");
+        finish(1);
+    }
+
+    if (role == PEER_ROLE_HSP_AG) {
+        hsp_ag_init(HSP_SERVER_CHANNEL);
+        hsp_ag_register_packet_handler(&hsp_packet_handler);
+    } else {
+        hsp_hs_init(HSP_SERVER_CHANNEL);
+        hsp_hs_register_packet_handler(&hsp_packet_handler);
+    }
+
+    gap_set_local_name("bt-classic BTstack HSP peer");
+    gap_set_class_of_device(0x200404);
+    gap_connectable_control(1);
+}
+
 static void rfcomm_setup(void) {
     l2cap_init();
     sdp_init();
@@ -1511,6 +1672,10 @@ static void start_timer_handler(btstack_timer_source_t * timer) {
     if (start_path && access(start_path, F_OK) != 0) {
         btstack_run_loop_set_timer(timer, 50);
         btstack_run_loop_add_timer(timer);
+        return;
+    }
+    if (role == PEER_ROLE_HSP_HS) {
+        hsp_hs_connect(rust_addr);
         return;
     }
     if (role == PEER_ROLE_RFCOMM_CLIENT) {
@@ -1552,7 +1717,8 @@ static void hci_packet_handler(uint8_t packet_type, uint16_t channel,
                 }
             }
             service_started();
-            if (role == PEER_ROLE_SOURCE || role == PEER_ROLE_RFCOMM_CLIENT) {
+            if (role == PEER_ROLE_SOURCE || role == PEER_ROLE_RFCOMM_CLIENT ||
+                role == PEER_ROLE_HSP_HS) {
                 if (start_path) {
                     btstack_run_loop_remove_timer(&start_timer);
                     btstack_run_loop_set_timer_handler(&start_timer, &start_timer_handler);
@@ -1590,7 +1756,8 @@ static void hci_packet_handler(uint8_t packet_type, uint16_t channel,
 
 static void usage(const char * program) {
     fprintf(stderr,
-            "usage: %s --uart PATH --role sink|source|ertm|rfcomm-server|rfcomm-client "
+            "usage: %s --uart PATH "
+            "--role sink|source|ertm|rfcomm-server|rfcomm-client|hsp-ag|hsp-hs "
             "--rust-address ADDR "
             "--result PATH [--ready PATH] [--start PATH] [--scenario NAME] "
             "[--encrypt] [--packets N] [--duration SECONDS]\n",
@@ -1616,6 +1783,14 @@ static int parse_role(const char * value) {
     }
     if (strcmp(value, "rfcomm-client") == 0) {
         role = PEER_ROLE_RFCOMM_CLIENT;
+        return 1;
+    }
+    if (strcmp(value, "hsp-ag") == 0) {
+        role = PEER_ROLE_HSP_AG;
+        return 1;
+    }
+    if (strcmp(value, "hsp-hs") == 0) {
+        role = PEER_ROLE_HSP_HS;
         return 1;
     }
     return 0;
@@ -1660,6 +1835,10 @@ static int parse_scenario(const char * value) {
     }
     if (strcmp(value, "rfcomm-exchange") == 0) {
         scenario = PEER_SCENARIO_RFCOMM_EXCHANGE;
+        return 1;
+    }
+    if (strcmp(value, "hsp-session") == 0) {
+        scenario = PEER_SCENARIO_HSP_SESSION;
         return 1;
     }
     return 0;
@@ -1780,6 +1959,8 @@ int main(int argc, char ** argv) {
         source_setup();
     } else if (role == PEER_ROLE_ERTM) {
         ertm_setup();
+    } else if (role == PEER_ROLE_HSP_AG || role == PEER_ROLE_HSP_HS) {
+        hsp_setup();
     } else {
         rfcomm_setup();
     }
