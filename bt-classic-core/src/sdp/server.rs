@@ -159,6 +159,10 @@ struct Transaction {
     db_cursor: usize,
     attr_cursor: usize,
     returned: u16,
+    /// Whether this transaction is a continuation of an earlier request.
+    continued: bool,
+    /// Whether records may be split between response chunks.
+    splitting: bool,
 }
 
 impl Transaction {
@@ -174,6 +178,8 @@ impl Transaction {
             db_cursor: 0,
             attr_cursor: 0,
             returned: 0,
+            continued: false,
+            splitting: false,
         }
     }
 }
@@ -384,7 +390,7 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
             if continuation.len() != 2 {
                 return Err(SdpError::InvalidContinuationState);
             }
-            let transaction = self
+            let mut transaction = self
                 .transactions
                 .iter()
                 .find(|transaction| transaction.cid == cid)
@@ -393,6 +399,7 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
             if transaction.kind != kind || transaction.token != [continuation[0], continuation[1]] {
                 return Err(SdpError::InvalidContinuationState);
             }
+            transaction.continued = true;
             Ok(transaction)
         }
     }
@@ -551,6 +558,42 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
         mtu: usize,
         out: &mut [u8],
     ) -> Result<usize, SdpError> {
+        if !transaction.continued {
+            transaction.splitting = !whole_record_fits(records, transaction, requested_max, mtu);
+        }
+        if transaction.splitting {
+            self.write_search_attribute_response_split(
+                transaction,
+                records,
+                requested_max,
+                mtu,
+                out,
+            )
+        } else {
+            self.write_search_attribute_response_whole(
+                transaction,
+                records,
+                requested_max,
+                mtu,
+                out,
+            )
+        }
+    }
+
+    /// Writes whole attribute lists per response.
+    ///
+    /// This is the traditional SDP shape: every response carries its own outer
+    /// sequence header whose length covers exactly this chunk. Our own client
+    /// parses that form, so it is used whenever a complete record fits in the
+    /// response.
+    fn write_search_attribute_response_whole(
+        &mut self,
+        transaction: &mut Transaction,
+        records: &'static [ServiceRecord],
+        requested_max: u16,
+        mtu: usize,
+        out: &mut [u8],
+    ) -> Result<usize, SdpError> {
         let fixed = HEADER_LEN + 2 + 3;
         if mtu < fixed + 1 {
             return Err(SdpError::InsufficientResources);
@@ -618,6 +661,95 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
             out[offset + 1..offset + 3].copy_from_slice(&token);
             offset += 3;
         } else {
+            out[offset] = 0;
+            offset += 1;
+        }
+
+        out[HEADER_LEN..HEADER_LEN + 2].copy_from_slice(&list_len.to_be_bytes());
+        let parameter_length =
+            u16::try_from(offset - HEADER_LEN).map_err(|_| SdpError::InsufficientResources)?;
+        out[0] = pdu::PDU_SERVICE_SEARCH_ATTRIBUTE_RESPONSE;
+        out[3..5].copy_from_slice(&parameter_length.to_be_bytes());
+        Ok(offset)
+    }
+
+    /// Writes attribute lists incrementally, splitting a record between
+    /// responses when even one whole record does not fit.
+    ///
+    /// The first response's outer sequence length covers every record across
+    /// all continuations, and continuation responses append raw list bytes
+    /// without another outer header. This is the shape Zephyr's SDP client
+    /// reassembles.
+    fn write_search_attribute_response_split(
+        &mut self,
+        transaction: &mut Transaction,
+        records: &'static [ServiceRecord],
+        requested_max: u16,
+        mtu: usize,
+        out: &mut [u8],
+    ) -> Result<usize, SdpError> {
+        let base = HEADER_LEN + 2;
+        let first = !transaction.continued;
+        // A Service Search Attribute response starts with a single data-element
+        // sequence that spans every record. Only the first PDU carries that
+        // header; continuation PDUs append more attribute lists to it.
+        let outer_header = if first { 3 } else { 0 };
+
+        if mtu < base + outer_header + 1 {
+            return Err(SdpError::InsufficientResources);
+        }
+        let max_list_bytes = usize::from(requested_max).min(mtu - base);
+        if max_list_bytes < outer_header + 1 {
+            return Err(SdpError::InsufficientResources);
+        }
+        let hard_limit = base + max_list_bytes;
+        let payload_start = base + outer_header;
+
+        if first {
+            let total = search_attribute_payload_len(records, transaction);
+            let total = u16::try_from(total).map_err(|_| SdpError::InsufficientResources)?;
+            out[base] = 0x36; // sequence, 16-bit length
+            out[base + 1..base + 3].copy_from_slice(&total.to_be_bytes());
+        }
+
+        let start_db_cursor = transaction.db_cursor;
+        let start_attr_cursor = transaction.attr_cursor;
+
+        // Leave room for the one-byte empty continuation state. If the response
+        // turns out to need a continuation token, retry with room for its two
+        // extra bytes so the split can still be represented.
+        let mut limit = hard_limit.saturating_sub(1);
+        let (mut offset, mut more) =
+            write_search_attribute_lists(transaction, records, out, payload_start, limit)?;
+        if more && offset + 3 > hard_limit {
+            let tighter = hard_limit.saturating_sub(3);
+            if tighter < payload_start {
+                return Err(SdpError::InsufficientResources);
+            }
+            transaction.db_cursor = start_db_cursor;
+            transaction.attr_cursor = start_attr_cursor;
+            limit = tighter;
+            (offset, more) =
+                write_search_attribute_lists(transaction, records, out, payload_start, limit)?;
+        }
+        if more && offset == payload_start {
+            return Err(SdpError::InsufficientResources);
+        }
+
+        let list_len = u16::try_from(offset - base).map_err(|_| SdpError::InsufficientResources)?;
+        let token = self.commit(transaction, more);
+
+        if more {
+            if offset + 3 > hard_limit {
+                return Err(SdpError::InsufficientResources);
+            }
+            out[offset] = 2;
+            out[offset + 1..offset + 3].copy_from_slice(&token);
+            offset += 3;
+        } else {
+            if offset + 1 > hard_limit {
+                return Err(SdpError::InsufficientResources);
+            }
             out[offset] = 0;
             offset += 1;
         }
@@ -705,6 +837,37 @@ impl Iterator for SelectedAttributes<'_> {
     }
 }
 
+/// Returns whether the first matching record fits completely in one response,
+/// leaving room for the outer sequence header and a continuation token.
+fn whole_record_fits(
+    records: &[ServiceRecord],
+    transaction: &Transaction,
+    requested_max: u16,
+    mtu: usize,
+) -> bool {
+    let fixed = HEADER_LEN + 2 + 3;
+    if mtu < fixed + 1 {
+        return false;
+    }
+    let max_lists = usize::from(requested_max).min(mtu - fixed);
+    if max_lists < 3 {
+        return false;
+    }
+    let limit = (HEADER_LEN + 2 + max_lists).min(mtu.saturating_sub(3));
+    let room = limit.saturating_sub(HEADER_LEN + 2 + 3);
+
+    records
+        .iter()
+        .filter(|record| record.matches(&transaction.pattern))
+        .find_map(|record| {
+            let payload: usize = selected_attributes(record, &transaction.ranges, 0)
+                .map(|(id, value)| pdu::attribute_pair_len(id, &value))
+                .sum();
+            (payload > 0).then(|| pdu::sequence_header_len(payload) + payload)
+        })
+        .is_some_and(|record_len| record_len <= room)
+}
+
 fn next_matching_record(
     records: &[ServiceRecord],
     pattern: &[Uuid],
@@ -717,6 +880,107 @@ fn next_matching_record(
         .skip(start)
         .find(|(_, record)| record.matches(pattern) && count_selected(record, ranges, 0) > 0)
         .map(|(index, _)| index)
+}
+
+/// Returns the total encoded size of every matching record's attribute list,
+/// including the per-record sequence headers. This is the length advertised by
+/// the outer sequence header of a Service Search Attribute response.
+fn search_attribute_payload_len(records: &[ServiceRecord], transaction: &Transaction) -> usize {
+    records
+        .iter()
+        .filter(|record| record.matches(&transaction.pattern))
+        .map(|record| {
+            let payload: usize = selected_attributes(record, &transaction.ranges, 0)
+                .map(|(id, value)| pdu::attribute_pair_len(id, &value))
+                .sum();
+            if payload == 0 {
+                0
+            } else {
+                pdu::sequence_header_len(payload) + payload
+            }
+        })
+        .sum()
+}
+
+/// Writes as many complete attribute pairs as fit in `out[..limit]`, splitting
+/// a record between chunks when necessary.
+///
+/// A record's sequence header is written only when its first attribute pair
+/// follows, and its declared length covers the whole record. Continuation
+/// chunks therefore append pairs directly to the sequence advertised by the
+/// first chunk.
+fn write_search_attribute_lists(
+    transaction: &mut Transaction,
+    records: &'static [ServiceRecord],
+    out: &mut [u8],
+    start: usize,
+    limit: usize,
+) -> Result<(usize, bool), SdpError> {
+    let mut offset = start;
+    let mut index = transaction.db_cursor;
+    let mut skip = transaction.attr_cursor;
+
+    while index < records.len() {
+        let record = &records[index];
+        if !record.matches(&transaction.pattern) {
+            index += 1;
+            skip = 0;
+            continue;
+        }
+
+        let total = count_selected(record, &transaction.ranges, 0);
+        if skip > total {
+            return Err(SdpError::InvalidContinuationState);
+        }
+        if skip == total {
+            index += 1;
+            skip = 0;
+            continue;
+        }
+
+        let payload: usize = selected_attributes(record, &transaction.ranges, 0)
+            .map(|(id, value)| pdu::attribute_pair_len(id, &value))
+            .sum();
+
+        if skip == 0 {
+            let first = selected_attributes(record, &transaction.ranges, 0)
+                .next()
+                .map(|(id, value)| pdu::attribute_pair_len(id, &value))
+                .ok_or(SdpError::InvalidContinuationState)?;
+            let header = pdu::sequence_header_len(payload);
+            if offset + header + first > limit {
+                break;
+            }
+            offset += pdu::write_sequence_header(&mut out[offset..], payload, false)
+                .map_err(|_| SdpError::InsufficientResources)?;
+        }
+
+        let mut selected = selected_attributes(record, &transaction.ranges, skip);
+        let mut position = skip;
+        while position < total {
+            let (id, value) = selected.next().ok_or(SdpError::InvalidContinuationState)?;
+            let needed = pdu::attribute_pair_len(id, &value);
+            if offset + needed > limit {
+                break;
+            }
+            offset += pdu::write_attribute_pair(&mut out[offset..], id, &value)
+                .map_err(|_| SdpError::InsufficientResources)?;
+            position += 1;
+        }
+
+        if position < total {
+            transaction.db_cursor = index;
+            transaction.attr_cursor = position;
+            return Ok((offset, true));
+        }
+
+        index += 1;
+        skip = 0;
+        transaction.db_cursor = index;
+        transaction.attr_cursor = 0;
+    }
+
+    Ok((offset, false))
 }
 
 #[cfg(test)]
@@ -750,6 +1014,34 @@ mod tests {
         },
     ];
 
+    static BULK_TEXT: &[u8] = b"0123456789abcdefghij";
+    static BULK_ATTRS: &[Attribute] = &[
+        Attribute {
+            id: SERVICE_CLASS_ID_LIST,
+            value: Value::Sequence(CLASSES),
+        },
+        Attribute {
+            id: 0x0100,
+            value: Value::Text(BULK_TEXT),
+        },
+        Attribute {
+            id: 0x0101,
+            value: Value::Text(BULK_TEXT),
+        },
+        Attribute {
+            id: 0x0102,
+            value: Value::Text(BULK_TEXT),
+        },
+        Attribute {
+            id: 0x0103,
+            value: Value::Text(BULK_TEXT),
+        },
+    ];
+    static BULK_RECORDS: &[ServiceRecord] = &[ServiceRecord {
+        handle: 0x2000,
+        attributes: BULK_ATTRS,
+    }];
+
     #[test]
     fn selected_sizes_are_small() {
         let ranges = [
@@ -780,6 +1072,80 @@ mod tests {
             }
             let _ = server.handle_pdu(handle, cid, &bytes[..len], RECORDS, 672, &mut response);
         }
+    }
+
+    #[test]
+    fn search_attribute_response_splits_under_a_small_mtu() {
+        // A whole record does not fit in a 64-byte L2CAP PDU, so the server
+        // must spread it over continuation responses. Zephyr's SDP client uses
+        // exactly this MTU.
+        use crate::sdp::element::{Element, ElementType};
+
+        let pattern = [Uuid::Uuid16(0x1101)];
+        let ranges = [AttributeRange::range(0x0000, 0xffff).unwrap()];
+        let mut request = [0u8; 128];
+        let mut response = [0u8; 64];
+        let mut continuation = std::vec::Vec::new();
+        let mut assembled = std::vec::Vec::new();
+        let mut total = None;
+        let mut requests = 0;
+
+        let mut server = ServerState::<8>::new();
+        let handle = ConnHandle::new(1).unwrap();
+        let cid = crate::ChannelId::new(0x40).unwrap();
+
+        loop {
+            let request_len = pdu::encode_service_search_attribute_request(
+                &mut request,
+                1,
+                &pattern,
+                64,
+                &ranges,
+                &continuation,
+            )
+            .unwrap();
+            let len = server.handle_pdu(
+                handle,
+                cid,
+                &request[..request_len],
+                BULK_RECORDS,
+                64,
+                &mut response,
+            );
+            assert_eq!(response[0], pdu::PDU_SERVICE_SEARCH_ATTRIBUTE_RESPONSE);
+            let (_, parameters) = pdu::parse_pdu(&response[..len]).unwrap();
+            let count = usize::from(u16::from_be_bytes([parameters[0], parameters[1]]));
+            let payload_end = 2 + count;
+
+            if total.is_none() {
+                assert_eq!(parameters[2], 0x36);
+                total = Some(usize::from(u16::from_be_bytes([
+                    parameters[3],
+                    parameters[4],
+                ])));
+                assembled.extend_from_slice(&parameters[5..payload_end]);
+            } else {
+                assembled.extend_from_slice(&parameters[2..payload_end]);
+            }
+
+            let state_len = usize::from(parameters[payload_end]);
+            if state_len == 0 {
+                break;
+            }
+            continuation = parameters[payload_end + 1..payload_end + 1 + state_len].to_vec();
+            requests += 1;
+            assert!(requests < 16, "continuation never completed");
+        }
+
+        let total = total.expect("first response carries the outer sequence");
+        assert_eq!(assembled.len(), total, "reassembled record length");
+        let mut lists = Element::all(&assembled);
+        let record = lists.next().expect("one attribute list");
+        assert_eq!(record.element_type(), ElementType::Sequence);
+        assert!(lists.next().is_none());
+        let attributes = pdu::AttributeList::new(record.data());
+        let ids: std::vec::Vec<u16> = attributes.iter().map(|(id, _)| id).collect();
+        assert_eq!(ids, [0x0000, 0x0001, 0x0100, 0x0101, 0x0102, 0x0103]);
     }
 
     #[test]

@@ -139,6 +139,21 @@ pub struct A2dpSink<const PCM_SAMPLES: usize = DEFAULT_PCM_SAMPLES> {
     events_dropped: u32,
 }
 
+/// Returns whether two SBC configurations describe the same media stream.
+///
+/// The negotiated bitpool is a selected value within the peer's advertised
+/// range; SBC frames carry their own bitpool in the header and an encoder may
+/// legitimately pick another value from that range (for example when it keeps
+/// a fixed bit rate across sampling frequencies). Frequency, channel mode,
+/// block length, subband count, and allocation must still agree.
+fn same_stream_config(actual: bt_classic_sbc::Config, negotiated: bt_classic_sbc::Config) -> bool {
+    actual.frequency == negotiated.frequency
+        && actual.channel_mode == negotiated.channel_mode
+        && actual.blocks == negotiated.blocks
+        && actual.subbands == negotiated.subbands
+        && actual.allocation == negotiated.allocation
+}
+
 impl<const PCM_SAMPLES: usize> A2dpSink<PCM_SAMPLES> {
     /// Creates a sink.
     pub fn new(config: SinkConfig) -> Result<Self, Error> {
@@ -818,7 +833,7 @@ impl<const PCM_SAMPLES: usize> A2dpSink<PCM_SAMPLES> {
                 }
             };
             match decoder.decode(&remaining[..frame_len], &mut self.scratch) {
-                Ok(info) if info.config == codec.sbc => {}
+                Ok(info) if same_stream_config(info.config, codec.sbc) => {}
                 Ok(_) => {
                     self.stats.malformed = self.stats.malformed.saturating_add(1);
                     return;
@@ -1088,6 +1103,28 @@ mod tests {
         assert_eq!(sink.stats().malformed, 0, "Bumble's SBC frame must decode");
         assert_eq!(sink.stats().received, 1);
         assert!(sink.buffered_samples() > 0);
+    }
+
+    #[test]
+    fn frame_bitpool_may_differ_from_the_negotiated_value() {
+        // A peer that keeps a fixed bit rate can emit a different bitpool from
+        // the one selected during configuration. The frame header remains
+        // authoritative for decoding.
+        let negotiated = sbc_config();
+        let actual = bt_classic_sbc::Config {
+            bitpool: 32,
+            ..negotiated
+        };
+        let mut encoder = bt_classic_sbc::Encoder::new(actual).unwrap();
+        let pcm = [0i16; 256];
+        let mut bytes = [0u8; bt_classic_sbc::MAX_FRAME_LEN];
+        let len = encoder.encode(&pcm, &mut bytes).unwrap();
+
+        let mut sink = ready_sink::<8192>();
+        sink.receive_media(&packet(0, 0, &bytes[..len]));
+        assert_eq!(sink.stats().malformed, 0);
+        assert_eq!(sink.stats().received, 1);
+        assert_eq!(sink.buffered_samples(), 256);
     }
 
     #[test]
