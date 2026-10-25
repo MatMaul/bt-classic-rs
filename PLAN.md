@@ -28,7 +28,7 @@ Implemented in the profiles:
 
 - `bt-classic-sbc`: fixed-point, allocation-free SBC encoder/decoder, AVDTP SBC capability negotiation, bitpool policy, mSBC (HFP wideband speech) encoding with H2 framing and packet-loss concealment, and golden vectors.
 - `bt-classic-a2dp`: AVDTP signaling and stream endpoints, RTP framing, Audio Source/Sink SDP records, `A2dpSource`/`A2dpSink` facades, bounded PCM rings, pacing, delay reporting, and RTP loss/reorder/validation.
-- Live A2DP interoperability against Bumble and BlueKitchen BTstack, including encrypted links and raw L2CAP ERTM exchanges.
+- Live A2DP interoperability against Bumble, BlueKitchen BTstack, and Zephyr's classic host, including encrypted links and raw L2CAP ERTM exchanges. The Zephyr peer runs on `native_sim/native/64` over the rootless `BT_USERCHAN` Unix-socket transport.
 
 Current validation:
 
@@ -1464,7 +1464,8 @@ Protocol details:
    - Report `size_of::<DefaultStack>()` and profile facade sizes.
 
 8. **Live interoperability**
-   - Existing: Bumble and BTstack A2DP.
+   - Existing: Bumble and BTstack A2DP, plus Zephyr A2DP stream and lifecycle coverage.
+   - The rootless Zephyr peer runs the BR/EDR host on `native_sim/native/64` and connects through `BT_USERCHAN` over a Unix HCI endpoint. Zephyr's AVDTP server requires `BT_SECURITY_L2`, so its A2DP scenarios authenticate and encrypt the link first. The Zephyr-initiated reverse direction currently uses the direct-connect scenario because our SDP server rejects Zephyr's Service Search Attribute request. Extend it to RFCOMM/SDP/HFP/AVRCP/HID/OBEX as the corresponding profile crates land. See `bt-classic-tests/interop/ZEPHYR.md`.
    - Planned: BTstack RFCOMM/HFP/HSP/AVRCP/HID scenarios and Bumble RFCOMM/HFP/AVRCP/HID scenarios where the pinned versions support them. BTstack's cover-art client can be used against our AVRCP target; our controller can use a test BIP server or a peer with cover-art support.
    - Add SCO data support to the H4 shim (`0x03` indicator) and the interop harness.
    - Assertions are semantic, not byte-identical across stacks.
@@ -1485,7 +1486,8 @@ Planned additions:
 - `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps`.
 - Optional fuzz smoke job.
 - Pinned interoperability job for Bumble/BTstack, including new profile scenarios.
-- Optional BlueZ peer job for A2DP.
+- Optional rootless Zephyr `native_sim/native/64` job with a cached west workspace, venv, and build directory; it needs no `/dev/vhci` or privileged runner.
+- Optional BlueZ peer job for A2DP; this one requires `/dev/vhci` and `CAP_NET_ADMIN`.
 
 ## 12. Milestones
 
@@ -1619,13 +1621,14 @@ Each milestone should be a reviewable PR (or a small series) with tests and docs
 **Status:** Planned.
 
 - Complete the remaining A2DP interoperability work: pinned CI job, hermetic transcript replay, optional BlueZ peer, and AVDTP/SBC/RTP fuzzing.
-- Add RFCOMM/HSP/HFP/AVRCP interop scenarios to the BTstack harness and, where practical, Bumble.
+- Extend the rootless Zephyr peer (`native_sim/native/64` plus `BT_USERCHAN` over a Unix HCI endpoint) from A2DP stream/lifecycle coverage to the reverse SDP path, source lifecycle, encryption variants, and RFCOMM/HFP/AVRCP/HID/OBEX as those land. The design and remaining phases are in `bt-classic-tests/interop/ZEPHYR.md`.
+- Add RFCOMM/HSP/HFP/AVRCP interop scenarios to the BTstack harness and, where practical, Bumble and Zephyr.
 - Add AVRCP 1.6 cover-art interop: use BTstack's cover-art client against our target and a BIP Image Pull test server for our controller.
 - Add SCO data support to the live HCI harness.
 - Add golden vectors for all new protocols and cross-check against independent dissectors where applicable.
 - Document known peer quirks and configuration knobs.
 
-**Done when:** the supported profiles pass live interoperability in both directions with at least one independent peer, and the hermetic suite covers the same protocol paths.
+**Done when:** the supported profiles pass live interoperability in both directions with at least one independent peer, the hermetic suite covers the same protocol paths, and the rootless Zephyr peer covers A2DP in both directions.
 
 ### M9 — Hardening and release readiness
 
@@ -1756,7 +1759,7 @@ Next:
 - [ ] 5. M5: Implement HFP HF/AG with CVSD, then mSBC/wideband.
 - [ ] 6. M6: Implement AVCTP and AVRCP 1.6, including cover art. Split into M6.1 (control/browsing through 1.5) and M6.2 (OBEX/BIP cover art). Can run in parallel with M1/M3–M5 after M2.
 - [ ] 7. M7: Implement HIDP host/device, boot/report protocols, and HID SDP records. Can run in parallel with M1/M3–M6 after M2.
-- [ ] 8. M8: Complete A2DP interop work and add RFCOMM/HSP/HFP/AVRCP/HID interop.
+- [ ] 8. M8: Complete the remaining A2DP interop work (pinned CI, transcript replay, BlueZ peer, fuzzing), extend the Zephyr peer, and add RFCOMM/HSP/HFP/AVRCP/HID interop.
 - [ ] 9. M9: Harden, fuzz, cross-build, document memory/size.
 - [ ] 10. M10: Build the embassy adapter and examples.
 - [ ] 11. M11: Post-core extensions and remaining classic profiles (SPP, PAN/BNEP, OBEX profiles, DUN, SAP, Device ID).

@@ -94,6 +94,65 @@ bytes in a GetConfiguration Accept, with no SEIDs. That matches AVDTP 1.3 and
 Bumble; the live test pins the response shape so a regression cannot silently
 restore the older two-SEID body.
 
+## Zephyr
+
+`zephyr_peer.py` runs Zephyr's BR/EDR host on the `native_sim/native/64` board
+as a normal Linux process. It connects to the harness over an HCI H4 Unix
+socket, so no root, kernel module, `/dev/vhci`, emulator, or hardware is
+required. Bumble still supplies both virtual controllers: one is served to the
+Rust stack and the other to Zephyr over `--bt-dev=<socket>`.
+
+Build the pinned Zephyr app with:
+
+```sh
+bt-classic-tests/scripts/build-interop-zephyr.sh
+```
+
+The script creates `.zephyr-venv/`, checks out a pinned Zephyr revision into
+`.zephyr-src/`, applies the two harness patches in
+`bt-classic-tests/interop/zephyr/patches/`, builds with the host toolchain into
+`.zephyr-build/`, and writes `.zephyr-build/zephyr/zephyr.exe`. The default
+directories are git-ignored. If the workspace is already at the wrong revision,
+the script fails with the exact commands needed to re-pin it.
+
+Run the suite from the repository root:
+
+```sh
+BT_INTEROP_PYTHON="$PWD/.interop-venv/bin/python" \
+BT_INTEROP_PEER=bt-classic-tests/interop/zephyr_peer.py \
+    cargo test -p bt-classic-tests --test interop_zephyr -- --ignored --test-threads=1
+```
+
+`BT_INTEROP_ZEPHYR_BINARY` overrides the built `zephyr.exe`. If the peer is
+built as separate source/sink images, use
+`BT_INTEROP_ZEPHYR_SOURCE_BINARY` and `BT_INTEROP_ZEPHYR_SINK_BINARY`.
+
+Implemented scenarios:
+
+- `stream`: our source streams to Zephyr's sink, and Zephyr's source streams to
+  our sink.
+- `lifecycle`: our source starts, suspends, resumes, and closes against
+  Zephyr's sink.
+- `direct-connect`: Zephyr's source opens AVDTP without an SDP query.
+
+The peer runs Zephyr with `--rt` so its timers track wall-clock time. The
+application selects its role, scenario, addresses, packet target, and deadline
+through environment variables set by the supervisor.
+
+Zephyr-specific notes:
+
+- Zephyr's AVDTP L2CAP server requires `BT_SECURITY_L2`, so every Zephyr A2DP
+  scenario authenticates and encrypts the link first. The tests start the peer
+  with `Peer::spawn_encrypted`; plain `Peer::spawn` would leave Zephyr waiting
+  for security.
+- The reverse direction currently uses `direct-connect`: Zephyr's SDP client
+  sends a Service Search Attribute request that our SDP server rejects. Remove
+  the workaround once the server accepts that request.
+- The two patches in `interop/zephyr/patches/` work around 64-bit `native_sim`
+  issues in the pinned Zephyr 4.4.2: `br_sig_pool` reserves too little net_buf
+  user data for two pointers, and the userchan read frame is capped at 512
+  bytes. Re-check them when moving the pin.
+
 ## Encryption
 
 The Rust tests can authenticate and encrypt the link before A2DP starts by
@@ -107,8 +166,12 @@ pairing delegate.
 ## Environment
 
 - `BT_INTEROP_PYTHON` — Python interpreter with Bumble installed.
-- `BT_INTEROP_PEER` — Python driver script (`bumble_peer.py` or
-  `btstack_peer.py`).
+- `BT_INTEROP_PEER` — Python driver script (`bumble_peer.py`,
+  `btstack_peer.py`, or `zephyr_peer.py`).
 - `BT_INTEROP_BTSTACK_BINARY` — optional BTstack peer binary override.
+- `BT_INTEROP_ZEPHYR_BINARY` — optional Zephyr `zephyr.exe` override.
+- `BT_INTEROP_ZEPHYR_SOURCE_BINARY` / `BT_INTEROP_ZEPHYR_SINK_BINARY` —
+  optional per-role Zephyr image overrides.
 - `BTSTACK_LOGLEVEL` — Python/Bumble log level for the BTstack driver.
+- `ZEPHYR_LOGLEVEL` — Zephyr app log level for the Zephyr driver.
 - `BUMBLE_LOGLEVEL` — Python/Bumble log level for the Bumble driver.

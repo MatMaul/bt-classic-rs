@@ -1,0 +1,568 @@
+"""Shared helpers for the live interoperability peer supervisors.
+
+The Bumble controller used by the peers is a virtual BR/EDR controller. Bumble
+only implements the LE-oriented HCI command set, so both BTstack and Zephyr
+send commands during BR/EDR initialization that a real controller would
+accept. This module emulates those commands once so every supervisor sees the
+same controller behavior.
+
+This is test infrastructure, not a product.
+"""
+
+import argparse
+import asyncio
+import ctypes
+import logging
+import os
+import pty
+import signal
+import subprocess
+import sys
+import time
+import traceback
+from pathlib import Path
+
+from bumble import hci
+from bumble.controller import Controller
+from bumble.transport.common import PacketParser
+
+# A realistic BR/EDR feature set. Bumble's default mask advertises
+# ``BR_EDR_NOT_SUPPORTED``, which makes a BR/EDR-only host such as Zephyr abort
+# initialization with ``-EIO``. The bits below are the page-0 features a
+# Bluetooth 2.1 + EDR controller reports; LE support is kept because Bumble is
+# also an LE controller.
+CLASSIC_LMP_FEATURES = (
+    hci.LmpFeatureMask.LMP_3_SLOT_PACKETS
+    | hci.LmpFeatureMask.LMP_5_SLOT_PACKETS
+    | hci.LmpFeatureMask.ENCRYPTION
+    | hci.LmpFeatureMask.SLOT_OFFSET
+    | hci.LmpFeatureMask.TIMING_ACCURACY
+    | hci.LmpFeatureMask.ROLE_SWITCH
+    | hci.LmpFeatureMask.HOLD_MODE
+    | hci.LmpFeatureMask.SNIFF_MODE
+    | hci.LmpFeatureMask.POWER_CONTROL_REQUESTS
+    | hci.LmpFeatureMask.CHANNEL_QUALITY_DRIVEN_DATA_RATE_CQDDR
+    | hci.LmpFeatureMask.SCO_LINK
+    | hci.LmpFeatureMask.HV2_PACKETS
+    | hci.LmpFeatureMask.HV3_PACKETS
+    | hci.LmpFeatureMask.U_LAW_LOG_SYNCHRONOUS_DATA
+    | hci.LmpFeatureMask.A_LAW_LOG_SYNCHRONOUS_DATA
+    | hci.LmpFeatureMask.CVSD_SYNCHRONOUS_DATA
+    | hci.LmpFeatureMask.PAGING_PARAMETER_NEGOTIATION
+    | hci.LmpFeatureMask.POWER_CONTROL
+    | hci.LmpFeatureMask.TRANSPARENT_SYNCHRONOUS_DATA
+    | hci.LmpFeatureMask.BROADCAST_ENCRYPTION
+    | hci.LmpFeatureMask.ENHANCED_DATA_RATE_ACL_2_MBPS_MODE
+    | hci.LmpFeatureMask.ENHANCED_DATA_RATE_ACL_3_MBPS_MODE
+    | hci.LmpFeatureMask.ENHANCED_INQUIRY_SCAN
+    | hci.LmpFeatureMask.INTERLACED_INQUIRY_SCAN
+    | hci.LmpFeatureMask.INTERLACED_PAGE_SCAN
+    | hci.LmpFeatureMask.RSSI_WITH_INQUIRY_RESULTS
+    | hci.LmpFeatureMask.EXTENDED_SCO_LINK_EV3_PACKETS
+    | hci.LmpFeatureMask.EV4_PACKETS
+    | hci.LmpFeatureMask.EV5_PACKETS
+    | hci.LmpFeatureMask.AFH_CAPABLE_PERIPHERAL
+    | hci.LmpFeatureMask.AFH_CLASSIFICATION_PERIPHERAL
+    | hci.LmpFeatureMask.LE_SUPPORTED_CONTROLLER
+    | hci.LmpFeatureMask.AFH_CAPABLE_CENTRAL
+    | hci.LmpFeatureMask.AFH_CLASSIFICATION_CENTRAL
+    | hci.LmpFeatureMask.EXTENDED_INQUIRY_RESPONSE
+    | hci.LmpFeatureMask.SECURE_SIMPLE_PAIRING_CONTROLLER_SUPPORT
+    | hci.LmpFeatureMask.EXTENDED_FEATURES
+)
+
+
+def classic_controller_class(
+    *, v2_encryption_change: bool = False
+) -> type[Controller]:
+    """Returns a controller that accepts BR/EDR baseband configuration commands.
+
+    The generic Bumble controller rejects commands that both hosts are
+    entitled to send during initialization with ``UNKNOWN_HCI_COMMAND_ERROR``.
+    A real controller supports them, so emulate the ones BTstack,
+    ``bt-classic-core``, and Zephyr send here.
+
+    ``v2_encryption_change`` selects the Encryption Change v2 event. Zephyr's
+    BR/EDR host only understands the legacy event, while Bumble's key-size
+    reporting relies on the v2 variant.
+    """
+
+    class ClassicController(Controller):
+        lmp_features = CLASSIC_LMP_FEATURES
+        # A2DP media needs payloads larger than Bumble's LE defaults. The value
+        # still leaves room for a full 672-byte media packet after L2CAP/ACL
+        # headers.
+        acl_data_packet_length = 1021
+        total_num_acl_data_packets = 10
+        le_acl_data_packet_length = 1021
+        total_num_le_acl_data_packets = 10
+
+        page_timeout = 0x2000
+        connection_accept_timeout = 0x1FA0
+        secure_connections_host_support = 0
+        inquiry_mode = 0
+        default_link_policy_settings = 0
+        advertise_ssp = True
+
+        def on_hci_write_page_timeout_command(
+            self, command: hci.HCI_Write_Page_Timeout_Command
+        ) -> hci.HCI_StatusReturnParameters:
+            self.page_timeout = command.page_timeout
+            return hci.HCI_StatusReturnParameters(hci.HCI_ErrorCode.SUCCESS)
+
+        def on_hci_write_connection_accept_timeout_command(
+            self, command: hci.HCI_Write_Connection_Accept_Timeout_Command
+        ) -> hci.HCI_StatusReturnParameters:
+            self.connection_accept_timeout = command.connection_accept_timeout
+            return hci.HCI_StatusReturnParameters(hci.HCI_ErrorCode.SUCCESS)
+
+        def on_hci_write_simple_pairing_mode_command(
+            self, command: hci.HCI_Write_Simple_Pairing_Mode_Command
+        ) -> hci.HCI_StatusReturnParameters:
+            """Accepts SSP mode without advertising host SSP when disabled.
+
+            Bumble's default handler sets the page-1 host SSP feature bit. A
+            BR/EDR host such as Zephyr then requires encryption for profiles
+            whose L2CAP servers ask for ``BT_SECURITY_L2``. Plain harness
+            scenarios are deliberately unpaired, so keep the bit clear there.
+            """
+            if self.advertise_ssp:
+                if command.simple_pairing_mode:
+                    self.lmp_features |= (
+                        hci.LmpFeatureMask.SECURE_SIMPLE_PAIRING_HOST_SUPPORT
+                    )
+                else:
+                    self.lmp_features &= ~(
+                        hci.LmpFeatureMask.SECURE_SIMPLE_PAIRING_HOST_SUPPORT
+                    )
+            return hci.HCI_StatusReturnParameters(hci.HCI_ErrorCode.SUCCESS)
+
+        def on_hci_write_secure_connections_host_support_command(
+            self, command: hci.HCI_Write_Secure_Connections_Host_Support_Command
+        ) -> hci.HCI_StatusReturnParameters:
+            self.secure_connections_host_support = (
+                command.secure_connections_host_support
+            )
+            return hci.HCI_StatusReturnParameters(hci.HCI_ErrorCode.SUCCESS)
+
+        def on_hci_write_inquiry_mode_command(
+            self, command: hci.HCI_Write_Inquiry_Mode_Command
+        ) -> hci.HCI_StatusReturnParameters:
+            self.inquiry_mode = command.inquiry_mode
+            return hci.HCI_StatusReturnParameters(hci.HCI_ErrorCode.SUCCESS)
+
+        def on_hci_write_default_link_policy_settings_command(
+            self, command: hci.HCI_Write_Default_Link_Policy_Settings_Command
+        ) -> hci.HCI_StatusReturnParameters:
+            self.default_link_policy_settings = command.default_link_policy_settings
+            return hci.HCI_StatusReturnParameters(hci.HCI_ErrorCode.SUCCESS)
+
+        def on_hci_write_inquiry_scan_activity_command(
+            self, command: hci.HCI_Write_Inquiry_Scan_Activity_Command
+        ) -> hci.HCI_StatusReturnParameters:
+            return hci.HCI_StatusReturnParameters(hci.HCI_ErrorCode.SUCCESS)
+
+        def on_hci_write_inquiry_scan_type_command(
+            self, command: hci.HCI_Write_Inquiry_Scan_Type_Command
+        ) -> hci.HCI_StatusReturnParameters:
+            return hci.HCI_StatusReturnParameters(hci.HCI_ErrorCode.SUCCESS)
+
+        def on_hci_write_page_scan_activity_command(
+            self, command: hci.HCI_Write_Page_Scan_Activity_Command
+        ) -> hci.HCI_StatusReturnParameters:
+            return hci.HCI_StatusReturnParameters(hci.HCI_ErrorCode.SUCCESS)
+
+        def on_hci_write_page_scan_type_command(
+            self, command: hci.HCI_Write_Page_Scan_Type_Command
+        ) -> hci.HCI_StatusReturnParameters:
+            return hci.HCI_StatusReturnParameters(hci.HCI_ErrorCode.SUCCESS)
+
+        def on_hci_command(self, command: hci.HCI_Command):
+            """Answers BR/EDR commands that Bumble has no packet class for.
+
+            ``HCI_Command.from_bytes`` falls back to a generic packet for these
+            opcodes, so the normal ``on_hci_<name>_command`` dispatch cannot
+            reach them.
+            """
+            if command.op_code == hci.HCI_HOST_NUMBER_OF_COMPLETED_PACKETS_COMMAND:
+                # Asynchronous, no Command Complete is expected.
+                return None
+            if command.op_code == hci.HCI_READ_DEFAULT_LINK_POLICY_SETTINGS_COMMAND:
+                parameters = hci.HCI_GenericStatusReturnParameters(
+                    status=hci.HCI_ErrorCode.SUCCESS,
+                    data=self.default_link_policy_settings.to_bytes(2, "little"),
+                )
+            elif command.op_code == hci.HCI_WRITE_CURRENT_IAC_LAP_COMMAND:
+                parameters = hci.HCI_GenericStatusReturnParameters(
+                    status=hci.HCI_ErrorCode.SUCCESS, data=b""
+                )
+            else:
+                return super().on_hci_command(command)
+
+            self.send_hci_packet(
+                hci.HCI_Command_Complete_Event(
+                    num_hci_command_packets=1,
+                    command_opcode=command.op_code,
+                    return_parameters=parameters,
+                )
+            )
+            return None
+
+        def on_hci_read_encryption_key_size_command(
+            self, command: hci.HCI_Read_Encryption_Key_Size_Command
+        ) -> hci.HCI_Read_Encryption_Key_Size_ReturnParameters:
+            connection = self.find_classic_connection_by_handle(
+                command.connection_handle
+            )
+            if connection is None:
+                return hci.HCI_Read_Encryption_Key_Size_ReturnParameters(
+                    status=hci.HCI_ErrorCode.UNKNOWN_CONNECTION_IDENTIFIER_ERROR,
+                    connection_handle=command.connection_handle,
+                    key_size=0,
+                )
+            return hci.HCI_Read_Encryption_Key_Size_ReturnParameters(
+                status=hci.HCI_ErrorCode.SUCCESS,
+                connection_handle=command.connection_handle,
+                key_size=16,
+            )
+
+        def on_hci_read_remote_version_information_command(
+            self, command: hci.HCI_Read_Remote_Version_Information_Command
+        ) -> None:
+            connection = self.find_classic_connection_by_handle(
+                command.connection_handle
+            )
+            if connection is None:
+                self._send_hci_command_status(
+                    hci.HCI_ErrorCode.UNKNOWN_CONNECTION_IDENTIFIER_ERROR,
+                    command.op_code,
+                )
+                return None
+
+            self._send_hci_command_status(
+                hci.HCI_COMMAND_STATUS_PENDING, command.op_code
+            )
+            self.send_hci_packet(
+                hci.HCI_Read_Remote_Version_Information_Complete_Event(
+                    status=hci.HCI_ErrorCode.SUCCESS,
+                    connection_handle=connection.handle,
+                    version=self.hci_version,
+                    manufacturer_name=self.manufacturer_company_identifier,
+                    subversion=self.lmp_subversion,
+                )
+            )
+            return None
+
+        def on_hci_set_connection_encryption_command(
+            self, command: hci.HCI_Set_Connection_Encryption_Command
+        ) -> None:
+            """Emulates the link-encryption procedure the virtual link lacks.
+
+            Bumble's controller only implements the LE encryption path. The
+            hosts on both ends of this virtual BR/EDR link still need the
+            standard HCI command to complete, and the peer host must observe
+            the same link state a real controller would report.
+            """
+            connection = self.find_classic_connection_by_handle(
+                command.connection_handle
+            )
+            if connection is None:
+                self._send_hci_command_status(
+                    hci.HCI_ErrorCode.UNKNOWN_CONNECTION_IDENTIFIER_ERROR,
+                    command.op_code,
+                )
+                return
+
+            self._send_hci_command_status(
+                hci.HCI_COMMAND_STATUS_PENDING, command.op_code
+            )
+            if command.encryption_enable not in (0, 1):
+                self._send_encryption_change(
+                    connection,
+                    False,
+                    hci.HCI_ErrorCode.INVALID_COMMAND_PARAMETERS_ERROR,
+                )
+                return
+            if command.encryption_enable and not connection.ssp_state.authenticated:
+                self._send_encryption_change(
+                    connection,
+                    False,
+                    hci.HCI_ErrorCode.INSUFFICIENT_SECURITY_ERROR,
+                )
+                return
+            self._send_encryption_change(connection, bool(command.encryption_enable))
+
+        def _send_encryption_change(
+            self, connection, enabled, status=hci.HCI_ErrorCode.SUCCESS
+        ) -> None:
+            success = status == hci.HCI_ErrorCode.SUCCESS
+            encryption_enabled = (
+                hci.HCI_Encryption_Change_Event.Enabled.AES_CCM
+                if enabled and success
+                else hci.HCI_Encryption_Change_Event.Enabled.OFF
+            )
+
+            def event(handle):
+                if v2_encryption_change:
+                    # Bumble reports the key size from the v2 event.
+                    return hci.HCI_Encryption_Change_V2_Event(
+                        status=status,
+                        connection_handle=handle,
+                        encryption_enabled=encryption_enabled,
+                        encryption_key_size=16 if enabled and success else 0,
+                    )
+                # Zephyr's BR/EDR host handles the legacy event but not v2,
+                # while both the Rust stack and BTstack accept it.
+                return hci.HCI_Encryption_Change_Event(
+                    status=status,
+                    connection_handle=handle,
+                    encryption_enabled=encryption_enabled,
+                )
+
+            self.send_hci_packet(event(connection.handle))
+
+            # Mirror the completed LMP procedure on the peer controller so the
+            # independent host sees its link become encrypted as well.
+            link = getattr(connection, "link", None)
+            if link is None:
+                return
+            for controller in link.controllers:
+                if controller is self:
+                    continue
+                peer_connection = controller.classic_connections.get(
+                    connection.self_address
+                )
+                if peer_connection is None:
+                    continue
+                controller.send_hci_packet(event(peer_connection.handle))
+
+    return ClassicController
+
+
+# -----------------------------------------------------------------------------
+# H4 <-> PTY bridge (used by the BTstack POSIX transport)
+# -----------------------------------------------------------------------------
+class ControllerSink:
+    """Receives HCI packets from a Bumble controller and writes them to a PTY."""
+
+    def __init__(self, bridge: "PtyBridge") -> None:
+        self.bridge = bridge
+
+    def on_packet(self, packet: bytes) -> None:
+        self.bridge.write(packet)
+
+
+class PtyBridge:
+    """Bridges raw H4 packets between a PTY master and a Bumble controller."""
+
+    def __init__(self, master_fd: int, controller: Controller) -> None:
+        self.master_fd = master_fd
+        self.controller = controller
+        self.loop = asyncio.get_running_loop()
+        self.parser = PacketParser(self)
+        self.write_buffer = bytearray()
+        self.closed = False
+        self.loop.add_reader(self.master_fd, self._readable)
+        controller.set_packet_sink(ControllerSink(self))
+
+    def on_packet(self, packet: bytes) -> None:
+        self.controller.on_packet(packet)
+
+    def write(self, data: bytes) -> None:
+        if self.closed:
+            return
+        self.write_buffer.extend(data)
+        self._flush()
+
+    def _flush(self) -> None:
+        while self.write_buffer and not self.closed:
+            try:
+                written = os.write(self.master_fd, self.write_buffer)
+            except BlockingIOError:
+                self.loop.add_writer(self.master_fd, self._flush)
+                return
+            except OSError as error:
+                print(f"PTY write failed: {error}", file=sys.stderr)
+                self.close()
+                return
+            del self.write_buffer[:written]
+        if not self.write_buffer:
+            try:
+                self.loop.remove_writer(self.master_fd)
+            except (ValueError, OSError):
+                pass
+
+    def _readable(self) -> None:
+        try:
+            data = os.read(self.master_fd, 4096)
+        except BlockingIOError:
+            return
+        except OSError as error:
+            print(f"PTY read failed: {error}", file=sys.stderr)
+            self.close()
+            return
+        if not data:
+            self.close()
+            return
+        self.parser.feed_data(data)
+
+    def close(self) -> None:
+        if self.closed:
+            return
+        self.closed = True
+        try:
+            self.loop.remove_reader(self.master_fd)
+        except (ValueError, OSError):
+            pass
+        try:
+            self.loop.remove_writer(self.master_fd)
+        except (ValueError, OSError):
+            pass
+        try:
+            os.close(self.master_fd)
+        except OSError:
+            pass
+
+
+# -----------------------------------------------------------------------------
+# Result and process helpers
+# -----------------------------------------------------------------------------
+class Result:
+    """Accumulates `key=value` result lines and writes them atomically."""
+
+    def __init__(self, path: str) -> None:
+        self.path = path
+        self.fields: dict[str, str] = {}
+
+    def set(self, key: str, value) -> None:
+        if isinstance(value, bool):
+            value = "true" if value else "false"
+        self.fields[key] = str(value)
+        self.flush()
+
+    def flush(self) -> None:
+        write_result(self.path, self.fields)
+
+
+def write_result(path: str, fields: dict[str, str]) -> None:
+    temporary = path + ".tmp"
+    with open(temporary, "w", encoding="utf-8") as output:
+        for key, value in fields.items():
+            output.write(f"{key}={value}\n")
+    os.replace(temporary, path)
+
+
+def write_marker(path: str) -> None:
+    with open(path, "w", encoding="utf-8") as marker:
+        marker.write("ready\n")
+
+
+def read_result(path: str) -> dict[str, str]:
+    fields: dict[str, str] = {}
+    try:
+        with open(path, "r", encoding="utf-8") as input_file:
+            for line in input_file:
+                key, separator, value = line.partition("=")
+                if separator:
+                    fields[key.strip()] = value.strip()
+    except OSError:
+        pass
+    return fields
+
+
+async def wait_for_path(
+    path: str, timeout: float, child: subprocess.Popen | None = None
+) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if os.path.exists(path):
+            return
+        if child is not None and child.poll() is not None:
+            raise RuntimeError(
+                f"peer exited with status {child.returncode} before {path}"
+            )
+        await asyncio.sleep(0.01)
+    raise TimeoutError(f"timed out waiting for {path}")
+
+
+def binary_from_env(variable: str, default: Path) -> Path:
+    configured = os.environ.get(variable)
+    return Path(configured) if configured else default
+
+
+def die_with_parent() -> None:
+    """Asks Linux to kill a child if this supervisor dies."""
+    if not sys.platform.startswith("linux"):
+        return
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        # PR_SET_PDEATHSIG = 1
+        libc.prctl(1, signal.SIGKILL)
+    except Exception:  # noqa: BLE001 - a missing prctl must not break the peer
+        pass
+
+
+def open_pty_bridge(controller: Controller) -> tuple[int, int, PtyBridge]:
+    """Opens a PTY and bridges its master to a controller.
+
+    Returns ``(master_fd, slave_fd, bridge)``. The caller closes ``slave_fd``
+    once the child has opened its own copy.
+    """
+    master_fd, slave_fd = pty.openpty()
+    os.set_blocking(master_fd, False)
+    bridge = PtyBridge(master_fd, controller)
+    return master_fd, slave_fd, bridge
+
+
+# -----------------------------------------------------------------------------
+# Supervisor boilerplate
+# -----------------------------------------------------------------------------
+def add_common_arguments(parser: argparse.ArgumentParser) -> None:
+    """Adds the arguments every peer supervisor accepts."""
+    parser.add_argument("--socket", required=True)
+    parser.add_argument("--ready", required=True)
+    parser.add_argument("--rust-ready", required=True)
+    parser.add_argument("--result", required=True)
+    parser.add_argument("--rust-address", required=True)
+    parser.add_argument("--peer-address", required=True)
+    parser.add_argument("--packets", type=int, default=50)
+    parser.add_argument("--duration", type=float, default=20.0)
+    parser.add_argument("--encrypt", action="store_true")
+
+
+def run_supervisor(entry, args, loglevel_env: str) -> int:
+    """Runs a peer's async entry point with the shared signal/error handling.
+
+    ``entry`` receives the parsed arguments and returns a process exit status.
+    Any escaping exception is logged and reported through the result file so
+    the Rust side always sees a diagnostic.
+    """
+    logging.basicConfig(
+        level=os.environ.get(loglevel_env, "WARNING").upper(),
+        format="%(levelname)s %(name)s: %(message)s",
+    )
+
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+
+    def terminate() -> None:
+        raise SystemExit(1)
+
+    try:
+        loop.add_signal_handler(signal.SIGTERM, terminate)
+    except (NotImplementedError, RuntimeError):
+        pass
+
+    try:
+        return loop.run_until_complete(entry(args))
+    except SystemExit:
+        return 1
+    except Exception as error:  # noqa: BLE001 - the test needs the exact failure
+        traceback.print_exc()
+        try:
+            write_result(args.result, {"error": f"{type(error).__name__}: {error}"})
+        except Exception:  # noqa: BLE001
+            pass
+        return 1
+    finally:
+        loop.close()

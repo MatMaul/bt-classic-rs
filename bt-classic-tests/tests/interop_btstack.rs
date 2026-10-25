@@ -89,7 +89,6 @@
 
 mod support;
 
-use std::os::unix::net::UnixStream;
 use std::time::{Duration as StdDuration, Instant as StdInstant};
 
 use bt_classic_a2dp::avdtp::{
@@ -98,208 +97,24 @@ use bt_classic_a2dp::avdtp::{
 };
 use bt_classic_a2dp::{
     A2dpEvent, A2dpInput, A2dpSink, A2dpSource, SinkConfig, SinkState, SourceConfig, SourceState,
-    sdp,
 };
 use bt_classic_core::{
     ChannelId, ChannelState, ConnHandle, Error, ErtmCounters, ErtmParams, Event as CoreEvent,
-    Instant, L2capChannelParams, L2capMode, L2capModeMask, PsmPolicy, ScanEnable,
-    SecurityRequirements, StackConfig, Status,
+    Instant, L2capChannelParams, L2capMode, SecurityRequirements, Status,
 };
 use bt_classic_sbc::{
     AllocationMethod, BitpoolPolicy, Blocks, Capabilities, ChannelMode, Config as SbcConfig,
     Preferences, SamplingFrequency, Subbands,
 };
 
-use support::interop::{
-    Clock, HciLink, InteropProfile, PEER_ADDR, Peer, PeerOptions, PeerOutcome, PeerRole,
-    PeerScenario, connect_encrypted, forward_sink, forward_source, secure_link,
+use support::a2dp::{
+    InteropSession, PACKETS, SessionOptions, SourceHarness, event_count, fill_pcm,
+    narrow_sink_config, page_peer, pump_sink_recording, pump_source, pump_source_recording,
+    send_media, wait_sink_streaming, wait_source_state, wait_source_streaming,
 };
-
-const PSM: u16 = 0x0019;
-
-/// The number of RTP packets each live test exchanges.
-const PACKETS: u32 = 60;
-
-fn policy() -> PsmPolicy {
-    PsmPolicy::manual(672)
-        .with_accept_modes(L2capModeMask::BASIC.union(L2capModeMask::ENHANCED_RETRANSMISSION))
-        .with_ertm(ErtmParams::default())
-}
-
-fn stack_config(incoming: bool) -> StackConfig {
-    let mut config = StackConfig::default();
-    config.sdp.server = Some(&sdp::A2DP_RECORDS);
-    if incoming {
-        // Our sink must answer pages from the BTstack source.
-        config.scan_enable = ScanEnable::Page;
-        config.auto_accept_connections = true;
-    }
-    config
-}
-
-fn narrow_sbc_config() -> SbcConfig {
-    SbcConfig {
-        frequency: SamplingFrequency::Hz44100,
-        channel_mode: ChannelMode::JointStereo,
-        blocks: Blocks::Sixteen,
-        subbands: Subbands::Four,
-        allocation: AllocationMethod::Loudness,
-        bitpool: 41,
-    }
-}
-
-fn narrow_sink_config() -> SinkConfig {
-    let config = narrow_sbc_config();
-    SinkConfig {
-        local_capabilities: Capabilities::from_config(config),
-        preferences: Preferences {
-            frequency: config.frequency,
-            channel_mode: config.channel_mode,
-            blocks: config.blocks,
-            subbands: config.subbands,
-            allocation: config.allocation,
-            bitpool: BitpoolPolicy::Fixed(config.bitpool),
-        },
-        ..SinkConfig::default()
-    }
-}
-
-fn connect_link(peer: &Peer, incoming: bool, clock: &Clock) -> HciLink {
-    let stream = UnixStream::connect(peer.socket_path()).expect("connect to peer HCI socket");
-    let mut link = HciLink::new(
-        stream,
-        bt_classic_core::DefaultStack::new(stack_config(incoming)),
-    )
-    .expect("wrap HCI socket");
-    link.stack.init(clock.now());
-    link
-}
-
-fn wait_initialized(link: &mut HciLink, clock: &Clock, timeout: StdDuration) -> Result<(), String> {
-    let start = StdInstant::now();
-    while start.elapsed() < timeout {
-        let now = clock.now();
-        link.service(now, |_, _| Ok(()))?;
-        if link.stack.is_initialized() {
-            link.stack
-                .register_psm(PSM, policy())
-                .map_err(|error| format!("cannot register the AVDTP PSM: {error:?}"))?;
-            return Ok(());
-        }
-        if link.is_closed() {
-            return Err("peer closed the transport during initialization".into());
-        }
-    }
-    Err(format!(
-        "the stack did not initialize; stage {:?}",
-        link.stack.init_stage()
-    ))
-}
-
-fn pump_source(link: &mut HciLink, source: &mut A2dpSource, now: Instant) -> Result<(), String> {
-    link.service(now, |now, event| forward_source(source, now, event))?;
-    while let Some(action) = source.poll_action() {
-        link.apply(now, action)?;
-    }
-    source.handle_timeout(now);
-    while let Some(event) = source.poll_event() {
-        if let A2dpEvent::Error(error) = event {
-            return Err(format!("source reported {error:?}"));
-        }
-    }
-    Ok(())
-}
-
-fn pump_sink_recording(
-    link: &mut HciLink,
-    sink: &mut A2dpSink,
-    now: Instant,
-    events: &mut Vec<A2dpEvent>,
-) -> Result<(), String> {
-    link.service(now, |now, event| forward_sink(sink, now, event))?;
-    while let Some(action) = sink.poll_action() {
-        link.apply(now, action)?;
-    }
-    sink.handle_timeout(now);
-    while let Some(event) = sink.poll_event() {
-        if let A2dpEvent::Error(error) = event {
-            return Err(format!("sink reported {error:?}"));
-        }
-        events.push(event);
-    }
-    Ok(())
-}
-
-/// Fills the source's PCM ring with a non-silent stereo tone.
-fn fill_pcm(source: &mut A2dpSource, phase: &mut u32) {
-    let Some(codec) = source.codec() else {
-        return;
-    };
-    if source.buffered_frames() >= 128 {
-        return;
-    }
-
-    let frames = 256;
-    let channels = codec.channels();
-    let step = core::f64::consts::TAU * 1000.0 / f64::from(codec.sample_rate());
-    let mut samples = [0i16; 1024];
-    for frame in 0..frames {
-        let value = (f64::from(*phase) * step).sin() * 8000.0;
-        *phase = phase.wrapping_add(1);
-        for channel in 0..channels {
-            samples[frame * channels + channel] = value as i16;
-        }
-    }
-    let _ = source.write_pcm(&samples[..frames * channels]);
-}
-
-fn wait_source_streaming(
-    link: &mut HciLink,
-    source: &mut A2dpSource,
-    clock: &Clock,
-    timeout: StdDuration,
-) -> Result<(), String> {
-    let start = StdInstant::now();
-    while start.elapsed() < timeout {
-        let now = clock.now();
-        pump_source(link, source, now)?;
-        if source.state() == SourceState::Streaming {
-            return Ok(());
-        }
-        if link.is_closed() {
-            return Err("peer closed the transport before streaming".into());
-        }
-    }
-    Err(format!(
-        "source did not start streaming; state={}",
-        source.state_name()
-    ))
-}
-
-fn wait_source_state(
-    link: &mut HciLink,
-    source: &mut A2dpSource,
-    clock: &Clock,
-    desired: SourceState,
-    timeout: StdDuration,
-) -> Result<(), String> {
-    let start = StdInstant::now();
-    while start.elapsed() < timeout {
-        let now = clock.now();
-        pump_source(link, source, now)?;
-        if source.state() == desired {
-            return Ok(());
-        }
-    }
-    Err(format!(
-        "source did not reach {desired:?}; state={}",
-        source.state_name()
-    ))
-}
-
-fn event_count(events: &str, name: &str) -> usize {
-    events.split(',').filter(|event| *event == name).count()
-}
+use support::interop::{
+    Clock, HciLink, PEER_ADDR, Peer, PeerRole, PeerScenario, connect_encrypted, secure_link,
+};
 
 /// Builds an AVDTP capability list for one SBC configuration.
 fn configuration_capabilities(config: SbcConfig, delay_reporting: bool) -> Vec<u8> {
@@ -379,183 +194,6 @@ fn source_config_for(config: SbcConfig) -> SourceConfig {
         },
         ..SourceConfig::default()
     }
-}
-
-/// Pumps the source and records its application events.
-fn pump_source_recording(
-    link: &mut HciLink,
-    source: &mut A2dpSource,
-    now: Instant,
-    events: &mut Vec<A2dpEvent>,
-) -> Result<(), String> {
-    link.service(now, |now, event| forward_source(source, now, event))?;
-    while let Some(action) = source.poll_action() {
-        link.apply(now, action)?;
-    }
-    source.handle_timeout(now);
-    while let Some(event) = source.poll_event() {
-        match event {
-            A2dpEvent::Error(error) => return Err(format!("source reported {error:?}")),
-            other => events.push(other),
-        }
-    }
-    Ok(())
-}
-
-/// Pages the peer and returns the ACL handle as soon as the link exists.
-fn page_peer(
-    link: &mut HciLink,
-    clock: &Clock,
-    timeout: StdDuration,
-) -> Result<ConnHandle, String> {
-    link.stack
-        .connect(clock.now(), PEER_ADDR)
-        .map_err(|error| format!("cannot page the peer: {error:?}"))?;
-    let start = StdInstant::now();
-    while start.elapsed() < timeout {
-        link.service(clock.now(), |_, _| Ok(()))?;
-        if let Some(connection) = link.stack.connections().next() {
-            return Ok(connection.handle);
-        }
-        if link.is_closed() {
-            return Err("peer closed the transport before the link was established".into());
-        }
-    }
-    Err("the link was not established in time".into())
-}
-
-/// Sends one RTP packet if the source has one ready and the ACL has room.
-fn send_media(link: &mut HciLink, source: &mut A2dpSource) -> Result<bool, String> {
-    if link.has_pending_sends() {
-        return Ok(false);
-    }
-    let Some(tx) = source.poll_media() else {
-        return Ok(false);
-    };
-    let cid = tx.cid;
-    let data = tx.data.to_vec();
-    link.send_media(cid, &data)?;
-    Ok(true)
-}
-
-/// A source-to-BTstack-sink session used by the configuration tests.
-struct SourceHarness {
-    peer: Peer,
-    link: HciLink,
-    clock: Clock,
-    source: A2dpSource,
-    phase: u32,
-    produced: u32,
-}
-
-impl SourceHarness {
-    fn start(config: SourceConfig, packets: u32, direct: bool) -> Result<Self, String> {
-        let mut peer = Peer::spawn(PeerOptions {
-            role: PeerRole::Sink,
-            scenario: PeerScenario::Stream,
-            packets,
-            duration: StdDuration::from_secs(30),
-        })
-        .map_err(|error| format!("spawn BTstack peer: {error}"))?;
-        peer.wait_ready(StdDuration::from_secs(20))?;
-
-        let clock = Clock::new();
-        let mut link = connect_link(&peer, false, &clock);
-        wait_initialized(&mut link, &clock, StdDuration::from_secs(10))?;
-        peer.signal_rust_ready()
-            .map_err(|error| format!("signal rust ready: {error}"))?;
-
-        let mut source =
-            A2dpSource::new(config).map_err(|error| format!("create source: {error:?}"))?;
-        if direct {
-            let handle = page_peer(&mut link, &clock, StdDuration::from_secs(10))?;
-            source
-                .connect_direct(clock.now(), handle, PEER_ADDR)
-                .map_err(|error| format!("connect directly: {error:?}"))?;
-        } else {
-            source
-                .connect(clock.now(), PEER_ADDR)
-                .map_err(|error| format!("start source: {error:?}"))?;
-            link.stack
-                .connect(clock.now(), PEER_ADDR)
-                .map_err(|error| format!("page the peer: {error:?}"))?;
-        }
-        wait_source_streaming(&mut link, &mut source, &clock, StdDuration::from_secs(15))?;
-
-        Ok(Self {
-            peer,
-            link,
-            clock,
-            source,
-            phase: 0,
-            produced: 0,
-        })
-    }
-
-    fn pump_media(&mut self) -> Result<(), String> {
-        let now = self.clock.now();
-        pump_source(&mut self.link, &mut self.source, now)?;
-        fill_pcm(&mut self.source, &mut self.phase);
-        if send_media(&mut self.link, &mut self.source)? {
-            self.produced += 1;
-        }
-        Ok(())
-    }
-
-    fn run_to(&mut self, packets: u32) -> Result<(), String> {
-        let deadline = StdInstant::now() + StdDuration::from_secs(20);
-        while self.produced < packets {
-            self.pump_media()?;
-            if self.link.is_closed() {
-                break;
-            }
-            if StdInstant::now() >= deadline {
-                return Err(format!(
-                    "source produced {} of {packets} packets",
-                    self.produced
-                ));
-            }
-        }
-        Ok(())
-    }
-
-    fn drain(&mut self) -> Result<(), String> {
-        let grace = StdInstant::now() + StdDuration::from_secs(1);
-        while StdInstant::now() < grace && !self.link.is_closed() {
-            let now = self.clock.now();
-            pump_source(&mut self.link, &mut self.source, now)?;
-        }
-        Ok(())
-    }
-
-    fn finish(mut self) -> Result<PeerOutcome, String> {
-        self.peer.finish(StdDuration::from_secs(10))
-    }
-}
-
-/// Pumps our sink until it reports that audio is streaming.
-fn wait_sink_streaming(
-    link: &mut HciLink,
-    sink: &mut A2dpSink,
-    clock: &Clock,
-    timeout: StdDuration,
-) -> Result<Vec<A2dpEvent>, String> {
-    let mut events = Vec::new();
-    let start = StdInstant::now();
-    while start.elapsed() < timeout {
-        let now = clock.now();
-        pump_sink_recording(link, sink, now, &mut events)?;
-        if sink.state() == SinkState::Streaming {
-            return Ok(events);
-        }
-        if link.is_closed() {
-            return Err("peer closed the transport before streaming".into());
-        }
-    }
-    Err(format!(
-        "sink did not reach Streaming; state={:?}",
-        sink.state()
-    ))
 }
 
 /// The narrow 16-block/4-subband sink configuration used by media tests.
@@ -727,19 +365,12 @@ fn wait_avdtp_event(
 #[test]
 #[ignore = "requires a built BTstack peer; see bt-classic-tests/scripts/build-interop-btstack.sh"]
 fn our_source_streams_to_a_btstack_sink() {
-    let clock = Clock::new();
-    let mut peer = Peer::spawn(PeerOptions {
-        role: PeerRole::Sink,
-        scenario: PeerScenario::Stream,
-        packets: PACKETS,
-        duration: StdDuration::from_secs(30),
-    })
-    .expect("spawn BTstack peer");
-    peer.wait_ready(StdDuration::from_secs(20))
-        .expect("peer should become ready");
-
-    let mut link = connect_link(&peer, false, &clock);
-    wait_initialized(&mut link, &clock, StdDuration::from_secs(10)).expect("HCI initialization");
+    let InteropSession {
+        mut peer,
+        mut link,
+        clock,
+    } = InteropSession::start_with(SessionOptions::new(PeerRole::Sink, PeerScenario::Stream))
+        .expect("start BTstack peer");
     peer.signal_rust_ready().expect("signal rust ready");
 
     let mut source = A2dpSource::new(SourceConfig::default()).expect("create source");
@@ -755,13 +386,7 @@ fn our_source_streams_to_a_btstack_sink() {
         let now = clock.now();
         pump_source(&mut link, &mut source, now).expect("pump source");
         fill_pcm(&mut source, &mut phase);
-        if !link.has_pending_sends() {
-            if let Some(tx) = source.poll_media() {
-                let cid = tx.cid;
-                let data = tx.data.to_vec();
-                link.send_media(cid, &data).expect("send media");
-            }
-        }
+        send_media(&mut link, &mut source).expect("send media");
         if u32::from(source.sequence()) >= PACKETS || link.is_closed() {
             break;
         }
@@ -857,19 +482,14 @@ fn our_source_streams_to_a_btstack_sink() {
 #[test]
 #[ignore = "requires a built BTstack peer; see bt-classic-tests/scripts/build-interop-btstack.sh"]
 fn our_source_streams_to_an_encrypted_btstack_sink() {
-    let clock = Clock::new();
-    let mut peer = Peer::spawn_encrypted(PeerOptions {
-        role: PeerRole::Sink,
-        scenario: PeerScenario::Stream,
-        packets: PACKETS,
-        duration: StdDuration::from_secs(30),
-    })
-    .expect("spawn BTstack peer");
-    peer.wait_ready(StdDuration::from_secs(20))
-        .expect("peer should become ready");
-
-    let mut link = connect_link(&peer, false, &clock);
-    wait_initialized(&mut link, &clock, StdDuration::from_secs(10)).expect("HCI initialization");
+    let InteropSession {
+        mut peer,
+        mut link,
+        clock,
+    } = InteropSession::start_with(
+        SessionOptions::new(PeerRole::Sink, PeerScenario::Stream).encrypted(),
+    )
+    .expect("start BTstack peer");
 
     // Authenticate and encrypt the ACL before the stream starts. BTstack
     // auto-accepts SSP when the peer is started with `--encrypt`.
@@ -908,13 +528,7 @@ fn our_source_streams_to_an_encrypted_btstack_sink() {
         let now = clock.now();
         pump_source(&mut link, &mut source, now).expect("pump source");
         fill_pcm(&mut source, &mut phase);
-        if !link.has_pending_sends() {
-            if let Some(tx) = source.poll_media() {
-                let cid = tx.cid;
-                let data = tx.data.to_vec();
-                link.send_media(cid, &data).expect("send media");
-            }
-        }
+        send_media(&mut link, &mut source).expect("send media");
         if u32::from(source.sequence()) >= PACKETS || link.is_closed() {
             break;
         }
@@ -980,19 +594,14 @@ fn our_source_streams_to_an_encrypted_btstack_sink() {
 #[test]
 #[ignore = "requires a built BTstack peer; see bt-classic-tests/scripts/build-interop-btstack.sh"]
 fn our_source_retries_after_security_required_from_btstack() {
-    let clock = Clock::new();
-    let mut peer = Peer::spawn_encrypted(PeerOptions {
-        role: PeerRole::Sink,
-        scenario: PeerScenario::Stream,
-        packets: PACKETS,
-        duration: StdDuration::from_secs(30),
-    })
-    .expect("spawn BTstack peer");
-    peer.wait_ready(StdDuration::from_secs(20))
-        .expect("peer should become ready");
-
-    let mut link = connect_link(&peer, false, &clock);
-    wait_initialized(&mut link, &clock, StdDuration::from_secs(10)).expect("HCI initialization");
+    let InteropSession {
+        mut peer,
+        mut link,
+        clock,
+    } = InteropSession::start_with(
+        SessionOptions::new(PeerRole::Sink, PeerScenario::Stream).encrypted(),
+    )
+    .expect("start BTstack peer");
     peer.signal_rust_ready().expect("signal rust ready");
 
     let config = SourceConfig {
@@ -1101,19 +710,15 @@ fn our_source_retries_after_security_required_from_btstack() {
 #[test]
 #[ignore = "requires a built BTstack peer; see bt-classic-tests/scripts/build-interop-btstack.sh"]
 fn our_sink_connects_to_a_btstack_source() {
-    let clock = Clock::new();
-    let mut peer = Peer::spawn(PeerOptions {
-        role: PeerRole::Source,
-        scenario: PeerScenario::Acceptor,
-        packets: PACKETS,
-        duration: StdDuration::from_secs(30),
-    })
-    .expect("spawn BTstack peer");
-    peer.wait_ready(StdDuration::from_secs(20))
-        .expect("peer should become ready");
-
-    let mut link = connect_link(&peer, false, &clock);
-    wait_initialized(&mut link, &clock, StdDuration::from_secs(10)).expect("HCI initialization");
+    let InteropSession {
+        mut peer,
+        mut link,
+        clock,
+    } = InteropSession::start_with(SessionOptions::new(
+        PeerRole::Source,
+        PeerScenario::Acceptor,
+    ))
+    .expect("start BTstack peer");
 
     // This is the sink-initiated path: our sink resolves the BTstack Audio
     // Source record through SDP, then drives Discover/GetCapabilities/
@@ -1218,20 +823,15 @@ fn our_sink_connects_to_a_btstack_source() {
 #[test]
 #[ignore = "requires a built BTstack peer; see bt-classic-tests/scripts/build-interop-btstack.sh"]
 fn a_btstack_source_streams_to_our_listening_sink() {
-    let clock = Clock::new();
-    let mut peer = Peer::spawn(PeerOptions {
-        role: PeerRole::Source,
-        scenario: PeerScenario::Stream,
-        packets: PACKETS,
-        duration: StdDuration::from_secs(30),
-    })
-    .expect("spawn BTstack peer");
-    peer.wait_ready(StdDuration::from_secs(20))
-        .expect("peer should become ready");
-
+    let InteropSession {
+        mut peer,
+        mut link,
+        clock,
+    } = InteropSession::start_with(
+        SessionOptions::new(PeerRole::Source, PeerScenario::Stream).incoming(),
+    )
+    .expect("start BTstack peer");
     // The BTstack source pages us, opens AVDTP, and drives the stream setup.
-    let mut link = connect_link(&peer, true, &clock);
-    wait_initialized(&mut link, &clock, StdDuration::from_secs(10)).expect("HCI initialization");
 
     let mut sink = A2dpSink::new(narrow_sink_config()).expect("create sink");
     sink.listen(clock.now()).expect("sink should listen");
@@ -1338,19 +938,14 @@ fn a_btstack_source_streams_to_our_listening_sink() {
 #[test]
 #[ignore = "requires a built BTstack peer; see bt-classic-tests/scripts/build-interop-btstack.sh"]
 fn a_btstack_source_drives_our_sink_lifecycle() {
-    let clock = Clock::new();
-    let mut peer = Peer::spawn(PeerOptions {
-        role: PeerRole::Source,
-        scenario: PeerScenario::SourceLifecycle,
-        packets: PACKETS,
-        duration: StdDuration::from_secs(30),
-    })
-    .expect("spawn BTstack peer");
-    peer.wait_ready(StdDuration::from_secs(20))
-        .expect("peer should become ready");
-
-    let mut link = connect_link(&peer, true, &clock);
-    wait_initialized(&mut link, &clock, StdDuration::from_secs(10)).expect("HCI initialization");
+    let InteropSession {
+        mut peer,
+        mut link,
+        clock,
+    } = InteropSession::start_with(
+        SessionOptions::new(PeerRole::Source, PeerScenario::SourceLifecycle).incoming(),
+    )
+    .expect("start BTstack peer");
 
     let mut sink = A2dpSink::new(narrow_sink_config()).expect("create sink");
     sink.listen(clock.now()).expect("sink should listen");
@@ -1448,19 +1043,14 @@ fn a_btstack_source_drives_our_sink_lifecycle() {
 #[test]
 #[ignore = "requires a built BTstack peer; see bt-classic-tests/scripts/build-interop-btstack.sh"]
 fn a_btstack_source_reconfigures_our_sink() {
-    let clock = Clock::new();
-    let mut peer = Peer::spawn(PeerOptions {
-        role: PeerRole::Source,
-        scenario: PeerScenario::SourceReconfigure,
-        packets: PACKETS,
-        duration: StdDuration::from_secs(30),
-    })
-    .expect("spawn BTstack peer");
-    peer.wait_ready(StdDuration::from_secs(20))
-        .expect("peer should become ready");
-
-    let mut link = connect_link(&peer, true, &clock);
-    wait_initialized(&mut link, &clock, StdDuration::from_secs(10)).expect("HCI initialization");
+    let InteropSession {
+        mut peer,
+        mut link,
+        clock,
+    } = InteropSession::start_with(
+        SessionOptions::new(PeerRole::Source, PeerScenario::SourceReconfigure).incoming(),
+    )
+    .expect("start BTstack peer");
 
     let mut sink = A2dpSink::new(reconfigure_sink_config()).expect("create sink");
     sink.listen(clock.now()).expect("sink should listen");
@@ -1567,19 +1157,14 @@ fn a_btstack_source_reconfigures_our_sink() {
 #[test]
 #[ignore = "requires a built BTstack peer; see bt-classic-tests/scripts/build-interop-btstack.sh"]
 fn a_btstack_source_aborts_our_sink() {
-    let clock = Clock::new();
-    let mut peer = Peer::spawn(PeerOptions {
-        role: PeerRole::Source,
-        scenario: PeerScenario::SourceAbort,
-        packets: PACKETS,
-        duration: StdDuration::from_secs(30),
-    })
-    .expect("spawn BTstack peer");
-    peer.wait_ready(StdDuration::from_secs(20))
-        .expect("peer should become ready");
-
-    let mut link = connect_link(&peer, true, &clock);
-    wait_initialized(&mut link, &clock, StdDuration::from_secs(10)).expect("HCI initialization");
+    let InteropSession {
+        mut peer,
+        mut link,
+        clock,
+    } = InteropSession::start_with(
+        SessionOptions::new(PeerRole::Source, PeerScenario::SourceAbort).incoming(),
+    )
+    .expect("start BTstack peer");
 
     let mut sink = A2dpSink::new(narrow_sink_config()).expect("create sink");
     sink.listen(clock.now()).expect("sink should listen");
@@ -1638,19 +1223,14 @@ fn a_btstack_source_aborts_our_sink() {
 #[test]
 #[ignore = "requires a built BTstack peer; see bt-classic-tests/scripts/build-interop-btstack.sh"]
 fn our_sink_connects_to_an_encrypted_btstack_source() {
-    let clock = Clock::new();
-    let mut peer = Peer::spawn_encrypted(PeerOptions {
-        role: PeerRole::Source,
-        scenario: PeerScenario::Acceptor,
-        packets: PACKETS,
-        duration: StdDuration::from_secs(30),
-    })
-    .expect("spawn BTstack peer");
-    peer.wait_ready(StdDuration::from_secs(20))
-        .expect("peer should become ready");
-
-    let mut link = connect_link(&peer, false, &clock);
-    wait_initialized(&mut link, &clock, StdDuration::from_secs(10)).expect("HCI initialization");
+    let InteropSession {
+        mut peer,
+        mut link,
+        clock,
+    } = InteropSession::start_with(
+        SessionOptions::new(PeerRole::Source, PeerScenario::Acceptor).encrypted(),
+    )
+    .expect("start BTstack peer");
 
     // Encrypt the link before the sink starts SDP and AVDTP. BTstack
     // auto-accepts SSP when the peer is started with `--encrypt`.
@@ -1759,19 +1339,12 @@ fn our_sink_connects_to_an_encrypted_btstack_source() {
 #[test]
 #[ignore = "requires a built BTstack peer; see bt-classic-tests/scripts/build-interop-btstack.sh"]
 fn our_source_suspend_resume_and_close_against_a_btstack_sink() {
-    let clock = Clock::new();
-    let mut peer = Peer::spawn(PeerOptions {
-        role: PeerRole::Sink,
-        scenario: PeerScenario::Lifecycle,
-        packets: PACKETS,
-        duration: StdDuration::from_secs(30),
-    })
-    .expect("spawn BTstack peer");
-    peer.wait_ready(StdDuration::from_secs(20))
-        .expect("peer should become ready");
-
-    let mut link = connect_link(&peer, false, &clock);
-    wait_initialized(&mut link, &clock, StdDuration::from_secs(10)).expect("HCI initialization");
+    let InteropSession {
+        mut peer,
+        mut link,
+        clock,
+    } = InteropSession::start_with(SessionOptions::new(PeerRole::Sink, PeerScenario::Lifecycle))
+        .expect("start BTstack peer");
     peer.signal_rust_ready().expect("signal rust ready");
 
     let mut source = A2dpSource::new(SourceConfig::default()).expect("create source");
@@ -1788,13 +1361,7 @@ fn our_source_suspend_resume_and_close_against_a_btstack_sink() {
         let now = clock.now();
         pump_source(&mut link, &mut source, now).expect("pump source");
         fill_pcm(&mut source, &mut phase);
-        if !link.has_pending_sends() {
-            if let Some(tx) = source.poll_media() {
-                let cid = tx.cid;
-                let data = tx.data.to_vec();
-                link.send_media(cid, &data).expect("send media");
-            }
-        }
+        send_media(&mut link, &mut source).expect("send media");
         stream_packets = u32::from(source.sequence());
     }
 
@@ -1822,13 +1389,7 @@ fn our_source_suspend_resume_and_close_against_a_btstack_sink() {
         let now = clock.now();
         pump_source(&mut link, &mut source, now).expect("pump source");
         fill_pcm(&mut source, &mut phase);
-        if !link.has_pending_sends() {
-            if let Some(tx) = source.poll_media() {
-                let cid = tx.cid;
-                let data = tx.data.to_vec();
-                link.send_media(cid, &data).expect("send media");
-            }
-        }
+        send_media(&mut link, &mut source).expect("send media");
         stream_packets = u32::from(source.sequence());
     }
 
@@ -1883,8 +1444,9 @@ fn our_source_suspend_resume_and_close_against_a_btstack_sink() {
 #[test]
 #[ignore = "requires a built BTstack peer; see bt-classic-tests/scripts/build-interop-btstack.sh"]
 fn our_source_connects_directly_to_a_btstack_sink() {
-    let mut harness = SourceHarness::start(SourceConfig::default(), PACKETS, true)
-        .expect("source should connect and stream without SDP");
+    let mut harness =
+        SourceHarness::start(PeerScenario::Stream, SourceConfig::default(), PACKETS, true)
+            .expect("source should connect and stream without SDP");
 
     // `connect_direct` skips SDP, so the endpoint information comes from the
     // live AVDTP Discover and GetAllCapabilities exchange.
@@ -1903,7 +1465,9 @@ fn our_source_connects_directly_to_a_btstack_sink() {
     );
 
     harness.run_to(PACKETS).expect("source should stream");
-    harness.drain().expect("drain source");
+    harness
+        .drain(StdDuration::from_secs(1))
+        .expect("drain source");
     let produced = harness.produced;
     let outcome = harness.finish().expect("peer should finish");
     outcome
@@ -1922,19 +1486,14 @@ fn our_source_connects_directly_to_a_btstack_sink() {
 #[test]
 #[ignore = "requires a built BTstack peer; see bt-classic-tests/scripts/build-interop-btstack.sh"]
 fn our_sink_connects_directly_to_a_btstack_source() {
-    let clock = Clock::new();
-    let mut peer = Peer::spawn(PeerOptions {
-        role: PeerRole::Source,
-        scenario: PeerScenario::Acceptor,
-        packets: 8,
-        duration: StdDuration::from_secs(30),
-    })
-    .expect("spawn BTstack peer");
-    peer.wait_ready(StdDuration::from_secs(20))
-        .expect("peer should become ready");
-
-    let mut link = connect_link(&peer, false, &clock);
-    wait_initialized(&mut link, &clock, StdDuration::from_secs(10)).expect("HCI initialization");
+    let InteropSession {
+        mut peer,
+        mut link,
+        clock,
+    } = InteropSession::start_with(
+        SessionOptions::new(PeerRole::Source, PeerScenario::Acceptor).packets(8),
+    )
+    .expect("start BTstack peer");
     peer.signal_rust_ready().expect("signal rust ready");
 
     let handle = page_peer(&mut link, &clock, StdDuration::from_secs(10))
@@ -1996,19 +1555,16 @@ fn our_sink_connects_directly_to_a_btstack_source() {
 #[test]
 #[ignore = "requires a built BTstack peer; see bt-classic-tests/scripts/build-interop-btstack.sh"]
 fn our_source_skips_an_incompatible_endpoint_on_a_btstack_sink() {
-    let clock = Clock::new();
-    let mut peer = Peer::spawn(PeerOptions {
-        role: PeerRole::Sink,
-        scenario: PeerScenario::MultiEndpoint,
-        packets: 20,
-        duration: StdDuration::from_secs(20),
-    })
-    .expect("spawn BTstack peer");
-    peer.wait_ready(StdDuration::from_secs(20))
-        .expect("peer should become ready");
-
-    let mut link = connect_link(&peer, false, &clock);
-    wait_initialized(&mut link, &clock, StdDuration::from_secs(10)).expect("HCI initialization");
+    let InteropSession {
+        mut peer,
+        mut link,
+        clock,
+    } = InteropSession::start_with(
+        SessionOptions::new(PeerRole::Sink, PeerScenario::MultiEndpoint)
+            .packets(20)
+            .duration(StdDuration::from_secs(20)),
+    )
+    .expect("start BTstack peer");
     peer.signal_rust_ready().expect("signal rust ready");
 
     // BTstack exposes an AAC sink endpoint before its SBC endpoint. Our source
@@ -2026,13 +1582,7 @@ fn our_source_skips_an_incompatible_endpoint_on_a_btstack_sink() {
         let now = clock.now();
         pump_source(&mut link, &mut source, now).expect("pump source");
         fill_pcm(&mut source, &mut phase);
-        if !link.has_pending_sends() {
-            if let Some(tx) = source.poll_media() {
-                let cid = tx.cid;
-                let data = tx.data.to_vec();
-                link.send_media(cid, &data).expect("send media");
-            }
-        }
+        send_media(&mut link, &mut source).expect("send media");
         if u32::from(source.sequence()) >= 20 || link.is_closed() {
             break;
         }
@@ -2082,19 +1632,16 @@ fn our_source_skips_an_incompatible_endpoint_on_a_btstack_sink() {
 #[test]
 #[ignore = "requires a built BTstack peer; see bt-classic-tests/scripts/build-interop-btstack.sh"]
 fn our_sink_skips_an_incompatible_endpoint_on_a_btstack_source() {
-    let clock = Clock::new();
-    let mut peer = Peer::spawn(PeerOptions {
-        role: PeerRole::Source,
-        scenario: PeerScenario::MultiEndpoint,
-        packets: 20,
-        duration: StdDuration::from_secs(20),
-    })
-    .expect("spawn BTstack peer");
-    peer.wait_ready(StdDuration::from_secs(20))
-        .expect("peer should become ready");
-
-    let mut link = connect_link(&peer, false, &clock);
-    wait_initialized(&mut link, &clock, StdDuration::from_secs(10)).expect("HCI initialization");
+    let InteropSession {
+        mut peer,
+        mut link,
+        clock,
+    } = InteropSession::start_with(
+        SessionOptions::new(PeerRole::Source, PeerScenario::MultiEndpoint)
+            .packets(20)
+            .duration(StdDuration::from_secs(20)),
+    )
+    .expect("start BTstack peer");
 
     // BTstack exposes an AAC source endpoint before its SBC endpoint. Our sink
     // must skip the AAC endpoint and configure the SBC one.
@@ -2157,9 +1704,12 @@ fn our_source_applies_rtp_header_configuration_to_a_btstack_sink() {
         ..SourceConfig::default()
     };
 
-    let mut harness = SourceHarness::start(config, 30, false).expect("source should start");
+    let mut harness =
+        SourceHarness::start(PeerScenario::Stream, config, 30, false).expect("source should start");
     harness.run_to(30).expect("source should stream");
-    harness.drain().expect("drain source");
+    harness
+        .drain(StdDuration::from_secs(1))
+        .expect("drain source");
     let outcome = harness.finish().expect("peer should finish");
     outcome
         .require_success()
@@ -2212,7 +1762,8 @@ fn our_source_limits_media_packet_size_for_a_btstack_sink() {
     config.frames_per_packet = 8;
     config.max_media_packet = 200;
 
-    let mut harness = SourceHarness::start(config, 20, false).expect("source should start");
+    let mut harness =
+        SourceHarness::start(PeerScenario::Stream, config, 20, false).expect("source should start");
     harness.run_to(20).expect("source should stream");
     let frame_len = harness
         .source
@@ -2221,7 +1772,9 @@ fn our_source_limits_media_packet_size_for_a_btstack_sink() {
         .sbc
         .frame_len();
     let expected_frames = ((200 - 13) / frame_len).clamp(1, 8) as u32;
-    harness.drain().expect("drain source");
+    harness
+        .drain(StdDuration::from_secs(1))
+        .expect("drain source");
     let outcome = harness.finish().expect("peer should finish");
     outcome
         .require_success()
@@ -2252,9 +1805,11 @@ fn our_source_advertises_a_media_flush_timeout_to_a_btstack_sink() {
         ..SourceConfig::default()
     };
 
-    let mut harness = SourceHarness::start(config, 20, false).expect("source should start");
+    let mut harness =
+        SourceHarness::start(PeerScenario::Stream, config, 20, false).expect("source should start");
     let cid = harness.source.media_cid().expect("media channel");
     let info = harness
+        .session
         .link
         .stack
         .l2cap_channel(cid)
@@ -2266,7 +1821,9 @@ fn our_source_advertises_a_media_flush_timeout_to_a_btstack_sink() {
     );
 
     harness.run_to(20).expect("source should stream");
-    harness.drain().expect("drain source");
+    harness
+        .drain(StdDuration::from_secs(1))
+        .expect("drain source");
     let outcome = harness.finish().expect("peer should finish");
     outcome
         .require_success()
@@ -2279,19 +1836,14 @@ fn our_source_advertises_a_media_flush_timeout_to_a_btstack_sink() {
 #[test]
 #[ignore = "requires a built BTstack peer; see bt-classic-tests/scripts/build-interop-btstack.sh"]
 fn our_source_reports_pcm_underrun_and_overrun_against_a_btstack_sink() {
-    let clock = Clock::new();
-    let mut peer = Peer::spawn(PeerOptions {
-        role: PeerRole::Sink,
-        scenario: PeerScenario::Lifecycle,
-        packets: 8,
-        duration: StdDuration::from_secs(30),
-    })
-    .expect("spawn BTstack peer");
-    peer.wait_ready(StdDuration::from_secs(20))
-        .expect("peer should become ready");
-
-    let mut link = connect_link(&peer, false, &clock);
-    wait_initialized(&mut link, &clock, StdDuration::from_secs(10)).expect("HCI initialization");
+    let InteropSession {
+        mut peer,
+        mut link,
+        clock,
+    } = InteropSession::start_with(
+        SessionOptions::new(PeerRole::Sink, PeerScenario::Lifecycle).packets(8),
+    )
+    .expect("start BTstack peer");
     peer.signal_rust_ready().expect("signal rust ready");
 
     let mut source = A2dpSource::new(SourceConfig::default()).expect("create source");
@@ -2378,19 +1930,16 @@ fn our_source_reports_pcm_underrun_and_overrun_against_a_btstack_sink() {
 /// test state. The peer sends a deterministic script that includes malformed,
 /// reordered, and lost packets.
 fn start_inject_sink(jitter_target: u32) -> (Peer, HciLink, Clock, A2dpSink, Vec<A2dpEvent>) {
-    let clock = Clock::new();
-    let mut peer = Peer::spawn(PeerOptions {
-        role: PeerRole::Source,
-        scenario: PeerScenario::Inject,
-        packets: 60,
-        duration: StdDuration::from_secs(40),
-    })
-    .expect("spawn BTstack peer");
-    peer.wait_ready(StdDuration::from_secs(20))
-        .expect("peer should become ready");
-
-    let mut link = connect_link(&peer, false, &clock);
-    wait_initialized(&mut link, &clock, StdDuration::from_secs(10)).expect("HCI initialization");
+    let InteropSession {
+        peer,
+        mut link,
+        clock,
+    } = InteropSession::start_with(
+        SessionOptions::new(PeerRole::Source, PeerScenario::Inject)
+            .packets(60)
+            .duration(StdDuration::from_secs(40)),
+    )
+    .expect("start BTstack peer");
     peer.signal_rust_ready().expect("signal rust ready");
 
     let mut sink = A2dpSink::new(inject_sink_config(jitter_target)).expect("create sink");
@@ -2555,19 +2104,16 @@ fn our_sink_reports_pcm_overrun_and_underrun_against_a_btstack_source() {
 #[test]
 #[ignore = "requires a built BTstack peer; see bt-classic-tests/scripts/build-interop-btstack.sh"]
 fn our_session_exercises_get_configuration_reconfigure_and_abort_with_btstack() {
-    let clock = Clock::new();
-    let mut peer = Peer::spawn(PeerOptions {
-        role: PeerRole::Sink,
-        scenario: PeerScenario::Signaling,
-        packets: 1,
-        duration: StdDuration::from_secs(20),
-    })
-    .expect("spawn BTstack peer");
-    peer.wait_ready(StdDuration::from_secs(20))
-        .expect("peer should become ready");
-
-    let mut link = connect_link(&peer, false, &clock);
-    wait_initialized(&mut link, &clock, StdDuration::from_secs(10)).expect("HCI initialization");
+    let InteropSession {
+        mut peer,
+        mut link,
+        clock,
+    } = InteropSession::start_with(
+        SessionOptions::new(PeerRole::Sink, PeerScenario::Signaling)
+            .packets(1)
+            .duration(StdDuration::from_secs(20)),
+    )
+    .expect("start BTstack peer");
     peer.signal_rust_ready().expect("signal rust ready");
     let handle = page_peer(&mut link, &clock, StdDuration::from_secs(10))
         .expect("the ACL link should come up");
@@ -2792,19 +2338,16 @@ fn our_session_exercises_get_configuration_reconfigure_and_abort_with_btstack() 
 #[test]
 #[ignore = "requires a built BTstack peer; see bt-classic-tests/scripts/build-interop-btstack.sh"]
 fn our_session_observes_a_set_configuration_rejection_from_btstack() {
-    let clock = Clock::new();
-    let mut peer = Peer::spawn(PeerOptions {
-        role: PeerRole::Sink,
-        scenario: PeerScenario::Signaling,
-        packets: 1,
-        duration: StdDuration::from_secs(20),
-    })
-    .expect("spawn BTstack peer");
-    peer.wait_ready(StdDuration::from_secs(20))
-        .expect("peer should become ready");
-
-    let mut link = connect_link(&peer, false, &clock);
-    wait_initialized(&mut link, &clock, StdDuration::from_secs(10)).expect("HCI initialization");
+    let InteropSession {
+        mut peer,
+        mut link,
+        clock,
+    } = InteropSession::start_with(
+        SessionOptions::new(PeerRole::Sink, PeerScenario::Signaling)
+            .packets(1)
+            .duration(StdDuration::from_secs(20)),
+    )
+    .expect("start BTstack peer");
     peer.signal_rust_ready().expect("signal rust ready");
     let handle = page_peer(&mut link, &clock, StdDuration::from_secs(10))
         .expect("the ACL link should come up");
@@ -2897,19 +2440,16 @@ fn our_session_observes_a_set_configuration_rejection_from_btstack() {
 #[test]
 #[ignore = "requires a built BTstack peer; see bt-classic-tests/scripts/build-interop-btstack.sh"]
 fn our_session_observes_a_reconfigure_rejection_from_btstack() {
-    let clock = Clock::new();
-    let mut peer = Peer::spawn(PeerOptions {
-        role: PeerRole::Sink,
-        scenario: PeerScenario::Signaling,
-        packets: 1,
-        duration: StdDuration::from_secs(20),
-    })
-    .expect("spawn BTstack peer");
-    peer.wait_ready(StdDuration::from_secs(20))
-        .expect("peer should become ready");
-
-    let mut link = connect_link(&peer, false, &clock);
-    wait_initialized(&mut link, &clock, StdDuration::from_secs(10)).expect("HCI initialization");
+    let InteropSession {
+        mut peer,
+        mut link,
+        clock,
+    } = InteropSession::start_with(
+        SessionOptions::new(PeerRole::Sink, PeerScenario::Signaling)
+            .packets(1)
+            .duration(StdDuration::from_secs(20)),
+    )
+    .expect("start BTstack peer");
     peer.signal_rust_ready().expect("signal rust ready");
     let handle = page_peer(&mut link, &clock, StdDuration::from_secs(10))
         .expect("the ACL link should come up");
@@ -3052,8 +2592,13 @@ fn our_source_streams_every_mandatory_sbc_configuration_to_a_btstack_sink() {
                             subband_count,
                             allocation,
                         );
-                        let mut harness = SourceHarness::start(source_config_for(config), 4, false)
-                            .unwrap_or_else(|error| panic!("{config:?}: {error}"));
+                        let mut harness = SourceHarness::start(
+                            PeerScenario::Stream,
+                            source_config_for(config),
+                            4,
+                            false,
+                        )
+                        .unwrap_or_else(|error| panic!("{config:?}: {error}"));
                         assert_eq!(
                             harness.source.codec().expect("negotiated codec").sbc,
                             config,
@@ -3063,7 +2608,7 @@ fn our_source_streams_every_mandatory_sbc_configuration_to_a_btstack_sink() {
                             .run_to(4)
                             .unwrap_or_else(|error| panic!("{config:?}: {error}"));
                         harness
-                            .drain()
+                            .drain(StdDuration::from_secs(1))
                             .unwrap_or_else(|error| panic!("{config:?}: {error}"));
                         let outcome = harness
                             .finish()
@@ -3382,19 +2927,16 @@ fn close_ertm_channel(
 /// the channel was completing configuration; discarding them would lose the
 /// first few peer SDUs.
 fn start_ertm_peer() -> (Peer, HciLink, Clock, ChannelId, Vec<ErtmEvent>) {
-    let clock = Clock::new();
-    let mut peer = Peer::spawn(PeerOptions {
-        role: PeerRole::Ertm,
-        scenario: PeerScenario::Stream,
-        packets: ERTM_PACKETS,
-        duration: StdDuration::from_secs(40),
-    })
-    .expect("spawn BTstack peer");
-    peer.wait_ready(StdDuration::from_secs(20))
-        .expect("peer should become ready");
-
-    let mut link = connect_link(&peer, false, &clock);
-    wait_initialized(&mut link, &clock, StdDuration::from_secs(10)).expect("HCI initialization");
+    let InteropSession {
+        peer,
+        mut link,
+        clock,
+    } = InteropSession::start_with(
+        SessionOptions::new(PeerRole::Ertm, PeerScenario::Stream)
+            .packets(ERTM_PACKETS)
+            .duration(StdDuration::from_secs(40)),
+    )
+    .expect("start BTstack peer");
     peer.signal_rust_ready().expect("signal rust ready");
 
     let mut events = Vec::new();

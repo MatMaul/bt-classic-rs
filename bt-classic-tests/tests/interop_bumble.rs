@@ -27,338 +27,34 @@
 
 mod support;
 
-use std::os::unix::net::UnixStream;
 use std::time::{Duration as StdDuration, Instant as StdInstant};
 
-use bt_classic_a2dp::{
-    A2dpEvent, A2dpInput, A2dpSink, A2dpSource, SinkConfig, SourceConfig, SourceState, sdp,
+use bt_classic_a2dp::{A2dpEvent, A2dpInput, A2dpSink, A2dpSource, SourceConfig, SourceState};
+
+use support::a2dp::{
+    InteropSession, PACKETS, SessionOptions, SourceHarness, fill_pcm, narrow_sink_config,
+    pump_sink, pump_sink_recording, pump_source, send_media, wait_source_state,
+    wait_source_streaming,
 };
-use bt_classic_core::{ErtmParams, Instant, L2capModeMask, PsmPolicy, ScanEnable, StackConfig};
-use bt_classic_sbc::{
-    AllocationMethod, BitpoolPolicy, Blocks, Capabilities, ChannelMode, Config as SbcConfig,
-    Preferences, SamplingFrequency, Subbands,
-};
-
-use support::interop::{
-    Clock, HciLink, InteropProfile, PEER_ADDR, Peer, PeerOptions, PeerOutcome, PeerRole,
-    PeerScenario, connect_encrypted, forward_sink, forward_source,
-};
-
-const PSM: u16 = 0x0019;
-
-/// The number of RTP packets each live test exchanges.
-const PACKETS: u32 = 60;
-
-fn policy() -> PsmPolicy {
-    PsmPolicy::manual(672)
-        .with_accept_modes(L2capModeMask::BASIC.union(L2capModeMask::ENHANCED_RETRANSMISSION))
-        .with_ertm(ErtmParams::default())
-}
-
-fn stack_config(incoming: bool) -> StackConfig {
-    let mut config = StackConfig::default();
-    config.sdp.server = Some(&sdp::A2DP_RECORDS);
-    if incoming {
-        // Our sink must answer pages from the Bumble source.
-        config.scan_enable = ScanEnable::Page;
-        config.auto_accept_connections = true;
-    }
-    config
-}
-
-/// The narrow SBC configuration matching the Bumble peer's committed frames.
-fn narrow_sbc_config() -> SbcConfig {
-    SbcConfig {
-        frequency: SamplingFrequency::Hz44100,
-        channel_mode: ChannelMode::JointStereo,
-        blocks: Blocks::Sixteen,
-        subbands: Subbands::Four,
-        allocation: AllocationMethod::Loudness,
-        bitpool: 41,
-    }
-}
-
-fn narrow_sink_config() -> SinkConfig {
-    let config = narrow_sbc_config();
-    SinkConfig {
-        local_capabilities: Capabilities::from_config(config),
-        preferences: Preferences {
-            frequency: config.frequency,
-            channel_mode: config.channel_mode,
-            blocks: config.blocks,
-            subbands: config.subbands,
-            allocation: config.allocation,
-            bitpool: BitpoolPolicy::Fixed(config.bitpool),
-        },
-        ..SinkConfig::default()
-    }
-}
-
-fn connect_link(peer: &Peer, incoming: bool, clock: &Clock) -> HciLink {
-    let stream = UnixStream::connect(peer.socket_path()).expect("connect to peer HCI socket");
-    let mut link = HciLink::new(
-        stream,
-        bt_classic_core::DefaultStack::new(stack_config(incoming)),
-    )
-    .expect("wrap HCI socket");
-    link.stack.init(clock.now());
-    link
-}
-
-fn wait_initialized(link: &mut HciLink, clock: &Clock, timeout: StdDuration) -> Result<(), String> {
-    let start = StdInstant::now();
-    while start.elapsed() < timeout {
-        let now = clock.now();
-        link.service(now, |_, _| Ok(()))?;
-        if link.stack.is_initialized() {
-            link.stack
-                .register_psm(PSM, policy())
-                .map_err(|error| format!("cannot register the AVDTP PSM: {error:?}"))?;
-            return Ok(());
-        }
-        if link.is_closed() {
-            return Err("peer closed the transport during initialization".into());
-        }
-    }
-    Err(format!(
-        "the stack did not initialize; stage {:?}",
-        link.stack.init_stage()
-    ))
-}
-
-fn pump_source(link: &mut HciLink, source: &mut A2dpSource, now: Instant) -> Result<(), String> {
-    link.service(now, |now, event| forward_source(source, now, event))?;
-    while let Some(action) = source.poll_action() {
-        link.apply(now, action)?;
-    }
-    source.handle_timeout(now);
-    if let Some(event) = source.poll_event() {
-        if let A2dpEvent::Error(error) = event {
-            return Err(format!("source reported {error:?}"));
-        }
-        // Drain the remaining events so the queue cannot fill under load.
-        while source.poll_event().is_some() {}
-    }
-    Ok(())
-}
-
-fn pump_sink(link: &mut HciLink, sink: &mut A2dpSink, now: Instant) -> Result<(), String> {
-    link.service(now, |now, event| forward_sink(sink, now, event))?;
-    while let Some(action) = sink.poll_action() {
-        link.apply(now, action)?;
-    }
-    sink.handle_timeout(now);
-    while let Some(event) = sink.poll_event() {
-        if let A2dpEvent::Error(error) = event {
-            return Err(format!("sink reported {error:?}"));
-        }
-    }
-    Ok(())
-}
-
-/// Fills the source's PCM ring with a non-silent stereo tone.
-fn fill_pcm(source: &mut A2dpSource, phase: &mut u32) {
-    let Some(codec) = source.codec() else {
-        return;
-    };
-    if source.buffered_frames() >= 128 {
-        return;
-    }
-
-    let frames = 256;
-    let channels = codec.channels();
-    let step = core::f64::consts::TAU * 1000.0 / f64::from(codec.sample_rate());
-    let mut samples = [0i16; 1024];
-    for frame in 0..frames {
-        let value = (f64::from(*phase) * step).sin() * 8000.0;
-        *phase = phase.wrapping_add(1);
-        for channel in 0..channels {
-            samples[frame * channels + channel] = value as i16;
-        }
-    }
-    let _ = source.write_pcm(&samples[..frames * channels]);
-}
-
-fn wait_source_streaming(
-    link: &mut HciLink,
-    source: &mut A2dpSource,
-    clock: &Clock,
-    timeout: StdDuration,
-) -> Result<(), String> {
-    let start = StdInstant::now();
-    while start.elapsed() < timeout {
-        let now = clock.now();
-        pump_source(link, source, now)?;
-        if source.state() == SourceState::Streaming {
-            return Ok(());
-        }
-        if link.is_closed() {
-            return Err("peer closed the transport before streaming".into());
-        }
-    }
-    Err(format!(
-        "source did not start streaming; state={}",
-        source.state_name()
-    ))
-}
-
-fn wait_source_state(
-    link: &mut HciLink,
-    source: &mut A2dpSource,
-    clock: &Clock,
-    desired: SourceState,
-    timeout: StdDuration,
-) -> Result<(), String> {
-    let start = StdInstant::now();
-    while start.elapsed() < timeout {
-        let now = clock.now();
-        pump_source(link, source, now)?;
-        if source.state() == desired {
-            return Ok(());
-        }
-    }
-    Err(format!(
-        "source did not reach {desired:?}; state={}",
-        source.state_name()
-    ))
-}
-
-/// Pumps a sink while recording the application events it reports.
-fn pump_sink_recording(
-    link: &mut HciLink,
-    sink: &mut A2dpSink,
-    now: Instant,
-    events: &mut Vec<A2dpEvent>,
-) -> Result<(), String> {
-    link.service(now, |now, event| forward_sink(sink, now, event))?;
-    while let Some(action) = sink.poll_action() {
-        link.apply(now, action)?;
-    }
-    sink.handle_timeout(now);
-    while let Some(event) = sink.poll_event() {
-        if let A2dpEvent::Error(error) = event {
-            return Err(format!("sink reported {error:?}"));
-        }
-        events.push(event);
-    }
-    Ok(())
-}
+use support::interop::{PEER_ADDR, PeerOutcome, PeerRole, PeerScenario, connect_encrypted};
 
 /// Runs our source against a Bumble sink and returns both sides' observations.
 fn stream_our_source(scenario: PeerScenario, config: SourceConfig) -> (PeerOutcome, u32) {
-    let clock = Clock::new();
-    let mut peer = Peer::spawn(PeerOptions {
-        role: PeerRole::Sink,
-        scenario,
-        packets: PACKETS,
-        duration: StdDuration::from_secs(30),
-    })
-    .expect("spawn Bumble peer");
-    peer.wait_ready(StdDuration::from_secs(10))
-        .expect("peer should become ready");
-
-    let mut link = connect_link(&peer, false, &clock);
-    wait_initialized(&mut link, &clock, StdDuration::from_secs(10)).expect("HCI initialization");
-    peer.signal_rust_ready().expect("signal rust ready");
-
-    let mut source = A2dpSource::new(config).expect("create source");
-    let now = clock.now();
-    source.connect(now, PEER_ADDR).expect("start A2DP source");
-    link.stack.connect(now, PEER_ADDR).expect("page the peer");
-    wait_source_streaming(&mut link, &mut source, &clock, StdDuration::from_secs(15))
-        .expect("source should reach Streaming");
-
-    let mut phase = 0u32;
-    let deadline = StdInstant::now() + StdDuration::from_secs(15);
-    while StdInstant::now() < deadline {
-        let now = clock.now();
-        pump_source(&mut link, &mut source, now).expect("pump source");
-        fill_pcm(&mut source, &mut phase);
-        if !link.has_pending_sends() {
-            if let Some(tx) = source.poll_media() {
-                let cid = tx.cid;
-                let data = tx.data.to_vec();
-                link.send_media(cid, &data).expect("send media");
-            }
-        }
-        if u32::from(source.sequence()) >= PACKETS || link.is_closed() {
-            break;
-        }
-    }
-
-    let grace = StdInstant::now() + StdDuration::from_secs(2);
-    while StdInstant::now() < grace && !link.is_closed() {
-        let now = clock.now();
-        pump_source(&mut link, &mut source, now).expect("drain source");
-    }
-
-    let produced = u32::from(source.sequence());
-    let outcome = peer
-        .finish(StdDuration::from_secs(10))
-        .expect("peer should finish");
+    let mut harness = SourceHarness::start(scenario, config, PACKETS, false)
+        .expect("source should connect and stream");
+    harness.run_to(PACKETS).expect("source should stream");
+    harness
+        .drain(StdDuration::from_secs(2))
+        .expect("drain source");
+    let produced = harness.produced;
+    let outcome = harness.finish().expect("peer should finish");
     (outcome, produced)
 }
 
 #[test]
 #[ignore = "requires Python and a pinned Bumble install; see bt-classic-tests/scripts/install-interop-bumble.sh"]
 fn our_source_streams_to_a_bumble_sink() {
-    let clock = Clock::new();
-    let mut peer = Peer::spawn(PeerOptions {
-        role: PeerRole::Sink,
-        scenario: PeerScenario::Stream,
-        packets: PACKETS,
-        duration: StdDuration::from_secs(30),
-    })
-    .expect("spawn Bumble peer");
-    peer.wait_ready(StdDuration::from_secs(10))
-        .expect("peer should become ready");
-
-    let mut link = connect_link(&peer, false, &clock);
-    wait_initialized(&mut link, &clock, StdDuration::from_secs(10)).expect("HCI initialization");
-    peer.signal_rust_ready().expect("signal rust ready");
-
-    let mut source = A2dpSource::new(SourceConfig::default()).expect("create source");
-    let now = clock.now();
-    source.connect(now, PEER_ADDR).expect("start A2DP source");
-    link.stack.connect(now, PEER_ADDR).expect("page the peer");
-
-    wait_source_streaming(&mut link, &mut source, &clock, StdDuration::from_secs(15))
-        .expect("source should reach Streaming");
-
-    let mut phase = 0u32;
-    let deadline = StdInstant::now() + StdDuration::from_secs(15);
-    while StdInstant::now() < deadline {
-        let now = clock.now();
-        pump_source(&mut link, &mut source, now).expect("pump source");
-        fill_pcm(&mut source, &mut phase);
-        if !link.has_pending_sends() {
-            if let Some(tx) = source.poll_media() {
-                let cid = tx.cid;
-                let data = tx.data.to_vec();
-                link.send_media(cid, &data).expect("send media");
-            }
-        }
-
-        if u32::from(source.sequence()) >= PACKETS {
-            break;
-        }
-        if link.is_closed() {
-            break;
-        }
-    }
-
-    // Keep servicing the stack briefly so packets queued behind ACL
-    // backpressure reach the peer before it exits.
-    let grace = StdInstant::now() + StdDuration::from_secs(2);
-    while StdInstant::now() < grace && !link.is_closed() {
-        let now = clock.now();
-        pump_source(&mut link, &mut source, now).expect("drain source");
-    }
-
-    let produced = u32::from(source.sequence());
-    let outcome = peer
-        .finish(StdDuration::from_secs(10))
-        .expect("peer should finish");
+    let (outcome, produced) = stream_our_source(PeerScenario::Stream, SourceConfig::default());
     outcome
         .require_success()
         .expect("Bumble sink should succeed");
@@ -401,10 +97,7 @@ fn our_source_streams_to_a_bumble_sink() {
         "Bumble received {received} of {produced} produced packets"
     );
     assert!(produced >= PACKETS - 10, "source produced only {produced}");
-    assert!(
-        source.sequence() > 0,
-        "source did not produce any media packets"
-    );
+    assert!(produced > 0, "source did not produce any media packets");
 }
 
 #[test]
@@ -432,19 +125,14 @@ fn our_source_streams_narrowband_to_a_bumble_sink() {
 #[test]
 #[ignore = "requires Python and a pinned Bumble install; see bt-classic-tests/scripts/install-interop-bumble.sh"]
 fn our_source_streams_to_an_encrypted_bumble_sink() {
-    let clock = Clock::new();
-    let mut peer = Peer::spawn_encrypted(PeerOptions {
-        role: PeerRole::Sink,
-        scenario: PeerScenario::Stream,
-        packets: PACKETS,
-        duration: StdDuration::from_secs(30),
-    })
-    .expect("spawn Bumble peer");
-    peer.wait_ready(StdDuration::from_secs(10))
-        .expect("peer should become ready");
-
-    let mut link = connect_link(&peer, false, &clock);
-    wait_initialized(&mut link, &clock, StdDuration::from_secs(10)).expect("HCI initialization");
+    let InteropSession {
+        mut peer,
+        mut link,
+        clock,
+    } = InteropSession::start_with(
+        SessionOptions::new(PeerRole::Sink, PeerScenario::Stream).encrypted(),
+    )
+    .expect("start Bumble peer");
 
     // Authenticate and encrypt the ACL before the stream starts, so the whole
     // AVDTP/RTP exchange runs over an encrypted link.
@@ -483,13 +171,7 @@ fn our_source_streams_to_an_encrypted_bumble_sink() {
         let now = clock.now();
         pump_source(&mut link, &mut source, now).expect("pump source");
         fill_pcm(&mut source, &mut phase);
-        if !link.has_pending_sends() {
-            if let Some(tx) = source.poll_media() {
-                let cid = tx.cid;
-                let data = tx.data.to_vec();
-                link.send_media(cid, &data).expect("send media");
-            }
-        }
+        send_media(&mut link, &mut source).expect("send media");
         if u32::from(source.sequence()) >= PACKETS || link.is_closed() {
             break;
         }
@@ -553,19 +235,14 @@ fn our_source_streams_to_an_encrypted_bumble_sink() {
 #[test]
 #[ignore = "requires Python and a pinned Bumble install; see bt-classic-tests/scripts/install-interop-bumble.sh"]
 fn a_bumble_source_streams_to_our_sink() {
-    let clock = Clock::new();
-    let mut peer = Peer::spawn(PeerOptions {
-        role: PeerRole::Source,
-        scenario: PeerScenario::Stream,
-        packets: PACKETS,
-        duration: StdDuration::from_secs(30),
-    })
-    .expect("spawn Bumble peer");
-    peer.wait_ready(StdDuration::from_secs(10))
-        .expect("peer should become ready");
-
-    let mut link = connect_link(&peer, true, &clock);
-    wait_initialized(&mut link, &clock, StdDuration::from_secs(10)).expect("HCI initialization");
+    let InteropSession {
+        mut peer,
+        mut link,
+        clock,
+    } = InteropSession::start_with(
+        SessionOptions::new(PeerRole::Source, PeerScenario::Stream).incoming(),
+    )
+    .expect("start Bumble peer");
 
     let mut sink = A2dpSink::new(narrow_sink_config()).expect("create sink");
     sink.listen(clock.now()).expect("listen for a stream");
@@ -624,19 +301,11 @@ fn a_bumble_source_streams_to_our_sink() {
 #[test]
 #[ignore = "requires Python and a pinned Bumble install; see bt-classic-tests/scripts/install-interop-bumble.sh"]
 fn our_sink_connects_to_a_bumble_source() {
-    let clock = Clock::new();
-    let mut peer = Peer::spawn(PeerOptions {
-        role: PeerRole::Source,
-        scenario: PeerScenario::Acceptor,
-        packets: PACKETS,
-        duration: StdDuration::from_secs(30),
-    })
-    .expect("spawn Bumble peer");
-    peer.wait_ready(StdDuration::from_secs(10))
-        .expect("peer should become ready");
-
-    let mut link = connect_link(&peer, false, &clock);
-    wait_initialized(&mut link, &clock, StdDuration::from_secs(10)).expect("HCI initialization");
+    let InteropSession {
+        mut peer,
+        mut link,
+        clock,
+    } = InteropSession::start(PeerRole::Source, PeerScenario::Acceptor).expect("start Bumble peer");
 
     // This is the sink-initiated path: our sink resolves the Bumble source
     // through SDP, then drives Discover/GetCapabilities/SetConfiguration/Open/
@@ -711,19 +380,14 @@ fn our_sink_connects_to_a_bumble_source() {
 #[test]
 #[ignore = "requires Python and a pinned Bumble install; see bt-classic-tests/scripts/install-interop-bumble.sh"]
 fn our_sink_connects_to_an_encrypted_bumble_source() {
-    let clock = Clock::new();
-    let mut peer = Peer::spawn_encrypted(PeerOptions {
-        role: PeerRole::Source,
-        scenario: PeerScenario::Acceptor,
-        packets: PACKETS,
-        duration: StdDuration::from_secs(30),
-    })
-    .expect("spawn Bumble peer");
-    peer.wait_ready(StdDuration::from_secs(10))
-        .expect("peer should become ready");
-
-    let mut link = connect_link(&peer, false, &clock);
-    wait_initialized(&mut link, &clock, StdDuration::from_secs(10)).expect("HCI initialization");
+    let InteropSession {
+        mut peer,
+        mut link,
+        clock,
+    } = InteropSession::start_with(
+        SessionOptions::new(PeerRole::Source, PeerScenario::Acceptor).encrypted(),
+    )
+    .expect("start Bumble peer");
 
     // Encrypt the link before the sink starts SDP and AVDTP, so media from the
     // Bumble source arrives over an encrypted link.
@@ -819,19 +483,11 @@ fn our_sink_connects_to_an_encrypted_bumble_source() {
 #[test]
 #[ignore = "requires Python and a pinned Bumble install; see bt-classic-tests/scripts/install-interop-bumble.sh"]
 fn our_source_suspend_resume_and_close() {
-    let clock = Clock::new();
-    let mut peer = Peer::spawn(PeerOptions {
-        role: PeerRole::Sink,
-        scenario: PeerScenario::Lifecycle,
-        packets: PACKETS,
-        duration: StdDuration::from_secs(30),
-    })
-    .expect("spawn Bumble peer");
-    peer.wait_ready(StdDuration::from_secs(10))
-        .expect("peer should become ready");
-
-    let mut link = connect_link(&peer, false, &clock);
-    wait_initialized(&mut link, &clock, StdDuration::from_secs(10)).expect("HCI initialization");
+    let InteropSession {
+        mut peer,
+        mut link,
+        clock,
+    } = InteropSession::start(PeerRole::Sink, PeerScenario::Lifecycle).expect("start Bumble peer");
     peer.signal_rust_ready().expect("signal rust ready");
 
     let mut source = A2dpSource::new(SourceConfig::default()).expect("create source");
@@ -849,13 +505,7 @@ fn our_source_suspend_resume_and_close() {
         let now = clock.now();
         pump_source(&mut link, &mut source, now).expect("pump source");
         fill_pcm(&mut source, &mut phase);
-        if !link.has_pending_sends() {
-            if let Some(tx) = source.poll_media() {
-                let cid = tx.cid;
-                let data = tx.data.to_vec();
-                link.send_media(cid, &data).expect("send media");
-            }
-        }
+        send_media(&mut link, &mut source).expect("send media");
         stream_packets = u32::from(source.sequence());
     }
 
@@ -884,13 +534,7 @@ fn our_source_suspend_resume_and_close() {
         let now = clock.now();
         pump_source(&mut link, &mut source, now).expect("pump source");
         fill_pcm(&mut source, &mut phase);
-        if !link.has_pending_sends() {
-            if let Some(tx) = source.poll_media() {
-                let cid = tx.cid;
-                let data = tx.data.to_vec();
-                link.send_media(cid, &data).expect("send media");
-            }
-        }
+        send_media(&mut link, &mut source).expect("send media");
         stream_packets = u32::from(source.sequence());
     }
 
@@ -941,19 +585,14 @@ fn our_source_suspend_resume_and_close() {
 #[test]
 #[ignore = "requires Python and a pinned Bumble install; see bt-classic-tests/scripts/install-interop-bumble.sh"]
 fn a_bumble_source_drives_our_sink_lifecycle() {
-    let clock = Clock::new();
-    let mut peer = Peer::spawn(PeerOptions {
-        role: PeerRole::Source,
-        scenario: PeerScenario::SourceLifecycle,
-        packets: PACKETS,
-        duration: StdDuration::from_secs(30),
-    })
-    .expect("spawn Bumble peer");
-    peer.wait_ready(StdDuration::from_secs(10))
-        .expect("peer should become ready");
-
-    let mut link = connect_link(&peer, true, &clock);
-    wait_initialized(&mut link, &clock, StdDuration::from_secs(10)).expect("HCI initialization");
+    let InteropSession {
+        mut peer,
+        mut link,
+        clock,
+    } = InteropSession::start_with(
+        SessionOptions::new(PeerRole::Source, PeerScenario::SourceLifecycle).incoming(),
+    )
+    .expect("start Bumble peer");
 
     let mut sink = A2dpSink::new(narrow_sink_config()).expect("create sink");
     sink.listen(clock.now()).expect("listen for a stream");

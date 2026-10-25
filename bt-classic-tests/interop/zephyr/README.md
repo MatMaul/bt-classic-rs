@@ -1,0 +1,111 @@
+# Zephyr interoperability peer
+
+This is the out-of-tree Zephyr application used by
+`bt-classic-tests/tests/interop_zephyr.rs`. It is test infrastructure, not a
+product example.
+
+## Build
+
+From the repository root:
+
+```sh
+bt-classic-tests/scripts/build-interop-zephyr.sh
+```
+
+The script:
+
+1. creates `.zephyr-venv/` and installs `west` plus Zephyr's Python
+   requirements;
+2. checks out the pinned revision into `.zephyr-src/` and runs `west update`;
+3. applies the patches in `patches/` to the ignored workspace;
+4. builds the application for `native_sim/native/64` with the host toolchain;
+5. writes `.zephyr-build/zephyr/zephyr.exe`.
+
+`ZEPHYR_COMMIT`, `ZEPHYR_WORKSPACE`, `ZEPHYR_BUILD`, `ZEPHYR_VENV`, and
+`ZEPHYR_TOOLCHAIN` override the defaults. The workspace, build directory, and
+venv are git-ignored.
+
+## Run
+
+The Rust test suite spawns `zephyr_peer.py`, which supplies the environment and
+runs:
+
+```sh
+zephyr.exe --bt-dev=<unix-socket> --rt
+```
+
+`--rt` keeps the simulator's timers on wall-clock time. The application reads
+its configuration from environment variables:
+
+| Variable | Meaning |
+|---|---|
+| `BT_ZEPHYR_ROLE` | `sink` or `source` |
+| `BT_ZEPHYR_SCENARIO` | `stream`, `lifecycle`, `direct-connect`, `acceptor`, `signaling`, `inject`, `source-lifecycle`, `source-reconfigure`, `source-abort`, `multi-endpoint` |
+| `BT_ZEPHYR_RUST_ADDRESS` | Rust-side controller address |
+| `BT_ZEPHYR_PEER_ADDRESS` | expected local controller address |
+| `BT_ZEPHYR_PACKETS` | target RTP packet count |
+| `BT_ZEPHYR_DURATION` | scenario deadline in seconds |
+| `BT_ZEPHYR_ENCRYPT` | `1` to keep SSP advertised and auto-confirm pairing |
+
+## Output contract
+
+The application prints line-oriented progress on stdout:
+
+```text
+READY address=F5:F4:F3:F2:F1:F0 role=sink scenario=stream
+EVENT configured
+EVENT start
+RESULT rtp_packets=60
+RESULT valid=true
+RESULT done=true
+ERROR <message>
+```
+
+`zephyr_peer.py` parses `READY`, `EVENT`, `RESULT`, and `ERROR` lines, ignores
+unrelated Zephyr log output, and writes the standard `key=value` result file.
+The application never exits on its own; it prints `RESULT done=true` and the
+supervisor terminates it.
+
+## Scenarios
+
+- `sink` + `stream`: accept discovery, configuration, and media, then report
+  RTP/SBC counters and delay-report status.
+- `sink` + `lifecycle`: record `start`, `suspend`, and `close` while the Rust
+  source drives the stream lifecycle.
+- `source` + `stream`: page the Rust host, discover and configure its sink, and
+  stream deterministic SBC frames.
+- `source` + `direct-connect`: skip SDP and open AVDTP on the ACL link.
+- `source` + `acceptor`: stay passive and let the Rust sink drive discovery and
+  configuration.
+- `source` + `source-lifecycle`, `source-reconfigure`, `source-abort`: drive the
+  corresponding AVDTP transitions after streaming starts.
+
+## Security
+
+Zephyr's AVDTP L2CAP server requires `BT_SECURITY_L2`, so every A2DP scenario
+authenticates and encrypts the ACL first. The Rust tests start the peer with
+`Peer::spawn_encrypted`. For plain scenarios the supervisor removes SSP from
+both virtual controllers so other peers are not forced to pair; Zephyr still
+requires security, which is why its A2DP tests always secure the link.
+
+## Pinned-upstream patches
+
+`patches/` contains two workarounds for the pinned Zephyr 4.4.2 checkout:
+
+- `0001-br-sig-pool-user-data.patch`: size `br_sig_pool` from
+  `sizeof(struct closure)`. The hard-coded 8 bytes are too small for two
+  pointers on a 64-bit build, so outgoing BR/EDR signaling packets are rejected
+  and L2CAP discovery never completes.
+- `0002-userchan-frame-size.patch`: size the userchan read frame from
+  `CONFIG_BT_BUF_ACL_RX_SIZE`. The 512-byte constant truncates A2DP media
+  packets.
+
+The build script applies each patch only once and fails clearly if the patch no
+longer applies. Re-check both when moving the Zephyr pin, and remove them once
+the fixes are upstream.
+
+## Known limitation
+
+The Zephyr-initiated reverse direction uses `direct-connect` because our SDP
+server currently rejects Zephyr's Service Search Attribute request. Once the
+server accepts it, switch that test back to the normal SDP path.

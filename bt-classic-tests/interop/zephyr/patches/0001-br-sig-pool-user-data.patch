@@ -1,0 +1,27 @@
+From: bt-classic-rs interoperability harness
+Subject: [PATCH] Bluetooth: classic: size the BR/EDR signaling pool for 64-bit
+
+`br_sig_pool` hard-codes 8 bytes of net_buf user data. `struct closure` holds
+two pointers, so on a 64-bit build (including native_sim/native/64) it needs
+16 bytes. Every outgoing BR/EDR signaling packet then fails the check in
+`bt_l2cap_br_send_cb()` and the host cannot answer a Connection Request:
+L2CAP discovery stalls and no classic profile can start.
+
+Use the actual closure size so the pool is correct on both 32-bit and 64-bit
+targets. This is a harness-level workaround for the pinned Zephyr revision;
+remove it once the upstream fix is in the pinned commit.
+
+diff --git a/subsys/bluetooth/host/classic/l2cap_br.c b/subsys/bluetooth/host/classic/l2cap_br.c
+index c29a23064a5..692428913c5 100644
+--- a/subsys/bluetooth/host/classic/l2cap_br.c
++++ b/subsys/bluetooth/host/classic/l2cap_br.c
+@@ -188,7 +188,8 @@ static sys_slist_t br_servers;
+ 
+ /* Pool for outgoing BR/EDR signaling packets, min MTU is 48 */
+ NET_BUF_POOL_FIXED_DEFINE(br_sig_pool, CONFIG_BT_MAX_CONN,
+-			  BT_L2CAP_BUF_SIZE(L2CAP_BR_MIN_MTU), 8, NULL);
++			  BT_L2CAP_BUF_SIZE(L2CAP_BR_MIN_MTU), sizeof(struct closure),
++			  NULL);
+ 
+ #if defined(CONFIG_BT_L2CAP_RET_FC)
+ static void br_tx_buf_destroy(struct net_buf *buf)

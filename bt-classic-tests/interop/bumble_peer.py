@@ -22,7 +22,6 @@ import logging
 import os
 import sys
 import time
-import traceback
 
 from bumble import a2dp, avdtp, core, hci, sdp
 from bumble.a2dp import (
@@ -31,7 +30,6 @@ from bumble.a2dp import (
     make_audio_sink_service_sdp_records,
     make_audio_source_service_sdp_records,
 )
-from bumble.controller import Controller
 from bumble.core import PhysicalTransport
 from bumble.device import Device
 from bumble.host import Host
@@ -39,6 +37,15 @@ from bumble.link import LocalLink
 from bumble.rtp import MediaPacket
 from bumble.transport import open_transport
 from bumble.transport.common import AsyncPipeSink
+
+from peer_common import (
+    Result,
+    add_common_arguments,
+    classic_controller_class,
+    run_supervisor,
+    wait_for_path,
+    write_marker,
+)
 
 # -----------------------------------------------------------------------------
 # AVDTP Start packet order workaround
@@ -92,153 +99,6 @@ def _install_avdtp_start_packet_order_workaround() -> None:
 _install_avdtp_start_packet_order_workaround()
 
 # -----------------------------------------------------------------------------
-# Controller
-# -----------------------------------------------------------------------------
-def _classic_controller_class() -> type[Controller]:
-    """Returns a controller that accepts BR/EDR baseband configuration commands.
-
-    Bumble's generic controller only implements the LE-oriented command set, so
-    ``Write Page Timeout`` and ``Write Connection Accept Timeout`` are rejected
-    with ``UNKNOWN_HCI_COMMAND_ERROR``. A real BR/EDR controller supports both,
-    and hosts are entitled to treat their rejection as fatal during
-    initialization, so emulate them here.
-    """
-
-    class ClassicController(Controller):
-        page_timeout = 0x2000
-        connection_accept_timeout = 0x1FA0
-        secure_connections_host_support = 0
-
-        def on_hci_write_page_timeout_command(
-            self, command: hci.HCI_Write_Page_Timeout_Command
-        ) -> hci.HCI_StatusReturnParameters:
-            self.page_timeout = command.page_timeout
-            return hci.HCI_StatusReturnParameters(hci.HCI_ErrorCode.SUCCESS)
-
-        def on_hci_write_connection_accept_timeout_command(
-            self, command: hci.HCI_Write_Connection_Accept_Timeout_Command
-        ) -> hci.HCI_StatusReturnParameters:
-            self.connection_accept_timeout = command.connection_accept_timeout
-            return hci.HCI_StatusReturnParameters(hci.HCI_ErrorCode.SUCCESS)
-
-        def on_hci_write_secure_connections_host_support_command(
-            self, command: hci.HCI_Write_Secure_Connections_Host_Support_Command
-        ) -> hci.HCI_StatusReturnParameters:
-            self.secure_connections_host_support = command.secure_connections_host_support
-            return hci.HCI_StatusReturnParameters(hci.HCI_ErrorCode.SUCCESS)
-
-        def on_hci_read_remote_version_information_command(
-            self, command: hci.HCI_Read_Remote_Version_Information_Command
-        ) -> None:
-            connection = self.find_classic_connection_by_handle(
-                command.connection_handle
-            )
-            if connection is None:
-                self._send_hci_command_status(
-                    hci.HCI_ErrorCode.UNKNOWN_CONNECTION_IDENTIFIER_ERROR,
-                    command.op_code,
-                )
-                return None
-
-            self._send_hci_command_status(
-                hci.HCI_COMMAND_STATUS_PENDING, command.op_code
-            )
-            self.send_hci_packet(
-                hci.HCI_Read_Remote_Version_Information_Complete_Event(
-                    status=hci.HCI_ErrorCode.SUCCESS,
-                    connection_handle=connection.handle,
-                    version=self.hci_version,
-                    manufacturer_name=self.manufacturer_company_identifier,
-                    subversion=self.lmp_subversion,
-                )
-            )
-            return None
-
-        def on_hci_set_connection_encryption_command(
-            self, command: hci.HCI_Set_Connection_Encryption_Command
-        ) -> None:
-            """Emulates the link-encryption procedure the virtual link lacks.
-
-            Bumble's controller only implements the LE encryption path. The
-            hosts on both ends of this virtual BR/EDR link still need the
-            standard HCI command to complete, and the peer host must observe
-            the same link state a real controller would report.
-            """
-            connection = self.find_classic_connection_by_handle(
-                command.connection_handle
-            )
-            if connection is None:
-                self._send_hci_command_status(
-                    hci.HCI_ErrorCode.UNKNOWN_CONNECTION_IDENTIFIER_ERROR,
-                    command.op_code,
-                )
-                return
-
-            self._send_hci_command_status(
-                hci.HCI_COMMAND_STATUS_PENDING, command.op_code
-            )
-            if command.encryption_enable not in (0, 1):
-                self._send_encryption_change(
-                    connection,
-                    False,
-                    hci.HCI_ErrorCode.INVALID_COMMAND_PARAMETERS_ERROR,
-                )
-                return
-            if command.encryption_enable and not connection.ssp_state.authenticated:
-                self._send_encryption_change(
-                    connection,
-                    False,
-                    hci.HCI_ErrorCode.INSUFFICIENT_SECURITY_ERROR,
-                )
-                return
-            self._send_encryption_change(connection, bool(command.encryption_enable))
-
-        def _send_encryption_change(
-            self, connection, enabled, status=hci.HCI_ErrorCode.SUCCESS
-        ) -> None:
-            success = status == hci.HCI_ErrorCode.SUCCESS
-            encryption_enabled = (
-                hci.HCI_Encryption_Change_Event.Enabled.AES_CCM
-                if enabled and success
-                else hci.HCI_Encryption_Change_Event.Enabled.OFF
-            )
-            encryption_key_size = 16 if enabled and success else 0
-
-            self.send_hci_packet(
-                hci.HCI_Encryption_Change_V2_Event(
-                    status=status,
-                    connection_handle=connection.handle,
-                    encryption_enabled=encryption_enabled,
-                    encryption_key_size=encryption_key_size,
-                )
-            )
-
-            # Mirror the completed LMP procedure on the peer controller so the
-            # independent host sees its link become encrypted as well.
-            link = getattr(connection, "link", None)
-            if link is None:
-                return
-            for controller in link.controllers:
-                if controller is self:
-                    continue
-                peer_connection = controller.classic_connections.get(
-                    connection.self_address
-                )
-                if peer_connection is None:
-                    continue
-                controller.send_hci_packet(
-                    hci.HCI_Encryption_Change_V2_Event(
-                        status=status,
-                        connection_handle=peer_connection.handle,
-                        encryption_enabled=encryption_enabled,
-                        encryption_key_size=encryption_key_size,
-                    )
-                )
-
-    return ClassicController
-
-
-# -----------------------------------------------------------------------------
 # Logging
 # -----------------------------------------------------------------------------
 logger = logging.getLogger("bumble-peer")
@@ -267,30 +127,6 @@ SBC_SUBBANDS = 4
 NARROW_FRAME_SAMPLES = SBC_BLOCKS * SBC_SUBBANDS
 SAMPLE_RATE = 44100
 PAYLOAD_TYPE = 96
-
-
-# -----------------------------------------------------------------------------
-# Result file
-# -----------------------------------------------------------------------------
-class Result:
-    """Accumulates `key=value` result lines and writes them atomically."""
-
-    def __init__(self, path: str) -> None:
-        self.path = path
-        self.fields: dict[str, str] = {}
-
-    def set(self, key: str, value) -> None:
-        if isinstance(value, bool):
-            value = "true" if value else "false"
-        self.fields[key] = str(value)
-        self.flush()
-
-    def flush(self) -> None:
-        temporary = self.path + ".tmp"
-        with open(temporary, "w", encoding="utf-8") as output:
-            for key, value in self.fields.items():
-                output.write(f"{key}={value}\n")
-        os.replace(temporary, self.path)
 
 
 # -----------------------------------------------------------------------------
@@ -393,20 +229,6 @@ def configured_codec(endpoint) -> str:
 # -----------------------------------------------------------------------------
 # Helpers
 # -----------------------------------------------------------------------------
-def write_marker(path: str) -> None:
-    with open(path, "w", encoding="utf-8") as marker:
-        marker.write("ready\n")
-
-
-async def wait_for_path(path: str, timeout: float) -> None:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if os.path.exists(path):
-            return
-        await asyncio.sleep(0.01)
-    raise TimeoutError(f"timed out waiting for {path}")
-
-
 def sdp_records(role: str):
     handle = 0x00010001
     if role == "sink":
@@ -847,7 +669,7 @@ async def async_main(args) -> int:
     result.set("scenario", args.scenario)
 
     link = LocalLink()
-    controller_class = _classic_controller_class()
+    controller_class = classic_controller_class(v2_encryption_change=True)
     peer_controller = controller_class(
         "peer-controller", link=link, public_address=args.peer_address
     )
@@ -988,10 +810,7 @@ async def async_main(args) -> int:
 
 def parse_args(argv):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--socket", required=True)
-    parser.add_argument("--ready", required=True)
-    parser.add_argument("--rust-ready", required=True)
-    parser.add_argument("--result", required=True)
+    add_common_arguments(parser)
     parser.add_argument("--role", choices=("sink", "source"), required=True)
     parser.add_argument(
         "--scenario",
@@ -1006,30 +825,12 @@ def parse_args(argv):
         ),
         default="stream",
     )
-    parser.add_argument("--rust-address", required=True)
-    parser.add_argument("--peer-address", required=True)
-    parser.add_argument("--packets", type=int, default=50)
-    parser.add_argument("--duration", type=float, default=20.0)
-    parser.add_argument("--encrypt", action="store_true")
     return parser.parse_args(argv)
 
 
 def main(argv) -> int:
     args = parse_args(argv)
-    logging.basicConfig(
-        level=os.environ.get("BUMBLE_LOGLEVEL", "WARNING").upper(),
-        format="%(levelname)s %(name)s: %(message)s",
-    )
-    try:
-        return asyncio.run(async_main(args))
-    except Exception as error:  # noqa: BLE001 - the test needs the exact failure
-        traceback.print_exc()
-        try:
-            result = Result(args.result)
-            result.set("error", f"{type(error).__name__}: {error}")
-        except Exception:
-            pass
-        return 1
+    return run_supervisor(async_main, args, "BUMBLE_LOGLEVEL")
 
 
 if __name__ == "__main__":

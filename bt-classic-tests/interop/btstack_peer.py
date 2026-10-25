@@ -17,314 +17,35 @@ This is test infrastructure, not a product.
 
 import argparse
 import asyncio
-import ctypes
-import logging
 import os
-import pty
-import signal
 import subprocess
 import sys
 import time
 import traceback
 from pathlib import Path
 
-from bumble import hci
-from bumble.controller import Controller
 from bumble.link import LocalLink
 from bumble.transport import open_transport
-from bumble.transport.common import PacketParser
 
-logger = logging.getLogger("btstack-peer")
-
-
-# -----------------------------------------------------------------------------
-# Controller workarounds
-# -----------------------------------------------------------------------------
-def _classic_controller_class() -> type[Controller]:
-    """Returns a controller that accepts BR/EDR baseband configuration commands.
-
-    Bumble's generic controller only implements the LE-oriented command set, so
-    BR/EDR-only commands that both hosts are entitled to send during
-    initialization are rejected with ``UNKNOWN_HCI_COMMAND_ERROR``. A real
-    controller supports them, so emulate the ones BTstack and bt-classic-core
-    send here.
-    """
-
-    class ClassicController(Controller):
-        page_timeout = 0x2000
-        connection_accept_timeout = 0x1FA0
-        secure_connections_host_support = 0
-
-        def on_hci_write_page_timeout_command(
-            self, command: hci.HCI_Write_Page_Timeout_Command
-        ) -> hci.HCI_StatusReturnParameters:
-            self.page_timeout = command.page_timeout
-            return hci.HCI_StatusReturnParameters(hci.HCI_ErrorCode.SUCCESS)
-
-        def on_hci_write_connection_accept_timeout_command(
-            self, command: hci.HCI_Write_Connection_Accept_Timeout_Command
-        ) -> hci.HCI_StatusReturnParameters:
-            self.connection_accept_timeout = command.connection_accept_timeout
-            return hci.HCI_StatusReturnParameters(hci.HCI_ErrorCode.SUCCESS)
-
-        def on_hci_write_secure_connections_host_support_command(
-            self, command: hci.HCI_Write_Secure_Connections_Host_Support_Command
-        ) -> hci.HCI_StatusReturnParameters:
-            self.secure_connections_host_support = (
-                command.secure_connections_host_support
-            )
-            return hci.HCI_StatusReturnParameters(hci.HCI_ErrorCode.SUCCESS)
-
-        def on_hci_read_remote_version_information_command(
-            self, command: hci.HCI_Read_Remote_Version_Information_Command
-        ) -> None:
-            connection = self.find_classic_connection_by_handle(
-                command.connection_handle
-            )
-            if connection is None:
-                self._send_hci_command_status(
-                    hci.HCI_ErrorCode.UNKNOWN_CONNECTION_IDENTIFIER_ERROR,
-                    command.op_code,
-                )
-                return None
-
-            self._send_hci_command_status(
-                hci.HCI_COMMAND_STATUS_PENDING, command.op_code
-            )
-            self.send_hci_packet(
-                hci.HCI_Read_Remote_Version_Information_Complete_Event(
-                    status=hci.HCI_ErrorCode.SUCCESS,
-                    connection_handle=connection.handle,
-                    version=self.hci_version,
-                    manufacturer_name=self.manufacturer_company_identifier,
-                    subversion=self.lmp_subversion,
-                )
-            )
-            return None
-
-        def on_hci_set_connection_encryption_command(
-            self, command: hci.HCI_Set_Connection_Encryption_Command
-        ) -> None:
-            """Emulates the link-encryption procedure the virtual link lacks.
-
-            Bumble's controller only implements the LE encryption path. The
-            hosts on both ends of this virtual BR/EDR link still need the
-            standard HCI command to complete, and the peer host must observe
-            the same link state a real controller would report.
-            """
-            connection = self.find_classic_connection_by_handle(
-                command.connection_handle
-            )
-            if connection is None:
-                self._send_hci_command_status(
-                    hci.HCI_ErrorCode.UNKNOWN_CONNECTION_IDENTIFIER_ERROR,
-                    command.op_code,
-                )
-                return
-
-            self._send_hci_command_status(
-                hci.HCI_COMMAND_STATUS_PENDING, command.op_code
-            )
-            if command.encryption_enable not in (0, 1):
-                self._send_encryption_change(
-                    connection,
-                    False,
-                    hci.HCI_ErrorCode.INVALID_COMMAND_PARAMETERS_ERROR,
-                )
-                return
-            if command.encryption_enable and not connection.ssp_state.authenticated:
-                self._send_encryption_change(
-                    connection,
-                    False,
-                    hci.HCI_ErrorCode.INSUFFICIENT_SECURITY_ERROR,
-                )
-                return
-            self._send_encryption_change(connection, bool(command.encryption_enable))
-
-        def _send_encryption_change(
-            self, connection, enabled, status=hci.HCI_ErrorCode.SUCCESS
-        ) -> None:
-            success = status == hci.HCI_ErrorCode.SUCCESS
-            encryption_enabled = (
-                hci.HCI_Encryption_Change_Event.Enabled.AES_CCM
-                if enabled and success
-                else hci.HCI_Encryption_Change_Event.Enabled.OFF
-            )
-            encryption_key_size = 16 if enabled and success else 0
-
-            self.send_hci_packet(
-                hci.HCI_Encryption_Change_V2_Event(
-                    status=status,
-                    connection_handle=connection.handle,
-                    encryption_enabled=encryption_enabled,
-                    encryption_key_size=encryption_key_size,
-                )
-            )
-
-            # Mirror the completed LMP procedure on the peer controller so the
-            # independent host sees its link become encrypted as well.
-            link = getattr(connection, "link", None)
-            if link is None:
-                return
-            for controller in link.controllers:
-                if controller is self:
-                    continue
-                peer_connection = controller.classic_connections.get(
-                    connection.self_address
-                )
-                if peer_connection is None:
-                    continue
-                controller.send_hci_packet(
-                    hci.HCI_Encryption_Change_V2_Event(
-                        status=status,
-                        connection_handle=peer_connection.handle,
-                        encryption_enabled=encryption_enabled,
-                        encryption_key_size=encryption_key_size,
-                    )
-                )
-
-    return ClassicController
-
-
-# -----------------------------------------------------------------------------
-# H4 <-> PTY bridge
-# -----------------------------------------------------------------------------
-class _ControllerSink:
-    """Receives HCI packets from a Bumble controller and writes them to a PTY."""
-
-    def __init__(self, bridge: "PtyBridge") -> None:
-        self.bridge = bridge
-
-    def on_packet(self, packet: bytes) -> None:
-        self.bridge.write(packet)
-
-
-class PtyBridge:
-    """Bridges raw H4 packets between a PTY master and a Bumble controller."""
-
-    def __init__(self, master_fd: int, controller: Controller) -> None:
-        self.master_fd = master_fd
-        self.controller = controller
-        self.loop = asyncio.get_running_loop()
-        self.parser = PacketParser(self)
-        self.write_buffer = bytearray()
-        self.closed = False
-        self.loop.add_reader(self.master_fd, self._readable)
-        controller.set_packet_sink(_ControllerSink(self))
-
-    def on_packet(self, packet: bytes) -> None:
-        self.controller.on_packet(packet)
-
-    def write(self, data: bytes) -> None:
-        if self.closed:
-            return
-        self.write_buffer.extend(data)
-        self._flush()
-
-    def _flush(self) -> None:
-        while self.write_buffer and not self.closed:
-            try:
-                written = os.write(self.master_fd, self.write_buffer)
-            except BlockingIOError:
-                self.loop.add_writer(self.master_fd, self._flush)
-                return
-            except OSError as error:
-                logger.debug("PTY write failed: %s", error)
-                self.close()
-                return
-            del self.write_buffer[:written]
-        if not self.write_buffer:
-            try:
-                self.loop.remove_writer(self.master_fd)
-            except (ValueError, OSError):
-                pass
-
-    def _readable(self) -> None:
-        try:
-            data = os.read(self.master_fd, 4096)
-        except BlockingIOError:
-            return
-        except OSError as error:
-            logger.debug("PTY read failed: %s", error)
-            self.close()
-            return
-        if not data:
-            self.close()
-            return
-        self.parser.feed_data(data)
-
-    def close(self) -> None:
-        if self.closed:
-            return
-        self.closed = True
-        try:
-            self.loop.remove_reader(self.master_fd)
-        except (ValueError, OSError):
-            pass
-        try:
-            self.loop.remove_writer(self.master_fd)
-        except (ValueError, OSError):
-            pass
-        try:
-            os.close(self.master_fd)
-        except OSError:
-            pass
-
-
-# -----------------------------------------------------------------------------
-# Helpers
-# -----------------------------------------------------------------------------
-def write_result(path: str, fields: dict[str, str]) -> None:
-    temporary = path + ".tmp"
-    with open(temporary, "w", encoding="utf-8") as output:
-        for key, value in fields.items():
-            output.write(f"{key}={value}\n")
-    os.replace(temporary, path)
-
-
-def read_result(path: str) -> dict[str, str]:
-    fields: dict[str, str] = {}
-    try:
-        with open(path, "r", encoding="utf-8") as input_file:
-            for line in input_file:
-                key, separator, value = line.partition("=")
-                if separator:
-                    fields[key.strip()] = value.strip()
-    except OSError:
-        pass
-    return fields
-
-
-async def wait_for_path(path: str, timeout: float, child: subprocess.Popen) -> None:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if os.path.exists(path):
-            return
-        if child.poll() is not None:
-            raise RuntimeError(
-                f"BTstack peer exited with status {child.returncode} before {path}"
-            )
-        await asyncio.sleep(0.01)
-    raise TimeoutError(f"timed out waiting for {path}")
+from peer_common import (
+    add_common_arguments,
+    binary_from_env,
+    classic_controller_class,
+    die_with_parent,
+    open_pty_bridge,
+    read_result,
+    run_supervisor,
+    wait_for_path,
+    write_marker,
+    write_result,
+)
 
 
 def peer_binary() -> Path:
-    configured = os.environ.get("BT_INTEROP_BTSTACK_BINARY")
-    if configured:
-        return Path(configured)
-    return Path(__file__).resolve().parents[2] / ".btstack-build" / "btstack_peer"
-
-
-def _die_with_parent() -> None:
-    """Asks Linux to kill the BTstack child if this supervisor dies."""
-    if not sys.platform.startswith("linux"):
-        return
-    try:
-        libc = ctypes.CDLL(None, use_errno=True)
-        # PR_SET_PDEATHSIG = 1
-        libc.prctl(1, signal.SIGKILL)
-    except Exception:  # noqa: BLE001 - a missing prctl must not break the peer
-        pass
+    return binary_from_env(
+        "BT_INTEROP_BTSTACK_BINARY",
+        Path(__file__).resolve().parents[2] / ".btstack-build" / "btstack_peer",
+    )
 
 
 # -----------------------------------------------------------------------------
@@ -349,7 +70,7 @@ async def async_main(args) -> int:
         return 1
 
     link = LocalLink()
-    controller_class = _classic_controller_class()
+    controller_class = classic_controller_class()
     rust_controller = controller_class(
         "rust-controller", link=link, public_address=args.rust_address
     )
@@ -364,10 +85,8 @@ async def async_main(args) -> int:
 
     # BTstack's POSIX port opens a UART by path. A PTY gives it the exact H4
     # byte stream it expects while letting Python bridge to the controller.
-    master_fd, slave_fd = pty.openpty()
+    master_fd, slave_fd, bridge = open_pty_bridge(btstack_controller)
     slave_path = os.ttyname(slave_fd)
-    os.set_blocking(master_fd, False)
-    bridge = PtyBridge(master_fd, btstack_controller)
 
     command = [
         str(binary),
@@ -395,7 +114,7 @@ async def async_main(args) -> int:
 
     child = subprocess.Popen(
         command,
-        preexec_fn=_die_with_parent if sys.platform.startswith("linux") else None,
+        preexec_fn=die_with_parent if sys.platform.startswith("linux") else None,
     )
 
     try:
@@ -406,8 +125,7 @@ async def async_main(args) -> int:
         slave_fd = -1
 
         # The peer is fully configured. Let the Rust process connect.
-        with open(args.ready, "w", encoding="utf-8") as marker:
-            marker.write("ready\n")
+        write_marker(args.ready)
 
         await wait_for_path(args.rust_ready, args.duration, child)
         if args.role == "source":
@@ -480,10 +198,7 @@ async def async_main(args) -> int:
 
 def parse_args(argv):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--socket", required=True)
-    parser.add_argument("--ready", required=True)
-    parser.add_argument("--rust-ready", required=True)
-    parser.add_argument("--result", required=True)
+    add_common_arguments(parser)
     parser.add_argument("--role", choices=("sink", "source", "ertm"), required=True)
     parser.add_argument(
         "--scenario",
@@ -500,45 +215,12 @@ def parse_args(argv):
         ),
         default="stream",
     )
-    parser.add_argument("--rust-address", required=True)
-    parser.add_argument("--peer-address", required=True)
-    parser.add_argument("--packets", type=int, default=50)
-    parser.add_argument("--duration", type=float, default=20.0)
-    parser.add_argument("--encrypt", action="store_true")
     return parser.parse_args(argv)
 
 
 def main(argv) -> int:
     args = parse_args(argv)
-    logging.basicConfig(
-        level=os.environ.get("BTSTACK_LOGLEVEL", "WARNING").upper(),
-        format="%(levelname)s %(name)s: %(message)s",
-    )
-
-    loop = asyncio.new_event_loop()
-    asyncio.set_event_loop(loop)
-
-    def terminate() -> None:
-        raise SystemExit(1)
-
-    try:
-        loop.add_signal_handler(signal.SIGTERM, terminate)
-    except (NotImplementedError, RuntimeError):
-        pass
-
-    try:
-        return loop.run_until_complete(async_main(args))
-    except SystemExit:
-        return 1
-    except Exception as error:  # noqa: BLE001 - the test needs the exact failure
-        traceback.print_exc()
-        try:
-            write_result(args.result, {"error": f"{type(error).__name__}: {error}"})
-        except Exception:  # noqa: BLE001
-            pass
-        return 1
-    finally:
-        loop.close()
+    return run_supervisor(async_main, args, "BTSTACK_LOGLEVEL")
 
 
 if __name__ == "__main__":

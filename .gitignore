@@ -8,6 +8,13 @@
 # BTstack interop checkout and build
 /.btstack-src/
 /.btstack-build/
+
+# Zephyr interop workspace, venv, and build
+/.zephyr-src/
+/.zephyr-venv/
+/.zephyr-build/
 .venv/
 __pycache__/
 *.py[cod]
+
+/.zephyr-build/

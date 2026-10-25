@@ -82,6 +82,8 @@ pub enum PeerScenario {
     SourceReconfigure,
     /// The peer source aborts the stream against our sink.
     SourceAbort,
+    /// The peer skips SDP and opens AVDTP directly on the ACL link.
+    DirectConnect,
     /// The peer is a passive A2DP source that waits for our sink to initiate
     /// discovery, configuration, and streaming.
     Acceptor,
@@ -105,6 +107,7 @@ impl PeerScenario {
             Self::SourceLifecycle => "source-lifecycle",
             Self::SourceReconfigure => "source-reconfigure",
             Self::SourceAbort => "source-abort",
+            Self::DirectConnect => "direct-connect",
             Self::Acceptor => "acceptor",
             Self::Signaling => "signaling",
             Self::Inject => "inject",
@@ -513,7 +516,7 @@ impl HciLink {
                     return Err(format!("peer sent an HCI command 0x{opcode:04x}"));
                 }
                 Err(error) if is_timeout(&error) => break,
-                Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => {
+                Err(error) if is_disconnect(&error) => {
                     self.closed = true;
                     break;
                 }
@@ -862,6 +865,22 @@ fn is_timeout(error: &io::Error) -> bool {
     matches!(
         error.kind(),
         io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted
+    )
+}
+
+/// Returns whether a transport error means the peer tore the link down.
+///
+/// A peer process that exits while data is still queued leaves the socket to
+/// report `ECONNRESET` instead of a clean EOF, and the lifecycle tests
+/// deliberately drive that shutdown path.
+fn is_disconnect(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::UnexpectedEof
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::BrokenPipe
+            | io::ErrorKind::NotConnected
     )
 }
 
