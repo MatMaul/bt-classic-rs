@@ -62,6 +62,7 @@ dependencies = [
  "bt-classic-obex",
  "bt-classic-rfcomm",
  "bt-classic-sbc",
+ "bt-classic-tests",
 ]
 
 [[package]]

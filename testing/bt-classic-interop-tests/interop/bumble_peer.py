@@ -41,6 +41,7 @@ from bumble.transport.common import AsyncPipeSink
 from peer_common import (
     Result,
     add_common_arguments,
+    apply_common_controller_options,
     classic_controller_class,
     run_supervisor,
     wait_for_path,
@@ -736,7 +737,11 @@ def run_rfcomm(peer_device: Device, args, result: Result):
     async def run() -> None:
         try:
             if args.role == "rfcomm-server":
-                server = rfcomm.Server(peer_device)
+                server = rfcomm.Server(
+                    peer_device,
+                    l2cap_mtu=args.rfcomm_l2cap_mtu
+                    or rfcomm.RFCOMM_DEFAULT_L2CAP_MTU,
+                )
                 dlc_future = asyncio.get_running_loop().create_future()
                 l2cap_closed = asyncio.Event()
 
@@ -776,7 +781,10 @@ def run_rfcomm(peer_device: Device, args, result: Result):
             connection = await peer_device.connect(
                 args.rust_address, transport=PhysicalTransport.BR_EDR
             )
-            client = rfcomm.Client(connection)
+            client = rfcomm.Client(
+                connection,
+                l2cap_mtu=args.rfcomm_l2cap_mtu or rfcomm.RFCOMM_DEFAULT_L2CAP_MTU,
+            )
             multiplexer = await client.start()
             l2cap_closed = asyncio.Event()
             multiplexer.l2cap_channel.on(
@@ -1100,7 +1108,11 @@ def run_hfp(peer_device: Device, args, result: Result):
     async def run() -> None:
         try:
             if is_ag:
-                server = rfcomm.Server(peer_device)
+                server = rfcomm.Server(
+                    peer_device,
+                    l2cap_mtu=args.rfcomm_l2cap_mtu
+                    or rfcomm.RFCOMM_DEFAULT_L2CAP_MTU,
+                )
                 dlc_future = asyncio.get_running_loop().create_future()
 
                 def on_dlc(dlc) -> None:
@@ -1130,7 +1142,11 @@ def run_hfp(peer_device: Device, args, result: Result):
                         "the Rust Audio Gateway advertises no HFP service"
                     )
                 channel, _version, _features = record_info
-                client = rfcomm.Client(connection)
+                client = rfcomm.Client(
+                    connection,
+                    l2cap_mtu=args.rfcomm_l2cap_mtu
+                    or rfcomm.RFCOMM_DEFAULT_L2CAP_MTU,
+                )
                 multiplexer = await client.start()
                 dlc = await multiplexer.open_dlc(
                     channel,
@@ -1471,6 +1487,7 @@ async def async_main(args) -> int:
     # The Rust H4 reader expects the packet-status octet as an SCO payload
     # prefix. Bumble's own host uses the handle flags instead.
     rust_controller.sco_status_prefix = True
+    apply_common_controller_options((rust_controller, peer_controller), args)
 
     peer_device = Device(
         address=args.peer_address,
@@ -1767,6 +1784,12 @@ def parse_args(argv):
             "avrcp-session",
         ),
         default="stream",
+    )
+    parser.add_argument(
+        "--rfcomm-l2cap-mtu",
+        type=int,
+        default=None,
+        help="L2CAP receive MTU advertised on the RFCOMM multiplexer channel",
     )
     return parser.parse_args(argv)
 

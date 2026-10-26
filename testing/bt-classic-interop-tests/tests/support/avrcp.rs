@@ -13,7 +13,6 @@
 //! and Zephyr's/BTstack's cover-art clients.
 #![allow(dead_code)]
 
-use std::collections::VecDeque;
 use std::os::unix::net::UnixStream;
 use std::thread;
 use std::time::{Duration as StdDuration, Instant as StdInstant};
@@ -29,11 +28,11 @@ use bt_classic_avrcp::{
     avrcp_target_record_with_cover_art,
 };
 use bt_classic_core::{
-    BdAddr, ChannelId, ConnHandle, DEFAULT_MTU, DefaultStack, ErtmParams, Event as CoreEvent,
-    Instant, L2capChannelParams, L2capModeMask, OBEX_PSM, PsmPolicy, SdpConfig, ServiceRecord,
-    StackConfig,
+    BdAddr, ConnHandle, DEFAULT_MTU, DefaultStack, ErtmParams, Event as CoreEvent, Instant,
+    L2capChannelParams, L2capModeMask, OBEX_PSM, PsmPolicy, SdpConfig, ServiceRecord, StackConfig,
 };
 use bt_classic_obex::bip_imaging_responder_record;
+use bt_classic_tests::support::{avrcp as shared_avrcp, pending::PendingL2cap, record::CoreRecord};
 
 use super::interop::{
     Clock, HciLink, PEER_ADDR, Peer, PeerOptions, PeerOutcome, PeerRole, PeerScenario,
@@ -453,9 +452,7 @@ pub struct AvrcpHarness {
     role: AvrcpSessionRole,
     cover_art: bool,
     events: Vec<Seen>,
-    pending_l2cap: VecDeque<(ChannelId, Vec<u8>)>,
-    pending_connects: VecDeque<(ConnHandle, u16, L2capChannelParams)>,
-    pending_disconnects: Vec<ChannelId>,
+    pending: PendingL2cap,
     last_command: &'static str,
 }
 
@@ -495,6 +492,8 @@ impl AvrcpHarness {
             packets: 0,
             duration: PEER_DURATION,
             wideband: false,
+            acl_mtu: None,
+            tuning: super::interop::PeerTuning::default(),
         };
         // BTstack's browsing service and every Zephyr AVRCP/BIP L2CAP server
         // require an authenticated and encrypted link. Secure those sessions
@@ -583,9 +582,7 @@ impl AvrcpHarness {
             role,
             cover_art,
             events: Vec::new(),
-            pending_l2cap: VecDeque::new(),
-            pending_connects: VecDeque::new(),
-            pending_disconnects: Vec::new(),
+            pending: PendingL2cap::default(),
             last_command: "connect",
         };
 
@@ -857,9 +854,7 @@ impl AvrcpHarness {
             link,
             device,
             events,
-            pending_l2cap,
-            pending_connects,
-            pending_disconnects,
+            pending,
             ..
         } = self;
 
@@ -876,12 +871,14 @@ impl AvrcpHarness {
                 }
                 _ => {}
             }
-            if let Some(input) = avrcp_input(event) {
-                device.handle_core_event(now, input).map_err(|error| {
-                    format!(
-                        "the AVRCP profile rejected a core event after `{last_command}`: {error:?}"
-                    )
-                })?;
+            if let Some(record) = CoreRecord::from_core(event) {
+                if let Some(input) = shared_avrcp::input(&record) {
+                    device.handle_core_event(now, input).map_err(|error| {
+                        format!(
+                            "the AVRCP profile rejected a core event after `{last_command}`: {error:?}"
+                        )
+                    })?;
+                }
             }
             Ok(())
         })?;
@@ -889,26 +886,11 @@ impl AvrcpHarness {
             return Err(error);
         }
 
-        flush_connects(link, pending_connects, now)?;
-        flush_disconnects(link, pending_disconnects)?;
-        flush_l2cap(link, pending_l2cap)?;
-        apply_actions(
-            link,
-            device,
-            now,
-            pending_l2cap,
-            pending_connects,
-            pending_disconnects,
-        )?;
+        pending.retry(&mut link.stack, now)?;
+        apply_actions(link, device, now, pending)?;
         device.handle_timeout(now);
-        apply_actions(
-            link,
-            device,
-            now,
-            pending_l2cap,
-            pending_connects,
-            pending_disconnects,
-        )?;
+        pending.retry(&mut link.stack, now)?;
+        apply_actions(link, device, now, pending)?;
 
         let is_target = matches!(device, Device::Target(_));
         let mut cover_art_responses = Vec::new();
@@ -930,14 +912,7 @@ impl AvrcpHarness {
             for kind in cover_art_responses {
                 respond_to_cover_art(device, now, kind)?;
             }
-            apply_actions(
-                link,
-                device,
-                now,
-                pending_l2cap,
-                pending_connects,
-                pending_disconnects,
-            )?;
+            apply_actions(link, device, now, pending)?;
         }
         Ok(())
     }
@@ -1218,199 +1193,14 @@ fn wait_initialized(link: &mut HciLink, clock: &Clock) -> Result<(), String> {
     ))
 }
 
-fn avrcp_input<'a>(event: CoreEvent<'a>) -> Option<AvrcpInput<'a>> {
-    Some(match event {
-        CoreEvent::Connected { handle, addr, .. } => AvrcpInput::Connected { handle, addr },
-        CoreEvent::Disconnected { handle, reason, .. } => {
-            AvrcpInput::Disconnected { handle, reason }
-        }
-        CoreEvent::L2capChannelRequest { handle, cid, psm } => {
-            AvrcpInput::L2capChannelRequest { handle, cid, psm }
-        }
-        CoreEvent::L2capChannelOpened {
-            handle,
-            cid,
-            psm,
-            mtu,
-            direction,
-        } => AvrcpInput::L2capChannelOpened {
-            handle,
-            cid,
-            psm,
-            mtu,
-            direction,
-        },
-        CoreEvent::L2capData { handle, cid, data } => AvrcpInput::L2capData { handle, cid, data },
-        CoreEvent::L2capChannelClosed {
-            handle,
-            cid,
-            reason,
-        } => AvrcpInput::L2capChannelClosed {
-            handle,
-            cid,
-            reason,
-        },
-        CoreEvent::L2capTxReady { cid } => AvrcpInput::L2capTxReady { cid },
-
-        CoreEvent::SecurityRequired {
-            handle,
-            requirements,
-            ..
-        } => AvrcpInput::SecurityRequired {
-            handle,
-            requirements,
-        },
-        CoreEvent::SdpServiceRecord {
-            handle,
-            record_handle,
-            attributes,
-        } => AvrcpInput::SdpServiceRecord {
-            handle,
-            record_handle,
-            attributes,
-        },
-        CoreEvent::SdpComplete {
-            handle,
-            total_records,
-        } => AvrcpInput::SdpComplete {
-            handle,
-            total_records,
-        },
-        CoreEvent::SdpMore { handle } => AvrcpInput::SdpMore { handle },
-        CoreEvent::SdpError { handle, error } => AvrcpInput::SdpError { handle, error },
-        _ => return None,
-    })
-}
-
-fn flush_connects(
-    link: &mut HciLink,
-    pending: &mut VecDeque<(ConnHandle, u16, L2capChannelParams)>,
-    now: Instant,
-) -> Result<(), String> {
-    let mut remaining = VecDeque::with_capacity(pending.len());
-    while let Some((handle, psm, params)) = pending.pop_front() {
-        match link
-            .stack
-            .l2cap_connect_with_params(now, handle, psm, params)
-        {
-            Ok(_) | Err(bt_classic_core::Error::NotFound) => {}
-            Err(bt_classic_core::Error::WouldBlock) => {
-                remaining.push_back((handle, psm, params));
-                remaining.extend(pending.drain(..));
-                break;
-            }
-            Err(error) => return Err(format!("outbound L2CAP connect failed: {error:?}")),
-        }
-    }
-    *pending = remaining;
-    Ok(())
-}
-
-fn flush_disconnects(link: &mut HciLink, pending: &mut Vec<ChannelId>) -> Result<(), String> {
-    let mut remaining = Vec::with_capacity(pending.len());
-    for cid in pending.drain(..) {
-        match link.stack.l2cap_disconnect(cid) {
-            Ok(()) | Err(bt_classic_core::Error::NotFound) => {}
-            Err(bt_classic_core::Error::WouldBlock) => remaining.push(cid),
-            Err(error) => return Err(format!("L2CAP disconnect failed: {error:?}")),
-        }
-    }
-    *pending = remaining;
-    Ok(())
-}
-
-fn flush_l2cap(
-    link: &mut HciLink,
-    pending: &mut VecDeque<(ChannelId, Vec<u8>)>,
-) -> Result<(), String> {
-    let mut remaining = VecDeque::with_capacity(pending.len());
-    while let Some((cid, data)) = pending.pop_front() {
-        match link.stack.l2cap_send(cid, &data) {
-            Ok(()) | Err(bt_classic_core::Error::NotFound) => {}
-            Err(bt_classic_core::Error::WouldBlock) => {
-                remaining.push_back((cid, data));
-                remaining.extend(pending.drain(..));
-                break;
-            }
-            Err(bt_classic_core::Error::UnexpectedEvent) => {
-                // The peer can close the channel while a response is queued.
-            }
-            Err(error) => return Err(format!("L2CAP send failed: {error:?}")),
-        }
-    }
-    *pending = remaining;
-    Ok(())
-}
-
 fn apply_actions(
     link: &mut HciLink,
     device: &mut Device,
     now: Instant,
-    pending_l2cap: &mut VecDeque<(ChannelId, Vec<u8>)>,
-    pending_connects: &mut VecDeque<(ConnHandle, u16, L2capChannelParams)>,
-    pending_disconnects: &mut Vec<ChannelId>,
+    pending: &mut PendingL2cap,
 ) -> Result<(), String> {
     while let Some(action) = device.poll_action() {
-        match action {
-            AvrcpAction::SdpConnect { handle } => {
-                let _ = link.stack.sdp_connect(now, handle);
-            }
-            AvrcpAction::SdpSearch {
-                handle,
-                pattern,
-                attributes,
-                max_bytes,
-            } => {
-                let _ = link
-                    .stack
-                    .sdp_search_attributes(handle, pattern, attributes, max_bytes);
-            }
-            AvrcpAction::SdpContinue { handle } => {
-                let _ = link.stack.sdp_continue(handle);
-            }
-            AvrcpAction::SdpDisconnect { handle } => {
-                let _ = link.stack.sdp_disconnect(handle);
-            }
-            AvrcpAction::L2capConnect {
-                handle,
-                psm,
-                params,
-            } => match link
-                .stack
-                .l2cap_connect_with_params(now, handle, psm, params)
-            {
-                Ok(_) | Err(bt_classic_core::Error::NotFound) => {}
-                Err(bt_classic_core::Error::WouldBlock) => {
-                    pending_connects.push_back((handle, psm, params));
-                }
-                Err(error) => return Err(format!("outbound L2CAP connect failed: {error:?}")),
-            },
-            AvrcpAction::L2capAccept { cid, params } => {
-                link.stack
-                    .l2cap_accept_with_params(cid, params)
-                    .map_err(|error| format!("inbound L2CAP accept failed: {error:?}"))?;
-            }
-            AvrcpAction::L2capReject { cid, result } => {
-                let _ = link.stack.l2cap_reject(cid, result);
-            }
-            AvrcpAction::L2capSend { cid, data } => {
-                match link.stack.l2cap_send(cid, data) {
-                    Ok(()) | Err(bt_classic_core::Error::NotFound) => {}
-                    Err(bt_classic_core::Error::WouldBlock) => {
-                        pending_l2cap.push_back((cid, data.to_vec()));
-                    }
-                    Err(bt_classic_core::Error::UnexpectedEvent) => {
-                        // The channel closed while the frame was queued.
-                    }
-                    Err(error) => return Err(format!("L2CAP send failed: {error:?}")),
-                }
-            }
-            AvrcpAction::L2capDisconnect { cid } => match link.stack.l2cap_disconnect(cid) {
-                Ok(()) | Err(bt_classic_core::Error::NotFound) => {}
-                Err(bt_classic_core::Error::WouldBlock) => pending_disconnects.push(cid),
-                Err(error) => return Err(format!("L2CAP disconnect failed: {error:?}")),
-            },
-        }
+        shared_avrcp::apply_action(&mut link.stack, now, action, pending)?;
     }
     Ok(())
 }

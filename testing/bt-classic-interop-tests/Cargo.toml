@@ -13,6 +13,7 @@ bt-classic-hfp = { path = "../../bt-classic-hfp" }
 bt-classic-avrcp = { path = "../../bt-classic-avrcp" }
 bt-classic-obex = { path = "../../bt-classic-obex" }
 bt-classic-sbc = { path = "../../bt-classic-sbc" }
+bt-classic-tests = { path = "../bt-classic-tests" }
 
 [lints.rust]
 unsafe_code = "deny"

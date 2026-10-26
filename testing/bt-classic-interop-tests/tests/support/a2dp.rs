@@ -7,31 +7,17 @@
 
 use std::time::{Duration as StdDuration, Instant as StdInstant};
 
-use bt_classic_a2dp::{A2dpEvent, A2dpInput, A2dpSink, A2dpSource, SinkConfig, SourceConfig, sdp};
-use bt_classic_core::{
-    ConnHandle, ErtmParams, Instant, L2capModeMask, PsmPolicy, ScanEnable, StackConfig,
-};
-use bt_classic_sbc::{
-    AllocationMethod, BitpoolPolicy, Blocks, Capabilities, ChannelMode, Config as SbcConfig,
-    Preferences, SamplingFrequency, Subbands,
-};
+use bt_classic_a2dp::{A2dpEvent, A2dpInput, A2dpSink, A2dpSource, SourceConfig, sdp};
+use bt_classic_core::{ConnHandle, Instant, ScanEnable, StackConfig};
+pub use bt_classic_tests::support::a2dp::{PSM as A2DP_PSM, narrow_sink_config, policy};
 
 use super::interop::{
     Clock, HciLink, InteropProfile, PEER_ADDR, Peer, PeerOptions, PeerRole, PeerScenario,
-    connect_encrypted, forward_sink, forward_source,
+    PeerTuning, connect_encrypted, forward_sink, forward_source,
 };
-
-/// The AVDTP PSM every live peer registers.
-pub const A2DP_PSM: u16 = 0x0019;
 
 /// The number of RTP packets each live streaming test exchanges.
 pub const PACKETS: u32 = 60;
-
-pub fn policy() -> PsmPolicy {
-    PsmPolicy::manual(672)
-        .with_accept_modes(L2capModeMask::BASIC.union(L2capModeMask::ENHANCED_RETRANSMISSION))
-        .with_ertm(ErtmParams::default())
-}
 
 /// The stack configuration shared by the interop tests.
 ///
@@ -45,35 +31,6 @@ pub fn stack_config(incoming: bool) -> StackConfig {
         config.auto_accept_connections = true;
     }
     config
-}
-
-/// The narrow SBC configuration matching the committed peer frames.
-pub fn narrow_sbc_config() -> SbcConfig {
-    SbcConfig {
-        frequency: SamplingFrequency::Hz44100,
-        channel_mode: ChannelMode::JointStereo,
-        blocks: Blocks::Sixteen,
-        subbands: Subbands::Four,
-        allocation: AllocationMethod::Loudness,
-        bitpool: 41,
-    }
-}
-
-/// A sink locked to [`narrow_sbc_config`].
-pub fn narrow_sink_config() -> SinkConfig {
-    let config = narrow_sbc_config();
-    SinkConfig {
-        local_capabilities: Capabilities::from_config(config),
-        preferences: Preferences {
-            frequency: config.frequency,
-            channel_mode: config.channel_mode,
-            blocks: config.blocks,
-            subbands: config.subbands,
-            allocation: config.allocation,
-            bitpool: BitpoolPolicy::Fixed(config.bitpool),
-        },
-        ..SinkConfig::default()
-    }
 }
 
 /// Connects the peer's H4 socket and starts HCI initialization.
@@ -134,6 +91,10 @@ pub struct SessionOptions {
     pub incoming: bool,
     pub ready_timeout: StdDuration,
     pub init_timeout: StdDuration,
+    /// Limits the ACL payload both controllers advertise.
+    pub acl_mtu: Option<u16>,
+    /// Peer-side implementation configuration.
+    pub tuning: PeerTuning,
 }
 
 impl SessionOptions {
@@ -147,6 +108,8 @@ impl SessionOptions {
             incoming: false,
             ready_timeout: StdDuration::from_secs(20),
             init_timeout: StdDuration::from_secs(10),
+            acl_mtu: None,
+            tuning: PeerTuning::default(),
         }
     }
 
@@ -171,6 +134,18 @@ impl SessionOptions {
         self.duration = duration;
         self
     }
+
+    /// Limits the ACL payload the controllers advertise to both hosts.
+    pub fn acl_mtu(mut self, acl_mtu: u16) -> Self {
+        self.acl_mtu = Some(acl_mtu);
+        self
+    }
+
+    /// Applies peer-side implementation configuration.
+    pub fn tuning(mut self, tuning: PeerTuning) -> Self {
+        self.tuning = tuning;
+        self
+    }
 }
 
 impl InteropSession {
@@ -191,6 +166,8 @@ impl InteropSession {
             packets: options.packets,
             duration: options.duration,
             wideband: false,
+            acl_mtu: options.acl_mtu,
+            tuning: options.tuning,
         };
         let mut peer = if options.encrypt {
             Peer::spawn_encrypted(peer_options)
@@ -431,6 +408,20 @@ impl SourceHarness {
         if secure {
             options = options.encrypted();
         }
+        Self::start_with_options(options, config, direct)
+    }
+
+    /// Starts a source with explicit peer options.
+    ///
+    /// `options` controls the peer scenario, packet count, link requirements,
+    /// and ACL MTU. The caller sets [`SessionOptions::encrypted`] when the peer
+    /// needs a secured link.
+    pub fn start_with_options(
+        options: SessionOptions,
+        config: SourceConfig,
+        direct: bool,
+    ) -> Result<Self, String> {
+        let secure = options.encrypt;
         let mut session = InteropSession::start_with(options)?;
         session
             .peer

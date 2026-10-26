@@ -34,11 +34,13 @@ The workspace currently contains ten crates:
   codecs, CONNECT/DISCONNECT/GET/PUT/ABORT/SETPATH, single-response mode,
   chunked object transfer, image-properties parsing, and BIP/Imaging
   Responder SDP records.
-- [`bt-classic-tests`](testing/bt-classic-tests/) — simulated integration tests and the
-  scripted fake HCI controller. This crate is not published.
+- [`bt-classic-tests`](testing/bt-classic-tests/) — simulated integration tests,
+  the shared transport-independent harness support library used by the live
+  suite, and the scripted fake HCI controller. This crate is not published.
 - [`bt-classic-interop-tests`](testing/bt-classic-interop-tests/) — live
   Bumble/BTstack/Zephyr interoperability tests, peer drivers, and harness
-  support. This crate is not published.
+  support. It depends on `bt-classic-tests` for profile action application and
+  core-event normalization. This crate is not published.
 - [`bt-classic-test-vectors`](testing/bt-classic-test-vectors/) — the embedded,
   provenance-tracked golden-vector corpus used by the tests. This crate is not
   published and is never a normal dependency of the core or profile crate.

@@ -1,0 +1,11 @@
+//! Transport-independent test adapters shared by the simulated and live
+//! harnesses.
+
+pub mod a2dp;
+pub mod avdtp;
+pub mod avrcp;
+pub mod hfp;
+pub mod hsp;
+pub mod pending;
+pub mod record;
+pub mod rfcomm;

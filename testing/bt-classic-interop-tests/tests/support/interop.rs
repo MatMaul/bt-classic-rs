@@ -23,11 +23,12 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
 use std::time::{Duration as StdDuration, Instant as StdInstant};
 
-use bt_classic_a2dp::{A2dpAction, A2dpInput, Error as A2dpError};
+use bt_classic_a2dp::{A2dpAction, Error as A2dpError};
 use bt_classic_core::{
     BdAddr, ChannelId, ConnHandle, DefaultStack, Event as CoreEvent, Instant, IoCapabilities,
-    L2capChannelParams, PbFlag, Status,
+    PbFlag, Status,
 };
+use bt_classic_tests::support::{a2dp as shared_a2dp, pending::PendingL2cap, record::CoreRecord};
 
 use super::h4::{H4Packet, H4Reader, H4Writer};
 
@@ -38,6 +39,189 @@ pub const RUST_ADDR: BdAddr = BdAddr::new([0x66, 0x55, 0x44, 0x33, 0x22, 0x11]);
 pub const PEER_ADDR: BdAddr = BdAddr::new([0xf5, 0xf4, 0xf3, 0xf2, 0xf1, 0xf0]);
 
 const SOCKET_READ_TIMEOUT: StdDuration = StdDuration::from_millis(2);
+
+/// Selects the ACL fragments a fault applies to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AclSelector {
+    /// Every ACL fragment.
+    Any,
+    /// The first fragment of every L2CAP PDU sent to `cid`.
+    ///
+    /// For outbound traffic `cid` is the peer's local CID
+    /// ([`ChannelInfo::remote_cid`](bt_classic_core::ChannelInfo::remote_cid));
+    /// for inbound traffic it is the local CID.
+    L2capFirst { cid: u16 },
+    /// The first fragment of every ERTM I-frame for `cid`.
+    ErtmIFrame { cid: u16 },
+}
+
+impl AclSelector {
+    fn matches(self, pb: PbFlag, data: &[u8]) -> bool {
+        match self {
+            Self::Any => true,
+            Self::L2capFirst { cid } => {
+                pb.is_first() && data.len() >= 4 && u16::from_le_bytes([data[2], data[3]]) == cid
+            }
+            Self::ErtmIFrame { cid } => carries_ertm_iframe(pb, data, cid),
+        }
+    }
+}
+
+/// What a scheduled ACL fault does to a matching fragment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AclFault {
+    /// Do not deliver the fragment.
+    Drop,
+    /// Deliver the fragment twice.
+    ///
+    /// Duplicating an outbound fragment makes the emulated controller count
+    /// two completed packets for one host submission. That is acceptable for
+    /// the duplicate tests, which target our receiver, but prefer inbound
+    /// duplication when the controller's credit accounting matters.
+    Duplicate,
+    /// Flip the bits selected by `xor` in the byte at `offset` (modulo the
+    /// fragment length).
+    Corrupt { offset: usize, xor: u8 },
+    /// Tear the transport down before delivering the fragment.
+    Disconnect,
+}
+
+/// A deterministic ACL fault schedule.
+///
+/// A plan skips `skip` matching fragments, then acts on the next `count`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AclFaultPlan {
+    /// Which fragments match.
+    pub selector: AclSelector,
+    /// Matching fragments to pass through unchanged first.
+    pub skip: usize,
+    /// Matching fragments to act on afterwards.
+    pub count: usize,
+    /// The action applied to those fragments.
+    pub action: AclFault,
+}
+
+impl AclFaultPlan {
+    /// Creates a plan with the given action, `Any` selector, no skip, and a
+    /// single affected fragment.
+    pub const fn new(action: AclFault) -> Self {
+        Self {
+            selector: AclSelector::Any,
+            skip: 0,
+            count: 1,
+            action,
+        }
+    }
+
+    /// Selects which fragments the plan matches.
+    pub const fn selector(mut self, selector: AclSelector) -> Self {
+        self.selector = selector;
+        self
+    }
+
+    /// Passes this many matching fragments through before acting.
+    pub const fn skip(mut self, skip: usize) -> Self {
+        self.skip = skip;
+        self
+    }
+
+    /// Acts on this many matching fragments.
+    pub const fn count(mut self, count: usize) -> Self {
+        self.count = count;
+        self
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ScheduledFault {
+    plan: AclFaultPlan,
+    skip: usize,
+    remaining: usize,
+}
+
+impl ScheduledFault {
+    fn new(plan: AclFaultPlan) -> Self {
+        Self {
+            plan,
+            skip: plan.skip,
+            remaining: plan.count,
+        }
+    }
+}
+
+/// Transport-level ACL statistics collected by [`HciLink`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LinkStats {
+    /// ACL fragments observed in host-to-controller traffic.
+    pub outgoing_acl: u64,
+    /// ACL fragments observed in controller-to-host traffic.
+    pub incoming_acl: u64,
+    /// Largest outbound ACL fragment payload.
+    pub max_outgoing_acl: usize,
+    /// Largest inbound ACL fragment payload.
+    pub max_incoming_acl: usize,
+    /// Outbound fragments discarded by a fault plan.
+    pub dropped_outgoing_acl: u64,
+    /// Inbound fragments discarded by a fault plan.
+    pub dropped_incoming_acl: u64,
+    /// Inbound fragments delivered twice by a fault plan.
+    pub duplicated_incoming_acl: u64,
+    /// Inbound fragments altered by a fault plan.
+    pub corrupted_incoming_acl: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct FaultOutcome {
+    drop: bool,
+    duplicate: bool,
+    corrupt: bool,
+    disconnect: bool,
+}
+
+fn apply_faults(faults: &mut Vec<ScheduledFault>, pb: PbFlag, data: &mut [u8]) -> FaultOutcome {
+    if faults.is_empty() {
+        return FaultOutcome::default();
+    }
+
+    let original = data.to_vec();
+    let mut outcome = FaultOutcome::default();
+    let mut actions = Vec::new();
+
+    for fault in faults.iter_mut() {
+        if !fault.plan.selector.matches(pb, &original) {
+            continue;
+        }
+        if fault.skip > 0 {
+            fault.skip -= 1;
+            continue;
+        }
+        if fault.remaining == 0 {
+            continue;
+        }
+
+        fault.remaining -= 1;
+        actions.push(fault.plan.action);
+    }
+
+    faults.retain(|fault| fault.remaining > 0);
+
+    for action in actions {
+        match action {
+            AclFault::Drop => outcome.drop = true,
+            AclFault::Duplicate => outcome.duplicate = true,
+            AclFault::Disconnect => outcome.disconnect = true,
+            AclFault::Corrupt { offset, xor } => {
+                if !data.is_empty() {
+                    let index = offset % data.len();
+                    data[index] ^= xor;
+                    outcome.corrupt = true;
+                }
+            }
+        }
+    }
+
+    outcome
+}
 
 /// The role the independent peer plays.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -161,6 +345,42 @@ impl PeerScenario {
     }
 }
 
+/// Optional peer-side implementation knobs.
+///
+/// These are *not* transport faults: they change what the independent stack
+/// advertises or accepts, so the tests exercise our handling of a peer whose
+/// configuration differs from the usual one. Each field is only understood by
+/// the peer that owns it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PeerTuning {
+    /// Bumble RFCOMM L2CAP receive MTU.
+    pub rfcomm_l2cap_mtu: Option<u16>,
+    /// BTstack raw ERTM local MTU.
+    pub ertm_mtu: Option<u16>,
+    /// BTstack raw ERTM FCS option.
+    pub ertm_fcs: Option<bool>,
+}
+
+impl PeerTuning {
+    /// Sets the Bumble RFCOMM L2CAP receive MTU.
+    pub const fn rfcomm_l2cap_mtu(mut self, mtu: u16) -> Self {
+        self.rfcomm_l2cap_mtu = Some(mtu);
+        self
+    }
+
+    /// Sets the BTstack raw ERTM local MTU.
+    pub const fn ertm_mtu(mut self, mtu: u16) -> Self {
+        self.ertm_mtu = Some(mtu);
+        self
+    }
+
+    /// Selects the BTstack raw ERTM FCS option.
+    pub const fn ertm_fcs(mut self, enabled: bool) -> Self {
+        self.ertm_fcs = Some(enabled);
+        self
+    }
+}
+
 /// Options for spawning the Bumble peer.
 #[derive(Clone, Copy, Debug)]
 pub struct PeerOptions {
@@ -174,6 +394,13 @@ pub struct PeerOptions {
     pub duration: StdDuration,
     /// Ask an HFP peer to offer mSBC in addition to CVSD.
     pub wideband: bool,
+    /// Limit the ACL payload the controllers advertise to their hosts.
+    ///
+    /// This is the HCI controller layer: both our stack and the peer host
+    /// fragment their L2CAP PDUs to at most this many bytes.
+    pub acl_mtu: Option<u16>,
+    /// Peer-side implementation configuration.
+    pub tuning: PeerTuning,
 }
 
 /// A supervised peer process.
@@ -314,6 +541,18 @@ impl Peer {
         }
         if options.wideband {
             command.arg("--wideband");
+        }
+        if let Some(acl_mtu) = options.acl_mtu {
+            command.arg("--acl-mtu").arg(acl_mtu.to_string());
+        }
+        if let Some(mtu) = options.tuning.rfcomm_l2cap_mtu {
+            command.arg("--rfcomm-l2cap-mtu").arg(mtu.to_string());
+        }
+        if let Some(mtu) = options.tuning.ertm_mtu {
+            command.arg("--ertm-mtu").arg(mtu.to_string());
+        }
+        if let Some(fcs) = options.tuning.ertm_fcs {
+            command.arg("--ertm-fcs").arg(if fcs { "1" } else { "0" });
         }
         let child = command
             .stdout(Stdio::from(log))
@@ -458,9 +697,6 @@ impl Default for Clock {
     }
 }
 
-type PendingSends = Vec<(ChannelId, Vec<u8>)>;
-type PendingConnects = Vec<(ConnHandle, u16, L2capChannelParams)>;
-
 /// An HCI link to a peer controller and the stack it drives.
 pub struct HciLink {
     /// The sans-IO stack.
@@ -468,16 +704,13 @@ pub struct HciLink {
     reader: H4Reader<UnixStream>,
     writer: H4Writer<UnixStream>,
     control: UnixStream,
-    /// Sends deferred because the L2CAP channel was busy.
-    pub pending_sends: PendingSends,
-    /// Connections deferred because the L2CAP layer was busy.
-    pub pending_connects: PendingConnects,
-    /// Disconnections deferred because the L2CAP layer was busy.
-    pub pending_disconnects: Vec<ChannelId>,
+    /// L2CAP operations deferred because the layer was busy.
+    pub pending: PendingL2cap,
     answer_security: bool,
     closed: bool,
-    drop_outgoing_acl: Option<(u16, usize)>,
-    drop_incoming_acl: Option<(u16, usize)>,
+    outgoing_faults: Vec<ScheduledFault>,
+    incoming_faults: Vec<ScheduledFault>,
+    stats: LinkStats,
 }
 
 impl HciLink {
@@ -491,13 +724,12 @@ impl HciLink {
             reader: H4Reader::new(reader_stream),
             writer: H4Writer::new(stream),
             control,
-            pending_sends: Vec::new(),
-            pending_connects: Vec::new(),
-            pending_disconnects: Vec::new(),
+            pending: PendingL2cap::default(),
             answer_security: false,
             closed: false,
-            drop_outgoing_acl: None,
-            drop_incoming_acl: None,
+            outgoing_faults: Vec::new(),
+            incoming_faults: Vec::new(),
+            stats: LinkStats::default(),
         })
     }
 
@@ -519,7 +751,13 @@ impl HciLink {
     /// Dropping the first fragment of an I-frame forces the stack to exercise
     /// its retransmission path against a live peer.
     pub fn drop_next_outgoing_acl(&mut self, cid: u16, fragments: usize) {
-        self.drop_outgoing_acl = (fragments != 0).then_some((cid, fragments));
+        if fragments != 0 {
+            self.schedule_outgoing_fault(
+                AclFaultPlan::new(AclFault::Drop)
+                    .selector(AclSelector::ErtmIFrame { cid })
+                    .count(fragments),
+            );
+        }
     }
 
     /// Drops the next `fragments` inbound ACL fragments that carry ERTM
@@ -528,7 +766,53 @@ impl HciLink {
     /// This discards data before the stack sees it and forces the live peer to
     /// retransmit.
     pub fn drop_next_incoming_acl(&mut self, cid: u16, fragments: usize) {
-        self.drop_incoming_acl = (fragments != 0).then_some((cid, fragments));
+        if fragments != 0 {
+            self.schedule_incoming_fault(
+                AclFaultPlan::new(AclFault::Drop)
+                    .selector(AclSelector::ErtmIFrame { cid })
+                    .count(fragments),
+            );
+        }
+    }
+
+    /// Schedules a fault on outbound ACL fragments.
+    pub fn schedule_outgoing_fault(&mut self, plan: AclFaultPlan) {
+        self.outgoing_faults.push(ScheduledFault::new(plan));
+    }
+
+    /// Schedules a fault on inbound ACL fragments.
+    pub fn schedule_incoming_fault(&mut self, plan: AclFaultPlan) {
+        self.incoming_faults.push(ScheduledFault::new(plan));
+    }
+
+    /// Returns the transport statistics collected so far.
+    pub const fn stats(&self) -> LinkStats {
+        self.stats
+    }
+
+    /// Feeds one ACL fragment to the stack as if the controller sent it.
+    ///
+    /// This bypasses the transport and the scheduled faults, so a test can
+    /// inject a malformed PDU and assert the stack rejects it. `PbFlag::Complete`
+    /// marks a self-contained L2CAP PDU.
+    pub fn inject_incoming_acl(
+        &mut self,
+        now: Instant,
+        handle: ConnHandle,
+        pb: PbFlag,
+        data: &[u8],
+    ) -> Result<(), bt_classic_core::Error> {
+        self.stack.handle_acl_data(now, handle, pb, data)
+    }
+
+    /// Feeds one HCI event to the stack as if the controller sent it.
+    pub fn inject_hci_event(
+        &mut self,
+        now: Instant,
+        code: u8,
+        params: &[u8],
+    ) -> Result<(), bt_classic_core::Error> {
+        self.stack.handle_hci_event(now, code, params)
     }
 
     /// Returns whether the peer closed the transport.
@@ -566,13 +850,41 @@ impl HciLink {
                         .handle_hci_event(now, code, &params)
                         .map_err(|error| format!("HCI event 0x{code:02x} rejected: {error:?}"))?;
                 }
-                Ok(H4Packet::Acl { handle, pb, data }) => {
-                    if consume_drop(&mut self.drop_incoming_acl, pb, &data) {
+                Ok(H4Packet::Acl {
+                    handle,
+                    pb,
+                    mut data,
+                }) => {
+                    self.stats.incoming_acl = self.stats.incoming_acl.saturating_add(1);
+                    self.stats.max_incoming_acl = self.stats.max_incoming_acl.max(data.len());
+                    let outcome = apply_faults(&mut self.incoming_faults, pb, &mut data);
+                    if outcome.drop {
+                        self.stats.dropped_incoming_acl =
+                            self.stats.dropped_incoming_acl.saturating_add(1);
                         continue;
+                    }
+                    if outcome.disconnect {
+                        self.shutdown();
+                        break;
+                    }
+                    if outcome.duplicate {
+                        self.stats.duplicated_incoming_acl =
+                            self.stats.duplicated_incoming_acl.saturating_add(1);
+                    }
+                    if outcome.corrupt {
+                        self.stats.corrupted_incoming_acl =
+                            self.stats.corrupted_incoming_acl.saturating_add(1);
                     }
                     self.stack
                         .handle_acl_data(now, handle, pb, &data)
                         .map_err(|error| format!("ACL fragment rejected: {error:?}"))?;
+                    if outcome.duplicate {
+                        self.stack
+                            .handle_acl_data(now, handle, pb, &data)
+                            .map_err(|error| {
+                                format!("duplicated ACL fragment rejected: {error:?}")
+                            })?;
+                    }
                 }
                 Ok(H4Packet::Command { opcode, .. }) => {
                     return Err(format!("peer sent an HCI command 0x{opcode:04x}"));
@@ -637,123 +949,26 @@ impl HciLink {
     }
 
     /// Applies one profile action to the stack.
-    pub fn apply(&mut self, now: Instant, action: A2dpAction<'_>) -> Result<(), String> {
-        match action {
-            A2dpAction::SdpConnect { handle } => {
-                let _ = self.stack.sdp_connect(now, handle);
-            }
-            A2dpAction::SdpSearch {
-                handle,
-                pattern,
-                attributes,
-                max_bytes,
-            } => {
-                let _ = self
-                    .stack
-                    .sdp_search_attributes(handle, pattern, attributes, max_bytes);
-            }
-            A2dpAction::SdpContinue { handle } => {
-                let _ = self.stack.sdp_continue(handle);
-            }
-            A2dpAction::SdpDisconnect { handle } => {
-                let _ = self.stack.sdp_disconnect(handle);
-            }
-            A2dpAction::L2capConnect {
-                handle,
-                psm,
-                params,
-            } => match self
-                .stack
-                .l2cap_connect_with_params(now, handle, psm, params)
-            {
-                Ok(_) | Err(bt_classic_core::Error::NotFound) => {}
-                Err(bt_classic_core::Error::WouldBlock) => {
-                    self.pending_connects.push((handle, psm, params));
-                }
-                Err(error) => return Err(format!("outbound L2CAP connect failed: {error:?}")),
-            },
-            A2dpAction::L2capAccept { cid, params } => {
-                self.stack
-                    .l2cap_accept_with_params(cid, params)
-                    .map_err(|error| format!("inbound L2CAP accept failed: {error:?}"))?;
-            }
-            A2dpAction::L2capReject { cid, result } => {
-                let _ = self.stack.l2cap_reject(cid, result);
-            }
-            A2dpAction::L2capSend { cid, data } => match self.stack.l2cap_send(cid, data) {
-                Ok(()) | Err(bt_classic_core::Error::NotFound) => {}
-                Err(bt_classic_core::Error::WouldBlock) => {
-                    self.pending_sends.push((cid, data.to_vec()));
-                }
-                Err(error) => return Err(format!("L2CAP send failed: {error:?}")),
-            },
-            A2dpAction::L2capDisconnect { cid } => {
-                let _ = self.stack.l2cap_disconnect(cid);
-            }
-        }
-        Ok(())
+    pub fn apply(
+        &mut self,
+        now: Instant,
+        action: bt_classic_a2dp::A2dpAction<'_>,
+    ) -> Result<(), String> {
+        shared_a2dp::apply_action(&mut self.stack, now, action, &mut self.pending)
     }
 
     /// Sends media bytes produced by the profile, deferring backpressure.
     pub fn send_media(&mut self, cid: ChannelId, data: &[u8]) -> Result<(), String> {
-        match self.stack.l2cap_send(cid, data) {
-            Ok(()) | Err(bt_classic_core::Error::NotFound) => Ok(()),
-            Err(bt_classic_core::Error::WouldBlock) => {
-                self.pending_sends.push((cid, data.to_vec()));
-                Ok(())
-            }
-            Err(error) => Err(format!("media send failed: {error:?}")),
-        }
+        self.pending.send(&mut self.stack, cid, data)
     }
 
     /// Returns whether any L2CAP send is still waiting for room.
     pub fn has_pending_sends(&self) -> bool {
-        !self.pending_sends.is_empty()
+        !self.pending.sends.is_empty()
     }
 
     fn retry_pending(&mut self, now: Instant) -> Result<(), String> {
-        let mut connects = std::mem::take(&mut self.pending_connects);
-        let mut remaining_connects = Vec::with_capacity(connects.len());
-        for (handle, psm, params) in connects.drain(..) {
-            match self
-                .stack
-                .l2cap_connect_with_params(now, handle, psm, params)
-            {
-                Ok(_) | Err(bt_classic_core::Error::NotFound) => {}
-                Err(bt_classic_core::Error::WouldBlock) => {
-                    remaining_connects.push((handle, psm, params));
-                }
-                Err(error) => return Err(format!("outbound L2CAP connect failed: {error:?}")),
-            }
-        }
-        self.pending_connects = remaining_connects;
-
-        let mut disconnects = std::mem::take(&mut self.pending_disconnects);
-        let mut remaining_disconnects = Vec::with_capacity(disconnects.len());
-        for cid in disconnects.drain(..) {
-            match self.stack.l2cap_disconnect(cid) {
-                Ok(()) | Err(bt_classic_core::Error::NotFound) => {}
-                Err(bt_classic_core::Error::WouldBlock) => {
-                    remaining_disconnects.push(cid);
-                }
-                Err(error) => return Err(format!("L2CAP disconnect failed: {error:?}")),
-            }
-        }
-        self.pending_disconnects = remaining_disconnects;
-
-        let mut sends = std::mem::take(&mut self.pending_sends);
-        let mut remaining_sends = Vec::with_capacity(sends.len());
-        for (cid, data) in sends.drain(..) {
-            match self.stack.l2cap_send(cid, &data) {
-                Ok(()) | Err(bt_classic_core::Error::NotFound) => {}
-                Err(bt_classic_core::Error::WouldBlock) => {
-                    remaining_sends.push((cid, data));
-                }
-                Err(error) => return Err(format!("L2CAP send failed: {error:?}")),
-            }
-        }
-        self.pending_sends = remaining_sends;
-        Ok(())
+        self.pending.retry(&mut self.stack, now)
     }
 
     fn send_pending(&mut self) -> Result<(), String> {
@@ -764,16 +979,34 @@ impl HciLink {
         }
 
         let mut buffer = [0u8; 1024];
+        let mut disconnect = false;
         while let Some(tx) = self.stack.poll_acl(&mut buffer) {
             let handle = tx.handle;
             let pb = tx.pb;
-            let dropped = consume_drop(&mut self.drop_outgoing_acl, pb, tx.data);
-            if dropped {
+            let mut data = tx.data.to_vec();
+
+            self.stats.outgoing_acl = self.stats.outgoing_acl.saturating_add(1);
+            self.stats.max_outgoing_acl = self.stats.max_outgoing_acl.max(data.len());
+            let outcome = apply_faults(&mut self.outgoing_faults, pb, &mut data);
+            if outcome.drop {
+                self.stats.dropped_outgoing_acl = self.stats.dropped_outgoing_acl.saturating_add(1);
                 continue;
             }
+            if outcome.disconnect {
+                disconnect = true;
+                break;
+            }
             self.writer
-                .write_acl(handle, pb, tx.data)
+                .write_acl(handle, pb, &data)
                 .map_err(|error| format!("ACL write failed: {error}"))?;
+            if outcome.duplicate {
+                self.writer
+                    .write_acl(handle, pb, &data)
+                    .map_err(|error| format!("ACL write failed: {error}"))?;
+            }
+        }
+        if disconnect {
+            self.shutdown();
         }
 
         let mut sco = [0u8; 64];
@@ -936,23 +1169,6 @@ fn carries_ertm_iframe(pb: PbFlag, data: &[u8], cid: u16) -> bool {
         && u16::from_le_bytes([data[4], data[5]]) & 0x0001 == 0
 }
 
-/// Consumes one matching fragment from a drop filter.
-fn consume_drop(slot: &mut Option<(u16, usize)>, pb: PbFlag, data: &[u8]) -> bool {
-    let mut cleared = false;
-    let dropped = match slot.as_mut() {
-        Some((cid, remaining)) if carries_ertm_iframe(pb, data, *cid) => {
-            *remaining -= 1;
-            cleared = *remaining == 0;
-            true
-        }
-        _ => false,
-    };
-    if cleared {
-        *slot = None;
-    }
-    dropped
-}
-
 fn is_timeout(error: &io::Error) -> bool {
     matches!(
         error.kind(),
@@ -991,13 +1207,15 @@ pub fn forward_source(
         return Err(format!("connection to {addr} failed: {status:?}"));
     }
     let kind = event_kind(&event);
-    if let Some(input) = input_for_event(event) {
-        source.handle_core_event(now, input).map_err(|error| {
-            format!(
-                "source rejected {kind}: {error:?} state={}",
-                source.state_name()
-            )
-        })?;
+    if let Some(record) = CoreRecord::from_core(event) {
+        if let Some(input) = shared_a2dp::input(&record) {
+            source.handle_core_event(now, input).map_err(|error| {
+                format!(
+                    "source rejected {kind}: {error:?} state={}",
+                    source.state_name()
+                )
+            })?;
+        }
     }
     Ok(())
 }
@@ -1054,100 +1272,13 @@ pub fn forward_sink(
             "HCI initialization failed at {stage:?}: {status:?}"
         ));
     }
-    if let Some(input) = input_for_event(event) {
-        sink.handle_core_event(now, input)
-            .map_err(|error| format!("sink rejected a core event: {error:?}"))?;
+    if let Some(record) = CoreRecord::from_core(event) {
+        if let Some(input) = shared_a2dp::input(&record) {
+            sink.handle_core_event(now, input)
+                .map_err(|error| format!("sink rejected a core event: {error:?}"))?;
+        }
     }
     Ok(())
-}
-
-fn input_for_event<'a>(event: CoreEvent<'a>) -> Option<A2dpInput<'a>> {
-    match event {
-        CoreEvent::Ready { .. }
-        | CoreEvent::ConnectionRequest { .. }
-        | CoreEvent::ConnectionFailed { .. }
-        | CoreEvent::DeviceDiscovered { .. }
-        | CoreEvent::InquiryComplete { .. }
-        | CoreEvent::RemoteName { .. }
-        | CoreEvent::LinkKeyRequest { .. }
-        | CoreEvent::LinkKeyNotification { .. }
-        | CoreEvent::IoCapabilityRequest { .. }
-        | CoreEvent::UserConfirmationRequest { .. }
-        | CoreEvent::UserPasskeyRequest { .. }
-        | CoreEvent::UserPasskeyNotification { .. }
-        | CoreEvent::PinCodeRequest { .. }
-        | CoreEvent::AuthenticationComplete { .. }
-        | CoreEvent::EncryptionChanged { .. }
-        | CoreEvent::HardwareError { .. }
-        | CoreEvent::DataBufferOverflow { .. }
-        | CoreEvent::FlushOccurred { .. }
-        | CoreEvent::RxOverrun { .. }
-        | CoreEvent::L2capFlush { .. }
-        | CoreEvent::SdpRawResponse { .. }
-        | CoreEvent::SdpServerConfigError { .. } => None,
-        CoreEvent::Connected { handle, addr, .. } => Some(A2dpInput::Connected { handle, addr }),
-        CoreEvent::Disconnected {
-            handle,
-            addr: _,
-            reason,
-        } => Some(A2dpInput::Disconnected { handle, reason }),
-        CoreEvent::L2capChannelRequest { handle, cid, psm } => {
-            Some(A2dpInput::L2capChannelRequest { handle, cid, psm })
-        }
-        CoreEvent::L2capChannelOpened {
-            handle,
-            cid,
-            psm,
-            mtu,
-            direction,
-        } => Some(A2dpInput::L2capChannelOpened {
-            handle,
-            cid,
-            psm,
-            mtu,
-            direction,
-        }),
-        CoreEvent::L2capData { handle, cid, data } => {
-            Some(A2dpInput::L2capData { handle, cid, data })
-        }
-        CoreEvent::L2capChannelClosed {
-            handle,
-            cid,
-            reason,
-        } => Some(A2dpInput::L2capChannelClosed {
-            handle,
-            cid,
-            reason,
-        }),
-        CoreEvent::L2capTxReady { cid } => Some(A2dpInput::L2capTxReady { cid }),
-        CoreEvent::SecurityRequired {
-            handle,
-            psm: _,
-            requirements,
-        } => Some(A2dpInput::SecurityRequired {
-            handle,
-            requirements,
-        }),
-        CoreEvent::SdpServiceRecord {
-            handle,
-            record_handle,
-            attributes,
-        } => Some(A2dpInput::SdpServiceRecord {
-            handle,
-            record_handle,
-            attributes,
-        }),
-        CoreEvent::SdpComplete {
-            handle,
-            total_records,
-        } => Some(A2dpInput::SdpComplete {
-            handle,
-            total_records,
-        }),
-        CoreEvent::SdpMore { handle } => Some(A2dpInput::SdpMore { handle }),
-        CoreEvent::SdpError { handle, error } => Some(A2dpInput::SdpError { handle, error }),
-        _ => None,
-    }
 }
 
 /// A profile-neutral view of the two A2DP facades.

@@ -64,7 +64,9 @@
 //! Bumble's independent RFCOMM implementation is driven in both directions:
 //! our client connects to a Bumble server, and our server accepts a Bumble
 //! client. Both tests exchange [`support::rfcomm::EXCHANGE_BYTES`] in each
-//! direction, check the echo, and close the DLC and multiplexer.
+//! direction, check the echo, and close the DLC and multiplexer. A third test
+//! asks Bumble for a 96-octet RFCOMM L2CAP MTU, which forces our session to
+//! shrink its frames from the configured 127-octet maximum.
 //!
 //! ## HFP coverage
 //!
@@ -160,6 +162,13 @@ fn our_rfcomm_client_exchanges_data_with_a_bumble_server() {
 fn our_rfcomm_server_exchanges_data_with_a_bumble_client() {
     support::rfcomm::server_exchanges_data_with_a_peer_client()
         .expect("RFCOMM server interop with Bumble");
+}
+
+#[test]
+#[ignore = "requires Python and a pinned Bumble install; see testing/bt-classic-interop-tests/scripts/install-interop-bumble.sh"]
+fn our_rfcomm_client_survives_a_small_peer_l2cap_mtu() {
+    support::rfcomm::client_exchanges_data_with_a_small_peer_l2cap_mtu()
+        .expect("RFCOMM client small peer MTU against Bumble");
 }
 
 // ---------------------------------------------------------------------------

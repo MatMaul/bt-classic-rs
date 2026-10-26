@@ -4,23 +4,18 @@
 
 mod support;
 
-use std::collections::VecDeque;
-
 use bt_classic_avrcp::{
-    AvrcpAction, AvrcpConfig, AvrcpController, AvrcpEvent, AvrcpInput, AvrcpState, AvrcpStatus,
-    AvrcpTarget, CoverArtConfig, CoverArtKind, ElementAttributes, ImageHandle, NotificationEvent,
+    AvrcpConfig, AvrcpController, AvrcpEvent, AvrcpInput, AvrcpState, AvrcpStatus, AvrcpTarget,
+    CoverArtConfig, CoverArtKind, ElementAttributes, ImageHandle, NotificationEvent,
     PassthroughOperation, PlayStatus, TargetConfig, avrcp_target_record,
     pdu::{
         MEDIA_ATTRIBUTE_ARTIST, MEDIA_ATTRIBUTE_DEFAULT_COVER_ART, MEDIA_ATTRIBUTE_TITLE,
         PDU_GET_TOTAL_NUMBER_OF_ITEMS, PDU_SET_BROWSED_PLAYER, SCOPE_MEDIA_PLAYER,
     },
 };
-use bt_classic_core::{
-    AttributeList, BdAddr, ChannelDirection, ChannelId, ConnHandle, DefaultStack,
-    Event as CoreEvent, Instant, L2capChannelParams, PsmPolicy, SdpConfig, SecurityRequirements,
-    ServiceRecord, StackConfig, Status,
-};
+use bt_classic_core::{ChannelId, Instant, PsmPolicy, SdpConfig, ServiceRecord, StackConfig};
 use bt_classic_obex::{ImageProperties, ResponseCode, bip_imaging_responder_record};
+use bt_classic_tests::support::{avrcp as shared_avrcp, pending::PendingL2cap, record::drain_core};
 use support::stack::{PEER_A, PEER_B, Pair};
 
 const CONTROL_PSM: u16 = 0x0017;
@@ -37,214 +32,6 @@ static AVRCP_RECORDS: [ServiceRecord; 1] =
 static BIP_RECORDS: [ServiceRecord; 1] = *bip_imaging_responder_record!(COVER_ART_PSM);
 static TARGET_RECORDS: [ServiceRecord; 2] = [AVRCP_RECORDS[0], BIP_RECORDS[0]];
 static TARGET_DATABASE: &[ServiceRecord] = &TARGET_RECORDS;
-
-#[derive(Clone, Debug)]
-enum Forwarded {
-    Connected {
-        handle: ConnHandle,
-        addr: BdAddr,
-    },
-    Request {
-        handle: ConnHandle,
-        cid: ChannelId,
-        psm: u16,
-    },
-    Opened {
-        handle: ConnHandle,
-        cid: ChannelId,
-        psm: u16,
-        mtu: u16,
-        direction: ChannelDirection,
-    },
-    Data {
-        handle: ConnHandle,
-        cid: ChannelId,
-        data: Vec<u8>,
-    },
-    Closed {
-        handle: ConnHandle,
-        cid: ChannelId,
-        reason: Status,
-    },
-    TxReady {
-        cid: ChannelId,
-    },
-    SecurityRequired {
-        handle: ConnHandle,
-        requirements: SecurityRequirements,
-    },
-    Disconnected {
-        handle: ConnHandle,
-        reason: Status,
-    },
-    SdpRecord {
-        handle: ConnHandle,
-        record_handle: u32,
-        attributes: Vec<u8>,
-    },
-    SdpComplete {
-        handle: ConnHandle,
-        total_records: u16,
-    },
-    SdpMore {
-        handle: ConnHandle,
-    },
-    SdpError {
-        handle: ConnHandle,
-        error: bt_classic_core::SdpError,
-    },
-}
-
-impl Forwarded {
-    fn as_input(&self) -> AvrcpInput<'_> {
-        match self {
-            Self::Connected { handle, addr } => AvrcpInput::Connected {
-                handle: *handle,
-                addr: *addr,
-            },
-            Self::Request { handle, cid, psm } => AvrcpInput::L2capChannelRequest {
-                handle: *handle,
-                cid: *cid,
-                psm: *psm,
-            },
-            Self::Opened {
-                handle,
-                cid,
-                psm,
-                mtu,
-                direction,
-            } => AvrcpInput::L2capChannelOpened {
-                handle: *handle,
-                cid: *cid,
-                psm: *psm,
-                mtu: *mtu,
-                direction: *direction,
-            },
-            Self::Data { handle, cid, data } => AvrcpInput::L2capData {
-                handle: *handle,
-                cid: *cid,
-                data,
-            },
-            Self::Closed {
-                handle,
-                cid,
-                reason,
-            } => AvrcpInput::L2capChannelClosed {
-                handle: *handle,
-                cid: *cid,
-                reason: *reason,
-            },
-            Self::TxReady { cid } => AvrcpInput::L2capTxReady { cid: *cid },
-            Self::SecurityRequired {
-                handle,
-                requirements,
-            } => AvrcpInput::SecurityRequired {
-                handle: *handle,
-                requirements: *requirements,
-            },
-            Self::Disconnected { handle, reason } => AvrcpInput::Disconnected {
-                handle: *handle,
-                reason: *reason,
-            },
-            Self::SdpRecord {
-                handle,
-                record_handle,
-                attributes,
-            } => AvrcpInput::SdpServiceRecord {
-                handle: *handle,
-                record_handle: *record_handle,
-                attributes: AttributeList::new(attributes),
-            },
-            Self::SdpComplete {
-                handle,
-                total_records,
-            } => AvrcpInput::SdpComplete {
-                handle: *handle,
-                total_records: *total_records,
-            },
-            Self::SdpMore { handle } => AvrcpInput::SdpMore { handle: *handle },
-            Self::SdpError { handle, error } => AvrcpInput::SdpError {
-                handle: *handle,
-                error: *error,
-            },
-        }
-    }
-}
-
-fn drain_core(stack: &mut DefaultStack) -> Vec<Forwarded> {
-    let mut forwarded = Vec::new();
-    while let Some(event) = stack.poll_event() {
-        match event {
-            CoreEvent::Connected { handle, addr, .. } => {
-                forwarded.push(Forwarded::Connected { handle, addr })
-            }
-            CoreEvent::L2capChannelRequest { handle, cid, psm } => {
-                forwarded.push(Forwarded::Request { handle, cid, psm })
-            }
-            CoreEvent::L2capChannelOpened {
-                handle,
-                cid,
-                psm,
-                mtu,
-                direction,
-            } => forwarded.push(Forwarded::Opened {
-                handle,
-                cid,
-                psm,
-                mtu,
-                direction,
-            }),
-            CoreEvent::L2capData { handle, cid, data } => forwarded.push(Forwarded::Data {
-                handle,
-                cid,
-                data: data.to_vec(),
-            }),
-            CoreEvent::L2capChannelClosed {
-                handle,
-                cid,
-                reason,
-            } => forwarded.push(Forwarded::Closed {
-                handle,
-                cid,
-                reason,
-            }),
-            CoreEvent::L2capTxReady { cid } => forwarded.push(Forwarded::TxReady { cid }),
-            CoreEvent::SecurityRequired {
-                handle,
-                requirements,
-                ..
-            } => forwarded.push(Forwarded::SecurityRequired {
-                handle,
-                requirements,
-            }),
-            CoreEvent::Disconnected { handle, reason, .. } => {
-                forwarded.push(Forwarded::Disconnected { handle, reason })
-            }
-            CoreEvent::SdpServiceRecord {
-                handle,
-                record_handle,
-                attributes,
-            } => forwarded.push(Forwarded::SdpRecord {
-                handle,
-                record_handle,
-                attributes: attributes.as_bytes().to_vec(),
-            }),
-            CoreEvent::SdpComplete {
-                handle,
-                total_records,
-            } => forwarded.push(Forwarded::SdpComplete {
-                handle,
-                total_records,
-            }),
-            CoreEvent::SdpMore { handle } => forwarded.push(Forwarded::SdpMore { handle }),
-            CoreEvent::SdpError { handle, error } => {
-                forwarded.push(Forwarded::SdpError { handle, error })
-            }
-            _ => {}
-        }
-    }
-    forwarded
-}
 
 #[derive(Clone, Debug)]
 enum Seen {
@@ -391,10 +178,8 @@ struct Harness {
     target: AvrcpTarget,
     controller_seen: Vec<Seen>,
     target_seen: Vec<Seen>,
-    retry_a: VecDeque<(ChannelId, Vec<u8>)>,
-    retry_b: VecDeque<(ChannelId, Vec<u8>)>,
-    retry_connect_a: VecDeque<(ConnHandle, u16, L2capChannelParams)>,
-    retry_connect_b: VecDeque<(ConnHandle, u16, L2capChannelParams)>,
+    pending_a: PendingL2cap,
+    pending_b: PendingL2cap,
     target_image: Vec<u8>,
     target_image_offset: usize,
     cover_art_properties: Vec<u8>,
@@ -496,10 +281,8 @@ impl Harness {
             target,
             controller_seen: Vec::new(),
             target_seen: Vec::new(),
-            retry_a: VecDeque::new(),
-            retry_b: VecDeque::new(),
-            retry_connect_a: VecDeque::new(),
-            retry_connect_b: VecDeque::new(),
+            pending_a: PendingL2cap::default(),
+            pending_b: PendingL2cap::default(),
             target_image,
             target_image_offset: 0,
             cover_art_properties: Vec::new(),
@@ -522,58 +305,34 @@ impl Harness {
     fn apply_actions(&mut self) {
         let now = self.pair.now;
 
-        self.retry_connect_a.retain(|(handle, psm, params)| {
-            matches!(
-                self.pair
-                    .a
-                    .l2cap_connect_with_params(now, *handle, *psm, *params),
-                Err(bt_classic_core::Error::WouldBlock)
-            )
-        });
-        self.retry_connect_b.retain(|(handle, psm, params)| {
-            matches!(
-                self.pair
-                    .b
-                    .l2cap_connect_with_params(now, *handle, *psm, *params),
-                Err(bt_classic_core::Error::WouldBlock)
-            )
-        });
-        self.retry_a.retain(|(cid, data)| {
-            self.pair.a.l2cap_send(*cid, data) == Err(bt_classic_core::Error::WouldBlock)
-        });
-        self.retry_b.retain(|(cid, data)| {
-            self.pair.b.l2cap_send(*cid, data) == Err(bt_classic_core::Error::WouldBlock)
-        });
+        self.pending_a
+            .retry(&mut self.pair.a, now)
+            .expect("retry Controller actions");
+        self.pending_b
+            .retry(&mut self.pair.b, now)
+            .expect("retry Target actions");
 
         while let Some(action) = self.controller.poll_action() {
-            apply_action(
-                action,
-                &mut self.pair.a,
-                &mut self.retry_a,
-                &mut self.retry_connect_a,
-                now,
-            );
+            shared_avrcp::apply_action(&mut self.pair.a, now, action, &mut self.pending_a)
+                .expect("apply Controller action");
         }
         while let Some(action) = self.target.poll_action() {
-            apply_action(
-                action,
-                &mut self.pair.b,
-                &mut self.retry_b,
-                &mut self.retry_connect_b,
-                now,
-            );
+            shared_avrcp::apply_action(&mut self.pair.b, now, action, &mut self.pending_b)
+                .expect("apply Target action");
         }
     }
 
     fn forward(&mut self) {
         let now = self.pair.now;
         for event in drain_core(&mut self.pair.a) {
-            let input = event.as_input();
-            let _ = self.controller.handle_core_event(now, input);
+            if let Some(input) = shared_avrcp::input(&event) {
+                let _ = self.controller.handle_core_event(now, input);
+            }
         }
         for event in drain_core(&mut self.pair.b) {
-            let input = event.as_input();
-            let _ = self.target.handle_core_event(now, input);
+            if let Some(input) = shared_avrcp::input(&event) {
+                let _ = self.target.handle_core_event(now, input);
+            }
         }
     }
 
@@ -664,59 +423,6 @@ impl Harness {
             .find(|channel| channel.psm == CONTROL_PSM)
             .expect("control channel")
             .local_cid
-    }
-}
-
-fn apply_action(
-    action: AvrcpAction<'_>,
-    stack: &mut DefaultStack,
-    retry: &mut VecDeque<(ChannelId, Vec<u8>)>,
-    retry_connect: &mut VecDeque<(ConnHandle, u16, L2capChannelParams)>,
-    now: Instant,
-) {
-    match action {
-        AvrcpAction::SdpConnect { handle } => {
-            let _ = stack.sdp_connect(now, handle);
-        }
-        AvrcpAction::SdpSearch {
-            handle,
-            pattern,
-            attributes,
-            max_bytes,
-        } => {
-            let _ = stack.sdp_search_attributes(handle, pattern, attributes, max_bytes);
-        }
-        AvrcpAction::SdpContinue { handle } => {
-            let _ = stack.sdp_continue(handle);
-        }
-        AvrcpAction::SdpDisconnect { handle } => {
-            let _ = stack.sdp_disconnect(handle);
-        }
-        AvrcpAction::L2capConnect {
-            handle,
-            psm,
-            params,
-        } => {
-            if stack.l2cap_connect_with_params(now, handle, psm, params)
-                == Err(bt_classic_core::Error::WouldBlock)
-            {
-                retry_connect.push_back((handle, psm, params));
-            }
-        }
-        AvrcpAction::L2capAccept { cid, params } => {
-            let _ = stack.l2cap_accept_with_params(cid, params);
-        }
-        AvrcpAction::L2capReject { cid, result } => {
-            let _ = stack.l2cap_reject(cid, result);
-        }
-        AvrcpAction::L2capSend { cid, data } => {
-            if stack.l2cap_send(cid, data) == Err(bt_classic_core::Error::WouldBlock) {
-                retry.push_back((cid, data.to_vec()));
-            }
-        }
-        AvrcpAction::L2capDisconnect { cid } => {
-            let _ = stack.l2cap_disconnect(cid);
-        }
     }
 }
 

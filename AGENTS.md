@@ -32,10 +32,12 @@ Planned profile crates:
 
 Test-only crates:
 
-- `bt-classic-tests` — simulated integration tests, fake HCI controller, and
+- `bt-classic-tests` — simulated integration tests, the transport-independent
+  harness support library shared with the live suite, fake HCI controller, and
   golden-vector harness support.
 - `bt-classic-interop-tests` — live Bumble/BTstack/Zephyr interoperability
-  tests, peer drivers, and harness support.
+  tests, peer drivers, and harness support. It depends on the `bt-classic-tests`
+  support library for action application and core-event normalization.
 - `bt-classic-test-vectors` — embedded JSONL golden-vector corpus.
 
 Read `PLAN.md` for the architecture and roadmap. This file is the quick
@@ -227,9 +229,12 @@ Profiles:
 
 Tests:
 
+- `testing/bt-classic-tests/src/support/` — transport-independent harness
+  support: deferred L2CAP/SCO queues, profile action application, and owned core
+  event records shared by the simulated and live suites.
 - `testing/bt-classic-tests/tests/stack_rfcomm.rs` — two-stack RFCOMM multiplexer/DLC
-  setup, credit-controlled data exchange, teardown, malformed input, and SDP
-  server-channel records.
+  setup, credit-controlled data exchange, small ACL and peer L2CAP MTUs,
+  malformed input, link loss, teardown, and SDP server-channel records.
 - `testing/bt-classic-tests/tests/golden_rfcomm.rs` — RFCOMM frame and MCC golden
   vectors.
 - `testing/bt-classic-tests/tests/stack_sco.rs` — SCO/eSCO setup, incoming requests,
@@ -267,12 +272,15 @@ Live interoperability (`bt-classic-interop-tests`):
 - `testing/bt-classic-interop-tests/tests/support/hfp.rs` — shared live HFP harness and
   the two peer-independent role tests used by every peer suite.
 - `testing/bt-classic-interop-tests/tests/support/h4.rs` — H4 framing.
-- `testing/bt-classic-interop-tests/tests/support/interop.rs` — live peer spawning and
-  HCI link.
+- `testing/bt-classic-interop-tests/tests/support/interop.rs` — live peer spawning,
+  the HCI link, the transport variability engine (ACL MTU limits, scheduled
+  drop/duplicate/corruption/disconnect faults, and raw PDU/event injection), and
+  peer-side L2CAP/ERTM configuration knobs.
 - `testing/bt-classic-interop-tests/tests/support/a2dp.rs` — shared A2DP setup and
   pumping helpers for the live Bumble, BTstack, and Zephyr suites.
 - `testing/bt-classic-interop-tests/tests/support/rfcomm.rs` — shared live RFCOMM
-  harness and the two multiplexer-role test bodies used by every peer suite.
+  harness, the two multiplexer-role test bodies used by every peer suite, and
+  the Bumble-only small peer L2CAP MTU canary.
 - `testing/bt-classic-interop-tests/tests/support/interop_suite.rs` — the
   peer-independent A2DP interop test bodies plus the `Backend` capability
   description and test macro. Each `interop_*.rs` file instantiates only the
@@ -339,6 +347,10 @@ BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/zephyr_peer.py" \
   - no direct access to core internals.
 - Keep profile SDP records in the profile crate and use disjoint record-handle
   ranges per profile.
+- Put profile action adapters, pending/backpressure queues, and `CoreEvent`
+  normalization used by both harnesses in `testing/bt-classic-tests/src/support`.
+  The live suite depends on that library; do not duplicate the match arms in
+  `bt-classic-interop-tests`.
 - Add tests at the lowest layer that can catch the regression, then add a
   simulated end-to-end test.
 
@@ -359,6 +371,21 @@ BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/zephyr_peer.py" \
 - **H4 framing:** synchronous data uses indicator `0x03`, a 2-byte handle, and
   a 1-byte length. Controller-to-host packets prefix the payload with the
   received packet-status octet; host-to-controller packets do not.
+- **Interop transport variability:** the `--acl-mtu` peer option limits the ACL
+  payload both controllers advertise, so the hosts fragment naturally and
+  credit accounting stays valid. Do not split outbound fragments inside the
+  harness: `poll_acl` consumes one controller credit per returned fragment, and
+  writing several H4 packets for one return desynchronizes
+  `NumberOfCompletedPackets`. Inbound splitting is safe if it is ever needed.
+  The scheduled drop/duplicate/corruption/disconnect faults and the raw
+  `inject_incoming_acl`/`inject_hci_event` helpers remain in `support/interop.rs`
+  for ad-hoc peer checks, but the full fault matrix is asserted in-process in
+  `testing/bt-classic-tests` (`stack_ertm_reliability.rs`, `stack_a2dp.rs`, and
+  `stack_rfcomm.rs`). The live suite keeps only the cross-implementation
+  canaries: ERTM loss/retransmission, peer MTU/FCS configuration, and the
+  Bumble-only small peer L2CAP MTU. A hard transport disconnect is not an HCI
+  event, so a sans-IO stack keeps its last state; link loss is covered
+  in-process with a real `Disconnection Complete` event.
 - **ERTM peer MPS:** a peer may segment with a smaller MPS than the one you
   advertised; only the upper bound is enforceable. Validate that Start and
   Continue payloads are at most the local MPS rather than equal to it. Zephyr
@@ -369,9 +396,12 @@ BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/zephyr_peer.py" \
   buffer; our receive limit is adverted separately in our own MPS.
 - **ERTM FCS default:** an absent FCS option in Enhanced Retransmission mode
   means the default 16-bit FCS. Zephyr and BTstack omit the option when they use
-  that default, so do not read absence as "no FCS". The extended-features mask
-  uses the specification bit positions: ERTM is bit 3 and FCS is bit 5
-  (`0x28`).
+  that default, so do not read absence as "no FCS". FCS is also channel-wide in
+  practice: BTstack activates it when either Configuration Request asks for it
+  (`local || remote`) and uses that setting in both directions. Our reliability
+  state uses the same union; negotiating each direction independently makes us
+  omit the FCS that such a peer still expects. The extended-features mask uses
+  the specification bit positions: ERTM is bit 3 and FCS is bit 5 (`0x28`).
 - **mSBC:** it uses 15 blocks, 8 subbands, bitpool 26, 16 kHz mono, plus H2
   framing, CRC, and packet-loss concealment. `Blocks::Fifteen` is mSBC-only and
   stays out of `Blocks::ALL`; the codec is reachable through `Config::msbc()`

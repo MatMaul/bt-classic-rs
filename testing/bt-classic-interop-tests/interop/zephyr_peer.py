@@ -29,6 +29,7 @@ from bumble.transport import open_transport
 from peer_common import (
     CLASSIC_LMP_FEATURES,
     add_common_arguments,
+    apply_common_controller_options,
     binary_from_env,
     classic_controller_class,
     die_with_parent,
@@ -174,6 +175,7 @@ async def async_main(args) -> int:
     zephyr_controller = controller_class(
         "zephyr-controller", link=link, public_address=args.peer_address
     )
+    apply_common_controller_options((rust_controller, zephyr_controller), args)
 
     if not args.encrypt:
         # Zephyr's AVDTP server requires BT_SECURITY_L2 and rejects an

@@ -177,9 +177,15 @@ impl ErtmChannel {
     /// Creates the reliability state from the negotiated local and peer
     /// parameters.
     pub(crate) fn new(local: &ErtmParams, remote: &ErtmParams) -> Self {
+        // FCS is a channel-wide option in practice: BTstack activates it when
+        // either Configuration Request asks for it, and uses that setting in
+        // both directions. Negotiating each direction independently makes us
+        // omit the FCS that such a peer still expects and reject the frames it
+        // sends, so use the same union here.
+        let fcs = local.fcs || remote.fcs;
         Self {
-            tx_fcs: remote.fcs,
-            rx_fcs: local.fcs,
+            tx_fcs: fcs,
+            rx_fcs: fcs,
             remote_mps: remote.mps,
             local_mps: local.mps,
             // The peer's TX window bounds our outstanding frames; our own TX
@@ -215,12 +221,18 @@ impl ErtmChannel {
         }
     }
 
-    /// Returns the transmit FCS setting negotiated with the peer.
+    /// Returns whether ERTM FCS is active on this channel.
+    ///
+    /// FCS is negotiated channel-wide: either side's request enables it in both
+    /// directions.
     pub(crate) const fn tx_fcs(&self) -> bool {
         self.tx_fcs
     }
 
-    /// Returns the receive FCS setting advertised to the peer.
+    /// Returns whether ERTM FCS is active on this channel.
+    ///
+    /// FCS is negotiated channel-wide: either side's request enables it in both
+    /// directions.
     pub(crate) const fn rx_fcs(&self) -> bool {
         self.rx_fcs
     }
@@ -1181,6 +1193,24 @@ mod tests {
         }
         channel.ingest(sdu, false, 0, &bytes);
         channel.finish_pdu(sdu, Instant::ZERO)
+    }
+
+    #[test]
+    fn fcs_is_active_when_either_side_requests_it() {
+        let mut local = ErtmParams::new();
+        let mut remote = ErtmParams::new();
+        for (local_fcs, remote_fcs, expected) in [
+            (true, true, true),
+            (true, false, true),
+            (false, true, true),
+            (false, false, false),
+        ] {
+            local.fcs = local_fcs;
+            remote.fcs = remote_fcs;
+            let channel = ErtmChannel::new(&local, &remote);
+            assert_eq!(channel.tx_fcs(), expected, "tx {local_fcs}/{remote_fcs}");
+            assert_eq!(channel.rx_fcs(), expected, "rx {local_fcs}/{remote_fcs}");
+        }
     }
 
     #[test]

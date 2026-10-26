@@ -36,6 +36,12 @@ The suite asserts Rust-side behavior everywhere (state machines, PCM
 statistics, counters, and application events). Peer-side assertions are layered
 on only where the peer reports the relevant field or event.
 
+Profile action application, deferred L2CAP/SCO queues, and `CoreEvent`
+normalization live in the `bt-classic-tests` library target
+(`testing/bt-classic-tests/src/support/`). The live harnesses in this crate call
+that shared code so they cannot drift from the simulated suite; only the
+transport loops and peer-specific setup remain here.
+
 Coverage matrix (`yes` means the suite test is generated for that peer):
 
 | Suite test | Bumble | BTstack | Zephyr |
@@ -65,6 +71,45 @@ Coverage matrix (`yes` means the suite test is generated for that peer):
 | `SetConfiguration` rejection | no | yes | yes |
 | `Reconfigure` rejection | no | yes | no |
 | Raw L2CAP ERTM (3 tests) | no | yes | no |
+| Peer ERTM MTU / FCS configuration (2 tests) | no | yes | no |
+
+The raw ERTM tests keep the cross-implementation canaries: the baseline exchange,
+our retransmission path after a dropped outbound fragment, acceptance of the
+peer's retransmissions, adaptation to the peer's smaller MTU, and FCS negotiation
+against a peer that omits the option. The full loss, duplicate, reordering,
+corruption, truncation, and hard-disconnect matrix lives in the in-process
+`bt-classic-tests` suite (`stack_ertm_reliability.rs`), which drives two stacks
+with an explicit clock and no external processes.
+
+The `--acl-mtu` peer option remains available for ad-hoc controller-fragment
+checks. ACL-MTU fragmentation is asserted in-process for ERTM, A2DP, and RFCOMM,
+so the default suite does not instantiate a live ACL-fragmentation test.
+
+### Peer-side configuration
+
+The harness also varies what the independent stack advertises. These knobs are
+not faults; they check that our stack behaves correctly when the peer's
+implementation configuration differs from the usual one.
+
+- `--acl-mtu N` (all peers) limits the controller's advertised ACL payload.
+  It remains available for ad-hoc peer-host checks; the default suite covers
+  ACL fragmentation in-process instead.
+- Bumble's `--rfcomm-l2cap-mtu N` changes the receive MTU of its RFCOMM
+  multiplexer channel. `our_rfcomm_client_survives_a_small_peer_l2cap_mtu` uses
+  96 octets, which forces our RFCOMM session to shrink its frames from the
+  configured 127 octets; the peer's own echo verifies that both sides agree.
+- BTstack's `--ertm-mtu N` and `--ertm-fcs 0|1` change the raw ERTM service's
+  local MTU and FCS option. `our_ertm_channel_uses_a_small_peer_mtu` pins a
+  500-octet peer MTU, and `our_ertm_channel_survives_a_peer_without_fcs` proves
+  interoperability with a peer that requests no FCS.
+
+Zephyr's L2CAP MTUs are Kconfig values compiled into the image
+(`CONFIG_BT_L2CAP_TX_MTU`, `CONFIG_BT_BUF_ACL_RX_SIZE`).
+`build-interop-zephyr.sh` accepts `ZEPHYR_L2CAP_TX_MTU`, `ZEPHYR_ACL_RX_SIZE`,
+and `ZEPHYR_ACL_TX_SIZE` overrides; build into a separate `ZEPHYR_BUILD`
+directory and run with `BT_INTEROP_ZEPHYR_BINARY` pointing at that image when a
+Zephyr-side size variation is required. The default suite does not vary the
+runtime ACL MTU because fragmentation is asserted in-process.
 
 The gaps are deliberate:
 
@@ -86,12 +131,13 @@ a peer-initiated direct-connect source remains in `interop_zephyr.rs`.
 ## RFCOMM
 
 Every peer in this harness implements RFCOMM, so each `interop_*.rs` file also
-runs two shared tests from `support/rfcomm.rs`:
+runs shared tests from `support/rfcomm.rs`:
 
 | Test | Bumble | BTstack | Zephyr |
 | --- | --- | --- | --- |
 | Our client connects to the peer server | yes | yes | yes |
 | Our server accepts a peer client | yes | yes | yes |
+| Our client works with a 96-octet peer L2CAP MTU | yes | no | no |
 
 Both directions open server channel `3` directly (no SDP query), exchange a
 deterministic 512-byte payload (8 × 64 bytes, passed through `--packets`), check
@@ -105,6 +151,11 @@ the DLC and the multiplexer, so the peer's supervisor must not exit as soon as
 the DLC closes. The test harness keeps pumping the HCI link while waiting for
 the peer process, which is what lets a deferred `L2CAP Disconnection Request`
 reach the peer.
+
+The 96-octet peer L2CAP MTU case remains a Bumble-only peer-configuration
+canary: the peer's own echo verifies that both sides agree on the shrunken
+frames. The in-process RFCOMM suite covers small ACL fragments, a small peer
+L2CAP MTU, malformed frames, and link loss through `Disconnection Complete`.
 
 ## HSP
 
@@ -282,7 +333,8 @@ the DLC and multiplexer afterwards.
 `--role ertm` runs a raw L2CAP Enhanced Retransmission Mode server instead of
 an A2DP profile. It registers a private PSM, accepts our outbound ERTM channel,
 echoes every SDU it receives, and sends a deterministic SDU sequence of its
-own. The ERTM tests use it because BTstack's A2DP media channel is basic-mode
+own. `--ertm-mtu` and `--ertm-fcs 0|1` vary the service's local MTU and FCS
+option. The ERTM tests use it because BTstack's A2DP media channel is basic-mode
 L2CAP, so A2DP alone cannot exercise ERTM between the two stacks. The role
 reports `sdus_sent`, `bytes_sent`, `sdus_received`, `bytes_received`, and
 `valid` in its result file.

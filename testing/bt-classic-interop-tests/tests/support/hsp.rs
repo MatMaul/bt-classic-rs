@@ -11,21 +11,21 @@
 //! so the tests exchange the deterministic PCM sequence in both directions.
 #![allow(dead_code)]
 
-use std::collections::VecDeque;
 use std::os::unix::net::UnixStream;
 use std::thread;
 use std::time::{Duration as StdDuration, Instant as StdInstant};
 
 use bt_classic_core::{
-    BdAddr, ChannelId, ConnHandle, DefaultStack, Event as CoreEvent, Instant, PsmPolicy,
-    ScanEnable, SdpConfig, StackConfig,
+    BdAddr, ConnHandle, DefaultStack, Event as CoreEvent, Instant, PsmPolicy, ScanEnable,
+    SdpConfig, StackConfig,
 };
 use bt_classic_hfp::Error as HspError;
 use bt_classic_hfp::hsp::{
-    DefaultHspAudioGateway, DefaultHspHeadset, HspAction, HspAudioGateway, HspConfig, HspEvent,
-    HspFacade, HspHeadset, HspInput, HspRole,
+    DefaultHspAudioGateway, DefaultHspHeadset, HspAudioGateway, HspConfig, HspEvent, HspFacade,
+    HspHeadset, HspRole,
 };
-use bt_classic_rfcomm::{PSM, RfcommAction};
+use bt_classic_rfcomm::PSM;
+use bt_classic_tests::support::{hsp as shared_hsp, pending::PendingSco, record::CoreRecord};
 
 use super::interop::{
     Clock, HciLink, PEER_ADDR, Peer, PeerOptions, PeerOutcome, PeerRole, PeerScenario,
@@ -161,8 +161,7 @@ pub struct HspHarness {
     device: Box<dyn HspDevice>,
     role: HspRole,
     events: Vec<HspEvent>,
-    pending_sco: VecDeque<(ConnHandle, Vec<u8>)>,
-    pending_l2cap: VecDeque<(ChannelId, Vec<u8>)>,
+    pending_sco: PendingSco,
     handle: Option<ConnHandle>,
 }
 
@@ -181,6 +180,8 @@ impl HspHarness {
             packets: AUDIO_PACKETS,
             duration: PEER_DURATION,
             wideband: false,
+            acl_mtu: None,
+            tuning: super::interop::PeerTuning::default(),
         })
         .map_err(|error| format!("spawn peer: {error}"))?;
         peer.wait_ready(StdDuration::from_secs(20))?;
@@ -213,8 +214,7 @@ impl HspHarness {
             device,
             role,
             events: Vec::new(),
-            pending_sco: VecDeque::new(),
-            pending_l2cap: VecDeque::new(),
+            pending_sco: PendingSco::new(false),
             handle: None,
         };
 
@@ -415,7 +415,6 @@ impl HspHarness {
             device,
             events,
             pending_sco,
-            pending_l2cap,
             handle,
             ..
         } = self;
@@ -438,10 +437,12 @@ impl HspHarness {
                 }
                 _ => {}
             }
-            if let Some(input) = hsp_input(event) {
-                device
-                    .handle_core_event(now, input)
-                    .map_err(|error| format!("the HSP profile rejected a core event: {error:?}"))?;
+            if let Some(record) = CoreRecord::from_core(event) {
+                if let Some(input) = shared_hsp::input(&record) {
+                    device.handle_core_event(now, input).map_err(|error| {
+                        format!("the HSP profile rejected a core event: {error:?}")
+                    })?;
+                }
             }
             Ok(())
         })?;
@@ -449,11 +450,13 @@ impl HspHarness {
             return Err(error);
         }
 
-        flush_l2cap(link, pending_l2cap)?;
-        flush_sco(link, pending_sco)?;
-        apply_actions(link, device, now, pending_sco, pending_l2cap)?;
+        link.pending.retry(&mut link.stack, now)?;
+        pending_sco.retry(&mut link.stack)?;
+        apply_actions(link, device, now, pending_sco)?;
         device.handle_timeout(now);
-        apply_actions(link, device, now, pending_sco, pending_l2cap)?;
+        link.pending.retry(&mut link.stack, now)?;
+        pending_sco.retry(&mut link.stack)?;
+        apply_actions(link, device, now, pending_sco)?;
 
         while let Some(event) = device.poll_event() {
             if let HspEvent::Error(error) = event {
@@ -549,243 +552,14 @@ fn wait_initialized(link: &mut HciLink, clock: &Clock) -> Result<(), String> {
     ))
 }
 
-fn hsp_input<'a>(event: CoreEvent<'a>) -> Option<HspInput<'a>> {
-    Some(match event {
-        CoreEvent::Connected { handle, addr, .. } => HspInput::Connected { handle, addr },
-        CoreEvent::Disconnected { handle, reason, .. } => HspInput::Disconnected { handle, reason },
-        CoreEvent::L2capChannelRequest { handle, cid, psm } => {
-            HspInput::L2capChannelRequest { handle, cid, psm }
-        }
-        CoreEvent::L2capChannelOpened {
-            handle,
-            cid,
-            psm,
-            mtu,
-            direction,
-        } => HspInput::L2capChannelOpened {
-            handle,
-            cid,
-            psm,
-            mtu,
-            direction,
-        },
-        CoreEvent::L2capData { handle, cid, data } => HspInput::L2capData { handle, cid, data },
-        CoreEvent::L2capChannelClosed {
-            handle,
-            cid,
-            reason,
-        } => HspInput::L2capChannelClosed {
-            handle,
-            cid,
-            reason,
-        },
-        CoreEvent::L2capTxReady { cid } => HspInput::L2capTxReady { cid },
-        CoreEvent::SecurityRequired {
-            handle,
-            requirements,
-            ..
-        } => HspInput::SecurityRequired {
-            handle,
-            requirements,
-        },
-        CoreEvent::SdpServiceRecord {
-            handle,
-            record_handle,
-            attributes,
-        } => HspInput::SdpServiceRecord {
-            handle,
-            record_handle,
-            attributes,
-        },
-        CoreEvent::SdpComplete {
-            handle,
-            total_records,
-        } => HspInput::SdpComplete {
-            handle,
-            total_records,
-        },
-        CoreEvent::SdpMore { handle } => HspInput::SdpMore { handle },
-        CoreEvent::SdpError { handle, error } => HspInput::SdpError { handle, error },
-        CoreEvent::ScoConnectionRequest { addr, link_type } => {
-            HspInput::ScoConnectionRequest { addr, link_type }
-        }
-        CoreEvent::ScoConnected {
-            handle,
-            acl_handle,
-            addr,
-            link_type,
-        } => HspInput::ScoConnected {
-            handle,
-            acl_handle,
-            addr,
-            link_type,
-        },
-        CoreEvent::ScoConnectionFailed { addr, status } => {
-            HspInput::ScoConnectionFailed { addr, status }
-        }
-        CoreEvent::ScoDisconnected { handle, reason } => {
-            HspInput::ScoDisconnected { handle, reason }
-        }
-        CoreEvent::ScoData {
-            handle,
-            packet_status,
-            data,
-        } => HspInput::ScoData {
-            handle,
-            packet_status,
-            data,
-        },
-        CoreEvent::ScoTxReady { handle } => HspInput::ScoTxReady { handle },
-        _ => return None,
-    })
-}
-
-fn flush_l2cap(
-    link: &mut HciLink,
-    pending: &mut VecDeque<(ChannelId, Vec<u8>)>,
-) -> Result<(), String> {
-    let mut remaining = VecDeque::with_capacity(pending.len());
-    while let Some((cid, data)) = pending.pop_front() {
-        match link.stack.l2cap_send(cid, &data) {
-            Ok(()) | Err(bt_classic_core::Error::NotFound) => {}
-            Err(bt_classic_core::Error::WouldBlock) => {
-                remaining.push_back((cid, data));
-                remaining.extend(pending.drain(..));
-                break;
-            }
-            Err(bt_classic_core::Error::UnexpectedEvent) => {
-                // The channel closed while the frame was queued.
-            }
-            Err(error) => return Err(format!("L2CAP send failed: {error:?}")),
-        }
-    }
-    *pending = remaining;
-    Ok(())
-}
-
-fn flush_sco(
-    link: &mut HciLink,
-    pending: &mut VecDeque<(ConnHandle, Vec<u8>)>,
-) -> Result<(), String> {
-    let mut remaining = VecDeque::with_capacity(pending.len());
-    while let Some((handle, data)) = pending.pop_front() {
-        match link.stack.sco_send(handle, &data) {
-            Ok(()) | Err(bt_classic_core::Error::NotFound) => {}
-            Err(bt_classic_core::Error::WouldBlock) => remaining.push_back((handle, data)),
-            Err(error) => return Err(format!("cannot send SCO data: {error:?}")),
-        }
-    }
-    *pending = remaining;
-    Ok(())
-}
-
 fn apply_actions(
     link: &mut HciLink,
     device: &mut Box<dyn HspDevice>,
     now: Instant,
-    pending_sco: &mut VecDeque<(ConnHandle, Vec<u8>)>,
-    pending_l2cap: &mut VecDeque<(ChannelId, Vec<u8>)>,
+    pending_sco: &mut PendingSco,
 ) -> Result<(), String> {
     while let Some(action) = device.poll_action() {
-        match action {
-            HspAction::SdpConnect { handle } => {
-                let _ = link.stack.sdp_connect(now, handle);
-            }
-            HspAction::SdpSearch {
-                handle,
-                pattern,
-                attributes,
-                max_bytes,
-            } => {
-                let _ = link
-                    .stack
-                    .sdp_search_attributes(handle, pattern, attributes, max_bytes);
-            }
-            HspAction::SdpContinue { handle } => {
-                let _ = link.stack.sdp_continue(handle);
-            }
-            HspAction::SdpDisconnect { handle } => {
-                let _ = link.stack.sdp_disconnect(handle);
-            }
-            HspAction::Rfcomm(action) => apply_rfcomm(link, action, now, pending_l2cap)?,
-            HspAction::SetupSco { handle, params } => {
-                link.stack
-                    .setup_sco(now, handle, params)
-                    .map_err(|error| format!("cannot set up SCO audio: {error:?}"))?;
-            }
-            HspAction::AcceptSco { handle, params } => {
-                link.stack
-                    .accept_sco(now, handle, params)
-                    .map_err(|error| format!("cannot accept SCO audio: {error:?}"))?;
-            }
-            HspAction::RejectSco { handle, reason } => {
-                let _ = link.stack.reject_sco(handle, reason);
-            }
-            HspAction::SendSco { handle, data } => match link.stack.sco_send(handle, data) {
-                Ok(()) | Err(bt_classic_core::Error::NotFound) => {}
-                Err(bt_classic_core::Error::WouldBlock) => {
-                    pending_sco.push_back((handle, data.to_vec()));
-                }
-                Err(error) => return Err(format!("cannot send SCO data: {error:?}")),
-            },
-            HspAction::DisconnectSco { handle } => {
-                let _ = link.stack.disconnect_sco(handle);
-            }
-        }
-    }
-    Ok(())
-}
-
-fn apply_rfcomm(
-    link: &mut HciLink,
-    action: RfcommAction<'_>,
-    now: Instant,
-    pending_l2cap: &mut VecDeque<(ChannelId, Vec<u8>)>,
-) -> Result<(), String> {
-    match action {
-        RfcommAction::L2capConnect {
-            handle,
-            psm,
-            params,
-        } => match link
-            .stack
-            .l2cap_connect_with_params(now, handle, psm, params)
-        {
-            Ok(_) | Err(bt_classic_core::Error::NotFound) => {}
-            Err(bt_classic_core::Error::WouldBlock) => {
-                link.pending_connects.push((handle, psm, params));
-            }
-            Err(error) => return Err(format!("outbound L2CAP connect failed: {error:?}")),
-        },
-        RfcommAction::L2capAccept { cid, params } => {
-            link.stack
-                .l2cap_accept_with_params(cid, params)
-                .map_err(|error| format!("inbound L2CAP accept failed: {error:?}"))?;
-        }
-        RfcommAction::L2capReject { cid, result } => {
-            let _ = link.stack.l2cap_reject(cid, result);
-        }
-        RfcommAction::L2capSend { cid, data } => {
-            match link.stack.l2cap_send(cid, data) {
-                Ok(()) | Err(bt_classic_core::Error::NotFound) => {}
-                Err(bt_classic_core::Error::WouldBlock) => {
-                    pending_l2cap.push_back((cid, data.to_vec()));
-                }
-                Err(bt_classic_core::Error::UnexpectedEvent) => {
-                    // The peer can close the RFCOMM L2CAP channel while the
-                    // session still has a queued frame. That is teardown, not
-                    // a protocol failure.
-                }
-                Err(error) => return Err(format!("L2CAP send failed: {error:?}")),
-            }
-        }
-        RfcommAction::L2capDisconnect { cid } => match link.stack.l2cap_disconnect(cid) {
-            Ok(()) | Err(bt_classic_core::Error::NotFound) => {}
-            Err(bt_classic_core::Error::WouldBlock) => {
-                link.pending_disconnects.push(cid);
-            }
-            Err(error) => return Err(format!("L2CAP disconnect failed: {error:?}")),
-        },
+        shared_hsp::apply_action(&mut link.stack, now, action, &mut link.pending, pending_sco)?;
     }
     Ok(())
 }

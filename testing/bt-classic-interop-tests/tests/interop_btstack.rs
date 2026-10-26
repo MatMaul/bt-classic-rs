@@ -55,6 +55,14 @@
 //! Retransmission mode, an absent FCS option means the default 16-bit FCS, so
 //! BTstack's and Zephyr's option-less requests still get FCS.
 //!
+//! ### ERTM peer configuration
+//!
+//! The raw ERTM peer accepts `--ertm-mtu` and `--ertm-fcs` so the suite can
+//! vary what the independent stack advertises. One test pins a 500-octet peer
+//! MTU, and another disables the peer's FCS option to prove that our channel
+//! uses the channel-wide union (`local || remote`) that BTstack expects rather
+//! than negotiating each direction independently.
+//!
 //! ## AVRCP 1.6 cover art
 //!
 //! BTstack has an AVRCP cover-art *client* (`ENABLE_AVRCP_COVER_ART`) but no BIP
@@ -195,6 +203,8 @@ suite_tests! {
     our_ertm_channel_exchanges_data => ertm_channel_exchanges_data,
     our_ertm_channel_retransmits => ertm_channel_retransmits,
     our_ertm_channel_accepts_retransmissions => ertm_channel_accepts_retransmissions,
+    our_ertm_channel_uses_a_small_peer_mtu => ertm_channel_uses_a_small_peer_mtu,
+    our_ertm_channel_survives_a_peer_without_fcs => ertm_channel_survives_a_peer_without_fcs,
 }
 
 // ---------------------------------------------------------------------------

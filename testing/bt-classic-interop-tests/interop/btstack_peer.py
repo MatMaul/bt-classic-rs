@@ -29,6 +29,7 @@ from bumble.transport import open_transport
 
 from peer_common import (
     add_common_arguments,
+    apply_common_controller_options,
     binary_from_env,
     classic_controller_class,
     die_with_parent,
@@ -80,6 +81,7 @@ async def async_main(args) -> int:
     btstack_controller = controller_class(
         "btstack-controller", link=link, public_address=args.peer_address
     )
+    apply_common_controller_options((rust_controller, btstack_controller), args)
 
     # The Rust side connects to this server once `--ready` appears.
     transport = await open_transport(f"unix-server:{args.socket}")
@@ -116,6 +118,10 @@ async def async_main(args) -> int:
         command.append("--encrypt")
     if args.wideband:
         command.append("--wideband")
+    if getattr(args, "ertm_mtu", None):
+        command.extend(["--ertm-mtu", str(args.ertm_mtu)])
+    if getattr(args, "ertm_fcs", None) is not None:
+        command.extend(["--ertm-fcs", str(args.ertm_fcs)])
 
     child = subprocess.Popen(
         command,
@@ -240,6 +246,19 @@ def parse_args(argv):
             "avrcp-cover-art",
         ),
         default="stream",
+    )
+    parser.add_argument(
+        "--ertm-mtu",
+        type=int,
+        default=None,
+        help="Local MTU advertised by the raw ERTM service",
+    )
+    parser.add_argument(
+        "--ertm-fcs",
+        type=int,
+        choices=(0, 1),
+        default=None,
+        help="FCS option advertised by the raw ERTM service",
     )
     return parser.parse_args(argv)
 

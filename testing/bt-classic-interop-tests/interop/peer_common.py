@@ -722,6 +722,19 @@ def add_common_arguments(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help="Offer mSBC in addition to CVSD (HFP only)",
     )
+    parser.add_argument(
+        "--acl-mtu",
+        type=int,
+        default=None,
+        help="Limit the ACL payload both controllers advertise (HCI layer)",
+    )
+
+
+def apply_common_controller_options(controllers, args) -> None:
+    """Applies transport-level knobs shared by every supervisor."""
+    if getattr(args, "acl_mtu", None):
+        for controller in controllers:
+            controller.acl_data_packet_length = args.acl_mtu
 
 
 def run_supervisor(entry, args, loglevel_env: str) -> int:

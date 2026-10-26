@@ -6,14 +6,15 @@ use bt_classic_a2dp::Error;
 use bt_classic_a2dp::avdtp::{
     Action, Event, Input, MediaType, SepType, Session, SessionConfig, StreamState,
 };
-use bt_classic_core::{
-    ChannelId, ConnHandle, ConnectionResult, DefaultStack, ErtmParams, Event as CoreEvent,
-    L2capModeMask, PsmPolicy, SecurityRequirements, SecurityState, Status,
+use bt_classic_core::{ChannelId, ConnectionResult, SecurityRequirements, SecurityState, Status};
+use bt_classic_tests::support::{
+    a2dp::{PSM, policy},
+    avdtp as shared_avdtp,
+    pending::PendingL2cap,
+    record::drain_core,
 };
 
 use support::stack::Pair;
-
-const PSM: u16 = 0x0019;
 
 /// Media Transport + SBC Media Codec (44.1/48 kHz, all channel modes, 16
 /// blocks, 8 subbands, SNR/loudness, bitpool 2..53) + Delay Reporting.
@@ -29,243 +30,46 @@ const CAPS_NO_DELAY: &[u8] = &[
     0x07, 0x06, 0x00, 0x00, 0x33, 0x27, 0x02, 0x35, // SBC
 ];
 
-#[derive(Debug)]
-enum Forwarded {
-    Request {
-        handle: ConnHandle,
-        cid: ChannelId,
-        psm: u16,
-    },
-    Opened {
-        handle: ConnHandle,
-        cid: ChannelId,
-        psm: u16,
-        mtu: u16,
-    },
-    Data {
-        handle: ConnHandle,
-        cid: ChannelId,
-        data: Vec<u8>,
-    },
-    Closed {
-        handle: ConnHandle,
-        cid: ChannelId,
-        reason: Status,
-    },
-    TxReady {
-        cid: ChannelId,
-    },
-    SecurityRequired {
-        handle: ConnHandle,
-        requirements: SecurityRequirements,
-    },
-    Disconnected {
-        handle: ConnHandle,
-        reason: Status,
-    },
-}
-
-fn drain_core(stack: &mut DefaultStack) -> Vec<Forwarded> {
-    let mut forwarded = Vec::new();
-    while let Some(event) = stack.poll_event() {
-        match event {
-            CoreEvent::L2capChannelRequest { handle, cid, psm } => {
-                forwarded.push(Forwarded::Request { handle, cid, psm });
-            }
-            CoreEvent::L2capChannelOpened {
-                handle,
-                cid,
-                psm,
-                mtu,
-                ..
-            } => forwarded.push(Forwarded::Opened {
-                handle,
-                cid,
-                psm,
-                mtu,
-            }),
-            CoreEvent::L2capData { handle, cid, data } => forwarded.push(Forwarded::Data {
-                handle,
-                cid,
-                data: data.to_vec(),
-            }),
-            CoreEvent::L2capChannelClosed {
-                handle,
-                cid,
-                reason,
-            } => forwarded.push(Forwarded::Closed {
-                handle,
-                cid,
-                reason,
-            }),
-            CoreEvent::L2capTxReady { cid } => forwarded.push(Forwarded::TxReady { cid }),
-            CoreEvent::SecurityRequired {
-                handle,
-                psm: _,
-                requirements,
-            } => forwarded.push(Forwarded::SecurityRequired {
-                handle,
-                requirements,
-            }),
-            CoreEvent::Disconnected {
-                handle,
-                addr: _,
-                reason,
-            } => forwarded.push(Forwarded::Disconnected { handle, reason }),
-            _ => {}
-        }
-    }
-    forwarded
-}
-
-fn forward(session: &mut Session, now: bt_classic_core::Instant, event: &Forwarded) -> bool {
-    let result = match event {
-        Forwarded::Request { handle, cid, psm } => session.handle_core_event(
-            now,
-            Input::L2capChannelRequest {
-                handle: *handle,
-                cid: *cid,
-                psm: *psm,
-            },
-        ),
-        Forwarded::Opened {
-            handle,
-            cid,
-            psm,
-            mtu,
-        } => session.handle_core_event(
-            now,
-            Input::L2capChannelOpened {
-                handle: *handle,
-                cid: *cid,
-                psm: *psm,
-                mtu: *mtu,
-            },
-        ),
-        Forwarded::Data { handle, cid, data } => session.handle_core_event(
-            now,
-            Input::L2capData {
-                handle: *handle,
-                cid: *cid,
-                data,
-            },
-        ),
-        Forwarded::Closed {
-            handle,
-            cid,
-            reason,
-        } => session.handle_core_event(
-            now,
-            Input::L2capChannelClosed {
-                handle: *handle,
-                cid: *cid,
-                reason: *reason,
-            },
-        ),
-        Forwarded::TxReady { cid } => {
-            session.handle_core_event(now, Input::L2capTxReady { cid: *cid })
-        }
-        Forwarded::SecurityRequired {
-            handle,
-            requirements,
-        } => session.handle_core_event(
-            now,
-            Input::SecurityRequired {
-                handle: *handle,
-                requirements: *requirements,
-            },
-        ),
-        Forwarded::Disconnected { handle, reason } => session.handle_core_event(
-            now,
-            Input::Disconnected {
-                handle: *handle,
-                reason: *reason,
-            },
-        ),
-    };
-    result.is_ok()
-}
-
-fn apply(
-    stack: &mut DefaultStack,
-    now: bt_classic_core::Instant,
-    action: Action<'_>,
-    retry: &mut Vec<(ChannelId, Vec<u8>)>,
-) -> bool {
-    match action {
-        Action::L2capConnect {
-            handle,
-            psm,
-            params,
-        } => {
-            stack
-                .l2cap_connect_with_params(now, handle, psm, params)
-                .expect("outbound L2CAP connect");
-        }
-        Action::L2capAccept { cid, params } => {
-            stack
-                .l2cap_accept_with_params(cid, params)
-                .expect("inbound L2CAP accept");
-        }
-        Action::L2capReject { cid, result } => {
-            stack
-                .l2cap_reject(cid, result)
-                .expect("inbound L2CAP reject");
-        }
-        Action::L2capSend { cid, data } => {
-            if stack.l2cap_send(cid, data) == Err(bt_classic_core::Error::WouldBlock) {
-                retry.push((cid, data.to_vec()));
-            }
-        }
-        Action::L2capDisconnect { cid } => {
-            let _ = stack.l2cap_disconnect(cid);
-        }
-    }
-    true
-}
-
 /// Drives both stacks and sessions until all queued work settles.
 fn drive(pair: &mut Pair, a: &mut Session, b: &mut Session) {
-    let mut retry_a: Vec<(ChannelId, Vec<u8>)> = Vec::new();
-    let mut retry_b: Vec<(ChannelId, Vec<u8>)> = Vec::new();
+    let mut pending_a = PendingL2cap::default();
+    let mut pending_b = PendingL2cap::default();
 
     for _ in 0..512 {
         let mut progressed = false;
 
         for event in drain_core(&mut pair.a) {
-            progressed |= forward(a, pair.now, &event);
+            if let Some(input) = shared_avdtp::input(&event) {
+                progressed |= a.handle_core_event(pair.now, input).is_ok();
+            }
         }
         for event in drain_core(&mut pair.b) {
-            progressed |= forward(b, pair.now, &event);
+            if let Some(input) = shared_avdtp::input(&event) {
+                progressed |= b.handle_core_event(pair.now, input).is_ok();
+            }
         }
 
-        retry_a.retain(|(cid, data)| {
-            if pair.a.l2cap_send(*cid, data) == Err(bt_classic_core::Error::WouldBlock) {
-                true
-            } else {
-                progressed = true;
-                false
-            }
-        });
-        retry_b.retain(|(cid, data)| {
-            if pair.b.l2cap_send(*cid, data) == Err(bt_classic_core::Error::WouldBlock) {
-                true
-            } else {
-                progressed = true;
-                false
-            }
-        });
+        if !pending_a.is_empty() {
+            pending_a.retry(&mut pair.a, pair.now).unwrap();
+            progressed = true;
+        }
+        if !pending_b.is_empty() {
+            pending_b.retry(&mut pair.b, pair.now).unwrap();
+            progressed = true;
+        }
 
         while let Some(action) = a.poll_action() {
-            progressed |= apply(&mut pair.a, pair.now, action, &mut retry_a);
+            shared_avdtp::apply_action(&mut pair.a, pair.now, action, &mut pending_a).unwrap();
+            progressed = true;
         }
         while let Some(action) = b.poll_action() {
-            progressed |= apply(&mut pair.b, pair.now, action, &mut retry_b);
+            shared_avdtp::apply_action(&mut pair.b, pair.now, action, &mut pending_b).unwrap();
+            progressed = true;
         }
 
         pair.pump();
 
-        if !progressed && retry_a.is_empty() && retry_b.is_empty() {
+        if !progressed && pending_a.is_empty() && pending_b.is_empty() {
             return;
         }
     }
@@ -279,12 +83,6 @@ fn drain_events(session: &mut Session) -> Vec<Event> {
         events.push(event);
     }
     events
-}
-
-fn policy() -> PsmPolicy {
-    PsmPolicy::manual(672)
-        .with_accept_modes(L2capModeMask::BASIC.union(L2capModeMask::ENHANCED_RETRANSMISSION))
-        .with_ertm(ErtmParams::default())
 }
 
 fn setup() -> (Pair, Session, Session) {

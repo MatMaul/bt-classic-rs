@@ -3,295 +3,16 @@
 mod support;
 
 use bt_classic_a2dp::{
-    A2dpAction, A2dpEvent, A2dpInput, A2dpSink, A2dpSource, SinkConfig, SourceConfig, rtp, sdp,
+    A2dpEvent, A2dpInput, A2dpSink, A2dpSource, SinkConfig, SourceConfig, rtp, sdp,
 };
-use bt_classic_core::{
-    AttributeList, AttributeRange, ChannelDirection, ChannelId, ConnHandle, DefaultStack, Duration,
-    ErtmParams, Event as CoreEvent, Instant, L2capMode, L2capModeMask, PsmPolicy,
-    SecurityRequirements, StackConfig, Status,
-};
-use bt_classic_sbc::{
-    AllocationMethod, BitpoolPolicy, Blocks, Capabilities, ChannelMode, Config as SbcConfig,
-    Encoder, MAX_FRAME_LEN, Preferences, SamplingFrequency, Subbands,
+use bt_classic_core::{AttributeRange, ChannelDirection, Duration, L2capMode, StackConfig, Status};
+use bt_classic_sbc::{BitpoolPolicy, Capabilities, Encoder, MAX_FRAME_LEN, Preferences};
+use bt_classic_tests::support::{
+    a2dp::{PSM, apply_action, input, narrow_sbc_config, narrow_sink_config, policy},
+    pending::PendingL2cap,
+    record::drain_core,
 };
 use support::stack::Pair;
-
-const PSM: u16 = 0x0019;
-
-fn policy() -> PsmPolicy {
-    PsmPolicy::manual(672)
-        .with_accept_modes(L2capModeMask::BASIC.union(L2capModeMask::ENHANCED_RETRANSMISSION))
-        .with_ertm(ErtmParams::default())
-}
-
-#[derive(Debug)]
-enum Forwarded {
-    Connected {
-        handle: ConnHandle,
-        addr: bt_classic_core::BdAddr,
-    },
-    Request {
-        handle: ConnHandle,
-        cid: ChannelId,
-        psm: u16,
-    },
-    Opened {
-        handle: ConnHandle,
-        cid: ChannelId,
-        psm: u16,
-        mtu: u16,
-        direction: ChannelDirection,
-    },
-    Data {
-        handle: ConnHandle,
-        cid: ChannelId,
-        data: Vec<u8>,
-    },
-    Closed {
-        handle: ConnHandle,
-        cid: ChannelId,
-        reason: Status,
-    },
-    TxReady {
-        cid: ChannelId,
-    },
-    SecurityRequired {
-        handle: ConnHandle,
-        requirements: SecurityRequirements,
-    },
-    Disconnected {
-        handle: ConnHandle,
-        reason: Status,
-    },
-    SdpRecord {
-        handle: ConnHandle,
-        record_handle: u32,
-        attributes: Vec<u8>,
-    },
-    SdpComplete {
-        handle: ConnHandle,
-        total_records: u16,
-    },
-    SdpMore {
-        handle: ConnHandle,
-    },
-    SdpError {
-        handle: ConnHandle,
-        error: bt_classic_core::SdpError,
-    },
-}
-
-impl Forwarded {
-    fn as_input(&self) -> A2dpInput<'_> {
-        match self {
-            Self::Connected { handle, addr } => A2dpInput::Connected {
-                handle: *handle,
-                addr: *addr,
-            },
-            Self::Request { handle, cid, psm } => A2dpInput::L2capChannelRequest {
-                handle: *handle,
-                cid: *cid,
-                psm: *psm,
-            },
-            Self::Opened {
-                handle,
-                cid,
-                psm,
-                mtu,
-                direction,
-            } => A2dpInput::L2capChannelOpened {
-                handle: *handle,
-                cid: *cid,
-                psm: *psm,
-                mtu: *mtu,
-                direction: *direction,
-            },
-            Self::Data { handle, cid, data } => A2dpInput::L2capData {
-                handle: *handle,
-                cid: *cid,
-                data,
-            },
-            Self::Closed {
-                handle,
-                cid,
-                reason,
-            } => A2dpInput::L2capChannelClosed {
-                handle: *handle,
-                cid: *cid,
-                reason: *reason,
-            },
-            Self::TxReady { cid } => A2dpInput::L2capTxReady { cid: *cid },
-            Self::SecurityRequired {
-                handle,
-                requirements,
-            } => A2dpInput::SecurityRequired {
-                handle: *handle,
-                requirements: *requirements,
-            },
-            Self::Disconnected { handle, reason } => A2dpInput::Disconnected {
-                handle: *handle,
-                reason: *reason,
-            },
-            Self::SdpRecord {
-                handle,
-                record_handle,
-                attributes,
-            } => A2dpInput::SdpServiceRecord {
-                handle: *handle,
-                record_handle: *record_handle,
-                attributes: AttributeList::new(attributes),
-            },
-            Self::SdpComplete {
-                handle,
-                total_records,
-            } => A2dpInput::SdpComplete {
-                handle: *handle,
-                total_records: *total_records,
-            },
-            Self::SdpMore { handle } => A2dpInput::SdpMore { handle: *handle },
-            Self::SdpError { handle, error } => A2dpInput::SdpError {
-                handle: *handle,
-                error: *error,
-            },
-        }
-    }
-}
-
-fn drain_core(stack: &mut DefaultStack) -> Vec<Forwarded> {
-    let mut forwarded = Vec::new();
-    while let Some(event) = stack.poll_event() {
-        match event {
-            CoreEvent::Connected { handle, addr, .. } => {
-                forwarded.push(Forwarded::Connected { handle, addr });
-            }
-            CoreEvent::L2capChannelRequest { handle, cid, psm } => {
-                forwarded.push(Forwarded::Request { handle, cid, psm });
-            }
-            CoreEvent::L2capChannelOpened {
-                handle,
-                cid,
-                psm,
-                mtu,
-                direction,
-            } => forwarded.push(Forwarded::Opened {
-                handle,
-                cid,
-                psm,
-                mtu,
-                direction,
-            }),
-            CoreEvent::L2capData { handle, cid, data } => forwarded.push(Forwarded::Data {
-                handle,
-                cid,
-                data: data.to_vec(),
-            }),
-            CoreEvent::L2capChannelClosed {
-                handle,
-                cid,
-                reason,
-            } => forwarded.push(Forwarded::Closed {
-                handle,
-                cid,
-                reason,
-            }),
-            CoreEvent::L2capTxReady { cid } => forwarded.push(Forwarded::TxReady { cid }),
-            CoreEvent::SecurityRequired {
-                handle,
-                psm: _,
-                requirements,
-            } => forwarded.push(Forwarded::SecurityRequired {
-                handle,
-                requirements,
-            }),
-            CoreEvent::Disconnected {
-                handle,
-                addr: _,
-                reason,
-            } => forwarded.push(Forwarded::Disconnected { handle, reason }),
-            CoreEvent::SdpServiceRecord {
-                handle,
-                record_handle,
-                attributes,
-            } => forwarded.push(Forwarded::SdpRecord {
-                handle,
-                record_handle,
-                attributes: attributes.as_bytes().to_vec(),
-            }),
-            CoreEvent::SdpComplete {
-                handle,
-                total_records,
-            } => forwarded.push(Forwarded::SdpComplete {
-                handle,
-                total_records,
-            }),
-            CoreEvent::SdpMore { handle } => forwarded.push(Forwarded::SdpMore { handle }),
-            CoreEvent::SdpError { handle, error } => {
-                forwarded.push(Forwarded::SdpError { handle, error })
-            }
-            _ => {}
-        }
-    }
-    forwarded
-}
-
-fn apply(
-    stack: &mut DefaultStack,
-    now: Instant,
-    action: A2dpAction<'_>,
-    retry: &mut Vec<(ChannelId, Vec<u8>)>,
-    retry_connect: &mut Vec<(ConnHandle, u16, bt_classic_core::L2capChannelParams)>,
-) {
-    match action {
-        A2dpAction::SdpConnect { handle } => {
-            if stack.sdp_connect(now, handle) == Err(bt_classic_core::Error::WouldBlock) {
-                // The test harness retries by driving again.
-            }
-        }
-        A2dpAction::SdpSearch {
-            handle,
-            pattern,
-            attributes,
-            max_bytes,
-        } => {
-            let _ = stack.sdp_search_attributes(handle, pattern, attributes, max_bytes);
-        }
-        A2dpAction::SdpContinue { handle } => {
-            let _ = stack.sdp_continue(handle);
-        }
-        A2dpAction::SdpDisconnect { handle } => {
-            let _ = stack.sdp_disconnect(handle);
-        }
-        A2dpAction::L2capConnect {
-            handle,
-            psm,
-            params,
-        } => match stack.l2cap_connect_with_params(now, handle, psm, params) {
-            Ok(_) => {}
-            Err(bt_classic_core::Error::WouldBlock) => {
-                retry_connect.push((handle, psm, params));
-            }
-            Err(error) => panic!("outbound L2CAP connect: {error:?}"),
-        },
-        A2dpAction::L2capAccept { cid, params } => {
-            stack
-                .l2cap_accept_with_params(cid, params)
-                .expect("inbound L2CAP accept");
-        }
-        A2dpAction::L2capReject { cid, result } => {
-            stack
-                .l2cap_reject(cid, result)
-                .unwrap_or_else(|_| panic!("inbound L2CAP reject failed"));
-        }
-        A2dpAction::L2capSend { cid, data } => {
-            if stack.l2cap_send(cid, data) == Err(bt_classic_core::Error::WouldBlock) {
-                retry.push((cid, data.to_vec()));
-            }
-        }
-        A2dpAction::L2capDisconnect { cid } => {
-            let _ = stack.l2cap_disconnect(cid);
-        }
-    }
-}
 
 struct Harness {
     pair: Pair,
@@ -299,10 +20,8 @@ struct Harness {
     sink: A2dpSink,
     source_events: Vec<A2dpEvent>,
     sink_events: Vec<A2dpEvent>,
-    retry_a: Vec<(ChannelId, Vec<u8>)>,
-    retry_b: Vec<(ChannelId, Vec<u8>)>,
-    retry_connect_a: Vec<(ConnHandle, u16, bt_classic_core::L2capChannelParams)>,
-    retry_connect_b: Vec<(ConnHandle, u16, bt_classic_core::L2capChannelParams)>,
+    pending_a: PendingL2cap,
+    pending_b: PendingL2cap,
 }
 
 impl Harness {
@@ -311,12 +30,16 @@ impl Harness {
     }
 
     fn with_configs(source_config: SourceConfig, sink_config: SinkConfig) -> Self {
+        Self::with_acl_mtu(1024, source_config, sink_config)
+    }
+
+    fn with_acl_mtu(acl_mtu: u16, source_config: SourceConfig, sink_config: SinkConfig) -> Self {
         let mut config_a = StackConfig::default();
         config_a.sdp.server = Some(&sdp::A2DP_RECORDS);
         let mut config_b = StackConfig::default();
         config_b.sdp.server = Some(&sdp::A2DP_RECORDS);
 
-        let mut pair = Pair::with_configs(1024, config_a, config_b);
+        let mut pair = Pair::with_configs(acl_mtu, config_a, config_b);
         pair.a.register_psm(PSM, policy()).unwrap();
         pair.b.register_psm(PSM, policy()).unwrap();
         pair.pump();
@@ -331,10 +54,8 @@ impl Harness {
             sink,
             source_events: Vec::new(),
             sink_events: Vec::new(),
-            retry_a: Vec::new(),
-            retry_b: Vec::new(),
-            retry_connect_a: Vec::new(),
-            retry_connect_b: Vec::new(),
+            pending_a: PendingL2cap::default(),
+            pending_b: PendingL2cap::default(),
         };
         let addr_a = support::stack::PEER_A;
         let addr_b = support::stack::PEER_B;
@@ -365,64 +86,37 @@ impl Harness {
 
     fn forward(&mut self) {
         for event in drain_core(&mut self.pair.a) {
-            let input = event.as_input();
-            if self.source.handle_core_event(self.pair.now, input).is_err() {
-                // Errors are reported through the event queue.
+            if let Some(input) = input(&event) {
+                if self.source.handle_core_event(self.pair.now, input).is_err() {
+                    // Errors are reported through the event queue.
+                }
             }
         }
         for event in drain_core(&mut self.pair.b) {
-            let input = event.as_input();
-            if self.sink.handle_core_event(self.pair.now, input).is_err() {}
+            if let Some(input) = input(&event) {
+                if self.sink.handle_core_event(self.pair.now, input).is_err() {}
+            }
         }
     }
 
     fn apply_actions(&mut self) {
         let now = self.pair.now;
-        self.retry_connect_a.retain(|(handle, psm, params)| {
-            match self
-                .pair
-                .a
-                .l2cap_connect_with_params(now, *handle, *psm, *params)
-            {
-                Ok(_) | Err(bt_classic_core::Error::NotFound) => false,
-                Err(_) => true,
-            }
-        });
-        self.retry_connect_b.retain(|(handle, psm, params)| {
-            match self
-                .pair
-                .b
-                .l2cap_connect_with_params(now, *handle, *psm, *params)
-            {
-                Ok(_) | Err(bt_classic_core::Error::NotFound) => false,
-                Err(_) => true,
-            }
-        });
-        self.retry_a.retain(|(cid, data)| {
-            self.pair.a.l2cap_send(*cid, data) == Err(bt_classic_core::Error::WouldBlock)
-        });
-        self.retry_b.retain(|(cid, data)| {
-            self.pair.b.l2cap_send(*cid, data) == Err(bt_classic_core::Error::WouldBlock)
-        });
+        self.pending_a
+            .retry(&mut self.pair.a, now)
+            .expect("retry source actions");
+        self.pending_b
+            .retry(&mut self.pair.b, now)
+            .expect("retry sink actions");
+
         while let Some(action) = self.source.poll_action() {
             let now = self.pair.now;
-            apply(
-                &mut self.pair.a,
-                now,
-                action,
-                &mut self.retry_a,
-                &mut self.retry_connect_a,
-            );
+            apply_action(&mut self.pair.a, now, action, &mut self.pending_a)
+                .expect("apply source action");
         }
         while let Some(action) = self.sink.poll_action() {
             let now = self.pair.now;
-            apply(
-                &mut self.pair.b,
-                now,
-                action,
-                &mut self.retry_b,
-                &mut self.retry_connect_b,
-            );
+            apply_action(&mut self.pair.b, now, action, &mut self.pending_b)
+                .expect("apply sink action");
         }
     }
 
@@ -463,10 +157,8 @@ impl Harness {
             self.collect_events();
             progressed |= self.source_events.len() != before_a;
             progressed |= self.sink_events.len() != before_b;
-            progressed |= !self.retry_a.is_empty();
-            progressed |= !self.retry_b.is_empty();
-            progressed |= !self.retry_connect_a.is_empty();
-            progressed |= !self.retry_connect_b.is_empty();
+            progressed |= !self.pending_a.is_empty();
+            progressed |= !self.pending_b.is_empty();
             if progressed {
                 idle = 0;
             } else {
@@ -626,17 +318,6 @@ fn ertm_configs() -> (SourceConfig, SinkConfig) {
     )
 }
 
-fn narrow_sbc_config() -> SbcConfig {
-    SbcConfig {
-        frequency: SamplingFrequency::Hz44100,
-        channel_mode: ChannelMode::JointStereo,
-        blocks: Blocks::Sixteen,
-        subbands: Subbands::Four,
-        allocation: AllocationMethod::Loudness,
-        bitpool: 41,
-    }
-}
-
 fn narrow_configs() -> (SourceConfig, SinkConfig) {
     let config = narrow_sbc_config();
     let capabilities = Capabilities::from_config(config);
@@ -654,11 +335,7 @@ fn narrow_configs() -> (SourceConfig, SinkConfig) {
             preferences,
             ..SourceConfig::default()
         },
-        SinkConfig {
-            local_capabilities: capabilities,
-            preferences,
-            ..SinkConfig::default()
-        },
+        narrow_sink_config(),
     )
 }
 
@@ -820,6 +497,24 @@ fn source_streams_to_sink_over_simulated_link() {
     );
 
     stream_pcm_and_validate(&mut harness);
+}
+
+#[test]
+fn source_streams_over_small_acl_fragments() {
+    let mut harness = Harness::with_acl_mtu(48, SourceConfig::default(), SinkConfig::default());
+    harness.setup();
+
+    stream_pcm_and_validate(&mut harness);
+
+    assert!(
+        harness.pair.max_outgoing_a > 0,
+        "the source sent no ACL data"
+    );
+    assert!(
+        harness.pair.max_outgoing_a <= 48,
+        "the source ignored the controller ACL MTU: {}",
+        harness.pair.max_outgoing_a
+    );
 }
 
 /// Streams PCM through the harness and validates that the sink decoded it.

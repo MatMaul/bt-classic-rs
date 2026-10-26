@@ -3,11 +3,8 @@
 
 mod support;
 
-use std::collections::VecDeque;
-
 use bt_classic_core::{
-    AttributeList, BdAddr, ChannelDirection, ChannelId, ConnHandle, DefaultStack, Duration,
-    Event as CoreEvent, Instant, PsmPolicy, ScoLinkType, ScoParams, SdpConfig,
+    ConnHandle, Duration, Instant, PsmPolicy, ScoLinkType, ScoParams, SdpConfig,
     SecurityRequirements, SecurityState, ServiceRecord, StackConfig, Status, VoiceSetting,
     hci::codes::op, sdp::well_known,
 };
@@ -16,6 +13,11 @@ use bt_classic_hfp::{
     hsp::{HspAction, HspConfig, HspEvent, HspFacade, HspInput},
 };
 use bt_classic_rfcomm::sdp::server_channel_from_record;
+use bt_classic_tests::support::{
+    hsp as shared_hsp,
+    pending::{PendingL2cap, PendingSco},
+    record::drain_core,
+};
 use support::fake_controller::FakeController;
 use support::stack::{PEER_A, PEER_B, Pair, initialized_with};
 
@@ -25,314 +27,16 @@ const SERVER_CHANNEL: u8 = 3;
 static AG_RECORDS: [ServiceRecord; 1] = *bt_classic_hfp::hsp_audio_gateway_record!(SERVER_CHANNEL);
 static AG_DATABASE: &[ServiceRecord] = &AG_RECORDS;
 
-#[derive(Clone, Debug)]
-enum Forwarded {
-    Connected {
-        handle: ConnHandle,
-        addr: BdAddr,
-    },
-    Request {
-        handle: ConnHandle,
-        cid: ChannelId,
-        psm: u16,
-    },
-    Opened {
-        handle: ConnHandle,
-        cid: ChannelId,
-        psm: u16,
-        mtu: u16,
-        direction: ChannelDirection,
-    },
-    Data {
-        handle: ConnHandle,
-        cid: ChannelId,
-        data: Vec<u8>,
-    },
-    Closed {
-        handle: ConnHandle,
-        cid: ChannelId,
-        reason: Status,
-    },
-    TxReady {
-        cid: ChannelId,
-    },
-    SecurityRequired {
-        handle: ConnHandle,
-        requirements: SecurityRequirements,
-    },
-    Disconnected {
-        handle: ConnHandle,
-        reason: Status,
-    },
-    SdpRecord {
-        handle: ConnHandle,
-        record_handle: u32,
-        attributes: Vec<u8>,
-    },
-    SdpComplete {
-        handle: ConnHandle,
-        total_records: u16,
-    },
-    SdpMore {
-        handle: ConnHandle,
-    },
-    SdpError {
-        handle: ConnHandle,
-        error: bt_classic_core::SdpError,
-    },
-    ScoRequest {
-        addr: BdAddr,
-        link_type: ScoLinkType,
-    },
-    ScoConnected {
-        handle: ConnHandle,
-        acl_handle: ConnHandle,
-        addr: BdAddr,
-        link_type: ScoLinkType,
-    },
-    ScoFailed {
-        addr: BdAddr,
-        status: Status,
-    },
-    ScoDisconnected {
-        handle: ConnHandle,
-        reason: Status,
-    },
-    ScoData {
-        handle: ConnHandle,
-        packet_status: u8,
-        data: Vec<u8>,
-    },
-    ScoTxReady {
-        handle: ConnHandle,
-    },
-}
-
-impl Forwarded {
-    fn as_input(&self) -> HspInput<'_> {
-        match self {
-            Self::Connected { handle, addr } => HspInput::Connected {
-                handle: *handle,
-                addr: *addr,
-            },
-            Self::Request { handle, cid, psm } => HspInput::L2capChannelRequest {
-                handle: *handle,
-                cid: *cid,
-                psm: *psm,
-            },
-            Self::Opened {
-                handle,
-                cid,
-                psm,
-                mtu,
-                direction,
-            } => HspInput::L2capChannelOpened {
-                handle: *handle,
-                cid: *cid,
-                psm: *psm,
-                mtu: *mtu,
-                direction: *direction,
-            },
-            Self::Data { handle, cid, data } => HspInput::L2capData {
-                handle: *handle,
-                cid: *cid,
-                data,
-            },
-            Self::Closed {
-                handle,
-                cid,
-                reason,
-            } => HspInput::L2capChannelClosed {
-                handle: *handle,
-                cid: *cid,
-                reason: *reason,
-            },
-            Self::TxReady { cid } => HspInput::L2capTxReady { cid: *cid },
-            Self::SecurityRequired {
-                handle,
-                requirements,
-            } => HspInput::SecurityRequired {
-                handle: *handle,
-                requirements: *requirements,
-            },
-            Self::Disconnected { handle, reason } => HspInput::Disconnected {
-                handle: *handle,
-                reason: *reason,
-            },
-            Self::SdpRecord {
-                handle,
-                record_handle,
-                attributes,
-            } => HspInput::SdpServiceRecord {
-                handle: *handle,
-                record_handle: *record_handle,
-                attributes: AttributeList::new(attributes),
-            },
-            Self::SdpComplete {
-                handle,
-                total_records,
-            } => HspInput::SdpComplete {
-                handle: *handle,
-                total_records: *total_records,
-            },
-            Self::SdpMore { handle } => HspInput::SdpMore { handle: *handle },
-            Self::SdpError { handle, error } => HspInput::SdpError {
-                handle: *handle,
-                error: *error,
-            },
-            Self::ScoRequest { addr, link_type } => HspInput::ScoConnectionRequest {
-                addr: *addr,
-                link_type: *link_type,
-            },
-            Self::ScoConnected {
-                handle,
-                acl_handle,
-                addr,
-                link_type,
-            } => HspInput::ScoConnected {
-                handle: *handle,
-                acl_handle: *acl_handle,
-                addr: *addr,
-                link_type: *link_type,
-            },
-            Self::ScoFailed { addr, status } => HspInput::ScoConnectionFailed {
-                addr: *addr,
-                status: *status,
-            },
-            Self::ScoDisconnected { handle, reason } => HspInput::ScoDisconnected {
-                handle: *handle,
-                reason: *reason,
-            },
-            Self::ScoData {
-                handle,
-                packet_status,
-                data,
-            } => HspInput::ScoData {
-                handle: *handle,
-                packet_status: *packet_status,
-                data,
-            },
-            Self::ScoTxReady { handle } => HspInput::ScoTxReady { handle: *handle },
-        }
-    }
-}
-
-fn drain_core(stack: &mut DefaultStack) -> Vec<Forwarded> {
-    let mut forwarded = Vec::new();
-    while let Some(event) = stack.poll_event() {
-        match event {
-            CoreEvent::Connected { handle, addr, .. } => {
-                forwarded.push(Forwarded::Connected { handle, addr })
-            }
-            CoreEvent::L2capChannelRequest { handle, cid, psm } => {
-                forwarded.push(Forwarded::Request { handle, cid, psm })
-            }
-            CoreEvent::L2capChannelOpened {
-                handle,
-                cid,
-                psm,
-                mtu,
-                direction,
-            } => forwarded.push(Forwarded::Opened {
-                handle,
-                cid,
-                psm,
-                mtu,
-                direction,
-            }),
-            CoreEvent::L2capData { handle, cid, data } => forwarded.push(Forwarded::Data {
-                handle,
-                cid,
-                data: data.to_vec(),
-            }),
-            CoreEvent::L2capChannelClosed {
-                handle,
-                cid,
-                reason,
-            } => forwarded.push(Forwarded::Closed {
-                handle,
-                cid,
-                reason,
-            }),
-            CoreEvent::L2capTxReady { cid } => forwarded.push(Forwarded::TxReady { cid }),
-            CoreEvent::SecurityRequired {
-                handle,
-                requirements,
-                ..
-            } => forwarded.push(Forwarded::SecurityRequired {
-                handle,
-                requirements,
-            }),
-            CoreEvent::Disconnected { handle, reason, .. } => {
-                forwarded.push(Forwarded::Disconnected { handle, reason })
-            }
-            CoreEvent::SdpServiceRecord {
-                handle,
-                record_handle,
-                attributes,
-            } => forwarded.push(Forwarded::SdpRecord {
-                handle,
-                record_handle,
-                attributes: attributes.as_bytes().to_vec(),
-            }),
-            CoreEvent::SdpComplete {
-                handle,
-                total_records,
-            } => forwarded.push(Forwarded::SdpComplete {
-                handle,
-                total_records,
-            }),
-            CoreEvent::SdpMore { handle } => forwarded.push(Forwarded::SdpMore { handle }),
-            CoreEvent::SdpError { handle, error } => {
-                forwarded.push(Forwarded::SdpError { handle, error })
-            }
-            CoreEvent::ScoConnectionRequest { addr, link_type } => {
-                forwarded.push(Forwarded::ScoRequest { addr, link_type })
-            }
-            CoreEvent::ScoConnected {
-                handle,
-                acl_handle,
-                addr,
-                link_type,
-            } => forwarded.push(Forwarded::ScoConnected {
-                handle,
-                acl_handle,
-                addr,
-                link_type,
-            }),
-            CoreEvent::ScoConnectionFailed { addr, status } => {
-                forwarded.push(Forwarded::ScoFailed { addr, status })
-            }
-            CoreEvent::ScoDisconnected { handle, reason } => {
-                forwarded.push(Forwarded::ScoDisconnected { handle, reason })
-            }
-            CoreEvent::ScoData {
-                handle,
-                packet_status,
-                data,
-            } => forwarded.push(Forwarded::ScoData {
-                handle,
-                packet_status,
-                data: data.to_vec(),
-            }),
-            CoreEvent::ScoTxReady { handle } => forwarded.push(Forwarded::ScoTxReady { handle }),
-            _ => {}
-        }
-    }
-    forwarded
-}
-
 struct Harness {
     pair: Pair,
     agent: HspAudioGateway,
     headset: HspHeadset,
     agent_events: Vec<HspEvent>,
     headset_events: Vec<HspEvent>,
-    retry_a: VecDeque<(ChannelId, Vec<u8>)>,
-    retry_b: VecDeque<(ChannelId, Vec<u8>)>,
-    retry_connect_a: VecDeque<(ConnHandle, u16, bt_classic_core::L2capChannelParams)>,
-    retry_connect_b: VecDeque<(ConnHandle, u16, bt_classic_core::L2capChannelParams)>,
-    audio_in_flight: VecDeque<Vec<u8>>,
+    pending_a: PendingL2cap,
+    pending_b: PendingL2cap,
+    sco_a: PendingSco,
+    sco_b: PendingSco,
     sco_handle: ConnHandle,
     headset_audio: bool,
 }
@@ -389,11 +93,10 @@ impl Harness {
             headset,
             agent_events: Vec::new(),
             headset_events: Vec::new(),
-            retry_a: VecDeque::new(),
-            retry_b: VecDeque::new(),
-            retry_connect_a: VecDeque::new(),
-            retry_connect_b: VecDeque::new(),
-            audio_in_flight: VecDeque::new(),
+            pending_a: PendingL2cap::default(),
+            pending_b: PendingL2cap::default(),
+            sco_a: PendingSco::new(true),
+            sco_b: PendingSco::new(true),
             sco_handle: ConnHandle::new(2).unwrap(),
             headset_audio: false,
         };
@@ -409,14 +112,16 @@ impl Harness {
     fn forward(&mut self) {
         let now = self.pair.now;
         for event in drain_core(&mut self.pair.a) {
-            let input = event.as_input();
-            if self.agent.handle_core_event(now, input).is_err() {
-                // Errors are reported through the event queue.
+            if let Some(input) = shared_hsp::input(&event) {
+                if self.agent.handle_core_event(now, input).is_err() {
+                    // Errors are reported through the event queue.
+                }
             }
         }
         for event in drain_core(&mut self.pair.b) {
-            let input = event.as_input();
-            if self.headset.handle_core_event(now, input).is_err() {}
+            if let Some(input) = shared_hsp::input(&event) {
+                if self.headset.handle_core_event(now, input).is_err() {}
+            }
         }
 
         // The simulated link does not carry SCO packets between the two
@@ -451,52 +156,51 @@ impl Harness {
     fn apply_actions(&mut self) {
         let now = self.pair.now;
 
-        self.retry_connect_a.retain(|(handle, psm, params)| {
-            matches!(
-                self.pair
-                    .a
-                    .l2cap_connect_with_params(now, *handle, *psm, *params),
-                Err(bt_classic_core::Error::WouldBlock)
-            )
-        });
-        self.retry_connect_b.retain(|(handle, psm, params)| {
-            matches!(
-                self.pair
-                    .b
-                    .l2cap_connect_with_params(now, *handle, *psm, *params),
-                Err(bt_classic_core::Error::WouldBlock)
-            )
-        });
-
-        self.retry_a.retain(|(cid, data)| {
-            self.pair.a.l2cap_send(*cid, data) == Err(bt_classic_core::Error::WouldBlock)
-        });
-        self.retry_b.retain(|(cid, data)| {
-            self.pair.b.l2cap_send(*cid, data) == Err(bt_classic_core::Error::WouldBlock)
-        });
+        self.pending_a
+            .retry(&mut self.pair.a, now)
+            .expect("retry Audio Gateway actions");
+        self.pending_b
+            .retry(&mut self.pair.b, now)
+            .expect("retry Headset actions");
+        self.sco_a.retry(&mut self.pair.a).expect("retry agent SCO");
+        self.sco_b
+            .retry(&mut self.pair.b)
+            .expect("retry headset SCO");
 
         while let Some(action) = self.agent.poll_action() {
-            apply_agent_action(
-                action,
+            shared_hsp::apply_action(
                 &mut self.pair.a,
-                &mut self.retry_a,
-                &mut self.retry_connect_a,
-                &mut self.audio_in_flight,
                 now,
-            );
+                action,
+                &mut self.pending_a,
+                &mut self.sco_a,
+            )
+            .expect("apply Audio Gateway action");
         }
         while let Some(action) = self.headset.poll_action() {
-            apply_headset_action(
-                action,
+            shared_hsp::apply_action(
                 &mut self.pair.b,
-                &mut self.retry_b,
-                &mut self.retry_connect_b,
-                &mut self.audio_in_flight,
                 now,
-            );
+                action,
+                &mut self.pending_b,
+                &mut self.sco_b,
+            )
+            .expect("apply Headset action");
         }
 
-        while let Some(data) = self.audio_in_flight.pop_front() {
+        while let Some(data) = self.sco_a.captured.pop_front() {
+            self.headset
+                .handle_core_event(
+                    now,
+                    HspInput::ScoData {
+                        handle: self.sco_handle,
+                        packet_status: 0,
+                        data: &data,
+                    },
+                )
+                .unwrap();
+        }
+        while let Some(data) = self.sco_b.captured.pop_front() {
             self.headset
                 .handle_core_event(
                     now,
@@ -611,11 +315,10 @@ impl Harness {
 
             let progressed = self.agent_events.len() != before_a
                 || self.headset_events.len() != before_b
-                || !self.retry_a.is_empty()
-                || !self.retry_b.is_empty()
-                || !self.retry_connect_a.is_empty()
-                || !self.retry_connect_b.is_empty()
-                || !self.audio_in_flight.is_empty();
+                || !self.pending_a.is_empty()
+                || !self.pending_b.is_empty()
+                || !self.sco_a.is_empty()
+                || !self.sco_b.is_empty();
             if progressed {
                 idle = 0;
             } else {
@@ -664,101 +367,6 @@ impl Harness {
             self.agent_events,
             self.headset_events
         );
-    }
-}
-
-fn apply_agent_action(
-    action: HspAction<'_>,
-    stack: &mut DefaultStack,
-    retry: &mut VecDeque<(ChannelId, Vec<u8>)>,
-    retry_connect: &mut VecDeque<(ConnHandle, u16, bt_classic_core::L2capChannelParams)>,
-    audio: &mut VecDeque<Vec<u8>>,
-    now: Instant,
-) {
-    match action {
-        HspAction::Rfcomm(action) => apply_rfcomm(stack, action, now, retry, retry_connect),
-        HspAction::SdpConnect { handle } => {
-            let _ = stack.sdp_connect(now, handle);
-        }
-        HspAction::SdpSearch {
-            handle,
-            pattern,
-            attributes,
-            max_bytes,
-        } => {
-            let _ = stack.sdp_search_attributes(handle, pattern, attributes, max_bytes);
-        }
-        HspAction::SdpContinue { handle } => {
-            let _ = stack.sdp_continue(handle);
-        }
-        HspAction::SdpDisconnect { handle } => {
-            let _ = stack.sdp_disconnect(handle);
-        }
-        HspAction::SetupSco { handle, params } => {
-            let _ = stack.setup_sco(now, handle, params);
-        }
-        HspAction::AcceptSco { handle, params } => {
-            let _ = stack.accept_sco(now, handle, params);
-        }
-        HspAction::RejectSco { handle, reason } => {
-            let _ = stack.reject_sco(handle, reason);
-        }
-        HspAction::SendSco { handle, data } => {
-            if stack.sco_send(handle, data).is_ok() {
-                audio.push_back(data.to_vec());
-            }
-        }
-        HspAction::DisconnectSco { handle } => {
-            let _ = stack.disconnect_sco(handle);
-        }
-    }
-}
-
-fn apply_headset_action(
-    action: HspAction<'_>,
-    stack: &mut DefaultStack,
-    retry: &mut VecDeque<(ChannelId, Vec<u8>)>,
-    retry_connect: &mut VecDeque<(ConnHandle, u16, bt_classic_core::L2capChannelParams)>,
-    audio: &mut VecDeque<Vec<u8>>,
-    now: Instant,
-) {
-    apply_agent_action(action, stack, retry, retry_connect, audio, now);
-}
-
-fn apply_rfcomm(
-    stack: &mut DefaultStack,
-    action: bt_classic_rfcomm::RfcommAction<'_>,
-    now: Instant,
-    retry: &mut VecDeque<(ChannelId, Vec<u8>)>,
-    retry_connect: &mut VecDeque<(ConnHandle, u16, bt_classic_core::L2capChannelParams)>,
-) {
-    use bt_classic_rfcomm::RfcommAction;
-    match action {
-        RfcommAction::L2capConnect {
-            handle,
-            psm,
-            params,
-        } => {
-            if stack.l2cap_connect_with_params(now, handle, psm, params)
-                == Err(bt_classic_core::Error::WouldBlock)
-            {
-                retry_connect.push_back((handle, psm, params));
-            }
-        }
-        RfcommAction::L2capAccept { cid, .. } => {
-            stack.l2cap_accept(cid).unwrap();
-        }
-        RfcommAction::L2capReject { cid, result } => {
-            stack.l2cap_reject(cid, result).unwrap();
-        }
-        RfcommAction::L2capSend { cid, data } => {
-            if stack.l2cap_send(cid, data) == Err(bt_classic_core::Error::WouldBlock) {
-                retry.push_back((cid, data.to_vec()));
-            }
-        }
-        RfcommAction::L2capDisconnect { cid } => {
-            let _ = stack.l2cap_disconnect(cid);
-        }
     }
 }
 

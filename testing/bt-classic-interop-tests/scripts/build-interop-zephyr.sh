@@ -27,6 +27,17 @@
 #   WEST              Existing west executable to use.
 #   CCACHE_DISABLE    Set to 1 to avoid ccache's home-directory cache
 #                     (default: 1 for reproducibility in sandboxes).
+#   ZEPHYR_L2CAP_TX_MTU
+#                     Override CONFIG_BT_L2CAP_TX_MTU.
+#   ZEPHYR_ACL_RX_SIZE
+#                     Override CONFIG_BT_BUF_ACL_RX_SIZE.
+#   ZEPHYR_ACL_TX_SIZE
+#                     Override CONFIG_BT_BUF_ACL_TX_SIZE.
+#
+# Zephyr's L2CAP and ACL sizes are compile-time Kconfig values. To exercise a
+# peer with different values, point ZEPHYR_BUILD at a separate directory, set
+# the variables above, rebuild, and run the suite with
+# BT_INTEROP_ZEPHYR_BINARY=<build>/zephyr/zephyr.exe.
 
 set -eu
 
@@ -141,17 +152,32 @@ apply_patches() {
 }
 
 build_peer() {
+    extra_config=""
+    if [ -n "${ZEPHYR_L2CAP_TX_MTU:-}" ]; then
+        extra_config="$extra_config -DCONFIG_BT_L2CAP_TX_MTU=$ZEPHYR_L2CAP_TX_MTU"
+    fi
+    if [ -n "${ZEPHYR_ACL_RX_SIZE:-}" ]; then
+        extra_config="$extra_config -DCONFIG_BT_BUF_ACL_RX_SIZE=$ZEPHYR_ACL_RX_SIZE"
+    fi
+    if [ -n "${ZEPHYR_ACL_TX_SIZE:-}" ]; then
+        extra_config="$extra_config -DCONFIG_BT_BUF_ACL_TX_SIZE=$ZEPHYR_ACL_TX_SIZE"
+    fi
+
     echo "Building Zephyr peer with:"
     echo "  west build -b native_sim/native/64 -d $ZEPHYR_BUILD $INTEROP/zephyr"
     echo "  Zephyr commit: $ZEPHYR_COMMIT"
+    if [ -n "$extra_config" ]; then
+        echo "  extra Kconfig:$extra_config"
+    fi
 
     (
         cd "$ZEPHYR_WORKSPACE"
+        # shellcheck disable=SC2086
         "$WEST" build \
             -b native_sim/native/64 \
             -d "$ZEPHYR_BUILD" \
             "$INTEROP/zephyr" \
-            -- -DZEPHYR_TOOLCHAIN_VARIANT="$ZEPHYR_TOOLCHAIN"
+            -- -DZEPHYR_TOOLCHAIN_VARIANT="$ZEPHYR_TOOLCHAIN" $extra_config
     ) || fail "Zephyr build failed; rerun the printed west command with ZEPHYR_BASE=$ZEPHYR_WORKSPACE/zephyr"
 
     binary="$ZEPHYR_BUILD/zephyr/zephyr.exe"

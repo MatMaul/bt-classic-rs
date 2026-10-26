@@ -187,7 +187,9 @@ static uint16_t ertm_cid;
 static bool ertm_channel_open;
 static bool ertm_echo_pending;
 static uint16_t ertm_echo_length;
-static uint8_t ertm_echo[ERTM_MTU];
+static uint8_t ertm_echo[ERTM_STORAGE_SIZE];
+static uint16_t ertm_local_mtu = ERTM_MTU;
+static bool ertm_use_fcs = true;
 static uint32_t ertm_sdus_sent;
 static uint32_t ertm_bytes_sent;
 static uint32_t ertm_sdus_received;
@@ -1606,7 +1608,12 @@ static void ertm_packet_handler(uint8_t packet_type, uint16_t channel,
 static void ertm_setup(void) {
     l2cap_init();
 
-    uint8_t status = l2cap_register_service(&ertm_packet_handler, ERTM_PSM, ERTM_MTU, LEVEL_0);
+    ertm_config.local_mtu = ertm_local_mtu;
+    ertm_config.fcs_option = ertm_use_fcs ? 1 : 0;
+    uint8_t status = l2cap_register_service(&ertm_packet_handler,
+                                            ERTM_PSM,
+                                            ertm_local_mtu,
+                                            LEVEL_0);
     if (status != ERROR_CODE_SUCCESS) {
         set_error("BTstack could not register the ERTM test PSM");
         finish(1);
@@ -2732,7 +2739,8 @@ static void usage(const char * program) {
             "avrcp-target|avrcp-controller "
             "--rust-address ADDR "
             "--result PATH [--ready PATH] [--start PATH] [--scenario NAME] "
-            "[--encrypt] [--wideband] [--packets N] [--duration SECONDS]\n",
+            "[--encrypt] [--wideband] [--packets N] [--duration SECONDS] "
+            "[--ertm-mtu N] [--ertm-fcs 0|1]\n",
             program);
 }
 
@@ -2860,6 +2868,8 @@ int main(int argc, char ** argv) {
         { "packets", required_argument, NULL, 'p' },
         { "duration", required_argument, NULL, 'd' },
         { "wideband", no_argument, NULL, 'w' },
+        { "ertm-mtu", required_argument, NULL, 1000 },
+        { "ertm-fcs", required_argument, NULL, 1001 },
         { "help", no_argument, NULL, 'h' },
         { NULL, 0, NULL, 0 },
     };
@@ -2908,6 +2918,18 @@ int main(int argc, char ** argv) {
                 break;
             case 'w':
                 wideband_speech = true;
+                break;
+            case 1000: {
+                unsigned long value = strtoul(optarg, NULL, 0);
+                if (value < 48 || value > 1024) {
+                    fprintf(stderr, "invalid ERTM MTU: %s\n", optarg);
+                    return 2;
+                }
+                ertm_local_mtu = (uint16_t) value;
+                break;
+            }
+            case 1001:
+                ertm_use_fcs = strtoul(optarg, NULL, 0) != 0;
                 break;
             case 'h':
                 usage(argv[0]);

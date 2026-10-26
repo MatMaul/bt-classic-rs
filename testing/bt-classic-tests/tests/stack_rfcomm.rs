@@ -1,18 +1,19 @@
 //! RFCOMM integration tests: two-stack session setup, credit-controlled data
-//! exchange, teardown, malformed input, and SDP server-channel records.
+//! exchange, small ACL and peer L2CAP MTUs, link loss, teardown, malformed
+//! input, and SDP server-channel records.
 
 mod support;
 
-use std::collections::VecDeque;
-
 use bt_classic_core::{
-    Attribute, ChannelDirection, ChannelId, ConnHandle, DefaultStack, Duration, Event as CoreEvent,
-    Instant, PsmPolicy, SdpConfig, ServiceRecord, StackConfig, Status, Value, sdp::well_known,
-    sdp_records,
+    Attribute, ChannelDirection, ChannelId, ConnHandle, DefaultStack, Duration, Instant, PsmPolicy,
+    SdpConfig, ServiceRecord, StackConfig, Status, Value, sdp::well_known, sdp_records,
 };
 use bt_classic_rfcomm::{
-    PSM, RfcommAction, RfcommConfig, RfcommEvent, RfcommInput, RfcommSession,
+    PSM, RfcommConfig, RfcommEvent, RfcommInput, RfcommSession,
     sdp::{l2cap_protocol, rfcomm_protocol, server_channel_from_record},
+};
+use bt_classic_tests::support::{
+    pending::PendingL2cap, record::drain_core, rfcomm as shared_rfcomm,
 };
 use support::fake_controller::FakeController;
 use support::stack::{Pair, initialized_with};
@@ -40,50 +41,24 @@ fn config() -> RfcommConfig {
     }
 }
 
-/// Delivers queued session actions to `stack`, holding back L2CAP sends while
-/// the previous SDU is still in flight.
+fn config_with_l2cap_mtu(l2cap_mtu: u16) -> RfcommConfig {
+    RfcommConfig {
+        l2cap_mtu,
+        max_frame_size: 127.min(l2cap_mtu.saturating_sub(5)),
+        ..config()
+    }
+}
+
+/// Delivers queued session actions to `stack`.
 fn service_actions(
     session: &mut Session,
     stack: &mut DefaultStack,
     now: Instant,
-    pending: &mut VecDeque<(ChannelId, Vec<u8>)>,
+    pending: &mut PendingL2cap,
 ) {
-    loop {
-        if let Some((cid, data)) = pending.front() {
-            match stack.l2cap_send(*cid, data) {
-                Ok(()) => {
-                    pending.pop_front();
-                }
-                Err(bt_classic_core::Error::WouldBlock) => return,
-                Err(error) => panic!("l2cap_send failed: {error:?}"),
-            }
-        }
-        let Some(action) = session.poll_action() else {
-            return;
-        };
-        match action {
-            RfcommAction::L2capConnect {
-                handle,
-                psm,
-                params,
-            } => {
-                stack
-                    .l2cap_connect_with_params(now, handle, psm, params)
-                    .unwrap();
-            }
-            RfcommAction::L2capAccept { cid, .. } => {
-                stack.l2cap_accept(cid).unwrap();
-            }
-            RfcommAction::L2capReject { cid, result } => {
-                stack.l2cap_reject(cid, result).unwrap();
-            }
-            RfcommAction::L2capSend { cid, data } => {
-                pending.push_back((cid, data.to_vec()));
-            }
-            RfcommAction::L2capDisconnect { cid } => {
-                stack.l2cap_disconnect(cid).unwrap();
-            }
-        }
+    pending.retry(stack, now).unwrap();
+    while let Some(action) = session.poll_action() {
+        shared_rfcomm::apply_action(stack, now, action, pending).unwrap();
     }
 }
 
@@ -95,65 +70,9 @@ fn service_core_events(
     now: Instant,
     events: &mut Vec<AppEvent>,
 ) {
-    while let Some(event) = stack.poll_event() {
-        match event {
-            CoreEvent::L2capChannelRequest { handle, cid, psm } => {
-                session
-                    .handle_core_event(now, RfcommInput::L2capChannelRequest { handle, cid, psm })
-                    .unwrap();
-            }
-            CoreEvent::L2capChannelOpened {
-                handle,
-                cid,
-                psm,
-                mtu,
-                direction,
-            } => {
-                session
-                    .handle_core_event(
-                        now,
-                        RfcommInput::L2capChannelOpened {
-                            handle,
-                            cid,
-                            psm,
-                            mtu,
-                            direction,
-                        },
-                    )
-                    .unwrap();
-            }
-            CoreEvent::L2capData { handle, cid, data } => {
-                session
-                    .handle_core_event(now, RfcommInput::L2capData { handle, cid, data })
-                    .unwrap();
-            }
-            CoreEvent::L2capChannelClosed {
-                handle,
-                cid,
-                reason,
-            } => {
-                session
-                    .handle_core_event(
-                        now,
-                        RfcommInput::L2capChannelClosed {
-                            handle,
-                            cid,
-                            reason,
-                        },
-                    )
-                    .unwrap();
-            }
-            CoreEvent::L2capTxReady { cid } => {
-                session
-                    .handle_core_event(now, RfcommInput::L2capTxReady { cid })
-                    .unwrap();
-            }
-            CoreEvent::Disconnected { handle, reason, .. } => {
-                session
-                    .handle_core_event(now, RfcommInput::Disconnected { handle, reason })
-                    .unwrap();
-            }
-            _ => {}
+    for record in drain_core(stack) {
+        if let Some(input) = shared_rfcomm::input(&record) {
+            session.handle_core_event(now, input).unwrap();
         }
     }
 
@@ -194,6 +113,21 @@ fn received_bytes(events: &[AppEvent]) -> Vec<u8> {
 
 #[test]
 fn two_stacks_open_exchange_credit_controlled_data_and_close() {
+    run_two_stack_session(672, 672);
+}
+
+#[test]
+fn two_stacks_exchange_data_over_small_acl_fragments() {
+    run_two_stack_session(48, 672);
+}
+
+#[test]
+fn two_stacks_exchange_data_with_a_small_peer_l2cap_mtu() {
+    run_two_stack_session(672, 96);
+}
+
+#[test]
+fn link_loss_closes_the_session_and_channels() {
     let mut pair = Pair::new(672);
     pair.a.register_psm(PSM, PsmPolicy::manual(672)).unwrap();
     pair.b.register_psm(PSM, PsmPolicy::manual(672)).unwrap();
@@ -201,82 +135,120 @@ fn two_stacks_open_exchange_credit_controlled_data_and_close() {
     let mut a = Session::new(config()).unwrap();
     let mut b = Session::new(config()).unwrap();
     let handle = pair.handle;
+    let now = pair.now;
+    b.listen(now, handle, 3).unwrap();
+    a.connect(now, handle, 3).unwrap();
+
+    let mut pending_a = PendingL2cap::default();
+    let mut pending_b = PendingL2cap::default();
+    let mut events_a: Vec<AppEvent> = Vec::new();
+    let mut events_b: Vec<AppEvent> = Vec::new();
+
+    let (dlci_a, _) = open_sessions(
+        &mut pair,
+        &mut a,
+        &mut b,
+        &mut pending_a,
+        &mut pending_b,
+        &mut events_a,
+        &mut events_b,
+    );
+
+    let now = pair.now;
+    pair.ca.disconnection_complete(
+        &mut pair.a,
+        now,
+        Status::SUCCESS,
+        handle,
+        Status::REMOTE_USER_TERMINATED_CONNECTION,
+    );
+    service_core_events(&mut pair.a, &mut a, now, &mut events_a);
+
+    assert!(
+        events_a.contains(&AppEvent::Closed(
+            dlci_a,
+            Status::REMOTE_USER_TERMINATED_CONNECTION
+        )),
+        "the data channel did not report the link loss: {events_a:?}"
+    );
+    assert!(
+        events_a.contains(&AppEvent::Closed(
+            0,
+            Status::REMOTE_USER_TERMINATED_CONNECTION
+        )),
+        "the multiplexer did not report the link loss: {events_a:?}"
+    );
+    assert!(
+        a.next_deadline().is_none(),
+        "the session kept a timer after the link was lost"
+    );
+    assert!(
+        pair.a.connections().next().is_none(),
+        "the core kept the disconnected link"
+    );
+}
+
+fn run_two_stack_session(acl_mtu: u16, peer_l2cap_mtu: u16) {
+    let mut pair = Pair::new(acl_mtu);
+    pair.a.register_psm(PSM, PsmPolicy::manual(672)).unwrap();
+    pair.b
+        .register_psm(PSM, PsmPolicy::manual(peer_l2cap_mtu))
+        .unwrap();
+
+    let mut a = Session::new(config()).unwrap();
+    let mut b = Session::new(config_with_l2cap_mtu(peer_l2cap_mtu)).unwrap();
+    let handle = pair.handle;
     let mut now = pair.now;
     b.listen(now, handle, 3).unwrap();
     a.connect(now, handle, 3).unwrap();
 
-    let mut pending_a = VecDeque::new();
-    let mut pending_b = VecDeque::new();
+    let mut pending_a = PendingL2cap::default();
+    let mut pending_b = PendingL2cap::default();
     let mut events_a: Vec<AppEvent> = Vec::new();
     let mut events_b: Vec<AppEvent> = Vec::new();
 
+    let (dlci_a, dlci_b) = open_sessions(
+        &mut pair,
+        &mut a,
+        &mut b,
+        &mut pending_a,
+        &mut pending_b,
+        &mut events_a,
+        &mut events_b,
+    );
+    assert_eq!(dlci_a, 6);
+    assert_eq!(dlci_b, 6);
+    now = pair.now;
+
     let to_b: Vec<u8> = (0..400u16).map(|value| (value % 251) as u8).collect();
     let to_a: Vec<u8> = (0..300u16).map(|value| (value % 239) as u8).collect();
-    let mut dlci_a = None;
-    let mut dlci_b = None;
-    let mut sent_to_b = false;
+
+    a.send(dlci_a, &to_b).unwrap();
     let mut sent_to_a = false;
 
     for _ in 0..1000 {
-        pair.now = now;
-        service_actions(&mut a, &mut pair.a, now, &mut pending_a);
-        service_actions(&mut b, &mut pair.b, now, &mut pending_b);
+        tick(
+            &mut pair,
+            &mut a,
+            &mut b,
+            &mut pending_a,
+            &mut pending_b,
+            &mut events_a,
+            &mut events_b,
+            now,
+        );
 
-        let before_a = events_a.len();
-        service_core_events(&mut pair.a, &mut a, now, &mut events_a);
-        let before_b = events_b.len();
-        service_core_events(&mut pair.b, &mut b, now, &mut events_b);
-        accept_incoming(&mut b, &events_b[before_b..], now);
-        let _ = before_a;
-
-        for event in &events_a {
-            if let AppEvent::Opened(dlci) = event {
-                dlci_a = Some(*dlci);
-            }
-        }
-        for event in &events_b {
-            if let AppEvent::Opened(dlci) = event {
-                dlci_b = Some(*dlci);
-            }
+        if !sent_to_a && received_bytes(&events_b).len() >= to_b.len() {
+            b.send(dlci_b, &to_a).unwrap();
+            sent_to_a = true;
         }
 
-        pair.pump();
-        a.handle_timeout(now);
-        b.handle_timeout(now);
-
-        if let (Some(dlci), false) = (dlci_a, sent_to_b) {
-            if dlci_b.is_some() {
-                a.send(dlci, &to_b).unwrap();
-                sent_to_b = true;
-            }
-        }
-
-        if sent_to_b && !sent_to_a && received_bytes(&events_b).len() >= to_b.len() {
-            if let Some(dlci) = dlci_b {
-                b.send(dlci, &to_a).unwrap();
-                sent_to_a = true;
-            }
-        }
-
-        if sent_to_a
-            && received_bytes(&events_a).len() >= to_a.len()
-            && events_a
-                .iter()
-                .any(|event| matches!(event, AppEvent::Opened(_)))
-            && events_b
-                .iter()
-                .any(|event| matches!(event, AppEvent::Opened(_)))
-        {
+        if sent_to_a && received_bytes(&events_a).len() >= to_a.len() {
             break;
         }
 
         now = now.wrapping_add(Duration::from_micros(1_000));
     }
-
-    let dlci_a = dlci_a.expect("A must open its DLC");
-    let dlci_b = dlci_b.expect("B must open its DLC");
-    assert_eq!(dlci_a, 6);
-    assert_eq!(dlci_b, 6);
 
     assert_eq!(received_bytes(&events_b), to_b);
     assert_eq!(received_bytes(&events_a), to_a);
@@ -293,20 +265,28 @@ fn two_stacks_open_exchange_credit_controlled_data_and_close() {
         "A must report the credits granted by B's PN response"
     );
 
+    let max_allowed = usize::from(acl_mtu).min(usize::from(peer_l2cap_mtu) + 4);
+    assert!(pair.max_outgoing_a > 0, "A sent no ACL data");
+    assert!(
+        pair.max_outgoing_a <= max_allowed,
+        "A emitted a {} octet ACL fragment; the link allows at most {max_allowed}",
+        pair.max_outgoing_a
+    );
+
     a.handle_timeout(now);
     a.close(dlci_a).unwrap();
 
     for _ in 0..200 {
-        pair.now = now;
-        service_actions(&mut a, &mut pair.a, now, &mut pending_a);
-        service_actions(&mut b, &mut pair.b, now, &mut pending_b);
-        service_core_events(&mut pair.a, &mut a, now, &mut events_a);
-        let before_b = events_b.len();
-        service_core_events(&mut pair.b, &mut b, now, &mut events_b);
-        accept_incoming(&mut b, &events_b[before_b..], now);
-        pair.pump();
-        a.handle_timeout(now);
-        b.handle_timeout(now);
+        tick(
+            &mut pair,
+            &mut a,
+            &mut b,
+            &mut pending_a,
+            &mut pending_b,
+            &mut events_a,
+            &mut events_b,
+            now,
+        );
 
         if events_a
             .iter()
@@ -332,16 +312,16 @@ fn two_stacks_open_exchange_credit_controlled_data_and_close() {
     a.disconnect(now).unwrap();
 
     for _ in 0..200 {
-        pair.now = now;
-        service_actions(&mut a, &mut pair.a, now, &mut pending_a);
-        service_actions(&mut b, &mut pair.b, now, &mut pending_b);
-        service_core_events(&mut pair.a, &mut a, now, &mut events_a);
-        let before_b = events_b.len();
-        service_core_events(&mut pair.b, &mut b, now, &mut events_b);
-        accept_incoming(&mut b, &events_b[before_b..], now);
-        pair.pump();
-        a.handle_timeout(now);
-        b.handle_timeout(now);
+        tick(
+            &mut pair,
+            &mut a,
+            &mut b,
+            &mut pending_a,
+            &mut pending_b,
+            &mut events_a,
+            &mut events_b,
+            now,
+        );
 
         if events_a
             .iter()
@@ -367,6 +347,66 @@ fn two_stacks_open_exchange_credit_controlled_data_and_close() {
             .any(|event| matches!(event, AppEvent::Closed(0, _))),
         "B must observe the multiplexer close"
     );
+}
+
+/// Advances both sessions and the simulated link by one tick.
+#[allow(clippy::too_many_arguments)]
+fn tick(
+    pair: &mut Pair,
+    a: &mut Session,
+    b: &mut Session,
+    pending_a: &mut PendingL2cap,
+    pending_b: &mut PendingL2cap,
+    events_a: &mut Vec<AppEvent>,
+    events_b: &mut Vec<AppEvent>,
+    now: Instant,
+) {
+    pair.now = now;
+    service_actions(a, &mut pair.a, now, pending_a);
+    service_actions(b, &mut pair.b, now, pending_b);
+
+    let before_b = events_b.len();
+    service_core_events(&mut pair.a, a, now, events_a);
+    service_core_events(&mut pair.b, b, now, events_b);
+    accept_incoming(b, &events_b[before_b..], now);
+
+    pair.pump();
+    a.handle_timeout(now);
+    b.handle_timeout(now);
+}
+
+/// Runs both multiplexers until each side has opened its DLC.
+fn open_sessions(
+    pair: &mut Pair,
+    a: &mut Session,
+    b: &mut Session,
+    pending_a: &mut PendingL2cap,
+    pending_b: &mut PendingL2cap,
+    events_a: &mut Vec<AppEvent>,
+    events_b: &mut Vec<AppEvent>,
+) -> (u8, u8) {
+    let mut now = pair.now;
+
+    for _ in 0..1000 {
+        tick(pair, a, b, pending_a, pending_b, events_a, events_b, now);
+
+        let dlci_a = opened_dlci(events_a);
+        let dlci_b = opened_dlci(events_b);
+        if let (Some(dlci_a), Some(dlci_b)) = (dlci_a, dlci_b) {
+            return (dlci_a, dlci_b);
+        }
+
+        now = now.wrapping_add(Duration::from_micros(1_000));
+    }
+
+    panic!("the RFCOMM sessions did not open their DLCs");
+}
+
+fn opened_dlci(events: &[AppEvent]) -> Option<u8> {
+    events.iter().find_map(|event| match event {
+        AppEvent::Opened(dlci) => Some(*dlci),
+        _ => None,
+    })
 }
 
 #[test]

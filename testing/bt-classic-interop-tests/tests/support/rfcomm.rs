@@ -14,15 +14,14 @@ use std::os::unix::net::UnixStream;
 use std::time::{Duration as StdDuration, Instant as StdInstant};
 
 use bt_classic_core::{
-    ChannelId, ConnHandle, DefaultStack, Duration, Event as CoreEvent, Instant, PsmPolicy,
-    ScanEnable, StackConfig,
+    ConnHandle, DefaultStack, Duration, Event as CoreEvent, Instant, PsmPolicy, ScanEnable,
+    StackConfig,
 };
-use bt_classic_rfcomm::{
-    Error as RfcommError, PSM, RfcommAction, RfcommConfig, RfcommEvent, RfcommInput, RfcommSession,
-};
+use bt_classic_rfcomm::{Error as RfcommError, PSM, RfcommConfig, RfcommEvent, RfcommSession};
+use bt_classic_tests::support::{record::CoreRecord, rfcomm as shared_rfcomm};
 
 use super::interop::{
-    Clock, HciLink, PEER_ADDR, Peer, PeerOptions, PeerOutcome, PeerRole, PeerScenario,
+    Clock, HciLink, PEER_ADDR, Peer, PeerOptions, PeerOutcome, PeerRole, PeerScenario, PeerTuning,
 };
 
 /// The RFCOMM server channel every peer listens on or connects to.
@@ -79,6 +78,27 @@ pub struct RfcommHarness {
 impl RfcommHarness {
     /// Spawns a peer, brings up the HCI link, and reaches `ChannelOpened`.
     pub fn start(role: PeerRole, scenario: PeerScenario) -> Result<Self, String> {
+        Self::start_with_acl_mtu(role, scenario, None)
+    }
+
+    /// Spawns a peer with a controller ACL MTU limit, brings up the HCI link,
+    /// and reaches `ChannelOpened`.
+    pub fn start_with_acl_mtu(
+        role: PeerRole,
+        scenario: PeerScenario,
+        acl_mtu: Option<u16>,
+    ) -> Result<Self, String> {
+        Self::start_with_tuning(role, scenario, acl_mtu, PeerTuning::default())
+    }
+
+    /// Spawns a peer with controller and implementation configuration, brings
+    /// up the HCI link, and reaches `ChannelOpened`.
+    pub fn start_with_tuning(
+        role: PeerRole,
+        scenario: PeerScenario,
+        acl_mtu: Option<u16>,
+        tuning: PeerTuning,
+    ) -> Result<Self, String> {
         assert!(
             matches!(role, PeerRole::RfcommServer | PeerRole::RfcommClient),
             "RFCOMM harness needs an RFCOMM peer role"
@@ -92,6 +112,8 @@ impl RfcommHarness {
             packets: CHUNKS,
             duration: StdDuration::from_secs(30),
             wideband: false,
+            acl_mtu,
+            tuning,
         })
         .map_err(|error| format!("spawn peer: {error}"))?;
         peer.wait_ready(StdDuration::from_secs(20))?;
@@ -316,10 +338,12 @@ impl RfcommHarness {
                 }
                 _ => {}
             }
-            if let Some(input) = rfcomm_input(event) {
-                session
-                    .handle_core_event(now, input)
-                    .map_err(|error| format!("session rejected a core event: {error:?}"))?;
+            if let Some(record) = CoreRecord::from_core(event) {
+                if let Some(input) = shared_rfcomm::input(&record) {
+                    session
+                        .handle_core_event(now, input)
+                        .map_err(|error| format!("session rejected a core event: {error:?}"))?;
+                }
             }
             Ok(())
         })?;
@@ -433,95 +457,9 @@ fn wait_initialized(link: &mut HciLink, clock: &Clock) -> Result<(), String> {
 
 fn apply_actions(link: &mut HciLink, session: &mut Session, now: Instant) -> Result<(), String> {
     while let Some(action) = session.poll_action() {
-        match action {
-            RfcommAction::L2capConnect {
-                handle,
-                psm,
-                params,
-            } => match link
-                .stack
-                .l2cap_connect_with_params(now, handle, psm, params)
-            {
-                Ok(_) | Err(bt_classic_core::Error::NotFound) => {}
-                Err(bt_classic_core::Error::WouldBlock) => {
-                    link.pending_connects.push((handle, psm, params));
-                }
-                Err(error) => return Err(format!("outbound L2CAP connect failed: {error:?}")),
-            },
-            RfcommAction::L2capAccept { cid, params } => {
-                match link.stack.l2cap_accept_with_params(cid, params) {
-                    Ok(()) | Err(bt_classic_core::Error::NotFound) => {}
-                    Err(error) => return Err(format!("inbound L2CAP accept failed: {error:?}")),
-                }
-            }
-            RfcommAction::L2capReject { cid, result } => {
-                let _ = link.stack.l2cap_reject(cid, result);
-            }
-            RfcommAction::L2capSend { cid, data } => {
-                send_or_defer(link, cid, data)?;
-            }
-            RfcommAction::L2capDisconnect { cid } => match link.stack.l2cap_disconnect(cid) {
-                Ok(()) | Err(bt_classic_core::Error::NotFound) => {}
-                Err(bt_classic_core::Error::WouldBlock) => {
-                    link.pending_disconnects.push(cid);
-                }
-                Err(error) => {
-                    return Err(format!("L2CAP disconnect failed: {error:?}"));
-                }
-            },
-        }
+        shared_rfcomm::apply_action(&mut link.stack, now, action, &mut link.pending)?;
     }
     Ok(())
-}
-
-fn send_or_defer(link: &mut HciLink, cid: ChannelId, data: &[u8]) -> Result<(), String> {
-    match link.stack.l2cap_send(cid, data) {
-        Ok(()) | Err(bt_classic_core::Error::NotFound) => Ok(()),
-        Err(bt_classic_core::Error::WouldBlock) => {
-            link.pending_sends.push((cid, data.to_vec()));
-            Ok(())
-        }
-        Err(error) => Err(format!("L2CAP send failed: {error:?}")),
-    }
-}
-
-fn rfcomm_input<'a>(event: CoreEvent<'a>) -> Option<RfcommInput<'a>> {
-    match event {
-        CoreEvent::Connected { handle, .. } => Some(RfcommInput::Connected { handle }),
-        CoreEvent::Disconnected { handle, reason, .. } => {
-            Some(RfcommInput::Disconnected { handle, reason })
-        }
-        CoreEvent::L2capChannelRequest { handle, cid, psm } => {
-            Some(RfcommInput::L2capChannelRequest { handle, cid, psm })
-        }
-        CoreEvent::L2capChannelOpened {
-            handle,
-            cid,
-            psm,
-            mtu,
-            direction,
-        } => Some(RfcommInput::L2capChannelOpened {
-            handle,
-            cid,
-            psm,
-            mtu,
-            direction,
-        }),
-        CoreEvent::L2capData { handle, cid, data } => {
-            Some(RfcommInput::L2capData { handle, cid, data })
-        }
-        CoreEvent::L2capChannelClosed {
-            handle,
-            cid,
-            reason,
-        } => Some(RfcommInput::L2capChannelClosed {
-            handle,
-            cid,
-            reason,
-        }),
-        CoreEvent::L2capTxReady { cid } => Some(RfcommInput::L2capTxReady { cid }),
-        _ => None,
-    }
 }
 
 /// Runs the Rust client against a peer RFCOMM server.
@@ -546,6 +484,25 @@ pub fn server_exchanges_data_with_a_peer_client() -> Result<(), String> {
     harness.exchange(dlci)?;
     // As in the client direction, our side closes the DLC and multiplexer so
     // both roles exercise the outbound teardown against the live peer.
+    harness.close_dlc(dlci)?;
+    harness.disconnect()?;
+    let outcome = harness.finish()?;
+    assert_peer_exchange(&outcome)
+}
+
+/// Our RFCOMM client exchanges data with a peer whose L2CAP receive MTU is
+/// smaller than our RFCOMM frame size, forcing our session to shrink frames.
+pub fn client_exchanges_data_with_a_small_peer_l2cap_mtu() -> Result<(), String> {
+    let mut harness = RfcommHarness::start_with_tuning(
+        PeerRole::RfcommServer,
+        PeerScenario::RfcommExchange,
+        None,
+        PeerTuning::default().rfcomm_l2cap_mtu(96),
+    )?;
+    let dlci = harness
+        .opened_dlci()
+        .ok_or_else(|| "the peer server did not open a DLC".to_string())?;
+    harness.exchange(dlci)?;
     harness.close_dlc(dlci)?;
     harness.disconnect()?;
     let outcome = harness.finish()?;

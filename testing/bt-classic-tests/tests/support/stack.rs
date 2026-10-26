@@ -103,6 +103,21 @@ pub fn pump(
     cb: &FakeController,
     now: Instant,
 ) {
+    let mut max_from_a = 0;
+    let mut max_from_b = 0;
+    pump_recording(a, ca, b, cb, now, &mut max_from_a, &mut max_from_b);
+}
+
+/// Like [`pump`], but records the largest ACL fragment each side emits.
+fn pump_recording(
+    a: &mut DefaultStack,
+    ca: &FakeController,
+    b: &mut DefaultStack,
+    cb: &FakeController,
+    now: Instant,
+    max_from_a: &mut usize,
+    max_from_b: &mut usize,
+) {
     let mut buffer = [0u8; 1024];
 
     for _ in 0..4096 {
@@ -112,6 +127,7 @@ pub fn pump(
             let handle = tx.handle;
             let pb = tx.pb;
             let data = tx.data.to_vec();
+            *max_from_a = (*max_from_a).max(data.len());
 
             b.handle_acl_data(now, handle, pb, &data).unwrap();
             ca.completed_packets(a, now, handle, 1);
@@ -122,6 +138,7 @@ pub fn pump(
             let handle = tx.handle;
             let pb = tx.pb;
             let data = tx.data.to_vec();
+            *max_from_b = (*max_from_b).max(data.len());
 
             a.handle_acl_data(now, handle, pb, &data).unwrap();
             cb.completed_packets(b, now, handle, 1);
@@ -173,6 +190,12 @@ pub struct Pair {
     pub cb: FakeController,
     pub handle: ConnHandle,
     pub now: Instant,
+    /// The largest ACL fragment `a` emitted during [`Pair::pump`] or
+    /// [`Pair::poll_pdu`].
+    pub max_outgoing_a: usize,
+    /// The largest ACL fragment `b` emitted during [`Pair::pump`] or
+    /// [`Pair::poll_pdu`].
+    pub max_outgoing_b: usize,
 }
 
 impl Pair {
@@ -201,11 +224,21 @@ impl Pair {
             cb,
             handle,
             now,
+            max_outgoing_a: 0,
+            max_outgoing_b: 0,
         }
     }
 
     pub fn pump(&mut self) {
-        pump(&mut self.a, &self.ca, &mut self.b, &self.cb, self.now);
+        pump_recording(
+            &mut self.a,
+            &self.ca,
+            &mut self.b,
+            &self.cb,
+            self.now,
+            &mut self.max_outgoing_a,
+            &mut self.max_outgoing_b,
+        );
     }
 
     /// Polls one complete ACL PDU from one stack and releases its controller
@@ -215,12 +248,14 @@ impl Pair {
         if from_a {
             let tx = self.a.poll_acl(&mut buffer)?;
             let result = (tx.handle, tx.pb, tx.data.to_vec());
+            self.max_outgoing_a = self.max_outgoing_a.max(result.2.len());
             self.ca
                 .completed_packets(&mut self.a, self.now, result.0, 1);
             Some(result)
         } else {
             let tx = self.b.poll_acl(&mut buffer)?;
             let result = (tx.handle, tx.pb, tx.data.to_vec());
+            self.max_outgoing_b = self.max_outgoing_b.max(result.2.len());
             self.cb
                 .completed_packets(&mut self.b, self.now, result.0, 1);
             Some(result)

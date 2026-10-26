@@ -26,8 +26,7 @@
 use std::time::{Duration as StdDuration, Instant as StdInstant};
 
 use bt_classic_a2dp::avdtp::{
-    self, Action as AvdtpAction, Input as AvdtpInput, MediaType, SepType, Session, SessionConfig,
-    StreamState,
+    self, Action as AvdtpAction, MediaType, SepType, Session, SessionConfig, StreamState,
 };
 use bt_classic_a2dp::{
     A2dpEvent, A2dpInput, A2dpSink, A2dpSource, SinkConfig, SinkState, SourceConfig, SourceState,
@@ -40,6 +39,7 @@ use bt_classic_sbc::{
     AllocationMethod, BitpoolPolicy, Blocks, Capabilities, ChannelMode, Config as SbcConfig,
     Preferences, SamplingFrequency, Subbands,
 };
+use bt_classic_tests::support::{avdtp as shared_avdtp, record::CoreRecord};
 
 use super::a2dp::{
     InteropSession, PACKETS, SessionOptions, SourceHarness, event_count, fill_pcm,
@@ -47,8 +47,8 @@ use super::a2dp::{
     send_media, wait_sink_streaming, wait_source_state, wait_source_streaming,
 };
 use super::interop::{
-    Clock, HciLink, PEER_ADDR, Peer, PeerOutcome, PeerRole, PeerScenario, connect_encrypted,
-    secure_link,
+    Clock, HciLink, PEER_ADDR, Peer, PeerOutcome, PeerRole, PeerScenario, PeerTuning,
+    connect_encrypted, secure_link,
 };
 
 // ---------------------------------------------------------------------------
@@ -2577,97 +2577,19 @@ fn default_reconfigure_sink_config() -> SinkConfig {
 
 /// Forwards one core event to an AVDTP session.
 fn forward_avdtp(session: &mut Session, now: Instant, event: CoreEvent<'_>) -> Result<(), String> {
-    let result = match event {
-        CoreEvent::L2capChannelRequest { handle, cid, psm } => {
-            session.handle_core_event(now, AvdtpInput::L2capChannelRequest { handle, cid, psm })
+    if let Some(record) = CoreRecord::from_core(event) {
+        if let Some(input) = shared_avdtp::input(&record) {
+            session
+                .handle_core_event(now, input)
+                .map_err(|error| format!("AVDTP session rejected a core event: {error:?}"))?;
         }
-        CoreEvent::L2capChannelOpened {
-            handle,
-            cid,
-            psm,
-            mtu,
-            ..
-        } => session.handle_core_event(
-            now,
-            AvdtpInput::L2capChannelOpened {
-                handle,
-                cid,
-                psm,
-                mtu,
-            },
-        ),
-        CoreEvent::L2capData { handle, cid, data } => {
-            session.handle_core_event(now, AvdtpInput::L2capData { handle, cid, data })
-        }
-        CoreEvent::L2capChannelClosed {
-            handle,
-            cid,
-            reason,
-        } => session.handle_core_event(
-            now,
-            AvdtpInput::L2capChannelClosed {
-                handle,
-                cid,
-                reason,
-            },
-        ),
-        CoreEvent::L2capTxReady { cid } => {
-            session.handle_core_event(now, AvdtpInput::L2capTxReady { cid })
-        }
-        CoreEvent::SecurityRequired {
-            handle,
-            requirements,
-            ..
-        } => session.handle_core_event(
-            now,
-            AvdtpInput::SecurityRequired {
-                handle,
-                requirements,
-            },
-        ),
-        CoreEvent::Disconnected { handle, reason, .. } => {
-            session.handle_core_event(now, AvdtpInput::Disconnected { handle, reason })
-        }
-        _ => Ok(()),
-    };
-    result.map_err(|error| format!("AVDTP session rejected a core event: {error:?}"))
+    }
+    Ok(())
 }
 
 /// Applies one AVDTP action to the core stack.
 fn apply_avdtp(link: &mut HciLink, now: Instant, action: AvdtpAction<'_>) -> Result<(), String> {
-    match action {
-        AvdtpAction::L2capConnect {
-            handle,
-            psm,
-            params,
-        } => match link
-            .stack
-            .l2cap_connect_with_params(now, handle, psm, params)
-        {
-            Ok(_) => {}
-            Err(Error::WouldBlock) => link.pending_connects.push((handle, psm, params)),
-            Err(error) => return Err(format!("AVDTP L2CAP connect failed: {error:?}")),
-        },
-        AvdtpAction::L2capAccept { cid, params } => {
-            link.stack
-                .l2cap_accept_with_params(cid, params)
-                .map_err(|error| format!("AVDTP L2CAP accept failed: {error:?}"))?;
-        }
-        AvdtpAction::L2capReject { cid, result } => {
-            link.stack
-                .l2cap_reject(cid, result)
-                .map_err(|error| format!("AVDTP L2CAP reject failed: {error:?}"))?;
-        }
-        AvdtpAction::L2capSend { cid, data } => match link.stack.l2cap_send(cid, data) {
-            Ok(()) => {}
-            Err(Error::WouldBlock) => link.pending_sends.push((cid, data.to_vec())),
-            Err(error) => return Err(format!("AVDTP L2CAP send failed: {error:?}")),
-        },
-        AvdtpAction::L2capDisconnect { cid } => {
-            let _ = link.stack.l2cap_disconnect(cid);
-        }
-    }
-    Ok(())
+    shared_avdtp::apply_action(&mut link.stack, now, action, &mut link.pending)
 }
 
 fn pump_avdtp(link: &mut HciLink, session: &mut Session, clock: &Clock) -> Result<(), String> {
@@ -2722,6 +2644,10 @@ const ERTM_TX_WINDOW: u8 = 8;
 const ERTM_PACKETS: u32 = 24;
 
 fn ertm_channel_params() -> L2capChannelParams {
+    ertm_channel_params_with_mps(ERTM_MPS)
+}
+
+fn ertm_channel_params_with_mps(mps: u16) -> L2capChannelParams {
     L2capChannelParams::enhanced_retransmission(
         672,
         ErtmParams {
@@ -2729,7 +2655,7 @@ fn ertm_channel_params() -> L2capChannelParams {
             max_transmit: 3,
             retransmission_timeout: 200,
             monitor_timeout: 12_000,
-            mps: ERTM_MPS,
+            mps,
             fcs: true,
         },
     )
@@ -2816,6 +2742,16 @@ fn open_ertm_channel(
     timeout: StdDuration,
     events: &mut Vec<ErtmEvent>,
 ) -> Result<(ConnHandle, ChannelId), String> {
+    open_ertm_channel_with_params(link, clock, timeout, events, ertm_channel_params())
+}
+
+fn open_ertm_channel_with_params(
+    link: &mut HciLink,
+    clock: &Clock,
+    timeout: StdDuration,
+    events: &mut Vec<ErtmEvent>,
+    params: L2capChannelParams,
+) -> Result<(ConnHandle, ChannelId), String> {
     let start = StdInstant::now();
     link.stack
         .connect(clock.now(), PEER_ADDR)
@@ -2836,12 +2772,10 @@ fn open_ertm_channel(
 
     let start = StdInstant::now();
     let cid = loop {
-        match link.stack.l2cap_connect_with_params(
-            clock.now(),
-            handle,
-            ERTM_PSM,
-            ertm_channel_params(),
-        ) {
+        match link
+            .stack
+            .l2cap_connect_with_params(clock.now(), handle, ERTM_PSM, params)
+        {
             Ok(cid) => break cid,
             Err(Error::WouldBlock) => {
                 service_ertm(link, clock, events)?;
@@ -2987,16 +2921,21 @@ fn close_ertm_channel(
 /// channel. The returned event buffer preserves SDUs that arrived while the
 /// channel was completing configuration.
 fn start_ertm_peer<B: Backend>() -> (Peer, HciLink, Clock, ChannelId, Vec<ErtmEvent>) {
-    let InteropSession {
-        peer,
-        mut link,
-        clock,
-    } = B::start(
+    start_ertm_peer_with::<B>(
         SessionOptions::new(PeerRole::Ertm, PeerScenario::Stream)
             .packets(ERTM_PACKETS)
             .duration(StdDuration::from_secs(40)),
     )
-    .expect("start peer");
+}
+
+fn start_ertm_peer_with<B: Backend>(
+    options: SessionOptions,
+) -> (Peer, HciLink, Clock, ChannelId, Vec<ErtmEvent>) {
+    let InteropSession {
+        peer,
+        mut link,
+        clock,
+    } = B::start(options).expect("start peer");
     peer.signal_rust_ready().expect("signal rust ready");
 
     let mut events = Vec::new();
@@ -3138,6 +3077,97 @@ pub fn ertm_channel_retransmits<B: Backend>() {
         "the stack did not retransmit the dropped I-frame: {:?}",
         result.counters
     );
+    assert_eq!(
+        result.counters.fcs_errors, 0,
+        "the stack rejected ERTM frames: {:?}",
+        result.counters
+    );
+
+    close_ertm_channel(&mut link, &clock, cid, StdDuration::from_secs(10))
+        .expect("the ERTM channel should close");
+    let outcome = peer
+        .finish(StdDuration::from_secs(10))
+        .expect("peer should finish");
+    assert_ertm_outcome(&outcome);
+}
+
+// ---------------------------------------------------------------------------
+// Peer configuration canaries
+// ---------------------------------------------------------------------------
+//
+// The broader ACL fault matrix (loss, duplication, reordering, corruption,
+// truncation, and hard disconnects) is exercised in-process by
+// `bt-classic-tests`; these tests only vary what the independent peer
+// advertises.
+
+/// Our ERTM channel works when the peer advertises a smaller local MTU.
+pub fn ertm_channel_uses_a_small_peer_mtu<B: Backend>() {
+    let (mut peer, mut link, clock, cid, mut events) = start_ertm_peer_with::<B>(
+        SessionOptions::new(PeerRole::Ertm, PeerScenario::Stream)
+            .packets(ERTM_PACKETS)
+            .duration(StdDuration::from_secs(40))
+            .tuning(PeerTuning::default().ertm_mtu(500)),
+    );
+
+    let info = link
+        .stack
+        .l2cap_channel(cid)
+        .expect("the ERTM channel should still exist");
+    assert_eq!(
+        info.remote_mtu,
+        Some(500),
+        "the stack did not record the peer's MTU"
+    );
+
+    let result = exchange_ertm(
+        &mut link,
+        &clock,
+        cid,
+        StdDuration::from_secs(20),
+        &mut events,
+    )
+    .expect("the ERTM exchange should work with the peer's smaller MTU");
+    assert_eq!(
+        result.counters.fcs_errors, 0,
+        "the stack rejected ERTM frames: {:?}",
+        result.counters
+    );
+
+    close_ertm_channel(&mut link, &clock, cid, StdDuration::from_secs(10))
+        .expect("the ERTM channel should close");
+    let outcome = peer
+        .finish(StdDuration::from_secs(10))
+        .expect("peer should finish");
+    assert_ertm_outcome(&outcome);
+}
+
+/// Our ERTM channel interoperates with a peer that disables FCS.
+pub fn ertm_channel_survives_a_peer_without_fcs<B: Backend>() {
+    let (mut peer, mut link, clock, cid, mut events) = start_ertm_peer_with::<B>(
+        SessionOptions::new(PeerRole::Ertm, PeerScenario::Stream)
+            .packets(ERTM_PACKETS)
+            .duration(StdDuration::from_secs(40))
+            .tuning(PeerTuning::default().ertm_fcs(false)),
+    );
+
+    let info = link
+        .stack
+        .l2cap_channel(cid)
+        .expect("the ERTM channel should still exist");
+    let remote = info.remote_ertm.expect("the peer did not configure ERTM");
+    assert!(
+        !remote.fcs,
+        "the stack did not record the peer's FCS option"
+    );
+
+    let result = exchange_ertm(
+        &mut link,
+        &clock,
+        cid,
+        StdDuration::from_secs(20),
+        &mut events,
+    )
+    .expect("the ERTM exchange should work without peer FCS");
     assert_eq!(
         result.counters.fcs_errors, 0,
         "the stack rejected ERTM frames: {:?}",
