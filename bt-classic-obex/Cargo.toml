@@ -1,0 +1,22 @@
+[package]
+name = "bt-classic-obex"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Sans-IO OBEX/GOEP and BIP Image Pull for Bluetooth Classic"
+license = "MIT OR Apache-2.0"
+keywords = ["bluetooth", "obex", "goep", "bip", "no-std"]
+categories = ["embedded", "network-programming", "no-std"]
+
+[dependencies]
+bt-classic-core = { path = "../bt-classic-core" }
+heapless = "0.9"
+defmt = { version = "1", optional = true }
+
+[features]
+default = []
+defmt = ["dep:defmt", "bt-classic-core/defmt"]
+std = []
+
+[lints.rust]
+unsafe_code = "deny"

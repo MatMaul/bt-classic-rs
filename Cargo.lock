@@ -63,6 +63,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "bt-classic-obex"
+version = "0.1.0"
+dependencies = [
+ "bt-classic-core",
+ "defmt",
+ "heapless",
+]
+
+[[package]]
 name = "bt-classic-rfcomm"
 version = "0.1.0"
 dependencies = [
@@ -92,6 +101,7 @@ dependencies = [
  "bt-classic-avrcp",
  "bt-classic-core",
  "bt-classic-hfp",
+ "bt-classic-obex",
  "bt-classic-rfcomm",
  "bt-classic-sbc",
  "bt-classic-test-vectors",

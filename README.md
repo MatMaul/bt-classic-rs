@@ -3,7 +3,7 @@
 A `no_std`, allocation-free-by-default, sans-IO host protocol core for Bluetooth
 Classic (BR/EDR).
 
-The workspace currently contains eight crates:
+The workspace currently contains ten crates:
 
 - [`bt-classic-core`](bt-classic-core/) — the protocol core.
 - [`bt-classic-a2dp`](bt-classic-a2dp/) — the sans-IO A2DP profile crate:
@@ -28,6 +28,11 @@ The workspace currently contains eight crates:
   reassembly, the AV/C codec, control and browsing PDUs through AVRCP 1.5,
   absolute volume, notifications, automatic target responses, and
   controller/target SDP records.
+- [`bt-classic-obex`](bt-classic-obex/) — the sans-IO OBEX/GOEP session and
+  BIP Image Pull client/server used by AVRCP 1.6 cover art: header and packet
+  codecs, CONNECT/DISCONNECT/GET/PUT/ABORT/SETPATH, single-response mode,
+  chunked object transfer, image-properties parsing, and BIP/Imaging
+  Responder SDP records.
 - [`bt-classic-tests`](testing/bt-classic-tests/) — simulated integration tests and the
   scripted fake HCI controller. This crate is not published.
 - [`bt-classic-interop-tests`](testing/bt-classic-interop-tests/) — live
@@ -39,7 +44,6 @@ The workspace currently contains eight crates:
 
 Planned profile crates:
 
-- `bt-classic-obex` — OBEX/GOEP and BIP Image Pull for cover art.
 - `bt-classic-hid` — HID Profile (HIDP) host/device over L2CAP.
 
 See [`PLAN.md`](PLAN.md) for the architecture and roadmap, and
@@ -174,6 +178,10 @@ Implemented:
   feature and indicator negotiation, call control, volume, CVSD and mSBC codec
   negotiation with `bt-classic-sbc` H2 framing/concealment, security gating,
   bounded 8-bit/16-bit PCM rings, SCO/eSCO routing, and HFP SDP record macros.
+- **OBEX/BIP** — OBEX/GOEP sessions, CONNECT/DISCONNECT/GET/PUT/ABORT/SETPATH,
+  the BIP Image Pull client/server, image properties, chunked transfers,
+  single-response mode, and BIP Imaging Responder SDP records. AVRCP 1.6
+  cover-art wiring in the AVRCP facade is still pending.
 - **Testing** — fake HCI controller, two-stack simulation, an independent
   golden-vector corpus, and live A2DP, RFCOMM, HSP, HFP, and AVRCP
   interoperability against Bumble, BTstack, and Zephyr (Zephyr has no AVRCP
@@ -181,7 +189,8 @@ Implemented:
 
 Planned:
 
-- AVRCP 1.6 cover art over OBEX/BIP.
+- AVRCP 1.6 cover-art events in the AVRCP facade (the OBEX/BIP transport is
+  implemented).
 - HID host/device (keyboards, mice, gamepads, and other HIDP devices).
 - Dynamic SDP record registration (static multi-profile composition is
   implemented).
@@ -189,8 +198,8 @@ Planned:
 Still outside the roadmap after those land:
 
 - SPP (a thin serial-port facade over RFCOMM), PAN/BNEP, and DUN.
-- OBEX profiles such as OPP, FTP, PBAP, MAP, and SYNC. The OBEX layer is in
-  scope for AVRCP cover art, but their profile facades are not.
+- OBEX profiles such as OPP, FTP, PBAP, MAP, and SYNC. The generic OBEX
+  layer is implemented for AVRCP cover art, but their profile facades are not.
 - SAP (SIM Access Profile) and Device ID/PnP records.
 - Optional A2DP codecs beyond SBC (AAC, aptX, LDAC).
 - GATT over BR/EDR (ATT fixed-channel support).
@@ -205,6 +214,7 @@ cargo test --workspace --all-features
 cargo test -p bt-classic-test-vectors
 cargo test -p bt-classic-tests --test golden_hci --test golden_eir
 cargo test -p bt-classic-tests --test profile_infrastructure
+cargo test -p bt-classic-tests --test stack_obex
 cargo test -p bt-classic-tests --test stack_sco
 cargo test -p bt-classic-tests --test golden_rfcomm --test stack_rfcomm
 cargo test -p bt-classic-tests --test stack_hsp
@@ -215,6 +225,7 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo build -p bt-classic-core --target riscv32imac-unknown-none-elf --no-default-features
 cargo build -p bt-classic-rfcomm --target riscv32imac-unknown-none-elf --no-default-features
 cargo build -p bt-classic-hfp --target riscv32imac-unknown-none-elf --no-default-features
+cargo build -p bt-classic-obex --target riscv32imac-unknown-none-elf --no-default-features
 ```
 
 Live interoperability tests are ignored by default and live in the

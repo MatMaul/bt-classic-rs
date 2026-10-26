@@ -22,10 +22,12 @@ Library crates:
 - `bt-classic-avrcp` — AVCTP framing and transactions, the AV/C codec, AVRCP
   control and browsing PDUs through 1.5, `AvrcpController`/`AvrcpTarget`
   facades, and AVRCP SDP records.
+- `bt-classic-obex` — OBEX/GOEP sessions, header and packet codecs, SRM/SRMP,
+  BIP Image Pull client/server helpers, image-properties parsing, and BIP
+  Imaging Responder SDP records.
 
 Planned profile crates:
 
-- `bt-classic-obex` — OBEX/GOEP and BIP Image Pull for AVRCP cover art.
 - `bt-classic-hid` — HID Profile (HIDP) host/device over L2CAP.
 
 Test-only crates:
@@ -107,6 +109,15 @@ Implemented:
   interoperability covers both roles against Bumble, BTstack, and Zephyr on
   CVSD and on mSBC negotiation-only sessions; Bumble also exchanges CVSD PCM
   over the virtual SCO link.
+- OBEX/GOEP and BIP Image Pull: the `bt-classic-obex` crate provides the OBEX
+  header and packet codecs, `ObexSession` over L2CAP with SDP discovery or a
+  known PSM, CONNECT/DISCONNECT/GET/PUT/ABORT/SETPATH, SRM/SRMP negotiation,
+  bounded body streaming, BIP Image Pull `BipClient`/`BipServer` helpers,
+  image-properties parsing, and BIP Imaging Responder SDP records. Simulated
+  two-stack tests cover SDP discovery, direct-PSM connect, image properties,
+  SRM and non-SRM chunked images, thumbnails, malformed input, security
+  gating, and teardown. AVRCP 1.6 cover-art actions/events in the AVRCP facade
+  are not wired yet.
 - AVRCP (M6.1): AVCTP over L2CAP PSMs `0x0017` and `0x001B` with transaction
   labels, single/start/continue/end packets, fragmentation, reassembly, and
   transaction timeouts; the AV/C ctype/address/opcode codec; capabilities,
@@ -122,7 +133,9 @@ Implemented:
 
 Not implemented yet:
 
-- AVRCP 1.6 cover art over OBEX/BIP (M6.2), and live AVRCP browsing interop.
+- AVRCP 1.6 cover-art facade wiring and live cover-art BIP interop (M6.2); the
+  OBEX/GOEP and BIP Image Pull transport itself is implemented in
+  `bt-classic-obex`.
 - HIDP host/device (keyboards, mice, gamepads, and other HID devices).
 - Dynamic SDP record registration (static multi-profile composition is
   implemented).
@@ -177,6 +190,15 @@ Profiles:
 - `bt-classic-avrcp/src/session.rs` — the shared control/browsing engines,
   transaction and notification tables, and automatic target responses.
 - `bt-classic-avrcp/src/controller.rs`, `target.rs` — profile facades.
+- `bt-classic-obex/src/header.rs` — OBEX header identifiers, parsing, writing,
+  and bounded values.
+- `bt-classic-obex/src/packet.rs` — operations, response codes, and packet
+  framing.
+- `bt-classic-obex/src/session.rs` — the `ObexSession` L2CAP/SDP state machine,
+  SRM/SRMP handling, and bounded body streaming.
+- `bt-classic-obex/src/bip.rs` — BIP Image Pull client/server helpers, image
+  handles, object types, and image-properties parsing.
+- `bt-classic-obex/src/sdp.rs` — BIP Imaging Responder records and discovery.
 - `bt-classic-sbc/src/` — SBC codec, AVDTP capability handling, and `msbc.rs`
   for HFP wideband framing and concealment.
 
@@ -198,6 +220,9 @@ Tests:
 - `testing/bt-classic-tests/tests/stack_avrcp.rs` — two-stack AVRCP SDP discovery, both
   AVCTP channels, control commands, notifications, absolute volume, metadata,
   browsing, passthrough, timeouts, malformed input, and teardown.
+- `testing/bt-classic-tests/tests/stack_obex.rs` — two-stack BIP SDP discovery,
+  direct-PSM connect, image properties, SRM and non-SRM chunked images,
+  thumbnails, malformed input, security gating, and teardown.
 - `testing/bt-classic-tests/tests/profile_infrastructure.rs` — EIR builder vectors,
   profile UUID constants, record-handle ranges, and multi-profile SDP
   composition.
@@ -242,9 +267,12 @@ cargo test -p bt-classic-test-vectors
 cargo test -p bt-classic-tests --test golden_rfcomm --test stack_rfcomm
 cargo test -p bt-classic-tests --test stack_hsp --test stack_hfp
 cargo test -p bt-classic-tests --test stack_avrcp
+cargo test -p bt-classic-obex
+cargo test -p bt-classic-tests --test stack_obex
 cargo build -p bt-classic-core --target riscv32imac-unknown-none-elf --no-default-features
 cargo build -p bt-classic-hfp --target riscv32imac-unknown-none-elf --no-default-features
 cargo build -p bt-classic-avrcp --target riscv32imac-unknown-none-elf --no-default-features
+cargo build -p bt-classic-obex --target riscv32imac-unknown-none-elf --no-default-features
 ```
 
 Live interoperability is `#[ignore]`d and lives in the
@@ -392,6 +420,24 @@ BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/zephyr_peer.py" \
 - **AVRCP 1.6 cover art:** it is BIP Image Pull over OBEX/GOEP on a separate
   L2CAP channel discovered through SDP, not an AVCTP PDU. Plan for OBEX
   fragmentation/SRM, image handles, and bounded chunked image transfer.
+- **OBEX header encoding:** the two high bits of the header identifier select
+  UTF-16BE (2-octet length), byte sequence (2-octet length), one-octet value,
+  or four-octet value. The constants in `bt-classic-obex::header::id` are the
+  complete wire identifiers. Unicode strings include a trailing NUL; `Type`
+  is a NUL-terminated byte string.
+- **BIP image handles:** AVRCP 1.6 cover-art handles are seven-character ASCII
+  strings, not 16-octet binary values. They travel in the BIP `ImageHandle`
+  header (`0x30`, UTF-16BE) and the image descriptor uses `0x71`.
+- **OBEX SRM:** a client requests single-response mode with the `SRM` header;
+  a server confirms it in the first response and may then stream `Continue`
+  responses without further `GET` requests. Without SRM, the client sends a
+  bare `GET` after each `Continue`. Do not send multiple unconfirmed responses.
+- **OBEX packet boundary:** one L2CAP SDU carries one complete OBEX packet.
+  `ObexSession` returns `Malformed` for a declared length that does not match
+  the SDU; it never treats a trailing partial frame as valid.
+- **OBEX connection ID:** the server picks the OBEX `ConnectionId` from its
+  L2CAP channel identifier. Include it in every request and response after
+  `CONNECT`; clients accept peers that omit it.
 - **HID:** HIDP uses separate L2CAP control (`0x0011`) and interrupt (`0x0013`)
   channels. Keep boot and report protocol paths separate, and treat the report
   descriptor as application data with an optional bounded walker.
@@ -558,6 +604,10 @@ were removed once the work landed. In short:
 - The remaining A2DP interop items (pinned CI job, hermetic transcript replay,
   optional BlueZ peer, and A2DP parser fuzzing) are tracked under the
   interoperability milestone in `PLAN.md`.
+- M6.2 is partially landed: `bt-classic-obex` implements OBEX/GOEP and BIP
+  Image Pull with simulated two-stack coverage. The AVRCP facade does not yet
+  expose cover-art connection/request/data events, and live BIP interop has
+  not been exercised.
 
 When a milestone lands, update `PLAN.md`, this file's "Current state" and
 "Known pitfalls" sections, and `README.md` if the crate list or public usage

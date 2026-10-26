@@ -6,7 +6,7 @@
 
 **Primary crate:** `bt-classic-core`
 
-**Profile crates:** `bt-classic-a2dp` (implemented), `bt-classic-rfcomm` (implemented), `bt-classic-hfp` (HFP + HSP, implemented), `bt-classic-obex` (OBEX/GOEP + BIP, planned), `bt-classic-avrcp` (planned), and `bt-classic-hid` (planned).
+**Profile crates:** `bt-classic-a2dp` (implemented), `bt-classic-rfcomm` (implemented), `bt-classic-hfp` (HFP + HSP, implemented), `bt-classic-obex` (OBEX/GOEP + BIP, implemented), `bt-classic-avrcp` (implemented), and `bt-classic-hid` (planned).
 
 **Later adapter:** `bt-classic-embassy` (or similar), built on `bt-hci`.
 
@@ -14,7 +14,7 @@
 
 ### 0.1 Implemented baseline
 
-The repository is a Cargo workspace with `bt-classic-core`, `bt-classic-a2dp`, `bt-classic-sbc`, `bt-classic-rfcomm`, `bt-classic-hfp`, `bt-classic-avrcp`, `bt-classic-tests`, `bt-classic-interop-tests`, and `bt-classic-test-vectors`.
+The repository is a Cargo workspace with `bt-classic-core`, `bt-classic-a2dp`, `bt-classic-sbc`, `bt-classic-rfcomm`, `bt-classic-hfp`, `bt-classic-avrcp`, `bt-classic-obex`, `bt-classic-tests`, `bt-classic-interop-tests`, and `bt-classic-test-vectors`.
 
 Implemented in the core:
 
@@ -32,6 +32,7 @@ Implemented in the profiles:
 - `bt-classic-rfcomm`: TS 07.10 frame/MCC coding, the multiplexer and DLC state machines, parameter and port negotiation, modem status, credit-based flow control, bounded TX/RX buffers, timers, and RFCOMM SDP server-channel helpers.
 - `bt-classic-hfp`: HSP 1.2 Headset and Audio Gateway facades, the bounded AT engine (`AT+CKPD`, `AT+VGS`, `AT+VGM`, `RING`), HSP SDP records, link security gating, and 8 kHz PCM rings over SCO audio. The same crate implements HFP: Hands-Free unit and Audio Gateway facades, the SLC state machine, feature/indicator negotiation, call control, CVSD and mSBC codec negotiation, HFP SDP records, and bounded narrowband/wideband PCM rings over SCO/eSCO.
 - `bt-classic-avrcp`: AVCTP over L2CAP PSMs `0x0017` and `0x001B` with transaction labels, packet types, fragmentation, reassembly, and timeouts; the AV/C frame codec; AVRCP control PDUs (capabilities, player application settings, element attributes, play status, notifications, absolute volume, addressed player) and browsing PDUs; `AvrcpController`/`AvrcpTarget` facades with automatic target responses; and controller/target SDP records through AVRCP 1.5.
+- `bt-classic-obex`: OBEX/GOEP header and packet codecs, CONNECT/DISCONNECT/GET/PUT/ABORT/SETPATH, single-response mode, bounded body streaming, BIP Image Pull client/server helpers, image-properties parsing, and BIP Imaging Responder SDP records. AVRCP 1.6 cover-art events in the AVRCP facade are not wired yet.
 - Live A2DP, HSP, HFP, and AVRCP control-channel interoperability against Bumble and BlueKitchen BTstack, plus A2DP/HSP/HFP against Zephyr's classic host. A2DP covers encrypted links and raw L2CAP ERTM exchanges; HSP and HFP cover SDP discovery, the service-level AT exchange, call/audio setup and teardown, and (against Bumble) bidirectional PCM over the virtual SCO link; AVRCP covers SDP discovery, the AVCTP control channel, capabilities, metadata, play status, passthrough, absolute volume, notifications, teardown, and (against BTstack) browsing over ERTM in both roles. The Zephyr peer runs on `native_sim/native/64` over the rootless `BT_USERCHAN` Unix-socket transport and has no AVRCP profile.
 
 Current validation:
@@ -43,6 +44,7 @@ Current validation:
 - `cargo build -p bt-classic-rfcomm --target riscv32imac-unknown-none-elf --no-default-features`
 - `cargo build -p bt-classic-hfp --target riscv32imac-unknown-none-elf --no-default-features`
 - `cargo build -p bt-classic-avrcp --target riscv32imac-unknown-none-elf --no-default-features`
+- `cargo build -p bt-classic-obex --target riscv32imac-unknown-none-elf --no-default-features`
 - Optional live interop as described in `testing/bt-classic-interop-tests/interop/README.md`.
 
 ### 0.2 Roadmap
@@ -54,14 +56,14 @@ Current validation:
 | M3 | RFCOMM | Implemented |
 | M4 | HSP 1.2 | Implemented (simulated and live interop) |
 | M5 | HFP (CVSD and mSBC) | Implemented (simulated and live interop) |
-| M6 | AVCTP, AVRCP 1.6, and cover art (OBEX/BIP) | M6.1 implemented (simulated and live interop including BTstack browsing); M6.2 planned |
+| M6 | AVCTP, AVRCP 1.6, and cover art (OBEX/BIP) | M6.1 implemented (simulated and live interop including BTstack browsing); M6.2 OBEX/BIP transport implemented, AVRCP facade wiring pending |
 | M7 | HID profile (HIDP host/device) | Planned |
 | M8 | Interoperability and conformance completion | Planned |
 | M9 | Hardening and release readiness | Planned |
 | M10 | `bt-classic-embassy` adapter | Planned |
 | M11 | Post-core extensions and remaining classic profiles | Planned |
 
-M6 and M7 are independent of SCO and RFCOMM and can proceed in parallel. M4 and M5 are implemented. M6.1 implements the AVCTP/AVRCP control and browsing path with live interop against Bumble and BTstack, including BTstack browsing; M6.2 cover art remains.
+M6 and M7 are independent of SCO and RFCOMM and can proceed in parallel. M4 and M5 are implemented. M6.1 implements the AVCTP/AVRCP control and browsing path with live interop against Bumble and BTstack, including BTstack browsing. M6.2 now has the `bt-classic-obex` OBEX/GOEP and BIP Image Pull transport plus simulated two-stack coverage; exposing cover-art actions/events through the AVRCP facade remains.
 
 ### 0.3 Standing conventions and deviations
 
@@ -69,7 +71,7 @@ M6 and M7 are independent of SCO and RFCOMM and can proceed in parallel. M4 and 
 - One `Stack` represents one BR/EDR controller. The application owns the HCI transport, the clock, link keys, PCM capture/playback, and application policy.
 - The core keeps at most one HCI command in flight. L2CAP keeps one SDU buffered per channel and direction.
 - The SDP server database is static (`&'static [ServiceRecord]`). The `sdp_records!` macro composes records from several profile crates into one static database, and local EIR advertisement is implemented. Full dynamic registration remains a post-core extension (M11). Profiles must work with static records until then.
-- L2CAP basic mode is sufficient for SDP and RFCOMM. AVCTP uses L2CAP basic mode. ERTM is available for A2DP media and for applications that request it.
+- L2CAP basic mode is sufficient for SDP, RFCOMM, and OBEX/BIP. AVCTP uses L2CAP basic mode. ERTM is available for A2DP media and for applications that request it.
 - AVRCP 1.6 cover art is not an AVCTP extension: it uses BIP Image Pull over OBEX/GOEP on a separate L2CAP channel discovered through SDP.
 - Secret material (`LinkKey`, `PinCode`, OOB data, passkeys) is redacted in `Debug`/`defmt`.
 - Milestone numbers below describe planned work only. Completed per-milestone history is intentionally not retained in this document; see `AGENTS.md` for the feature-to-file map and working notes.
@@ -156,6 +158,9 @@ bt-classic-rs/
 ├── bt-classic-a2dp/
 ├── bt-classic-sbc/
 ├── bt-classic-rfcomm/
+├── bt-classic-hfp/
+├── bt-classic-avrcp/
+├── bt-classic-obex/
 └── testing/
     ├── bt-classic-tests/
     ├── bt-classic-interop-tests/
@@ -165,9 +170,6 @@ bt-classic-rs/
 Planned additions:
 
 ```text
-├── bt-classic-hfp/          # HFP and HSP facades and AT engine
-├── bt-classic-obex/         # OBEX/GOEP and BIP Image Pull
-├── bt-classic-avrcp/        # AVCTP + AVRCP 1.6, including cover art
 └── bt-classic-hid/          # HIDP host/device over L2CAP
 ```
 
@@ -181,14 +183,13 @@ bt-classic-core
 ├── bt-classic-rfcomm
 │   └── bt-classic-hfp
 ├── bt-classic-obex
-│   └── bt-classic-avrcp
-├── bt-classic-avrcp
+├── bt-classic-avrcp        (will use bt-classic-obex for cover art)
 └── bt-classic-hid
 ```
 
 - Profile crates do not depend on each other’s profile logic; shared lower-level crates (`bt-classic-rfcomm`, `bt-classic-sbc`, `bt-classic-obex`) are dependencies where appropriate.
 - `bt-classic-hfp` may depend on `bt-classic-rfcomm` and `bt-classic-sbc`.
-- `bt-classic-avrcp` depends on `bt-classic-obex` for AVRCP 1.6 cover art.
+- `bt-classic-obex` does not depend on any profile; it uses only the core's L2CAP and SDP APIs. `bt-classic-avrcp` will depend on it once cover-art events are wired through the AVRCP facade.
 - `bt-classic-hid` depends only on `bt-classic-core` (L2CAP and SDP).
 - HSP and HFP share RFCOMM, SCO, and AT infrastructure, so they start in one crate with separate `hsp` and `hfp` modules. Split HSP into `bt-classic-hsp` if the shared code does not justify combining them.
 - `bt-classic-a2dp` and `bt-classic-avrcp` remain independent; an application can compose them.
@@ -205,6 +206,7 @@ members = [
     "bt-classic-rfcomm",
     "bt-classic-hfp",
     "bt-classic-avrcp",
+    "bt-classic-obex",
     "testing/*",
 ]
 resolver = "3"
@@ -581,26 +583,33 @@ pub enum AvrcpEvent {
 - AVRCP 1.6 cover art uses a separate OBEX/BIP channel. The target returns a cover-art image handle through the `DefaultCoverArt` element attribute; the controller uses it with BIP Image Pull. The AVRCP facade exposes cover-art connection/request/data events and lets the application supply image bytes for the target role.
 - Applications own the player/browsing database and cover-art image store; the facade provides defaults for common metadata and player settings.
 
-### 4.12 OBEX/GOEP and BIP API (planned)
+### 4.12 OBEX/GOEP and BIP API (implemented)
 
-`bt-classic-obex` provides a sans-IO OBEX session and BIP Image Pull client/server. AVRCP cover art is its first consumer; the layer is intentionally independent so other OBEX profiles can reuse it later.
+`bt-classic-obex` provides a sans-IO OBEX session and BIP Image Pull client/server. AVRCP cover art is its first consumer; the layer is intentionally independent so other OBEX profiles can reuse it later. The transport, SDP discovery, and BIP helpers are implemented; exposing cover-art actions/events through `bt-classic-avrcp` is the remaining M6.2 work.
 
 ```rust
 pub struct ObexSession<...>;
 
 pub enum ObexAction<'a> {
+    SdpConnect { handle: ConnHandle },
+    SdpSearch { handle: ConnHandle, pattern: &'a [Uuid], attributes: &'a [AttributeRange], max_bytes: u16 },
+    SdpContinue { handle: ConnHandle },
+    SdpDisconnect { handle: ConnHandle },
     L2capConnect { handle: ConnHandle, psm: u16, params: L2capChannelParams },
-    L2capAccept { cid: ChannelId },
+    L2capAccept { cid: ChannelId, params: L2capChannelParams },
+    L2capReject { cid: ChannelId, result: ConnectionResult },
     L2capSend { cid: ChannelId, data: &'a [u8] },
     L2capDisconnect { cid: ChannelId },
 }
 
 pub enum ObexEvent<'a> {
-    Connected { handle: ConnHandle },
+    Connected { handle: ConnHandle, connection_id: u32, max_packet: u16 },
     Request { handle: ConnHandle, request: ObexRequest },
-    Data { handle: ConnHandle, data: &'a [u8] },
-    Complete { handle: ConnHandle },
+    Response { handle: ConnHandle, response: ObexResponse },
+    Data { handle: ConnHandle, data: &'a [u8], end: bool },
+    Complete { handle: ConnHandle, response: ResponseCode },
     Disconnected { handle: ConnHandle, reason: Status },
+    SecurityRequired { handle: ConnHandle, requirements: SecurityRequirements },
     Error(ObexError),
 }
 ```
@@ -1327,7 +1336,7 @@ For an AVRCP Target (TG):
 - Same AVCTP protocol/profile descriptors, with TG feature bits and the browsing channel when supported.
 - The target advertises only the feature bits for features it actually implements. For AVRCP 1.6 cover art, advertise the TG `COVER_ART` feature bit and expose image handles through the `DefaultCoverArt` media attribute.
 
-### 9.12 OBEX/BIP cover-art service records (planned)
+### 9.12 OBEX/BIP cover-art service records (implemented)
 
 AVRCP 1.6 cover art uses a BIP Image Pull service. Publish a BIP/Imaging Responder record when the target provides cover art:
 
@@ -1472,7 +1481,7 @@ Cover art (AVRCP 1.6):
 - Cover art travels over a separate OBEX/GOEP session, not over AVCTP. The OBEX layer is implemented in `bt-classic-obex`.
 - The application provides/consumes image bytes in bounded chunks; the profile does not allocate image-sized buffers.
 
-### 10.5 OBEX/GOEP and BIP Image Pull (planned)
+### 10.5 OBEX/GOEP and BIP Image Pull (implemented)
 
 - OBEX session over L2CAP (preferred) or RFCOMM when the peer's SDP record selects it.
 - Operations: CONNECT, DISCONNECT, GET, ABORT, and the subset of PUT/SETPATH needed for interoperability.
@@ -1617,7 +1626,7 @@ Each milestone should be a reviewable PR (or a small series) with tests and docs
 
 ### M6 — AVCTP and AVRCP 1.6
 
-**Status:** M6.1 implemented (simulated CT/TG); live AVRCP peer interop is still pending. M6.2 is planned. Can start now and proceed in parallel with M3–M5. Split into two reviewable sub-milestones.
+**Status:** M6.1 implemented (simulated CT/TG and live Bumble/BTstack interop, including BTstack browsing). M6.2 OBEX/BIP transport implemented with simulated two-stack coverage; AVRCP facade wiring and live BIP interop remain. Can proceed in parallel with M3–M5.
 
 #### M6.1 — AVCTP and AVRCP control/browsing through 1.5
 
@@ -1637,19 +1646,19 @@ Each milestone should be a reviewable PR (or a small series) with tests and docs
 
 #### M6.2 — AVRCP 1.6 cover art (OBEX/BIP)
 
-**Status:** Planned. Depends on M6.1; can run after the control/browsing path is stable.
+**Status:** OBEX/BIP transport implemented; AVRCP facade wiring pending. Depends on M6.1.
 
-- Add the `bt-classic-obex` crate with OBEX/GOEP sessions and BIP Image Pull client/server.
-- Implement OBEX CONNECT/DISCONNECT/GET/ABORT plus the headers and SRM/SRMP behavior needed by BIP Image Pull.
-- Discover the peer's BIP/Imaging Responder service through SDP, including the OBEX-over-L2CAP PSM. RFCOMM fallback is optional and follows M3.
-- Add the AVRCP 1.6 SDP profile version and feature bits: TG `COVER_ART`; CT `GET_IMAGE_PROPERTIES`, `GET_IMAGE`, and `GET_LINKED_THUMBNAIL`.
-- Return/expose the `DefaultCoverArt` image handle through `GetElementAttributes`.
-- Implement BIP Image Pull for image properties, images, and linked thumbnails, with bounded chunked transfers and application-supplied/consumed image data.
-- Wire cover-art actions/events through the AVRCP facade without putting image bytes in AVCTP messages.
-- Tests: OBEX golden headers/operations, BIP image-property/image/thumbnail exchanges, cover-art end-to-end transfer in both roles, large-image chunking, malformed headers, SRM/no-SRM paths, and disconnect.
-- Interop: for all possible interops, cover-art client against our target; our controller against a test BIP server or a peer with cover-art support. Document any peer that implements only the AVCTP side.
+- Add the `bt-classic-obex` crate with OBEX/GOEP sessions and BIP Image Pull client/server. **Implemented.**
+- Implement OBEX CONNECT/DISCONNECT/GET/ABORT plus the headers and SRM/SRMP behavior needed by BIP Image Pull. PUT and SETPATH are also available for the generic session. **Implemented.**
+- Discover the peer's BIP/Imaging Responder service through SDP, including the OBEX-over-L2CAP PSM. RFCOMM fallback is optional and follows M3. **Implemented for OBEX-over-L2CAP; direct connect to a known PSM is also supported.**
+- Add the AVRCP 1.6 SDP profile version and feature bits: TG `COVER_ART`; CT `GET_IMAGE_PROPERTIES`, `GET_IMAGE`, and `GET_LINKED_THUMBNAIL`. **Pending.**
+- Return/expose the `DefaultCoverArt` image handle through `GetElementAttributes`. **Pending.**
+- Implement BIP Image Pull for image properties, images, and linked thumbnails, with bounded chunked transfers and application-supplied/consumed image data. **Implemented.**
+- Wire cover-art actions/events through the AVRCP facade without putting image bytes in AVCTP messages. **Pending.**
+- Tests: OBEX header/operation codecs, BIP image-property/image/thumbnail exchanges, large-image chunking, malformed headers, SRM/no-SRM paths, direct-PSM connect, security gating, and disconnect. **Implemented in `bt-classic-obex` unit tests and `testing/bt-classic-tests/tests/stack_obex.rs`.** Cover-art end-to-end through the AVRCP facade is pending with the facade wiring.
+- Interop: cover-art client against our target; our controller against a test BIP server or a peer with cover-art support. Document any peer that implements only the AVCTP side. **Pending.**
 
-**Done when:** a simulated AVRCP 1.6 controller fetches cover art from our target and our controller fetches cover art from a BIP Image Pull server; image handles, properties, chunked bodies, and teardown are covered by tests, and at least one independent peer path is exercised.
+**Done when:** a simulated AVRCP 1.6 controller fetches cover art from our target and our controller fetches cover art from a BIP Image Pull server; image handles, properties, chunked bodies, and teardown are covered by tests, and at least one independent peer path is exercised. The BIP side is covered; the AVRCP facade and live interop remain.
 
 ### M7 — HID profile (HIDP host/device)
 
@@ -1806,7 +1815,7 @@ Next:
 - [ ] 3. M3: Implement RFCOMM frame/multiplexer/DLC/credit handling with golden vectors.
 - [ ] 4. M4: Implement HSP Headset/Audio Gateway on RFCOMM + SCO.
 - [ ] 5. M5: Implement HFP HF/AG with CVSD, then mSBC/wideband.
-- [ ] 6. M6: Implement AVCTP and AVRCP 1.6, including cover art. Split into M6.1 (control/browsing through 1.5) and M6.2 (OBEX/BIP cover art). Can run in parallel with M3–M5.
+- [x] 6. M6: Implement AVCTP and AVRCP 1.6, including cover art. M6.1 (control/browsing through 1.5) and the M6.2 OBEX/BIP transport are implemented; AVRCP cover-art facade wiring and live BIP interop remain.
 - [ ] 7. M7: Implement HIDP host/device, boot/report protocols, and HID SDP records. Can run in parallel with M3–M6.
 - [ ] 8. M8: Complete the remaining A2DP interop work (pinned CI, transcript replay, BlueZ peer, fuzzing), extend the Zephyr peer, and add RFCOMM/HSP/HFP/AVRCP/HID interop.
 - [ ] 9. M9: Harden, fuzz, cross-build, document memory/size.

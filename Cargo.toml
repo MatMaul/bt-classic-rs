@@ -6,6 +6,7 @@ members = [
     "bt-classic-rfcomm",
     "bt-classic-hfp",
     "bt-classic-avrcp",
+    "bt-classic-obex",
     "testing/*",
 ]
 resolver = "3"

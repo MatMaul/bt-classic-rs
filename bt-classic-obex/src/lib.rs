@@ -1,0 +1,69 @@
+//! `bt-classic-obex` — sans-IO OBEX/GOEP and BIP Image Pull.
+//!
+//! The crate is layered:
+//!
+//! - [`header`] — OBEX header identifiers, parsing, writing, and bounded values.
+//! - [`packet`] — operations, response codes, and packet framing.
+//! - [`ObexSession`] — drives one OBEX connection over one L2CAP channel and
+//!   can discover the peer's BIP service through SDP.
+//! - [`bip`] — Basic Imaging Profile Image Pull client/server helpers and
+//!   image-properties parsing.
+//! - [`sdp`] — BIP Imaging Responder service records and discovery.
+//!
+//! # Contract
+//!
+//! The application drives the core `Stack` as usual and forwards the relevant
+//! core events through [`ObexInput`] to one session per ACL connection. The
+//! session returns [`ObexAction`] values that are applied to the core: SDP and
+//! L2CAP operations. Actions must be delivered before polling again.
+//!
+//! Large objects are streamed as bounded `Body`/`EndOfBody` chunks. The session
+//! never allocates and never buffers a whole image. Single-response mode is
+//! requested by clients and confirmed by servers; when it is unavailable the
+//! client continues a `GET` with a bare request after each `Continue`.
+//!
+//! The crate is `no_std`, allocation-free, and denies `unsafe_code`.
+
+#![no_std]
+#![deny(unsafe_code)]
+
+#[cfg(test)]
+extern crate std;
+
+pub mod bip;
+pub mod error;
+pub mod header;
+pub mod packet;
+pub mod profile;
+pub mod sdp;
+mod session;
+
+pub use bip::{
+    BipClient, BipClientEvent, BipObjectType, BipRequest, BipServer, BipServerEvent,
+    COVER_ART_TARGET, COVER_ART_UUID, IMAGE_PROPERTIES_TYPE, IMAGE_TYPE, ImageHandle,
+    ImageProperties, LINKED_THUMBNAIL_TYPE,
+};
+pub use error::{Error, ObexError};
+pub use header::{Bytes, Header, HeaderIter, PacketWriter};
+pub use packet::{ConnectParams, Message, RequestOpcode, ResponseCode, VERSION as OBEX_VERSION};
+pub use profile::{
+    MAX_IMAGE_DESCRIPTOR, MAX_IMAGE_HANDLE, MAX_NAME, MAX_OBJECT_TYPE, MAX_TARGET, ObexAction,
+    ObexConfig, ObexEvent, ObexHeaders, ObexInput, ObexOperation, ObexRequest, ObexResponse,
+    ObexRole, ObexState,
+};
+pub use session::ObexSession;
+
+/// The L2CAP PSM used by OBEX, BIP, and AVRCP cover art.
+pub const PSM: u16 = sdp::PSM;
+
+/// The AVRCP 1.6 cover-art OBEX target UUID.
+pub const COVER_ART_TARGET_UUID: [u8; 16] = bip::COVER_ART_TARGET;
+
+/// A default [`ObexSession`] sized for 512-octet packets and body chunks.
+pub type DefaultObexSession = ObexSession<512, 512, 8, 8, 2>;
+
+/// A default BIP Image Pull client.
+pub type DefaultBipClient = BipClient<512, 512, 8, 8, 2>;
+
+/// A default BIP Imaging Responder.
+pub type DefaultBipServer = BipServer<512, 512, 8, 8, 2>;
