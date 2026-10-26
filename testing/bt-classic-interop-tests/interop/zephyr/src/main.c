@@ -12,7 +12,7 @@
  *                           avrcp-controller
  *   BT_ZEPHYR_SCENARIO      stream | lifecycle | source-lifecycle |
  *                           source-reconfigure | source-abort | acceptor |
- *                           signaling | inject | rfcomm-exchange |
+ *                           signaling | rfcomm-exchange |
  *                           hfp-session | avrcp-cover-art
  *   BT_ZEPHYR_RUST_ADDRESS  Rust-side controller address
  *   BT_ZEPHYR_PEER_ADDRESS  expected local controller address
@@ -131,7 +131,6 @@ static struct bt_hfp_ag *hfp_ag;
 static bool hfp_hf_connecting;
 static bool accepting;               /* Passive source: our sink drives AVDTP. */
 static bool multi_endpoint_scenario;
-static bool inject_scenario;
 static bool lifecycle_scenario;
 static bool reconfigure_scenario;
 static bool abort_scenario;
@@ -171,7 +170,6 @@ static uint32_t timestamp_gaps;
 static uint32_t malformed;
 static uint32_t packets_sent;
 static uint32_t sbc_frames_sent;
-static uint32_t inject_index;
 static uint16_t send_sequence;
 static uint32_t send_timestamp;
 static uint16_t last_sequence;
@@ -549,7 +547,6 @@ NET_BUF_POOL_DEFINE(a2dp_tx_pool, 10, BT_L2CAP_BUF_SIZE(700),
 		    CONFIG_BT_CONN_TX_USER_DATA_SIZE, NULL);
 
 static void media_work_handler(struct k_work *work);
-static void inject_send_next(void);
 static K_WORK_DELAYABLE_DEFINE(media_work, media_work_handler);
 
 static void resume_work_handler(struct k_work *work);
@@ -586,112 +583,6 @@ static void begin_send_stream(void)
 	start_media_work();
 }
 
-static void inject_send_next(void)
-{
-	struct net_buf *buf;
-	uint8_t *media_hdr;
-	uint16_t sequence;
-	uint32_t timestamp;
-	uint8_t frames = 2;
-	bool bad_sync = false;
-	bool zero_frames = false;
-	uint32_t index = inject_index;
-
-	if (index >= target_packets) {
-		stop_media();
-		return;
-	}
-
-	/* The script mixes malformed payloads, a forward sequence jump, and two
-	 * reordered packets. Packets 0..9 are malformed; the remaining 50 carry
-	 * valid SBC frames so the sink also has media to decode and buffer. */
-	if (index < 7) {
-		bad_sync = true;
-		sequence = (uint16_t)index;
-	} else if (index == 7) {
-		zero_frames = true;
-		sequence = (uint16_t)index;
-	} else if (index == 8) {
-		bad_sync = true;
-		sequence = (uint16_t)index;
-	} else if (index == 9) {
-		zero_frames = true;
-		sequence = (uint16_t)index;
-	} else if (index == 10) {
-		sequence = 10;
-	} else if (index == 11) {
-		sequence = 11;
-	} else if (index == 12) {
-		sequence = 50;
-	} else if (index == 13) {
-		sequence = 49;
-	} else if (index == 14) {
-		sequence = 52;
-	} else if (index == 15) {
-		sequence = 51;
-	} else {
-		sequence = (uint16_t)(index + 40);
-	}
-
-	buf = bt_a2dp_stream_create_pdu(&a2dp_tx_pool, K_NO_WAIT);
-	if (buf == NULL) {
-		k_work_reschedule(&media_work, K_MSEC(SEND_INTERVAL_MS));
-		return;
-	}
-
-	media_hdr = net_buf_add(buf, 1);
-	if (bad_sync) {
-		uint8_t *payload = net_buf_add(buf, 4);
-
-		memset(payload, 0, 4);
-		frames = 1;
-	} else if (zero_frames) {
-		frames = 0;
-	} else {
-		uint32_t samples_per_frame = sbc_frame_samples(&encoder);
-		uint32_t frame_size = sbc_frame_encoded_bytes(&encoder);
-		uint32_t i;
-
-		for (i = 0; i < frames * samples_per_frame; i++) {
-			pcm_buffer[i] = next_pcm_sample();
-		}
-		for (i = 0; i < frames; i++) {
-			uint32_t out_size = sbc_encode(
-				&encoder,
-				&pcm_buffer[i * samples_per_frame * sink_channels],
-				net_buf_tail(buf));
-
-			if (out_size != frame_size) {
-				print_error("SBC encode produced an unexpected frame size");
-				net_buf_unref(buf);
-				stop_media();
-				return;
-			}
-			net_buf_add(buf, frame_size);
-		}
-	}
-	*media_hdr = BT_A2DP_SBC_MEDIA_HDR_ENCODE(frames, 0, 0, 0);
-
-	/* Every packet carries two frames' worth of timestamp, regardless of the
-	 * malformed payload, so the reordered packets keep a consistent timestamp. */
-	timestamp = (uint32_t)sequence * 2U * sbc_frame_samples(&encoder);
-	if (bt_a2dp_stream_send(&sbc_stream, buf, sequence, timestamp) != 0) {
-		net_buf_unref(buf);
-		print_error("cannot send injected A2DP media");
-		stop_media();
-		return;
-	}
-
-	packets_sent++;
-	sbc_frames_sent += frames;
-	inject_index++;
-	if (inject_index >= target_packets) {
-		stop_media();
-	} else {
-		k_work_reschedule(&media_work, K_MSEC(SEND_INTERVAL_MS));
-	}
-}
-
 static void media_work_handler(struct k_work *work)
 {
 	struct net_buf *buf;
@@ -706,11 +597,6 @@ static void media_work_handler(struct k_work *work)
 	ARG_UNUSED(work);
 
 	if (!streaming || default_a2dp == NULL || !encoder_ready) {
-		return;
-	}
-
-	if (inject_scenario) {
-		inject_send_next();
 		return;
 	}
 
@@ -2528,15 +2414,12 @@ static void read_environment(void)
 	}
 	accepting = strcmp(scenario, "acceptor") == 0 ||
 		    strcmp(scenario, "signaling") == 0 ||
-		    (role_is_source &&
-		     (strcmp(scenario, "multi-endpoint") == 0 ||
-		      strcmp(scenario, "inject") == 0));
+		    (role_is_source && strcmp(scenario, "multi-endpoint") == 0);
 	lifecycle_scenario = strcmp(scenario, "lifecycle") == 0 ||
 			     strcmp(scenario, "source-lifecycle") == 0;
 	reconfigure_scenario = strcmp(scenario, "source-reconfigure") == 0;
 	abort_scenario = strcmp(scenario, "source-abort") == 0;
 	multi_endpoint_scenario = strcmp(scenario, "multi-endpoint") == 0;
-	inject_scenario = strcmp(scenario, "inject") == 0;
 
 	value = getenv("BT_ZEPHYR_RUST_ADDRESS");
 	if (value != NULL) {

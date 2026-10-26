@@ -41,15 +41,9 @@
 //!   `acceptor`.
 //! - `our_sink_skips_an_incompatible_endpoint`: the Bumble passive source
 //!   advertises a single SBC endpoint.
-//! - `our_source_applies_rtp_header_configuration`,
-//!   `our_source_limits_media_packet_size`, and
-//!   `our_source_advertises_a_media_flush_timeout`: the Bumble sink does not
-//!   report the first-RTP/max-packet fields, and the flush-timeout path has not
-//!   been verified against Bumble.
-//! - `our_sink_handles_reordering_loss_and_malformed_media`,
-//!   `our_sink_drops_late_media_outside_a_small_jitter_target`, and
-//!   `our_sink_reports_pcm_overrun_and_underrun`: Bumble has no `inject`
-//!   scenario.
+//! - `our_source_applies_rtp_header_configuration` and
+//!   `our_source_limits_media_packet_size`: the Bumble sink does not report the
+//!   first-RTP/max-packet fields.
 //! - `our_session_exercises_get_configuration_reconfigure_and_abort`,
 //!   `our_session_observes_a_set_configuration_rejection`, and
 //!   `our_session_observes_a_reconfigure_rejection`: Bumble has no `signaling`
@@ -131,7 +125,6 @@ suite_tests! {
     our_source_connects_directly_to_a_sink => source_connects_directly_to_sink,
     our_sink_connects_directly_to_a_source => sink_connects_directly_to_source,
     our_source_skips_an_incompatible_endpoint => source_skips_incompatible_endpoint,
-    our_source_reports_pcm_underrun_and_overrun => source_reports_pcm_underrun_and_overrun,
 }
 
 /// Runs our source against a Bumble sink and returns both sides' observations.

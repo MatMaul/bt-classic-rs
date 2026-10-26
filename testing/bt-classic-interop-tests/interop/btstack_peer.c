@@ -66,7 +66,6 @@ typedef enum {
     PEER_SCENARIO_SOURCE_LIFECYCLE,
     PEER_SCENARIO_ACCEPTOR,
     PEER_SCENARIO_SIGNALING,
-    PEER_SCENARIO_INJECT,
     PEER_SCENARIO_SOURCE_RECONFIGURE,
     PEER_SCENARIO_SOURCE_ABORT,
     PEER_SCENARIO_MULTI_ENDPOINT,
@@ -140,7 +139,6 @@ static btstack_timer_source_t start_timer;
 static btstack_timer_source_t audio_timer;
 static btstack_timer_source_t lifecycle_timer;
 static btstack_timer_source_t delay_timer;
-static btstack_timer_source_t inject_timer;
 static btstack_timer_source_t reconfigure_timer;
 
 static uint8_t sink_codec_capabilities[] = { 0xFF, 0xFF, 2, 53 };
@@ -369,7 +367,6 @@ static void write_result(void) {
             scenario == PEER_SCENARIO_SOURCE_LIFECYCLE ? "source-lifecycle" :
             scenario == PEER_SCENARIO_ACCEPTOR ? "acceptor" :
             scenario == PEER_SCENARIO_SIGNALING ? "signaling" :
-            scenario == PEER_SCENARIO_INJECT ? "inject" :
             scenario == PEER_SCENARIO_SOURCE_RECONFIGURE ? "source-reconfigure" :
             scenario == PEER_SCENARIO_MULTI_ENDPOINT ? "multi-endpoint" :
             scenario == PEER_SCENARIO_RFCOMM_EXCHANGE ? "rfcomm-exchange" :
@@ -1050,199 +1047,6 @@ static void reconfigure_timer_handler(btstack_timer_source_t * timer) {
     schedule_finish(300);
 }
 
-/* ------------------------------------------------------------------------- */
-/* Deterministic media injection                                             */
-/* ------------------------------------------------------------------------- */
-
-// One packet in the injected script carries four SBC frames. With the 16-block
-// 4-subband sink configuration used by the Rust tests this is 256 PCM samples
-// per packet, so a short burst overflows the sink's PCM ring.
-#define INJECT_FRAMES 4
-#define INJECT_PACKET_SIZE 1024
-
-static uint8_t inject_packet[INJECT_PACKET_SIZE];
-
-static void inject_timer_handler(btstack_timer_source_t * timer);
-
-static uint16_t inject_build_packet(uint8_t * out, uint16_t sequence,
-                                    uint32_t timestamp, uint8_t payload_type,
-                                    bool bad_version, bool bad_sync,
-                                    uint16_t truncated, uint8_t payload_flags,
-                                    uint8_t frame_count) {
-    out[0] = bad_version ? 0x40 : 0x80;
-    out[1] = payload_type;
-    big_endian_store_16(out, 2, sequence);
-    big_endian_store_32(out, 4, timestamp);
-    big_endian_store_32(out, 8, 0x12345678u);
-    if (truncated != 0) {
-        return truncated;
-    }
-
-    out[12] = payload_flags | frame_count;
-    uint16_t offset = 13;
-    uint16_t frames_per_sbc = sbc_encoder->num_audio_frames(&sbc_encoder_context);
-    if (frames_per_sbc == 0 || frames_per_sbc > 256) return 0;
-
-    for (uint8_t index = 0; index < frame_count; index++) {
-        int16_t pcm[256 * 2];
-        btstack_audio_generator_generate(&sine_generator.base, pcm, frames_per_sbc);
-        sbc_encoder->encode_signed_16(&sbc_encoder_context, pcm, &out[offset]);
-        uint16_t frame_length = sbc_encoder->sbc_buffer_length(&sbc_encoder_context);
-        if (frame_length == 0 || offset + frame_length > INJECT_PACKET_SIZE) {
-            return 0;
-        }
-        offset += frame_length;
-    }
-
-    if (bad_sync) {
-        out[13] = 0x00;
-    }
-    return offset;
-}
-
-static void schedule_inject(void) {
-    btstack_run_loop_remove_timer(&inject_timer);
-    btstack_run_loop_set_timer_handler(&inject_timer, &inject_timer_handler);
-    btstack_run_loop_set_timer(&inject_timer, 1);
-    btstack_run_loop_add_timer(&inject_timer);
-}
-
-static void inject_timer_handler(btstack_timer_source_t * timer) {
-    (void) timer;
-
-    if (!streaming || !sbc_encoder) {
-        schedule_inject();
-        return;
-    }
-    if (packets_sent >= target_packets) {
-        schedule_finish(500);
-        return;
-    }
-
-    avdtp_stream_endpoint_t * endpoint = avdtp_get_stream_endpoint_for_seid(local_seid);
-    if (endpoint == NULL || endpoint->l2cap_media_cid == 0) {
-        schedule_inject();
-        return;
-    }
-
-    uint32_t span = (uint32_t) INJECT_FRAMES *
-                    sbc_encoder->num_audio_frames(&sbc_encoder_context);
-    uint16_t index = (uint16_t) packets_sent;
-    uint16_t sequence = index;
-    uint32_t timestamp = (uint32_t) index * span;
-    uint8_t payload_type = 96;
-    bool bad_version = false;
-    bool bad_sync = false;
-    uint16_t truncated = 0;
-    uint8_t payload_flags = 0;
-    uint8_t frame_count = INJECT_FRAMES;
-
-    switch (index) {
-        case 4:
-            bad_version = true;
-            sequence = 4;
-            timestamp = 4 * span;
-            break;
-        case 5:
-            payload_type = 97;
-            sequence = 4;
-            timestamp = 4 * span;
-            break;
-        case 6:
-            truncated = 8;
-            sequence = 4;
-            timestamp = 4 * span;
-            break;
-        case 7:
-            bad_sync = true;
-            sequence = 4;
-            timestamp = 4 * span;
-            break;
-        case 8:
-            sequence = 6;
-            timestamp = 6 * span;
-            break;
-        case 9:
-            sequence = 10;
-            timestamp = 10 * span;
-            break;
-        case 10:
-            // Deliberately precedes the packet with sequence 10.
-            sequence = 9;
-            timestamp = 9 * span;
-            break;
-        case 11:
-            sequence = 11;
-            timestamp = 11 * span;
-            break;
-        case 12:
-            // Fragmented SBC frames are not reassembled.
-            payload_flags = 0x80;
-            break;
-        case 13:
-            // A zero frame count is not a valid A2DP media payload.
-            frame_count = 0;
-            break;
-        case 14:
-            // Bits 6..4 of the payload header are reserved.
-            payload_flags = 0x10;
-            break;
-        case 16:
-            // Jump over sequence 16 so it can arrive reordered below.
-            sequence = 17;
-            timestamp = 17 * span;
-            break;
-        case 17:
-            // Reordered by one sequence number, still inside the jitter window.
-            sequence = 16;
-            timestamp = 16 * span;
-            break;
-        default:
-            break;
-    }
-
-    uint16_t length = inject_build_packet(inject_packet, sequence, timestamp,
-                                          payload_type, bad_version, bad_sync,
-                                          truncated, payload_flags, frame_count);
-    if (length == 0) {
-        set_error("could not build an injected media packet");
-        schedule_finish(300);
-        return;
-    }
-
-    uint8_t status = l2cap_send(endpoint->l2cap_media_cid, inject_packet, length);
-    if (status == ERROR_CODE_SUCCESS) {
-        packets_sent++;
-        if (packets_sent >= target_packets) {
-            schedule_finish(500);
-            return;
-        }
-        schedule_inject();
-        return;
-    }
-    if (status == BTSTACK_ACL_BUFFERS_FULL) {
-        // Retry the same packet without advancing the script.
-        btstack_run_loop_remove_timer(&inject_timer);
-        btstack_run_loop_set_timer_handler(&inject_timer, &inject_timer_handler);
-        btstack_run_loop_set_timer(&inject_timer, 5);
-        btstack_run_loop_add_timer(&inject_timer);
-        return;
-    }
-
-    set_error("BTstack could not send an injected media packet");
-    schedule_finish(300);
-}
-
-static void source_start_injection(void) {
-    if (sine_initialized) {
-        btstack_audio_generator_finalize(&sine_generator.base);
-    }
-    btstack_audio_generator_sine_init(&sine_generator, (uint16_t) source_sample_rate,
-                                      source_channels, 441);
-    sine_initialized = true;
-    schedule_inject();
-}
-
 static void source_packet_handler(uint8_t packet_type, uint16_t channel,
                                   uint8_t * packet, uint16_t size) {
     (void) channel;
@@ -1307,10 +1111,9 @@ static void source_packet_handler(uint8_t packet_type, uint16_t channel,
             local_seid = a2dp_subevent_stream_established_get_local_seid(packet);
             stream_opened = true;
             add_event("establish");
-            // In the acceptor, injection, and multi-endpoint scenarios the
-            // Rust sink drives Open and Start.
+            // In the acceptor and multi-endpoint scenarios the Rust sink
+            // drives Open and Start.
             if (scenario != PEER_SCENARIO_ACCEPTOR &&
-                scenario != PEER_SCENARIO_INJECT &&
                 scenario != PEER_SCENARIO_MULTI_ENDPOINT) {
                 a2dp_source_start_stream(a2dp_cid, local_seid);
             }
@@ -1319,11 +1122,7 @@ static void source_packet_handler(uint8_t packet_type, uint16_t channel,
         case A2DP_SUBEVENT_STREAM_STARTED:
             streaming = true;
             add_event("start");
-            if (scenario == PEER_SCENARIO_INJECT) {
-                source_start_injection();
-            } else {
-                source_start_audio();
-            }
+            source_start_audio();
             break;
 
         case A2DP_SUBEVENT_STREAMING_CAN_SEND_MEDIA_PACKET_NOW:
@@ -1375,7 +1174,6 @@ static void source_packet_handler(uint8_t packet_type, uint16_t channel,
             streaming = false;
             add_event("suspend");
             btstack_run_loop_remove_timer(&audio_timer);
-            btstack_run_loop_remove_timer(&inject_timer);
             if (scenario == PEER_SCENARIO_SOURCE_LIFECYCLE && source_phase == 1) {
                 btstack_run_loop_remove_timer(&lifecycle_timer);
                 btstack_run_loop_set_timer_handler(&lifecycle_timer, &resume_timer_handler);
@@ -1395,7 +1193,6 @@ static void source_packet_handler(uint8_t packet_type, uint16_t channel,
             streaming = false;
             add_event("stream-stopped");
             btstack_run_loop_remove_timer(&audio_timer);
-            btstack_run_loop_remove_timer(&inject_timer);
             schedule_finish(300);
             break;
 
@@ -1403,8 +1200,7 @@ static void source_packet_handler(uint8_t packet_type, uint16_t channel,
             streaming = false;
             add_event("close");
             btstack_run_loop_remove_timer(&audio_timer);
-            btstack_run_loop_remove_timer(&inject_timer);
-            if (source_phase >= 2 || scenario == PEER_SCENARIO_INJECT) {
+            if (source_phase >= 2) {
                 schedule_finish(300);
             }
             break;
@@ -1413,9 +1209,7 @@ static void source_packet_handler(uint8_t packet_type, uint16_t channel,
             streaming = false;
             add_event("signaling-close");
             btstack_run_loop_remove_timer(&audio_timer);
-            btstack_run_loop_remove_timer(&inject_timer);
-            if (source_phase >= 2 || scenario == PEER_SCENARIO_ACCEPTOR ||
-                scenario == PEER_SCENARIO_INJECT) {
+            if (source_phase >= 2 || scenario == PEER_SCENARIO_ACCEPTOR) {
                 schedule_finish(300);
             }
             break;
@@ -2643,7 +2437,7 @@ static void start_timer_handler(btstack_timer_source_t * timer) {
         }
         return;
     }
-    if (scenario == PEER_SCENARIO_ACCEPTOR || scenario == PEER_SCENARIO_INJECT ||
+    if (scenario == PEER_SCENARIO_ACCEPTOR ||
         scenario == PEER_SCENARIO_MULTI_ENDPOINT) {
         // Wait for the Rust sink to discover and configure this source.
         return;
@@ -2811,10 +2605,6 @@ static int parse_scenario(const char * value) {
     }
     if (strcmp(value, "signaling") == 0) {
         scenario = PEER_SCENARIO_SIGNALING;
-        return 1;
-    }
-    if (strcmp(value, "inject") == 0) {
-        scenario = PEER_SCENARIO_INJECT;
         return 1;
     }
     if (strcmp(value, "source-reconfigure") == 0) {

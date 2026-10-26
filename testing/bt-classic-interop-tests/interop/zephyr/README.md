@@ -45,7 +45,7 @@ its configuration from environment variables:
 | Variable | Meaning |
 |---|---|
 | `BT_ZEPHYR_ROLE` | `sink`, `source`, `rfcomm-server`, `rfcomm-client`, `hfp-ag`, `hfp-hf`, `avrcp-target`, or `avrcp-controller` |
-| `BT_ZEPHYR_SCENARIO` | `stream`, `lifecycle`, `direct-connect`, `acceptor`, `signaling`, `inject`, `source-lifecycle`, `source-reconfigure`, `source-abort`, `multi-endpoint`, `rfcomm-exchange`, `hfp-session`, or `avrcp-cover-art` |
+| `BT_ZEPHYR_SCENARIO` | `stream`, `lifecycle`, `direct-connect`, `acceptor`, `signaling`, `source-lifecycle`, `source-reconfigure`, `source-abort`, `multi-endpoint`, `rfcomm-exchange`, `hfp-session`, or `avrcp-cover-art` |
 | `BT_ZEPHYR_RUST_ADDRESS` | Rust-side controller address |
 | `BT_ZEPHYR_PEER_ADDRESS` | expected local controller address |
 | `BT_ZEPHYR_PACKETS` | target RTP packet count |
@@ -86,9 +86,6 @@ supervisor terminates it.
   corresponding AVDTP transitions after streaming starts.
 - `source` + `multi-endpoint`: register an incompatible MPEG-2/4 source before
   the SBC source, then stay passive for the Rust sink.
-- `source` + `inject`: stay passive, then send a deterministic 60-packet script
-  with malformed SBC payloads, a forward sequence jump, and two reordered
-  packets.
 - `sink` + `multi-endpoint`: register an incompatible MPEG-2/4 sink before the
   SBC sink.
 - `sink` + `signaling`: stay passive for raw AVDTP transactions and rejection
@@ -141,9 +138,9 @@ the fixes are upstream.
 
 ## Known limitation
 
-The `source` + `multi-endpoint`, `inject`, `acceptor`, and `signaling` scenarios
-are passive: the Zephyr process starts immediately and waits for the Rust side
-to page it. The Rust `sink` drives SDP/AVDTP discovery and Open/Start.
+The `source` + `multi-endpoint`, `acceptor`, and `signaling` scenarios are
+passive: the Zephyr process starts immediately and waits for the Rust side to
+page it. The Rust `sink` drives SDP/AVDTP discovery and Open/Start.
 
 The Reconfigure-rejection suite test is not run against Zephyr: Zephyr rejects
 the invalid Reconfigure, but its host crashes when the AVDTP signaling channel

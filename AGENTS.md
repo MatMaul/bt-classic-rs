@@ -90,8 +90,9 @@ Implemented:
   composition macro, and documented per-profile record-handle ranges.
 - A2DP/AVDTP/SBC/RTP source and sink, delay reporting, and live Bumble/BTstack/Zephyr
   interoperability. The Zephyr peer covers streams and source-driven lifecycle
-  in both directions, plus multi-endpoint discovery, injected media, RTP header
-  status, rejections, and raw AVDTP transactions.
+  in both directions, plus multi-endpoint discovery, RTP header status,
+  rejections, and raw AVDTP transactions. Sink media impairment, jitter, and
+  PCM ring behaviour are asserted in-process by `bt-classic-tests`.
 - RFCOMM: TS 07.10 frame/FCS coding, multiplexer startup, DLC setup and
   teardown, PN/RPN/RLS/MSC/FCON/FCOFF/TEST/NSC commands, credit-based flow
   control, per-DLC bounded TX buffers, retry timers, inbound acceptance, and

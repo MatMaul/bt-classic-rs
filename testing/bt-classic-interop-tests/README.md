@@ -62,11 +62,6 @@ Coverage matrix (`yes` means the suite test is generated for that peer):
 | Our sink skips an incompatible source endpoint | no | yes | yes |
 | RTP header configuration knobs | no | yes | yes |
 | Maximum media packet size | no | yes | yes |
-| Media flush timeout | no | yes | yes |
-| Our source reports PCM underrun/overrun | yes | yes | yes |
-| Injected reordering/loss/malformed media | no | yes | yes |
-| Late media outside a small jitter target | no | yes | yes |
-| Our sink reports PCM overrun/underrun | no | yes | yes |
 | Raw `GetConfiguration`/`Reconfigure`/`Abort` | no | yes | yes |
 | `SetConfiguration` rejection | no | yes | yes |
 | `Reconfigure` rejection | no | yes | no |
@@ -80,6 +75,11 @@ against a peer that omits the option. The full loss, duplicate, reordering,
 corruption, truncation, and hard-disconnect matrix lives in the in-process
 `bt-classic-tests` suite (`stack_ertm_reliability.rs`), which drives two stacks
 with an explicit clock and no external processes.
+
+Sink-side media impairment (reordering, loss, malformed RTP/SBC, jitter, and
+PCM ring overrun/underrun), source-side PCM ring behaviour, and the media flush
+timeout are also asserted in-process. Those tests exercise our parser, jitter
+window, and pacing logic; a live peer adds no independent protocol behavior.
 
 The `--acl-mtu` peer option remains available for ad-hoc controller-fragment
 checks. ACL-MTU fragmentation is asserted in-process for ERTM, A2DP, and RFCOMM,
@@ -113,9 +113,9 @@ runtime ACL MTU because fragmentation is asserted in-process.
 
 The gaps are deliberate:
 
-- Bumble's peer has no `source-reconfigure`, `source-abort`, `signaling`, or
-  `inject` scenario, no second source endpoint, and no ERTM role. Its sink does
-  not report the first-RTP/max-packet fields or send a delay report.
+- Bumble's peer has no `source-reconfigure`, `source-abort`, or `signaling`
+  scenario, no second source endpoint, and no ERTM role. Its sink does not report
+  the first-RTP/max-packet fields or send a delay report.
 - Zephyr's Reconfigure rejection test is absent because Zephyr's host crashes
   when the AVDTP signaling channel is torn down while a stream is still Open.
   Zephyr validates the SetConfiguration parameters and that test runs; BTstack
@@ -316,13 +316,6 @@ Scenarios:
 - `signaling`: a sink that accepts AVDTP transactions but expects no media. Our
   side drives `GetAllCapabilities`, `GetConfiguration`, `Reconfigure`, and
   `Abort` directly against BTstack's endpoint state machine.
-- `inject`: a passive source that sends a deterministic RTP/SBC script after
-  our sink starts the stream. The script mixes valid packets with reordered
-  packets, forward sequence/timestamp gaps, and malformed RTP headers, payload
-  types, SBC sync words, a fragmented SBC payload, a zero frame count, and
-  reserved payload-header bits. It lets the suite check the sink's `late`,
-  `reordered`, `lost`, `malformed`, and `overruns` counters and its
-  `RtpLoss`, `PcmOverrun`, and `PcmUnderrun` events against a live peer.
 
 `--role rfcomm-server` registers RFCOMM server channel `3` and lets our client
 open the multiplexer and DLC. `--role rfcomm-client` pages the Rust host and
@@ -400,8 +393,6 @@ Implemented scenarios:
 - `direct-connect`: both roles open AVDTP without an SDP query.
 - `multi-endpoint`: an incompatible MPEG-2/4 endpoint is registered before the
   SBC endpoint in either role, so our side must discover past it.
-- `inject`: a passive source sends a deterministic 60-packet media script with
-  malformed SBC payloads, a forward sequence jump, and reordered packets.
 - `signaling`: a passive sink for raw AVDTP transactions and rejection tests.
 
 `--role rfcomm-server` registers RFCOMM server channel `3`; `--role

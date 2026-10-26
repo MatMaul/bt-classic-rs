@@ -108,16 +108,10 @@
 //! wire format of the GetConfiguration response: AVDTP carries only the
 //! configured capability list, with no SEIDs (BTstack and Bumble agree).
 //!
-//! The `inject` scenario makes BTstack send a deterministic media script with
-//! reordering, forward sequence/timestamp gaps, and malformed RTP and SBC
-//! packets (bad version, payload type, truncated header, bad SBC sync word,
-//! fragmented frames, a zero frame count, and reserved payload-header bits).
-//! The suite uses it to check the sink's jitter window, `late`, `reordered`,
-//! `lost`, and `malformed` counters, and its `RtpLoss`, `PcmOverrun`, and
-//! `PcmUnderrun` events. Source-side `PcmUnderrun` and `PcmOverrun`, the RTP
-//! header knobs (`payload_type`, `ssrc`, initial sequence/timestamp,
-//! `frames_per_packet`, `max_media_packet`), the media flush timeout, and both
-//! `connect_direct` paths are also exercised against BTstack.
+//! The RTP header knobs (`payload_type`, `ssrc`, initial sequence/timestamp,
+//! `frames_per_packet`, `max_media_packet`) and both `connect_direct` paths are
+//! also exercised against BTstack. The sink-side jitter, loss, malformed-media,
+//! and PCM ring behaviour is covered in-process by `bt-classic-tests`.
 //!
 //! The `multi-endpoint` scenario advertises an incompatible AAC endpoint ahead
 //! of the SBC endpoint in both roles. The suite checks that our source and our
@@ -192,11 +186,6 @@ suite_tests! {
     our_sink_skips_an_incompatible_endpoint => sink_skips_incompatible_endpoint,
     our_source_applies_rtp_header_configuration => source_applies_rtp_header_configuration,
     our_source_limits_media_packet_size => source_limits_media_packet_size,
-    our_source_advertises_a_media_flush_timeout => source_advertises_a_media_flush_timeout,
-    our_source_reports_pcm_underrun_and_overrun => source_reports_pcm_underrun_and_overrun,
-    our_sink_handles_reordering_loss_and_malformed_media => sink_handles_reordering_loss_and_malformed_media,
-    our_sink_drops_late_media_outside_a_small_jitter_target => sink_drops_late_media_outside_a_small_jitter_target,
-    our_sink_reports_pcm_overrun_and_underrun => sink_reports_pcm_overrun_and_underrun,
     our_session_exercises_get_configuration_reconfigure_and_abort => session_exercises_get_configuration_reconfigure_and_abort,
     our_session_observes_a_set_configuration_rejection => session_observes_set_configuration_rejection,
     our_session_observes_a_reconfigure_rejection => session_observes_reconfigure_rejection,

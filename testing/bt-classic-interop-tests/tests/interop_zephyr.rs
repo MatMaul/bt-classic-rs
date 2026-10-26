@@ -44,9 +44,9 @@
 //!
 //! Zephyr supports Rust-initiated streaming, encryption, lifecycle, direct
 //! connect, Zephyr-initiated source scenarios, incompatible-endpoint discovery,
-//! raw AVDTP transactions, RTP header configuration, injected media, and PCM
-//! underrun/overrun reporting. It reports delay telemetry, decoded SBC
-//! frame/sample counts, and the RTP header fields our source emits.
+//! raw AVDTP transactions, and RTP header configuration. It reports delay
+//! telemetry, decoded SBC frame/sample counts, and the RTP header fields our
+//! source emits.
 //!
 //! The following suite tests are deliberately not instantiated:
 //!
@@ -130,13 +130,6 @@ impl Backend for Zephyr {
         zephyr_reconfigure_sink_config()
     }
 
-    fn inject_sink_config(jitter_target: u32) -> SinkConfig {
-        SinkConfig {
-            jitter_target,
-            ..zephyr_sink_config()
-        }
-    }
-
     fn reconfigure_config() -> SbcConfig {
         // Zephyr's sink endpoint only advertises 8 subbands, so reconfigure to
         // the other supported sampling frequency instead of narrowing the
@@ -176,15 +169,10 @@ suite_tests! {
     our_sink_connects_directly_to_a_source => sink_connects_directly_to_source,
     our_session_exercises_get_configuration_reconfigure_and_abort => session_exercises_get_configuration_reconfigure_and_abort,
     our_session_observes_a_set_configuration_rejection => session_observes_set_configuration_rejection,
-    our_source_reports_pcm_underrun_and_overrun => source_reports_pcm_underrun_and_overrun,
     our_source_skips_an_incompatible_endpoint => source_skips_incompatible_endpoint,
     our_sink_skips_an_incompatible_endpoint => sink_skips_incompatible_endpoint,
     our_source_applies_rtp_header_configuration => source_applies_rtp_header_configuration,
     our_source_limits_media_packet_size => source_limits_media_packet_size,
-    our_source_advertises_a_media_flush_timeout => source_advertises_a_media_flush_timeout,
-    our_sink_handles_reordering_loss_and_malformed_media => sink_handles_reordering_loss_and_malformed_media,
-    our_sink_drops_late_media_outside_a_small_jitter_target => sink_drops_late_media_outside_a_small_jitter_target,
-    our_sink_reports_pcm_overrun_and_underrun => sink_reports_pcm_overrun_and_underrun,
 }
 
 // ---------------------------------------------------------------------------

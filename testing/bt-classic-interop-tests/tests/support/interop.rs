@@ -301,9 +301,6 @@ pub enum PeerScenario {
     /// does not expect media. Our side drives GetConfiguration, Reconfigure, and
     /// Abort directly.
     Signaling,
-    /// The peer is a passive A2DP source that streams a deterministic script of
-    /// valid, reordered, lost, and malformed RTP/SBC packets.
-    Inject,
     /// The peer opens an RFCOMM data channel, verifies the Rust payload, echoes
     /// it back, and reports the byte counts.
     RfcommExchange,
@@ -335,7 +332,6 @@ impl PeerScenario {
             Self::DirectConnect => "direct-connect",
             Self::Acceptor => "acceptor",
             Self::Signaling => "signaling",
-            Self::Inject => "inject",
             Self::RfcommExchange => "rfcomm-exchange",
             Self::HspSession => "hsp-session",
             Self::HfpSession => "hfp-session",

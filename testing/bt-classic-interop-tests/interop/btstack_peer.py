@@ -235,7 +235,6 @@ def parse_args(argv):
             "source-lifecycle",
             "acceptor",
             "signaling",
-            "inject",
             "source-reconfigure",
             "source-abort",
             "multi-endpoint",
