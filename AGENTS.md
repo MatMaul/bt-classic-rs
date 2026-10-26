@@ -93,6 +93,7 @@ Implemented:
   in both directions, plus multi-endpoint discovery, RTP header status,
   rejections, and raw AVDTP transactions. Sink media impairment, jitter, and
   PCM ring behaviour are asserted in-process by `bt-classic-tests`.
+
 - RFCOMM: TS 07.10 frame/FCS coding, multiplexer startup, DLC setup and
   teardown, PN/RPN/RLS/MSC/FCON/FCOFF/TEST/NSC commands, credit-based flow
   control, per-DLC bounded TX buffers, retry timers, inbound acceptance, and
@@ -607,6 +608,13 @@ BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/zephyr_peer.py" \
   call `listen` before the ACL link arrives (or immediately after
   `Connected`). The facade auto-accepts inbound DLCs on the configured server
   channel.
+- **BTstack encryption after authentication:** BTstack sends its own
+  `Set Connection Encryption` as soon as authentication completes. An explicit
+  Rust `encrypt` call can therefore overlap a peer-initiated procedure and
+  return `WouldBlock`, and both controllers can report the same encryption
+  state. The shared live `secure_link` helper retries `WouldBlock`; the
+  controller-side failure, timeout, and on/off/on transitions are covered
+  in-process by `bt-classic-tests`.
 - **HSP SCO handles:** `SetupSco`, `AcceptSco`, and `RejectSco` carry the ACL
   handle; `SendSco` and `DisconnectSco` carry the SCO handle from
   `ScoConnected`. Do not mix them up.

@@ -25,8 +25,8 @@ use std::time::{Duration as StdDuration, Instant as StdInstant};
 
 use bt_classic_a2dp::{A2dpAction, Error as A2dpError};
 use bt_classic_core::{
-    BdAddr, ChannelId, ConnHandle, DefaultStack, Event as CoreEvent, Instant, IoCapabilities,
-    PbFlag, Status,
+    BdAddr, ChannelId, ConnHandle, DefaultStack, Error as CoreError, Event as CoreEvent, Instant,
+    IoCapabilities, PbFlag, Status,
 };
 use bt_classic_tests::support::{a2dp as shared_a2dp, pending::PendingL2cap, record::CoreRecord};
 
@@ -1048,7 +1048,10 @@ pub fn connect_encrypted(
 /// Authenticates and encrypts an already-established link.
 ///
 /// SSP prompts are answered automatically. This is the application step the
-/// A2DP facades expect after they report `SecurityRequired`.
+/// A2DP facades expect after they report `SecurityRequired`. A peer host can
+/// start encryption on its own as soon as authentication completes (BTstack
+/// does), so the explicit request retries `WouldBlock` until that procedure
+/// finishes.
 pub fn secure_link(
     link: &mut HciLink,
     clock: &Clock,
@@ -1067,10 +1070,32 @@ pub fn secure_link(
         SecurityProperty::Authenticated,
     )?;
 
-    link.stack
-        .encrypt(clock.now(), handle, true)
-        .map_err(|error| format!("cannot enable encryption: {error:?}"))?;
+    request_encryption(link, clock, handle, timeout)?;
     wait_for_security(link, clock, timeout, handle, SecurityProperty::Encrypted)
+}
+
+/// Enables link encryption, waiting out a peer-initiated security procedure.
+fn request_encryption(
+    link: &mut HciLink,
+    clock: &Clock,
+    handle: ConnHandle,
+    timeout: StdDuration,
+) -> Result<(), String> {
+    let start = StdInstant::now();
+    loop {
+        match link.stack.encrypt(clock.now(), handle, true) {
+            Ok(()) => return Ok(()),
+            Err(CoreError::WouldBlock) => {
+                service_without_profile(link, clock.now())?;
+                if start.elapsed() >= timeout {
+                    return Err("the previous security procedure did not complete".into());
+                }
+            }
+            Err(error) => {
+                return Err(format!("cannot enable encryption: {error:?}"));
+            }
+        }
+    }
 }
 
 fn wait_for_link(

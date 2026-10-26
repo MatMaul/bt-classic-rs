@@ -376,6 +376,28 @@ fn authenticate_and_encrypt_commands_update_state() {
         })
     );
     assert!(!stack.security(handle).unwrap().encrypted);
+
+    // A disabled link can be encrypted again without re-authenticating.
+    stack.encrypt(now, handle, true).unwrap();
+    assert_eq!(poll_one(&mut stack).opcode(), op::SET_CONNECTION_ENCRYPTION);
+    controller.command_status(
+        &mut stack,
+        now,
+        op::SET_CONNECTION_ENCRYPTION,
+        Status::SUCCESS,
+    );
+    controller.encryption_change_v2(&mut stack, now, Status::SUCCESS, handle, true, 16);
+    assert_eq!(
+        stack.poll_event(),
+        Some(Event::EncryptionChanged {
+            handle,
+            enabled: true,
+            key_size: 16,
+        })
+    );
+    let security = stack.security(handle).unwrap();
+    assert!(security.encrypted);
+    assert_eq!(security.key_size, 16);
 }
 
 #[test]

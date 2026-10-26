@@ -499,6 +499,14 @@ encryption change to the independent host. In this mode the BTstack peer
 auto-accepts SSP; Bumble's own host already accepts it through its default
 pairing delegate.
 
+The controller-side security contract (rejecting encryption before
+authentication, key-size transitions, disabling and re-enabling encryption,
+and timeout/failure handling) is asserted in-process by `bt-classic-tests`.
+BTstack sends its own `Set Connection Encryption` as soon as authentication
+completes, so the shared `secure_link` helper retries `WouldBlock` when an
+explicit Rust request overlaps that peer-initiated procedure. The existing
+encrypted A2DP tests cover that path end to end.
+
 ## Environment
 
 - `BT_INTEROP_PYTHON` — Python interpreter with Bumble installed.
