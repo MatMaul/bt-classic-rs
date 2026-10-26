@@ -51,6 +51,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "bt-classic-interop-tests"
+version = "0.1.0"
+dependencies = [
+ "bt-classic-a2dp",
+ "bt-classic-avrcp",
+ "bt-classic-core",
+ "bt-classic-hfp",
+ "bt-classic-rfcomm",
+ "bt-classic-sbc",
+]
+
+[[package]]
 name = "bt-classic-rfcomm"
 version = "0.1.0"
 dependencies = [

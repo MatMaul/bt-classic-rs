@@ -1,5 +1,8 @@
 /target
 
+__pycache__/
+*.py[cod]
+
 # Python interop test environment and local Bumble checkouts
 /.interop-venv/
 /.bumble-src/
@@ -12,9 +15,4 @@
 # Zephyr interop workspace, venv, and build
 /.zephyr-src/
 /.zephyr-venv/
-/.zephyr-build/
-.venv/
-__pycache__/
-*.py[cod]
-
 /.zephyr-build/

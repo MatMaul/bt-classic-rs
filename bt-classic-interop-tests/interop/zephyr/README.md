@@ -1,7 +1,7 @@
 # Zephyr interoperability peer
 
 This is the out-of-tree Zephyr application used by
-`bt-classic-tests/tests/interop_zephyr.rs`. It is test infrastructure, not a
+`bt-classic-interop-tests/tests/interop_zephyr.rs`. It is test infrastructure, not a
 product example.
 
 ## Build
@@ -9,7 +9,7 @@ product example.
 From the repository root:
 
 ```sh
-bt-classic-tests/scripts/build-interop-zephyr.sh
+bt-classic-interop-tests/scripts/build-interop-zephyr.sh
 ```
 
 The script:

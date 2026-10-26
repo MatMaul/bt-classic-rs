@@ -11,7 +11,7 @@ Audio Gateway or Headset/Hands-Free unit. It validates RTP framing semantically
 and records protocol events in a `key=value` result file.
 
 This is test infrastructure, not a product. Bumble is pinned by
-`bt-classic-tests/scripts/install-interop-bumble.sh` because its API is still evolving.
+`bt-classic-interop-tests/scripts/install-interop-bumble.sh` because its API is still evolving.
 """
 
 # -----------------------------------------------------------------------------

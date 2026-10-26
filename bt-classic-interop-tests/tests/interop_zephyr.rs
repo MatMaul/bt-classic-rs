@@ -16,16 +16,16 @@
 //! Bumble installation, and a built Zephyr peer. Prepare them with:
 //!
 //! ```text
-//! bt-classic-tests/scripts/install-interop-bumble.sh
-//! bt-classic-tests/scripts/build-interop-zephyr.sh
+//! bt-classic-interop-tests/scripts/install-interop-bumble.sh
+//! bt-classic-interop-tests/scripts/build-interop-zephyr.sh
 //! ```
 //!
 //! Then run the tests:
 //!
 //! ```text
 //! BT_INTEROP_PYTHON="$PWD/.interop-venv/bin/python" \
-//! BT_INTEROP_PEER=bt-classic-tests/interop/zephyr_peer.py \
-//!     cargo test -p bt-classic-tests --test interop_zephyr -- --ignored --test-threads=1
+//! BT_INTEROP_PEER=bt-classic-interop-tests/interop/zephyr_peer.py \
+//!     cargo test -p bt-classic-interop-tests --test interop_zephyr -- --ignored --test-threads=1
 //! ```
 //!
 //! `BT_INTEROP_ZEPHYR_BINARY` overrides the built `zephyr.exe`;
@@ -149,7 +149,7 @@ impl Backend for Zephyr {
 
 suite_tests! {
     backend = Zephyr;
-    ignore = "requires a built Zephyr peer; see bt-classic-tests/scripts/build-interop-zephyr.sh";
+    ignore = "requires a built Zephyr peer; see bt-classic-interop-tests/scripts/build-interop-zephyr.sh";
 
     our_source_streams_to_a_sink => source_streams_to_sink,
     our_source_streams_to_an_encrypted_sink => source_streams_to_encrypted_sink,
@@ -192,28 +192,28 @@ const ZEPHYR_HFP: support::hfp::HfpCapabilities = support::hfp::HfpCapabilities 
 };
 
 #[test]
-#[ignore = "requires a built Zephyr peer; see bt-classic-tests/scripts/build-interop-zephyr.sh"]
+#[ignore = "requires a built Zephyr peer; see bt-classic-interop-tests/scripts/build-interop-zephyr.sh"]
 fn our_hands_free_connects_to_a_zephyr_audio_gateway() {
     support::hfp::hands_free_connects_to_a_peer_audio_gateway(ZEPHYR_HFP)
         .expect("HFP Hands-Free interop with Zephyr");
 }
 
 #[test]
-#[ignore = "requires a built Zephyr peer; see bt-classic-tests/scripts/build-interop-zephyr.sh"]
+#[ignore = "requires a built Zephyr peer; see bt-classic-interop-tests/scripts/build-interop-zephyr.sh"]
 fn our_audio_gateway_accepts_a_zephyr_hands_free() {
     support::hfp::audio_gateway_accepts_a_peer_hands_free(ZEPHYR_HFP)
         .expect("HFP Audio Gateway interop with Zephyr");
 }
 
 #[test]
-#[ignore = "requires a built Zephyr peer; see bt-classic-tests/scripts/build-interop-zephyr.sh"]
+#[ignore = "requires a built Zephyr peer; see bt-classic-interop-tests/scripts/build-interop-zephyr.sh"]
 fn our_hands_free_negotiates_msbc_with_a_zephyr_audio_gateway() {
     support::hfp::hands_free_negotiates_msbc_with_a_peer_audio_gateway(ZEPHYR_HFP)
         .expect("HFP mSBC Hands-Free interop with Zephyr");
 }
 
 #[test]
-#[ignore = "requires a built Zephyr peer; see bt-classic-tests/scripts/build-interop-zephyr.sh"]
+#[ignore = "requires a built Zephyr peer; see bt-classic-interop-tests/scripts/build-interop-zephyr.sh"]
 fn our_audio_gateway_negotiates_msbc_with_a_zephyr_hands_free() {
     support::hfp::audio_gateway_negotiates_msbc_with_a_peer_hands_free(ZEPHYR_HFP)
         .expect("HFP mSBC Audio Gateway interop with Zephyr");
@@ -240,7 +240,7 @@ fn our_audio_gateway_negotiates_msbc_with_a_zephyr_hands_free() {
 // this configuration, so the tests assert the control plane.
 
 #[test]
-#[ignore = "requires a built Zephyr peer; see bt-classic-tests/scripts/build-interop-zephyr.sh"]
+#[ignore = "requires a built Zephyr peer; see bt-classic-interop-tests/scripts/build-interop-zephyr.sh"]
 fn our_headset_connects_to_a_zephyr_audio_gateway() {
     support::hsp::headset_connects_to_a_peer_audio_gateway(
         support::hsp::HspCapabilities::CONTROL_ONLY,
@@ -249,7 +249,7 @@ fn our_headset_connects_to_a_zephyr_audio_gateway() {
 }
 
 #[test]
-#[ignore = "requires a built Zephyr peer; see bt-classic-tests/scripts/build-interop-zephyr.sh"]
+#[ignore = "requires a built Zephyr peer; see bt-classic-interop-tests/scripts/build-interop-zephyr.sh"]
 fn our_audio_gateway_accepts_a_zephyr_headset() {
     support::hsp::audio_gateway_accepts_a_peer_headset(support::hsp::HspCapabilities::CONTROL_ONLY)
         .expect("HSP Audio Gateway interop with Zephyr");
@@ -265,14 +265,14 @@ fn our_audio_gateway_accepts_a_zephyr_headset() {
 // sides before the DLC and multiplexer close.
 
 #[test]
-#[ignore = "requires a built Zephyr peer; see bt-classic-tests/scripts/build-interop-zephyr.sh"]
+#[ignore = "requires a built Zephyr peer; see bt-classic-interop-tests/scripts/build-interop-zephyr.sh"]
 fn our_rfcomm_client_exchanges_data_with_a_zephyr_server() {
     support::rfcomm::client_exchanges_data_with_a_peer_server()
         .expect("RFCOMM client interop with Zephyr");
 }
 
 #[test]
-#[ignore = "requires a built Zephyr peer; see bt-classic-tests/scripts/build-interop-zephyr.sh"]
+#[ignore = "requires a built Zephyr peer; see bt-classic-interop-tests/scripts/build-interop-zephyr.sh"]
 fn our_rfcomm_server_exchanges_data_with_a_zephyr_client() {
     support::rfcomm::server_exchanges_data_with_a_peer_client()
         .expect("RFCOMM server interop with Zephyr");
@@ -326,7 +326,7 @@ fn zephyr_reconfigure_sink_config() -> SinkConfig {
 }
 
 #[test]
-#[ignore = "requires a built Zephyr peer; see bt-classic-tests/scripts/build-interop-zephyr.sh"]
+#[ignore = "requires a built Zephyr peer; see bt-classic-interop-tests/scripts/build-interop-zephyr.sh"]
 fn a_source_connects_directly_and_streams_to_our_sink() {
     // Zephyr-initiated sources normally use SDP. This test keeps the
     // direct-connect path covered by skipping the SDP query explicitly.

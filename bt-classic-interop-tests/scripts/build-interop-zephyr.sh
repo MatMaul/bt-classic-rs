@@ -8,8 +8,8 @@
 # toolchain. It does not run the tests. To run them against this build:
 #
 #   BT_INTEROP_PYTHON="$PWD/.interop-venv/bin/python" \
-#   BT_INTEROP_PEER=bt-classic-tests/interop/zephyr_peer.py \
-#       cargo test -p bt-classic-tests --test interop_zephyr -- --ignored --test-threads=1
+#   BT_INTEROP_PEER=bt-classic-interop-tests/interop/zephyr_peer.py \
+#       cargo test -p bt-classic-interop-tests --test interop_zephyr -- --ignored --test-threads=1
 #
 # No root, kernel module, /dev/vhci, emulator, or hardware is required. Zephyr
 # reaches the harness over the rootless BT_USERCHAN Unix-socket transport.

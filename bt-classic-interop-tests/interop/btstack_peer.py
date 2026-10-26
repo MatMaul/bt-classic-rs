@@ -64,7 +64,7 @@ async def async_main(args) -> int:
     if not binary.exists():
         result_fields["error"] = (
             f"BTstack peer is not built at {binary}; "
-            "run bt-classic-tests/scripts/build-interop-btstack.sh"
+            "run bt-classic-interop-tests/scripts/build-interop-btstack.sh"
         )
         write_result(args.result, result_fields)
         return 1

@@ -12,15 +12,15 @@
 //! pinned Bumble installation. Install it once with:
 //!
 //! ```text
-//! bt-classic-tests/scripts/install-interop-bumble.sh
+//! bt-classic-interop-tests/scripts/install-interop-bumble.sh
 //! ```
 //!
 //! Then run the tests against the resulting environment:
 //!
 //! ```text
 //! BT_INTEROP_PYTHON="$PWD/.interop-venv/bin/python" \
-//! BT_INTEROP_PEER=bt-classic-tests/interop/bumble_peer.py \
-//!     cargo test -p bt-classic-tests --test interop_bumble -- --ignored --test-threads=1
+//! BT_INTEROP_PEER=bt-classic-interop-tests/interop/bumble_peer.py \
+//!     cargo test -p bt-classic-interop-tests --test interop_bumble -- --ignored --test-threads=1
 //! ```
 //!
 //! The tests assert semantics, not byte identity: AVDTP state transitions, RTP
@@ -125,7 +125,7 @@ impl Backend for Bumble {
 
 suite_tests! {
     backend = Bumble;
-    ignore = "requires Python and a pinned Bumble install; see bt-classic-tests/scripts/install-interop-bumble.sh";
+    ignore = "requires Python and a pinned Bumble install; see bt-classic-interop-tests/scripts/install-interop-bumble.sh";
 
     our_source_streams_to_a_sink => source_streams_to_sink,
     our_source_streams_to_an_encrypted_sink => source_streams_to_encrypted_sink,
@@ -158,14 +158,14 @@ fn stream_our_source(
 }
 
 #[test]
-#[ignore = "requires Python and a pinned Bumble install; see bt-classic-tests/scripts/install-interop-bumble.sh"]
+#[ignore = "requires Python and a pinned Bumble install; see bt-classic-interop-tests/scripts/install-interop-bumble.sh"]
 fn our_rfcomm_client_exchanges_data_with_a_bumble_server() {
     support::rfcomm::client_exchanges_data_with_a_peer_server()
         .expect("RFCOMM client interop with Bumble");
 }
 
 #[test]
-#[ignore = "requires Python and a pinned Bumble install; see bt-classic-tests/scripts/install-interop-bumble.sh"]
+#[ignore = "requires Python and a pinned Bumble install; see bt-classic-interop-tests/scripts/install-interop-bumble.sh"]
 fn our_rfcomm_server_exchanges_data_with_a_bumble_client() {
     support::rfcomm::server_exchanges_data_with_a_peer_client()
         .expect("RFCOMM server interop with Bumble");
@@ -181,21 +181,21 @@ fn our_rfcomm_server_exchanges_data_with_a_bumble_client() {
 // payload in both directions.
 
 #[test]
-#[ignore = "requires Python and a pinned Bumble install; see bt-classic-tests/scripts/install-interop-bumble.sh"]
+#[ignore = "requires Python and a pinned Bumble install; see bt-classic-interop-tests/scripts/install-interop-bumble.sh"]
 fn our_hands_free_connects_to_a_bumble_audio_gateway() {
     support::hfp::hands_free_connects_to_a_peer_audio_gateway(support::hfp::HfpCapabilities::FULL)
         .expect("HFP Hands-Free interop with Bumble");
 }
 
 #[test]
-#[ignore = "requires Python and a pinned Bumble install; see bt-classic-tests/scripts/install-interop-bumble.sh"]
+#[ignore = "requires Python and a pinned Bumble install; see bt-classic-interop-tests/scripts/install-interop-bumble.sh"]
 fn our_audio_gateway_accepts_a_bumble_hands_free() {
     support::hfp::audio_gateway_accepts_a_peer_hands_free(support::hfp::HfpCapabilities::FULL)
         .expect("HFP Audio Gateway interop with Bumble");
 }
 
 #[test]
-#[ignore = "requires Python and a pinned Bumble install; see bt-classic-tests/scripts/install-interop-bumble.sh"]
+#[ignore = "requires Python and a pinned Bumble install; see bt-classic-interop-tests/scripts/install-interop-bumble.sh"]
 fn our_hands_free_negotiates_msbc_with_a_bumble_audio_gateway() {
     support::hfp::hands_free_negotiates_msbc_with_a_peer_audio_gateway(
         support::hfp::HfpCapabilities::CONTROL_ONLY,
@@ -204,7 +204,7 @@ fn our_hands_free_negotiates_msbc_with_a_bumble_audio_gateway() {
 }
 
 #[test]
-#[ignore = "requires Python and a pinned Bumble install; see bt-classic-tests/scripts/install-interop-bumble.sh"]
+#[ignore = "requires Python and a pinned Bumble install; see bt-classic-interop-tests/scripts/install-interop-bumble.sh"]
 fn our_audio_gateway_negotiates_msbc_with_a_bumble_hands_free() {
     support::hfp::audio_gateway_negotiates_msbc_with_a_peer_hands_free(
         support::hfp::HfpCapabilities::CONTROL_ONLY,
@@ -238,14 +238,14 @@ const BUMBLE_AVRCP_CONTROLLER: AvrcpCapabilities = AvrcpCapabilities {
 };
 
 #[test]
-#[ignore = "requires Python and a pinned Bumble install; see bt-classic-tests/scripts/install-interop-bumble.sh"]
+#[ignore = "requires Python and a pinned Bumble install; see bt-classic-interop-tests/scripts/install-interop-bumble.sh"]
 fn our_controller_connects_to_a_bumble_target() {
     support::avrcp::controller_drives_a_peer_target(BUMBLE_AVRCP_TARGET)
         .expect("AVRCP Controller interop with Bumble");
 }
 
 #[test]
-#[ignore = "requires Python and a pinned Bumble install; see bt-classic-tests/scripts/install-interop-bumble.sh"]
+#[ignore = "requires Python and a pinned Bumble install; see bt-classic-interop-tests/scripts/install-interop-bumble.sh"]
 fn our_target_accepts_a_bumble_controller() {
     support::avrcp::target_serves_a_peer_controller(BUMBLE_AVRCP_CONTROLLER)
         .expect("AVRCP Target interop with Bumble");
@@ -260,21 +260,21 @@ fn our_target_accepts_a_bumble_controller() {
 // and audio-link checks.
 
 #[test]
-#[ignore = "requires Python and a pinned Bumble install; see bt-classic-tests/scripts/install-interop-bumble.sh"]
+#[ignore = "requires Python and a pinned Bumble install; see bt-classic-interop-tests/scripts/install-interop-bumble.sh"]
 fn our_headset_connects_to_a_bumble_audio_gateway() {
     support::hsp::headset_connects_to_a_peer_audio_gateway(support::hsp::HspCapabilities::FULL)
         .expect("HSP headset interop with Bumble");
 }
 
 #[test]
-#[ignore = "requires Python and a pinned Bumble install; see bt-classic-tests/scripts/install-interop-bumble.sh"]
+#[ignore = "requires Python and a pinned Bumble install; see bt-classic-interop-tests/scripts/install-interop-bumble.sh"]
 fn our_audio_gateway_accepts_a_bumble_headset() {
     support::hsp::audio_gateway_accepts_a_peer_headset(support::hsp::HspCapabilities::FULL)
         .expect("HSP Audio Gateway interop with Bumble");
 }
 
 #[test]
-#[ignore = "requires Python and a pinned Bumble install; see bt-classic-tests/scripts/install-interop-bumble.sh"]
+#[ignore = "requires Python and a pinned Bumble install; see bt-classic-interop-tests/scripts/install-interop-bumble.sh"]
 fn our_source_streams_narrowband_to_a_sink() {
     // The Bumble sink advertises 16 blocks and 4 subbands, so one SBC frame
     // carries 64 samples instead of the common 128.
@@ -298,7 +298,7 @@ fn our_source_streams_narrowband_to_a_sink() {
 }
 
 #[test]
-#[ignore = "requires Python and a pinned Bumble install; see bt-classic-tests/scripts/install-interop-bumble.sh"]
+#[ignore = "requires Python and a pinned Bumble install; see bt-classic-interop-tests/scripts/install-interop-bumble.sh"]
 fn our_source_fragments_and_reassembles_avdtp_signaling() {
     // The 48-byte MTU is the smallest AVDTP accepts. With a tiny
     // max_signal_packet our SetConfiguration is split into Start/Continue/End,

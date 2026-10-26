@@ -28,8 +28,11 @@ The workspace currently contains eight crates:
   reassembly, the AV/C codec, control and browsing PDUs through AVRCP 1.5,
   absolute volume, notifications, automatic target responses, and
   controller/target SDP records.
-- [`bt-classic-tests`](bt-classic-tests/) — integration tests and the scripted fake
-  HCI controller. This crate is not published.
+- [`bt-classic-tests`](bt-classic-tests/) — simulated integration tests and the
+  scripted fake HCI controller. This crate is not published.
+- [`bt-classic-interop-tests`](bt-classic-interop-tests/) — live
+  Bumble/BTstack/Zephyr interoperability tests, peer drivers, and harness
+  support. This crate is not published.
 - [`bt-classic-test-vectors`](bt-classic-test-vectors/) — the embedded,
   provenance-tracked golden-vector corpus used by the tests. This crate is not
   published and is never a normal dependency of the core or profile crate.
@@ -214,7 +217,8 @@ cargo build -p bt-classic-rfcomm --target riscv32imac-unknown-none-elf --no-defa
 cargo build -p bt-classic-hfp --target riscv32imac-unknown-none-elf --no-default-features
 ```
 
-Live interoperability tests are ignored by default. See
-[`bt-classic-tests/interop/README.md`](bt-classic-tests/interop/README.md) for
-the Bumble and BlueKitchen BTstack peers, their install/build scripts, and the
-exact `cargo test` invocations.
+Live interoperability tests are ignored by default and live in the
+`bt-classic-interop-tests` crate. See
+[`bt-classic-interop-tests/interop/README.md`](bt-classic-interop-tests/interop/README.md)
+for the Bumble and BlueKitchen BTstack peers, their install/build scripts, and
+the exact `cargo test` invocations.

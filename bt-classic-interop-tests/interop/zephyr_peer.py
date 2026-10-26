@@ -153,7 +153,7 @@ async def async_main(args) -> int:
     if not binary.exists():
         result_fields["error"] = (
             f"Zephyr peer is not built at {binary}; "
-            "run bt-classic-tests/scripts/build-interop-zephyr.sh"
+            "run bt-classic-interop-tests/scripts/build-interop-zephyr.sh"
         )
         write_result(args.result, result_fields)
         return 1

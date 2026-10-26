@@ -14,7 +14,7 @@
 
 ### 0.1 Implemented baseline
 
-The repository is a Cargo workspace with `bt-classic-core`, `bt-classic-a2dp`, `bt-classic-sbc`, `bt-classic-rfcomm`, `bt-classic-hfp`, `bt-classic-avrcp`, `bt-classic-tests`, and `bt-classic-test-vectors`.
+The repository is a Cargo workspace with `bt-classic-core`, `bt-classic-a2dp`, `bt-classic-sbc`, `bt-classic-rfcomm`, `bt-classic-hfp`, `bt-classic-avrcp`, `bt-classic-tests`, `bt-classic-interop-tests`, and `bt-classic-test-vectors`.
 
 Implemented in the core:
 
@@ -43,7 +43,7 @@ Current validation:
 - `cargo build -p bt-classic-rfcomm --target riscv32imac-unknown-none-elf --no-default-features`
 - `cargo build -p bt-classic-hfp --target riscv32imac-unknown-none-elf --no-default-features`
 - `cargo build -p bt-classic-avrcp --target riscv32imac-unknown-none-elf --no-default-features`
-- Optional live interop as described in `bt-classic-tests/interop/README.md`.
+- Optional live interop as described in `bt-classic-interop-tests/interop/README.md`.
 
 ### 0.2 Roadmap
 
@@ -157,6 +157,7 @@ bt-classic-rs/
 ├── bt-classic-sbc/
 ├── bt-classic-rfcomm/
 ├── bt-classic-tests/
+├── bt-classic-interop-tests/
 └── bt-classic-test-vectors/
 ```
 
@@ -190,13 +191,13 @@ bt-classic-core
 - `bt-classic-hid` depends only on `bt-classic-core` (L2CAP and SDP).
 - HSP and HFP share RFCOMM, SCO, and AT infrastructure, so they start in one crate with separate `hsp` and `hfp` modules. Split HSP into `bt-classic-hsp` if the shared code does not justify combining them.
 - `bt-classic-a2dp` and `bt-classic-avrcp` remain independent; an application can compose them.
-- `bt-classic-tests` and `bt-classic-test-vectors` are unpublished test-only crates.
+- `bt-classic-tests`, `bt-classic-interop-tests`, and `bt-classic-test-vectors` are unpublished test-only crates.
 
 Root `Cargo.toml` currently has:
 
 ```toml
 [workspace]
-members = ["bt-classic-core", "bt-classic-a2dp", "bt-classic-sbc", "bt-classic-rfcomm", "bt-classic-tests", "bt-classic-test-vectors"]
+members = ["bt-classic-core", "bt-classic-a2dp", "bt-classic-sbc", "bt-classic-rfcomm", "bt-classic-tests", "bt-classic-interop-tests", "bt-classic-test-vectors"]
 resolver = "3"
 ```
 
@@ -1549,7 +1550,7 @@ Protocol details:
      responses with continuation state. Live RFCOMM peers are still outstanding
      under the interoperability milestone; extend the peer to RFCOMM/SDP/HFP/
      AVRCP/HID/OBEX as that milestone progresses. See
-     `bt-classic-tests/interop/README.md`.
+     `bt-classic-interop-tests/interop/README.md`.
    - Planned: BTstack RFCOMM/HFP/HSP/AVRCP/HID scenarios and Bumble RFCOMM/HFP/AVRCP/HID scenarios where the pinned versions support them. BTstack's cover-art client can be used against our AVRCP target; our controller can use a test BIP server or a peer with cover-art support.
    - Add SCO data support to the H4 shim (`0x03` indicator) and the interop harness.
    - Assertions are semantic, not byte-identical across stacks.
@@ -1663,7 +1664,7 @@ Each milestone should be a reviewable PR (or a small series) with tests and docs
 **Status:** Planned.
 
 - Complete the remaining A2DP interoperability work: pinned CI job, hermetic transcript replay, optional BlueZ peer, and AVDTP/SBC/RTP fuzzing.
-- Extend the rootless Zephyr peer (`native_sim/native/64` plus `BT_USERCHAN` over a Unix HCI endpoint) from A2DP stream/lifecycle coverage to the reverse SDP path, source lifecycle, encryption variants, and RFCOMM/HSP/HFP/AVRCP/HID/OBEX as those land. RFCOMM, HSP, and HFP are now covered. The design and remaining phases are in `bt-classic-tests/interop/ZEPHYR.md`.
+- Extend the rootless Zephyr peer (`native_sim/native/64` plus `BT_USERCHAN` over a Unix HCI endpoint) from A2DP stream/lifecycle coverage to the reverse SDP path, source lifecycle, encryption variants, and RFCOMM/HSP/HFP/AVRCP/HID/OBEX as those land. RFCOMM, HSP, and HFP are now covered. The design and remaining phases are in `bt-classic-interop-tests/interop/ZEPHYR.md`.
 - Add AVRCP interop scenarios to the BTstack, Bumble, and Zephyr harnesses. RFCOMM, HSP, and HFP scenarios are now covered.
 - Add AVRCP 1.6 cover-art interop: use BTstack's cover-art client against our target and a BIP Image Pull test server for our controller.
 - Add SCO data support to the live HCI harness.

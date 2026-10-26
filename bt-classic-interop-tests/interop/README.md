@@ -7,8 +7,8 @@ need external toolchains and only run on Unix.
 ## Shared test suite
 
 The peer-independent test bodies live in
-`bt-classic-tests/tests/support/interop_suite.rs`. Each `interop_*.rs` file
-declares a `Backend` (encryption requirements, optional result fields, optional
+`bt-classic-interop-tests/tests/support/interop_suite.rs`. Each `interop_*.rs`
+file declares a `Backend` (encryption requirements, optional result fields, optional
 peer events, and expected protocol errors) and instantiates the subset of the
 suite that peer implements. A test for an unsupported feature is not generated
 at all, so it cannot silently pass; the module documentation in each
@@ -190,15 +190,15 @@ Known peer differences:
 Audio Gateway/Headset, and HFP Audio Gateway/Hands-Free unit. Install it with:
 
 ```sh
-bt-classic-tests/scripts/install-interop-bumble.sh
+bt-classic-interop-tests/scripts/install-interop-bumble.sh
 ```
 
 Run the Bumble suite from the repository root:
 
 ```sh
 BT_INTEROP_PYTHON="$PWD/.interop-venv/bin/python" \
-BT_INTEROP_PEER="$PWD/bt-classic-tests/interop/bumble_peer.py" \
-    cargo test -p bt-classic-tests --test interop_bumble -- --ignored --test-threads=1
+BT_INTEROP_PEER="$PWD/bt-classic-interop-tests/interop/bumble_peer.py" \
+    cargo test -p bt-classic-interop-tests --test interop_bumble -- --ignored --test-threads=1
 ```
 
 ## BTstack
@@ -214,7 +214,7 @@ RFCOMM, and ERTM on the peer side are BTstack.
 Build the peer with:
 
 ```sh
-bt-classic-tests/scripts/build-interop-btstack.sh
+bt-classic-interop-tests/scripts/build-interop-btstack.sh
 ```
 
 The script clones the pinned BTstack commit into `.btstack-src/` and writes
@@ -224,8 +224,8 @@ root:
 
 ```sh
     BT_INTEROP_PYTHON="$PWD/.interop-venv/bin/python" \
-    BT_INTEROP_PEER=$PWD/bt-classic-tests/interop/btstack_peer.py \
-        cargo test -p bt-classic-tests --test interop_btstack -- --ignored --test-threads=1
+    BT_INTEROP_PEER=$PWD/bt-classic-interop-tests/interop/btstack_peer.py \
+        cargo test -p bt-classic-interop-tests --test interop_btstack -- --ignored --test-threads=1
 ```
 
 `BT_INTEROP_BTSTACK_BINARY` overrides the peer binary path. The BTstack suite
@@ -297,12 +297,12 @@ over `--bt-dev=<socket>`.
 Build the pinned Zephyr app with:
 
 ```sh
-bt-classic-tests/scripts/build-interop-zephyr.sh
+bt-classic-interop-tests/scripts/build-interop-zephyr.sh
 ```
 
 The script creates `.zephyr-venv/`, checks out a pinned Zephyr revision into
 `.zephyr-src/`, applies the two harness patches in
-`bt-classic-tests/interop/zephyr/patches/`, builds with the host toolchain into
+`bt-classic-interop-tests/interop/zephyr/patches/`, builds with the host toolchain into
 `.zephyr-build/`, and writes `.zephyr-build/zephyr/zephyr.exe`. The default
 directories are git-ignored. If the workspace is already at the wrong revision,
 the script fails with the exact commands needed to re-pin it.
@@ -311,8 +311,8 @@ Run the suite from the repository root:
 
 ```sh
 BT_INTEROP_PYTHON="$PWD/.interop-venv/bin/python" \
-BT_INTEROP_PEER="$PWD/bt-classic-tests/interop/zephyr_peer.py" \
-    cargo test -p bt-classic-tests --test interop_zephyr -- --ignored --test-threads=1
+BT_INTEROP_PEER="$PWD/bt-classic-interop-tests/interop/zephyr_peer.py" \
+    cargo test -p bt-classic-interop-tests --test interop_zephyr -- --ignored --test-threads=1
 ```
 
 `BT_INTEROP_ZEPHYR_BINARY` overrides the built `zephyr.exe`. If the peer is

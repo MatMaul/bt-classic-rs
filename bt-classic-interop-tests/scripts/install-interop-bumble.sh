@@ -3,12 +3,12 @@
 # Install the Bumble environment used by the live A2DP interoperability tests.
 #
 # This creates a uv-managed virtual environment and installs the pinned Bumble
-# commit from `bt-classic-tests/interop/requirements.txt`. It does not run the
+# commit from `bt-classic-interop-tests/interop/requirements.txt`. It does not run the
 # tests. To run them against this environment:
 #
 #   BT_INTEROP_PYTHON=.interop-venv/bin/python \
-#   BT_INTEROP_PEER=bt-classic-tests/interop/bumble_peer.py \
-#       cargo test -p bt-classic-tests --test interop_bumble -- --ignored --test-threads=1
+#   BT_INTEROP_PEER=bt-classic-interop-tests/interop/bumble_peer.py \
+#       cargo test -p bt-classic-interop-tests --test interop_bumble -- --ignored --test-threads=1
 #
 # Adjust the venv path if `INTEROP_VENV` is set.
 #

@@ -30,8 +30,10 @@ Planned profile crates:
 
 Test-only crates:
 
-- `bt-classic-tests` — integration tests, fake HCI controller, H4 shim, and
-  live interop harness.
+- `bt-classic-tests` — simulated integration tests, fake HCI controller, and
+  golden-vector harness support.
+- `bt-classic-interop-tests` — live Bumble/BTstack/Zephyr interoperability
+  tests, peer drivers, and harness support.
 - `bt-classic-test-vectors` — embedded JSONL golden-vector corpus.
 
 Read `PLAN.md` for the architecture and roadmap. This file is the quick
@@ -196,32 +198,39 @@ Tests:
 - `bt-classic-tests/tests/stack_avrcp.rs` — two-stack AVRCP SDP discovery, both
   AVCTP channels, control commands, notifications, absolute volume, metadata,
   browsing, passthrough, timeouts, malformed input, and teardown.
-- `bt-classic-tests/tests/support/avrcp.rs` — shared live AVRCP harness and the
-  two peer-independent role tests used by `interop_bumble.rs` and
-  `interop_btstack.rs`, including the optional ERTM browsing channel and the
-  encrypted-link setup BTstack's browsing service requires.
-- `bt-classic-tests/tests/support/hsp.rs` — shared live HSP harness and the two
-  peer-independent role tests used by `interop_bumble.rs`, `interop_btstack.rs`,
-  and `interop_zephyr.rs`.
-- `bt-classic-tests/tests/support/hfp.rs` — shared live HFP harness and the two
-  peer-independent role tests used by every peer suite.
 - `bt-classic-tests/tests/profile_infrastructure.rs` — EIR builder vectors,
   profile UUID constants, record-handle ranges, and multi-profile SDP
   composition.
 - `bt-classic-tests/tests/support/fake_controller.rs` — scripted controller.
-- `bt-classic-tests/tests/support/h4.rs` — H4 framing.
-- `bt-classic-tests/tests/support/interop.rs` — live peer spawning and HCI link.
-- `bt-classic-tests/tests/support/a2dp.rs` — shared A2DP setup and pumping helpers
-  for the live Bumble, BTstack, and Zephyr suites.
-- `bt-classic-tests/tests/support/rfcomm.rs` — shared live RFCOMM harness and the
-  two multiplexer-role test bodies used by every peer suite.
-- `bt-classic-tests/tests/support/interop_suite.rs` — the peer-independent A2DP
-  interop test bodies plus the `Backend` capability description and test macro.
-  Each `interop_*.rs` file instantiates only the tests its peer supports.
-- `bt-classic-tests/interop/` — Bumble, BTstack, and Zephyr peer drivers.
-  `peer_common.py` holds the shared Bumble classic-controller workarounds;
-  `zephyr/` is the out-of-tree Zephyr application and its pinned-upstream
-  patches.
+
+Live interoperability (`bt-classic-interop-tests`):
+
+- `bt-classic-interop-tests/tests/interop_bumble.rs`,
+  `interop_btstack.rs`, and `interop_zephyr.rs` — live peer suites.
+- `bt-classic-interop-tests/tests/support/avrcp.rs` — shared live AVRCP harness
+  and the two peer-independent role tests used by `interop_bumble.rs` and
+  `interop_btstack.rs`, including the optional ERTM browsing channel and the
+  encrypted-link setup BTstack's browsing service requires.
+- `bt-classic-interop-tests/tests/support/hsp.rs` — shared live HSP harness and
+  the two peer-independent role tests used by `interop_bumble.rs`,
+  `interop_btstack.rs`, and `interop_zephyr.rs`.
+- `bt-classic-interop-tests/tests/support/hfp.rs` — shared live HFP harness and
+  the two peer-independent role tests used by every peer suite.
+- `bt-classic-interop-tests/tests/support/h4.rs` — H4 framing.
+- `bt-classic-interop-tests/tests/support/interop.rs` — live peer spawning and
+  HCI link.
+- `bt-classic-interop-tests/tests/support/a2dp.rs` — shared A2DP setup and
+  pumping helpers for the live Bumble, BTstack, and Zephyr suites.
+- `bt-classic-interop-tests/tests/support/rfcomm.rs` — shared live RFCOMM
+  harness and the two multiplexer-role test bodies used by every peer suite.
+- `bt-classic-interop-tests/tests/support/interop_suite.rs` — the
+  peer-independent A2DP interop test bodies plus the `Backend` capability
+  description and test macro. Each `interop_*.rs` file instantiates only the
+  tests its peer supports.
+- `bt-classic-interop-tests/interop/` — Bumble, BTstack, and Zephyr peer
+  drivers. `peer_common.py` holds the shared Bumble classic-controller
+  workarounds; `zephyr/` is the out-of-tree Zephyr application and its
+  pinned-upstream patches.
 
 ## Commands
 
@@ -238,16 +247,17 @@ cargo build -p bt-classic-hfp --target riscv32imac-unknown-none-elf --no-default
 cargo build -p bt-classic-avrcp --target riscv32imac-unknown-none-elf --no-default-features
 ```
 
-Live interoperability is `#[ignore]`d. See
-`bt-classic-tests/interop/README.md` for Bumble/BTstack/Zephyr setup and the
-exact invocations. The Zephyr peer needs its own west workspace, venv, and
+Live interoperability is `#[ignore]`d and lives in the
+`bt-classic-interop-tests` crate. See
+`bt-classic-interop-tests/interop/README.md` for Bumble/BTstack/Zephyr setup and
+the exact invocations. The Zephyr peer needs its own west workspace, venv, and
 build:
 
 ```sh
-bt-classic-tests/scripts/build-interop-zephyr.sh
+bt-classic-interop-tests/scripts/build-interop-zephyr.sh
 BT_INTEROP_PYTHON="$PWD/.interop-venv/bin/python" \
-BT_INTEROP_PEER="$PWD/bt-classic-tests/interop/zephyr_peer.py" \
-    cargo test -p bt-classic-tests --test interop_zephyr -- --ignored --test-threads=1
+BT_INTEROP_PEER="$PWD/bt-classic-interop-tests/interop/zephyr_peer.py" \
+    cargo test -p bt-classic-interop-tests --test interop_zephyr -- --ignored --test-threads=1
 ```
 
 ## Style and implementation notes
@@ -411,10 +421,11 @@ BT_INTEROP_PEER="$PWD/bt-classic-tests/interop/zephyr_peer.py" \
   The peer app briefly pushes it back from the net_buf headroom to report the
   payload type, SSRC, and packet size. Re-check that assumption when moving the
   Zephyr pin.
-- **Zephyr pinned patches:** `bt-classic-tests/interop/zephyr/patches/` fixes
-  two 64-bit `native_sim` issues in Zephyr 4.4.2 (BR/EDR signaling-pool user
-  data and the userchan read frame). The build script applies them to the
-  ignored workspace; re-check them when moving the pin.
+- **Zephyr pinned patches:**
+  `bt-classic-interop-tests/interop/zephyr/patches/` fixes two 64-bit
+  `native_sim` issues in Zephyr 4.4.2 (BR/EDR signaling-pool user data and the
+  userchan read frame). The build script applies them to the ignored workspace;
+  re-check them when moving the pin.
 - **Zephyr console parsing:** the app emits `READY`/`EVENT`/`RESULT`/`ERROR`
   lines. Keep those prefixes stable; `zephyr_peer.py` turns them into the
   standard result file and tolerates unrelated log output.

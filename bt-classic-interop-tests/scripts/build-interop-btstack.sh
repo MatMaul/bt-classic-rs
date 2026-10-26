@@ -7,8 +7,8 @@
 # tests. To run them against this build:
 #
 #   BT_INTEROP_PYTHON=.interop-venv/bin/python \
-#   BT_INTEROP_BTSTACK_PEER=bt-classic-tests/interop/btstack_peer.py \
-#       cargo test -p bt-classic-tests --test interop_btstack -- --ignored --test-threads=1
+#   BT_INTEROP_BTSTACK_PEER=bt-classic-interop-tests/interop/btstack_peer.py \
+#       cargo test -p bt-classic-interop-tests --test interop_btstack -- --ignored --test-threads=1
 #
 # The peer binary defaults to <repo>/.btstack-build/btstack_peer. The Python
 # bridge reuses the Bumble virtual controllers installed by
