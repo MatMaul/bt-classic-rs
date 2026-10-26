@@ -3,12 +3,12 @@
 //! Each test spawns a peer that acts as an HSP Audio Gateway or Headset, drives
 //! one of our [`HspHeadset`] or [`HspAudioGateway`] facades over a real HCI
 //! link, and exercises SDP discovery, RFCOMM service-level setup, the AT
-//! command exchange, SCO audio setup/teardown, and (against Bumble) PCM flow.
+//! command exchange, and SCO audio setup/teardown.
 //!
-//! The peer-independent bodies live here so the Bumble, BTstack, and Zephyr
-//! suites all assert the same Rust-side behavior. Peer capabilities differ:
-//! Bumble can carry PCM over the virtual SCO link, while BTstack and Zephyr
-//! only expose the audio link's control plane in this harness.
+//! The peer-independent bodies live here so any peer suite that implements HSP
+//! can assert the same Rust-side behavior. BTstack is currently the only live
+//! peer with a native HSP implementation; it routes raw SCO payloads over HCI,
+//! so the tests exchange the deterministic PCM sequence in both directions.
 #![allow(dead_code)]
 
 use std::collections::VecDeque;
@@ -55,20 +55,6 @@ pub struct HspCapabilities {
     pub peer_volume_control: bool,
     /// The peer can exchange SCO payload bytes with us.
     pub audio_data: bool,
-}
-
-impl HspCapabilities {
-    /// Full control plane and bidirectional PCM.
-    pub const FULL: Self = Self {
-        peer_volume_control: true,
-        audio_data: true,
-    };
-
-    /// Control plane plus the audio link, without PCM telemetry.
-    pub const CONTROL_ONLY: Self = Self {
-        peer_volume_control: true,
-        audio_data: false,
-    };
 }
 
 /// The deterministic PCM sequence both sides exchange.
@@ -829,11 +815,6 @@ fn assert_peer(outcome: &PeerOutcome, capabilities: HspCapabilities) -> Result<(
             "the peer rejected the session: {:?}",
             outcome.text("error")
         ));
-    }
-    if capabilities.peer_volume_control {
-        // The peer's own record must have advertised the attribute. This is
-        // asserted on the Rust side via `peer_volume_control()`; nothing to do
-        // here beyond keeping the capability visible in the test signature.
     }
     if capabilities.audio_data {
         let expected = AUDIO_BYTES as u32;

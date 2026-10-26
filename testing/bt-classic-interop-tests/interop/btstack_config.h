@@ -17,6 +17,10 @@
 #define ENABLE_GOEP_L2CAP
 #define ENABLE_HFP_WIDE_BAND_SPEECH
 #define ENABLE_L2CAP_ENHANCED_RETRANSMISSION_MODE
+// Route SCO payloads over the HCI transport so the test peer can exchange
+// deterministic PCM with the Rust stack. BTstack's HSP implementation only
+// controls the audio link; the application owns the SCO data path.
+#define ENABLE_SCO_OVER_HCI
 #define ENABLE_LOG_ERROR
 #define ENABLE_LOG_INFO
 #define ENABLE_PRINTF_HEXDUMP

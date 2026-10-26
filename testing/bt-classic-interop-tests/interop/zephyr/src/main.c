@@ -8,11 +8,12 @@
  * scenario:
  *
  *   BT_ZEPHYR_ROLE          sink | source | rfcomm-server | rfcomm-client |
- *                           hsp-ag | hsp-hs | hfp-ag | hfp-hf
+ *                           hfp-ag | hfp-hf | avrcp-target |
+ *                           avrcp-controller
  *   BT_ZEPHYR_SCENARIO      stream | lifecycle | source-lifecycle |
  *                           source-reconfigure | source-abort | acceptor |
  *                           signaling | inject | rfcomm-exchange |
- *                           hsp-session | hfp-session
+ *                           hfp-session | avrcp-cover-art
  *   BT_ZEPHYR_RUST_ADDRESS  Rust-side controller address
  *   BT_ZEPHYR_PEER_ADDRESS  expected local controller address
  *   BT_ZEPHYR_PACKETS       target RTP packet count
@@ -59,11 +60,6 @@
 #include <zephyr/bluetooth/conn.h>
 #include <zephyr/bluetooth/sbc.h>
 
-/* Zephyr keeps the SCO API internal to the host. This peer is test
- * infrastructure built in-tree with the pinned Zephyr revision, so it uses the
- * same API HFP uses to establish and accept SCO links. */
-#include "sco_internal.h"
-
 #define A2DP_VERSION 0x0104
 #define SEND_INTERVAL_MS 20
 #define MAX_FRAMES_PER_PACKET 4
@@ -80,11 +76,6 @@
 #define RFCOMM_MAX_FRAME_SIZE 127
 #define RFCOMM_CHUNK_BYTES 64
 #define RFCOMM_MAX_PAYLOAD 1024
-
-/* HSP parameters. The Rust test uses the same server channel and packet count. */
-#define HSP_SERVER_CHANNEL 3
-#define HSP_AUDIO_SAMPLES 60
-#define HSP_LINE_MAX 64
 
 /* HFP parameters. The Rust Audio Gateway listens on this fixed channel. */
 #define HFP_SERVER_CHANNEL 3
@@ -106,9 +97,6 @@ static bool role_is_source;
 static bool role_is_rfcomm_server;
 static bool role_is_rfcomm_client;
 static bool role_is_rfcomm;
-static bool role_is_hsp_ag;
-static bool role_is_hsp_hs;
-static bool role_is_hsp;
 static bool role_is_hfp_ag;
 static bool role_is_hfp_hf;
 static bool role_is_hfp;
@@ -129,15 +117,6 @@ static bool avrcp_closed;
 static uint32_t avrcp_properties_len;
 static uint32_t avrcp_image_len;
 static uint32_t avrcp_thumbnail_len;
-
-/* HSP state. Declared before the reporting helpers so both the periodic
- * result writer and the protocol callbacks can see it. */
-static bool hsp_slc;
-static bool hsp_ring;
-static bool hsp_button;
-static bool hsp_volume;
-static bool hsp_audio;
-static bool hsp_closed;
 
 /* HFP state. Declared before the reporting helpers for the same reason. */
 static bool hfp_slc;
@@ -399,88 +378,6 @@ static struct bt_sdp_attribute a2dp_source_attrs[] = {
 
 static struct bt_sdp_record a2dp_source_rec = BT_SDP_RECORD(a2dp_source_attrs);
 
-/* HSP records. The peer advertises the Audio Gateway service when it plays
- * that role and the Headset service otherwise. Both include the RFCOMM server
- * channel and RemoteAudioVolumeControl (0x0302). */
-#define HSP_PROTOCOL_DESCRIPTOR_LIST(service_class)                                  \
-	BT_SDP_LIST(                                                                \
-		BT_SDP_ATTR_PROTO_DESC_LIST,                                       \
-		BT_SDP_TYPE_SIZE_VAR(BT_SDP_SEQ8, 12),                             \
-		BT_SDP_DATA_ELEM_LIST(                                             \
-		{                                                                  \
-			BT_SDP_TYPE_SIZE_VAR(BT_SDP_SEQ8, 3),                      \
-			BT_SDP_DATA_ELEM_LIST(                                     \
-			{                                                          \
-				BT_SDP_TYPE_SIZE(BT_SDP_UUID16),                   \
-				BT_SDP_ARRAY_16(BT_SDP_PROTO_L2CAP)                \
-			},                                                         \
-			)                                                          \
-		},                                                                 \
-		{                                                                  \
-			BT_SDP_TYPE_SIZE_VAR(BT_SDP_SEQ8, 5),                      \
-			BT_SDP_DATA_ELEM_LIST(                                     \
-			{                                                          \
-				BT_SDP_TYPE_SIZE(BT_SDP_UUID16),                   \
-				BT_SDP_ARRAY_16(BT_SDP_PROTO_RFCOMM)               \
-			},                                                         \
-			{                                                          \
-				BT_SDP_TYPE_SIZE(BT_SDP_UINT8),                    \
-				BT_SDP_ARRAY_8(HSP_SERVER_CHANNEL)                 \
-			},                                                         \
-			)                                                          \
-		},                                                                 \
-		)                                                                  \
-	)
-
-#define HSP_SERVICE_RECORD(name, service_class)                                     \
-	BT_SDP_LIST(                                                                \
-		BT_SDP_ATTR_SVCLASS_ID_LIST,                                       \
-		BT_SDP_TYPE_SIZE_VAR(BT_SDP_SEQ8, 3),                              \
-		BT_SDP_DATA_ELEM_LIST(                                             \
-		{                                                                  \
-			BT_SDP_TYPE_SIZE(BT_SDP_UUID16),                           \
-			BT_SDP_ARRAY_16(service_class)                             \
-		},                                                                 \
-		)                                                                  \
-	),                                                                          \
-	HSP_PROTOCOL_DESCRIPTOR_LIST(service_class),                               \
-	BT_SDP_LIST(                                                               \
-		BT_SDP_ATTR_PROFILE_DESC_LIST,                                     \
-		BT_SDP_TYPE_SIZE_VAR(BT_SDP_SEQ8, 8),                              \
-		BT_SDP_DATA_ELEM_LIST(                                             \
-		{                                                                  \
-			BT_SDP_TYPE_SIZE_VAR(BT_SDP_SEQ8, 6),                      \
-			BT_SDP_DATA_ELEM_LIST(                                     \
-			{                                                          \
-				BT_SDP_TYPE_SIZE(BT_SDP_UUID16),                   \
-				BT_SDP_ARRAY_16(BT_SDP_HEADSET_SVCLASS)            \
-			},                                                         \
-			{                                                          \
-				BT_SDP_TYPE_SIZE(BT_SDP_UINT16),                   \
-				BT_SDP_ARRAY_16(0x0102)                            \
-			},                                                         \
-			)                                                          \
-		},                                                                 \
-		)                                                                  \
-	),                                                                          \
-	BT_SDP_SERVICE_NAME(name),                                                  \
-	{                                                                           \
-		BT_SDP_ATTR_REMOTE_AUDIO_VOLUME_CONTROL,                           \
-		{ BT_SDP_TYPE_SIZE(BT_SDP_BOOL), BT_SDP_ARRAY_8(1) }               \
-	}
-
-static struct bt_sdp_attribute hsp_ag_attrs[] = {
-	BT_SDP_NEW_SERVICE,
-	HSP_SERVICE_RECORD("HSP AG", BT_SDP_HEADSET_AGW_SVCLASS),
-};
-static struct bt_sdp_record hsp_ag_rec = BT_SDP_RECORD(hsp_ag_attrs);
-
-static struct bt_sdp_attribute hsp_hs_attrs[] = {
-	BT_SDP_NEW_SERVICE,
-	HSP_SERVICE_RECORD("HSP HS", BT_SDP_HEADSET_SVCLASS),
-};
-static struct bt_sdp_record hsp_hs_rec = BT_SDP_RECORD(hsp_hs_attrs);
-
 /* ------------------------------------------------------------------------- */
 /* Output helpers                                                            */
 /* ------------------------------------------------------------------------- */
@@ -554,25 +451,6 @@ static void report_results(void)
 		printk("RESULT avrcp_bip_thumbnail_bytes=%u\n", avrcp_thumbnail_len);
 		printk("RESULT avrcp_valid=%s\n",
 		       avrcp_valid_result ? "true" : "false");
-		printk("RESULT encrypted=%s\n", encrypted ? "true" : "false");
-		printk("RESULT events=%s\n", events);
-		printk("RESULT done=true\n");
-		return;
-	}
-
-	if (role_is_hsp) {
-		bool hsp_valid_result = !saw_error && hsp_slc && hsp_audio;
-
-		printk("RESULT hsp_slc=%s\n", hsp_slc ? "true" : "false");
-		printk("RESULT hsp_ring=%s\n", hsp_ring ? "true" : "false");
-		printk("RESULT hsp_button=%s\n", hsp_button ? "true" : "false");
-		printk("RESULT hsp_volume=%s\n", hsp_volume ? "true" : "false");
-		printk("RESULT hsp_audio=%s\n", hsp_audio ? "true" : "false");
-		printk("RESULT hsp_audio_rx=0\n");
-		printk("RESULT hsp_audio_tx=0\n");
-		printk("RESULT hsp_audio_valid=%s\n", hsp_audio ? "true" : "false");
-		printk("RESULT hsp_valid=%s\n",
-		       hsp_valid_result ? "true" : "false");
 		printk("RESULT encrypted=%s\n", encrypted ? "true" : "false");
 		printk("RESULT events=%s\n", events);
 		printk("RESULT done=true\n");
@@ -1108,274 +986,6 @@ static int rfcomm_accept(struct bt_conn *conn, struct bt_rfcomm_server *server,
 static struct bt_rfcomm_server rfcomm_server = {
 	.channel = RFCOMM_SERVER_CHANNEL,
 	.accept = rfcomm_accept,
-};
-
-/* ------------------------------------------------------------------------- */
-/* HSP                                                                       */
-/* ------------------------------------------------------------------------- */
-NET_BUF_POOL_FIXED_DEFINE(hsp_tx_pool, 4,
-			  BT_RFCOMM_BUF_SIZE(RFCOMM_MAX_FRAME_SIZE),
-			  CONFIG_BT_CONN_TX_USER_DATA_SIZE, NULL);
-
-static bool hsp_slc;
-static bool hsp_ring;
-static bool hsp_button;
-static bool hsp_volume;
-static bool hsp_audio;
-static bool hsp_closed;
-static bool hsp_answered;
-static struct bt_conn *hsp_conn;
-static struct bt_conn *hsp_sco_conn;
-static struct bt_sco_chan hsp_sco_chan;
-static char hsp_line[HSP_LINE_MAX + 1];
-static size_t hsp_line_len;
-static struct bt_rfcomm_dlc hsp_dlc;
-
-static void hsp_send_line(const char *line)
-{
-	struct net_buf *buf;
-	int err;
-
-	if (!hsp_slc) {
-		return;
-	}
-	buf = bt_rfcomm_create_pdu(&hsp_tx_pool);
-	if (buf == NULL) {
-		print_error("no HSP AT transmit buffer available");
-		return;
-	}
-	net_buf_add_mem(buf, line, strlen(line));
-	net_buf_add_u8(buf, '\r');
-	err = bt_rfcomm_dlc_send(&hsp_dlc, buf);
-	if (err < 0) {
-		net_buf_unref(buf);
-		print_error("cannot send an HSP AT line");
-	}
-}
-
-static void hsp_sco_connected(struct bt_sco_chan *chan)
-{
-	hsp_audio = true;
-	record_event("audio");
-	if (hsp_sco_conn == NULL) {
-		hsp_sco_conn = bt_conn_ref(chan->sco);
-	}
-}
-
-static void hsp_sco_disconnected(struct bt_sco_chan *chan, uint8_t reason)
-{
-	ARG_UNUSED(chan);
-	ARG_UNUSED(reason);
-
-	record_event("audio-close");
-	if (hsp_sco_conn != NULL) {
-		bt_conn_unref(hsp_sco_conn);
-		hsp_sco_conn = NULL;
-	}
-}
-
-static const struct bt_sco_chan_ops hsp_sco_ops = {
-	.connected = hsp_sco_connected,
-	.disconnected = hsp_sco_disconnected,
-};
-
-static void hsp_set_voice_setting(void)
-{
-	hsp_sco_chan.voice_setting = BT_HCI_VOICE_SETTINGS(
-		BT_HCI_VOICE_SETTING_AIR_CODING_FMT_CVSD,
-		BT_HCI_VOICE_SETTING_PCM_BIT_POS_DEFAULT,
-		BT_HCI_VOICE_SETTING_SAMPLE_SIZE_16_BITS,
-		BT_HCI_VOICE_SETTING_DATA_FMT_2_COMPLEMENT,
-		BT_HCI_VOICE_SETTING_CODING_FMT_LINEAR);
-}
-
-static void hsp_start_sco(void)
-{
-	struct bt_conn_info info;
-
-	if (hsp_sco_conn != NULL || hsp_conn == NULL) {
-		return;
-	}
-	if (bt_conn_get_info(hsp_conn, &info) != 0 || info.type != BT_CONN_TYPE_BR) {
-		print_error("cannot read the HS address for SCO setup");
-		return;
-	}
-	hsp_sco_chan.ops = &hsp_sco_ops;
-	hsp_set_voice_setting();
-	hsp_sco_conn = bt_conn_create_sco(info.br.dst, &hsp_sco_chan);
-	if (hsp_sco_conn == NULL) {
-		print_error("cannot create the SCO link");
-	}
-}
-
-static int hsp_sco_accept(const struct bt_sco_accept_info *info,
-			  struct bt_sco_chan **chan)
-{
-	ARG_UNUSED(info);
-
-	hsp_sco_chan.ops = &hsp_sco_ops;
-	hsp_set_voice_setting();
-	*chan = &hsp_sco_chan;
-	return 0;
-}
-
-static struct bt_sco_server hsp_sco_server = {
-	.sec_level = BT_SECURITY_L0,
-	.accept = hsp_sco_accept,
-};
-
-static bool hsp_prefix(const char *line, size_t len, const char *prefix)
-{
-	size_t prefix_len = strlen(prefix);
-
-	if (len < prefix_len) {
-		return false;
-	}
-	for (size_t i = 0; i < prefix_len; i++) {
-		char a = line[i];
-		char b = prefix[i];
-
-		if (a >= 'a' && a <= 'z') {
-			a = (char)(a - 'a' + 'A');
-		}
-		if (b >= 'a' && b <= 'z') {
-			b = (char)(b - 'a' + 'A');
-		}
-		if (a != b) {
-			return false;
-		}
-	}
-	return true;
-}
-
-static uint32_t hsp_parse_uint(const char *value)
-{
-	uint32_t result = 0;
-
-	while (*value >= '0' && *value <= '9') {
-		result = result * 10U + (uint32_t)(*value - '0');
-		value++;
-	}
-	return result;
-}
-
-static void hsp_handle_line(const char *line, size_t len)
-{
-	if (role_is_hsp_ag) {
-		if (hsp_prefix(line, len, "AT+CKPD=")) {
-			hsp_button = true;
-			record_event("button");
-			hsp_send_line("OK");
-			if (hsp_parse_uint(line + strlen("AT+CKPD=")) >= 200U &&
-			    !hsp_answered) {
-				/* The Rust headset sends a second CKPD to hang up. */
-				hsp_answered = true;
-				hsp_start_sco();
-			}
-		} else if (hsp_prefix(line, len, "AT+VGS=") ||
-			   hsp_prefix(line, len, "AT+VGM=")) {
-			hsp_volume = true;
-			record_event("volume");
-			hsp_send_line("OK");
-		} else if (hsp_prefix(line, len, "AT")) {
-			hsp_send_line("OK");
-		}
-		return;
-	}
-
-	if (hsp_prefix(line, len, "RING")) {
-		hsp_ring = true;
-		hsp_button = true;
-		record_event("ring");
-		record_event("button");
-		hsp_send_line("AT+CKPD=200");
-	} else if (hsp_prefix(line, len, "+VGS=") ||
-		   hsp_prefix(line, len, "+VGM=")) {
-		hsp_volume = true;
-		record_event("volume");
-	}
-}
-
-static void hsp_recv(struct bt_rfcomm_dlc *dlc, struct net_buf *buf)
-{
-	ARG_UNUSED(dlc);
-
-	for (size_t i = 0; i < buf->len; i++) {
-		char byte = (char)buf->data[i];
-
-		if (byte == '\r' || byte == '\n') {
-			if (hsp_line_len > 0) {
-				hsp_line[hsp_line_len] = '\0';
-				hsp_handle_line(hsp_line, hsp_line_len);
-				hsp_line_len = 0;
-			}
-			continue;
-		}
-		if (hsp_line_len < HSP_LINE_MAX) {
-			hsp_line[hsp_line_len++] = byte;
-		} else {
-			hsp_line_len = 0;
-			print_error("HSP AT line overflow");
-		}
-	}
-}
-
-static void hsp_connected(struct bt_rfcomm_dlc *dlc)
-{
-	ARG_UNUSED(dlc);
-
-	hsp_slc = true;
-	record_event("slc");
-	if (role_is_hsp_ag) {
-		hsp_ring = true;
-		record_event("ring");
-		hsp_send_line("+VGS=7");
-		hsp_send_line("+VGM=7");
-		hsp_send_line("RING");
-	} else {
-		hsp_send_line("AT+VGS=5");
-		hsp_send_line("AT+VGM=12");
-	}
-}
-
-static void hsp_disconnected(struct bt_rfcomm_dlc *dlc)
-{
-	ARG_UNUSED(dlc);
-
-	hsp_closed = true;
-	record_event("close");
-	if (hsp_conn != NULL) {
-		bt_conn_unref(hsp_conn);
-		hsp_conn = NULL;
-	}
-}
-
-static int hsp_accept(struct bt_conn *conn, struct bt_rfcomm_server *server,
-		      struct bt_rfcomm_dlc **dlc)
-{
-	ARG_UNUSED(server);
-
-	if (hsp_conn == NULL) {
-		hsp_conn = bt_conn_ref(conn);
-	}
-	*dlc = &hsp_dlc;
-	return 0;
-}
-
-static struct bt_rfcomm_dlc_ops hsp_dlc_ops = {
-	.recv = hsp_recv,
-	.connected = hsp_connected,
-	.disconnected = hsp_disconnected,
-};
-
-static struct bt_rfcomm_dlc hsp_dlc = {
-	.ops = &hsp_dlc_ops,
-	.mtu = RFCOMM_MAX_FRAME_SIZE,
-};
-
-static struct bt_rfcomm_server hsp_server = {
-	.channel = HSP_SERVER_CHANNEL,
-	.accept = hsp_accept,
 };
 
 /* ------------------------------------------------------------------------- */
@@ -2095,16 +1705,6 @@ static bool scenario_done(void)
 		return now >= report_deadline_ms;
 	}
 
-	if (role_is_hsp) {
-		if (!hsp_closed) {
-			return false;
-		}
-		if (report_deadline_ms == 0) {
-			report_deadline_ms = now + DRAIN_GRACE_MS;
-		}
-		return now >= report_deadline_ms;
-	}
-
 	if (role_is_hfp) {
 		if (!hfp_closed) {
 			return false;
@@ -2605,15 +2205,6 @@ static void connected(struct bt_conn *conn, uint8_t err)
 		return;
 	}
 
-	if (role_is_hsp_hs && hsp_conn == NULL) {
-		hsp_conn = bt_conn_ref(conn);
-		if (bt_rfcomm_dlc_connect(conn, &hsp_dlc,
-					  HSP_SERVER_CHANNEL) != 0) {
-			print_error("cannot open the HSP RFCOMM channel");
-		}
-		return;
-	}
-
 	if (role_is_rfcomm_client && !rfcomm_started) {
 		rfcomm_started = true;
 		rfcomm_conn = bt_conn_ref(conn);
@@ -2643,9 +2234,6 @@ static void disconnected(struct bt_conn *conn, uint8_t reason)
 	record_event("disconnected");
 	if (role_is_rfcomm) {
 		rfcomm_closed = true;
-	}
-	if (role_is_hsp) {
-		hsp_closed = true;
 	}
 	if (role_is_hfp) {
 		hfp_closed = true;
@@ -2770,8 +2358,6 @@ static void ready(void)
 		start_paging();
 	} else if (role_is_rfcomm_client) {
 		start_paging();
-	} else if (role_is_hsp_hs) {
-		start_paging();
 	} else if (role_is_hfp_hf) {
 		start_paging();
 	}
@@ -2842,36 +2428,6 @@ static void bt_ready(int err)
 		} else if (bt_hfp_hf_register(&hfp_hf_callbacks) != 0) {
 			print_error("cannot register the HFP Hands-Free unit");
 			return;
-		}
-
-		started_at_ms = k_uptime_get();
-		k_work_reschedule(&report_work, K_MSEC(REPORT_INTERVAL_MS));
-		ready();
-		return;
-	}
-
-	if (role_is_hsp) {
-		if (bt_sdp_register_service(role_is_hsp_ag ? &hsp_ag_rec
-							: &hsp_hs_rec) != 0) {
-			print_error("cannot register the HSP SDP record");
-			return;
-		}
-		if (role_is_hsp_ag &&
-		    bt_rfcomm_server_register(&hsp_server) != 0) {
-			print_error("cannot register the HSP RFCOMM server");
-			return;
-		}
-		if (role_is_hsp_hs &&
-		    bt_sco_server_register(&hsp_sco_server) != 0) {
-			print_error("cannot register the HSP SCO server");
-			return;
-		}
-		if (role_is_hsp_ag) {
-			if (bt_br_set_connectable(true, NULL) != 0) {
-				print_error("cannot make the HSP AG connectable");
-				return;
-			}
-			(void)bt_br_set_discoverable(true, false);
 		}
 
 		started_at_ms = k_uptime_get();
@@ -2959,9 +2515,6 @@ static void read_environment(void)
 	role_is_rfcomm_server = strcmp(role, "rfcomm-server") == 0;
 	role_is_rfcomm_client = strcmp(role, "rfcomm-client") == 0;
 	role_is_rfcomm = role_is_rfcomm_server || role_is_rfcomm_client;
-	role_is_hsp_ag = strcmp(role, "hsp-ag") == 0;
-	role_is_hsp_hs = strcmp(role, "hsp-hs") == 0;
-	role_is_hsp = role_is_hsp_ag || role_is_hsp_hs;
 	role_is_hfp_ag = strcmp(role, "hfp-ag") == 0;
 	role_is_hfp_hf = strcmp(role, "hfp-hf") == 0;
 	role_is_hfp = role_is_hfp_ag || role_is_hfp_hf;

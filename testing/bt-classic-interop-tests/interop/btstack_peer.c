@@ -226,6 +226,7 @@ static l2cap_ertm_config_t ertm_config = {
 /* ------------------------------------------------------------------------- */
 
 #define HSP_SERVER_CHANNEL 3
+#define HSP_AUDIO_SAMPLES 60
 
 static uint8_t hsp_sdp_buffer[400];
 static bool hsp_slc;
@@ -233,6 +234,10 @@ static bool hsp_ring;
 static bool hsp_button;
 static bool hsp_volume;
 static bool hsp_audio;
+static bool hsp_audio_valid = true;
+static uint32_t hsp_audio_rx;
+static uint32_t hsp_audio_tx;
+static uint32_t hsp_audio_target;
 static hci_con_handle_t hsp_sco_handle = HCI_CON_HANDLE_INVALID;
 
 /* ------------------------------------------------------------------------- */
@@ -414,11 +419,13 @@ static void write_result(void) {
         fprintf(output, "hsp_button=%s\n", hsp_button ? "true" : "false");
         fprintf(output, "hsp_volume=%s\n", hsp_volume ? "true" : "false");
         fprintf(output, "hsp_audio=%s\n", hsp_audio ? "true" : "false");
-        fprintf(output, "hsp_audio_rx=0\n");
-        fprintf(output, "hsp_audio_tx=0\n");
-        fprintf(output, "hsp_audio_valid=%s\n", hsp_audio ? "true" : "false");
+        fprintf(output, "hsp_audio_rx=%" PRIu32 "\n", hsp_audio_rx);
+        fprintf(output, "hsp_audio_tx=%" PRIu32 "\n", hsp_audio_tx);
+        fprintf(output, "hsp_audio_valid=%s\n",
+                hsp_audio_valid ? "true" : "false");
         fprintf(output, "hsp_valid=%s\n",
-                (valid && hsp_slc && hsp_audio) ? "true" : "false");
+                (valid && hsp_slc && hsp_audio && hsp_audio_valid)
+                    ? "true" : "false");
     } else if (role == PEER_ROLE_AVRCP_TARGET || role == PEER_ROLE_AVRCP_CONTROLLER) {
         if (scenario == PEER_SCENARIO_AVRCP_COVER_ART) {
             bool cover_art_ok = false;
@@ -1715,6 +1722,70 @@ static void rfcomm_packet_handler(uint8_t packet_type, uint16_t channel,
 /* HSP peer                                                                  */
 /* ------------------------------------------------------------------------- */
 
+static uint8_t hsp_audio_payload_byte(uint32_t index) {
+    return (uint8_t)((index * 3u) & 0xffu);
+}
+
+static void hsp_send_audio(hci_con_handle_t sco_handle) {
+    if (sco_handle == HCI_CON_HANDLE_INVALID) return;
+    if (hsp_audio_tx >= hsp_audio_target) return;
+
+    uint16_t packet_length = hci_get_sco_packet_length_for_connection(sco_handle);
+    if (packet_length < 3) return;
+
+    uint32_t remaining = hsp_audio_target - hsp_audio_tx;
+    uint16_t payload_length = packet_length - 3;
+    if (remaining < payload_length) {
+        payload_length = (uint16_t) remaining;
+    }
+    if (payload_length == 0) return;
+
+    hci_reserve_packet_buffer();
+    uint8_t * packet = hci_get_outgoing_packet_buffer();
+    for (uint16_t i = 0; i < payload_length; i++) {
+        packet[3 + i] = hsp_audio_payload_byte(hsp_audio_tx + i);
+    }
+    little_endian_store_16(packet, 0, sco_handle);
+    packet[2] = (uint8_t) payload_length;
+
+    uint8_t status = hci_send_sco_packet_buffer(3 + payload_length);
+    if (status != ERROR_CODE_SUCCESS) {
+        hci_request_sco_can_send_now_event_for_con_handle(sco_handle);
+        return;
+    }
+
+    hsp_audio_tx += payload_length;
+    if (hsp_audio_tx < hsp_audio_target) {
+        hci_request_sco_can_send_now_event_for_con_handle(sco_handle);
+    }
+}
+
+static void hsp_sco_packet_handler(uint8_t packet_type, uint16_t channel,
+                                   uint8_t * packet, uint16_t size) {
+    (void) channel;
+
+    if (packet_type == HCI_EVENT_PACKET) {
+        if (hci_event_packet_get_type(packet) == HCI_EVENT_SCO_CAN_SEND_NOW) {
+            hci_con_handle_t handle = hci_event_sco_can_send_now_get_handle(packet);
+            if (handle == hsp_sco_handle) {
+                hsp_send_audio(handle);
+            }
+        }
+        return;
+    }
+
+    if (packet_type != HCI_SCO_DATA_PACKET || size < 3) return;
+    if (READ_SCO_CONNECTION_HANDLE(packet) != hsp_sco_handle) return;
+
+    uint16_t payload_length = size - 3;
+    for (uint16_t i = 0; i < payload_length; i++) {
+        if (packet[3 + i] != hsp_audio_payload_byte(hsp_audio_rx + i)) {
+            hsp_audio_valid = false;
+        }
+    }
+    hsp_audio_rx += payload_length;
+}
+
 static void hsp_packet_handler(uint8_t packet_type, uint16_t channel,
                                uint8_t * packet, uint16_t size) {
     (void) channel;
@@ -1783,8 +1854,12 @@ static void hsp_packet_handler(uint8_t packet_type, uint16_t channel,
                 break;
             }
             hsp_audio = true;
+            hsp_audio_valid = true;
+            hsp_audio_rx = 0;
+            hsp_audio_tx = 0;
             hsp_sco_handle =
                 hsp_subevent_audio_connection_complete_get_sco_handle(packet);
+            hci_request_sco_can_send_now_event_for_con_handle(hsp_sco_handle);
             add_event("audio");
             break;
 
@@ -1807,6 +1882,9 @@ static void hsp_setup(void) {
     l2cap_init();
     sdp_init();
     rfcomm_init();
+
+    hsp_audio_target = target_packets * HSP_AUDIO_SAMPLES;
+    hci_register_sco_packet_handler(&hsp_sco_packet_handler);
 
     memset(hsp_sdp_buffer, 0, sizeof(hsp_sdp_buffer));
     if (role == PEER_ROLE_HSP_AG) {
@@ -2609,6 +2687,16 @@ static void hci_packet_handler(uint8_t packet_type, uint16_t channel,
             break;
 
         case HCI_EVENT_CONNECTION_COMPLETE:
+            if ((role == PEER_ROLE_HSP_AG || role == PEER_ROLE_HSP_HS) &&
+                hci_event_connection_complete_get_status(packet) ==
+                    ERROR_CODE_SUCCESS) {
+                // HSP establishes a legacy SCO link without going through an
+                // L2CAP security gate, so BTstack has not queried the remote
+                // features that determine the SCO payload length. Query them
+                // explicitly before the audio link is set up.
+                hci_remote_features_query(
+                    hci_event_connection_complete_get_connection_handle(packet));
+            }
             if (role == PEER_ROLE_AVRCP_CONTROLLER && !avrcp_started &&
                 hci_event_connection_complete_get_status(packet) ==
                     ERROR_CODE_SUCCESS) {

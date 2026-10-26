@@ -4,6 +4,24 @@ These tests put an independent Bluetooth stack on the other side of the HCI
 transport from `bt-classic-core`. They are `#[ignore]`d by default because they
 need external toolchains and only run on Unix.
 
+## Harness invariant
+
+These peers are comparison targets, not alternative implementations of the
+profiles under test. Do not implement a missing Bluetooth profile or protocol
+feature inside a peer driver or the Rust harness because a peer stack lacks it.
+If a peer does not implement a feature, do not instantiate the corresponding
+test for that peer; record the gap in the `interop_*.rs` module documentation and
+in the coverage matrix below. The Bumble BIP server and the Bumble/Zephyr HSP AT
+engines that previously lived here were removed for this reason.
+
+Controller, transport, and media-fixture shims are allowed. They exist only to
+make the virtual link usable: HCI command emulation in `peer_common.py`, H4/PTY
+bridging, SCO routing, SDP record registration required by the peer application,
+and deterministic media sequences. They must not implement profile logic or
+synthesize peer protocol behavior. If a peer needs an existing behavior exposed,
+prefer a minimal upstream or configuration change over reimplementing the
+profile in the harness.
+
 ## Shared test suite
 
 The peer-independent test bodies live in
@@ -90,27 +108,23 @@ reach the peer.
 
 ## HSP
 
-All three peers implement HSP in both roles. Each `interop_*.rs` file runs the
-two shared tests from `support/hsp.rs`:
+Only BTstack implements HSP natively. Each `interop_btstack.rs` file runs the two
+shared tests from `support/hsp.rs`:
 
 | Test | Bumble | BTstack | Zephyr |
 | --- | --- | --- | --- |
-| Our Headset connects to the peer Audio Gateway | yes | yes | yes |
-| Our Audio Gateway accepts the peer Headset | yes | yes | yes |
+| Our Headset connects to the peer Audio Gateway | no | yes | no |
+| Our Audio Gateway accepts the peer Headset | no | yes | no |
 
 Both directions exercise SDP discovery, the RFCOMM service-level connection,
-`RING`, `AT+CKPD`, `AT+VGS`/`AT+VGM`, SCO establishment, and teardown. The
-Bumble peer also transports the deterministic PCM sequence in both directions,
-so its tests validate the facade's PCM rings and pacing over a live SCO link.
-BTstack's and Zephyr's HSP integrations expose the audio link's control plane
-but not a host-side SCO payload path, so their tests assert the link state and
-leave PCM coverage to Bumble.
+`RING`, `AT+CKPD`, `AT+VGS`/`AT+VGM`, SCO establishment, PCM flow, and teardown.
+BTstack routes raw SCO payloads over HCI, so the peer verifies the deterministic
+PCM sequence in both directions.
 
-The HSP peers use a fixed RFCOMM server channel (`3`). Our Audio Gateway also
-publishes the HSP Audio Gateway service record through SDP, which the Bumble and
-BTstack Headset implementations discover. The Zephyr Headset uses the fixed
-channel because Zephyr has no HSP profile; the peer application implements the
-AT state machine itself.
+Bumble and Zephyr do not provide an HSP implementation, so the harness does not
+run HSP tests against them. Implementing the AT state machine inside a peer
+driver would compare our profile against our own code rather than against the
+peer stack.
 
 Known peer differences:
 
@@ -120,10 +134,10 @@ Known peer differences:
 - BTstack's HSP parsers accept one AT line per RFCOMM packet. The shared
   Audio Gateway test waits for the peer's answer before sending gain changes so
   back-to-back lines cannot be coalesced into one RFCOMM frame.
-- Zephyr has no HSP profile. `main.c` drives the AT commands over Zephyr's
-  RFCOMM layer and uses the host's internal SCO channel API (the same one HFP
-  uses) to create and accept the audio link. Zephyr's host drops incoming HCI
-  SCO payload packets, so the peer reports the audio link without PCM counts.
+- The BTstack peer defines `ENABLE_SCO_OVER_HCI` and uses the public SCO packet
+  API. HSP does not gate L2CAP on security, so BTstack does not query remote
+  features automatically; the peer requests them on ACL connection complete so
+  the SCO payload length is known before the audio link is set up.
 
 ## HFP
 
@@ -186,8 +200,9 @@ Known peer differences:
 
 ## Bumble
 
-`bumble_peer.py` is a pure-Python A2DP source/sink, RFCOMM peer, HSP
-Audio Gateway/Headset, and HFP Audio Gateway/Hands-Free unit. Install it with:
+`bumble_peer.py` is a pure-Python A2DP source/sink, RFCOMM peer, HFP Audio
+Gateway/Hands-Free unit, and AVRCP target/controller. It does not provide HSP or
+BIP: Bumble has no implementation of either profile. Install it with:
 
 ```sh
 testing/bt-classic-interop-tests/scripts/install-interop-bumble.sh
@@ -286,13 +301,11 @@ restore the older two-SEID body.
 ## Zephyr
 
 `zephyr_peer.py` runs Zephyr's BR/EDR host on the `native_sim/native/64` board
-as a normal Linux process. The peer application also implements the HSP AT
-state machine and uses Zephyr's internal SCO channel API in both HSP roles, and
-it uses Zephyr's built-in HFP Hands-Free and Audio Gateway implementations. It
-connects to the harness over an HCI H4 Unix socket, so no root, kernel module,
-`/dev/vhci`, emulator, or hardware is required. Bumble still supplies both
-virtual controllers: one is served to the Rust stack and the other to Zephyr
-over `--bt-dev=<socket>`.
+as a normal Linux process. The peer application uses Zephyr's built-in A2DP,
+RFCOMM, HFP, AVRCP, and BIP implementations. It connects to the harness over an
+HCI H4 Unix socket, so no root, kernel module, `/dev/vhci`, emulator, or hardware
+is required. Bumble still supplies both virtual controllers: one is served to the
+Rust stack and the other to Zephyr over `--bt-dev=<socket>`.
 
 Build the pinned Zephyr app with:
 
@@ -377,7 +390,8 @@ Zephyr-specific notes:
 - Zephyr's SDP client uses a 64-byte L2CAP receive MTU. The SDP server now
   fragments Service Search Attribute responses with continuation state at
   attribute boundaries, so Zephyr-initiated source scenarios work normally.
-- The two patches in `interop/zephyr/patches/` work around 64-bit `native_sim`
+- The two patches in `testing/bt-classic-interop-tests/interop/zephyr/patches/`
+  work around 64-bit `native_sim`
   issues in the pinned Zephyr 4.4.2: `br_sig_pool` reserves too little net_buf
   user data for two pointers, and the userchan read frame is capped at 512
   bytes. Re-check them when moving the pin.
@@ -393,7 +407,7 @@ only the cover-art tests for now.
 | --- | --- | --- | --- |
 | Our Controller drives the peer Target | yes | yes | no |
 | Our Target serves the peer Controller | yes | yes | no |
-| Our Controller fetches cover art from the peer | yes | no | yes |
+| Our Controller fetches cover art from the peer | no | no | yes |
 | Our Target serves the peer cover-art client | no | yes | yes |
 
 Both control-plane directions cover SDP discovery, the AVCTP control channel,
@@ -411,14 +425,10 @@ link before AVRCP starts, and the profile uses ERTM for the browsing channel.
 Bumble has no browsing-channel implementation, so its tests run unencrypted and
 control-only.
 
-All three peers implement parts of AVRCP 1.6 cover art (BIP Image Pull over
-OBEX):
+BTstack and Zephyr implement parts of AVRCP 1.6 cover art (BIP Image Pull over
+OBEX). Bumble has no BIP/OBEX implementation, so its suite does not run cover
+art:
 
-- Bumble runs a small BIP Image Pull server. Its target record advertises the
-  `COVER_ART` feature and version 1.6 alongside a BIP Imaging Responder record
-  on PSM `0x1001`. Our Controller discovers that service with SDP, opens the
-  OBEX channel, and fetches image properties, a 400-octet image, and a linked
-  thumbnail.
 - BTstack implements the cover-art *client* (`ENABLE_AVRCP_COVER_ART`) but no
   BIP responder. Our Target advertises its cover-art PSM in the AVRCP record's
   additional protocol descriptor list, and the BTstack client discovers it,

@@ -57,6 +57,14 @@ orientation and working-rule sheet.
 - Do not add milestone labels (`M1`, `M7.2`, etc.) to source comments or test
   headers. Describe the behavior instead. Milestone numbers belong in
   `PLAN.md`, not in code or tests.
+- Interop peers are comparison targets, not alternative profile
+  implementations. Do not add a missing Bluetooth profile or protocol feature
+  to a peer driver or to the Rust harness; skip that peer's test instead and
+  document the gap in the peer's module documentation and the interop coverage
+  matrix. Controller, transport, and media-fixture shims are allowed only to
+  make the virtual link usable. If a peer needs an existing behavior exposed,
+  prefer a minimal upstream or configuration change over reimplementing the
+  profile.
 
 ## Current state
 
@@ -95,8 +103,8 @@ Implemented:
   engine, link security gating, 8 kHz PCM rings, and SCO setup/teardown with
   underrun/overrun reporting. HSP SDP records are built with
   `hsp_headset_record!`, `hsp_audio_gateway_record!`, or `hsp_records!`. Live
-  HSP interoperability covers both roles against Bumble, BTstack, and Zephyr;
-  Bumble also exchanges PCM over the virtual SCO link.
+  HSP interoperability covers both roles against BTstack, the only peer with a
+  native HSP implementation, and exchanges PCM over the raw SCO HCI path.
 - HFP: `HfpHandsFree`/`HfpAudioGateway` facades, SDP discovery of the Audio
   Gateway, the SLC state machine (`AT+BRSF`, `AT+CIND=?`/`?`, `AT+CMER`,
   `AT+CHLD=?`, `AT+CLIP`, `AT+CCWA`, `AT+NREC`, `AT+CMEE`), indicator and call
@@ -138,13 +146,14 @@ Implemented:
   without putting image bytes in AVCTP messages. Simulated two-stack tests
   cover the handle, SRM and GET-continuation transfers, chunking, independent
   teardown, and the feature/version bits. Live interop covers our controller
-  against Bumble's BIP server and Zephyr's BIP responder, and our target against
-  BTstack's cover-art client and Zephyr's cover-art controller. BTstack has a
-  cover-art client but no BIP responder; Zephyr has both roles. Our target
+  against Zephyr's BIP responder, and our target against BTstack's cover-art
+  client and Zephyr's cover-art controller. BTstack has a cover-art client but
+  no BIP responder; Zephyr has both roles. Bumble has no BIP/OBEX
+  implementation, so it does not run cover-art tests. Our target
   advertises the cover-art PSM in the AVRCP record's additional protocol
   descriptor list. Zephyr's AVRCP/BIP servers require `BT_SECURITY_L2`, GOEP
   selects ERTM for OBEX, and Zephyr needs `CONFIG_BT_L2CAP_FCS` to accept our FCS
-  option; Bumble's server stays on basic L2CAP.
+  option.
 
 Not implemented yet:
 
@@ -251,11 +260,10 @@ Live interoperability (`bt-classic-interop-tests`):
 - `testing/bt-classic-interop-tests/tests/support/avrcp.rs` — shared live AVRCP harness
   and the peer-independent role tests used by `interop_bumble.rs` and
   `interop_btstack.rs`, including the optional ERTM browsing channel, the
-  encrypted-link setup BTstack's browsing service requires, and the Bumble
-  BIP cover-art path.
+  encrypted-link setup BTstack's browsing service requires, and the Zephyr
+  cover-art paths.
 - `testing/bt-classic-interop-tests/tests/support/hsp.rs` — shared live HSP harness and
-  the two peer-independent role tests used by `interop_bumble.rs`,
-  `interop_btstack.rs`, and `interop_zephyr.rs`.
+  the two peer-independent role tests used by `interop_btstack.rs`.
 - `testing/bt-classic-interop-tests/tests/support/hfp.rs` — shared live HFP harness and
   the two peer-independent role tests used by every peer suite.
 - `testing/bt-classic-interop-tests/tests/support/h4.rs` — H4 framing.
@@ -294,7 +302,7 @@ cargo build -p bt-classic-obex --target riscv32imac-unknown-none-elf --no-defaul
 
 Live interoperability is `#[ignore]`d and lives in the
 `bt-classic-interop-tests` crate. See
-`testing/bt-classic-interop-tests/interop/README.md` for Bumble/BTstack/Zephyr setup and
+`testing/bt-classic-interop-tests/README.md` for Bumble/BTstack/Zephyr setup and
 the exact invocations. The Zephyr peer needs its own west workspace, venv, and
 build:
 
@@ -575,7 +583,7 @@ BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/zephyr_peer.py" \
   packet-status octet as a payload prefix. `peer_common.ClassicController`
   advertises that convention through `sco_status_prefix` on the Rust-facing
   controller; Bumble's own host uses the handle flags instead.
-- **HSP interop Bumble buffers:** Bumble reports zero synchronous buffers by
+- **HSP interop controller buffers:** Bumble reports zero synchronous buffers by
   default, which makes the core believe it can never submit an SCO packet. The
   shared `ClassicController` therefore advertises 60-byte buffers and handles
   both legacy SCO and enhanced eSCO setup/accept commands.
@@ -614,10 +622,13 @@ BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/zephyr_peer.py" \
 - **HSP peer AT framing:** BTstack's HSP parsers accept one AT line per RFCOMM
   packet. The shared Audio Gateway test waits for the peer's answer before
   sending `+VGS`/`+VGM` so the profile cannot coalesce them into one frame.
-- **Zephyr HSP:** Zephyr has no HSP profile. The peer application implements the
-  AT state machine and includes the host's internal `sco_internal.h` (the build
-  adds the classic host include directory). Zephyr's host drops incoming SCO
-  payload packets, so those tests assert the audio link without PCM telemetry.
+- **BTstack HSP PCM:** the BTstack peer defines `ENABLE_SCO_OVER_HCI` and
+  registers `hci_register_sco_packet_handler`, then fills SCO packets with
+  `hci_send_sco_packet_buffer`. HSP sets up a legacy SCO link without an L2CAP
+  security gate, so BTstack does not query remote features automatically; call
+  `hci_remote_features_query` on ACL connection complete or
+  `hci_get_sco_packet_length_for_connection` returns 3 (zero payload). The
+  Rust-facing controller must set `sco_status_prefix` in every supervisor.
 - **HFP AT framing:** responses and unsolicited results use `<CR><LF>` framing;
   AT commands end with a lone `<CR>`. The Audio Gateway emits one complete AT
   line per RFCOMM frame and never appends a second line behind a frame that is
@@ -652,8 +663,9 @@ were removed once the work landed. In short:
   BTstack, and Zephyr.
 - HSP (M4) is implemented and covered by two-stack simulated tests: SDP
   discovery, RFCOMM AT setup, volume, ring/answer, SCO audio, PCM flow, security
-  gating, and teardown. Live HSP interop now covers both roles against Bumble,
-  BTstack, and Zephyr; Bumble also exchanges PCM over the virtual SCO link.
+  gating, and teardown. Live HSP interop covers both roles against BTstack, the
+  only peer with a native HSP implementation, and exchanges PCM over the raw
+  SCO HCI path.
 - HFP (M5) is implemented and covered by two-stack simulated tests: SLC
   establishment, feature and indicator negotiation, call lifecycle, dialling,
   CVSD and mSBC codecs, codec fallback, PCM flow, security gating, and teardown.
@@ -674,11 +686,11 @@ were removed once the work landed. In short:
 - M6.2 is implemented: `bt-classic-obex` provides OBEX/GOEP and BIP Image
   Pull, the AVRCP facades embed the client/server and expose cover-art
   actions/events, the target returns its `DefaultCoverArt` handle, and live
-  interop covers our controller against Bumble's BIP server and Zephyr's BIP
-  responder, and our target against BTstack's cover-art client and Zephyr's
-  cover-art controller. Simulated tests cover SRM, continuation, chunking, the
-  default handle, and independent teardown. BTstack has no BIP Image Pull
-  responder.
+  interop covers our controller against Zephyr's BIP responder and our target
+  against BTstack's cover-art client and Zephyr's cover-art controller.
+  Simulated tests cover SRM, continuation, chunking, the default handle, and
+  independent teardown. BTstack has no BIP Image Pull responder; Bumble has no
+  BIP/OBEX implementation.
 
 When a milestone lands, update `PLAN.md`, this file's "Current state" and
 "Known pitfalls" sections, and `README.md` if the crate list or public usage

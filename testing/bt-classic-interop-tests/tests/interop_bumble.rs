@@ -66,15 +66,6 @@
 //! client. Both tests exchange [`support::rfcomm::EXCHANGE_BYTES`] in each
 //! direction, check the echo, and close the DLC and multiplexer.
 //!
-//! ## HSP coverage
-//!
-//! `bumble_peer.py` implements both HSP roles on top of Bumble's RFCOMM and
-//! SDP implementations and Bumble's virtual SCO link. Our Headset connects to
-//! a Bumble Audio Gateway (SDP discovery, RING, AT commands, and audio), and
-//! our Audio Gateway accepts a Bumble Headset. Bumble is the only peer that can
-//! exchange SCO payload bytes over the harness link, so both tests additionally
-//! check the deterministic PCM sequence in both directions.
-//!
 //! ## HFP coverage
 //!
 //! Bumble's HFP Hands-Free and Audio Gateway implementations are driven in both
@@ -221,9 +212,7 @@ fn our_audio_gateway_negotiates_msbc_with_a_bumble_hands_free() {
 // passthrough requests without a now-playing metadata database. The Rust
 // Controller therefore skips unit/subunit info and metadata against Bumble,
 // while the Rust Target (driven by Bumble's Controller) still exercises
-// metadata because it responds from `TargetConfig`. Bumble also provides a
-// small BIP Image Pull server, so our Controller fetches AVRCP 1.6 cover art in
-// a separate test.
+// metadata because it responds from `TargetConfig`.
 
 const BUMBLE_AVRCP_TARGET: AvrcpCapabilities = AvrcpCapabilities {
     unit_info: false,
@@ -251,35 +240,6 @@ fn our_controller_connects_to_a_bumble_target() {
 fn our_target_accepts_a_bumble_controller() {
     support::avrcp::target_serves_a_peer_controller(BUMBLE_AVRCP_CONTROLLER)
         .expect("AVRCP Target interop with Bumble");
-}
-
-#[test]
-#[ignore = "requires Python and a pinned Bumble install; see testing/bt-classic-interop-tests/scripts/install-interop-bumble.sh"]
-fn our_controller_fetches_cover_art_from_a_bumble_target() {
-    support::avrcp::controller_fetches_peer_cover_art()
-        .expect("AVRCP 1.6 cover-art interop with Bumble");
-}
-
-// ---------------------------------------------------------------------------
-// HSP coverage
-// ---------------------------------------------------------------------------
-//
-// Bumble is the PCM-capable HSP peer: the shared harness exchanges the
-// deterministic SCO payload in both directions in addition to the service-level
-// and audio-link checks.
-
-#[test]
-#[ignore = "requires Python and a pinned Bumble install; see testing/bt-classic-interop-tests/scripts/install-interop-bumble.sh"]
-fn our_headset_connects_to_a_bumble_audio_gateway() {
-    support::hsp::headset_connects_to_a_peer_audio_gateway(support::hsp::HspCapabilities::FULL)
-        .expect("HSP headset interop with Bumble");
-}
-
-#[test]
-#[ignore = "requires Python and a pinned Bumble install; see testing/bt-classic-interop-tests/scripts/install-interop-bumble.sh"]
-fn our_audio_gateway_accepts_a_bumble_headset() {
-    support::hsp::audio_gateway_accepts_a_peer_headset(support::hsp::HspCapabilities::FULL)
-        .expect("HSP Audio Gateway interop with Bumble");
 }
 
 #[test]

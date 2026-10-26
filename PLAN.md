@@ -33,7 +33,7 @@ Implemented in the profiles:
 - `bt-classic-hfp`: HSP 1.2 Headset and Audio Gateway facades, the bounded AT engine (`AT+CKPD`, `AT+VGS`, `AT+VGM`, `RING`), HSP SDP records, link security gating, and 8 kHz PCM rings over SCO audio. The same crate implements HFP: Hands-Free unit and Audio Gateway facades, the SLC state machine, feature/indicator negotiation, call control, CVSD and mSBC codec negotiation, HFP SDP records, and bounded narrowband/wideband PCM rings over SCO/eSCO.
 - `bt-classic-avrcp`: AVCTP over L2CAP PSMs `0x0017` and `0x001B` with transaction labels, packet types, fragmentation, reassembly, and timeouts; the AV/C frame codec; AVRCP control PDUs (capabilities, player application settings, element attributes, play status, notifications, absolute volume, addressed player) and browsing PDUs; `AvrcpController`/`AvrcpTarget` facades with automatic target responses; controller/target SDP records through AVRCP 1.6; and AVRCP 1.6 cover art over an embedded OBEX/BIP Image Pull client/server. The application supplies and consumes image bytes in bounded chunks.
 - `bt-classic-obex`: OBEX/GOEP header and packet codecs, CONNECT/DISCONNECT/GET/PUT/ABORT/SETPATH, single-response mode, bounded body streaming, BIP Image Pull client/server helpers, image-properties parsing, and BIP Imaging Responder SDP records.
-- Live A2DP, HSP, HFP, and AVRCP control-channel interoperability against Bumble and BlueKitchen BTstack, plus A2DP/HSP/HFP against Zephyr's classic host. A2DP covers encrypted links and raw L2CAP ERTM exchanges; HSP and HFP cover SDP discovery, the service-level AT exchange, call/audio setup and teardown, and (against Bumble) bidirectional PCM over the virtual SCO link; AVRCP covers SDP discovery, the AVCTP control channel, capabilities, metadata, play status, passthrough, absolute volume, notifications, teardown, and (against BTstack) browsing over ERTM in both roles. AVRCP 1.6 cover art is covered live with our controller against Bumble's BIP Image Pull server and Zephyr's BIP responder, and with our target against BTstack's cover-art client and Zephyr's cover-art controller. The Zephyr peer runs on `native_sim/native/64` over the rootless `BT_USERCHAN` Unix-socket transport.
+- Live A2DP, HSP, HFP, and AVRCP control-channel interoperability against Bumble, BlueKitchen BTstack, and Zephyr's classic host (HSP against BTstack, the only peer with a native implementation). A2DP covers encrypted links and raw L2CAP ERTM exchanges; HSP and HFP cover SDP discovery, the service-level AT exchange, call/audio setup and teardown, with HSP (against BTstack) and HFP (against Bumble) also covering bidirectional PCM over the virtual SCO link; AVRCP covers SDP discovery, the AVCTP control channel, capabilities, metadata, play status, passthrough, absolute volume, notifications, teardown, and (against BTstack) browsing over ERTM in both roles. AVRCP 1.6 cover art is covered live with our controller against Zephyr's BIP responder, and with our target against BTstack's cover-art client and Zephyr's cover-art controller. The Zephyr peer runs on `native_sim/native/64` over the rootless `BT_USERCHAN` Unix-socket transport.
 
 Current validation:
 
@@ -45,7 +45,7 @@ Current validation:
 - `cargo build -p bt-classic-hfp --target riscv32imac-unknown-none-elf --no-default-features`
 - `cargo build -p bt-classic-avrcp --target riscv32imac-unknown-none-elf --no-default-features`
 - `cargo build -p bt-classic-obex --target riscv32imac-unknown-none-elf --no-default-features`
-- Optional live interop as described in `testing/bt-classic-interop-tests/interop/README.md`.
+- Optional live interop as described in `testing/bt-classic-interop-tests/README.md`.
 
 ### 0.2 Roadmap
 
@@ -56,14 +56,14 @@ Current validation:
 | M3 | RFCOMM | Implemented |
 | M4 | HSP 1.2 | Implemented (simulated and live interop) |
 | M5 | HFP (CVSD and mSBC) | Implemented (simulated and live interop) |
-| M6 | AVCTP, AVRCP 1.6, and cover art (OBEX/BIP) | Implemented (simulated and live interop, including BTstack browsing and Bumble/BTstack/Zephyr cover art) |
+| M6 | AVCTP, AVRCP 1.6, and cover art (OBEX/BIP) | Implemented (simulated and live interop, including BTstack browsing and BTstack/Zephyr cover art) |
 | M7 | HID profile (HIDP host/device) | Planned |
 | M8 | Interoperability and conformance completion | Planned |
 | M9 | Hardening and release readiness | Planned |
 | M10 | `bt-classic-embassy` adapter | Planned |
 | M11 | Post-core extensions and remaining classic profiles | Planned |
 
-M6 and M7 are independent of SCO and RFCOMM. M6.1 implements the AVCTP/AVRCP control and browsing path with live interop against Bumble and BTstack, including BTstack browsing. M6.2 wires the `bt-classic-obex` OBEX/GOEP and BIP Image Pull transport through the AVRCP facades and adds live cover-art interop against Bumble, BTstack's cover-art client, and both Zephyr cover-art roles. M7 is the next milestone.
+M6 and M7 are independent of SCO and RFCOMM. M6.1 implements the AVCTP/AVRCP control and browsing path with live interop against Bumble and BTstack, including BTstack browsing. M6.2 wires the `bt-classic-obex` OBEX/GOEP and BIP Image Pull transport through the AVRCP facades and adds live cover-art interop against BTstack's cover-art client and both Zephyr cover-art roles. M7 is the next milestone.
 
 ### 0.3 Standing conventions and deviations
 
@@ -1568,14 +1568,16 @@ Protocol details:
      endpoint. Zephyr's AVDTP server requires `BT_SECURITY_L2`, so its A2DP
      scenarios authenticate and encrypt the link first. Zephyr's SDP client uses
      a 64-byte receive MTU, so the SDP server fragments Service Search Attribute
-     responses with continuation state. RFCOMM, HSP, and HFP interop covers both
-     roles against Bumble, BTstack, and Zephyr. AVRCP control covers Bumble and
-     BTstack, BTstack browsing covers both roles over ERTM, and Bumble covers
-     AVRCP 1.6 cover art through its BIP Image Pull server. See
-     `testing/bt-classic-interop-tests/interop/README.md`.
+     responses with continuation state. RFCOMM and HFP interop cover both roles
+     against Bumble, BTstack, and Zephyr; HSP interop covers both roles against
+     BTstack and exchanges PCM over the raw SCO HCI path. AVRCP control covers
+     Bumble and BTstack, BTstack browsing covers both roles over ERTM, and AVRCP
+     1.6 cover art is covered against Zephyr's BIP responder and
+     BTstack's/Zephyr's cover-art clients. See
+     `testing/bt-classic-interop-tests/README.md`.
    - Planned: BTstack HID scenarios and Bumble HID scenarios where the pinned
-     versions support them. BTstack and Zephyr have no BIP Image Pull
-     implementation, so cover-art coverage stays with Bumble.
+     versions support them. Bumble has no BIP/OBEX implementation, so it does
+     not run cover-art tests.
    - Add SCO data support to the H4 shim (`0x03` indicator) and the interop harness.
    - Assertions are semantic, not byte-identical across stacks.
 
@@ -1632,7 +1634,7 @@ Each milestone should be a reviewable PR (or a small series) with tests and docs
 
 ### M6 — AVCTP and AVRCP 1.6
 
-**Status:** Implemented. Simulated CT/TG tests cover both roles, live Bumble/BTstack interop covers the control channel, BTstack covers browsing over ERTM, and Bumble covers AVRCP 1.6 cover art over BIP Image Pull.
+**Status:** Implemented. Simulated CT/TG tests cover both roles, live Bumble/BTstack interop covers the control channel, BTstack covers browsing over ERTM, and Zephyr covers AVRCP 1.6 cover art over BIP Image Pull in both roles.
 
 #### M6.1 — AVCTP and AVRCP control/browsing through 1.5
 
@@ -1662,7 +1664,7 @@ Each milestone should be a reviewable PR (or a small series) with tests and docs
 - Implement BIP Image Pull for image properties, images, and linked thumbnails, with bounded chunked transfers and application-supplied/consumed image data. **Implemented.**
 - Wire cover-art actions/events through the AVRCP facade without putting image bytes in AVCTP messages. **Implemented.**
 - Tests: OBEX header/operation codecs, BIP image-property/image/thumbnail exchanges, large-image chunking, malformed headers, SRM/no-SRM paths, direct-PSM connect, security gating, and disconnect. **Implemented in `bt-classic-obex` unit tests, `testing/bt-classic-tests/tests/stack_obex.rs`, and the cover-art cases in `testing/bt-classic-tests/tests/stack_avrcp.rs`.**
-- Interop: cover-art client against our target; our controller against a test BIP server or a peer with cover-art support. Document any peer that implements only the AVCTP side. **Implemented for our controller against Bumble's BIP Image Pull server. BTstack and Zephyr have no BIP Image Pull implementation, so their coverage stays on the AVCTP side.**
+- Interop: cover-art client against our target; our controller against a peer with cover-art support. Document any peer that implements only the AVCTP side. **Implemented for our controller against Zephyr's BIP Image Pull responder, and for our target against BTstack's and Zephyr's cover-art clients. BTstack has no BIP Image Pull responder; Bumble has no BIP/OBEX implementation.**
 
 **Done when:** a simulated AVRCP 1.6 controller fetches cover art from our target and our controller fetches cover art from a BIP Image Pull server; image handles, properties, chunked bodies, and teardown are covered by tests, and at least one independent peer path is exercised. **Done.**
 
@@ -1688,9 +1690,9 @@ Each milestone should be a reviewable PR (or a small series) with tests and docs
 **Status:** Planned.
 
 - Complete the remaining A2DP interoperability work: pinned CI job, hermetic transcript replay, optional BlueZ peer, and AVDTP/SBC/RTP fuzzing.
-- Extend the rootless Zephyr peer (`native_sim/native/64` plus `BT_USERCHAN` over a Unix HCI endpoint) from A2DP stream/lifecycle coverage to the reverse SDP path, source lifecycle, encryption variants, and RFCOMM/HSP/HFP/AVRCP/HID/OBEX as those land. RFCOMM, HSP, and HFP are now covered. The design and remaining phases are in `testing/bt-classic-interop-tests/interop/ZEPHYR.md`.
-- Add AVRCP interop scenarios to the BTstack, Bumble, and Zephyr harnesses. RFCOMM, HSP, and HFP scenarios are now covered.
-- Add AVRCP 1.6 cover-art interop: use BTstack's cover-art client against our target and a BIP Image Pull test server for our controller.
+- Extend the rootless Zephyr peer (`native_sim/native/64` plus `BT_USERCHAN` over a Unix HCI endpoint) from A2DP stream/lifecycle coverage to the reverse SDP path, source lifecycle, encryption variants, and RFCOMM/HFP/AVRCP/HID/OBEX as those land. RFCOMM, HFP, and AVRCP are now covered. The design and remaining phases are in `testing/bt-classic-interop-tests/interop/ZEPHYR.md`.
+- Add AVRCP interop scenarios to the BTstack, Bumble, and Zephyr harnesses. RFCOMM and HFP scenarios are now covered against every peer; HSP is covered against BTstack.
+- Add AVRCP 1.6 cover-art interop: use BTstack's cover-art client against our target and Zephyr's BIP Image Pull responder for our controller.
 - Add SCO data support to the live HCI harness.
 - Add golden vectors for all new protocols and cross-check against independent dissectors where applicable.
 - Document known peer quirks and configuration knobs.

@@ -231,42 +231,6 @@ fn our_audio_gateway_negotiates_msbc_with_a_zephyr_hands_free() {
 }
 
 // ---------------------------------------------------------------------------
-// HSP coverage
-// ---------------------------------------------------------------------------
-//
-// Zephyr has no HSP profile. The peer therefore drives the HSP AT commands over
-// Zephyr's RFCOMM and SDP implementations and uses the host's internal SCO APIs
-// to establish and accept the audio link. Zephyr's host does not carry SCO
-// payload bytes in this configuration, so these tests assert the audio link's
-// control plane; Bumble is the PCM peer.
-//
-// ---------------------------------------------------------------------------
-// HFP coverage
-// ---------------------------------------------------------------------------
-//
-// Zephyr's built-in HFP Audio Gateway and Hands-Free implementations are driven
-// in both directions. The peer Audio Gateway defers its simulated incoming call
-// until Zephyr's SLC callback returns and disables in-band ringing so the call
-// and SCO setup stay deterministic. Zephyr does not carry SCO payload bytes in
-// this configuration, so the tests assert the control plane.
-
-#[test]
-#[ignore = "requires a built Zephyr peer; see testing/bt-classic-interop-tests/scripts/build-interop-zephyr.sh"]
-fn our_headset_connects_to_a_zephyr_audio_gateway() {
-    support::hsp::headset_connects_to_a_peer_audio_gateway(
-        support::hsp::HspCapabilities::CONTROL_ONLY,
-    )
-    .expect("HSP headset interop with Zephyr");
-}
-
-#[test]
-#[ignore = "requires a built Zephyr peer; see testing/bt-classic-interop-tests/scripts/build-interop-zephyr.sh"]
-fn our_audio_gateway_accepts_a_zephyr_headset() {
-    support::hsp::audio_gateway_accepts_a_peer_headset(support::hsp::HspCapabilities::CONTROL_ONLY)
-        .expect("HSP Audio Gateway interop with Zephyr");
-}
-
-// ---------------------------------------------------------------------------
 // RFCOMM coverage
 // ---------------------------------------------------------------------------
 //

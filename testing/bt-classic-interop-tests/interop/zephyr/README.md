@@ -4,6 +4,10 @@ This is the out-of-tree Zephyr application used by
 `testing/bt-classic-interop-tests/tests/interop_zephyr.rs`. It is test infrastructure, not a
 product example.
 
+This peer is a comparison target, not an alternative implementation of the
+profiles under test. See [the interop harness README](../../README.md) for the
+harness invariant.
+
 ## Build
 
 From the repository root:
@@ -40,8 +44,8 @@ its configuration from environment variables:
 
 | Variable | Meaning |
 |---|---|
-| `BT_ZEPHYR_ROLE` | `sink`, `source`, `rfcomm-server`, `rfcomm-client`, `hsp-ag`, `hsp-hs`, `hfp-ag`, `hfp-hf`, `avrcp-target`, or `avrcp-controller` |
-| `BT_ZEPHYR_SCENARIO` | `stream`, `lifecycle`, `direct-connect`, `acceptor`, `signaling`, `inject`, `source-lifecycle`, `source-reconfigure`, `source-abort`, `multi-endpoint`, `rfcomm-exchange`, `hsp-session`, `hfp-session`, or `avrcp-cover-art` |
+| `BT_ZEPHYR_ROLE` | `sink`, `source`, `rfcomm-server`, `rfcomm-client`, `hfp-ag`, `hfp-hf`, `avrcp-target`, or `avrcp-controller` |
+| `BT_ZEPHYR_SCENARIO` | `stream`, `lifecycle`, `direct-connect`, `acceptor`, `signaling`, `inject`, `source-lifecycle`, `source-reconfigure`, `source-abort`, `multi-endpoint`, `rfcomm-exchange`, `hfp-session`, or `avrcp-cover-art` |
 | `BT_ZEPHYR_RUST_ADDRESS` | Rust-side controller address |
 | `BT_ZEPHYR_PEER_ADDRESS` | expected local controller address |
 | `BT_ZEPHYR_PACKETS` | target RTP packet count |
@@ -91,12 +95,6 @@ supervisor terminates it.
   tests.
 - `rfcomm-server` / `rfcomm-client`: exercise the RFCOMM multiplexer and DLC in
   both roles with a deterministic echo payload.
-- `hsp-ag` / `hsp-hs`: exercise the Headset Profile in both roles. Zephyr has no
-  HSP profile, so the application implements the AT state machine over
-  Zephyr's RFCOMM and SDP layers and uses the host's internal SCO channel API
-  to create or accept the audio link. The host does not carry SCO payload
-  packets in this configuration, so the peer reports the audio link without
-  PCM telemetry.
 - `hfp-ag` / `hfp-hf`: exercise Zephyr's built-in HFP Audio Gateway and
   Hands-Free implementations. The Audio Gateway role defers its simulated
   incoming call until after Zephyr's SLC callback returns and disables in-band
@@ -110,13 +108,6 @@ supervisor terminates it.
   PSM, opens the OBEX channel in ERTM, and fetches the same three objects; it
   queues each follow-up request on the system work queue because Zephyr's BIP
   client clears its response callback only after the response handler returns.
-
-## Internal SCO API
-
-The HSP roles include `sco_internal.h` from the pinned Zephyr host. The build
-adds `${ZEPHYR_BASE}/subsys/bluetooth/host/classic` to the include path. This is
-the same internal API the in-tree HFP profiles use to create and accept SCO
-links; re-check it when moving the Zephyr pin.
 
 ## Security
 

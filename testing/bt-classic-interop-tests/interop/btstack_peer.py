@@ -74,6 +74,9 @@ async def async_main(args) -> int:
     rust_controller = controller_class(
         "rust-controller", link=link, public_address=args.rust_address
     )
+    # The Rust H4 reader expects the controller-to-host packet-status octet as
+    # an SCO payload prefix.
+    rust_controller.sco_status_prefix = True
     btstack_controller = controller_class(
         "btstack-controller", link=link, public_address=args.peer_address
     )

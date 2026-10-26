@@ -188,9 +188,11 @@ Implemented:
   single-response mode, and BIP Imaging Responder SDP records. The AVRCP
   facades embed the transport for cover art.
 - **Testing** — fake HCI controller, two-stack simulation, an independent
-  golden-vector corpus, and live A2DP, RFCOMM, HSP, HFP, AVRCP, and AVRCP
-  cover-art interoperability against Bumble, BTstack, and Zephyr (Zephyr has
-  no AVRCP profile; AVRCP browsing is covered live against BTstack over ERTM).
+  golden-vector corpus, and live A2DP, RFCOMM, HFP, AVRCP, and AVRCP cover-art
+  interoperability against Bumble, BTstack, and Zephyr. HSP runs against
+  BTstack, the only peer with a native HSP implementation, and exchanges PCM
+  over the raw SCO HCI path; AVRCP cover art runs against Zephyr and BTstack;
+  AVRCP browsing is covered live against BTstack over ERTM.
 
 Planned:
 
@@ -233,6 +235,6 @@ cargo build -p bt-classic-obex --target riscv32imac-unknown-none-elf --no-defaul
 
 Live interoperability tests are ignored by default and live in the
 `bt-classic-interop-tests` crate. See
-[`testing/bt-classic-interop-tests/interop/README.md`](testing/bt-classic-interop-tests/interop/README.md)
+[`testing/bt-classic-interop-tests/README.md`](testing/bt-classic-interop-tests/README.md)
 for the Bumble and BlueKitchen BTstack peers, their install/build scripts, and
 the exact `cargo test` invocations.

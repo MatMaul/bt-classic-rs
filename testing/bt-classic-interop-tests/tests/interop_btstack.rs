@@ -69,9 +69,9 @@
 //! directions: our Headset discovers and connects to a BTstack Audio Gateway,
 //! and our Audio Gateway accepts a BTstack Headset. BTstack's HSP Audio Gateway
 //! record does not advertise `RemoteAudioVolumeControl`, so the Headset test
-//! expects no volume-control capability from that peer. BTstack's HSP stack
-//! exposes the SCO link state but not SCO payload bytes, so these tests assert
-//! the audio link's control plane and let Bumble cover PCM telemetry.
+//! expects no volume-control capability from that peer. The peer routes raw
+//! SCO payloads over HCI, so both tests exchange the deterministic PCM sequence
+//! in each direction.
 //!
 //! ## HFP coverage
 //!
@@ -244,12 +244,13 @@ fn our_audio_gateway_negotiates_msbc_with_a_btstack_hands_free() {
 // ---------------------------------------------------------------------------
 //
 // BTstack's built-in HSP Audio Gateway and Headset are driven in both
-// directions. BTstack does not expose SCO payload bytes through its HSP
-// helpers, so these tests assert the audio link's control plane.
+// directions. BTstack's HSP Audio Gateway record does not advertise
+// RemoteAudioVolumeControl. The peer routes raw SCO payloads over HCI, so the
+// tests exchange the deterministic PCM sequence in both directions.
 
 const BTSTACK_HSP: support::hsp::HspCapabilities = support::hsp::HspCapabilities {
     peer_volume_control: false,
-    audio_data: false,
+    audio_data: true,
 };
 
 #[test]
@@ -270,11 +271,11 @@ fn our_audio_gateway_accepts_a_btstack_headset() {
 // AVRCP coverage
 // ---------------------------------------------------------------------------
 //
-// BTstack implements both AVRCP roles, including unit/subunit info and the
-// now-playing metadata database. Its browsing channel is configured for ERTM
-// (BTstack's browsing target requires it), while our profile opens the
-// browsing channel in basic mode, so live browsing coverage stays in the
-// two-stack tests. Both control-channel directions run here.
+// BTstack implements both AVRCP roles, including unit/subunit info, the
+// now-playing metadata database, and the browsing channel. Browsing runs over
+// an ERTM L2CAP channel on an authenticated and encrypted ACL link, because
+// BTstack's browsing service requires Enhanced Retransmission mode and
+// security level 2. Both control-channel directions run here.
 //
 // BTstack also implements the AVRCP 1.6 cover-art controller
 // (`ENABLE_AVRCP_COVER_ART`). It discovers our target's cover-art PSM from the

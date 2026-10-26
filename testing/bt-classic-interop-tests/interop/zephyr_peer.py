@@ -159,7 +159,7 @@ async def async_main(args) -> int:
         return 1
 
     defer_launch = (
-        args.role in ("source", "rfcomm-client", "hsp-hs", "hfp-hf")
+        args.role in ("source", "rfcomm-client", "hfp-hf")
         and args.scenario not in _IMMEDIATE_SCENARIOS
     )
 
@@ -168,6 +168,9 @@ async def async_main(args) -> int:
     rust_controller = controller_class(
         "rust-controller", link=link, public_address=args.rust_address
     )
+    # The Rust H4 reader expects the controller-to-host packet-status octet as
+    # an SCO payload prefix.
+    rust_controller.sco_status_prefix = True
     zephyr_controller = controller_class(
         "zephyr-controller", link=link, public_address=args.peer_address
     )
@@ -342,8 +345,6 @@ def parse_args(argv):
             "source",
             "rfcomm-server",
             "rfcomm-client",
-            "hsp-ag",
-            "hsp-hs",
             "hfp-ag",
             "hfp-hf",
             "avrcp-target",
@@ -365,7 +366,6 @@ def parse_args(argv):
             "direct-connect",
             "multi-endpoint",
             "rfcomm-exchange",
-            "hsp-session",
             "hfp-session",
             "avrcp-cover-art",
         ),

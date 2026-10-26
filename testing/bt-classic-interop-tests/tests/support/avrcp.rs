@@ -6,11 +6,11 @@
 //! subunit information, capabilities, metadata, play status, passthrough,
 //! absolute volume, notifications, and teardown.
 //!
-//! The peer-independent bodies live here so the Bumble and BTstack suites
-//! assert the same Rust-side behavior. Browsing is not exercised live: both
-//! peers either do not implement it (Bumble) or require the optional ERTM
-//! configuration for the browsing channel (BTstack). The two-stack tests keep
-//! browsing coverage in `tests/stack_avrcp.rs`.
+//! The peer-independent bodies live here so the peer suites assert the same
+//! Rust-side behavior. Browsing is exercised live against BTstack, which
+//! requires the optional ERTM configuration on an encrypted link; Bumble has no
+//! browsing channel. AVRCP 1.6 cover art is exercised against Zephyr's target
+//! and Zephyr's/BTstack's cover-art clients.
 #![allow(dead_code)]
 
 use std::collections::VecDeque;
@@ -132,7 +132,8 @@ pub struct CoverArtTransport {
 }
 
 impl CoverArtTransport {
-    /// Basic-mode L2CAP on an unencrypted link (Bumble's BIP server).
+    /// Basic-mode L2CAP on an unencrypted link (the default for non-cover-art
+    /// sessions).
     pub const BASIC: Self = Self {
         ertm: false,
         secure: false,
@@ -395,7 +396,7 @@ impl Device {
     ) -> Result<(), bt_classic_avrcp::Error> {
         match self {
             // Zephyr's BIP server only matches GetImage when the request
-            // carries an image descriptor; Bumble ignores its value.
+            // carries an image descriptor.
             Self::Controller(controller) => {
                 controller.get_cover_art_image(now, handle, Some(b"image/jpeg"))
             }
@@ -1700,17 +1701,6 @@ pub fn target_serves_a_peer_controller(capabilities: AvrcpCapabilities) -> Resul
         fields.push(("avrcp_browsing", "the browsing channel"));
     }
     require_peer_fields(&outcome, &fields)
-}
-
-/// Runs our Controller through AVRCP 1.6 cover art against a peer BIP server.
-///
-/// The peer advertises an Imaging Responder record and a BIP Image Pull server
-/// on the standard OBEX PSM. Our controller discovers the service with SDP,
-/// opens the OBEX channel, and fetches image properties, an image, and a linked
-/// thumbnail. The peer also receives no AVCTP metadata or passthrough traffic
-/// beyond the connection setup, so this path exercises cover art independently.
-pub fn controller_fetches_peer_cover_art() -> Result<(), String> {
-    controller_fetches_peer_cover_art_with(CoverArtTransport::BASIC)
 }
 
 /// Runs our Controller against a peer BIP server on an encrypted ERTM OBEX
