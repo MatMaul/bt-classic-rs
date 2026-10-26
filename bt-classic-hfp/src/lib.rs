@@ -35,6 +35,9 @@ pub mod error;
 pub mod hfp;
 pub mod hsp;
 
+#[doc(hidden)]
+pub use bt_classic_core::sdp_record;
+
 pub use error::Error;
 /// Alias for [`Error`] using the name from the implementation plan.
 pub type HfpError = Error;

@@ -37,11 +37,10 @@
 //! [`bt_classic_core::Stack::set_eir`].
 
 use bt_classic_core::{
-    Attribute, AttributeList, ServiceRecord, Uuid, Value,
+    AttributeList, ServiceRecord, Uuid, Value,
     sdp::{
-        BLUETOOTH_PROFILE_DESCRIPTOR_LIST, BROWSE_GROUP_LIST, PROTOCOL_DESCRIPTOR_LIST,
-        SERVICE_CLASS_ID_LIST, SERVICE_RECORD_HANDLE, l2cap_psm, profile_version, uint_attribute,
-        well_known,
+        BLUETOOTH_PROFILE_DESCRIPTOR_LIST, PROTOCOL_DESCRIPTOR_LIST, SERVICE_CLASS_ID_LIST,
+        l2cap_psm, profile_version, uint_attribute, well_known,
     },
 };
 
@@ -107,125 +106,54 @@ pub const AUDIO_SOURCE_HANDLE: u32 = 0x0001_0001;
 /// The record handle of the default Audio Sink record.
 pub const AUDIO_SINK_HANDLE: u32 = 0x0001_0002;
 
-static SOURCE_CLASS_IDS: [Value<'static>; 2] = [
-    Value::Uuid(well_known::A2DP_SOURCE),
-    Value::Uuid(A2DP_PROFILE),
-];
+// The L2CAP PSM and AVDTP version are 16-bit protocol parameters. Keep them
+// as `Value::Uint16` even when the value fits in one octet, because strict SDP
+// clients (for example BTstack's) read them with a 16-bit accessor.
+const AUDIO_SOURCE: ServiceRecord = crate::sdp_record! {
+    handle: AUDIO_SOURCE_HANDLE,
+    classes: [well_known::A2DP_SOURCE, A2DP_PROFILE],
+    protocols: [
+        [Value::Uuid(well_known::L2CAP), Value::Uint16(AVDTP_PSM)],
+        [
+            Value::Uuid(AVDTP_PROTOCOL),
+            Value::Uint16(AVDTP_VERSION),
+        ],
+    ],
+    profile: [A2DP_PROFILE, Value::Uint16(A2DP_PROFILE_VERSION)],
+    name: b"Audio Source",
+    attributes: [(
+        SUPPORTED_FEATURES,
+        Value::Uint16(source_features::DEFAULT),
+    )],
+}[0];
 
-static SINK_CLASS_IDS: [Value<'static>; 2] = [
-    Value::Uuid(well_known::A2DP_SINK),
-    Value::Uuid(A2DP_PROFILE),
-];
-
-// The L2CAP PSM and AVDTP version are 16-bit protocol parameters. They must
-// keep a fixed width even when their value fits in one octet, because strict
-// SDP clients (for example BTstack's) read them with a 16-bit accessor.
-static L2CAP_PROTOCOL: [Value<'static>; 2] =
-    [Value::Uuid(well_known::L2CAP), Value::Uint16(AVDTP_PSM)];
-
-static AVDTP_PROTOCOL_DESCRIPTOR: [Value<'static>; 2] =
-    [Value::Uuid(AVDTP_PROTOCOL), Value::Uint16(AVDTP_VERSION)];
-
-static PROTOCOL_DESCRIPTORS: [Value<'static>; 2] = [
-    Value::Sequence(&L2CAP_PROTOCOL),
-    Value::Sequence(&AVDTP_PROTOCOL_DESCRIPTOR),
-];
-
-static PROFILE_DESCRIPTOR: [Value<'static>; 2] = [
-    Value::Uuid(A2DP_PROFILE),
-    Value::Uint16(A2DP_PROFILE_VERSION),
-];
-
-static PROFILE_DESCRIPTORS: [Value<'static>; 1] = [Value::Sequence(&PROFILE_DESCRIPTOR)];
-
-static BROWSE_GROUPS: [Value<'static>; 1] = [Value::Uuid(well_known::PUBLIC_BROWSE_GROUP)];
-
-static SOURCE_ATTRIBUTES: [Attribute; 7] = [
-    Attribute {
-        id: SERVICE_RECORD_HANDLE,
-        value: Value::Uint(AUDIO_SOURCE_HANDLE as u64),
-    },
-    Attribute {
-        id: SERVICE_CLASS_ID_LIST,
-        value: Value::Sequence(&SOURCE_CLASS_IDS),
-    },
-    Attribute {
-        id: PROTOCOL_DESCRIPTOR_LIST,
-        value: Value::Sequence(&PROTOCOL_DESCRIPTORS),
-    },
-    Attribute {
-        id: BROWSE_GROUP_LIST,
-        value: Value::Sequence(&BROWSE_GROUPS),
-    },
-    Attribute {
-        id: BLUETOOTH_PROFILE_DESCRIPTOR_LIST,
-        value: Value::Sequence(&PROFILE_DESCRIPTORS),
-    },
-    Attribute {
-        id: SERVICE_NAME,
-        value: Value::Text(b"Audio Source"),
-    },
-    Attribute {
-        id: SUPPORTED_FEATURES,
-        value: Value::Uint16(source_features::DEFAULT),
-    },
-];
-
-static SINK_ATTRIBUTES: [Attribute; 7] = [
-    Attribute {
-        id: SERVICE_RECORD_HANDLE,
-        value: Value::Uint(AUDIO_SINK_HANDLE as u64),
-    },
-    Attribute {
-        id: SERVICE_CLASS_ID_LIST,
-        value: Value::Sequence(&SINK_CLASS_IDS),
-    },
-    Attribute {
-        id: PROTOCOL_DESCRIPTOR_LIST,
-        value: Value::Sequence(&PROTOCOL_DESCRIPTORS),
-    },
-    Attribute {
-        id: BROWSE_GROUP_LIST,
-        value: Value::Sequence(&BROWSE_GROUPS),
-    },
-    Attribute {
-        id: BLUETOOTH_PROFILE_DESCRIPTOR_LIST,
-        value: Value::Sequence(&PROFILE_DESCRIPTORS),
-    },
-    Attribute {
-        id: SERVICE_NAME,
-        value: Value::Text(b"Audio Sink"),
-    },
-    Attribute {
-        id: SUPPORTED_FEATURES,
-        value: Value::Uint16(sink_features::DEFAULT),
-    },
-];
+const AUDIO_SINK: ServiceRecord = crate::sdp_record! {
+    handle: AUDIO_SINK_HANDLE,
+    classes: [well_known::A2DP_SINK, A2DP_PROFILE],
+    protocols: [
+        [Value::Uuid(well_known::L2CAP), Value::Uint16(AVDTP_PSM)],
+        [
+            Value::Uuid(AVDTP_PROTOCOL),
+            Value::Uint16(AVDTP_VERSION),
+        ],
+    ],
+    profile: [A2DP_PROFILE, Value::Uint16(A2DP_PROFILE_VERSION)],
+    name: b"Audio Sink",
+    attributes: [(
+        SUPPORTED_FEATURES,
+        Value::Uint16(sink_features::DEFAULT),
+    )],
+}[0];
 
 /// The default Audio Source service record.
-pub static AUDIO_SOURCE_RECORD: ServiceRecord = ServiceRecord {
-    handle: AUDIO_SOURCE_HANDLE,
-    attributes: &SOURCE_ATTRIBUTES,
-};
+pub static AUDIO_SOURCE_RECORD: ServiceRecord = AUDIO_SOURCE;
 
 /// The default Audio Sink service record.
-pub static AUDIO_SINK_RECORD: ServiceRecord = ServiceRecord {
-    handle: AUDIO_SINK_HANDLE,
-    attributes: &SINK_ATTRIBUTES,
-};
+pub static AUDIO_SINK_RECORD: ServiceRecord = AUDIO_SINK;
 
 /// Both default A2DP service records, suitable for a device that implements
 /// both roles.
-pub static A2DP_RECORDS: [ServiceRecord; 2] = [
-    ServiceRecord {
-        handle: AUDIO_SOURCE_HANDLE,
-        attributes: &SOURCE_ATTRIBUTES,
-    },
-    ServiceRecord {
-        handle: AUDIO_SINK_HANDLE,
-        attributes: &SINK_ATTRIBUTES,
-    },
-];
+pub static A2DP_RECORDS: [ServiceRecord; 2] = [AUDIO_SOURCE, AUDIO_SINK];
 
 /// A validated summary of an A2DP service record.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -407,8 +335,17 @@ mod tests {
 
     #[test]
     fn avdtp_psm_uses_a_fixed_16_bit_encoding() {
+        let Some(Value::Sequence(protocols)) = AUDIO_SOURCE_RECORD
+            .attribute(PROTOCOL_DESCRIPTOR_LIST)
+            .map(|attribute| attribute.value)
+        else {
+            panic!("missing protocol descriptor list");
+        };
+        let Some(Value::Sequence(l2cap)) = protocols.first() else {
+            panic!("missing L2CAP protocol descriptor");
+        };
         let mut bytes = [0u8; 8];
-        let len = L2CAP_PROTOCOL[1].encode(&mut bytes).unwrap();
+        let len = l2cap[1].encode(&mut bytes).unwrap();
         assert_eq!(len, 3);
         assert_eq!(&bytes[..len], &[0x09, 0x00, 0x19]);
     }

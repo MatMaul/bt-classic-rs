@@ -61,66 +61,29 @@ pub const AUDIO_GATEWAY_HANDLE: u32 = bt_classic_core::HFP_HANDLE_RANGE.0 + 1;
 macro_rules! hfp_hands_free_record {
     ($server_channel:expr, $features:expr, $version:expr) => {{
         const CHANNEL: u8 = $server_channel;
-        const FEATURES: u16 = $features;
-        const VERSION: u16 = $version;
         const _: () = assert!(
             CHANNEL >= 1 && CHANNEL <= 30,
             "RFCOMM server channel must be between 1 and 30"
         );
-        static L2CAP: [$crate::hfp::sdp::Value<'static>; 2] = $crate::hfp::sdp::l2cap_protocol();
-        static RFCOMM: [$crate::hfp::sdp::Value<'static>; 2] =
-            $crate::hfp::sdp::rfcomm_protocol(CHANNEL);
-        static PROTOCOLS: [$crate::hfp::sdp::Value<'static>; 2] = [
-            $crate::hfp::sdp::Value::Sequence(&L2CAP),
-            $crate::hfp::sdp::Value::Sequence(&RFCOMM),
-        ];
-        static CLASS_IDS: [$crate::hfp::sdp::Value<'static>; 1] = [$crate::hfp::sdp::Value::Uuid(
-            $crate::hfp::sdp::sdp_well_known::HANDS_FREE,
-        )];
-        static PROFILE: [$crate::hfp::sdp::Value<'static>; 2] = [
-            $crate::hfp::sdp::Value::Uuid($crate::hfp::sdp::HFP_PROFILE),
-            $crate::hfp::sdp::Value::Uint16(VERSION),
-        ];
-        static PROFILES: [$crate::hfp::sdp::Value<'static>; 1] =
-            [$crate::hfp::sdp::Value::Sequence(&PROFILE)];
-        static BROWSE: [$crate::hfp::sdp::Value<'static>; 1] = [$crate::hfp::sdp::Value::Uuid(
-            $crate::hfp::sdp::sdp_well_known::PUBLIC_BROWSE_GROUP,
-        )];
-        static ATTRIBUTES: [$crate::hfp::sdp::Attribute; 7] = [
-            $crate::hfp::sdp::Attribute {
-                id: $crate::hfp::sdp::SERVICE_RECORD_HANDLE,
-                value: $crate::hfp::sdp::Value::Uint($crate::hfp::sdp::HANDS_FREE_HANDLE as u64),
-            },
-            $crate::hfp::sdp::Attribute {
-                id: $crate::hfp::sdp::SERVICE_CLASS_ID_LIST,
-                value: $crate::hfp::sdp::Value::Sequence(&CLASS_IDS),
-            },
-            $crate::hfp::sdp::Attribute {
-                id: $crate::hfp::sdp::PROTOCOL_DESCRIPTOR_LIST,
-                value: $crate::hfp::sdp::Value::Sequence(&PROTOCOLS),
-            },
-            $crate::hfp::sdp::Attribute {
-                id: $crate::hfp::sdp::BROWSE_GROUP_LIST,
-                value: $crate::hfp::sdp::Value::Sequence(&BROWSE),
-            },
-            $crate::hfp::sdp::Attribute {
-                id: $crate::hfp::sdp::BLUETOOTH_PROFILE_DESCRIPTOR_LIST,
-                value: $crate::hfp::sdp::Value::Sequence(&PROFILES),
-            },
-            $crate::hfp::sdp::Attribute {
-                id: $crate::hfp::sdp::SERVICE_NAME,
-                value: $crate::hfp::sdp::Value::Text(b"Hands-Free"),
-            },
-            $crate::hfp::sdp::Attribute {
-                id: $crate::hfp::sdp::SUPPORTED_FEATURES,
-                value: $crate::hfp::sdp::Value::Uint16(FEATURES),
-            },
-        ];
-        static RECORDS: [$crate::hfp::sdp::ServiceRecord; 1] = [$crate::hfp::sdp::ServiceRecord {
+        $crate::sdp_record! {
             handle: $crate::hfp::sdp::HANDS_FREE_HANDLE,
-            attributes: &ATTRIBUTES,
-        }];
-        &RECORDS
+            classes: [$crate::hfp::sdp::sdp_well_known::HANDS_FREE],
+            protocols: [
+                $crate::hfp::sdp::l2cap_protocol(),
+                $crate::hfp::sdp::rfcomm_protocol(CHANNEL),
+            ],
+            profile: [
+                $crate::hfp::sdp::HFP_PROFILE,
+                $crate::hfp::sdp::Value::Uint16($version),
+            ],
+            name: b"Hands-Free",
+            attributes: [
+                (
+                    $crate::hfp::sdp::SUPPORTED_FEATURES,
+                    $crate::hfp::sdp::Value::Uint16($features),
+                ),
+            ],
+        }
     }};
 }
 
@@ -133,66 +96,29 @@ macro_rules! hfp_hands_free_record {
 macro_rules! hfp_audio_gateway_record {
     ($server_channel:expr, $features:expr, $version:expr) => {{
         const CHANNEL: u8 = $server_channel;
-        const FEATURES: u16 = $features;
-        const VERSION: u16 = $version;
         const _: () = assert!(
             CHANNEL >= 1 && CHANNEL <= 30,
             "RFCOMM server channel must be between 1 and 30"
         );
-        static L2CAP: [$crate::hfp::sdp::Value<'static>; 2] = $crate::hfp::sdp::l2cap_protocol();
-        static RFCOMM: [$crate::hfp::sdp::Value<'static>; 2] =
-            $crate::hfp::sdp::rfcomm_protocol(CHANNEL);
-        static PROTOCOLS: [$crate::hfp::sdp::Value<'static>; 2] = [
-            $crate::hfp::sdp::Value::Sequence(&L2CAP),
-            $crate::hfp::sdp::Value::Sequence(&RFCOMM),
-        ];
-        static CLASS_IDS: [$crate::hfp::sdp::Value<'static>; 1] = [$crate::hfp::sdp::Value::Uuid(
-            $crate::hfp::sdp::sdp_well_known::HANDS_FREE_AUDIO_GATEWAY,
-        )];
-        static PROFILE: [$crate::hfp::sdp::Value<'static>; 2] = [
-            $crate::hfp::sdp::Value::Uuid($crate::hfp::sdp::HFP_PROFILE),
-            $crate::hfp::sdp::Value::Uint16(VERSION),
-        ];
-        static PROFILES: [$crate::hfp::sdp::Value<'static>; 1] =
-            [$crate::hfp::sdp::Value::Sequence(&PROFILE)];
-        static BROWSE: [$crate::hfp::sdp::Value<'static>; 1] = [$crate::hfp::sdp::Value::Uuid(
-            $crate::hfp::sdp::sdp_well_known::PUBLIC_BROWSE_GROUP,
-        )];
-        static ATTRIBUTES: [$crate::hfp::sdp::Attribute; 7] = [
-            $crate::hfp::sdp::Attribute {
-                id: $crate::hfp::sdp::SERVICE_RECORD_HANDLE,
-                value: $crate::hfp::sdp::Value::Uint($crate::hfp::sdp::AUDIO_GATEWAY_HANDLE as u64),
-            },
-            $crate::hfp::sdp::Attribute {
-                id: $crate::hfp::sdp::SERVICE_CLASS_ID_LIST,
-                value: $crate::hfp::sdp::Value::Sequence(&CLASS_IDS),
-            },
-            $crate::hfp::sdp::Attribute {
-                id: $crate::hfp::sdp::PROTOCOL_DESCRIPTOR_LIST,
-                value: $crate::hfp::sdp::Value::Sequence(&PROTOCOLS),
-            },
-            $crate::hfp::sdp::Attribute {
-                id: $crate::hfp::sdp::BROWSE_GROUP_LIST,
-                value: $crate::hfp::sdp::Value::Sequence(&BROWSE),
-            },
-            $crate::hfp::sdp::Attribute {
-                id: $crate::hfp::sdp::BLUETOOTH_PROFILE_DESCRIPTOR_LIST,
-                value: $crate::hfp::sdp::Value::Sequence(&PROFILES),
-            },
-            $crate::hfp::sdp::Attribute {
-                id: $crate::hfp::sdp::SERVICE_NAME,
-                value: $crate::hfp::sdp::Value::Text(b"Hands-Free Audio Gateway"),
-            },
-            $crate::hfp::sdp::Attribute {
-                id: $crate::hfp::sdp::SUPPORTED_FEATURES,
-                value: $crate::hfp::sdp::Value::Uint16(FEATURES),
-            },
-        ];
-        static RECORDS: [$crate::hfp::sdp::ServiceRecord; 1] = [$crate::hfp::sdp::ServiceRecord {
+        $crate::sdp_record! {
             handle: $crate::hfp::sdp::AUDIO_GATEWAY_HANDLE,
-            attributes: &ATTRIBUTES,
-        }];
-        &RECORDS
+            classes: [$crate::hfp::sdp::sdp_well_known::HANDS_FREE_AUDIO_GATEWAY],
+            protocols: [
+                $crate::hfp::sdp::l2cap_protocol(),
+                $crate::hfp::sdp::rfcomm_protocol(CHANNEL),
+            ],
+            profile: [
+                $crate::hfp::sdp::HFP_PROFILE,
+                $crate::hfp::sdp::Value::Uint16($version),
+            ],
+            name: b"Hands-Free Audio Gateway",
+            attributes: [
+                (
+                    $crate::hfp::sdp::SUPPORTED_FEATURES,
+                    $crate::hfp::sdp::Value::Uint16($features),
+                ),
+            ],
+        }
     }};
 }
 

@@ -142,86 +142,46 @@ pub mod target_features {
 #[macro_export]
 macro_rules! avrcp_controller_record {
     ($features:expr, $version:expr) => {{
-        const FEATURES: u16 = $features;
-        const VERSION: u16 = $version;
-        static L2CAP: [$crate::sdp::Value<'static>; 2] = [
-            $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::L2CAP),
-            $crate::sdp::Value::Uint16($crate::sdp::CONTROL_PSM),
-        ];
-        static AVCTP: [$crate::sdp::Value<'static>; 2] = [
-            $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::AVCTP),
-            $crate::sdp::Value::Uint16($crate::sdp::AVCTP_VERSION),
-        ];
-        static PROTOCOLS: [$crate::sdp::Value<'static>; 2] = [
-            $crate::sdp::Value::Sequence(&L2CAP),
-            $crate::sdp::Value::Sequence(&AVCTP),
-        ];
-        static BROWSE_L2CAP: [$crate::sdp::Value<'static>; 2] = [
-            $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::L2CAP),
-            $crate::sdp::Value::Uint16($crate::sdp::BROWSING_PSM),
-        ];
-        static BROWSE_AVCTP: [$crate::sdp::Value<'static>; 2] = [
-            $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::AVCTP),
-            $crate::sdp::Value::Uint16($crate::sdp::AVCTP_VERSION),
-        ];
-        static BROWSE_PROTOCOLS: [$crate::sdp::Value<'static>; 2] = [
-            $crate::sdp::Value::Sequence(&BROWSE_L2CAP),
-            $crate::sdp::Value::Sequence(&BROWSE_AVCTP),
-        ];
-        static ADDITIONAL: [$crate::sdp::Value<'static>; 1] =
-            [$crate::sdp::Value::Sequence(&BROWSE_PROTOCOLS)];
-        static CLASS_IDS: [$crate::sdp::Value<'static>; 2] = [
-            $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::AVRCP),
-            $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::AVRCP_CONTROLLER),
-        ];
-        static BROWSE: [$crate::sdp::Value<'static>; 1] = [$crate::sdp::Value::Uuid(
-            $crate::sdp::sdp_well_known::PUBLIC_BROWSE_GROUP,
-        )];
-        static PROFILE: [$crate::sdp::Value<'static>; 2] = [
-            $crate::sdp::Value::Uuid($crate::sdp::AVRCP_PROFILE),
-            $crate::sdp::Value::Uint16(VERSION),
-        ];
-        static PROFILES: [$crate::sdp::Value<'static>; 1] =
-            [$crate::sdp::Value::Sequence(&PROFILE)];
-        static ATTRIBUTES: [$crate::sdp::Attribute; 8] = [
-            $crate::sdp::Attribute {
-                id: $crate::sdp::SERVICE_RECORD_HANDLE,
-                value: $crate::sdp::Value::Uint($crate::sdp::CONTROLLER_HANDLE as u64),
-            },
-            $crate::sdp::Attribute {
-                id: $crate::sdp::SERVICE_CLASS_ID_LIST,
-                value: $crate::sdp::Value::Sequence(&CLASS_IDS),
-            },
-            $crate::sdp::Attribute {
-                id: $crate::sdp::PROTOCOL_DESCRIPTOR_LIST,
-                value: $crate::sdp::Value::Sequence(&PROTOCOLS),
-            },
-            $crate::sdp::Attribute {
-                id: $crate::sdp::BROWSE_GROUP_LIST,
-                value: $crate::sdp::Value::Sequence(&BROWSE),
-            },
-            $crate::sdp::Attribute {
-                id: $crate::sdp::BLUETOOTH_PROFILE_DESCRIPTOR_LIST,
-                value: $crate::sdp::Value::Sequence(&PROFILES),
-            },
-            $crate::sdp::Attribute {
-                id: $crate::sdp::ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST,
-                value: $crate::sdp::Value::Sequence(&ADDITIONAL),
-            },
-            $crate::sdp::Attribute {
-                id: $crate::sdp::SERVICE_NAME,
-                value: $crate::sdp::Value::Text(b"AVRCP Controller"),
-            },
-            $crate::sdp::Attribute {
-                id: $crate::sdp::SUPPORTED_FEATURES,
-                value: $crate::sdp::Value::Uint16(FEATURES),
-            },
-        ];
-        static RECORDS: [$crate::sdp::ServiceRecord; 1] = [$crate::sdp::ServiceRecord {
+        $crate::sdp_record! {
             handle: $crate::sdp::CONTROLLER_HANDLE,
-            attributes: &ATTRIBUTES,
-        }];
-        &RECORDS
+            classes: [
+                $crate::sdp::sdp_well_known::AVRCP,
+                $crate::sdp::sdp_well_known::AVRCP_CONTROLLER,
+            ],
+            protocols: [
+                [
+                    $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::L2CAP),
+                    $crate::sdp::Value::Uint16($crate::sdp::CONTROL_PSM),
+                ],
+                [
+                    $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::AVCTP),
+                    $crate::sdp::Value::Uint16($crate::sdp::AVCTP_VERSION),
+                ],
+            ],
+            profile: [
+                $crate::sdp::AVRCP_PROFILE,
+                $crate::sdp::Value::Uint16($version),
+            ],
+            name: b"AVRCP Controller",
+            additional: [
+                [
+                    [
+                        $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::L2CAP),
+                        $crate::sdp::Value::Uint16($crate::sdp::BROWSING_PSM),
+                    ],
+                    [
+                        $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::AVCTP),
+                        $crate::sdp::Value::Uint16($crate::sdp::AVCTP_VERSION),
+                    ],
+                ],
+            ],
+            attributes: [
+                (
+                    $crate::sdp::SUPPORTED_FEATURES,
+                    $crate::sdp::Value::Uint16($features),
+                ),
+            ],
+        }
     }};
 }
 
@@ -232,85 +192,43 @@ macro_rules! avrcp_controller_record {
 #[macro_export]
 macro_rules! avrcp_target_record {
     ($features:expr, $version:expr) => {{
-        const FEATURES: u16 = $features;
-        const VERSION: u16 = $version;
-        static L2CAP: [$crate::sdp::Value<'static>; 2] = [
-            $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::L2CAP),
-            $crate::sdp::Value::Uint16($crate::sdp::CONTROL_PSM),
-        ];
-        static AVCTP: [$crate::sdp::Value<'static>; 2] = [
-            $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::AVCTP),
-            $crate::sdp::Value::Uint16($crate::sdp::AVCTP_VERSION),
-        ];
-        static PROTOCOLS: [$crate::sdp::Value<'static>; 2] = [
-            $crate::sdp::Value::Sequence(&L2CAP),
-            $crate::sdp::Value::Sequence(&AVCTP),
-        ];
-        static BROWSE_L2CAP: [$crate::sdp::Value<'static>; 2] = [
-            $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::L2CAP),
-            $crate::sdp::Value::Uint16($crate::sdp::BROWSING_PSM),
-        ];
-        static BROWSE_AVCTP: [$crate::sdp::Value<'static>; 2] = [
-            $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::AVCTP),
-            $crate::sdp::Value::Uint16($crate::sdp::AVCTP_VERSION),
-        ];
-        static BROWSE_PROTOCOLS: [$crate::sdp::Value<'static>; 2] = [
-            $crate::sdp::Value::Sequence(&BROWSE_L2CAP),
-            $crate::sdp::Value::Sequence(&BROWSE_AVCTP),
-        ];
-        static ADDITIONAL: [$crate::sdp::Value<'static>; 1] =
-            [$crate::sdp::Value::Sequence(&BROWSE_PROTOCOLS)];
-        static CLASS_IDS: [$crate::sdp::Value<'static>; 1] = [$crate::sdp::Value::Uuid(
-            $crate::sdp::sdp_well_known::AVRCP_TARGET,
-        )];
-        static BROWSE: [$crate::sdp::Value<'static>; 1] = [$crate::sdp::Value::Uuid(
-            $crate::sdp::sdp_well_known::PUBLIC_BROWSE_GROUP,
-        )];
-        static PROFILE: [$crate::sdp::Value<'static>; 2] = [
-            $crate::sdp::Value::Uuid($crate::sdp::AVRCP_PROFILE),
-            $crate::sdp::Value::Uint16(VERSION),
-        ];
-        static PROFILES: [$crate::sdp::Value<'static>; 1] =
-            [$crate::sdp::Value::Sequence(&PROFILE)];
-        static ATTRIBUTES: [$crate::sdp::Attribute; 8] = [
-            $crate::sdp::Attribute {
-                id: $crate::sdp::SERVICE_RECORD_HANDLE,
-                value: $crate::sdp::Value::Uint($crate::sdp::TARGET_HANDLE as u64),
-            },
-            $crate::sdp::Attribute {
-                id: $crate::sdp::SERVICE_CLASS_ID_LIST,
-                value: $crate::sdp::Value::Sequence(&CLASS_IDS),
-            },
-            $crate::sdp::Attribute {
-                id: $crate::sdp::PROTOCOL_DESCRIPTOR_LIST,
-                value: $crate::sdp::Value::Sequence(&PROTOCOLS),
-            },
-            $crate::sdp::Attribute {
-                id: $crate::sdp::BROWSE_GROUP_LIST,
-                value: $crate::sdp::Value::Sequence(&BROWSE),
-            },
-            $crate::sdp::Attribute {
-                id: $crate::sdp::BLUETOOTH_PROFILE_DESCRIPTOR_LIST,
-                value: $crate::sdp::Value::Sequence(&PROFILES),
-            },
-            $crate::sdp::Attribute {
-                id: $crate::sdp::ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST,
-                value: $crate::sdp::Value::Sequence(&ADDITIONAL),
-            },
-            $crate::sdp::Attribute {
-                id: $crate::sdp::SERVICE_NAME,
-                value: $crate::sdp::Value::Text(b"AVRCP Target"),
-            },
-            $crate::sdp::Attribute {
-                id: $crate::sdp::SUPPORTED_FEATURES,
-                value: $crate::sdp::Value::Uint16(FEATURES),
-            },
-        ];
-        static RECORDS: [$crate::sdp::ServiceRecord; 1] = [$crate::sdp::ServiceRecord {
+        $crate::sdp_record! {
             handle: $crate::sdp::TARGET_HANDLE,
-            attributes: &ATTRIBUTES,
-        }];
-        &RECORDS
+            classes: [$crate::sdp::sdp_well_known::AVRCP_TARGET],
+            protocols: [
+                [
+                    $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::L2CAP),
+                    $crate::sdp::Value::Uint16($crate::sdp::CONTROL_PSM),
+                ],
+                [
+                    $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::AVCTP),
+                    $crate::sdp::Value::Uint16($crate::sdp::AVCTP_VERSION),
+                ],
+            ],
+            profile: [
+                $crate::sdp::AVRCP_PROFILE,
+                $crate::sdp::Value::Uint16($version),
+            ],
+            name: b"AVRCP Target",
+            additional: [
+                [
+                    [
+                        $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::L2CAP),
+                        $crate::sdp::Value::Uint16($crate::sdp::BROWSING_PSM),
+                    ],
+                    [
+                        $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::AVCTP),
+                        $crate::sdp::Value::Uint16($crate::sdp::AVCTP_VERSION),
+                    ],
+                ],
+            ],
+            attributes: [
+                (
+                    $crate::sdp::SUPPORTED_FEATURES,
+                    $crate::sdp::Value::Uint16($features),
+                ),
+            ],
+        }
     }};
 }
 
@@ -327,98 +245,51 @@ macro_rules! avrcp_target_record {
 #[macro_export]
 macro_rules! avrcp_target_record_with_cover_art {
     ($features:expr, $version:expr, $psm:expr) => {{
-        const FEATURES: u16 = $features;
-        const VERSION: u16 = $version;
         const COVER_ART_PSM_VALUE: u16 = $psm;
-        static L2CAP: [$crate::sdp::Value<'static>; 2] = [
-            $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::L2CAP),
-            $crate::sdp::Value::Uint16($crate::sdp::CONTROL_PSM),
-        ];
-        static AVCTP: [$crate::sdp::Value<'static>; 2] = [
-            $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::AVCTP),
-            $crate::sdp::Value::Uint16($crate::sdp::AVCTP_VERSION),
-        ];
-        static PROTOCOLS: [$crate::sdp::Value<'static>; 2] = [
-            $crate::sdp::Value::Sequence(&L2CAP),
-            $crate::sdp::Value::Sequence(&AVCTP),
-        ];
-        static BROWSE_L2CAP: [$crate::sdp::Value<'static>; 2] = [
-            $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::L2CAP),
-            $crate::sdp::Value::Uint16($crate::sdp::BROWSING_PSM),
-        ];
-        static BROWSE_AVCTP: [$crate::sdp::Value<'static>; 2] = [
-            $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::AVCTP),
-            $crate::sdp::Value::Uint16($crate::sdp::AVCTP_VERSION),
-        ];
-        static BROWSE_PROTOCOLS: [$crate::sdp::Value<'static>; 2] = [
-            $crate::sdp::Value::Sequence(&BROWSE_L2CAP),
-            $crate::sdp::Value::Sequence(&BROWSE_AVCTP),
-        ];
-        static COVER_ART_L2CAP: [$crate::sdp::Value<'static>; 2] = [
-            $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::L2CAP),
-            $crate::sdp::Value::Uint16(COVER_ART_PSM_VALUE),
-        ];
-        static COVER_ART_OBEX: [$crate::sdp::Value<'static>; 1] =
-            [$crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::OBEX)];
-        static COVER_ART_PROTOCOLS: [$crate::sdp::Value<'static>; 2] = [
-            $crate::sdp::Value::Sequence(&COVER_ART_L2CAP),
-            $crate::sdp::Value::Sequence(&COVER_ART_OBEX),
-        ];
-        static ADDITIONAL: [$crate::sdp::Value<'static>; 2] = [
-            $crate::sdp::Value::Sequence(&BROWSE_PROTOCOLS),
-            $crate::sdp::Value::Sequence(&COVER_ART_PROTOCOLS),
-        ];
-        static CLASS_IDS: [$crate::sdp::Value<'static>; 1] = [$crate::sdp::Value::Uuid(
-            $crate::sdp::sdp_well_known::AVRCP_TARGET,
-        )];
-        static BROWSE: [$crate::sdp::Value<'static>; 1] = [$crate::sdp::Value::Uuid(
-            $crate::sdp::sdp_well_known::PUBLIC_BROWSE_GROUP,
-        )];
-        static PROFILE: [$crate::sdp::Value<'static>; 2] = [
-            $crate::sdp::Value::Uuid($crate::sdp::AVRCP_PROFILE),
-            $crate::sdp::Value::Uint16(VERSION),
-        ];
-        static PROFILES: [$crate::sdp::Value<'static>; 1] =
-            [$crate::sdp::Value::Sequence(&PROFILE)];
-        static ATTRIBUTES: [$crate::sdp::Attribute; 8] = [
-            $crate::sdp::Attribute {
-                id: $crate::sdp::SERVICE_RECORD_HANDLE,
-                value: $crate::sdp::Value::Uint($crate::sdp::TARGET_HANDLE as u64),
-            },
-            $crate::sdp::Attribute {
-                id: $crate::sdp::SERVICE_CLASS_ID_LIST,
-                value: $crate::sdp::Value::Sequence(&CLASS_IDS),
-            },
-            $crate::sdp::Attribute {
-                id: $crate::sdp::PROTOCOL_DESCRIPTOR_LIST,
-                value: $crate::sdp::Value::Sequence(&PROTOCOLS),
-            },
-            $crate::sdp::Attribute {
-                id: $crate::sdp::BROWSE_GROUP_LIST,
-                value: $crate::sdp::Value::Sequence(&BROWSE),
-            },
-            $crate::sdp::Attribute {
-                id: $crate::sdp::BLUETOOTH_PROFILE_DESCRIPTOR_LIST,
-                value: $crate::sdp::Value::Sequence(&PROFILES),
-            },
-            $crate::sdp::Attribute {
-                id: $crate::sdp::ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST,
-                value: $crate::sdp::Value::Sequence(&ADDITIONAL),
-            },
-            $crate::sdp::Attribute {
-                id: $crate::sdp::SERVICE_NAME,
-                value: $crate::sdp::Value::Text(b"AVRCP Target"),
-            },
-            $crate::sdp::Attribute {
-                id: $crate::sdp::SUPPORTED_FEATURES,
-                value: $crate::sdp::Value::Uint16(FEATURES),
-            },
-        ];
-        static RECORDS: [$crate::sdp::ServiceRecord; 1] = [$crate::sdp::ServiceRecord {
+        $crate::sdp_record! {
             handle: $crate::sdp::TARGET_HANDLE,
-            attributes: &ATTRIBUTES,
-        }];
-        &RECORDS
+            classes: [$crate::sdp::sdp_well_known::AVRCP_TARGET],
+            protocols: [
+                [
+                    $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::L2CAP),
+                    $crate::sdp::Value::Uint16($crate::sdp::CONTROL_PSM),
+                ],
+                [
+                    $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::AVCTP),
+                    $crate::sdp::Value::Uint16($crate::sdp::AVCTP_VERSION),
+                ],
+            ],
+            profile: [
+                $crate::sdp::AVRCP_PROFILE,
+                $crate::sdp::Value::Uint16($version),
+            ],
+            name: b"AVRCP Target",
+            additional: [
+                [
+                    [
+                        $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::L2CAP),
+                        $crate::sdp::Value::Uint16($crate::sdp::BROWSING_PSM),
+                    ],
+                    [
+                        $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::AVCTP),
+                        $crate::sdp::Value::Uint16($crate::sdp::AVCTP_VERSION),
+                    ],
+                ],
+                [
+                    [
+                        $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::L2CAP),
+                        $crate::sdp::Value::Uint16(COVER_ART_PSM_VALUE),
+                    ],
+                    [$crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::OBEX)],
+                ],
+            ],
+            attributes: [
+                (
+                    $crate::sdp::SUPPORTED_FEATURES,
+                    $crate::sdp::Value::Uint16($features),
+                ),
+            ],
+        }
     }};
 }
 

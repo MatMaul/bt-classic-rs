@@ -55,60 +55,25 @@ macro_rules! hsp_headset_record {
             CHANNEL >= 1 && CHANNEL <= 30,
             "RFCOMM server channel must be between 1 and 30"
         );
-        static L2CAP: [$crate::hsp::sdp::Value<'static>; 2] = $crate::hsp::sdp::l2cap_protocol();
-        static RFCOMM: [$crate::hsp::sdp::Value<'static>; 2] =
-            $crate::hsp::sdp::rfcomm_protocol(CHANNEL);
-        static PROTOCOLS: [$crate::hsp::sdp::Value<'static>; 2] = [
-            $crate::hsp::sdp::Value::Sequence(&L2CAP),
-            $crate::hsp::sdp::Value::Sequence(&RFCOMM),
-        ];
-        static CLASS_IDS: [$crate::hsp::sdp::Value<'static>; 1] = [$crate::hsp::sdp::Value::Uuid(
-            $crate::hsp::sdp::sdp_well_known::HEADSET,
-        )];
-        static PROFILE: [$crate::hsp::sdp::Value<'static>; 2] = [
-            $crate::hsp::sdp::Value::Uuid($crate::hsp::sdp::HSP_PROFILE),
-            $crate::hsp::sdp::Value::Uint16($crate::hsp::sdp::HSP_VERSION),
-        ];
-        static PROFILES: [$crate::hsp::sdp::Value<'static>; 1] =
-            [$crate::hsp::sdp::Value::Sequence(&PROFILE)];
-        static BROWSE: [$crate::hsp::sdp::Value<'static>; 1] = [$crate::hsp::sdp::Value::Uuid(
-            $crate::hsp::sdp::sdp_well_known::PUBLIC_BROWSE_GROUP,
-        )];
-        static ATTRIBUTES: [$crate::hsp::sdp::Attribute; 7] = [
-            $crate::hsp::sdp::Attribute {
-                id: $crate::hsp::sdp::SERVICE_RECORD_HANDLE,
-                value: $crate::hsp::sdp::Value::Uint($crate::hsp::sdp::HEADSET_HANDLE as u64),
-            },
-            $crate::hsp::sdp::Attribute {
-                id: $crate::hsp::sdp::SERVICE_CLASS_ID_LIST,
-                value: $crate::hsp::sdp::Value::Sequence(&CLASS_IDS),
-            },
-            $crate::hsp::sdp::Attribute {
-                id: $crate::hsp::sdp::PROTOCOL_DESCRIPTOR_LIST,
-                value: $crate::hsp::sdp::Value::Sequence(&PROTOCOLS),
-            },
-            $crate::hsp::sdp::Attribute {
-                id: $crate::hsp::sdp::BROWSE_GROUP_LIST,
-                value: $crate::hsp::sdp::Value::Sequence(&BROWSE),
-            },
-            $crate::hsp::sdp::Attribute {
-                id: $crate::hsp::sdp::BLUETOOTH_PROFILE_DESCRIPTOR_LIST,
-                value: $crate::hsp::sdp::Value::Sequence(&PROFILES),
-            },
-            $crate::hsp::sdp::Attribute {
-                id: $crate::hsp::sdp::SERVICE_NAME,
-                value: $crate::hsp::sdp::Value::Text(b"Headset"),
-            },
-            $crate::hsp::sdp::Attribute {
-                id: $crate::hsp::sdp::REMOTE_AUDIO_VOLUME_CONTROL,
-                value: $crate::hsp::sdp::Value::Bool(true),
-            },
-        ];
-        static RECORDS: [$crate::hsp::sdp::ServiceRecord; 1] = [$crate::hsp::sdp::ServiceRecord {
+        $crate::sdp_record! {
             handle: $crate::hsp::sdp::HEADSET_HANDLE,
-            attributes: &ATTRIBUTES,
-        }];
-        &RECORDS
+            classes: [$crate::hsp::sdp::sdp_well_known::HEADSET],
+            protocols: [
+                $crate::hsp::sdp::l2cap_protocol(),
+                $crate::hsp::sdp::rfcomm_protocol(CHANNEL),
+            ],
+            profile: [
+                $crate::hsp::sdp::HSP_PROFILE,
+                $crate::hsp::sdp::Value::Uint16($crate::hsp::sdp::HSP_VERSION),
+            ],
+            name: b"Headset",
+            attributes: [
+                (
+                    $crate::hsp::sdp::REMOTE_AUDIO_VOLUME_CONTROL,
+                    $crate::hsp::sdp::Value::Bool(true),
+                ),
+            ],
+        }
     }};
 }
 
@@ -125,60 +90,25 @@ macro_rules! hsp_audio_gateway_record {
             CHANNEL >= 1 && CHANNEL <= 30,
             "RFCOMM server channel must be between 1 and 30"
         );
-        static L2CAP: [$crate::hsp::sdp::Value<'static>; 2] = $crate::hsp::sdp::l2cap_protocol();
-        static RFCOMM: [$crate::hsp::sdp::Value<'static>; 2] =
-            $crate::hsp::sdp::rfcomm_protocol(CHANNEL);
-        static PROTOCOLS: [$crate::hsp::sdp::Value<'static>; 2] = [
-            $crate::hsp::sdp::Value::Sequence(&L2CAP),
-            $crate::hsp::sdp::Value::Sequence(&RFCOMM),
-        ];
-        static CLASS_IDS: [$crate::hsp::sdp::Value<'static>; 1] = [$crate::hsp::sdp::Value::Uuid(
-            $crate::hsp::sdp::sdp_well_known::HEADSET_AUDIO_GATEWAY,
-        )];
-        static PROFILE: [$crate::hsp::sdp::Value<'static>; 2] = [
-            $crate::hsp::sdp::Value::Uuid($crate::hsp::sdp::HSP_PROFILE),
-            $crate::hsp::sdp::Value::Uint16($crate::hsp::sdp::HSP_VERSION),
-        ];
-        static PROFILES: [$crate::hsp::sdp::Value<'static>; 1] =
-            [$crate::hsp::sdp::Value::Sequence(&PROFILE)];
-        static BROWSE: [$crate::hsp::sdp::Value<'static>; 1] = [$crate::hsp::sdp::Value::Uuid(
-            $crate::hsp::sdp::sdp_well_known::PUBLIC_BROWSE_GROUP,
-        )];
-        static ATTRIBUTES: [$crate::hsp::sdp::Attribute; 7] = [
-            $crate::hsp::sdp::Attribute {
-                id: $crate::hsp::sdp::SERVICE_RECORD_HANDLE,
-                value: $crate::hsp::sdp::Value::Uint($crate::hsp::sdp::AUDIO_GATEWAY_HANDLE as u64),
-            },
-            $crate::hsp::sdp::Attribute {
-                id: $crate::hsp::sdp::SERVICE_CLASS_ID_LIST,
-                value: $crate::hsp::sdp::Value::Sequence(&CLASS_IDS),
-            },
-            $crate::hsp::sdp::Attribute {
-                id: $crate::hsp::sdp::PROTOCOL_DESCRIPTOR_LIST,
-                value: $crate::hsp::sdp::Value::Sequence(&PROTOCOLS),
-            },
-            $crate::hsp::sdp::Attribute {
-                id: $crate::hsp::sdp::BROWSE_GROUP_LIST,
-                value: $crate::hsp::sdp::Value::Sequence(&BROWSE),
-            },
-            $crate::hsp::sdp::Attribute {
-                id: $crate::hsp::sdp::BLUETOOTH_PROFILE_DESCRIPTOR_LIST,
-                value: $crate::hsp::sdp::Value::Sequence(&PROFILES),
-            },
-            $crate::hsp::sdp::Attribute {
-                id: $crate::hsp::sdp::SERVICE_NAME,
-                value: $crate::hsp::sdp::Value::Text(b"Headset Audio Gateway"),
-            },
-            $crate::hsp::sdp::Attribute {
-                id: $crate::hsp::sdp::REMOTE_AUDIO_VOLUME_CONTROL,
-                value: $crate::hsp::sdp::Value::Bool(true),
-            },
-        ];
-        static RECORDS: [$crate::hsp::sdp::ServiceRecord; 1] = [$crate::hsp::sdp::ServiceRecord {
+        $crate::sdp_record! {
             handle: $crate::hsp::sdp::AUDIO_GATEWAY_HANDLE,
-            attributes: &ATTRIBUTES,
-        }];
-        &RECORDS
+            classes: [$crate::hsp::sdp::sdp_well_known::HEADSET_AUDIO_GATEWAY],
+            protocols: [
+                $crate::hsp::sdp::l2cap_protocol(),
+                $crate::hsp::sdp::rfcomm_protocol(CHANNEL),
+            ],
+            profile: [
+                $crate::hsp::sdp::HSP_PROFILE,
+                $crate::hsp::sdp::Value::Uint16($crate::hsp::sdp::HSP_VERSION),
+            ],
+            name: b"Headset Audio Gateway",
+            attributes: [
+                (
+                    $crate::hsp::sdp::REMOTE_AUDIO_VOLUME_CONTROL,
+                    $crate::hsp::sdp::Value::Bool(true),
+                ),
+            ],
+        }
     }};
 }
 

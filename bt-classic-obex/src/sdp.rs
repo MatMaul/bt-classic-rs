@@ -53,66 +53,34 @@ pub const IMAGING_RESPONDER: Uuid = well_known::IMAGING_RESPONDER;
 macro_rules! bip_imaging_responder_record {
     ($psm:expr) => {{
         const RECORD_PSM: u16 = $psm;
-        static L2CAP: [$crate::sdp::Value<'static>; 2] = [
-            $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::L2CAP),
-            $crate::sdp::Value::Uint16(RECORD_PSM),
-        ];
-        static OBEX: [$crate::sdp::Value<'static>; 2] = [
-            $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::OBEX),
-            $crate::sdp::Value::Uint16($crate::sdp::OBEX_VERSION),
-        ];
-        static PROTOCOLS: [$crate::sdp::Value<'static>; 2] = [
-            $crate::sdp::Value::Sequence(&L2CAP),
-            $crate::sdp::Value::Sequence(&OBEX),
-        ];
-        static CLASS_IDS: [$crate::sdp::Value<'static>; 2] = [
-            $crate::sdp::Value::Uuid($crate::sdp::BASIC_IMAGING),
-            $crate::sdp::Value::Uuid($crate::sdp::IMAGING_RESPONDER),
-        ];
-        static BROWSE: [$crate::sdp::Value<'static>; 1] = [$crate::sdp::Value::Uuid(
-            $crate::sdp::sdp_well_known::PUBLIC_BROWSE_GROUP,
-        )];
-        static PROFILE: [$crate::sdp::Value<'static>; 2] = [
-            $crate::sdp::Value::Uuid($crate::sdp::BASIC_IMAGING),
-            $crate::sdp::Value::Uint16($crate::sdp::PROFILE_VERSION),
-        ];
-        static PROFILES: [$crate::sdp::Value<'static>; 1] =
-            [$crate::sdp::Value::Sequence(&PROFILE)];
-        static ATTRIBUTES: [$crate::sdp::Attribute; 7] = [
-            $crate::sdp::Attribute {
-                id: $crate::sdp::SERVICE_RECORD_HANDLE,
-                value: $crate::sdp::Value::Uint($crate::sdp::RESPONDER_HANDLE as u64),
-            },
-            $crate::sdp::Attribute {
-                id: $crate::sdp::SERVICE_CLASS_ID_LIST,
-                value: $crate::sdp::Value::Sequence(&CLASS_IDS),
-            },
-            $crate::sdp::Attribute {
-                id: $crate::sdp::PROTOCOL_DESCRIPTOR_LIST,
-                value: $crate::sdp::Value::Sequence(&PROTOCOLS),
-            },
-            $crate::sdp::Attribute {
-                id: $crate::sdp::BROWSE_GROUP_LIST,
-                value: $crate::sdp::Value::Sequence(&BROWSE),
-            },
-            $crate::sdp::Attribute {
-                id: $crate::sdp::BLUETOOTH_PROFILE_DESCRIPTOR_LIST,
-                value: $crate::sdp::Value::Sequence(&PROFILES),
-            },
-            $crate::sdp::Attribute {
-                id: $crate::sdp::SERVICE_NAME,
-                value: $crate::sdp::Value::Text(b"Imaging Responder"),
-            },
-            $crate::sdp::Attribute {
-                id: $crate::sdp::GOEP_L2CAP_PSM,
-                value: $crate::sdp::Value::Uint16(RECORD_PSM),
-            },
-        ];
-        static RECORDS: [$crate::sdp::ServiceRecord; 1] = [$crate::sdp::ServiceRecord {
+        $crate::sdp_record! {
             handle: $crate::sdp::RESPONDER_HANDLE,
-            attributes: &ATTRIBUTES,
-        }];
-        &RECORDS
+            classes: [
+                $crate::sdp::BASIC_IMAGING,
+                $crate::sdp::IMAGING_RESPONDER,
+            ],
+            protocols: [
+                [
+                    $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::L2CAP),
+                    $crate::sdp::Value::Uint16(RECORD_PSM),
+                ],
+                [
+                    $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::OBEX),
+                    $crate::sdp::Value::Uint16($crate::sdp::OBEX_VERSION),
+                ],
+            ],
+            profile: [
+                $crate::sdp::BASIC_IMAGING,
+                $crate::sdp::Value::Uint16($crate::sdp::PROFILE_VERSION),
+            ],
+            name: b"Imaging Responder",
+            attributes: [
+                (
+                    $crate::sdp::GOEP_L2CAP_PSM,
+                    $crate::sdp::Value::Uint16(RECORD_PSM),
+                ),
+            ],
+        }
     }};
 }
 

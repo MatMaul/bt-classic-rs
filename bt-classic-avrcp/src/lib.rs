@@ -50,6 +50,9 @@ pub mod sdp;
 mod session;
 pub mod target;
 
+#[doc(hidden)]
+pub use bt_classic_core::sdp_record;
+
 pub use controller::{AvrcpController, DefaultAvrcpController, MAX_ATTRIBUTE_IDS};
 pub use error::Error;
 /// Alias for [`Error`] using the implementation-plan name.

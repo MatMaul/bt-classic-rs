@@ -38,6 +38,9 @@ pub mod profile;
 pub mod sdp;
 mod session;
 
+#[doc(hidden)]
+pub use bt_classic_core::sdp_record;
+
 pub use bip::{
     BipClient, BipClientEvent, BipObjectType, BipRequest, BipServer, BipServerEvent,
     COVER_ART_TARGET, COVER_ART_UUID, IMAGE_PROPERTIES_TYPE, IMAGE_TYPE, ImageHandle,

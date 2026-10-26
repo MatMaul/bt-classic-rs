@@ -45,6 +45,9 @@ pub const ICON_URL: u16 = 0x000c;
 /// AdditionalProtocolDescriptorLists attribute ID.
 pub const ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST: u16 = 0x000d;
 
+/// ServiceName attribute ID (base language offset zero).
+pub const SERVICE_NAME: u16 = 0x0100;
+
 /// A service attribute in the static database.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Attribute {

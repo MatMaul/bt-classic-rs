@@ -114,8 +114,8 @@ pub use server::{
     ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST, Attribute, BLUETOOTH_PROFILE_DESCRIPTOR_LIST,
     BROWSE_GROUP_LIST, CLIENT_EXECUTABLE_URL, DOCUMENTATION_URL, ICON_URL,
     LANGUAGE_BASE_ATTRIBUTE_ID_LIST, PROTOCOL_DESCRIPTOR_LIST, SDP_PSM, SERVICE_AVAILABILITY,
-    SERVICE_CLASS_ID_LIST, SERVICE_ID, SERVICE_INFO_TIME_TO_LIVE, SERVICE_RECORD_HANDLE,
-    SERVICE_RECORD_STATE, ServiceRecord,
+    SERVICE_CLASS_ID_LIST, SERVICE_ID, SERVICE_INFO_TIME_TO_LIVE, SERVICE_NAME,
+    SERVICE_RECORD_HANDLE, SERVICE_RECORD_STATE, ServiceRecord,
 };
 pub use state::SdpConfig;
 pub use uuid::{BLUETOOTH_BASE_UUID, Uuid, well_known};
@@ -159,5 +159,253 @@ macro_rules! sdp_records {
     };
 }
 
+/// Builds one service record from the attribute set profiles share.
+///
+/// The macro emits the record handle, `ServiceClassIDList`,
+/// `ProtocolDescriptorList`, public `BrowseGroupList`,
+/// `BluetoothProfileDescriptorList`, and `ServiceName` in the order SDP
+/// requires. `protocols` contains one array expression per protocol
+/// descriptor; `additional` optionally adds protocol descriptor lists after
+/// the profile descriptor list. `attributes` holds profile-specific
+/// `(id, value)` pairs and is appended after `ServiceName`, in the order given.
+///
+/// The macro expands to a `&'static [ServiceRecord; 1]`, so it can initialize
+/// a `static` directly. Attribute IDs in `attributes` must stay strictly
+/// ascending and above `ServiceName` (`0x0100`).
+///
+/// ```
+/// use bt_classic_core::{ServiceRecord, Uuid, sdp_record};
+/// use bt_classic_core::sdp::{well_known, Value};
+///
+/// static RECORD: &[ServiceRecord; 1] = sdp_record! {
+///     handle: 0x0001_0001,
+///     classes: [Uuid::Uuid16(0x1101)],
+///     protocols: [
+///         [Value::Uuid(well_known::L2CAP), Value::Uint16(0x0003)],
+///         [Value::Uuid(well_known::RFCOMM), Value::Uint(1)],
+///     ],
+///     profile: [Uuid::Uuid16(0x1101), Value::Uint16(0x0102)],
+///     name: b"Serial Port",
+///     attributes: [],
+/// };
+/// # let _ = RECORD;
+/// ```
+#[macro_export]
+macro_rules! sdp_record {
+    (
+        handle: $handle:expr,
+        classes: [$($class:expr),* $(,)?],
+        protocols: [$($protocol:expr),* $(,)?],
+        profile: [$profile_uuid:expr, $profile_version:expr $(,)?],
+        name: $name:expr,
+        additional: [$([$($additional_protocol:expr),* $(,)?]),* $(,)?],
+        attributes: [$(($attribute_id:expr, $attribute_value:expr $(,)?)),* $(,)?] $(,)?
+    ) => {{
+        $crate::__sdp_record_build! {
+            handle: $handle,
+            classes: [$($class),*],
+            protocols: [$($protocol),*],
+            profile: [$profile_uuid, $profile_version],
+            name: $name,
+            [
+                const ADDITIONAL: &[$crate::sdp::Value<'static>] = &[
+                    $(
+                        $crate::sdp::Value::Sequence(&[
+                            $($crate::sdp::Value::Sequence(&$additional_protocol)),*
+                        ])
+                    ),*
+                ];
+            ]
+            [
+                $crate::sdp::Attribute {
+                    id: $crate::sdp::ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST,
+                    value: $crate::sdp::Value::Sequence(ADDITIONAL),
+                },
+            ]
+            attributes: [$(($attribute_id, $attribute_value)),*],
+        }
+    }};
+    (
+        handle: $handle:expr,
+        classes: [$($class:expr),* $(,)?],
+        protocols: [$($protocol:expr),* $(,)?],
+        profile: [$profile_uuid:expr, $profile_version:expr $(,)?],
+        name: $name:expr,
+        attributes: [$(($attribute_id:expr, $attribute_value:expr $(,)?)),* $(,)?] $(,)?
+    ) => {{
+        $crate::__sdp_record_build! {
+            handle: $handle,
+            classes: [$($class),*],
+            protocols: [$($protocol),*],
+            profile: [$profile_uuid, $profile_version],
+            name: $name,
+            []
+            []
+            attributes: [$(($attribute_id, $attribute_value)),*],
+        }
+    }};
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __sdp_record_build {
+    (
+        handle: $handle:expr,
+        classes: [$($class:expr),* $(,)?],
+        protocols: [$($protocol:expr),* $(,)?],
+        profile: [$profile_uuid:expr, $profile_version:expr $(,)?],
+        name: $name:expr,
+        [$($additional_const:tt)*]
+        [$($additional_attribute:tt)*]
+        attributes: [$(($attribute_id:expr, $attribute_value:expr $(,)?)),* $(,)?] $(,)?
+    ) => {{
+        const CLASS_IDS: &[$crate::sdp::Value<'static>] = &[
+            $($crate::sdp::Value::Uuid($class)),*
+        ];
+        const PROTOCOLS: &[$crate::sdp::Value<'static>] = &[
+            $($crate::sdp::Value::Sequence(&$protocol)),*
+        ];
+        const PROFILE: &[$crate::sdp::Value<'static>] = &[
+            $crate::sdp::Value::Uuid($profile_uuid),
+            $profile_version,
+        ];
+        const PROFILES: &[$crate::sdp::Value<'static>] = &[
+            $crate::sdp::Value::Sequence(PROFILE),
+        ];
+        const BROWSE: &[$crate::sdp::Value<'static>] = &[
+            $crate::sdp::Value::Uuid($crate::sdp::well_known::PUBLIC_BROWSE_GROUP),
+        ];
+        $($additional_const)*
+        const ATTRIBUTES: &[$crate::sdp::Attribute] = &[
+            $crate::sdp::Attribute {
+                id: $crate::sdp::SERVICE_RECORD_HANDLE,
+                value: $crate::sdp::Value::Uint(($handle) as u64),
+            },
+            $crate::sdp::Attribute {
+                id: $crate::sdp::SERVICE_CLASS_ID_LIST,
+                value: $crate::sdp::Value::Sequence(CLASS_IDS),
+            },
+            $crate::sdp::Attribute {
+                id: $crate::sdp::PROTOCOL_DESCRIPTOR_LIST,
+                value: $crate::sdp::Value::Sequence(PROTOCOLS),
+            },
+            $crate::sdp::Attribute {
+                id: $crate::sdp::BROWSE_GROUP_LIST,
+                value: $crate::sdp::Value::Sequence(BROWSE),
+            },
+            $crate::sdp::Attribute {
+                id: $crate::sdp::BLUETOOTH_PROFILE_DESCRIPTOR_LIST,
+                value: $crate::sdp::Value::Sequence(PROFILES),
+            },
+            $($additional_attribute)*
+            $crate::sdp::Attribute {
+                id: $crate::sdp::SERVICE_NAME,
+                value: $crate::sdp::Value::Text($name),
+            },
+            $($crate::sdp::Attribute {
+                id: $attribute_id,
+                value: $attribute_value,
+            }),*
+        ];
+        const RECORDS: &[$crate::sdp::ServiceRecord; 1] = &[
+            $crate::sdp::ServiceRecord {
+                handle: $handle,
+                attributes: ATTRIBUTES,
+            },
+        ];
+        RECORDS
+    }};
+}
+
 pub(crate) use client::{ClientEvent, SDP_EFFECTS};
 pub(crate) use state::SdpState;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    static SIMPLE: &[ServiceRecord; 1] = sdp_record! {
+        handle: 0x0001_0001,
+        classes: [Uuid::Uuid16(0x1101)],
+        protocols: [
+            [Value::Uuid(well_known::L2CAP), Value::Uint16(0x0003)],
+            [Value::Uuid(well_known::RFCOMM), Value::Uint(7)],
+        ],
+        profile: [Uuid::Uuid16(0x1101), Value::Uint16(0x0102)],
+        name: b"Serial Port",
+        attributes: [(0x0311, Value::Uint16(0x00a3))],
+    };
+
+    static WITH_ADDITIONAL: &[ServiceRecord; 1] = sdp_record! {
+        handle: 0x0002_0001,
+        classes: [Uuid::Uuid16(0x110e)],
+        protocols: [
+            [Value::Uuid(well_known::L2CAP), Value::Uint16(0x0017)],
+            [Value::Uuid(well_known::AVCTP), Value::Uint16(0x0103)],
+        ],
+        profile: [Uuid::Uuid16(0x110e), Value::Uint16(0x0105)],
+        name: b"AVRCP",
+        additional: [
+            [
+                [Value::Uuid(well_known::L2CAP), Value::Uint16(0x001b)],
+                [Value::Uuid(well_known::AVCTP), Value::Uint16(0x0103)],
+            ],
+            [
+                [Value::Uuid(well_known::L2CAP), Value::Uint16(0x1001)],
+                [Value::Uuid(well_known::OBEX)],
+            ],
+        ],
+        attributes: [(0x0311, Value::Uint16(0x0051))],
+    };
+
+    #[test]
+    fn record_macro_emits_the_shared_attribute_set() {
+        server::validate_records(SIMPLE).unwrap();
+        let record = &SIMPLE[0];
+        assert_eq!(record.handle, 0x0001_0001);
+        let ids: std::vec::Vec<u16> = record
+            .attributes
+            .iter()
+            .map(|attribute| attribute.id)
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                SERVICE_RECORD_HANDLE,
+                SERVICE_CLASS_ID_LIST,
+                PROTOCOL_DESCRIPTOR_LIST,
+                BROWSE_GROUP_LIST,
+                BLUETOOTH_PROFILE_DESCRIPTOR_LIST,
+                SERVICE_NAME,
+                0x0311,
+            ]
+        );
+        assert!(
+            record
+                .attribute(ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn additional_lists_keep_position_and_single_element_descriptors() {
+        server::validate_records(WITH_ADDITIONAL).unwrap();
+        let record = &WITH_ADDITIONAL[0];
+        let Some(Value::Sequence(lists)) = record
+            .attribute(ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST)
+            .map(|attribute| attribute.value)
+        else {
+            panic!("missing additional protocol descriptor list");
+        };
+        assert_eq!(lists.len(), 2);
+
+        let Some(Value::Sequence(cover_art)) = lists.get(1) else {
+            panic!("missing cover-art protocol list");
+        };
+        assert_eq!(cover_art.len(), 2);
+        assert!(matches!(
+            cover_art.get(1),
+            Some(Value::Sequence(fields)) if fields.len() == 1
+        ));
+    }
+}
