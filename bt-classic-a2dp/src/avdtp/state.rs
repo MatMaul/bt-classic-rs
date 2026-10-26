@@ -9,7 +9,7 @@ use core::fmt;
 
 use bt_classic_core::{
     ChannelId, ConnHandle, ConnectionResult, Duration, ErtmParams, Instant, L2capChannelParams,
-    L2capMode, SecurityRequirements, SecurityState, Status,
+    L2capMode, PsmPolicy, SecurityRequirements, SecurityState, Status,
 };
 use heapless::{Deque, Vec};
 
@@ -86,6 +86,28 @@ impl Default for SessionConfig {
             response_timeout: Duration::from_secs(30),
             max_signal_packet: 672,
         }
+    }
+}
+
+impl SessionConfig {
+    /// Returns the PSM policy for inbound AVDTP channels.
+    ///
+    /// The policy follows the session's security requirements, receive MTU,
+    /// preferred media mode, ERTM parameters, and flush timeout. It accepts
+    /// either L2CAP mode so a peer that requests Enhanced Retransmission is
+    /// followed; the A2DP facades set the preferred mode with
+    /// [`Self::media_mode`].
+    pub const fn psm_policy(&self) -> PsmPolicy {
+        let mtu = if self.media_mtu > self.signaling_mtu {
+            self.media_mtu
+        } else {
+            self.signaling_mtu
+        };
+        let mut policy = PsmPolicy::manual(mtu).with_security(self.security);
+        policy.mode = self.media_mode;
+        policy.ertm = self.media_ertm;
+        policy.flush_timeout = self.media_flush_timeout;
+        policy
     }
 }
 
@@ -2487,8 +2509,27 @@ impl Session {
 mod tests {
     use super::*;
     use crate::avdtp::signal::category;
+    use bt_classic_core::L2capModeMask;
 
     const AUDIO_CAPS: &[u8] = &[category::MEDIA_TRANSPORT, 0];
+
+    #[test]
+    fn psm_policy_follows_the_session_configuration() {
+        let config = SessionConfig {
+            signaling_mtu: 400,
+            media_mtu: 672,
+            media_mode: L2capMode::EnhancedRetransmission,
+            media_flush_timeout: Some(100),
+            media_ertm: ErtmParams::new(),
+            ..SessionConfig::default()
+        };
+        let policy = config.psm_policy();
+        assert_eq!(policy.mtu, 672);
+        assert_eq!(policy.mode, L2capMode::EnhancedRetransmission);
+        assert_eq!(policy.accept_modes, L2capModeMask::ALL);
+        assert_eq!(policy.flush_timeout, Some(100));
+        assert_eq!(policy.ertm, ErtmParams::new());
+    }
 
     #[test]
     fn default_media_transport_is_basic_without_optional_options() {

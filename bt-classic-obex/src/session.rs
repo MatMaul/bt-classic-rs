@@ -10,8 +10,9 @@
 use heapless::{Deque, Vec};
 
 use bt_classic_core::{
-    BdAddr, ChannelDirection, ChannelId, ConnHandle, ConnectionResult, Instant, L2capChannelParams,
-    SecurityRequirements, SecurityState, Status, sdp::SDP_PSM,
+    BdAddr, ChannelDirection, ChannelId, ConnHandle, ConnectionResult, DefaultStack,
+    Error as CoreError, Instant, L2capChannelParams, SecurityRequirements, SecurityState, Status,
+    sdp::SDP_PSM,
 };
 
 use crate::error::Error;
@@ -225,6 +226,11 @@ impl<
     /// Returns the session configuration.
     pub const fn config(&self) -> ObexConfig {
         self.config
+    }
+
+    /// Registers the OBEX PSM with the session's channel policy.
+    pub fn register_psm(&self, stack: &mut DefaultStack) -> Result<(), CoreError> {
+        stack.register_psm(crate::PSM, self.config.psm_policy())
     }
 
     /// Returns the local role.

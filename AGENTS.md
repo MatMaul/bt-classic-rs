@@ -150,16 +150,23 @@ Implemented:
   or `embassy`.
 - `examples-embassy` applications: inquiry + A2DP/AVRCP streaming (with
   SSP/legacy pairing, link encryption, and AVRCP before A2DP starts), HFP
-  Hands-Free, and HSP headset over `bt-hci-linux`. The crate carries its own
-  event/action adapters and backpressure queues so it does not depend on the
-  harness support in `testing/`.
+  Hands-Free, and HSP headset over `bt-hci-linux`. The applications use the
+  profile crates' `Input::from_event`/`Action::apply` adapters and the core's
+  `PendingActions` retry queues, so they do not depend on the harness support in
+  `testing/`.
+- Application adapters: the A2DP, AVRCP, RFCOMM, HFP, HSP, and OBEX crates
+  expose `Input::from_event` and `Action::apply`, plus profile-local PSM policy
+  and registration helpers. `bt-classic-core` provides the bounded
+  `PendingActions` bundle (`PendingL2cap`, `PendingSco`, and `PendingSdp`) for
+  operations returning `WouldBlock`.
 - AVRCP (M6.1): AVCTP over L2CAP PSMs `0x0017` and `0x001B` with transaction
   labels, single/start/continue/end packets, fragmentation, reassembly, and
   transaction timeouts; the AV/C ctype/address/opcode codec; capabilities,
   player application settings, element attributes, play status, register
   notification, absolute volume, addressed player, and the AVRCP 1.4 browsing
   PDUs; `AvrcpController`/`AvrcpTarget` facades; and controller/target SDP
-  records through AVRCP 1.5. Simulated two-stack tests cover discovery, both
+  records through AVRCP 1.5. A controller falls back to the well-known control
+  PSM when SDP discovery fails. Simulated two-stack tests cover discovery, both
   channels, control commands, notifications, absolute volume, metadata,
   browsing, timeouts, malformed input, and teardown. Live AVRCP control-channel
   interop covers both roles against Bumble and BTstack. BTstack also covers
@@ -208,13 +215,20 @@ Core:
 - `bt-classic-core/src/security.rs` — `SecurityManager`, the bounded
   application-facing link-security state machine that answers pairing prompts
   and drives authentication/encryption.
+- `bt-classic-core/src/pending.rs` — `PendingActions` and its `PendingL2cap`,
+  `PendingSco`, and `PendingSdp` queues: bounded retries for L2CAP
+  connects/sends/disconnects, SCO sends, and SDP connects/disconnects.
 - `bt-classic-core/src/sdp/` — elements, PDUs, server, client, UUIDs, the
   `sdp_records!` database composition macro, and record-handle ranges.
 
 Profiles:
 
-- `bt-classic-a2dp/src/avdtp/` — AVDTP signaling and stream state.
-- `bt-classic-a2dp/src/source.rs`, `sink.rs` — profile facades.
+- `bt-classic-a2dp/src/profile.rs` — `A2dpInput::from_event` and
+  `A2dpAction::apply` for applications that drive a `DefaultStack`.
+- `bt-classic-a2dp/src/avdtp/` — AVDTP signaling and stream state, including
+  `SessionConfig::psm_policy`.
+- `bt-classic-a2dp/src/source.rs`, `sink.rs` — profile facades and their
+  `register_psm` helpers.
 - `bt-classic-a2dp/src/rtp.rs`, `sdp.rs` — RTP and SDP records.
 - `bt-classic-rfcomm/src/frame.rs` — TS 07.10 address/control/length/credit/
   FCS coding.
@@ -240,18 +254,23 @@ Profiles:
   1.5 and controller-side discovery.
 - `bt-classic-avrcp/src/session.rs` — the shared control/browsing and
   cover-art engines, transaction and notification tables, automatic target
-  responses, and the embedded BIP client/server routing.
-- `bt-classic-avrcp/src/controller.rs`, `target.rs` — profile facades and the
-  cover-art commands/responses.
+  responses, the embedded BIP client/server routing, and the controller's
+  control-PSM fallback when SDP discovery fails.
+- `bt-classic-avrcp/src/profile.rs` — `AvrcpInput::from_event`,
+  `AvrcpAction::apply`, and the control/browsing/cover-art PSM policies.
+- `bt-classic-avrcp/src/controller.rs`, `target.rs` — profile facades,
+  PSM-registration helpers, and the cover-art commands/responses.
 - `bt-classic-obex/src/header.rs` — OBEX header identifiers, parsing, writing,
   and bounded values.
 - `bt-classic-obex/src/packet.rs` — operations, response codes, and packet
   framing.
 - `bt-classic-obex/src/session.rs` — the `ObexSession` L2CAP/SDP state machine,
-  SRM/SRMP handling, and bounded body streaming.
+  SRM/SRMP handling, bounded body streaming, and `register_psm`.
 - `bt-classic-obex/src/bip.rs` — BIP Image Pull client/server helpers, image
   handles, object types, and image-properties parsing.
 - `bt-classic-obex/src/sdp.rs` — BIP Imaging Responder records and discovery.
+- `bt-classic-obex/src/profile.rs` — `ObexInput::from_event`,
+  `ObexAction::apply`, and `ObexConfig::psm_policy`.
 - `bt-classic-embassy/src/adapter.rs` — `ControllerToHostPacket` ingress
   (including reserved-handle validation and the synchronous-header
   workaround) and `RawCommand`/`RawAcl`/`RawSync` egress.
@@ -266,10 +285,9 @@ Profiles:
   tracing, address and stack helpers, the legacy PIN from the environment, and
   security-notice logging. The security state machine itself lives in
   `bt-classic-core::security`.
-- `examples-embassy/examples/common/{a2dp,avrcp,rfcomm,hfp,hsp}.rs` — the
-  examples' own core-event-to-profile-input mapping and action application.
-- `examples-embassy/examples/common/pending.rs` — the examples' deferred
-  L2CAP/SCO queues for operations that returned `WouldBlock`.
+- `examples-embassy/examples/{a2dp_source,hfp_audio,hsp_audio}.rs` — the
+  application logic: core-event forwarding, profile action application, and
+  audio generation.
 - `bt-classic-sbc/src/` — SBC codec, AVDTP capability handling, and `msbc.rs`
   for HFP wideband framing and concealment.
 
@@ -397,11 +415,17 @@ BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/zephyr_peer.py" \
   - no direct access to core internals.
 - Keep profile SDP records in the profile crate and use disjoint record-handle
   ranges per profile.
-- Put profile action adapters, pending/backpressure queues, and `CoreEvent`
-  normalization used by both harnesses in `testing/bt-classic-tests/src/support`.
-  The live suite depends on that library; do not duplicate the match arms in
-  `bt-classic-interop-tests`. The standalone `examples-embassy` crate keeps its
-  own adapters in `examples/common` so it does not depend on the test harness.
+- Put the application-facing profile adapters in the profile crates:
+  `Input::from_event` maps a borrowed core event, and `Action::apply` applies an
+  action to `DefaultStack` using the core's bounded `PendingActions` retry
+  bundle. Profile crates also own their PSM policies and registration helpers
+  (`SessionConfig::psm_policy`, `AvrcpConfig::*_psm_policy`,
+  `ObexConfig::psm_policy`, and the facade `register_psm(s)` methods).
+- The simulated and live harnesses keep their `CoreRecord`-based normalization
+  and capture-aware retry queues in `testing/bt-classic-tests/src/support`,
+  because they record and replay events. The live suite depends on that
+  library, so do not duplicate the match arms in
+  `bt-classic-interop-tests`.
 - Add tests at the lowest layer that can catch the regression, then add a
   simulated end-to-end test.
 
@@ -522,6 +546,10 @@ BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/zephyr_peer.py" \
 - **Blocking adapter backpressure:** when `try_write` reports `Busy`, the
   `BlockingRunner` keeps the encoded command or ACL/SCO bytes pending and must
   not poll another outbound packet until they are delivered.
+- **AVRCP SDP fallback:** when `AvrcpConfig::control_psm_fallback` is set
+  (the default), a controller whose AVRCP SDP discovery fails emits
+  `AvrcpEvent::DiscoveryFallback` and opens the well-known control PSM instead
+  of failing. The event is informational; do not treat it as terminal.
 - **PSM registration requires `Ready`:** `Stack::register_psm` calls
   `require_ready` and returns `Error::NotInitialized` before initialization
   completes. Register PSMs from `Application::service` after the `Event::Ready`
@@ -681,11 +709,13 @@ BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/zephyr_peer.py" \
   such elements and drops the incomplete trailing attribute instead of
   returning `Malformed`. Do not reintroduce a strict `used == count` check;
   `sdp/pdu.rs` keeps a golden vector from a Bose capture.
-- **Deferred L2CAP operations in examples:** `PendingL2cap`/`PendingSco` queue
-  operations that returned `WouldBlock`; every service pass must call `retry` or
-  the operation is silently dropped. The A2DP example hit this after an AVRCP
-  SDP failure, when the AVRCP control-channel connect was deferred while the
-  SDP channel was still closing.
+- **Deferred L2CAP, SCO, and SDP operations:** `bt_classic_core::PendingActions`
+  bundles `PendingL2cap`, `PendingSco`, and `PendingSdp`, which queue operations
+  that returned `WouldBlock`; every service pass must call `retry` or the
+  operation is silently dropped. The queues have fixed capacities and report
+  `NoResources` when full. The profile `Action::apply` helpers use them. The A2DP
+  example hit this after an AVRCP SDP failure, when the AVRCP control-channel
+  connect was deferred while the SDP channel was still closing.
 - **Static SDP DB:** validate record handles and attribute ordering at startup.
 - **Event borrow model:** payload events borrow internal storage. Do not call
   ingress while an event is alive.

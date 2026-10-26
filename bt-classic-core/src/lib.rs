@@ -64,6 +64,7 @@ pub mod event;
 pub mod gap;
 pub mod hci;
 pub mod l2cap;
+pub mod pending;
 pub mod sco;
 pub mod sdp;
 pub mod security;
@@ -91,6 +92,7 @@ pub use l2cap::{
     L2capChannelParams, L2capMode, L2capModeMask, MIN_DYNAMIC_CID, MIN_MTU, PsmPolicy,
     SIGNALING_CID,
 };
+pub use pending::{PendingActions, PendingL2cap, PendingSco, PendingSdp};
 pub use sco::{
     CodingFormat, DataPath, EscoParams, ScoInfo, ScoLinkType, ScoParams, ScoTx, VoiceSetting,
 };

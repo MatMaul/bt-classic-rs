@@ -6,7 +6,8 @@
 
 use bt_classic_core::{
     AttributeList, AttributeRange, ChannelDirection, ChannelId, ConnHandle, ConnectionResult,
-    L2capChannelParams, SdpError, SecurityRequirements, SecurityState, Status, Uuid,
+    DefaultStack, Error as CoreError, Event, Instant, L2capChannelParams, PendingActions, SdpError,
+    SecurityRequirements, SecurityState, Status, Uuid,
     sdp::{Discovery as CoreDiscovery, DiscoveryAction, DiscoveryError, well_known},
 };
 
@@ -124,6 +125,40 @@ pub enum A2dpAction<'a> {
         /// Local channel identifier.
         cid: ChannelId,
     },
+}
+
+impl<'a> A2dpAction<'a> {
+    /// Applies this action to the core stack.
+    ///
+    /// Operations that return `WouldBlock` are queued in `pending` and must be
+    /// retried with [`PendingActions::retry`] on a later service pass.
+    pub fn apply(
+        self,
+        stack: &mut DefaultStack,
+        now: Instant,
+        pending: &mut PendingActions,
+    ) -> Result<(), CoreError> {
+        match self {
+            Self::SdpConnect { handle } => pending.sdp.connect(stack, now, handle),
+            Self::SdpSearch {
+                handle,
+                pattern,
+                attributes,
+                max_bytes,
+            } => stack.sdp_search_attributes(handle, pattern, attributes, max_bytes),
+            Self::SdpContinue { handle } => stack.sdp_continue(handle),
+            Self::SdpDisconnect { handle } => pending.sdp.disconnect(stack, handle),
+            Self::L2capConnect {
+                handle,
+                psm,
+                params,
+            } => pending.l2cap.connect(stack, now, handle, psm, params),
+            Self::L2capAccept { cid, params } => stack.l2cap_accept_with_params(cid, params),
+            Self::L2capReject { cid, result } => stack.l2cap_reject(cid, result),
+            Self::L2capSend { cid, data } => pending.l2cap.send(stack, cid, data),
+            Self::L2capDisconnect { cid } => pending.l2cap.disconnect(stack, cid),
+        }
+    }
 }
 
 /// One RTP media packet ready to be sent.
@@ -318,6 +353,85 @@ pub enum A2dpInput<'a> {
 }
 
 impl<'a> A2dpInput<'a> {
+    /// Maps a core event to the A2DP facade input it affects.
+    ///
+    /// Events that no A2DP role consumes return `None`.
+    pub fn from_event(event: &Event<'a>) -> Option<Self> {
+        Some(match event {
+            Event::Connected { handle, addr, .. } => Self::Connected {
+                handle: *handle,
+                addr: *addr,
+            },
+            Event::L2capChannelRequest { handle, cid, psm } => Self::L2capChannelRequest {
+                handle: *handle,
+                cid: *cid,
+                psm: *psm,
+            },
+            Event::L2capChannelOpened {
+                handle,
+                cid,
+                psm,
+                mtu,
+                direction,
+            } => Self::L2capChannelOpened {
+                handle: *handle,
+                cid: *cid,
+                psm: *psm,
+                mtu: *mtu,
+                direction: *direction,
+            },
+            Event::L2capData { handle, cid, data } => Self::L2capData {
+                handle: *handle,
+                cid: *cid,
+                data,
+            },
+            Event::L2capChannelClosed {
+                handle,
+                cid,
+                reason,
+            } => Self::L2capChannelClosed {
+                handle: *handle,
+                cid: *cid,
+                reason: *reason,
+            },
+            Event::L2capTxReady { cid } => Self::L2capTxReady { cid: *cid },
+            Event::SecurityRequired {
+                handle,
+                requirements,
+                ..
+            } => Self::SecurityRequired {
+                handle: *handle,
+                requirements: *requirements,
+            },
+            Event::Disconnected { handle, reason, .. } => Self::Disconnected {
+                handle: *handle,
+                reason: *reason,
+            },
+            Event::SdpServiceRecord {
+                handle,
+                record_handle,
+                attributes,
+            } => Self::SdpServiceRecord {
+                handle: *handle,
+                record_handle: *record_handle,
+                attributes: *attributes,
+            },
+            Event::SdpComplete {
+                handle,
+                total_records,
+            } => Self::SdpComplete {
+                handle: *handle,
+                total_records: *total_records,
+            },
+            Event::SdpMore { handle } => Self::SdpMore { handle: *handle },
+            Event::SdpError { handle, error } => Self::SdpError {
+                handle: *handle,
+                error: *error,
+            },
+            _ => return None,
+        })
+    }
+
     /// Converts the input into an AVDTP session input, if it applies.
     pub(crate) fn avdtp(self) -> Option<avdtp::Input<'a>> {
         Some(match self {

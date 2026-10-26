@@ -1,6 +1,6 @@
 //! AVRCP Target (TG) facade.
 
-use bt_classic_core::{ConnHandle, Instant};
+use bt_classic_core::{ConnHandle, DefaultStack, Error as CoreError, Instant};
 use bt_classic_obex::ResponseCode;
 
 use crate::error::Error;
@@ -32,6 +32,20 @@ impl AvrcpTarget {
     /// Returns the configuration.
     pub const fn config(&self) -> AvrcpConfig {
         self.engine.config()
+    }
+
+    /// Registers the control, browsing (when enabled), and cover-art PSMs with
+    /// the target's channel policies.
+    pub fn register_psms(&self, stack: &mut DefaultStack) -> Result<(), CoreError> {
+        let config = self.config();
+        stack.register_psm(crate::CONTROL_PSM, config.control_psm_policy())?;
+        if config.browsing {
+            stack.register_psm(crate::BROWSING_PSM, config.browsing_psm_policy())?;
+        }
+        if config.cover_art.enabled {
+            stack.register_psm(bt_classic_obex::PSM, config.cover_art_psm_policy())?;
+        }
+        Ok(())
     }
 
     /// Returns the current default target state.

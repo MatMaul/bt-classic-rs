@@ -1,7 +1,9 @@
 //! The A2DP source facade: SDP discovery, AVDTP setup, SBC encoding, and RTP
 //! packetization.
 
-use bt_classic_core::{BdAddr, ConnHandle, Duration, Instant, sdp::well_known};
+use bt_classic_core::{
+    BdAddr, ConnHandle, DefaultStack, Duration, Error as CoreError, Instant, sdp::well_known,
+};
 use bt_classic_sbc::{Encoder, Preferences};
 use heapless::Deque;
 
@@ -182,6 +184,11 @@ impl<const PCM_SAMPLES: usize, const MEDIA_LEN: usize> A2dpSource<PCM_SAMPLES, M
     /// Returns the source configuration.
     pub const fn config(&self) -> SourceConfig {
         self.config
+    }
+
+    /// Registers the AVDTP PSM with the source's session policy.
+    pub fn register_psm(&self, stack: &mut DefaultStack) -> Result<(), CoreError> {
+        stack.register_psm(crate::AVDTP_PSM, self.config.avdtp.psm_policy())
     }
 
     /// Returns the current source state.

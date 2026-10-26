@@ -1,6 +1,6 @@
 //! AVRCP Controller (CT) facade.
 
-use bt_classic_core::{BdAddr, ConnHandle, Instant};
+use bt_classic_core::{BdAddr, ConnHandle, DefaultStack, Error as CoreError, Instant};
 use bt_classic_obex::ImageHandle;
 
 use crate::error::Error;
@@ -36,6 +36,11 @@ impl AvrcpController {
     /// Returns the configuration.
     pub const fn config(&self) -> AvrcpConfig {
         self.engine.config()
+    }
+
+    /// Registers the AVCTP control PSM with the controller's channel policy.
+    pub fn register_psm(&self, stack: &mut DefaultStack) -> Result<(), CoreError> {
+        stack.register_psm(crate::CONTROL_PSM, self.config().control_psm_policy())
     }
 
     /// Returns the profile state.

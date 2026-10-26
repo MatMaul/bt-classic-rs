@@ -478,6 +478,22 @@ impl PsmPolicy {
     pub const fn manual(mtu: u16) -> Self {
         Self::new(false, mtu)
     }
+
+    /// Creates a manual-accept policy from channel parameters.
+    ///
+    /// The MTU, preferred mode, accepted modes, flush timeout, and ERTM
+    /// parameters are taken from `params`. No security requirements are added.
+    pub const fn from_channel_params(params: L2capChannelParams) -> Self {
+        Self {
+            auto_accept: false,
+            security: SecurityRequirements::NONE,
+            mtu: params.mtu,
+            mode: params.mode,
+            accept_modes: params.accept_modes,
+            flush_timeout: params.flush_timeout,
+            ertm: params.ertm,
+        }
+    }
 }
 
 impl Default for PsmPolicy {

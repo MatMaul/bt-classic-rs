@@ -29,14 +29,12 @@ mod common;
 use bt_classic_core::{AUTH_REQUIREMENT_BONDING, DefaultStack, IoCapabilities, SecurityManager};
 use bt_classic_embassy::Runner;
 
-use bt_classic_a2dp::{A2dpAction, A2dpEvent, A2dpSource, SourceConfig, SourceState};
-use bt_classic_avrcp::{AvrcpConfig, AvrcpController, AvrcpEvent, CONTROL_PSM, CapabilityId};
-use bt_classic_core::{BdAddr, ConnHandle, Duration, Event, InquiryParams, Instant, PsmPolicy};
+use bt_classic_a2dp::{A2dpEvent, A2dpInput, A2dpSource, SourceConfig, SourceState};
+use bt_classic_avrcp::{AvrcpConfig, AvrcpController, AvrcpEvent, AvrcpInput, CapabilityId};
+use bt_classic_core::{BdAddr, Duration, Event, InquiryParams, Instant, PendingActions};
 use bt_classic_embassy::Application;
 
-use crate::common::{
-    a2dp, avrcp, earlier_deadline, pending::PendingL2cap, print_security_notice, security_manager,
-};
+use crate::common::{earlier_deadline, print_security_notice, security_manager};
 
 /// A2DP source example application: inquiry, ACL connection, pairing,
 /// SDP/AVDTP setup, and a generated 440 Hz test tone.
@@ -47,18 +45,15 @@ use crate::common::{
 pub struct A2dpSourceApp {
     source: A2dpSource,
     avrcp: AvrcpController,
-    pending: PendingL2cap,
+    pending: PendingActions,
     target: Option<BdAddr>,
     ready: bool,
     psm_registered: bool,
     inquiry_started: bool,
     acl_requested: bool,
     profile_requested: bool,
-    pending_sdp_connect: Option<ConnHandle>,
     avrcp_requested: bool,
     avrcp_done: bool,
-    avrcp_fallback: bool,
-    avrcp_direct_tried: bool,
     avrcp_probe_sent: bool,
     start_at: Option<Instant>,
     reconnect: bool,
@@ -85,18 +80,15 @@ impl A2dpSourceApp {
                 ..AvrcpConfig::default()
             })
             .expect("AVRCP controller config"),
-            pending: PendingL2cap::default(),
+            pending: PendingActions::default(),
             target,
             ready: false,
             psm_registered: false,
             inquiry_started: false,
             acl_requested: false,
             profile_requested: false,
-            pending_sdp_connect: None,
             avrcp_requested: false,
             avrcp_done: false,
-            avrcp_fallback: false,
-            avrcp_direct_tried: false,
             avrcp_probe_sent: false,
             start_at: None,
             reconnect: true,
@@ -133,11 +125,8 @@ impl A2dpSourceApp {
     fn reset(&mut self) {
         self.security.reset();
         self.profile_requested = false;
-        self.pending_sdp_connect = None;
         self.avrcp_requested = false;
         self.avrcp_done = false;
-        self.avrcp_fallback = false;
-        self.avrcp_direct_tried = false;
         self.avrcp_probe_sent = false;
         self.start_at = None;
     }
@@ -216,11 +205,8 @@ impl Application for A2dpSourceApp {
                 self.connected = Some(*addr);
                 self.security.on_connected(*handle);
                 self.profile_requested = false;
-                self.pending_sdp_connect = None;
                 self.avrcp_requested = false;
                 self.avrcp_done = false;
-                self.avrcp_fallback = false;
-                self.avrcp_direct_tried = false;
                 self.avrcp_probe_sent = false;
                 self.start_at = None;
                 self.reconnect = true;
@@ -274,12 +260,12 @@ impl Application for A2dpSourceApp {
                 _ => {}
             }
         }
-        if let Some(input) = a2dp::input(&event) {
+        if let Some(input) = A2dpInput::from_event(&event) {
             if let Err(error) = self.source.handle_core_event(now, input) {
                 println!("A2DP input error: {error:?}");
             }
         }
-        if let Some(input) = avrcp::input(&event) {
+        if let Some(input) = AvrcpInput::from_event(&event) {
             if let Err(error) = self.avrcp.handle_core_event(now, input) {
                 println!("AVRCP input error: {error:?}");
             }
@@ -311,10 +297,10 @@ impl Application for A2dpSourceApp {
     ) -> Result<(), bt_classic_core::Error> {
         if self.ready && !self.psm_registered {
             self.psm_registered = true;
-            if let Err(error) = stack.register_psm(a2dp::PSM, a2dp::policy()) {
+            if let Err(error) = self.source.register_psm(stack) {
                 println!("A2DP PSM registration failed: {error:?}");
             }
-            if let Err(error) = stack.register_psm(CONTROL_PSM, PsmPolicy::manual(672)) {
+            if let Err(error) = self.avrcp.register_psm(stack) {
                 println!("AVRCP PSM registration failed: {error:?}");
             }
         }
@@ -375,16 +361,17 @@ impl Application for A2dpSourceApp {
                 AvrcpEvent::SecurityRequired { requirements, .. } => {
                     println!("AVRCP requires a secure link: {requirements:?}");
                 }
+                AvrcpEvent::DiscoveryFallback { handle, error } => {
+                    println!(
+                        "AVRCP discovery failed on {handle:?} ({error:?}); trying the well-known control PSM"
+                    );
+                }
                 AvrcpEvent::Error(error) => {
                     println!("AVRCP error: {error:?}");
                     if !self.profile_requested {
-                        if self.avrcp_direct_tried || avrcp_connected {
-                            avrcp_done = true;
-                        } else {
-                            // SDP discovery failed. Consumer sinks always keep
-                            // AVCTP on the well-known control PSM.
-                            self.avrcp_fallback = true;
-                        }
+                        // Start A2DP anyway; the peer may still accept the audio
+                        // stream without AVRCP.
+                        avrcp_done = true;
                     }
                 }
                 _ => {}
@@ -398,21 +385,6 @@ impl Application for A2dpSourceApp {
             println!("querying AVRCP capabilities");
             if let Err(error) = self.avrcp.get_capabilities(now, CapabilityId::Events) {
                 println!("AVRCP capability query failed: {error:?}");
-            }
-        }
-
-        if self.avrcp_fallback {
-            self.avrcp_fallback = false;
-            self.avrcp_direct_tried = true;
-            match self.security.handle() {
-                Some(handle) => {
-                    println!("AVRCP discovery failed; trying the well-known control PSM");
-                    if let Err(error) = self.avrcp.connect_direct(now, handle) {
-                        println!("AVRCP direct connect failed: {error:?}; starting A2DP anyway");
-                        self.avrcp_done = true;
-                    }
-                }
-                None => self.avrcp_done = true,
             }
         }
 
@@ -441,40 +413,18 @@ impl Application for A2dpSourceApp {
         }
 
         while let Some(action) = self.avrcp.poll_action() {
-            avrcp::apply_action(stack, now, action, &mut self.pending)
+            action
+                .apply(stack, now, &mut self.pending)
                 .unwrap_or_else(|error| println!("AVRCP action failed: {error}"));
         }
         while let Some(action) = self.source.poll_action() {
-            match action {
-                A2dpAction::SdpConnect { handle } => match stack.sdp_connect(now, handle) {
-                    Ok(()) => println!("A2DP SDP channel opened"),
-                    Err(bt_classic_core::Error::WouldBlock) => {
-                        // AVRCP may still be closing its SDP channel. Retry
-                        // after the core reports the channel closed.
-                        self.pending_sdp_connect = Some(handle);
-                    }
-                    Err(error) => println!("A2DP SDP connect failed: {error:?}"),
-                },
-                other => a2dp::apply_action(stack, now, other, &mut self.pending)
-                    .unwrap_or_else(|error| println!("A2DP action failed: {error}")),
-            }
+            action
+                .apply(stack, now, &mut self.pending)
+                .unwrap_or_else(|error| println!("A2DP action failed: {error}"));
         }
         self.pending
             .retry(stack, now)
-            .unwrap_or_else(|error| println!("deferred L2CAP retry failed: {error}"));
-        if let Some(handle) = self.pending_sdp_connect {
-            match stack.sdp_connect(now, handle) {
-                Ok(()) => {
-                    self.pending_sdp_connect = None;
-                    println!("A2DP SDP channel opened");
-                }
-                Err(bt_classic_core::Error::WouldBlock) => {}
-                Err(error) => {
-                    self.pending_sdp_connect = None;
-                    println!("A2DP SDP connect failed: {error:?}");
-                }
-            }
-        }
+            .unwrap_or_else(|error| println!("deferred action retry failed: {error}"));
         while let Some(event) = self.source.poll_event() {
             match event {
                 A2dpEvent::Configured { codec, .. } => {

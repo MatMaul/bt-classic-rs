@@ -10,8 +10,8 @@
 //! contract used by the other profile crates.
 
 use bt_classic_core::{
-    ChannelDirection, ChannelId, ConnHandle, ConnectionResult, Duration, Instant,
-    L2capChannelParams, PsmPolicy, Status,
+    ChannelDirection, ChannelId, ConnHandle, ConnectionResult, DefaultStack, Duration,
+    Error as CoreError, Event, Instant, L2capChannelParams, PendingActions, PsmPolicy, Status,
 };
 use heapless::{Deque, Vec};
 
@@ -172,6 +172,31 @@ pub enum RfcommAction<'a> {
     },
 }
 
+impl<'a> RfcommAction<'a> {
+    /// Applies this action to the core stack.
+    ///
+    /// Operations that return `WouldBlock` are queued in `pending` and must be
+    /// retried with [`PendingActions::retry`] on a later service pass.
+    pub fn apply(
+        self,
+        stack: &mut DefaultStack,
+        now: Instant,
+        pending: &mut PendingActions,
+    ) -> Result<(), CoreError> {
+        match self {
+            Self::L2capConnect {
+                handle,
+                psm,
+                params,
+            } => pending.l2cap.connect(stack, now, handle, psm, params),
+            Self::L2capAccept { cid, params } => stack.l2cap_accept_with_params(cid, params),
+            Self::L2capReject { cid, result } => stack.l2cap_reject(cid, result),
+            Self::L2capSend { cid, data } => pending.l2cap.send(stack, cid, data),
+            Self::L2capDisconnect { cid } => pending.l2cap.disconnect(stack, cid),
+        }
+    }
+}
+
 /// A normalized core event consumed by the session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -233,6 +258,55 @@ pub enum RfcommInput<'a> {
         /// Local channel identifier.
         cid: ChannelId,
     },
+}
+
+impl<'a> RfcommInput<'a> {
+    /// Maps a core event to the RFCOMM facade input it affects.
+    ///
+    /// Events that RFCOMM does not consume return `None`.
+    pub fn from_event(event: &Event<'a>) -> Option<Self> {
+        Some(match event {
+            Event::Connected { handle, .. } => Self::Connected { handle: *handle },
+            Event::Disconnected { handle, reason, .. } => Self::Disconnected {
+                handle: *handle,
+                reason: *reason,
+            },
+            Event::L2capChannelRequest { handle, cid, psm } => Self::L2capChannelRequest {
+                handle: *handle,
+                cid: *cid,
+                psm: *psm,
+            },
+            Event::L2capChannelOpened {
+                handle,
+                cid,
+                psm,
+                mtu,
+                direction,
+            } => Self::L2capChannelOpened {
+                handle: *handle,
+                cid: *cid,
+                psm: *psm,
+                mtu: *mtu,
+                direction: *direction,
+            },
+            Event::L2capData { handle, cid, data } => Self::L2capData {
+                handle: *handle,
+                cid: *cid,
+                data,
+            },
+            Event::L2capChannelClosed {
+                handle,
+                cid,
+                reason,
+            } => Self::L2capChannelClosed {
+                handle: *handle,
+                cid: *cid,
+                reason: *reason,
+            },
+            Event::L2capTxReady { cid } => Self::L2capTxReady { cid: *cid },
+            _ => return None,
+        })
+    }
 }
 
 /// An application-visible RFCOMM event.

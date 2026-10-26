@@ -5,8 +5,8 @@
 
 use bt_classic_core::{
     AttributeList, AttributeRange, ChannelDirection, ChannelId, ConnHandle, ConnectionResult,
-    DEFAULT_MTU, Duration, L2capChannelParams, SdpError, SecurityRequirements, SecurityState,
-    Status, Uuid,
+    DEFAULT_MTU, DefaultStack, Duration, Error as CoreError, Event, Instant, L2capChannelParams,
+    PendingActions, PsmPolicy, SdpError, SecurityRequirements, SecurityState, Status, Uuid,
 };
 
 use crate::error::Error;
@@ -355,6 +355,13 @@ pub struct AvrcpConfig {
     pub security: Option<SecurityRequirements>,
     /// Whether the optional browsing channel is opened.
     pub browsing: bool,
+    /// Fall back to the well-known AVCTP control PSM when SDP discovery fails.
+    ///
+    /// Consumer sinks always keep AVCTP on PSM `0x0017`, and some do not publish
+    /// a usable AVRCP SDP record. When this is set, a controller that fails to
+    /// discover the target reports [`AvrcpEvent::DiscoveryFallback`] and opens
+    /// the control channel on the well-known PSM instead of failing.
+    pub control_psm_fallback: bool,
     /// L2CAP parameters used for the AVCTP control channel.
     ///
     /// The default asks for Basic mode but accepts either mode, so a peer that
@@ -385,6 +392,7 @@ impl AvrcpConfig {
     pub const DEFAULT: Self = Self {
         security: None,
         browsing: true,
+        control_psm_fallback: true,
         control_params: L2capChannelParams::basic(DEFAULT_MTU),
         browsing_params: L2capChannelParams::basic(DEFAULT_MTU),
         sdp_max_bytes: DEFAULT_SDP_MAX_BYTES,
@@ -392,6 +400,33 @@ impl AvrcpConfig {
         cover_art: CoverArtConfig::DEFAULT,
         target: TargetConfig::DEFAULT,
     };
+
+    /// Returns the PSM policy for inbound AVCTP control channels.
+    pub const fn control_psm_policy(&self) -> PsmPolicy {
+        let mut policy = PsmPolicy::from_channel_params(self.control_params);
+        if let Some(security) = self.security {
+            policy.security = security;
+        }
+        policy
+    }
+
+    /// Returns the PSM policy for inbound AVCTP browsing channels.
+    pub const fn browsing_psm_policy(&self) -> PsmPolicy {
+        let mut policy = PsmPolicy::from_channel_params(self.browsing_params);
+        if let Some(security) = self.security {
+            policy.security = security;
+        }
+        policy
+    }
+
+    /// Returns the PSM policy for the cover-art OBEX channel.
+    pub const fn cover_art_psm_policy(&self) -> PsmPolicy {
+        let mut policy = PsmPolicy::from_channel_params(self.cover_art.params);
+        if let Some(security) = self.security {
+            policy.security = security;
+        }
+        policy
+    }
 }
 
 impl Default for AvrcpConfig {
@@ -464,6 +499,40 @@ pub enum AvrcpAction<'a> {
         /// Local channel identifier.
         cid: ChannelId,
     },
+}
+
+impl<'a> AvrcpAction<'a> {
+    /// Applies this action to the core stack.
+    ///
+    /// Operations that return `WouldBlock` are queued in `pending` and must be
+    /// retried with [`PendingActions::retry`] on a later service pass.
+    pub fn apply(
+        self,
+        stack: &mut DefaultStack,
+        now: Instant,
+        pending: &mut PendingActions,
+    ) -> Result<(), CoreError> {
+        match self {
+            Self::SdpConnect { handle } => pending.sdp.connect(stack, now, handle),
+            Self::SdpSearch {
+                handle,
+                pattern,
+                attributes,
+                max_bytes,
+            } => stack.sdp_search_attributes(handle, pattern, attributes, max_bytes),
+            Self::SdpContinue { handle } => stack.sdp_continue(handle),
+            Self::SdpDisconnect { handle } => pending.sdp.disconnect(stack, handle),
+            Self::L2capConnect {
+                handle,
+                psm,
+                params,
+            } => pending.l2cap.connect(stack, now, handle, psm, params),
+            Self::L2capAccept { cid, params } => stack.l2cap_accept_with_params(cid, params),
+            Self::L2capReject { cid, result } => stack.l2cap_reject(cid, result),
+            Self::L2capSend { cid, data } => pending.l2cap.send(stack, cid, data),
+            Self::L2capDisconnect { cid } => pending.l2cap.disconnect(stack, cid),
+        }
+    }
 }
 
 /// An application-visible AVRCP event.
@@ -651,6 +720,14 @@ pub enum AvrcpEvent<'a> {
         /// Missing requirements.
         requirements: SecurityRequirements,
     },
+    /// SDP discovery failed and the controller is trying the well-known
+    /// AVCTP control PSM instead.
+    DiscoveryFallback {
+        /// ACL connection handle.
+        handle: ConnHandle,
+        /// The discovery error that triggered the fallback.
+        error: Error,
+    },
     /// A recoverable or terminal profile error.
     Error(Error),
 }
@@ -760,4 +837,105 @@ pub enum AvrcpInput<'a> {
         /// Failure reason.
         error: SdpError,
     },
+}
+
+impl<'a> AvrcpInput<'a> {
+    /// Maps a core event to the AVRCP facade input it affects.
+    ///
+    /// Events that no AVRCP role consumes return `None`.
+    pub fn from_event(event: &Event<'a>) -> Option<Self> {
+        Some(match event {
+            Event::Connected { handle, addr, .. } => Self::Connected {
+                handle: *handle,
+                addr: *addr,
+            },
+            Event::L2capChannelRequest { handle, cid, psm } => Self::L2capChannelRequest {
+                handle: *handle,
+                cid: *cid,
+                psm: *psm,
+            },
+            Event::L2capChannelOpened {
+                handle,
+                cid,
+                psm,
+                mtu,
+                direction,
+            } => Self::L2capChannelOpened {
+                handle: *handle,
+                cid: *cid,
+                psm: *psm,
+                mtu: *mtu,
+                direction: *direction,
+            },
+            Event::L2capData { handle, cid, data } => Self::L2capData {
+                handle: *handle,
+                cid: *cid,
+                data,
+            },
+            Event::L2capChannelClosed {
+                handle,
+                cid,
+                reason,
+            } => Self::L2capChannelClosed {
+                handle: *handle,
+                cid: *cid,
+                reason: *reason,
+            },
+            Event::L2capTxReady { cid } => Self::L2capTxReady { cid: *cid },
+            Event::SecurityRequired {
+                handle,
+                requirements,
+                ..
+            } => Self::SecurityRequired {
+                handle: *handle,
+                requirements: *requirements,
+            },
+            Event::Disconnected { handle, reason, .. } => Self::Disconnected {
+                handle: *handle,
+                reason: *reason,
+            },
+            Event::SdpServiceRecord {
+                handle,
+                record_handle,
+                attributes,
+            } => Self::SdpServiceRecord {
+                handle: *handle,
+                record_handle: *record_handle,
+                attributes: *attributes,
+            },
+            Event::SdpComplete {
+                handle,
+                total_records,
+            } => Self::SdpComplete {
+                handle: *handle,
+                total_records: *total_records,
+            },
+            Event::SdpMore { handle } => Self::SdpMore { handle: *handle },
+            Event::SdpError { handle, error } => Self::SdpError {
+                handle: *handle,
+                error: *error,
+            },
+            _ => return None,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bt_classic_core::{ErtmParams, L2capMode, L2capModeMask};
+
+    #[test]
+    fn control_psm_policy_follows_the_control_params() {
+        let config = AvrcpConfig {
+            control_params: L2capChannelParams::enhanced_retransmission(400, ErtmParams::new())
+                .with_accept_modes(L2capModeMask::ENHANCED_RETRANSMISSION),
+            ..AvrcpConfig::default()
+        };
+        let policy = config.control_psm_policy();
+        assert_eq!(policy.mtu, 400);
+        assert_eq!(policy.mode, L2capMode::EnhancedRetransmission);
+        assert_eq!(policy.accept_modes, L2capModeMask::ENHANCED_RETRANSMISSION);
+        assert!(!policy.auto_accept);
+    }
 }

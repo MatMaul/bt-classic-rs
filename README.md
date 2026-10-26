@@ -190,8 +190,9 @@ Implemented:
   bounded 8-bit/16-bit PCM rings, SCO/eSCO routing, and HFP SDP record macros.
 - **AVRCP** — AVCTP over L2CAP PSMs `0x0017` and `0x001B`, the AV/C codec,
   control and browsing PDUs through AVRCP 1.6, controller/target facades,
-  automatic target responses, AVRCP 1.6 cover art over OBEX/BIP Image Pull,
-  and SDP records.
+  automatic target responses and a controller fallback to the well-known
+  control PSM when SDP discovery fails, AVRCP 1.6 cover art over OBEX/BIP Image
+  Pull, and SDP records.
 - **OBEX/BIP** — OBEX/GOEP sessions, CONNECT/DISCONNECT/GET/PUT/ABORT/SETPATH,
   the BIP Image Pull client/server, image properties, chunked transfers,
   single-response mode, and BIP Imaging Responder SDP records. The AVRCP

@@ -28,7 +28,8 @@
 //! only buffers and paces the HCI payload.
 
 use bt_classic_core::{
-    AttributeRange, BdAddr, ConnHandle, Instant, ScoParams, SecurityRequirements, Status, Uuid,
+    AttributeRange, BdAddr, ConnHandle, DefaultStack, Error as CoreError, Event, Instant,
+    PendingActions, ScoParams, SecurityRequirements, Status, Uuid,
 };
 use bt_classic_rfcomm::{RfcommAction, RfcommConfig};
 
@@ -255,6 +256,37 @@ pub enum HspAction<'a> {
     },
 }
 
+impl<'a> HspAction<'a> {
+    /// Applies this action to the core stack.
+    ///
+    /// Operations that return `WouldBlock` are queued in `pending` and must be
+    /// retried with [`PendingActions::retry`] on a later service pass.
+    pub fn apply(
+        self,
+        stack: &mut DefaultStack,
+        now: Instant,
+        pending: &mut PendingActions,
+    ) -> Result<(), CoreError> {
+        match self {
+            Self::SdpConnect { handle } => pending.sdp.connect(stack, now, handle),
+            Self::SdpSearch {
+                handle,
+                pattern,
+                attributes,
+                max_bytes,
+            } => stack.sdp_search_attributes(handle, pattern, attributes, max_bytes),
+            Self::SdpContinue { handle } => stack.sdp_continue(handle),
+            Self::SdpDisconnect { handle } => pending.sdp.disconnect(stack, handle),
+            Self::Rfcomm(action) => action.apply(stack, now, pending),
+            Self::SetupSco { handle, params } => stack.setup_sco(now, handle, params),
+            Self::AcceptSco { handle, params } => stack.accept_sco(now, handle, params),
+            Self::RejectSco { handle, reason } => stack.reject_sco(handle, reason),
+            Self::SendSco { handle, data } => pending.sco.send(stack, handle, data),
+            Self::DisconnectSco { handle } => stack.disconnect_sco(handle),
+        }
+    }
+}
+
 /// An application-visible HSP event.
 ///
 /// Unless noted otherwise, `handle` is the ACL connection handle.
@@ -478,6 +510,120 @@ pub enum HspInput<'a> {
         /// SCO/eSCO connection handle.
         handle: ConnHandle,
     },
+}
+
+impl<'a> HspInput<'a> {
+    /// Maps a core event to the HSP facade input it affects.
+    ///
+    /// Events that no HSP role consumes return `None`.
+    pub fn from_event(event: &Event<'a>) -> Option<Self> {
+        Some(match event {
+            Event::Connected { handle, addr, .. } => Self::Connected {
+                handle: *handle,
+                addr: *addr,
+            },
+            Event::Disconnected { handle, reason, .. } => Self::Disconnected {
+                handle: *handle,
+                reason: *reason,
+            },
+            Event::L2capChannelRequest { handle, cid, psm } => Self::L2capChannelRequest {
+                handle: *handle,
+                cid: *cid,
+                psm: *psm,
+            },
+            Event::L2capChannelOpened {
+                handle,
+                cid,
+                psm,
+                mtu,
+                direction,
+            } => Self::L2capChannelOpened {
+                handle: *handle,
+                cid: *cid,
+                psm: *psm,
+                mtu: *mtu,
+                direction: *direction,
+            },
+            Event::L2capData { handle, cid, data } => Self::L2capData {
+                handle: *handle,
+                cid: *cid,
+                data,
+            },
+            Event::L2capChannelClosed {
+                handle,
+                cid,
+                reason,
+            } => Self::L2capChannelClosed {
+                handle: *handle,
+                cid: *cid,
+                reason: *reason,
+            },
+            Event::L2capTxReady { cid } => Self::L2capTxReady { cid: *cid },
+            Event::SecurityRequired {
+                handle,
+                requirements,
+                ..
+            } => Self::SecurityRequired {
+                handle: *handle,
+                requirements: *requirements,
+            },
+            Event::SdpServiceRecord {
+                handle,
+                record_handle,
+                attributes,
+            } => Self::SdpServiceRecord {
+                handle: *handle,
+                record_handle: *record_handle,
+                attributes: *attributes,
+            },
+            Event::SdpComplete {
+                handle,
+                total_records,
+            } => Self::SdpComplete {
+                handle: *handle,
+                total_records: *total_records,
+            },
+            Event::SdpMore { handle } => Self::SdpMore { handle: *handle },
+            Event::SdpError { handle, error } => Self::SdpError {
+                handle: *handle,
+                error: *error,
+            },
+            Event::ScoConnectionRequest { addr, link_type } => Self::ScoConnectionRequest {
+                addr: *addr,
+                link_type: *link_type,
+            },
+            Event::ScoConnected {
+                handle,
+                acl_handle,
+                addr,
+                link_type,
+            } => Self::ScoConnected {
+                handle: *handle,
+                acl_handle: *acl_handle,
+                addr: *addr,
+                link_type: *link_type,
+            },
+            Event::ScoConnectionFailed { addr, status } => Self::ScoConnectionFailed {
+                addr: *addr,
+                status: *status,
+            },
+            Event::ScoDisconnected { handle, reason } => Self::ScoDisconnected {
+                handle: *handle,
+                reason: *reason,
+            },
+            Event::ScoData {
+                handle,
+                packet_status,
+                data,
+            } => Self::ScoData {
+                handle: *handle,
+                packet_status: *packet_status,
+                data,
+            },
+            Event::ScoTxReady { handle } => Self::ScoTxReady { handle: *handle },
+            _ => return None,
+        })
+    }
 }
 
 impl<'a> HspInput<'a> {

@@ -11,17 +11,13 @@
 mod common;
 
 use bt_classic_core::{
-    AUTH_REQUIREMENT_BONDING, BdAddr, DefaultStack, Event, Instant, IoCapabilities, PsmPolicy,
-    SecurityManager,
+    AUTH_REQUIREMENT_BONDING, BdAddr, DefaultStack, Event, Instant, IoCapabilities, PendingActions,
+    PsmPolicy, SecurityManager,
 };
 use bt_classic_embassy::{Application, Runner};
-use bt_classic_hfp::{DefaultHspHeadset, HspConfig, HspEvent, HspFacade};
+use bt_classic_hfp::{DefaultHspHeadset, HspConfig, HspEvent, HspFacade, HspInput};
 
-use crate::common::{
-    RFCOMM_PSM, hsp,
-    pending::{PendingL2cap, PendingSco},
-    print_security_notice, security_manager,
-};
+use crate::common::{RFCOMM_PSM, print_security_notice, security_manager};
 
 /// HSP headset example application.
 ///
@@ -30,8 +26,7 @@ use crate::common::{
 /// pairing uses `BT_HSP_PIN` or `0000`.
 pub struct HspHeadsetApp {
     hsp: DefaultHspHeadset,
-    pending_l2cap: PendingL2cap,
-    pending_sco: PendingSco,
+    pending: PendingActions,
     target: BdAddr,
     ready: bool,
     psm_registered: bool,
@@ -50,8 +45,7 @@ impl HspHeadsetApp {
     pub fn new(target: BdAddr) -> Self {
         Self {
             hsp: DefaultHspHeadset::new(HspConfig::headset()).expect("HSP config"),
-            pending_l2cap: PendingL2cap::default(),
-            pending_sco: PendingSco::default(),
+            pending: PendingActions::default(),
             target,
             ready: false,
             psm_registered: false,
@@ -79,12 +73,9 @@ impl HspHeadsetApp {
     }
 
     fn retry_pending(&mut self, stack: &mut DefaultStack, now: Instant) {
-        self.pending_l2cap
+        self.pending
             .retry(stack, now)
-            .unwrap_or_else(|error| println!("HSP L2CAP retry failed: {error}"));
-        self.pending_sco
-            .retry(stack)
-            .unwrap_or_else(|error| println!("HSP SCO retry failed: {error}"));
+            .unwrap_or_else(|error| println!("HSP action retry failed: {error}"));
     }
 
     /// Returns whether link authentication failed and the example stopped.
@@ -119,7 +110,7 @@ impl Application for HspHeadsetApp {
             print_security_notice(&notice);
         }
 
-        if let Some(input) = hsp::input(&event) {
+        if let Some(input) = HspInput::from_event(&event) {
             if let Err(error) = self.hsp.handle_core_event(now, input) {
                 println!("HSP input error: {error:?}");
             }
@@ -166,14 +157,9 @@ impl Application for HspHeadsetApp {
         }
 
         while let Some(action) = self.hsp.poll_action() {
-            hsp::apply_action(
-                stack,
-                now,
-                action,
-                &mut self.pending_l2cap,
-                &mut self.pending_sco,
-            )
-            .unwrap_or_else(|error| println!("HSP action failed: {error}"));
+            action
+                .apply(stack, now, &mut self.pending)
+                .unwrap_or_else(|error| println!("HSP action failed: {error}"));
         }
         self.retry_pending(stack, now);
 

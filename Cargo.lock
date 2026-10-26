@@ -356,7 +356,6 @@ dependencies = [
  "bt-classic-core",
  "bt-classic-embassy",
  "bt-classic-hfp",
- "bt-classic-rfcomm",
  "bt-hci",
  "bt-hci-linux",
  "embassy-time",

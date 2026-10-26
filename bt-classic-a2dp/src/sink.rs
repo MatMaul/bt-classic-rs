@@ -1,7 +1,7 @@
 //! The A2DP sink facade: AVDTP setup, RTP reception, SBC decoding, and PCM
 //! output buffering.
 
-use bt_classic_core::{BdAddr, ChannelId, ConnHandle, Instant};
+use bt_classic_core::{BdAddr, ChannelId, ConnHandle, DefaultStack, Error as CoreError, Instant};
 use bt_classic_sbc::{Decoder, Preferences};
 use heapless::Deque;
 
@@ -201,6 +201,11 @@ impl<const PCM_SAMPLES: usize> A2dpSink<PCM_SAMPLES> {
     /// Returns the sink configuration.
     pub const fn config(&self) -> SinkConfig {
         self.config
+    }
+
+    /// Registers the AVDTP PSM with the sink's session policy.
+    pub fn register_psm(&self, stack: &mut DefaultStack) -> Result<(), CoreError> {
+        stack.register_psm(crate::AVDTP_PSM, self.config.avdtp.psm_policy())
     }
 
     /// Returns the current sink state.

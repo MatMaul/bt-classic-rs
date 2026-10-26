@@ -2,8 +2,8 @@
 
 use bt_classic_core::{
     AttributeList, AttributeRange, BdAddr, ChannelDirection, ChannelId, ConnHandle,
-    ConnectionResult, L2capChannelParams, SecurityRequirements, SecurityState, Status, Uuid,
-    sdp::SdpError,
+    ConnectionResult, DefaultStack, Error as CoreError, Event, Instant, L2capChannelParams,
+    PendingActions, PsmPolicy, SecurityRequirements, SecurityState, Status, Uuid, sdp::SdpError,
 };
 
 use crate::error::Error;
@@ -207,6 +207,40 @@ pub enum ObexAction<'a> {
     },
 }
 
+impl<'a> ObexAction<'a> {
+    /// Applies this action to the core stack.
+    ///
+    /// Operations that return `WouldBlock` are queued in `pending` and must be
+    /// retried with [`PendingActions::retry`] on a later service pass.
+    pub fn apply(
+        self,
+        stack: &mut DefaultStack,
+        now: Instant,
+        pending: &mut PendingActions,
+    ) -> Result<(), CoreError> {
+        match self {
+            Self::SdpConnect { handle } => pending.sdp.connect(stack, now, handle),
+            Self::SdpSearch {
+                handle,
+                pattern,
+                attributes,
+                max_bytes,
+            } => stack.sdp_search_attributes(handle, pattern, attributes, max_bytes),
+            Self::SdpContinue { handle } => stack.sdp_continue(handle),
+            Self::SdpDisconnect { handle } => pending.sdp.disconnect(stack, handle),
+            Self::L2capConnect {
+                handle,
+                psm,
+                params,
+            } => pending.l2cap.connect(stack, now, handle, psm, params),
+            Self::L2capAccept { cid, params } => stack.l2cap_accept_with_params(cid, params),
+            Self::L2capReject { cid, result } => stack.l2cap_reject(cid, result),
+            Self::L2capSend { cid, data } => pending.l2cap.send(stack, cid, data),
+            Self::L2capDisconnect { cid } => pending.l2cap.disconnect(stack, cid),
+        }
+    }
+}
+
 /// An application-visible OBEX event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ObexEvent<'a> {
@@ -374,6 +408,87 @@ pub enum ObexInput<'a> {
     },
 }
 
+impl<'a> ObexInput<'a> {
+    /// Maps a core event to the OBEX facade input it affects.
+    ///
+    /// Events that no OBEX session consumes return `None`.
+    pub fn from_event(event: &Event<'a>) -> Option<Self> {
+        Some(match event {
+            Event::Connected { handle, addr, .. } => Self::Connected {
+                handle: *handle,
+                addr: *addr,
+            },
+            Event::L2capChannelRequest { handle, cid, psm } => Self::L2capChannelRequest {
+                handle: *handle,
+                cid: *cid,
+                psm: *psm,
+            },
+            Event::L2capChannelOpened {
+                handle,
+                cid,
+                psm,
+                mtu,
+                direction,
+            } => Self::L2capChannelOpened {
+                handle: *handle,
+                cid: *cid,
+                psm: *psm,
+                mtu: *mtu,
+                direction: *direction,
+            },
+            Event::L2capData { handle, cid, data } => Self::L2capData {
+                handle: *handle,
+                cid: *cid,
+                data,
+            },
+            Event::L2capChannelClosed {
+                handle,
+                cid,
+                reason,
+            } => Self::L2capChannelClosed {
+                handle: *handle,
+                cid: *cid,
+                reason: *reason,
+            },
+            Event::L2capTxReady { cid } => Self::L2capTxReady { cid: *cid },
+            Event::SecurityRequired {
+                handle,
+                requirements,
+                ..
+            } => Self::SecurityRequired {
+                handle: *handle,
+                requirements: *requirements,
+            },
+            Event::Disconnected { handle, reason, .. } => Self::Disconnected {
+                handle: *handle,
+                reason: *reason,
+            },
+            Event::SdpServiceRecord {
+                handle,
+                record_handle,
+                attributes,
+            } => Self::SdpServiceRecord {
+                handle: *handle,
+                record_handle: *record_handle,
+                attributes: *attributes,
+            },
+            Event::SdpComplete {
+                handle,
+                total_records,
+            } => Self::SdpComplete {
+                handle: *handle,
+                total_records: *total_records,
+            },
+            Event::SdpMore { handle } => Self::SdpMore { handle: *handle },
+            Event::SdpError { handle, error } => Self::SdpError {
+                handle: *handle,
+                error: *error,
+            },
+            _ => return None,
+        })
+    }
+}
+
 /// OBEX session configuration.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ObexConfig {
@@ -413,6 +528,15 @@ impl ObexConfig {
         sdp_max_bytes: 512,
         response_timeout: bt_classic_core::Duration::from_secs(20),
     };
+
+    /// Returns the PSM policy for inbound OBEX channels.
+    pub const fn psm_policy(&self) -> PsmPolicy {
+        let mut policy = PsmPolicy::from_channel_params(self.params);
+        if let Some(security) = self.security {
+            policy.security = security;
+        }
+        policy
+    }
 }
 
 impl Default for ObexConfig {

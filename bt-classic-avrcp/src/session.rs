@@ -287,6 +287,10 @@ enum QueuedEvent {
         handle: ConnHandle,
         requirements: SecurityRequirements,
     },
+    DiscoveryFallback {
+        handle: ConnHandle,
+        error: Error,
+    },
     Error(Error),
 }
 
@@ -1183,6 +1187,21 @@ impl Engine {
                     }
                     Ok(None) => Ok(()),
                     Err(error) => {
+                        if self.config.control_psm_fallback
+                            && self.state == AvrcpState::Discovering
+                            && !self.control.is_open()
+                        {
+                            if let Some(handle) = self.handle {
+                                self.emit(QueuedEvent::DiscoveryFallback { handle, error });
+                                return match self.begin_control(handle, CONTROL_PSM, None) {
+                                    Ok(()) => Ok(()),
+                                    Err(error) => {
+                                        self.emit(QueuedEvent::Error(error));
+                                        Err(error)
+                                    }
+                                };
+                            }
+                        }
                         self.emit(QueuedEvent::Error(error));
                         Err(error)
                     }
@@ -1400,6 +1419,9 @@ impl Engine {
                     handle,
                     requirements,
                 },
+                QueuedEvent::DiscoveryFallback { handle, error } => {
+                    AvrcpEvent::DiscoveryFallback { handle, error }
+                }
                 QueuedEvent::Error(error) => AvrcpEvent::Error(error),
             });
         }
@@ -2849,4 +2871,57 @@ fn format_u32(mut value: u32, out: &mut [u8; 10]) -> usize {
         out[index] = buffer[len - 1 - index];
     }
     len
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::profile::AvrcpAction;
+    use bt_classic_core::SdpError;
+
+    #[test]
+    fn failed_discovery_falls_back_to_the_control_psm() {
+        let mut engine = Engine::new(AvrcpRole::Controller, AvrcpConfig::default()).unwrap();
+        let addr = BdAddr::new([0x06, 0x05, 0x04, 0x03, 0x02, 0x01]);
+        let handle = ConnHandle::new(0x0001).unwrap();
+        let now = Instant::ZERO;
+
+        engine.connect(now, addr).unwrap();
+        engine
+            .handle_core_event(now, AvrcpInput::Connected { handle, addr })
+            .unwrap();
+        assert!(matches!(
+            engine.poll_action(),
+            Some(AvrcpAction::SdpConnect { .. })
+        ));
+
+        engine
+            .handle_core_event(
+                now,
+                AvrcpInput::SdpError {
+                    handle,
+                    error: SdpError::Malformed,
+                },
+            )
+            .unwrap();
+
+        assert!(matches!(
+            engine.poll_event(),
+            Some(AvrcpEvent::DiscoveryFallback { handle: event_handle, .. })
+                if event_handle == handle
+        ));
+        // The failed discovery releases its channel before the fallback connect.
+        assert!(matches!(
+            engine.poll_action(),
+            Some(AvrcpAction::SdpDisconnect { handle: action_handle })
+                if action_handle == handle
+        ));
+        assert!(matches!(
+            engine.poll_action(),
+            Some(AvrcpAction::L2capConnect {
+                psm: CONTROL_PSM,
+                ..
+            })
+        ));
+    }
 }

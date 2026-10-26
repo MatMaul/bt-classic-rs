@@ -1,18 +1,11 @@
-//! Application glue shared by the embassy adapter examples.
+//! Application setup shared by the embassy adapter examples.
 //!
-//! The examples forward borrowed core events straight into the profile
-//! facades and apply the resulting actions with a small backpressure queue.
-//! The adapters live here, in the example crate, so the examples stay
-//! independent of the test harness.
+//! Profile event mapping and action application live in the profile crates
+//! (`Input::from_event` and `Action::apply`); this module only holds the
+//! transport, address, and link-security helpers the examples use to open a
+//! Linux HCI device.
 
 #![allow(dead_code)]
-
-pub mod a2dp;
-pub mod avrcp;
-pub mod hfp;
-pub mod hsp;
-pub mod pending;
-pub mod rfcomm;
 
 use bt_classic_core::{BdAddr, Instant, PinCode, SecurityManager, SecurityNotice, StackConfig};
 

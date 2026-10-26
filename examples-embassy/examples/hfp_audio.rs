@@ -11,17 +11,13 @@
 mod common;
 
 use bt_classic_core::{
-    AUTH_REQUIREMENT_BONDING, BdAddr, DefaultStack, Event, Instant, IoCapabilities, PsmPolicy,
-    SecurityManager,
+    AUTH_REQUIREMENT_BONDING, BdAddr, DefaultStack, Event, Instant, IoCapabilities, PendingActions,
+    PsmPolicy, SecurityManager,
 };
 use bt_classic_embassy::{Application, Runner};
-use bt_classic_hfp::{DefaultHfpHandsFree, HfpConfig, HfpEvent, HfpFacade};
+use bt_classic_hfp::{DefaultHfpHandsFree, HfpConfig, HfpEvent, HfpFacade, HfpInput};
 
-use crate::common::{
-    RFCOMM_PSM, hfp,
-    pending::{PendingL2cap, PendingSco},
-    print_security_notice, security_manager,
-};
+use crate::common::{RFCOMM_PSM, print_security_notice, security_manager};
 
 /// HFP Hands-Free example application: SLC setup, call control, and CVSD audio
 /// with a generated tone.
@@ -31,8 +27,7 @@ use crate::common::{
 /// pairing uses `BT_HFP_PIN` or `0000`.
 pub struct HfpHandsFreeApp {
     hfp: DefaultHfpHandsFree,
-    pending_l2cap: PendingL2cap,
-    pending_sco: PendingSco,
+    pending: PendingActions,
     target: BdAddr,
     ready: bool,
     psm_registered: bool,
@@ -51,8 +46,7 @@ impl HfpHandsFreeApp {
     pub fn new(target: BdAddr) -> Self {
         Self {
             hfp: DefaultHfpHandsFree::new(HfpConfig::hands_free()).expect("HFP config"),
-            pending_l2cap: PendingL2cap::default(),
-            pending_sco: PendingSco::default(),
+            pending: PendingActions::default(),
             target,
             ready: false,
             psm_registered: false,
@@ -82,12 +76,9 @@ impl HfpHandsFreeApp {
     }
 
     fn retry_pending(&mut self, stack: &mut DefaultStack, now: Instant) {
-        self.pending_l2cap
+        self.pending
             .retry(stack, now)
-            .unwrap_or_else(|error| println!("HFP L2CAP retry failed: {error}"));
-        self.pending_sco
-            .retry(stack)
-            .unwrap_or_else(|error| println!("HFP SCO retry failed: {error}"));
+            .unwrap_or_else(|error| println!("HFP action retry failed: {error}"));
     }
 
     /// Returns whether link authentication failed and the example stopped.
@@ -122,7 +113,7 @@ impl Application for HfpHandsFreeApp {
             print_security_notice(&notice);
         }
 
-        if let Some(input) = hfp::input(&event) {
+        if let Some(input) = HfpInput::from_event(&event) {
             if let Err(error) = self.hfp.handle_core_event(now, input) {
                 println!("HFP input error: {error:?}");
             }
@@ -169,14 +160,9 @@ impl Application for HfpHandsFreeApp {
         }
 
         while let Some(action) = self.hfp.poll_action() {
-            hfp::apply_action(
-                stack,
-                now,
-                action,
-                &mut self.pending_l2cap,
-                &mut self.pending_sco,
-            )
-            .unwrap_or_else(|error| println!("HFP action failed: {error}"));
+            action
+                .apply(stack, now, &mut self.pending)
+                .unwrap_or_else(|error| println!("HFP action failed: {error}"));
         }
         self.retry_pending(stack, now);
 

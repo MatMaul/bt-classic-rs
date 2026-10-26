@@ -171,6 +171,7 @@ fn seen(event: AvrcpEvent<'_>) -> Seen {
         AvrcpEvent::SecurityRequired { .. } => {
             Seen::Error(bt_classic_avrcp::Error::InsufficientSecurity)
         }
+        AvrcpEvent::DiscoveryFallback { error, .. } => Seen::Error(error),
         AvrcpEvent::Error(error) => Seen::Error(error),
     }
 }
