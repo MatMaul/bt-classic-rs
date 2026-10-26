@@ -10,6 +10,7 @@ categories = ["embedded", "network-programming", "no-std"]
 
 [dependencies]
 bt-classic-core = { path = "../bt-classic-core" }
+bt-classic-obex = { path = "../bt-classic-obex" }
 heapless = "0.9"
 defmt = { version = "1", optional = true }
 
@@ -18,7 +19,7 @@ bt-classic-test-vectors = { path = "../testing/bt-classic-test-vectors" }
 
 [features]
 default = []
-defmt = ["dep:defmt", "bt-classic-core/defmt"]
+defmt = ["dep:defmt", "bt-classic-core/defmt", "bt-classic-obex/defmt"]
 std = []
 
 [lints.rust]

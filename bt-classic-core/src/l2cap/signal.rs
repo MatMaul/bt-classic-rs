@@ -82,19 +82,16 @@ pub(crate) const EFS_OPTION_LEN: usize = 16;
 
 /// Bits advertised in the Information Response extended-features mask.
 pub(crate) mod extended_features {
-    /// Bit 0: Enhanced Retransmission mode.
-    pub const ENHANCED_RETRANSMISSION: u32 = 1 << 0;
-    /// Bit 2: the FCS option.
-    pub const FCS: u32 = 1 << 2;
-    /// Bit 3: the Extended Flow Specification option.
+    /// Bit 3: Enhanced Retransmission mode.
     ///
-    /// The sans-IO core accepts the option and leaves traffic shaping to the
-    /// application. The bit is also required by some stacks, notably
-    /// BlueKitchen BTstack, which treats it as an additional ERTM capability
-    /// indicator and refuses ERTM channels when it is absent.
-    pub const EXTENDED_FLOW_SPECIFICATION: u32 = 1 << 3;
+    /// BlueKitchen BTstack tests this bit to decide whether a peer supports
+    /// ERTM, so it must match the specification's ERTM position. Its own
+    /// advertised mask is `0x28` (ERTM and FCS).
+    pub const ENHANCED_RETRANSMISSION: u32 = 1 << 3;
+    /// Bit 5: the FCS option.
+    pub const FCS: u32 = 1 << 5;
     /// The features supported by this implementation.
-    pub const SUPPORTED: u32 = ENHANCED_RETRANSMISSION | FCS | EXTENDED_FLOW_SPECIFICATION;
+    pub const SUPPORTED: u32 = ENHANCED_RETRANSMISSION | FCS;
 }
 
 /// A decoded signaling command.
@@ -308,7 +305,11 @@ pub(crate) fn parse_config_options(data: &[u8]) -> Result<ConfigOptions, Error> 
                             retransmission_timeout: u16::from_le_bytes([value[3], value[4]]),
                             monitor_timeout: u16::from_le_bytes([value[5], value[6]]),
                             mps: u16::from_le_bytes([value[7], value[8]]),
-                            fcs: false,
+                            // Enhanced Retransmission mode uses a 16-bit FCS by
+                            // default. BTstack and Zephyr both omit the FCS
+                            // option when they use that default, so absence
+                            // must not be read as "no FCS".
+                            fcs: true,
                         };
                         if params.is_valid() {
                             options.mode = Some(super::L2capMode::EnhancedRetransmission);
@@ -496,6 +497,15 @@ mod tests {
         assert_eq!(params.monitor_timeout, 12_000);
         assert_eq!(params.mps, 672);
         assert!(params.fcs);
+    }
+
+    #[test]
+    fn config_options_default_to_fcs_in_ertm() {
+        // Zephyr and BTstack omit the FCS option when they use the default
+        // 16-bit FCS, so an absent option must leave FCS enabled.
+        let options = parse_config_options(&ERTM_OPTION).unwrap();
+        assert_eq!(options.result, config_result::SUCCESS);
+        assert!(options.ertm.expect("ERTM parameters").fcs);
     }
 
     #[test]

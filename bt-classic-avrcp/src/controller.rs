@@ -1,6 +1,7 @@
 //! AVRCP Controller (CT) facade.
 
 use bt_classic_core::{BdAddr, ConnHandle, Instant};
+use bt_classic_obex::ImageHandle;
 
 use crate::error::Error;
 use crate::pdu::{
@@ -57,6 +58,16 @@ impl AvrcpController {
         self.engine.is_browsing()
     }
 
+    /// Returns whether the AVRCP 1.6 cover-art OBEX connection is open.
+    pub fn is_cover_art_connected(&self) -> bool {
+        self.engine.is_cover_art_connected()
+    }
+
+    /// Returns the cover-art transport state, when cover art is enabled.
+    pub fn cover_art_state(&self) -> Option<bt_classic_obex::ObexState> {
+        self.engine.cover_art_state()
+    }
+
     /// Returns the target's `SupportedFeatures` mask.
     pub const fn peer_features(&self) -> u32 {
         self.engine.peer_features()
@@ -96,6 +107,50 @@ impl AvrcpController {
     /// Closes the browsing channel.
     pub fn disconnect_browsing(&mut self, now: Instant) -> Result<(), Error> {
         self.engine.disconnect_browsing(now)
+    }
+
+    /// Discovers the target's BIP Imaging Responder and opens the cover-art
+    /// OBEX channel.
+    pub fn connect_cover_art(&mut self, now: Instant) -> Result<(), Error> {
+        self.engine.connect_cover_art(now, None)
+    }
+
+    /// Opens the cover-art OBEX channel on a known PSM.
+    pub fn connect_cover_art_direct(&mut self, now: Instant, psm: u16) -> Result<(), Error> {
+        self.engine.connect_cover_art(now, Some(psm))
+    }
+
+    /// Closes the cover-art OBEX channel.
+    pub fn disconnect_cover_art(&mut self, now: Instant) -> Result<(), Error> {
+        self.engine.disconnect_cover_art(now)
+    }
+
+    /// Fetches the properties of a cover-art image.
+    pub fn get_cover_art_properties(
+        &mut self,
+        now: Instant,
+        handle: ImageHandle,
+    ) -> Result<(), Error> {
+        self.engine.get_cover_art_properties(now, handle)
+    }
+
+    /// Fetches a cover-art image.
+    pub fn get_cover_art_image(
+        &mut self,
+        now: Instant,
+        handle: ImageHandle,
+        descriptor: Option<&[u8]>,
+    ) -> Result<(), Error> {
+        self.engine.get_cover_art_image(now, handle, descriptor)
+    }
+
+    /// Fetches a linked cover-art thumbnail.
+    pub fn get_cover_art_thumbnail(
+        &mut self,
+        now: Instant,
+        handle: ImageHandle,
+    ) -> Result<(), Error> {
+        self.engine.get_cover_art_thumbnail(now, handle)
     }
 
     /// Closes the AVRCP channels.

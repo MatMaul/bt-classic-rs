@@ -350,6 +350,14 @@ Hands-Free unit; `--role hfp-hf` pages our Audio Gateway and drives Zephyr's
 Hands-Free implementation. Both roles report `hfp_slc`, `hfp_ring`,
 `hfp_answer`, `hfp_volume`, `hfp_audio`, and `hfp_valid`.
 
+`--role avrcp-target` registers Zephyr's AVRCP target and its BIP Imaging
+Responder; `--role avrcp-controller` pages our target and drives Zephyr's
+cover-art controller through image properties, an image, and a linked
+thumbnail. Both roles report `avrcp_connected`, `avrcp_bip_connected`, the
+three BIP object flags, and `avrcp_valid`. The controller defers each follow-up
+request to the system work queue because Zephyr's BIP client still owns the
+response callback while the response handler runs.
+
 The peer runs Zephyr with `--rt` so its timers track wall-clock time. The
 application selects its role, scenario, addresses, packet target, and deadline
 through environment variables set by the supervisor.
@@ -360,7 +368,12 @@ Zephyr-specific notes:
   scenario authenticates and encrypts the link first. The tests start the peer
   with `Peer::spawn_encrypted`; plain `Peer::spawn` would leave Zephyr waiting
   for security. The `SourceHarness` path also secures the link when the backend
-  sets [`Backend::REQUIRES_LINK_ENCRYPTION`].
+  sets [`Backend::REQUIRES_LINK_ENCRYPTION`]. Zephyr's AVRCP and BIP L2CAP
+  servers have the same requirement, so the cover-art tests secure the link too.
+- Zephyr's GOEP transport selects ERTM for the OBEX channel, and its L2CAP
+  stack rejects our FCS option unless `CONFIG_BT_L2CAP_FCS` is enabled. The Zephyr
+  peer image enables both, and the cover-art sessions open the OBEX channel in
+  ERTM.
 - Zephyr's SDP client uses a 64-byte L2CAP receive MTU. The SDP server now
   fragments Service Search Attribute responses with continuation state at
   attribute boundaries, so Zephyr-initiated source scenarios work normally.
@@ -371,16 +384,20 @@ Zephyr-specific notes:
 
 ## AVRCP
 
-Bumble and BTstack both implement AVRCP, so each `interop_*.rs` file runs the
-two shared tests from `support/avrcp.rs`:
+Bumble and BTstack both implement AVRCP, so their `interop_*.rs` files run the
+two shared control-plane tests from `support/avrcp.rs`. Zephyr's classic host
+also has AVRCP and both AVRCP 1.6 cover-art roles, but the Zephyr suite runs
+only the cover-art tests for now.
 
 | Test | Bumble | BTstack | Zephyr |
 | --- | --- | --- | --- |
 | Our Controller drives the peer Target | yes | yes | no |
 | Our Target serves the peer Controller | yes | yes | no |
+| Our Controller fetches cover art from the peer | yes | no | yes |
+| Our Target serves the peer cover-art client | no | yes | yes |
 
-Both directions cover SDP discovery, the AVCTP control channel, unit and
-subunit information (BTstack only), capability queries, play status,
+Both control-plane directions cover SDP discovery, the AVCTP control channel,
+unit and subunit information (BTstack only), capability queries, play status,
 passthrough operations, absolute volume, a registered volume notification and
 its `CHANGED_STABLE` update, and teardown. The Controller-side test also reads
 now-playing metadata from both peers; the Target-side test answers the peer
@@ -392,13 +409,32 @@ and `GetTotalNumberOfItems`. BTstack's browsing service is registered at L2CAP
 security level 2, so browsing-enabled sessions authenticate and encrypt the ACL
 link before AVRCP starts, and the profile uses ERTM for the browsing channel.
 Bumble has no browsing-channel implementation, so its tests run unencrypted and
-control-only. Zephyr's classic host has no AVRCP profile.
+control-only.
+
+All three peers implement parts of AVRCP 1.6 cover art (BIP Image Pull over
+OBEX):
+
+- Bumble runs a small BIP Image Pull server. Its target record advertises the
+  `COVER_ART` feature and version 1.6 alongside a BIP Imaging Responder record
+  on PSM `0x1001`. Our Controller discovers that service with SDP, opens the
+  OBEX channel, and fetches image properties, a 400-octet image, and a linked
+  thumbnail.
+- BTstack implements the cover-art *client* (`ENABLE_AVRCP_COVER_ART`) but no
+  BIP responder. Our Target advertises its cover-art PSM in the AVRCP record's
+  additional protocol descriptor list, and the BTstack client discovers it,
+  opens an ERTM OBEX channel, and fetches the same three objects.
+- Zephyr implements OBEX/GOEP, BIP Image Pull in both roles, and both AVRCP
+  cover-art roles. Its AVRCP and BIP L2CAP servers require `BT_SECURITY_L2`,
+  its GOEP transport selects ERTM, and its L2CAP stack needs
+  `CONFIG_BT_L2CAP_FCS` to accept our FCS option. Both directions therefore
+  authenticate and encrypt the ACL link and open the OBEX channel in ERTM.
 
 The peers are spawned as `--role avrcp-target` and `--role avrcp-controller`
-with the `avrcp-session` scenario. As with HFP, the Rust side brings up the ACL
-link; the peer Target waits for it, and the peer Controller starts AVRCP when
-the link is reported complete. Browsing-enabled sessions pass `--encrypt` to
-the peer and run SSP before starting AVRCP.
+with the `avrcp-session` or `avrcp-cover-art` scenario. As with HFP, the Rust
+side brings up the ACL link; the peer Target waits for it, and the peer
+Controller starts AVRCP when the link is reported complete. Browsing-enabled
+and cover-art sessions pass `--encrypt` to the peer and run SSP before starting
+AVRCP.
 
 ## Encryption
 

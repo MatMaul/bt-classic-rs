@@ -346,6 +346,8 @@ def parse_args(argv):
             "hsp-hs",
             "hfp-ag",
             "hfp-hf",
+            "avrcp-target",
+            "avrcp-controller",
         ),
         required=True,
     )
@@ -365,6 +367,7 @@ def parse_args(argv):
             "rfcomm-exchange",
             "hsp-session",
             "hfp-session",
+            "avrcp-cover-art",
         ),
         default="stream",
     )

@@ -221,7 +221,9 @@ fn our_audio_gateway_negotiates_msbc_with_a_bumble_hands_free() {
 // passthrough requests without a now-playing metadata database. The Rust
 // Controller therefore skips unit/subunit info and metadata against Bumble,
 // while the Rust Target (driven by Bumble's Controller) still exercises
-// metadata because it responds from `TargetConfig`.
+// metadata because it responds from `TargetConfig`. Bumble also provides a
+// small BIP Image Pull server, so our Controller fetches AVRCP 1.6 cover art in
+// a separate test.
 
 const BUMBLE_AVRCP_TARGET: AvrcpCapabilities = AvrcpCapabilities {
     unit_info: false,
@@ -249,6 +251,13 @@ fn our_controller_connects_to_a_bumble_target() {
 fn our_target_accepts_a_bumble_controller() {
     support::avrcp::target_serves_a_peer_controller(BUMBLE_AVRCP_CONTROLLER)
         .expect("AVRCP Target interop with Bumble");
+}
+
+#[test]
+#[ignore = "requires Python and a pinned Bumble install; see testing/bt-classic-interop-tests/scripts/install-interop-bumble.sh"]
+fn our_controller_fetches_cover_art_from_a_bumble_target() {
+    support::avrcp::controller_fetches_peer_cover_art()
+        .expect("AVRCP 1.6 cover-art interop with Bumble");
 }
 
 // ---------------------------------------------------------------------------

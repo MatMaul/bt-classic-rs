@@ -6,6 +6,7 @@ use crate::packet::ResponseCode;
 
 /// An error produced by an OBEX/GOEP or BIP operation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Error {
     /// The core rejected the request or reported a protocol error.
     Core(bt_classic_core::Error),

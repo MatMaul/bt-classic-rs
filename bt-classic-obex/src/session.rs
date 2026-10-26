@@ -1064,7 +1064,7 @@ impl<
     fn handle_connect_request(&mut self, message: Message<'_>) -> Result<(), Error> {
         let Some(params) = message.connect_params() else {
             self.protocol_errors = self.protocol_errors.saturating_add(1);
-            let _ = self.send_connect_response(ResponseCode::BadRequest, None);
+            let _ = self.send_connect_response(ResponseCode::BadRequest, None, None);
             self.disconnect_after_output = true;
             self.state = ObexState::Disconnecting;
             return Ok(());
@@ -1075,7 +1075,7 @@ impl<
             Ok(headers) => headers,
             Err(error) => {
                 self.protocol_errors = self.protocol_errors.saturating_add(1);
-                let _ = self.send_connect_response(ResponseCode::BadRequest, None);
+                let _ = self.send_connect_response(ResponseCode::BadRequest, None, None);
                 self.disconnect_after_output = true;
                 self.state = ObexState::Disconnecting;
                 self.emit(QueuedEvent::Error(error));
@@ -1085,7 +1085,7 @@ impl<
 
         if params.version < 0x10 {
             self.protocol_errors = self.protocol_errors.saturating_add(1);
-            let _ = self.send_connect_response(ResponseCode::VersionNotSupported, None);
+            let _ = self.send_connect_response(ResponseCode::VersionNotSupported, None, None);
             self.disconnect_after_output = true;
             self.state = ObexState::Disconnecting;
             return Ok(());
@@ -1099,7 +1099,7 @@ impl<
                 .unwrap_or(false);
             if !matches {
                 self.protocol_errors = self.protocol_errors.saturating_add(1);
-                let _ = self.send_connect_response(ResponseCode::NotAcceptable, None);
+                let _ = self.send_connect_response(ResponseCode::NotAcceptable, None, None);
                 self.disconnect_after_output = true;
                 self.state = ObexState::Disconnecting;
                 return Ok(());
@@ -1114,6 +1114,10 @@ impl<
         self.server_srmp_wait = false;
         self.server_continue_pending = false;
         let max_packet = self.local_max_packet();
+        // GOEP requires the server to confirm the service named by the
+        // request's Target header with a matching Who header. Zephyr's cover
+        // art client sends Target and rejects a response without Who.
+        let who = headers.target.as_ref().map(|target| target.as_slice());
         self.send_connect_response(
             ResponseCode::Success,
             Some(ConnectParams {
@@ -1121,6 +1125,7 @@ impl<
                 flags: 0,
                 max_packet,
             }),
+            who,
         )?;
         self.peer_max_packet = params.max_packet;
         self.state = ObexState::Connected;
@@ -1397,6 +1402,7 @@ impl<
         &mut self,
         code: ResponseCode,
         params: Option<ConnectParams>,
+        who: Option<&[u8]>,
     ) -> Result<(), Error> {
         let mut buffer = [0u8; PACKET];
         let mut writer = PacketWriter::response(&mut buffer, code.as_raw())?;
@@ -1408,6 +1414,9 @@ impl<
                 params.max_packet as u8,
             ])?;
             writer.add_connection_id(self.connection_id)?;
+            if let Some(who) = who {
+                writer.add_who(who)?;
+            }
         }
         let packet = writer.finish()?;
         self.queue_packet(packet)
@@ -1763,6 +1772,22 @@ mod tests {
         let packet = writer.finish().unwrap();
         session.on_data(cid, packet).unwrap();
         assert_eq!(session.state, ObexState::Connected);
+
+        // The response must echo the request's Target UUID in a Who header;
+        // Zephyr's cover-art client rejects a connection without it.
+        let response = session.out.pop_front().unwrap();
+        let response = Message::parse(response.as_slice()).unwrap();
+        let target = well_known::COVER_ART_OBEX.to_128();
+        let mut saw_who = false;
+        for header in response.headers_after(4) {
+            let header = header.unwrap();
+            if header.id() == id::WHO {
+                assert_eq!(header.value(), &target[..]);
+                saw_who = true;
+            }
+        }
+        assert!(saw_who, "the CONNECT response must include a Who header");
+
         let Some(ObexEvent::Connected { .. }) = session.poll_event() else {
             panic!("expected Connected");
         };

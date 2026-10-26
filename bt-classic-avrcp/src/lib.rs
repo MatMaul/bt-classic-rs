@@ -7,9 +7,9 @@
 //! - [`avc`] — AV/C command framing: ctype, subunit address, opcode, and
 //!   vendor-dependent AVRCP frames.
 //! - [`pdu`] — AVRCP control and browsing PDU codecs.
-//! - [`sdp`] — Controller and target service records through AVRCP 1.5.
+//! - [`sdp`] — Controller and target service records through AVRCP 1.6.
 //! - [`controller`] / [`target`] — the [`AvrcpController`] and [`AvrcpTarget`]
-//!   facades.
+//!   facades, including the AVRCP 1.6 cover-art OBEX/BIP transport.
 //!
 //! # Contract
 //!
@@ -23,6 +23,13 @@
 //! and browsing channels and answers common requests with the state in
 //! [`TargetConfig`]. The application can call the target's `notify_*` methods
 //! to push playback status, track, position, and volume changes.
+//!
+//! AVRCP 1.6 cover art runs as BIP Image Pull over a separate OBEX L2CAP
+//! channel. Enable [`CoverArtConfig`], compose the target's AVRCP record with a
+//! BIP Imaging Responder record from `bt-classic-obex`, and exchange
+//! [`AvrcpEvent::CoverArtRequest`], [`AvrcpEvent::CoverArtData`], and
+//! [`AvrcpEvent::CoverArtComplete`]. Image bytes never enter AVCTP messages and
+//! are streamed in bounded chunks.
 //!
 //! The profile owns no clock and performs no I/O. It is `no_std`,
 //! allocation-free, and denies `unsafe_code`.
@@ -48,11 +55,13 @@ pub use error::Error;
 /// Alias for [`Error`] using the implementation-plan name.
 pub type AvrcpError = Error;
 pub use profile::{
-    AvrcpAction, AvrcpConfig, AvrcpEvent, AvrcpInput, AvrcpRole, AvrcpState, DEFAULT_SDP_MAX_BYTES,
-    DEFAULT_TRANSACTION_TIMEOUT, MAX_EVENTS, MAX_METADATA, MAX_METADATA_BLOCKS, MetadataConfig,
-    PassthroughOperation, TargetConfig,
+    AvrcpAction, AvrcpConfig, AvrcpEvent, AvrcpInput, AvrcpRole, AvrcpState, CoverArtConfig,
+    CoverArtKind, DEFAULT_SDP_MAX_BYTES, DEFAULT_TRANSACTION_TIMEOUT, MAX_EVENTS, MAX_METADATA,
+    MAX_METADATA_BLOCKS, MetadataConfig, PassthroughOperation, TargetConfig,
 };
 pub use target::{AvrcpTarget, DefaultAvrcpTarget};
+
+pub use bt_classic_obex::{ImageHandle, ResponseCode as CoverArtResponseCode};
 
 pub use pdu::{
     AvrcpStatus, BatteryStatus, BrowsingCommand, CapabilityId, Command, ElementAttribute,

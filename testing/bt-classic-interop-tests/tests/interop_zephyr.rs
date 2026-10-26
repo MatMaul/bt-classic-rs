@@ -60,6 +60,17 @@
 //! Service Search Attribute response with continuation state at attribute
 //! boundaries, which is what lets Zephyr-initiated source scenarios discover
 //! our sink.
+//!
+//! ## AVRCP 1.6 cover art
+//!
+//! Zephyr implements OBEX/GOEP, BIP Image Pull, and both AVRCP 1.6 cover-art
+//! roles. Our Controller discovers the cover-art PSM from Zephyr's AVRCP target
+//! record and fetches image properties, an image, and a linked thumbnail; our
+//! Target serves Zephyr's controller the same objects. Both directions secure
+//! the ACL link and open the OBEX channel in ERTM, which is what Zephyr's BIP
+//! transport selects; the peer image enables `CONFIG_BT_L2CAP_FCS` so Zephyr
+//! accepts our FCS option.
+//!
 
 #![cfg(unix)]
 
@@ -276,6 +287,30 @@ fn our_rfcomm_client_exchanges_data_with_a_zephyr_server() {
 fn our_rfcomm_server_exchanges_data_with_a_zephyr_client() {
     support::rfcomm::server_exchanges_data_with_a_peer_client()
         .expect("RFCOMM server interop with Zephyr");
+}
+
+// ---------------------------------------------------------------------------
+// AVRCP 1.6 cover-art coverage
+// ---------------------------------------------------------------------------
+//
+// Zephyr's pinned classic host implements OBEX/GOEP, BIP Image Pull, and both
+// AVRCP cover-art roles. Our controller discovers the cover-art PSM from
+// Zephyr's AVRCP target record and fetches image properties, an image, and a
+// linked thumbnail. Zephyr's controller discovers our target's cover-art
+// transport the same way and fetches the same objects from our target.
+
+#[test]
+#[ignore = "requires a built Zephyr peer; see testing/bt-classic-interop-tests/scripts/build-interop-zephyr.sh"]
+fn our_controller_fetches_cover_art_from_a_zephyr_target() {
+    support::avrcp::controller_fetches_peer_cover_art_ertm()
+        .expect("AVRCP 1.6 cover-art interop with a Zephyr target");
+}
+
+#[test]
+#[ignore = "requires a built Zephyr peer; see testing/bt-classic-interop-tests/scripts/build-interop-zephyr.sh"]
+fn our_target_serves_a_zephyr_cover_art_controller() {
+    support::avrcp::target_serves_peer_cover_art(support::avrcp::CoverArtTransport::SECURE_ERTM)
+        .expect("AVRCP 1.6 cover-art interop with a Zephyr controller");
 }
 
 fn zephyr_sink_config() -> SinkConfig {

@@ -49,11 +49,19 @@
 //! ### ERTM extended-features interoperability
 //!
 //! BTstack decides whether a peer supports ERTM by testing bit 3 (`0x08`) of
-//! the L2CAP extended-features mask (`l2cap_ertm_mode` in `l2cap.c`, and its own
-//! advertised mask is `0x28`), even though the Core specification assigns ERTM
-//! to bit 0 and FCS to bit 2. `bt-classic-core` therefore advertises bit 0,
-//! bit 2, and bit 3, and accepts the Extended Flow Specification option that
-//! bit 3 implies. This is what lets BTstack accept our mandatory-ERTM channel.
+//! the L2CAP extended-features mask, and its own advertised mask is `0x28`
+//! (ERTM bit 3 and FCS bit 5). `bt-classic-core` advertises the same `0x28`,
+//! which is what lets BTstack accept our mandatory-ERTM channel. In Enhanced
+//! Retransmission mode, an absent FCS option means the default 16-bit FCS, so
+//! BTstack's and Zephyr's option-less requests still get FCS.
+//!
+//! ## AVRCP 1.6 cover art
+//!
+//! BTstack has an AVRCP cover-art *client* (`ENABLE_AVRCP_COVER_ART`) but no BIP
+//! Imaging Responder. Our Target advertises the cover-art PSM in its AVRCP
+//! record's additional protocol descriptor list, and the BTstack client opens
+//! the OBEX channel in ERTM and fetches image properties, an image, and a
+//! linked thumbnail. The reverse direction is not generated.
 //!
 //! ## HSP coverage
 //!
@@ -267,6 +275,13 @@ fn our_audio_gateway_accepts_a_btstack_headset() {
 // (BTstack's browsing target requires it), while our profile opens the
 // browsing channel in basic mode, so live browsing coverage stays in the
 // two-stack tests. Both control-channel directions run here.
+//
+// BTstack also implements the AVRCP 1.6 cover-art controller
+// (`ENABLE_AVRCP_COVER_ART`). It discovers our target's cover-art PSM from the
+// additional protocol descriptor list, opens an ERTM OBEX channel, and fetches
+// image properties, an image, and a linked thumbnail. BTstack has no BIP
+// Imaging Responder, so the reverse cover-art direction is not generated; our
+// controller fetches from Bumble and Zephyr instead.
 
 const BTSTACK_AVRCP: AvrcpCapabilities = AvrcpCapabilities {
     unit_info: true,
@@ -287,6 +302,13 @@ fn our_controller_connects_to_a_btstack_target() {
 fn our_target_accepts_a_btstack_controller() {
     support::avrcp::target_serves_a_peer_controller(BTSTACK_AVRCP)
         .expect("AVRCP Target interop with BTstack");
+}
+
+#[test]
+#[ignore = "requires a built BTstack peer; see testing/bt-classic-interop-tests/scripts/build-interop-btstack.sh"]
+fn our_target_serves_a_btstack_cover_art_controller() {
+    support::avrcp::target_serves_peer_cover_art(support::avrcp::CoverArtTransport::ERTM)
+        .expect("AVRCP 1.6 cover-art interop with a BTstack controller");
 }
 
 // ---------------------------------------------------------------------------

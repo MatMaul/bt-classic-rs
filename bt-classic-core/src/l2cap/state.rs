@@ -2294,18 +2294,20 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             return Ok(());
         }
 
-        let (local_mode, local_mtu) = {
+        let local_mode = {
             let Some(channel) = self.channels[index].as_ref() else {
                 return Ok(());
             };
-            (channel.mode, channel.local_mtu)
+            channel.mode
         };
         let requested_mode = parsed.mode.unwrap_or(L2capMode::Basic);
+        // The peer's MPS describes the largest I-frame payload *it* can
+        // receive; it does not have to fit our channel buffer. Our own receive
+        // limit is advertised separately in `local.mps`, and outbound frames
+        // are additionally bounded by our MTU.
         let mode_mismatch = requested_mode != local_mode;
-        let oversized_mps =
-            requested_mode.is_ertm() && !parsed.ertm.is_some_and(|ertm| ertm.mps <= local_mtu);
 
-        if mode_mismatch || oversized_mps {
+        if mode_mismatch {
             let mut echo = Vec::<u8, 11>::new();
             if let Some(rfc) = parsed.rfc_bytes {
                 let _ = echo.extend_from_slice(&rfc);

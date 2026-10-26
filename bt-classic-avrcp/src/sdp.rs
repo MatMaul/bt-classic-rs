@@ -55,13 +55,22 @@ pub const AVRCP_VERSION_1_5: u16 = 0x0105;
 pub const AVRCP_VERSION_1_6: u16 = 0x0106;
 
 /// The default AVRCP version advertised by this implementation.
-pub const AVRCP_PROFILE_VERSION: u16 = AVRCP_VERSION_1_5;
+pub const AVRCP_PROFILE_VERSION: u16 = AVRCP_VERSION_1_6;
 
 /// The L2CAP PSM used by the AVCTP control channel.
 pub const CONTROL_PSM: u16 = super::avctp::CONTROL_PSM;
 
 /// The L2CAP PSM used by the AVCTP browsing channel.
 pub const BROWSING_PSM: u16 = super::avctp::BROWSING_PSM;
+
+/// The L2CAP PSM used by AVRCP 1.6 cover art (BIP Image Pull over OBEX).
+///
+/// A target advertising the [`target_features::COVER_ART`] feature includes
+/// this PSM in the additional protocol descriptor list of its AVRCP record,
+/// alongside the OBEX protocol. This is how controllers that do not perform a
+/// separate BIP service search (for example BlueKitchen BTstack and Zephyr)
+/// discover the cover-art channel.
+pub const COVER_ART_PSM: u16 = bt_classic_core::OBEX_PSM;
 
 /// Record handle of the AVRCP controller service record.
 pub const CONTROLLER_HANDLE: u32 = bt_classic_core::AVRCP_HANDLE_RANGE.0;
@@ -85,9 +94,18 @@ pub mod controller_features {
     pub const BROWSING: u16 = 1 << 6;
     /// Multiple media players.
     pub const MULTIPLE_MEDIA_PLAYERS: u16 = 1 << 7;
+    /// `GetImageProperties` (AVRCP 1.6 cover art).
+    pub const GET_IMAGE_PROPERTIES: u16 = 1 << 8;
+    /// `GetImage` (AVRCP 1.6 cover art).
+    pub const GET_IMAGE: u16 = 1 << 9;
+    /// `GetLinkedThumbnail` (AVRCP 1.6 cover art).
+    pub const GET_LINKED_THUMBNAIL: u16 = 1 << 10;
 
     /// The default controller feature mask.
     pub const DEFAULT: u16 = CATEGORY_PLAYER_OR_RECORDER | PLAYER_APPLICATION_SETTINGS | BROWSING;
+
+    /// The cover-art feature mask (AVRCP 1.6).
+    pub const COVER_ART: u16 = GET_IMAGE_PROPERTIES | GET_IMAGE | GET_LINKED_THUMBNAIL;
 }
 
 /// Target feature bits.
@@ -108,6 +126,8 @@ pub mod target_features {
     pub const BROWSING: u16 = 1 << 6;
     /// Multiple media players.
     pub const MULTIPLE_MEDIA_PLAYERS: u16 = 1 << 7;
+    /// Cover art (AVRCP 1.6).
+    pub const COVER_ART: u16 = 1 << 8;
 
     /// The default target feature mask.
     pub const DEFAULT: u16 = CATEGORY_PLAYER_OR_RECORDER | PLAYER_APPLICATION_SETTINGS | BROWSING;
@@ -293,6 +313,114 @@ macro_rules! avrcp_target_record {
     }};
 }
 
+/// Builds an AVRCP target record that also advertises AVRCP 1.6 cover art.
+///
+/// The additional protocol descriptor list carries the browsing transport
+/// first and the cover-art OBEX transport second. `$psm` is normally
+/// [`COVER_ART_PSM`]. Controllers such as BlueKitchen BTstack and Zephyr read
+/// the cover-art channel from this list instead of performing a separate BIP
+/// service search.
+///
+/// The record still needs the `COVER_ART` target feature and a BIP Imaging
+/// Responder implementation on `$psm`; the macro only advertises the transport.
+#[macro_export]
+macro_rules! avrcp_target_record_with_cover_art {
+    ($features:expr, $version:expr, $psm:expr) => {{
+        const FEATURES: u16 = $features;
+        const VERSION: u16 = $version;
+        const COVER_ART_PSM_VALUE: u16 = $psm;
+        static L2CAP: [$crate::sdp::Value<'static>; 2] = [
+            $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::L2CAP),
+            $crate::sdp::Value::Uint16($crate::sdp::CONTROL_PSM),
+        ];
+        static AVCTP: [$crate::sdp::Value<'static>; 2] = [
+            $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::AVCTP),
+            $crate::sdp::Value::Uint16($crate::sdp::AVCTP_VERSION),
+        ];
+        static PROTOCOLS: [$crate::sdp::Value<'static>; 2] = [
+            $crate::sdp::Value::Sequence(&L2CAP),
+            $crate::sdp::Value::Sequence(&AVCTP),
+        ];
+        static BROWSE_L2CAP: [$crate::sdp::Value<'static>; 2] = [
+            $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::L2CAP),
+            $crate::sdp::Value::Uint16($crate::sdp::BROWSING_PSM),
+        ];
+        static BROWSE_AVCTP: [$crate::sdp::Value<'static>; 2] = [
+            $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::AVCTP),
+            $crate::sdp::Value::Uint16($crate::sdp::AVCTP_VERSION),
+        ];
+        static BROWSE_PROTOCOLS: [$crate::sdp::Value<'static>; 2] = [
+            $crate::sdp::Value::Sequence(&BROWSE_L2CAP),
+            $crate::sdp::Value::Sequence(&BROWSE_AVCTP),
+        ];
+        static COVER_ART_L2CAP: [$crate::sdp::Value<'static>; 2] = [
+            $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::L2CAP),
+            $crate::sdp::Value::Uint16(COVER_ART_PSM_VALUE),
+        ];
+        static COVER_ART_OBEX: [$crate::sdp::Value<'static>; 1] =
+            [$crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::OBEX)];
+        static COVER_ART_PROTOCOLS: [$crate::sdp::Value<'static>; 2] = [
+            $crate::sdp::Value::Sequence(&COVER_ART_L2CAP),
+            $crate::sdp::Value::Sequence(&COVER_ART_OBEX),
+        ];
+        static ADDITIONAL: [$crate::sdp::Value<'static>; 2] = [
+            $crate::sdp::Value::Sequence(&BROWSE_PROTOCOLS),
+            $crate::sdp::Value::Sequence(&COVER_ART_PROTOCOLS),
+        ];
+        static CLASS_IDS: [$crate::sdp::Value<'static>; 1] = [$crate::sdp::Value::Uuid(
+            $crate::sdp::sdp_well_known::AVRCP_TARGET,
+        )];
+        static BROWSE: [$crate::sdp::Value<'static>; 1] = [$crate::sdp::Value::Uuid(
+            $crate::sdp::sdp_well_known::PUBLIC_BROWSE_GROUP,
+        )];
+        static PROFILE: [$crate::sdp::Value<'static>; 2] = [
+            $crate::sdp::Value::Uuid($crate::sdp::AVRCP_PROFILE),
+            $crate::sdp::Value::Uint16(VERSION),
+        ];
+        static PROFILES: [$crate::sdp::Value<'static>; 1] =
+            [$crate::sdp::Value::Sequence(&PROFILE)];
+        static ATTRIBUTES: [$crate::sdp::Attribute; 8] = [
+            $crate::sdp::Attribute {
+                id: $crate::sdp::SERVICE_RECORD_HANDLE,
+                value: $crate::sdp::Value::Uint($crate::sdp::TARGET_HANDLE as u64),
+            },
+            $crate::sdp::Attribute {
+                id: $crate::sdp::SERVICE_CLASS_ID_LIST,
+                value: $crate::sdp::Value::Sequence(&CLASS_IDS),
+            },
+            $crate::sdp::Attribute {
+                id: $crate::sdp::PROTOCOL_DESCRIPTOR_LIST,
+                value: $crate::sdp::Value::Sequence(&PROTOCOLS),
+            },
+            $crate::sdp::Attribute {
+                id: $crate::sdp::BROWSE_GROUP_LIST,
+                value: $crate::sdp::Value::Sequence(&BROWSE),
+            },
+            $crate::sdp::Attribute {
+                id: $crate::sdp::BLUETOOTH_PROFILE_DESCRIPTOR_LIST,
+                value: $crate::sdp::Value::Sequence(&PROFILES),
+            },
+            $crate::sdp::Attribute {
+                id: $crate::sdp::ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST,
+                value: $crate::sdp::Value::Sequence(&ADDITIONAL),
+            },
+            $crate::sdp::Attribute {
+                id: $crate::sdp::SERVICE_NAME,
+                value: $crate::sdp::Value::Text(b"AVRCP Target"),
+            },
+            $crate::sdp::Attribute {
+                id: $crate::sdp::SUPPORTED_FEATURES,
+                value: $crate::sdp::Value::Uint16(FEATURES),
+            },
+        ];
+        static RECORDS: [$crate::sdp::ServiceRecord; 1] = [$crate::sdp::ServiceRecord {
+            handle: $crate::sdp::TARGET_HANDLE,
+            attributes: &ATTRIBUTES,
+        }];
+        &RECORDS
+    }};
+}
+
 /// Builds both AVRCP service records.
 #[macro_export]
 macro_rules! avrcp_records {
@@ -319,6 +447,9 @@ pub struct RecordInfo {
     pub control_psm: Option<u16>,
     /// The AVCTP browsing PSM from the additional protocol descriptor list.
     pub browsing_psm: Option<u16>,
+    /// The cover-art OBEX PSM from the second additional protocol descriptor
+    /// list, when the target advertises AVRCP 1.6 cover art.
+    pub cover_art_psm: Option<u16>,
     /// The advertised AVRCP version.
     pub profile_version: u16,
     /// The `SupportedFeatures` mask.
@@ -366,9 +497,16 @@ pub fn parse_record(attributes: AttributeList<'_>) -> Result<RecordInfo, Error> 
     if let Some(element) = attributes.get(ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST) {
         if let Some(lists) = element.sequence() {
             for list in lists {
-                if let Some(psm) = protocol_psm(list) {
+                let Some(psm) = protocol_psm(list) else {
+                    continue;
+                };
+                // AVRCP 1.6 appends the cover-art transport after the browsing
+                // transport. Keep the reads positional so a record with only
+                // one additional list still reports browsing.
+                if info.browsing_psm.is_none() {
                     info.browsing_psm = Some(psm);
-                    break;
+                } else if info.cover_art_psm.is_none() {
+                    info.cover_art_psm = Some(psm);
                 }
             }
         }
@@ -607,6 +745,102 @@ mod tests {
         let (element, _) = bt_classic_core::Element::decode(&encoded[..len]).unwrap();
         let mut lists = element.sequence().unwrap();
         assert_eq!(protocol_psm(lists.next().unwrap()), Some(BROWSING_PSM));
+    }
+
+    #[test]
+    fn cover_art_features_and_version_are_advertised() {
+        static CONTROLLER_RECORDS: [ServiceRecord; 1] =
+            *crate::avrcp_controller_record!(controller_features::COVER_ART, AVRCP_VERSION_1_6);
+        static TARGET_RECORDS: [ServiceRecord; 1] = *crate::avrcp_target_record_with_cover_art!(
+            target_features::COVER_ART,
+            AVRCP_VERSION_1_6,
+            COVER_ART_PSM
+        );
+
+        assert_eq!(AVRCP_PROFILE_VERSION, AVRCP_VERSION_1_6);
+        assert_eq!(controller_features::COVER_ART, 0x0700);
+        assert_eq!(target_features::COVER_ART, 0x0100);
+        assert_eq!(
+            CONTROLLER_RECORDS[0].attribute(SUPPORTED_FEATURES),
+            Some(&Attribute {
+                id: SUPPORTED_FEATURES,
+                value: Value::Uint16(controller_features::COVER_ART),
+            })
+        );
+        assert_eq!(
+            TARGET_RECORDS[0].attribute(SUPPORTED_FEATURES),
+            Some(&Attribute {
+                id: SUPPORTED_FEATURES,
+                value: Value::Uint16(target_features::COVER_ART),
+            })
+        );
+
+        let mut encoded = [0u8; 128];
+        let len = TARGET_RECORDS[0].attributes[4]
+            .value
+            .encode(&mut encoded)
+            .unwrap();
+        let (element, _) = bt_classic_core::Element::decode(&encoded[..len]).unwrap();
+        let mut profiles = element.sequence().unwrap();
+        let mut profile = profiles.next().unwrap().sequence().unwrap();
+        assert!(
+            profile
+                .next()
+                .unwrap()
+                .as_uuid()
+                .unwrap()
+                .matches(AVRCP_PROFILE)
+        );
+        assert_eq!(
+            profile.next().unwrap().as_uint(),
+            Some(u64::from(AVRCP_VERSION_1_6))
+        );
+
+        // The cover-art feature adds a second additional protocol descriptor
+        // list carrying the OBEX PSM, which is how BTstack and Zephyr discover
+        // the cover-art channel.
+        let len = TARGET_RECORDS[0].attributes[5]
+            .value
+            .encode(&mut encoded)
+            .unwrap();
+        let (element, _) = bt_classic_core::Element::decode(&encoded[..len]).unwrap();
+        let mut lists = element.sequence().unwrap();
+        assert_eq!(protocol_psm(lists.next().unwrap()), Some(BROWSING_PSM));
+        assert_eq!(protocol_psm(lists.next().unwrap()), Some(COVER_ART_PSM));
+        assert!(lists.next().is_none());
+    }
+
+    #[test]
+    fn cover_art_psm_is_parsed_from_the_additional_lists() {
+        let class_ids = [Value::Uuid(well_known::AVRCP_TARGET)];
+        let control = [Value::Uuid(well_known::L2CAP), Value::Uint16(CONTROL_PSM)];
+        let browsing = [Value::Uuid(well_known::L2CAP), Value::Uint16(BROWSING_PSM)];
+        let cover_art = [Value::Uuid(well_known::L2CAP), Value::Uint16(COVER_ART_PSM)];
+        let protocols = [Value::Sequence(&control)];
+        let additional = [
+            Value::Sequence(&[Value::Sequence(&browsing)]),
+            Value::Sequence(&[Value::Sequence(&cover_art)]),
+        ];
+
+        let mut buffer = [0u8; 128];
+        let mut len = 0;
+        for (id, value) in [
+            (SERVICE_CLASS_ID_LIST, Value::Sequence(&class_ids)),
+            (PROTOCOL_DESCRIPTOR_LIST, Value::Sequence(&protocols)),
+            (
+                ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST,
+                Value::Sequence(&additional),
+            ),
+        ] {
+            buffer[len] = 0x09;
+            buffer[len + 1..len + 3].copy_from_slice(&id.to_be_bytes());
+            len += 3;
+            len += value.encode(&mut buffer[len..]).unwrap();
+        }
+
+        let info = parse_record(AttributeList::new(&buffer[..len])).unwrap();
+        assert_eq!(info.browsing_psm, Some(BROWSING_PSM));
+        assert_eq!(info.cover_art_psm, Some(COVER_ART_PSM));
     }
 
     #[test]

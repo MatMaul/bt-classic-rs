@@ -25,9 +25,10 @@ The workspace currently contains ten crates:
   SCO/eSCO audio.
 - [`bt-classic-avrcp`](bt-classic-avrcp/) — the sans-IO AVCTP and AVRCP
   controller/target profiles: transaction labels, fragmentation and
-  reassembly, the AV/C codec, control and browsing PDUs through AVRCP 1.5,
-  absolute volume, notifications, automatic target responses, and
-  controller/target SDP records.
+  reassembly, the AV/C codec, control and browsing PDUs through AVRCP 1.6,
+  absolute volume, notifications, automatic target responses, AVRCP 1.6 cover
+  art over an embedded OBEX/BIP Image Pull transport, and controller/target
+  SDP records.
 - [`bt-classic-obex`](bt-classic-obex/) — the sans-IO OBEX/GOEP session and
   BIP Image Pull client/server used by AVRCP 1.6 cover art: header and packet
   codecs, CONNECT/DISCONNECT/GET/PUT/ABORT/SETPATH, single-response mode,
@@ -178,19 +179,21 @@ Implemented:
   feature and indicator negotiation, call control, volume, CVSD and mSBC codec
   negotiation with `bt-classic-sbc` H2 framing/concealment, security gating,
   bounded 8-bit/16-bit PCM rings, SCO/eSCO routing, and HFP SDP record macros.
+- **AVRCP** — AVCTP over L2CAP PSMs `0x0017` and `0x001B`, the AV/C codec,
+  control and browsing PDUs through AVRCP 1.6, controller/target facades,
+  automatic target responses, AVRCP 1.6 cover art over OBEX/BIP Image Pull,
+  and SDP records.
 - **OBEX/BIP** — OBEX/GOEP sessions, CONNECT/DISCONNECT/GET/PUT/ABORT/SETPATH,
   the BIP Image Pull client/server, image properties, chunked transfers,
-  single-response mode, and BIP Imaging Responder SDP records. AVRCP 1.6
-  cover-art wiring in the AVRCP facade is still pending.
+  single-response mode, and BIP Imaging Responder SDP records. The AVRCP
+  facades embed the transport for cover art.
 - **Testing** — fake HCI controller, two-stack simulation, an independent
-  golden-vector corpus, and live A2DP, RFCOMM, HSP, HFP, and AVRCP
-  interoperability against Bumble, BTstack, and Zephyr (Zephyr has no AVRCP
-  profile; AVRCP browsing is covered live against BTstack over ERTM).
+  golden-vector corpus, and live A2DP, RFCOMM, HSP, HFP, AVRCP, and AVRCP
+  cover-art interoperability against Bumble, BTstack, and Zephyr (Zephyr has
+  no AVRCP profile; AVRCP browsing is covered live against BTstack over ERTM).
 
 Planned:
 
-- AVRCP 1.6 cover-art events in the AVRCP facade (the OBEX/BIP transport is
-  implemented).
 - HID host/device (keyboards, mice, gamepads, and other HIDP devices).
 - Dynamic SDP record registration (static multi-profile composition is
   implemented).

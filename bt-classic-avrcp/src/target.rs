@@ -1,11 +1,13 @@
 //! AVRCP Target (TG) facade.
 
 use bt_classic_core::{ConnHandle, Instant};
+use bt_classic_obex::ResponseCode;
 
 use crate::error::Error;
 use crate::pdu::{NotificationEvent, NotificationValue, PlayStatus};
 use crate::profile::{
-    AvrcpAction, AvrcpConfig, AvrcpEvent, AvrcpInput, AvrcpRole, AvrcpState, TargetConfig,
+    AvrcpAction, AvrcpConfig, AvrcpEvent, AvrcpInput, AvrcpRole, AvrcpState, CoverArtKind,
+    TargetConfig,
 };
 use crate::session::Engine;
 
@@ -62,6 +64,16 @@ impl AvrcpTarget {
         self.engine.is_browsing()
     }
 
+    /// Returns whether the AVRCP 1.6 cover-art OBEX connection is open.
+    pub fn is_cover_art_connected(&self) -> bool {
+        self.engine.is_cover_art_connected()
+    }
+
+    /// Returns the cover-art transport state, when cover art is enabled.
+    pub fn cover_art_state(&self) -> Option<bt_classic_obex::ObexState> {
+        self.engine.cover_art_state()
+    }
+
     /// Returns the number of dropped application events.
     pub const fn events_dropped(&self) -> u32 {
         self.engine.events_dropped()
@@ -75,6 +87,31 @@ impl AvrcpTarget {
     /// Starts accepting inbound AVCTP channels.
     pub fn listen(&mut self, now: Instant) -> Result<(), Error> {
         self.engine.listen(now)
+    }
+
+    /// Answers a BIP Image Pull request with the next body chunk.
+    ///
+    /// `length` is the complete object length; `data` is this chunk. Set
+    /// `end_of_body` on the final chunk. The application owns the image bytes.
+    pub fn respond_cover_art(
+        &mut self,
+        now: Instant,
+        kind: CoverArtKind,
+        length: u32,
+        data: &[u8],
+        end_of_body: bool,
+    ) -> Result<(), Error> {
+        self.engine
+            .respond_cover_art(now, kind, length, data, end_of_body)
+    }
+
+    /// Answers a BIP Image Pull request with an error.
+    pub fn respond_cover_art_error(
+        &mut self,
+        now: Instant,
+        code: ResponseCode,
+    ) -> Result<(), Error> {
+        self.engine.respond_cover_art_error(now, code)
     }
 
     /// Closes the AVRCP channels.

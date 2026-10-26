@@ -132,6 +132,9 @@ pub enum PeerScenario {
     /// The peer runs an AVRCP control session in the role selected by
     /// [`PeerRole`].
     AvrcpSession,
+    /// The peer runs an AVRCP 1.6 cover-art session in the role selected by
+    /// [`PeerRole`]: a target serves images, or a controller fetches them.
+    AvrcpCoverArt,
 }
 
 impl PeerScenario {
@@ -153,6 +156,7 @@ impl PeerScenario {
             Self::HspSession => "hsp-session",
             Self::HfpSession => "hfp-session",
             Self::AvrcpSession => "avrcp-session",
+            Self::AvrcpCoverArt => "avrcp-cover-art",
         }
     }
 }

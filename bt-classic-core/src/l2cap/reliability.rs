@@ -826,12 +826,16 @@ fn decide(
             }
         }
         Control::I { sar, tx_seq, .. } => {
+            // A sender may use a smaller MPS than the one we advertised; only
+            // the upper bound is enforceable here. Zephyr, for example, caps
+            // its transmit MPS at `CONFIG_BT_L2CAP_MPS` (48 by default) even
+            // when the peer advertises a full-MTU MPS, so requiring an exact
+            // match would discard every segmented SDU it sends.
             let shape_valid = pdu.info_len <= usize::from(local_mps)
                 && match sar {
                     Sar::Complete => true,
-                    Sar::Start => local_mps >= 2 && pdu.info_len == usize::from(local_mps),
-                    Sar::Continue => pdu.info_len == usize::from(local_mps),
-                    Sar::End => pdu.info_len > 0,
+                    Sar::Start => pdu.info_len >= 2,
+                    Sar::Continue | Sar::End => pdu.info_len > 0,
                 };
 
             let offset = distance(rx_expected, tx_seq);
@@ -1139,5 +1143,76 @@ mod tests {
         assert_eq!(distance(63, 0), 1);
         assert_eq!(distance(0, 63), 63);
         assert_eq!(distance(10, 10), 0);
+    }
+
+    fn i_frame(sar: Sar, tx_seq: u8) -> Control {
+        Control::I {
+            sar,
+            req_seq: 0,
+            tx_seq,
+            final_bit: false,
+        }
+    }
+
+    /// Feeds one complete ERTM PDU into the reliability receive path.
+    fn receive(
+        channel: &mut ErtmChannel,
+        sdu: &mut Vec<u8, 1024>,
+        control: Control,
+        info: &[u8],
+        fcs: bool,
+    ) -> ErtmRxResult {
+        let fcs_len = if fcs { 2 } else { 0 };
+        let info_len = info.len();
+        let length = (info_len + fcs_len) as u16;
+        let header = [length.to_le_bytes()[0], length.to_le_bytes()[1], 0x40, 0x00];
+        channel.begin_pdu(&header, info_len, fcs_len);
+
+        let raw = control.encode().unwrap().to_le_bytes();
+        let mut bytes = Vec::<u8, 700>::new();
+        bytes.extend_from_slice(&raw).unwrap();
+        bytes.extend_from_slice(info).unwrap();
+        if fcs {
+            let mut crc = ertm::compute_fcs(&header);
+            for byte in &bytes {
+                crc = ertm::update_fcs(crc, *byte);
+            }
+            bytes.extend_from_slice(&crc.to_le_bytes()).unwrap();
+        }
+        channel.ingest(sdu, false, 0, &bytes);
+        channel.finish_pdu(sdu, Instant::ZERO)
+    }
+
+    #[test]
+    fn receive_accepts_payloads_smaller_than_the_advertised_mps() {
+        // A peer may segment with a smaller MPS than the one we advertised.
+        // Zephyr caps its transmit MPS at CONFIG_BT_L2CAP_MPS, so a peer with a
+        // 672-octet announced MPS still sends 48-octet Start/Continue frames.
+        let local = ErtmParams::new();
+        assert_eq!(local.mps, 672);
+        let remote = ErtmParams::new();
+        let mut channel = ErtmChannel::new(&local, &remote);
+        let mut sdu = Vec::<u8, 1024>::new();
+        let payload = [0x5au8; 12];
+
+        let mut start = Vec::<u8, 16>::new();
+        start
+            .extend_from_slice(&(payload.len() as u16).to_le_bytes())
+            .unwrap();
+        start.extend_from_slice(&payload[..8]).unwrap();
+        let result = receive(&mut channel, &mut sdu, i_frame(Sar::Start, 0), &start, true);
+        assert!(!result.data);
+        assert_eq!(channel.counters().sequence_errors, 0);
+
+        let result = receive(
+            &mut channel,
+            &mut sdu,
+            i_frame(Sar::End, 1),
+            &payload[8..],
+            true,
+        );
+        assert!(result.data);
+        assert_eq!(&sdu[..], &payload[..]);
+        assert_eq!(channel.counters().sequence_errors, 0);
     }
 }

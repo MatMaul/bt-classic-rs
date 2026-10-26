@@ -24,7 +24,7 @@ import os
 import sys
 import time
 
-from bumble import a2dp, avctp, avc, avdtp, avrcp, core, hci, hfp, rfcomm, sdp
+from bumble import a2dp, avctp, avc, avdtp, avrcp, core, hci, hfp, l2cap, rfcomm, sdp
 from bumble.a2dp import (
     A2DP_SBC_CODEC_TYPE,
     SbcMediaCodecInformation,
@@ -393,14 +393,17 @@ def avrcp_sdp_records(role: str):
         features = (
             avrcp.TargetFeatures.CATEGORY_1
             | avrcp.TargetFeatures.PLAYER_APPLICATION_SETTINGS
+            | avrcp.TargetFeatures.SUPPORTS_COVER_ART
         )
-        return {
+        records = {
             handle: avrcp.TargetServiceSdpRecord(
                 handle,
-                avrcp_version=(1, 5),
+                avrcp_version=(1, 6),
                 supported_features=features,
             ).to_service_attributes()
         }
+        records[BIP_HANDLE] = bip_sdp_record()
+        return records
     return {
         handle: avrcp.ControllerServiceSdpRecord(
             handle,
@@ -1560,6 +1563,214 @@ def run_hfp(peer_device: Device, args, result: Result):
     return state, task
 
 
+BIP_PSM = 0x1001
+BIP_HANDLE = 0x00010006
+BIP_COVER_ART_HANDLE = "1234567"
+BIP_PROPERTIES = (
+    b'<?xml version="1.0" encoding="UTF-8"?>\n'
+    b'<image-properties version="1.0">\n'
+    b'<handle>1234567</handle>\n'
+    b'<name>cover.jpg</name>\n'
+    b'<format>JPEG</format>\n'
+    b'<size>400</size>\n'
+    b'<width>300</width>\n'
+    b'<height>300</height>\n'
+    b'<bits-per-pixel>24</bits-per-pixel>\n'
+    b'<encoding>JPEG</encoding>\n'
+    b'</image-properties>'
+)
+BIP_IMAGE = bytes((index % 251) for index in range(400))
+BIP_THUMBNAIL = b'\xff\xd8linked-thumbnail\xff\xd9'
+
+OBEX_CONNECT = 0x00
+OBEX_DISCONNECT = 0x01
+OBEX_PUT = 0x02
+OBEX_GET = 0x03
+OBEX_SUCCESS = 0xA0
+OBEX_NOT_IMPLEMENTED = 0xC5
+
+
+def bip_sdp_record():
+    """Builds a BIP Imaging Responder record for the cover-art PSM."""
+    l2cap_protocol = sdp.DataElement.sequence(
+        [
+            sdp.DataElement.uuid(core.BT_L2CAP_PROTOCOL_ID),
+            sdp.DataElement.unsigned_integer_16(BIP_PSM),
+        ]
+    )
+    obex_protocol = sdp.DataElement.sequence(
+        [
+            sdp.DataElement.uuid(core.BT_OBEX_PROTOCOL_ID),
+            sdp.DataElement.unsigned_integer_16(0x0100),
+        ]
+    )
+    return [
+        sdp.ServiceAttribute(
+            sdp.SDP_SERVICE_RECORD_HANDLE_ATTRIBUTE_ID,
+            sdp.DataElement.unsigned_integer_32(BIP_HANDLE),
+        ),
+        sdp.ServiceAttribute(
+            sdp.SDP_BROWSE_GROUP_LIST_ATTRIBUTE_ID,
+            sdp.DataElement.sequence(
+                [sdp.DataElement.uuid(sdp.SDP_PUBLIC_BROWSE_ROOT)]
+            ),
+        ),
+        sdp.ServiceAttribute(
+            sdp.SDP_SERVICE_CLASS_ID_LIST_ATTRIBUTE_ID,
+            sdp.DataElement.sequence(
+                [
+                    sdp.DataElement.uuid(core.BT_BASIC_IMAGING_PROFILE_SERVICE),
+                    sdp.DataElement.uuid(core.BT_IMAGING_RESPONDER_SERVICE),
+                ]
+            ),
+        ),
+        sdp.ServiceAttribute(
+            sdp.SDP_PROTOCOL_DESCRIPTOR_LIST_ATTRIBUTE_ID,
+            sdp.DataElement.sequence([l2cap_protocol, obex_protocol]),
+        ),
+        sdp.ServiceAttribute(
+            sdp.SDP_BLUETOOTH_PROFILE_DESCRIPTOR_LIST_ATTRIBUTE_ID,
+            sdp.DataElement.sequence(
+                [
+                    sdp.DataElement.sequence(
+                        [
+                            sdp.DataElement.uuid(
+                                core.BT_BASIC_IMAGING_PROFILE_SERVICE
+                            ),
+                            sdp.DataElement.unsigned_integer_16(0x0100),
+                        ]
+                    )
+                ]
+            ),
+        ),
+        sdp.ServiceAttribute(
+            0x0200, sdp.DataElement.unsigned_integer_16(BIP_PSM)
+        ),
+        sdp.ServiceAttribute(
+            0x0100, sdp.DataElement.text_string(b'Imaging Responder')
+        ),
+    ]
+
+
+def _obex_response(code, headers=b'', params=b''):
+    payload = params + headers
+    return bytes([code, (len(payload) + 3) >> 8, (len(payload) + 3) & 0xFF]) + payload
+
+
+def _obex_header(header_id, value):
+    length = len(value) + 3
+    return bytes([header_id, length >> 8, length & 0xFF]) + value
+
+
+def _obex_u32(header_id, value):
+    return bytes([header_id]) + value.to_bytes(4, 'big')
+
+
+def _obex_type(value):
+    return _obex_header(0x42, value + b'\x00')
+
+
+def _obex_unicode(header_id, value):
+    return _obex_header(header_id, value.encode('utf-16-be') + b'\x00\x00')
+
+
+def _obex_body(value, end):
+    return _obex_header(0x49 if end else 0x48, value)
+
+
+def _obex_get_header(data, index):
+    header_id = data[index]
+    index += 1
+    if header_id in (0x42, 0x48, 0x49, 0x30, 0x44, 0x45, 0x46, 0x47, 0x4A, 0x4C, 0x4D):
+        length = (data[index] << 8) | data[index + 1]
+        index += 2
+        value = data[index : index + length - 3]
+        index += length - 3
+    elif header_id in (0xCB, 0xC3):
+        value = data[index : index + 4]
+        index += 4
+    else:
+        value = data[index : index + 1]
+        index += 1
+    return header_id, value, index
+
+
+def _obex_type_value(value):
+    return value.rstrip(b'\x00')
+
+
+def _obex_unicode_value(value):
+    return value.rstrip(b'\x00').decode('utf-16-be', 'ignore')
+
+
+class BipServer:
+    """A minimal OBEX BIP Image Pull server for the cover-art PSM."""
+
+    def __init__(self, state):
+        self.state = state
+        self.channel = None
+        self.connection_id = 1
+
+    def on_connection(self, channel):
+        self.channel = channel
+        channel.sink = self.on_sdu
+
+    def on_sdu(self, sdu):
+        if len(sdu) < 3:
+            return
+        opcode = sdu[0] & 0x7F
+        length = (sdu[1] << 8) | sdu[2]
+        if length != len(sdu):
+            return
+        if opcode == OBEX_CONNECT:
+            self.state["bip_connected"] = True
+            headers = _obex_u32(0xCB, self.connection_id)
+            params = bytes([0x10, 0x00, 0x02, 0x00])
+            self.channel.write(_obex_response(OBEX_SUCCESS, headers, params))
+        elif opcode == OBEX_GET:
+            self.on_get(sdu[3:])
+        elif opcode == OBEX_DISCONNECT:
+            self.channel.write(_obex_response(OBEX_SUCCESS))
+        else:
+            self.channel.write(_obex_response(OBEX_NOT_IMPLEMENTED))
+
+    def on_get(self, data):
+        index = 0
+        object_type = None
+        image_handle = None
+        while index < len(data):
+            header_id, value, index = _obex_get_header(data, index)
+            if header_id == 0x42:
+                object_type = _obex_type_value(value)
+            elif header_id == 0x30:
+                image_handle = _obex_unicode_value(value)
+
+        if image_handle is not None and image_handle != BIP_COVER_ART_HANDLE:
+            self.channel.write(_obex_response(OBEX_NOT_IMPLEMENTED))
+            return
+
+        if object_type == b'x-bt/img-properties':
+            self.state["bip_properties"] = True
+            self.respond(b'x-bt/img-properties', BIP_PROPERTIES)
+        elif object_type == b'x-bt/img-img':
+            self.state["bip_image"] = True
+            self.respond(b'x-bt/img-img', BIP_IMAGE)
+        elif object_type == b'x-bt/img-thm':
+            self.state["bip_thumbnail"] = True
+            self.respond(b'x-bt/img-thm', BIP_THUMBNAIL)
+        else:
+            self.channel.write(_obex_response(OBEX_NOT_IMPLEMENTED))
+
+    def respond(self, object_type, body):
+        headers = (
+            _obex_u32(0xCB, self.connection_id)
+            + _obex_type(object_type)
+            + _obex_u32(0xC3, len(body))
+            + _obex_body(body, True)
+        )
+        self.channel.write(_obex_response(OBEX_SUCCESS, headers))
+
+
 def run_avrcp(peer_device: Device, args, result: Result):
     """Runs a complete AVRCP control session in the role selected by ``--role``.
 
@@ -1582,6 +1793,10 @@ def run_avrcp(peer_device: Device, args, result: Result):
         "passthrough": False,
         "notification": False,
         "notification_update": False,
+        "bip_connected": False,
+        "bip_properties": False,
+        "bip_image": False,
+        "bip_thumbnail": False,
         "done": False,
         "valid": True,
         "error": "",
@@ -1602,6 +1817,10 @@ def run_avrcp(peer_device: Device, args, result: Result):
             "passthrough",
             "notification",
             "notification_update",
+            "bip_connected",
+            "bip_properties",
+            "bip_image",
+            "bip_thumbnail",
         ):
             result.set(f"avrcp_{field}", state[field])
 
@@ -1657,6 +1876,10 @@ def run_avrcp(peer_device: Device, args, result: Result):
         protocol = avrcp.Protocol(delegate)
         delegate.protocol = protocol
         protocol.listen(peer_device)
+        bip_server = BipServer(state)
+        peer_device.create_l2cap_server(
+            l2cap.ClassicChannelSpec(psm=BIP_PSM), bip_server.on_connection
+        )
 
         def on_start() -> None:
             state["connected"] = True
@@ -2024,6 +2247,10 @@ async def async_main(args) -> int:
                 "passthrough",
                 "notification",
                 "notification_update",
+                "bip_connected",
+                "bip_properties",
+                "bip_image",
+                "bip_thumbnail",
             ):
                 result.set(f"avrcp_{field}", avrcp_state[field])
             if args.role == "avrcp-target":
@@ -2032,6 +2259,11 @@ async def async_main(args) -> int:
                     and avrcp_state["volume"]
                     and avrcp_state["passthrough"]
                     and avrcp_state["notification_update"]
+                ) or (
+                    avrcp_state["bip_connected"]
+                    and avrcp_state["bip_properties"]
+                    and avrcp_state["bip_image"]
+                    and avrcp_state["bip_thumbnail"]
                 )
             else:
                 avrcp_valid = (

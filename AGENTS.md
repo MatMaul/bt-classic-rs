@@ -116,8 +116,8 @@ Implemented:
   image-properties parsing, and BIP Imaging Responder SDP records. Simulated
   two-stack tests cover SDP discovery, direct-PSM connect, image properties,
   SRM and non-SRM chunked images, thumbnails, malformed input, security
-  gating, and teardown. AVRCP 1.6 cover-art actions/events in the AVRCP facade
-  are not wired yet.
+  gating, and teardown. The AVRCP facades embed the BIP client/server and
+  expose the cover-art actions/events.
 - AVRCP (M6.1): AVCTP over L2CAP PSMs `0x0017` and `0x001B` with transaction
   labels, single/start/continue/end packets, fragmentation, reassembly, and
   transaction timeouts; the AV/C ctype/address/opcode codec; capabilities,
@@ -130,18 +130,30 @@ Implemented:
   interop covers both roles against Bumble and BTstack. BTstack also covers
   live browsing in both directions over an encrypted ACL link and an ERTM
   browsing channel; Bumble has no browsing implementation.
+- AVRCP 1.6 cover art (M6.2): the AVRCP facades embed the `bt-classic-obex`
+  BIP Image Pull client/server on a separate OBEX L2CAP channel. The target
+  returns its `DefaultCoverArt` image handle through `GetElementAttributes`,
+  the controller discovers the BIP Imaging Responder over SDP, and both roles
+  stream image properties, images, and linked thumbnails in bounded chunks
+  without putting image bytes in AVCTP messages. Simulated two-stack tests
+  cover the handle, SRM and GET-continuation transfers, chunking, independent
+  teardown, and the feature/version bits. Live interop covers our controller
+  against Bumble's BIP server and Zephyr's BIP responder, and our target against
+  BTstack's cover-art client and Zephyr's cover-art controller. BTstack has a
+  cover-art client but no BIP responder; Zephyr has both roles. Our target
+  advertises the cover-art PSM in the AVRCP record's additional protocol
+  descriptor list. Zephyr's AVRCP/BIP servers require `BT_SECURITY_L2`, GOEP
+  selects ERTM for OBEX, and Zephyr needs `CONFIG_BT_L2CAP_FCS` to accept our FCS
+  option; Bumble's server stays on basic L2CAP.
 
 Not implemented yet:
 
-- AVRCP 1.6 cover-art facade wiring and live cover-art BIP interop (M6.2); the
-  OBEX/GOEP and BIP Image Pull transport itself is implemented in
-  `bt-classic-obex`.
 - HIDP host/device (keyboards, mice, gamepads, and other HID devices).
 - Dynamic SDP record registration (static multi-profile composition is
   implemented).
 - Remaining classic profiles: SPP, PAN/BNEP, OPP/FTP/PBAP/MAP/SYNC, DUN, SAP, and Device ID/PnP.
 
-Next work: M6.2 (cover art) and M7 (HID) can proceed in parallel.
+Next work: M7 (HID).
 
 ## Where things live
 
@@ -187,9 +199,11 @@ Profiles:
   notification values, element attributes, and status codes.
 - `bt-classic-avrcp/src/sdp.rs` — AVRCP controller/target SDP records through
   1.5 and controller-side discovery.
-- `bt-classic-avrcp/src/session.rs` — the shared control/browsing engines,
-  transaction and notification tables, and automatic target responses.
-- `bt-classic-avrcp/src/controller.rs`, `target.rs` — profile facades.
+- `bt-classic-avrcp/src/session.rs` — the shared control/browsing and
+  cover-art engines, transaction and notification tables, automatic target
+  responses, and the embedded BIP client/server routing.
+- `bt-classic-avrcp/src/controller.rs`, `target.rs` — profile facades and the
+  cover-art commands/responses.
 - `bt-classic-obex/src/header.rs` — OBEX header identifiers, parsing, writing,
   and bounded values.
 - `bt-classic-obex/src/packet.rs` — operations, response codes, and packet
@@ -219,7 +233,9 @@ Tests:
   codec fallback, underrun/overrun, security gating, and teardown.
 - `testing/bt-classic-tests/tests/stack_avrcp.rs` — two-stack AVRCP SDP discovery, both
   AVCTP channels, control commands, notifications, absolute volume, metadata,
-  browsing, passthrough, timeouts, malformed input, and teardown.
+  browsing, passthrough, timeouts, malformed input, AVRCP 1.6 cover-art
+  handles/properties/images/thumbnails, SRM and continuation paths, and
+  teardown.
 - `testing/bt-classic-tests/tests/stack_obex.rs` — two-stack BIP SDP discovery,
   direct-PSM connect, image properties, SRM and non-SRM chunked images,
   thumbnails, malformed input, security gating, and teardown.
@@ -233,9 +249,10 @@ Live interoperability (`bt-classic-interop-tests`):
 - `testing/bt-classic-interop-tests/tests/interop_bumble.rs`,
   `interop_btstack.rs`, and `interop_zephyr.rs` — live peer suites.
 - `testing/bt-classic-interop-tests/tests/support/avrcp.rs` — shared live AVRCP harness
-  and the two peer-independent role tests used by `interop_bumble.rs` and
-  `interop_btstack.rs`, including the optional ERTM browsing channel and the
-  encrypted-link setup BTstack's browsing service requires.
+  and the peer-independent role tests used by `interop_bumble.rs` and
+  `interop_btstack.rs`, including the optional ERTM browsing channel, the
+  encrypted-link setup BTstack's browsing service requires, and the Bumble
+  BIP cover-art path.
 - `testing/bt-classic-interop-tests/tests/support/hsp.rs` — shared live HSP harness and
   the two peer-independent role tests used by `interop_bumble.rs`,
   `interop_btstack.rs`, and `interop_zephyr.rs`.
@@ -334,6 +351,19 @@ BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/zephyr_peer.py" \
 - **H4 framing:** synchronous data uses indicator `0x03`, a 2-byte handle, and
   a 1-byte length. Controller-to-host packets prefix the payload with the
   received packet-status octet; host-to-controller packets do not.
+- **ERTM peer MPS:** a peer may segment with a smaller MPS than the one you
+  advertised; only the upper bound is enforceable. Validate that Start and
+  Continue payloads are at most the local MPS rather than equal to it. Zephyr
+  caps its transmit MPS at `CONFIG_BT_L2CAP_MPS` (48 by default), so a peer that
+  announced a 672-octet MPS still sends 48-octet I-frames.
+- **ERTM peer config MPS:** the MPS in a peer's Configuration Request describes
+  the largest I-frame that peer can receive. It does not have to fit our channel
+  buffer; our receive limit is adverted separately in our own MPS.
+- **ERTM FCS default:** an absent FCS option in Enhanced Retransmission mode
+  means the default 16-bit FCS. Zephyr and BTstack omit the option when they use
+  that default, so do not read absence as "no FCS". The extended-features mask
+  uses the specification bit positions: ERTM is bit 3 and FCS is bit 5
+  (`0x28`).
 - **mSBC:** it uses 15 blocks, 8 subbands, bitpool 26, 16 kHz mono, plus H2
   framing, CRC, and packet-loss concealment. `Blocks::Fifteen` is mSBC-only and
   stays out of `Blocks::ALL`; the codec is reachable through `Config::msbc()`
@@ -418,8 +448,45 @@ BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/zephyr_peer.py" \
   browsing folders. Update it (or call the `notify_*` methods) when the player
   state changes; the facade never owns application media state.
 - **AVRCP 1.6 cover art:** it is BIP Image Pull over OBEX/GOEP on a separate
-  L2CAP channel discovered through SDP, not an AVCTP PDU. Plan for OBEX
-  fragmentation/SRM, image handles, and bounded chunked image transfer.
+  L2CAP channel discovered through SDP, not an AVCTP PDU. Enable
+  `AvrcpConfig::cover_art` and publish a BIP Imaging Responder record (from
+  `bt-classic-obex`) alongside the AVRCP 1.6 target record. The target returns
+  its `TargetConfig::default_cover_art` handle for `DefaultCoverArt`; the
+  controller discovers the BIP service, then sends OBEX `GET` requests for
+  image properties, the image, and linked thumbnails. Image bytes never cross
+  AVCTP.
+- **Cover-art PSM advertisement:** an AVRCP target advertises its cover-art
+  OBEX PSM as the second entry in the record's additional protocol descriptor
+  list, after the browsing PSM. Use
+  `avrcp_target_record_with_cover_art!(features, version, psm)`; BTstack's
+  cover-art client and Zephyr's controller discover the PSM there, and a
+  standalone BIP record alone is not enough for an AVRCP controller.
+- **OBEX CONNECT and Who:** when a CONNECT request carries a `Target` header,
+  the CONNECT response must echo the same UUID in `Who`, in addition to the
+  `ConnectionId` header. Zephyr's OBEX client rejects a response without it.
+- **Zephyr cover art:** BIP selects GOEP, which opens the OBEX channel in ERTM,
+  and Zephyr's AVRCP and BIP L2CAP servers require `BT_SECURITY_L2`. Its host
+  also needs `CONFIG_BT_L2CAP_FCS` to accept our FCS option. Queue each
+  follow-up BIP `GET` from a work item: Zephyr's BIP client clears its response
+  callback only after the response handler returns, so sending from inside the
+  handler fails with `Previous operation is not completed`.
+- **OBEX server teardown:** after answering an OBEX `DISCONNECT`, the server
+  closes the L2CAP channel. Signaling PDUs are emitted before queued ACL data,
+  so the Disconnection Request can overtake the OBEX response at the peer. Do
+  not make the peer's OBEX disconnect callback the only path that tears down a
+  higher layer (AVRCP); drive that teardown explicitly as well.
+- **Cover-art event routing:** the embedded OBEX session uses the standard OBEX
+  PSM `0x1001`, but its SDP discovery and L2CAP channel share the core's SDP
+  and L2CAP events with AVCTP. `Engine::handle_core_event` routes SDP events to
+  the cover-art session while it is discovering and routes L2CAP data/closes by
+  the session's channel ID. Do not start the AVRCP and BIP SDP discoveries at
+  the same time, and do not register the OBEX PSM with an `auto_accept` policy
+  on the target side or the target will not see `L2capChannelRequest`.
+- **Cover-art buffers:** the embedded BIP client/server use 512-octet packets
+  and bodies. Advertise and honour `max_packet`, chunk larger objects with
+  `respond_cover_art`, and keep SRM state consistent: with SRM active the
+  target may stream several responses without a new `GET`, while without SRM
+  each `Continue` needs another bare `GET`.
 - **OBEX header encoding:** the two high bits of the header identifier select
   UTF-16BE (2-octet length), byte sequence (2-octet length), one-octet value,
   or four-octet value. The constants in `bt-classic-obex::header::id` are the
@@ -604,10 +671,14 @@ were removed once the work landed. In short:
 - The remaining A2DP interop items (pinned CI job, hermetic transcript replay,
   optional BlueZ peer, and A2DP parser fuzzing) are tracked under the
   interoperability milestone in `PLAN.md`.
-- M6.2 is partially landed: `bt-classic-obex` implements OBEX/GOEP and BIP
-  Image Pull with simulated two-stack coverage. The AVRCP facade does not yet
-  expose cover-art connection/request/data events, and live BIP interop has
-  not been exercised.
+- M6.2 is implemented: `bt-classic-obex` provides OBEX/GOEP and BIP Image
+  Pull, the AVRCP facades embed the client/server and expose cover-art
+  actions/events, the target returns its `DefaultCoverArt` handle, and live
+  interop covers our controller against Bumble's BIP server and Zephyr's BIP
+  responder, and our target against BTstack's cover-art client and Zephyr's
+  cover-art controller. Simulated tests cover SRM, continuation, chunking, the
+  default handle, and independent teardown. BTstack has no BIP Image Pull
+  responder.
 
 When a milestone lands, update `PLAN.md`, this file's "Current state" and
 "Known pitfalls" sections, and `README.md` if the crate list or public usage

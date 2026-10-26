@@ -234,6 +234,7 @@ def parse_args(argv):
             "hsp-session",
             "hfp-session",
             "avrcp-session",
+            "avrcp-cover-art",
         ),
         default="stream",
     )

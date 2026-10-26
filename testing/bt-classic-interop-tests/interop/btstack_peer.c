@@ -32,7 +32,9 @@
 #include "classic/avrcp_browsing_controller.h"
 #include "classic/avrcp_browsing_target.h"
 #include "classic/avrcp_controller.h"
+#include "classic/avrcp_cover_art_client.h"
 #include "classic/avrcp_target.h"
+#include "classic/obex.h"
 #include "classic/btstack_sbc_bluedroid.h"
 #include "classic/hfp_ag.h"
 #include "classic/hfp_hf.h"
@@ -72,6 +74,7 @@ typedef enum {
     PEER_SCENARIO_HSP_SESSION,
     PEER_SCENARIO_HFP_SESSION,
     PEER_SCENARIO_AVRCP_SESSION,
+    PEER_SCENARIO_AVRCP_COVER_ART,
 } peer_scenario_t;
 
 static peer_role_t role;
@@ -267,6 +270,21 @@ static bool avrcp_notification_update;
 static bool avrcp_browsing_seen;
 static bool avrcp_browsing_done;
 static bool avrcp_started;
+#ifdef ENABLE_AVRCP_COVER_ART
+static avrcp_cover_art_client_t avrcp_cover_art_client;
+static uint16_t avrcp_cover_art_cid;
+static bool avrcp_cover_art_connected;
+static bool avrcp_cover_art_properties;
+static bool avrcp_cover_art_image;
+static bool avrcp_cover_art_thumbnail;
+static uint8_t avrcp_cover_art_step;
+static uint32_t avrcp_cover_art_bytes;
+static uint32_t avrcp_cover_art_properties_len;
+static uint32_t avrcp_cover_art_image_len;
+static uint32_t avrcp_cover_art_thumbnail_len;
+static uint8_t avrcp_cover_art_properties_data[512];
+static const char avrcp_cover_art_handle[] = "1234567";
+#endif
 static uint16_t avrcp_browsing_cid;
 static uint8_t avrcp_browsing_step;
 static uint8_t avrcp_browsing_ertm_buffer[4096] __attribute__((aligned(16)));
@@ -351,6 +369,7 @@ static void write_result(void) {
             scenario == PEER_SCENARIO_HSP_SESSION ? "hsp-session" :
             scenario == PEER_SCENARIO_HFP_SESSION ? "hfp-session" :
             scenario == PEER_SCENARIO_AVRCP_SESSION ? "avrcp-session" :
+            scenario == PEER_SCENARIO_AVRCP_COVER_ART ? "avrcp-cover-art" :
             "source-abort");
     fprintf(output, "configured=%s\n", configured ? "true" : "false");
     fprintf(output, "configured_codec=%s\n", configured ? "sbc" : "");
@@ -401,29 +420,60 @@ static void write_result(void) {
         fprintf(output, "hsp_valid=%s\n",
                 (valid && hsp_slc && hsp_audio) ? "true" : "false");
     } else if (role == PEER_ROLE_AVRCP_TARGET || role == PEER_ROLE_AVRCP_CONTROLLER) {
-        bool controller = role == PEER_ROLE_AVRCP_CONTROLLER;
-        bool browsing_ok = controller ? avrcp_browsing_done : avrcp_browsing_seen;
-        bool avrcp_ok = avrcp_connected && avrcp_volume && avrcp_passthrough && browsing_ok;
-        if (controller) {
-            avrcp_ok = avrcp_ok && avrcp_capabilities && avrcp_play_status &&
-                       avrcp_metadata && avrcp_notification &&
-                       avrcp_notification_update;
+        if (scenario == PEER_SCENARIO_AVRCP_COVER_ART) {
+            bool cover_art_ok = false;
+#ifdef ENABLE_AVRCP_COVER_ART
+            cover_art_ok = avrcp_connected && avrcp_cover_art_connected &&
+                           avrcp_cover_art_properties && avrcp_cover_art_image &&
+                           avrcp_cover_art_thumbnail;
+#endif
+            fprintf(output, "avrcp_connected=%s\n", avrcp_connected ? "true" : "false");
+            fprintf(output, "avrcp_bip_connected=%s\n",
+                    avrcp_cover_art_connected ? "true" : "false");
+            fprintf(output, "avrcp_bip_properties=%s\n",
+                    avrcp_cover_art_properties ? "true" : "false");
+            fprintf(output, "avrcp_bip_image=%s\n",
+                    avrcp_cover_art_image ? "true" : "false");
+            fprintf(output, "avrcp_bip_thumbnail=%s\n",
+                    avrcp_cover_art_thumbnail ? "true" : "false");
+            fprintf(output, "avrcp_bip_properties_bytes=%" PRIu32 "\n",
+                    avrcp_cover_art_properties_len);
+            fprintf(output, "avrcp_bip_image_bytes=%" PRIu32 "\n",
+                    avrcp_cover_art_image_len);
+            fprintf(output, "avrcp_bip_thumbnail_bytes=%" PRIu32 "\n",
+                    avrcp_cover_art_thumbnail_len);
+            fprintf(output, "avrcp_valid=%s\n",
+                    (valid && cover_art_ok) ? "true" : "false");
         } else {
-            avrcp_ok = avrcp_ok && avrcp_notification_update;
+            bool controller = role == PEER_ROLE_AVRCP_CONTROLLER;
+            bool browsing_ok = controller ? avrcp_browsing_done : avrcp_browsing_seen;
+            bool avrcp_ok =
+                avrcp_connected && avrcp_volume && avrcp_passthrough && browsing_ok;
+            if (controller) {
+                avrcp_ok = avrcp_ok && avrcp_capabilities && avrcp_play_status &&
+                           avrcp_metadata && avrcp_notification &&
+                           avrcp_notification_update;
+            } else {
+                avrcp_ok = avrcp_ok && avrcp_notification_update;
+            }
+            fprintf(output, "avrcp_connected=%s\n", avrcp_connected ? "true" : "false");
+            fprintf(output, "avrcp_capabilities=%s\n",
+                    avrcp_capabilities ? "true" : "false");
+            fprintf(output, "avrcp_play_status=%s\n",
+                    avrcp_play_status ? "true" : "false");
+            fprintf(output, "avrcp_metadata=%s\n", avrcp_metadata ? "true" : "false");
+            fprintf(output, "avrcp_volume=%s\n", avrcp_volume ? "true" : "false");
+            fprintf(output, "avrcp_passthrough=%s\n",
+                    avrcp_passthrough ? "true" : "false");
+            fprintf(output, "avrcp_notification=%s\n",
+                    avrcp_notification ? "true" : "false");
+            fprintf(output, "avrcp_notification_update=%s\n",
+                    avrcp_notification_update ? "true" : "false");
+            fprintf(output, "avrcp_browsing=%s\n",
+                    browsing_ok ? "true" : "false");
+            fprintf(output, "avrcp_valid=%s\n",
+                    (valid && avrcp_ok) ? "true" : "false");
         }
-        fprintf(output, "avrcp_connected=%s\n", avrcp_connected ? "true" : "false");
-        fprintf(output, "avrcp_capabilities=%s\n", avrcp_capabilities ? "true" : "false");
-        fprintf(output, "avrcp_play_status=%s\n", avrcp_play_status ? "true" : "false");
-        fprintf(output, "avrcp_metadata=%s\n", avrcp_metadata ? "true" : "false");
-        fprintf(output, "avrcp_volume=%s\n", avrcp_volume ? "true" : "false");
-        fprintf(output, "avrcp_passthrough=%s\n", avrcp_passthrough ? "true" : "false");
-        fprintf(output, "avrcp_notification=%s\n", avrcp_notification ? "true" : "false");
-        fprintf(output, "avrcp_notification_update=%s\n",
-                avrcp_notification_update ? "true" : "false");
-        fprintf(output, "avrcp_browsing=%s\n",
-                browsing_ok ? "true" : "false");
-        fprintf(output, "avrcp_valid=%s\n",
-                (valid && avrcp_ok) ? "true" : "false");
     } else if (role == PEER_ROLE_HFP_AG || role == PEER_ROLE_HFP_HF) {
         fprintf(output, "hfp_slc=%s\n", hfp_slc ? "true" : "false");
         fprintf(output, "hfp_ring=%s\n", hfp_ring ? "true" : "false");
@@ -503,11 +553,23 @@ static void deadline_handler(btstack_timer_source_t * timer) {
         return;
     }
     if (role == PEER_ROLE_AVRCP_TARGET || role == PEER_ROLE_AVRCP_CONTROLLER) {
-        bool browsing_ok = role == PEER_ROLE_AVRCP_CONTROLLER ? avrcp_browsing_done
-                                                               : avrcp_browsing_seen;
-        if (!avrcp_connected || !avrcp_volume || !avrcp_passthrough ||
-            !browsing_ok) {
-            set_error("the AVRCP session did not complete");
+        if (scenario == PEER_SCENARIO_AVRCP_COVER_ART) {
+            bool cover_art_ok = false;
+#ifdef ENABLE_AVRCP_COVER_ART
+            cover_art_ok = avrcp_connected && avrcp_cover_art_connected &&
+                           avrcp_cover_art_properties && avrcp_cover_art_image &&
+                           avrcp_cover_art_thumbnail;
+#endif
+            if (!cover_art_ok) {
+                set_error("the AVRCP cover-art session did not complete");
+            }
+        } else {
+            bool browsing_ok = role == PEER_ROLE_AVRCP_CONTROLLER ? avrcp_browsing_done
+                                                                   : avrcp_browsing_seen;
+            if (!avrcp_connected || !avrcp_volume || !avrcp_passthrough ||
+                !browsing_ok) {
+                set_error("the AVRCP session did not complete");
+            }
         }
         finish(0);
         return;
@@ -2005,6 +2067,122 @@ static void avrcp_target_configure(void) {
     avrcp_target_set_playback_status(avrcp_cid, AVRCP_PLAYBACK_STATUS_PLAYING);
 }
 
+#ifdef ENABLE_AVRCP_COVER_ART
+static void avrcp_cover_art_start_request(void) {
+    uint8_t status = ERROR_CODE_SUCCESS;
+    avrcp_cover_art_bytes = 0;
+    switch (avrcp_cover_art_step) {
+        case 0:
+            avrcp_cover_art_properties_len = 0;
+            status = avrcp_cover_art_client_get_image_properties(
+                avrcp_cover_art_cid, avrcp_cover_art_handle);
+            break;
+        case 1:
+            avrcp_cover_art_image_len = 0;
+            status = avrcp_cover_art_client_get_image(
+                avrcp_cover_art_cid, avrcp_cover_art_handle, "image/jpeg");
+            break;
+        case 2:
+            avrcp_cover_art_thumbnail_len = 0;
+            status = avrcp_cover_art_client_get_linked_thumbnail(
+                avrcp_cover_art_cid, avrcp_cover_art_handle);
+            break;
+        default:
+            status = avrcp_cover_art_client_disconnect(avrcp_cover_art_cid);
+            break;
+    }
+    if (status != ERROR_CODE_SUCCESS) {
+        set_error("BTstack could not start a cover-art request");
+        finish(1);
+    }
+}
+
+static void avrcp_cover_art_packet_handler(uint8_t packet_type, uint16_t channel,
+                                           uint8_t * packet, uint16_t size) {
+    (void) channel;
+    if (packet_type == BIP_DATA_PACKET) {
+        if (avrcp_cover_art_step == 0) {
+            uint16_t offset = (uint16_t) avrcp_cover_art_properties_len;
+            if ((uint32_t) offset + size <= sizeof(avrcp_cover_art_properties_data)) {
+                memcpy(&avrcp_cover_art_properties_data[offset], packet, size);
+            }
+            avrcp_cover_art_properties_len += size;
+        }
+        avrcp_cover_art_bytes += size;
+        return;
+    }
+    if (packet_type != HCI_EVENT_PACKET) return;
+    if (hci_event_packet_get_type(packet) != HCI_EVENT_AVRCP_META) return;
+
+    switch (hci_event_avrcp_meta_get_subevent_code(packet)) {
+        case AVRCP_SUBEVENT_COVER_ART_CONNECTION_ESTABLISHED: {
+            uint8_t status =
+                avrcp_subevent_cover_art_connection_established_get_status(packet);
+            if (status != ERROR_CODE_SUCCESS) {
+                set_error("BTstack could not connect AVRCP cover art");
+                break;
+            }
+            avrcp_cover_art_cid =
+                avrcp_subevent_cover_art_connection_established_get_cover_art_cid(packet);
+            avrcp_cover_art_connected = true;
+            add_event("bip-connected");
+            avrcp_cover_art_step = 0;
+            avrcp_cover_art_start_request();
+            break;
+        }
+
+        case AVRCP_SUBEVENT_COVER_ART_OPERATION_COMPLETE: {
+            uint8_t status =
+                avrcp_subevent_cover_art_operation_complete_get_status(packet);
+            if (status != ERROR_CODE_SUCCESS) {
+                // The OBEX disconnect completes with OBEX_DISCONNECTED, which
+                // is not an error once all three objects were fetched.
+                if (avrcp_cover_art_step < 3) {
+                    set_error("a BTstack cover-art request failed");
+                }
+                break;
+            }
+            if (avrcp_cover_art_step >= 3) {
+                break;
+            }
+            switch (avrcp_cover_art_step) {
+                case 0:
+                    avrcp_cover_art_properties_len = avrcp_cover_art_bytes;
+                    avrcp_cover_art_properties = true;
+                    add_event("bip-properties");
+                    break;
+                case 1:
+                    avrcp_cover_art_image_len = avrcp_cover_art_bytes;
+                    avrcp_cover_art_image = true;
+                    add_event("bip-image");
+                    break;
+                case 2:
+                    avrcp_cover_art_thumbnail_len = avrcp_cover_art_bytes;
+                    avrcp_cover_art_thumbnail = true;
+                    add_event("bip-thumbnail");
+                    break;
+                default:
+                    break;
+            }
+            avrcp_cover_art_step++;
+            avrcp_cover_art_start_request();
+            break;
+        }
+
+        case AVRCP_SUBEVENT_COVER_ART_CONNECTION_RELEASED:
+            // Keep the "connected" flag sticky: the result reports that the
+            // channel was established, and teardown happens immediately after
+            // the three objects are fetched.
+            add_event("bip-disconnected");
+            avrcp_disconnect(avrcp_cid);
+            break;
+
+        default:
+            break;
+    }
+}
+#endif /* ENABLE_AVRCP_COVER_ART */
+
 static void avrcp_core_packet_handler(uint8_t packet_type, uint16_t channel,
                                       uint8_t * packet, uint16_t size) {
     (void) channel;
@@ -2025,6 +2203,19 @@ static void avrcp_core_packet_handler(uint8_t packet_type, uint16_t channel,
             add_event("connected");
             if (role == PEER_ROLE_AVRCP_TARGET) {
                 avrcp_target_configure();
+            } else if (scenario == PEER_SCENARIO_AVRCP_COVER_ART) {
+#ifdef ENABLE_AVRCP_COVER_ART
+                uint8_t status = avrcp_cover_art_client_connect(
+                    &avrcp_cover_art_client, &avrcp_cover_art_packet_handler,
+                    rust_addr, avrcp_browsing_ertm_buffer,
+                    sizeof(avrcp_browsing_ertm_buffer), &ertm_config,
+                    &avrcp_cover_art_cid);
+                if (status != ERROR_CODE_SUCCESS) {
+                    set_error("BTstack could not connect AVRCP cover art");
+                }
+#else
+                set_error("BTstack was built without AVRCP cover art");
+#endif
             } else {
                 avrcp_controller_get_supported_events(avrcp_cid);
                 avrcp_browsing_connect(
@@ -2271,6 +2462,9 @@ static void avrcp_setup(void) {
     avrcp_init();
     avrcp_controller_init();
     avrcp_target_init();
+#ifdef ENABLE_AVRCP_COVER_ART
+    avrcp_cover_art_client_init();
+#endif
     avrcp_browsing_init();
     avrcp_browsing_controller_init();
     avrcp_browsing_target_init();
@@ -2553,6 +2747,10 @@ static int parse_scenario(const char * value) {
     }
     if (strcmp(value, "avrcp-session") == 0) {
         scenario = PEER_SCENARIO_AVRCP_SESSION;
+        return 1;
+    }
+    if (strcmp(value, "avrcp-cover-art") == 0) {
+        scenario = PEER_SCENARIO_AVRCP_COVER_ART;
         return 1;
     }
     return 0;

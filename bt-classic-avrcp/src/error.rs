@@ -20,6 +20,8 @@ pub enum Error {
     Pdu(PduError),
     /// An SDP transaction failed.
     Sdp(bt_classic_core::SdpError),
+    /// The OBEX/GOEP or BIP cover-art transport failed.
+    Obex(bt_classic_obex::Error),
     /// A parameter is outside its protocol-defined range.
     InvalidParameter,
     /// A bounded queue, table, or buffer is full.
@@ -68,6 +70,12 @@ impl From<bt_classic_core::SdpError> for Error {
     }
 }
 
+impl From<bt_classic_obex::Error> for Error {
+    fn from(error: bt_classic_obex::Error) -> Self {
+        Self::Obex(error)
+    }
+}
+
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -76,6 +84,7 @@ impl fmt::Display for Error {
             Self::Avc(error) => write!(f, "avc error: {error}"),
             Self::Pdu(error) => write!(f, "avrcp pdu error: {error}"),
             Self::Sdp(error) => write!(f, "sdp error: {error:?}"),
+            Self::Obex(error) => write!(f, "cover art error: {error}"),
             Self::InvalidParameter => f.write_str("invalid parameter"),
             Self::NoResources => f.write_str("out of resources"),
             Self::WouldBlock => f.write_str("operation would block"),

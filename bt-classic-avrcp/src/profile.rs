@@ -43,6 +43,37 @@ pub enum AvrcpRole {
     Target,
 }
 
+/// The kind of image transferred over the AVRCP 1.6 cover-art channel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum CoverArtKind {
+    /// An image-properties document (`x-bt/img-properties`).
+    Properties,
+    /// A full image (`x-bt/img-img`).
+    Image,
+    /// A linked thumbnail (`x-bt/img-thm`).
+    Thumbnail,
+}
+
+impl CoverArtKind {
+    /// Returns the BIP object type.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Properties => bt_classic_obex::IMAGE_PROPERTIES_TYPE,
+            Self::Image => bt_classic_obex::IMAGE_TYPE,
+            Self::Thumbnail => bt_classic_obex::LINKED_THUMBNAIL_TYPE,
+        }
+    }
+
+    pub(crate) const fn from_object(object: bt_classic_obex::BipObjectType) -> Self {
+        match object {
+            bt_classic_obex::BipObjectType::ImageProperties => Self::Properties,
+            bt_classic_obex::BipObjectType::Image => Self::Image,
+            bt_classic_obex::BipObjectType::LinkedThumbnail => Self::Thumbnail,
+        }
+    }
+}
+
 /// The profile state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -239,6 +270,12 @@ pub struct TargetConfig {
     pub total_items: u32,
     /// Supported notification events, indexed by event identifier.
     pub supported_events: u16,
+    /// Image handle returned for `DefaultCoverArt`.
+    ///
+    /// Empty disables the attribute. AVRCP 1.6 uses a seven-character ASCII
+    /// handle; applications normally set this to the handle advertised by
+    /// their BIP Imaging Responder.
+    pub default_cover_art: &'static [u8],
 }
 
 impl TargetConfig {
@@ -254,6 +291,7 @@ impl TargetConfig {
         uid_counter: 1,
         total_items: 0,
         supported_events: 0x3ffe,
+        default_cover_art: &[],
     };
 
     /// Returns whether `event` is advertised.
@@ -264,6 +302,46 @@ impl TargetConfig {
 }
 
 impl Default for TargetConfig {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// AVRCP 1.6 cover-art transport configuration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct CoverArtConfig {
+    /// Whether the controller/target exposes BIP Image Pull cover art.
+    ///
+    /// The target must also advertise the AVRCP `COVER_ART` feature and a BIP
+    /// Imaging Responder SDP record. The controller must have the matching
+    /// `GET_IMAGE_PROPERTIES`, `GET_IMAGE`, and `GET_LINKED_THUMBNAIL` bits.
+    pub enabled: bool,
+    /// L2CAP parameters for the cover-art OBEX channel.
+    pub params: L2capChannelParams,
+    /// Maximum SDP response size used during BIP discovery.
+    pub sdp_max_bytes: u16,
+    /// Maximum OBEX packet size advertised and generated.
+    pub max_packet: u16,
+    /// Request single-response mode for cover-art transfers.
+    pub srm: bool,
+    /// Time to wait for an OBEX response.
+    pub response_timeout: Duration,
+}
+
+impl CoverArtConfig {
+    /// Cover art disabled with defaults ready for the OBEX transport.
+    pub const DEFAULT: Self = Self {
+        enabled: false,
+        params: L2capChannelParams::basic(DEFAULT_MTU),
+        sdp_max_bytes: DEFAULT_SDP_MAX_BYTES,
+        max_packet: 512,
+        srm: true,
+        response_timeout: Duration::from_secs(20),
+    };
+}
+
+impl Default for CoverArtConfig {
     fn default() -> Self {
         Self::DEFAULT
     }
@@ -288,6 +366,8 @@ pub struct AvrcpConfig {
     pub sdp_max_bytes: u16,
     /// Transaction timeout.
     pub transaction_timeout: Duration,
+    /// AVRCP 1.6 cover art over OBEX/BIP Image Pull.
+    pub cover_art: CoverArtConfig,
     /// Default target state and behaviour.
     pub target: TargetConfig,
 }
@@ -300,6 +380,7 @@ impl AvrcpConfig {
         browsing_params: L2capChannelParams::basic(DEFAULT_MTU),
         sdp_max_bytes: DEFAULT_SDP_MAX_BYTES,
         transaction_timeout: DEFAULT_TRANSACTION_TIMEOUT,
+        cover_art: CoverArtConfig::DEFAULT,
         target: TargetConfig::DEFAULT,
     };
 }
@@ -416,8 +497,73 @@ pub enum AvrcpEvent<'a> {
     Volume {
         /// ACL connection handle.
         handle: ConnHandle,
-        /// Volume, 0 through 127.
+        /// Absolute volume, 0 through 127.
         absolute: u8,
+    },
+    /// The cover-art OBEX/BIP connection is established.
+    CoverArtConnected {
+        /// ACL connection handle.
+        handle: ConnHandle,
+    },
+    /// A target received a BIP Image Pull request.
+    ///
+    /// The application answers with
+    /// [`crate::AvrcpTarget::respond_cover_art`] or
+    /// [`crate::AvrcpTarget::respond_cover_art_error`].
+    CoverArtRequest {
+        /// ACL connection handle.
+        handle: ConnHandle,
+        /// The requested object type, when recognised.
+        kind: Option<CoverArtKind>,
+        /// The requested image handle, when supplied.
+        image_handle: Option<bt_classic_obex::ImageHandle>,
+        /// Whether the peer requested single-response mode.
+        srm: bool,
+    },
+    /// A target should continue streaming the current cover-art object.
+    CoverArtContinue {
+        /// ACL connection handle.
+        handle: ConnHandle,
+        /// The object being transferred.
+        kind: CoverArtKind,
+    },
+    /// A cover-art body chunk was received.
+    CoverArtData {
+        /// ACL connection handle.
+        handle: ConnHandle,
+        /// The object being transferred.
+        kind: CoverArtKind,
+        /// Chunk bytes. Valid until the next ingress call.
+        data: &'a [u8],
+        /// Whether this chunk ended the object.
+        end: bool,
+    },
+    /// A cover-art transfer completed.
+    CoverArtComplete {
+        /// ACL connection handle.
+        handle: ConnHandle,
+        /// The object that was transferred, when known.
+        kind: Option<CoverArtKind>,
+        /// Final OBEX response code.
+        response: bt_classic_obex::ResponseCode,
+    },
+    /// A cover-art response header arrived before its body.
+    CoverArtResponse {
+        /// ACL connection handle.
+        handle: ConnHandle,
+        /// The object being transferred, when known.
+        kind: Option<CoverArtKind>,
+        /// OBEX response code.
+        response: bt_classic_obex::ResponseCode,
+        /// The `Length` header, when supplied.
+        length: Option<u32>,
+    },
+    /// The cover-art OBEX connection closed.
+    CoverArtDisconnected {
+        /// ACL connection handle.
+        handle: ConnHandle,
+        /// HCI disconnect reason or local termination status.
+        reason: Status,
     },
     /// The target returned its media attributes.
     ///

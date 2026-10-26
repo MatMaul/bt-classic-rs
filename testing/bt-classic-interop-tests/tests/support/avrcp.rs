@@ -24,13 +24,16 @@ use bt_classic_avrcp::pdu::{
 };
 use bt_classic_avrcp::{
     AvrcpAction, AvrcpConfig, AvrcpController, AvrcpEvent, AvrcpInput, AvrcpState, AvrcpStatus,
-    AvrcpTarget, MetadataConfig, NotificationEvent, PassthroughOperation, PlayStatus, TargetConfig,
-    avrcp_target_record,
+    AvrcpTarget, CoverArtConfig, CoverArtKind, CoverArtResponseCode, ImageHandle, MetadataConfig,
+    NotificationEvent, PassthroughOperation, PlayStatus, TargetConfig, avrcp_target_record,
+    avrcp_target_record_with_cover_art,
 };
 use bt_classic_core::{
     BdAddr, ChannelId, ConnHandle, DEFAULT_MTU, DefaultStack, ErtmParams, Event as CoreEvent,
-    Instant, L2capChannelParams, L2capModeMask, PsmPolicy, SdpConfig, ServiceRecord, StackConfig,
+    Instant, L2capChannelParams, L2capModeMask, OBEX_PSM, PsmPolicy, SdpConfig, ServiceRecord,
+    StackConfig,
 };
+use bt_classic_obex::bip_imaging_responder_record;
 
 use super::interop::{
     Clock, HciLink, PEER_ADDR, Peer, PeerOptions, PeerOutcome, PeerRole, PeerScenario,
@@ -47,6 +50,49 @@ pub const TARGET_FEATURES: u16 = 0x0071;
 static TARGET_RECORDS: [ServiceRecord; 1] =
     *avrcp_target_record!(TARGET_FEATURES, bt_classic_avrcp::sdp::AVRCP_VERSION_1_5);
 static TARGET_DATABASE: &[ServiceRecord] = &TARGET_RECORDS;
+
+/// The target feature mask used by the AVRCP 1.6 cover-art tests.
+pub const COVER_ART_FEATURES: u16 =
+    TARGET_FEATURES | bt_classic_avrcp::sdp::target_features::COVER_ART;
+/// The image handle served by the cover-art target.
+pub const COVER_ART_HANDLE: &str = "1234567";
+/// The image body served by the cover-art target.
+pub const COVER_ART_IMAGE_SIZE: usize = 400;
+/// The thumbnail body served by the cover-art target.
+pub const COVER_ART_THUMBNAIL: &[u8] = b"\xff\xd8linked-thumbnail\xff\xd9";
+/// Image properties served by the cover-art target.
+pub const COVER_ART_PROPERTIES: &[u8] = b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+<image-properties version=\"1.0\">\n\
+<handle>1234567</handle>\n\
+<name>cover.jpg</name>\n\
+<format>JPEG</format>\n\
+<size>400</size>\n\
+<width>300</width>\n\
+<height>300</height>\n\
+<bits-per-pixel>24</bits-per-pixel>\n\
+<encoding>JPEG</encoding>\n\
+</image-properties>";
+
+const fn cover_art_image() -> [u8; COVER_ART_IMAGE_SIZE] {
+    let mut image = [0u8; COVER_ART_IMAGE_SIZE];
+    let mut index = 0;
+    while index < image.len() {
+        image[index] = (index % 251) as u8;
+        index += 1;
+    }
+    image
+}
+
+static COVER_ART_AVRCP_RECORDS: [ServiceRecord; 1] = *avrcp_target_record_with_cover_art!(
+    COVER_ART_FEATURES,
+    bt_classic_avrcp::sdp::AVRCP_VERSION_1_6,
+    bt_classic_avrcp::sdp::COVER_ART_PSM
+);
+static COVER_ART_BIP_RECORDS: [ServiceRecord; 1] =
+    *bip_imaging_responder_record!(bt_classic_core::OBEX_PSM);
+static COVER_ART_TARGET_RECORDS: [ServiceRecord; 2] =
+    [COVER_ART_AVRCP_RECORDS[0], COVER_ART_BIP_RECORDS[0]];
+static COVER_ART_DATABASE: &[ServiceRecord] = &COVER_ART_TARGET_RECORDS;
 
 const CONNECT_TIMEOUT: StdDuration = StdDuration::from_secs(25);
 const EVENT_TIMEOUT: StdDuration = StdDuration::from_secs(25);
@@ -73,6 +119,33 @@ impl AvrcpCapabilities {
         company_ids: true,
         metadata: true,
         browsing: true,
+    };
+}
+
+/// The L2CAP transport and link security used by a cover-art session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CoverArtTransport {
+    /// Open the OBEX channel in Enhanced Retransmission Mode.
+    pub ertm: bool,
+    /// Authenticate and encrypt the ACL link before AVRCP starts.
+    pub secure: bool,
+}
+
+impl CoverArtTransport {
+    /// Basic-mode L2CAP on an unencrypted link (Bumble's BIP server).
+    pub const BASIC: Self = Self {
+        ertm: false,
+        secure: false,
+    };
+    /// ERTM on an unencrypted link (BTstack's cover-art client).
+    pub const ERTM: Self = Self {
+        ertm: true,
+        secure: false,
+    };
+    /// ERTM on an encrypted link (Zephyr's AVRCP/BIP L2CAP servers).
+    pub const SECURE_ERTM: Self = Self {
+        ertm: true,
+        secure: true,
     };
 }
 
@@ -116,6 +189,27 @@ pub enum Seen {
         uid_counter: u16,
         item_count: u32,
     },
+    CoverArtConnected,
+    CoverArtRequest {
+        kind: Option<CoverArtKind>,
+        image_handle: Option<ImageHandle>,
+    },
+    CoverArtContinue(CoverArtKind),
+    CoverArtData {
+        kind: CoverArtKind,
+        data: Vec<u8>,
+        end: bool,
+    },
+    CoverArtComplete {
+        kind: Option<CoverArtKind>,
+        response: CoverArtResponseCode,
+    },
+    CoverArtResponse {
+        kind: Option<CoverArtKind>,
+        response: CoverArtResponseCode,
+        length: Option<u32>,
+    },
+    CoverArtDisconnected,
     Disconnected,
     Error(bt_classic_avrcp::Error),
 }
@@ -162,6 +256,32 @@ fn seen(event: AvrcpEvent<'_>) -> Seen {
             uid_counter,
             item_count,
         },
+        AvrcpEvent::CoverArtConnected { .. } => Seen::CoverArtConnected,
+        AvrcpEvent::CoverArtRequest {
+            kind, image_handle, ..
+        } => Seen::CoverArtRequest { kind, image_handle },
+        AvrcpEvent::CoverArtContinue { kind, .. } => Seen::CoverArtContinue(kind),
+        AvrcpEvent::CoverArtData {
+            kind, data, end, ..
+        } => Seen::CoverArtData {
+            kind,
+            data: data.to_vec(),
+            end,
+        },
+        AvrcpEvent::CoverArtComplete { kind, response, .. } => {
+            Seen::CoverArtComplete { kind, response }
+        }
+        AvrcpEvent::CoverArtResponse {
+            kind,
+            response,
+            length,
+            ..
+        } => Seen::CoverArtResponse {
+            kind,
+            response,
+            length,
+        },
+        AvrcpEvent::CoverArtDisconnected { .. } => Seen::CoverArtDisconnected,
         AvrcpEvent::Disconnected { .. } => Seen::Disconnected,
         AvrcpEvent::SecurityRequired { .. } => {
             Seen::Error(bt_classic_avrcp::Error::InsufficientSecurity)
@@ -250,6 +370,57 @@ impl Device {
         }
     }
 
+    fn connect_cover_art(&mut self, now: Instant) -> Result<(), bt_classic_avrcp::Error> {
+        match self {
+            Self::Controller(controller) => controller.connect_cover_art(now),
+            Self::Target(_) => Err(bt_classic_avrcp::Error::UnexpectedState),
+        }
+    }
+
+    fn get_cover_art_properties(
+        &mut self,
+        now: Instant,
+        handle: ImageHandle,
+    ) -> Result<(), bt_classic_avrcp::Error> {
+        match self {
+            Self::Controller(controller) => controller.get_cover_art_properties(now, handle),
+            Self::Target(_) => Err(bt_classic_avrcp::Error::UnexpectedState),
+        }
+    }
+
+    fn get_cover_art_image(
+        &mut self,
+        now: Instant,
+        handle: ImageHandle,
+    ) -> Result<(), bt_classic_avrcp::Error> {
+        match self {
+            // Zephyr's BIP server only matches GetImage when the request
+            // carries an image descriptor; Bumble ignores its value.
+            Self::Controller(controller) => {
+                controller.get_cover_art_image(now, handle, Some(b"image/jpeg"))
+            }
+            Self::Target(_) => Err(bt_classic_avrcp::Error::UnexpectedState),
+        }
+    }
+
+    fn get_cover_art_thumbnail(
+        &mut self,
+        now: Instant,
+        handle: ImageHandle,
+    ) -> Result<(), bt_classic_avrcp::Error> {
+        match self {
+            Self::Controller(controller) => controller.get_cover_art_thumbnail(now, handle),
+            Self::Target(_) => Err(bt_classic_avrcp::Error::UnexpectedState),
+        }
+    }
+
+    fn is_cover_art_connected(&self) -> bool {
+        match self {
+            Self::Controller(controller) => controller.is_cover_art_connected(),
+            Self::Target(target) => target.is_cover_art_connected(),
+        }
+    }
+
     fn disconnect(&mut self, now: Instant) -> Result<(), bt_classic_avrcp::Error> {
         match self {
             Self::Controller(controller) => controller.disconnect(now),
@@ -279,6 +450,7 @@ pub struct AvrcpHarness {
     clock: Clock,
     device: Device,
     role: AvrcpSessionRole,
+    cover_art: bool,
     events: Vec<Seen>,
     pending_l2cap: VecDeque<(ChannelId, Vec<u8>)>,
     pending_connects: VecDeque<(ConnHandle, u16, L2capChannelParams)>,
@@ -289,6 +461,23 @@ pub struct AvrcpHarness {
 impl AvrcpHarness {
     /// Spawns a peer, brings up the HCI link, and starts the AVRCP session.
     pub fn start(role: AvrcpSessionRole, browsing: bool) -> Result<Self, String> {
+        Self::start_with(role, browsing, false, CoverArtTransport::BASIC)
+    }
+
+    /// Spawns a peer and starts an AVRCP 1.6 cover-art session.
+    pub fn start_cover_art(
+        role: AvrcpSessionRole,
+        transport: CoverArtTransport,
+    ) -> Result<Self, String> {
+        Self::start_with(role, false, true, transport)
+    }
+
+    fn start_with(
+        role: AvrcpSessionRole,
+        browsing: bool,
+        cover_art: bool,
+        cover_art_transport: CoverArtTransport,
+    ) -> Result<Self, String> {
         let peer_role = match role {
             AvrcpSessionRole::Controller => PeerRole::AvrcpTarget,
             AvrcpSessionRole::Target => PeerRole::AvrcpController,
@@ -297,14 +486,20 @@ impl AvrcpHarness {
         let clock = Clock::new();
         let options = PeerOptions {
             role: peer_role,
-            scenario: PeerScenario::AvrcpSession,
+            scenario: if cover_art {
+                PeerScenario::AvrcpCoverArt
+            } else {
+                PeerScenario::AvrcpSession
+            },
             packets: 0,
             duration: PEER_DURATION,
             wideband: false,
         };
-        // BTstack's browsing L2CAP service requires an authenticated and
-        // encrypted link. Secure browsing-enabled sessions before AVRCP starts.
-        let mut peer = if browsing {
+        // BTstack's browsing service and every Zephyr AVRCP/BIP L2CAP server
+        // require an authenticated and encrypted link. Secure those sessions
+        // before AVRCP starts.
+        let secure = browsing || cover_art_transport.secure;
+        let mut peer = if secure {
             Peer::spawn_encrypted(options)
         } else {
             Peer::spawn(options)
@@ -314,7 +509,7 @@ impl AvrcpHarness {
 
         let stream = UnixStream::connect(peer.socket_path())
             .map_err(|error| format!("connect to peer HCI socket: {error}"))?;
-        let mut link = HciLink::new(stream, DefaultStack::new(stack_config(role)))
+        let mut link = HciLink::new(stream, DefaultStack::new(stack_config(role, cover_art)))
             .map_err(|error| format!("wrap HCI socket: {error}"))?;
         link.stack.init(clock.now());
         wait_initialized(&mut link, &clock)?;
@@ -331,12 +526,34 @@ impl AvrcpHarness {
                 .register_psm(BROWSING_PSM, policy)
                 .map_err(|error| format!("register the AVCTP browsing PSM: {error:?}"))?;
         }
+        if cover_art && role == AvrcpSessionRole::Target {
+            // BTstack and Zephyr both open the cover-art OBEX channel in ERTM.
+            // Accept either mode so the target can also serve a basic-mode peer.
+            let policy = PsmPolicy::manual(DEFAULT_MTU)
+                .with_accept_modes(
+                    L2capModeMask::BASIC.union(L2capModeMask::ENHANCED_RETRANSMISSION),
+                )
+                .with_ertm(ErtmParams::new());
+            link.stack
+                .register_psm(OBEX_PSM, policy)
+                .map_err(|error| format!("register the OBEX PSM: {error:?}"))?;
+        }
 
+        let cover_art_params = if cover_art_transport.ertm {
+            L2capChannelParams::enhanced_retransmission(DEFAULT_MTU, ErtmParams::new())
+        } else {
+            L2capChannelParams::basic(DEFAULT_MTU)
+        };
         let device = match role {
             AvrcpSessionRole::Controller => Device::Controller(
                 AvrcpController::new(AvrcpConfig {
                     browsing,
                     browsing_params: browsing_params(browsing),
+                    cover_art: CoverArtConfig {
+                        enabled: cover_art,
+                        params: cover_art_params,
+                        ..CoverArtConfig::DEFAULT
+                    },
                     ..AvrcpConfig::default()
                 })
                 .map_err(|error| format!("create the AVRCP controller: {error:?}"))?,
@@ -345,7 +562,12 @@ impl AvrcpHarness {
                 AvrcpTarget::new(AvrcpConfig {
                     browsing,
                     browsing_params: browsing_params(browsing),
-                    target: target_config(),
+                    cover_art: CoverArtConfig {
+                        enabled: cover_art,
+                        params: cover_art_params,
+                        ..CoverArtConfig::DEFAULT
+                    },
+                    target: target_config(cover_art),
                     ..AvrcpConfig::default()
                 })
                 .map_err(|error| format!("create the AVRCP target: {error:?}"))?,
@@ -358,6 +580,7 @@ impl AvrcpHarness {
             clock,
             device,
             role,
+            cover_art,
             events: Vec::new(),
             pending_l2cap: VecDeque::new(),
             pending_connects: VecDeque::new(),
@@ -384,7 +607,7 @@ impl AvrcpHarness {
             .map_err(|error| format!("cannot page the peer: {error:?}"))?;
         harness.wait_for_acl_link()?;
 
-        if browsing {
+        if secure {
             harness.secure_link()?;
         }
 
@@ -686,8 +909,34 @@ impl AvrcpHarness {
             pending_disconnects,
         )?;
 
+        let is_target = matches!(device, Device::Target(_));
+        let mut cover_art_responses = Vec::new();
         while let Some(event) = device.poll_event() {
+            if is_target {
+                match &event {
+                    AvrcpEvent::CoverArtRequest {
+                        kind: Some(kind), ..
+                    } => cover_art_responses.push(*kind),
+                    AvrcpEvent::CoverArtContinue { kind, .. } => {
+                        cover_art_responses.push(*kind);
+                    }
+                    _ => {}
+                }
+            }
             events.push(seen(event));
+        }
+        if !cover_art_responses.is_empty() {
+            for kind in cover_art_responses {
+                respond_to_cover_art(device, now, kind)?;
+            }
+            apply_actions(
+                link,
+                device,
+                now,
+                pending_l2cap,
+                pending_connects,
+                pending_disconnects,
+            )?;
         }
         Ok(())
     }
@@ -814,6 +1063,47 @@ impl AvrcpHarness {
             .map_err(|error| format!("cannot disconnect AVRCP: {error:?}"))
     }
 
+    /// Connects the AVRCP 1.6 cover-art OBEX channel.
+    pub fn connect_cover_art(&mut self) -> Result<(), String> {
+        self.last_command = "connect_cover_art";
+        let now = self.clock.now();
+        self.device
+            .connect_cover_art(now)
+            .map_err(|error| format!("cannot connect cover art: {error:?}"))
+    }
+
+    /// Fetches cover-art image properties.
+    pub fn get_cover_art_properties(&mut self, handle: ImageHandle) -> Result<(), String> {
+        self.last_command = "get_cover_art_properties";
+        let now = self.clock.now();
+        self.device
+            .get_cover_art_properties(now, handle)
+            .map_err(|error| format!("cannot fetch cover-art properties: {error:?}"))
+    }
+
+    /// Fetches a cover-art image.
+    pub fn get_cover_art_image(&mut self, handle: ImageHandle) -> Result<(), String> {
+        self.last_command = "get_cover_art_image";
+        let now = self.clock.now();
+        self.device
+            .get_cover_art_image(now, handle)
+            .map_err(|error| format!("cannot fetch a cover-art image: {error:?}"))
+    }
+
+    /// Fetches a linked cover-art thumbnail.
+    pub fn get_cover_art_thumbnail(&mut self, handle: ImageHandle) -> Result<(), String> {
+        self.last_command = "get_cover_art_thumbnail";
+        let now = self.clock.now();
+        self.device
+            .get_cover_art_thumbnail(now, handle)
+            .map_err(|error| format!("cannot fetch a cover-art thumbnail: {error:?}"))
+    }
+
+    /// Returns whether the cover-art OBEX channel is open.
+    pub fn is_cover_art_connected(&self) -> bool {
+        self.device.is_cover_art_connected()
+    }
+
     // ---- Target operations ---------------------------------------------
 
     pub fn notify_volume(&mut self, volume: u8) -> Result<(), String> {
@@ -834,6 +1124,30 @@ impl AvrcpHarness {
     }
 }
 
+fn respond_to_cover_art(
+    device: &mut Device,
+    now: Instant,
+    kind: CoverArtKind,
+) -> Result<(), String> {
+    let Device::Target(target) = device else {
+        return Ok(());
+    };
+    let (length, body) = match kind {
+        CoverArtKind::Properties => (COVER_ART_PROPERTIES.len() as u32, COVER_ART_PROPERTIES),
+        CoverArtKind::Image => {
+            static IMAGE: [u8; COVER_ART_IMAGE_SIZE] = cover_art_image();
+            (COVER_ART_IMAGE_SIZE as u32, &IMAGE[..])
+        }
+        CoverArtKind::Thumbnail => (
+            COVER_ART_THUMBNAIL.len() as u32,
+            COVER_ART_THUMBNAIL as &[u8],
+        ),
+    };
+    target
+        .respond_cover_art(now, kind, length, body, true)
+        .map_err(|error| format!("cannot answer a cover-art request: {error:?}"))
+}
+
 fn browsing_params(browsing: bool) -> L2capChannelParams {
     if browsing {
         L2capChannelParams::enhanced_retransmission(DEFAULT_MTU, ErtmParams::new())
@@ -842,9 +1156,10 @@ fn browsing_params(browsing: bool) -> L2capChannelParams {
     }
 }
 
-fn stack_config(role: AvrcpSessionRole) -> StackConfig {
+fn stack_config(role: AvrcpSessionRole, cover_art: bool) -> StackConfig {
     let server = match role {
         AvrcpSessionRole::Controller => None,
+        AvrcpSessionRole::Target if cover_art => Some(COVER_ART_DATABASE),
         AvrcpSessionRole::Target => Some(TARGET_DATABASE),
     };
     StackConfig {
@@ -857,8 +1172,13 @@ fn stack_config(role: AvrcpSessionRole) -> StackConfig {
     }
 }
 
-fn target_config() -> TargetConfig {
+fn target_config(cover_art: bool) -> TargetConfig {
     TargetConfig {
+        default_cover_art: if cover_art {
+            COVER_ART_HANDLE.as_bytes()
+        } else {
+            &[]
+        },
         metadata: MetadataConfig {
             title: b"Title",
             artist: b"Artist",
@@ -1380,4 +1700,210 @@ pub fn target_serves_a_peer_controller(capabilities: AvrcpCapabilities) -> Resul
         fields.push(("avrcp_browsing", "the browsing channel"));
     }
     require_peer_fields(&outcome, &fields)
+}
+
+/// Runs our Controller through AVRCP 1.6 cover art against a peer BIP server.
+///
+/// The peer advertises an Imaging Responder record and a BIP Image Pull server
+/// on the standard OBEX PSM. Our controller discovers the service with SDP,
+/// opens the OBEX channel, and fetches image properties, an image, and a linked
+/// thumbnail. The peer also receives no AVCTP metadata or passthrough traffic
+/// beyond the connection setup, so this path exercises cover art independently.
+pub fn controller_fetches_peer_cover_art() -> Result<(), String> {
+    controller_fetches_peer_cover_art_with(CoverArtTransport::BASIC)
+}
+
+/// Runs our Controller against a peer BIP server on an encrypted ERTM OBEX
+/// channel.
+///
+/// Zephyr's `BT_BIP` transport selects Enhanced Retransmission Mode and its
+/// AVRCP L2CAP servers require `BT_SECURITY_L2`, so this variant is used for
+/// the Zephyr target.
+pub fn controller_fetches_peer_cover_art_ertm() -> Result<(), String> {
+    controller_fetches_peer_cover_art_with(CoverArtTransport::SECURE_ERTM)
+}
+
+fn controller_fetches_peer_cover_art_with(transport: CoverArtTransport) -> Result<(), String> {
+    let mut harness = AvrcpHarness::start_cover_art(AvrcpSessionRole::Controller, transport)?;
+    harness.wait_for_connected()?;
+
+    harness.connect_cover_art()?;
+    harness.wait_for_event(CONNECT_TIMEOUT, |event| {
+        matches!(event, Seen::CoverArtConnected)
+    })?;
+    if !harness.is_cover_art_connected() {
+        return Err("the cover-art channel did not stay open".into());
+    }
+
+    let handle = ImageHandle::new(COVER_ART_HANDLE)
+        .map_err(|error| format!("invalid test image handle: {error:?}"))?;
+
+    harness.get_cover_art_properties(handle)?;
+    harness.wait_for_event(EVENT_TIMEOUT, |event| {
+        matches!(
+            event,
+            Seen::CoverArtComplete {
+                kind: Some(CoverArtKind::Properties),
+                response: CoverArtResponseCode::Success,
+            }
+        )
+    })?;
+    let properties = harness
+        .events()
+        .iter()
+        .filter_map(|event| match event {
+            Seen::CoverArtData {
+                kind: CoverArtKind::Properties,
+                data,
+                ..
+            } => Some(data.iter().copied()),
+            _ => None,
+        })
+        .flatten()
+        .collect::<Vec<u8>>();
+    if !properties
+        .windows(COVER_ART_HANDLE.len())
+        .any(|window| window == COVER_ART_HANDLE.as_bytes())
+    {
+        return Err(format!(
+            "the peer's image properties did not contain the cover-art handle: {:?}",
+            String::from_utf8_lossy(&properties)
+        ));
+    }
+
+    harness.get_cover_art_image(handle)?;
+    harness.wait_for_event(EVENT_TIMEOUT, |event| {
+        matches!(
+            event,
+            Seen::CoverArtComplete {
+                kind: Some(CoverArtKind::Image),
+                response: CoverArtResponseCode::Success,
+            }
+        )
+    })?;
+    let image_len: usize = harness
+        .events()
+        .iter()
+        .filter_map(|event| match event {
+            Seen::CoverArtData {
+                kind: CoverArtKind::Image,
+                data,
+                ..
+            } => Some(data.len()),
+            _ => None,
+        })
+        .sum();
+    if image_len != COVER_ART_IMAGE_SIZE {
+        return Err(format!(
+            "the peer's cover-art image was {image_len} octets, expected {COVER_ART_IMAGE_SIZE}"
+        ));
+    }
+
+    harness.get_cover_art_thumbnail(handle)?;
+    harness.wait_for_event(EVENT_TIMEOUT, |event| {
+        matches!(
+            event,
+            Seen::CoverArtComplete {
+                kind: Some(CoverArtKind::Thumbnail),
+                response: CoverArtResponseCode::Success,
+            }
+        )
+    })?;
+
+    harness.disconnect()?;
+    harness.wait_for_event(EVENT_TIMEOUT, |event| matches!(event, Seen::Disconnected))?;
+
+    if harness.device.protocol_errors() != 0 {
+        return Err(format!(
+            "the profile reported {} protocol errors; events {:?}",
+            harness.device.protocol_errors(),
+            harness.events()
+        ));
+    }
+
+    let outcome = harness.finish()?;
+    outcome.require_success()?;
+    if !outcome.bool("avrcp_valid")? {
+        return Err(format!(
+            "the peer rejected the AVRCP cover-art session: {:?}; result: {:?}; peer log:\n{}",
+            outcome.text("error"),
+            outcome.fields,
+            outcome.log_tail
+        ));
+    }
+    for (field, description) in [
+        ("avrcp_connected", "the AVCTP connection"),
+        ("avrcp_bip_connected", "the BIP connection"),
+        ("avrcp_bip_properties", "an image-properties request"),
+        ("avrcp_bip_image", "an image request"),
+        ("avrcp_bip_thumbnail", "a linked-thumbnail request"),
+    ] {
+        if !outcome.bool(field)? {
+            return Err(format!(
+                "the peer did not observe {description} ({field}); result: {:?}; peer log:\n{}",
+                outcome.fields, outcome.log_tail
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Runs our Target against a peer AVRCP 1.6 cover-art client.
+///
+/// The peer discovers the cover-art PSM from our AVRCP target record's
+/// additional protocol descriptor list, connects the OBEX channel, and fetches
+/// image properties, an image, and a linked thumbnail. The harness answers each
+/// request with the deterministic bodies above.
+pub fn target_serves_peer_cover_art(transport: CoverArtTransport) -> Result<(), String> {
+    let mut harness = AvrcpHarness::start_cover_art(AvrcpSessionRole::Target, transport)?;
+    harness.wait_for_connected()?;
+
+    harness.wait_for_event(CONNECT_TIMEOUT, |event| {
+        matches!(event, Seen::CoverArtConnected)
+    })?;
+
+    // The server side exposes the three requests; the peer's result fields
+    // prove that it received each response body.
+    harness.wait_for_count(EVENT_TIMEOUT, 3, |event| {
+        matches!(event, Seen::CoverArtRequest { kind: Some(_), .. })
+    })?;
+
+    harness.wait_for_event(EVENT_TIMEOUT, |event| {
+        matches!(event, Seen::CoverArtDisconnected)
+    })?;
+    harness.wait_for_event(EVENT_TIMEOUT, |event| matches!(event, Seen::Disconnected))?;
+
+    if harness.device.protocol_errors() != 0 {
+        return Err(format!(
+            "the profile reported {} protocol errors; events {:?}",
+            harness.device.protocol_errors(),
+            harness.events()
+        ));
+    }
+
+    let outcome = harness.finish()?;
+    outcome.require_success()?;
+    if !outcome.bool("avrcp_valid")? {
+        return Err(format!(
+            "the peer rejected the AVRCP cover-art session: {:?}; result: {:?}; peer log:\n{}",
+            outcome.text("error"),
+            outcome.fields,
+            outcome.log_tail
+        ));
+    }
+    for (field, description) in [
+        ("avrcp_connected", "the AVCTP connection"),
+        ("avrcp_bip_connected", "the BIP connection"),
+        ("avrcp_bip_properties", "an image-properties request"),
+        ("avrcp_bip_image", "an image request"),
+        ("avrcp_bip_thumbnail", "a linked-thumbnail request"),
+    ] {
+        if !outcome.bool(field)? {
+            return Err(format!(
+                "the peer did not observe {description} ({field}); result: {:?}; peer log:\n{}",
+                outcome.fields, outcome.log_tail
+            ));
+        }
+    }
+    Ok(())
 }

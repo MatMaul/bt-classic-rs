@@ -40,8 +40,8 @@ its configuration from environment variables:
 
 | Variable | Meaning |
 |---|---|
-| `BT_ZEPHYR_ROLE` | `sink`, `source`, `rfcomm-server`, `rfcomm-client`, `hsp-ag`, `hsp-hs`, `hfp-ag`, or `hfp-hf` |
-| `BT_ZEPHYR_SCENARIO` | `stream`, `lifecycle`, `direct-connect`, `acceptor`, `signaling`, `inject`, `source-lifecycle`, `source-reconfigure`, `source-abort`, `multi-endpoint`, `rfcomm-exchange`, `hsp-session`, or `hfp-session` |
+| `BT_ZEPHYR_ROLE` | `sink`, `source`, `rfcomm-server`, `rfcomm-client`, `hsp-ag`, `hsp-hs`, `hfp-ag`, `hfp-hf`, `avrcp-target`, or `avrcp-controller` |
+| `BT_ZEPHYR_SCENARIO` | `stream`, `lifecycle`, `direct-connect`, `acceptor`, `signaling`, `inject`, `source-lifecycle`, `source-reconfigure`, `source-abort`, `multi-endpoint`, `rfcomm-exchange`, `hsp-session`, `hfp-session`, or `avrcp-cover-art` |
 | `BT_ZEPHYR_RUST_ADDRESS` | Rust-side controller address |
 | `BT_ZEPHYR_PEER_ADDRESS` | expected local controller address |
 | `BT_ZEPHYR_PACKETS` | target RTP packet count |
@@ -103,6 +103,13 @@ supervisor terminates it.
   ringing so the call and SCO setup stay deterministic. The host does not carry
   SCO payload packets in this configuration, so the peer reports the audio link
   without PCM telemetry.
+- `avrcp-target` / `avrcp-controller` with `avrcp-cover-art`: exercise
+  Zephyr's AVRCP 1.6 cover-art roles over BIP Image Pull. The target registers
+  `bt_avrcp_cover_art_tg_cb_register` and answers image-properties, image, and
+  linked-thumbnail requests. The controller discovers our target's cover-art
+  PSM, opens the OBEX channel in ERTM, and fetches the same three objects; it
+  queues each follow-up request on the system work queue because Zephyr's BIP
+  client clears its response callback only after the response handler returns.
 
 ## Internal SCO API
 
@@ -118,6 +125,12 @@ authenticates and encrypts the ACL first. The Rust tests start the peer with
 `Peer::spawn_encrypted`. For plain scenarios the supervisor removes SSP from
 both virtual controllers so other peers are not forced to pair; Zephyr still
 requires security, which is why its A2DP tests always secure the link.
+
+Zephyr's AVRCP and BIP L2CAP servers also require `BT_SECURITY_L2`, so the
+cover-art scenarios pair and encrypt before AVRCP starts. BIP selects GOEP,
+which opens the OBEX channel in Enhanced Retransmission Mode. The peer image
+also enables `CONFIG_BT_L2CAP_FCS`; without it Zephyr rejects our FCS option and
+the OBEX channel never opens.
 
 ## Pinned-upstream patches
 
