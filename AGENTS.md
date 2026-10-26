@@ -250,9 +250,9 @@ Profiles:
 - `bt-classic-embassy/examples/` — `a2dp_source` (pairing + A2DP streaming),
   `hfp_audio`, and `hsp_audio` over `bt-hci-linux`, with shared application
   glue in `examples/common/`.
-- `bt-classic-embassy/examples/common/mod.rs` — `A2dpSourceApp` security state
-  machine (SSP/legacy replies, authentication, encryption, in-memory link key)
-  plus the HFP/HSP example applications.
+- `bt-classic-embassy/examples/common/mod.rs` — the shared `LinkSecurity`
+  helper (SSP/legacy replies, authentication, encryption, in-memory link key)
+  used by the A2DP, HFP, and HSP example applications.
 - `bt-classic-sbc/src/` — SBC codec, AVDTP capability handling, and `msbc.rs`
   for HFP wideband framing and concealment.
 
@@ -518,14 +518,14 @@ BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/zephyr_peer.py" \
   awaits the transport and so never reads controller events. The runner now
   polls input at a bounded 1 ms rate in that case, which is a safety net, not a
   substitute for clearing the timer.
-- **A2DP example security:** `A2dpSourceApp` authenticates and encrypts the ACL
-  link before it calls `A2dpSource::connect`. It answers SSP with
+- **Example link security:** `LinkSecurity` authenticates and encrypts the ACL
+  link before an example starts its profile. It answers SSP with
   `NoInputNoOutput`, rejects a missing `LinkKeyRequest` with
   `PIN_OR_KEY_MISSING` so the controller falls back to SSP, and uses
-  `BT_A2DP_PIN` (default `0000`) for legacy PIN pairing. The generated link key
-  is kept in memory only for the current run. A peer bonded to BlueZ cannot
-  reuse BlueZ's link key; put it in pairing mode (or clear the old pairing)
-  before running the example.
+  `BT_A2DP_PIN`/`BT_HFP_PIN`/`BT_HSP_PIN` (default `0000`) for legacy PIN
+  pairing. The generated link key is kept in memory only for the current run. A
+  peer bonded to BlueZ cannot reuse BlueZ's link key; put it in pairing mode
+  (or clear the old pairing) before running the example.
 - **AVCTP header:** the first octet packs the transaction label in bits
   7..4, the packet type in bits 3..2, the command/response bit in bit 1, and
   the invalid-profile-identifier bit in bit 0. Single packets carry the profile
