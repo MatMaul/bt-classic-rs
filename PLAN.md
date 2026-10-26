@@ -990,7 +990,7 @@ RX:
 
 ### 7.9 ERTM (implemented)
 
-Basic mode remains the default for signaling, SDP, RFCOMM, AVCTP, and application channels. ERTM is implemented as a generic L2CAP feature in `l2cap/ertm.rs` and `l2cap/reliability.rs` and is used by A2DP media when configured.
+Basic mode remains the preferred mode for signaling, SDP, RFCOMM, AVCTP, and application channels. The configuration procedure follows a peer that requests ERTM: `L2capChannelParams::accept_modes` and `PsmPolicy::accept_modes` default to both modes, so a channel upgrades when the peer asks for it and falls back to Basic when the peer rejects ERTM. ERTM is implemented as a generic L2CAP feature in `l2cap/ertm.rs` and `l2cap/reliability.rs` and is used by A2DP media when configured.
 
 - Mode negotiation uses the Retransmission and Flow Control option (`0x04`), FCS option (`0x05`), and extended-feature advertisement.
 - The frame codec supports I-frames and S-frames (RR, RNR, REJ, SREJ), the extended control field, SAR, MPS-boundary rules, and FCS.
@@ -998,7 +998,7 @@ Basic mode remains the default for signaling, SDP, RFCOMM, AVCTP, and applicatio
 - Several channels may share a PSM; each negotiates its own mode, parameters, windows, and timers.
 - The signaling channel remains in basic mode.
 - ERTM buffers are bounded by `L2CAP_MTU`; the negotiated TX window bounds outstanding frames.
-- ERTM is not required for RFCOMM, HSP/HFP, or AVCTP.
+- ERTM is not required for RFCOMM, HSP/HFP, or AVCTP; those channels still follow a peer that requests it.
 
 ## 8. GAP
 

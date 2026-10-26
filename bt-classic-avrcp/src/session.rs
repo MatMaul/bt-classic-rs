@@ -1618,7 +1618,7 @@ impl Engine {
         let params = if psm == BROWSING_PSM {
             self.config.browsing_params
         } else {
-            L2capChannelParams::basic(DEFAULT_MTU)
+            self.config.control_params
         };
         self.push_action(ControlAction::Accept { cid, params })
     }
@@ -2623,7 +2623,7 @@ impl Engine {
         self.push_action(ControlAction::Connect {
             handle,
             psm,
-            params: L2capChannelParams::basic(DEFAULT_MTU),
+            params: self.config.control_params,
         })?;
         if let Some(browsing_psm) = browsing_psm {
             self.pending_browsing_psm = Some(browsing_psm);

@@ -11,7 +11,9 @@
 
 use heapless::Vec;
 
-use super::{ErtmParams, MIN_MTU};
+use super::{
+    ERTM_DEFAULT_MONITOR_TIMEOUT, ERTM_DEFAULT_RETRANSMISSION_TIMEOUT, ErtmParams, MIN_MTU,
+};
 use crate::error::Error;
 
 /// The signaling PDU header length.
@@ -299,7 +301,7 @@ pub(crate) fn parse_config_options(data: &[u8]) -> Result<ConfigOptions, Error> 
                         options.mode = Some(super::L2capMode::Basic);
                     }
                     Some(super::L2capMode::EnhancedRetransmission) => {
-                        let params = ErtmParams {
+                        let mut params = ErtmParams {
                             tx_window: value[1],
                             max_transmit: value[2],
                             retransmission_timeout: u16::from_le_bytes([value[3], value[4]]),
@@ -311,6 +313,16 @@ pub(crate) fn parse_config_options(data: &[u8]) -> Result<ConfigOptions, Error> 
                             // must not be read as "no FCS".
                             fcs: true,
                         };
+                        // Some stacks (CSR-based headsets, for example) leave
+                        // the timeout fields zero in their Configure Request.
+                        // Read zero as "use the default" rather than rejecting
+                        // an otherwise usable request.
+                        if params.retransmission_timeout == 0 {
+                            params.retransmission_timeout = ERTM_DEFAULT_RETRANSMISSION_TIMEOUT;
+                        }
+                        if params.monitor_timeout == 0 {
+                            params.monitor_timeout = ERTM_DEFAULT_MONITOR_TIMEOUT;
+                        }
                         if params.is_valid() {
                             options.mode = Some(super::L2capMode::EnhancedRetransmission);
                             options.ertm = Some(params);
@@ -506,6 +518,25 @@ mod tests {
         let options = parse_config_options(&ERTM_OPTION).unwrap();
         assert_eq!(options.result, config_result::SUCCESS);
         assert!(options.ertm.expect("ERTM parameters").fcs);
+    }
+
+    #[test]
+    fn config_options_default_zeroed_ertm_timeouts() {
+        // CSR-based peers leave the timeout fields zero in their Configure
+        // Request; read zero as "use the default".
+        let mut data = ERTM_OPTION;
+        data[5] = 0;
+        data[6] = 0; // retransmission timeout
+        data[7] = 0;
+        data[8] = 0; // monitor timeout
+        let options = parse_config_options(&data).unwrap();
+        assert_eq!(options.result, config_result::SUCCESS);
+        let params = options.ertm.expect("ERTM parameters");
+        assert_eq!(
+            params.retransmission_timeout,
+            ERTM_DEFAULT_RETRANSMISSION_TIMEOUT
+        );
+        assert_eq!(params.monitor_timeout, ERTM_DEFAULT_MONITOR_TIMEOUT);
     }
 
     #[test]

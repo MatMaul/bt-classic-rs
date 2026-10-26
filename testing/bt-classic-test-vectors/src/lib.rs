@@ -855,8 +855,12 @@ pub enum L2capScenario {
     AutoAcceptPsm,
     /// An ACL link with PSM `0x1001` registered for manual acceptance.
     ManualAcceptPsm,
-    /// An inbound channel in the configuration state.
+    /// An inbound channel in the configuration state whose PSM accepts Basic
+    /// mode only.
     InboundChannel,
+    /// An inbound channel in the configuration state whose PSM accepts either
+    /// L2CAP mode.
+    InboundChannelAnyMode,
     /// An inbound channel that has completed configuration.
     InboundOpen,
     /// An outbound channel waiting for a Connection Response.
@@ -870,6 +874,7 @@ impl L2capScenario {
             "auto_accept_psm" => Self::AutoAcceptPsm,
             "manual_accept_psm" => Self::ManualAcceptPsm,
             "inbound_channel" => Self::InboundChannel,
+            "inbound_channel_any_mode" => Self::InboundChannelAnyMode,
             "inbound_open" => Self::InboundOpen,
             "outbound_channel" => Self::OutboundChannel,
             _ => return None,

@@ -167,7 +167,9 @@ fn ertm_pair_negotiates_mode_and_parameters() {
 
 #[test]
 fn manual_accept_selects_ertm() {
-    let policy = PsmPolicy::manual(672).with_accept_modes(L2capModeMask::ENHANCED_RETRANSMISSION);
+    // The default manual policy accepts both modes; no extra configuration is
+    // needed to select ERTM on the accept path.
+    let policy = PsmPolicy::manual(672);
     let params = ertm_channel(8);
     let (pair, cid_a, cid_b) = establish_pair(ertm_channel(8), policy, Some(params));
     let cid_b = cid_b.expect("responder did not open the channel");
@@ -183,12 +185,103 @@ fn manual_accept_selects_ertm() {
 }
 
 #[test]
-fn ertm_is_rejected_by_a_basic_peer() {
+fn ertm_falls_back_to_basic_when_the_peer_is_basic_only() {
     let mut pair = Pair::new(1024);
-    pair.b.register_psm(PSM, PsmPolicy::accepting(672)).unwrap();
+    pair.b
+        .register_psm(
+            PSM,
+            PsmPolicy::accepting(672).with_accept_modes(L2capModeMask::BASIC),
+        )
+        .unwrap();
     let cid_a = pair
         .a
         .l2cap_connect_with_params(pair.now, pair.handle, PSM, ertm_channel(8))
+        .unwrap();
+    pair.pump();
+
+    let a = pair
+        .a
+        .l2cap_channel(cid_a)
+        .expect("initiator closed the channel instead of falling back");
+    assert_eq!(a.state, ChannelState::Open);
+    assert_eq!(a.mode, L2capMode::Basic);
+    let cid_b = pair
+        .b
+        .l2cap_channels()
+        .next()
+        .expect("responder closed the channel")
+        .local_cid;
+    assert_eq!(pair.b.l2cap_channel(cid_b).unwrap().mode, L2capMode::Basic);
+}
+
+#[test]
+fn ertm_retries_in_basic_after_a_rejection() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized(&controller, now);
+    let handle = ConnHandle::new(8).unwrap();
+    establish_link(&mut stack, &controller, now, handle, PEER_A);
+    drain(&mut stack);
+
+    let cid = stack
+        .l2cap_connect_with_params(now, handle, PSM, ertm_channel(8))
+        .unwrap();
+    let request = poll_pdu(&mut stack, &controller, now);
+    let mut data = Vec::new();
+    data.extend_from_slice(&0x0042u16.to_le_bytes());
+    data.extend_from_slice(&cid.raw().to_le_bytes());
+    data.extend_from_slice(&0u16.to_le_bytes());
+    data.extend_from_slice(&0u16.to_le_bytes());
+    let packet = l2cap_pdu(SIGNALING_CID, &signal_command(0x03, request[5], &data));
+    stack
+        .handle_acl_data(now, handle, PbFlag::Complete, &packet)
+        .unwrap();
+
+    // The first Configure Request asks for ERTM.
+    let configure = poll_pdu(&mut stack, &controller, now);
+    assert_eq!(configure[4], 0x04, "expected a Configure Request");
+    assert_eq!(configure[16], 0x04, "expected the RFC option");
+
+    let mut response = Vec::new();
+    response.extend_from_slice(&cid.raw().to_le_bytes());
+    response.extend_from_slice(&0u16.to_le_bytes());
+    response.extend_from_slice(&1u16.to_le_bytes()); // unacceptable
+    let packet = l2cap_pdu(
+        SIGNALING_CID,
+        &signal_command(0x05, configure[5], &response),
+    );
+    stack
+        .handle_acl_data(now, handle, PbFlag::Complete, &packet)
+        .unwrap();
+
+    // The rejected channel retries in Basic mode without the RFC option.
+    let retry = poll_pdu(&mut stack, &controller, now);
+    assert_eq!(retry[4], 0x04, "expected a replacement Configure Request");
+    assert_eq!(
+        &retry[12..],
+        &[0x01, 0x02, 0xa0, 0x02],
+        "expected only the MTU option in the Basic retry"
+    );
+    assert_eq!(stack.l2cap_channel(cid).unwrap().mode, L2capMode::Basic);
+}
+
+#[test]
+fn strict_ertm_is_rejected_by_a_basic_only_peer() {
+    let mut pair = Pair::new(1024);
+    pair.b
+        .register_psm(
+            PSM,
+            PsmPolicy::accepting(672).with_accept_modes(L2capModeMask::BASIC),
+        )
+        .unwrap();
+    let cid_a = pair
+        .a
+        .l2cap_connect_with_params(
+            pair.now,
+            pair.handle,
+            PSM,
+            ertm_channel(8).with_accept_modes(L2capModeMask::ENHANCED_RETRANSMISSION),
+        )
         .unwrap();
     pair.pump();
 
@@ -206,7 +299,9 @@ fn ertm_is_rejected_by_a_basic_peer() {
 }
 
 #[test]
-fn basic_is_rejected_by_an_ertm_peer() {
+fn basic_follows_an_ertm_request() {
+    // The responder prefers ERTM and the initiator asks for Basic. The
+    // initiator follows the peer's ERTM request instead of rejecting it.
     let mut pair = Pair::new(1024);
     pair.b
         .register_psm(PSM, PsmPolicy::accepting_ertm(672, ertm_params(8)))
@@ -217,11 +312,73 @@ fn basic_is_rejected_by_an_ertm_peer() {
         .unwrap();
     pair.pump();
 
-    assert!(
-        pair.a.l2cap_channel(cid_a).is_none(),
-        "initiator kept a channel after the mode mismatch"
+    let a = pair
+        .a
+        .l2cap_channel(cid_a)
+        .expect("initiator closed the channel instead of following ERTM");
+    assert_eq!(a.state, ChannelState::Open);
+    assert_eq!(a.mode, L2capMode::EnhancedRetransmission);
+    let cid_b = pair
+        .b
+        .l2cap_channels()
+        .next()
+        .expect("responder closed the channel")
+        .local_cid;
+    assert_eq!(
+        pair.b.l2cap_channel(cid_b).unwrap().mode,
+        L2capMode::EnhancedRetransmission
     );
-    assert_eq!(pair.b.l2cap_channels().count(), 0);
+}
+
+#[test]
+fn basic_channel_follows_an_ertm_request_from_the_responder() {
+    // The exchange that a CSR-based AVRCP sink triggers: the initiator asks for
+    // Basic, but the responder accepts the channel and requests ERTM for its
+    // own receive direction.
+    let mut pair = Pair::new(1024);
+    pair.b.register_psm(PSM, PsmPolicy::manual(672)).unwrap();
+    let cid_a = pair
+        .a
+        .l2cap_connect_with_params(pair.now, pair.handle, PSM, L2capChannelParams::basic(672))
+        .unwrap();
+    pair.pump();
+
+    let request = drain(&mut pair.b)
+        .into_iter()
+        .find_map(|event| match event {
+            TestEvent::Request { cid } => Some(cid),
+            _ => None,
+        })
+        .expect("application did not receive a channel request");
+    let cid_b = pair
+        .b
+        .l2cap_accept_with_params(request, ertm_channel(4))
+        .map(|()| request)
+        .expect("responder rejected the channel");
+    pair.pump();
+
+    let a = pair
+        .a
+        .l2cap_channel(cid_a)
+        .expect("initiator closed the channel instead of following ERTM");
+    assert_eq!(a.state, ChannelState::Open);
+    assert_eq!(a.mode, L2capMode::EnhancedRetransmission);
+    assert_eq!(
+        pair.b.l2cap_channel(cid_b).unwrap().mode,
+        L2capMode::EnhancedRetransmission
+    );
+
+    // ERTM data flows in both directions after the switch.
+    pair.a.l2cap_send(cid_a, &[0x33, 0x44]).unwrap();
+    pair.pump();
+    let data = drain(&mut pair.b)
+        .into_iter()
+        .find_map(|event| match event {
+            TestEvent::Data { cid, data } if cid == cid_b => Some(data),
+            _ => None,
+        })
+        .expect("responder did not receive the ERTM SDU");
+    assert_eq!(data, [0x33, 0x44]);
 }
 
 #[test]
@@ -263,7 +420,12 @@ fn default_accept_checks_the_policy_mode_set() {
 #[test]
 fn accept_parameters_must_be_allowed_by_the_policy() {
     let mut pair = Pair::new(1024);
-    pair.b.register_psm(PSM, PsmPolicy::manual(672)).unwrap();
+    pair.b
+        .register_psm(
+            PSM,
+            PsmPolicy::manual(672).with_accept_modes(L2capModeMask::BASIC),
+        )
+        .unwrap();
     let cid_a = pair
         .a
         .l2cap_connect_with_params(pair.now, pair.handle, PSM, L2capChannelParams::basic(672))
@@ -351,6 +513,75 @@ fn setup_inbound_channel(
     configure[5]
 }
 
+/// Creates one initialized stack with an inbound ERTM channel in the
+/// configuration state and returns the identifier of the stack's Configure
+/// Request.
+fn setup_inbound_ertm_channel(
+    stack: &mut DefaultStack,
+    controller: &FakeController,
+    now: Instant,
+    handle: ConnHandle,
+) -> u8 {
+    stack
+        .register_psm(PSM, PsmPolicy::accepting_ertm(672, ertm_params(8)))
+        .unwrap();
+    let connect = l2cap_pdu(
+        SIGNALING_CID,
+        &signal_command(0x02, 1, &[0x01, 0x10, 0x42, 0x00]),
+    );
+    stack
+        .handle_acl_data(now, handle, PbFlag::Complete, &connect)
+        .unwrap();
+
+    let response = poll_pdu(stack, controller, now);
+    assert_eq!(response[4], 0x03, "expected a Connection Response");
+    let configure = poll_pdu(stack, controller, now);
+    assert_eq!(configure[4], 0x04, "expected a Configure Request");
+    configure[5]
+}
+
+#[test]
+fn zeroed_ertm_timeouts_are_accepted() {
+    // Captured from a Bose speaker: an ERTM Configure Request whose
+    // retransmission and monitor timeouts are zero. Zero means "use the
+    // default"; rejecting it stalls the configuration procedure.
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized(&controller, now);
+    let handle = ConnHandle::new(1).unwrap();
+    establish_link(&mut stack, &controller, now, handle, PEER_A);
+    setup_inbound_ertm_channel(&mut stack, &controller, now, handle);
+
+    let request = l2cap_pdu(
+        SIGNALING_CID,
+        &signal_command(
+            0x04,
+            7,
+            &[
+                0x40, 0x00, 0x00, 0x00, // Destination CID and flags
+                0x01, 0x02, 0xa0, 0x02, // MTU 672
+                0x02, 0x02, 0xff, 0xff, // flush timeout
+                0x04, 0x09, 0x03, 0x05, 0x0a, 0x00, 0x00, 0x00, 0x00, 0xc0,
+                0x03, // ERTM: window 5, max transmit 10, zero timeouts, MPS 960
+                0x05, 0x01, 0x01, // 16-bit FCS
+            ],
+        ),
+    );
+    stack
+        .handle_acl_data(now, handle, PbFlag::Complete, &request)
+        .unwrap();
+
+    let response = poll_pdu(&mut stack, &controller, now);
+    assert_eq!(response[4], 0x05, "expected a Configure Response");
+    assert_eq!(&response[12..14], &[0x00, 0x00], "result Success");
+    assert!(
+        !drain(&mut stack)
+            .iter()
+            .any(|event| matches!(event, TestEvent::Closed { .. })),
+        "the channel must stay configured"
+    );
+}
+
 #[test]
 fn malformed_ertm_configuration_closes_the_channel() {
     let now = Instant::from_micros(0);
@@ -420,10 +651,17 @@ fn out_of_range_ertm_configuration_is_rejected_and_echoed() {
         ],
         "the RFC option must be echoed"
     );
-    assert_eq!(
-        drain(&mut stack),
-        vec![TestEvent::Closed {
-            cid: ChannelId::new(0x0040).unwrap()
-        }]
+    // The requester may retry with different parameters, so the channel stays
+    // in the configuration state instead of being torn down.
+    assert!(
+        !drain(&mut stack)
+            .iter()
+            .any(|event| matches!(event, TestEvent::Closed { .. })),
+        "an unacceptable option must not close the channel"
+    );
+    assert!(
+        stack
+            .l2cap_channel(ChannelId::new(0x0040).unwrap())
+            .is_some()
     );
 }

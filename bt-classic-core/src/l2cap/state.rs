@@ -258,6 +258,12 @@ struct Channel<const L2CAP_MTU: usize> {
     tx_pending: bool,
     local_cfg_sent: bool,
     local_cfg_rsp_received: bool,
+    /// Whether the local configuration was already retried in the other mode
+    /// after the peer rejected it.
+    local_cfg_retried: bool,
+    /// A response to a Configure Request that was in flight when the channel
+    /// switched modes is still expected and must be ignored.
+    cfg_stale_response_expected: bool,
     remote_cfg_received: bool,
     remote_cfg_rsp_sent: bool,
     connect_request_id: Option<u8>,
@@ -301,6 +307,8 @@ impl<const L2CAP_MTU: usize> Channel<L2CAP_MTU> {
             tx_pending: false,
             local_cfg_sent: false,
             local_cfg_rsp_received: false,
+            local_cfg_retried: false,
+            cfg_stale_response_expected: false,
             remote_cfg_received: false,
             remote_cfg_rsp_sent: false,
             connect_request_id: None,
@@ -582,7 +590,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             ChannelDirection::Outbound,
             ChannelState::WaitConnectRsp,
             params,
-            L2capModeMask::from_mode(params.mode),
+            params.accept_modes,
             Some(deadline),
         ));
 
@@ -666,6 +674,8 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             channel.state = ChannelState::Config;
             channel.local_cfg_sent = false;
             channel.local_cfg_rsp_received = false;
+            channel.local_cfg_retried = false;
+            channel.cfg_stale_response_expected = false;
             channel.remote_cfg_received = false;
             channel.remote_cfg_rsp_sent = false;
             channel.deadline = Some(now.wrapping_add(self.rtx));
@@ -2214,6 +2224,8 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         channel.state = ChannelState::Config;
         channel.local_cfg_sent = false;
         channel.local_cfg_rsp_received = false;
+        channel.local_cfg_retried = false;
+        channel.cfg_stale_response_expected = false;
         channel.remote_cfg_received = false;
         channel.remote_cfg_rsp_sent = false;
         channel.deadline = Some(now.wrapping_add(self.rtx));
@@ -2289,25 +2301,81 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 code::CONFIGURE_RESPONSE,
                 &response,
             )?;
+            if parsed.result == config_result::UNACCEPTABLE_PARAMETERS {
+                // The requester may retry with different parameters, so keep
+                // the channel in the configuration state. The configuration
+                // deadline still bounds it.
+                return Ok(());
+            }
             self.remove_channel(index, Status::INVALID_HCI_COMMAND_PARAMETERS, effects);
             self.start_next_configuration(conn_index, now);
             return Ok(());
         }
 
-        let local_mode = {
+        let (local_mode, state, direction, accept_modes) = {
             let Some(channel) = self.channels[index].as_ref() else {
                 return Ok(());
             };
-            channel.mode
+            (
+                channel.mode,
+                channel.state,
+                channel.direction,
+                channel.accept_modes,
+            )
         };
         let requested_mode = parsed.mode.unwrap_or(L2capMode::Basic);
         // The peer's MPS describes the largest I-frame payload *it* can
         // receive; it does not have to fit our channel buffer. Our own receive
         // limit is advertised separately in `local.mps`, and outbound frames
         // are additionally bounded by our MTU.
-        let mode_mismatch = requested_mode != local_mode;
 
-        if mode_mismatch {
+        if requested_mode != local_mode {
+            // Follow the peer when the requested mode is allowed. Enhanced
+            // Retransmission takes precedence over Basic, and a Basic request
+            // only overrides a connection this side initiated. A responder
+            // keeps its preferred mode, so two endpoints that prefer different
+            // modes cannot keep swapping modes on every reconfiguration.
+            let may_switch = state == ChannelState::Config
+                && accept_modes.contains(requested_mode)
+                && (requested_mode.is_ertm() || direction == ChannelDirection::Outbound);
+            if may_switch {
+                let response = configure_response_data(remote_cid, config_result::SUCCESS, &[]);
+                self.send_response(
+                    conn_index,
+                    command.identifier,
+                    code::CONFIGURE_RESPONSE,
+                    &response,
+                )?;
+                if let Some(channel) = self.channels[index].as_mut() {
+                    let mut params = channel.params;
+                    params.mode = requested_mode;
+                    if requested_mode.is_ertm() {
+                        // The flush timeout option belongs to Basic mode.
+                        params.flush_timeout = None;
+                    }
+                    channel.set_params(params);
+                    // The response to the request we sent before switching is
+                    // stale and must be ignored when it arrives.
+                    channel.cfg_stale_response_expected =
+                        channel.local_cfg_sent && !channel.local_cfg_rsp_received;
+                    channel.local_cfg_sent = false;
+                    channel.local_cfg_rsp_received = false;
+                    channel.local_cfg_retried = true;
+                    channel.remote_mtu = Some(parsed.mtu.unwrap_or(DEFAULT_MTU));
+                    channel.remote_mode = Some(requested_mode);
+                    channel.remote_ertm = if requested_mode.is_ertm() {
+                        parsed.ertm
+                    } else {
+                        None
+                    };
+                    channel.remote_cfg_received = true;
+                    channel.remote_cfg_rsp_sent = true;
+                    channel.deadline = Some(now.wrapping_add(self.rtx));
+                }
+                self.start_next_configuration(conn_index, now);
+                return Ok(());
+            }
+
             let mut echo = Vec::<u8, 11>::new();
             if let Some(rfc) = parsed.rfc_bytes {
                 let _ = echo.extend_from_slice(&rfc);
@@ -2320,8 +2388,8 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 code::CONFIGURE_RESPONSE,
                 &response,
             )?;
-            self.remove_channel(index, Status::INVALID_HCI_COMMAND_PARAMETERS, effects);
-            self.start_next_configuration(conn_index, now);
+            // The requester may retry with different parameters; do not tear
+            // the channel down. The configuration deadline still bounds it.
             return Ok(());
         }
 
@@ -2404,17 +2472,73 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             .ok_or(Error::NotFound)?
             .pending = None;
 
+        // The channel switched modes while this request was in flight; the
+        // replacement request is already queued, so ignore this response
+        // regardless of its result.
+        if self.channels[index]
+            .as_ref()
+            .is_some_and(|channel| channel.cfg_stale_response_expected)
+        {
+            if let Some(channel) = self.channels[index].as_mut() {
+                channel.cfg_stale_response_expected = false;
+            }
+            self.start_next_configuration(conn_index, now);
+            return Ok(());
+        }
+
         if result == config_result::SUCCESS {
             if let Some(channel) = self.channels[index].as_mut() {
                 channel.local_cfg_rsp_received = true;
             }
             self.try_open(index, effects);
+        } else if result == config_result::UNACCEPTABLE_PARAMETERS
+            && self.retry_configuration_in_other_mode(index, now)
+        {
+            // The peer refused our parameters. Basic mode is mandatory, so an
+            // ERTM preference can always retreat to it; the reverse switch
+            // covers a peer that only accepts Enhanced Retransmission mode.
         } else {
             self.remove_channel(index, Status::INVALID_HCI_COMMAND_PARAMETERS, effects);
         }
 
         self.start_next_configuration(conn_index, now);
         Ok(())
+    }
+
+    /// Switches a rejected channel to its other accepted mode and re-queues its
+    /// Configure Request.
+    ///
+    /// Returns whether the retry was started. A channel is retried at most
+    /// once, and only when [`L2capChannelParams::accept_modes`] contains the
+    /// other mode. The peer must not already have declared a different receive
+    /// mode: a symmetric channel could not open in a third mode.
+    fn retry_configuration_in_other_mode(&mut self, index: usize, now: Instant) -> bool {
+        let Some(channel) = self.channels[index].as_mut() else {
+            return false;
+        };
+        if channel.local_cfg_retried || channel.state != ChannelState::Config {
+            return false;
+        }
+        let other = match channel.mode {
+            L2capMode::Basic => L2capMode::EnhancedRetransmission,
+            L2capMode::EnhancedRetransmission => L2capMode::Basic,
+        };
+        if !channel.params.accept_modes.contains(other)
+            || channel.remote_mode.is_some_and(|mode| mode != other)
+        {
+            return false;
+        }
+        let mut params = channel.params;
+        params.mode = other;
+        if other.is_ertm() {
+            params.flush_timeout = None;
+        }
+        channel.set_params(params);
+        channel.local_cfg_sent = false;
+        channel.local_cfg_rsp_received = false;
+        channel.local_cfg_retried = true;
+        channel.deadline = Some(now.wrapping_add(self.rtx));
+        true
     }
 
     fn handle_disconnection_request(

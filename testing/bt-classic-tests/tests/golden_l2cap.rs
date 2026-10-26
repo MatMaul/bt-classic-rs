@@ -6,7 +6,7 @@
 
 mod support;
 
-use bt_classic_core::{ConnHandle, DefaultStack, Event, Instant, PbFlag, PsmPolicy};
+use bt_classic_core::{ConnHandle, DefaultStack, Event, Instant, L2capModeMask, PbFlag, PsmPolicy};
 use bt_classic_test_vectors::{L2capScenario, load};
 use support::{
     fake_controller::FakeController,
@@ -41,13 +41,51 @@ fn drain_l2cap_events(stack: &mut DefaultStack) -> Vec<String> {
 
 /// Creates an inbound channel in the configuration state and returns the
 /// identifier of the stack's Configure Request.
+///
+/// The PSM only accepts Basic mode so the rejection vectors stay meaningful;
+/// [`setup_inbound_channel_any_mode`] registers a policy that follows ERTM too.
 fn setup_inbound_channel(
     stack: &mut DefaultStack,
     controller: &FakeController,
     now: Instant,
     handle: ConnHandle,
 ) -> u8 {
-    stack.register_psm(PSM, PsmPolicy::accepting(672)).unwrap();
+    setup_inbound_channel_with(stack, controller, now, handle, L2capModeMask::BASIC)
+}
+
+fn setup_inbound_channel_any_mode(
+    stack: &mut DefaultStack,
+    controller: &FakeController,
+    now: Instant,
+    handle: ConnHandle,
+) -> u8 {
+    let configure_id =
+        setup_inbound_channel_with(stack, controller, now, handle, L2capModeMask::ALL);
+    // Complete this side's configuration so a replacement request can be sent
+    // as soon as the peer switches the mode.
+    let response = l2cap_pdu(
+        SIGNALING_CID,
+        &signal_command(0x05, configure_id, &[0x40, 0x00, 0x00, 0x00, 0x00, 0x00]),
+    );
+    stack
+        .handle_acl_data(now, handle, PbFlag::Complete, &response)
+        .unwrap();
+    configure_id
+}
+
+fn setup_inbound_channel_with(
+    stack: &mut DefaultStack,
+    controller: &FakeController,
+    now: Instant,
+    handle: ConnHandle,
+    accept_modes: L2capModeMask,
+) -> u8 {
+    stack
+        .register_psm(
+            PSM,
+            PsmPolicy::accepting(672).with_accept_modes(accept_modes),
+        )
+        .unwrap();
     let connect = l2cap_pdu(
         SIGNALING_CID,
         &signal_command(0x02, 1, &[0x01, 0x10, 0x42, 0x00]),
@@ -120,6 +158,9 @@ fn harness(scenario: L2capScenario) -> Harness {
         }
         L2capScenario::InboundChannel => {
             setup_inbound_channel(&mut stack, &controller, now, handle);
+        }
+        L2capScenario::InboundChannelAnyMode => {
+            setup_inbound_channel_any_mode(&mut stack, &controller, now, handle);
         }
         L2capScenario::InboundOpen => {
             setup_inbound_open(&mut stack, &controller, now, handle);

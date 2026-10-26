@@ -85,7 +85,8 @@ Implemented:
 - Local EIR construction and advertisement (`Write Extended Inquiry Response`),
   including `EirAdvertisement`, `StackConfig::eir`, and `Stack::set_eir`.
 - L2CAP basic mode and ERTM, including multi-channel-per-PSM support, FCS,
-  retransmission/reliability, and per-channel cleanup.
+  retransmission/reliability, and per-channel cleanup. Mode configuration
+  follows a peer's ERTM request and settles on Basic when the peer requires it.
 - SCO/eSCO synchronous audio: setup, accept/reject, enhanced eSCO parameters,
   voice settings, bounded per-link TX/RX buffers, and SCO packet credits.
 - SDP server/client with static records and continuation.
@@ -432,6 +433,15 @@ BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/zephyr_peer.py" \
   state uses the same union; negotiating each direction independently makes us
   omit the FCS that such a peer still expects. The extended-features mask uses
   the specification bit positions: ERTM is bit 3 and FCS is bit 5 (`0x28`).
+- **ERTM zero timeouts:** some peers (CSR-based headsets, for example) leave the
+  retransmission and monitor timeout fields zero in their Configure Request.
+  `parse_config_options` reads zero as "use the default" instead of rejecting the
+  request; rejecting it stalls the configuration procedure.
+- **Unacceptable configuration parameters:** a responder that answers
+  `Unacceptable Parameters` must keep the channel in the configuration state so
+  the requester can retry; the configuration deadline still bounds it. Removing
+  the channel makes the peer's retry arrive for an unknown CID, which it answers
+  with a Command Reject, and the two hosts ping-pong rejects forever.
 - **mSBC:** it uses 15 blocks, 8 subbands, bitpool 26, 16 kHz mono, plus H2
   framing, CRC, and packet-loss concealment. `Blocks::Fifteen` is mSBC-only and
   stays out of `Blocks::ALL`; the codec is reachable through `Config::msbc()`
@@ -541,6 +551,27 @@ BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/zephyr_peer.py" \
   identifier the payload is `PDU ID, parameter length, parameters`; responses
   start the parameters with a status octet. The browsing channel shares the
   transaction-label space with the control channel but has its own L2CAP CID.
+- **L2CAP mode negotiation:** `L2capChannelParams::mode` is the preferred mode
+  and `accept_modes` (default `L2capModeMask::ALL`) is what the channel may
+  settle on. `PsmPolicy::accept_modes` also defaults to both modes, so a service
+  follows the peer without extra configuration. After an `Unacceptable
+  Parameters` response the channel retries once in its other accepted mode
+  (`local_cfg_retried`), and a response to a request that was in flight when
+  the channel switched modes is ignored (`cfg_stale_response_expected`). A
+  second rejection closes the channel. Narrow `accept_modes` to enforce a mode.
+- **Mode switch precedence:** an ERTM Configure Request upgrades a Basic
+  channel in either role, but a Basic request only downgrades a connection this
+  side initiated (`ChannelDirection::Outbound`). A responder keeps its
+  preferred mode and answers a mismatched request with `Unacceptable
+  Parameters`. Do not make the responder downgrade on a request while the
+  initiator can upgrade, or the two sides keep swapping modes on every
+  reconfiguration.
+- **AVRCP control channel mode:** `AvrcpConfig::control_params` defaults to
+  Basic mode but accepts ERTM, so CSR-based sinks (Bose speakers, for example)
+  that request ERTM for AVCTP control are followed automatically. Narrow
+  `accept_modes` only when a mode has to be enforced. `browsing_params` uses the
+  same defaults, which covers BTstack's ERTM browsing channel without an
+  explicit override.
 - **AVRCP browsing transport:** `AvrcpConfig::browsing_params` selects the L2CAP
   parameters for the browsing channel. The default is basic mode, but BTstack's
   browsing service requires Enhanced Retransmission mode and an

@@ -117,8 +117,9 @@ impl L2capMode {
 
 /// A set of L2CAP modes.
 ///
-/// Used by [`PsmPolicy::accept_modes`] to advertise which modes a PSM accepts
-/// for inbound channels.
+/// Used by [`PsmPolicy::accept_modes`] for inbound channels and by
+/// [`L2capChannelParams::accept_modes`] for the channel's own configuration to
+/// state which modes the channel may settle on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct L2capModeMask(u8);
@@ -234,7 +235,11 @@ impl Default for ErtmParams {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct L2capChannelParams {
-    /// Requested channel mode.
+    /// Preferred channel mode.
+    ///
+    /// This is the mode this side asks for in its Configure Request. The
+    /// configuration procedure may still settle on another mode in
+    /// [`Self::accept_modes`].
     pub mode: L2capMode,
     /// Local receive MTU advertised in the configuration procedure.
     ///
@@ -245,6 +250,16 @@ pub struct L2capChannelParams {
     pub flush_timeout: Option<u16>,
     /// ERTM parameters, used when `mode` is Enhanced Retransmission.
     pub ertm: ErtmParams,
+    /// Modes the channel may settle on when the peer asks for another one.
+    ///
+    /// Defaults to both modes, so a channel follows a peer that requests
+    /// Enhanced Retransmission instead of failing the configuration. Narrow
+    /// it with [`Self::with_accept_modes`] to force the preferred mode.
+    ///
+    /// For an inbound channel, [`PsmPolicy::accept_modes`] bounds the
+    /// negotiation instead: the policy belongs to the listening service and is
+    /// validated when the channel is accepted.
+    pub accept_modes: L2capModeMask,
 }
 
 impl L2capChannelParams {
@@ -255,6 +270,7 @@ impl L2capChannelParams {
             mtu,
             flush_timeout: None,
             ertm: ErtmParams::new(),
+            accept_modes: L2capModeMask::ALL,
         }
     }
 
@@ -265,7 +281,18 @@ impl L2capChannelParams {
             mtu,
             flush_timeout: None,
             ertm,
+            accept_modes: L2capModeMask::ALL,
         }
+    }
+
+    /// Sets the modes the channel may settle on during configuration.
+    ///
+    /// The preferred [`Self::mode`] does not have to be part of `accept_modes`:
+    /// the request is still sent with it, but a peer preferring another mode is
+    /// followed instead of rejected.
+    pub const fn with_accept_modes(mut self, accept_modes: L2capModeMask) -> Self {
+        self.accept_modes = accept_modes;
+        self
     }
 
     /// Sets the flush timeout option value.
@@ -288,6 +315,7 @@ impl L2capChannelParams {
             mtu,
             flush_timeout: policy.flush_timeout,
             ertm: policy.ertm,
+            accept_modes: policy.accept_modes,
         }
     }
 }
@@ -360,13 +388,20 @@ pub struct PsmPolicy {
     pub mtu: u16,
     /// Mode used for automatically accepted inbound channels and as the default
     /// for outbound connections to this PSM.
+    ///
+    /// This is a preference, not a restriction: see [`Self::accept_modes`] for
+    /// the modes the channel may actually settle on.
     pub mode: L2capMode,
-    /// Modes that inbound channels may select.
+    /// Modes an inbound channel may settle on.
     ///
     /// An application accepting manually can choose any mode in this set with
-    /// [`crate::Stack::l2cap_accept_with_params`]. Auto-accepted channels use
-    /// [`Self::mode`], which must therefore be part of this set when
-    /// [`Self::auto_accept`] is true.
+    /// [`crate::Stack::l2cap_accept_with_params`]. Auto-accepted channels start
+    /// with [`Self::mode`]. The configuration procedure follows a peer that
+    /// requests another mode in this set.
+    ///
+    /// Defaults to [`L2capModeMask::ALL`], so a service interoperates with
+    /// peers that request either mode. Narrow it when the default mode must be
+    /// enforced.
     pub accept_modes: L2capModeMask,
     /// Flush timeout advertised for channels using this policy.
     pub flush_timeout: Option<u16>,
@@ -382,7 +417,7 @@ impl PsmPolicy {
             security: SecurityRequirements::NONE,
             mtu,
             mode: L2capMode::Basic,
-            accept_modes: L2capModeMask::BASIC,
+            accept_modes: L2capModeMask::ALL,
             flush_timeout: None,
             ertm: ErtmParams::new(),
         }
@@ -401,7 +436,7 @@ impl PsmPolicy {
         self
     }
 
-    /// Sets the modes that inbound channels may select.
+    /// Sets the modes an inbound channel may settle on.
     ///
     /// The set must be non-empty. For auto-accepted channels it must also
     /// contain the default [`Self::mode`].
@@ -416,7 +451,10 @@ impl PsmPolicy {
         self
     }
 
-    /// Sets the ERTM parameters used when an ERTM channel is selected.
+    /// Sets the ERTM parameters and prefers Enhanced Retransmission mode.
+    ///
+    /// The accepted modes are unchanged, so a peer that asks for Basic mode is
+    /// still followed unless [`Self::accept_modes`] is narrowed.
     pub const fn with_ertm(mut self, ertm: ErtmParams) -> Self {
         self.mode = L2capMode::EnhancedRetransmission;
         self.accept_modes = self
@@ -426,7 +464,7 @@ impl PsmPolicy {
         self
     }
 
-    /// Creates an auto-accept policy for Enhanced Retransmission mode.
+    /// Creates an auto-accept policy that prefers Enhanced Retransmission mode.
     pub const fn accepting_ertm(mtu: u16, ertm: ErtmParams) -> Self {
         Self::new(true, mtu).with_ertm(ertm)
     }

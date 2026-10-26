@@ -13,7 +13,10 @@ use bt_classic_avrcp::{
         PDU_GET_TOTAL_NUMBER_OF_ITEMS, PDU_SET_BROWSED_PLAYER, SCOPE_MEDIA_PLAYER,
     },
 };
-use bt_classic_core::{ChannelId, Instant, PsmPolicy, SdpConfig, ServiceRecord, StackConfig};
+use bt_classic_core::{
+    ChannelId, ChannelState, DEFAULT_MTU, ErtmParams, Instant, L2capChannelParams, L2capMode,
+    L2capModeMask, PsmPolicy, SdpConfig, ServiceRecord, StackConfig,
+};
 use bt_classic_obex::{ImageProperties, ResponseCode, bip_imaging_responder_record};
 use bt_classic_tests::support::{avrcp as shared_avrcp, pending::PendingL2cap, record::drain_core};
 use support::stack::{PEER_A, PEER_B, Pair};
@@ -189,10 +192,48 @@ struct Harness {
 
 impl Harness {
     fn new() -> Self {
-        Self::with_srm(true)
+        Self::with_options(true, L2capChannelParams::basic(DEFAULT_MTU))
     }
 
     fn with_srm(srm: bool) -> Self {
+        Self::with_options(srm, L2capChannelParams::basic(DEFAULT_MTU))
+    }
+
+    /// Creates a harness whose AVCTP control channel uses `control_params` on
+    /// both roles.
+    fn with_control_params(control_params: L2capChannelParams) -> Self {
+        Self::with_params(true, control_params, control_params)
+    }
+
+    /// Creates a harness whose controller prefers ERTM while the target only
+    /// accepts Basic mode, exercising the mode fallback.
+    fn with_control_fallback() -> Self {
+        Self::with_params(
+            true,
+            L2capChannelParams::enhanced_retransmission(DEFAULT_MTU, ErtmParams::new()),
+            L2capChannelParams::basic(DEFAULT_MTU).with_accept_modes(L2capModeMask::BASIC),
+        )
+    }
+
+    /// Creates a harness where the controller asks for Basic mode while the
+    /// target requests ERTM, mirroring a CSR-based sink.
+    fn with_control_following_ertm() -> Self {
+        Self::with_params(
+            true,
+            L2capChannelParams::basic(DEFAULT_MTU),
+            L2capChannelParams::enhanced_retransmission(DEFAULT_MTU, ErtmParams::new()),
+        )
+    }
+
+    fn with_options(srm: bool, control_params: L2capChannelParams) -> Self {
+        Self::with_params(srm, control_params, control_params)
+    }
+
+    fn with_params(
+        srm: bool,
+        controller_params: L2capChannelParams,
+        target_params: L2capChannelParams,
+    ) -> Self {
         let target_config = StackConfig {
             sdp: SdpConfig {
                 server: Some(TARGET_DATABASE),
@@ -202,8 +243,13 @@ impl Harness {
         };
 
         let mut pair = Pair::with_configs(1024, StackConfig::default(), target_config);
+        // The target accepts whichever modes its `control_params` allow; the
+        // accept path uses the facade's parameters.
         pair.b
-            .register_psm(CONTROL_PSM, PsmPolicy::manual(672))
+            .register_psm(
+                CONTROL_PSM,
+                PsmPolicy::manual(672).with_accept_modes(target_params.accept_modes),
+            )
             .unwrap();
         pair.b
             .register_psm(BROWSING_PSM, PsmPolicy::manual(672))
@@ -216,6 +262,7 @@ impl Harness {
         let now = pair.now;
         let handle = pair.handle;
         let mut controller = AvrcpController::new(AvrcpConfig {
+            control_params: controller_params,
             cover_art: CoverArtConfig {
                 enabled: true,
                 srm,
@@ -225,6 +272,7 @@ impl Harness {
         })
         .unwrap();
         let mut target = AvrcpTarget::new(AvrcpConfig {
+            control_params: target_params,
             cover_art: CoverArtConfig {
                 enabled: true,
                 srm,
@@ -451,6 +499,94 @@ fn controller_discovers_and_opens_both_channels() {
             .controller_seen
             .iter()
             .any(|event| matches!(event, Seen::BrowsingConnected))
+    );
+}
+
+#[test]
+fn control_channel_can_run_over_ertm() {
+    let mut harness = Harness::with_control_params(L2capChannelParams::enhanced_retransmission(
+        DEFAULT_MTU,
+        ErtmParams::new(),
+    ));
+
+    assert!(harness.controller.is_connected());
+    let control = harness
+        .pair
+        .a
+        .l2cap_channels()
+        .find(|channel| channel.psm == CONTROL_PSM)
+        .expect("control channel");
+    assert_eq!(control.mode, L2capMode::EnhancedRetransmission);
+    assert_eq!(control.state, ChannelState::Open);
+
+    let now = harness.pair.now;
+    harness.controller.get_play_status(now).unwrap();
+    harness.drive(64);
+    assert!(
+        harness
+            .controller_seen
+            .iter()
+            .any(|event| matches!(event, Seen::PlayStatus(PlayStatus::Playing))),
+        "no play status over ERTM: {:?}",
+        harness.controller_seen
+    );
+}
+
+#[test]
+fn control_channel_follows_an_ertm_request() {
+    let mut harness = Harness::with_control_following_ertm();
+
+    assert!(harness.controller.is_connected());
+    let control = harness
+        .pair
+        .a
+        .l2cap_channels()
+        .find(|channel| channel.psm == CONTROL_PSM)
+        .expect("control channel");
+    assert_eq!(control.mode, L2capMode::EnhancedRetransmission);
+    assert_eq!(control.state, ChannelState::Open);
+
+    let now = harness.pair.now;
+    harness.controller.get_play_status(now).unwrap();
+    harness.drive(64);
+    assert!(
+        harness
+            .controller_seen
+            .iter()
+            .any(|event| matches!(event, Seen::PlayStatus(PlayStatus::Playing))),
+        "no play status over the followed ERTM channel: {:?}",
+        harness.controller_seen
+    );
+}
+
+#[test]
+fn control_channel_falls_back_to_basic() {
+    let mut harness = Harness::with_control_fallback();
+
+    assert!(
+        harness.controller.is_connected(),
+        "controller did not fall back: {:?}",
+        harness.controller_seen
+    );
+    let control = harness
+        .pair
+        .a
+        .l2cap_channels()
+        .find(|channel| channel.psm == CONTROL_PSM)
+        .expect("control channel");
+    assert_eq!(control.mode, L2capMode::Basic);
+    assert_eq!(control.state, ChannelState::Open);
+
+    let now = harness.pair.now;
+    harness.controller.get_play_status(now).unwrap();
+    harness.drive(64);
+    assert!(
+        harness
+            .controller_seen
+            .iter()
+            .any(|event| matches!(event, Seen::PlayStatus(PlayStatus::Playing))),
+        "no play status after the fallback: {:?}",
+        harness.controller_seen
     );
 }
 

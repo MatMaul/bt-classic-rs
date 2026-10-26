@@ -56,11 +56,14 @@ pub struct SessionConfig {
     /// `None` by default: some peers reject the configuration option
     /// outright, and ERTM does not use it.
     pub media_flush_timeout: Option<u16>,
-    /// L2CAP mode used for the media transport channel.
+    /// Preferred L2CAP mode for the media transport channel.
     ///
     /// Basic mode interoperates with stacks that do not support Enhanced
     /// Retransmission and is the default, matching BlueZ and BTstack. Set this
-    /// to [`L2capMode::EnhancedRetransmission`] to use [`Self::media_ertm`].
+    /// to [`L2capMode::EnhancedRetransmission`] to ask for ERTM with
+    /// [`Self::media_ertm`]. The configuration procedure still follows a peer
+    /// that requests another mode, and retreats to Basic when the peer rejects
+    /// ERTM.
     pub media_mode: L2capMode,
     /// ERTM parameters, used when [`Self::media_mode`] is
     /// [`L2capMode::EnhancedRetransmission`].

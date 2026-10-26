@@ -355,12 +355,20 @@ pub struct AvrcpConfig {
     pub security: Option<SecurityRequirements>,
     /// Whether the optional browsing channel is opened.
     pub browsing: bool,
+    /// L2CAP parameters used for the AVCTP control channel.
+    ///
+    /// The default asks for Basic mode but accepts either mode, so a peer that
+    /// requests Enhanced Retransmission mode (CSR-based sinks such as Bose
+    /// speakers, for example) is followed and the channel settles on ERTM. Set
+    /// [`bt_classic_core::L2capChannelParams::mode`] to ERTM to ask for it
+    /// first, or narrow
+    /// [`bt_classic_core::L2capChannelParams::accept_modes`] to enforce a mode.
+    pub control_params: L2capChannelParams,
     /// L2CAP parameters used for the browsing channel.
     ///
-    /// AVCTP browsing runs over basic L2CAP, but some peers (notably
-    /// BlueKitchen BTstack) require Enhanced Retransmission mode. Set this to
-    /// [`bt_classic_core::L2capChannelParams::enhanced_retransmission`] to
-    /// interoperate with those peers.
+    /// The default asks for Basic mode and accepts either mode, which covers
+    /// peers that require Enhanced Retransmission mode (BlueKitchen BTstack,
+    /// for example) and peers that use Basic mode.
     pub browsing_params: L2capChannelParams,
     /// Maximum SDP response size.
     pub sdp_max_bytes: u16,
@@ -377,6 +385,7 @@ impl AvrcpConfig {
     pub const DEFAULT: Self = Self {
         security: None,
         browsing: true,
+        control_params: L2capChannelParams::basic(DEFAULT_MTU),
         browsing_params: L2capChannelParams::basic(DEFAULT_MTU),
         sdp_max_bytes: DEFAULT_SDP_MAX_BYTES,
         transaction_timeout: DEFAULT_TRANSACTION_TIMEOUT,
