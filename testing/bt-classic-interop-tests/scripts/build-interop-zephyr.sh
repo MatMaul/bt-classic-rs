@@ -7,8 +7,8 @@
 # out-of-tree peer application for native_sim/native/64 with the host
 # toolchain. It does not run the tests. To run them against this build:
 #
-#   BT_INTEROP_PYTHON="$PWD/.interop-venv/bin/python" \
-#   BT_INTEROP_PEER=bt-classic-interop-tests/interop/zephyr_peer.py \
+#   BT_INTEROP_PYTHON="$PWD/testing/bt-classic-interop-tests/interop/.interop-venv/bin/python" \
+#   BT_INTEROP_PEER=testing/bt-classic-interop-tests/interop/zephyr_peer.py \
 #       cargo test -p bt-classic-interop-tests --test interop_zephyr -- --ignored --test-threads=1
 #
 # No root, kernel module, /dev/vhci, emulator, or hardware is required. Zephyr
@@ -17,10 +17,12 @@
 # Environment:
 #   ZEPHYR_REPO       Upstream Zephyr repository.
 #   ZEPHYR_COMMIT     Pinned revision (default: pinned below).
-#   ZEPHYR_WORKSPACE  west workspace (default: <repo>/.zephyr-src).
-#   ZEPHYR_BUILD      Build directory (default: <repo>/.zephyr-build).
+#   ZEPHYR_WORKSPACE  west workspace
+#                     (default: testing/bt-classic-interop-tests/interop/.zephyr-src).
+#   ZEPHYR_BUILD      Build directory
+#                     (default: testing/bt-classic-interop-tests/interop/.zephyr-build).
 #   ZEPHYR_VENV       Python venv for west and Zephyr scripts
-#                     (default: <repo>/.zephyr-venv).
+#                     (default: testing/bt-classic-interop-tests/interop/.zephyr-venv).
 #   ZEPHYR_TOOLCHAIN  CMake toolchain variant (default: host).
 #   WEST              Existing west executable to use.
 #   CCACHE_DISABLE    Set to 1 to avoid ccache's home-directory cache
@@ -33,14 +35,13 @@ ZEPHYR_REPO_DEFAULT=https://github.com/zephyrproject-rtos/zephyr
 ZEPHYR_COMMIT_DEFAULT=dccb09599635bdff17633fa7e9dab014b91dce90
 
 TESTS_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-ROOT=$(CDPATH= cd -- "$TESTS_DIR/.." && pwd)
 INTEROP="$TESTS_DIR/interop"
 
 ZEPHYR_REPO="${ZEPHYR_REPO:-$ZEPHYR_REPO_DEFAULT}"
 ZEPHYR_COMMIT="${ZEPHYR_COMMIT:-$ZEPHYR_COMMIT_DEFAULT}"
-ZEPHYR_WORKSPACE="${ZEPHYR_WORKSPACE:-$ROOT/.zephyr-src}"
-ZEPHYR_BUILD="${ZEPHYR_BUILD:-$ROOT/.zephyr-build}"
-ZEPHYR_VENV="${ZEPHYR_VENV:-$ROOT/.zephyr-venv}"
+ZEPHYR_WORKSPACE="${ZEPHYR_WORKSPACE:-$INTEROP/.zephyr-src}"
+ZEPHYR_BUILD="${ZEPHYR_BUILD:-$INTEROP/.zephyr-build}"
+ZEPHYR_VENV="${ZEPHYR_VENV:-$INTEROP/.zephyr-venv}"
 ZEPHYR_TOOLCHAIN="${ZEPHYR_TOOLCHAIN:-host}"
 
 export CCACHE_DISABLE="${CCACHE_DISABLE:-1}"

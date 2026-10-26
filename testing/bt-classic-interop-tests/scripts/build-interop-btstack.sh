@@ -6,11 +6,12 @@
 # compiles a small classic-only A2DP source/sink peer. It does not run the
 # tests. To run them against this build:
 #
-#   BT_INTEROP_PYTHON=.interop-venv/bin/python \
-#   BT_INTEROP_BTSTACK_PEER=bt-classic-interop-tests/interop/btstack_peer.py \
+#   BT_INTEROP_PYTHON=testing/bt-classic-interop-tests/interop/.interop-venv/bin/python \
+#   BT_INTEROP_BTSTACK_PEER=testing/bt-classic-interop-tests/interop/btstack_peer.py \
 #       cargo test -p bt-classic-interop-tests --test interop_btstack -- --ignored --test-threads=1
 #
-# The peer binary defaults to <repo>/.btstack-build/btstack_peer. The Python
+# The peer binary defaults to
+# testing/bt-classic-interop-tests/interop/.btstack-build/btstack_peer. The Python
 # bridge reuses the Bumble virtual controllers installed by
 # install-interop-bumble.sh; BTstack itself is the peer host under test. Set
 # BT_INTEROP_BTSTACK_BINARY when running the tests to use a different path.
@@ -18,9 +19,11 @@
 # No root, hardware, or /dev/vhci is required.
 #
 # Environment:
-#   BTSTACK_REPO    BTstack checkout to use (default: <repo>/.btstack-src)
+#   BTSTACK_REPO    BTstack checkout to use
+#                   (default: testing/bt-classic-interop-tests/interop/.btstack-src)
 #   BTSTACK_COMMIT  Commit to check out when cloning (default: pinned below)
-#   BTSTACK_BUILD   Build output directory (default: <repo>/.btstack-build)
+#   BTSTACK_BUILD   Build output directory
+#                   (default: testing/bt-classic-interop-tests/interop/.btstack-build)
 #   CC              C compiler (default: cc)
 #   CFLAGS          Extra compiler flags
 
@@ -29,12 +32,11 @@ set -eu
 BTSTACK_COMMIT_DEFAULT=51e11ce3692abfe31b4ee3d66cffdeb1ae1626f2
 
 TESTS_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-ROOT=$(CDPATH= cd -- "$TESTS_DIR/.." && pwd)
 INTEROP="$TESTS_DIR/interop"
 
-BTSTACK_REPO="${BTSTACK_REPO:-$ROOT/.btstack-src}"
+BTSTACK_REPO="${BTSTACK_REPO:-$INTEROP/.btstack-src}"
 BTSTACK_COMMIT="${BTSTACK_COMMIT:-$BTSTACK_COMMIT_DEFAULT}"
-BTSTACK_BUILD="${BTSTACK_BUILD:-$ROOT/.btstack-build}"
+BTSTACK_BUILD="${BTSTACK_BUILD:-$INTEROP/.btstack-build}"
 CC="${CC:-cc}"
 
 if [ ! -d "$BTSTACK_REPO/.git" ]; then

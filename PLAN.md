@@ -43,7 +43,7 @@ Current validation:
 - `cargo build -p bt-classic-rfcomm --target riscv32imac-unknown-none-elf --no-default-features`
 - `cargo build -p bt-classic-hfp --target riscv32imac-unknown-none-elf --no-default-features`
 - `cargo build -p bt-classic-avrcp --target riscv32imac-unknown-none-elf --no-default-features`
-- Optional live interop as described in `bt-classic-interop-tests/interop/README.md`.
+- Optional live interop as described in `testing/bt-classic-interop-tests/interop/README.md`.
 
 ### 0.2 Roadmap
 
@@ -156,9 +156,10 @@ bt-classic-rs/
 ├── bt-classic-a2dp/
 ├── bt-classic-sbc/
 ├── bt-classic-rfcomm/
-├── bt-classic-tests/
-├── bt-classic-interop-tests/
-└── bt-classic-test-vectors/
+└── testing/
+    ├── bt-classic-tests/
+    ├── bt-classic-interop-tests/
+    └── bt-classic-test-vectors/
 ```
 
 Planned additions:
@@ -197,7 +198,15 @@ Root `Cargo.toml` currently has:
 
 ```toml
 [workspace]
-members = ["bt-classic-core", "bt-classic-a2dp", "bt-classic-sbc", "bt-classic-rfcomm", "bt-classic-tests", "bt-classic-interop-tests", "bt-classic-test-vectors"]
+members = [
+    "bt-classic-core",
+    "bt-classic-a2dp",
+    "bt-classic-sbc",
+    "bt-classic-rfcomm",
+    "bt-classic-hfp",
+    "bt-classic-avrcp",
+    "testing/*",
+]
 resolver = "3"
 ```
 
@@ -1550,7 +1559,7 @@ Protocol details:
      responses with continuation state. Live RFCOMM peers are still outstanding
      under the interoperability milestone; extend the peer to RFCOMM/SDP/HFP/
      AVRCP/HID/OBEX as that milestone progresses. See
-     `bt-classic-interop-tests/interop/README.md`.
+     `testing/bt-classic-interop-tests/interop/README.md`.
    - Planned: BTstack RFCOMM/HFP/HSP/AVRCP/HID scenarios and Bumble RFCOMM/HFP/AVRCP/HID scenarios where the pinned versions support them. BTstack's cover-art client can be used against our AVRCP target; our controller can use a test BIP server or a peer with cover-art support.
    - Add SCO data support to the H4 shim (`0x03` indicator) and the interop harness.
    - Assertions are semantic, not byte-identical across stacks.
@@ -1664,7 +1673,7 @@ Each milestone should be a reviewable PR (or a small series) with tests and docs
 **Status:** Planned.
 
 - Complete the remaining A2DP interoperability work: pinned CI job, hermetic transcript replay, optional BlueZ peer, and AVDTP/SBC/RTP fuzzing.
-- Extend the rootless Zephyr peer (`native_sim/native/64` plus `BT_USERCHAN` over a Unix HCI endpoint) from A2DP stream/lifecycle coverage to the reverse SDP path, source lifecycle, encryption variants, and RFCOMM/HSP/HFP/AVRCP/HID/OBEX as those land. RFCOMM, HSP, and HFP are now covered. The design and remaining phases are in `bt-classic-interop-tests/interop/ZEPHYR.md`.
+- Extend the rootless Zephyr peer (`native_sim/native/64` plus `BT_USERCHAN` over a Unix HCI endpoint) from A2DP stream/lifecycle coverage to the reverse SDP path, source lifecycle, encryption variants, and RFCOMM/HSP/HFP/AVRCP/HID/OBEX as those land. RFCOMM, HSP, and HFP are now covered. The design and remaining phases are in `testing/bt-classic-interop-tests/interop/ZEPHYR.md`.
 - Add AVRCP interop scenarios to the BTstack, Bumble, and Zephyr harnesses. RFCOMM, HSP, and HFP scenarios are now covered.
 - Add AVRCP 1.6 cover-art interop: use BTstack's cover-art client against our target and a BIP Image Pull test server for our controller.
 - Add SCO data support to the live HCI harness.

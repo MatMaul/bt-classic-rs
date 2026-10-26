@@ -1,18 +1,15 @@
 /target
 
+# Interop transient environments and checkouts
+# (see testing/bt-classic-interop-tests/)
+/testing/bt-classic-interop-tests/interop/.interop-venv/
+/testing/bt-classic-interop-tests/interop/.bumble-src/
+/testing/bt-classic-interop-tests/interop/.bumble-venv/
+/testing/bt-classic-interop-tests/interop/.btstack-src/
+/testing/bt-classic-interop-tests/interop/.btstack-build/
+/testing/bt-classic-interop-tests/interop/.zephyr-src/
+/testing/bt-classic-interop-tests/interop/.zephyr-venv/
+/testing/bt-classic-interop-tests/interop/.zephyr-build/
+
 __pycache__/
 *.py[cod]
-
-# Python interop test environment and local Bumble checkouts
-/.interop-venv/
-/.bumble-src/
-/.bumble-venv/
-
-# BTstack interop checkout and build
-/.btstack-src/
-/.btstack-build/
-
-# Zephyr interop workspace, venv, and build
-/.zephyr-src/
-/.zephyr-venv/
-/.zephyr-build/

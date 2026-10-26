@@ -1,0 +1,19 @@
+[package]
+name = "bt-classic-tests"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+
+[dev-dependencies]
+bt-classic-core = { path = "../../bt-classic-core" }
+bt-classic-a2dp = { path = "../../bt-classic-a2dp" }
+bt-classic-rfcomm = { path = "../../bt-classic-rfcomm" }
+bt-classic-hfp = { path = "../../bt-classic-hfp" }
+bt-classic-avrcp = { path = "../../bt-classic-avrcp" }
+bt-classic-sbc = { path = "../../bt-classic-sbc" }
+bt-classic-test-vectors = { path = "../bt-classic-test-vectors" }
+heapless = "0.9"
+
+[lints.rust]
+unsafe_code = "deny"

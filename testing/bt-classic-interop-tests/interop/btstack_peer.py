@@ -44,7 +44,7 @@ from peer_common import (
 def peer_binary() -> Path:
     return binary_from_env(
         "BT_INTEROP_BTSTACK_BINARY",
-        Path(__file__).resolve().parents[2] / ".btstack-build" / "btstack_peer",
+        Path(__file__).resolve().parent / ".btstack-build" / "btstack_peer",
     )
 
 
@@ -64,7 +64,7 @@ async def async_main(args) -> int:
     if not binary.exists():
         result_fields["error"] = (
             f"BTstack peer is not built at {binary}; "
-            "run bt-classic-interop-tests/scripts/build-interop-btstack.sh"
+            "run testing/bt-classic-interop-tests/scripts/build-interop-btstack.sh"
         )
         write_result(args.result, result_fields)
         return 1

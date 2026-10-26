@@ -52,7 +52,7 @@ def peer_binary(role: str) -> Path:
     )
     if override:
         return Path(override)
-    root = Path(__file__).resolve().parents[2]
+    root = Path(__file__).resolve().parent
     return binary_from_env(
         "BT_INTEROP_ZEPHYR_BINARY", root / ".zephyr-build" / "zephyr" / "zephyr.exe"
     )
@@ -153,7 +153,7 @@ async def async_main(args) -> int:
     if not binary.exists():
         result_fields["error"] = (
             f"Zephyr peer is not built at {binary}; "
-            "run bt-classic-interop-tests/scripts/build-interop-zephyr.sh"
+            "run testing/bt-classic-interop-tests/scripts/build-interop-zephyr.sh"
         )
         write_result(args.result, result_fields)
         return 1

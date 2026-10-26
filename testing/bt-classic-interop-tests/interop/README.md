@@ -7,7 +7,7 @@ need external toolchains and only run on Unix.
 ## Shared test suite
 
 The peer-independent test bodies live in
-`bt-classic-interop-tests/tests/support/interop_suite.rs`. Each `interop_*.rs`
+`testing/bt-classic-interop-tests/tests/support/interop_suite.rs`. Each `interop_*.rs`
 file declares a `Backend` (encryption requirements, optional result fields, optional
 peer events, and expected protocol errors) and instantiates the subset of the
 suite that peer implements. A test for an unsupported feature is not generated
@@ -190,14 +190,14 @@ Known peer differences:
 Audio Gateway/Headset, and HFP Audio Gateway/Hands-Free unit. Install it with:
 
 ```sh
-bt-classic-interop-tests/scripts/install-interop-bumble.sh
+testing/bt-classic-interop-tests/scripts/install-interop-bumble.sh
 ```
 
 Run the Bumble suite from the repository root:
 
 ```sh
-BT_INTEROP_PYTHON="$PWD/.interop-venv/bin/python" \
-BT_INTEROP_PEER="$PWD/bt-classic-interop-tests/interop/bumble_peer.py" \
+BT_INTEROP_PYTHON="$PWD/testing/bt-classic-interop-tests/interop/.interop-venv/bin/python" \
+BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/bumble_peer.py" \
     cargo test -p bt-classic-interop-tests --test interop_bumble -- --ignored --test-threads=1
 ```
 
@@ -214,17 +214,17 @@ RFCOMM, and ERTM on the peer side are BTstack.
 Build the peer with:
 
 ```sh
-bt-classic-interop-tests/scripts/build-interop-btstack.sh
+testing/bt-classic-interop-tests/scripts/build-interop-btstack.sh
 ```
 
-The script clones the pinned BTstack commit into `.btstack-src/` and writes
-`.btstack-build/btstack_peer`. The default `.btstack-src/` and
-`.btstack-build/` directories are git-ignored. Run the suite from the repository
-root:
+The script clones the pinned BTstack commit into
+`testing/bt-classic-interop-tests/interop/.btstack-src/` and writes
+`testing/bt-classic-interop-tests/interop/.btstack-build/btstack_peer`. Those
+directories are git-ignored. Run the suite from the repository root:
 
 ```sh
-    BT_INTEROP_PYTHON="$PWD/.interop-venv/bin/python" \
-    BT_INTEROP_PEER=$PWD/bt-classic-interop-tests/interop/btstack_peer.py \
+    BT_INTEROP_PYTHON="$PWD/testing/bt-classic-interop-tests/interop/.interop-venv/bin/python" \
+    BT_INTEROP_PEER=$PWD/testing/bt-classic-interop-tests/interop/btstack_peer.py \
         cargo test -p bt-classic-interop-tests --test interop_btstack -- --ignored --test-threads=1
 ```
 
@@ -297,21 +297,24 @@ over `--bt-dev=<socket>`.
 Build the pinned Zephyr app with:
 
 ```sh
-bt-classic-interop-tests/scripts/build-interop-zephyr.sh
+testing/bt-classic-interop-tests/scripts/build-interop-zephyr.sh
 ```
 
-The script creates `.zephyr-venv/`, checks out a pinned Zephyr revision into
-`.zephyr-src/`, applies the two harness patches in
-`bt-classic-interop-tests/interop/zephyr/patches/`, builds with the host toolchain into
-`.zephyr-build/`, and writes `.zephyr-build/zephyr/zephyr.exe`. The default
-directories are git-ignored. If the workspace is already at the wrong revision,
-the script fails with the exact commands needed to re-pin it.
+The script creates `testing/bt-classic-interop-tests/interop/.zephyr-venv/`,
+checks out a pinned Zephyr revision into
+`testing/bt-classic-interop-tests/interop/.zephyr-src/`, applies the two harness
+patches in `testing/bt-classic-interop-tests/interop/zephyr/patches/`, builds
+with the host toolchain into
+`testing/bt-classic-interop-tests/interop/.zephyr-build/`, and writes
+`testing/bt-classic-interop-tests/interop/.zephyr-build/zephyr/zephyr.exe`.
+Those directories are git-ignored. If the workspace is already at the wrong
+revision, the script fails with the exact commands needed to re-pin it.
 
 Run the suite from the repository root:
 
 ```sh
-BT_INTEROP_PYTHON="$PWD/.interop-venv/bin/python" \
-BT_INTEROP_PEER="$PWD/bt-classic-interop-tests/interop/zephyr_peer.py" \
+BT_INTEROP_PYTHON="$PWD/testing/bt-classic-interop-tests/interop/.interop-venv/bin/python" \
+BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/zephyr_peer.py" \
     cargo test -p bt-classic-interop-tests --test interop_zephyr -- --ignored --test-threads=1
 ```
 

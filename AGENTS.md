@@ -182,52 +182,52 @@ Profiles:
 
 Tests:
 
-- `bt-classic-tests/tests/stack_rfcomm.rs` — two-stack RFCOMM multiplexer/DLC
+- `testing/bt-classic-tests/tests/stack_rfcomm.rs` — two-stack RFCOMM multiplexer/DLC
   setup, credit-controlled data exchange, teardown, malformed input, and SDP
   server-channel records.
-- `bt-classic-tests/tests/golden_rfcomm.rs` — RFCOMM frame and MCC golden
+- `testing/bt-classic-tests/tests/golden_rfcomm.rs` — RFCOMM frame and MCC golden
   vectors.
-- `bt-classic-tests/tests/stack_sco.rs` — SCO/eSCO setup, incoming requests,
+- `testing/bt-classic-tests/tests/stack_sco.rs` — SCO/eSCO setup, incoming requests,
   packet flow, credits, and teardown.
-- `bt-classic-tests/tests/stack_hsp.rs` — two-stack HSP SDP discovery, RFCOMM
+- `testing/bt-classic-tests/tests/stack_hsp.rs` — two-stack HSP SDP discovery, RFCOMM
   AT exchange, volume, ring/answer, SCO audio, PCM flow, security gating,
   incoming SCO policy, and teardown.
-- `bt-classic-tests/tests/stack_hfp.rs` — two-stack HFP SLC establishment,
+- `testing/bt-classic-tests/tests/stack_hfp.rs` — two-stack HFP SLC establishment,
   feature/indicator exchange, call lifecycle, dialling, CVSD and mSBC audio,
   codec fallback, underrun/overrun, security gating, and teardown.
-- `bt-classic-tests/tests/stack_avrcp.rs` — two-stack AVRCP SDP discovery, both
+- `testing/bt-classic-tests/tests/stack_avrcp.rs` — two-stack AVRCP SDP discovery, both
   AVCTP channels, control commands, notifications, absolute volume, metadata,
   browsing, passthrough, timeouts, malformed input, and teardown.
-- `bt-classic-tests/tests/profile_infrastructure.rs` — EIR builder vectors,
+- `testing/bt-classic-tests/tests/profile_infrastructure.rs` — EIR builder vectors,
   profile UUID constants, record-handle ranges, and multi-profile SDP
   composition.
-- `bt-classic-tests/tests/support/fake_controller.rs` — scripted controller.
+- `testing/bt-classic-tests/tests/support/fake_controller.rs` — scripted controller.
 
 Live interoperability (`bt-classic-interop-tests`):
 
-- `bt-classic-interop-tests/tests/interop_bumble.rs`,
+- `testing/bt-classic-interop-tests/tests/interop_bumble.rs`,
   `interop_btstack.rs`, and `interop_zephyr.rs` — live peer suites.
-- `bt-classic-interop-tests/tests/support/avrcp.rs` — shared live AVRCP harness
+- `testing/bt-classic-interop-tests/tests/support/avrcp.rs` — shared live AVRCP harness
   and the two peer-independent role tests used by `interop_bumble.rs` and
   `interop_btstack.rs`, including the optional ERTM browsing channel and the
   encrypted-link setup BTstack's browsing service requires.
-- `bt-classic-interop-tests/tests/support/hsp.rs` — shared live HSP harness and
+- `testing/bt-classic-interop-tests/tests/support/hsp.rs` — shared live HSP harness and
   the two peer-independent role tests used by `interop_bumble.rs`,
   `interop_btstack.rs`, and `interop_zephyr.rs`.
-- `bt-classic-interop-tests/tests/support/hfp.rs` — shared live HFP harness and
+- `testing/bt-classic-interop-tests/tests/support/hfp.rs` — shared live HFP harness and
   the two peer-independent role tests used by every peer suite.
-- `bt-classic-interop-tests/tests/support/h4.rs` — H4 framing.
-- `bt-classic-interop-tests/tests/support/interop.rs` — live peer spawning and
+- `testing/bt-classic-interop-tests/tests/support/h4.rs` — H4 framing.
+- `testing/bt-classic-interop-tests/tests/support/interop.rs` — live peer spawning and
   HCI link.
-- `bt-classic-interop-tests/tests/support/a2dp.rs` — shared A2DP setup and
+- `testing/bt-classic-interop-tests/tests/support/a2dp.rs` — shared A2DP setup and
   pumping helpers for the live Bumble, BTstack, and Zephyr suites.
-- `bt-classic-interop-tests/tests/support/rfcomm.rs` — shared live RFCOMM
+- `testing/bt-classic-interop-tests/tests/support/rfcomm.rs` — shared live RFCOMM
   harness and the two multiplexer-role test bodies used by every peer suite.
-- `bt-classic-interop-tests/tests/support/interop_suite.rs` — the
+- `testing/bt-classic-interop-tests/tests/support/interop_suite.rs` — the
   peer-independent A2DP interop test bodies plus the `Backend` capability
   description and test macro. Each `interop_*.rs` file instantiates only the
   tests its peer supports.
-- `bt-classic-interop-tests/interop/` — Bumble, BTstack, and Zephyr peer
+- `testing/bt-classic-interop-tests/interop/` — Bumble, BTstack, and Zephyr peer
   drivers. `peer_common.py` holds the shared Bumble classic-controller
   workarounds; `zephyr/` is the out-of-tree Zephyr application and its
   pinned-upstream patches.
@@ -249,14 +249,14 @@ cargo build -p bt-classic-avrcp --target riscv32imac-unknown-none-elf --no-defau
 
 Live interoperability is `#[ignore]`d and lives in the
 `bt-classic-interop-tests` crate. See
-`bt-classic-interop-tests/interop/README.md` for Bumble/BTstack/Zephyr setup and
+`testing/bt-classic-interop-tests/interop/README.md` for Bumble/BTstack/Zephyr setup and
 the exact invocations. The Zephyr peer needs its own west workspace, venv, and
 build:
 
 ```sh
-bt-classic-interop-tests/scripts/build-interop-zephyr.sh
-BT_INTEROP_PYTHON="$PWD/.interop-venv/bin/python" \
-BT_INTEROP_PEER="$PWD/bt-classic-interop-tests/interop/zephyr_peer.py" \
+testing/bt-classic-interop-tests/scripts/build-interop-zephyr.sh
+BT_INTEROP_PYTHON="$PWD/testing/bt-classic-interop-tests/interop/.interop-venv/bin/python" \
+BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/zephyr_peer.py" \
     cargo test -p bt-classic-interop-tests --test interop_zephyr -- --ignored --test-threads=1
 ```
 
@@ -422,7 +422,7 @@ BT_INTEROP_PEER="$PWD/bt-classic-interop-tests/interop/zephyr_peer.py" \
   payload type, SSRC, and packet size. Re-check that assumption when moving the
   Zephyr pin.
 - **Zephyr pinned patches:**
-  `bt-classic-interop-tests/interop/zephyr/patches/` fixes two 64-bit
+  `testing/bt-classic-interop-tests/interop/zephyr/patches/` fixes two 64-bit
   `native_sim` issues in Zephyr 4.4.2 (BR/EDR signaling-pool user data and the
   userchan read frame). The build script applies them to the ignored workspace;
   re-check them when moving the pin.

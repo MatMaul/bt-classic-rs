@@ -11,7 +11,7 @@ Audio Gateway or Headset/Hands-Free unit. It validates RTP framing semantically
 and records protocol events in a `key=value` result file.
 
 This is test infrastructure, not a product. Bumble is pinned by
-`bt-classic-interop-tests/scripts/install-interop-bumble.sh` because its API is still evolving.
+`testing/bt-classic-interop-tests/scripts/install-interop-bumble.sh` because its API is still evolving.
 """
 
 # -----------------------------------------------------------------------------
@@ -105,7 +105,7 @@ _install_avdtp_start_packet_order_workaround()
 logger = logging.getLogger("bumble-peer")
 
 # The peer's SBC frames come from the committed FFmpeg-generated
-# `bt-classic-test-vectors/vectors/sbc.jsonl` corpus (44.1 kHz, joint stereo,
+# `testing/bt-classic-test-vectors/vectors/sbc.jsonl` corpus (44.1 kHz, joint stereo,
 # 16 blocks, 4 subbands, bitpool 41). Two frames are enough: the test only needs
 # a valid, non-silent stream, and repeating a frame exercises decoder state.
 SBC_FRAMES = [

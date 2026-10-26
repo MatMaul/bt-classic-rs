@@ -30,7 +30,7 @@ Rules:
 ## Layout
 
 ```text
-bt-classic-test-vectors/
+testing/bt-classic-test-vectors/
 ├── Cargo.toml
 ├── README.md
 ├── schema/
@@ -64,12 +64,12 @@ L2CAP signaling and ERTM codec vectors run as unit tests in the core crate
 because `l2cap::signal` and `l2cap::ertm` are crate-private. SDP vectors run
 from `bt-classic-tests`; the server exchanges run as a unit test in
 `sdp::server` because `ServerState` is crate-private. AVDTP vectors run from
-`bt-classic-tests/tests/golden_avdtp.rs` against the public
+`testing/bt-classic-tests/tests/golden_avdtp.rs` against the public
 `bt-classic-a2dp::avdtp` codecs. SBC vectors run from
-`bt-classic-tests/tests/golden_sbc.rs` against the public `bt-classic-sbc`
+`testing/bt-classic-tests/tests/golden_sbc.rs` against the public `bt-classic-sbc`
 capability, configuration, and decoder APIs. mSBC vectors run from the same test
 file against `MsbcEncoder` and `MsbcDecoder`. Local EIR and profile vector
-families run from `bt-classic-tests/tests/profile_infrastructure.rs` against the
+families run from `testing/bt-classic-tests/tests/profile_infrastructure.rs` against the
 public core APIs, so they stay independent of any profile crate.
 
 ## Vector format
@@ -419,7 +419,7 @@ than keeping a second hard-coded list in the tests.
 
 ## Relationship to the implementation
 
-`bt-classic-tests/tests/golden_hci.rs` constructs typed `Command` values from
+`testing/bt-classic-tests/tests/golden_hci.rs` constructs typed `Command` values from
 the vector arguments and compares their encoding with the committed packet bytes.
 It then decodes event and ACL vectors through the public API. `golden_eir.rs`
 does the same for EIR. `golden_l2cap.rs` drives the corpus scenarios through the

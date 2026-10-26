@@ -12,7 +12,7 @@ categories = ["embedded", "multimedia", "no-std"]
 defmt = { version = "1", optional = true }
 
 [dev-dependencies]
-bt-classic-test-vectors = { path = "../bt-classic-test-vectors" }
+bt-classic-test-vectors = { path = "../testing/bt-classic-test-vectors" }
 
 [features]
 default = []

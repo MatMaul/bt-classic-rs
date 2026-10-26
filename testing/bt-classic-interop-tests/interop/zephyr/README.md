@@ -1,7 +1,7 @@
 # Zephyr interoperability peer
 
 This is the out-of-tree Zephyr application used by
-`bt-classic-interop-tests/tests/interop_zephyr.rs`. It is test infrastructure, not a
+`testing/bt-classic-interop-tests/tests/interop_zephyr.rs`. It is test infrastructure, not a
 product example.
 
 ## Build
@@ -9,17 +9,18 @@ product example.
 From the repository root:
 
 ```sh
-bt-classic-interop-tests/scripts/build-interop-zephyr.sh
+testing/bt-classic-interop-tests/scripts/build-interop-zephyr.sh
 ```
 
 The script:
 
-1. creates `.zephyr-venv/` and installs `west` plus Zephyr's Python
-   requirements;
-2. checks out the pinned revision into `.zephyr-src/` and runs `west update`;
+1. creates `.zephyr-venv/` under `testing/bt-classic-interop-tests/interop/`
+   and installs `west` plus Zephyr's Python requirements;
+2. checks out the pinned revision into `.zephyr-src/` alongside it and runs
+   `west update`;
 3. applies the patches in `patches/` to the ignored workspace;
 4. builds the application for `native_sim/native/64` with the host toolchain;
-5. writes `.zephyr-build/zephyr/zephyr.exe`.
+5. writes `.zephyr-build/zephyr/zephyr.exe` alongside them.
 
 `ZEPHYR_COMMIT`, `ZEPHYR_WORKSPACE`, `ZEPHYR_BUILD`, `ZEPHYR_VENV`, and
 `ZEPHYR_TOOLCHAIN` override the defaults. The workspace, build directory, and
