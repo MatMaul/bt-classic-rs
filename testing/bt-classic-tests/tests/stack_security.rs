@@ -2,8 +2,8 @@ mod support;
 
 use bt_classic_core::{
     BdAddr, ChannelState, ConnHandle, DefaultStack, Duration, Error, Event, Instant,
-    IoCapabilities, LinkKey, LinkKeyType, OobData, PbFlag, PsmPolicy, SecurityRequirements,
-    SecurityState, StackConfig, Status, hci::codes::op,
+    IoCapabilities, LinkKey, LinkKeyType, OobData, PbFlag, PinCode, PsmPolicy, SecurityManager,
+    SecurityRequirements, SecurityStage, SecurityState, StackConfig, Status, hci::codes::op,
 };
 use support::{
     fake_controller::FakeController,
@@ -692,4 +692,74 @@ fn disconnect_clears_security_state_and_pending_requests() {
 fn security_state_defaults_are_empty() {
     assert_eq!(SecurityState::default(), SecurityState::NONE);
     assert!(SecurityRequirements::NONE.is_satisfied_by(SecurityState::NONE));
+}
+
+#[test]
+fn security_manager_drives_authentication_and_encryption() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized_with(&controller, StackConfig::default(), now);
+    let handle = ConnHandle::new(10).unwrap();
+    establish_link(&mut stack, &controller, now, handle, PEER);
+
+    let mut security = SecurityManager::new(PinCode::new(b"1234").unwrap());
+    security.on_connected(handle);
+    assert_eq!(security.stage(), SecurityStage::Authenticating);
+
+    security.service(now, &mut stack);
+    assert_eq!(poll_one(&mut stack).opcode(), op::AUTHENTICATION_REQUESTED);
+
+    controller.command_status(
+        &mut stack,
+        now,
+        op::AUTHENTICATION_REQUESTED,
+        Status::SUCCESS,
+    );
+    controller.authentication_complete(&mut stack, now, Status::SUCCESS, handle);
+    let event = stack.poll_event().expect("authentication event");
+    security.handle_event(&event);
+    assert_eq!(security.stage(), SecurityStage::Encrypting);
+
+    security.service(now, &mut stack);
+    assert_eq!(poll_one(&mut stack).opcode(), op::SET_CONNECTION_ENCRYPTION);
+
+    controller.command_status(
+        &mut stack,
+        now,
+        op::SET_CONNECTION_ENCRYPTION,
+        Status::SUCCESS,
+    );
+    controller.encryption_change_v2(&mut stack, now, Status::SUCCESS, handle, true, 16);
+    let event = stack.poll_event().expect("encryption event");
+    security.handle_event(&event);
+    assert!(security.is_ready());
+    assert!(!security.failed());
+}
+
+#[test]
+fn security_manager_disconnects_after_authentication_failure() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized_with(&controller, StackConfig::default(), now);
+    let handle = ConnHandle::new(11).unwrap();
+    establish_link(&mut stack, &controller, now, handle, PEER);
+
+    let mut security = SecurityManager::new(PinCode::new(b"1234").unwrap());
+    security.on_connected(handle);
+    security.service(now, &mut stack);
+    assert_eq!(poll_one(&mut stack).opcode(), op::AUTHENTICATION_REQUESTED);
+
+    controller.command_status(
+        &mut stack,
+        now,
+        op::AUTHENTICATION_REQUESTED,
+        Status::SUCCESS,
+    );
+    controller.authentication_complete(&mut stack, now, Status::AUTHENTICATION_FAILURE, handle);
+    let event = stack.poll_event().expect("authentication event");
+    security.handle_event(&event);
+    assert!(security.failed());
+
+    security.service(now, &mut stack);
+    assert_eq!(poll_one(&mut stack).opcode(), op::DISCONNECT);
 }

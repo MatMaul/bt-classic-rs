@@ -629,21 +629,9 @@ impl AvrcpHarness {
             .map(|connection| connection.handle)
             .ok_or_else(|| "the ACL link disappeared before security setup".to_string())?;
 
-        self.link.answer_security(true);
-        let now = self.clock.now();
-        self.link
-            .stack
-            .authenticate(now, handle)
-            .map_err(|error| format!("cannot authenticate the link: {error:?}"))?;
+        self.link.start_security(handle)?;
         self.wait_for_security(handle, true)?;
-
-        let now = self.clock.now();
-        self.link
-            .stack
-            .encrypt(now, handle, true)
-            .map_err(|error| format!("cannot enable encryption: {error:?}"))?;
-        self.wait_for_security(handle, false)?;
-        Ok(())
+        self.wait_for_security(handle, false)
     }
 
     fn wait_for_security(&mut self, handle: ConnHandle, authenticated: bool) -> Result<(), String> {
@@ -660,6 +648,12 @@ impl AvrcpHarness {
             });
             if ready {
                 return Ok(());
+            }
+            if self.link.security.failed() {
+                return Err(format!(
+                    "the link authentication failed; peer log:\n{}",
+                    self.peer.log_tail()
+                ));
             }
             if self.link.is_closed() {
                 return Err(format!(

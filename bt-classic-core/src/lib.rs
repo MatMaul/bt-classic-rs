@@ -45,6 +45,8 @@
 //!   independent channels per PSM.
 //! - [`sco`] — SCO/eSCO synchronous audio parameters, bounded link state, and
 //!   packet buffers.
+//! - [`security`] — the application-facing link-security manager that answers
+//!   pairing prompts and drives authentication and encryption.
 //! - [`sdp`] — SDP data elements, PDUs, the static server, the client, profile
 //!   UUID constants, and static record composition with `sdp_records!`.
 //!
@@ -64,6 +66,7 @@ pub mod hci;
 pub mod l2cap;
 pub mod sco;
 pub mod sdp;
+pub mod security;
 pub mod stack;
 pub mod time;
 
@@ -96,6 +99,9 @@ pub use sdp::{
     AttributeRange, Element, ElementIter, ElementType, HFP_HANDLE_RANGE, HID_HANDLE_RANGE,
     HSP_HANDLE_RANGE, OBEX_HANDLE_RANGE, OBEX_PSM, RFCOMM_HANDLE_RANGE, SdpConfig, SdpError,
     ServiceRecord, Uuid, Value, well_known,
+};
+pub use security::{
+    SecurityAction, SecurityManager, SecurityNotice, SecurityPolicy, SecurityStage,
 };
 pub use stack::{AclTx, DefaultStack, InitStage, LocalVersion, Stack, StackConfig};
 pub use time::{Duration, Instant};

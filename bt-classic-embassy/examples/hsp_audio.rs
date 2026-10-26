@@ -12,6 +12,7 @@ mod common;
 
 use bt_classic_core::{
     AUTH_REQUIREMENT_BONDING, BdAddr, DefaultStack, Event, Instant, IoCapabilities, PsmPolicy,
+    SecurityManager,
 };
 use bt_classic_embassy::{Application, Runner};
 use bt_classic_hfp::{DefaultHspHeadset, HspConfig, HspEvent, HspFacade};
@@ -21,7 +22,7 @@ use bt_classic_tests::support::{
     record::CoreRecord,
 };
 
-use crate::common::{LinkSecurity, RFCOMM_PSM};
+use crate::common::{RFCOMM_PSM, print_security_notice, security_manager};
 
 /// HSP headset example application.
 ///
@@ -38,7 +39,7 @@ pub struct HspHeadsetApp {
     acl_requested: bool,
     profile_requested: bool,
     connected: bool,
-    security: LinkSecurity,
+    security: SecurityManager,
     audio: bool,
     phase: f32,
     pcm: [i8; 480],
@@ -58,7 +59,7 @@ impl HspHeadsetApp {
             acl_requested: false,
             profile_requested: false,
             connected: false,
-            security: LinkSecurity::from_env("BT_HSP_PIN"),
+            security: security_manager("BT_HSP_PIN"),
             audio: false,
             phase: 0.0,
             pcm: [0; 480],
@@ -115,7 +116,9 @@ impl Application for HspHeadsetApp {
             _ => {}
         }
 
-        self.security.handle_event(&event);
+        if let Some(notice) = self.security.handle_event(&event) {
+            print_security_notice(&notice);
+        }
 
         if let Some(record) = CoreRecord::from_core(event) {
             if let Some(input) = hsp_support::input(&record) {
@@ -156,8 +159,7 @@ impl Application for HspHeadsetApp {
                 self.acl_requested = false;
             }
         }
-        self.security.apply_replies(stack);
-        self.security.drive(now, stack);
+        self.security.service(now, stack);
 
         if self.connected && self.security.is_ready() && !self.profile_requested {
             self.profile_requested = true;

@@ -6,11 +6,7 @@
 
 #![allow(dead_code)]
 
-use std::collections::VecDeque;
-
-use bt_classic_core::{
-    BdAddr, ConnHandle, DefaultStack, Event, Instant, IoCapabilities, LinkKey, StackConfig, Status,
-};
+use bt_classic_core::{BdAddr, Instant, PinCode, SecurityManager, SecurityNotice, StackConfig};
 
 use bt_hci::transport::{PacketToController, PacketToHost, Transport as HciTransport};
 
@@ -87,39 +83,6 @@ impl<T: HciTransport> HciTransport for Traced<T> {
     }
 }
 
-/// The link-security phase before a profile may start.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SecurityStage {
-    /// No link is connected.
-    Idle,
-    /// Authentication/SSP is in progress.
-    Authenticating,
-    /// Authentication completed and encryption is being enabled.
-    Encrypting,
-    /// The link is authenticated (and normally encrypted); the profile may start.
-    Ready,
-    /// Security failed; the profile will not start on this link.
-    Failed,
-}
-
-/// A reply queued from `handle_event` for application in `service`.
-#[derive(Clone, Copy, Debug)]
-enum SecurityReply {
-    IoCapability(BdAddr),
-    UserConfirmation(BdAddr),
-    LinkKey(BdAddr),
-    PinCode(BdAddr),
-    UserPasskey(BdAddr),
-}
-
-/// Returns whether a security request can be retried on a later service pass.
-fn retryable(error: bt_classic_core::Error) -> bool {
-    matches!(
-        error,
-        bt_classic_core::Error::WouldBlock | bt_classic_core::Error::NoResources
-    )
-}
-
 pub fn earlier_deadline(a: Option<Instant>, b: Option<Instant>) -> Option<Instant> {
     match (a, b) {
         (Some(a), Some(b)) => Some(if Instant::reached(b, a) { a } else { b }),
@@ -127,260 +90,64 @@ pub fn earlier_deadline(a: Option<Instant>, b: Option<Instant>) -> Option<Instan
     }
 }
 
-/// Link-security handling shared by the example applications.
-///
-/// Applications forward every core event to [`Self::handle_event`], call
-/// [`Self::on_connected`]/[`Self::reset`] from the connection lifecycle, apply
-/// queued replies and drive authentication/encryption from their service pass
-/// with [`Self::apply_replies`] and [`Self::drive`], and start their profile
-/// once [`Self::is_ready`] returns true.
-///
-/// SSP prompts are answered with a NoInputNoOutput policy (Just Works); legacy
-/// pairing uses the configured PIN.
-pub struct LinkSecurity {
-    stage: SecurityStage,
-    failed: bool,
-    handle: Option<ConnHandle>,
-    authentication_requested: bool,
-    encryption_requested: bool,
-    authenticated: bool,
-    replies: VecDeque<SecurityReply>,
-    link_key: Option<(BdAddr, LinkKey)>,
-    pin: Vec<u8>,
-    pending_disconnect: Option<(ConnHandle, Status)>,
+/// Returns the legacy PIN from `pin_var`, falling back to `0000`.
+fn pin_from_env(pin_var: &str) -> PinCode {
+    std::env::var(pin_var)
+        .ok()
+        .and_then(|value| PinCode::new(value.as_bytes()).ok())
+        .unwrap_or(PinCode::DEFAULT)
 }
 
-impl LinkSecurity {
-    /// Creates idle security state, reading the legacy PIN from `pin_var`
-    /// (default `0000`).
-    pub fn from_env(pin_var: &str) -> Self {
-        Self {
-            stage: SecurityStage::Idle,
-            failed: false,
-            handle: None,
-            authentication_requested: false,
-            encryption_requested: false,
-            authenticated: false,
-            replies: VecDeque::new(),
-            link_key: None,
-            pin: std::env::var(pin_var)
-                .map(|value| value.into_bytes())
-                .unwrap_or_else(|_| b"0000".to_vec()),
-            pending_disconnect: None,
+/// Creates the link-security manager shared by the example applications.
+///
+/// The manager answers SSP with a NoInputNoOutput policy (Just Works) and uses
+/// the PIN configured in `pin_var` (default `0000`) for legacy pairing.
+pub fn security_manager(pin_var: &str) -> SecurityManager {
+    SecurityManager::new(pin_from_env(pin_var))
+}
+
+/// Prints a security notice produced by [`SecurityManager::handle_event`].
+pub fn print_security_notice(notice: &SecurityNotice) {
+    match notice {
+        SecurityNotice::LinkKeyRequest { addr } => {
+            println!("link key requested for {addr}");
         }
-    }
-
-    /// Starts authenticating a freshly connected link.
-    pub fn on_connected(&mut self, handle: ConnHandle) {
-        self.reset();
-        self.handle = Some(handle);
-        self.stage = SecurityStage::Authenticating;
-    }
-
-    /// Clears all per-link security state.
-    pub fn reset(&mut self) {
-        self.stage = SecurityStage::Idle;
-        self.failed = false;
-        self.handle = None;
-        self.authentication_requested = false;
-        self.encryption_requested = false;
-        self.authenticated = false;
-        self.replies.clear();
-        self.pending_disconnect = None;
-    }
-
-    /// Returns the connected link handle, if any.
-    pub fn handle(&self) -> Option<ConnHandle> {
-        self.handle
-    }
-
-    /// Returns whether the link is authenticated and ready for a profile.
-    pub fn is_ready(&self) -> bool {
-        self.stage == SecurityStage::Ready
-    }
-
-    /// Returns whether authentication failed on the current link.
-    pub fn failed(&self) -> bool {
-        self.failed
-    }
-
-    /// Handles a link-security core event.
-    ///
-    /// Returns `true` when the event was a security event and the application
-    /// need not inspect it further.
-    pub fn handle_event(&mut self, event: &Event<'_>) -> bool {
-        match event {
-            Event::LinkKeyRequest { addr } => {
-                println!("link key requested for {addr}");
-                self.replies.push_back(SecurityReply::LinkKey(*addr));
-            }
-            Event::LinkKeyNotification {
-                addr,
-                key,
-                key_type,
-            } => {
-                println!("link key generated for {addr} ({key_type:?}), stored for this session");
-                self.link_key = Some((*addr, *key));
-            }
-            Event::IoCapabilityRequest { addr } => {
-                self.replies.push_back(SecurityReply::IoCapability(*addr));
-            }
-            Event::UserConfirmationRequest {
-                addr,
-                numeric_value,
-            } => {
-                println!("confirm pairing with {addr} (value {:06})", *numeric_value);
-                self.replies
-                    .push_back(SecurityReply::UserConfirmation(*addr));
-            }
-            Event::UserPasskeyRequest { addr } => {
-                println!("peer requested a passkey for {addr}; rejecting (NoInputNoOutput)");
-                self.replies.push_back(SecurityReply::UserPasskey(*addr));
-            }
-            Event::UserPasskeyNotification { addr, passkey } => {
-                println!("enter passkey {:06} on {addr}", *passkey);
-            }
-            Event::PinCodeRequest { addr } => {
-                println!("legacy PIN requested by {addr}; using the configured PIN");
-                self.replies.push_back(SecurityReply::PinCode(*addr));
-            }
-            Event::AuthenticationComplete {
-                handle,
-                addr,
-                status,
-            } => {
-                println!("authentication complete for {addr}: {status:?}");
-                if let Some(handle) = *handle {
-                    self.handle = Some(handle);
-                }
-                if status.is_success() {
-                    self.authenticated = true;
-                    self.authentication_requested = false;
-                    self.stage = SecurityStage::Encrypting;
-                } else {
-                    self.authenticated = false;
-                    self.failed = true;
-                    self.stage = SecurityStage::Failed;
-                    if let Some(handle) = self.handle {
-                        self.pending_disconnect = Some((handle, Status::AUTHENTICATION_FAILURE));
-                    }
-                }
-            }
-            Event::EncryptionChanged {
-                enabled, key_size, ..
-            } => {
-                println!(
-                    "encryption {} (key size {key_size})",
-                    if *enabled { "enabled" } else { "disabled" }
-                );
-                if *enabled {
-                    if self.authenticated {
-                        self.encryption_requested = false;
-                        self.stage = SecurityStage::Ready;
-                    }
-                } else if self.authenticated {
-                    println!("warning: link is not encrypted; the peer may reject the profile");
-                    self.stage = SecurityStage::Ready;
-                }
-            }
-            Event::SecurityRequired {
-                handle,
-                psm,
-                requirements,
-            } => {
-                println!("security required on {handle:?} for PSM {psm:#06x}: {requirements:?}");
-                self.handle = Some(*handle);
-                if requirements.authentication && !self.authenticated {
-                    self.stage = SecurityStage::Authenticating;
-                    self.authentication_requested = false;
-                } else if requirements.encryption {
-                    self.stage = SecurityStage::Encrypting;
-                    self.encryption_requested = false;
-                }
-            }
-            _ => return false,
+        SecurityNotice::LinkKeyGenerated { addr, key_type } => {
+            println!("link key generated for {addr} ({key_type:?}), stored for this session");
         }
-        true
-    }
-
-    /// Applies replies queued by [`Self::handle_event`]. Replies that cannot be
-    /// sent because the command queue is busy are retried on the next pass.
-    pub fn apply_replies(&mut self, stack: &mut DefaultStack) {
-        while let Some(reply) = self.replies.pop_front() {
-            let result = match reply {
-                SecurityReply::IoCapability(addr) => {
-                    stack.reply_io_capability(addr, IoCapabilities::NoInputNoOutput)
-                }
-                SecurityReply::UserConfirmation(addr) => stack.reply_user_confirmation(addr, true),
-                SecurityReply::LinkKey(addr) => match self.link_key {
-                    Some((known_addr, key)) if known_addr == addr => {
-                        stack.reply_link_key(addr, &key)
-                    }
-                    // No stored key for this peer: reject so the controller
-                    // falls back to Secure Simple Pairing.
-                    _ => stack.reject_pairing(addr, Status::PIN_OR_KEY_MISSING),
-                },
-                SecurityReply::PinCode(addr) => stack.reply_pin(addr, &self.pin),
-                SecurityReply::UserPasskey(addr) => {
-                    stack.reject_pairing(addr, Status::PIN_OR_KEY_MISSING)
-                }
-            };
-            if let Err(error) = result {
-                if retryable(error) {
-                    // The command queue is full. Keep this reply at the front
-                    // and retry after the in-flight command completes.
-                    self.replies.push_front(reply);
-                    break;
-                }
-                println!("security reply failed: {error:?}");
-            }
+        SecurityNotice::IoCapabilityRequest { .. } => {}
+        SecurityNotice::UserConfirmation {
+            addr,
+            numeric_value,
+        } => {
+            println!("confirm pairing with {addr} (value {numeric_value:06})");
         }
-    }
-
-    /// Requests authentication and encryption for the connected link.
-    pub fn drive(&mut self, now: Instant, stack: &mut DefaultStack) {
-        if let Some((handle, reason)) = self.pending_disconnect.take() {
-            let _ = stack.disconnect(handle, reason);
-            return;
+        SecurityNotice::UserPasskeyRequest { addr } => {
+            println!("peer requested a passkey for {addr}; rejecting (NoInputNoOutput)");
         }
-
-        let Some(handle) = self.handle else {
-            return;
-        };
-
-        match self.stage {
-            SecurityStage::Authenticating if !self.authentication_requested => {
-                match stack.authenticate(now, handle) {
-                    Ok(()) => {
-                        self.authentication_requested = true;
-                        println!("authenticating the link");
-                    }
-                    Err(error) if retryable(error) => {}
-                    Err(error) => {
-                        println!("authentication request failed: {error:?}");
-                        self.stage = SecurityStage::Failed;
-                    }
-                }
-            }
-            SecurityStage::Encrypting if !self.encryption_requested => {
-                if stack.security(handle).is_some_and(|state| state.encrypted) {
-                    println!("link is encrypted");
-                    self.stage = SecurityStage::Ready;
-                } else {
-                    match stack.encrypt(now, handle, true) {
-                        Ok(()) => {
-                            self.encryption_requested = true;
-                            println!("enabling link encryption");
-                        }
-                        Err(error) if retryable(error) => {}
-                        Err(error) => {
-                            println!("encryption request failed: {error:?}; continuing without it");
-                            self.stage = SecurityStage::Ready;
-                        }
-                    }
-                }
-            }
-            _ => {}
+        SecurityNotice::UserPasskeyNotification { addr, passkey } => {
+            println!("enter passkey {passkey:06} on {addr}");
+        }
+        SecurityNotice::PinCodeRequest { addr } => {
+            println!("legacy PIN requested by {addr}; using the configured PIN");
+        }
+        SecurityNotice::AuthenticationComplete { addr, status, .. } => {
+            println!("authentication complete for {addr}: {status:?}");
+        }
+        SecurityNotice::EncryptionChanged {
+            enabled, key_size, ..
+        } => {
+            println!(
+                "encryption {} (key size {key_size})",
+                if *enabled { "enabled" } else { "disabled" }
+            );
+        }
+        SecurityNotice::SecurityRequired {
+            handle,
+            psm,
+            requirements,
+        } => {
+            println!("security required on {handle:?} for PSM {psm:#06x}: {requirements:?}");
         }
     }
 }

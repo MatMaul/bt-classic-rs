@@ -194,8 +194,11 @@ Core:
   `EirAdvertisement` builder, security, connection state.
 - `bt-classic-core/src/l2cap/` — public types, signaling, ERTM codec, and
   reliability state.
-- `bt-classic-core/src/sco.rs` — SCO/eSCO public types, the bounded link table,
-  TX/RX buffers, and packet-credit state.
+- `bt-classic-core/src/sco.rs` — SCO/eSCO public types, the bounded link
+  table, TX/RX buffers, and packet-credit state.
+- `bt-classic-core/src/security.rs` — `SecurityManager`, the bounded
+  application-facing link-security state machine that answers pairing prompts
+  and drives authentication/encryption.
 - `bt-classic-core/src/sdp/` — elements, PDUs, server, client, UUIDs, the
   `sdp_records!` database composition macro, and record-handle ranges.
 
@@ -250,9 +253,10 @@ Profiles:
 - `bt-classic-embassy/examples/` — `a2dp_source` (pairing + A2DP streaming),
   `hfp_audio`, and `hsp_audio` over `bt-hci-linux`, with shared application
   glue in `examples/common/`.
-- `bt-classic-embassy/examples/common/mod.rs` — the shared `LinkSecurity`
-  helper (SSP/legacy replies, authentication, encryption, in-memory link key)
-  used by the A2DP, HFP, and HSP example applications.
+- `bt-classic-embassy/examples/common/mod.rs` — shared example setup: transport
+  tracing, address and stack helpers, the legacy PIN from the environment, and
+  security-notice logging. The security state machine itself lives in
+  `bt-classic-core::security`.
 - `bt-classic-sbc/src/` — SBC codec, AVDTP capability handling, and `msbc.rs`
   for HFP wideband framing and concealment.
 
@@ -302,7 +306,8 @@ Live interoperability (`bt-classic-interop-tests`):
   the two peer-independent role tests used by every peer suite.
 - `testing/bt-classic-interop-tests/tests/support/h4.rs` — H4 framing.
 - `testing/bt-classic-interop-tests/tests/support/interop.rs` — live peer spawning,
-  the HCI link, the transport variability engine (ACL MTU limits, scheduled
+  the HCI link and its `SecurityManager`-driven link-security setup, the
+  transport variability engine (ACL MTU limits, scheduled
   drop/duplicate/corruption/disconnect faults, and raw PDU/event injection), and
   peer-side L2CAP/ERTM configuration knobs.
 - `testing/bt-classic-interop-tests/tests/support/a2dp.rs` — shared A2DP setup and
@@ -518,9 +523,9 @@ BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/zephyr_peer.py" \
   awaits the transport and so never reads controller events. The runner now
   polls input at a bounded 1 ms rate in that case, which is a safety net, not a
   substitute for clearing the timer.
-- **Example link security:** `LinkSecurity` authenticates and encrypts the ACL
-  link before an example starts its profile. It answers SSP with
-  `NoInputNoOutput`, rejects a missing `LinkKeyRequest` with
+- **Example link security:** `bt_classic_core::SecurityManager` authenticates
+  and encrypts the ACL link before an example starts its profile. It answers
+  SSP with `NoInputNoOutput`, rejects a missing `LinkKeyRequest` with
   `PIN_OR_KEY_MISSING` so the controller falls back to SSP, and uses
   `BT_A2DP_PIN`/`BT_HFP_PIN`/`BT_HSP_PIN` (default `0000`) for legacy PIN
   pairing. The generated link key is kept in memory only for the current run. A
@@ -725,9 +730,9 @@ BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/zephyr_peer.py" \
   `Set Connection Encryption` as soon as authentication completes. An explicit
   Rust `encrypt` call can therefore overlap a peer-initiated procedure and
   return `WouldBlock`, and both controllers can report the same encryption
-  state. The shared live `secure_link` helper retries `WouldBlock`; the
-  controller-side failure, timeout, and on/off/on transitions are covered
-  in-process by `bt-classic-tests`.
+  state. `SecurityManager` retries `WouldBlock`; the controller-side failure,
+  timeout, and on/off/on transitions are covered in-process by
+  `bt-classic-tests`.
 - **HSP SCO handles:** `SetupSco`, `AcceptSco`, and `RejectSco` carry the ACL
   handle; `SendSco` and `DisconnectSco` carry the SCO handle from
   `ScoConnected`. Do not mix them up.

@@ -25,8 +25,8 @@ use std::time::{Duration as StdDuration, Instant as StdInstant};
 
 use bt_classic_a2dp::{A2dpAction, Error as A2dpError};
 use bt_classic_core::{
-    BdAddr, ChannelId, ConnHandle, DefaultStack, Error as CoreError, Event as CoreEvent, Instant,
-    IoCapabilities, PbFlag, Status,
+    BdAddr, ChannelId, ConnHandle, DefaultStack, Event as CoreEvent, Instant, PbFlag,
+    SecurityManager,
 };
 use bt_classic_tests::support::{a2dp as shared_a2dp, pending::PendingL2cap, record::CoreRecord};
 
@@ -702,6 +702,8 @@ pub struct HciLink {
     control: UnixStream,
     /// L2CAP operations deferred because the layer was busy.
     pub pending: PendingL2cap,
+    /// The managed link-security state machine.
+    pub security: SecurityManager,
     answer_security: bool,
     closed: bool,
     outgoing_faults: Vec<ScheduledFault>,
@@ -721,6 +723,7 @@ impl HciLink {
             writer: H4Writer::new(stream),
             control,
             pending: PendingL2cap::default(),
+            security: SecurityManager::default(),
             answer_security: false,
             closed: false,
             outgoing_faults: Vec::new(),
@@ -731,12 +734,27 @@ impl HciLink {
 
     /// Answers authentication and encryption prompts automatically.
     ///
-    /// When enabled, `IO Capability Request`, `User Confirmation Request`, and
-    /// `Link Key Request` events are answered without application involvement.
-    /// A missing link key is rejected so the controller falls back to Secure
-    /// Simple Pairing, which is what the interop peers support.
+    /// When enabled, [`SecurityManager`] answers `IO Capability Request`,
+    /// `User Confirmation Request`, `Link Key Request`, `PIN Code Request`, and
+    /// `User Passkey Request` events without application involvement. A missing
+    /// link key is rejected so the controller falls back to Secure Simple
+    /// Pairing, which is what the interop peers support.
     pub fn answer_security(&mut self, enabled: bool) {
         self.answer_security = enabled;
+    }
+
+    /// Starts managed authentication and encryption for `handle`.
+    ///
+    /// The HCI service loop drives the procedure and answers any pairing
+    /// prompts it provokes until the link is authenticated (and normally
+    /// encrypted).
+    pub fn start_security(&mut self, handle: ConnHandle) -> Result<(), String> {
+        if self.stack.security(handle).is_none() {
+            return Err("the ACL link disappeared before security setup".into());
+        }
+        self.answer_security = true;
+        self.security.on_connected(handle);
+        Ok(())
     }
 
     /// Drops the next `fragments` outbound ACL fragments that carry ERTM
@@ -902,40 +920,13 @@ impl HciLink {
                 Err(error) => return Err(format!("HCI read failed: {error}")),
             }
 
-            let mut security_replies = Vec::new();
             while let Some(event) = self.stack.poll_event() {
                 if self.answer_security {
-                    match &event {
-                        CoreEvent::IoCapabilityRequest { addr } => {
-                            security_replies.push(SecurityReply::IoCapability(*addr));
-                        }
-                        CoreEvent::UserConfirmationRequest { addr, .. } => {
-                            security_replies.push(SecurityReply::UserConfirmation(*addr));
-                        }
-                        CoreEvent::LinkKeyRequest { addr } => {
-                            security_replies.push(SecurityReply::RejectLinkKey(*addr));
-                        }
-                        _ => {}
-                    }
+                    let _ = self.security.handle_event(&event);
                 }
                 on_event(now, event)?;
             }
-            if !security_replies.is_empty() {
-                for reply in security_replies {
-                    match reply {
-                        SecurityReply::IoCapability(addr) => {
-                            let _ = self
-                                .stack
-                                .reply_io_capability(addr, IoCapabilities::NoInputNoOutput);
-                        }
-                        SecurityReply::UserConfirmation(addr) => {
-                            let _ = self.stack.reply_user_confirmation(addr, true);
-                        }
-                        SecurityReply::RejectLinkKey(addr) => {
-                            let _ = self.stack.reject_pairing(addr, Status::PIN_OR_KEY_MISSING);
-                        }
-                    }
-                }
+            if self.answer_security && self.security.service(now, &mut self.stack) {
                 self.send_pending()?;
             }
         }
@@ -1019,12 +1010,6 @@ impl HciLink {
     }
 }
 
-enum SecurityReply {
-    IoCapability(BdAddr),
-    UserConfirmation(BdAddr),
-    RejectLinkKey(BdAddr),
-}
-
 /// Pages `addr`, authenticates, and enables encryption on the link.
 ///
 /// SSP prompts are answered automatically. Returns the connection handle once
@@ -1048,20 +1033,15 @@ pub fn connect_encrypted(
 /// Authenticates and encrypts an already-established link.
 ///
 /// SSP prompts are answered automatically. This is the application step the
-/// A2DP facades expect after they report `SecurityRequired`. A peer host can
-/// start encryption on its own as soon as authentication completes (BTstack
-/// does), so the explicit request retries `WouldBlock` until that procedure
-/// finishes.
+/// A2DP facades expect after they report `SecurityRequired`. The managed
+/// security flow retries a peer-initiated encryption procedure.
 pub fn secure_link(
     link: &mut HciLink,
     clock: &Clock,
     handle: ConnHandle,
     timeout: StdDuration,
 ) -> Result<(), String> {
-    link.answer_security(true);
-    link.stack
-        .authenticate(clock.now(), handle)
-        .map_err(|error| format!("cannot authenticate the link: {error:?}"))?;
+    link.start_security(handle)?;
     wait_for_security(
         link,
         clock,
@@ -1069,33 +1049,7 @@ pub fn secure_link(
         handle,
         SecurityProperty::Authenticated,
     )?;
-
-    request_encryption(link, clock, handle, timeout)?;
     wait_for_security(link, clock, timeout, handle, SecurityProperty::Encrypted)
-}
-
-/// Enables link encryption, waiting out a peer-initiated security procedure.
-fn request_encryption(
-    link: &mut HciLink,
-    clock: &Clock,
-    handle: ConnHandle,
-    timeout: StdDuration,
-) -> Result<(), String> {
-    let start = StdInstant::now();
-    loop {
-        match link.stack.encrypt(clock.now(), handle, true) {
-            Ok(()) => return Ok(()),
-            Err(CoreError::WouldBlock) => {
-                service_without_profile(link, clock.now())?;
-                if start.elapsed() >= timeout {
-                    return Err("the previous security procedure did not complete".into());
-                }
-            }
-            Err(error) => {
-                return Err(format!("cannot enable encryption: {error:?}"));
-            }
-        }
-    }
 }
 
 fn wait_for_link(
@@ -1143,6 +1097,9 @@ fn wait_for_security(
         };
         if satisfied {
             return Ok(());
+        }
+        if link.security.failed() {
+            return Err("link authentication failed".into());
         }
         if link.is_closed() {
             return Err("peer closed the transport during authentication".into());

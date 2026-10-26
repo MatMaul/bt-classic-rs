@@ -197,6 +197,12 @@ impl PinCode {
     /// The longest PIN code, in octets.
     pub const MAX_LEN: usize = 16;
 
+    /// The default legacy PIN, `0000`.
+    pub const DEFAULT: Self = Self {
+        bytes: [b'0', b'0', b'0', b'0', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        len: 4,
+    };
+
     /// Creates a PIN code from up to 16 octets.
     pub fn new(bytes: &[u8]) -> Result<Self, Error> {
         if bytes.len() > Self::MAX_LEN {
@@ -230,6 +236,12 @@ impl PinCode {
 impl fmt::Debug for PinCode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("PinCode(***)")
+    }
+}
+
+impl Default for PinCode {
+    fn default() -> Self {
+        Self::DEFAULT
     }
 }
 
@@ -362,5 +374,6 @@ mod tests {
     fn pin_length_is_bounded() {
         assert!(PinCode::new(&[0u8; 16]).is_ok());
         assert_eq!(PinCode::new(&[0u8; 17]), Err(Error::InvalidParameter));
+        assert_eq!(PinCode::default().as_bytes(), b"0000");
     }
 }

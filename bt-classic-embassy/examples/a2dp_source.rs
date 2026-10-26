@@ -26,7 +26,7 @@
 
 mod common;
 
-use bt_classic_core::{AUTH_REQUIREMENT_BONDING, DefaultStack, IoCapabilities};
+use bt_classic_core::{AUTH_REQUIREMENT_BONDING, DefaultStack, IoCapabilities, SecurityManager};
 use bt_classic_embassy::Runner;
 
 use bt_classic_a2dp::{A2dpAction, A2dpEvent, A2dpSource, SourceConfig, SourceState};
@@ -37,7 +37,7 @@ use bt_classic_tests::support::{
     a2dp as a2dp_support, avrcp as avrcp_support, pending::PendingL2cap, record::CoreRecord,
 };
 
-use crate::common::{LinkSecurity, earlier_deadline};
+use crate::common::{earlier_deadline, print_security_notice, security_manager};
 
 /// A2DP source example application: inquiry, ACL connection, pairing,
 /// SDP/AVDTP setup, and a generated 440 Hz test tone.
@@ -64,7 +64,7 @@ pub struct A2dpSourceApp {
     start_at: Option<Instant>,
     reconnect: bool,
     connected: Option<BdAddr>,
-    security: LinkSecurity,
+    security: SecurityManager,
     failed: bool,
     trace: bool,
     sdp_dump: bool,
@@ -102,7 +102,7 @@ impl A2dpSourceApp {
             start_at: None,
             reconnect: true,
             connected: None,
-            security: LinkSecurity::from_env("BT_A2DP_PIN"),
+            security: security_manager("BT_A2DP_PIN"),
             failed: false,
             trace: std::env::var_os("BT_TRACE").is_some(),
             sdp_dump: false,
@@ -249,7 +249,9 @@ impl Application for A2dpSourceApp {
             _ => {}
         }
 
-        self.security.handle_event(&event);
+        if let Some(notice) = self.security.handle_event(&event) {
+            print_security_notice(&notice);
+        }
 
         if let Some(record) = CoreRecord::from_core(event) {
             if let CoreRecord::SdpError { error, .. } = &record {
@@ -339,8 +341,7 @@ impl Application for A2dpSourceApp {
 
         // Security prompts arrive as core events after `Connected`. Apply the
         // queued replies here, then drive authentication and encryption.
-        self.security.apply_replies(stack);
-        self.security.drive(now, stack);
+        self.security.service(now, stack);
 
         // Bring AVRCP up first: it uses the same single per-link SDP client as
         // A2DP, and some sinks (notably Bose devices) expect the AVCTP control
