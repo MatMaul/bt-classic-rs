@@ -19,14 +19,10 @@ embedded-io-async = "0.7"
 
 [dev-dependencies]
 bt-classic-a2dp = { path = "../bt-classic-a2dp" }
-bt-classic-avrcp = { path = "../bt-classic-avrcp" }
-bt-classic-hfp = { path = "../bt-classic-hfp" }
 bt-classic-tests = { path = "../testing/bt-classic-tests" }
-bt-hci-linux = "0.2"
 embassy-sync = "0.8"
 embassy-time = { version = "0.5", features = ["std", "generic-queue-8"] }
 futures = "0.3"
-tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 
 [features]
 default = []

@@ -27,8 +27,14 @@ Library crates:
   Imaging Responder SDP records.
 - `bt-classic-embassy` — async and blocking `bt-hci` adapters: the
   `ControllerToHostPacket`/`PacketToController` translation layer, the async
-  `Runner` with `select` on controller input and core/profile deadlines, the
-  non-blocking `BlockingRunner`, and A2DP/HFP/HSP examples.
+  `Runner` with `select` on controller input and core/profile deadlines, and the
+  non-blocking `BlockingRunner`.
+
+Example crate (not published):
+
+- `examples-embassy` — A2DP source, HFP Hands-Free, and HSP headset applications
+  over `bt-hci-linux`, with their own profile glue. It must not depend on the
+  test harness in `testing/`.
 
 Planned profile crates:
 
@@ -140,10 +146,13 @@ Implemented:
   writes; the blocking `BlockingRunner` mirrors it with a non-blocking `step`
   loop and retains a packet that the transport reports as busy. Applications
   implement `Application` to forward core events into profile facades and apply
-  their actions from `service`. The crate also carries inquiry + A2DP/AVRCP
-  streaming (with SSP/legacy pairing, link encryption, and AVRCP before A2DP
-  starts), HFP Hands-Free, and HSP headset examples over `bt-hci-linux`. The
-  core and profiles do not depend on `bt-hci` or `embassy`.
+  their actions from `service`. The core and profiles do not depend on `bt-hci`
+  or `embassy`.
+- `examples-embassy` applications: inquiry + A2DP/AVRCP streaming (with
+  SSP/legacy pairing, link encryption, and AVRCP before A2DP starts), HFP
+  Hands-Free, and HSP headset over `bt-hci-linux`. The crate carries its own
+  event/action adapters and backpressure queues so it does not depend on the
+  harness support in `testing/`.
 - AVRCP (M6.1): AVCTP over L2CAP PSMs `0x0017` and `0x001B` with transaction
   labels, single/start/continue/end packets, fragmentation, reassembly, and
   transaction timeouts; the AV/C ctype/address/opcode codec; capabilities,
@@ -250,13 +259,17 @@ Profiles:
   and the async `select`-based `Runner`.
 - `bt-classic-embassy/src/blocking.rs` — the non-blocking `BlockingRunner` and
   its busy-write backpressure state.
-- `bt-classic-embassy/examples/` — `a2dp_source` (pairing + A2DP streaming),
+- `examples-embassy/examples/` — `a2dp_source` (pairing + A2DP streaming),
   `hfp_audio`, and `hsp_audio` over `bt-hci-linux`, with shared application
   glue in `examples/common/`.
-- `bt-classic-embassy/examples/common/mod.rs` — shared example setup: transport
+- `examples-embassy/examples/common/mod.rs` — shared example setup: transport
   tracing, address and stack helpers, the legacy PIN from the environment, and
   security-notice logging. The security state machine itself lives in
   `bt-classic-core::security`.
+- `examples-embassy/examples/common/{a2dp,avrcp,rfcomm,hfp,hsp}.rs` — the
+  examples' own core-event-to-profile-input mapping and action application.
+- `examples-embassy/examples/common/pending.rs` — the examples' deferred
+  L2CAP/SCO queues for operations that returned `WouldBlock`.
 - `bt-classic-sbc/src/` — SBC codec, AVDTP capability handling, and `msbc.rs`
   for HFP wideband framing and concealment.
 
@@ -337,6 +350,7 @@ cargo test -p bt-classic-tests --test stack_avrcp
 cargo test -p bt-classic-obex
 cargo test -p bt-classic-tests --test stack_obex
 cargo test -p bt-classic-embassy
+cargo build -p examples-embassy --examples
 cargo build -p bt-classic-core --target riscv32imac-unknown-none-elf --no-default-features
 cargo build -p bt-classic-hfp --target riscv32imac-unknown-none-elf --no-default-features
 cargo build -p bt-classic-avrcp --target riscv32imac-unknown-none-elf --no-default-features
@@ -386,7 +400,8 @@ BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/zephyr_peer.py" \
 - Put profile action adapters, pending/backpressure queues, and `CoreEvent`
   normalization used by both harnesses in `testing/bt-classic-tests/src/support`.
   The live suite depends on that library; do not duplicate the match arms in
-  `bt-classic-interop-tests`.
+  `bt-classic-interop-tests`. The standalone `examples-embassy` crate keeps its
+  own adapters in `examples/common` so it does not depend on the test harness.
 - Add tests at the lowest layer that can catch the regression, then add a
   simulated end-to-end test.
 
@@ -854,8 +869,8 @@ were removed once the work landed. In short:
   `BlockingRunner` provides the same loop for polled transports. Integration
   tests cover stack initialization over fake async and blocking transports,
   A2DP SDP discovery through the runner, reserved-handle rejection, and busy
-  write backpressure. The examples use `bt-hci-linux` for A2DP source
-  streaming, HFP Hands-Free audio, and HSP headset audio.
+  write backpressure. The separate `examples-embassy` crate uses `bt-hci-linux`
+  for A2DP source streaming, HFP Hands-Free audio, and HSP headset audio.
 
 When a milestone lands, update `PLAN.md`, this file's "Current state" and
 "Known pitfalls" sections, and `README.md` if the crate list or public usage

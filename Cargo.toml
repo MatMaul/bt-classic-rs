@@ -8,6 +8,7 @@ members = [
     "bt-classic-avrcp",
     "bt-classic-obex",
     "bt-classic-embassy",
+    "examples-embassy",
     "testing/*",
 ]
 resolver = "3"

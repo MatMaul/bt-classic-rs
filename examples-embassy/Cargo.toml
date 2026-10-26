@@ -1,0 +1,25 @@
+[package]
+name = "examples-embassy"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.87"
+description = "Linux HCI examples for the bt-classic embassy adapters"
+publish = false
+
+[dependencies]
+bt-classic-a2dp = { path = "../bt-classic-a2dp" }
+bt-classic-avrcp = { path = "../bt-classic-avrcp" }
+bt-classic-core = { path = "../bt-classic-core" }
+bt-classic-embassy = { path = "../bt-classic-embassy" }
+bt-classic-hfp = { path = "../bt-classic-hfp" }
+bt-classic-rfcomm = { path = "../bt-classic-rfcomm" }
+bt-hci = "0.11"
+bt-hci-linux = "0.2"
+embedded-io = "0.7"
+# The runner samples `embassy-time`; the std driver supplies the host clock and
+# timer queue for these applications.
+embassy-time = { version = "0.5", features = ["std", "generic-queue-8"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+
+[lints.rust]
+unsafe_code = "deny"

@@ -33,7 +33,8 @@ Implemented in the profiles:
 - `bt-classic-hfp`: HSP 1.2 Headset and Audio Gateway facades, the bounded AT engine (`AT+CKPD`, `AT+VGS`, `AT+VGM`, `RING`), HSP SDP records, link security gating, and 8 kHz PCM rings over SCO audio. The same crate implements HFP: Hands-Free unit and Audio Gateway facades, the SLC state machine, feature/indicator negotiation, call control, CVSD and mSBC codec negotiation, HFP SDP records, and bounded narrowband/wideband PCM rings over SCO/eSCO.
 - `bt-classic-avrcp`: AVCTP over L2CAP PSMs `0x0017` and `0x001B` with transaction labels, packet types, fragmentation, reassembly, and timeouts; the AV/C frame codec; AVRCP control PDUs (capabilities, player application settings, element attributes, play status, notifications, absolute volume, addressed player) and browsing PDUs; `AvrcpController`/`AvrcpTarget` facades with automatic target responses; controller/target SDP records through AVRCP 1.6; and AVRCP 1.6 cover art over an embedded OBEX/BIP Image Pull client/server. The application supplies and consumes image bytes in bounded chunks.
 - `bt-classic-obex`: OBEX/GOEP header and packet codecs, CONNECT/DISCONNECT/GET/PUT/ABORT/SETPATH, single-response mode, bounded body streaming, BIP Image Pull client/server helpers, image-properties parsing, and BIP Imaging Responder SDP records.
-- `bt-classic-embassy`: async and blocking `bt-hci` adapters. The async `Runner` selects between controller input, core/profile deadlines, and outbound writes; the blocking `BlockingRunner` mirrors it with a non-blocking `step` loop. Both translate at the packet boundary and leave the core and profiles unchanged. The crate also carries A2DP source (pairing, encryption, and AVRCP before streaming), HFP Hands-Free, and HSP headset examples.
+- `bt-classic-embassy`: async and blocking `bt-hci` adapters. The async `Runner` selects between controller input, core/profile deadlines, and outbound writes; the blocking `BlockingRunner` mirrors it with a non-blocking `step` loop. Both translate at the packet boundary and leave the core and profiles unchanged.
+- `examples-embassy`: A2DP source (pairing, encryption, and AVRCP before streaming), HFP Hands-Free, and HSP headset applications over `bt-hci-linux`, with their own profile glue and backpressure queues. Unpublished.
 - Live A2DP, HSP, HFP, and AVRCP control-channel interoperability against Bumble, BlueKitchen BTstack, and Zephyr's classic host (HSP against BTstack, the only peer with a native implementation). A2DP covers encrypted links and raw L2CAP ERTM exchanges; HSP and HFP cover SDP discovery, the service-level AT exchange, call/audio setup and teardown, with HSP (against BTstack) and HFP (against Bumble) also covering bidirectional PCM over the virtual SCO link; AVRCP covers SDP discovery, the AVCTP control channel, capabilities, metadata, play status, passthrough, absolute volume, notifications, teardown, and (against BTstack) browsing over ERTM in both roles. AVRCP 1.6 cover art is covered live with our controller against Zephyr's BIP responder, and with our target against BTstack's cover-art client and Zephyr's cover-art controller. The Zephyr peer runs on `native_sim/native/64` over the rootless `BT_USERCHAN` Unix-socket transport.
 
 Current validation:
@@ -47,6 +48,7 @@ Current validation:
 - `cargo build -p bt-classic-avrcp --target riscv32imac-unknown-none-elf --no-default-features`
 - `cargo build -p bt-classic-obex --target riscv32imac-unknown-none-elf --no-default-features`
 - `cargo build -p bt-classic-embassy --target riscv32imac-unknown-none-elf --no-default-features`
+- `cargo build -p examples-embassy --examples`
 - Optional live interop as described in `testing/bt-classic-interop-tests/README.md`.
 
 ### 0.2 Roadmap
@@ -194,7 +196,8 @@ bt-classic-core
 - `bt-classic-hfp` may depend on `bt-classic-rfcomm` and `bt-classic-sbc`.
 - `bt-classic-obex` does not depend on any profile; it uses only the core's L2CAP and SDP APIs. `bt-classic-avrcp` will depend on it once cover-art events are wired through the AVRCP facade.
 - `bt-classic-hid` depends only on `bt-classic-core` (L2CAP and SDP).
-- `bt-classic-embassy` depends on `bt-classic-core` and `bt-hci`; its examples and tests use the profile crates and the shared harness support. The core never depends on `bt-hci` or `embassy`-anything.
+- `bt-classic-embassy` depends on `bt-classic-core` and `bt-hci`; its tests use the profile crates and the shared harness support. The core never depends on `bt-hci` or `embassy`-anything.
+- `examples-embassy` depends on the profile crates and `bt-classic-embassy` and is not published. It keeps its own event/action adapters so it does not depend on the test harness in `testing/`.
 - HSP and HFP share RFCOMM, SCO, and AT infrastructure, so they start in one crate with separate `hsp` and `hfp` modules. Split HSP into `bt-classic-hsp` if the shared code does not justify combining them.
 - `bt-classic-a2dp` and `bt-classic-avrcp` remain independent; an application can compose them.
 - `bt-classic-tests`, `bt-classic-interop-tests`, and `bt-classic-test-vectors` are unpublished test-only crates.
@@ -212,6 +215,7 @@ members = [
     "bt-classic-avrcp",
     "bt-classic-obex",
     "bt-classic-embassy",
+    "examples-embassy",
     "testing/*",
 ]
 resolver = "3"
@@ -1723,7 +1727,7 @@ Each milestone should be a reviewable PR (or a small series) with tests and docs
 
 - Async runner task with `select` between HCI input (events, ACL, SCO), stack deadlines, and profile/media pacing. **Implemented in `bt-classic-embassy::Runner`.**
 - Raw `Transport` adapter path. **Implemented: `ControllerToHostPacket` ingress and `PacketToController` egress for commands, ACL, and synchronous data.**
-- Examples: inquiry + SDP query + A2DP streaming; HFP/HSP audio session. **Implemented against the `bt-hci-linux` transport. The A2DP example authenticates and encrypts the ACL link, answers SSP/legacy pairing prompts, opens the AVRCP control channel, and only then starts A2DP SDP/AVDTP.**
+- Examples: inquiry + SDP query + A2DP streaming; HFP/HSP audio session. **Implemented in the separate `examples-embassy` crate against the `bt-hci-linux` transport. The A2DP example authenticates and encrypts the ACL link, answers SSP/legacy pairing prompts, opens the AVRCP control channel, and only then starts A2DP SDP/AVDTP. The examples keep their own adapters and do not depend on the test harness.**
 - Tests: adapter loop with a fake transport; profile examples over the simulated link. **Implemented: async and blocking fake `Transport`s, stack initialization, an A2DP SDP test through the runner, and busy-write backpressure.**
 
 **Done when:** the core and profile crates can be driven unchanged by both an embassy async adapter and a blocking/simulated adapter. **Done: the adapter crate contains no profile logic; it forwards events and applies only the application-provided actions.**

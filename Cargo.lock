@@ -44,12 +44,9 @@ name = "bt-classic-embassy"
 version = "0.1.0"
 dependencies = [
  "bt-classic-a2dp",
- "bt-classic-avrcp",
  "bt-classic-core",
- "bt-classic-hfp",
  "bt-classic-tests",
  "bt-hci",
- "bt-hci-linux",
  "bt-hci-transport",
  "embassy-futures",
  "embassy-sync",
@@ -57,7 +54,6 @@ dependencies = [
  "embedded-io",
  "embedded-io-async",
  "futures",
- "tokio",
 ]
 
 [[package]]
@@ -349,6 +345,23 @@ checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
  "windows-sys",
+]
+
+[[package]]
+name = "examples-embassy"
+version = "0.1.0"
+dependencies = [
+ "bt-classic-a2dp",
+ "bt-classic-avrcp",
+ "bt-classic-core",
+ "bt-classic-embassy",
+ "bt-classic-hfp",
+ "bt-classic-rfcomm",
+ "bt-hci",
+ "bt-hci-linux",
+ "embassy-time",
+ "embedded-io",
+ "tokio",
 ]
 
 [[package]]

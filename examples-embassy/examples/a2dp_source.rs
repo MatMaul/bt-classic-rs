@@ -3,7 +3,7 @@
 //! Run against a kernel HCI device that is not owned by BlueZ:
 //!
 //! ```text
-//! cargo run -p bt-classic-embassy --example a2dp_source -- 0 [AA:BB:CC:DD:EE:FF]
+//! cargo run -p examples-embassy --example a2dp_source -- 0 [AA:BB:CC:DD:EE:FF]
 //! ```
 //!
 //! Without a peer address the example starts an inquiry and connects to the
@@ -33,11 +33,10 @@ use bt_classic_a2dp::{A2dpAction, A2dpEvent, A2dpSource, SourceConfig, SourceSta
 use bt_classic_avrcp::{AvrcpConfig, AvrcpController, AvrcpEvent, CONTROL_PSM, CapabilityId};
 use bt_classic_core::{BdAddr, ConnHandle, Duration, Event, InquiryParams, Instant, PsmPolicy};
 use bt_classic_embassy::Application;
-use bt_classic_tests::support::{
-    a2dp as a2dp_support, avrcp as avrcp_support, pending::PendingL2cap, record::CoreRecord,
-};
 
-use crate::common::{earlier_deadline, print_security_notice, security_manager};
+use crate::common::{
+    a2dp, avrcp, earlier_deadline, pending::PendingL2cap, print_security_notice, security_manager,
+};
 
 /// A2DP source example application: inquiry, ACL connection, pairing,
 /// SDP/AVDTP setup, and a generated 440 Hz test tone.
@@ -253,35 +252,36 @@ impl Application for A2dpSourceApp {
             print_security_notice(&notice);
         }
 
-        if let Some(record) = CoreRecord::from_core(event) {
-            if let CoreRecord::SdpError { error, .. } = &record {
-                println!("sdp error: {error:?}");
-                // The raw response is still retained; dump it from `service`.
-                self.sdp_dump = true;
-            }
-            if self.trace {
-                match &record {
-                    CoreRecord::SdpRecord {
-                        record_handle,
-                        attributes,
-                        ..
-                    } => println!("sdp record {record_handle:#010x}: {attributes:02x?}"),
-                    CoreRecord::SdpMore { .. } => println!("sdp more"),
-                    CoreRecord::SdpComplete { total_records, .. } => {
-                        println!("sdp complete: {total_records} record(s)");
-                    }
-                    _ => {}
+        if let Event::SdpError { error, .. } = &event {
+            println!("sdp error: {error:?}");
+            // The raw response is still retained; dump it from `service`.
+            self.sdp_dump = true;
+        }
+        if self.trace {
+            match &event {
+                Event::SdpServiceRecord {
+                    record_handle,
+                    attributes,
+                    ..
+                } => println!(
+                    "sdp record {record_handle:#010x}: {:02x?}",
+                    attributes.as_bytes()
+                ),
+                Event::SdpMore { .. } => println!("sdp more"),
+                Event::SdpComplete { total_records, .. } => {
+                    println!("sdp complete: {total_records} record(s)");
                 }
+                _ => {}
             }
-            if let Some(input) = a2dp_support::input(&record) {
-                if let Err(error) = self.source.handle_core_event(now, input) {
-                    println!("A2DP input error: {error:?}");
-                }
+        }
+        if let Some(input) = a2dp::input(&event) {
+            if let Err(error) = self.source.handle_core_event(now, input) {
+                println!("A2DP input error: {error:?}");
             }
-            if let Some(input) = avrcp_support::input(&record) {
-                if let Err(error) = self.avrcp.handle_core_event(now, input) {
-                    println!("AVRCP input error: {error:?}");
-                }
+        }
+        if let Some(input) = avrcp::input(&event) {
+            if let Err(error) = self.avrcp.handle_core_event(now, input) {
+                println!("AVRCP input error: {error:?}");
             }
         }
     }
@@ -311,7 +311,7 @@ impl Application for A2dpSourceApp {
     ) -> Result<(), bt_classic_core::Error> {
         if self.ready && !self.psm_registered {
             self.psm_registered = true;
-            if let Err(error) = stack.register_psm(a2dp_support::PSM, a2dp_support::policy()) {
+            if let Err(error) = stack.register_psm(a2dp::PSM, a2dp::policy()) {
                 println!("A2DP PSM registration failed: {error:?}");
             }
             if let Err(error) = stack.register_psm(CONTROL_PSM, PsmPolicy::manual(672)) {
@@ -441,7 +441,7 @@ impl Application for A2dpSourceApp {
         }
 
         while let Some(action) = self.avrcp.poll_action() {
-            avrcp_support::apply_action(stack, now, action, &mut self.pending)
+            avrcp::apply_action(stack, now, action, &mut self.pending)
                 .unwrap_or_else(|error| println!("AVRCP action failed: {error}"));
         }
         while let Some(action) = self.source.poll_action() {
@@ -455,7 +455,7 @@ impl Application for A2dpSourceApp {
                     }
                     Err(error) => println!("A2DP SDP connect failed: {error:?}"),
                 },
-                other => a2dp_support::apply_action(stack, now, other, &mut self.pending)
+                other => a2dp::apply_action(stack, now, other, &mut self.pending)
                     .unwrap_or_else(|error| println!("A2DP action failed: {error}")),
             }
         }

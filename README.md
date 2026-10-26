@@ -3,7 +3,7 @@
 A `no_std`, allocation-free-by-default, sans-IO host protocol core for Bluetooth
 Classic (BR/EDR).
 
-The workspace currently contains eleven crates:
+The workspace currently contains twelve crates:
 
 - [`bt-classic-core`](bt-classic-core/) — the protocol core.
 - [`bt-classic-a2dp`](bt-classic-a2dp/) — the sans-IO A2DP profile crate:
@@ -37,8 +37,10 @@ The workspace currently contains eleven crates:
 - [`bt-classic-embassy`](bt-classic-embassy/) — async and blocking `bt-hci`
   adapters for the core and profiles. The async `Runner` selects between
   controller input, core/profile deadlines, and outbound writes; the
-  `BlockingRunner` provides a non-blocking `step` loop. The crate also carries
-  A2DP source, HFP Hands-Free, and HSP headset examples over `bt-hci-linux`.
+  `BlockingRunner` provides a non-blocking `step` loop.
+- [`examples-embassy`](examples-embassy/) — A2DP source, HFP Hands-Free, and
+  HSP headset applications over `bt-hci-linux` that demonstrate driving the
+  profiles through the embassy runner. This crate is not published.
 - [`bt-classic-tests`](testing/bt-classic-tests/) — simulated integration tests,
   the shared transport-independent harness support library used by the live
   suite, and the scripted fake HCI controller. This crate is not published.
@@ -197,8 +199,8 @@ Implemented:
 - **Adapter** — `bt-classic-embassy` drives the core and profiles unchanged
   over `bt-hci` transports from an embassy async runner and a blocking step
   loop, with fixed buffers, core/profile deadline selection, and busy-write
-  backpressure. Examples cover inquiry + paired A2DP/AVRCP streaming and
-  HFP/HSP audio.
+  backpressure. The separate `examples-embassy` crate covers inquiry + paired
+  A2DP/AVRCP streaming and HFP/HSP audio.
 - **Testing** — fake HCI controller, two-stack simulation, an independent
   golden-vector corpus, and live A2DP, RFCOMM, HFP, AVRCP, and AVRCP cover-art
   interoperability against Bumble, BTstack, and Zephyr. HSP runs against
@@ -238,7 +240,7 @@ cargo test -p bt-classic-tests --test stack_hsp
 cargo test -p bt-classic-tests --test golden_avdtp --test stack_avdtp --test golden_sbc
 cargo test -p bt-classic-tests --test golden_a2dp --test stack_a2dp
 cargo test -p bt-classic-embassy
-cargo build -p bt-classic-embassy --examples
+cargo build -p examples-embassy --examples
 cargo test -p bt-classic-sbc --all-targets
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo build -p bt-classic-core --target riscv32imac-unknown-none-elf --no-default-features
@@ -248,7 +250,7 @@ cargo build -p bt-classic-obex --target riscv32imac-unknown-none-elf --no-defaul
 cargo build -p bt-classic-embassy --target riscv32imac-unknown-none-elf --no-default-features
 ```
 
-The `bt-classic-embassy` examples run against a Linux HCI device through
+The `examples-embassy` examples run against a Linux HCI device through
 `bt-hci-linux`: `a2dp_source` starts an inquiry (or connects to a supplied
 peer), pairs and encrypts the link, opens the AVRCP control channel, then
 streams A2DP; `hfp_audio` runs a Hands-Free SLC and CVSD audio session, and

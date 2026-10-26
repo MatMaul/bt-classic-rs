@@ -1,10 +1,18 @@
 //! Application glue shared by the embassy adapter examples.
 //!
-//! The examples use the same action/event adapters as the simulated and live
-//! harnesses in `bt-classic-tests`, so they demonstrate the intended profile
-//! integration rather than a second implementation.
+//! The examples forward borrowed core events straight into the profile
+//! facades and apply the resulting actions with a small backpressure queue.
+//! The adapters live here, in the example crate, so the examples stay
+//! independent of the test harness.
 
 #![allow(dead_code)]
+
+pub mod a2dp;
+pub mod avrcp;
+pub mod hfp;
+pub mod hsp;
+pub mod pending;
+pub mod rfcomm;
 
 use bt_classic_core::{BdAddr, Instant, PinCode, SecurityManager, SecurityNotice, StackConfig};
 
