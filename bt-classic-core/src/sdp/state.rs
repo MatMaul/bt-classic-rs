@@ -188,6 +188,14 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             .map(|client| client.cid)
     }
 
+    /// Returns the most recent raw response retained for the client on `handle`.
+    pub(crate) fn client_response(&self, handle: ConnHandle) -> Option<&[u8]> {
+        let index = self.client_index(handle)?;
+        self.clients[index]
+            .as_ref()
+            .map(|client| client.response.as_slice())
+    }
+
     pub(crate) fn on_channel_opened(&mut self, handle: ConnHandle, cid: ChannelId) {
         if let Some(client) = self.client_mut(handle) {
             if client.cid == cid && client.state == ClientState::Connecting {

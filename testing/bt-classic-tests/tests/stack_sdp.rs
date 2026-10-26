@@ -143,6 +143,38 @@ fn search_finds_a_record() {
 }
 
 #[test]
+fn last_response_is_retained_for_diagnostics() {
+    let mut pair = connected_pair(Some(RECORDS), 1024);
+    pair.a
+        .sdp_search_attributes(
+            pair.handle,
+            &[well_known::SERIAL_PORT],
+            &[AttributeRange::single(0x0100)],
+            64,
+        )
+        .unwrap();
+    pair.pump();
+
+    let events = drain(&mut pair.a);
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, TestEvent::Complete { .. })),
+        "the search did not complete: {events:?}"
+    );
+
+    let response = pair
+        .a
+        .sdp_last_response(pair.handle)
+        .expect("the last response is retained");
+    assert_eq!(
+        response.first().copied(),
+        Some(bt_classic_core::sdp::PDU_SERVICE_SEARCH_ATTRIBUTE_RESPONSE),
+        "the retained bytes are the raw response PDU"
+    );
+}
+
+#[test]
 fn get_attributes_returns_a_complete_record() {
     let mut pair = connected_pair(Some(RECORDS), 1024);
     pair.a

@@ -678,12 +678,15 @@ impl Discovery {
                 }
                 Ok(None)
             }
-            AvrcpInput::SdpError { error, .. } => {
+            AvrcpInput::SdpError { handle, error } => {
                 if !self.is_active() {
                     return Ok(None);
                 }
-                self.phase = Phase::Idle;
-                self.cid = None;
+                // Release the SDP channel. The core keeps the SDP client
+                // registered until the channel closes, so without this a
+                // later discovery on the same link (A2DP, for example) would
+                // be blocked with `WouldBlock` forever.
+                self.abort(handle);
                 Err(Error::Sdp(error))
             }
             _ => Ok(None),
@@ -706,6 +709,32 @@ impl Discovery {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const HANDLE: ConnHandle = ConnHandle::new(0x0001).unwrap();
+
+    #[test]
+    fn failed_discovery_releases_the_sdp_channel() {
+        let mut discovery = Discovery::new();
+        discovery.start(HANDLE).unwrap();
+        assert_eq!(discovery.pop_action(), Some(SdpAction::Connect(HANDLE)));
+
+        let error = discovery
+            .handle_input(AvrcpInput::SdpError {
+                handle: HANDLE,
+                error: bt_classic_core::SdpError::Malformed,
+            })
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            Error::Sdp(bt_classic_core::SdpError::Malformed)
+        ));
+        assert!(!discovery.is_active());
+        assert_eq!(
+            discovery.pop_action(),
+            Some(SdpAction::Disconnect(HANDLE)),
+            "a failed discovery must release the SDP channel"
+        );
+    }
 
     #[test]
     fn records_have_the_expected_shape() {

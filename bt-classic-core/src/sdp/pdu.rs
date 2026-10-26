@@ -480,7 +480,7 @@ impl<'a> AttributeLists<'a> {
     /// Iterates over the per-record attribute lists.
     pub const fn iter(&self) -> AttributeListsIter<'a> {
         AttributeListsIter {
-            inner: Element::all(self.data),
+            remaining: self.data,
         }
     }
 
@@ -498,18 +498,38 @@ impl<'a> AttributeLists<'a> {
 /// Iterator over per-record attribute lists.
 #[derive(Clone, Debug)]
 pub struct AttributeListsIter<'a> {
-    inner: super::element::ElementIter<'a>,
+    remaining: &'a [u8],
 }
 
 impl<'a> Iterator for AttributeListsIter<'a> {
     type Item = AttributeList<'a>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let element = self.inner.next()?;
-        if element.element_type() != ElementType::Sequence {
+        if self.remaining.is_empty() {
             return None;
         }
-        Some(AttributeList::new(element.data()))
+        match Element::decode(self.remaining) {
+            Ok((element, used)) => {
+                self.remaining = &self.remaining[used..];
+                if element.element_type() != ElementType::Sequence {
+                    self.remaining = &[];
+                    return None;
+                }
+                Some(AttributeList::new(element.data()))
+            }
+            Err(_) => {
+                // The response ends in the middle of a record. Hand back the
+                // bytes that are present; the attribute reader stops at the
+                // first incomplete element.
+                let (element_type, header_len, _) = super::element::header(self.remaining)?;
+                let available = self.remaining.get(header_len..).unwrap_or(&[]);
+                self.remaining = &[];
+                if element_type != ElementType::Sequence {
+                    return None;
+                }
+                Some(AttributeList::new(available))
+            }
+        }
     }
 }
 
@@ -587,13 +607,10 @@ fn parse_attribute_response(parameters: &[u8]) -> Result<(AttributeList<'_>, &[u
     if end > parameters.len() {
         return Err(SdpError::InvalidPduSize);
     }
-    let (element, used) = Element::decode(&parameters[2..end]).map_err(|_| SdpError::Malformed)?;
-    if used != count || element.element_type() != ElementType::Sequence {
-        return Err(SdpError::Malformed);
-    }
-    validate_attribute_pairs(element.data())?;
+    let data = sequence_payload(&parameters[2..end]);
+    validate_attribute_pairs(data)?;
     let continuation = parse_continuation(&parameters[end..])?;
-    Ok((AttributeList::new(element.data()), continuation))
+    Ok((AttributeList::new(data), continuation))
 }
 
 fn parse_attribute_lists_response(
@@ -607,15 +624,31 @@ fn parse_attribute_lists_response(
     if end > parameters.len() {
         return Err(SdpError::InvalidPduSize);
     }
-    let (element, used) = Element::decode(&parameters[2..end]).map_err(|_| SdpError::Malformed)?;
-    if used != count || element.element_type() != ElementType::Sequence {
-        return Err(SdpError::Malformed);
-    }
-    for list in AttributeLists::new(element.data()).iter() {
+    let records = AttributeLists::new(sequence_payload(&parameters[2..end]));
+    for list in records.iter() {
         validate_attribute_pairs(list.as_bytes())?;
     }
     let continuation = parse_continuation(&parameters[end..])?;
-    Ok((AttributeLists::new(element.data()), continuation))
+    Ok((records, continuation))
+}
+
+/// Returns the payload of the outer SEQUENCE element.
+///
+/// A peer may truncate the attribute list to fit a response while leaving the
+/// declared element length pointing past the included bytes (the CSR stack in
+/// some headsets does this). The byte count field is authoritative, so an
+/// element that claims more bytes than are present is clamped instead of
+/// rejected; any incomplete trailing element is ignored by the attribute
+/// reader.
+fn sequence_payload(input: &[u8]) -> &[u8] {
+    match Element::decode(input) {
+        Ok((element, _)) if element.element_type() == ElementType::Sequence => element.data(),
+        Ok(_) => &[],
+        Err(_) => match super::element::header(input) {
+            Some((ElementType::Sequence, header_len, _)) => input.get(header_len..).unwrap_or(&[]),
+            _ => &[],
+        },
+    }
 }
 
 fn parse_sequence(input: &[u8]) -> Result<(Element<'_>, &[u8]), SdpError> {
@@ -686,15 +719,35 @@ fn validate_attribute_list(data: &[u8]) -> Result<(), SdpError> {
 fn validate_attribute_pairs(data: &[u8]) -> Result<(), SdpError> {
     let mut remaining = data;
     while !remaining.is_empty() {
-        let (id, used) = Element::decode(remaining).map_err(|_| SdpError::Malformed)?;
+        let Some((id, used)) = decode_pair_element(remaining)? else {
+            // The response ends in the middle of an element. The complete
+            // pairs before it are still usable.
+            return Ok(());
+        };
         if id.element_type() != ElementType::Uint || id.value_len() != 2 {
             return Err(SdpError::Malformed);
         }
         remaining = &remaining[used..];
-        let (_, used) = Element::decode(remaining).map_err(|_| SdpError::Malformed)?;
+        let Some((_, used)) = decode_pair_element(remaining)? else {
+            return Ok(());
+        };
         remaining = &remaining[used..];
     }
     Ok(())
+}
+
+/// Decodes one element, returning `None` when `input` ends mid-element.
+fn decode_pair_element(input: &[u8]) -> Result<Option<(Element<'_>, usize)>, SdpError> {
+    if input.is_empty() {
+        return Ok(None);
+    }
+    match Element::decode(input) {
+        Ok((element, used)) => Ok(Some((element, used))),
+        Err(_) => match super::element::header(input) {
+            Some((_, header_len, data_len)) if header_len + data_len > input.len() => Ok(None),
+            _ => Err(SdpError::Malformed),
+        },
+    }
 }
 
 // ---- encoders ----
@@ -1224,5 +1277,38 @@ mod tests {
             parse_request(header.pdu_id, parameters),
             Err(SdpError::InvalidRequestSyntax)
         );
+    }
+
+    /// Captured from a Bose speaker whose SDP server truncated the attribute
+    /// list to fit its L2CAP MTU while leaving the enclosing SEQUENCE lengths
+    /// pointing past the included bytes. The byte count is authoritative.
+    #[test]
+    fn truncated_search_attribute_response_keeps_complete_attributes() {
+        const RESPONSE: [u8; 81] = [
+            0x07, 0x00, 0x01, 0x00, 0x4c, 0x00, 0x47, 0x36, 0x00, 0x48, 0x36, 0x00, 0x45, 0x09,
+            0x00, 0x01, 0x35, 0x03, 0x19, 0x11, 0x0c, 0x09, 0x00, 0x04, 0x35, 0x10, 0x35, 0x06,
+            0x19, 0x01, 0x00, 0x09, 0x00, 0x17, 0x35, 0x06, 0x19, 0x00, 0x17, 0x09, 0x01, 0x04,
+            0x09, 0x00, 0x0d, 0x35, 0x10, 0x35, 0x06, 0x19, 0x01, 0x00, 0x09, 0x00, 0x1b, 0x35,
+            0x06, 0x19, 0x00, 0x17, 0x09, 0x01, 0x04, 0x09, 0x00, 0x09, 0x35, 0x08, 0x35, 0x06,
+            0x19, 0x11, 0x0e, 0x09, 0x01, 0x06, 0x09, 0x03, 0x02, 0x00, 0x04,
+        ];
+
+        let (header, parameters) = parse_pdu(&RESPONSE).unwrap();
+        assert_eq!(header.pdu_id, PDU_SERVICE_SEARCH_ATTRIBUTE_RESPONSE);
+        let Response::ServiceSearchAttribute(response) =
+            parse_response(header.pdu_id, parameters).unwrap()
+        else {
+            panic!("wrong response type");
+        };
+        assert_eq!(response.continuation, &[0x00, 0x04]);
+
+        let records: Vec<_> = response.records.iter().collect();
+        assert_eq!(records.len(), 1);
+        let record = records[0];
+        for id in [0x0001, 0x0004, 0x000d, 0x0009] {
+            assert!(record.get(id).is_some(), "attribute {id:#06x} was dropped");
+        }
+        // The response ends inside the 0x0302 attribute, so it is not usable.
+        assert!(record.get(0x0302).is_none());
     }
 }

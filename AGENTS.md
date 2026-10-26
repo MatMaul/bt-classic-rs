@@ -623,6 +623,18 @@ BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/zephyr_peer.py" \
   AVCTP peers search for the AVCTP protocol UUID, which lives in the protocol
   descriptor lists; matching only class IDs makes their AVRCP discovery fail
   with `SDP_SERVICE_NOT_FOUND` (`0x82`).
+- **SDP truncated attribute lists:** some servers cap a response at their own
+  L2CAP MTU and cut the attribute list mid-element, leaving the enclosing
+  SEQUENCE lengths pointing past the included bytes (CSR-based Bose headsets do
+  this). The `AttributeListByteCount` field is authoritative: the parser clamps
+  such elements and drops the incomplete trailing attribute instead of
+  returning `Malformed`. Do not reintroduce a strict `used == count` check;
+  `sdp/pdu.rs` keeps a golden vector from a Bose capture.
+- **Deferred L2CAP operations in examples:** `PendingL2cap`/`PendingSco` queue
+  operations that returned `WouldBlock`; every service pass must call `retry` or
+  the operation is silently dropped. The A2DP example hit this after an AVRCP
+  SDP failure, when the AVRCP control-channel connect was deferred while the
+  SDP channel was still closing.
 - **Static SDP DB:** validate record handles and attribute ordering at startup.
 - **Event borrow model:** payload events borrow internal storage. Do not call
   ingress while an event is alive.

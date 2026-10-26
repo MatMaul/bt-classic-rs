@@ -280,6 +280,17 @@ impl Discovery {
         self.error = None;
     }
 
+    /// Abandons the discovery and returns the action that releases the SDP
+    /// channel, if one was opened.
+    ///
+    /// The core keeps the SDP client registered until the channel closes, so a
+    /// failed discovery must disconnect it before another one can start.
+    pub(crate) fn abort(&mut self, handle: ConnHandle) -> Option<SdpAction> {
+        let active = self.is_active();
+        self.reset();
+        active.then_some(SdpAction::Disconnect(handle))
+    }
+
     pub(crate) fn on_channel_opened(
         &mut self,
         handle: ConnHandle,
@@ -348,6 +359,21 @@ impl Discovery {
 mod tests {
     use super::*;
     use bt_classic_core::sdp::server;
+
+    #[test]
+    fn failed_discovery_releases_the_sdp_channel() {
+        let handle = ConnHandle::new(0x0001).unwrap();
+        let mut discovery = Discovery::new();
+        discovery
+            .start(handle, well_known::IMAGING_RESPONDER)
+            .unwrap();
+        assert_eq!(
+            discovery.abort(handle),
+            Some(SdpAction::Disconnect(handle)),
+            "a failed discovery must release the SDP channel"
+        );
+        assert_eq!(discovery.abort(handle), None);
+    }
 
     #[test]
     fn record_is_valid_and_advertises_bip() {

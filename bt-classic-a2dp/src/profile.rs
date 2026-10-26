@@ -535,12 +535,14 @@ impl SdpDiscovery {
                 }
                 Ok(None)
             }
-            A2dpInput::SdpError { error, .. } => {
+            A2dpInput::SdpError { handle, error } => {
                 if !self.is_active() {
                     return Ok(None);
                 }
-                self.phase = SdpPhase::Idle;
-                self.cid = None;
+                // Release the SDP channel so a later discovery on the same
+                // link can start; the core keeps the SDP client registered
+                // until the channel closes.
+                self.abort(handle);
                 Err(Error::Sdp(error))
             }
             _ => Ok(None),
@@ -604,6 +606,34 @@ pub fn encode_sbc_capabilities(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const HANDLE: ConnHandle = ConnHandle::new(0x0001).unwrap();
+
+    #[test]
+    fn failed_discovery_releases_the_sdp_channel() {
+        let mut discovery = SdpDiscovery::new(true);
+        discovery.start(HANDLE).unwrap();
+        assert!(matches!(
+            discovery.pop_action(),
+            Some(A2dpAction::SdpConnect { .. })
+        ));
+
+        let error = discovery
+            .handle_input(A2dpInput::SdpError {
+                handle: HANDLE,
+                error: SdpError::Malformed,
+            })
+            .unwrap_err();
+        assert!(matches!(error, Error::Sdp(SdpError::Malformed)));
+        assert!(!discovery.is_active());
+        assert!(
+            matches!(
+                discovery.pop_action(),
+                Some(A2dpAction::SdpDisconnect { handle }) if handle == HANDLE
+            ),
+            "a failed discovery must release the SDP channel"
+        );
+    }
 
     #[test]
     fn local_capabilities_are_avdtp_shaped() {

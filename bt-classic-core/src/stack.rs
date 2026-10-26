@@ -2273,6 +2273,16 @@ impl<
         self.sdp.protocol_errors()
     }
 
+    /// Returns the most recent raw SDP response PDU received for `handle`.
+    ///
+    /// The bytes include a response that failed to parse, which makes this a
+    /// diagnostic aid when a peer sends an unexpected encoding. The slice is
+    /// cleared when the next response arrives or the SDP channel closes, and
+    /// it is `None` when the connection has no SDP client.
+    pub fn sdp_last_response(&self, handle: ConnHandle) -> Option<&[u8]> {
+        self.sdp.client_response(handle)
+    }
+
     /// Returns the SDP server configuration error, if the static database is
     /// invalid.
     pub const fn sdp_config_error(&self) -> Option<SdpError> {

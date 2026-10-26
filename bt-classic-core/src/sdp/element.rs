@@ -533,6 +533,46 @@ fn validate_size(element_type: ElementType, size_index: u8, data_len: usize) -> 
     })
 }
 
+/// Reads an element header without requiring the payload to be present.
+///
+/// Returns the element type, the header length, and the declared payload
+/// length. `None` means the bytes do not start with a valid element header.
+/// Some peers truncate a response mid-element; this lets a reader keep the
+/// complete elements that fit.
+pub(crate) fn header(input: &[u8]) -> Option<(ElementType, usize, usize)> {
+    let &descriptor = input.first()?;
+    let element_type = ElementType::from_descriptor(descriptor >> 3)?;
+    let size_index = descriptor & 0x07;
+    if element_type == ElementType::Nil {
+        return (size_index == 0).then_some((element_type, 1, 0));
+    }
+    let (header_len, data_len) = match size_index {
+        0 => (1, 1),
+        1 => (1, 2),
+        2 => (1, 4),
+        3 => (1, 8),
+        4 => (1, 16),
+        5 => (2, usize::from(*input.get(1)?)),
+        6 => (
+            3,
+            usize::from(u16::from_be_bytes([*input.get(1)?, *input.get(2)?])),
+        ),
+        7 => (
+            5,
+            usize::try_from(u32::from_be_bytes([
+                *input.get(1)?,
+                *input.get(2)?,
+                *input.get(3)?,
+                *input.get(4)?,
+            ]))
+            .ok()?,
+        ),
+        _ => unreachable!(),
+    };
+    validate_size(element_type, size_index, data_len).ok()?;
+    Some((element_type, header_len, data_len))
+}
+
 fn read_uint(data: &[u8]) -> u64 {
     let mut value = 0u64;
     for &byte in data {

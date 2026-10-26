@@ -158,6 +158,8 @@ pub struct A2dpSourceApp {
     pending_sdp_connect: Option<ConnHandle>,
     avrcp_requested: bool,
     avrcp_done: bool,
+    avrcp_fallback: bool,
+    avrcp_direct_tried: bool,
     avrcp_probe_sent: bool,
     start_at: Option<Instant>,
     reconnect: bool,
@@ -172,6 +174,7 @@ pub struct A2dpSourceApp {
     security_replies: VecDeque<SecurityReply>,
     link_key: Option<(BdAddr, LinkKey)>,
     trace: bool,
+    sdp_dump: bool,
     pin: Vec<u8>,
     pending_disconnect: Option<(ConnHandle, Status)>,
     streaming: bool,
@@ -202,6 +205,8 @@ impl A2dpSourceApp {
             pending_sdp_connect: None,
             avrcp_requested: false,
             avrcp_done: false,
+            avrcp_fallback: false,
+            avrcp_direct_tried: false,
             avrcp_probe_sent: false,
             start_at: None,
             reconnect: true,
@@ -216,6 +221,7 @@ impl A2dpSourceApp {
             security_replies: VecDeque::new(),
             link_key: None,
             trace: std::env::var_os("BT_TRACE").is_some(),
+            sdp_dump: false,
             pin: std::env::var("BT_A2DP_PIN")
                 .map(|value| value.into_bytes())
                 .unwrap_or_else(|_| b"0000".to_vec()),
@@ -255,6 +261,8 @@ impl A2dpSourceApp {
         self.pending_sdp_connect = None;
         self.avrcp_requested = false;
         self.avrcp_done = false;
+        self.avrcp_fallback = false;
+        self.avrcp_direct_tried = false;
         self.avrcp_probe_sent = false;
         self.start_at = None;
         self.security_replies.clear();
@@ -421,6 +429,8 @@ impl Application for A2dpSourceApp {
                 self.pending_sdp_connect = None;
                 self.avrcp_requested = false;
                 self.avrcp_done = false;
+                self.avrcp_fallback = false;
+                self.avrcp_direct_tried = false;
                 self.avrcp_probe_sent = false;
                 self.start_at = None;
                 self.reconnect = true;
@@ -541,6 +551,25 @@ impl Application for A2dpSourceApp {
         }
 
         if let Some(record) = CoreRecord::from_core(event) {
+            if let CoreRecord::SdpError { error, .. } = &record {
+                println!("sdp error: {error:?}");
+                // The raw response is still retained; dump it from `service`.
+                self.sdp_dump = true;
+            }
+            if self.trace {
+                match &record {
+                    CoreRecord::SdpRecord {
+                        record_handle,
+                        attributes,
+                        ..
+                    } => println!("sdp record {record_handle:#010x}: {attributes:02x?}"),
+                    CoreRecord::SdpMore { .. } => println!("sdp more"),
+                    CoreRecord::SdpComplete { total_records, .. } => {
+                        println!("sdp complete: {total_records} record(s)");
+                    }
+                    _ => {}
+                }
+            }
             if let Some(input) = a2dp_support::input(&record) {
                 if let Err(error) = self.source.handle_core_event(now, input) {
                     println!("A2DP input error: {error:?}");
@@ -584,6 +613,15 @@ impl Application for A2dpSourceApp {
             }
             if let Err(error) = stack.register_psm(CONTROL_PSM, PsmPolicy::manual(672)) {
                 println!("AVRCP PSM registration failed: {error:?}");
+            }
+        }
+        // Dump a response that failed to parse while it is still retained.
+        if self.sdp_dump {
+            self.sdp_dump = false;
+            if let Some(handle) = self.handle {
+                if let Some(response) = stack.sdp_last_response(handle) {
+                    println!("sdp response ({} bytes): {response:02x?}", response.len());
+                }
             }
         }
         if self.ready && self.reconnect && self.target.is_none() && !self.inquiry_started {
@@ -638,7 +676,13 @@ impl Application for A2dpSourceApp {
                 AvrcpEvent::Error(error) => {
                     println!("AVRCP error: {error:?}");
                     if !self.profile_requested {
-                        avrcp_done = true;
+                        if self.avrcp_direct_tried || avrcp_connected {
+                            avrcp_done = true;
+                        } else {
+                            // SDP discovery failed. Consumer sinks always keep
+                            // AVCTP on the well-known control PSM.
+                            self.avrcp_fallback = true;
+                        }
                     }
                 }
                 _ => {}
@@ -655,16 +699,31 @@ impl Application for A2dpSourceApp {
             }
         }
 
+        if self.avrcp_fallback {
+            self.avrcp_fallback = false;
+            self.avrcp_direct_tried = true;
+            match self.handle {
+                Some(handle) => {
+                    println!("AVRCP discovery failed; trying the well-known control PSM");
+                    if let Err(error) = self.avrcp.connect_direct(now, handle) {
+                        println!("AVRCP direct connect failed: {error:?}; starting A2DP anyway");
+                        self.avrcp_done = true;
+                    }
+                }
+                None => self.avrcp_done = true,
+            }
+        }
+
         if self.security_stage == SecurityStage::Ready {
             if let Some(addr) = self.connected {
-                let start_at = *self
-                    .start_at
-                    .get_or_insert_with(|| now.wrapping_add(Duration::from_millis(200)));
-                if Instant::reached(now, start_at) {
-                    // One-shot: a stale deadline would keep the runner in its
-                    // timeout path and stop it from reading the transport.
-                    self.start_at = None;
-                    if !self.avrcp_requested {
+                // One-shot start delay. A stale deadline would keep the runner
+                // in its timeout path and stop it from reading the transport.
+                if !self.avrcp_requested {
+                    let start_at = *self
+                        .start_at
+                        .get_or_insert_with(|| now.wrapping_add(Duration::from_millis(200)));
+                    if Instant::reached(now, start_at) {
+                        self.start_at = None;
                         self.avrcp_requested = true;
                         println!("link secured; starting AVRCP discovery");
                         if let Err(error) = self.avrcp.connect(now, addr) {
@@ -672,9 +731,9 @@ impl Application for A2dpSourceApp {
                             self.avrcp_done = true;
                         }
                     }
-                    if self.avrcp_done {
-                        self.start_a2dp(now, addr);
-                    }
+                }
+                if self.avrcp_done {
+                    self.start_a2dp(now, addr);
                 }
             }
         }
@@ -698,6 +757,9 @@ impl Application for A2dpSourceApp {
                     .unwrap_or_else(|error| println!("A2DP action failed: {error}")),
             }
         }
+        self.pending
+            .retry(stack, now)
+            .unwrap_or_else(|error| println!("deferred L2CAP retry failed: {error}"));
         if let Some(handle) = self.pending_sdp_connect {
             match stack.sdp_connect(now, handle) {
                 Ok(()) => {
@@ -814,6 +876,15 @@ impl HfpHandsFreeApp {
             println!("HFP PCM write failed: {error:?}");
         }
     }
+
+    fn retry_pending(&mut self, stack: &mut DefaultStack, now: Instant) {
+        self.pending_l2cap
+            .retry(stack, now)
+            .unwrap_or_else(|error| println!("HFP L2CAP retry failed: {error}"));
+        self.pending_sco
+            .retry(stack)
+            .unwrap_or_else(|error| println!("HFP SCO retry failed: {error}"));
+    }
 }
 
 impl Application for HfpHandsFreeApp {
@@ -888,6 +959,7 @@ impl Application for HfpHandsFreeApp {
             )
             .unwrap_or_else(|error| println!("HFP action failed: {error}"));
         }
+        self.retry_pending(stack, now);
 
         while let Some(event) = self.hfp.poll_event() {
             match event {
@@ -977,6 +1049,15 @@ impl HspHeadsetApp {
         }
         let _ = self.hsp.write_pcm(&self.pcm);
     }
+
+    fn retry_pending(&mut self, stack: &mut DefaultStack, now: Instant) {
+        self.pending_l2cap
+            .retry(stack, now)
+            .unwrap_or_else(|error| println!("HSP L2CAP retry failed: {error}"));
+        self.pending_sco
+            .retry(stack)
+            .unwrap_or_else(|error| println!("HSP SCO retry failed: {error}"));
+    }
 }
 
 impl Application for HspHeadsetApp {
@@ -1051,6 +1132,7 @@ impl Application for HspHeadsetApp {
             )
             .unwrap_or_else(|error| println!("HSP action failed: {error}"));
         }
+        self.retry_pending(stack, now);
 
         while let Some(event) = self.hsp.poll_event() {
             match event {

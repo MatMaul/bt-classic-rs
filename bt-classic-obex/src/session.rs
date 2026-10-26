@@ -641,8 +641,10 @@ impl<
                     }
                 }
             }
-            ObexInput::SdpError { error, .. } => {
-                self.discovery.reset();
+            ObexInput::SdpError { handle, error } => {
+                if let Some(action) = self.discovery.abort(handle) {
+                    self.push_sdp(action)?;
+                }
                 self.state = ObexState::Idle;
                 self.emit(QueuedEvent::Error(Error::Sdp(error)));
                 Err(Error::Sdp(error))
