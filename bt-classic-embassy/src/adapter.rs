@@ -1,0 +1,425 @@
+//! Packet translation between `bt-hci` and the sans-IO core.
+//!
+//! Ingress uses [`bt_hci::transport::ControllerToHostPacket`]. Egress types
+//! implement [`bt_hci::transport::PacketToController`] so the async and
+//! blocking runners can hand them to any `bt-hci` transport.
+//!
+//! The conversion deliberately validates the 12-bit connection handle before
+//! handing it to the core. `bt-hci`'s `AclPacket::handle` and
+//! `SyncPacket::handle` constructors assert on reserved handle values, so an
+//! untrusted controller could otherwise panic the adapter. For synchronous
+//! packets, whose raw header has no public accessor, the header is serialized
+//! into a small scratch buffer to recover the handle and packet-status bits.
+
+use bt_classic_core::{Command, ConnHandle, Error as CoreError, Instant, PbFlag};
+use bt_hci::data::{AclPacketBoundary, SyncPacket};
+use bt_hci::transport::{PacketKind, PacketToController};
+use bt_hci::{ControllerToHostPacket, WriteHci};
+use embedded_io::Write as BlockingWrite;
+use embedded_io_async::Write as AsyncWrite;
+
+use crate::runner::StackAccess;
+
+/// Largest HCI synchronous packet header plus its maximum payload.
+const MAX_SYNC_PACKET: usize = 4 + u8::MAX as usize;
+
+/// Recovers the raw handle and packet-status bits from a parsed synchronous
+/// packet without calling the panicking `SyncPacket::handle` accessor.
+fn sync_raw_handle(packet: &SyncPacket<'_>) -> u16 {
+    let mut bytes = [0u8; MAX_SYNC_PACKET];
+    let mut writer = FixedWriter::new(&mut bytes);
+    // `FixedWriter` is infallible and the buffer above is large enough for any
+    // parsed synchronous packet, so this never actually fails.
+    WriteHci::write_hci(packet, &mut writer).unwrap_or_else(|never| match never {});
+    u16::from_le_bytes([bytes[0], bytes[1]])
+}
+
+/// Maps an ACL packet-boundary value to the core flag.
+fn boundary(flag: AclPacketBoundary) -> PbFlag {
+    match flag {
+        AclPacketBoundary::FirstNonFlushable => PbFlag::FirstNonFlushable,
+        AclPacketBoundary::Continuing => PbFlag::Continuing,
+        AclPacketBoundary::FirstFlushable => PbFlag::FirstFlushable,
+        AclPacketBoundary::Complete => PbFlag::Complete,
+    }
+}
+
+/// Validates a raw 16-bit HCI handle field and returns the 12-bit handle.
+///
+/// HCI reserves `0xF00` through `0xFFF`; `bt-hci` asserts when those values are
+/// converted, so reject them as malformed instead.
+fn checked_handle(raw: u16) -> Result<ConnHandle, CoreError> {
+    let handle = raw & 0x0fff;
+    if handle > 0x0eff {
+        return Err(CoreError::Malformed);
+    }
+    Ok(ConnHandle::from_bits(handle))
+}
+
+/// Delivers one parsed controller packet to the stack.
+///
+/// Events, ACL fragments, and synchronous packets are forwarded verbatim.
+/// Isochronous packets are ignored because the BR/EDR core does not consume
+/// them. A malformed handle is reported as [`CoreError::Malformed`] without
+/// touching stack state.
+pub fn ingest_controller_packet<S: StackAccess>(
+    stack: &mut S,
+    now: Instant,
+    packet: ControllerToHostPacket<'_>,
+) -> Result<(), CoreError> {
+    match packet {
+        ControllerToHostPacket::Event(event) => {
+            stack.handle_hci_event(now, event.kind.0, event.data)
+        }
+        ControllerToHostPacket::Acl(acl) => {
+            let handle = checked_handle(acl.header().handle)?;
+            stack.handle_acl_data(now, handle, boundary(acl.boundary_flag()), acl.data())
+        }
+        ControllerToHostPacket::Sync(sync) => {
+            let raw = sync_raw_handle(&sync);
+            let handle = checked_handle(raw)?;
+            let packet_status = ((raw >> 12) & 0x03) as u8;
+            stack.handle_sco_data(now, handle, packet_status, sync.data())
+        }
+        ControllerToHostPacket::Iso(_) => Ok(()),
+    }
+}
+
+/// Encodes a command into `out` and returns the encoded bytes.
+pub fn encode_command<'a>(command: &Command, out: &'a mut [u8]) -> Result<&'a [u8], CoreError> {
+    let len = command.encode(out)?;
+    Ok(&out[..len])
+}
+
+/// An already-encoded HCI command packet.
+#[derive(Clone, Copy, Debug)]
+pub struct RawCommand<'a> {
+    /// Opcode, parameter length, and parameters.
+    pub data: &'a [u8],
+}
+
+impl PacketToController for RawCommand<'_> {
+    const KIND: PacketKind = PacketKind::Cmd;
+
+    fn size(&self) -> usize {
+        self.data.len()
+    }
+
+    fn write_hci<W: BlockingWrite>(&self, mut writer: W) -> Result<(), W::Error> {
+        BlockingWrite::write_all(&mut writer, self.data)
+    }
+
+    async fn write_hci_async<W: AsyncWrite>(&self, mut writer: W) -> Result<(), W::Error> {
+        AsyncWrite::write_all(&mut writer, self.data).await
+    }
+}
+
+/// An outbound HCI ACL fragment.
+///
+/// The HCI length field is 16 bits. A payload longer than `u16::MAX` is
+/// truncated to that length; the core never produces one because it sizes
+/// fragments from `ACL_MTU`.
+#[derive(Clone, Copy, Debug)]
+pub struct RawAcl<'a> {
+    /// Connection handle.
+    pub handle: ConnHandle,
+    /// Packet-boundary flag.
+    pub pb: PbFlag,
+    /// Payload bytes.
+    pub data: &'a [u8],
+}
+
+impl PacketToController for RawAcl<'_> {
+    const KIND: PacketKind = PacketKind::AclData;
+
+    fn size(&self) -> usize {
+        4 + self.data_len() as usize
+    }
+
+    fn write_hci<W: BlockingWrite>(&self, mut writer: W) -> Result<(), W::Error> {
+        let raw = self.raw_header();
+        BlockingWrite::write_all(&mut writer, &raw.to_le_bytes())?;
+        BlockingWrite::write_all(&mut writer, &self.data_len().to_le_bytes())?;
+        BlockingWrite::write_all(&mut writer, &self.data[..self.data_len() as usize])
+    }
+
+    async fn write_hci_async<W: AsyncWrite>(&self, mut writer: W) -> Result<(), W::Error> {
+        let raw = self.raw_header();
+        AsyncWrite::write_all(&mut writer, &raw.to_le_bytes()).await?;
+        AsyncWrite::write_all(&mut writer, &self.data_len().to_le_bytes()).await?;
+        AsyncWrite::write_all(&mut writer, &self.data[..self.data_len() as usize]).await
+    }
+}
+
+impl RawAcl<'_> {
+    fn raw_header(&self) -> u16 {
+        // The core uses `Complete` as a host-side convenience for an
+        // unfragmented PDU. On the wire that is `FirstFlushable`, matching
+        // `bt_classic_core::hci::AclHeader::to_raw`.
+        let pb = match self.pb {
+            PbFlag::Complete => PbFlag::FirstFlushable,
+            other => other,
+        };
+        self.handle.raw() | ((pb.to_bits() as u16) << 12)
+    }
+
+    fn data_len(&self) -> u16 {
+        self.data.len().min(u16::MAX as usize) as u16
+    }
+}
+
+/// An outbound HCI synchronous packet.
+///
+/// The HCI synchronous length field is one octet. A payload longer than 255
+/// octets is truncated; the core never produces one because synchronous
+/// packets are bounded by `SCO_MTU`, which must fit the field.
+#[derive(Clone, Copy, Debug)]
+pub struct RawSync<'a> {
+    /// SCO/eSCO connection handle.
+    pub handle: ConnHandle,
+    /// HCI packet-status value (`0` for correctly received data).
+    pub packet_status: u8,
+    /// Payload bytes.
+    pub data: &'a [u8],
+}
+
+impl PacketToController for RawSync<'_> {
+    const KIND: PacketKind = PacketKind::SyncData;
+
+    fn size(&self) -> usize {
+        3 + self.data_len() as usize
+    }
+
+    fn write_hci<W: BlockingWrite>(&self, mut writer: W) -> Result<(), W::Error> {
+        let raw = self.raw_header();
+        let len = self.data_len();
+        BlockingWrite::write_all(&mut writer, &raw.to_le_bytes())?;
+        BlockingWrite::write_all(&mut writer, &[len])?;
+        BlockingWrite::write_all(&mut writer, &self.data[..len as usize])
+    }
+
+    async fn write_hci_async<W: AsyncWrite>(&self, mut writer: W) -> Result<(), W::Error> {
+        let raw = self.raw_header();
+        let len = self.data_len();
+        AsyncWrite::write_all(&mut writer, &raw.to_le_bytes()).await?;
+        AsyncWrite::write_all(&mut writer, &[len]).await?;
+        AsyncWrite::write_all(&mut writer, &self.data[..len as usize]).await
+    }
+}
+
+impl RawSync<'_> {
+    fn raw_header(&self) -> u16 {
+        self.handle.raw() | ((self.packet_status & 0x03) as u16) << 12
+    }
+
+    fn data_len(&self) -> u8 {
+        self.data.len().min(u8::MAX as usize) as u8
+    }
+}
+
+/// A fixed-size, infallible writer used to serialize a parsed packet header.
+struct FixedWriter<'a> {
+    out: &'a mut [u8],
+    pos: usize,
+}
+
+impl<'a> FixedWriter<'a> {
+    const fn new(out: &'a mut [u8]) -> Self {
+        Self { out, pos: 0 }
+    }
+}
+
+impl embedded_io::ErrorType for FixedWriter<'_> {
+    type Error = core::convert::Infallible;
+}
+
+impl BlockingWrite for FixedWriter<'_> {
+    fn write(&mut self, data: &[u8]) -> Result<usize, Self::Error> {
+        let available = self.out.len() - self.pos;
+        let len = data.len().min(available);
+        self.out[self.pos..self.pos + len].copy_from_slice(&data[..len]);
+        self.pos += len;
+        Ok(len)
+    }
+
+    fn flush(&mut self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bt_hci::FromHciBytes;
+    use bt_hci::data::{AclPacket, SyncPacket};
+    use bt_hci::event::EventPacket;
+
+    #[derive(Default)]
+    struct Recording {
+        events: std::vec::Vec<(u8, std::vec::Vec<u8>)>,
+        acl: std::vec::Vec<(u16, u8, std::vec::Vec<u8>)>,
+        sco: std::vec::Vec<(u16, u8, std::vec::Vec<u8>)>,
+    }
+
+    impl StackAccess for Recording {
+        fn init(&mut self, _now: Instant) {}
+
+        fn handle_hci_event(
+            &mut self,
+            _now: Instant,
+            code: u8,
+            params: &[u8],
+        ) -> Result<(), CoreError> {
+            self.events.push((code, params.to_vec()));
+            Ok(())
+        }
+
+        fn handle_acl_data(
+            &mut self,
+            _now: Instant,
+            handle: ConnHandle,
+            pb: PbFlag,
+            data: &[u8],
+        ) -> Result<(), CoreError> {
+            self.acl.push((handle.raw(), pb.to_bits(), data.to_vec()));
+            Ok(())
+        }
+
+        fn handle_sco_data(
+            &mut self,
+            _now: Instant,
+            handle: ConnHandle,
+            packet_status: u8,
+            data: &[u8],
+        ) -> Result<(), CoreError> {
+            self.sco.push((handle.raw(), packet_status, data.to_vec()));
+            Ok(())
+        }
+
+        fn handle_timeout(&mut self, _now: Instant) {}
+
+        fn next_deadline(&self) -> Option<Instant> {
+            None
+        }
+
+        fn poll_command(&mut self) -> Option<Command> {
+            None
+        }
+
+        fn poll_acl<'a>(&'a mut self, _out: &'a mut [u8]) -> Option<bt_classic_core::AclTx<'a>> {
+            None
+        }
+
+        fn poll_sco<'a>(&'a mut self, _out: &'a mut [u8]) -> Option<bt_classic_core::ScoTx<'a>> {
+            None
+        }
+
+        fn poll_event(&mut self) -> Option<bt_classic_core::Event<'_>> {
+            None
+        }
+    }
+
+    #[test]
+    fn controller_packets_are_forwarded() {
+        let mut stack = Recording::default();
+        let now = Instant::from_micros(7);
+
+        let (event, _) = EventPacket::from_hci_bytes(&[0x03, 0x01, 0x09]).expect("event");
+        ingest_controller_packet(&mut stack, now, ControllerToHostPacket::Event(event))
+            .expect("event ingestion");
+
+        let (acl, _) =
+            AclPacket::from_hci_bytes(&[0x23, 0x21, 0x02, 0x00, 0xaa, 0xbb]).expect("ACL packet");
+        ingest_controller_packet(&mut stack, now, ControllerToHostPacket::Acl(acl))
+            .expect("ACL ingestion");
+
+        // Raw handle 0x2042: ACL handle 0x042 and packet status 2.
+        let (sync, _) =
+            SyncPacket::from_hci_bytes(&[0x42, 0x20, 0x03, 9, 8, 7]).expect("sync packet");
+        ingest_controller_packet(&mut stack, now, ControllerToHostPacket::Sync(sync))
+            .expect("sync ingestion");
+
+        assert_eq!(stack.events, std::vec![(0x03, std::vec![0x09])]);
+        assert_eq!(
+            stack.acl,
+            std::vec![(
+                0x0123,
+                PbFlag::FirstFlushable.to_bits(),
+                std::vec![0xaa, 0xbb]
+            )]
+        );
+        assert_eq!(stack.sco, std::vec![(0x042, 2, std::vec![9, 8, 7])]);
+    }
+
+    #[test]
+    fn reserved_sync_handle_is_rejected() {
+        let mut stack = Recording::default();
+        // Raw handle 0x2f00 has the reserved 12-bit handle 0xf00.
+        let (sync, _) = SyncPacket::from_hci_bytes(&[0x00, 0x2f, 0x01, 0x00]).expect("sync packet");
+        let result = ingest_controller_packet(
+            &mut stack,
+            Instant::from_micros(0),
+            ControllerToHostPacket::Sync(sync),
+        );
+        assert_eq!(result, Err(CoreError::Malformed));
+        assert!(stack.sco.is_empty());
+    }
+
+    #[test]
+    fn acl_complete_is_encoded_as_first_flushable() {
+        let packet = RawAcl {
+            handle: ConnHandle::from_bits(0x0123),
+            pb: PbFlag::Complete,
+            data: &[1, 2, 3],
+        };
+        let mut out = [0u8; 32];
+        let mut writer = FixedWriter::new(&mut out);
+        packet
+            .write_hci(&mut writer)
+            .unwrap_or_else(|never| match never {});
+        assert_eq!(out[0], 0x23);
+        assert_eq!(out[1], 0x21);
+        assert_eq!(out[2], 0x03);
+        assert_eq!(out[3], 0x00);
+        assert_eq!(&out[4..7], &[1, 2, 3]);
+    }
+
+    #[test]
+    fn sync_packet_header_round_trips() {
+        let packet = RawSync {
+            handle: ConnHandle::from_bits(0x0042),
+            packet_status: 2,
+            data: &[9, 8, 7],
+        };
+        let mut out = [0u8; 16];
+        let mut writer = FixedWriter::new(&mut out);
+        packet
+            .write_hci(&mut writer)
+            .unwrap_or_else(|never| match never {});
+        assert_eq!(out[0], 0x42);
+        assert_eq!(out[1], 0x20);
+        assert_eq!(out[2], 3);
+        assert_eq!(&out[3..6], &[9, 8, 7]);
+    }
+
+    #[test]
+    fn rejects_reserved_acl_handle() {
+        // HCI reserves handles 0xF00 through 0xFFF. `bt-hci` would assert in
+        // `AclPacket::handle`, so build the packet from wire bytes instead.
+        let bytes = [0x00, 0x2f, 0x01, 0x00, 0x00];
+        let (packet, _) = AclPacket::from_hci_bytes(&bytes).expect("ACL packet should parse");
+        let raw = packet.header().handle;
+        assert_eq!(raw, 0x2f00);
+        assert!(checked_handle(raw).is_err());
+    }
+
+    #[test]
+    fn event_packet_has_code_and_parameters() {
+        let bytes = [0x03, 0x01, 0x00];
+        let (packet, rest) =
+            EventPacket::from_hci_bytes(&bytes).expect("event packet should parse");
+        assert!(rest.is_empty());
+        assert_eq!(packet.kind.0, 0x03);
+        assert_eq!(packet.data, &[0x00]);
+    }
+}

@@ -25,6 +25,10 @@ Library crates:
 - `bt-classic-obex` — OBEX/GOEP sessions, header and packet codecs, SRM/SRMP,
   BIP Image Pull client/server helpers, image-properties parsing, and BIP
   Imaging Responder SDP records.
+- `bt-classic-embassy` — async and blocking `bt-hci` adapters: the
+  `ControllerToHostPacket`/`PacketToController` translation layer, the async
+  `Runner` with `select` on controller input and core/profile deadlines, the
+  non-blocking `BlockingRunner`, and A2DP/HFP/HSP examples.
 
 Planned profile crates:
 
@@ -130,6 +134,15 @@ Implemented:
   SRM and non-SRM chunked images, thumbnails, malformed input, security
   gating, and teardown. The AVRCP facades embed the BIP client/server and
   expose the cover-art actions/events.
+- `bt-classic-embassy` adapter: the async `Runner` selects between
+  `bt-hci` controller input, the earliest core/profile deadline, and outbound
+  writes; the blocking `BlockingRunner` mirrors it with a non-blocking `step`
+  loop and retains a packet that the transport reports as busy. Applications
+  implement `Application` to forward core events into profile facades and apply
+  their actions from `service`. The crate also carries inquiry + A2DP/AVRCP
+  streaming (with SSP/legacy pairing, link encryption, and AVRCP before A2DP
+  starts), HFP Hands-Free, and HSP headset examples over `bt-hci-linux`. The
+  core and profiles do not depend on `bt-hci` or `embassy`.
 - AVRCP (M6.1): AVCTP over L2CAP PSMs `0x0017` and `0x001B` with transaction
   labels, single/start/continue/end packets, fragmentation, reassembly, and
   transaction timeouts; the AV/C ctype/address/opcode codec; capabilities,
@@ -226,6 +239,19 @@ Profiles:
 - `bt-classic-obex/src/bip.rs` — BIP Image Pull client/server helpers, image
   handles, object types, and image-properties parsing.
 - `bt-classic-obex/src/sdp.rs` — BIP Imaging Responder records and discovery.
+- `bt-classic-embassy/src/adapter.rs` — `ControllerToHostPacket` ingress
+  (including reserved-handle validation and the synchronous-header
+  workaround) and `RawCommand`/`RawAcl`/`RawSync` egress.
+- `bt-classic-embassy/src/runner.rs` — `StackAccess`, `Application`, `Buffers`,
+  and the async `select`-based `Runner`.
+- `bt-classic-embassy/src/blocking.rs` — the non-blocking `BlockingRunner` and
+  its busy-write backpressure state.
+- `bt-classic-embassy/examples/` — `a2dp_source` (pairing + A2DP streaming),
+  `hfp_audio`, and `hsp_audio` over `bt-hci-linux`, with shared application
+  glue in `examples/common/`.
+- `bt-classic-embassy/examples/common/mod.rs` — `A2dpSourceApp` security state
+  machine (SSP/legacy replies, authentication, encryption, in-memory link key)
+  plus the HFP/HSP example applications.
 - `bt-classic-sbc/src/` — SBC codec, AVDTP capability handling, and `msbc.rs`
   for HFP wideband framing and concealment.
 
@@ -304,10 +330,12 @@ cargo test -p bt-classic-tests --test stack_hsp --test stack_hfp
 cargo test -p bt-classic-tests --test stack_avrcp
 cargo test -p bt-classic-obex
 cargo test -p bt-classic-tests --test stack_obex
+cargo test -p bt-classic-embassy
 cargo build -p bt-classic-core --target riscv32imac-unknown-none-elf --no-default-features
 cargo build -p bt-classic-hfp --target riscv32imac-unknown-none-elf --no-default-features
 cargo build -p bt-classic-avrcp --target riscv32imac-unknown-none-elf --no-default-features
 cargo build -p bt-classic-obex --target riscv32imac-unknown-none-elf --no-default-features
+cargo build -p bt-classic-embassy --target riscv32imac-unknown-none-elf --no-default-features
 ```
 
 Live interoperability is `#[ignore]`d and lives in the
@@ -446,6 +474,48 @@ BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/zephyr_peer.py" \
   `Write Extended Inquiry Response` zero-pads the payload to 240 octets. The
   initialization stage is optional, so old controllers that reject the command
   still reach `Ready`; SDP remains the authoritative discovery path.
+- **`bt-hci` adapter:** `bt-hci` 0.11 requires Rust 1.87 even though the other
+  library crates still declare 1.85. `ControllerToHostPacket::Sync` exposes no
+  raw header accessor, and both `SyncPacket::handle()` and
+  `AclPacket::handle()` assert on reserved handles `0xF00`–`0xFFF`; validate
+  the ACL header and serialize the synchronous header before constructing a
+  core `ConnHandle`. `RawCommand`, `RawAcl`, and `RawSync` write packet bodies
+  only: H4 transports such as `bt-hci-serial` add the packet indicator.
+- **`embassy-time` in tests:** the `std` driver's integrated timer queue needs
+  `__embassy_time_queue_item_from_waker` from `embassy-executor`. Enable
+  `generic-queue-8` in dev/test builds (or use an embassy executor) so ordinary
+  `futures` wakers work.
+- **Adapter buffers:** the receive buffer must hold four ACL header octets plus
+  the controller ACL MTU, and the SCO buffer must hold a complete
+  `max_sco_packet` because synchronous packets are never fragmented.
+  `poll_acl` and `poll_sco` borrow their buffers until the packet is written.
+- **Blocking adapter backpressure:** when `try_write` reports `Busy`, the
+  `BlockingRunner` keeps the encoded command or ACL/SCO bytes pending and must
+  not poll another outbound packet until they are delivered.
+- **PSM registration requires `Ready`:** `Stack::register_psm` calls
+  `require_ready` and returns `Error::NotInitialized` before initialization
+  completes. Register PSMs from `Application::service` after the `Event::Ready`
+  event, not in `main` before `Runner::run`. The A2DP, HFP, and HSP examples do
+  this on their first post-`Ready` service pass.
+- **A2DP/AVRCP example ordering:** A2DP and AVRCP share the core's single
+  per-link SDP client. `A2dpSourceApp` starts AVRCP discovery first, starts A2DP
+  after `AvrcpEvent::Connected` (or an AVRCP error), and retries a `WouldBlock`
+  A2DP `SdpConnect` after the AVRCP SDP channel closes. Do not start both SDP
+  discoveries at once.
+- **Application deadlines are one-shot:** `A2dpSourceApp` clears `start_at` once
+  it fires. An application that keeps returning an already-expired deadline
+  would otherwise keep the async `Runner` in its timeout path, where it never
+  awaits the transport and so never reads controller events. The runner now
+  polls input at a bounded 1 ms rate in that case, which is a safety net, not a
+  substitute for clearing the timer.
+- **A2DP example security:** `A2dpSourceApp` authenticates and encrypts the ACL
+  link before it calls `A2dpSource::connect`. It answers SSP with
+  `NoInputNoOutput`, rejects a missing `LinkKeyRequest` with
+  `PIN_OR_KEY_MISSING` so the controller falls back to SSP, and uses
+  `BT_A2DP_PIN` (default `0000`) for legacy PIN pairing. The generated link key
+  is kept in memory only for the current run. A peer bonded to BlueZ cannot
+  reuse BlueZ's link key; put it in pairing mode (or clear the old pairing)
+  before running the example.
 - **AVCTP header:** the first octet packs the transaction label in bits
   7..4, the packet type in bits 3..2, the command/response bit in bit 1, and
   the invalid-profile-identifier bit in bit 0. Single packets carry the profile
@@ -730,6 +800,14 @@ were removed once the work landed. In short:
   Simulated tests cover SRM, continuation, chunking, the default handle, and
   independent teardown. BTstack has no BIP Image Pull responder; Bumble has no
   BIP/OBEX implementation.
+- M10 is implemented: `bt-classic-embassy` drives the core and profiles
+  unchanged over `bt-hci` transports. The async `Runner` selects between
+  controller input, core/profile deadlines, and outbound writes; the blocking
+  `BlockingRunner` provides the same loop for polled transports. Integration
+  tests cover stack initialization over fake async and blocking transports,
+  A2DP SDP discovery through the runner, reserved-handle rejection, and busy
+  write backpressure. The examples use `bt-hci-linux` for A2DP source
+  streaming, HFP Hands-Free audio, and HSP headset audio.
 
 When a milestone lands, update `PLAN.md`, this file's "Current state" and
 "Known pitfalls" sections, and `README.md` if the crate list or public usage

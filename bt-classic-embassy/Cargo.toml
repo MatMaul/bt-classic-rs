@@ -1,0 +1,36 @@
+[package]
+name = "bt-classic-embassy"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.87"
+description = "Embassy async and blocking adapters for the bt-classic sans-IO Bluetooth Classic core"
+license = "MIT OR Apache-2.0"
+keywords = ["bluetooth", "hci", "embassy", "sans-io", "no-std"]
+categories = ["embedded", "network-programming", "no-std"]
+
+[dependencies]
+bt-classic-core = { path = "../bt-classic-core" }
+bt-hci = "0.11"
+bt-hci-transport = "0.1"
+embassy-futures = "0.1"
+embassy-time = { version = "0.5", default-features = false }
+embedded-io = "0.7"
+embedded-io-async = "0.7"
+
+[dev-dependencies]
+bt-classic-a2dp = { path = "../bt-classic-a2dp" }
+bt-classic-avrcp = { path = "../bt-classic-avrcp" }
+bt-classic-hfp = { path = "../bt-classic-hfp" }
+bt-classic-tests = { path = "../testing/bt-classic-tests" }
+bt-hci-linux = "0.2"
+embassy-sync = "0.8"
+embassy-time = { version = "0.5", features = ["std", "generic-queue-8"] }
+futures = "0.3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+
+[features]
+default = []
+std = ["embassy-time/std"]
+
+[lints.rust]
+unsafe_code = "deny"

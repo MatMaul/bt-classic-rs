@@ -37,3 +37,4 @@ jobs:
       - run: cargo build -p bt-classic-sbc --target riscv32imac-unknown-none-elf --no-default-features
       - run: cargo build -p bt-classic-hfp --target riscv32imac-unknown-none-elf --no-default-features
       - run: cargo build -p bt-classic-avrcp --target riscv32imac-unknown-none-elf --no-default-features
+      - run: cargo build -p bt-classic-embassy --target riscv32imac-unknown-none-elf --no-default-features

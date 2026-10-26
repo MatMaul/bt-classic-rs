@@ -1,0 +1,496 @@
+//! The async runner and the traits that connect it to the core and profiles.
+//!
+//! The runner owns a sans-IO stack, a `bt-hci` transport, and an
+//! [`Application`]. Its loop selects between controller input, core/profile
+//! timers, and outbound transport writes. Profiles are driven through
+//! [`Application::handle_event`], [`Application::handle_timeout`], and
+//! [`Application::service`], so profiles stay unchanged.
+
+use core::fmt;
+
+use bt_classic_core::{
+    AclTx, Command, ConnHandle, Error as CoreError, Event, Instant, PbFlag, ScoTx, Stack,
+};
+use bt_hci::ControllerToHostPacket;
+use bt_hci::transport::Transport;
+use embassy_futures::select::{Either, select};
+use embassy_time::{Instant as EmbassyInstant, Timer};
+
+use crate::adapter::{RawAcl, RawCommand, RawSync, ingest_controller_packet};
+
+/// The stack operations the runners need.
+///
+/// This trait mirrors the subset of [`bt_classic_core::Stack`] used at the HCI
+/// boundary. It is implemented for every `Stack` instantiation and can also be
+/// implemented by a test double.
+pub trait StackAccess {
+    /// Starts initialization.
+    fn init(&mut self, now: Instant);
+
+    /// Delivers one HCI event.
+    fn handle_hci_event(&mut self, now: Instant, code: u8, params: &[u8]) -> Result<(), CoreError>;
+
+    /// Delivers one ACL fragment.
+    fn handle_acl_data(
+        &mut self,
+        now: Instant,
+        handle: ConnHandle,
+        pb: PbFlag,
+        data: &[u8],
+    ) -> Result<(), CoreError>;
+
+    /// Delivers one synchronous packet.
+    fn handle_sco_data(
+        &mut self,
+        now: Instant,
+        handle: ConnHandle,
+        packet_status: u8,
+        data: &[u8],
+    ) -> Result<(), CoreError>;
+
+    /// Expires due timers.
+    fn handle_timeout(&mut self, now: Instant);
+
+    /// Returns the next core timer deadline.
+    fn next_deadline(&self) -> Option<Instant>;
+
+    /// Returns the next outbound command.
+    fn poll_command(&mut self) -> Option<Command>;
+
+    /// Returns the next outbound ACL fragment.
+    fn poll_acl<'a>(&'a mut self, out: &'a mut [u8]) -> Option<AclTx<'a>>;
+
+    /// Returns the next outbound synchronous packet.
+    fn poll_sco<'a>(&'a mut self, out: &'a mut [u8]) -> Option<ScoTx<'a>>;
+
+    /// Returns the next application event.
+    fn poll_event(&mut self) -> Option<Event<'_>>;
+}
+
+impl<
+    const MAX_CONNECTIONS: usize,
+    const MAX_L2CAP_CHANNELS: usize,
+    const ACL_MTU: usize,
+    const L2CAP_MTU: usize,
+    const MAX_EVENTS: usize,
+    const SCO_MTU: usize,
+> StackAccess
+    for Stack<MAX_CONNECTIONS, MAX_L2CAP_CHANNELS, ACL_MTU, L2CAP_MTU, MAX_EVENTS, SCO_MTU>
+{
+    fn init(&mut self, now: Instant) {
+        Stack::init(self, now);
+    }
+
+    fn handle_hci_event(&mut self, now: Instant, code: u8, params: &[u8]) -> Result<(), CoreError> {
+        Stack::handle_hci_event(self, now, code, params)
+    }
+
+    fn handle_acl_data(
+        &mut self,
+        now: Instant,
+        handle: ConnHandle,
+        pb: PbFlag,
+        data: &[u8],
+    ) -> Result<(), CoreError> {
+        Stack::handle_acl_data(self, now, handle, pb, data)
+    }
+
+    fn handle_sco_data(
+        &mut self,
+        now: Instant,
+        handle: ConnHandle,
+        packet_status: u8,
+        data: &[u8],
+    ) -> Result<(), CoreError> {
+        Stack::handle_sco_data(self, now, handle, packet_status, data)
+    }
+
+    fn handle_timeout(&mut self, now: Instant) {
+        Stack::handle_timeout(self, now);
+    }
+
+    fn next_deadline(&self) -> Option<Instant> {
+        Stack::next_deadline(self)
+    }
+
+    fn poll_command(&mut self) -> Option<Command> {
+        Stack::poll_command(self)
+    }
+
+    fn poll_acl<'a>(&'a mut self, out: &'a mut [u8]) -> Option<AclTx<'a>> {
+        Stack::poll_acl(self, out)
+    }
+
+    fn poll_sco<'a>(&'a mut self, out: &'a mut [u8]) -> Option<ScoTx<'a>> {
+        Stack::poll_sco(self, out)
+    }
+
+    fn poll_event(&mut self) -> Option<Event<'_>> {
+        Stack::poll_event(self)
+    }
+}
+
+/// Application hooks used by the async and blocking runners.
+///
+/// An application normally owns one or more profile facades, forwards core
+/// events to them, and applies their actions from [`Self::service`].
+pub trait Application {
+    /// The stack type this application drives.
+    type Stack: StackAccess;
+
+    /// Handles one core event.
+    ///
+    /// The event borrows the stack, so queue any profile action and apply it
+    /// from [`Self::service`] after the event has been dropped.
+    fn handle_event(&mut self, now: Instant, event: Event<'_>);
+
+    /// Returns the next profile or media deadline.
+    fn next_deadline(&self) -> Option<Instant> {
+        None
+    }
+
+    /// Expires profile or media timers.
+    fn handle_timeout(&mut self, now: Instant) {
+        let _ = now;
+    }
+
+    /// Applies queued profile actions to the stack.
+    fn service(&mut self, now: Instant, stack: &mut Self::Stack) -> Result<(), CoreError> {
+        let _ = (now, stack);
+        Ok(())
+    }
+
+    /// Reports a malformed or unexpected controller packet.
+    ///
+    /// The default implementation ignores it; the runner keeps running either
+    /// way because rejecting one packet does not corrupt the stack.
+    fn handle_core_error(&mut self, error: CoreError) {
+        let _ = error;
+    }
+
+    /// Returns whether the application has finished.
+    fn finished(&self) -> bool {
+        false
+    }
+}
+
+/// A runner error.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error<E> {
+    /// The transport failed.
+    Transport(E),
+    /// The core rejected a packet or an application action.
+    Stack(CoreError),
+}
+
+impl<E> From<CoreError> for Error<E> {
+    fn from(value: CoreError) -> Self {
+        Self::Stack(value)
+    }
+}
+
+impl<E: fmt::Display> fmt::Display for Error<E> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Transport(error) => write!(f, "transport error: {error}"),
+            Self::Stack(error) => write!(f, "stack error: {error}"),
+        }
+    }
+}
+
+impl<E: core::error::Error + 'static> core::error::Error for Error<E> {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::Transport(error) => Some(error),
+            Self::Stack(error) => Some(error),
+        }
+    }
+}
+
+/// Buffers used by the runners.
+///
+/// Implement this trait to provide smaller buffers on a constrained target, or
+/// keep the defaults.
+pub trait BufferSet {
+    /// Receive buffer for one complete controller packet.
+    fn rx(&mut self) -> &mut [u8];
+    /// Scratch buffer for one encoded HCI command.
+    fn command(&mut self) -> &mut [u8];
+    /// Scratch buffer for one outbound ACL fragment.
+    fn acl(&mut self) -> &mut [u8];
+    /// Scratch buffer for one outbound synchronous packet.
+    fn sco(&mut self) -> &mut [u8];
+}
+
+/// Fixed runner buffers.
+///
+/// `RX` must hold one complete inbound ACL fragment (four header octets plus
+/// the controller ACL MTU) and `SCO` must be at least the stack's
+/// `max_sco_packet`, because synchronous packets are never fragmented.
+#[derive(Clone, Debug)]
+pub struct Buffers<
+    const RX: usize = 1028,
+    const COMMAND: usize = 259,
+    const ACL: usize = 1024,
+    const SCO: usize = 64,
+> {
+    rx: [u8; RX],
+    command: [u8; COMMAND],
+    acl: [u8; ACL],
+    sco: [u8; SCO],
+}
+
+/// The buffers sized for [`bt_classic_core::DefaultStack`].
+pub type DefaultBuffers = Buffers<1028, 259, 1024, 64>;
+
+impl<const RX: usize, const COMMAND: usize, const ACL: usize, const SCO: usize>
+    Buffers<RX, COMMAND, ACL, SCO>
+{
+    /// Creates zeroed buffers.
+    pub const fn new() -> Self {
+        Self {
+            rx: [0; RX],
+            command: [0; COMMAND],
+            acl: [0; ACL],
+            sco: [0; SCO],
+        }
+    }
+}
+
+impl<const RX: usize, const COMMAND: usize, const ACL: usize, const SCO: usize> Default
+    for Buffers<RX, COMMAND, ACL, SCO>
+{
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<const RX: usize, const COMMAND: usize, const ACL: usize, const SCO: usize> BufferSet
+    for Buffers<RX, COMMAND, ACL, SCO>
+{
+    fn rx(&mut self) -> &mut [u8] {
+        &mut self.rx
+    }
+
+    fn command(&mut self) -> &mut [u8] {
+        &mut self.command
+    }
+
+    fn acl(&mut self) -> &mut [u8] {
+        &mut self.acl
+    }
+
+    fn sco(&mut self) -> &mut [u8] {
+        &mut self.sco
+    }
+}
+
+/// An async `bt-hci` transport runner.
+///
+/// The runner initializes the stack on the first call to [`Self::run`], then
+/// selects between controller input, the earliest core/profile deadline, and
+/// outbound writes. It never polls a new outbound packet before the previous
+/// one has been written.
+pub struct Runner<S, T, A, B = DefaultBuffers> {
+    stack: S,
+    transport: T,
+    app: A,
+    buffers: B,
+    initialized: bool,
+}
+
+impl<S, T, A> Runner<S, T, A, DefaultBuffers> {
+    /// Creates a runner with the default buffers.
+    pub const fn new(stack: S, transport: T, app: A) -> Self {
+        Self {
+            stack,
+            transport,
+            app,
+            buffers: Buffers::new(),
+            initialized: false,
+        }
+    }
+}
+
+impl<S, T, A, B> Runner<S, T, A, B> {
+    /// Creates a runner with custom buffers.
+    pub const fn with_buffers(stack: S, transport: T, app: A, buffers: B) -> Self {
+        Self {
+            stack,
+            transport,
+            app,
+            buffers,
+            initialized: false,
+        }
+    }
+
+    /// Returns the stack.
+    pub const fn stack(&self) -> &S {
+        &self.stack
+    }
+
+    /// Returns the stack mutably.
+    pub fn stack_mut(&mut self) -> &mut S {
+        &mut self.stack
+    }
+
+    /// Returns the application.
+    pub const fn app(&self) -> &A {
+        &self.app
+    }
+
+    /// Returns the application mutably.
+    pub fn app_mut(&mut self) -> &mut A {
+        &mut self.app
+    }
+
+    /// Returns the transport.
+    pub const fn transport(&self) -> &T {
+        &self.transport
+    }
+
+    /// Returns the buffers.
+    pub const fn buffers(&self) -> &B {
+        &self.buffers
+    }
+
+    /// Consumes the runner and returns its parts.
+    pub fn into_parts(self) -> (S, T, A, B) {
+        (self.stack, self.transport, self.app, self.buffers)
+    }
+}
+
+impl<S, T, A, B> Runner<S, T, A, B>
+where
+    S: StackAccess,
+    T: Transport,
+    A: Application<Stack = S>,
+    B: BufferSet,
+{
+    /// Runs until the transport fails, the stack rejects an action, or
+    /// [`Application::finished`] returns `true`.
+    pub async fn run(&mut self) -> Result<(), Error<T::Error>> {
+        let Self {
+            stack,
+            transport,
+            app,
+            buffers,
+            initialized,
+        } = self;
+
+        let mut now = core_now();
+        if !*initialized {
+            stack.init(now);
+            *initialized = true;
+        }
+
+        loop {
+            now = core_now();
+            while let Some(event) = stack.poll_event() {
+                app.handle_event(now, event);
+            }
+            app.service(now, stack).map_err(Error::Stack)?;
+
+            while let Some(command) = stack.poll_command() {
+                let len = command.encode(buffers.command()).map_err(Error::Stack)?;
+                let packet = RawCommand {
+                    data: &buffers.command()[..len],
+                };
+                transport.write(&packet).await.map_err(Error::Transport)?;
+            }
+
+            while let Some(tx) = stack.poll_acl(buffers.acl()) {
+                let packet = RawAcl {
+                    handle: tx.handle,
+                    pb: tx.pb,
+                    data: tx.data,
+                };
+                transport.write(&packet).await.map_err(Error::Transport)?;
+            }
+
+            while let Some(tx) = stack.poll_sco(buffers.sco()) {
+                let packet = RawSync {
+                    handle: tx.handle,
+                    packet_status: 0,
+                    data: tx.data,
+                };
+                transport.write(&packet).await.map_err(Error::Transport)?;
+            }
+
+            if app.finished() {
+                return Ok(());
+            }
+
+            now = core_now();
+            let deadline = earliest(stack.next_deadline(), app.next_deadline());
+
+            // How long to wait for controller input. `None` waits indefinitely.
+            let wait = match deadline {
+                Some(deadline) if Instant::reached(now, deadline) => {
+                    stack.handle_timeout(now);
+                    app.handle_timeout(now);
+                    match earliest(stack.next_deadline(), app.next_deadline()) {
+                        // The timer moved forward: run another pass immediately.
+                        Some(next) if !Instant::reached(core_now(), next) => continue,
+                        // The deadline is still due. Waiting on it again would
+                        // starve the transport, so poll for input at a bounded
+                        // rate instead of spinning.
+                        _ => Some(SELF_DEADLINE_WAIT_MICROS),
+                    }
+                }
+                Some(deadline) => Some(deadline.as_micros().wrapping_sub(now.as_micros())),
+                None => None,
+            };
+
+            match wait {
+                Some(wait) => {
+                    let read = transport.read::<ControllerToHostPacket>(buffers.rx());
+                    match select(read, Timer::after_micros(wait)).await {
+                        Either::First(result) => {
+                            let packet = result.map_err(Error::Transport)?;
+                            let now = core_now();
+                            if let Err(error) = ingest_controller_packet(stack, now, packet) {
+                                app.handle_core_error(error);
+                            }
+                        }
+                        Either::Second(()) => {
+                            let now = core_now();
+                            stack.handle_timeout(now);
+                            app.handle_timeout(now);
+                        }
+                    }
+                }
+                None => {
+                    let packet = transport
+                        .read::<ControllerToHostPacket>(buffers.rx())
+                        .await
+                        .map_err(Error::Transport)?;
+                    let now = core_now();
+                    if let Err(error) = ingest_controller_packet(stack, now, packet) {
+                        app.handle_core_error(error);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Upper bound for waiting on controller input while an application keeps
+/// returning an already-expired deadline.
+const SELF_DEADLINE_WAIT_MICROS: u64 = 1_000;
+
+fn core_now() -> Instant {
+    Instant::from_micros(EmbassyInstant::now().as_micros())
+}
+
+pub(crate) fn earliest(left: Option<Instant>, right: Option<Instant>) -> Option<Instant> {
+    match (left, right) {
+        (Some(left), Some(right)) => Some(if Instant::reached(right, left) {
+            left
+        } else {
+            right
+        }),
+        (Some(deadline), None) | (None, Some(deadline)) => Some(deadline),
+        (None, None) => None,
+    }
+}

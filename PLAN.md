@@ -1,6 +1,6 @@
 # `bt-classic-rs` — Implementation Plan
 
-**Status:** The core, A2DP, SBC/mSBC, RFCOMM, HSP, HFP, AVCTP/AVRCP through 1.6, OBEX/BIP cover art, and live profile interoperability layers are implemented. The next track adds the HID profile.
+**Status:** The core, A2DP, SBC/mSBC, RFCOMM, HSP, HFP, AVCTP/AVRCP through 1.6, OBEX/BIP cover art, the `bt-hci` adapter, and live profile interoperability layers are implemented. The next track adds the HID profile.
 
 **Target:** BR/EDR (“Bluetooth Classic”) host stack, no LE.
 
@@ -8,13 +8,13 @@
 
 **Profile crates:** `bt-classic-a2dp` (implemented), `bt-classic-rfcomm` (implemented), `bt-classic-hfp` (HFP + HSP, implemented), `bt-classic-obex` (OBEX/GOEP + BIP, implemented), `bt-classic-avrcp` (implemented), and `bt-classic-hid` (planned).
 
-**Later adapter:** `bt-classic-embassy` (or similar), built on `bt-hci`.
+**Adapter:** `bt-classic-embassy` (implemented), built on `bt-hci` with async and blocking runners.
 
 ## 0. Current state and roadmap
 
 ### 0.1 Implemented baseline
 
-The repository is a Cargo workspace with `bt-classic-core`, `bt-classic-a2dp`, `bt-classic-sbc`, `bt-classic-rfcomm`, `bt-classic-hfp`, `bt-classic-avrcp`, `bt-classic-obex`, `bt-classic-tests`, `bt-classic-interop-tests`, and `bt-classic-test-vectors`.
+The repository is a Cargo workspace with `bt-classic-core`, `bt-classic-a2dp`, `bt-classic-sbc`, `bt-classic-rfcomm`, `bt-classic-hfp`, `bt-classic-avrcp`, `bt-classic-obex`, `bt-classic-embassy`, `bt-classic-tests`, `bt-classic-interop-tests`, and `bt-classic-test-vectors`.
 
 Implemented in the core:
 
@@ -33,6 +33,7 @@ Implemented in the profiles:
 - `bt-classic-hfp`: HSP 1.2 Headset and Audio Gateway facades, the bounded AT engine (`AT+CKPD`, `AT+VGS`, `AT+VGM`, `RING`), HSP SDP records, link security gating, and 8 kHz PCM rings over SCO audio. The same crate implements HFP: Hands-Free unit and Audio Gateway facades, the SLC state machine, feature/indicator negotiation, call control, CVSD and mSBC codec negotiation, HFP SDP records, and bounded narrowband/wideband PCM rings over SCO/eSCO.
 - `bt-classic-avrcp`: AVCTP over L2CAP PSMs `0x0017` and `0x001B` with transaction labels, packet types, fragmentation, reassembly, and timeouts; the AV/C frame codec; AVRCP control PDUs (capabilities, player application settings, element attributes, play status, notifications, absolute volume, addressed player) and browsing PDUs; `AvrcpController`/`AvrcpTarget` facades with automatic target responses; controller/target SDP records through AVRCP 1.6; and AVRCP 1.6 cover art over an embedded OBEX/BIP Image Pull client/server. The application supplies and consumes image bytes in bounded chunks.
 - `bt-classic-obex`: OBEX/GOEP header and packet codecs, CONNECT/DISCONNECT/GET/PUT/ABORT/SETPATH, single-response mode, bounded body streaming, BIP Image Pull client/server helpers, image-properties parsing, and BIP Imaging Responder SDP records.
+- `bt-classic-embassy`: async and blocking `bt-hci` adapters. The async `Runner` selects between controller input, core/profile deadlines, and outbound writes; the blocking `BlockingRunner` mirrors it with a non-blocking `step` loop. Both translate at the packet boundary and leave the core and profiles unchanged. The crate also carries A2DP source (pairing, encryption, and AVRCP before streaming), HFP Hands-Free, and HSP headset examples.
 - Live A2DP, HSP, HFP, and AVRCP control-channel interoperability against Bumble, BlueKitchen BTstack, and Zephyr's classic host (HSP against BTstack, the only peer with a native implementation). A2DP covers encrypted links and raw L2CAP ERTM exchanges; HSP and HFP cover SDP discovery, the service-level AT exchange, call/audio setup and teardown, with HSP (against BTstack) and HFP (against Bumble) also covering bidirectional PCM over the virtual SCO link; AVRCP covers SDP discovery, the AVCTP control channel, capabilities, metadata, play status, passthrough, absolute volume, notifications, teardown, and (against BTstack) browsing over ERTM in both roles. AVRCP 1.6 cover art is covered live with our controller against Zephyr's BIP responder, and with our target against BTstack's cover-art client and Zephyr's cover-art controller. The Zephyr peer runs on `native_sim/native/64` over the rootless `BT_USERCHAN` Unix-socket transport.
 
 Current validation:
@@ -45,6 +46,7 @@ Current validation:
 - `cargo build -p bt-classic-hfp --target riscv32imac-unknown-none-elf --no-default-features`
 - `cargo build -p bt-classic-avrcp --target riscv32imac-unknown-none-elf --no-default-features`
 - `cargo build -p bt-classic-obex --target riscv32imac-unknown-none-elf --no-default-features`
+- `cargo build -p bt-classic-embassy --target riscv32imac-unknown-none-elf --no-default-features`
 - Optional live interop as described in `testing/bt-classic-interop-tests/README.md`.
 
 ### 0.2 Roadmap
@@ -60,10 +62,10 @@ Current validation:
 | M7 | HID profile (HIDP host/device) | Planned |
 | M8 | Interoperability and conformance completion | Planned |
 | M9 | Hardening and release readiness | Planned |
-| M10 | `bt-classic-embassy` adapter | Planned |
+| M10 | `bt-classic-embassy` adapter | Implemented |
 | M11 | Post-core extensions and remaining classic profiles | Planned |
 
-M6 and M7 are independent of SCO and RFCOMM. M6.1 implements the AVCTP/AVRCP control and browsing path with live interop against Bumble and BTstack, including BTstack browsing. M6.2 wires the `bt-classic-obex` OBEX/GOEP and BIP Image Pull transport through the AVRCP facades and adds live cover-art interop against BTstack's cover-art client and both Zephyr cover-art roles. M7 is the next milestone.
+M6 and M7 are independent of SCO and RFCOMM. M6.1 implements the AVCTP/AVRCP control and browsing path with live interop against Bumble and BTstack, including BTstack browsing. M6.2 wires the `bt-classic-obex` OBEX/GOEP and BIP Image Pull transport through the AVRCP facades and adds live cover-art interop against BTstack's cover-art client and both Zephyr cover-art roles. M10 drives the core and profiles unchanged over `bt-hci` transports from both an embassy async runner and a blocking step loop. M7 is the next milestone.
 
 ### 0.3 Standing conventions and deviations
 
@@ -161,6 +163,7 @@ bt-classic-rs/
 ├── bt-classic-hfp/
 ├── bt-classic-avrcp/
 ├── bt-classic-obex/
+├── bt-classic-embassy/       # bt-hci async and blocking adapters
 └── testing/
     ├── bt-classic-tests/
     ├── bt-classic-interop-tests/
@@ -191,6 +194,7 @@ bt-classic-core
 - `bt-classic-hfp` may depend on `bt-classic-rfcomm` and `bt-classic-sbc`.
 - `bt-classic-obex` does not depend on any profile; it uses only the core's L2CAP and SDP APIs. `bt-classic-avrcp` will depend on it once cover-art events are wired through the AVRCP facade.
 - `bt-classic-hid` depends only on `bt-classic-core` (L2CAP and SDP).
+- `bt-classic-embassy` depends on `bt-classic-core` and `bt-hci`; its examples and tests use the profile crates and the shared harness support. The core never depends on `bt-hci` or `embassy`-anything.
 - HSP and HFP share RFCOMM, SCO, and AT infrastructure, so they start in one crate with separate `hsp` and `hfp` modules. Split HSP into `bt-classic-hsp` if the shared code does not justify combining them.
 - `bt-classic-a2dp` and `bt-classic-avrcp` remain independent; an application can compose them.
 - `bt-classic-tests`, `bt-classic-interop-tests`, and `bt-classic-test-vectors` are unpublished test-only crates.
@@ -207,6 +211,7 @@ members = [
     "bt-classic-hfp",
     "bt-classic-avrcp",
     "bt-classic-obex",
+    "bt-classic-embassy",
     "testing/*",
 ]
 resolver = "3"
@@ -1714,15 +1719,14 @@ Each milestone should be a reviewable PR (or a small series) with tests and docs
 
 ### M10 — `bt-classic-embassy` adapter
 
-**Status:** Planned.
+**Status:** Implemented.
 
-- Async runner task with `select` between HCI input (events, ACL, SCO), stack deadlines, and profile/media pacing.
-- Raw `Transport` adapter path (preferred).
-- `Controller`-based adapter path, including command-completion synthesis if needed.
-- Examples: inquiry + SDP query + A2DP streaming; HFP/HSP audio session.
-- Tests: adapter loop with a fake transport; profile examples over the simulated link.
+- Async runner task with `select` between HCI input (events, ACL, SCO), stack deadlines, and profile/media pacing. **Implemented in `bt-classic-embassy::Runner`.**
+- Raw `Transport` adapter path. **Implemented: `ControllerToHostPacket` ingress and `PacketToController` egress for commands, ACL, and synchronous data.**
+- Examples: inquiry + SDP query + A2DP streaming; HFP/HSP audio session. **Implemented against the `bt-hci-linux` transport. The A2DP example authenticates and encrypts the ACL link, answers SSP/legacy pairing prompts, opens the AVRCP control channel, and only then starts A2DP SDP/AVDTP.**
+- Tests: adapter loop with a fake transport; profile examples over the simulated link. **Implemented: async and blocking fake `Transport`s, stack initialization, an A2DP SDP test through the runner, and busy-write backpressure.**
 
-**Done when:** the core and profile crates can be driven unchanged by both an embassy async adapter and a blocking/simulated adapter.
+**Done when:** the core and profile crates can be driven unchanged by both an embassy async adapter and a blocking/simulated adapter. **Done: the adapter crate contains no profile logic; it forwards events and applies only the application-provided actions.**
 
 ### M11 — Post-core extensions and remaining classic profiles
 
@@ -1738,50 +1742,48 @@ Each milestone should be a reviewable PR (or a small series) with tests and docs
 
 ## 13. Adapter plan for `bt-hci` / embassy
 
-The core must not depend on `bt-hci`. The adapter translates at the packet boundary.
+The core must not depend on `bt-hci`. `bt-classic-embassy` translates at the packet boundary.
 
-### Preferred path: `bt_hci::transport::Transport`
+### `bt_hci::transport::Transport` path (implemented)
 
-- Read `ControllerToHostPacket` directly:
-  - `Event(EventPacket { kind, data })` → `stack.handle_hci_event(now, kind.0, data)`
-  - `Acl(AclPacket)` → `stack.handle_acl_data(now, packet.handle(), packet.boundary_flag(), packet.data())`
-  - Synchronous data → `stack.handle_sco_data(now, handle, packet_status, data)` once the adapter exposes SCO packets.
-- Write commands:
-  - Either map `hci::Command` to `bt_hci::cmd::*` types, or define a small `RawCommand<'_>` implementing `bt_hci_transport::PacketToController` and write the encoded bytes.
-- Write ACL:
-  - Build `bt_hci::data::AclPacket::new(handle, pb, bt_hci::data::AclBroadcastFlag::PointToPoint, data)` from `AclTx`.
-- Write SCO:
-  - Encode the HCI synchronous-data header and payload from `ScoTx`.
+- Ingress reads `ControllerToHostPacket`:
+  - `Event(EventPacket { kind, data })` → `stack.handle_hci_event(now, kind.0, data)`.
+  - `Acl(AclPacket)` → `stack.handle_acl_data(now, handle, boundary_flag, data)`. The adapter reads the raw header and rejects reserved handles (`0xF00`–`0xFFF`) before calling `bt-hci`'s asserting accessor.
+  - `Sync(SyncPacket)` → `stack.handle_sco_data(now, handle, packet_status, data)`. `SyncPacket` has no raw header accessor, so the adapter serializes the header into a small scratch buffer to recover the handle and status bits without triggering `bt-hci`'s handle assertion.
+  - Isochronous packets are ignored because the BR/EDR core does not consume them.
+- Egress types implement `bt_hci_transport::PacketToController`:
+  - `RawCommand<'_>` wraps the bytes from `Command::encode`.
+  - `RawAcl<'_>` writes the handle/boundary header and payload; the host-side `PbFlag::Complete` is encoded as `FirstFlushable`, matching the core's ACL header encoder.
+  - `RawSync<'_>` writes the synchronous handle/status header and payload.
+- Transports that need the H4 packet indicator (for example `bt-hci-serial`) add it themselves; the adapter writes packet bodies only.
 - This path preserves all HCI packets, including `Command Complete`/`Command Status`, so the stack owns command correlation and flow control.
-
-### Alternative path: `bt_hci::Controller`
-
-`Controller::read()` consumes `Command Complete`/`Command Status` events internally, so an adapter built on it cannot simply forward HCI events to the sans-IO stack.
-
-Options:
-
-1. Use `ControllerCmdSync::exec` / `ControllerCmdAsync::exec` and synthesize completions for the stack. This requires a mapping layer for every command.
-2. Use the lower-level `Transport` path.
-
-Recommendation: implement the `Transport` path first; treat the `Controller` path as a convenience wrapper only if needed.
+- The `bt_hci::Controller` path is intentionally not implemented: `Controller::read()` consumes command completions internally and would require synthesizing them for the sans-IO stack.
 
 ### Async runner shape
 
+`Runner<S, T, A, B>` owns the stack, transport, application hooks, and fixed buffers. Each pass drains events, applies profile actions from `Application::service`, writes every pending command/ACL/SCO packet, then selects between controller input and the earliest core/profile deadline.
+
 ```text
-select {
-    packet = controller.read()       => stack.handle_*;
-    _ = timer(next_deadline)         => stack.handle_timeout(now);
-    _ = outbound_ready               => drain poll_command/poll_acl/poll_sco;
+loop {
+    drain stack events -> Application::handle_event
+    Application::service(now, &mut stack)        // apply profile actions
+    write poll_command / poll_acl / poll_sco
+    if Application::finished { return }
+    select {
+        packet = transport.read()                => ingest packet
+        _ = timer(earliest(core, profile))       => handle_timeout(now)
+    }
 }
 ```
 
-- Pass `now` consistently from `embassy_time`.
-- `poll_acl`/`poll_sco` borrow caller buffers; write them before polling again.
-- Backpressure: if the controller write queue is full, do not poll new actions until it drains.
+- Pass `now` consistently from `embassy_time`; core instants are microseconds.
+- `poll_acl`/`poll_sco` borrow the runner buffers; each packet is written before the next poll.
+- `Application` supplies event handling, optional profile deadlines/timeouts/actions, a core-error hook, and a `finished` predicate.
+- `Buffers` is const-generic; `DefaultBuffers` matches `DefaultStack` (1028-byte receive, 259-byte command, 1024-byte ACL, 64-byte SCO).
 
 ### Blocking adapter shape
 
-A simple loop with `try_read`/`try_write` and a monotonic timer demonstrates that the core is not async-specific.
+`blocking::BlockingRunner` exposes a non-blocking `step(now)` loop over `bt_hci::transport::blocking::Transport`. A write that reports `TryError::Busy` keeps the encoded command or ACL/SCO bytes pending in the runner, and the runner does not poll a second outbound packet until that one is delivered.
 
 ### Media and audio pacing
 
@@ -1827,7 +1829,7 @@ Next:
 - [ ] 7. M7: Implement HIDP host/device, boot/report protocols, and HID SDP records.
 - [ ] 8. M8: Complete the remaining A2DP interop work (pinned CI, transcript replay, BlueZ peer, fuzzing), extend the Zephyr peer, and add RFCOMM/HSP/HFP/AVRCP/HID interop.
 - [ ] 9. M9: Harden, fuzz, cross-build, document memory/size.
-- [ ] 10. M10: Build the embassy adapter and examples.
+- [x] 10. M10: Build the embassy adapter and examples.
 - [ ] 11. M11: Post-core extensions and remaining classic profiles (SPP, PAN/BNEP, OBEX profiles, DUN, SAP, Device ID).
 
 Recommended dependency order: M3 → M4 → M5, with M6 and M7 in parallel with the RFCOMM track, and M8–M11 once the profile stack is functional.

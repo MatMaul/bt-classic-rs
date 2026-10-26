@@ -1,0 +1,663 @@
+//! Integration tests for the async and blocking runners.
+//!
+//! The fake transports speak the `bt-hci` `Transport` traits and answer HCI
+//! commands like a minimal controller. The profile test drives a real
+//! `A2dpSource` through the runner, using the same action/event adapters as the
+//! simulated and live harnesses.
+
+use std::collections::VecDeque;
+use std::convert::Infallible;
+use std::sync::Mutex;
+
+use bt_classic_a2dp::{A2dpAction, A2dpSource, SourceConfig};
+use bt_classic_core::{
+    BdAddr, DefaultStack, Event, Instant, StackConfig,
+    hci::codes::{event_code, op},
+};
+use bt_classic_embassy::{Application, BlockingRunner, Error, Runner};
+use bt_classic_tests::support::{a2dp as a2dp_support, record::CoreRecord};
+use bt_hci::ReadHciError;
+use bt_hci::transport::{PacketKind, PacketToController, PacketToHost, Transport};
+use bt_hci_transport::blocking::TryError;
+use embassy_sync::blocking_mutex::raw::NoopRawMutex;
+use embassy_sync::signal::Signal;
+use embassy_time::{Duration, with_timeout};
+use embedded_io::{ErrorType, Read as BlockingRead, Write as BlockingWrite};
+use embedded_io_async::{Read as AsyncRead, Write as AsyncWrite};
+use futures::executor::block_on;
+
+const PEER: BdAddr = BdAddr::new([0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff]);
+const ACL_HANDLE: u16 = 0x0001;
+
+/// Fake-transport errors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FakeError {
+    /// An HCI packet could not be parsed.
+    Hci,
+    /// A synthetic I/O failure.
+    Io(u8),
+}
+
+impl core::fmt::Display for FakeError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Hci => f.write_str("HCI parse error"),
+            Self::Io(value) => write!(f, "I/O error {value}"),
+        }
+    }
+}
+
+impl core::error::Error for FakeError {}
+
+impl embedded_io::Error for FakeError {
+    fn kind(&self) -> embedded_io::ErrorKind {
+        embedded_io::ErrorKind::Other
+    }
+}
+
+impl From<ReadHciError<Infallible>> for FakeError {
+    fn from(_: ReadHciError<Infallible>) -> Self {
+        Self::Hci
+    }
+}
+
+#[derive(Debug, Default)]
+struct State {
+    inbound: VecDeque<Vec<u8>>,
+    outbound: Vec<(u8, Vec<u8>)>,
+}
+
+/// An in-memory async `bt-hci` transport.
+struct FakeTransport {
+    state: Mutex<State>,
+    signal: Signal<NoopRawMutex, ()>,
+}
+
+impl FakeTransport {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(State::default()),
+            signal: Signal::new(),
+        }
+    }
+
+    fn push(&self, packet: Vec<u8>) {
+        self.state.lock().unwrap().inbound.push_back(packet);
+        self.signal.signal(());
+    }
+
+    fn outbound(&self) -> Vec<(u8, Vec<u8>)> {
+        self.state.lock().unwrap().outbound.clone()
+    }
+
+    fn respond(&self, command: &[u8]) {
+        for response in responses_for_command(command) {
+            self.push(response);
+        }
+    }
+}
+
+impl ErrorType for FakeTransport {
+    type Error = FakeError;
+}
+
+impl Transport for FakeTransport {
+    async fn read<'a, P: PacketToHost<'a>>(&self, rx: &'a mut [u8]) -> Result<P, Self::Error> {
+        loop {
+            let packet = self.state.lock().unwrap().inbound.pop_front();
+            let Some(packet) = packet else {
+                self.signal.wait().await;
+                continue;
+            };
+            let (kind, body) = packet.split_first().expect("H4 packet has an indicator");
+            let Some(kind) = kind_from_u8(*kind) else {
+                continue;
+            };
+            let mut reader = SliceReader::new(body);
+            return P::read_hci_async(kind, &mut reader, rx)
+                .await
+                .map_err(FakeError::from);
+        }
+    }
+
+    async fn write<P: PacketToController>(&self, tx: &P) -> Result<(), Self::Error> {
+        let mut body = Vec::new();
+        tx.write_hci_async(&mut VecWriter(&mut body))
+            .await
+            .unwrap_or_else(|never| match never {});
+        self.state
+            .lock()
+            .unwrap()
+            .outbound
+            .push((P::KIND as u8, body.clone()));
+        if P::KIND == PacketKind::Cmd {
+            self.respond(&body);
+        }
+        Ok(())
+    }
+}
+
+/// An in-memory blocking `bt-hci` transport.
+struct BlockingFake {
+    state: Mutex<State>,
+}
+
+impl BlockingFake {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(State::default()),
+        }
+    }
+
+    fn push(&self, packet: Vec<u8>) {
+        self.state.lock().unwrap().inbound.push_back(packet);
+    }
+}
+
+impl ErrorType for BlockingFake {
+    type Error = FakeError;
+}
+
+impl bt_hci::transport::blocking::Transport for BlockingFake {
+    fn read<'a, P: PacketToHost<'a>>(&self, rx: &'a mut [u8]) -> Result<P, TryError<Self::Error>> {
+        let Some(packet) = self.state.lock().unwrap().inbound.pop_front() else {
+            return Err(TryError::Busy);
+        };
+        let (kind, body) = packet.split_first().expect("H4 packet has an indicator");
+        let kind = kind_from_u8(*kind).expect("valid packet indicator");
+        let mut reader = SliceReader::new(body);
+        P::read_hci(kind, &mut reader, rx).map_err(|error| TryError::Error(error.into()))
+    }
+
+    fn write<P: PacketToController>(&self, tx: &P) -> Result<(), TryError<Self::Error>> {
+        let mut body = Vec::new();
+        tx.write_hci(&mut VecWriter(&mut body))
+            .unwrap_or_else(|never| match never {});
+        self.state
+            .lock()
+            .unwrap()
+            .outbound
+            .push((P::KIND as u8, body.clone()));
+        if P::KIND == PacketKind::Cmd {
+            for response in responses_for_command(&body) {
+                self.push(response);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn kind_from_u8(value: u8) -> Option<PacketKind> {
+    match value {
+        1 => Some(PacketKind::Cmd),
+        2 => Some(PacketKind::AclData),
+        3 => Some(PacketKind::SyncData),
+        4 => Some(PacketKind::Event),
+        5 => Some(PacketKind::IsoData),
+        _ => None,
+    }
+}
+
+struct SliceReader<'a> {
+    data: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> SliceReader<'a> {
+    const fn new(data: &'a [u8]) -> Self {
+        Self { data, pos: 0 }
+    }
+}
+
+impl ErrorType for SliceReader<'_> {
+    type Error = Infallible;
+}
+
+impl BlockingRead for SliceReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error> {
+        let len = buf.len().min(self.data.len() - self.pos);
+        buf[..len].copy_from_slice(&self.data[self.pos..self.pos + len]);
+        self.pos += len;
+        Ok(len)
+    }
+}
+
+impl AsyncRead for SliceReader<'_> {
+    async fn read(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error> {
+        BlockingRead::read(self, buf)
+    }
+}
+
+struct VecWriter<'a>(&'a mut Vec<u8>);
+
+impl ErrorType for VecWriter<'_> {
+    type Error = Infallible;
+}
+
+impl BlockingWrite for VecWriter<'_> {
+    fn write(&mut self, data: &[u8]) -> Result<usize, Self::Error> {
+        self.0.extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+}
+
+impl AsyncWrite for VecWriter<'_> {
+    async fn write(&mut self, data: &[u8]) -> Result<usize, Self::Error> {
+        BlockingWrite::write(self, data)
+    }
+
+    async fn flush(&mut self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+}
+
+fn frame_event(code: u8, params: &[u8]) -> Vec<u8> {
+    let mut packet = Vec::with_capacity(3 + params.len());
+    packet.push(PacketKind::Event as u8);
+    packet.push(code);
+    packet.push(params.len() as u8);
+    packet.extend_from_slice(params);
+    packet
+}
+
+fn command_complete(opcode: u16, params: &[u8]) -> Vec<u8> {
+    let mut event = Vec::with_capacity(3 + params.len());
+    event.push(1); // Num_HCI_Command_Packets
+    event.extend_from_slice(&opcode.to_le_bytes());
+    event.extend_from_slice(params);
+    frame_event(event_code::COMMAND_COMPLETE, &event)
+}
+
+fn command_status(opcode: u16) -> Vec<u8> {
+    let params = [0x00, 1, (opcode & 0xff) as u8, (opcode >> 8) as u8];
+    frame_event(event_code::COMMAND_STATUS, &params)
+}
+
+fn connection_complete() -> Vec<u8> {
+    let mut params = vec![0x00];
+    params.extend_from_slice(&ACL_HANDLE.to_le_bytes());
+    params.extend_from_slice(&PEER.octets());
+    params.push(0x01); // ACL link
+    params.push(0x00); // encryption disabled
+    frame_event(event_code::CONNECTION_COMPLETE, &params)
+}
+
+fn is_async_command(opcode: u16) -> bool {
+    matches!(
+        opcode,
+        op::CREATE_CONNECTION
+            | op::DISCONNECT
+            | op::AUTHENTICATION_REQUESTED
+            | op::SET_CONNECTION_ENCRYPTION
+            | op::REMOTE_NAME_REQUEST
+            | op::READ_REMOTE_SUPPORTED_FEATURES
+            | op::READ_REMOTE_EXTENDED_FEATURES
+            | op::READ_REMOTE_VERSION_INFORMATION
+            | op::READ_CLOCK_OFFSET
+            | op::ROLE_DISCOVERY
+            | op::SETUP_SYNCHRONOUS_CONNECTION
+            | op::ACCEPT_SYNCHRONOUS_CONNECTION_REQUEST
+            | op::REJECT_SYNCHRONOUS_CONNECTION_REQUEST
+            | op::ENHANCED_SETUP_SYNCHRONOUS_CONNECTION
+            | op::ENHANCED_ACCEPT_SYNCHRONOUS_CONNECTION_REQUEST
+            | op::ACCEPT_CONNECTION_REQUEST
+            | op::REJECT_CONNECTION_REQUEST
+            | op::INQUIRY
+            | op::INQUIRY_CANCEL
+            | op::CREATE_CONNECTION_CANCEL
+    )
+}
+
+fn responses_for_command(command: &[u8]) -> Vec<Vec<u8>> {
+    if command.len() < 3 {
+        return Vec::new();
+    }
+    let opcode = u16::from_le_bytes([command[0], command[1]]);
+    let mut params = vec![0x00];
+    match opcode {
+        op::READ_LOCAL_VERSION_INFORMATION => {
+            params.extend_from_slice(&[0x0b, 0x00, 0x00, 0x0b, 0x0f, 0x00, 0x00, 0x00]);
+        }
+        op::READ_BD_ADDR => params.extend_from_slice(&[0x66, 0x55, 0x44, 0x33, 0x22, 0x11]),
+        op::READ_BUFFER_SIZE => {
+            params.extend_from_slice(&1024u16.to_le_bytes());
+            params.push(60);
+            params.extend_from_slice(&8u16.to_le_bytes());
+            params.extend_from_slice(&4u16.to_le_bytes());
+        }
+        op::READ_LOCAL_SUPPORTED_FEATURES => params.extend_from_slice(&[0xff; 8]),
+        op::READ_VOICE_SETTING => params.extend_from_slice(&0x0060u16.to_le_bytes()),
+        _ => {}
+    }
+
+    let mut responses = Vec::new();
+    if is_async_command(opcode) {
+        responses.push(command_status(opcode));
+        if opcode == op::CREATE_CONNECTION {
+            responses.push(connection_complete());
+        }
+    } else {
+        responses.push(command_complete(opcode, &params));
+    }
+    responses
+}
+
+/// Records initialization completion.
+struct InitApp {
+    ready: bool,
+}
+
+impl Application for InitApp {
+    type Stack = DefaultStack;
+
+    fn handle_event(&mut self, _now: Instant, event: Event<'_>) {
+        if matches!(&event, Event::Ready { .. }) {
+            self.ready = true;
+        }
+    }
+
+    fn finished(&self) -> bool {
+        self.ready
+    }
+}
+
+#[test]
+fn async_runner_initializes_the_stack() {
+    let mut runner = Runner::new(
+        DefaultStack::new(StackConfig::default()),
+        FakeTransport::new(),
+        InitApp { ready: false },
+    );
+    let result = block_on(with_timeout(Duration::from_secs(2), runner.run()));
+    assert!(matches!(result, Ok(Ok(()))), "{result:?}");
+    assert!(runner.app().ready);
+
+    let commands = runner.transport().outbound();
+    assert!(
+        commands
+            .iter()
+            .any(|(kind, body)| *kind == PacketKind::Cmd as u8
+                && body[0..2] == op::RESET.to_le_bytes()),
+        "reset command was not written"
+    );
+}
+
+/// An application that keeps reporting an already-expired deadline.
+struct StaleDeadlineApp {
+    ready: bool,
+    timeouts: u32,
+}
+
+impl Application for StaleDeadlineApp {
+    type Stack = DefaultStack;
+
+    fn handle_event(&mut self, _now: Instant, event: Event<'_>) {
+        if matches!(&event, Event::Ready { .. }) {
+            self.ready = true;
+        }
+    }
+
+    fn next_deadline(&self) -> Option<Instant> {
+        Some(Instant::from_micros(0))
+    }
+
+    fn handle_timeout(&mut self, _now: Instant) {
+        self.timeouts = self.timeouts.saturating_add(1);
+    }
+
+    fn finished(&self) -> bool {
+        self.ready
+    }
+}
+
+/// An expired application deadline must not starve controller input: the runner
+/// has to keep reading the transport even when the timer never advances.
+#[test]
+fn async_runner_keeps_reading_with_a_stale_deadline() {
+    let mut runner = Runner::new(
+        DefaultStack::new(StackConfig::default()),
+        FakeTransport::new(),
+        StaleDeadlineApp {
+            ready: false,
+            timeouts: 0,
+        },
+    );
+    let result = block_on(with_timeout(Duration::from_secs(2), runner.run()));
+    assert!(matches!(result, Ok(Ok(()))), "{result:?}");
+    assert!(
+        runner.app().ready,
+        "the runner stopped reading the transport while a deadline was due"
+    );
+    assert!(runner.app().timeouts > 0, "timers were not serviced");
+}
+
+#[test]
+fn blocking_runner_initializes_the_stack() {
+    let mut runner = BlockingRunner::new(
+        DefaultStack::new(StackConfig::default()),
+        BlockingFake::new(),
+        InitApp { ready: false },
+    );
+    let mut now = Instant::from_micros(0);
+    let mut steps = 0;
+    while !runner.is_finished() && steps < 1000 {
+        runner.step(now).expect("blocking step");
+        now = now.wrapping_add(bt_classic_core::Duration::from_micros(1_000));
+        steps += 1;
+    }
+    assert!(runner.is_finished(), "initialization did not finish");
+    assert!(runner.app().ready);
+}
+
+struct A2dpApp {
+    source: A2dpSource,
+    pending: bt_classic_tests::support::pending::PendingL2cap,
+    target: BdAddr,
+    ready: bool,
+    psm_registered: bool,
+    acl_connect_requested: bool,
+    connected: bool,
+    profile_connect_requested: bool,
+    sdp_started: bool,
+}
+
+impl A2dpApp {
+    fn new(target: BdAddr) -> Self {
+        Self {
+            source: A2dpSource::new(SourceConfig::default()).expect("source config"),
+            pending: Default::default(),
+            target,
+            ready: false,
+            psm_registered: false,
+            acl_connect_requested: false,
+            connected: false,
+            profile_connect_requested: false,
+            sdp_started: false,
+        }
+    }
+}
+
+impl Application for A2dpApp {
+    type Stack = DefaultStack;
+
+    fn handle_event(&mut self, now: Instant, event: Event<'_>) {
+        let ready = matches!(&event, Event::Ready { .. });
+        let connected = matches!(&event, Event::Connected { .. });
+
+        if let Some(record) = CoreRecord::from_core(event) {
+            if let Some(input) = a2dp_support::input(&record) {
+                let _ = self.source.handle_core_event(now, input);
+            }
+        }
+
+        if ready {
+            self.ready = true;
+        }
+        if connected {
+            self.connected = true;
+        }
+    }
+
+    fn next_deadline(&self) -> Option<Instant> {
+        self.source.next_deadline()
+    }
+
+    fn handle_timeout(&mut self, now: Instant) {
+        self.source.handle_timeout(now);
+    }
+
+    fn service(
+        &mut self,
+        now: Instant,
+        stack: &mut Self::Stack,
+    ) -> Result<(), bt_classic_core::Error> {
+        if self.ready && !self.psm_registered {
+            self.psm_registered = true;
+            stack.register_psm(a2dp_support::PSM, a2dp_support::policy())?;
+        }
+        if self.ready && !self.acl_connect_requested {
+            self.acl_connect_requested = true;
+            let _ = stack.connect(now, self.target);
+        }
+        if self.connected && !self.profile_connect_requested {
+            self.profile_connect_requested = true;
+            let _ = self.source.connect(now, self.target);
+        }
+
+        while let Some(action) = self.source.poll_action() {
+            if matches!(&action, A2dpAction::SdpConnect { .. }) {
+                self.sdp_started = true;
+            }
+            a2dp_support::apply_action(stack, now, action, &mut self.pending)
+                .expect("A2DP action applies");
+        }
+        Ok(())
+    }
+
+    fn finished(&self) -> bool {
+        self.sdp_started
+    }
+}
+
+#[test]
+fn async_runner_drives_a2dp_sdp_discovery() {
+    let transport = FakeTransport::new();
+    let app = A2dpApp::new(PEER);
+    let mut runner = Runner::new(DefaultStack::new(StackConfig::default()), transport, app);
+
+    let result = block_on(with_timeout(Duration::from_secs(2), runner.run()));
+    assert!(matches!(result, Ok(Ok(()))), "{result:?}");
+    assert!(runner.app().sdp_started);
+
+    let outbound = runner.transport().outbound();
+    assert!(
+        outbound
+            .iter()
+            .any(|(kind, _)| *kind == PacketKind::AclData as u8),
+        "A2DP SDP did not emit an ACL packet: {outbound:?}"
+    );
+    assert!(
+        outbound.iter().any(|(kind, body)| {
+            *kind == PacketKind::Cmd as u8 && body[0..2] == op::CREATE_CONNECTION.to_le_bytes()
+        }),
+        "create connection was not written"
+    );
+}
+
+#[test]
+fn runner_reports_transport_errors() {
+    struct FailingTransport;
+
+    impl ErrorType for FailingTransport {
+        type Error = FakeError;
+    }
+
+    impl Transport for FailingTransport {
+        async fn read<'a, P: PacketToHost<'a>>(&self, _rx: &'a mut [u8]) -> Result<P, Self::Error> {
+            Err(FakeError::Io(7))
+        }
+
+        async fn write<P: PacketToController>(&self, _tx: &P) -> Result<(), Self::Error> {
+            Err(FakeError::Io(9))
+        }
+    }
+
+    let mut runner = Runner::new(
+        DefaultStack::new(StackConfig::default()),
+        FailingTransport,
+        InitApp { ready: false },
+    );
+    let result = block_on(with_timeout(Duration::from_secs(2), runner.run()));
+    assert!(matches!(
+        result,
+        Ok(Err(Error::Transport(FakeError::Io(9))))
+    ));
+}
+
+type BusyState = (usize, Vec<(u8, Vec<u8>)>);
+
+#[test]
+fn blocking_runner_holds_a_busy_packet_until_it_is_written() {
+    struct BusyThenReady {
+        state: Mutex<BusyState>,
+        busy_writes: usize,
+    }
+
+    impl ErrorType for BusyThenReady {
+        type Error = Infallible;
+    }
+
+    impl bt_hci::transport::blocking::Transport for BusyThenReady {
+        fn read<'a, P: PacketToHost<'a>>(
+            &self,
+            _rx: &'a mut [u8],
+        ) -> Result<P, TryError<Self::Error>> {
+            Err(TryError::Busy)
+        }
+
+        fn write<P: PacketToController>(&self, tx: &P) -> Result<(), TryError<Self::Error>> {
+            let mut state = self.state.lock().unwrap();
+            if state.0 < self.busy_writes {
+                state.0 += 1;
+                return Err(TryError::Busy);
+            }
+            let mut body = Vec::new();
+            tx.write_hci(&mut VecWriter(&mut body))
+                .unwrap_or_else(|never| match never {});
+            state.1.push((P::KIND as u8, body));
+            Ok(())
+        }
+    }
+
+    let transport = BusyThenReady {
+        state: Mutex::new((0, Vec::new())),
+        busy_writes: 3,
+    };
+    let mut runner = BlockingRunner::new(
+        DefaultStack::new(StackConfig::default()),
+        transport,
+        InitApp { ready: false },
+    );
+
+    let mut now = Instant::from_micros(0);
+    for _ in 0..10 {
+        runner.step(now).expect("step");
+        now = now.wrapping_add(bt_classic_core::Duration::from_micros(1_000));
+    }
+
+    // The first command (Reset) is delivered exactly once, after the busy
+    // writes succeed, and the runner did not poll a second command meanwhile.
+    let state = runner.transport().state.lock().unwrap();
+    let resets: Vec<_> = state
+        .1
+        .iter()
+        .filter(|(kind, body)| {
+            *kind == PacketKind::Cmd as u8 && body[0..2] == op::RESET.to_le_bytes()
+        })
+        .collect();
+    assert_eq!(resets.len(), 1, "Reset must be delivered exactly once");
+}
