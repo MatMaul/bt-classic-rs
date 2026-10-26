@@ -1,0 +1,342 @@
+//! A profile-agnostic client-side SDP discovery state machine.
+//!
+//! Profiles discover a peer's service record with the same sequence: open an
+//! SDP channel, search for one service class, request a fixed attribute set,
+//! collect one usable record, continue while the response is partial, and
+//! close the channel. [`Discovery`] implements that sequence; a profile
+//! supplies the search pattern, the attributes it needs, and the parsed
+//! record type.
+//!
+//! The state-changing methods queue the corresponding [`DiscoveryAction`];
+//! call [`Discovery::pop_action`] to apply them to the core SDP client.
+
+use heapless::Deque;
+
+use crate::{
+    AttributeRange, ChannelDirection, ChannelId, ConnHandle, Uuid,
+    sdp::{SDP_PSM, SdpError},
+};
+
+/// Maximum number of actions the discovery can have queued at once.
+const MAX_DISCOVERY_ACTIONS: usize = 4;
+
+/// An action a profile must apply to the core SDP client.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum DiscoveryAction {
+    /// Open an SDP channel to the peer.
+    Connect(ConnHandle),
+    /// Issue a combined service search and attribute request.
+    Search(ConnHandle),
+    /// Continue an SDP transaction after a partial response.
+    Continue(ConnHandle),
+    /// Close the SDP channel.
+    Disconnect(ConnHandle),
+}
+
+/// Why a profile's SDP discovery failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum DiscoveryError {
+    /// No usable service record was found.
+    NotFound,
+    /// The service record was structurally malformed.
+    Malformed,
+    /// The SDP transaction failed.
+    Sdp(SdpError),
+    /// The discovery is already active.
+    UnexpectedState,
+    /// The pending-action queue is full.
+    NoResources,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    Idle,
+    Connecting,
+    Searching,
+}
+
+/// The shared client-side SDP discovery state machine.
+///
+/// `T` is the profile's parsed record summary.
+pub struct Discovery<T: Copy> {
+    phase: Phase,
+    cid: Option<ChannelId>,
+    info: Option<T>,
+    error: Option<DiscoveryError>,
+    pending: Deque<DiscoveryAction, MAX_DISCOVERY_ACTIONS>,
+    pattern: [Uuid; 1],
+    attributes: &'static [AttributeRange],
+}
+
+impl<T: Copy> Discovery<T> {
+    /// Creates an idle discovery for `pattern` and `attributes`.
+    pub const fn new(pattern: Uuid, attributes: &'static [AttributeRange]) -> Self {
+        Self {
+            phase: Phase::Idle,
+            cid: None,
+            info: None,
+            error: None,
+            pending: Deque::new(),
+            pattern: [pattern],
+            attributes,
+        }
+    }
+
+    /// Starts discovery on `handle` using the configured pattern.
+    pub fn start(&mut self, handle: ConnHandle) -> Result<(), DiscoveryError> {
+        self.begin(handle)
+    }
+
+    /// Starts discovery on `handle` with a different search pattern.
+    pub fn start_with(&mut self, handle: ConnHandle, uuid: Uuid) -> Result<(), DiscoveryError> {
+        if self.phase != Phase::Idle {
+            return Err(DiscoveryError::UnexpectedState);
+        }
+        self.pattern = [uuid];
+        self.begin(handle)
+    }
+
+    fn begin(&mut self, handle: ConnHandle) -> Result<(), DiscoveryError> {
+        if self.phase != Phase::Idle {
+            return Err(DiscoveryError::UnexpectedState);
+        }
+        self.phase = Phase::Connecting;
+        self.cid = None;
+        self.info = None;
+        self.error = None;
+        self.pending.clear();
+        self.pending
+            .push_back(DiscoveryAction::Connect(handle))
+            .map_err(|_| DiscoveryError::NoResources)
+    }
+
+    /// Returns whether discovery is in progress.
+    pub const fn is_active(&self) -> bool {
+        !matches!(self.phase, Phase::Idle)
+    }
+
+    /// Returns the SDP channel, once open.
+    pub const fn cid(&self) -> Option<ChannelId> {
+        self.cid
+    }
+
+    /// Abandons an active discovery and queues a channel close.
+    pub fn abort(&mut self, handle: ConnHandle) {
+        if self.is_active() {
+            self.phase = Phase::Idle;
+            self.cid = None;
+            let _ = self.pending.push_back(DiscoveryAction::Disconnect(handle));
+        }
+    }
+
+    /// Resets discovery without queueing an action.
+    pub fn reset(&mut self) {
+        self.phase = Phase::Idle;
+        self.cid = None;
+        self.info = None;
+        self.error = None;
+        self.pending.clear();
+    }
+
+    /// Adopts a locally initiated SDP channel and queues the search.
+    ///
+    /// An inbound channel belongs to the core SDP server and is ignored; it can
+    /// complete concurrently with discovery on the same link.
+    pub fn on_channel_opened(
+        &mut self,
+        handle: ConnHandle,
+        cid: ChannelId,
+        psm: u16,
+        direction: ChannelDirection,
+    ) {
+        if !self.is_active() || psm != SDP_PSM || direction != ChannelDirection::Outbound {
+            return;
+        }
+        self.cid = Some(cid);
+        if self.phase == Phase::Connecting {
+            self.phase = Phase::Searching;
+            let _ = self.pending.push_back(DiscoveryAction::Search(handle));
+        }
+    }
+
+    /// Handles the close of the channel discovery owns.
+    pub fn on_channel_closed(&mut self, cid: ChannelId) -> Result<(), DiscoveryError> {
+        if self.cid != Some(cid) {
+            return Ok(());
+        }
+        self.cid = None;
+        if self.is_active() {
+            self.phase = Phase::Idle;
+            return Err(DiscoveryError::NotFound);
+        }
+        Ok(())
+    }
+
+    /// Records a parsed service record.
+    ///
+    /// `Ok(None)` means the record parsed but is not usable for this profile.
+    /// A [`DiscoveryError::NotFound`] is treated the same way; other errors are
+    /// remembered and reported when the transaction completes.
+    pub fn on_record(&mut self, result: Result<Option<T>, DiscoveryError>) {
+        if !self.is_active() {
+            return;
+        }
+        match result {
+            Ok(Some(info)) => self.info = Some(info),
+            Ok(None) | Err(DiscoveryError::NotFound) => {}
+            Err(error) => self.error = Some(error),
+        }
+    }
+
+    /// Completes discovery, queues the channel close, and returns the record.
+    pub fn on_complete(&mut self, handle: ConnHandle) -> Result<T, DiscoveryError> {
+        self.phase = Phase::Idle;
+        self.cid = None;
+        let _ = self.pending.push_back(DiscoveryAction::Disconnect(handle));
+        match self.info.take() {
+            Some(info) => Ok(info),
+            None => Err(self.error.take().unwrap_or(DiscoveryError::NotFound)),
+        }
+    }
+
+    /// Queues a continuation after a partial response.
+    pub fn on_more(&mut self, handle: ConnHandle) {
+        if self.is_active() {
+            let _ = self.pending.push_back(DiscoveryAction::Continue(handle));
+        }
+    }
+
+    /// Abandons discovery after an SDP transaction error.
+    pub fn on_error(&mut self, handle: ConnHandle, error: SdpError) -> DiscoveryError {
+        self.abort(handle);
+        DiscoveryError::Sdp(error)
+    }
+
+    /// Returns the next queued action.
+    pub fn pop_action(&mut self) -> Option<DiscoveryAction> {
+        self.pending.pop_front()
+    }
+
+    /// Returns the current service search pattern.
+    pub fn pattern(&self) -> &[Uuid] {
+        &self.pattern
+    }
+
+    /// Returns the attribute ranges to request.
+    pub const fn attributes(&self) -> &'static [AttributeRange] {
+        self.attributes
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::MIN_DYNAMIC_CID;
+
+    static ATTRIBUTES: [AttributeRange; 1] = [AttributeRange::single(0x0001)];
+
+    fn handle() -> ConnHandle {
+        ConnHandle::new(0x0001).unwrap()
+    }
+
+    fn cid() -> ChannelId {
+        ChannelId::new(MIN_DYNAMIC_CID).unwrap()
+    }
+
+    #[test]
+    fn successful_discovery_walks_connect_search_continue_and_disconnect() {
+        let handle = handle();
+        let mut discovery = Discovery::<u16>::new(Uuid::Uuid16(0x1101), &ATTRIBUTES);
+
+        discovery.start(handle).unwrap();
+        assert_eq!(
+            discovery.pop_action(),
+            Some(DiscoveryAction::Connect(handle))
+        );
+
+        discovery.on_channel_opened(handle, cid(), SDP_PSM, ChannelDirection::Outbound);
+        assert_eq!(discovery.cid(), Some(cid()));
+        assert_eq!(
+            discovery.pop_action(),
+            Some(DiscoveryAction::Search(handle))
+        );
+
+        discovery.on_record(Ok(Some(7)));
+        discovery.on_more(handle);
+        assert_eq!(
+            discovery.pop_action(),
+            Some(DiscoveryAction::Continue(handle))
+        );
+
+        assert_eq!(discovery.on_complete(handle), Ok(7));
+        assert!(!discovery.is_active());
+        assert_eq!(
+            discovery.pop_action(),
+            Some(DiscoveryAction::Disconnect(handle))
+        );
+    }
+
+    #[test]
+    fn inbound_channels_are_ignored() {
+        let handle = handle();
+        let mut discovery = Discovery::<u16>::new(Uuid::Uuid16(0x1101), &ATTRIBUTES);
+        discovery.start(handle).unwrap();
+        assert_eq!(
+            discovery.pop_action(),
+            Some(DiscoveryAction::Connect(handle))
+        );
+
+        discovery.on_channel_opened(handle, cid(), SDP_PSM, ChannelDirection::Inbound);
+        assert_eq!(discovery.cid(), None);
+        assert_eq!(discovery.pop_action(), None);
+    }
+
+    #[test]
+    fn unusable_records_are_not_returned() {
+        let handle = handle();
+        let mut discovery = Discovery::<u16>::new(Uuid::Uuid16(0x1101), &ATTRIBUTES);
+        discovery.start(handle).unwrap();
+        assert_eq!(
+            discovery.pop_action(),
+            Some(DiscoveryAction::Connect(handle))
+        );
+
+        discovery.on_record(Ok(None));
+        assert_eq!(discovery.on_complete(handle), Err(DiscoveryError::NotFound));
+        assert_eq!(
+            discovery.pop_action(),
+            Some(DiscoveryAction::Disconnect(handle))
+        );
+    }
+
+    #[test]
+    fn channel_loss_and_sdp_errors_release_the_channel() {
+        let handle = handle();
+
+        let mut closed = Discovery::<u16>::new(Uuid::Uuid16(0x1101), &ATTRIBUTES);
+        closed.start(handle).unwrap();
+        let _ = closed.pop_action();
+        closed.on_channel_opened(handle, cid(), SDP_PSM, ChannelDirection::Outbound);
+        let _ = closed.pop_action();
+        assert_eq!(
+            closed.on_channel_closed(cid()),
+            Err(DiscoveryError::NotFound)
+        );
+        assert!(!closed.is_active());
+
+        let mut failed = Discovery::<u16>::new(Uuid::Uuid16(0x1101), &ATTRIBUTES);
+        failed.start(handle).unwrap();
+        let _ = failed.pop_action();
+        assert_eq!(
+            failed.on_error(handle, SdpError::Malformed),
+            DiscoveryError::Sdp(SdpError::Malformed)
+        );
+        assert!(!failed.is_active());
+        assert_eq!(
+            failed.pop_action(),
+            Some(DiscoveryAction::Disconnect(handle))
+        );
+    }
+}

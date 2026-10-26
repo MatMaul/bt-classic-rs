@@ -7,9 +7,8 @@
 use bt_classic_core::{
     AttributeList, AttributeRange, ChannelDirection, ChannelId, ConnHandle, ConnectionResult,
     L2capChannelParams, SdpError, SecurityRequirements, SecurityState, Status, Uuid,
-    sdp::{SDP_PSM, well_known},
+    sdp::{Discovery as CoreDiscovery, DiscoveryAction, DiscoveryError, well_known},
 };
-use heapless::Deque;
 
 use crate::avdtp::{self, signal::category};
 use crate::error::Error;
@@ -17,9 +16,6 @@ use crate::sdp::{self, RecordInfo};
 
 /// Maximum number of queued application events.
 pub const MAX_EVENTS: usize = 16;
-
-/// Maximum number of pending SDP actions.
-const MAX_SDP_ACTIONS: usize = 4;
 
 /// The audio codec used by a stream.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -369,12 +365,6 @@ impl<'a> A2dpInput<'a> {
     }
 }
 
-/// The pattern used by a source looking for a sink.
-pub(crate) static SINK_PATTERN: [Uuid; 1] = [well_known::A2DP_SINK];
-
-/// The pattern used by a sink looking for a source.
-pub(crate) static SOURCE_PATTERN: [Uuid; 1] = [well_known::A2DP_SOURCE];
-
 /// The attributes needed to validate an A2DP record.
 pub(crate) static A2DP_ATTRIBUTES: [AttributeRange; 5] = [
     AttributeRange::single(bt_classic_core::sdp::SERVICE_CLASS_ID_LIST),
@@ -383,86 +373,50 @@ pub(crate) static A2DP_ATTRIBUTES: [AttributeRange; 5] = [
     AttributeRange::single(sdp::SERVICE_NAME),
     AttributeRange::single(sdp::SUPPORTED_FEATURES),
 ];
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SdpPhase {
-    Idle,
-    Connecting,
-    Searching,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SdpAction {
-    Connect(ConnHandle),
-    Search(ConnHandle),
-    Continue(ConnHandle),
-    Disconnect(ConnHandle),
-}
-
 /// The SDP discovery state machine shared by the source and sink facades.
 pub(crate) struct SdpDiscovery {
     expects_sink: bool,
-    phase: SdpPhase,
-    cid: Option<ChannelId>,
-    info: Option<RecordInfo>,
-    error: Option<Error>,
-    pending: Deque<SdpAction, MAX_SDP_ACTIONS>,
+    inner: CoreDiscovery<RecordInfo>,
 }
 
 impl SdpDiscovery {
     /// Creates a discovery state machine.
     pub(crate) const fn new(expects_sink: bool) -> Self {
+        let pattern = if expects_sink {
+            well_known::A2DP_SINK
+        } else {
+            well_known::A2DP_SOURCE
+        };
         Self {
             expects_sink,
-            phase: SdpPhase::Idle,
-            cid: None,
-            info: None,
-            error: None,
-            pending: Deque::new(),
+            inner: CoreDiscovery::new(pattern, &A2DP_ATTRIBUTES),
         }
     }
 
     /// Starts discovery on `handle`.
     pub(crate) fn start(&mut self, handle: ConnHandle) -> Result<(), Error> {
-        if self.phase != SdpPhase::Idle {
-            return Err(Error::UnexpectedState);
-        }
-        self.phase = SdpPhase::Connecting;
-        self.cid = None;
-        self.info = None;
-        self.error = None;
-        self.pending.clear();
-        self.pending
-            .push_back(SdpAction::Connect(handle))
-            .map_err(|_| Error::NoResources)
+        self.inner.start(handle)?;
+        Ok(())
     }
 
     /// Returns whether discovery is in progress.
     pub(crate) const fn is_active(&self) -> bool {
-        !matches!(self.phase, SdpPhase::Idle)
+        self.inner.is_active()
     }
 
     /// Returns the SDP channel, once open.
     pub(crate) const fn cid(&self) -> Option<ChannelId> {
-        self.cid
+        self.inner.cid()
     }
 
     /// Aborts discovery and queues a channel close.
     pub(crate) fn abort(&mut self, handle: ConnHandle) {
-        if self.is_active() {
-            self.phase = SdpPhase::Idle;
-            self.cid = None;
-            let _ = self.pending.push_back(SdpAction::Disconnect(handle));
-        }
+        self.inner.abort(handle);
     }
 
     /// Resets discovery without emitting an action.
     pub(crate) fn reset(&mut self) {
-        self.phase = SdpPhase::Idle;
-        self.cid = None;
-        self.info = None;
-        self.error = None;
-        self.pending.clear();
+        self.inner.reset();
     }
 
     /// Consumes one core input.
@@ -482,68 +436,47 @@ impl SdpDiscovery {
                 handle,
                 cid,
                 psm,
-                direction: ChannelDirection::Outbound,
+                direction,
                 ..
-            } if psm == SDP_PSM => {
-                if self.is_active() {
-                    self.cid = Some(cid);
-                    if self.phase == SdpPhase::Connecting {
-                        self.phase = SdpPhase::Searching;
-                        let _ = self.pending.push_back(SdpAction::Search(handle));
-                    }
-                }
+            } => {
+                self.inner.on_channel_opened(handle, cid, psm, direction);
                 Ok(None)
             }
-            A2dpInput::L2capChannelClosed { cid, .. } if self.cid == Some(cid) => {
-                self.cid = None;
-                if self.is_active() {
-                    self.phase = SdpPhase::Idle;
-                    return Err(Error::NotFound);
-                }
+            A2dpInput::L2capChannelClosed { cid, .. } => {
+                self.inner.on_channel_closed(cid)?;
                 Ok(None)
             }
             A2dpInput::SdpServiceRecord { attributes, .. } => {
-                if !self.is_active() {
-                    return Ok(None);
-                }
-                match sdp::parse_record(attributes) {
-                    Ok(info) if info.usable_for(self.expects_sink) => {
-                        self.info = Some(info);
-                    }
-                    Ok(_) => {}
-                    Err(error) => {
-                        self.error = Some(error);
-                    }
-                }
+                let expects_sink = self.expects_sink;
+                self.inner.on_record(
+                    sdp::parse_record(attributes)
+                        .map(|info| info.usable_for(expects_sink).then_some(info))
+                        .map_err(|error| match error {
+                            Error::Sdp(error) => DiscoveryError::Sdp(error),
+                            Error::Malformed(_) => DiscoveryError::Malformed,
+                            _ => DiscoveryError::NotFound,
+                        }),
+                );
                 Ok(None)
             }
             A2dpInput::SdpComplete { handle, .. } => {
                 if !self.is_active() {
                     return Ok(None);
                 }
-                self.phase = SdpPhase::Idle;
-                self.cid = None;
-                let _ = self.pending.push_back(SdpAction::Disconnect(handle));
-                match self.info.take() {
-                    Some(info) => Ok(Some(info)),
-                    None => Err(self.error.take().unwrap_or(Error::NotFound)),
-                }
+                self.inner
+                    .on_complete(handle)
+                    .map(Some)
+                    .map_err(Error::from)
             }
             A2dpInput::SdpMore { handle } => {
-                if self.is_active() {
-                    let _ = self.pending.push_back(SdpAction::Continue(handle));
-                }
+                self.inner.on_more(handle);
                 Ok(None)
             }
             A2dpInput::SdpError { handle, error } => {
                 if !self.is_active() {
                     return Ok(None);
                 }
-                // Release the SDP channel so a later discovery on the same
-                // link can start; the core keeps the SDP client registered
-                // until the channel closes.
-                self.abort(handle);
-                Err(Error::Sdp(error))
+                Err(Error::from(self.inner.on_error(handle, error)))
             }
             _ => Ok(None),
         }
@@ -551,23 +484,16 @@ impl SdpDiscovery {
 
     /// Returns the next pending SDP action.
     pub(crate) fn pop_action(&mut self) -> Option<A2dpAction<'_>> {
-        match self.pending.pop_front()? {
-            SdpAction::Connect(handle) => Some(A2dpAction::SdpConnect { handle }),
-            SdpAction::Search(handle) => {
-                let (pattern, attributes) = if self.expects_sink {
-                    (&SINK_PATTERN[..], &A2DP_ATTRIBUTES[..])
-                } else {
-                    (&SOURCE_PATTERN[..], &A2DP_ATTRIBUTES[..])
-                };
-                Some(A2dpAction::SdpSearch {
-                    handle,
-                    pattern,
-                    attributes,
-                    max_bytes: 672,
-                })
-            }
-            SdpAction::Continue(handle) => Some(A2dpAction::SdpContinue { handle }),
-            SdpAction::Disconnect(handle) => Some(A2dpAction::SdpDisconnect { handle }),
+        match self.inner.pop_action()? {
+            DiscoveryAction::Connect(handle) => Some(A2dpAction::SdpConnect { handle }),
+            DiscoveryAction::Search(handle) => Some(A2dpAction::SdpSearch {
+                handle,
+                pattern: self.inner.pattern(),
+                attributes: self.inner.attributes(),
+                max_bytes: 672,
+            }),
+            DiscoveryAction::Continue(handle) => Some(A2dpAction::SdpContinue { handle }),
+            DiscoveryAction::Disconnect(handle) => Some(A2dpAction::SdpDisconnect { handle }),
         }
     }
 }

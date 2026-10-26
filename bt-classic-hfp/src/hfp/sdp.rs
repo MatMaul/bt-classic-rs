@@ -9,11 +9,12 @@
 //! The baseline profile version is 1.5 (`0x0105`). A configuration that enables
 //! mSBC advertises 1.6 (`0x0106`) and the codec-negotiation feature bit.
 
-use heapless::Deque;
-
 use bt_classic_core::{
-    AttributeList, AttributeRange, ChannelDirection, ConnHandle, Uuid,
-    sdp::{SDP_PSM, well_known},
+    AttributeList, AttributeRange, Uuid,
+    sdp::{
+        Discovery as CoreDiscovery, DiscoveryError, profile_version, service_class_ids,
+        uint_attribute, well_known,
+    },
 };
 use bt_classic_rfcomm::sdp::server_channel_from_protocols;
 
@@ -236,41 +237,20 @@ impl RecordInfo {
 pub fn parse_record(attributes: AttributeList<'_>) -> Result<RecordInfo, Error> {
     let mut info = RecordInfo::default();
 
-    if let Some(element) = attributes.get(SERVICE_CLASS_ID_LIST) {
-        if let Some(classes) = element.sequence() {
-            for class in classes {
-                if let Some(uuid) = class.as_uuid() {
-                    info.hands_free |= uuid.matches(well_known::HANDS_FREE);
-                    info.audio_gateway |= uuid.matches(well_known::HANDS_FREE_AUDIO_GATEWAY);
-                }
-            }
-        }
+    for uuid in service_class_ids(attributes) {
+        info.hands_free |= uuid.matches(well_known::HANDS_FREE);
+        info.audio_gateway |= uuid.matches(well_known::HANDS_FREE_AUDIO_GATEWAY);
     }
 
     info.server_channel = attributes
         .get(PROTOCOL_DESCRIPTOR_LIST)
         .and_then(server_channel_from_protocols);
 
-    if let Some(element) = attributes.get(SUPPORTED_FEATURES) {
-        info.features = element.as_uint().map(|value| value as u32).unwrap_or(0);
-    }
+    info.features = uint_attribute(attributes, SUPPORTED_FEATURES)
+        .map(|value| value as u32)
+        .unwrap_or(0);
 
-    if let Some(element) = attributes.get(BLUETOOTH_PROFILE_DESCRIPTOR_LIST) {
-        if let Some(profiles) = element.sequence() {
-            for profile in profiles {
-                let Some(mut fields) = profile.sequence() else {
-                    continue;
-                };
-                let Some(uuid) = fields.next().and_then(|value| value.as_uuid()) else {
-                    continue;
-                };
-                if uuid.matches(HFP_PROFILE) {
-                    info.profile_version =
-                        fields.next().and_then(|value| value.as_uint()).unwrap_or(0) as u16;
-                }
-            }
-        }
-    }
+    info.profile_version = profile_version(attributes, HFP_PROFILE).unwrap_or(0);
 
     if info.server_channel.is_none() {
         return Err(Error::NotFound);
@@ -278,17 +258,10 @@ pub fn parse_record(attributes: AttributeList<'_>) -> Result<RecordInfo, Error> 
     Ok(info)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SdpAction {
-    Connect(ConnHandle),
-    Search(ConnHandle),
-    Continue(ConnHandle),
-    Disconnect(ConnHandle),
-}
+/// The profile's specialization of the shared SDP discovery machine.
+pub(crate) type Discovery = CoreDiscovery<RecordInfo>;
 
-const MAX_SDP_ACTIONS: usize = 4;
-
-static DISCOVERY_PATTERN: [Uuid; 1] = [well_known::HANDS_FREE_AUDIO_GATEWAY];
+pub(crate) use bt_classic_core::sdp::DiscoveryAction as SdpAction;
 
 static DISCOVERY_ATTRIBUTES: [AttributeRange; 4] = [
     AttributeRange::single(SERVICE_CLASS_ID_LIST),
@@ -297,155 +270,56 @@ static DISCOVERY_ATTRIBUTES: [AttributeRange; 4] = [
     AttributeRange::single(SUPPORTED_FEATURES),
 ];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Phase {
-    Idle,
-    Connecting,
-    Searching,
+/// Creates an idle Hands-Free-side discovery.
+pub(crate) const fn discovery() -> Discovery {
+    Discovery::new(well_known::HANDS_FREE_AUDIO_GATEWAY, &DISCOVERY_ATTRIBUTES)
 }
 
-/// The Hands-Free-side SDP discovery state machine.
-pub(crate) struct Discovery {
-    phase: Phase,
-    cid: Option<bt_classic_core::ChannelId>,
-    info: Option<RecordInfo>,
-    error: Option<Error>,
-    pending: Deque<SdpAction, MAX_SDP_ACTIONS>,
-}
-
-impl Discovery {
-    pub(crate) const fn new() -> Self {
-        Self {
-            phase: Phase::Idle,
-            cid: None,
-            info: None,
-            error: None,
-            pending: Deque::new(),
+/// Feeds one core input to `discovery`.
+pub(crate) fn handle_input(
+    discovery: &mut Discovery,
+    input: HfpInput<'_>,
+) -> Result<Option<RecordInfo>, Error> {
+    match input {
+        HfpInput::L2capChannelOpened {
+            handle,
+            cid,
+            psm,
+            direction,
+            ..
+        } => {
+            discovery.on_channel_opened(handle, cid, psm, direction);
+            Ok(None)
         }
-    }
-
-    pub(crate) fn start(&mut self, handle: ConnHandle) -> Result<(), Error> {
-        if self.phase != Phase::Idle {
-            return Err(Error::UnexpectedState);
+        HfpInput::L2capChannelClosed { cid, .. } => {
+            discovery.on_channel_closed(cid)?;
+            Ok(None)
         }
-        self.phase = Phase::Connecting;
-        self.cid = None;
-        self.info = None;
-        self.error = None;
-        self.pending.clear();
-        self.pending
-            .push_back(SdpAction::Connect(handle))
-            .map_err(|_| Error::NoResources)
-    }
-
-    pub(crate) const fn is_active(&self) -> bool {
-        !matches!(self.phase, Phase::Idle)
-    }
-
-    pub(crate) const fn cid(&self) -> Option<bt_classic_core::ChannelId> {
-        self.cid
-    }
-
-    pub(crate) fn abort(&mut self, handle: ConnHandle) {
-        if self.is_active() {
-            self.phase = Phase::Idle;
-            self.cid = None;
-            let _ = self.pending.push_back(SdpAction::Disconnect(handle));
+        HfpInput::SdpServiceRecord { attributes, .. } => {
+            discovery.on_record(
+                parse_record(attributes)
+                    .map(|info| info.usable_for_hands_free().then_some(info))
+                    .map_err(|_| DiscoveryError::NotFound),
+            );
+            Ok(None)
         }
-    }
-
-    pub(crate) fn reset(&mut self) {
-        self.phase = Phase::Idle;
-        self.cid = None;
-        self.info = None;
-        self.error = None;
-        self.pending.clear();
-    }
-
-    pub(crate) fn handle_input(
-        &mut self,
-        input: HfpInput<'_>,
-    ) -> Result<Option<RecordInfo>, Error> {
-        match input {
-            HfpInput::L2capChannelOpened {
-                handle,
-                cid,
-                psm,
-                direction: ChannelDirection::Outbound,
-                ..
-            } if psm == SDP_PSM => {
-                if self.is_active() {
-                    self.cid = Some(cid);
-                    if self.phase == Phase::Connecting {
-                        self.phase = Phase::Searching;
-                        let _ = self.pending.push_back(SdpAction::Search(handle));
-                    }
-                }
-                Ok(None)
+        HfpInput::SdpComplete { handle, .. } => {
+            if !discovery.is_active() {
+                return Ok(None);
             }
-            HfpInput::L2capChannelClosed { cid, .. } if self.cid == Some(cid) => {
-                self.cid = None;
-                if self.is_active() {
-                    self.phase = Phase::Idle;
-                    return Err(Error::NotFound);
-                }
-                Ok(None)
-            }
-            HfpInput::SdpServiceRecord { attributes, .. } => {
-                if !self.is_active() {
-                    return Ok(None);
-                }
-                match parse_record(attributes) {
-                    Ok(info) if info.usable_for_hands_free() => {
-                        self.info = Some(info);
-                    }
-                    Ok(_) => {}
-                    Err(error) => {
-                        self.error = Some(error);
-                    }
-                }
-                Ok(None)
-            }
-            HfpInput::SdpComplete { handle, .. } => {
-                if !self.is_active() {
-                    return Ok(None);
-                }
-                self.phase = Phase::Idle;
-                self.cid = None;
-                let _ = self.pending.push_back(SdpAction::Disconnect(handle));
-                match self.info.take() {
-                    Some(info) => Ok(Some(info)),
-                    None => Err(self.error.take().unwrap_or(Error::NotFound)),
-                }
-            }
-            HfpInput::SdpMore { handle } => {
-                if self.is_active() {
-                    let _ = self.pending.push_back(SdpAction::Continue(handle));
-                }
-                Ok(None)
-            }
-            HfpInput::SdpError { error, .. } => {
-                if !self.is_active() {
-                    return Ok(None);
-                }
-                self.phase = Phase::Idle;
-                self.cid = None;
-                Err(Error::Sdp(error))
-            }
-            _ => Ok(None),
+            discovery.on_complete(handle).map(Some).map_err(Error::from)
         }
-    }
-
-    pub(crate) fn pop_action(&mut self) -> Option<SdpAction> {
-        self.pending.pop_front()
-    }
-
-    pub(crate) fn pattern(&self) -> &'static [Uuid] {
-        &DISCOVERY_PATTERN
-    }
-
-    pub(crate) fn attributes(&self) -> &'static [AttributeRange] {
-        &DISCOVERY_ATTRIBUTES
+        HfpInput::SdpMore { handle } => {
+            discovery.on_more(handle);
+            Ok(None)
+        }
+        HfpInput::SdpError { handle, error } => {
+            if !discovery.is_active() {
+                return Ok(None);
+            }
+            Err(Error::from(discovery.on_error(handle, error)))
+        }
+        _ => Ok(None),
     }
 }
 

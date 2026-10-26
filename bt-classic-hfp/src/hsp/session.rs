@@ -9,7 +9,7 @@ use heapless::Deque;
 
 use super::at::{AtCommand, AtParser};
 use super::queue::ByteQueue;
-use super::sdp::{Discovery, SdpAction};
+use super::sdp::{self, Discovery, SdpAction, discovery};
 use super::{
     AT_TX_CAPACITY, CONTROL_ACTIONS, HspAction, HspConfig, HspEvent, HspInput, HspRole, HspState,
 };
@@ -94,7 +94,7 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
             role,
             config,
             rfcomm: RfcommSession::new(config.rfcomm)?,
-            discovery: Discovery::new(),
+            discovery: discovery(),
             at: AtParser::new(),
             at_tx: ByteQueue::new(),
             now: Instant::ZERO,
@@ -486,7 +486,7 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
             HspInput::ScoTxReady { .. } => Ok(()),
             _ => {
                 if self.is_sdp_input(input) {
-                    match self.discovery.handle_input(input) {
+                    match sdp::handle_input(&mut self.discovery, input) {
                         Ok(Some(info)) => {
                             self.peer_volume_control = Some(info.volume_control);
                             if let Some(handle) = self.handle {
@@ -618,7 +618,8 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
 
     fn begin_discovery(&mut self, handle: ConnHandle) -> Result<(), Error> {
         self.state = HspState::Discovering;
-        self.discovery.start(handle)
+        self.discovery.start(handle)?;
+        Ok(())
     }
 
     fn begin_rfcomm(&mut self, handle: ConnHandle, channel: u8) -> Result<(), Error> {

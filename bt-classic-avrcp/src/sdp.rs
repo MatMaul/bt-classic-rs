@@ -9,11 +9,12 @@
 //! service classes (`0x110E` and `0x110F`); a target uses A/V Remote Control
 //! Target (`0x110C`).
 
-use heapless::Deque;
-
 use bt_classic_core::{
-    AttributeList, AttributeRange, ChannelDirection, ConnHandle, Uuid,
-    sdp::{SDP_PSM, well_known},
+    AttributeList, AttributeRange, Uuid,
+    sdp::{
+        Discovery as CoreDiscovery, DiscoveryError, l2cap_psm, profile_version, protocol_psm,
+        service_class_ids, uint_attribute, well_known,
+    },
 };
 
 use super::profile::AvrcpInput;
@@ -463,36 +464,16 @@ impl RecordInfo {
     }
 }
 
-fn protocol_psm(element: bt_classic_core::Element<'_>) -> Option<u16> {
-    for protocol in element.sequence()? {
-        let mut fields = protocol.sequence()?;
-        let uuid = fields.next()?.as_uuid()?;
-        if uuid.matches(well_known::L2CAP) {
-            let value = fields.next()?.as_uint()?;
-            return u16::try_from(value).ok();
-        }
-    }
-    None
-}
-
 /// Parses a decoded AVRCP attribute list.
 pub fn parse_record(attributes: AttributeList<'_>) -> Result<RecordInfo, Error> {
     let mut info = RecordInfo::default();
 
-    if let Some(element) = attributes.get(SERVICE_CLASS_ID_LIST) {
-        if let Some(classes) = element.sequence() {
-            for class in classes {
-                if let Some(uuid) = class.as_uuid() {
-                    info.controller |= uuid.matches(well_known::AVRCP_CONTROLLER);
-                    info.target |= uuid.matches(well_known::AVRCP_TARGET);
-                }
-            }
-        }
+    for uuid in service_class_ids(attributes) {
+        info.controller |= uuid.matches(well_known::AVRCP_CONTROLLER);
+        info.target |= uuid.matches(well_known::AVRCP_TARGET);
     }
 
-    info.control_psm = attributes
-        .get(PROTOCOL_DESCRIPTOR_LIST)
-        .and_then(protocol_psm);
+    info.control_psm = l2cap_psm(attributes);
 
     if let Some(element) = attributes.get(ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST) {
         if let Some(lists) = element.sequence() {
@@ -512,26 +493,11 @@ pub fn parse_record(attributes: AttributeList<'_>) -> Result<RecordInfo, Error> 
         }
     }
 
-    if let Some(element) = attributes.get(SUPPORTED_FEATURES) {
-        info.features = element.as_uint().map(|value| value as u32).unwrap_or(0);
-    }
+    info.features = uint_attribute(attributes, SUPPORTED_FEATURES)
+        .map(|value| value as u32)
+        .unwrap_or(0);
 
-    if let Some(element) = attributes.get(BLUETOOTH_PROFILE_DESCRIPTOR_LIST) {
-        if let Some(profiles) = element.sequence() {
-            for profile in profiles {
-                let Some(mut fields) = profile.sequence() else {
-                    continue;
-                };
-                let Some(uuid) = fields.next().and_then(|value| value.as_uuid()) else {
-                    continue;
-                };
-                if uuid.matches(AVRCP_PROFILE) {
-                    info.profile_version =
-                        fields.next().and_then(|value| value.as_uint()).unwrap_or(0) as u16;
-                }
-            }
-        }
-    }
+    info.profile_version = profile_version(attributes, AVRCP_PROFILE).unwrap_or(0);
 
     if info.control_psm.is_none() {
         return Err(Error::NotFound);
@@ -539,17 +505,10 @@ pub fn parse_record(attributes: AttributeList<'_>) -> Result<RecordInfo, Error> 
     Ok(info)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SdpAction {
-    Connect(ConnHandle),
-    Search(ConnHandle),
-    Continue(ConnHandle),
-    Disconnect(ConnHandle),
-}
+/// The profile's specialization of the shared SDP discovery machine.
+pub(crate) type Discovery = CoreDiscovery<RecordInfo>;
 
-const MAX_SDP_ACTIONS: usize = 4;
-
-static DISCOVERY_PATTERN: [Uuid; 1] = [well_known::AVRCP_TARGET];
+pub(crate) use bt_classic_core::sdp::DiscoveryAction as SdpAction;
 
 static DISCOVERY_ATTRIBUTES: [AttributeRange; 5] = [
     AttributeRange::single(SERVICE_CLASS_ID_LIST),
@@ -559,178 +518,87 @@ static DISCOVERY_ATTRIBUTES: [AttributeRange; 5] = [
     AttributeRange::single(SUPPORTED_FEATURES),
 ];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Phase {
-    Idle,
-    Connecting,
-    Searching,
+/// Creates an idle controller-side discovery.
+pub(crate) const fn discovery() -> Discovery {
+    Discovery::new(well_known::AVRCP_TARGET, &DISCOVERY_ATTRIBUTES)
 }
 
-/// The controller-side SDP discovery state machine.
-pub(crate) struct Discovery {
-    phase: Phase,
-    cid: Option<bt_classic_core::ChannelId>,
-    info: Option<RecordInfo>,
-    error: Option<Error>,
-    pending: Deque<SdpAction, MAX_SDP_ACTIONS>,
-}
-
-impl Discovery {
-    pub(crate) const fn new() -> Self {
-        Self {
-            phase: Phase::Idle,
-            cid: None,
-            info: None,
-            error: None,
-            pending: Deque::new(),
+/// Feeds one core input to `discovery`.
+pub(crate) fn handle_input(
+    discovery: &mut Discovery,
+    input: AvrcpInput<'_>,
+) -> Result<Option<RecordInfo>, Error> {
+    match input {
+        AvrcpInput::L2capChannelOpened {
+            handle,
+            cid,
+            psm,
+            direction,
+            ..
+        } => {
+            discovery.on_channel_opened(handle, cid, psm, direction);
+            Ok(None)
         }
-    }
-
-    pub(crate) fn start(&mut self, handle: ConnHandle) -> Result<(), Error> {
-        if self.phase != Phase::Idle {
-            return Err(Error::UnexpectedState);
+        AvrcpInput::L2capChannelClosed { cid, .. } => {
+            discovery.on_channel_closed(cid)?;
+            Ok(None)
         }
-        self.phase = Phase::Connecting;
-        self.cid = None;
-        self.info = None;
-        self.error = None;
-        self.pending.clear();
-        self.pending
-            .push_back(SdpAction::Connect(handle))
-            .map_err(|_| Error::NoResources)
-    }
-
-    pub(crate) const fn is_active(&self) -> bool {
-        !matches!(self.phase, Phase::Idle)
-    }
-
-    pub(crate) fn abort(&mut self, handle: ConnHandle) {
-        if self.is_active() {
-            self.phase = Phase::Idle;
-            self.cid = None;
-            let _ = self.pending.push_back(SdpAction::Disconnect(handle));
+        AvrcpInput::SdpServiceRecord { attributes, .. } => {
+            discovery.on_record(
+                parse_record(attributes)
+                    .map(|info| info.usable_for_controller().then_some(info))
+                    .map_err(|_| DiscoveryError::NotFound),
+            );
+            Ok(None)
         }
-    }
-
-    pub(crate) fn reset(&mut self) {
-        self.phase = Phase::Idle;
-        self.cid = None;
-        self.info = None;
-        self.error = None;
-        self.pending.clear();
-    }
-
-    pub(crate) fn handle_input(
-        &mut self,
-        input: AvrcpInput<'_>,
-    ) -> Result<Option<RecordInfo>, Error> {
-        match input {
-            AvrcpInput::L2capChannelOpened {
-                handle,
-                cid,
-                psm,
-                direction: ChannelDirection::Outbound,
-                ..
-            } if psm == SDP_PSM => {
-                if self.is_active() {
-                    self.cid = Some(cid);
-                    if self.phase == Phase::Connecting {
-                        self.phase = Phase::Searching;
-                        let _ = self.pending.push_back(SdpAction::Search(handle));
-                    }
-                }
-                Ok(None)
+        AvrcpInput::SdpComplete { handle, .. } => {
+            if !discovery.is_active() {
+                return Ok(None);
             }
-            AvrcpInput::L2capChannelClosed { cid, .. } if self.cid == Some(cid) => {
-                self.cid = None;
-                if self.is_active() {
-                    self.phase = Phase::Idle;
-                    return Err(Error::NotFound);
-                }
-                Ok(None)
-            }
-            AvrcpInput::SdpServiceRecord { attributes, .. } => {
-                if !self.is_active() {
-                    return Ok(None);
-                }
-                match parse_record(attributes) {
-                    Ok(info) if info.usable_for_controller() => self.info = Some(info),
-                    Ok(_) => {}
-                    Err(error) => self.error = Some(error),
-                }
-                Ok(None)
-            }
-            AvrcpInput::SdpComplete { handle, .. } => {
-                if !self.is_active() {
-                    return Ok(None);
-                }
-                self.phase = Phase::Idle;
-                self.cid = None;
-                let _ = self.pending.push_back(SdpAction::Disconnect(handle));
-                match self.info.take() {
-                    Some(info) => Ok(Some(info)),
-                    None => Err(self.error.take().unwrap_or(Error::NotFound)),
-                }
-            }
-            AvrcpInput::SdpMore { handle } => {
-                if self.is_active() {
-                    let _ = self.pending.push_back(SdpAction::Continue(handle));
-                }
-                Ok(None)
-            }
-            AvrcpInput::SdpError { handle, error } => {
-                if !self.is_active() {
-                    return Ok(None);
-                }
-                // Release the SDP channel. The core keeps the SDP client
-                // registered until the channel closes, so without this a
-                // later discovery on the same link (A2DP, for example) would
-                // be blocked with `WouldBlock` forever.
-                self.abort(handle);
-                Err(Error::Sdp(error))
-            }
-            _ => Ok(None),
+            discovery.on_complete(handle).map(Some).map_err(Error::from)
         }
-    }
-
-    pub(crate) fn pop_action(&mut self) -> Option<SdpAction> {
-        self.pending.pop_front()
-    }
-
-    pub(crate) fn pattern(&self) -> &'static [Uuid] {
-        &DISCOVERY_PATTERN
-    }
-
-    pub(crate) fn attributes(&self) -> &'static [AttributeRange] {
-        &DISCOVERY_ATTRIBUTES
+        AvrcpInput::SdpMore { handle } => {
+            discovery.on_more(handle);
+            Ok(None)
+        }
+        AvrcpInput::SdpError { handle, error } => {
+            if !discovery.is_active() {
+                return Ok(None);
+            }
+            Err(Error::from(discovery.on_error(handle, error)))
+        }
+        _ => Ok(None),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bt_classic_core::ConnHandle;
 
     const HANDLE: ConnHandle = ConnHandle::new(0x0001).unwrap();
 
     #[test]
     fn failed_discovery_releases_the_sdp_channel() {
-        let mut discovery = Discovery::new();
-        discovery.start(HANDLE).unwrap();
-        assert_eq!(discovery.pop_action(), Some(SdpAction::Connect(HANDLE)));
+        let mut machine = discovery();
+        machine.start(HANDLE).unwrap();
+        assert_eq!(machine.pop_action(), Some(SdpAction::Connect(HANDLE)));
 
-        let error = discovery
-            .handle_input(AvrcpInput::SdpError {
+        let error = handle_input(
+            &mut machine,
+            AvrcpInput::SdpError {
                 handle: HANDLE,
                 error: bt_classic_core::SdpError::Malformed,
-            })
-            .unwrap_err();
+            },
+        )
+        .unwrap_err();
         assert!(matches!(
             error,
             Error::Sdp(bt_classic_core::SdpError::Malformed)
         ));
-        assert!(!discovery.is_active());
+        assert!(!machine.is_active());
         assert_eq!(
-            discovery.pop_action(),
+            machine.pop_action(),
             Some(SdpAction::Disconnect(HANDLE)),
             "a failed discovery must release the SDP channel"
         );

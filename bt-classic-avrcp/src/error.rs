@@ -70,6 +70,20 @@ impl From<bt_classic_core::SdpError> for Error {
     }
 }
 
+impl From<bt_classic_core::sdp::DiscoveryError> for Error {
+    fn from(error: bt_classic_core::sdp::DiscoveryError) -> Self {
+        match error {
+            bt_classic_core::sdp::DiscoveryError::NotFound => Self::NotFound,
+            bt_classic_core::sdp::DiscoveryError::Malformed => {
+                Self::Core(bt_classic_core::Error::Malformed)
+            }
+            bt_classic_core::sdp::DiscoveryError::Sdp(error) => Self::Sdp(error),
+            bt_classic_core::sdp::DiscoveryError::UnexpectedState => Self::UnexpectedState,
+            bt_classic_core::sdp::DiscoveryError::NoResources => Self::NoResources,
+        }
+    }
+}
+
 impl From<bt_classic_obex::Error> for Error {
     fn from(error: bt_classic_obex::Error) -> Self {
         Self::Obex(error)

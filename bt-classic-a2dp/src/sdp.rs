@@ -40,7 +40,8 @@ use bt_classic_core::{
     Attribute, AttributeList, ServiceRecord, Uuid, Value,
     sdp::{
         BLUETOOTH_PROFILE_DESCRIPTOR_LIST, BROWSE_GROUP_LIST, PROTOCOL_DESCRIPTOR_LIST,
-        SERVICE_CLASS_ID_LIST, SERVICE_RECORD_HANDLE, well_known,
+        SERVICE_CLASS_ID_LIST, SERVICE_RECORD_HANDLE, l2cap_psm, profile_version, uint_attribute,
+        well_known,
     },
 };
 
@@ -280,59 +281,20 @@ pub fn parse_record(attributes: AttributeList<'_>) -> Result<RecordInfo, Error> 
     // The A2DP profile UUID normally appears in both the service class list and
     // the profile descriptor list, but some stacks (including Bumble) only put
     // it in the latter. The profile descriptor below is authoritative.
-    let descriptors = attributes
-        .get(BLUETOOTH_PROFILE_DESCRIPTOR_LIST)
-        .and_then(|element| element.sequence())
-        .ok_or(Error::NotFound)?;
-    let mut has_profile = false;
-    for descriptor in descriptors {
-        let Some(mut fields) = descriptor.sequence() else {
-            continue;
-        };
-        let Some(uuid) = fields.next().and_then(|field| field.as_uuid()) else {
-            continue;
-        };
-        if uuid.matches(A2DP_PROFILE) {
-            info.profile_version = fields
-                .next()
-                .and_then(|field| field.as_uint())
-                .and_then(|version| u16::try_from(version).ok())
-                .unwrap_or(0);
-            has_profile = true;
-        }
-    }
-    if !has_profile {
+    let Some(version) = profile_version(attributes, A2DP_PROFILE) else {
         return Err(Error::NotFound);
-    }
+    };
+    info.profile_version = version;
 
-    let protocols = attributes
-        .get(PROTOCOL_DESCRIPTOR_LIST)
-        .and_then(|element| element.sequence())
-        .ok_or(Error::NotFound)?;
-    let mut avdtp_psm = 0;
-    for descriptor in protocols {
-        let Some(mut fields) = descriptor.sequence() else {
-            continue;
-        };
-        let Some(uuid) = fields.next().and_then(|field| field.as_uuid()) else {
-            continue;
-        };
-        if uuid.matches(well_known::L2CAP) {
-            avdtp_psm = fields
-                .next()
-                .and_then(|field| field.as_uint())
-                .and_then(|psm| u16::try_from(psm).ok())
-                .unwrap_or(0);
-        }
-    }
+    let Some(avdtp_psm) = l2cap_psm(attributes) else {
+        return Err(Error::NotFound);
+    };
     if avdtp_psm != AVDTP_PSM {
         return Err(Error::NotFound);
     }
     info.avdtp_psm = avdtp_psm;
 
-    info.features = attributes
-        .get(SUPPORTED_FEATURES)
-        .and_then(|element| element.as_uint())
+    info.features = uint_attribute(attributes, SUPPORTED_FEATURES)
         .and_then(|features| u16::try_from(features).ok())
         .unwrap_or(0);
     Ok(info)

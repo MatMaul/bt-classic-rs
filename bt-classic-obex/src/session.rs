@@ -21,7 +21,7 @@ use crate::profile::{
     MAX_IMAGE_HANDLE, MAX_NAME, MAX_OBJECT_TYPE, ObexAction, ObexConfig, ObexEvent, ObexHeaders,
     ObexInput, ObexOperation, ObexRequest, ObexResponse, ObexRole, ObexState,
 };
-use crate::sdp::{self as bip_sdp, Discovery, SdpAction};
+use crate::sdp::{self as bip_sdp, Discovery, SdpAction, discovery};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SrmState {
@@ -208,7 +208,7 @@ impl<
             server_srmp_wait: false,
             server_continue_pending: false,
             active: None,
-            discovery: Discovery::new(),
+            discovery: discovery(),
             actions: Deque::new(),
             events: Deque::new(),
             out: Deque::new(),
@@ -615,20 +615,20 @@ impl<
             }
             ObexInput::L2capTxReady { .. } => Ok(()),
             ObexInput::SdpServiceRecord { attributes, .. } => {
-                self.discovery.on_record(attributes);
+                self.discovery.on_record(
+                    bip_sdp::parse_record(attributes)
+                        .map(|info| info.usable_for_client().then_some(info))
+                        .map_err(|_| bip_sdp::DiscoveryError::NotFound),
+                );
                 Ok(())
             }
             ObexInput::SdpMore { handle } => {
-                if let Some(action) = self.discovery.on_more(handle) {
-                    self.push_sdp(action)?;
-                }
-                Ok(())
+                self.discovery.on_more(handle);
+                self.drain_sdp()
             }
             ObexInput::SdpComplete { handle, .. } => {
-                let (action, result) = self.discovery.on_complete(handle);
-                if let Some(action) = action {
-                    self.push_sdp(action)?;
-                }
+                let result = self.discovery.on_complete(handle).map_err(Error::from);
+                self.drain_sdp()?;
                 match result {
                     Ok(info) => {
                         let psm = info.psm.unwrap_or(bip_sdp::PSM);
@@ -642,9 +642,8 @@ impl<
                 }
             }
             ObexInput::SdpError { handle, error } => {
-                if let Some(action) = self.discovery.abort(handle) {
-                    self.push_sdp(action)?;
-                }
+                let _ = self.discovery.on_error(handle, error);
+                self.drain_sdp()?;
                 self.state = ObexState::Idle;
                 self.emit(QueuedEvent::Error(Error::Sdp(error)));
                 Err(Error::Sdp(error))
@@ -667,9 +666,11 @@ impl<
 
         match self.state {
             ObexState::Discovering => {
-                self.discovery.reset();
                 if let Some(handle) = self.handle {
-                    let _ = self.push_action(QueuedAction::SdpDisconnect(handle));
+                    self.discovery.abort(handle);
+                    let _ = self.drain_sdp();
+                } else {
+                    self.discovery.reset();
                 }
                 self.state = ObexState::Idle;
             }
@@ -711,7 +712,7 @@ impl<
                 QueuedAction::SdpSearch(handle) => ObexAction::SdpSearch {
                     handle,
                     pattern: self.discovery.pattern(),
-                    attributes: Discovery::attributes(),
+                    attributes: self.discovery.attributes(),
                     max_bytes: self.config.sdp_max_bytes,
                 },
                 QueuedAction::SdpContinue(handle) => ObexAction::SdpContinue { handle },
@@ -921,9 +922,9 @@ impl<
             if direction != ChannelDirection::Outbound {
                 return Ok(());
             }
-            if let Some(action) = self.discovery.on_channel_opened(handle, cid, psm) {
-                self.push_sdp(action)?;
-            }
+            self.discovery
+                .on_channel_opened(handle, cid, psm, direction);
+            self.drain_sdp()?;
             return Ok(());
         }
 
@@ -958,7 +959,7 @@ impl<
     }
 
     fn on_channel_closed(&mut self, cid: ChannelId, reason: Status) -> Result<(), Error> {
-        if let Err(error) = self.discovery.on_channel_closed(cid) {
+        if let Err(error) = self.discovery.on_channel_closed(cid).map_err(Error::from) {
             self.emit(QueuedEvent::Error(error));
             if self.role == ObexRole::Client && matches!(self.state, ObexState::Discovering) {
                 self.state = ObexState::Idle;
@@ -998,10 +999,11 @@ impl<
     // ---- SDP ----------------------------------------------------------
 
     fn begin_discovery(&mut self, handle: ConnHandle) -> Result<(), Error> {
-        let action = self.discovery.start(handle, self.config.discovery_uuid)?;
+        self.discovery
+            .start_with(handle, self.config.discovery_uuid)?;
         self.state = ObexState::Discovering;
         self.deadline = Some(self.now.wrapping_add(self.config.response_timeout));
-        self.push_sdp(action)
+        self.drain_sdp()
     }
 
     fn begin_connect(&mut self, handle: ConnHandle, psm: u16) -> Result<(), Error> {
@@ -1015,13 +1017,20 @@ impl<
         })
     }
 
-    fn push_sdp(&mut self, action: SdpAction) -> Result<(), Error> {
-        match action {
-            SdpAction::Connect(handle) => self.push_action(QueuedAction::SdpConnect(handle)),
-            SdpAction::Search(handle) => self.push_action(QueuedAction::SdpSearch(handle)),
-            SdpAction::Continue(handle) => self.push_action(QueuedAction::SdpContinue(handle)),
-            SdpAction::Disconnect(handle) => self.push_action(QueuedAction::SdpDisconnect(handle)),
+    fn drain_sdp(&mut self) -> Result<(), Error> {
+        while let Some(action) = self.discovery.pop_action() {
+            match action {
+                SdpAction::Connect(handle) => self.push_action(QueuedAction::SdpConnect(handle))?,
+                SdpAction::Search(handle) => self.push_action(QueuedAction::SdpSearch(handle))?,
+                SdpAction::Continue(handle) => {
+                    self.push_action(QueuedAction::SdpContinue(handle))?
+                }
+                SdpAction::Disconnect(handle) => {
+                    self.push_action(QueuedAction::SdpDisconnect(handle))?
+                }
+            }
         }
+        Ok(())
     }
 
     // ---- Packet handling ----------------------------------------------

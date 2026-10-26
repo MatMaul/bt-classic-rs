@@ -1,0 +1,88 @@
+//! Helpers for reading the service-record attributes profiles request.
+//!
+//! Profile crates tend to ask SDP for the same handful of attributes
+//! (`ServiceClassIDList`, `ProtocolDescriptorList`,
+//! `BluetoothProfileDescriptorList`, `SupportedFeatures`, and one or two
+//! profile-specific values) and then decode them the same way. These helpers
+//! keep that decoding in one place.
+
+use super::{
+    AttributeList, Element, Uuid,
+    server::{BLUETOOTH_PROFILE_DESCRIPTOR_LIST, PROTOCOL_DESCRIPTOR_LIST, SERVICE_CLASS_ID_LIST},
+    well_known,
+};
+
+/// Iterates over the UUIDs in a `ServiceClassIDList`.
+///
+/// A missing or malformed list yields no items. Callers that need to tell the
+/// two apart should inspect the attribute themselves.
+pub fn service_class_ids<'a>(attributes: AttributeList<'a>) -> impl Iterator<Item = Uuid> + 'a {
+    attributes
+        .get(SERVICE_CLASS_ID_LIST)
+        .and_then(|element| element.sequence())
+        .into_iter()
+        .flatten()
+        .filter_map(|class| class.as_uuid())
+}
+
+/// Returns the unsigned value of attribute `id`, if present.
+pub fn uint_attribute(attributes: AttributeList<'_>, id: u16) -> Option<u64> {
+    attributes.get(id).and_then(|element| element.as_uint())
+}
+
+/// Returns the profile version advertised in `BluetoothProfileDescriptorList`
+/// for `profile`.
+///
+/// `Some(0)` means the descriptor exists but carries no readable version.
+pub fn profile_version(attributes: AttributeList<'_>, profile: Uuid) -> Option<u16> {
+    let profiles = attributes
+        .get(BLUETOOTH_PROFILE_DESCRIPTOR_LIST)?
+        .sequence()?;
+    let mut version = None;
+    for descriptor in profiles {
+        let Some(mut fields) = descriptor.sequence() else {
+            continue;
+        };
+        let Some(uuid) = fields.next().and_then(|field| field.as_uuid()) else {
+            continue;
+        };
+        if uuid.matches(profile) {
+            version = Some(
+                fields
+                    .next()
+                    .and_then(|field| field.as_uint())
+                    .and_then(|value| u16::try_from(value).ok())
+                    .unwrap_or(0),
+            );
+        }
+    }
+    version
+}
+
+/// Returns the L2CAP PSM from a decoded `ProtocolDescriptorList`.
+///
+/// The element must be a sequence of protocol descriptor sequences.
+pub fn protocol_psm(element: Element<'_>) -> Option<u16> {
+    for protocol in element.sequence()? {
+        let Some(mut fields) = protocol.sequence() else {
+            continue;
+        };
+        let Some(uuid) = fields.next().and_then(|field| field.as_uuid()) else {
+            continue;
+        };
+        if uuid.matches(well_known::L2CAP) {
+            return fields
+                .next()
+                .and_then(|field| field.as_uint())
+                .and_then(|value| u16::try_from(value).ok());
+        }
+    }
+    None
+}
+
+/// Returns the L2CAP PSM from the `ProtocolDescriptorList` attribute.
+pub fn l2cap_psm(attributes: AttributeList<'_>) -> Option<u16> {
+    attributes
+        .get(PROTOCOL_DESCRIPTOR_LIST)
+        .and_then(protocol_psm)
+}

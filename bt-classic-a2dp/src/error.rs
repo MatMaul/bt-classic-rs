@@ -69,6 +69,20 @@ impl From<bt_classic_core::SdpError> for Error {
     }
 }
 
+impl From<bt_classic_core::sdp::DiscoveryError> for Error {
+    fn from(error: bt_classic_core::sdp::DiscoveryError) -> Self {
+        match error {
+            bt_classic_core::sdp::DiscoveryError::NotFound => Self::NotFound,
+            bt_classic_core::sdp::DiscoveryError::Malformed => {
+                Self::Malformed(ProtocolError::BadPayloadFormat)
+            }
+            bt_classic_core::sdp::DiscoveryError::Sdp(error) => Self::Sdp(error),
+            bt_classic_core::sdp::DiscoveryError::UnexpectedState => Self::UnexpectedState,
+            bt_classic_core::sdp::DiscoveryError::NoResources => Self::NoResources,
+        }
+    }
+}
+
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

@@ -84,7 +84,9 @@
 //! incomplete UUID list only when the complete list does not fit the 240-octet
 //! EIR; keep SDP authoritative in all cases.
 
+pub mod attributes;
 mod client;
+pub mod discovery;
 pub mod element;
 pub mod error;
 pub mod pdu;
@@ -94,6 +96,8 @@ pub mod uuid;
 
 use crate::l2cap::ChannelId;
 
+pub use attributes::{l2cap_psm, profile_version, protocol_psm, service_class_ids, uint_attribute};
+pub use discovery::{Discovery, DiscoveryAction, DiscoveryError};
 pub use element::{Element, ElementIter, ElementType, MAX_ELEMENT_DEPTH, MAX_ELEMENTS, Value};
 pub use error::SdpError;
 pub use pdu::{

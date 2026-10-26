@@ -32,7 +32,7 @@ use crate::profile::{
     AvrcpConfig, AvrcpEvent, AvrcpInput, AvrcpRole, AvrcpState, CoverArtKind, MAX_CONTROL_MESSAGE,
     MAX_EVENTS, MAX_METADATA, MAX_METADATA_BLOCKS, PassthroughOperation, TargetConfig,
 };
-use crate::sdp::{Discovery, SdpAction};
+use crate::sdp::{self, Discovery, SdpAction, discovery};
 
 /// Maximum number of queued control L2CAP operations.
 const MAX_ACTIONS: usize = 8;
@@ -414,7 +414,7 @@ impl Engine {
             role,
             config,
             target: config.target,
-            discovery: Discovery::new(),
+            discovery: discovery(),
             control: Channel::new(),
             browsing: Channel::new(),
             actions: Deque::new(),
@@ -1170,7 +1170,7 @@ impl Engine {
                         return self.forward_cover_art(now, cover_input);
                     }
                 }
-                match self.discovery.handle_input(input) {
+                match sdp::handle_input(&mut self.discovery, input) {
                     Ok(Some(info)) => {
                         self.peer_features = info.features;
                         self.peer_version = info.profile_version;
@@ -1642,7 +1642,7 @@ impl Engine {
                 mtu,
                 direction,
             };
-            return match self.discovery.handle_input(input) {
+            return match sdp::handle_input(&mut self.discovery, input) {
                 Ok(_) => Ok(()),
                 Err(error) => {
                     self.emit(QueuedEvent::Error(error));
@@ -1762,7 +1762,7 @@ impl Engine {
                 cid,
                 reason,
             };
-            let _ = self.discovery.handle_input(input);
+            let _ = sdp::handle_input(&mut self.discovery, input);
         }
         Ok(())
     }
@@ -2610,7 +2610,8 @@ impl Engine {
 
     fn begin_discovery(&mut self, handle: ConnHandle) -> Result<(), Error> {
         self.state = AvrcpState::Discovering;
-        self.discovery.start(handle)
+        self.discovery.start(handle)?;
+        Ok(())
     }
 
     fn begin_control(
