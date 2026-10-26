@@ -1,5 +1,7 @@
 #[cfg(unix)]
 pub mod a2dp;
+#[cfg(unix)]
+pub mod avrcp;
 pub mod ertm;
 pub mod fake_controller;
 pub mod h4;

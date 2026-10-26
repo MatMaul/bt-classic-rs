@@ -62,6 +62,10 @@ pub enum PeerRole {
     HfpAudioGateway,
     /// The peer is an HFP Hands-Free unit; the Rust side is an Audio Gateway.
     HfpHandsFree,
+    /// The peer is an AVRCP Target; the Rust side is a Controller.
+    AvrcpTarget,
+    /// The peer is an AVRCP Controller; the Rust side is a Target.
+    AvrcpController,
 }
 
 impl PeerRole {
@@ -76,6 +80,8 @@ impl PeerRole {
             Self::HspHeadset => "hsp-hs",
             Self::HfpAudioGateway => "hfp-ag",
             Self::HfpHandsFree => "hfp-hf",
+            Self::AvrcpTarget => "avrcp-target",
+            Self::AvrcpController => "avrcp-controller",
         }
     }
 }
@@ -123,6 +129,9 @@ pub enum PeerScenario {
     /// The peer runs a complete HFP service-level, call, and audio session in
     /// the role selected by [`PeerRole`].
     HfpSession,
+    /// The peer runs an AVRCP control session in the role selected by
+    /// [`PeerRole`].
+    AvrcpSession,
 }
 
 impl PeerScenario {
@@ -143,6 +152,7 @@ impl PeerScenario {
             Self::RfcommExchange => "rfcomm-exchange",
             Self::HspSession => "hsp-session",
             Self::HfpSession => "hfp-session",
+            Self::AvrcpSession => "avrcp-session",
         }
     }
 }

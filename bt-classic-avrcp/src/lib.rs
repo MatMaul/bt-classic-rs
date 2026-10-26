@@ -1,0 +1,70 @@
+//! `bt-classic-avrcp` — sans-IO AVCTP and AVRCP Controller/Target profiles.
+//!
+//! The crate is layered:
+//!
+//! - [`avctp`] — AVCTP framing, fragmentation, reassembly, and transaction
+//!   labels over L2CAP PSMs `0x0017` (control) and `0x001B` (browsing).
+//! - [`avc`] — AV/C command framing: ctype, subunit address, opcode, and
+//!   vendor-dependent AVRCP frames.
+//! - [`pdu`] — AVRCP control and browsing PDU codecs.
+//! - [`sdp`] — Controller and target service records through AVRCP 1.5.
+//! - [`controller`] / [`target`] — the [`AvrcpController`] and [`AvrcpTarget`]
+//!   facades.
+//!
+//! # Contract
+//!
+//! The application drives the core `Stack` as usual and forwards the relevant
+//! core events through [`AvrcpInput`] to one facade per ACL connection. The
+//! facade returns [`AvrcpAction`] values that are applied to the core: SDP and
+//! L2CAP operations. Actions must be delivered before polling again.
+//!
+//! A controller discovers the target's SDP record, opens the control channel,
+//! and optionally opens the browsing channel. A target accepts inbound control
+//! and browsing channels and answers common requests with the state in
+//! [`TargetConfig`]. The application can call the target's `notify_*` methods
+//! to push playback status, track, position, and volume changes.
+//!
+//! The profile owns no clock and performs no I/O. It is `no_std`,
+//! allocation-free, and denies `unsafe_code`.
+
+#![no_std]
+#![deny(unsafe_code)]
+
+#[cfg(test)]
+extern crate std;
+
+pub mod avc;
+pub mod avctp;
+pub mod controller;
+pub mod error;
+pub mod pdu;
+pub mod profile;
+pub mod sdp;
+mod session;
+pub mod target;
+
+pub use controller::{AvrcpController, DefaultAvrcpController, MAX_ATTRIBUTE_IDS};
+pub use error::Error;
+/// Alias for [`Error`] using the implementation-plan name.
+pub type AvrcpError = Error;
+pub use profile::{
+    AvrcpAction, AvrcpConfig, AvrcpEvent, AvrcpInput, AvrcpRole, AvrcpState, DEFAULT_SDP_MAX_BYTES,
+    DEFAULT_TRANSACTION_TIMEOUT, MAX_EVENTS, MAX_METADATA, MAX_METADATA_BLOCKS, MetadataConfig,
+    PassthroughOperation, TargetConfig,
+};
+pub use target::{AvrcpTarget, DefaultAvrcpTarget};
+
+pub use pdu::{
+    AvrcpStatus, BatteryStatus, BrowsingCommand, CapabilityId, Command, ElementAttribute,
+    ElementAttributes, NotificationEvent, NotificationValue, PlayStatus, PlayStatusInfo,
+    SystemStatus,
+};
+
+/// The L2CAP PSM used by the AVCTP control channel.
+pub const CONTROL_PSM: u16 = avctp::CONTROL_PSM;
+
+/// The L2CAP PSM used by the AVCTP browsing channel.
+pub const BROWSING_PSM: u16 = avctp::BROWSING_PSM;
+
+/// The AVRCP profile identifier carried in AVCTP frames.
+pub const PROFILE_ID: u16 = avctp::PROFILE_ID;

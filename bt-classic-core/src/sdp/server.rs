@@ -101,9 +101,25 @@ impl ServiceRecord {
             return false;
         }
         pattern.iter().all(|wanted| {
-            self.service_class_ids()
-                .any(|candidate| candidate.matches(*wanted))
+            self.attributes
+                .iter()
+                .any(|attribute| value_contains_uuid(attribute.value, *wanted))
         })
+    }
+}
+
+/// Returns whether `value` contains `wanted` in any nested sequence.
+///
+/// Service search patterns are matched against every UUID in a service
+/// record, not only `ServiceClassIDList`. In particular, AVCTP peers search
+/// for the AVCTP protocol UUID, which lives in the protocol descriptor lists.
+fn value_contains_uuid(value: Value<'_>, wanted: Uuid) -> bool {
+    match value {
+        Value::Uuid(uuid) => uuid.matches(wanted),
+        Value::Sequence(values) | Value::Alternative(values) => values
+            .iter()
+            .any(|value| value_contains_uuid(*value, wanted)),
+        _ => false,
     }
 }
 

@@ -1,6 +1,6 @@
 # `bt-classic-rs` — Implementation Plan
 
-**Status:** The core, A2DP, SBC/mSBC, RFCOMM, HSP, HFP, and live profile interoperability layers are implemented. The next track adds AVCTP/AVRCP through **AVRCP 1.6**, including cover art over OBEX/BIP.
+**Status:** The core, A2DP, SBC/mSBC, RFCOMM, HSP, HFP, AVCTP/AVRCP through 1.5, and live profile interoperability layers are implemented. The next track adds AVRCP 1.6 cover art over OBEX/BIP.
 
 **Target:** BR/EDR (“Bluetooth Classic”) host stack, no LE.
 
@@ -14,7 +14,7 @@
 
 ### 0.1 Implemented baseline
 
-The repository is a Cargo workspace with `bt-classic-core`, `bt-classic-a2dp`, `bt-classic-sbc`, `bt-classic-rfcomm`, `bt-classic-hfp`, `bt-classic-tests`, and `bt-classic-test-vectors`.
+The repository is a Cargo workspace with `bt-classic-core`, `bt-classic-a2dp`, `bt-classic-sbc`, `bt-classic-rfcomm`, `bt-classic-hfp`, `bt-classic-avrcp`, `bt-classic-tests`, and `bt-classic-test-vectors`.
 
 Implemented in the core:
 
@@ -31,7 +31,8 @@ Implemented in the profiles:
 - `bt-classic-a2dp`: AVDTP signaling and stream endpoints, RTP framing, Audio Source/Sink SDP records, `A2dpSource`/`A2dpSink` facades, bounded PCM rings, pacing, delay reporting, and RTP loss/reorder/validation.
 - `bt-classic-rfcomm`: TS 07.10 frame/MCC coding, the multiplexer and DLC state machines, parameter and port negotiation, modem status, credit-based flow control, bounded TX/RX buffers, timers, and RFCOMM SDP server-channel helpers.
 - `bt-classic-hfp`: HSP 1.2 Headset and Audio Gateway facades, the bounded AT engine (`AT+CKPD`, `AT+VGS`, `AT+VGM`, `RING`), HSP SDP records, link security gating, and 8 kHz PCM rings over SCO audio. The same crate implements HFP: Hands-Free unit and Audio Gateway facades, the SLC state machine, feature/indicator negotiation, call control, CVSD and mSBC codec negotiation, HFP SDP records, and bounded narrowband/wideband PCM rings over SCO/eSCO.
-- Live A2DP, HSP, and HFP interoperability against Bumble, BlueKitchen BTstack, and Zephyr's classic host. A2DP covers encrypted links and raw L2CAP ERTM exchanges; HSP and HFP cover SDP discovery, the service-level AT exchange, call/audio setup and teardown, and (against Bumble) bidirectional PCM over the virtual SCO link. The Zephyr peer runs on `native_sim/native/64` over the rootless `BT_USERCHAN` Unix-socket transport.
+- `bt-classic-avrcp`: AVCTP over L2CAP PSMs `0x0017` and `0x001B` with transaction labels, packet types, fragmentation, reassembly, and timeouts; the AV/C frame codec; AVRCP control PDUs (capabilities, player application settings, element attributes, play status, notifications, absolute volume, addressed player) and browsing PDUs; `AvrcpController`/`AvrcpTarget` facades with automatic target responses; and controller/target SDP records through AVRCP 1.5.
+- Live A2DP, HSP, HFP, and AVRCP control-channel interoperability against Bumble and BlueKitchen BTstack, plus A2DP/HSP/HFP against Zephyr's classic host. A2DP covers encrypted links and raw L2CAP ERTM exchanges; HSP and HFP cover SDP discovery, the service-level AT exchange, call/audio setup and teardown, and (against Bumble) bidirectional PCM over the virtual SCO link; AVRCP covers SDP discovery, the AVCTP control channel, capabilities, metadata, play status, passthrough, absolute volume, notifications, teardown, and (against BTstack) browsing over ERTM in both roles. The Zephyr peer runs on `native_sim/native/64` over the rootless `BT_USERCHAN` Unix-socket transport and has no AVRCP profile.
 
 Current validation:
 
@@ -41,6 +42,7 @@ Current validation:
 - `cargo build -p bt-classic-core --target riscv32imac-unknown-none-elf --no-default-features`
 - `cargo build -p bt-classic-rfcomm --target riscv32imac-unknown-none-elf --no-default-features`
 - `cargo build -p bt-classic-hfp --target riscv32imac-unknown-none-elf --no-default-features`
+- `cargo build -p bt-classic-avrcp --target riscv32imac-unknown-none-elf --no-default-features`
 - Optional live interop as described in `bt-classic-tests/interop/README.md`.
 
 ### 0.2 Roadmap
@@ -52,14 +54,14 @@ Current validation:
 | M3 | RFCOMM | Implemented |
 | M4 | HSP 1.2 | Implemented (simulated and live interop) |
 | M5 | HFP (CVSD and mSBC) | Implemented (simulated and live interop) |
-| M6 | AVCTP, AVRCP 1.6, and cover art (OBEX/BIP) | Planned |
+| M6 | AVCTP, AVRCP 1.6, and cover art (OBEX/BIP) | M6.1 implemented (simulated and live interop including BTstack browsing); M6.2 planned |
 | M7 | HID profile (HIDP host/device) | Planned |
 | M8 | Interoperability and conformance completion | Planned |
 | M9 | Hardening and release readiness | Planned |
 | M10 | `bt-classic-embassy` adapter | Planned |
 | M11 | Post-core extensions and remaining classic profiles | Planned |
 
-M6 and M7 are independent of SCO and RFCOMM and can proceed in parallel. M4 and M5 are implemented.
+M6 and M7 are independent of SCO and RFCOMM and can proceed in parallel. M4 and M5 are implemented. M6.1 implements the AVCTP/AVRCP control and browsing path with live interop against Bumble and BTstack, including BTstack browsing; M6.2 cover art remains.
 
 ### 0.3 Standing conventions and deviations
 
@@ -528,7 +530,7 @@ pub enum HfpEvent {
 - CVSD is controller-side. mSBC is host-side and uses the `bt-classic-sbc::msbc` encoder/decoder with H2 framing, sequence tracking, and concealment. Codec negotiation follows `AT+BAC`/`AT+BCC`/`AT+BCS` before SCO/eSCO setup.
 - Audio PCM is application-owned and bounded. The facade exposes 8-bit accessors for narrowband CVSD and 16-bit accessors for wideband mSBC, and reports underrun/overrun and state changes.
 
-### 4.11 AVCTP and AVRCP API (planned)
+### 4.11 AVCTP and AVRCP API (M6.1 implemented)
 
 `bt-classic-avrcp` contains the AVCTP transport and the AVRCP protocol/facades:
 
@@ -1298,7 +1300,7 @@ For an Audio Gateway:
 
 Records are built with `hfp_hands_free_record!`, `hfp_audio_gateway_record!`, or `hfp_records!` and use the `HFP_HANDLE_RANGE` handles.
 
-### 9.11 AVRCP service records (planned)
+### 9.11 AVRCP service records (implemented through 1.5)
 
 For an AVRCP Controller (CT):
 
@@ -1423,7 +1425,7 @@ Audio:
 - `bt-classic-sbc` implements the fixed mSBC configuration, the H2 packet layout, sequence-gap reporting, and simple concealment in its `msbc` module. HFP only has to negotiate the codec, route SCO/eSCO packets, and pace PCM.
 - PCM rings are application-owned and bounded; report underrun/overrun.
 
-### 10.4 AVCTP and AVRCP 1.6 (planned)
+### 10.4 AVCTP and AVRCP (M6.1 implemented, cover art planned)
 
 AVCTP:
 
@@ -1605,11 +1607,11 @@ Each milestone should be a reviewable PR (or a small series) with tests and docs
 
 ### M6 — AVCTP and AVRCP 1.6
 
-**Status:** Planned. Can start now and proceed in parallel with M3–M5. Split into two reviewable sub-milestones.
+**Status:** M6.1 implemented (simulated CT/TG); live AVRCP peer interop is still pending. M6.2 is planned. Can start now and proceed in parallel with M3–M5. Split into two reviewable sub-milestones.
 
 #### M6.1 — AVCTP and AVRCP control/browsing through 1.5
 
-**Status:** Planned.
+**Status:** Implemented for simulated controllers and targets. Live peer interoperability is still pending.
 
 - Add the `bt-classic-avrcp` crate.
 - Implement AVCTP over L2CAP PSM `0x0017`, including transaction labels, packet types, fragmentation, response matching, and timeouts.

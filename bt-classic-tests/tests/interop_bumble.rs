@@ -91,6 +91,7 @@ use std::time::Duration as StdDuration;
 use bt_classic_a2dp::SourceConfig;
 
 use support::a2dp::{PACKETS, SourceHarness};
+use support::avrcp::AvrcpCapabilities;
 use support::interop::PeerScenario;
 use support::interop_suite::{Backend, Events, Reports, suite_tests};
 
@@ -209,6 +210,45 @@ fn our_audio_gateway_negotiates_msbc_with_a_bumble_hands_free() {
         support::hfp::HfpCapabilities::CONTROL_ONLY,
     )
     .expect("HFP mSBC Audio Gateway interop with Bumble");
+}
+
+// ---------------------------------------------------------------------------
+// AVRCP coverage
+// ---------------------------------------------------------------------------
+//
+// Bumble implements the AVRCP control channel but not the optional browsing
+// channel, and its Target answers capability, play-status, volume, and
+// passthrough requests without a now-playing metadata database. The Rust
+// Controller therefore skips unit/subunit info and metadata against Bumble,
+// while the Rust Target (driven by Bumble's Controller) still exercises
+// metadata because it responds from `TargetConfig`.
+
+const BUMBLE_AVRCP_TARGET: AvrcpCapabilities = AvrcpCapabilities {
+    unit_info: false,
+    company_ids: true,
+    metadata: false,
+    browsing: false,
+};
+
+const BUMBLE_AVRCP_CONTROLLER: AvrcpCapabilities = AvrcpCapabilities {
+    unit_info: false,
+    company_ids: true,
+    metadata: true,
+    browsing: false,
+};
+
+#[test]
+#[ignore = "requires Python and a pinned Bumble install; see bt-classic-tests/scripts/install-interop-bumble.sh"]
+fn our_controller_connects_to_a_bumble_target() {
+    support::avrcp::controller_drives_a_peer_target(BUMBLE_AVRCP_TARGET)
+        .expect("AVRCP Controller interop with Bumble");
+}
+
+#[test]
+#[ignore = "requires Python and a pinned Bumble install; see bt-classic-tests/scripts/install-interop-bumble.sh"]
+fn our_target_accepts_a_bumble_controller() {
+    support::avrcp::target_serves_a_peer_controller(BUMBLE_AVRCP_CONTROLLER)
+        .expect("AVRCP Target interop with Bumble");
 }
 
 // ---------------------------------------------------------------------------

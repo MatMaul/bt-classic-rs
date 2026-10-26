@@ -366,6 +366,37 @@ Zephyr-specific notes:
   user data for two pointers, and the userchan read frame is capped at 512
   bytes. Re-check them when moving the pin.
 
+## AVRCP
+
+Bumble and BTstack both implement AVRCP, so each `interop_*.rs` file runs the
+two shared tests from `support/avrcp.rs`:
+
+| Test | Bumble | BTstack | Zephyr |
+| --- | --- | --- | --- |
+| Our Controller drives the peer Target | yes | yes | no |
+| Our Target serves the peer Controller | yes | yes | no |
+
+Both directions cover SDP discovery, the AVCTP control channel, unit and
+subunit information (BTstack only), capability queries, play status,
+passthrough operations, absolute volume, a registered volume notification and
+its `CHANGED_STABLE` update, and teardown. The Controller-side test also reads
+now-playing metadata from both peers; the Target-side test answers the peer
+Controller's metadata query from `TargetConfig`.
+
+BTstack additionally covers the AVRCP browsing channel in both directions:
+SDP discovery of the browsing PSM, an ERTM L2CAP channel, `SetBrowsedPlayer`,
+and `GetTotalNumberOfItems`. BTstack's browsing service is registered at L2CAP
+security level 2, so browsing-enabled sessions authenticate and encrypt the ACL
+link before AVRCP starts, and the profile uses ERTM for the browsing channel.
+Bumble has no browsing-channel implementation, so its tests run unencrypted and
+control-only. Zephyr's classic host has no AVRCP profile.
+
+The peers are spawned as `--role avrcp-target` and `--role avrcp-controller`
+with the `avrcp-session` scenario. As with HFP, the Rust side brings up the ACL
+link; the peer Target waits for it, and the peer Controller starts AVRCP when
+the link is reported complete. Browsing-enabled sessions pass `--encrypt` to
+the peer and run SSP before starting AVRCP.
+
 ## Encryption
 
 The Rust tests can authenticate and encrypt the link before A2DP starts by

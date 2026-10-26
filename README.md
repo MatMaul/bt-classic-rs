@@ -3,7 +3,7 @@
 A `no_std`, allocation-free-by-default, sans-IO host protocol core for Bluetooth
 Classic (BR/EDR).
 
-The workspace currently contains seven crates:
+The workspace currently contains eight crates:
 
 - [`bt-classic-core`](bt-classic-core/) — the protocol core.
 - [`bt-classic-a2dp`](bt-classic-a2dp/) — the sans-IO A2DP profile crate:
@@ -23,6 +23,11 @@ The workspace currently contains seven crates:
   feature/indicator negotiation, call control, CVSD and mSBC codec negotiation,
   HSP/HFP SDP records, link security gating, and 8 kHz/16 kHz PCM rings over
   SCO/eSCO audio.
+- [`bt-classic-avrcp`](bt-classic-avrcp/) — the sans-IO AVCTP and AVRCP
+  controller/target profiles: transaction labels, fragmentation and
+  reassembly, the AV/C codec, control and browsing PDUs through AVRCP 1.5,
+  absolute volume, notifications, automatic target responses, and
+  controller/target SDP records.
 - [`bt-classic-tests`](bt-classic-tests/) — integration tests and the scripted fake
   HCI controller. This crate is not published.
 - [`bt-classic-test-vectors`](bt-classic-test-vectors/) — the embedded,
@@ -32,7 +37,6 @@ The workspace currently contains seven crates:
 Planned profile crates:
 
 - `bt-classic-obex` — OBEX/GOEP and BIP Image Pull for cover art.
-- `bt-classic-avrcp` — AVCTP and AVRCP through version 1.6, including cover art.
 - `bt-classic-hid` — HID Profile (HIDP) host/device over L2CAP.
 
 See [`PLAN.md`](PLAN.md) for the architecture and roadmap, and
@@ -168,12 +172,13 @@ Implemented:
   negotiation with `bt-classic-sbc` H2 framing/concealment, security gating,
   bounded 8-bit/16-bit PCM rings, SCO/eSCO routing, and HFP SDP record macros.
 - **Testing** — fake HCI controller, two-stack simulation, an independent
-  golden-vector corpus, and live A2DP, RFCOMM, HSP, and HFP interoperability
-  against Bumble, BTstack, and Zephyr.
+  golden-vector corpus, and live A2DP, RFCOMM, HSP, HFP, and AVRCP
+  interoperability against Bumble, BTstack, and Zephyr (Zephyr has no AVRCP
+  profile; AVRCP browsing is covered live against BTstack over ERTM).
 
 Planned:
 
-- AVCTP and AVRCP through version 1.6, including cover art over OBEX/BIP.
+- AVRCP 1.6 cover art over OBEX/BIP.
 - HID host/device (keyboards, mice, gamepads, and other HIDP devices).
 - Dynamic SDP record registration (static multi-profile composition is
   implemented).

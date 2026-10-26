@@ -19,11 +19,13 @@ Library crates:
 - `bt-classic-hfp` — HSP 1.2 and HFP Hands-Free unit/Audio Gateway facades,
   bounded AT engines, the SLC state machine, CVSD and mSBC codec negotiation,
   HSP/HFP SDP records, and PCM rings over SCO/eSCO audio.
+- `bt-classic-avrcp` — AVCTP framing and transactions, the AV/C codec, AVRCP
+  control and browsing PDUs through 1.5, `AvrcpController`/`AvrcpTarget`
+  facades, and AVRCP SDP records.
 
 Planned profile crates:
 
 - `bt-classic-obex` — OBEX/GOEP and BIP Image Pull for AVRCP cover art.
-- `bt-classic-avrcp` — AVCTP and AVRCP through version 1.6, including cover art.
 - `bt-classic-hid` — HID Profile (HIDP) host/device over L2CAP.
 
 Test-only crates:
@@ -103,17 +105,28 @@ Implemented:
   interoperability covers both roles against Bumble, BTstack, and Zephyr on
   CVSD and on mSBC negotiation-only sessions; Bumble also exchanges CVSD PCM
   over the virtual SCO link.
+- AVRCP (M6.1): AVCTP over L2CAP PSMs `0x0017` and `0x001B` with transaction
+  labels, single/start/continue/end packets, fragmentation, reassembly, and
+  transaction timeouts; the AV/C ctype/address/opcode codec; capabilities,
+  player application settings, element attributes, play status, register
+  notification, absolute volume, addressed player, and the AVRCP 1.4 browsing
+  PDUs; `AvrcpController`/`AvrcpTarget` facades; and controller/target SDP
+  records through AVRCP 1.5. Simulated two-stack tests cover discovery, both
+  channels, control commands, notifications, absolute volume, metadata,
+  browsing, timeouts, malformed input, and teardown. Live AVRCP control-channel
+  interop covers both roles against Bumble and BTstack. BTstack also covers
+  live browsing in both directions over an encrypted ACL link and an ERTM
+  browsing channel; Bumble has no browsing implementation.
 
 Not implemented yet:
 
-- AVCTP/AVRCP through 1.6, including cover art over OBEX/BIP.
+- AVRCP 1.6 cover art over OBEX/BIP (M6.2), and live AVRCP browsing interop.
 - HIDP host/device (keyboards, mice, gamepads, and other HID devices).
 - Dynamic SDP record registration (static multi-profile composition is
   implemented).
 - Remaining classic profiles: SPP, PAN/BNEP, OPP/FTP/PBAP/MAP/SYNC, DUN, SAP, and Device ID/PnP.
 
-Next work: M6 (AVRCP) and M7 (HID) can proceed in parallel now that the profile
-infrastructure and the HSP/HFP audio paths are in place.
+Next work: M6.2 (cover art) and M7 (HID) can proceed in parallel.
 
 ## Where things live
 
@@ -151,6 +164,17 @@ Profiles:
   `audio_gateway.rs`), the shared SLC/audio engine (`session.rs`), the bounded
   HFP AT parser and writer (`at.rs`), HFP SDP records and discovery (`sdp.rs`),
   and the 16-bit PCM ring (`pcm.rs`).
+- `bt-classic-avrcp/src/avctp.rs` — AVCTP transport header, fragmentation,
+  reassembly, and transaction labels.
+- `bt-classic-avrcp/src/avc.rs` — AV/C ctype, subunit address, opcode, passthrough,
+  unit/subunit info, and vendor-dependent frames.
+- `bt-classic-avrcp/src/pdu.rs` — AVRCP control and browsing PDU codecs,
+  notification values, element attributes, and status codes.
+- `bt-classic-avrcp/src/sdp.rs` — AVRCP controller/target SDP records through
+  1.5 and controller-side discovery.
+- `bt-classic-avrcp/src/session.rs` — the shared control/browsing engines,
+  transaction and notification tables, and automatic target responses.
+- `bt-classic-avrcp/src/controller.rs`, `target.rs` — profile facades.
 - `bt-classic-sbc/src/` — SBC codec, AVDTP capability handling, and `msbc.rs`
   for HFP wideband framing and concealment.
 
@@ -169,6 +193,13 @@ Tests:
 - `bt-classic-tests/tests/stack_hfp.rs` — two-stack HFP SLC establishment,
   feature/indicator exchange, call lifecycle, dialling, CVSD and mSBC audio,
   codec fallback, underrun/overrun, security gating, and teardown.
+- `bt-classic-tests/tests/stack_avrcp.rs` — two-stack AVRCP SDP discovery, both
+  AVCTP channels, control commands, notifications, absolute volume, metadata,
+  browsing, passthrough, timeouts, malformed input, and teardown.
+- `bt-classic-tests/tests/support/avrcp.rs` — shared live AVRCP harness and the
+  two peer-independent role tests used by `interop_bumble.rs` and
+  `interop_btstack.rs`, including the optional ERTM browsing channel and the
+  encrypted-link setup BTstack's browsing service requires.
 - `bt-classic-tests/tests/support/hsp.rs` — shared live HSP harness and the two
   peer-independent role tests used by `interop_bumble.rs`, `interop_btstack.rs`,
   and `interop_zephyr.rs`.
@@ -201,8 +232,10 @@ cargo test --workspace --all-features
 cargo test -p bt-classic-test-vectors
 cargo test -p bt-classic-tests --test golden_rfcomm --test stack_rfcomm
 cargo test -p bt-classic-tests --test stack_hsp --test stack_hfp
+cargo test -p bt-classic-tests --test stack_avrcp
 cargo build -p bt-classic-core --target riscv32imac-unknown-none-elf --no-default-features
 cargo build -p bt-classic-hfp --target riscv32imac-unknown-none-elf --no-default-features
+cargo build -p bt-classic-avrcp --target riscv32imac-unknown-none-elf --no-default-features
 ```
 
 Live interoperability is `#[ignore]`d. See
@@ -305,12 +338,58 @@ BT_INTEROP_PEER="$PWD/bt-classic-tests/interop/zephyr_peer.py" \
   `Write Extended Inquiry Response` zero-pads the payload to 240 octets. The
   initialization stage is optional, so old controllers that reject the command
   still reach `Ready`; SDP remains the authoritative discovery path.
+- **AVCTP header:** the first octet packs the transaction label in bits
+  7..4, the packet type in bits 3..2, the command/response bit in bit 1, and
+  the invalid-profile-identifier bit in bit 0. Single packets carry the profile
+  identifier after that octet; start packets add a one-octet fragment count
+  before the identifier; continue and end packets carry neither. Do not model
+  the packet type as a separate octet.
+- **AVRCP control frames:** a vendor-dependent PDU is
+  `ctype, subunit address, 0x00, company 0x001958, PDU ID, reserved, parameter
+  length, parameters`. Passthrough uses opcode `0x7C` and a two-octet operand
+  list. The AV/C payload is inside AVCTP; do not prepend another AVCTP header.
+- **AV/C header:** ctype is the low nibble of the first octet; the high nibble
+  is reserved zero. A panel command uses subunit address `0x48` (PANEL, ID 0),
+  not `0x4F` (ID 7 is the broadcast/ignore address). In a passthrough operand,
+  bit 7 clear means pressed and bit 7 set means released. In a
+  RegisterNotification response the parameters repeat the event identifier
+  before the value; accept both the full list and a bare value.
+- **AV/C unit info:** the response operands are
+  `0x07, unit type/id, company id (3), optional unit UID (8)`. BTstack sends
+  only the first five octets; accept the short form and leave the UID zeroed.
+  SubunitInfo commands carry `0x07, 0xFF, 0xFF`, and the response page is in
+  the high nibble of the first operand.
+- **AVRCP browsing frames:** browsing PDUs are not AV/C. After the AVCTP profile
+  identifier the payload is `PDU ID, parameter length, parameters`; responses
+  start the parameters with a status octet. The browsing channel shares the
+  transaction-label space with the control channel but has its own L2CAP CID.
+- **AVRCP browsing transport:** `AvrcpConfig::browsing_params` selects the L2CAP
+  parameters for the browsing channel. The default is basic mode, but BTstack's
+  browsing service requires Enhanced Retransmission mode and an
+  authenticated/encrypted link (it registers the PSM at security level 2). Set
+  `browsing_params` to `L2capChannelParams::enhanced_retransmission` and secure
+  the ACL link before starting AVRCP when interoperating with BTstack. Keep the
+  PSM policy's accepted modes in sync for an inbound browsing channel.
+- **AVRCP notifications:** a registered notification keeps the original
+  transaction label. The target sends the initial value with ctype `INTERIM`
+  and later changes with `CHANGED_STABLE` on the same label. Do not allocate a
+  new transaction for a notification update, and do not clear the controller's
+  pending entry after the interim response.
+- **AVRCP target defaults:** `TargetConfig` drives automatic responses for
+  element attributes, play status, capabilities, player settings, and empty
+  browsing folders. Update it (or call the `notify_*` methods) when the player
+  state changes; the facade never owns application media state.
 - **AVRCP 1.6 cover art:** it is BIP Image Pull over OBEX/GOEP on a separate
   L2CAP channel discovered through SDP, not an AVCTP PDU. Plan for OBEX
   fragmentation/SRM, image handles, and bounded chunked image transfer.
 - **HID:** HIDP uses separate L2CAP control (`0x0011`) and interrupt (`0x0013`)
   channels. Keep boot and report protocol paths separate, and treat the report
   descriptor as application data with an optional bounded walker.
+- **SDP service search:** a record matches when every UUID in the search
+  pattern appears anywhere in the record, not only in `ServiceClassIDList`.
+  AVCTP peers search for the AVCTP protocol UUID, which lives in the protocol
+  descriptor lists; matching only class IDs makes their AVRCP discovery fail
+  with `SDP_SERVICE_NOT_FOUND` (`0x82`).
 - **Static SDP DB:** validate record handles and attribute ordering at startup.
 - **Event borrow model:** payload events borrow internal storage. Do not call
   ingress while an event is alive.
@@ -457,6 +536,14 @@ were removed once the work landed. In short:
   Live HFP interop now covers both roles against Bumble, BTstack, and Zephyr on
   CVSD and on mSBC negotiation-only sessions; Bumble also exchanges CVSD PCM
   over the virtual SCO link.
+- AVRCP (M6.1) is implemented and covered by codec goldens and two-stack
+  simulated tests: SDP discovery, control and browsing channels, control
+  commands, metadata, play status, capabilities, notifications, absolute
+  volume, passthrough, browsing responses, transaction timeouts, malformed
+  input, and teardown. Live AVRCP interop now covers both roles against Bumble
+  and BTstack, including metadata, notifications, and volume; BTstack also
+  covers live browsing in both directions over ERTM. Bumble has no browsing
+  channel, so its coverage stays control-only.
 - The remaining A2DP interop items (pinned CI job, hermetic transcript replay,
   optional BlueZ peer, and A2DP parser fuzzing) are tracked under the
   interoperability milestone in `PLAN.md`.

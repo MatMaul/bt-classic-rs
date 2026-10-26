@@ -20,6 +20,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "bt-classic-avrcp"
+version = "0.1.0"
+dependencies = [
+ "bt-classic-core",
+ "bt-classic-test-vectors",
+ "defmt",
+ "heapless",
+]
+
+[[package]]
 name = "bt-classic-core"
 version = "0.1.0"
 dependencies = [
@@ -67,6 +77,7 @@ name = "bt-classic-tests"
 version = "0.1.0"
 dependencies = [
  "bt-classic-a2dp",
+ "bt-classic-avrcp",
  "bt-classic-core",
  "bt-classic-hfp",
  "bt-classic-rfcomm",

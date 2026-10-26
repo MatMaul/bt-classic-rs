@@ -24,7 +24,7 @@ import os
 import sys
 import time
 
-from bumble import a2dp, avdtp, core, hci, hfp, rfcomm, sdp
+from bumble import a2dp, avctp, avc, avdtp, avrcp, core, hci, hfp, rfcomm, sdp
 from bumble.a2dp import (
     A2DP_SBC_CODEC_TYPE,
     SbcMediaCodecInformation,
@@ -386,7 +386,33 @@ def hsp_sdp_record(role: str):
     ]
 
 
+def avrcp_sdp_records(role: str):
+    """Builds the AVRCP Target or Controller service record."""
+    handle = 0x00010005
+    if role == "avrcp-target":
+        features = (
+            avrcp.TargetFeatures.CATEGORY_1
+            | avrcp.TargetFeatures.PLAYER_APPLICATION_SETTINGS
+        )
+        return {
+            handle: avrcp.TargetServiceSdpRecord(
+                handle,
+                avrcp_version=(1, 5),
+                supported_features=features,
+            ).to_service_attributes()
+        }
+    return {
+        handle: avrcp.ControllerServiceSdpRecord(
+            handle,
+            avrcp_version=(1, 5),
+            supported_features=avrcp.ControllerFeatures.CATEGORY_1,
+        ).to_service_attributes()
+    }
+
+
 def sdp_records(role: str, wideband: bool = False):
+    if role in ("avrcp-target", "avrcp-controller"):
+        return avrcp_sdp_records(role)
     if role in ("hsp-ag", "hsp-hs"):
         return {0x00010003: hsp_sdp_record(role)}
     if role == "hfp-ag":
@@ -1534,6 +1560,219 @@ def run_hfp(peer_device: Device, args, result: Result):
     return state, task
 
 
+def run_avrcp(peer_device: Device, args, result: Result):
+    """Runs a complete AVRCP control session in the role selected by ``--role``.
+
+    ``--role avrcp-target`` answers a Rust Controller's SDP discovery, AVCTP
+    connection, capability and metadata queries, passthrough operations, and
+    absolute-volume changes. ``--role avrcp-controller`` drives a Rust Target
+    through the same command set and registers a volume notification before
+    changing the volume, so both notification directions are exercised.
+
+    Bumble has no browsing-channel implementation, so this peer covers the
+    control channel only.
+    """
+    is_target = args.role == "avrcp-target"
+    state = {
+        "connected": False,
+        "capabilities": False,
+        "play_status": False,
+        "metadata": False,
+        "volume": False,
+        "passthrough": False,
+        "notification": False,
+        "notification_update": False,
+        "done": False,
+        "valid": True,
+        "error": "",
+        "events": [],
+    }
+    done = asyncio.Event()
+
+    def record(name: str) -> None:
+        state["events"].append(name)
+
+    def publish() -> None:
+        for field in (
+            "connected",
+            "capabilities",
+            "play_status",
+            "metadata",
+            "volume",
+            "passthrough",
+            "notification",
+            "notification_update",
+        ):
+            result.set(f"avrcp_{field}", state[field])
+
+    if is_target:
+        class PeerTargetDelegate(avrcp.Delegate):
+            def __init__(self) -> None:
+                super().__init__(
+                    supported_events=[
+                        avrcp.EventId.PLAYBACK_STATUS_CHANGED,
+                        avrcp.EventId.TRACK_CHANGED,
+                        avrcp.EventId.VOLUME_CHANGED,
+                    ]
+                )
+                self.protocol = None
+                self.playback_status = avrcp.PlayStatus.PLAYING
+                self.volume = 0x30
+
+            async def get_supported_events(self):
+                state["capabilities"] = True
+                record("capabilities")
+                publish()
+                return await super().get_supported_events()
+
+            async def get_supported_company_ids(self):
+                state["capabilities"] = True
+                publish()
+                return await super().get_supported_company_ids()
+
+            async def get_playback_status(self):
+                state["play_status"] = True
+                record("play-status")
+                publish()
+                return self.playback_status
+
+            async def on_key_event(self, key, pressed, data) -> None:
+                state["passthrough"] = True
+                record(f"passthrough:{key.name}:{pressed}")
+                publish()
+
+            async def set_absolute_volume(self, volume: int) -> None:
+                self.volume = volume
+                state["volume"] = True
+                record(f"volume:{volume}")
+                listeners = self.protocol.notification_listeners if self.protocol else {}
+                if avrcp.EventId.VOLUME_CHANGED in listeners:
+                    state["notification"] = True
+                    state["notification_update"] = True
+                    record("notification-update")
+                    self.protocol.notify_volume_changed(volume)
+                publish()
+
+        delegate = PeerTargetDelegate()
+        protocol = avrcp.Protocol(delegate)
+        delegate.protocol = protocol
+        protocol.listen(peer_device)
+
+        def on_start() -> None:
+            state["connected"] = True
+            record("connected")
+            publish()
+
+        def on_stop() -> None:
+            record("disconnected")
+            publish()
+            state["done"] = True
+            done.set()
+
+        protocol.on(protocol.EVENT_START, on_start)
+        protocol.on(protocol.EVENT_STOP, on_stop)
+
+        async def run_target() -> None:
+            try:
+                await asyncio.wait_for(done.wait(), timeout=args.duration)
+            except Exception as error:  # noqa: BLE001 - the test needs the exact failure
+                state["valid"] = False
+                state["error"] = f"{type(error).__name__}: {error}"
+                state["done"] = True
+
+        state["valid"] = True
+        return state, asyncio.create_task(run_target())
+
+    protocol = avrcp.Protocol()
+    connection_holder = {"connection": None}
+
+    def on_connection(connection) -> None:
+        connection_holder["connection"] = connection
+
+    peer_device.on(peer_device.EVENT_CONNECTION, on_connection)
+
+    async def run_controller() -> None:
+        try:
+            deadline = time.monotonic() + args.duration
+            while connection_holder["connection"] is None:
+                if time.monotonic() >= deadline:
+                    raise RuntimeError("the Rust target never connected")
+                await asyncio.sleep(0.01)
+            connection = connection_holder["connection"]
+
+            await protocol.connect(connection)
+            state["connected"] = True
+            record("connected")
+            publish()
+
+            events = await protocol.get_supported_events()
+            state["capabilities"] = bool(events)
+            record("capabilities")
+            publish()
+            await protocol.get_supported_company_ids()
+
+            play = await protocol.get_play_status()
+            state["play_status"] = play.play_status == avrcp.PlayStatus.PLAYING
+            record("play-status")
+            publish()
+
+            attributes = await protocol.get_element_attributes(
+                0,
+                [
+                    avrcp.MediaAttributeId.TITLE,
+                    avrcp.MediaAttributeId.ARTIST_NAME,
+                ],
+            )
+            state["metadata"] = any(
+                attribute.attribute_value == "Title" for attribute in attributes
+            )
+            record("metadata")
+            publish()
+
+            await protocol.send_key_event(
+                avc.PassThroughFrame.OperationId.PLAY, True
+            )
+            await protocol.send_key_event(
+                avc.PassThroughFrame.OperationId.PLAY, False
+            )
+            state["passthrough"] = True
+            record("passthrough")
+            publish()
+
+            monitor = protocol.monitor_volume()
+            await anext(monitor)
+            state["notification"] = True
+            record("notification")
+            publish()
+
+            await protocol.send_avrcp_command(
+                avc.CommandFrame.CommandType.CONTROL,
+                avrcp.SetAbsoluteVolumeCommand(0x20),
+            )
+            state["volume"] = True
+            record("volume")
+            publish()
+
+            changed = await anext(monitor)
+            state["notification_update"] = changed == 0x20
+            record("notification-update")
+            publish()
+
+            if protocol.avctp_protocol is not None:
+                await protocol.avctp_protocol.l2cap_channel.disconnect()
+            record("disconnected")
+        except Exception as error:  # noqa: BLE001 - the test needs the exact failure
+            state["valid"] = False
+            state["error"] = f"{type(error).__name__}: {error}"
+        finally:
+            state["done"] = True
+            publish()
+            done.set()
+
+    task = asyncio.create_task(run_controller())
+    return state, task
+
+
 async def run_source(peer_device: Device, args, result: Result) -> dict:
     """The peer is an A2DP source; the Rust side is a sink."""
     state = {
@@ -1676,8 +1915,12 @@ async def async_main(args) -> int:
     hsp_task = None
     hfp_state = None
     hfp_task = None
+    avrcp_state = None
+    avrcp_task = None
     if args.role in ("rfcomm-server", "rfcomm-client"):
         rfcomm_state, rfcomm_task = run_rfcomm(peer_device, args, result)
+    elif args.role in ("avrcp-target", "avrcp-controller"):
+        avrcp_state, avrcp_task = run_avrcp(peer_device, args, result)
     elif args.role in ("hsp-ag", "hsp-hs"):
         hsp_state, hsp_task = run_hsp(peer_device, args, result)
     elif args.role in ("hfp-ag", "hfp-hf"):
@@ -1758,6 +2001,55 @@ async def async_main(args) -> int:
                 result.set("error", hsp_state["error"])
             elif not hsp_state["done"]:
                 result.set("error", "the HSP session did not complete")
+        elif avrcp_state is not None:
+            assert avrcp_task is not None
+            deadline = time.monotonic() + args.duration
+            while time.monotonic() < deadline:
+                if avrcp_state["done"]:
+                    break
+                if avrcp_task.done() and not avrcp_task.cancelled():
+                    exception = avrcp_task.exception()
+                    if exception is not None:
+                        raise exception
+                if transport.source.terminated.done():
+                    break
+                await asyncio.sleep(0.01)
+
+            for field in (
+                "connected",
+                "capabilities",
+                "play_status",
+                "metadata",
+                "volume",
+                "passthrough",
+                "notification",
+                "notification_update",
+            ):
+                result.set(f"avrcp_{field}", avrcp_state[field])
+            if args.role == "avrcp-target":
+                avrcp_valid = (
+                    avrcp_state["connected"]
+                    and avrcp_state["volume"]
+                    and avrcp_state["passthrough"]
+                    and avrcp_state["notification_update"]
+                )
+            else:
+                avrcp_valid = (
+                    avrcp_state["connected"]
+                    and avrcp_state["capabilities"]
+                    and avrcp_state["play_status"]
+                    and avrcp_state["metadata"]
+                    and avrcp_state["volume"]
+                    and avrcp_state["passthrough"]
+                    and avrcp_state["notification"]
+                    and avrcp_state["notification_update"]
+                )
+            result.set("avrcp_valid", avrcp_valid and avrcp_state["valid"])
+            result.set("events", ",".join(avrcp_state["events"]))
+            if avrcp_state["error"]:
+                result.set("error", avrcp_state["error"])
+            elif not avrcp_state["done"]:
+                result.set("error", "the AVRCP session did not complete")
         elif hfp_state is not None:
             assert hfp_task is not None
             deadline = time.monotonic() + args.duration
@@ -1890,6 +2182,8 @@ async def async_main(args) -> int:
             hsp_task.cancel()
         if hfp_task is not None and not hfp_task.done():
             hfp_task.cancel()
+        if avrcp_task is not None and not avrcp_task.done():
+            avrcp_task.cancel()
 
     return 0
 
@@ -1908,6 +2202,8 @@ def parse_args(argv):
             "hsp-hs",
             "hfp-ag",
             "hfp-hf",
+            "avrcp-target",
+            "avrcp-controller",
         ),
         required=True,
     )
@@ -1924,6 +2220,7 @@ def parse_args(argv):
             "rfcomm-exchange",
             "hsp-session",
             "hfp-session",
+            "avrcp-session",
         ),
         default="stream",
     )

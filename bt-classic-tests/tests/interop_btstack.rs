@@ -112,6 +112,7 @@
 mod support;
 
 use bt_classic_a2dp::avdtp;
+use support::avrcp::AvrcpCapabilities;
 use support::interop_suite::{Backend, Events, Reports, suite_tests};
 
 struct Btstack;
@@ -255,6 +256,37 @@ fn our_headset_connects_to_a_btstack_audio_gateway() {
 fn our_audio_gateway_accepts_a_btstack_headset() {
     support::hsp::audio_gateway_accepts_a_peer_headset(BTSTACK_HSP)
         .expect("HSP Audio Gateway interop with BTstack");
+}
+
+// ---------------------------------------------------------------------------
+// AVRCP coverage
+// ---------------------------------------------------------------------------
+//
+// BTstack implements both AVRCP roles, including unit/subunit info and the
+// now-playing metadata database. Its browsing channel is configured for ERTM
+// (BTstack's browsing target requires it), while our profile opens the
+// browsing channel in basic mode, so live browsing coverage stays in the
+// two-stack tests. Both control-channel directions run here.
+
+const BTSTACK_AVRCP: AvrcpCapabilities = AvrcpCapabilities {
+    unit_info: true,
+    company_ids: true,
+    metadata: true,
+    browsing: true,
+};
+
+#[test]
+#[ignore = "requires a built BTstack peer; see bt-classic-tests/scripts/build-interop-btstack.sh"]
+fn our_controller_connects_to_a_btstack_target() {
+    support::avrcp::controller_drives_a_peer_target(BTSTACK_AVRCP)
+        .expect("AVRCP Controller interop with BTstack");
+}
+
+#[test]
+#[ignore = "requires a built BTstack peer; see bt-classic-tests/scripts/build-interop-btstack.sh"]
+fn our_target_accepts_a_btstack_controller() {
+    support::avrcp::target_serves_a_peer_controller(BTSTACK_AVRCP)
+        .expect("AVRCP Target interop with BTstack");
 }
 
 // ---------------------------------------------------------------------------
