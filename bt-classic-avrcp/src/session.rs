@@ -1002,13 +1002,19 @@ impl Engine {
         )?;
 
         let mut sent = false;
-        for registration in self.registrations.iter().flatten() {
+        for slot in self.registrations.iter_mut() {
+            let Some(registration) = slot else {
+                continue;
+            };
             if registration.event == event {
                 self.control.enqueue(
                     registration.transaction,
                     MessageType::Response,
                     &frame[..frame_len],
                 )?;
+                // A CHANGED_STABLE response completes the registration; the
+                // controller must register again for the next value.
+                *slot = None;
                 sent = true;
             }
         }
@@ -2242,7 +2248,7 @@ impl Engine {
                 }
                 self.cancel_transaction(transaction);
                 if operands.len() < 5 {
-                    return Err(Error::Pdu(PduError::Malformed));
+                    return self.malformed_response(transaction, PduError::Malformed);
                 }
                 let mut unit_id = [0u8; 8];
                 if operands.len() >= 13 {
@@ -2267,7 +2273,7 @@ impl Engine {
                 }
                 self.cancel_transaction(transaction);
                 if operands.is_empty() {
-                    return Err(Error::Pdu(PduError::Malformed));
+                    return self.malformed_response(transaction, PduError::Malformed);
                 }
                 let mut data = [0u8; 4];
                 let count = operands.len().saturating_sub(1).min(4);
@@ -2328,6 +2334,10 @@ impl Engine {
         pdu: u8,
         params: &[u8],
     ) -> Result<(), Error> {
+        let Some(transaction) = self.resolve_response_transaction(transaction, ctype, pdu, params)
+        else {
+            return Ok(());
+        };
         let Some(pending) = self.pending_by_transaction(transaction) else {
             return Ok(());
         };
@@ -2356,6 +2366,11 @@ impl Engine {
                         }
                     }
                 }
+                if ctype == Ctype::ChangedStable {
+                    // The update completes the registration; the application
+                    // registers again for the next value.
+                    self.cancel_transaction(transaction);
+                }
                 return Ok(());
             }
             return Ok(());
@@ -2372,7 +2387,10 @@ impl Engine {
 
         match pdu {
             PDU_GET_CAPABILITIES => {
-                let (capability, data) = pdu::parse_capabilities(params)?;
+                let (capability, data) = match pdu::parse_capabilities(params) {
+                    Ok(parsed) => parsed,
+                    Err(error) => return self.malformed_response(transaction, error),
+                };
                 self.cancel_transaction(transaction);
                 let mut buffer = [0u8; 24];
                 let len = data.len().min(buffer.len());
@@ -2387,13 +2405,19 @@ impl Engine {
                 }
             }
             PDU_GET_ELEMENT_ATTRIBUTES => {
-                let parsed = pdu::parse_element_attributes(params)?;
+                let parsed = match pdu::parse_element_attributes(params) {
+                    Ok(parsed) => parsed,
+                    Err(error) => return self.malformed_response(transaction, error),
+                };
                 let _ = parsed.count();
                 self.cancel_transaction(transaction);
                 self.store_metadata(params);
             }
             PDU_GET_PLAY_STATUS => {
-                let info = pdu::parse_play_status(params)?;
+                let info = match pdu::parse_play_status(params) {
+                    Ok(info) => info,
+                    Err(error) => return self.malformed_response(transaction, error),
+                };
                 self.cancel_transaction(transaction);
                 if let Some(handle) = self.handle {
                     self.emit(QueuedEvent::PlayStatus {
@@ -2403,7 +2427,10 @@ impl Engine {
                 }
             }
             PDU_SET_ABSOLUTE_VOLUME => {
-                let volume = pdu::parse_absolute_volume(params)?;
+                let volume = match pdu::parse_absolute_volume(params) {
+                    Ok(volume) => volume,
+                    Err(error) => return self.malformed_response(transaction, error),
+                };
                 self.cancel_transaction(transaction);
                 if let Some(handle) = self.handle {
                     self.emit(QueuedEvent::Volume {
@@ -2520,7 +2547,10 @@ impl Engine {
     }
 
     fn handle_controller_browsing(&mut self, transaction: u8, payload: &[u8]) -> Result<(), Error> {
-        let response = pdu::parse_browsing_response(payload)?;
+        let response = match pdu::parse_browsing_response(payload) {
+            Ok(response) => response,
+            Err(error) => return self.malformed_response(transaction, error),
+        };
         let Some(pending) = self.pending_by_transaction(transaction) else {
             return Ok(());
         };
@@ -2727,6 +2757,65 @@ impl Engine {
         }) {
             *slot = None;
         }
+    }
+
+    /// Returns the transaction that owns a controller response.
+    ///
+    /// Normally this is the label carried by the packet. A few targets send a
+    /// notification update under a fresh label, so an outstanding registration
+    /// for the same event is accepted as well. Rejections are not remapped: the
+    /// status octet would otherwise be mistaken for an event identifier.
+    fn resolve_response_transaction(
+        &self,
+        transaction: u8,
+        ctype: Ctype,
+        pdu: u8,
+        params: &[u8],
+    ) -> Option<u8> {
+        if pdu == PDU_REGISTER_NOTIFICATION
+            && matches!(ctype, Ctype::Interim | Ctype::ChangedStable)
+        {
+            // Prefer the registration that owns this label, if any.
+            if let Some(pending) = self.pending_by_transaction(transaction) {
+                if matches!(
+                    pending.kind,
+                    PendingKind::Vendor {
+                        notification: Some(_),
+                        ..
+                    }
+                ) {
+                    return Some(transaction);
+                }
+            }
+            if let Some(&raw) = params.first() {
+                let event = NotificationEvent::from_raw(raw);
+                if let Some(pending) = self.pending.iter().flatten().find(|pending| {
+                    matches!(
+                        pending.kind,
+                        PendingKind::Vendor {
+                            notification: Some(registered),
+                            ..
+                        } if registered == event
+                    )
+                }) {
+                    return Some(pending.transaction);
+                }
+            }
+        }
+        self.pending_by_transaction(transaction)
+            .map(|_| transaction)
+    }
+
+    /// Reports a malformed peer response and releases its transaction.
+    ///
+    /// Untrusted peers can send short or inconsistent parameters. Completing
+    /// the transaction here keeps the profile from waiting for a response that
+    /// has already arrived in a form we cannot decode.
+    fn malformed_response(&mut self, transaction: u8, error: PduError) -> Result<(), Error> {
+        self.cancel_transaction(transaction);
+        self.protocol_errors = self.protocol_errors.saturating_add(1);
+        self.emit(QueuedEvent::Error(Error::Pdu(error)));
+        Ok(())
     }
 
     fn clear_deadline(&mut self, transaction: u8) {

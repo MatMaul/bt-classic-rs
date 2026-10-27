@@ -798,12 +798,20 @@ impl<'a> Command<'a> {
                 Ok(Self::GetPlayStatus)
             }
             PDU_REGISTER_NOTIFICATION => {
-                if params.len() != 5 {
+                // Event ID (1) + playback interval (4). The interval is only
+                // meaningful for EVENT_PLAYBACK_POS_CHANGED, and some
+                // controllers omit it for the other events.
+                let Some(&event) = params.first() else {
                     return Err(PduError::Malformed);
-                }
+                };
+                let interval = match params {
+                    [_, a, b, c, d, ..] => u32::from_be_bytes([*a, *b, *c, *d]),
+                    [_] => 0,
+                    _ => return Err(PduError::Malformed),
+                };
                 Ok(Self::RegisterNotification {
-                    event: NotificationEvent::from_raw(params[0]),
-                    interval: u32::from_be_bytes([params[1], params[2], params[3], params[4]]),
+                    event: NotificationEvent::from_raw(event),
+                    interval,
                 })
             }
             PDU_REQUEST_CONTINUING_RESPONSE => {
@@ -1165,26 +1173,25 @@ impl<'a> NotificationValue<'a> {
 ///
 /// Returns the capability identifier and the capability bytes (one-byte event
 /// identifiers or 24-bit company identifiers).
+///
+/// The count field is advisory in practice: some targets omit it or publish a
+/// count that does not match the payload. Clamp it to the bytes that are
+/// actually present instead of rejecting the response, matching the tolerant
+/// parsing used by the reference stacks.
 pub fn parse_capabilities(params: &[u8]) -> Result<(CapabilityId, &[u8]), PduError> {
-    if params.len() < 2 {
+    let Some(&raw) = params.first() else {
         return Err(PduError::Malformed);
-    }
-    let capability = CapabilityId::from_raw(params[0]);
-    let count = params[1] as usize;
-    let rest = &params[2..];
-    match capability {
-        CapabilityId::CompanyId => {
-            if rest.len() != count * 3 {
-                return Err(PduError::Malformed);
-            }
-        }
-        _ => {
-            if rest.len() != count {
-                return Err(PduError::Malformed);
-            }
-        }
-    }
-    Ok((capability, rest))
+    };
+    let capability = CapabilityId::from_raw(raw);
+    let count = params.get(1).copied().unwrap_or(0) as usize;
+    let rest = params.get(2..).unwrap_or(&[]);
+    let entry_len = if capability == CapabilityId::CompanyId {
+        3
+    } else {
+        1
+    };
+    let count = count.min(rest.len() / entry_len);
+    Ok((capability, &rest[..count * entry_len]))
 }
 
 /// Encodes a `GetCapabilities` response.
@@ -1636,6 +1643,31 @@ mod tests {
     }
 
     #[test]
+    fn register_notification_without_an_interval_is_accepted() {
+        // The playback interval is only meaningful for the playback-position
+        // event; some controllers send the event identifier alone.
+        assert_eq!(
+            Command::parse(PDU_REGISTER_NOTIFICATION, &[0x01]).unwrap(),
+            Command::RegisterNotification {
+                event: NotificationEvent::PlaybackStatusChanged,
+                interval: 0,
+            }
+        );
+        assert_eq!(
+            Command::parse(PDU_REGISTER_NOTIFICATION, &[0x05, 0, 0, 0, 7]).unwrap(),
+            Command::RegisterNotification {
+                event: NotificationEvent::PlaybackPositionChanged,
+                interval: 7,
+            }
+        );
+        // A truncated interval is still malformed.
+        assert_eq!(
+            Command::parse(PDU_REGISTER_NOTIFICATION, &[0x01, 0, 0]),
+            Err(PduError::Malformed)
+        );
+    }
+
+    #[test]
     fn set_absolute_volume_round_trips() {
         let command = Command::SetAbsoluteVolume { volume: 0x42 };
         let mut encoded = [0u8; 2];
@@ -1746,6 +1778,22 @@ mod tests {
         let (capability, parsed) = parse_capabilities(&encoded[..len]).unwrap();
         assert_eq!(capability, CapabilityId::Events);
         assert_eq!(parsed, data);
+    }
+
+    #[test]
+    fn capabilities_response_tolerates_a_bad_count() {
+        // A count larger than the payload is clamped to the entries present.
+        let (capability, parsed) = parse_capabilities(&[0x03, 9, 1, 2]).unwrap();
+        assert_eq!(capability, CapabilityId::Events);
+        assert_eq!(parsed, &[1, 2]);
+        // A missing count byte yields no entries.
+        let (capability, parsed) = parse_capabilities(&[0x02]).unwrap();
+        assert_eq!(capability, CapabilityId::CompanyId);
+        assert_eq!(parsed, &[]);
+        // Company identifiers are three octets wide; a trailing partial entry
+        // is dropped.
+        let (_, parsed) = parse_capabilities(&[0x02, 2, 0, 0x19, 0x58, 0x00]).unwrap();
+        assert_eq!(parsed, &[0, 0x19, 0x58]);
     }
 
     #[test]

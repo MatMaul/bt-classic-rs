@@ -537,6 +537,13 @@ BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/zephyr_peer.py" \
   the requester can retry; the configuration deadline still bounds it. Removing
   the channel makes the peer's retry arrive for an unknown CID, which it answers
   with a Command Reject, and the two hosts ping-pong rejects forever.
+- **AVDTP Accept and Reject bodies:** `SetConfiguration`, `Reconfigure`, `Open`,
+  `Start`, `Close`, and `Suspend` Accepts carry no body in AVDTP, but some sinks
+  echo the ACP SEID anyway; `decode_body` ignores trailing Accept bytes. Some
+  peers also omit the leading ACP SEID or service category from a Reject and
+  send only the error code, so both one- and two-octet Reject bodies are read as
+  the error. Do not make either form a fatal `BadLength`; failing the Accept
+  leaves the profile's transaction open and a Start never completes.
 - **mSBC:** it uses 15 blocks, 8 subbands, bitpool 26, 16 kHz mono, plus H2
   framing, CRC, and packet-loss concealment. `Blocks::Fifteen` is mSBC-only and
   stays out of `Blocks::ALL`; the codec is reachable through `Config::msbc()`
@@ -724,7 +731,22 @@ BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/zephyr_peer.py" \
   transaction label. The target sends the initial value with ctype `INTERIM`
   and later changes with `CHANGED_STABLE` on the same label. Do not allocate a
   new transaction for a notification update, and do not clear the controller's
-  pending entry after the interim response.
+  pending entry after the interim response. Do release both sides once
+  `CHANGED_STABLE` is sent or received: the controller must re-register, and a
+  target that keeps the completed registration eventually runs out of slots.
+  The controller accepts a `CHANGED_STABLE` under a fresh label by matching the
+  event identifier to its outstanding registration, which is what Zephyr does.
+- **AVRCP RegisterNotification length:** the command is `event (1) + playback
+  interval (4)`, but the interval only matters for the playback-position event.
+  Some controllers send the event identifier alone; BTstack and Zephyr accept
+  that shape, so `Command::parse` does too and defaults the interval to zero.
+- **AVRCP GetCapabilities count:** the capability count is advisory. Some
+  targets omit it or overstate it, so `parse_capabilities` clamps it to the
+  entries actually present instead of rejecting the response.
+- **AVRCP malformed responses:** a controller response that cannot be decoded
+  must cancel its pending transaction and surface `AvrcpEvent::Error`; letting
+  the error propagate leaves the transaction to expire on its deadline and can
+  delay every later command.
 - **AVRCP target defaults:** `TargetConfig` drives automatic responses for
   element attributes, play status, capabilities, player settings, and empty
   browsing folders. Update it (or call the `notify_*` methods) when the player

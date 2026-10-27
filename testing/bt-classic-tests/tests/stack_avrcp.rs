@@ -14,8 +14,8 @@ use bt_classic_avrcp::{
     },
 };
 use bt_classic_core::{
-    ChannelId, ChannelState, DEFAULT_MTU, ErtmParams, Instant, L2capChannelParams, L2capMode,
-    L2capModeMask, PsmPolicy, SdpConfig, ServiceRecord, StackConfig,
+    ChannelId, ChannelState, DEFAULT_MTU, ErtmParams, Instant, L2capAction, L2capChannelParams,
+    L2capMode, L2capModeMask, PsmPolicy, SdpConfig, ServiceRecord, StackConfig,
 };
 use bt_classic_obex::{ImageProperties, ResponseCode, bip_imaging_responder_record};
 use bt_classic_tests::support::{avrcp as shared_avrcp, pending::PendingL2cap, record::drain_core};
@@ -475,6 +475,25 @@ impl Harness {
     }
 }
 
+/// Builds an AVCTP single packet carrying an AV/C vendor-dependent frame.
+///
+/// `response` selects the AVCTP command/response bit; `ctype` is the AV/C
+/// command type nibble.
+fn vendor_frame(transaction: u8, response: bool, ctype: u8, pdu: u8, params: &[u8]) -> Vec<u8> {
+    let mut frame = Vec::with_capacity(3 + 10 + params.len());
+    frame.push((transaction << 4) | if response { 0x02 } else { 0x00 });
+    frame.extend_from_slice(&0x110eu16.to_be_bytes());
+    frame.push(ctype);
+    frame.push(0x48); // PANEL subunit, ID 0
+    frame.push(0x00); // vendor-dependent opcode
+    frame.extend_from_slice(&[0x00, 0x19, 0x58]);
+    frame.push(pdu);
+    frame.push(0x00); // reserved
+    frame.extend_from_slice(&(params.len() as u16).to_be_bytes());
+    frame.extend_from_slice(params);
+    frame
+}
+
 #[test]
 fn controller_discovers_and_opens_both_channels() {
     let harness = Harness::new();
@@ -721,6 +740,79 @@ fn notifications_are_delivered_after_registration() {
 }
 
 #[test]
+fn repeated_notifications_do_not_exhaust_transactions() {
+    // A target sends CHANGED for every notification update, and the controller
+    // must re-register. Neither side may keep the completed registration, or a
+    // long-lived session runs out of transaction and registration slots.
+    let mut harness = Harness::new();
+    let now = harness.pair.now;
+    for index in 0..12u8 {
+        harness
+            .controller
+            .register_notification(now, NotificationEvent::PlaybackStatusChanged, 0)
+            .unwrap();
+        harness.drive(64);
+        let status = if index % 2 == 0 {
+            PlayStatus::Paused
+        } else {
+            PlayStatus::Playing
+        };
+        harness.target.notify_playback_status(now, status).unwrap();
+        harness.drive(64);
+    }
+    assert_eq!(harness.controller.protocol_errors(), 0);
+    let notifications = harness
+        .controller_seen
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                Seen::Notification(NotificationEvent::PlaybackStatusChanged)
+            )
+        })
+        .count();
+    assert_eq!(notifications, 24, "every interim and update is delivered");
+}
+
+#[test]
+fn notification_update_with_a_fresh_label_is_delivered() {
+    // Some targets send the CHANGED response with a different transaction label
+    // than the registration. Zephyr matches notifications by event, so accept
+    // the update as long as a registration for that event is outstanding.
+    let mut harness = Harness::new();
+    let now = harness.pair.now;
+    harness
+        .controller
+        .register_notification(now, NotificationEvent::PlaybackStatusChanged, 0)
+        .unwrap();
+    let action = harness.controller.poll_action().expect("registration");
+    let (cid, registered) = match action {
+        L2capAction::Send { cid, data } => (cid, data[0] >> 4),
+        other => panic!("unexpected action {other:?}"),
+    };
+    let fresh = (registered + 1) & 0x0f;
+    let frame = vendor_frame(fresh, true, 0x0d, 0x31, &[0x01, 0x02]);
+    harness
+        .controller
+        .handle_core_event(
+            now,
+            AvrcpInput::L2capData {
+                handle: harness.pair.handle,
+                cid,
+                data: &frame,
+            },
+        )
+        .unwrap();
+    harness.collect_events();
+
+    assert!(harness.controller_seen.iter().any(|event| matches!(
+        event,
+        Seen::Notification(NotificationEvent::PlaybackStatusChanged)
+    )));
+    assert!(harness.controller.next_deadline().is_none());
+}
+
+#[test]
 fn browsing_commands_round_trip() {
     let mut harness = Harness::new();
     let now = harness.pair.now;
@@ -852,6 +944,121 @@ fn malformed_input_does_not_panic() {
             .iter()
             .any(|event| matches!(event, Seen::Error(bt_classic_avrcp::Error::Avctp(_))))
     );
+}
+
+#[test]
+fn target_accepts_register_notification_without_interval() {
+    // The playback interval is only meaningful for the playback-position
+    // event. Some controllers omit it entirely and send the event identifier
+    // alone; BTstack's target accepts that shape, so this target must too.
+    let mut harness = Harness::new();
+    let now = harness.pair.now;
+    let handle = harness.pair.handle;
+    let cid = harness.control_cid();
+    let frame = vendor_frame(3, false, 0x03, 0x31, &[0x01]);
+
+    harness
+        .target
+        .handle_core_event(
+            now,
+            AvrcpInput::L2capData {
+                handle,
+                cid,
+                data: &frame,
+            },
+        )
+        .unwrap();
+
+    let action = harness.target.poll_action().expect("register response");
+    let data = match action {
+        L2capAction::Send { data, .. } => data.to_vec(),
+        other => panic!("unexpected action {other:?}"),
+    };
+    // AVCTP single header (3) + AV/C header up to the PDU parameters (10).
+    assert_eq!(data[3], 0x0f, "expected an INTERIM response");
+    assert_eq!(data[9], 0x31, "expected RegisterNotification");
+    assert_eq!(data[13], 0x01, "expected the event identifier echoed");
+}
+
+#[test]
+fn controller_clamps_a_capability_count_that_overstates_the_payload() {
+    // BTstack's controller reads as many capability entries as the payload
+    // holds. A target that publishes a wrong count must not fail the whole
+    // transaction.
+    let mut harness = Harness::new();
+    let now = harness.pair.now;
+    harness
+        .controller
+        .get_capabilities(now, bt_classic_avrcp::pdu::CapabilityId::Events)
+        .unwrap();
+    let action = harness.controller.poll_action().expect("capability query");
+    let (cid, transaction) = match action {
+        L2capAction::Send { cid, data } => (cid, data[0] >> 4),
+        other => panic!("unexpected action {other:?}"),
+    };
+
+    // Event capability with a count of three but only two event identifiers.
+    let frame = vendor_frame(transaction, true, 0x09, 0x10, &[0x03, 0x03, 0x01, 0x02]);
+    harness
+        .controller
+        .handle_core_event(
+            now,
+            AvrcpInput::L2capData {
+                handle: harness.pair.handle,
+                cid,
+                data: &frame,
+            },
+        )
+        .unwrap();
+    harness.collect_events();
+
+    assert!(harness.controller_seen.iter().any(|event| matches!(
+        event,
+        Seen::Capabilities {
+            capability: 0x03,
+            data,
+        } if data == &[0x01, 0x02]
+    )));
+    assert_eq!(harness.controller.protocol_errors(), 0);
+}
+
+#[test]
+fn malformed_response_does_not_wedge_the_transaction() {
+    // A malformed vendor response must be reported as a protocol error and
+    // release the transaction instead of leaving it to time out.
+    let mut harness = Harness::new();
+    let now = harness.pair.now;
+    harness.controller.get_play_status(now).unwrap();
+    let action = harness.controller.poll_action().expect("play status query");
+    let (cid, transaction) = match action {
+        L2capAction::Send { cid, data } => (cid, data[0] >> 4),
+        other => panic!("unexpected action {other:?}"),
+    };
+    assert!(harness.controller.next_deadline().is_some());
+
+    // A GetPlayStatus response without the mandatory status octet.
+    let frame = vendor_frame(transaction, true, 0x09, 0x30, &[0, 0, 0, 0, 0, 0, 0, 0]);
+    harness
+        .controller
+        .handle_core_event(
+            now,
+            AvrcpInput::L2capData {
+                handle: harness.pair.handle,
+                cid,
+                data: &frame,
+            },
+        )
+        .unwrap();
+    harness.collect_events();
+
+    assert_eq!(harness.controller.protocol_errors(), 1);
+    assert!(
+        harness
+            .controller_seen
+            .iter()
+            .any(|event| matches!(event, Seen::Error(bt_classic_avrcp::Error::Pdu(_))))
+    );
+    assert!(harness.controller.next_deadline().is_none());
 }
 
 #[test]

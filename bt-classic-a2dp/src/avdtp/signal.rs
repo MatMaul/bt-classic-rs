@@ -852,18 +852,19 @@ pub fn decode_body(
         }
         MessageType::Reject => match signal {
             SignalId::SetConfiguration | SignalId::Reconfigure => {
-                // Service Category (1) + Error Code (1).
-                if data.len() != 2 {
-                    return Err(ProtocolError::BadLength);
+                // Service Category (1) + Error Code (1). Some peers omit the
+                // leading service category and send the error code alone.
+                match data {
+                    [error] | [_, error] => Ok(Body::Error(*error)),
+                    _ => Err(ProtocolError::BadLength),
                 }
-                Ok(Body::Error(data[1]))
             }
             SignalId::Start | SignalId::Suspend => {
-                // ACP SEID (1) + Error Code (1).
-                if data.len() != 2 {
-                    return Err(ProtocolError::BadLength);
+                // ACP SEID (1) + Error Code (1). Some peers omit the ACP SEID.
+                match data {
+                    [error] | [_, error] => Ok(Body::Error(*error)),
+                    _ => Err(ProtocolError::BadLength),
                 }
-                Ok(Body::Error(data[1]))
             }
             _ => {
                 if data.len() != 1 {
@@ -951,9 +952,10 @@ pub fn decode_body(
             | SignalId::Suspend
             | SignalId::SecurityControl
             | SignalId::DelayReporting => {
-                if !data.is_empty() {
-                    return Err(ProtocolError::BadLength);
-                }
+                // AVDTP defines an empty Accept body for these signals, but
+                // some peers echo the ACP SEID. The response itself already
+                // identifies the outcome, so ignore any trailing bytes instead
+                // of failing the transaction.
                 Ok(Body::Empty)
             }
             SignalId::Abort | SignalId::Unknown(_) => Err(ProtocolError::NotSupportedCommand),
@@ -1148,10 +1150,46 @@ mod tests {
             decode_body(SignalId::Reconfigure, MessageType::Reject, &[0, 0x32]),
             Ok(Body::Error(0x32))
         );
+        // A peer may omit the ACP SEID or service category and send only the
+        // error code.
         assert_eq!(
             decode_body(SignalId::Start, MessageType::Reject, &[0x32]),
+            Ok(Body::Error(0x32))
+        );
+        assert_eq!(
+            decode_body(SignalId::SetConfiguration, MessageType::Reject, &[0x18]),
+            Ok(Body::Error(0x18))
+        );
+        assert_eq!(
+            decode_body(SignalId::Start, MessageType::Reject, &[]),
             Err(ProtocolError::BadLength)
         );
+    }
+
+    #[test]
+    fn accept_bodies_ignore_an_echoed_seid() {
+        // Start, Open, Close, Suspend, Set Configuration, and Reconfigure have
+        // an empty Accept body. Some peers echo the ACP SEID anyway.
+        for signal in [
+            SignalId::SetConfiguration,
+            SignalId::Reconfigure,
+            SignalId::Open,
+            SignalId::Start,
+            SignalId::Close,
+            SignalId::Suspend,
+            SignalId::DelayReporting,
+        ] {
+            assert_eq!(
+                decode_body(signal, MessageType::Accept, &[0x04]),
+                Ok(Body::Empty),
+                "{signal:?}"
+            );
+            assert_eq!(
+                decode_body(signal, MessageType::Accept, &[]),
+                Ok(Body::Empty),
+                "{signal:?}"
+            );
+        }
     }
 
     #[test]

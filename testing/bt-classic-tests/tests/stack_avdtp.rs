@@ -4,7 +4,7 @@ mod support;
 
 use bt_classic_a2dp::Error;
 use bt_classic_a2dp::avdtp::{
-    Event, Input, MediaType, SepType, Session, SessionConfig, StreamState,
+    Event, Input, MediaType, ProtocolError, SepType, Session, SessionConfig, SignalId, StreamState,
 };
 use bt_classic_core::{
     ChannelId, ConnectionResult, L2capAction, SecurityRequirements, SecurityState, Status,
@@ -109,6 +109,40 @@ fn connect(pair: &mut Pair, a: &mut Session, b: &mut Session) {
     assert!(b.signaling_cid().is_some());
 }
 
+/// Runs discovery, configuration, and opening until both sessions own an open
+/// stream and media channel.
+fn open_stream(pair: &mut Pair, a: &mut Session, b: &mut Session) {
+    connect(pair, a, b);
+    a.discover(pair.now).unwrap();
+    drive(pair, a, b);
+    a.get_capabilities(pair.now, 1).unwrap();
+    drive(pair, a, b);
+    a.set_configuration(pair.now, 1, 1, CAPS).unwrap();
+    drive(pair, a, b);
+    a.open(pair.now, 1).unwrap();
+    drive(pair, a, b);
+    assert_eq!(a.stream().unwrap().state, StreamState::Open);
+    assert_eq!(b.stream().unwrap().state, StreamState::Open);
+    assert!(a.media_cid().is_some());
+    assert!(b.media_cid().is_some());
+    // Drop the events produced while reaching the open state.
+    let _ = drain_events(a);
+    let _ = drain_events(b);
+}
+
+/// Sends `Start` and returns the transaction label of the serialized command.
+fn start_command(pair: &mut Pair, a: &mut Session) -> u8 {
+    a.start(pair.now, 1).unwrap();
+    let action = a.poll_action().expect("start command");
+    match action {
+        L2capAction::Send { data, .. } => {
+            assert_eq!(data[1], SignalId::Start.as_raw());
+            data[0] >> 4
+        }
+        other => panic!("unexpected action {other:?}"),
+    }
+}
+
 #[test]
 fn discover_configure_open_stream_and_close() {
     let (mut pair, mut a, mut b) = setup();
@@ -203,6 +237,71 @@ fn discover_configure_open_stream_and_close() {
     assert!(b.media_cid().is_none());
     assert_eq!(a.local_seps()[0].state, StreamState::Idle);
     assert_eq!(b.local_seps()[0].state, StreamState::Idle);
+}
+
+#[test]
+fn accept_with_an_echoed_seid_is_tolerated() {
+    // Some sinks echo the ACP SEID in the Accept even though AVDTP defines an
+    // empty body for Start, Open, Close, Suspend, and Set Configuration. The
+    // response must still complete the transaction.
+    let (mut pair, mut a, mut b) = setup();
+    open_stream(&mut pair, &mut a, &mut b);
+    let signaling = a.signaling_cid().unwrap();
+    let transaction = start_command(&mut pair, &mut a);
+    let packet = [(transaction << 4) | 0x02, SignalId::Start.as_raw(), 0x04];
+    a.handle_core_event(
+        pair.now,
+        Input::L2capData {
+            handle: pair.handle,
+            cid: signaling,
+            data: &packet,
+        },
+    )
+    .unwrap();
+
+    assert!(
+        drain_events(&mut a)
+            .iter()
+            .any(|event| matches!(event, Event::Started { .. }))
+    );
+    assert_eq!(a.stream().unwrap().state, StreamState::Streaming);
+    let _ = b;
+}
+
+#[test]
+fn reject_without_the_acp_seid_is_reported() {
+    // A misbehaving sink may send only the error code in a Start Reject, while
+    // AVDTP specifies ACP SEID plus error code. Report the rejection instead of
+    // treating the whole response as malformed.
+    let (mut pair, mut a, mut b) = setup();
+    open_stream(&mut pair, &mut a, &mut b);
+    let signaling = a.signaling_cid().unwrap();
+    let transaction = start_command(&mut pair, &mut a);
+    let packet = [
+        (transaction << 4) | 0x03,
+        SignalId::Start.as_raw(),
+        ProtocolError::BadState.as_raw(),
+    ];
+    a.handle_core_event(
+        pair.now,
+        Input::L2capData {
+            handle: pair.handle,
+            cid: signaling,
+            data: &packet,
+        },
+    )
+    .unwrap();
+
+    assert!(drain_events(&mut a).iter().any(|event| matches!(
+        event,
+        Event::Rejected {
+            signal: SignalId::Start,
+            error: ProtocolError::BadState,
+        }
+    )));
+    // The server side keeps its stream open when the command is rejected.
+    assert_eq!(a.stream().unwrap().state, StreamState::Open);
+    let _ = b;
 }
 
 #[test]
