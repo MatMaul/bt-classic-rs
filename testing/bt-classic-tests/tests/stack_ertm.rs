@@ -665,3 +665,179 @@ fn out_of_range_ertm_configuration_is_rejected_and_echoed() {
             .is_some()
     );
 }
+
+/// The peer channel identifier used by the manual exchanges below.
+const PEER_CID: u16 = 0x0042;
+
+/// Returns whether a configuration option list contains `wanted`.
+fn option_present(options: &[u8], wanted: u8) -> bool {
+    let mut offset = 0;
+    while offset + 2 <= options.len() {
+        let kind = options[offset];
+        let len = usize::from(options[offset + 1]);
+        if kind == wanted {
+            return true;
+        }
+        offset += 2 + len;
+    }
+    false
+}
+
+/// Opens an outbound Basic channel and returns its local CID and the
+/// identifier of the Configure Request it emitted.
+fn open_outbound_basic(
+    stack: &mut DefaultStack,
+    controller: &FakeController,
+    now: Instant,
+    handle: ConnHandle,
+) -> (ChannelId, u8) {
+    let cid = stack
+        .l2cap_connect_with_params(now, handle, PSM, L2capChannelParams::basic(672))
+        .unwrap();
+
+    let connect = poll_pdu(stack, controller, now);
+    assert_eq!(connect[4], 0x02, "expected a Connection Request");
+
+    let mut response = Vec::new();
+    response.extend_from_slice(&PEER_CID.to_le_bytes());
+    response.extend_from_slice(&cid.raw().to_le_bytes());
+    response.extend_from_slice(&0u16.to_le_bytes());
+    response.extend_from_slice(&0u16.to_le_bytes());
+    let packet = l2cap_pdu(SIGNALING_CID, &signal_command(0x03, connect[5], &response));
+    stack
+        .handle_acl_data(now, handle, PbFlag::Complete, &packet)
+        .unwrap();
+
+    let configure = poll_pdu(stack, controller, now);
+    assert_eq!(configure[4], 0x04, "expected a Configure Request");
+    assert_eq!(&configure[12..], &[0x01, 0x02, 0xa0, 0x02]);
+    (cid, configure[5])
+}
+
+/// Feeds the ERTM Configure Request a CSR-based sink sends after accepting a
+/// Basic request. The timeout fields are zero, as in the captured trace.
+fn feed_peers_ertm_request(
+    stack: &mut DefaultStack,
+    now: Instant,
+    handle: ConnHandle,
+    cid: ChannelId,
+    identifier: u8,
+) {
+    let mut request = Vec::new();
+    request.extend_from_slice(&cid.raw().to_le_bytes());
+    request.extend_from_slice(&0u16.to_le_bytes());
+    request.extend_from_slice(&[0x01, 0x02, 0xa0, 0x02]); // MTU 672
+    request.extend_from_slice(&[0x02, 0x02, 0xff, 0xff]); // flush timeout
+    request.extend_from_slice(&[
+        0x04, 0x09, 0x03, 0x05, 0x0a, 0x00, 0x00, 0x00, 0x00, 0xc0, 0x03,
+    ]); // ERTM: window 5, max transmit 10, zero timeouts, MPS 960
+    request.extend_from_slice(&[0x05, 0x01, 0x01]); // 16-bit FCS
+    let packet = l2cap_pdu(SIGNALING_CID, &signal_command(0x04, identifier, &request));
+    stack
+        .handle_acl_data(now, handle, PbFlag::Complete, &packet)
+        .unwrap();
+}
+
+/// Accepts one of our Configure Requests with a positive response.
+fn accept_our_configure(
+    stack: &mut DefaultStack,
+    now: Instant,
+    handle: ConnHandle,
+    cid: ChannelId,
+    identifier: u8,
+) {
+    let mut response = Vec::new();
+    response.extend_from_slice(&cid.raw().to_le_bytes());
+    response.extend_from_slice(&0u16.to_le_bytes());
+    response.extend_from_slice(&0u16.to_le_bytes());
+    let packet = l2cap_pdu(SIGNALING_CID, &signal_command(0x05, identifier, &response));
+    stack
+        .handle_acl_data(now, handle, PbFlag::Complete, &packet)
+        .unwrap();
+}
+
+#[test]
+fn ertm_request_after_local_config_is_renegotiated_before_the_response() {
+    // Captured from a Bose speaker: it accepts our Basic request, then asks for
+    // ERTM. The replacement request must reach the peer before our Configure
+    // Response. Once the peer has that response it may open the channel, and a
+    // Configure Request on an open channel is a reconfiguration that it rejects
+    // by closing the link.
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized(&controller, now);
+    let handle = ConnHandle::new(1).unwrap();
+    establish_link(&mut stack, &controller, now, handle, PEER_A);
+    drain(&mut stack);
+
+    let (cid, configure_id) = open_outbound_basic(&mut stack, &controller, now, handle);
+    accept_our_configure(&mut stack, now, handle, cid, configure_id);
+
+    feed_peers_ertm_request(&mut stack, now, handle, cid, 9);
+
+    let replacement = poll_pdu(&mut stack, &controller, now);
+    assert_eq!(
+        replacement[4], 0x04,
+        "the replacement Configure Request must be queued first"
+    );
+    assert_eq!(&replacement[12..16], &[0x01, 0x02, 0xa0, 0x02]);
+    assert_eq!(replacement[16], 0x04, "expected the RFC option");
+
+    let accepted = poll_pdu(&mut stack, &controller, now);
+    assert_eq!(accepted[4], 0x05, "expected a Configure Response");
+    assert_eq!(accepted[5], 9);
+    assert_eq!(&accepted[12..14], &[0x00, 0x00], "result Success");
+    assert!(
+        option_present(&accepted[14..], 0x04),
+        "a positive ERTM response must carry the RFC option"
+    );
+    assert!(
+        option_present(&accepted[14..], 0x05),
+        "a positive ERTM response must carry the FCS option"
+    );
+
+    accept_our_configure(&mut stack, now, handle, cid, replacement[5]);
+
+    let channel = stack.l2cap_channel(cid).unwrap();
+    assert_eq!(channel.state, ChannelState::Open);
+    assert_eq!(channel.mode, L2capMode::EnhancedRetransmission);
+}
+
+#[test]
+fn ertm_request_while_a_configure_request_is_outstanding_is_deferred() {
+    // The peer asks for ERTM before answering our Basic request. The response
+    // to the peer must wait so the replacement request can be sent first, while
+    // the peer is still in the configuration state.
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized(&controller, now);
+    let handle = ConnHandle::new(1).unwrap();
+    establish_link(&mut stack, &controller, now, handle, PEER_A);
+    drain(&mut stack);
+
+    let (cid, configure_id) = open_outbound_basic(&mut stack, &controller, now, handle);
+
+    feed_peers_ertm_request(&mut stack, now, handle, cid, 9);
+
+    let mut buffer = [0u8; 1024];
+    assert!(
+        stack.poll_acl(&mut buffer).is_none(),
+        "the response must wait for the outstanding request"
+    );
+
+    accept_our_configure(&mut stack, now, handle, cid, configure_id);
+
+    let replacement = poll_pdu(&mut stack, &controller, now);
+    assert_eq!(replacement[4], 0x04, "expected the replacement request");
+
+    let accepted = poll_pdu(&mut stack, &controller, now);
+    assert_eq!(accepted[4], 0x05);
+    assert_eq!(accepted[5], 9, "the deferred response keeps its identifier");
+    assert_eq!(&accepted[12..14], &[0x00, 0x00], "result Success");
+
+    accept_our_configure(&mut stack, now, handle, cid, replacement[5]);
+
+    let channel = stack.l2cap_channel(cid).unwrap();
+    assert_eq!(channel.state, ChannelState::Open);
+    assert_eq!(channel.mode, L2capMode::EnhancedRetransmission);
+}

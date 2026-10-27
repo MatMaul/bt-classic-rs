@@ -261,9 +261,15 @@ struct Channel<const L2CAP_MTU: usize> {
     /// Whether the local configuration was already retried in the other mode
     /// after the peer rejected it.
     local_cfg_retried: bool,
-    /// A response to a Configure Request that was in flight when the channel
-    /// switched modes is still expected and must be ignored.
-    cfg_stale_response_expected: bool,
+    /// The identifier of a Configure Request from the peer whose response is
+    /// deferred until the local Configure Request completes.
+    ///
+    /// When the peer requests another mode while our own Configure Request is
+    /// still outstanding, the channel cannot be re-requested yet. The response
+    /// waits so the replacement request reaches the peer before it leaves the
+    /// configuration state; a peer that is already open would treat it as a
+    /// reconfiguration and may close the channel.
+    deferred_config_response: Option<u8>,
     remote_cfg_received: bool,
     remote_cfg_rsp_sent: bool,
     connect_request_id: Option<u8>,
@@ -308,7 +314,7 @@ impl<const L2CAP_MTU: usize> Channel<L2CAP_MTU> {
             local_cfg_sent: false,
             local_cfg_rsp_received: false,
             local_cfg_retried: false,
-            cfg_stale_response_expected: false,
+            deferred_config_response: None,
             remote_cfg_received: false,
             remote_cfg_rsp_sent: false,
             connect_request_id: None,
@@ -675,7 +681,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             channel.local_cfg_sent = false;
             channel.local_cfg_rsp_received = false;
             channel.local_cfg_retried = false;
-            channel.cfg_stale_response_expected = false;
+            channel.deferred_config_response = None;
             channel.remote_cfg_received = false;
             channel.remote_cfg_rsp_sent = false;
             channel.deadline = Some(now.wrapping_add(self.rtx));
@@ -1787,12 +1793,24 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             return;
         };
 
+        let _ = self.send_configure_request(index, conn_index, now);
+    }
+
+    /// Sends a Configure Request for one channel.
+    ///
+    /// The caller must ensure that no other signaling request is outstanding.
+    fn send_configure_request(
+        &mut self,
+        index: usize,
+        conn_index: usize,
+        now: Instant,
+    ) -> Result<(), Error> {
         let (remote_cid, local_mtu, params) = {
             let Some(channel) = self.channels[index].as_ref() else {
-                return;
+                return Ok(());
             };
             let Some(remote_cid) = channel.remote_cid else {
-                return;
+                return Ok(());
             };
             (remote_cid, channel.local_mtu, channel.params)
         };
@@ -1813,20 +1831,63 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             let _ = request.extend_from_slice(&signal::encode_fcs_option(params.ertm.fcs));
         }
 
-        if self
-            .send_request(
-                conn_index,
-                PendingKind::Configure(index),
-                code::CONFIGURE_REQUEST,
-                &request,
-            )
-            .is_ok()
-        {
-            if let Some(channel) = self.channels[index].as_mut() {
-                channel.local_cfg_sent = true;
-                channel.deadline = Some(now.wrapping_add(self.rtx));
-            }
+        self.send_request(
+            conn_index,
+            PendingKind::Configure(index),
+            code::CONFIGURE_REQUEST,
+            &request,
+        )?;
+        if let Some(channel) = self.channels[index].as_mut() {
+            channel.local_cfg_sent = true;
+            channel.deadline = Some(now.wrapping_add(self.rtx));
         }
+        Ok(())
+    }
+
+    /// Sends the positive Configure Response for a peer request.
+    ///
+    /// A successful ERTM configuration must include the responder's
+    /// Retransmission and Flow Control option; without it the peer cannot size
+    /// its I-frames and may abandon the channel.
+    fn send_configure_accept(
+        &mut self,
+        index: usize,
+        conn_index: usize,
+        identifier: u8,
+    ) -> Result<(), Error> {
+        let (remote_cid, local_mtu, params, remote_ertm) = {
+            let Some(channel) = self.channels[index].as_ref() else {
+                return Ok(());
+            };
+            let Some(remote_cid) = channel.remote_cid else {
+                return Ok(());
+            };
+            (
+                remote_cid,
+                channel.local_mtu,
+                channel.params,
+                channel.remote_ertm,
+            )
+        };
+
+        let mut options = Vec::<u8, 32>::new();
+        if params.mode.is_ertm() {
+            let _ = options.extend_from_slice(&[option::MTU, 2]);
+            let _ = options.extend_from_slice(&local_mtu.to_le_bytes());
+            let mut ertm = params.ertm;
+            if let Some(remote) = remote_ertm {
+                // A positive response may not exceed the parameters the peer
+                // offered in its request.
+                ertm.tx_window = ertm.tx_window.min(remote.tx_window);
+                ertm.mps = ertm.mps.min(remote.mps);
+                ertm.fcs |= remote.fcs;
+            }
+            let _ = options.extend_from_slice(&signal::encode_rfc_option(&ertm));
+            let _ = options.extend_from_slice(&signal::encode_fcs_option(ertm.fcs));
+        }
+
+        let response = configure_response_data(remote_cid, config_result::SUCCESS, &options);
+        self.send_response(conn_index, identifier, code::CONFIGURE_RESPONSE, &response)
     }
 
     fn try_open(&mut self, index: usize, effects: &mut Effects) {
@@ -2225,7 +2286,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         channel.local_cfg_sent = false;
         channel.local_cfg_rsp_received = false;
         channel.local_cfg_retried = false;
-        channel.cfg_stale_response_expected = false;
+        channel.deferred_config_response = None;
         channel.remote_cfg_received = false;
         channel.remote_cfg_rsp_sent = false;
         channel.deadline = Some(now.wrapping_add(self.rtx));
@@ -2312,7 +2373,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             return Ok(());
         }
 
-        let (local_mode, state, direction, accept_modes) = {
+        let (local_mode, state, direction, accept_modes, deferred) = {
             let Some(channel) = self.channels[index].as_ref() else {
                 return Ok(());
             };
@@ -2321,6 +2382,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 channel.state,
                 channel.direction,
                 channel.accept_modes,
+                channel.deferred_config_response.is_some(),
             )
         };
         let requested_mode = parsed.mode.unwrap_or(L2capMode::Basic);
@@ -2335,17 +2397,29 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             // only overrides a connection this side initiated. A responder
             // keeps its preferred mode, so two endpoints that prefer different
             // modes cannot keep swapping modes on every reconfiguration.
+            //
+            // A mode switch requires a replacement Configure Request. Send it
+            // before answering the peer so the peer is still configuring when
+            // it arrives: once the peer has our response it may open the
+            // channel, and a Configure Request on an open channel is a
+            // reconfiguration that many peers ignore or reject.
+            let pending = self.connections[conn_index]
+                .as_ref()
+                .and_then(|conn| conn.pending);
+            let signaling_free = pending.is_none();
+            let pending_is_own_config = matches!(
+                pending,
+                Some(PendingRequest {
+                    kind: PendingKind::Configure(pending_index),
+                    ..
+                }) if pending_index == index
+            );
             let may_switch = state == ChannelState::Config
+                && !deferred
+                && (signaling_free || pending_is_own_config)
                 && accept_modes.contains(requested_mode)
                 && (requested_mode.is_ertm() || direction == ChannelDirection::Outbound);
             if may_switch {
-                let response = configure_response_data(remote_cid, config_result::SUCCESS, &[]);
-                self.send_response(
-                    conn_index,
-                    command.identifier,
-                    code::CONFIGURE_RESPONSE,
-                    &response,
-                )?;
                 if let Some(channel) = self.channels[index].as_mut() {
                     let mut params = channel.params;
                     params.mode = requested_mode;
@@ -2354,10 +2428,6 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                         params.flush_timeout = None;
                     }
                     channel.set_params(params);
-                    // The response to the request we sent before switching is
-                    // stale and must be ignored when it arrives.
-                    channel.cfg_stale_response_expected =
-                        channel.local_cfg_sent && !channel.local_cfg_rsp_received;
                     channel.local_cfg_sent = false;
                     channel.local_cfg_rsp_received = false;
                     channel.local_cfg_retried = true;
@@ -2369,10 +2439,25 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                         None
                     };
                     channel.remote_cfg_received = true;
-                    channel.remote_cfg_rsp_sent = true;
+                    channel.remote_cfg_rsp_sent = false;
                     channel.deadline = Some(now.wrapping_add(self.rtx));
                 }
-                self.start_next_configuration(conn_index, now);
+
+                if signaling_free {
+                    self.send_configure_request(index, conn_index, now)?;
+                    self.send_configure_accept(index, conn_index, command.identifier)?;
+                    if let Some(channel) = self.channels[index].as_mut() {
+                        channel.remote_cfg_rsp_sent = true;
+                    }
+                    self.try_open(index, effects);
+                } else {
+                    // Our previous Configure Request is still outstanding. Hold
+                    // the response until it completes, then send the
+                    // replacement request before answering the peer.
+                    if let Some(channel) = self.channels[index].as_mut() {
+                        channel.deferred_config_response = Some(command.identifier);
+                    }
+                }
                 return Ok(());
             }
 
@@ -2393,14 +2478,6 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             return Ok(());
         }
 
-        let response = configure_response_data(remote_cid, config_result::SUCCESS, &[]);
-        self.send_response(
-            conn_index,
-            command.identifier,
-            code::CONFIGURE_RESPONSE,
-            &response,
-        )?;
-
         let remote_ertm = if requested_mode.is_ertm() {
             parsed.ertm
         } else {
@@ -2411,6 +2488,9 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             channel.remote_mode = Some(requested_mode);
             channel.remote_ertm = remote_ertm;
             channel.remote_cfg_received = true;
+        }
+        self.send_configure_accept(index, conn_index, command.identifier)?;
+        if let Some(channel) = self.channels[index].as_mut() {
             channel.remote_cfg_rsp_sent = true;
         }
         self.try_open(index, effects);
@@ -2472,17 +2552,23 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             .ok_or(Error::NotFound)?
             .pending = None;
 
-        // The channel switched modes while this request was in flight; the
-        // replacement request is already queued, so ignore this response
-        // regardless of its result.
-        if self.channels[index]
+        // The peer asked for another mode while our previous Configure Request
+        // was still outstanding. Its response describes the old mode, so ignore
+        // the result and finish the renegotiation: send the replacement request
+        // first, then answer the peer while it is still configuring.
+        let deferred = self.channels[index]
             .as_ref()
-            .is_some_and(|channel| channel.cfg_stale_response_expected)
-        {
+            .and_then(|channel| channel.deferred_config_response);
+        if let Some(identifier) = deferred {
             if let Some(channel) = self.channels[index].as_mut() {
-                channel.cfg_stale_response_expected = false;
+                channel.deferred_config_response = None;
             }
-            self.start_next_configuration(conn_index, now);
+            self.send_configure_request(index, conn_index, now)?;
+            self.send_configure_accept(index, conn_index, identifier)?;
+            if let Some(channel) = self.channels[index].as_mut() {
+                channel.remote_cfg_rsp_sent = true;
+            }
+            self.try_open(index, effects);
             return Ok(());
         }
 

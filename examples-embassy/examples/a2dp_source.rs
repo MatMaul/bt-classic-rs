@@ -31,10 +31,25 @@ use bt_classic_embassy::Runner;
 
 use bt_classic_a2dp::{A2dpEvent, A2dpInput, A2dpSource, SourceConfig, SourceState};
 use bt_classic_avrcp::{AvrcpConfig, AvrcpController, AvrcpEvent, AvrcpInput, CapabilityId};
-use bt_classic_core::{BdAddr, Duration, Event, InquiryParams, Instant, PendingActions};
+use bt_classic_core::{
+    BdAddr, Duration, Event, InquiryParams, Instant, PendingActions, SdpConfig, ServiceRecord,
+    sdp_records,
+};
 use bt_classic_embassy::Application;
 
 use crate::common::{earlier_deadline, print_security_notice, security_manager};
+
+// The source publishes its A2DP and AVRCP controller records so a sink can
+// discover what it is connected to; some devices query SDP before streaming.
+static AVRCP_CONTROLLER_RECORD: [ServiceRecord; 1] = *bt_classic_avrcp::avrcp_controller_record!(
+    bt_classic_avrcp::sdp::controller_features::DEFAULT,
+    bt_classic_avrcp::sdp::AVRCP_PROFILE_VERSION
+);
+
+static SDP_RECORDS: &[ServiceRecord] = sdp_records![
+    bt_classic_a2dp::AUDIO_SOURCE_RECORD,
+    AVRCP_CONTROLLER_RECORD[0],
+];
 
 /// A2DP source example application: inquiry, ACL connection, pairing,
 /// SDP/AVDTP setup, and a generated 440 Hz test tone.
@@ -495,10 +510,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let transport = common::Traced::new(bt_hci_linux::Transport::new(dev)?);
     println!("opened HCI device {dev}");
     let mut config = common::stack_config("bt-classic a2dp source");
+    config.sdp = SdpConfig {
+        server: Some(SDP_RECORDS),
+        ..SdpConfig::default()
+    };
     config.security.io_capability = IoCapabilities::NoInputNoOutput;
     config.security.auto_reply_io_capability = true;
     config.security.authentication_requirements = AUTH_REQUIREMENT_BONDING;
     let stack = DefaultStack::new(config);
+    if let Some(error) = stack.sdp_config_error() {
+        eprintln!("SDP record database is invalid: {error:?}");
+    }
 
     let app = A2dpSourceApp::new(target);
     let mut runner = Runner::new(stack, transport, app);

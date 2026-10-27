@@ -604,9 +604,20 @@ BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/zephyr_peer.py" \
   settle on. `PsmPolicy::accept_modes` also defaults to both modes, so a service
   follows the peer without extra configuration. After an `Unacceptable
   Parameters` response the channel retries once in its other accepted mode
-  (`local_cfg_retried`), and a response to a request that was in flight when
-  the channel switched modes is ignored (`cfg_stale_response_expected`). A
-  second rejection closes the channel. Narrow `accept_modes` to enforce a mode.
+  (`local_cfg_retried`). A second rejection closes the channel. Narrow
+  `accept_modes` to enforce a mode.
+- **Mode switch ordering:** when a Configure Request changes the mode, the
+  replacement Configure Request must reach the peer before the Configure
+  Response. The peer may open the channel as soon as it has the response, and
+  a Configure Request on an open channel is a reconfiguration that many peers
+  ignore (BTstack) or reject by closing the channel (Bose sinks). Queue the
+  replacement request before answering; while our own Configure Request is
+  still outstanding, hold the response in `deferred_config_response` and send
+  it only after the replacement request is queued.
+- **Positive ERTM configuration responses:** a successful Configure Response
+  must carry the Retransmission and Flow Control option (capped by the values
+  the peer offered) and the FCS option. A bare `Success` leaves the peer
+  without our receive window and MPS and is not accepted by all peers.
 - **Mode switch precedence:** an ERTM Configure Request upgrades a Basic
   channel in either role, but a Basic request only downgrades a connection this
   side initiated (`ChannelDirection::Outbound`). A responder keeps its
