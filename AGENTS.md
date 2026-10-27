@@ -814,6 +814,12 @@ BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/zephyr_peer.py" \
 - **OBEX connection ID:** the server picks the OBEX `ConnectionId` from its
   L2CAP channel identifier. Include it in every request and response after
   `CONNECT`; clients accept peers that omit it.
+- **OBEX MOPL and L2CAP MTU:** a peer may advertise an OBEX MOPL larger than
+  its L2CAP receive MTU. Android and iOS do this routinely. `ObexSession`
+  clamps `peer_max_packet` to the negotiated MTU and bounds every outgoing
+  packet with `outgoing_max_packet()`; without that check `Stack::l2cap_send`
+  rejects the SDU after the OBEX layer has accepted it, so chunk larger
+  objects to `outgoing_max_packet()`.
 - **HID:** HIDP uses separate L2CAP control (`0x0011`) and interrupt (`0x0013`)
   channels. Keep boot and report protocol paths separate, and treat the report
   descriptor as application data with an optional bounded walker. Both PSMs
@@ -844,11 +850,22 @@ BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/zephyr_peer.py" \
   facade replies `NotReady` instead of overwriting the pending request. A host
   receives the device's DATA response as `InputReport`/`OutputReport`/
   `FeatureReport`.
+- **HID malformed control requests:** a device answers a malformed
+  GET_REPORT/SET_REPORT/GET_PROTOCOL/SET_PROTOCOL/GET_IDLE/SET_IDLE instead of
+  dropping it. A missing report ID in a descriptor that declares one maps to
+  `InvalidReportId`; other parse errors map to `InvalidParameter`, and an
+  unsupported transaction maps to `UnsupportedRequest`. Silent drops leave the
+  host waiting for its response timeout.
 - **HID SDP records:** use `hid_device_record!` with a static descriptor. The
   control PSM lives in `ProtocolDescriptorList`; the interrupt PSM lives in
   `AdditionalProtocolDescriptorList`. The descriptor is encoded as an SDP
   text/octet string with descriptor type `0x22`. Keep the record handle inside
   `HID_HANDLE_RANGE` and the attributes strictly ascending.
+- **HID SDP PSM fallback:** HIDP fixes the control and interrupt PSMs, and the
+  Linux kernel's HIDP transport ignores the record's copies and uses the
+  well-known values. Some devices therefore ship an incomplete record. A
+  missing control PSM defaults to `0x0011`, and a missing or echoed interrupt
+  PSM defaults to `0x0013`; honour a different, explicit interrupt PSM.
 - **HID interop:** BTstack is the only pinned peer with a native HID
   implementation. Its HID device uses Report ID 1 and its host is driven via
   `HID_SUBEVENT_*`. BTstack restores `HID_HOST_CONNECTION_ESTABLISHED` only

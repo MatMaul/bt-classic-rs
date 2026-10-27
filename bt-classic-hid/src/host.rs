@@ -1369,3 +1369,166 @@ impl<
 
 /// A HID host with the default capacities.
 pub type DefaultHidHost = HidHost<4, 256, 256, 8, 8, 4>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sdp::{HIDP_UUID, HUMAN_INTERFACE_DEVICE};
+    use bt_classic_core::{
+        AttributeList, SecurityRequirements,
+        sdp::{
+            ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST, PROTOCOL_DESCRIPTOR_LIST, SERVICE_CLASS_ID_LIST,
+            Value, well_known,
+        },
+    };
+
+    fn push_attribute(buffer: &mut [u8], mut len: usize, id: u16, value: Value<'_>) -> usize {
+        buffer[len] = 0x09;
+        buffer[len + 1..len + 3].copy_from_slice(&id.to_be_bytes());
+        len += 3;
+        len += value.encode(&mut buffer[len..]).unwrap();
+        len
+    }
+
+    fn hid_attributes(buffer: &mut [u8]) -> usize {
+        let class_ids = [Value::Uuid(HUMAN_INTERFACE_DEVICE)];
+        let control_l2cap = [
+            Value::Uuid(well_known::L2CAP),
+            Value::Uint16(CONTROL_CHANNEL_PSM),
+        ];
+        let hidp = [Value::Uuid(HIDP_UUID)];
+        let protocols = [Value::Sequence(&control_l2cap), Value::Sequence(&hidp)];
+        let interrupt_l2cap = [
+            Value::Uuid(well_known::L2CAP),
+            Value::Uint16(INTERRUPT_CHANNEL_PSM),
+        ];
+        let interrupt_protocols = [Value::Sequence(&interrupt_l2cap), Value::Sequence(&hidp)];
+        let additional = [Value::Sequence(&interrupt_protocols)];
+
+        let mut len = push_attribute(
+            buffer,
+            0,
+            SERVICE_CLASS_ID_LIST,
+            Value::Sequence(&class_ids),
+        );
+        len = push_attribute(
+            buffer,
+            len,
+            PROTOCOL_DESCRIPTOR_LIST,
+            Value::Sequence(&protocols),
+        );
+        push_attribute(
+            buffer,
+            len,
+            ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST,
+            Value::Sequence(&additional),
+        )
+    }
+
+    #[test]
+    fn reports_received_before_discovery_are_dropped() {
+        // BTstack's HID device sends its first input report as soon as the
+        // interrupt channel opens, before SDP discovery completes. Parsing it
+        // without the descriptor's report-ID declaration would hand the
+        // application misparsed bytes, so such reports are dropped.
+        let now = Instant::ZERO;
+        let handle = ConnHandle::new(1).unwrap();
+        let control = ChannelId::new(0x40).unwrap();
+        let interrupt = ChannelId::new(0x41).unwrap();
+        let mut host = HidHost::<1, 64, 128, 8, 8, 4>::new(HidHostConfig {
+            security: Some(SecurityRequirements::NONE),
+            ..HidHostConfig::default()
+        })
+        .unwrap();
+
+        host.handle_core_event(
+            now,
+            HidInput::Connected {
+                handle,
+                addr: BdAddr::NULL,
+            },
+        )
+        .unwrap();
+        host.connect(now, handle).unwrap();
+        assert!(matches!(
+            host.poll_action(),
+            Some(L2capAction::SdpConnect { .. })
+        ));
+
+        // A reconnect-initiate device may open both channels before the host
+        // has read its service record.
+        for (cid, psm) in [
+            (control, CONTROL_CHANNEL_PSM),
+            (interrupt, INTERRUPT_CHANNEL_PSM),
+        ] {
+            host.handle_core_event(
+                now,
+                HidInput::L2capChannelOpened {
+                    handle,
+                    cid,
+                    psm,
+                    mtu: 64,
+                    direction: ChannelDirection::Inbound,
+                },
+            )
+            .unwrap();
+        }
+
+        host.handle_core_event(
+            now,
+            HidInput::L2capData {
+                handle,
+                cid: interrupt,
+                data: &[0xa1, 0x04],
+            },
+        )
+        .unwrap();
+        assert!(host.poll_event().is_none());
+        assert_eq!(host.protocol_errors(), 0);
+
+        let mut attributes = [0u8; 256];
+        let len = hid_attributes(&mut attributes);
+        host.handle_core_event(
+            now,
+            HidInput::SdpServiceRecord {
+                handle,
+                record_handle: 1,
+                attributes: AttributeList::new(&attributes[..len]),
+            },
+        )
+        .unwrap();
+        host.handle_core_event(
+            now,
+            HidInput::SdpComplete {
+                handle,
+                total_records: 1,
+            },
+        )
+        .unwrap();
+        assert!(host.is_connected(handle));
+        assert!(matches!(
+            host.poll_event(),
+            Some(HidEvent::Connected { .. })
+        ));
+
+        // Once the record is known, the same report is delivered.
+        host.handle_core_event(
+            now,
+            HidInput::L2capData {
+                handle,
+                cid: interrupt,
+                data: &[0xa1, 0x04],
+            },
+        )
+        .unwrap();
+        match host.poll_event() {
+            Some(HidEvent::InputReport {
+                report_type: ReportType::Input,
+                report_id: 0,
+                data,
+                ..
+            }) => assert_eq!(data, &[0x04]),
+            other => panic!("expected the input report, got {other:?}"),
+        }
+    }
+}

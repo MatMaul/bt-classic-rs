@@ -264,6 +264,10 @@ impl<
     }
 
     /// Returns the peer's maximum OBEX packet length.
+    ///
+    /// A peer can advertise more than its L2CAP receive MTU (Android and iOS
+    /// are known to do this), so this value is clamped to the negotiated MTU
+    /// when the connection is established.
     pub const fn peer_max_packet(&self) -> u16 {
         self.peer_max_packet
     }
@@ -271,6 +275,23 @@ impl<
     /// Returns the negotiated L2CAP MTU.
     pub const fn mtu(&self) -> u16 {
         self.mtu
+    }
+
+    /// Returns the largest OBEX packet this session will generate.
+    ///
+    /// This is the smallest of the outbound packet buffer, the peer's OBEX
+    /// MOPL, and the peer's L2CAP receive MTU. The MTU is enforced separately
+    /// because a peer may advertise an MOPL that its L2CAP channel cannot
+    /// carry.
+    pub fn outgoing_max_packet(&self) -> u16 {
+        let mut limit = PACKET.min(u16::MAX as usize) as u16;
+        if self.peer_max_packet >= 3 {
+            limit = limit.min(self.peer_max_packet);
+        }
+        if self.mtu != 0 {
+            limit = limit.min(self.mtu);
+        }
+        limit
     }
 
     /// Returns whether the OBEX connection is established.
@@ -1138,7 +1159,7 @@ impl<
             }),
             who,
         )?;
-        self.peer_max_packet = params.max_packet;
+        self.peer_max_packet = self.effective_packet_limit(params.max_packet);
         self.state = ObexState::Connected;
         self.session_active = true;
         self.deadline = None;
@@ -1282,7 +1303,9 @@ impl<
             self.connection_id = headers
                 .connection_id
                 .unwrap_or_else(|| u32::from(cid.raw()));
-            self.peer_max_packet = params.map(|params| params.max_packet).unwrap_or(0);
+            self.peer_max_packet = params
+                .map(|params| self.effective_packet_limit(params.max_packet))
+                .unwrap_or(0);
             self.state = ObexState::Connected;
             self.session_active = true;
             if let Some(handle) = self.handle {
@@ -1395,6 +1418,19 @@ impl<
         };
         let capacity = PACKET.min(u16::MAX as usize) as u16;
         self.config.max_packet.min(mtu).min(capacity)
+    }
+
+    /// Bounds a peer's advertised MOPL by the negotiated L2CAP MTU.
+    ///
+    /// Mainstream mobile OBEX stacks advertise a much larger MOPL than their
+    /// L2CAP receive buffer. The OBEX layer must not accept a packet that
+    /// `Stack::l2cap_send` will later reject.
+    fn effective_packet_limit(&self, peer_max_packet: u16) -> u16 {
+        if self.mtu == 0 {
+            peer_max_packet
+        } else {
+            peer_max_packet.min(self.mtu)
+        }
     }
 
     fn send_connect_request(&mut self) -> Result<(), Error> {
@@ -1529,7 +1565,7 @@ impl<
 
     fn queue_packet(&mut self, packet: &[u8]) -> Result<(), Error> {
         let cid = self.cid.ok_or(Error::UnexpectedState)?;
-        if self.peer_max_packet >= 3 && packet.len() > usize::from(self.peer_max_packet) {
+        if packet.len() > usize::from(self.outgoing_max_packet()) {
             return Err(Error::NoResources);
         }
         let message = OutMessage::new(cid, packet)?;
@@ -2022,6 +2058,76 @@ mod tests {
             .respond(Instant::ZERO, ResponseCode::Success, None, None, b"b", true)
             .unwrap();
         assert!(matches!(session.srm, SrmState::Disabled));
+    }
+
+    #[test]
+    fn server_clamps_a_peer_mopl_larger_than_the_l2cap_mtu() {
+        let mut session = server();
+        let handle = ConnHandle::new(1).unwrap();
+        let cid = ChannelId::new(0x40).unwrap();
+        session.handle = Some(handle);
+        session.cid = Some(cid);
+        session.mtu = 64;
+        session.session_active = true;
+        session.state = ObexState::Negotiating;
+
+        // Android and iOS advertise the maximum MOPL regardless of the L2CAP
+        // receive MTU they negotiated.
+        let mut buffer = [0u8; 16];
+        let mut writer = PacketWriter::request(&mut buffer, packet::opcode::CONNECT).unwrap();
+        writer.push(&[VERSION, 0, 0xff, 0xff]).unwrap();
+        let packet = writer.finish().unwrap();
+        session.on_data(cid, packet).unwrap();
+
+        assert_eq!(session.state(), ObexState::Connected);
+        assert_eq!(session.peer_max_packet(), 64);
+        assert_eq!(session.outgoing_max_packet(), 64);
+    }
+
+    #[test]
+    fn outgoing_packets_are_bounded_by_the_peer_l2cap_mtu() {
+        let mut session = server();
+        let handle = ConnHandle::new(1).unwrap();
+        let cid = ChannelId::new(0x40).unwrap();
+        session.handle = Some(handle);
+        session.cid = Some(cid);
+        session.connection_id = 0x40;
+        session.session_active = true;
+        session.state = ObexState::Connected;
+        // Android and iOS advertise an MOPL that exceeds their L2CAP receive
+        // MTU. Sending a packet up to that MOPL would make `l2cap_send`
+        // reject the SDU after the OBEX layer accepted it.
+        session.mtu = 64;
+        session.peer_max_packet = session.effective_packet_limit(u16::MAX);
+        assert_eq!(session.peer_max_packet, 64);
+        assert_eq!(session.outgoing_max_packet(), 64);
+
+        let body = [0u8; 120];
+        assert_eq!(
+            session.respond(
+                Instant::ZERO,
+                ResponseCode::Continue,
+                None,
+                None,
+                &body,
+                false,
+            ),
+            Err(Error::NoResources)
+        );
+        assert!(session.out.is_empty());
+
+        let body = [0u8; 40];
+        session
+            .respond(
+                Instant::ZERO,
+                ResponseCode::Continue,
+                None,
+                None,
+                &body,
+                false,
+            )
+            .unwrap();
+        assert_eq!(session.out.len(), 1);
     }
 
     #[test]

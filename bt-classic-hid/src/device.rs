@@ -674,6 +674,16 @@ impl<const REPORT: usize, const ACTIONS: usize, const EVENTS: usize, const OUT: 
             Err(error) => {
                 self.protocol_errors = self.protocol_errors.saturating_add(1);
                 self.emit(QueuedEvent::Error(error));
+                // A host that sent a malformed control request waits for a
+                // HANDSHAKE. Dropping the request silently makes it wait for
+                // its response timeout; answer with the closest status
+                // instead. Requests only travel on the control channel.
+                if self.control == Some(cid) {
+                    if let Some(status) = malformed_request_status(packet, error) {
+                        let _ =
+                            self.queue_message(ChannelKind::Control, Message::Handshake(status));
+                    }
+                }
                 return Ok(());
             }
         };
@@ -948,3 +958,21 @@ impl<const REPORT: usize, const ACTIONS: usize, const EVENTS: usize, const OUT: 
 
 /// A HID device with the default capacities.
 pub type DefaultHidDevice = HidDevice<256, 8, 8, 4>;
+
+/// Returns the HANDSHAKE a device should send for a malformed request.
+///
+/// A missing report ID in a descriptor that declares report IDs is reported as
+/// `InvalidReportId`; other malformed or invalid requests are
+/// `InvalidParameter`. Transactions that do not expect a response (DATA,
+/// HANDSHAKE, HID_CONTROL) yield `None`.
+fn malformed_request_status(packet: &[u8], error: Error) -> Option<HandshakeStatus> {
+    let transaction = packet.first()? >> 4;
+    if !matches!(transaction, 0x4..=0x9) {
+        return None;
+    }
+    Some(match error {
+        Error::Malformed if matches!(transaction, 0x4 | 0x5) => HandshakeStatus::InvalidReportId,
+        Error::Unsupported => HandshakeStatus::UnsupportedRequest,
+        _ => HandshakeStatus::InvalidParameter,
+    })
+}

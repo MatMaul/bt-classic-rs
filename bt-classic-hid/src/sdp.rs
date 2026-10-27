@@ -279,13 +279,22 @@ pub fn report_descriptor<'a>(attributes: AttributeList<'a>) -> Option<&'a [u8]> 
 }
 
 /// Parses a decoded HID Device attribute list.
+///
+/// HIDP fixes the control and interrupt PSMs (`0x0011` and `0x0013`), and the
+/// Linux kernel's HIDP transport does not read them from SDP at all. Some
+/// devices ship an incomplete record, so a missing (or echoed) PSM falls back
+/// to the well-known value instead of making the device undiscoverable.
 pub fn parse_record(attributes: AttributeList<'_>) -> Result<RecordInfo, Error> {
     if !service_class_ids(attributes).any(|class| class.matches(HUMAN_INTERFACE_DEVICE)) {
         return Err(Error::NotFound);
     }
 
-    let control_psm = l2cap_psm(attributes).ok_or(Error::NotFound)?;
-    let interrupt_psm = interrupt_psm(attributes).ok_or(Error::NotFound)?;
+    let control_psm = l2cap_psm(attributes)
+        .filter(|psm| *psm != 0)
+        .unwrap_or(CONTROL_PSM);
+    let interrupt_psm = interrupt_psm(attributes)
+        .filter(|psm| *psm != 0 && *psm != control_psm)
+        .unwrap_or(INTERRUPT_PSM);
     if control_psm == 0 || interrupt_psm == 0 {
         return Err(Error::NotFound);
     }
@@ -365,7 +374,7 @@ pub(crate) const fn discovery() -> Discovery {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bt_classic_core::sdp::server;
+    use bt_classic_core::sdp::{Value, server};
 
     #[test]
     fn records_are_valid_and_advertise_both_channels() {
@@ -401,5 +410,79 @@ mod tests {
         assert_eq!(INTERRUPT_PSM, 0x0013);
         assert_eq!(HIDP_PROTOCOL, 0x0011);
         assert_eq!(PROFILE_VERSION, 0x0101);
+    }
+
+    fn push_attribute(buffer: &mut [u8], mut len: usize, id: u16, value: Value<'_>) -> usize {
+        // Attribute IDs are encoded as 16-bit unsigned integers.
+        buffer[len] = 0x09;
+        buffer[len + 1..len + 3].copy_from_slice(&id.to_be_bytes());
+        len += 3;
+        len += value.encode(&mut buffer[len..]).unwrap();
+        len
+    }
+
+    fn attributes_with_psms(
+        buffer: &mut [u8],
+        control: Option<u16>,
+        interrupt: Option<u16>,
+    ) -> usize {
+        let class_ids = [Value::Uuid(HUMAN_INTERFACE_DEVICE)];
+        let hidp = [Value::Uuid(HIDP_UUID)];
+        let mut len = push_attribute(
+            buffer,
+            0,
+            SERVICE_CLASS_ID_LIST,
+            Value::Sequence(&class_ids),
+        );
+        if let Some(psm) = control {
+            let l2cap = [Value::Uuid(well_known::L2CAP), Value::Uint16(psm)];
+            let protocols = [Value::Sequence(&l2cap), Value::Sequence(&hidp)];
+            len = push_attribute(
+                buffer,
+                len,
+                PROTOCOL_DESCRIPTOR_LIST,
+                Value::Sequence(&protocols),
+            );
+        }
+        if let Some(psm) = interrupt {
+            let l2cap = [Value::Uuid(well_known::L2CAP), Value::Uint16(psm)];
+            let protocols = [Value::Sequence(&l2cap), Value::Sequence(&hidp)];
+            let additional = [Value::Sequence(&protocols)];
+            len = push_attribute(
+                buffer,
+                len,
+                ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST,
+                Value::Sequence(&additional),
+            );
+        }
+        len
+    }
+
+    #[test]
+    fn missing_psms_fall_back_to_the_well_known_channels() {
+        let mut buffer = [0u8; 256];
+        let len = attributes_with_psms(&mut buffer, None, None);
+        let info = parse_record(AttributeList::new(&buffer[..len])).unwrap();
+        assert_eq!(info.control_psm, CONTROL_PSM);
+        assert_eq!(info.interrupt_psm, INTERRUPT_PSM);
+        assert!(info.usable_for_client());
+    }
+
+    #[test]
+    fn an_echoed_control_psm_is_not_used_as_the_interrupt_channel() {
+        let mut buffer = [0u8; 256];
+        let len = attributes_with_psms(&mut buffer, Some(CONTROL_PSM), Some(CONTROL_PSM));
+        let info = parse_record(AttributeList::new(&buffer[..len])).unwrap();
+        assert_eq!(info.control_psm, CONTROL_PSM);
+        assert_eq!(info.interrupt_psm, INTERRUPT_PSM);
+    }
+
+    #[test]
+    fn a_record_specific_interrupt_psm_is_honoured() {
+        let mut buffer = [0u8; 256];
+        let len = attributes_with_psms(&mut buffer, Some(CONTROL_PSM), Some(0x0015));
+        let info = parse_record(AttributeList::new(&buffer[..len])).unwrap();
+        assert_eq!(info.control_psm, CONTROL_PSM);
+        assert_eq!(info.interrupt_psm, 0x0015);
     }
 }

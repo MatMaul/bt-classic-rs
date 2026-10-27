@@ -667,6 +667,48 @@ fn malformed_and_unsupported_hidp_messages_are_contained() {
 }
 
 #[test]
+fn device_answers_malformed_control_requests_with_a_handshake() {
+    let mut harness = Harness::new(KEYBOARD_RECORD, Protocol::Report, false);
+    harness.start();
+    let host_control = harness.host.channels(harness.handle()).unwrap().control;
+
+    for packet in [
+        // GET_REPORT with the reserved "Other" report type.
+        &[0x40u8][..],
+        // GET_PROTOCOL with a non-zero reserved parameter.
+        &[0x61][..],
+        // SET_IDLE without its idle-rate octet.
+        &[0x90][..],
+    ] {
+        harness.pair.a.l2cap_send(host_control, packet).unwrap();
+        harness.settle();
+        assert!(
+            harness
+                .host_events
+                .contains(&HostApp::Handshake(HandshakeStatus::InvalidParameter)),
+            "no handshake for {packet:02x?}"
+        );
+        harness.host_events.clear();
+    }
+}
+
+#[test]
+fn device_reports_a_missing_report_id() {
+    // The descriptor declares report IDs, so a GET_REPORT without the ID octet
+    // is an invalid report ID rather than a generic malformed request.
+    let mut harness = Harness::new(REPORT_ID_RECORD, Protocol::Report, true);
+    harness.start();
+    let host_control = harness.host.channels(harness.handle()).unwrap().control;
+    harness.pair.a.l2cap_send(host_control, &[0x41]).unwrap();
+    harness.settle();
+    assert!(
+        harness
+            .host_events
+            .contains(&HostApp::Handshake(HandshakeStatus::InvalidReportId))
+    );
+}
+
+#[test]
 fn device_can_initiate_the_connection() {
     let mut harness = Harness::new(KEYBOARD_RECORD, Protocol::Report, false);
     harness.start_from_device();
