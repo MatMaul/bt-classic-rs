@@ -500,15 +500,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::process::exit(2);
     };
     let dev: u16 = dev.parse()?;
-    let target = args.next().and_then(|text| common::parse_addr(&text));
     common::init_trace();
+    let target = args.next().and_then(|text| common::parse_addr(&text));
 
     match target {
         Some(addr) => println!("bt-classic a2dp source: HCI device {dev}, target {addr}"),
         None => println!("bt-classic a2dp source: HCI device {dev}, inquiry"),
     }
 
-    let transport = common::Traced::new(bt_hci_linux::Transport::new(dev)?);
+    let transport = bt_hci_linux::Transport::new(dev)?;
     println!("opened HCI device {dev}");
     let mut config = common::stack_config("bt-classic a2dp source");
     config.sdp = SdpConfig {

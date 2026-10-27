@@ -194,7 +194,7 @@ The examples install a `log` logger when `BT_TRACE` is set. `BT_TRACE=all` (or
 rendered record:
 
 ```sh
-BT_TRACE=avdtp cargo run -p examples-embassy --example a2dp_source --features trace -- /dev/hci0
+BT_TRACE=avdtp cargo run -p examples-embassy --example a2dp_source --features trace -- 0
 BT_TRACE=l2cap cargo test -p bt-classic-tests --test stack_rfcomm --features trace-log -- --nocapture
 ```
 
@@ -296,10 +296,11 @@ cargo build -p bt-classic-embassy --target riscv32imac-unknown-none-elf --no-def
 The `examples-embassy` examples run against a Linux HCI device through
 `bt-hci-linux`: `a2dp_source` starts an inquiry (or connects to a supplied
 peer), pairs and encrypts the link, opens the AVRCP control channel, then
-streams A2DP; `hfp_audio` and `hsp_audio` page a headset, advertise the Audio
-Gateway records, and run an RFCOMM SLC with CVSD audio once the headset opens
-the service connection. They ring once when the SLC is up: the headset answers
-with `ATA` (HFP) or its button (`AT+CKPD`, HSP).
+streams A2DP; `hfp_audio` and `hsp_audio` pair with a headset, advertise the
+Audio Gateway records, stay page-scannable and accept inbound links, and run an
+RFCOMM SLC with CVSD audio once the headset opens the service connection. They
+ring once when the SLC is up: the headset answers with `ATA` (HFP) or its button
+(`AT+CKPD`, HSP).
 The A2DP example uses Just Works SSP and `BT_A2DP_PIN` (default `0000`) for
 legacy pairing. Put the peer in pairing mode; it cannot reuse a BlueZ-stored
 link key. See the example headers for the exact `cargo run` invocations.

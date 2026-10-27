@@ -4,18 +4,20 @@
 //! cargo run -p examples-embassy --example hfp_audio -- 0 AA:BB:CC:DD:EE:FF
 //! ```
 //!
-//! The example pages the headset, advertises the Handsfree Audio Gateway
-//! record, and waits for the headset to open the RFCOMM service-level
-//! connection. If the headset does not connect by itself, press its call button
-//! or power-cycle it while the example runs. Once the SLC is up the example rings
-//! once: answering the call on the headset (or dialling from it) sets up SCO and
-//! exchanges an 8 kHz test tone.
+//! The example pages the headset once to pair, advertises the Handsfree Audio
+//! Gateway record, and waits for the headset to open the RFCOMM service-level
+//! connection. The controller stays page-scannable and accepts inbound ACL
+//! links, so a paired headset that reconnects on its own is served too: after a
+//! link drop the example waits before paging again. If the headset does not
+//! connect, power-cycle it or press its call button while the example runs.
+//! Once the SLC is up the example rings once: answering the call on the headset
+//! (or dialling from it) sets up SCO and exchanges an 8 kHz test tone.
 
 mod common;
 
 use bt_classic_core::{
-    AUTH_REQUIREMENT_BONDING, BdAddr, DefaultStack, Error, Event, Instant, IoCapabilities,
-    PendingActions, PsmPolicy, SecurityManager, ServiceRecord,
+    AUTH_REQUIREMENT_BONDING, BdAddr, ClassOfDevice, DefaultStack, Duration, Error, Event, Instant,
+    IoCapabilities, PendingActions, PsmPolicy, ScanEnable, SecurityManager, ServiceRecord,
 };
 use bt_classic_embassy::{Application, Runner};
 use bt_classic_hfp::{
@@ -27,6 +29,15 @@ use crate::common::{RFCOMM_PSM, print_security_notice, security_manager};
 
 /// The RFCOMM server channel advertised by the Audio Gateway.
 const SERVER_CHANNEL: u8 = 3;
+
+/// The local Class of Device: a smartphone, the device an Audio Gateway
+/// emulates. Headsets use it to classify their peers and to decide whether to
+/// reconnect for phone audio.
+const AG_CLASS_OF_DEVICE: ClassOfDevice = ClassOfDevice::new(0x5a020c);
+
+/// How long to stay passive after a link drop. Paired headsets reconnect on
+/// their own; paging them immediately can leave them idle on our link instead.
+const RECONNECT_DELAY: Duration = Duration::from_secs(10);
 
 /// The Audio Gateway feature mask advertised in SDP.
 ///
@@ -53,6 +64,9 @@ pub struct HfpAudioGatewayApp {
     psm_registered: bool,
     listening: bool,
     acl_requested: bool,
+    /// Earliest instant at which to page the headset again after a link drop
+    /// or a failed page, so the headset gets a chance to connect first.
+    reconnect_at: Option<Instant>,
     security: SecurityManager,
     audio: bool,
     phase: f32,
@@ -72,6 +86,7 @@ impl HfpAudioGatewayApp {
             psm_registered: false,
             listening: false,
             acl_requested: false,
+            reconnect_at: None,
             security: security_manager("BT_HFP_PIN"),
             audio: false,
             phase: 0.0,
@@ -113,16 +128,29 @@ impl Application for HfpAudioGatewayApp {
         match &event {
             Event::Ready { .. } => self.ready = true,
             Event::Connected { handle, addr, .. } => {
-                println!("connected to {addr}");
+                println!(
+                    "connected to {addr}; waiting for the headset to open the \
+                     RFCOMM SLC (power-cycle it or press its call button if it \
+                     does not)"
+                );
                 // The headset may be the one that paged us; either way there is
                 // no reason to page it again until the link drops.
                 self.acl_requested = true;
+                self.reconnect_at = None;
                 self.security.on_connected(*handle);
+            }
+            Event::ConnectionFailed { addr, status } => {
+                println!("connect to {addr} failed: {status}");
+                self.acl_requested = false;
+                self.reconnect_at = Some(now.wrapping_add(RECONNECT_DELAY));
             }
             Event::Disconnected { addr, .. } => {
                 println!("disconnected from {addr}");
                 self.audio = false;
                 self.acl_requested = false;
+                // Let a paired headset reconnect to us instead of immediately
+                // paging it into a link it may not use.
+                self.reconnect_at = Some(now.wrapping_add(RECONNECT_DELAY));
                 self.security.reset();
             }
             _ => {}
@@ -140,7 +168,7 @@ impl Application for HfpAudioGatewayApp {
     }
 
     fn next_deadline(&self) -> Option<Instant> {
-        self.hfp.next_deadline()
+        common::earlier_deadline(self.hfp.next_deadline(), self.reconnect_at)
     }
 
     fn handle_timeout(&mut self, now: Instant) {
@@ -167,14 +195,19 @@ impl Application for HfpAudioGatewayApp {
                 println!("HFP listen failed: {error:?}");
             }
         }
-        if self.ready && !self.acl_requested {
+        let reconnect_due = self
+            .reconnect_at
+            .is_none_or(|deadline| Instant::reached(now, deadline));
+        if self.ready && !self.acl_requested && reconnect_due {
             self.acl_requested = true;
+            self.reconnect_at = None;
             match stack.connect(now, self.target) {
                 // An inbound link or a page already in flight is not a failure.
                 Ok(()) | Err(Error::WouldBlock) => {}
                 Err(error) => {
                     println!("connect to {} failed: {error:?}", self.target);
                     self.acl_requested = false;
+                    self.reconnect_at = Some(now.wrapping_add(RECONNECT_DELAY));
                 }
             }
         }
@@ -269,6 +302,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     config.security.auto_reply_io_capability = true;
     config.security.authentication_requirements = AUTH_REQUIREMENT_BONDING;
     config.sdp.server = Some(AG_DATABASE);
+    // An Audio Gateway is the server side of HFP: a paired headset opens the
+    // ACL link and the RFCOMM SLC itself. Stay connectable and auto-accept, or
+    // the headset's connection attempt is dropped and nothing ever happens.
+    config.scan_enable = ScanEnable::Page;
+    config.auto_accept_connections = true;
+    config.accept_incoming_sco = true;
+    config.class_of_device = AG_CLASS_OF_DEVICE;
     let stack = DefaultStack::new(config);
 
     let app = HfpAudioGatewayApp::new(target);

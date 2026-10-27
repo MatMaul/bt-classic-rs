@@ -369,10 +369,8 @@ dependencies = [
  "bt-classic-core",
  "bt-classic-embassy",
  "bt-classic-hfp",
- "bt-hci",
  "bt-hci-linux",
  "embassy-time",
- "embedded-io",
  "log",
  "tokio",
 ]

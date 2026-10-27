@@ -321,10 +321,10 @@ Profiles:
 - `examples-embassy/examples/` — `a2dp_source` (pairing + A2DP streaming),
   `hfp_audio`, and `hsp_audio` (HFP/HSP Audio Gateways for a real headset) over
   `bt-hci-linux`, with shared application glue in `examples/common/`.
-- `examples-embassy/examples/common/mod.rs` — shared example setup: transport
-  tracing, address and stack helpers, the legacy PIN from the environment, and
-  security-notice logging. The security state machine itself lives in
-  `bt-classic-core::security`.
+- `examples-embassy/examples/common/mod.rs` — shared example setup: the
+  `BT_TRACE` logger, address and stack helpers, the legacy PIN from the
+  environment, and security-notice logging. The security state machine itself
+  lives in `bt-classic-core::security`.
 - `examples-embassy/examples/{a2dp_source,hfp_audio,hsp_audio}.rs` — the
   application logic: core-event forwarding, profile action application, and
   audio generation.
@@ -665,6 +665,20 @@ BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/zephyr_peer.py" \
   `HfpAudioGateway::listen`/`HspAudioGateway::listen` in the first post-`Ready`
   service pass, before the ACL link arrives, or the headset's RFCOMM request can
   be rejected because no server channel is registered yet.
+- **Example Audio Gateway link setup:** the `StackConfig` defaults leave the
+  controller non-connectable (`scan_enable: ScanEnable::None`), reject inbound
+  ACL requests (`auto_accept_connections: false`), and advertise the
+  miscellaneous Class of Device `0x000000`. A real headset is the client in
+  HFP/HSP: it opens the ACL link and the RFCOMM SLC on its own, and it uses the
+  peer Class of Device to decide whether to reconnect for phone audio. The HFP
+  and HSP examples therefore set `ScanEnable::Page`,
+  `auto_accept_connections = true`, `accept_incoming_sco = true`, and a
+  smartphone Class of Device (`0x5a020c`). They page the headset once (to pair
+  it) but stay passive for a grace period after a link drop so the headset can
+  reconnect itself; paging immediately otherwise leaves the headset idle on a
+  link it never opens the SLC over. The logs to expect on a successful run are
+  `hci rx acl` records for the headset's SDP query and RFCOMM connection, then
+  `SLC established`.
 - **AVCTP header:** the first octet packs the transaction label in bits
   7..4, the packet type in bits 3..2, the command/response bit in bit 1, and
   the invalid-profile-identifier bit in bit 0. Single packets carry the profile

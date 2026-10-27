@@ -9,8 +9,6 @@
 
 use bt_classic_core::{BdAddr, Instant, PinCode, SecurityManager, SecurityNotice, StackConfig};
 
-use bt_hci::transport::{PacketToController, PacketToHost, Transport as HciTransport};
-
 /// The RFCOMM PSM used by the HFP and HSP examples.
 pub const RFCOMM_PSM: u16 = 0x0003;
 
@@ -39,50 +37,6 @@ pub fn stack_config(name: &str) -> StackConfig {
     StackConfig {
         local_name: name.try_into().unwrap_or_default(),
         ..StackConfig::default()
-    }
-}
-
-/// An HCI transport wrapper that logs packets when `BT_TRACE` is set.
-///
-/// The raw bytes make controller problems visible: a command that is written
-/// with no matching inbound packet means the adapter is not answering. Packet
-/// contents below HCI come from the library crates' `trace` feature; see
-/// [`init_trace`].
-pub struct Traced<T> {
-    inner: T,
-    enabled: bool,
-}
-
-impl<T> Traced<T> {
-    /// Wraps `inner` and logs traffic when `BT_TRACE` is set.
-    pub fn new(inner: T) -> Self {
-        Self {
-            inner,
-            enabled: std::env::var_os("BT_TRACE").is_some(),
-        }
-    }
-}
-
-impl<T: embedded_io::ErrorType> embedded_io::ErrorType for Traced<T> {
-    type Error = T::Error;
-}
-
-impl<T: HciTransport> HciTransport for Traced<T> {
-    async fn read<'a, P: PacketToHost<'a>>(&self, rx: &'a mut [u8]) -> Result<P, Self::Error> {
-        let packet = self.inner.read::<P>(rx).await?;
-        if self.enabled {
-            eprintln!("hci rx packet");
-        }
-        Ok(packet)
-    }
-
-    async fn write<P: PacketToController>(&self, tx: &P) -> Result<(), Self::Error> {
-        if self.enabled {
-            let mut bytes = Vec::new();
-            let _ = tx.write_hci(&mut bytes);
-            eprintln!("hci tx {:?}: {bytes:02x?}", P::KIND);
-        }
-        self.inner.write(tx).await
     }
 }
 

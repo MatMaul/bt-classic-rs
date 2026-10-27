@@ -12,9 +12,7 @@ bt-classic-avrcp = { path = "../bt-classic-avrcp" }
 bt-classic-core = { path = "../bt-classic-core" }
 bt-classic-embassy = { path = "../bt-classic-embassy" }
 bt-classic-hfp = { path = "../bt-classic-hfp" }
-bt-hci = "0.11"
 bt-hci-linux = "0.2"
-embedded-io = "0.7"
 # The runner samples `embassy-time`; the std driver supplies the host clock and
 # timer queue for these applications.
 embassy-time = { version = "0.5", features = ["std", "generic-queue-8"] }
