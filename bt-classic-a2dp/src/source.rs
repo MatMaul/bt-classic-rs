@@ -443,6 +443,15 @@ impl<const PCM_SAMPLES: usize, const MEDIA_LEN: usize> A2dpSource<PCM_SAMPLES, M
         self.marker = false;
         self.next_packet = Some(self.advance_deadline(frames, samples_per_frame, sample_rate));
 
+        bt_classic_core::trace_record!("rtp tx", "media", |line| {
+            line.u16("seq", header.sequence);
+            line.u32("ts", header.timestamp);
+            line.u32("ssrc", header.ssrc);
+            line.u8("pt", header.payload_type);
+            line.u8("frames", frames as u8);
+            line.u32("len", offset as u32);
+        });
+
         Some(MediaTx {
             cid,
             data: &self.media[..offset],

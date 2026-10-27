@@ -235,6 +235,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::process::exit(2);
     };
     let dev: u16 = dev.parse()?;
+    common::init_trace();
 
     let transport = bt_hci_linux::Transport::new(dev)?;
     let mut config = common::stack_config("bt-classic hsp ag");

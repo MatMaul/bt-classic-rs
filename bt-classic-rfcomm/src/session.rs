@@ -1183,6 +1183,7 @@ impl<
         if self.cid != Some(cid) {
             return Ok(());
         }
+        bt_classic_core::trace_packet!("rfcomm rx", data);
         self.pump_rx();
         if self.rx_backlog.push_slice(data).is_err() {
             self.rx_dropped = self.rx_dropped.saturating_add(1);
@@ -1833,6 +1834,7 @@ impl<
     }
 
     fn queue_send(&mut self, cid: ChannelId, data: &[u8]) -> Result<(), Error> {
+        bt_classic_core::trace_packet!("rfcomm tx", data);
         if self.actions.is_full() {
             return Err(Error::WouldBlock);
         }
@@ -1958,6 +1960,7 @@ impl<
                 Ok(parsed) => parsed,
                 Err(error) => {
                     self.protocol_errors = self.protocol_errors.saturating_add(1);
+                    bt_classic_core::trace_err!("rfcomm rx", "frame rejected", &buffer[..total]);
                     self.rx_backlog.clear();
                     self.emit(EventMeta::Error(Error::Frame(error)));
                     break;

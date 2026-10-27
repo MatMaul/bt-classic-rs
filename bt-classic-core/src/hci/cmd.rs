@@ -323,6 +323,20 @@ pub enum Command {
 }
 
 impl Command {
+    /// Returns whether the command parameters carry secret material.
+    ///
+    /// Tracing redacts the parameters of these commands instead of logging the
+    /// link key, PIN, passkey, or OOB data they carry.
+    pub const fn carries_secret(&self) -> bool {
+        matches!(
+            self,
+            Self::LinkKeyRequestReply { .. }
+                | Self::PinCodeRequestReply { .. }
+                | Self::UserPasskeyRequestReply { .. }
+                | Self::RemoteOobDataRequestReply { .. }
+        )
+    }
+
     /// Returns the 16-bit HCI opcode.
     pub const fn opcode(&self) -> u16 {
         match self {

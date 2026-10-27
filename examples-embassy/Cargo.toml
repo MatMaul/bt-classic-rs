@@ -18,7 +18,19 @@ embedded-io = "0.7"
 # The runner samples `embassy-time`; the std driver supplies the host clock and
 # timer queue for these applications.
 embassy-time = { version = "0.5", features = ["std", "generic-queue-8"] }
+log = "0.4"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+
+[features]
+default = []
+# Render the library crates' packet traces through `log`. Run with
+# `BT_TRACE=<layer>` (or `BT_TRACE=all`) to see them; see `common::init_trace`.
+trace = [
+    "bt-classic-a2dp/trace-log",
+    "bt-classic-avrcp/trace-log",
+    "bt-classic-core/trace-log",
+    "bt-classic-hfp/trace-log",
+]
 
 [lints.rust]
 unsafe_code = "deny"

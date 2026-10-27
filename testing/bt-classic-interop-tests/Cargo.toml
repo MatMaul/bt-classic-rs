@@ -18,3 +18,17 @@ bt-classic-tests = { path = "../bt-classic-tests" }
 
 [lints.rust]
 unsafe_code = "deny"
+
+[features]
+default = []
+# Enable the library crates' packet traces; filter them with `BT_TRACE=<layer>`.
+trace-log = [
+    "bt-classic-tests/trace-log",
+    "bt-classic-core/trace-log",
+    "bt-classic-a2dp/trace-log",
+    "bt-classic-rfcomm/trace-log",
+    "bt-classic-hfp/trace-log",
+    "bt-classic-avrcp/trace-log",
+    "bt-classic-obex/trace-log",
+    "bt-classic-hid/trace-log",
+]

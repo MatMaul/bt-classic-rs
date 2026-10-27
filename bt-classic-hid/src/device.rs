@@ -668,6 +668,10 @@ impl<const REPORT: usize, const ACTIONS: usize, const EVENTS: usize, const OUT: 
         if self.control != Some(cid) && self.interrupt != Some(cid) {
             return Ok(());
         }
+        bt_classic_core::trace_record!("hidp rx", "packet", |line| {
+            line.u16("cid", cid.raw());
+            line.hex(packet);
+        });
         let report_ids = self.report_ids_active();
         let message = match hidp::parse(packet, report_ids) {
             Ok(message) => message,

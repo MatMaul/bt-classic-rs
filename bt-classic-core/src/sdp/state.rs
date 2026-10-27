@@ -511,6 +511,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         data: &[u8],
         now: Instant,
     ) -> Vec<ClientEvent, SDP_EFFECTS> {
+        trace_call!(l2cap("sdp rx", cid.raw(), data));
         let mut effects = Vec::new();
         let timeout = self.config.response_timeout;
         let Some(index) = self.client_index(handle) else {
@@ -605,6 +606,11 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 }
             }
             Err(error) => {
+                trace_call!(malformed(
+                    "sdp",
+                    "client response rejected",
+                    client.response.as_slice(),
+                ));
                 client.state = ClientState::Idle;
                 client.request = None;
                 client.deadline = None;
@@ -625,9 +631,11 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         if self.config_error.is_some() {
             return None;
         }
+        trace_call!(l2cap("sdp rx", cid.raw(), data));
         let length =
             self.server
                 .handle_pdu(handle, cid, data, records, remote_mtu, &mut self.tx_scratch);
+        trace_call!(l2cap("sdp tx", cid.raw(), &self.tx_scratch[..length]));
         self.tx_len = length;
         Some(length)
     }

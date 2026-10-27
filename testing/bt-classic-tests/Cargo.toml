@@ -13,11 +13,27 @@ bt-classic-hfp = { path = "../../bt-classic-hfp" }
 bt-classic-avrcp = { path = "../../bt-classic-avrcp" }
 bt-classic-hid = { path = "../../bt-classic-hid" }
 bt-classic-sbc = { path = "../../bt-classic-sbc" }
+log = { version = "0.4", optional = true }
 
 [dev-dependencies]
 bt-classic-obex = { path = "../../bt-classic-obex" }
 bt-classic-test-vectors = { path = "../bt-classic-test-vectors" }
 heapless = "0.9"
+
+[features]
+default = []
+# Enable the library crates' packet traces and the `log` logger in
+# `crate::trace`. Filter them with `BT_TRACE=<layer>`.
+trace-log = [
+    "dep:log",
+    "bt-classic-core/trace-log",
+    "bt-classic-a2dp/trace-log",
+    "bt-classic-rfcomm/trace-log",
+    "bt-classic-hfp/trace-log",
+    "bt-classic-avrcp/trace-log",
+    "bt-classic-hid/trace-log",
+    "bt-classic-obex/trace-log",
+]
 
 [lints.rust]
 unsafe_code = "deny"

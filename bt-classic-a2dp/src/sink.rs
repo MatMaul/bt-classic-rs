@@ -769,6 +769,7 @@ impl<const PCM_SAMPLES: usize> A2dpSink<PCM_SAMPLES> {
         let packet = match rtp::Packet::parse(data) {
             Ok(packet) => packet,
             Err(_) => {
+                bt_classic_core::trace_err!("rtp rx", "malformed", data);
                 self.stats.malformed = self.stats.malformed.saturating_add(1);
                 return;
             }
@@ -784,6 +785,15 @@ impl<const PCM_SAMPLES: usize> A2dpSink<PCM_SAMPLES> {
                 return;
             }
         };
+
+        bt_classic_core::trace_record!("rtp rx", "media", |line| {
+            line.u16("seq", packet.header.sequence);
+            line.u32("ts", packet.header.timestamp);
+            line.u32("ssrc", packet.header.ssrc);
+            line.u8("pt", packet.header.payload_type);
+            line.u8("frames", payload.frame_count);
+            line.u32("len", data.len() as u32);
+        });
 
         if let Some(ssrc) = self.ssrc {
             if ssrc != packet.header.ssrc {

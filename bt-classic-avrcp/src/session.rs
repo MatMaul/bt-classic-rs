@@ -136,7 +136,19 @@ impl<const OUT: usize> Channel<OUT> {
 
     /// Feeds one SDU to the reassembler.
     fn push(&mut self, data: &[u8]) -> Result<bool, AvctpError> {
-        let frame = avctp::Frame::decode(data)?;
+        if let Some(_cid) = self.cid {
+            bt_classic_core::trace_record!("avctp rx", "packet", |line| {
+                line.u16("cid", _cid.raw());
+                line.hex(data);
+            });
+        }
+        let frame = match avctp::Frame::decode(data) {
+            Ok(frame) => frame,
+            Err(error) => {
+                bt_classic_core::trace_err!("avctp", "malformed packet", data);
+                return Err(error);
+            }
+        };
         if frame.header.packet_type.is_first() && frame.header.profile_id != PROFILE_ID {
             return Err(AvctpError::ProfileMismatch);
         }
@@ -170,6 +182,10 @@ impl<const OUT: usize> Channel<OUT> {
         }
 
         self.frame_returned = true;
+        bt_classic_core::trace_record!("avctp tx", "packet", |line| {
+            line.u16("cid", cid.raw());
+            line.hex(&self.frame[..self.frame_len]);
+        });
         Some((cid, &self.frame[..self.frame_len]))
     }
 }

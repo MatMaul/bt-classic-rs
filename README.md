@@ -158,10 +158,45 @@ dependency on any transport crate, async runtime, or HCI library.
 - `default = []`
 - `defmt` — derive `defmt::Format` for logging-friendly value types. Secret
   material (`LinkKey`, `PinCode`) is redacted.
+- `trace` — compile in packet-level records (see [Tracing](#tracing)). Pair it
+  with `trace-log` for host output or with `defmt` for firmware.
+- `trace-log` — render trace records through the `log` crate; implies `trace`.
 - `std` — reserved for host-side test/tooling conveniences. The protocol code
   never requires it.
 
 The core builds for targets without `std` and denies `unsafe_code`.
+
+## Tracing
+
+Packet-level diagnostics are opt-in and compile-time gated, so a release build
+without them contains no trace code at all. Enable `trace` on the crates you
+want to instrument, then pick a backend:
+
+- `trace-log` — render records through the `log` crate (hosts, tests, and the
+  embassy examples).
+- `defmt` together with `trace` — render through `defmt`; the binary must also
+  install a global defmt logger. When both backends are enabled, `log` wins.
+
+Each record is a single bounded line with the layer, decoded fields, and packet
+contents as hex:
+
+```text
+l2cap tx signaling cid=0x0001 0201040001104000
+hfp at tx 0d0a4f4b0d0a
+```
+
+Secrets are redacted at the call sites: an HCI event carrying a link key or
+passkey, or an HCI command replying with a link key, PIN, passkey, or OOB data,
+logs `<redacted>` instead of its parameters.
+
+The examples install a `log` logger when `BT_TRACE` is set. `BT_TRACE=all` (or
+`BT_TRACE=1`) enables every layer; any other value is a prefix filter on the
+rendered record:
+
+```sh
+BT_TRACE=avdtp cargo run -p examples-embassy --example a2dp_source --features trace -- /dev/hci0
+BT_TRACE=l2cap cargo test -p bt-classic-tests --test stack_rfcomm --features trace-log -- --nocapture
+```
 
 ## Status
 

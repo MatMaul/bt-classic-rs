@@ -1209,6 +1209,7 @@ impl Session {
             (len, end, true, false)
         };
 
+        bt_classic_core::trace_packet!("avdtp tx", &packet[..len]);
         self.queue_send(cid, &packet[..len])?;
         if let Some(message) = self.tx_queue.front_mut() {
             message.offset = new_offset;
@@ -1396,6 +1397,14 @@ impl Session {
                 return Ok(());
             }
         };
+
+        bt_classic_core::trace_record!("avdtp rx", "signal", |line| {
+            line.u8("label", packet.transaction);
+            line.u8("packet", packet.packet_type.as_raw());
+            line.u8("message", packet.message_type.as_raw());
+            line.u8("signal", packet.signal.map_or(0, SignalId::as_raw));
+            line.hex(data);
+        });
 
         match packet.packet_type {
             PacketType::Single => self.process_message(

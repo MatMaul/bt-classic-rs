@@ -20,6 +20,7 @@ pub fn initialized_with(
     config: StackConfig,
     now: Instant,
 ) -> DefaultStack {
+    bt_classic_tests::trace::init();
     let mut stack = DefaultStack::new(config);
     stack.init(now);
     controller.run_until_ready(&mut stack, now).unwrap();

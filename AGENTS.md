@@ -200,6 +200,12 @@ Implemented:
   and idle changes, report IDs, malformed messages, security gating, and
   teardown. Live HID interop covers both roles against BTstack, the only peer
   with a native HID implementation.
+- Opt-in packet tracing: `bt-classic-core::trace` renders bounded single-line
+  records and provides the `trace_packet!`/`trace_record!`/`trace_warn!`/
+  `trace_err!` macros. The core and every profile compile packet-content records
+  behind `trace`, with `trace-log` (host `log`) or `defmt` as the backend. The
+  examples and both test harnesses install a `log` logger gated by `BT_TRACE`,
+  and HCI records redact link keys, PINs, passkeys, and OOB data.
 
 Not implemented yet:
 
@@ -233,6 +239,12 @@ Core:
   connects/sends/disconnects, SCO sends, and SDP connects/disconnects.
 - `bt-classic-core/src/sdp/` — elements, PDUs, server, client, UUIDs, the
   `sdp_records!` database composition macro, and record-handle ranges.
+- `bt-classic-core/src/trace.rs` — the opt-in `trace` feature: the bounded
+  [`Line`] renderer, the `trace_packet!`/`trace_record!`/`trace_warn!`/
+  `trace_err!` macros, `event_name`, the HCI record helpers, and the secret
+  redaction used by the HCI call sites.
+- `bt-classic-core/src/trace_noop.rs` — the same macro names expanding to
+  nothing when `trace` is off, so library call sites stay unconditional.
 
 Profiles:
 
@@ -414,6 +426,7 @@ cargo test -p bt-classic-obex
 cargo test -p bt-classic-tests --test stack_obex
 cargo test -p bt-classic-hid
 cargo test -p bt-classic-tests --test stack_hid
+BT_TRACE=all cargo test -p bt-classic-tests --features trace-log --test stack_rfcomm -- --nocapture
 cargo test -p bt-classic-embassy
 cargo build -p examples-embassy --examples
 cargo build -p bt-classic-core --target riscv32imac-unknown-none-elf --no-default-features
@@ -881,7 +894,7 @@ BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/zephyr_peer.py" \
   well-known values. Some devices therefore ship an incomplete record. A
   missing control PSM defaults to `0x0011`, and a missing or echoed interrupt
   PSM defaults to `0x0013`; honour a different, explicit interrupt PSM.
-- **HID interop:** BTstack is the only pinned peer with a native HID
+- HID interop: BTstack is the only pinned peer with a native HID
   implementation. Its HID device uses Report ID 1 and its host is driven via
   `HID_SUBEVENT_*`. BTstack restores `HID_HOST_CONNECTION_ESTABLISHED` only
   after the SET_REPORT_RESPONSE callback returns, so issue the follow-up
@@ -893,6 +906,31 @@ BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/zephyr_peer.py" \
   AVCTP peers search for the AVCTP protocol UUID, which lives in the protocol
   descriptor lists; matching only class IDs makes their AVRCP discovery fail
   with `SDP_SERVICE_NOT_FOUND` (`0x82`).
+- **Tracing is compile-time gated:** the `trace_packet!`/`trace_record!`/
+  `trace_warn!`/`trace_err!` macros are always defined, but without the `trace`
+  feature they expand to an empty block, so call sites stay unconditional and a
+  build without it contains no trace code (arguments are not evaluated). Two
+  cfg-selected definitions provide that: `#[cfg]` inside a single
+  `macro_rules!` body would be resolved against the *calling* crate. The stack's
+  own helper calls go through the internal `trace_call!` macro, which is
+  cfg-selected the same way (with the `#[cfg]` resolved in `bt-classic-core`), so
+  they are unconditional too.
+  A backend is separate: `trace-log` renders through `log`, `defmt` through
+  defmt, and `log` wins when both are on (which is what `--all-features` does).
+  `trace` with no backend builds each `Line` and drops it, so always pair it
+  with a backend. `/README.md` documents the host commands.
+- **Trace secrets:** never render HCI parameters directly. The stack logs
+  through `trace::hci_event`/`trace::hci_command`, which consult
+  `hci::event::carries_secret` and `Command::carries_secret` and print
+  `<redacted>` for link keys, PINs, passkeys, and OOB data. A new secret-carrying
+  command or event needs a matching entry in those predicates.
+- **Trace record size:** `trace::Line` is a fixed `LINE_LEN` buffer; hex dumps are
+  truncated at a byte boundary and end with `..`. SCO records log the packet
+  length and status rather than PCM samples.
+- **Tracing tests:** host trace output needs the harness feature, not just the
+  environment variable: `BT_TRACE=<layer> cargo test -p bt-classic-tests
+  --features trace-log ...` and
+  `cargo test -p bt-classic-interop-tests --features trace-log ...`.
 - **SDP truncated attribute lists:** some servers cap a response at their own
   L2CAP MTU and cut the attribute list mid-element, leaving the enclosing
   SEQUENCE lengths pointing past the included bytes (CSR-based Bose headsets do

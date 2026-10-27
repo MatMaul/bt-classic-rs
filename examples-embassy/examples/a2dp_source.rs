@@ -501,6 +501,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let dev: u16 = dev.parse()?;
     let target = args.next().and_then(|text| common::parse_addr(&text));
+    common::init_trace();
 
     match target {
         Some(addr) => println!("bt-classic a2dp source: HCI device {dev}, target {addr}"),

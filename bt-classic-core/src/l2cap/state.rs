@@ -1266,6 +1266,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             }
             RxTarget::Channel(index) => {
                 if let Some(channel) = self.channels[index].as_mut() {
+                    trace_call!(l2cap("l2cap rx data", channel.local_cid, &channel.rx_buf));
                     if channel.state == ChannelState::Open && !channel.rx_ready {
                         channel.rx_ready = true;
                         emit(
@@ -1301,6 +1302,15 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                     }
                 }
                 if let Some(cid) = cid {
+                    if result.data {
+                        if let Some(_channel) = self.channels[index].as_ref() {
+                            trace_call!(l2cap(
+                                "l2cap rx data",
+                                _channel.local_cid,
+                                &_channel.rx_buf
+                            ));
+                        }
+                    }
                     if result.data {
                         emit(&mut effects, L2capEvent::Data { handle, cid });
                     }
@@ -1708,6 +1718,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
 
         let identifier = conn.allocate_identifier();
         let pdu = signal::encode(command, identifier, data)?;
+        trace_call!(l2cap("l2cap tx signaling", SIGNALING_CID, &pdu));
         conn.signal_tx
             .push_back(SignalPdu {
                 data: pdu,
@@ -1729,6 +1740,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             .as_mut()
             .ok_or(Error::NotFound)?;
         let pdu = signal::encode(command, identifier, data)?;
+        trace_call!(l2cap("l2cap tx signaling", SIGNALING_CID, &pdu));
         conn.signal_tx
             .push_back(SignalPdu {
                 data: pdu,
@@ -2046,6 +2058,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         now: Instant,
         effects: &mut Effects,
     ) -> Result<(), Error> {
+        trace_call!(l2cap("l2cap rx signaling", SIGNALING_CID, pdu));
         for command in CommandIter::new(pdu) {
             self.handle_command(conn_index, command?, now, effects)?;
         }

@@ -11,6 +11,7 @@ categories = ["embedded", "network-programming", "no-std"]
 [dependencies]
 heapless = "0.9"
 defmt = { version = "1", optional = true }
+log = { version = "0.4", optional = true }
 
 [dev-dependencies]
 bt-classic-test-vectors = { path = "../testing/bt-classic-test-vectors" }
@@ -19,6 +20,11 @@ bt-classic-test-vectors = { path = "../testing/bt-classic-test-vectors" }
 default = []
 defmt = ["dep:defmt"]
 std = []
+# Compile in packet-level trace records. A backend selects where they go:
+# `defmt` renders through `defmt`, `trace-log` through the `log` crate. With
+# neither backend, the records are compiled but discarded by `trace::emit`.
+trace = []
+trace-log = ["trace", "dep:log"]
 
 [lints.rust]
 unsafe_code = "deny"

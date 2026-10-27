@@ -8,3 +8,4 @@
 //! adapter code so the two suites cannot drift.
 
 pub mod support;
+pub mod trace;

@@ -1046,8 +1046,12 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
     }
 
     fn handle_at_bytes(&mut self, bytes: &[u8]) {
+        bt_classic_core::trace_packet!("hfp at rx", bytes);
         for &byte in bytes {
             if let Some(command) = self.at.push(byte) {
+                if matches!(command, AtCommand::Invalid) {
+                    bt_classic_core::trace_err!("hfp at rx", "invalid line", bytes);
+                }
                 self.handle_at_command(command);
             }
         }
@@ -1737,6 +1741,7 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
                 }
             };
             let len = end.min(slice.len());
+            bt_classic_core::trace_packet!("hfp at tx", &slice[..len]);
             match self.rfcomm.send(dlci, &slice[..len]) {
                 Ok(()) => self.at_tx.remove_prefix(len),
                 Err(_) => break,

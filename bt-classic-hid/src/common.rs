@@ -42,6 +42,10 @@ impl<const N: usize> OutMessage<N> {
         if data.len() > N || data.len() > u16::MAX as usize {
             return Err(Error::NoResources);
         }
+        bt_classic_core::trace_record!("hidp tx", "packet", |line| {
+            line.u16("cid", cid.raw());
+            line.hex(data);
+        });
         let mut message = Self {
             cid,
             len: data.len() as u16,

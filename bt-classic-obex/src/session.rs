@@ -762,6 +762,10 @@ impl<
         if let Some(message) = self.out.pop_front() {
             self.current_out = Some(message);
             let message = self.current_out.as_ref()?;
+            bt_classic_core::trace_record!("obex tx", "packet", |line| {
+                line.u16("cid", message.cid.raw());
+                line.hex(message.as_slice());
+            });
             return Some(L2capAction::Send {
                 cid: message.cid,
                 data: message.as_slice(),
@@ -1060,9 +1064,14 @@ impl<
         if self.cid != Some(cid) {
             return Ok(());
         }
+        bt_classic_core::trace_record!("obex rx", "packet", |line| {
+            line.u16("cid", cid.raw());
+            line.hex(data);
+        });
         let message = match Message::parse(data) {
             Ok(message) => message,
             Err(error) => {
+                bt_classic_core::trace_err!("obex", "malformed packet", data);
                 self.protocol_errors = self.protocol_errors.saturating_add(1);
                 self.emit(QueuedEvent::Error(error));
                 return Ok(());

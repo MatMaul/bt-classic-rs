@@ -255,6 +255,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::process::exit(2);
     };
     let dev: u16 = dev.parse()?;
+    common::init_trace();
 
     // The SDP record must advertise the same feature mask and version the AT
     // engine uses, or the headset sees a gateway that does not match `AT+BRSF`.

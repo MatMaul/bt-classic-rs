@@ -363,6 +363,7 @@ impl<
     /// state unchanged. Unknown event codes are ignored.
     pub fn handle_hci_event(&mut self, now: Instant, code: u8, params: &[u8]) -> Result<(), Error> {
         self.now = now;
+        trace_call!(hci_event(code, params));
         let Some(hci_event) = event::parse(code, params)? else {
             return Ok(());
         };
@@ -663,6 +664,7 @@ impl<
         if data.len() > ACL_MTU {
             return Err(Error::BufferTooSmall);
         }
+        trace_call!(acl("hci rx acl", handle, pb, data));
         let effects = self.l2cap.receive(handle, pb, data, now)?;
         self.push_l2cap_effects(effects);
         Ok(())
@@ -682,6 +684,7 @@ impl<
         data: &[u8],
     ) -> Result<(), Error> {
         self.now = now;
+        trace_call!(sco("hci rx sco", handle, Some(packet_status), data.len()));
         if data.len() > SCO_MTU {
             self.sco.protocol_errors = self.sco.protocol_errors.saturating_add(1);
             return Err(Error::BufferTooSmall);
@@ -887,6 +890,7 @@ impl<
                 context: queued.context,
                 deadline: self.now.wrapping_add(self.config.command_timeout),
             });
+            trace_call!(hci_command(&queued.command));
             return Some(queued.command);
         }
     }
@@ -931,6 +935,7 @@ impl<
 
         if let Some((handle, pb, len)) = Self::poll_raw_acl(&mut self.acl_tx, out, max) {
             self.note_acl_sent(handle);
+            trace_call!(acl("hci tx acl", handle, pb, &out[..len]));
             return Some(AclTx {
                 handle,
                 pb,
@@ -940,6 +945,7 @@ impl<
 
         let tx = self.l2cap.poll_tx(out, max, self.now)?;
         self.note_acl_sent(tx.handle);
+        trace_call!(acl("hci tx acl", tx.handle, tx.pb, &out[..tx.len]));
         if let Some(cid) = tx.completed {
             self.push_event(EventMeta::L2capTxReady { cid });
         }
@@ -1013,6 +1019,7 @@ impl<
                     }
                     event => {
                         if let Some(event) = event.to_event() {
+                            trace_call!(event(&event));
                             return Some(event);
                         }
                     }
@@ -1021,7 +1028,9 @@ impl<
         }
 
         let event = self.pending_payload.take()?;
-        self.resolve_payload(event)
+        let event = self.resolve_payload(event)?;
+        trace_call!(event(&event));
+        Some(event)
     }
 
     fn resolve_payload(&mut self, event: EventMeta) -> Option<Event<'_>> {
@@ -1140,6 +1149,7 @@ impl<
 
         let (handle, len) = self.take_pending_sco(out, max)?;
         self.hci.sco_outstanding = self.hci.sco_outstanding.saturating_add(1);
+        trace_call!(sco("hci tx sco", handle, None, len));
         self.push_event(EventMeta::ScoTxReady { handle });
         Some(ScoTx {
             handle,
@@ -2102,6 +2112,7 @@ impl<
     /// [`Event::L2capTxReady`] reports that the buffer is free again.
     pub fn l2cap_send(&mut self, cid: ChannelId, data: &[u8]) -> Result<(), Error> {
         self.require_ready()?;
+        trace_call!(l2cap("l2cap tx data", cid.raw(), data));
         self.l2cap.send(cid, data)
     }
 

@@ -443,6 +443,17 @@ impl Iterator for CompletedPackets<'_> {
 impl ExactSizeIterator for CompletedPackets<'_> {}
 impl FusedIterator for CompletedPackets<'_> {}
 
+/// Returns whether an event's parameters carry secret material.
+///
+/// Tracing redacts the parameters of these events instead of logging the link
+/// key or passkey they carry.
+pub const fn carries_secret(code: u8) -> bool {
+    matches!(
+        code,
+        codes::event_code::LINK_KEY_NOTIFICATION | codes::event_code::USER_PASSKEY_NOTIFICATION
+    )
+}
+
 /// Parses an HCI event.
 ///
 /// Returns `Ok(None)` for event codes that this core does not recognize.

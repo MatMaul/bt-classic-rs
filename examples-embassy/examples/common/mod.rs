@@ -45,7 +45,9 @@ pub fn stack_config(name: &str) -> StackConfig {
 /// An HCI transport wrapper that logs packets when `BT_TRACE` is set.
 ///
 /// The raw bytes make controller problems visible: a command that is written
-/// with no matching inbound packet means the adapter is not answering.
+/// with no matching inbound packet means the adapter is not answering. Packet
+/// contents below HCI come from the library crates' `trace` feature; see
+/// [`init_trace`].
 pub struct Traced<T> {
     inner: T,
     enabled: bool,
@@ -69,7 +71,7 @@ impl<T: HciTransport> HciTransport for Traced<T> {
     async fn read<'a, P: PacketToHost<'a>>(&self, rx: &'a mut [u8]) -> Result<P, Self::Error> {
         let packet = self.inner.read::<P>(rx).await?;
         if self.enabled {
-            println!("hci rx packet");
+            eprintln!("hci rx packet");
         }
         Ok(packet)
     }
@@ -78,10 +80,73 @@ impl<T: HciTransport> HciTransport for Traced<T> {
         if self.enabled {
             let mut bytes = Vec::new();
             let _ = tx.write_hci(&mut bytes);
-            println!("hci tx {:?}: {bytes:02x?}", P::KIND);
+            eprintln!("hci tx {:?}: {bytes:02x?}", P::KIND);
         }
         self.inner.write(tx).await
     }
+}
+
+/// Installs the `log` logger used by the library crates' packet traces.
+///
+/// `BT_TRACE=all` (or `BT_TRACE=1`) enables every record. Any other value is a
+/// prefix filter on the rendered record, so `BT_TRACE=l2cap` keeps the L2CAP
+/// records and `BT_TRACE=avdtp` the AVDTP ones. With `BT_TRACE` unset, nothing
+/// is installed.
+///
+/// The examples enable the libraries' `trace-log` feature through this crate's
+/// `trace` feature: `cargo run --example a2dp_source --features trace`. Without
+/// it the library crates contain no trace code and this logger stays silent.
+pub fn init_trace() {
+    if std::env::var_os("BT_TRACE").is_some() && !cfg!(feature = "trace") {
+        eprintln!(
+            "BT_TRACE is set, but this build has no library packet traces; \
+             rebuild with `--features trace`"
+        );
+    }
+
+    use std::sync::Once;
+
+    static INIT: Once = Once::new();
+    INIT.call_once(|| {
+        let Ok(value) = std::env::var("BT_TRACE") else {
+            return;
+        };
+        let filter = if value.is_empty() || value == "1" || value == "all" {
+            None
+        } else {
+            Some(value)
+        };
+        let _ = FILTER.set(filter);
+        if log::set_logger(&LOGGER).is_ok() {
+            log::set_max_level(log::LevelFilter::Trace);
+        }
+    });
+}
+
+static LOGGER: TraceLogger = TraceLogger;
+static FILTER: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+
+struct TraceLogger;
+
+impl log::Log for TraceLogger {
+    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+        metadata.level() <= log::Level::Trace
+    }
+
+    fn log(&self, record: &log::Record<'_>) {
+        if !self.enabled(record.metadata()) {
+            return;
+        }
+        let message = record.args().to_string();
+        if let Some(filter) = FILTER.get().and_then(|filter| filter.as_deref()) {
+            if !message.starts_with(filter) {
+                return;
+            }
+        }
+        eprintln!("{message}");
+    }
+
+    fn flush(&self) {}
 }
 
 pub fn earlier_deadline(a: Option<Instant>, b: Option<Instant>) -> Option<Instant> {

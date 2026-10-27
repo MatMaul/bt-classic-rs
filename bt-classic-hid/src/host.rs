@@ -1057,6 +1057,10 @@ impl<
         else {
             return Ok(());
         };
+        bt_classic_core::trace_record!("hidp rx", "packet", |line| {
+            line.u16("cid", cid.raw());
+            line.hex(packet);
+        });
         // HIDP does not signal report IDs on the wire. A device may send an
         // input report as soon as its channels open, before SDP discovery has
         // told us whether the descriptor declares report IDs. Dropping those
