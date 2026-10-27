@@ -12,11 +12,11 @@ use bt_classic_hfp::{
     DefaultHspHeadset, HspAudioGateway, HspHeadset,
     hsp::{HspAction, HspConfig, HspEvent, HspFacade, HspInput},
 };
-use bt_classic_rfcomm::sdp::server_channel_from_record;
+use bt_classic_rfcomm::{frame, sdp::server_channel_from_record};
 use bt_classic_tests::support::{
     hsp as shared_hsp,
     pending::{PendingL2cap, PendingSco},
-    record::drain_core,
+    record::{CoreRecord, drain_core},
 };
 use support::fake_controller::FakeController;
 use support::stack::{PEER_A, PEER_B, Pair, initialized_with};
@@ -39,6 +39,8 @@ struct Harness {
     sco_b: PendingSco,
     sco_handle: ConnHandle,
     headset_audio: bool,
+    /// RFCOMM information fields the Audio Gateway sent to the Headset.
+    agent_frames: Vec<Vec<u8>>,
 }
 
 impl Harness {
@@ -99,6 +101,7 @@ impl Harness {
             sco_b: PendingSco::new(true),
             sco_handle: ConnHandle::new(2).unwrap(),
             headset_audio: false,
+            agent_frames: Vec::new(),
         };
         harness.drain_initial_events();
         harness
@@ -107,6 +110,17 @@ impl Harness {
     fn drain_initial_events(&mut self) {
         while self.agent.poll_event().is_some() {}
         while self.headset.poll_event().is_some() {}
+    }
+
+    /// Records each RFCOMM information field the Audio Gateway sends.
+    fn record_agent_frames(&mut self, data: &[u8]) {
+        let mut rest = data;
+        while let Ok((frame, used)) = frame::parse(rest) {
+            if frame.frame_type.is_uih() && frame::is_data_dlci(frame.dlci) {
+                self.agent_frames.push(frame.info.to_vec());
+            }
+            rest = &rest[used..];
+        }
     }
 
     fn forward(&mut self) {
@@ -119,6 +133,9 @@ impl Harness {
             }
         }
         for event in drain_core(&mut self.pair.b) {
+            if let CoreRecord::Data { data, .. } = &event {
+                self.record_agent_frames(data);
+            }
             if let Some(input) = shared_hsp::input(&event) {
                 if self.headset.handle_core_event(now, input).is_err() {}
             }
@@ -753,4 +770,38 @@ fn pcm_overrun_is_reported() {
             .iter()
             .any(|event| matches!(event, HspEvent::PcmOverrun { frames: 1, .. }))
     );
+}
+
+#[test]
+fn gateway_emits_one_at_line_per_rfcomm_frame() {
+    let mut harness = Harness::new();
+    harness.wait_for_slc();
+
+    // Exhaust the initial seven-credit window so later lines are queued
+    // behind one that is still waiting for credits.
+    for _ in 0..9 {
+        harness.agent.ring(harness.pair.now).unwrap();
+    }
+    harness.drive();
+
+    let rings: Vec<&Vec<u8>> = harness
+        .agent_frames
+        .iter()
+        .filter(|info| info.windows(5).any(|window| window == &b"RING\r"[..]))
+        .collect();
+    assert_eq!(
+        rings.len(),
+        9,
+        "each RING must occupy its own frame: {:?}",
+        harness.agent_frames
+    );
+    for info in rings {
+        assert_eq!(
+            info.windows(5)
+                .filter(|window| *window == &b"RING\r"[..])
+                .count(),
+            1,
+            "a frame carried more than one AT line: {info:?}"
+        );
+    }
 }

@@ -104,6 +104,7 @@ pub(crate) struct Engine<const PCM_SAMPLES: usize, const SCO_PACKET: usize, cons
     session_active: bool,
     slc_established: bool,
     peer_features: u32,
+    peer_profile_version: u16,
     peer_chld: u8,
     peer_codecs: u16,
     indicator_layout: IndicatorLayout,
@@ -164,6 +165,7 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
             session_active: false,
             slc_established: false,
             peer_features: 0,
+            peer_profile_version: 0,
             peer_chld: 0,
             peer_codecs: 1 << 1,
             indicator_layout: IndicatorLayout::DEFAULT,
@@ -697,7 +699,20 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
                 if self.is_sdp_input(input) {
                     match sdp::handle_input(&mut self.discovery, input) {
                         Ok(Some(info)) => {
+                            self.peer_profile_version = info.profile_version;
                             self.peer_features = info.features;
+                            if info.profile_version != 0
+                                && info.profile_version <= sdp::HFP_VERSION_0_96
+                            {
+                                // HFP 0.96 gateways carry the AG features in
+                                // SDP only; they cannot process `AT+BRSF`.
+                                // A missing version is not enough to skip the
+                                // exchange: some records use the AG service
+                                // UUID in the profile descriptor list, and a
+                                // gateway that rejects `AT+BRSF` is handled by
+                                // the fallback in `on_hf_error`.
+                                self.peer_features &= 0x1f;
+                            }
                             if let Some(handle) = self.handle {
                                 let channel =
                                     info.server_channel.unwrap_or(self.config.server_channel);
@@ -871,6 +886,7 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
         self.session_active = false;
         self.slc_established = false;
         self.peer_features = 0;
+        self.peer_profile_version = 0;
         self.peer_chld = 0;
         self.peer_codecs = 1 << 1;
         self.indicator_layout = IndicatorLayout::DEFAULT;
@@ -976,7 +992,22 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
         self.session_active = true;
         self.state = HfpState::Connecting;
         if self.role == HfpRole::HandsFree {
-            let _ = self.send_brsf();
+            let legacy_gateway = self.peer_profile_version != 0
+                && self.peer_profile_version <= sdp::HFP_VERSION_0_96;
+            let result = if legacy_gateway {
+                // A 0.96 gateway cannot process `AT+BRSF`; its SDP features
+                // already describe the same low bits.
+                if self.codec_negotiation_supported() {
+                    self.send_hf_codecs()
+                } else {
+                    self.send_cind_test()
+                }
+            } else {
+                self.send_brsf()
+            };
+            if let Err(error) = result {
+                self.emit(HfpEvent::Error(error));
+            }
         }
     }
 
@@ -1075,16 +1106,16 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
             }
             AtCommand::BacReport(mask) => self.peer_codecs = mask,
             AtCommand::BcsReport(id) => {
-                let Some(codec) = AudioCodec::from_id(id) else {
-                    return;
-                };
-                if self.config.codecs.supports(codec) {
+                let codec =
+                    AudioCodec::from_id(id).filter(|codec| self.config.codecs.supports(*codec));
+                if let Some(codec) = codec {
                     self.select_codec_state(codec);
                     self.sco_pending = true;
                     let _ = self.send_u8_command(b"AT+BCS=", id, HfPending::User);
                 } else {
-                    // The Audio Gateway suggested a codec we do not support.
-                    // Re-advertise our codec list so it can choose again.
+                    // The Audio Gateway suggested a codec we do not support
+                    // (or one this implementation does not know). Re-advertise
+                    // our codec list so it can choose again.
                     if let Err(error) = self.send_hf_codecs() {
                         self.emit(HfpEvent::Error(error));
                     }
@@ -1288,7 +1319,20 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
         let pending = self.hf_pending;
         self.hf_pending = HfPending::None;
         match pending {
-            HfPending::Brsf | HfPending::CindTest | HfPending::CindRead | HfPending::Cmer => {
+            HfPending::Brsf => {
+                // Some gateways reject `AT+BRSF` even though their SDP record
+                // carries the features. Keep the SLC going with what SDP
+                // reported instead of failing the whole session.
+                let result = if self.codec_negotiation_supported() {
+                    self.send_hf_codecs()
+                } else {
+                    self.send_cind_test()
+                };
+                if let Err(error) = result {
+                    self.emit(HfpEvent::Error(error));
+                }
+            }
+            HfPending::CindTest | HfPending::CindRead | HfPending::Cmer => {
                 self.emit(HfpEvent::Error(Error::Protocol));
             }
             HfPending::Bac => {

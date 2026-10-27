@@ -853,13 +853,23 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
         let Some(dlci) = self.dlci else {
             return;
         };
+        // Emit one complete AT line per RFCOMM frame. BTstack's HSP parsers
+        // read a single command or result from each packet, so appending a
+        // second line behind one that is still waiting for credits makes it
+        // silently ignore the second line.
         loop {
             let slice = self.at_tx.as_slice();
             if slice.is_empty() {
                 break;
             }
-            let len = slice.len();
-            match self.rfcomm.send(dlci, slice) {
+            if !self.rfcomm.tx_is_empty(dlci) {
+                break;
+            }
+            let Some(end) = slice.iter().position(|&byte| byte == b'\r') else {
+                break;
+            };
+            let len = end + 1;
+            match self.rfcomm.send(dlci, &slice[..len]) {
                 Ok(()) => self.at_tx.remove_prefix(len),
                 Err(_) => break,
             }

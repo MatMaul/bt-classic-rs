@@ -20,8 +20,13 @@ pub const MAX_AT_LINE: usize = 192;
 /// The largest phone number accepted from `ATD` or `+CLIP`.
 pub const MAX_PHONE_NUMBER: usize = 32;
 
-/// The largest number of indicators HFP defines.
-pub const MAX_INDICATORS: usize = 7;
+/// The largest number of indicators tracked from `+CIND`.
+///
+/// HFP defines seven, but gateways sometimes append vendor indicators or
+/// insert an extra one before the standard list. Tracking a few spare slots
+/// lets the named-indicator mapping follow the gateway's declared order, the
+/// way BTstack and Zephyr do.
+pub const MAX_INDICATORS: usize = 10;
 
 /// The `AT+CMER` mode that enables indicator reporting.
 const CMER_MODE_INDICATORS: u8 = 3;
@@ -618,7 +623,10 @@ fn parse_gain(value: &[u8]) -> Option<u8> {
 }
 
 fn parse_bool(value: &[u8]) -> Option<bool> {
-    match parse_u8(value)? {
+    // Some Hands-Free units append the 3GPP service class, for example
+    // `AT+CCWA=1,1`. Only the first field is the HFP parameter.
+    let first = value.split(|&byte| byte == b',').next()?;
+    match parse_u8(first)? {
         0 => Some(false),
         1 => Some(true),
         _ => None,
@@ -935,6 +943,55 @@ mod tests {
         assert_eq!(values.get(3), Some(1));
         assert_eq!(values.get(7), Some(4));
         assert_eq!(values.get(8), None);
+    }
+
+    #[test]
+    fn parses_extra_and_reordered_indicators() {
+        // A gateway may add a vendor indicator ahead of the standard ones.
+        let mut parser = AtParser::new();
+        let commands = feed(
+            &mut parser,
+            b"+CIND: (\"charger\",(0-1)),(\"service\",(0-1)),(\"call\",(0-1)),\
+              (\"callsetup\",(0-3)),(\"callheld\",(0-2)),(\"signal\",(0-5)),\
+              (\"roam\",(0-1)),(\"battchg\",(0-5))\r",
+        );
+        assert_eq!(commands.len(), 1);
+        let AtCommand::CindTestReport(layout) = commands[0] else {
+            panic!("expected an indicator test report");
+        };
+        assert_eq!(layout.count, 8);
+        assert_eq!(layout.service, Some(2));
+        assert_eq!(layout.call, Some(3));
+        assert_eq!(layout.call_setup, Some(4));
+        assert_eq!(layout.call_held, Some(5));
+        assert_eq!(layout.signal, Some(6));
+        assert_eq!(layout.roam, Some(7));
+        assert_eq!(layout.battery, Some(8));
+
+        let commands = feed(&mut parser, b"+CIND: 1,1,0,1,0,5,0,4\r");
+        let AtCommand::CindValuesReport(values) = commands[0] else {
+            panic!("expected indicator values");
+        };
+        assert_eq!(values.len, 8);
+        assert_eq!(values.get(layout.service.unwrap()), Some(1));
+        assert_eq!(values.get(layout.call_setup.unwrap()), Some(1));
+        assert_eq!(values.get(layout.signal.unwrap()), Some(5));
+        assert_eq!(values.get(layout.battery.unwrap()), Some(4));
+    }
+
+    #[test]
+    fn accepts_trailing_parameters_on_boolean_commands() {
+        // Some units append the 3GPP service class after the HFP parameter.
+        let mut parser = AtParser::new();
+        assert_eq!(feed(&mut parser, b"AT+CLIP=1,1\r"), [AtCommand::Clip(true)]);
+        assert_eq!(
+            feed(&mut parser, b"AT+CCWA=0,2\r"),
+            [AtCommand::Ccwa(false)]
+        );
+        assert_eq!(
+            feed(&mut parser, b"AT+NREC=0,0\r"),
+            [AtCommand::Nrec(false)]
+        );
     }
 
     #[test]

@@ -4,9 +4,9 @@
 mod support;
 
 use bt_classic_core::{
-    ConnHandle, Duration, Instant, L2capAction, PsmPolicy, ScoLinkType, ScoParams, SdpConfig,
-    SecurityRequirements, SecurityState, ServiceRecord, StackConfig, Status, VoiceSetting,
-    hci::codes::op, sdp::well_known,
+    Attribute, ConnHandle, Duration, Instant, L2capAction, PsmPolicy, ScoLinkType, ScoParams,
+    SdpConfig, SecurityRequirements, SecurityState, ServiceRecord, StackConfig, Status, Value,
+    VoiceSetting, hci::codes::op, sdp::well_known,
 };
 use bt_classic_hfp::{
     AudioCodec, CallState, DefaultHfpHandsFree, HfpAudioGateway, HfpConfig, HfpEvent, HfpFacade,
@@ -14,7 +14,10 @@ use bt_classic_hfp::{
     hfp::{HfpAction, sdp::SUPPORTED_FEATURES},
     hfp_hands_free_record,
 };
-use bt_classic_rfcomm::{frame, sdp::server_channel_from_record};
+use bt_classic_rfcomm::{
+    frame,
+    sdp::{l2cap_protocol, rfcomm_protocol, server_channel_from_record},
+};
 use bt_classic_tests::support::{
     hfp as shared_hfp,
     pending::{PendingL2cap, PendingSco},
@@ -35,6 +38,51 @@ static AG_DATABASE: &[ServiceRecord] = &AG_RECORDS;
 static WIDEBAND_AG_RECORDS: [ServiceRecord; 1] =
     *bt_classic_hfp::hfp_audio_gateway_record!(SERVER_CHANNEL, WIDEBAND_AG_FEATURES, 0x0106);
 static WIDEBAND_AG_DATABASE: &[ServiceRecord] = &WIDEBAND_AG_RECORDS;
+static HFP_096_AG_RECORDS: [ServiceRecord; 1] =
+    *bt_classic_hfp::hfp_audio_gateway_record!(SERVER_CHANNEL, CVSD_AG_FEATURES, 0x0096);
+static HFP_096_AG_DATABASE: &[ServiceRecord] = &HFP_096_AG_RECORDS;
+
+// Bumble's Audio Gateway record puts the Audio Gateway service UUID in
+// `BluetoothProfileDescriptorList`, so a lookup of the Hands-Free profile UUID
+// finds no version. The record is otherwise valid and must still drive the
+// feature exchange.
+static BUMBLE_AG_L2CAP: [Value<'static>; 2] = l2cap_protocol();
+static BUMBLE_AG_RFCOMM: [Value<'static>; 2] = rfcomm_protocol(SERVER_CHANNEL);
+static BUMBLE_AG_PROTOCOLS: [Value<'static>; 2] = [
+    Value::Sequence(&BUMBLE_AG_L2CAP),
+    Value::Sequence(&BUMBLE_AG_RFCOMM),
+];
+static BUMBLE_AG_CLASSES: [Value<'static>; 1] = [Value::Uuid(well_known::HANDS_FREE_AUDIO_GATEWAY)];
+static BUMBLE_AG_PROFILE: [Value<'static>; 2] = [
+    Value::Uuid(well_known::HANDS_FREE_AUDIO_GATEWAY),
+    Value::Uint16(0x0108),
+];
+static BUMBLE_AG_PROFILES: [Value<'static>; 1] = [Value::Sequence(&BUMBLE_AG_PROFILE)];
+static BUMBLE_AG_ATTRIBUTES: [Attribute; 5] = [
+    Attribute {
+        id: bt_classic_core::sdp::SERVICE_RECORD_HANDLE,
+        value: Value::Uint(0x0001_0003),
+    },
+    Attribute {
+        id: bt_classic_core::sdp::SERVICE_CLASS_ID_LIST,
+        value: Value::Sequence(&BUMBLE_AG_CLASSES),
+    },
+    Attribute {
+        id: bt_classic_core::sdp::PROTOCOL_DESCRIPTOR_LIST,
+        value: Value::Sequence(&BUMBLE_AG_PROTOCOLS),
+    },
+    Attribute {
+        id: bt_classic_core::sdp::BLUETOOTH_PROFILE_DESCRIPTOR_LIST,
+        value: Value::Sequence(&BUMBLE_AG_PROFILES),
+    },
+    Attribute {
+        id: SUPPORTED_FEATURES,
+        value: Value::Uint16(CVSD_AG_FEATURES),
+    },
+];
+static BUMBLE_AG_RECORD: ServiceRecord = ServiceRecord::new(0x0001_0003, &BUMBLE_AG_ATTRIBUTES);
+static BUMBLE_AG_RECORDS: [ServiceRecord; 1] = [BUMBLE_AG_RECORD];
+static BUMBLE_AG_DATABASE: &[ServiceRecord] = &BUMBLE_AG_RECORDS;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum AtOrigin {
@@ -55,6 +103,9 @@ struct Harness {
     at_trace: Vec<(AtOrigin, Vec<u8>)>,
     sco_handle: ConnHandle,
     hands_free_audio: bool,
+    /// Drop Hands-Free commands containing this pattern before the Audio
+    /// Gateway facade sees them, emulating a gateway that never answers.
+    suppress_agent_input: Option<Vec<u8>>,
 }
 
 impl Harness {
@@ -71,6 +122,15 @@ impl Harness {
             HfpConfig::audio_gateway(SERVER_CHANNEL).with_wideband(true),
             HfpConfig::hands_free().with_wideband(true),
             WIDEBAND_AG_DATABASE,
+        )
+    }
+
+    /// An Audio Gateway that advertises HFP 0.96 in SDP.
+    fn with_old_gateway() -> Self {
+        Self::with_configs(
+            HfpConfig::audio_gateway(SERVER_CHANNEL),
+            HfpConfig::hands_free(),
+            HFP_096_AG_DATABASE,
         )
     }
 
@@ -129,6 +189,7 @@ impl Harness {
             at_trace: Vec::new(),
             sco_handle: ConnHandle::new(2).unwrap(),
             hands_free_audio: false,
+            suppress_agent_input: None,
         };
         harness.drain_initial_events();
         harness
@@ -146,6 +207,13 @@ impl Harness {
                 // Data delivered to the Audio Gateway was sent by the Hands-Free
                 // unit.
                 self.record_at(AtOrigin::HandsFree, data);
+                if self
+                    .suppress_agent_input
+                    .as_ref()
+                    .is_some_and(|pattern| data.windows(pattern.len()).any(|w| w == pattern))
+                {
+                    continue;
+                }
             }
             if let Some(input) = shared_hfp::input(&event) {
                 if self.agent.handle_core_event(now, input).is_err() {
@@ -417,6 +485,76 @@ impl Harness {
             self.agent_events,
             self.hands_free_events
         );
+    }
+
+    /// Drives the session until `line` appears in the AT trace.
+    fn drive_until_line(&mut self, origin: AtOrigin, line: &[u8]) {
+        for _ in 0..64 {
+            self.drive();
+            if self.at_position(origin, line).is_some() {
+                return;
+            }
+            self.advance(Duration::from_millis(5));
+        }
+        panic!("AT line {line:?} was not observed: {:?}", self.at_trace);
+    }
+
+    /// Sends one raw AT line from the Audio Gateway to the Hands-Free unit.
+    fn inject_at_from_agent(&mut self, line: &[u8]) {
+        let cid = self
+            .pair
+            .a
+            .l2cap_channels()
+            .find(|channel| channel.psm == RFCOMM_PSM)
+            .map(|channel| channel.local_cid)
+            .expect("the Audio Gateway RFCOMM channel must be open");
+        let dlci = self
+            .agent
+            .dlci()
+            .expect("the Audio Gateway DLC must be open");
+        let mut buffer = [0u8; 64];
+        let len = frame::encode(
+            &mut buffer,
+            dlci,
+            false,
+            frame::control(frame::FrameType::Uih, false),
+            None,
+            line,
+        )
+        .expect("the injected AT line must fit one frame");
+        self.pair
+            .a
+            .l2cap_send(cid, &buffer[..len])
+            .expect("inject the AT line");
+    }
+
+    /// Sends one raw AT line from the Hands-Free unit to the Audio Gateway.
+    fn inject_at_from_hands_free(&mut self, line: &[u8]) {
+        let cid = self
+            .pair
+            .b
+            .l2cap_channels()
+            .find(|channel| channel.psm == RFCOMM_PSM)
+            .map(|channel| channel.local_cid)
+            .expect("the Hands-Free RFCOMM channel must be open");
+        let dlci = self
+            .hands_free
+            .dlci()
+            .expect("the Hands-Free DLC must be open");
+        let mut buffer = [0u8; 64];
+        let len = frame::encode(
+            &mut buffer,
+            dlci,
+            true,
+            frame::control(frame::FrameType::Uih, false),
+            None,
+            line,
+        )
+        .expect("the injected AT line must fit one frame");
+        self.pair
+            .b
+            .l2cap_send(cid, &buffer[..len])
+            .expect("inject the AT line");
     }
 
     fn wait_for_audio(&mut self) {
@@ -1120,5 +1258,127 @@ fn default_indicators_match_the_ag_layout() {
     assert_eq!(
         CallState::from_indicators(CallState::ActiveAndHeld.apply(Indicators::DEFAULT)),
         CallState::ActiveAndHeld
+    );
+}
+
+#[test]
+fn a_gateway_advertising_hfp_096_skips_the_feature_exchange() {
+    let mut harness = Harness::with_old_gateway();
+    harness.wait_for_slc();
+
+    assert!(harness.agent.is_connected());
+    assert!(harness.hands_free.is_connected());
+    assert!(
+        !harness
+            .at_lines(AtOrigin::HandsFree)
+            .any(|line| line.starts_with(b"AT+BRSF")),
+        "an HFP 0.96 gateway must not receive AT+BRSF: {:?}",
+        harness.at_trace
+    );
+    assert!(
+        harness
+            .at_lines(AtOrigin::HandsFree)
+            .any(|line| line == &b"AT+CIND=?"[..]),
+        "the SLC must continue with the indicator setup: {:?}",
+        harness.at_trace
+    );
+    assert_eq!(
+        harness.hands_free.peer_features() as u16,
+        CVSD_AG_FEATURES & 0x1f,
+        "the SDP features replace the unsupported feature exchange"
+    );
+}
+
+#[test]
+fn a_gateway_that_rejects_the_feature_exchange_still_completes_the_slc() {
+    let mut harness = Harness::new();
+    harness.suppress_agent_input = Some(b"AT+BRSF".to_vec());
+    harness.drive_until_line(AtOrigin::HandsFree, b"AT+BRSF=119");
+
+    // The gateway never answers, so send the rejection it should have sent.
+    harness.inject_at_from_agent(b"\r\nERROR\r\n");
+    harness.wait_for_slc();
+
+    assert!(harness.agent.is_connected());
+    assert!(harness.hands_free.is_connected());
+    assert!(
+        harness
+            .at_lines(AtOrigin::HandsFree)
+            .any(|line| line == &b"AT+CIND=?"[..]),
+        "the SLC must continue with the indicator setup: {:?}",
+        harness.at_trace
+    );
+    assert_eq!(harness.hands_free.protocol_errors(), 0);
+}
+
+#[test]
+fn a_gateway_with_an_ag_uuid_profile_descriptor_still_exchanges_features() {
+    // Bumble's Audio Gateway record describes the profile with the AG service
+    // UUID, so the Hands-Free version lookup finds nothing. This must not be
+    // mistaken for an HFP 0.96 gateway.
+    let mut harness = Harness::with_configs(
+        HfpConfig::audio_gateway(SERVER_CHANNEL),
+        HfpConfig::hands_free(),
+        BUMBLE_AG_DATABASE,
+    );
+    harness.wait_for_slc();
+
+    assert!(
+        harness
+            .at_lines(AtOrigin::HandsFree)
+            .any(|line| line.starts_with(b"AT+BRSF")),
+        "a missing profile version must not skip AT+BRSF: {:?}",
+        harness.at_trace
+    );
+    assert_eq!(
+        harness.hands_free.peer_features() as u16,
+        CVSD_AG_FEATURES,
+        "the feature exchange must supply the AG features"
+    );
+}
+
+#[test]
+fn gateway_accepts_call_waiting_with_a_service_class() {
+    let mut harness = Harness::new();
+    harness.wait_for_slc();
+
+    // Some units append the 3GPP service class after the HFP parameter.
+    harness.inject_at_from_hands_free(b"AT+CCWA=1,1\r");
+    harness.drive();
+
+    assert!(
+        harness
+            .at_lines(AtOrigin::AudioGateway)
+            .any(|line| line == &b"OK"[..]),
+        "the gateway must accept the command: {:?}",
+        harness.at_trace
+    );
+    assert_eq!(harness.agent.protocol_errors(), 0);
+}
+
+#[test]
+fn an_unsupported_codec_offer_makes_the_hands_free_re_advertise() {
+    let mut harness = Harness::wideband();
+    harness.wait_for_slc();
+
+    let before = harness
+        .at_lines(AtOrigin::HandsFree)
+        .filter(|line| *line == &b"AT+BAC=1,2"[..])
+        .count();
+    assert_eq!(before, 1, "the SLC advertises the codec list once");
+
+    // A codec this implementation does not know must be rejected by
+    // re-advertising the supported list, not by silently ignoring it.
+    harness.inject_at_from_agent(b"\r\n+BCS: 3\r\n");
+    harness.drive();
+
+    let after = harness
+        .at_lines(AtOrigin::HandsFree)
+        .filter(|line| *line == &b"AT+BAC=1,2"[..])
+        .count();
+    assert_eq!(
+        after, 2,
+        "the Hands-Free unit must re-advertise its codecs: {:?}",
+        harness.at_trace
     );
 }

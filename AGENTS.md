@@ -573,6 +573,11 @@ BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/zephyr_peer.py" \
   session sees `L2capChannelRequest` and can accept or reject inbound sessions.
   An `auto_accept` policy also works when at least one server channel is
   registered with `RfcommSession::listen`.
+- **RFCOMM early SABM:** a peer may open the DLC with SABM instead of answering
+  our PN command. The session answers with a PN response that advertises no
+  credits and disables transmit credit accounting until a late PN response
+  arrives. Keeping the DLC in credit mode would leave it open with zero transmit
+  credits, so every `send` would queue forever.
 - **RFCOMM teardown:** `close(dlci)` closes one DLC; `disconnect(now)` closes
   the multiplexer and releases the L2CAP channel. The session emits `Closed`
   with `dlci == 0` for the multiplexer.
@@ -949,6 +954,13 @@ BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/zephyr_peer.py" \
   negotiation. The Hands-Free unit finishes its optional `AT+CLIP`/`AT+CCWA`/
   `AT+NREC`/`AT+CMEE` steps before it reports `ServiceLevelConnection`. Do not
   assume the two sides emit that event on the same RFCOMM frame.
+- **HFP 0.96 and rejected BRSF:** an Audio Gateway advertising HFP 0.96
+  carries its features in SDP and may not implement `AT+BRSF`. The Hands-Free
+  unit skips the exchange and masks the SDP feature bits to the low five. A
+  missing profile version must not trigger that path (Bumble's AG record puts
+  the Audio Gateway service UUID in `BluetoothProfileDescriptorList`, so the
+  Hands-Free version lookup finds nothing); send `AT+BRSF`, and fall back to the
+  SDP features if the gateway answers `ERROR`.
 - **HFP codec negotiation:** when both sides advertise codec negotiation and
   mSBC is enabled, the Hands-Free unit sends `AT+BAC=<codec list>` during SLC.
   The Audio Gateway selects a codec with the `+BCS: <id>` unsolicited result,
@@ -973,12 +985,16 @@ BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/zephyr_peer.py" \
   (60 samples at 8 kHz, 120 samples at 16 kHz).
 - **HFP indicator layout:** `+CIEV` indices follow the Audio Gateway's
   `+CIND=?` declaration. The Hands-Free unit must map names to indices instead
-  of assuming the fixed AG order.
+  of assuming the fixed AG order. Track up to ten indicators so a vendor
+  indicator inserted before the standard list does not discard the layout.
+- **HFP boolean parameters:** `AT+CLIP`, `AT+CCWA`, and `AT+NREC` take only the
+  first comma-separated field; some units append the 3GPP service class (for
+  example `AT+CCWA=1,1`).
 - **HFP SCO fallback:** an SCO link cannot carry mSBC. If the negotiated codec
   is mSBC but the link comes up as SCO, the profile falls back to CVSD.
 - **HSP peer AT framing:** BTstack's HSP parsers accept one AT line per RFCOMM
-  packet. The shared Audio Gateway test waits for the peer's answer before
-  sending `+VGS`/`+VGM` so the profile cannot coalesce them into one frame.
+  packet. The HSP engine therefore waits for the DLC transmit queue to drain and
+  emits one complete line per frame; do not coalesce queued responses.
 - **BTstack HSP PCM:** the BTstack peer defines `ENABLE_SCO_OVER_HCI` and
   registers `hci_register_sco_packet_handler`, then fills SCO packets with
   `hci_send_sco_packet_buffer`. HSP sets up a legacy SCO link without an L2CAP

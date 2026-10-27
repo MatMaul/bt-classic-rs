@@ -43,6 +43,15 @@ pub const SERVICE_NAME: u16 = 0x0100;
 /// The Hands-Free profile version advertised for narrowband speech.
 pub const HFP_VERSION_CVSD: u16 = 0x0105;
 
+/// HFP 0.96, which predates the `AT+BRSF` feature exchange.
+///
+/// A 0.96 Audio Gateway carries its feature bits in the SDP record only, so
+/// the Hands-Free unit skips `AT+BRSF` when this version is advertised. A
+/// missing version does not imply 0.96: some records use the Audio Gateway
+/// service UUID in their profile descriptor list, and a gateway that rejects
+/// `AT+BRSF` falls back to the SDP features instead of failing the SLC.
+pub const HFP_VERSION_0_96: u16 = 0x0096;
+
 /// The Hands-Free profile version advertised when wideband speech is enabled.
 pub const HFP_VERSION_WIDEBAND: u16 = 0x0106;
 

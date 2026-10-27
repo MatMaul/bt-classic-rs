@@ -1266,12 +1266,11 @@ impl<
 
     fn send_pn_response(&mut self, index: usize) -> Result<(), Error> {
         let dlc = &self.dlcs[index];
-        let peer_flow = dlc
-            .peer_pn
-            .map(|pn| pn.flow_control)
-            .unwrap_or(mcc::PN_FLOW_CONTROL_COMMAND);
-        let credit_based =
-            peer_flow == mcc::PN_FLOW_CONTROL_COMMAND || peer_flow == mcc::PN_FLOW_CONTROL_RESPONSE;
+        // A peer that opened the DLC without sending a PN command did not tell
+        // us whether it supports credit-based flow control. Answer without
+        // credits instead of claiming a mode the peer never asked for; a PN
+        // response that arrives later upgrades the DLC through `apply_pn`.
+        let credit_based = dlc.peer_pn.map(Pn::credit_based).unwrap_or(false);
         let pn = Pn {
             dlci: dlc.dlci,
             flow_control: if credit_based {
@@ -1439,8 +1438,13 @@ impl<
             }
             DlcState::WaitPnResponse => {
                 // The peer opened the DLC without waiting for our PN response.
-                // Reply before accepting so the peer learns our parameters and
-                // credits.
+                // Reply before accepting so the peer learns our parameters.
+                // Without a PN answer there are no transmit credits, so treat
+                // the DLC as not using credit-based flow control until a late
+                // PN response arrives; otherwise every send would stall.
+                self.dlcs[index].credit_based = false;
+                self.dlcs[index].tx_credits = u16::MAX;
+                self.dlcs[index].rx_credits = 0;
                 self.send_pn_response(index)?;
                 self.send_ua(index)?;
                 self.open_dlc(index)?;
@@ -2354,5 +2358,299 @@ mod tests {
         let response_pn = Pn::parse(mcc.value).unwrap();
         assert_eq!(response_pn.flow_control, 0);
         assert_eq!(response_pn.credits, 0);
+    }
+
+    fn control_frame(frame_dlci: u8, command: bool, control: u8) -> std::vec::Vec<u8> {
+        let mut buffer = [0u8; 8];
+        let len = frame::encode(&mut buffer, frame_dlci, command, control, None, &[]).unwrap();
+        buffer[..len].to_vec()
+    }
+
+    fn uih_frame(frame_dlci: u8, command: bool, info: &[u8]) -> std::vec::Vec<u8> {
+        let mut buffer = [0u8; 64];
+        let len = frame::encode(
+            &mut buffer,
+            frame_dlci,
+            command,
+            frame::control(FrameType::Uih, false),
+            None,
+            info,
+        )
+        .unwrap();
+        buffer[..len].to_vec()
+    }
+
+    fn pn_frame(pn: Pn, command: bool) -> std::vec::Vec<u8> {
+        let mut value = [0u8; Pn::LEN];
+        pn.encode(&mut value);
+        let mut info = [0u8; 16];
+        let len = mcc::encode_info(&mut info, MccType::Pn, command, &value).unwrap();
+        uih_frame(0, true, &info[..len])
+    }
+
+    fn drain_actions(session: &mut RfcommSession<8, 256, 512, 8>) {
+        while session.poll_action().is_some() {}
+    }
+
+    fn drain_sends(
+        session: &mut RfcommSession<8, 256, 512, 8>,
+    ) -> std::vec::Vec<std::vec::Vec<u8>> {
+        let mut sends = std::vec::Vec::new();
+        while let Some(action) = session.poll_action() {
+            if let L2capAction::Send { data, .. } = action {
+                sends.push(data.to_vec());
+            }
+        }
+        sends
+    }
+
+    /// Opens the multiplexer as the acceptor and drains the UA and events.
+    fn open_inbound_mux(
+        session: &mut RfcommSession<8, 256, 512, 8>,
+        conn: ConnHandle,
+        cid: ChannelId,
+    ) {
+        session.listen(Instant::ZERO, conn, 3).unwrap();
+        session
+            .handle_core_event(
+                Instant::ZERO,
+                RfcommInput::L2capChannelRequest {
+                    handle: conn,
+                    cid,
+                    psm: frame::PSM,
+                },
+            )
+            .unwrap();
+        drain_actions(session);
+        session
+            .handle_core_event(
+                Instant::ZERO,
+                RfcommInput::L2capChannelOpened {
+                    handle: conn,
+                    cid,
+                    psm: frame::PSM,
+                    mtu: 672,
+                    direction: ChannelDirection::Inbound,
+                },
+            )
+            .unwrap();
+        let sabm = control_frame(0, true, frame::control(FrameType::Sabm, true));
+        session
+            .handle_core_event(
+                Instant::ZERO,
+                RfcommInput::L2capData {
+                    handle: conn,
+                    cid,
+                    data: &sabm,
+                },
+            )
+            .unwrap();
+        drain_actions(session);
+        while session.poll_event().is_some() {}
+    }
+
+    #[test]
+    fn empty_uih_on_the_control_channel_is_a_keepalive() {
+        let mut session = RfcommSession::<8, 256, 512, 8>::new(config()).unwrap();
+        let conn = handle(1);
+        let cid = channel(0x40);
+        open_inbound_mux(&mut session, conn, cid);
+
+        let keepalive = uih_frame(0, true, &[]);
+        session
+            .handle_core_event(
+                Instant::ZERO,
+                RfcommInput::L2capData {
+                    handle: conn,
+                    cid,
+                    data: &keepalive,
+                },
+            )
+            .unwrap();
+
+        assert_eq!(session.protocol_errors(), 0);
+        assert!(session.poll_event().is_none());
+    }
+
+    #[test]
+    fn pn_with_a_zero_frame_size_uses_the_local_frame_size() {
+        let mut session = RfcommSession::<8, 256, 512, 8>::new(config()).unwrap();
+        let conn = handle(1);
+        let cid = channel(0x40);
+        session.listen(Instant::ZERO, conn, 3).unwrap();
+        session
+            .handle_core_event(
+                Instant::ZERO,
+                RfcommInput::L2capChannelRequest {
+                    handle: conn,
+                    cid,
+                    psm: frame::PSM,
+                },
+            )
+            .unwrap();
+        drain_actions(&mut session);
+        session
+            .handle_core_event(
+                Instant::ZERO,
+                RfcommInput::L2capChannelOpened {
+                    handle: conn,
+                    cid,
+                    psm: frame::PSM,
+                    mtu: 672,
+                    direction: ChannelDirection::Inbound,
+                },
+            )
+            .unwrap();
+
+        // Some peers leave the frame size out of the PN command.
+        let pn = Pn {
+            dlci: 6,
+            flow_control: mcc::PN_FLOW_CONTROL_COMMAND,
+            priority: 0,
+            ack_timer: 0,
+            max_frame_size: 0,
+            max_retransmissions: 0,
+            credits: 7,
+        };
+        let frame_bytes = pn_frame(pn, true);
+        session
+            .handle_core_event(
+                Instant::ZERO,
+                RfcommInput::L2capData {
+                    handle: conn,
+                    cid,
+                    data: &frame_bytes,
+                },
+            )
+            .unwrap();
+
+        let mut incoming = None;
+        while let Some(event) = session.poll_event() {
+            if let RfcommEvent::Incoming { dlci, .. } = event {
+                incoming = Some(dlci);
+            }
+        }
+        session
+            .accept(
+                Instant::ZERO,
+                incoming.expect("PN must report an incoming DLC"),
+            )
+            .unwrap();
+
+        let sends = drain_sends(&mut session);
+        let response = sends
+            .iter()
+            .find_map(|bytes| {
+                let (decoded, _) = frame::parse(bytes).ok()?;
+                let mcc = Mcc::parse(decoded.info).ok()?;
+                (mcc.kind == MccType::Pn && !mcc.command).then(|| Pn::parse(mcc.value).unwrap())
+            })
+            .expect("a PN response must be sent");
+        assert_eq!(response.flow_control, mcc::PN_FLOW_CONTROL_RESPONSE);
+        assert_eq!(response.max_frame_size, config().max_frame_size);
+        assert_eq!(response.credits, config().initial_credits);
+    }
+
+    #[test]
+    fn a_peer_may_open_the_dlc_before_answering_pn() {
+        let mut session = RfcommSession::<8, 256, 512, 8>::new(config()).unwrap();
+        let conn = handle(1);
+        let cid = channel(0x40);
+        session.connect(Instant::ZERO, conn, 3).unwrap();
+        match session.poll_action().unwrap() {
+            L2capAction::Connect {
+                handle: action_handle,
+                psm,
+                ..
+            } => {
+                assert_eq!(action_handle, conn);
+                assert_eq!(psm, frame::PSM);
+            }
+            other => panic!("unexpected action {other:?}"),
+        }
+        session
+            .handle_core_event(
+                Instant::ZERO,
+                RfcommInput::L2capChannelOpened {
+                    handle: conn,
+                    cid,
+                    psm: frame::PSM,
+                    mtu: 672,
+                    direction: ChannelDirection::Outbound,
+                },
+            )
+            .unwrap();
+        assert!(
+            drain_sends(&mut session)
+                .iter()
+                .any(|bytes| { frame::parse(bytes).unwrap().0.frame_type == FrameType::Sabm }),
+            "the multiplexer SABM must be sent"
+        );
+
+        let ua = control_frame(0, false, frame::control(FrameType::Ua, true));
+        session
+            .handle_core_event(
+                Instant::ZERO,
+                RfcommInput::L2capData {
+                    handle: conn,
+                    cid,
+                    data: &ua,
+                },
+            )
+            .unwrap();
+        assert!(
+            drain_sends(&mut session).iter().any(|bytes| {
+                let (decoded, _) = frame::parse(bytes).unwrap();
+                Mcc::parse(decoded.info)
+                    .map(|mcc| mcc.kind == MccType::Pn && mcc.command)
+                    .unwrap_or(false)
+            }),
+            "the PN command must be sent"
+        );
+        while session.poll_event().is_some() {}
+
+        // The peer opens the DLC without waiting for, or answering, our PN.
+        let sabm = control_frame(6, false, frame::control(FrameType::Sabm, true));
+        session
+            .handle_core_event(
+                Instant::ZERO,
+                RfcommInput::L2capData {
+                    handle: conn,
+                    cid,
+                    data: &sabm,
+                },
+            )
+            .unwrap();
+
+        let sends = drain_sends(&mut session);
+        let response = sends
+            .iter()
+            .find_map(|bytes| {
+                let (decoded, _) = frame::parse(bytes).ok()?;
+                let mcc = Mcc::parse(decoded.info).ok()?;
+                (mcc.kind == MccType::Pn && !mcc.command).then(|| Pn::parse(mcc.value).unwrap())
+            })
+            .expect("a PN response must be sent");
+        assert_eq!(response.flow_control, 0, "no credit mode was negotiated");
+        assert_eq!(response.credits, 0);
+
+        let mut opened = false;
+        while let Some(event) = session.poll_event() {
+            if let RfcommEvent::ChannelOpened { dlci: 6, .. } = event {
+                opened = true;
+            }
+        }
+        assert!(opened, "the DLC must open on the early SABM");
+
+        // Without a PN answer there are no credits, so the session must have
+        // fallen back to non-credit flow control to let data through.
+        session.send(6, b"hi").unwrap();
+        assert!(
+            drain_sends(&mut session).iter().any(|bytes| {
+                let (decoded, _) = frame::parse(bytes).unwrap();
+                decoded.dlci == 6 && decoded.info == b"hi"
+            }),
+            "data must be sent without a PN response"
+        );
     }
 }
