@@ -625,6 +625,14 @@ BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/zephyr_peer.py" \
   Parameters`. Do not make the responder downgrade on a request while the
   initiator can upgrade, or the two sides keep swapping modes on every
   reconfiguration.
+- **Multi-profile event fan-out:** `Input::from_event` maps the whole core event
+  stream, so every profile facade in an application sees every
+  `L2capChannelRequest`, `L2capChannelOpened`, and `L2capData`. A facade must
+  ignore PSMs and CIDs it does not own; do not reject a foreign PSM or
+  disconnect a foreign channel, or a composed app tears down another profile's
+  channel (an A2DP source used to disconnect the AVRCP control channel this
+  way). `L2capAccept`/`L2capReject` also treat `NotFound` as a no-op because a
+  peer may close an inbound channel before the action is applied.
 - **AVRCP control channel mode:** `AvrcpConfig::control_params` defaults to
   Basic mode but accepts ERTM, so CSR-based sinks (Bose speakers, for example)
   that request ERTM for AVCTP control are followed automatically. Narrow

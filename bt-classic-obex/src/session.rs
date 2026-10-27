@@ -877,6 +877,10 @@ impl<
         cid: ChannelId,
         psm: u16,
     ) -> Result<(), Error> {
+        if psm != bip_sdp::PSM {
+            // Another profile owns this PSM; its facade decides.
+            return Ok(());
+        }
         if self.handle.is_some() && self.handle != Some(handle) {
             return Ok(());
         }
@@ -885,12 +889,6 @@ impl<
             return self.push_action(QueuedAction::L2capReject {
                 cid,
                 result: ConnectionResult::NoResourcesAvailable,
-            });
-        }
-        if psm != bip_sdp::PSM {
-            return self.push_action(QueuedAction::L2capReject {
-                cid,
-                result: ConnectionResult::PsmNotSupported,
             });
         }
         if self.cid.is_some() {

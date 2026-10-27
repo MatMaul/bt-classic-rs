@@ -1305,7 +1305,8 @@ impl Session {
         psm: u16,
     ) -> Result<(), Error> {
         if psm != AVDTP_PSM {
-            return self.queue_reject(cid, ConnectionResult::PsmNotSupported);
+            // Another profile owns this PSM; its facade decides.
+            return Ok(());
         }
         if let Some(current) = self.handle {
             if current != handle {
@@ -1364,7 +1365,8 @@ impl Session {
         _mtu: u16,
     ) -> Result<(), Error> {
         if psm != AVDTP_PSM {
-            return self.queue_disconnect(cid);
+            // Another profile owns this PSM; do not tear it down.
+            return Ok(());
         }
         if self.handle.is_none() {
             self.handle = Some(handle);
@@ -1455,9 +1457,7 @@ impl Session {
             });
             Ok(())
         } else {
-            self.emit(Event::ProtocolError {
-                error: ProtocolError::BadHeaderFormat,
-            });
+            // Data for a channel this profile does not own.
             Ok(())
         }
     }

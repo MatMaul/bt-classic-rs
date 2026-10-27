@@ -189,8 +189,16 @@ impl<'a> RfcommAction<'a> {
                 psm,
                 params,
             } => pending.l2cap.connect(stack, now, handle, psm, params),
-            Self::L2capAccept { cid, params } => stack.l2cap_accept_with_params(cid, params),
-            Self::L2capReject { cid, result } => stack.l2cap_reject(cid, result),
+            Self::L2capAccept { cid, params } => {
+                match stack.l2cap_accept_with_params(cid, params) {
+                    Ok(()) | Err(CoreError::NotFound) => Ok(()),
+                    Err(error) => Err(error),
+                }
+            }
+            Self::L2capReject { cid, result } => match stack.l2cap_reject(cid, result) {
+                Ok(()) | Err(CoreError::NotFound) => Ok(()),
+                Err(error) => Err(error),
+            },
             Self::L2capSend { cid, data } => pending.l2cap.send(stack, cid, data),
             Self::L2capDisconnect { cid } => pending.l2cap.disconnect(stack, cid),
         }

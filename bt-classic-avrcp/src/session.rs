@@ -1601,17 +1601,16 @@ impl Engine {
         cid: ChannelId,
         psm: u16,
     ) -> Result<(), Error> {
+        if psm != CONTROL_PSM && psm != BROWSING_PSM {
+            // Cover art is handled by the embedded OBEX session; other PSMs
+            // belong to another profile.
+            return Ok(());
+        }
         if self.handle.is_some() && self.handle != Some(handle) {
             return Ok(());
         }
         self.handle = Some(handle);
 
-        if psm != CONTROL_PSM && psm != BROWSING_PSM {
-            return self.push_action(ControlAction::Reject {
-                cid,
-                result: ConnectionResult::PsmNotSupported,
-            });
-        }
         if self.role != AvrcpRole::Target || !self.listening {
             return self.push_action(ControlAction::Reject {
                 cid,
@@ -1671,6 +1670,12 @@ impl Engine {
                     Err(error)
                 }
             };
+        }
+
+        if psm != CONTROL_PSM && psm != BROWSING_PSM {
+            // The embedded OBEX session owns the cover-art channel; other PSMs
+            // belong to another profile.
+            return Ok(());
         }
 
         if self.handle.is_some() && self.handle != Some(handle) {
