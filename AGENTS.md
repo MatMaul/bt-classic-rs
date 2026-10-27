@@ -349,6 +349,12 @@ Tests:
   control/interrupt setup, boot keyboard/mouse and report-protocol traffic,
   report IDs, GET/SET report, protocol and idle changes, virtual-cable unplug,
   malformed messages, security gating, and teardown.
+- `testing/bt-classic-tests/tests/stack_l2cap_ordering.rs` — deterministic
+  delivery-order fuzzing of simultaneous connection, configuration, and
+  disconnection; both sides opening the same PSM at once; cross Basic/ERTM mode
+  negotiation; a mode switch deferred behind a sibling channel's signaling
+  transaction; duplicate Configure Requests; unknown options; and the Extended
+  Flow Specification option.
 - `testing/bt-classic-tests/tests/profile_event_routing.rs` — the composed-profile
   regression: every facade ignores L2CAP requests, opens, and data for PSMs it
   does not own, plus the accept/reject no-op policy after a channel closes.
@@ -663,13 +669,36 @@ BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/zephyr_peer.py" \
   must carry the Retransmission and Flow Control option (capped by the values
   the peer offered) and the FCS option. A bare `Success` leaves the peer
   without our receive window and MPS and is not accepted by all peers.
+- **Simultaneous mode negotiation:** both sides may send Configure Requests with
+  different modes before either sees the other. If the outbound side followed a
+  peer's Basic request (downgrade) while the responder followed the outbound
+  side's ERTM request (upgrade), the two sides settle on different modes, each
+  waiting for a response that carries the other mode. Keep ERTM when our own
+  ERTM request is still outstanding, answer the peer's Basic request with
+  `Unacceptable Parameters`, and let the peer follow the ERTM request. The
+  rejecting side keeps the channel configurable and retries once, because the
+  rejection may be an ordering artifact rather than a real parameter mismatch.
+- **Deferred Configure Request responses:** a mode switch can be blocked by the
+  channel's own Configure Request *or* by a sibling channel that owns the
+  connection's single signaling transaction. In both cases hold the response
+  until the signaling channel is free, then send the replacement Configure
+  Request before the response. Never reject a mode the channel accepts merely
+  because a sibling is configuring. `start_next_configuration` handles the
+  sibling case and must surface any `ChannelOpened` effect it produces.
+- **Unknown and unacceptable configuration options:** `Unknown Options` and
+  `Unacceptable Parameters` both leave the channel in the configuration state so
+  the requester can retry. Only structurally malformed options, a `Rejected`
+  result, or a failed retry close the channel.
 - **Mode switch precedence:** an ERTM Configure Request upgrades a Basic
   channel in either role, but a Basic request only downgrades a connection this
-  side initiated (`ChannelDirection::Outbound`). A responder keeps its
-  preferred mode and answers a mismatched request with `Unacceptable
-  Parameters`. Do not make the responder downgrade on a request while the
-  initiator can upgrade, or the two sides keep swapping modes on every
-  reconfiguration.
+  side initiated (`ChannelDirection::Outbound`) and only when that side has no
+  ERTM Configure Request outstanding. A responder keeps its preferred mode and
+  answers a mismatched request with `Unacceptable Parameters`. Do not make the
+  responder downgrade on a request while the initiator can upgrade, or the two
+  sides keep swapping modes on every reconfiguration. Ignoring a Basic request
+  while our own ERTM request is in flight is what breaks the crossed-request
+  deadlock: otherwise each side follows the other's stale request and they end
+  on different modes.
 - **Multi-profile event fan-out:** `Input::from_event` maps the whole core event
   stream, so every profile facade in an application sees every
   `L2capChannelRequest`, `L2capChannelOpened`, and `L2capData`. A facade must

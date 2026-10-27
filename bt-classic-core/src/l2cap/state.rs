@@ -84,6 +84,13 @@ fn emit(effects: &mut Effects, event: L2capEvent) {
     let _ = effects.push(event);
 }
 
+/// Appends the events produced by a helper to the caller's effect list.
+fn merge_effects(into: &mut Effects, from: Effects) {
+    for event in from {
+        let _ = into.push(event);
+    }
+}
+
 /// Metadata returned when a fragment has been written to the caller's buffer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct L2capTx {
@@ -620,7 +627,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
     }
 
     /// Accepts an inbound channel request with the policy's default parameters.
-    pub(crate) fn accept(&mut self, cid: ChannelId, now: Instant) -> Result<(), Error> {
+    pub(crate) fn accept(&mut self, cid: ChannelId, now: Instant) -> Result<Effects, Error> {
         self.accept_inner(cid, None, now)
     }
 
@@ -630,7 +637,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         cid: ChannelId,
         params: L2capChannelParams,
         now: Instant,
-    ) -> Result<(), Error> {
+    ) -> Result<Effects, Error> {
         self.accept_inner(cid, Some(params), now)
     }
 
@@ -639,7 +646,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         cid: ChannelId,
         params: Option<L2capChannelParams>,
         now: Instant,
-    ) -> Result<(), Error> {
+    ) -> Result<Effects, Error> {
         let index = self.channel_index(cid.raw()).ok_or(Error::NotFound)?;
         let (handle, remote_cid, request_id, accept_modes, current_params) = {
             let channel = self.channels[index].as_ref().ok_or(Error::NotFound)?;
@@ -687,8 +694,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             channel.deadline = Some(now.wrapping_add(self.rtx));
         }
 
-        self.start_next_configuration(conn_index, now);
-        Ok(())
+        Ok(self.start_next_configuration(conn_index, now))
     }
 
     /// Rejects an inbound channel request.
@@ -830,7 +836,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             ChannelState::WaitDisconnect => Err(Error::WouldBlock),
             _ => {
                 self.remove_channel(index, Status::SUCCESS, &mut effects);
-                self.start_next_configuration(conn_index, now);
+                merge_effects(&mut effects, self.start_next_configuration(conn_index, now));
                 Ok(effects)
             }
         }
@@ -1151,7 +1157,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
 
             if let Some(index) = close_channel.take() {
                 self.remove_channel(index, Status::HOST_PROTOCOL_ERROR, &mut effects);
-                self.start_next_configuration(conn_index, now);
+                merge_effects(&mut effects, self.start_next_configuration(conn_index, now));
             }
         }
 
@@ -1380,7 +1386,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
 
             self.remove_channel(index, Status::HOST_TIMEOUT, &mut effects);
             if let Some(conn_index) = conn_index {
-                self.start_next_configuration(conn_index, now);
+                merge_effects(&mut effects, self.start_next_configuration(conn_index, now));
             }
         }
 
@@ -1399,7 +1405,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             let conn_index = self.connection_index(handle);
             self.remove_channel(index, Status::CONNECTION_TIMEOUT, &mut effects);
             if let Some(conn_index) = conn_index {
-                self.start_next_configuration(conn_index, now);
+                merge_effects(&mut effects, self.start_next_configuration(conn_index, now));
             }
         }
         effects
@@ -1731,18 +1737,53 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             .map_err(|_| Error::NoResources)
     }
 
-    fn start_next_configuration(&mut self, conn_index: usize, now: Instant) {
+    fn start_next_configuration(&mut self, conn_index: usize, now: Instant) -> Effects {
+        let mut effects = Effects::new();
         let Some(handle) = self.connections[conn_index]
             .as_ref()
             .map(|conn| conn.handle)
         else {
-            return;
+            return effects;
         };
         if self.connections[conn_index]
             .as_ref()
             .is_some_and(|conn| conn.pending.is_some())
         {
-            return;
+            return effects;
+        }
+
+        // A mode switch asked for while a sibling channel owned the signaling
+        // channel kept its Configure Response waiting. The replacement request
+        // must reach the peer before that response, while the peer is still
+        // configuring, so send it first and answer immediately afterwards.
+        if let Some(index) = self.channels.iter().position(|slot| {
+            slot.as_ref().is_some_and(|channel| {
+                channel.handle == handle
+                    && channel.state == ChannelState::Config
+                    && !channel.local_cfg_sent
+                    && channel.deferred_config_response.is_some()
+            })
+        }) {
+            let identifier = self.channels[index]
+                .as_ref()
+                .and_then(|channel| channel.deferred_config_response);
+            if self.send_configure_request(index, conn_index, now).is_ok() {
+                if let Some(channel) = self.channels[index].as_mut() {
+                    channel.deferred_config_response = None;
+                }
+                if let Some(identifier) = identifier {
+                    if self
+                        .send_configure_accept(index, conn_index, identifier)
+                        .is_ok()
+                    {
+                        if let Some(channel) = self.channels[index].as_mut() {
+                            channel.remote_cfg_rsp_sent = true;
+                        }
+                    }
+                }
+                self.try_open(index, &mut effects);
+            }
+            return effects;
         }
 
         // A disconnect deferred behind another signaling transaction takes
@@ -1755,10 +1796,10 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             })
         }) {
             let Some(channel) = self.channels[index].as_ref() else {
-                return;
+                return effects;
             };
             let (Some(remote_cid), local_cid) = (channel.remote_cid, channel.local_cid) else {
-                return;
+                return effects;
             };
             let data = [
                 remote_cid.to_le_bytes()[0],
@@ -1780,7 +1821,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                     channel.deadline = Some(now.wrapping_add(self.rtx));
                 }
             }
-            return;
+            return effects;
         }
 
         let Some(index) = self.channels.iter().position(|slot| {
@@ -1790,10 +1831,11 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                     && !channel.local_cfg_sent
             })
         }) else {
-            return;
+            return effects;
         };
 
         let _ = self.send_configure_request(index, conn_index, now);
+        effects
     }
 
     /// Sends a Configure Request for one channel.
@@ -2200,7 +2242,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 channel.state = ChannelState::Config;
                 channel.deadline = Some(now.wrapping_add(self.rtx));
             }
-            self.start_next_configuration(conn_index, now);
+            merge_effects(effects, self.start_next_configuration(conn_index, now));
         } else {
             emit(
                 effects,
@@ -2267,7 +2309,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 .map(ConnectionResult::status)
                 .unwrap_or(Status::UNSPECIFIED_ERROR);
             self.remove_channel(index, reason, effects);
-            self.start_next_configuration(conn_index, now);
+            merge_effects(effects, self.start_next_configuration(conn_index, now));
             return Ok(());
         }
 
@@ -2277,7 +2319,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         if source_cid != channel.local_cid || ChannelId::new(destination_cid).is_none() {
             self.protocol_errors = self.protocol_errors.saturating_add(1);
             self.remove_channel(index, Status::HOST_PROTOCOL_ERROR, effects);
-            self.start_next_configuration(conn_index, now);
+            merge_effects(effects, self.start_next_configuration(conn_index, now));
             return Ok(());
         }
 
@@ -2291,7 +2333,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         channel.remote_cfg_rsp_sent = false;
         channel.deadline = Some(now.wrapping_add(self.rtx));
 
-        self.start_next_configuration(conn_index, now);
+        merge_effects(effects, self.start_next_configuration(conn_index, now));
         Ok(())
     }
 
@@ -2362,18 +2404,22 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 code::CONFIGURE_RESPONSE,
                 &response,
             )?;
-            if parsed.result == config_result::UNACCEPTABLE_PARAMETERS {
+            if parsed.result == config_result::UNACCEPTABLE_PARAMETERS
+                || parsed.result == config_result::UNKNOWN_OPTIONS
+            {
                 // The requester may retry with different parameters, so keep
                 // the channel in the configuration state. The configuration
-                // deadline still bounds it.
+                // deadline still bounds it. "Unknown Options" is a soft
+                // failure: peers send options this host does not implement and
+                // expect to retry the request without them.
                 return Ok(());
             }
             self.remove_channel(index, Status::INVALID_HCI_COMMAND_PARAMETERS, effects);
-            self.start_next_configuration(conn_index, now);
+            merge_effects(effects, self.start_next_configuration(conn_index, now));
             return Ok(());
         }
 
-        let (local_mode, state, direction, accept_modes, deferred) = {
+        let (local_mode, state, direction, accept_modes, local_cfg_sent, deferred) = {
             let Some(channel) = self.channels[index].as_ref() else {
                 return Ok(());
             };
@@ -2382,6 +2428,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 channel.state,
                 channel.direction,
                 channel.accept_modes,
+                channel.local_cfg_sent,
                 channel.deferred_config_response.is_some(),
             )
         };
@@ -2414,11 +2461,20 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                     ..
                 }) if pending_index == index
             );
+            // Requests may cross on the wire: both sides send a Configure
+            // Request before seeing the other's. If our outstanding request
+            // asks for ERTM while the peer asks for Basic, following the Basic
+            // request here and the ERTM request there leaves the two sides on
+            // different modes, each waiting for a response that carries the
+            // other mode. Keep ERTM until our own request is answered; the
+            // peer follows the ERTM request instead.
+            let own_ertm_request_outstanding =
+                local_mode.is_ertm() && local_cfg_sent && pending_is_own_config;
             let may_switch = state == ChannelState::Config
                 && !deferred
-                && (signaling_free || pending_is_own_config)
                 && accept_modes.contains(requested_mode)
-                && (requested_mode.is_ertm() || direction == ChannelDirection::Outbound);
+                && (requested_mode.is_ertm()
+                    || (direction == ChannelDirection::Outbound && !own_ertm_request_outstanding));
             if may_switch {
                 if let Some(channel) = self.channels[index].as_mut() {
                     let mut params = channel.params;
@@ -2451,9 +2507,11 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                     }
                     self.try_open(index, effects);
                 } else {
-                    // Our previous Configure Request is still outstanding. Hold
-                    // the response until it completes, then send the
-                    // replacement request before answering the peer.
+                    // The connection's single outstanding signaling request
+                    // belongs either to this channel or to a sibling. Either
+                    // way the replacement request cannot be sent yet. Hold the
+                    // response until the signaling channel is free again, then
+                    // send the replacement before answering the peer.
                     if let Some(channel) = self.channels[index].as_mut() {
                         channel.deferred_config_response = Some(command.identifier);
                     }
@@ -2543,7 +2601,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 .ok_or(Error::NotFound)?
                 .pending = None;
             self.remove_channel(index, Status::HOST_PROTOCOL_ERROR, effects);
-            self.start_next_configuration(conn_index, now);
+            merge_effects(effects, self.start_next_configuration(conn_index, now));
             return Ok(());
         }
 
@@ -2583,11 +2641,19 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             // The peer refused our parameters. Basic mode is mandatory, so an
             // ERTM preference can always retreat to it; the reverse switch
             // covers a peer that only accepts Enhanced Retransmission mode.
+        } else if result == config_result::UNACCEPTABLE_PARAMETERS
+            && self.restart_configuration(index, now)
+        {
+            // The other mode is not acceptable to this channel. The rejection
+            // may still be an ordering artifact: the peer may have refused
+            // while its own request was outstanding, and accepts the same
+            // parameters once that transaction completes. Retry once before
+            // giving up; the configuration deadline still bounds the channel.
         } else {
             self.remove_channel(index, Status::INVALID_HCI_COMMAND_PARAMETERS, effects);
         }
 
-        self.start_next_configuration(conn_index, now);
+        merge_effects(effects, self.start_next_configuration(conn_index, now));
         Ok(())
     }
 
@@ -2620,6 +2686,26 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             params.flush_timeout = None;
         }
         channel.set_params(params);
+        channel.local_cfg_sent = false;
+        channel.local_cfg_rsp_received = false;
+        channel.local_cfg_retried = true;
+        channel.deadline = Some(now.wrapping_add(self.rtx));
+        true
+    }
+
+    /// Re-queues the same Configure Request after an `Unacceptable Parameters`
+    /// response, when switching modes is not possible.
+    ///
+    /// Returns whether the retry was started. A channel is restarted at most
+    /// once; the configuration deadline bounds a peer that keeps rejecting the
+    /// same parameters.
+    fn restart_configuration(&mut self, index: usize, now: Instant) -> bool {
+        let Some(channel) = self.channels[index].as_mut() else {
+            return false;
+        };
+        if channel.local_cfg_retried || channel.state != ChannelState::Config {
+            return false;
+        }
         channel.local_cfg_sent = false;
         channel.local_cfg_rsp_received = false;
         channel.local_cfg_retried = true;
@@ -2675,7 +2761,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             &response,
         )?;
         self.remove_channel(index, Status::SUCCESS, effects);
-        self.start_next_configuration(conn_index, now);
+        merge_effects(effects, self.start_next_configuration(conn_index, now));
         Ok(())
     }
 
@@ -2715,7 +2801,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             .ok_or(Error::NotFound)?
             .pending = None;
         self.remove_channel(index, Status::SUCCESS, effects);
-        self.start_next_configuration(conn_index, now);
+        merge_effects(effects, self.start_next_configuration(conn_index, now));
         Ok(())
     }
 
@@ -2782,7 +2868,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             .expect("connection still exists")
             .pending = None;
         self.remove_channel(pending.kind.channel(), Status::UNSUPPORTED_FEATURE, effects);
-        self.start_next_configuration(conn_index, now);
+        merge_effects(effects, self.start_next_configuration(conn_index, now));
     }
 
     fn send_command_reject(

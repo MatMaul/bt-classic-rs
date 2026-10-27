@@ -41,6 +41,29 @@ static RECORDS_TWO: &[ServiceRecord] = &[
     },
 ];
 
+/// An AVRCP target record whose AVCTP UUID is only in the protocol descriptor
+/// list, which is how AVCTP peers search for the service.
+static AVCTP_PROTOCOLS: &[Value<'static>] = &[
+    Value::Sequence(&[Value::Uuid(well_known::L2CAP), Value::Uint(0x0017)]),
+    Value::Sequence(&[Value::Uuid(well_known::AVCTP), Value::Uint(0x0103)]),
+];
+
+static AVCTP_ATTRIBUTES: &[Attribute] = &[
+    Attribute {
+        id: 0x0001,
+        value: Value::Sequence(&[Value::Uuid(well_known::AVRCP_TARGET)]),
+    },
+    Attribute {
+        id: 0x0004,
+        value: Value::Sequence(AVCTP_PROTOCOLS),
+    },
+];
+
+static AVCTP_RECORDS: &[ServiceRecord] = &[ServiceRecord {
+    handle: 0x0001_2000,
+    attributes: AVCTP_ATTRIBUTES,
+}];
+
 type AttributeView = (u16, ElementType, Vec<u8>);
 
 #[derive(Debug, PartialEq, Eq)]
@@ -248,6 +271,27 @@ fn continuation_retrieves_a_large_attribute_list() {
     let records = record_events(&events);
     assert_eq!(records.len(), 1, "second partial response");
     assert_eq!(records[0].1[0].0, 0x0101);
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, TestEvent::Complete { total_records: 1 }))
+    );
+}
+
+#[test]
+fn search_matches_a_uuid_in_the_protocol_descriptor_list() {
+    // AVCTP peers search for the AVCTP protocol UUID, not the service class
+    // UUID. A record matches when the UUID appears anywhere in the record.
+    let mut pair = connected_pair(Some(AVCTP_RECORDS), 1024);
+    pair.a
+        .sdp_search(pair.handle, &[well_known::AVCTP], 4)
+        .unwrap();
+    pair.pump();
+
+    let events = drain(&mut pair.a);
+    let records = record_events(&events);
+    assert_eq!(records.len(), 1, "AVCTP protocol UUID did not match");
+    assert_eq!(records[0].0, 0x0001_2000);
     assert!(
         events
             .iter()

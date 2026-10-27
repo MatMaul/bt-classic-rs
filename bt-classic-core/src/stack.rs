@@ -2067,7 +2067,9 @@ impl<
     /// [`Event::L2capChannelRequest`].
     pub fn l2cap_accept(&mut self, cid: ChannelId) -> Result<(), Error> {
         self.require_ready()?;
-        self.l2cap.accept(cid, self.now)
+        let effects = self.l2cap.accept(cid, self.now)?;
+        self.push_l2cap_effects(effects);
+        Ok(())
     }
 
     /// Accepts an inbound channel request with explicit channel parameters.
@@ -2080,7 +2082,9 @@ impl<
         params: L2capChannelParams,
     ) -> Result<(), Error> {
         self.require_ready()?;
-        self.l2cap.accept_with(cid, params, self.now)
+        let effects = self.l2cap.accept_with(cid, params, self.now)?;
+        self.push_l2cap_effects(effects);
+        Ok(())
     }
 
     /// Rejects an inbound channel request.
