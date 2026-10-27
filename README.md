@@ -43,9 +43,9 @@ The workspace currently contains thirteen crates:
   adapters for the core and profiles. The async `Runner` selects between
   controller input, core/profile deadlines, and outbound writes; the
   `BlockingRunner` provides a non-blocking `step` loop.
-- [`examples-embassy`](examples-embassy/) — A2DP source, HFP Hands-Free, and
-  HSP headset applications over `bt-hci-linux` that demonstrate driving the
-  profiles through the embassy runner. This crate is not published.
+- [`examples-embassy`](examples-embassy/) — A2DP source, HFP Audio Gateway, and
+  HSP Audio Gateway applications over `bt-hci-linux` that demonstrate driving
+  the profiles through the embassy runner. This crate is not published.
 - [`bt-classic-tests`](testing/bt-classic-tests/) — simulated integration tests,
   the shared transport-independent harness support library used by the live
   suite, and the scripted fake HCI controller. This crate is not published.
@@ -261,8 +261,10 @@ cargo build -p bt-classic-embassy --target riscv32imac-unknown-none-elf --no-def
 The `examples-embassy` examples run against a Linux HCI device through
 `bt-hci-linux`: `a2dp_source` starts an inquiry (or connects to a supplied
 peer), pairs and encrypts the link, opens the AVRCP control channel, then
-streams A2DP; `hfp_audio` runs a Hands-Free SLC and CVSD audio session, and
-`hsp_audio` runs a headset session.
+streams A2DP; `hfp_audio` and `hsp_audio` page a headset, advertise the Audio
+Gateway records, and run an RFCOMM SLC with CVSD audio once the headset opens
+the service connection. They ring once when the SLC is up: the headset answers
+with `ATA` (HFP) or its button (`AT+CKPD`, HSP).
 The A2DP example uses Just Works SSP and `BT_A2DP_PIN` (default `0000`) for
 legacy pairing. Put the peer in pairing mode; it cannot reuse a BlueZ-stored
 link key. See the example headers for the exact `cargo run` invocations.

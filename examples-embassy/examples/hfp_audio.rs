@@ -1,39 +1,58 @@
-//! HFP Hands-Free session with CVSD audio over a Linux HCI device.
+//! HFP Audio Gateway session with CVSD audio over a Linux HCI device.
 //!
 //! ```text
 //! cargo run -p examples-embassy --example hfp_audio -- 0 AA:BB:CC:DD:EE:FF
 //! ```
 //!
-//! The example discovers the Audio Gateway through SDP, establishes the SLC,
-//! and exchanges an 8 kHz test tone over SCO. The SCO packet pacing comes from
-//! the HFP facade's own deadline.
+//! The example pages the headset, advertises the Handsfree Audio Gateway
+//! record, and waits for the headset to open the RFCOMM service-level
+//! connection. If the headset does not connect by itself, press its call button
+//! or power-cycle it while the example runs. Once the SLC is up the example rings
+//! once: answering the call on the headset (or dialling from it) sets up SCO and
+//! exchanges an 8 kHz test tone.
 
 mod common;
 
 use bt_classic_core::{
-    AUTH_REQUIREMENT_BONDING, BdAddr, DefaultStack, Event, Instant, IoCapabilities, PendingActions,
-    PsmPolicy, SecurityManager,
+    AUTH_REQUIREMENT_BONDING, BdAddr, DefaultStack, Error, Event, Instant, IoCapabilities,
+    PendingActions, PsmPolicy, SecurityManager, ServiceRecord,
 };
 use bt_classic_embassy::{Application, Runner};
-use bt_classic_hfp::{DefaultHfpHandsFree, HfpConfig, HfpEvent, HfpFacade, HfpInput};
+use bt_classic_hfp::{
+    CallState, DefaultHfpAudioGateway, HfpConfig, HfpEvent, HfpFacade, HfpInput,
+    hfp::sdp::HFP_VERSION_CVSD,
+};
 
 use crate::common::{RFCOMM_PSM, print_security_notice, security_manager};
 
-/// HFP Hands-Free example application: SLC setup, call control, and CVSD audio
-/// with a generated tone.
+/// The RFCOMM server channel advertised by the Audio Gateway.
+const SERVER_CHANNEL: u8 = 3;
+
+/// The Audio Gateway feature mask advertised in SDP.
 ///
-/// The link is authenticated and encrypted before the HFP profile starts. SSP
-/// prompts are answered with a NoInputNoOutput policy (Just Works); legacy
-/// pairing uses `BT_HFP_PIN` or `0000`.
-pub struct HfpHandsFreeApp {
-    hfp: DefaultHfpHandsFree,
+/// Mirrors [`HfpConfig::audio_gateway`] with the default feature set and
+/// CVSD-only codecs; `main` checks that the two agree.
+const AG_FEATURES: u16 = 0x01eb;
+
+static AG_RECORDS: [ServiceRecord; 1] =
+    *bt_classic_hfp::hfp_audio_gateway_record!(SERVER_CHANNEL, AG_FEATURES, HFP_VERSION_CVSD);
+static AG_DATABASE: &[ServiceRecord] = &AG_RECORDS;
+
+/// HFP Audio Gateway example application: SLC setup, call control, and CVSD
+/// audio with a generated tone.
+///
+/// The link is authenticated and encrypted after the ACL connection comes up.
+/// SSP prompts are answered with a NoInputNoOutput policy (Just Works); legacy
+/// pairing uses `BT_HFP_PIN` or `0000`. The headset is paired with this host, so
+/// it may also open the ACL link itself instead of being paged.
+pub struct HfpAudioGatewayApp {
+    hfp: DefaultHfpAudioGateway,
     pending: PendingActions,
     target: BdAddr,
     ready: bool,
     psm_registered: bool,
+    listening: bool,
     acl_requested: bool,
-    profile_requested: bool,
-    connected: bool,
     security: SecurityManager,
     audio: bool,
     phase: f32,
@@ -41,18 +60,18 @@ pub struct HfpHandsFreeApp {
     received: [i8; 480],
 }
 
-impl HfpHandsFreeApp {
-    /// Creates a Hands-Free unit that connects to `target`.
+impl HfpAudioGatewayApp {
+    /// Creates an Audio Gateway that listens for `target`.
     pub fn new(target: BdAddr) -> Self {
         Self {
-            hfp: DefaultHfpHandsFree::new(HfpConfig::hands_free()).expect("HFP config"),
+            hfp: DefaultHfpAudioGateway::new(HfpConfig::audio_gateway(SERVER_CHANNEL))
+                .expect("HFP config"),
             pending: PendingActions::default(),
             target,
             ready: false,
             psm_registered: false,
+            listening: false,
             acl_requested: false,
-            profile_requested: false,
-            connected: false,
             security: security_manager("BT_HFP_PIN"),
             audio: false,
             phase: 0.0,
@@ -87,7 +106,7 @@ impl HfpHandsFreeApp {
     }
 }
 
-impl Application for HfpHandsFreeApp {
+impl Application for HfpAudioGatewayApp {
     type Stack = DefaultStack;
 
     fn handle_event(&mut self, now: Instant, event: Event<'_>) {
@@ -95,15 +114,15 @@ impl Application for HfpHandsFreeApp {
             Event::Ready { .. } => self.ready = true,
             Event::Connected { handle, addr, .. } => {
                 println!("connected to {addr}");
-                self.connected = true;
+                // The headset may be the one that paged us; either way there is
+                // no reason to page it again until the link drops.
+                self.acl_requested = true;
                 self.security.on_connected(*handle);
             }
             Event::Disconnected { addr, .. } => {
                 println!("disconnected from {addr}");
-                self.connected = false;
                 self.audio = false;
                 self.acl_requested = false;
-                self.profile_requested = false;
                 self.security.reset();
             }
             _ => {}
@@ -132,32 +151,34 @@ impl Application for HfpHandsFreeApp {
         self.security.failed()
     }
 
-    fn service(
-        &mut self,
-        now: Instant,
-        stack: &mut DefaultStack,
-    ) -> Result<(), bt_classic_core::Error> {
+    fn service(&mut self, now: Instant, stack: &mut DefaultStack) -> Result<(), Error> {
         if self.ready && !self.psm_registered {
             self.psm_registered = true;
             if let Err(error) = stack.register_psm(RFCOMM_PSM, PsmPolicy::manual(672)) {
                 println!("HFP RFCOMM PSM registration failed: {error:?}");
             }
         }
+        // Listen from the first service pass: the headset opens the RFCOMM
+        // channel as soon as it sees the ACL link, which can be before the link
+        // security procedure finishes.
+        if self.ready && !self.listening {
+            self.listening = true;
+            if let Err(error) = self.hfp.listen(now) {
+                println!("HFP listen failed: {error:?}");
+            }
+        }
         if self.ready && !self.acl_requested {
             self.acl_requested = true;
-            if let Err(error) = stack.connect(now, self.target) {
-                println!("connect to {} failed: {error:?}", self.target);
-                self.acl_requested = false;
+            match stack.connect(now, self.target) {
+                // An inbound link or a page already in flight is not a failure.
+                Ok(()) | Err(Error::WouldBlock) => {}
+                Err(error) => {
+                    println!("connect to {} failed: {error:?}", self.target);
+                    self.acl_requested = false;
+                }
             }
         }
         self.security.service(now, stack);
-
-        if self.connected && self.security.is_ready() && !self.profile_requested {
-            self.profile_requested = true;
-            if let Err(error) = self.hfp.connect(now, self.target) {
-                println!("HFP connect failed: {error:?}");
-            }
-        }
 
         while let Some(action) = self.hfp.poll_action() {
             action
@@ -169,7 +190,10 @@ impl Application for HfpHandsFreeApp {
         while let Some(event) = self.hfp.poll_event() {
             match event {
                 HfpEvent::ServiceLevelConnection { handle } => {
-                    println!("SLC established on {handle:?}");
+                    println!("SLC established on {handle:?}; ringing the headset");
+                    if let Err(error) = self.hfp.incoming_call(now, None) {
+                        println!("HFP ring failed: {error:?}");
+                    }
                 }
                 HfpEvent::AudioConnected { codec, .. } => {
                     self.audio = true;
@@ -185,7 +209,20 @@ impl Application for HfpHandsFreeApp {
                     microphone,
                     ..
                 } => println!("volume speaker={speaker} microphone={microphone}"),
-                HfpEvent::Ring { .. } => println!("ring"),
+                HfpEvent::Clip { number, .. } => println!("clip {number:?}"),
+                HfpEvent::Dial { number, .. } => {
+                    println!("headset dialled {number:?}");
+                    // The example has no network, so answer immediately.
+                    if let Err(error) = self.hfp.set_call_state(now, CallState::Active) {
+                        println!("HFP call state failed: {error:?}");
+                    }
+                }
+                HfpEvent::Redial { .. } => {
+                    println!("headset redialled");
+                    if let Err(error) = self.hfp.set_call_state(now, CallState::Active) {
+                        println!("HFP call state failed: {error:?}");
+                    }
+                }
                 HfpEvent::PcmUnderrun { frames, .. } => println!("PCM underrun: {frames}"),
                 HfpEvent::PcmOverrun { frames, .. } => println!("PCM overrun: {frames}"),
                 HfpEvent::Error(error) => println!("HFP error: {error:?}"),
@@ -219,14 +256,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let dev: u16 = dev.parse()?;
 
+    // The SDP record must advertise the same feature mask and version the AT
+    // engine uses, or the headset sees a gateway that does not match `AT+BRSF`.
+    let config_for_records = HfpConfig::audio_gateway(SERVER_CHANNEL);
+    debug_assert_eq!(config_for_records.ag_features(), AG_FEATURES);
+    debug_assert_eq!(config_for_records.profile_version(), HFP_VERSION_CVSD);
+
     let transport = bt_hci_linux::Transport::new(dev)?;
-    let mut config = common::stack_config("bt-classic hfp hf");
+    let mut config = common::stack_config("bt-classic hfp ag");
     config.security.io_capability = IoCapabilities::NoInputNoOutput;
     config.security.auto_reply_io_capability = true;
     config.security.authentication_requirements = AUTH_REQUIREMENT_BONDING;
+    config.sdp.server = Some(AG_DATABASE);
     let stack = DefaultStack::new(config);
 
-    let app = HfpHandsFreeApp::new(target);
+    let app = HfpAudioGatewayApp::new(target);
     let mut runner = Runner::new(stack, transport, app);
     runner.run().await?;
     if runner.app().security_failed() {

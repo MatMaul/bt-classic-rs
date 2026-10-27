@@ -36,9 +36,9 @@ Library crates:
 
 Example crate (not published):
 
-- `examples-embassy` — A2DP source, HFP Hands-Free, and HSP headset applications
-  over `bt-hci-linux`, with their own profile glue. It must not depend on the
-  test harness in `testing/`.
+- `examples-embassy` — A2DP source, HFP Audio Gateway, and HSP Audio Gateway
+  applications over `bt-hci-linux`, with their own profile glue. It must not
+  depend on the test harness in `testing/`.
 
 Test-only crates:
 
@@ -149,9 +149,9 @@ Implemented:
   their actions from `service`. The core and profiles do not depend on `bt-hci`
   or `embassy`.
 - `examples-embassy` applications: inquiry + A2DP/AVRCP streaming (with
-  SSP/legacy pairing, link encryption, and AVRCP before A2DP starts), HFP
-  Hands-Free, and HSP headset over `bt-hci-linux`. The applications use the
-  profile crates' `Input::from_event` adapters, the shared
+  SSP/legacy pairing, link encryption, and AVRCP before A2DP starts), plus HFP
+  and HSP Audio Gateways that pair with a real headset over `bt-hci-linux`. The
+  applications use the profile crates' `Input::from_event` adapters, the shared
   `bt_classic_core::L2capAction::apply` helper, and the core's `PendingActions`
   retry queues, so they do not depend on the harness support in `testing/`.
 - Application adapters: the A2DP, AVRCP, RFCOMM, HFP, HSP, OBEX, and HID
@@ -307,8 +307,8 @@ Profiles:
 - `bt-classic-embassy/src/blocking.rs` — the non-blocking `BlockingRunner` and
   its busy-write backpressure state.
 - `examples-embassy/examples/` — `a2dp_source` (pairing + A2DP streaming),
-  `hfp_audio`, and `hsp_audio` over `bt-hci-linux`, with shared application
-  glue in `examples/common/`.
+  `hfp_audio`, and `hsp_audio` (HFP/HSP Audio Gateways for a real headset) over
+  `bt-hci-linux`, with shared application glue in `examples/common/`.
 - `examples-embassy/examples/common/mod.rs` — shared example setup: transport
   tracing, address and stack helpers, the legacy PIN from the environment, and
   security-notice logging. The security state machine itself lives in
@@ -630,13 +630,28 @@ BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/zephyr_peer.py" \
   polls input at a bounded 1 ms rate in that case, which is a safety net, not a
   substitute for clearing the timer.
 - **Example link security:** `bt_classic_core::SecurityManager` authenticates
-  and encrypts the ACL link before an example starts its profile. It answers
+  and encrypts the ACL link after it comes up. The A2DP example waits for it
+  before starting the profile; the HFP/HSP gateways listen from the first
+  service pass so an early headset RFCOMM request is not rejected. It answers
   SSP with `NoInputNoOutput`, rejects a missing `LinkKeyRequest` with
   `PIN_OR_KEY_MISSING` so the controller falls back to SSP, and uses
   `BT_A2DP_PIN`/`BT_HFP_PIN`/`BT_HSP_PIN` (default `0000`) for legacy PIN
   pairing. The generated link key is kept in memory only for the current run. A
   peer bonded to BlueZ cannot reuse BlueZ's link key; put it in pairing mode
   (or clear the old pairing) before running the example.
+- **Example profile roles:** `hfp_audio` and `hsp_audio` drive the **Audio
+  Gateway** side and pair with a headset in the Hands-Free/Headset role. A
+  headset publishes the headset-side telephony classes (Handsfree `0x111E`,
+  Headset `0x1108`); the Bose QC 35, for example, has no Handsfree Audio
+  Gateway (`0x111F`) or Headset Audio Gateway (`0x1112`) record at all, so an
+  HF/HS-role example pointed at it gets an empty SDP lookup (`Attribute bytes:
+  2`) and `Error::NotFound`. The gateway publishes its SDP record
+  (`hfp_audio_gateway_record!`, `hsp_audio_gateway_record!`) and listens on its
+  RFCOMM server channel; the headset opens the service-level connection and,
+  for HFP, answers `RING` with `ATA` (HSP uses `AT+CKPD`). Call
+  `HfpAudioGateway::listen`/`HspAudioGateway::listen` in the first post-`Ready`
+  service pass, before the ACL link arrives, or the headset's RFCOMM request can
+  be rejected because no server channel is registered yet.
 - **AVCTP header:** the first octet packs the transaction label in bits
   7..4, the packet type in bits 3..2, the command/response bit in bit 1, and
   the invalid-profile-identifier bit in bit 0. Single packets carry the profile
@@ -1095,7 +1110,8 @@ were removed once the work landed. In short:
   tests cover stack initialization over fake async and blocking transports,
   A2DP SDP discovery through the runner, reserved-handle rejection, and busy
   write backpressure. The separate `examples-embassy` crate uses `bt-hci-linux`
-  for A2DP source streaming, HFP Hands-Free audio, and HSP headset audio.
+  for A2DP source streaming and for HFP/HSP Audio Gateway sessions with a real
+  headset.
 
 When a milestone lands, update `PLAN.md`, this file's "Current state" and
 "Known pitfalls" sections, and `README.md` if the crate list or public usage
