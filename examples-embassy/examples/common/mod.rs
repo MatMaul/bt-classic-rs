@@ -9,7 +9,7 @@
 
 use bt_classic_core::{BdAddr, Instant, PinCode, SecurityManager, SecurityNotice, StackConfig};
 
-/// The RFCOMM PSM used by the HFP and HSP examples.
+/// The RFCOMM PSM used by the Audio Gateway in the example.
 pub const RFCOMM_PSM: u16 = 0x0003;
 
 /// Parses `AA:BB:CC:DD:EE:FF` (or twelve hex digits) into an HCI-order address.
@@ -48,7 +48,7 @@ pub fn stack_config(name: &str) -> StackConfig {
 /// is installed.
 ///
 /// The examples enable the libraries' `trace-log` feature through this crate's
-/// `trace` feature: `cargo run --example a2dp_source --features trace`. Without
+/// `trace` feature: `cargo run --example audio_source --features trace`. Without
 /// it the library crates contain no trace code and this logger stays silent.
 pub fn init_trace() {
     if std::env::var_os("BT_TRACE").is_some() && !cfg!(feature = "trace") {

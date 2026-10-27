@@ -2,7 +2,7 @@
 
 use bt_classic_core::Instant;
 
-use super::session::Engine;
+use super::session::{Engine, Rfcomm};
 use super::{DEFAULT_MAX_EVENTS, DEFAULT_PCM_SAMPLES, DEFAULT_SCO_PACKET, HspConfig, HspRole};
 use crate::error::Error;
 
@@ -16,6 +16,7 @@ pub struct HspAudioGateway<
     const EVENTS: usize = DEFAULT_MAX_EVENTS,
 > {
     pub(super) engine: Engine<PCM_SAMPLES, SCO_PACKET, EVENTS>,
+    pub(super) rfcomm: Rfcomm,
 }
 
 /// The default Audio Gateway capacities.
@@ -27,8 +28,10 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
 {
     /// Creates an Audio Gateway.
     pub fn new(config: HspConfig) -> Result<Self, Error> {
+        let rfcomm = Rfcomm::new(config.rfcomm)?;
         Ok(Self {
             engine: Engine::new(HspRole::AudioGateway, config)?,
+            rfcomm,
         })
     }
 
@@ -37,7 +40,7 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
     /// The session binds to the ACL handle when it becomes known through
     /// [`HspInput::Connected`](super::HspInput::Connected).
     pub fn listen(&mut self, now: Instant) -> Result<(), Error> {
-        self.engine.listen(now)
+        self.engine.listen(now, &mut self.rfcomm)
     }
 
     /// Sends `RING` to the headset.

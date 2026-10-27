@@ -40,7 +40,7 @@ pub mod audio_gateway;
 pub mod headset;
 pub(crate) mod queue;
 pub mod sdp;
-mod session;
+pub(crate) mod session;
 
 pub use audio_gateway::{DefaultHspAudioGateway, HspAudioGateway};
 pub use headset::{DefaultHspHeadset, HspHeadset};
@@ -775,7 +775,7 @@ macro_rules! impl_hsp_facade {
             }
 
             fn poll_action(&mut self) -> Option<HspAction<'_>> {
-                self.engine.poll_action()
+                self.engine.poll_action(&mut self.rfcomm)
             }
 
             fn poll_event(&mut self) -> Option<HspEvent> {
@@ -795,19 +795,44 @@ macro_rules! impl_hsp_facade {
                 now: Instant,
                 input: HspInput<'_>,
             ) -> Result<(), Error> {
-                self.engine.handle_core_event(now, input)
+                if let Some(rfcomm_input) = input.rfcomm() {
+                    let result = self.rfcomm.handle_core_event(now, rfcomm_input);
+                    if matches!(input, HspInput::Disconnected { .. }) {
+                        self.engine.drain_rfcomm_quiet(&mut self.rfcomm);
+                    } else {
+                        self.engine.drain_rfcomm(now, &mut self.rfcomm);
+                    }
+                    if let Err(error) = result {
+                        self.engine.emit_rfcomm_error(error);
+                        return Err(Error::Rfcomm(error));
+                    }
+                }
+                self.engine
+                    .handle_core_event(now, input, &mut self.rfcomm)?;
+                self.engine.flush_at(&mut self.rfcomm);
+                Ok(())
             }
 
             fn handle_timeout(&mut self, now: Instant) {
-                self.engine.handle_timeout(now)
+                self.rfcomm.handle_timeout(now);
+                self.engine.drain_rfcomm(now, &mut self.rfcomm);
+                self.engine.flush_at(&mut self.rfcomm);
+                self.engine.handle_timeout(now);
             }
 
             fn next_deadline(&self) -> Option<Instant> {
-                self.engine.next_deadline()
+                let mut deadline = self.rfcomm.next_deadline();
+                if let Some(profile) = self.engine.next_deadline() {
+                    deadline = Some(match deadline {
+                        Some(current) if Instant::reached(profile, current) => current,
+                        _ => profile,
+                    });
+                }
+                deadline
             }
 
             fn disconnect(&mut self, now: Instant) -> Result<(), Error> {
-                self.engine.disconnect(now)
+                self.engine.disconnect(now, &mut self.rfcomm)
             }
         }
     };

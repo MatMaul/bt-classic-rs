@@ -194,7 +194,7 @@ The examples install a `log` logger when `BT_TRACE` is set. `BT_TRACE=all` (or
 rendered record:
 
 ```sh
-BT_TRACE=avdtp cargo run -p examples-embassy --example a2dp_source --features trace -- 0
+BT_TRACE=avdtp cargo run -p examples-embassy --example audio_source --features trace -- 0
 BT_TRACE=l2cap cargo test -p bt-classic-tests --test stack_rfcomm --features trace-log -- --nocapture
 ```
 
@@ -240,8 +240,9 @@ Implemented:
 - **Adapter** — `bt-classic-embassy` drives the core and profiles unchanged
   over `bt-hci` transports from an embassy async runner and a blocking step
   loop, with fixed buffers, core/profile deadline selection, and busy-write
-  backpressure. The separate `examples-embassy` crate covers inquiry + paired
-  A2DP/AVRCP streaming and HFP/HSP audio.
+  backpressure. The separate `examples-embassy` crate covers one `audio_source`
+  application that serves A2DP/AVRCP and an HFP/HSP Audio Gateway, selecting the
+  profile from the CLI or from what the peer engages.
 - **Testing** — fake HCI controller, two-stack simulation, an independent
   golden-vector corpus, and live A2DP, RFCOMM, HFP, AVRCP, HID, and AVRCP
   cover-art interoperability against Bumble, BTstack, and Zephyr. HSP and HID
@@ -293,17 +294,20 @@ cargo build -p bt-classic-hid --target riscv32imac-unknown-none-elf --no-default
 cargo build -p bt-classic-embassy --target riscv32imac-unknown-none-elf --no-default-features
 ```
 
-The `examples-embassy` examples run against a Linux HCI device through
-`bt-hci-linux`: `a2dp_source` starts an inquiry (or connects to a supplied
-peer), pairs and encrypts the link, opens the AVRCP control channel, then
-streams A2DP; `hfp_audio` and `hsp_audio` pair with a headset, advertise the
-Audio Gateway records, stay page-scannable and accept inbound links, and run an
-RFCOMM SLC with CVSD audio once the headset opens the service connection. They
-ring once when the SLC is up: the headset answers with `ATA` (HFP) or its button
-(`AT+CKPD`, HSP).
-The A2DP example uses Just Works SSP and `BT_A2DP_PIN` (default `0000`) for
-legacy pairing. Put the peer in pairing mode; it cannot reuse a BlueZ-stored
-link key. See the example headers for the exact `cargo run` invocations.
+The `examples-embassy` example runs against a Linux HCI device through
+`bt-hci-linux`. `audio_source` starts an inquiry (or connects to a supplied
+peer), pairs and encrypts the link, and advertises A2DP Audio Source, AVRCP
+Controller, HFP Audio Gateway (RFCOMM channel 3), and HSP Audio Gateway (RFCOMM
+channel 4). With `--profile auto` (the default) it serves every profile the
+peer engages: an A2DP sink gets a streamed tone after AVRCP and AVDTP setup, an
+HFP Hands-Free unit gets the SLC and a call, and an HSP headset gets `RING` and
+SCO audio. `--profile a2dp|hfp|hsp` (or `--a2dp`, `--hfp`, `--hsp`) restricts it
+to one profile. It stays page-scannable and accepts inbound links, and sets a
+5.12 s link supervision timeout (`--supervision-timeout <seconds>`, `0`
+disables it) so the controller tears down a vanished peer.
+The example uses Just Works SSP and `BT_AUDIO_PIN` (default `0000`) for legacy
+pairing. Put the peer in pairing mode; it cannot reuse a BlueZ-stored link key.
+See the example header for the exact `cargo run` invocations.
 
 Live interoperability tests are ignored by default and live in the
 `bt-classic-interop-tests` crate. See

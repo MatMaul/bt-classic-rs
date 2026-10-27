@@ -3,7 +3,7 @@
 use bt_classic_core::{BdAddr, Instant};
 
 use super::at::PhoneNumber;
-use super::session::Engine;
+use super::session::{Engine, Rfcomm};
 use super::{DEFAULT_MAX_EVENTS, DEFAULT_PCM_SAMPLES, DEFAULT_SCO_PACKET, HfpConfig, HfpRole};
 use crate::error::Error;
 
@@ -18,6 +18,7 @@ pub struct HfpHandsFree<
     const EVENTS: usize = DEFAULT_MAX_EVENTS,
 > {
     pub(super) engine: Engine<PCM_SAMPLES, SCO_PACKET, EVENTS>,
+    pub(super) rfcomm: Rfcomm,
 }
 
 /// The default Hands-Free capacities.
@@ -29,8 +30,10 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
 {
     /// Creates a Hands-Free unit.
     pub fn new(config: HfpConfig) -> Result<Self, Error> {
+        let rfcomm = Rfcomm::new(config.rfcomm)?;
         Ok(Self {
             engine: Engine::new(HfpRole::HandsFree, config)?,
+            rfcomm,
         })
     }
 

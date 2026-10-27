@@ -2,7 +2,7 @@
 
 use bt_classic_core::{BdAddr, Instant};
 
-use super::session::Engine;
+use super::session::{Engine, Rfcomm};
 use super::{DEFAULT_MAX_EVENTS, DEFAULT_PCM_SAMPLES, DEFAULT_SCO_PACKET, HspConfig, HspRole};
 use crate::error::Error;
 
@@ -16,6 +16,7 @@ pub struct HspHeadset<
     const EVENTS: usize = DEFAULT_MAX_EVENTS,
 > {
     pub(super) engine: Engine<PCM_SAMPLES, SCO_PACKET, EVENTS>,
+    pub(super) rfcomm: Rfcomm,
 }
 
 /// The default Headset capacities.
@@ -27,8 +28,10 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
 {
     /// Creates a Headset.
     pub fn new(config: HspConfig) -> Result<Self, Error> {
+        let rfcomm = Rfcomm::new(config.rfcomm)?;
         Ok(Self {
             engine: Engine::new(HspRole::Headset, config)?,
+            rfcomm,
         })
     }
 

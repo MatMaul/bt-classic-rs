@@ -7,6 +7,9 @@
 //! - [`hfp`] — Hands-Free Profile: the Hands-Free unit and Audio Gateway
 //!   facades, the SLC state machine, indicator and call control, CVSD and mSBC
 //!   codec negotiation, HFP SDP records, and SCO/eSCO audio routing.
+//! - [`gateway`] — a combined HFP and HSP Audio Gateway that owns one RFCOMM
+//!   multiplexer and routes each inbound DLCI to the engine that advertised the
+//!   server channel.
 //!
 //! # Contract
 //!
@@ -15,6 +18,12 @@
 //! ACL connection. The facade returns [`hsp::HspAction`] or
 //! [`hfp::HfpAction`] values that are applied to the core: SDP, L2CAP/RFCOMM,
 //! and SCO operations. Actions must be delivered before polling again.
+//!
+//! [`gateway::AudioGateway`] serves both Audio Gateway profiles over one
+//! RFCOMM multiplexer: it accepts an [`gateway::AudioGatewayInput`] built from
+//! the core event stream, owns the shared [`bt_classic_rfcomm::RfcommSession`],
+//! and routes each inbound DLCI to the HFP or HSP engine that advertised the
+//! server channel.
 //!
 //! PCM is application-owned. HSP exposes a bounded ring of 8 kHz, 8-bit mono
 //! samples; the controller applies CVSD. HFP exposes 8-bit and 16-bit accessors
@@ -32,6 +41,7 @@
 extern crate std;
 
 pub mod error;
+pub mod gateway;
 pub mod hfp;
 pub mod hsp;
 
@@ -41,6 +51,11 @@ pub use bt_classic_core::sdp_record;
 pub use error::Error;
 /// Alias for [`Error`] using the name from the implementation plan.
 pub type HfpError = Error;
+pub use bt_classic_rfcomm::RfcommInput;
+pub use gateway::{
+    AudioGateway, AudioGatewayAction, AudioGatewayEvent, AudioGatewayInput, AudioProfile,
+    DefaultAudioGateway,
+};
 pub use hfp::{
     AudioCodec, CallState, CodecSet, DefaultHfpAudioGateway, DefaultHfpHandsFree, HfpAction,
     HfpAudioGateway, HfpConfig, HfpEvent, HfpFacade, HfpFeatureConfig, HfpHandsFree, HfpInput,

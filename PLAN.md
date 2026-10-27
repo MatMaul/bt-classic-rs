@@ -1429,6 +1429,12 @@ Audio:
 - `bt-classic-sbc` implements the fixed mSBC configuration, the H2 packet layout, sequence-gap reporting, and simple concealment in its `msbc` module. HFP only has to negotiate the codec, route SCO/eSCO packets, and pace PCM.
 - PCM rings are application-owned and bounded; report underrun/overrun.
 
+Combined HFP/HSP Audio Gateway (implemented):
+
+- HFP and HSP share the RFCOMM L2CAP PSM (`0x0003`) and demultiplex by server channel.
+- `bt_classic_hfp::AudioGateway` owns one `RfcommSession`, registers one server channel per profile, and routes each inbound DLCI to the HFP or HSP engine. The two channels must differ, and the SDP records advertise them.
+- The shared session is built with `auto_accept = false` so the gateway accepts inbound DLCs itself and reports `RfcommEvent::Incoming` with the server channel. SCO events go to the profile whose SLC opened first, because the core has one synchronous link per ACL connection.
+
 ### 10.4 AVCTP and AVRCP (implemented, including AVRCP 1.6 cover art)
 
 AVCTP:

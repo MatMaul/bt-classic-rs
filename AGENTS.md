@@ -36,9 +36,9 @@ Library crates:
 
 Example crate (not published):
 
-- `examples-embassy` — A2DP source, HFP Audio Gateway, and HSP Audio Gateway
-  applications over `bt-hci-linux`, with their own profile glue. It must not
-  depend on the test harness in `testing/`.
+- `examples-embassy` — A combined `audio_source` example serving A2DP/AVRCP and
+  an HFP/HSP Audio Gateway over `bt-hci-linux`, with its own profile glue. It
+  must not depend on the test harness in `testing/`.
 
 Test-only crates:
 
@@ -151,12 +151,14 @@ Implemented:
   implement `Application` to forward core events into profile facades and apply
   their actions from `service`. The core and profiles do not depend on `bt-hci`
   or `embassy`.
-- `examples-embassy` applications: inquiry + A2DP/AVRCP streaming (with
-  SSP/legacy pairing, link encryption, and AVRCP before A2DP starts), plus HFP
-  and HSP Audio Gateways that pair with a real headset over `bt-hci-linux`. The
-  applications use the profile crates' `Input::from_event` adapters, the shared
-  `bt_classic_core::L2capAction::apply` helper, and the core's `PendingActions`
-  retry queues, so they do not depend on the harness support in `testing/`.
+- `examples-embassy` applications: the merged `audio_source` example runs an
+  inquiry, pairs/encrypts the link, streams A2DP/AVRCP, and serves an HFP/HSP
+  Audio Gateway over one ACL link. It advertises all four services, selects the
+  profile with `--profile auto|a2dp|hfp|hsp`, and sets a link supervision
+  timeout. The applications use the profile crates' `Input::from_event`
+  adapters, the shared `bt_classic_core::L2capAction::apply` helper, and the
+  core's `PendingActions` retry queues, so they do not depend on the harness
+  support in `testing/`.
 - Application adapters: the A2DP, AVRCP, RFCOMM, HFP, HSP, OBEX, and HID
   crates expose `Input::from_event`, plus profile-local PSM policy and
   registration helpers. SDP and L2CAP operations are the core's shared
@@ -164,6 +166,14 @@ Implemented:
   extra operations (HFP/HSP SCO) add their own enum around it. `bt-classic-core`
   also provides the bounded `PendingActions` bundle (`PendingL2cap`, `PendingSco`,
   and `PendingSdp`) for operations returning `WouldBlock`.
+- Combined HFP/HSP Audio Gateway: `bt_classic_hfp::AudioGateway` owns one
+  `RfcommSession` per link plus an HFP engine and an HSP engine, registers a
+  distinct server channel for each, and routes inbound DLCIs by server channel.
+  It exposes `AudioGatewayInput` (`from_event` and direct construction for the
+  harnesses), `AudioGatewayEvent`, and `AudioGatewayAction`; HFP and HSP still
+  have their standalone facades. Simulated two-stack tests cover an HFP
+  Hands-Free unit and an HSP headset reaching their engines through one shared
+  session.
 - AVRCP (M6.1): AVCTP over L2CAP PSMs `0x0017` and `0x001B` with transaction
   labels, single/start/continue/end packets, fragmentation, reassembly, and
   transaction timeouts; the AV/C ctype/address/opcode codec; capabilities,
@@ -273,6 +283,9 @@ Profiles:
   `audio_gateway.rs`), the shared SLC/audio engine (`session.rs`), the bounded
   HFP AT parser and writer (`at.rs`), HFP SDP records and discovery (`sdp.rs`),
   and the 16-bit PCM ring (`pcm.rs`).
+- `bt-classic-hfp/src/gateway.rs` — the combined `AudioGateway` facade: one
+  shared `RfcommSession`, an HFP engine and an HSP engine, server-channel
+  dispatch, profile selection, and the combined input/event/action types.
 - `bt-classic-avrcp/src/avctp.rs` — AVCTP transport header, fragmentation,
   reassembly, and transaction labels.
 - `bt-classic-avrcp/src/avc.rs` — AV/C ctype, subunit address, opcode, passthrough,
@@ -321,16 +334,16 @@ Profiles:
   and the async `select`-based `Runner`.
 - `bt-classic-embassy/src/blocking.rs` — the non-blocking `BlockingRunner` and
   its busy-write backpressure state.
-- `examples-embassy/examples/` — `a2dp_source` (pairing + A2DP streaming),
-  `hfp_audio`, and `hsp_audio` (HFP/HSP Audio Gateways for a real headset) over
+- `examples-embassy/examples/` — `audio_source` (pairing, A2DP/AVRCP
+  streaming, and an HFP/HSP Audio Gateway over one ACL link) over
   `bt-hci-linux`, with shared application glue in `examples/common/`.
 - `examples-embassy/examples/common/mod.rs` — shared example setup: the
   `BT_TRACE` logger, address and stack helpers, the legacy PIN from the
   environment, and security-notice logging. The security state machine itself
   lives in `bt-classic-core::security`.
-- `examples-embassy/examples/{a2dp_source,hfp_audio,hsp_audio}.rs` — the
-  application logic: core-event forwarding, profile action application, and
-  audio generation.
+- `examples-embassy/examples/audio_source.rs` — the application logic:
+  core-event forwarding, profile action application, profile selection, and
+  audio generation for A2DP, HFP, and HSP.
 - `bt-classic-sbc/src/` — SBC codec, AVDTP capability handling, and `msbc.rs`
   for HFP wideband framing and concealment.
 
@@ -349,6 +362,9 @@ Tests:
 - `testing/bt-classic-tests/tests/stack_hsp.rs` — two-stack HSP SDP discovery, RFCOMM
   AT exchange, volume, ring/answer, SCO audio, PCM flow, security gating,
   incoming SCO policy, and teardown.
+- `testing/bt-classic-tests/tests/stack_audio_gateway.rs` — an HFP Hands-Free
+  unit and an HSP headset each reach their engine through the combined
+  gateway's one RFCOMM session.
 - `testing/bt-classic-tests/tests/stack_hfp.rs` — two-stack HFP SLC establishment,
   feature/indicator exchange, call lifecycle, dialling, CVSD and mSBC audio,
   codec fallback, underrun/overrun, security gating, and teardown.
@@ -424,6 +440,7 @@ cargo test --workspace --all-features
 cargo test -p bt-classic-test-vectors
 cargo test -p bt-classic-tests --test golden_rfcomm --test stack_rfcomm
 cargo test -p bt-classic-tests --test stack_hsp --test stack_hfp
+cargo test -p bt-classic-tests --test stack_audio_gateway
 cargo test -p bt-classic-tests --test stack_avrcp
 cargo test -p bt-classic-obex
 cargo test -p bt-classic-tests --test stack_obex
@@ -635,39 +652,39 @@ BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/zephyr_peer.py" \
   event, not in `main` before `Runner::run`. The A2DP, HFP, and HSP examples do
   this on their first post-`Ready` service pass.
 - **A2DP/AVRCP example ordering:** A2DP and AVRCP share the core's single
-  per-link SDP client. `A2dpSourceApp` starts AVRCP discovery first, starts A2DP
-  after `AvrcpEvent::Connected` (or an AVRCP error), and retries a `WouldBlock`
-  A2DP `SdpConnect` after the AVRCP SDP channel closes. Do not start both SDP
-  discoveries at once.
-- **Application deadlines are one-shot:** `A2dpSourceApp` clears `start_at` once
-  it fires. An application that keeps returning an already-expired deadline
+  per-link SDP client. `AudioSourceApp` starts AVRCP discovery first, starts
+  A2DP after `AvrcpEvent::Connected` (or an AVRCP error), and retries a
+  `WouldBlock` A2DP `SdpConnect` after the AVRCP SDP channel closes. Do not
+  start both SDP discoveries at once.
+- **Application deadlines are one-shot:** `AudioSourceApp` clears `start_at`
+  once it fires. An application that keeps returning an already-expired deadline
   would otherwise keep the async `Runner` in its timeout path, where it never
   awaits the transport and so never reads controller events. The runner now
   polls input at a bounded 1 ms rate in that case, which is a safety net, not a
   substitute for clearing the timer.
 - **Example link security:** `bt_classic_core::SecurityManager` authenticates
-  and encrypts the ACL link after it comes up. The A2DP example waits for it
-  before starting the profile; the HFP/HSP gateways listen from the first
-  service pass so an early headset RFCOMM request is not rejected. It answers
-  SSP with `NoInputNoOutput`, rejects a missing `LinkKeyRequest` with
-  `PIN_OR_KEY_MISSING` so the controller falls back to SSP, and uses
-  `BT_A2DP_PIN`/`BT_HFP_PIN`/`BT_HSP_PIN` (default `0000`) for legacy PIN
-  pairing. The generated link key is kept in memory only for the current run. A
-  peer bonded to BlueZ cannot reuse BlueZ's link key; put it in pairing mode
-  (or clear the old pairing) before running the example.
-- **Example profile roles:** `hfp_audio` and `hsp_audio` drive the **Audio
-  Gateway** side and pair with a headset in the Hands-Free/Headset role. A
-  headset publishes the headset-side telephony classes (Handsfree `0x111E`,
-  Headset `0x1108`); the Bose QC 35, for example, has no Handsfree Audio
-  Gateway (`0x111F`) or Headset Audio Gateway (`0x1112`) record at all, so an
-  HF/HS-role example pointed at it gets an empty SDP lookup (`Attribute bytes:
-  2`) and `Error::NotFound`. The gateway publishes its SDP record
+  and encrypts the ACL link after it comes up. The A2DP side waits for it
+  before starting the profile; the Audio Gateway listens from the first service
+  pass so an early headset RFCOMM request is not rejected. It answers SSP with
+  `NoInputNoOutput`, rejects a missing `LinkKeyRequest` with `PIN_OR_KEY_MISSING`
+  so the controller falls back to SSP, and uses `BT_AUDIO_PIN` (default `0000`)
+  for legacy PIN pairing. The generated link key is kept in memory only for the
+  current run. A peer bonded to BlueZ cannot reuse BlueZ's link key; put it in
+  pairing mode (or clear the old pairing) before running the example.
+- **Example profile roles:** `audio_source --profile hfp` and
+  `audio_source --profile hsp` drive the **Audio Gateway** side and pair with a
+  headset in the Hands-Free/Headset role (`auto` serves whatever the device
+  engages). A headset publishes the headset-side telephony classes (Handsfree
+  `0x111E`, Headset `0x1108`); the Bose QC 35, for example, has no Handsfree
+  Audio Gateway (`0x111F`) or Headset Audio Gateway (`0x1112`) record at all, so
+  an HF/HS-role example pointed at it gets an empty SDP lookup (`Attribute
+  bytes: 2`) and `Error::NotFound`. The gateway publishes its SDP record
   (`hfp_audio_gateway_record!`, `hsp_audio_gateway_record!`) and listens on its
   RFCOMM server channel; the headset opens the service-level connection and,
   for HFP, answers `RING` with `ATA` (HSP uses `AT+CKPD`). Call
-  `HfpAudioGateway::listen`/`HspAudioGateway::listen` in the first post-`Ready`
-  service pass, before the ACL link arrives, or the headset's RFCOMM request can
-  be rejected because no server channel is registered yet.
+  `AudioGateway::listen`/`listen_for` in the first post-`Ready` service pass,
+  before the ACL link arrives, or the headset's RFCOMM request can be rejected
+  because no server channel is registered yet.
 - **Example Audio Gateway link setup:** the `StackConfig` defaults leave the
   controller non-connectable (`scan_enable: ScanEnable::None`), reject inbound
   ACL requests (`auto_accept_connections: false`), and advertise the
@@ -1091,6 +1108,15 @@ BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/zephyr_peer.py" \
   example `AT+CCWA=1,1`).
 - **HFP SCO fallback:** an SCO link cannot carry mSBC. If the negotiated codec
   is mSBC but the link comes up as SCO, the profile falls back to CVSD.
+- **Shared RFCOMM session:** `bt_classic_hfp::AudioGateway` owns one
+  `RfcommSession` and registers one server channel per profile; the two
+  channels must differ and the SDP records must advertise them. It builds the
+  session with `auto_accept = false` so it can accept inbound DLCs itself and
+  route them by server channel (`RfcommEvent::Incoming`), then feeds the
+  selected engine `ChannelOpened`/`Data`/`Closed`. Do not create two RFCOMM
+  facades for one link: each owns a multiplexer and they would both accept the
+  same L2CAP channel. SCO events are routed only to the first profile whose SLC
+  opened because the core has one synchronous link per ACL connection.
 - **HSP peer AT framing:** BTstack's HSP parsers accept one AT line per RFCOMM
   packet. The HSP engine therefore waits for the DLC transmit queue to drain and
   emits one complete line per frame; do not coalesce queued responses.

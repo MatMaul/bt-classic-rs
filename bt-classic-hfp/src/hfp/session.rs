@@ -4,7 +4,7 @@ use bt_classic_core::{
     BdAddr, ChannelDirection, ConnHandle, Duration, Instant, L2capAction, ScoLinkType, ScoParams,
     SecurityState, Status, sdp::SDP_PSM,
 };
-use bt_classic_rfcomm::{MAX_DATA_EVENT, RfcommEvent, RfcommInput, RfcommSession};
+use bt_classic_rfcomm::{MAX_DATA_EVENT, RfcommEvent, RfcommSession};
 use bt_classic_sbc::msbc::{MSBC_PACKET_LEN, MSBC_PCM_SAMPLES, MsbcDecoder, MsbcEncoder};
 use heapless::Deque;
 
@@ -21,7 +21,7 @@ use super::{
 use crate::error::Error;
 use crate::hsp::queue::ByteQueue;
 
-type Rfcomm = RfcommSession<2, 512, 512, 8>;
+pub(crate) type Rfcomm = RfcommSession<2, 512, 512, 8>;
 
 const HF_FEATURE_CODEC_NEGOTIATION: u32 = 1 << 7;
 const AG_FEATURE_THREE_WAY: u32 = 1 << 0;
@@ -87,7 +87,6 @@ enum AgAwait {
 pub(crate) struct Engine<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize> {
     role: HfpRole,
     config: HfpConfig,
-    rfcomm: Rfcomm,
     discovery: Discovery,
     at: AtParser,
     at_tx: ByteQueue<AT_TX_CAPACITY>,
@@ -148,7 +147,6 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
         Ok(Self {
             role,
             config,
-            rfcomm: RfcommSession::new(config.rfcomm)?,
             discovery: discovery(),
             at: AtParser::new(),
             at_tx: ByteQueue::new(),
@@ -272,7 +270,7 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
 
     // ---- Role commands -------------------------------------------------
 
-    pub(crate) fn listen(&mut self, now: Instant) -> Result<(), Error> {
+    pub(crate) fn listen(&mut self, now: Instant, rfcomm: &mut Rfcomm) -> Result<(), Error> {
         self.now = now;
         if self.role != HfpRole::AudioGateway {
             return Err(Error::UnexpectedState);
@@ -292,7 +290,7 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
                 self.require_security();
                 return Ok(());
             }
-            self.link_ready()?;
+            self.link_ready(rfcomm)?;
         } else {
             self.state = HfpState::WaitingForLink;
         }
@@ -488,13 +486,13 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
         }
     }
 
-    pub(crate) fn disconnect(&mut self, now: Instant) -> Result<(), Error> {
+    pub(crate) fn disconnect(&mut self, now: Instant, rfcomm: &mut Rfcomm) -> Result<(), Error> {
         self.now = now;
         if let Some(handle) = self.handle {
             self.discovery.abort(handle);
         }
         let _ = self.stop_audio();
-        let result = self.rfcomm.disconnect(now);
+        let result = rfcomm.disconnect(now);
         self.dlci = None;
         self.slc_established = false;
         if self.session_active {
@@ -601,8 +599,8 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
 
     // ---- Polling -------------------------------------------------------
 
-    pub(crate) fn poll_action(&mut self) -> Option<HfpAction<'_>> {
-        self.flush_at();
+    pub(crate) fn poll_action<'a>(&'a mut self, rfcomm: &'a mut Rfcomm) -> Option<HfpAction<'a>> {
+        self.flush_at(rfcomm);
 
         if let Some(action) = self.control.pop_front() {
             return Some(match action {
@@ -634,7 +632,7 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
             self.note_audio_underrun();
         }
 
-        if let Some(action) = self.rfcomm.poll_action() {
+        if let Some(action) = rfcomm.poll_action() {
             return Some(HfpAction::L2cap(action));
         }
 
@@ -645,16 +643,21 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
         self.events.pop_front()
     }
 
+    pub(crate) fn emit_rfcomm_error(&mut self, error: bt_classic_rfcomm::Error) {
+        self.emit(HfpEvent::Error(Error::Rfcomm(error)));
+    }
+
     pub(crate) fn handle_core_event(
         &mut self,
         now: Instant,
         input: HfpInput<'_>,
+        rfcomm: &mut Rfcomm,
     ) -> Result<(), Error> {
         self.now = now;
         match input {
-            HfpInput::Connected { handle, addr } => self.on_connected(handle, addr),
+            HfpInput::Connected { handle, addr } => self.on_connected(handle, addr, rfcomm),
             HfpInput::Disconnected { handle, reason } => self.on_disconnected(handle, reason),
-            HfpInput::SecurityState { handle, state } => self.on_security(handle, state),
+            HfpInput::SecurityState { handle, state } => self.on_security(handle, state, rfcomm),
             HfpInput::SecurityRequired {
                 handle,
                 requirements,
@@ -716,7 +719,7 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
                             if let Some(handle) = self.handle {
                                 let channel =
                                     info.server_channel.unwrap_or(self.config.server_channel);
-                                self.begin_rfcomm(handle, channel)?;
+                                self.begin_rfcomm(handle, channel, rfcomm)?;
                             }
                         }
                         Ok(None) => {}
@@ -725,20 +728,9 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
                             return Err(error);
                         }
                     }
-                    self.flush_at();
                     return Ok(());
                 }
 
-                let Some(rfcomm_input) = input.rfcomm() else {
-                    return Ok(());
-                };
-                let result = self.rfcomm.handle_core_event(now, rfcomm_input);
-                self.drain_rfcomm();
-                self.flush_at();
-                if let Err(error) = result {
-                    self.emit(HfpEvent::Error(Error::Rfcomm(error)));
-                    return Err(Error::Rfcomm(error));
-                }
                 Ok(())
             }
         }
@@ -746,27 +738,24 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
 
     pub(crate) fn handle_timeout(&mut self, now: Instant) {
         self.now = now;
-        self.rfcomm.handle_timeout(now);
-        self.drain_rfcomm();
-        self.flush_at();
     }
 
     pub(crate) fn next_deadline(&self) -> Option<Instant> {
-        let mut deadline = self.rfcomm.next_deadline();
         if self.sco_handle.is_some() {
-            if let Some(audio) = self.next_audio {
-                deadline = Some(match deadline {
-                    Some(current) if Instant::reached(audio, current) => current,
-                    _ => audio,
-                });
-            }
+            self.next_audio
+        } else {
+            None
         }
-        deadline
     }
 
     // ---- Link handling -------------------------------------------------
 
-    fn on_connected(&mut self, handle: ConnHandle, addr: BdAddr) -> Result<(), Error> {
+    fn on_connected(
+        &mut self,
+        handle: ConnHandle,
+        addr: BdAddr,
+        rfcomm: &mut Rfcomm,
+    ) -> Result<(), Error> {
         if self.handle.is_some() && self.handle != Some(handle) {
             return Ok(());
         }
@@ -777,7 +766,7 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
             self.require_security();
             return Ok(());
         }
-        self.link_ready()
+        self.link_ready(rfcomm)
     }
 
     fn on_disconnected(&mut self, handle: ConnHandle, reason: Status) -> Result<(), Error> {
@@ -787,10 +776,6 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
         let acl = self.handle.unwrap_or(handle);
         let audio = self.sco_handle.is_some();
         let session_active = self.session_active;
-        let _ = self
-            .rfcomm
-            .handle_core_event(self.now, RfcommInput::Disconnected { handle, reason });
-        self.drain_rfcomm_quiet();
         if audio {
             self.emit(HfpEvent::AudioDisconnected { handle: acl });
         }
@@ -804,19 +789,24 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
         Ok(())
     }
 
-    fn on_security(&mut self, handle: ConnHandle, state: SecurityState) -> Result<(), Error> {
+    fn on_security(
+        &mut self,
+        handle: ConnHandle,
+        state: SecurityState,
+        rfcomm: &mut Rfcomm,
+    ) -> Result<(), Error> {
         if self.handle.is_some() && self.handle != Some(handle) {
             return Ok(());
         }
         self.security = state;
         if self.awaiting_security && self.security_satisfied() {
             self.awaiting_security = false;
-            self.link_ready()?;
+            self.link_ready(rfcomm)?;
         }
         Ok(())
     }
 
-    fn link_ready(&mut self) -> Result<(), Error> {
+    fn link_ready(&mut self, rfcomm: &mut Rfcomm) -> Result<(), Error> {
         let Some(handle) = self.handle else {
             return Err(Error::UnexpectedState);
         };
@@ -831,8 +821,7 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
             }
             HfpRole::AudioGateway => {
                 if self.listening {
-                    self.rfcomm
-                        .listen(self.now, handle, self.config.server_channel)?;
+                    rfcomm.listen(self.now, handle, self.config.server_channel)?;
                     self.state = HfpState::Listening;
                 }
                 Ok(())
@@ -846,9 +835,14 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
         Ok(())
     }
 
-    fn begin_rfcomm(&mut self, handle: ConnHandle, channel: u8) -> Result<(), Error> {
+    fn begin_rfcomm(
+        &mut self,
+        handle: ConnHandle,
+        channel: u8,
+        rfcomm: &mut Rfcomm,
+    ) -> Result<(), Error> {
         self.state = HfpState::Connecting;
-        self.rfcomm.connect(self.now, handle, channel)?;
+        rfcomm.connect(self.now, handle, channel)?;
         Ok(())
     }
 
@@ -932,41 +926,41 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
         }
     }
 
+    fn rfcomm_step(event: RfcommEvent<'_>, data: &mut [u8; MAX_DATA_EVENT]) -> RfcommStep {
+        match event {
+            RfcommEvent::Connected { .. } => RfcommStep::None,
+            RfcommEvent::Incoming { dlci, .. } => RfcommStep::Incoming(dlci),
+            RfcommEvent::ChannelOpened { handle, dlci } => RfcommStep::Opened(handle, dlci),
+            RfcommEvent::Data { data: bytes, .. } => {
+                let len = bytes.len().min(MAX_DATA_EVENT);
+                data[..len].copy_from_slice(&bytes[..len]);
+                RfcommStep::Data(len)
+            }
+            RfcommEvent::Closed {
+                handle,
+                dlci,
+                reason,
+            } => RfcommStep::Closed(handle, dlci, reason),
+            RfcommEvent::Credit { .. } => RfcommStep::None,
+            RfcommEvent::Error(error) => RfcommStep::Error(error),
+        }
+    }
+
     // The explicit `loop` keeps the RFCOMM event borrow short enough to copy
     // its payload before the session is mutated again.
     #[allow(clippy::while_let_loop)]
-    fn drain_rfcomm(&mut self) {
+    pub(crate) fn drain_rfcomm(&mut self, now: Instant, rfcomm: &mut Rfcomm) {
+        self.now = now;
         loop {
-            let Some(event) = self.rfcomm.poll_event() else {
+            let Some(event) = rfcomm.poll_event() else {
                 break;
             };
-            let mut step = RfcommStep::None;
             let mut data = [0u8; MAX_DATA_EVENT];
-            match event {
-                RfcommEvent::Connected { .. } => {}
-                RfcommEvent::Incoming { dlci, .. } => step = RfcommStep::Incoming(dlci),
-                RfcommEvent::ChannelOpened { handle, dlci } => {
-                    step = RfcommStep::Opened(handle, dlci)
-                }
-                RfcommEvent::Data { data: bytes, .. } => {
-                    let len = bytes.len().min(MAX_DATA_EVENT);
-                    data[..len].copy_from_slice(&bytes[..len]);
-                    step = RfcommStep::Data(len);
-                }
-                RfcommEvent::Closed {
-                    handle,
-                    dlci,
-                    reason,
-                } => step = RfcommStep::Closed(handle, dlci, reason),
-                RfcommEvent::Credit { .. } => {}
-                RfcommEvent::Error(error) => step = RfcommStep::Error(error),
-            }
-
-            match step {
+            match Self::rfcomm_step(event, &mut data) {
                 RfcommStep::None => {}
                 RfcommStep::Incoming(dlci) => {
                     if self.role == HfpRole::AudioGateway {
-                        let _ = self.rfcomm.accept(self.now, dlci);
+                        let _ = rfcomm.accept(now, dlci);
                     }
                 }
                 RfcommStep::Opened(handle, dlci) => self.on_slc_opened(handle, dlci),
@@ -979,8 +973,24 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
         }
     }
 
-    fn drain_rfcomm_quiet(&mut self) {
-        while self.rfcomm.poll_event().is_some() {}
+    pub(crate) fn drain_rfcomm_quiet(&mut self, rfcomm: &mut Rfcomm) {
+        while rfcomm.poll_event().is_some() {}
+    }
+
+    /// Dispatches one RFCOMM event without polling the session.
+    ///
+    /// A facade that owns a shared session routes events by DLCI and calls this
+    /// method instead of [`Self::drain_rfcomm`].
+    pub(crate) fn handle_rfcomm_event(&mut self, now: Instant, event: RfcommEvent<'_>) {
+        self.now = now;
+        let mut data = [0u8; MAX_DATA_EVENT];
+        match Self::rfcomm_step(event, &mut data) {
+            RfcommStep::None | RfcommStep::Incoming(_) => {}
+            RfcommStep::Opened(handle, dlci) => self.on_slc_opened(handle, dlci),
+            RfcommStep::Data(len) => self.handle_at_bytes(&data[..len]),
+            RfcommStep::Closed(handle, dlci, reason) => self.on_rfcomm_closed(handle, dlci, reason),
+            RfcommStep::Error(error) => self.emit(HfpEvent::Error(Error::Rfcomm(error))),
+        }
     }
 
     fn on_slc_opened(&mut self, handle: ConnHandle, dlci: u8) {
@@ -1075,7 +1085,6 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
             HfpRole::HandsFree => self.handle_hf_at(command),
             HfpRole::AudioGateway => self.handle_ag_at(command),
         }
-        self.flush_at();
     }
 
     fn handle_hf_at(&mut self, command: AtCommand) {
@@ -1528,7 +1537,6 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
             if indicators.battery != old.battery {
                 self.send_ciev(7, indicators.battery)?;
             }
-            self.flush_at();
         }
         self.apply_indicators(indicators);
         Ok(())
@@ -1603,14 +1611,12 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
 
     fn send_line(&mut self, bytes: &[u8]) -> Result<(), Error> {
         push_response_line(&mut self.at_tx, bytes).map_err(|_| Error::NoResources)?;
-        self.flush_at();
         Ok(())
     }
 
     fn send_command(&mut self, line: &[u8], pending: HfPending) -> Result<(), Error> {
         push_line(&mut self.at_tx, line).map_err(|_| Error::NoResources)?;
         self.hf_pending = pending;
-        self.flush_at();
         Ok(())
     }
 
@@ -1702,17 +1708,15 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
 
     fn send_built(&mut self, line: &LineBuilder) -> Result<(), Error> {
         push_line(&mut self.at_tx, line.as_slice()).map_err(|_| Error::NoResources)?;
-        self.flush_at();
         Ok(())
     }
 
     fn send_built_response(&mut self, line: &LineBuilder) -> Result<(), Error> {
         push_response_line(&mut self.at_tx, line.as_slice()).map_err(|_| Error::NoResources)?;
-        self.flush_at();
         Ok(())
     }
 
-    fn flush_at(&mut self) {
+    pub(crate) fn flush_at(&mut self, rfcomm: &mut Rfcomm) {
         let Some(dlci) = self.dlci else {
             return;
         };
@@ -1726,7 +1730,7 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
             if slice.is_empty() {
                 break;
             }
-            if !self.rfcomm.tx_is_empty(dlci) {
+            if !rfcomm.tx_is_empty(dlci) {
                 break;
             }
             let end = if let Some(rest) = slice.strip_prefix(b"\r\n") {
@@ -1742,7 +1746,7 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
             };
             let len = end.min(slice.len());
             bt_classic_core::trace_packet!("hfp at tx", &slice[..len]);
-            match self.rfcomm.send(dlci, &slice[..len]) {
+            match rfcomm.send(dlci, &slice[..len]) {
                 Ok(()) => self.at_tx.remove_prefix(len),
                 Err(_) => break,
             }
