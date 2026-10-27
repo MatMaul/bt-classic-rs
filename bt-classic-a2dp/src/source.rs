@@ -2,7 +2,8 @@
 //! packetization.
 
 use bt_classic_core::{
-    BdAddr, ConnHandle, DefaultStack, Duration, Error as CoreError, Instant, sdp::well_known,
+    BdAddr, ConnHandle, DefaultStack, Duration, Error as CoreError, Instant, L2capAction,
+    sdp::well_known,
 };
 use bt_classic_sbc::{Encoder, Preferences};
 use heapless::Deque;
@@ -10,8 +11,8 @@ use heapless::Deque;
 use crate::avdtp::{self, MediaType, SepType, Session, SessionConfig};
 use crate::error::Error;
 use crate::profile::{
-    A2dpAction, A2dpEvent, A2dpInput, CodecConfig, MAX_EVENTS, MAX_SBC_CAPABILITIES_LEN, MediaTx,
-    SdpDiscovery, encode_sbc_capabilities,
+    A2dpEvent, A2dpInput, CodecConfig, MAX_EVENTS, MAX_SBC_CAPABILITIES_LEN, MediaTx, SdpDiscovery,
+    encode_sbc_capabilities,
 };
 use crate::rtp;
 
@@ -474,26 +475,11 @@ impl<const PCM_SAMPLES: usize, const MEDIA_LEN: usize> A2dpSource<PCM_SAMPLES, M
     }
 
     /// Returns the next queued action.
-    pub fn poll_action(&mut self) -> Option<A2dpAction<'_>> {
+    pub fn poll_action(&mut self) -> Option<L2capAction<'_>> {
         if let Some(action) = self.discovery.pop_action() {
             return Some(action);
         }
-        let action = self.avdtp.poll_action()?;
-        Some(match action {
-            avdtp::Action::L2capConnect {
-                handle,
-                psm,
-                params,
-            } => A2dpAction::L2capConnect {
-                handle,
-                psm,
-                params,
-            },
-            avdtp::Action::L2capAccept { cid, params } => A2dpAction::L2capAccept { cid, params },
-            avdtp::Action::L2capReject { cid, result } => A2dpAction::L2capReject { cid, result },
-            avdtp::Action::L2capSend { cid, data } => A2dpAction::L2capSend { cid, data },
-            avdtp::Action::L2capDisconnect { cid } => A2dpAction::L2capDisconnect { cid },
-        })
+        self.avdtp.poll_action()
     }
 
     /// Returns the next application event.
@@ -1051,7 +1037,7 @@ mod tests {
             .unwrap();
         assert!(matches!(
             source.poll_action(),
-            Some(A2dpAction::L2capConnect { psm: AVDTP_PSM, .. })
+            Some(L2capAction::Connect { psm: AVDTP_PSM, .. })
         ));
     }
 }

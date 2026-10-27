@@ -9,7 +9,8 @@ use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::sync::Mutex;
 
-use bt_classic_a2dp::{A2dpAction, A2dpSource, SourceConfig};
+use bt_classic_a2dp::{A2dpSource, SourceConfig};
+use bt_classic_core::L2capAction;
 use bt_classic_core::{
     BdAddr, DefaultStack, Event, Instant, StackConfig,
     hci::codes::{event_code, op},
@@ -529,7 +530,7 @@ impl Application for A2dpApp {
         }
 
         while let Some(action) = self.source.poll_action() {
-            if matches!(&action, A2dpAction::SdpConnect { .. }) {
+            if matches!(&action, L2capAction::SdpConnect { .. }) {
                 self.sdp_started = true;
             }
             a2dp_support::apply_action(stack, now, action, &mut self.pending)

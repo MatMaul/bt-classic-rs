@@ -151,14 +151,16 @@ Implemented:
 - `examples-embassy` applications: inquiry + A2DP/AVRCP streaming (with
   SSP/legacy pairing, link encryption, and AVRCP before A2DP starts), HFP
   Hands-Free, and HSP headset over `bt-hci-linux`. The applications use the
-  profile crates' `Input::from_event`/`Action::apply` adapters and the core's
-  `PendingActions` retry queues, so they do not depend on the harness support in
-  `testing/`.
+  profile crates' `Input::from_event` adapters, the shared
+  `bt_classic_core::L2capAction::apply` helper, and the core's `PendingActions`
+  retry queues, so they do not depend on the harness support in `testing/`.
 - Application adapters: the A2DP, AVRCP, RFCOMM, HFP, HSP, and OBEX crates
-  expose `Input::from_event` and `Action::apply`, plus profile-local PSM policy
-  and registration helpers. `bt-classic-core` provides the bounded
-  `PendingActions` bundle (`PendingL2cap`, `PendingSco`, and `PendingSdp`) for
-  operations returning `WouldBlock`.
+  expose `Input::from_event`, plus profile-local PSM policy and registration
+  helpers. SDP and L2CAP operations are the core's shared
+  `bt_classic_core::L2capAction`, which owns the `apply` helper; profiles with
+  extra operations (HFP/HSP SCO) add their own enum around it. `bt-classic-core`
+  also provides the bounded `PendingActions` bundle (`PendingL2cap`, `PendingSco`,
+  and `PendingSdp`) for operations returning `WouldBlock`.
 - AVRCP (M6.1): AVCTP over L2CAP PSMs `0x0017` and `0x001B` with transaction
   labels, single/start/continue/end packets, fragmentation, reassembly, and
   transaction timeouts; the AV/C ctype/address/opcode codec; capabilities,
@@ -215,6 +217,8 @@ Core:
 - `bt-classic-core/src/security.rs` — `SecurityManager`, the bounded
   application-facing link-security state machine that answers pairing prompts
   and drives authentication/encryption.
+- `bt-classic-core/src/action.rs` — `L2capAction`, the shared SDP/L2CAP action
+  type and its `apply` helper, used by every profile facade.
 - `bt-classic-core/src/pending.rs` — `PendingActions` and its `PendingL2cap`,
   `PendingSco`, and `PendingSdp` queues: bounded retries for L2CAP
   connects/sends/disconnects, SCO sends, and SDP connects/disconnects.
@@ -223,8 +227,9 @@ Core:
 
 Profiles:
 
-- `bt-classic-a2dp/src/profile.rs` — `A2dpInput::from_event` and
-  `A2dpAction::apply` for applications that drive a `DefaultStack`.
+- `bt-classic-a2dp/src/profile.rs` — `A2dpInput::from_event` and the shared
+  `bt_classic_core::L2capAction::apply` for applications that drive a
+  `DefaultStack`.
 - `bt-classic-a2dp/src/avdtp/` — AVDTP signaling and stream state, including
   `SessionConfig::psm_policy`.
 - `bt-classic-a2dp/src/source.rs`, `sink.rs` — profile facades and their
@@ -256,8 +261,9 @@ Profiles:
   cover-art engines, transaction and notification tables, automatic target
   responses, the embedded BIP client/server routing, and the controller's
   control-PSM fallback when SDP discovery fails.
-- `bt-classic-avrcp/src/profile.rs` — `AvrcpInput::from_event`,
-  `AvrcpAction::apply`, and the control/browsing/cover-art PSM policies.
+- `bt-classic-avrcp/src/profile.rs` — `AvrcpInput::from_event` and the
+  control/browsing/cover-art PSM policies; the facade returns
+  `bt_classic_core::L2capAction`.
 - `bt-classic-avrcp/src/controller.rs`, `target.rs` — profile facades,
   PSM-registration helpers, and the cover-art commands/responses.
 - `bt-classic-obex/src/header.rs` — OBEX header identifiers, parsing, writing,
@@ -269,8 +275,8 @@ Profiles:
 - `bt-classic-obex/src/bip.rs` — BIP Image Pull client/server helpers, image
   handles, object types, and image-properties parsing.
 - `bt-classic-obex/src/sdp.rs` — BIP Imaging Responder records and discovery.
-- `bt-classic-obex/src/profile.rs` — `ObexInput::from_event`,
-  `ObexAction::apply`, and `ObexConfig::psm_policy`.
+- `bt-classic-obex/src/profile.rs` — `ObexInput::from_event` and
+  `ObexConfig::psm_policy`; the session returns `bt_classic_core::L2capAction`.
 - `bt-classic-embassy/src/adapter.rs` — `ControllerToHostPacket` ingress
   (including reserved-handle validation and the synchronous-header
   workaround) and `RawCommand`/`RawAcl`/`RawSync` egress.
@@ -317,6 +323,9 @@ Tests:
 - `testing/bt-classic-tests/tests/stack_obex.rs` — two-stack BIP SDP discovery,
   direct-PSM connect, image properties, SRM and non-SRM chunked images,
   thumbnails, malformed input, security gating, and teardown.
+- `testing/bt-classic-tests/tests/profile_event_routing.rs` — the composed-profile
+  regression: every facade ignores L2CAP requests, opens, and data for PSMs it
+  does not own, plus the accept/reject no-op policy after a channel closes.
 - `testing/bt-classic-tests/tests/profile_infrastructure.rs` — EIR builder vectors,
   profile UUID constants, record-handle ranges, and multi-profile SDP
   composition.
@@ -408,7 +417,9 @@ BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/zephyr_peer.py" \
   - a golden vector,
   - stack handling or a deliberate ignore path.
 - For new profile crates, follow the A2DP facade pattern:
-  - `Action` values that the application applies to the core,
+  - `bt_classic_core::L2capAction` values for SDP/L2CAP operations, plus a
+    profile-specific action enum only for extra operations (as HFP/HSP do for
+    SCO),
   - borrowed `Event` values,
   - a normalized `Input` enum for core events,
   - `handle_timeout`/`next_deadline`,
@@ -416,9 +427,10 @@ BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/zephyr_peer.py" \
 - Keep profile SDP records in the profile crate and use disjoint record-handle
   ranges per profile.
 - Put the application-facing profile adapters in the profile crates:
-  `Input::from_event` maps a borrowed core event, and `Action::apply` applies an
-  action to `DefaultStack` using the core's bounded `PendingActions` retry
-  bundle. Profile crates also own their PSM policies and registration helpers
+  `Input::from_event` maps a borrowed core event, and `L2capAction::apply` (or a
+  profile action's `apply`) applies an action to `DefaultStack` using the core's
+  bounded `PendingActions` retry bundle. Profile crates also own their PSM
+  policies and registration helpers
   (`SessionConfig::psm_policy`, `AvrcpConfig::*_psm_policy`,
   `ObexConfig::psm_policy`, and the facade `register_psm(s)` methods).
 - The simulated and live harnesses keep their `CoreRecord`-based normalization
@@ -732,7 +744,8 @@ BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/zephyr_peer.py" \
   bundles `PendingL2cap`, `PendingSco`, and `PendingSdp`, which queue operations
   that returned `WouldBlock`; every service pass must call `retry` or the
   operation is silently dropped. The queues have fixed capacities and report
-  `NoResources` when full. The profile `Action::apply` helpers use them. The A2DP
+  `NoResources` when full. `L2capAction::apply` and the profile action helpers
+  use them. The A2DP
   example hit this after an AVRCP SDP failure, when the AVRCP control-channel
   connect was deferred while the SDP channel was still closing.
 - **Static SDP DB:** validate record handles and attribute ordering at startup.

@@ -6,7 +6,9 @@
 //! linked thumbnail (`x-bt/img-thm`) with that handle. This module provides
 //! typed BIP helpers on top of the generic [`crate::ObexSession`].
 
-use bt_classic_core::{ConnHandle, SecurityRequirements, Status, Uuid, sdp::well_known};
+use bt_classic_core::{
+    ConnHandle, L2capAction, SecurityRequirements, Status, Uuid, sdp::well_known,
+};
 
 pub use crate::sdp;
 
@@ -14,7 +16,7 @@ use crate::error::Error;
 use crate::header::Bytes;
 use crate::packet::ResponseCode;
 use crate::profile::{
-    MAX_IMAGE_DESCRIPTOR, ObexAction, ObexConfig, ObexEvent, ObexInput, ObexOperation, ObexState,
+    MAX_IMAGE_DESCRIPTOR, ObexConfig, ObexEvent, ObexInput, ObexOperation, ObexState,
 };
 use crate::session::ObexSession;
 
@@ -415,7 +417,7 @@ impl<
     }
 
     /// Returns the next action to apply to the core.
-    pub fn poll_action(&mut self) -> Option<ObexAction<'_>> {
+    pub fn poll_action(&mut self) -> Option<L2capAction<'_>> {
         self.session.poll_action()
     }
 
@@ -691,7 +693,7 @@ impl<
     }
 
     /// Returns the next action to apply to the core.
-    pub fn poll_action(&mut self) -> Option<ObexAction<'_>> {
+    pub fn poll_action(&mut self) -> Option<L2capAction<'_>> {
         self.session.poll_action()
     }
 

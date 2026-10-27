@@ -4,9 +4,11 @@ mod support;
 
 use bt_classic_a2dp::Error;
 use bt_classic_a2dp::avdtp::{
-    Action, Event, Input, MediaType, SepType, Session, SessionConfig, StreamState,
+    Event, Input, MediaType, SepType, Session, SessionConfig, StreamState,
 };
-use bt_classic_core::{ChannelId, ConnectionResult, SecurityRequirements, SecurityState, Status};
+use bt_classic_core::{
+    ChannelId, ConnectionResult, L2capAction, SecurityRequirements, SecurityState, Status,
+};
 use bt_classic_tests::support::{
     a2dp::{PSM, policy},
     avdtp as shared_avdtp,
@@ -330,7 +332,7 @@ fn wrong_transaction_label_is_reported() {
     // Consume the serialized Discover command from the session.
     let signaling = a.signaling_cid().unwrap();
     let action = a.poll_action().expect("discover command");
-    assert!(matches!(action, Action::L2capSend { cid, .. } if cid == signaling));
+    assert!(matches!(action, L2capAction::Send { cid, .. } if cid == signaling));
     // Inject a response with the wrong transaction label directly.
     let packet = [0x12, 0x01, 0x04, 0x00];
     a.handle_core_event(
@@ -477,7 +479,7 @@ fn unknown_signal_gets_a_general_reject() {
     .unwrap();
     let action = a.poll_action().expect("general reject");
     match action {
-        Action::L2capSend { cid, data } => {
+        L2capAction::Send { cid, data } => {
             assert_eq!(cid, signaling);
             assert_eq!(data, &[0x01, 0x19]);
         }
@@ -503,7 +505,7 @@ fn inbound_connection_is_rejected_without_a_stream() {
     .unwrap();
     let action = b.poll_action().expect("reject action");
     match action {
-        Action::L2capReject {
+        L2capAction::Reject {
             cid: rejected,
             result,
         } => {
@@ -574,12 +576,12 @@ fn peer_close_leaves_the_media_channel_to_the_initiator() {
     let mut accepted = false;
     while let Some(action) = b.poll_action() {
         match action {
-            Action::L2capSend { cid, data } => {
+            L2capAction::Send { cid, data } => {
                 assert_eq!(cid, signaling);
                 assert_eq!(data, &[0x02, 0x08]);
                 accepted = true;
             }
-            Action::L2capDisconnect { cid } => panic!(
+            L2capAction::Disconnect { cid } => panic!(
                 "the Close responder must not disconnect the transport channel (cid {cid:?})"
             ),
             _ => {}
@@ -607,7 +609,7 @@ fn security_control_is_rejected() {
     .unwrap();
     let action = b.poll_action().expect("security control reject");
     match action {
-        Action::L2capSend { cid, data } => {
+        L2capAction::Send { cid, data } => {
             assert_eq!(cid, signaling);
             // Reject, same transaction, signal 0x0b, NOT_SUPPORTED_COMMAND.
             assert_eq!(data, &[0x03, 0x0b, 0x19]);
@@ -635,7 +637,7 @@ fn malformed_signal_gets_a_general_reject() {
     .unwrap();
     let action = b.poll_action().expect("general reject");
     match action {
-        Action::L2capSend { cid, data } => {
+        L2capAction::Send { cid, data } => {
             assert_eq!(cid, signaling);
             assert_eq!(data, &[0x01, 0x01]);
         }
@@ -707,7 +709,7 @@ fn delay_reporting_is_accepted() {
     .unwrap();
     let action = b.poll_action().expect("delay reporting accept");
     match action {
-        Action::L2capSend { cid, data } => {
+        L2capAction::Send { cid, data } => {
             assert_eq!(cid, signaling);
             assert_eq!(data, &[0x02, 0x0d]);
         }

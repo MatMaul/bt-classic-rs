@@ -1,15 +1,17 @@
 //! The A2DP sink facade: AVDTP setup, RTP reception, SBC decoding, and PCM
 //! output buffering.
 
-use bt_classic_core::{BdAddr, ChannelId, ConnHandle, DefaultStack, Error as CoreError, Instant};
+use bt_classic_core::{
+    BdAddr, ChannelId, ConnHandle, DefaultStack, Error as CoreError, Instant, L2capAction,
+};
 use bt_classic_sbc::{Decoder, Preferences};
 use heapless::Deque;
 
 use crate::avdtp::{self, MediaType, SepType, Session, SessionConfig};
 use crate::error::Error;
 use crate::profile::{
-    A2dpAction, A2dpEvent, A2dpInput, CodecConfig, MAX_EVENTS, MAX_SBC_CAPABILITIES_LEN,
-    SdpDiscovery, encode_sbc_capabilities,
+    A2dpEvent, A2dpInput, CodecConfig, MAX_EVENTS, MAX_SBC_CAPABILITIES_LEN, SdpDiscovery,
+    encode_sbc_capabilities,
 };
 use crate::rtp;
 
@@ -365,26 +367,11 @@ impl<const PCM_SAMPLES: usize> A2dpSink<PCM_SAMPLES> {
     }
 
     /// Returns the next queued action.
-    pub fn poll_action(&mut self) -> Option<A2dpAction<'_>> {
+    pub fn poll_action(&mut self) -> Option<L2capAction<'_>> {
         if let Some(action) = self.discovery.pop_action() {
             return Some(action);
         }
-        let action = self.avdtp.poll_action()?;
-        Some(match action {
-            avdtp::Action::L2capConnect {
-                handle,
-                psm,
-                params,
-            } => A2dpAction::L2capConnect {
-                handle,
-                psm,
-                params,
-            },
-            avdtp::Action::L2capAccept { cid, params } => A2dpAction::L2capAccept { cid, params },
-            avdtp::Action::L2capReject { cid, result } => A2dpAction::L2capReject { cid, result },
-            avdtp::Action::L2capSend { cid, data } => A2dpAction::L2capSend { cid, data },
-            avdtp::Action::L2capDisconnect { cid } => A2dpAction::L2capDisconnect { cid },
-        })
+        self.avdtp.poll_action()
     }
 
     /// Returns the next application event.
@@ -1243,7 +1230,7 @@ mod tests {
         .unwrap();
         assert!(matches!(
             sink.poll_action(),
-            Some(A2dpAction::L2capConnect { psm: AVDTP_PSM, .. })
+            Some(L2capAction::Connect { psm: AVDTP_PSM, .. })
         ));
     }
 

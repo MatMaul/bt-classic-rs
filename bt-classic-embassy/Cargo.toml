@@ -1,6 +1,6 @@
 [package]
 name = "bt-classic-embassy"
-version = "0.1.0"
+version = "0.0.1"
 edition = "2024"
 rust-version = "1.87"
 description = "Embassy async and blocking adapters for the bt-classic sans-IO Bluetooth Classic core"

@@ -16,9 +16,10 @@
 //!
 //! The application drives the core `Stack` as usual and forwards the relevant
 //! core events through [`A2dpInput`] to the profile. The profile returns
-//! [`A2dpAction`] values that are applied to the core (`sdp_connect`, `sdp_search_attributes`, `sdp_continue`,
-//! `sdp_disconnect`, `l2cap_connect`, `l2cap_accept`, `l2cap_reject`,
-//! `l2cap_send`, `l2cap_disconnect`).
+//! [`bt_classic_core::L2capAction`] values that are applied to the core
+//! (`sdp_connect`, `sdp_search_attributes`, `sdp_continue`, `sdp_disconnect`,
+//! `l2cap_connect`, `l2cap_accept`, `l2cap_reject`, `l2cap_send`,
+//! `l2cap_disconnect`).
 //!
 //! Media is separate: a source returns complete RTP packets from
 //! [`A2dpSource::poll_media`](source::A2dpSource::poll_media) and the
@@ -54,8 +55,7 @@ pub use error::Error;
 /// Alias for [`Error`] using the name from the implementation plan.
 pub type A2dpError = Error;
 pub use profile::{
-    A2dpAction, A2dpEvent, A2dpInput, Codec, CodecConfig, MAX_EVENTS, MAX_SBC_CAPABILITIES_LEN,
-    MediaTx,
+    A2dpEvent, A2dpInput, Codec, CodecConfig, MAX_EVENTS, MAX_SBC_CAPABILITIES_LEN, MediaTx,
 };
 pub use sdp::{A2DP_RECORDS, AUDIO_SINK_RECORD, AUDIO_SOURCE_RECORD, RecordInfo};
 pub use sink::{A2dpSink, DefaultSink, SinkConfig, SinkState, SinkStats};

@@ -5,13 +5,13 @@
 //! DLC is multiplexed inside that channel with TS 07.10 frames.
 //!
 //! The application drives the session with [`RfcommInput`] values derived from
-//! core events and applies the returned [`RfcommAction`] values to the core
+//! core events and applies the returned [`L2capAction`] values to the core
 //! `Stack`. Actions must be delivered before polling again, matching the
 //! contract used by the other profile crates.
 
 use bt_classic_core::{
-    ChannelDirection, ChannelId, ConnHandle, ConnectionResult, DefaultStack, Duration,
-    Error as CoreError, Event, Instant, L2capChannelParams, PendingActions, PsmPolicy, Status,
+    ChannelDirection, ChannelId, ConnHandle, ConnectionResult, Duration, Event, Instant,
+    L2capAction, L2capChannelParams, PsmPolicy, Status,
 };
 use heapless::{Deque, Vec};
 
@@ -129,80 +129,6 @@ enum DlcState {
     Open,
     /// DISC was sent and UA is outstanding.
     Closing,
-}
-
-/// A pending action the application applies to the core stack.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub enum RfcommAction<'a> {
-    /// Open the RFCOMM L2CAP channel on `handle`.
-    L2capConnect {
-        /// ACL connection handle.
-        handle: ConnHandle,
-        /// L2CAP PSM (`0x0003`).
-        psm: u16,
-        /// Channel parameters.
-        params: L2capChannelParams,
-    },
-    /// Accept an inbound L2CAP channel request.
-    L2capAccept {
-        /// Local channel identifier.
-        cid: ChannelId,
-        /// Channel parameters.
-        params: L2capChannelParams,
-    },
-    /// Reject an inbound L2CAP channel request.
-    L2capReject {
-        /// Local channel identifier.
-        cid: ChannelId,
-        /// Rejection result.
-        result: ConnectionResult,
-    },
-    /// Send one complete RFCOMM frame as an L2CAP SDU.
-    L2capSend {
-        /// Local channel identifier.
-        cid: ChannelId,
-        /// Frame bytes.
-        data: &'a [u8],
-    },
-    /// Close the RFCOMM L2CAP channel.
-    L2capDisconnect {
-        /// Local channel identifier.
-        cid: ChannelId,
-    },
-}
-
-impl<'a> RfcommAction<'a> {
-    /// Applies this action to the core stack.
-    ///
-    /// Operations that return `WouldBlock` are queued in `pending` and must be
-    /// retried with [`PendingActions::retry`] on a later service pass.
-    pub fn apply(
-        self,
-        stack: &mut DefaultStack,
-        now: Instant,
-        pending: &mut PendingActions,
-    ) -> Result<(), CoreError> {
-        match self {
-            Self::L2capConnect {
-                handle,
-                psm,
-                params,
-            } => pending.l2cap.connect(stack, now, handle, psm, params),
-            Self::L2capAccept { cid, params } => {
-                match stack.l2cap_accept_with_params(cid, params) {
-                    Ok(()) | Err(CoreError::NotFound) => Ok(()),
-                    Err(error) => Err(error),
-                }
-            }
-            Self::L2capReject { cid, result } => match stack.l2cap_reject(cid, result) {
-                Ok(()) | Err(CoreError::NotFound) => Ok(()),
-                Err(error) => Err(error),
-            },
-            Self::L2capSend { cid, data } => pending.l2cap.send(stack, cid, data),
-            Self::L2capDisconnect { cid } => pending.l2cap.disconnect(stack, cid),
-        }
-    }
 }
 
 /// A normalized core event consumed by the session.
@@ -1014,7 +940,7 @@ impl<
     }
 
     /// Returns the next queued action.
-    pub fn poll_action(&mut self) -> Option<RfcommAction<'_>> {
+    pub fn poll_action(&mut self) -> Option<L2capAction<'_>> {
         let action = self.actions.pop_front()?;
         if matches!(action, ActionMeta::Send { .. }) {
             self.pending_sends = self.pending_sends.saturating_sub(1);
@@ -1024,18 +950,18 @@ impl<
                 handle,
                 psm,
                 params,
-            } => RfcommAction::L2capConnect {
+            } => L2capAction::Connect {
                 handle,
                 psm,
                 params,
             },
-            ActionMeta::Accept { cid, params } => RfcommAction::L2capAccept { cid, params },
-            ActionMeta::Reject { cid, result } => RfcommAction::L2capReject { cid, result },
-            ActionMeta::Send { cid, offset, len } => RfcommAction::L2capSend {
+            ActionMeta::Accept { cid, params } => L2capAction::Accept { cid, params },
+            ActionMeta::Reject { cid, result } => L2capAction::Reject { cid, result },
+            ActionMeta::Send { cid, offset, len } => L2capAction::Send {
                 cid,
                 data: &self.action_data[offset..offset + len],
             },
-            ActionMeta::Disconnect { cid } => RfcommAction::L2capDisconnect { cid },
+            ActionMeta::Disconnect { cid } => L2capAction::Disconnect { cid },
         })
     }
 
@@ -2253,7 +2179,7 @@ mod tests {
         let conn = handle(1);
         session.connect(Instant::ZERO, conn, 3).unwrap();
         match session.poll_action().unwrap() {
-            RfcommAction::L2capConnect {
+            L2capAction::Connect {
                 handle: action_handle,
                 psm,
                 ..
@@ -2277,7 +2203,7 @@ mod tests {
             )
             .unwrap();
         match session.poll_action().unwrap() {
-            RfcommAction::L2capSend {
+            L2capAction::Send {
                 cid: action_cid,
                 data,
             } => {
@@ -2305,7 +2231,7 @@ mod tests {
             )
             .unwrap();
         match session.poll_action().unwrap() {
-            RfcommAction::L2capReject {
+            L2capAction::Reject {
                 cid: action_cid,
                 result,
             } => {
@@ -2333,7 +2259,7 @@ mod tests {
             )
             .unwrap();
         match session.poll_action().unwrap() {
-            RfcommAction::L2capAccept {
+            L2capAction::Accept {
                 cid: action_cid, ..
             } => assert_eq!(action_cid, cid),
             other => panic!("unexpected action {other:?}"),
@@ -2416,7 +2342,7 @@ mod tests {
         let mut response = [0u8; 32];
         let mut response_len = 0;
         while let Some(action) = session.poll_action() {
-            if let RfcommAction::L2capSend { data, .. } = action {
+            if let L2capAction::Send { data, .. } = action {
                 response[..data.len()].copy_from_slice(data);
                 response_len = data.len();
                 break;

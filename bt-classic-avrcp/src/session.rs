@@ -2,11 +2,11 @@
 
 use bt_classic_core::{
     BdAddr, ChannelDirection, ChannelId, ConnHandle, ConnectionResult, DEFAULT_MTU, Instant,
-    L2capChannelParams, SecurityRequirements, SecurityState, Status, sdp::SDP_PSM,
+    L2capAction, L2capChannelParams, SecurityRequirements, SecurityState, Status, sdp::SDP_PSM,
 };
 use bt_classic_obex::{
-    BipClient, BipClientEvent, BipObjectType, BipServer, BipServerEvent, ImageHandle, ObexAction,
-    ObexConfig, ObexInput, ObexState, ResponseCode,
+    BipClient, BipClientEvent, BipObjectType, BipServer, BipServerEvent, ImageHandle, ObexConfig,
+    ObexInput, ObexState, ResponseCode,
 };
 use heapless::Deque;
 
@@ -1250,20 +1250,18 @@ impl Engine {
         deadline
     }
 
-    pub(crate) fn poll_action(&mut self) -> Option<crate::profile::AvrcpAction<'_>> {
-        use crate::profile::AvrcpAction;
-
+    pub(crate) fn poll_action(&mut self) -> Option<L2capAction<'_>> {
         if let Some(action) = self.discovery.pop_action() {
             return Some(match action {
-                SdpAction::Connect(handle) => AvrcpAction::SdpConnect { handle },
-                SdpAction::Search(handle) => AvrcpAction::SdpSearch {
+                SdpAction::Connect(handle) => L2capAction::SdpConnect { handle },
+                SdpAction::Search(handle) => L2capAction::SdpSearch {
                     handle,
                     pattern: self.discovery.pattern(),
                     attributes: self.discovery.attributes(),
                     max_bytes: self.config.sdp_max_bytes,
                 },
-                SdpAction::Continue(handle) => AvrcpAction::SdpContinue { handle },
-                SdpAction::Disconnect(handle) => AvrcpAction::SdpDisconnect { handle },
+                SdpAction::Continue(handle) => L2capAction::SdpContinue { handle },
+                SdpAction::Disconnect(handle) => L2capAction::SdpDisconnect { handle },
             });
         }
 
@@ -1273,22 +1271,22 @@ impl Engine {
                     handle,
                     psm,
                     params,
-                } => AvrcpAction::L2capConnect {
+                } => L2capAction::Connect {
                     handle,
                     psm,
                     params,
                 },
-                ControlAction::Accept { cid, params } => AvrcpAction::L2capAccept { cid, params },
-                ControlAction::Reject { cid, result } => AvrcpAction::L2capReject { cid, result },
-                ControlAction::Disconnect { cid } => AvrcpAction::L2capDisconnect { cid },
+                ControlAction::Accept { cid, params } => L2capAction::Accept { cid, params },
+                ControlAction::Reject { cid, result } => L2capAction::Reject { cid, result },
+                ControlAction::Disconnect { cid } => L2capAction::Disconnect { cid },
             });
         }
 
         if let Some((cid, data)) = self.control.poll_frame() {
-            return Some(AvrcpAction::L2capSend { cid, data });
+            return Some(L2capAction::Send { cid, data });
         }
         if let Some((cid, data)) = self.browsing.poll_frame() {
-            return Some(AvrcpAction::L2capSend { cid, data });
+            return Some(L2capAction::Send { cid, data });
         }
 
         if let Some(cover_art) = &mut self.cover_art {
@@ -1297,42 +1295,10 @@ impl Engine {
                 CoverArt::Server(server) => server.poll_action(),
             };
             if let Some(action) = action {
-                if let ObexAction::L2capConnect { psm, .. } = action {
+                if let L2capAction::Connect { psm, .. } = action {
                     self.cover_art_psm = Some(psm);
                 }
-                return Some(match action {
-                    ObexAction::SdpConnect { handle } => AvrcpAction::SdpConnect { handle },
-                    ObexAction::SdpSearch {
-                        handle,
-                        pattern,
-                        attributes,
-                        max_bytes,
-                    } => AvrcpAction::SdpSearch {
-                        handle,
-                        pattern,
-                        attributes,
-                        max_bytes,
-                    },
-                    ObexAction::SdpContinue { handle } => AvrcpAction::SdpContinue { handle },
-                    ObexAction::SdpDisconnect { handle } => AvrcpAction::SdpDisconnect { handle },
-                    ObexAction::L2capConnect {
-                        handle,
-                        psm,
-                        params,
-                    } => AvrcpAction::L2capConnect {
-                        handle,
-                        psm,
-                        params,
-                    },
-                    ObexAction::L2capAccept { cid, params } => {
-                        AvrcpAction::L2capAccept { cid, params }
-                    }
-                    ObexAction::L2capReject { cid, result } => {
-                        AvrcpAction::L2capReject { cid, result }
-                    }
-                    ObexAction::L2capSend { cid, data } => AvrcpAction::L2capSend { cid, data },
-                    ObexAction::L2capDisconnect { cid } => AvrcpAction::L2capDisconnect { cid },
-                });
+                return Some(action);
             }
         }
 
@@ -2881,7 +2847,6 @@ fn format_u32(mut value: u32, out: &mut [u8; 10]) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::profile::AvrcpAction;
     use bt_classic_core::SdpError;
 
     #[test]
@@ -2897,7 +2862,7 @@ mod tests {
             .unwrap();
         assert!(matches!(
             engine.poll_action(),
-            Some(AvrcpAction::SdpConnect { .. })
+            Some(L2capAction::SdpConnect { .. })
         ));
 
         engine
@@ -2918,12 +2883,12 @@ mod tests {
         // The failed discovery releases its channel before the fallback connect.
         assert!(matches!(
             engine.poll_action(),
-            Some(AvrcpAction::SdpDisconnect { handle: action_handle })
+            Some(L2capAction::SdpDisconnect { handle: action_handle })
                 if action_handle == handle
         ));
         assert!(matches!(
             engine.poll_action(),
-            Some(AvrcpAction::L2capConnect {
+            Some(L2capAction::Connect {
                 psm: CONTROL_PSM,
                 ..
             })

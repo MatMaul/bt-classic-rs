@@ -28,10 +28,10 @@
 //! only buffers and paces the HCI payload.
 
 use bt_classic_core::{
-    AttributeRange, BdAddr, ConnHandle, DefaultStack, Error as CoreError, Event, Instant,
-    PendingActions, ScoParams, SecurityRequirements, Status, Uuid,
+    BdAddr, ConnHandle, DefaultStack, Error as CoreError, Event, Instant, L2capAction,
+    PendingActions, ScoParams, SecurityRequirements, Status,
 };
-use bt_classic_rfcomm::{RfcommAction, RfcommConfig};
+use bt_classic_rfcomm::RfcommConfig;
 
 use crate::error::Error;
 
@@ -181,6 +181,9 @@ impl HspConfig {
 
 /// An action the application must apply to the core stack.
 ///
+/// [`L2cap`](Self::L2cap) carries the SDP and L2CAP operations, including the
+/// RFCOMM multiplexer's frames.
+///
 /// [`SetupSco`](Self::SetupSco), [`AcceptSco`](Self::AcceptSco), and
 /// [`RejectSco`](Self::RejectSco) carry the ACL connection handle.
 /// [`SendSco`](Self::SendSco) and [`DisconnectSco`](Self::DisconnectSco) carry
@@ -188,34 +191,8 @@ impl HspConfig {
 /// [`HspInput::ScoConnected`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HspAction<'a> {
-    /// Open an SDP channel to the peer.
-    SdpConnect {
-        /// ACL connection handle.
-        handle: ConnHandle,
-    },
-    /// Issue a combined service search and attribute request.
-    SdpSearch {
-        /// ACL connection handle.
-        handle: ConnHandle,
-        /// Service search pattern.
-        pattern: &'a [Uuid],
-        /// Attribute ranges to request.
-        attributes: &'a [AttributeRange],
-        /// Maximum response size.
-        max_bytes: u16,
-    },
-    /// Continue an SDP transaction after a partial response.
-    SdpContinue {
-        /// ACL connection handle.
-        handle: ConnHandle,
-    },
-    /// Close the SDP channel.
-    SdpDisconnect {
-        /// ACL connection handle.
-        handle: ConnHandle,
-    },
-    /// Apply an RFCOMM session action.
-    Rfcomm(RfcommAction<'a>),
+    /// Apply an SDP or L2CAP operation.
+    L2cap(L2capAction<'a>),
     /// Set up a synchronous audio link on the ACL connection.
     SetupSco {
         /// ACL connection handle.
@@ -268,16 +245,7 @@ impl<'a> HspAction<'a> {
         pending: &mut PendingActions,
     ) -> Result<(), CoreError> {
         match self {
-            Self::SdpConnect { handle } => pending.sdp.connect(stack, now, handle),
-            Self::SdpSearch {
-                handle,
-                pattern,
-                attributes,
-                max_bytes,
-            } => stack.sdp_search_attributes(handle, pattern, attributes, max_bytes),
-            Self::SdpContinue { handle } => stack.sdp_continue(handle),
-            Self::SdpDisconnect { handle } => pending.sdp.disconnect(stack, handle),
-            Self::Rfcomm(action) => action.apply(stack, now, pending),
+            Self::L2cap(action) => action.apply(stack, now, pending),
             Self::SetupSco { handle, params } => stack.setup_sco(now, handle, params),
             Self::AcceptSco { handle, params } => stack.accept_sco(now, handle, params),
             Self::RejectSco { handle, reason } => stack.reject_sco(handle, reason),

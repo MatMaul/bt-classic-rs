@@ -1,13 +1,12 @@
 //! Shared A2DP profile types and SDP discovery state.
 //!
 //! The source and sink facades are sans-IO: they consume normalized core events
-//! through [`A2dpInput`] and emit [`A2dpAction`] values that the application
+//! through [`A2dpInput`] and emit [`L2capAction`] values that the application
 //! applies to the core `Stack`.
 
 use bt_classic_core::{
-    AttributeList, AttributeRange, ChannelDirection, ChannelId, ConnHandle, ConnectionResult,
-    DefaultStack, Error as CoreError, Event, Instant, L2capChannelParams, PendingActions, SdpError,
-    SecurityRequirements, SecurityState, Status, Uuid,
+    AttributeList, AttributeRange, ChannelDirection, ChannelId, ConnHandle, Event, L2capAction,
+    SdpError, SecurityRequirements, SecurityState, Status,
     sdp::{Discovery as CoreDiscovery, DiscoveryAction, DiscoveryError, well_known},
 };
 
@@ -58,114 +57,6 @@ impl CodecConfig {
     /// Returns the number of interleaved PCM samples in one SBC frame.
     pub const fn pcm_samples(&self) -> usize {
         self.sbc.pcm_samples()
-    }
-}
-
-/// An action the application must apply to the core stack.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum A2dpAction<'a> {
-    /// Open an SDP channel to the peer.
-    SdpConnect {
-        /// ACL connection handle.
-        handle: ConnHandle,
-    },
-    /// Issue a combined service search and attribute request.
-    SdpSearch {
-        /// ACL connection handle.
-        handle: ConnHandle,
-        /// Service search pattern.
-        pattern: &'a [Uuid],
-        /// Attribute ranges to request.
-        attributes: &'a [AttributeRange],
-        /// Maximum response size.
-        max_bytes: u16,
-    },
-    /// Continue an SDP transaction after a partial response.
-    SdpContinue {
-        /// ACL connection handle.
-        handle: ConnHandle,
-    },
-    /// Close the SDP channel.
-    SdpDisconnect {
-        /// ACL connection handle.
-        handle: ConnHandle,
-    },
-    /// Open an outbound L2CAP channel.
-    L2capConnect {
-        /// ACL connection handle.
-        handle: ConnHandle,
-        /// Destination PSM.
-        psm: u16,
-        /// Channel parameters.
-        params: L2capChannelParams,
-    },
-    /// Accept an inbound L2CAP channel.
-    L2capAccept {
-        /// Local channel identifier.
-        cid: ChannelId,
-        /// Channel parameters.
-        params: L2capChannelParams,
-    },
-    /// Reject an inbound L2CAP channel.
-    L2capReject {
-        /// Local channel identifier.
-        cid: ChannelId,
-        /// Rejection result.
-        result: ConnectionResult,
-    },
-    /// Send one complete L2CAP SDU on a channel.
-    L2capSend {
-        /// Local channel identifier.
-        cid: ChannelId,
-        /// SDU bytes.
-        data: &'a [u8],
-    },
-    /// Close an L2CAP channel.
-    L2capDisconnect {
-        /// Local channel identifier.
-        cid: ChannelId,
-    },
-}
-
-impl<'a> A2dpAction<'a> {
-    /// Applies this action to the core stack.
-    ///
-    /// Operations that return `WouldBlock` are queued in `pending` and must be
-    /// retried with [`PendingActions::retry`] on a later service pass.
-    pub fn apply(
-        self,
-        stack: &mut DefaultStack,
-        now: Instant,
-        pending: &mut PendingActions,
-    ) -> Result<(), CoreError> {
-        match self {
-            Self::SdpConnect { handle } => pending.sdp.connect(stack, now, handle),
-            Self::SdpSearch {
-                handle,
-                pattern,
-                attributes,
-                max_bytes,
-            } => stack.sdp_search_attributes(handle, pattern, attributes, max_bytes),
-            Self::SdpContinue { handle } => stack.sdp_continue(handle),
-            Self::SdpDisconnect { handle } => pending.sdp.disconnect(stack, handle),
-            Self::L2capConnect {
-                handle,
-                psm,
-                params,
-            } => pending.l2cap.connect(stack, now, handle, psm, params),
-            Self::L2capAccept { cid, params } => {
-                match stack.l2cap_accept_with_params(cid, params) {
-                    Ok(()) | Err(CoreError::NotFound) => Ok(()),
-                    Err(error) => Err(error),
-                }
-            }
-            Self::L2capReject { cid, result } => match stack.l2cap_reject(cid, result) {
-                Ok(()) | Err(CoreError::NotFound) => Ok(()),
-                Err(error) => Err(error),
-            },
-            Self::L2capSend { cid, data } => pending.l2cap.send(stack, cid, data),
-            Self::L2capDisconnect { cid } => pending.l2cap.disconnect(stack, cid),
-        }
     }
 }
 
@@ -605,17 +496,17 @@ impl SdpDiscovery {
     }
 
     /// Returns the next pending SDP action.
-    pub(crate) fn pop_action(&mut self) -> Option<A2dpAction<'_>> {
+    pub(crate) fn pop_action(&mut self) -> Option<L2capAction<'_>> {
         match self.inner.pop_action()? {
-            DiscoveryAction::Connect(handle) => Some(A2dpAction::SdpConnect { handle }),
-            DiscoveryAction::Search(handle) => Some(A2dpAction::SdpSearch {
+            DiscoveryAction::Connect(handle) => Some(L2capAction::SdpConnect { handle }),
+            DiscoveryAction::Search(handle) => Some(L2capAction::SdpSearch {
                 handle,
                 pattern: self.inner.pattern(),
                 attributes: self.inner.attributes(),
                 max_bytes: 672,
             }),
-            DiscoveryAction::Continue(handle) => Some(A2dpAction::SdpContinue { handle }),
-            DiscoveryAction::Disconnect(handle) => Some(A2dpAction::SdpDisconnect { handle }),
+            DiscoveryAction::Continue(handle) => Some(L2capAction::SdpContinue { handle }),
+            DiscoveryAction::Disconnect(handle) => Some(L2capAction::SdpDisconnect { handle }),
         }
     }
 }
@@ -663,7 +554,7 @@ mod tests {
         discovery.start(HANDLE).unwrap();
         assert!(matches!(
             discovery.pop_action(),
-            Some(A2dpAction::SdpConnect { .. })
+            Some(L2capAction::SdpConnect { .. })
         ));
 
         let error = discovery
@@ -677,7 +568,7 @@ mod tests {
         assert!(
             matches!(
                 discovery.pop_action(),
-                Some(A2dpAction::SdpDisconnect { handle }) if handle == HANDLE
+                Some(L2capAction::SdpDisconnect { handle }) if handle == HANDLE
             ),
             "a failed discovery must release the SDP channel"
         );

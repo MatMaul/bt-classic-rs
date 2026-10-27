@@ -34,7 +34,7 @@ Implemented in the profiles:
 - `bt-classic-avrcp`: AVCTP over L2CAP PSMs `0x0017` and `0x001B` with transaction labels, packet types, fragmentation, reassembly, and timeouts; the AV/C frame codec; AVRCP control PDUs (capabilities, player application settings, element attributes, play status, notifications, absolute volume, addressed player) and browsing PDUs; `AvrcpController`/`AvrcpTarget` facades with automatic target responses and a controller fallback to the well-known control PSM when SDP discovery fails; controller/target SDP records through AVRCP 1.6; and AVRCP 1.6 cover art over an embedded OBEX/BIP Image Pull client/server. The application supplies and consumes image bytes in bounded chunks.
 - `bt-classic-obex`: OBEX/GOEP header and packet codecs, CONNECT/DISCONNECT/GET/PUT/ABORT/SETPATH, single-response mode, bounded body streaming, BIP Image Pull client/server helpers, image-properties parsing, and BIP Imaging Responder SDP records.
 - `bt-classic-embassy`: async and blocking `bt-hci` adapters. The async `Runner` selects between controller input, core/profile deadlines, and outbound writes; the blocking `BlockingRunner` mirrors it with a non-blocking `step` loop. Both translate at the packet boundary and leave the core and profiles unchanged.
-- `examples-embassy`: A2DP source (pairing, encryption, and AVRCP before streaming), HFP Hands-Free, and HSP headset applications over `bt-hci-linux`. The applications use the profile crates' `Input::from_event`/`Action::apply` adapters, the profile-local PSM registration helpers, and the core's bounded `PendingActions` retry bundle. Unpublished.
+- `examples-embassy`: A2DP source (pairing, encryption, and AVRCP before streaming), HFP Hands-Free, and HSP headset applications over `bt-hci-linux`. The applications use the profile crates' `Input::from_event` adapters, the shared `L2capAction::apply` helper, the profile-local PSM registration helpers, and the core's bounded `PendingActions` retry bundle. Unpublished.
 - Live A2DP, HSP, HFP, and AVRCP control-channel interoperability against Bumble, BlueKitchen BTstack, and Zephyr's classic host (HSP against BTstack, the only peer with a native implementation). A2DP covers encrypted links and raw L2CAP ERTM exchanges; HSP and HFP cover SDP discovery, the service-level AT exchange, call/audio setup and teardown, with HSP (against BTstack) and HFP (against Bumble) also covering bidirectional PCM over the virtual SCO link; AVRCP covers SDP discovery, the AVCTP control channel, capabilities, metadata, play status, passthrough, absolute volume, notifications, teardown, and (against BTstack) browsing over ERTM in both roles. AVRCP 1.6 cover art is covered live with our controller against Zephyr's BIP responder, and with our target against BTstack's cover-art client and Zephyr's cover-art controller. The Zephyr peer runs on `native_sim/native/64` over the rootless `BT_USERCHAN` Unix-socket transport.
 
 Current validation:
@@ -376,14 +376,17 @@ Representative types:
 pub struct A2dpSource<...>;
 pub struct A2dpSink<...>;
 
-pub enum A2dpAction<'a> {
-    SdpSearch { handle: ConnHandle, pattern: ..., attributes: ... },
+// Shared by A2DP, AVRCP, OBEX, and RFCOMM.
+pub enum L2capAction<'a> {
+    SdpConnect { handle: ConnHandle },
+    SdpSearch { handle: ConnHandle, pattern: &'a [Uuid], attributes: &'a [AttributeRange], max_bytes: u16 },
     SdpContinue { handle: ConnHandle },
     SdpDisconnect { handle: ConnHandle },
-    L2capConnect { handle: ConnHandle, psm: u16, params: L2capChannelParams },
-    L2capAccept { cid: ChannelId, params: L2capChannelParams },
-    L2capSend { cid: ChannelId, data: &'a [u8] },
-    L2capDisconnect { cid: ChannelId },
+    Connect { handle: ConnHandle, psm: u16, params: L2capChannelParams },
+    Accept { cid: ChannelId, params: L2capChannelParams },
+    Reject { cid: ChannelId, result: ConnectionResult },
+    Send { cid: ChannelId, data: &'a [u8] },
+    Disconnect { cid: ChannelId },
 }
 
 pub enum A2dpEvent {
@@ -400,6 +403,8 @@ pub enum A2dpEvent {
     Error(A2dpError),
 }
 ```
+
+A2DP, AVRCP, OBEX, and RFCOMM return the shared `bt_classic_core::L2capAction` type for SDP and L2CAP operations. HFP and HSP wrap it for their extra SCO operations.
 
 Semantics:
 
@@ -428,14 +433,6 @@ SCO/eSCO support belongs to the core. Profiles use it as follows:
 ```rust
 pub struct RfcommSession<...>;
 
-pub enum RfcommAction<'a> {
-    L2capConnect { handle: ConnHandle, psm: u16, params: L2capChannelParams },
-    L2capAccept { cid: ChannelId, params: L2capChannelParams },
-    L2capReject { cid: ChannelId, result: ConnectionResult },
-    L2capSend { cid: ChannelId, data: &'a [u8] },
-    L2capDisconnect { cid: ChannelId },
-}
-
 pub enum RfcommEvent<'a> {
     Connected { handle: ConnHandle, dlci: u8 },
     Incoming { handle: ConnHandle, dlci: u8, server_channel: u8 },
@@ -456,7 +453,7 @@ impl RfcommSession<...> {
     pub fn send(&mut self, dlci: u8, data: &[u8]) -> Result<(), RfcommError>;
     pub fn close(&mut self, dlci: u8) -> Result<(), RfcommError>;
     pub fn disconnect(&mut self, now: Instant) -> Result<(), RfcommError>;
-    pub fn poll_action(&mut self) -> Option<RfcommAction<'_>>;
+    pub fn poll_action(&mut self) -> Option<L2capAction<'_>>;
     pub fn poll_event(&mut self) -> Option<RfcommEvent<'_>>;
     pub fn handle_core_event(&mut self, now: Instant, input: RfcommInput<'_>) -> Result<(), RfcommError>;
     pub fn handle_timeout(&mut self, now: Instant);
@@ -464,7 +461,7 @@ impl RfcommSession<...> {
 }
 ```
 
-The profile handles L2CAP PSM `0x0003` and passes DLCIs, server channels, credits, and data to the application. Inbound DLCs are reported with `Incoming` so the application can call `accept` or `reject`; setting `RfcommConfig::auto_accept` accepts them automatically on a listened server channel. Data larger than the negotiated frame size is fragmented across UIH frames and paced by the peer's credit grants.
+`RfcommSession::poll_action` returns the shared `L2capAction`. The profile handles L2CAP PSM `0x0003` and passes DLCIs, server channels, credits, and data to the application. Inbound DLCs are reported with `Incoming` so the application can call `accept` or `reject`; setting `RfcommConfig::auto_accept` accepts them automatically on a listened server channel. Data larger than the negotiated frame size is fragmented across UIH frames and paced by the peer's credit grants.
 
 ### 4.10 HSP and HFP API (implemented)
 
@@ -475,11 +472,7 @@ pub struct HspHeadset<...>;
 pub struct HspAudioGateway<...>;
 
 pub enum HspAction<'a> {
-    SdpConnect { handle: ConnHandle },
-    SdpSearch { handle: ConnHandle, pattern: &'a [Uuid], attributes: &'a [AttributeRange], max_bytes: u16 },
-    SdpContinue { handle: ConnHandle },
-    SdpDisconnect { handle: ConnHandle },
-    Rfcomm(RfcommAction<'a>),
+    L2cap(L2capAction<'a>),
     SetupSco { handle: ConnHandle, params: ScoParams },
     AcceptSco { handle: ConnHandle, params: ScoParams },
     RejectSco { handle: ConnHandle, reason: Status },
@@ -514,11 +507,7 @@ pub struct HfpHandsFree<...>;
 pub struct HfpAudioGateway<...>;
 
 pub enum HfpAction<'a> {
-    SdpConnect { handle: ConnHandle },
-    SdpSearch { handle: ConnHandle, pattern: &'a [Uuid], attributes: &'a [AttributeRange], max_bytes: u16 },
-    SdpContinue { handle: ConnHandle },
-    SdpDisconnect { handle: ConnHandle },
-    Rfcomm(RfcommAction<'a>),
+    L2cap(L2capAction<'a>),
     SetupSco { handle: ConnHandle, params: ScoParams },
     AcceptSco { handle: ConnHandle, params: ScoParams },
     RejectSco { handle: ConnHandle, reason: Status },
@@ -559,15 +548,7 @@ pub enum HfpEvent {
 pub struct AvrcpController<...>;   // CT
 pub struct AvrcpTarget<...>;       // TG
 
-pub enum AvrcpAction<'a> {
-    SdpSearch { handle: ConnHandle, pattern: ... },
-    SdpContinue { handle: ConnHandle },
-    SdpDisconnect { handle: ConnHandle },
-    L2capConnect { handle: ConnHandle, psm: u16, params: L2capChannelParams },
-    L2capAccept { cid: ChannelId },
-    L2capSend { cid: ChannelId, data: &'a [u8] },
-    L2capDisconnect { cid: ChannelId },
-}
+// Both facades return the shared `L2capAction` from `poll_action`.
 
 pub enum AvrcpEvent {
     Connected { handle: ConnHandle, role: AvrcpRole },
@@ -597,22 +578,12 @@ pub enum AvrcpEvent {
 
 ### 4.12 OBEX/GOEP and BIP API (implemented)
 
-`bt-classic-obex` provides a sans-IO OBEX session and BIP Image Pull client/server. AVRCP cover art is its first consumer; the layer is intentionally independent so other OBEX profiles can reuse it later. `bt-classic-avrcp` embeds a BIP client on the controller and a BIP server on the target, routes the separate OBEX PSM through the normal `AvrcpAction` L2CAP actions, and surfaces bounded cover-art events.
+`bt-classic-obex` provides a sans-IO OBEX session and BIP Image Pull client/server. AVRCP cover art is its first consumer; the layer is intentionally independent so other OBEX profiles can reuse it later. `bt-classic-avrcp` embeds a BIP client on the controller and a BIP server on the target, routes the separate OBEX PSM through the shared `L2capAction` operations, and surfaces bounded cover-art events.
 
 ```rust
 pub struct ObexSession<...>;
 
-pub enum ObexAction<'a> {
-    SdpConnect { handle: ConnHandle },
-    SdpSearch { handle: ConnHandle, pattern: &'a [Uuid], attributes: &'a [AttributeRange], max_bytes: u16 },
-    SdpContinue { handle: ConnHandle },
-    SdpDisconnect { handle: ConnHandle },
-    L2capConnect { handle: ConnHandle, psm: u16, params: L2capChannelParams },
-    L2capAccept { cid: ChannelId, params: L2capChannelParams },
-    L2capReject { cid: ChannelId, result: ConnectionResult },
-    L2capSend { cid: ChannelId, data: &'a [u8] },
-    L2capDisconnect { cid: ChannelId },
-}
+// `ObexSession::poll_action` returns the shared `L2capAction`.
 
 pub enum ObexEvent<'a> {
     Connected { handle: ConnHandle, connection_id: u32, max_packet: u16 },

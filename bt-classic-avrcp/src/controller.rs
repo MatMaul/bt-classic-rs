@@ -1,6 +1,6 @@
 //! AVRCP Controller (CT) facade.
 
-use bt_classic_core::{BdAddr, ConnHandle, DefaultStack, Error as CoreError, Instant};
+use bt_classic_core::{BdAddr, ConnHandle, DefaultStack, Error as CoreError, Instant, L2capAction};
 use bt_classic_obex::ImageHandle;
 
 use crate::error::Error;
@@ -8,7 +8,7 @@ use crate::pdu::{
     AttributeIds, BrowsingCommand, CapabilityId, Command, NotificationEvent, SCOPE_MEDIA_PLAYER,
 };
 use crate::profile::{
-    AvrcpAction, AvrcpConfig, AvrcpEvent, AvrcpInput, AvrcpRole, AvrcpState, PassthroughOperation,
+    AvrcpConfig, AvrcpEvent, AvrcpInput, AvrcpRole, AvrcpState, PassthroughOperation,
 };
 use crate::session::Engine;
 
@@ -164,7 +164,7 @@ impl AvrcpController {
     }
 
     /// Returns the next action to apply to the core.
-    pub fn poll_action(&mut self) -> Option<AvrcpAction<'_>> {
+    pub fn poll_action(&mut self) -> Option<L2capAction<'_>> {
         self.engine.poll_action()
     }
 

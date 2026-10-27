@@ -1,13 +1,12 @@
 //! AVRCP Target (TG) facade.
 
-use bt_classic_core::{ConnHandle, DefaultStack, Error as CoreError, Instant};
+use bt_classic_core::{ConnHandle, DefaultStack, Error as CoreError, Instant, L2capAction};
 use bt_classic_obex::ResponseCode;
 
 use crate::error::Error;
 use crate::pdu::{NotificationEvent, NotificationValue, PlayStatus};
 use crate::profile::{
-    AvrcpAction, AvrcpConfig, AvrcpEvent, AvrcpInput, AvrcpRole, AvrcpState, CoverArtKind,
-    TargetConfig,
+    AvrcpConfig, AvrcpEvent, AvrcpInput, AvrcpRole, AvrcpState, CoverArtKind, TargetConfig,
 };
 use crate::session::Engine;
 
@@ -134,7 +133,7 @@ impl AvrcpTarget {
     }
 
     /// Returns the next action to apply to the core.
-    pub fn poll_action(&mut self) -> Option<AvrcpAction<'_>> {
+    pub fn poll_action(&mut self) -> Option<L2capAction<'_>> {
         self.engine.poll_action()
     }
 

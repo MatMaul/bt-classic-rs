@@ -22,14 +22,15 @@ use bt_classic_avrcp::pdu::{
     PDU_SET_BROWSED_PLAYER, SCOPE_MEDIA_PLAYER,
 };
 use bt_classic_avrcp::{
-    AvrcpAction, AvrcpConfig, AvrcpController, AvrcpEvent, AvrcpInput, AvrcpState, AvrcpStatus,
-    AvrcpTarget, CoverArtConfig, CoverArtKind, CoverArtResponseCode, ImageHandle, MetadataConfig,
+    AvrcpConfig, AvrcpController, AvrcpEvent, AvrcpInput, AvrcpState, AvrcpStatus, AvrcpTarget,
+    CoverArtConfig, CoverArtKind, CoverArtResponseCode, ImageHandle, MetadataConfig,
     NotificationEvent, PassthroughOperation, PlayStatus, TargetConfig, avrcp_target_record,
     avrcp_target_record_with_cover_art,
 };
 use bt_classic_core::{
     BdAddr, ConnHandle, DEFAULT_MTU, DefaultStack, ErtmParams, Event as CoreEvent, Instant,
-    L2capChannelParams, L2capModeMask, OBEX_PSM, PsmPolicy, SdpConfig, ServiceRecord, StackConfig,
+    L2capAction, L2capChannelParams, L2capModeMask, OBEX_PSM, PsmPolicy, SdpConfig, ServiceRecord,
+    StackConfig,
 };
 use bt_classic_obex::bip_imaging_responder_record;
 use bt_classic_tests::support::{avrcp as shared_avrcp, pending::PendingL2cap, record::CoreRecord};
@@ -308,7 +309,7 @@ impl Device {
         }
     }
 
-    fn poll_action(&mut self) -> Option<AvrcpAction<'_>> {
+    fn poll_action(&mut self) -> Option<L2capAction<'_>> {
         match self {
             Self::Controller(controller) => controller.poll_action(),
             Self::Target(target) => target.poll_action(),

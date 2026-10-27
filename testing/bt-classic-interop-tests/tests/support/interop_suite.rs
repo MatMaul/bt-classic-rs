@@ -25,15 +25,13 @@
 
 use std::time::{Duration as StdDuration, Instant as StdInstant};
 
-use bt_classic_a2dp::avdtp::{
-    self, Action as AvdtpAction, MediaType, SepType, Session, SessionConfig, StreamState,
-};
+use bt_classic_a2dp::avdtp::{self, MediaType, SepType, Session, SessionConfig, StreamState};
 use bt_classic_a2dp::{
     A2dpEvent, A2dpInput, A2dpSink, A2dpSource, SinkConfig, SinkState, SourceConfig, SourceState,
 };
 use bt_classic_core::{
     ChannelId, ChannelState, ConnHandle, Error, ErtmCounters, ErtmParams, Event as CoreEvent,
-    Instant, L2capChannelParams, L2capMode, SecurityRequirements, Status,
+    Instant, L2capAction, L2capChannelParams, L2capMode, SecurityRequirements, Status,
 };
 use bt_classic_sbc::{
     AllocationMethod, BitpoolPolicy, Blocks, Capabilities, ChannelMode, Config as SbcConfig,
@@ -2305,7 +2303,7 @@ fn forward_avdtp(session: &mut Session, now: Instant, event: CoreEvent<'_>) -> R
 }
 
 /// Applies one AVDTP action to the core stack.
-fn apply_avdtp(link: &mut HciLink, now: Instant, action: AvdtpAction<'_>) -> Result<(), String> {
+fn apply_avdtp(link: &mut HciLink, now: Instant, action: L2capAction<'_>) -> Result<(), String> {
     shared_avdtp::apply_action(&mut link.stack, now, action, &mut link.pending)
 }
 

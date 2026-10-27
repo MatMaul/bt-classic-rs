@@ -10,12 +10,12 @@ mod support;
 use std::collections::VecDeque;
 
 use bt_classic_core::{
-    ChannelId, ConnHandle, Event as CoreEvent, Instant, PsmPolicy, SdpConfig, SecurityRequirements,
-    StackConfig, Status,
+    ChannelId, ConnHandle, Event as CoreEvent, Instant, L2capAction, PsmPolicy, SdpConfig,
+    SecurityRequirements, StackConfig, Status,
 };
 use bt_classic_obex::{
     BipClient, BipClientEvent, BipObjectType, BipRequest, BipServer, BipServerEvent, Error,
-    ImageHandle, ImageProperties, ObexAction, ObexConfig, ObexInput, ObexOperation, ResponseCode,
+    ImageHandle, ImageProperties, ObexConfig, ObexInput, ObexOperation, ResponseCode,
     sdp::{self, IMAGING_RESPONDER_RECORD},
 };
 use support::stack::{PEER_A, PEER_B, Pair};
@@ -240,10 +240,10 @@ impl Harness {
         while let Some(action) = self.client.poll_action() {
             progress = true;
             match action {
-                ObexAction::SdpConnect { handle } => {
+                L2capAction::SdpConnect { handle } => {
                     self.pair.a.sdp_connect(self.now, handle).unwrap();
                 }
-                ObexAction::SdpSearch {
+                L2capAction::SdpSearch {
                     handle,
                     pattern,
                     attributes,
@@ -254,13 +254,13 @@ impl Harness {
                         .sdp_search_attributes(handle, pattern, attributes, max_bytes)
                         .unwrap();
                 }
-                ObexAction::SdpContinue { handle } => {
+                L2capAction::SdpContinue { handle } => {
                     self.pair.a.sdp_continue(handle).unwrap();
                 }
-                ObexAction::SdpDisconnect { handle } => {
+                L2capAction::SdpDisconnect { handle } => {
                     let _ = self.pair.a.sdp_disconnect(handle);
                 }
-                ObexAction::L2capConnect {
+                L2capAction::Connect {
                     handle,
                     psm,
                     params,
@@ -274,16 +274,16 @@ impl Harness {
                         self.client_connect_retry.push_back((handle, psm, params));
                     }
                 }
-                ObexAction::L2capAccept { cid, params } => {
+                L2capAction::Accept { cid, params } => {
                     self.pair.a.l2cap_accept_with_params(cid, params).unwrap();
                 }
-                ObexAction::L2capReject { cid, result } => {
+                L2capAction::Reject { cid, result } => {
                     self.pair.a.l2cap_reject(cid, result).unwrap();
                 }
-                ObexAction::L2capSend { cid, data } => {
+                L2capAction::Send { cid, data } => {
                     self.client_pending.push_back((cid, data.to_vec()));
                 }
-                ObexAction::L2capDisconnect { cid } => {
+                L2capAction::Disconnect { cid } => {
                     let _ = self.pair.a.l2cap_disconnect(cid);
                 }
             }
@@ -305,10 +305,10 @@ impl Harness {
         while let Some(action) = self.server.poll_action() {
             progress = true;
             match action {
-                ObexAction::SdpConnect { handle } => {
+                L2capAction::SdpConnect { handle } => {
                     self.pair.b.sdp_connect(self.now, handle).unwrap();
                 }
-                ObexAction::SdpSearch {
+                L2capAction::SdpSearch {
                     handle,
                     pattern,
                     attributes,
@@ -319,13 +319,13 @@ impl Harness {
                         .sdp_search_attributes(handle, pattern, attributes, max_bytes)
                         .unwrap();
                 }
-                ObexAction::SdpContinue { handle } => {
+                L2capAction::SdpContinue { handle } => {
                     self.pair.b.sdp_continue(handle).unwrap();
                 }
-                ObexAction::SdpDisconnect { handle } => {
+                L2capAction::SdpDisconnect { handle } => {
                     let _ = self.pair.b.sdp_disconnect(handle);
                 }
-                ObexAction::L2capConnect {
+                L2capAction::Connect {
                     handle,
                     psm,
                     params,
@@ -339,16 +339,16 @@ impl Harness {
                         self.server_connect_retry.push_back((handle, psm, params));
                     }
                 }
-                ObexAction::L2capAccept { cid, params } => {
+                L2capAction::Accept { cid, params } => {
                     self.pair.b.l2cap_accept_with_params(cid, params).unwrap();
                 }
-                ObexAction::L2capReject { cid, result } => {
+                L2capAction::Reject { cid, result } => {
                     self.pair.b.l2cap_reject(cid, result).unwrap();
                 }
-                ObexAction::L2capSend { cid, data } => {
+                L2capAction::Send { cid, data } => {
                     self.server_pending.push_back((cid, data.to_vec()));
                 }
-                ObexAction::L2capDisconnect { cid } => {
+                L2capAction::Disconnect { cid } => {
                     let _ = self.pair.b.l2cap_disconnect(cid);
                 }
             }

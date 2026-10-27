@@ -1,9 +1,8 @@
 //! Public OBEX session configuration, actions, events, and inputs.
 
 use bt_classic_core::{
-    AttributeList, AttributeRange, BdAddr, ChannelDirection, ChannelId, ConnHandle,
-    ConnectionResult, DefaultStack, Error as CoreError, Event, Instant, L2capChannelParams,
-    PendingActions, PsmPolicy, SecurityRequirements, SecurityState, Status, Uuid, sdp::SdpError,
+    AttributeList, BdAddr, ChannelDirection, ChannelId, ConnHandle, Event, L2capChannelParams,
+    PsmPolicy, SecurityRequirements, SecurityState, Status, Uuid, sdp::SdpError,
 };
 
 use crate::error::Error;
@@ -139,114 +138,6 @@ pub struct ObexResponse {
     pub code: ResponseCode,
     /// The response headers.
     pub headers: ObexHeaders,
-}
-
-/// An application action that must be applied to the core.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ObexAction<'a> {
-    /// Open an SDP channel to the peer.
-    SdpConnect {
-        /// ACL connection handle.
-        handle: ConnHandle,
-    },
-    /// Issue a combined service search and attribute request.
-    SdpSearch {
-        /// ACL connection handle.
-        handle: ConnHandle,
-        /// Service search pattern.
-        pattern: &'a [Uuid],
-        /// Attribute ranges to request.
-        attributes: &'a [AttributeRange],
-        /// Maximum response size.
-        max_bytes: u16,
-    },
-    /// Continue an SDP transaction after a partial response.
-    SdpContinue {
-        /// ACL connection handle.
-        handle: ConnHandle,
-    },
-    /// Close the SDP channel.
-    SdpDisconnect {
-        /// ACL connection handle.
-        handle: ConnHandle,
-    },
-    /// Open the OBEX L2CAP channel.
-    L2capConnect {
-        /// ACL connection handle.
-        handle: ConnHandle,
-        /// Destination PSM.
-        psm: u16,
-        /// Channel parameters.
-        params: L2capChannelParams,
-    },
-    /// Accept an inbound L2CAP channel.
-    L2capAccept {
-        /// Local channel identifier.
-        cid: ChannelId,
-        /// Channel parameters.
-        params: L2capChannelParams,
-    },
-    /// Reject an inbound L2CAP channel.
-    L2capReject {
-        /// Local channel identifier.
-        cid: ChannelId,
-        /// Rejection result.
-        result: ConnectionResult,
-    },
-    /// Send one complete L2CAP SDU.
-    L2capSend {
-        /// Local channel identifier.
-        cid: ChannelId,
-        /// SDU bytes.
-        data: &'a [u8],
-    },
-    /// Close the L2CAP channel.
-    L2capDisconnect {
-        /// Local channel identifier.
-        cid: ChannelId,
-    },
-}
-
-impl<'a> ObexAction<'a> {
-    /// Applies this action to the core stack.
-    ///
-    /// Operations that return `WouldBlock` are queued in `pending` and must be
-    /// retried with [`PendingActions::retry`] on a later service pass.
-    pub fn apply(
-        self,
-        stack: &mut DefaultStack,
-        now: Instant,
-        pending: &mut PendingActions,
-    ) -> Result<(), CoreError> {
-        match self {
-            Self::SdpConnect { handle } => pending.sdp.connect(stack, now, handle),
-            Self::SdpSearch {
-                handle,
-                pattern,
-                attributes,
-                max_bytes,
-            } => stack.sdp_search_attributes(handle, pattern, attributes, max_bytes),
-            Self::SdpContinue { handle } => stack.sdp_continue(handle),
-            Self::SdpDisconnect { handle } => pending.sdp.disconnect(stack, handle),
-            Self::L2capConnect {
-                handle,
-                psm,
-                params,
-            } => pending.l2cap.connect(stack, now, handle, psm, params),
-            Self::L2capAccept { cid, params } => {
-                match stack.l2cap_accept_with_params(cid, params) {
-                    Ok(()) | Err(CoreError::NotFound) => Ok(()),
-                    Err(error) => Err(error),
-                }
-            }
-            Self::L2capReject { cid, result } => match stack.l2cap_reject(cid, result) {
-                Ok(()) | Err(CoreError::NotFound) => Ok(()),
-                Err(error) => Err(error),
-            },
-            Self::L2capSend { cid, data } => pending.l2cap.send(stack, cid, data),
-            Self::L2capDisconnect { cid } => pending.l2cap.disconnect(stack, cid),
-        }
-    }
 }
 
 /// An application-visible OBEX event.

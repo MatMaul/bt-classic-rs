@@ -4,7 +4,7 @@
 mod support;
 
 use bt_classic_core::{
-    ConnHandle, Duration, Instant, PsmPolicy, ScoLinkType, ScoParams, SdpConfig,
+    ConnHandle, Duration, Instant, L2capAction, PsmPolicy, ScoLinkType, ScoParams, SdpConfig,
     SecurityRequirements, SecurityState, ServiceRecord, StackConfig, Status, VoiceSetting,
     hci::codes::op, sdp::well_known,
 };
@@ -557,7 +557,9 @@ fn security_is_required_before_discovery() {
 
     assert!(matches!(
         headset.poll_action(),
-        Some(bt_classic_hfp::hsp::HspAction::SdpConnect { .. })
+        Some(bt_classic_hfp::hsp::HspAction::L2cap(
+            L2capAction::SdpConnect { .. }
+        ))
     ));
 }
 

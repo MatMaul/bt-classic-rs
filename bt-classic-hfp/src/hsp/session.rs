@@ -1,8 +1,8 @@
 //! The role-neutral HSP state machine shared by both facades.
 
 use bt_classic_core::{
-    BdAddr, ChannelDirection, ConnHandle, Duration, Instant, ScoLinkType, ScoParams, SecurityState,
-    Status, sdp::SDP_PSM,
+    BdAddr, ChannelDirection, ConnHandle, Duration, Instant, L2capAction, ScoLinkType, ScoParams,
+    SecurityState, Status, sdp::SDP_PSM,
 };
 use bt_classic_rfcomm::{MAX_DATA_EVENT, RfcommEvent, RfcommInput, RfcommSession};
 use heapless::Deque;
@@ -403,17 +403,17 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
         }
 
         if let Some(action) = self.discovery.pop_action() {
-            return Some(match action {
-                SdpAction::Connect(handle) => HspAction::SdpConnect { handle },
-                SdpAction::Search(handle) => HspAction::SdpSearch {
+            return Some(HspAction::L2cap(match action {
+                SdpAction::Connect(handle) => L2capAction::SdpConnect { handle },
+                SdpAction::Search(handle) => L2capAction::SdpSearch {
                     handle,
                     pattern: self.discovery.pattern(),
                     attributes: self.discovery.attributes(),
                     max_bytes: self.config.sdp_max_bytes,
                 },
-                SdpAction::Continue(handle) => HspAction::SdpContinue { handle },
-                SdpAction::Disconnect(handle) => HspAction::SdpDisconnect { handle },
-            });
+                SdpAction::Continue(handle) => L2capAction::SdpContinue { handle },
+                SdpAction::Disconnect(handle) => L2capAction::SdpDisconnect { handle },
+            }));
         }
 
         if self.audio_due() && !self.tx_pcm.is_empty() {
@@ -424,7 +424,7 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
         }
 
         if let Some(action) = self.rfcomm.poll_action() {
-            return Some(HspAction::Rfcomm(action));
+            return Some(HspAction::L2cap(action));
         }
 
         None

@@ -1,13 +1,15 @@
 //! A2DP action application, event mapping, and shared test configuration.
 
-use bt_classic_a2dp::{A2dpAction, A2dpInput, SinkConfig};
-use bt_classic_core::{AttributeList, DefaultStack, ErtmParams, Instant, L2capModeMask, PsmPolicy};
+use bt_classic_a2dp::{A2dpInput, SinkConfig};
+use bt_classic_core::{
+    AttributeList, DefaultStack, ErtmParams, Instant, L2capAction, L2capModeMask, PsmPolicy,
+};
 use bt_classic_sbc::{
     AllocationMethod, BitpoolPolicy, Blocks, Capabilities, ChannelMode, Config as SbcConfig,
     Preferences, SamplingFrequency, Subbands,
 };
 
-use crate::support::{pending::PendingL2cap, record::CoreRecord};
+use crate::support::{l2cap, pending::PendingL2cap, record::CoreRecord};
 
 /// The AVDTP PSM every A2DP harness registers.
 pub const PSM: u16 = 0x0019;
@@ -52,44 +54,10 @@ pub fn narrow_sink_config() -> SinkConfig {
 pub fn apply_action(
     stack: &mut DefaultStack,
     now: Instant,
-    action: A2dpAction<'_>,
+    action: L2capAction<'_>,
     pending: &mut PendingL2cap,
 ) -> Result<(), String> {
-    match action {
-        A2dpAction::SdpConnect { handle } => {
-            let _ = stack.sdp_connect(now, handle);
-        }
-        A2dpAction::SdpSearch {
-            handle,
-            pattern,
-            attributes,
-            max_bytes,
-        } => {
-            let _ = stack.sdp_search_attributes(handle, pattern, attributes, max_bytes);
-        }
-        A2dpAction::SdpContinue { handle } => {
-            let _ = stack.sdp_continue(handle);
-        }
-        A2dpAction::SdpDisconnect { handle } => {
-            let _ = stack.sdp_disconnect(handle);
-        }
-        A2dpAction::L2capConnect {
-            handle,
-            psm,
-            params,
-        } => pending.connect(stack, now, handle, psm, params)?,
-        A2dpAction::L2capAccept { cid, params } => {
-            stack
-                .l2cap_accept_with_params(cid, params)
-                .map_err(|error| format!("inbound L2CAP accept failed: {error:?}"))?;
-        }
-        A2dpAction::L2capReject { cid, result } => {
-            let _ = stack.l2cap_reject(cid, result);
-        }
-        A2dpAction::L2capSend { cid, data } => pending.send(stack, cid, data)?,
-        A2dpAction::L2capDisconnect { cid } => pending.disconnect(stack, cid)?,
-    }
-    Ok(())
+    l2cap::apply_action(stack, now, action, pending)
 }
 
 /// Maps an owned core event to the A2DP facade input.

@@ -1,35 +1,18 @@
 //! Raw AVDTP action application and event mapping.
 
-use bt_classic_a2dp::avdtp::{Action, Input};
-use bt_classic_core::{DefaultStack, Instant};
+use bt_classic_a2dp::avdtp::Input;
+use bt_classic_core::{DefaultStack, Instant, L2capAction};
 
-use crate::support::{pending::PendingL2cap, record::CoreRecord};
+use crate::support::{l2cap, pending::PendingL2cap, record::CoreRecord};
 
 /// Applies one raw AVDTP action to the core stack.
 pub fn apply_action(
     stack: &mut DefaultStack,
     now: Instant,
-    action: Action<'_>,
+    action: L2capAction<'_>,
     pending: &mut PendingL2cap,
 ) -> Result<(), String> {
-    match action {
-        Action::L2capConnect {
-            handle,
-            psm,
-            params,
-        } => pending.connect(stack, now, handle, psm, params)?,
-        Action::L2capAccept { cid, params } => {
-            stack
-                .l2cap_accept_with_params(cid, params)
-                .map_err(|error| format!("inbound L2CAP accept failed: {error:?}"))?;
-        }
-        Action::L2capReject { cid, result } => {
-            let _ = stack.l2cap_reject(cid, result);
-        }
-        Action::L2capSend { cid, data } => pending.send(stack, cid, data)?,
-        Action::L2capDisconnect { cid } => pending.disconnect(stack, cid)?,
-    }
-    Ok(())
+    l2cap::apply_action(stack, now, action, pending)
 }
 
 /// Maps an owned core event to the raw AVDTP session input.

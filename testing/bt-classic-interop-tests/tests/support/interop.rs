@@ -23,9 +23,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
 use std::time::{Duration as StdDuration, Instant as StdInstant};
 
-use bt_classic_a2dp::{A2dpAction, Error as A2dpError};
+use bt_classic_a2dp::Error as A2dpError;
 use bt_classic_core::{
-    BdAddr, ChannelId, ConnHandle, DefaultStack, Event as CoreEvent, Instant, PbFlag,
+    BdAddr, ChannelId, ConnHandle, DefaultStack, Event as CoreEvent, Instant, L2capAction, PbFlag,
     SecurityManager,
 };
 use bt_classic_tests::support::{a2dp as shared_a2dp, pending::PendingL2cap, record::CoreRecord};
@@ -936,11 +936,7 @@ impl HciLink {
     }
 
     /// Applies one profile action to the stack.
-    pub fn apply(
-        &mut self,
-        now: Instant,
-        action: bt_classic_a2dp::A2dpAction<'_>,
-    ) -> Result<(), String> {
+    pub fn apply(&mut self, now: Instant, action: L2capAction<'_>) -> Result<(), String> {
         shared_a2dp::apply_action(&mut self.stack, now, action, &mut self.pending)
     }
 
@@ -1262,7 +1258,7 @@ pub fn forward_sink(
 /// A profile-neutral view of the two A2DP facades.
 pub trait InteropProfile {
     /// Polls one action.
-    fn poll_action(&mut self) -> Option<A2dpAction<'_>>;
+    fn poll_action(&mut self) -> Option<L2capAction<'_>>;
     /// Reports a deadline.
     fn next_deadline(&self) -> Option<Instant>;
     /// Expires timers.
@@ -1274,7 +1270,7 @@ pub trait InteropProfile {
 }
 
 impl InteropProfile for bt_classic_a2dp::A2dpSource {
-    fn poll_action(&mut self) -> Option<A2dpAction<'_>> {
+    fn poll_action(&mut self) -> Option<L2capAction<'_>> {
         bt_classic_a2dp::A2dpSource::poll_action(self)
     }
 
@@ -1307,7 +1303,7 @@ impl InteropProfile for bt_classic_a2dp::A2dpSource {
 }
 
 impl InteropProfile for bt_classic_a2dp::A2dpSink {
-    fn poll_action(&mut self) -> Option<A2dpAction<'_>> {
+    fn poll_action(&mut self) -> Option<L2capAction<'_>> {
         bt_classic_a2dp::A2dpSink::poll_action(self)
     }
 

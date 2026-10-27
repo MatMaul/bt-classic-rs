@@ -16,9 +16,10 @@
 //!
 //! The application drives the core `Stack` as usual and forwards the relevant
 //! core events through [`RfcommInput`] to one [`RfcommSession`] per ACL
-//! connection. The session returns [`RfcommAction`] values that are applied to
-//! the core (`l2cap_connect`, `l2cap_accept`, `l2cap_reject`, `l2cap_send`,
-//! `l2cap_disconnect`). Actions must be delivered before polling again.
+//! connection. The session returns [`bt_classic_core::L2capAction`] values that
+//! are applied to the core (`l2cap_connect`, `l2cap_accept`, `l2cap_reject`,
+//! `l2cap_send`, `l2cap_disconnect`). Actions must be delivered before polling
+//! again.
 //!
 //! Register PSM [`PSM`] with [`bt_classic_core::PsmPolicy::new`] and
 //! `auto_accept = false` when the application wants the session to decide
@@ -52,6 +53,6 @@ pub use mcc::{Mcc, MccType, Msc, Pn, Rls, Rpn};
 pub use sdp::ServerChannels;
 pub use session::{
     DEFAULT_INITIAL_CREDITS, DEFAULT_L2CAP_MTU, DEFAULT_MAX_FRAME_SIZE, DEFAULT_PSM_POLICY,
-    DefaultRfcommSession, MAX_DATA_EVENT, MAX_FRAME_PAYLOAD, RfcommAction, RfcommConfig,
-    RfcommEvent, RfcommInput, RfcommRole, RfcommSession,
+    DefaultRfcommSession, MAX_DATA_EVENT, MAX_FRAME_PAYLOAD, RfcommConfig, RfcommEvent,
+    RfcommInput, RfcommRole, RfcommSession,
 };

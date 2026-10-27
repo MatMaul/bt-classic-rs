@@ -38,6 +38,7 @@
 //! # Layers
 //!
 //! - [`hci`] — HCI command encoding, event parsing, and ACL header helpers.
+//! - [`action`] — the shared SDP/L2CAP action type and its `apply` helper.
 //! - [`stack`] — the sans-IO state machine, command scheduler, and queues.
 //! - [`gap`] — GAP local configuration, discovery, EIR parsing and
 //!   construction, connection management, and link information.
@@ -58,6 +59,7 @@
 #[cfg(test)]
 extern crate std;
 
+pub mod action;
 pub mod addr;
 pub mod error;
 pub mod event;
@@ -71,6 +73,7 @@ pub mod security;
 pub mod stack;
 pub mod time;
 
+pub use action::L2capAction;
 pub use addr::{
     BdAddr, ClassOfDevice, ConnHandle, IoCapabilities, LinkKey, LinkKeyType, PinCode, Role,
 };

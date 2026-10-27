@@ -1,0 +1,127 @@
+//! Shared profile actions for the core stack.
+//!
+//! Profiles emit one action at a time and rely on the caller to apply it. The
+//! SDP and L2CAP operations are identical across profiles, so they live here
+//! instead of being repeated in every profile crate. Profile-specific actions
+//! (such as SCO setup) wrap [`L2capAction`] or add their own variants.
+//!
+//! Operations that return [`Error::WouldBlock`] are queued in
+//! [`PendingActions`] and must be retried with [`PendingActions::retry`] on a
+//! later service pass.
+
+use crate::{
+    AttributeRange, ChannelId, ConnHandle, ConnectionResult, DefaultStack, Error, Instant,
+    L2capChannelParams, PendingActions, Uuid,
+};
+
+/// An SDP or L2CAP operation an application applies to a [`DefaultStack`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum L2capAction<'a> {
+    /// Open an SDP channel to the peer.
+    SdpConnect {
+        /// ACL connection handle.
+        handle: ConnHandle,
+    },
+    /// Issue a combined service search and attribute request.
+    SdpSearch {
+        /// ACL connection handle.
+        handle: ConnHandle,
+        /// Service search pattern.
+        pattern: &'a [Uuid],
+        /// Attribute ranges to request.
+        attributes: &'a [AttributeRange],
+        /// Maximum response size.
+        max_bytes: u16,
+    },
+    /// Continue an SDP transaction after a partial response.
+    SdpContinue {
+        /// ACL connection handle.
+        handle: ConnHandle,
+    },
+    /// Close the SDP channel.
+    SdpDisconnect {
+        /// ACL connection handle.
+        handle: ConnHandle,
+    },
+    /// Open an outbound L2CAP channel.
+    Connect {
+        /// ACL connection handle.
+        handle: ConnHandle,
+        /// Destination PSM.
+        psm: u16,
+        /// Channel parameters.
+        params: L2capChannelParams,
+    },
+    /// Accept an inbound L2CAP channel.
+    Accept {
+        /// Local channel identifier.
+        cid: ChannelId,
+        /// Channel parameters.
+        params: L2capChannelParams,
+    },
+    /// Reject an inbound L2CAP channel.
+    Reject {
+        /// Local channel identifier.
+        cid: ChannelId,
+        /// Rejection result.
+        result: ConnectionResult,
+    },
+    /// Send one complete L2CAP SDU on a channel.
+    Send {
+        /// Local channel identifier.
+        cid: ChannelId,
+        /// SDU bytes.
+        data: &'a [u8],
+    },
+    /// Close an L2CAP channel.
+    Disconnect {
+        /// Local channel identifier.
+        cid: ChannelId,
+    },
+}
+
+impl L2capAction<'_> {
+    /// Applies this action to the core stack.
+    ///
+    /// Operations that return [`Error::WouldBlock`] are queued in `pending` and
+    /// must be retried with [`PendingActions::retry`] on a later service pass.
+    ///
+    /// The connect, disconnect, accept, reject, and send variants treat
+    /// [`Error::NotFound`] as a no-op: a peer may close a channel or link
+    /// before the action reaches the stack. `SdpSearch` and `SdpContinue`
+    /// return the core error because they have no deferred form.
+    pub fn apply(
+        self,
+        stack: &mut DefaultStack,
+        now: Instant,
+        pending: &mut PendingActions,
+    ) -> Result<(), Error> {
+        match self {
+            Self::SdpConnect { handle } => pending.sdp.connect(stack, now, handle),
+            Self::SdpSearch {
+                handle,
+                pattern,
+                attributes,
+                max_bytes,
+            } => stack.sdp_search_attributes(handle, pattern, attributes, max_bytes),
+            Self::SdpContinue { handle } => stack.sdp_continue(handle),
+            Self::SdpDisconnect { handle } => pending.sdp.disconnect(stack, handle),
+            Self::Connect {
+                handle,
+                psm,
+                params,
+            } => pending.l2cap.connect(stack, now, handle, psm, params),
+            Self::Accept { cid, params } => match stack.l2cap_accept_with_params(cid, params) {
+                Ok(()) | Err(Error::NotFound) => Ok(()),
+                Err(error) => Err(error),
+            },
+            Self::Reject { cid, result } => match stack.l2cap_reject(cid, result) {
+                Ok(()) | Err(Error::NotFound) => Ok(()),
+                Err(error) => Err(error),
+            },
+            Self::Send { cid, data } => pending.l2cap.send(stack, cid, data),
+            Self::Disconnect { cid } => pending.l2cap.disconnect(stack, cid),
+        }
+    }
+}

@@ -3,13 +3,11 @@
 //! One [`Session`] owns the AVDTP state for one ACL link. It accepts both
 //! inbound and outbound signaling channels and creates the media transport
 //! channel after a stream is opened. The session never touches the transport:
-//! it emits [`Action`] values and consumes [`Input`] values.
-
-use core::fmt;
+//! it emits [`L2capAction`] values and consumes [`Input`] values.
 
 use bt_classic_core::{
-    ChannelId, ConnHandle, ConnectionResult, Duration, ErtmParams, Instant, L2capChannelParams,
-    L2capMode, PsmPolicy, SecurityRequirements, SecurityState, Status,
+    ChannelId, ConnHandle, ConnectionResult, Duration, ErtmParams, Instant, L2capAction,
+    L2capChannelParams, L2capMode, PsmPolicy, SecurityRequirements, SecurityState, Status,
 };
 use heapless::{Deque, Vec};
 
@@ -127,81 +125,6 @@ pub struct Counters {
     pub rejected_commands: u32,
     /// Application events dropped because the queue was full.
     pub events_dropped: u32,
-}
-
-/// An action the application must apply to the core stack.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Action<'a> {
-    /// Open an outbound L2CAP channel.
-    L2capConnect {
-        /// ACL connection handle.
-        handle: ConnHandle,
-        /// Destination PSM.
-        psm: u16,
-        /// Channel parameters.
-        params: L2capChannelParams,
-    },
-    /// Accept an inbound L2CAP channel.
-    L2capAccept {
-        /// Local channel identifier.
-        cid: ChannelId,
-        /// Channel parameters.
-        params: L2capChannelParams,
-    },
-    /// Reject an inbound L2CAP channel.
-    L2capReject {
-        /// Local channel identifier.
-        cid: ChannelId,
-        /// Rejection result.
-        result: ConnectionResult,
-    },
-    /// Send one complete L2CAP SDU on a channel.
-    L2capSend {
-        /// Local channel identifier.
-        cid: ChannelId,
-        /// SDU bytes.
-        data: &'a [u8],
-    },
-    /// Close an L2CAP channel.
-    L2capDisconnect {
-        /// Local channel identifier.
-        cid: ChannelId,
-    },
-}
-
-impl fmt::Debug for Action<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::L2capConnect {
-                handle,
-                psm,
-                params,
-            } => f
-                .debug_struct("L2capConnect")
-                .field("handle", handle)
-                .field("psm", psm)
-                .field("params", params)
-                .finish(),
-            Self::L2capAccept { cid, params } => f
-                .debug_struct("L2capAccept")
-                .field("cid", cid)
-                .field("params", params)
-                .finish(),
-            Self::L2capReject { cid, result } => f
-                .debug_struct("L2capReject")
-                .field("cid", cid)
-                .field("result", result)
-                .finish(),
-            Self::L2capSend { cid, data } => f
-                .debug_struct("L2capSend")
-                .field("cid", cid)
-                .field("len", &data.len())
-                .finish(),
-            Self::L2capDisconnect { cid } => {
-                f.debug_struct("L2capDisconnect").field("cid", cid).finish()
-            }
-        }
-    }
 }
 
 /// Application-visible AVDTP events.
@@ -596,7 +519,7 @@ enum ActionMeta {
 /// channel request on the link is accepted as the signaling channel; a later
 /// request while a stream is Open is accepted as its media transport channel.
 /// Outbound channels are associated with the role recorded when the
-/// corresponding [`Action::L2capConnect`] was emitted. A channel that opens
+/// corresponding [`L2capAction::Connect`] was emitted. A channel that opens
 /// without an expected role is disconnected, and the first SDU on a media
 /// channel must carry RTP version 2. This rejects a signaling packet delivered
 /// on the wrong channel while keeping the AVDTP layer codec-agnostic.
@@ -799,7 +722,7 @@ impl Session {
     }
 
     /// Returns the next queued action.
-    pub fn poll_action(&mut self) -> Option<Action<'_>> {
+    pub fn poll_action(&mut self) -> Option<L2capAction<'_>> {
         let action = self.actions.pop_front()?;
         if matches!(action, ActionMeta::Send { .. }) {
             self.pending_sends = self.pending_sends.saturating_sub(1);
@@ -809,18 +732,18 @@ impl Session {
                 handle,
                 psm,
                 params,
-            } => Action::L2capConnect {
+            } => L2capAction::Connect {
                 handle,
                 psm,
                 params,
             },
-            ActionMeta::Accept { cid, params } => Action::L2capAccept { cid, params },
-            ActionMeta::Reject { cid, result } => Action::L2capReject { cid, result },
-            ActionMeta::Send { cid, offset, len } => Action::L2capSend {
+            ActionMeta::Accept { cid, params } => L2capAction::Accept { cid, params },
+            ActionMeta::Reject { cid, result } => L2capAction::Reject { cid, result },
+            ActionMeta::Send { cid, offset, len } => L2capAction::Send {
                 cid,
                 data: &self.action_data[offset..offset + len],
             },
-            ActionMeta::Disconnect { cid } => Action::L2capDisconnect { cid },
+            ActionMeta::Disconnect { cid } => L2capAction::Disconnect { cid },
         })
     }
 

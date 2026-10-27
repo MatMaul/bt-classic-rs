@@ -15,8 +15,9 @@
 //!
 //! The application drives the core `Stack` as usual and forwards the relevant
 //! core events through [`AvrcpInput`] to one facade per ACL connection. The
-//! facade returns [`AvrcpAction`] values that are applied to the core: SDP and
-//! L2CAP operations. Actions must be delivered before polling again.
+//! facade returns [`bt_classic_core::L2capAction`] values that are applied to
+//! the core: SDP and L2CAP operations. Actions must be delivered before polling
+//! again.
 //!
 //! A controller discovers the target's SDP record, opens the control channel,
 //! and optionally opens the browsing channel. A target accepts inbound control
@@ -58,8 +59,8 @@ pub use error::Error;
 /// Alias for [`Error`] using the implementation-plan name.
 pub type AvrcpError = Error;
 pub use profile::{
-    AvrcpAction, AvrcpConfig, AvrcpEvent, AvrcpInput, AvrcpRole, AvrcpState, CoverArtConfig,
-    CoverArtKind, DEFAULT_SDP_MAX_BYTES, DEFAULT_TRANSACTION_TIMEOUT, MAX_EVENTS, MAX_METADATA,
+    AvrcpConfig, AvrcpEvent, AvrcpInput, AvrcpRole, AvrcpState, CoverArtConfig, CoverArtKind,
+    DEFAULT_SDP_MAX_BYTES, DEFAULT_TRANSACTION_TIMEOUT, MAX_EVENTS, MAX_METADATA,
     MAX_METADATA_BLOCKS, MetadataConfig, PassthroughOperation, TargetConfig,
 };
 pub use target::{AvrcpTarget, DefaultAvrcpTarget};

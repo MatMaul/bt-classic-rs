@@ -4,9 +4,9 @@ use bt_classic_core::{DefaultStack, Instant};
 use bt_classic_hfp::{HfpInput, hfp::HfpAction};
 
 use crate::support::{
+    l2cap,
     pending::{PendingL2cap, PendingSco},
     record::CoreRecord,
-    rfcomm,
 };
 
 /// Applies one HFP facade action to the core stack.
@@ -18,24 +18,7 @@ pub fn apply_action(
     pending_sco: &mut PendingSco,
 ) -> Result<(), String> {
     match action {
-        HfpAction::Rfcomm(action) => rfcomm::apply_action(stack, now, action, pending_l2cap)?,
-        HfpAction::SdpConnect { handle } => {
-            let _ = stack.sdp_connect(now, handle);
-        }
-        HfpAction::SdpSearch {
-            handle,
-            pattern,
-            attributes,
-            max_bytes,
-        } => {
-            let _ = stack.sdp_search_attributes(handle, pattern, attributes, max_bytes);
-        }
-        HfpAction::SdpContinue { handle } => {
-            let _ = stack.sdp_continue(handle);
-        }
-        HfpAction::SdpDisconnect { handle } => {
-            let _ = stack.sdp_disconnect(handle);
-        }
+        HfpAction::L2cap(action) => l2cap::apply_action(stack, now, action, pending_l2cap)?,
         HfpAction::SetupSco { handle, params } => {
             stack
                 .setup_sco(now, handle, params)

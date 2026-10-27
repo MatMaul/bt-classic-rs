@@ -16,5 +16,5 @@ pub use signal::{
     ProtocolError, SepInfo, SignalId, SignalPacket,
 };
 pub use state::{
-    Action, Counters, Event, Input, MAX_ACTIONS, MAX_EVENTS, Session, SessionConfig, StreamInfo,
+    Counters, Event, Input, MAX_ACTIONS, MAX_EVENTS, Session, SessionConfig, StreamInfo,
 };

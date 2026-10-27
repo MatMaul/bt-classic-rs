@@ -11,16 +11,16 @@ use heapless::{Deque, Vec};
 
 use bt_classic_core::{
     BdAddr, ChannelDirection, ChannelId, ConnHandle, ConnectionResult, DefaultStack,
-    Error as CoreError, Instant, L2capChannelParams, SecurityRequirements, SecurityState, Status,
-    sdp::SDP_PSM,
+    Error as CoreError, Instant, L2capAction, L2capChannelParams, SecurityRequirements,
+    SecurityState, Status, sdp::SDP_PSM,
 };
 
 use crate::error::Error;
 use crate::header::{self, Bytes, PacketWriter};
 use crate::packet::{self, ConnectParams, Message, RequestOpcode, ResponseCode, VERSION};
 use crate::profile::{
-    MAX_IMAGE_HANDLE, MAX_NAME, MAX_OBJECT_TYPE, ObexAction, ObexConfig, ObexEvent, ObexHeaders,
-    ObexInput, ObexOperation, ObexRequest, ObexResponse, ObexRole, ObexState,
+    MAX_IMAGE_HANDLE, MAX_NAME, MAX_OBJECT_TYPE, ObexConfig, ObexEvent, ObexHeaders, ObexInput,
+    ObexOperation, ObexRequest, ObexResponse, ObexRole, ObexState,
 };
 use crate::sdp::{self as bip_sdp, Discovery, SdpAction, discovery};
 
@@ -709,43 +709,39 @@ impl<
     // ---- Polling ------------------------------------------------------
 
     /// Returns the next action to apply to the core.
-    pub fn poll_action(&mut self) -> Option<ObexAction<'_>> {
+    pub fn poll_action(&mut self) -> Option<L2capAction<'_>> {
         self.current_out = None;
 
         if let Some(action) = self.actions.pop_front() {
             return Some(match action {
-                QueuedAction::SdpConnect(handle) => ObexAction::SdpConnect { handle },
-                QueuedAction::SdpSearch(handle) => ObexAction::SdpSearch {
+                QueuedAction::SdpConnect(handle) => L2capAction::SdpConnect { handle },
+                QueuedAction::SdpSearch(handle) => L2capAction::SdpSearch {
                     handle,
                     pattern: self.discovery.pattern(),
                     attributes: self.discovery.attributes(),
                     max_bytes: self.config.sdp_max_bytes,
                 },
-                QueuedAction::SdpContinue(handle) => ObexAction::SdpContinue { handle },
-                QueuedAction::SdpDisconnect(handle) => ObexAction::SdpDisconnect { handle },
+                QueuedAction::SdpContinue(handle) => L2capAction::SdpContinue { handle },
+                QueuedAction::SdpDisconnect(handle) => L2capAction::SdpDisconnect { handle },
                 QueuedAction::L2capConnect {
                     handle,
                     psm,
                     params,
-                } => ObexAction::L2capConnect {
+                } => L2capAction::Connect {
                     handle,
                     psm,
                     params,
                 },
-                QueuedAction::L2capAccept { cid, params } => {
-                    ObexAction::L2capAccept { cid, params }
-                }
-                QueuedAction::L2capReject { cid, result } => {
-                    ObexAction::L2capReject { cid, result }
-                }
-                QueuedAction::L2capDisconnect(cid) => ObexAction::L2capDisconnect { cid },
+                QueuedAction::L2capAccept { cid, params } => L2capAction::Accept { cid, params },
+                QueuedAction::L2capReject { cid, result } => L2capAction::Reject { cid, result },
+                QueuedAction::L2capDisconnect(cid) => L2capAction::Disconnect { cid },
             });
         }
 
         if let Some(message) = self.out.pop_front() {
             self.current_out = Some(message);
             let message = self.current_out.as_ref()?;
-            return Some(ObexAction::L2capSend {
+            return Some(L2capAction::Send {
                 cid: message.cid,
                 data: message.as_slice(),
             });
@@ -754,7 +750,7 @@ impl<
         if self.disconnect_after_output {
             self.disconnect_after_output = false;
             if let Some(cid) = self.cid {
-                return Some(ObexAction::L2capDisconnect { cid });
+                return Some(L2capAction::Disconnect { cid });
             }
         }
 

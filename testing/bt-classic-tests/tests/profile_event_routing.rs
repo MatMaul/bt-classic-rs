@@ -6,12 +6,18 @@
 
 mod support;
 
-use bt_classic_a2dp::{A2dpAction, A2dpInput, A2dpSource, AVDTP_PSM, SourceConfig};
-use bt_classic_avrcp::{AvrcpAction, AvrcpConfig, AvrcpController, AvrcpInput, CONTROL_PSM};
+use bt_classic_a2dp::{A2dpInput, A2dpSource, AVDTP_PSM, SourceConfig};
+use bt_classic_avrcp::{AvrcpConfig, AvrcpController, AvrcpInput, BROWSING_PSM, CONTROL_PSM};
 use bt_classic_core::{
-    ChannelDirection, ChannelId, ConnHandle, ConnectionResult, Event, Instant, L2capChannelParams,
-    PendingActions,
+    ChannelDirection, ChannelId, ConnHandle, ConnectionResult, Event, Instant, L2capAction,
+    L2capChannelParams, PendingActions,
 };
+use bt_classic_hfp::{
+    DefaultHfpHandsFree, DefaultHspHeadset, HfpConfig, HfpFacade, HfpInput, HspConfig, HspFacade,
+    HspInput,
+};
+use bt_classic_obex::{DefaultObexSession, ObexConfig, ObexInput, ObexRole};
+use bt_classic_rfcomm::{DefaultRfcommSession, RfcommConfig, RfcommInput};
 use support::{fake_controller::FakeController, stack::initialized};
 
 const MTU: u16 = 672;
@@ -89,7 +95,7 @@ fn a2dp_ignores_an_avrcp_channel_request() {
     feed_avrcp(&mut controller, now, &event);
     assert!(matches!(
         controller.poll_action(),
-        Some(AvrcpAction::L2capReject { cid: rejected, .. }) if rejected == cid
+        Some(L2capAction::Reject { cid: rejected, .. }) if rejected == cid
     ));
 }
 
@@ -152,7 +158,7 @@ fn avrcp_ignores_avdtp_channel_events() {
     feed_a2dp(&mut source, now, &request);
     assert!(matches!(
         source.poll_action(),
-        Some(A2dpAction::L2capAccept { cid: accepted, .. }) if accepted == cid
+        Some(L2capAction::Accept { cid: accepted, .. }) if accepted == cid
     ));
 }
 
@@ -165,7 +171,7 @@ fn accept_and_reject_are_no_ops_after_the_channel_closed() {
     let mut pending = PendingActions::default();
 
     assert!(
-        A2dpAction::L2capReject {
+        L2capAction::Reject {
             cid,
             result: ConnectionResult::NoResourcesAvailable,
         }
@@ -173,15 +179,51 @@ fn accept_and_reject_are_no_ops_after_the_channel_closed() {
         .is_ok()
     );
     assert!(
-        A2dpAction::L2capAccept {
+        L2capAction::Accept {
             cid,
             params: L2capChannelParams::basic(MTU),
         }
         .apply(&mut stack, now, &mut pending)
         .is_ok()
     );
+}
+
+#[test]
+fn shared_actions_treat_missing_links_and_channels_as_no_ops() {
+    let now = Instant::from_micros(0);
+    let fake = FakeController::default();
+    let mut stack = initialized(&fake, now);
+    let handle = ConnHandle::new(0x00ab).unwrap();
+    let cid = ChannelId::new(0x00ff).unwrap();
+    let mut pending = PendingActions::default();
+    let params = L2capChannelParams::basic(MTU);
+
     assert!(
-        AvrcpAction::L2capReject {
+        L2capAction::SdpConnect { handle }
+            .apply(&mut stack, now, &mut pending)
+            .is_ok()
+    );
+    assert!(
+        L2capAction::SdpDisconnect { handle }
+            .apply(&mut stack, now, &mut pending)
+            .is_ok()
+    );
+    assert!(
+        L2capAction::Connect {
+            handle,
+            psm: 0x0019,
+            params,
+        }
+        .apply(&mut stack, now, &mut pending)
+        .is_ok()
+    );
+    assert!(
+        L2capAction::Accept { cid, params }
+            .apply(&mut stack, now, &mut pending)
+            .is_ok()
+    );
+    assert!(
+        L2capAction::Reject {
             cid,
             result: ConnectionResult::NoResourcesAvailable,
         }
@@ -189,11 +231,172 @@ fn accept_and_reject_are_no_ops_after_the_channel_closed() {
         .is_ok()
     );
     assert!(
-        AvrcpAction::L2capAccept {
-            cid,
-            params: L2capChannelParams::basic(MTU),
-        }
-        .apply(&mut stack, now, &mut pending)
-        .is_ok()
+        L2capAction::Send { cid, data: &[0x01] }
+            .apply(&mut stack, now, &mut pending)
+            .is_ok()
     );
+    assert!(
+        L2capAction::Disconnect { cid }
+            .apply(&mut stack, now, &mut pending)
+            .is_ok()
+    );
+
+    // Search and continue have no deferred form and report the missing link.
+    assert!(matches!(
+        L2capAction::SdpSearch {
+            handle,
+            pattern: &[bt_classic_core::Uuid::Uuid16(0x1101)],
+            attributes: &[bt_classic_core::AttributeRange::single(0x0000)],
+            max_bytes: MTU,
+        }
+        .apply(&mut stack, now, &mut pending),
+        Err(bt_classic_core::Error::NotFound)
+    ));
+    assert!(matches!(
+        L2capAction::SdpContinue { handle }.apply(&mut stack, now, &mut pending),
+        Err(bt_classic_core::Error::NotFound)
+    ));
+    assert!(pending.is_empty());
+}
+
+/// One profile facade, normalised so the routing matrix can drive all of them.
+enum Facade {
+    A2dp(Box<A2dpSource>),
+    Avrcp(Box<AvrcpController>),
+    Obex(Box<DefaultObexSession>),
+    Rfcomm(Box<DefaultRfcommSession>),
+    Hfp(Box<DefaultHfpHandsFree>),
+    Hsp(Box<DefaultHspHeadset>),
+}
+
+impl Facade {
+    fn all() -> [Self; 6] {
+        [
+            Self::A2dp(Box::new(source())),
+            Self::Avrcp(Box::new(controller())),
+            Self::Obex(Box::new(
+                DefaultObexSession::new(ObexRole::Client, ObexConfig::default())
+                    .expect("OBEX client configuration"),
+            )),
+            Self::Rfcomm(Box::new(
+                DefaultRfcommSession::new(RfcommConfig::default()).expect("RFCOMM configuration"),
+            )),
+            Self::Hfp(Box::new(
+                DefaultHfpHandsFree::new(HfpConfig::default()).expect("HFP configuration"),
+            )),
+            Self::Hsp(Box::new(
+                DefaultHspHeadset::new(HspConfig::default()).expect("HSP configuration"),
+            )),
+        ]
+    }
+
+    /// Returns whether this facade registered `psm` (or handles it through a
+    /// composed layer such as RFCOMM).
+    fn owns(&self, psm: u16) -> bool {
+        match self {
+            Self::A2dp(_) => psm == AVDTP_PSM,
+            Self::Avrcp(_) => psm == CONTROL_PSM || psm == BROWSING_PSM,
+            Self::Obex(_) => psm == bt_classic_obex::PSM,
+            Self::Rfcomm(_) | Self::Hfp(_) | Self::Hsp(_) => psm == bt_classic_rfcomm::PSM,
+        }
+    }
+
+    /// Feeds one core event and returns whether the facade emitted an action.
+    fn feed(&mut self, now: Instant, event: &Event<'_>) -> bool {
+        match self {
+            Self::A2dp(profile) => {
+                if let Some(input) = A2dpInput::from_event(event) {
+                    profile
+                        .handle_core_event(now, input)
+                        .expect("A2DP must accept the event");
+                }
+                profile.poll_action().is_some()
+            }
+            Self::Avrcp(profile) => {
+                if let Some(input) = AvrcpInput::from_event(event) {
+                    profile
+                        .handle_core_event(now, input)
+                        .expect("AVRCP must accept the event");
+                }
+                profile.poll_action().is_some()
+            }
+            Self::Obex(profile) => {
+                if let Some(input) = ObexInput::from_event(event) {
+                    profile
+                        .handle_core_event(now, input)
+                        .expect("OBEX must accept the event");
+                }
+                profile.poll_action().is_some()
+            }
+            Self::Rfcomm(profile) => {
+                if let Some(input) = RfcommInput::from_event(event) {
+                    profile
+                        .handle_core_event(now, input)
+                        .expect("RFCOMM must accept the event");
+                }
+                profile.poll_action().is_some()
+            }
+            Self::Hfp(profile) => {
+                if let Some(input) = HfpInput::from_event(event) {
+                    profile
+                        .handle_core_event(now, input)
+                        .expect("HFP must accept the event");
+                }
+                profile.poll_action().is_some()
+            }
+            Self::Hsp(profile) => {
+                if let Some(input) = HspInput::from_event(event) {
+                    profile
+                        .handle_core_event(now, input)
+                        .expect("HSP must accept the event");
+                }
+                profile.poll_action().is_some()
+            }
+        }
+    }
+}
+
+#[test]
+fn every_facade_ignores_channels_it_does_not_own() {
+    let now = Instant::from_micros(0);
+    let handle = handle();
+    let cid = ChannelId::new(0x0060).unwrap();
+    let psms = [
+        AVDTP_PSM,
+        CONTROL_PSM,
+        BROWSING_PSM,
+        bt_classic_obex::PSM,
+        bt_classic_rfcomm::PSM,
+    ];
+
+    for psm in psms {
+        let events = [
+            Event::L2capChannelRequest { handle, cid, psm },
+            Event::L2capChannelOpened {
+                handle,
+                cid,
+                psm,
+                mtu: MTU,
+                direction: ChannelDirection::Outbound,
+            },
+            Event::L2capData {
+                handle,
+                cid,
+                data: &[0x01, 0x02, 0x03],
+            },
+        ];
+
+        for event in events {
+            let mut facades = Facade::all();
+            for (index, facade) in facades.iter_mut().enumerate() {
+                let emitted = facade.feed(now, &event);
+                if !facade.owns(psm) {
+                    assert!(
+                        !emitted,
+                        "facade {index} must ignore a foreign PSM {psm:#06x}",
+                    );
+                }
+            }
+        }
+    }
 }

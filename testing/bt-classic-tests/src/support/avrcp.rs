@@ -1,52 +1,18 @@
 //! AVRCP action application and event mapping.
 
-use bt_classic_avrcp::{AvrcpAction, AvrcpInput};
-use bt_classic_core::{AttributeList, DefaultStack, Instant};
+use bt_classic_avrcp::AvrcpInput;
+use bt_classic_core::{AttributeList, DefaultStack, Instant, L2capAction};
 
-use crate::support::{pending::PendingL2cap, record::CoreRecord};
+use crate::support::{l2cap, pending::PendingL2cap, record::CoreRecord};
 
 /// Applies one AVRCP facade action to the core stack.
 pub fn apply_action(
     stack: &mut DefaultStack,
     now: Instant,
-    action: AvrcpAction<'_>,
+    action: L2capAction<'_>,
     pending: &mut PendingL2cap,
 ) -> Result<(), String> {
-    match action {
-        AvrcpAction::SdpConnect { handle } => {
-            let _ = stack.sdp_connect(now, handle);
-        }
-        AvrcpAction::SdpSearch {
-            handle,
-            pattern,
-            attributes,
-            max_bytes,
-        } => {
-            let _ = stack.sdp_search_attributes(handle, pattern, attributes, max_bytes);
-        }
-        AvrcpAction::SdpContinue { handle } => {
-            let _ = stack.sdp_continue(handle);
-        }
-        AvrcpAction::SdpDisconnect { handle } => {
-            let _ = stack.sdp_disconnect(handle);
-        }
-        AvrcpAction::L2capConnect {
-            handle,
-            psm,
-            params,
-        } => pending.connect(stack, now, handle, psm, params)?,
-        AvrcpAction::L2capAccept { cid, params } => {
-            stack
-                .l2cap_accept_with_params(cid, params)
-                .map_err(|error| format!("inbound L2CAP accept failed: {error:?}"))?;
-        }
-        AvrcpAction::L2capReject { cid, result } => {
-            let _ = stack.l2cap_reject(cid, result);
-        }
-        AvrcpAction::L2capSend { cid, data } => pending.send(stack, cid, data)?,
-        AvrcpAction::L2capDisconnect { cid } => pending.disconnect(stack, cid)?,
-    }
-    Ok(())
+    l2cap::apply_action(stack, now, action, pending)
 }
 
 /// Maps an owned core event to the AVRCP facade input.
