@@ -1,8 +1,9 @@
 mod support;
 
 use bt_classic_core::{
-    BdAddr, ClassOfDevice, ConnHandle, DefaultStack, Duration, Eir, Event, InquiryAccessCode,
-    InquiryParams, Instant, Role, ScanEnable, StackConfig, Status, hci::codes::op,
+    BdAddr, ClassOfDevice, ConnHandle, DefaultStack, Duration, Eir, Error, Event,
+    InquiryAccessCode, InquiryParams, Instant, Role, ScanEnable, StackConfig, Status,
+    hci::codes::op,
 };
 use support::{
     fake_controller::FakeController,
@@ -182,6 +183,94 @@ fn outbound_connection_discovers_link_information_and_disconnects() {
     assert_eq!(stack.connections().count(), 0);
     assert!(stack.connection(handle).is_none());
     assert!(stack.poll_event().is_none());
+}
+
+#[test]
+fn failed_disconnect_keeps_the_link_unless_the_controller_lost_it() {
+    // A `Disconnect` can fail for two very different reasons. `Unknown
+    // Connection Identifier` means the link is already gone (the controller
+    // dropped it without a `Disconnection Complete`), so the host must
+    // resynchronize. Any other status means the link still exists: Intel
+    // controllers answer a teardown race with `Invalid HCI Command Parameters`
+    // and then reject `Create Connection` for that address with `Connection
+    // Already Exists`, so dropping the link locally would lose the only handle
+    // that can still tear it down.
+    for (status, lost) in [
+        (Status::UNKNOWN_CONNECTION_IDENTIFIER, true),
+        (Status::INVALID_HCI_COMMAND_PARAMETERS, false),
+    ] {
+        let now = Instant::from_micros(0);
+        let controller = FakeController::default();
+        let mut stack = initialized(&controller, now);
+        let handle = ConnHandle::new(1).unwrap();
+
+        stack.connect(now, PEER).unwrap();
+        let commands = controller.poll_commands(&mut stack);
+        controller.command_status(&mut stack, now, commands[0].opcode, Status::SUCCESS);
+        controller.connection_complete(&mut stack, now, Status::SUCCESS, handle, PEER, 0x01, false);
+        assert!(matches!(
+            stack.poll_event(),
+            Some(Event::Connected { handle: h, .. }) if h == handle
+        ));
+        complete_link_info(&mut stack, &controller, now, handle);
+
+        stack
+            .disconnect(handle, Status::CONNECTION_TERMINATED_BY_LOCAL_HOST)
+            .unwrap();
+        let commands = controller.poll_commands(&mut stack);
+        assert_eq!(commands.len(), 1);
+        assert_eq!(commands[0].opcode, op::DISCONNECT);
+        controller.command_status(&mut stack, now, op::DISCONNECT, status);
+
+        if lost {
+            assert_eq!(
+                stack.poll_event(),
+                Some(Event::Disconnected {
+                    handle,
+                    addr: PEER,
+                    reason: status,
+                })
+            );
+            assert_eq!(stack.connections().count(), 0);
+            assert!(stack.connection(handle).is_none());
+            assert!(stack.poll_event().is_none());
+
+            stack
+                .connect(now, PEER)
+                .expect("the lost link must not block a new page");
+            let commands = controller.poll_commands(&mut stack);
+            assert_eq!(commands.len(), 1);
+            assert_eq!(commands[0].opcode, op::CREATE_CONNECTION);
+        } else {
+            // The link is still up, so there is no disconnect event and the
+            // application may retry the teardown.
+            assert!(stack.poll_event().is_none());
+            assert_eq!(stack.connections().count(), 1);
+            assert!(stack.connection(handle).is_some());
+            stack
+                .disconnect(handle, Status::CONNECTION_TERMINATED_BY_LOCAL_HOST)
+                .expect("a failed disconnect must be retryable");
+            let commands = controller.poll_commands(&mut stack);
+            assert_eq!(commands.len(), 1);
+            assert_eq!(commands[0].opcode, op::DISCONNECT);
+            controller.command_status(&mut stack, now, op::DISCONNECT, Status::SUCCESS);
+            controller.disconnection_complete(
+                &mut stack,
+                now,
+                Status::SUCCESS,
+                handle,
+                Status::CONNECTION_TERMINATED_BY_LOCAL_HOST,
+            );
+            assert_eq!(
+                stack.poll_event(),
+                Some(Event::Disconnected {
+                    handle,
+                    addr: PEER,
+                    reason: Status::CONNECTION_TERMINATED_BY_LOCAL_HOST,
+                })
+            );
+        }
+    }
 }
 
 #[test]
@@ -469,6 +558,102 @@ fn configuration_setters_queue_hci_commands() {
     let commands = controller.poll_commands(&mut stack);
     assert_eq!(commands[0].opcode, op::WRITE_CONNECTION_ACCEPT_TIMEOUT);
     controller.complete_default(&mut stack, now, &commands[0]);
+}
+
+#[test]
+fn link_supervision_timeout_is_applied_to_new_links() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let config = StackConfig {
+        link_supervision_timeout: Some(0x2000),
+        ..StackConfig::default()
+    };
+    let mut stack = initialized_with(&controller, config, now);
+    let handle = ConnHandle::new(0x0123).unwrap();
+
+    stack.connect(now, PEER).unwrap();
+    let commands = controller.poll_commands(&mut stack);
+    controller.command_status(&mut stack, now, commands[0].opcode, Status::SUCCESS);
+    controller.connection_complete(&mut stack, now, Status::SUCCESS, handle, PEER, 0x01, false);
+    assert!(matches!(
+        stack.poll_event(),
+        Some(Event::Connected { handle: h, .. }) if h == handle
+    ));
+
+    let commands = controller.poll_commands(&mut stack);
+    assert_eq!(commands.len(), 1);
+    assert_eq!(commands[0].opcode, op::WRITE_LINK_SUPERVISION_TIMEOUT);
+    assert_eq!(
+        commands[0].packet,
+        vec![0x37, 0x0c, 0x04, 0x23, 0x01, 0x00, 0x20],
+        "the command carries the ACL handle and the configured timeout"
+    );
+    controller.complete_default(&mut stack, now, &commands[0]);
+
+    complete_link_info(&mut stack, &controller, now, handle);
+}
+
+#[test]
+fn link_supervision_timeout_can_change_for_an_established_link() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized(&controller, now);
+    let handle = ConnHandle::new(3).unwrap();
+    support::stack::establish_link(&mut stack, &controller, now, handle, PEER);
+
+    stack.set_link_supervision_timeout(handle, 0x0c80).unwrap();
+    let commands = controller.poll_commands(&mut stack);
+    assert_eq!(commands.len(), 1);
+    assert_eq!(commands[0].opcode, op::WRITE_LINK_SUPERVISION_TIMEOUT);
+    assert_eq!(
+        commands[0].packet,
+        vec![0x37, 0x0c, 0x04, 0x03, 0x00, 0x80, 0x0c]
+    );
+
+    // A rejected command leaves the link in place: the controller keeps its
+    // previous timeout instead of the host pretending the link is gone.
+    controller.command_complete(&mut stack, now, op::WRITE_LINK_SUPERVISION_TIMEOUT, &[0x01]);
+    assert!(stack.connection(handle).is_some());
+    assert!(stack.poll_event().is_none());
+
+    assert_eq!(
+        stack.set_link_supervision_timeout(handle, 0),
+        Err(Error::InvalidParameter)
+    );
+    let unknown = ConnHandle::new(4).unwrap();
+    assert_eq!(
+        stack.set_link_supervision_timeout(unknown, 0x2000),
+        Err(Error::NotFound)
+    );
+}
+
+#[test]
+fn queued_link_supervision_timeout_is_dropped_with_the_link() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let config = StackConfig {
+        link_supervision_timeout: Some(0x2000),
+        ..StackConfig::default()
+    };
+    let mut stack = initialized_with(&controller, config, now);
+    let handle = ConnHandle::new(5).unwrap();
+
+    stack.connect(now, PEER).unwrap();
+    let commands = controller.poll_commands(&mut stack);
+    controller.command_status(&mut stack, now, commands[0].opcode, Status::SUCCESS);
+    controller.connection_complete(&mut stack, now, Status::SUCCESS, handle, PEER, 0x01, false);
+
+    // The link disappears before the queued supervision command is polled, so
+    // the command (and the link-information queries behind it) must be
+    // dropped instead of being sent for a handle the controller no longer has.
+    controller.disconnection_complete(
+        &mut stack,
+        now,
+        Status::SUCCESS,
+        handle,
+        Status::REMOTE_USER_TERMINATED_CONNECTION,
+    );
+    assert!(controller.poll_commands(&mut stack).is_empty());
 }
 
 #[test]

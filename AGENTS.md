@@ -88,6 +88,9 @@ Implemented:
   bounded event queues.
 - GAP discovery, names, ACL connections, link information, roles, SSP/legacy
   pairing, authentication, and encryption.
+- Per-link link supervision timeouts (`Write Link Supervision Timeout`)
+  through `StackConfig::link_supervision_timeout` for every new ACL link and
+  `Stack::set_link_supervision_timeout` for an established one.
 - Local EIR construction and advertisement (`Write Extended Inquiry Response`),
   including `EirAdvertisement`, `StackConfig::eir`, and `Stack::set_eir`.
 - L2CAP basic mode and ERTM, including multi-channel-per-PSM support, FCS,
@@ -676,9 +679,21 @@ BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/zephyr_peer.py" \
   smartphone Class of Device (`0x5a020c`). They page the headset once (to pair
   it) but stay passive for a grace period after a link drop so the headset can
   reconnect itself; paging immediately otherwise leaves the headset idle on a
-  link it never opens the SLC over. The logs to expect on a successful run are
-  `hci rx acl` records for the headset's SDP query and RFCOMM connection, then
-  `SLC established`.
+  link it never opens the SLC over. A link that stays up without an SLC is
+  dropped after 20 s and the example retries the `Disconnect`: a controller can
+  keep a link alive after the headset is switched off (link supervision is
+  opt-in: set `StackConfig::link_supervision_timeout` or call
+  `Stack::set_link_supervision_timeout`), and a `Disconnect` for such a link can
+  come back as `Invalid HCI Command Parameters` instead of `Disconnection
+  Complete`.
+  That status does **not** mean the link is gone; Intel controllers answer it
+  while the connection still exists and then reject `Create Connection` for the
+  address with `Connection Already Exists`, so the stack keeps the link and
+  lets the application retry. Only `Unknown Connection Identifier` tears the
+  host state down. The page loop is deadline-driven and polls `Stack::connect`
+  (which reports an in-flight page as `WouldBlock`), so it recovers without a
+  link event. The logs to expect on a successful run are `hci rx acl` records
+  for the headset's SDP query and RFCOMM connection, then `SLC established`.
 - **AVCTP header:** the first octet packs the transaction label in bits
   7..4, the packet type in bits 3..2, the command/response bit in bit 1, and
   the invalid-profile-identifier bit in bit 0. Single packets carry the profile

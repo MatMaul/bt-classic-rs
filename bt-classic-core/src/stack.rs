@@ -73,6 +73,16 @@ pub struct StackConfig {
     pub page_timeout: u16,
     /// Connection accept timeout in baseband slots (0.625 ms units).
     pub connection_accept_timeout: u16,
+    /// Link supervision timeout applied to each new ACL link, in 0.625 ms
+    /// units.
+    ///
+    /// When `None`, the controller's own value is left in place. Setting a
+    /// timeout lets the controller detect and tear down a link whose peer has
+    /// disappeared without reporting `Disconnection Complete`; without one,
+    /// some controllers keep the dead link and reject a new `Create
+    /// Connection` for the same address. The value must be non-zero within
+    /// `0x0001..=0xFFFF`.
+    pub link_supervision_timeout: Option<u16>,
     /// Security policy used during initialization.
     pub security: SecurityConfig,
     /// Allow the peer to request a role switch during connection setup.
@@ -132,6 +142,7 @@ impl Default for StackConfig {
             scan_enable: ScanEnable::None,
             page_timeout: 0x2000,
             connection_accept_timeout: 0x1fa0,
+            link_supervision_timeout: None,
             security: SecurityConfig::default(),
             allow_role_switch: false,
             auto_accept_connections: false,
@@ -169,6 +180,10 @@ pub enum InitStage {
     SetEventMask,
     /// `Set Event Mask Page 2`
     SetEventMaskPage2,
+    /// `Write Simple Pairing Mode`
+    WriteSimplePairingMode,
+    /// `Write Secure Connections Host Support`
+    WriteSecureConnectionsHostSupport,
     /// `Write Local Name`
     WriteLocalName,
     /// `Write Class of Device`
@@ -181,10 +196,6 @@ pub enum InitStage {
     WritePageTimeout,
     /// `Write Connection Accept Timeout`
     WriteConnectionAcceptTimeout,
-    /// `Write Simple Pairing Mode`
-    WriteSimplePairingMode,
-    /// `Write Secure Connections Host Support`
-    WriteSecureConnectionsHostSupport,
     /// `Write Authentication Enable`
     WriteAuthenticationEnable,
     /// `Set Controller To Host Flow Control`
@@ -198,6 +209,14 @@ pub enum InitStage {
 }
 
 impl InitStage {
+    /// Returns the next stage.
+    ///
+    /// Secure Simple Pairing and Secure Connections host support are enabled
+    /// right after the event masks, before the controller is given a name,
+    /// class of device, or page scan setting. That matches the order the Linux
+    /// kernel uses, and some controllers reject a later `Write Simple Pairing
+    /// Mode` with `Command Disallowed`, which silently forces legacy pairing
+    /// for the rest of the session.
     const fn next(self) -> Self {
         match self {
             Self::Reset => Self::ReadLocalVersionInformation,
@@ -206,15 +225,15 @@ impl InitStage {
             Self::ReadBufferSize => Self::ReadLocalSupportedFeatures,
             Self::ReadLocalSupportedFeatures => Self::SetEventMask,
             Self::SetEventMask => Self::SetEventMaskPage2,
-            Self::SetEventMaskPage2 => Self::WriteLocalName,
+            Self::SetEventMaskPage2 => Self::WriteSimplePairingMode,
+            Self::WriteSimplePairingMode => Self::WriteSecureConnectionsHostSupport,
+            Self::WriteSecureConnectionsHostSupport => Self::WriteLocalName,
             Self::WriteLocalName => Self::WriteClassOfDevice,
             Self::WriteClassOfDevice => Self::WriteExtendedInquiryResponse,
             Self::WriteExtendedInquiryResponse => Self::WriteScanEnable,
             Self::WriteScanEnable => Self::WritePageTimeout,
             Self::WritePageTimeout => Self::WriteConnectionAcceptTimeout,
-            Self::WriteConnectionAcceptTimeout => Self::WriteSimplePairingMode,
-            Self::WriteSimplePairingMode => Self::WriteSecureConnectionsHostSupport,
-            Self::WriteSecureConnectionsHostSupport => Self::WriteAuthenticationEnable,
+            Self::WriteConnectionAcceptTimeout => Self::WriteAuthenticationEnable,
             Self::WriteAuthenticationEnable => Self::SetControllerToHostFlowControl,
             Self::SetControllerToHostFlowControl => Self::HostBufferSize,
             Self::HostBufferSize => Self::WriteVoiceSetting,
@@ -898,6 +917,7 @@ impl<
     fn command_is_stale(&self, context: CommandContext) -> bool {
         match context {
             CommandContext::GapLinkInfo { handle, .. }
+            | CommandContext::GapLinkSupervision(handle)
             | CommandContext::GapDisconnect(handle)
             | CommandContext::GapAuthenticate(handle)
             | CommandContext::GapEncrypt { handle, .. } => self.gap.connection(handle).is_none(),
@@ -1811,6 +1831,36 @@ impl<
         )?;
         self.config.connection_accept_timeout = timeout;
         Ok(())
+    }
+
+    /// Sets the link supervision timeout of an established ACL link and queues
+    /// `Write Link Supervision Timeout`.
+    ///
+    /// `timeout` is in 0.625 ms units and must be non-zero. The controller
+    /// terminates the link when it has not heard from the peer for that long,
+    /// which is the only way to make a dead link go away when the peer vanished
+    /// without a `Disconnection Complete`.
+    ///
+    /// This applies to the given link only. Set
+    /// [`StackConfig::link_supervision_timeout`] to apply a timeout to every new
+    /// ACL link. Failure to apply the command is not reported; the link stays
+    /// usable with the controller's previous value.
+    pub fn set_link_supervision_timeout(
+        &mut self,
+        handle: ConnHandle,
+        timeout: u16,
+    ) -> Result<(), Error> {
+        self.require_ready()?;
+        if timeout == 0 {
+            return Err(Error::InvalidParameter);
+        }
+        if self.gap.connection(handle).is_none() {
+            return Err(Error::NotFound);
+        }
+        self.enqueue_command(
+            CommandContext::GapLinkSupervision(handle),
+            Command::WriteLinkSupervisionTimeout { handle, timeout },
+        )
     }
 
     /// Updates the voice setting used for synchronous links and queues
@@ -3086,6 +3136,16 @@ impl<
 
         self.l2cap.set_security(handle, security);
         self.push_event(EventMeta::Connected { handle, addr, role });
+        if let Some(timeout) = self
+            .config
+            .link_supervision_timeout
+            .filter(|timeout| *timeout != 0)
+        {
+            let _ = self.enqueue_command(
+                CommandContext::GapLinkSupervision(handle),
+                Command::WriteLinkSupervisionTimeout { handle, timeout },
+            );
+        }
         self.queue_link_info(handle, LinkInfoStage::Features);
         Ok(())
     }
@@ -3098,25 +3158,7 @@ impl<
     ) -> Result<(), Error> {
         if self.gap.connection(handle).is_some() {
             if status.is_success() {
-                let effects = self.l2cap.remove_connection(handle, reason);
-                self.push_l2cap_effects(effects);
-
-                if let Some(link) = self.sco.remove_for_acl(handle) {
-                    self.push_event(EventMeta::ScoDisconnected {
-                        handle: link.handle,
-                        reason,
-                    });
-                }
-                self.fail_pending_sco_for_acl(handle, reason);
-
-                if let Some(connection) = self.gap.remove_connection(handle) {
-                    self.gap.remove_security_requests(connection.addr);
-                    self.push_event(EventMeta::Disconnected {
-                        handle,
-                        addr: connection.addr,
-                        reason,
-                    });
-                }
+                self.drop_lost_link(handle, reason);
             } else if let Some(connection) = self.gap.connection_mut(handle) {
                 // The link is still up; allow the application to retry.
                 connection.disconnecting = false;
@@ -3134,6 +3176,35 @@ impl<
             }
         }
         Ok(())
+    }
+
+    /// Tears down the local state for an ACL link the controller no longer has.
+    ///
+    /// A peer can disappear without the controller reporting
+    /// `Disconnection Complete`; a later `Disconnect` for the dead link then
+    /// answers `Unknown Connection Identifier`. The host has to drop its own
+    /// state in that case, otherwise it keeps a phantom connection and
+    /// [`Self::connect`] reports `WouldBlock` for that address forever.
+    fn drop_lost_link(&mut self, handle: ConnHandle, reason: Status) {
+        let effects = self.l2cap.remove_connection(handle, reason);
+        self.push_l2cap_effects(effects);
+
+        if let Some(link) = self.sco.remove_for_acl(handle) {
+            self.push_event(EventMeta::ScoDisconnected {
+                handle: link.handle,
+                reason,
+            });
+        }
+        self.fail_pending_sco_for_acl(handle, reason);
+
+        if let Some(connection) = self.gap.remove_connection(handle) {
+            self.gap.remove_security_requests(connection.addr);
+            self.push_event(EventMeta::Disconnected {
+                handle,
+                addr: connection.addr,
+                reason,
+            });
+        }
     }
 
     fn fail_pending_sco_for_acl(&mut self, acl_handle: ConnHandle, status: Status) {
@@ -3656,6 +3727,7 @@ impl<
             CommandContext::GapLinkInfo { handle, stage } => {
                 self.advance_link_info(handle, stage, false)
             }
+            CommandContext::GapLinkSupervision(_) => {}
             CommandContext::GapConfig(_) => {}
             CommandContext::GapAuthenticate(handle) => {
                 self.clear_security_procedure(handle);
@@ -3725,14 +3797,15 @@ impl<
             }
             CommandContext::GapReject(_) => {}
             CommandContext::GapDisconnect(handle) => {
+                // A link the controller already dropped can surface as a failed
+                // `Disconnect` instead of `Disconnection Complete`. Other
+                // statuses mean the link is still there, so keep it and let the
+                // application retry: Intel controllers answer a teardown race
+                // with `Invalid HCI Command Parameters` while the connection
+                // still exists, and dropping it locally would leave the host
+                // unable to page the peer again (`Connection Already Exists`).
                 if status == Status::UNKNOWN_CONNECTION_IDENTIFIER {
-                    if let Some(connection) = self.gap.remove_connection(handle) {
-                        self.push_event(EventMeta::Disconnected {
-                            handle,
-                            addr: connection.addr,
-                            reason: status,
-                        });
-                    }
+                    self.drop_lost_link(handle, status);
                 } else if let Some(connection) = self.gap.connection_mut(handle) {
                     connection.disconnecting = false;
                 }
@@ -3741,6 +3814,7 @@ impl<
             CommandContext::GapLinkInfo { handle, stage } => {
                 self.advance_link_info(handle, stage, false)
             }
+            CommandContext::GapLinkSupervision(_) => {}
             CommandContext::GapConfig(_) => {}
             CommandContext::GapAuthenticate(handle) => {
                 self.clear_security_procedure(handle);
@@ -4045,6 +4119,7 @@ enum CommandContext {
         handle: ConnHandle,
         stage: LinkInfoStage,
     },
+    GapLinkSupervision(ConnHandle),
     GapConfig(ConfigKind),
     GapAuthenticate(ConnHandle),
     GapEncrypt {

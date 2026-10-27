@@ -98,6 +98,13 @@ pub enum Command {
     WritePageTimeout(u16),
     /// Set the connection accept timeout, in baseband slots.
     WriteConnectionAcceptTimeout(u16),
+    /// Set the link supervision timeout for an ACL link, in 0.625 ms units.
+    WriteLinkSupervisionTimeout {
+        /// ACL connection handle.
+        handle: ConnHandle,
+        /// Link supervision timeout.
+        timeout: u16,
+    },
     /// Enable or disable Secure Simple Pairing mode.
     WriteSimplePairingMode(bool),
     /// Set Secure Connections host support.
@@ -353,6 +360,7 @@ impl Command {
             Self::WriteScanEnable(_) => codes::op::WRITE_SCAN_ENABLE,
             Self::WritePageTimeout(_) => codes::op::WRITE_PAGE_TIMEOUT,
             Self::WriteConnectionAcceptTimeout(_) => codes::op::WRITE_CONNECTION_ACCEPT_TIMEOUT,
+            Self::WriteLinkSupervisionTimeout { .. } => codes::op::WRITE_LINK_SUPERVISION_TIMEOUT,
             Self::WriteSimplePairingMode(_) => codes::op::WRITE_SIMPLE_PAIRING_MODE,
             Self::WriteSecureConnectionsHostSupport(_) => {
                 codes::op::WRITE_SECURE_CONNECTIONS_HOST_SUPPORT
@@ -443,6 +451,7 @@ impl Command {
             | Self::WriteAuthenticationEnable(_)
             | Self::SetControllerToHostFlowControl(_) => 1,
             Self::WritePageTimeout(_) | Self::WriteConnectionAcceptTimeout(_) => 2,
+            Self::WriteLinkSupervisionTimeout { .. } => 4,
             Self::SetupSynchronousConnection { .. } => 17,
             Self::AcceptSynchronousConnectionRequest { .. } => 21,
             Self::RejectSynchronousConnectionRequest { .. } => 7,
@@ -522,6 +531,10 @@ impl Command {
             }
             Self::WriteScanEnable(mode) => out.u8(mode.to_hci())?,
             Self::WritePageTimeout(timeout) | Self::WriteConnectionAcceptTimeout(timeout) => {
+                out.u16(*timeout)?;
+            }
+            Self::WriteLinkSupervisionTimeout { handle, timeout } => {
+                out.u16(handle.raw())?;
                 out.u16(*timeout)?;
             }
             Self::WriteSimplePairingMode(enabled)
@@ -817,6 +830,19 @@ mod tests {
     }
 
     #[test]
+    fn write_link_supervision_timeout_encoding() {
+        let mut buffer = [0u8; 8];
+        let command = Command::WriteLinkSupervisionTimeout {
+            handle: ConnHandle::new(0x0123).unwrap(),
+            timeout: 0x2000,
+        };
+        assert_eq!(
+            encoded(&command, &mut buffer),
+            &[0x37, 0x0c, 0x04, 0x23, 0x01, 0x00, 0x20]
+        );
+    }
+
+    #[test]
     fn create_connection_encoding() {
         let mut buffer = [0u8; 32];
         let command = Command::CreateConnection {
@@ -968,6 +994,10 @@ mod tests {
             Command::WriteScanEnable(ScanEnable::None),
             Command::WritePageTimeout(0),
             Command::WriteConnectionAcceptTimeout(0),
+            Command::WriteLinkSupervisionTimeout {
+                handle: ConnHandle::new(1).unwrap(),
+                timeout: 0x2000,
+            },
             Command::WriteSimplePairingMode(false),
             Command::WriteSecureConnectionsHostSupport(false),
             Command::WriteAuthenticationEnable(false),

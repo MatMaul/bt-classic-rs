@@ -96,6 +96,10 @@ fn command_from(vector: &bt_classic_test_vectors::HciCommandVector) -> Command {
         "WriteConnectionAcceptTimeout" => {
             Command::WriteConnectionAcceptTimeout(vector.arg_u16("timeout"))
         }
+        "WriteLinkSupervisionTimeout" => Command::WriteLinkSupervisionTimeout {
+            handle: handle(),
+            timeout: vector.arg_u16("timeout"),
+        },
         "WriteSimplePairingMode" => Command::WriteSimplePairingMode(vector.arg_bool("enabled")),
         "WriteSecureConnectionsHostSupport" => {
             Command::WriteSecureConnectionsHostSupport(vector.arg_bool("enabled"))

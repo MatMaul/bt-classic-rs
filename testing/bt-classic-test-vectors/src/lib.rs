@@ -5027,6 +5027,7 @@ fn command_argument_keys(command: &str) -> Option<&'static [&'static str]> {
         "WriteExtendedInquiryResponse" => &["fec_required", "data"],
         "WriteScanEnable" => &["scan_enable"],
         "WritePageTimeout" | "WriteConnectionAcceptTimeout" => &["timeout"],
+        "WriteLinkSupervisionTimeout" => &["handle", "timeout"],
         "WriteSimplePairingMode"
         | "WriteSecureConnectionsHostSupport"
         | "WriteAuthenticationEnable" => &["enabled"],

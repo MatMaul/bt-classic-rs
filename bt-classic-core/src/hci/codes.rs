@@ -40,6 +40,7 @@ pub mod op {
     pub const WRITE_VOICE_SETTING: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x0026);
     pub const SET_CONTROLLER_TO_HOST_FLOW_CONTROL: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x0031);
     pub const HOST_BUFFER_SIZE: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x0033);
+    pub const WRITE_LINK_SUPERVISION_TIMEOUT: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x0037);
     pub const WRITE_EXTENDED_INQUIRY_RESPONSE: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x0052);
     pub const WRITE_SIMPLE_PAIRING_MODE: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x0056);
     pub const SET_EVENT_MASK_PAGE_2: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x0063);
@@ -239,6 +240,8 @@ impl Status {
             0x07 => "memory capacity exceeded",
             0x08 => "connection timeout",
             0x09 => "maximum number of connections",
+            0x0a => "synchronous connection limit to a device exceeded",
+            0x0b => "connection already exists",
             0x0c => "command disallowed",
             0x0d => "connection rejected: limited resources",
             0x0e => "connection rejected: security reasons",

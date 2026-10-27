@@ -303,7 +303,7 @@ impl Stack<...> {
 
 `AclTx` remains unchanged. `ScoTx` is data-only because HCI synchronous packets have no packet-boundary flag.
 
-The existing GAP, security, L2CAP, and SDP request methods remain available. Local GAP configuration includes `set_local_name`, `set_class_of_device`, `set_scan_enable`, `set_eir(EirAdvertisement)`, `set_page_timeout`, `set_connection_accept_timeout`, and `set_voice_setting`. New profile crates should use these public APIs rather than adding profile-specific hooks to the core.
+The existing GAP, security, L2CAP, and SDP request methods remain available. Local GAP configuration includes `set_local_name`, `set_class_of_device`, `set_scan_enable`, `set_eir(EirAdvertisement)`, `set_page_timeout`, `set_connection_accept_timeout`, `set_voice_setting`, and `set_link_supervision_timeout`. New profile crates should use these public APIs rather than adding profile-specific hooks to the core.
 
 ### 4.3 Driving loop
 
@@ -788,7 +788,7 @@ The core implements the synchronous-audio commands:
 - `Read Voice Setting`
 - `Write Voice Setting`
 
-`Write Extended Inquiry Response` is implemented for local EIR advertisement. `Write Link Supervision Timeout` remains optional for later link tuning.
+`Write Extended Inquiry Response` is implemented for local EIR advertisement. `Write Link Supervision Timeout` is implemented for ACL links: `StackConfig::link_supervision_timeout` applies a timeout to every new link, and `Stack::set_link_supervision_timeout` changes an established link. Both are opt-in, so the controller keeps its own value unless the application configures one.
 
 Use `Command` variants with fixed-size inline parameter data. Keep the command queue small; do not hide allocations.
 
@@ -828,14 +828,14 @@ Parse rules:
 5. `Read Local Supported Features`
 6. `Set Event Mask`
 7. `Set Event Mask Page 2`
-8. `Write Local Name`
-9. `Write Class of Device`
-10. Optional `Write Extended Inquiry Response` (when `StackConfig::eir` is set)
-11. `Write Scan Enable`
-12. `Write Page Timeout`
-13. `Write Connection Accept Timeout`
-14. `Write Simple Pairing Mode` (if enabled)
-15. `Write Secure Connections Host Support` (if enabled and supported)
+8. `Write Simple Pairing Mode` (if enabled)
+9. `Write Secure Connections Host Support` (if enabled and supported)
+10. `Write Local Name`
+11. `Write Class of Device`
+12. Optional `Write Extended Inquiry Response` (when `StackConfig::eir` is set)
+13. `Write Scan Enable`
+14. `Write Page Timeout`
+15. `Write Connection Accept Timeout`
 16. `Write Authentication Enable` (legacy policy)
 17. Optional flow-control setup
 18. Optional voice setting for synchronous audio
