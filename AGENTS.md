@@ -25,6 +25,10 @@ Library crates:
 - `bt-classic-obex` — OBEX/GOEP sessions, header and packet codecs, SRM/SRMP,
   BIP Image Pull client/server helpers, image-properties parsing, and BIP
   Imaging Responder SDP records.
+- `bt-classic-hid` — HIDP host/device facades over the control and interrupt
+  L2CAP channels, the HIDP message codec, boot and report protocols, report
+  and control transactions, a bounded report-descriptor walker, and HID Device
+  SDP records.
 - `bt-classic-embassy` — async and blocking `bt-hci` adapters: the
   `ControllerToHostPacket`/`PacketToController` translation layer, the async
   `Runner` with `select` on controller input and core/profile deadlines, and the
@@ -35,10 +39,6 @@ Example crate (not published):
 - `examples-embassy` — A2DP source, HFP Hands-Free, and HSP headset applications
   over `bt-hci-linux`, with their own profile glue. It must not depend on the
   test harness in `testing/`.
-
-Planned profile crates:
-
-- `bt-classic-hid` — HID Profile (HIDP) host/device over L2CAP.
 
 Test-only crates:
 
@@ -154,9 +154,9 @@ Implemented:
   profile crates' `Input::from_event` adapters, the shared
   `bt_classic_core::L2capAction::apply` helper, and the core's `PendingActions`
   retry queues, so they do not depend on the harness support in `testing/`.
-- Application adapters: the A2DP, AVRCP, RFCOMM, HFP, HSP, and OBEX crates
-  expose `Input::from_event`, plus profile-local PSM policy and registration
-  helpers. SDP and L2CAP operations are the core's shared
+- Application adapters: the A2DP, AVRCP, RFCOMM, HFP, HSP, OBEX, and HID
+  crates expose `Input::from_event`, plus profile-local PSM policy and
+  registration helpers. SDP and L2CAP operations are the core's shared
   `bt_classic_core::L2capAction`, which owns the `apply` helper; profiles with
   extra operations (HFP/HSP SCO) add their own enum around it. `bt-classic-core`
   also provides the bounded `PendingActions` bundle (`PendingL2cap`, `PendingSco`,
@@ -190,15 +190,24 @@ Implemented:
   descriptor list. Zephyr's AVRCP/BIP servers require `BT_SECURITY_L2`, GOEP
   selects ERTM for OBEX, and Zephyr needs `CONFIG_BT_L2CAP_FCS` to accept our FCS
   option.
+- HID (M7): `bt-classic-hid` provides `HidHost` and `HidDevice` facades, the
+  HIDP message codec (HANDSHAKE, HID_CONTROL, HID_GET/SET_REPORT,
+  HID_GET/SET_PROTOCOL, HID_GET/SET_IDLE, HID_DATA), boot and report
+  protocols, input/output/feature reports, virtual-cable unplug,
+  reconnect-initiate, bounded multi-device host tracking, and HID Device SDP
+  records through `hid_device_record!` (plus boot keyboard/mouse records).
+  Simulated two-stack tests cover discovery, both channels, reports, protocol
+  and idle changes, report IDs, malformed messages, security gating, and
+  teardown. Live HID interop covers both roles against BTstack, the only peer
+  with a native HID implementation.
 
 Not implemented yet:
 
-- HIDP host/device (keyboards, mice, gamepads, and other HID devices).
 - Dynamic SDP record registration (static multi-profile composition is
   implemented).
 - Remaining classic profiles: SPP, PAN/BNEP, OPP/FTP/PBAP/MAP/SYNC, DUN, SAP, and Device ID/PnP.
 
-Next work: M7 (HID).
+Next work: M8 (interoperability and conformance completion).
 
 ## Where things live
 
@@ -277,6 +286,19 @@ Profiles:
 - `bt-classic-obex/src/sdp.rs` — BIP Imaging Responder records and discovery.
 - `bt-classic-obex/src/profile.rs` — `ObexInput::from_event` and
   `ObexConfig::psm_policy`; the session returns `bt_classic_core::L2capAction`.
+- `bt-classic-hid/src/hidp.rs` — HIDP headers, transactions, report types,
+  protocols, handshake statuses, and HID_CONTROL operations.
+- `bt-classic-hid/src/descriptor.rs` — the bounded report-descriptor walker,
+  report-ID detection, and the standard boot keyboard/mouse descriptors.
+- `bt-classic-hid/src/sdp.rs` — `hid_device_record!`, the boot records, HID
+  service discovery, and record parsing.
+- `bt-classic-hid/src/host.rs` — the multi-device HID host, SDP discovery,
+  channel setup, reports, protocol/idle state, and timeouts.
+- `bt-classic-hid/src/device.rs` — the HID device, inbound channel handling,
+  automatic SET_REPORT/SET_PROTOCOL/SET_IDLE responses, GET_REPORT requests,
+  and input reports.
+- `bt-classic-hid/src/profile.rs` — `HidInput::from_event`, the shared
+  `HidEvent` surface, and the host/device configuration and PSM policies.
 - `bt-classic-embassy/src/adapter.rs` — `ControllerToHostPacket` ingress
   (including reserved-handle validation and the synchronous-header
   workaround) and `RawCommand`/`RawAcl`/`RawSync` egress.
@@ -323,12 +345,18 @@ Tests:
 - `testing/bt-classic-tests/tests/stack_obex.rs` — two-stack BIP SDP discovery,
   direct-PSM connect, image properties, SRM and non-SRM chunked images,
   thumbnails, malformed input, security gating, and teardown.
+- `testing/bt-classic-tests/tests/stack_hid.rs` — two-stack HID SDP discovery,
+  control/interrupt setup, boot keyboard/mouse and report-protocol traffic,
+  report IDs, GET/SET report, protocol and idle changes, virtual-cable unplug,
+  malformed messages, security gating, and teardown.
 - `testing/bt-classic-tests/tests/profile_event_routing.rs` — the composed-profile
   regression: every facade ignores L2CAP requests, opens, and data for PSMs it
   does not own, plus the accept/reject no-op policy after a channel closes.
 - `testing/bt-classic-tests/tests/profile_infrastructure.rs` — EIR builder vectors,
   profile UUID constants, record-handle ranges, and multi-profile SDP
   composition.
+- `testing/bt-classic-tests/src/support/hid.rs` — HID action application and
+  `CoreRecord` to `HidInput` mapping shared with the live suite.
 - `testing/bt-classic-tests/tests/support/fake_controller.rs` — scripted controller.
 
 Live interoperability (`bt-classic-interop-tests`):
@@ -344,6 +372,8 @@ Live interoperability (`bt-classic-interop-tests`):
   the two peer-independent role tests used by `interop_btstack.rs`.
 - `testing/bt-classic-interop-tests/tests/support/hfp.rs` — shared live HFP harness and
   the two peer-independent role tests used by every peer suite.
+- `testing/bt-classic-interop-tests/tests/support/hid.rs` — shared live HID
+  harness and the host/device role tests used by `interop_btstack.rs`.
 - `testing/bt-classic-interop-tests/tests/support/h4.rs` — H4 framing.
 - `testing/bt-classic-interop-tests/tests/support/interop.rs` — live peer spawning,
   the HCI link and its `SecurityManager`-driven link-security setup, the
@@ -376,12 +406,15 @@ cargo test -p bt-classic-tests --test stack_hsp --test stack_hfp
 cargo test -p bt-classic-tests --test stack_avrcp
 cargo test -p bt-classic-obex
 cargo test -p bt-classic-tests --test stack_obex
+cargo test -p bt-classic-hid
+cargo test -p bt-classic-tests --test stack_hid
 cargo test -p bt-classic-embassy
 cargo build -p examples-embassy --examples
 cargo build -p bt-classic-core --target riscv32imac-unknown-none-elf --no-default-features
 cargo build -p bt-classic-hfp --target riscv32imac-unknown-none-elf --no-default-features
 cargo build -p bt-classic-avrcp --target riscv32imac-unknown-none-elf --no-default-features
 cargo build -p bt-classic-obex --target riscv32imac-unknown-none-elf --no-default-features
+cargo build -p bt-classic-hid --target riscv32imac-unknown-none-elf --no-default-features
 cargo build -p bt-classic-embassy --target riscv32imac-unknown-none-elf --no-default-features
 ```
 
@@ -727,7 +760,46 @@ BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/zephyr_peer.py" \
   `CONNECT`; clients accept peers that omit it.
 - **HID:** HIDP uses separate L2CAP control (`0x0011`) and interrupt (`0x0013`)
   channels. Keep boot and report protocol paths separate, and treat the report
-  descriptor as application data with an optional bounded walker.
+  descriptor as application data with an optional bounded walker. Both PSMs
+  are registered with manual policies so the device facade sees every inbound
+  channel request; a reconnect-initiating device can open the channels before
+  the host completes SDP discovery.
+- **HIDP report IDs:** HIDP does not signal report IDs on the wire. The peer's
+  report descriptor decides whether the first byte of SET_REPORT, GET_REPORT,
+  and DATA is a report ID. The host detects this with
+  `descriptor::uses_report_ids` from the SDP `HIDDescriptorList` (or an
+  explicit `HidHostConfig::report_ids`), and the device uses
+  `HidDeviceConfig::report_ids`. Report type `Other` (GET_PROTOCOL/GET_IDLE
+  responses) never carries a report ID, even when report IDs are in use.
+- **HID data before discovery:** a device can send an input report as soon as
+  both channels open, before the host has read the report descriptor. The host
+  drops HIDP data until discovery completes, because parsing it without the
+  descriptor's report-ID declaration would hand the application misparsed
+  bytes. Do not treat that as an error; the connection is still valid.
+- **HID header layout:** HID_CONTROL, HANDSHAKE, GET/SET_PROTOCOL, and
+  GET_IDLE use the low header nibble as their parameter; SET_PROTOCOL carries
+  the protocol in bit 0 with no payload; GET_REPORT/SET_REPORT put the report
+  type in bits 1..0 and the GET_REPORT buffer-size flag in bit 3; SET_IDLE
+  carries the idle rate as a separate octet. DATC is deprecated and reported as
+  an unsupported transaction.
+- **HID GET_REPORT responses:** a device surfaces GET_REPORT as
+  `HidEvent::ReportRequest` and must answer with `respond_report` or
+  `respond_handshake`. When a second request arrives while one is pending, the
+  facade replies `NotReady` instead of overwriting the pending request. A host
+  receives the device's DATA response as `InputReport`/`OutputReport`/
+  `FeatureReport`.
+- **HID SDP records:** use `hid_device_record!` with a static descriptor. The
+  control PSM lives in `ProtocolDescriptorList`; the interrupt PSM lives in
+  `AdditionalProtocolDescriptorList`. The descriptor is encoded as an SDP
+  text/octet string with descriptor type `0x22`. Keep the record handle inside
+  `HID_HANDLE_RANGE` and the attributes strictly ascending.
+- **HID interop:** BTstack is the only pinned peer with a native HID
+  implementation. Its HID device uses Report ID 1 and its host is driven via
+  `HID_SUBEVENT_*`. BTstack restores `HID_HOST_CONNECTION_ESTABLISHED` only
+  after the SET_REPORT_RESPONSE callback returns, so issue the follow-up
+  GET_REPORT from a short timer rather than from inside that event. The BTstack
+  HID device also sends an input report immediately on channel open, before SDP
+  discovery, which is why the host drops pre-discovery data.
 - **SDP service search:** a record matches when every UUID in the search
   pattern appears anywhere in the record, not only in `ServiceClassIDList`.
   AVCTP peers search for the AVCTP protocol UUID, which lives in the protocol
@@ -925,6 +997,13 @@ were removed once the work landed. In short:
   Simulated tests cover SRM, continuation, chunking, the default handle, and
   independent teardown. BTstack has no BIP Image Pull responder; Bumble has no
   BIP/OBEX implementation.
+- M7 is implemented: `bt-classic-hid` provides the HIDP codec, host/device
+  facades, boot and report protocols, report and control transactions, a
+  bounded descriptor walker, and HID SDP records. Simulated two-stack tests
+  cover discovery, both channels, reports, protocol/idle changes, report IDs,
+  malformed input, security gating, and teardown. Live interop covers our host
+  against BTstack's HID device and our device against BTstack's HID host;
+  Bumble and Zephyr have no HID implementation.
 - M10 is implemented: `bt-classic-embassy` drives the core and profiles
   unchanged over `bt-hci` transports. The async `Runner` selects between
   controller input, core/profile deadlines, and outbound writes; the blocking

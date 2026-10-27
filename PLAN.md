@@ -1,12 +1,12 @@
 # `bt-classic-rs` — Implementation Plan
 
-**Status:** The core, A2DP, SBC/mSBC, RFCOMM, HSP, HFP, AVCTP/AVRCP through 1.6, OBEX/BIP cover art, the `bt-hci` adapter, and live profile interoperability layers are implemented. The next track adds the HID profile.
+**Status:** The core, A2DP, SBC/mSBC, RFCOMM, HSP, HFP, AVCTP/AVRCP through 1.6, OBEX/BIP cover art, HID, the `bt-hci` adapter, and live profile interoperability layers are implemented. The next track is interoperability and conformance completion.
 
 **Target:** BR/EDR (“Bluetooth Classic”) host stack, no LE.
 
 **Primary crate:** `bt-classic-core`
 
-**Profile crates:** `bt-classic-a2dp` (implemented), `bt-classic-rfcomm` (implemented), `bt-classic-hfp` (HFP + HSP, implemented), `bt-classic-obex` (OBEX/GOEP + BIP, implemented), `bt-classic-avrcp` (implemented), and `bt-classic-hid` (planned).
+**Profile crates:** `bt-classic-a2dp` (implemented), `bt-classic-rfcomm` (implemented), `bt-classic-hfp` (HFP + HSP, implemented), `bt-classic-obex` (OBEX/GOEP + BIP, implemented), `bt-classic-avrcp` (implemented), and `bt-classic-hid` (HIDP host/device, implemented).
 
 **Adapter:** `bt-classic-embassy` (implemented), built on `bt-hci` with async and blocking runners.
 
@@ -14,7 +14,7 @@
 
 ### 0.1 Implemented baseline
 
-The repository is a Cargo workspace with `bt-classic-core`, `bt-classic-a2dp`, `bt-classic-sbc`, `bt-classic-rfcomm`, `bt-classic-hfp`, `bt-classic-avrcp`, `bt-classic-obex`, `bt-classic-embassy`, `bt-classic-tests`, `bt-classic-interop-tests`, and `bt-classic-test-vectors`.
+The repository is a Cargo workspace with `bt-classic-core`, `bt-classic-a2dp`, `bt-classic-sbc`, `bt-classic-rfcomm`, `bt-classic-hfp`, `bt-classic-avrcp`, `bt-classic-obex`, `bt-classic-hid`, `bt-classic-embassy`, `bt-classic-tests`, `bt-classic-interop-tests`, and `bt-classic-test-vectors`.
 
 Implemented in the core:
 
@@ -33,9 +33,10 @@ Implemented in the profiles:
 - `bt-classic-hfp`: HSP 1.2 Headset and Audio Gateway facades, the bounded AT engine (`AT+CKPD`, `AT+VGS`, `AT+VGM`, `RING`), HSP SDP records, link security gating, and 8 kHz PCM rings over SCO audio. The same crate implements HFP: Hands-Free unit and Audio Gateway facades, the SLC state machine, feature/indicator negotiation, call control, CVSD and mSBC codec negotiation, HFP SDP records, and bounded narrowband/wideband PCM rings over SCO/eSCO.
 - `bt-classic-avrcp`: AVCTP over L2CAP PSMs `0x0017` and `0x001B` with transaction labels, packet types, fragmentation, reassembly, and timeouts; the AV/C frame codec; AVRCP control PDUs (capabilities, player application settings, element attributes, play status, notifications, absolute volume, addressed player) and browsing PDUs; `AvrcpController`/`AvrcpTarget` facades with automatic target responses and a controller fallback to the well-known control PSM when SDP discovery fails; controller/target SDP records through AVRCP 1.6; and AVRCP 1.6 cover art over an embedded OBEX/BIP Image Pull client/server. The application supplies and consumes image bytes in bounded chunks.
 - `bt-classic-obex`: OBEX/GOEP header and packet codecs, CONNECT/DISCONNECT/GET/PUT/ABORT/SETPATH, single-response mode, bounded body streaming, BIP Image Pull client/server helpers, image-properties parsing, and BIP Imaging Responder SDP records.
+- `bt-classic-hid`: HIDP host/device facades over the control (`0x0011`) and interrupt (`0x0013`) channels, the HIDP message codec, boot and report protocols, input/output/feature reports, GET/SET report, protocol, and idle requests, HID_CONTROL and HANDSHAKE handling, bounded multi-device host tracking, a bounded report-descriptor walker, and HID Device SDP records.
 - `bt-classic-embassy`: async and blocking `bt-hci` adapters. The async `Runner` selects between controller input, core/profile deadlines, and outbound writes; the blocking `BlockingRunner` mirrors it with a non-blocking `step` loop. Both translate at the packet boundary and leave the core and profiles unchanged.
 - `examples-embassy`: A2DP source (pairing, encryption, and AVRCP before streaming), HFP Hands-Free, and HSP headset applications over `bt-hci-linux`. The applications use the profile crates' `Input::from_event` adapters, the shared `L2capAction::apply` helper, the profile-local PSM registration helpers, and the core's bounded `PendingActions` retry bundle. Unpublished.
-- Live A2DP, HSP, HFP, and AVRCP control-channel interoperability against Bumble, BlueKitchen BTstack, and Zephyr's classic host (HSP against BTstack, the only peer with a native implementation). A2DP covers encrypted links and raw L2CAP ERTM exchanges; HSP and HFP cover SDP discovery, the service-level AT exchange, call/audio setup and teardown, with HSP (against BTstack) and HFP (against Bumble) also covering bidirectional PCM over the virtual SCO link; AVRCP covers SDP discovery, the AVCTP control channel, capabilities, metadata, play status, passthrough, absolute volume, notifications, teardown, and (against BTstack) browsing over ERTM in both roles. AVRCP 1.6 cover art is covered live with our controller against Zephyr's BIP responder, and with our target against BTstack's cover-art client and Zephyr's cover-art controller. The Zephyr peer runs on `native_sim/native/64` over the rootless `BT_USERCHAN` Unix-socket transport.
+- Live A2DP, HSP, HFP, and AVRCP interoperability against Bumble, BlueKitchen BTstack, and Zephyr's classic host, plus HID against BTstack. HSP and HID run only against BTstack, the only peer with native implementations. A2DP covers encrypted links and raw L2CAP ERTM exchanges; HSP and HFP cover SDP discovery, the service-level AT exchange, call/audio setup and teardown, with HSP (against BTstack) and HFP (against Bumble) also covering bidirectional PCM over the virtual SCO link; AVRCP covers SDP discovery, the AVCTP control channel, capabilities, metadata, play status, passthrough, absolute volume, notifications, teardown, and (against BTstack) browsing over ERTM in both roles. AVRCP 1.6 cover art is covered live with our controller against Zephyr's BIP responder, and with our target against BTstack's cover-art client and Zephyr's cover-art controller. The Zephyr peer runs on `native_sim/native/64` over the rootless `BT_USERCHAN` Unix-socket transport.
 
 Current validation:
 
@@ -47,6 +48,7 @@ Current validation:
 - `cargo build -p bt-classic-hfp --target riscv32imac-unknown-none-elf --no-default-features`
 - `cargo build -p bt-classic-avrcp --target riscv32imac-unknown-none-elf --no-default-features`
 - `cargo build -p bt-classic-obex --target riscv32imac-unknown-none-elf --no-default-features`
+- `cargo build -p bt-classic-hid --target riscv32imac-unknown-none-elf --no-default-features`
 - `cargo build -p bt-classic-embassy --target riscv32imac-unknown-none-elf --no-default-features`
 - `cargo build -p examples-embassy --examples`
 - Optional live interop as described in `testing/bt-classic-interop-tests/README.md`.
@@ -61,13 +63,13 @@ Current validation:
 | M4 | HSP 1.2 | Implemented (simulated and live interop) |
 | M5 | HFP (CVSD and mSBC) | Implemented (simulated and live interop) |
 | M6 | AVCTP, AVRCP 1.6, and cover art (OBEX/BIP) | Implemented (simulated and live interop, including BTstack browsing and BTstack/Zephyr cover art) |
-| M7 | HID profile (HIDP host/device) | Planned |
+| M7 | HID profile (HIDP host/device) | Implemented (simulated and live interop against BTstack) |
 | M8 | Interoperability and conformance completion | Planned |
 | M9 | Hardening and release readiness | Planned |
 | M10 | `bt-classic-embassy` adapter | Implemented |
 | M11 | Post-core extensions and remaining classic profiles | Planned |
 
-M6 and M7 are independent of SCO and RFCOMM. M6.1 implements the AVCTP/AVRCP control and browsing path with live interop against Bumble and BTstack, including BTstack browsing. M6.2 wires the `bt-classic-obex` OBEX/GOEP and BIP Image Pull transport through the AVRCP facades and adds live cover-art interop against BTstack's cover-art client and both Zephyr cover-art roles. M10 drives the core and profiles unchanged over `bt-hci` transports from both an embassy async runner and a blocking step loop. M7 is the next milestone.
+M6 and M7 are independent of SCO and RFCOMM. M6.1 implements the AVCTP/AVRCP control and browsing path with live interop against Bumble and BTstack, including BTstack browsing. M6.2 wires the `bt-classic-obex` OBEX/GOEP and BIP Image Pull transport through the AVRCP facades and adds live cover-art interop against BTstack's cover-art client and both Zephyr cover-art roles. M10 drives the core and profiles unchanged over `bt-hci` transports from both an embassy async runner and a blocking step loop. M7 is implemented: `bt-classic-hid` covers boot and report protocols, reports, protocol/idle control, HID_CONTROL, bounded multi-device host tracking, and HID SDP records, with live interoperability in both directions against BTstack.
 
 ### 0.3 Standing conventions and deviations
 
@@ -605,9 +607,9 @@ pub enum ObexEvent<'a> {
 - Support Single Response Mode (SRM/SRMP) where negotiated; otherwise use normal GET continuation.
 - The application supplies and consumes image data in bounded chunks; the OBEX layer never allocates an image-sized buffer.
 
-### 4.13 HID API (planned)
+### 4.13 HID API (implemented)
 
-`bt-classic-hid` provides sans-IO HIDP host and device facades. It depends only on the core's L2CAP and SDP APIs.
+`bt-classic-hid` provides sans-IO HIDP host and device facades. It depends only on the core's L2CAP and SDP APIs. The facades return the core's shared `L2capAction` (`HidAction` is an alias) and expose `HidInput::from_event`, `register_psms`, and the usual `poll_action`/`poll_event`/`handle_timeout`/`next_deadline` surface. The host tracks a configurable number of links; each link copies a bounded report descriptor and uses the descriptor walker only to decide whether report IDs precede report data.
 
 ```rust
 pub struct HidHost<...>;
@@ -1329,7 +1331,7 @@ AVRCP 1.6 cover art uses a BIP Image Pull service. Publish a BIP/Imaging Respond
 - Advertise the OBEX-over-L2CAP PSM through the `GoepL2capPsm` attribute (`0x0200`) or through the AVRCP cover-art protocol descriptor, matching the peer convention.
 - The AVRCP target's `GetElementAttributes` response for `DefaultCoverArt` returns the image handle used by BIP Image Pull.
 
-### 9.13 HID service records (planned)
+### 9.13 HID service records (implemented)
 
 A HID Device advertises the Human Interface Device service (`0x1124`):
 
@@ -1476,7 +1478,7 @@ Cover art (AVRCP 1.6):
 - Bounded state: header parser, object buffer, and per-connection queues all have compile-time limits. Large images are streamed, not buffered whole.
 - Security: cover art requires an authenticated/encrypted link.
 
-### 10.6 HID (planned)
+### 10.6 HID (implemented)
 
 HIDP uses two L2CAP channels:
 
@@ -1502,7 +1504,7 @@ Protocol details:
 
 - HIDP header: transaction type and parameter, with the report type, report ID, and data size where applicable.
 - HANDSHAKE responses: success, not-ready, invalid report ID, unsupported request, invalid parameter, unknown, and fatal.
-- HID_CONTROL operations: NOP, HARD_RESET, SOFT_RESET, RESUME, SUSPEND, EXIT_SUSPEND, and VIRTUAL_CABLE_UNPLUG.
+- HID_CONTROL operations: NOP, HARD_RESET, SOFT_RESET, SUSPEND, EXIT_SUSPEND, and VIRTUAL_CABLE_UNPLUG (the profile follows the HIDP 1.1 operation values used by BTstack).
 - Report descriptor parsing is application-owned. Optionally provide a bounded descriptor walker for common usages, but never require a heap or an unbounded parser.
 - Security: HID normally requires an authenticated/encrypted link; apply the configured PSM policy.
 - Bound the number of HID devices a host can track and the report size per channel.
@@ -1518,12 +1520,13 @@ Protocol details:
 2. **Independent golden-vector corpus**
    - `bt-classic-test-vectors` is test-only and embedded with `include_str!`.
    - Existing corpus: HCI commands/events, ACL, EIR, L2CAP signaling/ERTM, SDP elements/PDUs/server, AVDTP, SBC, mSBC, RTP, A2DP SDP, RFCOMM frames/MCC commands.
-   - Planned corpus: SCO connection packets, HFP/HSP AT sequences, AVCTP frames, AVRCP AV/C and AVRCP PDUs, OBEX messages, BIP image-pull exchanges, HIDP control/data/handshake messages, and HID SDP records.
+   - HIDP control/data/handshake messages and the boot keyboard/mouse descriptors are asserted as literal byte vectors in `bt-classic-hid`'s codec tests and the two-stack HID suite.
+   - Planned corpus: SCO connection packets, HFP/HSP AT sequences, AVCTP frames, AVRCP AV/C and AVRCP PDUs, OBEX messages, and BIP image-pull exchanges.
    - Encode vectors must not be generated by our own encoder; round-trip tests are supplementary.
 
 3. **State-machine unit tests**
    - L2CAP channel FSM, GAP discovery/connection/security, SDP server/client, AVDTP/A2DP, RFCOMM multiplexer/DLC/credit states.
-   - Planned: HFP SLC/indicators/codec negotiation, HSP call/audio states, AVCTP transaction matching, AVRCP CT/TG command/notification states, OBEX/BIP cover-art transfer states, and HID host/device transaction states.
+   - Implemented: HFP SLC/indicators/codec negotiation, HSP call/audio states, AVCTP transaction matching, AVRCP CT/TG command/notification states, OBEX/BIP cover-art transfer states, and HID host/device transaction states.
 
 4. **End-to-end simulation**
    - Fake HCI controller responds to init, ACL, SCO, and synchronous connection commands.
@@ -1555,9 +1558,9 @@ Protocol details:
      1.6 cover art is covered against Zephyr's BIP responder and
      BTstack's/Zephyr's cover-art clients. See
      `testing/bt-classic-interop-tests/README.md`.
-   - Planned: BTstack HID scenarios and Bumble HID scenarios where the pinned
-     versions support them. Bumble has no BIP/OBEX implementation, so it does
-     not run cover-art tests.
+   - HID is covered live in both roles against BTstack, the only pinned peer
+     with a native HID implementation. Bumble and Zephyr do not run HID tests.
+     Bumble has no BIP/OBEX implementation, so it does not run cover-art tests.
    - Add SCO data support to the H4 shim (`0x03` indicator) and the interop harness.
    - Assertions are semantic, not byte-identical across stacks.
 
@@ -1650,20 +1653,20 @@ Each milestone should be a reviewable PR (or a small series) with tests and docs
 
 ### M7 — HID profile (HIDP host/device)
 
-**Status:** Planned. Can start now; it depends only on L2CAP and SDP.
+**Status:** Implemented. Depends only on L2CAP and SDP.
 
-- Add the `bt-classic-hid` crate.
-- Implement HIDP over L2CAP control PSM `0x0011` and interrupt PSM `0x0013`.
-- Implement HID_CONTROL and HID_DATA transactions, HANDSHAKE responses, GET/SET report, GET/SET protocol, and GET/SET idle.
-- Implement boot protocol and report protocol for host and device roles.
-- Add HID SDP records with the report descriptor, subclass, country code, boot-device, virtual-cable, reconnect-initiate, remote-wake, and normally-connectable attributes.
-- Model input, output, and feature reports with bounded report buffers.
-- Implement virtual-cable unplug, reconnect-initiate, and host-side multi-device tracking within configured bounds.
-- Provide an optional bounded report-descriptor walker for common usages; keep the profile usable without a full HID parser.
-- Tests: HIDP golden messages, HID SDP records, boot keyboard/mouse reports, report-protocol input/output/feature reports, GET/SET report and protocol, idle handling, handshake paths, virtual-cable unplug, reconnect, malformed messages, and disconnect.
-- Interop: HID host/device where practical for all possible interops.
+- Add the `bt-classic-hid` crate. **Implemented.**
+- Implement HIDP over L2CAP control PSM `0x0011` and interrupt PSM `0x0013`. **Implemented.**
+- Implement HID_CONTROL and HID_DATA transactions, HANDSHAKE responses, GET/SET report, GET/SET protocol, and GET/SET idle. **Implemented.**
+- Implement boot protocol and report protocol for host and device roles. **Implemented.**
+- Add HID SDP records with the report descriptor, subclass, country code, boot-device, virtual-cable, reconnect-initiate, remote-wake, and normally-connectable attributes. **Implemented with `hid_device_record!` plus boot keyboard and mouse records.**
+- Model input, output, and feature reports with bounded report buffers. **Implemented.**
+- Implement virtual-cable unplug, reconnect-initiate, and host-side multi-device tracking within configured bounds. **Implemented.**
+- Provide an optional bounded report-descriptor walker for common usages; keep the profile usable without a full HID parser. **Implemented in `bt-classic-hid::descriptor`.**
+- Tests: HIDP golden messages, HID SDP records, boot keyboard/mouse reports, report-protocol input/output/feature reports, GET/SET report and protocol, idle handling, handshake paths, virtual-cable unplug, reconnect, malformed messages, and disconnect. **Implemented in the crate's codec tests and `testing/bt-classic-tests/tests/stack_hid.rs`.**
+- Interop: HID host/device where practical for all possible interops. **Implemented in both directions against BTstack's HID Device and HID Host.**
 
-**Done when:** a simulated HID host and device exchange boot and report-protocol traffic over control/interrupt L2CAP channels, output/feature reports and handshakes are handled, and at least one independent peer path is exercised.
+**Done when:** a simulated HID host and device exchange boot and report-protocol traffic over control/interrupt L2CAP channels, output/feature reports and handshakes are handled, and at least one independent peer path is exercised. **Done.**
 
 ### M8 — Interoperability and conformance completion
 

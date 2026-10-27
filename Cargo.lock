@@ -69,6 +69,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "bt-classic-hid"
+version = "0.0.1"
+dependencies = [
+ "bt-classic-core",
+ "defmt",
+ "heapless",
+]
+
+[[package]]
 name = "bt-classic-interop-tests"
 version = "0.0.1"
 dependencies = [
@@ -76,6 +85,7 @@ dependencies = [
  "bt-classic-avrcp",
  "bt-classic-core",
  "bt-classic-hfp",
+ "bt-classic-hid",
  "bt-classic-obex",
  "bt-classic-rfcomm",
  "bt-classic-sbc",
@@ -121,6 +131,7 @@ dependencies = [
  "bt-classic-avrcp",
  "bt-classic-core",
  "bt-classic-hfp",
+ "bt-classic-hid",
  "bt-classic-obex",
  "bt-classic-rfcomm",
  "bt-classic-sbc",

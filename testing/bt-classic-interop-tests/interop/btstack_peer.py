@@ -112,7 +112,7 @@ async def async_main(args) -> int:
         "--duration",
         str(max(1, int(args.duration))),
     ]
-    if args.role in ("source", "rfcomm-client", "hsp-hs", "hfp-hf"):
+    if args.role in ("source", "rfcomm-client", "hsp-hs", "hfp-hf", "hid-host", "hid-device"):
         command.extend(["--start", c_start_path])
     if args.encrypt:
         command.append("--encrypt")
@@ -139,7 +139,7 @@ async def async_main(args) -> int:
         write_marker(args.ready)
 
         await wait_for_path(args.rust_ready, args.duration, child)
-        if args.role in ("source", "rfcomm-client", "hsp-hs", "hfp-hf"):
+        if args.role in ("source", "rfcomm-client", "hsp-hs", "hfp-hf", "hid-host", "hid-device"):
             with open(c_start_path, "w", encoding="utf-8") as start:
                 start.write("start\n")
 
@@ -224,6 +224,8 @@ def parse_args(argv):
             "hfp-hf",
             "avrcp-target",
             "avrcp-controller",
+            "hid-device",
+            "hid-host",
         ),
         required=True,
     )
@@ -243,6 +245,7 @@ def parse_args(argv):
             "hfp-session",
             "avrcp-session",
             "avrcp-cover-art",
+            "hid-session",
         ),
         default="stream",
     )

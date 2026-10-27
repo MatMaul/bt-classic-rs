@@ -3,7 +3,7 @@
 A `no_std`, allocation-free-by-default, sans-IO host protocol core for Bluetooth
 Classic (BR/EDR).
 
-The workspace currently contains twelve crates:
+The workspace currently contains thirteen crates:
 
 - [`bt-classic-core`](bt-classic-core/) — the protocol core.
 - [`bt-classic-a2dp`](bt-classic-a2dp/) — the sans-IO A2DP profile crate:
@@ -34,6 +34,11 @@ The workspace currently contains twelve crates:
   codecs, CONNECT/DISCONNECT/GET/PUT/ABORT/SETPATH, single-response mode,
   chunked object transfer, image-properties parsing, and BIP/Imaging
   Responder SDP records.
+- [`bt-classic-hid`](bt-classic-hid/) — the sans-IO HID Profile (HIDP)
+  host/device crate: the HIDP message codec, boot and report protocols,
+  input/output/feature reports, GET/SET report, protocol, and idle requests,
+  bounded multi-device host tracking, a report-descriptor walker, and HID
+  Device SDP records.
 - [`bt-classic-embassy`](bt-classic-embassy/) — async and blocking `bt-hci`
   adapters for the core and profiles. The async `Runner` selects between
   controller input, core/profile deadlines, and outbound writes; the
@@ -51,10 +56,6 @@ The workspace currently contains twelve crates:
 - [`bt-classic-test-vectors`](testing/bt-classic-test-vectors/) — the embedded,
   provenance-tracked golden-vector corpus used by the tests. This crate is not
   published and is never a normal dependency of the core or profile crate.
-
-Planned profile crates:
-
-- `bt-classic-hid` — HID Profile (HIDP) host/device over L2CAP.
 
 See [`PLAN.md`](PLAN.md) for the architecture and roadmap, and
 [`AGENTS.md`](AGENTS.md) for the working notes and current implementation state.
@@ -197,21 +198,24 @@ Implemented:
   the BIP Image Pull client/server, image properties, chunked transfers,
   single-response mode, and BIP Imaging Responder SDP records. The AVRCP
   facades embed the transport for cover art.
+- **HID** — HIDP host/device facades over the control and interrupt channels,
+  boot and report protocols, input/output/feature reports, GET/SET report,
+  protocol, and idle handling, virtual-cable unplug, reconnect-initiate,
+  bounded multi-device host tracking, and HID Device SDP records.
 - **Adapter** — `bt-classic-embassy` drives the core and profiles unchanged
   over `bt-hci` transports from an embassy async runner and a blocking step
   loop, with fixed buffers, core/profile deadline selection, and busy-write
   backpressure. The separate `examples-embassy` crate covers inquiry + paired
   A2DP/AVRCP streaming and HFP/HSP audio.
 - **Testing** — fake HCI controller, two-stack simulation, an independent
-  golden-vector corpus, and live A2DP, RFCOMM, HFP, AVRCP, and AVRCP cover-art
-  interoperability against Bumble, BTstack, and Zephyr. HSP runs against
-  BTstack, the only peer with a native HSP implementation, and exchanges PCM
-  over the raw SCO HCI path; AVRCP cover art runs against Zephyr and BTstack;
-  AVRCP browsing is covered live against BTstack over ERTM.
+  golden-vector corpus, and live A2DP, RFCOMM, HFP, AVRCP, HID, and AVRCP
+  cover-art interoperability against Bumble, BTstack, and Zephyr. HSP and HID
+  run against BTstack, the only peers with native implementations; HSP also
+  exchanges PCM over the raw SCO HCI path. AVRCP cover art runs against Zephyr
+  and BTstack; AVRCP browsing is covered live against BTstack over ERTM.
 
 Planned:
 
-- HID host/device (keyboards, mice, gamepads, and other HIDP devices).
 - Dynamic SDP record registration (static multi-profile composition is
   implemented).
 
@@ -235,6 +239,8 @@ cargo test -p bt-classic-test-vectors
 cargo test -p bt-classic-tests --test golden_hci --test golden_eir
 cargo test -p bt-classic-tests --test profile_infrastructure
 cargo test -p bt-classic-tests --test stack_obex
+cargo test -p bt-classic-hid
+cargo test -p bt-classic-tests --test stack_hid
 cargo test -p bt-classic-tests --test stack_sco
 cargo test -p bt-classic-tests --test golden_rfcomm --test stack_rfcomm
 cargo test -p bt-classic-tests --test stack_hsp
@@ -248,6 +254,7 @@ cargo build -p bt-classic-core --target riscv32imac-unknown-none-elf --no-defaul
 cargo build -p bt-classic-rfcomm --target riscv32imac-unknown-none-elf --no-default-features
 cargo build -p bt-classic-hfp --target riscv32imac-unknown-none-elf --no-default-features
 cargo build -p bt-classic-obex --target riscv32imac-unknown-none-elf --no-default-features
+cargo build -p bt-classic-hid --target riscv32imac-unknown-none-elf --no-default-features
 cargo build -p bt-classic-embassy --target riscv32imac-unknown-none-elf --no-default-features
 ```
 

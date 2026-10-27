@@ -6,6 +6,8 @@ pub mod h4;
 #[cfg(unix)]
 pub mod hfp;
 #[cfg(unix)]
+pub mod hid;
+#[cfg(unix)]
 pub mod hsp;
 #[cfg(unix)]
 pub mod interop;

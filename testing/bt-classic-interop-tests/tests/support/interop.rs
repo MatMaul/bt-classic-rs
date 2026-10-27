@@ -250,6 +250,10 @@ pub enum PeerRole {
     AvrcpTarget,
     /// The peer is an AVRCP Controller; the Rust side is a Target.
     AvrcpController,
+    /// The peer is a HID Device; the Rust side is a Host.
+    HidDevice,
+    /// The peer is a HID Host; the Rust side is a Device.
+    HidHost,
 }
 
 impl PeerRole {
@@ -266,6 +270,8 @@ impl PeerRole {
             Self::HfpHandsFree => "hfp-hf",
             Self::AvrcpTarget => "avrcp-target",
             Self::AvrcpController => "avrcp-controller",
+            Self::HidDevice => "hid-device",
+            Self::HidHost => "hid-host",
         }
     }
 }
@@ -316,6 +322,8 @@ pub enum PeerScenario {
     /// The peer runs an AVRCP 1.6 cover-art session in the role selected by
     /// [`PeerRole`]: a target serves images, or a controller fetches them.
     AvrcpCoverArt,
+    /// The peer runs a HID session in the role selected by [`PeerRole`].
+    HidSession,
 }
 
 impl PeerScenario {
@@ -337,6 +345,7 @@ impl PeerScenario {
             Self::HfpSession => "hfp-session",
             Self::AvrcpSession => "avrcp-session",
             Self::AvrcpCoverArt => "avrcp-cover-art",
+            Self::HidSession => "hid-session",
         }
     }
 }

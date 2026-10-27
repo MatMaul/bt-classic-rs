@@ -5,6 +5,7 @@ pub mod a2dp;
 pub mod avdtp;
 pub mod avrcp;
 pub mod hfp;
+pub mod hid;
 pub mod hsp;
 pub mod l2cap;
 pub mod pending;

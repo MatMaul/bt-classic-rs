@@ -333,3 +333,23 @@ fn our_rfcomm_server_exchanges_data_with_a_btstack_client() {
     support::rfcomm::server_exchanges_data_with_a_peer_client()
         .expect("RFCOMM server interop with BTstack");
 }
+
+// ---------------------------------------------------------------------------
+// HID coverage
+// ---------------------------------------------------------------------------
+//
+// BTstack has both a HID Host and a HID Device. Our host discovers and drives
+// BTstack's keyboard, and our device accepts BTstack's host. Bumble and Zephyr
+// do not implement HID, so these tests are BTstack-only.
+
+#[test]
+#[ignore = "requires a built BTstack peer; see testing/bt-classic-interop-tests/scripts/build-interop-btstack.sh"]
+fn our_hid_host_connects_to_a_btstack_device() {
+    support::hid::host_connects_to_a_peer_device().expect("HID Host interop with BTstack");
+}
+
+#[test]
+#[ignore = "requires a built BTstack peer; see testing/bt-classic-interop-tests/scripts/build-interop-btstack.sh"]
+fn our_hid_device_accepts_a_btstack_host() {
+    support::hid::device_accepts_a_peer_host().expect("HID Device interop with BTstack");
+}

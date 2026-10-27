@@ -1,0 +1,950 @@
+//! The HID device facade.
+//!
+//! A [`HidDevice`] advertises its application-owned service record through SDP,
+//! accepts the host's control and interrupt channels, answers HIDP requests
+//! from the host's state, and sends input reports supplied by the application.
+//! GET_REPORT is surfaced as [`crate::HidEvent::ReportRequest`]; the
+//! application answers with [`HidDevice::respond_report`].
+
+use heapless::{Deque, Vec};
+
+use bt_classic_core::{
+    BdAddr, ChannelDirection, ChannelId, ConnHandle, ConnectionResult, DefaultStack,
+    Error as CoreError, Instant, L2capAction, SecurityState, Status,
+};
+
+use crate::common::{OutMessage, QueuedAction, QueuedEvent};
+use crate::error::Error;
+use crate::hidp::{self, ControlOperation, HandshakeStatus, Message, Protocol, ReportType};
+use crate::profile::{
+    CONTROL_CHANNEL_PSM, HidChannels, HidDeviceConfig, HidEvent, HidInput, HidReportRequest,
+    HidState, INTERRUPT_CHANNEL_PSM,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ChannelKind {
+    Control,
+    Interrupt,
+}
+
+/// A sans-IO HID device facade.
+///
+/// `REPORT` bounds one HIDP message, and `ACTIONS`, `EVENTS`, and `OUT` bound
+/// the queued actions, events, and outgoing messages.
+pub struct HidDevice<
+    const REPORT: usize = 256,
+    const ACTIONS: usize = 8,
+    const EVENTS: usize = 8,
+    const OUT: usize = 4,
+> {
+    config: HidDeviceConfig,
+    state: HidState,
+    handle: Option<ConnHandle>,
+    addr: Option<BdAddr>,
+    security: SecurityState,
+    awaiting_security: bool,
+    connect_requested: bool,
+    control: Option<ChannelId>,
+    interrupt: Option<ChannelId>,
+    mtu: u16,
+    protocol: Protocol,
+    idle: u8,
+    awaiting_report: Option<HidReportRequest>,
+    actions: Deque<QueuedAction, ACTIONS>,
+    events: Deque<QueuedEvent<REPORT>, EVENTS>,
+    out: Deque<OutMessage<REPORT>, OUT>,
+    current_out: Option<OutMessage<REPORT>>,
+    current_event: Option<QueuedEvent<REPORT>>,
+    now: Instant,
+    deadline: Option<Instant>,
+    events_dropped: u32,
+    protocol_errors: u32,
+}
+
+impl<const REPORT: usize, const ACTIONS: usize, const EVENTS: usize, const OUT: usize>
+    HidDevice<REPORT, ACTIONS, EVENTS, OUT>
+{
+    /// Creates a device with the given configuration.
+    pub fn new(config: HidDeviceConfig) -> Result<Self, Error> {
+        if REPORT < 4 {
+            return Err(Error::InvalidParameter);
+        }
+        Ok(Self {
+            config,
+            state: HidState::Idle,
+            handle: None,
+            addr: None,
+            security: SecurityState::NONE,
+            awaiting_security: false,
+            connect_requested: false,
+            control: None,
+            interrupt: None,
+            mtu: 0,
+            protocol: config.protocol,
+            idle: config.idle,
+            awaiting_report: None,
+            actions: Deque::new(),
+            events: Deque::new(),
+            out: Deque::new(),
+            current_out: None,
+            current_event: None,
+            now: Instant::ZERO,
+            deadline: None,
+            events_dropped: 0,
+            protocol_errors: 0,
+        })
+    }
+
+    /// Returns the device configuration.
+    pub const fn config(&self) -> HidDeviceConfig {
+        self.config
+    }
+
+    /// Registers both HID PSMs with the configured channel policies.
+    ///
+    /// Call this after `Event::Ready`. The policies are manual, so the facade
+    /// sees every inbound channel request and accepts it itself.
+    pub fn register_psms(&self, stack: &mut DefaultStack) -> Result<(), CoreError> {
+        stack.register_psm(CONTROL_CHANNEL_PSM, self.config.control_psm_policy())?;
+        stack.register_psm(INTERRUPT_CHANNEL_PSM, self.config.interrupt_psm_policy())
+    }
+
+    /// Returns the public state.
+    pub const fn state(&self) -> HidState {
+        self.state
+    }
+
+    /// Returns the ACL connection handle.
+    pub const fn handle(&self) -> Option<ConnHandle> {
+        self.handle
+    }
+
+    /// Returns the peer address.
+    pub const fn addr(&self) -> Option<BdAddr> {
+        self.addr
+    }
+
+    /// Returns the control and interrupt channels when both are open.
+    pub fn channels(&self) -> Option<HidChannels> {
+        Some(HidChannels {
+            control: self.control?,
+            interrupt: self.interrupt?,
+        })
+    }
+
+    /// Returns whether both HID channels are open.
+    pub const fn is_connected(&self) -> bool {
+        matches!(self.state, HidState::Connected)
+    }
+
+    /// Returns the current protocol.
+    pub const fn protocol(&self) -> Protocol {
+        self.protocol
+    }
+
+    /// Returns the current idle rate in 4 ms units.
+    pub const fn idle(&self) -> u8 {
+        self.idle
+    }
+
+    /// Returns the pending GET_REPORT request, if the host is waiting.
+    pub const fn awaiting_report(&self) -> Option<HidReportRequest> {
+        self.awaiting_report
+    }
+
+    /// Returns the number of events dropped because the queue was full.
+    pub const fn events_dropped(&self) -> u32 {
+        self.events_dropped
+    }
+
+    /// Returns the number of malformed HIDP messages observed.
+    pub const fn protocol_errors(&self) -> u32 {
+        self.protocol_errors
+    }
+
+    // ---- Application commands -----------------------------------------
+
+    /// Opens both HID channels to a host, supporting reconnect-initiate.
+    ///
+    /// The ACL link must already be established and reported through
+    /// [`HidInput::Connected`]. The host must have bonded to this device for
+    /// the connection to be accepted.
+    pub fn connect(&mut self, now: Instant, handle: ConnHandle) -> Result<(), Error> {
+        self.now = now;
+        if let Some(current) = self.handle {
+            if current != handle {
+                return Err(Error::UnexpectedState);
+            }
+        } else {
+            self.handle = Some(handle);
+        }
+        if matches!(self.state, HidState::Connected | HidState::Connecting) {
+            return Err(Error::UnexpectedState);
+        }
+        self.connect_requested = true;
+        if !self.security_satisfied() {
+            self.require_security();
+            return Ok(());
+        }
+        self.queue_connect(ChannelKind::Control)
+    }
+
+    /// Closes both HID channels.
+    pub fn disconnect(&mut self, now: Instant) -> Result<(), Error> {
+        self.now = now;
+        let control = self.control;
+        let interrupt = self.interrupt;
+        if control.is_none() && interrupt.is_none() {
+            self.state = HidState::Idle;
+            return Ok(());
+        }
+        self.state = HidState::Disconnecting;
+        if let Some(cid) = control {
+            self.push_action(QueuedAction::L2capDisconnect(cid))?;
+        }
+        if let Some(cid) = interrupt {
+            self.push_action(QueuedAction::L2capDisconnect(cid))?;
+        }
+        Ok(())
+    }
+
+    /// Sends one report on the interrupt channel.
+    pub fn send_report(
+        &mut self,
+        now: Instant,
+        report_type: ReportType,
+        report_id: u8,
+        data: &[u8],
+    ) -> Result<(), Error> {
+        self.now = now;
+        if report_type == ReportType::Other {
+            return Err(Error::InvalidParameter);
+        }
+        if 2 + data.len() > REPORT {
+            return Err(Error::NoResources);
+        }
+        if self.state != HidState::Connected {
+            return Err(Error::UnexpectedState);
+        }
+        let report_ids = self.report_ids_active().then_some(report_id);
+        self.queue_message(
+            ChannelKind::Interrupt,
+            Message::Data {
+                report_type,
+                report_id: report_ids,
+                data,
+            },
+        )
+    }
+
+    /// Sends an input report on the interrupt channel.
+    pub fn send_input_report(
+        &mut self,
+        now: Instant,
+        report_id: u8,
+        data: &[u8],
+    ) -> Result<(), Error> {
+        self.send_report(now, ReportType::Input, report_id, data)
+    }
+
+    /// Answers a [`HidEvent::ReportRequest`] with report data.
+    pub fn respond_report(
+        &mut self,
+        now: Instant,
+        report_type: ReportType,
+        report_id: u8,
+        data: &[u8],
+    ) -> Result<(), Error> {
+        self.now = now;
+        let request = self.awaiting_report.ok_or(Error::UnexpectedState)?;
+        if request.report_type != report_type {
+            return Err(Error::InvalidParameter);
+        }
+        if self.report_ids_active() && request.report_id != report_id {
+            return Err(Error::InvalidParameter);
+        }
+        if 2 + data.len() > REPORT {
+            return Err(Error::NoResources);
+        }
+        let report_ids = self.report_ids_active().then_some(report_id);
+        self.queue_message(
+            ChannelKind::Control,
+            Message::Data {
+                report_type,
+                report_id: report_ids,
+                data,
+            },
+        )?;
+        self.awaiting_report = None;
+        self.deadline = None;
+        Ok(())
+    }
+
+    /// Answers a pending [`HidEvent::ReportRequest`] with a handshake.
+    pub fn respond_handshake(
+        &mut self,
+        now: Instant,
+        status: HandshakeStatus,
+    ) -> Result<(), Error> {
+        self.now = now;
+        if self.awaiting_report.is_none() {
+            return Err(Error::UnexpectedState);
+        }
+        self.queue_message(ChannelKind::Control, Message::Handshake(status))?;
+        self.awaiting_report = None;
+        self.deadline = None;
+        Ok(())
+    }
+
+    /// Sends a HID_CONTROL operation to the host.
+    pub fn send_control(&mut self, now: Instant, operation: ControlOperation) -> Result<(), Error> {
+        self.now = now;
+        if self.state != HidState::Connected {
+            return Err(Error::UnexpectedState);
+        }
+        self.queue_message(ChannelKind::Control, Message::Control(operation))
+    }
+
+    // ---- Core input ---------------------------------------------------
+
+    /// Handles a normalised core event.
+    pub fn handle_core_event(&mut self, now: Instant, input: HidInput<'_>) -> Result<(), Error> {
+        self.now = now;
+        match input {
+            HidInput::Connected { handle, addr } => self.on_connected(handle, addr),
+            HidInput::Disconnected { handle, reason } => self.on_disconnected(handle, reason),
+            HidInput::SecurityState { handle, state } => self.on_security(handle, state),
+            HidInput::SecurityRequired {
+                handle,
+                requirements,
+            } => {
+                self.awaiting_security = true;
+                self.emit(QueuedEvent::SecurityRequired {
+                    handle,
+                    requirements,
+                });
+                Ok(())
+            }
+            HidInput::L2capChannelRequest { handle, cid, psm } => {
+                self.on_channel_request(handle, cid, psm)
+            }
+            HidInput::L2capChannelOpened {
+                handle,
+                cid,
+                psm,
+                mtu,
+                direction,
+            } => self.on_channel_opened(handle, cid, psm, mtu, direction),
+            HidInput::L2capData { cid, data, .. } => self.on_data(cid, data),
+            HidInput::L2capChannelClosed { cid, reason, .. } => self.on_channel_closed(cid, reason),
+            HidInput::L2capTxReady { .. } => Ok(()),
+            HidInput::SdpServiceRecord { .. }
+            | HidInput::SdpComplete { .. }
+            | HidInput::SdpMore { .. }
+            | HidInput::SdpError { .. } => Ok(()),
+        }
+    }
+
+    /// Advances time-based state.
+    pub fn handle_timeout(&mut self, now: Instant) {
+        self.now = now;
+        let Some(deadline) = self.deadline else {
+            return;
+        };
+        if !Instant::reached(now, deadline) {
+            return;
+        }
+        self.deadline = None;
+        if self.awaiting_report.take().is_some() {
+            self.emit(QueuedEvent::Error(Error::Timeout));
+        }
+    }
+
+    /// Returns the next timer deadline.
+    pub const fn next_deadline(&self) -> Option<Instant> {
+        self.deadline
+    }
+
+    // ---- Polling ------------------------------------------------------
+
+    /// Returns the next action to apply to the core.
+    pub fn poll_action(&mut self) -> Option<L2capAction<'_>> {
+        self.current_out = None;
+
+        while let Some(action) = self.actions.pop_front() {
+            match action {
+                QueuedAction::L2capConnect {
+                    handle,
+                    psm,
+                    params,
+                } => {
+                    return Some(L2capAction::Connect {
+                        handle,
+                        psm,
+                        params,
+                    });
+                }
+                QueuedAction::L2capAccept { cid, params } => {
+                    return Some(L2capAction::Accept { cid, params });
+                }
+                QueuedAction::L2capReject { cid, result } => {
+                    return Some(L2capAction::Reject { cid, result });
+                }
+                QueuedAction::L2capDisconnect(cid) => {
+                    return Some(L2capAction::Disconnect { cid });
+                }
+                QueuedAction::SdpConnect(_)
+                | QueuedAction::SdpSearch(_)
+                | QueuedAction::SdpContinue(_)
+                | QueuedAction::SdpDisconnect(_) => {}
+            }
+        }
+
+        if let Some(message) = self.out.pop_front() {
+            self.current_out = Some(message);
+            let message = self.current_out.as_ref()?;
+            return Some(L2capAction::Send {
+                cid: message.cid,
+                data: message.as_slice(),
+            });
+        }
+
+        None
+    }
+
+    /// Returns the next application event.
+    pub fn poll_event(&mut self) -> Option<HidEvent<'_>> {
+        self.current_event = None;
+        let event = self.events.pop_front()?;
+        self.current_event = Some(event);
+        let event = self.current_event.as_ref()?;
+        Some(match event {
+            QueuedEvent::Connected { handle, channels } => HidEvent::Connected {
+                handle: *handle,
+                channels: *channels,
+            },
+            QueuedEvent::InputReport {
+                handle,
+                report_type,
+                report_id,
+                data,
+            } => HidEvent::InputReport {
+                handle: *handle,
+                report_type: *report_type,
+                report_id: *report_id,
+                data: data.as_slice(),
+            },
+            QueuedEvent::OutputReport {
+                handle,
+                report_id,
+                data,
+            } => HidEvent::OutputReport {
+                handle: *handle,
+                report_id: *report_id,
+                data: data.as_slice(),
+            },
+            QueuedEvent::FeatureReport {
+                handle,
+                report_id,
+                data,
+            } => HidEvent::FeatureReport {
+                handle: *handle,
+                report_id: *report_id,
+                data: data.as_slice(),
+            },
+            QueuedEvent::ReportRequest { handle, request } => HidEvent::ReportRequest {
+                handle: *handle,
+                request: *request,
+            },
+            QueuedEvent::Handshake { handle, status } => HidEvent::Handshake {
+                handle: *handle,
+                status: *status,
+            },
+            QueuedEvent::ProtocolChanged { handle, protocol } => HidEvent::ProtocolChanged {
+                handle: *handle,
+                protocol: *protocol,
+            },
+            QueuedEvent::IdleChanged { handle, idle } => HidEvent::IdleChanged {
+                handle: *handle,
+                idle: *idle,
+            },
+            QueuedEvent::VirtualCableUnplug { handle } => {
+                HidEvent::VirtualCableUnplug { handle: *handle }
+            }
+            QueuedEvent::Disconnected { handle, reason } => HidEvent::Disconnected {
+                handle: *handle,
+                reason: *reason,
+            },
+            QueuedEvent::SecurityRequired {
+                handle,
+                requirements,
+            } => HidEvent::SecurityRequired {
+                handle: *handle,
+                requirements: *requirements,
+            },
+            QueuedEvent::Error(error) => HidEvent::Error(*error),
+        })
+    }
+
+    // ---- Link handling ------------------------------------------------
+
+    fn on_connected(&mut self, handle: ConnHandle, addr: BdAddr) -> Result<(), Error> {
+        if self.handle.is_some() && self.handle != Some(handle) {
+            return Ok(());
+        }
+        // Ignore unrelated ACL links. The device binds to a link when the
+        // application starts a reconnect or when a HID channel request or
+        // channel-open event names it.
+        if self.handle.is_none() && !self.connect_requested {
+            return Ok(());
+        }
+        self.handle = Some(handle);
+        self.addr = Some(addr);
+        if self.state == HidState::Idle {
+            self.state = HidState::WaitingForLink;
+        }
+        if self.connect_requested && self.control.is_none() {
+            if !self.security_satisfied() {
+                self.require_security();
+            } else if self.state != HidState::Connecting {
+                self.queue_connect(ChannelKind::Control)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn on_disconnected(&mut self, handle: ConnHandle, reason: Status) -> Result<(), Error> {
+        if self.handle.is_some() && self.handle != Some(handle) {
+            return Ok(());
+        }
+        let was_connected = self.control.is_some()
+            || self.interrupt.is_some()
+            || matches!(self.state, HidState::Connected | HidState::Disconnecting);
+        self.reset_connection();
+        self.handle = None;
+        self.addr = None;
+        self.connect_requested = false;
+        if was_connected {
+            self.emit(QueuedEvent::Disconnected { handle, reason });
+        }
+        Ok(())
+    }
+
+    fn on_security(&mut self, handle: ConnHandle, state: SecurityState) -> Result<(), Error> {
+        if self.handle.is_some() && self.handle != Some(handle) {
+            return Ok(());
+        }
+        self.security = state;
+        if self.awaiting_security && self.security_satisfied() {
+            self.awaiting_security = false;
+            if self.connect_requested && self.control.is_none() && self.handle.is_some() {
+                self.queue_connect(ChannelKind::Control)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn on_channel_request(
+        &mut self,
+        handle: ConnHandle,
+        cid: ChannelId,
+        psm: u16,
+    ) -> Result<(), Error> {
+        if psm != CONTROL_CHANNEL_PSM && psm != INTERRUPT_CHANNEL_PSM {
+            return Ok(());
+        }
+        if self.handle.is_some() && self.handle != Some(handle) {
+            return self.push_action(QueuedAction::L2capReject {
+                cid,
+                result: ConnectionResult::NoResourcesAvailable,
+            });
+        }
+        self.handle = Some(handle);
+        if !self.security_satisfied() {
+            self.require_security();
+            return self.push_action(QueuedAction::L2capReject {
+                cid,
+                result: ConnectionResult::SecurityBlock,
+            });
+        }
+        let taken = if psm == CONTROL_CHANNEL_PSM {
+            self.control.is_some()
+        } else {
+            self.interrupt.is_some()
+        };
+        if taken {
+            return self.push_action(QueuedAction::L2capReject {
+                cid,
+                result: ConnectionResult::NoResourcesAvailable,
+            });
+        }
+        if self.state == HidState::Idle || self.state == HidState::WaitingForLink {
+            self.state = HidState::Connecting;
+        }
+        let params = if psm == CONTROL_CHANNEL_PSM {
+            self.config.control_params
+        } else {
+            self.config.interrupt_params
+        };
+        self.push_action(QueuedAction::L2capAccept { cid, params })
+    }
+
+    fn on_channel_opened(
+        &mut self,
+        handle: ConnHandle,
+        cid: ChannelId,
+        psm: u16,
+        mtu: u16,
+        direction: ChannelDirection,
+    ) -> Result<(), Error> {
+        if psm != CONTROL_CHANNEL_PSM && psm != INTERRUPT_CHANNEL_PSM {
+            return Ok(());
+        }
+        if self.handle.is_some() && self.handle != Some(handle) {
+            return Ok(());
+        }
+        self.handle = Some(handle);
+        if psm == CONTROL_CHANNEL_PSM {
+            self.control = Some(cid);
+        } else {
+            self.interrupt = Some(cid);
+        }
+        self.mtu = mtu;
+
+        if self.connect_requested
+            && direction == ChannelDirection::Outbound
+            && psm == CONTROL_CHANNEL_PSM
+            && self.interrupt.is_none()
+        {
+            self.queue_connect(ChannelKind::Interrupt)?;
+        }
+
+        if let Some(channels) = self.channels() {
+            if self.state != HidState::Connected {
+                self.state = HidState::Connected;
+                let Some(handle) = self.handle else {
+                    return Ok(());
+                };
+                self.emit(QueuedEvent::Connected { handle, channels });
+            }
+        }
+        Ok(())
+    }
+
+    fn on_channel_closed(&mut self, cid: ChannelId, reason: Status) -> Result<(), Error> {
+        if self.control != Some(cid) && self.interrupt != Some(cid) {
+            return Ok(());
+        }
+        let Some(handle) = self.handle else {
+            return Ok(());
+        };
+        let was_connected = self.control.is_some()
+            || self.interrupt.is_some()
+            || matches!(self.state, HidState::Connected | HidState::Disconnecting);
+        let other = if self.control == Some(cid) {
+            self.control = None;
+            self.interrupt
+        } else {
+            self.interrupt = None;
+            self.control
+        };
+        self.control = None;
+        self.interrupt = None;
+        self.awaiting_report = None;
+        self.deadline = None;
+        self.state = HidState::Idle;
+        if let Some(other) = other {
+            let _ = self.push_action(QueuedAction::L2capDisconnect(other));
+        }
+        if was_connected {
+            self.emit(QueuedEvent::Disconnected { handle, reason });
+        }
+        Ok(())
+    }
+
+    // ---- HIDP ---------------------------------------------------------
+
+    fn on_data(&mut self, cid: ChannelId, packet: &[u8]) -> Result<(), Error> {
+        if self.control != Some(cid) && self.interrupt != Some(cid) {
+            return Ok(());
+        }
+        let report_ids = self.report_ids_active();
+        let message = match hidp::parse(packet, report_ids) {
+            Ok(message) => message,
+            Err(error) => {
+                self.protocol_errors = self.protocol_errors.saturating_add(1);
+                self.emit(QueuedEvent::Error(error));
+                return Ok(());
+            }
+        };
+        let Some(handle) = self.handle else {
+            return Ok(());
+        };
+
+        match message {
+            Message::Handshake(status) => {
+                self.emit(QueuedEvent::Handshake { handle, status });
+                Ok(())
+            }
+            Message::Control(operation) => self.on_control(handle, operation),
+            Message::GetReport {
+                report_type,
+                report_id,
+                ..
+            } => self.on_get_report(handle, report_type, report_id),
+            Message::SetReport {
+                report_type,
+                report_id,
+                data,
+            } => self.on_set_report(handle, report_type, report_id.unwrap_or(0), data),
+            Message::GetProtocol => {
+                let protocol = self.protocol.as_raw();
+                self.queue_message(
+                    ChannelKind::Control,
+                    Message::Data {
+                        report_type: ReportType::Other,
+                        report_id: None,
+                        data: &[protocol],
+                    },
+                )
+            }
+            Message::SetProtocol(protocol) => self.on_set_protocol(handle, protocol),
+            Message::GetIdle => {
+                let idle = self.idle;
+                self.queue_message(
+                    ChannelKind::Control,
+                    Message::Data {
+                        report_type: ReportType::Other,
+                        report_id: None,
+                        data: &[idle],
+                    },
+                )
+            }
+            Message::SetIdle { idle } => self.on_set_idle(handle, idle),
+            Message::Data {
+                report_type,
+                report_id,
+                data,
+            } => {
+                let report_id = report_id.unwrap_or(0);
+                self.queue_report_event(handle, report_type, report_id, data);
+                Ok(())
+            }
+            Message::Unsupported { .. } => self.queue_message(
+                ChannelKind::Control,
+                Message::Handshake(HandshakeStatus::UnsupportedRequest),
+            ),
+        }
+    }
+
+    fn on_control(&mut self, handle: ConnHandle, operation: ControlOperation) -> Result<(), Error> {
+        match operation {
+            ControlOperation::VirtualCableUnplug => {
+                self.emit(QueuedEvent::VirtualCableUnplug { handle });
+                Ok(())
+            }
+            ControlOperation::Suspend | ControlOperation::ExitSuspend => Ok(()),
+            ControlOperation::Nop
+            | ControlOperation::HardReset
+            | ControlOperation::SoftReset
+            | ControlOperation::Other(_) => self.queue_message(
+                ChannelKind::Control,
+                Message::Handshake(HandshakeStatus::UnsupportedRequest),
+            ),
+        }
+    }
+
+    fn on_get_report(
+        &mut self,
+        handle: ConnHandle,
+        report_type: ReportType,
+        report_id: Option<u8>,
+    ) -> Result<(), Error> {
+        if !report_type.is_report() {
+            return self.queue_message(
+                ChannelKind::Control,
+                Message::Handshake(HandshakeStatus::InvalidParameter),
+            );
+        }
+        if self.awaiting_report.is_some() {
+            return self.queue_message(
+                ChannelKind::Control,
+                Message::Handshake(HandshakeStatus::NotReady),
+            );
+        }
+        let request = HidReportRequest {
+            report_type,
+            report_id: report_id.unwrap_or(0),
+        };
+        self.awaiting_report = Some(request);
+        self.deadline = Some(self.now.wrapping_add(self.config.response_timeout));
+        self.emit(QueuedEvent::ReportRequest { handle, request });
+        Ok(())
+    }
+
+    fn on_set_report(
+        &mut self,
+        handle: ConnHandle,
+        report_type: ReportType,
+        report_id: u8,
+        data: &[u8],
+    ) -> Result<(), Error> {
+        if !report_type.is_report() {
+            return self.queue_message(
+                ChannelKind::Control,
+                Message::Handshake(HandshakeStatus::InvalidParameter),
+            );
+        }
+        self.queue_report_event(handle, report_type, report_id, data);
+        self.queue_message(
+            ChannelKind::Control,
+            Message::Handshake(HandshakeStatus::Success),
+        )
+    }
+
+    fn on_set_protocol(&mut self, handle: ConnHandle, protocol: Protocol) -> Result<(), Error> {
+        if protocol == Protocol::Boot && !self.config.supports_boot_protocol {
+            return self.queue_message(
+                ChannelKind::Control,
+                Message::Handshake(HandshakeStatus::InvalidParameter),
+            );
+        }
+        self.protocol = protocol;
+        self.emit(QueuedEvent::ProtocolChanged { handle, protocol });
+        self.queue_message(
+            ChannelKind::Control,
+            Message::Handshake(HandshakeStatus::Success),
+        )
+    }
+
+    fn on_set_idle(&mut self, handle: ConnHandle, idle: u8) -> Result<(), Error> {
+        self.idle = idle;
+        self.emit(QueuedEvent::IdleChanged { handle, idle });
+        self.queue_message(
+            ChannelKind::Control,
+            Message::Handshake(HandshakeStatus::Success),
+        )
+    }
+
+    fn queue_report_event(
+        &mut self,
+        handle: ConnHandle,
+        report_type: ReportType,
+        report_id: u8,
+        data: &[u8],
+    ) {
+        let mut copy = Vec::new();
+        if copy.extend_from_slice(data).is_err() {
+            self.emit(QueuedEvent::Error(Error::NoResources));
+            return;
+        }
+        let event = match report_type {
+            ReportType::Input | ReportType::Other => QueuedEvent::InputReport {
+                handle,
+                report_type,
+                report_id,
+                data: copy,
+            },
+            ReportType::Output => QueuedEvent::OutputReport {
+                handle,
+                report_id,
+                data: copy,
+            },
+            ReportType::Feature => QueuedEvent::FeatureReport {
+                handle,
+                report_id,
+                data: copy,
+            },
+        };
+        self.emit(event);
+    }
+
+    fn queue_connect(&mut self, kind: ChannelKind) -> Result<(), Error> {
+        let Some(handle) = self.handle else {
+            return Err(Error::UnexpectedState);
+        };
+        let (psm, params) = match kind {
+            ChannelKind::Control => (CONTROL_CHANNEL_PSM, self.config.control_params),
+            ChannelKind::Interrupt => (INTERRUPT_CHANNEL_PSM, self.config.interrupt_params),
+        };
+        self.state = HidState::Connecting;
+        self.push_action(QueuedAction::L2capConnect {
+            handle,
+            psm,
+            params,
+        })
+    }
+
+    fn queue_message(&mut self, kind: ChannelKind, message: Message<'_>) -> Result<(), Error> {
+        let Some(cid) = self.channel_id(kind) else {
+            return Err(Error::UnexpectedState);
+        };
+        if self.out.is_full() {
+            return Err(Error::WouldBlock);
+        }
+        let mut buffer = [0u8; REPORT];
+        let len = message.encode(&mut buffer)?;
+        self.out
+            .push_back(OutMessage::new(cid, &buffer[..len])?)
+            .map_err(|_| Error::WouldBlock)?;
+        Ok(())
+    }
+
+    fn channel_id(&self, kind: ChannelKind) -> Option<ChannelId> {
+        match kind {
+            ChannelKind::Control => self.control,
+            ChannelKind::Interrupt => self.interrupt,
+        }
+    }
+
+    fn report_ids_active(&self) -> bool {
+        self.config.report_ids && self.protocol == Protocol::Report
+    }
+
+    // ---- Helpers ------------------------------------------------------
+
+    fn security_satisfied(&self) -> bool {
+        match self.config.security {
+            Some(requirements) => requirements.is_satisfied_by(self.security),
+            None => true,
+        }
+    }
+
+    fn require_security(&mut self) {
+        self.state = HidState::WaitingForSecurity;
+        if self.awaiting_security {
+            return;
+        }
+        self.awaiting_security = true;
+        if let (Some(handle), Some(requirements)) = (self.handle, self.config.security) {
+            self.emit(QueuedEvent::SecurityRequired {
+                handle,
+                requirements,
+            });
+        }
+    }
+
+    fn reset_connection(&mut self) {
+        self.control = None;
+        self.interrupt = None;
+        self.mtu = 0;
+        self.awaiting_report = None;
+        self.deadline = None;
+        self.state = HidState::Idle;
+    }
+
+    fn push_action(&mut self, action: QueuedAction) -> Result<(), Error> {
+        self.actions
+            .push_back(action)
+            .map_err(|_| Error::NoResources)
+    }
+
+    fn emit(&mut self, event: QueuedEvent<REPORT>) {
+        if self.events.push_back(event).is_err() {
+            self.events_dropped = self.events_dropped.saturating_add(1);
+        }
+    }
+}
+
+/// A HID device with the default capacities.
+pub type DefaultHidDevice = HidDevice<256, 8, 8, 4>;

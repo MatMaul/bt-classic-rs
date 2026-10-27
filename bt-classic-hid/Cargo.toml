@@ -1,0 +1,22 @@
+[package]
+name = "bt-classic-hid"
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.85"
+description = "Sans-IO HID Profile (HIDP) host and device for Bluetooth Classic"
+license = "MIT OR Apache-2.0"
+keywords = ["bluetooth", "hid", "hidp", "no-std"]
+categories = ["embedded", "network-programming", "no-std"]
+
+[dependencies]
+bt-classic-core = { path = "../bt-classic-core" }
+heapless = "0.9"
+defmt = { version = "1", optional = true }
+
+[features]
+default = []
+defmt = ["dep:defmt", "bt-classic-core/defmt"]
+std = []
+
+[lints.rust]
+unsafe_code = "deny"

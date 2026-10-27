@@ -12,8 +12,8 @@ use bt_classic_core::{
     Uuid,
     hci::codes::op,
     sdp::{
-        self, A2DP_HANDLE_RANGE, AVRCP_HANDLE_RANGE, HFP_HANDLE_RANGE, HSP_HANDLE_RANGE,
-        OBEX_HANDLE_RANGE, OBEX_PSM, RFCOMM_HANDLE_RANGE, well_known,
+        self, A2DP_HANDLE_RANGE, AVRCP_HANDLE_RANGE, HFP_HANDLE_RANGE, HID_HANDLE_RANGE,
+        HSP_HANDLE_RANGE, OBEX_HANDLE_RANGE, OBEX_PSM, RFCOMM_HANDLE_RANGE, well_known,
     },
     sdp_records,
 };
@@ -72,6 +72,8 @@ fn constant_for_profile_uuid(name: &str) -> Uuid {
         "hfp-hands-free" => well_known::HANDS_FREE,
         "hfp-audio-gateway" => well_known::HANDS_FREE_AUDIO_GATEWAY,
         "cover-art-obex" => well_known::COVER_ART_OBEX,
+        "hidp" => well_known::HIDP,
+        "human-interface-device" => well_known::HUMAN_INTERFACE_DEVICE,
         other => panic!("unknown profile UUID name `{other}`"),
     }
 }
@@ -80,6 +82,7 @@ fn constant_for_uuid16(value: u16) -> Uuid {
     match value {
         0x0003 => well_known::RFCOMM,
         0x0008 => well_known::OBEX,
+        0x0011 => well_known::HIDP,
         0x0017 => well_known::AVCTP,
         0x0019 => well_known::AVDTP,
         0x0100 => well_known::L2CAP,
@@ -97,6 +100,7 @@ fn constant_for_uuid16(value: u16) -> Uuid {
         0x111d => well_known::IMAGING_REFERENCED_OBJECTS,
         0x111e => well_known::HANDS_FREE,
         0x111f => well_known::HANDS_FREE_AUDIO_GATEWAY,
+        0x1124 => well_known::HUMAN_INTERFACE_DEVICE,
         other => panic!("unknown profile UUID {other:#06x}"),
     }
 }
@@ -234,6 +238,7 @@ static HFP_RECORD: ServiceRecord = ServiceRecord::new(HFP_HANDLE_RANGE.0 + 1, &[
 static AVRCP_RECORD: ServiceRecord = ServiceRecord::new(AVRCP_HANDLE_RANGE.0 + 1, &[]);
 static BIP_RECORD: ServiceRecord = ServiceRecord::new(OBEX_HANDLE_RANGE.0 + 1, &[]);
 static RFCOMM_RECORD: ServiceRecord = ServiceRecord::new(RFCOMM_HANDLE_RANGE.0 + 1, &[]);
+static HID_RECORD: ServiceRecord = ServiceRecord::new(HID_HANDLE_RANGE.0 + 1, &[]);
 
 static COMBINED_RECORDS: &[ServiceRecord] = sdp_records![
     a2dp_sdp::AUDIO_SOURCE_RECORD,
@@ -243,6 +248,7 @@ static COMBINED_RECORDS: &[ServiceRecord] = sdp_records![
     AVRCP_RECORD,
     BIP_RECORD,
     RFCOMM_RECORD,
+    HID_RECORD,
 ];
 
 #[test]

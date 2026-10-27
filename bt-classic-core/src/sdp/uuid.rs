@@ -144,6 +144,8 @@ pub mod well_known {
     pub const RFCOMM: Uuid = Uuid::Uuid16(0x0003);
     /// OBEX protocol.
     pub const OBEX: Uuid = Uuid::Uuid16(0x0008);
+    /// Human Interface Device Profile (HIDP) protocol.
+    pub const HIDP: Uuid = Uuid::Uuid16(0x0011);
     /// AVCTP protocol.
     pub const AVCTP: Uuid = Uuid::Uuid16(0x0017);
     /// AVDTP protocol.

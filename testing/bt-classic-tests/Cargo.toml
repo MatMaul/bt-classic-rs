@@ -11,6 +11,7 @@ bt-classic-a2dp = { path = "../../bt-classic-a2dp" }
 bt-classic-rfcomm = { path = "../../bt-classic-rfcomm" }
 bt-classic-hfp = { path = "../../bt-classic-hfp" }
 bt-classic-avrcp = { path = "../../bt-classic-avrcp" }
+bt-classic-hid = { path = "../../bt-classic-hid" }
 bt-classic-sbc = { path = "../../bt-classic-sbc" }
 
 [dev-dependencies]

@@ -67,6 +67,8 @@ Coverage matrix (`yes` means the suite test is generated for that peer):
 | `Reconfigure` rejection | no | yes | no |
 | Raw L2CAP ERTM (3 tests) | no | yes | no |
 | Peer ERTM MTU / FCS configuration (2 tests) | no | yes | no |
+| Our HID host connects to a peer HID device | no | yes | no |
+| Our HID device accepts a peer HID host | no | yes | no |
 
 The raw ERTM tests keep the cross-implementation canaries: the baseline exchange,
 our retransmission path after a dropped outbound fragment, acceptance of the
@@ -123,6 +125,11 @@ The gaps are deliberate:
   ERTM role, so the ERTM tests remain BTstack-only.
 - BTstack is currently the only peer whose raw ERTM service can be driven by the
   suite. Bumble and Zephyr expose A2DP only.
+- BTstack is the only peer with native HID host/device implementations, so both
+  HID directions are BTstack-only. The tests cover SDP discovery, both L2CAP
+  channels, an input report from the device, SET_REPORT and GET_REPORT, the
+  boot/report protocol exchange, and teardown. Bumble and Zephyr have no HID
+  profile.
 
 Bumble-only coverage for the narrowband (16-block/4-subband) sink and AVDTP
 signaling fragmentation remains in `interop_bumble.rs`. Zephyr-only coverage for
@@ -248,6 +255,29 @@ Known peer differences:
   application's `connected` callback returns. The peer therefore defers
   `bt_hfp_ag_remote_incoming` to a work item and disables in-band ringing.
 - BTstack and Zephyr report the call and audio-link state but no PCM counts.
+
+## HID
+
+BTstack is the only pinned peer with native HID implementations. The suite runs
+two tests in `interop_btstack.rs` using the shared harness in `support/hid.rs`:
+
+| Test | Bumble | BTstack | Zephyr |
+| --- | --- | --- | --- |
+| Our HID Host connects to the peer HID Device | no | yes | no |
+| Our HID Device accepts the peer HID Host | no | yes | no |
+
+Our Host discovers BTstack's keyboard SDP record, opens the control and
+interrupt channels, receives the device's Report ID 1 input report, sends
+SET_REPORT for the LED report, and reads the same input report back with
+GET_REPORT. Our Device advertises a boot keyboard record, sends an input report,
+answers BTstack's SET_REPORT with a handshake, and serves its GET_REPORT. The
+peer reports its own connection, report, handshake, and GET_REPORT observations.
+
+BTstack restores `HID_HOST_CONNECTION_ESTABLISHED` only after the
+SET_REPORT_RESPONSE callback returns, so the peer issues GET_REPORT from a short
+timer. The HID Device also sends an input report as soon as its channels open,
+which can precede our Host's SDP discovery; the host deliberately drops
+pre-discovery HIDP data because the report-ID declaration is not known yet.
 
 ## Bumble
 

@@ -16,6 +16,10 @@ use bt_classic_hfp::{
     DefaultHfpHandsFree, DefaultHspHeadset, HfpConfig, HfpFacade, HfpInput, HspConfig, HspFacade,
     HspInput,
 };
+use bt_classic_hid::{
+    CONTROL_PSM as HID_CONTROL_PSM, DefaultHidDevice, DefaultHidHost, HidDeviceConfig,
+    HidHostConfig, HidInput, INTERRUPT_PSM as HID_INTERRUPT_PSM,
+};
 use bt_classic_obex::{DefaultObexSession, ObexConfig, ObexInput, ObexRole};
 use bt_classic_rfcomm::{DefaultRfcommSession, RfcommConfig, RfcommInput};
 use support::{fake_controller::FakeController, stack::initialized};
@@ -267,10 +271,12 @@ enum Facade {
     Rfcomm(Box<DefaultRfcommSession>),
     Hfp(Box<DefaultHfpHandsFree>),
     Hsp(Box<DefaultHspHeadset>),
+    HidHost(Box<DefaultHidHost>),
+    HidDevice(Box<DefaultHidDevice>),
 }
 
 impl Facade {
-    fn all() -> [Self; 6] {
+    fn all() -> [Self; 8] {
         [
             Self::A2dp(Box::new(source())),
             Self::Avrcp(Box::new(controller())),
@@ -287,6 +293,13 @@ impl Facade {
             Self::Hsp(Box::new(
                 DefaultHspHeadset::new(HspConfig::default()).expect("HSP configuration"),
             )),
+            Self::HidHost(Box::new(
+                DefaultHidHost::new(HidHostConfig::default()).expect("HID host configuration"),
+            )),
+            Self::HidDevice(Box::new(
+                DefaultHidDevice::new(HidDeviceConfig::default())
+                    .expect("HID device configuration"),
+            )),
         ]
     }
 
@@ -298,6 +311,9 @@ impl Facade {
             Self::Avrcp(_) => psm == CONTROL_PSM || psm == BROWSING_PSM,
             Self::Obex(_) => psm == bt_classic_obex::PSM,
             Self::Rfcomm(_) | Self::Hfp(_) | Self::Hsp(_) => psm == bt_classic_rfcomm::PSM,
+            Self::HidHost(_) | Self::HidDevice(_) => {
+                psm == HID_CONTROL_PSM || psm == HID_INTERRUPT_PSM
+            }
         }
     }
 
@@ -352,6 +368,22 @@ impl Facade {
                 }
                 profile.poll_action().is_some()
             }
+            Self::HidHost(profile) => {
+                if let Some(input) = HidInput::from_event(event) {
+                    profile
+                        .handle_core_event(now, input)
+                        .expect("HID host must accept the event");
+                }
+                profile.poll_action().is_some()
+            }
+            Self::HidDevice(profile) => {
+                if let Some(input) = HidInput::from_event(event) {
+                    profile
+                        .handle_core_event(now, input)
+                        .expect("HID device must accept the event");
+                }
+                profile.poll_action().is_some()
+            }
         }
     }
 }
@@ -367,6 +399,8 @@ fn every_facade_ignores_channels_it_does_not_own() {
         BROWSING_PSM,
         bt_classic_obex::PSM,
         bt_classic_rfcomm::PSM,
+        HID_CONTROL_PSM,
+        HID_INTERRUPT_PSM,
     ];
 
     for psm in psms {
