@@ -7,7 +7,9 @@
 
 #![allow(dead_code)]
 
-use bt_classic_core::{BdAddr, Instant, PinCode, SecurityManager, SecurityNotice, StackConfig};
+use bt_classic_core::{
+    BdAddr, Instant, LinkKey, PinCode, SecurityManager, SecurityNotice, StackConfig,
+};
 
 /// The RFCOMM PSM used by the Audio Gateway in the example.
 pub const RFCOMM_PSM: u16 = 0x0003;
@@ -30,6 +32,40 @@ pub fn parse_addr(text: &str) -> Option<BdAddr> {
     }
     conventional.reverse();
     Some(BdAddr::new(conventional))
+}
+
+/// Parses a 128-bit link key as 32 hex digits.
+///
+/// `:` and `-` separators are ignored, so both a raw dump and a
+/// colon-separated spelling are accepted.
+pub fn parse_link_key(text: &str) -> Option<LinkKey> {
+    let digits: Vec<u8> = text
+        .bytes()
+        .filter(|byte| byte.is_ascii_hexdigit())
+        .collect();
+    if digits.len() != 32 {
+        return None;
+    }
+
+    let mut bytes = [0u8; 16];
+    for (index, chunk) in digits.chunks(2).enumerate() {
+        let high = (chunk[0] as char).to_digit(16)? as u8;
+        let low = (chunk[1] as char).to_digit(16)? as u8;
+        bytes[index] = (high << 4) | low;
+    }
+    Some(LinkKey::new(bytes))
+}
+
+/// Renders a link key as 32 lowercase hex digits, the form [`parse_link_key`]
+/// accepts.
+pub fn format_link_key(key: &LinkKey) -> String {
+    use std::fmt::Write as _;
+
+    let mut text = String::with_capacity(32);
+    for byte in key.as_bytes() {
+        let _ = write!(text, "{byte:02x}");
+    }
+    text
 }
 
 /// Base stack configuration shared by the examples.

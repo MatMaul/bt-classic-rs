@@ -7,26 +7,37 @@
 //! ```
 //!
 //! The example advertises all four services in SDP (A2DP Audio Source, AVRCP
-//! Controller, HFP Audio Gateway on RFCOMM channel 3, and HSP Audio Gateway on
+//! Target, HFP Audio Gateway on RFCOMM channel 3, and HSP Audio Gateway on
 //! RFCOMM channel 4) and serves whichever one the peer uses:
 //!
-//! - an A2DP sink gets a 440 Hz tone after AVRCP and AVDTP setup;
+//! - an A2DP sink gets a 440 Hz tone after AVDTP setup;
+//! - a headset or speaker acting as the AVRCP controller drives the local
+//!   player through the target (served in every profile selection, because the
+//!   record is always advertised and phones are the target side of AVCTP);
 //! - an HFP Hands-Free unit gets the Service Level Connection and a call;
 //! - an HSP headset gets the AT channel, a `RING`, and SCO audio.
 //!
-//! `--profile a2dp|hfp|hsp` restricts the example to one profile; `auto` (the
-//! default) serves every profile the peer engages. HFP and HSP listen on
-//! different RFCOMM server channels so both fit on one multiplexer.
+//! `--profile a2dp|hfp|hsp` selects the profile the example actively drives:
+//! A2DP/auto page a sink, while HFP/HSP wait for the headset to page us and
+//! ring it when the SLC opens. The A2DP source and the AVRCP target are served
+//! in every selection because their records are always advertised: a headset
+//! probes A2DP and hangs up when no stream follows, before it opens the HFP
+//! SLC. When call audio comes up the example suspends A2DP. HFP and HSP listen
+//! on different RFCOMM server channels so both fit on one multiplexer.
 //!
-//! Without a peer address the example starts an inquiry and connects to the
-//! first device it finds; it also stays page-scannable and accepts inbound ACL
-//! links so a paired headset can reconnect on its own.
+//! In `--a2dp`/`auto` runs it pages the peer, or starts an inquiry when no
+//! address is given (an A2DP source is the client). `--hfp`/`--hsp` runs are
+//! passive: they stay page-scannable and accept inbound ACL links, and the
+//! headset pages us and opens the SLC itself. Paging the headset from the
+//! Audio Gateway leaves it idle on a link it never opens the SLC over.
 //!
 //! Before a profile starts, the example authenticates and encrypts the ACL link
 //! (NoInputNoOutput SSP, or `BT_AUDIO_PIN`, default `0000`, for legacy pairing).
-//! It sets a 5.12 s link supervision timeout (`--supervision-timeout <seconds>`
-//! overrides it, `0` disables it) so the controller tears down a link whose
-//! peer vanished instead of leaving a phantom connection.
+//! A generated link key is printed so the next run can pass it back with
+//! `--link-key <hex>` and skip pairing. It sets a 5.12 s link supervision
+//! timeout (`--supervision-timeout <seconds>` overrides it, `0` disables it) so
+//! the controller tears down a link whose peer vanished instead of leaving a
+//! phantom connection.
 //!
 //! Set `BT_TRACE=1` to log every core event. The user-channel socket needs root,
 //! and the HCI device must be down and unclaimed by BlueZ.
@@ -34,11 +45,11 @@
 mod common;
 
 use bt_classic_a2dp::{A2dpEvent, A2dpInput, A2dpSource, SourceConfig, SourceState};
-use bt_classic_avrcp::{AvrcpConfig, AvrcpController, AvrcpEvent, AvrcpInput, CapabilityId};
+use bt_classic_avrcp::{AvrcpConfig, AvrcpEvent, AvrcpInput, AvrcpTarget};
 use bt_classic_core::{
     AUTH_REQUIREMENT_BONDING, BdAddr, ClassOfDevice, DefaultStack, Duration, Error, Event,
-    InquiryParams, Instant, IoCapabilities, PendingActions, PsmPolicy, ScanEnable, SdpConfig,
-    SecurityManager, ServiceRecord, sdp_records,
+    InquiryParams, Instant, IoCapabilities, LinkKey, PendingActions, PsmPolicy, ScanEnable,
+    SdpConfig, SecurityManager, ServiceRecord, sdp_records,
 };
 use bt_classic_embassy::{Application, Runner};
 use bt_classic_hfp::{
@@ -72,8 +83,10 @@ const RECONNECT_DELAY: Duration = Duration::from_secs(10);
 /// The default link supervision timeout, in 0.625 ms units (5.12 s).
 const DEFAULT_SUPERVISION_TIMEOUT: u16 = 0x2000;
 
-static AVRCP_CONTROLLER_RECORD: [ServiceRecord; 1] = *bt_classic_avrcp::avrcp_controller_record!(
-    bt_classic_avrcp::sdp::controller_features::DEFAULT,
+/// The audio source owns the media player, so it is the AVRCP target; a sink,
+/// headset, or speaker is the controller that sends commands to it.
+static AVRCP_TARGET_RECORD: [ServiceRecord; 1] = *bt_classic_avrcp::avrcp_target_record!(
+    bt_classic_avrcp::sdp::target_features::DEFAULT,
     bt_classic_avrcp::sdp::AVRCP_PROFILE_VERSION
 );
 static HFP_RECORD: [ServiceRecord; 1] =
@@ -82,26 +95,32 @@ static HSP_RECORD: [ServiceRecord; 1] = *bt_classic_hfp::hsp_audio_gateway_recor
 
 static SDP_RECORDS: &[ServiceRecord] = sdp_records![
     bt_classic_a2dp::AUDIO_SOURCE_RECORD,
-    AVRCP_CONTROLLER_RECORD[0],
+    AVRCP_TARGET_RECORD[0],
     HFP_RECORD[0],
     HSP_RECORD[0],
 ];
 
-/// The audio profile the example is allowed to serve.
+/// The audio profile the example actively drives: HFP/HSP ring the headset when
+/// the SLC opens, while A2DP/auto also page a sink.
+///
+/// The A2DP source and the AVRCP target are served in every selection because
+/// their records are always advertised, and a headset that probes A2DP and
+/// finds no source hangs up before it opens the HFP SLC.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Selection {
     /// Serve whatever profile the peer engages.
     Auto,
-    /// A2DP source only.
+    /// Page a sink and stream A2DP.
     A2dp,
-    /// HFP Audio Gateway only.
+    /// Passive Audio Gateway: ring the headset when its HFP SLC opens.
     Hfp,
-    /// HSP Audio Gateway only.
+    /// Passive Audio Gateway: ring the headset when its HSP SLC opens.
     Hsp,
 }
 
 impl Selection {
-    const fn a2dp(self) -> bool {
+    /// Whether this selection pages the peer as an A2DP source.
+    const fn pages(self) -> bool {
         matches!(self, Self::Auto | Self::A2dp)
     }
 
@@ -119,13 +138,16 @@ struct Options {
     target: Option<BdAddr>,
     selection: Selection,
     supervision_timeout: Option<u16>,
+    /// A previously generated link key to offer for `target`, so a rerun does
+    /// not have to pair again.
+    link_key: Option<LinkKey>,
 }
 
 /// Audio source application: inquiry, link security, A2DP/AVRCP streaming, and
 /// an HFP/HSP Audio Gateway over the same ACL link.
 struct AudioSourceApp {
     source: A2dpSource,
-    avrcp: AvrcpController,
+    avrcp: AvrcpTarget,
     gateway: DefaultAudioGateway,
     pending: PendingActions,
     selection: Selection,
@@ -133,13 +155,10 @@ struct AudioSourceApp {
     ready: bool,
     psms_registered: bool,
     gateway_listening: bool,
+    avrcp_listening: bool,
     inquiry_started: bool,
     acl_requested: bool,
     profile_requested: bool,
-    avrcp_requested: bool,
-    avrcp_done: bool,
-    avrcp_probe_sent: bool,
-    start_at: Option<Instant>,
     reconnect_at: Option<Instant>,
     reconnect: bool,
     connected: Option<BdAddr>,
@@ -159,15 +178,21 @@ struct AudioSourceApp {
 
 impl AudioSourceApp {
     /// Creates an application that connects to `target` or discovers a peer.
-    fn new(target: Option<BdAddr>, selection: Selection) -> Self {
+    fn new(target: Option<BdAddr>, selection: Selection, link_key: Option<LinkKey>) -> Self {
+        let mut security = security_manager("BT_AUDIO_PIN");
+        if let (Some(addr), Some(key)) = (target, link_key) {
+            // A key from a previous run lets the controller answer the
+            // `LinkKey Request` without going through pairing again.
+            security.set_link_key(addr, key);
+        }
         Self {
             source: A2dpSource::new(SourceConfig::default()).expect("A2DP source config"),
-            avrcp: AvrcpController::new(AvrcpConfig {
+            avrcp: AvrcpTarget::new(AvrcpConfig {
                 browsing: false,
                 transaction_timeout: Duration::from_secs(5),
                 ..AvrcpConfig::default()
             })
-            .expect("AVRCP controller config"),
+            .expect("AVRCP target config"),
             gateway: DefaultAudioGateway::new(
                 HfpConfig::audio_gateway(HFP_CHANNEL),
                 HspConfig::audio_gateway(HSP_CHANNEL),
@@ -179,17 +204,14 @@ impl AudioSourceApp {
             ready: false,
             psms_registered: false,
             gateway_listening: false,
+            avrcp_listening: false,
             inquiry_started: false,
             acl_requested: false,
             profile_requested: false,
-            avrcp_requested: false,
-            avrcp_done: false,
-            avrcp_probe_sent: false,
-            start_at: None,
             reconnect_at: None,
             reconnect: true,
             connected: None,
-            security: security_manager("BT_AUDIO_PIN"),
+            security,
             failed: false,
             trace: std::env::var_os("BT_TRACE").is_some(),
             sdp_dump: false,
@@ -202,6 +224,16 @@ impl AudioSourceApp {
             ag_pcm: [0; 480],
             ag_received: [0; 480],
         }
+    }
+
+    /// Whether the example is the client that has to page the peer.
+    ///
+    /// An A2DP source starts the stream, so it pages the sink. An HFP/HSP Audio
+    /// Gateway is the server: the headset pages us, then opens the RFCOMM SLC.
+    /// Paging the headset instead leaves it idle on a link it never opens the
+    /// SLC over.
+    fn pages_peer(&self) -> bool {
+        self.selection.pages()
     }
 
     /// Returns whether link authentication failed and the example stopped.
@@ -234,10 +266,6 @@ impl AudioSourceApp {
     fn reset(&mut self) {
         self.security.reset();
         self.profile_requested = false;
-        self.avrcp_requested = false;
-        self.avrcp_done = false;
-        self.avrcp_probe_sent = false;
-        self.start_at = None;
         self.ag_audio = None;
     }
 
@@ -287,6 +315,18 @@ impl AudioSourceApp {
         let _ = self.gateway.write_pcm(profile, &self.ag_pcm);
     }
 
+    /// Pauses the A2DP stream when call audio takes over, the way a phone
+    /// suspends media for a call.
+    fn suspend_a2dp(&mut self, now: Instant) {
+        if self.source.state() != SourceState::Streaming {
+            return;
+        }
+        match self.source.suspend(now) {
+            Ok(()) => println!("suspending A2DP for the HFP/HSP call"),
+            Err(error) => println!("A2DP suspend failed: {error:?}"),
+        }
+    }
+
     fn apply_gateway_actions(&mut self, now: Instant, stack: &mut DefaultStack) {
         for profile in [AudioProfile::Hfp, AudioProfile::Hsp] {
             while let Some(action) = self.gateway.poll_action(profile) {
@@ -316,6 +356,7 @@ impl AudioSourceApp {
             HfpEvent::AudioConnected { codec, .. } => {
                 self.ag_audio = Some(AudioProfile::Hfp);
                 println!("HFP audio connected ({codec:?})");
+                self.suspend_a2dp(now);
             }
             HfpEvent::AudioDisconnected { .. } => {
                 if self.ag_audio == Some(AudioProfile::Hfp) {
@@ -372,6 +413,7 @@ impl AudioSourceApp {
             HspEvent::AudioConnected { .. } => {
                 self.ag_audio = Some(AudioProfile::Hsp);
                 println!("HSP audio connected");
+                self.suspend_a2dp(now);
             }
             HspEvent::AudioDisconnected { .. } => {
                 if self.ag_audio == Some(AudioProfile::Hsp) {
@@ -392,91 +434,15 @@ impl AudioSourceApp {
     }
 
     fn service_a2dp(&mut self, now: Instant, stack: &mut DefaultStack) {
-        if !self.selection.a2dp() {
-            return;
-        }
-
-        // Bring AVRCP up first: it uses the same single per-link SDP client as
-        // A2DP, and some sinks expect the AVCTP control channel before the
-        // audio stream starts.
-        let mut avrcp_done = false;
-        let mut avrcp_connected = false;
-        while let Some(event) = self.avrcp.poll_event() {
-            match event {
-                AvrcpEvent::Connected { handle, role } => {
-                    println!("AVRCP connected on {handle:?} ({role:?})");
-                    avrcp_done = true;
-                    avrcp_connected = true;
-                }
-                AvrcpEvent::Capabilities {
-                    capability,
-                    data,
-                    len,
-                    ..
-                } => println!(
-                    "AVRCP capabilities ({capability:#04x}): {:02x?}",
-                    &data[..usize::from(len)]
-                ),
-                AvrcpEvent::Disconnected { handle, reason } => {
-                    println!("AVRCP disconnected on {handle:?}: {reason:?}");
-                    if !self.profile_requested {
-                        avrcp_done = true;
-                    }
-                }
-                AvrcpEvent::SecurityRequired { requirements, .. } => {
-                    println!("AVRCP requires a secure link: {requirements:?}");
-                }
-                AvrcpEvent::DiscoveryFallback { handle, error } => println!(
-                    "AVRCP discovery failed on {handle:?} ({error:?}); trying the well-known control PSM"
-                ),
-                AvrcpEvent::Error(error) => {
-                    println!("AVRCP error: {error:?}");
-                    if !self.profile_requested {
-                        // Start A2DP anyway; the peer may still accept the
-                        // audio stream without AVRCP.
-                        avrcp_done = true;
-                    }
-                }
-                _ => {}
-            }
-        }
-        if avrcp_done {
-            self.avrcp_done = true;
-        }
-        if avrcp_connected && !self.avrcp_probe_sent {
-            self.avrcp_probe_sent = true;
-            println!("querying AVRCP capabilities");
-            if let Err(error) = self.avrcp.get_capabilities(now, CapabilityId::Events) {
-                println!("AVRCP capability query failed: {error:?}");
-            }
-        }
+        // A2DP starts as soon as the link is secure, in every selection: the
+        // headset probes the advertised A2DP source and hangs up when it finds
+        // no usable stream. The AVRCP target does not gate the stream.
         if self.security.is_ready() {
             if let Some(addr) = self.connected {
-                if !self.avrcp_requested {
-                    let start_at = *self
-                        .start_at
-                        .get_or_insert_with(|| now.wrapping_add(Duration::from_millis(200)));
-                    if Instant::reached(now, start_at) {
-                        self.start_at = None;
-                        self.avrcp_requested = true;
-                        println!("link secured; starting AVRCP discovery");
-                        if let Err(error) = self.avrcp.connect(now, addr) {
-                            println!("AVRCP connect failed: {error:?}; starting A2DP anyway");
-                            self.avrcp_done = true;
-                        }
-                    }
-                }
-                if self.avrcp_done {
-                    self.start_a2dp(now, addr);
-                }
+                self.start_a2dp(now, addr);
             }
         }
 
-        while let Some(action) = self.avrcp.poll_action() {
-            action
-                .apply(stack, now, &mut self.pending)
-                .unwrap_or_else(|error| println!("AVRCP action failed: {error}"));
-        }
         while let Some(action) = self.source.poll_action() {
             action
                 .apply(stack, now, &mut self.pending)
@@ -525,6 +491,38 @@ impl AudioSourceApp {
         }
     }
 
+    /// Drains the AVRCP target: a headset or speaker acts as the controller and
+    /// sends its media commands to us.
+    fn service_avrcp(&mut self, now: Instant, stack: &mut DefaultStack) {
+        while let Some(event) = self.avrcp.poll_event() {
+            match event {
+                AvrcpEvent::Connected { handle, role } => {
+                    println!("AVRCP connected on {handle:?} ({role:?})");
+                }
+                AvrcpEvent::Passthrough {
+                    operation, pressed, ..
+                } => println!("AVRCP passthrough {operation:?} (pressed={pressed})"),
+                AvrcpEvent::Notification { event, .. } => {
+                    println!("AVRCP notification {event:?}");
+                }
+                AvrcpEvent::Volume { absolute, .. } => println!("AVRCP volume {absolute}"),
+                AvrcpEvent::Disconnected { handle, reason } => {
+                    println!("AVRCP disconnected on {handle:?}: {reason:?}");
+                }
+                AvrcpEvent::SecurityRequired { requirements, .. } => {
+                    println!("AVRCP requires a secure link: {requirements:?}");
+                }
+                AvrcpEvent::Error(error) => println!("AVRCP error: {error:?}"),
+                _ => {}
+            }
+        }
+        while let Some(action) = self.avrcp.poll_action() {
+            action
+                .apply(stack, now, &mut self.pending)
+                .unwrap_or_else(|error| println!("AVRCP action failed: {error}"));
+        }
+    }
+
     fn service_gateway(&mut self, now: Instant) {
         while let Some(event) = self.gateway.poll_event() {
             self.handle_gateway_event(now, event);
@@ -548,6 +546,12 @@ impl Application for AudioSourceApp {
             Event::Ready { bd_addr, .. } => {
                 println!("local address {bd_addr}");
                 self.ready = true;
+                if !self.pages_peer() {
+                    println!(
+                        "Audio Gateway ready; waiting for the headset to connect \
+                         (power-cycle it or press its call button if it does not)"
+                    );
+                }
             }
             Event::InitFailed { stage, status } => {
                 println!("initialization failed at {stage:?}: {status:?}");
@@ -572,10 +576,6 @@ impl Application for AudioSourceApp {
                 self.connected = Some(*addr);
                 self.security.on_connected(*handle);
                 self.profile_requested = false;
-                self.avrcp_requested = false;
-                self.avrcp_done = false;
-                self.avrcp_probe_sent = false;
-                self.start_at = None;
                 self.reconnect_at = None;
                 self.ag_audio = None;
                 self.reconnect = true;
@@ -606,6 +606,14 @@ impl Application for AudioSourceApp {
         if let Some(notice) = self.security.handle_event(&event) {
             print_security_notice(&notice);
         }
+        // The link key is secret material and stays redacted in `Debug`/defmt.
+        // Print it explicitly here so a rerun can pass it back with
+        // `--link-key` instead of pairing again.
+        if let Event::LinkKeyNotification { addr, key, .. } = &event {
+            let hex = common::format_link_key(key);
+            println!("link key for {addr}: {hex}");
+            println!("rerun with `--link-key {hex}` to skip pairing with this device");
+        }
 
         if let Event::SdpError { error, .. } = &event {
             println!("sdp error: {error:?}");
@@ -630,16 +638,16 @@ impl Application for AudioSourceApp {
             }
         }
 
-        if self.selection.a2dp() {
-            if let Some(input) = A2dpInput::from_event(&event) {
-                if let Err(error) = self.source.handle_core_event(now, input) {
-                    println!("A2DP input error: {error:?}");
-                }
+        if let Some(input) = A2dpInput::from_event(&event) {
+            if let Err(error) = self.source.handle_core_event(now, input) {
+                println!("A2DP input error: {error:?}");
             }
-            if let Some(input) = AvrcpInput::from_event(&event) {
-                if let Err(error) = self.avrcp.handle_core_event(now, input) {
-                    println!("AVRCP input error: {error:?}");
-                }
+        }
+        // The AVRCP target is always served: its record is always advertised,
+        // and a headset drives the local player through it in HFP/HSP runs too.
+        if let Some(input) = AvrcpInput::from_event(&event) {
+            if let Err(error) = self.avrcp.handle_core_event(now, input) {
+                println!("AVRCP input error: {error:?}");
             }
         }
         // The Audio Gateway sees every event: it feeds the shared RFCOMM
@@ -656,7 +664,6 @@ impl Application for AudioSourceApp {
     fn next_deadline(&self) -> Option<Instant> {
         let deadline = earlier_deadline(self.source.next_deadline(), self.avrcp.next_deadline());
         let deadline = earlier_deadline(deadline, self.gateway.next_deadline());
-        let deadline = earlier_deadline(deadline, self.start_at);
         earlier_deadline(deadline, self.reconnect_at)
     }
 
@@ -679,18 +686,27 @@ impl Application for AudioSourceApp {
     fn service(&mut self, now: Instant, stack: &mut DefaultStack) -> Result<(), Error> {
         if self.ready && !self.psms_registered {
             self.psms_registered = true;
-            if self.selection.a2dp() {
-                if let Err(error) = self.source.register_psm(stack) {
-                    println!("A2DP PSM registration failed: {error:?}");
-                }
-                if let Err(error) = self.avrcp.register_psm(stack) {
-                    println!("AVRCP PSM registration failed: {error:?}");
-                }
+            // The A2DP source is served in every selection: its record is
+            // always advertised and a headset that probes it and finds no
+            // source hangs up before it opens the HFP SLC.
+            if let Err(error) = self.source.register_psm(stack) {
+                println!("A2DP PSM registration failed: {error:?}");
+            }
+            // The AVRCP target is served in every profile selection: the
+            // record is always advertised and a headset is the controller.
+            if let Err(error) = self.avrcp.register_psms(stack) {
+                println!("AVRCP PSM registration failed: {error:?}");
             }
             if self.selection.hfp() || self.selection.hsp() {
                 if let Err(error) = stack.register_psm(RFCOMM_PSM, PsmPolicy::manual(672)) {
                     println!("RFCOMM PSM registration failed: {error:?}");
                 }
+            }
+        }
+        if self.ready && !self.avrcp_listening {
+            self.avrcp_listening = true;
+            if let Err(error) = self.avrcp.listen(now) {
+                println!("AVRCP listen failed: {error:?}");
             }
         }
         // Listen from the first service pass: a headset opens the RFCOMM
@@ -722,7 +738,7 @@ impl Application for AudioSourceApp {
         let reconnect_due = self
             .reconnect_at
             .is_none_or(|deadline| Instant::reached(now, deadline));
-        if self.ready && self.reconnect && reconnect_due {
+        if self.ready && self.reconnect && reconnect_due && self.pages_peer() {
             if self.target.is_none() && !self.inquiry_started {
                 self.inquiry_started = true;
                 if let Err(error) = stack.start_inquiry(now, InquiryParams::default()) {
@@ -739,6 +755,7 @@ impl Application for AudioSourceApp {
         self.security.service(now, stack);
 
         self.service_a2dp(now, stack);
+        self.service_avrcp(now, stack);
         self.apply_gateway_actions(now, stack);
         self.pending
             .retry(stack, now)
@@ -768,7 +785,9 @@ fn usage() -> ! {
         "  --profile auto|a2dp|hfp|hsp  serve one profile (default: auto)\n",
         "  --a2dp | --hfp | --hsp       shorthand for --profile\n",
         "  --supervision-timeout <secs> link supervision timeout, 0 disables\n",
-        "                               (default: 5.12 s)"
+        "                               (default: 5.12 s)\n",
+        "  --link-key <hex>             128-bit link key from a previous run\n",
+        "                               (32 hex digits), skips pairing"
     ));
     std::process::exit(2);
 }
@@ -781,6 +800,7 @@ fn parse_options() -> Options {
     let mut target = None;
     let mut selection = Selection::Auto;
     let mut supervision_timeout = Some(DEFAULT_SUPERVISION_TIMEOUT);
+    let mut link_key = None;
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -801,6 +821,10 @@ fn parse_options() -> Options {
                 let Some(value) = args.next() else { usage() };
                 supervision_timeout = parse_supervision_timeout(&value).unwrap_or_else(|| usage());
             }
+            "--link-key" => {
+                let Some(value) = args.next() else { usage() };
+                link_key = Some(common::parse_link_key(&value).unwrap_or_else(|| usage()));
+            }
             "--help" | "-h" => usage(),
             text => {
                 if target.is_none() {
@@ -813,11 +837,17 @@ fn parse_options() -> Options {
         }
     }
 
+    if link_key.is_some() && target.is_none() {
+        eprintln!("error: --link-key requires a peer address");
+        std::process::exit(2);
+    }
+
     Options {
         dev,
         target,
         selection,
         supervision_timeout,
+        link_key,
     }
 }
 
@@ -839,6 +869,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             None => ", supervision off".to_string(),
         }
     );
+    if options.link_key.is_some() {
+        println!("using the stored link key (pairing is skipped)");
+    }
 
     let transport = bt_hci_linux::Transport::new(options.dev)?;
     println!("opened HCI device {}", options.dev);
@@ -863,7 +896,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         eprintln!("SDP record database is invalid: {error:?}");
     }
 
-    let app = AudioSourceApp::new(options.target, options.selection);
+    let app = AudioSourceApp::new(options.target, options.selection, options.link_key);
     let mut runner = Runner::new(stack, transport, app);
     runner.run().await?;
     if runner.app().failed() {

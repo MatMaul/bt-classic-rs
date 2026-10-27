@@ -295,18 +295,25 @@ cargo build -p bt-classic-embassy --target riscv32imac-unknown-none-elf --no-def
 ```
 
 The `examples-embassy` example runs against a Linux HCI device through
-`bt-hci-linux`. `audio_source` starts an inquiry (or connects to a supplied
-peer), pairs and encrypts the link, and advertises A2DP Audio Source, AVRCP
-Controller, HFP Audio Gateway (RFCOMM channel 3), and HSP Audio Gateway (RFCOMM
-channel 4). With `--profile auto` (the default) it serves every profile the
-peer engages: an A2DP sink gets a streamed tone after AVRCP and AVDTP setup, an
+`bt-hci-linux`. `audio_source` always serves A2DP Audio Source and the AVRCP
+Target, and advertises them together with the HFP Audio Gateway (RFCOMM channel
+3) and HSP Audio Gateway (RFCOMM channel 4). `--a2dp`/`auto` runs (the default)
+also page the supplied peer or start an inquiry, because an A2DP source is the
+client; `--hfp`/`--hsp` runs are passive Audio Gateways that wait for the
+headset to page us and open the SLC. Serving A2DP in every mode matters: a
+headset probes the advertised source and hangs up when no stream follows,
+before it opens the HFP SLC. When call audio comes up the example suspends the
+A2DP stream. `--profile a2dp|hfp|hsp` (or `--a2dp`, `--hfp`, `--hsp`) selects
+the profile the example actively drives: an A2DP sink gets a streamed tone, an
 HFP Hands-Free unit gets the SLC and a call, and an HSP headset gets `RING` and
-SCO audio. `--profile a2dp|hfp|hsp` (or `--a2dp`, `--hfp`, `--hsp`) restricts it
-to one profile. It stays page-scannable and accepts inbound links, and sets a
-5.12 s link supervision timeout (`--supervision-timeout <seconds>`, `0`
-disables it) so the controller tears down a vanished peer.
+SCO audio. It sets a 5.12 s link supervision timeout
+(`--supervision-timeout <seconds>`, `0` disables it) so the controller tears
+down a vanished peer.
 The example uses Just Works SSP and `BT_AUDIO_PIN` (default `0000`) for legacy
 pairing. Put the peer in pairing mode; it cannot reuse a BlueZ-stored link key.
+When the controller generates a link key the example prints it, and
+`--link-key <32 hex digits>` feeds it back on a later run so the link is
+authenticated without pairing again.
 See the example header for the exact `cargo run` invocations.
 
 Live interoperability tests are ignored by default and live in the

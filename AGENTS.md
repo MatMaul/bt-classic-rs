@@ -152,13 +152,13 @@ Implemented:
   their actions from `service`. The core and profiles do not depend on `bt-hci`
   or `embassy`.
 - `examples-embassy` applications: the merged `audio_source` example runs an
-  inquiry, pairs/encrypts the link, streams A2DP/AVRCP, and serves an HFP/HSP
-  Audio Gateway over one ACL link. It advertises all four services, selects the
-  profile with `--profile auto|a2dp|hfp|hsp`, and sets a link supervision
-  timeout. The applications use the profile crates' `Input::from_event`
-  adapters, the shared `bt_classic_core::L2capAction::apply` helper, and the
-  core's `PendingActions` retry queues, so they do not depend on the harness
-  support in `testing/`.
+  inquiry, pairs/encrypts the link, streams A2DP, serves the AVRCP target, and
+  serves an HFP/HSP Audio Gateway over one ACL link. It advertises all four
+  services, selects the profile with `--profile auto|a2dp|hfp|hsp`, and sets a
+  link supervision timeout. The applications use the profile crates'
+  `Input::from_event` adapters, the shared `bt_classic_core::L2capAction::apply`
+  helper, and the core's `PendingActions` retry queues, so they do not depend on
+  the harness support in `testing/`.
 - Application adapters: the A2DP, AVRCP, RFCOMM, HFP, HSP, OBEX, and HID
   crates expose `Input::from_event`, plus profile-local PSM policy and
   registration helpers. SDP and L2CAP operations are the core's shared
@@ -342,8 +342,8 @@ Profiles:
   environment, and security-notice logging. The security state machine itself
   lives in `bt-classic-core::security`.
 - `examples-embassy/examples/audio_source.rs` — the application logic:
-  core-event forwarding, profile action application, profile selection, and
-  audio generation for A2DP, HFP, and HSP.
+  core-event forwarding, profile action application, profile selection, AVRCP
+  target service, and audio generation for A2DP, HFP, and HSP.
 - `bt-classic-sbc/src/` — SBC codec, AVDTP capability handling, and `msbc.rs`
   for HFP wideband framing and concealment.
 
@@ -669,8 +669,19 @@ BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/zephyr_peer.py" \
   `NoInputNoOutput`, rejects a missing `LinkKeyRequest` with `PIN_OR_KEY_MISSING`
   so the controller falls back to SSP, and uses `BT_AUDIO_PIN` (default `0000`)
   for legacy PIN pairing. The generated link key is kept in memory only for the
-  current run. A peer bonded to BlueZ cannot reuse BlueZ's link key; put it in
-  pairing mode (or clear the old pairing) before running the example.
+  current run; the example prints it and accepts `--link-key <hex>` on a later
+  run to answer the `LinkKeyRequest` without pairing again. A peer bonded to
+  BlueZ cannot reuse BlueZ's link key; put it in pairing mode (or clear the old
+  pairing) before running the example.
+- **Example AVRCP role:** the `audio_source` application owns the media
+  player, so it advertises the AVRCP **target** (`avrcp_target_record!`) and
+  serves inbound AVCTP with `AvrcpTarget`. A headset or speaker is the AVRCP
+  controller and opens the control channel to it. Advertising the controller
+  side instead (`avrcp_controller_record!`) makes devices that look for a
+  target (`0x110C`) get an empty SDP lookup; they may still connect because
+  the generic AVRCP UUID (`0x110E`) matches, and then hang up when the channel
+  is refused. The target is served in every `--profile` selection because the
+  record is always advertised.
 - **Example profile roles:** `audio_source --profile hfp` and
   `audio_source --profile hsp` drive the **Audio Gateway** side and pair with a
   headset in the Hands-Free/Headset role (`auto` serves whatever the device
@@ -693,24 +704,32 @@ BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/zephyr_peer.py" \
   peer Class of Device to decide whether to reconnect for phone audio. The HFP
   and HSP examples therefore set `ScanEnable::Page`,
   `auto_accept_connections = true`, `accept_incoming_sco = true`, and a
-  smartphone Class of Device (`0x5a020c`). They page the headset once (to pair
-  it) but stay passive for a grace period after a link drop so the headset can
-  reconnect itself; paging immediately otherwise leaves the headset idle on a
-  link it never opens the SLC over. A link that stays up without an SLC is
-  dropped after 20 s and the example retries the `Disconnect`: a controller can
-  keep a link alive after the headset is switched off (link supervision is
-  opt-in: set `StackConfig::link_supervision_timeout` or call
+  smartphone Class of Device (`0x5a020c`). They are **passive**: a real headset
+  is the client in HFP/HSP, so it pages the computer and then opens the RFCOMM
+  SLC. Do not page the headset from the Audio Gateway. A headset that is paged
+  instead of paging can accept the ACL link and complete pairing, then sit idle
+  without opening the SLC, leaving the example stuck on a link it cannot use.
+  Only the `--a2dp`/`auto` selections page, because an A2DP source is the client.
+  The example serves the A2DP source and the AVRCP target in **every** selection
+  because it always advertises them, and a headset that probes A2DP and finds
+  no stream hangs up before it opens the HFP SLC. When the SLC's SCO audio comes
+  up the example suspends the A2DP stream, the way a phone pauses media for a
+  call.
+  If the headset does not connect, power-cycle it or press its call button. The
+  logs to expect on a successful run are `hci rx acl` records for the headset's
+  SDP query and RFCOMM connection, then `SLC established`.
+- **Disconnect on a phantom link:** a controller can keep a link alive after the
+  headset is switched off (link supervision is opt-in: set
+  `StackConfig::link_supervision_timeout` or call
   `Stack::set_link_supervision_timeout`), and a `Disconnect` for such a link can
   come back as `Invalid HCI Command Parameters` instead of `Disconnection
-  Complete`.
-  That status does **not** mean the link is gone; Intel controllers answer it
-  while the connection still exists and then reject `Create Connection` for the
-  address with `Connection Already Exists`, so the stack keeps the link and
-  lets the application retry. Only `Unknown Connection Identifier` tears the
-  host state down. The page loop is deadline-driven and polls `Stack::connect`
-  (which reports an in-flight page as `WouldBlock`), so it recovers without a
-  link event. The logs to expect on a successful run are `hci rx acl` records
-  for the headset's SDP query and RFCOMM connection, then `SLC established`.
+  Complete`. That status does **not** mean the link is gone; Intel controllers
+  answer it while the connection still exists and then reject `Create
+  Connection` for the address with `Connection Already Exists`, so the stack
+  keeps the link and lets the application retry. Only `Unknown Connection
+  Identifier` tears the host state down. The page loop is deadline-driven and
+  polls `Stack::connect` (which reports an in-flight page as `WouldBlock`), so
+  it recovers without a link event.
 - **AVCTP header:** the first octet packs the transaction label in bits
   7..4, the packet type in bits 3..2, the command/response bit in bit 1, and
   the invalid-profile-identifier bit in bit 0. Single packets carry the profile
