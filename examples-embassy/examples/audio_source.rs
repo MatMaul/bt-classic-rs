@@ -1147,12 +1147,22 @@ fn parse_options() -> Options {
             }
             "--help" | "-h" => usage(),
             text => {
-                if target.is_none() {
-                    target = common::parse_addr(text);
-                }
-                if target.is_none() {
+                // Reject anything that is neither a known option nor a peer
+                // address: a silently ignored typo (for example `--ad2p`) used
+                // to leave the run in `auto` and engage HFP unexpectedly.
+                if text.starts_with('-') {
+                    eprintln!("error: unknown option `{text}`");
                     usage();
                 }
+                let Some(addr) = common::parse_addr(text) else {
+                    eprintln!("error: `{text}` is not a Bluetooth address");
+                    usage();
+                };
+                if target.is_some() {
+                    eprintln!("error: unexpected argument `{text}`");
+                    usage();
+                }
+                target = Some(addr);
             }
         }
     }
