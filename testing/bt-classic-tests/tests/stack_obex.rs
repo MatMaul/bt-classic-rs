@@ -7,17 +7,16 @@
 
 mod support;
 
-use std::collections::VecDeque;
-
 use bt_classic_core::{
-    ChannelId, ConnHandle, Event as CoreEvent, Instant, L2capAction, PsmPolicy, SdpConfig,
-    SecurityRequirements, StackConfig, Status,
+    ConnHandle, Event as CoreEvent, Instant, PsmPolicy, SdpConfig, SecurityRequirements,
+    StackConfig, Status,
 };
 use bt_classic_obex::{
     BipClient, BipClientEvent, BipObjectType, BipRequest, BipServer, BipServerEvent, Error,
     ImageHandle, ImageProperties, ObexConfig, ObexInput, ObexOperation, ResponseCode,
     sdp::{self, IMAGING_RESPONDER_RECORD},
 };
+use support::action_queue::ActionQueue;
 use support::stack::{PEER_A, PEER_B, Pair};
 
 type TestClient = BipClient<1024, 512, 16, 16, 8>;
@@ -55,10 +54,8 @@ struct Harness {
     pair: Pair,
     client: TestClient,
     server: TestServer,
-    client_pending: VecDeque<(ChannelId, Vec<u8>)>,
-    server_pending: VecDeque<(ChannelId, Vec<u8>)>,
-    client_connect_retry: VecDeque<(ConnHandle, u16, bt_classic_core::L2capChannelParams)>,
-    server_connect_retry: VecDeque<(ConnHandle, u16, bt_classic_core::L2capChannelParams)>,
+    client_actions: ActionQueue,
+    server_actions: ActionQueue,
     client_events: Vec<ClientApp>,
     server_events: Vec<ServerApp>,
     client_properties: Vec<u8>,
@@ -102,10 +99,8 @@ impl Harness {
             pair,
             client,
             server,
-            client_pending: VecDeque::new(),
-            server_pending: VecDeque::new(),
-            client_connect_retry: VecDeque::new(),
-            server_connect_retry: VecDeque::new(),
+            client_actions: ActionQueue::default(),
+            server_actions: ActionQueue::default(),
             client_events: Vec::new(),
             server_events: Vec::new(),
             client_properties: Vec::new(),
@@ -189,169 +184,33 @@ impl Harness {
     }
 
     fn flush_client(&mut self) -> bool {
-        let mut progress = false;
-        while let Some((cid, data)) = self.client_pending.front().cloned() {
-            match self.pair.a.l2cap_send(cid, &data) {
-                Ok(()) => {
-                    self.client_pending.pop_front();
-                    progress = true;
-                }
-                Err(bt_classic_core::Error::WouldBlock) => break,
-                Err(bt_classic_core::Error::NotFound) => {
-                    self.client_pending.pop_front();
-                    progress = true;
-                }
-                Err(error) => panic!("client l2cap_send failed: {error:?}"),
-            }
-        }
-        progress
+        self.client_actions.flush(&mut self.pair.a, "client")
     }
 
     fn flush_server(&mut self) -> bool {
-        let mut progress = false;
-        while let Some((cid, data)) = self.server_pending.front().cloned() {
-            match self.pair.b.l2cap_send(cid, &data) {
-                Ok(()) => {
-                    self.server_pending.pop_front();
-                    progress = true;
-                }
-                Err(bt_classic_core::Error::WouldBlock) => break,
-                Err(bt_classic_core::Error::NotFound) => {
-                    self.server_pending.pop_front();
-                    progress = true;
-                }
-                Err(error) => panic!("server l2cap_send failed: {error:?}"),
-            }
-        }
-        progress
+        self.server_actions.flush(&mut self.pair.b, "server")
     }
 
     fn service_client_actions(&mut self) -> bool {
+        self.client_actions
+            .retry_connects(&mut self.pair.a, self.now);
         let mut progress = false;
-        let now = self.now;
-        self.client_connect_retry.retain(|(handle, psm, params)| {
-            matches!(
-                self.pair
-                    .a
-                    .l2cap_connect_with_params(now, *handle, *psm, *params),
-                Err(bt_classic_core::Error::WouldBlock)
-            )
-        });
         while let Some(action) = self.client.poll_action() {
+            self.client_actions
+                .apply(&mut self.pair.a, self.now, action);
             progress = true;
-            match action {
-                L2capAction::SdpConnect { handle } => {
-                    self.pair.a.sdp_connect(self.now, handle).unwrap();
-                }
-                L2capAction::SdpSearch {
-                    handle,
-                    pattern,
-                    attributes,
-                    max_bytes,
-                } => {
-                    self.pair
-                        .a
-                        .sdp_search_attributes(handle, pattern, attributes, max_bytes)
-                        .unwrap();
-                }
-                L2capAction::SdpContinue { handle } => {
-                    self.pair.a.sdp_continue(handle).unwrap();
-                }
-                L2capAction::SdpDisconnect { handle } => {
-                    let _ = self.pair.a.sdp_disconnect(handle);
-                }
-                L2capAction::Connect {
-                    handle,
-                    psm,
-                    params,
-                } => {
-                    if self
-                        .pair
-                        .a
-                        .l2cap_connect_with_params(self.now, handle, psm, params)
-                        == Err(bt_classic_core::Error::WouldBlock)
-                    {
-                        self.client_connect_retry.push_back((handle, psm, params));
-                    }
-                }
-                L2capAction::Accept { cid, params } => {
-                    self.pair.a.l2cap_accept_with_params(cid, params).unwrap();
-                }
-                L2capAction::Reject { cid, result } => {
-                    self.pair.a.l2cap_reject(cid, result).unwrap();
-                }
-                L2capAction::Send { cid, data } => {
-                    self.client_pending.push_back((cid, data.to_vec()));
-                }
-                L2capAction::Disconnect { cid } => {
-                    let _ = self.pair.a.l2cap_disconnect(cid);
-                }
-            }
         }
         progress
     }
 
     fn service_server_actions(&mut self) -> bool {
+        self.server_actions
+            .retry_connects(&mut self.pair.b, self.now);
         let mut progress = false;
-        let now = self.now;
-        self.server_connect_retry.retain(|(handle, psm, params)| {
-            matches!(
-                self.pair
-                    .b
-                    .l2cap_connect_with_params(now, *handle, *psm, *params),
-                Err(bt_classic_core::Error::WouldBlock)
-            )
-        });
         while let Some(action) = self.server.poll_action() {
+            self.server_actions
+                .apply(&mut self.pair.b, self.now, action);
             progress = true;
-            match action {
-                L2capAction::SdpConnect { handle } => {
-                    self.pair.b.sdp_connect(self.now, handle).unwrap();
-                }
-                L2capAction::SdpSearch {
-                    handle,
-                    pattern,
-                    attributes,
-                    max_bytes,
-                } => {
-                    self.pair
-                        .b
-                        .sdp_search_attributes(handle, pattern, attributes, max_bytes)
-                        .unwrap();
-                }
-                L2capAction::SdpContinue { handle } => {
-                    self.pair.b.sdp_continue(handle).unwrap();
-                }
-                L2capAction::SdpDisconnect { handle } => {
-                    let _ = self.pair.b.sdp_disconnect(handle);
-                }
-                L2capAction::Connect {
-                    handle,
-                    psm,
-                    params,
-                } => {
-                    if self
-                        .pair
-                        .b
-                        .l2cap_connect_with_params(self.now, handle, psm, params)
-                        == Err(bt_classic_core::Error::WouldBlock)
-                    {
-                        self.server_connect_retry.push_back((handle, psm, params));
-                    }
-                }
-                L2capAction::Accept { cid, params } => {
-                    self.pair.b.l2cap_accept_with_params(cid, params).unwrap();
-                }
-                L2capAction::Reject { cid, result } => {
-                    self.pair.b.l2cap_reject(cid, result).unwrap();
-                }
-                L2capAction::Send { cid, data } => {
-                    self.server_pending.push_back((cid, data.to_vec()));
-                }
-                L2capAction::Disconnect { cid } => {
-                    let _ = self.pair.b.l2cap_disconnect(cid);
-                }
-            }
         }
         progress
     }

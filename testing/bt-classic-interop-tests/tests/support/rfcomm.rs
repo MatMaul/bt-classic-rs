@@ -22,6 +22,7 @@ use bt_classic_tests::support::{record::CoreRecord, rfcomm as shared_rfcomm};
 
 use super::interop::{
     Clock, HciLink, PEER_ADDR, Peer, PeerOptions, PeerOutcome, PeerRole, PeerScenario, PeerTuning,
+    wait_initialized,
 };
 
 /// The RFCOMM server channel every peer listens on or connects to.
@@ -126,7 +127,7 @@ impl RfcommHarness {
         )
         .map_err(|error| format!("wrap HCI socket: {error}"))?;
         link.stack.init(clock.now());
-        wait_initialized(&mut link, &clock)?;
+        wait_initialized(&mut link, &clock, StdDuration::from_secs(10))?;
         link.stack
             .register_psm(PSM, PsmPolicy::manual(672))
             .map_err(|error| format!("register the RFCOMM PSM: {error:?}"))?;
@@ -435,24 +436,6 @@ fn stack_config(incoming: bool) -> StackConfig {
         config.auto_accept_connections = true;
     }
     config
-}
-
-fn wait_initialized(link: &mut HciLink, clock: &Clock) -> Result<(), String> {
-    let deadline = StdInstant::now() + StdDuration::from_secs(10);
-    while StdInstant::now() < deadline {
-        let now = clock.now();
-        link.service(now, |_, _| Ok(()))?;
-        if link.stack.is_initialized() {
-            return Ok(());
-        }
-        if link.is_closed() {
-            return Err("the peer closed the transport during initialization".into());
-        }
-    }
-    Err(format!(
-        "the stack did not initialize; stage {:?}",
-        link.stack.init_stage()
-    ))
 }
 
 fn apply_actions(link: &mut HciLink, session: &mut Session, now: Instant) -> Result<(), String> {

@@ -12,42 +12,23 @@
 //! expose the audio link's control plane in this harness.
 #![allow(dead_code)]
 
-use std::os::unix::net::UnixStream;
-use std::thread;
-use std::time::{Duration as StdDuration, Instant as StdInstant};
+use std::ops::{Deref, DerefMut};
+use std::time::Duration as StdDuration;
 
-use bt_classic_core::{
-    BdAddr, ConnHandle, DefaultStack, Event as CoreEvent, Instant, PsmPolicy, ScanEnable,
-    SdpConfig, StackConfig,
-};
+use bt_classic_core::{BdAddr, Instant, ScanEnable, SdpConfig, StackConfig};
 use bt_classic_hfp::hfp::{
     DefaultHfpAudioGateway, DefaultHfpHandsFree, HfpAudioGateway, HfpConfig, HfpEvent, HfpFacade,
     HfpHandsFree, HfpRole,
 };
 use bt_classic_hfp::{AudioCodec, CallState, Error as HfpError, PhoneNumber};
-use bt_classic_rfcomm::PSM;
 use bt_classic_tests::support::{hfp as shared_hfp, pending::PendingSco, record::CoreRecord};
 
-use super::interop::{
-    Clock, HciLink, PEER_ADDR, Peer, PeerOptions, PeerOutcome, PeerRole, PeerScenario,
-};
+pub use super::audio::{AUDIO_BYTES, AUDIO_PACKETS, AUDIO_SAMPLES_PER_PACKET, audio_payload};
+use super::interop::{HciLink, PEER_ADDR, PeerOutcome, PeerRole, PeerScenario};
+use super::live_audio::{CONNECT_TIMEOUT, EVENT_TIMEOUT, LiveAudioDevice, LiveAudioSession};
 
 /// The RFCOMM server channel an HFP Audio Gateway listens on.
 pub const SERVER_CHANNEL: u8 = 3;
-
-/// The number of SCO packets each side sends in a session.
-pub const AUDIO_PACKETS: u32 = 8;
-
-/// Samples carried by one narrow-band SCO packet.
-pub const AUDIO_SAMPLES_PER_PACKET: usize = 60;
-
-/// Total PCM bytes exchanged in each direction.
-pub const AUDIO_BYTES: usize = AUDIO_PACKETS as usize * AUDIO_SAMPLES_PER_PACKET;
-
-const CONNECT_TIMEOUT: StdDuration = StdDuration::from_secs(25);
-const EVENT_TIMEOUT: StdDuration = StdDuration::from_secs(25);
-const FINISH_TIMEOUT: StdDuration = StdDuration::from_secs(40);
-const PEER_DURATION: StdDuration = StdDuration::from_secs(60);
 
 /// The feature masks advertised by the default narrow-band configuration.
 const HF_FEATURES: u16 = 0x0077;
@@ -114,15 +95,8 @@ impl HfpCodec {
     }
 }
 
-/// The deterministic PCM sequence both sides exchange.
-pub fn audio_payload() -> Vec<i8> {
-    (0..AUDIO_BYTES)
-        .map(|index| ((index * 3) & 0xff) as i8)
-        .collect()
-}
-
 /// Role-specific operations exposed by both facades.
-trait HfpDevice: HfpFacade {
+pub trait HfpDevice: HfpFacade {
     fn connect_to(&mut self, now: Instant, addr: BdAddr) -> Result<(), HfpError>;
     fn start_listening(&mut self, now: Instant) -> Result<(), HfpError>;
     fn incoming_call(&mut self, now: Instant, number: Option<PhoneNumber>) -> Result<(), HfpError>;
@@ -198,14 +172,8 @@ impl HfpDevice for DefaultHfpAudioGateway {
 
 /// A spawned HFP peer together with our facade and HCI link.
 pub struct HfpHarness {
-    peer: Peer,
-    link: HciLink,
-    clock: Clock,
-    device: Box<dyn HfpDevice>,
+    session: LiveAudioSession<Box<dyn HfpDevice>>,
     role: HfpRole,
-    events: Vec<HfpEvent>,
-    pending_sco: PendingSco,
-    handle: Option<ConnHandle>,
 }
 
 impl HfpHarness {
@@ -215,31 +183,7 @@ impl HfpHarness {
             HfpRole::HandsFree => PeerRole::HfpAudioGateway,
             HfpRole::AudioGateway => PeerRole::HfpHandsFree,
         };
-
         let wideband = codec.wideband();
-        let clock = Clock::new();
-        let mut peer = Peer::spawn(PeerOptions {
-            role: peer_role,
-            scenario: PeerScenario::HfpSession,
-            packets: AUDIO_PACKETS,
-            duration: PEER_DURATION,
-            wideband,
-            acl_mtu: None,
-            tuning: super::interop::PeerTuning::default(),
-        })
-        .map_err(|error| format!("spawn peer: {error}"))?;
-        peer.wait_ready(StdDuration::from_secs(20))?;
-
-        let stream = UnixStream::connect(peer.socket_path())
-            .map_err(|error| format!("connect to peer HCI socket: {error}"))?;
-        let mut link = HciLink::new(stream, DefaultStack::new(stack_config(role, wideband)))
-            .map_err(|error| format!("wrap HCI socket: {error}"))?;
-        link.stack.init(clock.now());
-        wait_initialized(&mut link, &clock)?;
-        link.stack
-            .register_psm(PSM, PsmPolicy::manual(672))
-            .map_err(|error| format!("register the RFCOMM PSM: {error:?}"))?;
-
         let device: Box<dyn HfpDevice> = match role {
             HfpRole::HandsFree => Box::new(
                 DefaultHfpHandsFree::new(HfpConfig::hands_free().with_wideband(wideband))
@@ -253,60 +197,43 @@ impl HfpHarness {
             ),
         };
 
-        let mut harness = Self {
-            peer,
-            link,
-            clock,
+        let mut session = LiveAudioSession::spawn(
+            peer_role,
+            PeerScenario::HfpSession,
+            AUDIO_PACKETS,
+            wideband,
+            stack_config(role, wideband),
             device,
-            role,
-            events: Vec::new(),
-            pending_sco: PendingSco::new(false),
-            handle: None,
-        };
-
-        harness
-            .peer
-            .signal_rust_ready()
-            .map_err(|error| format!("signal rust ready: {error}"))?;
+        )?;
 
         match role {
             HfpRole::HandsFree => {
-                let now = harness.clock.now();
-                harness
+                let now = session.now();
+                session
                     .device
                     .connect_to(now, PEER_ADDR)
                     .map_err(|error| format!("cannot start HFP discovery: {error:?}"))?;
-                harness
+                session
                     .link
                     .stack
                     .connect(now, PEER_ADDR)
                     .map_err(|error| format!("cannot page the peer: {error:?}"))?;
             }
             HfpRole::AudioGateway => {
-                let now = harness.clock.now();
-                harness
+                let now = session.now();
+                session
                     .device
                     .start_listening(now)
                     .map_err(|error| format!("cannot start HFP listening: {error:?}"))?;
             }
         }
 
-        Ok(harness)
+        Ok(Self { session, role })
     }
 
-    /// The current time used by the profile.
-    pub fn now(&self) -> Instant {
-        self.clock.now()
-    }
-
-    /// Returns every application event observed so far.
-    pub fn events(&self) -> &[HfpEvent] {
-        &self.events
-    }
-
-    /// Returns the ACL connection handle, once known.
-    pub const fn handle(&self) -> Option<ConnHandle> {
-        self.handle
+    /// Returns the local role.
+    pub const fn role(&self) -> HfpRole {
+        self.role
     }
 
     /// Returns the current profile state.
@@ -327,241 +254,77 @@ impl HfpHarness {
         }
         Ok(())
     }
+}
 
-    /// Waits for an application event matching `predicate`.
-    pub fn wait_for_event<F>(
+impl Deref for HfpHarness {
+    type Target = LiveAudioSession<Box<dyn HfpDevice>>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.session
+    }
+}
+
+impl DerefMut for HfpHarness {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.session
+    }
+}
+
+impl LiveAudioDevice for Box<dyn HfpDevice> {
+    type Event = HfpEvent;
+
+    const NAME: &'static str = "HFP";
+
+    fn handle_record(&mut self, now: Instant, record: &CoreRecord) -> Result<(), String> {
+        if let Some(input) = shared_hfp::input(record) {
+            self.handle_core_event(now, input)
+                .map_err(|error| format!("the HFP profile rejected a core event: {error:?}"))?;
+        }
+        Ok(())
+    }
+
+    fn apply_actions(
         &mut self,
-        timeout: StdDuration,
-        mut predicate: F,
-    ) -> Result<(), String>
-    where
-        F: FnMut(&HfpEvent) -> bool,
-    {
-        let deadline = StdInstant::now() + timeout;
-        loop {
-            self.pump()?;
-            if self.events.iter().any(&mut predicate) {
-                return Ok(());
-            }
-            if self.link.is_closed() {
-                let details = self.peer_details();
-                let log = self.peer.log_tail();
-                return Err(format!(
-                    "the peer closed the transport; {details}; peer log:\n{log}"
-                ));
-            }
-            if StdInstant::now() >= deadline {
-                let state = self.state();
-                let events = self.events.clone();
-                let details = self.peer_details();
-                let log = self.peer.log_tail();
-                return Err(format!(
-                    "timed out waiting for an HFP event after {timeout:?}; \
-                     state {state:?}, events {events:?}; {details}; peer log:\n{log}"
-                ));
-            }
-            thread::sleep(StdDuration::from_millis(1));
-        }
-    }
-
-    /// Services the link for `duration` while the peer finishes its own setup.
-    pub fn settle(&mut self, duration: StdDuration) -> Result<(), String> {
-        let deadline = StdInstant::now() + duration;
-        while StdInstant::now() < deadline {
-            self.pump()?;
-            thread::sleep(StdDuration::from_millis(2));
+        link: &mut HciLink,
+        now: Instant,
+        pending_sco: &mut PendingSco,
+    ) -> Result<(), String> {
+        while let Some(action) = self.poll_action() {
+            shared_hfp::apply_action(&mut link.stack, now, action, &mut link.pending, pending_sco)?;
         }
         Ok(())
     }
 
-    /// Writes a complete PCM buffer to the profile.
-    pub fn write_pcm(&mut self, samples: &[i8]) -> Result<(), String> {
-        let mut offset = 0;
-        let deadline = StdInstant::now() + EVENT_TIMEOUT;
-        while offset < samples.len() {
-            let written = self
-                .device
-                .write_pcm(&samples[offset..])
-                .map_err(|error| format!("cannot write PCM: {error:?}"))?;
-            offset += written;
-            if offset == samples.len() {
-                break;
-            }
-            if StdInstant::now() >= deadline {
-                return Err(format!(
-                    "the PCM ring did not drain ({} of {} samples buffered)",
-                    self.device.buffered_samples(),
-                    samples.len()
-                ));
-            }
-            self.pump()?;
-        }
-        Ok(())
+    fn handle_timeout(&mut self, now: Instant) {
+        HfpFacade::handle_timeout(self.as_mut(), now);
     }
 
-    /// Waits until the profile has transmitted all buffered PCM.
-    pub fn wait_for_tx_drained(&mut self) -> Result<(), String> {
-        self.wait_until(EVENT_TIMEOUT, |harness| {
-            harness.device.buffered_samples() == 0
-        })
+    fn poll_event(&mut self) -> Option<HfpEvent> {
+        HfpFacade::poll_event(self.as_mut())
     }
 
-    /// Reads at least `expected` received PCM samples.
-    pub fn read_pcm(&mut self, expected: usize) -> Result<Vec<i8>, String> {
-        let deadline = StdInstant::now() + EVENT_TIMEOUT;
-        let mut received = Vec::new();
-        let mut buffer = [0i8; 256];
-        loop {
-            self.pump()?;
-            loop {
-                let read = self.device.read_pcm(&mut buffer);
-                if read == 0 {
-                    break;
-                }
-                received.extend_from_slice(&buffer[..read]);
-            }
-            if received.len() >= expected {
-                received.truncate(expected);
-                return Ok(received);
-            }
-            if self.link.is_closed() {
-                return Err(format!(
-                    "the peer closed the transport before PCM arrived; peer log:\n{}",
-                    self.peer.log_tail()
-                ));
-            }
-            if StdInstant::now() >= deadline {
-                return Err(format!(
-                    "received {} of {expected} PCM samples; state {:?}; peer log:\n{}",
-                    received.len(),
-                    self.state(),
-                    self.peer.log_tail()
-                ));
-            }
-            thread::sleep(StdDuration::from_millis(1));
+    fn error_message(event: &HfpEvent) -> Option<String> {
+        match event {
+            HfpEvent::Error(error) => Some(format!("the HFP profile reported an error: {error:?}")),
+            _ => None,
         }
     }
 
-    /// Waits for the peer to exit while still servicing the HCI link.
-    pub fn finish(&mut self) -> Result<PeerOutcome, String> {
-        let deadline = StdInstant::now() + FINISH_TIMEOUT;
-        loop {
-            if let Err(error) = self.pump() {
-                if let Some(outcome) = self.peer.try_finish()? {
-                    return Ok(outcome);
-                }
-                return Err(error);
-            }
-            if let Some(outcome) = self.peer.try_finish()? {
-                return Ok(outcome);
-            }
-            if StdInstant::now() >= deadline {
-                return Err(format!(
-                    "the peer did not exit; state {:?}; peer log:\n{}",
-                    self.state(),
-                    self.peer.log_tail()
-                ));
-            }
-            thread::sleep(StdDuration::from_millis(5));
-        }
+    fn state_text(&self) -> String {
+        format!("{:?}", HfpFacade::state(self.as_ref()))
     }
 
-    /// Services the link for one iteration.
-    pub fn pump(&mut self) -> Result<(), String> {
-        let now = self.clock.now();
-        let Self {
-            link,
-            device,
-            events,
-            pending_sco,
-            handle,
-            ..
-        } = self;
-
-        let mut failure = None;
-        link.service(now, |now, event| {
-            match &event {
-                CoreEvent::InitFailed { stage, status } => {
-                    failure = Some(format!(
-                        "HCI initialization failed at {stage:?}: {status:?}"
-                    ));
-                }
-                CoreEvent::ConnectionFailed { addr, status } => {
-                    failure = Some(format!("connection to {addr} failed: {status:?}"));
-                }
-                CoreEvent::Connected {
-                    handle: connection, ..
-                } => {
-                    *handle = Some(*connection);
-                }
-                _ => {}
-            }
-            if let Some(record) = CoreRecord::from_core(event) {
-                if let Some(input) = shared_hfp::input(&record) {
-                    device.handle_core_event(now, input).map_err(|error| {
-                        format!("the HFP profile rejected a core event: {error:?}")
-                    })?;
-                }
-            }
-            Ok(())
-        })?;
-        if let Some(error) = failure {
-            return Err(error);
-        }
-
-        link.pending.retry(&mut link.stack, now)?;
-        pending_sco.retry(&mut link.stack)?;
-        apply_actions(link, device, now, pending_sco)?;
-        device.handle_timeout(now);
-        link.pending.retry(&mut link.stack, now)?;
-        pending_sco.retry(&mut link.stack)?;
-        apply_actions(link, device, now, pending_sco)?;
-
-        while let Some(event) = device.poll_event() {
-            if let HfpEvent::Error(error) = event {
-                events.push(event);
-                return Err(format!("the HFP profile reported an error: {error:?}"));
-            }
-            events.push(event);
-        }
-        Ok(())
+    fn buffered_samples(&self) -> usize {
+        HfpFacade::buffered_samples(self.as_ref())
     }
 
-    fn peer_details(&mut self) -> String {
-        match self.peer.finish(StdDuration::from_secs(5)) {
-            Ok(outcome) => format!("peer result: {:?}", outcome.fields),
-            Err(_) => "peer result unavailable".to_string(),
-        }
+    fn write_pcm(&mut self, samples: &[i8]) -> Result<usize, String> {
+        HfpFacade::write_pcm(self.as_mut(), samples)
+            .map_err(|error| format!("cannot write PCM: {error:?}"))
     }
 
-    fn wait_until<F>(&mut self, timeout: StdDuration, mut predicate: F) -> Result<(), String>
-    where
-        F: FnMut(&Self) -> bool,
-    {
-        let deadline = StdInstant::now() + timeout;
-        loop {
-            self.pump()?;
-            if predicate(self) {
-                return Ok(());
-            }
-            if self.link.is_closed() {
-                let details = self.peer_details();
-                let log = self.peer.log_tail();
-                return Err(format!(
-                    "the peer closed the transport; {details}; peer log:\n{log}"
-                ));
-            }
-            if StdInstant::now() >= deadline {
-                let state = self.state();
-                let details = self.peer_details();
-                let log = self.peer.log_tail();
-                return Err(format!(
-                    "timed out after {timeout:?}; state {state:?}; {details}; \
-                     peer log:\n{log}"
-                ));
-            }
-            thread::sleep(StdDuration::from_millis(1));
-        }
+    fn read_pcm(&mut self, out: &mut [i8]) -> usize {
+        HfpFacade::read_pcm(self.as_mut(), out)
     }
 }
 
@@ -623,36 +386,6 @@ fn stack_config(role: HfpRole, wideband: bool) -> StackConfig {
         },
         ..StackConfig::default()
     }
-}
-
-fn wait_initialized(link: &mut HciLink, clock: &Clock) -> Result<(), String> {
-    let deadline = StdInstant::now() + StdDuration::from_secs(10);
-    while StdInstant::now() < deadline {
-        let now = clock.now();
-        link.service(now, |_, _| Ok(()))?;
-        if link.stack.is_initialized() {
-            return Ok(());
-        }
-        if link.is_closed() {
-            return Err("the peer closed the transport during initialization".into());
-        }
-    }
-    Err(format!(
-        "the stack did not initialize; stage {:?}",
-        link.stack.init_stage()
-    ))
-}
-
-fn apply_actions(
-    link: &mut HciLink,
-    device: &mut Box<dyn HfpDevice>,
-    now: Instant,
-    pending_sco: &mut PendingSco,
-) -> Result<(), String> {
-    while let Some(action) = device.poll_action() {
-        shared_hfp::apply_action(&mut link.stack, now, action, &mut link.pending, pending_sco)?;
-    }
-    Ok(())
 }
 
 fn assert_peer(
@@ -717,6 +450,66 @@ fn assert_peer(
         if !outcome.bool("hfp_audio_valid")? {
             return Err("the peer rejected the PCM sequence".into());
         }
+    }
+    Ok(())
+}
+
+/// Asserts the HFP half of a combined A2DP/HFP peer result.
+pub fn assert_hfp_outcome(
+    outcome: &PeerOutcome,
+    codec: HfpCodec,
+    capabilities: HfpCapabilities,
+) -> Result<(), String> {
+    for (field, description) in [
+        ("hfp_slc", "the service-level connection"),
+        ("hfp_ring", "RING"),
+        ("hfp_answer", "answer"),
+        ("hfp_audio", "SCO audio"),
+    ] {
+        if !outcome.bool(field)? {
+            return Err(format!(
+                "the peer did not observe {description} ({field}); error: {:?}; \
+                 result: {:?}; peer log:\n{}",
+                outcome.text("error"),
+                outcome.fields,
+                outcome.log_tail
+            ));
+        }
+    }
+    if capabilities.peer_volume && !outcome.bool("hfp_volume")? {
+        return Err(format!(
+            "the peer did not observe a volume change; peer log:\n{}",
+            outcome.log_tail
+        ));
+    }
+    if outcome.text("hfp_codec") != Some(codec.result_name()) {
+        return Err(format!(
+            "the peer negotiated {:?} instead of {}",
+            outcome.text("hfp_codec"),
+            codec.result_name()
+        ));
+    }
+    if capabilities.audio_data && codec == HfpCodec::Cvsd {
+        if !outcome.bool("hfp_audio_valid")? {
+            return Err("the peer rejected the PCM sequence".into());
+        }
+        let expected = AUDIO_BYTES as u32;
+        let received = outcome.u32("hfp_audio_rx")?;
+        if received < expected.saturating_sub(AUDIO_SAMPLES_PER_PACKET as u32) {
+            return Err(format!(
+                "the peer received {received} of {expected} HFP PCM bytes"
+            ));
+        }
+        let sent = outcome.u32("hfp_audio_tx")?;
+        if sent != expected {
+            return Err(format!("the peer sent {sent} of {expected} HFP PCM bytes"));
+        }
+    }
+    if !outcome.bool("hfp_valid")? {
+        return Err(format!(
+            "the peer rejected the HFP session: {:?}",
+            outcome.text("error")
+        ));
     }
     Ok(())
 }

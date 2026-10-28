@@ -30,8 +30,8 @@ use bt_classic_tests::support::{
 
 use super::a2dp::{event_count, wait_initialized};
 use super::hfp::{
-    AUDIO_BYTES, AUDIO_PACKETS, AUDIO_SAMPLES_PER_PACKET, HfpCapabilities, HfpCodec,
-    SERVER_CHANNEL, audio_payload,
+    AUDIO_BYTES, AUDIO_PACKETS, HfpCapabilities, HfpCodec, SERVER_CHANNEL, assert_hfp_outcome,
+    audio_payload,
 };
 use super::interop::{
     Clock, HciLink, PEER_ADDR, Peer, PeerOptions, PeerOutcome, PeerRole, PeerScenario, PeerTuning,
@@ -643,58 +643,7 @@ fn assert_outcome(
         return Err(format!("the peer saw no Close transition: `{events}`"));
     }
 
-    for (field, description) in [
-        ("hfp_slc", "the service-level connection"),
-        ("hfp_ring", "RING"),
-        ("hfp_answer", "answer"),
-        ("hfp_audio", "SCO audio"),
-    ] {
-        if !outcome.bool(field)? {
-            return Err(format!(
-                "the peer did not observe {description} ({field}); error: {:?}; \
-                 result: {:?}; peer log:\n{}",
-                outcome.text("error"),
-                outcome.fields,
-                outcome.log_tail
-            ));
-        }
-    }
-    if capabilities.peer_volume && !outcome.bool("hfp_volume")? {
-        return Err(format!(
-            "the peer did not observe a volume change; peer log:\n{}",
-            outcome.log_tail
-        ));
-    }
-    if outcome.text("hfp_codec") != Some(codec.result_name()) {
-        return Err(format!(
-            "the peer negotiated {:?} instead of {}",
-            outcome.text("hfp_codec"),
-            codec.result_name()
-        ));
-    }
-    if capabilities.audio_data && codec == HfpCodec::Cvsd {
-        if !outcome.bool("hfp_audio_valid")? {
-            return Err("the peer rejected the PCM sequence".into());
-        }
-        let expected = AUDIO_BYTES as u32;
-        let received = outcome.u32("hfp_audio_rx")?;
-        if received < expected.saturating_sub(AUDIO_SAMPLES_PER_PACKET as u32) {
-            return Err(format!(
-                "the peer received {received} of {expected} HFP PCM bytes"
-            ));
-        }
-        let sent = outcome.u32("hfp_audio_tx")?;
-        if sent != expected {
-            return Err(format!("the peer sent {sent} of {expected} HFP PCM bytes"));
-        }
-    }
-    if !outcome.bool("hfp_valid")? {
-        return Err(format!(
-            "the peer rejected the HFP session: {:?}",
-            outcome.text("error")
-        ));
-    }
-    Ok(())
+    assert_hfp_outcome(outcome, codec, capabilities)
 }
 
 /// Runs the full-reverse switch: the peer is the A2DP source and the HFP Audio

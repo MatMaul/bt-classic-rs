@@ -11,42 +11,22 @@
 //! so the tests exchange the deterministic PCM sequence in both directions.
 #![allow(dead_code)]
 
-use std::os::unix::net::UnixStream;
-use std::thread;
-use std::time::{Duration as StdDuration, Instant as StdInstant};
+use std::ops::{Deref, DerefMut};
 
-use bt_classic_core::{
-    BdAddr, ConnHandle, DefaultStack, Event as CoreEvent, Instant, PsmPolicy, ScanEnable,
-    SdpConfig, StackConfig,
-};
+use bt_classic_core::{BdAddr, Instant, ScanEnable, SdpConfig, StackConfig};
 use bt_classic_hfp::Error as HspError;
 use bt_classic_hfp::hsp::{
     DefaultHspAudioGateway, DefaultHspHeadset, HspAudioGateway, HspConfig, HspEvent, HspFacade,
     HspHeadset, HspRole,
 };
-use bt_classic_rfcomm::PSM;
 use bt_classic_tests::support::{hsp as shared_hsp, pending::PendingSco, record::CoreRecord};
 
-use super::interop::{
-    Clock, HciLink, PEER_ADDR, Peer, PeerOptions, PeerOutcome, PeerRole, PeerScenario,
-};
+pub use super::audio::{AUDIO_BYTES, AUDIO_PACKETS, AUDIO_SAMPLES_PER_PACKET, audio_payload};
+use super::interop::{HciLink, PEER_ADDR, PeerOutcome, PeerRole, PeerScenario};
+use super::live_audio::{CONNECT_TIMEOUT, EVENT_TIMEOUT, LiveAudioDevice, LiveAudioSession};
 
 /// The RFCOMM server channel an HSP Audio Gateway listens on.
 pub const SERVER_CHANNEL: u8 = 3;
-
-/// The number of SCO packets each side sends in a session.
-pub const AUDIO_PACKETS: u32 = 8;
-
-/// Samples carried by one SCO packet.
-pub const AUDIO_SAMPLES_PER_PACKET: usize = 60;
-
-/// Total PCM bytes exchanged in each direction.
-pub const AUDIO_BYTES: usize = AUDIO_PACKETS as usize * AUDIO_SAMPLES_PER_PACKET;
-
-const CONNECT_TIMEOUT: StdDuration = StdDuration::from_secs(25);
-const EVENT_TIMEOUT: StdDuration = StdDuration::from_secs(25);
-const FINISH_TIMEOUT: StdDuration = StdDuration::from_secs(40);
-const PEER_DURATION: StdDuration = StdDuration::from_secs(60);
 
 /// What a peer can do beyond the mandatory HSP control plane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,15 +37,8 @@ pub struct HspCapabilities {
     pub audio_data: bool,
 }
 
-/// The deterministic PCM sequence both sides exchange.
-pub fn audio_payload() -> Vec<i8> {
-    (0..AUDIO_BYTES)
-        .map(|index| ((index * 3) & 0xff) as i8)
-        .collect()
-}
-
 /// Role-specific operations exposed by both facades.
-trait HspDevice: HspFacade {
+pub trait HspDevice: HspFacade {
     fn connect_to(&mut self, now: Instant, addr: BdAddr) -> Result<(), HspError>;
     fn start_listening(&mut self, now: Instant) -> Result<(), HspError>;
     fn ring(&mut self, now: Instant) -> Result<(), HspError>;
@@ -155,14 +128,8 @@ impl HspDevice for DefaultHspAudioGateway {
 
 /// A spawned HSP peer together with our facade and HCI link.
 pub struct HspHarness {
-    peer: Peer,
-    link: HciLink,
-    clock: Clock,
-    device: Box<dyn HspDevice>,
+    session: LiveAudioSession<Box<dyn HspDevice>>,
     role: HspRole,
-    events: Vec<HspEvent>,
-    pending_sco: PendingSco,
-    handle: Option<ConnHandle>,
 }
 
 impl HspHarness {
@@ -172,30 +139,6 @@ impl HspHarness {
             HspRole::Headset => PeerRole::HspAudioGateway,
             HspRole::AudioGateway => PeerRole::HspHeadset,
         };
-
-        let clock = Clock::new();
-        let mut peer = Peer::spawn(PeerOptions {
-            role: peer_role,
-            scenario: PeerScenario::HspSession,
-            packets: AUDIO_PACKETS,
-            duration: PEER_DURATION,
-            wideband: false,
-            acl_mtu: None,
-            tuning: super::interop::PeerTuning::default(),
-        })
-        .map_err(|error| format!("spawn peer: {error}"))?;
-        peer.wait_ready(StdDuration::from_secs(20))?;
-
-        let stream = UnixStream::connect(peer.socket_path())
-            .map_err(|error| format!("connect to peer HCI socket: {error}"))?;
-        let mut link = HciLink::new(stream, DefaultStack::new(stack_config(role)))
-            .map_err(|error| format!("wrap HCI socket: {error}"))?;
-        link.stack.init(clock.now());
-        wait_initialized(&mut link, &clock)?;
-        link.stack
-            .register_psm(PSM, PsmPolicy::manual(672))
-            .map_err(|error| format!("register the RFCOMM PSM: {error:?}"))?;
-
         let device: Box<dyn HspDevice> = match role {
             HspRole::Headset => Box::new(
                 DefaultHspHeadset::new(HspConfig::headset())
@@ -207,60 +150,43 @@ impl HspHarness {
             ),
         };
 
-        let mut harness = Self {
-            peer,
-            link,
-            clock,
+        let mut session = LiveAudioSession::spawn(
+            peer_role,
+            PeerScenario::HspSession,
+            AUDIO_PACKETS,
+            false,
+            stack_config(role),
             device,
-            role,
-            events: Vec::new(),
-            pending_sco: PendingSco::new(false),
-            handle: None,
-        };
-
-        harness
-            .peer
-            .signal_rust_ready()
-            .map_err(|error| format!("signal rust ready: {error}"))?;
+        )?;
 
         match role {
             HspRole::Headset => {
-                let now = harness.clock.now();
-                harness
+                let now = session.now();
+                session
                     .device
                     .connect_to(now, PEER_ADDR)
                     .map_err(|error| format!("cannot start HSP discovery: {error:?}"))?;
-                harness
+                session
                     .link
                     .stack
                     .connect(now, PEER_ADDR)
                     .map_err(|error| format!("cannot page the peer: {error:?}"))?;
             }
             HspRole::AudioGateway => {
-                let now = harness.clock.now();
-                harness
+                let now = session.now();
+                session
                     .device
                     .start_listening(now)
                     .map_err(|error| format!("cannot start HSP listening: {error:?}"))?;
             }
         }
 
-        Ok(harness)
+        Ok(Self { session, role })
     }
 
-    /// The current time used by the profile.
-    pub fn now(&self) -> Instant {
-        self.clock.now()
-    }
-
-    /// Returns every application event observed so far.
-    pub fn events(&self) -> &[HspEvent] {
-        &self.events
-    }
-
-    /// Returns the ACL connection handle, once known.
-    pub const fn handle(&self) -> Option<ConnHandle> {
-        self.handle
+    /// Returns the local role.
+    pub const fn role(&self) -> HspRole {
+        self.role
     }
 
     /// Returns the current profile state.
@@ -278,234 +204,79 @@ impl HspHarness {
         }
         Ok(())
     }
+}
 
-    /// Waits for an application event matching `predicate`.
-    pub fn wait_for_event<F>(
-        &mut self,
-        timeout: StdDuration,
-        mut predicate: F,
-    ) -> Result<(), String>
-    where
-        F: FnMut(&HspEvent) -> bool,
-    {
-        let deadline = StdInstant::now() + timeout;
-        loop {
-            self.pump()?;
-            if self.events.iter().any(&mut predicate) {
-                return Ok(());
-            }
-            if self.link.is_closed() {
-                let details = self.peer_details();
-                let log = self.peer.log_tail();
-                return Err(format!(
-                    "the peer closed the transport; {details}; peer log:\n{log}"
-                ));
-            }
-            if StdInstant::now() >= deadline {
-                let state = self.state();
-                let events = self.events.clone();
-                let details = self.peer_details();
-                let log = self.peer.log_tail();
-                return Err(format!(
-                    "timed out waiting for an HSP event after {timeout:?}; \
-                     state {state:?}, events {events:?}; {details}; peer log:\n{log}"
-                ));
-            }
-            thread::sleep(StdDuration::from_millis(1));
-        }
-    }
+impl Deref for HspHarness {
+    type Target = LiveAudioSession<Box<dyn HspDevice>>;
 
-    /// Writes a complete PCM buffer to the profile.
-    pub fn write_pcm(&mut self, samples: &[i8]) -> Result<(), String> {
-        let mut offset = 0;
-        let deadline = StdInstant::now() + EVENT_TIMEOUT;
-        while offset < samples.len() {
-            let written = self
-                .device
-                .write_pcm(&samples[offset..])
-                .map_err(|error| format!("cannot write PCM: {error:?}"))?;
-            offset += written;
-            if offset == samples.len() {
-                break;
-            }
-            if StdInstant::now() >= deadline {
-                return Err(format!(
-                    "the PCM ring did not drain ({} of {} samples buffered)",
-                    self.device.buffered_samples(),
-                    samples.len()
-                ));
-            }
-            self.pump()?;
-        }
-        Ok(())
-    }
-
-    /// Waits until the profile has transmitted all buffered PCM.
-    pub fn wait_for_tx_drained(&mut self) -> Result<(), String> {
-        self.wait_until(EVENT_TIMEOUT, |harness| {
-            harness.device.buffered_samples() == 0
-        })
-    }
-
-    /// Reads at least `expected` received PCM samples.
-    pub fn read_pcm(&mut self, expected: usize) -> Result<Vec<i8>, String> {
-        let deadline = StdInstant::now() + EVENT_TIMEOUT;
-        let mut received = Vec::new();
-        let mut buffer = [0i8; 256];
-        loop {
-            self.pump()?;
-            loop {
-                let read = self.device.read_pcm(&mut buffer);
-                if read == 0 {
-                    break;
-                }
-                received.extend_from_slice(&buffer[..read]);
-            }
-            if received.len() >= expected {
-                received.truncate(expected);
-                return Ok(received);
-            }
-            if self.link.is_closed() {
-                return Err(format!(
-                    "the peer closed the transport before PCM arrived; peer log:\n{}",
-                    self.peer.log_tail()
-                ));
-            }
-            if StdInstant::now() >= deadline {
-                return Err(format!(
-                    "received {} of {expected} PCM samples; state {:?}; peer log:\n{}",
-                    received.len(),
-                    self.state(),
-                    self.peer.log_tail()
-                ));
-            }
-            thread::sleep(StdDuration::from_millis(1));
-        }
-    }
-
-    /// Waits for the peer to exit while still servicing the HCI link.
-    pub fn finish(&mut self) -> Result<PeerOutcome, String> {
-        let deadline = StdInstant::now() + FINISH_TIMEOUT;
-        loop {
-            if let Err(error) = self.pump() {
-                if let Some(outcome) = self.peer.try_finish()? {
-                    return Ok(outcome);
-                }
-                return Err(error);
-            }
-            if let Some(outcome) = self.peer.try_finish()? {
-                return Ok(outcome);
-            }
-            if StdInstant::now() >= deadline {
-                return Err(format!(
-                    "the peer did not exit; state {:?}; peer log:\n{}",
-                    self.state(),
-                    self.peer.log_tail()
-                ));
-            }
-            thread::sleep(StdDuration::from_millis(5));
-        }
-    }
-
-    /// Services the link for one iteration.
-    pub fn pump(&mut self) -> Result<(), String> {
-        let now = self.clock.now();
-        let Self {
-            link,
-            device,
-            events,
-            pending_sco,
-            handle,
-            ..
-        } = self;
-
-        let mut failure = None;
-        link.service(now, |now, event| {
-            match &event {
-                CoreEvent::InitFailed { stage, status } => {
-                    failure = Some(format!(
-                        "HCI initialization failed at {stage:?}: {status:?}"
-                    ));
-                }
-                CoreEvent::ConnectionFailed { addr, status } => {
-                    failure = Some(format!("connection to {addr} failed: {status:?}"));
-                }
-                CoreEvent::Connected {
-                    handle: connection, ..
-                } => {
-                    *handle = Some(*connection);
-                }
-                _ => {}
-            }
-            if let Some(record) = CoreRecord::from_core(event) {
-                if let Some(input) = shared_hsp::input(&record) {
-                    device.handle_core_event(now, input).map_err(|error| {
-                        format!("the HSP profile rejected a core event: {error:?}")
-                    })?;
-                }
-            }
-            Ok(())
-        })?;
-        if let Some(error) = failure {
-            return Err(error);
-        }
-
-        link.pending.retry(&mut link.stack, now)?;
-        pending_sco.retry(&mut link.stack)?;
-        apply_actions(link, device, now, pending_sco)?;
-        device.handle_timeout(now);
-        link.pending.retry(&mut link.stack, now)?;
-        pending_sco.retry(&mut link.stack)?;
-        apply_actions(link, device, now, pending_sco)?;
-
-        while let Some(event) = device.poll_event() {
-            if let HspEvent::Error(error) = event {
-                events.push(event);
-                return Err(format!("the HSP profile reported an error: {error:?}"));
-            }
-            events.push(event);
-        }
-        Ok(())
-    }
-
-    fn peer_details(&mut self) -> String {
-        match self.peer.finish(StdDuration::from_secs(5)) {
-            Ok(outcome) => format!("peer result: {:?}", outcome.fields),
-            Err(_) => "peer result unavailable".to_string(),
-        }
-    }
-
-    fn wait_until<F>(&mut self, timeout: StdDuration, mut predicate: F) -> Result<(), String>
-    where
-        F: FnMut(&Self) -> bool,
-    {
-        let deadline = StdInstant::now() + timeout;
-        loop {
-            self.pump()?;
-            if predicate(self) {
-                return Ok(());
-            }
-            if self.link.is_closed() {
-                let details = self.peer_details();
-                let log = self.peer.log_tail();
-                return Err(format!(
-                    "the peer closed the transport; {details}; peer log:\n{log}"
-                ));
-            }
-            if StdInstant::now() >= deadline {
-                let state = self.state();
-                let details = self.peer_details();
-                let log = self.peer.log_tail();
-                return Err(format!(
-                    "timed out after {timeout:?}; state {state:?}; {details}; \
-                     peer log:\n{log}"
-                ));
-            }
-            thread::sleep(StdDuration::from_millis(1));
-        }
+    fn deref(&self) -> &Self::Target {
+        &self.session
     }
 }
 
+impl DerefMut for HspHarness {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.session
+    }
+}
+
+impl LiveAudioDevice for Box<dyn HspDevice> {
+    type Event = HspEvent;
+
+    const NAME: &'static str = "HSP";
+
+    fn handle_record(&mut self, now: Instant, record: &CoreRecord) -> Result<(), String> {
+        if let Some(input) = shared_hsp::input(record) {
+            self.handle_core_event(now, input)
+                .map_err(|error| format!("the HSP profile rejected a core event: {error:?}"))?;
+        }
+        Ok(())
+    }
+
+    fn apply_actions(
+        &mut self,
+        link: &mut HciLink,
+        now: Instant,
+        pending_sco: &mut PendingSco,
+    ) -> Result<(), String> {
+        while let Some(action) = self.poll_action() {
+            shared_hsp::apply_action(&mut link.stack, now, action, &mut link.pending, pending_sco)?;
+        }
+        Ok(())
+    }
+
+    fn handle_timeout(&mut self, now: Instant) {
+        HspFacade::handle_timeout(self.as_mut(), now);
+    }
+
+    fn poll_event(&mut self) -> Option<HspEvent> {
+        HspFacade::poll_event(self.as_mut())
+    }
+
+    fn error_message(event: &HspEvent) -> Option<String> {
+        match event {
+            HspEvent::Error(error) => Some(format!("the HSP profile reported an error: {error:?}")),
+            _ => None,
+        }
+    }
+
+    fn state_text(&self) -> String {
+        format!("{:?}", HspFacade::state(self.as_ref()))
+    }
+
+    fn buffered_samples(&self) -> usize {
+        HspFacade::buffered_samples(self.as_ref())
+    }
+
+    fn write_pcm(&mut self, samples: &[i8]) -> Result<usize, String> {
+        HspFacade::write_pcm(self.as_mut(), samples)
+            .map_err(|error| format!("cannot write PCM: {error:?}"))
+    }
+
+    fn read_pcm(&mut self, out: &mut [i8]) -> usize {
+        HspFacade::read_pcm(self.as_mut(), out)
+    }
+}
 fn stack_config(role: HspRole) -> StackConfig {
     let (scan_enable, auto_accept_connections, server): (
         ScanEnable,
@@ -532,36 +303,6 @@ fn stack_config(role: HspRole) -> StackConfig {
         },
         ..StackConfig::default()
     }
-}
-
-fn wait_initialized(link: &mut HciLink, clock: &Clock) -> Result<(), String> {
-    let deadline = StdInstant::now() + StdDuration::from_secs(10);
-    while StdInstant::now() < deadline {
-        let now = clock.now();
-        link.service(now, |_, _| Ok(()))?;
-        if link.stack.is_initialized() {
-            return Ok(());
-        }
-        if link.is_closed() {
-            return Err("the peer closed the transport during initialization".into());
-        }
-    }
-    Err(format!(
-        "the stack did not initialize; stage {:?}",
-        link.stack.init_stage()
-    ))
-}
-
-fn apply_actions(
-    link: &mut HciLink,
-    device: &mut Box<dyn HspDevice>,
-    now: Instant,
-    pending_sco: &mut PendingSco,
-) -> Result<(), String> {
-    while let Some(action) = device.poll_action() {
-        shared_hsp::apply_action(&mut link.stack, now, action, &mut link.pending, pending_sco)?;
-    }
-    Ok(())
 }
 
 fn assert_peer(outcome: &PeerOutcome, capabilities: HspCapabilities) -> Result<(), String> {

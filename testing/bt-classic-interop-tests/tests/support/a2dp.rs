@@ -53,24 +53,10 @@ pub fn wait_initialized(
     clock: &Clock,
     timeout: StdDuration,
 ) -> Result<(), String> {
-    let start = StdInstant::now();
-    while start.elapsed() < timeout {
-        let now = clock.now();
-        link.service(now, |_, _| Ok(()))?;
-        if link.stack.is_initialized() {
-            link.stack
-                .register_psm(A2DP_PSM, policy())
-                .map_err(|error| format!("cannot register the AVDTP PSM: {error:?}"))?;
-            return Ok(());
-        }
-        if link.is_closed() {
-            return Err("peer closed the transport during initialization".into());
-        }
-    }
-    Err(format!(
-        "the stack did not initialize; stage {:?}",
-        link.stack.init_stage()
-    ))
+    super::interop::wait_initialized(link, clock, timeout)?;
+    link.stack
+        .register_psm(A2DP_PSM, policy())
+        .map_err(|error| format!("cannot register the AVDTP PSM: {error:?}"))
 }
 
 /// A spawned peer together with the HCI link and clock that drive our stack.

@@ -8,10 +8,8 @@
 
 mod support;
 
-use std::collections::VecDeque;
-
 use bt_classic_core::{
-    ChannelId, ConnHandle, Instant, L2capAction, SdpConfig, SecurityRequirements, SecurityState,
+    ConnHandle, Instant, L2capAction, SdpConfig, SecurityRequirements, SecurityState,
     ServiceRecord, StackConfig, Status,
 };
 use bt_classic_hid::{
@@ -19,6 +17,7 @@ use bt_classic_hid::{
     HidHostConfig, HidInput, HidReportRequest, HidState, INTERRUPT_PSM, KEYBOARD_RECORD,
     MOUSE_RECORD, Protocol, ReportType,
 };
+use support::action_queue::ActionQueue;
 use support::stack::{PEER_A, PEER_B, Pair};
 
 type TestHost = HidHost<2, 160, 160, 24, 24, 12>;
@@ -80,10 +79,8 @@ struct Harness {
     pair: Pair,
     host: TestHost,
     device: TestDevice,
-    host_pending: VecDeque<(ChannelId, Vec<u8>)>,
-    device_pending: VecDeque<(ChannelId, Vec<u8>)>,
-    host_connect_retry: VecDeque<(ConnHandle, u16, bt_classic_core::L2capChannelParams)>,
-    device_connect_retry: VecDeque<(ConnHandle, u16, bt_classic_core::L2capChannelParams)>,
+    host_actions: ActionQueue,
+    device_actions: ActionQueue,
     host_events: Vec<HostApp>,
     device_events: Vec<DeviceApp>,
     report_reply: Vec<u8>,
@@ -122,10 +119,8 @@ impl Harness {
             pair,
             host,
             device,
-            host_pending: VecDeque::new(),
-            device_pending: VecDeque::new(),
-            host_connect_retry: VecDeque::new(),
-            device_connect_retry: VecDeque::new(),
+            host_actions: ActionQueue::default(),
+            device_actions: ActionQueue::default(),
             host_events: Vec::new(),
             device_events: Vec::new(),
             report_reply: KEYBOARD_REPORT.to_vec(),
@@ -188,169 +183,31 @@ impl Harness {
     }
 
     fn flush_host(&mut self) -> bool {
-        let mut progress = false;
-        while let Some((cid, data)) = self.host_pending.front().cloned() {
-            match self.pair.a.l2cap_send(cid, &data) {
-                Ok(()) => {
-                    self.host_pending.pop_front();
-                    progress = true;
-                }
-                Err(bt_classic_core::Error::WouldBlock) => break,
-                Err(bt_classic_core::Error::NotFound) => {
-                    self.host_pending.pop_front();
-                    progress = true;
-                }
-                Err(error) => panic!("host l2cap_send failed: {error:?}"),
-            }
-        }
-        progress
+        self.host_actions.flush(&mut self.pair.a, "host")
     }
 
     fn flush_device(&mut self) -> bool {
-        let mut progress = false;
-        while let Some((cid, data)) = self.device_pending.front().cloned() {
-            match self.pair.b.l2cap_send(cid, &data) {
-                Ok(()) => {
-                    self.device_pending.pop_front();
-                    progress = true;
-                }
-                Err(bt_classic_core::Error::WouldBlock) => break,
-                Err(bt_classic_core::Error::NotFound) => {
-                    self.device_pending.pop_front();
-                    progress = true;
-                }
-                Err(error) => panic!("device l2cap_send failed: {error:?}"),
-            }
-        }
-        progress
+        self.device_actions.flush(&mut self.pair.b, "device")
     }
 
     fn service_host_actions(&mut self) -> bool {
+        self.host_actions.retry_connects(&mut self.pair.a, self.now);
         let mut progress = false;
-        let now = self.now;
-        self.host_connect_retry.retain(|(handle, psm, params)| {
-            matches!(
-                self.pair
-                    .a
-                    .l2cap_connect_with_params(now, *handle, *psm, *params),
-                Err(bt_classic_core::Error::WouldBlock)
-            )
-        });
         while let Some(action) = self.host.poll_action() {
+            self.host_actions.apply(&mut self.pair.a, self.now, action);
             progress = true;
-            match action {
-                L2capAction::SdpConnect { handle } => {
-                    self.pair.a.sdp_connect(self.now, handle).unwrap();
-                }
-                L2capAction::SdpSearch {
-                    handle,
-                    pattern,
-                    attributes,
-                    max_bytes,
-                } => {
-                    self.pair
-                        .a
-                        .sdp_search_attributes(handle, pattern, attributes, max_bytes)
-                        .unwrap();
-                }
-                L2capAction::SdpContinue { handle } => {
-                    self.pair.a.sdp_continue(handle).unwrap();
-                }
-                L2capAction::SdpDisconnect { handle } => {
-                    let _ = self.pair.a.sdp_disconnect(handle);
-                }
-                L2capAction::Connect {
-                    handle,
-                    psm,
-                    params,
-                } => {
-                    if self
-                        .pair
-                        .a
-                        .l2cap_connect_with_params(self.now, handle, psm, params)
-                        == Err(bt_classic_core::Error::WouldBlock)
-                    {
-                        self.host_connect_retry.push_back((handle, psm, params));
-                    }
-                }
-                L2capAction::Accept { cid, params } => {
-                    self.pair.a.l2cap_accept_with_params(cid, params).unwrap();
-                }
-                L2capAction::Reject { cid, result } => {
-                    self.pair.a.l2cap_reject(cid, result).unwrap();
-                }
-                L2capAction::Send { cid, data } => {
-                    self.host_pending.push_back((cid, data.to_vec()));
-                }
-                L2capAction::Disconnect { cid } => {
-                    let _ = self.pair.a.l2cap_disconnect(cid);
-                }
-            }
         }
         progress
     }
 
     fn service_device_actions(&mut self) -> bool {
+        self.device_actions
+            .retry_connects(&mut self.pair.b, self.now);
         let mut progress = false;
-        let now = self.now;
-        self.device_connect_retry.retain(|(handle, psm, params)| {
-            matches!(
-                self.pair
-                    .b
-                    .l2cap_connect_with_params(now, *handle, *psm, *params),
-                Err(bt_classic_core::Error::WouldBlock)
-            )
-        });
         while let Some(action) = self.device.poll_action() {
+            self.device_actions
+                .apply(&mut self.pair.b, self.now, action);
             progress = true;
-            match action {
-                L2capAction::SdpConnect { handle } => {
-                    self.pair.b.sdp_connect(self.now, handle).unwrap();
-                }
-                L2capAction::SdpSearch {
-                    handle,
-                    pattern,
-                    attributes,
-                    max_bytes,
-                } => {
-                    self.pair
-                        .b
-                        .sdp_search_attributes(handle, pattern, attributes, max_bytes)
-                        .unwrap();
-                }
-                L2capAction::SdpContinue { handle } => {
-                    self.pair.b.sdp_continue(handle).unwrap();
-                }
-                L2capAction::SdpDisconnect { handle } => {
-                    let _ = self.pair.b.sdp_disconnect(handle);
-                }
-                L2capAction::Connect {
-                    handle,
-                    psm,
-                    params,
-                } => {
-                    if self
-                        .pair
-                        .b
-                        .l2cap_connect_with_params(self.now, handle, psm, params)
-                        == Err(bt_classic_core::Error::WouldBlock)
-                    {
-                        self.device_connect_retry.push_back((handle, psm, params));
-                    }
-                }
-                L2capAction::Accept { cid, params } => {
-                    self.pair.b.l2cap_accept_with_params(cid, params).unwrap();
-                }
-                L2capAction::Reject { cid, result } => {
-                    self.pair.b.l2cap_reject(cid, result).unwrap();
-                }
-                L2capAction::Send { cid, data } => {
-                    self.device_pending.push_back((cid, data.to_vec()));
-                }
-                L2capAction::Disconnect { cid } => {
-                    let _ = self.pair.b.l2cap_disconnect(cid);
-                }
-            }
         }
         progress
     }

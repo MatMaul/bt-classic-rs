@@ -17,8 +17,7 @@ use bt_classic_a2dp::{
     sdp as a2dp_sdp,
 };
 use bt_classic_core::{
-    ConnHandle, Duration, PsmPolicy, ScoLinkType, ScoParams, ServiceRecord, Status, VoiceSetting,
-    hci::codes::op, sdp_records,
+    ConnHandle, Duration, PsmPolicy, ScoLinkType, ServiceRecord, Status, sdp_records,
 };
 use bt_classic_hfp::{
     CallState, HfpAudioGateway, HfpConfig, HfpEvent, HfpFacade, HfpHandsFree, HfpInput,
@@ -28,7 +27,7 @@ use bt_classic_tests::support::{
     pending::{PendingL2cap, PendingSco},
     record::drain_core,
 };
-use support::stack::{PEER_A, PEER_B, Pair};
+use support::stack::{PEER_A, PEER_B, Pair, service_sco_commands};
 
 const RFCOMM_PSM: u16 = 0x0003;
 /// The Audio Gateway's RFCOMM server channel.
@@ -410,61 +409,14 @@ impl Harness {
         } else {
             (&mut self.pair.b, &mut self.pair.cb, PEER_B)
         };
-        for command in controller.poll_commands(stack) {
-            match command.opcode {
-                op::SETUP_SYNCHRONOUS_CONNECTION => {
-                    assert_eq!(
-                        u16::from_le_bytes([command.packet[15], command.packet[16]]),
-                        VoiceSetting::CVSD.raw(),
-                    );
-                    assert_eq!(
-                        u16::from_le_bytes([command.packet[18], command.packet[19]]),
-                        ScoParams::SCO_PACKET_HV3,
-                    );
-                    controller.command_status(stack, now, command.opcode, Status::SUCCESS);
-                    controller.synchronous_connection_complete(
-                        stack,
-                        now,
-                        Status::SUCCESS,
-                        self.sco_handle,
-                        peer,
-                        ScoLinkType::Sco.to_hci(),
-                        0x0c,
-                        0x04,
-                        60,
-                        60,
-                        0x02,
-                    );
-                }
-                op::ENHANCED_SETUP_SYNCHRONOUS_CONNECTION => {
-                    controller.command_status(stack, now, command.opcode, Status::SUCCESS);
-                    controller.synchronous_connection_complete(
-                        stack,
-                        now,
-                        Status::SUCCESS,
-                        self.sco_handle,
-                        peer,
-                        ScoLinkType::Esco.to_hci(),
-                        0x0c,
-                        0x04,
-                        60,
-                        60,
-                        0x02,
-                    );
-                }
-                op::DISCONNECT => {
-                    controller.command_status(stack, now, command.opcode, Status::SUCCESS);
-                    controller.disconnection_complete(
-                        stack,
-                        now,
-                        Status::SUCCESS,
-                        self.sco_handle,
-                        Status::CONNECTION_TERMINATED_BY_LOCAL_HOST,
-                    );
-                }
-                other => panic!("unexpected HCI command 0x{other:04x}"),
-            }
-        }
+        service_sco_commands(
+            stack,
+            controller,
+            now,
+            peer,
+            self.sco_handle,
+            ScoLinkType::Esco,
+        );
     }
 
     fn collect_events(&mut self) {

@@ -5,6 +5,8 @@ pub mod a2dp_hfp;
 #[cfg(unix)]
 pub mod a2dp_sink_hfp;
 #[cfg(unix)]
+pub mod audio;
+#[cfg(unix)]
 pub mod avrcp;
 pub mod h4;
 #[cfg(unix)]
@@ -17,5 +19,7 @@ pub mod hsp;
 pub mod interop;
 #[cfg(unix)]
 pub mod interop_suite;
+#[cfg(unix)]
+pub mod live_audio;
 #[cfg(unix)]
 pub mod rfcomm;

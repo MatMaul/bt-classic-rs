@@ -3,7 +3,8 @@
 #![allow(dead_code)]
 
 use bt_classic_core::{
-    BdAddr, ConnHandle, DefaultStack, Instant, PbFlag, StackConfig, Status, hci::codes::op,
+    BdAddr, ConnHandle, DefaultStack, Instant, PbFlag, ScoLinkType, ScoParams, StackConfig, Status,
+    VoiceSetting, hci::codes::op,
 };
 
 use super::fake_controller::FakeController;
@@ -155,6 +156,90 @@ fn pump_recording(
     }
 
     panic!("simulated link did not settle");
+}
+
+/// Completes the synchronous-connection HCI commands a fake controller
+/// receives.
+///
+/// The legacy `Setup Synchronous Connection` command is checked for the CVSD
+/// voice setting, 8 kHz bandwidth in both directions, and HV3 packets. A
+/// profile that opens an enhanced link completes with `enhanced_link_type`:
+/// eSCO profiles use [`ScoLinkType::Esco`], while HSP keeps the legacy SCO
+/// link type for its enhanced setup.
+pub fn service_sco_commands(
+    stack: &mut DefaultStack,
+    controller: &FakeController,
+    now: Instant,
+    peer: BdAddr,
+    sco_handle: ConnHandle,
+    enhanced_link_type: ScoLinkType,
+) {
+    for command in controller.poll_commands(stack) {
+        match command.opcode {
+            op::SETUP_SYNCHRONOUS_CONNECTION => {
+                assert_eq!(command.packet[2], 17, "legacy setup parameter length");
+                assert_eq!(
+                    &command.packet[5..9],
+                    &8_000u32.to_le_bytes(),
+                    "transmit bandwidth"
+                );
+                assert_eq!(
+                    &command.packet[9..13],
+                    &8_000u32.to_le_bytes(),
+                    "receive bandwidth"
+                );
+                assert_eq!(
+                    u16::from_le_bytes([command.packet[15], command.packet[16]]),
+                    VoiceSetting::CVSD.raw(),
+                );
+                assert_eq!(
+                    u16::from_le_bytes([command.packet[18], command.packet[19]]),
+                    ScoParams::SCO_PACKET_HV3,
+                );
+                controller.command_status(stack, now, command.opcode, Status::SUCCESS);
+                controller.synchronous_connection_complete(
+                    stack,
+                    now,
+                    Status::SUCCESS,
+                    sco_handle,
+                    peer,
+                    ScoLinkType::Sco.to_hci(),
+                    0x0c,
+                    0x04,
+                    60,
+                    60,
+                    0x02,
+                );
+            }
+            op::ENHANCED_SETUP_SYNCHRONOUS_CONNECTION => {
+                controller.command_status(stack, now, command.opcode, Status::SUCCESS);
+                controller.synchronous_connection_complete(
+                    stack,
+                    now,
+                    Status::SUCCESS,
+                    sco_handle,
+                    peer,
+                    enhanced_link_type.to_hci(),
+                    0x0c,
+                    0x04,
+                    60,
+                    60,
+                    0x02,
+                );
+            }
+            op::DISCONNECT => {
+                controller.command_status(stack, now, command.opcode, Status::SUCCESS);
+                controller.disconnection_complete(
+                    stack,
+                    now,
+                    Status::SUCCESS,
+                    sco_handle,
+                    Status::CONNECTION_TERMINATED_BY_LOCAL_HOST,
+                );
+            }
+            other => panic!("unexpected HCI command 0x{other:04x}"),
+        }
+    }
 }
 
 pub fn l2cap_pdu(cid: u16, payload: &[u8]) -> Vec<u8> {

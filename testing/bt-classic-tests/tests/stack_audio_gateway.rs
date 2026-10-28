@@ -16,6 +16,7 @@ use bt_classic_tests::support::{
     hfp as shared_hfp, hsp as shared_hsp,
     pending::{PendingL2cap, PendingSco},
     record::{CoreRecord, drain_core},
+    rfcomm as shared_rfcomm,
 };
 use support::stack::{PEER_A, PEER_B, Pair};
 
@@ -46,53 +47,9 @@ fn peer_database(profile: AudioProfile) -> &'static [ServiceRecord] {
 
 fn gateway_input(record: &CoreRecord) -> Option<AudioGatewayInput<'_>> {
     Some(AudioGatewayInput {
-        rfcomm: rfcomm_input(record),
+        rfcomm: shared_rfcomm::input(record),
         hfp: shared_hfp::input(record),
         hsp: shared_hsp::input(record),
-    })
-}
-
-fn rfcomm_input(record: &CoreRecord) -> Option<RfcommInput<'_>> {
-    Some(match record {
-        CoreRecord::Connected { handle, .. } => RfcommInput::Connected { handle: *handle },
-        CoreRecord::Disconnected { handle, reason } => RfcommInput::Disconnected {
-            handle: *handle,
-            reason: *reason,
-        },
-        CoreRecord::Request { handle, cid, psm } => RfcommInput::L2capChannelRequest {
-            handle: *handle,
-            cid: *cid,
-            psm: *psm,
-        },
-        CoreRecord::Opened {
-            handle,
-            cid,
-            psm,
-            mtu,
-            direction,
-        } => RfcommInput::L2capChannelOpened {
-            handle: *handle,
-            cid: *cid,
-            psm: *psm,
-            mtu: *mtu,
-            direction: *direction,
-        },
-        CoreRecord::Data { handle, cid, data } => RfcommInput::L2capData {
-            handle: *handle,
-            cid: *cid,
-            data,
-        },
-        CoreRecord::Closed {
-            handle,
-            cid,
-            reason,
-        } => RfcommInput::L2capChannelClosed {
-            handle: *handle,
-            cid: *cid,
-            reason: *reason,
-        },
-        CoreRecord::TxReady { cid } => RfcommInput::L2capTxReady { cid: *cid },
-        _ => return None,
     })
 }
 

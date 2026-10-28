@@ -27,7 +27,8 @@ use std::time::{Duration as StdDuration, Instant as StdInstant};
 
 use bt_classic_a2dp::avdtp::{self, MediaType, SepType, Session, SessionConfig, StreamState};
 use bt_classic_a2dp::{
-    A2dpEvent, A2dpInput, A2dpSink, A2dpSource, SinkConfig, SinkState, SourceConfig, SourceState,
+    A2dpEvent, A2dpInput, A2dpSink, A2dpSource, SinkConfig, SinkState, SinkStats, SourceConfig,
+    SourceState,
 };
 use bt_classic_core::{
     ChannelId, ChannelState, ConnHandle, Error, ErtmCounters, ErtmParams, Event as CoreEvent,
@@ -600,6 +601,37 @@ fn assert_configured_codec<B: Backend>(outcome: &PeerOutcome, codec: &str) {
             outcome.text("error")
         );
     }
+}
+
+/// Asserts the common sink-side observations of a completed stream.
+fn assert_sink_stream<B: Backend>(
+    outcome: &PeerOutcome,
+    stats: &SinkStats,
+    events: &[A2dpEvent],
+    non_silent: u64,
+    received_at_least: u32,
+) {
+    assert_eq!(
+        outcome.text("configured"),
+        Some("true"),
+        "{} did not accept our SetConfiguration: {:?}",
+        B::NAME,
+        outcome.text("error")
+    );
+    assert_eq!(stats.malformed, 0, "sink rejected malformed media");
+    assert_eq!(stats.lost, 0, "sink reported lost media: {stats:?}");
+    assert!(
+        stats.received >= received_at_least,
+        "sink received only {} packets: {stats:?}",
+        stats.received
+    );
+    assert!(non_silent > 0, "the sink decoded only silence: {stats:?}");
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, A2dpEvent::Streaming { .. })),
+        "sink saw no Streaming event: {events:?}"
+    );
 }
 
 fn assert_streaming<B: Backend>(outcome: &PeerOutcome) {
@@ -1251,23 +1283,9 @@ pub fn sink_connects_to_source<B: Backend>() {
     let outcome = finish_peer(&mut session);
     require_success(&outcome);
 
-    assert_eq!(outcome.text("configured"), Some("true"));
     assert_configured_codec::<B>(&outcome, "sbc");
     assert_source_media::<B>(&outcome);
-    assert_eq!(stats.malformed, 0, "sink rejected malformed media");
-    assert_eq!(stats.lost, 0, "sink reported lost media: {stats:?}");
-    assert!(
-        stats.received >= PACKETS - 10,
-        "sink received only {} packets: {stats:?}",
-        stats.received
-    );
-    assert!(non_silent > 0, "the sink decoded only silence: {stats:?}");
-    assert!(
-        events
-            .iter()
-            .any(|event| matches!(event, A2dpEvent::Streaming { .. })),
-        "sink saw no Streaming event: {events:?}"
-    );
+    assert_sink_stream::<B>(&outcome, &stats, &events, non_silent, PACKETS - 10);
     if B::EVENTS.start {
         let peer_events = outcome.text("events").unwrap_or_default();
         assert!(
@@ -1318,22 +1336,7 @@ pub fn source_streams_to_listening_sink<B: Backend>() {
     let outcome = finish_peer(&mut session);
     require_success(&outcome);
 
-    assert_eq!(outcome.text("configured"), Some("true"));
-    assert_source_media::<B>(&outcome);
-    assert_eq!(stats.malformed, 0, "sink rejected malformed media");
-    assert_eq!(stats.lost, 0, "sink reported lost media: {stats:?}");
-    assert!(
-        stats.received >= PACKETS - 10,
-        "sink received only {} packets: {stats:?}",
-        stats.received
-    );
-    assert!(non_silent > 0, "the sink decoded only silence: {stats:?}");
-    assert!(
-        events
-            .iter()
-            .any(|event| matches!(event, A2dpEvent::Streaming { .. })),
-        "sink saw no Streaming event: {events:?}"
-    );
+    assert_sink_stream::<B>(&outcome, &stats, &events, non_silent, PACKETS - 10);
     if B::EVENTS.configure {
         let peer_events = outcome.text("events").unwrap_or_default();
         assert!(
@@ -1598,28 +1601,8 @@ pub fn sink_connects_to_encrypted_source<B: Backend>() {
     require_success(&outcome);
 
     assert_encrypted_outcome::<B>(&outcome);
-    assert_eq!(
-        outcome.text("configured"),
-        Some("true"),
-        "{} did not accept our SetConfiguration: {:?}",
-        B::NAME,
-        outcome.text("error")
-    );
     assert_source_media::<B>(&outcome);
-    assert_eq!(stats.malformed, 0, "sink rejected malformed media");
-    assert_eq!(stats.lost, 0, "sink reported lost media: {stats:?}");
-    assert!(
-        stats.received >= PACKETS - 10,
-        "sink received only {} packets: {stats:?}",
-        stats.received
-    );
-    assert!(non_silent > 0, "the sink decoded only silence: {stats:?}");
-    assert!(
-        events
-            .iter()
-            .any(|event| matches!(event, A2dpEvent::Streaming { .. })),
-        "sink saw no Streaming event: {events:?}"
-    );
+    assert_sink_stream::<B>(&outcome, &stats, &events, non_silent, PACKETS - 10);
 }
 
 /// Our sink skips SDP and connects directly to a peer source.
@@ -1722,8 +1705,9 @@ pub fn sink_skips_incompatible_endpoint<B: Backend>() {
 // Raw AVDTP transactions
 // ---------------------------------------------------------------------------
 
-/// Our raw AVDTP session drives GetConfiguration, Reconfigure, and Abort.
-pub fn session_exercises_get_configuration_reconfigure_and_abort<B: Backend>() {
+/// Opens raw AVDTP signaling to a peer sink and discovers its audio sink
+/// endpoint. Returns the session, the local SEID, and the peer's SEID.
+fn open_raw_avdtp<B: Backend>() -> (InteropSession, Session, u8, u8) {
     let mut interop = B::start(
         SessionOptions::new(PeerRole::Sink, PeerScenario::Signaling)
             .packets(1)
@@ -1750,8 +1734,6 @@ pub fn session_exercises_get_configuration_reconfigure_and_abort<B: Backend>() {
     )
     .expect("signaling should connect");
 
-    let signaling_cid = session.signaling_cid();
-
     session
         .discover(interop.clock.now())
         .expect("discover endpoints");
@@ -1770,6 +1752,57 @@ pub fn session_exercises_get_configuration_reconfigure_and_abort<B: Backend>() {
         .find(|sep| sep.tsep == SepType::Sink && sep.media_type == MediaType::Audio)
         .map(|sep| sep.seid)
         .expect("the peer should expose an audio sink endpoint");
+
+    (interop, session, local_seid, seid)
+}
+
+/// Configures the peer sink with the standard SBC capability set and opens the
+/// stream, waiting for both accepts.
+fn configure_and_open(
+    interop: &mut InteropSession,
+    session: &mut Session,
+    local_seid: u8,
+    seid: u8,
+) -> Vec<u8> {
+    let configuration = configuration_capabilities(
+        sbc_config(
+            SamplingFrequency::Hz44100,
+            ChannelMode::JointStereo,
+            Blocks::Sixteen,
+            Subbands::Eight,
+            AllocationMethod::Loudness,
+        ),
+        true,
+    );
+    session
+        .set_configuration(interop.clock.now(), seid, local_seid, &configuration)
+        .expect("configure the stream");
+    wait_avdtp_event(
+        &mut interop.link,
+        session,
+        &interop.clock,
+        CONNECT_TIMEOUT,
+        |event| matches!(event, avdtp::Event::Configured { .. }),
+    )
+    .expect("SetConfiguration should be accepted");
+    session
+        .open(interop.clock.now(), seid)
+        .expect("open the stream");
+    wait_avdtp_event(
+        &mut interop.link,
+        session,
+        &interop.clock,
+        CONNECT_TIMEOUT,
+        |event| matches!(event, avdtp::Event::Opened { .. }),
+    )
+    .expect("Open should be accepted");
+    configuration
+}
+
+/// Our raw AVDTP session drives GetConfiguration, Reconfigure, and Abort.
+pub fn session_exercises_get_configuration_reconfigure_and_abort<B: Backend>() {
+    let (mut interop, mut session, local_seid, seid) = open_raw_avdtp::<B>();
+    let signaling_cid = session.signaling_cid();
 
     // GetAllCapabilities is the only way to see Delay Reporting, which
     // GetCapabilities omits.
@@ -1792,39 +1825,7 @@ pub fn session_exercises_get_configuration_reconfigure_and_abort<B: Backend>() {
         "GetAllCapabilities did not return Delay Reporting"
     );
 
-    let configuration = configuration_capabilities(
-        sbc_config(
-            SamplingFrequency::Hz44100,
-            ChannelMode::JointStereo,
-            Blocks::Sixteen,
-            Subbands::Eight,
-            AllocationMethod::Loudness,
-        ),
-        true,
-    );
-    session
-        .set_configuration(interop.clock.now(), seid, local_seid, &configuration)
-        .expect("configure the stream");
-    wait_avdtp_event(
-        &mut interop.link,
-        &mut session,
-        &interop.clock,
-        CONNECT_TIMEOUT,
-        |event| matches!(event, avdtp::Event::Configured { .. }),
-    )
-    .expect("SetConfiguration should be accepted");
-
-    session
-        .open(interop.clock.now(), seid)
-        .expect("open the stream");
-    wait_avdtp_event(
-        &mut interop.link,
-        &mut session,
-        &interop.clock,
-        CONNECT_TIMEOUT,
-        |event| matches!(event, avdtp::Event::Opened { .. }),
-    )
-    .expect("Open should be accepted");
+    configure_and_open(&mut interop, &mut session, local_seid, seid);
 
     let media_cid = match wait_avdtp_event(
         &mut interop.link,
@@ -1958,48 +1959,7 @@ pub fn session_exercises_get_configuration_reconfigure_and_abort<B: Backend>() {
 
 /// Our raw AVDTP session observes the peer rejecting an invalid SetConfiguration.
 pub fn session_observes_set_configuration_rejection<B: Backend>() {
-    let mut interop = B::start(
-        SessionOptions::new(PeerRole::Sink, PeerScenario::Signaling)
-            .packets(1)
-            .duration(StdDuration::from_secs(20)),
-    )
-    .expect("start peer");
-    let handle = page_for_session::<B>(&mut interop).expect("the ACL link should come up");
-
-    let local_capabilities = mandatory_capabilities();
-    let mut session = Session::new(SessionConfig::default()).expect("create AVDTP session");
-    let local_seid = session
-        .add_audio_sep(SepType::Source, &local_capabilities)
-        .expect("add source endpoint");
-    session
-        .connect_signaling(interop.clock.now(), handle)
-        .expect("open AVDTP signaling");
-    wait_avdtp_event(
-        &mut interop.link,
-        &mut session,
-        &interop.clock,
-        CONNECT_TIMEOUT,
-        |event| matches!(event, avdtp::Event::SignalingConnected { .. }),
-    )
-    .expect("signaling should connect");
-
-    session
-        .discover(interop.clock.now())
-        .expect("discover endpoints");
-    wait_avdtp_event(
-        &mut interop.link,
-        &mut session,
-        &interop.clock,
-        CONNECT_TIMEOUT,
-        |event| matches!(event, avdtp::Event::DiscoveryComplete { .. }),
-    )
-    .expect("discovery should complete");
-    let seid = session
-        .remote_seps()
-        .iter()
-        .find(|sep| sep.tsep == SepType::Sink && sep.media_type == MediaType::Audio)
-        .map(|sep| sep.seid)
-        .expect("the peer should expose an audio sink endpoint");
+    let (mut interop, mut session, local_seid, seid) = open_raw_avdtp::<B>();
 
     // Two sampling-frequency bits set: the peer reports a codec-specific error.
     let invalid_configuration = [0x01, 0x00, 0x07, 0x06, 0x00, 0x00, 0x31, 0x15, 0x20, 0x20];
@@ -2054,81 +2014,9 @@ pub fn session_observes_set_configuration_rejection<B: Backend>() {
 
 /// Our raw AVDTP session observes the peer rejecting an invalid Reconfigure.
 pub fn session_observes_reconfigure_rejection<B: Backend>() {
-    let mut interop = B::start(
-        SessionOptions::new(PeerRole::Sink, PeerScenario::Signaling)
-            .packets(1)
-            .duration(StdDuration::from_secs(20)),
-    )
-    .expect("start peer");
-    let handle = page_for_session::<B>(&mut interop).expect("the ACL link should come up");
+    let (mut interop, mut session, local_seid, seid) = open_raw_avdtp::<B>();
 
-    let local_capabilities = mandatory_capabilities();
-    let mut session = Session::new(SessionConfig::default()).expect("create AVDTP session");
-    let local_seid = session
-        .add_audio_sep(SepType::Source, &local_capabilities)
-        .expect("add source endpoint");
-    session
-        .connect_signaling(interop.clock.now(), handle)
-        .expect("open AVDTP signaling");
-    wait_avdtp_event(
-        &mut interop.link,
-        &mut session,
-        &interop.clock,
-        CONNECT_TIMEOUT,
-        |event| matches!(event, avdtp::Event::SignalingConnected { .. }),
-    )
-    .expect("signaling should connect");
-
-    session
-        .discover(interop.clock.now())
-        .expect("discover endpoints");
-    wait_avdtp_event(
-        &mut interop.link,
-        &mut session,
-        &interop.clock,
-        CONNECT_TIMEOUT,
-        |event| matches!(event, avdtp::Event::DiscoveryComplete { .. }),
-    )
-    .expect("discovery should complete");
-    let seid = session
-        .remote_seps()
-        .iter()
-        .find(|sep| sep.tsep == SepType::Sink && sep.media_type == MediaType::Audio)
-        .map(|sep| sep.seid)
-        .expect("the peer should expose an audio sink endpoint");
-
-    let configuration = configuration_capabilities(
-        sbc_config(
-            SamplingFrequency::Hz44100,
-            ChannelMode::JointStereo,
-            Blocks::Sixteen,
-            Subbands::Eight,
-            AllocationMethod::Loudness,
-        ),
-        true,
-    );
-    session
-        .set_configuration(interop.clock.now(), seid, local_seid, &configuration)
-        .expect("configure the stream");
-    wait_avdtp_event(
-        &mut interop.link,
-        &mut session,
-        &interop.clock,
-        CONNECT_TIMEOUT,
-        |event| matches!(event, avdtp::Event::Configured { .. }),
-    )
-    .expect("SetConfiguration should be accepted");
-    session
-        .open(interop.clock.now(), seid)
-        .expect("open the stream");
-    wait_avdtp_event(
-        &mut interop.link,
-        &mut session,
-        &interop.clock,
-        CONNECT_TIMEOUT,
-        |event| matches!(event, avdtp::Event::Opened { .. }),
-    )
-    .expect("Open should be accepted");
+    let configuration = configure_and_open(&mut interop, &mut session, local_seid, seid);
 
     // Reconfigure may only carry Media Codec or Content Protection.
     session

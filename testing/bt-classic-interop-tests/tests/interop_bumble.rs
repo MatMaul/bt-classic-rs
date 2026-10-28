@@ -290,20 +290,15 @@ fn our_target_accepts_a_bumble_controller() {
         .expect("AVRCP Target interop with Bumble");
 }
 
-#[test]
-#[ignore = "requires Python and a pinned Bumble install; see testing/bt-classic-interop-tests/scripts/install-interop-bumble.sh"]
-fn our_source_streams_narrowband_to_a_sink() {
-    // The Bumble sink advertises 16 blocks and 4 subbands, so one SBC frame
-    // carries 64 samples instead of the common 128.
-    let (outcome, produced) = stream_our_source(PeerScenario::NarrowSink, SourceConfig::default());
+/// Asserts that a Bumble sink accepted the whole stream we produced.
+fn assert_source_streamed(outcome: &support::interop::PeerOutcome, produced: u32, label: &str) {
     outcome
         .require_success()
-        .expect("Bumble narrowband sink should succeed");
-
+        .unwrap_or_else(|error| panic!("{label}: {error}"));
     assert_eq!(outcome.text("configured_codec"), Some("sbc"));
     assert!(
         outcome.bool("valid").expect("valid field"),
-        "Bumble rejected the narrowband RTP stream: {:?}",
+        "Bumble rejected the RTP stream: {:?}",
         outcome.text("error")
     );
     let received = outcome.u32("rtp_packets").expect("rtp_packets field");
@@ -312,6 +307,15 @@ fn our_source_streams_narrowband_to_a_sink() {
         "Bumble received {received} of {produced} produced packets"
     );
     assert!(produced >= PACKETS - 10, "source produced only {produced}");
+}
+
+#[test]
+#[ignore = "requires Python and a pinned Bumble install; see testing/bt-classic-interop-tests/scripts/install-interop-bumble.sh"]
+fn our_source_streams_narrowband_to_a_sink() {
+    // The Bumble sink advertises 16 blocks and 4 subbands, so one SBC frame
+    // carries 64 samples instead of the common 128.
+    let (outcome, produced) = stream_our_source(PeerScenario::NarrowSink, SourceConfig::default());
+    assert_source_streamed(&outcome, produced, "Bumble narrowband sink should succeed");
 }
 
 #[test]
@@ -325,18 +329,5 @@ fn our_source_fragments_and_reassembles_avdtp_signaling() {
     config.avdtp.max_signal_packet = 8;
 
     let (outcome, produced) = stream_our_source(PeerScenario::Fragmented, config);
-    outcome
-        .require_success()
-        .expect("Bumble sink should succeed");
-    assert!(
-        outcome.bool("valid").expect("valid field"),
-        "Bumble rejected the RTP stream: {:?}",
-        outcome.text("error")
-    );
-    let received = outcome.u32("rtp_packets").expect("rtp_packets field");
-    assert!(
-        received >= PACKETS - 10,
-        "Bumble received {received} of {produced} produced packets"
-    );
-    assert!(produced >= PACKETS - 10, "source produced only {produced}");
+    assert_source_streamed(&outcome, produced, "Bumble sink should succeed");
 }

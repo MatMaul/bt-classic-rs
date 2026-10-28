@@ -33,10 +33,12 @@ use bt_classic_core::{
     StackConfig,
 };
 use bt_classic_obex::bip_imaging_responder_record;
+use bt_classic_tests::support::avrcp::{Seen, seen};
 use bt_classic_tests::support::{avrcp as shared_avrcp, pending::PendingL2cap, record::CoreRecord};
 
 use super::interop::{
     Clock, HciLink, PEER_ADDR, Peer, PeerOptions, PeerOutcome, PeerRole, PeerScenario,
+    wait_initialized,
 };
 
 /// The AVCTP control PSM.
@@ -157,139 +159,6 @@ pub enum AvrcpSessionRole {
     Controller,
     /// Our [`AvrcpTarget`] serves a peer controller.
     Target,
-}
-
-/// An owned snapshot of an [`AvrcpEvent`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Seen {
-    Connected,
-    BrowsingConnected,
-    BrowsingDisconnected,
-    Passthrough {
-        operation: PassthroughOperation,
-        pressed: bool,
-    },
-    Notification(NotificationEvent),
-    Volume(u8),
-    Metadata(Vec<u8>),
-    PlayStatus(PlayStatus),
-    Capabilities {
-        capability: u8,
-        data: Vec<u8>,
-    },
-    UnitInfo {
-        unit_type: u8,
-        company_id: u32,
-    },
-    SubunitInfo {
-        page: u8,
-    },
-    BrowsingResponse {
-        pdu: u8,
-        status: AvrcpStatus,
-        uid_counter: u16,
-        item_count: u32,
-    },
-    CoverArtConnected,
-    CoverArtRequest {
-        kind: Option<CoverArtKind>,
-        image_handle: Option<ImageHandle>,
-    },
-    CoverArtContinue(CoverArtKind),
-    CoverArtData {
-        kind: CoverArtKind,
-        data: Vec<u8>,
-        end: bool,
-    },
-    CoverArtComplete {
-        kind: Option<CoverArtKind>,
-        response: CoverArtResponseCode,
-    },
-    CoverArtResponse {
-        kind: Option<CoverArtKind>,
-        response: CoverArtResponseCode,
-        length: Option<u32>,
-    },
-    CoverArtDisconnected,
-    Disconnected,
-    Error(bt_classic_avrcp::Error),
-}
-
-fn seen(event: AvrcpEvent<'_>) -> Seen {
-    match event {
-        AvrcpEvent::Connected { .. } => Seen::Connected,
-        AvrcpEvent::BrowsingConnected { .. } => Seen::BrowsingConnected,
-        AvrcpEvent::BrowsingDisconnected { .. } => Seen::BrowsingDisconnected,
-        AvrcpEvent::Passthrough {
-            operation, pressed, ..
-        } => Seen::Passthrough { operation, pressed },
-        AvrcpEvent::Notification { event, .. } => Seen::Notification(event),
-        AvrcpEvent::Volume { absolute, .. } => Seen::Volume(absolute),
-        AvrcpEvent::Metadata { attributes, .. } => Seen::Metadata(attributes.to_vec()),
-        AvrcpEvent::PlayStatus { status, .. } => Seen::PlayStatus(status),
-        AvrcpEvent::Capabilities {
-            capability,
-            data,
-            len,
-            ..
-        } => Seen::Capabilities {
-            capability,
-            data: data[..usize::from(len)].to_vec(),
-        },
-        AvrcpEvent::UnitInfo {
-            unit_type,
-            company_id,
-            ..
-        } => Seen::UnitInfo {
-            unit_type,
-            company_id,
-        },
-        AvrcpEvent::SubunitInfo { page, .. } => Seen::SubunitInfo { page },
-        AvrcpEvent::BrowsingResponse {
-            pdu,
-            status,
-            uid_counter,
-            item_count,
-            ..
-        } => Seen::BrowsingResponse {
-            pdu,
-            status,
-            uid_counter,
-            item_count,
-        },
-        AvrcpEvent::CoverArtConnected { .. } => Seen::CoverArtConnected,
-        AvrcpEvent::CoverArtRequest {
-            kind, image_handle, ..
-        } => Seen::CoverArtRequest { kind, image_handle },
-        AvrcpEvent::CoverArtContinue { kind, .. } => Seen::CoverArtContinue(kind),
-        AvrcpEvent::CoverArtData {
-            kind, data, end, ..
-        } => Seen::CoverArtData {
-            kind,
-            data: data.to_vec(),
-            end,
-        },
-        AvrcpEvent::CoverArtComplete { kind, response, .. } => {
-            Seen::CoverArtComplete { kind, response }
-        }
-        AvrcpEvent::CoverArtResponse {
-            kind,
-            response,
-            length,
-            ..
-        } => Seen::CoverArtResponse {
-            kind,
-            response,
-            length,
-        },
-        AvrcpEvent::CoverArtDisconnected { .. } => Seen::CoverArtDisconnected,
-        AvrcpEvent::Disconnected { .. } => Seen::Disconnected,
-        AvrcpEvent::SecurityRequired { .. } => {
-            Seen::Error(bt_classic_avrcp::Error::InsufficientSecurity)
-        }
-        AvrcpEvent::DiscoveryFallback { error, .. } => Seen::Error(error),
-        AvrcpEvent::Error(error) => Seen::Error(error),
-    }
 }
 
 enum Device {
@@ -514,7 +383,7 @@ impl AvrcpHarness {
         let mut link = HciLink::new(stream, DefaultStack::new(stack_config(role, cover_art)))
             .map_err(|error| format!("wrap HCI socket: {error}"))?;
         link.stack.init(clock.now());
-        wait_initialized(&mut link, &clock)?;
+        wait_initialized(&mut link, &clock, StdDuration::from_secs(10))?;
         link.stack
             .register_psm(CONTROL_PSM, PsmPolicy::manual(DEFAULT_MTU))
             .map_err(|error| format!("register the AVCTP control PSM: {error:?}"))?;
@@ -1169,24 +1038,6 @@ fn target_config(cover_art: bool) -> TargetConfig {
         total_items: 3,
         ..TargetConfig::DEFAULT
     }
-}
-
-fn wait_initialized(link: &mut HciLink, clock: &Clock) -> Result<(), String> {
-    let deadline = StdInstant::now() + StdDuration::from_secs(10);
-    while StdInstant::now() < deadline {
-        let now = clock.now();
-        link.service(now, |_, _| Ok(()))?;
-        if link.stack.is_initialized() {
-            return Ok(());
-        }
-        if link.is_closed() {
-            return Err("the peer closed the transport during initialization".into());
-        }
-    }
-    Err(format!(
-        "the stack did not initialize; stage {:?}",
-        link.stack.init_stage()
-    ))
 }
 
 fn apply_actions(

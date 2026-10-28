@@ -27,6 +27,7 @@ use bt_classic_tests::support::{hid as shared_hid, record::CoreRecord};
 
 use super::interop::{
     Clock, HciLink, Peer, PeerOptions, PeerOutcome, PeerRole, PeerScenario, PeerTuning,
+    wait_initialized,
 };
 
 /// The keyboard report the device sends and answers GET_REPORT with.
@@ -175,7 +176,7 @@ impl HidHarness {
         let mut link = HciLink::new(stream, DefaultStack::new(stack_config(role)))
             .map_err(|error| format!("wrap HCI socket: {error}"))?;
         link.stack.init(clock.now());
-        wait_initialized(&mut link, &clock)?;
+        wait_initialized(&mut link, &clock, StdDuration::from_secs(10))?;
 
         let facade = match role {
             HidInteropRole::Host => Facade::Host(Box::new(
@@ -447,24 +448,6 @@ fn stack_config(role: HidInteropRole) -> StackConfig {
             ..StackConfig::default()
         },
     }
-}
-
-fn wait_initialized(link: &mut HciLink, clock: &Clock) -> Result<(), String> {
-    let deadline = StdInstant::now() + StdDuration::from_secs(10);
-    while StdInstant::now() < deadline {
-        let now = clock.now();
-        link.service(now, |_, _| Ok(()))?;
-        if link.stack.is_initialized() {
-            return Ok(());
-        }
-        if link.is_closed() {
-            return Err("the peer closed the transport during initialization".into());
-        }
-    }
-    Err(format!(
-        "the stack did not initialize; stage {:?}",
-        link.stack.init_stage()
-    ))
 }
 
 fn apply_actions(

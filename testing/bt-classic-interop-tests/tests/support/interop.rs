@@ -1028,6 +1028,31 @@ impl HciLink {
     }
 }
 
+/// Services the link until the controller finishes initialization.
+///
+/// The caller registers its profile PSMs after this returns and before the
+/// peer starts signalling.
+pub fn wait_initialized(
+    link: &mut HciLink,
+    clock: &Clock,
+    timeout: StdDuration,
+) -> Result<(), String> {
+    let start = StdInstant::now();
+    while start.elapsed() < timeout {
+        service_without_profile(link, clock.now())?;
+        if link.stack.is_initialized() {
+            return Ok(());
+        }
+        if link.is_closed() {
+            return Err("the peer closed the transport during initialization".into());
+        }
+    }
+    Err(format!(
+        "the stack did not initialize; stage {:?}",
+        link.stack.init_stage()
+    ))
+}
+
 /// Pages `addr`, authenticates, and enables encryption on the link.
 ///
 /// SSP prompts are answered automatically. Returns the connection handle once

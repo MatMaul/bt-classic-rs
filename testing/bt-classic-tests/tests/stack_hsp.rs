@@ -4,9 +4,8 @@
 mod support;
 
 use bt_classic_core::{
-    ConnHandle, Duration, Instant, L2capAction, PsmPolicy, ScoLinkType, ScoParams, SdpConfig,
-    SecurityRequirements, SecurityState, ServiceRecord, StackConfig, Status, VoiceSetting,
-    hci::codes::op, sdp::well_known,
+    ConnHandle, Duration, Instant, L2capAction, PsmPolicy, ScoLinkType, SdpConfig,
+    SecurityRequirements, SecurityState, ServiceRecord, StackConfig, Status, sdp::well_known,
 };
 use bt_classic_hfp::{
     DefaultHspHeadset, HspAudioGateway, HspHeadset,
@@ -19,7 +18,7 @@ use bt_classic_tests::support::{
     record::{CoreRecord, drain_core},
 };
 use support::fake_controller::FakeController;
-use support::stack::{PEER_A, PEER_B, Pair, initialized_with};
+use support::stack::{PEER_A, PEER_B, Pair, initialized_with, service_sco_commands};
 
 const RFCOMM_PSM: u16 = 0x0003;
 const SERVER_CHANNEL: u8 = 3;
@@ -94,22 +93,7 @@ impl Harness {
         agent.listen(now).unwrap();
         headset.connect(now, PEER_B).unwrap();
 
-        let mut harness = Self {
-            pair,
-            agent,
-            headset,
-            agent_events: Vec::new(),
-            headset_events: Vec::new(),
-            pending_a: PendingL2cap::default(),
-            pending_b: PendingL2cap::default(),
-            sco_a: PendingSco::new(true),
-            sco_b: PendingSco::new(true),
-            sco_handle: ConnHandle::new(2).unwrap(),
-            headset_audio: false,
-            agent_frames: Vec::new(),
-        };
-        harness.drain_initial_events();
-        harness
+        Self::assemble(pair, agent, headset)
     }
 
     /// An Audio Gateway that initiates the SLC to a listening Headset.
@@ -158,6 +142,10 @@ impl Harness {
         headset.listen(now).unwrap();
         agent.connect(now, PEER_A).unwrap();
 
+        Self::assemble(pair, agent, headset)
+    }
+
+    fn assemble(pair: Pair, agent: HspAudioGateway, headset: HspHeadset) -> Self {
         let mut harness = Self {
             pair,
             agent,
@@ -312,67 +300,14 @@ impl Harness {
         } else {
             (&mut self.pair.b, &mut self.pair.cb, PEER_B)
         };
-        for command in controller.poll_commands(stack) {
-            match command.opcode {
-                op::SETUP_SYNCHRONOUS_CONNECTION => {
-                    // The controller performs CVSD; the host supplies 8-bit
-                    // linear PCM. Verify the facade selected the CVSD voice
-                    // setting and HV3 packet type rather than transparent eSCO.
-                    assert_eq!(command.packet[2], 17);
-                    assert_eq!(
-                        u16::from_le_bytes([command.packet[15], command.packet[16]]),
-                        VoiceSetting::CVSD.raw(),
-                    );
-                    assert_eq!(&command.packet[5..9], &8_000u32.to_le_bytes());
-                    assert_eq!(&command.packet[9..13], &8_000u32.to_le_bytes());
-                    assert_eq!(
-                        u16::from_le_bytes([command.packet[18], command.packet[19]]),
-                        ScoParams::SCO_PACKET_HV3,
-                    );
-                    controller.command_status(stack, now, command.opcode, Status::SUCCESS);
-                    controller.synchronous_connection_complete(
-                        stack,
-                        now,
-                        Status::SUCCESS,
-                        self.sco_handle,
-                        peer,
-                        ScoLinkType::Sco.to_hci(),
-                        0x0c,
-                        0x04,
-                        60,
-                        60,
-                        0x02,
-                    );
-                }
-                op::ENHANCED_SETUP_SYNCHRONOUS_CONNECTION => {
-                    controller.command_status(stack, now, command.opcode, Status::SUCCESS);
-                    controller.synchronous_connection_complete(
-                        stack,
-                        now,
-                        Status::SUCCESS,
-                        self.sco_handle,
-                        peer,
-                        ScoLinkType::Sco.to_hci(),
-                        0x0c,
-                        0x04,
-                        60,
-                        60,
-                        0x02,
-                    );
-                }
-                op::DISCONNECT => {
-                    controller.command_status(stack, now, command.opcode, Status::SUCCESS);
-                    controller.disconnection_complete(
-                        stack,
-                        now,
-                        Status::SUCCESS,
-                        self.sco_handle,
-                        Status::CONNECTION_TERMINATED_BY_LOCAL_HOST,
-                    );
-                }
-                other => panic!("unexpected HCI command 0x{other:04x}"),
-            }
-        }
+        service_sco_commands(
+            stack,
+            controller,
+            now,
+            peer,
+            self.sco_handle,
+            ScoLinkType::Sco,
+        );
     }
 
     fn collect_events(&mut self) {
