@@ -280,8 +280,13 @@ pub struct ScoParams {
 }
 
 impl ScoParams {
-    /// The default HV3 SCO packet-type bit.
-    pub const SCO_PACKET_HV3: u16 = 0x0020;
+    /// The HV3 SCO packet-type bit.
+    ///
+    /// `Packet_Type` is a bitmask: HV1, HV2, and HV3 are bits 0, 1, and 2,
+    /// while EV3, EV4, and EV5 are bits 3, 4, and 5. Do not confuse the HV3 bit
+    /// (`0x0004`) with the EV5 bit (`0x0020`): a legacy setup command carrying
+    /// an EV5 bit asks the controller for an eSCO link instead.
+    pub const SCO_PACKET_HV3: u16 = 0x0004;
 
     /// The default EV3 eSCO packet-type bit.
     pub const ESCO_PACKET_EV3: u16 = 0x0008;
@@ -529,6 +534,13 @@ mod tests {
         assert_eq!(ScoLinkType::from_hci(0x00), Some(ScoLinkType::Sco));
         assert_eq!(ScoLinkType::from_hci(0x02), Some(ScoLinkType::Esco));
         assert_eq!(ScoLinkType::from_hci(0x01), None);
+    }
+
+    #[test]
+    fn packet_type_bits_match_hci() {
+        // Packet_Type is a bitmask, not an index.
+        assert_eq!(ScoParams::SCO_PACKET_HV3, 0x0004);
+        assert_eq!(ScoParams::ESCO_PACKET_EV3, 0x0008);
     }
 
     #[test]

@@ -532,6 +532,12 @@ BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/zephyr_peer.py" \
 - **SCO command timeouts:** a host command timeout frees the in-flight slot but
   does not restore the controller command credit. A late `Command Status`/`Command Complete`
   restores it; adapters must keep servicing the transport after a timeout.
+- **SCO packet types are a bitmask:** HV1, HV2, and HV3 are bits 0, 1, and 2
+  (`0x0001`, `0x0002`, `0x0004`); EV3, EV4, and EV5 are bits 3, 4, and 5
+  (`0x0008`, `0x0010`, `0x0020`). `ScoParams::cvsd()` asks for HV3 and must use
+  `0x0004`. Sending `0x0020` (EV5) in the legacy `Setup Synchronous Connection`
+  makes the controller attempt an eSCO link, which peers commonly reject with
+  `Connection Failed to be Established` (`0x20`).
 - **H4 framing:** synchronous data uses indicator `0x03`, a 2-byte handle, and
   a 1-byte length. Controller-to-host packets prefix the payload with the
   received packet-status octet; host-to-controller packets do not.
