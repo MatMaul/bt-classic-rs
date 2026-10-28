@@ -13,7 +13,7 @@
 //! needed.
 
 use bt_classic_core::Error as CoreError;
-use bt_classic_core::{ConnHandle, DefaultStack, Event, Instant, PendingActions, Status};
+use bt_classic_core::{BdAddr, ConnHandle, DefaultStack, Event, Instant, PendingActions, Status};
 use bt_classic_rfcomm::{MAX_DATA_EVENT, RfcommEvent, RfcommInput};
 use heapless::Deque;
 
@@ -196,6 +196,32 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENT_COUNT: usize
                 Ok(())
             }
         }
+    }
+
+    /// Initiates the HFP service-level connection to the Hands-Free at `addr`.
+    ///
+    /// The peer's Hands-Free record is discovered through SDP and its RFCOMM
+    /// server channel is opened from our side. A headset that opens the SLC
+    /// itself is still served through [`Self::listen`] or
+    /// [`Self::listen_for`]. Requires HFP to be enabled.
+    pub fn connect_hfp(&mut self, now: Instant, addr: BdAddr) -> Result<(), Error> {
+        if !self.hfp_enabled {
+            return Err(Error::UnexpectedState);
+        }
+        self.hfp.connect(now, addr)
+    }
+
+    /// Initiates the HSP service-level connection to the headset at `addr`.
+    ///
+    /// The peer's Headset record is discovered through SDP and its RFCOMM
+    /// server channel is opened from our side. A headset that opens the SLC
+    /// itself is still served through [`Self::listen`] or
+    /// [`Self::listen_for`]. Requires HSP to be enabled.
+    pub fn connect_hsp(&mut self, now: Instant, addr: BdAddr) -> Result<(), Error> {
+        if !self.hsp_enabled {
+            return Err(Error::UnexpectedState);
+        }
+        self.hsp.connect(now, addr)
     }
 
     /// Returns the profile currently serving the ACL link, if any.
@@ -589,6 +615,22 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENT_COUNT: usize
             self.hfp
                 .handle_rfcomm_event(now, RfcommEvent::ChannelOpened { handle, dlci });
         } else if self.hsp_dlci == Some(dlci) {
+            if self.active.is_none() {
+                self.active = Some(AudioProfile::Hsp);
+            }
+            self.hsp
+                .handle_rfcomm_event(now, RfcommEvent::ChannelOpened { handle, dlci });
+        } else if self.hfp_dlci.is_none() && self.hfp.state() == HfpState::Connecting {
+            // An Audio-Gateway-initiated DLC has no `Incoming` event, so route
+            // it to the engine that opened it.
+            self.hfp_dlci = Some(dlci);
+            if self.active.is_none() {
+                self.active = Some(AudioProfile::Hfp);
+            }
+            self.hfp
+                .handle_rfcomm_event(now, RfcommEvent::ChannelOpened { handle, dlci });
+        } else if self.hsp_dlci.is_none() && self.hsp.state() == HspState::Connecting {
+            self.hsp_dlci = Some(dlci);
             if self.active.is_none() {
                 self.active = Some(AudioProfile::Hsp);
             }

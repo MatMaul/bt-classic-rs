@@ -21,7 +21,7 @@ pub use bt_classic_core::sdp::{
 };
 pub use bt_classic_rfcomm::sdp::{l2cap_protocol, rfcomm_protocol};
 
-use super::HspInput;
+use super::{HspInput, HspRole};
 use crate::error::Error;
 
 /// The Headset profile UUID.
@@ -147,6 +147,11 @@ impl RecordInfo {
     pub const fn usable_for_headset(&self) -> bool {
         self.audio_gateway && self.server_channel.is_some()
     }
+
+    /// Returns whether the record can be used by an Audio Gateway.
+    pub const fn usable_for_audio_gateway(&self) -> bool {
+        self.headset && self.server_channel.is_some()
+    }
 }
 
 /// Parses a decoded HSP attribute list.
@@ -194,10 +199,16 @@ pub(crate) const fn discovery() -> Discovery {
     Discovery::new(well_known::HEADSET_AUDIO_GATEWAY, &DISCOVERY_ATTRIBUTES)
 }
 
+/// Creates an idle Audio-Gateway-side discovery (the peer's Headset record).
+pub(crate) const fn discovery_for_audio_gateway() -> Discovery {
+    Discovery::new(well_known::HEADSET, &DISCOVERY_ATTRIBUTES)
+}
+
 /// Feeds one core input to `discovery`.
 pub(crate) fn handle_input(
     discovery: &mut Discovery,
     input: HspInput<'_>,
+    role: HspRole,
 ) -> Result<Option<RecordInfo>, Error> {
     match input {
         HspInput::L2capChannelOpened {
@@ -215,9 +226,13 @@ pub(crate) fn handle_input(
             Ok(None)
         }
         HspInput::SdpServiceRecord { attributes, .. } => {
+            let usable = match role {
+                HspRole::Headset => RecordInfo::usable_for_headset,
+                HspRole::AudioGateway => RecordInfo::usable_for_audio_gateway,
+            };
             discovery.on_record(
                 parse_record(attributes)
-                    .map(|info| info.usable_for_headset().then_some(info))
+                    .map(|info| usable(&info).then_some(info))
                     .map_err(|_| DiscoveryError::NotFound),
             );
             Ok(None)

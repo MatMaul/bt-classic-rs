@@ -1,6 +1,6 @@
 //! The HFP Audio Gateway facade.
 
-use bt_classic_core::Instant;
+use bt_classic_core::{BdAddr, Instant};
 
 use super::at::PhoneNumber;
 use super::session::{Engine, Rfcomm};
@@ -42,6 +42,15 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
     /// Starts listening on the configured RFCOMM server channel.
     pub fn listen(&mut self, now: Instant) -> Result<(), Error> {
         self.engine.listen(now, &mut self.rfcomm)
+    }
+
+    /// Initiates the service-level connection to the Hands-Free unit at `addr`.
+    ///
+    /// The peer's Hands-Free record is discovered through SDP and its RFCOMM
+    /// server channel is opened from our side. An HF that opens the SLC itself
+    /// is still served through [`Self::listen`].
+    pub fn connect(&mut self, now: Instant, addr: BdAddr) -> Result<(), Error> {
+        self.engine.connect(now, addr)
     }
 
     /// Sends `RING`.

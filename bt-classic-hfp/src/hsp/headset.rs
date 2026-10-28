@@ -43,6 +43,12 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
         self.engine.connect(now, addr)
     }
 
+    /// Starts accepting an Audio-Gateway-initiated service-level connection on
+    /// the configured RFCOMM server channel.
+    pub fn listen(&mut self, now: Instant) -> Result<(), Error> {
+        self.engine.listen(now, &mut self.rfcomm)
+    }
+
     /// Sends `AT+CKPD=<duration>`.
     pub fn press_button(&mut self, now: Instant, duration: u8) -> Result<(), Error> {
         self.engine.press_button(now, duration)

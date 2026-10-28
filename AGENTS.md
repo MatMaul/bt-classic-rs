@@ -119,7 +119,9 @@ Implemented:
 - HSP 1.2: `HspHeadset`/`HspAudioGateway` facades, SDP discovery of the Audio
   Gateway's RFCOMM channel, the bounded `AT+CKPD`/`AT+VGS`/`AT+VGM`/`RING`
   engine, link security gating, 8 kHz PCM rings, and SCO setup/teardown with
-  underrun/overrun reporting. HSP SDP records are built with
+  underrun/overrun reporting. An Audio Gateway can also initiate the SLC
+  (discover the peer's Headset record and open RFCOMM), and a Headset can listen
+  for it. HSP SDP records are built with
   `hsp_headset_record!`, `hsp_audio_gateway_record!`, or `hsp_records!`. Live
   HSP interoperability covers both roles against BTstack, the only peer with a
   native HSP implementation, and exchanges PCM over the raw SCO HCI path.
@@ -128,7 +130,10 @@ Implemented:
   `AT+CHLD=?`, `AT+CLIP`, `AT+CCWA`, `AT+NREC`, `AT+CMEE`), indicator and call
   state tracking, call control (`ATA`, `AT+CHUP`, `ATD`, `AT+BLDN`, `AT+CHLD`),
   volume control, CVSD and mSBC codec negotiation (`AT+BAC`/`AT+BCC`/`AT+BCS`),
-  and bounded 8-bit/16-bit PCM rings over SCO/eSCO. HFP SDP records are built
+  and bounded 8-bit/16-bit PCM rings over SCO/eSCO. An Audio Gateway can also
+  initiate the SLC: it discovers the peer's Hands-Free record and opens the
+  RFCOMM DLC on its server channel, and a Hands-Free unit can listen for such a
+  connection. HFP SDP records are built
   with `hfp_hands_free_record!`, `hfp_audio_gateway_record!`, or `hfp_records!`.
   Simulated two-stack tests cover SLC setup, indicators, call lifecycle, both
   codecs, underrun/overrun, security gating, and teardown. Live HFP
@@ -682,6 +687,15 @@ BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/zephyr_peer.py" \
   the generic AVRCP UUID (`0x110E`) matches, and then hang up when the channel
   is refused. The target is served in every `--profile` selection because the
   record is always advertised.
+- **AG-initiated SLC:** both HFP and HSP let either side open the service-level
+  connection. A headset that only probes A2DP and never opens RFCOMM by itself
+  is served by `HfpAudioGateway::connect` / `HspAudioGateway::connect` (or the
+  combined `AudioGateway::connect_hfp` / `connect_hsp`), which discovers the
+  peer's Hands-Free (`0x111E`) or Headset (`0x1108`) record and opens the DLC on
+  its RFCOMM server channel. `HfpHandsFree::listen` and `HspHeadset::listen`
+  accept an Audio-Gateway-initiated SLC, and the AG's own `listen` still covers
+  the headset-initiated direction. Do not page the headset to force the SLC;
+  paging leaves it idle on a link it never uses for the profile.
 - **Example profile roles:** `audio_source --profile hfp` and
   `audio_source --profile hsp` drive the **Audio Gateway** side and pair with a
   headset in the Hands-Free/Headset role (`auto` serves whatever the device
@@ -712,9 +726,12 @@ BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/zephyr_peer.py" \
   Only the `--a2dp`/`auto` selections page, because an A2DP source is the client.
   The example serves the A2DP source and the AVRCP target in **every** selection
   because it always advertises them, and a headset that probes A2DP and finds
-  no stream hangs up before it opens the HFP SLC. When the SLC's SCO audio comes
-  up the example suspends the A2DP stream, the way a phone pauses media for a
-  call.
+  no stream hangs up before it opens the HFP SLC. When the A2DP stream starts,
+  the example asks the Audio Gateway to open the HFP SLC
+  (`AudioGateway::connect_hfp`), or the HSP SLC in `--hsp` mode, because some
+  headsets never open RFCOMM themselves. A call suspends the A2DP stream as soon
+  as it rings or is answered, before the SCO/eSCO setup, the way a phone pauses
+  media for a call, and a failed audio setup is retried a few times.
   If the headset does not connect, power-cycle it or press its call button. The
   logs to expect on a successful run are `hci rx acl` records for the headset's
   SDP query and RFCOMM connection, then `SLC established`.

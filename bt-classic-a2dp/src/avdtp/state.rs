@@ -760,7 +760,24 @@ impl Session {
                 return Err(Error::UnexpectedState);
             }
         }
-        if self.signaling.is_some() || self.signaling_connecting {
+        if self.signaling.is_some() {
+            // A peer that opens the signaling channel first (some sinks do this
+            // during SDP discovery) already attached the session: a later local
+            // connect must not surface a spurious error.
+            return Ok(());
+        }
+        if self.signaling_connecting {
+            // The peer's inbound signaling channel is accepted but has not
+            // opened yet, so the session is already attaching to it.
+            // `SignalingConnected` follows when it opens; a local connect
+            // racing the peer's request must not surface a spurious error.
+            if self
+                .pending_inbound
+                .iter()
+                .any(|pending| pending.role == ChannelRole::Signaling)
+            {
+                return Ok(());
+            }
             return Err(Error::UnexpectedState);
         }
         if !self.security_ok() {

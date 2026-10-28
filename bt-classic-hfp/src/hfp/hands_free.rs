@@ -45,6 +45,12 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
         self.engine.connect(now, addr)
     }
 
+    /// Starts accepting an Audio-Gateway-initiated service-level connection on
+    /// the configured RFCOMM server channel.
+    pub fn listen(&mut self, now: Instant) -> Result<(), Error> {
+        self.engine.listen(now, &mut self.rfcomm)
+    }
+
     /// Answers a call with `ATA`.
     pub fn answer(&mut self, now: Instant) -> Result<(), Error> {
         self.engine.answer(now)

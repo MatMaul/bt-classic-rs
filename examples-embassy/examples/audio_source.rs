@@ -17,13 +17,21 @@
 //! - an HFP Hands-Free unit gets the Service Level Connection and a call;
 //! - an HSP headset gets the AT channel, a `RING`, and SCO audio.
 //!
+//! The call tone is 660 Hz against A2DP's 440 Hz, so the two audio paths are
+//! distinguishable by ear when a call takes over from the stream.
+//!
 //! `--profile a2dp|hfp|hsp` selects the profile the example actively drives:
-//! A2DP/auto page a sink, while HFP/HSP wait for the headset to page us and
-//! ring it when the SLC opens. The A2DP source and the AVRCP target are served
-//! in every selection because their records are always advertised: a headset
-//! probes A2DP and hangs up when no stream follows, before it opens the HFP
-//! SLC. When call audio comes up the example suspends A2DP. HFP and HSP listen
-//! on different RFCOMM server channels so both fit on one multiplexer.
+//! A2DP/auto page a sink, while HFP/HSP wait for the headset to page us. The
+//! A2DP source and the AVRCP target are served in every selection because their
+//! records are always advertised: a headset probes A2DP and hangs up when no
+//! stream follows, before it opens the HFP SLC. When the A2DP stream starts, the
+//! example asks the Audio Gateway to open the HFP SLC (it discovers the
+//! headset's Hands-Free record and opens RFCOMM), because some headsets never
+//! initiate it; it also rings once an SLC the headset opened arrives. `--hsp`
+//! opens the Headset record instead. A call suspends A2DP as soon as it starts
+//! ringing or is answered, before the SCO/eSCO link is set up, and a failed
+//! audio setup is retried a few times. HFP and HSP listen on different RFCOMM
+//! server channels so both fit on one multiplexer.
 //!
 //! In `--a2dp`/`auto` runs it pages the peer, or starts an inquiry when no
 //! address is given (an A2DP source is the client). `--hfp`/`--hsp` runs are
@@ -47,14 +55,14 @@ mod common;
 use bt_classic_a2dp::{A2dpEvent, A2dpInput, A2dpSource, SourceConfig, SourceState};
 use bt_classic_avrcp::{AvrcpConfig, AvrcpEvent, AvrcpInput, AvrcpTarget};
 use bt_classic_core::{
-    AUTH_REQUIREMENT_BONDING, BdAddr, ClassOfDevice, DefaultStack, Duration, Error, Event,
-    InquiryParams, Instant, IoCapabilities, LinkKey, PendingActions, PsmPolicy, ScanEnable,
-    SdpConfig, SecurityManager, ServiceRecord, sdp_records,
+    AUTH_REQUIREMENT_BONDING, BdAddr, ClassOfDevice, ConnHandle, DefaultStack, Duration, Error,
+    Event, InquiryParams, Instant, IoCapabilities, LinkKey, PendingActions, PsmPolicy, ScanEnable,
+    SdpConfig, SecurityManager, ServiceRecord, Status, sdp_records,
 };
 use bt_classic_embassy::{Application, Runner};
 use bt_classic_hfp::{
-    AudioGatewayEvent, AudioProfile, CallState, DefaultAudioGateway, HfpConfig, HfpEvent,
-    HspConfig, HspEvent,
+    AudioCodec, AudioGatewayEvent, AudioProfile, CallState, DefaultAudioGateway, HfpConfig,
+    HfpEvent, HspConfig, HspEvent,
 };
 
 use crate::common::{earlier_deadline, print_security_notice, security_manager};
@@ -82,6 +90,42 @@ const RECONNECT_DELAY: Duration = Duration::from_secs(10);
 
 /// The default link supervision timeout, in 0.625 ms units (5.12 s).
 const DEFAULT_SUPERVISION_TIMEOUT: u16 = 0x2000;
+
+/// How long to wait before retrying an SCO/eSCO link the controller failed to
+/// establish. Such failures are often transient, for example while the peer is
+/// still tearing down the A2DP stream.
+const AUDIO_RETRY_DELAY: Duration = Duration::from_millis(500);
+
+/// How many times to retry the SCO/eSCO link before giving up on the call.
+const AUDIO_RETRIES: u8 = 3;
+
+/// Frequency of the generated A2DP test tone.
+const A2DP_TONE_HZ: f32 = 440.0;
+
+/// Frequency of the generated call tone.
+///
+/// It differs from [`A2DP_TONE_HZ`] so the call and the A2DP stream are
+/// distinguishable by ear when one replaces the other.
+const CALL_TONE_HZ: f32 = 660.0;
+
+/// Sample rate of the call path. The Audio Gateway runs CVSD, whose host PCM
+/// ring is 8 kHz.
+const CALL_SAMPLE_RATE: u32 = 8_000;
+
+/// A scheduled retry for an SCO/eSCO link the controller failed to establish.
+#[derive(Clone, Copy)]
+struct AudioRetry {
+    at: Instant,
+    profile: AudioProfile,
+}
+
+/// The profile name used in this example's log lines.
+const fn profile_name(profile: AudioProfile) -> &'static str {
+    match profile {
+        AudioProfile::Hfp => "HFP",
+        AudioProfile::Hsp => "HSP",
+    }
+}
 
 /// The audio source owns the media player, so it is the AVRCP target; a sink,
 /// headset, or speaker is the controller that sends commands to it.
@@ -159,6 +203,8 @@ struct AudioSourceApp {
     inquiry_started: bool,
     acl_requested: bool,
     profile_requested: bool,
+    hfp_requested: bool,
+    hsp_requested: bool,
     reconnect_at: Option<Instant>,
     reconnect: bool,
     connected: Option<BdAddr>,
@@ -167,11 +213,17 @@ struct AudioSourceApp {
     trace: bool,
     sdp_dump: bool,
     streaming: bool,
+    media_paused: bool,
     channels: usize,
     sample_rate: u32,
     phase: f32,
+    ag_phase: f32,
     pcm: [i16; 2048],
     ag_audio: Option<AudioProfile>,
+    hfp_call_state: CallState,
+    hsp_call_active: bool,
+    audio_retry: Option<AudioRetry>,
+    audio_retries: u8,
     ag_pcm: [i8; 480],
     ag_received: [i8; 480],
 }
@@ -208,6 +260,8 @@ impl AudioSourceApp {
             inquiry_started: false,
             acl_requested: false,
             profile_requested: false,
+            hfp_requested: false,
+            hsp_requested: false,
             reconnect_at: None,
             reconnect: true,
             connected: None,
@@ -216,11 +270,17 @@ impl AudioSourceApp {
             trace: std::env::var_os("BT_TRACE").is_some(),
             sdp_dump: false,
             streaming: false,
+            media_paused: false,
             channels: 2,
             sample_rate: 44_100,
             phase: 0.0,
+            ag_phase: 0.0,
             pcm: [0; 2048],
             ag_audio: None,
+            hfp_call_state: CallState::Idle,
+            hsp_call_active: false,
+            audio_retry: None,
+            audio_retries: 0,
             ag_pcm: [0; 480],
             ag_received: [0; 480],
         }
@@ -266,7 +326,15 @@ impl AudioSourceApp {
     fn reset(&mut self) {
         self.security.reset();
         self.profile_requested = false;
+        self.hfp_requested = false;
+        self.hsp_requested = false;
         self.ag_audio = None;
+        self.hfp_call_state = CallState::Idle;
+        self.hsp_call_active = false;
+        self.audio_retry = None;
+        self.audio_retries = 0;
+        self.ag_phase = 0.0;
+        self.media_paused = false;
     }
 
     fn start_a2dp(&mut self, now: Instant, addr: BdAddr) {
@@ -283,7 +351,7 @@ impl AudioSourceApp {
     fn fill_pcm(&mut self) {
         let channels = self.channels.max(1);
         let frames = self.pcm.len() / channels;
-        let step = core::f32::consts::TAU * 440.0 / self.sample_rate as f32;
+        let step = core::f32::consts::TAU * A2DP_TONE_HZ / self.sample_rate as f32;
         for frame in 0..frames {
             let sample = (self.phase.sin() * 6000.0) as i16;
             for channel in 0..channels {
@@ -304,27 +372,236 @@ impl AudioSourceApp {
         if self.gateway.buffered_samples(profile) >= 240 {
             return;
         }
-        let step = core::f32::consts::TAU * 440.0 / 8_000.0;
+        let step = core::f32::consts::TAU * CALL_TONE_HZ / CALL_SAMPLE_RATE as f32;
         for sample in &mut self.ag_pcm {
-            *sample = (self.phase.sin() * 40.0) as i8;
-            self.phase += step;
-            if self.phase > core::f32::consts::TAU {
-                self.phase -= core::f32::consts::TAU;
+            *sample = (self.ag_phase.sin() * 40.0) as i8;
+            self.ag_phase += step;
+            if self.ag_phase > core::f32::consts::TAU {
+                self.ag_phase -= core::f32::consts::TAU;
             }
         }
         let _ = self.gateway.write_pcm(profile, &self.ag_pcm);
     }
 
+    /// Asks the Audio Gateway to open the service-level connection once A2DP
+    /// is up.
+    ///
+    /// Some headsets only probe A2DP and never start the SLC themselves, so the
+    /// phone side has to discover their Hands-Free (or Headset) record and open
+    /// RFCOMM.
+    fn request_slc(&mut self, now: Instant) {
+        if self.selection.hfp() {
+            self.request_hfp(now);
+        } else {
+            self.request_hsp(now);
+        }
+    }
+
+    fn request_hfp(&mut self, now: Instant) {
+        if self.hfp_requested || !self.selection.hfp() {
+            return;
+        }
+        let Some(addr) = self.connected else {
+            return;
+        };
+        self.hfp_requested = true;
+        println!("asking the headset to open the HFP SLC");
+        if let Err(error) = self.gateway.connect_hfp(now, addr) {
+            println!("HFP connect failed: {error:?}");
+        }
+    }
+
+    fn request_hsp(&mut self, now: Instant) {
+        if self.hsp_requested || !self.selection.hsp() {
+            return;
+        }
+        let Some(addr) = self.connected else {
+            return;
+        };
+        self.hsp_requested = true;
+        println!("asking the headset to open the HSP SLC");
+        if let Err(error) = self.gateway.connect_hsp(now, addr) {
+            println!("HSP connect failed: {error:?}");
+        }
+    }
+
     /// Pauses the A2DP stream when call audio takes over, the way a phone
     /// suspends media for a call.
     fn suspend_a2dp(&mut self, now: Instant) {
-        if self.source.state() != SourceState::Streaming {
+        if self.media_paused || self.source.state() != SourceState::Streaming {
             return;
         }
         match self.source.suspend(now) {
-            Ok(()) => println!("suspending A2DP for the HFP/HSP call"),
+            Ok(()) => {
+                self.media_paused = true;
+                println!("suspending A2DP for the HFP/HSP call");
+            }
+            // Another AVDTP transaction is in flight; a later call retries.
+            Err(bt_classic_a2dp::Error::WouldBlock) => {}
             Err(error) => println!("A2DP suspend failed: {error:?}"),
         }
+    }
+
+    /// Returns whether `profile` has a call that needs an audio link.
+    fn call_active(&self, profile: AudioProfile) -> bool {
+        match profile {
+            AudioProfile::Hfp => matches!(
+                self.hfp_call_state,
+                CallState::Active | CallState::ActiveAndHeld
+            ),
+            AudioProfile::Hsp => self.hsp_call_active,
+        }
+    }
+
+    /// Returns whether either profile has a call in progress.
+    fn any_call_active(&self) -> bool {
+        self.call_active(AudioProfile::Hfp) || self.call_active(AudioProfile::Hsp)
+    }
+
+    /// Pauses media and forgets any audio retry when a call starts.
+    ///
+    /// A2DP and SCO/eSCO share the ACL link, and some peers refuse or time out
+    /// the synchronous link while a stream is still active. Suspend as soon as
+    /// the call starts ringing or is answered rather than waiting for
+    /// `AudioConnected`, which may never arrive if the stream starves the SCO
+    /// setup.
+    fn start_call(&mut self, now: Instant, profile: AudioProfile) {
+        if profile == AudioProfile::Hsp {
+            self.hsp_call_active = true;
+        }
+        self.suspend_a2dp(now);
+        // Start the call tone from a clean phase so the pitch change from the
+        // A2DP stream is audible immediately.
+        self.ag_phase = 0.0;
+        self.audio_retry = None;
+        self.audio_retries = 0;
+    }
+
+    /// Clears the call bookkeeping for `profile`.
+    fn end_call(&mut self, profile: AudioProfile) {
+        if profile == AudioProfile::Hsp {
+            self.hsp_call_active = false;
+        }
+        self.audio_retry = None;
+    }
+
+    /// Retries an SCO/eSCO link that the controller failed to establish.
+    ///
+    /// A failed setup is often transient, so retry a bounded number of times
+    /// while the call is active before giving up.
+    fn schedule_audio_retry(&mut self, now: Instant, profile: AudioProfile) {
+        if !self.call_active(profile) {
+            return;
+        }
+        if self.audio_retries >= AUDIO_RETRIES {
+            println!("{} audio link retries exhausted", profile_name(profile));
+            return;
+        }
+        self.audio_retries += 1;
+        self.audio_retry = Some(AudioRetry {
+            at: now.wrapping_add(AUDIO_RETRY_DELAY),
+            profile,
+        });
+        println!(
+            "retrying the {} audio link in {} ms ({}/{})",
+            profile_name(profile),
+            AUDIO_RETRY_DELAY.as_millis(),
+            self.audio_retries,
+            AUDIO_RETRIES
+        );
+    }
+
+    /// Starts (or restarts) the audio link for `profile`.
+    fn start_audio(
+        &mut self,
+        now: Instant,
+        profile: AudioProfile,
+    ) -> Result<(), bt_classic_hfp::Error> {
+        match profile {
+            AudioProfile::Hfp => self.gateway.start_audio(now),
+            // The HSP Audio Gateway has no separate "start audio" entry point:
+            // answering the call is what opens the SCO link.
+            AudioProfile::Hsp => self.gateway.answer(now, AudioProfile::Hsp),
+        }
+    }
+
+    /// Handles a service-level connection shared by HFP and HSP.
+    fn on_service_level(&mut self, now: Instant, profile: AudioProfile, handle: ConnHandle) {
+        println!(
+            "{} SLC established on {handle:?}; ringing the headset",
+            profile_name(profile)
+        );
+        // Stop media before ringing, not when the audio link comes up: a live
+        // A2DP stream can make the later SCO setup fail.
+        self.start_call(now, profile);
+        let result = match profile {
+            AudioProfile::Hfp => self.gateway.incoming_call(now, None),
+            AudioProfile::Hsp => self.gateway.ring(now, AudioProfile::Hsp),
+        };
+        if let Err(error) = result {
+            println!("{} ring failed: {error:?}", profile_name(profile));
+        }
+    }
+
+    /// Handles an established audio link shared by HFP and HSP.
+    fn on_audio_connected(
+        &mut self,
+        now: Instant,
+        profile: AudioProfile,
+        codec: Option<AudioCodec>,
+    ) {
+        self.ag_audio = Some(profile);
+        self.audio_retry = None;
+        self.audio_retries = 0;
+        if profile == AudioProfile::Hsp {
+            self.hsp_call_active = true;
+        }
+        match codec {
+            Some(codec) => println!("{} audio connected ({codec:?})", profile_name(profile)),
+            None => println!("{} audio connected", profile_name(profile)),
+        }
+        self.suspend_a2dp(now);
+    }
+
+    /// Handles a dropped audio link shared by HFP and HSP.
+    fn on_audio_disconnected(&mut self, profile: AudioProfile) {
+        if self.ag_audio == Some(profile) {
+            self.ag_audio = None;
+        }
+        self.audio_retry = None;
+        println!("{} audio disconnected", profile_name(profile));
+    }
+
+    /// Handles a profile error shared by HFP and HSP.
+    fn on_audio_error(
+        &mut self,
+        now: Instant,
+        profile: AudioProfile,
+        error: bt_classic_hfp::Error,
+    ) {
+        println!("{} error: {error:?}", profile_name(profile));
+        // A failed SCO/eSCO setup is often transient, so retry while a call is
+        // active instead of leaving the call without audio.
+        if let bt_classic_hfp::Error::Status(status) = error {
+            if status == Status::CONNECTION_FAILED_TO_BE_ESTABLISHED {
+                self.schedule_audio_retry(now, profile);
+            }
+        }
+    }
+
+    fn on_volume(&self, profile: AudioProfile, speaker: u8, microphone: u8) {
+        println!(
+            "{} volume speaker={speaker} microphone={microphone}",
+            profile_name(profile)
+        );
+    }
+
+    fn on_pcm_underrun(&self, profile: AudioProfile, frames: usize) {
+        println!("{} PCM underrun: {frames}", profile_name(profile));
+    }
+
+    fn on_pcm_overrun(&self, profile: AudioProfile, frames: usize) {
+        println!("{} PCM overrun: {frames}", profile_name(profile));
     }
 
     fn apply_gateway_actions(&mut self, now: Instant, stack: &mut DefaultStack) {
@@ -348,45 +625,58 @@ impl AudioSourceApp {
     fn handle_hfp_event(&mut self, now: Instant, event: HfpEvent) {
         match event {
             HfpEvent::ServiceLevelConnection { handle } => {
-                println!("HFP SLC established on {handle:?}; ringing the headset");
-                if let Err(error) = self.gateway.incoming_call(now, None) {
-                    println!("HFP ring failed: {error:?}");
-                }
+                self.on_service_level(now, AudioProfile::Hfp, handle);
             }
             HfpEvent::AudioConnected { codec, .. } => {
-                self.ag_audio = Some(AudioProfile::Hfp);
-                println!("HFP audio connected ({codec:?})");
-                self.suspend_a2dp(now);
+                self.on_audio_connected(now, AudioProfile::Hfp, Some(codec));
             }
             HfpEvent::AudioDisconnected { .. } => {
-                if self.ag_audio == Some(AudioProfile::Hfp) {
-                    self.ag_audio = None;
-                }
-                println!("HFP audio disconnected");
+                self.on_audio_disconnected(AudioProfile::Hfp);
             }
-            HfpEvent::CallState { state, .. } => println!("HFP call state {state:?}"),
+            HfpEvent::CallState { state, .. } => {
+                println!("HFP call state {state:?}");
+                self.hfp_call_state = state;
+                if state == CallState::Idle {
+                    self.audio_retry = None;
+                    self.audio_retries = 0;
+                } else {
+                    self.suspend_a2dp(now);
+                }
+            }
             HfpEvent::Volume {
                 speaker,
                 microphone,
                 ..
-            } => println!("HFP volume speaker={speaker} microphone={microphone}"),
+            } => self.on_volume(AudioProfile::Hfp, speaker, microphone),
             HfpEvent::Clip { number, .. } => println!("HFP clip {number:?}"),
             HfpEvent::Dial { number, .. } => {
                 println!("headset dialled {number:?}");
                 // The example has no network, so answer immediately.
+                self.start_call(now, AudioProfile::Hfp);
                 if let Err(error) = self.gateway.set_call_state(now, CallState::Active) {
                     println!("HFP call state failed: {error:?}");
                 }
             }
             HfpEvent::Redial { .. } => {
                 println!("headset redialled");
+                self.start_call(now, AudioProfile::Hfp);
                 if let Err(error) = self.gateway.set_call_state(now, CallState::Active) {
                     println!("HFP call state failed: {error:?}");
                 }
             }
-            HfpEvent::PcmUnderrun { frames, .. } => println!("HFP PCM underrun: {frames}"),
-            HfpEvent::PcmOverrun { frames, .. } => println!("HFP PCM overrun: {frames}"),
-            HfpEvent::Error(error) => println!("HFP error: {error:?}"),
+            HfpEvent::PcmUnderrun { frames, .. } => {
+                self.on_pcm_underrun(AudioProfile::Hfp, frames);
+            }
+            HfpEvent::PcmOverrun { frames, .. } => {
+                self.on_pcm_overrun(AudioProfile::Hfp, frames);
+            }
+            HfpEvent::Error(error) => {
+                self.on_audio_error(now, AudioProfile::Hfp, error);
+                // A headset with no Hands-Free record may still offer HSP.
+                if self.gateway.active_profile().is_none() {
+                    self.request_hsp(now);
+                }
+            }
             _ => {}
         }
     }
@@ -394,16 +684,15 @@ impl AudioSourceApp {
     fn handle_hsp_event(&mut self, now: Instant, event: HspEvent) {
         match event {
             HspEvent::ServiceLevelConnection { handle } => {
-                println!("HSP SLC established on {handle:?}; ringing the headset");
-                if let Err(error) = self.gateway.ring(now, AudioProfile::Hsp) {
-                    println!("HSP ring failed: {error:?}");
-                }
+                self.on_service_level(now, AudioProfile::Hsp, handle);
             }
             HspEvent::ButtonPressed { duration, .. } => {
                 println!("headset button pressed ({duration} ms)");
                 let result = if self.gateway.is_audio_active(AudioProfile::Hsp) {
+                    self.end_call(AudioProfile::Hsp);
                     self.gateway.hang_up(now, AudioProfile::Hsp)
                 } else {
+                    self.start_call(now, AudioProfile::Hsp);
                     self.gateway.answer(now, AudioProfile::Hsp)
                 };
                 if let Err(error) = result {
@@ -411,24 +700,23 @@ impl AudioSourceApp {
                 }
             }
             HspEvent::AudioConnected { .. } => {
-                self.ag_audio = Some(AudioProfile::Hsp);
-                println!("HSP audio connected");
-                self.suspend_a2dp(now);
+                self.on_audio_connected(now, AudioProfile::Hsp, None);
             }
             HspEvent::AudioDisconnected { .. } => {
-                if self.ag_audio == Some(AudioProfile::Hsp) {
-                    self.ag_audio = None;
-                }
-                println!("HSP audio disconnected");
+                self.on_audio_disconnected(AudioProfile::Hsp);
             }
             HspEvent::Volume {
                 speaker,
                 microphone,
                 ..
-            } => println!("HSP volume speaker={speaker} microphone={microphone}"),
-            HspEvent::PcmUnderrun { frames, .. } => println!("HSP PCM underrun: {frames}"),
-            HspEvent::PcmOverrun { frames, .. } => println!("HSP PCM overrun: {frames}"),
-            HspEvent::Error(error) => println!("HSP error: {error:?}"),
+            } => self.on_volume(AudioProfile::Hsp, speaker, microphone),
+            HspEvent::PcmUnderrun { frames, .. } => {
+                self.on_pcm_underrun(AudioProfile::Hsp, frames);
+            }
+            HspEvent::PcmOverrun { frames, .. } => {
+                self.on_pcm_overrun(AudioProfile::Hsp, frames);
+            }
+            HspEvent::Error(error) => self.on_audio_error(now, AudioProfile::Hsp, error),
             _ => {}
         }
     }
@@ -461,10 +749,19 @@ impl AudioSourceApp {
                 }
                 A2dpEvent::Streaming { handle } => {
                     self.streaming = true;
+                    self.media_paused = false;
                     println!("A2DP streaming on {handle:?}");
+                    // A call may already be ringing when the stream starts: keep
+                    // media off the link so the later SCO/eSCO setup is not
+                    // starved by it.
+                    if self.any_call_active() {
+                        self.suspend_a2dp(now);
+                    }
+                    self.request_slc(now);
                 }
                 A2dpEvent::Suspended { .. } => {
                     self.streaming = false;
+                    self.media_paused = true;
                     println!("A2DP suspended");
                 }
                 A2dpEvent::PcmUnderrun { frames, .. } => println!("A2DP PCM underrun: {frames}"),
@@ -576,8 +873,15 @@ impl Application for AudioSourceApp {
                 self.connected = Some(*addr);
                 self.security.on_connected(*handle);
                 self.profile_requested = false;
+                self.hfp_requested = false;
+                self.hsp_requested = false;
                 self.reconnect_at = None;
                 self.ag_audio = None;
+                self.hfp_call_state = CallState::Idle;
+                self.hsp_call_active = false;
+                self.audio_retry = None;
+                self.audio_retries = 0;
+                self.media_paused = false;
                 self.reconnect = true;
             }
             Event::Disconnected {
@@ -664,7 +968,9 @@ impl Application for AudioSourceApp {
     fn next_deadline(&self) -> Option<Instant> {
         let deadline = earlier_deadline(self.source.next_deadline(), self.avrcp.next_deadline());
         let deadline = earlier_deadline(deadline, self.gateway.next_deadline());
-        earlier_deadline(deadline, self.reconnect_at)
+        let deadline = earlier_deadline(deadline, self.reconnect_at);
+        let retry = self.audio_retry.map(|retry| retry.at);
+        earlier_deadline(deadline, retry)
     }
 
     fn handle_timeout(&mut self, now: Instant) {
@@ -676,6 +982,20 @@ impl Application for AudioSourceApp {
             .is_some_and(|deadline| Instant::reached(now, deadline))
         {
             self.reconnect_at = None;
+        }
+        if let Some(retry) = self.audio_retry {
+            if Instant::reached(now, retry.at) {
+                self.audio_retry = None;
+                if self.call_active(retry.profile) {
+                    println!("retrying {} audio setup", profile_name(retry.profile));
+                    if let Err(error) = self.start_audio(now, retry.profile) {
+                        println!(
+                            "{} audio retry failed: {error:?}",
+                            profile_name(retry.profile)
+                        );
+                    }
+                }
+            }
         }
     }
 

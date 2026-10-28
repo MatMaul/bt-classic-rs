@@ -23,9 +23,14 @@ use support::stack::{PEER_A, PEER_B, Pair, initialized_with};
 
 const RFCOMM_PSM: u16 = 0x0003;
 const SERVER_CHANNEL: u8 = 3;
+/// The Headset's own RFCOMM server channel, used when the Audio Gateway
+/// initiates the SLC.
+const HS_SERVER_CHANNEL: u8 = 7;
 
 static AG_RECORDS: [ServiceRecord; 1] = *bt_classic_hfp::hsp_audio_gateway_record!(SERVER_CHANNEL);
 static AG_DATABASE: &[ServiceRecord] = &AG_RECORDS;
+static HS_RECORDS: [ServiceRecord; 1] = *bt_classic_hfp::hsp_headset_record!(HS_SERVER_CHANNEL);
+static HS_DATABASE: &[ServiceRecord] = &HS_RECORDS;
 
 struct Harness {
     pair: Pair,
@@ -88,6 +93,70 @@ impl Harness {
             .unwrap();
         agent.listen(now).unwrap();
         headset.connect(now, PEER_B).unwrap();
+
+        let mut harness = Self {
+            pair,
+            agent,
+            headset,
+            agent_events: Vec::new(),
+            headset_events: Vec::new(),
+            pending_a: PendingL2cap::default(),
+            pending_b: PendingL2cap::default(),
+            sco_a: PendingSco::new(true),
+            sco_b: PendingSco::new(true),
+            sco_handle: ConnHandle::new(2).unwrap(),
+            headset_audio: false,
+            agent_frames: Vec::new(),
+        };
+        harness.drain_initial_events();
+        harness
+    }
+
+    /// An Audio Gateway that initiates the SLC to a listening Headset.
+    fn ag_initiated() -> Self {
+        let mut agent_stack = StackConfig::default();
+        agent_stack.sdp.server = Some(AG_DATABASE);
+        let mut headset_stack = StackConfig::default();
+        headset_stack.sdp.server = Some(HS_DATABASE);
+
+        let mut pair = Pair::with_configs(1024, agent_stack, headset_stack);
+        pair.a
+            .register_psm(RFCOMM_PSM, PsmPolicy::manual(672))
+            .unwrap();
+        pair.b
+            .register_psm(RFCOMM_PSM, PsmPolicy::manual(672))
+            .unwrap();
+
+        let handle = pair.handle;
+        let now = pair.now;
+        let mut agent = HspAudioGateway::new(HspConfig::audio_gateway(SERVER_CHANNEL)).unwrap();
+        let mut headset = HspHeadset::new(HspConfig {
+            server_channel: HS_SERVER_CHANNEL,
+            ..HspConfig::headset()
+        })
+        .unwrap();
+
+        agent
+            .handle_core_event(
+                now,
+                HspInput::Connected {
+                    handle,
+                    addr: PEER_A,
+                },
+            )
+            .unwrap();
+        headset
+            .handle_core_event(
+                now,
+                HspInput::Connected {
+                    handle,
+                    addr: PEER_B,
+                },
+            )
+            .unwrap();
+        agent.listen(now).unwrap();
+        headset.listen(now).unwrap();
+        agent.connect(now, PEER_A).unwrap();
 
         let mut harness = Self {
             pair,
@@ -385,6 +454,39 @@ impl Harness {
             self.headset_events
         );
     }
+}
+
+#[test]
+fn audio_gateway_can_initiate_the_slc() {
+    let mut harness = Harness::ag_initiated();
+    harness.wait_for_slc();
+
+    assert!(harness.agent.is_connected());
+    assert!(harness.headset.is_connected());
+    assert!(
+        harness
+            .agent_events
+            .iter()
+            .any(|event| matches!(event, HspEvent::ServiceLevelConnection { .. }))
+    );
+    assert!(
+        harness
+            .headset_events
+            .iter()
+            .any(|event| matches!(event, HspEvent::ServiceLevelConnection { .. }))
+    );
+
+    // The Audio Gateway still drives the profile on the resulting session.
+    harness.agent.ring(harness.pair.now).unwrap();
+    harness.drive();
+    assert!(
+        harness
+            .headset_events
+            .iter()
+            .any(|event| matches!(event, HspEvent::Ring { .. })),
+        "headset must see RING: {:?}",
+        harness.headset_events
+    );
 }
 
 #[test]

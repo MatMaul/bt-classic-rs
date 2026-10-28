@@ -192,6 +192,8 @@ impl Status {
     pub const PAIRING_NOT_ALLOWED: Self = Self(0x18);
     /// Unspecified error.
     pub const UNSPECIFIED_ERROR: Self = Self(0x1f);
+    /// Connection failed to be established (synchronization timeout).
+    pub const CONNECTION_FAILED_TO_BE_ESTABLISHED: Self = Self(0x20);
     /// Role change not allowed.
     pub const ROLE_CHANGE_NOT_ALLOWED: Self = Self(0x21);
     /// LMP or LL response timeout.
@@ -253,6 +255,7 @@ impl Status {
             0x16 => "connection terminated by local host",
             0x18 => "pairing not allowed",
             0x1f => "unspecified error",
+            0x20 => "connection failed to be established",
             0x21 => "role change not allowed",
             0x22 => "LMP or LL response timeout",
             0x26 => "link key cannot be changed",
@@ -310,5 +313,10 @@ mod tests {
         assert!(Status::SUCCESS.is_success());
         assert!(!Status::PAGE_TIMEOUT.is_success());
         assert_eq!(Status::PAGE_TIMEOUT.raw(), 0x04);
+        assert_eq!(Status::CONNECTION_FAILED_TO_BE_ESTABLISHED.raw(), 0x20);
+        assert_eq!(
+            Status::CONNECTION_FAILED_TO_BE_ESTABLISHED.name(),
+            "connection failed to be established"
+        );
     }
 }

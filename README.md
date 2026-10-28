@@ -300,15 +300,19 @@ Target, and advertises them together with the HFP Audio Gateway (RFCOMM channel
 3) and HSP Audio Gateway (RFCOMM channel 4). `--a2dp`/`auto` runs (the default)
 also page the supplied peer or start an inquiry, because an A2DP source is the
 client; `--hfp`/`--hsp` runs are passive Audio Gateways that wait for the
-headset to page us and open the SLC. Serving A2DP in every mode matters: a
-headset probes the advertised source and hangs up when no stream follows,
-before it opens the HFP SLC. When call audio comes up the example suspends the
-A2DP stream. `--profile a2dp|hfp|hsp` (or `--a2dp`, `--hfp`, `--hsp`) selects
-the profile the example actively drives: an A2DP sink gets a streamed tone, an
-HFP Hands-Free unit gets the SLC and a call, and an HSP headset gets `RING` and
-SCO audio. It sets a 5.12 s link supervision timeout
-(`--supervision-timeout <seconds>`, `0` disables it) so the controller tears
-down a vanished peer.
+headset to page us. Serving A2DP in every mode matters: a headset probes the
+advertised source and hangs up when no stream follows, before it opens the HFP
+SLC. When the A2DP stream starts, the example asks the Audio Gateway to open the
+HFP SLC (it discovers the headset's Hands-Free record and opens RFCOMM from our
+side), because some headsets never initiate it; `--hsp` opens the Headset record
+instead. A call suspends the A2DP stream when it rings or is answered, before
+the SCO/eSCO setup, and a failed audio setup is retried. `--profile a2dp|hfp|hsp` (or `--a2dp`,
+`--hfp`, `--hsp`) selects the profile the example actively drives: an A2DP sink
+gets a 440 Hz streamed tone, an HFP Hands-Free unit gets the SLC and a call, and
+an HSP headset gets `RING` and SCO audio. Call audio is a 660 Hz tone, so the
+switch from the A2DP stream to the call is audible. It sets a 5.12 s link
+supervision timeout (`--supervision-timeout <seconds>`, `0` disables it) so the
+controller tears down a vanished peer.
 The example uses Just Works SSP and `BT_AUDIO_PIN` (default `0000`) for legacy
 pairing. Put the peer in pairing mode; it cannot reuse a BlueZ-stored link key.
 When the controller generates a link key the example prints it, and

@@ -22,13 +22,27 @@ use support::stack::{PEER_A, PEER_B, Pair};
 const RFCOMM_PSM: u16 = 0x0003;
 const HFP_CHANNEL: u8 = 3;
 const HSP_CHANNEL: u8 = 4;
+/// The peers' own server channels, used when the Audio Gateway initiates.
+const HF_CHANNEL: u8 = 7;
+const HS_CHANNEL: u8 = 8;
 const AG_FEATURES: u16 = 0x01eb;
 const AG_VERSION: u16 = 0x0105;
+const HF_FEATURES: u16 = 0x0077;
 
 static HFP_RECORDS: [ServiceRecord; 1] =
     *bt_classic_hfp::hfp_audio_gateway_record!(HFP_CHANNEL, AG_FEATURES, AG_VERSION);
 static HSP_RECORDS: [ServiceRecord; 1] = *bt_classic_hfp::hsp_audio_gateway_record!(HSP_CHANNEL);
 static AG_RECORDS: [ServiceRecord; 2] = [HFP_RECORDS[0], HSP_RECORDS[0]];
+static HF_RECORDS: [ServiceRecord; 1] =
+    *bt_classic_hfp::hfp_hands_free_record!(HF_CHANNEL, HF_FEATURES, AG_VERSION);
+static HS_RECORDS: [ServiceRecord; 1] = *bt_classic_hfp::hsp_headset_record!(HS_CHANNEL);
+
+fn peer_database(profile: AudioProfile) -> &'static [ServiceRecord] {
+    match profile {
+        AudioProfile::Hfp => &HF_RECORDS,
+        AudioProfile::Hsp => &HS_RECORDS,
+    }
+}
 
 fn gateway_input(record: &CoreRecord) -> Option<AudioGatewayInput<'_>> {
     Some(AudioGatewayInput {
@@ -96,8 +110,20 @@ enum PeerAction<'a> {
 impl Peer {
     fn new(profile: AudioProfile) -> Self {
         match profile {
-            AudioProfile::Hfp => Self::Hfp(HfpHandsFree::new(HfpConfig::hands_free()).unwrap()),
-            AudioProfile::Hsp => Self::Hsp(HspHeadset::new(HspConfig::headset()).unwrap()),
+            AudioProfile::Hfp => Self::Hfp(
+                HfpHandsFree::new(HfpConfig {
+                    server_channel: HF_CHANNEL,
+                    ..HfpConfig::hands_free()
+                })
+                .unwrap(),
+            ),
+            AudioProfile::Hsp => Self::Hsp(
+                HspHeadset::new(HspConfig {
+                    server_channel: HS_CHANNEL,
+                    ..HspConfig::headset()
+                })
+                .unwrap(),
+            ),
         }
     }
 
@@ -105,6 +131,13 @@ impl Peer {
         match self {
             Self::Hfp(peer) => peer.connect(now, PEER_B).unwrap(),
             Self::Hsp(peer) => peer.connect(now, PEER_B).unwrap(),
+        }
+    }
+
+    fn listen(&mut self, now: Instant) {
+        match self {
+            Self::Hfp(peer) => peer.listen(now).unwrap(),
+            Self::Hsp(peer) => peer.listen(now).unwrap(),
         }
     }
 
@@ -163,9 +196,22 @@ struct Harness {
 
 impl Harness {
     fn new(profile: AudioProfile) -> Self {
+        Self::with_mode(profile, false)
+    }
+
+    /// An Audio Gateway that initiates the SLC to a listening peer.
+    fn ag_initiated(profile: AudioProfile) -> Self {
+        Self::with_mode(profile, true)
+    }
+
+    fn with_mode(profile: AudioProfile, initiate: bool) -> Self {
         let mut a_config = bt_classic_core::StackConfig::default();
         a_config.sdp.server = Some(&AG_RECORDS);
-        let mut pair = Pair::with_configs(1024, a_config, bt_classic_core::StackConfig::default());
+        let mut b_config = bt_classic_core::StackConfig::default();
+        if initiate {
+            b_config.sdp.server = Some(peer_database(profile));
+        }
+        let mut pair = Pair::with_configs(1024, a_config, b_config);
         pair.a
             .register_psm(RFCOMM_PSM, PsmPolicy::manual(672))
             .unwrap();
@@ -206,7 +252,15 @@ impl Harness {
             },
         );
         gateway.listen(now).unwrap();
-        peer.connect(now);
+        if initiate {
+            peer.listen(now);
+            match profile {
+                AudioProfile::Hfp => gateway.connect_hfp(now, PEER_A).unwrap(),
+                AudioProfile::Hsp => gateway.connect_hsp(now, PEER_A).unwrap(),
+            }
+        } else {
+            peer.connect(now);
+        }
 
         let mut harness = Self {
             pair,
@@ -322,6 +376,22 @@ fn hands_free_reaches_the_hfp_engine() {
 #[test]
 fn headset_reaches_the_hsp_engine() {
     let harness = Harness::new(AudioProfile::Hsp);
+    assert_eq!(harness.gateway.active_profile(), Some(AudioProfile::Hsp));
+    assert!(harness.gateway.is_connected(AudioProfile::Hsp));
+    assert!(!harness.gateway.is_connected(AudioProfile::Hfp));
+}
+
+#[test]
+fn gateway_can_initiate_the_hfp_slc() {
+    let harness = Harness::ag_initiated(AudioProfile::Hfp);
+    assert_eq!(harness.gateway.active_profile(), Some(AudioProfile::Hfp));
+    assert!(harness.gateway.is_connected(AudioProfile::Hfp));
+    assert!(!harness.gateway.is_connected(AudioProfile::Hsp));
+}
+
+#[test]
+fn gateway_can_initiate_the_hsp_slc() {
+    let harness = Harness::ag_initiated(AudioProfile::Hsp);
     assert_eq!(harness.gateway.active_profile(), Some(AudioProfile::Hsp));
     assert!(harness.gateway.is_connected(AudioProfile::Hsp));
     assert!(!harness.gateway.is_connected(AudioProfile::Hfp));

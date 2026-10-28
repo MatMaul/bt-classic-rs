@@ -1,6 +1,6 @@
 //! The HSP Audio Gateway facade.
 
-use bt_classic_core::Instant;
+use bt_classic_core::{BdAddr, Instant};
 
 use super::session::{Engine, Rfcomm};
 use super::{DEFAULT_MAX_EVENTS, DEFAULT_PCM_SAMPLES, DEFAULT_SCO_PACKET, HspConfig, HspRole};
@@ -41,6 +41,15 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
     /// [`HspInput::Connected`](super::HspInput::Connected).
     pub fn listen(&mut self, now: Instant) -> Result<(), Error> {
         self.engine.listen(now, &mut self.rfcomm)
+    }
+
+    /// Initiates the service-level connection to the headset at `addr`.
+    ///
+    /// The peer's Headset record is discovered through SDP and its RFCOMM
+    /// server channel is opened from our side. A headset that opens the SLC
+    /// itself is still served through [`Self::listen`].
+    pub fn connect(&mut self, now: Instant, addr: BdAddr) -> Result<(), Error> {
+        self.engine.connect(now, addr)
     }
 
     /// Sends `RING` to the headset.

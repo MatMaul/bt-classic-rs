@@ -25,7 +25,7 @@ pub use bt_classic_core::sdp::{
 };
 pub use bt_classic_rfcomm::sdp::{l2cap_protocol, rfcomm_protocol};
 
-use super::HfpInput;
+use super::{HfpInput, HfpRole};
 use crate::error::Error;
 
 /// The Hands-Free profile UUID.
@@ -166,6 +166,11 @@ impl RecordInfo {
     pub const fn usable_for_hands_free(&self) -> bool {
         self.audio_gateway && self.server_channel.is_some()
     }
+
+    /// Returns whether the record can be used by an Audio Gateway.
+    pub const fn usable_for_audio_gateway(&self) -> bool {
+        self.hands_free && self.server_channel.is_some()
+    }
 }
 
 /// Parses a decoded HFP attribute list.
@@ -210,10 +215,16 @@ pub(crate) const fn discovery() -> Discovery {
     Discovery::new(well_known::HANDS_FREE_AUDIO_GATEWAY, &DISCOVERY_ATTRIBUTES)
 }
 
+/// Creates an idle Audio-Gateway-side discovery (the peer's Hands-Free record).
+pub(crate) const fn discovery_for_audio_gateway() -> Discovery {
+    Discovery::new(well_known::HANDS_FREE, &DISCOVERY_ATTRIBUTES)
+}
+
 /// Feeds one core input to `discovery`.
 pub(crate) fn handle_input(
     discovery: &mut Discovery,
     input: HfpInput<'_>,
+    role: HfpRole,
 ) -> Result<Option<RecordInfo>, Error> {
     match input {
         HfpInput::L2capChannelOpened {
@@ -231,9 +242,13 @@ pub(crate) fn handle_input(
             Ok(None)
         }
         HfpInput::SdpServiceRecord { attributes, .. } => {
+            let usable = match role {
+                HfpRole::HandsFree => RecordInfo::usable_for_hands_free,
+                HfpRole::AudioGateway => RecordInfo::usable_for_audio_gateway,
+            };
             discovery.on_record(
                 parse_record(attributes)
-                    .map(|info| info.usable_for_hands_free().then_some(info))
+                    .map(|info| usable(&info).then_some(info))
                     .map_err(|_| DiscoveryError::NotFound),
             );
             Ok(None)

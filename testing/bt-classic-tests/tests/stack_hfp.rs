@@ -28,6 +28,10 @@ use support::stack::{PEER_A, PEER_B, Pair, initialized_with};
 
 const RFCOMM_PSM: u16 = 0x0003;
 const SERVER_CHANNEL: u8 = 3;
+/// The Hands-Free unit's own RFCOMM server channel, used when the Audio
+/// Gateway initiates the SLC.
+const HF_SERVER_CHANNEL: u8 = 7;
+const CVSD_HF_FEATURES: u16 = 0x0077;
 const CVSD_AG_FEATURES: u16 = 0x01eb;
 const WIDEBAND_AG_FEATURES: u16 = 0x0beb;
 const WIDEBAND_HF_FEATURES: u16 = 0x02f7;
@@ -41,6 +45,9 @@ static WIDEBAND_AG_DATABASE: &[ServiceRecord] = &WIDEBAND_AG_RECORDS;
 static HFP_096_AG_RECORDS: [ServiceRecord; 1] =
     *bt_classic_hfp::hfp_audio_gateway_record!(SERVER_CHANNEL, CVSD_AG_FEATURES, 0x0096);
 static HFP_096_AG_DATABASE: &[ServiceRecord] = &HFP_096_AG_RECORDS;
+static HF_RECORDS: [ServiceRecord; 1] =
+    *hfp_hands_free_record!(HF_SERVER_CHANNEL, CVSD_HF_FEATURES, 0x0105);
+static HF_DATABASE: &[ServiceRecord] = &HF_RECORDS;
 
 // Bumble's Audio Gateway record puts the Audio Gateway service UUID in
 // `BluetoothProfileDescriptorList`, so a lookup of the Hands-Free profile UUID
@@ -175,6 +182,71 @@ impl Harness {
             .unwrap();
         agent.listen(now).unwrap();
         hands_free.connect(now, PEER_B).unwrap();
+
+        let mut harness = Self {
+            pair,
+            agent,
+            hands_free,
+            agent_events: Vec::new(),
+            hands_free_events: Vec::new(),
+            pending_a: PendingL2cap::default(),
+            pending_b: PendingL2cap::default(),
+            sco_a: PendingSco::new(true),
+            sco_b: PendingSco::new(true),
+            at_trace: Vec::new(),
+            sco_handle: ConnHandle::new(2).unwrap(),
+            hands_free_audio: false,
+            suppress_agent_input: None,
+        };
+        harness.drain_initial_events();
+        harness
+    }
+
+    /// An Audio Gateway that initiates the SLC to a listening Hands-Free unit.
+    fn ag_initiated() -> Self {
+        let mut agent_stack = StackConfig::default();
+        agent_stack.sdp.server = Some(AG_DATABASE);
+        let mut hands_free_stack = StackConfig::default();
+        hands_free_stack.sdp.server = Some(HF_DATABASE);
+
+        let mut pair = Pair::with_configs(1024, agent_stack, hands_free_stack);
+        pair.a
+            .register_psm(RFCOMM_PSM, PsmPolicy::manual(672))
+            .unwrap();
+        pair.b
+            .register_psm(RFCOMM_PSM, PsmPolicy::manual(672))
+            .unwrap();
+
+        let handle = pair.handle;
+        let now = pair.now;
+        let mut agent = HfpAudioGateway::new(HfpConfig::audio_gateway(SERVER_CHANNEL)).unwrap();
+        let mut hands_free = HfpHandsFree::new(HfpConfig {
+            server_channel: HF_SERVER_CHANNEL,
+            ..HfpConfig::hands_free()
+        })
+        .unwrap();
+
+        agent
+            .handle_core_event(
+                now,
+                HfpInput::Connected {
+                    handle,
+                    addr: PEER_A,
+                },
+            )
+            .unwrap();
+        hands_free
+            .handle_core_event(
+                now,
+                HfpInput::Connected {
+                    handle,
+                    addr: PEER_B,
+                },
+            )
+            .unwrap();
+        agent.listen(now).unwrap();
+        hands_free.listen(now).unwrap();
+        agent.connect(now, PEER_A).unwrap();
 
         let mut harness = Self {
             pair,
@@ -776,6 +848,47 @@ fn hands_free_and_gateway_run_the_full_cvsd_flow() {
 
     assert_eq!(harness.agent.protocol_errors(), 0);
     assert_eq!(harness.hands_free.protocol_errors(), 0);
+}
+
+#[test]
+fn audio_gateway_can_initiate_the_slc() {
+    let mut harness = Harness::ag_initiated();
+    harness.wait_for_slc();
+
+    assert!(harness.agent.is_connected());
+    assert!(harness.hands_free.is_connected());
+    assert!(
+        harness
+            .agent_events
+            .iter()
+            .any(|event| matches!(event, HfpEvent::ServiceLevelConnection { .. }))
+    );
+    assert!(
+        harness
+            .hands_free_events
+            .iter()
+            .any(|event| matches!(event, HfpEvent::ServiceLevelConnection { .. }))
+    );
+
+    // The Hands-Free unit still drives the feature exchange over the DLC the
+    // Audio Gateway opened.
+    assert!(
+        harness
+            .at_position(AtOrigin::HandsFree, b"AT+BRSF=119")
+            .is_some(),
+        "the Hands-Free unit must run the SLC exchange: {:?}",
+        harness.at_trace
+    );
+    assert_eq!(harness.hands_free.peer_features() as u16, CVSD_AG_FEATURES);
+    assert_eq!(harness.agent.peer_features() as u16, CVSD_HF_FEATURES);
+
+    // The Audio Gateway still owns call control on the resulting session.
+    harness.agent.incoming_call(harness.pair.now, None).unwrap();
+    harness.drive();
+    assert_eq!(harness.hands_free.call_state(), CallState::Incoming);
+    harness.hands_free.answer(harness.pair.now).unwrap();
+    harness.wait_for_audio();
+    assert_eq!(harness.agent.call_state(), CallState::Active);
 }
 
 #[test]

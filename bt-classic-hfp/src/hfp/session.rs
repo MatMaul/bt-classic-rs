@@ -147,7 +147,10 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
         Ok(Self {
             role,
             config,
-            discovery: discovery(),
+            discovery: match role {
+                HfpRole::HandsFree => discovery(),
+                HfpRole::AudioGateway => sdp::discovery_for_audio_gateway(),
+            },
             at: AtParser::new(),
             at_tx: ByteQueue::new(),
             now: Instant::ZERO,
@@ -272,9 +275,6 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
 
     pub(crate) fn listen(&mut self, now: Instant, rfcomm: &mut Rfcomm) -> Result<(), Error> {
         self.now = now;
-        if self.role != HfpRole::AudioGateway {
-            return Err(Error::UnexpectedState);
-        }
         if !matches!(
             self.state,
             HfpState::Idle
@@ -297,14 +297,20 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
         Ok(())
     }
 
+    /// Opens the service-level connection to the peer.
+    ///
+    /// A Hands-Free unit discovers the Audio Gateway's record and opens the
+    /// RFCOMM DLC on its server channel. An Audio Gateway discovers the
+    /// peer's Hands-Free record and opens the DLC to it, which is how a phone
+    /// starts the SLC when the headset does not.
     pub(crate) fn connect(&mut self, now: Instant, addr: BdAddr) -> Result<(), Error> {
         self.now = now;
-        if self.role != HfpRole::HandsFree {
-            return Err(Error::UnexpectedState);
-        }
         if !matches!(
             self.state,
-            HfpState::Idle | HfpState::WaitingForLink | HfpState::WaitingForSecurity
+            HfpState::Idle
+                | HfpState::WaitingForLink
+                | HfpState::WaitingForSecurity
+                | HfpState::Listening
         ) {
             return Err(Error::UnexpectedState);
         }
@@ -700,26 +706,30 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
             HfpInput::ScoTxReady { .. } => Ok(()),
             _ => {
                 if self.is_sdp_input(input) {
-                    match sdp::handle_input(&mut self.discovery, input) {
+                    match sdp::handle_input(&mut self.discovery, input, self.role) {
                         Ok(Some(info)) => {
-                            self.peer_profile_version = info.profile_version;
-                            self.peer_features = info.features;
-                            if info.profile_version != 0
-                                && info.profile_version <= sdp::HFP_VERSION_0_96
-                            {
-                                // HFP 0.96 gateways carry the AG features in
-                                // SDP only; they cannot process `AT+BRSF`.
-                                // A missing version is not enough to skip the
-                                // exchange: some records use the AG service
-                                // UUID in the profile descriptor list, and a
-                                // gateway that rejects `AT+BRSF` is handled by
-                                // the fallback in `on_hf_error`.
-                                self.peer_features &= 0x1f;
+                            if self.role == HfpRole::HandsFree {
+                                self.peer_profile_version = info.profile_version;
+                                self.peer_features = info.features;
+                                if info.profile_version != 0
+                                    && info.profile_version <= sdp::HFP_VERSION_0_96
+                                {
+                                    // HFP 0.96 gateways carry the AG features in
+                                    // SDP only; they cannot process `AT+BRSF`.
+                                    // A missing version is not enough to skip the
+                                    // exchange: some records use the AG service
+                                    // UUID in the profile descriptor list, and a
+                                    // gateway that rejects `AT+BRSF` is handled by
+                                    // the fallback in `on_hf_error`.
+                                    self.peer_features &= 0x1f;
+                                }
                             }
                             if let Some(handle) = self.handle {
-                                let channel =
-                                    info.server_channel.unwrap_or(self.config.server_channel);
-                                self.begin_rfcomm(handle, channel, rfcomm)?;
+                                if self.dlci.is_none() {
+                                    let channel =
+                                        info.server_channel.unwrap_or(self.config.server_channel);
+                                    self.begin_rfcomm(handle, channel, rfcomm)?;
+                                }
                             }
                         }
                         Ok(None) => {}
@@ -812,6 +822,10 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
         };
         match self.role {
             HfpRole::HandsFree => {
+                if self.listening {
+                    rfcomm.listen(self.now, handle, self.config.server_channel)?;
+                    self.state = HfpState::Listening;
+                }
                 if self.connect_requested {
                     self.connect_requested = false;
                     self.begin_discovery(handle)
@@ -824,7 +838,12 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
                     rfcomm.listen(self.now, handle, self.config.server_channel)?;
                     self.state = HfpState::Listening;
                 }
-                Ok(())
+                if self.connect_requested {
+                    self.connect_requested = false;
+                    self.begin_discovery(handle)
+                } else {
+                    Ok(())
+                }
             }
         }
     }
@@ -959,7 +978,7 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
             match Self::rfcomm_step(event, &mut data) {
                 RfcommStep::None => {}
                 RfcommStep::Incoming(dlci) => {
-                    if self.role == HfpRole::AudioGateway {
+                    if self.role == HfpRole::AudioGateway || self.listening {
                         let _ = rfcomm.accept(now, dlci);
                     }
                 }
