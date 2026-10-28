@@ -8,8 +8,8 @@
  * scenario:
  *
  *   BT_ZEPHYR_ROLE          sink | source | rfcomm-server | rfcomm-client |
- *                           hfp-ag | hfp-hf | avrcp-target |
- *                           avrcp-controller
+ *                           hfp-ag | hfp-hf | a2dp-hf | a2dp-ag |
+ *                           avrcp-target | avrcp-controller
  *   BT_ZEPHYR_SCENARIO      stream | lifecycle | source-lifecycle |
  *                           source-reconfigure | source-abort | acceptor |
  *                           signaling | rfcomm-exchange |
@@ -100,6 +100,9 @@ static bool role_is_rfcomm;
 static bool role_is_hfp_ag;
 static bool role_is_hfp_hf;
 static bool role_is_hfp;
+static bool role_is_a2dp_hf;
+static bool role_is_a2dp_ag;
+static bool role_is_a2dp_source_ag;
 static bool role_is_avrcp_target;
 static bool role_is_avrcp_controller;
 static bool role_is_avrcp;
@@ -134,6 +137,11 @@ static bool multi_endpoint_scenario;
 static bool lifecycle_scenario;
 static bool reconfigure_scenario;
 static bool abort_scenario;
+/* Full-reverse profile switch: this peer is the A2DP source and the HFP Audio
+ * Gateway. `profile_phase` is 0 while sending, 1 while suspended, 2 once the
+ * SLC closes and the stream resumes, and 3 after the release. */
+static bool profile_switch_source;
+static uint8_t profile_phase;
 static bool encrypt;
 static bt_addr_t rust_addr;
 static bool rust_addr_valid;
@@ -408,6 +416,66 @@ static void report_results(void)
 	}
 	reported = true;
 
+	if (role_is_a2dp_hf || role_is_a2dp_ag) {
+		bool a2dp_valid = !saw_error && rtp_packets >= target_packets &&
+				  malformed == 0;
+		bool hfp_valid_result =
+			!saw_error && hfp_slc && hfp_ring && hfp_answer && hfp_audio;
+
+		printk("RESULT rtp_packets=%u\n", rtp_packets);
+		printk("RESULT sbc_frames=%u\n", sbc_frames_received);
+		printk("RESULT decoded_samples=%u\n", decoded_samples);
+		printk("RESULT configured=%s\n", configured ? "true" : "false");
+		printk("RESULT configured_codec=sbc\n");
+		printk("RESULT streaming=%s\n", saw_streaming ? "true" : "false");
+		printk("RESULT valid=%s\n", a2dp_valid ? "true" : "false");
+		printk("RESULT hfp_slc=%s\n", hfp_slc ? "true" : "false");
+		printk("RESULT hfp_ring=%s\n", hfp_ring ? "true" : "false");
+		printk("RESULT hfp_answer=%s\n", hfp_answer ? "true" : "false");
+		printk("RESULT hfp_volume=%s\n", hfp_volume ? "true" : "false");
+		printk("RESULT hfp_audio=%s\n", hfp_audio ? "true" : "false");
+		printk("RESULT hfp_audio_rx=0\n");
+		printk("RESULT hfp_audio_tx=0\n");
+		printk("RESULT hfp_audio_valid=%s\n", hfp_audio ? "true" : "false");
+		printk("RESULT hfp_codec=%s\n", hfp_codec_msbc ? "msbc" : "cvsd");
+		printk("RESULT hfp_valid=%s\n",
+		       hfp_valid_result ? "true" : "false");
+		printk("RESULT encrypted=%s\n", encrypted ? "true" : "false");
+		printk("RESULT events=%s\n", events);
+		printk("RESULT done=true\n");
+		return;
+	}
+
+	if (role_is_a2dp_source_ag) {
+		bool a2dp_valid = !saw_error && released &&
+				  packets_sent >= target_packets + 2 &&
+				  encoder_ready;
+		bool hfp_valid_result =
+			!saw_error && hfp_slc && hfp_ring && hfp_answer && hfp_audio;
+
+		printk("RESULT packets_sent=%u\n", packets_sent);
+		printk("RESULT sbc_frames=%u\n", sbc_frames_sent);
+		printk("RESULT configured=%s\n", configured ? "true" : "false");
+		printk("RESULT configured_codec=sbc\n");
+		printk("RESULT streaming=%s\n", saw_streaming ? "true" : "false");
+		printk("RESULT valid=%s\n", a2dp_valid ? "true" : "false");
+		printk("RESULT hfp_slc=%s\n", hfp_slc ? "true" : "false");
+		printk("RESULT hfp_ring=%s\n", hfp_ring ? "true" : "false");
+		printk("RESULT hfp_answer=%s\n", hfp_answer ? "true" : "false");
+		printk("RESULT hfp_volume=%s\n", hfp_volume ? "true" : "false");
+		printk("RESULT hfp_audio=%s\n", hfp_audio ? "true" : "false");
+		printk("RESULT hfp_audio_rx=0\n");
+		printk("RESULT hfp_audio_tx=0\n");
+		printk("RESULT hfp_audio_valid=%s\n", hfp_audio ? "true" : "false");
+		printk("RESULT hfp_codec=%s\n", hfp_codec_msbc ? "msbc" : "cvsd");
+		printk("RESULT hfp_valid=%s\n",
+		       hfp_valid_result ? "true" : "false");
+		printk("RESULT encrypted=%s\n", encrypted ? "true" : "false");
+		printk("RESULT events=%s\n", events);
+		printk("RESULT done=true\n");
+		return;
+	}
+
 	if (role_is_hfp) {
 		bool hfp_valid_result =
 			!saw_error && hfp_slc && hfp_ring && hfp_answer && hfp_audio;
@@ -666,6 +734,21 @@ static void media_work_handler(struct k_work *work)
 				print_error("cannot abort the stream");
 			}
 		}
+	} else if (profile_switch_source) {
+		if (profile_phase == 0 && packets_sent >= target_packets) {
+			profile_phase = 1;
+			stop_media();
+			if (bt_a2dp_stream_suspend(&sbc_stream) != 0) {
+				print_error("cannot suspend the stream");
+			}
+		} else if (profile_phase == 2 &&
+			   packets_sent >= target_packets + 2) {
+			profile_phase = 3;
+			stop_media();
+			if (bt_a2dp_stream_release(&sbc_stream) != 0) {
+				print_error("cannot release the stream");
+			}
+		}
 	} else if (packets_sent >= target_packets) {
 		if ((lifecycle_scenario || reconfigure_scenario) && !phase_released) {
 			phase_released = true;
@@ -715,6 +798,23 @@ static void resume_work_handler(struct k_work *work)
 		phase_resumed = true;
 	}
 }
+
+/* Resumes A2DP after the Hands-Free unit closes the HFP SLC. Running in a work
+ * item keeps the RFCOMM teardown path free of AVDTP signaling. */
+static void profile_resume_work_handler(struct k_work *work)
+{
+	ARG_UNUSED(work);
+
+	if (!profile_switch_source || profile_phase != 2) {
+		return;
+	}
+
+	if (bt_a2dp_stream_start(&sbc_stream) != 0) {
+		print_error("cannot resume the stream after HFP");
+	}
+}
+
+static K_WORK_DEFINE(profile_resume_work, profile_resume_work_handler);
 
 static void maybe_advance_source_scenario(void)
 {
@@ -1008,6 +1108,13 @@ static void hfp_ag_disconnected(struct bt_hfp_ag *ag)
 	hfp_ag = NULL;
 	hfp_closed = true;
 	record_event("close");
+
+	if (profile_switch_source && profile_phase == 1) {
+		/* Our Hands-Free unit closed the SLC, so resume the suspended A2DP
+		 * stream. A work item keeps the AVDTP request off the RX path. */
+		profile_phase = 2;
+		k_work_submit(&profile_resume_work);
+	}
 }
 
 static void hfp_ag_sco_connected(struct bt_hfp_ag *ag, struct bt_conn *sco_conn)
@@ -1581,6 +1688,26 @@ static bool scenario_done(void)
 		return true;
 	}
 
+	if (role_is_a2dp_source_ag) {
+		if (!hfp_closed || !released) {
+			return false;
+		}
+		if (report_deadline_ms == 0) {
+			report_deadline_ms = now + DRAIN_GRACE_MS;
+		}
+		return now >= report_deadline_ms;
+	}
+
+	if (role_is_a2dp_hf || role_is_a2dp_ag) {
+		if (!hfp_closed || rtp_packets < target_packets) {
+			return false;
+		}
+		if (report_deadline_ms == 0) {
+			report_deadline_ms = now + DRAIN_GRACE_MS;
+		}
+		return now >= report_deadline_ms;
+	}
+
 	if (role_is_avrcp) {
 		if (!avrcp_closed) {
 			return false;
@@ -2083,7 +2210,7 @@ static void connected(struct bt_conn *conn, uint8_t err)
 
 	record_event("connected");
 
-	if (role_is_hfp_hf && !hfp_hf_connecting) {
+	if (role_is_hfp_hf && !role_is_a2dp_hf && !hfp_hf_connecting) {
 		hfp_hf_connecting = true;
 		if (bt_hfp_hf_connect(conn, &hfp_hf, HFP_SERVER_CHANNEL) != 0) {
 			print_error("cannot open the HFP RFCOMM channel");
@@ -2244,7 +2371,7 @@ static void ready(void)
 		start_paging();
 	} else if (role_is_rfcomm_client) {
 		start_paging();
-	} else if (role_is_hfp_hf) {
+	} else if (role_is_hfp_hf && !role_is_a2dp_hf) {
 		start_paging();
 	}
 }
@@ -2306,20 +2433,24 @@ static void bt_ready(int err)
 				print_error("cannot register the HFP Audio Gateway");
 				return;
 			}
-			if (bt_br_set_connectable(true, NULL) != 0) {
-				print_error("cannot make the HFP Audio Gateway connectable");
-				return;
+			if (!role_is_a2dp_ag && !role_is_a2dp_source_ag) {
+				if (bt_br_set_connectable(true, NULL) != 0) {
+					print_error("cannot make the HFP Audio Gateway connectable");
+					return;
+				}
+				(void)bt_br_set_discoverable(true, false);
 			}
-			(void)bt_br_set_discoverable(true, false);
 		} else if (bt_hfp_hf_register(&hfp_hf_callbacks) != 0) {
 			print_error("cannot register the HFP Hands-Free unit");
 			return;
 		}
 
-		started_at_ms = k_uptime_get();
-		k_work_reschedule(&report_work, K_MSEC(REPORT_INTERVAL_MS));
-		ready();
-		return;
+		if (!role_is_a2dp_hf && !role_is_a2dp_ag && !role_is_a2dp_source_ag) {
+			started_at_ms = k_uptime_get();
+			k_work_reschedule(&report_work, K_MSEC(REPORT_INTERVAL_MS));
+			ready();
+			return;
+		}
 	}
 
 	if (role_is_rfcomm) {
@@ -2402,7 +2533,12 @@ static void read_environment(void)
 	role_is_rfcomm_client = strcmp(role, "rfcomm-client") == 0;
 	role_is_rfcomm = role_is_rfcomm_server || role_is_rfcomm_client;
 	role_is_hfp_ag = strcmp(role, "hfp-ag") == 0;
-	role_is_hfp_hf = strcmp(role, "hfp-hf") == 0;
+	role_is_a2dp_hf = strcmp(role, "a2dp-hf") == 0;
+	role_is_a2dp_ag = strcmp(role, "a2dp-ag") == 0;
+	role_is_a2dp_source_ag = strcmp(role, "a2dp-source-ag") == 0;
+	role_is_source = role_is_source || role_is_a2dp_source_ag;
+	role_is_hfp_ag = role_is_hfp_ag || role_is_a2dp_ag || role_is_a2dp_source_ag;
+	role_is_hfp_hf = strcmp(role, "hfp-hf") == 0 || role_is_a2dp_hf;
 	role_is_hfp = role_is_hfp_ag || role_is_hfp_hf;
 	role_is_avrcp_target = strcmp(role, "avrcp-target") == 0;
 	role_is_avrcp_controller = strcmp(role, "avrcp-controller") == 0;
@@ -2420,6 +2556,7 @@ static void read_environment(void)
 	reconfigure_scenario = strcmp(scenario, "source-reconfigure") == 0;
 	abort_scenario = strcmp(scenario, "source-abort") == 0;
 	multi_endpoint_scenario = strcmp(scenario, "multi-endpoint") == 0;
+	profile_switch_source = role_is_a2dp_source_ag;
 
 	value = getenv("BT_ZEPHYR_RUST_ADDRESS");
 	if (value != NULL) {

@@ -7,8 +7,11 @@ and drives `bt-classic-core` against the Bumble controller.
 
 The peer can act as an A2DP sink (the Rust side is a source), an A2DP
 source (the Rust side is a sink), an RFCOMM server or client, an HFP Audio
-Gateway or Hands-Free unit, or an AVRCP target or controller. It validates RTP
-framing semantically and records protocol events in a `key=value` result file.
+Gateway or Hands-Free unit, an AVRCP target or controller, or an A2DP sink
+combined with an HFP Hands-Free unit (`a2dp-hf`) or Audio Gateway (`a2dp-ag`),
+or an A2DP source combined with an Audio Gateway (`a2dp-source-ag`) for the
+profile-switch tests. It validates RTP framing semantically
+and records protocol events in a `key=value` result file.
 
 This is test infrastructure, not a product. Bumble is pinned by
 `testing/bt-classic-interop-tests/scripts/install-interop-bumble.sh` because its API is still evolving.
@@ -347,6 +350,34 @@ def sdp_records(role: str, wideband: bool = False):
             0x00010004: hfp.make_hf_sdp_records(
                 0x00010004, HFP_SERVER_CHANNEL, hfp_hf_configuration(wideband)
             )
+        }
+    if role == "a2dp-hf":
+        # The device is a headset-like peer: an A2DP sink and an HFP
+        # Hands-Free unit behind one BR/EDR link.
+        return {
+            0x00010001: make_audio_sink_service_sdp_records(0x00010001),
+            0x00010004: hfp.make_hf_sdp_records(
+                0x00010004, HFP_SERVER_CHANNEL, hfp_hf_configuration(wideband)
+            ),
+        }
+    if role == "a2dp-ag":
+        # The same A2DP sink paired with an HFP Audio Gateway, so the Rust side
+        # can switch from its media sink to a Hands-Free call.
+        return {
+            0x00010001: make_audio_sink_service_sdp_records(0x00010001),
+            0x00010003: hfp.make_ag_sdp_records(
+                0x00010003, HFP_SERVER_CHANNEL, hfp_ag_configuration(wideband)
+            ),
+        }
+    if role == "a2dp-source-ag":
+        # The full reverse: an A2DP source and an HFP Audio Gateway behind one
+        # link. The Rust side is the sink and the Hands-Free unit, so it pages
+        # the Audio Gateway through the source's SDP record.
+        return {
+            0x00010001: make_audio_source_service_sdp_records(0x00010001),
+            0x00010003: hfp.make_ag_sdp_records(
+                0x00010003, HFP_SERVER_CHANNEL, hfp_ag_configuration(wideband)
+            ),
         }
     handle = 0x00010001
     if role == "sink":
@@ -816,15 +847,29 @@ def run_rfcomm(peer_device: Device, args, result: Result):
     return state, task
 
 
-def run_hfp(peer_device: Device, args, result: Result):
+def run_hfp(
+    peer_device: Device,
+    args,
+    result: Result,
+    accept_incoming_slc: bool = False,
+    audio_gateway: bool | None = None,
+):
     """Runs a complete HFP session in the role selected by ``--role``.
 
     ``--role hfp-ag`` waits for our Hands-Free unit; ``--role hfp-hf`` pages
     our Audio Gateway after the Rust host is ready. The peer uses Bumble's HFP
     protocol implementation on top of its RFCOMM and SDP stacks, and
     establishes or accepts the SCO link through Bumble's virtual controller.
+
+    ``accept_incoming_slc`` makes a Hands-Free peer listen for an
+    Audio-Gateway-initiated SLC on the already established ACL link instead of
+    paging the Rust host. The ``a2dp-hf`` role uses it after streaming A2DP on
+    the same link; the Rust Audio Gateway then discovers the HF record and
+    opens the RFCOMM DLC itself. ``audio_gateway`` overrides the role-derived
+    direction for the combined `a2dp-ag` and `a2dp-source-ag` roles, where the
+    peer is the AG.
     """
-    is_ag = args.role == "hfp-ag"
+    is_ag = args.role == "hfp-ag" if audio_gateway is None else audio_gateway
     wideband = args.wideband
     expected = hfp_audio_payload(args.packets * HFP_AUDIO_SAMPLES)
     state = {
@@ -1131,6 +1176,37 @@ def run_hfp(peer_device: Device, args, result: Result):
                 asyncio.create_task(peer_device.accept(rust_address))
                 dlc = await asyncio.wait_for(dlc_future, timeout=args.duration)
                 service_opened(dlc)
+            elif accept_incoming_slc:
+                await wait_for_path(args.rust_ready, args.duration)
+                server = rfcomm.Server(
+                    peer_device,
+                    l2cap_mtu=args.rfcomm_l2cap_mtu
+                    or rfcomm.RFCOMM_DEFAULT_L2CAP_MTU,
+                )
+                dlc_future = asyncio.get_running_loop().create_future()
+
+                def on_dlc(dlc) -> None:
+                    if not dlc_future.done():
+                        dlc_future.set_result(dlc)
+
+                server.listen(
+                    on_dlc,
+                    channel=HFP_SERVER_CHANNEL,
+                    max_frame_size=RFCOMM_MAX_FRAME_SIZE,
+                    initial_credits=RFCOMM_INITIAL_CREDITS,
+                )
+                deadline = time.monotonic() + args.duration
+                while (
+                    acl_connection["connection"] is None
+                    and time.monotonic() < deadline
+                ):
+                    await asyncio.sleep(0.01)
+                if acl_connection["connection"] is None:
+                    raise RuntimeError(
+                        "the Rust host did not establish the ACL link"
+                    )
+                dlc = await asyncio.wait_for(dlc_future, timeout=args.duration)
+                service_opened(dlc)
             else:
                 await wait_for_path(args.rust_ready, args.duration)
                 connection = await peer_device.connect(
@@ -1164,6 +1240,107 @@ def run_hfp(peer_device: Device, args, result: Result):
 
     task = asyncio.create_task(run())
     return state, task
+
+
+def run_a2dp_hfp(peer_device: Device, args, result: Result):
+    """Runs an A2DP sink and an HFP Hands-Free unit on one link.
+
+    The Rust host streams A2DP first, suspends the stream, and then opens the
+    HFP SLC to this peer. The A2DP sink validation and the HFP session share
+    the single ACL connection and report their fields into one result file.
+    """
+    sink_state, accept_task = serve_sink(peer_device, args, result)
+    hfp_state, hfp_task = run_hfp(
+        peer_device, args, result, accept_incoming_slc=True, audio_gateway=False
+    )
+    return sink_state, accept_task, hfp_state, hfp_task
+
+
+def run_a2dp_ag(peer_device: Device, args, result: Result):
+    """Runs an A2DP sink and an HFP Audio Gateway on one link.
+
+    The reverse of [`run_a2dp_hfp`]: our Rust side is the A2DP source and the
+    Hands-Free unit. The peer Audio Gateway waits for our SLC and then rings.
+    """
+    sink_state, accept_task = serve_sink(peer_device, args, result)
+    hfp_state, hfp_task = run_hfp(
+        peer_device, args, result, accept_incoming_slc=True, audio_gateway=True
+    )
+    return sink_state, accept_task, hfp_state, hfp_task
+
+
+def run_a2dp_source_ag(peer_device: Device, args, result: Result):
+    """Runs an A2DP source and an HFP Audio Gateway on one link.
+
+    The full reverse of [`run_a2dp_hfp`]: the peer pages the Rust side, streams
+    A2DP into its sink, then suspends the stream while our Hands-Free unit runs
+    the call through this Audio Gateway. Closing the SLC is the cue to resume
+    A2DP and send two more packets before releasing the stream.
+    """
+    hfp_state, hfp_task = run_hfp(
+        peer_device, args, result, accept_incoming_slc=True, audio_gateway=True
+    )
+    state = {
+        "streaming": False,
+        "configured": False,
+        "sdp_version": "",
+        "error": "",
+        "packets_sent": 0,
+        "events": [],
+        "done": False,
+        "valid": True,
+    }
+
+    async def run() -> None:
+        try:
+            await wait_for_path(args.rust_ready, args.duration)
+            _protocol, source, stream = await open_source_stream(
+                peer_device, args, state
+            )
+
+            pump = avdtp.MediaPacketPump(packet_series(0, 0, args.packets))
+            source.packet_pump = pump
+            await stream.start()
+            state["streaming"] = True
+            result.set("streaming", True)
+            state["events"].append("start")
+            await asyncio.wait_for(pump.completed.wait(), timeout=args.duration)
+            state["packets_sent"] = args.packets
+
+            await asyncio.sleep(0.2)
+            await stream.stop()
+            state["events"].append("suspend")
+
+            # The Rust Hands-Free unit hangs up, then closes the SLC. That is
+            # the signal to resume A2DP; SCO teardown alone is not enough.
+            deadline = time.monotonic() + args.duration
+            while not hfp_state["done"] and time.monotonic() < deadline:
+                await asyncio.sleep(0.01)
+            if not hfp_state["done"]:
+                raise RuntimeError("the HFP session did not close")
+
+            pump = avdtp.MediaPacketPump(
+                packet_series(
+                    args.packets, args.packets * NARROW_FRAME_SAMPLES, 2
+                )
+            )
+            source.packet_pump = pump
+            await stream.start()
+            state["events"].append("start")
+            await asyncio.wait_for(pump.completed.wait(), timeout=args.duration)
+            state["packets_sent"] += 2
+
+            await asyncio.sleep(0.2)
+            await stream.close()
+            state["events"].append("close")
+        except Exception as error:  # noqa: BLE001 - report the exact failure
+            state["valid"] = False
+            state["error"] = f"{type(error).__name__}: {error}"
+        finally:
+            state["done"] = True
+
+    task = asyncio.create_task(run())
+    return state, task, hfp_state, hfp_task
 
 
 def run_avrcp(peer_device: Device, args, result: Result):
@@ -1379,16 +1556,12 @@ def run_avrcp(peer_device: Device, args, result: Result):
     return state, task
 
 
-async def run_source(peer_device: Device, args, result: Result) -> dict:
-    """The peer is an A2DP source; the Rust side is a sink."""
-    state = {
-        "streaming": False,
-        "error": "",
-        "packets_sent": 0,
-        "events": [],
-        "sdp_version": "",
-    }
+async def open_source_stream(peer_device: Device, args, state: dict):
+    """Pages the Rust sink, discovers it through SDP, and configures a stream.
 
+    Shared by the plain source and the combined source + Audio Gateway role.
+    The caller owns the packet pump and the stream's start/suspend lifecycle.
+    """
     connection = await peer_device.connect(
         args.rust_address, transport=PhysicalTransport.BR_EDR
     )
@@ -1400,7 +1573,6 @@ async def run_source(peer_device: Device, args, result: Result) -> dict:
     if version is None:
         raise RuntimeError("the Rust sink advertises no A2DP service through SDP")
     state["sdp_version"] = f"{version[0]}.{version[1]}"
-    result.set("sdp_version", state["sdp_version"])
 
     protocol = await avdtp.Protocol.connect(connection, version)
     endpoints = await protocol.discover_remote_endpoints()
@@ -1420,6 +1592,21 @@ async def run_source(peer_device: Device, args, result: Result) -> dict:
     )
     stream = await protocol.create_stream(source, sink)
     state["configured"] = True
+    return protocol, source, stream
+
+
+async def run_source(peer_device: Device, args, result: Result) -> dict:
+    """The peer is an A2DP source; the Rust side is a sink."""
+    state = {
+        "streaming": False,
+        "error": "",
+        "packets_sent": 0,
+        "events": [],
+        "sdp_version": "",
+    }
+
+    _protocol, source, stream = await open_source_stream(peer_device, args, state)
+    result.set("sdp_version", state["sdp_version"])
     result.set("configured", True)
 
     if args.scenario == "source-lifecycle":
@@ -1515,6 +1702,7 @@ async def async_main(args) -> int:
 
     sink_state = None
     source_state = None
+    source_task = None
     accept_task = None
     rfcomm_state = None
     rfcomm_task = None
@@ -1528,6 +1716,18 @@ async def async_main(args) -> int:
         avrcp_state, avrcp_task = run_avrcp(peer_device, args, result)
     elif args.role in ("hfp-ag", "hfp-hf"):
         hfp_state, hfp_task = run_hfp(peer_device, args, result)
+    elif args.role == "a2dp-hf":
+        sink_state, accept_task, hfp_state, hfp_task = run_a2dp_hfp(
+            peer_device, args, result
+        )
+    elif args.role == "a2dp-ag":
+        sink_state, accept_task, hfp_state, hfp_task = run_a2dp_ag(
+            peer_device, args, result
+        )
+    elif args.role == "a2dp-source-ag":
+        source_state, source_task, hfp_state, hfp_task = run_a2dp_source_ag(
+            peer_device, args, result
+        )
     elif args.role == "sink":
         sink_state, accept_task = serve_sink(peer_device, args, result)
     elif args.scenario == "acceptor":
@@ -1616,6 +1816,126 @@ async def async_main(args) -> int:
                 result.set("error", avrcp_state["error"])
             elif not avrcp_state["done"]:
                 result.set("error", "the AVRCP session did not complete")
+        elif sink_state is not None and hfp_state is not None:
+            # Combined A2DP sink + HFP Hands-Free unit. The Rust host sends
+            # its A2DP packets first, then suspends media and runs the HFP
+            # call, so both halves must complete before the peer may exit.
+            assert accept_task is not None and hfp_task is not None
+            deadline = time.monotonic() + args.duration
+            while time.monotonic() < deadline:
+                if hfp_state["done"] and sink_state["packets"] >= args.packets:
+                    break
+                for task in (accept_task, hfp_task):
+                    if task.done() and not task.cancelled():
+                        exception = task.exception()
+                        if exception is not None:
+                            raise exception
+                if transport.source.terminated.done():
+                    break
+                await asyncio.sleep(0.01)
+
+            result.set("streaming", sink_state["streaming"])
+            result.set("rtp_packets", sink_state["packets"])
+            result.set("sbc_frames", sink_state["frames"])
+            result.set("configured_codec", sink_state["configured_codec"])
+            result.set("valid", sink_state["valid"])
+            result.set("hfp_slc", hfp_state["slc"])
+            result.set("hfp_ring", hfp_state["ring"])
+            result.set("hfp_answer", hfp_state["answer"])
+            result.set("hfp_volume", hfp_state["volume"])
+            result.set("hfp_audio", hfp_state["audio"])
+            result.set("hfp_audio_rx", hfp_state["audio_rx"])
+            result.set("hfp_audio_tx", hfp_state["audio_tx"])
+            result.set("hfp_codec", hfp_state["codec"])
+            result.set(
+                "hfp_audio_valid",
+                hfp_state["audio_valid"] and hfp_state["audio"],
+            )
+            result.set(
+                "hfp_valid",
+                hfp_state["valid"]
+                and hfp_state["slc"]
+                and hfp_state["ring"]
+                and hfp_state["answer"]
+                and hfp_state["audio"]
+                and hfp_state["done"],
+            )
+            result.set(
+                "events",
+                ",".join(sink_state["events"] + hfp_state["events"]),
+            )
+            if not sink_state["valid"]:
+                result.set("error", sink_state["error"])
+            elif sink_state["packets"] < args.packets:
+                result.set(
+                    "error",
+                    f"received {sink_state['packets']} of {args.packets} packets",
+                )
+            if hfp_state["error"]:
+                result.set("error", hfp_state["error"])
+            elif not hfp_state["done"]:
+                result.set("error", "the HFP session did not complete")
+        elif source_state is not None and hfp_state is not None:
+            # Combined A2DP source + HFP Audio Gateway. The peer streams media,
+            # suspends it for the call, then resumes and releases once our
+            # Hands-Free unit closes the SLC.
+            assert source_task is not None and hfp_task is not None
+            deadline = time.monotonic() + args.duration
+            while time.monotonic() < deadline:
+                if source_state["done"] and hfp_state["done"]:
+                    break
+                for task in (source_task, hfp_task):
+                    if task.done() and not task.cancelled():
+                        exception = task.exception()
+                        if exception is not None:
+                            raise exception
+                if transport.source.terminated.done():
+                    break
+                await asyncio.sleep(0.01)
+
+            result.set("streaming", source_state["streaming"])
+            result.set("packets_sent", source_state["packets_sent"])
+            result.set("configured", source_state["configured"])
+            result.set("configured_codec", "sbc" if source_state["configured"] else "")
+            result.set("sdp_version", source_state.get("sdp_version", ""))
+            result.set("valid", source_state["valid"])
+            result.set("hfp_slc", hfp_state["slc"])
+            result.set("hfp_ring", hfp_state["ring"])
+            result.set("hfp_answer", hfp_state["answer"])
+            result.set("hfp_volume", hfp_state["volume"])
+            result.set("hfp_audio", hfp_state["audio"])
+            result.set("hfp_audio_rx", hfp_state["audio_rx"])
+            result.set("hfp_audio_tx", hfp_state["audio_tx"])
+            result.set("hfp_codec", hfp_state["codec"])
+            result.set(
+                "hfp_audio_valid",
+                hfp_state["audio_valid"] and hfp_state["audio"],
+            )
+            result.set(
+                "hfp_valid",
+                hfp_state["valid"]
+                and hfp_state["slc"]
+                and hfp_state["ring"]
+                and hfp_state["answer"]
+                and hfp_state["audio"]
+                and hfp_state["done"],
+            )
+            result.set(
+                "events",
+                ",".join(source_state["events"] + hfp_state["events"]),
+            )
+            if not source_state["valid"]:
+                result.set("error", source_state["error"])
+            elif source_state["packets_sent"] < args.packets + 2:
+                result.set(
+                    "error",
+                    f"sent {source_state['packets_sent']} of "
+                    f"{args.packets + 2} packets",
+                )
+            if hfp_state["error"]:
+                result.set("error", hfp_state["error"])
+            elif not hfp_state["done"]:
+                result.set("error", "the HFP session did not complete")
         elif hfp_state is not None:
             assert hfp_task is not None
             deadline = time.monotonic() + args.duration
@@ -1746,6 +2066,8 @@ async def async_main(args) -> int:
             rfcomm_task.cancel()
         if hfp_task is not None and not hfp_task.done():
             hfp_task.cancel()
+        if source_task is not None and not source_task.done():
+            source_task.cancel()
         if avrcp_task is not None and not avrcp_task.done():
             avrcp_task.cancel()
 
@@ -1764,6 +2086,9 @@ def parse_args(argv):
             "rfcomm-client",
             "hfp-ag",
             "hfp-hf",
+            "a2dp-hf",
+            "a2dp-ag",
+            "a2dp-source-ag",
             "avrcp-target",
             "avrcp-controller",
         ),

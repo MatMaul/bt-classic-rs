@@ -229,6 +229,36 @@ channel through SDP. Our Hands-Free unit also publishes its own HFP record so th
 Zephyr Audio Gateway's SDP query succeeds. Wideband sessions advertise HFP 1.6,
 because older profile versions do not carry codec negotiation.
 
+### A2DP-to-HFP profile switch
+
+The combined peer roles put one A2DP role and one HFP role behind a single ACL
+link:
+
+| Role | A2DP peer | HFP peer | Rust side |
+| --- | --- | --- | --- |
+| `a2dp-hf` | sink | Hands-Free unit | A2DP source + HFP Audio Gateway |
+| `a2dp-ag` | sink | Audio Gateway | A2DP source + HFP Hands-Free unit |
+| `a2dp-source-ag` | source | Audio Gateway | A2DP sink + HFP Hands-Free unit |
+
+The first two roles share the Rust-side A2DP source harness in
+`support/a2dp_hfp.rs`. The full reverse (`a2dp-source-ag`) uses the separate
+`support/a2dp_sink_hfp.rs`: the peer pages us, discovers our Audio Sink record,
+and drives the stream, while our Hands-Free unit opens the SLC over the same
+link. A fourth combination (peer source + Hands-Free unit, Rust sink + Audio
+Gateway) is not implemented.
+
+The tests stream eight RTP packets, suspend the AVDTP stream, open the HFP
+SLC, ring/answer, run the call, hang up, resume A2DP, and then close the HFP
+SLC while media is flowing again. In the source-sided roles our Audio Gateway
+or Hands-Free unit initiates the SLC; in the full reverse the peer Audio
+Gateway rings as soon as our Hands-Free unit opens it. The peer source resumes
+A2DP only after the SLC is released, not after SCO audio ends. Bumble exchanges
+CVSD PCM in both directions for all three roles. BTstack and Zephyr assert the
+mSBC negotiation and audio link in every role but expose no host-side SCO PCM
+path here, so PCM coverage remains Bumble-only. The Zephyr full reverse runs
+over an encrypted link and uses the wider sink SBC configuration its source
+encoder requires.
+
 Known peer differences:
 
 - BTstack must be built with `ENABLE_HFP_WIDE_BAND_SPEECH`. The build script
@@ -282,8 +312,11 @@ pre-discovery HIDP data because the report-ID declaration is not known yet.
 ## Bumble
 
 `bumble_peer.py` is a pure-Python A2DP source/sink, RFCOMM peer, HFP Audio
-Gateway/Hands-Free unit, and AVRCP target/controller. It does not provide HSP or
-BIP: Bumble has no implementation of either profile. Install it with:
+Gateway/Hands-Free unit, AVRCP target/controller, and combined A2DP sink plus
+HFP Hands-Free (`--role a2dp-hf`) or Audio Gateway (`--role a2dp-ag`), or A2DP
+source plus Audio Gateway (`--role a2dp-source-ag`). It
+does not provide HSP or BIP: Bumble has no implementation of either profile.
+Install it with:
 
 ```sh
 testing/bt-classic-interop-tests/scripts/install-interop-bumble.sh
@@ -300,7 +333,9 @@ BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/bumble_peer.py" \
 ## BTstack
 
 `btstack_peer.c` is a classic-only A2DP source/sink, RFCOMM server/client, HSP
-Audio Gateway/Headset, HFP Audio Gateway/Hands-Free unit, and raw L2CAP ERTM
+Audio Gateway/Headset, HFP Audio Gateway/Hands-Free unit, combined A2DP sink
+plus HFP Hands-Free (`--role a2dp-hf`) or Audio Gateway (`--role a2dp-ag`),
+A2DP source plus Audio Gateway (`--role a2dp-source-ag`), and raw L2CAP ERTM
 server built on BlueKitchen BTstack.
 `btstack_peer.py` runs it behind a PTY and bridges its H4 transport to a Bumble
 virtual BR/EDR controller.
@@ -377,7 +412,10 @@ restore the older two-SEID body.
 
 `zephyr_peer.py` runs Zephyr's BR/EDR host on the `native_sim/native/64` board
 as a normal Linux process. The peer application uses Zephyr's built-in A2DP,
-RFCOMM, HFP, AVRCP, and BIP implementations. It connects to the harness over an
+RFCOMM, HFP, AVRCP, and BIP implementations. It also exposes combined A2DP
+sink plus HFP Hands-Free (`a2dp-hf`) or Audio Gateway (`a2dp-ag`), and A2DP
+source plus Audio Gateway (`a2dp-source-ag`) roles.
+It connects to the harness over an
 HCI H4 Unix socket, so no root, kernel module, `/dev/vhci`, emulator, or hardware
 is required. Bumble still supplies both virtual controllers: one is served to the
 Rust stack and the other to Zephyr over `--bt-dev=<socket>`.

@@ -68,6 +68,18 @@
 //! directions on top of the same RFCOMM, SDP, and virtual SCO stacks. Each test
 //! exercises SLC establishment, an incoming call, answer, volume reports, and
 //! PCM in both directions.
+//!
+//! ## A2DP-to-HFP profile switch
+//!
+//! `our_audio_gateway_switches_from_a2dp_to_hfp` drives the combined `a2dp-hf`
+//! peer: our source streams A2DP, suspends the stream, opens the HFP SLC as the
+//! Audio Gateway, exchanges PCM in both directions, then resumes A2DP and closes
+//! the HFP session on the same ACL link. `our_hands_free_switches_from_a2dp_to_hfp`
+//! uses the `a2dp-ag` peer: our side is the Hands-Free unit and the peer Audio
+//! Gateway rings after our SLC. `our_sink_switches_from_a2dp_to_hfp` is the full
+//! reverse (`a2dp-source-ag`): the peer is the A2DP source and Audio Gateway, so
+//! it pages us, streams into our sink, and resumes after our Hands-Free unit
+//! closes the SLC. All three directions exchange the deterministic PCM sequence.
 
 #![cfg(unix)]
 
@@ -203,6 +215,40 @@ fn our_audio_gateway_negotiates_msbc_with_a_bumble_hands_free() {
         support::hfp::HfpCapabilities::CONTROL_ONLY,
     )
     .expect("HFP mSBC Audio Gateway interop with Bumble");
+}
+
+#[test]
+#[ignore = "requires Python and a pinned Bumble install; see testing/bt-classic-interop-tests/scripts/install-interop-bumble.sh"]
+fn our_audio_gateway_switches_from_a2dp_to_hfp() {
+    support::a2dp_hfp::audio_gateway_switches_from_a2dp_to_hfp(
+        support::hfp::HfpCodec::Cvsd,
+        support::hfp::HfpCapabilities::FULL,
+        false,
+    )
+    .expect("A2DP-to-HFP profile switch against Bumble");
+}
+
+#[test]
+#[ignore = "requires Python and a pinned Bumble install; see testing/bt-classic-interop-tests/scripts/install-interop-bumble.sh"]
+fn our_hands_free_switches_from_a2dp_to_hfp_with_a_bumble_audio_gateway() {
+    support::a2dp_hfp::hands_free_switches_from_a2dp_to_hfp(
+        support::hfp::HfpCodec::Cvsd,
+        support::hfp::HfpCapabilities::FULL,
+        false,
+    )
+    .expect("A2DP-to-HFP reverse profile switch against Bumble");
+}
+
+#[test]
+#[ignore = "requires Python and a pinned Bumble install; see testing/bt-classic-interop-tests/scripts/install-interop-bumble.sh"]
+fn our_sink_switches_from_a2dp_to_hfp_with_a_bumble_audio_gateway() {
+    support::a2dp_sink_hfp::sink_hands_free_switches_from_a2dp_to_hfp(
+        support::hfp::HfpCodec::Cvsd,
+        support::hfp::HfpCapabilities::FULL,
+        false,
+        support::a2dp::narrow_sink_config(),
+    )
+    .expect("full-reverse A2DP-to-HFP switch against Bumble");
 }
 
 // ---------------------------------------------------------------------------

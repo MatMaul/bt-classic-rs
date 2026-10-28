@@ -287,9 +287,13 @@ Implemented:
   backpressure. The separate `examples-embassy` crate covers one `audio_source`
   application that serves A2DP/AVRCP and an HFP/HSP Audio Gateway, selecting the
   profile from the CLI or from what the peer engages.
-- **Testing** — fake HCI controller, two-stack simulation, an independent
-  golden-vector corpus, and live A2DP, RFCOMM, HFP, AVRCP, HID, and AVRCP
-  cover-art interoperability against Bumble, BTstack, and Zephyr. HSP and HID
+- **Testing** — fake HCI controller, two-stack simulation (including an
+  A2DP-to-HFP profile switch in both directions on one ACL link), an
+  independent golden-vector corpus, and live A2DP, RFCOMM, HFP, AVRCP, HID, and
+  AVRCP cover-art interoperability against Bumble, BTstack, and Zephyr. The live
+  profile switch also covers the full reverse, where the peer is the A2DP source
+  and Audio Gateway and our side is the sink and Hands-Free unit. HSP and
+  HID
   run against BTstack, the only peers with native implementations; HSP also
   exchanges PCM over the raw SCO HCI path. AVRCP cover art runs against Zephyr
   and BTstack; AVRCP browsing is covered live against BTstack over ERTM.
@@ -324,6 +328,7 @@ cargo test -p bt-classic-tests --test stack_hid
 cargo test -p bt-classic-tests --test stack_sco
 cargo test -p bt-classic-tests --test golden_rfcomm --test stack_rfcomm
 cargo test -p bt-classic-tests --test stack_hsp
+cargo test -p bt-classic-tests --test stack_profile_switch
 cargo test -p bt-classic-tests --test golden_avdtp --test stack_avdtp --test golden_sbc
 cargo test -p bt-classic-tests --test golden_a2dp --test stack_a2dp
 cargo test -p bt-classic-embassy

@@ -2,7 +2,9 @@
  * BTstack peer for the bt-classic-rs A2DP interoperability tests.
  *
  * This program is a thin, test-only A2DP source/sink, RFCOMM peer, and HSP/HFP
- * Audio Gateway/Headset built on BlueKitchen BTstack. It is not a product
+ * Audio Gateway/Headset built on BlueKitchen BTstack. It also combines an A2DP
+ * sink with an HFP Hands-Free unit (`a2dp-hf`) or Audio Gateway (`a2dp-ag`) for
+ * the profile-switch tests. It is not a product
  * example: it exists to put an independent C implementation of BR/EDR, L2CAP,
  * SDP, AVDTP, RTP, SBC, RFCOMM, and HFP on the other side of the HCI transport
  * from `bt-classic-core`.
@@ -58,6 +60,9 @@ typedef enum {
     PEER_ROLE_HSP_HS,
     PEER_ROLE_HFP_AG,
     PEER_ROLE_HFP_HF,
+    PEER_ROLE_A2DP_HF,
+    PEER_ROLE_A2DP_AG,
+    PEER_ROLE_A2DP_SOURCE_AG,
     PEER_ROLE_AVRCP_TARGET,
     PEER_ROLE_AVRCP_CONTROLLER,
     PEER_ROLE_HID_DEVICE,
@@ -175,6 +180,11 @@ static uint8_t sbc_queued_frames;
 static uint16_t source_max_payload = 672;
 static bool sbc_ready_to_send;
 static int source_phase;
+/* The full-reverse switch: an A2DP source and an HFP Audio Gateway on one
+ * link. `profile_phase` tracks the source through the call: 0 sending, 1
+ * suspended, 2 waiting for the HFP SLC to close, 3 resumed, 4 released. */
+static bool profile_switch;
+static uint8_t profile_phase;
 
 /* ------------------------------------------------------------------------- */
 /* Raw L2CAP ERTM peer                                                       */
@@ -425,6 +435,9 @@ static void write_result(void) {
             role == PEER_ROLE_HSP_HS ? "hsp-hs" :
             role == PEER_ROLE_HFP_AG ? "hfp-ag" :
             role == PEER_ROLE_HFP_HF ? "hfp-hf" :
+            role == PEER_ROLE_A2DP_HF ? "a2dp-hf" :
+            role == PEER_ROLE_A2DP_AG ? "a2dp-ag" :
+            role == PEER_ROLE_A2DP_SOURCE_AG ? "a2dp-source-ag" :
             role == PEER_ROLE_AVRCP_TARGET ? "avrcp-target" :
             role == PEER_ROLE_AVRCP_CONTROLLER ? "avrcp-controller" :
             role == PEER_ROLE_HID_DEVICE ? "hid-device" : "hid-host");
@@ -455,7 +468,8 @@ static void write_result(void) {
         fprintf(output, "%s%s", i == 0 ? "" : ",", events[i]);
     }
     fprintf(output, "\n");
-    if (role == PEER_ROLE_SINK) {
+    if (role == PEER_ROLE_SINK || role == PEER_ROLE_A2DP_HF ||
+        role == PEER_ROLE_A2DP_AG) {
         fprintf(output, "rtp_packets=%" PRIu32 "\n", rtp_packets);
         fprintf(output, "sbc_frames=%" PRIu32 "\n", sbc_frames);
         fprintf(output, "decoded_samples=%" PRIu32 "\n", decoded_samples);
@@ -474,6 +488,9 @@ static void write_result(void) {
         fprintf(output, "reconfigured=%s\n", reconfigured ? "true" : "false");
         fprintf(output, "reconfigure_sampling_frequency=%" PRIu32 "\n",
                 reconfigure_sampling_frequency);
+    } else if (role == PEER_ROLE_A2DP_SOURCE_AG) {
+        fprintf(output, "packets_sent=%" PRIu32 "\n", packets_sent);
+        fprintf(output, "valid=%s\n", valid ? "true" : "false");
     } else if (role == PEER_ROLE_RFCOMM_SERVER || role == PEER_ROLE_RFCOMM_CLIENT) {
         fprintf(output, "rfcomm_open=%s\n", rfcomm_open ? "true" : "false");
         fprintf(output, "rfcomm_bytes_received=%" PRIu32 "\n", rfcomm_bytes_received);
@@ -592,6 +609,21 @@ static void write_result(void) {
         fprintf(output, "bytes_received=%" PRIu32 "\n", ertm_bytes_received);
         fprintf(output, "valid=%s\n", valid ? "true" : "false");
     }
+    if (role == PEER_ROLE_A2DP_HF || role == PEER_ROLE_A2DP_AG ||
+        role == PEER_ROLE_A2DP_SOURCE_AG) {
+        fprintf(output, "hfp_slc=%s\n", hfp_slc ? "true" : "false");
+        fprintf(output, "hfp_ring=%s\n", hfp_ring ? "true" : "false");
+        fprintf(output, "hfp_answer=%s\n", hfp_answer ? "true" : "false");
+        fprintf(output, "hfp_volume=%s\n", hfp_volume ? "true" : "false");
+        fprintf(output, "hfp_audio=%s\n", hfp_audio ? "true" : "false");
+        fprintf(output, "hfp_audio_rx=0\n");
+        fprintf(output, "hfp_audio_tx=0\n");
+        fprintf(output, "hfp_audio_valid=%s\n", hfp_audio ? "true" : "false");
+        fprintf(output, "hfp_codec=%s\n", hfp_codec_msbc ? "msbc" : "cvsd");
+        fprintf(output, "hfp_valid=%s\n",
+                (valid && hfp_slc && hfp_ring && hfp_answer && hfp_audio)
+                    ? "true" : "false");
+    }
     if (error_message[0]) {
         fprintf(output, "error=%s\n", error_message);
     }
@@ -638,6 +670,31 @@ static void deadline_handler(btstack_timer_source_t * timer) {
     if (role == PEER_ROLE_HSP_AG || role == PEER_ROLE_HSP_HS) {
         if (!hsp_slc || !hsp_audio) {
             set_error("the HSP session did not complete");
+        }
+        finish(0);
+        return;
+    }
+    if (role == PEER_ROLE_A2DP_SOURCE_AG) {
+        if (packets_sent < target_packets + 2) {
+            snprintf(error_message, sizeof(error_message),
+                     "source sent %" PRIu32 " of %" PRIu32 " packets",
+                     packets_sent, target_packets + 2);
+        }
+        if (!hfp_slc || !hfp_ring || !hfp_answer || !hfp_audio) {
+            set_error("the HFP session did not complete");
+        }
+        finish(0);
+        return;
+    }
+    if (role == PEER_ROLE_A2DP_HF || role == PEER_ROLE_A2DP_AG) {
+        if (rtp_packets < target_packets) {
+            snprintf(error_message, sizeof(error_message),
+                     "sink received %" PRIu32 " of %" PRIu32 " packets",
+                     rtp_packets, target_packets);
+            valid = false;
+        }
+        if (!hfp_slc || !hfp_ring || !hfp_answer || !hfp_audio) {
+            set_error("the HFP session did not complete");
         }
         finish(0);
         return;
@@ -798,7 +855,8 @@ static void sink_media_handler(uint8_t seid, uint8_t * packet, uint16_t size) {
                                       (uint16_t) (size - 13));
     }
 
-    if ((scenario == PEER_SCENARIO_STREAM ||
+    if ((role == PEER_ROLE_SINK) &&
+        (scenario == PEER_SCENARIO_STREAM ||
          scenario == PEER_SCENARIO_MULTI_ENDPOINT) &&
         rtp_packets >= target_packets) {
         schedule_finish(300);
@@ -919,9 +977,7 @@ static void sink_packet_handler(uint8_t packet_type, uint16_t channel,
     }
 }
 
-static void sink_setup(void) {
-    l2cap_init();
-    sdp_init();
+static void sink_protocol_setup(void) {
     a2dp_sink_init();
 
     a2dp_sink_register_packet_handler(&sink_packet_handler);
@@ -955,13 +1011,19 @@ static void sink_setup(void) {
                                 AVDTP_SINK_FEATURE_MASK_HEADPHONE, NULL, NULL);
     sdp_register_service(sdp_service_buffer);
 
-    gap_set_local_name("bt-classic BTstack sink");
-    gap_set_class_of_device(0x240404);
-    gap_connectable_control(1);
-
     sbc_decoder = btstack_sbc_decoder_bluedroid_init_instance(&sbc_decoder_context);
     sbc_decoder->configure(&sbc_decoder_context, SBC_MODE_STANDARD,
                            &sink_pcm_handler, NULL);
+}
+
+static void sink_setup(void) {
+    l2cap_init();
+    sdp_init();
+    sink_protocol_setup();
+
+    gap_set_local_name("bt-classic BTstack sink");
+    gap_set_class_of_device(0x240404);
+    gap_connectable_control(1);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1008,7 +1070,18 @@ static void send_media_packet(void) {
     sbc_queued_frames = 0;
     sbc_ready_to_send = 0;
 
-    if (scenario == PEER_SCENARIO_SOURCE_LIFECYCLE) {
+    if (profile_switch) {
+        if (profile_phase == 0 && packets_sent >= target_packets) {
+            profile_phase = 1;
+            btstack_run_loop_remove_timer(&audio_timer);
+            a2dp_source_pause_stream(a2dp_cid, local_seid);
+        } else if (profile_phase == 3 && packets_sent >= target_packets + 2) {
+            profile_phase = 4;
+            btstack_run_loop_remove_timer(&audio_timer);
+            a2dp_source_disconnect(a2dp_cid);
+            schedule_finish(500);
+        }
+    } else if (scenario == PEER_SCENARIO_SOURCE_LIFECYCLE) {
         if (source_phase == 0 && packets_sent >= target_packets / 2) {
             source_phase = 1;
             btstack_run_loop_remove_timer(&audio_timer);
@@ -1278,6 +1351,11 @@ static void source_packet_handler(uint8_t packet_type, uint16_t channel,
             streaming = false;
             add_event("suspend");
             btstack_run_loop_remove_timer(&audio_timer);
+            if (profile_switch && profile_phase == 1) {
+                /* The Hands-Free unit is about to open the SLC. Wait for it to
+                 * close before resuming; do not use the lifecycle timer. */
+                profile_phase = 2;
+            }
             if (scenario == PEER_SCENARIO_SOURCE_LIFECYCLE && source_phase == 1) {
                 btstack_run_loop_remove_timer(&lifecycle_timer);
                 btstack_run_loop_set_timer_handler(&lifecycle_timer, &resume_timer_handler);
@@ -1304,7 +1382,8 @@ static void source_packet_handler(uint8_t packet_type, uint16_t channel,
             streaming = false;
             add_event("close");
             btstack_run_loop_remove_timer(&audio_timer);
-            if (source_phase >= 2) {
+            if ((profile_switch && profile_phase >= 4) ||
+                (!profile_switch && source_phase >= 2)) {
                 schedule_finish(300);
             }
             break;
@@ -1313,7 +1392,9 @@ static void source_packet_handler(uint8_t packet_type, uint16_t channel,
             streaming = false;
             add_event("signaling-close");
             btstack_run_loop_remove_timer(&audio_timer);
-            if (source_phase >= 2 || scenario == PEER_SCENARIO_ACCEPTOR) {
+            if ((profile_switch && profile_phase >= 4) ||
+                (!profile_switch && source_phase >= 2) ||
+                scenario == PEER_SCENARIO_ACCEPTOR) {
                 schedule_finish(300);
             }
             break;
@@ -1323,9 +1404,9 @@ static void source_packet_handler(uint8_t packet_type, uint16_t channel,
     }
 }
 
-static void source_setup(void) {
-    l2cap_init();
-    sdp_init();
+static void hfp_protocol_setup(void);
+
+static void source_protocol_setup(void) {
     a2dp_source_init();
 
     a2dp_source_register_packet_handler(&source_packet_handler);
@@ -1358,9 +1439,31 @@ static void source_setup(void) {
                                   sdp_create_service_record_handle(),
                                   AVDTP_SOURCE_FEATURE_MASK_PLAYER, NULL, NULL);
     sdp_register_service(sdp_service_buffer);
+}
+
+static void source_setup(void) {
+    l2cap_init();
+    sdp_init();
+    source_protocol_setup();
 
     gap_set_local_name("bt-classic BTstack source");
     gap_set_class_of_device(0x200408);
+    gap_connectable_control(1);
+}
+
+/* The full-reverse profile-switch peer: an A2DP source and an HFP Audio
+ * Gateway behind one ACL link. Our Rust side is the A2DP sink and Hands-Free
+ * unit, so this peer pages it, drives the stream, and suspends while the call
+ * runs. */
+static void a2dp_source_ag_setup(void) {
+    l2cap_init();
+    sdp_init();
+    rfcomm_init();
+    source_protocol_setup();
+    hfp_protocol_setup();
+
+    gap_set_local_name("bt-classic BTstack A2DP source/AG peer");
+    gap_set_class_of_device(0x240404);
     gap_connectable_control(1);
 }
 
@@ -1876,7 +1979,8 @@ static void hfp_packet_handler(uint8_t packet_type, uint16_t channel,
             hfp_acl_handle =
                 hfp_subevent_service_level_connection_established_get_acl_handle(packet);
             add_event("slc");
-            if (role == PEER_ROLE_HFP_AG) {
+            if (role == PEER_ROLE_HFP_AG || role == PEER_ROLE_A2DP_AG ||
+                role == PEER_ROLE_A2DP_SOURCE_AG) {
                 /* Simulate an incoming call from the Audio Gateway. */
                 hfp_ring = true;
                 add_event("ring");
@@ -1891,7 +1995,7 @@ static void hfp_packet_handler(uint8_t packet_type, uint16_t channel,
         case HFP_SUBEVENT_RING:
             hfp_ring = true;
             add_event("ring");
-            if (role == PEER_ROLE_HFP_HF) {
+            if (role == PEER_ROLE_HFP_HF || role == PEER_ROLE_A2DP_HF) {
                 hfp_answer = true;
                 add_event("answer");
                 hfp_hf_answer_incoming_call(
@@ -1936,7 +2040,14 @@ static void hfp_packet_handler(uint8_t packet_type, uint16_t channel,
 
         case HFP_SUBEVENT_SERVICE_LEVEL_CONNECTION_RELEASED:
             add_event("close");
-            schedule_finish(500);
+            if (profile_switch && profile_phase == 2) {
+                /* Our Hands-Free unit hung up and closed the SLC. Resume A2DP;
+                 * the source state machine releases the stream afterwards. */
+                profile_phase = 3;
+                a2dp_source_start_stream(a2dp_cid, local_seid);
+            } else {
+                schedule_finish(500);
+            }
             break;
 
         default:
@@ -1944,11 +2055,7 @@ static void hfp_packet_handler(uint8_t packet_type, uint16_t channel,
     }
 }
 
-static void hfp_setup(void) {
-    l2cap_init();
-    sdp_init();
-    rfcomm_init();
-
+static void hfp_protocol_setup(void) {
     const uint8_t * codecs = wideband_speech ? hfp_codecs_wideband : hfp_codecs_cvsd;
     const uint8_t codecs_nr = wideband_speech ?
         (uint8_t) (sizeof(hfp_codecs_wideband) / sizeof(hfp_codecs_wideband[0])) :
@@ -1961,7 +2068,8 @@ static void hfp_setup(void) {
     }
 
     memset(hfp_sdp_buffer, 0, sizeof(hfp_sdp_buffer));
-    if (role == PEER_ROLE_HFP_AG) {
+    if (role == PEER_ROLE_HFP_AG || role == PEER_ROLE_A2DP_AG ||
+        role == PEER_ROLE_A2DP_SOURCE_AG) {
         hfp_ag_create_sdp_record_with_codecs(
             hfp_sdp_buffer, sdp_create_service_record_handle(),
             HFP_SERVER_CHANNEL, "bt-classic HFP AG", 1,
@@ -1977,7 +2085,8 @@ static void hfp_setup(void) {
         finish(1);
     }
 
-    if (role == PEER_ROLE_HFP_AG) {
+    if (role == PEER_ROLE_HFP_AG || role == PEER_ROLE_A2DP_AG ||
+        role == PEER_ROLE_A2DP_SOURCE_AG) {
         hfp_ag_init(HFP_SERVER_CHANNEL);
         hfp_ag_init_supported_features(ag_features);
         hfp_ag_init_codecs(codecs_nr, codecs);
@@ -1996,9 +2105,44 @@ static void hfp_setup(void) {
         hfp_hf_set_default_microphone_gain(12);
         hfp_hf_register_packet_handler(&hfp_packet_handler);
     }
+}
+
+static void hfp_setup(void) {
+    l2cap_init();
+    sdp_init();
+    rfcomm_init();
+    hfp_protocol_setup();
 
     gap_set_local_name("bt-classic BTstack HFP peer");
     gap_set_class_of_device(0x200404);
+    gap_connectable_control(1);
+}
+
+/* The headset-like peer for the A2DP-to-HFP profile switch: an A2DP sink and
+ * an HFP Hands-Free unit behind one ACL link. The Rust host streams A2DP,
+ * suspends it, and then opens the HFP SLC itself, so neither protocol pages the
+ * other here. */
+static void a2dp_hf_setup(void) {
+    l2cap_init();
+    sdp_init();
+    rfcomm_init();
+    sink_protocol_setup();
+    hfp_protocol_setup();
+
+    gap_set_local_name("bt-classic BTstack A2DP/HF peer");
+    gap_set_class_of_device(0x240404);
+    gap_connectable_control(1);
+}
+
+static void a2dp_ag_setup(void) {
+    l2cap_init();
+    sdp_init();
+    rfcomm_init();
+    sink_protocol_setup();
+    hfp_protocol_setup();
+
+    gap_set_local_name("bt-classic BTstack A2DP/AG peer");
+    gap_set_class_of_device(0x240404);
     gap_connectable_control(1);
 }
 
@@ -2821,7 +2965,8 @@ static void hci_packet_handler(uint8_t packet_type, uint16_t channel,
                 }
             }
             service_started();
-            if (role == PEER_ROLE_SOURCE || role == PEER_ROLE_RFCOMM_CLIENT ||
+            if (role == PEER_ROLE_SOURCE || role == PEER_ROLE_A2DP_SOURCE_AG ||
+                role == PEER_ROLE_RFCOMM_CLIENT ||
                 role == PEER_ROLE_HSP_HS || role == PEER_ROLE_HFP_HF ||
                 role == PEER_ROLE_HID_HOST || role == PEER_ROLE_HID_DEVICE) {
                 if (start_path) {
@@ -2899,7 +3044,7 @@ static void usage(const char * program) {
     fprintf(stderr,
             "usage: %s --uart PATH "
             "--role sink|source|ertm|rfcomm-server|rfcomm-client|hsp-ag|hsp-hs|hfp-ag|hfp-hf|"
-            "avrcp-target|avrcp-controller|hid-device|hid-host "
+            "a2dp-hf|a2dp-ag|a2dp-source-ag|avrcp-target|avrcp-controller|hid-device|hid-host "
             "--rust-address ADDR "
             "--result PATH [--ready PATH] [--start PATH] [--scenario NAME] "
             "[--encrypt] [--wideband] [--packets N] [--duration SECONDS] "
@@ -2942,6 +3087,18 @@ static int parse_role(const char * value) {
     }
     if (strcmp(value, "hfp-hf") == 0) {
         role = PEER_ROLE_HFP_HF;
+        return 1;
+    }
+    if (strcmp(value, "a2dp-hf") == 0) {
+        role = PEER_ROLE_A2DP_HF;
+        return 1;
+    }
+    if (strcmp(value, "a2dp-ag") == 0) {
+        role = PEER_ROLE_A2DP_AG;
+        return 1;
+    }
+    if (strcmp(value, "a2dp-source-ag") == 0) {
+        role = PEER_ROLE_A2DP_SOURCE_AG;
         return 1;
     }
     if (strcmp(value, "avrcp-target") == 0) {
@@ -3160,6 +3317,13 @@ int main(int argc, char ** argv) {
         hsp_setup();
     } else if (role == PEER_ROLE_HFP_AG || role == PEER_ROLE_HFP_HF) {
         hfp_setup();
+    } else if (role == PEER_ROLE_A2DP_HF) {
+        a2dp_hf_setup();
+    } else if (role == PEER_ROLE_A2DP_AG) {
+        a2dp_ag_setup();
+    } else if (role == PEER_ROLE_A2DP_SOURCE_AG) {
+        profile_switch = true;
+        a2dp_source_ag_setup();
     } else if (role == PEER_ROLE_AVRCP_TARGET || role == PEER_ROLE_AVRCP_CONTROLLER) {
         avrcp_setup();
     } else if (role == PEER_ROLE_HID_DEVICE) {

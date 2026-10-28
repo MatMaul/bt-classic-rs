@@ -160,7 +160,7 @@ async def async_main(args) -> int:
         return 1
 
     defer_launch = (
-        args.role in ("source", "rfcomm-client", "hfp-hf")
+        args.role in ("source", "a2dp-source-ag", "rfcomm-client", "hfp-hf")
         and args.scenario not in _IMMEDIATE_SCENARIOS
     )
 
@@ -349,6 +349,9 @@ def parse_args(argv):
             "rfcomm-client",
             "hfp-ag",
             "hfp-hf",
+            "a2dp-hf",
+            "a2dp-ag",
+            "a2dp-source-ag",
             "avrcp-target",
             "avrcp-controller",
         ),

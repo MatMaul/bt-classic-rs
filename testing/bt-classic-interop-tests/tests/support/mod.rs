@@ -1,6 +1,10 @@
 #[cfg(unix)]
 pub mod a2dp;
 #[cfg(unix)]
+pub mod a2dp_hfp;
+#[cfg(unix)]
+pub mod a2dp_sink_hfp;
+#[cfg(unix)]
 pub mod avrcp;
 pub mod h4;
 #[cfg(unix)]

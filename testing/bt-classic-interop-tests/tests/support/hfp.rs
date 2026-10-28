@@ -95,18 +95,18 @@ pub enum HfpCodec {
 }
 
 impl HfpCodec {
-    const fn audio_codec(self) -> AudioCodec {
+    pub(crate) const fn audio_codec(self) -> AudioCodec {
         match self {
             Self::Cvsd => AudioCodec::Cvsd,
             Self::Msbc => AudioCodec::Msbc,
         }
     }
 
-    const fn wideband(self) -> bool {
+    pub(crate) const fn wideband(self) -> bool {
         matches!(self, Self::Msbc)
     }
 
-    const fn result_name(self) -> &'static str {
+    pub(crate) const fn result_name(self) -> &'static str {
         match self {
             Self::Cvsd => "cvsd",
             Self::Msbc => "msbc",

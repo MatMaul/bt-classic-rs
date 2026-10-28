@@ -246,6 +246,15 @@ pub enum PeerRole {
     HfpAudioGateway,
     /// The peer is an HFP Hands-Free unit; the Rust side is an Audio Gateway.
     HfpHandsFree,
+    /// The peer is an A2DP sink and an HFP Hands-Free unit on one link; the
+    /// Rust side is an A2DP source that switches to an HFP Audio Gateway.
+    A2dpHandsFree,
+    /// The peer is an A2DP sink and an HFP Audio Gateway on one link; the Rust
+    /// side is an A2DP source that switches to a Hands-Free unit.
+    A2dpAudioGateway,
+    /// The peer is an A2DP source and an HFP Audio Gateway on one link; the
+    /// Rust side is an A2DP sink that switches to a Hands-Free unit.
+    A2dpSourceAudioGateway,
     /// The peer is an AVRCP Target; the Rust side is a Controller.
     AvrcpTarget,
     /// The peer is an AVRCP Controller; the Rust side is a Target.
@@ -268,6 +277,9 @@ impl PeerRole {
             Self::HspHeadset => "hsp-hs",
             Self::HfpAudioGateway => "hfp-ag",
             Self::HfpHandsFree => "hfp-hf",
+            Self::A2dpHandsFree => "a2dp-hf",
+            Self::A2dpAudioGateway => "a2dp-ag",
+            Self::A2dpSourceAudioGateway => "a2dp-source-ag",
             Self::AvrcpTarget => "avrcp-target",
             Self::AvrcpController => "avrcp-controller",
             Self::HidDevice => "hid-device",

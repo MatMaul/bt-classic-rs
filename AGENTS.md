@@ -139,7 +139,16 @@ Implemented:
   codecs, underrun/overrun, security gating, and teardown. Live HFP
   interoperability covers both roles against Bumble, BTstack, and Zephyr on
   CVSD and on mSBC negotiation-only sessions; Bumble also exchanges CVSD PCM
-  over the virtual SCO link.
+  over the virtual SCO link. A simulated A2DP-to-HFP profile-switch test
+  (`stack_profile_switch.rs`) streams A2DP, suspends it, opens the HFP SLC,
+  exchanges PCM both ways, and resumes A2DP on the same ACL link. It runs with
+  either our side or the peer as the Audio Gateway. Bumble, BTstack, and Zephyr
+  cover both directions live; Bumble exchanges CVSD PCM both ways, while
+  BTstack and Zephyr assert the mSBC negotiation and audio link. The live suite
+  also covers the full reverse (`a2dp-source-ag`): the peer is the A2DP source
+  and Audio Gateway, our side is an A2DP sink and Hands-Free unit, the peer
+  pages us and suspends its stream for the call, and it resumes only after the
+  SLC closes.
 - OBEX/GOEP and BIP Image Pull: the `bt-classic-obex` crate provides the OBEX
   header and packet codecs, `ObexSession` over L2CAP with SDP discovery or a
   known PSM, CONNECT/DISCONNECT/GET/PUT/ABORT/SETPATH, SRM/SRMP negotiation,
@@ -376,6 +385,10 @@ Tests:
 - `testing/bt-classic-tests/tests/stack_hfp.rs` — two-stack HFP SLC establishment,
   feature/indicator exchange, call lifecycle, dialling, CVSD and mSBC audio,
   codec fallback, underrun/overrun, security gating, and teardown.
+- `testing/bt-classic-tests/tests/stack_profile_switch.rs` — one link switches
+  from A2DP streaming to an HFP call: the A2DP source suspends the AVDTP
+  stream, the HFP side opens the SLC, PCM flows in both directions, and A2DP
+  resumes without reconnecting. The Audio Gateway can be on either stack.
 - `testing/bt-classic-tests/tests/stack_avrcp.rs` — two-stack AVRCP SDP discovery, both
   AVCTP channels, control commands, notifications, absolute volume, metadata,
   browsing, passthrough, timeouts, malformed input, AVRCP 1.6 cover-art
@@ -417,6 +430,16 @@ Live interoperability (`bt-classic-interop-tests`):
   the two peer-independent role tests used by `interop_btstack.rs`.
 - `testing/bt-classic-interop-tests/tests/support/hfp.rs` — shared live HFP harness and
   the two peer-independent role tests used by every peer suite.
+- `testing/bt-classic-interop-tests/tests/support/a2dp_hfp.rs` — shared live
+  harness for the A2DP-to-HFP profile switch. It drives the combined Bumble,
+  BTstack, and Zephyr roles through A2DP streaming, AVDTP suspend, the HFP SLC,
+  PCM where the peer supports it, and A2DP resume on the same ACL link. The
+  Audio Gateway is our side (`a2dp-hf` peer) or the peer side (`a2dp-ag`).
+- `testing/bt-classic-interop-tests/tests/support/a2dp_sink_hfp.rs` — the
+  full-reverse harness (`a2dp-source-ag` peer). The peer is the A2DP source and
+  Audio Gateway; our side listens as an A2DP sink and opens the SLC as a
+  Hands-Free unit. It takes a peer-specific `SinkConfig` because the peer
+  source's encoder constrains the negotiated SBC parameters.
 - `testing/bt-classic-interop-tests/tests/support/hid.rs` — shared live HID
   harness and the host/device role tests used by `interop_btstack.rs`.
 - `testing/bt-classic-interop-tests/tests/support/h4.rs` — H4 framing.
@@ -448,6 +471,7 @@ cargo test --workspace --all-features
 cargo test -p bt-classic-test-vectors
 cargo test -p bt-classic-tests --test golden_rfcomm --test stack_rfcomm
 cargo test -p bt-classic-tests --test stack_hsp --test stack_hfp
+cargo test -p bt-classic-tests --test stack_profile_switch
 cargo test -p bt-classic-tests --test stack_audio_gateway
 cargo test -p bt-classic-tests --test stack_avrcp
 cargo test -p bt-classic-obex
@@ -744,6 +768,23 @@ BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/zephyr_peer.py" \
   If the headset does not connect, power-cycle it or press its call button. The
   logs to expect on a successful run are `hci rx acl` records for the headset's
   SDP query and RFCOMM connection, then `SLC established`.
+- **Combined A2DP/HFP profile switch:** the A2DP source and the HFP Audio
+  Gateway share the core's single SDP client, so start the HFP SLC only after
+  A2DP discovery has finished. Suspend the AVDTP stream before the call and
+  resume it afterwards; the AVDTP signaling and media channels stay open while
+  SCO runs. The HFP engine ignores a `ScoConnected` event whose address does
+  not match the address passed to `connect`, so a harness that fakes a link
+  must use the same peer address for both profiles.
+- **Full-reverse profile switch (`a2dp-source-ag`):** the peer owns the A2DP
+  source and Audio Gateway, so it pages our sink and must suspend the stream
+  rather than release it; resume happens only after our Hands-Free unit closes
+  the HFP SLC, not when SCO audio ends. Our sink is passive: register the AVDTP
+  PSM, call `listen`, and keep page scanning and inbound connections enabled.
+  Do not page the peer or call `sink.connect`. The peer source's encoder
+  constrains the negotiated SBC parameters (Zephyr needs 8 subbands and a
+  bitpool its 229 kbps encoder can produce), so the harness takes the peer's
+  `SinkConfig` instead of the narrow default. Zephyr also requires an encrypted
+  link: answer its security prompts before signalling the Rust side ready.
 - **Disconnect on a phantom link:** a controller can keep a link alive after the
   headset is switched off (link supervision is opt-in: set
   `StackConfig::link_supervision_timeout` or call

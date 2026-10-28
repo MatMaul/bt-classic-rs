@@ -88,6 +88,16 @@
 //! and the SCO control plane. BTstack exposes no SCO payload path here, so PCM
 //! telemetry remains Bumble-only.
 //!
+//! ## A2DP-to-HFP profile switch
+//!
+//! The combined `a2dp-hf`, `a2dp-ag`, and `a2dp-source-ag` roles put one A2DP
+//! role and one HFP role behind a single ACL link. The first two directions have
+//! our side as the A2DP source; the third is the full reverse, where the peer
+//! source pages our sink, suspends while our Hands-Free unit runs the call, and
+//! resumes after the SLC closes. All three use mSBC and assert the negotiation
+//! and audio link; BTstack exposes no host-side SCO payload path here, so PCM
+//! telemetry stays with Bumble.
+//!
 //! ## Reverse-direction coverage
 //!
 //! The reverse direction uses BTstack's passive A2DP source (the acceptor
@@ -236,6 +246,40 @@ fn our_hands_free_negotiates_msbc_with_a_btstack_audio_gateway() {
 fn our_audio_gateway_negotiates_msbc_with_a_btstack_hands_free() {
     support::hfp::audio_gateway_negotiates_msbc_with_a_peer_hands_free(BTSTACK_HFP)
         .expect("HFP mSBC Audio Gateway interop with BTstack");
+}
+
+#[test]
+#[ignore = "requires a built BTstack peer; see testing/bt-classic-interop-tests/scripts/build-interop-btstack.sh"]
+fn our_audio_gateway_switches_from_a2dp_to_msbc_hfp_with_a_btstack_hands_free() {
+    support::a2dp_hfp::audio_gateway_switches_from_a2dp_to_hfp(
+        support::hfp::HfpCodec::Msbc,
+        BTSTACK_HFP,
+        false,
+    )
+    .expect("A2DP-to-mSBC HFP profile switch against BTstack");
+}
+
+#[test]
+#[ignore = "requires a built BTstack peer; see testing/bt-classic-interop-tests/scripts/build-interop-btstack.sh"]
+fn our_hands_free_switches_from_a2dp_to_msbc_hfp_with_a_btstack_audio_gateway() {
+    support::a2dp_hfp::hands_free_switches_from_a2dp_to_hfp(
+        support::hfp::HfpCodec::Msbc,
+        BTSTACK_HFP,
+        false,
+    )
+    .expect("A2DP-to-mSBC HFP reverse profile switch against BTstack");
+}
+
+#[test]
+#[ignore = "requires a built BTstack peer; see testing/bt-classic-interop-tests/scripts/build-interop-btstack.sh"]
+fn our_sink_switches_from_a2dp_to_msbc_hfp_with_a_btstack_audio_gateway() {
+    support::a2dp_sink_hfp::sink_hands_free_switches_from_a2dp_to_hfp(
+        support::hfp::HfpCodec::Msbc,
+        BTSTACK_HFP,
+        false,
+        support::a2dp::narrow_sink_config(),
+    )
+    .expect("full-reverse A2DP-to-mSBC HFP switch against BTstack");
 }
 
 // ---------------------------------------------------------------------------

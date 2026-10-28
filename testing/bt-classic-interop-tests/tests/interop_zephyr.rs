@@ -184,6 +184,15 @@ suite_tests! {
 // call, the answer, and the audio link in both directions. Zephyr's host does
 // not carry SCO payload bytes in this configuration, so these tests assert the
 // audio link's control plane; Bumble is the PCM peer.
+//
+// ## A2DP-to-HFP profile switch
+//
+// The combined `a2dp-hf`, `a2dp-ag`, and `a2dp-source-ag` roles put one A2DP
+// role and an HFP role behind one ACL link. The source-sided roles stream A2DP
+// from our stack; the full reverse has Zephyr page our sink, stream into it, and
+// suspend while our Hands-Free unit runs the mSBC call. Closing the SLC resumes
+// A2DP on the same link. Zephyr exposes no host-side SCO payload path here, so
+// PCM telemetry stays with Bumble.
 
 const ZEPHYR_HFP: support::hfp::HfpCapabilities = support::hfp::HfpCapabilities {
     audio_data: false,
@@ -216,6 +225,40 @@ fn our_hands_free_negotiates_msbc_with_a_zephyr_audio_gateway() {
 fn our_audio_gateway_negotiates_msbc_with_a_zephyr_hands_free() {
     support::hfp::audio_gateway_negotiates_msbc_with_a_peer_hands_free(ZEPHYR_HFP)
         .expect("HFP mSBC Audio Gateway interop with Zephyr");
+}
+
+#[test]
+#[ignore = "requires a built Zephyr peer; see testing/bt-classic-interop-tests/scripts/build-interop-zephyr.sh"]
+fn our_audio_gateway_switches_from_a2dp_to_msbc_hfp_with_a_zephyr_hands_free() {
+    support::a2dp_hfp::audio_gateway_switches_from_a2dp_to_hfp(
+        support::hfp::HfpCodec::Msbc,
+        ZEPHYR_HFP,
+        true,
+    )
+    .expect("A2DP-to-mSBC HFP profile switch against Zephyr");
+}
+
+#[test]
+#[ignore = "requires a built Zephyr peer; see testing/bt-classic-interop-tests/scripts/build-interop-zephyr.sh"]
+fn our_hands_free_switches_from_a2dp_to_msbc_hfp_with_a_zephyr_audio_gateway() {
+    support::a2dp_hfp::hands_free_switches_from_a2dp_to_hfp(
+        support::hfp::HfpCodec::Msbc,
+        ZEPHYR_HFP,
+        true,
+    )
+    .expect("A2DP-to-mSBC HFP reverse profile switch against Zephyr");
+}
+
+#[test]
+#[ignore = "requires a built Zephyr peer; see testing/bt-classic-interop-tests/scripts/build-interop-zephyr.sh"]
+fn our_sink_switches_from_a2dp_to_msbc_hfp_with_a_zephyr_audio_gateway() {
+    support::a2dp_sink_hfp::sink_hands_free_switches_from_a2dp_to_hfp(
+        support::hfp::HfpCodec::Msbc,
+        ZEPHYR_HFP,
+        true,
+        zephyr_sink_config(),
+    )
+    .expect("full-reverse A2DP-to-mSBC HFP switch against Zephyr");
 }
 
 // ---------------------------------------------------------------------------
