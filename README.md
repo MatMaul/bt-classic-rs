@@ -158,45 +158,89 @@ dependency on any transport crate, async runtime, or HCI library.
 - `default = []`
 - `defmt` — derive `defmt::Format` for logging-friendly value types. Secret
   material (`LinkKey`, `PinCode`) is redacted.
-- `trace` — compile in packet-level records (see [Tracing](#tracing)). Pair it
-  with `trace-log` for host output or with `defmt` for firmware.
-- `trace-log` — render trace records through the `log` crate; implies `trace`.
-- `std` — reserved for host-side test/tooling conveniences. The protocol code
-  never requires it.
+- `log` — compile in log records (see [Logging](#logging)). With `std` they
+  render through the `log` crate; with `defmt` through `defmt`; with neither
+  the macros expand to nothing.
+- `std` — host-side conveniences; also selects the `log` crate as the logging
+  backend. The protocol code never requires it.
 
 The core builds for targets without `std` and denies `unsafe_code`.
 
-## Tracing
+## Logging
 
-Packet-level diagnostics are opt-in and compile-time gated, so a release build
-without them contains no trace code at all. Enable `trace` on the crates you
-want to instrument, then pick a backend:
+Logging is opt-in and compile-time gated, so a release build without it contains
+no log code at all. Enable `log` on the crates you want to instrument, then
+pick a backend:
 
-- `trace-log` — render records through the `log` crate (hosts, tests, and the
-  embassy examples).
-- `defmt` together with `trace` — render through `defmt`; the binary must also
+- `std` — render records through the `log` crate (hosts, tests, and the embassy
+  examples).
+- `defmt` together with `log` — render through `defmt`; the binary must also
   install a global defmt logger. When both backends are enabled, `log` wins.
 
-Each record is a single bounded line with the layer, decoded fields, and packet
-contents as hex:
+With `log` enabled and neither backend selected, the macros expand to nothing,
+so the build carries no logging cost.
+
+Packet bytes are dumped once, at the HCI boundary: every command, event, ACL
+fragment, and synchronous packet is rendered there. Higher layers log
+*decisions* instead of re-rendering the same bytes: why a state machine took a
+branch, negotiations and fallbacks, deferred operations and timers, rejections
+and drops, and lifecycle transitions. Each record is a single bounded line with
+a level, the layer, and decoded fields:
 
 ```text
-l2cap tx signaling cid=0x0001 0201040001104000
-hfp at tx 0d0a4f4b0d0a
+hci rx acl handle=0x0042 first 0201040001104000
+l2cap: channel opened cid=0x0041 auto_accept=false
+hfp: codec selected codec=0x02
+avdtp: command deferred another signaling transaction is in flight
+rfcomm: frame rejected bad frame check sequence
 ```
 
-Secrets are redacted at the call sites: an HCI event carrying a link key or
-passkey, or an HCI command replying with a link key, PIN, passkey, or OOB data,
-logs `<redacted>` instead of its parameters.
+Records carry one of five levels: `ERROR` (an invariant was violated), `WARN`
+(malformed input, drop, rejection, timeout, retry, security block), `INFO`
+(link/channel/session/stream up or down, codec selected), `DEBUG` (state-machine
+decision, negotiation, deferral), and `TRACE` (byte-level detail, in practice
+the HCI packets). The backend receives the level, so a `log` or `defmt` logger
+can filter or format by severity; the bundled host loggers print the rendered
+line.
 
-The examples install a `log` logger when `BT_TRACE` is set. `BT_TRACE=all` (or
-`BT_TRACE=1`) enables every layer; any other value is a prefix filter on the
-rendered record:
+Call sites use the level macros from `bt_classic_core::log`, imported directly
+like the `log` crate's macros:
+
+```rust
+use bt_classic_core::{debug, info, warn};
+
+info!("l2cap", "channel opened", u16("cid", cid), bool("auto_accept", auto_accept));
+warn!("rfcomm", "frame rejected", text("bad frame check sequence"));
+debug!("hfp", "slc step", |line| {
+    line.bool("three_way", true);
+    line.text("after AT+CMER");
+});
+```
+
+Each level macro takes the layer and message followed by either a compact list
+of `Line` field calls (`text`, `bool`, `dec`, `u8`, `u16`, `u32`, `hex`) or a
+closure for conditional bodies. A call with no fields is just
+`info!("runner", "initializing stack")`. Secrets are redacted at the call
+sites: an HCI event carrying a link key or passkey, or an HCI command replying
+with a link key, PIN, passkey, or OOB data, logs `<redacted>` instead of its
+parameters.
+
+The examples and both test harnesses install a `log` logger when `BT_LOG` is
+set. `BT_LOG` takes a global level plus optional per-module overrides, where a
+module name matches the record's layer as a prefix:
 
 ```sh
-BT_TRACE=avdtp cargo run -p examples-embassy --example audio_source --features trace -- 0
-BT_TRACE=l2cap cargo test -p bt-classic-tests --test stack_rfcomm --features trace-log -- --nocapture
+BT_LOG=trace                                  # every record
+BT_LOG=info,l2cap=debug                       # info everywhere, debug for L2CAP
+BT_LOG=off,hci=trace,rfcomm=warn              # only those two modules
+BT_LOG=avdtp cargo run -p examples-embassy --example audio_source --features log -- 0
+BT_LOG=l2cap cargo test -p bt-classic-tests --features log -- --nocapture
 ```
+
+Levels are `error`, `warn`, `info`, `debug`, `trace`, and `off`; `all` and `1`
+mean `trace`. A bare module name enables every level for that module. HCI packet
+records are ordinary `trace!` records with the `hci` target, so they are
+selected like any other module.
 
 ## Status
 

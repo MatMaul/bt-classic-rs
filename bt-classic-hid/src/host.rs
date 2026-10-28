@@ -6,6 +6,8 @@
 //! const generics: the number of links, one report, one report descriptor, and
 //! the queued actions, events, and outgoing messages.
 
+use bt_classic_core::{debug, info, warn};
+
 use heapless::{Deque, Vec};
 
 use bt_classic_core::{
@@ -276,6 +278,13 @@ impl<
             || self.links[index].connected_emitted
             || (self.links[index].state == HidState::Connecting && self.links[index].info.is_some())
         {
+            debug!("hidp", "connect deferred", |line| {
+                line.text(if self.links[index].discovery.is_active() {
+                    "discovery already active"
+                } else {
+                    "connection already in progress"
+                });
+            });
             return Ok(());
         }
         if self.links[index].info.is_some() {
@@ -431,6 +440,11 @@ impl<
 
     /// Sends VIRTUAL_CABLE_UNPLUG on `handle`.
     pub fn virtual_cable_unplug(&mut self, now: Instant, handle: ConnHandle) -> Result<(), Error> {
+        info!(
+            "hidp",
+            "virtual cable unplug",
+            text("asking the device to disconnect")
+        );
         self.send_control(
             now,
             handle,
@@ -512,11 +526,21 @@ impl<
             self.links[index].deadline = None;
 
             if !self.links[index].pending.is_empty() {
+                warn!(
+                    "hidp",
+                    "request timeout",
+                    text("clearing the pending requests")
+                );
                 self.links[index].pending.clear();
                 self.emit(QueuedEvent::Error(Error::Timeout));
                 continue;
             }
 
+            warn!(
+                "hidp",
+                "connection timeout",
+                text("tearing down the HID channels")
+            );
             let was_connected = self.links[index].connected_emitted;
             let control = self.links[index].control;
             let interrupt = self.links[index].interrupt;
@@ -706,9 +730,18 @@ impl<
         if let Some(index) = self.link_index(handle) {
             return Ok(index);
         }
-        self.links
+        if self
+            .links
             .push(HostLink::new(handle, &self.config))
-            .map_err(|_| Error::NoResources)?;
+            .is_err()
+        {
+            warn!(
+                "hidp",
+                "device slot unavailable",
+                text("tracked-device table full")
+            );
+            return Err(Error::NoResources);
+        }
         Ok(self.links.len() - 1)
     }
 
@@ -787,6 +820,11 @@ impl<
         }
         let index = self.link_index_or_insert(handle)?;
         if !self.security_satisfied(index) {
+            warn!(
+                "hidp",
+                "channel rejected",
+                text("security requirements not met")
+            );
             self.require_security(index);
             return self.push_action(QueuedAction::L2capReject {
                 cid,
@@ -849,6 +887,18 @@ impl<
             self.links[index].interrupt = Some(cid);
         }
         self.links[index].mtu = mtu;
+        info!(
+            "hidp",
+            if psm == CONTROL_CHANNEL_PSM {
+                "control channel up"
+            } else {
+                "interrupt channel up"
+            },
+            |line| {
+                line.u16("cid", cid.raw());
+                line.u16("mtu", mtu);
+            }
+        );
         if matches!(
             self.links[index].state,
             HidState::Idle | HidState::WaitingForLink
@@ -895,6 +945,12 @@ impl<
             return Ok(());
         };
         let handle = self.links[index].handle;
+        info!(
+            "hidp",
+            "channel down",
+            u16("cid", cid.raw()),
+            u8("reason", reason.raw())
+        );
         let was_connected = self.links[index].connected_emitted;
         let other = if self.links[index].control == Some(cid) {
             self.links[index].control = None;
@@ -924,6 +980,11 @@ impl<
             .discovery
             .start_with(handle, HID_SERVICE_UUID)
             .map_err(Error::from)?;
+        debug!(
+            "hidp",
+            "SDP discovery started",
+            text("searching for the HID service")
+        );
         self.links[index].state = HidState::Discovering;
         self.links[index].set_deadline(self.now, self.config.connect_timeout);
         self.drain_sdp(index)
@@ -936,6 +997,12 @@ impl<
         };
         self.links[index].state = HidState::Connecting;
         self.links[index].set_deadline(self.now, self.config.connect_timeout);
+        debug!(
+            "hidp",
+            "record selected",
+            u16("control_psm", info.control_psm),
+            u16("interrupt_psm", info.interrupt_psm)
+        );
 
         // A reconnect-initiate device may have opened one or both channels
         // before discovery completed. Open only the missing ones.
@@ -974,6 +1041,13 @@ impl<
 
         let desired = self.links[index].desired_protocol.or(self.config.protocol);
         if let Some(protocol) = desired {
+            debug!("hidp", "protocol selected", |line| {
+                line.text(if protocol == Protocol::Boot {
+                    "boot"
+                } else {
+                    "report"
+                });
+            });
             self.queue_set_protocol(index, protocol)?;
         } else {
             self.queue_get_protocol(index)?;
@@ -1001,7 +1075,29 @@ impl<
                 }
                 self.links[index].report_ids =
                     self.config.report_ids.unwrap_or(info.uses_report_ids);
+                debug!("hidp", "report id framing", |line| {
+                    line.bool("report_ids", self.links[index].report_ids);
+                    line.text(if self.config.report_ids.is_some() {
+                        "configuration override"
+                    } else if info.uses_report_ids {
+                        "descriptor declares report IDs"
+                    } else {
+                        "descriptor does not declare report IDs"
+                    });
+                });
+            } else {
+                warn!(
+                    "hidp",
+                    "service record rejected",
+                    text("missing a HID channel PSM")
+                );
             }
+        } else {
+            warn!(
+                "hidp",
+                "service record rejected",
+                text("not a usable HID service record")
+            );
         }
         self.links[index].discovery.on_record(
             parsed
@@ -1026,6 +1122,11 @@ impl<
                 self.begin_connect(index)
             }
             Err(error) => {
+                warn!(
+                    "hidp",
+                    "SDP discovery failed",
+                    text("no usable HID service record")
+                );
                 self.links[index].state = HidState::Idle;
                 self.links[index].deadline = None;
                 self.emit(QueuedEvent::Error(error));
@@ -1057,15 +1158,16 @@ impl<
         else {
             return Ok(());
         };
-        bt_classic_core::trace_record!("hidp rx", "packet", |line| {
-            line.u16("cid", cid.raw());
-            line.hex(packet);
-        });
         // HIDP does not signal report IDs on the wire. A device may send an
         // input report as soon as its channels open, before SDP discovery has
         // told us whether the descriptor declares report IDs. Dropping those
         // reports is preferable to handing the application misparsed bytes.
         if self.links[index].info.is_none() {
+            debug!(
+                "hidp",
+                "report dropped",
+                text("before SDP discovery completes")
+            );
             return Ok(());
         }
         let kind = self.links[index].channel(cid).ok_or(Error::NotFound)?;
@@ -1074,6 +1176,7 @@ impl<
             Ok(message) => message,
             Err(error) => {
                 self.protocol_errors = self.protocol_errors.saturating_add(1);
+                warn!("hidp", "message dropped", text("malformed HIDP message"));
                 self.emit(QueuedEvent::Error(error));
                 return Ok(());
             }
@@ -1148,6 +1251,12 @@ impl<
                     _ => {}
                 }
             }
+        } else {
+            warn!(
+                "hidp",
+                "request rejected by device",
+                u8("status", status.as_raw())
+            );
         }
         Ok(())
     }
@@ -1349,6 +1458,11 @@ impl<
         if self.links[index].awaiting_security {
             return;
         }
+        warn!(
+            "hidp",
+            "security required",
+            text("waiting for authenticated and encrypted link")
+        );
         self.links[index].awaiting_security = true;
         if let Some(requirements) = self.config.security {
             self.emit(QueuedEvent::SecurityRequired {
@@ -1367,6 +1481,7 @@ impl<
     fn emit(&mut self, event: QueuedEvent<REPORT>) {
         if self.events.push_back(event).is_err() {
             self.events_dropped = self.events_dropped.saturating_add(1);
+            warn!("hidp", "event dropped", text("event queue full"));
         }
     }
 }

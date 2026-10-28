@@ -12,6 +12,8 @@
 //! the channel from the record it uses, so no RFCOMM payload inspection is
 //! needed.
 
+use bt_classic_core::{debug, info, warn};
+
 use bt_classic_core::Error as CoreError;
 use bt_classic_core::{BdAddr, ConnHandle, DefaultStack, Event, Instant, PendingActions, Status};
 use bt_classic_rfcomm::{MAX_DATA_EVENT, RfcommEvent, RfcommInput};
@@ -296,7 +298,10 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENT_COUNT: usize
                     Some(input) => self.hsp.handle_core_event(now, input, &mut self.rfcomm),
                     None => Ok(()),
                 },
-                None => Ok(()),
+                None => {
+                    debug!("hfp", "sco event dropped", text("no active profile"));
+                    Ok(())
+                }
             };
         }
 
@@ -591,6 +596,36 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENT_COUNT: usize
             None
         };
 
+        match profile {
+            Some(AudioProfile::Hfp) => {
+                debug!(
+                    "hfp",
+                    "dlc routed",
+                    u8("server_channel", server_channel),
+                    u8("dlci", dlci),
+                    text("hfp")
+                );
+            }
+            Some(AudioProfile::Hsp) => {
+                debug!(
+                    "hsp",
+                    "dlc routed",
+                    u8("server_channel", server_channel),
+                    u8("dlci", dlci),
+                    text("hsp")
+                );
+            }
+            None => {
+                warn!(
+                    "hfp",
+                    "dlc rejected",
+                    u8("server_channel", server_channel),
+                    u8("dlci", dlci),
+                    text("no enabled profile")
+                );
+            }
+        }
+
         let result = match profile {
             Some(AudioProfile::Hfp) => {
                 self.hfp_dlci = Some(dlci);
@@ -608,6 +643,16 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENT_COUNT: usize
     }
 
     fn on_opened(&mut self, now: Instant, handle: ConnHandle, dlci: u8) {
+        debug!("hfp", "dlc opened", |line| {
+            line.u8("dlci", dlci);
+            line.text(if self.hfp_dlci == Some(dlci) {
+                "hfp"
+            } else if self.hsp_dlci == Some(dlci) {
+                "hsp"
+            } else {
+                "locally initiated"
+            });
+        });
         if self.hfp_dlci == Some(dlci) {
             if self.active.is_none() {
                 self.active = Some(AudioProfile::Hfp);
@@ -651,6 +696,12 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENT_COUNT: usize
 
     fn on_closed(&mut self, now: Instant, handle: ConnHandle, dlci: u8, reason: Status) {
         if dlci == 0 {
+            info!(
+                "hfp",
+                "link teardown",
+                u16("handle", handle.raw()),
+                u8("reason", reason.raw())
+            );
             self.hfp.handle_rfcomm_event(
                 now,
                 RfcommEvent::Closed {
@@ -703,6 +754,13 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENT_COUNT: usize
     }
 
     fn on_rfcomm_error(&mut self, error: bt_classic_rfcomm::Error) {
+        warn!("hfp", "rfcomm error", |line| {
+            line.text(match self.active {
+                Some(AudioProfile::Hfp) => "routing to hfp",
+                Some(AudioProfile::Hsp) => "routing to hsp",
+                None => "no active profile",
+            });
+        });
         match self.active {
             Some(AudioProfile::Hfp) => self.hfp.emit_rfcomm_error(error),
             Some(AudioProfile::Hsp) => self.hsp.emit_rfcomm_error(error),

@@ -1,5 +1,7 @@
 //! Per-stack SDP client and server state.
 
+use crate::{debug, warn};
+
 use core::array;
 
 use heapless::Vec;
@@ -128,6 +130,13 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
 {
     pub(crate) fn new(config: SdpConfig) -> Self {
         let config_error = config.validate().err();
+        if config_error.is_some() {
+            warn!(
+                "sdp",
+                "server disabled by invalid records",
+                text("check record handles and attribute order")
+            );
+        }
         let mut tx_scratch = Vec::new();
         let _ = tx_scratch.resize(L2CAP_MTU, 0);
         Self {
@@ -221,6 +230,12 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             });
             self.clients[index] = None;
             if active {
+                warn!(
+                    "sdp",
+                    "channel closed mid-request",
+                    u16("handle", handle.raw()),
+                    u16("cid", cid.raw())
+                );
                 let _ = effects.push(ClientEvent::Error {
                     handle,
                     error: SdpError::ConnectionClosed,
@@ -400,6 +415,12 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 return Err(Error::WouldBlock);
             }
             if client.rounds >= self.config.max_continuations {
+                warn!(
+                    "sdp",
+                    "continuation limit reached",
+                    u16("handle", handle.raw()),
+                    u16("rounds", u16::from(client.rounds))
+                );
                 if let Some(client) = self.clients[index].as_mut() {
                     client.state = ClientState::Idle;
                     client.request = None;
@@ -472,6 +493,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
 
     pub(crate) fn abort_request(&mut self, handle: ConnHandle) {
         if let Some(client) = self.client_mut(handle) {
+            debug!("sdp", "request aborted", u16("handle", handle.raw()));
             client.state = ClientState::Idle;
             client.request = None;
             client.deadline = None;
@@ -511,7 +533,6 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         data: &[u8],
         now: Instant,
     ) -> Vec<ClientEvent, SDP_EFFECTS> {
-        trace_call!(l2cap("sdp rx", cid.raw(), data));
         let mut effects = Vec::new();
         let timeout = self.config.response_timeout;
         let Some(index) = self.client_index(handle) else {
@@ -525,6 +546,12 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         }
         client.response.clear();
         if client.response.extend_from_slice(data).is_err() {
+            warn!(
+                "sdp",
+                "response too large",
+                u16("handle", handle.raw()),
+                u16("len", data.len().min(u16::MAX as usize) as u16)
+            );
             client.state = ClientState::Idle;
             client.request = None;
             client.deadline = None;
@@ -586,6 +613,12 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 }
 
                 if parsed.continuation_len == 0 {
+                    debug!(
+                        "sdp",
+                        "response complete",
+                        u16("handle", handle.raw()),
+                        u16("records", client.records_seen)
+                    );
                     let _ = effects.push(ClientEvent::Complete {
                         handle,
                         total_records: client.records_seen,
@@ -602,15 +635,17 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                     }
                     client.state = ClientState::WaitingForContinue;
                     client.deadline = Some(now.wrapping_add(timeout));
+                    debug!("sdp", "continuation pending", u16("handle", handle.raw()));
                     let _ = effects.push(ClientEvent::More { handle });
                 }
             }
             Err(error) => {
-                trace_call!(malformed(
+                warn!(
                     "sdp",
-                    "client response rejected",
-                    client.response.as_slice(),
-                ));
+                    "response rejected",
+                    u16("handle", handle.raw()),
+                    u16("len", client.response.len().min(u16::MAX as usize) as u16)
+                );
                 client.state = ClientState::Idle;
                 client.request = None;
                 client.deadline = None;
@@ -631,11 +666,9 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         if self.config_error.is_some() {
             return None;
         }
-        trace_call!(l2cap("sdp rx", cid.raw(), data));
         let length =
             self.server
                 .handle_pdu(handle, cid, data, records, remote_mtu, &mut self.tx_scratch);
-        trace_call!(l2cap("sdp tx", cid.raw(), &self.tx_scratch[..length]));
         self.tx_len = length;
         Some(length)
     }
@@ -671,6 +704,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             client.request = None;
             client.deadline = None;
             if active {
+                warn!("sdp", "response timeout", u16("handle", handle.raw()));
                 let _ = effects.push(ClientEvent::Error {
                     handle,
                     error: SdpError::Timeout,

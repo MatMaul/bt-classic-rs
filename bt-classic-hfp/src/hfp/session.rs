@@ -1,5 +1,7 @@
 //! The role-neutral HFP state machine shared by both facades.
 
+use bt_classic_core::{debug, info, warn};
+
 use bt_classic_core::{
     BdAddr, ChannelDirection, ConnHandle, Duration, Instant, L2capAction, ScoLinkType, ScoParams,
     SecurityState, Status, sdp::SDP_PSM,
@@ -552,6 +554,11 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
             self.tx_underrun_reported = false;
         }
         if written < total {
+            warn!(
+                "hfp",
+                "pcm overrun",
+                dec("frames", (total - written) as u32)
+            );
             if let Some(handle) = self.handle {
                 self.emit(HfpEvent::PcmOverrun {
                     handle,
@@ -594,6 +601,7 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
     fn finish_read(&mut self, read: usize, total: usize) {
         if read < total && self.is_audio_active() && !self.rx_underrun_reported {
             self.rx_underrun_reported = true;
+            warn!("hfp", "pcm underrun", dec("frames", (total - read) as u32));
             if let Some(handle) = self.handle {
                 self.emit(HfpEvent::PcmUnderrun {
                     handle,
@@ -722,6 +730,12 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
                                     // gateway that rejects `AT+BRSF` is handled by
                                     // the fallback in `on_hf_error`.
                                     self.peer_features &= 0x1f;
+                                    debug!(
+                                        "hfp",
+                                        "sdp features masked",
+                                        dec("version", u32::from(info.profile_version)),
+                                        dec("features", self.peer_features)
+                                    );
                                 }
                             }
                             if let Some(handle) = self.handle {
@@ -790,6 +804,13 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
             self.emit(HfpEvent::AudioDisconnected { handle: acl });
         }
         if session_active {
+            info!(
+                "hfp",
+                "slc closed",
+                u16("handle", acl.raw()),
+                u8("reason", reason.raw()),
+                text("link lost")
+            );
             self.emit(HfpEvent::Disconnected {
                 handle: acl,
                 reason,
@@ -878,6 +899,11 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
             return;
         }
         self.awaiting_security = true;
+        warn!(
+            "hfp",
+            "security required",
+            text("deferring until satisfied")
+        );
         if let (Some(handle), Some(requirements)) = (self.handle, self.config.security) {
             self.emit(HfpEvent::SecurityRequired {
                 handle,
@@ -1026,6 +1052,7 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
             let result = if legacy_gateway {
                 // A 0.96 gateway cannot process `AT+BRSF`; its SDP features
                 // already describe the same low bits.
+                debug!("hfp", "slc step", text("legacy gateway, skipping AT+BRSF"));
                 if self.codec_negotiation_supported() {
                     self.send_hf_codecs()
                 } else {
@@ -1064,6 +1091,12 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
         }
 
         if self.session_active {
+            info!(
+                "hfp",
+                "slc closed",
+                u8("dlci", dlci),
+                u8("reason", reason.raw())
+            );
             self.emit(HfpEvent::Disconnected { handle, reason });
         }
         self.session_active = false;
@@ -1075,12 +1108,8 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
     }
 
     fn handle_at_bytes(&mut self, bytes: &[u8]) {
-        bt_classic_core::trace_packet!("hfp at rx", bytes);
         for &byte in bytes {
             if let Some(command) = self.at.push(byte) {
-                if matches!(command, AtCommand::Invalid) {
-                    bt_classic_core::trace_err!("hfp at rx", "invalid line", bytes);
-                }
                 self.handle_at_command(command);
             }
         }
@@ -1090,12 +1119,24 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
         match command {
             AtCommand::Invalid => {
                 self.protocol_errors = self.protocol_errors.saturating_add(1);
+                warn!("hfp", "at command invalid", |line| {
+                    line.text(if self.role == HfpRole::AudioGateway {
+                        "answering ERROR"
+                    } else {
+                        "ignored"
+                    });
+                });
                 if self.role == HfpRole::AudioGateway && self.dlci.is_some() {
                     let _ = self.send_line(b"ERROR");
                 }
             }
             AtCommand::Overflow => {
                 self.protocol_errors = self.protocol_errors.saturating_add(1);
+                warn!(
+                    "hfp",
+                    "at line overflow",
+                    dec("errors", self.protocol_errors)
+                );
             }
             _ => {}
         }
@@ -1141,6 +1182,7 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
                 let codec =
                     AudioCodec::from_id(id).filter(|codec| self.config.codecs.supports(*codec));
                 if let Some(codec) = codec {
+                    debug!("hfp", "codec confirmed", u8("codec", id));
                     self.select_codec_state(codec);
                     self.sco_pending = true;
                     let _ = self.send_u8_command(b"AT+BCS=", id, HfPending::User);
@@ -1148,6 +1190,12 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
                     // The Audio Gateway suggested a codec we do not support
                     // (or one this implementation does not know). Re-advertise
                     // our codec list so it can choose again.
+                    warn!(
+                        "hfp",
+                        "codec unsupported",
+                        u8("codec", id),
+                        text("re-advertising")
+                    );
                     if let Err(error) = self.send_hf_codecs() {
                         self.emit(HfpEvent::Error(error));
                     }
@@ -1167,6 +1215,12 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
                     self.select_codec_state(codec);
                     let _ = self.send_line(b"OK");
                 } else {
+                    warn!(
+                        "hfp",
+                        "codec unsupported",
+                        u8("codec", id),
+                        text("answering ERROR")
+                    );
                     let _ = self.send_line(b"ERROR");
                 }
             }
@@ -1253,6 +1307,7 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
                     let _ = self.send_line(b"OK");
                     self.sco_pending = true;
                     let codec = self.select_codec();
+                    debug!("hfp", "codec offered", u8("codec", codec.id()));
                     if let Err(error) = self.send_u8_report(b"+BCS: ", codec.id()) {
                         self.sco_pending = false;
                         self.emit(HfpEvent::Error(error));
@@ -1260,6 +1315,11 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
                         self.ag_await = AgAwait::Bcs(codec);
                     }
                 } else {
+                    warn!(
+                        "hfp",
+                        "codec negotiation unsupported",
+                        text("rejecting AT+BCC")
+                    );
                     let _ = self.send_line(b"ERROR");
                 }
             }
@@ -1283,6 +1343,7 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
             AtCommand::Bcs(id) => self.on_hf_confirmed_codec(id),
             AtCommand::Invalid | AtCommand::Overflow => {}
             AtCommand::Unsupported => {
+                warn!("hfp", "at command unsupported", text("answering ERROR"));
                 let _ = self.send_line(b"ERROR");
             }
             _ => {
@@ -1329,6 +1390,12 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
             HfPending::CindTest => self.send_cind_read(),
             HfPending::CindRead => self.send_cmer(),
             HfPending::Cmer => {
+                debug!(
+                    "hfp",
+                    "slc step",
+                    bool("three_way", self.peer_features & AG_FEATURE_THREE_WAY != 0),
+                    text("after AT+CMER")
+                );
                 if self.peer_features & AG_FEATURE_THREE_WAY != 0 {
                     self.send_chld_test()
                 } else {
@@ -1355,6 +1422,12 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
                 // Some gateways reject `AT+BRSF` even though their SDP record
                 // carries the features. Keep the SLC going with what SDP
                 // reported instead of failing the whole session.
+                warn!(
+                    "hfp",
+                    "brsf rejected",
+                    dec("sdp_features", self.peer_features),
+                    text("continuing the SLC")
+                );
                 let result = if self.codec_negotiation_supported() {
                     self.send_hf_codecs()
                 } else {
@@ -1365,10 +1438,22 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
                 }
             }
             HfPending::CindTest | HfPending::CindRead | HfPending::Cmer => {
+                warn!("hfp", "slc step rejected", |line| {
+                    line.text(match pending {
+                        HfPending::CindTest => "AT+CIND=?",
+                        HfPending::CindRead => "AT+CIND?",
+                        _ => "AT+CMER",
+                    });
+                });
                 self.emit(HfpEvent::Error(Error::Protocol));
             }
             HfPending::Bac => {
                 // Codec negotiation is optional; keep building the SLC.
+                debug!(
+                    "hfp",
+                    "codec negotiation rejected",
+                    text("continuing with CVSD")
+                );
                 if let Err(error) = self.send_cind_test() {
                     self.emit(HfpEvent::Error(error));
                 }
@@ -1417,6 +1502,18 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
         self.slc_established = true;
         self.hf_pending = HfPending::None;
         self.state = HfpState::Connected;
+        info!("hfp", "slc established", |line| {
+            line.text("hands-free");
+            if let Some(handle) = self.handle {
+                line.u16("handle", handle.raw());
+            }
+        });
+        debug!(
+            "hfp",
+            "feature negotiation",
+            dec("peer", self.peer_features),
+            dec("local", u32::from(self.config.hf_features()))
+        );
         if let Some(handle) = self.handle {
             self.emit(HfpEvent::ServiceLevelConnection { handle });
         }
@@ -1426,6 +1523,18 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
         if !self.slc_established {
             self.slc_established = true;
             self.state = HfpState::Connected;
+            info!("hfp", "slc established", |line| {
+                line.text("audio gateway");
+                if let Some(handle) = self.handle {
+                    line.u16("handle", handle.raw());
+                }
+            });
+            debug!(
+                "hfp",
+                "feature negotiation",
+                dec("peer", self.peer_features),
+                dec("local", u32::from(self.config.ag_features()))
+            );
             if let Some(handle) = self.handle {
                 self.emit(HfpEvent::ServiceLevelConnection { handle });
             }
@@ -1435,6 +1544,15 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
     /// Sends the Hands-Free unit's available codec list during SLC.
     fn send_hf_codecs(&mut self) -> Result<(), Error> {
         if !self.config.codecs.msbc || self.peer_features & AG_FEATURE_CODEC_NEGOTIATION == 0 {
+            debug!(
+                "hfp",
+                "codec negotiation skipped",
+                bool("local_msbc", self.config.codecs.msbc),
+                bool(
+                    "peer_supported",
+                    self.peer_features & AG_FEATURE_CODEC_NEGOTIATION != 0,
+                )
+            );
             return Ok(());
         }
         let mut line = LineBuilder::new();
@@ -1523,6 +1641,17 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
         let state = CallState::from_indicators(indicators);
         if state != self.call_state {
             self.call_state = state;
+            info!("hfp", "call state", |line| {
+                line.text(match state {
+                    CallState::Idle => "idle",
+                    CallState::Incoming => "incoming",
+                    CallState::Dialing => "dialing",
+                    CallState::Alerting => "alerting",
+                    CallState::Active => "active",
+                    CallState::Held => "held",
+                    CallState::ActiveAndHeld => "active and held",
+                });
+            });
             if let Some(handle) = self.handle {
                 self.emit(HfpEvent::CallState { handle, state });
             }
@@ -1764,10 +1893,12 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
                 }
             };
             let len = end.min(slice.len());
-            bt_classic_core::trace_packet!("hfp at tx", &slice[..len]);
             match rfcomm.send(dlci, &slice[..len]) {
                 Ok(()) => self.at_tx.remove_prefix(len),
-                Err(_) => break,
+                Err(_) => {
+                    debug!("hfp", "at line deferred", dec("len", len as u32));
+                    break;
+                }
             }
         }
     }
@@ -1796,6 +1927,7 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
     }
 
     fn select_codec_state(&mut self, codec: AudioCodec) {
+        info!("hfp", "codec selected", u8("codec", codec.id()));
         self.selected_codec = codec;
         self.encoder.reset();
         self.decoder.reset();
@@ -1905,6 +2037,13 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
                 }
             }
             _ => {
+                warn!(
+                    "hfp",
+                    "codec confirm mismatch",
+                    u8("expected", expected.id()),
+                    u8("received", id),
+                    text("falling back to CVSD")
+                );
                 let _ = self.send_line(b"ERROR");
                 self.sco_pending = false;
                 if let Err(error) = self.open_codec_audio(AudioCodec::Cvsd) {
@@ -1931,6 +2070,7 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
         let await_state = self.ag_await;
         self.ag_await = AgAwait::None;
         if matches!(await_state, AgAwait::Bcs(_)) {
+            warn!("hfp", "codec offer rejected", text("falling back to CVSD"));
             self.select_codec_state(AudioCodec::Cvsd);
             self.sco_pending = true;
             if let Some(handle) = self.handle {
@@ -1965,6 +2105,12 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
             return Ok(());
         }
         if !self.config.accept_sco || self.sco_handle.is_some() {
+            warn!(
+                "hfp",
+                "audio request rejected",
+                bool("accept_sco", self.config.accept_sco),
+                bool("active", self.sco_handle.is_some())
+            );
             return self.push_control(ControlAction::Reject {
                 handle,
                 reason: Status::CONNECTION_REJECTED_LIMITED_RESOURCES,
@@ -2003,6 +2149,7 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
         }
         if link_type == ScoLinkType::Sco && self.selected_codec == AudioCodec::Msbc {
             // An SCO link cannot carry mSBC. Fall back to narrowband speech.
+            warn!("hfp", "codec fallback", text("SCO link cannot carry mSBC"));
             self.select_codec_state(AudioCodec::Cvsd);
         }
         self.sco_handle = Some(handle);
@@ -2013,6 +2160,12 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
         self.rx_underrun_reported = false;
         self.state = HfpState::Audio;
         let codec = self.selected_codec;
+        info!(
+            "hfp",
+            "audio up",
+            u16("handle", acl_handle.raw()),
+            u8("codec", codec.id())
+        );
         self.emit(HfpEvent::AudioConnected {
             handle: acl_handle,
             codec,
@@ -2025,6 +2178,7 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
         }
         self.sco_pending = false;
         self.ag_await = AgAwait::None;
+        warn!("hfp", "audio setup failed", u8("status", status.raw()));
         self.emit(HfpEvent::Error(Error::Status(status)));
     }
 
@@ -2044,6 +2198,7 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
             };
         }
         if let Some(acl) = self.handle {
+            info!("hfp", "audio down", u16("handle", acl.raw()));
             self.emit(HfpEvent::AudioDisconnected { handle: acl });
         }
     }
@@ -2084,6 +2239,7 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
         }
         self.rx_underrun_reported = false;
         if dropped > 0 {
+            warn!("hfp", "pcm rx overrun", dec("frames", dropped as u32));
             if let Some(acl) = self.handle {
                 self.emit(HfpEvent::PcmOverrun {
                     handle: acl,
@@ -2174,6 +2330,7 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
         };
         if !self.tx_underrun_reported {
             self.tx_underrun_reported = true;
+            warn!("hfp", "pcm tx underrun", dec("frames", samples as u32));
             if let Some(handle) = self.handle {
                 self.emit(HfpEvent::PcmUnderrun {
                     handle,
@@ -2194,6 +2351,11 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
     fn emit(&mut self, event: HfpEvent) {
         if self.events.push_back(event).is_err() {
             self.events_dropped = self.events_dropped.saturating_add(1);
+            warn!(
+                "hfp",
+                "event queue full",
+                dec("dropped", self.events_dropped)
+            );
         }
     }
 

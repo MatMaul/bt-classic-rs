@@ -19,12 +19,12 @@ bt-classic-test-vectors = { path = "../testing/bt-classic-test-vectors" }
 [features]
 default = []
 defmt = ["dep:defmt"]
-std = []
-# Compile in packet-level trace records. A backend selects where they go:
-# `defmt` renders through `defmt`, `trace-log` through the `log` crate. With
-# neither backend, the records are compiled but discarded by `trace::emit`.
-trace = []
-trace-log = ["trace", "dep:log"]
+# Compile in log records. A backend selects where they go: `std` renders
+# through the `log` crate, `defmt` through `defmt`. With neither backend the
+# macros expand to nothing, so the build carries no logging cost.
+log = []
+# Host-side conveniences; also selects the `log` crate logging backend.
+std = ["log", "dep:log"]
 
 [lints.rust]
 unsafe_code = "deny"

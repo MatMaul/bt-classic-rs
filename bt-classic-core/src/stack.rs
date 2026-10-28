@@ -1,6 +1,8 @@
 //! The sans-IO stack core: ingress, egress, command scheduling, and bounded
 //! queues.
 
+use crate::{debug, error, info, trace, warn};
+
 use heapless::{Deque, String, Vec};
 
 use crate::addr::{
@@ -254,6 +256,32 @@ impl InitStage {
                 | Self::WriteVoiceSetting
         )
     }
+
+    #[cfg(all(feature = "log", any(feature = "std", feature = "defmt")))]
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Reset => "reset",
+            Self::ReadLocalVersionInformation => "read-local-version",
+            Self::ReadBdAddr => "read-bd-addr",
+            Self::ReadBufferSize => "read-buffer-size",
+            Self::ReadLocalSupportedFeatures => "read-local-features",
+            Self::SetEventMask => "set-event-mask",
+            Self::SetEventMaskPage2 => "set-event-mask-page-2",
+            Self::WriteSimplePairingMode => "write-simple-pairing-mode",
+            Self::WriteSecureConnectionsHostSupport => "write-secure-connections",
+            Self::WriteLocalName => "write-local-name",
+            Self::WriteClassOfDevice => "write-class-of-device",
+            Self::WriteExtendedInquiryResponse => "write-eir",
+            Self::WriteScanEnable => "write-scan-enable",
+            Self::WritePageTimeout => "write-page-timeout",
+            Self::WriteConnectionAcceptTimeout => "write-accept-timeout",
+            Self::WriteAuthenticationEnable => "write-authentication-enable",
+            Self::SetControllerToHostFlowControl => "flow-control",
+            Self::HostBufferSize => "host-buffer-size",
+            Self::WriteVoiceSetting => "write-voice-setting",
+            Self::Ready => "ready",
+        }
+    }
 }
 
 /// Local HCI/LMP version information.
@@ -370,6 +398,7 @@ impl<
     pub fn init(&mut self, now: Instant) {
         self.now = now;
         if matches!(self.init, InitState::Idle) {
+            info!("hci", "initialization started", text("controller reset"));
             self.start_init_stage(InitStage::Reset);
         }
     }
@@ -382,7 +411,14 @@ impl<
     /// state unchanged. Unknown event codes are ignored.
     pub fn handle_hci_event(&mut self, now: Instant, code: u8, params: &[u8]) -> Result<(), Error> {
         self.now = now;
-        trace_call!(hci_event(code, params));
+        trace!("hci", "rx event", |line| {
+            line.u8("code", code);
+            if crate::hci::event::carries_secret(code) {
+                line.text("<redacted>");
+            } else {
+                line.hex(params);
+            }
+        });
         let Some(hci_event) = event::parse(code, params)? else {
             return Ok(());
         };
@@ -681,9 +717,21 @@ impl<
     ) -> Result<(), Error> {
         self.now = now;
         if data.len() > ACL_MTU {
+            warn!(
+                "hci",
+                "acl packet too large",
+                u16("handle", handle.raw()),
+                u16("len", data.len().min(u16::MAX as usize) as u16)
+            );
             return Err(Error::BufferTooSmall);
         }
-        trace_call!(acl("hci rx acl", handle, pb, data));
+        trace!(
+            "hci",
+            "rx acl",
+            u16("handle", handle.raw()),
+            text(if pb.is_first() { "first" } else { "continuing" }),
+            hex(data)
+        );
         let effects = self.l2cap.receive(handle, pb, data, now)?;
         self.push_l2cap_effects(effects);
         Ok(())
@@ -703,8 +751,18 @@ impl<
         data: &[u8],
     ) -> Result<(), Error> {
         self.now = now;
-        trace_call!(sco("hci rx sco", handle, Some(packet_status), data.len()));
+        trace!("hci", "rx sco", |line| {
+            line.u16("handle", handle.raw());
+            line.u8("status", packet_status);
+            line.u16("len", data.len().min(u16::MAX as usize) as u16);
+        });
         if data.len() > SCO_MTU {
+            warn!(
+                "hci",
+                "sco packet too large",
+                u16("handle", handle.raw()),
+                u16("len", data.len().min(u16::MAX as usize) as u16)
+            );
             self.sco.protocol_errors = self.sco.protocol_errors.saturating_add(1);
             return Err(Error::BufferTooSmall);
         }
@@ -714,11 +772,17 @@ impl<
             .link(handle)
             .map(|link| link.rx.is_some() || link.rx_queued)
         else {
+            warn!(
+                "hci",
+                "sco data for unknown link",
+                u16("handle", handle.raw())
+            );
             self.sco.protocol_errors = self.sco.protocol_errors.saturating_add(1);
             return Ok(());
         };
 
         if full {
+            warn!("hci", "sco receive overrun", u16("handle", handle.raw()));
             self.sco.rx_overruns = self.sco.rx_overruns.saturating_add(1);
             self.push_event(EventMeta::ScoRxOverrun { handle });
             return Ok(());
@@ -750,6 +814,7 @@ impl<
 
         if let Some(in_flight) = self.in_flight {
             if Instant::reached(now, in_flight.deadline) {
+                warn!("hci", "command timeout", u16("opcode", in_flight.opcode));
                 self.in_flight = None;
                 self.expire_command(in_flight.context);
             }
@@ -909,7 +974,12 @@ impl<
                 context: queued.context,
                 deadline: self.now.wrapping_add(self.config.command_timeout),
             });
-            trace_call!(hci_command(&queued.command));
+            trace!("hci", "tx command", |line| {
+                line.u16("opcode", queued.command.opcode());
+                if queued.command.carries_secret() {
+                    line.text("<redacted>");
+                }
+            });
             return Some(queued.command);
         }
     }
@@ -955,7 +1025,13 @@ impl<
 
         if let Some((handle, pb, len)) = Self::poll_raw_acl(&mut self.acl_tx, out, max) {
             self.note_acl_sent(handle);
-            trace_call!(acl("hci tx acl", handle, pb, &out[..len]));
+            trace!(
+                "hci",
+                "tx acl",
+                u16("handle", handle.raw()),
+                text(if pb.is_first() { "first" } else { "continuing" }),
+                hex(&out[..len])
+            );
             return Some(AclTx {
                 handle,
                 pb,
@@ -965,7 +1041,17 @@ impl<
 
         let tx = self.l2cap.poll_tx(out, max, self.now)?;
         self.note_acl_sent(tx.handle);
-        trace_call!(acl("hci tx acl", tx.handle, tx.pb, &out[..tx.len]));
+        trace!(
+            "hci",
+            "tx acl",
+            u16("handle", tx.handle.raw()),
+            text(if tx.pb.is_first() {
+                "first"
+            } else {
+                "continuing"
+            }),
+            hex(&out[..tx.len])
+        );
         if let Some(cid) = tx.completed {
             self.push_event(EventMeta::L2capTxReady { cid });
         }
@@ -1039,7 +1125,7 @@ impl<
                     }
                     event => {
                         if let Some(event) = event.to_event() {
-                            trace_call!(event(&event));
+                            debug!("event", crate::log::event_name(&event));
                             return Some(event);
                         }
                     }
@@ -1049,7 +1135,7 @@ impl<
 
         let event = self.pending_payload.take()?;
         let event = self.resolve_payload(event)?;
-        trace_call!(event(&event));
+        debug!("event", crate::log::event_name(&event));
         Some(event)
     }
 
@@ -1169,7 +1255,12 @@ impl<
 
         let (handle, len) = self.take_pending_sco(out, max)?;
         self.hci.sco_outstanding = self.hci.sco_outstanding.saturating_add(1);
-        trace_call!(sco("hci tx sco", handle, None, len));
+        trace!(
+            "hci",
+            "tx sco",
+            u16("handle", handle.raw()),
+            u16("len", len.min(usize::from(u16::MAX)) as u16)
+        );
         self.push_event(EventMeta::ScoTxReady { handle });
         Some(ScoTx {
             handle,
@@ -2162,7 +2253,6 @@ impl<
     /// [`Event::L2capTxReady`] reports that the buffer is free again.
     pub fn l2cap_send(&mut self, cid: ChannelId, data: &[u8]) -> Result<(), Error> {
         self.require_ready()?;
-        trace_call!(l2cap("l2cap tx data", cid.raw(), data));
         self.l2cap.send(cid, data)
     }
 
@@ -2722,6 +2812,13 @@ impl<
             );
             return Ok(());
         }
+        debug!("gap", "inbound link request", |line| {
+            line.text(if self.config.auto_accept_connections {
+                "auto-accepted"
+            } else {
+                "forwarded to application"
+            });
+        });
 
         if self.config.auto_accept_connections {
             let role = Role::Peripheral;
@@ -3026,6 +3123,13 @@ impl<
         let pending_connect = self.gap.take_pending_connect(addr);
 
         if !status.is_success() {
+            warn!(
+                "gap",
+                "connection failed",
+                text("addr"),
+                hex(&addr.octets()),
+                u8("status", status.raw())
+            );
             if pending_incoming.is_some() || pending_connect.is_some() {
                 self.push_event(EventMeta::ConnectionFailed { addr, status });
             }
@@ -3135,6 +3239,13 @@ impl<
         }
 
         self.l2cap.set_security(handle, security);
+        info!(
+            "gap",
+            "link connected",
+            u16("handle", handle.raw()),
+            text("addr"),
+            hex(&addr.octets())
+        );
         self.push_event(EventMeta::Connected { handle, addr, role });
         if let Some(timeout) = self
             .config
@@ -3169,6 +3280,12 @@ impl<
         if self.sco.link(handle).is_some() {
             if status.is_success() {
                 if self.sco.remove(handle).is_some() {
+                    info!(
+                        "sco",
+                        "link disconnected",
+                        u16("handle", handle.raw()),
+                        u8("reason", reason.raw())
+                    );
                     self.push_event(EventMeta::ScoDisconnected { handle, reason });
                 }
             } else if let Some(link) = self.sco.link_mut(handle) {
@@ -3199,6 +3316,14 @@ impl<
 
         if let Some(connection) = self.gap.remove_connection(handle) {
             self.gap.remove_security_requests(connection.addr);
+            info!(
+                "gap",
+                "link lost",
+                u16("handle", handle.raw()),
+                text("addr"),
+                hex(&connection.addr.octets()),
+                u8("reason", reason.raw())
+            );
             self.push_event(EventMeta::Disconnected {
                 handle,
                 addr: connection.addr,
@@ -3432,6 +3557,12 @@ impl<
     // ---- security event handling ----
 
     fn handle_link_key_request(&mut self, addr: BdAddr) {
+        info!(
+            "security",
+            "link key requested",
+            text("addr"),
+            hex(&addr.octets())
+        );
         self.gap.push_security_request(PendingSecurityRequest {
             addr,
             kind: SecurityRequestKind::LinkKey,
@@ -3440,6 +3571,12 @@ impl<
     }
 
     fn handle_pin_code_request(&mut self, addr: BdAddr) {
+        info!(
+            "security",
+            "pin code requested",
+            text("addr"),
+            hex(&addr.octets())
+        );
         self.gap.push_security_request(PendingSecurityRequest {
             addr,
             kind: SecurityRequestKind::PinCode,
@@ -3459,6 +3596,13 @@ impl<
                 .enqueue_command(CommandContext::GapSecurity, command)
                 .is_ok()
             {
+                debug!(
+                    "security",
+                    "io capability auto reply",
+                    text("addr"),
+                    hex(&addr.octets()),
+                    u8("capability", self.config.security.io_capability.to_hci())
+                );
                 return;
             }
         }
@@ -3527,6 +3671,12 @@ impl<
             }
         }
         self.sync_l2cap_security_by_addr(addr);
+        info!(
+            "security",
+            "link key stored",
+            text("addr"),
+            hex(&addr.octets())
+        );
         self.push_event(EventMeta::LinkKeyNotification {
             addr,
             key,
@@ -3556,6 +3706,22 @@ impl<
         if changed {
             self.sync_l2cap_security_by_addr(addr);
         }
+        if status.is_success() {
+            info!(
+                "security",
+                "pairing complete",
+                text("addr"),
+                hex(&addr.octets())
+            );
+        } else {
+            warn!(
+                "security",
+                "pairing failed",
+                text("addr"),
+                hex(&addr.octets()),
+                u8("status", status.raw())
+            );
+        }
         self.push_event(EventMeta::AuthenticationComplete {
             handle,
             addr,
@@ -3577,6 +3743,20 @@ impl<
             connection.security_procedure = None;
         }
         self.sync_l2cap_security(handle);
+        if status.is_success() {
+            info!(
+                "security",
+                "authentication complete",
+                u16("handle", handle.raw())
+            );
+        } else {
+            warn!(
+                "security",
+                "authentication failed",
+                u16("handle", handle.raw()),
+                u8("status", status.raw())
+            );
+        }
         self.push_event(EventMeta::AuthenticationComplete {
             handle: Some(handle),
             addr,
@@ -3601,6 +3781,21 @@ impl<
         connection.security_procedure = None;
         let security = connection.security;
         self.sync_l2cap_security(handle);
+        if status.is_success() {
+            info!(
+                "security",
+                "link encryption changed",
+                u16("handle", handle.raw()),
+                bool("encrypted", security.encrypted)
+            );
+        } else {
+            warn!(
+                "security",
+                "encryption procedure failed",
+                u16("handle", handle.raw()),
+                u8("status", status.raw())
+            );
+        }
         self.push_event(EventMeta::EncryptionChanged {
             handle,
             enabled: security.encrypted,
@@ -3871,6 +4066,7 @@ impl<
             if self.init_stage_applicable(stage) {
                 let command = self.command_for_stage(stage);
                 if let Some(command) = command {
+                    debug!("hci", "init stage", text(stage.name()));
                     if self
                         .enqueue_command(CommandContext::HciInit(stage), command)
                         .is_err()
@@ -4039,6 +4235,12 @@ impl<
             }
             self.start_init_stage(stage.next());
         } else if Self::tolerate_init_error(stage, status) {
+            warn!(
+                "hci",
+                "optional init stage failed",
+                text(stage.name()),
+                u8("status", status.raw())
+            );
             self.start_init_stage(stage.next());
         } else {
             self.fail_init(stage, status);
@@ -4089,6 +4291,12 @@ impl<
     }
 
     fn fail_init(&mut self, stage: InitStage, status: Status) {
+        error!(
+            "hci",
+            "initialization failed",
+            text(stage.name()),
+            u8("status", status.raw())
+        );
         self.init = InitState::Failed(stage);
         self.push_event(EventMeta::InitFailed { stage, status });
     }

@@ -22,17 +22,17 @@ heapless = "0.9"
 
 [features]
 default = []
-# Enable the library crates' packet traces and the `log` logger in
-# `crate::trace`. Filter them with `BT_TRACE=<layer>`.
-trace-log = [
+# Enable the library crates' log records and the `log` logger in
+# `crate::log`. Filter them with `BT_LOG=<level>[,<module>=<level>...]`.
+log = [
     "dep:log",
-    "bt-classic-core/trace-log",
-    "bt-classic-a2dp/trace-log",
-    "bt-classic-rfcomm/trace-log",
-    "bt-classic-hfp/trace-log",
-    "bt-classic-avrcp/trace-log",
-    "bt-classic-hid/trace-log",
-    "bt-classic-obex/trace-log",
+    "bt-classic-core/std",
+    "bt-classic-a2dp/std",
+    "bt-classic-rfcomm/std",
+    "bt-classic-hfp/std",
+    "bt-classic-avrcp/std",
+    "bt-classic-hid/std",
+    "bt-classic-obex/std",
 ]
 
 [lints.rust]

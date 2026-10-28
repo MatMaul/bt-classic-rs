@@ -6,6 +6,8 @@
 //! GET_REPORT is surfaced as [`crate::HidEvent::ReportRequest`]; the
 //! application answers with [`HidDevice::respond_report`].
 
+use bt_classic_core::{debug, info, warn};
+
 use heapless::{Deque, Vec};
 
 use bt_classic_core::{
@@ -182,6 +184,11 @@ impl<const REPORT: usize, const ACTIONS: usize, const EVENTS: usize, const OUT: 
             return Err(Error::UnexpectedState);
         }
         self.connect_requested = true;
+        debug!(
+            "hidp",
+            "reconnect initiate",
+            text("application requested the HID channels")
+        );
         if !self.security_satisfied() {
             self.require_security();
             return Ok(());
@@ -356,6 +363,11 @@ impl<const REPORT: usize, const ACTIONS: usize, const EVENTS: usize, const OUT: 
         }
         self.deadline = None;
         if self.awaiting_report.take().is_some() {
+            warn!(
+                "hidp",
+                "GET_REPORT timeout",
+                text("application did not answer")
+            );
             self.emit(QueuedEvent::Error(Error::Timeout));
         }
     }
@@ -561,6 +573,11 @@ impl<const REPORT: usize, const ACTIONS: usize, const EVENTS: usize, const OUT: 
         }
         self.handle = Some(handle);
         if !self.security_satisfied() {
+            warn!(
+                "hidp",
+                "channel rejected",
+                text("security requirements not met")
+            );
             self.require_security();
             return self.push_action(QueuedAction::L2capReject {
                 cid,
@@ -610,6 +627,18 @@ impl<const REPORT: usize, const ACTIONS: usize, const EVENTS: usize, const OUT: 
             self.interrupt = Some(cid);
         }
         self.mtu = mtu;
+        info!(
+            "hidp",
+            if psm == CONTROL_CHANNEL_PSM {
+                "control channel up"
+            } else {
+                "interrupt channel up"
+            },
+            |line| {
+                line.u16("cid", cid.raw());
+                line.u16("mtu", mtu);
+            }
+        );
 
         if self.connect_requested
             && direction == ChannelDirection::Outbound
@@ -638,6 +667,12 @@ impl<const REPORT: usize, const ACTIONS: usize, const EVENTS: usize, const OUT: 
         let Some(handle) = self.handle else {
             return Ok(());
         };
+        info!(
+            "hidp",
+            "channel down",
+            u16("cid", cid.raw()),
+            u8("reason", reason.raw())
+        );
         let was_connected = self.control.is_some()
             || self.interrupt.is_some()
             || matches!(self.state, HidState::Connected | HidState::Disconnecting);
@@ -668,15 +703,18 @@ impl<const REPORT: usize, const ACTIONS: usize, const EVENTS: usize, const OUT: 
         if self.control != Some(cid) && self.interrupt != Some(cid) {
             return Ok(());
         }
-        bt_classic_core::trace_record!("hidp rx", "packet", |line| {
-            line.u16("cid", cid.raw());
-            line.hex(packet);
-        });
         let report_ids = self.report_ids_active();
         let message = match hidp::parse(packet, report_ids) {
             Ok(message) => message,
             Err(error) => {
                 self.protocol_errors = self.protocol_errors.saturating_add(1);
+                warn!("hidp", "message dropped", |line| {
+                    line.text(if self.control == Some(cid) {
+                        "malformed control request"
+                    } else {
+                        "malformed interrupt message"
+                    });
+                });
                 self.emit(QueuedEvent::Error(error));
                 // A host that sent a malformed control request waits for a
                 // HANDSHAKE. Dropping the request silently makes it wait for
@@ -754,6 +792,11 @@ impl<const REPORT: usize, const ACTIONS: usize, const EVENTS: usize, const OUT: 
     fn on_control(&mut self, handle: ConnHandle, operation: ControlOperation) -> Result<(), Error> {
         match operation {
             ControlOperation::VirtualCableUnplug => {
+                info!(
+                    "hidp",
+                    "virtual cable unplug",
+                    text("host asked the device to disconnect")
+                );
                 self.emit(QueuedEvent::VirtualCableUnplug { handle });
                 Ok(())
             }
@@ -781,6 +824,11 @@ impl<const REPORT: usize, const ACTIONS: usize, const EVENTS: usize, const OUT: 
             );
         }
         if self.awaiting_report.is_some() {
+            warn!(
+                "hidp",
+                "GET_REPORT rejected",
+                text("application has not answered the previous request")
+            );
             return self.queue_message(
                 ChannelKind::Control,
                 Message::Handshake(HandshakeStatus::NotReady),
@@ -792,6 +840,11 @@ impl<const REPORT: usize, const ACTIONS: usize, const EVENTS: usize, const OUT: 
         };
         self.awaiting_report = Some(request);
         self.deadline = Some(self.now.wrapping_add(self.config.response_timeout));
+        debug!(
+            "hidp",
+            "GET_REPORT surfaced",
+            text("awaiting the application response")
+        );
         self.emit(QueuedEvent::ReportRequest { handle, request });
         Ok(())
     }
@@ -818,12 +871,25 @@ impl<const REPORT: usize, const ACTIONS: usize, const EVENTS: usize, const OUT: 
 
     fn on_set_protocol(&mut self, handle: ConnHandle, protocol: Protocol) -> Result<(), Error> {
         if protocol == Protocol::Boot && !self.config.supports_boot_protocol {
+            warn!(
+                "hidp",
+                "SET_PROTOCOL rejected",
+                text("boot protocol not supported")
+            );
             return self.queue_message(
                 ChannelKind::Control,
                 Message::Handshake(HandshakeStatus::InvalidParameter),
             );
         }
         self.protocol = protocol;
+        debug!("hidp", "protocol selected", |line| {
+            line.text(if protocol == Protocol::Boot {
+                "boot"
+            } else {
+                "report"
+            });
+            line.bool("report_ids", self.report_ids_active());
+        });
         self.emit(QueuedEvent::ProtocolChanged { handle, protocol });
         self.queue_message(
             ChannelKind::Control,
@@ -929,6 +995,11 @@ impl<const REPORT: usize, const ACTIONS: usize, const EVENTS: usize, const OUT: 
         if self.awaiting_security {
             return;
         }
+        warn!(
+            "hidp",
+            "security required",
+            text("waiting for authenticated and encrypted link")
+        );
         self.awaiting_security = true;
         if let (Some(handle), Some(requirements)) = (self.handle, self.config.security) {
             self.emit(QueuedEvent::SecurityRequired {
@@ -956,6 +1027,7 @@ impl<const REPORT: usize, const ACTIONS: usize, const EVENTS: usize, const OUT: 
     fn emit(&mut self, event: QueuedEvent<REPORT>) {
         if self.events.push_back(event).is_err() {
             self.events_dropped = self.events_dropped.saturating_add(1);
+            warn!("hidp", "event dropped", text("event queue full"));
         }
     }
 }

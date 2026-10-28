@@ -4,6 +4,8 @@
 //! PSM registry, and per-connection signaling and reassembly state. All buffers
 //! are fixed-size; no allocation is required.
 
+use crate::{debug, info, warn};
+
 use heapless::{Deque, Vec};
 
 use super::reliability::{self, ErtmChannel, ErtmRxResult, ErtmTimeout, ErtmTxFrame};
@@ -539,6 +541,17 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             ertm,
         };
 
+        debug!("l2cap", "psm registered", |line| {
+            line.u16("psm", psm);
+            line.text(if policy.mode.is_ertm() {
+                "ertm"
+            } else {
+                "basic"
+            });
+            line.u16("mtu", mtu);
+            line.bool("auto_accept", policy.auto_accept);
+        });
+
         if let Some(entry) = self.psms.iter_mut().find(|entry| entry.psm == psm) {
             entry.policy = policy;
             return Ok(());
@@ -812,6 +825,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                         channel.disconnect_deferred = true;
                         channel.deadline = Some(now.wrapping_add(self.rtx));
                     }
+                    debug!("l2cap", "disconnect deferred", u16("cid", cid.raw()));
                     return Ok(effects);
                 }
                 let remote_cid = remote_cid.ok_or(Error::UnexpectedEvent)?;
@@ -835,6 +849,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             }
             ChannelState::WaitDisconnect => Err(Error::WouldBlock),
             _ => {
+                debug!("l2cap", "disconnect before open", u16("cid", cid.raw()));
                 self.remove_channel(index, Status::SUCCESS, &mut effects);
                 merge_effects(&mut effects, self.start_next_configuration(conn_index, now));
                 Ok(effects)
@@ -1266,7 +1281,6 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             }
             RxTarget::Channel(index) => {
                 if let Some(channel) = self.channels[index].as_mut() {
-                    trace_call!(l2cap("l2cap rx data", channel.local_cid, &channel.rx_buf));
                     if channel.state == ChannelState::Open && !channel.rx_ready {
                         channel.rx_ready = true;
                         emit(
@@ -1302,15 +1316,6 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                     }
                 }
                 if let Some(cid) = cid {
-                    if result.data {
-                        if let Some(_channel) = self.channels[index].as_ref() {
-                            trace_call!(l2cap(
-                                "l2cap rx data",
-                                _channel.local_cid,
-                                &_channel.rx_buf
-                            ));
-                        }
-                    }
                     if result.data {
                         emit(&mut effects, L2capEvent::Data { handle, cid });
                     }
@@ -1394,6 +1399,25 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 }
             }
 
+            warn!("l2cap", "channel timeout", |line| {
+                line.u16("handle", handle.raw());
+                line.u16(
+                    "cid",
+                    self.channels[index]
+                        .as_ref()
+                        .map_or(0, |channel| channel.local_cid),
+                );
+                if let Some(channel) = self.channels[index].as_ref() {
+                    line.text(match channel.state {
+                        ChannelState::WaitConnect => "wait-connect",
+                        ChannelState::WaitConnectRsp => "wait-connect-rsp",
+                        ChannelState::Config => "config",
+                        ChannelState::Open => "open",
+                        ChannelState::WaitDisconnect => "wait-disconnect",
+                        ChannelState::Closed => "closed",
+                    });
+                }
+            });
             self.remove_channel(index, Status::HOST_TIMEOUT, &mut effects);
             if let Some(conn_index) = conn_index {
                 merge_effects(&mut effects, self.start_next_configuration(conn_index, now));
@@ -1413,6 +1437,17 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             }
 
             let conn_index = self.connection_index(handle);
+            warn!(
+                "l2cap",
+                "ertm timeout",
+                u16("handle", handle.raw()),
+                u16(
+                    "cid",
+                    self.channels[index]
+                        .as_ref()
+                        .map_or(0, |channel| channel.local_cid),
+                )
+            );
             self.remove_channel(index, Status::CONNECTION_TIMEOUT, &mut effects);
             if let Some(conn_index) = conn_index {
                 merge_effects(&mut effects, self.start_next_configuration(conn_index, now));
@@ -1718,7 +1753,6 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
 
         let identifier = conn.allocate_identifier();
         let pdu = signal::encode(command, identifier, data)?;
-        trace_call!(l2cap("l2cap tx signaling", SIGNALING_CID, &pdu));
         conn.signal_tx
             .push_back(SignalPdu {
                 data: pdu,
@@ -1740,7 +1774,6 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             .as_mut()
             .ok_or(Error::NotFound)?;
         let pdu = signal::encode(command, identifier, data)?;
-        trace_call!(l2cap("l2cap tx signaling", SIGNALING_CID, &pdu));
         conn.signal_tx
             .push_back(SignalPdu {
                 data: pdu,
@@ -1966,6 +1999,12 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         let mode = channel.mode;
         let params = channel.params;
         let remote_ertm = channel.remote_ertm;
+        info!(
+            "l2cap",
+            "channel opened",
+            u16("handle", handle.raw()),
+            u16("cid", local_cid)
+        );
 
         if let Some(channel) = self.channels[index].as_mut() {
             channel.state = ChannelState::Open;
@@ -2035,6 +2074,14 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             }
         }
 
+        info!(
+            "l2cap",
+            "channel closed",
+            u16("handle", channel.handle.raw()),
+            u16("cid", channel.local_cid),
+            u8("reason", reason.raw())
+        );
+
         if let Some(ertm) = channel.ertm.as_ref() {
             self.removed_ertm.accumulate(ertm.counters());
         }
@@ -2058,7 +2105,6 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         now: Instant,
         effects: &mut Effects,
     ) -> Result<(), Error> {
-        trace_call!(l2cap("l2cap rx signaling", SIGNALING_CID, pdu));
         for command in CommandIter::new(pdu) {
             self.handle_command(conn_index, command?, now, effects)?;
         }
@@ -2161,6 +2207,16 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         };
 
         if let Some(result) = reject {
+            warn!("l2cap", "connection rejected", |line| {
+                line.u16("psm", psm);
+                line.text(match result {
+                    ConnectionResult::PsmNotSupported => "psm not registered",
+                    ConnectionResult::InvalidSourceCid => "invalid source cid",
+                    ConnectionResult::SourceCidAlreadyAllocated => "source cid in use",
+                    ConnectionResult::NoResourcesAvailable => "no channel slot",
+                    _ => "rejected",
+                });
+            });
             let response = response_data(0, source_cid, result.as_raw(), 0);
             self.send_response(
                 conn_index,
@@ -2174,6 +2230,12 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         let policy = policy.ok_or(Error::InvalidParameter)?;
         let authorization_blocks_auto_accept = policy.auto_accept && policy.security.authorization;
         if !policy.security.is_satisfied_by(security) || authorization_blocks_auto_accept {
+            info!(
+                "l2cap",
+                "connection blocked by security",
+                u16("handle", handle.raw()),
+                u16("psm", psm)
+            );
             emit(
                 effects,
                 L2capEvent::SecurityRequired {
@@ -2240,6 +2302,15 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         );
         channel.connect_request_id = Some(command.identifier);
         self.channels[channel_index] = Some(channel);
+
+        debug!("l2cap", "connection request", |line| {
+            line.u16("psm", psm);
+            line.text(if policy.auto_accept {
+                "auto-accepted"
+            } else {
+                "forwarded to application"
+            });
+        });
 
         if policy.auto_accept {
             let response =
@@ -2318,6 +2389,14 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             .pending = None;
 
         if result != ConnectionResult::Success.as_raw() {
+            warn!(
+                "l2cap",
+                "outbound connection refused",
+                u16(
+                    "cid",
+                    self.channels[index].as_ref().map_or(0, |c| c.local_cid),
+                )
+            );
             let reason = ConnectionResult::from_raw(result)
                 .map(ConnectionResult::status)
                 .unwrap_or(Status::UNSPECIFIED_ERROR);
@@ -2397,6 +2476,11 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         let parsed = match signal::parse_config_options(&command.data[4..]) {
             Ok(parsed) => parsed,
             Err(_) => {
+                warn!(
+                    "l2cap",
+                    "configuration rejected",
+                    text("malformed options; closing channel")
+                );
                 let response = configure_response_data(remote_cid, config_result::REJECTED, &[]);
                 self.send_response(
                     conn_index,
@@ -2410,6 +2494,23 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         };
 
         if parsed.result != config_result::SUCCESS {
+            if parsed.result == config_result::UNACCEPTABLE_PARAMETERS
+                || parsed.result == config_result::UNKNOWN_OPTIONS
+            {
+                debug!("l2cap", "configuration kept pending", |line| {
+                    line.text(if parsed.result == config_result::UNKNOWN_OPTIONS {
+                        "unknown options; waiting for peer retry"
+                    } else {
+                        "unacceptable parameters; waiting for peer retry"
+                    });
+                });
+            } else {
+                warn!(
+                    "l2cap",
+                    "configuration failed",
+                    text("peer refused; closing channel")
+                );
+            }
             let response = configure_response_data(remote_cid, parsed.result, &parsed.echo);
             self.send_response(
                 conn_index,
@@ -2512,6 +2613,13 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                     channel.deadline = Some(now.wrapping_add(self.rtx));
                 }
 
+                debug!("l2cap", "follower mode switch", |line| {
+                    line.text(if requested_mode.is_ertm() {
+                        "following peer into ertm"
+                    } else {
+                        "following peer into basic"
+                    });
+                });
                 if signaling_free {
                     self.send_configure_request(index, conn_index, now)?;
                     self.send_configure_accept(index, conn_index, command.identifier)?;
@@ -2528,10 +2636,20 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                     if let Some(channel) = self.channels[index].as_mut() {
                         channel.deferred_config_response = Some(command.identifier);
                     }
+                    debug!(
+                        "l2cap",
+                        "configuration response deferred",
+                        text("waiting for the signaling channel")
+                    );
                 }
                 return Ok(());
             }
 
+            debug!(
+                "l2cap",
+                "mode not acceptable",
+                text("keeping local preference; peer may retry")
+            );
             let mut echo = Vec::<u8, 11>::new();
             if let Some(rfc) = parsed.rfc_bytes {
                 let _ = echo.extend_from_slice(&rfc);
@@ -2651,6 +2769,14 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         } else if result == config_result::UNACCEPTABLE_PARAMETERS
             && self.retry_configuration_in_other_mode(index, now)
         {
+            debug!(
+                "l2cap",
+                "configuration retried in other mode",
+                u16("cid", source_cid)
+            );
+        } else if result == config_result::UNACCEPTABLE_PARAMETERS
+            && self.retry_configuration_in_other_mode(index, now)
+        {
             // The peer refused our parameters. Basic mode is mandatory, so an
             // ERTM preference can always retreat to it; the reverse switch
             // covers a peer that only accepts Enhanced Retransmission mode.
@@ -2662,7 +2788,14 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             // while its own request was outstanding, and accepts the same
             // parameters once that transaction completes. Retry once before
             // giving up; the configuration deadline still bounds the channel.
+            debug!("l2cap", "configuration restarted", u16("cid", source_cid));
         } else {
+            warn!(
+                "l2cap",
+                "configuration failed",
+                u16("cid", source_cid),
+                text("retries exhausted; closing channel")
+            );
             self.remove_channel(index, Status::INVALID_HCI_COMMAND_PARAMETERS, effects);
         }
 
@@ -2876,6 +3009,17 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             return;
         }
 
+        warn!(
+            "l2cap",
+            "signaling rejected",
+            u16(
+                "cid",
+                self.channels[pending.kind.channel()]
+                    .as_ref()
+                    .map_or(0, |channel| channel.local_cid),
+            ),
+            text("closing channel")
+        );
         self.connections[conn_index]
             .as_mut()
             .expect("connection still exists")

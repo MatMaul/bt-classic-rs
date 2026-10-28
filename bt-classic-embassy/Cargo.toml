@@ -26,7 +26,10 @@ futures = "0.3"
 
 [features]
 default = []
-std = ["embassy-time/std"]
+# Compile in log records; see `bt_classic_core::log`. `std` selects the `log`
+# crate backend.
+log = ["bt-classic-core/log"]
+std = ["log", "embassy-time/std", "bt-classic-core/std"]
 
 [lints.rust]
 unsafe_code = "deny"

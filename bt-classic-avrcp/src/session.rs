@@ -1,5 +1,7 @@
 //! The role-neutral AVCTP/AVRCP state machine shared by both facades.
 
+use bt_classic_core::{debug, info, warn};
+
 use bt_classic_core::{
     BdAddr, ChannelDirection, ChannelId, ConnHandle, ConnectionResult, DEFAULT_MTU, Instant,
     L2capAction, L2capChannelParams, SecurityRequirements, SecurityState, Status, sdp::SDP_PSM,
@@ -136,19 +138,7 @@ impl<const OUT: usize> Channel<OUT> {
 
     /// Feeds one SDU to the reassembler.
     fn push(&mut self, data: &[u8]) -> Result<bool, AvctpError> {
-        if let Some(_cid) = self.cid {
-            bt_classic_core::trace_record!("avctp rx", "packet", |line| {
-                line.u16("cid", _cid.raw());
-                line.hex(data);
-            });
-        }
-        let frame = match avctp::Frame::decode(data) {
-            Ok(frame) => frame,
-            Err(error) => {
-                bt_classic_core::trace_err!("avctp", "malformed packet", data);
-                return Err(error);
-            }
-        };
+        let frame = avctp::Frame::decode(data)?;
         if frame.header.packet_type.is_first() && frame.header.profile_id != PROFILE_ID {
             return Err(AvctpError::ProfileMismatch);
         }
@@ -182,10 +172,6 @@ impl<const OUT: usize> Channel<OUT> {
         }
 
         self.frame_returned = true;
-        bt_classic_core::trace_record!("avctp tx", "packet", |line| {
-            line.u16("cid", cid.raw());
-            line.hex(&self.frame[..self.frame_len]);
-        });
         Some((cid, &self.frame[..self.frame_len]))
     }
 }
@@ -670,8 +656,23 @@ impl Engine {
         // publishes (Zephyr's AVRCP target, for example, only advertises the
         // additional list).
         match psm.or(self.peer_cover_art_psm) {
-            Some(psm) => client.connect_direct(now, handle, psm),
-            None => client.connect(now, handle),
+            Some(psm) => {
+                debug!(
+                    "avrcp",
+                    "cover art connect",
+                    text("using the advertised psm"),
+                    u16("psm", psm)
+                );
+                client.connect_direct(now, handle, psm)
+            }
+            None => {
+                debug!(
+                    "avrcp",
+                    "cover art connect",
+                    text("discovering the imaging responder")
+                );
+                client.connect(now, handle)
+            }
         }
         .map_err(Into::into)
     }
@@ -693,6 +694,7 @@ impl Engine {
         let Some(CoverArt::Client(client)) = &mut self.cover_art else {
             return Err(Error::Unsupported);
         };
+        debug!("avrcp", "cover art request", text("image properties"));
         client.get_image_properties(now, handle).map_err(Into::into)
     }
 
@@ -706,6 +708,12 @@ impl Engine {
         let Some(CoverArt::Client(client)) = &mut self.cover_art else {
             return Err(Error::Unsupported);
         };
+        debug!(
+            "avrcp",
+            "cover art request",
+            text("image"),
+            bool("descriptor", descriptor.is_some())
+        );
         client
             .get_image(now, handle, descriptor)
             .map_err(Into::into)
@@ -720,6 +728,7 @@ impl Engine {
         let Some(CoverArt::Client(client)) = &mut self.cover_art else {
             return Err(Error::Unsupported);
         };
+        debug!("avrcp", "cover art request", text("linked thumbnail"));
         client.get_linked_thumbnail(now, handle).map_err(Into::into)
     }
 
@@ -735,6 +744,14 @@ impl Engine {
         let Some(CoverArt::Server(server)) = &mut self.cover_art else {
             return Err(Error::Unsupported);
         };
+        debug!("avrcp", "cover art response", |line| {
+            line.text(match kind {
+                CoverArtKind::Properties => "properties",
+                CoverArtKind::Image => "image",
+                CoverArtKind::Thumbnail => "thumbnail",
+            });
+            line.bool("final", end_of_body);
+        });
         match kind {
             CoverArtKind::Properties => server
                 .respond_properties(now, ResponseCode::Success, length, data, end_of_body)
@@ -815,6 +832,12 @@ impl Engine {
         let Some(cid) = self.browsing.cid else {
             return Err(Error::NotFound);
         };
+        info!(
+            "avrcp",
+            "browsing channel down",
+            u16("cid", cid.raw()),
+            text("requested locally")
+        );
         self.browsing.close();
         self.push_action(ControlAction::Disconnect { cid })?;
         if let Some(handle) = self.handle {
@@ -1035,11 +1058,18 @@ impl Engine {
             }
         }
         if !sent {
+            debug!(
+                "avrcp",
+                "notification not sent",
+                u8("event", event.as_raw()),
+                text("no controller registration")
+            );
             if let NotificationValue::Volume(volume) = value {
                 self.target.volume = volume.min(0x7f);
             }
             return Ok(());
         }
+        debug!("avrcp", "notification changed", u8("event", event.as_raw()));
         if let NotificationValue::Volume(volume) = value {
             self.target.volume = volume.min(0x7f);
         }
@@ -1136,6 +1166,11 @@ impl Engine {
             AvrcpInput::L2capChannelRequest { handle, cid, psm } => {
                 if self.role == AvrcpRole::Target && self.is_cover_art_psm(psm) {
                     if !self.security_satisfied() {
+                        warn!(
+                            "avrcp",
+                            "cover art channel rejected",
+                            text("security requirements not met")
+                        );
                         return self.push_action(ControlAction::Reject {
                             cid,
                             result: ConnectionResult::SecurityBlock,
@@ -1204,6 +1239,14 @@ impl Engine {
                             return Err(Error::UnexpectedState);
                         };
                         let psm = info.control_psm.unwrap_or(CONTROL_PSM);
+                        debug!("avrcp", "sdp discovery complete", |line| {
+                            line.u16("control_psm", psm);
+                            line.text(if info.browsing_psm.is_some() {
+                                "browsing advertised"
+                            } else {
+                                "no browsing"
+                            });
+                        });
                         self.peer_cover_art_psm = info.cover_art_psm;
                         self.begin_control(handle, psm, info.browsing_psm)
                     }
@@ -1214,6 +1257,11 @@ impl Engine {
                             && !self.control.is_open()
                         {
                             if let Some(handle) = self.handle {
+                                warn!(
+                                    "avrcp",
+                                    "sdp discovery failed",
+                                    text("falling back to the control psm")
+                                );
                                 self.emit(QueuedEvent::DiscoveryFallback { handle, error });
                                 return match self.begin_control(handle, CONTROL_PSM, None) {
                                     Ok(()) => Ok(()),
@@ -1224,6 +1272,7 @@ impl Engine {
                                 };
                             }
                         }
+                        warn!("avrcp", "sdp discovery failed", text("no fallback"));
                         self.emit(QueuedEvent::Error(error));
                         Err(error)
                     }
@@ -1242,6 +1291,11 @@ impl Engine {
                 None => false,
             };
             if expired {
+                warn!("avrcp", "transaction timeout", |line| {
+                    if let Some(pending) = self.pending[index] {
+                        line.u8("transaction", pending.transaction);
+                    }
+                });
                 self.pending[index] = None;
                 self.protocol_errors = self.protocol_errors.saturating_add(1);
                 self.emit(QueuedEvent::Error(Error::Timeout));
@@ -1423,6 +1477,7 @@ impl Engine {
                 let event = client.poll_event()?;
                 Some(match event {
                     BipClientEvent::Connected { handle, .. } => {
+                        info!("avrcp", "cover art channel up", u16("handle", handle.raw()));
                         AvrcpEvent::CoverArtConnected { handle }
                     }
                     BipClientEvent::Response {
@@ -1451,12 +1506,24 @@ impl Engine {
                         handle,
                         object,
                         response,
-                    } => AvrcpEvent::CoverArtComplete {
-                        handle,
-                        kind: Some(CoverArtKind::from_object(object)),
-                        response,
-                    },
+                    } => {
+                        debug!(
+                            "avrcp",
+                            "cover art complete",
+                            u8("response", response.as_raw())
+                        );
+                        AvrcpEvent::CoverArtComplete {
+                            handle,
+                            kind: Some(CoverArtKind::from_object(object)),
+                            response,
+                        }
+                    }
                     BipClientEvent::Disconnected { handle, reason } => {
+                        info!(
+                            "avrcp",
+                            "cover art channel down",
+                            u16("handle", handle.raw())
+                        );
                         AvrcpEvent::CoverArtDisconnected { handle, reason }
                     }
                     BipClientEvent::SecurityRequired {
@@ -1473,18 +1540,31 @@ impl Engine {
                 let event = server.poll_event()?;
                 Some(match event {
                     BipServerEvent::Connected { handle, .. } => {
+                        info!("avrcp", "cover art channel up", u16("handle", handle.raw()));
                         AvrcpEvent::CoverArtConnected { handle }
                     }
-                    BipServerEvent::Request { handle, request } => AvrcpEvent::CoverArtRequest {
-                        handle,
-                        kind: request.object.map(CoverArtKind::from_object),
-                        image_handle: request.image_handle,
-                        srm: request.srm,
-                    },
-                    BipServerEvent::Continue { handle, object } => AvrcpEvent::CoverArtContinue {
-                        handle,
-                        kind: CoverArtKind::from_object(object),
-                    },
+                    BipServerEvent::Request { handle, request } => {
+                        debug!("avrcp", "cover art request", bool("srm", request.srm));
+                        AvrcpEvent::CoverArtRequest {
+                            handle,
+                            kind: request.object.map(CoverArtKind::from_object),
+                            image_handle: request.image_handle,
+                            srm: request.srm,
+                        }
+                    }
+                    BipServerEvent::Continue { handle, object } => {
+                        debug!("avrcp", "cover art continuation", |line| {
+                            line.text(match object {
+                                BipObjectType::ImageProperties => "properties",
+                                BipObjectType::Image => "image",
+                                BipObjectType::LinkedThumbnail => "thumbnail",
+                            });
+                        });
+                        AvrcpEvent::CoverArtContinue {
+                            handle,
+                            kind: CoverArtKind::from_object(object),
+                        }
+                    }
                     BipServerEvent::Data { handle, data, end } => AvrcpEvent::CoverArtData {
                         handle,
                         kind: CoverArtKind::Image,
@@ -1497,6 +1577,11 @@ impl Engine {
                         response,
                     },
                     BipServerEvent::Disconnected { handle, reason } => {
+                        info!(
+                            "avrcp",
+                            "cover art channel down",
+                            u16("handle", handle.raw())
+                        );
                         AvrcpEvent::CoverArtDisconnected { handle, reason }
                     }
                     BipServerEvent::SecurityRequired {
@@ -1534,6 +1619,14 @@ impl Engine {
         }
         let acl = self.handle.unwrap_or(handle);
         let active = self.session_active;
+        if active {
+            info!(
+                "avrcp",
+                "session down",
+                u16("handle", acl.raw()),
+                text("link disconnected")
+            );
+        }
         self.discovery.reset();
         self.cover_art_psm = None;
         self.control.close();
@@ -1600,12 +1693,24 @@ impl Engine {
         self.handle = Some(handle);
 
         if self.role != AvrcpRole::Target || !self.listening {
+            warn!(
+                "avrcp",
+                "channel rejected",
+                u16("psm", psm),
+                text("not listening")
+            );
             return self.push_action(ControlAction::Reject {
                 cid,
                 result: ConnectionResult::NoResourcesAvailable,
             });
         }
         if psm == BROWSING_PSM && !self.config.browsing {
+            warn!(
+                "avrcp",
+                "channel rejected",
+                u16("psm", psm),
+                text("browsing disabled")
+            );
             return self.push_action(ControlAction::Reject {
                 cid,
                 result: ConnectionResult::PsmNotSupported,
@@ -1617,12 +1722,26 @@ impl Engine {
             self.browsing.is_open()
         };
         if duplicate {
+            warn!(
+                "avrcp",
+                "channel rejected",
+                u16("psm", psm),
+                text("channel already open")
+            );
             return self.push_action(ControlAction::Reject {
                 cid,
                 result: ConnectionResult::NoResourcesAvailable,
             });
         }
 
+        debug!("avrcp", "channel accepted", |line| {
+            line.u16("psm", psm);
+            line.text(if psm == BROWSING_PSM {
+                "browsing"
+            } else {
+                "control"
+            });
+        });
         self.state = AvrcpState::Connecting;
         let params = if psm == BROWSING_PSM {
             self.config.browsing_params
@@ -1676,6 +1795,12 @@ impl Engine {
             self.session_active = true;
             self.state = AvrcpState::Connected;
             self.reset_registrations();
+            info!(
+                "avrcp",
+                "control channel up",
+                u16("cid", cid.raw()),
+                u16("mtu", mtu)
+            );
             self.emit(QueuedEvent::Connected {
                 handle,
                 role: self.role,
@@ -1692,6 +1817,12 @@ impl Engine {
         } else if psm == BROWSING_PSM {
             self.browsing.open(cid, mtu);
             self.state = AvrcpState::Browsing;
+            info!(
+                "avrcp",
+                "browsing channel up",
+                u16("cid", cid.raw()),
+                u16("mtu", mtu)
+            );
             self.emit(QueuedEvent::BrowsingConnected { handle });
         }
         Ok(())
@@ -1717,6 +1848,11 @@ impl Engine {
             ),
             Ok(None) => Ok(()),
             Err(error) => {
+                warn!(
+                    "avrcp",
+                    "control message dropped",
+                    text("avctp decode or reassembly failed")
+                );
                 self.protocol_errors = self.protocol_errors.saturating_add(1);
                 self.emit(QueuedEvent::Error(Error::Avctp(error)));
                 Ok(())
@@ -1734,6 +1870,11 @@ impl Engine {
             ),
             Ok(None) => Ok(()),
             Err(error) => {
+                warn!(
+                    "avrcp",
+                    "browsing message dropped",
+                    text("avctp decode or reassembly failed")
+                );
                 self.protocol_errors = self.protocol_errors.saturating_add(1);
                 self.emit(QueuedEvent::Error(Error::Avctp(error)));
                 Ok(())
@@ -1748,6 +1889,7 @@ impl Engine {
         reason: Status,
     ) -> Result<(), Error> {
         if self.control.cid == Some(cid) {
+            info!("avrcp", "control channel down", u16("cid", cid.raw()));
             self.control.close();
             self.clear_transactions();
             self.reset_registrations();
@@ -1765,6 +1907,7 @@ impl Engine {
             }
             self.state = AvrcpState::Idle;
         } else if self.browsing.cid == Some(cid) {
+            info!("avrcp", "browsing channel down", u16("cid", cid.raw()));
             self.browsing.close();
             self.emit(QueuedEvent::BrowsingDisconnected { handle });
             if self.state == AvrcpState::Browsing {
@@ -1804,6 +1947,7 @@ impl Engine {
         let frame = match avc::Frame::decode(payload) {
             Ok(frame) => frame,
             Err(error) => {
+                warn!("avrcp", "avc frame dropped", text("decode failed"));
                 self.protocol_errors = self.protocol_errors.saturating_add(1);
                 self.emit(QueuedEvent::Error(Error::Avc(error)));
                 return Ok(());
@@ -1812,6 +1956,7 @@ impl Engine {
         let message = match AvcMessage::parse(&frame) {
             Ok(message) => message,
             Err(error) => {
+                warn!("avrcp", "avc message dropped", text("parse failed"));
                 self.protocol_errors = self.protocol_errors.saturating_add(1);
                 self.emit(QueuedEvent::Error(Error::Avc(error)));
                 return Ok(());
@@ -2099,6 +2244,12 @@ impl Engine {
         event: NotificationEvent,
     ) -> Result<(), Error> {
         if !self.target.supports(event) {
+            warn!(
+                "avrcp",
+                "notification registration rejected",
+                u8("event", event.as_raw()),
+                text("event not supported")
+            );
             return self.respond_rejected(
                 transaction,
                 PDU_REGISTER_NOTIFICATION,
@@ -2123,12 +2274,24 @@ impl Engine {
             }
         }
         if !stored {
+            warn!(
+                "avrcp",
+                "notification registration rejected",
+                u8("event", event.as_raw()),
+                text("no free registration slot")
+            );
             return self.respond_rejected(
                 transaction,
                 PDU_REGISTER_NOTIFICATION,
                 AvrcpStatus::InternalError,
             );
         }
+        debug!(
+            "avrcp",
+            "notification registered",
+            u8("event", event.as_raw()),
+            u8("transaction", transaction)
+        );
 
         let value = self.notification_value(event);
         let mut params = [0u8; 16];
@@ -2229,6 +2392,12 @@ impl Engine {
         pdu: u8,
         status: AvrcpStatus,
     ) -> Result<(), Error> {
+        warn!(
+            "avrcp",
+            "command rejected",
+            u8("pdu", pdu),
+            u8("status", status.as_raw())
+        );
         let mut params = [0u8; 8];
         let len = pdu::encode_status_response(status, &mut params)?;
         self.respond_with_ctype(transaction, Ctype::Rejected, pdu, &params[..len])
@@ -2352,6 +2521,11 @@ impl Engine {
     ) -> Result<(), Error> {
         let Some(transaction) = self.resolve_response_transaction(transaction, ctype, pdu, params)
         else {
+            warn!(
+                "avrcp",
+                "unknown transaction label",
+                u8("transaction", transaction)
+            );
             return Ok(());
         };
         let Some(pending) = self.pending_by_transaction(transaction) else {
@@ -2363,6 +2537,11 @@ impl Engine {
         } = pending.kind
         {
             if ctype == Ctype::Rejected || ctype == Ctype::NotImplemented {
+                warn!(
+                    "avrcp",
+                    "notification rejected by peer",
+                    u8("event", event.as_raw())
+                );
                 self.cancel_transaction(transaction);
                 return Ok(());
             }
@@ -2370,6 +2549,14 @@ impl Engine {
                 if pending.deadline.is_some() {
                     self.clear_deadline(transaction);
                 }
+                debug!("avrcp", "notification received", |line| {
+                    line.u8("event", event.as_raw());
+                    line.text(if ctype == Ctype::Interim {
+                        "interim"
+                    } else {
+                        "changed"
+                    });
+                });
                 let value = pdu::parse_notification(event, params).ok();
                 if let Some(handle) = self.handle {
                     self.emit(QueuedEvent::Notification { handle, event });
@@ -2385,6 +2572,11 @@ impl Engine {
                 if ctype == Ctype::ChangedStable {
                     // The update completes the registration; the application
                     // registers again for the next value.
+                    debug!(
+                        "avrcp",
+                        "notification registration complete",
+                        u8("event", event.as_raw())
+                    );
                     self.cancel_transaction(transaction);
                 }
                 return Ok(());
@@ -2393,6 +2585,7 @@ impl Engine {
         }
 
         if ctype == Ctype::Rejected || ctype == Ctype::NotImplemented {
+            warn!("avrcp", "command rejected by peer", u8("pdu", pdu));
             self.cancel_transaction(transaction);
             return Err(Error::Pdu(PduError::Unsupported));
         }
@@ -2556,6 +2749,11 @@ impl Engine {
         transaction: u8,
         status: AvrcpStatus,
     ) -> Result<(), Error> {
+        warn!(
+            "avrcp",
+            "browsing command rejected",
+            u8("status", status.as_raw())
+        );
         let mut response = [0u8; 8];
         let len = pdu::encode_browsing_response(PDU_GENERAL_REJECT, status, &[], &mut response)?;
         self.browsing
@@ -2672,6 +2870,14 @@ impl Engine {
     }
 
     fn begin_browsing(&mut self, handle: ConnHandle, psm: u16) -> Result<(), Error> {
+        debug!("avrcp", "browsing channel connect", |line| {
+            line.u16("psm", psm);
+            line.text(if self.config.browsing_params.mode.is_ertm() {
+                "ertm"
+            } else {
+                "basic"
+            });
+        });
         self.state = AvrcpState::BrowsingConnecting;
         self.push_action(ControlAction::Connect {
             handle,
@@ -2701,6 +2907,7 @@ impl Engine {
         }
         self.awaiting_security = true;
         if let (Some(handle), Some(requirements)) = (self.handle, self.config.security) {
+            warn!("avrcp", "security required", u16("handle", handle.raw()));
             self.emit(QueuedEvent::SecurityRequired {
                 handle,
                 requirements,
@@ -2730,11 +2937,17 @@ impl Engine {
     }
 
     fn begin_transaction(&mut self, kind: PendingKind) -> Result<u8, Error> {
-        let slot = self
-            .pending
-            .iter()
-            .position(Option::is_none)
-            .ok_or(Error::NoResources)?;
+        let slot = match self.pending.iter().position(Option::is_none) {
+            Some(slot) => slot,
+            None => {
+                warn!(
+                    "avrcp",
+                    "transaction rejected",
+                    text("no free transaction slot")
+                );
+                return Err(Error::NoResources);
+            }
+        };
 
         let mut transaction = None;
         for _ in 0..16 {
@@ -2750,12 +2963,24 @@ impl Engine {
                 break;
             }
         }
-        let transaction = transaction.ok_or(Error::NoResources)?;
+        let Some(transaction) = transaction else {
+            warn!(
+                "avrcp",
+                "transaction rejected",
+                text("all transaction labels are in use")
+            );
+            return Err(Error::NoResources);
+        };
         self.pending[slot] = Some(Pending {
             transaction,
             kind,
             deadline: Some(self.now.wrapping_add(self.config.transaction_timeout)),
         });
+        debug!(
+            "avrcp",
+            "transaction allocated",
+            u8("transaction", transaction)
+        );
         Ok(transaction)
     }
 
@@ -2828,6 +3053,12 @@ impl Engine {
     /// the transaction here keeps the profile from waiting for a response that
     /// has already arrived in a form we cannot decode.
     fn malformed_response(&mut self, transaction: u8, error: PduError) -> Result<(), Error> {
+        warn!(
+            "avrcp",
+            "malformed response",
+            u8("transaction", transaction),
+            text("pending transaction cancelled")
+        );
         self.cancel_transaction(transaction);
         self.protocol_errors = self.protocol_errors.saturating_add(1);
         self.emit(QueuedEvent::Error(Error::Pdu(error)));

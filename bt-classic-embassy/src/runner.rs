@@ -6,6 +6,8 @@
 //! [`Application::handle_event`], [`Application::handle_timeout`], and
 //! [`Application::service`], so profiles stay unchanged.
 
+use bt_classic_core::{debug, info, warn};
+
 use core::fmt;
 
 use bt_classic_core::{
@@ -380,6 +382,7 @@ where
 
         let mut now = core_now();
         if !*initialized {
+            info!("runner", "initializing stack");
             stack.init(now);
             *initialized = true;
         }
@@ -418,6 +421,7 @@ where
             }
 
             if app.finished() {
+                info!("runner", "application finished");
                 return Ok(());
             }
 
@@ -427,6 +431,11 @@ where
             // How long to wait for controller input. `None` waits indefinitely.
             let wait = match deadline {
                 Some(deadline) if Instant::reached(now, deadline) => {
+                    debug!(
+                        "runner",
+                        "timer due",
+                        dec("now_us", now.as_micros().min(u64::from(u32::MAX)) as u32)
+                    );
                     stack.handle_timeout(now);
                     app.handle_timeout(now);
                     match earliest(stack.next_deadline(), app.next_deadline()) {
@@ -435,7 +444,14 @@ where
                         // The deadline is still due. Waiting on it again would
                         // starve the transport, so poll for input at a bounded
                         // rate instead of spinning.
-                        _ => Some(SELF_DEADLINE_WAIT_MICROS),
+                        _ => {
+                            warn!(
+                                "runner",
+                                "deadline not cleared",
+                                text("polling input at the bounded rate")
+                            );
+                            Some(SELF_DEADLINE_WAIT_MICROS)
+                        }
                     }
                 }
                 Some(deadline) => Some(deadline.as_micros().wrapping_sub(now.as_micros())),

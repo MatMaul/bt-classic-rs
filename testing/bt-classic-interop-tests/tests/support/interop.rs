@@ -723,7 +723,7 @@ pub struct HciLink {
 impl HciLink {
     /// Wraps an established Unix socket and the stack it will drive.
     pub fn new(stream: UnixStream, stack: DefaultStack) -> io::Result<Self> {
-        bt_classic_tests::trace::init();
+        bt_classic_tests::log::init();
         let reader_stream = stream.try_clone()?;
         let control = stream.try_clone()?;
         reader_stream.set_read_timeout(Some(SOCKET_READ_TIMEOUT))?;

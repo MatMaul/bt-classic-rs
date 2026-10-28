@@ -1,6 +1,8 @@
 //! The A2DP sink facade: AVDTP setup, RTP reception, SBC decoding, and PCM
 //! output buffering.
 
+use bt_classic_core::{debug, info, warn};
+
 use bt_classic_core::{
     BdAddr, ChannelId, ConnHandle, DefaultStack, Error as CoreError, Instant, L2capAction,
 };
@@ -548,8 +550,16 @@ impl<const PCM_SAMPLES: usize> A2dpSink<PCM_SAMPLES> {
                     .unwrap_or(false);
                 if has_sbc {
                     self.negotiate(seid);
-                } else if let Err(error) = self.try_next_source_sep() {
-                    self.fail(error);
+                } else {
+                    debug!(
+                        "a2dp",
+                        "endpoint skipped",
+                        u8("seid", seid),
+                        text("no SBC capability")
+                    );
+                    if let Err(error) = self.try_next_source_sep() {
+                        self.fail(error);
+                    }
                 }
             }
             avdtp::Event::Configured { .. } => {
@@ -603,12 +613,18 @@ impl<const PCM_SAMPLES: usize> A2dpSink<PCM_SAMPLES> {
                 self.state = SinkState::Streaming;
                 self.reset_reception();
                 self.decoder = Some(Decoder::new());
+                info!("a2dp", "sink streaming", |line| {
+                    if let Some(handle) = self.handle {
+                        line.u16("handle", handle.raw());
+                    }
+                });
                 if let Some(handle) = self.handle {
                     self.emit(A2dpEvent::Streaming { handle });
                 }
             }
             avdtp::Event::Suspended { .. } => {
                 self.state = SinkState::Suspended;
+                info!("a2dp", "sink suspended");
                 if let Some(handle) = self.handle {
                     self.emit(A2dpEvent::Suspended { handle });
                 }
@@ -619,6 +635,7 @@ impl<const PCM_SAMPLES: usize> A2dpSink<PCM_SAMPLES> {
                 }
             }
             avdtp::Event::Closed { .. } | avdtp::Event::Aborted { .. } => {
+                info!("a2dp", "sink stream stopped");
                 self.stop_stream();
                 self.state = if self.listening {
                     SinkState::Listening
@@ -627,6 +644,7 @@ impl<const PCM_SAMPLES: usize> A2dpSink<PCM_SAMPLES> {
                 };
             }
             avdtp::Event::SignalingClosed { .. } => {
+                info!("a2dp", "signaling closed");
                 self.stop_stream();
                 self.state = if self.listening {
                     SinkState::Listening
@@ -769,31 +787,24 @@ impl<const PCM_SAMPLES: usize> A2dpSink<PCM_SAMPLES> {
         let packet = match rtp::Packet::parse(data) {
             Ok(packet) => packet,
             Err(_) => {
-                bt_classic_core::trace_err!("rtp rx", "malformed", data);
+                warn!("rtp", "header rejected", text("packet dropped"));
                 self.stats.malformed = self.stats.malformed.saturating_add(1);
                 return;
             }
         };
         if packet.header.payload_type != self.config.payload_type {
+            warn!("rtp", "unexpected payload type", text("packet dropped"));
             self.stats.malformed = self.stats.malformed.saturating_add(1);
             return;
         }
         let payload = match rtp::MediaPayload::parse(packet.payload) {
             Ok(payload) => payload,
             Err(_) => {
+                warn!("rtp", "payload rejected", text("packet dropped"));
                 self.stats.malformed = self.stats.malformed.saturating_add(1);
                 return;
             }
         };
-
-        bt_classic_core::trace_record!("rtp rx", "media", |line| {
-            line.u16("seq", packet.header.sequence);
-            line.u32("ts", packet.header.timestamp);
-            line.u32("ssrc", packet.header.ssrc);
-            line.u8("pt", packet.header.payload_type);
-            line.u8("frames", payload.frame_count);
-            line.u32("len", data.len() as u32);
-        });
 
         if let Some(ssrc) = self.ssrc {
             if ssrc != packet.header.ssrc {
@@ -989,11 +1000,13 @@ impl<const PCM_SAMPLES: usize> A2dpSink<PCM_SAMPLES> {
     }
 
     fn fail(&mut self, error: Error) {
+        warn!("a2dp", "sink error");
         self.emit(A2dpEvent::Error(error));
     }
 
     fn emit(&mut self, event: A2dpEvent) {
         if self.events.push_back(event).is_err() {
+            warn!("a2dp", "event queue full", text("event dropped"));
             self.events_dropped = self.events_dropped.saturating_add(1);
         }
     }

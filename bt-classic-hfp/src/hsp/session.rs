@@ -1,5 +1,7 @@
 //! The role-neutral HSP state machine shared by both facades.
 
+use bt_classic_core::{debug, info, warn};
+
 use bt_classic_core::{
     BdAddr, ChannelDirection, ConnHandle, Duration, Instant, L2capAction, ScoLinkType, ScoParams,
     SecurityState, Status, sdp::SDP_PSM,
@@ -355,6 +357,11 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
             self.tx_underrun_reported = false;
         }
         if written < samples.len() {
+            warn!(
+                "hsp",
+                "pcm overrun",
+                dec("frames", (samples.len() - written) as u32)
+            );
             if let Some(handle) = self.handle {
                 self.emit(HspEvent::PcmOverrun {
                     handle,
@@ -378,6 +385,11 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
         }
         if read < out.len() && self.is_audio_active() && !self.rx_underrun_reported {
             self.rx_underrun_reported = true;
+            warn!(
+                "hsp",
+                "pcm underrun",
+                dec("frames", (out.len() - read) as u32)
+            );
             if let Some(handle) = self.handle {
                 self.emit(HspEvent::PcmUnderrun {
                     handle,
@@ -557,9 +569,22 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
         let audio = self.sco_handle.is_some();
         let session_active = self.session_active;
         if audio {
+            info!(
+                "hsp",
+                "audio down",
+                u16("handle", acl.raw()),
+                text("link lost")
+            );
             self.emit(HspEvent::AudioDisconnected { handle: acl });
         }
         if session_active {
+            info!(
+                "hsp",
+                "slc closed",
+                u16("handle", acl.raw()),
+                u8("reason", reason.raw()),
+                text("link lost")
+            );
             self.emit(HspEvent::Disconnected {
                 handle: acl,
                 reason,
@@ -648,6 +673,11 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
             return;
         }
         self.awaiting_security = true;
+        warn!(
+            "hsp",
+            "security required",
+            text("deferring until satisfied")
+        );
         if let (Some(handle), Some(requirements)) = (self.handle, self.config.security) {
             self.emit(HspEvent::SecurityRequired {
                 handle,
@@ -769,6 +799,12 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
         self.dlci = Some(dlci);
         self.session_active = true;
         self.state = HspState::Connected;
+        info!(
+            "hsp",
+            "slc established",
+            u16("handle", handle.raw()),
+            u8("dlci", dlci)
+        );
         self.emit(HspEvent::ServiceLevelConnection { handle });
     }
 
@@ -791,6 +827,12 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
         }
 
         if self.session_active {
+            info!(
+                "hsp",
+                "slc closed",
+                u8("dlci", dlci),
+                u8("reason", reason.raw())
+            );
             self.emit(HspEvent::Disconnected { handle, reason });
         }
         self.session_active = false;
@@ -813,16 +855,22 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
         match command {
             AtCommand::Ring => {
                 if self.role == HspRole::Headset {
+                    debug!("hsp", "ring", text("notifying the headset"));
                     if let Some(handle) = self.handle {
                         self.emit(HspEvent::Ring { handle });
                     }
+                } else {
+                    warn!("hsp", "ring ignored", text("audio gateway role"));
                 }
             }
             AtCommand::Ckpd(duration) => {
                 if self.role == HspRole::AudioGateway {
+                    debug!("hsp", "ckpd", u8("duration", duration));
                     if let Some(handle) = self.handle {
                         self.emit(HspEvent::ButtonPressed { handle, duration });
                     }
+                } else {
+                    warn!("hsp", "ckpd ignored", text("headset role"));
                 }
                 let _ = self.queue_at(b"OK\r");
             }
@@ -854,10 +902,12 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
             }
             AtCommand::Invalid => {
                 self.protocol_errors = self.protocol_errors.saturating_add(1);
+                warn!("hsp", "at command invalid", text("answering ERROR"));
                 let _ = self.queue_at(b"ERROR\r");
             }
             AtCommand::Overflow => {
                 self.protocol_errors = self.protocol_errors.saturating_add(1);
+                warn!("hsp", "at line overflow");
             }
             AtCommand::Ok | AtCommand::Error | AtCommand::Unknown => {}
         }
@@ -933,6 +983,12 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
             return Ok(());
         }
         if !self.config.accept_sco || self.sco_handle.is_some() || self.sco_pending {
+            warn!(
+                "hsp",
+                "audio request rejected",
+                bool("accept_sco", self.config.accept_sco),
+                bool("active", self.sco_handle.is_some())
+            );
             return self.push_control(ControlAction::Reject {
                 handle,
                 reason: Status::CONNECTION_REJECTED_LIMITED_RESOURCES,
@@ -963,6 +1019,7 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
         self.tx_underrun_reported = false;
         self.rx_underrun_reported = false;
         self.state = HspState::Audio;
+        info!("hsp", "audio up", u16("handle", acl_handle.raw()));
         self.emit(HspEvent::AudioConnected { handle: acl_handle });
     }
 
@@ -971,6 +1028,7 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
             return;
         }
         self.sco_pending = false;
+        warn!("hsp", "audio setup failed", u8("status", status.raw()));
         self.emit(HspEvent::Error(Error::Status(status)));
     }
 
@@ -985,6 +1043,7 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
             self.state = HspState::Connected;
         }
         if let Some(acl) = self.handle {
+            info!("hsp", "audio down", u16("handle", acl.raw()));
             self.emit(HspEvent::AudioDisconnected { handle: acl });
         }
     }
@@ -1001,6 +1060,7 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
         }
         self.rx_underrun_reported = false;
         if dropped > 0 {
+            warn!("hsp", "pcm rx overrun", dec("frames", dropped as u32));
             if let Some(acl) = self.handle {
                 self.emit(HspEvent::PcmOverrun {
                     handle: acl,
@@ -1047,6 +1107,7 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
             .max(1);
         if !self.tx_underrun_reported {
             self.tx_underrun_reported = true;
+            warn!("hsp", "pcm tx underrun", dec("frames", packet_len as u32));
             if let Some(handle) = self.handle {
                 self.emit(HspEvent::PcmUnderrun {
                     handle,
@@ -1067,6 +1128,11 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
     fn emit(&mut self, event: HspEvent) {
         if self.events.push_back(event).is_err() {
             self.events_dropped = self.events_dropped.saturating_add(1);
+            warn!(
+                "hsp",
+                "event queue full",
+                dec("dropped", self.events_dropped)
+            );
         }
     }
 

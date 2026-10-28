@@ -47,8 +47,10 @@
 //! the controller tears down a link whose peer vanished instead of leaving a
 //! phantom connection.
 //!
-//! Set `BT_TRACE=1` to log every core event. The user-channel socket needs root,
-//! and the HCI device must be down and unclaimed by BlueZ.
+//! Set `BT_LOG` to print every core event as well as the library log records
+//! (see `common::init_log` for the level and per-module syntax). The
+//! user-channel socket needs root, and the HCI device must be down and unclaimed
+//! by BlueZ.
 
 mod common;
 
@@ -210,7 +212,7 @@ struct AudioSourceApp {
     connected: Option<BdAddr>,
     security: SecurityManager,
     failed: bool,
-    trace: bool,
+    log_events: bool,
     sdp_dump: bool,
     streaming: bool,
     media_paused: bool,
@@ -267,7 +269,7 @@ impl AudioSourceApp {
             connected: None,
             security,
             failed: false,
-            trace: std::env::var_os("BT_TRACE").is_some(),
+            log_events: std::env::var_os("BT_LOG").is_some(),
             sdp_dump: false,
             streaming: false,
             media_paused: false,
@@ -836,7 +838,7 @@ impl Application for AudioSourceApp {
     type Stack = DefaultStack;
 
     fn handle_event(&mut self, now: Instant, event: Event<'_>) {
-        if self.trace {
+        if self.log_events {
             println!("event: {event:?}");
         }
         match &event {
@@ -924,7 +926,7 @@ impl Application for AudioSourceApp {
             // The raw response is still retained; dump it from `service`.
             self.sdp_dump = true;
         }
-        if self.trace {
+        if self.log_events {
             match &event {
                 Event::SdpServiceRecord {
                     record_handle,
@@ -1184,7 +1186,7 @@ fn parse_options() -> Options {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let options = parse_options();
-    common::init_trace();
+    common::init_log();
 
     println!(
         "bt-classic audio source: HCI device {}, {}, {:?}{}",

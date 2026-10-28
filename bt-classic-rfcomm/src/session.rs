@@ -9,6 +9,8 @@
 //! `Stack`. Actions must be delivered before polling again, matching the
 //! contract used by the other profile crates.
 
+use bt_classic_core::{debug, info, warn};
+
 use bt_classic_core::{
     ChannelDirection, ChannelId, ConnHandle, ConnectionResult, Duration, Event, Instant,
     L2capAction, L2capChannelParams, PsmPolicy, Status,
@@ -361,6 +363,28 @@ enum ActionMeta {
     },
 }
 
+// Keep the helper available even when this crate's own logging is off: the
+// macro is selected by `bt-classic-core`'s features, which another crate in the
+// graph may have enabled. Without a backend the macros expand to nothing, so
+// the helper is unused either way.
+#[cfg_attr(
+    not(all(feature = "log", any(feature = "std", feature = "defmt"))),
+    allow(dead_code)
+)]
+fn frame_error_label(error: FrameError) -> &'static str {
+    match error {
+        FrameError::Incomplete => "incomplete frame",
+        FrameError::TooShort => "frame too short",
+        FrameError::InvalidAddress => "bad address",
+        FrameError::InvalidLength => "bad length",
+        FrameError::InvalidControl => "bad control field",
+        FrameError::BadFcs => "bad frame check sequence",
+        FrameError::InvalidMcc => "malformed mcc",
+        FrameError::BufferTooSmall => "frame buffer too small",
+        FrameError::InvalidParameter => "bad parameter",
+    }
+}
+
 struct Dlc<const TX_CAPACITY: usize> {
     dlci: u8,
     state: DlcState,
@@ -703,6 +727,12 @@ impl<
         }
         let handle = self.handle;
         let dlci = self.dlcs[index].dlci;
+        warn!(
+            "rfcomm",
+            "dlc rejected",
+            u8("dlci", dlci),
+            text("rejected by application")
+        );
         self.send_control(dlci, FrameType::Dm, true, self.response_bit())?;
         self.dlcs.remove(index);
         if let Some(handle) = handle {
@@ -743,6 +773,31 @@ impl<
                 .map_err(|_| Error::NoResources)?;
         }
         self.pump_tx();
+        let dlc = &self.dlcs[index];
+        if !dlc.tx.is_empty() {
+            if self.flow_off {
+                debug!(
+                    "rfcomm",
+                    "transmit waiting",
+                    u8("dlci", dlc.dlci),
+                    text("aggregate flow control off")
+                );
+            } else if dlc.credit_based && dlc.tx_credits == 0 {
+                debug!(
+                    "rfcomm",
+                    "transmit waiting",
+                    u8("dlci", dlc.dlci),
+                    text("no transmit credits")
+                );
+            } else if dlc.remote_flow_control {
+                debug!(
+                    "rfcomm",
+                    "transmit waiting",
+                    u8("dlci", dlc.dlci),
+                    text("peer flow control off")
+                );
+            }
+        }
         Ok(())
     }
 
@@ -845,6 +900,12 @@ impl<
                 self.mux_deadline = None;
                 match self.mux_state {
                     MuxState::WaitUa => {
+                        warn!(
+                            "rfcomm",
+                            "multiplexer procedure timed out",
+                            text("sabm"),
+                            dec("retry", u32::from(self.mux_retries))
+                        );
                         if self.mux_retries < self.config.max_retries {
                             self.mux_retries = self.mux_retries.saturating_add(1);
                             if self
@@ -859,6 +920,12 @@ impl<
                         }
                     }
                     MuxState::Closing => {
+                        warn!(
+                            "rfcomm",
+                            "multiplexer procedure timed out",
+                            text("disc"),
+                            dec("retry", u32::from(self.mux_retries))
+                        );
                         if self.mux_retries < self.config.max_retries {
                             self.mux_retries = self.mux_retries.saturating_add(1);
                             if self
@@ -886,6 +953,17 @@ impl<
             if !Instant::reached(now, deadline) {
                 continue;
             }
+            warn!("rfcomm", "dlc procedure timed out", |line| {
+                line.u8("dlci", self.dlcs[index].dlci);
+                line.text(match self.dlcs[index].state {
+                    DlcState::WaitPnResponse => "pn",
+                    DlcState::WaitSabm => "pn response",
+                    DlcState::WaitUa => "sabm",
+                    DlcState::Closing => "disc",
+                    DlcState::Incoming | DlcState::Open => "idle",
+                });
+                line.dec("retry", u32::from(self.dlcs[index].retries));
+            });
             match self.dlcs[index].state {
                 DlcState::WaitPnResponse => {
                     if self.dlcs[index].retries < self.config.max_retries {
@@ -1100,10 +1178,20 @@ impl<
             self.handle = Some(handle);
         }
         if self.server_channels == 0 {
+            warn!(
+                "rfcomm",
+                "channel rejected",
+                text("no server channel is listened on")
+            );
             self.queue_reject(cid, ConnectionResult::PsmNotSupported)?;
             return Ok(());
         }
         if self.cid.is_some() || !matches!(self.mux_state, MuxState::Closed) {
+            warn!(
+                "rfcomm",
+                "channel rejected",
+                text("multiplexer already active")
+            );
             self.queue_reject(cid, ConnectionResult::NoResourcesAvailable)?;
             return Ok(());
         }
@@ -1168,6 +1256,13 @@ impl<
                 self.mux_deadline = None;
             }
         }
+        debug!("rfcomm", "multiplexer starting", |line| {
+            line.text(if matches!(direction, ChannelDirection::Outbound) {
+                "sabm sent"
+            } else {
+                "waiting for peer sabm"
+            });
+        });
         Ok(())
     }
 
@@ -1183,10 +1278,15 @@ impl<
         if self.cid != Some(cid) {
             return Ok(());
         }
-        bt_classic_core::trace_packet!("rfcomm rx", data);
         self.pump_rx();
         if self.rx_backlog.push_slice(data).is_err() {
             self.rx_dropped = self.rx_dropped.saturating_add(1);
+            warn!(
+                "rfcomm",
+                "receive backlog full",
+                text("sdu dropped"),
+                dec("dropped", self.rx_dropped)
+            );
             self.emit(EventMeta::Error(Error::NoResources));
             return Err(Error::NoResources);
         }
@@ -1199,6 +1299,7 @@ impl<
         self.mux_deadline = None;
         self.mux_retries = 0;
         if let Some(handle) = self.handle {
+            info!("rfcomm", "multiplexer open", u16("handle", handle.raw()));
             self.emit(EventMeta::Connected { handle, dlci: 0 });
         }
         self.start_pending_outbound();
@@ -1213,6 +1314,12 @@ impl<
         while let Some(server_channel) = self.pending_outbound.pop() {
             if self.actions.is_full() || self.action_data_len + MAX_CONTROL_FRAME > ACTION_DATA_LEN
             {
+                debug!(
+                    "rfcomm",
+                    "dlc start deferred",
+                    u8("server_channel", server_channel),
+                    text("action queue full")
+                );
                 let _ = self.pending_outbound.push(server_channel);
                 return;
             }
@@ -1231,6 +1338,12 @@ impl<
             return Err(Error::UnexpectedState);
         }
         if self.dlcs.len() >= MAX_DLCS {
+            warn!(
+                "rfcomm",
+                "dlc rejected",
+                u8("server_channel", server_channel),
+                text("no free dlc slot")
+            );
             return Err(Error::NoResources);
         }
         let mut dlc = Dlc::new(dlci, self.config);
@@ -1242,6 +1355,13 @@ impl<
         dlc.deadline = Some(self.now.wrapping_add(self.config.response_timeout));
         self.dlcs.push(dlc).map_err(|_| Error::NoResources)?;
         let index = self.dlcs.len() - 1;
+        debug!(
+            "rfcomm",
+            "dlc started",
+            u8("server_channel", server_channel),
+            u8("dlci", dlci),
+            text("pn sent")
+        );
         if let Err(error) = self.send_pn_command(index) {
             self.dlcs.remove(index);
             return Err(error);
@@ -1272,6 +1392,15 @@ impl<
         // credits instead of claiming a mode the peer never asked for; a PN
         // response that arrives later upgrades the DLC through `apply_pn`.
         let credit_based = dlc.peer_pn.map(Pn::credit_based).unwrap_or(false);
+        debug!("rfcomm", "pn negotiated", |line| {
+            line.u8("dlci", dlc.dlci);
+            line.bool("credit_based", credit_based);
+            if credit_based {
+                line.dec("credits", u32::from(dlc.rx_credits.min(255)));
+            } else {
+                line.text("peer sent no pn; no credit mode");
+            }
+        });
         let pn = Pn {
             dlci: dlc.dlci,
             flow_control: if credit_based {
@@ -1311,6 +1440,12 @@ impl<
         if self.dlcs[index].state != DlcState::Incoming {
             return Ok(());
         }
+        debug!(
+            "rfcomm",
+            "dlc accepted",
+            u8("dlci", self.dlcs[index].dlci),
+            bool("pn_received", self.dlcs[index].peer_pn.is_some())
+        );
         self.dlcs[index].accepted = true;
         if let Some(pn) = self.dlcs[index].peer_pn {
             self.apply_pn(index, pn);
@@ -1337,6 +1472,13 @@ impl<
         self.dlcs[index].deadline = None;
         self.dlcs[index].retries = 0;
         let dlci = self.dlcs[index].dlci;
+        info!(
+            "rfcomm",
+            "dlc opened",
+            u8("dlci", dlci),
+            u8("server_channel", frame::server_channel(dlci)),
+            bool("credit_based", self.dlcs[index].credit_based)
+        );
         let mut value = [0u8; Msc::LEN];
         Msc {
             dlci,
@@ -1387,6 +1529,11 @@ impl<
         if frame.dlci == frame::CONTROL_DLCI {
             match self.mux_state {
                 MuxState::Closed | MuxState::WaitL2cap => {
+                    warn!(
+                        "rfcomm",
+                        "multiplexer sabm rejected",
+                        text("multiplexer not started")
+                    );
                     self.send_control(0, FrameType::Dm, true, self.response_bit())?;
                 }
                 MuxState::WaitSabm | MuxState::WaitUa | MuxState::Open => {
@@ -1396,6 +1543,11 @@ impl<
                     }
                 }
                 MuxState::Closing => {
+                    warn!(
+                        "rfcomm",
+                        "multiplexer sabm rejected",
+                        text("multiplexer closing")
+                    );
                     self.send_control(0, FrameType::Dm, true, self.response_bit())?;
                 }
             }
@@ -1405,10 +1557,23 @@ impl<
         let server_channel = frame::server_channel(frame.dlci);
         let Some(index) = self.dlc_index(frame.dlci) else {
             if !frame::is_server_channel(server_channel) || !self.is_listening(server_channel) {
+                warn!(
+                    "rfcomm",
+                    "dlc rejected",
+                    u8("dlci", frame.dlci),
+                    u8("server_channel", server_channel),
+                    text("server channel not listened on")
+                );
                 self.send_control(frame.dlci, FrameType::Dm, true, self.response_bit())?;
                 return Ok(());
             }
             if self.dlcs.len() >= MAX_DLCS {
+                warn!(
+                    "rfcomm",
+                    "dlc rejected",
+                    u8("dlci", frame.dlci),
+                    text("no free dlc slot")
+                );
                 self.send_control(frame.dlci, FrameType::Dm, true, self.response_bit())?;
                 return Ok(());
             }
@@ -1443,6 +1608,12 @@ impl<
                 // Without a PN answer there are no transmit credits, so treat
                 // the DLC as not using credit-based flow control until a late
                 // PN response arrives; otherwise every send would stall.
+                debug!(
+                    "rfcomm",
+                    "sabm before pn response",
+                    u8("dlci", frame.dlci),
+                    text("credit flow control disabled")
+                );
                 self.dlcs[index].credit_based = false;
                 self.dlcs[index].tx_credits = u16::MAX;
                 self.dlcs[index].rx_credits = 0;
@@ -1458,6 +1629,12 @@ impl<
                 self.send_ua(index)?;
             }
             DlcState::Closing => {
+                warn!(
+                    "rfcomm",
+                    "sabm during close",
+                    u8("dlci", frame.dlci),
+                    text("answering with dm")
+                );
                 self.send_control(frame.dlci, FrameType::Dm, true, self.response_bit())?;
             }
         }
@@ -1479,6 +1656,12 @@ impl<
         }
 
         let Some(index) = self.dlc_index(frame.dlci) else {
+            warn!(
+                "rfcomm",
+                "unexpected ua",
+                u8("dlci", frame.dlci),
+                text("unknown dlci")
+            );
             return Ok(());
         };
         match self.dlcs[index].state {
@@ -1489,6 +1672,12 @@ impl<
                 self.finish_close(index, Status::CONNECTION_TERMINATED_BY_LOCAL_HOST);
             }
             DlcState::Incoming | DlcState::WaitPnResponse | DlcState::WaitSabm | DlcState::Open => {
+                debug!(
+                    "rfcomm",
+                    "unexpected ua",
+                    u8("dlci", frame.dlci),
+                    text("no ua outstanding")
+                );
             }
         }
         Ok(())
@@ -1496,10 +1685,21 @@ impl<
 
     fn on_dm(&mut self, frame: Frame<'_>) -> Result<(), Error> {
         if frame.dlci == frame::CONTROL_DLCI {
+            warn!(
+                "rfcomm",
+                "multiplexer rejected by peer",
+                text("dm on control dlci")
+            );
             self.abort_mux(Status::CONNECTION_REJECTED_LIMITED_RESOURCES);
             return Ok(());
         }
         let Some(index) = self.dlc_index(frame.dlci) else {
+            warn!(
+                "rfcomm",
+                "unexpected dm",
+                u8("dlci", frame.dlci),
+                text("unknown dlci")
+            );
             return Ok(());
         };
         let reason = match self.dlcs[index].state {
@@ -1521,6 +1721,12 @@ impl<
         }
 
         let Some(index) = self.dlc_index(frame.dlci) else {
+            warn!(
+                "rfcomm",
+                "unexpected disc",
+                u8("dlci", frame.dlci),
+                text("unknown dlci")
+            );
             self.send_control(frame.dlci, FrameType::Dm, true, self.response_bit())?;
             return Ok(());
         };
@@ -1544,6 +1750,12 @@ impl<
             Ok(mcc) => mcc,
             Err(error) => {
                 self.protocol_errors = self.protocol_errors.saturating_add(1);
+                warn!(
+                    "rfcomm",
+                    "mcc rejected",
+                    text("malformed command"),
+                    dec("protocol_errors", self.protocol_errors)
+                );
                 return Err(error.into());
             }
         };
@@ -1566,6 +1778,12 @@ impl<
         let pn = Pn::parse(mcc.value)?;
         if pn.dlci == frame::CONTROL_DLCI || !frame::is_data_dlci(pn.dlci) {
             if mcc.command {
+                warn!(
+                    "rfcomm",
+                    "pn rejected",
+                    u8("dlci", pn.dlci),
+                    text("invalid dlci")
+                );
                 self.send_control(pn.dlci, FrameType::Dm, true, self.response_bit())?;
             }
             return Ok(());
@@ -1578,10 +1796,23 @@ impl<
                     return Ok(());
                 }
                 if !frame::is_server_channel(server_channel) || !self.is_listening(server_channel) {
+                    warn!(
+                        "rfcomm",
+                        "dlc rejected",
+                        u8("dlci", pn.dlci),
+                        u8("server_channel", server_channel),
+                        text("server channel not listened on")
+                    );
                     self.send_control(pn.dlci, FrameType::Dm, true, self.response_bit())?;
                     return Ok(());
                 }
                 if self.dlcs.len() >= MAX_DLCS {
+                    warn!(
+                        "rfcomm",
+                        "dlc rejected",
+                        u8("dlci", pn.dlci),
+                        text("no free dlc slot")
+                    );
                     self.send_control(pn.dlci, FrameType::Dm, true, self.response_bit())?;
                     return Ok(());
                 }
@@ -1687,6 +1918,11 @@ impl<
             return Ok(());
         }
         self.flow_off = matches!(mcc.kind, MccType::Fcoff);
+        debug!(
+            "rfcomm",
+            "aggregate flow control",
+            bool("flow_off", self.flow_off)
+        );
         self.send_mcc(mcc.kind, false, &[])?;
         if !self.flow_off {
             self.pump_tx();
@@ -1704,10 +1940,22 @@ impl<
 
     fn on_data(&mut self, frame: Frame<'_>) -> Result<(), Error> {
         let Some(index) = self.dlc_index(frame.dlci) else {
+            warn!(
+                "rfcomm",
+                "unexpected data",
+                u8("dlci", frame.dlci),
+                text("unknown dlci")
+            );
             self.send_control(frame.dlci, FrameType::Dm, true, self.response_bit())?;
             return Ok(());
         };
         if self.dlcs[index].state != DlcState::Open {
+            warn!(
+                "rfcomm",
+                "unexpected data",
+                u8("dlci", frame.dlci),
+                text("dlc not open")
+            );
             self.send_control(frame.dlci, FrameType::Dm, true, self.response_bit())?;
             return Ok(());
         }
@@ -1734,6 +1982,12 @@ impl<
             if self.dlcs[index].credit_based {
                 if self.dlcs[index].rx_credits == 0 {
                     self.protocol_errors = self.protocol_errors.saturating_add(1);
+                    warn!(
+                        "rfcomm",
+                        "receive credits exhausted",
+                        u8("dlci", frame.dlci),
+                        text("peer exceeded the credit grant")
+                    );
                     self.abort_dlc(index, Status::CONNECTION_TERMINATED_BY_LOCAL_HOST);
                     return Err(Error::Protocol);
                 }
@@ -1764,6 +2018,13 @@ impl<
         let dlci = self.dlcs[index].dlci;
         if self.send_uih(dlci, Some(grant as u8), &[]).is_ok() {
             self.dlcs[index].rx_credits = self.dlcs[index].rx_credits.saturating_add(grant);
+            debug!(
+                "rfcomm",
+                "credits granted",
+                u8("dlci", dlci),
+                dec("credits", u32::from(grant)),
+                dec("rx_credits", u32::from(self.dlcs[index].rx_credits))
+            );
         }
     }
 
@@ -1834,8 +2095,8 @@ impl<
     }
 
     fn queue_send(&mut self, cid: ChannelId, data: &[u8]) -> Result<(), Error> {
-        bt_classic_core::trace_packet!("rfcomm tx", data);
         if self.actions.is_full() {
+            debug!("rfcomm", "transmit deferred", text("action queue full"));
             return Err(Error::WouldBlock);
         }
         if self.pending_sends == 0 {
@@ -1843,6 +2104,11 @@ impl<
         }
         let end = self.action_data_len + data.len();
         if end > ACTION_DATA_LEN {
+            warn!(
+                "rfcomm",
+                "transmit rejected",
+                text("action data buffer full")
+            );
             return Err(Error::NoResources);
         }
         self.action_data[self.action_data_len..end].copy_from_slice(data);
@@ -1936,6 +2202,12 @@ impl<
                 Ok(total) => total,
                 Err(error) => {
                     self.protocol_errors = self.protocol_errors.saturating_add(1);
+                    warn!(
+                        "rfcomm",
+                        "frame rejected",
+                        text(frame_error_label(error)),
+                        dec("protocol_errors", self.protocol_errors)
+                    );
                     self.rx_backlog.clear();
                     self.emit(EventMeta::Error(Error::Frame(error)));
                     break;
@@ -1943,12 +2215,24 @@ impl<
             };
             if total > MAX_FRAME_TOTAL {
                 self.protocol_errors = self.protocol_errors.saturating_add(1);
+                warn!(
+                    "rfcomm",
+                    "frame rejected",
+                    text("frame too large"),
+                    dec("protocol_errors", self.protocol_errors)
+                );
                 self.rx_backlog.clear();
                 self.emit(EventMeta::Error(Error::Frame(FrameError::InvalidLength)));
                 break;
             }
             if self.rx_backlog.len() < total {
                 self.protocol_errors = self.protocol_errors.saturating_add(1);
+                warn!(
+                    "rfcomm",
+                    "frame rejected",
+                    text("frame split across l2cap sdus"),
+                    dec("protocol_errors", self.protocol_errors)
+                );
                 self.rx_backlog.clear();
                 self.emit(EventMeta::Error(Error::Frame(FrameError::Incomplete)));
                 break;
@@ -1960,7 +2244,12 @@ impl<
                 Ok(parsed) => parsed,
                 Err(error) => {
                     self.protocol_errors = self.protocol_errors.saturating_add(1);
-                    bt_classic_core::trace_err!("rfcomm rx", "frame rejected", &buffer[..total]);
+                    warn!(
+                        "rfcomm",
+                        "frame rejected",
+                        text(frame_error_label(error)),
+                        dec("protocol_errors", self.protocol_errors)
+                    );
                     self.rx_backlog.clear();
                     self.emit(EventMeta::Error(Error::Frame(error)));
                     break;
@@ -2027,6 +2316,12 @@ impl<
         let dlci = self.dlcs[index].dlci;
         self.dlcs.remove(index);
         if let Some(handle) = handle {
+            info!(
+                "rfcomm",
+                "dlc closed",
+                u8("dlci", dlci),
+                u8("reason", reason.raw())
+            );
             self.emit(EventMeta::Closed {
                 handle,
                 dlci,
@@ -2062,6 +2357,7 @@ impl<
         let handle = self.handle;
         if !matches!(self.mux_state, MuxState::Closed) {
             if let Some(handle) = handle {
+                info!("rfcomm", "multiplexer closed", u8("reason", reason.raw()));
                 self.emit(EventMeta::Closed {
                     handle,
                     dlci: 0,
@@ -2071,6 +2367,12 @@ impl<
         }
         while let Some(dlc) = self.dlcs.pop() {
             if let Some(handle) = handle {
+                info!(
+                    "rfcomm",
+                    "dlc closed",
+                    u8("dlci", dlc.dlci),
+                    u8("reason", reason.raw())
+                );
                 self.emit(EventMeta::Closed {
                     handle,
                     dlci: dlc.dlci,

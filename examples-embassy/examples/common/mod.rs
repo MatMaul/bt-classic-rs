@@ -76,21 +76,30 @@ pub fn stack_config(name: &str) -> StackConfig {
     }
 }
 
-/// Installs the `log` logger used by the library crates' packet traces.
+/// Installs the `log` logger used by the library crates' log records.
 ///
-/// `BT_TRACE=all` (or `BT_TRACE=1`) enables every record. Any other value is a
-/// prefix filter on the rendered record, so `BT_TRACE=l2cap` keeps the L2CAP
-/// records and `BT_TRACE=avdtp` the AVDTP ones. With `BT_TRACE` unset, nothing
-/// is installed.
+/// `BT_LOG` selects the records to print. It accepts a global level plus
+/// per-module overrides:
 ///
-/// The examples enable the libraries' `trace-log` feature through this crate's
-/// `trace` feature: `cargo run --example audio_source --features trace`. Without
-/// it the library crates contain no trace code and this logger stays silent.
-pub fn init_trace() {
-    if std::env::var_os("BT_TRACE").is_some() && !cfg!(feature = "trace") {
+/// ```text
+/// BT_LOG=trace                       # every record
+/// BT_LOG=info,l2cap=debug            # info globally, debug for l2cap
+/// BT_LOG=off,hci=trace,rfcomm=warn   # only those two modules
+/// BT_LOG=l2cap                       # one module, every level
+/// ```
+///
+/// Levels are `error`, `warn`, `info`, `debug`, `trace`, and `off`; `all` and
+/// `1` mean `trace`. A module name matches the record's layer as a prefix. With
+/// `BT_LOG` unset, nothing is installed.
+///
+/// The examples enable the libraries' `log` backend through this crate's
+/// `log` feature: `cargo run --example audio_source --features log`. Without
+/// it the library crates contain no log code and this logger stays silent.
+pub fn init_log() {
+    if std::env::var_os("BT_LOG").is_some() && !cfg!(feature = "log") {
         eprintln!(
-            "BT_TRACE is set, but this build has no library packet traces; \
-             rebuild with `--features trace`"
+            "BT_LOG is set, but this build has no library log records; \
+             rebuild with `--features log`"
         );
     }
 
@@ -98,45 +107,113 @@ pub fn init_trace() {
 
     static INIT: Once = Once::new();
     INIT.call_once(|| {
-        let Ok(value) = std::env::var("BT_TRACE") else {
+        let Ok(value) = std::env::var("BT_LOG") else {
             return;
         };
-        let filter = if value.is_empty() || value == "1" || value == "all" {
-            None
-        } else {
-            Some(value)
-        };
+        let filter = Filter::parse(&value);
+        let max_level = filter.max_level();
         let _ = FILTER.set(filter);
         if log::set_logger(&LOGGER).is_ok() {
-            log::set_max_level(log::LevelFilter::Trace);
+            log::set_max_level(max_level);
         }
     });
 }
 
-static LOGGER: TraceLogger = TraceLogger;
-static FILTER: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+static LOGGER: HostLogger = HostLogger;
+static FILTER: std::sync::OnceLock<Filter> = std::sync::OnceLock::new();
 
-struct TraceLogger;
+struct HostLogger;
 
-impl log::Log for TraceLogger {
+impl log::Log for HostLogger {
     fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.level() <= log::Level::Trace
+        FILTER.get().is_some_and(|filter| {
+            filter.enabled(metadata.target(), metadata.level().to_level_filter())
+        })
     }
 
     fn log(&self, record: &log::Record<'_>) {
         if !self.enabled(record.metadata()) {
             return;
         }
-        let message = record.args().to_string();
-        if let Some(filter) = FILTER.get().and_then(|filter| filter.as_deref()) {
-            if !message.starts_with(filter) {
-                return;
-            }
-        }
-        eprintln!("{message}");
+        eprintln!("{}", record.args());
     }
 
     fn flush(&self) {}
+}
+
+/// Host-side `BT_LOG` filter.
+///
+/// The record target is the layer passed to the level macros, so a directive
+/// such as `l2cap=debug` selects the L2CAP records while the global level
+/// applies to everything else.
+struct Filter {
+    global: log::LevelFilter,
+    modules: Vec<(String, log::LevelFilter)>,
+}
+
+impl Filter {
+    fn parse(value: &str) -> Self {
+        let mut filter = Filter {
+            global: log::LevelFilter::Off,
+            modules: Vec::new(),
+        };
+        // A bare `BT_LOG=` keeps the old "everything" behaviour.
+        if value.trim().is_empty() {
+            filter.global = log::LevelFilter::Trace;
+            return filter;
+        }
+        for directive in value
+            .split(',')
+            .map(str::trim)
+            .filter(|part| !part.is_empty())
+        {
+            if let Some((module, level)) = directive.split_once('=') {
+                if let Some(level) = parse_level(level.trim()) {
+                    filter.modules.push((module.trim().to_owned(), level));
+                }
+            } else if let Some(level) = parse_level(directive) {
+                filter.global = level;
+            } else {
+                // A bare module name enables every level for that module.
+                filter
+                    .modules
+                    .push((directive.to_owned(), log::LevelFilter::Trace));
+            }
+        }
+        filter
+    }
+
+    fn enabled(&self, target: &str, level: log::LevelFilter) -> bool {
+        let allowed = self
+            .modules
+            .iter()
+            .filter(|(module, _)| target.starts_with(module.as_str()))
+            .max_by_key(|(module, _)| module.len())
+            .map_or(self.global, |(_, level)| *level);
+        allowed != log::LevelFilter::Off && level <= allowed
+    }
+
+    fn max_level(&self) -> log::LevelFilter {
+        self.modules
+            .iter()
+            .map(|(_, level)| *level)
+            .chain(std::iter::once(self.global))
+            .max()
+            .unwrap_or(log::LevelFilter::Off)
+    }
+}
+
+fn parse_level(value: &str) -> Option<log::LevelFilter> {
+    match value.to_ascii_lowercase().as_str() {
+        "all" | "1" => Some(log::LevelFilter::Trace),
+        "error" => Some(log::LevelFilter::Error),
+        "warn" => Some(log::LevelFilter::Warn),
+        "info" => Some(log::LevelFilter::Info),
+        "debug" => Some(log::LevelFilter::Debug),
+        "trace" => Some(log::LevelFilter::Trace),
+        "off" | "none" => Some(log::LevelFilter::Off),
+        _ => None,
+    }
 }
 
 pub fn earlier_deadline(a: Option<Instant>, b: Option<Instant>) -> Option<Instant> {

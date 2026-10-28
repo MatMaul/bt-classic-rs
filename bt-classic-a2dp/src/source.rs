@@ -1,6 +1,8 @@
 //! The A2DP source facade: SDP discovery, AVDTP setup, SBC encoding, and RTP
 //! packetization.
 
+use bt_classic_core::{debug, info, warn};
+
 use bt_classic_core::{
     BdAddr, ConnHandle, DefaultStack, Duration, Error as CoreError, Instant, L2capAction,
     sdp::well_known,
@@ -443,15 +445,6 @@ impl<const PCM_SAMPLES: usize, const MEDIA_LEN: usize> A2dpSource<PCM_SAMPLES, M
         self.marker = false;
         self.next_packet = Some(self.advance_deadline(frames, samples_per_frame, sample_rate));
 
-        bt_classic_core::trace_record!("rtp tx", "media", |line| {
-            line.u16("seq", header.sequence);
-            line.u32("ts", header.timestamp);
-            line.u32("ssrc", header.ssrc);
-            line.u8("pt", header.payload_type);
-            line.u8("frames", frames as u8);
-            line.u32("len", offset as u32);
-        });
-
         Some(MediaTx {
             cid,
             data: &self.media[..offset],
@@ -654,8 +647,16 @@ impl<const PCM_SAMPLES: usize, const MEDIA_LEN: usize> A2dpSource<PCM_SAMPLES, M
                     .unwrap_or(false);
                 if has_sbc {
                     self.negotiate(seid);
-                } else if let Err(error) = self.try_next_sink_sep() {
-                    self.fail(error);
+                } else {
+                    debug!(
+                        "a2dp",
+                        "endpoint skipped",
+                        u8("seid", seid),
+                        text("no SBC capability")
+                    );
+                    if let Err(error) = self.try_next_sink_sep() {
+                        self.fail(error);
+                    }
                 }
             }
             avdtp::Event::Configured { .. } => {
@@ -703,6 +704,11 @@ impl<const PCM_SAMPLES: usize, const MEDIA_LEN: usize> A2dpSource<PCM_SAMPLES, M
                 self.next_packet = Some(self.now);
                 self.marker = true;
                 self.underrun_reported = false;
+                info!("a2dp", "source streaming", |line| {
+                    if let Some(handle) = self.handle {
+                        line.u16("handle", handle.raw());
+                    }
+                });
                 if let Some(handle) = self.handle {
                     self.emit(A2dpEvent::Streaming { handle });
                 }
@@ -710,6 +716,7 @@ impl<const PCM_SAMPLES: usize, const MEDIA_LEN: usize> A2dpSource<PCM_SAMPLES, M
             avdtp::Event::Suspended { .. } => {
                 self.state = SourceState::Suspended;
                 self.next_packet = None;
+                info!("a2dp", "source suspended");
                 if let Some(handle) = self.handle {
                     self.emit(A2dpEvent::Suspended { handle });
                 }
@@ -719,8 +726,12 @@ impl<const PCM_SAMPLES: usize, const MEDIA_LEN: usize> A2dpSource<PCM_SAMPLES, M
                     self.emit(A2dpEvent::DelayReported { handle, delay });
                 }
             }
-            avdtp::Event::Closed { .. } | avdtp::Event::Aborted { .. } => self.stop_stream(),
+            avdtp::Event::Closed { .. } | avdtp::Event::Aborted { .. } => {
+                info!("a2dp", "source stream stopped");
+                self.stop_stream();
+            }
             avdtp::Event::SignalingClosed { .. } => {
+                info!("a2dp", "signaling closed");
                 self.initiated = false;
                 if self.state != SourceState::Idle {
                     self.stop_stream();
@@ -895,11 +906,13 @@ impl<const PCM_SAMPLES: usize, const MEDIA_LEN: usize> A2dpSource<PCM_SAMPLES, M
     }
 
     fn fail(&mut self, error: Error) {
+        warn!("a2dp", "source error");
         self.emit(A2dpEvent::Error(error));
     }
 
     fn emit(&mut self, event: A2dpEvent) {
         if self.events.push_back(event).is_err() {
+            warn!("a2dp", "event queue full", text("event dropped"));
             self.events_dropped = self.events_dropped.saturating_add(1);
         }
     }

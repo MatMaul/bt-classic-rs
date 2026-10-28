@@ -332,7 +332,7 @@ pub enum Command {
 impl Command {
     /// Returns whether the command parameters carry secret material.
     ///
-    /// Tracing redacts the parameters of these commands instead of logging the
+    /// Logging redacts the parameters of these commands instead of logging the
     /// link key, PIN, passkey, or OOB data they carry.
     pub const fn carries_secret(&self) -> bool {
         matches!(

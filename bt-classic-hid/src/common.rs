@@ -1,5 +1,7 @@
 //! Queue items shared by the host and device facades.
 
+use bt_classic_core::warn;
+
 use heapless::Vec;
 
 use bt_classic_core::{
@@ -40,12 +42,14 @@ pub(crate) struct OutMessage<const N: usize> {
 impl<const N: usize> OutMessage<N> {
     pub(crate) fn new(cid: ChannelId, data: &[u8]) -> Result<Self, Error> {
         if data.len() > N || data.len() > u16::MAX as usize {
+            warn!(
+                "hidp",
+                "message dropped",
+                text("does not fit the outgoing buffer"),
+                dec("len", data.len() as u32)
+            );
             return Err(Error::NoResources);
         }
-        bt_classic_core::trace_record!("hidp tx", "packet", |line| {
-            line.u16("cid", cid.raw());
-            line.hex(data);
-        });
         let mut message = Self {
             cid,
             len: data.len() as u16,

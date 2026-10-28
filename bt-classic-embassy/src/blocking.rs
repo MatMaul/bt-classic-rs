@@ -7,6 +7,8 @@
 //! the runner so it is retried on the next call; the stack is never polled for
 //! a second packet while one is still undelivered.
 
+use bt_classic_core::{debug, info};
+
 use bt_classic_core::{Command, ConnHandle, Instant, PbFlag};
 use bt_hci::ControllerToHostPacket;
 use bt_hci::transport::blocking::Transport as BlockingTransport;
@@ -136,6 +138,7 @@ where
         } = self;
 
         if !*initialized {
+            info!("runner", "initializing stack");
             stack.init(now);
             *initialized = true;
         }
@@ -145,8 +148,13 @@ where
             match transport.write(&RawCommand {
                 data: &buffers.command()[..len],
             }) {
-                Ok(()) => *pending_command = None,
-                Err(TryError::Busy) => {}
+                Ok(()) => {
+                    debug!("runner", "deferred write completed", text("command"));
+                    *pending_command = None;
+                }
+                Err(TryError::Busy) => {
+                    debug!("runner", "write busy", text("command retained"));
+                }
                 Err(TryError::Error(error)) => return Err(Error::Transport(error)),
             }
         }
@@ -157,8 +165,13 @@ where
                 pb: pending.pb,
                 data: &buffers.acl()[..pending.len],
             }) {
-                Ok(()) => *pending_acl = None,
-                Err(TryError::Busy) => {}
+                Ok(()) => {
+                    debug!("runner", "deferred write completed", text("acl"));
+                    *pending_acl = None;
+                }
+                Err(TryError::Busy) => {
+                    debug!("runner", "write busy", text("acl retained"));
+                }
                 Err(TryError::Error(error)) => return Err(Error::Transport(error)),
             }
         }
@@ -169,8 +182,13 @@ where
                 packet_status: 0,
                 data: &buffers.sco()[..pending.len],
             }) {
-                Ok(()) => *pending_sco = None,
-                Err(TryError::Busy) => {}
+                Ok(()) => {
+                    debug!("runner", "deferred write completed", text("sco"));
+                    *pending_sco = None;
+                }
+                Err(TryError::Busy) => {
+                    debug!("runner", "write busy", text("sco retained"));
+                }
                 Err(TryError::Error(error)) => return Err(Error::Transport(error)),
             }
         }
@@ -193,6 +211,7 @@ where
         let deadline = earliest(stack.next_deadline(), app.next_deadline());
         if let Some(deadline) = deadline {
             if Instant::reached(now, deadline) {
+                debug!("runner", "timer due");
                 stack.handle_timeout(now);
                 app.handle_timeout(now);
             }
@@ -206,6 +225,7 @@ where
                 }) {
                     Ok(()) => {}
                     Err(TryError::Busy) => {
+                        debug!("runner", "write busy", text("command retained"));
                         *pending_command = Some(command);
                         break;
                     }
@@ -228,6 +248,7 @@ where
                 }) {
                     Ok(()) => {}
                     Err(TryError::Busy) => {
+                        debug!("runner", "write busy", text("acl retained"));
                         *pending_acl = Some(pending);
                         break;
                     }
@@ -249,6 +270,7 @@ where
                 }) {
                     Ok(()) => {}
                     Err(TryError::Busy) => {
+                        debug!("runner", "write busy", text("sco retained"));
                         *pending_sco = Some(pending);
                         break;
                     }

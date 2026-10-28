@@ -7,5 +7,5 @@
 //! profile actions in the same way. This library target holds that shared
 //! adapter code so the two suites cannot drift.
 
+pub mod log;
 pub mod support;
-pub mod trace;

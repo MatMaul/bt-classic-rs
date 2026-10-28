@@ -7,6 +7,8 @@
 //! exposes requests to the application. Large objects are streamed as bounded
 //! `Body`/`EndOfBody` chunks; the session never buffers a whole object.
 
+use bt_classic_core::{debug, info, warn};
+
 use heapless::{Deque, Vec};
 
 use bt_classic_core::{
@@ -361,6 +363,7 @@ impl<
         self.handle = Some(handle);
         self.connect_requested = true;
         self.connect_psm = Some(psm);
+        debug!("obex", "direct psm connect", u16("psm", psm));
         if !self.security_satisfied() {
             self.require_security();
             return Ok(());
@@ -407,6 +410,12 @@ impl<
             };
             return Ok(());
         };
+        info!("obex", "disconnect started", |line| {
+            line.text(match self.role {
+                ObexRole::Client => "client",
+                ObexRole::Server => "server",
+            });
+        });
         match self.role {
             ObexRole::Client => {
                 if !matches!(
@@ -466,6 +475,12 @@ impl<
         }
         self.active = Some(active);
         self.state = ObexState::Receiving;
+        info!(
+            "obex",
+            "transfer started",
+            text("get"),
+            bool("image_handle", image_handle.is_some())
+        );
         Ok(())
     }
 
@@ -498,6 +513,12 @@ impl<
                 deadline,
             });
             self.srm = SrmState::Disabled;
+            info!(
+                "obex",
+                "transfer started",
+                text("put"),
+                bool("end_of_body", end_of_body)
+            );
         } else if let Some(active) = self.active.as_mut() {
             active.first_request = false;
             active.deadline = deadline;
@@ -659,9 +680,17 @@ impl<
                 match result {
                     Ok(info) => {
                         let psm = info.psm.unwrap_or(bip_sdp::PSM);
+                        debug!("obex", "sdp result", |line| {
+                            line.text(if info.psm.is_some() {
+                                "record psm"
+                            } else {
+                                "well-known psm"
+                            });
+                        });
                         self.begin_connect(handle, psm)
                     }
                     Err(error) => {
+                        warn!("obex", "sdp discovery failed");
                         self.state = ObexState::Idle;
                         self.emit(QueuedEvent::Error(error));
                         Err(error)
@@ -688,6 +717,7 @@ impl<
             return;
         }
         self.deadline = None;
+        warn!("obex", "operation timeout", text(state_name(self.state)));
         self.protocol_errors = self.protocol_errors.saturating_add(1);
         self.emit(QueuedEvent::Error(Error::Timeout));
 
@@ -762,10 +792,6 @@ impl<
         if let Some(message) = self.out.pop_front() {
             self.current_out = Some(message);
             let message = self.current_out.as_ref()?;
-            bt_classic_core::trace_record!("obex tx", "packet", |line| {
-                line.u16("cid", message.cid.raw());
-                line.hex(message.as_slice());
-            });
             return Some(L2capAction::Send {
                 cid: message.cid,
                 data: message.as_slice(),
@@ -919,6 +945,7 @@ impl<
             });
         }
         if !self.security_satisfied() {
+            warn!("obex", "channel rejected", text("security"));
             self.require_security();
             return self.push_action(QueuedAction::L2capReject {
                 cid,
@@ -1064,14 +1091,10 @@ impl<
         if self.cid != Some(cid) {
             return Ok(());
         }
-        bt_classic_core::trace_record!("obex rx", "packet", |line| {
-            line.u16("cid", cid.raw());
-            line.hex(data);
-        });
         let message = match Message::parse(data) {
             Ok(message) => message,
             Err(error) => {
-                bt_classic_core::trace_err!("obex", "malformed packet", data);
+                warn!("obex", "malformed packet", dec("len", data.len() as u32));
                 self.protocol_errors = self.protocol_errors.saturating_add(1);
                 self.emit(QueuedEvent::Error(error));
                 return Ok(());
@@ -1172,6 +1195,12 @@ impl<
         self.state = ObexState::Connected;
         self.session_active = true;
         self.deadline = None;
+        info!(
+            "obex",
+            "session connected",
+            dec("connection_id", self.connection_id),
+            u16("max_packet", max_packet)
+        );
         if let Some(handle) = self.handle {
             self.emit(QueuedEvent::Connected {
                 handle,
@@ -1235,6 +1264,7 @@ impl<
         };
 
         if !self.connection_matches(&headers) {
+            warn!("obex", "connection id mismatch", text("request"));
             self.protocol_errors = self.protocol_errors.saturating_add(1);
             self.respond_error(self.now, ResponseCode::BadRequest)?;
             return Ok(());
@@ -1256,6 +1286,12 @@ impl<
         let Some(handle) = self.handle else {
             return Err(Error::UnexpectedState);
         };
+        debug!(
+            "obex",
+            "request routed",
+            bool("body", headers.has_body),
+            bool("image_handle", headers.image_handle.is_some())
+        );
         self.emit(QueuedEvent::Request {
             handle,
             request: ObexRequest { operation, headers },
@@ -1317,6 +1353,12 @@ impl<
                 .unwrap_or(0);
             self.state = ObexState::Connected;
             self.session_active = true;
+            info!(
+                "obex",
+                "session connected",
+                dec("connection_id", self.connection_id),
+                u16("max_packet", self.peer_max_packet)
+            );
             if let Some(handle) = self.handle {
                 self.emit(QueuedEvent::Connected {
                     handle,
@@ -1325,6 +1367,11 @@ impl<
                 });
             }
         } else {
+            warn!(
+                "obex",
+                "connect rejected by peer",
+                dec("code", u32::from(code.as_raw()))
+            );
             self.protocol_errors = self.protocol_errors.saturating_add(1);
             self.emit(QueuedEvent::Error(Error::Response(code)));
             if let Some(cid) = self.cid {
@@ -1349,6 +1396,7 @@ impl<
         let headers = match read_headers(message, 0, &mut body) {
             Ok(headers) => headers,
             Err(error) => {
+                warn!("obex", "malformed response");
                 self.protocol_errors = self.protocol_errors.saturating_add(1);
                 self.emit(QueuedEvent::Error(error));
                 return Ok(());
@@ -1356,6 +1404,7 @@ impl<
         };
 
         if code.is_continue() {
+            let previous = self.srm;
             if headers.srm == Some(1) {
                 self.srm = if headers.srmp == Some(1) {
                     SrmState::Waiting
@@ -1364,6 +1413,15 @@ impl<
                 };
             } else if matches!(self.srm, SrmState::Waiting) && headers.srmp != Some(1) {
                 self.srm = SrmState::Active;
+            }
+            if self.srm != previous {
+                debug!("obex", "srm negotiated", |line| {
+                    line.text(match self.srm {
+                        SrmState::Waiting => "srmp wait",
+                        SrmState::Active => "active",
+                        _ => "disabled",
+                    });
+                });
             }
         }
 
@@ -1397,6 +1455,7 @@ impl<
                     active.first_request = false;
                     active.deadline = self.now.wrapping_add(self.config.response_timeout);
                 }
+                debug!("obex", "continuation requested", text("without srm"));
                 self.send_get_continuation()?;
             } else if let Some(active) = self.active.as_mut() {
                 active.deadline = self.now.wrapping_add(self.config.response_timeout);
@@ -1408,6 +1467,11 @@ impl<
         self.deadline = None;
         self.srm = SrmState::Disabled;
         self.state = ObexState::Connected;
+        info!(
+            "obex",
+            "transfer finished",
+            dec("code", u32::from(code.as_raw()))
+        );
         if let Some(handle) = self.handle {
             self.emit(QueuedEvent::Complete {
                 handle,
@@ -1575,6 +1639,12 @@ impl<
     fn queue_packet(&mut self, packet: &[u8]) -> Result<(), Error> {
         let cid = self.cid.ok_or(Error::UnexpectedState)?;
         if packet.len() > usize::from(self.outgoing_max_packet()) {
+            warn!(
+                "obex",
+                "packet exceeds peer limit",
+                dec("len", packet.len() as u32),
+                u16("limit", self.outgoing_max_packet())
+            );
             return Err(Error::NoResources);
         }
         let message = OutMessage::new(cid, packet)?;
@@ -1630,6 +1700,12 @@ impl<
     }
 
     fn require_security(&mut self) {
+        debug!("obex", "waiting for security", |line| {
+            line.text(match self.role {
+                ObexRole::Client => "client",
+                ObexRole::Server => "server",
+            });
+        });
         self.state = ObexState::WaitingForSecurity;
         if self.awaiting_security {
             return;
@@ -1664,6 +1740,29 @@ impl<
         self.actions.clear();
         self.current_out = None;
         self.state = ObexState::Idle;
+    }
+}
+
+// Keep the helper available even when this crate's own logging is off: the
+// macro is selected by `bt-classic-core`'s features, which another crate in the
+// graph may have enabled. Without a backend the macros expand to nothing, so
+// the helper is unused either way.
+#[cfg_attr(
+    not(all(feature = "log", any(feature = "std", feature = "defmt"))),
+    allow(dead_code)
+)]
+fn state_name(state: ObexState) -> &'static str {
+    match state {
+        ObexState::Idle => "idle",
+        ObexState::WaitingForLink => "waiting-for-link",
+        ObexState::WaitingForSecurity => "waiting-for-security",
+        ObexState::Discovering => "discovering",
+        ObexState::Connecting => "connecting",
+        ObexState::Negotiating => "negotiating",
+        ObexState::Connected => "connected",
+        ObexState::Receiving => "receiving",
+        ObexState::Disconnecting => "disconnecting",
+        ObexState::Listening => "listening",
     }
 }
 

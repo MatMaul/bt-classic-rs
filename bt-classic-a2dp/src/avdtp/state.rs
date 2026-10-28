@@ -5,6 +5,8 @@
 //! channel after a stream is opened. The session never touches the transport:
 //! it emits [`L2capAction`] values and consumes [`Input`] values.
 
+use bt_classic_core::{debug, info, warn};
+
 use bt_classic_core::{
     ChannelId, ConnHandle, ConnectionResult, Duration, ErtmParams, Instant, L2capAction,
     L2capChannelParams, L2capMode, PsmPolicy, SecurityRequirements, SecurityState, Status,
@@ -707,6 +709,11 @@ impl Session {
             if Instant::reached(now, transaction.deadline) {
                 self.pending_transaction = None;
                 self.counters.timeouts = self.counters.timeouts.saturating_add(1);
+                warn!(
+                    "avdtp",
+                    "transaction timeout",
+                    u8("signal", transaction.signal.as_raw())
+                );
                 self.emit(Event::Timeout {
                     signal: transaction.signal,
                 });
@@ -715,6 +722,11 @@ impl Session {
         if self.rx_fragment.active && Instant::reached(now, self.rx_fragment.deadline) {
             self.rx_fragment.reset();
             self.counters.malformed_packets = self.counters.malformed_packets.saturating_add(1);
+            warn!(
+                "avdtp",
+                "fragment timeout",
+                text("discarding partial signaling message")
+            );
             self.emit(Event::ProtocolError {
                 error: ProtocolError::BadLength,
             });
@@ -781,6 +793,11 @@ impl Session {
             return Err(Error::UnexpectedState);
         }
         if !self.security_ok() {
+            warn!(
+                "avdtp",
+                "signaling connect blocked by security",
+                u16("handle", handle.raw())
+            );
             self.emit(Event::SecurityRequired {
                 handle,
                 requirements: self.config.security,
@@ -1104,10 +1121,20 @@ impl Session {
             return Err(Error::UnexpectedState);
         }
         if self.pending_transaction.is_some() {
+            debug!(
+                "avdtp",
+                "command deferred",
+                text("another signaling transaction is in flight")
+            );
             return Err(Error::WouldBlock);
         }
         if !self.security_ok() {
             let handle = self.handle.ok_or(Error::UnexpectedState)?;
+            warn!(
+                "avdtp",
+                "command blocked by security",
+                u8("signal", signal.as_raw())
+            );
             self.emit(Event::SecurityRequired {
                 handle,
                 requirements: self.config.security,
@@ -1226,7 +1253,6 @@ impl Session {
             (len, end, true, false)
         };
 
-        bt_classic_core::trace_packet!("avdtp tx", &packet[..len]);
         self.queue_send(cid, &packet[..len])?;
         if let Some(message) = self.tx_queue.front_mut() {
             message.offset = new_offset;
@@ -1257,6 +1283,11 @@ impl Session {
             self.handle = Some(handle);
         }
         if !self.security_ok() {
+            warn!(
+                "avdtp",
+                "channel rejected",
+                text("security requirements not met")
+            );
             self.emit(Event::SecurityRequired {
                 handle,
                 requirements: self.config.security,
@@ -1278,8 +1309,21 @@ impl Session {
         {
             ChannelRole::Media
         } else {
+            warn!(
+                "avdtp",
+                "channel rejected",
+                text("no free signaling or media role")
+            );
             return self.queue_reject(cid, ConnectionResult::NoResourcesAvailable);
         };
+
+        debug!("avdtp", "channel accepted", |line| {
+            line.text(if role == ChannelRole::Signaling {
+                "signaling"
+            } else {
+                "media"
+            });
+        });
 
         match role {
             ChannelRole::Signaling => {
@@ -1380,6 +1424,11 @@ impl Session {
                 if data.is_empty() || data[0] >> 6 != 2 {
                     self.counters.malformed_packets =
                         self.counters.malformed_packets.saturating_add(1);
+                    warn!(
+                        "avdtp",
+                        "media rejected",
+                        text("not RTP; tearing down stream")
+                    );
                     self.emit(Event::ProtocolError {
                         error: ProtocolError::BadHeaderFormat,
                     });
@@ -1414,14 +1463,6 @@ impl Session {
                 return Ok(());
             }
         };
-
-        bt_classic_core::trace_record!("avdtp rx", "signal", |line| {
-            line.u8("label", packet.transaction);
-            line.u8("packet", packet.packet_type.as_raw());
-            line.u8("message", packet.message_type.as_raw());
-            line.u8("signal", packet.signal.map_or(0, SignalId::as_raw));
-            line.hex(data);
-        });
 
         match packet.packet_type {
             PacketType::Single => self.process_message(
@@ -1530,6 +1571,7 @@ impl Session {
     ) -> Result<(), Error> {
         if !signal.is_known() {
             self.counters.unsupported_signals = self.counters.unsupported_signals.saturating_add(1);
+            warn!("avdtp", "unsupported signal", u8("signal", signal.as_raw()));
             return self.send_general_reject(transaction, ProtocolError::NotSupportedCommand);
         }
 
@@ -1554,6 +1596,11 @@ impl Session {
                 | SignalId::DelayReporting
         ) && !self.security_ok()
         {
+            warn!(
+                "avdtp",
+                "command blocked by security",
+                u8("signal", signal.as_raw())
+            );
             if let Some(handle) = self.handle {
                 self.emit(Event::SecurityRequired {
                     handle,
@@ -1717,6 +1764,12 @@ impl Session {
             local.state = StreamState::Configured;
         }
         self.send_accept(transaction, SignalId::SetConfiguration, Body::Empty)?;
+        info!(
+            "avdtp",
+            "stream configured",
+            u8("local_seid", acp_seid),
+            u8("remote_seid", int_seid)
+        );
         self.emit(Event::Configured {
             local_seid: acp_seid,
             remote_seid: int_seid,
@@ -1785,6 +1838,12 @@ impl Session {
             stream.capabilities = capabilities;
         }
         self.send_accept(transaction, SignalId::Reconfigure, Body::Empty)?;
+        debug!(
+            "avdtp",
+            "stream reconfigured",
+            u8("local_seid", local_seid),
+            u8("remote_seid", remote_seid)
+        );
         self.emit(Event::Configured {
             local_seid,
             remote_seid,
@@ -1812,6 +1871,12 @@ impl Session {
             local.state = StreamState::Open;
         }
         self.send_accept(transaction, SignalId::Open, Body::Empty)?;
+        info!(
+            "avdtp",
+            "stream open",
+            u8("local_seid", local_seid),
+            u8("remote_seid", remote_seid)
+        );
         self.emit(Event::Opened {
             local_seid,
             remote_seid,
@@ -1845,6 +1910,12 @@ impl Session {
             local.state = StreamState::Streaming;
         }
         self.send_accept(transaction, SignalId::Start, Body::Empty)?;
+        info!(
+            "avdtp",
+            "stream started",
+            u8("local_seid", local_seid),
+            u8("remote_seid", remote_seid)
+        );
         self.emit(Event::Started {
             local_seid,
             remote_seid,
@@ -1871,6 +1942,12 @@ impl Session {
             local.state = StreamState::Open;
         }
         self.send_accept(transaction, SignalId::Suspend, Body::Empty)?;
+        info!(
+            "avdtp",
+            "stream suspended",
+            u8("local_seid", local_seid),
+            u8("remote_seid", remote_seid)
+        );
         self.emit(Event::Suspended {
             local_seid,
             remote_seid,
@@ -1895,6 +1972,12 @@ impl Session {
         // The peer that sent Close owns the transport-channel teardown; closing
         // it here would race with the peer's L2CAP Disconnection Request.
         self.teardown_stream(false)?;
+        info!(
+            "avdtp",
+            "stream closed by peer",
+            u8("local_seid", local_seid),
+            u8("remote_seid", remote_seid)
+        );
         self.emit(Event::Closed {
             local_seid,
             remote_seid,
@@ -1911,6 +1994,12 @@ impl Session {
         }
         let (local_seid, remote_seid) = (stream.local_seid, stream.remote_seid);
         self.teardown_stream(true)?;
+        warn!(
+            "avdtp",
+            "stream aborted",
+            u8("local_seid", local_seid),
+            u8("remote_seid", remote_seid)
+        );
         self.emit(Event::Aborted {
             local_seid,
             remote_seid,
@@ -1960,12 +2049,22 @@ impl Session {
         if pending.label != transaction {
             self.counters.wrong_transaction_labels =
                 self.counters.wrong_transaction_labels.saturating_add(1);
+            warn!(
+                "avdtp",
+                "response rejected",
+                text("wrong transaction label")
+            );
             self.emit(Event::ProtocolError {
                 error: ProtocolError::BadHeaderFormat,
             });
             return Ok(());
         }
         if pending.signal != signal {
+            warn!(
+                "avdtp",
+                "response rejected",
+                text("response does not match the outstanding command")
+            );
             self.emit(Event::ProtocolError {
                 error: ProtocolError::BadHeaderFormat,
             });
@@ -1978,6 +2077,12 @@ impl Session {
                 Ok(Body::Error(raw)) => ProtocolError::from_raw(raw),
                 _ => ProtocolError::BadLength,
             };
+            warn!(
+                "avdtp",
+                "command rejected by peer",
+                u8("signal", signal.as_raw()),
+                u8("error", error.as_raw())
+            );
             self.emit(Event::Rejected { signal, error });
             return Ok(());
         }
@@ -2074,6 +2179,11 @@ impl Session {
         } else {
             ProtocolError::BadLength
         };
+        warn!(
+            "avdtp",
+            "general reject received",
+            u8("error", error.as_raw())
+        );
         self.emit(Event::Rejected {
             signal: signal.unwrap_or(pending.signal),
             error,
@@ -2114,6 +2224,7 @@ impl Session {
             });
         }
         self.emit(Event::DiscoveryComplete { count });
+        debug!("avdtp", "discovery complete", u8("endpoints", count));
         Ok(())
     }
 
@@ -2243,6 +2354,11 @@ impl Session {
                 role: ChannelRole::Media,
             })
             .map_err(|_| Error::NoResources)?;
+        debug!(
+            "avdtp",
+            "opening media channel",
+            u16("handle", handle.raw())
+        );
         if let Some(stream) = self.stream.as_mut() {
             stream.media = MediaState::Connecting;
         }
@@ -2251,6 +2367,11 @@ impl Session {
 
     fn teardown_stream(&mut self, close_media: bool) -> Result<(), Error> {
         if let Some(stream) = self.stream.take() {
+            debug!(
+                "avdtp",
+                "stream torn down",
+                bool("close_media", close_media)
+            );
             if let Some(local) = self
                 .local_seps
                 .iter_mut()
@@ -2278,6 +2399,12 @@ impl Session {
     ) -> Result<(), Error> {
         if Some(cid) == self.signaling {
             let media_cid = self.media.take();
+            info!(
+                "avdtp",
+                "signaling closed",
+                u16("handle", handle.raw()),
+                u8("reason", reason.raw())
+            );
             self.signaling = None;
             self.signaling_connecting = false;
             self.pending_transaction = None;
@@ -2295,6 +2422,12 @@ impl Session {
             self.emit(Event::SignalingClosed { handle });
             Ok(())
         } else if Some(cid) == self.media {
+            info!(
+                "avdtp",
+                "media closed",
+                u16("cid", cid.raw()),
+                u8("reason", reason.raw())
+            );
             self.media = None;
             self.media_validated = false;
             if let Some(stream) = self.stream.as_mut() {
@@ -2319,6 +2452,7 @@ impl Session {
     }
 
     fn reset_link(&mut self) {
+        info!("avdtp", "link reset", text("dropping all session state"));
         self.signaling = None;
         self.signaling_connecting = false;
         self.media = None;
@@ -2378,6 +2512,12 @@ impl Session {
         error: ProtocolError,
     ) -> Result<(), Error> {
         self.counters.rejected_commands = self.counters.rejected_commands.saturating_add(1);
+        warn!(
+            "avdtp",
+            "command rejected",
+            u8("signal", signal.as_raw()),
+            u8("error", error.as_raw())
+        );
         let buffer = [error.as_raw()];
         self.enqueue_message(transaction, MessageType::Reject, Some(signal), &buffer)?;
         self.schedule_tx()
@@ -2385,6 +2525,7 @@ impl Session {
 
     fn send_general_reject(&mut self, transaction: u8, error: ProtocolError) -> Result<(), Error> {
         self.counters.rejected_commands = self.counters.rejected_commands.saturating_add(1);
+        warn!("avdtp", "general reject sent", u8("error", error.as_raw()));
         let buffer = [error.as_raw()];
         self.enqueue_message(transaction, MessageType::GeneralReject, None, &buffer)?;
         self.schedule_tx()

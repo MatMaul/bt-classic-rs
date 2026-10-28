@@ -20,10 +20,10 @@ bt-classic-test-vectors = { path = "../testing/bt-classic-test-vectors" }
 [features]
 default = []
 defmt = ["dep:defmt", "bt-classic-core/defmt", "bt-classic-obex/defmt"]
-std = []
-# Compile in packet-level trace records; see `bt_classic_core::trace`.
-trace = ["bt-classic-core/trace", "bt-classic-obex/trace"]
-trace-log = ["trace", "bt-classic-core/trace-log", "bt-classic-obex/trace-log"]
+# Compile in log records; see `bt_classic_core::log`. `std` selects the `log`
+# crate backend.
+log = ["bt-classic-core/log", "bt-classic-obex/log"]
+std = ["log", "bt-classic-core/std", "bt-classic-obex/std"]
 
 [lints.rust]
 unsafe_code = "deny"

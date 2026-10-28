@@ -445,7 +445,7 @@ impl FusedIterator for CompletedPackets<'_> {}
 
 /// Returns whether an event's parameters carry secret material.
 ///
-/// Tracing redacts the parameters of these events instead of logging the link
+/// Logging redacts the parameters of these events instead of logging the link
 /// key or passkey they carry.
 pub const fn carries_secret(code: u8) -> bool {
     matches!(
