@@ -135,6 +135,7 @@ pub(crate) struct Engine<const PCM_SAMPLES: usize, const SCO_PACKET: usize, cons
     tx_underrun_reported: bool,
     rx_underrun_reported: bool,
     sco_pending: bool,
+    sco_setup_fallback: bool,
     control: Deque<ControlAction, CONTROL_ACTIONS>,
     events: Deque<HfpEvent, EVENTS>,
     events_dropped: u32,
@@ -198,6 +199,7 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
             tx_underrun_reported: false,
             rx_underrun_reported: false,
             sco_pending: false,
+            sco_setup_fallback: false,
             control: Deque::new(),
             events: Deque::new(),
             events_dropped: 0,
@@ -950,6 +952,7 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
         self.tx_underrun_reported = false;
         self.rx_underrun_reported = false;
         self.sco_pending = false;
+        self.sco_setup_fallback = false;
         self.control.clear();
     }
 
@@ -1535,10 +1538,39 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
                 dec("peer", self.peer_features),
                 dec("local", u32::from(self.config.ag_features()))
             );
+            // HFP 1.6 section 4.11.1: the Audio Gateway advertises the codecs
+            // it accepts with `AT+BAC` once the SLC is up. BlueZ, BTstack, and
+            // Zephyr all send it; a Hands-Free unit that needs the list before
+            // it switches its audio path keeps decoding narrowband speech even
+            // after a `+BCS` exchange, which sounds like noise when the host
+            // then sends mSBC frames over a transparent link.
+            if self.send_ag_codecs().is_err() {
+                // The AT queue is bounded; a lost advertisement only costs the
+                // peer's codec list, not the SLC.
+                debug!("hfp", "codec list deferred", text("at queue full"));
+            }
             if let Some(handle) = self.handle {
                 self.emit(HfpEvent::ServiceLevelConnection { handle });
             }
         }
+    }
+
+    /// Advertises the Audio Gateway's codec list during SLC.
+    fn send_ag_codecs(&mut self) -> Result<(), Error> {
+        if !self.codec_negotiation_supported() {
+            debug!("hfp", "codec list skipped", |line| {
+                line.text(if self.config.codecs.msbc {
+                    "peer lacks codec negotiation"
+                } else {
+                    "local wideband disabled"
+                });
+            });
+            return Ok(());
+        }
+        let mut line = LineBuilder::new();
+        line.push(b"AT+BAC=").map_err(|_| Error::NoResources)?;
+        self.push_codec_list(&mut line, self.config.codecs.mask())?;
+        self.send_built(&line)
     }
 
     /// Sends the Hands-Free unit's available codec list during SLC.
@@ -2154,6 +2186,7 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
         }
         self.sco_handle = Some(handle);
         self.sco_pending = false;
+        self.sco_setup_fallback = false;
         self.ag_await = AgAwait::None;
         self.next_audio = Some(self.now);
         self.tx_underrun_reported = false;
@@ -2176,10 +2209,50 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
         if self.addr.is_some() && self.addr != Some(addr) {
             return;
         }
+        if self.try_basic_setup_after_enhanced(status) {
+            return;
+        }
         self.sco_pending = false;
         self.ag_await = AgAwait::None;
         warn!("hfp", "audio setup failed", u8("status", status.raw()));
         self.emit(HfpEvent::Error(Error::Status(status)));
+    }
+
+    /// Retries the audio setup with the legacy command after a controller
+    /// rejects the enhanced codec parameters.
+    ///
+    /// `Enhanced Setup Synchronous Connection` carries the codec explicitly but
+    /// a controller may still reject its parameters with `Invalid HCI Command
+    /// Parameters`. The legacy command reaches the same transparent eSCO link
+    /// through the packet-type mask and the voice setting, so fall back to it
+    /// once instead of failing the call. Also used when the controller only
+    /// wires its SCO data path for one of the two commands.
+    fn try_basic_setup_after_enhanced(&mut self, status: Status) -> bool {
+        if self.sco_setup_fallback || status != Status::INVALID_HCI_COMMAND_PARAMETERS {
+            return false;
+        }
+        let Some(handle) = self.handle else {
+            return false;
+        };
+        let Some(esco) = self.sco_params(self.selected_codec).esco else {
+            return false;
+        };
+        self.sco_setup_fallback = true;
+        warn!(
+            "hfp",
+            "enhanced setup rejected",
+            text("falling back to the legacy command")
+        );
+        match self.push_control(ControlAction::Setup {
+            handle,
+            params: ScoParams::transparent_basic(esco),
+        }) {
+            Ok(()) => {
+                self.sco_pending = true;
+                true
+            }
+            Err(_) => false,
+        }
     }
 
     fn on_sco_disconnected(&mut self, handle: ConnHandle, _reason: Status) {

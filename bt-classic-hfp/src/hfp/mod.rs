@@ -290,8 +290,13 @@ impl Default for HfpConfig {
                 ..RfcommConfig::default()
             },
             sco_cvsd: ScoParams::cvsd(),
+            // The kernel's T2 transparent block through `Enhanced Setup
+            // Synchronous Connection`, which is the command BlueZ uses when
+            // the controller advertises it. Controllers that reject the
+            // enhanced parameters fall back to the legacy command inside the
+            // engine.
             sco_msbc: ScoParams::transparent_esco(bt_classic_core::EscoParams::transparent(
-                8_000, 60, 12, 0x02,
+                8_000, 60, 13, 0x02,
             )),
             security: None,
             server_channel: 3,

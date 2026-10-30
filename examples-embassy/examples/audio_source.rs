@@ -10,15 +10,25 @@
 //! Target, HFP Audio Gateway on RFCOMM channel 3, and HSP Audio Gateway on
 //! RFCOMM channel 4) and serves whichever one the peer uses:
 //!
-//! - an A2DP sink gets a 440 Hz tone after AVDTP setup;
+//! - an A2DP sink gets a 440 Hz tone for a short preview after AVDTP setup;
 //! - a headset or speaker acting as the AVRCP controller drives the local
 //!   player through the target (served in every profile selection, because the
 //!   record is always advertised and phones are the target side of AVCTP);
-//! - an HFP Hands-Free unit gets the Service Level Connection and a call;
+//! - an HFP Hands-Free unit gets the Service Level Connection, a simulated
+//!   incoming call, and call audio;
 //! - an HSP headset gets the AT channel, a `RING`, and SCO audio.
 //!
 //! The call tone is 660 Hz against A2DP's 440 Hz, so the two audio paths are
-//! distinguishable by ear when a call takes over from the stream.
+//! distinguishable by ear when a call takes over from the stream. The example
+//! plays A2DP for a short preview before ringing the headset (repeating `RING`
+//! until it is answered); answering the call on the headset switches the Audio
+//! Gateway to the call tone, which keeps playing for as long as the call is
+//! active. HFP advertises HFP 1.6 wideband speech
+//! and negotiates mSBC when the headset supports it (16 kHz, 16-bit PCM over
+//! eSCO), falling back to CVSD otherwise. In-band ring tone is not advertised,
+//! so the headset generates its own ring tone. `--cvsd` keeps the call path
+//! narrowband (no `AT+BAC`/`+BCS` exchange), which isolates the wideband path
+//! when a headset plays noise instead of the call tone.
 //!
 //! `--profile a2dp|hfp|hsp` selects the profile the example actively drives:
 //! A2DP/auto page a sink, while HFP/HSP wait for the headset to page us. The
@@ -27,11 +37,12 @@
 //! stream follows, before it opens the HFP SLC. When the A2DP stream starts, the
 //! example asks the Audio Gateway to open the HFP SLC (it discovers the
 //! headset's Hands-Free record and opens RFCOMM), because some headsets never
-//! initiate it; it also rings once an SLC the headset opened arrives. `--hsp`
-//! opens the Headset record instead. A call suspends A2DP as soon as it starts
-//! ringing or is answered, before the SCO/eSCO link is set up, and a failed
-//! audio setup is retried a few times. HFP and HSP listen on different RFCOMM
-//! server channels so both fit on one multiplexer.
+//! initiate it. The incoming call is scheduled after the A2DP preview starts
+//! (or after the SLC if no stream ever starts), and it rings as soon as the SLC
+//! is up. `--hsp` opens the Headset record instead. Ringing
+//! suspends A2DP before the SCO/eSCO link is set up, the headset's answer starts
+//! the call audio, and a failed audio setup is retried a few times. HFP and HSP
+//! listen on different RFCOMM server channels so both fit on one multiplexer.
 //!
 //! In `--a2dp`/`auto` runs it pages the peer, or starts an inquiry when no
 //! address is given (an A2DP source is the client). `--hfp`/`--hsp` runs are
@@ -51,6 +62,18 @@
 //! (see `common::init_log` for the level and per-module syntax). The
 //! user-channel socket needs root, and the HCI device must be down and unclaimed
 //! by BlueZ.
+//!
+//! A2DP, AVRCP, SDP, and RFCOMM work over the kernel's HCI user channel, but
+//! **SCO/eSCO audio does not**: `btusb` sends synchronous data over the USB
+//! isochronous endpoint and refuses it outright when the kernel does not know
+//! the SCO connection (`btusb_send_frame()` returns `-ENODEV` while
+//! `hci_conn_num(hdev, SCO_LINK) == 0`), which is always the case while the user
+//! channel owns the device and the kernel stops processing HCI events. Every
+//! `poll_sco` packet is then dropped by the driver, and inbound SCO data never
+//! arrives because the isochronous interface is never activated. The HFP/HSP
+//! audio path therefore stays silent on a USB controller (watch for
+//! `hci0: sending frame failed (-19)` in `dmesg`); use a UART/serial HCI
+//! transport or a userspace USB transport to carry SCO.
 
 mod common;
 
@@ -58,8 +81,8 @@ use bt_classic_a2dp::{A2dpEvent, A2dpInput, A2dpSource, SourceConfig, SourceStat
 use bt_classic_avrcp::{AvrcpConfig, AvrcpEvent, AvrcpInput, AvrcpTarget};
 use bt_classic_core::{
     AUTH_REQUIREMENT_BONDING, BdAddr, ClassOfDevice, ConnHandle, DefaultStack, Duration, Error,
-    Event, InquiryParams, Instant, IoCapabilities, LinkKey, PendingActions, PsmPolicy, ScanEnable,
-    SdpConfig, SecurityManager, ServiceRecord, Status, sdp_records,
+    Event, InquiryParams, Instant, IoCapabilities, LinkKey, PendingActions, PsmPolicy, Role,
+    ScanEnable, SdpConfig, SecurityManager, ServiceRecord, Status, sdp_records,
 };
 use bt_classic_embassy::{Application, Runner};
 use bt_classic_hfp::{
@@ -78,8 +101,13 @@ const HFP_CHANNEL: u8 = 3;
 const HSP_CHANNEL: u8 = 4;
 
 /// The HFP Audio Gateway feature mask and profile version advertised in SDP.
-const AG_FEATURES: u16 = 0x01eb;
-const AG_VERSION: u16 = 0x0105;
+///
+/// HFP 1.6 adds codec negotiation and eSCO S4, so a capable headset can select
+/// wideband mSBC. In-band ring tone is deliberately clear: the example never
+/// streams ring audio over SCO, and headsets that honor in-band ringing stay
+/// silent until the call is answered.
+const AG_FEATURES: u16 = 0x0be3;
+const AG_VERSION: u16 = 0x0106;
 
 /// The local Class of Device: a smartphone, the device an Audio Gateway
 /// emulates. Headsets use it to classify their peers and to decide whether to
@@ -110,9 +138,27 @@ const A2DP_TONE_HZ: f32 = 440.0;
 /// distinguishable by ear when one replaces the other.
 const CALL_TONE_HZ: f32 = 660.0;
 
-/// Sample rate of the call path. The Audio Gateway runs CVSD, whose host PCM
-/// ring is 8 kHz.
+/// Sample rate of the narrowband call path. CVSD host PCM is 8 kHz; wideband
+/// mSBC uses 16 kHz and 16-bit samples instead.
 const CALL_SAMPLE_RATE: u32 = 8_000;
+
+/// Amplitude of the 16-bit call tone used for wideband mSBC.
+const CALL_TONE_I16: f32 = 8_000.0;
+
+/// How long the A2DP tone plays before the example simulates an incoming call.
+///
+/// The call is anchored to A2DP streaming: the sink hears a short media preview,
+/// then A2DP is suspended and the headset rings. When no A2DP stream is ever
+/// started (an HFP-only headset), the same delay is measured from the
+/// service-level connection instead.
+const A2DP_PLAY_TIME: Duration = Duration::from_secs(2);
+
+/// How often to repeat `RING` while an incoming call is unanswered.
+///
+/// Headsets that generate their own ring tone generally keep ringing only
+/// while the Audio Gateway keeps signalling the call; a single `RING` is easy
+/// to miss.
+const RING_INTERVAL: Duration = Duration::from_secs(1);
 
 /// A scheduled retry for an SCO/eSCO link the controller failed to establish.
 #[derive(Clone, Copy)]
@@ -127,6 +173,15 @@ const fn profile_name(profile: AudioProfile) -> &'static str {
         AudioProfile::Hfp => "HFP",
         AudioProfile::Hsp => "HSP",
     }
+}
+
+/// Advances a tone phase by `step` radians, wrapping once per period.
+fn advance_phase(mut phase: f32, step: f32) -> f32 {
+    phase += step;
+    if phase > core::f32::consts::TAU {
+        phase -= core::f32::consts::TAU;
+    }
+    phase
 }
 
 /// The audio source owns the media player, so it is the AVRCP target; a sink,
@@ -187,6 +242,8 @@ struct Options {
     /// A previously generated link key to offer for `target`, so a rerun does
     /// not have to pair again.
     link_key: Option<LinkKey>,
+    /// Keep the HFP/HSP call path narrowband instead of negotiating mSBC.
+    cvsd: bool,
 }
 
 /// Audio source application: inquiry, link security, A2DP/AVRCP streaming, and
@@ -222,23 +279,47 @@ struct AudioSourceApp {
     ag_phase: f32,
     pcm: [i16; 2048],
     ag_audio: Option<AudioProfile>,
+    /// Codec selected for the active HFP call (`None` while no audio link is
+    /// up, and always CVSD for HSP).
+    ag_codec: Option<AudioCodec>,
     hfp_call_state: CallState,
     hsp_call_active: bool,
+    /// The profile whose Service Level Connection is established, if any.
+    slc_profile: Option<AudioProfile>,
+    /// When the simulated incoming call is due, anchored to A2DP streaming.
+    call_at: Option<Instant>,
+    /// The call came due before the Service Level Connection was up.
+    call_pending: bool,
+    /// `RING` was sent; the headset has not been rung twice.
+    call_sent: bool,
+    /// When to repeat `RING` while the incoming call is unanswered.
+    ring_at: Option<Instant>,
     audio_retry: Option<AudioRetry>,
     audio_retries: u8,
     ag_pcm: [i8; 480],
     ag_received: [i8; 480],
+    ag_pcm_i16: [i16; 480],
+    ag_received_i16: [i16; 480],
 }
 
 impl AudioSourceApp {
     /// Creates an application that connects to `target` or discovers a peer.
-    fn new(target: Option<BdAddr>, selection: Selection, link_key: Option<LinkKey>) -> Self {
+    fn new(
+        target: Option<BdAddr>,
+        selection: Selection,
+        link_key: Option<LinkKey>,
+        wideband: bool,
+    ) -> Self {
         let mut security = security_manager("BT_AUDIO_PIN");
         if let (Some(addr), Some(key)) = (target, link_key) {
             // A key from a previous run lets the controller answer the
             // `LinkKey Request` without going through pairing again.
             security.set_link_key(addr, key);
         }
+        let mut hfp_config = HfpConfig::audio_gateway(HFP_CHANNEL).with_wideband(wideband);
+        // The example never streams ring audio over SCO, so let the headset
+        // generate its own ring tone instead of waiting for an in-band one.
+        hfp_config.features.in_band_ring = false;
         Self {
             source: A2dpSource::new(SourceConfig::default()).expect("A2DP source config"),
             avrcp: AvrcpTarget::new(AvrcpConfig {
@@ -247,11 +328,8 @@ impl AudioSourceApp {
                 ..AvrcpConfig::default()
             })
             .expect("AVRCP target config"),
-            gateway: DefaultAudioGateway::new(
-                HfpConfig::audio_gateway(HFP_CHANNEL),
-                HspConfig::audio_gateway(HSP_CHANNEL),
-            )
-            .expect("HFP/HSP Audio Gateway config"),
+            gateway: DefaultAudioGateway::new(hfp_config, HspConfig::audio_gateway(HSP_CHANNEL))
+                .expect("HFP/HSP Audio Gateway config"),
             pending: PendingActions::default(),
             selection,
             target,
@@ -279,12 +357,20 @@ impl AudioSourceApp {
             ag_phase: 0.0,
             pcm: [0; 2048],
             ag_audio: None,
+            ag_codec: None,
             hfp_call_state: CallState::Idle,
             hsp_call_active: false,
+            slc_profile: None,
+            call_at: None,
+            call_pending: false,
+            call_sent: false,
+            ring_at: None,
             audio_retry: None,
             audio_retries: 0,
             ag_pcm: [0; 480],
             ag_received: [0; 480],
+            ag_pcm_i16: [0; 480],
+            ag_received_i16: [0; 480],
         }
     }
 
@@ -331,8 +417,14 @@ impl AudioSourceApp {
         self.hfp_requested = false;
         self.hsp_requested = false;
         self.ag_audio = None;
+        self.ag_codec = None;
         self.hfp_call_state = CallState::Idle;
         self.hsp_call_active = false;
+        self.slc_profile = None;
+        self.call_at = None;
+        self.call_pending = false;
+        self.call_sent = false;
+        self.ring_at = None;
         self.audio_retry = None;
         self.audio_retries = 0;
         self.ag_phase = 0.0;
@@ -374,15 +466,32 @@ impl AudioSourceApp {
         if self.gateway.buffered_samples(profile) >= 240 {
             return;
         }
-        let step = core::f32::consts::TAU * CALL_TONE_HZ / CALL_SAMPLE_RATE as f32;
-        for sample in &mut self.ag_pcm {
-            *sample = (self.ag_phase.sin() * 40.0) as i8;
-            self.ag_phase += step;
-            if self.ag_phase > core::f32::consts::TAU {
-                self.ag_phase -= core::f32::consts::TAU;
+        // mSBC is wideband and uses signed 16-bit samples at 16 kHz; CVSD (and
+        // HSP) uses the 8-bit 8 kHz ring.
+        let wideband =
+            profile == AudioProfile::Hfp && matches!(self.ag_codec, Some(AudioCodec::Msbc));
+        let sample_rate = if wideband {
+            AudioCodec::Msbc.sample_rate()
+        } else {
+            CALL_SAMPLE_RATE
+        };
+        let step = core::f32::consts::TAU * CALL_TONE_HZ / sample_rate as f32;
+        let mut phase = self.ag_phase;
+        if wideband {
+            for sample in &mut self.ag_pcm_i16 {
+                *sample = (phase.sin() * CALL_TONE_I16) as i16;
+                phase = advance_phase(phase, step);
             }
+            self.ag_phase = phase;
+            let _ = self.gateway.write_pcm_i16(&self.ag_pcm_i16);
+        } else {
+            for sample in &mut self.ag_pcm {
+                *sample = (phase.sin() * 40.0) as i8;
+                phase = advance_phase(phase, step);
+            }
+            self.ag_phase = phase;
+            let _ = self.gateway.write_pcm(profile, &self.ag_pcm);
         }
-        let _ = self.gateway.write_pcm(profile, &self.ag_pcm);
     }
 
     /// Asks the Audio Gateway to open the service-level connection once A2DP
@@ -484,6 +593,7 @@ impl AudioSourceApp {
         if profile == AudioProfile::Hsp {
             self.hsp_call_active = false;
         }
+        self.ring_at = None;
         self.audio_retry = None;
     }
 
@@ -527,14 +637,54 @@ impl AudioSourceApp {
         }
     }
 
-    /// Handles a service-level connection shared by HFP and HSP.
-    fn on_service_level(&mut self, now: Instant, profile: AudioProfile, handle: ConnHandle) {
+    /// Schedules the simulated incoming call.
+    ///
+    /// `restart` re-anchors the deadline, which the A2DP `Streaming` event
+    /// does so the sink always gets the full media preview even when the
+    /// service-level connection came up first. Without a restart the deadline
+    /// is only set when none is pending, which is the HFP-only fallback.
+    fn schedule_call(&mut self, now: Instant, restart: bool) {
+        if self.call_sent || self.call_pending {
+            return;
+        }
+        if restart || self.call_at.is_none() {
+            self.call_at = Some(now.wrapping_add(A2DP_PLAY_TIME));
+        }
+    }
+
+    /// Rings the headset once the simulated call is due and the SLC is up.
+    ///
+    /// A call that comes due before the SLC waits for it instead of ringing
+    /// into a connection that cannot carry AT commands.
+    fn service_call(&mut self, now: Instant) {
+        let Some(at) = self.call_at else {
+            return;
+        };
+        if !Instant::reached(now, at) {
+            return;
+        }
+        self.call_at = None;
+        let Some(profile) = self.slc_profile else {
+            self.call_pending = true;
+            return;
+        };
+        self.ring_incoming(now, profile);
+    }
+
+    /// Rings the headset for the simulated incoming call.
+    ///
+    /// Media is suspended before `RING`, not when the audio link comes up: a
+    /// live A2DP stream can make the later SCO/eSCO setup fail.
+    fn ring_incoming(&mut self, now: Instant, profile: AudioProfile) {
+        if self.call_sent {
+            return;
+        }
+        self.call_sent = true;
+        self.call_pending = false;
         println!(
-            "{} SLC established on {handle:?}; ringing the headset",
+            "incoming call: suspending A2DP and ringing the headset ({})",
             profile_name(profile)
         );
-        // Stop media before ringing, not when the audio link comes up: a live
-        // A2DP stream can make the later SCO setup fail.
         self.start_call(now, profile);
         let result = match profile {
             AudioProfile::Hfp => self.gateway.incoming_call(now, None),
@@ -542,6 +692,52 @@ impl AudioSourceApp {
         };
         if let Err(error) = result {
             println!("{} ring failed: {error:?}", profile_name(profile));
+        }
+        self.ring_at = Some(now.wrapping_add(RING_INTERVAL));
+    }
+
+    /// Repeats `RING` while the call is still incoming.
+    ///
+    /// Phones keep ringing until the call is answered or rejected; a single
+    /// `RING` is not enough for headsets that generate their own tone.
+    fn service_ring(&mut self, now: Instant) {
+        let Some(at) = self.ring_at else {
+            return;
+        };
+        if !Instant::reached(now, at) {
+            return;
+        }
+        let Some(profile) = self.slc_profile else {
+            self.ring_at = None;
+            return;
+        };
+        let still_ringing = match profile {
+            AudioProfile::Hfp => self.hfp_call_state == CallState::Incoming,
+            AudioProfile::Hsp => {
+                self.hsp_call_active && !self.gateway.is_audio_active(AudioProfile::Hsp)
+            }
+        };
+        if !self.call_sent || !still_ringing {
+            self.ring_at = None;
+            return;
+        }
+        if let Err(error) = self.gateway.ring(now, profile) {
+            println!("{} ring failed: {error:?}", profile_name(profile));
+        }
+        self.ring_at = Some(now.wrapping_add(RING_INTERVAL));
+    }
+
+    /// Handles a service-level connection shared by HFP and HSP.
+    fn on_service_level(&mut self, now: Instant, profile: AudioProfile, handle: ConnHandle) {
+        println!("{} SLC established on {handle:?}", profile_name(profile));
+        self.slc_profile = Some(profile);
+        if self.call_pending {
+            // The call came due before the SLC was up; ring now.
+            self.ring_incoming(now, profile);
+        } else {
+            // If A2DP has not started streaming yet, measure the media preview
+            // from the SLC so an HFP-only headset still receives a call.
+            self.schedule_call(now, false);
         }
     }
 
@@ -553,6 +749,8 @@ impl AudioSourceApp {
         codec: Option<AudioCodec>,
     ) {
         self.ag_audio = Some(profile);
+        self.ag_codec = codec;
+        self.ring_at = None;
         self.audio_retry = None;
         self.audio_retries = 0;
         if profile == AudioProfile::Hsp {
@@ -569,6 +767,7 @@ impl AudioSourceApp {
     fn on_audio_disconnected(&mut self, profile: AudioProfile) {
         if self.ag_audio == Some(profile) {
             self.ag_audio = None;
+            self.ag_codec = None;
         }
         self.audio_retry = None;
         println!("{} audio disconnected", profile_name(profile));
@@ -639,9 +838,14 @@ impl AudioSourceApp {
                 println!("HFP call state {state:?}");
                 self.hfp_call_state = state;
                 if state == CallState::Idle {
+                    self.ring_at = None;
                     self.audio_retry = None;
                     self.audio_retries = 0;
                 } else {
+                    if state != CallState::Incoming {
+                        // Answered (or otherwise moved on): stop the ring cadence.
+                        self.ring_at = None;
+                    }
                     self.suspend_a2dp(now);
                 }
             }
@@ -753,10 +957,14 @@ impl AudioSourceApp {
                     self.streaming = true;
                     self.media_paused = false;
                     println!("A2DP streaming on {handle:?}");
+                    // Play the tone for the full preview window before the
+                    // simulated call rings. Re-anchor here so the sink always
+                    // hears the whole preview even when the SLC came up first.
+                    self.schedule_call(now, true);
                     // A call may already be ringing when the stream starts: keep
                     // media off the link so the later SCO/eSCO setup is not
                     // starved by it.
-                    if self.any_call_active() {
+                    if self.call_sent || self.any_call_active() {
                         self.suspend_a2dp(now);
                     }
                     self.request_slc(now);
@@ -829,7 +1037,11 @@ impl AudioSourceApp {
 
         if let Some(profile) = self.ag_audio {
             self.fill_ag_pcm();
-            let _ = self.gateway.read_pcm(profile, &mut self.ag_received);
+            if profile == AudioProfile::Hfp && matches!(self.ag_codec, Some(AudioCodec::Msbc)) {
+                let _ = self.gateway.read_pcm_i16(&mut self.ag_received_i16);
+            } else {
+                let _ = self.gateway.read_pcm(profile, &mut self.ag_received);
+            }
         }
     }
 }
@@ -879,8 +1091,14 @@ impl Application for AudioSourceApp {
                 self.hsp_requested = false;
                 self.reconnect_at = None;
                 self.ag_audio = None;
+                self.ag_codec = None;
                 self.hfp_call_state = CallState::Idle;
                 self.hsp_call_active = false;
+                self.slc_profile = None;
+                self.call_at = None;
+                self.call_pending = false;
+                self.call_sent = false;
+                self.ring_at = None;
                 self.audio_retry = None;
                 self.audio_retries = 0;
                 self.media_paused = false;
@@ -971,6 +1189,8 @@ impl Application for AudioSourceApp {
         let deadline = earlier_deadline(self.source.next_deadline(), self.avrcp.next_deadline());
         let deadline = earlier_deadline(deadline, self.gateway.next_deadline());
         let deadline = earlier_deadline(deadline, self.reconnect_at);
+        let deadline = earlier_deadline(deadline, self.call_at);
+        let deadline = earlier_deadline(deadline, self.ring_at);
         let retry = self.audio_retry.map(|retry| retry.at);
         earlier_deadline(deadline, retry)
     }
@@ -979,6 +1199,8 @@ impl Application for AudioSourceApp {
         self.source.handle_timeout(now);
         self.avrcp.handle_timeout(now);
         self.gateway.handle_timeout(now);
+        self.service_call(now);
+        self.service_ring(now);
         if self
             .reconnect_at
             .is_some_and(|deadline| Instant::reached(now, deadline))
@@ -1076,6 +1298,9 @@ impl Application for AudioSourceApp {
         // queued replies here, then drive authentication and encryption.
         self.security.service(now, stack);
 
+        // Ring once the A2DP preview window has elapsed and the SLC is up.
+        self.service_call(now);
+        self.service_ring(now);
         self.service_a2dp(now, stack);
         self.service_avrcp(now, stack);
         self.apply_gateway_actions(now, stack);
@@ -1109,7 +1334,9 @@ fn usage() -> ! {
         "  --supervision-timeout <secs> link supervision timeout, 0 disables\n",
         "                               (default: 5.12 s)\n",
         "  --link-key <hex>             128-bit link key from a previous run\n",
-        "                               (32 hex digits), skips pairing"
+        "                               (32 hex digits), skips pairing\n",
+        "  --cvsd                        keep HFP/HSP narrowband instead of\n",
+        "                               negotiating mSBC wideband speech"
     ));
     std::process::exit(2);
 }
@@ -1123,6 +1350,7 @@ fn parse_options() -> Options {
     let mut selection = Selection::Auto;
     let mut supervision_timeout = Some(DEFAULT_SUPERVISION_TIMEOUT);
     let mut link_key = None;
+    let mut cvsd = false;
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -1147,6 +1375,7 @@ fn parse_options() -> Options {
                 let Some(value) = args.next() else { usage() };
                 link_key = Some(common::parse_link_key(&value).unwrap_or_else(|| usage()));
             }
+            "--cvsd" => cvsd = true,
             "--help" | "-h" => usage(),
             text => {
                 // Reject anything that is neither a known option nor a peer
@@ -1180,6 +1409,7 @@ fn parse_options() -> Options {
         selection,
         supervision_timeout,
         link_key,
+        cvsd,
     }
 }
 
@@ -1208,6 +1438,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let transport = bt_hci_linux::Transport::new(options.dev)?;
     println!("opened HCI device {}", options.dev);
     let mut config = common::stack_config("bt-classic audio source");
+    // Synchronous flow control must be enabled so the controller reports SCO
+    // packet completions; otherwise the host stalls after the controller's
+    // initial SCO buffer count.
+    config.controller_to_host_flow_control = true;
     config.sdp = SdpConfig {
         server: Some(SDP_RECORDS),
         ..SdpConfig::default()
@@ -1220,6 +1454,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // or the headset's connection attempt is dropped and nothing ever happens.
     config.scan_enable = ScanEnable::Page;
     config.auto_accept_connections = true;
+    // Accept the inbound link as Central, the role BlueZ asks for. The headset
+    // may still switch roles later; the request only decides who owns the
+    // piconet when the ACL link comes up.
+    config.accept_role = Role::Central;
     config.accept_incoming_sco = true;
     config.class_of_device = AG_CLASS_OF_DEVICE;
     config.link_supervision_timeout = options.supervision_timeout;
@@ -1228,7 +1466,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         eprintln!("SDP record database is invalid: {error:?}");
     }
 
-    let app = AudioSourceApp::new(options.target, options.selection, options.link_key);
+    let app = AudioSourceApp::new(
+        options.target,
+        options.selection,
+        options.link_key,
+        !options.cvsd,
+    );
     let mut runner = Runner::new(stack, transport, app);
     runner.run().await?;
     if runner.app().failed() {

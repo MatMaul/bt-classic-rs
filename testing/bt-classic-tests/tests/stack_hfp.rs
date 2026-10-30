@@ -5,7 +5,7 @@ mod support;
 
 use bt_classic_core::{
     Attribute, ConnHandle, Duration, Instant, L2capAction, PsmPolicy, ScoLinkType, SdpConfig,
-    SecurityRequirements, SecurityState, ServiceRecord, StackConfig, Status, Value,
+    SecurityRequirements, SecurityState, ServiceRecord, StackConfig, Status, Value, hci::codes::op,
     sdp::well_known,
 };
 use bt_classic_hfp::{
@@ -407,6 +407,13 @@ impl Harness {
             self.sco_handle,
             ScoLinkType::Esco,
         );
+        // The runner drains the controller's synchronous queue; here the
+        // payloads are mirrored to the peer by `PendingSco`, so take them out
+        // of the stack without delivering them again. Without this drain the
+        // per-link queue stops accepting packets after its two-packet
+        // capacity, which caps a test at two frames of audio.
+        let mut buffer = [0u8; 1024];
+        while stack.poll_sco(&mut buffer).is_some() {}
     }
 
     /// Records the AT lines carried by an RFCOMM data channel.
@@ -914,12 +921,100 @@ fn wideband_codec_negotiation_uses_msbc() {
 }
 
 #[test]
+fn wideband_pcm_round_trip_keeps_the_tone() {
+    let mut harness = Harness::wideband();
+    harness.wait_for_slc();
+
+    harness.agent.incoming_call(harness.pair.now, None).unwrap();
+    harness.drive();
+    harness.hands_free.answer(harness.pair.now).unwrap();
+    harness.wait_for_audio();
+    assert_eq!(harness.agent.codec(), AudioCodec::Msbc);
+
+    // Feed a tone at the mSBC rate. The Hands-Free unit must decode the same
+    // pitch from the H2-framed stream: a `+BCS` exchange whose link carries
+    // noise would show up here as broadband energy instead. The period divides
+    // one 120-sample packet, so repeating the block keeps the tone continuous.
+    let rate = AudioCodec::Msbc.sample_rate() as f32;
+    let tone_hz = 5.0 * rate / 120.0;
+    let step = core::f32::consts::TAU * tone_hz / rate;
+    let mut phase = 0.0f32;
+    let mut tone = [0i16; 120];
+    for sample in &mut tone {
+        *sample = (phase.sin() * 8_000.0) as i16;
+        phase += step;
+    }
+
+    let mut received = Vec::new();
+    let mut buffer = [0i16; 256];
+    for _ in 0..40 {
+        let _ = harness.agent.write_pcm_i16(&tone);
+        harness.advance(Duration::from_millis(10));
+        harness.drive();
+        loop {
+            let read = harness.hands_free.read_pcm_i16(&mut buffer);
+            if read == 0 {
+                break;
+            }
+            received.extend_from_slice(&buffer[..read]);
+        }
+        if received.len() >= 480 {
+            break;
+        }
+    }
+    assert!(received.len() >= 480, "decoded {} samples", received.len());
+
+    // Skip the codec's start-up frames, then estimate the pitch from the zero
+    // crossings of a 240-sample window (15 ms, about 10 periods).
+    let window = &received[240..480];
+    let crossings = window
+        .windows(2)
+        .filter(|pair| (pair[0] >= 0) != (pair[1] >= 0))
+        .count();
+    let hertz = crossings as f32 * rate / (2.0 * window.len() as f32);
+    assert!(
+        (hertz - tone_hz).abs() < 120.0,
+        "the decoded tone is {hertz:.0} Hz, expected about {tone_hz:.0} Hz"
+    );
+}
+
+#[test]
+fn enhanced_setup_rejection_falls_back_to_the_legacy_command() {
+    let mut harness = Harness::wideband();
+    harness.wait_for_slc();
+
+    // A controller that advertises `Enhanced Setup Synchronous Connection` can
+    // still reject its codec parameters; the Audio Gateway must retry with the
+    // legacy command instead of failing the call.
+    harness.pair.ca.set_status(
+        op::ENHANCED_SETUP_SYNCHRONOUS_CONNECTION,
+        Status::INVALID_HCI_COMMAND_PARAMETERS.raw(),
+    );
+
+    harness.agent.incoming_call(harness.pair.now, None).unwrap();
+    harness.drive();
+    harness.hands_free.answer(harness.pair.now).unwrap();
+    harness.wait_for_audio();
+
+    assert_eq!(harness.agent.codec(), AudioCodec::Msbc);
+    assert_eq!(harness.hands_free.codec(), AudioCodec::Msbc);
+    assert!(
+        !harness
+            .agent_events
+            .iter()
+            .any(|event| matches!(event, HfpEvent::Error(_))),
+        "the fallback must not surface the enhanced-setup rejection"
+    );
+}
+
+#[test]
 fn wideband_codec_negotiation_follows_the_hfp_message_directions() {
     let mut harness = Harness::wideband();
     harness.wait_for_slc();
 
-    // The Hands-Free unit advertises its codecs with AT+BAC during SLC, after
-    // the feature exchange and before the indicator setup.
+    // Both sides advertise their codec lists with AT+BAC: the Hands-Free unit
+    // right after the feature exchange, and the Audio Gateway once the SLC is
+    // up (HFP 1.6 section 4.11.1, which is what BlueZ, BTstack, and Zephyr do).
     let brsf = harness
         .at_position(AtOrigin::HandsFree, b"AT+BRSF=759")
         .expect("the Hands-Free unit must report its features");
@@ -932,12 +1027,23 @@ fn wideband_codec_negotiation_follows_the_hfp_message_directions() {
     assert!(brsf < bac, "AT+BAC must follow AT+BRSF");
     assert!(bac < cind, "AT+BAC must precede AT+CIND=?");
 
-    // Only the Hands-Free unit sends AT commands. The Audio Gateway selects a
-    // codec with the `+BCS` unsolicited result instead of AT+BCC/AT+BCS/AT+BAC.
+    let ag_bac = harness
+        .at_position(AtOrigin::AudioGateway, b"AT+BAC=1,2")
+        .expect("the Audio Gateway must advertise its codecs with AT+BAC");
+    let ag_cmer = harness
+        .at_position(AtOrigin::AudioGateway, b"+CIND: 1,0,0,0,5,0,5")
+        .expect("the Audio Gateway must report its indicators");
     assert!(
-        harness.at_lines(AtOrigin::AudioGateway).all(|line| {
-            line != &b"AT+BCC"[..] && !line.starts_with(b"AT+BCS=") && !line.starts_with(b"AT+BAC=")
-        }),
+        ag_bac > ag_cmer,
+        "the Audio Gateway advertises its codecs after the SLC is up"
+    );
+
+    // The Audio Gateway never sends Hands-Free commands. It selects a codec
+    // with the `+BCS` unsolicited result instead of AT+BCC/AT+BCS.
+    assert!(
+        harness
+            .at_lines(AtOrigin::AudioGateway)
+            .all(|line| { line != &b"AT+BCC"[..] && !line.starts_with(b"AT+BCS=") }),
         "the Audio Gateway sent a Hands-Free command: {:?}",
         harness.at_lines(AtOrigin::AudioGateway).collect::<Vec<_>>()
     );
@@ -962,6 +1068,10 @@ fn wideband_codec_negotiation_follows_the_hfp_message_directions() {
         .at_position(AtOrigin::HandsFree, b"AT+BCS=2")
         .expect("the Hands-Free unit must confirm the codec with AT+BCS");
     assert!(offer < confirmation, "+BCS must precede AT+BCS");
+    assert!(
+        ag_bac < offer,
+        "the Audio Gateway must advertise its codecs before offering one"
+    );
 
     assert_eq!(harness.agent.codec(), AudioCodec::Msbc);
     assert_eq!(harness.hands_free.codec(), AudioCodec::Msbc);

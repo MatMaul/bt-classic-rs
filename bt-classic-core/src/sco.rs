@@ -66,6 +66,17 @@ impl VoiceSetting {
     /// (`0x0063`).
     pub const TRANSPARENT: Self = Self(0x0063);
 
+    /// Transparent audio for a basic SCO/eSCO setup (`0x0303`).
+    ///
+    /// The basic setup command carries no coding-format parameters, so the
+    /// voice setting selects both the host input coding and the air coding.
+    /// Transparent input coding alone (`0x0003`) leaves the air mode at CVSD,
+    /// which makes the controller re-encode host-side mSBC frames as narrowband
+    /// speech: the link comes up and carries data, but the peer only hears
+    /// noise or silence. Setting the air coding bits to transparent as well
+    /// (`0x0300`) is what makes a host-side codec work over the legacy command.
+    pub const TRANSPARENT_SCO: Self = Self(0x0303);
+
     /// Creates a voice setting from its raw 16-bit value.
     pub const fn new(raw: u16) -> Self {
         Self(raw)
@@ -226,8 +237,13 @@ impl EscoParams {
     /// Builds transparent eSCO parameters for a host-side codec.
     ///
     /// `bandwidth` is used for both directions in bytes per second. The codec
-    /// frame size is used for both directions, and the PCM side is configured
-    /// for 16-bit linear PCM over the HCI data path.
+    /// frame size is used for both directions, and the coded data is carried
+    /// over the HCI data path. The input/output coding formats are transparent
+    /// as well: the host supplies already-coded frames, so the controller must
+    /// not try to interpret them as PCM. These values match the block the
+    /// Linux kernel sends for `BT_CODEC_TRANSPARENT`; a controller rejects the
+    /// linear-PCM block (coding format `0x04`, transport unit size zero) with
+    /// `Invalid HCI Command Parameters`.
     pub const fn transparent(
         bandwidth: u32,
         codec_frame_size: u16,
@@ -243,18 +259,18 @@ impl EscoParams {
             receive_codec_frame_size: codec_frame_size,
             input_bandwidth: bandwidth,
             output_bandwidth: bandwidth,
-            input_coding_format: CodingFormat::LINEAR_PCM,
-            output_coding_format: CodingFormat::LINEAR_PCM,
+            input_coding_format: CodingFormat::TRANSPARENT,
+            output_coding_format: CodingFormat::TRANSPARENT,
             input_coded_data_size: 16,
             output_coded_data_size: 16,
-            input_pcm_data_format: 0,
-            output_pcm_data_format: 0,
+            input_pcm_data_format: 2,
+            output_pcm_data_format: 2,
             input_pcm_sample_payload_msb_position: 0,
             output_pcm_sample_payload_msb_position: 0,
             input_data_path: DataPath::HCI,
             output_data_path: DataPath::HCI,
-            input_transport_unit_size: 0,
-            output_transport_unit_size: 0,
+            input_transport_unit_size: 1,
+            output_transport_unit_size: 1,
             max_latency,
             retransmission_effort,
         }
@@ -271,6 +287,16 @@ pub struct ScoParams {
     pub packet_type: u16,
     /// Voice setting used for controller-side audio.
     pub voice_setting: VoiceSetting,
+    /// Maximum latency for the basic setup command, in milliseconds.
+    ///
+    /// Only used by `Setup Synchronous Connection`; the enhanced command
+    /// carries its own latency in [`Self::esco`].
+    pub max_latency: u16,
+    /// Retransmission effort for the basic setup command.
+    ///
+    /// Only used by `Setup Synchronous Connection`; the enhanced command
+    /// carries its own value in [`Self::esco`].
+    pub retransmission_effort: u8,
     /// Enhanced eSCO parameters.
     ///
     /// When present, the stack sends `Enhanced Setup Synchronous Connection`
@@ -291,12 +317,22 @@ impl ScoParams {
     /// The default EV3 eSCO packet-type bit.
     pub const ESCO_PACKET_EV3: u16 = 0x0008;
 
+    /// The eSCO packet-type mask used for mSBC.
+    ///
+    /// This is the Linux kernel's T2 setting: 3-EV3, 2-EV5, and 3-EV5 (the EDR
+    /// eSCO types, without 2-EV3). It negotiates at least a 60-octet payload,
+    /// which one mSBC packet needs. The T1 mask (EV3 plus the EDR types) can
+    /// settle on EV3's 30-octet payload, which cannot carry an mSBC frame.
+    pub const ESCO_PACKET_MASK: u16 = 0x0080 | 0x0100 | 0x0200;
+
     /// Creates SCO parameters for a narrowband CVSD link.
     pub const fn cvsd() -> Self {
         Self {
             link_type: ScoLinkType::Sco,
             packet_type: Self::SCO_PACKET_HV3,
             voice_setting: VoiceSetting::CVSD,
+            max_latency: 0xffff,
+            retransmission_effort: 0x00,
             esco: None,
         }
     }
@@ -305,9 +341,29 @@ impl ScoParams {
     pub const fn transparent_esco(esco: EscoParams) -> Self {
         Self {
             link_type: ScoLinkType::Esco,
-            packet_type: Self::ESCO_PACKET_EV3,
+            packet_type: Self::ESCO_PACKET_MASK,
             voice_setting: VoiceSetting::TRANSPARENT,
+            max_latency: esco.max_latency,
+            retransmission_effort: esco.retransmission_effort,
             esco: Some(esco),
+        }
+    }
+
+    /// Creates basic-setup parameters for a transparent host-side codec.
+    ///
+    /// Some controllers reject `Enhanced Setup Synchronous Connection` with
+    /// `Invalid HCI Command Parameters` but still accept an eSCO link through
+    /// the basic command: the packet-type mask carries the eSCO types and the
+    /// voice setting selects transparent input coding. This mirrors the Linux
+    /// kernel's fallback and the path BTstack and Zephyr use for mSBC.
+    pub const fn transparent_basic(esco: EscoParams) -> Self {
+        Self {
+            link_type: ScoLinkType::Sco,
+            packet_type: Self::ESCO_PACKET_MASK,
+            voice_setting: VoiceSetting::TRANSPARENT_SCO,
+            max_latency: esco.max_latency,
+            retransmission_effort: esco.retransmission_effort,
+            esco: None,
         }
     }
 }
@@ -401,6 +457,15 @@ pub(crate) struct ScoLink<const SCO_MTU: usize> {
     pub tx_packet_length: u16,
     pub air_mode: u8,
     pub outstanding: u16,
+    /// Set once the controller reports a completion for this link.
+    ///
+    /// Some controllers accept the synchronous flow-control bit in
+    /// `Set Controller To Host Flow Control` but never send
+    /// `NumberOfCompletedPackets` for SCO/eSCO packets. Their advertised buffer
+    /// count would then stop submission after a few packets and silence the
+    /// audio link, so it only gates submission once a completion proves that
+    /// the controller accounts for this link.
+    pub credits_reported: bool,
     pub disconnecting: bool,
     pub tx: Deque<Vec<u8, SCO_MTU>, MAX_SCO_TX_PACKETS>,
     pub rx: Option<Vec<u8, SCO_MTU>>,
@@ -544,6 +609,57 @@ mod tests {
     }
 
     #[test]
+    fn transparent_esco_matches_the_controller_valid_block() {
+        // The Linux kernel sends this block for a transparent host-side codec.
+        // Controllers reject the linear-PCM variant (coding format 0x04 and a
+        // zero transport unit size) with Invalid HCI Command Parameters.
+        let esco = EscoParams::transparent(8_000, 60, 8, 0x02);
+        assert_eq!(esco.transmit_coding_format, CodingFormat::TRANSPARENT);
+        assert_eq!(esco.receive_coding_format, CodingFormat::TRANSPARENT);
+        assert_eq!(esco.input_coding_format, CodingFormat::TRANSPARENT);
+        assert_eq!(esco.output_coding_format, CodingFormat::TRANSPARENT);
+        assert_eq!(esco.input_pcm_data_format, 2);
+        assert_eq!(esco.output_pcm_data_format, 2);
+        assert_eq!(esco.input_data_path, DataPath::HCI);
+        assert_eq!(esco.output_data_path, DataPath::HCI);
+        assert_eq!(esco.input_transport_unit_size, 1);
+        assert_eq!(esco.output_transport_unit_size, 1);
+        assert_eq!(esco.max_latency, 8);
+        assert_eq!(esco.retransmission_effort, 0x02);
+    }
+
+    #[test]
+    fn transparent_esco_offers_the_kernel_packet_types() {
+        // The Linux kernel's T1 eSCO setting offers EV3 plus the EDR types.
+        let params = ScoParams::transparent_esco(EscoParams::transparent(8_000, 60, 8, 0x02));
+        assert_eq!(params.packet_type, ScoParams::ESCO_PACKET_MASK);
+        assert_eq!(ScoParams::ESCO_PACKET_MASK, 0x0380);
+    }
+
+    #[test]
+    fn transparent_basic_uses_the_legacy_command_fields() {
+        // The basic setup carries the eSCO packet types and the transparent
+        // voice setting; the controller still creates an eSCO link.
+        let params = ScoParams::transparent_basic(EscoParams::transparent(8_000, 60, 8, 0x02));
+        assert_eq!(params.link_type, ScoLinkType::Sco);
+        assert_eq!(params.packet_type, ScoParams::ESCO_PACKET_MASK);
+        assert_eq!(params.voice_setting, VoiceSetting::TRANSPARENT_SCO);
+        assert_eq!(params.max_latency, 8);
+        assert_eq!(params.retransmission_effort, 0x02);
+        assert!(params.esco.is_none());
+    }
+
+    #[test]
+    fn transparent_basic_selects_transparent_air_coding() {
+        // Bits 1..0 are the input coding and bits 9..8 the air coding. Both
+        // must be transparent for a host-side codec: with CVSD air coding the
+        // controller re-encodes the host's coded frames as speech.
+        assert_eq!(VoiceSetting::TRANSPARENT_SCO.raw() & 0x0003, 0x0003);
+        assert_eq!(VoiceSetting::TRANSPARENT_SCO.raw() & 0x0300, 0x0300);
+        assert_eq!(VoiceSetting::TRANSPARENT_SCO.raw(), 0x0303);
+    }
+
+    #[test]
     fn voice_setting_preserves_raw_value() {
         assert_eq!(VoiceSetting::new(0x1234).raw(), 0x1234);
         assert_eq!(VoiceSetting::CVSD.raw(), 0x0060);
@@ -575,6 +691,7 @@ mod tests {
             tx_packet_length: 0,
             air_mode: 0,
             outstanding: 0,
+            credits_reported: false,
             disconnecting: false,
             tx: Deque::new(),
             rx: None,
@@ -597,6 +714,7 @@ mod tests {
             tx_packet_length: 0,
             air_mode: 0,
             outstanding: 0,
+            credits_reported: false,
             disconnecting: false,
             tx: Deque::new(),
             rx: None,

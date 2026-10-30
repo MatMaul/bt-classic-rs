@@ -728,6 +728,49 @@ fn auto_accept_connects_without_an_application_request() {
 }
 
 #[test]
+fn auto_accept_uses_the_configured_role() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let config = StackConfig {
+        scan_enable: ScanEnable::Both,
+        auto_accept_connections: true,
+        accept_role: Role::Central,
+        ..StackConfig::default()
+    };
+    let mut stack = initialized_with(&controller, config, now);
+    let handle = ConnHandle::new(9).unwrap();
+
+    controller.connection_request(&mut stack, now, PEER, COD, 0x01);
+
+    let commands = controller.poll_commands(&mut stack);
+    assert_eq!(commands.len(), 1);
+    assert_eq!(commands[0].opcode, op::ACCEPT_CONNECTION_REQUEST);
+    // The address precedes the requested role in the parameter list.
+    assert_eq!(
+        commands[0].packet[9], 0x00,
+        "the accept command must request the configured role"
+    );
+    controller.command_status(
+        &mut stack,
+        now,
+        op::ACCEPT_CONNECTION_REQUEST,
+        Status::SUCCESS,
+    );
+
+    controller.connection_complete(&mut stack, now, Status::SUCCESS, handle, PEER, 0x01, false);
+    assert_eq!(
+        stack.poll_event(),
+        Some(Event::Connected {
+            handle,
+            addr: PEER,
+            role: Role::Central,
+        })
+    );
+
+    complete_link_info(&mut stack, &controller, now, handle);
+}
+
+#[test]
 fn not_initialized_requests_are_rejected() {
     let now = Instant::from_micros(0);
     let mut stack = DefaultStack::new(StackConfig::default());

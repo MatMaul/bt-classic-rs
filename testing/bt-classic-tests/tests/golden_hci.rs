@@ -67,6 +67,8 @@ fn command_from(vector: &bt_classic_test_vectors::HciCommandVector) -> Command {
         link_type: link_type(),
         packet_type: vector.arg_u16("packet_type"),
         voice_setting: VoiceSetting::new(vector.arg_u16("voice_setting")),
+        max_latency: 0xffff,
+        retransmission_effort: 0x00,
         esco: esco(),
     };
 

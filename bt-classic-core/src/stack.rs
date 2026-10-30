@@ -48,12 +48,6 @@ const MAX_PENDING_ACL: usize = 2;
 /// second.
 const DEFAULT_SCO_BANDWIDTH: u32 = 8_000;
 
-/// The default maximum latency used for basic SCO/eSCO setup commands.
-const DEFAULT_SCO_MAX_LATENCY: u16 = 0xffff;
-
-/// The default retransmission effort used for basic SCO/eSCO setup commands.
-const DEFAULT_SCO_RETRANSMISSION_EFFORT: u8 = 0x00;
-
 /// The HCI link type value for an ACL link.
 const ACL_LINK_TYPE: u8 = 0x01;
 
@@ -94,6 +88,16 @@ pub struct StackConfig {
     /// When disabled, the stack emits [`crate::Event::ConnectionRequest`] and
     /// waits for `accept_connection` or `reject_connection`.
     pub auto_accept_connections: bool,
+    /// Local role requested when [`Self::auto_accept_connections`] answers an
+    /// incoming ACL connection request.
+    ///
+    /// The role is a request, not a guarantee: the peer may still ask for a
+    /// role switch once the link is up. The default follows the peer's
+    /// topology, which is what this stack has always sent. BlueZ asks for
+    /// [`Role::Central`] instead, so a host that owns the piconet (an Audio
+    /// Gateway, for example) can match it. This does not affect
+    /// [`Stack::accept_connection`], which takes the role from its caller.
+    pub accept_role: Role,
     /// Maximum time to wait for a connection procedure to complete.
     pub connect_timeout: Duration,
     /// Configure controller-to-host flow control during initialization.
@@ -148,6 +152,7 @@ impl Default for StackConfig {
             security: SecurityConfig::default(),
             allow_role_switch: false,
             auto_accept_connections: false,
+            accept_role: Role::Peripheral,
             connect_timeout: Duration::from_secs(10),
             controller_to_host_flow_control: false,
             host_acl_mtu: 1024,
@@ -215,10 +220,12 @@ impl InitStage {
     ///
     /// Secure Simple Pairing and Secure Connections host support are enabled
     /// right after the event masks, before the controller is given a name,
-    /// class of device, or page scan setting. That matches the order the Linux
-    /// kernel uses, and some controllers reject a later `Write Simple Pairing
-    /// Mode` with `Command Disallowed`, which silently forces legacy pairing
-    /// for the rest of the session.
+    /// class of device, or page scan setting. Some controllers answer a later
+    /// `Write Simple Pairing Mode` with `Command Disallowed`, which silently
+    /// forces legacy pairing for the rest of the session, so the modes are
+    /// enabled as early as possible. Both stages are optional: a controller
+    /// that rejects them still reaches `Ready`, it just keeps its previous
+    /// pairing mode.
     const fn next(self) -> Self {
         match self {
             Self::Reset => Self::ReadLocalVersionInformation,
@@ -441,6 +448,14 @@ impl<
                         self.hci.sco_outstanding =
                             self.hci.sco_outstanding.saturating_sub(completed);
                         link.outstanding = link.outstanding.saturating_sub(completed);
+                        if !link.credits_reported {
+                            link.credits_reported = true;
+                            debug!(
+                                "hci",
+                                "synchronous completions in use",
+                                u16("handle", handle.raw())
+                            );
+                        }
                         sco_ready = true;
                     }
 
@@ -978,6 +993,11 @@ impl<
                 line.u16("opcode", queued.command.opcode());
                 if queued.command.carries_secret() {
                     line.text("<redacted>");
+                } else {
+                    let mut buffer = [0u8; 259];
+                    if let Ok(len) = queued.command.encode(&mut buffer) {
+                        line.hex(&buffer[3..len]);
+                    }
                 }
             });
             return Some(queued.command);
@@ -1237,17 +1257,19 @@ impl<
         link.tx.push_back(packet).map_err(|_| Error::WouldBlock)
     }
 
-    /// Returns the next synchronous packet to send, if controller SCO credit is
-    /// available.
+    /// Returns the next synchronous packet to send.
     ///
     /// `out` must hold the complete packet; use [`Self::max_sco_packet`] to
     /// size it. Packets are not fragmented.
+    ///
+    /// Submission follows the controller's synchronous buffer count only once
+    /// the controller has reported a completion for the link. Some controllers
+    /// accept the synchronous flow-control bit in `Set Controller To Host Flow
+    /// Control` but never send `NumberOfCompletedPackets` for SCO/eSCO packets;
+    /// gating on their initial count would silence the audio link after a few
+    /// packets. Until that first completion, the codec pacing of the profile
+    /// facade is the only limit.
     pub fn poll_sco<'a>(&'a mut self, out: &'a mut [u8]) -> Option<ScoTx<'a>> {
-        if self.hci.sco_total_packets == 0 || self.hci.sco_outstanding >= self.hci.sco_total_packets
-        {
-            return None;
-        }
-
         let max = self.max_sco_packet().min(out.len());
         if max == 0 {
             return None;
@@ -1259,7 +1281,11 @@ impl<
             "hci",
             "tx sco",
             u16("handle", handle.raw()),
-            u16("len", len.min(usize::from(u16::MAX)) as u16)
+            u16("len", len.min(usize::from(u16::MAX)) as u16),
+            // Pacing is the profile's job; the timestamp makes the packet rate
+            // visible in a trace, which is how a codec-pacing fault is told
+            // apart from a payload or link fault.
+            u32("us", self.now.as_micros() as u32)
         );
         self.push_event(EventMeta::ScoTxReady { handle });
         Some(ScoTx {
@@ -1269,23 +1295,49 @@ impl<
     }
 
     fn take_pending_sco(&mut self, out: &mut [u8], max: usize) -> Option<(ConnHandle, usize)> {
+        let limit = self.hci.sco_total_packets;
         let start = self.sco.next_link % MAX_CONNECTIONS;
         for offset in 0..MAX_CONNECTIONS {
             let index = (start + offset) % MAX_CONNECTIONS;
-            let Some(link) = self.sco.links[index].as_mut() else {
-                continue;
+
+            let (handle, len, paced_by_host) = {
+                let Some(link) = self.sco.links[index].as_mut() else {
+                    continue;
+                };
+                // The controller's buffer count only applies once it has shown
+                // that it accounts for synchronous data.
+                if link.credits_reported && limit != 0 && link.outstanding >= limit {
+                    continue;
+                }
+                let Some(packet) = link.tx.front() else {
+                    continue;
+                };
+                let len = packet.len();
+                if len > max {
+                    continue;
+                }
+                out[..len].copy_from_slice(packet);
+                let handle = link.handle;
+                link.tx.pop_front();
+                link.outstanding = link.outstanding.saturating_add(1);
+                let paced_by_host =
+                    !link.credits_reported && limit != 0 && link.outstanding > limit;
+                (handle, len, paced_by_host)
             };
-            let Some(packet) = link.tx.front() else {
-                continue;
-            };
-            let len = packet.len();
-            if len > max {
-                continue;
+
+            if paced_by_host && !self.hci.sco_missing_completions_logged {
+                // The controller announced synchronous buffers but has not
+                // reported a single completion for the link. Keep the audio
+                // flowing and surface the condition once.
+                self.hci.sco_missing_completions_logged = true;
+                warn!(
+                    "hci",
+                    "controller does not report synchronous completions",
+                    u16("handle", handle.raw()),
+                    u16("limit", limit)
+                );
             }
-            out[..len].copy_from_slice(packet);
-            let handle = link.handle;
-            link.tx.pop_front();
-            link.outstanding = link.outstanding.saturating_add(1);
+
             self.sco.next_link = (index + 1) % MAX_CONNECTIONS;
             return Some((handle, len));
         }
@@ -1756,9 +1808,9 @@ impl<
                 handle,
                 transmit_bandwidth: DEFAULT_SCO_BANDWIDTH,
                 receive_bandwidth: DEFAULT_SCO_BANDWIDTH,
-                max_latency: DEFAULT_SCO_MAX_LATENCY,
+                max_latency: params.max_latency,
                 voice_setting: params.voice_setting,
-                retransmission_effort: DEFAULT_SCO_RETRANSMISSION_EFFORT,
+                retransmission_effort: params.retransmission_effort,
                 packet_type: params.packet_type,
             }
         }
@@ -1772,9 +1824,9 @@ impl<
                 addr,
                 transmit_bandwidth: DEFAULT_SCO_BANDWIDTH,
                 receive_bandwidth: DEFAULT_SCO_BANDWIDTH,
-                max_latency: DEFAULT_SCO_MAX_LATENCY,
+                max_latency: params.max_latency,
                 voice_setting: params.voice_setting,
-                retransmission_effort: DEFAULT_SCO_RETRANSMISSION_EFFORT,
+                retransmission_effort: params.retransmission_effort,
                 packet_type: params.packet_type,
             }
         }
@@ -2821,7 +2873,7 @@ impl<
         });
 
         if self.config.auto_accept_connections {
-            let role = Role::Peripheral;
+            let role = self.config.accept_role;
             if self
                 .enqueue_command(
                     CommandContext::GapAccept(addr),
@@ -2968,6 +3020,8 @@ impl<
                     ScoLinkType::Esco => ScoParams::ESCO_PACKET_EV3,
                 },
                 voice_setting: VoiceSetting::CVSD,
+                max_latency: 0xffff,
+                retransmission_effort: 0x00,
                 esco: None,
             });
             (pending.acl_handle, params)
@@ -3027,6 +3081,7 @@ impl<
             tx_packet_length,
             air_mode,
             outstanding: 0,
+            credits_reported: false,
             disconnecting: false,
             tx: Deque::new(),
             rx: None,
@@ -4142,11 +4197,24 @@ impl<
                 Command::SetControllerToHostFlowControl(0x01)
             }
             InitStage::HostBufferSize => {
-                let max_mtu = ACL_MTU.min(usize::from(u16::MAX)) as u16;
-                let max_sco_mtu = SCO_MTU.min(usize::from(u8::MAX)) as u8;
+                // Advertise host buffers no longer than the controller's own
+                // data packet lengths. Some controllers reject a
+                // `Host Buffer Size` that exceeds the values they reported in
+                // `Read Buffer Size`; the static capacities are the fallback
+                // when the controller reported nothing.
+                let acl_limit = if self.hci.acl_mtu == 0 {
+                    ACL_MTU.min(usize::from(u16::MAX)) as u16
+                } else {
+                    self.hci.acl_mtu
+                };
+                let sco_limit = if self.hci.sco_mtu == 0 {
+                    SCO_MTU.min(usize::from(u8::MAX)) as u8
+                } else {
+                    self.hci.sco_mtu
+                };
                 Command::HostBufferSize {
-                    acl_mtu: self.config.host_acl_mtu.min(max_mtu),
-                    sco_mtu: self.config.host_sco_mtu.min(max_sco_mtu),
+                    acl_mtu: self.config.host_acl_mtu.min(acl_limit),
+                    sco_mtu: self.config.host_sco_mtu.min(sco_limit),
                     acl_packets: self.config.host_acl_packets,
                     sco_packets: self.config.host_sco_packets,
                 }
@@ -4382,6 +4450,8 @@ struct HciState {
     sco_total_packets: u16,
     acl_outstanding: u16,
     sco_outstanding: u16,
+    /// Whether the missing-synchronous-completion diagnostic has been logged.
+    sco_missing_completions_logged: bool,
     command_credits: u8,
     local_version: Option<LocalVersion>,
     local_features: [u8; 8],
@@ -4399,6 +4469,7 @@ impl HciState {
             sco_total_packets: 0,
             acl_outstanding: 0,
             sco_outstanding: 0,
+            sco_missing_completions_logged: false,
             // The host starts with one command credit until the controller
             // reports the real value.
             command_credits: 1,

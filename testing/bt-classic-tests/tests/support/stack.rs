@@ -163,9 +163,9 @@ fn pump_recording(
 ///
 /// The legacy `Setup Synchronous Connection` command is checked for the CVSD
 /// voice setting, 8 kHz bandwidth in both directions, and HV3 packets. A
-/// profile that opens an enhanced link completes with `enhanced_link_type`:
-/// eSCO profiles use [`ScoLinkType::Esco`], while HSP keeps the legacy SCO
-/// link type for its enhanced setup.
+/// profile that opens a transparent eSCO link through the legacy command uses
+/// the eSCO packet-type mask and transparent input coding; the completion then
+/// uses `enhanced_link_type`. Plain SCO (CVSD) completes as SCO.
 pub fn service_sco_commands(
     stack: &mut DefaultStack,
     controller: &FakeController,
@@ -175,6 +175,10 @@ pub fn service_sco_commands(
     enhanced_link_type: ScoLinkType,
 ) {
     for command in controller.poll_commands(stack) {
+        let status = controller
+            .override_status(command.opcode)
+            .map(Status::new)
+            .unwrap_or(Status::SUCCESS);
         match command.opcode {
             op::SETUP_SYNCHRONOUS_CONNECTION => {
                 assert_eq!(command.packet[2], 17, "legacy setup parameter length");
@@ -188,44 +192,57 @@ pub fn service_sco_commands(
                     &8_000u32.to_le_bytes(),
                     "receive bandwidth"
                 );
-                assert_eq!(
-                    u16::from_le_bytes([command.packet[15], command.packet[16]]),
-                    VoiceSetting::CVSD.raw(),
+                let voice_setting = u16::from_le_bytes([command.packet[15], command.packet[16]]);
+                assert!(
+                    voice_setting == VoiceSetting::CVSD.raw()
+                        || voice_setting == VoiceSetting::TRANSPARENT_SCO.raw(),
+                    "unexpected voice setting 0x{voice_setting:04x}"
                 );
-                assert_eq!(
-                    u16::from_le_bytes([command.packet[18], command.packet[19]]),
-                    ScoParams::SCO_PACKET_HV3,
+                let packet_type = u16::from_le_bytes([command.packet[18], command.packet[19]]);
+                assert!(
+                    packet_type == ScoParams::SCO_PACKET_HV3
+                        || packet_type == ScoParams::ESCO_PACKET_MASK,
+                    "unexpected packet type 0x{packet_type:04x}"
                 );
-                controller.command_status(stack, now, command.opcode, Status::SUCCESS);
-                controller.synchronous_connection_complete(
-                    stack,
-                    now,
-                    Status::SUCCESS,
-                    sco_handle,
-                    peer,
-                    ScoLinkType::Sco.to_hci(),
-                    0x0c,
-                    0x04,
-                    60,
-                    60,
-                    0x02,
-                );
+                let link_type = if voice_setting == VoiceSetting::TRANSPARENT_SCO.raw() {
+                    enhanced_link_type
+                } else {
+                    ScoLinkType::Sco
+                };
+                controller.command_status(stack, now, command.opcode, status);
+                if status.is_success() {
+                    controller.synchronous_connection_complete(
+                        stack,
+                        now,
+                        Status::SUCCESS,
+                        sco_handle,
+                        peer,
+                        link_type.to_hci(),
+                        0x0c,
+                        0x04,
+                        60,
+                        60,
+                        0x02,
+                    );
+                }
             }
             op::ENHANCED_SETUP_SYNCHRONOUS_CONNECTION => {
-                controller.command_status(stack, now, command.opcode, Status::SUCCESS);
-                controller.synchronous_connection_complete(
-                    stack,
-                    now,
-                    Status::SUCCESS,
-                    sco_handle,
-                    peer,
-                    enhanced_link_type.to_hci(),
-                    0x0c,
-                    0x04,
-                    60,
-                    60,
-                    0x02,
-                );
+                controller.command_status(stack, now, command.opcode, status);
+                if status.is_success() {
+                    controller.synchronous_connection_complete(
+                        stack,
+                        now,
+                        Status::SUCCESS,
+                        sco_handle,
+                        peer,
+                        enhanced_link_type.to_hci(),
+                        0x0c,
+                        0x04,
+                        60,
+                        60,
+                        0x02,
+                    );
+                }
             }
             op::DISCONNECT => {
                 controller.command_status(stack, now, command.opcode, Status::SUCCESS);

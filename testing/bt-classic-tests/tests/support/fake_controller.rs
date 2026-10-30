@@ -79,6 +79,15 @@ impl FakeController {
         self.status_overrides.push((opcode, status));
     }
 
+    /// Returns the status override for a command, if one was set.
+    pub fn override_status(&self, opcode: u16) -> Option<u8> {
+        self.status_overrides
+            .iter()
+            .rev()
+            .find(|(candidate, _)| *candidate == opcode)
+            .map(|(_, status)| *status)
+    }
+
     /// Polls and records every command the stack is willing to emit.
     pub fn poll_commands(&self, stack: &mut DefaultStack) -> Vec<CommandRecord> {
         let mut records = Vec::new();

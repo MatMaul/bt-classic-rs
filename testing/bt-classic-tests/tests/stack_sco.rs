@@ -191,6 +191,7 @@ fn packet_flow_uses_controller_credits() {
 
     stack.sco_send(sco_handle(), &[1, 2, 3]).unwrap();
     stack.sco_send(sco_handle(), &[4, 5, 6]).unwrap();
+    // The per-link TX queue is bounded independently of the controller.
     assert_eq!(stack.sco_send(sco_handle(), &[7]), Err(Error::WouldBlock));
 
     let mut out = [0u8; 64];
@@ -200,11 +201,13 @@ fn packet_flow_uses_controller_credits() {
     assert_eq!(stack.outstanding_sco_packets(), 1);
     assert_eq!(stack.outstanding_sco_packets_for(sco_handle()), Some(1));
 
-    controller.completed_packets(&mut stack, now, sco_handle(), 1);
-    assert_eq!(stack.outstanding_sco_packets(), 0);
-
     let tx = stack.poll_sco(&mut out).unwrap();
     assert_eq!(tx.data, &[4, 5, 6]);
+    assert_eq!(stack.outstanding_sco_packets(), 2);
+
+    controller.completed_packets(&mut stack, now, sco_handle(), 2);
+    assert_eq!(stack.outstanding_sco_packets(), 0);
+    assert_eq!(stack.outstanding_sco_packets_for(sco_handle()), Some(0));
 }
 
 #[test]
@@ -216,15 +219,43 @@ fn controller_packet_limit_is_enforced() {
     establish_sco(&mut stack, &controller, now, ScoParams::default());
     while stack.poll_event().is_some() {}
 
+    // The controller's buffer count applies once it has reported a completion.
+    let mut out = [0u8; 64];
+    stack.sco_send(sco_handle(), &[0]).unwrap();
+    assert!(stack.poll_sco(&mut out).is_some());
+    controller.completed_packets(&mut stack, now, sco_handle(), 1);
+
     stack.sco_send(sco_handle(), &[1]).unwrap();
     stack.sco_send(sco_handle(), &[2]).unwrap();
 
-    let mut out = [0u8; 64];
     assert_eq!(stack.poll_sco(&mut out).map(|tx| tx.data), Some(&[1u8][..]));
     assert!(stack.poll_sco(&mut out).is_none());
 
     controller.completed_packets(&mut stack, now, sco_handle(), 1);
     assert_eq!(stack.poll_sco(&mut out).map(|tx| tx.data), Some(&[2u8][..]));
+}
+
+#[test]
+fn missing_synchronous_completions_do_not_silence_the_link() {
+    // Some controllers accept the synchronous flow-control bit but never report
+    // completions for synchronous packets. The link must keep flowing instead
+    // of stalling after the advertised buffer count.
+    let now = Instant::from_micros(0);
+    let mut controller = FakeController::default();
+    controller.sco_packets = 1;
+    let mut stack = connected(&controller, now);
+    establish_sco(&mut stack, &controller, now, ScoParams::default());
+    while stack.poll_event().is_some() {}
+
+    let mut out = [0u8; 64];
+    for byte in 0..8u8 {
+        stack.sco_send(sco_handle(), &[byte]).unwrap();
+        assert_eq!(
+            stack.poll_sco(&mut out).map(|tx| tx.data),
+            Some(&[byte][..]),
+            "the link must keep flowing without controller completions"
+        );
+    }
 }
 
 #[test]

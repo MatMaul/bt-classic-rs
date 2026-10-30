@@ -972,7 +972,7 @@ mod tests {
         // Transmit bandwidth, coding format, and packet type.
         assert_eq!(&packet[5..9], &8_000u32.to_le_bytes());
         assert_eq!(&packet[13..18], &[0x03, 0x00, 0x00, 0x00, 0x00]);
-        assert_eq!(&packet[60..62], &0x0008u16.to_le_bytes());
+        assert_eq!(&packet[60..62], &ScoParams::ESCO_PACKET_MASK.to_le_bytes());
     }
 
     #[test]

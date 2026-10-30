@@ -354,14 +354,22 @@ advertised source and hangs up when no stream follows, before it opens the HFP
 SLC. When the A2DP stream starts, the example asks the Audio Gateway to open the
 HFP SLC (it discovers the headset's Hands-Free record and opens RFCOMM from our
 side), because some headsets never initiate it; `--hsp` opens the Headset record
-instead. A call suspends the A2DP stream when it rings or is answered, before
-the SCO/eSCO setup, and a failed audio setup is retried. `--profile a2dp|hfp|hsp` (or `--a2dp`,
-`--hfp`, `--hsp`) selects the profile the example actively drives: an A2DP sink
-gets a 440 Hz streamed tone, an HFP Hands-Free unit gets the SLC and a call, and
-an HSP headset gets `RING` and SCO audio. Call audio is a 660 Hz tone, so the
-switch from the A2DP stream to the call is audible. It sets a 5.12 s link
-supervision timeout (`--supervision-timeout <seconds>`, `0` disables it) so the
-controller tears down a vanished peer.
+instead. The example plays the A2DP tone for a short preview, then simulates
+an incoming call: it suspends the stream and rings the headset repeatedly until
+it is answered (the same preview delay after the SLC if no A2DP stream ever
+starts). The Audio Gateway advertises HFP 1.6
+with wideband speech and selects mSBC when the headset supports codec
+negotiation, so the call audio runs over eSCO at 16 kHz; it falls back to CVSD
+otherwise. In-band ring tone is not advertised, so the headset rings itself.
+Answering the call on the headset starts the call audio, and a failed SCO/eSCO
+setup is retried.
+`--profile a2dp|hfp|hsp` (or `--a2dp`, `--hfp`, `--hsp`) selects the profile the
+example actively drives: an A2DP sink gets a 440 Hz streamed tone, an HFP
+Hands-Free unit gets the SLC and the call, and an HSP headset gets `RING` and
+SCO audio. Call audio is a 660 Hz tone that keeps playing while the call is
+active, so the switch from the A2DP stream to the call is audible. It sets a
+5.12 s link supervision timeout (`--supervision-timeout <seconds>`, `0`
+disables it) so the controller tears down a vanished peer.
 The example uses Just Works SSP and `BT_AUDIO_PIN` (default `0000`) for legacy
 pairing. Put the peer in pairing mode; it cannot reuse a BlueZ-stored link key.
 When the controller generates a link key the example prints it, and

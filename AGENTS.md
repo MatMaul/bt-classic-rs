@@ -90,7 +90,9 @@ Implemented:
   pairing, authentication, and encryption.
 - Per-link link supervision timeouts (`Write Link Supervision Timeout`)
   through `StackConfig::link_supervision_timeout` for every new ACL link and
-  `Stack::set_link_supervision_timeout` for an established one.
+  `Stack::set_link_supervision_timeout` for an established one. The local role
+  requested when auto-accepting an inbound ACL link is configurable through
+  `StackConfig::accept_role`.
 - Local EIR construction and advertisement (`Write Extended Inquiry Response`),
   including `EirAdvertisement`, `StackConfig::eir`, and `Stack::set_eir`.
 - L2CAP basic mode and ERTM, including multi-channel-per-PSM support, FCS,
@@ -550,6 +552,25 @@ BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/zephyr_peer.py" \
 - **SCO buffering:** `SCO_MTU` is a `Stack` const generic that bounds both the
   per-link TX queue and the RX buffer. `poll_sco` does not fragment, so the
   caller's output buffer must hold a complete `max_sco_packet()` payload.
+- **SCO flow control:** some controllers (Intel parts, for example) answer the
+  synchronous bit in `Set Controller To Host Flow Control` (`0x03`, ACL plus
+  synchronous) with `Command Disallowed` (`0x0c`) and then never send
+  `NumberOfCompletedPackets` for SCO/eSCO packets. A `0x01` value enables only
+  ACL completions. The advertised buffer count
+  would then stop submission after a few packets, which looks like a live link
+  with silent audio and `NoResources` from the profile action once the per-link
+  TX queue fills. `Stack::poll_sco` therefore gates on the controller count only
+  after the controller has reported a completion for the link (`ScoLink::
+  credits_reported`); until then the codec pacing of the profile facade is the
+  only limit. A `controller does not report synchronous completions` warning is
+  logged once when that happens, and `synchronous completions in use` when the
+  first completion arrives. Do not reintroduce a hard gate on
+  `Stack::outstanding_sco_packets` before `poll_sco`.
+- **Host buffer size:** `Host Buffer Size` advertises the configured host
+  buffers clamped to the controller's own data packet lengths from `Read Buffer
+  Size`, because some controllers reject a host length larger than their own.
+  The static stack capacities are the fallback when the controller reports
+  nothing.
 - **One SCO per ACL:** the SCO table is sized like the ACL connection table and
   each ACL link owns at most one synchronous link. Opening a second one returns
   `WouldBlock`.
@@ -565,9 +586,58 @@ BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/zephyr_peer.py" \
   `0x0004`. Sending `0x0020` (EV5) in the legacy `Setup Synchronous Connection`
   makes the controller attempt an eSCO link, which peers commonly reject with
   `Connection Failed to be Established` (`0x20`).
+- **Transparent eSCO parameters:** `EscoParams::transparent` must describe a
+  host-side codec, not linear PCM. The Linux kernel's controller-validated
+  block uses transparent input/output coding formats (`0x03`), PCM data format
+  `0x02`, and transport unit size `1` over the HCI data path, with coded data
+  size `16`. The mSBC default uses the kernel's **T2** setting (13 ms,
+  retransmission effort `0x02`) and the T2 packet-type mask (3-EV3, 2-EV5, and
+  3-EV5, `0x0380`); the T1 mask (`0x03c8`, 8 ms) is what the kernel tries only
+  when the peer lacks 2M eSCO, and it can settle on an EV3 link whose 30-octet
+  payload cannot carry a 60-octet mSBC packet, which looks like a working link
+  with silent audio.
+- **Enhanced vs. legacy synchronous setup:** `HfpConfig::sco_msbc` uses
+  `ScoParams::transparent_esco`, i.e. `Enhanced Setup Synchronous Connection`,
+  because that is what the kernel sends whenever the controller advertises the
+  command (`enhanced_sync_conn_capable`). Only Qualcomm and MediaTek set
+  `HCI_QUIRK_BROKEN_ENHANCED_SETUP_SYNC_CONN` and fall back to the legacy
+  command; Intel does not. A controller can still reject the enhanced
+  parameters with `Invalid HCI Command Parameters` (`0x12`), so the HFP engine
+  retries once with `ScoParams::transparent_basic` instead of failing the call.
+  Keep that fallback: `ScoLinkType::Sco` plus an eSCO mask is deliberate, the
+  controller still reports an eSCO link.
+- **Legacy transparent voice setting:** the basic setup command has no coding
+  format parameters, so its `Voice_Setting` selects both the input coding
+  (bits 1..0) and the air coding (bits 9..8). `0x0003` sets only transparent
+  input coding and leaves the air mode at CVSD, so the controller re-encodes
+  host-side mSBC frames as narrowband speech: the link comes up and carries
+  data, but the peer hears nothing. `VoiceSetting::TRANSPARENT_SCO` is `0x0303`
+  for that reason. The enhanced command does not use the voice setting; it
+  takes the air mode from its input/output coding formats.
+- **eSCO setup is not gated by the ACL role on this hardware:** an Intel
+  controller completes `Enhanced Setup Synchronous Connection` while the host
+  is the Peripheral. BlueZ's working trace accepts the inbound link as Central
+  and is then switched to Peripheral by the headset ~3 s later, and the
+  enhanced setup still succeeds, so a failing setup cannot be blamed on the
+  ACL role alone. `StackConfig::accept_role` exists to match BlueZ's accept
+  request, not to fix a rejection.
 - **H4 framing:** synchronous data uses indicator `0x03`, a 2-byte handle, and
   a 1-byte length. Controller-to-host packets prefix the payload with the
   received packet-status octet; host-to-controller packets do not.
+- **HFP mSBC payload fidelity:** `wideband_pcm_round_trip_keeps_the_tone`
+  (`stack_hfp.rs`) runs a tone through the Audio Gateway's encoder, the H2
+  framing, the Hands-Free unit's decoder, and asserts the decoded pitch. Use it
+  before blaming the payload when a real headset plays noise: a clean round trip
+  means the frames are valid and the headset, the negotiation, or the air mode
+  is the difference. The harness drains `Stack::poll_sco` because the per-link
+  synchronous queue is two packets deep; without the drain a test can only
+  submit two frames.
+- **Bose QC35 II refuses legacy SCO:** `Setup Synchronous Connection` with the
+  HV3 packet type is rejected with `Connection Failed to be Established`
+  (`0x20`), so `audio_source --cvsd` never opens a link with that headset and
+  cannot be used to bisect the wideband path against it. The same headset
+  accepts a transparent eSCO link through the legacy command (packet-type mask
+  `0x0380`, voice setting `0x0303`).
 - **Interop transport variability:** the `--acl-mtu` peer option limits the ACL
   payload both controllers advertise, so the hosts fragment naturally and
   credit accounting stays valid. Do not split outbound fragments inside the
@@ -762,9 +832,22 @@ BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/zephyr_peer.py" \
   no stream hangs up before it opens the HFP SLC. When the A2DP stream starts,
   the example asks the Audio Gateway to open the HFP SLC
   (`AudioGateway::connect_hfp`), or the HSP SLC in `--hsp` mode, because some
-  headsets never open RFCOMM themselves. A call suspends the A2DP stream as soon
-  as it rings or is answered, before the SCO/eSCO setup, the way a phone pauses
-  media for a call, and a failed audio setup is retried a few times.
+  headsets never open RFCOMM themselves. The example plays a short A2DP preview
+  before simulating an incoming call; the call timer is anchored to the
+  `A2dpEvent::Streaming` event and falls back to the SLC when no stream ever
+  starts. Ringing suspends the A2DP stream before the SCO/eSCO setup, the way a
+  phone pauses media for a call, repeats `RING` every few seconds while the call
+  is unanswered, and retries a failed audio setup a few times. The HFP record
+  advertises HFP 1.6 wideband speech, so a capable headset selects mSBC over
+  eSCO; the example feeds it 16-bit PCM at 16 kHz and falls back to 8-bit CVSD
+  when no codec is negotiated. In-band ring tone is not advertised because the
+  example does not stream ring audio, so the headset generates its own ring
+  tone. The headset's `ATA` starts the call audio, which
+  keeps playing while the call is active. `--cvsd` disables the wideband
+  advertisement and the `AT+BAC`/`+BCS` exchange, which is the quickest way to
+  tell a transport/audio-path fault from a wideband one: if the call tone is
+  audible with `--cvsd` but not without it, the SCO path works and the codec
+  switch is what the peer is missing.
   If the headset does not connect, power-cycle it or press its call button. The
   logs to expect on a successful run are `hci rx acl` records for the headset's
   SDP query and RFCOMM connection, then `SLC established`.
@@ -1076,7 +1159,9 @@ BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/zephyr_peer.py" \
   secret-carrying command or event needs a matching entry in those predicates.
 - **Log record size:** `log::Line` is a fixed `LINE_LEN` buffer; hex dumps are
   truncated at a byte boundary and end with `..`. SCO records log the packet
-  length and status rather than PCM samples.
+  length, the owning handle, and the packet's `Instant` (`us=`): the timestamp
+  is what makes the codec pacing visible in a trace. Sample bytes are never
+  logged.
 - **Logging tests:** host log output needs the harness feature, not just the
   environment variable: `BT_LOG=<level>[,<module>=<level>...] cargo test
   -p bt-classic-tests --features log ...` and
@@ -1182,11 +1267,18 @@ BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/zephyr_peer.py" \
   Hands-Free version lookup finds nothing); send `AT+BRSF`, and fall back to the
   SDP features if the gateway answers `ERROR`.
 - **HFP codec negotiation:** when both sides advertise codec negotiation and
-  mSBC is enabled, the Hands-Free unit sends `AT+BAC=<codec list>` during SLC.
-  The Audio Gateway selects a codec with the `+BCS: <id>` unsolicited result,
-  and the Hands-Free unit confirms with `AT+BCS=<id>` before the gateway opens
-  eSCO. The Hands-Free unit may request setup with `AT+BCC`. An unsupported
-  `+BCS` offer makes the unit re-send `AT+BAC`; do not invert these directions.
+  mSBC is enabled, BOTH sides advertise their codec list with
+  `AT+BAC=<codec list>`: the Hands-Free unit after `AT+BRSF`, and the Audio
+  Gateway once the SLC is up (`AT+CMER` answered), which is what HFP 1.6
+  section 4.11.1, BlueZ, BTstack, and Zephyr do. The Audio Gateway then selects
+  a codec with the `+BCS: <id>` unsolicited result, and the Hands-Free unit
+  confirms with `AT+BCS=<id>` before the gateway opens eSCO. The Hands-Free
+  unit may request setup with `AT+BCC`. An unsupported `+BCS` offer makes the
+  unit re-send `AT+BAC`. Some Hands-Free units also send `AT+BAC` themselves
+  (Bose headsets do), so the gateway keeps accepting one; do not drop that
+  path, and do not remove the gateway's own advertisement: a unit that needs
+  the Audio Gateway's list keeps its narrowband audio path and plays noise
+  when the host then sends mSBC frames over a transparent eSCO link.
 - **HFP incoming eSCO:** when accepting an incoming eSCO request, use the codec
   selected by the `+BCS`/`AT+BCS` exchange. Re-deriving it from the peer's
   advertised codec list falls back to CVSD after a successful mSBC negotiation.
