@@ -552,20 +552,27 @@ BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/zephyr_peer.py" \
 - **SCO buffering:** `SCO_MTU` is a `Stack` const generic that bounds both the
   per-link TX queue and the RX buffer. `poll_sco` does not fragment, so the
   caller's output buffer must hold a complete `max_sco_packet()` payload.
-- **SCO flow control:** some controllers (Intel parts, for example) answer the
-  synchronous bit in `Set Controller To Host Flow Control` (`0x03`, ACL plus
-  synchronous) with `Command Disallowed` (`0x0c`) and then never send
-  `NumberOfCompletedPackets` for SCO/eSCO packets. A `0x01` value enables only
-  ACL completions. The advertised buffer count
-  would then stop submission after a few packets, which looks like a live link
-  with silent audio and `NoResources` from the profile action once the per-link
-  TX queue fills. `Stack::poll_sco` therefore gates on the controller count only
-  after the controller has reported a completion for the link (`ScoLink::
-  credits_reported`); until then the codec pacing of the profile facade is the
-  only limit. A `controller does not report synchronous completions` warning is
-  logged once when that happens, and `synchronous completions in use` when the
-  first completion arrives. Do not reintroduce a hard gate on
-  `Stack::outstanding_sco_packets` before `poll_sco`.
+- **SCO flow control:** `Set Controller To Host Flow Control` enables both ACL
+  and synchronous completions (`0x03`). Some controllers (Intel parts, for
+  example) answer the synchronous bit with `Command Disallowed` (`0x0c`) and
+  then never send `NumberOfCompletedPackets` for SCO/eSCO packets. The
+  advertised synchronous buffer count would then stop submission after a few
+  packets, which looks like a live link with silent audio and `NoResources`
+  from the profile action once the per-link TX queue fills. `Stack::poll_sco`
+  therefore gates on the controller count only after the controller has reported
+  a completion for the link (`ScoLink::credits_reported`); until then the codec
+  pacing of the profile facade is the only limit. A `controller does not report
+  synchronous completions` warning is logged once when that happens, and
+  `synchronous completions in use` when the first completion arrives. Do not
+  reintroduce a hard gate on `Stack::outstanding_sco_packets` before `poll_sco`.
+- **ACL flow control:** the controller's advertised ACL buffer count from `Read
+  Buffer Size` is a credit limit only after `Set Controller To Host Flow
+  Control` succeeds, because that is what makes the controller report
+  `NumberOfCompletedPackets` and decrement `acl_outstanding`. A controller that
+  rejects the command with `Command Disallowed` never reports ACL completions,
+  so gating `poll_acl` on the count without tracking success would stall
+  transmission after that many fragments. `HciState::acl_flow_control` records
+  the successful init stage; do not gate on `acl_total_packets` without it.
 - **Host buffer size:** `Host Buffer Size` advertises the configured host
   buffers clamped to the controller's own data packet lengths from `Read Buffer
   Size`, because some controllers reject a host length larger than their own.

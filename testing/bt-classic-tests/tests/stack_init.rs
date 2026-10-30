@@ -85,6 +85,17 @@ fn host_buffer_size_advertises_configured_sco_buffers() {
         &command.packet[3..],
         &[0x00, 0x02, 40, 0x08, 0x00, 0x03, 0x00]
     );
+
+    let flow_control = outcome
+        .commands
+        .iter()
+        .find(|command| command.opcode == op::SET_CONTROLLER_TO_HOST_FLOW_CONTROL)
+        .expect("Set Controller To Host Flow Control should be sent");
+    assert_eq!(
+        &flow_control.packet[3..],
+        &[0x03],
+        "ACL and synchronous completion reporting must both be enabled"
+    );
 }
 
 #[test]

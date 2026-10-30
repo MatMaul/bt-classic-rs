@@ -1028,12 +1028,20 @@ impl<
     /// Returns the next ACL fragment to send, if controller ACL credit is
     /// available.
     ///
+    /// The controller's advertised buffer count is a credit limit only while
+    /// host ACL flow control is enabled, because that is what makes the
+    /// controller report `NumberOfCompletedPackets` and decrement the
+    /// outstanding count. Without it the count would never decrease, so gating
+    /// on it would stall transmission after `acl_total_packets` fragments.
+    ///
     /// `out` must have room for the next fragment; see
     /// [`Self::max_acl_fragment`]. Raw queued messages are drained first, then
     /// pending L2CAP PDUs. A message larger than `out` is split and subsequent
     /// fragments use [`PbFlag::Continuing`].
     pub fn poll_acl<'a>(&'a mut self, out: &'a mut [u8]) -> Option<AclTx<'a>> {
-        if self.hci.acl_total_packets == 0 || self.hci.acl_outstanding >= self.hci.acl_total_packets
+        if self.hci.acl_flow_control
+            && (self.hci.acl_total_packets == 0
+                || self.hci.acl_outstanding >= self.hci.acl_total_packets)
         {
             return None;
         }
@@ -4194,7 +4202,15 @@ impl<
             }
             InitStage::WriteAuthenticationEnable => Command::WriteAuthenticationEnable(true),
             InitStage::SetControllerToHostFlowControl => {
-                Command::SetControllerToHostFlowControl(0x01)
+                // Bit 0 enables ACL flow control and bit 1 synchronous flow
+                // control. Without the synchronous bit the controller does not
+                // report `NumberOfCompletedPackets` for SCO/eSCO packets, so
+                // the host's SCO credits never return and audio stalls after a
+                // few packets. A controller may reject the combined value with
+                // `Command Disallowed`; the stage is optional, and the
+                // advertised buffer counts then stop acting as credit limits
+                // for both ACL and synchronous traffic.
+                Command::SetControllerToHostFlowControl(0x03)
             }
             InitStage::HostBufferSize => {
                 // Advertise host buffers no longer than the controller's own
@@ -4348,6 +4364,12 @@ impl<
                 let bytes = payload.get(..8).ok_or(Error::Malformed)?;
                 self.hci.local_features.copy_from_slice(bytes);
             }
+            InitStage::SetControllerToHostFlowControl => {
+                // The controller now reports `NumberOfCompletedPackets` for
+                // ACL traffic, so its advertised buffer count is a real credit
+                // limit rather than a number that never decrements.
+                self.hci.acl_flow_control = true;
+            }
             _ => {}
         }
 
@@ -4450,6 +4472,13 @@ struct HciState {
     sco_total_packets: u16,
     acl_outstanding: u16,
     sco_outstanding: u16,
+    /// Whether the controller reports ACL completions.
+    ///
+    /// Set once `Set Controller To Host Flow Control` succeeds. Until then the
+    /// advertised ACL buffer count is not a credit limit: the controller does
+    /// not report `NumberOfCompletedPackets` for ACL traffic, so the
+    /// outstanding count would never decrease and gating on it would stall.
+    acl_flow_control: bool,
     /// Whether the missing-synchronous-completion diagnostic has been logged.
     sco_missing_completions_logged: bool,
     command_credits: u8,
@@ -4469,6 +4498,7 @@ impl HciState {
             sco_total_packets: 0,
             acl_outstanding: 0,
             sco_outstanding: 0,
+            acl_flow_control: false,
             sco_missing_completions_logged: false,
             // The host starts with one command credit until the controller
             // reports the real value.
@@ -4890,6 +4920,9 @@ mod tests {
         let mut stack = test_stack();
         stack.hci.acl_mtu = 16;
         stack.hci.acl_total_packets = 1;
+        // Host flow control succeeded, so the controller reports completions
+        // and the advertised buffer count is a real credit limit.
+        stack.hci.acl_flow_control = true;
         let handle = ConnHandle::new(1).unwrap();
 
         stack
@@ -4910,6 +4943,26 @@ mod tests {
             .unwrap();
         assert_eq!(stack.outstanding_acl_packets(), 0);
         assert!(stack.poll_acl(&mut out).is_none());
+    }
+
+    #[test]
+    fn acl_buffer_count_does_not_gate_without_flow_control() {
+        let mut stack = test_stack();
+        stack.hci.acl_mtu = 16;
+        stack.hci.acl_total_packets = 1;
+        // Host flow control is off, so the controller does not report ACL
+        // completions. Gating on the advertised count would stall after one
+        // fragment because `acl_outstanding` would never decrease.
+        assert!(!stack.hci.acl_flow_control);
+
+        let handle = ConnHandle::new(1).unwrap();
+        let mut out = [0u8; 16];
+        for byte in 0..3u8 {
+            stack.queue_acl(handle, PbFlag::Complete, &[byte]).unwrap();
+            let tx = stack.poll_acl(&mut out).unwrap();
+            assert_eq!(tx.data, &[byte]);
+        }
+        assert_eq!(stack.outstanding_acl_packets(), 3);
     }
 
     #[test]

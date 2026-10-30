@@ -1,14 +1,28 @@
 mod support;
 
-use bt_classic_core::{ConnHandle, Error, Instant, PbFlag};
-use support::{fake_controller::FakeController, stack::initialized};
+use bt_classic_core::{ConnHandle, Error, Instant, PbFlag, StackConfig, Status, hci::codes::op};
+use support::{
+    fake_controller::FakeController,
+    stack::{initialized, initialized_with},
+};
+
+/// Config that enables host flow control, so the advertised ACL buffer count
+/// is a real credit limit.
+fn flow_controlled() -> StackConfig {
+    StackConfig {
+        controller_to_host_flow_control: true,
+        ..StackConfig::default()
+    }
+}
 
 #[test]
 fn acl_credits_limit_and_restore_transmission() {
     let now = Instant::from_micros(0);
     let mut controller = FakeController::default();
     controller.acl_packets = 1;
-    let mut stack = initialized(&controller, now);
+    // The controller accepts `Set Controller To Host Flow Control`, so it
+    // reports completions and the buffer count limits transmission.
+    let mut stack = initialized_with(&controller, flow_controlled(), now);
     let handle = ConnHandle::new(1).unwrap();
 
     stack
@@ -35,6 +49,30 @@ fn acl_credits_limit_and_restore_transmission() {
 
     let second = stack.poll_acl(&mut out).unwrap();
     assert_eq!(second.data, &[4, 5, 6]);
+}
+
+#[test]
+fn rejected_flow_control_does_not_stall_acl_transmission() {
+    // Some controllers reject the synchronous bit in `Set Controller To Host
+    // Flow Control`. Without the command nothing decrements the outstanding
+    // count, so the advertised buffer count must not gate transmission.
+    let now = Instant::from_micros(0);
+    let mut controller = FakeController::default();
+    controller.acl_packets = 1;
+    controller.set_status(
+        op::SET_CONTROLLER_TO_HOST_FLOW_CONTROL,
+        Status::COMMAND_DISALLOWED.raw(),
+    );
+    let mut stack = initialized_with(&controller, flow_controlled(), now);
+    let handle = ConnHandle::new(1).unwrap();
+
+    let mut out = [0u8; 16];
+    for byte in 0..3u8 {
+        stack.queue_acl(handle, PbFlag::Complete, &[byte]).unwrap();
+        let tx = stack.poll_acl(&mut out).unwrap();
+        assert_eq!(tx.data, &[byte]);
+    }
+    assert_eq!(stack.outstanding_acl_packets(), 3);
 }
 
 #[test]
