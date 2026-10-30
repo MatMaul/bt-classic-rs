@@ -17,7 +17,6 @@ bt-classic-test-vectors = { path = "../testing/bt-classic-test-vectors" }
 [features]
 default = []
 defmt = ["dep:defmt"]
-std = []
 
 [lints.rust]
 unsafe_code = "deny"

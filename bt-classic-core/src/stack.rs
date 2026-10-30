@@ -264,7 +264,7 @@ impl InitStage {
         )
     }
 
-    #[cfg(all(feature = "log", any(feature = "std", feature = "defmt")))]
+    #[cfg(any(feature = "log", feature = "defmt"))]
     const fn name(self) -> &'static str {
         match self {
             Self::Reset => "reset",

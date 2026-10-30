@@ -32,11 +32,11 @@ alloc = [
 # Render the library crates' log records through `log`. Run with
 # `BT_LOG=<level>[,<module>=<level>...]` to see them; see `common::init_log`.
 log = [
-    "bt-classic-a2dp/std",
-    "bt-classic-avrcp/std",
-    "bt-classic-core/std",
-    "bt-classic-embassy/std",
-    "bt-classic-hfp/std",
+    "bt-classic-a2dp/log",
+    "bt-classic-avrcp/log",
+    "bt-classic-core/log",
+    "bt-classic-embassy/log",
+    "bt-classic-hfp/log",
 ]
 
 [lints.rust]

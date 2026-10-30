@@ -1,9 +1,9 @@
 //! No-op level macros for builds without a logging backend.
 //!
-//! [`crate::log`] is only compiled when the `log` feature is enabled together
-//! with a backend (`std` or `defmt`). To let call sites stay unconditional,
-//! this module exports the same macro names otherwise. The expansions are
-//! empty, so the arguments are never evaluated and no record buffer is built.
+//! [`crate::log`] is only compiled when the `log` or `defmt` feature is
+//! enabled. To let call sites stay unconditional, this module exports the same
+//! macro names otherwise. The expansions are empty, so the arguments are never
+//! evaluated and no record buffer is built.
 //!
 //! The two sets of definitions are selected by `#[cfg]` on the modules in
 //! `lib.rs`. The `#[cfg]` has to sit on the definitions rather than inside a

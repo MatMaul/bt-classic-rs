@@ -25,13 +25,13 @@ default = []
 # `BT_LOG=<level>[,<module>=<level>...]`.
 log = [
     "bt-classic-tests/log",
-    "bt-classic-core/std",
-    "bt-classic-a2dp/std",
-    "bt-classic-rfcomm/std",
-    "bt-classic-hfp/std",
-    "bt-classic-avrcp/std",
-    "bt-classic-obex/std",
-    "bt-classic-hid/std",
+    "bt-classic-core/log",
+    "bt-classic-a2dp/log",
+    "bt-classic-rfcomm/log",
+    "bt-classic-hfp/log",
+    "bt-classic-avrcp/log",
+    "bt-classic-obex/log",
+    "bt-classic-hid/log",
 ]
 alloc = [
     "bt-classic-tests/alloc",

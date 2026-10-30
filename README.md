@@ -168,14 +168,11 @@ dependency on any transport crate, async runtime, or HCI library.
   ACL, L2CAP, and SCO payload bounds are unchanged. Requires a global allocator
   in the final binary; the library crates remain `no_std`. See
   [Footprint](#footprint).
-- `defmt` — derive `defmt::Format` for logging-friendly value types. Secret
-  material (`LinkKey`, `PinCode`) is redacted.
-- `log` — compile in log records (see [Logging](#logging)). With `std` they
-  render through the `log` crate; with `defmt` through `defmt`; with neither
-  the macros expand to nothing.
-- `std` — host-side conveniences; also selects the `log` crate as the logging
-  backend. It does not imply `alloc`; enable both when a host build should use
-  heap-backed collections. The protocol code never requires either.
+- `defmt` — derive `defmt::Format` for logging-friendly value types and render
+  log records through `defmt` (see [Logging](#logging)). Secret material
+  (`LinkKey`, `PinCode`) is redacted.
+- `log` — render log records through the `log` crate (see [Logging](#logging)).
+  With neither `log` nor `defmt` the macros expand to nothing.
 
 The core builds for targets without `std` and denies `unsafe_code`.
 
@@ -304,16 +301,16 @@ while table storage moves to the heap and is counted separately.
 ## Logging
 
 Logging is opt-in and compile-time gated, so a release build without it contains
-no log code at all. Enable `log` on the crates you want to instrument, then
-pick a backend:
+no log code at all. Enable one of the two backends on the crates you want to
+instrument:
 
-- `std` — render records through the `log` crate (hosts, tests, and the embassy
+- `log` — render records through the `log` crate (hosts, tests, and the embassy
   examples).
-- `defmt` together with `log` — render through `defmt`; the binary must also
-  install a global defmt logger. When both backends are enabled, `log` wins.
+- `defmt` — render through `defmt`; the binary must also install a global defmt
+  logger. When both backends are enabled, `log` wins.
 
-With `log` enabled and neither backend selected, the macros expand to nothing,
-so the build carries no logging cost.
+With neither backend selected, the macros expand to nothing, so the build
+carries no logging cost.
 
 Packet bytes are dumped once, at the HCI boundary: every command, event, ACL
 fragment, and synchronous packet is rendered there. Higher layers log

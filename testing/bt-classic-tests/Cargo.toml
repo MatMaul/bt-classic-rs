@@ -26,13 +26,13 @@ default = []
 # `crate::log`. Filter them with `BT_LOG=<level>[,<module>=<level>...]`.
 log = [
     "dep:log",
-    "bt-classic-core/std",
-    "bt-classic-a2dp/std",
-    "bt-classic-rfcomm/std",
-    "bt-classic-hfp/std",
-    "bt-classic-avrcp/std",
-    "bt-classic-hid/std",
-    "bt-classic-obex/std",
+    "bt-classic-core/log",
+    "bt-classic-a2dp/log",
+    "bt-classic-rfcomm/log",
+    "bt-classic-hfp/log",
+    "bt-classic-avrcp/log",
+    "bt-classic-hid/log",
+    "bt-classic-obex/log",
 ]
 alloc = [
     "bt-classic-core/alloc",

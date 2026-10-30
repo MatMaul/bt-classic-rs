@@ -24,12 +24,10 @@ default = []
 # allocator in the final binary.
 alloc = []
 defmt = ["dep:defmt"]
-# Compile in log records. A backend selects where they go: `std` renders
-# through the `log` crate, `defmt` through `defmt`. With neither backend the
-# macros expand to nothing, so the build carries no logging cost.
-log = []
-# Host-side conveniences; also selects the `log` crate logging backend.
-std = ["log", "dep:log"]
+# Compile in log records and render them through the `log` crate. With neither
+# this nor `defmt` the macros expand to nothing, so the build carries no logging
+# cost.
+log = ["dep:log"]
 
 [lints.rust]
 unsafe_code = "deny"

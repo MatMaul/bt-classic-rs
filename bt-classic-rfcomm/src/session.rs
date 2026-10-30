@@ -367,10 +367,7 @@ enum ActionMeta {
 // macro is selected by `bt-classic-core`'s features, which another crate in the
 // graph may have enabled. Without a backend the macros expand to nothing, so
 // the helper is unused either way.
-#[cfg_attr(
-    not(all(feature = "log", any(feature = "std", feature = "defmt"))),
-    allow(dead_code)
-)]
+#[cfg_attr(not(any(feature = "log", feature = "defmt")), allow(dead_code))]
 fn frame_error_label(error: FrameError) -> &'static str {
     match error {
         FrameError::Incomplete => "incomplete frame",

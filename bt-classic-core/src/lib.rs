@@ -50,7 +50,7 @@
 //!   pairing prompts and drives authentication and encryption.
 //! - [`sdp`] — SDP data elements, PDUs, the static server, the client, profile
 //!   UUID constants, and static record composition with `sdp_records!`.
-//! - `log` — the opt-in logging module, compiled with the `log`
+//! - `log` — the opt-in logging module, compiled with the `log` or `defmt`
 //!   feature (see the module documentation for the backend features).
 //!
 //! The core is `no_std`, allocation-free by default, and denies `unsafe_code`.
@@ -79,11 +79,11 @@ pub mod security;
 pub mod stack;
 pub mod time;
 // The level macros are always available so call sites stay unconditional. Only
-// the implementations are feature-gated: with `log` and a backend (`std` or
-// `defmt`) they render records, otherwise they expand to nothing.
-#[cfg(all(feature = "log", any(feature = "std", feature = "defmt")))]
+// the implementations are feature-gated: with `log` or `defmt` they render
+// records, otherwise they expand to nothing.
+#[cfg(any(feature = "log", feature = "defmt"))]
 pub mod log;
-#[cfg(not(all(feature = "log", any(feature = "std", feature = "defmt"))))]
+#[cfg(not(any(feature = "log", feature = "defmt")))]
 mod log_noop;
 
 pub use action::L2capAction;

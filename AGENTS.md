@@ -247,9 +247,10 @@ Implemented:
 - Opt-in logging: `bt-classic-core::log` renders bounded single-line records
   and provides the `error!`, `warn!`, `info!`, `debug!`, and `trace!` macros.
   Packet byte dumps are emitted once, at the HCI boundary; the core and every
-  profile log layer decisions instead. The records compile behind `log`; `std`
-  renders them through the host `log` crate and `defmt` through defmt, and
-  without either backend the macros expand to nothing. The examples and both
+  profile log layer decisions instead. The records are enabled by the `log`
+  feature, which renders them through the host `log` crate, or by `defmt`,
+  which renders them through defmt; with neither feature the macros expand to
+  nothing. The examples and both
   test harnesses install a `log` logger gated by `BT_LOG`, which takes a global
   level plus per-module overrides. HCI records redact link keys, PINs, passkeys,
   and OOB data.
@@ -1171,15 +1172,14 @@ BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/zephyr_peer.py" \
   the slot indices stable.
 - **Logging is compile-time gated:** the level macros (`error!`, `warn!`,
   `info!`, `debug!`, `trace!`) and their shared `log_at!` expansion are always
-  defined, but without the `log` feature *and* a backend (`std` or `defmt`) they
-  expand to an empty block, so call sites stay unconditional and a build without
-  it contains no log code (arguments are not evaluated). Two cfg-selected
+  defined, but without the `log` or `defmt` feature they expand to an empty
+  block, so call sites stay unconditional and a build without it contains no log
+  code (arguments are not evaluated). Two cfg-selected
   definitions provide that: `#[cfg]` inside a single `macro_rules!` body would
   be resolved against the *calling* crate. Core call sites import the same
-  macros, so they are unconditional too. A backend is separate: `std` renders
-  through `log`, `defmt` through defmt, and `std` wins when both are on (which
-  is what `--all-features` does). `log` without a backend is also a no-op, so a
-  logging build always costs nothing without a backend. `/README.md` documents
+  macros, so they are unconditional too. The backend is the feature: `log`
+  renders through the `log` crate, `defmt` through defmt, and `log` wins when
+  both are on (which is what `--all-features` does). `/README.md` documents
   the host commands.
 - **Log call-site shape:** import the level macros directly
   (`use bt_classic_core::{debug, info, warn};` or `use crate::{debug, info,

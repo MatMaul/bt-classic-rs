@@ -1,21 +1,17 @@
 //! Opt-in logging for the stack.
 //!
 //! Logging is opt-in at compile time. No-op definitions of the level macros are
-//! exported unless `log` is enabled with a backend, so call sites are
-//! unconditional; without logging they expand to nothing and a release build
-//! contains no logging code at all: no buffers, no branches, and no calls. A
-//! backend then selects where the records go:
+//! exported unless a backend is enabled, so call sites are unconditional;
+//! without a backend they expand to nothing and a release build contains no
+//! logging code at all: no buffers, no branches, and no calls. The backend
+//! selects where the records go:
 //!
-//! - `std` renders through the `log` crate, for hosts, tests, and the embassy
-//!   examples. It implies `log`.
+//! - `log` renders through the `log` crate, for hosts, tests, and the embassy
+//!   examples.
 //! - `defmt` renders through [`defmt`], for firmware that already has a defmt
-//!   logger. Enabling `log` with `defmt` requires a global defmt logger at link
-//!   time.
+//!   logger. It requires a global defmt logger at link time.
 //!
 //! When both backends are enabled (as with `--all-features`), `log` wins.
-//!
-//! With `log` enabled but neither `std` nor `defmt`, the macros expand to
-//! nothing too, so a logging build without a backend costs nothing either.
 //!
 //! # What gets logged
 //!
@@ -229,7 +225,7 @@ const HEX: &[u8; 16] = b"0123456789abcdef";
 /// wins when both backends are enabled, so `--all-features` behaves like the
 /// host test configuration.
 pub fn emit(level: Level, _layer: &'static str, line: &str) {
-    #[cfg(feature = "std")]
+    #[cfg(feature = "log")]
     match level {
         Level::Error => ::log::error!(target: _layer, "{}", line),
         Level::Warn => ::log::warn!(target: _layer, "{}", line),
@@ -237,7 +233,7 @@ pub fn emit(level: Level, _layer: &'static str, line: &str) {
         Level::Debug => ::log::debug!(target: _layer, "{}", line),
         Level::Trace => ::log::trace!(target: _layer, "{}", line),
     }
-    #[cfg(all(not(feature = "std"), feature = "defmt"))]
+    #[cfg(all(not(feature = "log"), feature = "defmt"))]
     match level {
         Level::Error => defmt::error!("{=str}", line),
         Level::Warn => defmt::warn!("{=str}", line),
