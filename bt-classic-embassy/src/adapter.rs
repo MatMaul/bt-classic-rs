@@ -20,18 +20,14 @@ use embedded_io_async::Write as AsyncWrite;
 
 use crate::runner::StackAccess;
 
-/// Largest HCI synchronous packet header plus its maximum payload.
-const MAX_SYNC_PACKET: usize = 4 + u8::MAX as usize;
-
 /// Recovers the raw handle and packet-status bits from a parsed synchronous
 /// packet without calling the panicking `SyncPacket::handle` accessor.
 fn sync_raw_handle(packet: &SyncPacket<'_>) -> u16 {
-    let mut bytes = [0u8; MAX_SYNC_PACKET];
-    let mut writer = FixedWriter::new(&mut bytes);
-    // `FixedWriter` is infallible and the buffer above is large enough for any
-    // parsed synchronous packet, so this never actually fails.
+    let mut writer = HeaderWriter::new();
+    // `HeaderWriter` is infallible and retains the leading header octets, so
+    // this never actually fails.
     WriteHci::write_hci(packet, &mut writer).unwrap_or_else(|never| match never {});
-    u16::from_le_bytes([bytes[0], bytes[1]])
+    u16::from_le_bytes(writer.header)
 }
 
 /// Maps an ACL packet-boundary value to the core flag.
@@ -217,22 +213,67 @@ impl RawSync<'_> {
     }
 }
 
-/// A fixed-size, infallible writer used to serialize a parsed packet header.
+/// Captures the two header octets of a serialized packet and discards the
+/// payload.
+///
+/// `bt-hci` 0.11 exposes no synchronous header accessor, so the only way to
+/// recover the handle and packet-status bits is to serialize the packet. A
+/// controller-to-host synchronous packet is mostly audio payload, so retaining
+/// only the header avoids copying it on every received packet.
+struct HeaderWriter {
+    header: [u8; 2],
+    pos: usize,
+}
+
+impl HeaderWriter {
+    const fn new() -> Self {
+        Self {
+            header: [0; 2],
+            pos: 0,
+        }
+    }
+}
+
+impl embedded_io::ErrorType for HeaderWriter {
+    type Error = core::convert::Infallible;
+}
+
+impl BlockingWrite for HeaderWriter {
+    fn write(&mut self, data: &[u8]) -> Result<usize, Self::Error> {
+        let available = self.header.len() - self.pos;
+        let len = data.len().min(available);
+        self.header[self.pos..self.pos + len].copy_from_slice(&data[..len]);
+        self.pos += len;
+        // Report the payload as consumed: only the header is retained, and
+        // reporting a short write would make `write_all` retry forever.
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+}
+
+/// A fixed-size, infallible writer used by tests to serialize whole packets.
+#[cfg(test)]
 struct FixedWriter<'a> {
     out: &'a mut [u8],
     pos: usize,
 }
 
+#[cfg(test)]
 impl<'a> FixedWriter<'a> {
     const fn new(out: &'a mut [u8]) -> Self {
         Self { out, pos: 0 }
     }
 }
 
+#[cfg(test)]
 impl embedded_io::ErrorType for FixedWriter<'_> {
     type Error = core::convert::Infallible;
 }
 
+#[cfg(test)]
 impl BlockingWrite for FixedWriter<'_> {
     fn write(&mut self, data: &[u8]) -> Result<usize, Self::Error> {
         let available = self.out.len() - self.pos;

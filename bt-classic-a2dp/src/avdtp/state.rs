@@ -1418,25 +1418,8 @@ impl Session {
         if Some(cid) == self.signaling {
             self.handle_signaling_data(data)
         } else if Some(cid) == self.media {
-            if !self.media_validated {
-                // A2DP media is RTP; the version field distinguishes it from an
-                // AVDTP signaling packet that arrived on the wrong channel.
-                if data.is_empty() || data[0] >> 6 != 2 {
-                    self.counters.malformed_packets =
-                        self.counters.malformed_packets.saturating_add(1);
-                    warn!(
-                        "avdtp",
-                        "media rejected",
-                        text("not RTP; tearing down stream")
-                    );
-                    self.emit(Event::ProtocolError {
-                        error: ProtocolError::BadHeaderFormat,
-                    });
-                    self.media_validated = false;
-                    self.teardown_stream(true)?;
-                    return Ok(());
-                }
-                self.media_validated = true;
+            if !self.validate_media(data)? {
+                return Ok(());
             }
             let len = data.len().min(MAX_MEDIA_RX);
             self.media_rx[..len].copy_from_slice(&data[..len]);
@@ -1450,6 +1433,54 @@ impl Session {
             // Data for a channel this profile does not own.
             Ok(())
         }
+    }
+
+    /// Validates a media PDU for a facade that consumes the payload itself.
+    ///
+    /// The `A2dpSink` facade decodes the borrowed input directly, so it does not
+    /// need [`Self::media_rx`] to retain a copy. This performs the same
+    /// first-packet RTP check and teardown as [`Self::handle_data`] without
+    /// buffering.
+    pub(crate) fn validate_media_data(
+        &mut self,
+        now: Instant,
+        cid: ChannelId,
+        data: &[u8],
+    ) -> Result<(), Error> {
+        self.now = now;
+        if Some(cid) != self.media {
+            return Ok(());
+        }
+        self.validate_media(data)?;
+        Ok(())
+    }
+
+    /// Checks that the first media PDU is RTP.
+    ///
+    /// Returns `false` when the stream was torn down because the channel does
+    /// not carry RTP; the caller must not surface the payload in that case.
+    fn validate_media(&mut self, data: &[u8]) -> Result<bool, Error> {
+        if self.media_validated {
+            return Ok(true);
+        }
+        // A2DP media is RTP; the version field distinguishes it from an
+        // AVDTP signaling packet that arrived on the wrong channel.
+        if data.is_empty() || data[0] >> 6 != 2 {
+            self.counters.malformed_packets = self.counters.malformed_packets.saturating_add(1);
+            warn!(
+                "avdtp",
+                "media rejected",
+                text("not RTP; tearing down stream")
+            );
+            self.emit(Event::ProtocolError {
+                error: ProtocolError::BadHeaderFormat,
+            });
+            self.media_validated = false;
+            self.teardown_stream(true)?;
+            return Ok(false);
+        }
+        self.media_validated = true;
+        Ok(true)
     }
 
     fn handle_signaling_data(&mut self, data: &[u8]) -> Result<(), Error> {

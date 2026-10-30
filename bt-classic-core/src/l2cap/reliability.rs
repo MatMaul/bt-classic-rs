@@ -1000,92 +1000,139 @@ pub(crate) fn write_frame(
         return 0;
     }
     let len = out.len().min(total - offset);
+    let out = &mut out[..len];
     let info_len = frame.information_len();
-    let fcs_start = 4 + 2 + info_len;
+    let info_start = 6;
+    let fcs_start = info_start + info_len;
+    let end = offset + len;
 
-    let crc = if fcs && offset + len > fcs_start {
-        let mut crc = 0u16;
-        for position in 0..fcs_start {
-            crc = ertm::update_fcs(crc, frame_byte(frame, cid, fcs, sdu, position));
-        }
-        Some(crc)
-    } else {
-        None
-    };
-
-    for (index, slot) in out[..len].iter_mut().enumerate() {
-        let position = offset + index;
-        *slot = if position < fcs_start {
-            frame_byte(frame, cid, fcs, sdu, position)
-        } else {
-            crc.unwrap_or(0).to_le_bytes()[position - fcs_start]
-        };
+    let header = frame_header(frame, cid, fcs);
+    let mut written = 0;
+    if offset < info_start {
+        let take = (info_start - offset).min(len);
+        out[..take].copy_from_slice(&header[offset..offset + take]);
+        written = take;
     }
-    len
+    if end > info_start && offset < fcs_start {
+        let info_begin = offset.max(info_start);
+        // The information field ends where the FCS begins; do not let the FCS
+        // bytes leak into this segment.
+        let info_end = end.min(fcs_start);
+        let count = info_end - info_begin;
+        write_info(
+            frame,
+            sdu,
+            info_begin - info_start,
+            &mut out[written..written + count],
+        );
+        written += count;
+    }
+    if end > fcs_start {
+        let crc = frame_fcs(frame, cid, fcs, sdu).to_le_bytes();
+        let fcs_begin = offset.max(fcs_start);
+        let count = end - fcs_begin;
+        let crc_offset = fcs_begin - fcs_start;
+        out[written..written + count].copy_from_slice(&crc[crc_offset..crc_offset + count]);
+        written += count;
+    }
+    written
 }
 
-fn frame_byte(frame: &ErtmTxFrame, cid: u16, fcs: bool, sdu: &[u8], position: usize) -> u8 {
+fn frame_header(frame: &ErtmTxFrame, cid: u16, fcs: bool) -> [u8; 6] {
     let info_len = frame.information_len();
     let length = (2 + info_len + if fcs { 2 } else { 0 }) as u16;
     let length = length.to_le_bytes();
     let cid = cid.to_le_bytes();
+    let control = match *frame {
+        ErtmTxFrame::I {
+            seq, req_seq, sar, ..
+        } => Control::I {
+            sar,
+            req_seq,
+            tx_seq: seq,
+            final_bit: false,
+        },
+        ErtmTxFrame::S {
+            function,
+            req_seq,
+            poll,
+            final_bit,
+        } => Control::S {
+            function,
+            req_seq,
+            poll,
+            final_bit,
+        },
+    };
+    let control = control.encode().unwrap_or(0).to_le_bytes();
+    [length[0], length[1], cid[0], cid[1], control[0], control[1]]
+}
 
-    match position {
-        0 => length[0],
-        1 => length[1],
-        2 => cid[0],
-        3 => cid[1],
-        4 | 5 => {
-            let control = match *frame {
-                ErtmTxFrame::I {
-                    seq, req_seq, sar, ..
-                } => Control::I {
-                    sar,
-                    req_seq,
-                    tx_seq: seq,
-                    final_bit: false,
-                },
-                ErtmTxFrame::S {
-                    function,
-                    req_seq,
-                    poll,
-                    final_bit,
-                } => Control::S {
-                    function,
-                    req_seq,
-                    poll,
-                    final_bit,
-                },
-            };
-            let control = control.encode().unwrap_or(0).to_le_bytes();
-            control[position - 4]
-        }
-        _ => {
-            let info_offset = position - 6;
-            match *frame {
-                ErtmTxFrame::I {
-                    data_offset,
-                    data_len,
-                    sdu_length,
-                    ..
-                } => {
-                    let prefix = sdu_length.map(u16::to_le_bytes);
-                    if let Some(prefix) = prefix {
-                        if info_offset < 2 {
-                            return prefix[info_offset];
-                        }
-                        let data_offset_in_info = info_offset - 2;
-                        if data_offset_in_info < data_len {
-                            return sdu[data_offset + data_offset_in_info];
-                        }
-                    } else if info_offset < data_len {
-                        return sdu[data_offset + info_offset];
-                    }
-                    0
-                }
-                ErtmTxFrame::S { .. } => 0,
+fn frame_fcs(frame: &ErtmTxFrame, cid: u16, fcs: bool, sdu: &[u8]) -> u16 {
+    let mut crc = 0u16;
+    for &byte in &frame_header(frame, cid, fcs) {
+        crc = ertm::update_fcs(crc, byte);
+    }
+    if let ErtmTxFrame::I {
+        data_offset,
+        data_len,
+        sdu_length,
+        ..
+    } = *frame
+    {
+        if let Some(prefix) = sdu_length {
+            for &byte in &prefix.to_le_bytes() {
+                crc = ertm::update_fcs(crc, byte);
             }
         }
+        let start = data_offset.min(sdu.len());
+        let end = (data_offset + data_len).min(sdu.len());
+        for &byte in &sdu[start..end] {
+            crc = ertm::update_fcs(crc, byte);
+        }
+    }
+    crc
+}
+
+fn write_info(frame: &ErtmTxFrame, sdu: &[u8], info_offset: usize, out: &mut [u8]) {
+    let ErtmTxFrame::I {
+        data_offset,
+        data_len,
+        sdu_length,
+        ..
+    } = *frame
+    else {
+        out.fill(0);
+        return;
+    };
+
+    let mut written = 0;
+    if let Some(prefix) = sdu_length {
+        let prefix = prefix.to_le_bytes();
+        if info_offset < prefix.len() {
+            let take = (prefix.len() - info_offset).min(out.len());
+            out[..take].copy_from_slice(&prefix[info_offset..info_offset + take]);
+            written = take;
+        }
+        if written < out.len() {
+            let data_start = info_offset.saturating_sub(prefix.len());
+            let available = data_len.saturating_sub(data_start);
+            let take = (out.len() - written).min(available);
+            let start = (data_offset + data_start).min(sdu.len());
+            let end = (start + take).min(sdu.len());
+            out[written..written + (end - start)].copy_from_slice(&sdu[start..end]);
+            written += end - start;
+        }
+    } else {
+        let available = data_len.saturating_sub(info_offset);
+        let take = out.len().min(available);
+        let start = (data_offset + info_offset).min(sdu.len());
+        let end = (start + take).min(sdu.len());
+        out[..end - start].copy_from_slice(&sdu[start..end]);
+        written = end - start;
+    }
+    if written < out.len() {
+        out[written..].fill(0);
     }
 }
 

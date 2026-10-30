@@ -1140,6 +1140,27 @@ fn sink_counts_malformed_rtp_and_sbc_packets() {
 }
 
 #[test]
+fn sink_rejects_a_first_media_packet_that_is_not_rtp() {
+    let mut harness = Harness::new();
+    harness.setup();
+
+    // The sink decodes the borrowed input directly, so the first-packet RTP
+    // validation now runs through `validate_media_data` rather than the AVDTP
+    // buffering path. A signaling-shaped payload must still be rejected.
+    harness.send_media(&[0x00, 0x18, 0x04]);
+
+    assert!(
+        harness
+            .sink_events
+            .iter()
+            .any(|event| matches!(event, bt_classic_a2dp::A2dpEvent::Error(_))),
+        "non-RTP media must surface an error: {:?}",
+        harness.sink_events
+    );
+    assert_eq!(harness.sink.stats().received, 0);
+}
+
+#[test]
 fn source_connect_direct_skips_sdp_discovery() {
     let mut harness = Harness::new();
     let handle = harness.pair.handle;

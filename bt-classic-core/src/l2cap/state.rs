@@ -1644,40 +1644,20 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 TxSource::Signal => {
                     let conn = self.connections[conn_index].as_ref()?;
                     let pdu = conn.signal_tx.front()?;
-                    let header = [
-                        (pdu.data.len() as u16).to_le_bytes()[0],
-                        (pdu.data.len() as u16).to_le_bytes()[1],
-                        SIGNALING_CID.to_le_bytes()[0],
-                        SIGNALING_CID.to_le_bytes()[1],
-                    ];
-                    for (position, out_byte) in out[..len].iter_mut().enumerate() {
-                        let pdu_offset = offset + position;
-                        *out_byte = if pdu_offset < 4 {
-                            header[pdu_offset]
-                        } else {
-                            pdu.data[pdu_offset - 4]
-                        };
-                    }
+                    let length = (pdu.data.len() as u16).to_le_bytes();
+                    let cid = SIGNALING_CID.to_le_bytes();
+                    let header = [length[0], length[1], cid[0], cid[1]];
+                    write_pdu(&mut out[..len], &header, &pdu.data, offset);
                 }
                 TxSource::Channel(index) => {
                     let channel = self.channels[index].as_ref()?;
                     // The CID field names the peer's channel endpoint, not the
                     // local one.
                     let cid = channel.remote_cid?;
-                    let header = [
-                        (channel.tx_buf.len() as u16).to_le_bytes()[0],
-                        (channel.tx_buf.len() as u16).to_le_bytes()[1],
-                        cid.to_le_bytes()[0],
-                        cid.to_le_bytes()[1],
-                    ];
-                    for (position, out_byte) in out[..len].iter_mut().enumerate() {
-                        let pdu_offset = offset + position;
-                        *out_byte = if pdu_offset < 4 {
-                            header[pdu_offset]
-                        } else {
-                            channel.tx_buf[pdu_offset - 4]
-                        };
-                    }
+                    let length = (channel.tx_buf.len() as u16).to_le_bytes();
+                    let cid = cid.to_le_bytes();
+                    let header = [length[0], length[1], cid[0], cid[1]];
+                    write_pdu(&mut out[..len], &header, &channel.tx_buf, offset);
                 }
                 TxSource::Ertm { index, frame } => {
                     let channel = self.channels[index].as_ref()?;
@@ -3064,6 +3044,30 @@ fn disconnection_data(destination_cid: u16, source_cid: u16) -> [u8; 4] {
     let destination = destination_cid.to_le_bytes();
     let source = source_cid.to_le_bytes();
     [destination[0], destination[1], source[0], source[1]]
+}
+
+/// Writes the `offset`-relative slice of `header` followed by `payload` into
+/// `out`.
+///
+/// `out` is one ACL fragment, so the two runs are copied with `copy_from_slice`
+/// instead of the per-octet loop the fragment framing used to need. The caller
+/// guarantees `offset` is within `header.len() + payload.len()` and that `out`
+/// is at most the remaining length.
+fn write_pdu(out: &mut [u8], header: &[u8; 4], payload: &[u8], offset: usize) {
+    let end = offset + out.len();
+    let header_len = header.len();
+    let mut written = 0;
+    if offset < header_len {
+        let take = (header_len - offset).min(out.len());
+        out[..take].copy_from_slice(&header[offset..offset + take]);
+        written = take;
+    }
+    if end > header_len {
+        let payload_start = offset.max(header_len) - header_len;
+        let count = end - offset.max(header_len);
+        out[written..written + count]
+            .copy_from_slice(&payload[payload_start..payload_start + count]);
+    }
 }
 
 fn configure_response_data(source_cid: u16, result: u16, echo: &[u8]) -> Vec<u8, MAX_PDU> {

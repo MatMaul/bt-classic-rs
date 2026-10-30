@@ -463,8 +463,15 @@ impl<const PCM_SAMPLES: usize> A2dpSink<PCM_SAMPLES> {
             return Ok(());
         }
 
-        if let Some(input) = input.avdtp() {
-            let result = self.avdtp.handle_core_event(now, input);
+        if let Some(avdtp_input) = input.avdtp() {
+            // Media payloads are decoded directly from the borrowed input, so
+            // only validate them here instead of letting AVDTP retain a copy.
+            let result = match avdtp_input {
+                avdtp::Input::L2capData { cid, data, .. } if media => {
+                    self.avdtp.validate_media_data(now, cid, data)
+                }
+                other => self.avdtp.handle_core_event(now, other),
+            };
             self.drain_avdtp();
             if let Err(error) = result {
                 self.emit(A2dpEvent::Error(error));
