@@ -1,6 +1,6 @@
 //! SDP client transaction types.
 
-use heapless::Vec;
+use crate::collections::Vec;
 
 use crate::addr::ConnHandle;
 

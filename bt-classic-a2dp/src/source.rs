@@ -3,12 +3,12 @@
 
 use bt_classic_core::{debug, info, warn};
 
+use bt_classic_core::collections::Deque;
 use bt_classic_core::{
     BdAddr, ConnHandle, DefaultStack, Duration, Error as CoreError, Instant, L2capAction,
     sdp::well_known,
 };
 use bt_classic_sbc::{Encoder, Preferences};
-use heapless::Deque;
 
 use crate::avdtp::{self, MediaType, SepType, Session, SessionConfig};
 use crate::error::Error;

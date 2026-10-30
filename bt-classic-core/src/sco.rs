@@ -7,7 +7,7 @@
 
 use core::fmt;
 
-use heapless::{Deque, Vec};
+use crate::collections::{Deque, Vec};
 
 use crate::addr::{BdAddr, ConnHandle};
 use crate::time::Instant;
@@ -495,7 +495,7 @@ impl<const SCO_MTU: usize> ScoLink<SCO_MTU> {
 
 /// Bounded synchronous-link state.
 pub(crate) struct ScoState<const MAX_LINKS: usize, const SCO_MTU: usize> {
-    pub links: [Option<ScoLink<SCO_MTU>>; MAX_LINKS],
+    pub links: Vec<Option<ScoLink<SCO_MTU>>, MAX_LINKS>,
     pub pending_setups: Vec<PendingScoSetup, MAX_LINKS>,
     pub pending_incoming: Vec<PendingScoIncoming, MAX_LINKS>,
     pub next_link: usize,
@@ -507,7 +507,7 @@ pub(crate) struct ScoState<const MAX_LINKS: usize, const SCO_MTU: usize> {
 impl<const MAX_LINKS: usize, const SCO_MTU: usize> ScoState<MAX_LINKS, SCO_MTU> {
     pub fn new(accept_incoming: bool) -> Self {
         Self {
-            links: core::array::from_fn(|_| None),
+            links: Vec::new(),
             pending_setups: Vec::new(),
             pending_incoming: Vec::new(),
             next_link: 0,
@@ -539,13 +539,21 @@ impl<const MAX_LINKS: usize, const SCO_MTU: usize> ScoState<MAX_LINKS, SCO_MTU> 
     }
 
     pub fn has_free_slot(&self) -> bool {
-        self.links.iter().any(Option::is_none)
+        self.links.iter().any(Option::is_none) || self.links.len() < MAX_LINKS
     }
 
     pub fn insert(&mut self, link: ScoLink<SCO_MTU>) -> Option<ConnHandle> {
-        let slot = self.links.iter_mut().find(|slot| slot.is_none())?;
         let handle = link.handle;
-        *slot = Some(link);
+        let index = if let Some(index) = self.links.iter().position(Option::is_none) {
+            index
+        } else if self.links.len() < MAX_LINKS {
+            let index = self.links.len();
+            self.links.push(None).ok()?;
+            index
+        } else {
+            return None;
+        };
+        self.links[index] = Some(link);
         Some(handle)
     }
 

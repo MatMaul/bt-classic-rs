@@ -21,6 +21,14 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 
 [features]
 default = []
+# Heap-backed collections; see `bt_classic_core::collections`.
+alloc = [
+    "bt-classic-a2dp/alloc",
+    "bt-classic-avrcp/alloc",
+    "bt-classic-core/alloc",
+    "bt-classic-embassy/alloc",
+    "bt-classic-hfp/alloc",
+]
 # Render the library crates' log records through `log`. Run with
 # `BT_LOG=<level>[,<module>=<level>...]` to see them; see `common::init_log`.
 log = [

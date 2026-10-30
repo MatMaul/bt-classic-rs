@@ -2,13 +2,13 @@
 
 use bt_classic_core::{debug, info, warn};
 
+use bt_classic_core::collections::Deque;
 use bt_classic_core::{
     BdAddr, ChannelDirection, ConnHandle, Duration, Instant, L2capAction, ScoLinkType, ScoParams,
     SecurityState, Status, sdp::SDP_PSM,
 };
 use bt_classic_rfcomm::{MAX_DATA_EVENT, RfcommEvent, RfcommSession};
 use bt_classic_sbc::msbc::{MSBC_PACKET_LEN, MSBC_PCM_SAMPLES, MsbcDecoder, MsbcEncoder};
-use heapless::Deque;
 
 use super::at::{
     AtCommand, AtParser, IndicatorLayout, IndicatorValues, LineBuilder, PhoneNumber, push_line,

@@ -588,26 +588,26 @@ fn link_loss_closes_every_channel_on_both_sides() {
 fn channel_table_exhaustion_is_deterministic() {
     let mut pair = new_pair(1024);
 
-    // The default stack has eight channel slots. One PSM may occupy all of
-    // them.
+    // One PSM may occupy every channel slot in the default stack.
+    let capacity = bt_classic_core::DefaultStack::L2CAP_CHANNEL_CAPACITY;
     let mut channels = Vec::new();
-    for _ in 0..8 {
+    for _ in 0..capacity {
         channels.push(open_channel(&mut pair, basic(672)));
     }
-    assert_eq!(pair.a.l2cap_channels().count(), 8);
-    assert_eq!(pair.b.l2cap_channels().count(), 8);
+    assert_eq!(pair.a.l2cap_channels().count(), capacity);
+    assert_eq!(pair.b.l2cap_channels().count(), capacity);
 
     // A local connect fails without changing existing channels.
     assert_eq!(
         pair.a.l2cap_connect(pair.now, pair.handle, PSM),
         Err(bt_classic_core::Error::NoResources)
     );
-    assert_eq!(pair.a.l2cap_channels().count(), 8);
+    assert_eq!(pair.a.l2cap_channels().count(), capacity);
     for (cid_a, _) in &channels {
         assert!(pair.a.l2cap_channel(*cid_a).is_some());
     }
 
-    // A remote Connection Request for a ninth channel is answered with
+    // A remote Connection Request for one more channel is answered with
     // "No Resources Available" rather than being ignored.
     pair.a.register_psm(PSM, PsmPolicy::manual(672)).unwrap();
     let request = [PSM.to_le_bytes()[0], PSM.to_le_bytes()[1], 0x00, 0x01];

@@ -20,7 +20,7 @@
 
 use core::fmt;
 
-use heapless::Vec;
+use bt_classic_core::collections::Vec;
 
 /// The L2CAP PSM used by the AVCTP control channel.
 pub const CONTROL_PSM: u16 = 0x0017;

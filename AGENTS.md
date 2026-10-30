@@ -55,7 +55,9 @@ orientation and working-rule sheet.
 
 ## Non-negotiable invariants
 
-- Library crates are `#![no_std]`, deny `unsafe_code`, and do not allocate.
+- Library crates are `#![no_std]`, deny `unsafe_code`, and do not allocate by
+  default. The opt-in `alloc` feature swaps `bt_classic_core::collections` to
+  heap-backed `alloc` containers; the default build allocates nothing.
 - The stack is sans-IO: no I/O, no blocking, no clock reads, no async, no
   callbacks into application code.
 - The caller supplies `Instant`; deadines are wrap-safe.
@@ -229,6 +231,19 @@ Implemented:
   and idle changes, report IDs, malformed messages, security gating, and
   teardown. Live HID interop covers both roles against BTstack, the only peer
   with a native HID implementation.
+- Opt-in heap storage: `bt_classic_core::collections` re-exports `heapless` in
+  the default build and switches to lazily heap-backed bounded wrappers over
+  `alloc::vec::Vec`, `alloc::collections::VecDeque`, and `alloc::string::String`
+  with the `alloc` feature. Capacity `N` stays a hard bound, so protocol limits,
+  overflow handling, and failure modes are unchanged; only the storage location
+  differs. Every library crate forwards `alloc`. The `alloc` build's
+  `DefaultStack` also uses larger table capacities (16 connections, 64 L2CAP
+  channels, 128 events) while keeping the ACL/L2CAP/SCO payload bounds. The
+  connection, channel, SCO, SDP-client, and device-cache tables are growable
+  vectors, so their `Stack` object size is independent of `N` and slots are
+  allocated as they are first used; the event, pending, DLC, and profile queues
+  behave the same way. `README.md` records the measured inline and heap-backed
+  footprints.
 - Opt-in logging: `bt-classic-core::log` renders bounded single-line records
   and provides the `error!`, `warn!`, `info!`, `debug!`, and `trace!` macros.
   Packet byte dumps are emitted once, at the HCI boundary; the core and every
@@ -271,6 +286,10 @@ Core:
   connects/sends/disconnects, SCO sends, and SDP connects/disconnects.
 - `bt-classic-core/src/sdp/` — elements, PDUs, server, client, UUIDs, the
   `sdp_records!` database composition macro, and record-handle ranges.
+- `bt-classic-core/src/collections.rs` — the bounded collection facade:
+  `heapless` re-exports by default, and lazily heap-backed `alloc` wrappers
+  under the `alloc` feature. Capacity `N` and the fallible API are identical
+  in both builds.
 - `bt-classic-core/src/log.rs` — the opt-in logging module: the `Level` type,
   the bounded [`Line`] renderer, the `log_at!` expansion behind the level
   macros, `event_name`, and the target-aware `emit` used by the `log` backend.
@@ -484,6 +503,7 @@ BT_LOG=all cargo test -p bt-classic-tests --features log --test stack_rfcomm -- 
 cargo test -p bt-classic-embassy
 cargo build -p examples-embassy --examples
 cargo build -p bt-classic-core --target riscv32imac-unknown-none-elf --no-default-features
+cargo build -p bt-classic-core --target riscv32imac-unknown-none-elf --no-default-features --features alloc
 cargo build -p bt-classic-hfp --target riscv32imac-unknown-none-elf --no-default-features
 cargo build -p bt-classic-avrcp --target riscv32imac-unknown-none-elf --no-default-features
 cargo build -p bt-classic-obex --target riscv32imac-unknown-none-elf --no-default-features
@@ -1128,6 +1148,27 @@ BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/zephyr_peer.py" \
   AVCTP peers search for the AVCTP protocol UUID, which lives in the protocol
   descriptor lists; matching only class IDs makes their AVRCP discovery fail
   with `SDP_SERVICE_NOT_FOUND` (`0x82`).
+- **Alloc mode keeps the capacity bounds:** the `alloc` feature changes where
+  collection storage lives, not how much is allowed. `push`,
+  `extend_from_slice`, `resize`, and `insert` still fail at `N`, so overflow
+  tests and `NoResources` paths behave identically in both builds. An allocation
+  failure is reported through the same capacity error, and the final binary
+  needs a global allocator. The `DefaultStack` alias itself differs: the `alloc`
+  build uses 16/64/128 table capacities instead of 4/8/16, so code that names
+  the concrete `Stack<...>` parameters must not assume the bounded defaults.
+  Read `Stack::*_CAPACITY` instead of duplicating the numbers. Do not make the
+  bound growth-dependent without auditing the wire parsers (AT lines, SDP
+  responses, L2CAP reassembly, PCM rings), which rely on push failure to reject
+  oversized input.
+- **Slot tables grow on demand:** `L2capState`, `GapState`, `SdpState`, and
+  `ScoState` store `Vec<Option<T>, N>` rather than `[Option<T>; N]`. Their
+  vectors start empty and gain a `None` slot only when a new connection,
+  channel, or link is allocated, so under `alloc` their memory tracks live
+  slots. Iterate `0..table.len()`, never `0..MAX_*`, and allocate a slot through
+  the `free_*_slot`/`evictable_slot` helpers before indexing; growth failure
+  (capacity or allocation) maps to `NoResources`/`None`. Do not switch to
+  `Vec<T>` plus `swap_remove`, because `PendingKind` and device-slot events keep
+  the slot indices stable.
 - **Logging is compile-time gated:** the level macros (`error!`, `warn!`,
   `info!`, `debug!`, `trace!`) and their shared `log_at!` expansion are always
   defined, but without the `log` feature *and* a backend (`std` or `defmt`) they

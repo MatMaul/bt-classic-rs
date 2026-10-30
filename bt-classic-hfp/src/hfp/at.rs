@@ -254,7 +254,7 @@ pub enum AtCommand {
 
 /// A bounded AT line assembler.
 pub struct AtParser {
-    line: heapless::Vec<u8, MAX_AT_LINE>,
+    line: bt_classic_core::collections::Vec<u8, MAX_AT_LINE>,
     overflowed: bool,
 }
 
@@ -262,7 +262,7 @@ impl AtParser {
     /// Creates an empty parser.
     pub const fn new() -> Self {
         Self {
-            line: heapless::Vec::new(),
+            line: bt_classic_core::collections::Vec::new(),
             overflowed: false,
         }
     }

@@ -18,6 +18,11 @@ bt-classic-test-vectors = { path = "../testing/bt-classic-test-vectors" }
 
 [features]
 default = []
+# Back bounded collections with `alloc::vec::Vec`, `alloc::collections::VecDeque`,
+# and `alloc::string::String`. Storage is allocated lazily on the heap, but the
+# capacity bounds and the fallible API stay unchanged. Requires a global
+# allocator in the final binary.
+alloc = []
 defmt = ["dep:defmt"]
 # Compile in log records. A backend selects where they go: `std` renders
 # through the `log` crate, `defmt` through `defmt`. With neither backend the

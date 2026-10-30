@@ -6,7 +6,7 @@
 //! tracking. The SDU buffers themselves live in [`super::state::Channel`] so
 //! that Basic and ERTM channels share the same per-channel storage.
 
-use heapless::Vec;
+use crate::collections::Vec;
 
 use super::ertm::{self, Control, MAX_SEQ, Sar, Supervisory};
 use super::{ErtmCounters, ErtmParams};

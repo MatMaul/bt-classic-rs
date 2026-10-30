@@ -1075,7 +1075,7 @@ mod tests {
             encode_capability(&mut buffer[first..], category::MEDIA_CODEC, &[0x3f, 0x00]).unwrap();
         let total = first + second;
         validate_capabilities(&buffer[..total]).unwrap();
-        let parsed: heapless::Vec<_, 4> = capabilities(&buffer[..total])
+        let parsed: bt_classic_core::collections::Vec<_, 4> = capabilities(&buffer[..total])
             .map(|capability| capability.unwrap())
             .collect();
         assert_eq!(parsed.len(), 2);

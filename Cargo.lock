@@ -16,7 +16,6 @@ dependencies = [
  "bt-classic-sbc",
  "bt-classic-test-vectors",
  "defmt",
- "heapless",
 ]
 
 [[package]]
@@ -27,7 +26,6 @@ dependencies = [
  "bt-classic-obex",
  "bt-classic-test-vectors",
  "defmt",
- "heapless",
 ]
 
 [[package]]
@@ -66,7 +64,6 @@ dependencies = [
  "bt-classic-sbc",
  "bt-classic-test-vectors",
  "defmt",
- "heapless",
 ]
 
 [[package]]
@@ -75,7 +72,6 @@ version = "0.0.1"
 dependencies = [
  "bt-classic-core",
  "defmt",
- "heapless",
 ]
 
 [[package]]
@@ -99,7 +95,6 @@ version = "0.0.1"
 dependencies = [
  "bt-classic-core",
  "defmt",
- "heapless",
 ]
 
 [[package]]
@@ -109,7 +104,6 @@ dependencies = [
  "bt-classic-core",
  "bt-classic-test-vectors",
  "defmt",
- "heapless",
 ]
 
 [[package]]

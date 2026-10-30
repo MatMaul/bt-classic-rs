@@ -10,7 +10,7 @@
 //! The state-changing methods queue the corresponding [`DiscoveryAction`];
 //! call [`Discovery::pop_action`] to apply them to the core SDP client.
 
-use heapless::Deque;
+use crate::collections::Deque;
 
 use crate::{
     AttributeRange, ChannelDirection, ChannelId, ConnHandle, Uuid,

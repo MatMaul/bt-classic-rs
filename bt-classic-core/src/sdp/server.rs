@@ -4,7 +4,7 @@
 //! [`crate::StackConfig`]. Records are validated when the stack is created.
 //! Requests are processed synchronously into the caller's bounded buffer.
 
-use heapless::Vec;
+use crate::collections::Vec;
 
 use crate::addr::ConnHandle;
 

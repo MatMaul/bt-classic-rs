@@ -1,6 +1,6 @@
 //! Typed HCI commands and their wire encoding.
 
-use heapless::String;
+use crate::collections::String;
 
 use crate::addr::{BdAddr, ClassOfDevice, ConnHandle, IoCapabilities, LinkKey, PinCode, Role};
 use crate::error::Error;

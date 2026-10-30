@@ -1,7 +1,7 @@
 //! Bounded GAP state: inquiry/connection procedures, the connection table, and
 //! the device cache.
 
-use heapless::Vec;
+use crate::collections::Vec;
 
 use crate::addr::{BdAddr, ClassOfDevice, ConnHandle, Role};
 use crate::gap::{
@@ -271,8 +271,8 @@ pub(crate) struct GapState<const MAX_CONNECTIONS: usize> {
     pub pending_remote_name: Option<PendingRemoteName>,
     pub remote_name_result: RemoteNameResult,
     pub pending_security: Vec<PendingSecurityRequest, MAX_PENDING_SECURITY>,
-    pub connections: [Option<Connection>; MAX_CONNECTIONS],
-    pub devices: [Option<DeviceEntry>; MAX_DEVICES],
+    pub connections: Vec<Option<Connection>, MAX_CONNECTIONS>,
+    pub devices: Vec<Option<DeviceEntry>, MAX_DEVICES>,
 }
 
 impl<const MAX_CONNECTIONS: usize> GapState<MAX_CONNECTIONS> {
@@ -284,8 +284,8 @@ impl<const MAX_CONNECTIONS: usize> GapState<MAX_CONNECTIONS> {
             pending_remote_name: None,
             remote_name_result: RemoteNameResult::new(),
             pending_security: Vec::new(),
-            connections: core::array::from_fn(|_| None),
-            devices: core::array::from_fn(|_| None),
+            connections: Vec::new(),
+            devices: Vec::new(),
         }
     }
 
@@ -324,13 +324,16 @@ impl<const MAX_CONNECTIONS: usize> GapState<MAX_CONNECTIONS> {
     }
 
     pub fn insert_connection(&mut self, connection: Connection) -> Option<usize> {
-        for (index, slot) in self.connections.iter_mut().enumerate() {
-            if slot.is_none() {
-                *slot = Some(connection);
-                return Some(index);
-            }
+        if let Some(index) = self.connections.iter().position(Option::is_none) {
+            self.connections[index] = Some(connection);
+            return Some(index);
         }
-        None
+        if self.connections.len() >= MAX_CONNECTIONS {
+            return None;
+        }
+        let index = self.connections.len();
+        self.connections.push(Some(connection)).ok()?;
+        Some(index)
     }
 
     pub fn remove_connection(&mut self, handle: ConnHandle) -> Option<Connection> {
@@ -478,6 +481,9 @@ impl<const MAX_CONNECTIONS: usize> GapState<MAX_CONNECTIONS> {
         }
 
         let index = self.evictable_slot(pinned)?;
+        if index == self.devices.len() {
+            self.devices.push(None).ok()?;
+        }
         self.devices[index] = Some(DeviceEntry::new(addr, now));
         Some(index)
     }
@@ -503,6 +509,10 @@ impl<const MAX_CONNECTIONS: usize> GapState<MAX_CONNECTIONS> {
             if replace {
                 candidate = Some((index, entry.last_seen));
             }
+        }
+
+        if self.devices.len() < MAX_DEVICES {
+            return Some(self.devices.len());
         }
 
         candidate.map(|(index, _)| index)

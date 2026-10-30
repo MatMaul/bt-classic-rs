@@ -34,6 +34,15 @@ log = [
     "bt-classic-hid/std",
     "bt-classic-obex/std",
 ]
+alloc = [
+    "bt-classic-core/alloc",
+    "bt-classic-a2dp/alloc",
+    "bt-classic-rfcomm/alloc",
+    "bt-classic-hfp/alloc",
+    "bt-classic-avrcp/alloc",
+    "bt-classic-hid/alloc",
+    "bt-classic-obex/alloc",
+]
 
 [lints.rust]
 unsafe_code = "deny"

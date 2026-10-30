@@ -15,7 +15,7 @@
 
 use core::fmt;
 
-use heapless::Deque;
+use crate::collections::Deque;
 
 use crate::addr::{BdAddr, ConnHandle, IoCapabilities, LinkKey, LinkKeyType, PinCode};
 use crate::error::Error;

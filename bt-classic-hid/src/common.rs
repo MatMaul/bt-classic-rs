@@ -2,7 +2,7 @@
 
 use bt_classic_core::warn;
 
-use heapless::Vec;
+use bt_classic_core::collections::Vec;
 
 use bt_classic_core::{
     ChannelId, ConnHandle, ConnectionResult, L2capChannelParams, SecurityRequirements, Status,

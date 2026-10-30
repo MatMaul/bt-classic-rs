@@ -9,7 +9,7 @@
 //! One PDU may contain several commands. [`CommandIter`] walks them while
 //! enforcing the signaled length exactly.
 
-use heapless::Vec;
+use crate::collections::Vec;
 
 use super::{
     ERTM_DEFAULT_MONITOR_TIMEOUT, ERTM_DEFAULT_RETRANSMISSION_TIMEOUT, ErtmParams, MIN_MTU,

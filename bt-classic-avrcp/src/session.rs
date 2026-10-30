@@ -2,6 +2,7 @@
 
 use bt_classic_core::{debug, info, warn};
 
+use bt_classic_core::collections::Deque;
 use bt_classic_core::{
     BdAddr, ChannelDirection, ChannelId, ConnHandle, ConnectionResult, DEFAULT_MTU, Instant,
     L2capAction, L2capChannelParams, SecurityRequirements, SecurityState, Status, sdp::SDP_PSM,
@@ -10,7 +11,6 @@ use bt_classic_obex::{
     BipClient, BipClientEvent, BipObjectType, BipServer, BipServerEvent, ImageHandle, ObexConfig,
     ObexInput, ObexState, ResponseCode,
 };
-use heapless::Deque;
 
 use crate::avc::{
     self, Ctype, Message as AvcMessage, OPCODE_SUBUNIT_INFO, OPCODE_UNIT_INFO, SUBUNIT_ID_IGNORE,

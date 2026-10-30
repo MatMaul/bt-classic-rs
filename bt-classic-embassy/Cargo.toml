@@ -26,6 +26,8 @@ futures = "0.3"
 
 [features]
 default = []
+# Heap-backed collections; see `bt_classic_core::collections`.
+alloc = ["bt-classic-core/alloc"]
 # Compile in log records; see `bt_classic_core::log`. `std` selects the `log`
 # crate backend.
 log = ["bt-classic-core/log"]

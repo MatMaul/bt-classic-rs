@@ -3,7 +3,7 @@
 
 use crate::{debug, error, info, trace, warn};
 
-use heapless::{Deque, String, Vec};
+use crate::collections::{Deque, String, Vec};
 
 use crate::addr::{
     BdAddr, ClassOfDevice, ConnHandle, IoCapabilities, LinkKey, LinkKeyType, PinCode, Role,
@@ -354,8 +354,27 @@ pub struct Stack<
     acl_tx: AclTxState<ACL_MTU>,
 }
 
-/// The default stack capacities from the architecture plan.
+/// The default stack capacities.
+///
+/// The bounded build uses inline storage, so the connection, channel, and event
+/// tables are paid for in the object's size. The `alloc` build backs them with
+/// heap collections and therefore defaults to larger tables: the memory is only
+/// charged as the tables fill. The ACL, L2CAP, and SCO payload bounds stay the
+/// same in both builds so the HCI and adapter buffer contracts do not move.
+///
+/// Use the `*_CAPACITY` associated constants on [`Stack`] when a test or an
+/// application needs the effective bound instead of duplicating the numbers.
+#[cfg(not(feature = "alloc"))]
 pub type DefaultStack = Stack<4, 8, 1024, 672, 16, 64>;
+
+/// The default stack capacities for the heap-backed build.
+///
+/// The table capacities are much larger because their storage grows on demand
+/// on the heap: the `Stack` object is the same size for every `N`, and memory
+/// is only charged for slots that are actually live. The payload bounds match
+/// the bounded build so the HCI and adapter buffer contracts do not move.
+#[cfg(feature = "alloc")]
+pub type DefaultStack = Stack<16, 64, 1024, 672, 128, 64>;
 
 impl<
     const MAX_CONNECTIONS: usize,
@@ -366,6 +385,24 @@ impl<
     const SCO_MTU: usize,
 > Stack<MAX_CONNECTIONS, MAX_L2CAP_CHANNELS, ACL_MTU, L2CAP_MTU, MAX_EVENTS, SCO_MTU>
 {
+    /// Maximum number of ACL connections (`MAX_CONNECTIONS`).
+    pub const CONNECTION_CAPACITY: usize = MAX_CONNECTIONS;
+
+    /// Maximum number of L2CAP channels (`MAX_L2CAP_CHANNELS`).
+    pub const L2CAP_CHANNEL_CAPACITY: usize = MAX_L2CAP_CHANNELS;
+
+    /// Maximum ACL payload buffered by the host (`ACL_MTU`).
+    pub const ACL_PAYLOAD_CAPACITY: usize = ACL_MTU;
+
+    /// Maximum L2CAP SDU buffered per channel (`L2CAP_MTU`).
+    pub const L2CAP_SDU_CAPACITY: usize = L2CAP_MTU;
+
+    /// Capacity of the application event queue (`MAX_EVENTS`).
+    pub const EVENT_CAPACITY: usize = MAX_EVENTS;
+
+    /// Maximum synchronous payload buffered per link (`SCO_MTU`).
+    pub const SCO_PAYLOAD_CAPACITY: usize = SCO_MTU;
+
     /// Creates a stack in the uninitialized state.
     pub fn new(config: StackConfig) -> Self {
         let mut l2cap = L2capState::new(config.l2cap_rtx);
@@ -1304,9 +1341,13 @@ impl<
 
     fn take_pending_sco(&mut self, out: &mut [u8], max: usize) -> Option<(ConnHandle, usize)> {
         let limit = self.hci.sco_total_packets;
-        let start = self.sco.next_link % MAX_CONNECTIONS;
-        for offset in 0..MAX_CONNECTIONS {
-            let index = (start + offset) % MAX_CONNECTIONS;
+        let count = self.sco.links.len();
+        if count == 0 {
+            return None;
+        }
+        let start = self.sco.next_link % count;
+        for offset in 0..count {
+            let index = (start + offset) % count;
 
             let (handle, len, paced_by_host) = {
                 let Some(link) = self.sco.links[index].as_mut() else {
@@ -1346,7 +1387,7 @@ impl<
                 );
             }
 
-            self.sco.next_link = (index + 1) % MAX_CONNECTIONS;
+            self.sco.next_link = (index + 1) % count;
             return Some((handle, len));
         }
         None
@@ -2514,7 +2555,7 @@ impl<
                         let now = self.now;
                         let sdp_effects = match self.l2cap.rx_data(cid) {
                             Some(data) => self.sdp.client_receive(handle, cid, data, now),
-                            None => heapless::Vec::new(),
+                            None => crate::collections::Vec::new(),
                         };
                         self.l2cap.mark_rx_consumed(cid);
                         self.push_sdp_effects(sdp_effects);
@@ -2616,7 +2657,7 @@ impl<
         }
     }
 
-    fn push_sdp_effects(&mut self, effects: heapless::Vec<ClientEvent, SDP_EFFECTS>) {
+    fn push_sdp_effects(&mut self, effects: crate::collections::Vec<ClientEvent, SDP_EFFECTS>) {
         for effect in effects {
             match effect {
                 ClientEvent::ServiceRecord {

@@ -6,7 +6,7 @@
 
 use crate::{debug, info, warn};
 
-use heapless::{Deque, Vec};
+use crate::collections::{Deque, Vec};
 
 use super::reliability::{self, ErtmChannel, ErtmRxResult, ErtmTimeout, ErtmTxFrame};
 use super::signal::{
@@ -364,8 +364,8 @@ pub(crate) struct L2capState<
     const MAX_CHANNELS: usize,
     const L2CAP_MTU: usize,
 > {
-    channels: [Option<Channel<L2CAP_MTU>>; MAX_CHANNELS],
-    connections: [Option<ConnectionState>; MAX_CONNECTIONS],
+    channels: Vec<Option<Channel<L2CAP_MTU>>, MAX_CHANNELS>,
+    connections: Vec<Option<ConnectionState>, MAX_CONNECTIONS>,
     psms: Vec<PsmEntry, MAX_PSMS>,
     next_cid: u16,
     rtx: Duration,
@@ -380,8 +380,8 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
     /// timeout.
     pub(crate) fn new(rtx: Duration) -> Self {
         Self {
-            channels: core::array::from_fn(|_| None),
-            connections: core::array::from_fn(|_| None),
+            channels: Vec::new(),
+            connections: Vec::new(),
             psms: Vec::new(),
             next_cid: MIN_DYNAMIC_CID,
             rtx,
@@ -482,8 +482,32 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             .position(|slot| slot.as_ref().is_some_and(|ch| ch.local_cid == local_cid))
     }
 
-    fn free_channel_slot(&self) -> Option<usize> {
-        self.channels.iter().position(Option::is_none)
+    fn free_channel_slot(&mut self) -> Option<usize> {
+        if let Some(index) = self.channels.iter().position(Option::is_none) {
+            return Some(index);
+        }
+        if self.channels.len() >= MAX_CHANNELS {
+            return None;
+        }
+        let index = self.channels.len();
+        self.channels.push(None).ok()?;
+        Some(index)
+    }
+
+    fn has_free_channel_slot(&self) -> bool {
+        self.channels.iter().any(Option::is_none) || self.channels.len() < MAX_CHANNELS
+    }
+
+    fn free_connection_slot(&mut self) -> Option<usize> {
+        if let Some(index) = self.connections.iter().position(Option::is_none) {
+            return Some(index);
+        }
+        if self.connections.len() >= MAX_CONNECTIONS {
+            return None;
+        }
+        let index = self.connections.len();
+        self.connections.push(None).ok()?;
+        Some(index)
     }
 
     fn allocate_cid(&mut self) -> Option<u16> {
@@ -1372,7 +1396,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
     /// Expires channels whose configuration or connection deadline has passed.
     pub(crate) fn handle_timeout(&mut self, now: Instant) -> Effects {
         let mut effects = Effects::new();
-        for index in 0..MAX_CHANNELS {
+        for index in 0..self.channels.len() {
             let Some((handle, expired)) = self.channels[index].as_ref().map(|channel| {
                 (
                     channel.handle,
@@ -1424,7 +1448,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             }
         }
 
-        for index in 0..MAX_CHANNELS {
+        for index in 0..self.channels.len() {
             let Some(handle) = self.channels[index].as_ref().map(|channel| channel.handle) else {
                 continue;
             };
@@ -1463,11 +1487,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         if self.connection_index(handle).is_some() {
             return Ok(());
         }
-        let index = self
-            .connections
-            .iter()
-            .position(Option::is_none)
-            .ok_or(Error::NoResources)?;
+        let index = self.free_connection_slot().ok_or(Error::NoResources)?;
         self.connections[index] = Some(ConnectionState::new(handle));
         Ok(())
     }
@@ -1475,7 +1495,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
     /// Closes every channel on a connection and releases its signaling state.
     pub(crate) fn remove_connection(&mut self, handle: ConnHandle, reason: Status) -> Effects {
         let mut effects = Effects::new();
-        for index in 0..MAX_CHANNELS {
+        for index in 0..self.channels.len() {
             if self.channels[index]
                 .as_ref()
                 .is_some_and(|channel| channel.handle == handle)
@@ -1548,7 +1568,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             return None;
         }
 
-        for conn_index in 0..MAX_CONNECTIONS {
+        for conn_index in 0..self.connections.len() {
             let Some(handle) = self.connections[conn_index]
                 .as_ref()
                 .map(|conn| conn.handle)
@@ -2180,7 +2200,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             .any(|channel| channel.handle == handle && channel.remote_cid == Some(source_cid))
         {
             Some(ConnectionResult::SourceCidAlreadyAllocated)
-        } else if self.free_channel_slot().is_none() {
+        } else if !self.has_free_channel_slot() {
             Some(ConnectionResult::NoResourcesAvailable)
         } else {
             None

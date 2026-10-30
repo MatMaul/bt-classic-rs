@@ -15,9 +15,9 @@
 use bt_classic_core::{debug, info, warn};
 
 use bt_classic_core::Error as CoreError;
+use bt_classic_core::collections::Deque;
 use bt_classic_core::{BdAddr, ConnHandle, DefaultStack, Event, Instant, PendingActions, Status};
 use bt_classic_rfcomm::{MAX_DATA_EVENT, RfcommEvent, RfcommInput};
-use heapless::Deque;
 
 use crate::error::Error;
 use crate::hfp::at::PhoneNumber;

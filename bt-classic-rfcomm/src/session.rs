@@ -11,11 +11,11 @@
 
 use bt_classic_core::{debug, info, warn};
 
+use bt_classic_core::collections::{Deque, Vec};
 use bt_classic_core::{
     ChannelDirection, ChannelId, ConnHandle, ConnectionResult, Duration, Event, Instant,
     L2capAction, L2capChannelParams, PsmPolicy, Status,
 };
-use heapless::{Deque, Vec};
 
 use crate::error::{Error, FrameError};
 use crate::frame::{self, Frame, FrameType};

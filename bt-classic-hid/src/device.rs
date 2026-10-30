@@ -8,7 +8,7 @@
 
 use bt_classic_core::{debug, info, warn};
 
-use heapless::{Deque, Vec};
+use bt_classic_core::collections::{Deque, Vec};
 
 use bt_classic_core::{
     BdAddr, ChannelDirection, ChannelId, ConnHandle, ConnectionResult, DefaultStack,

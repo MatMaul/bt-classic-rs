@@ -12,7 +12,6 @@ categories = ["embedded", "network-programming", "no-std"]
 bt-classic-core = { path = "../bt-classic-core" }
 bt-classic-rfcomm = { path = "../bt-classic-rfcomm" }
 bt-classic-sbc = { path = "../bt-classic-sbc" }
-heapless = "0.9"
 defmt = { version = "1", optional = true }
 
 [dev-dependencies]
@@ -20,6 +19,8 @@ bt-classic-test-vectors = { path = "../testing/bt-classic-test-vectors" }
 
 [features]
 default = []
+# Heap-backed collections; see `bt_classic_core::collections`.
+alloc = ["bt-classic-core/alloc", "bt-classic-rfcomm/alloc"]
 defmt = ["dep:defmt", "bt-classic-core/defmt", "bt-classic-rfcomm/defmt", "bt-classic-sbc/defmt"]
 # Compile in log records; see `bt_classic_core::log`. `std` selects the `log`
 # crate backend.

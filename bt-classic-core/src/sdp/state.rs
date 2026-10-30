@@ -2,9 +2,7 @@
 
 use crate::{debug, warn};
 
-use core::array;
-
-use heapless::Vec;
+use crate::collections::Vec;
 
 use crate::addr::ConnHandle;
 use crate::error::Error;
@@ -117,7 +115,7 @@ pub(crate) struct SdpState<
     const L2CAP_MTU: usize,
 > {
     config: SdpConfig,
-    clients: [Option<Client<L2CAP_MTU>>; MAX_CONNECTIONS],
+    clients: Vec<Option<Client<L2CAP_MTU>>, MAX_CONNECTIONS>,
     server: ServerState<MAX_CHANNELS>,
     tx_scratch: Vec<u8, L2CAP_MTU>,
     tx_len: usize,
@@ -141,7 +139,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         let _ = tx_scratch.resize(L2CAP_MTU, 0);
         Self {
             config,
-            clients: array::from_fn(|_| None),
+            clients: Vec::new(),
             server: ServerState::new(),
             tx_scratch,
             tx_len: 0,
@@ -176,13 +174,21 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         if self.client_index(handle).is_some() {
             return Err(Error::WouldBlock);
         }
-        let index = self
-            .clients
-            .iter()
-            .position(Option::is_none)
-            .ok_or(Error::NoResources)?;
+        let index = self.free_client_slot().ok_or(Error::NoResources)?;
         self.clients[index] = Some(Client::new(handle, cid));
         Ok(())
+    }
+
+    fn free_client_slot(&mut self) -> Option<usize> {
+        if let Some(index) = self.clients.iter().position(Option::is_none) {
+            return Some(index);
+        }
+        if self.clients.len() >= MAX_CONNECTIONS {
+            return None;
+        }
+        let index = self.clients.len();
+        self.clients.push(None).ok()?;
+        Some(index)
     }
 
     pub(crate) fn has_client(&self, handle: ConnHandle) -> bool {

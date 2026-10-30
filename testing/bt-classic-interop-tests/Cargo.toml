@@ -33,3 +33,13 @@ log = [
     "bt-classic-obex/std",
     "bt-classic-hid/std",
 ]
+alloc = [
+    "bt-classic-tests/alloc",
+    "bt-classic-core/alloc",
+    "bt-classic-a2dp/alloc",
+    "bt-classic-rfcomm/alloc",
+    "bt-classic-hfp/alloc",
+    "bt-classic-avrcp/alloc",
+    "bt-classic-obex/alloc",
+    "bt-classic-hid/alloc",
+]

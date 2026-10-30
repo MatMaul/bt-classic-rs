@@ -58,11 +58,15 @@
 #![no_std]
 #![deny(unsafe_code)]
 
+#[cfg(feature = "alloc")]
+extern crate alloc;
+
 #[cfg(test)]
 extern crate std;
 
 pub mod action;
 pub mod addr;
+pub mod collections;
 pub mod error;
 pub mod event;
 pub mod gap;

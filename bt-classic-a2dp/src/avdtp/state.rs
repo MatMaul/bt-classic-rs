@@ -7,11 +7,11 @@
 
 use bt_classic_core::{debug, info, warn};
 
+use bt_classic_core::collections::{Deque, Vec};
 use bt_classic_core::{
     ChannelId, ConnHandle, ConnectionResult, Duration, ErtmParams, Instant, L2capAction,
     L2capChannelParams, L2capMode, PsmPolicy, SecurityRequirements, SecurityState, Status,
 };
-use heapless::{Deque, Vec};
 
 use crate::avdtp::sep::{
     Capabilities, LocalSep, MAX_CAPABILITY_LEN, MAX_LOCAL_SEPS, MAX_REMOTE_SEPS, RemoteSep,

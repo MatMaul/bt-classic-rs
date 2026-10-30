@@ -11,7 +11,7 @@
 //! profile action payload sizes. Applications with a custom stack
 //! configuration can apply the same retry policy directly.
 
-use heapless::Deque;
+use crate::collections::Deque;
 
 use crate::{ChannelId, ConnHandle, DefaultStack, Error, Instant, L2capChannelParams};
 
@@ -30,7 +30,7 @@ const MAX_PENDING_SDP: usize = 8;
 #[derive(Debug, Default)]
 pub struct PendingL2cap {
     connects: Deque<(ConnHandle, u16, L2capChannelParams), MAX_PENDING_CONNECTS>,
-    sends: Deque<(ChannelId, heapless::Vec<u8, MAX_PENDING_SDU>), MAX_PENDING_SENDS>,
+    sends: Deque<(ChannelId, crate::collections::Vec<u8, MAX_PENDING_SDU>), MAX_PENDING_SENDS>,
     disconnects: Deque<ChannelId, MAX_PENDING_DISCONNECTS>,
 }
 
@@ -78,7 +78,7 @@ impl PendingL2cap {
         match stack.l2cap_send(cid, data) {
             Ok(()) | Err(Error::NotFound) => Ok(()),
             Err(Error::WouldBlock) => {
-                let mut copy = heapless::Vec::new();
+                let mut copy = crate::collections::Vec::new();
                 copy.extend_from_slice(data)
                     .map_err(|_| Error::NoResources)?;
                 self.sends
@@ -108,7 +108,7 @@ impl PendingL2cap {
 
     /// Retries every deferred operation that can make progress.
     pub fn retry(&mut self, stack: &mut DefaultStack, now: Instant) -> Result<(), Error> {
-        let mut connects = core::mem::replace(&mut self.connects, Deque::new());
+        let mut connects = core::mem::take(&mut self.connects);
         while let Some((handle, psm, params)) = connects.pop_front() {
             match stack.l2cap_connect_with_params(now, handle, psm, params) {
                 Ok(_) | Err(Error::NotFound) => {}
@@ -120,7 +120,7 @@ impl PendingL2cap {
             }
         }
 
-        let mut disconnects = core::mem::replace(&mut self.disconnects, Deque::new());
+        let mut disconnects = core::mem::take(&mut self.disconnects);
         while let Some(cid) = disconnects.pop_front() {
             match stack.l2cap_disconnect(cid) {
                 Ok(()) | Err(Error::NotFound) => {}
@@ -133,7 +133,7 @@ impl PendingL2cap {
         }
 
         // Stop at the first busy channel so SDUs keep their submission order.
-        let mut sends = core::mem::replace(&mut self.sends, Deque::new());
+        let mut sends = core::mem::take(&mut self.sends);
         let mut blocked = false;
         while let Some((cid, data)) = sends.pop_front() {
             match stack.l2cap_send(cid, &data) {
@@ -165,7 +165,13 @@ impl PendingL2cap {
 /// [`DefaultStack`].
 #[derive(Debug, Default)]
 pub struct PendingSco {
-    sends: Deque<(ConnHandle, heapless::Vec<u8, MAX_PENDING_SCO_PACKET>), MAX_PENDING_SCO_SENDS>,
+    sends: Deque<
+        (
+            ConnHandle,
+            crate::collections::Vec<u8, MAX_PENDING_SCO_PACKET>,
+        ),
+        MAX_PENDING_SCO_SENDS,
+    >,
 }
 
 impl PendingSco {
@@ -191,7 +197,7 @@ impl PendingSco {
         match stack.sco_send(handle, data) {
             Ok(()) | Err(Error::NotFound) => Ok(()),
             Err(Error::WouldBlock) => {
-                let mut copy = heapless::Vec::new();
+                let mut copy = crate::collections::Vec::new();
                 copy.extend_from_slice(data)
                     .map_err(|_| Error::NoResources)?;
                 self.sends
@@ -204,7 +210,7 @@ impl PendingSco {
 
     /// Retries deferred SCO packets.
     pub fn retry(&mut self, stack: &mut DefaultStack) -> Result<(), Error> {
-        let mut sends = core::mem::replace(&mut self.sends, Deque::new());
+        let mut sends = core::mem::take(&mut self.sends);
         let mut blocked = false;
         while let Some((handle, data)) = sends.pop_front() {
             match stack.sco_send(handle, &data) {
@@ -299,7 +305,7 @@ impl PendingSdp {
     /// Disconnects run first so a channel released by another profile can be
     /// reused by a queued connect on the same service pass.
     pub fn retry(&mut self, stack: &mut DefaultStack, now: Instant) -> Result<(), Error> {
-        let mut disconnects = core::mem::replace(&mut self.disconnects, Deque::new());
+        let mut disconnects = core::mem::take(&mut self.disconnects);
         while let Some(handle) = disconnects.pop_front() {
             match stack.sdp_disconnect(handle) {
                 Ok(()) | Err(Error::NotFound) => {}
@@ -311,7 +317,7 @@ impl PendingSdp {
             }
         }
 
-        let mut connects = core::mem::replace(&mut self.connects, Deque::new());
+        let mut connects = core::mem::take(&mut self.connects);
         while let Some(handle) = connects.pop_front() {
             match stack.sdp_connect(now, handle) {
                 Ok(()) | Err(Error::NotFound) => {}
