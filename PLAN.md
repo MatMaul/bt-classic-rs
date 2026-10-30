@@ -1721,8 +1721,6 @@ Each milestone should be a reviewable PR (or a small series) with tests and docs
 - A2DP multi-stream/bidirectional audio and runtime role changes.
 - Remaining classic profiles: SPP, PAN/BNEP, OPP, FTP, PBAP, MAP, SYNC, DUN, SAP, and Device ID/PnP.
 - Optional A2DP codecs beyond SBC (AAC, aptX, LDAC).
-- Optional `alloc` feature or shared buffer pool.
-- AVRCP versions above 1.6, if a future specification requires them.
 
 ## 13. Adapter plan for `bt-hci` / embassy
 

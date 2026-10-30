@@ -430,22 +430,6 @@ Implemented:
   exchanges PCM over the raw SCO HCI path. AVRCP cover art runs against Zephyr
   and BTstack; AVRCP browsing is covered live against BTstack over ERTM.
 
-Planned:
-
-- Dynamic SDP record registration (static multi-profile composition is
-  implemented).
-
-Still outside the roadmap after those land:
-
-- SPP (a thin serial-port facade over RFCOMM), PAN/BNEP, and DUN.
-- OBEX profiles such as OPP, FTP, PBAP, MAP, and SYNC. The generic OBEX
-  layer is implemented for AVRCP cover art, but their profile facades are not.
-- SAP (SIM Access Profile) and Device ID/PnP records.
-- Optional A2DP codecs beyond SBC (AAC, aptX, LDAC).
-- GATT over BR/EDR (ATT fixed-channel support).
-
-See [`PLAN.md`](PLAN.md) for the full architecture and roadmap.
-
 ## Development
 
 ```sh
