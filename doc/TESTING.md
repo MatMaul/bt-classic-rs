@@ -104,10 +104,10 @@ cancel superseded pull-request runs. Most jobs pass `--locked`, so a stale
   - Installs the pinned Bumble environment with
     `testing/bt-classic-interop-tests/scripts/install-interop-bumble.sh`.
   - BTstack caches the compiled peer binary keyed on `runner.os`,
-    `runner.arch`, and the hash of `build-interop-btstack.sh`,
-    `btstack_peer.c`, and `btstack_config.h`. The script holds the pinned
-    commit and the compile flags, so hashing it covers the version. On a hit
-    the source checkout and build are skipped; on a miss CI lets
+    `runner.arch`, and the hash of `build-interop-btstack.sh` and the
+    `interop/btstack/**` shim. The script holds the pinned commit and the
+    compile flags, so hashing it covers the version. On a hit the source
+    checkout and build are skipped; on a miss CI lets
     `build-interop-btstack.sh` clone the pinned source and build it, then runs
     the `interop_btstack` suite. The source checkout is not cached separately
     because the binary cache covers the normal path.

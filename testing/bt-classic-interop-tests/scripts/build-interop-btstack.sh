@@ -33,6 +33,7 @@ BTSTACK_COMMIT_DEFAULT=9edb5d82ea6ec4466a393415d65030929330acdf
 
 TESTS_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 INTEROP="$TESTS_DIR/interop"
+BTSTACK_SHIM="$INTEROP/btstack"
 
 BTSTACK_REPO="${BTSTACK_REPO:-$INTEROP/.btstack-src}"
 BTSTACK_COMMIT="${BTSTACK_COMMIT:-$BTSTACK_COMMIT_DEFAULT}"
@@ -53,7 +54,7 @@ fi
 mkdir -p "$BTSTACK_BUILD/obj"
 
 BASE_CFLAGS="-std=gnu11 -O2 -g -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare"
-BASE_CFLAGS="$BASE_CFLAGS -I$INTEROP"
+BASE_CFLAGS="$BASE_CFLAGS -I$BTSTACK_SHIM"
 BASE_CFLAGS="$BASE_CFLAGS -I$BTSTACK_REPO/src"
 BASE_CFLAGS="$BASE_CFLAGS -I$BTSTACK_REPO/platform/posix"
 BASE_CFLAGS="$BASE_CFLAGS -I$BTSTACK_REPO/3rd-party/bluedroid/encoder/include"
@@ -67,7 +68,7 @@ OBJECTS=""
 compile() {
     for source in "$@"; do
         object="$BTSTACK_BUILD/obj/$(printf '%s' "$source" | tr '/.' '__').o"
-        if [ ! -f "$object" ] || [ "$source" -nt "$object" ] || [ "$INTEROP/btstack_config.h" -nt "$object" ]; then
+        if [ ! -f "$object" ] || [ "$source" -nt "$object" ] || [ "$BTSTACK_SHIM/btstack_config.h" -nt "$object" ]; then
             $CC $BASE_CFLAGS ${CFLAGS:-} -c "$source" -o "$object"
         fi
         OBJECTS="$OBJECTS $object"
@@ -98,7 +99,7 @@ compile "$BTSTACK_REPO"/3rd-party/md5/md5.c
 compile "$BTSTACK_REPO"/3rd-party/rijndael/rijndael.c
 compile "$BTSTACK_REPO"/3rd-party/yxml/yxml.c
 
-compile "$INTEROP/btstack_peer.c"
+compile "$BTSTACK_SHIM/btstack_peer.c"
 
 $CC -o "$BTSTACK_BUILD/btstack_peer" $OBJECTS -lm -lpthread
 

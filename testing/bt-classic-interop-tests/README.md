@@ -275,10 +275,10 @@ encoder requires.
 Known peer differences:
 
 - BTstack must be built with `ENABLE_HFP_WIDE_BAND_SPEECH`. The build script
-  rebuilds objects when `btstack_config.h` changes. The peer's Audio Gateway
-  leaves the in-band ring-tone feature disabled, because BTstack would otherwise
-  open a CVSD SCO link before the call is answered and block a later mSBC
-  negotiation.
+  rebuilds objects when `btstack/btstack_config.h` changes. The peer's Audio
+  Gateway leaves the in-band ring-tone feature disabled, because BTstack would
+  otherwise open a CVSD SCO link before the call is answered and block a later
+  mSBC negotiation.
 - Zephyr needs `CONFIG_BT_HFP_HF_CODEC_NEG`/`_CODEC_MSBC` and the matching AG
   options. Its Audio Gateway only advertises codec negotiation when the
   application supplies a `.codec` callback.
@@ -345,11 +345,11 @@ BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/bumble_peer.py" \
 
 ## BTstack
 
-`btstack_peer.c` is a classic-only A2DP source/sink, RFCOMM server/client, HSP
-Audio Gateway/Headset, HFP Audio Gateway/Hands-Free unit, combined A2DP sink
-plus HFP Hands-Free (`--role a2dp-hf`) or Audio Gateway (`--role a2dp-ag`),
-A2DP source plus Audio Gateway (`--role a2dp-source-ag`), and raw L2CAP ERTM
-server built on BlueKitchen BTstack.
+`btstack/btstack_peer.c` is a classic-only A2DP source/sink, RFCOMM
+server/client, HSP Audio Gateway/Headset, HFP Audio Gateway/Hands-Free unit,
+combined A2DP sink plus HFP Hands-Free (`--role a2dp-hf`) or Audio Gateway
+(`--role a2dp-ag`), A2DP source plus Audio Gateway (`--role a2dp-source-ag`),
+and raw L2CAP ERTM server built on BlueKitchen BTstack.
 `btstack_peer.py` runs it behind a PTY and bridges its H4 transport to a Bumble
 virtual BR/EDR controller.
 Bumble supplies only the controller/link emulation here; SDP, AVDTP, RTP, SBC,

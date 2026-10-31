@@ -2,7 +2,7 @@
 """Virtual HCI link and supervisor for the BTstack interoperability peer.
 
 The peer host is a separate process built from BlueKitchen BTstack
-(`btstack_peer.c`). BTstack's POSIX H4 transport is attached to one side of a
+(`btstack/btstack_peer.c`). BTstack's POSIX H4 transport is attached to one side of a
 pseudo-terminal. This script bridges that PTY to a Bumble virtual BR/EDR
 controller, and exposes a second virtual controller to the Rust test over a
 Unix-domain H4 socket.

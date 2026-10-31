@@ -173,12 +173,13 @@ or pacing-related, to rule out CPU contention.
   discovery, which is why the host drops pre-discovery data.
 - **HFP mSBC interop:** live peers need an explicit wideband mode
   (`PeerOptions::wideband`, passed as `--wideband`). BTstack needs
-  `ENABLE_HFP_WIDE_BAND_SPEECH` and a clean rebuild when `btstack_config.h`
-  changes; its peer disables the in-band ring tone because BTstack otherwise
-  opens a CVSD SCO link before the call is answered. Zephyr needs
-  `CONFIG_BT_HFP_*_CODEC_NEG`/`_CODEC_MSBC`, an AG `.codec` callback, and HFP
-  1.6 or newer in the SDP record so its HF keeps the wideband features. BTstack
-  and Zephyr use the legacy setup command for transparent-codec links;
-  `peer_common.py` maps a transparent voice setting onto an LMP eSCO request.
+  `ENABLE_HFP_WIDE_BAND_SPEECH` and a clean rebuild when
+  `btstack/btstack_config.h` changes; its peer disables the in-band ring tone
+  because BTstack otherwise opens a CVSD SCO link before the call is answered.
+  Zephyr needs `CONFIG_BT_HFP_*_CODEC_NEG`/`_CODEC_MSBC`, an AG `.codec`
+  callback, and HFP 1.6 or newer in the SDP record so its HF keeps the
+  wideband features. BTstack and Zephyr use the legacy setup command for
+  transparent-codec links; `peer_common.py` maps a transparent voice setting
+  onto an LMP eSCO request.
 - **HFP interop PCM:** only Bumble exchanges PCM. BTstack and Zephyr assert the
   SLC, call, and audio-link control plane in this harness.

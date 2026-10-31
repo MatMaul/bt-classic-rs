@@ -221,7 +221,8 @@ Where the implementation lives. Paths are relative to the repository root.
   tests its peer supports.
 - `testing/bt-classic-interop-tests/interop/` — Bumble, BTstack, and Zephyr peer
   drivers. `peer_common.py` holds the shared Bumble classic-controller
-  workarounds; `zephyr/` is the out-of-tree Zephyr application.
+  workarounds; `btstack/` holds the C peer and its `btstack_config.h`; `zephyr/`
+  is the out-of-tree Zephyr application.
 
 ## Tooling
 

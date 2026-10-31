@@ -218,7 +218,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: testing/bt-classic-interop-tests/interop/.btstack-build/btstack_peer
-          key: btstack-peer-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('testing/bt-classic-interop-tests/scripts/build-interop-btstack.sh', 'testing/bt-classic-interop-tests/interop/btstack_peer.c', 'testing/bt-classic-interop-tests/interop/btstack_config.h') }}
+          key: btstack-peer-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('testing/bt-classic-interop-tests/scripts/build-interop-btstack.sh', 'testing/bt-classic-interop-tests/interop/btstack/**') }}
       - name: Install Bumble
         env:
           PYTHON: python3
