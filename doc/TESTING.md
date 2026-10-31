@@ -107,7 +107,9 @@ cancel superseded pull-request runs. Most jobs pass `--locked`, so a stale
     `build-interop-btstack.sh`, and then the `interop_btstack` suite.
   - Zephyr installs the host build dependencies, caches the west workspace and
     build directory, runs `build-interop-zephyr.sh`, and then the
-    `interop_zephyr` suite.
+    `interop_zephyr` suite. The workspace is shallow and contains only the
+    projects the `native_sim` peer builds (`libsbc`, `mbedtls`, and
+    `tf-psa-crypto`), so the Zephyr cache stays small.
   - CI runs each suite against a real peer process with
     `--ignored --test-threads=1`:
     `cargo test -p bt-classic-interop-tests --test <peer> -- --ignored --test-threads=1`.

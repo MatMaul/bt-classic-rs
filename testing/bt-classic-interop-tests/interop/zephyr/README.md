@@ -20,15 +20,21 @@ The script:
 
 1. creates `.zephyr-venv/` under `testing/bt-classic-interop-tests/interop/`
    and installs `west` plus Zephyr's Python requirements;
-2. clones the pinned release tag into `.zephyr-src/` alongside it, verifies the
-   commit, and runs `west update`;
+2. shallow-clones the pinned release tag into `.zephyr-src/` alongside it,
+   verifies the commit, and runs `west update` for only the projects the peer
+   needs (`libsbc`, `mbedtls`, and `tf-psa-crypto`);
 3. builds the application for `native_sim/native/64` with the host toolchain;
 4. writes `.zephyr-build/zephyr/zephyr.exe` alongside them.
 
+The peer needs no vendor HAL, so the full manifest is deliberately not checked
+out: cloning every Zephyr module costs several gigabytes and dominates a cold
+CI run. `ZEPHYR_PROJECTS` overrides the project list if the peer starts using
+another module.
+
 `ZEPHYR_TAG`, `ZEPHYR_COMMIT`, `ZEPHYR_WORKSPACE`, `ZEPHYR_BUILD`,
-`ZEPHYR_VENV`, and `ZEPHYR_TOOLCHAIN` override the defaults. Set `ZEPHYR_TAG`
-alongside `ZEPHYR_COMMIT` when overriding the pin. The workspace, build
-directory, and venv are git-ignored.
+`ZEPHYR_VENV`, `ZEPHYR_PROJECTS`, and `ZEPHYR_TOOLCHAIN` override the
+defaults. Set `ZEPHYR_TAG` alongside `ZEPHYR_COMMIT` when overriding the pin.
+The workspace, build directory, and venv are git-ignored.
 
 ## Run
 

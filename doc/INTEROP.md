@@ -55,6 +55,10 @@ BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/zephyr_peer.py" \
 The Zephyr peer application, its configuration, and its pinned revision are
 documented in
 [`interop/zephyr/README.md`](../testing/bt-classic-interop-tests/interop/zephyr/README.md).
+The build script creates a shallow west workspace and checks out only the
+projects the `native_sim` peer needs (`libsbc`, `mbedtls`, and `tf-psa-crypto`);
+cloning the full manifest adds several gigabytes for vendor HALs the peer never
+builds.
 
 The Bumble and BTstack invocations are in the interop README. The harness
 isolates every peer, so local runs should omit `--test-threads=1` by default to

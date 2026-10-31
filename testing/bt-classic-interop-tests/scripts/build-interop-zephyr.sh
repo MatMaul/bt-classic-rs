@@ -19,6 +19,9 @@
 #   ZEPHYR_TAG        Release tag cloned by `west init` (default: pinned below).
 #                     Set this whenever ZEPHYR_COMMIT is overridden.
 #   ZEPHYR_COMMIT     Pinned revision, verified after init (default: pinned below).
+#   ZEPHYR_PROJECTS   Manifest projects to check out (default: pinned below).
+#                     Only these are cloned; the peer needs no vendor HAL and
+#                     no other Zephyr module.
 #   ZEPHYR_WORKSPACE  west workspace
 #                     (default: testing/bt-classic-interop-tests/interop/.zephyr-src).
 #   ZEPHYR_BUILD      Build directory
@@ -50,6 +53,12 @@ ZEPHYR_REPO_DEFAULT=https://github.com/zephyrproject-rtos/zephyr
 # live suite when updating.
 ZEPHYR_TAG_DEFAULT=v4.5.0
 ZEPHYR_COMMIT_DEFAULT=41d10b59730406bbab4ca9f1fbbe9e96aafb4966
+# The peer builds for native_sim with the host toolchain, so it needs no vendor
+# HAL. A2DP selects the SBC codec module, and BT security selects the PSA crypto
+# provider from mbedtls, which in turn uses the separate tf-psa-crypto project.
+# Checking out the rest of the manifest costs several gigabytes and dominates a
+# cold CI run, so update only these projects.
+ZEPHYR_PROJECTS_DEFAULT="libsbc mbedtls tf-psa-crypto"
 
 TESTS_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 INTEROP="$TESTS_DIR/interop"
@@ -57,6 +66,7 @@ INTEROP="$TESTS_DIR/interop"
 ZEPHYR_REPO="${ZEPHYR_REPO:-$ZEPHYR_REPO_DEFAULT}"
 ZEPHYR_TAG="${ZEPHYR_TAG:-$ZEPHYR_TAG_DEFAULT}"
 ZEPHYR_COMMIT="${ZEPHYR_COMMIT:-$ZEPHYR_COMMIT_DEFAULT}"
+ZEPHYR_PROJECTS="${ZEPHYR_PROJECTS:-$ZEPHYR_PROJECTS_DEFAULT}"
 ZEPHYR_WORKSPACE="${ZEPHYR_WORKSPACE:-$INTEROP/.zephyr-src}"
 ZEPHYR_BUILD="${ZEPHYR_BUILD:-$INTEROP/.zephyr-build}"
 ZEPHYR_VENV="${ZEPHYR_VENV:-$INTEROP/.zephyr-venv}"
@@ -127,10 +137,12 @@ ensure_workspace() {
 
     if [ ! -d "$ZEPHYR_WORKSPACE/.west" ]; then
         echo "Initializing Zephyr workspace at $ZEPHYR_WORKSPACE"
-        "$WEST" init -m "$ZEPHYR_REPO" --mr "$ZEPHYR_TAG" "$ZEPHYR_WORKSPACE"
+        "$WEST" init -o=--depth=1 -m "$ZEPHYR_REPO" --mr "$ZEPHYR_TAG" "$ZEPHYR_WORKSPACE"
         (
             cd "$ZEPHYR_WORKSPACE"
-            "$WEST" update --narrow -o=--depth=1
+            # ZEPHYR_PROJECTS is a word-split project list by design.
+            # shellcheck disable=SC2086
+            "$WEST" update --narrow -o=--depth=1 $ZEPHYR_PROJECTS
         )
     fi
 
@@ -141,7 +153,7 @@ ensure_workspace() {
 pin, or re-pin the existing workspace deliberately:
   git -C $ZEPHYR_WORKSPACE/zephyr fetch origin $ZEPHYR_COMMIT
   git -C $ZEPHYR_WORKSPACE/zephyr checkout --detach $ZEPHYR_COMMIT
-  (cd $ZEPHYR_WORKSPACE && \$WEST update --narrow -o=--depth=1)"
+  (cd $ZEPHYR_WORKSPACE && \$WEST update --narrow -o=--depth=1 $ZEPHYR_PROJECTS)"
     fi
 }
 
