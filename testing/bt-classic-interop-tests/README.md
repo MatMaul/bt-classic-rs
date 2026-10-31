@@ -30,9 +30,10 @@ profile in the harness.
 `Peer::spawn` gives every peer its own temporary socket, ready, result, and log
 paths (`<pid>-<counter>`), and every peer process owns its own virtual
 controllers, so the suites are isolated and can run with multiple test threads.
-The commands below use `--test-threads=1` because the tests depend on wall-clock
-deadlines and real-time audio pacing; parallel runs are valid but more sensitive
-to CPU contention on a loaded machine.
+Run them with the default thread count for faster iteration; do not pass
+`--test-threads=1` by default. CI runs them serially for stability. If a local
+run fails and the failure looks timing- or pacing-related, rerun that suite or
+test with `--test-threads=1` to rule out CPU contention.
 
 ## Shared test suite
 
@@ -339,7 +340,7 @@ Run the Bumble suite from the repository root:
 ```sh
 BT_INTEROP_PYTHON="$PWD/testing/bt-classic-interop-tests/interop/.interop-venv/bin/python" \
 BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/bumble_peer.py" \
-    cargo test -p bt-classic-interop-tests --test interop_bumble -- --ignored --test-threads=1
+    cargo test -p bt-classic-interop-tests --test interop_bumble -- --ignored
 ```
 
 ## BTstack
@@ -368,7 +369,7 @@ directories are git-ignored. Run the suite from the repository root:
 ```sh
     BT_INTEROP_PYTHON="$PWD/testing/bt-classic-interop-tests/interop/.interop-venv/bin/python" \
     BT_INTEROP_PEER=$PWD/testing/bt-classic-interop-tests/interop/btstack_peer.py \
-        cargo test -p bt-classic-interop-tests --test interop_btstack -- --ignored --test-threads=1
+        cargo test -p bt-classic-interop-tests --test interop_btstack -- --ignored
 ```
 
 `BT_INTEROP_BTSTACK_BINARY` overrides the peer binary path. The BTstack suite
@@ -440,9 +441,9 @@ testing/bt-classic-interop-tests/scripts/build-interop-zephyr.sh
 
 The script creates `testing/bt-classic-interop-tests/interop/.zephyr-venv/`,
 checks out a pinned Zephyr revision into
-`testing/bt-classic-interop-tests/interop/.zephyr-src/`, applies the two harness
-patches in `testing/bt-classic-interop-tests/interop/zephyr/patches/`, builds
-with the host toolchain into
+`testing/bt-classic-interop-tests/interop/.zephyr-src/`, applies any harness
+patches in `testing/bt-classic-interop-tests/interop/zephyr/patches/` (none for
+v4.5.0), builds with the host toolchain into
 `testing/bt-classic-interop-tests/interop/.zephyr-build/`, and writes
 `testing/bt-classic-interop-tests/interop/.zephyr-build/zephyr/zephyr.exe`.
 Those directories are git-ignored. If the workspace is already at the wrong
@@ -453,7 +454,7 @@ Run the suite from the repository root:
 ```sh
 BT_INTEROP_PYTHON="$PWD/testing/bt-classic-interop-tests/interop/.interop-venv/bin/python" \
 BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/zephyr_peer.py" \
-    cargo test -p bt-classic-interop-tests --test interop_zephyr -- --ignored --test-threads=1
+    cargo test -p bt-classic-interop-tests --test interop_zephyr -- --ignored
 ```
 
 `BT_INTEROP_ZEPHYR_BINARY` overrides the built `zephyr.exe`. If the peer is
@@ -513,11 +514,11 @@ Zephyr-specific notes:
 - Zephyr's SDP client uses a 64-byte L2CAP receive MTU. The SDP server now
   fragments Service Search Attribute responses with continuation state at
   attribute boundaries, so Zephyr-initiated source scenarios work normally.
-- The two patches in `testing/bt-classic-interop-tests/interop/zephyr/patches/`
-  work around 64-bit `native_sim`
-  issues in the pinned Zephyr 4.4.2: `br_sig_pool` reserves too little net_buf
-  user data for two pointers, and the userchan read frame is capped at 512
-  bytes. Re-check them when moving the pin.
+- The pinned Zephyr v4.5.0 includes the two 64-bit `native_sim` fixes that the
+  harness previously carried as patches: `br_sig_pool` now sizes its net_buf
+  user data from `CONFIG_BT_CONN_TX_USER_DATA_SIZE`, and the userchan read frame
+  is sized from `BT_BUF_RX_SIZE`. Re-check harness workarounds when moving the
+  pin.
 
 ## AVRCP
 

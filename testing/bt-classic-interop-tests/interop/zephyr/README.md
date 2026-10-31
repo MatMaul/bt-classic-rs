@@ -22,7 +22,8 @@ The script:
    and installs `west` plus Zephyr's Python requirements;
 2. checks out the pinned revision into `.zephyr-src/` alongside it and runs
    `west update`;
-3. applies the patches in `patches/` to the ignored workspace;
+3. applies any harness patches in `patches/` to the ignored workspace (none are
+   needed for v4.5.0);
 4. builds the application for `native_sim/native/64` with the host toolchain;
 5. writes `.zephyr-build/zephyr/zephyr.exe` alongside them.
 
@@ -120,21 +121,25 @@ which opens the OBEX channel in Enhanced Retransmission Mode. The peer image
 also enables `CONFIG_BT_L2CAP_FCS`; without it Zephyr rejects our FCS option and
 the OBEX channel never opens.
 
-## Pinned-upstream patches
+## Pinned upstream
 
-`patches/` contains two workarounds for the pinned Zephyr 4.4.2 checkout:
+Zephyr v4.5.0 already contains the two 64-bit `native_sim` fixes that the
+harness previously carried as patches:
 
-- `0001-br-sig-pool-user-data.patch`: size `br_sig_pool` from
-  `sizeof(struct closure)`. The hard-coded 8 bytes are too small for two
-  pointers on a 64-bit build, so outgoing BR/EDR signaling packets are rejected
-  and L2CAP discovery never completes.
-- `0002-userchan-frame-size.patch`: size the userchan read frame from
-  `CONFIG_BT_BUF_ACL_RX_SIZE`. The 512-byte constant truncates A2DP media
-  packets.
+- `br_sig_pool` sizes its net_buf user data from
+  `CONFIG_BT_CONN_TX_USER_DATA_SIZE`, which is 32 bytes on 64-bit builds, so
+  BR/EDR signaling packets are no longer rejected by the closure-size check.
+- The userchan driver sizes its read frame from `BT_BUF_RX_SIZE`, so A2DP media
+  packets are no longer truncated at 512 bytes.
 
-The build script applies each patch only once and fails clearly if the patch no
-longer applies. Re-check both when moving the Zephyr pin, and remove them once
-the fixes are upstream.
+`patches/` is therefore empty for this pin. The build script still applies any
+patches that are present and fails clearly if one no longer applies; re-check
+harness workarounds when moving the pin.
+
+The SBC source endpoint is a custom `BT_A2DP_SBC_SOURCE_EP` with delay
+reporting enabled. The default source endpoint disables it, so without this the
+Zephyr-source scenarios could not exercise our sink's `report_delay` path; the
+Zephyr-sink scenarios exercise the opposite direction.
 
 ## Known limitation
 

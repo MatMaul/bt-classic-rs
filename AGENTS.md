@@ -96,6 +96,10 @@ Test-only crates: `bt-classic-tests`,
 - Prefer small, focused changes that preserve the existing public API.
 - Add tests at the lowest layer that can catch the regression, then add a
   simulated end-to-end test.
+- Run the live interop suites with the default test-thread count. Do not pass
+  `--test-threads=1` by default, because the extra parallelism shortens
+  iteration. If a failure looks timing- or pacing-related, rerun the affected
+  suite or test with `--test-threads=1` to rule out CPU contention.
 - Keep profile SDP records in the profile crate and use disjoint record-handle
   ranges per profile.
 - Keep the core and profiles free of transport, executor, and application

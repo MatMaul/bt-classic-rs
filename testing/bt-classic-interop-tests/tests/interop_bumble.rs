@@ -20,7 +20,7 @@
 //! ```text
 //! BT_INTEROP_PYTHON="$PWD/testing/bt-classic-interop-tests/interop/.interop-venv/bin/python" \
 //! BT_INTEROP_PEER=testing/bt-classic-interop-tests/interop/bumble_peer.py \
-//!     cargo test -p bt-classic-interop-tests --test interop_bumble -- --ignored --test-threads=1
+//!     cargo test -p bt-classic-interop-tests --test interop_bumble -- --ignored
 //! ```
 //!
 //! The tests assert semantics, not byte identity: AVDTP state transitions, RTP

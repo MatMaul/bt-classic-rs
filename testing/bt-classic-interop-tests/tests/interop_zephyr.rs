@@ -25,7 +25,7 @@
 //! ```text
 //! BT_INTEROP_PYTHON="$PWD/testing/bt-classic-interop-tests/interop/.interop-venv/bin/python" \
 //! BT_INTEROP_PEER=testing/bt-classic-interop-tests/interop/zephyr_peer.py \
-//!     cargo test -p bt-classic-interop-tests --test interop_zephyr -- --ignored --test-threads=1
+//!     cargo test -p bt-classic-interop-tests --test interop_zephyr -- --ignored
 //! ```
 //!
 //! `BT_INTEROP_ZEPHYR_BINARY` overrides the built `zephyr.exe`;

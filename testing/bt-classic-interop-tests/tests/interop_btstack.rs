@@ -25,7 +25,7 @@
 //! ```text
 //! BT_INTEROP_PYTHON="$PWD/testing/bt-classic-interop-tests/interop/.interop-venv/bin/python" \
 //! BT_INTEROP_PEER=testing/bt-classic-interop-tests/interop/btstack_peer.py \
-//!     cargo test -p bt-classic-interop-tests --test interop_btstack -- --ignored --test-threads=1
+//!     cargo test -p bt-classic-interop-tests --test interop_btstack -- --ignored
 //! ```
 //!
 //! `BT_INTEROP_BTSTACK_BINARY` overrides the built peer path, which defaults to

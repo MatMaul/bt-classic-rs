@@ -9,7 +9,7 @@
 #
 #   BT_INTEROP_PYTHON="$PWD/testing/bt-classic-interop-tests/interop/.interop-venv/bin/python" \
 #   BT_INTEROP_PEER=testing/bt-classic-interop-tests/interop/zephyr_peer.py \
-#       cargo test -p bt-classic-interop-tests --test interop_zephyr -- --ignored --test-threads=1
+#       cargo test -p bt-classic-interop-tests --test interop_zephyr -- --ignored
 #
 # No root, kernel module, /dev/vhci, emulator, or hardware is required. Zephyr
 # reaches the harness over the rootless BT_USERCHAN Unix-socket transport.
@@ -42,8 +42,8 @@
 set -eu
 
 ZEPHYR_REPO_DEFAULT=https://github.com/zephyrproject-rtos/zephyr
-# v4.4.2. Re-pin deliberately and rerun the live suite when updating.
-ZEPHYR_COMMIT_DEFAULT=dccb09599635bdff17633fa7e9dab014b91dce90
+# v4.5.0. Re-pin deliberately and rerun the live suite when updating.
+ZEPHYR_COMMIT_DEFAULT=41d10b59730406bbab4ca9f1fbbe9e96aafb4966
 
 TESTS_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 INTEROP="$TESTS_DIR/interop"

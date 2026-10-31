@@ -8,7 +8,7 @@
 #
 #   BT_INTEROP_PYTHON=testing/bt-classic-interop-tests/interop/.interop-venv/bin/python \
 #   BT_INTEROP_BTSTACK_PEER=testing/bt-classic-interop-tests/interop/btstack_peer.py \
-#       cargo test -p bt-classic-interop-tests --test interop_btstack -- --ignored --test-threads=1
+#       cargo test -p bt-classic-interop-tests --test interop_btstack -- --ignored
 #
 # The peer binary defaults to
 # testing/bt-classic-interop-tests/interop/.btstack-build/btstack_peer. The Python
@@ -29,7 +29,7 @@
 
 set -eu
 
-BTSTACK_COMMIT_DEFAULT=51e11ce3692abfe31b4ee3d66cffdeb1ae1626f2
+BTSTACK_COMMIT_DEFAULT=9edb5d82ea6ec4466a393415d65030929330acdf
 
 TESTS_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 INTEROP="$TESTS_DIR/interop"

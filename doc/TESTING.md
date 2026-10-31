@@ -108,11 +108,12 @@ cancel superseded pull-request runs. Most jobs pass `--locked`, so a stale
   - Zephyr installs the host build dependencies, caches the west workspace and
     build directory, runs `build-interop-zephyr.sh`, and then the
     `interop_zephyr` suite.
-  - Each suite runs against a real peer process with
+  - CI runs each suite against a real peer process with
     `--ignored --test-threads=1`:
     `cargo test -p bt-classic-interop-tests --test <peer> -- --ignored --test-threads=1`.
-    The harness isolates peers, but the suites use wall-clock deadlines and
-    real-time audio pacing, so CI keeps them serial.
+    The harness isolates peers, so local runs should omit `--test-threads=1` by
+    default for faster iteration. Add it only when investigating a failure that
+    looks timing- or pacing-related.
 - **MSRV**
   - Rust 1.87 with `--all-features` for the whole workspace.
   - `bt-hci` 0.11 sets this floor, and every crate declares

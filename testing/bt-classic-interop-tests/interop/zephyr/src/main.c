@@ -230,7 +230,15 @@ static bool encoder_ready;
 /* Endpoint definitions                                                      */
 /* ------------------------------------------------------------------------- */
 BT_A2DP_SBC_SINK_EP_DEFAULT(sbc_sink_ep);
-BT_A2DP_SBC_SOURCE_EP_DEFAULT(sbc_source_ep);
+/* The default source endpoint disables delay reporting. Enable it here so the
+ * source scenarios also exercise our sink's delay-report path.
+ */
+BT_A2DP_SBC_SOURCE_EP(sbc_source_ep,
+		      A2DP_SBC_SAMP_FREQ_44100 | A2DP_SBC_SAMP_FREQ_48000,
+		      A2DP_SBC_CH_MODE_MONO | A2DP_SBC_CH_MODE_STEREO |
+			      A2DP_SBC_CH_MODE_JOINT,
+		      A2DP_SBC_BLK_LEN_16, A2DP_SBC_SUBBAND_8,
+		      A2DP_SBC_ALLOC_MTHD_LOUDNESS, 18U, 35U, true);
 
 /* An endpoint of a codec this stack does not implement. The multi-endpoint
  * scenario registers it first so the Rust side must discover past it. */
@@ -862,7 +870,7 @@ NET_BUF_POOL_FIXED_DEFINE(rfcomm_tx_pool, 8,
 			  BT_RFCOMM_BUF_SIZE(RFCOMM_MAX_FRAME_SIZE),
 			  CONFIG_BT_CONN_TX_USER_DATA_SIZE, NULL);
 
-static void rfcomm_recv(struct bt_rfcomm_dlc *dlc, struct net_buf *buf);
+static int rfcomm_recv(struct bt_rfcomm_dlc *dlc, struct net_buf *buf);
 static void rfcomm_connected(struct bt_rfcomm_dlc *dlc);
 static void rfcomm_disconnected(struct bt_rfcomm_dlc *dlc);
 
@@ -906,7 +914,7 @@ static void rfcomm_send_next(void)
 	}
 }
 
-static void rfcomm_recv(struct bt_rfcomm_dlc *dlc, struct net_buf *buf)
+static int rfcomm_recv(struct bt_rfcomm_dlc *dlc, struct net_buf *buf)
 {
 	uint16_t index;
 
@@ -914,7 +922,7 @@ static void rfcomm_recv(struct bt_rfcomm_dlc *dlc, struct net_buf *buf)
 
 	if ((size_t)rfcomm_rx_len + buf->len > sizeof(rfcomm_rx)) {
 		print_error("RFCOMM payload exceeded the peer buffer");
-		return;
+		return 0;
 	}
 
 	memcpy(&rfcomm_rx[rfcomm_rx_len], buf->data, buf->len);
@@ -922,14 +930,14 @@ static void rfcomm_recv(struct bt_rfcomm_dlc *dlc, struct net_buf *buf)
 	rfcomm_bytes_received = rfcomm_rx_len;
 
 	if (rfcomm_rx_len < rfcomm_expected_length || rfcomm_echo_done) {
-		return;
+		return 0;
 	}
 
 	for (index = 0; index < rfcomm_expected_length; index++) {
 		if (rfcomm_rx[index] != (uint8_t)index) {
 			rfcomm_valid = false;
 			print_error("the Rust RFCOMM payload did not match");
-			return;
+			return 0;
 		}
 	}
 
@@ -937,6 +945,8 @@ static void rfcomm_recv(struct bt_rfcomm_dlc *dlc, struct net_buf *buf)
 	rfcomm_tx_len = rfcomm_expected_length;
 	rfcomm_tx_offset = 0;
 	rfcomm_send_next();
+
+	return 0;
 }
 
 static void rfcomm_connected(struct bt_rfcomm_dlc *dlc)
@@ -2112,7 +2122,10 @@ static void choose_source_config(const struct bt_a2dp_ep_info *info)
 	local_cfg_ie.codec_ie[2] = caps->min_bitpool;
 	local_cfg_ie.codec_ie[3] = caps->max_bitpool;
 	local_cfg.codec_config = &local_cfg_ie;
-	local_cfg.delay_report = info->delay_report;
+	/* Both endpoints must support delay reporting. The source endpoint above
+	 * enables it, so follow the remote sink's capability.
+	 */
+	local_cfg.delay_report = sbc_source_ep.delay_report && info->delay_report;
 
 	reconfig_cfg_ie = local_cfg_ie;
 	reconfig_cfg_ie.codec_ie[0] =

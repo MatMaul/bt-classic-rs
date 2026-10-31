@@ -8,7 +8,7 @@
 #
 #   BT_INTEROP_PYTHON=testing/bt-classic-interop-tests/interop/.interop-venv/bin/python \
 #   BT_INTEROP_PEER=testing/bt-classic-interop-tests/interop/bumble_peer.py \
-#       cargo test -p bt-classic-interop-tests --test interop_bumble -- --ignored --test-threads=1
+#       cargo test -p bt-classic-interop-tests --test interop_bumble -- --ignored
 #
 # Adjust the venv path if `INTEROP_VENV` is set.
 #

@@ -49,17 +49,18 @@ Locally, the Zephyr peer needs its own west workspace, venv, and build:
 testing/bt-classic-interop-tests/scripts/build-interop-zephyr.sh
 BT_INTEROP_PYTHON="$PWD/testing/bt-classic-interop-tests/interop/.interop-venv/bin/python" \
 BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/zephyr_peer.py" \
-    cargo test -p bt-classic-interop-tests --test interop_zephyr -- --ignored --test-threads=1
+    cargo test -p bt-classic-interop-tests --test interop_zephyr -- --ignored
 ```
 
-The Zephyr peer application, its configuration, and its pinned patches are
+The Zephyr peer application, its configuration, and its pinned revision are
 documented in
 [`interop/zephyr/README.md`](../testing/bt-classic-interop-tests/interop/zephyr/README.md).
 
 The Bumble and BTstack invocations are in the interop README. The harness
-isolates every peer, so `--test-threads=1` is not required for correctness, but
-the suites use real-time deadlines and audio pacing, so serial execution is
-recommended on a loaded or shared machine.
+isolates every peer, so local runs should omit `--test-threads=1` by default to
+iterate faster. CI runs the suites serially for stability. Rerun a failing
+local suite or test with `--test-threads=1` only when the failure looks timing-
+or pacing-related, to rule out CPU contention.
 
 ## Harness behavior
 
@@ -115,11 +116,11 @@ recommended on a loaded or shared machine.
   `notify_ongoing_calls`, which resets the internal call-setup indicator. The
   test peer defers `bt_hfp_ag_remote_incoming` to a work item and disables
   in-band ringing so the call and SCO setup stay deterministic.
-- **Zephyr pinned patches:**
-  `testing/bt-classic-interop-tests/interop/zephyr/patches/` fixes two 64-bit
-  `native_sim` issues in Zephyr 4.4.2 (BR/EDR signaling-pool user data and the
-  userchan read frame). The build script applies them to the ignored workspace;
-  re-check them when moving the pin.
+- **Zephyr 64-bit native_sim:** the pinned Zephyr v4.5.0 includes the two
+  upstream fixes the harness previously carried as patches: `br_sig_pool` sizes
+  its net_buf user data from `CONFIG_BT_CONN_TX_USER_DATA_SIZE`, and the userchan
+  read frame is sized from `BT_BUF_RX_SIZE`. Re-check harness workarounds when
+  moving the pin.
 - **Zephyr console parsing:** the app emits `READY`/`EVENT`/`RESULT`/`ERROR`
   lines. Keep those prefixes stable; `zephyr_peer.py` turns them into the
   standard result file and tolerates unrelated log output.
