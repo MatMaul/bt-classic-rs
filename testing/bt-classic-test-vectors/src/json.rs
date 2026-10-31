@@ -4,8 +4,6 @@
 //! rejects malformed input, duplicate object keys, and excessive nesting so
 //! that schema mistakes are reported with a useful line number.
 
-use std::fmt;
-
 /// A parsed JSON value.
 ///
 /// Only the subset needed by the vector schema is supported: objects, arrays,
@@ -87,21 +85,14 @@ impl Json {
 }
 
 /// A JSON parse error with the byte offset in the input line.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, derive_more::Display, derive_more::Error)]
+#[display("{} at byte {}", self.message, self.offset)]
 pub struct ParseError {
     /// Byte offset of the failure.
     pub offset: usize,
     /// Human-readable description.
     pub message: &'static str,
 }
-
-impl fmt::Display for ParseError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} at byte {}", self.message, self.offset)
-    }
-}
-
-impl std::error::Error for ParseError {}
 
 /// Parses a single JSON value from `input`.
 pub fn parse(input: &str) -> Result<Json, ParseError> {

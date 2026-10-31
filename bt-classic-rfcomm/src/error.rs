@@ -1,99 +1,69 @@
 //! Errors produced by the RFCOMM profile.
 
-use core::fmt;
-
 /// An error produced while coding or parsing an RFCOMM frame.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, derive_more::Display, derive_more::Error)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum FrameError {
     /// More bytes are needed to complete the frame.
+    #[display("incomplete frame")]
     Incomplete,
     /// The frame is shorter than its smallest possible form.
+    #[display("frame is too short")]
     TooShort,
     /// The address octet has an invalid EA bit or DLCI.
+    #[display("invalid frame address")]
     InvalidAddress,
     /// The length field is invalid or too large.
+    #[display("invalid frame length")]
     InvalidLength,
     /// The control field is not a supported frame type.
+    #[display("invalid frame control field")]
     InvalidControl,
     /// The frame check sequence does not match.
+    #[display("bad frame check sequence")]
     BadFcs,
     /// An MCC command is malformed.
+    #[display("invalid MCC command")]
     InvalidMcc,
     /// The output buffer is too small for the encoded frame.
+    #[display("output buffer is too small")]
     BufferTooSmall,
     /// A value is outside its protocol-defined range.
+    #[display("invalid parameter")]
     InvalidParameter,
 }
 
-impl fmt::Display for FrameError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Incomplete => f.write_str("incomplete frame"),
-            Self::TooShort => f.write_str("frame is too short"),
-            Self::InvalidAddress => f.write_str("invalid frame address"),
-            Self::InvalidLength => f.write_str("invalid frame length"),
-            Self::InvalidControl => f.write_str("invalid frame control field"),
-            Self::BadFcs => f.write_str("bad frame check sequence"),
-            Self::InvalidMcc => f.write_str("invalid MCC command"),
-            Self::BufferTooSmall => f.write_str("output buffer is too small"),
-            Self::InvalidParameter => f.write_str("invalid parameter"),
-        }
-    }
-}
-
-impl core::error::Error for FrameError {}
-
 /// An error produced by an RFCOMM operation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, derive_more::Display, derive_more::From, derive_more::Error,
+)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Error {
     /// The core rejected the request or reported a protocol error.
+    #[display("core error: {_0}")]
     Core(bt_classic_core::Error),
     /// A frame or MCC command was malformed.
+    #[display("rfcomm frame error: {_0}")]
     Frame(FrameError),
     /// A parameter is outside its protocol-defined range.
+    #[display("invalid parameter")]
     InvalidParameter,
     /// A bounded queue, table, or buffer is full.
+    #[display("out of resources")]
     NoResources,
     /// The operation cannot proceed until queued output is delivered.
+    #[display("operation would block")]
     WouldBlock,
     /// The requested DLC or channel does not exist.
+    #[display("not found")]
     NotFound,
     /// The requested operation does not apply in the current state.
+    #[display("unexpected state")]
     UnexpectedState,
     /// The peer violated the RFCOMM protocol.
+    #[display("rfcomm protocol error")]
     Protocol,
     /// A procedure timed out.
+    #[display("timed out")]
     Timeout,
 }
-
-impl From<bt_classic_core::Error> for Error {
-    fn from(error: bt_classic_core::Error) -> Self {
-        Self::Core(error)
-    }
-}
-
-impl From<FrameError> for Error {
-    fn from(error: FrameError) -> Self {
-        Self::Frame(error)
-    }
-}
-
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Core(error) => write!(f, "core error: {error}"),
-            Self::Frame(error) => write!(f, "rfcomm frame error: {error}"),
-            Self::InvalidParameter => f.write_str("invalid parameter"),
-            Self::NoResources => f.write_str("out of resources"),
-            Self::WouldBlock => f.write_str("operation would block"),
-            Self::NotFound => f.write_str("not found"),
-            Self::UnexpectedState => f.write_str("unexpected state"),
-            Self::Protocol => f.write_str("rfcomm protocol error"),
-            Self::Timeout => f.write_str("timed out"),
-        }
-    }
-}
-
-impl core::error::Error for Error {}

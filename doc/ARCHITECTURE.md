@@ -134,6 +134,12 @@ candidates for M11 or later:
    SCO/eSCO) live in the core, not in a profile.
 10. **Codecs are deterministic and bounded.** SBC and mSBC use fixed-point
     arithmetic, fixed-size state, and no heap.
+11. **Formatting traits are derived.** `derive_more` (v2,
+    `default-features = false`, build-time only) supplies `Debug`, `Display`,
+    `From`, and `core::error::Error`. Attributes keep the rendered format and
+    the redaction of secret material next to the type. A manual impl remains
+    only for computed or conditional output and for conversions that map one
+    input onto several variants.
 
 ## Workspace and crate layout
 

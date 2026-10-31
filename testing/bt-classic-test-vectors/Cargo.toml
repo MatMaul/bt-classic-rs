@@ -7,6 +7,7 @@ description = "Golden packet vectors for the bt-classic-core test suite"
 publish = false
 
 [dependencies]
+derive_more = { version = "2", default-features = false, features = ["display", "error"] }
 
 [lints.rust]
 unsafe_code = "deny"

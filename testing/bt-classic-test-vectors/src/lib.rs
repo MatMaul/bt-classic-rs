@@ -33,7 +33,6 @@
 pub mod json;
 
 use std::collections::HashSet;
-use std::fmt;
 
 pub use json::Json;
 
@@ -127,7 +126,8 @@ pub struct Corpus {
 }
 
 /// A corpus loading or schema-validation error.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, derive_more::Display, derive_more::Error)]
+#[display("{}:{}: {}", self.file, self.line, self.message)]
 pub struct LoadError {
     /// Vector file name.
     pub file: &'static str,
@@ -136,14 +136,6 @@ pub struct LoadError {
     /// Description of the problem.
     pub message: String,
 }
-
-impl fmt::Display for LoadError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}:{}: {}", self.file, self.line, self.message)
-    }
-}
-
-impl std::error::Error for LoadError {}
 
 /// Loads and validates the embedded corpus.
 pub fn load() -> Result<Corpus, LoadError> {

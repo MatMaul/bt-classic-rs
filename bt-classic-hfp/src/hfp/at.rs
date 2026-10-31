@@ -10,8 +10,6 @@
 //! Unknown lines are reported as [`AtCommand::Unknown`] and ignored by the
 //! profile.
 
-use core::fmt;
-
 use crate::hsp::queue::ByteQueue;
 
 /// The largest AT line accepted before it is discarded as malformed.
@@ -32,7 +30,8 @@ pub const MAX_INDICATORS: usize = 10;
 const CMER_MODE_INDICATORS: u8 = 3;
 
 /// A dialling string or caller number.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, derive_more::Debug)]
+#[debug("{}", self.as_str())]
 pub struct PhoneNumber {
     bytes: [u8; MAX_PHONE_NUMBER],
     len: u8,
@@ -91,12 +90,6 @@ impl PhoneNumber {
 impl Default for PhoneNumber {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-impl fmt::Debug for PhoneNumber {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
     }
 }
 

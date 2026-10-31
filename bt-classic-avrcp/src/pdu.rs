@@ -4,8 +4,6 @@
 //! travel directly after the AVCTP profile identifier, with a 16-bit parameter
 //! length. Both directions are codec-only: no buffer is allocated.
 
-use core::fmt;
-
 /// Get the target's supported capabilities.
 pub const PDU_GET_CAPABILITIES: u8 = 0x10;
 /// List player application setting attributes.
@@ -86,31 +84,22 @@ pub const MEDIA_ATTRIBUTE_SONG_LENGTH: u32 = 0x0000_0007;
 pub const MEDIA_ATTRIBUTE_DEFAULT_COVER_ART: u32 = 0x0000_0008;
 
 /// An error produced while coding an AVRCP PDU.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, derive_more::Display, derive_more::Error)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum PduError {
     /// The parameter list is shorter or longer than the PDU requires.
+    #[display("malformed AVRCP PDU")]
     Malformed,
     /// The output buffer cannot hold the encoded PDU.
+    #[display("AVRCP output buffer too small")]
     BufferTooSmall,
     /// The PDU identifier is not implemented.
+    #[display("unsupported AVRCP PDU")]
     Unsupported,
     /// A parameter value is outside its protocol-defined range.
+    #[display("invalid AVRCP parameter")]
     InvalidParameter,
 }
-
-impl fmt::Display for PduError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Malformed => f.write_str("malformed AVRCP PDU"),
-            Self::BufferTooSmall => f.write_str("AVRCP output buffer too small"),
-            Self::Unsupported => f.write_str("unsupported AVRCP PDU"),
-            Self::InvalidParameter => f.write_str("invalid AVRCP parameter"),
-        }
-    }
-}
-
-impl core::error::Error for PduError {}
 
 /// An AVRCP status code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

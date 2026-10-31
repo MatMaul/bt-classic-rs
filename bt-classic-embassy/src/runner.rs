@@ -8,8 +8,6 @@
 
 use bt_classic_core::{debug, info, warn};
 
-use core::fmt;
-
 use bt_classic_core::{
     AclTx, Command, ConnHandle, Error as CoreError, Event, Instant, PbFlag, ScoTx, Stack,
 };
@@ -177,27 +175,15 @@ pub trait Application {
 }
 
 /// A runner error.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, derive_more::Display, derive_more::From)]
 pub enum Error<E> {
     /// The transport failed.
+    #[display("transport error: {_0}")]
+    #[from(skip)]
     Transport(E),
     /// The core rejected a packet or an application action.
+    #[display("stack error: {_0}")]
     Stack(CoreError),
-}
-
-impl<E> From<CoreError> for Error<E> {
-    fn from(value: CoreError) -> Self {
-        Self::Stack(value)
-    }
-}
-
-impl<E: fmt::Display> fmt::Display for Error<E> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Transport(error) => write!(f, "transport error: {error}"),
-            Self::Stack(error) => write!(f, "stack error: {error}"),
-        }
-    }
 }
 
 impl<E: core::error::Error + 'static> core::error::Error for Error<E> {

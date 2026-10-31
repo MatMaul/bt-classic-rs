@@ -15,6 +15,7 @@ documentation = "https://docs.rs/bt-classic-embassy"
 bt-classic-core = { version = "0.0.1", path = "../bt-classic-core" }
 bt-hci = "0.11"
 bt-hci-transport = "0.1"
+derive_more = { version = "2", default-features = false, features = ["display", "from"] }
 embassy-futures = "0.1"
 embassy-time = { version = "0.5", default-features = false }
 embedded-io = "0.7"

@@ -4,8 +4,6 @@
 //! a validated capability list; the media-codec category is interpreted by the
 //! profile layer.
 
-use core::fmt;
-
 use crate::avdtp::signal::{self, MAX_SIGNAL_MESSAGE, ProtocolError, SepInfo};
 pub use crate::avdtp::signal::{MediaType, SepType};
 
@@ -34,9 +32,10 @@ pub enum StreamState {
 }
 
 /// A bounded, validated service capability list.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, derive_more::Debug)]
 pub struct Capabilities {
     len: u8,
+    #[debug("{:?}", self.as_slice())]
     data: [u8; MAX_CAPABILITY_LEN],
 }
 
@@ -86,15 +85,6 @@ impl Capabilities {
 impl Default for Capabilities {
     fn default() -> Self {
         Self::EMPTY
-    }
-}
-
-impl fmt::Debug for Capabilities {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Capabilities")
-            .field("len", &self.len)
-            .field("data", &self.as_slice())
-            .finish()
     }
 }
 

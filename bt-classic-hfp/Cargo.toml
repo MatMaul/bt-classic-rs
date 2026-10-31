@@ -16,6 +16,7 @@ bt-classic-core = { version = "0.0.1", path = "../bt-classic-core" }
 bt-classic-rfcomm = { version = "0.0.1", path = "../bt-classic-rfcomm" }
 bt-classic-sbc = { version = "0.0.1", path = "../bt-classic-sbc" }
 defmt = { version = "1", optional = true }
+derive_more = { version = "2", default-features = false, features = ["debug", "display", "from", "error"] }
 
 [dev-dependencies]
 bt-classic-test-vectors = { path = "../testing/bt-classic-test-vectors" }

@@ -15,6 +15,7 @@ documentation = "https://docs.rs/bt-classic-avrcp"
 bt-classic-core = { version = "0.0.1", path = "../bt-classic-core" }
 bt-classic-obex = { version = "0.0.1", path = "../bt-classic-obex" }
 defmt = { version = "1", optional = true }
+derive_more = { version = "2", default-features = false, features = ["display", "from", "error"] }
 
 [dev-dependencies]
 bt-classic-test-vectors = { path = "../testing/bt-classic-test-vectors" }

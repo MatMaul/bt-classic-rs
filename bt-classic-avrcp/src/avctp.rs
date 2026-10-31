@@ -18,8 +18,6 @@
 //! The codec never allocates: the message reassembler and framer use
 //! caller-supplied fixed-size buffers.
 
-use core::fmt;
-
 use bt_classic_core::collections::Vec;
 
 /// The L2CAP PSM used by the AVCTP control channel.
@@ -47,49 +45,40 @@ pub const START_HEADER_LEN: usize = 4;
 pub const CONTINUATION_HEADER_LEN: usize = 1;
 
 /// An error produced while coding or reassembling AVCTP frames.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, derive_more::Display, derive_more::Error)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum AvctpError {
     /// The packet is shorter than its header requires.
+    #[display("malformed AVCTP packet")]
     BadLength,
     /// A fragment arrived without a matching start packet.
+    #[display("unexpected AVCTP fragment")]
     UnexpectedFragment,
     /// A complete packet arrived while a fragmented message was active.
+    #[display("unexpected AVCTP packet")]
     UnexpectedPacket,
     /// Fragments disagree about the transaction label.
+    #[display("AVCTP transaction label mismatch")]
     TransactionMismatch,
     /// The profile identifier is not AVRCP.
+    #[display("unsupported AVCTP profile")]
     ProfileMismatch,
     /// The reassembled message exceeds the configured buffer.
+    #[display("AVCTP message too large")]
     MessageTooLarge,
     /// The output buffer cannot hold the encoded packet.
+    #[display("AVCTP output buffer too small")]
     BufferTooSmall,
     /// The L2CAP MTU is too small for an AVCTP packet.
+    #[display("L2CAP MTU too small for AVCTP")]
     MtuTooSmall,
     /// The transaction label is outside the four-bit range.
+    #[display("invalid AVCTP transaction label")]
     InvalidTransaction,
     /// The message does not fit in 255 AVCTP packets.
+    #[display("too many AVCTP fragments")]
     TooManyFragments,
 }
-
-impl fmt::Display for AvctpError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::BadLength => f.write_str("malformed AVCTP packet"),
-            Self::UnexpectedFragment => f.write_str("unexpected AVCTP fragment"),
-            Self::UnexpectedPacket => f.write_str("unexpected AVCTP packet"),
-            Self::TransactionMismatch => f.write_str("AVCTP transaction label mismatch"),
-            Self::ProfileMismatch => f.write_str("unsupported AVCTP profile"),
-            Self::MessageTooLarge => f.write_str("AVCTP message too large"),
-            Self::BufferTooSmall => f.write_str("AVCTP output buffer too small"),
-            Self::MtuTooSmall => f.write_str("L2CAP MTU too small for AVCTP"),
-            Self::InvalidTransaction => f.write_str("invalid AVCTP transaction label"),
-            Self::TooManyFragments => f.write_str("too many AVCTP fragments"),
-        }
-    }
-}
-
-impl core::error::Error for AvctpError {}
 
 /// The AVCTP packet type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

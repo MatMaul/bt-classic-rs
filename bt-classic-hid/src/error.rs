@@ -1,45 +1,44 @@
 //! Errors produced by the HID profile.
 
-use core::fmt;
-
 /// An error produced by a HIDP operation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, derive_more::Display, derive_more::From, derive_more::Error,
+)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Error {
     /// The core rejected the request or reported a protocol error.
+    #[display("core error: {_0}")]
     Core(bt_classic_core::Error),
     /// An SDP transaction failed.
+    #[display("sdp error: {_0:?}")]
     Sdp(bt_classic_core::SdpError),
     /// A HIDP message or SDP record was malformed.
+    #[display("malformed HIDP message")]
     Malformed,
     /// A parameter is outside its protocol-defined range.
+    #[display("invalid parameter")]
     InvalidParameter,
     /// A bounded queue, table, or buffer is full.
+    #[display("out of resources")]
     NoResources,
     /// The operation cannot proceed until queued output is delivered.
+    #[display("operation would block")]
     WouldBlock,
     /// The requested channel, report, or device does not exist.
+    #[display("not found")]
     NotFound,
     /// The requested operation does not apply in the current state.
+    #[display("unexpected state")]
     UnexpectedState,
     /// The requested feature or transaction is not implemented.
+    #[display("unsupported operation")]
     Unsupported,
     /// The link does not satisfy the configured security requirements.
+    #[display("insufficient link security")]
     InsufficientSecurity,
     /// A procedure timed out.
+    #[display("timed out")]
     Timeout,
-}
-
-impl From<bt_classic_core::Error> for Error {
-    fn from(error: bt_classic_core::Error) -> Self {
-        Self::Core(error)
-    }
-}
-
-impl From<bt_classic_core::SdpError> for Error {
-    fn from(error: bt_classic_core::SdpError) -> Self {
-        Self::Sdp(error)
-    }
 }
 
 impl From<bt_classic_core::sdp::DiscoveryError> for Error {
@@ -53,26 +52,6 @@ impl From<bt_classic_core::sdp::DiscoveryError> for Error {
         }
     }
 }
-
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Core(error) => write!(f, "core error: {error}"),
-            Self::Sdp(error) => write!(f, "sdp error: {error:?}"),
-            Self::Malformed => f.write_str("malformed HIDP message"),
-            Self::InvalidParameter => f.write_str("invalid parameter"),
-            Self::NoResources => f.write_str("out of resources"),
-            Self::WouldBlock => f.write_str("operation would block"),
-            Self::NotFound => f.write_str("not found"),
-            Self::UnexpectedState => f.write_str("unexpected state"),
-            Self::Unsupported => f.write_str("unsupported operation"),
-            Self::InsufficientSecurity => f.write_str("insufficient link security"),
-            Self::Timeout => f.write_str("timed out"),
-        }
-    }
-}
-
-impl core::error::Error for Error {}
 
 /// Alias using the implementation-plan name.
 pub type HidError = Error;

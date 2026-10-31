@@ -10,8 +10,6 @@
 //! payload header. It never allocates and rejects padding, header extensions,
 //! CSRC lists, and version mismatches.
 
-use core::fmt;
-
 /// The RTP version carried by A2DP media packets.
 pub const VERSION: u8 = 2;
 
@@ -25,34 +23,25 @@ pub const DEFAULT_PAYLOAD_TYPE: u8 = 96;
 pub const MAX_FRAMES: usize = u8::MAX as usize;
 
 /// An error produced while parsing or encoding RTP data.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, derive_more::Display, derive_more::Error)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum RtpError {
     /// The input is shorter than the fixed header or payload header.
+    #[display("truncated RTP data")]
     Truncated,
     /// The packet does not carry RTP version 2.
+    #[display("unsupported RTP version")]
     BadVersion,
     /// Padding, a header extension, or a CSRC list is present.
+    #[display("unsupported RTP header feature")]
     Unsupported,
     /// The caller-provided buffer is too small.
+    #[display("RTP output buffer too small")]
     BufferTooSmall,
     /// The media payload is malformed.
+    #[display("malformed A2DP media payload")]
     BadPayload,
 }
-
-impl fmt::Display for RtpError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Truncated => f.write_str("truncated RTP data"),
-            Self::BadVersion => f.write_str("unsupported RTP version"),
-            Self::Unsupported => f.write_str("unsupported RTP header feature"),
-            Self::BufferTooSmall => f.write_str("RTP output buffer too small"),
-            Self::BadPayload => f.write_str("malformed A2DP media payload"),
-        }
-    }
-}
-
-impl core::error::Error for RtpError {}
 
 /// A fixed RTP header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

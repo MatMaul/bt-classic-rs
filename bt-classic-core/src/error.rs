@@ -1,59 +1,47 @@
 //! Errors returned by the protocol core.
 
-use core::fmt;
-
 /// An error produced by a protocol operation or by malformed input.
 ///
 /// Ingress errors are recoverable: a malformed packet is dropped and the stack
 /// remains usable. Resource errors are reported so the caller can apply
 /// backpressure or retry later.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, derive_more::Display, derive_more::Error)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Error {
     /// The supplied output buffer is too small for the encoded packet.
+    #[display("output buffer too small")]
     BufferTooSmall,
     /// An HCI, ACL, or protocol packet was truncated or otherwise invalid.
+    #[display("malformed packet")]
     Malformed,
     /// The event was well-formed but not valid in the current state.
+    #[display("unexpected event")]
     UnexpectedEvent,
     /// A parameter is out of range for the protocol field.
+    #[display("invalid parameter")]
     InvalidParameter,
     /// A bounded queue, table, or buffer is full.
+    #[display("out of resources")]
     NoResources,
     /// The operation cannot proceed until the caller drains output or input.
+    #[display("operation would block")]
     WouldBlock,
     /// The stack has not completed initialization.
+    #[display("stack is not initialized")]
     NotInitialized,
     /// The stack is already initialized or initialization is in progress.
+    #[display("stack is already initialized")]
     AlreadyInitialized,
     /// The requested feature or command is not implemented by this core.
+    #[display("unsupported operation")]
     Unsupported,
     /// The requested connection, channel, or procedure does not exist.
+    #[display("not found")]
     NotFound,
     /// The link does not satisfy the security requirements of the operation.
+    #[display("insufficient link security")]
     InsufficientSecurity,
     /// A procedure timed out.
+    #[display("timed out")]
     Timeout,
 }
-
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let text = match self {
-            Self::BufferTooSmall => "output buffer too small",
-            Self::Malformed => "malformed packet",
-            Self::UnexpectedEvent => "unexpected event",
-            Self::InvalidParameter => "invalid parameter",
-            Self::NoResources => "out of resources",
-            Self::WouldBlock => "operation would block",
-            Self::NotInitialized => "stack is not initialized",
-            Self::AlreadyInitialized => "stack is already initialized",
-            Self::Unsupported => "unsupported operation",
-            Self::NotFound => "not found",
-            Self::InsufficientSecurity => "insufficient link security",
-            Self::Timeout => "timed out",
-        };
-        f.write_str(text)
-    }
-}
-
-impl core::error::Error for Error {}

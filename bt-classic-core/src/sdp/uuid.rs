@@ -1,7 +1,5 @@
 //! SDP UUID values and well-known constants.
 
-use core::fmt;
-
 /// The Bluetooth base UUID: `00000000-0000-1000-8000-00805F9B34FB`.
 pub const BLUETOOTH_BASE_UUID: [u8; 16] = [
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0x80, 0x5f, 0x9b, 0x34, 0xfb,
@@ -11,13 +9,20 @@ pub const BLUETOOTH_BASE_UUID: [u8; 16] = [
 ///
 /// 16-bit and 32-bit UUIDs are aliases for a value in the Bluetooth base UUID
 /// range. [`Uuid::matches`] compares UUIDs after expanding them to 128 bits.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, derive_more::Debug)]
 pub enum Uuid {
     /// A 16-bit UUID.
+    #[debug("Uuid16(0x{:04x})", _0)]
     Uuid16(u16),
     /// A 32-bit UUID.
+    #[debug("Uuid32(0x{:08x})", _0)]
     Uuid32(u32),
     /// A 128-bit UUID in big-endian byte order.
+    #[debug(
+        "Uuid128({:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x})",
+        _0[0], _0[1], _0[2], _0[3], _0[4], _0[5], _0[6], _0[7],
+        _0[8], _0[9], _0[10], _0[11], _0[12], _0[13], _0[14], _0[15]
+    )]
     Uuid128([u8; 16]),
 }
 
@@ -94,25 +99,6 @@ impl Uuid {
             Self::Uuid16(_) => 2,
             Self::Uuid32(_) => 4,
             Self::Uuid128(_) => 16,
-        }
-    }
-}
-
-impl fmt::Debug for Uuid {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Uuid16(value) => write!(f, "Uuid16(0x{value:04x})"),
-            Self::Uuid32(value) => write!(f, "Uuid32(0x{value:08x})"),
-            Self::Uuid128(value) => {
-                f.write_str("Uuid128(")?;
-                for (index, byte) in value.iter().enumerate() {
-                    if matches!(index, 4 | 6 | 8 | 10) {
-                        f.write_str("-")?;
-                    }
-                    write!(f, "{byte:02x}")?;
-                }
-                f.write_str(")")
-            }
         }
     }
 }

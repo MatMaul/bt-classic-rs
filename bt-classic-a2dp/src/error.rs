@@ -1,72 +1,59 @@
 //! Errors produced by the A2DP profile.
 
-use core::fmt;
-
 use crate::avdtp::signal::ProtocolError;
 use crate::rtp::RtpError;
 
 /// An error produced by an A2DP/AVDTP operation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, derive_more::Display, derive_more::From, derive_more::Error,
+)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Error {
     /// The core rejected the request or reported a protocol error.
+    #[display("core error: {_0}")]
     Core(bt_classic_core::Error),
     /// An AVDTP packet was malformed.
+    #[display("avdtp error: {_0:?}")]
+    #[error(ignore)]
     Malformed(ProtocolError),
     /// An RTP packet was malformed.
+    #[display("rtp error: {_0}")]
     Rtp(RtpError),
     /// The SBC codec rejected the data or configuration.
+    #[display("sbc error: {_0:?}")]
     Sbc(bt_classic_sbc::Error),
     /// An SDP transaction failed.
+    #[display("sdp error: {_0:?}")]
     Sdp(bt_classic_core::SdpError),
     /// A parameter is outside its protocol-defined range.
+    #[display("invalid parameter")]
     InvalidParameter,
     /// A bounded queue, table, or buffer is full.
+    #[display("out of resources")]
     NoResources,
     /// The operation cannot proceed until queued output is delivered.
+    #[display("operation would block")]
     WouldBlock,
     /// The requested endpoint, channel, or operation does not exist.
+    #[display("not found")]
     NotFound,
     /// The operation is not valid in the current session state.
+    #[display("unexpected state")]
     UnexpectedState,
     /// The peer rejected a signaling command.
+    #[display("peer rejected the request: {_0:?}")]
+    #[from(skip)]
+    #[error(ignore)]
     Rejected(ProtocolError),
     /// The requested feature is not implemented.
+    #[display("unsupported operation")]
     Unsupported,
     /// The link does not satisfy the configured security requirements.
+    #[display("insufficient link security")]
     InsufficientSecurity,
     /// A procedure timed out.
+    #[display("timed out")]
     Timeout,
-}
-
-impl From<bt_classic_core::Error> for Error {
-    fn from(error: bt_classic_core::Error) -> Self {
-        Self::Core(error)
-    }
-}
-
-impl From<ProtocolError> for Error {
-    fn from(error: ProtocolError) -> Self {
-        Self::Malformed(error)
-    }
-}
-
-impl From<RtpError> for Error {
-    fn from(error: RtpError) -> Self {
-        Self::Rtp(error)
-    }
-}
-
-impl From<bt_classic_sbc::Error> for Error {
-    fn from(error: bt_classic_sbc::Error) -> Self {
-        Self::Sbc(error)
-    }
-}
-
-impl From<bt_classic_core::SdpError> for Error {
-    fn from(error: bt_classic_core::SdpError) -> Self {
-        Self::Sdp(error)
-    }
 }
 
 impl From<bt_classic_core::sdp::DiscoveryError> for Error {
@@ -82,26 +69,3 @@ impl From<bt_classic_core::sdp::DiscoveryError> for Error {
         }
     }
 }
-
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Core(error) => write!(f, "core error: {error}"),
-            Self::Malformed(error) => write!(f, "avdtp error: {error:?}"),
-            Self::Rtp(error) => write!(f, "rtp error: {error}"),
-            Self::Sbc(error) => write!(f, "sbc error: {error:?}"),
-            Self::Sdp(error) => write!(f, "sdp error: {error:?}"),
-            Self::InvalidParameter => f.write_str("invalid parameter"),
-            Self::NoResources => f.write_str("out of resources"),
-            Self::WouldBlock => f.write_str("operation would block"),
-            Self::NotFound => f.write_str("not found"),
-            Self::UnexpectedState => f.write_str("unexpected state"),
-            Self::Rejected(error) => write!(f, "peer rejected the request: {error:?}"),
-            Self::Unsupported => f.write_str("unsupported operation"),
-            Self::InsufficientSecurity => f.write_str("insufficient link security"),
-            Self::Timeout => f.write_str("timed out"),
-        }
-    }
-}
-
-impl core::error::Error for Error {}

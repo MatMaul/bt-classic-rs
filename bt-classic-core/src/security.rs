@@ -13,8 +13,6 @@
 //! [`SecurityNotice`]. Secret values are redacted from `Debug` output by
 //! [`LinkKey`] and [`PinCode`].
 
-use core::fmt;
-
 use crate::collections::Deque;
 
 use crate::addr::{BdAddr, ConnHandle, IoCapabilities, LinkKey, LinkKeyType, PinCode};
@@ -105,7 +103,7 @@ pub enum SecurityAction {
 /// The manager has already queued the configured reply; notices carry the
 /// values a UI needs (a numeric comparison value or a passkey) plus the
 /// progress of the authentication and encryption procedures.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, derive_more::Debug)]
 pub enum SecurityNotice {
     /// The controller asked for a link key for `addr`.
     LinkKeyRequest {
@@ -141,6 +139,7 @@ pub enum SecurityNotice {
         /// Remote address.
         addr: BdAddr,
         /// Passkey value.
+        #[debug("{:?}", "***")]
         passkey: u32,
     },
     /// The controller asked for a legacy PIN code.
@@ -175,77 +174,6 @@ pub enum SecurityNotice {
         /// Requirements that were not satisfied.
         requirements: SecurityRequirements,
     },
-}
-
-impl fmt::Debug for SecurityNotice {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::LinkKeyRequest { addr } => f
-                .debug_struct("LinkKeyRequest")
-                .field("addr", addr)
-                .finish(),
-            Self::LinkKeyGenerated { addr, key_type } => f
-                .debug_struct("LinkKeyGenerated")
-                .field("addr", addr)
-                .field("key_type", key_type)
-                .finish(),
-            Self::IoCapabilityRequest { addr } => f
-                .debug_struct("IoCapabilityRequest")
-                .field("addr", addr)
-                .finish(),
-            Self::UserConfirmation {
-                addr,
-                numeric_value,
-            } => f
-                .debug_struct("UserConfirmation")
-                .field("addr", addr)
-                .field("numeric_value", numeric_value)
-                .finish(),
-            Self::UserPasskeyRequest { addr } => f
-                .debug_struct("UserPasskeyRequest")
-                .field("addr", addr)
-                .finish(),
-            Self::UserPasskeyNotification { addr, .. } => f
-                .debug_struct("UserPasskeyNotification")
-                .field("addr", addr)
-                .field("passkey", &"***")
-                .finish(),
-            Self::PinCodeRequest { addr } => f
-                .debug_struct("PinCodeRequest")
-                .field("addr", addr)
-                .finish(),
-            Self::AuthenticationComplete {
-                handle,
-                addr,
-                status,
-            } => f
-                .debug_struct("AuthenticationComplete")
-                .field("handle", handle)
-                .field("addr", addr)
-                .field("status", status)
-                .finish(),
-            Self::EncryptionChanged {
-                handle,
-                enabled,
-                key_size,
-            } => f
-                .debug_struct("EncryptionChanged")
-                .field("handle", handle)
-                .field("enabled", enabled)
-                .field("key_size", key_size)
-                .finish(),
-            Self::SecurityRequired {
-                handle,
-                psm,
-                requirements,
-            } => f
-                .debug_struct("SecurityRequired")
-                .field("handle", handle)
-                .field("psm", psm)
-                .field("requirements", requirements)
-                .finish(),
-        }
-    }
 }
 
 /// The local policy applied to incoming security requests.

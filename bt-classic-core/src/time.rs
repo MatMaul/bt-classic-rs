@@ -9,10 +9,9 @@
 //! with any wrapping-time scheme, the caller must not let more than half the
 //! counter range elapse between updates.
 
-use core::fmt;
-
 /// A point in time, in microseconds since an arbitrary epoch.
-#[derive(Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, derive_more::Debug)]
+#[debug("Instant({} us)", _0)]
 pub struct Instant(u64);
 
 impl Instant {
@@ -53,12 +52,6 @@ impl Instant {
     }
 }
 
-impl fmt::Debug for Instant {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Instant({} us)", self.0)
-    }
-}
-
 #[cfg(feature = "defmt")]
 impl defmt::Format for Instant {
     fn format(&self, f: defmt::Formatter<'_>) {
@@ -67,7 +60,8 @@ impl defmt::Format for Instant {
 }
 
 /// A duration in microseconds.
-#[derive(Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, derive_more::Debug)]
+#[debug("Duration({} us)", _0)]
 pub struct Duration(u64);
 
 impl Duration {
@@ -100,12 +94,6 @@ impl Duration {
     /// Returns the duration in whole milliseconds.
     pub const fn as_millis(self) -> u64 {
         self.0 / 1_000
-    }
-}
-
-impl fmt::Debug for Duration {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Duration({} us)", self.0)
     }
 }
 

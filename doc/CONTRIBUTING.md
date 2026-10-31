@@ -11,6 +11,18 @@ commands are in [Testing](TESTING.md).
   `NoResources`, or the relevant protocol error instead of panicking.
 - Use `heapless` collections and const-generic capacities. Do not introduce
   `alloc` in a library crate without an explicit feature.
+- Derive formatting and conversion traits with `derive_more` instead of writing
+  `impl` blocks: `Debug` (with `#[debug("...")]`), `Display` (with
+  `#[display("...")]`), `From` (with `#[from(skip)]` when a variant's type is
+  ambiguous or the conversion is hand-mapped), and `core::error::Error` (with
+  `#[error(ignore)]` for payloads that are not errors). Use
+  `default-features = false` and the fully qualified `derive_more::Debug` form
+  so the `std` derive is not shadowed. Keep the format string next to the type
+  and preserve redaction as an attribute, for example
+  `#[debug("{:?}", "***")]` for a passkey. A manual impl remains only for
+  computed or conditional output (such as the OBEX `Bytes` UTF-8-or-bytes
+  branch) and for conversions that map one input onto several variants (such as
+  `DiscoveryError`).
 - Use fixed-size buffers for PDUs and parser state. Document overflow behavior.
 - For new HCI commands, add:
   - a `Command` variant and opcode constant,

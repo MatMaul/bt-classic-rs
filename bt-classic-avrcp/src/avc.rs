@@ -13,8 +13,6 @@
 //! SIG company identifier, then the AVRCP PDU identifier and parameters.
 //! Passthrough and unit/subunit information use their own AV/C opcodes.
 
-use core::fmt;
-
 /// The Bluetooth SIG company identifier used by AVRCP vendor-dependent frames.
 pub const COMPANY_ID: u32 = 0x0000_1958;
 
@@ -49,28 +47,19 @@ pub const SUBUNIT_ID: u8 = 0x00;
 pub const AVC_HEADER_LEN: usize = 3;
 
 /// An error produced while coding AV/C frames.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, derive_more::Display, derive_more::Error)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum AvcError {
     /// The frame is shorter than its header requires.
+    #[display("malformed AV/C frame")]
     Malformed,
     /// A vendor-dependent frame does not carry the Bluetooth SIG company ID.
+    #[display("unsupported AV/C company identifier")]
     BadCompany,
     /// The output buffer cannot hold the encoded frame.
+    #[display("AV/C output buffer too small")]
     BufferTooSmall,
 }
-
-impl fmt::Display for AvcError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Malformed => f.write_str("malformed AV/C frame"),
-            Self::BadCompany => f.write_str("unsupported AV/C company identifier"),
-            Self::BufferTooSmall => f.write_str("AV/C output buffer too small"),
-        }
-    }
-}
-
-impl core::error::Error for AvcError {}
 
 /// The AV/C command type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

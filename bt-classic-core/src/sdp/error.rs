@@ -1,32 +1,41 @@
 //! SDP error codes and client-side error conditions.
 
-use core::fmt;
-
 /// An SDP protocol error code or a local transaction failure.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, derive_more::Display, derive_more::Error)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum SdpError {
     /// The SDP version is not supported.
+    #[display("invalid SDP version")]
     InvalidSdpVersion,
     /// The requested service record handle does not exist.
+    #[display("invalid service record handle")]
     InvalidServiceRecordHandle,
     /// The request was not syntactically valid.
+    #[display("invalid request syntax")]
     InvalidRequestSyntax,
     /// The PDU or a length field was inconsistent.
+    #[display("invalid PDU size")]
     InvalidPduSize,
     /// The continuation state is unknown or malformed.
+    #[display("invalid continuation state")]
     InvalidContinuationState,
     /// The server could not satisfy the request with its resources.
+    #[display("insufficient resources")]
     InsufficientResources,
     /// The underlying L2CAP channel was closed.
+    #[display("connection closed")]
     ConnectionClosed,
     /// The transaction timed out.
+    #[display("SDP request timed out")]
     Timeout,
     /// A malformed response was received.
+    #[display("malformed SDP response")]
     Malformed,
     /// The operation is not supported.
+    #[display("unsupported SDP operation")]
     Unsupported,
     /// A stack resource was exhausted.
+    #[display("out of resources")]
     NoResources,
 }
 
@@ -72,25 +81,5 @@ impl SdpError {
                 | Self::Unsupported
                 | Self::NoResources
         )
-    }
-}
-
-impl core::error::Error for SdpError {}
-
-impl fmt::Display for SdpError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::InvalidSdpVersion => "invalid SDP version",
-            Self::InvalidServiceRecordHandle => "invalid service record handle",
-            Self::InvalidRequestSyntax => "invalid request syntax",
-            Self::InvalidPduSize => "invalid PDU size",
-            Self::InvalidContinuationState => "invalid continuation state",
-            Self::InsufficientResources => "insufficient resources",
-            Self::ConnectionClosed => "connection closed",
-            Self::Timeout => "SDP request timed out",
-            Self::Malformed => "malformed SDP response",
-            Self::Unsupported => "unsupported SDP operation",
-            Self::NoResources => "out of resources",
-        })
     }
 }

@@ -15,8 +15,6 @@
 //! This matches the behaviour required by the RFCOMM specification and used
 //! by BlueZ, BTstack, and Zephyr.
 
-use core::fmt;
-
 use crate::error::FrameError;
 
 /// The L2CAP PSM used by RFCOMM.
@@ -51,20 +49,26 @@ pub const UIH: u8 = 0xef;
 pub const MAX_INFORMATION_LEN: usize = 0x7fff;
 
 /// A decoded RFCOMM frame type.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, derive_more::Display)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum FrameType {
     /// Set Asynchronous Balanced Mode.
+    #[display("SABM")]
     Sabm,
     /// Disconnect.
+    #[display("DISC")]
     Disc,
     /// Unnumbered Acknowledgement.
+    #[display("UA")]
     Ua,
     /// Disconnected Mode.
+    #[display("DM")]
     Dm,
     /// Unnumbered Information with Header check.
+    #[display("UIH")]
     Uih,
     /// A control value this implementation does not recognise.
+    #[display("unknown({_0:#04x})")]
     Unknown(u8),
 }
 
@@ -337,19 +341,6 @@ pub fn encode(
     out[header_len..header_len + info.len()].copy_from_slice(info);
     out[total - 1] = header_fcs(out[0], out[1], out[2], frame_type);
     Ok(total)
-}
-
-impl fmt::Display for FrameType {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Sabm => f.write_str("SABM"),
-            Self::Disc => f.write_str("DISC"),
-            Self::Ua => f.write_str("UA"),
-            Self::Dm => f.write_str("DM"),
-            Self::Uih => f.write_str("UIH"),
-            Self::Unknown(value) => write!(f, "unknown({value:#04x})"),
-        }
-    }
 }
 
 #[cfg(test)]

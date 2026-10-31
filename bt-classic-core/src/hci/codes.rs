@@ -1,7 +1,5 @@
 //! HCI constants: opcodes, event codes, status values, and event masks.
 
-use core::fmt;
-
 /// HCI Opcode Group Field values.
 pub mod ogf {
     /// Link Control commands.
@@ -145,8 +143,21 @@ pub const EVENT_MASK_DEFAULT: u64 = ((1u64 << 0x23) - 1)
 pub const EVENT_MASK_PAGE_2_DEFAULT: u64 = 1u64 << 0x19;
 
 /// An HCI status or error code.
-#[derive(Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    Hash,
+    PartialOrd,
+    Ord,
+    derive_more::Debug,
+    derive_more::Display,
+)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[debug("Status(0x{:02x}: {})", _0, self.name())]
+#[display("{}", self.name())]
 pub struct Status(u8);
 
 impl Status {
@@ -265,18 +276,6 @@ impl Status {
             0xfe => "host command timeout",
             _ => "unknown status",
         }
-    }
-}
-
-impl fmt::Debug for Status {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Status(0x{:02x}: {})", self.0, self.name())
-    }
-}
-
-impl fmt::Display for Status {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.name())
     }
 }
 

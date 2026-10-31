@@ -31,21 +31,14 @@ const PEER: BdAddr = BdAddr::new([0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff]);
 const ACL_HANDLE: u16 = 0x0001;
 
 /// Fake-transport errors.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, derive_more::Display)]
 enum FakeError {
     /// An HCI packet could not be parsed.
+    #[display("HCI parse error")]
     Hci,
     /// A synthetic I/O failure.
+    #[display("I/O error {_0}")]
     Io(u8),
-}
-
-impl core::fmt::Display for FakeError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            Self::Hci => f.write_str("HCI parse error"),
-            Self::Io(value) => write!(f, "I/O error {value}"),
-        }
-    }
 }
 
 impl core::error::Error for FakeError {}

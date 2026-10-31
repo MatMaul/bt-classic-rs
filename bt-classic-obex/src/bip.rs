@@ -85,8 +85,9 @@ const IMAGE_TYPE_BYTES: &[u8] = IMAGE_TYPE.as_bytes();
 const LINKED_THUMBNAIL_TYPE_BYTES: &[u8] = LINKED_THUMBNAIL_TYPE.as_bytes();
 
 /// A seven-character BIP image handle.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, derive_more::Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[debug("ImageHandle({:?})", self.as_str())]
 pub struct ImageHandle {
     bytes: [u8; 7],
     len: u8,
@@ -125,12 +126,6 @@ impl ImageHandle {
     /// Returns the handle as a string.
     pub fn as_str(&self) -> &str {
         core::str::from_utf8(self.as_bytes()).unwrap_or("")
-    }
-}
-
-impl core::fmt::Debug for ImageHandle {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_tuple("ImageHandle").field(&self.as_str()).finish()
     }
 }
 

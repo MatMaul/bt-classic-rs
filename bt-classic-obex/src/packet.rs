@@ -5,8 +5,6 @@
 //! operation-specific parameters (`CONNECT` and `SETPATH`) place them before
 //! the header list.
 
-use core::fmt;
-
 use crate::error::Error;
 use crate::header::HeaderIter;
 
@@ -211,8 +209,9 @@ impl RequestOpcode {
 }
 
 /// A decoded response code.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, derive_more::Display)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[display("0x{:02x} ({:?})", self.as_raw(), self)]
 pub enum ResponseCode {
     /// `Continue`.
     Continue,
@@ -378,12 +377,6 @@ impl ResponseCode {
     /// Returns whether the response requests another body chunk.
     pub const fn is_continue(self) -> bool {
         matches!(self, Self::Continue)
-    }
-}
-
-impl fmt::Display for ResponseCode {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "0x{:02x} ({self:?})", self.as_raw())
     }
 }
 

@@ -9,8 +9,6 @@
 //! module never stores link keys and redacts secret values from `Debug` and
 //! `defmt` output.
 
-use core::fmt;
-
 /// Security properties of an established ACL link.
 ///
 /// All fields are updated from HCI authentication, encryption, and pairing
@@ -124,7 +122,8 @@ impl SecurityRequirements {
 /// Out-of-band pairing data supplied by the application.
 ///
 /// The C and R values are secret material and are redacted from logging.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, derive_more::Debug)]
+#[debug("OobData(***)")]
 pub struct OobData {
     c: [u8; 16],
     r: [u8; 16],
@@ -144,12 +143,6 @@ impl OobData {
     /// Returns the R value.
     pub const fn r(&self) -> &[u8; 16] {
         &self.r
-    }
-}
-
-impl fmt::Debug for OobData {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("OobData(***)")
     }
 }
 

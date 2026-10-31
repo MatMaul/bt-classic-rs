@@ -26,7 +26,6 @@ mod alloc_backend {
     use alloc::collections::vec_deque;
     use alloc::string::String as AllocString;
     use alloc::vec::{self, Vec as AllocVec};
-    use core::fmt;
     use core::ops::{Deref, DerefMut};
 
     /// The collection could not grow: either `N` was reached or the allocator
@@ -43,7 +42,9 @@ mod alloc_backend {
     ///
     /// Under `alloc` the elements live on the heap; the bound is enforced by
     /// this wrapper on every operation that can grow the vector.
-    #[derive(Clone)]
+    #[derive(Clone, derive_more::Debug)]
+    #[debug(bound(T: core::fmt::Debug))]
+    #[debug("{:?}", self.as_slice())]
     pub struct Vec<T, const N: usize> {
         inner: AllocVec<T>,
     }
@@ -244,12 +245,6 @@ mod alloc_backend {
         }
     }
 
-    impl<T: fmt::Debug, const N: usize> fmt::Debug for Vec<T, N> {
-        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            fmt::Debug::fmt(self.as_slice(), f)
-        }
-    }
-
     impl<T, const N: usize> Deref for Vec<T, N> {
         type Target = [T];
 
@@ -378,7 +373,9 @@ mod alloc_backend {
     // ---- Deque ----
 
     /// A double-ended queue bounded by `N` elements.
-    #[derive(Clone)]
+    #[derive(Clone, derive_more::Debug)]
+    #[debug(bound(T: core::fmt::Debug))]
+    #[debug("{:?}", self.inner)]
     pub struct Deque<T, const N: usize> {
         inner: VecDeque<T>,
     }
@@ -540,12 +537,6 @@ mod alloc_backend {
         }
     }
 
-    impl<T: fmt::Debug, const N: usize> fmt::Debug for Deque<T, N> {
-        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            fmt::Debug::fmt(&self.inner, f)
-        }
-    }
-
     impl<T: PartialEq, const N: usize, const M: usize> PartialEq<Deque<T, M>> for Deque<T, N> {
         fn eq(&self, other: &Deque<T, M>) -> bool {
             self.len() == other.len() && self.iter().eq(other.iter())
@@ -584,7 +575,9 @@ mod alloc_backend {
     // ---- String ----
 
     /// A UTF-8 string bounded by `N` bytes.
-    #[derive(Clone, Default)]
+    #[derive(Clone, Default, derive_more::Debug, derive_more::Display)]
+    #[debug("{:?}", self.as_str())]
+    #[display("{}", self.as_str())]
     pub struct String<const N: usize> {
         inner: AllocString,
     }
@@ -677,18 +670,6 @@ mod alloc_backend {
             let mut string = Self::new();
             string.push_str(value)?;
             Ok(string)
-        }
-    }
-
-    impl<const N: usize> fmt::Debug for String<N> {
-        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            fmt::Debug::fmt(self.as_str(), f)
-        }
-    }
-
-    impl<const N: usize> fmt::Display for String<N> {
-        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            fmt::Display::fmt(self.as_str(), f)
         }
     }
 

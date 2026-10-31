@@ -1,53 +1,48 @@
 //! Errors produced by the HSP and HFP profiles.
 
-use core::fmt;
-
 use bt_classic_core::Status;
 
 /// An error produced by a profile operation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, derive_more::Display, derive_more::From, derive_more::Error,
+)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Error {
     /// The core rejected the request or reported a protocol error.
+    #[display("core error: {_0}")]
     Core(bt_classic_core::Error),
     /// The RFCOMM session rejected the request.
+    #[display("rfcomm error: {_0}")]
     Rfcomm(bt_classic_rfcomm::Error),
     /// An SDP transaction failed.
+    #[display("sdp error: {_0}")]
     Sdp(bt_classic_core::SdpError),
     /// A controller operation failed with `status`.
+    #[from(skip)]
+    #[display("controller status: {_0}")]
+    #[error(ignore)]
     Status(Status),
     /// A parameter is outside its protocol-defined range.
+    #[display("invalid parameter")]
     InvalidParameter,
     /// A bounded queue, table, or buffer is full.
+    #[display("out of resources")]
     NoResources,
     /// The operation cannot proceed until queued output is delivered.
+    #[display("operation would block")]
     WouldBlock,
     /// The requested channel or DLC does not exist.
+    #[display("not found")]
     NotFound,
     /// The requested operation does not apply in the current state.
+    #[display("unexpected state")]
     UnexpectedState,
     /// The peer violated the HSP protocol.
+    #[display("profile protocol error")]
     Protocol,
     /// A procedure timed out.
+    #[display("timed out")]
     Timeout,
-}
-
-impl From<bt_classic_core::Error> for Error {
-    fn from(error: bt_classic_core::Error) -> Self {
-        Self::Core(error)
-    }
-}
-
-impl From<bt_classic_rfcomm::Error> for Error {
-    fn from(error: bt_classic_rfcomm::Error) -> Self {
-        Self::Rfcomm(error)
-    }
-}
-
-impl From<bt_classic_core::SdpError> for Error {
-    fn from(error: bt_classic_core::SdpError) -> Self {
-        Self::Sdp(error)
-    }
 }
 
 impl From<bt_classic_core::sdp::DiscoveryError> for Error {
@@ -63,23 +58,3 @@ impl From<bt_classic_core::sdp::DiscoveryError> for Error {
         }
     }
 }
-
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Core(error) => write!(f, "core error: {error}"),
-            Self::Rfcomm(error) => write!(f, "rfcomm error: {error}"),
-            Self::Sdp(error) => write!(f, "sdp error: {error}"),
-            Self::Status(status) => write!(f, "controller status: {status}"),
-            Self::InvalidParameter => f.write_str("invalid parameter"),
-            Self::NoResources => f.write_str("out of resources"),
-            Self::WouldBlock => f.write_str("operation would block"),
-            Self::NotFound => f.write_str("not found"),
-            Self::UnexpectedState => f.write_str("unexpected state"),
-            Self::Protocol => f.write_str("profile protocol error"),
-            Self::Timeout => f.write_str("timed out"),
-        }
-    }
-}
-
-impl core::error::Error for Error {}

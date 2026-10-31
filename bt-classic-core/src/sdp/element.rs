@@ -4,8 +4,6 @@
 //! [`Element`], which borrows the original packet. All multi-byte values are
 //! big-endian, as required by SDP.
 
-use core::fmt;
-
 use crate::error::Error;
 
 use super::Uuid;
@@ -277,7 +275,8 @@ fn encode_sequence(
 }
 
 /// A decoded data element borrowing the packet.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, derive_more::Debug)]
+#[debug("Element {{ type: {:?}, data: {:?} }}", self.element_type, self.data)]
 pub struct Element<'a> {
     element_type: ElementType,
     data: &'a [u8],
@@ -589,15 +588,6 @@ fn read_int(data: &[u8]) -> i64 {
     } else {
         let shift = 64 - bits;
         ((value << shift) as i64) >> shift
-    }
-}
-
-impl fmt::Debug for Element<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Element")
-            .field("type", &self.element_type)
-            .field("data", &self.data)
-            .finish()
     }
 }
 

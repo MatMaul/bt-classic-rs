@@ -1,8 +1,6 @@
 //! Basic protocol value types: addresses, handles, class of device, and
 //! security-related fixed-size values.
 
-use core::fmt;
-
 use crate::error::Error;
 
 /// A Bluetooth device address (BD_ADDR).
@@ -10,8 +8,18 @@ use crate::error::Error;
 /// The six octets are stored in HCI wire order, that is, least-significant
 /// octet first. [`fmt::Display`] prints them in conventional
 /// `AA:BB:CC:DD:EE:FF` order.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, derive_more::Display, derive_more::Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[display(
+    "{:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}",
+    _0[5],
+    _0[4],
+    _0[3],
+    _0[2],
+    _0[1],
+    _0[0]
+)]
+#[debug("BdAddr({})", self)]
 pub struct BdAddr([u8; 6]);
 
 impl BdAddr {
@@ -34,27 +42,10 @@ impl BdAddr {
     }
 }
 
-impl fmt::Display for BdAddr {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (index, octet) in self.0.iter().rev().enumerate() {
-            if index != 0 {
-                f.write_str(":")?;
-            }
-            write!(f, "{octet:02X}")?;
-        }
-        Ok(())
-    }
-}
-
-impl fmt::Debug for BdAddr {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "BdAddr({self})")
-    }
-}
-
 /// A 12-bit HCI connection handle.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, derive_more::Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[debug("ConnHandle(0x{:03x})", _0)]
 pub struct ConnHandle(u16);
 
 impl ConnHandle {
@@ -77,15 +68,10 @@ impl ConnHandle {
     }
 }
 
-impl fmt::Debug for ConnHandle {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "ConnHandle(0x{:03x})", self.0)
-    }
-}
-
 /// A 24-bit Bluetooth Class of Device value.
-#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash, derive_more::Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[debug("ClassOfDevice(0x{:06x})", _0)]
 pub struct ClassOfDevice(u32);
 
 impl ClassOfDevice {
@@ -112,12 +98,6 @@ impl ClassOfDevice {
     pub const fn to_hci_bytes(self) -> [u8; 3] {
         let bytes = self.0.to_le_bytes();
         [bytes[0], bytes[1], bytes[2]]
-    }
-}
-
-impl fmt::Debug for ClassOfDevice {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "ClassOfDevice(0x{:06x})", self.0)
     }
 }
 
@@ -155,7 +135,8 @@ impl Role {
 /// The key is secret material. Its `Debug` and `defmt` representations are
 /// always redacted; use [`LinkKey::as_bytes`] when the application needs the
 /// actual value.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, derive_more::Debug)]
+#[debug("LinkKey(***)")]
 pub struct LinkKey([u8; 16]);
 
 impl LinkKey {
@@ -170,12 +151,6 @@ impl LinkKey {
     }
 }
 
-impl fmt::Debug for LinkKey {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("LinkKey(***)")
-    }
-}
-
 #[cfg(feature = "defmt")]
 impl defmt::Format for LinkKey {
     fn format(&self, f: defmt::Formatter<'_>) {
@@ -187,7 +162,8 @@ impl defmt::Format for LinkKey {
 ///
 /// The PIN is secret material. Its `Debug` and `defmt` representations are
 /// always redacted.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, derive_more::Debug)]
+#[debug("PinCode(***)")]
 pub struct PinCode {
     bytes: [u8; 16],
     len: u8,
@@ -230,12 +206,6 @@ impl PinCode {
     /// Returns whether the PIN is empty.
     pub const fn is_empty(&self) -> bool {
         self.len == 0
-    }
-}
-
-impl fmt::Debug for PinCode {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("PinCode(***)")
     }
 }
 

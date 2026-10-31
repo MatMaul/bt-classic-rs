@@ -23,8 +23,6 @@
 //! layer is responsible for splitting the PDU into ACL fragments and
 //! reassembling it on ingress.
 
-use core::fmt;
-
 /// The fixed L2CAP basic header length.
 pub(crate) const HEADER_LEN: usize = 4;
 
@@ -44,40 +42,33 @@ pub(crate) const SEQ_MODULUS: u8 = 64;
 pub(crate) const MAX_SEQ: u8 = SEQ_MODULUS - 1;
 
 /// An ERTM codec error.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, derive_more::Display)]
 pub(crate) enum ErtmError {
     /// The packet is shorter than the header, control field, or FCS requires.
+    #[display("truncated ERTM frame")]
     Truncated,
     /// The L2CAP Length field does not match the supplied packet size.
+    #[display("ERTM frame length mismatch")]
     LengthMismatch,
     /// A length or information field exceeds the negotiated maximum.
+    #[display("ERTM frame exceeds the negotiated size")]
     Oversized,
     /// The packet's FCS does not match the computed value.
+    #[display("ERTM frame FCS mismatch")]
     BadFcs,
     /// A supervisory frame carries an information payload.
+    #[display("invalid ERTM frame control")]
     InvalidControl,
     /// A field is outside its permitted range.
+    #[display("invalid ERTM parameter")]
     InvalidParameter,
     /// The SAR field is inconsistent with the information length or the
     /// current reassembly state.
+    #[display("invalid ERTM SAR sequence")]
     InvalidSar,
     /// The output buffer cannot hold the encoded frame.
+    #[display("output buffer too small")]
     BufferTooSmall,
-}
-
-impl fmt::Display for ErtmError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Truncated => "truncated ERTM frame",
-            Self::LengthMismatch => "ERTM frame length mismatch",
-            Self::Oversized => "ERTM frame exceeds the negotiated size",
-            Self::BadFcs => "ERTM frame FCS mismatch",
-            Self::InvalidControl => "invalid ERTM frame control",
-            Self::InvalidParameter => "invalid ERTM parameter",
-            Self::InvalidSar => "invalid ERTM SAR sequence",
-            Self::BufferTooSmall => "output buffer too small",
-        })
-    }
 }
 
 /// The Segmentation and Reassembly value of an I-frame.

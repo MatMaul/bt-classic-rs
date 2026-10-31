@@ -9,7 +9,6 @@
 //! Inquiry Response`. It owns a fixed 240-octet buffer and rejects records that
 //! do not fit or that would exceed the one-octet record length.
 
-use core::fmt;
 use core::iter::FusedIterator;
 
 use crate::addr::ClassOfDevice;
@@ -52,7 +51,12 @@ pub const EIR_MANUFACTURER_DATA: u8 = 0xff;
 /// allows at most 240 octets of records.
 ///
 /// [`StackConfig`]: crate::StackConfig
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, derive_more::Debug)]
+#[debug(
+    "EirAdvertisement {{ fec_required: {}, data: {:?} }}",
+    self.fec_required,
+    self.as_bytes()
+)]
 pub struct EirAdvertisement {
     data: [u8; MAX_EIR_LEN],
     len: u8,
@@ -231,15 +235,6 @@ impl EirAdvertisement {
 impl Default for EirAdvertisement {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-impl fmt::Debug for EirAdvertisement {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("EirAdvertisement")
-            .field("fec_required", &self.fec_required)
-            .field("data", &self.as_bytes())
-            .finish()
     }
 }
 

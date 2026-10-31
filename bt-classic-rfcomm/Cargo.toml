@@ -14,6 +14,7 @@ documentation = "https://docs.rs/bt-classic-rfcomm"
 [dependencies]
 bt-classic-core = { version = "0.0.1", path = "../bt-classic-core" }
 defmt = { version = "1", optional = true }
+derive_more = { version = "2", default-features = false, features = ["display", "from", "error"] }
 
 [dev-dependencies]
 bt-classic-test-vectors = { path = "../testing/bt-classic-test-vectors" }

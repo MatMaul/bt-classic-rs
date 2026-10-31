@@ -5,8 +5,6 @@
 //! (CVSD in the controller, mSBC in the host) and PCM pacing belong to the
 //! profile crates.
 
-use core::fmt;
-
 use crate::collections::{Deque, Vec};
 
 use crate::addr::{BdAddr, ConnHandle};
@@ -54,8 +52,9 @@ impl ScoLinkType {
 /// coding. [`Self::CVSD`] is the controller default for narrowband speech and
 /// [`Self::TRANSPARENT`] is the value commonly used for host-side codecs such
 /// as mSBC.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, derive_more::Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[debug("VoiceSetting(0x{:04x})", _0)]
 pub struct VoiceSetting(u16);
 
 impl VoiceSetting {
@@ -85,12 +84,6 @@ impl VoiceSetting {
     /// Returns the raw 16-bit value.
     pub const fn raw(self) -> u16 {
         self.0
-    }
-}
-
-impl fmt::Debug for VoiceSetting {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "VoiceSetting(0x{:04x})", self.0)
     }
 }
 
@@ -153,8 +146,9 @@ impl CodingFormat {
 ///
 /// Only [`Self::HCI`] is meaningful for a host-side codec. The newtype keeps
 /// controller- or vendor-specific paths representable.
-#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash, derive_more::Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[debug("DataPath(0x{:02x})", _0)]
 pub struct DataPath(u8);
 
 impl DataPath {
@@ -169,12 +163,6 @@ impl DataPath {
     /// Returns the raw value.
     pub const fn raw(self) -> u8 {
         self.0
-    }
-}
-
-impl fmt::Debug for DataPath {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "DataPath(0x{:02x})", self.0)
     }
 }
 

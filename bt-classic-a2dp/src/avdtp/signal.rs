@@ -19,8 +19,6 @@
 //! codec never interprets the data bytes, so media-codec knowledge stays in the
 //! profile layer.
 
-use core::fmt;
-
 /// The L2CAP PSM reserved for AVDTP signaling and media transport.
 pub const AVDTP_PSM: u16 = 0x0019;
 
@@ -108,7 +106,7 @@ impl MessageType {
 }
 
 /// AVDTP signal identifiers.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, derive_more::Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum SignalId {
     /// Discover stream endpoints.
@@ -138,6 +136,7 @@ pub enum SignalId {
     /// Report the sink latency.
     DelayReporting,
     /// An identifier this revision does not define.
+    #[debug("Unknown(0x{:02x})", _0)]
     Unknown(u8),
 }
 
@@ -185,27 +184,6 @@ impl SignalId {
     /// Returns whether the identifier is defined by AVDTP 1.3.
     pub const fn is_known(self) -> bool {
         !matches!(self, Self::Unknown(_))
-    }
-}
-
-impl fmt::Debug for SignalId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Discover => f.write_str("Discover"),
-            Self::GetCapabilities => f.write_str("GetCapabilities"),
-            Self::SetConfiguration => f.write_str("SetConfiguration"),
-            Self::GetConfiguration => f.write_str("GetConfiguration"),
-            Self::Reconfigure => f.write_str("Reconfigure"),
-            Self::Open => f.write_str("Open"),
-            Self::Start => f.write_str("Start"),
-            Self::Close => f.write_str("Close"),
-            Self::Suspend => f.write_str("Suspend"),
-            Self::Abort => f.write_str("Abort"),
-            Self::SecurityControl => f.write_str("SecurityControl"),
-            Self::GetAllCapabilities => f.write_str("GetAllCapabilities"),
-            Self::DelayReporting => f.write_str("DelayReporting"),
-            Self::Unknown(raw) => write!(f, "Unknown(0x{raw:02x})"),
-        }
     }
 }
 

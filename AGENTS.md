@@ -102,6 +102,12 @@ Test-only crates: `bt-classic-tests`,
   suite or test with `--test-threads=1` to rule out CPU contention.
 - Keep profile SDP records in the profile crate and use disjoint record-handle
   ranges per profile.
+- Derive `Debug`, `Display`, `From`, and `core::error::Error` with
+  `derive_more` (`default-features = false`) instead of writing `impl` blocks.
+  Keep redaction as a field or variant attribute (`#[debug("...")]`,
+  `#[error(ignore)]`), not as a hand-written impl. Write a manual impl only for
+  computed or conditional output, or for conversions that map one input onto
+  several variants.
 - Keep the core and profiles free of transport, executor, and application
   policy.
 - When a known pitfall is discovered, add it to the topical document where a

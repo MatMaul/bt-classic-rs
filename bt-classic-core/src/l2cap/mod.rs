@@ -330,7 +330,8 @@ impl Default for L2capChannelParams {
 ///
 /// Only dynamically allocated connection-oriented channels are exposed to the
 /// application; the signaling channel is handled internally.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, derive_more::Debug)]
+#[debug("ChannelId(0x{:04x})", _0)]
 pub struct ChannelId(u16);
 
 impl ChannelId {
@@ -353,12 +354,6 @@ impl ChannelId {
     /// Returns the raw 16-bit channel identifier.
     pub const fn raw(self) -> u16 {
         self.0
-    }
-}
-
-impl core::fmt::Debug for ChannelId {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "ChannelId(0x{:04x})", self.0)
     }
 }
 

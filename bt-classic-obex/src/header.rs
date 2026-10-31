@@ -74,9 +74,11 @@ pub const FORMAT_U8: u8 = 0x80;
 pub const FORMAT_U32: u8 = 0xC0;
 
 /// A borrowed OBEX header.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, derive_more::Debug)]
 pub struct Header<'a> {
+    #[debug("{:#04x}", self.id)]
     id: u8,
+    #[debug("{:#04x}", self.format)]
     format: u8,
     value: &'a [u8],
 }
@@ -207,16 +209,6 @@ impl<'a> Header<'a> {
             }
             _ => Err(Error::Malformed),
         }
-    }
-}
-
-impl fmt::Debug for Header<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Header")
-            .field("id", &format_args!("{:#04x}", self.id))
-            .field("format", &format_args!("{:#04x}", self.format))
-            .field("value", &self.value)
-            .finish()
     }
 }
 

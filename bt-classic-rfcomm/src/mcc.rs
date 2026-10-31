@@ -5,8 +5,6 @@
 //! command-specific value. The helpers in this module code and decode those
 //! values; [`crate::session`] owns the state machine that consumes them.
 
-use core::fmt;
-
 use crate::error::FrameError;
 use crate::frame;
 
@@ -64,26 +62,35 @@ pub const RPN_XOFF: u8 = 0x13;
 pub const RPN_PARAMETER_MASK: u16 = 0x3f7f;
 
 /// An MCC command type.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, derive_more::Display)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum MccType {
     /// Parameter Negotiation.
+    #[display("PN")]
     Pn,
     /// Remote Port Negotiation.
+    #[display("RPN")]
     Rpn,
     /// Remote Line Status.
+    #[display("RLS")]
     Rls,
     /// Modem Status Command.
+    #[display("MSC")]
     Msc,
     /// Flow Control On.
+    #[display("FCON")]
     Fcon,
     /// Flow Control Off.
+    #[display("FCOFF")]
     Fcoff,
     /// Test.
+    #[display("TEST")]
     Test,
     /// Non-Supported Command.
+    #[display("NSC")]
     Nsc,
     /// An unknown command type.
+    #[display("unknown({_0:#04x})")]
     Unknown(u8),
 }
 
@@ -115,22 +122,6 @@ impl MccType {
             Self::Test => TEST,
             Self::Nsc => NSC,
             Self::Unknown(other) => other,
-        }
-    }
-}
-
-impl fmt::Display for MccType {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Pn => f.write_str("PN"),
-            Self::Rpn => f.write_str("RPN"),
-            Self::Rls => f.write_str("RLS"),
-            Self::Msc => f.write_str("MSC"),
-            Self::Fcon => f.write_str("FCON"),
-            Self::Fcoff => f.write_str("FCOFF"),
-            Self::Test => f.write_str("TEST"),
-            Self::Nsc => f.write_str("NSC"),
-            Self::Unknown(value) => write!(f, "unknown({value:#04x})"),
         }
     }
 }
