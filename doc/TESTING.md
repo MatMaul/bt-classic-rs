@@ -103,13 +103,23 @@ cancel superseded pull-request runs. Most jobs pass `--locked`, so a stale
 - **Interop** (Bumble, BTstack, and Zephyr)
   - Installs the pinned Bumble environment with
     `testing/bt-classic-interop-tests/scripts/install-interop-bumble.sh`.
-  - BTstack caches the pinned source checkout, runs
-    `build-interop-btstack.sh`, and then the `interop_btstack` suite.
-  - Zephyr installs the host build dependencies, caches the west workspace and
-    build directory, runs `build-interop-zephyr.sh`, and then the
-    `interop_zephyr` suite. The workspace is shallow and contains only the
-    projects the `native_sim` peer builds (`libsbc`, `mbedtls`, and
-    `tf-psa-crypto`), so the Zephyr cache stays small.
+  - BTstack caches the compiled peer binary keyed on `runner.os`,
+    `runner.arch`, and the hash of `build-interop-btstack.sh`,
+    `btstack_peer.c`, and `btstack_config.h`. The script holds the pinned
+    commit and the compile flags, so hashing it covers the version. On a hit
+    the source checkout and build are skipped; on a miss CI lets
+    `build-interop-btstack.sh` clone the pinned source and build it, then runs
+    the `interop_btstack` suite. The source checkout is not cached separately
+    because the binary cache covers the normal path.
+  - Zephyr caches the compiled `zephyr.exe` the same way, keyed on the hash of
+    `build-interop-zephyr.sh` and the `interop/zephyr/**` shim, so a hit skips
+    the host build dependencies, the west workspace, and the build. On a miss
+    CI installs the host build dependencies, lets `build-interop-zephyr.sh`
+    create the pinned shallow workspace, and then runs the `interop_zephyr`
+    suite. The west workspace and build tree are not cached separately: the
+    binary cache covers the normal path, and the workspace is only checked out
+    when the binary key changes. It is shallow and contains only the projects
+    the `native_sim` peer builds (`libsbc`, `mbedtls`, and `tf-psa-crypto`).
   - CI runs each suite against a real peer process with
     `--ignored --test-threads=1`:
     `cargo test -p bt-classic-interop-tests --test <peer> -- --ignored --test-threads=1`.

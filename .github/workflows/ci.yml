@@ -210,16 +210,21 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
-      - name: Cache BTstack source
+      # Reuse the compiled peer when the pinned BTstack commit, the shim, and
+      # the build script are unchanged. The script holds both the commit pin
+      # and the compile flags, so hashing it covers the version too.
+      - name: Cache BTstack peer binary
+        id: btstack-peer
         uses: actions/cache@v4
         with:
-          path: testing/bt-classic-interop-tests/interop/.btstack-src
-          key: btstack-src-${{ hashFiles('testing/bt-classic-interop-tests/scripts/build-interop-btstack.sh') }}
+          path: testing/bt-classic-interop-tests/interop/.btstack-build/btstack_peer
+          key: btstack-peer-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('testing/bt-classic-interop-tests/scripts/build-interop-btstack.sh', 'testing/bt-classic-interop-tests/interop/btstack_peer.c', 'testing/bt-classic-interop-tests/interop/btstack_config.h') }}
       - name: Install Bumble
         env:
           PYTHON: python3
         run: testing/bt-classic-interop-tests/scripts/install-interop-bumble.sh
       - name: Build BTstack peer
+        if: steps.btstack-peer.outputs.cache-hit != 'true'
         run: testing/bt-classic-interop-tests/scripts/build-interop-btstack.sh
       - name: Run BTstack interop suite
         env:
@@ -240,25 +245,29 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
+      # Reuse the compiled peer when the pinned Zephyr revision and the shim
+      # are unchanged. The script holds the revision pins and the build
+      # options, so hashing it covers the version too.
+      - name: Cache Zephyr peer binary
+        id: zephyr-peer
+        uses: actions/cache@v4
+        with:
+          path: testing/bt-classic-interop-tests/interop/.zephyr-build/zephyr/zephyr.exe
+          key: zephyr-peer-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('testing/bt-classic-interop-tests/scripts/build-interop-zephyr.sh', 'testing/bt-classic-interop-tests/interop/zephyr/**') }}
       - name: Install Zephyr build dependencies
+        if: steps.zephyr-peer.outputs.cache-hit != 'true'
         env:
           DEBIAN_FRONTEND: noninteractive
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             cmake ninja-build device-tree-compiler gperf python3-dev python3-venv
-      - name: Cache Zephyr workspace and build
-        uses: actions/cache@v4
-        with:
-          path: |
-            testing/bt-classic-interop-tests/interop/.zephyr-src
-            testing/bt-classic-interop-tests/interop/.zephyr-build
-          key: zephyr-v1-${{ hashFiles('testing/bt-classic-interop-tests/scripts/build-interop-zephyr.sh', 'testing/bt-classic-interop-tests/interop/zephyr/**') }}
       - name: Install Bumble (virtual controllers)
         env:
           PYTHON: python3
         run: testing/bt-classic-interop-tests/scripts/install-interop-bumble.sh
       - name: Build Zephyr peer
+        if: steps.zephyr-peer.outputs.cache-hit != 'true'
         run: testing/bt-classic-interop-tests/scripts/build-interop-zephyr.sh
       - name: Run Zephyr interop suite
         env:
