@@ -99,7 +99,7 @@ impl<'a> Header<'a> {
                 }
                 let raw = &data[3..length];
                 if format == FORMAT_UNICODE {
-                    if raw.len() % 2 != 0 {
+                    if !raw.len().is_multiple_of(2) {
                         return Err(Error::Malformed);
                     }
                     let value = if raw.len() >= 2 && raw[raw.len() - 2..] == [0, 0] {
@@ -430,7 +430,7 @@ impl<'a> PacketWriter<'a> {
     /// `value` must contain complete big-endian UTF-16 code units and must not
     /// include the trailing NUL.
     pub fn add_unicode_utf16(&mut self, id: u8, value: &[u8]) -> Result<(), Error> {
-        if id & FORMAT_MASK != FORMAT_UNICODE || value.len() % 2 != 0 {
+        if id & FORMAT_MASK != FORMAT_UNICODE || !value.len().is_multiple_of(2) {
             return Err(Error::InvalidParameter);
         }
         let terminator = if value.is_empty() { 0 } else { 2 };

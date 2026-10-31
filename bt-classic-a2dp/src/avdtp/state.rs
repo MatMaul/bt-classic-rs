@@ -2223,7 +2223,7 @@ impl Session {
     }
 
     fn handle_discover_response(&mut self, bytes: &[u8]) -> Result<(), Error> {
-        if bytes.len() % signal::SEP_INFO_LEN != 0 {
+        if !bytes.len().is_multiple_of(signal::SEP_INFO_LEN) {
             return self.protocol_failure(ProtocolError::BadLength);
         }
         self.remote_seps.clear();

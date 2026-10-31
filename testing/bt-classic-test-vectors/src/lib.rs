@@ -4059,7 +4059,7 @@ fn msbc_h2_sequence(second: u8) -> Option<u8> {
 }
 
 fn validate_msbc_encode(ctx: Ctx, pcm: &[i16], frames: &[u8]) -> Result<(), LoadError> {
-    if frames.is_empty() || frames.len() % MSBC_FRAME_LEN != 0 {
+    if frames.is_empty() || !frames.len().is_multiple_of(MSBC_FRAME_LEN) {
         return Err(ctx.err("`frames` must contain one or more complete mSBC frames"));
     }
     let count = frames.len() / MSBC_FRAME_LEN;
@@ -4085,7 +4085,7 @@ fn validate_msbc_packets(
     sequences: &[u8],
     lost: &[u8],
 ) -> Result<(), LoadError> {
-    if bytes.is_empty() || bytes.len() % MSBC_PACKET_LEN != 0 {
+    if bytes.is_empty() || !bytes.len().is_multiple_of(MSBC_PACKET_LEN) {
         return Err(ctx.err("`bytes` must contain one or more complete 60-octet H2 packets"));
     }
     let count = bytes.len() / MSBC_PACKET_LEN;
@@ -5609,7 +5609,7 @@ fn parse_sdp_uuid(ctx: Ctx, value: &Json) -> Result<SdpUuid, LoadError> {
     if cleaned.starts_with("0x") || cleaned.starts_with("0X") {
         cleaned.drain(..2);
     }
-    if cleaned.is_empty() || cleaned.len() % 2 != 0 {
+    if cleaned.is_empty() || !cleaned.len().is_multiple_of(2) {
         return Err(ctx.err("UUID must be an even number of hex digits"));
     }
     let bytes = decode_hex(&cleaned).map_err(|error| ctx.err(format!("UUID: {error}")))?;
@@ -6023,7 +6023,7 @@ pub(crate) fn decode_hex(input: &str) -> Result<Vec<u8>, String> {
     if cleaned.starts_with("0x") || cleaned.starts_with("0X") {
         cleaned.drain(..2);
     }
-    if cleaned.len() % 2 != 0 {
+    if !cleaned.len().is_multiple_of(2) {
         return Err("hex string has an odd number of digits".into());
     }
 

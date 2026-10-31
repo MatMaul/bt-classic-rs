@@ -970,7 +970,7 @@ fn count_and_ids(params: &[u8]) -> Result<AttributeIds<'_>, PduError> {
 }
 
 fn encode_count_ids(ids: &[u8], out: &mut [u8]) -> Result<usize, PduError> {
-    if ids.len() % 4 != 0 || ids.len() / 4 > usize::from(u8::MAX) {
+    if !ids.len().is_multiple_of(4) || ids.len() / 4 > usize::from(u8::MAX) {
         return Err(PduError::InvalidParameter);
     }
     let needed = 1 + ids.len();

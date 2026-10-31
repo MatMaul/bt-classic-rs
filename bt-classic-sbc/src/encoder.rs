@@ -308,7 +308,7 @@ impl Encoder {
         // mSBC alone uses a block count that is not a multiple of four. Its
         // analysis parity carries across the frame boundary, mirroring the
         // reference encoder's one-block-at-a-time path.
-        let per_block = blocks % 4 != 0;
+        let per_block = !blocks.is_multiple_of(4);
         match self.config.subbands {
             Subbands::Four => {
                 for ch in 0..channels {
@@ -343,7 +343,7 @@ impl Encoder {
                 }
             }
         }
-        if per_block && blocks % 2 != 0 {
+        if per_block && !blocks.is_multiple_of(2) {
             self.analysis_odd = !self.analysis_odd;
         }
     }

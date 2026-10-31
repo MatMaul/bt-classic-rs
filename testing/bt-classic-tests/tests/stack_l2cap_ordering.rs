@@ -251,7 +251,7 @@ fn randomized_initial_negotiation_converges() {
     for (case, (a_params, b_policy)) in cases.into_iter().enumerate() {
         for seed in 0..64u64 {
             let seed = (case as u64) << 32 | seed;
-            let acl_mtu = if seed % 3 == 0 { 32 } else { 1024 };
+            let acl_mtu = if seed.is_multiple_of(3) { 32 } else { 1024 };
             let (mut pair, cid_a, cid_b) = negotiate(seed, acl_mtu, a_params, b_policy);
 
             let mut rng = Rng::new(seed);
@@ -321,7 +321,7 @@ fn simultaneous_connect_requests_keep_their_channels_separate() {
     for (case, (a_params, a_policy, b_params, b_policy)) in cases.into_iter().enumerate() {
         for inner in 0..32u64 {
             let seed = (case as u64) << 32 | inner;
-            let mut pair = Pair::new(if seed % 2 == 0 { 64 } else { 1024 });
+            let mut pair = Pair::new(if seed.is_multiple_of(2) { 64 } else { 1024 });
             pair.a.register_psm(PSM, a_policy).unwrap();
             pair.b.register_psm(PSM, b_policy).unwrap();
             let a_out = pair

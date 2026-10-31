@@ -92,7 +92,7 @@ impl InquiryParams {
     pub const fn duration_units(self) -> u8 {
         let micros = self.duration.as_micros();
         let mut units = micros / 1_280_000;
-        if micros % 1_280_000 != 0 {
+        if !micros.is_multiple_of(1_280_000) {
             units += 1;
         }
         if units == 0 {
