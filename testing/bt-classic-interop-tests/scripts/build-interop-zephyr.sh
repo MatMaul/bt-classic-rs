@@ -16,7 +16,9 @@
 #
 # Environment:
 #   ZEPHYR_REPO       Upstream Zephyr repository.
-#   ZEPHYR_COMMIT     Pinned revision (default: pinned below).
+#   ZEPHYR_TAG        Release tag cloned by `west init` (default: pinned below).
+#                     Set this whenever ZEPHYR_COMMIT is overridden.
+#   ZEPHYR_COMMIT     Pinned revision, verified after init (default: pinned below).
 #   ZEPHYR_WORKSPACE  west workspace
 #                     (default: testing/bt-classic-interop-tests/interop/.zephyr-src).
 #   ZEPHYR_BUILD      Build directory
@@ -42,13 +44,18 @@
 set -eu
 
 ZEPHYR_REPO_DEFAULT=https://github.com/zephyrproject-rtos/zephyr
-# v4.5.0. Re-pin deliberately and rerun the live suite when updating.
+# v4.5.0. `west init --mr` only accepts a branch or tag name (it passes the
+# value to `git clone --branch`), so the tag creates the workspace and the SHA
+# is the pin it is verified against. Re-pin both deliberately and rerun the
+# live suite when updating.
+ZEPHYR_TAG_DEFAULT=v4.5.0
 ZEPHYR_COMMIT_DEFAULT=41d10b59730406bbab4ca9f1fbbe9e96aafb4966
 
 TESTS_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 INTEROP="$TESTS_DIR/interop"
 
 ZEPHYR_REPO="${ZEPHYR_REPO:-$ZEPHYR_REPO_DEFAULT}"
+ZEPHYR_TAG="${ZEPHYR_TAG:-$ZEPHYR_TAG_DEFAULT}"
 ZEPHYR_COMMIT="${ZEPHYR_COMMIT:-$ZEPHYR_COMMIT_DEFAULT}"
 ZEPHYR_WORKSPACE="${ZEPHYR_WORKSPACE:-$INTEROP/.zephyr-src}"
 ZEPHYR_BUILD="${ZEPHYR_BUILD:-$INTEROP/.zephyr-build}"
@@ -109,9 +116,18 @@ install_requirements() {
 }
 
 ensure_workspace() {
+    # A west init that failed mid-clone (or a cache saved after one) can leave
+    # an empty .west directory behind, which makes west refuse to initialize
+    # again. Drop such a workspace so the next run can recover.
+    if [ -d "$ZEPHYR_WORKSPACE/.west" ] &&
+        [ ! -d "$ZEPHYR_WORKSPACE/zephyr/.git" ]; then
+        echo "Removing incomplete Zephyr workspace at $ZEPHYR_WORKSPACE"
+        rm -rf "$ZEPHYR_WORKSPACE/.west" "$ZEPHYR_WORKSPACE/zephyr"
+    fi
+
     if [ ! -d "$ZEPHYR_WORKSPACE/.west" ]; then
         echo "Initializing Zephyr workspace at $ZEPHYR_WORKSPACE"
-        "$WEST" init -m "$ZEPHYR_REPO" --mr "$ZEPHYR_COMMIT" "$ZEPHYR_WORKSPACE"
+        "$WEST" init -m "$ZEPHYR_REPO" --mr "$ZEPHYR_TAG" "$ZEPHYR_WORKSPACE"
         (
             cd "$ZEPHYR_WORKSPACE"
             "$WEST" update --narrow -o=--depth=1
@@ -120,35 +136,13 @@ ensure_workspace() {
 
     current=$(git -C "$ZEPHYR_WORKSPACE/zephyr" rev-parse HEAD 2>/dev/null || true)
     if [ "$current" != "$ZEPHYR_COMMIT" ]; then
-        fail "Zephyr workspace is at '${current:-unknown}', expected $ZEPHYR_COMMIT.
-Re-pin the workspace deliberately:
+        fail "Zephyr workspace is at '${current:-unknown}', expected $ZEPHYR_COMMIT
+(tag $ZEPHYR_TAG). Set ZEPHYR_TAG alongside ZEPHYR_COMMIT when overriding the
+pin, or re-pin the existing workspace deliberately:
   git -C $ZEPHYR_WORKSPACE/zephyr fetch origin $ZEPHYR_COMMIT
   git -C $ZEPHYR_WORKSPACE/zephyr checkout --detach $ZEPHYR_COMMIT
   (cd $ZEPHYR_WORKSPACE && \$WEST update --narrow -o=--depth=1)"
     fi
-}
-
-apply_patches() {
-    patches_dir="$INTEROP/zephyr/patches"
-    [ -d "$patches_dir" ] || return 0
-
-    for patch in "$patches_dir"/*.patch; do
-        [ -f "$patch" ] || continue
-
-        # Already applied (for example by a previous run).
-        if git -C "$ZEPHYR_WORKSPACE/zephyr" apply --reverse --check "$patch" \
-            >/dev/null 2>&1; then
-            continue
-        fi
-
-        if git -C "$ZEPHYR_WORKSPACE/zephyr" apply --check "$patch" \
-            >/dev/null 2>&1; then
-            git -C "$ZEPHYR_WORKSPACE/zephyr" apply "$patch"
-            echo "Applied Zephyr harness patch: $(basename "$patch")"
-        else
-            fail "cannot apply $patch to Zephyr $ZEPHYR_COMMIT"
-        fi
-    done
 }
 
 build_peer() {
@@ -188,6 +182,5 @@ build_peer() {
 preflight
 install_west
 ensure_workspace
-apply_patches
 install_requirements
 build_peer

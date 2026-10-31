@@ -440,10 +440,9 @@ testing/bt-classic-interop-tests/scripts/build-interop-zephyr.sh
 ```
 
 The script creates `testing/bt-classic-interop-tests/interop/.zephyr-venv/`,
-checks out a pinned Zephyr revision into
-`testing/bt-classic-interop-tests/interop/.zephyr-src/`, applies any harness
-patches in `testing/bt-classic-interop-tests/interop/zephyr/patches/` (none for
-v4.5.0), builds with the host toolchain into
+clones the pinned Zephyr release tag into
+`testing/bt-classic-interop-tests/interop/.zephyr-src/` and verifies that it is
+at the pinned commit, builds with the host toolchain into
 `testing/bt-classic-interop-tests/interop/.zephyr-build/`, and writes
 `testing/bt-classic-interop-tests/interop/.zephyr-build/zephyr/zephyr.exe`.
 Those directories are git-ignored. If the workspace is already at the wrong

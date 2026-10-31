@@ -20,16 +20,15 @@ The script:
 
 1. creates `.zephyr-venv/` under `testing/bt-classic-interop-tests/interop/`
    and installs `west` plus Zephyr's Python requirements;
-2. checks out the pinned revision into `.zephyr-src/` alongside it and runs
-   `west update`;
-3. applies any harness patches in `patches/` to the ignored workspace (none are
-   needed for v4.5.0);
-4. builds the application for `native_sim/native/64` with the host toolchain;
-5. writes `.zephyr-build/zephyr/zephyr.exe` alongside them.
+2. clones the pinned release tag into `.zephyr-src/` alongside it, verifies the
+   commit, and runs `west update`;
+3. builds the application for `native_sim/native/64` with the host toolchain;
+4. writes `.zephyr-build/zephyr/zephyr.exe` alongside them.
 
-`ZEPHYR_COMMIT`, `ZEPHYR_WORKSPACE`, `ZEPHYR_BUILD`, `ZEPHYR_VENV`, and
-`ZEPHYR_TOOLCHAIN` override the defaults. The workspace, build directory, and
-venv are git-ignored.
+`ZEPHYR_TAG`, `ZEPHYR_COMMIT`, `ZEPHYR_WORKSPACE`, `ZEPHYR_BUILD`,
+`ZEPHYR_VENV`, and `ZEPHYR_TOOLCHAIN` override the defaults. Set `ZEPHYR_TAG`
+alongside `ZEPHYR_COMMIT` when overriding the pin. The workspace, build
+directory, and venv are git-ignored.
 
 ## Run
 
@@ -132,9 +131,8 @@ harness previously carried as patches:
 - The userchan driver sizes its read frame from `BT_BUF_RX_SIZE`, so A2DP media
   packets are no longer truncated at 512 bytes.
 
-`patches/` is therefore empty for this pin. The build script still applies any
-patches that are present and fails clearly if one no longer applies; re-check
-harness workarounds when moving the pin.
+This pin therefore needs no harness patches; re-check harness workarounds when
+moving the pin.
 
 The SBC source endpoint is a custom `BT_A2DP_SBC_SOURCE_EP` with delay
 reporting enabled. The default source endpoint disables it, so without this the
