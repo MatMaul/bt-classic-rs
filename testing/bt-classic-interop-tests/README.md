@@ -25,6 +25,15 @@ synthesize peer protocol behavior. If a peer needs an existing behavior exposed,
 prefer a minimal upstream or configuration change over reimplementing the
 profile in the harness.
 
+## Parallelism
+
+`Peer::spawn` gives every peer its own temporary socket, ready, result, and log
+paths (`<pid>-<counter>`), and every peer process owns its own virtual
+controllers, so the suites are isolated and can run with multiple test threads.
+The commands below use `--test-threads=1` because the tests depend on wall-clock
+deadlines and real-time audio pacing; parallel runs are valid but more sensitive
+to CPU contention on a loaded machine.
+
 ## Shared test suite
 
 The peer-independent test bodies live in

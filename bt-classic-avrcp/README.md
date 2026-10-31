@@ -7,7 +7,7 @@ browsing PDUs through AVRCP 1.6, absolute volume, notifications, automatic targe
 responses, AVRCP 1.6 cover art over an embedded OBEX/BIP Image Pull transport,
 and controller/target SDP records.
 
-`no_std` by default, allocation-free, and `unsafe`-free. MSRV: 1.85.
+`no_std` by default, allocation-free, and `unsafe`-free. MSRV: 1.87.
 
 ## Features
 

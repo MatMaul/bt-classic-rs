@@ -3,7 +3,7 @@
 Sans-IO A2DP profile on top of `bt-classic-core`: AVDTP signaling, RTP framing,
 SBC source/sink facades, bounded PCM rings, and Audio Source/Sink SDP records.
 
-`no_std` by default, allocation-free, and `unsafe`-free. MSRV: 1.85.
+`no_std` by default, allocation-free, and `unsafe`-free. MSRV: 1.87.
 
 ## Features
 

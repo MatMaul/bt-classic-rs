@@ -40,7 +40,10 @@ directions on one ACL link:
 
 ## Running
 
-The Zephyr peer needs its own west workspace, venv, and build:
+CI runs the pinned Bumble, BTstack, and Zephyr suites in dedicated jobs on
+pushes and pull requests; see [Testing](TESTING.md) for the setup and caching.
+
+Locally, the Zephyr peer needs its own west workspace, venv, and build:
 
 ```sh
 testing/bt-classic-interop-tests/scripts/build-interop-zephyr.sh
@@ -53,8 +56,10 @@ The Zephyr peer application, its configuration, and its pinned patches are
 documented in
 [`interop/zephyr/README.md`](../testing/bt-classic-interop-tests/interop/zephyr/README.md).
 
-The Bumble and BTstack invocations are in the interop README. Use
-`--test-threads=1` for the live suites.
+The Bumble and BTstack invocations are in the interop README. The harness
+isolates every peer, so `--test-threads=1` is not required for correctness, but
+the suites use real-time deadlines and audio pacing, so serial execution is
+recommended on a loaded or shared machine.
 
 ## Harness behavior
 

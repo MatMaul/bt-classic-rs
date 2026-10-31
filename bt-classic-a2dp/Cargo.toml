@@ -2,7 +2,7 @@
 name = "bt-classic-a2dp"
 version = "0.0.1"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.87"
 description = "Sans-IO A2DP profile with AVDTP signaling, RTP, and SBC source/sink"
 license = "MIT OR Apache-2.0"
 keywords = ["bluetooth", "a2dp", "avdtp", "rtp", "no-std"]

@@ -2,7 +2,7 @@
 name = "bt-classic-avrcp"
 version = "0.0.1"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.87"
 description = "Sans-IO AVCTP and AVRCP controller/target profiles for Bluetooth Classic"
 license = "MIT OR Apache-2.0"
 keywords = ["bluetooth", "avrcp", "avctp", "no-std"]

@@ -1,5 +1,7 @@
 # bt-classic-rs
 
+[![CI](https://github.com/MatMaul/bt-classic-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/MatMaul/bt-classic-rs/actions/workflows/ci.yml)
+
 A `no_std`, allocation-free-by-default, sans-IO host protocol core for Bluetooth
 Classic (BR/EDR).
 

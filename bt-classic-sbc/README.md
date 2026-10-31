@@ -8,7 +8,7 @@ standalone. It provides typed SBC configuration, capability intersection, a
 bitpool policy, the A2DP mandatory configurations, and mSBC H2 framing,
 sequence tracking, and packet-loss concealment.
 
-`no_std`, allocation-free, and `unsafe`-free. MSRV: 1.85.
+`no_std`, allocation-free, and `unsafe`-free. MSRV: 1.87.
 
 ## Features
 

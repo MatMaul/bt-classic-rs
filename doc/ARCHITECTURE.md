@@ -515,9 +515,9 @@ does not poll a second outbound packet until that one is delivered.
   channel (an A2DP source used to disconnect the AVRCP control channel this
   way). `L2capAccept`/`L2capReject` also treat `NotFound` as a no-op because a
   peer may close an inbound channel before the action is applied.
-- **`bt-hci` adapter:** `bt-hci` 0.11 requires Rust 1.87 even though the other
-  library crates still declare 1.85. `ControllerToHostPacket::Sync` exposes no
-  raw header accessor, and both `SyncPacket::handle()` and
+- **`bt-hci` adapter:** `bt-hci` 0.11 requires Rust 1.87, which is the
+  workspace MSRV. `ControllerToHostPacket::Sync` exposes no raw header
+  accessor, and both `SyncPacket::handle()` and
   `AclPacket::handle()` assert on reserved handles `0xF00`–`0xFFF`; validate
   the ACL header and serialize the synchronous header before constructing a
   core `ConnHandle`. `RawCommand`, `RawAcl`, and `RawSync` write packet bodies

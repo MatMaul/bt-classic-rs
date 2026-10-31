@@ -6,7 +6,7 @@ The crate owns the HCI, GAP, L2CAP (basic + ERTM), SCO/eSCO, and SDP state. It
 never performs I/O, never blocks, and never reads a clock; the application
 supplies the HCI transport, `Instant`, link keys, and application policy.
 
-`no_std` by default, allocation-free, and `unsafe`-free. MSRV: 1.85.
+`no_std` by default, allocation-free, and `unsafe`-free. MSRV: 1.87.
 
 ## Features
 

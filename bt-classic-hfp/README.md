@@ -9,7 +9,7 @@ machine, feature/indicator and codec negotiation, call control, HSP/HFP SDP
 records, link security gating, and 8 kHz/16 kHz PCM rings. The combined
 `AudioGateway` serves both profiles over one RFCOMM session.
 
-`no_std` by default, allocation-free, and `unsafe`-free. MSRV: 1.85.
+`no_std` by default, allocation-free, and `unsafe`-free. MSRV: 1.87.
 
 ## Features
 

@@ -2,7 +2,7 @@
 name = "bt-classic-sbc"
 version = "0.0.1"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.87"
 description = "Fixed-point SBC and mSBC encoder/decoder with AVDTP capabilities for A2DP and HFP"
 license = "MIT OR Apache-2.0"
 keywords = ["bluetooth", "a2dp", "hfp", "sbc", "no-std"]

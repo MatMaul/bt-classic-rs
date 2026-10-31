@@ -63,37 +63,69 @@ during development. Live peer setup and peer-specific quirks are in
 
 ## CI matrix
 
-Current CI (`.github/workflows/ci.yml`):
+CI runs in `.github/workflows/ci.yml` on pushes to `main`, on pull requests, and
+on manual dispatch. The jobs run in parallel, share a Cargo build cache, and
+cancel superseded pull-request runs. Most jobs pass `--locked`, so a stale
+`Cargo.lock` fails CI instead of being silently updated.
 
-- `cargo fmt --all -- --check`
-- `python3 scripts/check-docs.py` — local Markdown links and reachability from
-  `AGENTS.md`
-- `cargo clippy --workspace --all-targets --all-features -- -D warnings`
-- `cargo test --workspace --all-features`
-- Golden-vector and focused simulated suites:
-  - `cargo test -p bt-classic-test-vectors`
-  - `cargo test -p bt-classic-core --lib`
-  - `cargo test -p bt-classic-a2dp --lib`
-  - `cargo test -p bt-classic-hfp --lib`
-  - `cargo test -p bt-classic-avrcp --lib`
-  - `cargo test -p bt-classic-hid --lib`
-  - `cargo test -p bt-classic-sbc --all-targets`
-  - `cargo test -p bt-classic-tests --test golden_hci --test golden_eir --test golden_l2cap --test golden_sdp --test golden_avdtp --test stack_avdtp --test golden_sbc --test stack_avrcp --test stack_hid`
-- `cargo build -p <crate> --target riscv32imac-unknown-none-elf
-  --no-default-features` for `bt-classic-core`, `bt-classic-a2dp`,
-  `bt-classic-sbc`, `bt-classic-hfp`, `bt-classic-avrcp`, `bt-classic-hid`, and
-  `bt-classic-embassy`.
+- **Format and documentation**
+  - `cargo fmt --all -- --check`
+  - `python3 scripts/check-docs.py` — local Markdown links and reachability from
+    `AGENTS.md`
+- **Clippy**
+  - `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`
+- **Tests** (matrix: `--all-features` and `--no-default-features`)
+  - `cargo test --workspace <features> --locked --no-fail-fast`
+  - The two configurations cover the heap-backed `alloc` build and the
+    allocation-free default build, including tests that are only compiled when
+    a feature is absent.
+- **Feature combinations**
+  - `cargo check --no-default-features --features defmt` for every library
+    crate, without `log`. `--all-features` enables both backends and `log`
+    wins, so the defmt-only rendering branch is only type-checked here.
+  - `cargo check --no-default-features --features alloc` without a logging
+    backend, for every library crate that has an `alloc` feature.
+- **`no_std`** (matrix: `riscv32imac-unknown-none-elf` and
+  `thumbv7em-none-eabihf`)
+  - `cargo build --target <target> --no-default-features` for
+    `bt-classic-core`, `bt-classic-sbc`, `bt-classic-rfcomm`,
+    `bt-classic-a2dp`, `bt-classic-hfp`, `bt-classic-avrcp`,
+    `bt-classic-obex`, and `bt-classic-hid`.
+  - The same crates with `--features alloc`, except `bt-classic-sbc`, which has
+    no `alloc` feature.
+  - `bt-classic-embassy` on `riscv32imac-unknown-none-elf`, with and without
+    `alloc`.
+- **Rustdoc**
+  - `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
+    --all-features --locked`
+- **Examples**
+  - `cargo build -p examples-embassy --examples --all-features --locked`
+- **Interop** (Bumble, BTstack, and Zephyr)
+  - Installs the pinned Bumble environment with
+    `testing/bt-classic-interop-tests/scripts/install-interop-bumble.sh`.
+  - BTstack caches the pinned source checkout, runs
+    `build-interop-btstack.sh`, and then the `interop_btstack` suite.
+  - Zephyr installs the host build dependencies, caches the west workspace and
+    build directory, runs `build-interop-zephyr.sh`, and then the
+    `interop_zephyr` suite.
+  - Each suite runs against a real peer process with
+    `--ignored --test-threads=1`:
+    `cargo test -p bt-classic-interop-tests --test <peer> -- --ignored --test-threads=1`.
+    The harness isolates peers, but the suites use wall-clock deadlines and
+    real-time audio pacing, so CI keeps them serial.
+- **MSRV**
+  - Rust 1.87 with `--all-features` for the whole workspace.
+  - `bt-hci` 0.11 sets this floor, and every crate declares
+    `rust-version = "1.87"`.
+
+The live interoperability suites stay `#[ignore]`d by default. CI compiles them
+in the workspace test job and runs the three pinned peers in the dedicated
+interop jobs. All of them use virtual controllers and need no root, `/dev/vhci`,
+or hardware.
 
 Planned additions:
 
-- Cross-builds for profile crates on a `thumbv*` target.
-- `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps`.
 - Optional fuzz smoke job.
-- Pinned interoperability job for Bumble/BTstack, including new profile
-  scenarios.
-- Optional rootless Zephyr `native_sim/native/64` job with a cached west
-  workspace, venv, and build directory; it needs no `/dev/vhci` or privileged
-  runner.
 - Optional BlueZ peer job for A2DP; this one requires `/dev/vhci` and
   `CAP_NET_ADMIN`.
 

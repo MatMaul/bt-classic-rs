@@ -2,43 +2,278 @@ name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
 
 jobs:
-  test:
+  format-and-docs:
+    name: Format and documentation
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy, rustfmt
+          components: rustfmt
       - run: cargo fmt --all -- --check
-      - name: Documentation check
+      - name: Documentation links
         run: python3 scripts/check-docs.py
-      - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
-      - name: Golden vectors
-        run: |
-          cargo test -p bt-classic-test-vectors
-          cargo test -p bt-classic-core --lib
-          cargo test -p bt-classic-a2dp --lib
-          cargo test -p bt-classic-hfp --lib
-          cargo test -p bt-classic-avrcp --lib
-          cargo test -p bt-classic-hid --lib
-          cargo test -p bt-classic-sbc --all-targets
-          cargo test -p bt-classic-tests --test golden_hci --test golden_eir --test golden_l2cap --test golden_sdp --test golden_avdtp --test stack_avdtp --test golden_sbc --test stack_avrcp --test stack_hid
-      - run: cargo test --workspace --all-features
+
+  clippy:
+    name: Clippy
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+
+  test:
+    name: Test (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: all-features
+            flags: --all-features
+          - name: no-default-features
+            flags: --no-default-features
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: test-${{ matrix.name }}
+      - run: cargo test --workspace ${{ matrix.flags }} --locked --no-fail-fast
+
+  features:
+    name: Feature combinations
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: features
+      # With `--all-features` both log backends are enabled and `log` wins, so
+      # the defmt-only rendering path is never type-checked there.
+      - name: defmt without log
+        run: >
+          cargo check --locked --no-default-features --features defmt
+          -p bt-classic-core
+          -p bt-classic-sbc
+          -p bt-classic-rfcomm
+          -p bt-classic-a2dp
+          -p bt-classic-hfp
+          -p bt-classic-avrcp
+          -p bt-classic-obex
+          -p bt-classic-hid
+      - name: alloc without a logging backend
+        run: >
+          cargo check --locked --no-default-features --features alloc
+          -p bt-classic-core
+          -p bt-classic-rfcomm
+          -p bt-classic-a2dp
+          -p bt-classic-hfp
+          -p bt-classic-avrcp
+          -p bt-classic-obex
+          -p bt-classic-hid
 
   no_std:
+    name: no_std (${{ matrix.target }})
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - riscv32imac-unknown-none-elf
+          - thumbv7em-none-eabihf
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: riscv32imac-unknown-none-elf
-      - run: cargo build -p bt-classic-core --target riscv32imac-unknown-none-elf --no-default-features
-      - run: cargo build -p bt-classic-a2dp --target riscv32imac-unknown-none-elf --no-default-features
-      - run: cargo build -p bt-classic-sbc --target riscv32imac-unknown-none-elf --no-default-features
-      - run: cargo build -p bt-classic-hfp --target riscv32imac-unknown-none-elf --no-default-features
-      - run: cargo build -p bt-classic-avrcp --target riscv32imac-unknown-none-elf --no-default-features
-      - run: cargo build -p bt-classic-hid --target riscv32imac-unknown-none-elf --no-default-features
-      - run: cargo build -p bt-classic-embassy --target riscv32imac-unknown-none-elf --no-default-features
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: no_std-${{ matrix.target }}
+      - name: Library crates
+        run: >
+          cargo build --locked --target ${{ matrix.target }}
+          --no-default-features
+          -p bt-classic-core
+          -p bt-classic-sbc
+          -p bt-classic-rfcomm
+          -p bt-classic-a2dp
+          -p bt-classic-hfp
+          -p bt-classic-avrcp
+          -p bt-classic-obex
+          -p bt-classic-hid
+      - name: Library crates with alloc
+        run: >
+          cargo build --locked --target ${{ matrix.target }}
+          --no-default-features --features alloc
+          -p bt-classic-core
+          -p bt-classic-rfcomm
+          -p bt-classic-a2dp
+          -p bt-classic-hfp
+          -p bt-classic-avrcp
+          -p bt-classic-obex
+          -p bt-classic-hid
+      - name: Embassy adapter
+        if: matrix.target == 'riscv32imac-unknown-none-elf'
+        run: |
+          cargo build --locked --target ${{ matrix.target }} --no-default-features -p bt-classic-embassy
+          cargo build --locked --target ${{ matrix.target }} --no-default-features --features alloc -p bt-classic-embassy
+
+  rustdoc:
+    name: Rustdoc
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      RUSTDOCFLAGS: "-D warnings"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: rustdoc
+      - run: cargo doc --workspace --no-deps --all-features --locked
+
+  examples:
+    name: Examples
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: examples
+      - run: cargo build -p examples-embassy --examples --all-features --locked
+
+  # Live interoperability suites run against pinned external peers over Bumble
+  # virtual controllers. No root, /dev/vhci, or hardware is required. Each peer
+  # is isolated, but the suites depend on wall-clock deadlines and real-time
+  # audio pacing, so CI keeps them serial.
+  interop-bumble:
+    name: Interop (Bumble)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: interop-bumble
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Install Bumble
+        env:
+          PYTHON: python3
+        run: testing/bt-classic-interop-tests/scripts/install-interop-bumble.sh
+      - name: Run Bumble interop suite
+        env:
+          BT_INTEROP_PYTHON: ${{ github.workspace }}/testing/bt-classic-interop-tests/interop/.interop-venv/bin/python
+          BT_INTEROP_PEER: ${{ github.workspace }}/testing/bt-classic-interop-tests/interop/bumble_peer.py
+        run: cargo test -p bt-classic-interop-tests --test interop_bumble --locked -- --ignored --test-threads=1
+
+  interop-btstack:
+    name: Interop (BTstack)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: interop-btstack
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Cache BTstack source
+        uses: actions/cache@v4
+        with:
+          path: testing/bt-classic-interop-tests/interop/.btstack-src
+          key: btstack-src-${{ hashFiles('testing/bt-classic-interop-tests/scripts/build-interop-btstack.sh') }}
+      - name: Install Bumble
+        env:
+          PYTHON: python3
+        run: testing/bt-classic-interop-tests/scripts/install-interop-bumble.sh
+      - name: Build BTstack peer
+        run: testing/bt-classic-interop-tests/scripts/build-interop-btstack.sh
+      - name: Run BTstack interop suite
+        env:
+          BT_INTEROP_PYTHON: ${{ github.workspace }}/testing/bt-classic-interop-tests/interop/.interop-venv/bin/python
+          BT_INTEROP_PEER: ${{ github.workspace }}/testing/bt-classic-interop-tests/interop/btstack_peer.py
+        run: cargo test -p bt-classic-interop-tests --test interop_btstack --locked -- --ignored --test-threads=1
+
+  interop-zephyr:
+    name: Interop (Zephyr)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: interop-zephyr
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Install Zephyr build dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build device-tree-compiler gperf python3-dev python3-venv
+      - name: Cache Zephyr workspace and build
+        uses: actions/cache@v4
+        with:
+          path: |
+            testing/bt-classic-interop-tests/interop/.zephyr-src
+            testing/bt-classic-interop-tests/interop/.zephyr-build
+          key: zephyr-v1-${{ hashFiles('testing/bt-classic-interop-tests/scripts/build-interop-zephyr.sh', 'testing/bt-classic-interop-tests/interop/zephyr/**') }}
+      - name: Install Bumble (virtual controllers)
+        env:
+          PYTHON: python3
+        run: testing/bt-classic-interop-tests/scripts/install-interop-bumble.sh
+      - name: Build Zephyr peer
+        run: testing/bt-classic-interop-tests/scripts/build-interop-zephyr.sh
+      - name: Run Zephyr interop suite
+        env:
+          BT_INTEROP_PYTHON: ${{ github.workspace }}/testing/bt-classic-interop-tests/interop/.interop-venv/bin/python
+          BT_INTEROP_PEER: ${{ github.workspace }}/testing/bt-classic-interop-tests/interop/zephyr_peer.py
+        run: cargo test -p bt-classic-interop-tests --test interop_zephyr --locked -- --ignored --test-threads=1
+
+  msrv:
+    name: MSRV 1.87
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.87.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: msrv
+      - run: cargo check --workspace --all-features --locked

@@ -2,7 +2,7 @@
 name = "bt-classic-hid"
 version = "0.0.1"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.87"
 description = "Sans-IO HID Profile (HIDP) host and device for Bluetooth Classic"
 license = "MIT OR Apache-2.0"
 keywords = ["bluetooth", "hid", "hidp", "no-std"]

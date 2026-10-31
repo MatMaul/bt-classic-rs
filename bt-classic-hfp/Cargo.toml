@@ -2,7 +2,7 @@
 name = "bt-classic-hfp"
 version = "0.0.1"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.87"
 description = "Sans-IO HSP/HFP profiles for Bluetooth Classic, built on RFCOMM and SCO"
 license = "MIT OR Apache-2.0"
 keywords = ["bluetooth", "hsp", "hfp", "rfcomm", "no-std"]

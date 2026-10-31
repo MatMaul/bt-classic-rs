@@ -7,7 +7,7 @@ with SDP discovery or a known PSM, CONNECT/DISCONNECT/GET/PUT/ABORT/SETPATH,
 Single Response Mode, bounded body streaming, BIP Image Pull client/server
 helpers, image-properties parsing, and BIP Imaging Responder SDP records.
 
-`no_std` by default, allocation-free, and `unsafe`-free. MSRV: 1.85.
+`no_std` by default, allocation-free, and `unsafe`-free. MSRV: 1.87.
 
 ## Features
 

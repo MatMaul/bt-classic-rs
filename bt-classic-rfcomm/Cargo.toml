@@ -2,7 +2,7 @@
 name = "bt-classic-rfcomm"
 version = "0.0.1"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.87"
 description = "Sans-IO RFCOMM (TS 07.10) multiplexer and DLCs for Bluetooth Classic"
 license = "MIT OR Apache-2.0"
 keywords = ["bluetooth", "rfcomm", "ts-0710", "no-std"]

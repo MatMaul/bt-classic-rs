@@ -194,9 +194,10 @@ were removed once the work landed. In short:
   BTstack, including metadata, notifications, and volume; BTstack also covers
   live browsing in both directions over ERTM. Bumble has no browsing channel,
   so its coverage stays control-only.
-- The remaining A2DP interop items (pinned CI job, hermetic transcript replay,
-  optional BlueZ peer, and A2DP parser fuzzing) are tracked under the
-  interoperability milestone in `PLAN.md`.
+- The remaining A2DP interop items (hermetic transcript replay, optional BlueZ
+  peer, and A2DP parser fuzzing) are tracked under the interoperability
+  milestone in `PLAN.md`. The pinned Bumble, BTstack, and Zephyr live suites run
+  in CI.
 - M6.2 is implemented: `bt-classic-obex` provides OBEX/GOEP and BIP Image Pull,
   the AVRCP facades embed the client/server and expose cover-art
   actions/events, the target returns its `DefaultCoverArt` handle, and live

@@ -82,8 +82,9 @@ docs. Completed milestones are summarized in [`doc/STATUS.md`](doc/STATUS.md).
 
 **Status:** Planned.
 
-- Complete the remaining A2DP interoperability work: pinned CI job, hermetic
-  transcript replay, optional BlueZ peer, and AVDTP/SBC/RTP fuzzing.
+- Complete the remaining A2DP interoperability work: hermetic transcript
+  replay, optional BlueZ peer, and AVDTP/SBC/RTP fuzzing. The pinned Bumble,
+  BTstack, and Zephyr suites already run in CI.
 - Extend the rootless Zephyr peer (`native_sim/native/64` plus `BT_USERCHAN`
   over a Unix HCI endpoint) from A2DP stream/lifecycle coverage to the reverse
   SDP path, source lifecycle, encryption variants, and RFCOMM/HFP/AVRCP/HID/OBEX
