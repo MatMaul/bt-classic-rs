@@ -7,9 +7,12 @@ description = "Sans-IO HID Profile (HIDP) host and device for Bluetooth Classic"
 license = "MIT OR Apache-2.0"
 keywords = ["bluetooth", "hid", "hidp", "no-std"]
 categories = ["embedded", "network-programming", "no-std"]
+readme = "README.md"
+repository = "https://github.com/MatMaul/bt-classic-rs"
+documentation = "https://docs.rs/bt-classic-hid"
 
 [dependencies]
-bt-classic-core = { path = "../bt-classic-core" }
+bt-classic-core = { version = "0.0.1", path = "../bt-classic-core" }
 defmt = { version = "1", optional = true }
 
 [features]
@@ -22,3 +25,6 @@ log = ["bt-classic-core/log"]
 
 [lints.rust]
 unsafe_code = "deny"
+
+[package.metadata.docs.rs]
+all-features = true

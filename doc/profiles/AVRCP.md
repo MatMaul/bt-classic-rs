@@ -1,0 +1,177 @@
+# AVCTP and AVRCP (`bt-classic-avrcp`)
+
+The crate implements AVCTP framing and transactions, the AV/C codec, AVRCP
+control and browsing PDUs through 1.6, the `AvrcpController`/`AvrcpTarget`
+facades, and controller/target SDP records. AVRCP 1.6 cover art is embedded
+BIP Image Pull over OBEX, described in [OBEX](OBEX.md).
+
+## AVCTP
+
+- L2CAP PSM `0x0017` for the control channel and `0x001B` for browsing.
+- Frame header with transaction label, packet type (single/start/continue/end),
+  and profile identifier (`0x110E` for AVRCP).
+- Command/response bit and response matching.
+- Fragmentation/reassembly with bounded buffers and transaction timeouts.
+- One or more outstanding transactions per role, bounded by configuration.
+
+## AVRCP
+
+- AV/C frame codec: `ctype`, subunit type/ID, opcode, and operands.
+- Unit Info and Subunit Info.
+- Passthrough commands: play, pause, stop, next, previous, fast-forward,
+  rewind, volume up/down.
+- AVRCP PDUs:
+  - Get Capabilities
+  - List/Get/Set Player Application Setting attributes and values
+  - Get Element Attributes
+  - Get Play Status
+  - Register Notification
+  - Set Absolute Volume (AVRCP 1.4+)
+  - Set Addressed Player
+  - Browsing PDUs for AVRCP 1.4+: SetBrowsedPlayer, GetFolderItems,
+    ChangePath, GetItemAttributes, GetTotalNumberOfItems, Search
+- Roles:
+  - Controller (CT): sends commands, receives responses and notifications.
+  - Target (TG): receives commands, sends responses and notifications.
+- Applications own the player state, metadata, play status, browsing database,
+  and cover-art image store. The facade provides default target behavior for
+  common cases.
+- Security: require an authenticated/encrypted link before
+  control/browsing/cover-art channels open.
+- A controller falls back to the well-known control PSM when SDP discovery
+  fails (configurable).
+
+## Cover art
+
+- The TG advertises the `COVER_ART` feature and returns a `DefaultCoverArt`
+  image handle in `GetElementAttributes`.
+- The CT advertises `GET_IMAGE_PROPERTIES`, `GET_IMAGE`, and
+  `GET_LINKED_THUMBNAIL` and uses BIP Image Pull to fetch images by handle.
+- Cover art travels over a separate OBEX/GOEP session, not over AVCTP. The OBEX
+  layer is implemented in `bt-classic-obex` and embedded in the AVRCP facades.
+- The application provides/consumes image bytes in bounded chunks; the profile
+  does not allocate image-sized buffers.
+
+## Service records
+
+`bt-classic-avrcp::sdp` provides controller and target records through AVRCP
+1.6.
+
+For an AVRCP Controller (CT):
+
+- `ServiceClassIDList` contains A/V Remote Control (`0x110E`) and, as
+  appropriate, A/V Remote Control Controller (`0x110F`).
+- `ProtocolDescriptorList` contains L2CAP + AVCTP over PSM `0x0017`.
+- `BluetoothProfileDescriptorList` contains AVRCP and the supported version (up
+  to 1.6).
+- `SupportedFeatures` (`0x0311`) advertises CT feature bits for the selected
+  version. For AVRCP 1.6 cover art, advertise the CT cover-art bits:
+  `GET_IMAGE_PROPERTIES`, `GET_IMAGE`, and `GET_LINKED_THUMBNAIL`.
+- Add an `AdditionalProtocolDescriptorList` (`0x000D`) for the browsing channel
+  (L2CAP + AVCTP over PSM `0x001B`) when AVRCP 1.4+ browsing is supported.
+- When cover art is supported, add the cover-art L2CAP PSM to the additional
+  protocol descriptor list or publish a separate BIP service record.
+
+For an AVRCP Target (TG):
+
+- `ServiceClassIDList` contains A/V Remote Control Target (`0x110C`).
+- Same AVCTP protocol/profile descriptors, with TG feature bits and the browsing
+  channel when supported.
+- The target advertises only the feature bits for features it actually
+  implements. For AVRCP 1.6 cover art, advertise the TG `COVER_ART` feature bit
+  and expose image handles through the `DefaultCoverArt` media attribute.
+
+## Known pitfalls
+
+- **AVCTP header:** the first octet packs the transaction label in bits
+  7..4, the packet type in bits 3..2, the command/response bit in bit 1, and
+  the invalid-profile-identifier bit in bit 0. Single packets carry the profile
+  identifier after that octet; start packets add a one-octet fragment count
+  before the identifier; continue and end packets carry neither. Do not model
+  the packet type as a separate octet.
+- **AVRCP control frames:** a vendor-dependent PDU is
+  `ctype, subunit address, 0x00, company 0x001958, PDU ID, reserved, parameter
+  length, parameters`. Passthrough uses opcode `0x7C` and a two-octet operand
+  list. The AV/C payload is inside AVCTP; do not prepend another AVCTP header.
+- **AV/C header:** ctype is the low nibble of the first octet; the high nibble
+  is reserved zero. A panel command uses subunit address `0x48` (PANEL, ID 0),
+  not `0x4F` (ID 7 is the broadcast/ignore address). In a passthrough operand,
+  bit 7 clear means pressed and bit 7 set means released. In a
+  RegisterNotification response the parameters repeat the event identifier
+  before the value; accept both the full list and a bare value.
+- **AV/C unit info:** the response operands are
+  `0x07, unit type/id, company id (3), optional unit UID (8)`. BTstack sends
+  only the first five octets; accept the short form and leave the UID zeroed.
+  SubunitInfo commands carry `0x07, 0xFF, 0xFF`, and the response page is in
+  the high nibble of the first operand.
+- **AVRCP browsing frames:** browsing PDUs are not AV/C. After the AVCTP profile
+  identifier the payload is `PDU ID, parameter length, parameters`; responses
+  start the parameters with a status octet. The browsing channel shares the
+  transaction-label space with the control channel but has its own L2CAP CID.
+- **AVRCP SDP fallback:** when `AvrcpConfig::control_psm_fallback` is set
+  (the default), a controller whose AVRCP SDP discovery fails emits
+  `AvrcpEvent::DiscoveryFallback` and opens the well-known control PSM instead
+  of failing. The event is informational; do not treat it as terminal.
+- **AVRCP control channel mode:** `AvrcpConfig::control_params` defaults to
+  Basic mode but accepts ERTM, so CSR-based sinks (Bose speakers, for example)
+  that request ERTM for AVCTP control are followed automatically. Narrow
+  `accept_modes` only when a mode has to be enforced. `browsing_params` uses the
+  same defaults, which covers BTstack's ERTM browsing channel without an
+  explicit override.
+- **AVRCP browsing transport:** `AvrcpConfig::browsing_params` selects the L2CAP
+  parameters for the browsing channel. The default is basic mode, but BTstack's
+  browsing service requires Enhanced Retransmission mode and an
+  authenticated/encrypted link (it registers the PSM at security level 2). Set
+  `browsing_params` to `L2capChannelParams::enhanced_retransmission` and secure
+  the ACL link before starting AVRCP when interoperating with BTstack. Keep the
+  PSM policy's accepted modes in sync for an inbound browsing channel.
+- **AVRCP notifications:** a registered notification keeps the original
+  transaction label. The target sends the initial value with ctype `INTERIM`
+  and later changes with `CHANGED_STABLE` on the same label. Do not allocate a
+  new transaction for a notification update, and do not clear the controller's
+  pending entry after the interim response. Do release both sides once
+  `CHANGED_STABLE` is sent or received: the controller must re-register, and a
+  target that keeps the completed registration eventually runs out of slots.
+  The controller accepts a `CHANGED_STABLE` under a fresh label by matching the
+  event identifier to its outstanding registration, which is what Zephyr does.
+- **AVRCP RegisterNotification length:** the command is `event (1) + playback
+  interval (4)`, but the interval only matters for the playback-position event.
+  Some controllers send the event identifier alone; BTstack and Zephyr accept
+  that shape, so `Command::parse` does too and defaults the interval to zero.
+- **AVRCP GetCapabilities count:** the capability count is advisory. Some
+  targets omit it or overstate it, so `parse_capabilities` clamps it to the
+  entries actually present instead of rejecting the response.
+- **AVRCP malformed responses:** a controller response that cannot be decoded
+  must cancel its pending transaction and surface `AvrcpEvent::Error`; letting
+  the error propagate leaves the transaction to expire on its deadline and can
+  delay every later command.
+- **AVRCP target defaults:** `TargetConfig` drives automatic responses for
+  element attributes, play status, capabilities, player settings, and empty
+  browsing folders. Update it (or call the `notify_*` methods) when the player
+  state changes; the facade never owns application media state.
+- **AVRCP 1.6 cover art:** it is BIP Image Pull over OBEX/GOEP on a separate
+  L2CAP channel discovered through SDP, not an AVCTP PDU. Enable
+  `AvrcpConfig::cover_art` and publish a BIP Imaging Responder record (from
+  `bt-classic-obex`) alongside the AVRCP 1.6 target record. The target returns
+  its `TargetConfig::default_cover_art` handle for `DefaultCoverArt`; the
+  controller discovers the BIP service, then sends OBEX `GET` requests for
+  image properties, the image, and linked thumbnails. Image bytes never cross
+  AVCTP.
+- **Cover-art PSM advertisement:** an AVRCP target advertises its cover-art
+  OBEX PSM as the second entry in the record's additional protocol descriptor
+  list, after the browsing PSM. Use
+  `avrcp_target_record_with_cover_art!(features, version, psm)`; BTstack's
+  cover-art client and Zephyr's controller discover the PSM there, and a
+  standalone BIP record alone is not enough for an AVRCP controller.
+- **Cover-art event routing:** the embedded OBEX session uses the standard OBEX
+  PSM `0x1001`, but its SDP discovery and L2CAP channel share the core's SDP
+  and L2CAP events with AVCTP. `Engine::handle_core_event` routes SDP events to
+  the cover-art session while it is discovering and routes L2CAP data/closes by
+  the session's channel ID. Do not start the AVRCP and BIP SDP discoveries at
+  the same time, and do not register the OBEX PSM with an `auto_accept` policy
+  on the target side or the target will not see `L2capChannelRequest`.
+- **Cover-art buffers:** the embedded BIP client/server use 512-octet packets
+  and bodies. Advertise and honour `max_packet`, chunk larger objects with
+  `respond_cover_art`, and keep SRM state consistent: with SRM active the
+  target may stream several responses without a new `GET`, while without SRM
+  each `Continue` needs another bare `GET`.

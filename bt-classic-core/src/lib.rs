@@ -54,6 +54,13 @@
 //!   feature (see the module documentation for the backend features).
 //!
 //! The core is `no_std`, allocation-free by default, and denies `unsafe_code`.
+//!
+//! # See also
+//!
+//! `doc/ARCHITECTURE.md` for the repository-level contract and `doc/API.md` for
+//! the facade map. The protocol documents are `doc/HCI.md`, `doc/L2CAP.md`,
+//! `doc/GAP.md`, and `doc/SDP.md`; they also carry the layer-specific pitfalls
+//! and interoperability notes.
 
 #![no_std]
 #![deny(unsafe_code)]

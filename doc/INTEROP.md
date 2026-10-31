@@ -1,0 +1,174 @@
+# Live interoperability
+
+Live interoperability tests are `#[ignore]`d and live in
+`testing/bt-classic-interop-tests`. They exercise the Rust stack against
+independent BR/EDR implementations over a virtual HCI link.
+
+The peer setup, install/build scripts, and exact invocations are in
+[`testing/bt-classic-interop-tests/README.md`](../testing/bt-classic-interop-tests/README.md).
+The peer drivers are in `testing/bt-classic-interop-tests/interop/`.
+
+Peers are comparison targets, not alternative profile implementations. Do not
+add a missing Bluetooth profile or protocol feature to a peer driver or to the
+Rust harness; skip that peer's test and document the gap instead. Controller,
+transport, and media-fixture shims are allowed only to make the virtual link
+usable.
+
+## Peer coverage
+
+| Peer | A2DP | RFCOMM | HFP | HSP | AVRCP | AVRCP browsing | Cover art | HID |
+|---|---|---|---|---|---|---|---|---|
+| Bumble | yes | yes | yes | no | yes | no | no | no |
+| BTstack | yes | yes | yes | yes | yes | yes (ERTM) | yes (client) | yes |
+| Zephyr | yes | yes | yes | no | yes | no | yes (both roles) | no |
+| BlueZ | optional | — | — | — | — | — | — | — |
+
+Bumble has no BIP/OBEX implementation, so it does not run cover-art tests.
+BTstack has a cover-art client but no BIP Image Pull responder. Zephyr has both
+cover-art roles. BTstack is the only peer with native HSP and HID
+implementations.
+
+The live suite also covers a combined A2DP-to-HFP profile switch in both
+directions on one ACL link:
+
+- `a2dp-hf` / `a2dp-ag`: our side or the peer is the Audio Gateway; the A2DP
+  source suspends its stream, the HFP SLC opens, PCM flows where the peer
+  supports it, and A2DP resumes on the same link.
+- `a2dp-source-ag`: the full reverse. The peer is the A2DP source and Audio
+  Gateway; our side listens as an A2DP sink and opens the SLC as a Hands-Free
+  unit. Resume happens only after our Hands-Free unit closes the SLC.
+
+## Running
+
+The Zephyr peer needs its own west workspace, venv, and build:
+
+```sh
+testing/bt-classic-interop-tests/scripts/build-interop-zephyr.sh
+BT_INTEROP_PYTHON="$PWD/testing/bt-classic-interop-tests/interop/.interop-venv/bin/python" \
+BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/zephyr_peer.py" \
+    cargo test -p bt-classic-interop-tests --test interop_zephyr -- --ignored --test-threads=1
+```
+
+The Zephyr peer application, its configuration, and its pinned patches are
+documented in
+[`interop/zephyr/README.md`](../testing/bt-classic-interop-tests/interop/zephyr/README.md).
+
+The Bumble and BTstack invocations are in the interop README. Use
+`--test-threads=1` for the live suites.
+
+## Harness behavior
+
+- **Interop transport variability:** `--acl-mtu` limits the ACL payload both
+  controllers advertise, so the hosts fragment naturally and credit accounting
+  stays valid. Do not split outbound fragments inside the harness: `poll_acl`
+  consumes one controller credit per returned fragment, and writing several H4
+  packets for one return desynchronizes `NumberOfCompletedPackets`. Inbound
+  splitting is safe if it is ever needed.
+- The scheduled drop/duplicate/corruption/disconnect faults and the raw
+  `inject_incoming_acl`/`inject_hci_event` helpers remain in
+  `support/interop.rs` for ad-hoc peer checks, but the full fault matrix is
+  asserted in-process in `testing/bt-classic-tests`
+  (`stack_ertm_reliability.rs`, `stack_a2dp.rs`, and `stack_rfcomm.rs`). The
+  live suite keeps only the cross-implementation canaries: ERTM
+  loss/retransmission, peer MTU/FCS configuration, and the Bumble-only small
+  peer L2CAP MTU.
+- A hard transport disconnect is not an HCI event, so a sans-IO stack keeps its
+  last state; link loss is covered in-process with a real `Disconnection
+  Complete` event.
+- **Peer shutdown errors:** a peer that exits while data is queued makes the
+  Unix socket report `ECONNRESET` instead of EOF. `HciLink::service` treats
+  reset/aborted/broken transports as a closed link, so lifecycle drains end
+  cleanly.
+
+## Peer quirks
+
+### Zephyr
+
+- **Zephyr security:** Zephyr's AVDTP L2CAP server requires `BT_SECURITY_L2`,
+  so every Zephyr A2DP test authenticates and encrypts before A2DP. Start the
+  peer with `Peer::spawn_encrypted` and answer SSP on the Rust side.
+- **Zephyr SDP:** Zephyr's SDP client uses a 64-byte L2CAP receive MTU. The SDP
+  server must split a Service Search Attribute response across continuation
+  chunks at attribute boundaries and advertise the total outer sequence length
+  in the first chunk. Whole-record responses remain the default when a record
+  fits. Do not require Zephyr to skip SDP.
+- **Zephyr Reconfigure teardown:** Zephyr's host crashes if the AVDTP signaling
+  channel is disconnected while a stream is still Open. The Reconfigure
+  rejection test is therefore BTstack-only; keep the SetConfiguration
+  rejection coverage against Zephyr.
+- **Zephyr RTP telemetry:** Zephyr's A2DP `recv` callback strips the RTP header.
+  The peer app briefly pushes it back from the net_buf headroom to report the
+  payload type, SSRC, and packet size. Re-check that assumption when moving the
+  Zephyr pin.
+- **Zephyr cover art:** BIP selects GOEP, which opens the OBEX channel in ERTM,
+  and Zephyr's AVRCP and BIP L2CAP servers require `BT_SECURITY_L2`. Its host
+  also needs `CONFIG_BT_L2CAP_FCS` to accept our FCS option. Queue each
+  follow-up BIP `GET` from a work item: Zephyr's BIP client clears its response
+  callback only after the response handler returns, so sending from inside the
+  handler fails with `Previous operation is not completed`.
+- **Zephyr HFP AG:** its `connected` callback runs before
+  `notify_ongoing_calls`, which resets the internal call-setup indicator. The
+  test peer defers `bt_hfp_ag_remote_incoming` to a work item and disables
+  in-band ringing so the call and SCO setup stay deterministic.
+- **Zephyr pinned patches:**
+  `testing/bt-classic-interop-tests/interop/zephyr/patches/` fixes two 64-bit
+  `native_sim` issues in Zephyr 4.4.2 (BR/EDR signaling-pool user data and the
+  userchan read frame). The build script applies them to the ignored workspace;
+  re-check them when moving the pin.
+- **Zephyr console parsing:** the app emits `READY`/`EVENT`/`RESULT`/`ERROR`
+  lines. Keep those prefixes stable; `zephyr_peer.py` turns them into the
+  standard result file and tolerates unrelated log output.
+- **Zephyr child lifetime:** `zephyr.exe` runs as a child of `zephyr_peer.py`.
+  Keep the `die_with_parent` pre-exec hook: the Rust harness may kill the
+  supervisor without unwinding, and an orphaned `native_sim` process spins at
+  full CPU on the abandoned H4 socket.
+
+### Bumble
+
+- **Bumble small L2CAP MTU:** the RFCOMM harness keeps a Bumble-only canary for
+  a peer with a small L2CAP receive MTU.
+- **HSP interop SCO framing:** the Rust H4 reader expects the controller-to-host
+  packet-status octet as a payload prefix. `peer_common.ClassicController`
+  advertises that convention through `sco_status_prefix`; Bumble's own host uses
+  the handle flags instead.
+- **HSP interop controller buffers:** Bumble reports zero synchronous buffers
+  by default, which makes the core believe it can never submit an SCO packet.
+  The shared `ClassicController` therefore advertises 60-byte buffers and
+  handles both legacy SCO and enhanced eSCO setup/accept commands.
+
+### BTstack
+
+- **BTstack encryption after authentication:** BTstack sends its own
+  `Set Connection Encryption` as soon as authentication completes. An explicit
+  Rust `encrypt` call can therefore overlap a peer-initiated procedure and
+  return `WouldBlock`. `SecurityManager` retries `WouldBlock`.
+- **BTstack browsing:** BTstack's browsing service requires ERTM and an
+  authenticated/encrypted link (it registers the PSM at security level 2). Set
+  `AvrcpConfig::browsing_params` to
+  `L2capChannelParams::enhanced_retransmission` and secure the ACL link before
+  starting AVRCP. Keep the PSM policy's accepted modes in sync.
+- **BTstack HSP PCM:** the BTstack peer defines `ENABLE_SCO_OVER_HCI` and
+  registers `hci_register_sco_packet_handler`, then fills SCO packets with
+  `hci_send_sco_packet_buffer`. HSP sets up a legacy SCO link without an L2CAP
+  security gate, so BTstack does not query remote features automatically; call
+  `hci_remote_features_query` on ACL connection complete or
+  `hci_get_sco_packet_length_for_connection` returns 3 (zero payload). The
+  Rust-facing controller must set `sco_status_prefix` in every supervisor.
+- **BTstack HID:** BTstack is the only pinned peer with a native HID
+  implementation. Its HID device uses Report ID 1 and its host is driven via
+  `HID_SUBEVENT_*`. BTstack restores `HID_HOST_CONNECTION_ESTABLISHED` only
+  after the SET_REPORT_RESPONSE callback returns, so issue the follow-up
+  GET_REPORT from a short timer rather than from inside that event. The BTstack
+  HID device also sends an input report immediately on channel open, before SDP
+  discovery, which is why the host drops pre-discovery data.
+- **HFP mSBC interop:** live peers need an explicit wideband mode
+  (`PeerOptions::wideband`, passed as `--wideband`). BTstack needs
+  `ENABLE_HFP_WIDE_BAND_SPEECH` and a clean rebuild when `btstack_config.h`
+  changes; its peer disables the in-band ring tone because BTstack otherwise
+  opens a CVSD SCO link before the call is answered. Zephyr needs
+  `CONFIG_BT_HFP_*_CODEC_NEG`/`_CODEC_MSBC`, an AG `.codec` callback, and HFP
+  1.6 or newer in the SDP record so its HF keeps the wideband features. BTstack
+  and Zephyr use the legacy setup command for transparent-codec links;
+  `peer_common.py` maps a transparent voice setting onto an LMP eSCO request.
+- **HFP interop PCM:** only Bumble exchanges PCM. BTstack and Zephyr assert the
+  SLC, call, and audio-link control plane in this harness.

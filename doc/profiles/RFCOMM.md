@@ -1,0 +1,65 @@
+# RFCOMM (`bt-classic-rfcomm`)
+
+RFCOMM provides serial-port emulation over L2CAP PSM `0x0003`, based on
+TS 07.10. The crate implements frame and MCC coding, the multiplexer and DLC
+state machines, credit-based flow control, timers, and RFCOMM SDP
+server-channel helpers.
+
+## Required behavior
+
+- L2CAP channel establishment to PSM `0x0003`; inbound and outbound roles.
+- Multiplexer control channel DLCI 0 and data DLCIs 2–61.
+- Frame coding: address, control, length (1- or 2-octet), optional credits,
+  information, FCS.
+- Link control commands: SABM, UA, DM, DISC, and unnumbered UIH data.
+- MCC commands: Parameter Negotiation (PN), Remote Port Negotiation (RPN),
+  Modem Status (MSC), Flow Control (FC), and Non-Supported Command (NSC).
+  RLS, FCON/FCOFF, and TEST are also handled.
+- DLC state machine: disconnected, connecting, connected, disconnecting.
+- Credit-based flow control when negotiated; bounded TX queue and credit
+  accounting.
+- Server channel allocation and SDP RFCOMM protocol descriptor support.
+- Per-DLC RX/TX buffers and backpressure; no silent drops.
+- Security: RFCOMM sessions can require authentication/encryption through the
+  L2CAP PSM policy.
+- Timers for SABM/UA/DISC responses and multiplexer startup.
+- Robustness: malformed frames, unknown MCC commands, invalid DLCIs, FCS
+  errors, and credit exhaustion are reported without panicking.
+
+## SDP helpers
+
+`bt-classic-rfcomm::sdp` allocates server channels and builds the RFCOMM
+`ProtocolDescriptorList` used by HSP, HFP, and other RFCOMM profiles.
+
+## Known pitfalls
+
+- **RFCOMM:** credit-based flow control inserts a credit octet in UIH frames
+  when negotiated. Get this and FCS handling right before building HFP.
+- **RFCOMM FCS coverage:** UIH frames compute the FCS over the address and
+  control octets only; SABM/UA/DM/DISC frames include the first length octet.
+  The credit octet and information field are never part of the FCS.
+- **RFCOMM DLCI direction:** the multiplexer initiator uses direction bit `0`
+  and the responder uses `1`. UIH C/R equals the initiator flag; UA/DM use the
+  response C/R. This matches BlueZ and Zephyr; do not derive it from BTstack's
+  older `outgoing` naming.
+- **RFCOMM framing boundary:** an L2CAP SDU carries one or more complete
+  RFCOMM frames. RFCOMM frames are never split across L2CAP SDUs; an incomplete
+  trailing frame is malformed.
+- **RFCOMM credit control:** PN commands use flow-control value `0xF0` and PN
+  responses use `0xE0`. The PN credit field grants the peer its initial TX
+  credits; later grants travel in UIH frames with P/F set and a credit octet.
+  Keep `RfcommConfig::initial_credits` at or below 7: Bumble masks the PN
+  credit octet with `0x07`, so a grant of 8 arrives as zero and the peer cannot
+  send. The live harness uses 7.
+- **RFCOMM session policy:** register PSM `0x0003` with a manual policy so the
+  session sees `L2capChannelRequest` and can accept or reject inbound sessions.
+  An `auto_accept` policy also works when at least one server channel is
+  registered with `RfcommSession::listen`.
+- **RFCOMM early SABM:** a peer may open the DLC with SABM instead of answering
+  our PN command. The session answers with a PN response that advertises no
+  credits and disables transmit credit accounting until a late PN response
+  arrives. Keeping the DLC in credit mode would leave it open with zero transmit
+  credits, so every `send` would queue forever.
+- **RFCOMM teardown:** `close(dlci)` closes one DLC; `disconnect(now)` closes
+  the multiplexer and releases the L2CAP channel. The session emits `Closed`
+  with `dlci == 0` for the multiplexer.

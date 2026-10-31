@@ -7,6 +7,9 @@ description = "Sans-IO Bluetooth BR/EDR host protocol core"
 license = "MIT OR Apache-2.0"
 keywords = ["bluetooth", "hci", "sans-io", "no-std"]
 categories = ["embedded", "network-programming", "no-std"]
+readme = "README.md"
+repository = "https://github.com/MatMaul/bt-classic-rs"
+documentation = "https://docs.rs/bt-classic-core"
 
 [dependencies]
 heapless = "0.9"
@@ -31,3 +34,6 @@ log = ["dep:log"]
 
 [lints.rust]
 unsafe_code = "deny"
+
+[package.metadata.docs.rs]
+all-features = true

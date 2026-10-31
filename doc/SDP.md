@@ -1,0 +1,238 @@
+# SDP
+
+This document covers the SDP server and client, the data-element and UUID
+codecs, the PDU set, continuation, robustness, and record composition. The
+per-profile service records live in the profile documents under
+[`profiles/`](profiles/).
+
+## Scope
+
+- SDP server and client over L2CAP PSM `0x0001`.
+- Basic-mode L2CAP is sufficient.
+- Initial server database is static (`&'static [ServiceRecord]`).
+- Dynamic registration remains a post-core extension (M11).
+- Client support covers the three request/response pairs and app-driven
+  continuation.
+
+## Data elements and UUIDs
+
+Encoding types for application-provided records:
+
+```rust
+pub enum Value<'a> {
+    Nil,
+    Uint(u64),
+    Int(i64),
+    Uuid(Uuid),
+    Text(&'a [u8]),
+    Bool(bool),
+    Sequence(&'a [Value<'a>]),
+    Alternative(&'a [Value<'a>]),
+    Url(&'a [u8]),
+}
+```
+
+Decoding is zero-copy and non-recursive:
+
+```rust
+pub struct Element<'a>;
+impl<'a> Element<'a> {
+    pub fn element_type(&self) -> ElementType;
+    pub fn as_uuid(&self) -> Option<Uuid>;
+    pub fn as_uint(&self) -> Option<u64>;
+    pub fn as_int(&self) -> Option<i64>;
+    pub fn as_bool(&self) -> Option<bool>;
+    pub fn as_text(&self) -> Option<&'a [u8]>;
+    pub fn as_str(&self) -> Option<&'a str>;
+    pub fn sequence(&self) -> Option<ElementIter<'a>>;
+    pub fn alternative(&self) -> Option<ElementIter<'a>>;
+}
+```
+
+- Enforce a maximum nesting depth (for example 8) and a maximum element count.
+- Size index 0–4 means 1/2/4/8/16 bytes; 5–7 means an additional 1/2/4-byte
+  length.
+- Reject truncated elements and invalid type/size combinations.
+- Text/URL are byte slices; `as_str` validates UTF-8 without failing the raw
+  view.
+
+UUIDs:
+
+```rust
+pub enum Uuid {
+    Uuid16(u16),
+    Uuid32(u32),
+    Uuid128([u8; 16]),
+}
+```
+
+- Encode 16/32-bit UUIDs compactly; encode custom UUIDs as 128-bit.
+- Expand 16/32-bit UUIDs to 128-bit using the Bluetooth base UUID.
+- Provide constants for common UUIDs.
+
+The core provides these profile UUID constants:
+
+- RFCOMM protocol `0x0003`
+- HSP Headset `0x1108` and HSP Audio Gateway `0x1112`
+- HFP Handsfree `0x111E` and HFP Audio Gateway `0x111F`
+- AVRCP Target `0x110C`, AVRCP `0x110E`, AVRCP Controller `0x110F`
+- AVCTP protocol UUID `0x0017` and the AVCTP browsing PSM `0x001B`
+- A2DP Source `0x110A`, A2DP Sink `0x110B`, Advanced Audio Distribution
+  `0x110D`
+- OBEX protocol `0x0008`, BIP `0x111A`, Imaging Responder `0x111B`, Imaging
+  Automatic Archive `0x111C`, and Imaging Referenced Objects `0x111D`
+- AVRCP 1.6 Cover Art OBEX target `7163dd54-4a7e-11e2-b47c-0050c2490048`
+
+## PDUs
+
+Common header: `PDU ID (1) | Transaction ID (2) | Parameter Length (2) |
+Parameters`.
+
+| PDU ID | PDU |
+|---:|---|
+| `0x01` | Error Response |
+| `0x02` | Service Search Request |
+| `0x03` | Service Search Response |
+| `0x04` | Service Attribute Request |
+| `0x05` | Service Attribute Response |
+| `0x06` | Service Search Attribute Request |
+| `0x07` | Service Search Attribute Response |
+
+Request/response details:
+
+- Search pattern: sequence of UUIDs; max record count (u16); continuation
+  state.
+- Search response: total/current record count, record handle list, continuation
+  state.
+- Attribute request: record handle (u32), max attribute byte count (u16),
+  attribute ID/ranges, continuation state.
+- Attribute response: attribute list byte count, `(attribute ID, data element)`
+  list, continuation state.
+- Search-attribute request/response combine the search pattern with attribute
+  selection.
+- Error response: error code (u16) plus optional info.
+
+Implementation notes:
+
+- Transaction IDs are client-selected and echoed.
+- Continuation state is at most 16 bytes and opaque to the client.
+- The server retains the original request context because continuation requests
+  do not repeat it.
+- The server may return fewer attributes to fit the maximum byte count and must
+  include continuation state if more remain.
+- `ServiceRecordHandle` (`0x0000`) is always available and synthesized from the
+  record handle.
+- A record matches when every UUID in the search pattern appears anywhere in
+  the record (see the pitfall below).
+- Attribute ID lists may contain individual IDs and ranges; enforce expansion
+  limits.
+
+## Server
+
+```rust
+pub struct ServiceRecord {
+    pub handle: u32,
+    pub attributes: &'static [Attribute],
+}
+
+pub struct Attribute {
+    pub id: u16,
+    pub value: Value<'static>,
+}
+```
+
+- `StackConfig` carries the static database and SDP client limits.
+- The server registers on L2CAP PSM `0x0001` when enabled.
+- Per SDP channel, store transaction ID, request kind, retained parameters,
+  continuation cursor, and continuation state.
+- Validate the static DB at startup; emit a configuration error rather than
+  misbehaving at runtime.
+- Respond with `ErrorResponse` for invalid record handles, malformed requests,
+  stale continuation state, oversized PDUs, and insufficient resources.
+- Bound simultaneous server transactions per connection.
+
+## Client
+
+States: `Idle`, `ConnectingL2cap`, `WaitingResponse`, `Parsing`,
+`EmittingEvents`, `WaitingForContinue`, `WaitingRaw`.
+
+- `sdp_connect(handle)` opens an L2CAP channel to PSM `0x0001`.
+- `sdp_search`, `sdp_get_attributes`, and `sdp_search_attributes` encode
+  requests.
+- Validate transaction ID, PDU type, lengths, and continuation state.
+- Emit `Event::SdpServiceRecord`, `Event::SdpComplete`, and `Event::SdpMore`.
+- `sdp_continue(handle)` resends the original request with the returned
+  continuation state.
+- Enforce a response timeout and a continuation-round limit.
+- `sdp_disconnect(handle)` closes the channel.
+- Provide `sdp_send_raw_pdu` and raw response access as an escape hatch.
+
+The core has a single per-link SDP client, shared by every profile. Start one
+discovery at a time per link.
+
+## Memory and continuation
+
+- SDP PDUs fit within the L2CAP MTU; the client uses the channel buffers.
+- The server generates responses directly into the channel TX buffer.
+- Retained request context and continuation cursors are small and bounded.
+- Never emit a truncated data element; use continuation instead.
+- Choose the default maximum response size to fit the default 672-byte L2CAP
+  MTU.
+
+## Robustness
+
+- Enforce PDU/parameter length consistency exactly.
+- Reject nesting beyond the configured depth.
+- Reject oversized UUID/attribute lists rather than allocating.
+- Reject continuation state longer than 16 bytes.
+- Treat unknown PDU IDs as an error response or drop with a counter.
+- Fuzz all SDP parsers.
+
+## Record composition and registration
+
+`SdpConfig.server` accepts one `&'static [ServiceRecord]`. The `sdp_records!`
+macro composes records exported by several profile crates into a single static
+database:
+
+```rust
+static DATABASE: &[ServiceRecord] = sdp_records![
+    a2dp::sdp::AUDIO_SINK_RECORD,
+    hfp::sdp::HANDS_FREE_RECORD,
+    avrcp::sdp::TARGET_RECORD,
+    bip::sdp::COVER_ART_RECORD,
+];
+```
+
+`ServiceRecord::new` and `Attribute::new` are `const` constructors for
+application records. The server validates the database when the stack is
+created: handles must be unique, attribute IDs strictly ascending, and
+`ServiceClassIDList` well formed. Profile crates allocate handles from the
+disjoint ranges documented in `bt-classic-core::sdp` (`A2DP_HANDLE_RANGE`,
+`HSP_HANDLE_RANGE`, `HFP_HANDLE_RANGE`, `AVRCP_HANDLE_RANGE`,
+`OBEX_HANDLE_RANGE`, `RFCOMM_HANDLE_RANGE`, and `HID_HANDLE_RANGE`).
+
+Dynamic SDP registration remains a post-core extension (M11).
+
+Zephyr's SDP client uses a 64-byte receive MTU, so a large response must be
+split across continuation chunks; see [Interoperability](INTEROP.md).
+
+## Known pitfalls
+
+- **SDP composition:** `SdpConfig.server` is one `&'static [ServiceRecord]`.
+  Combine records from separate profile crates with the `sdp_records!` macro;
+  it expands to a `const` block, so it works in both `static` initializers and
+  function scope. Keep handles inside each profile's documented range. Dynamic
+  registration is not implemented.
+- **Static SDP DB:** validate record handles and attribute ordering at startup.
+- **SDP service search:** a record matches when every UUID in the search
+  pattern appears anywhere in the record, not only in `ServiceClassIDList`.
+  AVCTP peers search for the AVCTP protocol UUID, which lives in the protocol
+  descriptor lists; matching only class IDs makes their AVRCP discovery fail
+  with `SDP_SERVICE_NOT_FOUND` (`0x82`).
+- **SDP truncated attribute lists:** some servers cap a response at their own
+  L2CAP MTU and cut the attribute list mid-element, leaving the enclosing
+  SEQUENCE lengths pointing past the included bytes (CSR-based Bose headsets do
+  this). The `AttributeListByteCount` field is authoritative: the parser clamps
+  such elements and drops the incomplete trailing attribute instead of
+  returning `Malformed`. Do not reintroduce a strict `used == count` check;
+  `sdp/pdu.rs` keeps a golden vector from a Bose capture.

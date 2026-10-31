@@ -1,0 +1,231 @@
+# Code map
+
+Where the implementation lives. Paths are relative to the repository root.
+
+## Core
+
+- `bt-classic-core/src/stack.rs` — `Stack`, ingress/egress, scheduler, queues,
+  connection state, and application events.
+- `bt-classic-core/src/hci/` — `cmd.rs` typed commands, `event.rs` parsing,
+  `acl.rs` ACL headers, `codes.rs` opcodes/event codes/status.
+- `bt-classic-core/src/gap/` — local config, EIR parsing and the
+  `EirAdvertisement` builder, security, connection state.
+- `bt-classic-core/src/l2cap/` — public types, signaling, ERTM codec, and
+  reliability state.
+- `bt-classic-core/src/sco.rs` — SCO/eSCO public types, the bounded link
+  table, TX/RX buffers, and packet-credit state.
+- `bt-classic-core/src/security.rs` — `SecurityManager`, the bounded
+  application-facing link-security state machine that answers pairing prompts
+  and drives authentication/encryption.
+- `bt-classic-core/src/action.rs` — `L2capAction`, the shared SDP/L2CAP action
+  type and its `apply` helper, used by every profile facade.
+- `bt-classic-core/src/pending.rs` — `PendingActions` and its `PendingL2cap`,
+  `PendingSco`, and `PendingSdp` queues: bounded retries for L2CAP
+  connects/sends/disconnects, SCO sends, and SDP connects/disconnects.
+- `bt-classic-core/src/sdp/` — elements, PDUs, server, client, UUIDs, the
+  `sdp_records!` database composition macro, and record-handle ranges.
+- `bt-classic-core/src/collections.rs` — the bounded collection facade:
+  `heapless` re-exports by default, and lazily heap-backed `alloc` wrappers
+  under the `alloc` feature. Capacity `N` and the fallible API are identical
+  in both builds.
+- `bt-classic-core/src/log.rs` — the opt-in logging module: the `Level` type,
+  the bounded `Line` renderer, the `log_at!` expansion behind the level
+  macros, `event_name`, and the target-aware `emit` used by the `log` backend.
+- `bt-classic-core/src/log_noop.rs` — the same level macros expanding to
+  nothing when logging is off or no backend is selected, so library call sites
+  stay unconditional.
+
+## Profiles
+
+- `bt-classic-a2dp/src/profile.rs` — `A2dpInput::from_event` and the shared
+  `bt_classic_core::L2capAction::apply` for applications that drive a
+  `DefaultStack`.
+- `bt-classic-a2dp/src/avdtp/` — AVDTP signaling and stream state, including
+  `SessionConfig::psm_policy`.
+- `bt-classic-a2dp/src/source.rs`, `sink.rs` — profile facades and their
+  `register_psm` helpers.
+- `bt-classic-a2dp/src/rtp.rs`, `sdp.rs` — RTP and SDP records.
+- `bt-classic-sbc/src/` — SBC codec, AVDTP capability handling, and `msbc.rs`
+  for HFP wideband framing and concealment.
+- `bt-classic-rfcomm/src/frame.rs` — TS 07.10 address/control/length/credit/
+  FCS coding.
+- `bt-classic-rfcomm/src/mcc.rs` — PN, RPN, RLS, MSC, FCON/FCOFF, TEST, and NSC.
+- `bt-classic-rfcomm/src/session.rs` — multiplexer and DLC state machines,
+  credits, timers, and bounded buffers.
+- `bt-classic-rfcomm/src/sdp.rs` — server-channel allocation and RFCOMM
+  `ProtocolDescriptorList` helpers.
+- `bt-classic-hfp/src/hsp/` — HSP facades (`headset.rs`, `audio_gateway.rs`),
+  the shared state machine (`session.rs`), the AT parser (`at.rs`), SDP records
+  and discovery (`sdp.rs`), and the bounded byte ring (`queue.rs`).
+- `bt-classic-hfp/src/hfp/` — HFP facades (`hands_free.rs`,
+  `audio_gateway.rs`), the shared SLC/audio engine (`session.rs`), the bounded
+  HFP AT parser and writer (`at.rs`), HFP SDP records and discovery (`sdp.rs`),
+  and the 16-bit PCM ring (`pcm.rs`).
+- `bt-classic-hfp/src/gateway.rs` — the combined `AudioGateway` facade: one
+  shared `RfcommSession`, an HFP engine and an HSP engine, server-channel
+  dispatch, profile selection, and the combined input/event/action types.
+- `bt-classic-avrcp/src/avctp.rs` — AVCTP transport header, fragmentation,
+  reassembly, and transaction labels.
+- `bt-classic-avrcp/src/avc.rs` — AV/C ctype, subunit address, opcode, passthrough,
+  unit/subunit info, and vendor-dependent frames.
+- `bt-classic-avrcp/src/pdu.rs` — AVRCP control and browsing PDU codecs,
+  notification values, element attributes, and status codes.
+- `bt-classic-avrcp/src/sdp.rs` — AVRCP controller/target SDP records through
+  1.6 and controller-side discovery.
+- `bt-classic-avrcp/src/session.rs` — the shared control/browsing and
+  cover-art engines, transaction and notification tables, automatic target
+  responses, the embedded BIP client/server routing, and the controller's
+  control-PSM fallback when SDP discovery fails.
+- `bt-classic-avrcp/src/profile.rs` — `AvrcpInput::from_event` and the
+  control/browsing/cover-art PSM policies; the facade returns
+  `bt_classic_core::L2capAction`.
+- `bt-classic-avrcp/src/controller.rs`, `target.rs` — profile facades,
+  PSM-registration helpers, and the cover-art commands/responses.
+- `bt-classic-obex/src/header.rs` — OBEX header identifiers, parsing, writing,
+  and bounded values.
+- `bt-classic-obex/src/packet.rs` — operations, response codes, and packet
+  framing.
+- `bt-classic-obex/src/session.rs` — the `ObexSession` L2CAP/SDP state machine,
+  SRM/SRMP handling, bounded body streaming, and `register_psm`.
+- `bt-classic-obex/src/bip.rs` — BIP Image Pull client/server helpers, image
+  handles, object types, and image-properties parsing.
+- `bt-classic-obex/src/sdp.rs` — BIP Imaging Responder records and discovery.
+- `bt-classic-obex/src/profile.rs` — `ObexInput::from_event` and
+  `ObexConfig::psm_policy`; the session returns `bt_classic_core::L2capAction`.
+- `bt-classic-hid/src/hidp.rs` — HIDP headers, transactions, report types,
+  protocols, handshake statuses, and HID_CONTROL operations.
+- `bt-classic-hid/src/descriptor.rs` — the bounded report-descriptor walker,
+  report-ID detection, and the standard boot keyboard/mouse descriptors.
+- `bt-classic-hid/src/sdp.rs` — `hid_device_record!`, the boot records, HID
+  service discovery, and record parsing.
+- `bt-classic-hid/src/host.rs` — the multi-device HID host, SDP discovery,
+  channel setup, reports, protocol/idle state, and timeouts.
+- `bt-classic-hid/src/device.rs` — the HID device, inbound channel handling,
+  automatic SET_REPORT/SET_PROTOCOL/SET_IDLE responses, GET_REPORT requests,
+  and input reports.
+- `bt-classic-hid/src/profile.rs` — `HidInput::from_event`, the shared
+  `HidEvent` surface, and the host/device configuration and PSM policies.
+- `bt-classic-embassy/src/adapter.rs` — `ControllerToHostPacket` ingress
+  (including reserved-handle validation and the synchronous-header
+  workaround) and `RawCommand`/`RawAcl`/`RawSync` egress.
+- `bt-classic-embassy/src/runner.rs` — `StackAccess`, `Application`, `Buffers`,
+  and the async `select`-based `Runner`.
+- `bt-classic-embassy/src/blocking.rs` — the non-blocking `BlockingRunner` and
+  its busy-write backpressure state.
+
+## Examples
+
+- `examples-embassy/examples/` — `audio_source` (pairing, A2DP/AVRCP
+  streaming, and an HFP/HSP Audio Gateway over one ACL link) over
+  `bt-hci-linux`, with shared application glue in `examples/common/`.
+- `examples-embassy/examples/common/mod.rs` — shared example setup: the
+  `BT_LOG` logger, address and stack helpers, the legacy PIN from the
+  environment, and security-notice logging. The security state machine itself
+  lives in `bt-classic-core::security`.
+- `examples-embassy/examples/audio_source.rs` — the application logic:
+  core-event forwarding, profile action application, profile selection, AVRCP
+  target service, and audio generation for A2DP, HFP, and HSP.
+
+## Simulated tests (`bt-classic-tests`)
+
+- `testing/bt-classic-tests/src/support/` — transport-independent harness
+  support: deferred L2CAP/SCO queues, profile action application, and owned core
+  event records shared by the simulated and live suites.
+- `testing/bt-classic-tests/tests/stack_rfcomm.rs` — two-stack RFCOMM multiplexer/DLC
+  setup, credit-controlled data exchange, small ACL and peer L2CAP MTUs,
+  malformed input, link loss, teardown, and SDP server-channel records.
+- `testing/bt-classic-tests/tests/golden_rfcomm.rs` — RFCOMM frame and MCC golden
+  vectors.
+- `testing/bt-classic-tests/tests/stack_sco.rs` — SCO/eSCO setup, incoming requests,
+  packet flow, credits, and teardown.
+- `testing/bt-classic-tests/tests/stack_hsp.rs` — two-stack HSP SDP discovery, RFCOMM
+  AT exchange, volume, ring/answer, SCO audio, PCM flow, security gating,
+  incoming SCO policy, and teardown.
+- `testing/bt-classic-tests/tests/stack_audio_gateway.rs` — an HFP Hands-Free
+  unit and an HSP headset each reach their engine through the combined
+  gateway's one RFCOMM session.
+- `testing/bt-classic-tests/tests/stack_hfp.rs` — two-stack HFP SLC establishment,
+  feature/indicator exchange, call lifecycle, dialling, CVSD and mSBC audio,
+  codec fallback, underrun/overrun, security gating, and teardown.
+- `testing/bt-classic-tests/tests/stack_profile_switch.rs` — one link switches
+  from A2DP streaming to an HFP call: the A2DP source suspends the AVDTP
+  stream, the HFP side opens the SLC, PCM flows in both directions, and A2DP
+  resumes without reconnecting. The Audio Gateway can be on either stack.
+- `testing/bt-classic-tests/tests/stack_avrcp.rs` — two-stack AVRCP SDP discovery, both
+  AVCTP channels, control commands, notifications, absolute volume, metadata,
+  browsing, passthrough, timeouts, malformed input, AVRCP 1.6 cover-art
+  handles/properties/images/thumbnails, SRM and continuation paths, and
+  teardown.
+- `testing/bt-classic-tests/tests/stack_obex.rs` — two-stack BIP SDP discovery,
+  direct-PSM connect, image properties, SRM and non-SRM chunked images,
+  thumbnails, malformed input, security gating, and teardown.
+- `testing/bt-classic-tests/tests/stack_hid.rs` — two-stack HID SDP discovery,
+  control/interrupt setup, boot keyboard/mouse and report-protocol traffic,
+  report IDs, GET/SET report, protocol and idle changes, virtual-cable unplug,
+  malformed messages, security gating, and teardown.
+- `testing/bt-classic-tests/tests/stack_l2cap_ordering.rs` — deterministic
+  delivery-order fuzzing of simultaneous connection, configuration, and
+  disconnection; both sides opening the same PSM at once; cross Basic/ERTM mode
+  negotiation; a mode switch deferred behind a sibling channel's signaling
+  transaction; duplicate Configure Requests; unknown options; and the Extended
+  Flow Specification option.
+- `testing/bt-classic-tests/tests/profile_event_routing.rs` — the composed-profile
+  regression: every facade ignores L2CAP requests, opens, and data for PSMs it
+  does not own, plus the accept/reject no-op policy after a channel closes.
+- `testing/bt-classic-tests/tests/profile_infrastructure.rs` — EIR builder vectors,
+  profile UUID constants, record-handle ranges, and multi-profile SDP
+  composition.
+- `testing/bt-classic-tests/src/support/hid.rs` — HID action application and
+  `CoreRecord` to `HidInput` mapping shared with the live suite.
+- `testing/bt-classic-tests/tests/support/fake_controller.rs` — scripted controller.
+
+## Live interoperability (`bt-classic-interop-tests`)
+
+- `testing/bt-classic-interop-tests/tests/interop_bumble.rs`,
+  `interop_btstack.rs`, and `interop_zephyr.rs` — live peer suites.
+- `testing/bt-classic-interop-tests/tests/support/avrcp.rs` — shared live AVRCP harness
+  and the peer-independent role tests used by `interop_bumble.rs` and
+  `interop_btstack.rs`, including the optional ERTM browsing channel, the
+  encrypted-link setup BTstack's browsing service requires, and the Zephyr
+  cover-art paths.
+- `testing/bt-classic-interop-tests/tests/support/hsp.rs` — shared live HSP harness and
+  the two peer-independent role tests used by `interop_btstack.rs`.
+- `testing/bt-classic-interop-tests/tests/support/hfp.rs` — shared live HFP harness and
+  the two peer-independent role tests used by every peer suite.
+- `testing/bt-classic-interop-tests/tests/support/a2dp_hfp.rs` — shared live
+  harness for the A2DP-to-HFP profile switch. It drives the combined Bumble,
+  BTstack, and Zephyr roles through A2DP streaming, AVDTP suspend, the HFP SLC,
+  PCM where the peer supports it, and A2DP resume on the same ACL link. The
+  Audio Gateway is our side (`a2dp-hf` peer) or the peer side (`a2dp-ag`).
+- `testing/bt-classic-interop-tests/tests/support/a2dp_sink_hfp.rs` — the
+  full-reverse harness (`a2dp-source-ag` peer). The peer is the A2DP source and
+  Audio Gateway; our side listens as an A2DP sink and opens the SLC as a
+  Hands-Free unit. It takes a peer-specific `SinkConfig` because the peer
+  source's encoder constrains the negotiated SBC parameters.
+- `testing/bt-classic-interop-tests/tests/support/hid.rs` — shared live HID
+  harness and the host/device role tests used by `interop_btstack.rs`.
+- `testing/bt-classic-interop-tests/tests/support/h4.rs` — H4 framing.
+- `testing/bt-classic-interop-tests/tests/support/interop.rs` — live peer spawning,
+  the HCI link and its `SecurityManager`-driven link-security setup, the
+  transport variability engine (ACL MTU limits, scheduled
+  drop/duplicate/corruption/disconnect faults, and raw PDU/event injection), and
+  peer-side L2CAP/ERTM configuration knobs.
+- `testing/bt-classic-interop-tests/tests/support/a2dp.rs` — shared A2DP setup and
+  pumping helpers for the live Bumble, BTstack, and Zephyr suites.
+- `testing/bt-classic-interop-tests/tests/support/rfcomm.rs` — shared live RFCOMM
+  harness, the two multiplexer-role test bodies used by every peer suite, and
+  the Bumble-only small peer L2CAP MTU canary.
+- `testing/bt-classic-interop-tests/tests/support/interop_suite.rs` — the
+  peer-independent A2DP interop test bodies plus the `Backend` capability
+  description and test macro. Each `interop_*.rs` file instantiates only the
+  tests its peer supports.
+- `testing/bt-classic-interop-tests/interop/` — Bumble, BTstack, and Zephyr peer
+  drivers. `peer_common.py` holds the shared Bumble classic-controller
+  workarounds; `zephyr/` is the out-of-tree Zephyr application and its
+  pinned-upstream patches.
+
+## Tooling
+
+- `scripts/check-docs.py` — checks that every local Markdown link resolves and
+  that every project Markdown file is reachable from `AGENTS.md`. CI runs it
+  before the Rust checks.

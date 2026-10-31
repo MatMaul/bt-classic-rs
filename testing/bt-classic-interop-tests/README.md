@@ -4,6 +4,9 @@ These tests put an independent Bluetooth stack on the other side of the HCI
 transport from `bt-classic-core`. They are `#[ignore]`d by default because they
 need external toolchains and only run on Unix.
 
+See [`doc/INTEROP.md`](../../doc/INTEROP.md) for the cross-repository peer
+coverage, harness behavior, and peer-specific quirks.
+
 ## Harness invariant
 
 These peers are comparison targets, not alternative implementations of the

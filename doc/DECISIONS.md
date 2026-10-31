@@ -1,0 +1,294 @@
+# Decisions
+
+Lightweight architecture decision records (ADRs). Each entry explains why a
+non-obvious constraint exists, so a future change does not remove it by
+accident. The design overview is in [Architecture](ARCHITECTURE.md); protocol
+behavior is in the layer and profile documents.
+
+Each entry is **Accepted** unless noted otherwise. To change a decision, update
+this document, the affected design document, and the tests in the same change.
+
+## D1 — Sans-IO, caller-driven core
+
+**Context:** The stack targets `no_std` embedded systems and must be
+deterministic and testable without a real controller.
+
+**Decision:** The core and profiles never perform I/O, never block, never read a
+clock, and never call into application code. The caller supplies `Instant`,
+delivers HCI input, and drains output. Actions returned by `poll_*` are delivered
+before polling again.
+
+**Consequences:** There is no transport or executor dependency in the protocol
+crates. Adapters live in `bt-classic-embassy`. The application owns the
+transport, clock, link keys, PCM, and policy. Do not add a hidden clock read, a
+blocking helper, or an async API to a protocol crate.
+
+**Alternatives rejected:** an internal async runtime, a transport trait in the
+core, or callbacks into application code would couple the stack to an executor
+or transport and make deterministic tests harder.
+
+## D2 — Bounded storage; `alloc` changes location, not limits
+
+**Context:** Every queue, table, buffer, and parser must have a compile-time
+bound, and the default build must not allocate.
+
+**Decision:** Use `heapless` collections and const-generic capacities with
+fallible APIs. The `alloc` feature swaps the storage behind
+`bt_classic_core::collections` for heap-backed containers, but keeps the same
+capacity `N`, error values, and overflow behavior.
+
+**Consequences:** `size_of` is a worst-case budget in the default build. Capacity
+exhaustion is observable (`NoResources`, `WouldBlock`, or a dropped event), and
+wire parsers rely on push failure to reject oversized input. Do not make a bound
+growth-dependent without auditing those parsers.
+
+**Alternatives rejected:** always allocating, or switching to unbounded `Vec`,
+would remove the embedded footprint guarantee.
+
+## D3 — One `Stack` per controller; application owns policy
+
+**Context:** A host stack can either be an OS-like daemon or a library that the
+application composes.
+
+**Decision:** One `Stack` instance represents one BR/EDR controller. The
+application owns the HCI transport, time source, link-key persistence, PCM
+capture/playback, role and power policy, and profile choice.
+
+**Consequences:** The stack does not persist link keys, drive audio hardware, or
+implement sniff/park/role-switch policy. Those are application responsibilities.
+
+**Alternatives rejected:** an OS-like host daemon with persistence and policy
+would be much larger and would not fit the embedded, `no_std` target.
+
+## D4 — Serialize HCI commands and L2CAP signaling
+
+**Context:** Controller command credits and deterministic correlation are easier
+to reason about with one outstanding transaction.
+
+**Decision:** Keep at most one HCI command in flight. Keep at most one
+outstanding outbound L2CAP signaling request per connection. Keep one SDU
+buffered per channel and direction.
+
+**Consequences:** Call setup can be slower than a pipelined implementation. The
+command queue and per-channel buffers are bounded. Do not assume concurrent
+command completion. Revisit only with profiling and a design update.
+
+**Alternatives rejected:** pipelining HCI commands or multiple outstanding
+signaling requests adds correlation, timeout, and backpressure complexity
+without a demonstrated need.
+
+## D5 — Static SDP database with composition
+
+**Context:** SDP records are needed by every profile, profiles live in separate
+crates, and the default build cannot allocate a dynamic database.
+
+**Decision:** `SdpConfig.server` is one `&'static [ServiceRecord]`. The
+`sdp_records!` macro composes records from several profile crates into one
+static database. Each profile uses a disjoint record-handle range. Dynamic
+registration remains a post-core extension.
+
+**Consequences:** Records are selected at build time. A multi-profile device must
+compose them statically. The database is validated at startup (unique handles,
+ascending attribute IDs, well-formed `ServiceClassIDList`). Do not allocate the
+server database in a library crate.
+
+**Alternatives rejected:** a dynamic registration API is deferred to M11 because
+it needs allocation and would complicate the static, bounded server.
+
+## D6 — Shared `L2capAction` and `PendingActions`
+
+**Context:** Every profile needs SDP and L2CAP operations, actions borrow
+profile buffers, and operations can return `WouldBlock`.
+
+**Decision:** The core owns `L2capAction` and its `apply` helper. Profiles with
+extra operations (HFP/HSP SCO) wrap it in their own action enum. The core also
+owns the bounded `PendingActions` bundle (`PendingL2cap`, `PendingSco`, and
+`PendingSdp`) for operations that returned `WouldBlock`.
+
+**Consequences:** There is one way to apply SDP/L2CAP actions to a `DefaultStack`.
+Every service pass must call `retry` or a deferred operation is dropped. Do not
+duplicate the action enum or the retry logic in a profile.
+
+**Alternatives rejected:** a per-profile action type would duplicate the apply
+logic and drift between profiles.
+
+## D7 — Core independent of `bt-hci`; adapter at the packet boundary
+
+**Context:** HCI transports vary (UART, USB, Linux user channel), and
+`bt_hci::Controller` consumes command completions internally.
+
+**Decision:** The core exposes a packet-shaped boundary (event code + params,
+ACL handle + PB flag + data, SCO handle + status + data, typed commands). The
+`bt-classic-embassy` adapter maps those to `bt-hci`'s `Transport` path. The
+`Controller` path is intentionally not implemented. Transports add the H4
+packet indicator; the adapter writes packet bodies only.
+
+**Consequences:** The stack owns command correlation and flow control. The
+adapter validates reserved handles and reconstructs the synchronous header.
+Do not make the core depend on `bt-hci` or move H4 framing into the adapter.
+
+**Alternatives rejected:** depending on `bt-hci` in the core would couple the
+protocol crates to a transport crate and its MSRV.
+
+## D8 — Basic L2CAP by default; ERTM follows the peer
+
+**Context:** SDP, RFCOMM, and AVCTP interoperate with basic-mode-only peers, while
+A2DP media and some browsing channels benefit from ERTM.
+
+**Decision:** Signaling, SDP, RFCOMM, and AVCTP use basic mode by default.
+`L2capChannelParams::accept_modes` and `PsmPolicy::accept_modes` default to both
+modes, so a channel follows a peer's ERTM request and falls back to basic when
+the peer rejects ERTM. ERTM is opt-in for callers that need it.
+
+**Consequences:** The mode-switch precedence rules exist to prevent crossed
+requests from settling on different modes. Do not force ERTM on every channel,
+and do not let a responder downgrade while the initiator can still upgrade.
+
+**Alternatives rejected:** ERTM everywhere breaks basic-only peers and adds
+retransmission complexity to channels that do not need it.
+
+## D9 — Synchronous audio in the core; one SCO/eSCO link per ACL
+
+**Context:** SCO/eSCO is a controller transport feature used by HSP and HFP, not
+a profile-specific protocol.
+
+**Decision:** The core owns SCO/eSCO setup, accept/reject, data, packet credits,
+voice settings, and the bounded link table. Profiles own codec negotiation, PCM
+rings, and pacing. Each ACL link has at most one synchronous link.
+
+**Consequences:** HFP and HSP share the one synchronous link, so SCO events are
+routed to the first profile whose SLC opened. Opening a second SCO link returns
+`WouldBlock`. Profiles must pace audio from `next_deadline`. Do not add a second
+SCO link per ACL without revisiting routing.
+
+**Alternatives rejected:** multiple simultaneous SCO links per ACL is out of
+scope for the current targets.
+
+## D10 — mSBC lives in `bt-classic-sbc`; HFP owns negotiation and routing
+
+**Context:** mSBC shares the SBC codec core with A2DP, but its framing and
+concealment are HFP-specific.
+
+**Decision:** `bt-classic-sbc` implements the SBC codec, the fixed mSBC
+configuration, H2 framing, sequence tracking, and packet-loss concealment. HFP
+negotiates the codec, routes SCO/eSCO packets, and paces PCM.
+
+**Consequences:** A2DP and HFP share one codec implementation. Do not duplicate
+mSBC state or framing in `bt-classic-hfp`.
+
+**Alternatives rejected:** implementing mSBC in the HFP crate would duplicate
+the codec and drift from the A2DP SBC implementation.
+
+## D11 — Prefer enhanced eSCO, keep the legacy fallback
+
+**Context:** Controllers vary in enhanced synchronous-command support,
+transparent coding, and packet types.
+
+**Decision:** Use `Enhanced Setup Synchronous Connection` when the controller
+advertises it, with the transparent eSCO parameters and the T2 packet mask for
+mSBC. If the controller rejects the parameters with `Invalid HCI Command
+Parameters`, retry once with the legacy transparent setup. The legacy command
+needs `VoiceSetting::TRANSPARENT_SCO` (`0x0303`).
+
+**Consequences:** The fallback is deliberate: a `ScoLinkType::Sco` plus an eSCO
+mask still lets the controller report an eSCO link. Do not remove the fallback
+or change the transparent voice setting to `0x0003`.
+
+**Alternatives rejected:** always using the legacy command loses 2M/transparent
+support; always using the enhanced command fails on controllers that reject the
+parameters.
+
+## D12 — HFP and HSP share one crate and one combined gateway
+
+**Context:** HSP and HFP both use RFCOMM, SCO, and AT command framing. A device
+that implements both must share one RFCOMM multiplexer per ACL link.
+
+**Decision:** Keep `hsp` and `hfp` as separate modules in `bt-classic-hfp`, and
+provide `bt_classic_hfp::AudioGateway` as one facade over one `RfcommSession`
+with one server channel per profile.
+
+**Consequences:** The two server channels must differ and the SDP records must
+advertise them. Do not create two RFCOMM facades for one link; each owns a
+multiplexer and both would accept the same L2CAP channel.
+
+**Alternatives rejected:** separate crates would duplicate the shared RFCOMM/SCO
+infrastructure and make the combined gateway awkward. Split only if the shared
+code stops justifying the combination.
+
+## D13 — AVRCP 1.6 cover art over BIP/OBEX, not AVCTP
+
+**Context:** AVRCP 1.6 defines cover art in terms of BIP Image Pull, not an AVCTP
+PDU.
+
+**Decision:** Run cover art as BIP Image Pull over an OBEX/GOEP L2CAP channel
+discovered through SDP. The AVRCP facades embed the `bt-classic-obex` client and
+server and stream image bytes in bounded chunks. Image bytes never enter AVCTP
+messages.
+
+**Consequences:** AVRCP and BIP share the core's single per-link SDP client, so
+their discoveries must not start simultaneously. Do not advertise the cover-art
+PSM unless the BIP path and image store are available.
+
+**Alternatives rejected:** tunneling images through AVCTP is not the specified
+transport and would break peer interoperability.
+
+## D14 — Controller-assisted security; application owns keys
+
+**Context:** BR/EDR pairing cryptography is controller-assisted, and persistent
+link-key storage is application policy.
+
+**Decision:** The host drives authentication, encryption, SSP/legacy pairing
+prompts, and security state through HCI. It does not compute keys. The
+application owns persistence and supplies/records link keys. `SecurityManager`
+is the bounded application-facing state machine. Secret material is redacted in
+`Debug`/`defmt` and logs.
+
+**Consequences:** There is no link-key database in the stack. A new
+secret-carrying command or event needs a redaction predicate. Do not add host
+cryptography or persistence to the library crates.
+
+**Alternatives rejected:** host-side pairing computations and key storage are
+out of scope and would pull in cryptographic dependencies and policy.
+
+## D15 — Logging is compile-time gated; one HCI byte dump
+
+**Context:** Logging must cost nothing when disabled and must not leak secrets.
+
+**Decision:** The level macros expand to nothing without `log` or `defmt`. Packet
+bytes are dumped once, at the HCI boundary. Higher layers log decisions,
+negotiations, deferrals, rejections, and lifecycle transitions. Secret-carrying
+HCI commands and events log `<redacted>`.
+
+**Consequences:** Call sites stay unconditional. Adding another hex dump of the
+same packet at a higher layer is redundant. A new secret-carrying command or
+event needs matching entries in `hci::event::carries_secret` or
+`Command::carries_secret`.
+
+**Alternatives rejected:** runtime-selected logging would add code size and a
+global configuration dependency to every crate.
+
+## D16 — Interop peers are comparison targets
+
+**Context:** Live tests need independent implementations, but the repository
+must not turn a peer into a second implementation of the profiles.
+
+**Decision:** Peer drivers and the Rust harness may contain controller,
+transport, and media-fixture shims only. A missing profile or protocol feature
+is skipped for that peer and documented in the peer module and coverage matrix.
+
+**Consequences:** Do not implement missing profile logic in a peer driver to make
+a test pass. Prefer a minimal upstream or configuration change. Coverage gaps are
+explicit.
+
+**Alternatives rejected:** using a peer as a reference implementation hides
+interoperability bugs and makes the harness maintainable only by reimplementing
+the profile.
+
+## Changing a decision
+
+If a decision needs to change:
+
+1. Explain the new constraint in the PR.
+2. Update this entry and the affected design document.
+3. Add or update the test that would catch a regression.
+4. Update [Status](STATUS.md) if the change affects implemented behavior.

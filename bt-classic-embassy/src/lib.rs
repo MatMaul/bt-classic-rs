@@ -44,6 +44,11 @@
 //! every pass and converts it to the core's microsecond clock. The default
 //! buffers match `bt_classic_core::DefaultStack`; use `Runner::with_buffers`
 //! to shrink them for a constrained target.
+//!
+//! # See also
+//!
+//! `doc/ARCHITECTURE.md` for the adapter design and `doc/TESTING.md` for the
+//! adapter and runner test commands.
 
 #![no_std]
 #![deny(unsafe_code)]

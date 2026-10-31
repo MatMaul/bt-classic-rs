@@ -1,7 +1,7 @@
 //! Backpressure queues shared by the simulated and live harnesses.
 //!
 //! Profile facades emit one action at a time and rely on the application to
-//! retry an operation that returned [`Error::WouldBlock`](bt_classic_core::Error::WouldBlock).
+//! retry an operation that returned [`Error::WouldBlock`].
 //! Both harnesses need the same deferral and retry policy, so it lives here.
 
 use std::collections::VecDeque;

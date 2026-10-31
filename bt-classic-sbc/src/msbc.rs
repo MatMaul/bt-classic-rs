@@ -3,7 +3,7 @@
 //! mSBC is the SBC profile used by Hands-Free Profile wideband speech. It has
 //! exactly one codec configuration — 16 kHz, mono, 15 blocks, 8 subbands,
 //! loudness allocation, and bitpool 26 — and its SBC header octets are zero.
-//! The [`Encoder`](crate::Encoder) and [`Decoder`](crate::Decoder) already
+//! The [`Encoder`] and [`Decoder`] already
 //! accept [`Config::msbc`] and raw 57-octet mSBC frames. This module adds the
 //! HFP-specific pieces:
 //!

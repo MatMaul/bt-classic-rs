@@ -1,0 +1,229 @@
+# Status
+
+This document records what is implemented and the per-milestone history. The
+forward-looking plan is in [`PLAN.md`](../PLAN.md).
+
+## Implemented baseline
+
+- HCI command encoding and event parsing for the BR/EDR subset used by GAP,
+  L2CAP, SDP, and A2DP.
+- Initialization, command scheduling/correlation/timeouts, ACL credits, and
+  bounded event queues.
+- GAP discovery, names, ACL connections, link information, roles, SSP/legacy
+  pairing, authentication, and encryption.
+- Per-link link supervision timeouts (`Write Link Supervision Timeout`)
+  through `StackConfig::link_supervision_timeout` for every new ACL link and
+  `Stack::set_link_supervision_timeout` for an established one. The local role
+  requested when auto-accepting an inbound ACL link is configurable through
+  `StackConfig::accept_role`.
+- Local EIR construction and advertisement (`Write Extended Inquiry Response`),
+  including `EirAdvertisement`, `StackConfig::eir`, and `Stack::set_eir`.
+- L2CAP basic mode and ERTM, including multi-channel-per-PSM support, FCS,
+  retransmission/reliability, and per-channel cleanup. Mode configuration
+  follows a peer's ERTM request and settles on Basic when the peer requires it.
+- SCO/eSCO synchronous audio: setup, accept/reject, enhanced eSCO parameters,
+  voice settings, bounded per-link TX/RX buffers, and SCO packet credits.
+- SDP server/client with static records and continuation.
+- Profile SDP UUID constants (HSP, HFP, AVRCP, AVCTP, AVDTP, RFCOMM, OBEX, BIP,
+  and AVRCP cover art), const record constructors, the `sdp_records!`
+  composition macro, and documented per-profile record-handle ranges.
+- A2DP/AVDTP/SBC/RTP source and sink, delay reporting, and live
+  Bumble/BTstack/Zephyr interoperability. The Zephyr peer covers streams and
+  source-driven lifecycle in both directions, plus multi-endpoint discovery,
+  RTP header status, rejections, and raw AVDTP transactions. Sink media
+  impairment, jitter, and PCM ring behaviour are asserted in-process by
+  `bt-classic-tests`.
+- RFCOMM: TS 07.10 frame/FCS coding, multiplexer startup, DLC setup and
+  teardown, PN/RPN/RLS/MSC/FCON/FCOFF/TEST/NSC commands, credit-based flow
+  control, per-DLC bounded TX buffers, retry timers, inbound acceptance, and
+  RFCOMM SDP server-channel helpers. Live interoperability covers both
+  multiplexer roles against Bumble, BTstack, and Zephyr.
+- mSBC for HFP wideband speech: the fixed 15-block configuration, raw `AD`
+  frames, H2 packet framing, sequence-gap reporting, and packet-loss
+  concealment, verified against FFmpeg in both directions.
+- HSP 1.2: `HspHeadset`/`HspAudioGateway` facades, SDP discovery of the Audio
+  Gateway's RFCOMM channel, the bounded `AT+CKPD`/`AT+VGS`/`AT+VGM`/`RING`
+  engine, link security gating, 8 kHz PCM rings, and SCO setup/teardown with
+  underrun/overrun reporting. An Audio Gateway can also initiate the SLC
+  (discover the peer's Headset record and open RFCOMM), and a Headset can listen
+  for it. HSP SDP records are built with `hsp_headset_record!`,
+  `hsp_audio_gateway_record!`, or `hsp_records!`. Live HSP interoperability
+  covers both roles against BTstack, the only peer with a native HSP
+  implementation, and exchanges PCM over the raw SCO HCI path.
+- HFP: `HfpHandsFree`/`HfpAudioGateway` facades, SDP discovery of the Audio
+  Gateway, the SLC state machine (`AT+BRSF`, `AT+CIND=?`/`?`, `AT+CMER`,
+  `AT+CHLD=?`, `AT+CLIP`, `AT+CCWA`, `AT+NREC`, `AT+CMEE`), indicator and call
+  state tracking, call control (`ATA`, `AT+CHUP`, `ATD`, `AT+BLDN`, `AT+CHLD`),
+  volume control, CVSD and mSBC codec negotiation (`AT+BAC`/`AT+BCC`/`AT+BCS`),
+  and bounded 8-bit/16-bit PCM rings over SCO/eSCO. An Audio Gateway can also
+  initiate the SLC: it discovers the peer's Hands-Free record and opens the
+  RFCOMM DLC on its server channel, and a Hands-Free unit can listen for such a
+  connection. HFP SDP records are built with `hfp_hands_free_record!`,
+  `hfp_audio_gateway_record!`, or `hfp_records!`.
+- Combined HFP/HSP Audio Gateway: `bt_classic_hfp::AudioGateway` owns one
+  `RfcommSession` per link plus an HFP engine and an HSP engine, registers a
+  distinct server channel for each, and routes inbound DLCIs by server channel.
+  It exposes `AudioGatewayInput` (`from_event` and direct construction for the
+  harnesses), `AudioGatewayEvent`, and `AudioGatewayAction`; HFP and HSP still
+  have their standalone facades. Simulated two-stack tests cover an HFP
+  Hands-Free unit and an HSP headset reaching their engines through one shared
+  session.
+- AVRCP: AVCTP over L2CAP PSMs `0x0017` and `0x001B` with transaction
+  labels, single/start/continue/end packets, fragmentation, reassembly, and
+  transaction timeouts; the AV/C ctype/address/opcode codec; capabilities,
+  player application settings, element attributes, play status, register
+  notification, absolute volume, addressed player, and the AVRCP 1.4 browsing
+  PDUs; `AvrcpController`/`AvrcpTarget` facades; and controller/target SDP
+  records through AVRCP 1.6. A controller falls back to the well-known control
+  PSM when SDP discovery fails. Live AVRCP control-channel interop covers both
+  roles against Bumble and BTstack. BTstack also covers live browsing in both
+  directions over an encrypted ACL link and an ERTM browsing channel; Bumble has
+  no browsing implementation.
+- AVRCP 1.6 cover art: the AVRCP facades embed the `bt-classic-obex` BIP Image
+  Pull client/server on a separate OBEX L2CAP channel. The target returns its
+  `DefaultCoverArt` image handle through `GetElementAttributes`, the controller
+  discovers the BIP Imaging Responder over SDP, and both roles stream image
+  properties, images, and linked thumbnails in bounded chunks without putting
+  image bytes in AVCTP messages. Live interop covers our controller against
+  Zephyr's BIP responder, and our target against BTstack's cover-art client and
+  Zephyr's cover-art controller. BTstack has a cover-art client but no BIP
+  responder; Zephyr has both roles. Bumble has no BIP/OBEX implementation, so it
+  does not run cover-art tests. Our target advertises the cover-art PSM in the
+  AVRCP record's additional protocol descriptor list. Zephyr's AVRCP/BIP servers
+  require `BT_SECURITY_L2`, GOEP selects ERTM for OBEX, and Zephyr needs
+  `CONFIG_BT_L2CAP_FCS` to accept our FCS option.
+- OBEX/GOEP and BIP Image Pull: the `bt-classic-obex` crate provides the OBEX
+  header and packet codecs, `ObexSession` over L2CAP with SDP discovery or a
+  known PSM, CONNECT/DISCONNECT/GET/PUT/ABORT/SETPATH, SRM/SRMP negotiation,
+  bounded body streaming, BIP Image Pull `BipClient`/`BipServer` helpers,
+  image-properties parsing, and BIP Imaging Responder SDP records. Simulated
+  two-stack tests cover SDP discovery, direct-PSM connect, image properties,
+  SRM and non-SRM chunked images, thumbnails, malformed input, security
+  gating, and teardown. The AVRCP facades embed the BIP client/server and
+  expose the cover-art actions/events.
+- HID: `bt-classic-hid` provides `HidHost` and `HidDevice` facades, the
+  HIDP message codec (HANDSHAKE, HID_CONTROL, HID_GET/SET_REPORT,
+  HID_GET/SET_PROTOCOL, HID_GET/SET_IDLE, HID_DATA), boot and report
+  protocols, input/output/feature reports, virtual-cable unplug,
+  reconnect-initiate, bounded multi-device host tracking, and HID Device SDP
+  records through `hid_device_record!` (plus boot keyboard/mouse records).
+  Simulated two-stack tests cover discovery, both channels, reports, protocol
+  and idle changes, report IDs, malformed messages, security gating, and
+  teardown. Live HID interop covers both roles against BTstack, the only peer
+  with a native HID implementation.
+- `bt-classic-embassy` adapter: the async `Runner` selects between `bt-hci`
+  controller input, the earliest core/profile deadline, and outbound writes;
+  the blocking `BlockingRunner` mirrors it with a non-blocking `step` loop and
+  retains a packet that the transport reports as busy. Applications implement
+  `Application` to forward core events into profile facades and apply their
+  actions from `service`. The core and profiles do not depend on `bt-hci` or
+  `embassy`.
+- `examples-embassy` applications: the merged `audio_source` example runs an
+  inquiry, pairs/encrypts the link, streams A2DP, serves the AVRCP target, and
+  serves an HFP/HSP Audio Gateway over one ACL link. It advertises all four
+  services, selects the profile with `--profile auto|a2dp|hfp|hsp`, and sets a
+  link supervision timeout. The applications use the profile crates'
+  `Input::from_event` adapters, the shared `bt_classic_core::L2capAction::apply`
+  helper, and the core's `PendingActions` retry queues, so they do not depend on
+  the harness support in `testing/`.
+- Application adapters: the A2DP, AVRCP, RFCOMM, HFP, HSP, OBEX, and HID crates
+  expose `Input::from_event`, plus profile-local PSM policy and registration
+  helpers. SDP and L2CAP operations are the core's shared
+  `bt_classic_core::L2capAction`, which owns the `apply` helper; profiles with
+  extra operations (HFP/HSP SCO) add their own enum around it. `bt-classic-core`
+  also provides the bounded `PendingActions` bundle (`PendingL2cap`,
+  `PendingSco`, and `PendingSdp`) for operations returning `WouldBlock`.
+- Opt-in heap storage: `bt_classic_core::collections` re-exports `heapless` in
+  the default build and switches to lazily heap-backed bounded wrappers over
+  `alloc::vec::Vec`, `alloc::collections::VecDeque`, and `alloc::string::String`
+  with the `alloc` feature. Capacity `N` stays a hard bound, so protocol limits,
+  overflow handling, and failure modes are unchanged; only the storage location
+  differs. Every library crate forwards `alloc`. The `alloc` build's
+  `DefaultStack` also uses larger table capacities (16 connections, 64 L2CAP
+  channels, 128 events) while keeping the ACL/L2CAP/SCO payload bounds. See
+  [Memory](MEMORY.md) for the measured footprints.
+- Opt-in logging: `bt-classic-core::log` renders bounded single-line records
+  and provides the `error!`, `warn!`, `info!`, `debug!`, and `trace!` macros.
+  Packet byte dumps are emitted once, at the HCI boundary; the core and every
+  profile log layer decisions instead. The records are enabled by the `log`
+  feature, which renders them through the host `log` crate, or by `defmt`,
+  which renders them through defmt; with neither feature the macros expand to
+  nothing. The examples and both test harnesses install a `log` logger gated by
+  `BT_LOG`, which takes a global level plus per-module overrides. See
+  [Logging](LOGGING.md).
+
+## Not implemented yet
+
+- Dynamic SDP record registration (static multi-profile composition is
+  implemented).
+- Remaining classic profiles: SPP, PAN/BNEP, OPP/FTP/PBAP/MAP/SYNC, DUN, SAP,
+  and Device ID/PnP.
+
+Next work is M8 (interoperability and conformance completion). See the roadmap
+in [`PLAN.md`](../PLAN.md).
+
+## Milestone history
+
+The detailed per-milestone implementation notes that used to live in `PLAN.md`
+were removed once the work landed. In short:
+
+- The core HCI/L2CAP/GAP/SDP stack, ERTM, the A2DP/AVDTP/SBC/RTP stack, the
+  mSBC codec and H2 framing, the golden-vector corpus, and the Bumble/BTstack
+  A2DP interop harness are complete. SCO/eSCO synchronous transport (M1) is
+  complete. Profile infrastructure (M2) is complete. RFCOMM (M3) is complete:
+  the frame/MCC codec, multiplexer and DLC state machines, credit flow control,
+  SDP server-channel helpers, golden vectors, and two-stack integration tests
+  landed. Live RFCOMM interop covers both multiplexer roles against Bumble,
+  BTstack, and Zephyr.
+- HSP (M4) is implemented and covered by two-stack simulated tests: SDP
+  discovery, RFCOMM AT setup, volume, ring/answer, SCO audio, PCM flow, security
+  gating, and teardown. Live HSP interop covers both roles against BTstack, the
+  only peer with a native HSP implementation, and exchanges PCM over the raw
+  SCO HCI path.
+- HFP (M5) is implemented and covered by two-stack simulated tests: SLC
+  establishment, feature and indicator negotiation, call lifecycle, dialling,
+  CVSD and mSBC codecs, codec fallback, PCM flow, security gating, and teardown.
+  Live HFP interop covers both roles against Bumble, BTstack, and Zephyr on CVSD
+  and on mSBC negotiation-only sessions; Bumble also exchanges CVSD PCM over the
+  virtual SCO link.
+- AVRCP (M6.1) is implemented and covered by codec goldens and two-stack
+  simulated tests: SDP discovery, control and browsing channels, control
+  commands, metadata, play status, capabilities, notifications, absolute
+  volume, passthrough, browsing responses, transaction timeouts, malformed
+  input, and teardown. Live AVRCP interop covers both roles against Bumble and
+  BTstack, including metadata, notifications, and volume; BTstack also covers
+  live browsing in both directions over ERTM. Bumble has no browsing channel,
+  so its coverage stays control-only.
+- The remaining A2DP interop items (pinned CI job, hermetic transcript replay,
+  optional BlueZ peer, and A2DP parser fuzzing) are tracked under the
+  interoperability milestone in `PLAN.md`.
+- M6.2 is implemented: `bt-classic-obex` provides OBEX/GOEP and BIP Image Pull,
+  the AVRCP facades embed the client/server and expose cover-art
+  actions/events, the target returns its `DefaultCoverArt` handle, and live
+  interop covers our controller against Zephyr's BIP responder and our target
+  against BTstack's cover-art client and Zephyr's cover-art controller.
+  Simulated tests cover SRM, continuation, chunking, the default handle, and
+  independent teardown. BTstack has no BIP Image Pull responder; Bumble has no
+  BIP/OBEX implementation.
+- M7 is implemented: `bt-classic-hid` provides the HIDP codec, host/device
+  facades, boot and report protocols, report and control transactions, a
+  bounded descriptor walker, and HID SDP records. Simulated two-stack tests
+  cover discovery, both channels, reports, protocol/idle changes, report IDs,
+  malformed input, security gating, and teardown. Live interop covers our host
+  against BTstack's HID device and our device against BTstack's HID host;
+  Bumble and Zephyr have no HID implementation.
+- M10 is implemented: `bt-classic-embassy` drives the core and profiles
+  unchanged over `bt-hci` transports. The async `Runner` selects between
+  controller input, core/profile deadlines, and outbound writes; the blocking
+  `BlockingRunner` provides the same loop for polled transports. Integration
+  tests cover stack initialization over fake async and blocking transports,
+  A2DP SDP discovery through the runner, reserved-handle rejection, and busy
+  write backpressure. The separate `examples-embassy` crate uses `bt-hci-linux`
+  for A2DP source streaming and for HFP/HSP Audio Gateway sessions with a real
+  headset.
+
+## Keeping this current
+
+When a milestone lands, update [`PLAN.md`](../PLAN.md), this document, the
+affected topical document, and [`README.md`](../README.md) if the crate list or
+public usage changed.

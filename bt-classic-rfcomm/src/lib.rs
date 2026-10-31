@@ -32,6 +32,11 @@
 //! peer's credit grants.
 //!
 //! The crate is `no_std`, allocation-free, and denies `unsafe_code`.
+//!
+//! # See also
+//!
+//! `doc/profiles/RFCOMM.md` for framing, DLC, credit, and interoperability
+//! details.
 
 #![no_std]
 #![deny(unsafe_code)]

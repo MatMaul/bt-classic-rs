@@ -24,6 +24,11 @@
 //! client continues a `GET` with a bare request after each `Continue`.
 //!
 //! The crate is `no_std`, allocation-free, and denies `unsafe_code`.
+//!
+//! # See also
+//!
+//! `doc/profiles/OBEX.md` for OBEX/GOEP and BIP Image Pull design, headers,
+//! SRM, and cover-art integration.
 
 #![no_std]
 #![deny(unsafe_code)]

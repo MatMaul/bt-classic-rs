@@ -1,0 +1,88 @@
+# A2DP (`bt-classic-a2dp` and `bt-classic-sbc`)
+
+A2DP is split across two crates:
+
+- `bt-classic-sbc` — the fixed-point, allocation-free SBC codec, AVDTP SBC
+  capability negotiation, the bitpool policy, and mSBC for HFP wideband speech.
+- `bt-classic-a2dp` — AVDTP signaling and stream endpoints, RTP framing, Audio
+  Source/Sink SDP records, and the `A2dpSource`/`A2dpSink` facades.
+
+The profile is sans-IO: the caller supplies time, core events, and PCM; the
+profile returns AVDTP/L2CAP actions and RTP media packets. The core never
+depends on the profile crate.
+
+## Facade semantics
+
+- The application forwards relevant core events through `A2dpInput`; this
+  avoids holding a core borrow while the profile runs.
+- Actions borrow profile buffers and must be applied before the next poll.
+- `A2dpSource::connect` performs SDP discovery, opens AVDTP signaling,
+  discovers endpoints, and configures/opens/starts the stream.
+- `write_pcm` fills a bounded ring; encoding is paced by supplied time and the
+  negotiated sample rate. `poll_media` returns one RTP packet at a time.
+- `A2dpSink` decodes RTP/SBC into a bounded PCM ring and reports loss, reorder,
+  underrun, and overrun.
+- Security is checked before stream setup; the profile emits
+  `SecurityRequired` and never pairs by itself.
+- Delay Reporting is negotiated as an AVDTP service category.
+
+Representative types are listed in [API](../API.md).
+
+## AVDTP and RTP
+
+- AVDTP signaling runs over L2CAP PSM `0x0019`; media runs over a separate
+  L2CAP channel in basic mode by default, optionally ERTM.
+- The signaling channel supports one outstanding transaction per direction and
+  paces the stream lifecycle: discover, get capabilities, set configuration,
+  open, start, suspend, close, reconfigure, abort.
+- RTP framing carries the SBC payload; the sink validates sequence numbers and
+  reports loss/reorder.
+- Delay Reporting is negotiated as an AVDTP service category.
+
+## SBC and mSBC
+
+- The SBC encoder/decoder is fixed-point and allocation-free, with
+  const-generic state.
+- AVDTP SBC capability negotiation and the bitpool policy live in
+  `bt-classic-sbc`.
+- mSBC uses 15 blocks, 8 subbands, bitpool 26, 16 kHz mono, plus H2 framing,
+  CRC, and packet-loss concealment. `Blocks::Fifteen` is mSBC-only and stays out
+  of `Blocks::ALL`; the codec is reachable through `Config::msbc()` or
+  `MsbcEncoder`, and H2 framing plus concealment live in
+  `bt-classic-sbc::msbc`.
+
+## Service records
+
+`bt-classic-a2dp::sdp` provides the Audio Source and Audio Sink records:
+
+- Audio Source: `ServiceClassIDList` contains Audio Source (`0x110A`) and
+  Advanced Audio Distribution (`0x110D`); protocol descriptor is L2CAP with
+  AVDTP PSM `0x0019`; profile descriptor carries the A2DP version (default
+  1.3); `SupportedFeatures` (`0x0311`) advertises source features.
+- Audio Sink: `ServiceClassIDList` contains Audio Sink (`0x110B`) and Advanced
+  Audio Distribution (`0x110D`); same protocol/profile descriptors with sink
+  feature bits.
+- A2DP source searches for Audio Sink; A2DP sink searches for Audio Source.
+- Codec capabilities are discovered through AVDTP, not SDP.
+- Records are static; runtime changes require M11 dynamic registration or
+  static composition.
+
+## Known pitfalls
+
+- **AVDTP Accept and Reject bodies:** `SetConfiguration`, `Reconfigure`, `Open`,
+  `Start`, `Close`, and `Suspend` Accepts carry no body in AVDTP, but some sinks
+  echo the ACP SEID anyway; `decode_body` ignores trailing Accept bytes. Some
+  peers also omit the leading ACP SEID or service category from a Reject and
+  send only the error code, so both one- and two-octet Reject bodies are read as
+  the error. Do not make either form a fatal `BadLength`; failing the Accept
+  leaves the profile's transaction open and a Start never completes.
+- **mSBC:** it uses 15 blocks, 8 subbands, bitpool 26, 16 kHz mono, plus H2
+  framing, CRC, and packet-loss concealment. `Blocks::Fifteen` is mSBC-only and
+  stays out of `Blocks::ALL`; the codec is reachable through `Config::msbc()`
+  or `MsbcEncoder`, and H2 framing plus concealment live in
+  `bt-classic-sbc::msbc`. The encoder's odd/even analysis constants carry
+  across frames because a 15-block frame toggles parity; do not reset that state
+  per frame, and keep an FFmpeg round-trip check to catch it.
+
+A2DP and AVRCP share the core's single per-link SDP client. Start one discovery
+at a time; the example's ordering is in [Examples](../EXAMPLES.md).

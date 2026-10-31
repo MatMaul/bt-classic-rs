@@ -30,6 +30,11 @@
 //! The profile owns no clock and performs no I/O.
 //!
 //! The crate is `no_std`, allocation-free, and denies `unsafe_code`.
+//!
+//! # See also
+//!
+//! `doc/profiles/A2DP.md` for AVDTP, RTP, SBC, service records, pitfalls, and
+//! interoperability notes.
 
 #![no_std]
 #![deny(unsafe_code)]

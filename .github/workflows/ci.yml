@@ -13,6 +13,8 @@ jobs:
         with:
           components: clippy, rustfmt
       - run: cargo fmt --all -- --check
+      - name: Documentation check
+        run: python3 scripts/check-docs.py
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - name: Golden vectors
         run: |

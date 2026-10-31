@@ -1,6 +1,6 @@
 //! Packet translation between `bt-hci` and the sans-IO core.
 //!
-//! Ingress uses [`bt_hci::transport::ControllerToHostPacket`]. Egress types
+//! Ingress uses [`bt_hci::ControllerToHostPacket`]. Egress types
 //! implement [`bt_hci::transport::PacketToController`] so the async and
 //! blocking runners can hand them to any `bt-hci` transport.
 //!

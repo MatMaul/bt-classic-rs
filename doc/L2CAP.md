@@ -1,0 +1,251 @@
+# L2CAP
+
+This document describes the core L2CAP implementation: basic mode, signaling,
+configuration, fragmentation, the PSM registry, the security hook, and Enhanced
+Retransmission Mode (ERTM).
+
+## Scope and layering
+
+- BR/EDR only.
+- Fixed channel: signaling (`0x0001`). ATT/SMP routing hooks remain a post-core
+  extension.
+- Dynamic connection-oriented channels in basic mode and ERTM.
+- One L2CAP PDU at a time per channel in each direction.
+- L2CAP is the transport for SDP, A2DP/AVDTP, RFCOMM, and AVCTP.
+
+## CIDs and channel table
+
+- Signaling CID: `0x0001`.
+- Dynamic local CIDs: allocate from a configurable range starting at `0x0040`,
+  avoiding CIDs in use; return `NoResources` if none are free.
+- A `Channel` records local/remote CID, PSM, owner, state, MTUs, security,
+  RX/TX state, and per-direction buffers.
+- `L2CAP_MTU` is the SDU capacity, excluding the 4-byte L2CAP header.
+- When a connection is disconnected, all its channels are closed locally
+  without sending disconnection requests.
+
+## Signaling channel
+
+PDU format:
+
+```text
+Command Code (1) | Identifier (1) | Length (2) | Data (Length)
+```
+
+Commands: Command Reject, Connection Request/Response, Configure
+Request/Response, Disconnection Request/Response, Echo Request/Response,
+Information Request/Response.
+
+Implementation details:
+
+- Command identifiers are per connection, 1–255, wrapping. Do not reuse an
+  identifier while a response is outstanding.
+- Keep one outstanding outbound signaling request per connection. Inbound
+  requests are answered independently.
+- Match responses by identifier and expected command type. Unknown identifiers
+  are ignored and counted.
+- `Connection Response` with `Pending` keeps the channel waiting; a final
+  response completes it.
+- Unknown command codes produce a Command Reject.
+- Requests referencing unknown CIDs produce the appropriate Command Reject or
+  Connection Response error.
+- Multi-byte fields are little-endian; enforce the signaled length exactly.
+
+## Channel state machine
+
+```mermaid
+stateDiagram-v2
+    [*] --> Closed
+    Closed --> WaitConnectRsp: outbound connect
+    Closed --> WaitConnect: inbound Connection Request
+    WaitConnectRsp --> WaitConnectRsp: Pending response
+    WaitConnectRsp --> Config: success response
+    WaitConnectRsp --> Closed: failure / timeout
+    WaitConnect --> Config: accept
+    WaitConnect --> Closed: reject
+    Config --> Open: local and remote configuration complete
+    Open --> WaitDisconnect: local disconnect
+    Open --> WaitDisconnect: remote Disconnection Request
+    WaitDisconnect --> Closed: response / timeout
+    Config --> Closed: disconnect / failure
+```
+
+- Configuration directions are independent; both sides may send Configure
+  Requests simultaneously.
+- `WaitConnect` may auto-accept (SDP, configured PSMs) or emit
+  `Event::L2capChannelRequest`.
+- Protocol violations close/reject the channel and emit an error.
+- Timeouts use a configurable RTX value.
+
+## Configuration
+
+- Send a Configure Request with the MTU option carrying the local RX MTU.
+- Parse MTU, flush timeout, QoS, and Retransmission/Flow Control options.
+  Basic-mode peers keep working unchanged; ERTM is requested only by callers
+  that need it.
+- Unknown option types receive an "Unknown Options" response containing the
+  unknown bytes.
+- Record the peer's MTU for TX sizing. Validate option lengths and reject
+  malformed options.
+
+## Fragmentation and reassembly
+
+TX:
+
+- Single-fragment PDUs use `PbFlag::Complete`.
+- Multi-fragment PDUs use `FirstFlushable`/`FirstNonFlushable` followed by
+  `Continuing`.
+- Each fragment is at most `min(controller ACL MTU, output buffer, remaining
+  L2CAP bytes)`.
+- Only emit when the controller has ACL credit; if a flush discards fragments,
+  report the loss and reset TX state.
+
+RX:
+
+- `Complete` carries the whole PDU.
+- `First*` starts reassembly from the 4-byte L2CAP header.
+- `Continuing` appends to the per-connection reassembly state.
+- A new start while incomplete discards the incomplete PDU and increments an
+  error counter.
+- Reject PDUs larger than the destination channel RX capacity; never truncate
+  silently.
+- Signaling is processed immediately; application PDUs become events; SDP PDUs
+  are routed to the SDP client/server.
+
+## PSM registry and data API
+
+- `register_psm(psm, PsmPolicy)` stores a bounded entry.
+- `PsmPolicy` includes auto-accept, security requirements, MTU, mode/accept
+  modes, ERTM parameters, and flush timeout.
+- The SDP server automatically registers PSM `0x0001`.
+- Profile PSMs:
+  - RFCOMM: `0x0003`
+  - HID control: `0x0011`
+  - HID interrupt: `0x0013`
+  - AVCTP control: `0x0017`
+  - AVCTP browsing: `0x001B`
+  - AVDTP: `0x0019`
+  - OBEX: `0x1001`
+- Incoming Connection Request:
+  - Unknown PSM → `PSM Not Supported`.
+  - No free channel → `No Resources Available`.
+  - Security not satisfied → `Security Block` plus `Event::SecurityRequired`.
+  - Auto-accept → accept and configure.
+  - Manual → hold and emit `Event::L2capChannelRequest`.
+- `l2cap_send` copies the SDU into the channel TX buffer and returns
+  `WouldBlock` if busy.
+- `poll_acl` drains one fragment at a time.
+- Received data is surfaced as `Event::L2capData`; lifecycle and backpressure
+  use `L2capChannelOpened`, `L2capChannelClosed`, and `L2capTxReady`.
+
+## Security hook
+
+- Each PSM can require authentication, encryption, MITM protection, and/or
+  authorization.
+- L2CAP checks the connection's `SecurityState` before accepting/opening.
+- Security failures are reported explicitly; automatic deferred acceptance is a
+  later enhancement.
+- RFCOMM, HFP/HSP, and AVRCP should normally require an authenticated and
+  encrypted link. HID also normally requires one.
+
+## ERTM
+
+Basic mode remains the preferred mode for signaling, SDP, RFCOMM, AVCTP, and
+application channels. The configuration procedure follows a peer that requests
+ERTM: `L2capChannelParams::accept_modes` and `PsmPolicy::accept_modes` default
+to both modes, so a channel upgrades when the peer asks for it and falls back to
+Basic when the peer rejects ERTM. ERTM is implemented as a generic L2CAP feature
+in `l2cap/ertm.rs` and `l2cap/reliability.rs` and is used by A2DP media when
+configured.
+
+- Mode negotiation uses the Retransmission and Flow Control option (`0x04`),
+  FCS option (`0x05`), and extended-feature advertisement.
+- The frame codec supports I-frames and S-frames (RR, RNR, REJ, SREJ), the
+  extended control field, SAR, MPS-boundary rules, and FCS.
+- The reliability state machine covers sequence assignment, retransmission,
+  duplicate discard, reordering recovery, RR/RNR, retransmission/monitor timers,
+  maximum transmit, flush recovery, and per-channel counters.
+- Several channels may share a PSM; each negotiates its own mode, parameters,
+  windows, and timers.
+- The signaling channel remains in basic mode.
+- ERTM buffers are bounded by `L2CAP_MTU`; the negotiated TX window bounds
+  outstanding frames.
+- ERTM is not required for RFCOMM, HSP/HFP, or AVCTP; those channels still
+  follow a peer that requests it.
+
+## Known pitfalls
+
+- **L2CAP mode negotiation:** `L2capChannelParams::mode` is the preferred mode
+  and `accept_modes` (default `L2capModeMask::ALL`) is what the channel may
+  settle on. `PsmPolicy::accept_modes` also defaults to both modes, so a service
+  follows the peer without extra configuration. After an `Unacceptable
+  Parameters` response the channel retries once in its other accepted mode
+  (`local_cfg_retried`). A second rejection closes the channel. Narrow
+  `accept_modes` to enforce a mode.
+- **Mode switch ordering:** when a Configure Request changes the mode, the
+  replacement Configure Request must reach the peer before the Configure
+  Response. The peer may open the channel as soon as it has the response, and
+  a Configure Request on an open channel is a reconfiguration that many peers
+  ignore (BTstack) or reject by closing the channel (Bose sinks). Queue the
+  replacement request before answering; while our own Configure Request is
+  still outstanding, hold the response in `deferred_config_response` and send
+  it only after the replacement request is queued.
+- **Positive ERTM configuration responses:** a successful Configure Response
+  must carry the Retransmission and Flow Control option (capped by the values
+  the peer offered) and the FCS option. A bare `Success` leaves the peer
+  without our receive window and MPS and is not accepted by all peers.
+- **Simultaneous mode negotiation:** both sides may send Configure Requests with
+  different modes before either sees the other. If the outbound side followed a
+  peer's Basic request (downgrade) while the responder followed the outbound
+  side's ERTM request (upgrade), the two sides settle on different modes, each
+  waiting for a response that carries the other mode. Keep ERTM when our own
+  ERTM request is still outstanding, answer the peer's Basic request with
+  `Unacceptable Parameters`, and let the peer follow the ERTM request. The
+  rejecting side keeps the channel configurable and retries once, because the
+  rejection may be an ordering artifact rather than a real parameter mismatch.
+- **Deferred Configure Request responses:** a mode switch can be blocked by the
+  channel's own Configure Request *or* by a sibling channel that owns the
+  connection's single signaling transaction. In both cases hold the response
+  until the signaling channel is free, then send the replacement Configure
+  Request before the response. Never reject a mode the channel accepts merely
+  because a sibling is configuring. `start_next_configuration` handles the
+  sibling case and must surface any `ChannelOpened` effect it produces.
+- **Unknown and unacceptable configuration options:** `Unknown Options` and
+  `Unacceptable Parameters` both leave the channel in the configuration state so
+  the requester can retry. Only structurally malformed options, a `Rejected`
+  result, or a failed retry close the channel.
+- **Mode switch precedence:** an ERTM Configure Request upgrades a Basic
+  channel in either role, but a Basic request only downgrades a connection this
+  side initiated (`ChannelDirection::Outbound`) and only when that side has no
+  ERTM Configure Request outstanding. A responder keeps its preferred mode and
+  answers a mismatched request with `Unacceptable Parameters`. Do not make the
+  responder downgrade on a request while the initiator can upgrade, or the two
+  sides keep swapping modes on every reconfiguration. Ignoring a Basic request
+  while our own ERTM request is in flight is what breaks the crossed-request
+  deadlock: otherwise each side follows the other's stale request and they end
+  on different modes.
+- **ERTM peer MPS:** a peer may segment with a smaller MPS than the one you
+  advertised; only the upper bound is enforceable. Validate that Start and
+  Continue payloads are at most the local MPS rather than equal to it. Zephyr
+  caps its transmit MPS at `CONFIG_BT_L2CAP_MPS` (48 by default), so a peer that
+  announced a 672-octet MPS still sends 48-octet I-frames.
+- **ERTM peer config MPS:** the MPS in a peer's Configuration Request describes
+  the largest I-frame that peer can receive. It does not have to fit our channel
+  buffer; our receive limit is advertised separately in our own MPS.
+- **ERTM FCS default:** an absent FCS option in Enhanced Retransmission mode
+  means the default 16-bit FCS. Zephyr and BTstack omit the option when they use
+  that default, so do not read absence as "no FCS". FCS is also channel-wide in
+  practice: BTstack activates it when either Configuration Request asks for it
+  (`local || remote`) and uses that setting in both directions. Our reliability
+  state uses the same union; negotiating each direction independently makes us
+  omit the FCS that such a peer still expects. The extended-features mask uses
+  the specification bit positions: ERTM is bit 3 and FCS is bit 5 (`0x28`).
+- **ERTM zero timeouts:** some peers (CSR-based headsets, for example) leave the
+  retransmission and monitor timeout fields zero in their Configure Request.
+  `parse_config_options` reads zero as "use the default" instead of rejecting the
+  request; rejecting it stalls the configuration procedure.
+- **Unacceptable configuration parameters:** a responder that answers
+  `Unacceptable Parameters` must keep the channel in the configuration state so
+  the requester can retry; the configuration deadline still bounds it. Removing
+  the channel makes the peer's retry arrive for an unknown CID, which it answers
+  with a Command Reject, and the two hosts ping-pong rejects forever.

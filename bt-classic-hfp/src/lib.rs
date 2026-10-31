@@ -33,6 +33,11 @@
 //! The profiles own no clock and perform no I/O.
 //!
 //! The crate is `no_std`, allocation-free, and denies `unsafe_code`.
+//!
+//! # See also
+//!
+//! `doc/profiles/HFP.md` for HSP/HFP design, SDP records, PCM formats, and
+//! interoperability notes.
 
 #![no_std]
 #![deny(unsafe_code)]

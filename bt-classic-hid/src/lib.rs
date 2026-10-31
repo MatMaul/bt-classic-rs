@@ -28,6 +28,11 @@
 //! application-owned.
 //!
 //! The crate is `no_std`, allocation-free, and denies `unsafe_code`.
+//!
+//! # See also
+//!
+//! `doc/profiles/HID.md` for HIDP host/device design, report IDs, SDP records,
+//! and interoperability notes.
 
 #![no_std]
 #![deny(unsafe_code)]

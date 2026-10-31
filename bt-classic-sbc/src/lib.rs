@@ -46,6 +46,11 @@
 //! let info = decoder.decode(&frame[..len], &mut decoded).unwrap();
 //! assert_eq!(info.samples, 256);
 //! ```
+//!
+//! # See also
+//!
+//! `doc/profiles/A2DP.md` for the SBC/AVDTP integration and
+//! `doc/profiles/HFP.md` for mSBC use in wideband speech.
 
 #![no_std]
 #![deny(unsafe_code)]

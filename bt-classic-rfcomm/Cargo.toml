@@ -7,9 +7,12 @@ description = "Sans-IO RFCOMM (TS 07.10) multiplexer and DLCs for Bluetooth Clas
 license = "MIT OR Apache-2.0"
 keywords = ["bluetooth", "rfcomm", "ts-0710", "no-std"]
 categories = ["embedded", "network-programming", "no-std"]
+readme = "README.md"
+repository = "https://github.com/MatMaul/bt-classic-rs"
+documentation = "https://docs.rs/bt-classic-rfcomm"
 
 [dependencies]
-bt-classic-core = { path = "../bt-classic-core" }
+bt-classic-core = { version = "0.0.1", path = "../bt-classic-core" }
 defmt = { version = "1", optional = true }
 
 [dev-dependencies]
@@ -25,3 +28,6 @@ log = ["bt-classic-core/log"]
 
 [lints.rust]
 unsafe_code = "deny"
+
+[package.metadata.docs.rs]
+all-features = true

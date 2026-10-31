@@ -1,0 +1,377 @@
+# API reference
+
+This document summarizes the public API surface of the core and profile crates.
+The type listings are representative; the rustdoc for each crate is the
+authoritative reference. See [Architecture](ARCHITECTURE.md) for the sans-IO
+contract and the driving loop.
+
+## Core `Stack`
+
+```rust
+pub struct Stack<const MAX_CONNECTIONS: usize = 4, ...> { /* private */ }
+pub type DefaultStack = Stack<4, 8, 1024, 672, 16>;
+
+impl Stack<...> {
+    pub fn new(config: StackConfig) -> Self;
+    pub fn init(&mut self, now: Instant);
+
+    pub fn handle_hci_event(&mut self, now: Instant, code: u8, params: &[u8]) -> Result<(), Error>;
+    pub fn handle_acl_data(&mut self, now: Instant, handle: ConnHandle, pb: PbFlag, data: &[u8]) -> Result<(), Error>;
+    pub fn handle_timeout(&mut self, now: Instant);
+
+    pub fn next_deadline(&self) -> Option<Instant>;
+    pub fn poll_command(&mut self) -> Option<hci::Command>;
+    pub fn poll_acl<'a>(&'a mut self, out: &'a mut [u8]) -> Option<AclTx<'a>>;
+    pub fn poll_event(&mut self) -> Option<Event<'_>>;
+    pub fn max_acl_fragment(&self) -> usize;
+}
+```
+
+The synchronous-audio extension adds:
+
+```rust
+pub struct ScoParams {
+    pub link_type: ScoLinkType,          // SCO or eSCO
+    pub packet_type: u16,
+    pub voice_setting: VoiceSetting,
+    pub esco: Option<EscoParams>,
+}
+
+pub struct ScoTx<'a> {
+    pub handle: ConnHandle,
+    pub data: &'a [u8],
+}
+
+impl Stack<...> {
+    pub fn handle_sco_data(&mut self, now: Instant, handle: ConnHandle, packet_status: u8, data: &[u8]) -> Result<(), Error>;
+    pub fn setup_sco(&mut self, now: Instant, handle: ConnHandle, params: ScoParams) -> Result<(), Error>;
+    pub fn accept_sco(&mut self, now: Instant, handle: ConnHandle, params: ScoParams) -> Result<(), Error>;
+    pub fn reject_sco(&mut self, handle: ConnHandle, reason: Status) -> Result<(), Error>;
+    pub fn disconnect_sco(&mut self, handle: ConnHandle) -> Result<(), Error>;
+    pub fn poll_sco<'a>(&'a mut self, out: &'a mut [u8]) -> Option<ScoTx<'a>>;
+    pub fn max_sco_packet(&self) -> usize;
+    pub fn sco_connection(&self, handle: ConnHandle) -> Option<ScoInfo>;
+    pub fn sco_connections(&self) -> impl Iterator<Item = ScoInfo> + '_;
+}
+```
+
+`AclTx` remains unchanged. `ScoTx` is data-only because HCI synchronous
+packets have no packet-boundary flag.
+
+The GAP, security, L2CAP, and SDP request methods remain available. Local GAP
+configuration includes `set_local_name`, `set_class_of_device`,
+`set_scan_enable`, `set_eir(EirAdvertisement)`, `set_page_timeout`,
+`set_connection_accept_timeout`, `set_voice_setting`, and
+`set_link_supervision_timeout`. New profile crates should use these public APIs
+rather than adding profile-specific hooks to the core.
+
+## Shared L2CAP/SDP action
+
+All profiles return the core's shared action type for SDP and L2CAP operations:
+
+```rust
+pub enum L2capAction<'a> {
+    SdpConnect { handle: ConnHandle },
+    SdpSearch { handle: ConnHandle, pattern: &'a [Uuid], attributes: &'a [AttributeRange], max_bytes: u16 },
+    SdpContinue { handle: ConnHandle },
+    SdpDisconnect { handle: ConnHandle },
+    Connect { handle: ConnHandle, psm: u16, params: L2capChannelParams },
+    Accept { cid: ChannelId, params: L2capChannelParams },
+    Reject { cid: ChannelId, result: ConnectionResult },
+    Send { cid: ChannelId, data: &'a [u8] },
+    Disconnect { cid: ChannelId },
+}
+```
+
+`L2capAction::apply` applies an action to a `DefaultStack` using the core's
+bounded `PendingActions` retry bundle. Profiles with extra operations (HFP/HSP
+SCO) wrap it in their own action enum.
+
+## A2DP
+
+```rust
+pub struct A2dpSource<...>;
+pub struct A2dpSink<...>;
+
+pub enum A2dpEvent {
+    Connected { handle: ConnHandle, addr: BdAddr },
+    Configured { handle: ConnHandle, codec: CodecConfig },
+    Streaming { handle: ConnHandle },
+    Suspended { handle: ConnHandle },
+    DelayReported { handle: ConnHandle, delay: u16 },
+    Disconnected { handle: ConnHandle, reason: Status },
+    SecurityRequired { handle: ConnHandle, requirements: SecurityRequirements },
+    PcmUnderrun { handle: ConnHandle, frames: usize },
+    PcmOverrun { handle: ConnHandle, frames: usize },
+    RtpLoss { handle: ConnHandle, lost: u16 },
+    Error(A2dpError),
+}
+```
+
+Semantics are described in [A2DP](profiles/A2DP.md).
+
+## RFCOMM
+
+```rust
+pub struct RfcommSession<...>;
+
+pub enum RfcommEvent<'a> {
+    Connected { handle: ConnHandle, dlci: u8 },
+    Incoming { handle: ConnHandle, dlci: u8, server_channel: u8 },
+    ChannelOpened { handle: ConnHandle, dlci: u8 },
+    Data { handle: ConnHandle, dlci: u8, data: &'a [u8] },
+    Closed { handle: ConnHandle, dlci: u8, reason: Status },
+    Credit { handle: ConnHandle, dlci: u8, credits: u8 },
+    Error(RfcommError),
+}
+
+impl RfcommSession<...> {
+    pub fn new(config: RfcommConfig) -> Result<Self, RfcommError>;
+    pub fn listen(&mut self, now: Instant, handle: ConnHandle, server_channel: u8) -> Result<(), RfcommError>;
+    pub fn unlisten(&mut self, server_channel: u8) -> Result<(), RfcommError>;
+    pub fn connect(&mut self, now: Instant, handle: ConnHandle, server_channel: u8) -> Result<(), RfcommError>;
+    pub fn accept(&mut self, now: Instant, dlci: u8) -> Result<(), RfcommError>;
+    pub fn reject(&mut self, now: Instant, dlci: u8) -> Result<(), RfcommError>;
+    pub fn send(&mut self, dlci: u8, data: &[u8]) -> Result<(), RfcommError>;
+    pub fn close(&mut self, dlci: u8) -> Result<(), RfcommError>;
+    pub fn disconnect(&mut self, now: Instant) -> Result<(), RfcommError>;
+    pub fn poll_action(&mut self) -> Option<L2capAction<'_>>;
+    pub fn poll_event(&mut self) -> Option<RfcommEvent<'_>>;
+    pub fn handle_core_event(&mut self, now: Instant, input: RfcommInput<'_>) -> Result<(), RfcommError>;
+    pub fn handle_timeout(&mut self, now: Instant);
+    pub fn next_deadline(&self) -> Option<Instant>;
+}
+```
+
+`RfcommSession::poll_action` returns the shared `L2capAction`. The profile
+handles L2CAP PSM `0x0003` and passes DLCIs, server channels, credits, and data
+to the application. Inbound DLCs are reported with `Incoming` so the
+application can call `accept` or `reject`; setting `RfcommConfig::auto_accept`
+accepts them automatically on a listened server channel. Data larger than the
+negotiated frame size is fragmented across UIH frames and paced by the peer's
+credit grants.
+
+## HSP and HFP
+
+```rust
+pub struct HspHeadset<...>;
+pub struct HspAudioGateway<...>;
+
+pub enum HspAction<'a> {
+    L2cap(L2capAction<'a>),
+    SetupSco { handle: ConnHandle, params: ScoParams },
+    AcceptSco { handle: ConnHandle, params: ScoParams },
+    RejectSco { handle: ConnHandle, reason: Status },
+    SendSco { handle: ConnHandle, data: &'a [u8] },
+    DisconnectSco { handle: ConnHandle },
+}
+
+pub enum HspEvent {
+    ServiceLevelConnection { handle: ConnHandle },
+    Ring { handle: ConnHandle },
+    ButtonPressed { handle: ConnHandle, duration: u8 },
+    Volume { handle: ConnHandle, speaker: u8, microphone: u8 },
+    AudioConnected { handle: ConnHandle },
+    AudioDisconnected { handle: ConnHandle },
+    PcmUnderrun { handle: ConnHandle, frames: usize },
+    PcmOverrun { handle: ConnHandle, frames: usize },
+    SecurityRequired { handle: ConnHandle, requirements: SecurityRequirements },
+    Disconnected { handle: ConnHandle, reason: Status },
+    Error(HspError),
+}
+```
+
+- The application owns call policy and drives `ring`, `answer`, `hang_up`, and
+  the gain setters explicitly.
+- The profile owns SDP discovery, the RFCOMM AT channel, HSP command parsing,
+  and SCO routing.
+- `SetupSco`, `AcceptSco`, and `RejectSco` carry the ACL handle; `SendSco` and
+  `DisconnectSco` carry the SCO handle.
+- HSP PCM is 8 kHz, 8-bit mono. The controller applies CVSD; the profile buffers
+  PCM and reports underrun/overrun and audio state changes.
+
+HFP reuses the AT engine and SCO plumbing:
+
+```rust
+pub struct HfpHandsFree<...>;
+pub struct HfpAudioGateway<...>;
+
+pub enum HfpAction<'a> {
+    L2cap(L2capAction<'a>),
+    SetupSco { handle: ConnHandle, params: ScoParams },
+    AcceptSco { handle: ConnHandle, params: ScoParams },
+    RejectSco { handle: ConnHandle, reason: Status },
+    SendSco { handle: ConnHandle, data: &'a [u8] },
+    DisconnectSco { handle: ConnHandle },
+}
+
+pub enum HfpEvent {
+    ServiceLevelConnection { handle: ConnHandle },
+    AudioConnected { handle: ConnHandle, codec: AudioCodec },
+    AudioDisconnected { handle: ConnHandle },
+    Indicators { handle: ConnHandle, indicators: Indicators },
+    CallState { handle: ConnHandle, state: CallState },
+    Volume { handle: ConnHandle, speaker: u8, microphone: u8 },
+    Ring { handle: ConnHandle },
+    Clip { handle: ConnHandle, number: PhoneNumber },
+    Dial { handle: ConnHandle, number: PhoneNumber },
+    Redial { handle: ConnHandle },
+    PcmUnderrun { handle: ConnHandle, frames: usize },
+    PcmOverrun { handle: ConnHandle, frames: usize },
+    SecurityRequired { handle: ConnHandle, requirements: SecurityRequirements },
+    Disconnected { handle: ConnHandle, reason: Status },
+    Error(HfpError),
+}
+```
+
+- The application owns telephone/call state and supplies it through explicit
+  calls; the profile serializes AT responses and unsolicited results.
+- The profile owns the SLC state machine, feature/indicator negotiation, codec
+  negotiation, and audio routing.
+- The Hands-Free unit runs `AT+BRSF`, `AT+CIND=?`, `AT+CIND?`, `AT+CMER`,
+  `AT+CHLD=?`, the optional `AT+CLIP`/`AT+CCWA`/`AT+NREC`/`AT+CMEE` steps, and
+  call/volume commands. The Audio Gateway answers those and publishes `+BRSF`,
+  `+CIND`, `+CIEV`, `+CLIP`, `+BAC`, and `+BCS`.
+- CVSD is controller-side. mSBC is host-side and uses the
+  `bt-classic-sbc::msbc` encoder/decoder with H2 framing, sequence tracking, and
+  concealment. Codec negotiation follows `AT+BAC`/`AT+BCC`/`AT+BCS` before
+  SCO/eSCO setup.
+- Audio PCM is application-owned and bounded. The facade exposes 8-bit
+  accessors for narrowband CVSD and 16-bit accessors for wideband mSBC, and
+  reports underrun/overrun and state changes.
+
+The combined `bt_classic_hfp::AudioGateway` adds `AudioGatewayInput`,
+`AudioGatewayEvent`, and `AudioGatewayAction` over one shared
+`RfcommSession`; see [HFP](profiles/HFP.md).
+
+## AVCTP and AVRCP
+
+```rust
+pub struct AvrcpController<...>;   // CT
+pub struct AvrcpTarget<...>;       // TG
+
+// Both facades return the shared `L2capAction` from `poll_action`.
+
+pub enum AvrcpEvent<'a> {
+    Connected { handle: ConnHandle, role: AvrcpRole },
+    BrowsingConnected { handle: ConnHandle },
+    Passthrough { handle: ConnHandle, operation: PassthroughOperation, pressed: bool },
+    Notification { handle: ConnHandle, event: NotificationEvent },
+    Volume { handle: ConnHandle, absolute: u8 },
+    Metadata { handle: ConnHandle, attributes: ... },
+    PlayStatus { handle: ConnHandle, status: PlayStatus },
+    CoverArtConnected { handle: ConnHandle },
+    CoverArtRequest { handle: ConnHandle, kind: Option<CoverArtKind>, image_handle: Option<ImageHandle>, srm: bool },
+    CoverArtContinue { handle: ConnHandle, kind: CoverArtKind },
+    CoverArtData { handle: ConnHandle, kind: CoverArtKind, data: &'a [u8], end: bool },
+    CoverArtComplete { handle: ConnHandle, kind: Option<CoverArtKind>, response: ResponseCode },
+    CoverArtResponse { handle: ConnHandle, kind: Option<CoverArtKind>, response: ResponseCode, length: Option<u32> },
+    CoverArtDisconnected { handle: ConnHandle, reason: Status },
+    Disconnected { handle: ConnHandle, reason: Status },
+    SecurityRequired { handle: ConnHandle, requirements: SecurityRequirements },
+    Error(AvrcpError),
+}
+```
+
+- CT and TG are separate roles but share the AVCTP transaction layer and AV/C
+  codec.
+- The control channel uses L2CAP PSM `0x0017`; browsing (AVRCP 1.4+) uses PSM
+  `0x001B`.
+- AVRCP 1.6 cover art uses a separate OBEX/BIP channel. The target returns a
+  cover-art image handle through the `DefaultCoverArt` element attribute; the
+  controller uses it with BIP Image Pull. The AVRCP facade exposes cover-art
+  connection/request/data events and lets the application supply image bytes
+  for the target role.
+- Applications own the player/browsing database and cover-art image store; the
+  facade provides defaults for common metadata and player settings.
+
+## OBEX/GOEP and BIP
+
+```rust
+pub struct ObexSession<...>;
+
+// `ObexSession::poll_action` returns the shared `L2capAction`.
+
+pub enum ObexEvent<'a> {
+    Connected { handle: ConnHandle, connection_id: u32, max_packet: u16 },
+    Request { handle: ConnHandle, request: ObexRequest },
+    Response { handle: ConnHandle, response: ObexResponse },
+    Data { handle: ConnHandle, data: &'a [u8], end: bool },
+    Complete { handle: ConnHandle, response: ResponseCode },
+    Disconnected { handle: ConnHandle, reason: Status },
+    SecurityRequired { handle: ConnHandle, requirements: SecurityRequirements },
+    Error(ObexError),
+}
+```
+
+- OBEX CONNECT, DISCONNECT, GET, PUT, ABORT, and SETPATH are implemented as
+  needed by BIP Image Pull; unsupported operations are rejected with the proper
+  OBEX response.
+- The OBEX headers used by BIP are supported: Name, Type, Length,
+  Body/EndOfBody, ConnectionId, single-response-mode headers, image handle
+  (`0x30`), and image descriptor (`0x71`).
+- BIP Image Pull client: connect to the peer's BIP service, GET image properties
+  (`x-bt/img-properties`), images (`x-bt/img-img`), and linked thumbnails
+  (`x-bt/img-thm`) by image handle.
+- BIP Image Pull server: answer CONNECT/GET, expose image properties and image
+  bytes, and stream large objects in bounded chunks.
+- Use the Cover Art OBEX target UUID
+  `7163DD54-4A7E-11E2-B47C-0050C2490048`.
+- Support Single Response Mode (SRM/SRMP) where negotiated; otherwise use
+  normal GET continuation.
+- The application supplies and consumes image data in bounded chunks; the OBEX
+  layer never allocates an image-sized buffer.
+
+## HID
+
+`bt-classic-hid` provides sans-IO HIDP host and device facades. It depends only
+on the core's L2CAP and SDP APIs. The facades return the core's shared
+`L2capAction` (`HidAction` is an alias) and expose `HidInput::from_event`,
+`register_psms`, and the usual `poll_action`/`poll_event`/`handle_timeout`/
+`next_deadline` surface. The host tracks a configurable number of links; each
+link copies a bounded report descriptor and uses the descriptor walker only to
+decide whether report IDs precede report data.
+
+```rust
+pub struct HidHost<...>;
+pub struct HidDevice<...>;
+
+pub enum HidAction<'a> {
+    SdpSearch { handle: ConnHandle, pattern: ..., attributes: ... },
+    SdpContinue { handle: ConnHandle },
+    SdpDisconnect { handle: ConnHandle },
+    L2capConnect { handle: ConnHandle, psm: u16, params: L2capChannelParams },
+    L2capAccept { cid: ChannelId },
+    L2capSend { cid: ChannelId, data: &'a [u8] },
+    L2capDisconnect { cid: ChannelId },
+}
+
+pub enum HidEvent<'a> {
+    Connected { handle: ConnHandle, channels: HidChannels },
+    InputReport { handle: ConnHandle, report_type: ReportType, report_id: u8, data: &'a [u8] },
+    OutputReport { handle: ConnHandle, report_id: u8, data: &'a [u8] },
+    FeatureReport { handle: ConnHandle, report_id: u8, data: &'a [u8] },
+    ReportRequest { handle: ConnHandle, request: HidReportRequest },
+    Handshake { handle: ConnHandle, status: HidStatus },
+    ProtocolChanged { handle: ConnHandle, protocol: HidProtocol },
+    IdleChanged { handle: ConnHandle, idle: u8 },
+    VirtualCableUnplug { handle: ConnHandle },
+    Disconnected { handle: ConnHandle, reason: Status },
+    SecurityRequired { handle: ConnHandle, requirements: SecurityRequirements },
+    Error(HidError),
+}
+```
+
+- Host: discover the HID Device SDP record, open the control (`0x0011`) and
+  interrupt (`0x0013`) L2CAP channels, set boot or report protocol,
+  request/set reports, and receive input reports.
+- Device: advertise the HID SDP record, accept control/interrupt channels,
+  answer GET/SET requests, and send input reports.
+- Boot protocol and report protocol are both supported. The application owns
+  the report descriptor and report data; a bounded descriptor walker may be
+  provided as an optional helper, but the profile must not require a full HID
+  parser to move bytes.
+- Virtual cable, reconnect-initiate, normally-connectable, and remote-wake flags
+  are exposed from SDP and reflected in events/accessors.
+- The application owns device-specific policy (report maps, output-report
+  handling, idle timers) and supplies reports in bounded chunks.

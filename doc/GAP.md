@@ -1,0 +1,194 @@
+# GAP
+
+GAP covers local configuration, discoverability, connectability, discovery, name
+discovery, connection establishment/teardown, link information, and security.
+Service discovery is SDP.
+
+## Local configuration
+
+`StackConfig` includes:
+
+- Local name (bounded, max 248 bytes).
+- Class of Device.
+- Discoverable/connectable mode.
+- Page timeout and connection accept timeout.
+- Security configuration (IO capability, OOB data, authentication requirements,
+  SSP policy, optional auto-reply).
+- SDP server records and whether SDP is enabled.
+- L2CAP capacity/PSM configuration.
+- Host ACL/SCO buffer sizes when controller-to-host flow control is enabled.
+- Voice setting / synchronous-audio defaults.
+- Link supervision timeout and the local role requested when auto-accepting an
+  inbound ACL link (`accept_role`).
+
+Local configuration setters update state and queue the corresponding HCI
+command. They return `WouldBlock` or comparable if the command queue is full;
+they do not allocate.
+
+`Write Scan Enable` bits: bit 0 inquiry scan, bit 1 page scan. Discoverable
+implies inquiry scan; connectable implies page scan.
+
+## Discovery
+
+- `start_inquiry` sends `Inquiry`, tracks a safety timeout, and emits
+  `InquiryComplete`.
+- Handle `Inquiry Result`, `Inquiry Result with RSSI`, and `Extended Inquiry
+  Result`.
+- Deduplicate by `BdAddr` in the bounded device cache; update RSSI/CoD/name/EIR.
+- Emit `Event::DeviceDiscovered` for new or updated entries.
+- EIR parsing covers flags, 16/32/128-bit service UUIDs, names, TX power, CoD,
+  service/manufacturer data, and unknown records.
+- Expose both parsed fields and the raw EIR slice.
+
+## Remote names and device cache
+
+- `remote_name(addr)` uses cached page-scan mode/clock offset when known.
+- `Remote Name Request Complete` trims at the first NUL, validates UTF-8, and
+  stores a bounded name.
+- The cache is keyed by `BdAddr` and stores address, CoD, RSSI, name, last-seen
+  time, and EIR.
+- Evict the oldest/least-recently-seen entry unless it is referenced by an
+  unconsumed event.
+- Provide an iterator over discovered devices.
+- Names longer than storage are truncated at a valid UTF-8 boundary with a
+  `truncated` flag.
+
+## Connection management
+
+Outbound:
+
+- `connect(addr)` rejects duplicate pending/connected addresses, sends `Create
+  Connection`, and tracks a timeout.
+- On success, allocate a connection, emit `Event::Connected`, and queue
+  link-information discovery.
+- On failure, release pending state and emit `Event::ConnectionFailed`.
+- `cancel_connect` sends `Create Connection Cancel` and tolerates a late
+  completion.
+
+Inbound:
+
+- `Connection Request` includes address, CoD, and link type.
+- ACL with link type `0x01` follows the normal accept/reject/auto-accept path.
+- SCO with link type `0x00` is routed to the synchronous-audio path when
+  enabled; otherwise reject it.
+- If the stack is not connectable or the table is full, reject with a meaningful
+  HCI reason.
+- The local role requested when auto-accepting is `StackConfig::accept_role`.
+
+Disconnection:
+
+- `disconnect(handle, reason)` sends `Disconnect`.
+- `Disconnection Complete` releases the connection, closes L2CAP channels and
+  any associated SCO link, emits cleanup events, then `Event::Disconnected`.
+- Partial state is cleaned up on disconnects during setup/configuration.
+
+Roles:
+
+- Track the requested role and update it on `Role Change`.
+- Use `Role Discovery` if needed.
+- Do not drive role-switch policy.
+
+## Link information
+
+After a successful ACL connection, queue:
+
+1. `Read Remote Supported Features`
+2. `Read Remote Extended Features` (page 0 and additional pages when indicated)
+3. `Read Remote Version Information`
+4. Optionally `Read Clock Offset`
+
+Cache results in the connection and expose them. These are used by ERTM
+negotiation and by profiles that check remote features (for example, eSCO
+support for HFP mSBC).
+
+## Security
+
+The stack implements the host side of the HCI security flow; cryptographic
+operations remain in the controller.
+
+Per-connection `SecurityState`: `authenticated`, `encrypted`, `mitm_protected`,
+`key_size`, `bonded`.
+
+Link key handling:
+
+- `Link Key Request` is address-based; emit `Event::LinkKeyRequest`.
+- The application calls `reply_link_key` or `reject_pairing`.
+- `Link Key Notification` is emitted so the application can persist the key.
+- Authentication and Simple Pairing completion update state and emit results.
+- The stack does not store link keys.
+
+SSP and legacy pairing:
+
+- Enable SSP/secure connections during init when configured.
+- Handle IO capability, user confirmation, passkey, OOB, Simple Pairing
+  Complete, and keypress notifications.
+- Handle legacy PIN requests.
+- Do not log keys, PINs, or passkeys.
+
+Encryption:
+
+- `encrypt(handle, enable)` sends `Set Connection Encryption`.
+- `Encryption Change` (v1/v2) updates state and emits
+  `Event::EncryptionChanged`.
+
+Security requirements:
+
+- Per-PSM requirements are checked by L2CAP.
+- `Event::SecurityRequired` lets the application authenticate/encrypt and retry.
+- Automatic deferred acceptance is a later enhancement.
+
+`bt_classic_core::SecurityManager` is the bounded application-facing state
+machine that answers pairing prompts and drives authentication/encryption.
+BTstack may send its own `Set Connection Encryption` as soon as authentication
+completes, which can overlap an explicit `encrypt` call; `SecurityManager`
+retries `WouldBlock`. See [Interoperability](INTEROP.md).
+
+## Events and accessors
+
+Representative events include `Ready`, `InitFailed`, `DeviceDiscovered`,
+`InquiryComplete`, `RemoteName`, `ConnectionRequest`, `Connected`,
+`ConnectionFailed`, `Disconnected`, security request/completion events, L2CAP
+channel/data events, SDP events, and hardware errors.
+
+The core also emits SCO events (see [HCI](HCI.md) and [API](API.md)):
+`ScoConnectionRequest`, `ScoConnected`, `ScoConnectionFailed`,
+`ScoDisconnected`, `ScoData`, `ScoTxReady`, `ScoRxOverrun`, and
+`ScoConnectionChanged`.
+
+Accessors (`connections()`, `devices()`, `connection(handle)`,
+`peer_features(handle)`, and the SCO equivalents) expose cached state without
+forcing everything through the event queue. Secret material remains redacted.
+
+## Local EIR advertisement
+
+The core builds and advertises a local Extended Inquiry Response with
+`EirAdvertisement` and `Write Extended Inquiry Response`. `StackConfig::eir`
+writes the configured advertisement during initialization; `Stack::set_eir`
+updates it at runtime. The builder covers flags, complete and incomplete
+16/32/128-bit service UUID lists, local names, Class of Device, transmit power,
+service data, and manufacturer data. Records that do not fit the 240-octet EIR
+limit are rejected rather than truncated.
+
+Local EIR is an optimization: a controller that rejects the command leaves the
+stack initialized, and SDP discovery remains the authoritative
+service-discovery path.
+
+## Known pitfalls
+
+- **Local EIR:** the wire format allows at most 240 octets, including the
+  length and type octets. `EirAdvertisement` rejects records that do not fit and
+  `Write Extended Inquiry Response` zero-pads the payload to 240 octets. The
+  initialization stage is optional, so old controllers that reject the command
+  still reach `Ready`; SDP remains the authoritative discovery path.
+- **Disconnect on a phantom link:** a controller can keep a link alive after the
+  headset is switched off (link supervision is opt-in: set
+  `StackConfig::link_supervision_timeout` or call
+  `Stack::set_link_supervision_timeout`), and a `Disconnect` for such a link can
+  come back as `Invalid HCI Command Parameters` instead of `Disconnection
+  Complete`. That status does **not** mean the link is gone; Intel controllers
+  answer it while the connection still exists and then reject `Create
+  Connection` for the address with `Connection Already Exists`, so the stack
+  keeps the link and lets the application retry. Only `Unknown Connection
+  Identifier` tears the host state down. The page loop is deadline-driven and
+  polls `Stack::connect` (which reports an in-flight page as `WouldBlock`), so
+  it recovers without a link event.

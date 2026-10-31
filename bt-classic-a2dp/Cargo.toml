@@ -7,10 +7,13 @@ description = "Sans-IO A2DP profile with AVDTP signaling, RTP, and SBC source/si
 license = "MIT OR Apache-2.0"
 keywords = ["bluetooth", "a2dp", "avdtp", "rtp", "no-std"]
 categories = ["embedded", "network-programming", "no-std"]
+readme = "README.md"
+repository = "https://github.com/MatMaul/bt-classic-rs"
+documentation = "https://docs.rs/bt-classic-a2dp"
 
 [dependencies]
-bt-classic-core = { path = "../bt-classic-core" }
-bt-classic-sbc = { path = "../bt-classic-sbc" }
+bt-classic-core = { version = "0.0.1", path = "../bt-classic-core" }
+bt-classic-sbc = { version = "0.0.1", path = "../bt-classic-sbc" }
 defmt = { version = "1", optional = true }
 
 [dev-dependencies]
@@ -26,3 +29,6 @@ log = ["bt-classic-core/log"]
 
 [lints.rust]
 unsafe_code = "deny"
+
+[package.metadata.docs.rs]
+all-features = true

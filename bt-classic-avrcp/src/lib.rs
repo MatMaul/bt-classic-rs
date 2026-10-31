@@ -34,6 +34,11 @@
 //!
 //! The profile owns no clock and performs no I/O. It is `no_std`,
 //! allocation-free, and denies `unsafe_code`.
+//!
+//! # See also
+//!
+//! `doc/profiles/AVRCP.md` for AVCTP, AV/C, and AVRCP design, and
+//! `doc/profiles/OBEX.md` for the cover-art transport.
 
 #![no_std]
 #![deny(unsafe_code)]
