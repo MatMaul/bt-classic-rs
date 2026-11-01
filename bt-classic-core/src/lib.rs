@@ -52,6 +52,7 @@
 //!   UUID constants, and static record composition with `sdp_records!`.
 //! - [`wire`] — the bounded, fallible byte cursors shared by the protocol
 //!   decoders and slice encoders.
+//! - [`pcm`] — caller-provided PCM ring storage shared by the audio profiles.
 //! - `log` — the opt-in logging module, compiled with the `log` or `defmt`
 //!   feature (see the module documentation for the backend features).
 //!
@@ -81,6 +82,7 @@ pub mod event;
 pub mod gap;
 pub mod hci;
 pub mod l2cap;
+pub mod pcm;
 pub mod pending;
 pub mod sco;
 pub mod sdp;

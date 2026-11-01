@@ -19,7 +19,9 @@ use bt_classic_hfp::hsp::{
     DefaultHspAudioGateway, DefaultHspHeadset, HspAudioGateway, HspConfig, HspEvent, HspFacade,
     HspHeadset, HspRole,
 };
-use bt_classic_tests::support::{hsp as shared_hsp, pending::PendingSco, record::CoreRecord};
+use bt_classic_tests::support::{
+    hsp as shared_hsp, pcm as shared_pcm, pending::PendingSco, record::CoreRecord,
+};
 
 pub use super::audio::{AUDIO_BYTES, AUDIO_PACKETS, AUDIO_SAMPLES_PER_PACKET, audio_payload};
 use super::interop::{HciLink, PEER_ADDR, PeerOutcome, PeerRole, PeerScenario};
@@ -50,7 +52,7 @@ pub trait HspDevice: HspFacade {
     fn peer_volume_control(&self) -> Option<bool>;
 }
 
-impl HspDevice for DefaultHspHeadset {
+impl HspDevice for DefaultHspHeadset<'static> {
     fn connect_to(&mut self, now: Instant, addr: BdAddr) -> Result<(), HspError> {
         self.connect(now, addr)
     }
@@ -88,7 +90,7 @@ impl HspDevice for DefaultHspHeadset {
     }
 }
 
-impl HspDevice for DefaultHspAudioGateway {
+impl HspDevice for DefaultHspAudioGateway<'static> {
     fn connect_to(&mut self, _now: Instant, _addr: BdAddr) -> Result<(), HspError> {
         Err(HspError::UnexpectedState)
     }
@@ -141,12 +143,15 @@ impl HspHarness {
         };
         let device: Box<dyn HspDevice> = match role {
             HspRole::Headset => Box::new(
-                DefaultHspHeadset::new(HspConfig::headset())
+                DefaultHspHeadset::new(HspConfig::headset(), shared_pcm::pcm_u8())
                     .map_err(|error| format!("create the HSP headset: {error:?}"))?,
             ),
             HspRole::AudioGateway => Box::new(
-                DefaultHspAudioGateway::new(HspConfig::audio_gateway(SERVER_CHANNEL))
-                    .map_err(|error| format!("create the HSP Audio Gateway: {error:?}"))?,
+                DefaultHspAudioGateway::new(
+                    HspConfig::audio_gateway(SERVER_CHANNEL),
+                    shared_pcm::pcm_u8(),
+                )
+                .map_err(|error| format!("create the HSP Audio Gateway: {error:?}"))?,
             ),
         };
 

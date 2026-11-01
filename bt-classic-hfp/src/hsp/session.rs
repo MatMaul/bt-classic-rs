@@ -16,6 +16,7 @@ use super::{
     AT_TX_CAPACITY, CONTROL_ACTIONS, HspAction, HspConfig, HspEvent, HspInput, HspRole, HspState,
 };
 use crate::error::Error;
+use bt_classic_core::pcm::{PcmBuffers, PcmRing};
 
 pub(crate) type Rfcomm = RfcommSession<2, 512, 512, 8>;
 
@@ -51,7 +52,7 @@ enum RfcommStep {
 }
 
 /// The shared HSP implementation.
-pub(crate) struct Engine<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize> {
+pub(crate) struct Engine<'a, const SCO_PACKET: usize, const EVENTS: usize> {
     role: HspRole,
     config: HspConfig,
     discovery: Discovery,
@@ -73,8 +74,8 @@ pub(crate) struct Engine<const PCM_SAMPLES: usize, const SCO_PACKET: usize, cons
     peer_speaker_gain: u8,
     peer_microphone_gain: u8,
     peer_volume_control: Option<bool>,
-    tx_pcm: ByteQueue<PCM_SAMPLES>,
-    rx_pcm: ByteQueue<PCM_SAMPLES>,
+    tx_pcm: PcmRing<'a, u8>,
+    rx_pcm: PcmRing<'a, u8>,
     tx_scratch: [u8; SCO_PACKET],
     next_audio: Option<Instant>,
     tx_underrun_reported: bool,
@@ -86,11 +87,14 @@ pub(crate) struct Engine<const PCM_SAMPLES: usize, const SCO_PACKET: usize, cons
     protocol_errors: u32,
 }
 
-impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
-    Engine<PCM_SAMPLES, SCO_PACKET, EVENTS>
-{
-    pub(crate) fn new(role: HspRole, config: HspConfig) -> Result<Self, Error> {
+impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EVENTS> {
+    pub(crate) fn new(
+        role: HspRole,
+        config: HspConfig,
+        pcm: PcmBuffers<'a, u8>,
+    ) -> Result<Self, Error> {
         config.validate()?;
+        let (tx_pcm, rx_pcm) = pcm.into_parts();
         Ok(Self {
             role,
             config,
@@ -116,8 +120,8 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
             peer_speaker_gain: config.speaker_gain,
             peer_microphone_gain: config.microphone_gain,
             peer_volume_control: None,
-            tx_pcm: ByteQueue::new(),
-            rx_pcm: ByteQueue::new(),
+            tx_pcm: PcmRing::new(tx_pcm),
+            rx_pcm: PcmRing::new(rx_pcm),
             tx_scratch: [0; SCO_PACKET],
             next_audio: None,
             tx_underrun_reported: false,
@@ -348,7 +352,7 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
     pub(crate) fn write_pcm(&mut self, samples: &[i8]) -> Result<usize, Error> {
         let mut written = 0;
         for &sample in samples {
-            if self.tx_pcm.push(sample as u8).is_err() {
+            if self.tx_pcm.push_back(sample as u8).is_err() {
                 break;
             }
             written += 1;
@@ -375,7 +379,7 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
     pub(crate) fn read_pcm(&mut self, out: &mut [i8]) -> usize {
         let mut read = 0;
         while read < out.len() {
-            match self.rx_pcm.pop() {
+            match self.rx_pcm.pop_front() {
                 Some(byte) => {
                     out[read] = byte as i8;
                     read += 1;
@@ -402,7 +406,7 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
 
     // ---- Polling -------------------------------------------------------
 
-    pub(crate) fn poll_action<'a>(&'a mut self, rfcomm: &'a mut Rfcomm) -> Option<HspAction<'a>> {
+    pub(crate) fn poll_action<'b>(&'b mut self, rfcomm: &'b mut Rfcomm) -> Option<HspAction<'b>> {
         self.flush_at(rfcomm);
 
         if let Some(action) = self.control.pop_front() {
@@ -1054,7 +1058,7 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
         }
         let mut dropped = 0;
         for &byte in data {
-            if self.rx_pcm.push(byte).is_err() {
+            if self.rx_pcm.push_back(byte).is_err() {
                 dropped += 1;
             }
         }

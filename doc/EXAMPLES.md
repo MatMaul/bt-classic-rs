@@ -33,6 +33,11 @@ cargo run -p examples-embassy --example audio_source -- 0 [AA:BB:CC:DD:EE:FF]
 cargo run -p examples-embassy --example audio_source -- 0 --profile hfp
 ```
 
+The PCM rings (the A2DP source ring and the HFP `i16`/HSP `u8` transmit and
+receive pairs) are `StaticCell`s borrowed by the facades at construction. On a
+target with a DMA-capable memory region, place those cells there; the profiles
+never allocate or move the buffers, and the slice length is the ring capacity.
+
 ### Profile selection
 
 `--profile a2dp|hfp|hsp` (or `--a2dp`, `--hfp`, `--hsp`) selects the profile the

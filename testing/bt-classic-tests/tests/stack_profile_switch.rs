@@ -23,7 +23,7 @@ use bt_classic_hfp::{
     CallState, HfpAudioGateway, HfpConfig, HfpEvent, HfpFacade, HfpHandsFree, HfpInput,
 };
 use bt_classic_tests::support::{
-    a2dp as shared_a2dp, hfp as shared_hfp,
+    a2dp as shared_a2dp, hfp as shared_hfp, pcm as shared_pcm,
     pending::{PendingL2cap, PendingSco},
     record::drain_core,
 };
@@ -56,10 +56,10 @@ struct Harness {
     /// Whether our side is the HFP Audio Gateway. The A2DP source always lives
     /// on the same side as the Audio Gateway.
     local_audio_gateway: bool,
-    source: A2dpSource,
-    sink: A2dpSink,
-    agent: HfpAudioGateway,
-    hands_free: HfpHandsFree,
+    source: A2dpSource<'static>,
+    sink: A2dpSink<'static>,
+    agent: HfpAudioGateway<'static>,
+    hands_free: HfpHandsFree<'static>,
     source_events: Vec<A2dpEvent>,
     sink_events: Vec<A2dpEvent>,
     agent_events: Vec<HfpEvent>,
@@ -106,13 +106,26 @@ impl Harness {
 
         let handle = pair.handle;
         let now = pair.now;
-        let mut source = A2dpSource::new(SourceConfig::default()).unwrap();
-        let mut sink = A2dpSink::new(SinkConfig::default()).unwrap();
-        let mut agent = HfpAudioGateway::new(HfpConfig::audio_gateway(AG_CHANNEL)).unwrap();
-        let mut hands_free = HfpHandsFree::new(HfpConfig {
-            server_channel: HF_CHANNEL,
-            ..HfpConfig::hands_free()
-        })
+        let mut source = A2dpSource::new(
+            SourceConfig::default(),
+            shared_pcm::pcm_ring_i16(bt_classic_a2dp::source::DEFAULT_PCM_SAMPLES),
+        )
+        .unwrap();
+        let mut sink = A2dpSink::new(
+            SinkConfig::default(),
+            shared_pcm::pcm_ring_i16(bt_classic_a2dp::sink::DEFAULT_PCM_SAMPLES),
+        )
+        .unwrap();
+        let mut agent =
+            HfpAudioGateway::new(HfpConfig::audio_gateway(AG_CHANNEL), shared_pcm::pcm_i16())
+                .unwrap();
+        let mut hands_free = HfpHandsFree::new(
+            HfpConfig {
+                server_channel: HF_CHANNEL,
+                ..HfpConfig::hands_free()
+            },
+            shared_pcm::pcm_i16(),
+        )
         .unwrap();
 
         // Each stack's peer address follows the simulated link, not the

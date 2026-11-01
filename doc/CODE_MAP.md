@@ -37,6 +37,9 @@ Where the implementation lives. Paths are relative to the repository root.
 - `bt-classic-core/src/log_noop.rs` — the same level macros expanding to
   nothing when logging is off or no backend is selected, so library call sites
   stay unconditional.
+- `bt-classic-core/src/pcm.rs` — `PcmRing`, the bounded FIFO over a caller
+  slice, and `PcmBuffers`, the transmit/receive pair used by HFP and HSP. With
+  `alloc`, `leaked` helpers allocate process-lifetime slices.
 
 ## Profiles
 
@@ -46,7 +49,8 @@ Where the implementation lives. Paths are relative to the repository root.
 - `bt-classic-a2dp/src/avdtp/` — AVDTP signaling and stream state, including
   `SessionConfig::psm_policy`.
 - `bt-classic-a2dp/src/source.rs`, `sink.rs` — profile facades and their
-  `register_psm` helpers.
+  `register_psm` helpers. Both take a caller-provided `PcmRing` for their PCM
+  storage.
 - `bt-classic-a2dp/src/rtp.rs`, `sdp.rs` — RTP and SDP records.
 - `bt-classic-sbc/src/` — SBC codec, AVDTP capability handling, and `msbc.rs`
   for HFP wideband framing and concealment.
@@ -59,11 +63,12 @@ Where the implementation lives. Paths are relative to the repository root.
   `ProtocolDescriptorList` helpers.
 - `bt-classic-hfp/src/hsp/` — HSP facades (`headset.rs`, `audio_gateway.rs`),
   the shared state machine (`session.rs`), the AT parser (`at.rs`), SDP records
-  and discovery (`sdp.rs`), and the bounded byte ring (`queue.rs`).
+  and discovery (`sdp.rs`), and the bounded byte ring (`queue.rs`) used for AT
+  output.
 - `bt-classic-hfp/src/hfp/` — HFP facades (`hands_free.rs`,
   `audio_gateway.rs`), the shared SLC/audio engine (`session.rs`), the bounded
-  HFP AT parser and writer (`at.rs`), HFP SDP records and discovery (`sdp.rs`),
-  and the 16-bit PCM ring (`pcm.rs`).
+  HFP AT parser and writer (`at.rs`), and HFP SDP records and discovery
+  (`sdp.rs`).
 - `bt-classic-hfp/src/gateway.rs` — the combined `AudioGateway` facade: one
   shared `RfcommSession`, an HFP engine and an HSP engine, server-channel
   dispatch, profile selection, and the combined input/event/action types.

@@ -4,35 +4,33 @@ use bt_classic_core::{BdAddr, Instant};
 
 use super::at::PhoneNumber;
 use super::session::{Engine, Rfcomm};
-use super::{DEFAULT_MAX_EVENTS, DEFAULT_PCM_SAMPLES, DEFAULT_SCO_PACKET, HfpConfig, HfpRole};
+use super::{DEFAULT_MAX_EVENTS, DEFAULT_SCO_PACKET, HfpConfig, HfpRole};
 use crate::error::Error;
+use bt_classic_core::pcm::PcmBuffers;
 
 /// A sans-IO HFP Hands-Free unit.
 ///
-/// `PCM_SAMPLES` is the capacity of each PCM ring, `SCO_PACKET` is the largest
-/// narrowband audio packet the facade can return, and `EVENTS` bounds the event
-/// queue.
+/// The PCM rings borrow their storage from the caller through [`PcmBuffers`].
+/// `SCO_PACKET` is the largest narrowband audio packet the facade can return,
+/// and `EVENTS` bounds the event queue.
 pub struct HfpHandsFree<
-    const PCM_SAMPLES: usize = DEFAULT_PCM_SAMPLES,
+    'a,
     const SCO_PACKET: usize = DEFAULT_SCO_PACKET,
     const EVENTS: usize = DEFAULT_MAX_EVENTS,
 > {
-    pub(super) engine: Engine<PCM_SAMPLES, SCO_PACKET, EVENTS>,
+    pub(super) engine: Engine<'a, SCO_PACKET, EVENTS>,
     pub(super) rfcomm: Rfcomm,
 }
 
 /// The default Hands-Free capacities.
-pub type DefaultHfpHandsFree =
-    HfpHandsFree<DEFAULT_PCM_SAMPLES, DEFAULT_SCO_PACKET, DEFAULT_MAX_EVENTS>;
+pub type DefaultHfpHandsFree<'a> = HfpHandsFree<'a, DEFAULT_SCO_PACKET, DEFAULT_MAX_EVENTS>;
 
-impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
-    HfpHandsFree<PCM_SAMPLES, SCO_PACKET, EVENTS>
-{
-    /// Creates a Hands-Free unit.
-    pub fn new(config: HfpConfig) -> Result<Self, Error> {
+impl<'a, const SCO_PACKET: usize, const EVENTS: usize> HfpHandsFree<'a, SCO_PACKET, EVENTS> {
+    /// Creates a Hands-Free unit over caller-provided PCM rings.
+    pub fn new(config: HfpConfig, pcm: PcmBuffers<'a, i16>) -> Result<Self, Error> {
         let rfcomm = Rfcomm::new(config.rfcomm)?;
         Ok(Self {
-            engine: Engine::new(HfpRole::HandsFree, config)?,
+            engine: Engine::new(HfpRole::HandsFree, config, pcm)?,
             rfcomm,
         })
     }

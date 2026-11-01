@@ -18,10 +18,11 @@ depends on the profile crate.
 - Actions borrow profile buffers and must be applied before the next poll.
 - `A2dpSource::connect` performs SDP discovery, opens AVDTP signaling,
   discovers endpoints, and configures/opens/starts the stream.
-- `write_pcm` fills a bounded ring; encoding is paced by supplied time and the
-  negotiated sample rate. `poll_media` returns one RTP packet at a time.
-- `A2dpSink` decodes RTP/SBC into a bounded PCM ring and reports loss, reorder,
-  underrun, and overrun.
+- `write_pcm` fills a bounded ring borrowed from the caller (`PcmRing`);
+  encoding is paced by supplied time and the negotiated sample rate.
+  `poll_media` returns one RTP packet at a time.
+- `A2dpSink` decodes RTP/SBC into a caller-provided `PcmRing` and reports loss,
+  reorder, underrun, and overrun.
 - Security is checked before stream setup; the profile emits
   `SecurityRequired` and never pairs by itself.
 - Delay Reporting is negotiated as an AVDTP service category.
@@ -86,3 +87,11 @@ Representative types are listed in [API](../API.md).
 
 A2DP and AVRCP share the core's single per-link SDP client. Start one discovery
 at a time; the example's ordering is in [Examples](../EXAMPLES.md).
+
+- **PCM storage is borrowed, not owned:** `A2dpSource::new` and `A2dpSink::new`
+  take a `bt_classic_core::pcm::PcmRing<'a, i16>` wrapping a caller slice, so the
+  decoded output can live in DMA-capable memory. The ring capacity is the slice
+  length; an empty slice is safe and simply rejects writes. A facade and its
+  buffer cannot be fields of the same struct without self-reference: keep the
+  slice in a `static`, a `StaticCell`, a separate owner, or use
+  `PcmRing::leaked` (with `alloc`) for a process-lifetime buffer.

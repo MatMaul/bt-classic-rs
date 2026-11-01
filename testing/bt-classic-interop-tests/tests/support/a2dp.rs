@@ -10,6 +10,7 @@ use std::time::{Duration as StdDuration, Instant as StdInstant};
 use bt_classic_a2dp::{A2dpEvent, A2dpInput, A2dpSink, A2dpSource, SourceConfig, sdp};
 use bt_classic_core::{ConnHandle, Instant, ScanEnable, StackConfig};
 pub use bt_classic_tests::support::a2dp::{PSM as A2DP_PSM, narrow_sink_config, policy};
+use bt_classic_tests::support::pcm::pcm_ring_i16;
 
 use super::interop::{
     Clock, HciLink, InteropProfile, PEER_ADDR, Peer, PeerOptions, PeerRole, PeerScenario,
@@ -194,7 +195,7 @@ pub fn page_peer(
 /// Services the link and applies the profile's actions for one iteration.
 pub fn pump_source(
     link: &mut HciLink,
-    source: &mut A2dpSource,
+    source: &mut A2dpSource<'_>,
     now: Instant,
 ) -> Result<(), String> {
     link.service(now, |now, event| forward_source(source, now, event))?;
@@ -213,7 +214,7 @@ pub fn pump_source(
 /// Pumps the source while recording the application events it reports.
 pub fn pump_source_recording(
     link: &mut HciLink,
-    source: &mut A2dpSource,
+    source: &mut A2dpSource<'_>,
     now: Instant,
     events: &mut Vec<A2dpEvent>,
 ) -> Result<(), String> {
@@ -232,7 +233,7 @@ pub fn pump_source_recording(
 }
 
 /// Services the link and applies the sink's actions for one iteration.
-pub fn pump_sink(link: &mut HciLink, sink: &mut A2dpSink, now: Instant) -> Result<(), String> {
+pub fn pump_sink(link: &mut HciLink, sink: &mut A2dpSink<'_>, now: Instant) -> Result<(), String> {
     let mut events = Vec::new();
     pump_sink_recording(link, sink, now, &mut events)
 }
@@ -240,7 +241,7 @@ pub fn pump_sink(link: &mut HciLink, sink: &mut A2dpSink, now: Instant) -> Resul
 /// Pumps the sink while recording the application events it reports.
 pub fn pump_sink_recording(
     link: &mut HciLink,
-    sink: &mut A2dpSink,
+    sink: &mut A2dpSink<'_>,
     now: Instant,
     events: &mut Vec<A2dpEvent>,
 ) -> Result<(), String> {
@@ -259,7 +260,7 @@ pub fn pump_sink_recording(
 }
 
 /// Fills the source's PCM ring with a non-silent stereo tone.
-pub fn fill_pcm(source: &mut A2dpSource, phase: &mut u32) {
+pub fn fill_pcm(source: &mut A2dpSource<'_>, phase: &mut u32) {
     let Some(codec) = source.codec() else {
         return;
     };
@@ -284,7 +285,7 @@ pub fn fill_pcm(source: &mut A2dpSource, phase: &mut u32) {
 /// Sends one RTP packet if the source has one ready and the ACL has room.
 ///
 /// Returns whether a packet was handed to the stack.
-pub fn send_media(link: &mut HciLink, source: &mut A2dpSource) -> Result<bool, String> {
+pub fn send_media(link: &mut HciLink, source: &mut A2dpSource<'_>) -> Result<bool, String> {
     if link.has_pending_sends() {
         return Ok(false);
     }
@@ -300,7 +301,7 @@ pub fn send_media(link: &mut HciLink, source: &mut A2dpSource) -> Result<bool, S
 /// Pumps the source until it reports that audio is streaming.
 pub fn wait_source_streaming(
     link: &mut HciLink,
-    source: &mut A2dpSource,
+    source: &mut A2dpSource<'_>,
     clock: &Clock,
     timeout: StdDuration,
 ) -> Result<(), String> {
@@ -316,7 +317,7 @@ pub fn wait_source_streaming(
 /// Pumps the source until it reaches `desired`.
 pub fn wait_source_state(
     link: &mut HciLink,
-    source: &mut A2dpSource,
+    source: &mut A2dpSource<'_>,
     clock: &Clock,
     desired: bt_classic_a2dp::SourceState,
     timeout: StdDuration,
@@ -341,7 +342,7 @@ pub fn wait_source_state(
 /// Pumps our sink until it reports that audio is streaming.
 pub fn wait_sink_streaming(
     link: &mut HciLink,
-    sink: &mut A2dpSink,
+    sink: &mut A2dpSink<'_>,
     clock: &Clock,
     timeout: StdDuration,
 ) -> Result<Vec<A2dpEvent>, String> {
@@ -371,7 +372,7 @@ pub fn event_count(events: &str, name: &str) -> usize {
 /// A source-to-peer-sink session that keeps producing media.
 pub struct SourceHarness {
     pub session: InteropSession,
-    pub source: A2dpSource,
+    pub source: A2dpSource<'static>,
     pub phase: u32,
     pub produced: u32,
 }
@@ -414,8 +415,11 @@ impl SourceHarness {
             .signal_rust_ready()
             .map_err(|error| format!("signal rust ready: {error}"))?;
 
-        let mut source =
-            A2dpSource::new(config).map_err(|error| format!("create source: {error:?}"))?;
+        let mut source = A2dpSource::new(
+            config,
+            pcm_ring_i16(bt_classic_a2dp::source::DEFAULT_PCM_SAMPLES),
+        )
+        .map_err(|error| format!("create source: {error:?}"))?;
         if secure {
             let handle = connect_encrypted(
                 &mut session.link,

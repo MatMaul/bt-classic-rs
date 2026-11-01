@@ -22,12 +22,17 @@ use bt_classic_hid::{
 };
 use bt_classic_obex::{DefaultObexSession, ObexConfig, ObexInput, ObexRole};
 use bt_classic_rfcomm::{DefaultRfcommSession, RfcommConfig, RfcommInput};
+use bt_classic_tests::support::pcm as shared_pcm;
 use support::{fake_controller::FakeController, stack::initialized};
 
 const MTU: u16 = 672;
 
-fn source() -> A2dpSource {
-    A2dpSource::new(SourceConfig::default()).expect("A2DP source configuration")
+fn source() -> A2dpSource<'static> {
+    A2dpSource::new(
+        SourceConfig::default(),
+        bt_classic_tests::support::pcm::pcm_ring_i16(bt_classic_a2dp::source::DEFAULT_PCM_SAMPLES),
+    )
+    .expect("A2DP source configuration")
 }
 
 fn controller() -> AvrcpController {
@@ -265,12 +270,12 @@ fn shared_actions_treat_missing_links_and_channels_as_no_ops() {
 
 /// One profile facade, normalised so the routing matrix can drive all of them.
 enum Facade {
-    A2dp(Box<A2dpSource>),
+    A2dp(Box<A2dpSource<'static>>),
     Avrcp(Box<AvrcpController>),
     Obex(Box<DefaultObexSession>),
     Rfcomm(Box<DefaultRfcommSession>),
-    Hfp(Box<DefaultHfpHandsFree>),
-    Hsp(Box<DefaultHspHeadset>),
+    Hfp(Box<DefaultHfpHandsFree<'static>>),
+    Hsp(Box<DefaultHspHeadset<'static>>),
     HidHost(Box<DefaultHidHost>),
     HidDevice(Box<DefaultHidDevice>),
 }
@@ -288,10 +293,12 @@ impl Facade {
                 DefaultRfcommSession::new(RfcommConfig::default()).expect("RFCOMM configuration"),
             )),
             Self::Hfp(Box::new(
-                DefaultHfpHandsFree::new(HfpConfig::default()).expect("HFP configuration"),
+                DefaultHfpHandsFree::new(HfpConfig::default(), shared_pcm::pcm_i16())
+                    .expect("HFP configuration"),
             )),
             Self::Hsp(Box::new(
-                DefaultHspHeadset::new(HspConfig::default()).expect("HSP configuration"),
+                DefaultHspHeadset::new(HspConfig::default(), shared_pcm::pcm_u8())
+                    .expect("HSP configuration"),
             )),
             Self::HidHost(Box::new(
                 DefaultHidHost::new(HidHostConfig::default()).expect("HID host configuration"),

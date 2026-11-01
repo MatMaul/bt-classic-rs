@@ -25,7 +25,8 @@ use bt_classic_hfp::CallState;
 use bt_classic_hfp::hfp::{DefaultHfpHandsFree, HfpConfig, HfpEvent, HfpFacade};
 use bt_classic_rfcomm::PSM as RFCOMM_PSM;
 use bt_classic_tests::support::{
-    a2dp as shared_a2dp, hfp as shared_hfp, pending::PendingSco, record::CoreRecord,
+    a2dp as shared_a2dp, hfp as shared_hfp, pcm as shared_pcm, pending::PendingSco,
+    record::CoreRecord,
 };
 
 use super::a2dp::{event_count, wait_initialized};
@@ -92,8 +93,8 @@ pub struct A2dpSinkHfpHarness {
     peer: Peer,
     link: HciLink,
     clock: Clock,
-    sink: A2dpSink,
-    hfp: DefaultHfpHandsFree,
+    sink: A2dpSink<'static>,
+    hfp: DefaultHfpHandsFree<'static>,
     sink_events: Vec<A2dpEvent>,
     hfp_events: Vec<HfpEvent>,
     pending_sco: PendingSco,
@@ -142,8 +143,11 @@ impl A2dpSinkHfpHarness {
             .register_psm(RFCOMM_PSM, PsmPolicy::manual(672))
             .map_err(|error| format!("register the RFCOMM PSM: {error:?}"))?;
 
-        let mut sink =
-            A2dpSink::new(sink_config).map_err(|error| format!("create sink: {error:?}"))?;
+        let mut sink = A2dpSink::new(
+            sink_config,
+            shared_pcm::pcm_ring_i16(bt_classic_a2dp::sink::DEFAULT_PCM_SAMPLES),
+        )
+        .map_err(|error| format!("create sink: {error:?}"))?;
         sink.listen(clock.now())
             .map_err(|error| format!("listen for an inbound stream: {error:?}"))?;
         let config = HfpConfig {
@@ -151,7 +155,7 @@ impl A2dpSinkHfpHarness {
             ..HfpConfig::hands_free()
         }
         .with_wideband(wideband);
-        let hfp = DefaultHfpHandsFree::new(config)
+        let hfp = DefaultHfpHandsFree::new(config, shared_pcm::pcm_i16())
             .map_err(|error| format!("create the HFP Hands-Free unit: {error:?}"))?;
 
         if secure {
@@ -579,8 +583,8 @@ impl A2dpSinkHfpHarness {
 fn apply_actions(
     link: &mut HciLink,
     now: Instant,
-    sink: &mut A2dpSink,
-    hfp: &mut DefaultHfpHandsFree,
+    sink: &mut A2dpSink<'_>,
+    hfp: &mut DefaultHfpHandsFree<'static>,
     pending_sco: &mut PendingSco,
 ) -> Result<(), String> {
     while let Some(action) = sink.poll_action() {

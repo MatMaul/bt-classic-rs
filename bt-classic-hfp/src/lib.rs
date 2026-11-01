@@ -25,10 +25,12 @@
 //! and routes each inbound DLCI to the HFP or HSP engine that advertised the
 //! server channel.
 //!
-//! PCM is application-owned. HSP exposes a bounded ring of 8 kHz, 8-bit mono
-//! samples; the controller applies CVSD. HFP exposes 8-bit and 16-bit accessors
-//! over the same bounded rings so narrowband CVSD and wideband mSBC can share
-//! one pacing loop.
+//! PCM is application-owned and caller-provided. Every facade borrows a
+//! [`PcmBuffers`] pair, so the application chooses where the rings live:
+//! inline in a `static`, in a `StaticCell`, or in DMA-capable memory. HSP
+//! exposes a bounded ring of 8 kHz, 8-bit mono samples; the controller applies
+//! CVSD. HFP exposes 8-bit and 16-bit accessors over the same 16-bit rings so
+//! narrowband CVSD and wideband mSBC can share one pacing loop.
 //!
 //! The profiles own no clock and perform no I/O.
 //!
@@ -56,6 +58,7 @@ pub use bt_classic_core::sdp_record;
 pub use error::Error;
 /// Alias for [`Error`] using the name from the implementation plan.
 pub type HfpError = Error;
+pub use bt_classic_core::pcm::PcmBuffers;
 pub use bt_classic_rfcomm::RfcommInput;
 pub use gateway::{
     AudioGateway, AudioGatewayAction, AudioGatewayEvent, AudioGatewayInput, AudioProfile,

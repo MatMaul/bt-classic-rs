@@ -46,7 +46,10 @@ pub use audio_gateway::{DefaultHspAudioGateway, HspAudioGateway};
 pub use headset::{DefaultHspHeadset, HspHeadset};
 pub use sdp::RecordInfo;
 
-/// Default capacity of the PCM rings, in samples.
+/// Recommended capacity of the caller-provided PCM rings, in samples.
+///
+/// The rings are bounded by the slices passed to the facade, so this is only a
+/// suggested length: 1024 samples is 128 ms of 8 kHz audio.
 pub const DEFAULT_PCM_SAMPLES: usize = 1024;
 
 /// Default number of samples carried by one SCO packet.
@@ -719,8 +722,8 @@ pub trait HspFacade {
 
 macro_rules! impl_hsp_facade {
     ($type:ident) => {
-        impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize> HspFacade
-            for $type<PCM_SAMPLES, SCO_PACKET, EVENTS>
+        impl<'a, const SCO_PACKET: usize, const EVENTS: usize> HspFacade
+            for $type<'a, SCO_PACKET, EVENTS>
         {
             fn role(&self) -> HspRole {
                 self.engine.role()

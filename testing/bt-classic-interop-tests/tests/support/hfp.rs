@@ -21,7 +21,9 @@ use bt_classic_hfp::hfp::{
     HfpHandsFree, HfpRole,
 };
 use bt_classic_hfp::{AudioCodec, CallState, Error as HfpError, PhoneNumber};
-use bt_classic_tests::support::{hfp as shared_hfp, pending::PendingSco, record::CoreRecord};
+use bt_classic_tests::support::{
+    hfp as shared_hfp, pcm as shared_pcm, pending::PendingSco, record::CoreRecord,
+};
 
 pub use super::audio::{AUDIO_BYTES, AUDIO_PACKETS, AUDIO_SAMPLES_PER_PACKET, audio_payload};
 use super::interop::{HciLink, PEER_ADDR, PeerOutcome, PeerRole, PeerScenario};
@@ -106,7 +108,7 @@ pub trait HfpDevice: HfpFacade {
     fn set_microphone_gain(&mut self, now: Instant, gain: u8) -> Result<(), HfpError>;
 }
 
-impl HfpDevice for DefaultHfpHandsFree {
+impl HfpDevice for DefaultHfpHandsFree<'static> {
     fn connect_to(&mut self, now: Instant, addr: BdAddr) -> Result<(), HfpError> {
         self.connect(now, addr)
     }
@@ -140,7 +142,7 @@ impl HfpDevice for DefaultHfpHandsFree {
     }
 }
 
-impl HfpDevice for DefaultHfpAudioGateway {
+impl HfpDevice for DefaultHfpAudioGateway<'static> {
     fn connect_to(&mut self, _now: Instant, _addr: BdAddr) -> Result<(), HfpError> {
         Err(HfpError::UnexpectedState)
     }
@@ -186,12 +188,16 @@ impl HfpHarness {
         let wideband = codec.wideband();
         let device: Box<dyn HfpDevice> = match role {
             HfpRole::HandsFree => Box::new(
-                DefaultHfpHandsFree::new(HfpConfig::hands_free().with_wideband(wideband))
-                    .map_err(|error| format!("create the HFP Hands-Free unit: {error:?}"))?,
+                DefaultHfpHandsFree::new(
+                    HfpConfig::hands_free().with_wideband(wideband),
+                    shared_pcm::pcm_i16(),
+                )
+                .map_err(|error| format!("create the HFP Hands-Free unit: {error:?}"))?,
             ),
             HfpRole::AudioGateway => Box::new(
                 DefaultHfpAudioGateway::new(
                     HfpConfig::audio_gateway(SERVER_CHANNEL).with_wideband(wideband),
+                    shared_pcm::pcm_i16(),
                 )
                 .map_err(|error| format!("create the HFP Audio Gateway: {error:?}"))?,
             ),

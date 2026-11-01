@@ -19,7 +19,7 @@ use bt_classic_rfcomm::{
     sdp::{l2cap_protocol, rfcomm_protocol, server_channel_from_record},
 };
 use bt_classic_tests::support::{
-    hfp as shared_hfp,
+    hfp as shared_hfp, pcm as shared_pcm,
     pending::{PendingL2cap, PendingSco},
     record::{CoreRecord, drain_core},
 };
@@ -99,8 +99,8 @@ enum AtOrigin {
 
 struct Harness {
     pair: Pair,
-    agent: HfpAudioGateway,
-    hands_free: HfpHandsFree,
+    agent: HfpAudioGateway<'static>,
+    hands_free: HfpHandsFree<'static>,
     agent_events: Vec<HfpEvent>,
     hands_free_events: Vec<HfpEvent>,
     pending_a: PendingL2cap,
@@ -159,8 +159,8 @@ impl Harness {
 
         let handle = pair.handle;
         let now = pair.now;
-        let mut agent = HfpAudioGateway::new(agent_config).unwrap();
-        let mut hands_free = HfpHandsFree::new(hands_free_config).unwrap();
+        let mut agent = HfpAudioGateway::new(agent_config, shared_pcm::pcm_i16()).unwrap();
+        let mut hands_free = HfpHandsFree::new(hands_free_config, shared_pcm::pcm_i16()).unwrap();
 
         agent
             .handle_core_event(
@@ -203,11 +203,18 @@ impl Harness {
 
         let handle = pair.handle;
         let now = pair.now;
-        let mut agent = HfpAudioGateway::new(HfpConfig::audio_gateway(SERVER_CHANNEL)).unwrap();
-        let mut hands_free = HfpHandsFree::new(HfpConfig {
-            server_channel: HF_SERVER_CHANNEL,
-            ..HfpConfig::hands_free()
-        })
+        let mut agent = HfpAudioGateway::new(
+            HfpConfig::audio_gateway(SERVER_CHANNEL),
+            shared_pcm::pcm_i16(),
+        )
+        .unwrap();
+        let mut hands_free = HfpHandsFree::new(
+            HfpConfig {
+                server_channel: HF_SERVER_CHANNEL,
+                ..HfpConfig::hands_free()
+            },
+            shared_pcm::pcm_i16(),
+        )
         .unwrap();
 
         agent
@@ -235,7 +242,11 @@ impl Harness {
         Self::assemble(pair, agent, hands_free)
     }
 
-    fn assemble(pair: Pair, agent: HfpAudioGateway, hands_free: HfpHandsFree) -> Self {
+    fn assemble(
+        pair: Pair,
+        agent: HfpAudioGateway<'static>,
+        hands_free: HfpHandsFree<'static>,
+    ) -> Self {
         let mut harness = Self {
             pair,
             agent,
@@ -1159,7 +1170,8 @@ fn hands_free_dials_a_number() {
 fn security_is_required_before_discovery() {
     let mut config = HfpConfig::hands_free();
     config.security = Some(SecurityRequirements::encrypted());
-    let mut hands_free: DefaultHfpHandsFree = HfpHandsFree::new(config).unwrap();
+    let mut hands_free: DefaultHfpHandsFree<'static> =
+        HfpHandsFree::new(config, shared_pcm::pcm_i16()).unwrap();
     let handle = ConnHandle::new(1).unwrap();
     let now = Instant::from_micros(0);
 
@@ -1274,7 +1286,8 @@ fn incoming_sco_request_is_accepted_or_rejected_by_policy() {
     let handle = ConnHandle::new(1).unwrap();
     let now = Instant::from_micros(0);
 
-    let mut hands_free: DefaultHfpHandsFree = HfpHandsFree::new(HfpConfig::hands_free()).unwrap();
+    let mut hands_free: DefaultHfpHandsFree<'static> =
+        HfpHandsFree::new(HfpConfig::hands_free(), shared_pcm::pcm_i16()).unwrap();
     hands_free
         .handle_core_event(
             now,
@@ -1300,7 +1313,8 @@ fn incoming_sco_request_is_accepted_or_rejected_by_policy() {
 
     let mut config = HfpConfig::hands_free();
     config.accept_sco = false;
-    let mut hands_free: DefaultHfpHandsFree = HfpHandsFree::new(config).unwrap();
+    let mut hands_free: DefaultHfpHandsFree<'static> =
+        HfpHandsFree::new(config, shared_pcm::pcm_i16()).unwrap();
     hands_free
         .handle_core_event(
             now,
@@ -1330,7 +1344,8 @@ fn transmit_underrun_is_reported_once() {
     let handle = ConnHandle::new(1).unwrap();
     let sco = ConnHandle::new(2).unwrap();
     let now = Instant::from_micros(0);
-    let mut hands_free: DefaultHfpHandsFree = HfpHandsFree::new(HfpConfig::hands_free()).unwrap();
+    let mut hands_free: DefaultHfpHandsFree<'static> =
+        HfpHandsFree::new(HfpConfig::hands_free(), shared_pcm::pcm_i16()).unwrap();
     hands_free
         .handle_core_event(
             now,
@@ -1369,7 +1384,7 @@ fn transmit_underrun_is_reported_once() {
 fn pcm_overrun_is_reported() {
     let mut config = HfpConfig::hands_free();
     config.security = None;
-    let mut hands_free = HfpHandsFree::<8, 60, 16>::new(config).unwrap();
+    let mut hands_free = HfpHandsFree::<60, 16>::new(config, shared_pcm::pcm_i16_sized(8)).unwrap();
     let handle = ConnHandle::new(1).unwrap();
     let now = Instant::from_micros(0);
     hands_free

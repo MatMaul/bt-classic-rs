@@ -13,7 +13,7 @@ use bt_classic_hfp::{
 };
 use bt_classic_rfcomm::{frame, sdp::server_channel_from_record};
 use bt_classic_tests::support::{
-    hsp as shared_hsp,
+    hsp as shared_hsp, pcm as shared_pcm,
     pending::{PendingL2cap, PendingSco},
     record::{CoreRecord, drain_core},
 };
@@ -33,8 +33,8 @@ static HS_DATABASE: &[ServiceRecord] = &HS_RECORDS;
 
 struct Harness {
     pair: Pair,
-    agent: HspAudioGateway,
-    headset: HspHeadset,
+    agent: HspAudioGateway<'static>,
+    headset: HspHeadset<'static>,
     agent_events: Vec<HspEvent>,
     headset_events: Vec<HspEvent>,
     pending_a: PendingL2cap,
@@ -69,8 +69,8 @@ impl Harness {
 
         let handle = pair.handle;
         let now = pair.now;
-        let mut agent = HspAudioGateway::new(agent_config).unwrap();
-        let mut headset = HspHeadset::new(headset_config).unwrap();
+        let mut agent = HspAudioGateway::new(agent_config, shared_pcm::pcm_u8()).unwrap();
+        let mut headset = HspHeadset::new(headset_config, shared_pcm::pcm_u8()).unwrap();
 
         agent
             .handle_core_event(
@@ -113,11 +113,18 @@ impl Harness {
 
         let handle = pair.handle;
         let now = pair.now;
-        let mut agent = HspAudioGateway::new(HspConfig::audio_gateway(SERVER_CHANNEL)).unwrap();
-        let mut headset = HspHeadset::new(HspConfig {
-            server_channel: HS_SERVER_CHANNEL,
-            ..HspConfig::headset()
-        })
+        let mut agent = HspAudioGateway::new(
+            HspConfig::audio_gateway(SERVER_CHANNEL),
+            shared_pcm::pcm_u8(),
+        )
+        .unwrap();
+        let mut headset = HspHeadset::new(
+            HspConfig {
+                server_channel: HS_SERVER_CHANNEL,
+                ..HspConfig::headset()
+            },
+            shared_pcm::pcm_u8(),
+        )
         .unwrap();
 
         agent
@@ -145,7 +152,7 @@ impl Harness {
         Self::assemble(pair, agent, headset)
     }
 
-    fn assemble(pair: Pair, agent: HspAudioGateway, headset: HspHeadset) -> Self {
+    fn assemble(pair: Pair, agent: HspAudioGateway<'static>, headset: HspHeadset<'static>) -> Self {
         let mut harness = Self {
             pair,
             agent,
@@ -581,7 +588,8 @@ fn headset_and_gateway_run_the_full_hsp_flow() {
 fn security_is_required_before_discovery() {
     let mut config = HspConfig::headset();
     config.security = Some(SecurityRequirements::encrypted());
-    let mut headset: DefaultHspHeadset = HspHeadset::new(config).unwrap();
+    let mut headset: DefaultHspHeadset<'static> =
+        HspHeadset::new(config, shared_pcm::pcm_u8()).unwrap();
     let handle = ConnHandle::new(1).unwrap();
     let now = Instant::from_micros(0);
 
@@ -677,7 +685,8 @@ fn incoming_sco_request_is_accepted_or_rejected_by_policy() {
     let handle = ConnHandle::new(1).unwrap();
     let now = Instant::from_micros(0);
 
-    let mut headset: DefaultHspHeadset = HspHeadset::new(HspConfig::headset()).unwrap();
+    let mut headset: DefaultHspHeadset<'static> =
+        HspHeadset::new(HspConfig::headset(), shared_pcm::pcm_u8()).unwrap();
     headset
         .handle_core_event(
             now,
@@ -703,7 +712,8 @@ fn incoming_sco_request_is_accepted_or_rejected_by_policy() {
 
     let mut config = HspConfig::headset();
     config.accept_sco = false;
-    let mut headset: DefaultHspHeadset = HspHeadset::new(config).unwrap();
+    let mut headset: DefaultHspHeadset<'static> =
+        HspHeadset::new(config, shared_pcm::pcm_u8()).unwrap();
     headset
         .handle_core_event(
             now,
@@ -733,7 +743,8 @@ fn transmit_underrun_is_reported_once() {
     let handle = ConnHandle::new(1).unwrap();
     let sco = ConnHandle::new(2).unwrap();
     let now = Instant::from_micros(0);
-    let mut headset: DefaultHspHeadset = HspHeadset::new(HspConfig::headset()).unwrap();
+    let mut headset: DefaultHspHeadset<'static> =
+        HspHeadset::new(HspConfig::headset(), shared_pcm::pcm_u8()).unwrap();
     headset
         .handle_core_event(
             now,
@@ -772,7 +783,7 @@ fn transmit_underrun_is_reported_once() {
 fn pcm_overrun_is_reported() {
     let mut config = HspConfig::headset();
     config.security = None;
-    let mut headset = HspHeadset::<8, 60, 16>::new(config).unwrap();
+    let mut headset = HspHeadset::<60, 16>::new(config, shared_pcm::pcm_u8_sized(8)).unwrap();
     let handle = ConnHandle::new(1).unwrap();
     let now = Instant::from_micros(0);
     headset

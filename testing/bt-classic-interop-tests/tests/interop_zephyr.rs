@@ -373,7 +373,11 @@ fn a_source_connects_directly_and_streams_to_our_sink() {
     // Its host initiates the SSP procedure; answer the prompts.
     link.answer_security(true);
 
-    let mut sink = A2dpSink::new(zephyr_sink_config()).expect("create sink");
+    let mut sink = A2dpSink::new(
+        zephyr_sink_config(),
+        bt_classic_tests::support::pcm::pcm_ring_i16(bt_classic_a2dp::sink::DEFAULT_PCM_SAMPLES),
+    )
+    .expect("create sink");
     sink.listen(clock.now()).expect("sink should listen");
     peer.signal_rust_ready().expect("signal rust ready");
 

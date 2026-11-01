@@ -4,6 +4,7 @@
 use bt_classic_core::{debug, info, warn};
 
 use bt_classic_core::collections::Deque;
+use bt_classic_core::pcm::PcmRing;
 use bt_classic_core::{
     BdAddr, ConnHandle, DefaultStack, Duration, Error as CoreError, Instant, L2capAction,
     sdp::well_known,
@@ -18,7 +19,10 @@ use crate::profile::{
 };
 use crate::rtp;
 
-/// Maximum number of interleaved PCM samples buffered by the default source.
+/// Recommended capacity of the caller-provided source PCM ring, in samples.
+///
+/// The ring is bounded by the slice passed to the facade, so this is only a
+/// suggested length.
 pub const DEFAULT_PCM_SAMPLES: usize = 8192;
 
 /// Maximum media packet size buffered by the default source.
@@ -106,12 +110,11 @@ impl SourceConfig {
 
 /// A sans-IO A2DP source.
 ///
-/// `PCM_SAMPLES` is the capacity of the interleaved PCM ring and `MEDIA_LEN` is
-/// the size of the packet buffer returned by [`poll_media`](Self::poll_media).
-pub struct A2dpSource<
-    const PCM_SAMPLES: usize = DEFAULT_PCM_SAMPLES,
-    const MEDIA_LEN: usize = DEFAULT_MEDIA_LEN,
-> {
+/// The interleaved PCM ring borrows caller-provided storage through
+/// [`PcmRing`], so the application can place it in a `static`, a `StaticCell`,
+/// or DMA-capable memory. `MEDIA_LEN` is the size of the packet buffer returned
+/// by [`poll_media`](Self::poll_media).
+pub struct A2dpSource<'a, const MEDIA_LEN: usize = DEFAULT_MEDIA_LEN> {
     config: SourceConfig,
     avdtp: Session,
     discovery: SdpDiscovery,
@@ -130,7 +133,7 @@ pub struct A2dpSource<
     awaiting_security: bool,
     pending_start: bool,
     state: SourceState,
-    pcm: Deque<i16, PCM_SAMPLES>,
+    pcm: PcmRing<'a, i16>,
     scratch: [i16; bt_classic_sbc::MAX_PCM_SAMPLES],
     media: [u8; MEDIA_LEN],
     sequence: u16,
@@ -142,9 +145,9 @@ pub struct A2dpSource<
     events_dropped: u32,
 }
 
-impl<const PCM_SAMPLES: usize, const MEDIA_LEN: usize> A2dpSource<PCM_SAMPLES, MEDIA_LEN> {
-    /// Creates a source.
-    pub fn new(config: SourceConfig) -> Result<Self, Error> {
+impl<'a, const MEDIA_LEN: usize> A2dpSource<'a, MEDIA_LEN> {
+    /// Creates a source that reads PCM from `pcm`.
+    pub fn new(config: SourceConfig, pcm: PcmRing<'a, i16>) -> Result<Self, Error> {
         config.validate()?;
         let avdtp = Session::new(config.avdtp)?;
         let mut source = Self {
@@ -164,7 +167,7 @@ impl<const PCM_SAMPLES: usize, const MEDIA_LEN: usize> A2dpSource<PCM_SAMPLES, M
             awaiting_security: false,
             pending_start: false,
             state: SourceState::Idle,
-            pcm: Deque::new(),
+            pcm,
             scratch: [0; bt_classic_sbc::MAX_PCM_SAMPLES],
             media: [0; MEDIA_LEN],
             sequence: config.initial_sequence,
@@ -936,7 +939,8 @@ fn earlier(a: Option<Instant>, b: Instant) -> Instant {
 pub use well_known::{A2DP_SINK, A2DP_SOURCE};
 
 /// A source that uses the default buffer sizes.
-pub type DefaultSource = A2dpSource<DEFAULT_PCM_SAMPLES, DEFAULT_MEDIA_LEN>;
+/// A source that uses the default media packet size.
+pub type DefaultSource<'a> = A2dpSource<'a, DEFAULT_MEDIA_LEN>;
 
 #[cfg(test)]
 mod tests {
@@ -944,6 +948,13 @@ mod tests {
     use crate::AVDTP_PSM;
     use bt_classic_core::sdp::SDP_PSM;
     use bt_classic_core::{SecurityRequirements, SecurityState};
+
+    fn source_with<const PCM: usize, const MEDIA: usize>(
+        config: SourceConfig,
+    ) -> A2dpSource<'static, MEDIA> {
+        let storage = std::boxed::Box::leak(std::boxed::Box::new([0i16; PCM]));
+        A2dpSource::new(config, PcmRing::new(storage)).unwrap()
+    }
 
     #[test]
     fn configuration_validation() {
@@ -960,14 +971,14 @@ mod tests {
 
     #[test]
     fn write_pcm_is_bounded() {
-        let mut source = A2dpSource::<8, 128>::new(SourceConfig::default()).unwrap();
+        let mut source = source_with::<8, 128>(SourceConfig::default());
         assert_eq!(source.write_pcm(&[1, 2, 3, 4]).unwrap(), 4);
         assert_eq!(source.write_pcm(&[5, 6, 7, 8, 9, 10]).unwrap(), 4);
     }
 
     #[test]
     fn write_pcm_reports_overrun() {
-        let mut source = A2dpSource::<8, 128>::new(SourceConfig::default()).unwrap();
+        let mut source = source_with::<8, 128>(SourceConfig::default());
         source.handle = Some(ConnHandle::new(1).unwrap());
 
         assert_eq!(source.write_pcm(&[0i16; 20]).unwrap(), 8);
@@ -979,7 +990,7 @@ mod tests {
 
     #[test]
     fn pacing_keeps_cadence_but_resynchronizes_when_far_behind() {
-        let mut source = A2dpSource::<8, 128>::new(SourceConfig::default()).unwrap();
+        let mut source = source_with::<8, 128>(SourceConfig::default());
         source.next_packet = Some(Instant::from_micros(10_000));
         source.now = Instant::from_micros(5_000);
         assert_eq!(
@@ -997,7 +1008,7 @@ mod tests {
 
     #[test]
     fn pacing_uses_the_negotiated_samples_per_frame() {
-        let mut source = A2dpSource::<8, 128>::new(SourceConfig::default()).unwrap();
+        let mut source = source_with::<8, 128>(SourceConfig::default());
         source.next_packet = Some(Instant::ZERO);
         // 16 blocks × 4 subbands = 64 samples per frame at 44.1 kHz.
         assert_eq!(
@@ -1008,7 +1019,7 @@ mod tests {
 
     #[test]
     fn sdp_inputs_are_not_forwarded_to_avdtp() {
-        let mut source = A2dpSource::<8, 128>::new(SourceConfig::default()).unwrap();
+        let mut source = source_with::<8, 128>(SourceConfig::default());
         let handle = ConnHandle::new(1).unwrap();
         source
             .handle_core_event(
@@ -1033,7 +1044,7 @@ mod tests {
             },
             ..SourceConfig::default()
         };
-        let mut source = A2dpSource::<8, 128>::new(config).unwrap();
+        let mut source = source_with::<8, 128>(config);
         let handle = ConnHandle::new(1).unwrap();
         source
             .connect_direct(Instant::ZERO, handle, BdAddr::NULL)

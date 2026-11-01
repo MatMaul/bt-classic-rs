@@ -43,8 +43,8 @@ forward-looking plan is in [`PLAN.md`](../PLAN.md).
   concealment, verified against FFmpeg in both directions.
 - HSP 1.2: `HspHeadset`/`HspAudioGateway` facades, SDP discovery of the Audio
   Gateway's RFCOMM channel, the bounded `AT+CKPD`/`AT+VGS`/`AT+VGM`/`RING`
-  engine, link security gating, 8 kHz PCM rings, and SCO setup/teardown with
-  underrun/overrun reporting. An Audio Gateway can also initiate the SLC
+  engine, link security gating, 8 kHz PCM rings over caller-provided storage,
+  and SCO setup/teardown with underrun/overrun reporting. An Audio Gateway can also initiate the SLC
   (discover the peer's Headset record and open RFCOMM), and a Headset can listen
   for it. HSP SDP records are built with `hsp_headset_record!`,
   `hsp_audio_gateway_record!`, or `hsp_records!`. Live HSP interoperability
@@ -55,7 +55,7 @@ forward-looking plan is in [`PLAN.md`](../PLAN.md).
   `AT+CHLD=?`, `AT+CLIP`, `AT+CCWA`, `AT+NREC`, `AT+CMEE`), indicator and call
   state tracking, call control (`ATA`, `AT+CHUP`, `ATD`, `AT+BLDN`, `AT+CHLD`),
   volume control, CVSD and mSBC codec negotiation (`AT+BAC`/`AT+BCC`/`AT+BCS`),
-  and bounded 8-bit/16-bit PCM rings over SCO/eSCO. An Audio Gateway can also
+  and 8-bit/16-bit PCM rings over caller-provided storage in SCO/eSCO. An Audio Gateway can also
   initiate the SLC: it discovers the peer's Hands-Free record and opens the
   RFCOMM DLC on its server channel, and a Hands-Free unit can listen for such a
   connection. HFP SDP records are built with `hfp_hands_free_record!`,

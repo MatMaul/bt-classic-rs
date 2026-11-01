@@ -154,7 +154,8 @@ a profile-specific protocol.
 
 **Decision:** The core owns SCO/eSCO setup, accept/reject, data, packet credits,
 voice settings, and the bounded link table. Profiles own codec negotiation, PCM
-rings, and pacing. Each ACL link has at most one synchronous link.
+rings over caller-provided storage, and pacing. Each ACL link has at most one
+synchronous link.
 
 **Consequences:** HFP and HSP share the one synchronous link, so SCO events are
 routed to the first profile whose SLC opened. Opening a second SCO link returns
@@ -311,6 +312,37 @@ without saving `.text`.
 **Alternatives rejected:** a third-party codec crate was measured as larger,
 adds a public conversion from its error type, and makes host-endian reads a
 default rather than a compile-time impossibility.
+
+## D18 — Audio PCM rings borrow caller-provided storage from `bt-classic-core`
+
+**Context:** The A2DP, HFP, and HSP PCM rings are the largest buffers in their
+facades, and embedded applications often need audio buffers in a fixed region:
+DMA-capable RAM, a linker section, or a dedicated audio pool. An inline
+const-generic array forces the whole facade into that region, and an
+`alloc`-gated heap ring allocates inside the audio path. All three profiles need
+the same primitive.
+
+**Decision:** `bt_classic_core::pcm` provides the shared storage types.
+`PcmRing<'a, T>` is the bounded FIFO over one caller slice, and `PcmBuffers<'a,
+T>` groups a transmit and receive pair for the full-duplex HFP/HSP rings. The
+capacity is the slice length, the profile never allocates or relocates the
+storage, and a zero-length slice is valid (writes fail, reads return nothing).
+HFP uses an `i16` pair for CVSD and mSBC, HSP uses a `u8` pair, and A2DP uses one
+`i16` ring. With `alloc`, `PcmRing::leaked` and `PcmBuffers::leaked` allocate a
+process-lifetime slice pair so applications do not have to declare buffers.
+
+**Consequences:** The facades carry a lifetime parameter. A facade and the
+buffers it borrows cannot be fields of the same struct without self-reference;
+keep the buffers in a `static`, a `StaticCell`, or a separate owner. The
+profiles' `DEFAULT_PCM_SAMPLES` constants are suggested lengths, not bounds, and
+the `alloc` feature no longer changes where the PCM rings live. The type lives
+in core because two independent profile crates need it; it is a generic bounded
+container, not profile policy.
+
+**Alternatives rejected:** heap allocation under `alloc` is unpredictable in
+the pacing loop, inline arrays cannot be placed in a DMA region without moving
+the entire facade, and duplicating the ring in each profile crate would let the
+storage semantics drift.
 
 ## Changing a decision
 

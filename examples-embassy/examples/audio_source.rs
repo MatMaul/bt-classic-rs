@@ -82,13 +82,14 @@ use bt_classic_avrcp::{AvrcpConfig, AvrcpEvent, AvrcpInput, AvrcpTarget};
 use bt_classic_core::{
     AUTH_REQUIREMENT_BONDING, BdAddr, ClassOfDevice, ConnHandle, DefaultStack, Duration, Error,
     Event, InquiryParams, Instant, IoCapabilities, LinkKey, PendingActions, PsmPolicy, Role,
-    ScanEnable, SdpConfig, SecurityManager, ServiceRecord, Status, sdp_records,
+    ScanEnable, SdpConfig, SecurityManager, ServiceRecord, Status, pcm::PcmRing, sdp_records,
 };
 use bt_classic_embassy::{Application, Runner};
 use bt_classic_hfp::{
-    AudioCodec, AudioGatewayEvent, AudioProfile, CallState, DefaultAudioGateway, HfpConfig,
-    HfpEvent, HspConfig, HspEvent,
+    AudioCodec, AudioGatewayEvent, AudioProfile, CallState, DEFAULT_PCM_SAMPLES,
+    DefaultAudioGateway, HfpConfig, HfpEvent, HspConfig, HspEvent, PcmBuffers,
 };
+use static_cell::StaticCell;
 
 use crate::common::{earlier_deadline, print_security_notice, security_manager};
 
@@ -201,6 +202,17 @@ static SDP_RECORDS: &[ServiceRecord] = sdp_records![
     HSP_RECORD[0],
 ];
 
+// The HFP/HSP PCM rings are statically allocated and borrowed by the gateway.
+// On a real target, place these cells in the linker section that a DMA engine
+// can reach; the profile never allocates or moves them. `StaticCell` hands out
+// one `&'static mut` per buffer, which is exactly the lifetime the facade needs.
+static A2DP_PCM: StaticCell<[i16; bt_classic_a2dp::source::DEFAULT_PCM_SAMPLES]> =
+    StaticCell::new();
+static HFP_TX: StaticCell<[i16; DEFAULT_PCM_SAMPLES]> = StaticCell::new();
+static HFP_RX: StaticCell<[i16; DEFAULT_PCM_SAMPLES]> = StaticCell::new();
+static HSP_TX: StaticCell<[u8; DEFAULT_PCM_SAMPLES]> = StaticCell::new();
+static HSP_RX: StaticCell<[u8; DEFAULT_PCM_SAMPLES]> = StaticCell::new();
+
 /// The audio profile the example actively drives: HFP/HSP ring the headset when
 /// the SLC opens, while A2DP/auto also page a sink.
 ///
@@ -249,9 +261,9 @@ struct Options {
 /// Audio source application: inquiry, link security, A2DP/AVRCP streaming, and
 /// an HFP/HSP Audio Gateway over the same ACL link.
 struct AudioSourceApp {
-    source: A2dpSource,
+    source: A2dpSource<'static>,
     avrcp: AvrcpTarget,
-    gateway: DefaultAudioGateway,
+    gateway: DefaultAudioGateway<'static>,
     pending: PendingActions,
     selection: Selection,
     target: Option<BdAddr>,
@@ -321,15 +333,30 @@ impl AudioSourceApp {
         // generate its own ring tone instead of waiting for an in-band one.
         hfp_config.features.in_band_ring = false;
         Self {
-            source: A2dpSource::new(SourceConfig::default()).expect("A2DP source config"),
+            source: A2dpSource::new(
+                SourceConfig::default(),
+                PcmRing::new(A2DP_PCM.init([0; bt_classic_a2dp::source::DEFAULT_PCM_SAMPLES])),
+            )
+            .expect("A2DP source config"),
             avrcp: AvrcpTarget::new(AvrcpConfig {
                 browsing: false,
                 transaction_timeout: Duration::from_secs(5),
                 ..AvrcpConfig::default()
             })
             .expect("AVRCP target config"),
-            gateway: DefaultAudioGateway::new(hfp_config, HspConfig::audio_gateway(HSP_CHANNEL))
-                .expect("HFP/HSP Audio Gateway config"),
+            gateway: DefaultAudioGateway::new(
+                hfp_config,
+                HspConfig::audio_gateway(HSP_CHANNEL),
+                PcmBuffers::new(
+                    HFP_TX.init([0; DEFAULT_PCM_SAMPLES]),
+                    HFP_RX.init([0; DEFAULT_PCM_SAMPLES]),
+                ),
+                PcmBuffers::new(
+                    HSP_TX.init([0; DEFAULT_PCM_SAMPLES]),
+                    HSP_RX.init([0; DEFAULT_PCM_SAMPLES]),
+                ),
+            )
+            .expect("HFP/HSP Audio Gateway config"),
             pending: PendingActions::default(),
             selection,
             target,

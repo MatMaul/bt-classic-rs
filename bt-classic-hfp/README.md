@@ -9,6 +9,19 @@ machine, feature/indicator and codec negotiation, call control, HSP/HFP SDP
 records, link security gating, and 8 kHz/16 kHz PCM rings. The combined
 `AudioGateway` serves both profiles over one RFCOMM session.
 
+PCM storage is caller-provided. Each facade borrows a `PcmBuffers` pair, so the
+application chooses a static, a `StaticCell`, or DMA-capable memory, and the
+slice length is the ring capacity:
+
+```rust,ignore
+let mut hfp_tx = [0i16; DEFAULT_PCM_SAMPLES];
+let mut hfp_rx = [0i16; DEFAULT_PCM_SAMPLES];
+let hands_free = HfpHandsFree::new(
+    HfpConfig::hands_free(),
+    PcmBuffers::new(&mut hfp_tx, &mut hfp_rx),
+)?;
+```
+
 `no_std` by default, allocation-free, and `unsafe`-free. MSRV: 1.87.
 
 ## Features

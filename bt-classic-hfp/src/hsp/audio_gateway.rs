@@ -3,34 +3,33 @@
 use bt_classic_core::{BdAddr, Instant};
 
 use super::session::{Engine, Rfcomm};
-use super::{DEFAULT_MAX_EVENTS, DEFAULT_PCM_SAMPLES, DEFAULT_SCO_PACKET, HspConfig, HspRole};
+use super::{DEFAULT_MAX_EVENTS, DEFAULT_SCO_PACKET, HspConfig, HspRole};
 use crate::error::Error;
+use bt_classic_core::pcm::PcmBuffers;
 
 /// A sans-IO HSP Audio Gateway.
 ///
-/// `PCM_SAMPLES` is the capacity of each PCM ring, `SCO_PACKET` is the largest
-/// audio packet the facade can return, and `EVENTS` bounds the event queue.
+/// The PCM rings borrow their storage from the caller through [`PcmBuffers`].
+/// `SCO_PACKET` is the largest audio packet the facade can return, and `EVENTS`
+/// bounds the event queue.
 pub struct HspAudioGateway<
-    const PCM_SAMPLES: usize = DEFAULT_PCM_SAMPLES,
+    'a,
     const SCO_PACKET: usize = DEFAULT_SCO_PACKET,
     const EVENTS: usize = DEFAULT_MAX_EVENTS,
 > {
-    pub(super) engine: Engine<PCM_SAMPLES, SCO_PACKET, EVENTS>,
+    pub(super) engine: Engine<'a, SCO_PACKET, EVENTS>,
     pub(super) rfcomm: Rfcomm,
 }
 
 /// The default Audio Gateway capacities.
-pub type DefaultHspAudioGateway =
-    HspAudioGateway<DEFAULT_PCM_SAMPLES, DEFAULT_SCO_PACKET, DEFAULT_MAX_EVENTS>;
+pub type DefaultHspAudioGateway<'a> = HspAudioGateway<'a, DEFAULT_SCO_PACKET, DEFAULT_MAX_EVENTS>;
 
-impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
-    HspAudioGateway<PCM_SAMPLES, SCO_PACKET, EVENTS>
-{
-    /// Creates an Audio Gateway.
-    pub fn new(config: HspConfig) -> Result<Self, Error> {
+impl<'a, const SCO_PACKET: usize, const EVENTS: usize> HspAudioGateway<'a, SCO_PACKET, EVENTS> {
+    /// Creates an Audio Gateway over caller-provided PCM rings.
+    pub fn new(config: HspConfig, pcm: PcmBuffers<'a, u8>) -> Result<Self, Error> {
         let rfcomm = Rfcomm::new(config.rfcomm)?;
         Ok(Self {
-            engine: Engine::new(HspRole::AudioGateway, config)?,
+            engine: Engine::new(HspRole::AudioGateway, config, pcm)?,
             rfcomm,
         })
     }

@@ -9,6 +9,7 @@ use bt_classic_core::{AttributeRange, ChannelDirection, Duration, L2capMode, Sta
 use bt_classic_sbc::{BitpoolPolicy, Capabilities, Encoder, MAX_FRAME_LEN, Preferences};
 use bt_classic_tests::support::{
     a2dp::{PSM, apply_action, input, narrow_sbc_config, narrow_sink_config, policy},
+    pcm as shared_pcm,
     pending::PendingL2cap,
     record::drain_core,
 };
@@ -16,8 +17,8 @@ use support::stack::Pair;
 
 struct Harness {
     pair: Pair,
-    source: A2dpSource,
-    sink: A2dpSink,
+    source: A2dpSource<'static>,
+    sink: A2dpSink<'static>,
     source_events: Vec<A2dpEvent>,
     sink_events: Vec<A2dpEvent>,
     pending_a: PendingL2cap,
@@ -44,8 +45,16 @@ impl Harness {
         pair.b.register_psm(PSM, policy()).unwrap();
         pair.pump();
 
-        let source = A2dpSource::new(source_config).unwrap();
-        let sink = A2dpSink::new(sink_config).unwrap();
+        let source = A2dpSource::new(
+            source_config,
+            shared_pcm::pcm_ring_i16(bt_classic_a2dp::source::DEFAULT_PCM_SAMPLES),
+        )
+        .unwrap();
+        let sink = A2dpSink::new(
+            sink_config,
+            shared_pcm::pcm_ring_i16(bt_classic_a2dp::sink::DEFAULT_PCM_SAMPLES),
+        )
+        .unwrap();
         let handle = pair.handle;
         let now = pair.now;
         let mut harness = Self {

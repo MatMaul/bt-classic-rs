@@ -24,7 +24,8 @@ use bt_classic_hfp::hfp::{
 use bt_classic_hfp::{AudioCodec, CallState, Error as HfpError, HfpInput};
 use bt_classic_rfcomm::PSM as RFCOMM_PSM;
 use bt_classic_tests::support::{
-    a2dp as shared_a2dp, hfp as shared_hfp, pending::PendingSco, record::CoreRecord,
+    a2dp as shared_a2dp, hfp as shared_hfp, pcm as shared_pcm, pending::PendingSco,
+    record::CoreRecord,
 };
 
 use super::a2dp;
@@ -100,16 +101,22 @@ fn stack_config(wideband: bool, local_audio_gateway: bool) -> StackConfig {
 /// The facade on our side of the switch. Both facades share `HfpAction`,
 /// `HfpEvent`, and `HfpInput`, so the harness can drive either direction.
 enum HfpEndpoint {
-    Agent(DefaultHfpAudioGateway),
-    HandsFree(DefaultHfpHandsFree),
+    Agent(DefaultHfpAudioGateway<'static>),
+    HandsFree(DefaultHfpHandsFree<'static>),
 }
 
 impl HfpEndpoint {
     fn new(config: HfpConfig, audio_gateway: bool) -> Result<Self, HfpError> {
         if audio_gateway {
-            Ok(Self::Agent(DefaultHfpAudioGateway::new(config)?))
+            Ok(Self::Agent(DefaultHfpAudioGateway::new(
+                config,
+                shared_pcm::pcm_i16(),
+            )?))
         } else {
-            Ok(Self::HandsFree(DefaultHfpHandsFree::new(config)?))
+            Ok(Self::HandsFree(DefaultHfpHandsFree::new(
+                config,
+                shared_pcm::pcm_i16(),
+            )?))
         }
     }
 
@@ -266,7 +273,7 @@ pub struct A2dpHfpHarness {
     peer: Peer,
     link: HciLink,
     clock: Clock,
-    source: A2dpSource,
+    source: A2dpSource<'static>,
     hfp: HfpEndpoint,
     local_audio_gateway: bool,
     source_events: Vec<A2dpEvent>,
@@ -324,8 +331,11 @@ impl A2dpHfpHarness {
         peer.signal_rust_ready()
             .map_err(|error| format!("signal rust ready: {error}"))?;
 
-        let mut source = A2dpSource::new(SourceConfig::default())
-            .map_err(|error| format!("create source: {error:?}"))?;
+        let mut source = A2dpSource::new(
+            SourceConfig::default(),
+            shared_pcm::pcm_ring_i16(bt_classic_a2dp::source::DEFAULT_PCM_SAMPLES),
+        )
+        .map_err(|error| format!("create source: {error:?}"))?;
         let config = if local_audio_gateway {
             HfpConfig::audio_gateway(SERVER_CHANNEL)
         } else {
@@ -806,7 +816,7 @@ impl A2dpHfpHarness {
 fn apply_actions(
     link: &mut HciLink,
     now: Instant,
-    source: &mut A2dpSource,
+    source: &mut A2dpSource<'_>,
     hfp: &mut HfpEndpoint,
     pending_sco: &mut PendingSco,
 ) -> Result<(), String> {

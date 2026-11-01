@@ -2,9 +2,11 @@
 
 The default build stores every collection inline, so a type's size is a
 complete worst-case RAM budget: `size_of::<App>()` is what the application
-reserves. The numbers below are `size_of` measurements on x86_64. A 32-bit
-MCU is typically 5–10% smaller (halved `usize` lengths and deque indices);
-nothing here is a pointer that grows on 32-bit.
+reserves. The one exception is the HFP/HSP PCM rings, which the facades borrow
+from the caller; size those slices explicitly and add them to the budget. The
+numbers below are `size_of` measurements on x86_64. A 32-bit MCU is typically
+5–10% smaller (halved `usize` lengths and deque indices); nothing here is a
+pointer that grows on 32-bit.
 
 Enable the heap-backed build on each crate you use:
 
@@ -14,7 +16,7 @@ bt-classic-a2dp = { version = "0.0.1", features = ["alloc"] }
 ```
 
 Each profile crate forwards `alloc` to its dependencies, and the default build
-keeps every buffer inline.
+keeps every buffer inline except the caller-provided PCM rings.
 
 ## Core (`DefaultStack` = 37,312 B, 36.4 KiB)
 
@@ -46,12 +48,12 @@ Per-unit costs:
 
 | Type | Bytes | Dominant cost |
 |---|---:|---|
-| `A2dpSource` | 23,384 | PCM ring 16,408 + SBC encoder 2,432 + AVDTP 2,824 |
-| `A2dpSink` | 21,928 | PCM ring 16,408 + SBC decoder 1,632 + AVDTP 2,824 |
+| `A2dpSource` | 7,008 | SBC encoder 2,432 + AVDTP 2,824 + media buffer; PCM ring is caller-provided |
+| `A2dpSink` | 5,552 | SBC decoder 1,632 + AVDTP 2,824; PCM ring is caller-provided |
 | `RfcommSession` | 14,424 | 8 × 1,024-B DLC TX + 1,024 RX backlog + 2,048 action scratch |
-| `HfpHandsFree` / `HfpAudioGateway` | 16,400 | RFCOMM + 2,048-B PCM ring + SBC 4,064 + AT TX 512 |
-| `HspHeadset` / `HspAudioGateway` | 8,528 | RFCOMM + 1,024-B PCM ring + AT TX 128 |
-| `AudioGateway` (combined) | 20,320 | shared RFCOMM + HFP engine + HSP engine |
+| `HfpHandsFree` / `HfpAudioGateway` | 12,336 | RFCOMM + SBC 4,064 + AT TX 512; PCM rings are caller-provided |
+| `HspHeadset` / `HspAudioGateway` | 6,512 | RFCOMM + AT TX 128; PCM rings are caller-provided |
+| `AudioGateway` (combined) | 14,240 | shared RFCOMM + HFP engine + HSP engine; both PCM pairs are caller-provided |
 | `AvrcpController` / `AvrcpTarget` | 16,968 | embedded BIP 6,816 + metadata 2 × 512 + out queues |
 | `ObexSession` | 6,808 | 8 × 512-B event bodies + 2 × 512-B out packets |
 | `BipClient` / `BipServer` | 6,816 | wraps `ObexSession` |
@@ -71,9 +73,9 @@ Core and adapter state is `DefaultStack` + `Buffers` + `PendingActions` +
 |---|---:|---:|
 | Core only (stack + HCI buffers) | 38.8 KiB | 3.4 KiB |
 | Core + profile adapters | 42.8 KiB | 4.1 KiB |
-| A2DP source | 65.6 KiB | 9.2 KiB |
-| A2DP source + AVRCP target | 82.2 KiB | 14.6 KiB |
-| Combined A2DP + AVRCP target + HFP/HSP Audio Gateway | 102.0 KiB | 29.8 KiB |
+| A2DP source | 49.6 KiB | 9.2 KiB |
+| A2DP source + AVRCP target | 66.2 KiB | 14.6 KiB |
+| Combined A2DP + AVRCP target + HFP/HSP Audio Gateway | 80.1 KiB | 25.2 KiB |
 
 With `alloc`, the core's connection, channel, SCO, SDP-client, and device-cache
 tables are growable vectors. The `Stack` object is 1,136 B regardless of the
@@ -88,21 +90,23 @@ reports `NoResources`.
 | `<16, 64, 1024, 672, 128, 64>` (alloc default) | 183,648 | 1,136 |
 | `<32, 128, 1024, 672, 256, 64>` | 356,320 | 1,136 |
 
-The profile facades still keep some fixed arrays inline, notably the HFP PCM
-ring and the SBC codec state, which is why `HfpHandsFree` stays around 12.9 KiB
-with `alloc`.
+The audio facades do not embed their PCM rings. A2DP borrows one `PcmRing`,
+HFP/HSP borrow a `PcmBuffers` pair, so the ring cost moves to whatever storage
+the application passes: `capacity` × `size_of::<i16>()` for A2DP, 2 × `capacity`
+× `size_of::<i16>()` for HFP, and 2 × `capacity` × `size_of::<u8>()` for HSP.
+The facades themselves still keep the SBC codec state and the AT buffers
+inline, which is why `HfpHandsFree` is 8.6 KiB with `alloc` (8,648 B) and
+`A2dpSource` is 5.1 KiB (5,248 B) even though their PCM storage lives elsewhere.
 
 ## Tuning
 
-The capacities are const generics and facade parameters, so a smaller build is
-usually a matter of picking smaller values:
+The capacities are const generics and facade parameters, and the PCM ring sizes
+are the lengths of the slices passed to the facade:
 
 | Variant | Bytes |
 |---|---:|
 | `Stack<1, 4, 256, 256, 8, 64>` | 16,072 (vs 37,312) |
-| `A2dpSource<1024, 672>` | 9,048 (vs 23,384) |
-| `A2dpSink<1024>` | 7,592 (vs 21,928) |
-| `HfpHandsFree<256, 60, 8>` | 13,008 (vs 16,400) |
+| `HfpHandsFree<60, 8>` | 12,016 (vs 12,336) |
 | `HidHost<2, 128, 128, 8, 8, 2>` | 2,720 (vs 5,976) |
 | `ObexSession<256, 256, 8, 4, 2>` | 2,648 (vs 6,808) |
 
@@ -110,9 +114,17 @@ With `alloc`, the `Stack` row is 1,136 B for every capacity combination: the
 capacities act as caps on demand-grown heap tables, so they cost nothing until
 the slots are used. The profile rows still include their fixed arrays.
 
-The A2DP ring is the largest single buffer: 8,192 interleaved `i16` samples
-costs 16,408 B and covers about 93 ms of 44.1 kHz stereo audio. Drop it to
-1,024 samples for ~12 ms if the application feeds the encoder promptly.
+For the audio profiles, the rows no longer include PCM: reserve the slice
+storage on top of the facade size. HFP/HSP take a `PcmBuffers` pair and A2DP
+takes one `PcmRing`; pick a capacity near the crate's `DEFAULT_PCM_SAMPLES`
+(1024 HFP samples is 128 ms at 8 kHz or 64 ms at 16 kHz; 8,192 A2DP samples is
+about 93 ms at 44.1 kHz stereo) for a useful latency margin.
+
+The A2DP ring is the largest caller-provided buffer: 8,192 interleaved `i16`
+samples costs 16,384 B and covers about 93 ms of 44.1 kHz stereo audio. Drop it
+to 1,024 samples for ~12 ms if the application feeds the encoder promptly. A
+sink that writes decoded PCM to a DMA engine can size the slice to one DMA
+transfer instead.
 
 The default-build figures are statics (`.bss`), not stack. Constructing a
 facade as a local inside an async task puts it on that task's stack; use a
@@ -122,6 +134,12 @@ while table storage moves to the heap and is counted separately.
 
 ## Known pitfalls
 
+- **PCM storage is caller-provided:** the facades borrow a `PcmBuffers` pair for
+their whole lifetime, so a facade and its buffers cannot live in the same
+struct without self-reference. Keep the buffers in a `static`, a `StaticCell`,
+or a separate field owner, and pass `PcmBuffers::new(&mut tx, &mut rx)` to
+`new`. The rings are bounded by the slices, not by a const generic, so a shorter
+slice is the sizing knob; an empty slice is safe and simply rejects writes.
 - **Alloc mode keeps the capacity bounds:** the `alloc` feature changes where
   collection storage lives, not how much is allowed. `push`,
   `extend_from_slice`, `resize`, and `insert` still fail at `N`, so overflow

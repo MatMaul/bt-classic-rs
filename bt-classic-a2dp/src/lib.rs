@@ -8,7 +8,7 @@
 //! - [`sdp`] — Audio Source and Audio Sink service records for the core SDP
 //!   server, plus record validation.
 //! - [`source`] / [`sink`] — the [`A2dpSource`] and [`A2dpSink`] facades with
-//!   SBC encoding/decoding, bounded PCM rings, and RTP packetization.
+//!   SBC encoding/decoding, caller-provided PCM rings, and RTP packetization.
 //! - [`bt_classic_sbc`] is re-exported as [`codec`] for applications that
 //!   configure the codec directly.
 //!
@@ -26,6 +26,11 @@
 //! application sends them with `Stack::l2cap_send`; a sink receives them as
 //! `L2capData` events and exposes decoded PCM through
 //! [`A2dpSink::read_pcm`](sink::A2dpSink::read_pcm).
+//!
+//! The PCM ring is caller-provided: [`A2dpSource::new`](source::A2dpSource::new)
+//! and [`A2dpSink::new`](sink::A2dpSink::new) take a
+//! [`bt_classic_core::pcm::PcmRing`] wrapping an application slice, so decoded
+//! audio can live in DMA-capable memory.
 //!
 //! The profile owns no clock and performs no I/O.
 //!
@@ -63,7 +68,7 @@ pub use profile::{
     A2dpEvent, A2dpInput, Codec, CodecConfig, MAX_EVENTS, MAX_SBC_CAPABILITIES_LEN, MediaTx,
 };
 pub use sdp::{A2DP_RECORDS, AUDIO_SINK_RECORD, AUDIO_SOURCE_RECORD, RecordInfo};
-pub use sink::{A2dpSink, DefaultSink, SinkConfig, SinkState, SinkStats};
+pub use sink::{A2dpSink, DEFAULT_PCM_SAMPLES, DefaultSink, SinkConfig, SinkState, SinkStats};
 pub use source::{A2dpSource, DefaultSource, SourceConfig, SourceState};
 
 /// The L2CAP PSM used by AVDTP signaling and media transport.

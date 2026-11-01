@@ -4,6 +4,7 @@
 use bt_classic_core::{debug, info, warn};
 
 use bt_classic_core::collections::Deque;
+use bt_classic_core::pcm::PcmRing;
 use bt_classic_core::{
     BdAddr, ChannelId, ConnHandle, DefaultStack, Error as CoreError, Instant, L2capAction,
 };
@@ -17,7 +18,11 @@ use crate::profile::{
 };
 use crate::rtp;
 
-/// Maximum number of interleaved PCM samples buffered by the default sink.
+/// Recommended capacity of the caller-provided sink PCM ring, in samples.
+///
+/// The ring is bounded by the slice passed to the facade, so this is only a
+/// suggested length. 8192 interleaved samples cover about 93 ms of 44.1 kHz
+/// stereo audio.
 pub const DEFAULT_PCM_SAMPLES: usize = 8192;
 
 /// The default reordering window, in RTP timestamp units.
@@ -111,7 +116,11 @@ pub struct SinkStats {
 }
 
 /// A sans-IO A2DP sink.
-pub struct A2dpSink<const PCM_SAMPLES: usize = DEFAULT_PCM_SAMPLES> {
+///
+/// The decoded PCM ring borrows caller-provided storage through [`PcmRing`], so
+/// the application can place it in a `static`, a `StaticCell`, or DMA-capable
+/// memory. The ring capacity is the slice length.
+pub struct A2dpSink<'a> {
     config: SinkConfig,
     avdtp: Session,
     discovery: SdpDiscovery,
@@ -130,7 +139,7 @@ pub struct A2dpSink<const PCM_SAMPLES: usize = DEFAULT_PCM_SAMPLES> {
     listening: bool,
     pending_start: bool,
     state: SinkState,
-    pcm: Deque<i16, PCM_SAMPLES>,
+    pcm: PcmRing<'a, i16>,
     scratch: [i16; bt_classic_sbc::MAX_PCM_SAMPLES],
     last_sequence: u16,
     seen: u32,
@@ -158,9 +167,9 @@ fn same_stream_config(actual: bt_classic_sbc::Config, negotiated: bt_classic_sbc
         && actual.allocation == negotiated.allocation
 }
 
-impl<const PCM_SAMPLES: usize> A2dpSink<PCM_SAMPLES> {
-    /// Creates a sink.
-    pub fn new(config: SinkConfig) -> Result<Self, Error> {
+impl<'a> A2dpSink<'a> {
+    /// Creates a sink that decodes into `pcm`.
+    pub fn new(config: SinkConfig, pcm: PcmRing<'a, i16>) -> Result<Self, Error> {
         config.validate()?;
         let avdtp = Session::new(config.avdtp)?;
         let mut sink = Self {
@@ -181,7 +190,7 @@ impl<const PCM_SAMPLES: usize> A2dpSink<PCM_SAMPLES> {
             listening: false,
             pending_start: false,
             state: SinkState::Idle,
-            pcm: Deque::new(),
+            pcm,
             scratch: [0; bt_classic_sbc::MAX_PCM_SAMPLES],
             last_sequence: 0,
             seen: 0,
@@ -864,7 +873,7 @@ impl<const PCM_SAMPLES: usize> A2dpSink<PCM_SAMPLES> {
                 }
             }
             let samples = codec.pcm_samples();
-            if self.pcm.len() + samples > PCM_SAMPLES {
+            if self.pcm.len() + samples > self.pcm.capacity() {
                 dropped += samples / codec.channels().max(1);
             } else {
                 for &sample in &self.scratch[..samples] {
@@ -1019,8 +1028,8 @@ impl<const PCM_SAMPLES: usize> A2dpSink<PCM_SAMPLES> {
     }
 }
 
-/// A sink that uses the default buffer size.
-pub type DefaultSink = A2dpSink<DEFAULT_PCM_SAMPLES>;
+/// A sink that uses the default reordering window.
+pub type DefaultSink<'a> = A2dpSink<'a>;
 
 #[cfg(test)]
 mod tests {
@@ -1058,9 +1067,14 @@ mod tests {
         packet
     }
 
-    fn ready_sink<const PCM_SAMPLES: usize>() -> A2dpSink<PCM_SAMPLES> {
+    fn sink_with<const N: usize>(config: SinkConfig) -> A2dpSink<'static> {
+        let storage = std::boxed::Box::leak(std::boxed::Box::new([0i16; N]));
+        A2dpSink::new(config, PcmRing::new(storage)).unwrap()
+    }
+
+    fn ready_sink<const N: usize>() -> A2dpSink<'static> {
         let config = sbc_config();
-        let mut sink = A2dpSink::<PCM_SAMPLES>::new(SinkConfig::default()).unwrap();
+        let mut sink = sink_with::<N>(SinkConfig::default());
         sink.handle = ConnHandle::new(1);
         sink.state = SinkState::Streaming;
         sink.codec = Some(CodecConfig::sbc(config));
@@ -1111,11 +1125,10 @@ mod tests {
             .expect("Bumble SBC frame decodes");
         assert_eq!(decoded.config, config);
 
-        let mut sink = A2dpSink::<2048>::new(SinkConfig {
+        let mut sink = sink_with::<2048>(SinkConfig {
             local_capabilities: bt_classic_sbc::Capabilities::from_config(config),
             ..SinkConfig::default()
-        })
-        .unwrap();
+        });
         sink.handle = ConnHandle::new(1);
         sink.state = SinkState::Streaming;
         sink.codec = Some(CodecConfig::sbc(config));
@@ -1164,7 +1177,7 @@ mod tests {
 
     #[test]
     fn sequence_window_detects_duplicates_and_reordering() {
-        let mut sink = A2dpSink::<16>::new(SinkConfig::default()).unwrap();
+        let mut sink = sink_with::<16>(SinkConfig::default());
         assert_eq!(sink.classify(&header(10, 0), 1, 128), (true, 0, false));
         assert_eq!(sink.classify(&header(11, 128), 1, 128), (true, 0, false));
         assert_eq!(sink.classify(&header(11, 128), 1, 128), (false, 0, false));
@@ -1175,7 +1188,7 @@ mod tests {
 
     #[test]
     fn late_packets_outside_the_jitter_window_are_dropped() {
-        let mut sink = A2dpSink::<16>::new(SinkConfig::default()).unwrap();
+        let mut sink = sink_with::<16>(SinkConfig::default());
         assert_eq!(sink.classify(&header(100, 0), 1, 128), (true, 0, false));
         assert_eq!(
             sink.classify(
@@ -1191,7 +1204,7 @@ mod tests {
 
     #[test]
     fn sequence_and_timestamp_wrap_are_accepted() {
-        let mut sink = A2dpSink::<16>::new(SinkConfig::default()).unwrap();
+        let mut sink = sink_with::<16>(SinkConfig::default());
         assert_eq!(
             sink.classify(&header(65534, u32::MAX - 128), 1, 128),
             (true, 0, false)
@@ -1206,14 +1219,14 @@ mod tests {
 
     #[test]
     fn forward_gap_reports_loss() {
-        let mut sink = A2dpSink::<16>::new(SinkConfig::default()).unwrap();
+        let mut sink = sink_with::<16>(SinkConfig::default());
         assert_eq!(sink.classify(&header(1, 0), 1, 128), (true, 0, false));
         assert_eq!(sink.classify(&header(5, 512), 1, 128), (true, 3, false));
     }
 
     #[test]
     fn reordered_packets_inside_the_window_are_accepted_once() {
-        let mut sink = A2dpSink::<16>::new(SinkConfig::default()).unwrap();
+        let mut sink = sink_with::<16>(SinkConfig::default());
         assert_eq!(sink.classify(&header(10, 0), 1, 128), (true, 0, false));
         assert_eq!(sink.classify(&header(12, 256), 1, 128), (true, 1, false));
         // Sequence 11 was skipped by the forward jump, so it is not marked as
@@ -1221,7 +1234,7 @@ mod tests {
         assert_eq!(sink.classify(&header(11, 128), 1, 128), (true, 0, true));
         assert_eq!(sink.classify(&header(11, 128), 1, 128), (false, 0, false));
 
-        let mut narrow = A2dpSink::<16>::new(SinkConfig::default()).unwrap();
+        let mut narrow = sink_with::<16>(SinkConfig::default());
         assert_eq!(narrow.classify(&header(1, 0), 1, 64), (true, 0, false));
         assert_eq!(narrow.classify(&header(2, 64), 1, 64), (true, 0, false));
         assert_eq!(narrow.classify(&header(4, 192), 1, 64), (true, 1, false));
@@ -1236,7 +1249,7 @@ mod tests {
             },
             ..SinkConfig::default()
         };
-        let mut sink = A2dpSink::<16>::new(config).unwrap();
+        let mut sink = sink_with::<16>(config);
         let handle = ConnHandle::new(1).unwrap();
         sink.connect_direct(Instant::ZERO, handle, BdAddr::NULL)
             .unwrap();
@@ -1331,7 +1344,7 @@ mod tests {
 
     #[test]
     fn report_delay_without_a_stream_is_rejected() {
-        let mut sink = A2dpSink::<16>::new(SinkConfig::default()).unwrap();
+        let mut sink = sink_with::<16>(SinkConfig::default());
         assert_eq!(
             sink.report_delay(Instant::ZERO, 10),
             Err(Error::UnexpectedState)

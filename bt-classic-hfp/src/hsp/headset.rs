@@ -3,34 +3,33 @@
 use bt_classic_core::{BdAddr, Instant};
 
 use super::session::{Engine, Rfcomm};
-use super::{DEFAULT_MAX_EVENTS, DEFAULT_PCM_SAMPLES, DEFAULT_SCO_PACKET, HspConfig, HspRole};
+use super::{DEFAULT_MAX_EVENTS, DEFAULT_SCO_PACKET, HspConfig, HspRole};
 use crate::error::Error;
+use bt_classic_core::pcm::PcmBuffers;
 
 /// A sans-IO HSP Headset.
 ///
-/// `PCM_SAMPLES` is the capacity of each PCM ring, `SCO_PACKET` is the largest
-/// audio packet the facade can return, and `EVENTS` bounds the event queue.
+/// The PCM rings borrow their storage from the caller through [`PcmBuffers`].
+/// `SCO_PACKET` is the largest audio packet the facade can return, and `EVENTS`
+/// bounds the event queue.
 pub struct HspHeadset<
-    const PCM_SAMPLES: usize = DEFAULT_PCM_SAMPLES,
+    'a,
     const SCO_PACKET: usize = DEFAULT_SCO_PACKET,
     const EVENTS: usize = DEFAULT_MAX_EVENTS,
 > {
-    pub(super) engine: Engine<PCM_SAMPLES, SCO_PACKET, EVENTS>,
+    pub(super) engine: Engine<'a, SCO_PACKET, EVENTS>,
     pub(super) rfcomm: Rfcomm,
 }
 
 /// The default Headset capacities.
-pub type DefaultHspHeadset =
-    HspHeadset<DEFAULT_PCM_SAMPLES, DEFAULT_SCO_PACKET, DEFAULT_MAX_EVENTS>;
+pub type DefaultHspHeadset<'a> = HspHeadset<'a, DEFAULT_SCO_PACKET, DEFAULT_MAX_EVENTS>;
 
-impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
-    HspHeadset<PCM_SAMPLES, SCO_PACKET, EVENTS>
-{
-    /// Creates a Headset.
-    pub fn new(config: HspConfig) -> Result<Self, Error> {
+impl<'a, const SCO_PACKET: usize, const EVENTS: usize> HspHeadset<'a, SCO_PACKET, EVENTS> {
+    /// Creates a Headset over caller-provided PCM rings.
+    pub fn new(config: HspConfig, pcm: PcmBuffers<'a, u8>) -> Result<Self, Error> {
         let rfcomm = Rfcomm::new(config.rfcomm)?;
         Ok(Self {
-            engine: Engine::new(HspRole::Headset, config)?,
+            engine: Engine::new(HspRole::Headset, config, pcm)?,
             rfcomm,
         })
     }

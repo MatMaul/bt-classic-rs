@@ -586,5 +586,6 @@ does not poll a second outbound packet until that one is delivered.
 15. **Audio pacing in sans-IO.** The application owns the clock and PCM. Expose
     `next_deadline`, document buffer sizing, and report underrun/overrun.
 16. **Profile memory.** PCM rings, codec state, OBEX/BIP buffers, and HID report
-    buffers dominate small-MCU budgets. Keep them const-generic and document
-    tradeoffs.
+    buffers dominate small-MCU budgets. Keep collection capacities const-generic
+    and document tradeoffs; the A2DP and HFP/HSP PCM rings are caller-provided
+    slices so the application can place them in DMA-capable memory.

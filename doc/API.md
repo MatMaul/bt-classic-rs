@@ -27,6 +27,32 @@ impl Stack<...> {
 }
 ```
 
+The core also exposes the caller-provided audio storage used by A2DP and
+HFP/HSP:
+
+```rust
+pub struct PcmRing<'a, T> { /* private */ }
+impl<'a, T: Copy> PcmRing<'a, T> {
+    pub const fn new(data: &'a mut [T]) -> Self;
+    pub fn push_back(&mut self, item: T) -> Result<(), T>;
+    pub fn pop_front(&mut self) -> Option<T>;
+    pub const fn capacity(&self) -> usize;
+    pub fn clear(&mut self);
+    pub fn copy_prefix(&self, out: &mut [T]);
+    pub fn remove_prefix(&mut self, count: usize);
+}
+
+pub struct PcmBuffers<'a, T> { /* private */ }
+impl<'a, T> PcmBuffers<'a, T> {
+    pub const fn new(tx: &'a mut [T], rx: &'a mut [T]) -> Self;
+    pub fn into_parts(self) -> (&'a mut [T], &'a mut [T]);
+}
+
+// With `alloc`: allocate and leak a process-lifetime slice or pair.
+impl<T: Copy + Default> PcmRing<'static, T> { pub fn leaked(len: usize) -> Self; }
+impl<T: Copy + Default> PcmBuffers<'static, T> { pub fn leaked(tx_len: usize, rx_len: usize) -> Self; }
+```
+
 The synchronous-audio extension adds:
 
 ```rust
@@ -90,8 +116,12 @@ SCO) wrap it in their own action enum.
 ## A2DP
 
 ```rust
-pub struct A2dpSource<...>;
-pub struct A2dpSink<...>;
+pub struct A2dpSource<'a, const MEDIA_LEN: usize = DEFAULT_MEDIA_LEN>;
+pub struct A2dpSink<'a>;
+
+// Both take caller-provided PCM storage, e.g. a static or DMA-capable slice.
+A2dpSource::new(config, PcmRing::new(&mut pcm_slice));
+A2dpSink::new(config, PcmRing::new(&mut pcm_slice));
 
 pub enum A2dpEvent {
     Connected { handle: ConnHandle, addr: BdAddr },
@@ -154,9 +184,23 @@ credit grants.
 ## HSP and HFP
 
 ```rust
-pub struct HspHeadset<...>;
-pub struct HspAudioGateway<...>;
+pub struct HspHeadset<'a, ...>;
+pub struct HspAudioGateway<'a, ...>;
+pub struct HfpHandsFree<'a, ...>;
+pub struct HfpAudioGateway<'a, ...>;
+pub struct PcmBuffers<'a, T>;
 
+impl<'a, T> PcmBuffers<'a, T> {
+    pub const fn new(tx: &'a mut [T], rx: &'a mut [T]) -> Self;
+}
+
+// HFP facades borrow 16-bit rings; HSP facades borrow 8-bit rings.
+// PcmBuffers lives in `bt_classic_core::pcm` and is re-exported by the HFP crate.
+HfpHandsFree::new(config, PcmBuffers::new(&mut tx_i16, &mut rx_i16));
+HspHeadset::new(config, PcmBuffers::new(&mut tx_u8, &mut rx_u8));
+```
+
+```rust
 pub enum HspAction<'a> {
     L2cap(L2capAction<'a>),
     SetupSco { handle: ConnHandle, params: ScoParams },
@@ -187,15 +231,13 @@ pub enum HspEvent {
   and SCO routing.
 - `SetupSco`, `AcceptSco`, and `RejectSco` carry the ACL handle; `SendSco` and
   `DisconnectSco` carry the SCO handle.
-- HSP PCM is 8 kHz, 8-bit mono. The controller applies CVSD; the profile buffers
-  PCM and reports underrun/overrun and audio state changes.
+- HSP PCM is 8 kHz, 8-bit mono. The controller applies CVSD; the profile
+  borrows the caller's ring and reports underrun/overrun and audio state
+  changes.
 
 HFP reuses the AT engine and SCO plumbing:
 
 ```rust
-pub struct HfpHandsFree<...>;
-pub struct HfpAudioGateway<...>;
-
 pub enum HfpAction<'a> {
     L2cap(L2capAction<'a>),
     SetupSco { handle: ConnHandle, params: ScoParams },
@@ -236,9 +278,12 @@ pub enum HfpEvent {
   `bt-classic-sbc::msbc` encoder/decoder with H2 framing, sequence tracking, and
   concealment. Codec negotiation follows `AT+BAC`/`AT+BCC`/`AT+BCS` before
   SCO/eSCO setup.
-- Audio PCM is application-owned and bounded. The facade exposes 8-bit
-  accessors for narrowband CVSD and 16-bit accessors for wideband mSBC, and
-  reports underrun/overrun and state changes.
+- Audio PCM is application-owned and bounded. The facade borrows a
+  `PcmBuffers` pair for its lifetime, so the application chooses the storage
+  (static, `StaticCell`, or DMA-capable memory) and the ring capacity is the
+  slice length. The facade exposes 8-bit accessors for narrowband CVSD and
+  16-bit accessors for wideband mSBC, and reports underrun/overrun and state
+  changes.
 
 The combined `bt_classic_hfp::AudioGateway` adds `AudioGatewayInput`,
 `AudioGatewayEvent`, and `AudioGatewayAction` over one shared

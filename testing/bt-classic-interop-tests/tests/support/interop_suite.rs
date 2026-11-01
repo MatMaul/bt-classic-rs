@@ -38,7 +38,7 @@ use bt_classic_sbc::{
     AllocationMethod, BitpoolPolicy, Blocks, Capabilities, ChannelMode, Config as SbcConfig,
     Preferences, SamplingFrequency, Subbands,
 };
-use bt_classic_tests::support::{avdtp as shared_avdtp, record::CoreRecord};
+use bt_classic_tests::support::{avdtp as shared_avdtp, pcm::pcm_ring_i16, record::CoreRecord};
 
 use super::a2dp::{
     InteropSession, PACKETS, SessionOptions, SourceHarness, event_count, fill_pcm,
@@ -285,7 +285,7 @@ fn start_source<B: Backend>(
     mut session: InteropSession,
     config: SourceConfig,
     secure: bool,
-) -> Result<(InteropSession, A2dpSource, Option<ConnHandle>), String> {
+) -> Result<(InteropSession, A2dpSource<'static>, Option<ConnHandle>), String> {
     let secure = secure || B::REQUIRES_LINK_ENCRYPTION;
     let handle = if secure {
         Some(connect_encrypted(
@@ -302,8 +302,11 @@ fn start_source<B: Backend>(
         .peer
         .signal_rust_ready()
         .map_err(|error| format!("signal rust ready: {error}"))?;
-    let mut source =
-        A2dpSource::new(config).map_err(|error| format!("create source: {error:?}"))?;
+    let mut source = A2dpSource::new(
+        config,
+        pcm_ring_i16(bt_classic_a2dp::source::DEFAULT_PCM_SAMPLES),
+    )
+    .map_err(|error| format!("create source: {error:?}"))?;
     let now = session.clock.now();
     source
         .connect(now, PEER_ADDR)
@@ -338,7 +341,7 @@ fn start_source<B: Backend>(
 fn start_direct_source<B: Backend>(
     mut session: InteropSession,
     config: SourceConfig,
-) -> Result<(InteropSession, A2dpSource, Option<ConnHandle>), String> {
+) -> Result<(InteropSession, A2dpSource<'static>, Option<ConnHandle>), String> {
     session
         .peer
         .signal_rust_ready()
@@ -361,8 +364,11 @@ fn start_direct_source<B: Backend>(
         )
     };
 
-    let mut source =
-        A2dpSource::new(config).map_err(|error| format!("create source: {error:?}"))?;
+    let mut source = A2dpSource::new(
+        config,
+        pcm_ring_i16(bt_classic_a2dp::source::DEFAULT_PCM_SAMPLES),
+    )
+    .map_err(|error| format!("create source: {error:?}"))?;
     source
         .connect_direct(session.clock.now(), handle, PEER_ADDR)
         .map_err(|error| format!("connect directly: {error:?}"))?;
@@ -386,7 +392,15 @@ fn start_sink<B: Backend>(
     config: SinkConfig,
     direct: bool,
     secure: bool,
-) -> Result<(InteropSession, A2dpSink, Vec<A2dpEvent>, Option<ConnHandle>), String> {
+) -> Result<
+    (
+        InteropSession,
+        A2dpSink<'static>,
+        Vec<A2dpEvent>,
+        Option<ConnHandle>,
+    ),
+    String,
+> {
     let secure = secure || B::REQUIRES_LINK_ENCRYPTION;
     let mut events = Vec::new();
     let mut handle = None;
@@ -404,7 +418,11 @@ fn start_sink<B: Backend>(
             .signal_rust_ready()
             .map_err(|error| format!("signal rust ready: {error}"))?;
 
-        let mut sink = A2dpSink::new(config).map_err(|error| format!("create sink: {error:?}"))?;
+        let mut sink = A2dpSink::new(
+            config,
+            pcm_ring_i16(bt_classic_a2dp::sink::DEFAULT_PCM_SAMPLES),
+        )
+        .map_err(|error| format!("create sink: {error:?}"))?;
         let now = session.clock.now();
         if direct {
             sink.connect_direct(now, secured, PEER_ADDR)
@@ -433,7 +451,11 @@ fn start_sink<B: Backend>(
             .signal_rust_ready()
             .map_err(|error| format!("signal rust ready: {error}"))?;
         let page = page_peer(&mut session.link, &session.clock, CONNECT_TIMEOUT)?;
-        let mut sink = A2dpSink::new(config).map_err(|error| format!("create sink: {error:?}"))?;
+        let mut sink = A2dpSink::new(
+            config,
+            pcm_ring_i16(bt_classic_a2dp::sink::DEFAULT_PCM_SAMPLES),
+        )
+        .map_err(|error| format!("create sink: {error:?}"))?;
         sink.connect_direct(session.clock.now(), page, PEER_ADDR)
             .map_err(|error| format!("connect directly: {error:?}"))?;
         let initial =
@@ -442,7 +464,11 @@ fn start_sink<B: Backend>(
         return Ok((session, sink, events, handle));
     }
 
-    let mut sink = A2dpSink::new(config).map_err(|error| format!("create sink: {error:?}"))?;
+    let mut sink = A2dpSink::new(
+        config,
+        pcm_ring_i16(bt_classic_a2dp::sink::DEFAULT_PCM_SAMPLES),
+    )
+    .map_err(|error| format!("create sink: {error:?}"))?;
     let now = session.clock.now();
     sink.connect(now, PEER_ADDR)
         .map_err(|error| format!("start sink: {error:?}"))?;
@@ -465,11 +491,15 @@ fn start_sink<B: Backend>(
 fn listen_sink<B: Backend>(
     mut session: InteropSession,
     config: SinkConfig,
-) -> Result<(InteropSession, A2dpSink, Vec<A2dpEvent>), String> {
+) -> Result<(InteropSession, A2dpSink<'static>, Vec<A2dpEvent>), String> {
     if B::REQUIRES_LINK_ENCRYPTION {
         session.link.answer_security(true);
     }
-    let mut sink = A2dpSink::new(config).map_err(|error| format!("create sink: {error:?}"))?;
+    let mut sink = A2dpSink::new(
+        config,
+        pcm_ring_i16(bt_classic_a2dp::sink::DEFAULT_PCM_SAMPLES),
+    )
+    .map_err(|error| format!("create sink: {error:?}"))?;
     sink.listen(session.clock.now())
         .map_err(|error| format!("listen for a stream: {error:?}"))?;
     session
@@ -502,7 +532,7 @@ fn page_for_session<B: Backend>(session: &mut InteropSession) -> Result<ConnHand
 /// to flush queued media to the peer.
 fn stream_source_packets(
     session: &mut InteropSession,
-    source: &mut A2dpSource,
+    source: &mut A2dpSource<'_>,
     target: u32,
 ) -> u32 {
     let mut phase = 0u32;
@@ -521,7 +551,7 @@ fn stream_source_packets(
 }
 
 /// Services a source while queued media drains.
-fn drain_source(session: &mut InteropSession, source: &mut A2dpSource, duration: StdDuration) {
+fn drain_source(session: &mut InteropSession, source: &mut A2dpSource<'_>, duration: StdDuration) {
     let grace = StdInstant::now() + duration;
     while StdInstant::now() < grace && !session.link.is_closed() {
         let now = session.clock.now();
@@ -532,7 +562,7 @@ fn drain_source(session: &mut InteropSession, source: &mut A2dpSource, duration:
 /// Reports a 1500 (100 µs) delay from our sink once it is streaming, when the
 /// peer is known to consume delay reports.
 fn maybe_report_delay<B: Backend>(
-    sink: &mut A2dpSink,
+    sink: &mut A2dpSink<'_>,
     now: Instant,
     events: &[A2dpEvent],
     delay_sent: &mut bool,
@@ -560,7 +590,7 @@ fn maybe_report_delay<B: Backend>(
 /// delay report was sent.
 fn run_sink<B: Backend>(
     session: &mut InteropSession,
-    sink: &mut A2dpSink,
+    sink: &mut A2dpSink<'_>,
     events: &mut Vec<A2dpEvent>,
     target: u32,
 ) -> (u64, bool, bool) {
@@ -891,7 +921,11 @@ pub fn source_retries_after_security_required<B: Backend>() {
         },
         ..SourceConfig::default()
     };
-    let mut source = A2dpSource::new(config).expect("create source");
+    let mut source = A2dpSource::new(
+        config,
+        pcm_ring_i16(bt_classic_a2dp::source::DEFAULT_PCM_SAMPLES),
+    )
+    .expect("create source");
     source
         .connect(session.clock.now(), PEER_ADDR)
         .expect("start source");

@@ -1,7 +1,17 @@
 # bt-classic-a2dp
 
 Sans-IO A2DP profile on top of `bt-classic-core`: AVDTP signaling, RTP framing,
-SBC source/sink facades, bounded PCM rings, and Audio Source/Sink SDP records.
+SBC source/sink facades, SDP records, and caller-provided PCM rings.
+
+`A2dpSource::new` and `A2dpSink::new` take a
+`bt_classic_core::pcm::PcmRing` wrapping an application slice, so decoded PCM
+can land directly in DMA-capable memory and the slice length is the ring
+capacity:
+
+```rust,ignore
+let mut pcm = [0i16; DEFAULT_PCM_SAMPLES];
+let sink = A2dpSink::new(config, PcmRing::new(&mut pcm))?;
+```
 
 `no_std` by default, allocation-free, and `unsafe`-free. MSRV: 1.87.
 

@@ -78,7 +78,9 @@ Audio:
 - `bt-classic-sbc` implements the fixed mSBC configuration, the H2 packet
   layout, sequence-gap reporting, and simple concealment in its `msbc` module.
   HFP only has to negotiate the codec, route SCO/eSCO packets, and pace PCM.
-- PCM rings are application-owned and bounded; report underrun/overrun.
+- PCM rings are caller-provided and bounded: every facade takes a
+  `PcmBuffers` pair by borrow, so the application places the storage and picks
+  the capacity (the slice length). The profile reports underrun/overrun.
 
 ## Combined HFP/HSP Audio Gateway
 
@@ -195,6 +197,13 @@ Records are built with `hfp_hands_free_record!`, `hfp_audio_gateway_record!`, or
   for CVSD. mSBC is 16 kHz and needs `write_pcm_i16`/`read_pcm_i16`; the ring
   stores signed 16-bit samples for both codecs. Pacing is 7.5 ms per packet
   (60 samples at 8 kHz, 120 samples at 16 kHz).
+- **PCM storage is borrowed, not owned:** each facade keeps a mutable slice pair
+  (`bt_classic_core::pcm::PcmBuffers`) for its whole lifetime. A facade and its
+  buffers cannot be fields of the same struct without self-reference; keep the
+  buffers in a `static`, a `StaticCell`, or a separate owner. With the `alloc`
+  feature, `PcmBuffers::leaked(tx_len, rx_len)` allocates a process-lifetime
+  pair. The ring capacity is the slice length, so a short buffer is the sizing
+  knob and an empty one is safe. HFP rings are `i16`; HSP rings are `u8`.
 - **HFP indicator layout:** `+CIEV` indices follow the Audio Gateway's
   `+CIND=?` declaration. The Hands-Free unit must map names to indices instead
   of assuming the fixed AG order. Track up to ten indicators so a vendor

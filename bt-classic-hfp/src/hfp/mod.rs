@@ -45,7 +45,6 @@ use crate::error::Error;
 pub mod at;
 pub mod audio_gateway;
 pub mod hands_free;
-mod pcm;
 pub mod sdp;
 pub(crate) mod session;
 
@@ -54,7 +53,11 @@ pub use audio_gateway::{DefaultHfpAudioGateway, HfpAudioGateway};
 pub use hands_free::{DefaultHfpHandsFree, HfpHandsFree};
 pub use sdp::RecordInfo;
 
-/// Default capacity of the PCM rings, in samples.
+/// Recommended capacity of the caller-provided PCM rings, in samples.
+///
+/// The rings are bounded by the slices passed to the facade, so this is only a
+/// suggested length: 1024 samples is 128 ms of 8 kHz narrowband audio or 64 ms
+/// of 16 kHz wideband audio.
 pub const DEFAULT_PCM_SAMPLES: usize = 1024;
 
 /// Default number of samples carried by one narrowband SCO packet.
@@ -1135,8 +1138,8 @@ pub trait HfpFacade {
 
 macro_rules! impl_hfp_facade {
     ($type:ident) => {
-        impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize> HfpFacade
-            for $type<PCM_SAMPLES, SCO_PACKET, EVENTS>
+        impl<'a, const SCO_PACKET: usize, const EVENTS: usize> HfpFacade
+            for $type<'a, SCO_PACKET, EVENTS>
         {
             fn role(&self) -> HfpRole {
                 self.engine.role()

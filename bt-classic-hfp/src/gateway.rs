@@ -27,6 +27,7 @@ use crate::hfp::{
 };
 use crate::hsp::session::Engine as HspEngine;
 use crate::hsp::{HspAction, HspConfig, HspEvent, HspInput, HspRole, HspState};
+use bt_classic_core::pcm::PcmBuffers;
 
 /// The profile that owns an RFCOMM service or an active session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -107,23 +108,22 @@ impl<'a> AudioGatewayInput<'a> {
 ///
 /// This type always contains both engines and one shared session, so use the
 /// standalone [`HfpAudioGateway`](crate::HfpAudioGateway) or
-/// [`HspAudioGateway`](crate::HspAudioGateway) when only one profile is needed:
-/// with the default capacities a combined gateway is about 20 KiB, versus about
-/// 16 KiB for the standalone HFP facade and 8.5 KiB for the standalone HSP
-/// facade. [`AudioGateway::listen_for`] selects a profile at runtime; it does
-/// not remove the other engine's buffers.
+/// [`HspAudioGateway`](crate::HspAudioGateway) when only one profile is needed.
+/// [`AudioGateway::listen_for`] selects a profile at runtime; it does not remove
+/// the other engine's state.
 ///
-/// `PCM_SAMPLES` bounds each profile's PCM rings, `SCO_PACKET` bounds the
-/// largest audio packet a profile can return, and `EVENT_COUNT` bounds each
+/// Both profiles borrow their PCM rings from the caller: HFP takes
+/// `PcmBuffers<'_, i16>` and HSP takes `PcmBuffers<'_, u8>`. `SCO_PACKET` bounds
+/// the largest audio packet a profile can return, and `EVENT_COUNT` bounds each
 /// profile's event queue and the gateway's own pushed events.
 pub struct AudioGateway<
-    const PCM_SAMPLES: usize = { crate::hsp::DEFAULT_PCM_SAMPLES },
+    'a,
     const SCO_PACKET: usize = { crate::hsp::DEFAULT_SCO_PACKET },
     const EVENT_COUNT: usize = { crate::hsp::DEFAULT_MAX_EVENTS },
 > {
     rfcomm: Rfcomm,
-    hfp: HfpEngine<PCM_SAMPLES, SCO_PACKET, EVENT_COUNT>,
-    hsp: HspEngine<PCM_SAMPLES, SCO_PACKET, EVENT_COUNT>,
+    hfp: HfpEngine<'a, SCO_PACKET, EVENT_COUNT>,
+    hsp: HspEngine<'a, SCO_PACKET, EVENT_COUNT>,
     hfp_channel: u8,
     hsp_channel: u8,
     hfp_enabled: bool,
@@ -135,15 +135,22 @@ pub struct AudioGateway<
 }
 
 /// The default combined Audio Gateway capacities.
-pub type DefaultAudioGateway = AudioGateway;
+pub type DefaultAudioGateway<'a> = AudioGateway<'a>;
 
-impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENT_COUNT: usize>
-    AudioGateway<PCM_SAMPLES, SCO_PACKET, EVENT_COUNT>
+impl<'a, const SCO_PACKET: usize, const EVENT_COUNT: usize>
+    AudioGateway<'a, SCO_PACKET, EVENT_COUNT>
 {
     /// Creates an Audio Gateway sharing one RFCOMM session.
     ///
-    /// `hfp` and `hsp` must advertise different RFCOMM server channels.
-    pub fn new(hfp: HfpConfig, hsp: HspConfig) -> Result<Self, Error> {
+    /// `hfp` and `hsp` must advertise different RFCOMM server channels. Each
+    /// profile borrows its own PCM buffers, so the caller can place the HFP and
+    /// HSP rings in different memory regions.
+    pub fn new(
+        hfp: HfpConfig,
+        hsp: HspConfig,
+        hfp_pcm: PcmBuffers<'a, i16>,
+        hsp_pcm: PcmBuffers<'a, u8>,
+    ) -> Result<Self, Error> {
         if hfp.server_channel == hsp.server_channel {
             return Err(Error::InvalidParameter);
         }
@@ -158,8 +165,8 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENT_COUNT: usize
         let rfcomm = Rfcomm::new(hfp.rfcomm)?;
         Ok(Self {
             rfcomm,
-            hfp: HfpEngine::new(HfpRole::AudioGateway, hfp)?,
-            hsp: HspEngine::new(HspRole::AudioGateway, hsp)?,
+            hfp: HfpEngine::new(HfpRole::AudioGateway, hfp, hfp_pcm)?,
+            hsp: HspEngine::new(HspRole::AudioGateway, hsp, hsp_pcm)?,
             hfp_channel,
             hsp_channel,
             hfp_enabled: false,
@@ -846,15 +853,38 @@ mod tests {
     use super::*;
     use bt_classic_core::{BdAddr, Role};
 
-    fn gateway() -> DefaultAudioGateway {
-        DefaultAudioGateway::new(HfpConfig::audio_gateway(3), HspConfig::audio_gateway(4)).unwrap()
+    fn i16_pcm() -> PcmBuffers<'static, i16> {
+        let tx = std::boxed::Box::leak(std::boxed::Box::new([0i16; 64]));
+        let rx = std::boxed::Box::leak(std::boxed::Box::new([0i16; 64]));
+        PcmBuffers::new(tx, rx)
+    }
+
+    fn u8_pcm() -> PcmBuffers<'static, u8> {
+        let tx = std::boxed::Box::leak(std::boxed::Box::new([0u8; 64]));
+        let rx = std::boxed::Box::leak(std::boxed::Box::new([0u8; 64]));
+        PcmBuffers::new(tx, rx)
+    }
+
+    fn gateway() -> DefaultAudioGateway<'static> {
+        DefaultAudioGateway::new(
+            HfpConfig::audio_gateway(3),
+            HspConfig::audio_gateway(4),
+            i16_pcm(),
+            u8_pcm(),
+        )
+        .unwrap()
     }
 
     #[test]
     fn profiles_must_use_different_channels() {
         assert_eq!(
-            DefaultAudioGateway::new(HfpConfig::audio_gateway(3), HspConfig::audio_gateway(3))
-                .err(),
+            DefaultAudioGateway::new(
+                HfpConfig::audio_gateway(3),
+                HspConfig::audio_gateway(3),
+                i16_pcm(),
+                u8_pcm(),
+            )
+            .err(),
             Some(Error::InvalidParameter)
         );
     }

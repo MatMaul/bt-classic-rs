@@ -448,7 +448,7 @@ fn blocking_runner_initializes_the_stack() {
 }
 
 struct A2dpApp {
-    source: A2dpSource,
+    source: A2dpSource<'static>,
     pending: bt_classic_tests::support::pending::PendingL2cap,
     target: BdAddr,
     ready: bool,
@@ -462,7 +462,13 @@ struct A2dpApp {
 impl A2dpApp {
     fn new(target: BdAddr) -> Self {
         Self {
-            source: A2dpSource::new(SourceConfig::default()).expect("source config"),
+            source: A2dpSource::new(
+                SourceConfig::default(),
+                bt_classic_tests::support::pcm::pcm_ring_i16(
+                    bt_classic_a2dp::source::DEFAULT_PCM_SAMPLES,
+                ),
+            )
+            .expect("source config"),
             pending: Default::default(),
             target,
             ready: false,

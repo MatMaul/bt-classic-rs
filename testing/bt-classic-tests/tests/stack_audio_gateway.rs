@@ -13,7 +13,7 @@ use bt_classic_hfp::{
 };
 use bt_classic_rfcomm::RfcommInput;
 use bt_classic_tests::support::{
-    hfp as shared_hfp, hsp as shared_hsp,
+    hfp as shared_hfp, hsp as shared_hsp, pcm as shared_pcm,
     pending::{PendingL2cap, PendingSco},
     record::{CoreRecord, drain_core},
     rfcomm as shared_rfcomm,
@@ -55,8 +55,8 @@ fn gateway_input(record: &CoreRecord) -> Option<AudioGatewayInput<'_>> {
 
 #[allow(clippy::large_enum_variant)]
 enum Peer {
-    Hfp(HfpHandsFree),
-    Hsp(HspHeadset),
+    Hfp(HfpHandsFree<'static>),
+    Hsp(HspHeadset<'static>),
 }
 
 enum PeerAction<'a> {
@@ -68,17 +68,23 @@ impl Peer {
     fn new(profile: AudioProfile) -> Self {
         match profile {
             AudioProfile::Hfp => Self::Hfp(
-                HfpHandsFree::new(HfpConfig {
-                    server_channel: HF_CHANNEL,
-                    ..HfpConfig::hands_free()
-                })
+                HfpHandsFree::new(
+                    HfpConfig {
+                        server_channel: HF_CHANNEL,
+                        ..HfpConfig::hands_free()
+                    },
+                    shared_pcm::pcm_i16(),
+                )
                 .unwrap(),
             ),
             AudioProfile::Hsp => Self::Hsp(
-                HspHeadset::new(HspConfig {
-                    server_channel: HS_CHANNEL,
-                    ..HspConfig::headset()
-                })
+                HspHeadset::new(
+                    HspConfig {
+                        server_channel: HS_CHANNEL,
+                        ..HspConfig::headset()
+                    },
+                    shared_pcm::pcm_u8(),
+                )
                 .unwrap(),
             ),
         }
@@ -142,7 +148,7 @@ impl Peer {
 
 struct Harness {
     pair: Pair,
-    gateway: DefaultAudioGateway,
+    gateway: DefaultAudioGateway<'static>,
     peer: Peer,
     profile: AudioProfile,
     pending_gateway: PendingActions,
@@ -181,6 +187,8 @@ impl Harness {
         let mut gateway = DefaultAudioGateway::new(
             HfpConfig::audio_gateway(HFP_CHANNEL),
             HspConfig::audio_gateway(HSP_CHANNEL),
+            shared_pcm::pcm_i16(),
+            shared_pcm::pcm_u8(),
         )
         .unwrap();
         let mut peer = Peer::new(profile);

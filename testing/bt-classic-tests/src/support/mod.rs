@@ -8,6 +8,7 @@ pub mod hfp;
 pub mod hid;
 pub mod hsp;
 pub mod l2cap;
+pub mod pcm;
 pub mod pending;
 pub mod record;
 pub mod rfcomm;

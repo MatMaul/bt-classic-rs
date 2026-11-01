@@ -1215,7 +1215,7 @@ fn is_disconnect(error: &io::Error) -> bool {
 
 /// Forwards one core event to an A2DP source.
 pub fn forward_source(
-    source: &mut bt_classic_a2dp::A2dpSource,
+    source: &mut bt_classic_a2dp::A2dpSource<'_>,
     now: Instant,
     event: CoreEvent<'_>,
 ) -> Result<(), String> {
@@ -1284,7 +1284,7 @@ fn event_kind(event: &CoreEvent<'_>) -> &'static str {
 
 /// Forwards one core event to an A2DP sink.
 pub fn forward_sink(
-    sink: &mut bt_classic_a2dp::A2dpSink,
+    sink: &mut bt_classic_a2dp::A2dpSink<'_>,
     now: Instant,
     event: CoreEvent<'_>,
 ) -> Result<(), String> {
@@ -1316,7 +1316,7 @@ pub trait InteropProfile {
     fn state_name(&self) -> &'static str;
 }
 
-impl InteropProfile for bt_classic_a2dp::A2dpSource {
+impl<'a> InteropProfile for bt_classic_a2dp::A2dpSource<'a> {
     fn poll_action(&mut self) -> Option<L2capAction<'_>> {
         bt_classic_a2dp::A2dpSource::poll_action(self)
     }
@@ -1349,7 +1349,7 @@ impl InteropProfile for bt_classic_a2dp::A2dpSource {
     }
 }
 
-impl InteropProfile for bt_classic_a2dp::A2dpSink {
+impl<'a> InteropProfile for bt_classic_a2dp::A2dpSink<'a> {
     fn poll_action(&mut self) -> Option<L2capAction<'_>> {
         bt_classic_a2dp::A2dpSink::poll_action(self)
     }

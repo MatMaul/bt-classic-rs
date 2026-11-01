@@ -14,7 +14,6 @@ use super::at::{
     AtCommand, AtParser, IndicatorLayout, IndicatorValues, LineBuilder, PhoneNumber, push_line,
     push_response_line,
 };
-use super::pcm::PcmRing;
 use super::sdp::{self, Discovery, SdpAction, discovery};
 use super::{
     AT_TX_CAPACITY, AudioCodec, CONTROL_ACTIONS, CallState, HfpAction, HfpConfig, HfpEvent,
@@ -22,6 +21,7 @@ use super::{
 };
 use crate::error::Error;
 use crate::hsp::queue::ByteQueue;
+use bt_classic_core::pcm::{PcmBuffers, PcmRing};
 
 pub(crate) type Rfcomm = RfcommSession<2, 512, 512, 8>;
 
@@ -86,7 +86,7 @@ enum AgAwait {
 }
 
 /// The shared HFP implementation.
-pub(crate) struct Engine<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize> {
+pub(crate) struct Engine<'a, const SCO_PACKET: usize, const EVENTS: usize> {
     role: HfpRole,
     config: HfpConfig,
     discovery: Discovery,
@@ -124,8 +124,8 @@ pub(crate) struct Engine<const PCM_SAMPLES: usize, const SCO_PACKET: usize, cons
     peer_speaker_gain: u8,
     peer_microphone_gain: u8,
     selected_codec: AudioCodec,
-    tx_pcm: PcmRing<PCM_SAMPLES>,
-    rx_pcm: PcmRing<PCM_SAMPLES>,
+    tx_pcm: PcmRing<'a, i16>,
+    rx_pcm: PcmRing<'a, i16>,
     encoder: MsbcEncoder,
     decoder: MsbcDecoder,
     tx_pcm_scratch: [i16; MSBC_PCM_SAMPLES],
@@ -142,11 +142,14 @@ pub(crate) struct Engine<const PCM_SAMPLES: usize, const SCO_PACKET: usize, cons
     protocol_errors: u32,
 }
 
-impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
-    Engine<PCM_SAMPLES, SCO_PACKET, EVENTS>
-{
-    pub(crate) fn new(role: HfpRole, config: HfpConfig) -> Result<Self, Error> {
+impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EVENTS> {
+    pub(crate) fn new(
+        role: HfpRole,
+        config: HfpConfig,
+        pcm: PcmBuffers<'a, i16>,
+    ) -> Result<Self, Error> {
         config.validate()?;
+        let (tx_pcm, rx_pcm) = pcm.into_parts();
         Ok(Self {
             role,
             config,
@@ -188,8 +191,8 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
             peer_speaker_gain: config.speaker_gain,
             peer_microphone_gain: config.microphone_gain,
             selected_codec: AudioCodec::Cvsd,
-            tx_pcm: PcmRing::new(),
-            rx_pcm: PcmRing::new(),
+            tx_pcm: PcmRing::new(tx_pcm),
+            rx_pcm: PcmRing::new(rx_pcm),
             encoder: MsbcEncoder::new(),
             decoder: MsbcDecoder::new(),
             tx_pcm_scratch: [0; MSBC_PCM_SAMPLES],
@@ -530,7 +533,7 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
     pub(crate) fn write_pcm(&mut self, samples: &[i8]) -> Result<usize, Error> {
         let mut written = 0;
         for &sample in samples {
-            if self.tx_pcm.push(i16::from(sample) << 8).is_err() {
+            if self.tx_pcm.push_back(i16::from(sample) << 8).is_err() {
                 break;
             }
             written += 1;
@@ -542,7 +545,7 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
     pub(crate) fn write_pcm_i16(&mut self, samples: &[i16]) -> Result<usize, Error> {
         let mut written = 0;
         for &sample in samples {
-            if self.tx_pcm.push(sample).is_err() {
+            if self.tx_pcm.push_back(sample).is_err() {
                 break;
             }
             written += 1;
@@ -573,7 +576,7 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
     pub(crate) fn read_pcm(&mut self, out: &mut [i8]) -> usize {
         let mut read = 0;
         while read < out.len() {
-            match self.rx_pcm.pop() {
+            match self.rx_pcm.pop_front() {
                 Some(sample) => {
                     out[read] = (sample >> 8) as i8;
                     read += 1;
@@ -588,7 +591,7 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
     pub(crate) fn read_pcm_i16(&mut self, out: &mut [i16]) -> usize {
         let mut read = 0;
         while read < out.len() {
-            match self.rx_pcm.pop() {
+            match self.rx_pcm.pop_front() {
                 Some(sample) => {
                     out[read] = sample;
                     read += 1;
@@ -615,7 +618,7 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
 
     // ---- Polling -------------------------------------------------------
 
-    pub(crate) fn poll_action<'a>(&'a mut self, rfcomm: &'a mut Rfcomm) -> Option<HfpAction<'a>> {
+    pub(crate) fn poll_action<'b>(&'b mut self, rfcomm: &'b mut Rfcomm) -> Option<HfpAction<'b>> {
         self.flush_at(rfcomm);
 
         if let Some(action) = self.control.pop_front() {
@@ -2284,7 +2287,7 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
         match self.selected_codec {
             AudioCodec::Cvsd => {
                 for &byte in data {
-                    if self.rx_pcm.push((byte as i8 as i16) << 8).is_err() {
+                    if self.rx_pcm.push_back((byte as i8 as i16) << 8).is_err() {
                         dropped += 1;
                     }
                 }
@@ -2304,7 +2307,7 @@ impl<const PCM_SAMPLES: usize, const SCO_PACKET: usize, const EVENTS: usize>
                     }
                 };
                 for &sample in &rx_pcm_scratch[..samples] {
-                    if rx_pcm.push(sample).is_err() {
+                    if rx_pcm.push_back(sample).is_err() {
                         dropped += 1;
                     }
                 }
