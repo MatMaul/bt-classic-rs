@@ -13,7 +13,7 @@
 //! SIG company identifier, then the AVRCP PDU identifier and parameters.
 //! Passthrough and unit/subunit information use their own AV/C opcodes.
 
-use bt_classic_core::wire::Reader;
+use bt_classic_core::wire::{Reader, Writer};
 
 /// The Bluetooth SIG company identifier used by AVRCP vendor-dependent frames.
 pub const COMPANY_ID: u32 = 0x0000_1958;
@@ -200,15 +200,20 @@ impl<'a> Frame<'a> {
 
     /// Encodes the frame at the start of `out`.
     pub fn encode(&self, out: &mut [u8]) -> Result<usize, AvcError> {
-        let needed = self.encoded_len();
-        if needed > out.len() {
-            return Err(AvcError::BufferTooSmall);
-        }
-        out[0] = self.ctype.as_raw();
-        out[1] = self.address();
-        out[2] = self.opcode;
-        out[AVC_HEADER_LEN..needed].copy_from_slice(self.operands);
-        Ok(needed)
+        let mut writer = Writer::new(out);
+        writer
+            .u8(self.ctype.as_raw())
+            .map_err(|_| AvcError::BufferTooSmall)?;
+        writer
+            .u8(self.address())
+            .map_err(|_| AvcError::BufferTooSmall)?;
+        writer
+            .u8(self.opcode)
+            .map_err(|_| AvcError::BufferTooSmall)?;
+        writer
+            .bytes(self.operands)
+            .map_err(|_| AvcError::BufferTooSmall)?;
+        Ok(writer.written())
     }
 }
 
@@ -323,25 +328,31 @@ pub fn encode_vendor_dependent(
     params: &[u8],
     out: &mut [u8],
 ) -> Result<usize, AvcError> {
-    let needed = AVC_HEADER_LEN + 7 + params.len();
-    if needed > out.len() {
-        return Err(AvcError::BufferTooSmall);
-    }
     if params.len() > usize::from(u16::MAX) {
         return Err(AvcError::BufferTooSmall);
     }
 
-    out[0] = ctype.as_raw();
-    out[1] = ((SUBUNIT_PANEL & 0x1f) << 3) | SUBUNIT_ID;
-    out[2] = OPCODE_VENDOR_DEPENDENT;
-    out[3] = 0x00;
-    out[4] = 0x19;
-    out[5] = 0x58;
-    out[6] = pdu;
-    out[7] = 0; // AVRCP 1.3+ carries the packet type in AVCTP; reserved here.
-    out[8..10].copy_from_slice(&(params.len() as u16).to_be_bytes());
-    out[10..needed].copy_from_slice(params);
-    Ok(needed)
+    let mut writer = Writer::new(out);
+    writer
+        .u8(ctype.as_raw())
+        .map_err(|_| AvcError::BufferTooSmall)?;
+    writer
+        .u8(((SUBUNIT_PANEL & 0x1f) << 3) | SUBUNIT_ID)
+        .map_err(|_| AvcError::BufferTooSmall)?;
+    writer
+        .u8(OPCODE_VENDOR_DEPENDENT)
+        .map_err(|_| AvcError::BufferTooSmall)?;
+    // Company identifier is a 3-octet big-endian value.
+    writer.u8(0x00).map_err(|_| AvcError::BufferTooSmall)?;
+    writer.u8(0x19).map_err(|_| AvcError::BufferTooSmall)?;
+    writer.u8(0x58).map_err(|_| AvcError::BufferTooSmall)?;
+    writer.u8(pdu).map_err(|_| AvcError::BufferTooSmall)?;
+    writer.u8(0).map_err(|_| AvcError::BufferTooSmall)?; // AVRCP 1.3+ carries the packet type in AVCTP; reserved here.
+    writer
+        .be_u16(params.len() as u16)
+        .map_err(|_| AvcError::BufferTooSmall)?;
+    writer.bytes(params).map_err(|_| AvcError::BufferTooSmall)?;
+    Ok(writer.written())
 }
 
 /// Encodes a passthrough AV/C frame into `out`.
@@ -351,16 +362,20 @@ pub fn encode_passthrough(
     pressed: bool,
     out: &mut [u8],
 ) -> Result<usize, AvcError> {
-    if out.len() < AVC_HEADER_LEN + 2 {
-        return Err(AvcError::BufferTooSmall);
-    }
     let operation = (operation & 0x7f) | if pressed { 0 } else { 0x80 };
-    out[0] = ctype.as_raw();
-    out[1] = ((SUBUNIT_PANEL & 0x1f) << 3) | SUBUNIT_ID;
-    out[2] = OPCODE_PASSTHROUGH;
-    out[3] = operation;
-    out[4] = 0; // no additional operands
-    Ok(AVC_HEADER_LEN + 2)
+    let mut writer = Writer::new(out);
+    writer
+        .u8(ctype.as_raw())
+        .map_err(|_| AvcError::BufferTooSmall)?;
+    writer
+        .u8(((SUBUNIT_PANEL & 0x1f) << 3) | SUBUNIT_ID)
+        .map_err(|_| AvcError::BufferTooSmall)?;
+    writer
+        .u8(OPCODE_PASSTHROUGH)
+        .map_err(|_| AvcError::BufferTooSmall)?;
+    writer.u8(operation).map_err(|_| AvcError::BufferTooSmall)?;
+    writer.u8(0).map_err(|_| AvcError::BufferTooSmall)?; // no additional operands
+    Ok(writer.written())
 }
 
 #[cfg(test)]

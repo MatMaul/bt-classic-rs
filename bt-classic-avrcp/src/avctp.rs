@@ -19,7 +19,7 @@
 //! caller-supplied fixed-size buffers.
 
 use bt_classic_core::collections::Vec;
-use bt_classic_core::wire::Reader;
+use bt_classic_core::wire::{Reader, Writer};
 
 /// The L2CAP PSM used by the AVCTP control channel.
 pub const CONTROL_PSM: u16 = 0x0017;
@@ -79,6 +79,12 @@ pub enum AvctpError {
     /// The message does not fit in 255 AVCTP packets.
     #[display("too many AVCTP fragments")]
     TooManyFragments,
+}
+
+impl From<bt_classic_core::wire::Full> for AvctpError {
+    fn from(_: bt_classic_core::wire::Full) -> Self {
+        Self::BufferTooSmall
+    }
 }
 
 /// The AVCTP packet type.
@@ -271,28 +277,25 @@ impl<'a> Frame<'a> {
             return Err(AvctpError::InvalidTransaction);
         }
 
-        out[0] = (self.header.transaction << 4)
+        let mut writer = Writer::new(out);
+        writer.u8((self.header.transaction << 4)
             | (self.header.packet_type.as_raw() << 2)
             | (self.header.message_type.as_raw() << 1)
-            | u8::from(self.header.invalid_profile);
+            | u8::from(self.header.invalid_profile))?;
 
-        let mut position = 1;
         match self.header.packet_type {
             PacketType::Single => {
-                out[position..position + 2].copy_from_slice(&self.header.profile_id.to_be_bytes());
-                position += 2;
+                writer.be_u16(self.header.profile_id)?;
             }
             PacketType::Start => {
-                out[position] = self.header.fragments;
-                position += 1;
-                out[position..position + 2].copy_from_slice(&self.header.profile_id.to_be_bytes());
-                position += 2;
+                writer.u8(self.header.fragments)?;
+                writer.be_u16(self.header.profile_id)?;
             }
             PacketType::Continue | PacketType::End => {}
         }
 
-        out[position..position + self.payload.len()].copy_from_slice(self.payload);
-        Ok(needed)
+        writer.bytes(self.payload)?;
+        Ok(writer.written())
     }
 }
 
@@ -549,38 +552,37 @@ impl<const MAX: usize> Framer<MAX> {
         };
 
         let capacity = mtu - header_len;
-        if out.len() < header_len {
-            return Err(AvctpError::BufferTooSmall);
-        }
+        let mut writer = Writer::new(out);
+        writer
+            .u8((self.transaction << 4)
+                | (packet_type.as_raw() << 2)
+                | (self.message_type.as_raw() << 1)
+                | u8::from(self.invalid_profile))
+            .map_err(|_| AvctpError::BufferTooSmall)?;
 
-        out[0] = (self.transaction << 4)
-            | (packet_type.as_raw() << 2)
-            | (self.message_type.as_raw() << 1)
-            | u8::from(self.invalid_profile);
-
-        let mut position = 1;
         match packet_type {
             PacketType::Single => {
-                out[position..position + 2].copy_from_slice(&self.profile_id.to_be_bytes());
-                position += 2;
+                writer
+                    .be_u16(self.profile_id)
+                    .map_err(|_| AvctpError::BufferTooSmall)?;
             }
             PacketType::Start => {
-                out[position] = fragments;
-                position += 1;
-                out[position..position + 2].copy_from_slice(&self.profile_id.to_be_bytes());
-                position += 2;
+                writer
+                    .u8(fragments)
+                    .map_err(|_| AvctpError::BufferTooSmall)?;
+                writer
+                    .be_u16(self.profile_id)
+                    .map_err(|_| AvctpError::BufferTooSmall)?;
             }
             PacketType::Continue | PacketType::End => {}
         }
 
         let remaining = self.len - self.offset;
         let count = remaining.min(capacity);
-        if out.len() < position + count {
-            return Err(AvctpError::BufferTooSmall);
-        }
-        out[position..position + count]
-            .copy_from_slice(&self.data[self.offset..self.offset + count]);
-        position += count;
+        writer
+            .bytes(&self.data[self.offset..self.offset + count])
+            .map_err(|_| AvctpError::BufferTooSmall)?;
+        let position = writer.written();
         self.offset += count;
 
         if packet_type == PacketType::Single || packet_type == PacketType::End {

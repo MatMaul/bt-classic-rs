@@ -1,19 +1,26 @@
-//! Bounded wire-format reading.
+//! Bounded wire-format reading and writing.
 //!
-//! [`Reader`] is a borrowing cursor over a byte slice. Every read is fallible
-//! and returns [`Incomplete`] when the input is too short, so untrusted
-//! protocol data cannot panic a parser.
+//! [`Reader`] and [`Writer`] are borrowing cursors over a byte slice. Every
+//! operation is fallible: reads return [`Incomplete`] when the input is too
+//! short and writes return [`Full`] when the output is too small, so untrusted
+//! protocol data cannot panic a parser or overflow a buffer.
 //!
-//! The cursor keeps the unconsumed remainder as a slice rather than an offset.
-//! That keeps each bounds check to one `split_at_checked` (or `get`) and avoids
+//! Both cursors keep the unconsumed remainder as a slice rather than an offset.
+//! That keeps each bounds check to one `split_at_checked` and avoids
 //! re-proving `offset <= len` on every field, which is the property that makes
-//! it smaller than hand-written offset arithmetic in the parsers.
+//! them smaller than hand-written offset arithmetic in the codecs.
 //!
 //! Endianness is part of the method name (`le_u16`, `be_u16`) rather than a
-//! parameter, so a read cannot silently default to the host endianness.
+//! parameter, so a read or write cannot silently default to the host
+//! endianness.
 //!
-//! Profile crates map [`Incomplete`] to their own malformed-input error. The
-//! core maps it to [`Error::Malformed`].
+//! Use the writer for encoders that already write into a caller-supplied
+//! `&mut [u8]`. Keep encoders that append to a bounded `Vec` or fill a literal
+//! fixed-size array as they are, because routing them through a slice writer
+//! adds a scratch buffer and a copy.
+//!
+//! Profile crates map [`Incomplete`] and [`Full`] to their own errors. The core
+//! maps them to [`Error::Malformed`] and [`Error::BufferTooSmall`].
 
 use crate::error::Error;
 
@@ -25,6 +32,17 @@ pub struct Incomplete;
 impl From<Incomplete> for Error {
     fn from(_: Incomplete) -> Self {
         Self::Malformed
+    }
+}
+
+/// A write failed because the output buffer ended first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, derive_more::Display, derive_more::Error)]
+#[display("output buffer full")]
+pub struct Full;
+
+impl From<Full> for Error {
+    fn from(_: Full) -> Self {
+        Self::BufferTooSmall
     }
 }
 
@@ -119,6 +137,102 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// A borrowing cursor over an output buffer.
+///
+/// Each write copies into the unconsumed tail and advances it, so a writer can
+/// never overwrite earlier output and every write is bounds-checked once.
+#[derive(Debug)]
+pub struct Writer<'a> {
+    rest: &'a mut [u8],
+    written: usize,
+}
+
+impl<'a> Writer<'a> {
+    /// Creates a writer over `out`, positioned at the start.
+    pub const fn new(out: &'a mut [u8]) -> Self {
+        Self {
+            rest: out,
+            written: 0,
+        }
+    }
+
+    /// Returns the number of bytes still available.
+    pub const fn remaining(&self) -> usize {
+        self.rest.len()
+    }
+
+    /// Returns the number of bytes written so far.
+    pub const fn written(&self) -> usize {
+        self.written
+    }
+
+    /// Returns whether the buffer is exhausted.
+    pub const fn is_empty(&self) -> bool {
+        self.rest.is_empty()
+    }
+
+    /// Writes every byte in `bytes`.
+    pub fn bytes(&mut self, bytes: &[u8]) -> Result<(), Full> {
+        if self.rest.len() < bytes.len() {
+            return Err(Full);
+        }
+        let rest = core::mem::take(&mut self.rest);
+        let (head, tail) = rest.split_at_mut(bytes.len());
+        head.copy_from_slice(bytes);
+        self.rest = tail;
+        self.written += bytes.len();
+        Ok(())
+    }
+
+    /// Writes `count` zero bytes.
+    pub fn zeros(&mut self, count: usize) -> Result<(), Full> {
+        if self.rest.len() < count {
+            return Err(Full);
+        }
+        let rest = core::mem::take(&mut self.rest);
+        let (head, tail) = rest.split_at_mut(count);
+        head.fill(0);
+        self.rest = tail;
+        self.written += count;
+        Ok(())
+    }
+
+    /// Writes one byte.
+    pub fn u8(&mut self, value: u8) -> Result<(), Full> {
+        self.bytes(&[value])
+    }
+
+    /// Writes a little-endian `u16`.
+    pub fn le_u16(&mut self, value: u16) -> Result<(), Full> {
+        self.bytes(&value.to_le_bytes())
+    }
+
+    /// Writes a big-endian `u16`.
+    pub fn be_u16(&mut self, value: u16) -> Result<(), Full> {
+        self.bytes(&value.to_be_bytes())
+    }
+
+    /// Writes a little-endian `u32`.
+    pub fn le_u32(&mut self, value: u32) -> Result<(), Full> {
+        self.bytes(&value.to_le_bytes())
+    }
+
+    /// Writes a big-endian `u32`.
+    pub fn be_u32(&mut self, value: u32) -> Result<(), Full> {
+        self.bytes(&value.to_be_bytes())
+    }
+
+    /// Writes a little-endian `u64`.
+    pub fn le_u64(&mut self, value: u64) -> Result<(), Full> {
+        self.bytes(&value.to_le_bytes())
+    }
+
+    /// Writes a big-endian `u64`.
+    pub fn be_u64(&mut self, value: u64) -> Result<(), Full> {
+        self.bytes(&value.to_be_bytes())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -183,5 +297,40 @@ mod tests {
         let reader = Reader::new(&[1, 2]);
         assert_eq!(reader.as_slice(), &[1, 2]);
         assert_eq!(reader.remaining(), 2);
+    }
+
+    #[test]
+    fn writer_tracks_written_and_remaining() {
+        let mut buffer = [0u8; 8];
+        let mut writer = Writer::new(&mut buffer);
+        writer.u8(0x01).unwrap();
+        writer.le_u16(0x0203).unwrap();
+        writer.be_u32(0x0405_0607).unwrap();
+        assert_eq!(writer.written(), 7);
+        assert_eq!(writer.remaining(), 1);
+        assert_eq!(&buffer, &[0x01, 0x03, 0x02, 0x04, 0x05, 0x06, 0x07, 0x00]);
+    }
+
+    #[test]
+    fn writer_full_is_non_destructive() {
+        let mut buffer = [0xffu8; 3];
+        let mut writer = Writer::new(&mut buffer);
+        writer.bytes(&[1, 2]).unwrap();
+        assert_eq!(writer.bytes(&[3, 4]), Err(Full));
+        assert_eq!(writer.written(), 2);
+        assert_eq!(writer.remaining(), 1);
+        writer.u8(3).unwrap();
+        assert!(writer.is_empty());
+        assert_eq!(&buffer, &[1, 2, 3]);
+    }
+
+    #[test]
+    fn writer_zeros() {
+        let mut buffer = [0xffu8; 4];
+        let mut writer = Writer::new(&mut buffer);
+        writer.u8(1).unwrap();
+        writer.zeros(2).unwrap();
+        assert_eq!(writer.written(), 3);
+        assert_eq!(&buffer, &[1, 0, 0, 0xff]);
     }
 }

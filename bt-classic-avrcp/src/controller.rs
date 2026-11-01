@@ -1,5 +1,6 @@
 //! AVRCP Controller (CT) facade.
 
+use bt_classic_core::wire::Writer;
 use bt_classic_core::{BdAddr, ConnHandle, DefaultStack, Error as CoreError, Instant, L2capAction};
 use bt_classic_obex::ImageHandle;
 
@@ -427,10 +428,11 @@ fn encode_attributes(attributes: &[u32], out: &mut [u8]) -> Result<usize, Error>
     if attributes.len() > MAX_ATTRIBUTE_IDS {
         return Err(Error::InvalidParameter);
     }
-    for (index, attribute) in attributes.iter().enumerate() {
-        out[index * 4..index * 4 + 4].copy_from_slice(&attribute.to_be_bytes());
+    let mut writer = Writer::new(out);
+    for attribute in attributes {
+        writer.be_u32(*attribute).map_err(|_| Error::NoResources)?;
     }
-    Ok(attributes.len() * 4)
+    Ok(writer.written())
 }
 
 /// A controller with the default configuration.

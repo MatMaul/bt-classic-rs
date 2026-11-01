@@ -5,7 +5,7 @@
 //! command-specific value. The helpers in this module code and decode those
 //! values; [`crate::session`] owns the state machine that consumes them.
 
-use bt_classic_core::wire::Reader;
+use bt_classic_core::wire::{Reader, Writer};
 
 use crate::error::FrameError;
 use crate::frame;
@@ -180,10 +180,17 @@ pub fn encode_info(
     if out.len() < total {
         return Err(FrameError::BufferTooSmall);
     }
-    out[0] = ((kind.raw() & 0x3f) << 2) | ((command as u8) << 1) | 0x01;
-    out[1] = ((value.len() as u8) << 1) | 0x01;
-    out[2..total].copy_from_slice(value);
-    Ok(total)
+    let mut writer = Writer::new(out);
+    writer
+        .u8(((kind.raw() & 0x3f) << 2) | ((command as u8) << 1) | 0x01)
+        .map_err(|_| FrameError::BufferTooSmall)?;
+    writer
+        .u8(((value.len() as u8) << 1) | 0x01)
+        .map_err(|_| FrameError::BufferTooSmall)?;
+    writer
+        .bytes(value)
+        .map_err(|_| FrameError::BufferTooSmall)?;
+    Ok(writer.written())
 }
 
 /// A Parameter Negotiation value.

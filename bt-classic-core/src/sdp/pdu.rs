@@ -1,6 +1,7 @@
 //! SDP PDU headers, requests, responses, and bounded codecs.
 
 use crate::error::Error;
+use crate::wire::Writer;
 
 use super::Uuid;
 use super::element::{Element, ElementType, Value};
@@ -108,13 +109,11 @@ pub fn write_header(
     transaction_id: u16,
     parameter_length: u16,
 ) -> Result<usize, Error> {
-    if out.len() < HEADER_LEN {
-        return Err(Error::BufferTooSmall);
-    }
-    out[0] = pdu_id;
-    out[1..3].copy_from_slice(&transaction_id.to_be_bytes());
-    out[3..5].copy_from_slice(&parameter_length.to_be_bytes());
-    Ok(HEADER_LEN)
+    let mut writer = Writer::new(out);
+    writer.u8(pdu_id)?;
+    writer.be_u16(transaction_id)?;
+    writer.be_u16(parameter_length)?;
+    Ok(writer.written())
 }
 
 /// A zero-copy list of UUIDs from a service search pattern.
@@ -769,32 +768,44 @@ pub(crate) fn write_sequence_header(
     payload_len: usize,
     alternative: bool,
 ) -> Result<usize, Error> {
-    let header = sequence_header_len(payload_len);
-    if out.len() < header {
-        return Err(Error::BufferTooSmall);
-    }
+    let mut writer = Writer::new(out);
+    write_sequence_header_to(&mut writer, payload_len, alternative)?;
+    Ok(writer.written())
+}
+
+/// Writes a data-element sequence header into an existing writer.
+fn write_sequence_header_to(
+    writer: &mut Writer<'_>,
+    payload_len: usize,
+    alternative: bool,
+) -> Result<(), Error> {
     let type_bits = if alternative { 7 } else { 6 };
     if payload_len <= u8::MAX as usize {
-        out[0] = (type_bits << 3) | 5;
-        out[1] = payload_len as u8;
+        writer.u8((type_bits << 3) | 5)?;
+        writer.u8(payload_len as u8)?;
     } else if payload_len <= u16::MAX as usize {
-        out[0] = (type_bits << 3) | 6;
-        out[1..3].copy_from_slice(&(payload_len as u16).to_be_bytes());
+        writer.u8((type_bits << 3) | 6)?;
+        writer.be_u16(payload_len as u16)?;
     } else {
-        out[0] = (type_bits << 3) | 7;
-        out[1..5].copy_from_slice(&(payload_len as u32).to_be_bytes());
+        writer.u8((type_bits << 3) | 7)?;
+        writer.be_u32(payload_len as u32)?;
     }
-    Ok(header)
+    Ok(())
 }
 
 /// Writes an attribute ID as a 16-bit unsigned data element.
 pub(crate) fn write_attribute_id(out: &mut [u8], id: u16) -> Result<usize, Error> {
-    if out.len() < 3 {
-        return Err(Error::BufferTooSmall);
-    }
-    out[0] = 0x09;
-    out[1..3].copy_from_slice(&id.to_be_bytes());
-    Ok(3)
+    let mut writer = Writer::new(out);
+    write_attribute_id_to(&mut writer, id)?;
+    Ok(writer.written())
+}
+
+/// Writes an attribute ID as a 16-bit unsigned data element into an existing
+/// writer.
+fn write_attribute_id_to(writer: &mut Writer<'_>, id: u16) -> Result<(), Error> {
+    writer.u8(0x09)?;
+    writer.be_u16(id)?;
+    Ok(())
 }
 
 /// Returns the encoded size of an attribute pair.
@@ -1079,58 +1090,46 @@ fn encode_attribute_ranges(out: &mut [u8], ranges: &[AttributeRange]) -> Result<
         .iter()
         .map(|range| if range.start == range.end { 3 } else { 5 })
         .sum();
-    let header = write_sequence_header(out, payload, false)?;
-    let mut offset = header;
+    let mut writer = Writer::new(out);
+    write_sequence_header_to(&mut writer, payload, false)?;
     for range in ranges {
         if range.start == range.end {
-            offset += write_attribute_id(&mut out[offset..], range.start)?;
+            write_attribute_id_to(&mut writer, range.start)?;
         } else {
-            if out.len() < offset + 5 {
-                return Err(Error::BufferTooSmall);
-            }
-            out[offset] = 0x0a; // unsigned 32-bit integer
+            writer.u8(0x0a)?; // unsigned 32-bit integer
             let value = (u32::from(range.start) << 16) | u32::from(range.end);
-            out[offset + 1..offset + 5].copy_from_slice(&value.to_be_bytes());
-            offset += 5;
+            writer.be_u32(value)?;
         }
     }
-    Ok(offset)
+    Ok(writer.written())
 }
 
 fn write_u16(out: &mut [u8], value: u16) -> Result<usize, Error> {
-    if out.len() < 2 {
-        return Err(Error::BufferTooSmall);
-    }
-    out[..2].copy_from_slice(&value.to_be_bytes());
-    Ok(2)
+    let mut writer = Writer::new(out);
+    writer.be_u16(value)?;
+    Ok(writer.written())
 }
 
 fn write_u32(out: &mut [u8], value: u32) -> Result<usize, Error> {
-    if out.len() < 4 {
-        return Err(Error::BufferTooSmall);
-    }
-    out[..4].copy_from_slice(&value.to_be_bytes());
-    Ok(4)
+    let mut writer = Writer::new(out);
+    writer.be_u32(value)?;
+    Ok(writer.written())
 }
 
 fn write_continuation(out: &mut [u8], continuation: &[u8]) -> Result<usize, Error> {
     if continuation.len() > MAX_CONTINUATION_STATE {
         return Err(Error::InvalidParameter);
     }
-    if out.len() < 1 + continuation.len() {
-        return Err(Error::BufferTooSmall);
-    }
-    out[0] = continuation.len() as u8;
-    out[1..1 + continuation.len()].copy_from_slice(continuation);
-    Ok(1 + continuation.len())
+    let mut writer = Writer::new(out);
+    writer.u8(continuation.len() as u8)?;
+    writer.bytes(continuation)?;
+    Ok(writer.written())
 }
 
 fn write_slice(out: &mut [u8], data: &[u8]) -> Result<usize, Error> {
-    if out.len() < data.len() {
-        return Err(Error::BufferTooSmall);
-    }
-    out[..data.len()].copy_from_slice(data);
-    Ok(data.len())
+    let mut writer = Writer::new(out);
+    writer.bytes(data)?;
+    Ok(writer.written())
 }
 
 #[cfg(test)]

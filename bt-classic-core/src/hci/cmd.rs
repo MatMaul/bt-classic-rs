@@ -6,6 +6,7 @@ use crate::addr::{BdAddr, ClassOfDevice, ConnHandle, IoCapabilities, LinkKey, Pi
 use crate::error::Error;
 use crate::hci::codes::{self, Status};
 use crate::sco::{EscoParams, ScoParams, VoiceSetting};
+use crate::wire::Writer;
 
 /// Scan enable modes for the `Write Scan Enable` command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -497,16 +498,11 @@ impl Command {
             return Err(Error::BufferTooSmall);
         }
 
-        let opcode = self.opcode();
-        out[0..2].copy_from_slice(&opcode.to_le_bytes());
-        out[2] = self.parameter_len() as u8;
-
-        let mut writer = Writer {
-            out: &mut out[3..len],
-            pos: 0,
-        };
+        let mut writer = Writer::new(out);
+        writer.le_u16(self.opcode())?;
+        writer.u8(self.parameter_len() as u8)?;
         self.encode_parameters(&mut writer)?;
-        debug_assert_eq!(writer.pos, self.parameter_len());
+        debug_assert_eq!(writer.written(), len);
         Ok(len)
     }
 
@@ -519,7 +515,7 @@ impl Command {
             | Self::ReadLocalSupportedFeatures
             | Self::InquiryCancel
             | Self::ReadVoiceSetting => {}
-            Self::SetEventMask(mask) | Self::SetEventMaskPage2(mask) => out.u64(*mask)?,
+            Self::SetEventMask(mask) | Self::SetEventMaskPage2(mask) => out.le_u64(*mask)?,
             Self::WriteLocalName(name) => {
                 out.bytes(name.as_bytes())?;
                 out.zeros(248 - name.len())?;
@@ -531,11 +527,11 @@ impl Command {
             }
             Self::WriteScanEnable(mode) => out.u8(mode.to_hci())?,
             Self::WritePageTimeout(timeout) | Self::WriteConnectionAcceptTimeout(timeout) => {
-                out.u16(*timeout)?;
+                out.le_u16(*timeout)?;
             }
             Self::WriteLinkSupervisionTimeout { handle, timeout } => {
-                out.u16(handle.raw())?;
-                out.u16(*timeout)?;
+                out.le_u16(handle.raw())?;
+                out.le_u16(*timeout)?;
             }
             Self::WriteSimplePairingMode(enabled)
             | Self::WriteSecureConnectionsHostSupport(enabled)
@@ -547,10 +543,10 @@ impl Command {
                 acl_packets,
                 sco_packets,
             } => {
-                out.u16(*acl_mtu)?;
+                out.le_u16(*acl_mtu)?;
                 out.u8(*sco_mtu)?;
-                out.u16(*acl_packets)?;
-                out.u16(*sco_packets)?;
+                out.le_u16(*acl_packets)?;
+                out.le_u16(*sco_packets)?;
             }
             Self::Inquiry {
                 lap,
@@ -570,7 +566,7 @@ impl Command {
                 out.addr(*addr)?;
                 out.u8(*page_scan_repetition_mode)?;
                 out.u8(0)?;
-                out.u16(*clock_offset)?;
+                out.le_u16(*clock_offset)?;
             }
             Self::RemoteNameRequestCancel(addr) => out.addr(*addr)?,
             Self::CreateConnection {
@@ -581,10 +577,10 @@ impl Command {
                 allow_role_switch,
             } => {
                 out.addr(*addr)?;
-                out.u16(*packet_type)?;
+                out.le_u16(*packet_type)?;
                 out.u8(*page_scan_repetition_mode)?;
                 out.u8(0)?;
-                out.u16(*clock_offset)?;
+                out.le_u16(*clock_offset)?;
                 out.u8(u8::from(*allow_role_switch))?;
             }
             Self::CreateConnectionCancel(addr) => out.addr(*addr)?,
@@ -605,13 +601,13 @@ impl Command {
                 retransmission_effort,
                 packet_type,
             } => {
-                out.u16(handle.raw())?;
-                out.u32(*transmit_bandwidth)?;
-                out.u32(*receive_bandwidth)?;
-                out.u16(*max_latency)?;
-                out.u16(voice_setting.raw())?;
+                out.le_u16(handle.raw())?;
+                out.le_u32(*transmit_bandwidth)?;
+                out.le_u32(*receive_bandwidth)?;
+                out.le_u16(*max_latency)?;
+                out.le_u16(voice_setting.raw())?;
                 out.u8(*retransmission_effort)?;
-                out.u16(*packet_type)?;
+                out.le_u16(*packet_type)?;
             }
             Self::AcceptSynchronousConnectionRequest {
                 addr,
@@ -623,44 +619,44 @@ impl Command {
                 packet_type,
             } => {
                 out.addr(*addr)?;
-                out.u32(*transmit_bandwidth)?;
-                out.u32(*receive_bandwidth)?;
-                out.u16(*max_latency)?;
-                out.u16(voice_setting.raw())?;
+                out.le_u32(*transmit_bandwidth)?;
+                out.le_u32(*receive_bandwidth)?;
+                out.le_u16(*max_latency)?;
+                out.le_u16(voice_setting.raw())?;
                 out.u8(*retransmission_effort)?;
-                out.u16(*packet_type)?;
+                out.le_u16(*packet_type)?;
             }
             Self::RejectSynchronousConnectionRequest { addr, reason } => {
                 out.addr(*addr)?;
                 out.u8(reason.raw())?;
             }
             Self::EnhancedSetupSynchronousConnection { handle, params } => {
-                out.u16(handle.raw())?;
+                out.le_u16(handle.raw())?;
                 encode_esco_parameters(out, *params)?;
             }
             Self::EnhancedAcceptSynchronousConnectionRequest { addr, params } => {
                 out.addr(*addr)?;
                 encode_esco_parameters(out, *params)?;
             }
-            Self::WriteVoiceSetting(voice_setting) => out.u16(voice_setting.raw())?,
+            Self::WriteVoiceSetting(voice_setting) => out.le_u16(voice_setting.raw())?,
             Self::Disconnect { handle, reason } => {
-                out.u16(handle.raw())?;
+                out.le_u16(handle.raw())?;
                 out.u8(reason.raw())?;
             }
             Self::ReadRemoteSupportedFeatures(handle)
             | Self::ReadRemoteVersionInformation(handle)
             | Self::ReadClockOffset(handle)
             | Self::RoleDiscovery(handle)
-            | Self::AuthenticationRequested(handle) => out.u16(handle.raw())?,
+            | Self::AuthenticationRequested(handle) => out.le_u16(handle.raw())?,
             Self::ReadRemoteExtendedFeatures {
                 handle,
                 page_number,
             } => {
-                out.u16(handle.raw())?;
+                out.le_u16(handle.raw())?;
                 out.u8(*page_number)?;
             }
             Self::SetConnectionEncryption { handle, enable } => {
-                out.u16(handle.raw())?;
+                out.le_u16(handle.raw())?;
                 out.u8(u8::from(*enable))?;
             }
             Self::LinkKeyRequestReply { addr, key } => {
@@ -696,7 +692,7 @@ impl Command {
             | Self::RemoteOobDataRequestNegativeReply(addr) => out.addr(*addr)?,
             Self::UserPasskeyRequestReply { addr, passkey } => {
                 out.addr(*addr)?;
-                out.u32(*passkey)?;
+                out.le_u32(*passkey)?;
             }
             Self::RemoteOobDataRequestReply { addr, c, r } => {
                 out.addr(*addr)?;
@@ -713,18 +709,18 @@ fn encode_esco_parameters(out: &mut Writer<'_>, params: ScoParams) -> Result<(),
         .esco
         .unwrap_or(EscoParams::transparent(8000, 0, 0xffff, 0));
 
-    out.u32(esco.transmit_bandwidth)?;
-    out.u32(esco.receive_bandwidth)?;
+    out.le_u32(esco.transmit_bandwidth)?;
+    out.le_u32(esco.receive_bandwidth)?;
     out.bytes(&esco.transmit_coding_format.to_hci_bytes())?;
     out.bytes(&esco.receive_coding_format.to_hci_bytes())?;
-    out.u16(esco.transmit_codec_frame_size)?;
-    out.u16(esco.receive_codec_frame_size)?;
-    out.u32(esco.input_bandwidth)?;
-    out.u32(esco.output_bandwidth)?;
+    out.le_u16(esco.transmit_codec_frame_size)?;
+    out.le_u16(esco.receive_codec_frame_size)?;
+    out.le_u32(esco.input_bandwidth)?;
+    out.le_u32(esco.output_bandwidth)?;
     out.bytes(&esco.input_coding_format.to_hci_bytes())?;
     out.bytes(&esco.output_coding_format.to_hci_bytes())?;
-    out.u16(esco.input_coded_data_size)?;
-    out.u16(esco.output_coded_data_size)?;
+    out.le_u16(esco.input_coded_data_size)?;
+    out.le_u16(esco.output_coded_data_size)?;
     out.u8(esco.input_pcm_data_format)?;
     out.u8(esco.output_pcm_data_format)?;
     out.u8(esco.input_pcm_sample_payload_msb_position)?;
@@ -733,60 +729,20 @@ fn encode_esco_parameters(out: &mut Writer<'_>, params: ScoParams) -> Result<(),
     out.u8(esco.output_data_path.raw())?;
     out.u8(esco.input_transport_unit_size)?;
     out.u8(esco.output_transport_unit_size)?;
-    out.u16(esco.max_latency)?;
+    out.le_u16(esco.max_latency)?;
     out.u8(esco.retransmission_effort)?;
-    out.u16(params.packet_type)?;
+    out.le_u16(params.packet_type)?;
     Ok(())
 }
 
-struct Writer<'a> {
-    out: &'a mut [u8],
-    pos: usize,
+/// HCI-typed write helpers on the shared wire cursor.
+trait HciWriter {
+    fn addr(&mut self, addr: BdAddr) -> Result<(), Error>;
 }
 
-impl Writer<'_> {
-    fn u8(&mut self, value: u8) -> Result<(), Error> {
-        self.bytes(&[value])
-    }
-
-    fn u16(&mut self, value: u16) -> Result<(), Error> {
-        self.bytes(&value.to_le_bytes())
-    }
-
-    fn u32(&mut self, value: u32) -> Result<(), Error> {
-        self.bytes(&value.to_le_bytes())
-    }
-
-    fn u64(&mut self, value: u64) -> Result<(), Error> {
-        self.bytes(&value.to_le_bytes())
-    }
-
+impl HciWriter for Writer<'_> {
     fn addr(&mut self, addr: BdAddr) -> Result<(), Error> {
-        self.bytes(&addr.octets())
-    }
-
-    fn bytes(&mut self, bytes: &[u8]) -> Result<(), Error> {
-        let end = self
-            .pos
-            .checked_add(bytes.len())
-            .ok_or(Error::BufferTooSmall)?;
-        let target = self
-            .out
-            .get_mut(self.pos..end)
-            .ok_or(Error::BufferTooSmall)?;
-        target.copy_from_slice(bytes);
-        self.pos = end;
-        Ok(())
-    }
-
-    fn zeros(&mut self, count: usize) -> Result<(), Error> {
-        let end = self.pos.checked_add(count).ok_or(Error::BufferTooSmall)?;
-        let target = self
-            .out
-            .get_mut(self.pos..end)
-            .ok_or(Error::BufferTooSmall)?;
-        target.fill(0);
-        self.pos = end;
+        self.bytes(&addr.octets())?;
         Ok(())
     }
 }

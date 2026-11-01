@@ -15,7 +15,7 @@
 //! This matches the behaviour required by the RFCOMM specification and used
 //! by BlueZ, BTstack, and Zephyr.
 
-use bt_classic_core::wire::Reader;
+use bt_classic_core::wire::{Reader, Writer};
 
 use crate::error::FrameError;
 
@@ -339,15 +339,25 @@ pub fn encode(
         return Err(FrameError::BufferTooSmall);
     }
 
-    out[0] = address(frame_dlci, command);
-    out[1] = raw_control;
-    out[2..2 + length_len].copy_from_slice(&length_bytes[..length_len]);
+    let address_octet = address(frame_dlci, command);
+    let check = header_fcs(address_octet, raw_control, length_bytes[0], frame_type);
+
+    let mut writer = Writer::new(out);
+    writer
+        .u8(address_octet)
+        .map_err(|_| FrameError::BufferTooSmall)?;
+    writer
+        .u8(raw_control)
+        .map_err(|_| FrameError::BufferTooSmall)?;
+    writer
+        .bytes(&length_bytes[..length_len])
+        .map_err(|_| FrameError::BufferTooSmall)?;
     if let Some(value) = credit {
-        out[2 + length_len] = value;
+        writer.u8(value).map_err(|_| FrameError::BufferTooSmall)?;
     }
-    out[header_len..header_len + info.len()].copy_from_slice(info);
-    out[total - 1] = header_fcs(out[0], out[1], out[2], frame_type);
-    Ok(total)
+    writer.bytes(info).map_err(|_| FrameError::BufferTooSmall)?;
+    writer.u8(check).map_err(|_| FrameError::BufferTooSmall)?;
+    Ok(writer.written())
 }
 
 #[cfg(test)]

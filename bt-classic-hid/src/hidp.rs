@@ -15,7 +15,7 @@
 //! reports as [`Message::Unsupported`]; applications that need it should bound
 //! their reports to the negotiated MTU.
 
-use bt_classic_core::wire::Reader;
+use bt_classic_core::wire::{Reader, Writer};
 
 use crate::error::Error;
 
@@ -371,15 +371,13 @@ impl Message<'_> {
             return Err(Error::NoResources);
         }
 
-        let mut pos = 0;
+        let mut writer = Writer::new(out);
         match self {
             Self::Handshake(status) => {
-                out[pos] = header(TransactionType::Handshake, status.as_raw());
-                pos += 1;
+                writer.u8(header(TransactionType::Handshake, status.as_raw()))?;
             }
             Self::Control(operation) => {
-                out[pos] = header(TransactionType::HidControl, operation.as_raw());
-                pos += 1;
+                writer.u8(header(TransactionType::HidControl, operation.as_raw()))?;
             }
             Self::GetReport {
                 report_type,
@@ -390,15 +388,12 @@ impl Message<'_> {
                 if host_buffer.is_some() {
                     parameter |= GET_REPORT_BUFFER_SIZE;
                 }
-                out[pos] = header(TransactionType::GetReport, parameter);
-                pos += 1;
+                writer.u8(header(TransactionType::GetReport, parameter))?;
                 if let Some(report_id) = report_id {
-                    out[pos] = *report_id;
-                    pos += 1;
+                    writer.u8(*report_id)?;
                 }
                 if let Some(host_buffer) = host_buffer {
-                    out[pos..pos + 2].copy_from_slice(&host_buffer.to_le_bytes());
-                    pos += 2;
+                    writer.le_u16(*host_buffer)?;
                 }
             }
             Self::SetReport {
@@ -406,51 +401,41 @@ impl Message<'_> {
                 report_id,
                 data,
             } => {
-                out[pos] = header(TransactionType::SetReport, report_type.as_raw());
-                pos += 1;
+                writer.u8(header(TransactionType::SetReport, report_type.as_raw()))?;
                 if let Some(report_id) = report_id {
-                    out[pos] = *report_id;
-                    pos += 1;
+                    writer.u8(*report_id)?;
                 }
-                out[pos..pos + data.len()].copy_from_slice(data);
-                pos += data.len();
+                writer.bytes(data)?;
             }
             Self::GetProtocol => {
-                out[pos] = header(TransactionType::GetProtocol, 0);
-                pos += 1;
+                writer.u8(header(TransactionType::GetProtocol, 0))?;
             }
             Self::SetProtocol(protocol) => {
-                out[pos] = header(TransactionType::SetProtocol, protocol.as_raw());
-                pos += 1;
+                writer.u8(header(TransactionType::SetProtocol, protocol.as_raw()))?;
             }
             Self::GetIdle => {
-                out[pos] = header(TransactionType::GetIdle, 0);
-                pos += 1;
+                writer.u8(header(TransactionType::GetIdle, 0))?;
             }
             Self::SetIdle { idle } => {
-                out[pos] = header(TransactionType::SetIdle, 0);
-                out[pos + 1] = *idle;
-                pos += 2;
+                writer.u8(header(TransactionType::SetIdle, 0))?;
+                writer.u8(*idle)?;
             }
             Self::Data {
                 report_type,
                 report_id,
                 data,
             } => {
-                out[pos] = header(TransactionType::Data, report_type.as_raw());
-                pos += 1;
+                writer.u8(header(TransactionType::Data, report_type.as_raw()))?;
                 if !matches!(report_type, ReportType::Other) {
                     if let Some(report_id) = report_id {
-                        out[pos] = *report_id;
-                        pos += 1;
+                        writer.u8(*report_id)?;
                     }
                 }
-                out[pos..pos + data.len()].copy_from_slice(data);
-                pos += data.len();
+                writer.bytes(data)?;
             }
             Self::Unsupported { .. } => return Err(Error::Unsupported),
         }
-        Ok(pos)
+        Ok(writer.written())
     }
 }
 

@@ -284,25 +284,29 @@ explicit.
 interoperability bugs and makes the harness maintainable only by reimplementing
 the profile.
 
-## D17 — Decode through a shared bounded cursor, not a codec crate
+## D17 — Codec through shared bounded cursors, not a codec crate
 
 **Context:** The protocol decoders repeat the same bound checks and offset
 arithmetic by hand. A general-purpose codec crate was evaluated, but it grew
 `.text` on the bare-metal target, pulls in an `unsafe`-using dependency, and
 hides endianness behind an argument whose default is host-endian.
 
-**Decision:** `bt_classic_core::wire::Reader` is the shared decode cursor. It
-keeps the unconsumed input as a slice advanced with `split_at_checked`, returns
-`Incomplete` on short input, and names endianness in each accessor (`le_u16`,
-`be_u16`). The core maps `Incomplete` to `Error::Malformed`; profile crates map
-it to their own malformed or truncated error at the call site. The core and the
-profile codecs use it; encoders keep writing directly into their bounded
-buffers.
+**Decision:** `bt_classic_core::wire::Reader` and `Writer` are the shared
+cursors. They keep the unconsumed input or output as a slice, return
+`Incomplete` or `Full` at the boundary, and name endianness in each accessor
+(`le_u16`, `be_u16`). The core maps the boundary errors to `Error::Malformed`
+and `Error::BufferTooSmall`; profile crates map them to their own errors. The
+core and profile codecs use the reader for decoding, and use the writer for
+encoders that already write into a caller-supplied `&mut [u8]`. Encoders that
+append to a bounded `Vec` or fill a literal fixed-size array keep their direct
+form.
 
-**Consequences:** New decode paths use the cursor instead of indexing and
-`read_u16`-style offset helpers. Do not add `scroll` or another codec crate to
-the dependency graph. Do not port an encoder to a `&mut [u8]` writer only for
-symmetry: it adds a stack scratch buffer and a copy without saving `.text`.
+**Consequences:** New decode paths use `Reader` instead of indexing and
+`read_u16`-style offset helpers. New slice encoders use `Writer` instead of a
+hand-maintained position. Do not add `scroll` or another codec crate to the
+dependency graph. Do not route a `Vec`-backed or fixed-array encoder through a
+slice writer only for symmetry: it adds a stack scratch buffer and a copy
+without saving `.text`.
 
 **Alternatives rejected:** a third-party codec crate was measured as larger,
 adds a public conversion from its error type, and makes host-endian reads a

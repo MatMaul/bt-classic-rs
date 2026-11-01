@@ -10,7 +10,7 @@
 //! payload header. It never allocates and rejects padding, header extensions,
 //! CSRC lists, and version mismatches.
 
-use bt_classic_core::wire::Reader;
+use bt_classic_core::wire::{Reader, Writer};
 
 /// The RTP version carried by A2DP media packets.
 pub const VERSION: u8 = 2;
@@ -80,18 +80,32 @@ impl Header {
 
     /// Encodes the header at the start of `out`.
     pub fn encode(&self, out: &mut [u8]) -> Result<usize, RtpError> {
+        // Check the buffer first so a short buffer is always reported as
+        // `BufferTooSmall`, whatever the field values are.
         if out.len() < HEADER_LEN {
             return Err(RtpError::BufferTooSmall);
         }
         if self.payload_type > 0x7f {
             return Err(RtpError::Unsupported);
         }
-        out[0] = VERSION << 6;
-        out[1] = (u8::from(self.marker) << 7) | self.payload_type;
-        out[2..4].copy_from_slice(&self.sequence.to_be_bytes());
-        out[4..8].copy_from_slice(&self.timestamp.to_be_bytes());
-        out[8..12].copy_from_slice(&self.ssrc.to_be_bytes());
-        Ok(HEADER_LEN)
+
+        let mut writer = Writer::new(out);
+        writer
+            .u8(VERSION << 6)
+            .map_err(|_| RtpError::BufferTooSmall)?;
+        writer
+            .u8((u8::from(self.marker) << 7) | self.payload_type)
+            .map_err(|_| RtpError::BufferTooSmall)?;
+        writer
+            .be_u16(self.sequence)
+            .map_err(|_| RtpError::BufferTooSmall)?;
+        writer
+            .be_u32(self.timestamp)
+            .map_err(|_| RtpError::BufferTooSmall)?;
+        writer
+            .be_u32(self.ssrc)
+            .map_err(|_| RtpError::BufferTooSmall)?;
+        Ok(writer.written())
     }
 
     /// Decodes a fixed header from the start of `data`.
@@ -197,11 +211,11 @@ pub fn write_media_header(out: &mut [u8], frame_count: u8) -> Result<usize, RtpE
     if frame_count == 0 {
         return Err(RtpError::BadPayload);
     }
-    if out.is_empty() {
-        return Err(RtpError::BufferTooSmall);
-    }
-    out[0] = frame_count;
-    Ok(1)
+    let mut writer = Writer::new(out);
+    writer
+        .u8(frame_count)
+        .map_err(|_| RtpError::BufferTooSmall)?;
+    Ok(writer.written())
 }
 
 #[cfg(test)]

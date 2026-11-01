@@ -41,6 +41,12 @@ pub enum Error {
     Timeout,
 }
 
+impl From<bt_classic_core::wire::Full> for Error {
+    fn from(_: bt_classic_core::wire::Full) -> Self {
+        Self::NoResources
+    }
+}
+
 impl From<bt_classic_core::sdp::DiscoveryError> for Error {
     fn from(error: bt_classic_core::sdp::DiscoveryError) -> Self {
         match error {

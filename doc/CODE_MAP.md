@@ -24,9 +24,9 @@ Where the implementation lives. Paths are relative to the repository root.
   connects/sends/disconnects, SCO sends, and SDP connects/disconnects.
 - `bt-classic-core/src/sdp/` — elements, PDUs, server, client, UUIDs, the
   `sdp_records!` database composition macro, and record-handle ranges.
-- `bt-classic-core/src/wire.rs` — the bounded, fallible `Reader` cursor shared
-  by the protocol decoders: rest-slice bounds checks, explicit-endianness
-  accessors, and fixed-width arrays.
+- `bt-classic-core/src/wire.rs` — the bounded, fallible `Reader` and `Writer`
+  cursors shared by the protocol decoders and slice encoders: rest-slice bounds
+  checks, explicit-endianness accessors, and fixed-width arrays.
 - `bt-classic-core/src/collections.rs` — the bounded collection facade:
   `heapless` re-exports by default, and lazily heap-backed `alloc` wrappers
   under the `alloc` feature. Capacity `N` and the fallible API are identical

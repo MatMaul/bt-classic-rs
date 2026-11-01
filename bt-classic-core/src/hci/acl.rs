@@ -2,6 +2,7 @@
 
 use crate::addr::ConnHandle;
 use crate::error::Error;
+use crate::wire::Writer;
 
 /// The ACL packet-boundary flag.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -129,9 +130,10 @@ impl AclHeader {
             return Err(Error::BufferTooSmall);
         }
 
-        out[..2].copy_from_slice(&self.to_raw().to_le_bytes());
-        out[2..4].copy_from_slice(&data_len.to_le_bytes());
-        Ok(Self::LEN)
+        let mut writer = Writer::new(out);
+        writer.le_u16(self.to_raw())?;
+        writer.le_u16(data_len)?;
+        Ok(writer.written())
     }
 }
 

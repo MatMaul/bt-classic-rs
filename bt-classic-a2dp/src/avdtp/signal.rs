@@ -19,7 +19,7 @@
 //! codec never interprets the data bytes, so media-codec knowledge stays in the
 //! profile layer.
 
-use bt_classic_core::wire::Reader;
+use bt_classic_core::wire::{Reader, Writer};
 
 /// The L2CAP PSM reserved for AVDTP signaling and media transport.
 pub const AVDTP_PSM: u16 = 0x0019;
@@ -384,29 +384,26 @@ pub fn encode_single(
     signal: Option<SignalId>,
     data: &[u8],
 ) -> Result<usize, ProtocolError> {
-    let header_len = if header.message_type == MessageType::GeneralReject {
+    let signal = if header.message_type == MessageType::GeneralReject {
         if signal.is_some() {
             return Err(ProtocolError::BadHeaderFormat);
         }
-        1
+        None
     } else {
-        if signal.is_none() {
-            return Err(ProtocolError::BadHeaderFormat);
-        }
-        2
+        Some(signal.ok_or(ProtocolError::BadHeaderFormat)?)
     };
-    let total = header_len + data.len();
-    if out.len() < total {
-        return Err(ProtocolError::BadLength);
+
+    let mut writer = Writer::new(out);
+    writer
+        .u8(header.encode())
+        .map_err(|_| ProtocolError::BadLength)?;
+    if let Some(signal) = signal {
+        writer
+            .u8(signal.as_raw())
+            .map_err(|_| ProtocolError::BadLength)?;
     }
-    out[0] = header.encode();
-    if header.message_type == MessageType::GeneralReject {
-        out[1..total].copy_from_slice(data);
-    } else {
-        out[1] = signal.map_or(0, |signal| signal.as_raw());
-        out[2..total].copy_from_slice(data);
-    }
-    Ok(total)
+    writer.bytes(data).map_err(|_| ProtocolError::BadLength)?;
+    Ok(writer.written())
 }
 
 /// Encodes a Start packet carrying one signal structure.
@@ -420,15 +417,19 @@ pub fn encode_start(
     if header.message_type == MessageType::GeneralReject || num_packets == 0 {
         return Err(ProtocolError::BadHeaderFormat);
     }
-    let total = 3 + data.len();
-    if out.len() < total {
-        return Err(ProtocolError::BadLength);
-    }
-    out[0] = header.encode();
-    out[1] = num_packets;
-    out[2] = signal.as_raw();
-    out[3..total].copy_from_slice(data);
-    Ok(total)
+
+    let mut writer = Writer::new(out);
+    writer
+        .u8(header.encode())
+        .map_err(|_| ProtocolError::BadLength)?;
+    writer
+        .u8(num_packets)
+        .map_err(|_| ProtocolError::BadLength)?;
+    writer
+        .u8(signal.as_raw())
+        .map_err(|_| ProtocolError::BadLength)?;
+    writer.bytes(data).map_err(|_| ProtocolError::BadLength)?;
+    Ok(writer.written())
 }
 
 /// Encodes a Continue packet.
@@ -437,13 +438,12 @@ pub fn encode_continue(
     header: Header,
     data: &[u8],
 ) -> Result<usize, ProtocolError> {
-    let total = 1 + data.len();
-    if out.len() < total {
-        return Err(ProtocolError::BadLength);
-    }
-    out[0] = header.encode();
-    out[1..total].copy_from_slice(data);
-    Ok(total)
+    let mut writer = Writer::new(out);
+    writer
+        .u8(header.encode())
+        .map_err(|_| ProtocolError::BadLength)?;
+    writer.bytes(data).map_err(|_| ProtocolError::BadLength)?;
+    Ok(writer.written())
 }
 
 /// Encodes an End packet.
@@ -692,14 +692,13 @@ pub fn encode_capability(
     if data.len() > 0xff {
         return Err(ProtocolError::BadLength);
     }
-    let total = 2 + data.len();
-    if out.len() < total {
-        return Err(ProtocolError::BadLength);
-    }
-    out[0] = category;
-    out[1] = data.len() as u8;
-    out[2..total].copy_from_slice(data);
-    Ok(total)
+    let mut writer = Writer::new(out);
+    writer.u8(category).map_err(|_| ProtocolError::BadLength)?;
+    writer
+        .u8(data.len() as u8)
+        .map_err(|_| ProtocolError::BadLength)?;
+    writer.bytes(data).map_err(|_| ProtocolError::BadLength)?;
+    Ok(writer.written())
 }
 
 /// A decoded signal-specific body.
@@ -771,38 +770,53 @@ impl Body<'_> {
 
 /// Encodes a signal-specific body.
 pub fn encode_body(out: &mut [u8], body: Body<'_>) -> Result<usize, ProtocolError> {
-    let total = body.encoded_len();
-    if out.len() < total {
+    // Check the buffer first so a short buffer is always reported as
+    // `BadLength`, whatever the body contents are.
+    if out.len() < body.encoded_len() {
         return Err(ProtocolError::BadLength);
     }
+
+    let mut writer = Writer::new(out);
     match body {
         Body::Empty => {}
-        Body::Seid(seid) => out[0] = encode_seid(seid)?,
+        Body::Seid(seid) => writer
+            .u8(encode_seid(seid)?)
+            .map_err(|_| ProtocolError::BadLength)?,
         Body::Configuration {
             acp_seid,
             int_seid,
             capabilities,
         } => {
-            out[0] = encode_seid(acp_seid)?;
+            writer
+                .u8(encode_seid(acp_seid)?)
+                .map_err(|_| ProtocolError::BadLength)?;
             if let Some(int_seid) = int_seid {
-                out[1] = encode_seid(int_seid)?;
-                out[2..total].copy_from_slice(capabilities);
-            } else {
-                out[1..total].copy_from_slice(capabilities);
+                writer
+                    .u8(encode_seid(int_seid)?)
+                    .map_err(|_| ProtocolError::BadLength)?;
             }
+            writer
+                .bytes(capabilities)
+                .map_err(|_| ProtocolError::BadLength)?;
         }
-        Body::Capabilities(data) | Body::Discover(data) => out[..total].copy_from_slice(data),
+        Body::Capabilities(data) | Body::Discover(data) => {
+            writer.bytes(data).map_err(|_| ProtocolError::BadLength)?
+        }
         Body::Security { acp_seid, data } => {
-            out[0] = encode_seid(acp_seid)?;
-            out[1..total].copy_from_slice(data);
+            writer
+                .u8(encode_seid(acp_seid)?)
+                .map_err(|_| ProtocolError::BadLength)?;
+            writer.bytes(data).map_err(|_| ProtocolError::BadLength)?;
         }
         Body::Delay { acp_seid, delay } => {
-            out[0] = encode_seid(acp_seid)?;
-            out[1..3].copy_from_slice(&delay.to_be_bytes());
+            writer
+                .u8(encode_seid(acp_seid)?)
+                .map_err(|_| ProtocolError::BadLength)?;
+            writer.be_u16(delay).map_err(|_| ProtocolError::BadLength)?;
         }
-        Body::Error(error) => out[0] = error,
+        Body::Error(error) => writer.u8(error).map_err(|_| ProtocolError::BadLength)?,
     }
-    Ok(total)
+    Ok(writer.written())
 }
 
 fn encode_seid(seid: u8) -> Result<u8, ProtocolError> {

@@ -4,7 +4,7 @@
 //! travel directly after the AVCTP profile identifier, with a 16-bit parameter
 //! length. Both directions are codec-only: no buffer is allocated.
 
-use bt_classic_core::wire::Reader;
+use bt_classic_core::wire::{Reader, Writer};
 
 /// Get the target's supported capabilities.
 pub const PDU_GET_CAPABILITIES: u8 = 0x10;
@@ -578,24 +578,32 @@ pub fn encode_element_attributes(
     if attributes.len() > usize::from(u8::MAX) {
         return Err(PduError::InvalidParameter);
     }
-    let mut position = 1;
+    let mut writer = Writer::new(out);
+    writer
+        .u8(attributes.len() as u8)
+        .map_err(|_| PduError::BufferTooSmall)?;
     for attribute in attributes {
-        let needed = position + 8 + attribute.value.len();
-        if needed > out.len() {
+        let needed = 8 + attribute.value.len();
+        if needed > writer.remaining() {
             return Err(PduError::BufferTooSmall);
         }
         if attribute.value.len() > usize::from(u16::MAX) {
             return Err(PduError::InvalidParameter);
         }
-        out[position..position + 4].copy_from_slice(&attribute.id.to_be_bytes());
-        out[position + 4..position + 6].copy_from_slice(&0x006au16.to_be_bytes());
-        out[position + 6..position + 8]
-            .copy_from_slice(&(attribute.value.len() as u16).to_be_bytes());
-        out[position + 8..position + 8 + attribute.value.len()].copy_from_slice(attribute.value);
-        position = needed;
+        writer
+            .be_u32(attribute.id)
+            .map_err(|_| PduError::BufferTooSmall)?;
+        writer
+            .be_u16(0x006a)
+            .map_err(|_| PduError::BufferTooSmall)?;
+        writer
+            .be_u16(attribute.value.len() as u16)
+            .map_err(|_| PduError::BufferTooSmall)?;
+        writer
+            .bytes(attribute.value)
+            .map_err(|_| PduError::BufferTooSmall)?;
     }
-    out[0] = attributes.len() as u8;
-    Ok(position)
+    Ok(writer.written())
 }
 
 /// An AVRCP command PDU.
@@ -878,14 +886,15 @@ impl<'a> Command<'a> {
                 if values.len() > usize::from(u8::MAX) {
                     return Err(PduError::InvalidParameter);
                 }
-                let needed = 2 + values.len();
-                if needed > out.len() {
-                    return Err(PduError::BufferTooSmall);
-                }
-                out[0] = *attribute;
-                out[1] = values.len() as u8;
-                out[2..needed].copy_from_slice(values);
-                Ok(needed)
+                let mut writer = Writer::new(out);
+                writer
+                    .u8(*attribute)
+                    .map_err(|_| PduError::BufferTooSmall)?;
+                writer
+                    .u8(values.len() as u8)
+                    .map_err(|_| PduError::BufferTooSmall)?;
+                writer.bytes(values).map_err(|_| PduError::BufferTooSmall)?;
+                Ok(writer.written())
             }
             Self::InformDisplayableCharacterSet { character_set } => {
                 put(out, &character_set.to_be_bytes())
@@ -898,24 +907,28 @@ impl<'a> Command<'a> {
                 if attributes.len() > usize::from(u8::MAX) {
                     return Err(PduError::InvalidParameter);
                 }
-                let needed = 9 + attributes.as_bytes().len();
-                if needed > out.len() {
-                    return Err(PduError::BufferTooSmall);
-                }
-                out[..8].copy_from_slice(&identifier.to_be_bytes());
-                out[8] = attributes.len() as u8;
-                out[9..needed].copy_from_slice(attributes.as_bytes());
-                Ok(needed)
+                let mut writer = Writer::new(out);
+                writer
+                    .be_u64(*identifier)
+                    .map_err(|_| PduError::BufferTooSmall)?;
+                writer
+                    .u8(attributes.len() as u8)
+                    .map_err(|_| PduError::BufferTooSmall)?;
+                writer
+                    .bytes(attributes.as_bytes())
+                    .map_err(|_| PduError::BufferTooSmall)?;
+                Ok(writer.written())
             }
             Self::GetPlayStatus => put(out, &[]),
             Self::RegisterNotification { event, interval } => {
-                let needed = 5;
-                if needed > out.len() {
-                    return Err(PduError::BufferTooSmall);
-                }
-                out[0] = event.as_raw();
-                out[1..5].copy_from_slice(&interval.to_be_bytes());
-                Ok(needed)
+                let mut writer = Writer::new(out);
+                writer
+                    .u8(event.as_raw())
+                    .map_err(|_| PduError::BufferTooSmall)?;
+                writer
+                    .be_u32(*interval)
+                    .map_err(|_| PduError::BufferTooSmall)?;
+                Ok(writer.written())
             }
             Self::RequestContinuingResponse { pdu } | Self::AbortContinuingResponse { pdu } => {
                 put(out, &[*pdu])
@@ -933,11 +946,9 @@ impl<'a> Command<'a> {
 }
 
 fn put(out: &mut [u8], data: &[u8]) -> Result<usize, PduError> {
-    if data.len() > out.len() {
-        return Err(PduError::BufferTooSmall);
-    }
-    out[..data.len()].copy_from_slice(data);
-    Ok(data.len())
+    let mut writer = Writer::new(out);
+    writer.bytes(data).map_err(|_| PduError::BufferTooSmall)?;
+    Ok(writer.written())
 }
 
 fn count_and_ids(params: &[u8]) -> Result<AttributeIds<'_>, PduError> {
@@ -952,13 +963,12 @@ fn encode_count_ids(ids: &[u8], out: &mut [u8]) -> Result<usize, PduError> {
     if !ids.len().is_multiple_of(4) || ids.len() / 4 > usize::from(u8::MAX) {
         return Err(PduError::InvalidParameter);
     }
-    let needed = 1 + ids.len();
-    if needed > out.len() {
-        return Err(PduError::BufferTooSmall);
-    }
-    out[0] = (ids.len() / 4) as u8;
-    out[1..needed].copy_from_slice(ids);
-    Ok(needed)
+    let mut writer = Writer::new(out);
+    writer
+        .u8((ids.len() / 4) as u8)
+        .map_err(|_| PduError::BufferTooSmall)?;
+    writer.bytes(ids).map_err(|_| PduError::BufferTooSmall)?;
+    Ok(writer.written())
 }
 
 /// The current play status.
@@ -1132,12 +1142,14 @@ impl<'a> NotificationValue<'a> {
                 player_id,
                 uid_counter,
             } => {
-                if out.len() < 4 {
-                    return Err(PduError::BufferTooSmall);
-                }
-                out[..2].copy_from_slice(&player_id.to_be_bytes());
-                out[2..4].copy_from_slice(&uid_counter.to_be_bytes());
-                Ok(4)
+                let mut writer = Writer::new(out);
+                writer
+                    .be_u16(*player_id)
+                    .map_err(|_| PduError::BufferTooSmall)?;
+                writer
+                    .be_u16(*uid_counter)
+                    .map_err(|_| PduError::BufferTooSmall)?;
+                Ok(writer.written())
             }
             Self::UidsChanged(counter) => put(out, &counter.to_be_bytes()),
             Self::Volume(volume) => {
@@ -1188,13 +1200,15 @@ pub fn encode_capabilities_response(
     if count > usize::from(u8::MAX) {
         return Err(PduError::InvalidParameter);
     }
-    if out.len() < 2 + data.len() {
-        return Err(PduError::BufferTooSmall);
-    }
-    out[0] = capability.as_raw();
-    out[1] = count as u8;
-    out[2..2 + data.len()].copy_from_slice(data);
-    Ok(2 + data.len())
+    let mut writer = Writer::new(out);
+    writer
+        .u8(capability.as_raw())
+        .map_err(|_| PduError::BufferTooSmall)?;
+    writer
+        .u8(count as u8)
+        .map_err(|_| PduError::BufferTooSmall)?;
+    writer.bytes(data).map_err(|_| PduError::BufferTooSmall)?;
+    Ok(writer.written())
 }
 
 /// Parses a `GetPlayStatus` response.
@@ -1218,13 +1232,17 @@ pub fn encode_play_status_response(
     info: PlayStatusInfo,
     out: &mut [u8],
 ) -> Result<usize, PduError> {
-    if out.len() < 9 {
-        return Err(PduError::BufferTooSmall);
-    }
-    out[..4].copy_from_slice(&info.duration_ms.to_be_bytes());
-    out[4..8].copy_from_slice(&info.position_ms.to_be_bytes());
-    out[8] = info.status.as_raw();
-    Ok(9)
+    let mut writer = Writer::new(out);
+    writer
+        .be_u32(info.duration_ms)
+        .map_err(|_| PduError::BufferTooSmall)?;
+    writer
+        .be_u32(info.position_ms)
+        .map_err(|_| PduError::BufferTooSmall)?;
+    writer
+        .u8(info.status.as_raw())
+        .map_err(|_| PduError::BufferTooSmall)?;
+    Ok(writer.written())
 }
 
 /// Parses a `GetElementAttributes` response.
@@ -1319,14 +1337,13 @@ pub fn encode_browsing_frame(pdu: u8, params: &[u8], out: &mut [u8]) -> Result<u
     if params.len() > usize::from(u16::MAX) {
         return Err(PduError::InvalidParameter);
     }
-    let needed = 3 + params.len();
-    if needed > out.len() {
-        return Err(PduError::BufferTooSmall);
-    }
-    out[0] = pdu;
-    out[1..3].copy_from_slice(&(params.len() as u16).to_be_bytes());
-    out[3..needed].copy_from_slice(params);
-    Ok(needed)
+    let mut writer = Writer::new(out);
+    writer.u8(pdu).map_err(|_| PduError::BufferTooSmall)?;
+    writer
+        .be_u16(params.len() as u16)
+        .map_err(|_| PduError::BufferTooSmall)?;
+    writer.bytes(params).map_err(|_| PduError::BufferTooSmall)?;
+    Ok(writer.written())
 }
 
 /// A decoded browsing response.
@@ -1362,15 +1379,16 @@ pub fn encode_browsing_response(
     if body.len() + 1 > usize::from(u16::MAX) {
         return Err(PduError::InvalidParameter);
     }
-    let needed = 4 + body.len();
-    if needed > out.len() {
-        return Err(PduError::BufferTooSmall);
-    }
-    out[0] = pdu;
-    out[1..3].copy_from_slice(&((body.len() + 1) as u16).to_be_bytes());
-    out[3] = status.as_raw();
-    out[4..needed].copy_from_slice(body);
-    Ok(needed)
+    let mut writer = Writer::new(out);
+    writer.u8(pdu).map_err(|_| PduError::BufferTooSmall)?;
+    writer
+        .be_u16((body.len() + 1) as u16)
+        .map_err(|_| PduError::BufferTooSmall)?;
+    writer
+        .u8(status.as_raw())
+        .map_err(|_| PduError::BufferTooSmall)?;
+    writer.bytes(body).map_err(|_| PduError::BufferTooSmall)?;
+    Ok(writer.written())
 }
 
 /// A browsing command.
@@ -1542,29 +1560,36 @@ impl<'a> BrowsingCommand<'a> {
                 if attributes.len() > usize::from(u8::MAX) {
                     return Err(PduError::InvalidParameter);
                 }
-                let needed = 10 + attributes.as_bytes().len();
-                if needed > out.len() {
-                    return Err(PduError::BufferTooSmall);
-                }
-                out[0] = *scope;
-                out[1..5].copy_from_slice(&start.to_be_bytes());
-                out[5..9].copy_from_slice(&end.to_be_bytes());
-                out[9] = attributes.len() as u8;
-                out[10..needed].copy_from_slice(attributes.as_bytes());
-                Ok(needed)
+                let mut writer = Writer::new(out);
+                writer.u8(*scope).map_err(|_| PduError::BufferTooSmall)?;
+                writer
+                    .be_u32(*start)
+                    .map_err(|_| PduError::BufferTooSmall)?;
+                writer.be_u32(*end).map_err(|_| PduError::BufferTooSmall)?;
+                writer
+                    .u8(attributes.len() as u8)
+                    .map_err(|_| PduError::BufferTooSmall)?;
+                writer
+                    .bytes(attributes.as_bytes())
+                    .map_err(|_| PduError::BufferTooSmall)?;
+                Ok(writer.written())
             }
             Self::ChangePath {
                 uid_counter,
                 direction,
                 folder_uid,
             } => {
-                if out.len() < 11 {
-                    return Err(PduError::BufferTooSmall);
-                }
-                out[..2].copy_from_slice(&uid_counter.to_be_bytes());
-                out[2] = *direction;
-                out[3..11].copy_from_slice(folder_uid);
-                Ok(11)
+                let mut writer = Writer::new(out);
+                writer
+                    .be_u16(*uid_counter)
+                    .map_err(|_| PduError::BufferTooSmall)?;
+                writer
+                    .u8(*direction)
+                    .map_err(|_| PduError::BufferTooSmall)?;
+                writer
+                    .bytes(folder_uid)
+                    .map_err(|_| PduError::BufferTooSmall)?;
+                Ok(writer.written())
             }
             Self::GetItemAttributes {
                 scope,
@@ -1575,16 +1600,19 @@ impl<'a> BrowsingCommand<'a> {
                 if attributes.len() > usize::from(u8::MAX) {
                     return Err(PduError::InvalidParameter);
                 }
-                let needed = 12 + attributes.as_bytes().len();
-                if needed > out.len() {
-                    return Err(PduError::BufferTooSmall);
-                }
-                out[0] = *scope;
-                out[1..9].copy_from_slice(uid);
-                out[9..11].copy_from_slice(&uid_counter.to_be_bytes());
-                out[11] = attributes.len() as u8;
-                out[12..needed].copy_from_slice(attributes.as_bytes());
-                Ok(needed)
+                let mut writer = Writer::new(out);
+                writer.u8(*scope).map_err(|_| PduError::BufferTooSmall)?;
+                writer.bytes(uid).map_err(|_| PduError::BufferTooSmall)?;
+                writer
+                    .be_u16(*uid_counter)
+                    .map_err(|_| PduError::BufferTooSmall)?;
+                writer
+                    .u8(attributes.len() as u8)
+                    .map_err(|_| PduError::BufferTooSmall)?;
+                writer
+                    .bytes(attributes.as_bytes())
+                    .map_err(|_| PduError::BufferTooSmall)?;
+                Ok(writer.written())
             }
             Self::GetTotalNumberOfItems { scope } => put(out, &[*scope]),
             Self::Search {
@@ -1594,14 +1622,15 @@ impl<'a> BrowsingCommand<'a> {
                 if text.len() > usize::from(u16::MAX) {
                     return Err(PduError::InvalidParameter);
                 }
-                let needed = 4 + text.len();
-                if needed > out.len() {
-                    return Err(PduError::BufferTooSmall);
-                }
-                out[..2].copy_from_slice(&character_set.to_be_bytes());
-                out[2..4].copy_from_slice(&(text.len() as u16).to_be_bytes());
-                out[4..needed].copy_from_slice(text);
-                Ok(needed)
+                let mut writer = Writer::new(out);
+                writer
+                    .be_u16(*character_set)
+                    .map_err(|_| PduError::BufferTooSmall)?;
+                writer
+                    .be_u16(text.len() as u16)
+                    .map_err(|_| PduError::BufferTooSmall)?;
+                writer.bytes(text).map_err(|_| PduError::BufferTooSmall)?;
+                Ok(writer.written())
             }
             Self::Unknown { params, .. } => put(out, params),
         }
