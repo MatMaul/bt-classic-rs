@@ -19,6 +19,7 @@
 //! caller-supplied fixed-size buffers.
 
 use bt_classic_core::collections::Vec;
+use bt_classic_core::wire::Reader;
 
 /// The L2CAP PSM used by the AVCTP control channel.
 pub const CONTROL_PSM: u16 = 0x0017;
@@ -221,9 +222,8 @@ pub struct Frame<'a> {
 impl<'a> Frame<'a> {
     /// Decodes one AVCTP frame.
     pub fn decode(data: &'a [u8]) -> Result<Self, AvctpError> {
-        let Some(&transport) = data.first() else {
-            return Err(AvctpError::BadLength);
-        };
+        let mut reader = Reader::new(data);
+        let transport = reader.u8().map_err(|_| AvctpError::BadLength)?;
 
         let transaction = transport >> 4;
         let packet_type = PacketType::from_raw((transport >> 2) & 0x03);
@@ -239,28 +239,20 @@ impl<'a> Frame<'a> {
             invalid_profile,
         };
 
-        let payload_start = match packet_type {
+        match packet_type {
             PacketType::Single => {
-                if data.len() < SINGLE_HEADER_LEN {
-                    return Err(AvctpError::BadLength);
-                }
-                header.profile_id = u16::from_be_bytes([data[1], data[2]]);
-                SINGLE_HEADER_LEN
+                header.profile_id = reader.be_u16().map_err(|_| AvctpError::BadLength)?;
             }
             PacketType::Start => {
-                if data.len() < START_HEADER_LEN {
-                    return Err(AvctpError::BadLength);
-                }
-                header.fragments = data[1];
-                header.profile_id = u16::from_be_bytes([data[2], data[3]]);
-                START_HEADER_LEN
+                header.fragments = reader.u8().map_err(|_| AvctpError::BadLength)?;
+                header.profile_id = reader.be_u16().map_err(|_| AvctpError::BadLength)?;
             }
-            PacketType::Continue | PacketType::End => CONTINUATION_HEADER_LEN,
-        };
+            PacketType::Continue | PacketType::End => {}
+        }
 
         Ok(Self {
             header,
-            payload: &data[payload_start..],
+            payload: reader.rest(),
         })
     }
 

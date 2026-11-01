@@ -4,6 +4,8 @@
 //! travel directly after the AVCTP profile identifier, with a 16-bit parameter
 //! length. Both directions are codec-only: no buffer is allocated.
 
+use bt_classic_core::wire::Reader;
+
 /// Get the target's supported capabilities.
 pub const PDU_GET_CAPABILITIES: u8 = 0x10;
 /// List player application setting attributes.
@@ -455,28 +457,30 @@ impl SystemStatus {
 /// A bounded iterator over 32-bit media attribute identifiers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AttributeIds<'a> {
-    data: &'a [u8],
+    reader: Reader<'a>,
 }
 
 impl<'a> AttributeIds<'a> {
     /// Creates an iterator over big-endian 32-bit identifiers.
     pub const fn new(data: &'a [u8]) -> Self {
-        Self { data }
+        Self {
+            reader: Reader::new(data),
+        }
     }
 
     /// Returns the number of identifiers.
     pub const fn len(&self) -> usize {
-        self.data.len() / 4
+        self.reader.remaining() / 4
     }
 
     /// Returns whether the iterator is empty.
     pub const fn is_empty(&self) -> bool {
-        self.data.is_empty()
+        self.reader.is_empty()
     }
 
     /// Returns the raw identifier bytes.
     pub const fn as_bytes(&self) -> &'a [u8] {
-        self.data
+        self.reader.as_slice()
     }
 }
 
@@ -484,13 +488,13 @@ impl Iterator for AttributeIds<'_> {
     type Item = u32;
 
     fn next(&mut self) -> Option<u32> {
-        if self.data.len() < 4 {
-            self.data = &[];
-            return None;
+        match self.reader.be_u32() {
+            Ok(value) => Some(value),
+            Err(_) => {
+                self.reader = Reader::new(&[]);
+                None
+            }
         }
-        let value = u32::from_be_bytes([self.data[0], self.data[1], self.data[2], self.data[3]]);
-        self.data = &self.data[4..];
-        Some(value)
     }
 }
 
@@ -524,21 +528,15 @@ impl<'a> ElementAttributes<'a> {
     /// The list starts with a one-octet attribute count, followed by
     /// `count` entries of `id (4), character set (2), length (2), value`.
     pub fn parse(data: &'a [u8]) -> Result<Self, PduError> {
-        let Some(&count) = data.first() else {
-            return Err(PduError::Malformed);
-        };
-        let mut rest = &data[1..];
+        let mut reader = Reader::new(data);
+        let count = reader.u8().map_err(|_| PduError::Malformed)?;
         for _ in 0..count {
-            if rest.len() < 8 {
-                return Err(PduError::Malformed);
-            }
-            let length = u16::from_be_bytes([rest[6], rest[7]]) as usize;
-            if rest.len() < 8 + length {
-                return Err(PduError::Malformed);
-            }
-            rest = &rest[8 + length..];
+            reader.be_u32().map_err(|_| PduError::Malformed)?;
+            reader.be_u16().map_err(|_| PduError::Malformed)?;
+            let length = reader.be_u16().map_err(|_| PduError::Malformed)? as usize;
+            reader.take(length).map_err(|_| PduError::Malformed)?;
         }
-        if !rest.is_empty() {
+        if !reader.is_empty() {
             return Err(PduError::Malformed);
         }
         Ok(Self {
@@ -561,13 +559,12 @@ impl<'a> Iterator for ElementAttributes<'a> {
         if self.index >= self.count || self.data.len() < 8 {
             return None;
         }
-        let id = u32::from_be_bytes([self.data[0], self.data[1], self.data[2], self.data[3]]);
-        let length = u16::from_be_bytes([self.data[6], self.data[7]]) as usize;
-        if self.data.len() < 8 + length {
-            return None;
-        }
-        let value = &self.data[8..8 + length];
-        self.data = &self.data[8 + length..];
+        let mut reader = Reader::new(self.data);
+        let id = reader.be_u32().ok()?;
+        reader.be_u16().ok()?;
+        let length = reader.be_u16().ok()? as usize;
+        let value = reader.take(length).ok()?;
+        self.data = reader.rest();
         self.index += 1;
         Some(ElementAttribute { id, value })
     }
@@ -736,26 +733,22 @@ impl<'a> Command<'a> {
                 Ok(Self::GetPlayerApplicationSettingAttributeText { attributes })
             }
             PDU_GET_PLAYER_APPLICATION_SETTING_VALUE_TEXT => {
-                if params.len() < 2 {
+                let mut reader = Reader::new(params);
+                let attribute = reader.u8().map_err(|_| PduError::Malformed)?;
+                let count = reader.u8().map_err(|_| PduError::Malformed)? as usize;
+                let values = reader.rest();
+                if values.len() != count {
                     return Err(PduError::Malformed);
                 }
-                let attribute = params[0];
-                let count = params[1] as usize;
-                if params.len() != 2 + count {
-                    return Err(PduError::Malformed);
-                }
-                Ok(Self::GetPlayerApplicationSettingValueText {
-                    attribute,
-                    values: &params[2..],
-                })
+                Ok(Self::GetPlayerApplicationSettingValueText { attribute, values })
             }
             PDU_INFORM_DISPLAYABLE_CHARACTER_SET => {
-                if params.len() != 2 {
+                let mut reader = Reader::new(params);
+                let character_set = reader.be_u16().map_err(|_| PduError::Malformed)?;
+                if !reader.is_empty() {
                     return Err(PduError::Malformed);
                 }
-                Ok(Self::InformDisplayableCharacterSet {
-                    character_set: u16::from_be_bytes([params[0], params[1]]),
-                })
+                Ok(Self::InformDisplayableCharacterSet { character_set })
             }
             PDU_INFORM_BATTERY_STATUS_OF_CT => {
                 let [status] = params else {
@@ -766,18 +759,16 @@ impl<'a> Command<'a> {
                 })
             }
             PDU_GET_ELEMENT_ATTRIBUTES => {
-                if params.len() < 9 {
-                    return Err(PduError::Malformed);
-                }
-                let mut identifier = [0u8; 8];
-                identifier.copy_from_slice(&params[..8]);
-                let count = params[8] as usize;
-                if params.len() != 9 + count * 4 {
+                let mut reader = Reader::new(params);
+                let identifier = reader.be_u64().map_err(|_| PduError::Malformed)?;
+                let count = reader.u8().map_err(|_| PduError::Malformed)? as usize;
+                let remaining = reader.rest();
+                if remaining.len() != count * 4 {
                     return Err(PduError::Malformed);
                 }
                 Ok(Self::GetElementAttributes {
-                    identifier: u64::from_be_bytes(identifier),
-                    attributes: AttributeIds::new(&params[9..]),
+                    identifier,
+                    attributes: AttributeIds::new(remaining),
                 })
             }
             PDU_GET_PLAY_STATUS => {
@@ -790,12 +781,11 @@ impl<'a> Command<'a> {
                 // Event ID (1) + playback interval (4). The interval is only
                 // meaningful for EVENT_PLAYBACK_POS_CHANGED, and some
                 // controllers omit it for the other events.
-                let Some(&event) = params.first() else {
-                    return Err(PduError::Malformed);
-                };
-                let interval = match params {
-                    [_, a, b, c, d, ..] => u32::from_be_bytes([*a, *b, *c, *d]),
-                    [_] => 0,
+                let mut reader = Reader::new(params);
+                let event = reader.u8().map_err(|_| PduError::Malformed)?;
+                let interval = match reader.remaining() {
+                    0 => 0,
+                    len if len >= 4 => reader.be_u32().map_err(|_| PduError::Malformed)?,
                     _ => return Err(PduError::Malformed),
                 };
                 Ok(Self::RegisterNotification {
@@ -825,12 +815,12 @@ impl<'a> Command<'a> {
                 Ok(Self::SetAbsoluteVolume { volume: *volume })
             }
             PDU_SET_ADDRESSED_PLAYER => {
-                if params.len() != 2 {
+                let mut reader = Reader::new(params);
+                let player_id = reader.be_u16().map_err(|_| PduError::Malformed)?;
+                if !reader.is_empty() {
                     return Err(PduError::Malformed);
                 }
-                Ok(Self::SetAddressedPlayer {
-                    player_id: u16::from_be_bytes([params[0], params[1]]),
-                })
+                Ok(Self::SetAddressedPlayer { player_id })
             }
             other => Ok(Self::Unknown { pdu: other, params }),
         }
@@ -1039,12 +1029,12 @@ impl<'a> NotificationValue<'a> {
                 Ok(Self::PlaybackStatus(PlayStatus::from_raw(*status)))
             }
             NotificationEvent::TrackChanged => {
-                if params.len() != 8 {
+                let mut reader = Reader::new(params);
+                let uid = reader.be_u64().map_err(|_| PduError::Malformed)?;
+                if !reader.is_empty() {
                     return Err(PduError::Malformed);
                 }
-                let mut uid = [0u8; 8];
-                uid.copy_from_slice(params);
-                Ok(Self::TrackChanged(u64::from_be_bytes(uid)))
+                Ok(Self::TrackChanged(uid))
             }
             NotificationEvent::TrackReachedEnd => {
                 if !params.is_empty() {
@@ -1059,12 +1049,12 @@ impl<'a> NotificationValue<'a> {
                 Ok(Self::TrackReachedStart)
             }
             NotificationEvent::PlaybackPositionChanged => {
-                if params.len() != 4 {
+                let mut reader = Reader::new(params);
+                let position = reader.be_u32().map_err(|_| PduError::Malformed)?;
+                if !reader.is_empty() {
                     return Err(PduError::Malformed);
                 }
-                Ok(Self::PlaybackPosition(u32::from_be_bytes([
-                    params[0], params[1], params[2], params[3],
-                ])))
+                Ok(Self::PlaybackPosition(position))
             }
             NotificationEvent::BatteryStatusChanged => {
                 let [status] = params else {
@@ -1098,21 +1088,24 @@ impl<'a> NotificationValue<'a> {
                 Ok(Self::AvailablePlayersChanged)
             }
             NotificationEvent::AddressedPlayerChanged => {
-                if params.len() != 4 {
+                let mut reader = Reader::new(params);
+                let player_id = reader.be_u16().map_err(|_| PduError::Malformed)?;
+                let uid_counter = reader.be_u16().map_err(|_| PduError::Malformed)?;
+                if !reader.is_empty() {
                     return Err(PduError::Malformed);
                 }
                 Ok(Self::AddressedPlayerChanged {
-                    player_id: u16::from_be_bytes([params[0], params[1]]),
-                    uid_counter: u16::from_be_bytes([params[2], params[3]]),
+                    player_id,
+                    uid_counter,
                 })
             }
             NotificationEvent::UidsChanged => {
-                if params.len() != 2 {
+                let mut reader = Reader::new(params);
+                let uid_counter = reader.be_u16().map_err(|_| PduError::Malformed)?;
+                if !reader.is_empty() {
                     return Err(PduError::Malformed);
                 }
-                Ok(Self::UidsChanged(u16::from_be_bytes([
-                    params[0], params[1],
-                ])))
+                Ok(Self::UidsChanged(uid_counter))
             }
             NotificationEvent::VolumeChanged => {
                 let [volume] = params else {
@@ -1168,12 +1161,11 @@ impl<'a> NotificationValue<'a> {
 /// actually present instead of rejecting the response, matching the tolerant
 /// parsing used by the reference stacks.
 pub fn parse_capabilities(params: &[u8]) -> Result<(CapabilityId, &[u8]), PduError> {
-    let Some(&raw) = params.first() else {
-        return Err(PduError::Malformed);
-    };
+    let mut reader = Reader::new(params);
+    let raw = reader.u8().map_err(|_| PduError::Malformed)?;
     let capability = CapabilityId::from_raw(raw);
-    let count = params.get(1).copied().unwrap_or(0) as usize;
-    let rest = params.get(2..).unwrap_or(&[]);
+    let count = reader.u8().unwrap_or(0) as usize;
+    let rest = reader.rest();
     let entry_len = if capability == CapabilityId::CompanyId {
         3
     } else {
@@ -1207,13 +1199,17 @@ pub fn encode_capabilities_response(
 
 /// Parses a `GetPlayStatus` response.
 pub fn parse_play_status(params: &[u8]) -> Result<PlayStatusInfo, PduError> {
-    if params.len() != 9 {
+    let mut reader = Reader::new(params);
+    let duration_ms = reader.be_u32().map_err(|_| PduError::Malformed)?;
+    let position_ms = reader.be_u32().map_err(|_| PduError::Malformed)?;
+    let status = PlayStatus::from_raw(reader.u8().map_err(|_| PduError::Malformed)?);
+    if !reader.is_empty() {
         return Err(PduError::Malformed);
     }
     Ok(PlayStatusInfo {
-        duration_ms: u32::from_be_bytes([params[0], params[1], params[2], params[3]]),
-        position_ms: u32::from_be_bytes([params[4], params[5], params[6], params[7]]),
-        status: PlayStatus::from_raw(params[8]),
+        duration_ms,
+        position_ms,
+        status,
     })
 }
 
@@ -1252,8 +1248,9 @@ pub fn parse_notification(
     // A RegisterNotification response repeats the event identifier before the
     // value. Accept both the full response parameters and a bare value so the
     // decoder is usable from both sides of the profile.
-    let value = match params.split_first() {
-        Some((&raw, rest)) if raw == event.as_raw() => rest,
+    let mut reader = Reader::new(params);
+    let value = match reader.u8() {
+        Ok(raw) if raw == event.as_raw() => reader.rest(),
         _ => params,
     };
     NotificationValue::parse(event, value)
@@ -1307,18 +1304,14 @@ pub struct BrowsingFrame<'a> {
 
 /// Parses the envelope of a browsing PDU.
 pub fn parse_browsing_frame(data: &[u8]) -> Result<BrowsingFrame<'_>, PduError> {
-    if data.len() < 3 {
+    let mut reader = Reader::new(data);
+    let pdu = reader.u8().map_err(|_| PduError::Malformed)?;
+    let length = reader.be_u16().map_err(|_| PduError::Malformed)? as usize;
+    let params = reader.rest();
+    if params.len() != length {
         return Err(PduError::Malformed);
     }
-    let pdu = data[0];
-    let length = u16::from_be_bytes([data[1], data[2]]) as usize;
-    if data.len() != 3 + length {
-        return Err(PduError::Malformed);
-    }
-    Ok(BrowsingFrame {
-        pdu,
-        params: &data[3..],
-    })
+    Ok(BrowsingFrame { pdu, params })
 }
 
 /// Encodes the envelope of a browsing PDU.
@@ -1350,13 +1343,12 @@ pub struct BrowsingResponse<'a> {
 /// Parses a browsing response envelope.
 pub fn parse_browsing_response(data: &[u8]) -> Result<BrowsingResponse<'_>, PduError> {
     let frame = parse_browsing_frame(data)?;
-    let Some(&status) = frame.params.first() else {
-        return Err(PduError::Malformed);
-    };
+    let mut reader = Reader::new(frame.params);
+    let status = reader.u8().map_err(|_| PduError::Malformed)?;
     Ok(BrowsingResponse {
         pdu: frame.pdu,
         status: AvrcpStatus::from_raw(status),
-        body: &frame.params[1..],
+        body: reader.rest(),
     })
 }
 
@@ -1446,55 +1438,59 @@ impl<'a> BrowsingCommand<'a> {
     pub fn parse(pdu: u8, params: &'a [u8]) -> Result<Self, PduError> {
         match pdu {
             PDU_SET_BROWSED_PLAYER => {
-                if params.len() != 2 {
+                let mut reader = Reader::new(params);
+                let player_id = reader.be_u16().map_err(|_| PduError::Malformed)?;
+                if !reader.is_empty() {
                     return Err(PduError::Malformed);
                 }
-                Ok(Self::SetBrowsedPlayer {
-                    player_id: u16::from_be_bytes([params[0], params[1]]),
-                })
+                Ok(Self::SetBrowsedPlayer { player_id })
             }
             PDU_GET_FOLDER_ITEMS => {
-                if params.len() < 10 {
-                    return Err(PduError::Malformed);
-                }
-                let count = params[9] as usize;
-                if params.len() != 10 + count * 4 {
+                let mut reader = Reader::new(params);
+                let scope = reader.u8().map_err(|_| PduError::Malformed)?;
+                let start = reader.be_u32().map_err(|_| PduError::Malformed)?;
+                let end = reader.be_u32().map_err(|_| PduError::Malformed)?;
+                let count = reader.u8().map_err(|_| PduError::Malformed)? as usize;
+                let attributes = reader.rest();
+                if attributes.len() != count * 4 {
                     return Err(PduError::Malformed);
                 }
                 Ok(Self::GetFolderItems {
-                    scope: params[0],
-                    start: u32::from_be_bytes([params[1], params[2], params[3], params[4]]),
-                    end: u32::from_be_bytes([params[5], params[6], params[7], params[8]]),
-                    attributes: AttributeIds::new(&params[10..]),
+                    scope,
+                    start,
+                    end,
+                    attributes: AttributeIds::new(attributes),
                 })
             }
             PDU_CHANGE_PATH => {
-                if params.len() != 11 {
+                let mut reader = Reader::new(params);
+                let uid_counter = reader.be_u16().map_err(|_| PduError::Malformed)?;
+                let direction = reader.u8().map_err(|_| PduError::Malformed)?;
+                let folder_uid = reader.array::<8>().map_err(|_| PduError::Malformed)?;
+                if !reader.is_empty() {
                     return Err(PduError::Malformed);
                 }
-                let mut folder_uid = [0u8; 8];
-                folder_uid.copy_from_slice(&params[3..11]);
                 Ok(Self::ChangePath {
-                    uid_counter: u16::from_be_bytes([params[0], params[1]]),
-                    direction: params[2],
+                    uid_counter,
+                    direction,
                     folder_uid,
                 })
             }
             PDU_GET_ITEM_ATTRIBUTES => {
-                if params.len() < 12 {
+                let mut reader = Reader::new(params);
+                let scope = reader.u8().map_err(|_| PduError::Malformed)?;
+                let uid = reader.array::<8>().map_err(|_| PduError::Malformed)?;
+                let uid_counter = reader.be_u16().map_err(|_| PduError::Malformed)?;
+                let count = reader.u8().map_err(|_| PduError::Malformed)? as usize;
+                let attributes = reader.rest();
+                if attributes.len() != count * 4 {
                     return Err(PduError::Malformed);
                 }
-                let count = params[11] as usize;
-                if params.len() != 12 + count * 4 {
-                    return Err(PduError::Malformed);
-                }
-                let mut uid = [0u8; 8];
-                uid.copy_from_slice(&params[1..9]);
                 Ok(Self::GetItemAttributes {
-                    scope: params[0],
+                    scope,
                     uid,
-                    uid_counter: u16::from_be_bytes([params[9], params[10]]),
-                    attributes: AttributeIds::new(&params[12..]),
+                    uid_counter,
+                    attributes: AttributeIds::new(attributes),
                 })
             }
             PDU_GET_TOTAL_NUMBER_OF_ITEMS => {
@@ -1504,16 +1500,16 @@ impl<'a> BrowsingCommand<'a> {
                 Ok(Self::GetTotalNumberOfItems { scope: *scope })
             }
             PDU_SEARCH => {
-                if params.len() < 4 {
-                    return Err(PduError::Malformed);
-                }
-                let length = u16::from_be_bytes([params[2], params[3]]) as usize;
-                if params.len() != 4 + length {
+                let mut reader = Reader::new(params);
+                let character_set = reader.be_u16().map_err(|_| PduError::Malformed)?;
+                let length = reader.be_u16().map_err(|_| PduError::Malformed)? as usize;
+                let text = reader.rest();
+                if text.len() != length {
                     return Err(PduError::Malformed);
                 }
                 Ok(Self::Search {
-                    character_set: u16::from_be_bytes([params[0], params[1]]),
-                    text: &params[4..],
+                    character_set,
+                    text,
                 })
             }
             other => Ok(Self::Unknown { pdu: other, params }),

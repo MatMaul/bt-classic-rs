@@ -10,6 +10,7 @@
 //! enforcing the signaled length exactly.
 
 use crate::collections::Vec;
+use crate::wire::Reader;
 
 use super::{
     ERTM_DEFAULT_MONITOR_TIMEOUT, ERTM_DEFAULT_RETRANSMISSION_TIMEOUT, ErtmParams, MIN_MTU,
@@ -247,23 +248,20 @@ pub(crate) fn parse_config_options(data: &[u8]) -> Result<ConfigOptions, Error> 
         fcs_bytes: None,
     };
 
-    let mut offset = 0;
-    while offset < data.len() {
-        if data.len() - offset < 2 {
-            return Err(Error::Malformed);
-        }
-        let kind = data[offset];
-        let length = usize::from(data[offset + 1]);
-        let end = offset.checked_add(2 + length).ok_or(Error::Malformed)?;
-        let value = data.get(offset + 2..end).ok_or(Error::Malformed)?;
-        let raw = &data[offset..end];
+    let mut reader = Reader::new(data);
+    while !reader.is_empty() {
+        let header = reader.peek(2)?;
+        let kind = header[0];
+        let length = usize::from(header[1]);
+        let raw = reader.take(2 + length)?;
+        let value = &raw[2..];
 
         match kind {
             option::MTU => {
                 if length != 2 {
                     return Err(Error::Malformed);
                 }
-                let mtu = u16::from_le_bytes([value[0], value[1]]);
+                let mtu = Reader::new(value).le_u16()?;
                 if mtu < MIN_MTU {
                     mark_failure(&mut options, config_result::UNACCEPTABLE_PARAMETERS, raw);
                 } else {
@@ -274,7 +272,7 @@ pub(crate) fn parse_config_options(data: &[u8]) -> Result<ConfigOptions, Error> 
                 if length != 2 {
                     return Err(Error::Malformed);
                 }
-                options.flush_timeout = Some(u16::from_le_bytes([value[0], value[1]]));
+                options.flush_timeout = Some(Reader::new(value).le_u16()?);
             }
             option::QOS => {
                 if length != 22 {
@@ -293,20 +291,21 @@ pub(crate) fn parse_config_options(data: &[u8]) -> Result<ConfigOptions, Error> 
                 if length != RFC_OPTION_LEN {
                     return Err(Error::Malformed);
                 }
-                let bytes: [u8; 11] = raw.try_into().expect("validated option length");
+                let bytes: [u8; 11] = Reader::new(raw).array()?;
                 options.rfc_bytes = Some(bytes);
 
-                match super::L2capMode::from_raw(value[0]) {
+                let mut value = Reader::new(value);
+                match super::L2capMode::from_raw(value.u8()?) {
                     Some(super::L2capMode::Basic) => {
                         options.mode = Some(super::L2capMode::Basic);
                     }
                     Some(super::L2capMode::EnhancedRetransmission) => {
                         let mut params = ErtmParams {
-                            tx_window: value[1],
-                            max_transmit: value[2],
-                            retransmission_timeout: u16::from_le_bytes([value[3], value[4]]),
-                            monitor_timeout: u16::from_le_bytes([value[5], value[6]]),
-                            mps: u16::from_le_bytes([value[7], value[8]]),
+                            tx_window: value.u8()?,
+                            max_transmit: value.u8()?,
+                            retransmission_timeout: value.le_u16()?,
+                            monitor_timeout: value.le_u16()?,
+                            mps: value.le_u16()?,
                             // Enhanced Retransmission mode uses a 16-bit FCS by
                             // default. BTstack and Zephyr both omit the FCS
                             // option when they use that default, so absence
@@ -339,9 +338,9 @@ pub(crate) fn parse_config_options(data: &[u8]) -> Result<ConfigOptions, Error> 
                 if length != FCS_OPTION_LEN {
                     return Err(Error::Malformed);
                 }
-                let bytes: [u8; 3] = raw.try_into().expect("validated option length");
+                let bytes: [u8; 3] = Reader::new(raw).array()?;
                 options.fcs_bytes = Some(bytes);
-                match value[0] {
+                match Reader::new(value).u8()? {
                     0 => options.fcs = Some(false),
                     1 => options.fcs = Some(true),
                     _ => {
@@ -351,8 +350,6 @@ pub(crate) fn parse_config_options(data: &[u8]) -> Result<ConfigOptions, Error> 
             }
             _ => mark_failure(&mut options, config_result::UNKNOWN_OPTIONS, raw),
         }
-
-        offset = end;
     }
 
     if options.result == config_result::SUCCESS {
@@ -382,12 +379,6 @@ fn mark_failure(options: &mut ConfigOptions, result: u16, raw: &[u8]) {
         options.result = result;
     }
     let _ = options.echo.extend_from_slice(raw);
-}
-
-/// Reads a little-endian `u16` at `offset`.
-pub(crate) fn read_u16(data: &[u8], offset: usize) -> Result<u16, Error> {
-    let bytes = data.get(offset..offset + 2).ok_or(Error::Malformed)?;
-    Ok(u16::from_le_bytes([bytes[0], bytes[1]]))
 }
 
 #[cfg(test)]

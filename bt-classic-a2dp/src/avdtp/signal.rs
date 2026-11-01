@@ -19,6 +19,8 @@
 //! codec never interprets the data bytes, so media-codec knowledge stays in the
 //! profile layer.
 
+use bt_classic_core::wire::Reader;
+
 /// The L2CAP PSM reserved for AVDTP signaling and media transport.
 pub const AVDTP_PSM: u16 = 0x0019;
 
@@ -314,7 +316,8 @@ pub struct SignalPacket<'a> {
 
 /// Decodes one signaling packet.
 pub fn decode(packet: &[u8]) -> Result<SignalPacket<'_>, ProtocolError> {
-    let first = *packet.first().ok_or(ProtocolError::BadHeaderFormat)?;
+    let mut reader = Reader::new(packet);
+    let first = reader.u8().map_err(|_| ProtocolError::BadHeaderFormat)?;
     let header = Header::decode(first);
 
     match header.packet_type {
@@ -325,11 +328,11 @@ pub fn decode(packet: &[u8]) -> Result<SignalPacket<'_>, ProtocolError> {
                     packet_type: header.packet_type,
                     message_type: header.message_type,
                     signal: None,
-                    data: &packet[1..],
+                    data: reader.rest(),
                     num_packets: None,
                 });
             }
-            let signal_octet = *packet.get(1).ok_or(ProtocolError::BadLength)?;
+            let signal_octet = reader.u8().map_err(|_| ProtocolError::BadLength)?;
             if signal_octet & 0xc0 != 0 {
                 return Err(ProtocolError::BadHeaderFormat);
             }
@@ -338,7 +341,7 @@ pub fn decode(packet: &[u8]) -> Result<SignalPacket<'_>, ProtocolError> {
                 packet_type: header.packet_type,
                 message_type: header.message_type,
                 signal: Some(SignalId::from_raw(signal_octet)),
-                data: &packet[2..],
+                data: reader.rest(),
                 num_packets: None,
             })
         }
@@ -346,11 +349,11 @@ pub fn decode(packet: &[u8]) -> Result<SignalPacket<'_>, ProtocolError> {
             if header.message_type == MessageType::GeneralReject {
                 return Err(ProtocolError::BadHeaderFormat);
             }
-            let num = *packet.get(1).ok_or(ProtocolError::BadLength)?;
+            let num = reader.u8().map_err(|_| ProtocolError::BadLength)?;
             if num == 0 {
                 return Err(ProtocolError::BadLength);
             }
-            let signal_octet = *packet.get(2).ok_or(ProtocolError::BadLength)?;
+            let signal_octet = reader.u8().map_err(|_| ProtocolError::BadLength)?;
             if signal_octet & 0xc0 != 0 {
                 return Err(ProtocolError::BadHeaderFormat);
             }
@@ -359,7 +362,7 @@ pub fn decode(packet: &[u8]) -> Result<SignalPacket<'_>, ProtocolError> {
                 packet_type: header.packet_type,
                 message_type: header.message_type,
                 signal: Some(SignalId::from_raw(signal_octet)),
-                data: &packet[3..],
+                data: reader.rest(),
                 num_packets: Some(num),
             })
         }
@@ -368,7 +371,7 @@ pub fn decode(packet: &[u8]) -> Result<SignalPacket<'_>, ProtocolError> {
             packet_type: header.packet_type,
             message_type: header.message_type,
             signal: None,
-            data: &packet[1..],
+            data: reader.rest(),
             num_packets: None,
         }),
     }
@@ -557,21 +560,24 @@ impl SepInfo {
 
     /// Decodes a SEP Information entry.
     pub fn decode(bytes: &[u8]) -> Result<Self, ProtocolError> {
-        if bytes.len() != SEP_INFO_LEN {
+        let mut reader = Reader::new(bytes);
+        let first = reader.u8().map_err(|_| ProtocolError::BadLength)?;
+        let second = reader.u8().map_err(|_| ProtocolError::BadLength)?;
+        if !reader.is_empty() {
             return Err(ProtocolError::BadLength);
         }
-        if bytes[0] & 0x01 != 0 || bytes[1] & 0x07 != 0 {
+        if first & 0x01 != 0 || second & 0x07 != 0 {
             return Err(ProtocolError::BadHeaderFormat);
         }
-        let seid = bytes[0] >> 2;
+        let seid = first >> 2;
         if seid == 0 || seid > 62 {
             return Err(ProtocolError::BadAcpSeid);
         }
         Ok(Self {
             seid,
-            in_use: bytes[0] & 0x02 != 0,
-            media_type: MediaType::from_raw(bytes[1] >> 4),
-            tsep: if bytes[1] & 0x08 != 0 {
+            in_use: first & 0x02 != 0,
+            media_type: MediaType::from_raw(second >> 4),
+            tsep: if second & 0x08 != 0 {
                 SepType::Sink
             } else {
                 SepType::Source
@@ -612,35 +618,37 @@ pub struct Capability<'a> {
 /// Iterator over a service capability list.
 #[derive(Clone, Copy, Debug)]
 pub struct CapabilityIter<'a> {
-    remaining: &'a [u8],
+    reader: Reader<'a>,
     failed: bool,
+}
+
+impl<'a> CapabilityIter<'a> {
+    /// Marks the iterator failed and returns `error`.
+    fn fail(&mut self, error: ProtocolError) -> Result<Capability<'a>, ProtocolError> {
+        self.failed = true;
+        self.reader = Reader::new(&[]);
+        Err(error)
+    }
 }
 
 impl<'a> Iterator for CapabilityIter<'a> {
     type Item = Result<Capability<'a>, ProtocolError>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if self.failed || self.remaining.is_empty() {
+        if self.failed || self.reader.is_empty() {
             return None;
         }
-        if self.remaining.len() < 2 {
-            self.failed = true;
-            self.remaining = &[];
-            return Some(Err(ProtocolError::BadLength));
-        }
-        let category = self.remaining[0];
-        let length = usize::from(self.remaining[1]);
-        if self.remaining.len() < 2 + length {
-            self.failed = true;
-            self.remaining = &[];
-            return Some(Err(ProtocolError::BadLength));
-        }
-        let data = &self.remaining[2..2 + length];
-        self.remaining = &self.remaining[2 + length..];
+        let Ok(category) = self.reader.u8() else {
+            return Some(self.fail(ProtocolError::BadLength));
+        };
+        let Ok(length) = self.reader.u8() else {
+            return Some(self.fail(ProtocolError::BadLength));
+        };
+        let Ok(data) = self.reader.take(usize::from(length)) else {
+            return Some(self.fail(ProtocolError::BadLength));
+        };
         if category == 0 {
-            self.failed = true;
-            self.remaining = &[];
-            return Some(Err(ProtocolError::BadServiceCategory));
+            return Some(self.fail(ProtocolError::BadServiceCategory));
         }
         Some(Ok(Capability { category, data }))
     }
@@ -649,7 +657,7 @@ impl<'a> Iterator for CapabilityIter<'a> {
 /// Iterates over a service capability list.
 pub const fn capabilities(data: &[u8]) -> CapabilityIter<'_> {
     CapabilityIter {
-        remaining: data,
+        reader: Reader::new(data),
         failed: false,
     }
 }
@@ -823,10 +831,12 @@ pub fn decode_body(
 ) -> Result<Body<'_>, ProtocolError> {
     match message_type {
         MessageType::GeneralReject => {
-            if data.len() != 1 {
+            let mut reader = Reader::new(data);
+            let error = reader.u8().map_err(|_| ProtocolError::BadLength)?;
+            if !reader.is_empty() {
                 return Err(ProtocolError::BadLength);
             }
-            Ok(Body::Error(data[0]))
+            Ok(Body::Error(error))
         }
         MessageType::Reject => match signal {
             SignalId::SetConfiguration | SignalId::Reconfigure => {
@@ -845,10 +855,12 @@ pub fn decode_body(
                 }
             }
             _ => {
-                if data.len() != 1 {
+                let mut reader = Reader::new(data);
+                let error = reader.u8().map_err(|_| ProtocolError::BadLength)?;
+                if !reader.is_empty() {
                     return Err(ProtocolError::BadLength);
                 }
-                Ok(Body::Error(data[0]))
+                Ok(Body::Error(error))
             }
         },
         MessageType::Command => match signal {
@@ -866,47 +878,50 @@ pub fn decode_body(
             | SignalId::Close
             | SignalId::Suspend
             | SignalId::Abort => {
-                if data.len() != 1 {
+                let mut reader = Reader::new(data);
+                let seid = reader.u8().map_err(|_| ProtocolError::BadLength)?;
+                if !reader.is_empty() {
                     return Err(ProtocolError::BadLength);
                 }
-                Ok(Body::Seid(decode_seid(data[0])?))
+                Ok(Body::Seid(decode_seid(seid)?))
             }
             SignalId::SetConfiguration => {
-                if data.len() < 2 {
-                    return Err(ProtocolError::BadLength);
-                }
+                let mut reader = Reader::new(data);
+                let acp_seid = reader.u8().map_err(|_| ProtocolError::BadLength)?;
+                let int_seid = reader.u8().map_err(|_| ProtocolError::BadLength)?;
                 Ok(Body::Configuration {
-                    acp_seid: decode_seid(data[0])?,
-                    int_seid: Some(decode_seid(data[1])?),
-                    capabilities: &data[2..],
+                    acp_seid: decode_seid(acp_seid)?,
+                    int_seid: Some(decode_seid(int_seid)?),
+                    capabilities: reader.rest(),
                 })
             }
             SignalId::Reconfigure => {
-                if data.is_empty() {
-                    return Err(ProtocolError::BadLength);
-                }
+                let mut reader = Reader::new(data);
+                let acp_seid = reader.u8().map_err(|_| ProtocolError::BadLength)?;
                 Ok(Body::Configuration {
-                    acp_seid: decode_seid(data[0])?,
+                    acp_seid: decode_seid(acp_seid)?,
                     int_seid: None,
-                    capabilities: &data[1..],
+                    capabilities: reader.rest(),
                 })
             }
             SignalId::SecurityControl => {
-                if data.is_empty() {
-                    return Err(ProtocolError::BadLength);
-                }
+                let mut reader = Reader::new(data);
+                let acp_seid = reader.u8().map_err(|_| ProtocolError::BadLength)?;
                 Ok(Body::Security {
-                    acp_seid: decode_seid(data[0])?,
-                    data: &data[1..],
+                    acp_seid: decode_seid(acp_seid)?,
+                    data: reader.rest(),
                 })
             }
             SignalId::DelayReporting => {
-                if data.len() != 3 {
+                let mut reader = Reader::new(data);
+                let acp_seid = reader.u8().map_err(|_| ProtocolError::BadLength)?;
+                let delay = reader.be_u16().map_err(|_| ProtocolError::BadLength)?;
+                if !reader.is_empty() {
                     return Err(ProtocolError::BadLength);
                 }
                 Ok(Body::Delay {
-                    acp_seid: decode_seid(data[0])?,
-                    delay: u16::from_be_bytes([data[1], data[2]]),
+                    acp_seid: decode_seid(acp_seid)?,
+                    delay,
                 })
             }
             SignalId::Unknown(_) => Err(ProtocolError::NotSupportedCommand),

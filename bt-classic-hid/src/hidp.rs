@@ -15,6 +15,8 @@
 //! reports as [`Message::Unsupported`]; applications that need it should bound
 //! their reports to the negotiated MTU.
 
+use bt_classic_core::wire::Reader;
+
 use crate::error::Error;
 
 /// L2CAP PSM of the HID control channel.
@@ -463,9 +465,8 @@ pub const fn header(transaction: TransactionType, parameter: u8) -> u8 {
 /// report ID octet follows the header in SET_REPORT, DATA, and GET_REPORT
 /// messages.
 pub fn parse(packet: &[u8], report_ids: bool) -> Result<Message<'_>, Error> {
-    let Some(&first) = packet.first() else {
-        return Err(Error::Malformed);
-    };
+    let mut reader = Reader::new(packet);
+    let first = reader.u8().map_err(|_| Error::Malformed)?;
     let transaction = TransactionType::from_raw(first);
     let parameter = first & 0x0f;
 
@@ -483,22 +484,19 @@ pub fn parse(packet: &[u8], report_ids: bool) -> Result<Message<'_>, Error> {
             if !report_type.is_report() {
                 return Err(Error::InvalidParameter);
             }
-            let mut pos = 1;
             let report_id = if report_ids {
-                let id = *packet.get(pos).ok_or(Error::Malformed)?;
-                pos += 1;
-                Some(id)
+                Some(reader.u8().map_err(|_| Error::Malformed)?)
             } else {
                 None
             };
             let host_buffer = if parameter & GET_REPORT_BUFFER_SIZE != 0 {
-                let bytes = packet.get(pos..pos + 2).ok_or(Error::Malformed)?;
-                pos += 2;
-                Some(u16::from_le_bytes([bytes[0], bytes[1]]))
+                Some(reader.le_u16().map_err(|_| Error::Malformed)?)
             } else {
                 None
             };
-            require_len(packet, pos)?;
+            if !reader.is_empty() {
+                return Err(Error::Malformed);
+            }
             Ok(Message::GetReport {
                 report_type,
                 report_id,
@@ -544,12 +542,13 @@ pub fn parse(packet: &[u8], report_ids: bool) -> Result<Message<'_>, Error> {
         }
         TransactionType::SetIdle => {
             require_len(packet, 2)?;
-            Ok(Message::SetIdle { idle: packet[1] })
+            let idle = reader.u8().map_err(|_| Error::Malformed)?;
+            Ok(Message::SetIdle { idle })
         }
         TransactionType::Data => {
             let report_type = ReportType::from_raw(parameter);
             let (report_id, data) = if report_type == ReportType::Other {
-                (None, packet.get(1..).unwrap_or(&[]))
+                (None, reader.rest())
             } else {
                 split_report(packet, report_ids)?
             };
@@ -575,13 +574,16 @@ fn require_len(packet: &[u8], expected: usize) -> Result<(), Error> {
 }
 
 fn split_report(packet: &[u8], report_ids: bool) -> Result<(Option<u8>, &[u8]), Error> {
-    let start = 1;
-    if report_ids {
-        let id = *packet.get(start).ok_or(Error::Malformed)?;
-        Ok((Some(id), packet.get(start + 1..).ok_or(Error::Malformed)?))
+    let mut reader = Reader::new(packet);
+    // The header octet precedes the report; `parse` has already read it from
+    // its own cursor, so skip it here.
+    let _ = reader.take(1);
+    let report_id = if report_ids {
+        Some(reader.u8().map_err(|_| Error::Malformed)?)
     } else {
-        Ok((None, packet.get(start..).unwrap_or(&[])))
-    }
+        None
+    };
+    Ok((report_id, reader.rest()))
 }
 
 #[cfg(test)]

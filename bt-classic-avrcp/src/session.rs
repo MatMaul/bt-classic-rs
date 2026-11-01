@@ -1,5 +1,6 @@
 //! The role-neutral AVCTP/AVRCP state machine shared by both facades.
 
+use bt_classic_core::wire::Reader;
 use bt_classic_core::{debug, info, warn};
 
 use bt_classic_core::collections::Deque;
@@ -2432,18 +2433,23 @@ impl Engine {
                     return Ok(());
                 }
                 self.cancel_transaction(transaction);
-                if operands.len() < 5 {
+                let parsed = (|| -> Option<(u8, u32, [u8; 8])> {
+                    let mut reader = Reader::new(operands);
+                    reader.u8().ok()?;
+                    let address = reader.u8().ok()?;
+                    let company =
+                        (u32::from(reader.u8().ok()?) << 16) | u32::from(reader.be_u16().ok()?);
+                    let unit_id = reader.array::<8>().unwrap_or([0u8; 8]);
+                    Some((address, company, unit_id))
+                })();
+                let Some((address, company_id, unit_id)) = parsed else {
                     return self.malformed_response(transaction, PduError::Malformed);
-                }
-                let mut unit_id = [0u8; 8];
-                if operands.len() >= 13 {
-                    unit_id.copy_from_slice(&operands[5..13]);
-                }
+                };
                 if let Some(handle) = self.handle {
                     self.emit(QueuedEvent::UnitInfo {
                         handle,
-                        unit_type: operands[1] >> 3,
-                        company_id: u32::from_be_bytes([0, operands[2], operands[3], operands[4]]),
+                        unit_type: address >> 3,
+                        company_id,
                         unit_id,
                     });
                 }
@@ -2779,31 +2785,12 @@ impl Engine {
             | PDU_GET_TOTAL_NUMBER_OF_ITEMS
             | PDU_SEARCH => {
                 if response.body.len() >= 2 {
-                    let uid_counter = u16::from_be_bytes([response.body[0], response.body[1]]);
+                    let mut reader = Reader::new(response.body);
+                    let uid_counter = reader.be_u16().unwrap_or(0);
                     let count = match response.pdu {
-                        PDU_SET_BROWSED_PLAYER if response.body.len() >= 6 => u32::from_be_bytes([
-                            response.body[2],
-                            response.body[3],
-                            response.body[4],
-                            response.body[5],
-                        ]),
-                        PDU_GET_FOLDER_ITEMS if response.body.len() >= 4 => {
-                            u32::from(u16::from_be_bytes([response.body[2], response.body[3]]))
-                        }
-                        PDU_GET_TOTAL_NUMBER_OF_ITEMS if response.body.len() >= 6 => {
-                            u32::from_be_bytes([
-                                response.body[2],
-                                response.body[3],
-                                response.body[4],
-                                response.body[5],
-                            ])
-                        }
-                        PDU_SEARCH if response.body.len() >= 6 => u32::from_be_bytes([
-                            response.body[2],
-                            response.body[3],
-                            response.body[4],
-                            response.body[5],
-                        ]),
+                        PDU_SET_BROWSED_PLAYER => reader.be_u32().unwrap_or(0),
+                        PDU_GET_FOLDER_ITEMS => u32::from(reader.be_u16().unwrap_or(0)),
+                        PDU_GET_TOTAL_NUMBER_OF_ITEMS | PDU_SEARCH => reader.be_u32().unwrap_or(0),
                         _ => 0,
                     };
                     (uid_counter, count)
@@ -2812,20 +2799,13 @@ impl Engine {
                 }
             }
             PDU_CHANGE_PATH => {
-                let count = if response.body.len() >= 4 {
-                    u32::from_be_bytes([
-                        response.body[0],
-                        response.body[1],
-                        response.body[2],
-                        response.body[3],
-                    ])
-                } else {
-                    0
-                };
+                let mut reader = Reader::new(response.body);
+                let count = reader.be_u32().unwrap_or(0);
                 (0, count)
             }
             PDU_GET_ITEM_ATTRIBUTES => {
-                let count = response.body.first().copied().unwrap_or(0) as u32;
+                let mut reader = Reader::new(response.body);
+                let count = u32::from(reader.u8().unwrap_or(0));
                 (0, count)
             }
             _ => (0, 0),

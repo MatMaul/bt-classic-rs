@@ -50,6 +50,8 @@
 //!   pairing prompts and drives authentication and encryption.
 //! - [`sdp`] — SDP data elements, PDUs, the static server, the client, profile
 //!   UUID constants, and static record composition with `sdp_records!`.
+//! - [`wire`] — the bounded, fallible byte cursor shared by the protocol
+//!   decoders.
 //! - `log` — the opt-in logging module, compiled with the `log` or `defmt`
 //!   feature (see the module documentation for the backend features).
 //!
@@ -85,6 +87,7 @@ pub mod sdp;
 pub mod security;
 pub mod stack;
 pub mod time;
+pub mod wire;
 // The level macros are always available so call sites stay unconditional. Only
 // the implementations are feature-gated: with `log` or `defmt` they render
 // records, otherwise they expand to nothing.

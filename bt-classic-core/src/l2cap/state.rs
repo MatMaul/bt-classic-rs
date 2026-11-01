@@ -23,6 +23,7 @@ use crate::error::Error;
 use crate::gap::{SecurityRequirements, SecurityState};
 use crate::hci::{PbFlag, Status};
 use crate::time::{Duration, Instant};
+use crate::wire::Reader;
 
 /// Maximum number of registered PSMs.
 pub(crate) const MAX_PSMS: usize = 8;
@@ -2179,8 +2180,9 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 signal::reject_reason::NOT_UNDERSTOOD,
             );
         }
-        let psm = signal::read_u16(command.data, 0)?;
-        let source_cid = signal::read_u16(command.data, 2)?;
+        let mut data = Reader::new(command.data);
+        let psm = data.le_u16()?;
+        let source_cid = data.le_u16()?;
         let (handle, security) = {
             let connection = self.connections[conn_index]
                 .as_ref()
@@ -2356,9 +2358,10 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             );
         }
 
-        let destination_cid = signal::read_u16(command.data, 0)?;
-        let source_cid = signal::read_u16(command.data, 2)?;
-        let result = signal::read_u16(command.data, 4)?;
+        let mut data = Reader::new(command.data);
+        let destination_cid = data.le_u16()?;
+        let source_cid = data.le_u16()?;
+        let result = data.le_u16()?;
 
         let Some(pending) = self.connections[conn_index]
             .as_ref()
@@ -2443,8 +2446,9 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 signal::reject_reason::NOT_UNDERSTOOD,
             );
         }
-        let destination_cid = signal::read_u16(command.data, 0)?;
-        let _flags = signal::read_u16(command.data, 2)?;
+        let mut data = Reader::new(command.data);
+        let destination_cid = data.le_u16()?;
+        let _flags = data.le_u16()?;
         let handle = self.connections[conn_index]
             .as_ref()
             .ok_or(Error::NotFound)?
@@ -2702,9 +2706,10 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             );
         }
 
-        let source_cid = signal::read_u16(command.data, 0)?;
-        let _flags = signal::read_u16(command.data, 2)?;
-        let result = signal::read_u16(command.data, 4)?;
+        let mut data = Reader::new(command.data);
+        let source_cid = data.le_u16()?;
+        let _flags = data.le_u16()?;
+        let result = data.le_u16()?;
 
         let Some(pending) = self.connections[conn_index]
             .as_ref()
@@ -2873,8 +2878,9 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 signal::reject_reason::NOT_UNDERSTOOD,
             );
         }
-        let destination_cid = signal::read_u16(command.data, 0)?;
-        let source_cid = signal::read_u16(command.data, 2)?;
+        let mut data = Reader::new(command.data);
+        let destination_cid = data.le_u16()?;
+        let source_cid = data.le_u16()?;
         let handle = self.connections[conn_index]
             .as_ref()
             .ok_or(Error::NotFound)?
@@ -2963,7 +2969,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 signal::reject_reason::NOT_UNDERSTOOD,
             );
         }
-        let info_type_value = signal::read_u16(command.data, 0)?;
+        let info_type_value = Reader::new(command.data).le_u16()?;
 
         let mut response = Vec::<u8, 8>::new();
         let _ = response.extend_from_slice(&info_type_value.to_le_bytes());

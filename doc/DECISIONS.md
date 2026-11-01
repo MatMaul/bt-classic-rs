@@ -284,6 +284,30 @@ explicit.
 interoperability bugs and makes the harness maintainable only by reimplementing
 the profile.
 
+## D17 — Decode through a shared bounded cursor, not a codec crate
+
+**Context:** The protocol decoders repeat the same bound checks and offset
+arithmetic by hand. A general-purpose codec crate was evaluated, but it grew
+`.text` on the bare-metal target, pulls in an `unsafe`-using dependency, and
+hides endianness behind an argument whose default is host-endian.
+
+**Decision:** `bt_classic_core::wire::Reader` is the shared decode cursor. It
+keeps the unconsumed input as a slice advanced with `split_at_checked`, returns
+`Incomplete` on short input, and names endianness in each accessor (`le_u16`,
+`be_u16`). The core maps `Incomplete` to `Error::Malformed`; profile crates map
+it to their own malformed or truncated error at the call site. The core and the
+profile codecs use it; encoders keep writing directly into their bounded
+buffers.
+
+**Consequences:** New decode paths use the cursor instead of indexing and
+`read_u16`-style offset helpers. Do not add `scroll` or another codec crate to
+the dependency graph. Do not port an encoder to a `&mut [u8]` writer only for
+symmetry: it adds a stack scratch buffer and a copy without saving `.text`.
+
+**Alternatives rejected:** a third-party codec crate was measured as larger,
+adds a public conversion from its error type, and makes host-endian reads a
+default rather than a compile-time impossibility.
+
 ## Changing a decision
 
 If a decision needs to change:

@@ -10,6 +10,7 @@ use core::iter::FusedIterator;
 use crate::addr::{BdAddr, ClassOfDevice, ConnHandle, IoCapabilities, LinkKey, LinkKeyType, Role};
 use crate::error::Error;
 use crate::hci::codes::{self, Status};
+use crate::wire::Reader;
 
 /// A parsed HCI event.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -486,7 +487,7 @@ pub fn parse(code: u8, params: &[u8]) -> Result<Option<HciEvent<'_>>, Error> {
                 addr,
                 page_scan_repetition_mode,
                 class_of_device: reader.class_of_device()?,
-                clock_offset: reader.u16()?,
+                clock_offset: reader.le_u16()?,
                 rssi: reader.u8()? as i8,
                 eir: reader.rest(),
             }
@@ -510,8 +511,8 @@ pub fn parse(code: u8, params: &[u8]) -> Result<Option<HciEvent<'_>>, Error> {
             link_type: reader.u8()?,
             transmission_interval: reader.u8()?,
             retransmission_window: reader.u8()?,
-            rx_packet_length: reader.u16()?,
-            tx_packet_length: reader.u16()?,
+            rx_packet_length: reader.le_u16()?,
+            tx_packet_length: reader.le_u16()?,
             air_mode: reader.u8()?,
         },
         ev::SYNCHRONOUS_CONNECTION_CHANGED => HciEvent::SynchronousConnectionChanged {
@@ -519,8 +520,8 @@ pub fn parse(code: u8, params: &[u8]) -> Result<Option<HciEvent<'_>>, Error> {
             handle: reader.handle()?,
             transmission_interval: reader.u8()?,
             retransmission_window: reader.u8()?,
-            rx_packet_length: reader.u16()?,
-            tx_packet_length: reader.u16()?,
+            rx_packet_length: reader.le_u16()?,
+            tx_packet_length: reader.le_u16()?,
         },
         ev::DISCONNECTION_COMPLETE => HciEvent::DisconnectionComplete {
             status: reader.status()?,
@@ -575,8 +576,8 @@ pub fn parse(code: u8, params: &[u8]) -> Result<Option<HciEvent<'_>>, Error> {
                 status: reader.status()?,
                 handle: reader.handle()?,
                 version: reader.u8()?,
-                manufacturer: reader.u16()?,
-                subversion: reader.u16()?,
+                manufacturer: reader.le_u16()?,
+                subversion: reader.le_u16()?,
             }
         }
         ev::ROLE_CHANGE => {
@@ -592,13 +593,13 @@ pub fn parse(code: u8, params: &[u8]) -> Result<Option<HciEvent<'_>>, Error> {
         }
         ev::COMMAND_COMPLETE => HciEvent::CommandComplete {
             num_hci_command_packets: reader.u8()?,
-            opcode: reader.u16()?,
+            opcode: reader.le_u16()?,
             return_params: reader.rest(),
         },
         ev::COMMAND_STATUS => HciEvent::CommandStatus {
             status: reader.status()?,
             num_hci_command_packets: reader.u8()?,
-            opcode: reader.u16()?,
+            opcode: reader.le_u16()?,
         },
         ev::NUMBER_OF_COMPLETED_PACKETS => {
             let count = reader.u8()?;
@@ -634,7 +635,7 @@ pub fn parse(code: u8, params: &[u8]) -> Result<Option<HciEvent<'_>>, Error> {
         },
         ev::USER_CONFIRMATION_REQUEST => HciEvent::UserConfirmationRequest {
             addr: reader.addr()?,
-            numeric_value: reader.u32()?,
+            numeric_value: reader.le_u32()?,
         },
         ev::USER_PASSKEY_REQUEST => HciEvent::UserPasskeyRequest {
             addr: reader.addr()?,
@@ -648,7 +649,7 @@ pub fn parse(code: u8, params: &[u8]) -> Result<Option<HciEvent<'_>>, Error> {
         },
         ev::USER_PASSKEY_NOTIFICATION => HciEvent::UserPasskeyNotification {
             addr: reader.addr()?,
-            passkey: reader.u32()?,
+            passkey: reader.le_u32()?,
         },
         ev::KEYPRESS_NOTIFICATION => HciEvent::KeypressNotification {
             addr: reader.addr()?,
@@ -667,52 +668,21 @@ pub fn parse(code: u8, params: &[u8]) -> Result<Option<HciEvent<'_>>, Error> {
     Ok(Some(event))
 }
 
-struct Reader<'a> {
-    data: &'a [u8],
+/// HCI-typed accessors on the shared wire cursor.
+trait HciReader {
+    fn status(&mut self) -> Result<Status, Error>;
+    fn handle(&mut self) -> Result<ConnHandle, Error>;
+    fn addr(&mut self) -> Result<BdAddr, Error>;
+    fn class_of_device(&mut self) -> Result<ClassOfDevice, Error>;
 }
 
-impl<'a> Reader<'a> {
-    fn new(data: &'a [u8]) -> Self {
-        Self { data }
-    }
-
-    fn take(&mut self, len: usize) -> Result<&'a [u8], Error> {
-        if self.data.len() < len {
-            return Err(Error::Malformed);
-        }
-
-        let (taken, rest) = self.data.split_at(len);
-        self.data = rest;
-        Ok(taken)
-    }
-
-    fn u8(&mut self) -> Result<u8, Error> {
-        Ok(self.take(1)?[0])
-    }
-
-    fn u16(&mut self) -> Result<u16, Error> {
-        let bytes = self.take(2)?;
-        Ok(u16::from_le_bytes([bytes[0], bytes[1]]))
-    }
-
-    fn u32(&mut self) -> Result<u32, Error> {
-        let bytes = self.take(4)?;
-        Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
-    }
-
-    fn array<const N: usize>(&mut self) -> Result<[u8; N], Error> {
-        let bytes = self.take(N)?;
-        let mut array = [0u8; N];
-        array.copy_from_slice(bytes);
-        Ok(array)
-    }
-
+impl HciReader for Reader<'_> {
     fn status(&mut self) -> Result<Status, Error> {
         Ok(Status::new(self.u8()?))
     }
 
     fn handle(&mut self) -> Result<ConnHandle, Error> {
-        Ok(ConnHandle::from_bits(self.u16()?))
+        Ok(ConnHandle::from_bits(self.le_u16()?))
     }
 
     fn addr(&mut self) -> Result<BdAddr, Error> {
@@ -721,12 +691,6 @@ impl<'a> Reader<'a> {
 
     fn class_of_device(&mut self) -> Result<ClassOfDevice, Error> {
         Ok(ClassOfDevice::from_hci_bytes(self.array()?))
-    }
-
-    fn rest(&mut self) -> &'a [u8] {
-        let rest = self.data;
-        self.data = &[];
-        rest
     }
 }
 

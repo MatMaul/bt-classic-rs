@@ -15,6 +15,8 @@
 //! This matches the behaviour required by the RFCOMM specification and used
 //! by BlueZ, BTstack, and Zephyr.
 
+use bt_classic_core::wire::Reader;
+
 use crate::error::FrameError;
 
 /// The L2CAP PSM used by RFCOMM.
@@ -206,11 +208,12 @@ pub struct Frame<'a> {
 /// Returns the decoded frame and the number of octets it consumed. A partial
 /// trailing frame reports [`FrameError::Incomplete`].
 pub fn parse(data: &[u8]) -> Result<(Frame<'_>, usize), FrameError> {
-    if data.len() < 3 {
+    let mut reader = Reader::new(data);
+    if reader.remaining() < 3 {
         return Err(FrameError::Incomplete);
     }
 
-    let raw_address = data[0];
+    let raw_address = reader.u8().map_err(|_| FrameError::Incomplete)?;
     if raw_address & 0x01 == 0 {
         return Err(FrameError::InvalidAddress);
     }
@@ -219,30 +222,31 @@ pub fn parse(data: &[u8]) -> Result<(Frame<'_>, usize), FrameError> {
         return Err(FrameError::InvalidAddress);
     }
 
-    let raw_control = data[1];
+    let raw_control = reader.u8().map_err(|_| FrameError::Incomplete)?;
     let frame_type = FrameType::from_control(raw_control);
     let pf = raw_control & PF != 0;
 
-    let (information_len, length_len) = decode_length(&data[2..])?;
+    // The first length octet also feeds the header FCS of non-UIH frames.
+    let first_length = reader.peek(1).map_err(|_| FrameError::Incomplete)?[0];
+    let (information_len, length_len) = decode_length(&mut reader)?;
     let credit_len = usize::from(frame_type.is_uih() && pf);
     let header_len = 2 + length_len + credit_len;
     let total = header_len
         .checked_add(information_len)
         .and_then(|value| value.checked_add(1))
         .ok_or(FrameError::InvalidLength)?;
-    if data.len() < total {
-        return Err(FrameError::Incomplete);
-    }
 
     let credit = if credit_len == 1 {
-        Some(data[2 + length_len])
+        Some(reader.u8().map_err(|_| FrameError::Incomplete)?)
     } else {
         None
     };
-    let info_start = header_len;
-    let info_end = info_start + information_len;
-    let expected = header_fcs(raw_address, raw_control, data[2], frame_type);
-    if expected != data[info_end] {
+    let info = reader
+        .take(information_len)
+        .map_err(|_| FrameError::Incomplete)?;
+    let received = reader.u8().map_err(|_| FrameError::Incomplete)?;
+    let expected = header_fcs(raw_address, raw_control, first_length, frame_type);
+    if expected != received {
         return Err(FrameError::BadFcs);
     }
 
@@ -254,7 +258,7 @@ pub fn parse(data: &[u8]) -> Result<(Frame<'_>, usize), FrameError> {
             frame_type,
             pf,
             credit,
-            info: &data[info_start..info_end],
+            info,
         },
         total,
     ))
@@ -265,15 +269,18 @@ pub fn parse(data: &[u8]) -> Result<(Frame<'_>, usize), FrameError> {
 /// The header is inspected without validating the FCS, which lets a caller
 /// decide whether a complete frame is available before parsing it.
 pub fn frame_len(data: &[u8]) -> Result<usize, FrameError> {
-    if data.len() < 3 {
+    let mut reader = Reader::new(data);
+    if reader.remaining() < 3 {
         return Err(FrameError::Incomplete);
     }
-    if data[0] & 0x01 == 0 {
+    let raw_address = reader.u8().map_err(|_| FrameError::Incomplete)?;
+    if raw_address & 0x01 == 0 {
         return Err(FrameError::InvalidAddress);
     }
-    let (information_len, length_len) = decode_length(&data[2..])?;
-    let frame_type = FrameType::from_control(data[1]);
-    let credit_len = usize::from(frame_type.is_uih() && data[1] & PF != 0);
+    let raw_control = reader.u8().map_err(|_| FrameError::Incomplete)?;
+    let (information_len, length_len) = decode_length(&mut reader)?;
+    let frame_type = FrameType::from_control(raw_control);
+    let credit_len = usize::from(frame_type.is_uih() && raw_control & PF != 0);
     let total = 2 + length_len + credit_len + information_len + 1;
     if total > MAX_INFORMATION_LEN + 6 {
         return Err(FrameError::InvalidLength);
@@ -281,12 +288,12 @@ pub fn frame_len(data: &[u8]) -> Result<usize, FrameError> {
     Ok(total)
 }
 
-fn decode_length(data: &[u8]) -> Result<(usize, usize), FrameError> {
-    let first = *data.first().ok_or(FrameError::Incomplete)?;
+fn decode_length(reader: &mut Reader<'_>) -> Result<(usize, usize), FrameError> {
+    let first = reader.u8().map_err(|_| FrameError::Incomplete)?;
     if first & 0x01 != 0 {
         return Ok(((first >> 1) as usize, 1));
     }
-    let second = *data.get(1).ok_or(FrameError::Incomplete)?;
+    let second = reader.u8().map_err(|_| FrameError::Incomplete)?;
     let len = ((first >> 1) as usize) | ((second as usize) << 7);
     Ok((len, 2))
 }

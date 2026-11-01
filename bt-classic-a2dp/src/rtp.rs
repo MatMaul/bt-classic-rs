@@ -10,6 +10,8 @@
 //! payload header. It never allocates and rejects padding, header extensions,
 //! CSRC lists, and version mismatches.
 
+use bt_classic_core::wire::Reader;
+
 /// The RTP version carried by A2DP media packets.
 pub const VERSION: u8 = 2;
 
@@ -94,10 +96,14 @@ impl Header {
 
     /// Decodes a fixed header from the start of `data`.
     pub fn decode(data: &[u8]) -> Result<Self, RtpError> {
-        if data.len() < HEADER_LEN {
-            return Err(RtpError::Truncated);
-        }
-        let first = data[0];
+        let mut reader = Reader::new(data);
+        // Read the whole header before validating any field so that a short
+        // input is always reported as truncated.
+        let first = reader.u8().map_err(|_| RtpError::Truncated)?;
+        let second = reader.u8().map_err(|_| RtpError::Truncated)?;
+        let sequence = reader.be_u16().map_err(|_| RtpError::Truncated)?;
+        let timestamp = reader.be_u32().map_err(|_| RtpError::Truncated)?;
+        let ssrc = reader.be_u32().map_err(|_| RtpError::Truncated)?;
         if first >> 6 != VERSION {
             return Err(RtpError::BadVersion);
         }
@@ -105,11 +111,11 @@ impl Header {
             return Err(RtpError::Unsupported);
         }
         Ok(Self {
-            marker: data[1] & 0x80 != 0,
-            payload_type: data[1] & 0x7f,
-            sequence: u16::from_be_bytes([data[2], data[3]]),
-            timestamp: u32::from_be_bytes([data[4], data[5], data[6], data[7]]),
-            ssrc: u32::from_be_bytes([data[8], data[9], data[10], data[11]]),
+            marker: second & 0x80 != 0,
+            payload_type: second & 0x7f,
+            sequence,
+            timestamp,
+            ssrc,
         })
     }
 }
@@ -127,9 +133,12 @@ impl<'a> Packet<'a> {
     /// Parses a complete RTP packet.
     pub fn parse(data: &'a [u8]) -> Result<Self, RtpError> {
         let header = Header::decode(data)?;
+        let mut reader = Reader::new(data);
+        // `Header::decode` already proved the header is present.
+        reader.take(HEADER_LEN).map_err(|_| RtpError::Truncated)?;
         Ok(Self {
             header,
-            payload: &data[HEADER_LEN..],
+            payload: reader.rest(),
         })
     }
 }
@@ -146,9 +155,8 @@ pub struct MediaPayload<'a> {
 impl<'a> MediaPayload<'a> {
     /// Parses the payload of an A2DP RTP packet.
     pub fn parse(payload: &'a [u8]) -> Result<Self, RtpError> {
-        let Some((&header, data)) = payload.split_first() else {
-            return Err(RtpError::Truncated);
-        };
+        let mut reader = Reader::new(payload);
+        let header = reader.u8().map_err(|_| RtpError::Truncated)?;
         // Bit 7 is the fragmentation flag and bits 6..4 are reserved. This
         // implementation does not reassemble fragmented SBC frames, so reject
         // both before they can affect RTP ordering state.
@@ -159,7 +167,10 @@ impl<'a> MediaPayload<'a> {
         if frame_count == 0 {
             return Err(RtpError::BadPayload);
         }
-        Ok(Self { frame_count, data })
+        Ok(Self {
+            frame_count,
+            data: reader.rest(),
+        })
     }
 
     /// Returns the number of RTP timestamp units covered by this payload.

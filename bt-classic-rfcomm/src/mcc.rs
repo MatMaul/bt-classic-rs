@@ -5,6 +5,8 @@
 //! command-specific value. The helpers in this module code and decode those
 //! values; [`crate::session`] owns the state machine that consumes them.
 
+use bt_classic_core::wire::Reader;
+
 use crate::error::FrameError;
 use crate::frame;
 
@@ -142,16 +144,17 @@ pub struct Mcc<'a> {
 impl<'a> Mcc<'a> {
     /// Decodes an MCC command from the UIH information field.
     pub fn parse(info: &'a [u8]) -> Result<Self, FrameError> {
-        let type_octet = *info.first().ok_or(FrameError::InvalidMcc)?;
+        let mut reader = Reader::new(info);
+        let type_octet = reader.u8().map_err(|_| FrameError::InvalidMcc)?;
         if type_octet & 0x01 == 0 {
             return Err(FrameError::InvalidMcc);
         }
-        let length_octet = *info.get(1).ok_or(FrameError::InvalidMcc)?;
+        let length_octet = reader.u8().map_err(|_| FrameError::InvalidMcc)?;
         if length_octet & 0x01 == 0 {
             return Err(FrameError::InvalidMcc);
         }
         let len = (length_octet >> 1) as usize;
-        let value = info.get(2..2 + len).ok_or(FrameError::InvalidMcc)?;
+        let value = reader.take(len).map_err(|_| FrameError::InvalidMcc)?;
         Ok(Self {
             kind: MccType::from_raw((type_octet >> 2) & 0x3f),
             command: type_octet & 0x02 != 0,
@@ -209,17 +212,22 @@ impl Pn {
 
     /// Decodes a PN value.
     pub fn parse(value: &[u8]) -> Result<Self, FrameError> {
-        if value.len() < Self::LEN {
-            return Err(FrameError::InvalidMcc);
-        }
+        let mut reader = Reader::new(value);
+        let dlci = reader.u8().map_err(|_| FrameError::InvalidMcc)?;
+        let flow_control = reader.u8().map_err(|_| FrameError::InvalidMcc)?;
+        let priority = reader.u8().map_err(|_| FrameError::InvalidMcc)?;
+        let ack_timer = reader.u8().map_err(|_| FrameError::InvalidMcc)?;
+        let max_frame_size = reader.le_u16().map_err(|_| FrameError::InvalidMcc)?;
+        let max_retransmissions = reader.u8().map_err(|_| FrameError::InvalidMcc)?;
+        let credits = reader.u8().map_err(|_| FrameError::InvalidMcc)?;
         Ok(Self {
-            dlci: value[0],
-            flow_control: value[1],
-            priority: value[2],
-            ack_timer: value[3],
-            max_frame_size: u16::from_le_bytes([value[4], value[5]]),
-            max_retransmissions: value[6],
-            credits: value[7],
+            dlci,
+            flow_control,
+            priority,
+            ack_timer,
+            max_frame_size,
+            max_retransmissions,
+            credits,
         })
     }
 
@@ -280,17 +288,22 @@ impl Rpn {
 
     /// Decodes an RPN value.
     pub fn parse(value: &[u8]) -> Result<Self, FrameError> {
-        if value.len() < Self::LEN {
-            return Err(FrameError::InvalidMcc);
-        }
+        let mut reader = Reader::new(value);
+        let dlci = reader.u8().map_err(|_| FrameError::InvalidMcc)?;
+        let baud_rate = reader.u8().map_err(|_| FrameError::InvalidMcc)?;
+        let line_settings = reader.u8().map_err(|_| FrameError::InvalidMcc)?;
+        let flow_control = reader.u8().map_err(|_| FrameError::InvalidMcc)?;
+        let xon = reader.u8().map_err(|_| FrameError::InvalidMcc)?;
+        let xoff = reader.u8().map_err(|_| FrameError::InvalidMcc)?;
+        let parameter_mask = reader.le_u16().map_err(|_| FrameError::InvalidMcc)?;
         Ok(Self {
-            dlci: frame::dlci(value[0]),
-            baud_rate: value[1],
-            line_settings: value[2],
-            flow_control: value[3],
-            xon: value[4],
-            xoff: value[5],
-            parameter_mask: u16::from_le_bytes([value[6], value[7]]),
+            dlci: frame::dlci(dlci),
+            baud_rate,
+            line_settings,
+            flow_control,
+            xon,
+            xoff,
+            parameter_mask,
         })
     }
 
@@ -322,12 +335,12 @@ impl Msc {
 
     /// Decodes an MSC value.
     pub fn parse(value: &[u8]) -> Result<Self, FrameError> {
-        if value.len() < Self::LEN {
-            return Err(FrameError::InvalidMcc);
-        }
+        let mut reader = Reader::new(value);
+        let dlci = reader.u8().map_err(|_| FrameError::InvalidMcc)?;
+        let signals = reader.u8().map_err(|_| FrameError::InvalidMcc)?;
         Ok(Self {
-            dlci: frame::dlci(value[0]),
-            signals: value[1] & !0x01,
+            dlci: frame::dlci(dlci),
+            signals: signals & !0x01,
         })
     }
 
@@ -359,12 +372,12 @@ impl Rls {
 
     /// Decodes an RLS value.
     pub fn parse(value: &[u8]) -> Result<Self, FrameError> {
-        if value.len() < Self::LEN {
-            return Err(FrameError::InvalidMcc);
-        }
+        let mut reader = Reader::new(value);
+        let dlci = reader.u8().map_err(|_| FrameError::InvalidMcc)?;
+        let status = reader.u8().map_err(|_| FrameError::InvalidMcc)?;
         Ok(Self {
-            dlci: frame::dlci(value[0]),
-            status: value[1],
+            dlci: frame::dlci(dlci),
+            status,
         })
     }
 

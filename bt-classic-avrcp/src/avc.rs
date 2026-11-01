@@ -13,6 +13,8 @@
 //! SIG company identifier, then the AVRCP PDU identifier and parameters.
 //! Passthrough and unit/subunit information use their own AV/C opcodes.
 
+use bt_classic_core::wire::Reader;
+
 /// The Bluetooth SIG company identifier used by AVRCP vendor-dependent frames.
 pub const COMPANY_ID: u32 = 0x0000_1958;
 
@@ -178,15 +180,16 @@ impl<'a> Frame<'a> {
 
     /// Decodes an AV/C frame.
     pub fn decode(data: &'a [u8]) -> Result<Self, AvcError> {
-        if data.len() < AVC_HEADER_LEN {
-            return Err(AvcError::Malformed);
-        }
+        let mut reader = Reader::new(data);
+        let ctype = reader.u8().map_err(|_| AvcError::Malformed)?;
+        let address = reader.u8().map_err(|_| AvcError::Malformed)?;
+        let opcode = reader.u8().map_err(|_| AvcError::Malformed)?;
         Ok(Self {
-            ctype: Ctype::from_raw(data[0]),
-            subunit_type: (data[1] >> 3) & 0x1f,
-            subunit_id: data[1] & 0x07,
-            opcode: data[2],
-            operands: &data[AVC_HEADER_LEN..],
+            ctype: Ctype::from_raw(ctype),
+            subunit_type: (address >> 3) & 0x1f,
+            subunit_id: address & 0x07,
+            opcode,
+            operands: reader.rest(),
         })
     }
 
@@ -281,18 +284,17 @@ impl<'a> Message<'a> {
                 if frame.operands.len() < 7 {
                     return Err(AvcError::Malformed);
                 }
-                let company = u32::from_be_bytes([
-                    0,
-                    frame.operands[0],
-                    frame.operands[1],
-                    frame.operands[2],
-                ]);
+                let mut reader = Reader::new(frame.operands);
+                let vendor = reader.u8().map_err(|_| AvcError::Malformed)?;
+                let company = (u32::from(vendor) << 16)
+                    | u32::from(reader.be_u16().map_err(|_| AvcError::Malformed)?);
                 if company != COMPANY_ID {
                     return Err(AvcError::BadCompany);
                 }
-                let pdu = frame.operands[3];
-                let length = u16::from_be_bytes([frame.operands[5], frame.operands[6]]) as usize;
-                let params = &frame.operands[7..];
+                let pdu = reader.u8().map_err(|_| AvcError::Malformed)?;
+                reader.u8().map_err(|_| AvcError::Malformed)?;
+                let length = reader.be_u16().map_err(|_| AvcError::Malformed)? as usize;
+                let params = reader.rest();
                 if params.len() < length {
                     return Err(AvcError::Malformed);
                 }

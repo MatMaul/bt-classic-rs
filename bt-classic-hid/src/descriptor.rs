@@ -9,6 +9,8 @@
 //! items (`0xFE`) are not used by HID report descriptors and are reported as
 //! [`Error::Unsupported`].
 
+use bt_classic_core::wire::Reader;
+
 use crate::error::Error;
 
 /// The descriptor type value for a HID report descriptor.
@@ -78,25 +80,25 @@ impl Item<'_> {
 /// A bounded report-descriptor item walker.
 #[derive(Clone, Copy, Debug)]
 pub struct Walker<'a> {
-    remaining: &'a [u8],
+    reader: Reader<'a>,
 }
 
 impl<'a> Walker<'a> {
     /// Creates a walker over `descriptor`.
     pub const fn new(descriptor: &'a [u8]) -> Self {
         Self {
-            remaining: descriptor,
+            reader: Reader::new(descriptor),
         }
     }
 
     /// Reads the next item.
     pub fn next_item(&mut self) -> Option<Result<Item<'a>, Error>> {
-        let (&prefix, rest) = self.remaining.split_first()?;
-        if prefix == 0xfe {
+        if self.reader.peek(1).is_ok_and(|prefix| prefix[0] == 0xfe) {
             // Long item: prefix, size, tag, payload. HID report descriptors do
             // not use these.
             return Some(Err(Error::Unsupported));
         }
+        let prefix = self.reader.u8().ok()?;
 
         let size = match prefix & 0x03 {
             0 => 0,
@@ -104,12 +106,13 @@ impl<'a> Walker<'a> {
             2 => 2,
             _ => 4,
         };
-        if rest.len() < size {
-            self.remaining = &[];
-            return Some(Err(Error::Malformed));
-        }
-        let (data, remaining) = rest.split_at(size);
-        self.remaining = remaining;
+        let data = match self.reader.take(size) {
+            Ok(data) => data,
+            Err(_) => {
+                self.reader = Reader::new(&[]);
+                return Some(Err(Error::Malformed));
+            }
+        };
 
         let kind = match (prefix >> 2) & 0x03 {
             0 => ItemKind::Main,

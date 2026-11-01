@@ -5,6 +5,8 @@
 //! operation-specific parameters (`CONNECT` and `SETPATH`) place them before
 //! the header list.
 
+use bt_classic_core::wire::Reader;
+
 use crate::error::Error;
 use crate::header::HeaderIter;
 
@@ -395,13 +397,14 @@ pub struct ConnectParams {
 impl ConnectParams {
     /// Parses the four `CONNECT` parameters from `params`.
     pub fn parse(params: &[u8]) -> Option<Self> {
-        if params.len() < 4 {
-            return None;
-        }
+        let mut reader = Reader::new(params);
+        let version = reader.u8().ok()?;
+        let flags = reader.u8().ok()?;
+        let max_packet = reader.be_u16().ok()?;
         Some(Self {
-            version: params[0],
-            flags: params[1],
-            max_packet: u16::from_be_bytes([params[2], params[3]]),
+            version,
+            flags,
+            max_packet,
         })
     }
 }
@@ -419,16 +422,15 @@ impl<'a> Message<'a> {
     /// The declared length must equal `data.len()`; one L2CAP SDU carries one
     /// complete OBEX packet.
     pub fn parse(data: &'a [u8]) -> Result<Self, Error> {
-        if data.len() < PACKET_HEADER_LEN {
-            return Err(Error::Malformed);
-        }
-        let length = u16::from_be_bytes([data[1], data[2]]) as usize;
+        let mut reader = Reader::new(data);
+        let code = reader.u8().map_err(|_| Error::Malformed)?;
+        let length = usize::from(reader.be_u16().map_err(|_| Error::Malformed)?);
         if length != data.len() {
             return Err(Error::Malformed);
         }
         Ok(Self {
-            code: data[0],
-            body: &data[PACKET_HEADER_LEN..],
+            code,
+            body: reader.rest(),
         })
     }
 

@@ -16,6 +16,8 @@
 
 use core::fmt;
 
+use bt_classic_core::wire::Reader;
+
 use crate::error::Error;
 
 /// Complete OBEX header identifiers, including their length-format bits.
@@ -88,18 +90,17 @@ impl<'a> Header<'a> {
     ///
     /// Returns the header and the number of octets it occupies.
     pub fn parse(data: &'a [u8]) -> Result<(Self, usize), Error> {
-        let id = *data.first().ok_or(Error::Malformed)?;
+        let mut reader = Reader::new(data);
+        let id = reader.u8().map_err(|_| Error::Malformed)?;
         let format = id & FORMAT_MASK;
         let (value, total) = match format {
             FORMAT_UNICODE | FORMAT_BYTES => {
-                if data.len() < 3 {
+                let length = usize::from(reader.be_u16().map_err(|_| Error::Malformed)?);
+                if length < 3 {
                     return Err(Error::Malformed);
                 }
-                let length = u16::from_be_bytes([data[1], data[2]]) as usize;
-                if length < 3 || length > data.len() {
-                    return Err(Error::Malformed);
-                }
-                let raw = &data[3..length];
+                // The declared length covers the identifier and length octets.
+                let raw = reader.take(length - 3).map_err(|_| Error::Malformed)?;
                 if format == FORMAT_UNICODE {
                     if !raw.len().is_multiple_of(2) {
                         return Err(Error::Malformed);
@@ -114,18 +115,8 @@ impl<'a> Header<'a> {
                     (raw, length)
                 }
             }
-            FORMAT_U8 => {
-                if data.len() < 2 {
-                    return Err(Error::Malformed);
-                }
-                (&data[1..2], 2)
-            }
-            _ => {
-                if data.len() < 5 {
-                    return Err(Error::Malformed);
-                }
-                (&data[1..5], 5)
-            }
+            FORMAT_U8 => (reader.take(1).map_err(|_| Error::Malformed)?, 2),
+            _ => (reader.take(4).map_err(|_| Error::Malformed)?, 5),
         };
         Ok((Self { id, format, value }, total))
     }
@@ -177,11 +168,10 @@ impl<'a> Header<'a> {
     pub fn decode_ascii(self, out: &mut [u8]) -> Result<usize, Error> {
         match self.format {
             FORMAT_UNICODE => {
+                let mut reader = Reader::new(self.value);
                 let mut len = 0;
-                let mut index = 0;
-                while index < self.value.len() {
-                    let unit = u16::from_be_bytes([self.value[index], self.value[index + 1]]);
-                    index += 2;
+                while !reader.is_empty() {
+                    let unit = reader.be_u16().map_err(|_| Error::Malformed)?;
                     if unit == 0 {
                         break;
                     }
@@ -215,18 +205,20 @@ impl<'a> Header<'a> {
 /// An iterator over the headers in an OBEX packet.
 #[derive(Clone, Copy, Debug)]
 pub struct HeaderIter<'a> {
-    data: &'a [u8],
+    reader: Reader<'a>,
 }
 
 impl<'a> HeaderIter<'a> {
     /// Creates an iterator over `data`.
     pub const fn new(data: &'a [u8]) -> Self {
-        Self { data }
+        Self {
+            reader: Reader::new(data),
+        }
     }
 
     /// Returns the remaining unparsed header bytes.
     pub const fn remaining(self) -> &'a [u8] {
-        self.data
+        self.reader.as_slice()
     }
 }
 
@@ -234,16 +226,18 @@ impl<'a> Iterator for HeaderIter<'a> {
     type Item = Result<Header<'a>, Error>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if self.data.is_empty() {
+        if self.reader.is_empty() {
             return None;
         }
-        match Header::parse(self.data) {
+        match Header::parse(self.reader.as_slice()) {
             Ok((header, used)) => {
-                self.data = &self.data[used..];
+                // `parse` only reports a size it saw in the slice, so this read
+                // always succeeds.
+                let _ = self.reader.take(used);
                 Some(Ok(header))
             }
             Err(error) => {
-                self.data = &[];
+                self.reader = Reader::new(&[]);
                 Some(Err(error))
             }
         }
