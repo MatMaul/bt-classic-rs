@@ -137,12 +137,13 @@ pub mod target_features {
 /// Builds an AVRCP controller service record.
 ///
 /// `features` is the controller feature mask and `version` the advertised
-/// AVRCP version. The macro expands to a `&'static [ServiceRecord; 1]` and can
-/// initialize a `static`.
+/// AVRCP version. The macro expands to a [`ServiceRecord`] value, so it can be
+/// passed directly to `sdp_records!`; use `avrcp_controller_records!` for the
+/// array form.
 #[macro_export]
 macro_rules! avrcp_controller_record {
     ($features:expr, $version:expr) => {{
-        $crate::sdp_record! {
+        $crate::sdp_record_value! {
             handle: $crate::sdp::CONTROLLER_HANDLE,
             classes: [
                 $crate::sdp::sdp_well_known::AVRCP,
@@ -188,11 +189,12 @@ macro_rules! avrcp_controller_record {
 /// Builds an AVRCP target service record.
 ///
 /// `features` is the target feature mask and `version` the advertised AVRCP
-/// version. The macro expands to a `&'static [ServiceRecord; 1]`.
+/// version. The macro expands to a [`ServiceRecord`] value; use
+/// `avrcp_target_records!` for the array form.
 #[macro_export]
 macro_rules! avrcp_target_record {
     ($features:expr, $version:expr) => {{
-        $crate::sdp_record! {
+        $crate::sdp_record_value! {
             handle: $crate::sdp::TARGET_HANDLE,
             classes: [$crate::sdp::sdp_well_known::AVRCP_TARGET],
             protocols: [
@@ -246,7 +248,7 @@ macro_rules! avrcp_target_record {
 macro_rules! avrcp_target_record_with_cover_art {
     ($features:expr, $version:expr, $psm:expr) => {{
         const COVER_ART_PSM_VALUE: u16 = $psm;
-        $crate::sdp_record! {
+        $crate::sdp_record_value! {
             handle: $crate::sdp::TARGET_HANDLE,
             classes: [$crate::sdp::sdp_well_known::AVRCP_TARGET],
             protocols: [
@@ -293,16 +295,46 @@ macro_rules! avrcp_target_record_with_cover_art {
     }};
 }
 
+/// Builds the AVRCP controller record as a single-element array.
+#[macro_export]
+macro_rules! avrcp_controller_records {
+    ($features:expr, $version:expr) => {{
+        static RECORDS: [$crate::sdp::ServiceRecord; 1] =
+            [$crate::avrcp_controller_record!($features, $version)];
+        &RECORDS
+    }};
+}
+
+/// Builds the AVRCP target record as a single-element array.
+#[macro_export]
+macro_rules! avrcp_target_records {
+    ($features:expr, $version:expr) => {{
+        static RECORDS: [$crate::sdp::ServiceRecord; 1] =
+            [$crate::avrcp_target_record!($features, $version)];
+        &RECORDS
+    }};
+}
+
+/// Builds the AVRCP 1.6 cover-art target record as a single-element array.
+#[macro_export]
+macro_rules! avrcp_target_records_with_cover_art {
+    ($features:expr, $version:expr, $psm:expr) => {{
+        static RECORDS: [$crate::sdp::ServiceRecord; 1] =
+            [$crate::avrcp_target_record_with_cover_art!(
+                $features, $version, $psm
+            )];
+        &RECORDS
+    }};
+}
+
 /// Builds both AVRCP service records.
 #[macro_export]
 macro_rules! avrcp_records {
     ($controller_features:expr, $target_features:expr, $version:expr) => {{
-        static CONTROLLER_RECORDS: [$crate::sdp::ServiceRecord; 1] =
-            *$crate::avrcp_controller_record!($controller_features, $version);
-        static TARGET_RECORDS: [$crate::sdp::ServiceRecord; 1] =
-            *$crate::avrcp_target_record!($target_features, $version);
-        static RECORDS: [$crate::sdp::ServiceRecord; 2] =
-            [CONTROLLER_RECORDS[0], TARGET_RECORDS[0]];
+        static RECORDS: [$crate::sdp::ServiceRecord; 2] = [
+            $crate::avrcp_controller_record!($controller_features, $version),
+            $crate::avrcp_target_record!($target_features, $version),
+        ];
         &RECORDS
     }};
 }
@@ -477,12 +509,11 @@ mod tests {
 
     #[test]
     fn records_have_the_expected_shape() {
-        static CONTROLLER_RECORDS: [ServiceRecord; 1] =
-            *crate::avrcp_controller_record!(0x0051, AVRCP_VERSION_1_5);
-        static TARGET_RECORDS: [ServiceRecord; 1] =
-            *crate::avrcp_target_record!(0x0071, AVRCP_VERSION_1_5);
-        let controller = &CONTROLLER_RECORDS[0];
-        let target = &TARGET_RECORDS[0];
+        static CONTROLLER: ServiceRecord =
+            crate::avrcp_controller_record!(0x0051, AVRCP_VERSION_1_5);
+        static TARGET: ServiceRecord = crate::avrcp_target_record!(0x0071, AVRCP_VERSION_1_5);
+        let controller = &CONTROLLER;
+        let target = &TARGET;
 
         assert_eq!(controller.handle, CONTROLLER_HANDLE);
         assert_eq!(target.handle, TARGET_HANDLE);
@@ -517,9 +548,9 @@ mod tests {
 
     #[test]
     fn cover_art_features_and_version_are_advertised() {
-        static CONTROLLER_RECORDS: [ServiceRecord; 1] =
-            *crate::avrcp_controller_record!(controller_features::COVER_ART, AVRCP_VERSION_1_6);
-        static TARGET_RECORDS: [ServiceRecord; 1] = *crate::avrcp_target_record_with_cover_art!(
+        static CONTROLLER: ServiceRecord =
+            crate::avrcp_controller_record!(controller_features::COVER_ART, AVRCP_VERSION_1_6);
+        static TARGET: ServiceRecord = crate::avrcp_target_record_with_cover_art!(
             target_features::COVER_ART,
             AVRCP_VERSION_1_6,
             COVER_ART_PSM
@@ -529,14 +560,14 @@ mod tests {
         assert_eq!(controller_features::COVER_ART, 0x0700);
         assert_eq!(target_features::COVER_ART, 0x0100);
         assert_eq!(
-            CONTROLLER_RECORDS[0].attribute(SUPPORTED_FEATURES),
+            CONTROLLER.attribute(SUPPORTED_FEATURES),
             Some(&Attribute {
                 id: SUPPORTED_FEATURES,
                 value: Value::Uint16(controller_features::COVER_ART),
             })
         );
         assert_eq!(
-            TARGET_RECORDS[0].attribute(SUPPORTED_FEATURES),
+            TARGET.attribute(SUPPORTED_FEATURES),
             Some(&Attribute {
                 id: SUPPORTED_FEATURES,
                 value: Value::Uint16(target_features::COVER_ART),
@@ -544,10 +575,7 @@ mod tests {
         );
 
         let mut encoded = [0u8; 128];
-        let len = TARGET_RECORDS[0].attributes[4]
-            .value
-            .encode(&mut encoded)
-            .unwrap();
+        let len = TARGET.attributes[4].value.encode(&mut encoded).unwrap();
         let (element, _) = bt_classic_core::Element::decode(&encoded[..len]).unwrap();
         let mut profiles = element.sequence().unwrap();
         let mut profile = profiles.next().unwrap().sequence().unwrap();
@@ -567,10 +595,7 @@ mod tests {
         // The cover-art feature adds a second additional protocol descriptor
         // list carrying the OBEX PSM, which is how BTstack and Zephyr discover
         // the cover-art channel.
-        let len = TARGET_RECORDS[0].attributes[5]
-            .value
-            .encode(&mut encoded)
-            .unwrap();
+        let len = TARGET.attributes[5].value.encode(&mut encoded).unwrap();
         let (element, _) = bt_classic_core::Element::decode(&encoded[..len]).unwrap();
         let mut lists = element.sequence().unwrap();
         assert_eq!(protocol_psm(lists.next().unwrap()), Some(BROWSING_PSM));

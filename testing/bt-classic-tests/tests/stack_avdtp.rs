@@ -856,7 +856,10 @@ fn delay_reporting_requires_the_negotiated_capability() {
     a.open(pair.now, 1).unwrap();
     drive(&mut pair, &mut a, &mut b);
 
-    assert_eq!(b.report_delay(pair.now, 250), Err(Error::Unsupported));
+    assert_eq!(
+        b.report_delay(pair.now, 250),
+        Err(Error::DelayNotNegotiated)
+    );
 }
 
 #[test]

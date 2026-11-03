@@ -91,6 +91,12 @@ configuration includes `set_local_name`, `set_class_of_device`,
 `set_link_supervision_timeout`. New profile crates should use these public APIs
 rather than adding profile-specific hooks to the core.
 
+Pairing authorization is a first-class policy: with
+`SecurityConfig::pairing_authorization = PairingAuthorization::AppDecision`,
+the first prompt of a pairing attempt is held and reported as
+`Event::PairingRequest`. `Stack::accept_pairing(addr)` releases the prompt and
+`Stack::reject_pairing(addr, reason)` aborts the bond. See [GAP](GAP.md).
+
 ## Shared L2CAP/SDP action
 
 All profiles return the core's shared action type for SDP and L2CAP operations:
@@ -112,6 +118,23 @@ pub enum L2capAction<'a> {
 `L2capAction::apply` applies an action to a `DefaultStack` using the core's
 bounded `PendingActions` retry bundle. Profiles with extra operations (HFP/HSP
 SCO) wrap it in their own action enum.
+
+Profiles with an inherent `poll_action` implement `core::ActionSource`, so
+`bt_classic_core::drive(facade, stack, now, &mut pending)` applies the queued
+actions and retries deferred ones in one call:
+
+```rust
+pub trait ActionSource {
+    fn poll_action(&mut self) -> Option<L2capAction<'_>>;
+}
+
+pub fn drive<F: ActionSource + ?Sized>(
+    facade: &mut F,
+    stack: &mut DefaultStack,
+    now: Instant,
+    pending: &mut PendingActions,
+) -> Result<(), Error>;
+```
 
 ## A2DP
 
@@ -139,6 +162,26 @@ pub enum A2dpEvent {
 ```
 
 Semantics are described in [A2DP](profiles/A2DP.md).
+
+`A2dpSink` also exposes:
+
+```rust
+impl<'a> A2dpSink<'a> {
+    pub fn is_listening(&self) -> bool;
+    pub fn buffered_samples(&self) -> usize;
+    pub fn buffered_frames(&self) -> usize;
+    pub fn discard_pcm(&mut self, samples: usize) -> usize;
+    pub fn set_delay(&mut self, now: Instant, delay: u16);
+    pub fn clear_delay(&mut self);
+    pub fn report_delay(&mut self, now: Instant, delay: u16) -> Result<(), Error>;
+}
+```
+
+`set_delay` keeps the latest value and lets the sink schedule and retry the
+AVDTP Delay Reporting transaction, stopping when the peer did not negotiate the
+capability (reported as `Error::DelayNotNegotiated`). `discard_pcm` drops
+buffered samples for clock-drift correction without reporting
+`PcmUnderrun`.
 
 ## RFCOMM
 
@@ -420,3 +463,37 @@ pub enum HidEvent<'a> {
   are exposed from SDP and reflected in events/accessors.
 - The application owns device-specific policy (report maps, output-report
   handling, idle timers) and supplies reports in bounded chunks.
+
+## Embassy adapter (`bt-classic-embassy`)
+
+```rust
+pub trait Application {
+    type Stack: StackAccess;
+    fn handle_event(&mut self, now: Instant, event: Event<'_>);
+    fn next_deadline(&self) -> Option<Instant>;
+    fn handle_timeout(&mut self, now: Instant);
+    fn service(&mut self, now: Instant, stack: &mut Self::Stack) -> Result<(), CoreError>;
+    fn poll_stack_action(&mut self) -> Option<StackAction>;
+}
+
+pub enum StackAction {
+    Disconnect { handle: ConnHandle, reason: Status },
+    AcceptPairing { addr: BdAddr },
+    RejectPairing { addr: BdAddr, reason: Status },
+}
+
+pub struct Actions { /* private */ }
+impl Actions {
+    pub const fn new() -> Self;
+    pub fn drive<F: bt_classic_core::ActionSource + ?Sized>(&mut self, facade: &mut F, now: Instant, stack: &mut DefaultStack) -> Result<(), CoreError>;
+}
+```
+
+- `handle_event` cannot call the stack because the event borrows it, so an
+  application queues `StackAction` values (for example a pairing decision) and
+  the runner applies them after `service`.
+- `Actions` bundles a `PendingActions` queue with `bt_classic_core::drive`, so a
+  profile wrapper no longer writes the poll/apply/retry loop by hand.
+- Core and `embassy-time` durations are converted with `core_duration` and
+  `embassy_duration`, because the orphan rules prevent a `From` impl in this
+  crate.

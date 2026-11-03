@@ -56,7 +56,7 @@ pub mod sink;
 pub mod source;
 
 #[doc(hidden)]
-pub use bt_classic_core::sdp_record;
+pub use bt_classic_core::{sdp_record, sdp_record_value};
 
 /// The SBC codec, re-exported for profile users.
 pub use bt_classic_sbc as codec;

@@ -31,10 +31,10 @@ const IMAGE_CHUNK: usize = 256;
 const THUMBNAIL: &[u8] = b"\xff\xd8linked-thumbnail\xff\xd9";
 const PROPERTIES: &[u8] = b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<image-properties version=\"1.0\">\n<handle>1234567</handle>\n<name>cover.jpg</name>\n<format>JPEG</format>\n<size>700</size>\n<width>300</width>\n<height>300</height>\n<bits-per-pixel>24</bits-per-pixel>\n<encoding>JPEG</encoding>\n</image-properties>";
 
-static AVRCP_RECORDS: [ServiceRecord; 1] =
-    *avrcp_target_record!(TARGET_FEATURES, bt_classic_avrcp::sdp::AVRCP_VERSION_1_6);
+static AVRCP_RECORD: ServiceRecord =
+    avrcp_target_record!(TARGET_FEATURES, bt_classic_avrcp::sdp::AVRCP_VERSION_1_6);
 static BIP_RECORDS: [ServiceRecord; 1] = *bip_imaging_responder_record!(COVER_ART_PSM);
-static TARGET_RECORDS: [ServiceRecord; 2] = [AVRCP_RECORDS[0], BIP_RECORDS[0]];
+static TARGET_RECORDS: [ServiceRecord; 2] = [AVRCP_RECORD, BIP_RECORDS[0]];
 static TARGET_DATABASE: &[ServiceRecord] = &TARGET_RECORDS;
 
 struct Harness {

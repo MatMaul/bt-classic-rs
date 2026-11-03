@@ -204,8 +204,13 @@ static DATABASE: &[ServiceRecord] = sdp_records![
 ```
 
 `ServiceRecord::new` and `Attribute::new` are `const` constructors for
-application records. The server validates the database when the stack is
-created: handles must be unique, attribute IDs strictly ascending, and
+application records. `sdp_record!` expands to a `&'static [ServiceRecord; 1]`;
+`sdp_record_value!` yields the bare `ServiceRecord`, which is the form
+`sdp_records!` takes. Profile record macros follow the same convention: the
+AVRCP `avrcp_*_record!` macros return a `ServiceRecord`, and the
+`avrcp_*_records!` variants return the one-element array. The server validates
+the database when the stack is created: handles must be unique, attribute IDs
+strictly ascending, and
 `ServiceClassIDList` well formed. Profile crates allocate handles from the
 disjoint ranges documented in `bt-classic-core::sdp` (`A2DP_HANDLE_RANGE`,
 `HSP_HANDLE_RANGE`, `HFP_HANDLE_RANGE`, `AVRCP_HANDLE_RANGE`,

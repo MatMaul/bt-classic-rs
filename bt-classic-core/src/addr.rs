@@ -6,7 +6,7 @@ use crate::error::Error;
 /// A Bluetooth device address (BD_ADDR).
 ///
 /// The six octets are stored in HCI wire order, that is, least-significant
-/// octet first. [`fmt::Display`] prints them in conventional
+/// octet first. [`core::fmt::Display`] prints them in conventional
 /// `AA:BB:CC:DD:EE:FF` order.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, derive_more::Display, derive_more::Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]

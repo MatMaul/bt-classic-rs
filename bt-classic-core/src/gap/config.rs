@@ -13,6 +13,26 @@ pub const AUTH_REQUIREMENT_MITM: u8 = 0x02;
 /// Authentication requirement bit: dedicated bonding.
 pub const AUTH_REQUIREMENT_DEDICATED_BONDING: u8 = 0x04;
 
+/// Whether controller pairing prompts are answered automatically or gated on
+/// the application.
+///
+/// This is independent of [`SecurityConfig::auto_reply_io_capability`], which
+/// only controls the IO capability stage. When authorization is
+/// [`PairingAuthorization::AppDecision`], the first prompt of a pairing attempt
+/// is held and reported as [`crate::Event::PairingRequest`] instead of being
+/// answered, so the application can refuse a bond without changing how every
+/// later stage is handled.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum PairingAuthorization {
+    /// Answer pairing prompts without asking the application.
+    #[default]
+    Always,
+    /// Report [`crate::Event::PairingRequest`] and wait for
+    /// [`crate::Stack::accept_pairing`] or [`crate::Stack::reject_pairing`].
+    AppDecision,
+}
+
 /// Security-related local configuration used by initialization and the HCI
 /// security procedures.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,6 +57,13 @@ pub struct SecurityConfig {
     /// When disabled, the stack emits [`crate::Event::IoCapabilityRequest`] and
     /// waits for [`crate::Stack::reply_io_capability`].
     pub auto_reply_io_capability: bool,
+    /// Whether pairing prompts need an application decision.
+    ///
+    /// With [`PairingAuthorization::AppDecision`] the first prompt of a pairing
+    /// attempt is held and reported as [`crate::Event::PairingRequest`], so the
+    /// application decides whether to bond without globally suppressing the
+    /// prompts that answer the pairing.
+    pub pairing_authorization: PairingAuthorization,
     /// Out-of-band pairing data.
     ///
     /// When present, `Remote OOB Data Request` is answered automatically.
@@ -55,6 +82,7 @@ impl SecurityConfig {
             oob_data_present: 0,
             authentication_requirements: 0,
             auto_reply_io_capability: false,
+            pairing_authorization: PairingAuthorization::Always,
             oob_data: None,
         }
     }
@@ -74,6 +102,12 @@ impl SecurityConfig {
     /// Enables or disables automatic IO capability replies.
     pub const fn with_auto_reply_io_capability(mut self, enabled: bool) -> Self {
         self.auto_reply_io_capability = enabled;
+        self
+    }
+
+    /// Sets how pairing prompts are authorized.
+    pub const fn with_pairing_authorization(mut self, authorization: PairingAuthorization) -> Self {
+        self.pairing_authorization = authorization;
         self
     }
 

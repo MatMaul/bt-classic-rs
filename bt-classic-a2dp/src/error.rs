@@ -48,6 +48,9 @@ pub enum Error {
     /// The requested feature is not implemented.
     #[display("unsupported operation")]
     Unsupported,
+    /// The peer did not negotiate Delay Reporting for the active stream.
+    #[display("delay reporting not negotiated")]
+    DelayNotNegotiated,
     /// The link does not satisfy the configured security requirements.
     #[display("insufficient link security")]
     InsufficientSecurity,

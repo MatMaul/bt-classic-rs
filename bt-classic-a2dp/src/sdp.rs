@@ -109,7 +109,7 @@ pub const AUDIO_SINK_HANDLE: u32 = 0x0001_0002;
 // The L2CAP PSM and AVDTP version are 16-bit protocol parameters. Keep them
 // as `Value::Uint16` even when the value fits in one octet, because strict SDP
 // clients (for example BTstack's) read them with a 16-bit accessor.
-const AUDIO_SOURCE: ServiceRecord = crate::sdp_record! {
+const AUDIO_SOURCE: ServiceRecord = crate::sdp_record_value! {
     handle: AUDIO_SOURCE_HANDLE,
     classes: [well_known::A2DP_SOURCE, A2DP_PROFILE],
     protocols: [
@@ -125,9 +125,9 @@ const AUDIO_SOURCE: ServiceRecord = crate::sdp_record! {
         SUPPORTED_FEATURES,
         Value::Uint16(source_features::DEFAULT),
     )],
-}[0];
+};
 
-const AUDIO_SINK: ServiceRecord = crate::sdp_record! {
+const AUDIO_SINK: ServiceRecord = crate::sdp_record_value! {
     handle: AUDIO_SINK_HANDLE,
     classes: [well_known::A2DP_SINK, A2DP_PROFILE],
     protocols: [
@@ -143,7 +143,7 @@ const AUDIO_SINK: ServiceRecord = crate::sdp_record! {
         SUPPORTED_FEATURES,
         Value::Uint16(sink_features::DEFAULT),
     )],
-}[0];
+};
 
 /// The default Audio Source service record.
 pub static AUDIO_SOURCE_RECORD: ServiceRecord = AUDIO_SOURCE;

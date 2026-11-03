@@ -259,6 +259,17 @@ pub enum Event<'a> {
         /// Link key type.
         key_type: LinkKeyType,
     },
+    /// A peer is attempting to pair and the application must decide.
+    ///
+    /// This is only emitted when [`crate::PairingAuthorization`] is
+    /// [`crate::PairingAuthorization::AppDecision`]. The controller's prompt is
+    /// held until the application calls [`crate::Stack::accept_pairing`] or
+    /// [`crate::Stack::reject_pairing`], so accepting resumes the normal prompt
+    /// sequence and rejecting aborts the bond.
+    PairingRequest {
+        /// Remote address.
+        addr: BdAddr,
+    },
     /// The controller requests the local Secure Simple Pairing IO capability.
     IoCapabilityRequest {
         /// Remote address.

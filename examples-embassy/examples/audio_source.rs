@@ -187,7 +187,7 @@ fn advance_phase(mut phase: f32, step: f32) -> f32 {
 
 /// The audio source owns the media player, so it is the AVRCP target; a sink,
 /// headset, or speaker is the controller that sends commands to it.
-static AVRCP_TARGET_RECORD: [ServiceRecord; 1] = *bt_classic_avrcp::avrcp_target_record!(
+static AVRCP_TARGET_RECORD: ServiceRecord = bt_classic_avrcp::avrcp_target_record!(
     bt_classic_avrcp::sdp::target_features::DEFAULT,
     bt_classic_avrcp::sdp::AVRCP_PROFILE_VERSION
 );
@@ -197,7 +197,7 @@ static HSP_RECORD: [ServiceRecord; 1] = *bt_classic_hfp::hsp_audio_gateway_recor
 
 static SDP_RECORDS: &[ServiceRecord] = sdp_records![
     bt_classic_a2dp::AUDIO_SOURCE_RECORD,
-    AVRCP_TARGET_RECORD[0],
+    AVRCP_TARGET_RECORD,
     HFP_RECORD[0],
     HSP_RECORD[0],
 ];

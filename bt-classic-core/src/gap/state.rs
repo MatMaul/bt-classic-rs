@@ -143,6 +143,13 @@ pub(crate) struct PendingSecurityRequest {
     pub kind: SecurityRequestKind,
 }
 
+/// A pairing prompt held while the application decides.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PendingPairing {
+    pub addr: BdAddr,
+    pub kind: SecurityRequestKind,
+}
+
 /// A stage of the post-connection link information procedure.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LinkInfoStage {
@@ -166,6 +173,11 @@ pub(crate) struct Connection {
     pub encryption_enabled: bool,
     pub security: SecurityState,
     pub security_procedure: Option<SecurityProcedure>,
+    /// The application authorized pairing on this link.
+    ///
+    /// Set by [`crate::Stack::accept_pairing`]; cleared when the link is
+    /// released, so the next connection asks for a decision again.
+    pub pairing_authorized: bool,
     pub remote_io_capability: Option<u8>,
     pub remote_oob_data_present: u8,
     pub remote_authentication_requirements: u8,
@@ -271,6 +283,7 @@ pub(crate) struct GapState<const MAX_CONNECTIONS: usize> {
     pub pending_remote_name: Option<PendingRemoteName>,
     pub remote_name_result: RemoteNameResult,
     pub pending_security: Vec<PendingSecurityRequest, MAX_PENDING_SECURITY>,
+    pub pending_pairing: Vec<PendingPairing, MAX_PENDING_SECURITY>,
     pub connections: Vec<Option<Connection>, MAX_CONNECTIONS>,
     pub devices: Vec<Option<DeviceEntry>, MAX_DEVICES>,
 }
@@ -284,6 +297,7 @@ impl<const MAX_CONNECTIONS: usize> GapState<MAX_CONNECTIONS> {
             pending_remote_name: None,
             remote_name_result: RemoteNameResult::new(),
             pending_security: Vec::new(),
+            pending_pairing: Vec::new(),
             connections: Vec::new(),
             devices: Vec::new(),
         }
@@ -428,6 +442,32 @@ impl<const MAX_CONNECTIONS: usize> GapState<MAX_CONNECTIONS> {
     /// Drops every pending request for `addr` (for example on disconnection).
     pub fn remove_security_requests(&mut self, addr: BdAddr) {
         self.pending_security.retain(|pending| pending.addr != addr);
+        self.pending_pairing.retain(|pending| pending.addr != addr);
+    }
+
+    /// Records a pairing prompt held for an application decision.
+    ///
+    /// A repeated prompt for the same address replaces the previous one, since
+    /// only the most recent controller prompt is outstanding.
+    pub fn push_pending_pairing(&mut self, request: PendingPairing) {
+        if let Some(existing) = self
+            .pending_pairing
+            .iter_mut()
+            .find(|pending| pending.addr == request.addr)
+        {
+            *existing = request;
+            return;
+        }
+        let _ = self.pending_pairing.push(request);
+    }
+
+    /// Removes and returns the pairing prompt held for `addr`.
+    pub fn take_pending_pairing(&mut self, addr: BdAddr) -> Option<PendingPairing> {
+        let index = self
+            .pending_pairing
+            .iter()
+            .position(|pending| pending.addr == addr)?;
+        Some(self.pending_pairing.swap_remove(index))
     }
 
     /// Returns the earliest security procedure deadline.
@@ -628,6 +668,7 @@ mod tests {
             encryption_enabled: false,
             security: SecurityState::NONE,
             security_procedure: None,
+            pairing_authorized: false,
             remote_io_capability: None,
             remote_oob_data_present: 0,
             remote_authentication_requirements: 0,

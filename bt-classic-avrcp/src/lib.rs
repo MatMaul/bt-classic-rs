@@ -57,7 +57,7 @@ mod session;
 pub mod target;
 
 #[doc(hidden)]
-pub use bt_classic_core::sdp_record;
+pub use bt_classic_core::{sdp_record, sdp_record_value};
 
 pub use controller::{AvrcpController, DefaultAvrcpController, MAX_ATTRIBUTE_IDS};
 pub use error::Error;

@@ -143,6 +143,21 @@ BTstack may send its own `Set Connection Encryption` as soon as authentication
 completes, which can overlap an explicit `encrypt` call; `SecurityManager`
 retries `WouldBlock`. See [Interoperability](INTEROP.md).
 
+Pairing authorization:
+
+- `SecurityConfig::pairing_authorization` defaults to
+  `PairingAuthorization::Always`. Set `AppDecision` to hold the first prompt of
+  a pairing attempt and emit `Event::PairingRequest { addr }` instead of
+  answering the controller.
+- `Stack::accept_pairing(addr)` authorizes the link and releases the held
+  prompt, so the normal sequence (IO capability, confirmation, and so on)
+  continues. `Stack::reject_pairing(addr, reason)` aborts the bond.
+- Authorization is independent of `auto_reply_io_capability`: authorization
+  decides *whether* to pair, while the auto-reply flag decides who answers the
+  IO capability stage after the application accepts.
+- `SecurityManager::clear_link_key()` and `forget(addr)` drop a session key
+  without discarding the configured policy. `reset()` already keeps the key.
+
 ## Events and accessors
 
 Representative events include `Ready`, `InitFailed`, `DeviceDiscovered`,

@@ -49,8 +49,9 @@ pub const BROWSING_PSM: u16 = 0x001b;
 /// The target feature mask our AVRCP target advertises.
 pub const TARGET_FEATURES: u16 = 0x0071;
 
-static TARGET_RECORDS: [ServiceRecord; 1] =
-    *avrcp_target_record!(TARGET_FEATURES, bt_classic_avrcp::sdp::AVRCP_VERSION_1_5);
+static TARGET_RECORD: ServiceRecord =
+    avrcp_target_record!(TARGET_FEATURES, bt_classic_avrcp::sdp::AVRCP_VERSION_1_5);
+static TARGET_RECORDS: [ServiceRecord; 1] = [TARGET_RECORD];
 static TARGET_DATABASE: &[ServiceRecord] = &TARGET_RECORDS;
 
 /// The target feature mask used by the AVRCP 1.6 cover-art tests.
@@ -85,7 +86,7 @@ const fn cover_art_image() -> [u8; COVER_ART_IMAGE_SIZE] {
     image
 }
 
-static COVER_ART_AVRCP_RECORDS: [ServiceRecord; 1] = *avrcp_target_record_with_cover_art!(
+static COVER_ART_AVRCP_RECORD: ServiceRecord = avrcp_target_record_with_cover_art!(
     COVER_ART_FEATURES,
     bt_classic_avrcp::sdp::AVRCP_VERSION_1_6,
     bt_classic_avrcp::sdp::COVER_ART_PSM
@@ -93,7 +94,7 @@ static COVER_ART_AVRCP_RECORDS: [ServiceRecord; 1] = *avrcp_target_record_with_c
 static COVER_ART_BIP_RECORDS: [ServiceRecord; 1] =
     *bip_imaging_responder_record!(bt_classic_core::OBEX_PSM);
 static COVER_ART_TARGET_RECORDS: [ServiceRecord; 2] =
-    [COVER_ART_AVRCP_RECORDS[0], COVER_ART_BIP_RECORDS[0]];
+    [COVER_ART_AVRCP_RECORD, COVER_ART_BIP_RECORDS[0]];
 static COVER_ART_DATABASE: &[ServiceRecord] = &COVER_ART_TARGET_RECORDS;
 
 const CONNECT_TIMEOUT: StdDuration = StdDuration::from_secs(25);

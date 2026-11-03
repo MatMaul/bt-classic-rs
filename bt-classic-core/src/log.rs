@@ -284,6 +284,7 @@ pub fn event_name(event: &Event<'_>) -> &'static str {
         Event::LinkKeyRequest { .. } => "LinkKeyRequest",
         Event::LinkKeyNotification { .. } => "LinkKeyNotification",
         Event::IoCapabilityRequest { .. } => "IoCapabilityRequest",
+        Event::PairingRequest { .. } => "PairingRequest",
         Event::UserConfirmationRequest { .. } => "UserConfirmationRequest",
         Event::UserPasskeyRequest { .. } => "UserPasskeyRequest",
         Event::UserPasskeyNotification { .. } => "UserPasskeyNotification",

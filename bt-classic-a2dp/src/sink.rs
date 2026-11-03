@@ -6,7 +6,7 @@ use bt_classic_core::{debug, info, warn};
 use bt_classic_core::collections::Deque;
 use bt_classic_core::pcm::PcmRing;
 use bt_classic_core::{
-    BdAddr, ChannelId, ConnHandle, DefaultStack, Error as CoreError, Instant, L2capAction,
+    BdAddr, ChannelId, ConnHandle, DefaultStack, Duration, Error as CoreError, Instant, L2capAction,
 };
 use bt_classic_sbc::{Decoder, Preferences};
 
@@ -31,6 +31,12 @@ pub const DEFAULT_PCM_SAMPLES: usize = 8192;
 /// a configuration default, not a derived codec property; callers can scale it
 /// for other SBC configurations.
 pub const DEFAULT_JITTER_TARGET: u32 = 128 * 8;
+
+/// How often a streaming sink reports its delay to the source.
+const DELAY_REPORT_INTERVAL: Duration = Duration::from_secs(1);
+
+/// How soon to retry a delay report that hit a busy signaling channel.
+const DELAY_RETRY_INTERVAL: Duration = Duration::from_millis(20);
 
 /// The sink stream state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -148,6 +154,13 @@ pub struct A2dpSink<'a> {
     have_timestamp: bool,
     ssrc: Option<u32>,
     stats: SinkStats,
+    /// The most recent delay requested by the application, in tenths of a
+    /// millisecond.
+    delay: Option<u16>,
+    /// When the next delay report is due.
+    delay_due: Option<Instant>,
+    /// Whether the peer rejected Delay Reporting for the current stream.
+    delay_unsupported: bool,
     events: Deque<A2dpEvent, MAX_EVENTS>,
     events_dropped: u32,
 }
@@ -199,6 +212,9 @@ impl<'a> A2dpSink<'a> {
             have_timestamp: false,
             ssrc: None,
             stats: SinkStats::default(),
+            delay: None,
+            delay_due: None,
+            delay_unsupported: false,
             events: Deque::new(),
             events_dropped: 0,
         };
@@ -241,6 +257,20 @@ impl<'a> A2dpSink<'a> {
         self.stats
     }
 
+    /// Returns whether the sink is accepting an inbound stream.
+    ///
+    /// This mirrors the internal flag that [`Self::listen`] sets and
+    /// [`Self::disconnect`] clears, so callers do not need to track it.
+    pub const fn is_listening(&self) -> bool {
+        self.listening
+    }
+
+    /// Returns the number of buffered PCM frames (samples per channel).
+    pub fn buffered_frames(&self) -> usize {
+        let channels = self.codec.map_or(2, |codec| codec.channels()).max(1);
+        self.pcm.len() / channels
+    }
+
     /// Returns the AVDTP session for advanced use.
     pub const fn session(&self) -> &Session {
         &self.avdtp
@@ -265,12 +295,35 @@ impl<'a> A2dpSink<'a> {
     /// millisecond.
     ///
     /// This requires Delay Reporting to have been negotiated for the active
-    /// stream; otherwise [`Error::Unsupported`] is returned. A report is a
-    /// normal AVDTP transaction, so [`Error::WouldBlock`] means another
+    /// stream; otherwise [`Error::DelayNotNegotiated`] is returned. A report is
+    /// a normal AVDTP transaction, so [`Error::WouldBlock`] means another
     /// signaling command is outstanding and the caller should retry later.
+    ///
+    /// Most applications should use [`Self::set_delay`] instead, which keeps the
+    /// latest value and schedules and retries the transaction itself.
     pub fn report_delay(&mut self, now: Instant, delay: u16) -> Result<(), Error> {
         self.now = now;
         self.avdtp.report_delay(now, delay)
+    }
+
+    /// Requests a delay report of `delay` tenths of a millisecond.
+    ///
+    /// The latest value is kept and sent while the stream is active, so callers
+    /// can update it as often as they like without handling AVDTP retries. The
+    /// sink retries when the signaling channel is busy and stops once the peer
+    /// did not negotiate Delay Reporting.
+    pub fn set_delay(&mut self, now: Instant, delay: u16) {
+        self.now = now;
+        self.delay = Some(delay);
+        if self.delay_due.is_none() && self.state == SinkState::Streaming {
+            self.delay_due = Some(now);
+        }
+    }
+
+    /// Stops delay reporting and forgets the requested value.
+    pub fn clear_delay(&mut self) {
+        self.delay = None;
+        self.delay_due = None;
     }
 
     /// Connects to a peer that provides an Audio Source service.
@@ -354,6 +407,23 @@ impl<'a> A2dpSink<'a> {
         self.pcm.len()
     }
 
+    /// Discards up to `samples` interleaved samples without reporting an
+    /// underrun.
+    ///
+    /// Returns the number dropped. This is the counterpart to [`Self::read_pcm`]
+    /// for clock-drift correction, where a frame is deliberately thrown away
+    /// rather than delivered.
+    pub fn discard_pcm(&mut self, samples: usize) -> usize {
+        let mut dropped = 0;
+        while dropped < samples {
+            if self.pcm.pop_front().is_none() {
+                break;
+            }
+            dropped += 1;
+        }
+        dropped
+    }
+
     /// Returns the next profile deadline.
     pub fn next_deadline(&self) -> Option<Instant> {
         let mut deadline = self.avdtp.next_deadline();
@@ -364,7 +434,7 @@ impl<'a> A2dpSink<'a> {
                 None => self.now,
             });
         }
-        deadline
+        bt_classic_core::earliest([deadline, self.delay_due])
     }
 
     /// Expires timers and retries deferred operations.
@@ -373,8 +443,38 @@ impl<'a> A2dpSink<'a> {
         if self.pending_start {
             self.try_start();
         }
+        self.service_delay();
         self.avdtp.handle_timeout(now);
         self.drain_avdtp();
+    }
+
+    /// Sends the latest delay when its report is due.
+    fn service_delay(&mut self) {
+        let Some(due) = self.delay_due else {
+            return;
+        };
+        if !Instant::reached(self.now, due) {
+            return;
+        }
+        if self.state != SinkState::Streaming || self.delay_unsupported {
+            self.delay_due = None;
+            return;
+        }
+        let Some(delay) = self.delay else {
+            self.delay_due = None;
+            return;
+        };
+        match self.avdtp.report_delay(self.now, delay) {
+            Ok(()) => self.delay_due = Some(self.now.wrapping_add(DELAY_REPORT_INTERVAL)),
+            Err(Error::WouldBlock) => {
+                self.delay_due = Some(self.now.wrapping_add(DELAY_RETRY_INTERVAL));
+            }
+            Err(Error::DelayNotNegotiated) => {
+                self.delay_unsupported = true;
+                self.delay_due = None;
+            }
+            Err(_) => self.delay_due = None,
+        }
     }
 
     /// Returns the next queued action.
@@ -775,6 +875,8 @@ impl<'a> A2dpSink<'a> {
         let config = common.select(&self.config.preferences)?;
         self.codec = Some(CodecConfig::sbc(config));
         self.decoder = Some(Decoder::new());
+        // A new configuration may or may not negotiate Delay Reporting.
+        self.delay_unsupported = false;
         Ok(())
     }
 
@@ -998,6 +1100,8 @@ impl<'a> A2dpSink<'a> {
         self.tried_seps = 0;
         self.pending_start = false;
         self.reset_reception();
+        self.delay = None;
+        self.delay_due = None;
     }
 
     fn reset_link(&mut self) {
@@ -1030,6 +1134,12 @@ impl<'a> A2dpSink<'a> {
 
 /// A sink that uses the default reordering window.
 pub type DefaultSink<'a> = A2dpSink<'a>;
+
+impl bt_classic_core::ActionSource for A2dpSink<'_> {
+    fn poll_action(&mut self) -> Option<L2capAction<'_>> {
+        A2dpSink::poll_action(self)
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -1349,5 +1459,53 @@ mod tests {
             sink.report_delay(Instant::ZERO, 10),
             Err(Error::UnexpectedState)
         );
+    }
+
+    #[test]
+    fn discard_pcm_drops_frames_without_underrun() {
+        let frame = frame();
+        let mut sink = ready_sink::<8192>();
+        sink.receive_media(&packet(0, 0, &frame));
+        let before = sink.buffered_samples();
+        assert!(before >= 2);
+
+        assert_eq!(sink.discard_pcm(2), 2);
+        assert_eq!(sink.buffered_samples(), before - 2);
+        while let Some(event) = sink.poll_event() {
+            assert!(
+                !matches!(event, A2dpEvent::PcmUnderrun { .. }),
+                "discarding is not an underrun"
+            );
+        }
+    }
+
+    #[test]
+    fn buffered_frames_uses_the_codec_channel_count() {
+        let frame = frame();
+        let mut sink = ready_sink::<8192>();
+        sink.receive_media(&packet(0, 0, &frame));
+        assert_eq!(sink.codec.map(|codec| codec.channels()), Some(2));
+        assert_eq!(sink.buffered_frames(), sink.buffered_samples() / 2);
+    }
+
+    #[test]
+    fn set_delay_schedules_a_report_deadline() {
+        let mut sink = ready_sink::<1024>();
+        assert!(!sink.is_listening());
+
+        sink.set_delay(Instant::ZERO, 42);
+        assert_eq!(sink.next_deadline(), Some(Instant::ZERO));
+
+        sink.clear_delay();
+        // Only the AVDTP deadline remains, which there is none of here.
+        assert_eq!(sink.next_deadline(), None);
+    }
+
+    #[test]
+    fn listen_state_is_visible() {
+        let mut sink = sink_with::<64>(SinkConfig::default());
+        assert!(!sink.is_listening());
+        sink.listen(Instant::ZERO).unwrap();
+        assert!(sink.is_listening());
     }
 }

@@ -13,7 +13,7 @@ pub(crate) mod state;
 pub use crate::hci::ScanEnable;
 pub use config::{
     AUTH_REQUIREMENT_BONDING, AUTH_REQUIREMENT_DEDICATED_BONDING, AUTH_REQUIREMENT_MITM,
-    SecurityConfig,
+    PairingAuthorization, SecurityConfig,
 };
 pub use eir::{Eir, EirAdvertisement, EirRecord, EirRecords, Uuids16, Uuids32, Uuids128};
 pub use security::{OobData, SecurityRequirements, SecurityState};

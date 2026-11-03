@@ -12,10 +12,11 @@ use std::sync::Mutex;
 use bt_classic_a2dp::{A2dpSource, SourceConfig};
 use bt_classic_core::L2capAction;
 use bt_classic_core::{
-    BdAddr, DefaultStack, Event, Instant, StackConfig,
+    BdAddr, DefaultStack, Event, Instant, IoCapabilities, PairingAuthorization, SecurityConfig,
+    StackConfig, Status,
     hci::codes::{event_code, op},
 };
-use bt_classic_embassy::{Application, BlockingRunner, Error, Runner};
+use bt_classic_embassy::{Application, BlockingRunner, Error, Runner, StackAction};
 use bt_classic_tests::support::{a2dp as a2dp_support, record::CoreRecord};
 use bt_hci::ReadHciError;
 use bt_hci::transport::{PacketKind, PacketToController, PacketToHost, Transport};
@@ -565,6 +566,193 @@ fn async_runner_drives_a2dp_sdp_discovery() {
             *kind == PacketKind::Cmd as u8 && body[0..2] == op::CREATE_CONNECTION.to_le_bytes()
         }),
         "create connection was not written"
+    );
+}
+
+/// Which decision the application makes for a reported pairing request.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PairingDecision {
+    Accept,
+    Reject,
+}
+
+/// Drives the runner through a controller-initiated pairing attempt.
+struct PairingApp {
+    target: BdAddr,
+    decision: PairingDecision,
+    ready: bool,
+    connect_requested: bool,
+    connected: bool,
+    /// Set once the fake controller has started pairing on the link.
+    injected: bool,
+    /// Queued for the runner to apply after `service`.
+    action: Option<StackAction>,
+    /// The accepted prompt reached the application.
+    io_requested: bool,
+    replied: bool,
+    rejected: bool,
+}
+
+impl PairingApp {
+    fn new(target: BdAddr, decision: PairingDecision) -> Self {
+        Self {
+            target,
+            decision,
+            ready: false,
+            connect_requested: false,
+            connected: false,
+            injected: false,
+            action: None,
+            io_requested: false,
+            replied: false,
+            rejected: false,
+        }
+    }
+}
+
+impl Application for PairingApp {
+    type Stack = DefaultStack;
+
+    fn handle_event(&mut self, _now: Instant, event: Event<'_>) {
+        match &event {
+            Event::Ready { .. } => self.ready = true,
+            Event::Connected { .. } => self.connected = true,
+            Event::PairingRequest { addr } => match self.decision {
+                PairingDecision::Accept => {
+                    self.action = Some(StackAction::AcceptPairing { addr: *addr });
+                }
+                PairingDecision::Reject => {
+                    self.action = Some(StackAction::RejectPairing {
+                        addr: *addr,
+                        reason: Status::AUTHENTICATION_FAILURE,
+                    });
+                    self.rejected = true;
+                }
+            },
+            Event::IoCapabilityRequest { .. } => self.io_requested = true,
+            _ => {}
+        }
+    }
+
+    fn service(
+        &mut self,
+        now: Instant,
+        stack: &mut Self::Stack,
+    ) -> Result<(), bt_classic_core::Error> {
+        if self.ready && !self.connect_requested && stack.connect(now, self.target).is_ok() {
+            self.connect_requested = true;
+        }
+
+        // Stand in for the controller: once the link is up, the peer starts
+        // pairing by asking for the local IO capability. Feeding the event
+        // through the runner's stack exercises the real event path.
+        if self.connected && !self.injected {
+            self.injected = true;
+            stack
+                .handle_hci_event(
+                    now,
+                    event_code::IO_CAPABILITY_REQUEST,
+                    &self.target.octets(),
+                )
+                .expect("IO capability request is accepted");
+        }
+
+        if self.io_requested && !self.replied {
+            stack.reply_io_capability(self.target, IoCapabilities::NoInputNoOutput)?;
+            self.replied = true;
+        }
+        Ok(())
+    }
+
+    fn poll_stack_action(&mut self) -> Option<StackAction> {
+        self.action.take()
+    }
+
+    fn finished(&self) -> bool {
+        match self.decision {
+            PairingDecision::Accept => self.replied,
+            PairingDecision::Reject => self.rejected,
+        }
+    }
+}
+
+fn pairing_config() -> StackConfig {
+    StackConfig {
+        security: SecurityConfig::new()
+            .with_pairing_authorization(PairingAuthorization::AppDecision),
+        ..StackConfig::default()
+    }
+}
+
+#[test]
+fn async_runner_accepts_an_authorized_pairing() {
+    let transport = FakeTransport::new();
+    let mut runner = Runner::new(
+        DefaultStack::new(pairing_config()),
+        transport,
+        PairingApp::new(PEER, PairingDecision::Accept),
+    );
+
+    let result = block_on(with_timeout(Duration::from_secs(2), runner.run()));
+    assert!(matches!(result, Ok(Ok(()))), "{result:?}");
+
+    let app = runner.app();
+    assert!(
+        app.io_requested,
+        "accepting did not release the held prompt"
+    );
+    assert!(app.replied, "the application never answered the prompt");
+
+    let outbound = runner.transport().outbound();
+    assert!(
+        outbound.iter().any(|(kind, body)| {
+            *kind == PacketKind::Cmd as u8
+                && body[0..2] == op::IO_CAPABILITY_REQUEST_REPLY.to_le_bytes()
+        }),
+        "no IO capability reply was written: {outbound:?}"
+    );
+    assert!(
+        !outbound.iter().any(|(kind, body)| {
+            *kind == PacketKind::Cmd as u8
+                && body[0..2] == op::IO_CAPABILITY_REQUEST_NEGATIVE_REPLY.to_le_bytes()
+        }),
+        "an accepted pairing was also rejected: {outbound:?}"
+    );
+}
+
+#[test]
+fn async_runner_rejects_an_unauthorized_pairing() {
+    let transport = FakeTransport::new();
+    let mut runner = Runner::new(
+        DefaultStack::new(pairing_config()),
+        transport,
+        PairingApp::new(PEER, PairingDecision::Reject),
+    );
+
+    let result = block_on(with_timeout(Duration::from_secs(2), runner.run()));
+    assert!(matches!(result, Ok(Ok(()))), "{result:?}");
+
+    let app = runner.app();
+    assert!(app.rejected, "the pairing request was never reported");
+    assert!(
+        !app.io_requested,
+        "a rejected prompt must not reach the app"
+    );
+
+    let outbound = runner.transport().outbound();
+    assert!(
+        outbound.iter().any(|(kind, body)| {
+            *kind == PacketKind::Cmd as u8
+                && body[0..2] == op::IO_CAPABILITY_REQUEST_NEGATIVE_REPLY.to_le_bytes()
+        }),
+        "no IO capability negative reply was written: {outbound:?}"
+    );
+    assert!(
+        !outbound.iter().any(|(kind, body)| {
+            *kind == PacketKind::Cmd as u8
+                && body[0..2] == op::IO_CAPABILITY_REQUEST_REPLY.to_le_bytes()
+        }),
+        "a rejected pairing was also answered: {outbound:?}"
     );
 }
 

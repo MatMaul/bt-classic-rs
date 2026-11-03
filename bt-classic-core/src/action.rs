@@ -125,3 +125,30 @@ impl L2capAction<'_> {
         }
     }
 }
+
+/// A profile facade that queues [`L2capAction`] values for the caller.
+///
+/// Profiles emit one action at a time through an inherent `poll_action` method
+/// with the same signature. Implementing this trait lets a facade be driven by
+/// [`drive`], which applies the queue and retries deferred operations.
+pub trait ActionSource {
+    /// Returns the next queued action.
+    fn poll_action(&mut self) -> Option<L2capAction<'_>>;
+}
+
+/// Applies every action `facade` queued, then retries deferred operations.
+///
+/// This is the apply loop every profile wrapper otherwise writes by hand. An
+/// [`Error::WouldBlock`] action is stored in `pending` and retried on the next
+/// call.
+pub fn drive<F: ActionSource + ?Sized>(
+    facade: &mut F,
+    stack: &mut DefaultStack,
+    now: Instant,
+    pending: &mut PendingActions,
+) -> Result<(), Error> {
+    while let Some(action) = facade.poll_action() {
+        action.apply(stack, now, pending)?;
+    }
+    pending.retry(stack, now)
+}

@@ -12,11 +12,12 @@ use crate::error::Error;
 use crate::event::Event;
 use crate::gap::{
     AUTH_REQUIREMENT_MITM, ConnectionInfo, DeviceInfo, DisconnectReason, Eir, EirAdvertisement,
-    InquiryParams, MAX_EIR_LEN, RejectReason, RemoteVersion, ScanEnable, SecurityConfig,
-    SecurityRequirements, SecurityState,
+    InquiryParams, MAX_EIR_LEN, PairingAuthorization, RejectReason, RemoteVersion, ScanEnable,
+    SecurityConfig, SecurityRequirements, SecurityState,
     state::{
         Connection, GapState, InquiryState, LinkInfoStage, PendingConnect, PendingIncoming,
-        PendingRemoteName, PendingSecurityRequest, SecurityProcedure, SecurityRequestKind,
+        PendingPairing, PendingRemoteName, PendingSecurityRequest, SecurityProcedure,
+        SecurityRequestKind,
     },
 };
 use crate::hci::{
@@ -2209,9 +2210,15 @@ impl<
     /// Rejects the outstanding security request for `addr`.
     ///
     /// `reason` is used by the IO capability negative reply; the other negative
-    /// replies carry no reason parameter.
+    /// replies carry no reason parameter. This also rejects a pairing prompt
+    /// held for [`Event::PairingRequest`].
     pub fn reject_pairing(&mut self, addr: BdAddr, reason: Status) -> Result<(), Error> {
         self.require_ready()?;
+        if let Some(pending) = self.gap.take_pending_pairing(addr) {
+            let command = negative_security_reply(pending.kind, addr, reason);
+            self.enqueue_command(CommandContext::GapSecurity, command)?;
+            return Ok(());
+        }
         let request = self
             .gap
             .pending_security
@@ -2220,19 +2227,31 @@ impl<
             .copied()
             .ok_or(Error::NotFound)?;
 
-        let command = match request.kind {
-            SecurityRequestKind::LinkKey => Command::LinkKeyRequestNegativeReply(addr),
-            SecurityRequestKind::PinCode => Command::PinCodeRequestNegativeReply(addr),
-            SecurityRequestKind::IoCapability => {
-                Command::IoCapabilityRequestNegativeReply { addr, reason }
-            }
-            SecurityRequestKind::UserConfirmation => {
-                Command::UserConfirmationRequestNegativeReply(addr)
-            }
-            SecurityRequestKind::UserPasskey => Command::UserPasskeyRequestNegativeReply(addr),
-        };
+        let command = negative_security_reply(request.kind, addr, reason);
         self.enqueue_command(CommandContext::GapSecurity, command)?;
         let _ = self.gap.take_any_security_request(addr);
+        Ok(())
+    }
+
+    /// Accepts a pairing request reported as [`Event::PairingRequest`].
+    ///
+    /// Marks the link as authorized and releases the held controller prompt, so
+    /// the normal prompt sequence (IO capability, confirmation, and so on)
+    /// continues. Calling this with no held prompt still authorizes the link.
+    pub fn accept_pairing(&mut self, addr: BdAddr) -> Result<(), Error> {
+        self.require_ready()?;
+        if let Some(connection) = self.gap.connection_mut_by_addr(addr) {
+            connection.pairing_authorized = true;
+        }
+        if let Some(pending) = self.gap.take_pending_pairing(addr) {
+            info!(
+                "security",
+                "pairing authorized",
+                text("addr"),
+                hex(&addr.octets())
+            );
+            self.emit_security_prompt(pending.kind, addr);
+        }
         Ok(())
     }
 
@@ -3299,6 +3318,7 @@ impl<
             encryption_enabled,
             security,
             security_procedure: None,
+            pairing_authorized: false,
             remote_io_capability: None,
             remote_oob_data_present: 0,
             remote_authentication_requirements: 0,
@@ -3675,6 +3695,13 @@ impl<
     }
 
     fn handle_pin_code_request(&mut self, addr: BdAddr) {
+        if self.gate_pairing(addr, SecurityRequestKind::PinCode) {
+            return;
+        }
+        self.emit_pin_code_request(addr);
+    }
+
+    fn emit_pin_code_request(&mut self, addr: BdAddr) {
         info!(
             "security",
             "pin code requested",
@@ -3689,6 +3716,13 @@ impl<
     }
 
     fn handle_io_capability_request(&mut self, addr: BdAddr) {
+        if self.gate_pairing(addr, SecurityRequestKind::IoCapability) {
+            return;
+        }
+        self.emit_io_capability_request(addr);
+    }
+
+    fn emit_io_capability_request(&mut self, addr: BdAddr) {
         if self.config.security.auto_reply_io_capability {
             let command = Command::IoCapabilityRequestReply {
                 addr,
@@ -3718,6 +3752,45 @@ impl<
         self.push_event(EventMeta::IoCapabilityRequest { addr });
     }
 
+    /// Holds a pairing prompt for the application, returning whether it was
+    /// gated.
+    ///
+    /// Only the first prompt of a pairing attempt is gated: once
+    /// [`Self::accept_pairing`] authorizes the link, the remaining prompts are
+    /// answered through the normal sequence.
+    fn gate_pairing(&mut self, addr: BdAddr, kind: SecurityRequestKind) -> bool {
+        if self.config.security.pairing_authorization != PairingAuthorization::AppDecision {
+            return false;
+        }
+        if self
+            .gap
+            .connection_by_addr(addr)
+            .is_some_and(|connection| connection.pairing_authorized)
+        {
+            return false;
+        }
+        info!(
+            "security",
+            "pairing authorization requested",
+            text("addr"),
+            hex(&addr.octets())
+        );
+        self.gap.push_pending_pairing(PendingPairing { addr, kind });
+        self.push_event(EventMeta::PairingRequest { addr });
+        true
+    }
+
+    /// Releases the pairing prompt held for `addr` after an application
+    /// acceptance.
+    fn emit_security_prompt(&mut self, kind: SecurityRequestKind, addr: BdAddr) {
+        match kind {
+            SecurityRequestKind::PinCode => self.emit_pin_code_request(addr),
+            SecurityRequestKind::IoCapability => self.emit_io_capability_request(addr),
+            SecurityRequestKind::UserPasskey => self.emit_user_passkey_request(addr),
+            _ => {}
+        }
+    }
+
     fn handle_io_capability_response(
         &mut self,
         addr: BdAddr,
@@ -3744,6 +3817,13 @@ impl<
     }
 
     fn handle_user_passkey_request(&mut self, addr: BdAddr) {
+        if self.gate_pairing(addr, SecurityRequestKind::UserPasskey) {
+            return;
+        }
+        self.emit_user_passkey_request(addr);
+    }
+
+    fn emit_user_passkey_request(&mut self, addr: BdAddr) {
         self.gap.push_security_request(PendingSecurityRequest {
             addr,
             kind: SecurityRequestKind::UserPasskey,
@@ -4695,6 +4775,9 @@ enum EventMeta {
     IoCapabilityRequest {
         addr: BdAddr,
     },
+    PairingRequest {
+        addr: BdAddr,
+    },
     UserConfirmationRequest {
         addr: BdAddr,
         numeric_value: u32,
@@ -4864,6 +4947,7 @@ impl EventMeta {
                 key_type,
             }),
             Self::IoCapabilityRequest { addr } => Some(Event::IoCapabilityRequest { addr }),
+            Self::PairingRequest { addr } => Some(Event::PairingRequest { addr }),
             Self::UserConfirmationRequest {
                 addr,
                 numeric_value,
@@ -4921,6 +5005,21 @@ impl EventMeta {
             | Self::SdpServiceRecord { .. }
             | Self::SdpRawResponse { .. } => None,
         }
+    }
+}
+
+/// Builds the negative reply that aborts the controller prompt of `kind`.
+fn negative_security_reply(kind: SecurityRequestKind, addr: BdAddr, reason: Status) -> Command {
+    match kind {
+        SecurityRequestKind::LinkKey => Command::LinkKeyRequestNegativeReply(addr),
+        SecurityRequestKind::PinCode => Command::PinCodeRequestNegativeReply(addr),
+        SecurityRequestKind::IoCapability => {
+            Command::IoCapabilityRequestNegativeReply { addr, reason }
+        }
+        SecurityRequestKind::UserConfirmation => {
+            Command::UserConfirmationRequestNegativeReply(addr)
+        }
+        SecurityRequestKind::UserPasskey => Command::UserPasskeyRequestNegativeReply(addr),
     }
 }
 

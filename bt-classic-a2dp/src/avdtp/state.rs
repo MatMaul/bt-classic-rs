@@ -982,7 +982,7 @@ impl Session {
             .capabilities
             .contains_category(category::DELAY_REPORTING)
         {
-            return Err(Error::Unsupported);
+            return Err(Error::DelayNotNegotiated);
         }
         let acp_seid = stream.remote_seid;
         self.send_command(

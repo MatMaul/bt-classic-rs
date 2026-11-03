@@ -316,6 +316,72 @@ fn io_capability_can_be_answered_automatically() {
 }
 
 #[test]
+fn pairing_request_can_be_authorized_before_the_reply() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let config = StackConfig {
+        security: bt_classic_core::SecurityConfig::new()
+            .with_pairing_authorization(bt_classic_core::PairingAuthorization::AppDecision),
+        ..StackConfig::default()
+    };
+    let mut stack = initialized_with(&controller, config, now);
+    let handle = ConnHandle::new(3).unwrap();
+    establish_link(&mut stack, &controller, now, handle, PEER);
+
+    controller.io_capability_request(&mut stack, now, PEER);
+    assert_eq!(
+        stack.poll_event(),
+        Some(Event::PairingRequest { addr: PEER }),
+        "the prompt is held until the application decides"
+    );
+    assert_eq!(stack.poll_command(), None);
+
+    stack.accept_pairing(PEER).unwrap();
+    assert_eq!(
+        stack.poll_event(),
+        Some(Event::IoCapabilityRequest { addr: PEER }),
+        "accepting releases the held prompt"
+    );
+    assert_eq!(stack.poll_command(), None);
+
+    stack
+        .reply_io_capability(PEER, IoCapabilities::NoInputNoOutput)
+        .unwrap();
+    assert_eq!(
+        poll_one(&mut stack).opcode(),
+        op::IO_CAPABILITY_REQUEST_REPLY
+    );
+}
+
+#[test]
+fn pairing_request_can_be_rejected() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let config = StackConfig {
+        security: bt_classic_core::SecurityConfig::new()
+            .with_pairing_authorization(bt_classic_core::PairingAuthorization::AppDecision),
+        ..StackConfig::default()
+    };
+    let mut stack = initialized_with(&controller, config, now);
+    let handle = ConnHandle::new(4).unwrap();
+    establish_link(&mut stack, &controller, now, handle, PEER);
+
+    controller.io_capability_request(&mut stack, now, PEER);
+    assert_eq!(
+        stack.poll_event(),
+        Some(Event::PairingRequest { addr: PEER })
+    );
+
+    stack
+        .reject_pairing(PEER, Status::AUTHENTICATION_FAILURE)
+        .unwrap();
+    assert_eq!(
+        poll_one(&mut stack).opcode(),
+        op::IO_CAPABILITY_REQUEST_NEGATIVE_REPLY
+    );
+}
+
+#[test]
 fn authenticate_and_encrypt_commands_update_state() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();

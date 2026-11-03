@@ -97,6 +97,30 @@ impl Duration {
     }
 }
 
+/// Returns the earliest of a set of optional deadlines.
+///
+/// `None` entries are ignored, so an iterator of independent profile deadlines
+/// can be combined directly. The comparison is wrap-safe, matching
+/// [`Instant::reached`].
+///
+/// ```
+/// use bt_classic_core::{Instant, Duration};
+///
+/// let a = Instant::from_micros(10);
+/// let b = a.wrapping_add(Duration::from_micros(5));
+/// assert_eq!(bt_classic_core::earliest([Some(b), None, Some(a)]), Some(a));
+/// assert_eq!(bt_classic_core::earliest([None, None]), None);
+/// ```
+pub fn earliest(deadlines: impl IntoIterator<Item = Option<Instant>>) -> Option<Instant> {
+    deadlines.into_iter().flatten().reduce(|current, deadline| {
+        if Instant::reached(current, deadline) {
+            deadline
+        } else {
+            current
+        }
+    })
+}
+
 #[cfg(feature = "defmt")]
 impl defmt::Format for Duration {
     fn format(&self, f: defmt::Formatter<'_>) {

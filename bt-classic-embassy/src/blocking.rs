@@ -15,7 +15,9 @@ use bt_hci::transport::blocking::Transport as BlockingTransport;
 use bt_hci_transport::blocking::TryError;
 
 use crate::adapter::{RawAcl, RawCommand, RawSync, ingest_controller_packet};
-use crate::runner::{Application, BufferSet, DefaultBuffers, Error, StackAccess, earliest};
+use crate::runner::{
+    Application, BufferSet, DefaultBuffers, Error, StackAccess, apply_stack_action,
+};
 
 /// A deferred ACL fragment.
 #[derive(Clone, Copy, Debug)]
@@ -197,6 +199,9 @@ where
             app.handle_event(now, event);
         }
         app.service(now, stack).map_err(Error::Stack)?;
+        while let Some(action) = app.poll_stack_action() {
+            apply_stack_action(stack, action).map_err(Error::Stack)?;
+        }
 
         match transport.read::<ControllerToHostPacket>(buffers.rx()) {
             Ok(packet) => {
@@ -208,7 +213,7 @@ where
             Err(TryError::Error(error)) => return Err(Error::Transport(error)),
         }
 
-        let deadline = earliest(stack.next_deadline(), app.next_deadline());
+        let deadline = bt_classic_core::earliest([stack.next_deadline(), app.next_deadline()]);
         if let Some(deadline) = deadline {
             if Instant::reached(now, deadline) {
                 debug!("runner", "timer due");

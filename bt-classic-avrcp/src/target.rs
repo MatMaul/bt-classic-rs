@@ -203,3 +203,9 @@ impl AvrcpTarget {
 
 /// A target with the default configuration.
 pub type DefaultAvrcpTarget = AvrcpTarget;
+
+impl bt_classic_core::ActionSource for AvrcpTarget {
+    fn poll_action(&mut self) -> Option<L2capAction<'_>> {
+        AvrcpTarget::poll_action(self)
+    }
+}

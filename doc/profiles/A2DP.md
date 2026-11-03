@@ -26,6 +26,14 @@ depends on the profile crate.
 - Security is checked before stream setup; the profile emits
   `SecurityRequired` and never pairs by itself.
 - Delay Reporting is negotiated as an AVDTP service category.
+  `A2dpSink::set_delay` keeps the latest latency and schedules the Delay
+  Reporting transaction itself, retrying a busy signaling channel and stopping
+  after `Error::DelayNotNegotiated`; `clear_delay` forgets it.
+- `A2dpSink::buffered_frames` reports whole frames from the negotiated channel
+  count, and `discard_pcm` drops frames for clock-drift correction without
+  reporting `PcmUnderrun`.
+- `A2dpSink::is_listening` mirrors the listen state that `listen` sets and
+  `disconnect` clears, so callers do not track it separately.
 
 Representative types are listed in [API](../API.md).
 

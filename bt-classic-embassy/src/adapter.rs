@@ -358,6 +358,26 @@ mod tests {
         fn poll_event(&mut self) -> Option<bt_classic_core::Event<'_>> {
             None
         }
+
+        fn disconnect(
+            &mut self,
+            _handle: ConnHandle,
+            _reason: bt_classic_core::Status,
+        ) -> Result<(), CoreError> {
+            Ok(())
+        }
+
+        fn accept_pairing(&mut self, _addr: bt_classic_core::BdAddr) -> Result<(), CoreError> {
+            Ok(())
+        }
+
+        fn reject_pairing(
+            &mut self,
+            _addr: bt_classic_core::BdAddr,
+            _reason: bt_classic_core::Status,
+        ) -> Result<(), CoreError> {
+            Ok(())
+        }
     }
 
     #[test]

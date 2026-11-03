@@ -98,7 +98,7 @@ pub mod log;
 #[cfg(not(any(feature = "log", feature = "defmt")))]
 mod log_noop;
 
-pub use action::L2capAction;
+pub use action::{ActionSource, L2capAction, drive};
 pub use addr::{
     BdAddr, ClassOfDevice, ConnHandle, IoCapabilities, LinkKey, LinkKeyType, PinCode, Role,
 };
@@ -107,8 +107,8 @@ pub use event::Event;
 pub use gap::{
     AUTH_REQUIREMENT_BONDING, AUTH_REQUIREMENT_DEDICATED_BONDING, AUTH_REQUIREMENT_MITM,
     ConnectionInfo, DeviceInfo, DisconnectReason, Eir, EirAdvertisement, EirRecord, EirRecords,
-    InquiryAccessCode, InquiryParams, OobData, RejectReason, RemoteFeatures, RemoteVersion,
-    SecurityConfig, SecurityRequirements, SecurityState, Uuids16, Uuids32, Uuids128,
+    InquiryAccessCode, InquiryParams, OobData, PairingAuthorization, RejectReason, RemoteFeatures,
+    RemoteVersion, SecurityConfig, SecurityRequirements, SecurityState, Uuids16, Uuids32, Uuids128,
 };
 pub use hci::{AclHeader, AclPacket, BroadcastFlag, Command, HciEvent, PbFlag, ScanEnable, Status};
 pub use l2cap::{
@@ -134,4 +134,4 @@ pub use security::{
     SecurityAction, SecurityManager, SecurityNotice, SecurityPolicy, SecurityStage,
 };
 pub use stack::{AclTx, DefaultStack, InitStage, LocalVersion, Stack, StackConfig};
-pub use time::{Duration, Instant};
+pub use time::{Duration, Instant, earliest};

@@ -9,7 +9,8 @@
 use bt_classic_core::{debug, info, warn};
 
 use bt_classic_core::{
-    AclTx, Command, ConnHandle, Error as CoreError, Event, Instant, PbFlag, ScoTx, Stack,
+    AclTx, BdAddr, Command, ConnHandle, DefaultStack, Error as CoreError, Event, Instant, PbFlag,
+    PendingActions, ScoTx, Stack, Status,
 };
 use bt_hci::ControllerToHostPacket;
 use bt_hci::transport::Transport;
@@ -65,6 +66,15 @@ pub trait StackAccess {
 
     /// Returns the next application event.
     fn poll_event(&mut self) -> Option<Event<'_>>;
+
+    /// Disconnects an established ACL link.
+    fn disconnect(&mut self, handle: ConnHandle, reason: Status) -> Result<(), CoreError>;
+
+    /// Accepts a pairing request reported as [`Event::PairingRequest`].
+    fn accept_pairing(&mut self, addr: BdAddr) -> Result<(), CoreError>;
+
+    /// Rejects a pairing request or an outstanding security prompt.
+    fn reject_pairing(&mut self, addr: BdAddr, reason: Status) -> Result<(), CoreError>;
 }
 
 impl<
@@ -128,6 +138,18 @@ impl<
     fn poll_event(&mut self) -> Option<Event<'_>> {
         Stack::poll_event(self)
     }
+
+    fn disconnect(&mut self, handle: ConnHandle, reason: Status) -> Result<(), CoreError> {
+        Stack::disconnect(self, handle, reason)
+    }
+
+    fn accept_pairing(&mut self, addr: BdAddr) -> Result<(), CoreError> {
+        Stack::accept_pairing(self, addr)
+    }
+
+    fn reject_pairing(&mut self, addr: BdAddr, reason: Status) -> Result<(), CoreError> {
+        Stack::reject_pairing(self, addr, reason)
+    }
 }
 
 /// Application hooks used by the async and blocking runners.
@@ -154,6 +176,16 @@ pub trait Application {
         let _ = now;
     }
 
+    /// Returns the next stack-level action to apply.
+    ///
+    /// [`Self::handle_event`] cannot call the stack because the event borrows
+    /// it, so an application that must react to an event (for example by
+    /// refusing a pairing request) queues the action here. The runner applies
+    /// every queued action after [`Self::service`].
+    fn poll_stack_action(&mut self) -> Option<StackAction> {
+        None
+    }
+
     /// Applies queued profile actions to the stack.
     fn service(&mut self, now: Instant, stack: &mut Self::Stack) -> Result<(), CoreError> {
         let _ = (now, stack);
@@ -172,6 +204,103 @@ pub trait Application {
     fn finished(&self) -> bool {
         false
     }
+}
+
+/// A stack-level request an [`Application`] cannot make from `handle_event`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StackAction {
+    /// Disconnect an ACL link.
+    Disconnect {
+        /// Connection handle.
+        handle: ConnHandle,
+        /// Disconnect reason.
+        reason: Status,
+    },
+    /// Accept a pairing request reported as `Event::PairingRequest`.
+    AcceptPairing {
+        /// Remote address.
+        addr: BdAddr,
+    },
+    /// Refuse a pairing request or an outstanding security prompt.
+    RejectPairing {
+        /// Remote address.
+        addr: BdAddr,
+        /// Rejection status, used by the IO capability negative reply.
+        reason: Status,
+    },
+}
+
+/// Applies one [`StackAction`].
+pub(crate) fn apply_stack_action<S: StackAccess>(
+    stack: &mut S,
+    action: StackAction,
+) -> Result<(), CoreError> {
+    match action {
+        StackAction::Disconnect { handle, reason } => stack.disconnect(handle, reason),
+        StackAction::AcceptPairing { addr } => stack.accept_pairing(addr),
+        StackAction::RejectPairing { addr, reason } => stack.reject_pairing(addr, reason),
+    }
+}
+
+/// Re-exported so a facade driven by [`Actions`] can implement it without an
+/// extra import.
+pub use bt_classic_core::ActionSource;
+
+/// Applies profile actions and retries deferred ones.
+///
+/// This removes the repeated `poll_action` loop and `PendingActions::retry`
+/// call from every profile wrapper:
+///
+/// ```
+/// use bt_classic_core::{DefaultStack, Instant};
+/// use bt_classic_embassy::Actions;
+///
+/// fn service(
+///     actions: &mut Actions,
+///     sink: &mut dyn bt_classic_core::ActionSource,
+///     stack: &mut DefaultStack,
+///     now: Instant,
+/// ) {
+///     let _ = actions.drive(sink, now, stack);
+/// }
+/// ```
+#[derive(Debug, Default)]
+pub struct Actions {
+    pending: PendingActions,
+}
+
+impl Actions {
+    /// Creates an empty action driver.
+    pub const fn new() -> Self {
+        Self {
+            pending: PendingActions::new(),
+        }
+    }
+
+    /// Applies the facade's queued actions, then retries deferred operations.
+    pub fn drive<F: ActionSource + ?Sized>(
+        &mut self,
+        facade: &mut F,
+        now: Instant,
+        stack: &mut DefaultStack,
+    ) -> Result<(), CoreError> {
+        bt_classic_core::drive(facade, stack, now, &mut self.pending)
+    }
+
+    /// Returns the retry queue for advanced use.
+    pub fn pending(&mut self) -> &mut PendingActions {
+        &mut self.pending
+    }
+}
+
+/// Converts an `embassy-time` duration to the core's microsecond duration.
+pub const fn core_duration(duration: embassy_time::Duration) -> bt_classic_core::Duration {
+    bt_classic_core::Duration::from_micros(duration.as_micros())
+}
+
+/// Converts a core duration to an `embassy-time` duration.
+pub const fn embassy_duration(duration: bt_classic_core::Duration) -> embassy_time::Duration {
+    embassy_time::Duration::from_micros(duration.as_micros())
 }
 
 /// A runner error.
@@ -379,6 +508,11 @@ where
                 app.handle_event(now, event);
             }
             app.service(now, stack).map_err(Error::Stack)?;
+            let mut applied_action = false;
+            while let Some(action) = app.poll_stack_action() {
+                apply_stack_action(stack, action).map_err(Error::Stack)?;
+                applied_action = true;
+            }
 
             while let Some(command) = stack.poll_command() {
                 let len = command.encode(buffers.command()).map_err(Error::Stack)?;
@@ -411,8 +545,16 @@ where
                 return Ok(());
             }
 
+            // A stack action can queue an application event without producing
+            // an HCI command. Re-run the loop so the event is delivered before
+            // waiting on the transport, which would otherwise block forever
+            // when no deadline is pending.
+            if applied_action {
+                continue;
+            }
+
             now = core_now();
-            let deadline = earliest(stack.next_deadline(), app.next_deadline());
+            let deadline = bt_classic_core::earliest([stack.next_deadline(), app.next_deadline()]);
 
             // How long to wait for controller input. `None` waits indefinitely.
             let wait = match deadline {
@@ -424,7 +566,7 @@ where
                     );
                     stack.handle_timeout(now);
                     app.handle_timeout(now);
-                    match earliest(stack.next_deadline(), app.next_deadline()) {
+                    match bt_classic_core::earliest([stack.next_deadline(), app.next_deadline()]) {
                         // The timer moved forward: run another pass immediately.
                         Some(next) if !Instant::reached(core_now(), next) => continue,
                         // The deadline is still due. Waiting on it again would
@@ -483,16 +625,4 @@ const SELF_DEADLINE_WAIT_MICROS: u64 = 1_000;
 
 fn core_now() -> Instant {
     Instant::from_micros(EmbassyInstant::now().as_micros())
-}
-
-pub(crate) fn earliest(left: Option<Instant>, right: Option<Instant>) -> Option<Instant> {
-    match (left, right) {
-        (Some(left), Some(right)) => Some(if Instant::reached(right, left) {
-            left
-        } else {
-            right
-        }),
-        (Some(deadline), None) | (None, Some(deadline)) => Some(deadline),
-        (None, None) => None,
-    }
 }

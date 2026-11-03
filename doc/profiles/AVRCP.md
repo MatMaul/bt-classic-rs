@@ -5,6 +5,15 @@ control and browsing PDUs through 1.6, the `AvrcpController`/`AvrcpTarget`
 facades, and controller/target SDP records. AVRCP 1.6 cover art is embedded
 BIP Image Pull over OBEX, described in [OBEX](OBEX.md).
 
+## SDP records
+
+`avrcp_controller_record!`, `avrcp_target_record!`, and
+`avrcp_target_record_with_cover_art!` expand to a `ServiceRecord` value, so they
+can be passed straight to `sdp_records!` alongside the records of other
+profiles. The `avrcp_controller_records!`, `avrcp_target_records!`, and
+`avrcp_target_records_with_cover_art!` variants return the one-element array
+form.
+
 ## AVCTP
 
 - L2CAP PSM `0x0017` for the control channel and `0x001B` for browsing.

@@ -159,6 +159,38 @@ macro_rules! sdp_records {
     };
 }
 
+/// Builds one service record as a `ServiceRecord` value.
+///
+/// This is the value form of `sdp_record!`, whose expansion is a
+/// `&'static [ServiceRecord; 1]`. Use it when composing a database with
+/// `sdp_records!`, which takes `ServiceRecord` expressions:
+///
+/// ```
+/// use bt_classic_core::{ServiceRecord, Uuid, sdp_record_value, sdp_records};
+/// use bt_classic_core::sdp::{well_known, Value};
+///
+/// static RECORD: ServiceRecord = sdp_record_value! {
+///     handle: 0x0001_0001,
+///     classes: [Uuid::Uuid16(0x1101)],
+///     protocols: [
+///         [Value::Uuid(well_known::L2CAP), Value::Uint16(0x0003)],
+///         [Value::Uuid(well_known::RFCOMM), Value::Uint(1)],
+///     ],
+///     profile: [Uuid::Uuid16(0x1101), Value::Uint16(0x0102)],
+///     name: b"Serial Port",
+///     attributes: [],
+/// };
+/// static DATABASE: &[ServiceRecord] = sdp_records![RECORD];
+/// # let _ = DATABASE;
+/// ```
+#[macro_export]
+macro_rules! sdp_record_value {
+    ($($tt:tt)*) => {{
+        const __SD_RECORDS: &[$crate::sdp::ServiceRecord; 1] = $crate::sdp_record! { $($tt)* };
+        __SD_RECORDS[0]
+    }};
+}
+
 /// Builds one service record from the attribute set profiles share.
 ///
 /// The macro emits the record handle, `ServiceClassIDList`,

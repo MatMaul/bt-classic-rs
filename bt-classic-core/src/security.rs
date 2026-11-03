@@ -290,6 +290,27 @@ impl SecurityManager {
         self.link_key = Some((addr, key));
     }
 
+    /// Clears the session link key.
+    ///
+    /// The next link key request is rejected so the controller falls back to
+    /// pairing. Unlike dropping the whole manager this keeps the configured
+    /// policy, so forcing a fresh bond does not silently reset it.
+    pub fn clear_link_key(&mut self) {
+        self.link_key = None;
+    }
+
+    /// Forgets the session link key if it belongs to `addr`.
+    ///
+    /// A key for another peer is kept, so forgetting one bond does not unpair a
+    /// different device.
+    pub fn forget(&mut self, addr: BdAddr) {
+        if let Some((known, _)) = self.link_key
+            && known == addr
+        {
+            self.link_key = None;
+        }
+    }
+
     /// Starts authenticating a freshly connected link.
     pub fn on_connected(&mut self, handle: ConnHandle) {
         self.reset();
@@ -732,6 +753,38 @@ mod tests {
             security.pop_action(),
             Some(SecurityAction::ReplyLinkKey { addr: PEER, key })
         );
+    }
+
+    #[test]
+    fn clearing_the_session_key_forces_a_new_pairing() {
+        let mut security = manager();
+        let key = LinkKey::new([0x5a; 16]);
+        security.set_link_key(PEER, key);
+        security.clear_link_key();
+        assert_eq!(security.link_key(), None);
+
+        security.handle_event(&Event::LinkKeyRequest { addr: PEER });
+        assert_eq!(
+            security.pop_action(),
+            Some(SecurityAction::Reject {
+                addr: PEER,
+                reason: Status::PIN_OR_KEY_MISSING,
+            })
+        );
+    }
+
+    #[test]
+    fn forgetting_one_key_keeps_another() {
+        const OTHER: BdAddr = BdAddr::new([0x01, 0x02, 0x03, 0x04, 0x05, 0x06]);
+        let mut security = manager();
+        let key = LinkKey::new([0x5a; 16]);
+        security.set_link_key(PEER, key);
+
+        security.forget(OTHER);
+        assert_eq!(security.link_key(), Some((PEER, key)));
+
+        security.forget(PEER);
+        assert_eq!(security.link_key(), None);
     }
 
     #[test]
