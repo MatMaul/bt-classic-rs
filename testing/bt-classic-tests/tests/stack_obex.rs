@@ -8,12 +8,12 @@
 mod support;
 
 use bt_classic_core::{
-    ConnHandle, Event as CoreEvent, Instant, PsmPolicy, SdpConfig, SecurityRequirements,
+    ConnHandle, Event as CoreEvent, Instant, PsmPolicy, Role, SdpConfig, SecurityRequirements,
     StackConfig, Status,
 };
 use bt_classic_obex::{
     BipClient, BipClientEvent, BipObjectType, BipRequest, BipServer, BipServerEvent, Error,
-    ImageHandle, ImageProperties, ObexConfig, ObexInput, ObexOperation, ResponseCode,
+    ImageHandle, ImageProperties, ObexConfig, ObexOperation, ResponseCode,
     sdp::{self, IMAGING_RESPONDER_RECORD},
 };
 use support::action_queue::ActionQueue;
@@ -121,18 +121,20 @@ impl Harness {
         self.client
             .handle_core_event(
                 self.now,
-                ObexInput::Connected {
+                &CoreEvent::Connected {
                     handle: self.pair.handle,
                     addr: PEER_A,
+                    role: Role::Central,
                 },
             )
             .unwrap();
         self.server
             .handle_core_event(
                 self.now,
-                ObexInput::Connected {
+                &CoreEvent::Connected {
                     handle: self.pair.handle,
                     addr: PEER_B,
+                    role: Role::Central,
                 },
             )
             .unwrap();
@@ -145,18 +147,20 @@ impl Harness {
         self.client
             .handle_core_event(
                 self.now,
-                ObexInput::Connected {
+                &CoreEvent::Connected {
                     handle: self.pair.handle,
                     addr: PEER_A,
+                    role: Role::Central,
                 },
             )
             .unwrap();
         self.server
             .handle_core_event(
                 self.now,
-                ObexInput::Connected {
+                &CoreEvent::Connected {
                     handle: self.pair.handle,
                     addr: PEER_B,
+                    role: Role::Central,
                 },
             )
             .unwrap();
@@ -219,110 +223,7 @@ impl Harness {
         let mut progress = false;
         while let Some(event) = self.pair.a.poll_event() {
             progress = true;
-            match event {
-                CoreEvent::L2capChannelOpened {
-                    handle,
-                    cid,
-                    psm,
-                    mtu,
-                    direction,
-                } => {
-                    self.client
-                        .handle_core_event(
-                            self.now,
-                            ObexInput::L2capChannelOpened {
-                                handle,
-                                cid,
-                                psm,
-                                mtu,
-                                direction,
-                            },
-                        )
-                        .unwrap();
-                }
-                CoreEvent::L2capData { handle, cid, data } => {
-                    self.client
-                        .handle_core_event(self.now, ObexInput::L2capData { handle, cid, data })
-                        .unwrap();
-                }
-                CoreEvent::L2capChannelClosed {
-                    handle,
-                    cid,
-                    reason,
-                } => {
-                    self.client
-                        .handle_core_event(
-                            self.now,
-                            ObexInput::L2capChannelClosed {
-                                handle,
-                                cid,
-                                reason,
-                            },
-                        )
-                        .unwrap();
-                }
-                CoreEvent::Disconnected { handle, reason, .. } => {
-                    self.client
-                        .handle_core_event(self.now, ObexInput::Disconnected { handle, reason })
-                        .unwrap();
-                }
-                CoreEvent::SecurityRequired {
-                    handle,
-                    requirements,
-                    ..
-                } => {
-                    self.client
-                        .handle_core_event(
-                            self.now,
-                            ObexInput::SecurityRequired {
-                                handle,
-                                requirements,
-                            },
-                        )
-                        .unwrap();
-                }
-                CoreEvent::SdpServiceRecord {
-                    handle,
-                    record_handle,
-                    attributes,
-                } => {
-                    self.client
-                        .handle_core_event(
-                            self.now,
-                            ObexInput::SdpServiceRecord {
-                                handle,
-                                record_handle,
-                                attributes,
-                            },
-                        )
-                        .unwrap();
-                }
-                CoreEvent::SdpComplete {
-                    handle,
-                    total_records,
-                } => {
-                    self.client
-                        .handle_core_event(
-                            self.now,
-                            ObexInput::SdpComplete {
-                                handle,
-                                total_records,
-                            },
-                        )
-                        .unwrap();
-                }
-                CoreEvent::SdpMore { handle } => {
-                    self.client
-                        .handle_core_event(self.now, ObexInput::SdpMore { handle })
-                        .unwrap();
-                }
-                CoreEvent::SdpError { handle, error } => {
-                    self.client
-                        .handle_core_event(self.now, ObexInput::SdpError { handle, error })
-                        .unwrap();
-                }
-                _ => {}
-            }
+            self.client.handle_core_event(self.now, &event).unwrap();
         }
 
         while let Some(event) = self.client.poll_event() {
@@ -366,78 +267,7 @@ impl Harness {
         let mut progress = false;
         while let Some(event) = self.pair.b.poll_event() {
             progress = true;
-            match event {
-                CoreEvent::L2capChannelRequest { handle, cid, psm } => {
-                    self.server
-                        .handle_core_event(
-                            self.now,
-                            ObexInput::L2capChannelRequest { handle, cid, psm },
-                        )
-                        .unwrap();
-                }
-                CoreEvent::L2capChannelOpened {
-                    handle,
-                    cid,
-                    psm,
-                    mtu,
-                    direction,
-                } => {
-                    self.server
-                        .handle_core_event(
-                            self.now,
-                            ObexInput::L2capChannelOpened {
-                                handle,
-                                cid,
-                                psm,
-                                mtu,
-                                direction,
-                            },
-                        )
-                        .unwrap();
-                }
-                CoreEvent::L2capData { handle, cid, data } => {
-                    self.server
-                        .handle_core_event(self.now, ObexInput::L2capData { handle, cid, data })
-                        .unwrap();
-                }
-                CoreEvent::L2capChannelClosed {
-                    handle,
-                    cid,
-                    reason,
-                } => {
-                    self.server
-                        .handle_core_event(
-                            self.now,
-                            ObexInput::L2capChannelClosed {
-                                handle,
-                                cid,
-                                reason,
-                            },
-                        )
-                        .unwrap();
-                }
-                CoreEvent::Disconnected { handle, reason, .. } => {
-                    self.server
-                        .handle_core_event(self.now, ObexInput::Disconnected { handle, reason })
-                        .unwrap();
-                }
-                CoreEvent::SecurityRequired {
-                    handle,
-                    requirements,
-                    ..
-                } => {
-                    self.server
-                        .handle_core_event(
-                            self.now,
-                            ObexInput::SecurityRequired {
-                                handle,
-                                requirements,
-                            },
-                        )
-                        .unwrap();
-                }
-                _ => {}
-            }
+            self.server.handle_core_event(self.now, &event).unwrap();
         }
 
         let mut pending = Vec::new();
@@ -658,7 +488,7 @@ fn malformed_headers_are_reported_without_panicking() {
         .client
         .handle_core_event(
             harness.now,
-            ObexInput::L2capData {
+            &CoreEvent::L2capData {
                 handle: harness.handle(),
                 cid,
                 data: &malformed,
@@ -692,9 +522,10 @@ fn security_requirements_block_connection_until_satisfied() {
     client
         .handle_core_event(
             now,
-            ObexInput::Connected {
+            &CoreEvent::Connected {
                 handle: pair.handle,
                 addr: PEER_A,
+                role: Role::Central,
             },
         )
         .unwrap();
@@ -717,9 +548,11 @@ fn security_requirements_block_connection_until_satisfied() {
     client
         .handle_core_event(
             now,
-            ObexInput::SecurityState {
+            &CoreEvent::EncryptionChanged {
                 handle: pair.handle,
-                state: security,
+                enabled: security.encrypted,
+                key_size: 16,
+                security,
             },
         )
         .unwrap();

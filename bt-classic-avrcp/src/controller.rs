@@ -1,16 +1,16 @@
 //! AVRCP Controller (CT) facade.
 
 use bt_classic_core::wire::Writer;
-use bt_classic_core::{BdAddr, ConnHandle, DefaultStack, Error as CoreError, Instant, L2capAction};
+use bt_classic_core::{
+    BdAddr, ConnHandle, DefaultStack, Error as CoreError, Event, Instant, L2capAction,
+};
 use bt_classic_obex::ImageHandle;
 
 use crate::error::Error;
 use crate::pdu::{
     AttributeIds, BrowsingCommand, CapabilityId, Command, NotificationEvent, SCOPE_MEDIA_PLAYER,
 };
-use crate::profile::{
-    AvrcpConfig, AvrcpEvent, AvrcpInput, AvrcpRole, AvrcpState, PassthroughOperation,
-};
+use crate::profile::{AvrcpConfig, AvrcpEvent, AvrcpRole, AvrcpState, PassthroughOperation};
 use crate::session::Engine;
 
 /// Maximum number of attribute identifiers accepted by one request.
@@ -174,9 +174,9 @@ impl AvrcpController {
         self.engine.poll_event()
     }
 
-    /// Consumes one normalized core event.
-    pub fn handle_core_event(&mut self, now: Instant, input: AvrcpInput<'_>) -> Result<(), Error> {
-        self.engine.handle_core_event(now, input)
+    /// Consumes one core event.
+    pub fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Error> {
+        self.engine.handle_core_event(now, event)
     }
 
     /// Expires timers.

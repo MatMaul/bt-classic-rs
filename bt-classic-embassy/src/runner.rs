@@ -9,8 +9,8 @@
 use bt_classic_core::{debug, info, warn};
 
 use bt_classic_core::{
-    AclTx, BdAddr, Command, ConnHandle, Error as CoreError, Event, Instant, PbFlag,
-    PendingActions, ScoTx, Stack, Status,
+    AclTx, BdAddr, Command, ConnHandle, Error as CoreError, Event, Instant, PbFlag, PendingActions,
+    ScoTx, Stack, Status,
 };
 use bt_hci::ControllerToHostPacket;
 use bt_hci::transport::Transport;
@@ -570,7 +570,8 @@ where
             now = core_now();
             let app_deadline = app.next_deadline();
             let app_already_serviced = app_deadline.is_some_and(|deadline| {
-                Instant::reached(now, deadline) && serviced_app_deadline == Some(deadline.as_micros())
+                Instant::reached(now, deadline)
+                    && serviced_app_deadline == Some(deadline.as_micros())
             });
             let pending_app = if app_already_serviced {
                 None

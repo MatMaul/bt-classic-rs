@@ -106,7 +106,7 @@ pub use addr::{
     BdAddr, ClassOfDevice, ConnHandle, IoCapabilities, LinkKey, LinkKeyType, PinCode, Role,
 };
 pub use error::Error;
-pub use event::Event;
+pub use event::{Event, L2capEvent, LinkEvent, SdpEvent};
 pub use gap::{
     AUTH_REQUIREMENT_BONDING, AUTH_REQUIREMENT_DEDICATED_BONDING, AUTH_REQUIREMENT_MITM,
     ConnectionInfo, DeviceInfo, DisconnectReason, Eir, EirAdvertisement, EirRecord, EirRecords,

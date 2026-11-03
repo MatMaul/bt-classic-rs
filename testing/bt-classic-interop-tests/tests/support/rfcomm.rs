@@ -342,7 +342,7 @@ impl RfcommHarness {
             if let Some(record) = CoreRecord::from_core(event) {
                 if let Some(input) = shared_rfcomm::input(&record) {
                     session
-                        .handle_core_event(now, input)
+                        .handle_core_event(now, &input)
                         .map_err(|error| format!("session rejected a core event: {error:?}"))?;
                 }
             }

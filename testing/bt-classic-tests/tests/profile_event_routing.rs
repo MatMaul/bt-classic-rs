@@ -6,22 +6,21 @@
 
 mod support;
 
-use bt_classic_a2dp::{A2dpInput, A2dpSource, AVDTP_PSM, SourceConfig};
-use bt_classic_avrcp::{AvrcpConfig, AvrcpController, AvrcpInput, BROWSING_PSM, CONTROL_PSM};
+use bt_classic_a2dp::{A2dpSource, AVDTP_PSM, SourceConfig};
+use bt_classic_avrcp::{AvrcpConfig, AvrcpController, BROWSING_PSM, CONTROL_PSM};
 use bt_classic_core::{
     ChannelDirection, ChannelId, ConnHandle, ConnectionResult, Event, Instant, L2capAction,
     L2capChannelParams, PendingActions,
 };
 use bt_classic_hfp::{
-    DefaultHfpHandsFree, DefaultHspHeadset, HfpConfig, HfpFacade, HfpInput, HspConfig, HspFacade,
-    HspInput,
+    DefaultHfpHandsFree, DefaultHspHeadset, HfpConfig, HfpFacade, HspConfig, HspFacade,
 };
 use bt_classic_hid::{
     CONTROL_PSM as HID_CONTROL_PSM, DefaultHidDevice, DefaultHidHost, HidDeviceConfig,
-    HidHostConfig, HidInput, INTERRUPT_PSM as HID_INTERRUPT_PSM,
+    HidHostConfig, INTERRUPT_PSM as HID_INTERRUPT_PSM,
 };
-use bt_classic_obex::{DefaultObexSession, ObexConfig, ObexInput, ObexRole};
-use bt_classic_rfcomm::{DefaultRfcommSession, RfcommConfig, RfcommInput};
+use bt_classic_obex::{DefaultObexSession, ObexConfig, ObexRole};
+use bt_classic_rfcomm::{DefaultRfcommSession, RfcommConfig};
 use bt_classic_tests::support::pcm as shared_pcm;
 use support::{fake_controller::FakeController, stack::initialized};
 
@@ -44,15 +43,11 @@ fn controller() -> AvrcpController {
 }
 
 fn feed_a2dp(source: &mut A2dpSource, now: Instant, event: &Event<'_>) {
-    if let Some(input) = A2dpInput::from_event(event) {
-        source.handle_core_event(now, input).unwrap();
-    }
+    source.handle_core_event(now, event).unwrap();
 }
 
 fn feed_avrcp(controller: &mut AvrcpController, now: Instant, event: &Event<'_>) {
-    if let Some(input) = AvrcpInput::from_event(event) {
-        controller.handle_core_event(now, input).unwrap();
-    }
+    controller.handle_core_event(now, event).unwrap();
 }
 
 fn handle() -> ConnHandle {
@@ -328,67 +323,51 @@ impl Facade {
     fn feed(&mut self, now: Instant, event: &Event<'_>) -> bool {
         match self {
             Self::A2dp(profile) => {
-                if let Some(input) = A2dpInput::from_event(event) {
-                    profile
-                        .handle_core_event(now, input)
-                        .expect("A2DP must accept the event");
-                }
+                profile
+                    .handle_core_event(now, event)
+                    .expect("A2DP must accept the event");
                 profile.poll_action().is_some()
             }
             Self::Avrcp(profile) => {
-                if let Some(input) = AvrcpInput::from_event(event) {
-                    profile
-                        .handle_core_event(now, input)
-                        .expect("AVRCP must accept the event");
-                }
+                profile
+                    .handle_core_event(now, event)
+                    .expect("AVRCP must accept the event");
                 profile.poll_action().is_some()
             }
             Self::Obex(profile) => {
-                if let Some(input) = ObexInput::from_event(event) {
-                    profile
-                        .handle_core_event(now, input)
-                        .expect("OBEX must accept the event");
-                }
+                profile
+                    .handle_core_event(now, event)
+                    .expect("OBEX must accept the event");
                 profile.poll_action().is_some()
             }
             Self::Rfcomm(profile) => {
-                if let Some(input) = RfcommInput::from_event(event) {
-                    profile
-                        .handle_core_event(now, input)
-                        .expect("RFCOMM must accept the event");
-                }
+                profile
+                    .handle_core_event(now, event)
+                    .expect("RFCOMM must accept the event");
                 profile.poll_action().is_some()
             }
             Self::Hfp(profile) => {
-                if let Some(input) = HfpInput::from_event(event) {
-                    profile
-                        .handle_core_event(now, input)
-                        .expect("HFP must accept the event");
-                }
+                profile
+                    .handle_core_event(now, event)
+                    .expect("HFP must accept the event");
                 profile.poll_action().is_some()
             }
             Self::Hsp(profile) => {
-                if let Some(input) = HspInput::from_event(event) {
-                    profile
-                        .handle_core_event(now, input)
-                        .expect("HSP must accept the event");
-                }
+                profile
+                    .handle_core_event(now, event)
+                    .expect("HSP must accept the event");
                 profile.poll_action().is_some()
             }
             Self::HidHost(profile) => {
-                if let Some(input) = HidInput::from_event(event) {
-                    profile
-                        .handle_core_event(now, input)
-                        .expect("HID host must accept the event");
-                }
+                profile
+                    .handle_core_event(now, event)
+                    .expect("HID host must accept the event");
                 profile.poll_action().is_some()
             }
             Self::HidDevice(profile) => {
-                if let Some(input) = HidInput::from_event(event) {
-                    profile
-                        .handle_core_event(now, input)
-                        .expect("HID device must accept the event");
-                }
+                profile
+                    .handle_core_event(now, event)
+                    .expect("HID device must accept the event");
                 profile.poll_action().is_some()
             }
         }

@@ -1,7 +1,7 @@
 //! HFP action application and event mapping.
 
 use bt_classic_core::{DefaultStack, Instant};
-use bt_classic_hfp::{HfpInput, hfp::HfpAction};
+use bt_classic_hfp::hfp::HfpAction;
 
 use crate::support::{
     l2cap,
@@ -40,110 +40,7 @@ pub fn apply_action(
     Ok(())
 }
 
-/// Maps an owned core event to the HFP facade input.
-pub fn input(record: &CoreRecord) -> Option<HfpInput<'_>> {
-    Some(match record {
-        CoreRecord::Connected { handle, addr } => HfpInput::Connected {
-            handle: *handle,
-            addr: *addr,
-        },
-        CoreRecord::Request { handle, cid, psm } => HfpInput::L2capChannelRequest {
-            handle: *handle,
-            cid: *cid,
-            psm: *psm,
-        },
-        CoreRecord::Opened {
-            handle,
-            cid,
-            psm,
-            mtu,
-            direction,
-        } => HfpInput::L2capChannelOpened {
-            handle: *handle,
-            cid: *cid,
-            psm: *psm,
-            mtu: *mtu,
-            direction: *direction,
-        },
-        CoreRecord::Data { handle, cid, data } => HfpInput::L2capData {
-            handle: *handle,
-            cid: *cid,
-            data,
-        },
-        CoreRecord::Closed {
-            handle,
-            cid,
-            reason,
-        } => HfpInput::L2capChannelClosed {
-            handle: *handle,
-            cid: *cid,
-            reason: *reason,
-        },
-        CoreRecord::TxReady { cid } => HfpInput::L2capTxReady { cid: *cid },
-        CoreRecord::SecurityRequired {
-            handle,
-            requirements,
-        } => HfpInput::SecurityRequired {
-            handle: *handle,
-            requirements: *requirements,
-        },
-        CoreRecord::Disconnected { handle, reason } => HfpInput::Disconnected {
-            handle: *handle,
-            reason: *reason,
-        },
-        CoreRecord::SdpRecord {
-            handle,
-            record_handle,
-            attributes,
-        } => HfpInput::SdpServiceRecord {
-            handle: *handle,
-            record_handle: *record_handle,
-            attributes: bt_classic_core::AttributeList::new(attributes),
-        },
-        CoreRecord::SdpComplete {
-            handle,
-            total_records,
-        } => HfpInput::SdpComplete {
-            handle: *handle,
-            total_records: *total_records,
-        },
-        CoreRecord::SdpMore { handle } => HfpInput::SdpMore { handle: *handle },
-        CoreRecord::SdpError { handle, error } => HfpInput::SdpError {
-            handle: *handle,
-            error: *error,
-        },
-        CoreRecord::ScoRequest { addr, link_type } => HfpInput::ScoConnectionRequest {
-            addr: *addr,
-            link_type: *link_type,
-        },
-        CoreRecord::ScoConnected {
-            handle,
-            acl_handle,
-            addr,
-            link_type,
-        } => HfpInput::ScoConnected {
-            handle: *handle,
-            acl_handle: *acl_handle,
-            addr: *addr,
-            link_type: *link_type,
-        },
-        CoreRecord::ScoFailed { addr, status } => HfpInput::ScoConnectionFailed {
-            addr: *addr,
-            status: *status,
-        },
-        CoreRecord::ScoDisconnected { handle, reason } => HfpInput::ScoDisconnected {
-            handle: *handle,
-            reason: *reason,
-        },
-        CoreRecord::ScoData {
-            handle,
-            packet_status,
-            data,
-        } => HfpInput::ScoData {
-            handle: *handle,
-            packet_status: *packet_status,
-            data,
-        },
-        CoreRecord::ScoTxReady { handle } => HfpInput::ScoTxReady { handle: *handle },
-    })
+/// Rebuilds the core event a facade consumes from an owned record.
+pub fn input(record: &CoreRecord) -> Option<bt_classic_core::Event<'_>> {
+    Some(record.event())
 }

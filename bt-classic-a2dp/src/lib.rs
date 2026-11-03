@@ -15,7 +15,7 @@
 //! # Contract
 //!
 //! The application drives the core `Stack` as usual and forwards the relevant
-//! core events through [`A2dpInput`] to the profile. The profile returns
+//! core [`Event`](bt_classic_core::Event) values to the profile. The profile returns
 //! [`bt_classic_core::L2capAction`] values that are applied to the core
 //! (`sdp_connect`, `sdp_search_attributes`, `sdp_continue`, `sdp_disconnect`,
 //! `l2cap_connect`, `l2cap_accept`, `l2cap_reject`, `l2cap_send`,
@@ -64,9 +64,7 @@ pub use bt_classic_sbc as codec;
 pub use error::Error;
 /// Alias for [`Error`] using the name from the implementation plan.
 pub type A2dpError = Error;
-pub use profile::{
-    A2dpEvent, A2dpInput, Codec, CodecConfig, MAX_EVENTS, MAX_SBC_CAPABILITIES_LEN, MediaTx,
-};
+pub use profile::{A2dpEvent, Codec, CodecConfig, MAX_EVENTS, MAX_SBC_CAPABILITIES_LEN, MediaTx};
 pub use sdp::{A2DP_RECORDS, AUDIO_SINK_RECORD, AUDIO_SOURCE_RECORD, RecordInfo};
 pub use sink::{A2dpSink, DEFAULT_PCM_SAMPLES, DefaultSink, SinkConfig, SinkState, SinkStats};
 pub use source::{A2dpSource, DefaultSource, SourceConfig, SourceState};

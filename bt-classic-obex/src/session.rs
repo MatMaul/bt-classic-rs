@@ -13,16 +13,16 @@ use bt_classic_core::collections::{Deque, Vec};
 
 use bt_classic_core::{
     BdAddr, ChannelDirection, ChannelId, ConnHandle, ConnectionResult, DefaultStack,
-    Error as CoreError, Instant, L2capAction, L2capChannelParams, SecurityRequirements,
-    SecurityState, Status, sdp::SDP_PSM,
+    Error as CoreError, Event, Instant, L2capAction, L2capChannelParams, L2capEvent, LinkEvent,
+    SdpEvent, SecurityRequirements, SecurityState, Status, sdp::SDP_PSM,
 };
 
 use crate::error::Error;
 use crate::header::{self, Bytes, PacketWriter};
 use crate::packet::{self, ConnectParams, Message, RequestOpcode, ResponseCode, VERSION};
 use crate::profile::{
-    MAX_IMAGE_HANDLE, MAX_NAME, MAX_OBJECT_TYPE, ObexConfig, ObexEvent, ObexHeaders, ObexInput,
-    ObexOperation, ObexRequest, ObexResponse, ObexRole, ObexState,
+    MAX_IMAGE_HANDLE, MAX_NAME, MAX_OBJECT_TYPE, ObexConfig, ObexEvent, ObexHeaders, ObexOperation,
+    ObexRequest, ObexResponse, ObexRole, ObexState,
 };
 use crate::sdp::{self as bip_sdp, Discovery, SdpAction, discovery};
 
@@ -630,39 +630,48 @@ impl<
     // ---- Core input ---------------------------------------------------
 
     /// Handles a normalised core event.
-    pub fn handle_core_event(&mut self, now: Instant, input: ObexInput<'_>) -> Result<(), Error> {
+    pub fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Error> {
         self.now = now;
-        match input {
-            ObexInput::Connected { handle, addr } => self.on_connected(handle, addr),
-            ObexInput::Disconnected { handle, reason } => self.on_disconnected(handle, reason),
-            ObexInput::SecurityState { handle, state } => self.on_security(handle, state),
-            ObexInput::SecurityRequired {
-                handle,
-                requirements,
-            } => {
-                self.awaiting_security = true;
-                self.emit(QueuedEvent::SecurityRequired {
+        if let Some(link) = event.link() {
+            return match link {
+                LinkEvent::Connected { handle, addr } => self.on_connected(handle, addr),
+                LinkEvent::Disconnected { handle, reason } => self.on_disconnected(handle, reason),
+                LinkEvent::SecurityState { handle, state } => self.on_security(handle, state),
+                LinkEvent::SecurityRequired {
                     handle,
                     requirements,
-                });
-                Ok(())
-            }
-            ObexInput::L2capChannelRequest { handle, cid, psm } => {
-                self.on_channel_request(handle, cid, psm)
-            }
-            ObexInput::L2capChannelOpened {
-                handle,
-                cid,
-                psm,
-                mtu,
-                direction,
-            } => self.on_channel_opened(handle, cid, psm, mtu, direction),
-            ObexInput::L2capData { cid, data, .. } => self.on_data(cid, data),
-            ObexInput::L2capChannelClosed { cid, reason, .. } => {
-                self.on_channel_closed(cid, reason)
-            }
-            ObexInput::L2capTxReady { .. } => Ok(()),
-            ObexInput::SdpServiceRecord { attributes, .. } => {
+                } => {
+                    self.awaiting_security = true;
+                    self.emit(QueuedEvent::SecurityRequired {
+                        handle,
+                        requirements,
+                    });
+                    Ok(())
+                }
+            };
+        }
+        if let Some(l2cap) = event.l2cap() {
+            return match l2cap {
+                L2capEvent::Request { handle, cid, psm } => {
+                    self.on_channel_request(handle, cid, psm)
+                }
+                L2capEvent::Opened {
+                    handle,
+                    cid,
+                    psm,
+                    mtu,
+                    direction,
+                } => self.on_channel_opened(handle, cid, psm, mtu, direction),
+                L2capEvent::Data { cid, data, .. } => self.on_data(cid, data),
+                L2capEvent::Closed { cid, reason, .. } => self.on_channel_closed(cid, reason),
+                L2capEvent::TxReady { .. } => Ok(()),
+            };
+        }
+        let Some(sdp) = event.sdp() else {
+            return Ok(());
+        };
+        match sdp {
+            SdpEvent::ServiceRecord { attributes, .. } => {
                 self.discovery.on_record(
                     bip_sdp::parse_record(attributes)
                         .map(|info| info.usable_for_client().then_some(info))
@@ -670,11 +679,11 @@ impl<
                 );
                 Ok(())
             }
-            ObexInput::SdpMore { handle } => {
+            SdpEvent::More { handle } => {
                 self.discovery.on_more(handle);
                 self.drain_sdp()
             }
-            ObexInput::SdpComplete { handle, .. } => {
+            SdpEvent::Complete { handle, .. } => {
                 let result = self.discovery.on_complete(handle).map_err(Error::from);
                 self.drain_sdp()?;
                 match result {
@@ -697,7 +706,7 @@ impl<
                     }
                 }
             }
-            ObexInput::SdpError { handle, error } => {
+            SdpEvent::Error { handle, error } => {
                 let _ = self.discovery.on_error(handle, error);
                 self.drain_sdp()?;
                 self.state = ObexState::Idle;

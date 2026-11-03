@@ -15,7 +15,8 @@
 //! # Contract
 //!
 //! The application drives the core `Stack` as usual and forwards the relevant
-//! core events through [`HidInput`]. Both facades return
+//! core events through [`HidHost::handle_core_event`] or
+//! [`HidDevice::handle_core_event`]. Both facades return
 //! [`bt_classic_core::L2capAction`] values that the application applies to the
 //! core; a HID profile has no operations beyond SDP and L2CAP. Actions must be
 //! delivered before polling again, and operations that return
@@ -62,7 +63,7 @@ pub use hidp::{
 pub use host::{DefaultHidHost, HidHost};
 pub use profile::{
     CONTROL_CHANNEL_PSM, HID_SERVICE_UUID, HidChannels, HidDeviceConfig, HidEvent, HidHostConfig,
-    HidInput, HidReportRequest, HidRole, HidState, INTERRUPT_CHANNEL_PSM,
+    HidReportRequest, HidRole, HidState, INTERRUPT_CHANNEL_PSM,
 };
 pub use sdp::{
     HID_BATTERY_POWER, HID_BOOT_DEVICE, HID_COUNTRY_CODE, HID_DESCRIPTOR_LIST,

@@ -1,12 +1,11 @@
-//! Shared AVRCP profile types and the normalised core input.
+//! Shared AVRCP profile types.
 //!
-//! The controller and target facades consume [`AvrcpInput`] and emit
-//! [`bt_classic_core::L2capAction`] values that the application applies to the
-//! core `Stack`.
+//! The controller and target facades consume core [`Event`](bt_classic_core::Event)
+//! values and emit [`bt_classic_core::L2capAction`] values that the application
+//! applies to the core `Stack`.
 
 use bt_classic_core::{
-    AttributeList, ChannelDirection, ChannelId, ConnHandle, DEFAULT_MTU, Duration, Event,
-    L2capChannelParams, PsmPolicy, SdpError, SecurityRequirements, SecurityState, Status,
+    ConnHandle, DEFAULT_MTU, Duration, L2capChannelParams, PsmPolicy, SecurityRequirements, Status,
 };
 
 use crate::error::Error;
@@ -632,215 +631,13 @@ pub enum AvrcpEvent<'a> {
     Error(Error),
 }
 
-/// A normalised core event the application forwards to the profile.
-#[derive(Clone, Copy, Debug)]
-pub enum AvrcpInput<'a> {
-    /// An ACL link was established.
-    Connected {
-        /// ACL connection handle.
-        handle: ConnHandle,
-        /// Peer address.
-        addr: bt_classic_core::BdAddr,
-    },
-    /// The peer requested an inbound L2CAP channel.
-    L2capChannelRequest {
-        /// ACL connection handle.
-        handle: ConnHandle,
-        /// Local channel identifier.
-        cid: ChannelId,
-        /// Requested PSM.
-        psm: u16,
-    },
-    /// An L2CAP channel completed configuration.
-    L2capChannelOpened {
-        /// ACL connection handle.
-        handle: ConnHandle,
-        /// Local channel identifier.
-        cid: ChannelId,
-        /// Channel PSM.
-        psm: u16,
-        /// Peer receive MTU.
-        mtu: u16,
-        /// Whether the local stack opened the channel or accepted it from the
-        /// peer.
-        direction: ChannelDirection,
-    },
-    /// A complete L2CAP SDU was received.
-    L2capData {
-        /// ACL connection handle.
-        handle: ConnHandle,
-        /// Local channel identifier.
-        cid: ChannelId,
-        /// SDU bytes.
-        data: &'a [u8],
-    },
-    /// An L2CAP channel closed.
-    L2capChannelClosed {
-        /// ACL connection handle.
-        handle: ConnHandle,
-        /// Local channel identifier.
-        cid: ChannelId,
-        /// HCI disconnect reason.
-        reason: Status,
-    },
-    /// An L2CAP channel has room for another SDU.
-    L2capTxReady {
-        /// Local channel identifier.
-        cid: ChannelId,
-    },
-    /// The link security changed.
-    SecurityState {
-        /// ACL connection handle.
-        handle: ConnHandle,
-        /// Current security state.
-        state: SecurityState,
-    },
-    /// The core blocked a channel until the link is secured.
-    SecurityRequired {
-        /// ACL connection handle.
-        handle: ConnHandle,
-        /// Missing requirements.
-        requirements: SecurityRequirements,
-    },
-    /// The ACL link disconnected.
-    Disconnected {
-        /// ACL connection handle.
-        handle: ConnHandle,
-        /// HCI disconnect reason.
-        reason: Status,
-    },
-    /// An SDP service record was returned.
-    SdpServiceRecord {
-        /// ACL connection handle.
-        handle: ConnHandle,
-        /// Record handle.
-        record_handle: u32,
-        /// Decoded attributes.
-        attributes: AttributeList<'a>,
-    },
-    /// The SDP transaction completed.
-    SdpComplete {
-        /// ACL connection handle.
-        handle: ConnHandle,
-        /// Total number of records.
-        total_records: u16,
-    },
-    /// An SDP response is partial.
-    SdpMore {
-        /// ACL connection handle.
-        handle: ConnHandle,
-    },
-    /// An SDP transaction failed.
-    SdpError {
-        /// ACL connection handle.
-        handle: ConnHandle,
-        /// Failure reason.
-        error: SdpError,
-    },
-}
-
-impl<'a> AvrcpInput<'a> {
-    /// Maps a core event to the AVRCP facade input it affects.
-    ///
-    /// Events that no AVRCP role consumes return `None`.
-    pub fn from_event(event: &Event<'a>) -> Option<Self> {
-        Some(match event {
-            Event::Connected { handle, addr, .. } => Self::Connected {
-                handle: *handle,
-                addr: *addr,
-            },
-            Event::L2capChannelRequest { handle, cid, psm } => Self::L2capChannelRequest {
-                handle: *handle,
-                cid: *cid,
-                psm: *psm,
-            },
-            Event::L2capChannelOpened {
-                handle,
-                cid,
-                psm,
-                mtu,
-                direction,
-            } => Self::L2capChannelOpened {
-                handle: *handle,
-                cid: *cid,
-                psm: *psm,
-                mtu: *mtu,
-                direction: *direction,
-            },
-            Event::L2capData { handle, cid, data } => Self::L2capData {
-                handle: *handle,
-                cid: *cid,
-                data,
-            },
-            Event::L2capChannelClosed {
-                handle,
-                cid,
-                reason,
-            } => Self::L2capChannelClosed {
-                handle: *handle,
-                cid: *cid,
-                reason: *reason,
-            },
-            Event::L2capTxReady { cid } => Self::L2capTxReady { cid: *cid },
-            Event::SecurityRequired {
-                handle,
-                requirements,
-                ..
-            } => Self::SecurityRequired {
-                handle: *handle,
-                requirements: *requirements,
-            },
-            Event::EncryptionChanged {
-                handle, security, ..
-            } => Self::SecurityState {
-                handle: *handle,
-                state: *security,
-            },
-            Event::AuthenticationComplete {
-                handle: Some(handle),
-                security,
-                ..
-            } => Self::SecurityState {
-                handle: *handle,
-                state: *security,
-            },
-            Event::Disconnected { handle, reason, .. } => Self::Disconnected {
-                handle: *handle,
-                reason: *reason,
-            },
-            Event::SdpServiceRecord {
-                handle,
-                record_handle,
-                attributes,
-            } => Self::SdpServiceRecord {
-                handle: *handle,
-                record_handle: *record_handle,
-                attributes: *attributes,
-            },
-            Event::SdpComplete {
-                handle,
-                total_records,
-            } => Self::SdpComplete {
-                handle: *handle,
-                total_records: *total_records,
-            },
-            Event::SdpMore { handle } => Self::SdpMore { handle: *handle },
-            Event::SdpError { handle, error } => Self::SdpError {
-                handle: *handle,
-                error: *error,
-            },
-            _ => return None,
-        })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bt_classic_core::{ErtmParams, L2capMode, L2capModeMask};
+    use bt_classic_core::{ErtmParams, Event, L2capMode, L2capModeMask, LinkEvent, SecurityState};
 
     #[test]
-    fn security_events_map_to_a_security_state_input() {
+    fn security_events_expose_the_link_security_state() {
         let handle = ConnHandle::new(1).unwrap();
         let security = SecurityState {
             authenticated: true,
@@ -853,8 +650,8 @@ mod tests {
             security,
         };
         assert!(matches!(
-            AvrcpInput::from_event(&event),
-            Some(AvrcpInput::SecurityState { handle: h, state })
+            event.link(),
+            Some(LinkEvent::SecurityState { handle: h, state })
                 if h == handle && state == security
         ));
 
@@ -865,8 +662,8 @@ mod tests {
             security,
         };
         assert!(matches!(
-            AvrcpInput::from_event(&changed),
-            Some(AvrcpInput::SecurityState { handle: h, state })
+            changed.link(),
+            Some(LinkEvent::SecurityState { handle: h, state })
                 if h == handle && state == security
         ));
     }

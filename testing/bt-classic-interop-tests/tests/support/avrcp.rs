@@ -22,9 +22,9 @@ use bt_classic_avrcp::pdu::{
     PDU_SET_BROWSED_PLAYER, SCOPE_MEDIA_PLAYER,
 };
 use bt_classic_avrcp::{
-    AvrcpConfig, AvrcpController, AvrcpEvent, AvrcpInput, AvrcpState, AvrcpStatus, AvrcpTarget,
-    CoverArtConfig, CoverArtKind, CoverArtResponseCode, ImageHandle, MetadataConfig,
-    NotificationEvent, PassthroughOperation, PlayStatus, TargetConfig, avrcp_target_record,
+    AvrcpConfig, AvrcpController, AvrcpEvent, AvrcpState, AvrcpStatus, AvrcpTarget, CoverArtConfig,
+    CoverArtKind, CoverArtResponseCode, ImageHandle, MetadataConfig, NotificationEvent,
+    PassthroughOperation, PlayStatus, TargetConfig, avrcp_target_record,
     avrcp_target_record_with_cover_art,
 };
 use bt_classic_core::{
@@ -171,11 +171,11 @@ impl Device {
     fn handle_core_event(
         &mut self,
         now: Instant,
-        input: AvrcpInput<'_>,
+        event: &CoreEvent<'_>,
     ) -> Result<(), bt_classic_avrcp::Error> {
         match self {
-            Self::Controller(controller) => controller.handle_core_event(now, input),
-            Self::Target(target) => target.handle_core_event(now, input),
+            Self::Controller(controller) => controller.handle_core_event(now, event),
+            Self::Target(target) => target.handle_core_event(now, event),
         }
     }
 
@@ -739,7 +739,7 @@ impl AvrcpHarness {
             }
             if let Some(record) = CoreRecord::from_core(event) {
                 if let Some(input) = shared_avrcp::input(&record) {
-                    device.handle_core_event(now, input).map_err(|error| {
+                    device.handle_core_event(now, &input).map_err(|error| {
                         format!(
                             "the AVRCP profile rejected a core event after `{last_command}`: {error:?}"
                         )

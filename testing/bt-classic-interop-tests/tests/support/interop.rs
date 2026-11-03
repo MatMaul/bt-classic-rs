@@ -1230,7 +1230,7 @@ pub fn forward_source(
     let kind = event_kind(&event);
     if let Some(record) = CoreRecord::from_core(event) {
         if let Some(input) = shared_a2dp::input(&record) {
-            source.handle_core_event(now, input).map_err(|error| {
+            source.handle_core_event(now, &input).map_err(|error| {
                 format!(
                     "source rejected {kind}: {error:?} state={}",
                     source.state_name()
@@ -1295,7 +1295,7 @@ pub fn forward_sink(
     }
     if let Some(record) = CoreRecord::from_core(event) {
         if let Some(input) = shared_a2dp::input(&record) {
-            sink.handle_core_event(now, input)
+            sink.handle_core_event(now, &input)
                 .map_err(|error| format!("sink rejected a core event: {error:?}"))?;
         }
     }

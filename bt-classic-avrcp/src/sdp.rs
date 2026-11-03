@@ -10,14 +10,13 @@
 //! Target (`0x110C`).
 
 use bt_classic_core::{
-    AttributeList, AttributeRange, Uuid,
+    AttributeList, AttributeRange, Event, L2capEvent, SdpEvent, Uuid,
     sdp::{
         Discovery as CoreDiscovery, DiscoveryError, l2cap_psm, profile_version, protocol_psm,
         service_class_ids, uint_attribute, well_known,
     },
 };
 
-use super::profile::AvrcpInput;
 use crate::error::Error;
 
 pub use bt_classic_core::sdp::{
@@ -426,27 +425,35 @@ pub(crate) const fn discovery() -> Discovery {
     Discovery::new(well_known::AVRCP_TARGET, &DISCOVERY_ATTRIBUTES)
 }
 
-/// Feeds one core input to `discovery`.
+/// Feeds one core event to `discovery`.
 pub(crate) fn handle_input(
     discovery: &mut Discovery,
-    input: AvrcpInput<'_>,
+    event: &Event<'_>,
 ) -> Result<Option<RecordInfo>, Error> {
-    match input {
-        AvrcpInput::L2capChannelOpened {
-            handle,
-            cid,
-            psm,
-            direction,
-            ..
-        } => {
-            discovery.on_channel_opened(handle, cid, psm, direction);
-            Ok(None)
-        }
-        AvrcpInput::L2capChannelClosed { cid, .. } => {
-            discovery.on_channel_closed(cid)?;
-            Ok(None)
-        }
-        AvrcpInput::SdpServiceRecord { attributes, .. } => {
+    if let Some(l2cap) = event.l2cap() {
+        return match l2cap {
+            L2capEvent::Opened {
+                handle,
+                cid,
+                psm,
+                direction,
+                ..
+            } => {
+                discovery.on_channel_opened(handle, cid, psm, direction);
+                Ok(None)
+            }
+            L2capEvent::Closed { cid, .. } => {
+                discovery.on_channel_closed(cid)?;
+                Ok(None)
+            }
+            _ => Ok(None),
+        };
+    }
+    let Some(sdp) = event.sdp() else {
+        return Ok(None);
+    };
+    match sdp {
+        SdpEvent::ServiceRecord { attributes, .. } => {
             discovery.on_record(
                 parse_record(attributes)
                     .map(|info| info.usable_for_controller().then_some(info))
@@ -454,23 +461,22 @@ pub(crate) fn handle_input(
             );
             Ok(None)
         }
-        AvrcpInput::SdpComplete { handle, .. } => {
+        SdpEvent::Complete { handle, .. } => {
             if !discovery.is_active() {
                 return Ok(None);
             }
             discovery.on_complete(handle).map(Some).map_err(Error::from)
         }
-        AvrcpInput::SdpMore { handle } => {
+        SdpEvent::More { handle } => {
             discovery.on_more(handle);
             Ok(None)
         }
-        AvrcpInput::SdpError { handle, error } => {
+        SdpEvent::Error { handle, error } => {
             if !discovery.is_active() {
                 return Ok(None);
             }
             Err(Error::from(discovery.on_error(handle, error)))
         }
-        _ => Ok(None),
     }
 }
 
@@ -489,7 +495,7 @@ mod tests {
 
         let error = handle_input(
             &mut machine,
-            AvrcpInput::SdpError {
+            &Event::SdpError {
                 handle: HANDLE,
                 error: bt_classic_core::SdpError::Malformed,
             },

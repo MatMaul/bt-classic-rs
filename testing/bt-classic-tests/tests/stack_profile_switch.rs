@@ -17,11 +17,9 @@ use bt_classic_a2dp::{
     sdp as a2dp_sdp,
 };
 use bt_classic_core::{
-    ConnHandle, Duration, PsmPolicy, ScoLinkType, ServiceRecord, Status, sdp_records,
+    ConnHandle, Duration, Event, PsmPolicy, Role, ScoLinkType, ServiceRecord, Status, sdp_records,
 };
-use bt_classic_hfp::{
-    CallState, HfpAudioGateway, HfpConfig, HfpEvent, HfpFacade, HfpHandsFree, HfpInput,
-};
+use bt_classic_hfp::{CallState, HfpAudioGateway, HfpConfig, HfpEvent, HfpFacade, HfpHandsFree};
 use bt_classic_tests::support::{
     a2dp as shared_a2dp, hfp as shared_hfp, pcm as shared_pcm,
     pending::{PendingL2cap, PendingSco},
@@ -139,35 +137,39 @@ impl Harness {
         source
             .handle_core_event(
                 now,
-                bt_classic_a2dp::A2dpInput::Connected {
+                &Event::Connected {
                     handle,
                     addr: source_addr,
+                    role: Role::Central,
                 },
             )
             .unwrap();
         sink.handle_core_event(
             now,
-            bt_classic_a2dp::A2dpInput::Connected {
+            &Event::Connected {
                 handle,
                 addr: sink_addr,
+                role: Role::Peripheral,
             },
         )
         .unwrap();
         agent
             .handle_core_event(
                 now,
-                HfpInput::Connected {
+                &Event::Connected {
                     handle,
                     addr: source_addr,
+                    role: Role::Central,
                 },
             )
             .unwrap();
         hands_free
             .handle_core_event(
                 now,
-                HfpInput::Connected {
+                &Event::Connected {
                     handle,
                     addr: sink_addr,
+                    role: Role::Peripheral,
                 },
             )
             .unwrap();
@@ -214,36 +216,36 @@ impl Harness {
         for record in drain_core(&mut self.pair.a) {
             if self.local_audio_gateway {
                 if let Some(input) = shared_a2dp::input(&record) {
-                    if self.source.handle_core_event(now, input).is_err() {
+                    if self.source.handle_core_event(now, &input).is_err() {
                         // Errors are reported through the event queue.
                     }
                 }
                 if let Some(input) = shared_hfp::input(&record) {
-                    if self.agent.handle_core_event(now, input).is_err() {}
+                    if self.agent.handle_core_event(now, &input).is_err() {}
                 }
             } else {
                 if let Some(input) = shared_a2dp::input(&record) {
-                    if self.sink.handle_core_event(now, input).is_err() {}
+                    if self.sink.handle_core_event(now, &input).is_err() {}
                 }
                 if let Some(input) = shared_hfp::input(&record) {
-                    if self.hands_free.handle_core_event(now, input).is_err() {}
+                    if self.hands_free.handle_core_event(now, &input).is_err() {}
                 }
             }
         }
         for record in drain_core(&mut self.pair.b) {
             if self.local_audio_gateway {
                 if let Some(input) = shared_a2dp::input(&record) {
-                    if self.sink.handle_core_event(now, input).is_err() {}
+                    if self.sink.handle_core_event(now, &input).is_err() {}
                 }
                 if let Some(input) = shared_hfp::input(&record) {
-                    if self.hands_free.handle_core_event(now, input).is_err() {}
+                    if self.hands_free.handle_core_event(now, &input).is_err() {}
                 }
             } else {
                 if let Some(input) = shared_a2dp::input(&record) {
-                    if self.source.handle_core_event(now, input).is_err() {}
+                    if self.source.handle_core_event(now, &input).is_err() {}
                 }
                 if let Some(input) = shared_hfp::input(&record) {
-                    if self.agent.handle_core_event(now, input).is_err() {}
+                    if self.agent.handle_core_event(now, &input).is_err() {}
                 }
             }
         }
@@ -261,7 +263,7 @@ impl Harness {
             self.hands_free
                 .handle_core_event(
                     now,
-                    HfpInput::ScoConnected {
+                    &Event::ScoConnected {
                         handle: self.sco_handle,
                         acl_handle: self.pair.handle,
                         addr: hands_free_addr,
@@ -274,7 +276,7 @@ impl Harness {
             self.hands_free
                 .handle_core_event(
                     now,
-                    HfpInput::ScoDisconnected {
+                    &Event::ScoDisconnected {
                         handle: self.sco_handle,
                         reason: Status::CONNECTION_TERMINATED_BY_LOCAL_HOST,
                     },
@@ -331,7 +333,7 @@ impl Harness {
                 self.hands_free
                     .handle_core_event(
                         now,
-                        HfpInput::ScoData {
+                        &Event::ScoData {
                             handle: self.sco_handle,
                             packet_status: 0,
                             data: &data,
@@ -343,7 +345,7 @@ impl Harness {
                 self.agent
                     .handle_core_event(
                         now,
-                        HfpInput::ScoData {
+                        &Event::ScoData {
                             handle: self.sco_handle,
                             packet_status: 0,
                             data: &data,
@@ -385,7 +387,7 @@ impl Harness {
                 self.hands_free
                     .handle_core_event(
                         now,
-                        HfpInput::ScoData {
+                        &Event::ScoData {
                             handle: self.sco_handle,
                             packet_status: 0,
                             data: &data,
@@ -397,7 +399,7 @@ impl Harness {
                 self.agent
                     .handle_core_event(
                         now,
-                        HfpInput::ScoData {
+                        &Event::ScoData {
                             handle: self.sco_handle,
                             packet_status: 0,
                             data: &data,

@@ -6,17 +6,15 @@
 
 mod support;
 
-use bt_classic_core::{Instant, PendingActions, PsmPolicy, ServiceRecord};
+use bt_classic_core::{Event, Instant, PendingActions, PsmPolicy, Role, ServiceRecord};
 use bt_classic_hfp::{
-    AudioGatewayEvent, AudioGatewayInput, AudioProfile, DefaultAudioGateway, HfpConfig, HfpEvent,
-    HfpFacade, HfpHandsFree, HfpInput, HspConfig, HspEvent, HspFacade, HspHeadset, HspInput,
+    AudioGatewayEvent, AudioProfile, DefaultAudioGateway, HfpConfig, HfpEvent, HfpFacade,
+    HfpHandsFree, HspConfig, HspEvent, HspFacade, HspHeadset,
 };
-use bt_classic_rfcomm::RfcommInput;
 use bt_classic_tests::support::{
     hfp as shared_hfp, hsp as shared_hsp, pcm as shared_pcm,
     pending::{PendingL2cap, PendingSco},
     record::{CoreRecord, drain_core},
-    rfcomm as shared_rfcomm,
 };
 use support::stack::{PEER_A, PEER_B, Pair};
 
@@ -43,14 +41,6 @@ fn peer_database(profile: AudioProfile) -> &'static [ServiceRecord] {
         AudioProfile::Hfp => &HF_RECORDS,
         AudioProfile::Hsp => &HS_RECORDS,
     }
-}
-
-fn gateway_input(record: &CoreRecord) -> Option<AudioGatewayInput<'_>> {
-    Some(AudioGatewayInput {
-        rfcomm: shared_rfcomm::input(record),
-        hfp: shared_hfp::input(record),
-        hsp: shared_hsp::input(record),
-    })
 }
 
 #[allow(clippy::large_enum_variant)]
@@ -108,12 +98,12 @@ impl Peer {
         match self {
             Self::Hfp(peer) => {
                 if let Some(input) = shared_hfp::input(record) {
-                    peer.handle_core_event(now, input).unwrap();
+                    peer.handle_core_event(now, &input).unwrap();
                 }
             }
             Self::Hsp(peer) => {
                 if let Some(input) = shared_hsp::input(record) {
-                    peer.handle_core_event(now, input).unwrap();
+                    peer.handle_core_event(now, &input).unwrap();
                 }
             }
         }
@@ -194,18 +184,12 @@ impl Harness {
         let mut peer = Peer::new(profile);
 
         gateway
-            .handle_input(
+            .handle_core_event(
                 now,
-                AudioGatewayInput {
-                    rfcomm: Some(RfcommInput::Connected { handle }),
-                    hfp: Some(HfpInput::Connected {
-                        handle,
-                        addr: PEER_A,
-                    }),
-                    hsp: Some(HspInput::Connected {
-                        handle,
-                        addr: PEER_A,
-                    }),
+                &Event::Connected {
+                    handle,
+                    addr: PEER_A,
+                    role: Role::Central,
                 },
             )
             .unwrap();
@@ -244,9 +228,9 @@ impl Harness {
     fn run(&mut self) {
         for _ in 0..64 {
             for record in drain_core(&mut self.pair.a) {
-                if let Some(input) = gateway_input(&record) {
-                    self.gateway.handle_input(self.now, input).unwrap();
-                }
+                self.gateway
+                    .handle_core_event(self.now, &record.event())
+                    .unwrap();
             }
             let peer_records = drain_core(&mut self.pair.b);
             for record in &peer_records {

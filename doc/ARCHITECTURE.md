@@ -394,7 +394,7 @@ See [Memory](MEMORY.md) for the measured footprint and capacity tuning.
 An application owns the transport, the clock, and the profile facades. Each
 profile crate exposes:
 
-- `Input::from_event` to normalize a borrowed core event.
+- `handle_core_event(now, &event)` to consume a borrowed core event.
 - `bt_classic_core::L2capAction` values for SDP/L2CAP operations, applied with
   `L2capAction::apply` (profiles with SCO add a profile action enum that wraps
   it).
@@ -406,8 +406,9 @@ The core provides the bounded `PendingActions` bundle (`PendingL2cap`,
 
 ### Multi-profile composition
 
-- Every `Input::from_event` maps the whole core event stream, so each facade
-  sees every `L2capChannelRequest`, `L2capChannelOpened`, and `L2capData`. A
+- Every facade consumes the whole core event stream through
+  `handle_core_event(now, &event)`, so each facade sees every
+  `L2capChannelRequest`, `L2capChannelOpened`, and `L2capData`. A
   facade must ignore PSMs and CIDs it does not own; do not reject a foreign PSM
   or disconnect a foreign channel, or a composed app tears down another
   profile's channel.
@@ -513,8 +514,9 @@ does not poll a second outbound packet until that one is delivered.
   completes. Register PSMs from `Application::service` after the `Event::Ready`
   event, not in `main` before `Runner::run`. The A2DP, HFP, and HSP examples do
   this on their first post-`Ready` service pass.
-- **Multi-profile event fan-out:** `Input::from_event` maps the whole core event
-  stream, so every profile facade in an application sees every
+- **Multi-profile event fan-out:** every facade consumes the whole core event
+  stream through `handle_core_event(now, &event)`, so every profile facade in an
+  application sees every
   `L2capChannelRequest`, `L2capChannelOpened`, and `L2capData`. A facade must
   ignore PSMs and CIDs it does not own; do not reject a foreign PSM or
   disconnect a foreign channel, or a composed app tears down another profile's

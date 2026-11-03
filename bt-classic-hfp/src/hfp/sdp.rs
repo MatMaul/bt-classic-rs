@@ -10,7 +10,7 @@
 //! mSBC advertises 1.6 (`0x0106`) and the codec-negotiation feature bit.
 
 use bt_classic_core::{
-    AttributeList, AttributeRange, Uuid,
+    AttributeList, AttributeRange, Event, L2capEvent, SdpEvent, Uuid,
     sdp::{
         Discovery as CoreDiscovery, DiscoveryError, profile_version, service_class_ids,
         uint_attribute, well_known,
@@ -25,7 +25,7 @@ pub use bt_classic_core::sdp::{
 };
 pub use bt_classic_rfcomm::sdp::{l2cap_protocol, rfcomm_protocol};
 
-use super::{HfpInput, HfpRole};
+use super::HfpRole;
 use crate::error::Error;
 
 /// The Hands-Free profile UUID.
@@ -220,28 +220,36 @@ pub(crate) const fn discovery_for_audio_gateway() -> Discovery {
     Discovery::new(well_known::HANDS_FREE, &DISCOVERY_ATTRIBUTES)
 }
 
-/// Feeds one core input to `discovery`.
+/// Feeds one core event to `discovery`.
 pub(crate) fn handle_input(
     discovery: &mut Discovery,
-    input: HfpInput<'_>,
+    event: &Event<'_>,
     role: HfpRole,
 ) -> Result<Option<RecordInfo>, Error> {
-    match input {
-        HfpInput::L2capChannelOpened {
-            handle,
-            cid,
-            psm,
-            direction,
-            ..
-        } => {
-            discovery.on_channel_opened(handle, cid, psm, direction);
-            Ok(None)
-        }
-        HfpInput::L2capChannelClosed { cid, .. } => {
-            discovery.on_channel_closed(cid)?;
-            Ok(None)
-        }
-        HfpInput::SdpServiceRecord { attributes, .. } => {
+    if let Some(l2cap) = event.l2cap() {
+        return match l2cap {
+            L2capEvent::Opened {
+                handle,
+                cid,
+                psm,
+                direction,
+                ..
+            } => {
+                discovery.on_channel_opened(handle, cid, psm, direction);
+                Ok(None)
+            }
+            L2capEvent::Closed { cid, .. } => {
+                discovery.on_channel_closed(cid)?;
+                Ok(None)
+            }
+            _ => Ok(None),
+        };
+    }
+    let Some(sdp) = event.sdp() else {
+        return Ok(None);
+    };
+    match sdp {
+        SdpEvent::ServiceRecord { attributes, .. } => {
             let usable = match role {
                 HfpRole::HandsFree => RecordInfo::usable_for_hands_free,
                 HfpRole::AudioGateway => RecordInfo::usable_for_audio_gateway,
@@ -253,23 +261,22 @@ pub(crate) fn handle_input(
             );
             Ok(None)
         }
-        HfpInput::SdpComplete { handle, .. } => {
+        SdpEvent::Complete { handle, .. } => {
             if !discovery.is_active() {
                 return Ok(None);
             }
             discovery.on_complete(handle).map(Some).map_err(Error::from)
         }
-        HfpInput::SdpMore { handle } => {
+        SdpEvent::More { handle } => {
             discovery.on_more(handle);
             Ok(None)
         }
-        HfpInput::SdpError { handle, error } => {
+        SdpEvent::Error { handle, error } => {
             if !discovery.is_active() {
                 return Ok(None);
             }
             Err(Error::from(discovery.on_error(handle, error)))
         }
-        _ => Ok(None),
     }
 }
 

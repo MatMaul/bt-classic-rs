@@ -14,7 +14,7 @@
 //! # Contract
 //!
 //! The application drives the core `Stack` as usual and forwards the relevant
-//! core events through [`AvrcpInput`] to one facade per ACL connection. The
+//! core [`Event`](bt_classic_core::Event) values to one facade per ACL connection. The
 //! facade returns [`bt_classic_core::L2capAction`] values that are applied to
 //! the core: SDP and L2CAP operations. Actions must be delivered before polling
 //! again.
@@ -64,7 +64,7 @@ pub use error::Error;
 /// Alias for [`Error`] using the implementation-plan name.
 pub type AvrcpError = Error;
 pub use profile::{
-    AvrcpConfig, AvrcpEvent, AvrcpInput, AvrcpRole, AvrcpState, CoverArtConfig, CoverArtKind,
+    AvrcpConfig, AvrcpEvent, AvrcpRole, AvrcpState, CoverArtConfig, CoverArtKind,
     DEFAULT_SDP_MAX_BYTES, DEFAULT_TRANSACTION_TIMEOUT, MAX_EVENTS, MAX_METADATA,
     MAX_METADATA_BLOCKS, MetadataConfig, PassthroughOperation, TargetConfig,
 };

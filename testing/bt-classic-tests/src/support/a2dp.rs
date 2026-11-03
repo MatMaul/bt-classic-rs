@@ -1,9 +1,7 @@
 //! A2DP action application, event mapping, and shared test configuration.
 
-use bt_classic_a2dp::{A2dpInput, SinkConfig};
-use bt_classic_core::{
-    AttributeList, DefaultStack, ErtmParams, Instant, L2capAction, L2capModeMask, PsmPolicy,
-};
+use bt_classic_a2dp::SinkConfig;
+use bt_classic_core::{DefaultStack, ErtmParams, Instant, L2capAction, L2capModeMask, PsmPolicy};
 use bt_classic_sbc::{
     AllocationMethod, BitpoolPolicy, Blocks, Capabilities, ChannelMode, Config as SbcConfig,
     Preferences, SamplingFrequency, Subbands,
@@ -60,83 +58,7 @@ pub fn apply_action(
     l2cap::apply_action(stack, now, action, pending)
 }
 
-/// Maps an owned core event to the A2DP facade input.
-pub fn input(record: &CoreRecord) -> Option<A2dpInput<'_>> {
-    Some(match record {
-        CoreRecord::Connected { handle, addr } => A2dpInput::Connected {
-            handle: *handle,
-            addr: *addr,
-        },
-        CoreRecord::Request { handle, cid, psm } => A2dpInput::L2capChannelRequest {
-            handle: *handle,
-            cid: *cid,
-            psm: *psm,
-        },
-        CoreRecord::Opened {
-            handle,
-            cid,
-            psm,
-            mtu,
-            direction,
-        } => A2dpInput::L2capChannelOpened {
-            handle: *handle,
-            cid: *cid,
-            psm: *psm,
-            mtu: *mtu,
-            direction: *direction,
-        },
-        CoreRecord::Data { handle, cid, data } => A2dpInput::L2capData {
-            handle: *handle,
-            cid: *cid,
-            data,
-        },
-        CoreRecord::Closed {
-            handle,
-            cid,
-            reason,
-        } => A2dpInput::L2capChannelClosed {
-            handle: *handle,
-            cid: *cid,
-            reason: *reason,
-        },
-        CoreRecord::TxReady { cid } => A2dpInput::L2capTxReady { cid: *cid },
-        CoreRecord::SecurityRequired {
-            handle,
-            requirements,
-        } => A2dpInput::SecurityRequired {
-            handle: *handle,
-            requirements: *requirements,
-        },
-        CoreRecord::Disconnected { handle, reason } => A2dpInput::Disconnected {
-            handle: *handle,
-            reason: *reason,
-        },
-        CoreRecord::SdpRecord {
-            handle,
-            record_handle,
-            attributes,
-        } => A2dpInput::SdpServiceRecord {
-            handle: *handle,
-            record_handle: *record_handle,
-            attributes: AttributeList::new(attributes),
-        },
-        CoreRecord::SdpComplete {
-            handle,
-            total_records,
-        } => A2dpInput::SdpComplete {
-            handle: *handle,
-            total_records: *total_records,
-        },
-        CoreRecord::SdpMore { handle } => A2dpInput::SdpMore { handle: *handle },
-        CoreRecord::SdpError { handle, error } => A2dpInput::SdpError {
-            handle: *handle,
-            error: *error,
-        },
-        CoreRecord::ScoRequest { .. }
-        | CoreRecord::ScoConnected { .. }
-        | CoreRecord::ScoFailed { .. }
-        | CoreRecord::ScoDisconnected { .. }
-        | CoreRecord::ScoData { .. }
-        | CoreRecord::ScoTxReady { .. } => return None,
-    })
+/// Rebuilds the core event a facade consumes from an owned record.
+pub fn input(record: &CoreRecord) -> Option<bt_classic_core::Event<'_>> {
+    Some(record.event())
 }

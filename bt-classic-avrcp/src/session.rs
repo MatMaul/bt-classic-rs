@@ -5,12 +5,13 @@ use bt_classic_core::{debug, info, warn};
 
 use bt_classic_core::collections::Deque;
 use bt_classic_core::{
-    BdAddr, ChannelDirection, ChannelId, ConnHandle, ConnectionResult, DEFAULT_MTU, Instant,
-    L2capAction, L2capChannelParams, SecurityRequirements, SecurityState, Status, sdp::SDP_PSM,
+    BdAddr, ChannelDirection, ChannelId, ConnHandle, ConnectionResult, DEFAULT_MTU, Event, Instant,
+    L2capAction, L2capChannelParams, L2capEvent, LinkEvent, SecurityRequirements, SecurityState,
+    Status, sdp::SDP_PSM,
 };
 use bt_classic_obex::{
     BipClient, BipClientEvent, BipObjectType, BipServer, BipServerEvent, ImageHandle, ObexConfig,
-    ObexInput, ObexState, ResponseCode,
+    ObexState, ResponseCode,
 };
 
 use crate::avc::{
@@ -32,8 +33,8 @@ use crate::pdu::{
     PDU_SET_BROWSED_PLAYER, PduError, PlayStatus, PlayStatusInfo,
 };
 use crate::profile::{
-    AvrcpConfig, AvrcpEvent, AvrcpInput, AvrcpRole, AvrcpState, CoverArtKind, MAX_CONTROL_MESSAGE,
-    MAX_EVENTS, MAX_METADATA, MAX_METADATA_BLOCKS, PassthroughOperation, TargetConfig,
+    AvrcpConfig, AvrcpEvent, AvrcpRole, AvrcpState, CoverArtKind, MAX_CONTROL_MESSAGE, MAX_EVENTS,
+    MAX_METADATA, MAX_METADATA_BLOCKS, PassthroughOperation, TargetConfig,
 };
 use crate::sdp::{self, Discovery, SdpAction, discovery};
 
@@ -307,10 +308,10 @@ enum CoverArt {
 }
 
 impl CoverArt {
-    fn handle_core_event(&mut self, now: Instant, input: ObexInput<'_>) -> Result<(), Error> {
+    fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Error> {
         match self {
-            Self::Client(client) => client.handle_core_event(now, input).map_err(Into::into),
-            Self::Server(server) => server.handle_core_event(now, input).map_err(Into::into),
+            Self::Client(client) => client.handle_core_event(now, event).map_err(Into::into),
+            Self::Server(server) => server.handle_core_event(now, event).map_err(Into::into),
         }
     }
 
@@ -528,72 +529,11 @@ impl Engine {
     }
 
     /// Forwards a core event to the embedded cover-art session.
-    fn forward_cover_art(&mut self, now: Instant, input: ObexInput<'_>) -> Result<(), Error> {
+    fn forward_cover_art(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Error> {
         match &mut self.cover_art {
-            Some(cover_art) => cover_art.handle_core_event(now, input),
+            Some(cover_art) => cover_art.handle_core_event(now, event),
             None => Ok(()),
         }
-    }
-
-    /// Converts the subset of core events that the cover-art session needs.
-    fn cover_art_input<'a>(input: &AvrcpInput<'a>) -> Option<ObexInput<'a>> {
-        Some(match *input {
-            AvrcpInput::Connected { handle, addr } => ObexInput::Connected { handle, addr },
-            AvrcpInput::L2capChannelRequest { handle, cid, psm } => {
-                ObexInput::L2capChannelRequest { handle, cid, psm }
-            }
-            AvrcpInput::L2capChannelOpened {
-                handle,
-                cid,
-                psm,
-                mtu,
-                direction,
-            } => ObexInput::L2capChannelOpened {
-                handle,
-                cid,
-                psm,
-                mtu,
-                direction,
-            },
-            AvrcpInput::L2capData { handle, cid, data } => {
-                ObexInput::L2capData { handle, cid, data }
-            }
-            AvrcpInput::L2capChannelClosed {
-                handle,
-                cid,
-                reason,
-            } => ObexInput::L2capChannelClosed {
-                handle,
-                cid,
-                reason,
-            },
-            AvrcpInput::L2capTxReady { cid } => ObexInput::L2capTxReady { cid },
-            AvrcpInput::SecurityState { handle, state } => {
-                ObexInput::SecurityState { handle, state }
-            }
-            AvrcpInput::Disconnected { handle, reason } => {
-                ObexInput::Disconnected { handle, reason }
-            }
-            AvrcpInput::SdpServiceRecord {
-                handle,
-                record_handle,
-                attributes,
-            } => ObexInput::SdpServiceRecord {
-                handle,
-                record_handle,
-                attributes,
-            },
-            AvrcpInput::SdpComplete {
-                handle,
-                total_records,
-            } => ObexInput::SdpComplete {
-                handle,
-                total_records,
-            },
-            AvrcpInput::SdpMore { handle } => ObexInput::SdpMore { handle },
-            AvrcpInput::SdpError { handle, error } => ObexInput::SdpError { handle, error },
-            AvrcpInput::SecurityRequired { .. } => return None,
-        })
     }
 
     // ---- Role commands -------------------------------------------------
@@ -1132,156 +1072,144 @@ impl Engine {
     pub(crate) fn handle_core_event(
         &mut self,
         now: Instant,
-        input: AvrcpInput<'_>,
+        event: &Event<'_>,
     ) -> Result<(), Error> {
         self.now = now;
-        match input {
-            AvrcpInput::Connected { handle, addr } => {
-                let result = self.on_connected(handle, addr);
-                if let Some(cover_input) = Self::cover_art_input(&input) {
-                    self.forward_cover_art(now, cover_input)?;
+        if let Some(link) = event.link() {
+            return match link {
+                LinkEvent::Connected { handle, addr } => {
+                    let result = self.on_connected(handle, addr);
+                    self.forward_cover_art(now, event)?;
+                    result
                 }
-                result
-            }
-            AvrcpInput::Disconnected { handle, reason } => {
-                let result = self.on_disconnected(handle, reason);
-                if let Some(cover_input) = Self::cover_art_input(&input) {
-                    self.forward_cover_art(now, cover_input)?;
+                LinkEvent::Disconnected { handle, reason } => {
+                    let result = self.on_disconnected(handle, reason);
+                    self.forward_cover_art(now, event)?;
+                    result
                 }
-                result
-            }
-            AvrcpInput::SecurityState { handle, state } => {
-                let result = self.on_security(handle, state);
-                if let Some(cover_input) = Self::cover_art_input(&input) {
-                    self.forward_cover_art(now, cover_input)?;
+                LinkEvent::SecurityState { handle, state } => {
+                    let result = self.on_security(handle, state);
+                    self.forward_cover_art(now, event)?;
+                    result
                 }
-                result
-            }
-            AvrcpInput::SecurityRequired {
-                handle,
-                requirements,
-            } => {
-                self.awaiting_security = true;
-                self.emit(QueuedEvent::SecurityRequired {
+                LinkEvent::SecurityRequired {
                     handle,
                     requirements,
+                } => {
+                    self.awaiting_security = true;
+                    self.emit(QueuedEvent::SecurityRequired {
+                        handle,
+                        requirements,
+                    });
+                    Ok(())
+                }
+            };
+        }
+        if let Some(l2cap) = event.l2cap() {
+            return match l2cap {
+                L2capEvent::Request { handle, cid, psm } => {
+                    if self.role == AvrcpRole::Target && self.is_cover_art_psm(psm) {
+                        if !self.security_satisfied() {
+                            warn!(
+                                "avrcp",
+                                "cover art channel rejected",
+                                text("security requirements not met")
+                            );
+                            return self.push_action(ControlAction::Reject {
+                                cid,
+                                result: ConnectionResult::SecurityBlock,
+                            });
+                        }
+                        return self.forward_cover_art(now, event);
+                    }
+                    self.on_channel_request(handle, cid, psm)
+                }
+                L2capEvent::Opened {
+                    handle,
+                    cid,
+                    psm,
+                    mtu,
+                    direction,
+                } => {
+                    let cover_art = (psm == SDP_PSM && self.cover_art_discovering())
+                        || (psm != SDP_PSM && self.is_cover_art_psm(psm));
+                    if cover_art {
+                        return self.forward_cover_art(now, event);
+                    }
+                    self.on_channel_opened(handle, cid, psm, mtu, direction)
+                }
+                L2capEvent::Data { handle, cid, data } => {
+                    if self.cover_art_channel() == Some(cid) {
+                        return self.forward_cover_art(now, event);
+                    }
+                    self.on_data(handle, cid, data)
+                }
+                L2capEvent::Closed {
+                    handle,
+                    cid,
+                    reason,
+                } => {
+                    if self.cover_art_channel() == Some(cid) || self.cover_art_discovering() {
+                        return self.forward_cover_art(now, event);
+                    }
+                    self.on_channel_closed(handle, cid, reason)
+                }
+                L2capEvent::TxReady { .. } => Ok(()),
+            };
+        }
+        if event.sdp().is_none() {
+            return Ok(());
+        }
+        if self.role != AvrcpRole::Controller {
+            return Ok(());
+        }
+        if self.cover_art_discovering() {
+            return self.forward_cover_art(now, event);
+        }
+        match sdp::handle_input(&mut self.discovery, event) {
+            Ok(Some(info)) => {
+                self.peer_features = info.features;
+                self.peer_version = info.profile_version;
+                let Some(handle) = self.handle else {
+                    return Err(Error::UnexpectedState);
+                };
+                let psm = info.control_psm.unwrap_or(CONTROL_PSM);
+                debug!("avrcp", "sdp discovery complete", |line| {
+                    line.u16("control_psm", psm);
+                    line.text(if info.browsing_psm.is_some() {
+                        "browsing advertised"
+                    } else {
+                        "no browsing"
+                    });
                 });
-                Ok(())
+                self.peer_cover_art_psm = info.cover_art_psm;
+                self.begin_control(handle, psm, info.browsing_psm)
             }
-            AvrcpInput::L2capChannelRequest { handle, cid, psm } => {
-                if self.role == AvrcpRole::Target && self.is_cover_art_psm(psm) {
-                    if !self.security_satisfied() {
+            Ok(None) => Ok(()),
+            Err(error) => {
+                if self.config.control_psm_fallback
+                    && self.state == AvrcpState::Discovering
+                    && !self.control.is_open()
+                {
+                    if let Some(handle) = self.handle {
                         warn!(
                             "avrcp",
-                            "cover art channel rejected",
-                            text("security requirements not met")
+                            "sdp discovery failed",
+                            text("falling back to the control psm")
                         );
-                        return self.push_action(ControlAction::Reject {
-                            cid,
-                            result: ConnectionResult::SecurityBlock,
-                        });
-                    }
-                    if let Some(cover_input) = Self::cover_art_input(&input) {
-                        return self.forward_cover_art(now, cover_input);
-                    }
-                }
-                self.on_channel_request(handle, cid, psm)
-            }
-            AvrcpInput::L2capChannelOpened {
-                handle,
-                cid,
-                psm,
-                mtu,
-                direction,
-            } => {
-                let cover_art = (psm == SDP_PSM && self.cover_art_discovering())
-                    || (psm != SDP_PSM && self.is_cover_art_psm(psm));
-                if cover_art {
-                    if let Some(cover_input) = Self::cover_art_input(&input) {
-                        return self.forward_cover_art(now, cover_input);
-                    }
-                }
-                self.on_channel_opened(handle, cid, psm, mtu, direction)
-            }
-            AvrcpInput::L2capData { handle, cid, data } => {
-                if self.cover_art_channel() == Some(cid) {
-                    if let Some(cover_input) = Self::cover_art_input(&input) {
-                        return self.forward_cover_art(now, cover_input);
-                    }
-                }
-                self.on_data(handle, cid, data)
-            }
-            AvrcpInput::L2capChannelClosed {
-                handle,
-                cid,
-                reason,
-            } => {
-                if self.cover_art_channel() == Some(cid) || self.cover_art_discovering() {
-                    if let Some(cover_input) = Self::cover_art_input(&input) {
-                        return self.forward_cover_art(now, cover_input);
-                    }
-                }
-                self.on_channel_closed(handle, cid, reason)
-            }
-            AvrcpInput::L2capTxReady { .. } => Ok(()),
-            AvrcpInput::SdpServiceRecord { .. }
-            | AvrcpInput::SdpComplete { .. }
-            | AvrcpInput::SdpMore { .. }
-            | AvrcpInput::SdpError { .. } => {
-                if self.role != AvrcpRole::Controller {
-                    return Ok(());
-                }
-                if self.cover_art_discovering() {
-                    if let Some(cover_input) = Self::cover_art_input(&input) {
-                        return self.forward_cover_art(now, cover_input);
-                    }
-                }
-                match sdp::handle_input(&mut self.discovery, input) {
-                    Ok(Some(info)) => {
-                        self.peer_features = info.features;
-                        self.peer_version = info.profile_version;
-                        let Some(handle) = self.handle else {
-                            return Err(Error::UnexpectedState);
-                        };
-                        let psm = info.control_psm.unwrap_or(CONTROL_PSM);
-                        debug!("avrcp", "sdp discovery complete", |line| {
-                            line.u16("control_psm", psm);
-                            line.text(if info.browsing_psm.is_some() {
-                                "browsing advertised"
-                            } else {
-                                "no browsing"
-                            });
-                        });
-                        self.peer_cover_art_psm = info.cover_art_psm;
-                        self.begin_control(handle, psm, info.browsing_psm)
-                    }
-                    Ok(None) => Ok(()),
-                    Err(error) => {
-                        if self.config.control_psm_fallback
-                            && self.state == AvrcpState::Discovering
-                            && !self.control.is_open()
-                        {
-                            if let Some(handle) = self.handle {
-                                warn!(
-                                    "avrcp",
-                                    "sdp discovery failed",
-                                    text("falling back to the control psm")
-                                );
-                                self.emit(QueuedEvent::DiscoveryFallback { handle, error });
-                                return match self.begin_control(handle, CONTROL_PSM, None) {
-                                    Ok(()) => Ok(()),
-                                    Err(error) => {
-                                        self.emit(QueuedEvent::Error(error));
-                                        Err(error)
-                                    }
-                                };
+                        self.emit(QueuedEvent::DiscoveryFallback { handle, error });
+                        return match self.begin_control(handle, CONTROL_PSM, None) {
+                            Ok(()) => Ok(()),
+                            Err(error) => {
+                                self.emit(QueuedEvent::Error(error));
+                                Err(error)
                             }
-                        }
-                        warn!("avrcp", "sdp discovery failed", text("no fallback"));
-                        self.emit(QueuedEvent::Error(error));
-                        Err(error)
+                        };
                     }
                 }
+                warn!("avrcp", "sdp discovery failed", text("no fallback"));
+                self.emit(QueuedEvent::Error(error));
+                Err(error)
             }
         }
     }
@@ -1768,14 +1696,14 @@ impl Engine {
             if self.role != AvrcpRole::Controller {
                 return Ok(());
             }
-            let input = AvrcpInput::L2capChannelOpened {
+            let event = Event::L2capChannelOpened {
                 handle,
                 cid,
                 psm,
                 mtu,
                 direction,
             };
-            return match sdp::handle_input(&mut self.discovery, input) {
+            return match sdp::handle_input(&mut self.discovery, &event) {
                 Ok(_) => Ok(()),
                 Err(error) => {
                     self.emit(QueuedEvent::Error(error));
@@ -1920,12 +1848,12 @@ impl Engine {
             }
         } else if self.role == AvrcpRole::Controller {
             // The SDP discovery state machine owns its own channel.
-            let input = AvrcpInput::L2capChannelClosed {
+            let event = Event::L2capChannelClosed {
                 handle,
                 cid,
                 reason,
             };
-            let _ = sdp::handle_input(&mut self.discovery, input);
+            let _ = sdp::handle_input(&mut self.discovery, &event);
         }
         Ok(())
     }
@@ -3178,7 +3106,14 @@ mod tests {
 
         engine.connect(now, addr).unwrap();
         engine
-            .handle_core_event(now, AvrcpInput::Connected { handle, addr })
+            .handle_core_event(
+                now,
+                &Event::Connected {
+                    handle,
+                    addr,
+                    role: bt_classic_core::Role::Central,
+                },
+            )
             .unwrap();
         assert!(matches!(
             engine.poll_action(),
@@ -3188,7 +3123,7 @@ mod tests {
         engine
             .handle_core_event(
                 now,
-                AvrcpInput::SdpError {
+                &Event::SdpError {
                     handle,
                     error: SdpError::Malformed,
                 },

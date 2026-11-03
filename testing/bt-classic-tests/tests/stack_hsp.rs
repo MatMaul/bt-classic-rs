@@ -4,12 +4,12 @@
 mod support;
 
 use bt_classic_core::{
-    ConnHandle, Duration, Instant, L2capAction, PsmPolicy, ScoLinkType, SdpConfig,
+    ConnHandle, Duration, Event, Instant, L2capAction, PsmPolicy, Role, ScoLinkType, SdpConfig,
     SecurityRequirements, SecurityState, ServiceRecord, StackConfig, Status, sdp::well_known,
 };
 use bt_classic_hfp::{
     DefaultHspHeadset, HspAudioGateway, HspHeadset,
-    hsp::{HspAction, HspConfig, HspEvent, HspFacade, HspInput},
+    hsp::{HspAction, HspConfig, HspEvent, HspFacade},
 };
 use bt_classic_rfcomm::{frame, sdp::server_channel_from_record};
 use bt_classic_tests::support::{
@@ -75,18 +75,20 @@ impl Harness {
         agent
             .handle_core_event(
                 now,
-                HspInput::Connected {
+                &Event::Connected {
                     handle,
                     addr: PEER_A,
+                    role: Role::Central,
                 },
             )
             .unwrap();
         headset
             .handle_core_event(
                 now,
-                HspInput::Connected {
+                &Event::Connected {
                     handle,
                     addr: PEER_B,
+                    role: Role::Central,
                 },
             )
             .unwrap();
@@ -130,18 +132,20 @@ impl Harness {
         agent
             .handle_core_event(
                 now,
-                HspInput::Connected {
+                &Event::Connected {
                     handle,
                     addr: PEER_A,
+                    role: Role::Central,
                 },
             )
             .unwrap();
         headset
             .handle_core_event(
                 now,
-                HspInput::Connected {
+                &Event::Connected {
                     handle,
                     addr: PEER_B,
+                    role: Role::Central,
                 },
             )
             .unwrap();
@@ -191,7 +195,7 @@ impl Harness {
         let now = self.pair.now;
         for event in drain_core(&mut self.pair.a) {
             if let Some(input) = shared_hsp::input(&event) {
-                if self.agent.handle_core_event(now, input).is_err() {
+                if self.agent.handle_core_event(now, &input).is_err() {
                     // Errors are reported through the event queue.
                 }
             }
@@ -201,7 +205,7 @@ impl Harness {
                 self.record_agent_frames(data);
             }
             if let Some(input) = shared_hsp::input(&event) {
-                if self.headset.handle_core_event(now, input).is_err() {}
+                if self.headset.handle_core_event(now, &input).is_err() {}
             }
         }
 
@@ -212,7 +216,7 @@ impl Harness {
             self.headset
                 .handle_core_event(
                     now,
-                    HspInput::ScoConnected {
+                    &Event::ScoConnected {
                         handle: self.sco_handle,
                         acl_handle: self.pair.handle,
                         addr: PEER_B,
@@ -225,7 +229,7 @@ impl Harness {
             self.headset
                 .handle_core_event(
                     now,
-                    HspInput::ScoDisconnected {
+                    &Event::ScoDisconnected {
                         handle: self.sco_handle,
                         reason: Status::CONNECTION_TERMINATED_BY_LOCAL_HOST,
                     },
@@ -273,7 +277,7 @@ impl Harness {
             self.headset
                 .handle_core_event(
                     now,
-                    HspInput::ScoData {
+                    &Event::ScoData {
                         handle: self.sco_handle,
                         packet_status: 0,
                         data: &data,
@@ -285,7 +289,7 @@ impl Harness {
             self.headset
                 .handle_core_event(
                     now,
-                    HspInput::ScoData {
+                    &Event::ScoData {
                         handle: self.sco_handle,
                         packet_status: 0,
                         data: &data,
@@ -597,9 +601,10 @@ fn security_is_required_before_discovery() {
     headset
         .handle_core_event(
             now,
-            HspInput::Connected {
+            &Event::Connected {
                 handle,
                 addr: PEER_B,
+                role: Role::Central,
             },
         )
         .unwrap();
@@ -614,7 +619,15 @@ fn security_is_required_before_discovery() {
     state.authenticated = true;
     state.encrypted = true;
     headset
-        .handle_core_event(now, HspInput::SecurityState { handle, state })
+        .handle_core_event(
+            now,
+            &Event::AuthenticationComplete {
+                handle: Some(handle),
+                addr: PEER_B,
+                status: Status::SUCCESS,
+                security: state,
+            },
+        )
         .unwrap();
 
     assert!(matches!(
@@ -690,16 +703,17 @@ fn incoming_sco_request_is_accepted_or_rejected_by_policy() {
     headset
         .handle_core_event(
             now,
-            HspInput::Connected {
+            &Event::Connected {
                 handle,
                 addr: PEER_B,
+                role: Role::Central,
             },
         )
         .unwrap();
     headset
         .handle_core_event(
             now,
-            HspInput::ScoConnectionRequest {
+            &Event::ScoConnectionRequest {
                 addr: PEER_B,
                 link_type: ScoLinkType::Sco,
             },
@@ -717,16 +731,17 @@ fn incoming_sco_request_is_accepted_or_rejected_by_policy() {
     headset
         .handle_core_event(
             now,
-            HspInput::Connected {
+            &Event::Connected {
                 handle,
                 addr: PEER_B,
+                role: Role::Central,
             },
         )
         .unwrap();
     headset
         .handle_core_event(
             now,
-            HspInput::ScoConnectionRequest {
+            &Event::ScoConnectionRequest {
                 addr: PEER_B,
                 link_type: ScoLinkType::Sco,
             },
@@ -748,16 +763,17 @@ fn transmit_underrun_is_reported_once() {
     headset
         .handle_core_event(
             now,
-            HspInput::Connected {
+            &Event::Connected {
                 handle,
                 addr: PEER_B,
+                role: Role::Central,
             },
         )
         .unwrap();
     headset
         .handle_core_event(
             now,
-            HspInput::ScoConnected {
+            &Event::ScoConnected {
                 handle: sco,
                 acl_handle: handle,
                 addr: PEER_B,
@@ -789,16 +805,17 @@ fn pcm_overrun_is_reported() {
     headset
         .handle_core_event(
             now,
-            HspInput::Connected {
+            &Event::Connected {
                 handle,
                 addr: PEER_B,
+                role: Role::Central,
             },
         )
         .unwrap();
     headset
         .handle_core_event(
             now,
-            HspInput::ScoConnected {
+            &Event::ScoConnected {
                 handle: ConnHandle::new(2).unwrap(),
                 acl_handle: handle,
                 addr: PEER_B,

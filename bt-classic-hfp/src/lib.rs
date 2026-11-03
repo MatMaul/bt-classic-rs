@@ -14,16 +14,17 @@
 //! # Contract
 //!
 //! The application drives the core `Stack` as usual and forwards the relevant
-//! core events through [`hsp::HspInput`] or [`hfp::HfpInput`] to one facade per
-//! ACL connection. The facade returns [`hsp::HspAction`] or
-//! [`hfp::HfpAction`] values that are applied to the core: SDP, L2CAP/RFCOMM,
-//! and SCO operations. Actions must be delivered before polling again.
+//! core events through [`hsp::HspFacade::handle_core_event`] or
+//! [`hfp::HfpFacade::handle_core_event`] to one facade per ACL connection. The
+//! facade returns [`hsp::HspAction`] or [`hfp::HfpAction`] values that are
+//! applied to the core: SDP, L2CAP/RFCOMM, and SCO operations. Actions must be
+//! delivered before polling again.
 //!
 //! [`gateway::AudioGateway`] serves both Audio Gateway profiles over one
-//! RFCOMM multiplexer: it accepts an [`gateway::AudioGatewayInput`] built from
-//! the core event stream, owns the shared [`bt_classic_rfcomm::RfcommSession`],
-//! and routes each inbound DLCI to the HFP or HSP engine that advertised the
-//! server channel.
+//! RFCOMM multiplexer: it consumes the core event stream through
+//! [`gateway::AudioGateway::handle_core_event`], owns the shared
+//! [`bt_classic_rfcomm::RfcommSession`], and routes each inbound DLCI to the HFP
+//! or HSP engine that advertised the server channel.
 //!
 //! PCM is application-owned and caller-provided. Every facade borrows a
 //! [`PcmBuffers`] pair, so the application chooses where the rings live:
@@ -59,18 +60,16 @@ pub use error::Error;
 /// Alias for [`Error`] using the name from the implementation plan.
 pub type HfpError = Error;
 pub use bt_classic_core::pcm::PcmBuffers;
-pub use bt_classic_rfcomm::RfcommInput;
 pub use gateway::{
-    AudioGateway, AudioGatewayAction, AudioGatewayEvent, AudioGatewayInput, AudioProfile,
-    DefaultAudioGateway,
+    AudioGateway, AudioGatewayAction, AudioGatewayEvent, AudioProfile, DefaultAudioGateway,
 };
 pub use hfp::{
     AudioCodec, CallState, CodecSet, DefaultHfpAudioGateway, DefaultHfpHandsFree, HfpAction,
-    HfpAudioGateway, HfpConfig, HfpEvent, HfpFacade, HfpFeatureConfig, HfpHandsFree, HfpInput,
-    HfpRole, HfpState, Indicators, PhoneNumber,
+    HfpAudioGateway, HfpConfig, HfpEvent, HfpFacade, HfpFeatureConfig, HfpHandsFree, HfpRole,
+    HfpState, Indicators, PhoneNumber,
 };
 pub use hsp::{
     DEFAULT_MAX_EVENTS, DEFAULT_PCM_SAMPLES, DEFAULT_SCO_PACKET, DefaultHspAudioGateway,
     DefaultHspHeadset, HspAction, HspAudioGateway, HspConfig, HspEvent, HspFacade, HspHeadset,
-    HspInput, HspRole, HspState,
+    HspRole, HspState,
 };

@@ -21,7 +21,7 @@ use bt_classic_core::{
 };
 use bt_classic_hid::{
     DefaultHidDevice, DefaultHidHost, HandshakeStatus, HidAction, HidDeviceConfig, HidEvent,
-    HidHostConfig, HidInput, HidReportRequest, KEYBOARD_RECORD, Protocol, ReportType,
+    HidHostConfig, HidReportRequest, KEYBOARD_RECORD, Protocol, ReportType,
 };
 use bt_classic_tests::support::{hid as shared_hid, record::CoreRecord};
 
@@ -79,10 +79,10 @@ impl Facade {
         .map_err(|error| format!("cannot register the HID PSMs: {error:?}"))
     }
 
-    fn handle_input(&mut self, now: Instant, input: HidInput<'_>) -> Result<(), String> {
+    fn handle_core_event(&mut self, now: Instant, event: &CoreEvent<'_>) -> Result<(), String> {
         match self {
-            Self::Host(host) => host.handle_core_event(now, input),
-            Self::Device(device) => device.handle_core_event(now, input),
+            Self::Host(host) => host.handle_core_event(now, event),
+            Self::Device(device) => device.handle_core_event(now, event),
         }
         .map_err(|error| format!("the HID profile rejected a core event: {error:?}"))
     }
@@ -326,7 +326,7 @@ impl HidHarness {
             }
             if let Some(record) = CoreRecord::from_core(event) {
                 if let Some(input) = shared_hid::input(&record) {
-                    facade.handle_input(now, input)?;
+                    facade.handle_core_event(now, &input)?;
                 }
             }
             Ok(())

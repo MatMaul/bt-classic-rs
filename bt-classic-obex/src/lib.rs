@@ -13,10 +13,9 @@
 //! # Contract
 //!
 //! The application drives the core `Stack` as usual and forwards the relevant
-//! core events through [`ObexInput`] to one session per ACL connection. The
-//! session returns [`bt_classic_core::L2capAction`] values that are applied to
-//! the core: SDP and L2CAP operations. Actions must be delivered before polling
-//! again.
+//! core events to one session per ACL connection. The session returns
+//! [`bt_classic_core::L2capAction`] values that are applied to the core: SDP
+//! and L2CAP operations. Actions must be delivered before polling again.
 //!
 //! Large objects are streamed as bounded `Body`/`EndOfBody` chunks. The session
 //! never allocates and never buffers a whole image. Single-response mode is
@@ -57,8 +56,7 @@ pub use header::{Bytes, Header, HeaderIter, PacketWriter};
 pub use packet::{ConnectParams, Message, RequestOpcode, ResponseCode, VERSION as OBEX_VERSION};
 pub use profile::{
     MAX_IMAGE_DESCRIPTOR, MAX_IMAGE_HANDLE, MAX_NAME, MAX_OBJECT_TYPE, MAX_TARGET, ObexConfig,
-    ObexEvent, ObexHeaders, ObexInput, ObexOperation, ObexRequest, ObexResponse, ObexRole,
-    ObexState,
+    ObexEvent, ObexHeaders, ObexOperation, ObexRequest, ObexResponse, ObexRole, ObexState,
 };
 pub use session::ObexSession;
 

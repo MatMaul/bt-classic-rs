@@ -37,7 +37,7 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> HspAudioGateway<'a, SCO_P
     /// Starts listening on the configured RFCOMM server channel.
     ///
     /// The session binds to the ACL handle when it becomes known through
-    /// [`HspInput::Connected`](super::HspInput::Connected).
+    /// [`Event::Connected`](bt_classic_core::Event::Connected).
     pub fn listen(&mut self, now: Instant) -> Result<(), Error> {
         self.engine.listen(now, &mut self.rfcomm)
     }

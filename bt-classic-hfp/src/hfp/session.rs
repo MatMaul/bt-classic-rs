@@ -4,8 +4,8 @@ use bt_classic_core::{debug, info, warn};
 
 use bt_classic_core::collections::Deque;
 use bt_classic_core::{
-    BdAddr, ChannelDirection, ConnHandle, Duration, Instant, L2capAction, ScoLinkType, ScoParams,
-    SecurityState, Status, sdp::SDP_PSM,
+    BdAddr, ChannelDirection, ConnHandle, Duration, Event, Instant, L2capAction, L2capEvent,
+    LinkEvent, ScoLinkType, ScoParams, SecurityState, Status, sdp::SDP_PSM,
 };
 use bt_classic_rfcomm::{MAX_DATA_EVENT, RfcommEvent, RfcommSession};
 use bt_classic_sbc::msbc::{MSBC_PACKET_LEN, MSBC_PCM_SAMPLES, MsbcDecoder, MsbcEncoder};
@@ -17,7 +17,7 @@ use super::at::{
 use super::sdp::{self, Discovery, SdpAction, discovery};
 use super::{
     AT_TX_CAPACITY, AudioCodec, CONTROL_ACTIONS, CallState, HfpAction, HfpConfig, HfpEvent,
-    HfpInput, HfpRole, HfpState, Indicators,
+    HfpRole, HfpState, Indicators,
 };
 use crate::error::Error;
 use crate::hsp::queue::ByteQueue;
@@ -669,100 +669,104 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
     pub(crate) fn handle_core_event(
         &mut self,
         now: Instant,
-        input: HfpInput<'_>,
+        event: &Event<'_>,
         rfcomm: &mut Rfcomm,
     ) -> Result<(), Error> {
         self.now = now;
-        match input {
-            HfpInput::Connected { handle, addr } => self.on_connected(handle, addr, rfcomm),
-            HfpInput::Disconnected { handle, reason } => self.on_disconnected(handle, reason),
-            HfpInput::SecurityState { handle, state } => self.on_security(handle, state, rfcomm),
-            HfpInput::SecurityRequired {
-                handle,
-                requirements,
-            } => {
-                self.awaiting_security = true;
-                self.emit(HfpEvent::SecurityRequired {
+        if let Some(link) = event.link() {
+            return match link {
+                LinkEvent::Connected { handle, addr } => self.on_connected(handle, addr, rfcomm),
+                LinkEvent::Disconnected { handle, reason } => self.on_disconnected(handle, reason),
+                LinkEvent::SecurityState { handle, state } => {
+                    self.on_security(handle, state, rfcomm)
+                }
+                LinkEvent::SecurityRequired {
                     handle,
                     requirements,
-                });
-                Ok(())
+                } => {
+                    self.awaiting_security = true;
+                    self.emit(HfpEvent::SecurityRequired {
+                        handle,
+                        requirements,
+                    });
+                    Ok(())
+                }
+            };
+        }
+        match event {
+            Event::ScoConnectionRequest { addr, link_type } => {
+                return self.on_sco_request(*addr, *link_type);
             }
-            HfpInput::ScoConnectionRequest { addr, link_type } => {
-                self.on_sco_request(addr, link_type)
-            }
-            HfpInput::ScoConnected {
+            Event::ScoConnected {
                 handle,
                 acl_handle,
                 addr,
                 link_type,
             } => {
-                self.on_sco_connected(handle, acl_handle, addr, link_type);
-                Ok(())
+                self.on_sco_connected(*handle, *acl_handle, *addr, *link_type);
+                return Ok(());
             }
-            HfpInput::ScoConnectionFailed { addr, status } => {
-                self.on_sco_failed(addr, status);
-                Ok(())
+            Event::ScoConnectionFailed { addr, status } => {
+                self.on_sco_failed(*addr, *status);
+                return Ok(());
             }
-            HfpInput::ScoDisconnected { handle, reason } => {
-                self.on_sco_disconnected(handle, reason);
-                Ok(())
+            Event::ScoDisconnected { handle, reason } => {
+                self.on_sco_disconnected(*handle, *reason);
+                return Ok(());
             }
-            HfpInput::ScoData {
+            Event::ScoData {
                 handle,
                 packet_status,
                 data,
             } => {
-                self.on_sco_data(handle, packet_status, data);
-                Ok(())
+                self.on_sco_data(*handle, *packet_status, data);
+                return Ok(());
             }
-            HfpInput::ScoTxReady { .. } => Ok(()),
-            _ => {
-                if self.is_sdp_input(input) {
-                    match sdp::handle_input(&mut self.discovery, input, self.role) {
-                        Ok(Some(info)) => {
-                            if self.role == HfpRole::HandsFree {
-                                self.peer_profile_version = info.profile_version;
-                                self.peer_features = info.features;
-                                if info.profile_version != 0
-                                    && info.profile_version <= sdp::HFP_VERSION_0_96
-                                {
-                                    // HFP 0.96 gateways carry the AG features in
-                                    // SDP only; they cannot process `AT+BRSF`.
-                                    // A missing version is not enough to skip the
-                                    // exchange: some records use the AG service
-                                    // UUID in the profile descriptor list, and a
-                                    // gateway that rejects `AT+BRSF` is handled by
-                                    // the fallback in `on_hf_error`.
-                                    self.peer_features &= 0x1f;
-                                    debug!(
-                                        "hfp",
-                                        "sdp features masked",
-                                        dec("version", u32::from(info.profile_version)),
-                                        dec("features", self.peer_features)
-                                    );
-                                }
-                            }
-                            if let Some(handle) = self.handle {
-                                if self.dlci.is_none() {
-                                    let channel =
-                                        info.server_channel.unwrap_or(self.config.server_channel);
-                                    self.begin_rfcomm(handle, channel, rfcomm)?;
-                                }
-                            }
-                        }
-                        Ok(None) => {}
-                        Err(error) => {
-                            self.emit(HfpEvent::Error(error));
-                            return Err(error);
+            Event::ScoTxReady { .. } => return Ok(()),
+            _ => {}
+        }
+        if self.is_sdp_input(event) {
+            match sdp::handle_input(&mut self.discovery, event, self.role) {
+                Ok(Some(info)) => {
+                    if self.role == HfpRole::HandsFree {
+                        self.peer_profile_version = info.profile_version;
+                        self.peer_features = info.features;
+                        if info.profile_version != 0
+                            && info.profile_version <= sdp::HFP_VERSION_0_96
+                        {
+                            // HFP 0.96 gateways carry the AG features in
+                            // SDP only; they cannot process `AT+BRSF`.
+                            // A missing version is not enough to skip the
+                            // exchange: some records use the AG service
+                            // UUID in the profile descriptor list, and a
+                            // gateway that rejects `AT+BRSF` is handled by
+                            // the fallback in `on_hf_error`.
+                            self.peer_features &= 0x1f;
+                            debug!(
+                                "hfp",
+                                "sdp features masked",
+                                dec("version", u32::from(info.profile_version)),
+                                dec("features", self.peer_features)
+                            );
                         }
                     }
-                    return Ok(());
+                    if let Some(handle) = self.handle {
+                        if self.dlci.is_none() {
+                            let channel = info.server_channel.unwrap_or(self.config.server_channel);
+                            self.begin_rfcomm(handle, channel, rfcomm)?;
+                        }
+                    }
                 }
-
-                Ok(())
+                Ok(None) => {}
+                Err(error) => {
+                    self.emit(HfpEvent::Error(error));
+                    return Err(error);
+                }
             }
+            return Ok(());
         }
+
+        Ok(())
     }
 
     pub(crate) fn handle_timeout(&mut self, now: Instant) {
@@ -961,20 +965,17 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
 
     // ---- RFCOMM and AT -------------------------------------------------
 
-    fn is_sdp_input(&self, input: HfpInput<'_>) -> bool {
-        match input {
-            HfpInput::L2capChannelOpened {
-                psm: SDP_PSM,
-                direction: ChannelDirection::Outbound,
-                ..
-            }
-            | HfpInput::SdpServiceRecord { .. }
-            | HfpInput::SdpComplete { .. }
-            | HfpInput::SdpMore { .. }
-            | HfpInput::SdpError { .. } => true,
-            HfpInput::L2capChannelClosed { cid, .. } => self.discovery.cid() == Some(cid),
-            _ => false,
+    fn is_sdp_input(&self, event: &Event<'_>) -> bool {
+        if let Some(l2cap) = event.l2cap() {
+            return match l2cap {
+                L2capEvent::Closed { cid, .. } => self.discovery.cid() == Some(cid),
+                L2capEvent::Opened { psm, direction, .. } => {
+                    psm == SDP_PSM && direction == ChannelDirection::Outbound
+                }
+                _ => false,
+            };
         }
+        event.sdp().is_some()
     }
 
     fn rfcomm_step(event: RfcommEvent<'_>, data: &mut [u8; MAX_DATA_EVENT]) -> RfcommStep {
@@ -1022,10 +1023,6 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
                 RfcommStep::Error(error) => self.emit(HfpEvent::Error(Error::Rfcomm(error))),
             }
         }
-    }
-
-    pub(crate) fn drain_rfcomm_quiet(&mut self, rfcomm: &mut Rfcomm) {
-        while rfcomm.poll_event().is_some() {}
     }
 
     /// Dispatches one RFCOMM event without polling the session.

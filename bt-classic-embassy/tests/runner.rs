@@ -491,7 +491,7 @@ impl Application for A2dpApp {
 
         if let Some(record) = CoreRecord::from_core(event) {
             if let Some(input) = a2dp_support::input(&record) {
-                let _ = self.source.handle_core_event(now, input);
+                let _ = self.source.handle_core_event(now, &input);
             }
         }
 

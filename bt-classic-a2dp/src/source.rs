@@ -6,15 +6,15 @@ use bt_classic_core::{debug, info, warn};
 use bt_classic_core::collections::Deque;
 use bt_classic_core::pcm::PcmRing;
 use bt_classic_core::{
-    BdAddr, ConnHandle, DefaultStack, Duration, Error as CoreError, Instant, L2capAction,
-    sdp::well_known,
+    BdAddr, ConnHandle, DefaultStack, Duration, Error as CoreError, Event, Instant, L2capAction,
+    L2capEvent, LinkEvent, sdp::well_known,
 };
 use bt_classic_sbc::{Encoder, Preferences};
 
 use crate::avdtp::{self, MediaType, SepType, Session, SessionConfig};
 use crate::error::Error;
 use crate::profile::{
-    A2dpEvent, A2dpInput, CodecConfig, MAX_EVENTS, MAX_SBC_CAPABILITIES_LEN, MediaTx, SdpDiscovery,
+    A2dpEvent, CodecConfig, MAX_EVENTS, MAX_SBC_CAPABILITIES_LEN, MediaTx, SdpDiscovery,
     encode_sbc_capabilities,
 };
 use crate::rtp;
@@ -236,7 +236,7 @@ impl<'a, const MEDIA_LEN: usize> A2dpSource<'a, MEDIA_LEN> {
     /// Connects to `addr`.
     ///
     /// The source starts SDP discovery as soon as the ACL connection handle is
-    /// known (through [`A2dpInput::Connected`]) and then follows the AVDTP
+    /// known (through [`bt_classic_core::Event::Connected`]) and then follows the AVDTP
     /// stream setup sequence automatically.
     pub fn connect(&mut self, now: Instant, addr: BdAddr) -> Result<(), Error> {
         if !matches!(self.state, SourceState::Idle) {
@@ -497,44 +497,55 @@ impl<'a, const MEDIA_LEN: usize> A2dpSource<'a, MEDIA_LEN> {
         self.events_dropped
     }
 
-    /// Consumes one normalized core event.
-    pub fn handle_core_event(&mut self, now: Instant, input: A2dpInput<'_>) -> Result<(), Error> {
+    /// Consumes one core event.
+    pub fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Error> {
         self.now = now;
-        match input {
-            A2dpInput::Connected { handle, addr } => {
-                if let Some(current) = self.handle {
-                    if current != handle {
-                        return Ok(());
+        if let Some(link) = event.link() {
+            match link {
+                LinkEvent::Connected { handle, addr } => {
+                    if let Some(current) = self.handle {
+                        if current != handle {
+                            return Ok(());
+                        }
                     }
-                }
-                self.handle = Some(handle);
-                self.addr = Some(addr);
-                self.emit(A2dpEvent::Connected { handle, addr });
-                if self.connect_requested {
-                    self.connect_requested = false;
-                    if let Err(error) = self.begin_discovery(handle) {
-                        self.emit(A2dpEvent::Error(error));
-                        return Err(error);
+                    self.handle = Some(handle);
+                    self.addr = Some(addr);
+                    self.emit(A2dpEvent::Connected { handle, addr });
+                    if self.connect_requested {
+                        self.connect_requested = false;
+                        if let Err(error) = self.begin_discovery(handle) {
+                            self.emit(A2dpEvent::Error(error));
+                            return Err(error);
+                        }
                     }
+                    return Ok(());
                 }
-                return Ok(());
-            }
-            A2dpInput::Disconnected { handle, reason } => {
-                if self.handle == Some(handle) || self.handle.is_none() {
-                    let _ = self
-                        .avdtp
-                        .handle_core_event(now, avdtp::Input::Disconnected { handle, reason });
+                LinkEvent::Disconnected { handle, reason } => {
+                    if self.handle == Some(handle) || self.handle.is_none() {
+                        let _ = self.avdtp.handle_core_event(now, event);
+                        self.drain_avdtp();
+                        self.reset_link();
+                        self.emit(A2dpEvent::Disconnected { handle, reason });
+                    }
+                    return Ok(());
+                }
+                LinkEvent::SecurityState { state, .. } => {
+                    let _ = self.avdtp.handle_core_event(now, event);
                     self.drain_avdtp();
-                    self.reset_link();
-                    self.emit(A2dpEvent::Disconnected { handle, reason });
+                    if self.awaiting_security && self.config.avdtp.security.is_satisfied_by(state) {
+                        self.awaiting_security = false;
+                        if let Some(handle) = self.handle {
+                            self.begin_signaling(handle)?;
+                        }
+                    }
+                    return Ok(());
                 }
-                return Ok(());
+                LinkEvent::SecurityRequired { .. } => {}
             }
-            _ => {}
         }
 
-        if self.is_sdp_input(input) {
-            match self.discovery.handle_input(input) {
+        if self.is_sdp_input(event) {
+            match self.discovery.handle_input(event) {
                 Ok(Some(info)) => {
                     let _ = info;
                     if let Some(handle) = self.handle {
@@ -553,44 +564,24 @@ impl<'a, const MEDIA_LEN: usize> A2dpSource<'a, MEDIA_LEN> {
             return Ok(());
         }
 
-        if let A2dpInput::SecurityState { state, .. } = input {
-            if let Some(input) = input.avdtp() {
-                let _ = self.avdtp.handle_core_event(now, input);
-                self.drain_avdtp();
-            }
-            if self.awaiting_security && self.config.avdtp.security.is_satisfied_by(state) {
-                self.awaiting_security = false;
-                if let Some(handle) = self.handle {
-                    self.begin_signaling(handle)?;
-                }
-            }
-            return Ok(());
-        }
-
-        if let Some(input) = input.avdtp() {
-            let result = self.avdtp.handle_core_event(now, input);
-            self.drain_avdtp();
-            if let Err(error) = result {
-                self.emit(A2dpEvent::Error(error));
-                return Err(error);
-            }
+        let result = self.avdtp.handle_core_event(now, event);
+        self.drain_avdtp();
+        if let Err(error) = result {
+            self.emit(A2dpEvent::Error(error));
+            return Err(error);
         }
         Ok(())
     }
 
-    fn is_sdp_input(&self, input: A2dpInput<'_>) -> bool {
-        match input {
-            A2dpInput::L2capChannelOpened {
-                psm: bt_classic_core::sdp::SDP_PSM,
-                ..
-            }
-            | A2dpInput::SdpServiceRecord { .. }
-            | A2dpInput::SdpComplete { .. }
-            | A2dpInput::SdpMore { .. }
-            | A2dpInput::SdpError { .. } => true,
-            A2dpInput::L2capChannelClosed { cid, .. } => self.discovery.cid() == Some(cid),
-            _ => false,
+    fn is_sdp_input(&self, event: &Event<'_>) -> bool {
+        if let Some(l2cap) = event.l2cap() {
+            return match l2cap {
+                L2capEvent::Opened { psm, .. } if psm == bt_classic_core::sdp::SDP_PSM => true,
+                L2capEvent::Closed { cid, .. } => self.discovery.cid() == Some(cid),
+                _ => false,
+            };
         }
+        event.sdp().is_some()
     }
 
     fn begin_discovery(&mut self, handle: ConnHandle) -> Result<(), Error> {
@@ -1024,7 +1015,7 @@ mod tests {
         source
             .handle_core_event(
                 Instant::ZERO,
-                A2dpInput::L2capChannelOpened {
+                &Event::L2capChannelOpened {
                     handle,
                     cid: bt_classic_core::ChannelId::new(0x40).unwrap(),
                     psm: SDP_PSM,
@@ -1059,9 +1050,11 @@ mod tests {
         source
             .handle_core_event(
                 Instant::ZERO,
-                A2dpInput::SecurityState {
-                    handle,
-                    state: SecurityState {
+                &Event::AuthenticationComplete {
+                    handle: Some(handle),
+                    addr: BdAddr::NULL,
+                    status: bt_classic_core::Status::SUCCESS,
+                    security: SecurityState {
                         authenticated: true,
                         ..SecurityState::NONE
                     },

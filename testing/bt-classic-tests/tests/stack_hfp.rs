@@ -4,13 +4,13 @@
 mod support;
 
 use bt_classic_core::{
-    Attribute, ConnHandle, Duration, Instant, L2capAction, PsmPolicy, ScoLinkType, SdpConfig,
-    SecurityRequirements, SecurityState, ServiceRecord, StackConfig, Status, Value, hci::codes::op,
-    sdp::well_known,
+    Attribute, ConnHandle, Duration, Event, Instant, L2capAction, PsmPolicy, Role, ScoLinkType,
+    SdpConfig, SecurityRequirements, SecurityState, ServiceRecord, StackConfig, Status, Value,
+    hci::codes::op, sdp::well_known,
 };
 use bt_classic_hfp::{
     AudioCodec, CallState, DefaultHfpHandsFree, HfpAudioGateway, HfpConfig, HfpEvent, HfpFacade,
-    HfpHandsFree, HfpInput, Indicators, PhoneNumber,
+    HfpHandsFree, Indicators, PhoneNumber,
     hfp::{HfpAction, sdp::SUPPORTED_FEATURES},
     hfp_hands_free_record,
 };
@@ -165,18 +165,20 @@ impl Harness {
         agent
             .handle_core_event(
                 now,
-                HfpInput::Connected {
+                &Event::Connected {
                     handle,
                     addr: PEER_A,
+                    role: Role::Central,
                 },
             )
             .unwrap();
         hands_free
             .handle_core_event(
                 now,
-                HfpInput::Connected {
+                &Event::Connected {
                     handle,
                     addr: PEER_B,
+                    role: Role::Central,
                 },
             )
             .unwrap();
@@ -220,18 +222,20 @@ impl Harness {
         agent
             .handle_core_event(
                 now,
-                HfpInput::Connected {
+                &Event::Connected {
                     handle,
                     addr: PEER_A,
+                    role: Role::Central,
                 },
             )
             .unwrap();
         hands_free
             .handle_core_event(
                 now,
-                HfpInput::Connected {
+                &Event::Connected {
                     handle,
                     addr: PEER_B,
+                    role: Role::Central,
                 },
             )
             .unwrap();
@@ -287,7 +291,7 @@ impl Harness {
                 }
             }
             if let Some(input) = shared_hfp::input(&event) {
-                if self.agent.handle_core_event(now, input).is_err() {
+                if self.agent.handle_core_event(now, &input).is_err() {
                     // Errors are reported through the event queue.
                 }
             }
@@ -299,7 +303,7 @@ impl Harness {
                 self.record_at(AtOrigin::AudioGateway, data);
             }
             if let Some(input) = shared_hfp::input(&event) {
-                if self.hands_free.handle_core_event(now, input).is_err() {}
+                if self.hands_free.handle_core_event(now, &input).is_err() {}
             }
         }
 
@@ -315,7 +319,7 @@ impl Harness {
             self.hands_free
                 .handle_core_event(
                     now,
-                    HfpInput::ScoConnected {
+                    &Event::ScoConnected {
                         handle: self.sco_handle,
                         acl_handle: self.pair.handle,
                         addr: PEER_B,
@@ -328,7 +332,7 @@ impl Harness {
             self.hands_free
                 .handle_core_event(
                     now,
-                    HfpInput::ScoDisconnected {
+                    &Event::ScoDisconnected {
                         handle: self.sco_handle,
                         reason: Status::CONNECTION_TERMINATED_BY_LOCAL_HOST,
                     },
@@ -376,7 +380,7 @@ impl Harness {
             self.hands_free
                 .handle_core_event(
                     now,
-                    HfpInput::ScoData {
+                    &Event::ScoData {
                         handle: self.sco_handle,
                         packet_status: 0,
                         data: &data,
@@ -388,7 +392,7 @@ impl Harness {
             self.agent
                 .handle_core_event(
                     now,
-                    HfpInput::ScoData {
+                    &Event::ScoData {
                         handle: self.sco_handle,
                         packet_status: 0,
                         data: &data,
@@ -1179,9 +1183,10 @@ fn security_is_required_before_discovery() {
     hands_free
         .handle_core_event(
             now,
-            HfpInput::Connected {
+            &Event::Connected {
                 handle,
                 addr: PEER_B,
+                role: Role::Central,
             },
         )
         .unwrap();
@@ -1196,7 +1201,15 @@ fn security_is_required_before_discovery() {
     state.authenticated = true;
     state.encrypted = true;
     hands_free
-        .handle_core_event(now, HfpInput::SecurityState { handle, state })
+        .handle_core_event(
+            now,
+            &Event::AuthenticationComplete {
+                handle: Some(handle),
+                addr: PEER_B,
+                status: Status::SUCCESS,
+                security: state,
+            },
+        )
         .unwrap();
 
     assert!(matches!(
@@ -1291,16 +1304,17 @@ fn incoming_sco_request_is_accepted_or_rejected_by_policy() {
     hands_free
         .handle_core_event(
             now,
-            HfpInput::Connected {
+            &Event::Connected {
                 handle,
                 addr: PEER_B,
+                role: Role::Central,
             },
         )
         .unwrap();
     hands_free
         .handle_core_event(
             now,
-            HfpInput::ScoConnectionRequest {
+            &Event::ScoConnectionRequest {
                 addr: PEER_B,
                 link_type: ScoLinkType::Sco,
             },
@@ -1318,16 +1332,17 @@ fn incoming_sco_request_is_accepted_or_rejected_by_policy() {
     hands_free
         .handle_core_event(
             now,
-            HfpInput::Connected {
+            &Event::Connected {
                 handle,
                 addr: PEER_B,
+                role: Role::Central,
             },
         )
         .unwrap();
     hands_free
         .handle_core_event(
             now,
-            HfpInput::ScoConnectionRequest {
+            &Event::ScoConnectionRequest {
                 addr: PEER_B,
                 link_type: ScoLinkType::Sco,
             },
@@ -1349,16 +1364,17 @@ fn transmit_underrun_is_reported_once() {
     hands_free
         .handle_core_event(
             now,
-            HfpInput::Connected {
+            &Event::Connected {
                 handle,
                 addr: PEER_B,
+                role: Role::Central,
             },
         )
         .unwrap();
     hands_free
         .handle_core_event(
             now,
-            HfpInput::ScoConnected {
+            &Event::ScoConnected {
                 handle: sco,
                 acl_handle: handle,
                 addr: PEER_B,
@@ -1390,16 +1406,17 @@ fn pcm_overrun_is_reported() {
     hands_free
         .handle_core_event(
             now,
-            HfpInput::Connected {
+            &Event::Connected {
                 handle,
                 addr: PEER_B,
+                role: Role::Central,
             },
         )
         .unwrap();
     hands_free
         .handle_core_event(
             now,
-            HfpInput::ScoConnected {
+            &Event::ScoConnected {
                 handle: ConnHandle::new(2).unwrap(),
                 acl_handle: handle,
                 addr: PEER_B,

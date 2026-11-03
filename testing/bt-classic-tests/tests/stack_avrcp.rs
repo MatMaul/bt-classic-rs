@@ -5,7 +5,7 @@
 mod support;
 
 use bt_classic_avrcp::{
-    AvrcpConfig, AvrcpController, AvrcpInput, AvrcpState, AvrcpStatus, AvrcpTarget, CoverArtConfig,
+    AvrcpConfig, AvrcpController, AvrcpState, AvrcpStatus, AvrcpTarget, CoverArtConfig,
     CoverArtKind, ElementAttributes, ImageHandle, NotificationEvent, PassthroughOperation,
     PlayStatus, TargetConfig, avrcp_target_record,
     pdu::{
@@ -14,8 +14,9 @@ use bt_classic_avrcp::{
     },
 };
 use bt_classic_core::{
-    ChannelId, ChannelState, DEFAULT_MTU, ErtmParams, Instant, L2capAction, L2capChannelParams,
-    L2capMode, L2capModeMask, PsmPolicy, SdpConfig, ServiceRecord, StackConfig,
+    ChannelId, ChannelState, DEFAULT_MTU, ErtmParams, Event, Instant, L2capAction,
+    L2capChannelParams, L2capMode, L2capModeMask, PsmPolicy, Role, SdpConfig, ServiceRecord,
+    StackConfig,
 };
 use bt_classic_obex::{ImageProperties, ResponseCode, bip_imaging_responder_record};
 use bt_classic_tests::support::avrcp::{Seen, seen};
@@ -167,18 +168,20 @@ impl Harness {
         controller
             .handle_core_event(
                 now,
-                AvrcpInput::Connected {
+                &Event::Connected {
                     handle,
                     addr: PEER_B,
+                    role: Role::Central,
                 },
             )
             .unwrap();
         target
             .handle_core_event(
                 now,
-                AvrcpInput::Connected {
+                &Event::Connected {
                     handle,
                     addr: PEER_A,
+                    role: Role::Central,
                 },
             )
             .unwrap();
@@ -236,12 +239,12 @@ impl Harness {
         let now = self.pair.now;
         for event in drain_core(&mut self.pair.a) {
             if let Some(input) = shared_avrcp::input(&event) {
-                let _ = self.controller.handle_core_event(now, input);
+                let _ = self.controller.handle_core_event(now, &input);
             }
         }
         for event in drain_core(&mut self.pair.b) {
             if let Some(input) = shared_avrcp::input(&event) {
-                let _ = self.target.handle_core_event(now, input);
+                let _ = self.target.handle_core_event(now, &input);
             }
         }
     }
@@ -657,7 +660,7 @@ fn notification_update_with_a_fresh_label_is_delivered() {
         .controller
         .handle_core_event(
             now,
-            AvrcpInput::L2capData {
+            &Event::L2capData {
                 handle: harness.pair.handle,
                 cid,
                 data: &frame,
@@ -789,7 +792,7 @@ fn malformed_input_does_not_panic() {
         .target
         .handle_core_event(
             now,
-            AvrcpInput::L2capData {
+            &Event::L2capData {
                 handle,
                 cid,
                 data: &[0x00],
@@ -822,7 +825,7 @@ fn target_accepts_register_notification_without_interval() {
         .target
         .handle_core_event(
             now,
-            AvrcpInput::L2capData {
+            &Event::L2capData {
                 handle,
                 cid,
                 data: &frame,
@@ -864,7 +867,7 @@ fn controller_clamps_a_capability_count_that_overstates_the_payload() {
         .controller
         .handle_core_event(
             now,
-            AvrcpInput::L2capData {
+            &Event::L2capData {
                 handle: harness.pair.handle,
                 cid,
                 data: &frame,
@@ -903,7 +906,7 @@ fn malformed_response_does_not_wedge_the_transaction() {
         .controller
         .handle_core_event(
             now,
-            AvrcpInput::L2capData {
+            &Event::L2capData {
                 handle: harness.pair.handle,
                 cid,
                 data: &frame,

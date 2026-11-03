@@ -13,7 +13,7 @@ use std::os::unix::net::UnixStream;
 use std::thread;
 use std::time::{Duration as StdDuration, Instant as StdInstant};
 
-use bt_classic_a2dp::{A2dpEvent, A2dpInput, A2dpSource, SourceConfig, SourceState};
+use bt_classic_a2dp::{A2dpEvent, A2dpSource, SourceConfig, SourceState};
 use bt_classic_core::{
     DefaultStack, Event as CoreEvent, Instant, PsmPolicy, SdpConfig, ServiceRecord, StackConfig,
     sdp_records,
@@ -21,7 +21,7 @@ use bt_classic_core::{
 use bt_classic_hfp::hfp::{
     DefaultHfpAudioGateway, DefaultHfpHandsFree, HfpAction, HfpConfig, HfpEvent, HfpFacade,
 };
-use bt_classic_hfp::{AudioCodec, CallState, Error as HfpError, HfpInput};
+use bt_classic_hfp::{AudioCodec, CallState, Error as HfpError};
 use bt_classic_rfcomm::PSM as RFCOMM_PSM;
 use bt_classic_tests::support::{
     a2dp as shared_a2dp, hfp as shared_hfp, pcm as shared_pcm, pending::PendingSco,
@@ -99,7 +99,8 @@ fn stack_config(wideband: bool, local_audio_gateway: bool) -> StackConfig {
 }
 
 /// The facade on our side of the switch. Both facades share `HfpAction`,
-/// `HfpEvent`, and `HfpInput`, so the harness can drive either direction.
+/// `HfpEvent`, and the core event type, so the harness can drive either
+/// direction.
 enum HfpEndpoint {
     Agent(DefaultHfpAudioGateway<'static>),
     HandsFree(DefaultHfpHandsFree<'static>),
@@ -176,10 +177,10 @@ impl HfpEndpoint {
         }
     }
 
-    fn handle_core_event(&mut self, now: Instant, input: HfpInput<'_>) -> Result<(), HfpError> {
+    fn handle_core_event(&mut self, now: Instant, event: &CoreEvent<'_>) -> Result<(), HfpError> {
         match self {
-            Self::Agent(agent) => agent.handle_core_event(now, input),
-            Self::HandsFree(hands_free) => hands_free.handle_core_event(now, input),
+            Self::Agent(agent) => agent.handle_core_event(now, event),
+            Self::HandsFree(hands_free) => hands_free.handle_core_event(now, event),
         }
     }
 
@@ -357,9 +358,10 @@ impl A2dpHfpHarness {
         source
             .handle_core_event(
                 now,
-                A2dpInput::Connected {
+                &CoreEvent::Connected {
                     handle,
                     addr: PEER_ADDR,
+                    role: bt_classic_core::Role::Central,
                 },
             )
             .map_err(|error| format!("deliver connected event to the source: {error:?}"))?;
@@ -368,9 +370,10 @@ impl A2dpHfpHarness {
             .map_err(|error| format!("start the A2DP source: {error:?}"))?;
         hfp.handle_core_event(
             now,
-            HfpInput::Connected {
+            &CoreEvent::Connected {
                 handle,
                 addr: PEER_ADDR,
+                role: bt_classic_core::Role::Central,
             },
         )
         .map_err(|error| format!("deliver connected event to the HFP endpoint: {error:?}"))?;
@@ -426,12 +429,12 @@ impl A2dpHfpHarness {
             }
             if let Some(record) = CoreRecord::from_core(event) {
                 if let Some(input) = shared_a2dp::input(&record) {
-                    source.handle_core_event(now, input).map_err(|error| {
+                    source.handle_core_event(now, &input).map_err(|error| {
                         format!("the A2DP source rejected a core event: {error:?}")
                     })?;
                 }
                 if let Some(input) = shared_hfp::input(&record) {
-                    hfp.handle_core_event(now, input).map_err(|error| {
+                    hfp.handle_core_event(now, &input).map_err(|error| {
                         format!("the HFP endpoint rejected a core event: {error:?}")
                     })?;
                 }

@@ -77,8 +77,8 @@
 
 mod common;
 
-use bt_classic_a2dp::{A2dpEvent, A2dpInput, A2dpSource, SourceConfig, SourceState};
-use bt_classic_avrcp::{AvrcpConfig, AvrcpEvent, AvrcpInput, AvrcpTarget};
+use bt_classic_a2dp::{A2dpEvent, A2dpSource, SourceConfig, SourceState};
+use bt_classic_avrcp::{AvrcpConfig, AvrcpEvent, AvrcpTarget};
 use bt_classic_core::{
     AUTH_REQUIREMENT_BONDING, BdAddr, ClassOfDevice, ConnHandle, DefaultStack, Duration, Error,
     Event, InquiryParams, Instant, IoCapabilities, LinkKey, PendingActions, PsmPolicy, Role,
@@ -1189,21 +1189,17 @@ impl Application for AudioSourceApp {
             }
         }
 
-        if let Some(input) = A2dpInput::from_event(&event) {
-            if let Err(error) = self.source.handle_core_event(now, input) {
-                println!("A2DP input error: {error:?}");
-            }
+        if let Err(error) = self.source.handle_core_event(now, &event) {
+            println!("A2DP input error: {error:?}");
         }
         // The AVRCP target is always served: its record is always advertised,
         // and a headset drives the local player through it in HFP/HSP runs too.
-        if let Some(input) = AvrcpInput::from_event(&event) {
-            if let Err(error) = self.avrcp.handle_core_event(now, input) {
-                println!("AVRCP input error: {error:?}");
-            }
+        if let Err(error) = self.avrcp.handle_core_event(now, &event) {
+            println!("AVRCP input error: {error:?}");
         }
         // The Audio Gateway sees every event: it feeds the shared RFCOMM
         // session once and routes each DLCI to the profile that owns it.
-        if let Err(error) = self.gateway.handle_event(now, &event) {
+        if let Err(error) = self.gateway.handle_core_event(now, &event) {
             println!("audio gateway input error: {error:?}");
         }
     }

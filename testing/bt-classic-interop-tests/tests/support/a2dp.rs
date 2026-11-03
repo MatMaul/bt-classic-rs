@@ -7,8 +7,8 @@
 
 use std::time::{Duration as StdDuration, Instant as StdInstant};
 
-use bt_classic_a2dp::{A2dpEvent, A2dpInput, A2dpSink, A2dpSource, SourceConfig, sdp};
-use bt_classic_core::{ConnHandle, Instant, ScanEnable, StackConfig};
+use bt_classic_a2dp::{A2dpEvent, A2dpSink, A2dpSource, SourceConfig, sdp};
+use bt_classic_core::{ConnHandle, Instant, Role, ScanEnable, StackConfig};
 pub use bt_classic_tests::support::a2dp::{PSM as A2DP_PSM, narrow_sink_config, policy};
 use bt_classic_tests::support::pcm::pcm_ring_i16;
 
@@ -434,9 +434,10 @@ impl SourceHarness {
             source
                 .handle_core_event(
                     now,
-                    A2dpInput::Connected {
+                    &bt_classic_core::Event::Connected {
                         handle,
                         addr: PEER_ADDR,
+                        role: Role::Central,
                     },
                 )
                 .map_err(|error| format!("deliver connected event: {error:?}"))?;

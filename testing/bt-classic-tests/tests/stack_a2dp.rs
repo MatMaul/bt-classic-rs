@@ -2,10 +2,10 @@
 
 mod support;
 
-use bt_classic_a2dp::{
-    A2dpEvent, A2dpInput, A2dpSink, A2dpSource, SinkConfig, SourceConfig, rtp, sdp,
+use bt_classic_a2dp::{A2dpEvent, A2dpSink, A2dpSource, SinkConfig, SourceConfig, rtp, sdp};
+use bt_classic_core::{
+    AttributeRange, ChannelDirection, Duration, Event, L2capMode, Role, StackConfig, Status,
 };
-use bt_classic_core::{AttributeRange, ChannelDirection, Duration, L2capMode, StackConfig, Status};
 use bt_classic_sbc::{BitpoolPolicy, Capabilities, Encoder, MAX_FRAME_LEN, Preferences};
 use bt_classic_tests::support::{
     a2dp::{PSM, apply_action, input, narrow_sbc_config, narrow_sink_config, policy},
@@ -72,9 +72,10 @@ impl Harness {
             .source
             .handle_core_event(
                 now,
-                A2dpInput::Connected {
+                &Event::Connected {
                     handle,
                     addr: addr_b,
+                    role: Role::Central,
                 },
             )
             .unwrap();
@@ -82,9 +83,10 @@ impl Harness {
             .sink
             .handle_core_event(
                 now,
-                A2dpInput::Connected {
+                &Event::Connected {
                     handle,
                     addr: addr_a,
+                    role: Role::Peripheral,
                 },
             )
             .unwrap();
@@ -96,14 +98,18 @@ impl Harness {
     fn forward(&mut self) {
         for event in drain_core(&mut self.pair.a) {
             if let Some(input) = input(&event) {
-                if self.source.handle_core_event(self.pair.now, input).is_err() {
+                if self
+                    .source
+                    .handle_core_event(self.pair.now, &input)
+                    .is_err()
+                {
                     // Errors are reported through the event queue.
                 }
             }
         }
         for event in drain_core(&mut self.pair.b) {
             if let Some(input) = input(&event) {
-                if self.sink.handle_core_event(self.pair.now, input).is_err() {}
+                if self.sink.handle_core_event(self.pair.now, &input).is_err() {}
             }
         }
     }

@@ -211,12 +211,12 @@ impl A2dpSinkHfpHarness {
             }
             if let Some(record) = CoreRecord::from_core(event) {
                 if let Some(input) = shared_a2dp::input(&record) {
-                    sink.handle_core_event(now, input).map_err(|error| {
+                    sink.handle_core_event(now, &input).map_err(|error| {
                         format!("the A2DP sink rejected a core event: {error:?}")
                     })?;
                 }
                 if let Some(input) = shared_hfp::input(&record) {
-                    hfp.handle_core_event(now, input).map_err(|error| {
+                    hfp.handle_core_event(now, &input).map_err(|error| {
                         format!("the HFP endpoint rejected a core event: {error:?}")
                     })?;
                 }

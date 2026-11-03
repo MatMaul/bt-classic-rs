@@ -4,10 +4,11 @@ mod support;
 
 use bt_classic_a2dp::Error;
 use bt_classic_a2dp::avdtp::{
-    Event, Input, MediaType, ProtocolError, SepType, Session, SessionConfig, SignalId, StreamState,
+    Event, MediaType, ProtocolError, SepType, Session, SessionConfig, SignalId, StreamState,
 };
 use bt_classic_core::{
-    ChannelId, ConnectionResult, L2capAction, SecurityRequirements, SecurityState, Status,
+    BdAddr, ChannelId, ConnectionResult, Event as CoreEvent, L2capAction, SecurityRequirements,
+    SecurityState, Status,
 };
 use bt_classic_tests::support::{
     a2dp::{PSM, policy},
@@ -42,12 +43,12 @@ fn drive(pair: &mut Pair, a: &mut Session, b: &mut Session) {
 
         for event in drain_core(&mut pair.a) {
             if let Some(input) = shared_avdtp::input(&event) {
-                progressed |= a.handle_core_event(pair.now, input).is_ok();
+                progressed |= a.handle_core_event(pair.now, &input).is_ok();
             }
         }
         for event in drain_core(&mut pair.b) {
             if let Some(input) = shared_avdtp::input(&event) {
-                progressed |= b.handle_core_event(pair.now, input).is_ok();
+                progressed |= b.handle_core_event(pair.now, &input).is_ok();
             }
         }
 
@@ -251,7 +252,7 @@ fn accept_with_an_echoed_seid_is_tolerated() {
     let packet = [(transaction << 4) | 0x02, SignalId::Start.as_raw(), 0x04];
     a.handle_core_event(
         pair.now,
-        Input::L2capData {
+        &CoreEvent::L2capData {
             handle: pair.handle,
             cid: signaling,
             data: &packet,
@@ -284,7 +285,7 @@ fn reject_without_the_acp_seid_is_reported() {
     ];
     a.handle_core_event(
         pair.now,
-        Input::L2capData {
+        &CoreEvent::L2capData {
             handle: pair.handle,
             cid: signaling,
             data: &packet,
@@ -436,7 +437,7 @@ fn wrong_transaction_label_is_reported() {
     let packet = [0x12, 0x01, 0x04, 0x00];
     a.handle_core_event(
         pair.now,
-        Input::L2capData {
+        &CoreEvent::L2capData {
             handle: pair.handle,
             cid: signaling,
             data: &packet,
@@ -514,9 +515,11 @@ fn security_requirement_blocks_setup_until_satisfied() {
 
     a.handle_core_event(
         pair.now,
-        Input::SecurityState {
+        &CoreEvent::EncryptionChanged {
             handle: pair.handle,
-            state: SecurityState {
+            enabled: true,
+            key_size: 16,
+            security: SecurityState {
                 encrypted: true,
                 ..SecurityState::NONE
             },
@@ -541,8 +544,9 @@ fn link_disconnect_cleans_every_state() {
 
     a.handle_core_event(
         pair.now,
-        Input::Disconnected {
+        &CoreEvent::Disconnected {
             handle: pair.handle,
+            addr: BdAddr::NULL,
             reason: Status::CONNECTION_TERMINATED_BY_LOCAL_HOST,
         },
     )
@@ -569,7 +573,7 @@ fn unknown_signal_gets_a_general_reject() {
     let packet = [0x00, 0x3f];
     a.handle_core_event(
         pair.now,
-        Input::L2capData {
+        &CoreEvent::L2capData {
             handle: pair.handle,
             cid: signaling,
             data: &packet,
@@ -595,7 +599,7 @@ fn inbound_connection_is_rejected_without_a_stream() {
     let cid = ChannelId::new(0x0099).unwrap();
     b.handle_core_event(
         pair.now,
-        Input::L2capChannelRequest {
+        &CoreEvent::L2capChannelRequest {
             handle: pair.handle,
             cid,
             psm: PSM,
@@ -664,7 +668,7 @@ fn peer_close_leaves_the_media_channel_to_the_initiator() {
     let packet = [0x00, 0x08, 0x04];
     b.handle_core_event(
         pair.now,
-        Input::L2capData {
+        &CoreEvent::L2capData {
             handle: pair.handle,
             cid: signaling,
             data: &packet,
@@ -699,7 +703,7 @@ fn security_control_is_rejected() {
     let packet = [0x00, 0x0b, 0x04, 0xaa];
     b.handle_core_event(
         pair.now,
-        Input::L2capData {
+        &CoreEvent::L2capData {
             handle: pair.handle,
             cid: signaling,
             data: &packet,
@@ -727,7 +731,7 @@ fn malformed_signal_gets_a_general_reject() {
     let packet = [0x00, 0xc1];
     b.handle_core_event(
         pair.now,
-        Input::L2capData {
+        &CoreEvent::L2capData {
             handle: pair.handle,
             cid: signaling,
             data: &packet,
@@ -799,7 +803,7 @@ fn delay_reporting_is_accepted() {
     let packet = [0x00, 0x0d, 0x04, 0x00, 0xc8];
     b.handle_core_event(
         pair.now,
-        Input::L2capData {
+        &CoreEvent::L2capData {
             handle: pair.handle,
             cid: signaling,
             data: &packet,
@@ -921,8 +925,9 @@ fn disconnect_resets_every_state() {
 
         a.handle_core_event(
             pair.now,
-            Input::Disconnected {
+            &CoreEvent::Disconnected {
                 handle: pair.handle,
+                addr: BdAddr::NULL,
                 reason: Status::CONNECTION_TERMINATED_BY_LOCAL_HOST,
             },
         )

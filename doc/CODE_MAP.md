@@ -43,8 +43,8 @@ Where the implementation lives. Paths are relative to the repository root.
 
 ## Profiles
 
-- `bt-classic-a2dp/src/profile.rs` — `A2dpInput::from_event` and the shared
-  `bt_classic_core::L2capAction::apply` for applications that drive a
+- `bt-classic-a2dp/src/profile.rs` — the shared A2DP SDP discovery state and the
+  `bt_classic_core::L2capAction::apply` helper for applications that drive a
   `DefaultStack`.
 - `bt-classic-a2dp/src/avdtp/` — AVDTP signaling and stream state, including
   `SessionConfig::psm_policy`.
@@ -84,7 +84,7 @@ Where the implementation lives. Paths are relative to the repository root.
   cover-art engines, transaction and notification tables, automatic target
   responses, the embedded BIP client/server routing, and the controller's
   control-PSM fallback when SDP discovery fails.
-- `bt-classic-avrcp/src/profile.rs` — `AvrcpInput::from_event` and the
+- `bt-classic-avrcp/src/profile.rs` — shared AVRCP types and the
   control/browsing/cover-art PSM policies; the facade returns
   `bt_classic_core::L2capAction`.
 - `bt-classic-avrcp/src/controller.rs`, `target.rs` — profile facades,
@@ -98,7 +98,7 @@ Where the implementation lives. Paths are relative to the repository root.
 - `bt-classic-obex/src/bip.rs` — BIP Image Pull client/server helpers, image
   handles, object types, and image-properties parsing.
 - `bt-classic-obex/src/sdp.rs` — BIP Imaging Responder records and discovery.
-- `bt-classic-obex/src/profile.rs` — `ObexInput::from_event` and
+- `bt-classic-obex/src/profile.rs` —
   `ObexConfig::psm_policy`; the session returns `bt_classic_core::L2capAction`.
 - `bt-classic-hid/src/hidp.rs` — HIDP headers, transactions, report types,
   protocols, handshake statuses, and HID_CONTROL operations.
@@ -111,7 +111,7 @@ Where the implementation lives. Paths are relative to the repository root.
 - `bt-classic-hid/src/device.rs` — the HID device, inbound channel handling,
   automatic SET_REPORT/SET_PROTOCOL/SET_IDLE responses, GET_REPORT requests,
   and input reports.
-- `bt-classic-hid/src/profile.rs` — `HidInput::from_event`, the shared
+- `bt-classic-hid/src/profile.rs` — the shared
   `HidEvent` surface, and the host/device configuration and PSM policies.
 - `bt-classic-embassy/src/adapter.rs` — `ControllerToHostPacket` ingress
   (including reserved-handle validation and the synchronous-header
@@ -183,8 +183,8 @@ Where the implementation lives. Paths are relative to the repository root.
 - `testing/bt-classic-tests/tests/profile_infrastructure.rs` — EIR builder vectors,
   profile UUID constants, record-handle ranges, and multi-profile SDP
   composition.
-- `testing/bt-classic-tests/src/support/hid.rs` — HID action application and
-  `CoreRecord` to `HidInput` mapping shared with the live suite.
+- `testing/bt-classic-tests/src/support/hid.rs` — HID action application shared
+  with the live suite.
 - `testing/bt-classic-tests/tests/support/fake_controller.rs` — scripted controller.
 
 ## Live interoperability (`bt-classic-interop-tests`)

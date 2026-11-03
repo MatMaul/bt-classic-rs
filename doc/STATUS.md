@@ -63,8 +63,8 @@ forward-looking plan is in [`PLAN.md`](../PLAN.md).
 - Combined HFP/HSP Audio Gateway: `bt_classic_hfp::AudioGateway` owns one
   `RfcommSession` per link plus an HFP engine and an HSP engine, registers a
   distinct server channel for each, and routes inbound DLCIs by server channel.
-  It exposes `AudioGatewayInput` (`from_event` and direct construction for the
-  harnesses), `AudioGatewayEvent`, and `AudioGatewayAction`; HFP and HSP still
+  It exposes `handle_core_event` over the shared session (`AudioGatewayEvent`
+  and `AudioGatewayAction` report its results); HFP and HSP still
   have their standalone facades. Simulated two-stack tests cover an HFP
   Hands-Free unit and an HSP headset reaching their engines through one shared
   session.
@@ -123,11 +123,11 @@ forward-looking plan is in [`PLAN.md`](../PLAN.md).
   serves an HFP/HSP Audio Gateway over one ACL link. It advertises all four
   services, selects the profile with `--profile auto|a2dp|hfp|hsp`, and sets a
   link supervision timeout. The applications use the profile crates'
-  `Input::from_event` adapters, the shared `bt_classic_core::L2capAction::apply`
+  `handle_core_event` adapters, the shared `bt_classic_core::L2capAction::apply`
   helper, and the core's `PendingActions` retry queues, so they do not depend on
   the harness support in `testing/`.
 - Application adapters: the A2DP, AVRCP, RFCOMM, HFP, HSP, OBEX, and HID crates
-  expose `Input::from_event`, plus profile-local PSM policy and registration
+  expose `handle_core_event`, plus profile-local PSM policy and registration
   helpers. SDP and L2CAP operations are the core's shared
   `bt_classic_core::L2capAction`, which owns the `apply` helper; profiles with
   extra operations (HFP/HSP SCO) add their own enum around it. `bt-classic-core`

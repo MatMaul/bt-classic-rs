@@ -11,9 +11,10 @@
 //!
 //! # Driving the profile
 //!
-//! The application forwards core events through [`HfpInput`] and applies the
-//! returned [`HfpAction`] values to the core. The profile queues SDP, RFCOMM,
-//! and SCO operations in the order they must be applied.
+//! The application forwards core events with
+//! [`HfpFacade::handle_core_event`] and applies the returned [`HfpAction`]
+//! values to the core. The profile queues SDP, RFCOMM, and SCO operations in
+//! the order they must be applied.
 //!
 //! Role-specific methods live on [`HfpHandsFree`] and [`HfpAudioGateway`].
 //! Shared methods (`poll_action`, `poll_event`, `handle_core_event`,
@@ -35,8 +36,8 @@
 //! no clock and performs no I/O.
 
 use bt_classic_core::{
-    BdAddr, ConnHandle, DefaultStack, Error as CoreError, Event, Instant, L2capAction,
-    PendingActions, ScoParams, SecurityRequirements, Status,
+    ConnHandle, DefaultStack, Error as CoreError, Event, Instant, L2capAction, PendingActions,
+    ScoParams, SecurityRequirements, Status,
 };
 use bt_classic_rfcomm::RfcommConfig;
 
@@ -567,8 +568,7 @@ impl CallState {
 /// [`SetupSco`](Self::SetupSco), [`AcceptSco`](Self::AcceptSco), and
 /// [`RejectSco`](Self::RejectSco) carry the ACL connection handle.
 /// [`SendSco`](Self::SendSco) and [`DisconnectSco`](Self::DisconnectSco) carry
-/// the SCO/eSCO connection handle reported by
-/// [`HfpInput::ScoConnected`].
+/// the SCO/eSCO connection handle reported by [`bt_classic_core::Event::ScoConnected`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HfpAction<'a> {
     /// Apply an SDP or L2CAP operation.
@@ -731,323 +731,6 @@ pub enum HfpEvent {
     Error(Error),
 }
 
-/// A normalized core event the application forwards to an HFP facade.
-#[derive(Clone, Copy, Debug)]
-pub enum HfpInput<'a> {
-    /// An ACL link was established.
-    Connected {
-        /// ACL connection handle.
-        handle: ConnHandle,
-        /// Peer address.
-        addr: BdAddr,
-    },
-    /// The ACL link disconnected.
-    Disconnected {
-        /// ACL connection handle.
-        handle: ConnHandle,
-        /// HCI disconnect reason.
-        reason: Status,
-    },
-    /// The peer requested an inbound L2CAP channel.
-    L2capChannelRequest {
-        /// ACL connection handle.
-        handle: ConnHandle,
-        /// Local channel identifier.
-        cid: bt_classic_core::ChannelId,
-        /// Requested PSM.
-        psm: u16,
-    },
-    /// An L2CAP channel completed configuration.
-    L2capChannelOpened {
-        /// ACL connection handle.
-        handle: ConnHandle,
-        /// Local channel identifier.
-        cid: bt_classic_core::ChannelId,
-        /// Channel PSM.
-        psm: u16,
-        /// Peer receive MTU.
-        mtu: u16,
-        /// Whether the local stack opened the channel or accepted it.
-        direction: bt_classic_core::ChannelDirection,
-    },
-    /// A complete L2CAP SDU was received.
-    L2capData {
-        /// ACL connection handle.
-        handle: ConnHandle,
-        /// Local channel identifier.
-        cid: bt_classic_core::ChannelId,
-        /// SDU bytes.
-        data: &'a [u8],
-    },
-    /// An L2CAP channel closed.
-    L2capChannelClosed {
-        /// ACL connection handle.
-        handle: ConnHandle,
-        /// Local channel identifier.
-        cid: bt_classic_core::ChannelId,
-        /// Closure reason.
-        reason: Status,
-    },
-    /// An L2CAP channel's transmit buffer is free again.
-    L2capTxReady {
-        /// Local channel identifier.
-        cid: bt_classic_core::ChannelId,
-    },
-    /// The core reported the current link security state.
-    SecurityState {
-        /// ACL connection handle.
-        handle: ConnHandle,
-        /// Current security properties.
-        state: bt_classic_core::SecurityState,
-    },
-    /// The core reported that security is insufficient.
-    SecurityRequired {
-        /// ACL connection handle.
-        handle: ConnHandle,
-        /// Missing requirements.
-        requirements: SecurityRequirements,
-    },
-    /// A service record returned by SDP.
-    SdpServiceRecord {
-        /// ACL connection handle.
-        handle: ConnHandle,
-        /// Service record handle.
-        record_handle: u32,
-        /// Attribute pairs.
-        attributes: bt_classic_core::AttributeList<'a>,
-    },
-    /// An SDP transaction completed.
-    SdpComplete {
-        /// ACL connection handle.
-        handle: ConnHandle,
-        /// Total number of records reported.
-        total_records: u16,
-    },
-    /// An SDP response is partial.
-    SdpMore {
-        /// ACL connection handle.
-        handle: ConnHandle,
-    },
-    /// An SDP transaction failed.
-    SdpError {
-        /// ACL connection handle.
-        handle: ConnHandle,
-        /// Failure reason.
-        error: bt_classic_core::SdpError,
-    },
-    /// The peer requested a synchronous audio link.
-    ScoConnectionRequest {
-        /// Peer address.
-        addr: BdAddr,
-        /// Requested SCO or eSCO link type.
-        link_type: bt_classic_core::ScoLinkType,
-    },
-    /// A synchronous audio link is up.
-    ScoConnected {
-        /// SCO/eSCO connection handle.
-        handle: ConnHandle,
-        /// Owning ACL connection handle.
-        acl_handle: ConnHandle,
-        /// Peer address.
-        addr: BdAddr,
-        /// SCO or eSCO link type.
-        link_type: bt_classic_core::ScoLinkType,
-    },
-    /// A synchronous setup failed.
-    ScoConnectionFailed {
-        /// Peer address.
-        addr: BdAddr,
-        /// Failure status.
-        status: Status,
-    },
-    /// A synchronous audio link is down.
-    ScoDisconnected {
-        /// SCO/eSCO connection handle.
-        handle: ConnHandle,
-        /// HCI disconnect reason.
-        reason: Status,
-    },
-    /// A synchronous audio packet was received.
-    ScoData {
-        /// SCO/eSCO connection handle.
-        handle: ConnHandle,
-        /// HCI received packet status.
-        packet_status: u8,
-        /// Audio payload.
-        data: &'a [u8],
-    },
-    /// A synchronous audio packet credit is free again.
-    ScoTxReady {
-        /// SCO/eSCO connection handle.
-        handle: ConnHandle,
-    },
-}
-
-impl<'a> HfpInput<'a> {
-    /// Maps a core event to the HFP facade input it affects.
-    ///
-    /// Events that no HFP role consumes return `None`.
-    pub fn from_event(event: &Event<'a>) -> Option<Self> {
-        Some(match event {
-            Event::Connected { handle, addr, .. } => Self::Connected {
-                handle: *handle,
-                addr: *addr,
-            },
-            Event::Disconnected { handle, reason, .. } => Self::Disconnected {
-                handle: *handle,
-                reason: *reason,
-            },
-            Event::L2capChannelRequest { handle, cid, psm } => Self::L2capChannelRequest {
-                handle: *handle,
-                cid: *cid,
-                psm: *psm,
-            },
-            Event::L2capChannelOpened {
-                handle,
-                cid,
-                psm,
-                mtu,
-                direction,
-            } => Self::L2capChannelOpened {
-                handle: *handle,
-                cid: *cid,
-                psm: *psm,
-                mtu: *mtu,
-                direction: *direction,
-            },
-            Event::L2capData { handle, cid, data } => Self::L2capData {
-                handle: *handle,
-                cid: *cid,
-                data,
-            },
-            Event::L2capChannelClosed {
-                handle,
-                cid,
-                reason,
-            } => Self::L2capChannelClosed {
-                handle: *handle,
-                cid: *cid,
-                reason: *reason,
-            },
-            Event::L2capTxReady { cid } => Self::L2capTxReady { cid: *cid },
-            Event::SecurityRequired {
-                handle,
-                requirements,
-                ..
-            } => Self::SecurityRequired {
-                handle: *handle,
-                requirements: *requirements,
-            },
-            Event::SdpServiceRecord {
-                handle,
-                record_handle,
-                attributes,
-            } => Self::SdpServiceRecord {
-                handle: *handle,
-                record_handle: *record_handle,
-                attributes: *attributes,
-            },
-            Event::SdpComplete {
-                handle,
-                total_records,
-            } => Self::SdpComplete {
-                handle: *handle,
-                total_records: *total_records,
-            },
-            Event::SdpMore { handle } => Self::SdpMore { handle: *handle },
-            Event::SdpError { handle, error } => Self::SdpError {
-                handle: *handle,
-                error: *error,
-            },
-            Event::ScoConnectionRequest { addr, link_type } => Self::ScoConnectionRequest {
-                addr: *addr,
-                link_type: *link_type,
-            },
-            Event::ScoConnected {
-                handle,
-                acl_handle,
-                addr,
-                link_type,
-            } => Self::ScoConnected {
-                handle: *handle,
-                acl_handle: *acl_handle,
-                addr: *addr,
-                link_type: *link_type,
-            },
-            Event::ScoConnectionFailed { addr, status } => Self::ScoConnectionFailed {
-                addr: *addr,
-                status: *status,
-            },
-            Event::ScoDisconnected { handle, reason } => Self::ScoDisconnected {
-                handle: *handle,
-                reason: *reason,
-            },
-            Event::ScoData {
-                handle,
-                packet_status,
-                data,
-            } => Self::ScoData {
-                handle: *handle,
-                packet_status: *packet_status,
-                data,
-            },
-            Event::ScoTxReady { handle } => Self::ScoTxReady { handle: *handle },
-            _ => return None,
-        })
-    }
-}
-
-impl<'a> HfpInput<'a> {
-    /// Converts the input into an RFCOMM session input, if it applies.
-    pub(crate) fn rfcomm(self) -> Option<bt_classic_rfcomm::RfcommInput<'a>> {
-        Some(match self {
-            Self::L2capChannelRequest { handle, cid, psm } => {
-                bt_classic_rfcomm::RfcommInput::L2capChannelRequest { handle, cid, psm }
-            }
-            Self::L2capChannelOpened {
-                handle,
-                cid,
-                psm,
-                mtu,
-                direction,
-            } => bt_classic_rfcomm::RfcommInput::L2capChannelOpened {
-                handle,
-                cid,
-                psm,
-                mtu,
-                direction,
-            },
-            Self::L2capData { handle, cid, data } => {
-                bt_classic_rfcomm::RfcommInput::L2capData { handle, cid, data }
-            }
-            Self::L2capChannelClosed {
-                handle,
-                cid,
-                reason,
-            } => bt_classic_rfcomm::RfcommInput::L2capChannelClosed {
-                handle,
-                cid,
-                reason,
-            },
-            Self::L2capTxReady { cid } => bt_classic_rfcomm::RfcommInput::L2capTxReady { cid },
-            Self::Connected { .. }
-            | Self::Disconnected { .. }
-            | Self::SecurityState { .. }
-            | Self::SecurityRequired { .. }
-            | Self::SdpServiceRecord { .. }
-            | Self::SdpComplete { .. }
-            | Self::SdpMore { .. }
-            | Self::SdpError { .. }
-            | Self::ScoConnectionRequest { .. }
-            | Self::ScoConnected { .. }
-            | Self::ScoConnectionFailed { .. }
-            | Self::ScoDisconnected { .. }
-            | Self::ScoData { .. }
-            | Self::ScoTxReady { .. } => return None,
-        })
-    }
-}
-
 /// Common interface implemented by [`HfpHandsFree`] and [`HfpAudioGateway`].
 pub trait HfpFacade {
     /// Returns the local role.
@@ -1123,8 +806,8 @@ pub trait HfpFacade {
     /// Returns the number of malformed AT lines observed.
     fn protocol_errors(&self) -> u32;
 
-    /// Consumes one normalized core event.
-    fn handle_core_event(&mut self, now: Instant, input: HfpInput<'_>) -> Result<(), Error>;
+    /// Consumes one core event.
+    fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Error>;
 
     /// Expires timers and retries deferred operations.
     fn handle_timeout(&mut self, now: Instant);
@@ -1233,25 +916,17 @@ macro_rules! impl_hfp_facade {
                 self.engine.protocol_errors()
             }
 
-            fn handle_core_event(
-                &mut self,
-                now: Instant,
-                input: HfpInput<'_>,
-            ) -> Result<(), Error> {
-                if let Some(rfcomm_input) = input.rfcomm() {
-                    let result = self.rfcomm.handle_core_event(now, rfcomm_input);
-                    if matches!(input, HfpInput::Disconnected { .. }) {
-                        self.engine.drain_rfcomm_quiet(&mut self.rfcomm);
-                    } else {
-                        self.engine.drain_rfcomm(now, &mut self.rfcomm);
-                    }
+            fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Error> {
+                if event.l2cap().is_some() {
+                    let result = self.rfcomm.handle_core_event(now, event);
+                    self.engine.drain_rfcomm(now, &mut self.rfcomm);
                     if let Err(error) = result {
                         self.engine.emit_rfcomm_error(error);
                         return Err(Error::Rfcomm(error));
                     }
                 }
                 self.engine
-                    .handle_core_event(now, input, &mut self.rfcomm)?;
+                    .handle_core_event(now, event, &mut self.rfcomm)?;
                 self.engine.flush_at(&mut self.rfcomm);
                 Ok(())
             }

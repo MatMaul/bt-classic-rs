@@ -39,13 +39,13 @@ commands are in [Testing](TESTING.md).
     profile-specific action enum only for extra operations (as HFP/HSP do for
     SCO),
   - borrowed `Event` values,
-  - a normalized `Input` enum for core events,
+  - a `handle_core_event(now, &event)` entry point for core events,
   - `handle_timeout`/`next_deadline`,
   - no direct access to core internals.
 - Keep profile SDP records in the profile crate and use disjoint record-handle
   ranges per profile.
 - Put the application-facing profile adapters in the profile crates:
-  `Input::from_event` maps a borrowed core event, and `L2capAction::apply` (or a
+  `handle_core_event(now, &event)` consumes a borrowed core event, and `L2capAction::apply` (or a
   profile action's `apply`) applies an action to `DefaultStack` using the core's
   bounded `PendingActions` retry bundle. Profile crates also own their PSM
   policies and registration helpers

@@ -38,7 +38,7 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> HfpHandsFree<'a, SCO_PACK
     /// Connects to the Audio Gateway at `addr`.
     ///
     /// SDP discovery starts as soon as the ACL handle is known through
-    /// [`HfpInput::Connected`](super::HfpInput::Connected).
+    /// [`Event::Connected`](bt_classic_core::Event::Connected).
     pub fn connect(&mut self, now: Instant, addr: BdAddr) -> Result<(), Error> {
         self.engine.connect(now, addr)
     }

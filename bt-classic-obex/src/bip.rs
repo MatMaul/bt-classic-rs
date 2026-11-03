@@ -7,7 +7,7 @@
 //! typed BIP helpers on top of the generic [`crate::ObexSession`].
 
 use bt_classic_core::{
-    ConnHandle, L2capAction, SecurityRequirements, Status, Uuid, sdp::well_known,
+    ConnHandle, Event, L2capAction, SecurityRequirements, Status, Uuid, sdp::well_known,
 };
 
 pub use crate::sdp;
@@ -15,9 +15,7 @@ pub use crate::sdp;
 use crate::error::Error;
 use crate::header::Bytes;
 use crate::packet::ResponseCode;
-use crate::profile::{
-    MAX_IMAGE_DESCRIPTOR, ObexConfig, ObexEvent, ObexInput, ObexOperation, ObexState,
-};
+use crate::profile::{MAX_IMAGE_DESCRIPTOR, ObexConfig, ObexEvent, ObexOperation, ObexState};
 use crate::session::ObexSession;
 
 /// BIP image-properties object type.
@@ -477,9 +475,9 @@ impl<
     pub fn handle_core_event(
         &mut self,
         now: bt_classic_core::Instant,
-        input: ObexInput<'_>,
+        event: &Event<'_>,
     ) -> Result<(), Error> {
-        self.session.handle_core_event(now, input)
+        self.session.handle_core_event(now, event)
     }
 
     /// Advances time-based state.
@@ -766,9 +764,9 @@ impl<
     pub fn handle_core_event(
         &mut self,
         now: bt_classic_core::Instant,
-        input: ObexInput<'_>,
+        event: &Event<'_>,
     ) -> Result<(), Error> {
-        self.session.handle_core_event(now, input)
+        self.session.handle_core_event(now, event)
     }
 
     /// Advances time-based state.

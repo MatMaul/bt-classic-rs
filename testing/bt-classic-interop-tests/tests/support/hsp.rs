@@ -232,7 +232,7 @@ impl LiveAudioDevice for Box<dyn HspDevice> {
 
     fn handle_record(&mut self, now: Instant, record: &CoreRecord) -> Result<(), String> {
         if let Some(input) = shared_hsp::input(record) {
-            self.handle_core_event(now, input)
+            self.handle_core_event(now, &input)
                 .map_err(|error| format!("the HSP profile rejected a core event: {error:?}"))?;
         }
         Ok(())

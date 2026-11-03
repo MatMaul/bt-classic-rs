@@ -3,14 +3,16 @@
 //! One [`Session`] owns the AVDTP state for one ACL link. It accepts both
 //! inbound and outbound signaling channels and creates the media transport
 //! channel after a stream is opened. The session never touches the transport:
-//! it emits [`L2capAction`] values and consumes [`Input`] values.
+//! it emits [`L2capAction`] values and consumes core
+//! [`Event`](bt_classic_core::Event) values.
 
 use bt_classic_core::{debug, info, warn};
 
 use bt_classic_core::collections::{Deque, Vec};
 use bt_classic_core::{
-    ChannelId, ConnHandle, ConnectionResult, Duration, ErtmParams, Instant, L2capAction,
-    L2capChannelParams, L2capMode, PsmPolicy, SecurityRequirements, SecurityState, Status,
+    ChannelId, ConnHandle, ConnectionResult, Duration, ErtmParams, Event as CoreEvent, Instant,
+    L2capAction, L2capChannelParams, L2capEvent, L2capMode, LinkEvent, PsmPolicy,
+    SecurityRequirements, SecurityState, Status,
 };
 
 use crate::avdtp::sep::{
@@ -253,75 +255,6 @@ pub enum Event {
     ProtocolError {
         /// Error detail.
         error: ProtocolError,
-    },
-    /// The ACL link was disconnected.
-    Disconnected {
-        /// ACL connection handle.
-        handle: ConnHandle,
-        /// HCI disconnect reason.
-        reason: Status,
-    },
-}
-
-/// A normalized core-stack input for an AVDTP session.
-#[derive(Clone, Copy, Debug)]
-pub enum Input<'a> {
-    /// The peer requested an inbound L2CAP channel.
-    L2capChannelRequest {
-        /// ACL connection handle.
-        handle: ConnHandle,
-        /// Local channel identifier.
-        cid: ChannelId,
-        /// Requested PSM.
-        psm: u16,
-    },
-    /// An L2CAP channel completed configuration.
-    L2capChannelOpened {
-        /// ACL connection handle.
-        handle: ConnHandle,
-        /// Local channel identifier.
-        cid: ChannelId,
-        /// Channel PSM.
-        psm: u16,
-        /// Peer receive MTU.
-        mtu: u16,
-    },
-    /// A complete L2CAP SDU was received.
-    L2capData {
-        /// ACL connection handle.
-        handle: ConnHandle,
-        /// Local channel identifier.
-        cid: ChannelId,
-        /// SDU bytes.
-        data: &'a [u8],
-    },
-    /// An L2CAP channel closed.
-    L2capChannelClosed {
-        /// ACL connection handle.
-        handle: ConnHandle,
-        /// Local channel identifier.
-        cid: ChannelId,
-        /// Closure reason.
-        reason: Status,
-    },
-    /// An L2CAP channel's transmit buffer is free again.
-    L2capTxReady {
-        /// Local channel identifier.
-        cid: ChannelId,
-    },
-    /// The core reported the current link security state.
-    SecurityState {
-        /// ACL connection handle.
-        handle: ConnHandle,
-        /// Current security properties.
-        state: SecurityState,
-    },
-    /// The core rejected an operation because security is insufficient.
-    SecurityRequired {
-        /// ACL connection handle.
-        handle: ConnHandle,
-        /// Missing requirements.
-        requirements: SecurityRequirements,
     },
     /// The ACL link was disconnected.
     Disconnected {
@@ -1038,54 +971,63 @@ impl Session {
         send_result
     }
 
-    /// Consumes one normalized core event.
-    pub fn handle_core_event(&mut self, now: Instant, input: Input<'_>) -> Result<(), Error> {
+    /// Consumes one core event.
+    pub fn handle_core_event(&mut self, now: Instant, event: &CoreEvent<'_>) -> Result<(), Error> {
         self.now = now;
-        match input {
-            Input::L2capChannelRequest { handle, cid, psm } => {
+        if let Some(link) = event.link() {
+            return match link {
+                LinkEvent::SecurityState { handle, state } => {
+                    if self.handle.is_none() {
+                        self.handle = Some(handle);
+                    }
+                    self.security = state;
+                    Ok(())
+                }
+                LinkEvent::SecurityRequired {
+                    handle,
+                    requirements,
+                } => {
+                    self.emit(Event::SecurityRequired {
+                        handle,
+                        requirements,
+                    });
+                    Ok(())
+                }
+                LinkEvent::Disconnected { handle, reason } => {
+                    if self.handle == Some(handle) || self.handle.is_none() {
+                        self.reset_link();
+                        self.handle = None;
+                        self.emit(Event::Disconnected { handle, reason });
+                    }
+                    Ok(())
+                }
+                LinkEvent::Connected { .. } => Ok(()),
+            };
+        }
+        let Some(l2cap) = event.l2cap() else {
+            return Ok(());
+        };
+        match l2cap {
+            L2capEvent::Request { handle, cid, psm } => {
                 self.handle_channel_request(handle, cid, psm)
             }
-            Input::L2capChannelOpened {
+            L2capEvent::Opened {
                 handle,
                 cid,
                 psm,
                 mtu,
+                ..
             } => self.handle_channel_opened(handle, cid, psm, mtu),
-            Input::L2capData { handle, cid, data } => self.handle_data(handle, cid, data),
-            Input::L2capChannelClosed {
+            L2capEvent::Data { handle, cid, data } => self.handle_data(handle, cid, data),
+            L2capEvent::Closed {
                 handle,
                 cid,
                 reason,
             } => self.handle_channel_closed(handle, cid, reason),
-            Input::L2capTxReady { cid } => {
+            L2capEvent::TxReady { cid } => {
                 if Some(cid) == self.signaling {
                     self.tx_in_flight = false;
                     self.schedule_tx()?;
-                }
-                Ok(())
-            }
-            Input::SecurityState { handle, state } => {
-                if self.handle.is_none() {
-                    self.handle = Some(handle);
-                }
-                self.security = state;
-                Ok(())
-            }
-            Input::SecurityRequired {
-                handle,
-                requirements,
-            } => {
-                self.emit(Event::SecurityRequired {
-                    handle,
-                    requirements,
-                });
-                Ok(())
-            }
-            Input::Disconnected { handle, reason } => {
-                if self.handle == Some(handle) || self.handle.is_none() {
-                    self.reset_link();
-                    self.handle = None;
-                    self.emit(Event::Disconnected { handle, reason });
                 }
                 Ok(())
             }

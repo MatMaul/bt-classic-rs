@@ -4,17 +4,15 @@ use bt_classic_core::{debug, info, warn};
 
 use bt_classic_core::collections::Deque;
 use bt_classic_core::{
-    BdAddr, ChannelDirection, ConnHandle, Duration, Instant, L2capAction, ScoLinkType, ScoParams,
-    SecurityState, Status, sdp::SDP_PSM,
+    BdAddr, ChannelDirection, ConnHandle, Duration, Event, Instant, L2capAction, L2capEvent,
+    LinkEvent, ScoLinkType, ScoParams, SecurityState, Status, sdp::SDP_PSM,
 };
 use bt_classic_rfcomm::{MAX_DATA_EVENT, RfcommEvent, RfcommSession};
 
 use super::at::{AtCommand, AtParser};
 use super::queue::ByteQueue;
 use super::sdp::{self, Discovery, SdpAction, discovery};
-use super::{
-    AT_TX_CAPACITY, CONTROL_ACTIONS, HspAction, HspConfig, HspEvent, HspInput, HspRole, HspState,
-};
+use super::{AT_TX_CAPACITY, CONTROL_ACTIONS, HspAction, HspConfig, HspEvent, HspRole, HspState};
 use crate::error::Error;
 use bt_classic_core::pcm::{PcmBuffers, PcmRing};
 
@@ -457,79 +455,83 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
     pub(crate) fn handle_core_event(
         &mut self,
         now: Instant,
-        input: HspInput<'_>,
+        event: &Event<'_>,
         rfcomm: &mut Rfcomm,
     ) -> Result<(), Error> {
         self.now = now;
-        match input {
-            HspInput::Connected { handle, addr } => self.on_connected(handle, addr, rfcomm),
-            HspInput::Disconnected { handle, reason } => self.on_disconnected(handle, reason),
-            HspInput::SecurityState { handle, state } => self.on_security(handle, state, rfcomm),
-            HspInput::SecurityRequired {
-                handle,
-                requirements,
-            } => {
-                self.awaiting_security = true;
-                self.emit(HspEvent::SecurityRequired {
+        if let Some(link) = event.link() {
+            return match link {
+                LinkEvent::Connected { handle, addr } => self.on_connected(handle, addr, rfcomm),
+                LinkEvent::Disconnected { handle, reason } => self.on_disconnected(handle, reason),
+                LinkEvent::SecurityState { handle, state } => {
+                    self.on_security(handle, state, rfcomm)
+                }
+                LinkEvent::SecurityRequired {
                     handle,
                     requirements,
-                });
-                Ok(())
+                } => {
+                    self.awaiting_security = true;
+                    self.emit(HspEvent::SecurityRequired {
+                        handle,
+                        requirements,
+                    });
+                    Ok(())
+                }
+            };
+        }
+        match event {
+            Event::ScoConnectionRequest { addr, link_type } => {
+                return self.on_sco_request(*addr, *link_type);
             }
-            HspInput::ScoConnectionRequest { addr, link_type } => {
-                self.on_sco_request(addr, link_type)
-            }
-            HspInput::ScoConnected {
+            Event::ScoConnected {
                 handle,
                 acl_handle,
                 addr,
                 link_type,
             } => {
-                self.on_sco_connected(handle, acl_handle, addr, link_type);
-                Ok(())
+                self.on_sco_connected(*handle, *acl_handle, *addr, *link_type);
+                return Ok(());
             }
-            HspInput::ScoConnectionFailed { addr, status } => {
-                self.on_sco_failed(addr, status);
-                Ok(())
+            Event::ScoConnectionFailed { addr, status } => {
+                self.on_sco_failed(*addr, *status);
+                return Ok(());
             }
-            HspInput::ScoDisconnected { handle, reason } => {
-                self.on_sco_disconnected(handle, reason);
-                Ok(())
+            Event::ScoDisconnected { handle, reason } => {
+                self.on_sco_disconnected(*handle, *reason);
+                return Ok(());
             }
-            HspInput::ScoData {
+            Event::ScoData {
                 handle,
                 packet_status,
                 data,
             } => {
-                self.on_sco_data(handle, packet_status, data);
-                Ok(())
+                self.on_sco_data(*handle, *packet_status, data);
+                return Ok(());
             }
-            HspInput::ScoTxReady { .. } => Ok(()),
-            _ => {
-                if self.is_sdp_input(input) {
-                    match sdp::handle_input(&mut self.discovery, input, self.role) {
-                        Ok(Some(info)) => {
-                            self.peer_volume_control = Some(info.volume_control);
-                            if let Some(handle) = self.handle {
-                                if self.dlci.is_none() {
-                                    let channel =
-                                        info.server_channel.unwrap_or(self.config.server_channel);
-                                    self.begin_rfcomm(handle, channel, rfcomm)?;
-                                }
-                            }
-                        }
-                        Ok(None) => {}
-                        Err(error) => {
-                            self.emit(HspEvent::Error(error));
-                            return Err(error);
+            Event::ScoTxReady { .. } => return Ok(()),
+            _ => {}
+        }
+        if self.is_sdp_input(event) {
+            match sdp::handle_input(&mut self.discovery, event, self.role) {
+                Ok(Some(info)) => {
+                    self.peer_volume_control = Some(info.volume_control);
+                    if let Some(handle) = self.handle {
+                        if self.dlci.is_none() {
+                            let channel = info.server_channel.unwrap_or(self.config.server_channel);
+                            self.begin_rfcomm(handle, channel, rfcomm)?;
                         }
                     }
-                    return Ok(());
                 }
-
-                Ok(())
+                Ok(None) => {}
+                Err(error) => {
+                    self.emit(HspEvent::Error(error));
+                    return Err(error);
+                }
             }
+            return Ok(());
         }
+
+        Ok(())
     }
 
     pub(crate) fn handle_timeout(&mut self, now: Instant) {
@@ -715,20 +717,17 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
 
     // ---- RFCOMM and AT -------------------------------------------------
 
-    fn is_sdp_input(&self, input: HspInput<'_>) -> bool {
-        match input {
-            HspInput::L2capChannelOpened {
-                psm: SDP_PSM,
-                direction: ChannelDirection::Outbound,
-                ..
-            }
-            | HspInput::SdpServiceRecord { .. }
-            | HspInput::SdpComplete { .. }
-            | HspInput::SdpMore { .. }
-            | HspInput::SdpError { .. } => true,
-            HspInput::L2capChannelClosed { cid, .. } => self.discovery.cid() == Some(cid),
-            _ => false,
+    fn is_sdp_input(&self, event: &Event<'_>) -> bool {
+        if let Some(l2cap) = event.l2cap() {
+            return match l2cap {
+                L2capEvent::Closed { cid, .. } => self.discovery.cid() == Some(cid),
+                L2capEvent::Opened { psm, direction, .. } => {
+                    psm == SDP_PSM && direction == ChannelDirection::Outbound
+                }
+                _ => false,
+            };
         }
+        event.sdp().is_some()
     }
 
     fn rfcomm_step(event: RfcommEvent<'_>, data: &mut [u8; MAX_DATA_EVENT]) -> RfcommStep {
@@ -776,10 +775,6 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
                 RfcommStep::Error(error) => self.emit(HspEvent::Error(Error::Rfcomm(error))),
             }
         }
-    }
-
-    pub(crate) fn drain_rfcomm_quiet(&mut self, rfcomm: &mut Rfcomm) {
-        while rfcomm.poll_event().is_some() {}
     }
 
     /// Dispatches one RFCOMM event without polling the session.

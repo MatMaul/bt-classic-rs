@@ -387,3 +387,434 @@ pub enum Event<'a> {
     #[debug("__NonExhaustive")]
     __NonExhaustive(PhantomData<&'a ()>),
 }
+
+impl<'a> Event<'a> {
+    /// Returns the L2CAP channel event this event carries, if any.
+    ///
+    /// Profiles that drive L2CAP channels match on this instead of re-deriving
+    /// the same subset from [`Event`] themselves.
+    pub fn l2cap(&self) -> Option<L2capEvent<'a>> {
+        Some(match self {
+            Self::L2capChannelRequest { handle, cid, psm } => L2capEvent::Request {
+                handle: *handle,
+                cid: *cid,
+                psm: *psm,
+            },
+            Self::L2capChannelOpened {
+                handle,
+                cid,
+                psm,
+                mtu,
+                direction,
+            } => L2capEvent::Opened {
+                handle: *handle,
+                cid: *cid,
+                psm: *psm,
+                mtu: *mtu,
+                direction: *direction,
+            },
+            Self::L2capData { handle, cid, data } => L2capEvent::Data {
+                handle: *handle,
+                cid: *cid,
+                data,
+            },
+            Self::L2capChannelClosed {
+                handle,
+                cid,
+                reason,
+            } => L2capEvent::Closed {
+                handle: *handle,
+                cid: *cid,
+                reason: *reason,
+            },
+            Self::L2capTxReady { cid } => L2capEvent::TxReady { cid: *cid },
+            _ => return None,
+        })
+    }
+
+    /// Returns the SDP client event this event carries, if any.
+    pub fn sdp(&self) -> Option<SdpEvent<'a>> {
+        Some(match self {
+            Self::SdpServiceRecord {
+                handle,
+                record_handle,
+                attributes,
+            } => SdpEvent::ServiceRecord {
+                handle: *handle,
+                record_handle: *record_handle,
+                attributes: *attributes,
+            },
+            Self::SdpComplete {
+                handle,
+                total_records,
+            } => SdpEvent::Complete {
+                handle: *handle,
+                total_records: *total_records,
+            },
+            Self::SdpMore { handle } => SdpEvent::More { handle: *handle },
+            Self::SdpError { handle, error } => SdpEvent::Error {
+                handle: *handle,
+                error: *error,
+            },
+            _ => return None,
+        })
+    }
+
+    /// Returns the link-level event this event carries, if any.
+    ///
+    /// Authentication and encryption changes both collapse onto
+    /// [`LinkEvent::SecurityState`]. An authentication result that is not tied
+    /// to a known link handle carries no link to update and returns `None`.
+    pub fn link(&self) -> Option<LinkEvent> {
+        Some(match self {
+            Self::Connected { handle, addr, .. } => LinkEvent::Connected {
+                handle: *handle,
+                addr: *addr,
+            },
+            Self::Disconnected { handle, reason, .. } => LinkEvent::Disconnected {
+                handle: *handle,
+                reason: *reason,
+            },
+            Self::EncryptionChanged {
+                handle, security, ..
+            } => LinkEvent::SecurityState {
+                handle: *handle,
+                state: *security,
+            },
+            Self::AuthenticationComplete {
+                handle: Some(handle),
+                security,
+                ..
+            } => LinkEvent::SecurityState {
+                handle: *handle,
+                state: *security,
+            },
+            Self::SecurityRequired {
+                handle,
+                requirements,
+                ..
+            } => LinkEvent::SecurityRequired {
+                handle: *handle,
+                requirements: *requirements,
+            },
+            _ => return None,
+        })
+    }
+}
+
+/// An L2CAP channel event a profile consumes.
+///
+/// This is the stable subset of [`Event`] that every L2CAP-based profile
+/// reacts to. Obtain one with [`Event::l2cap`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum L2capEvent<'a> {
+    /// A remote device requested a connection-oriented channel.
+    Request {
+        /// Connection handle.
+        handle: ConnHandle,
+        /// Local channel identifier allocated for the request.
+        cid: ChannelId,
+        /// Requested PSM.
+        psm: u16,
+    },
+    /// An L2CAP channel completed configuration.
+    Opened {
+        /// Connection handle.
+        handle: ConnHandle,
+        /// Local channel identifier.
+        cid: ChannelId,
+        /// Channel PSM.
+        psm: u16,
+        /// Peer receive MTU.
+        mtu: u16,
+        /// Direction of the channel.
+        direction: ChannelDirection,
+    },
+    /// A complete SDU was received on an open channel.
+    Data {
+        /// Connection handle.
+        handle: ConnHandle,
+        /// Local channel identifier.
+        cid: ChannelId,
+        /// SDU bytes.
+        data: &'a [u8],
+    },
+    /// An L2CAP channel was closed.
+    Closed {
+        /// Connection handle.
+        handle: ConnHandle,
+        /// Local channel identifier.
+        cid: ChannelId,
+        /// Closure reason.
+        reason: Status,
+    },
+    /// The channel TX buffer is free again.
+    TxReady {
+        /// Local channel identifier.
+        cid: ChannelId,
+    },
+}
+
+/// An SDP client event a profile consumes.
+///
+/// Obtain one with [`Event::sdp`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum SdpEvent<'a> {
+    /// A service record was returned by an SDP client transaction.
+    ServiceRecord {
+        /// Connection handle.
+        handle: ConnHandle,
+        /// Service record handle.
+        record_handle: u32,
+        /// Attribute pairs.
+        attributes: AttributeList<'a>,
+    },
+    /// An SDP transaction completed.
+    Complete {
+        /// Connection handle.
+        handle: ConnHandle,
+        /// Total number of records reported.
+        total_records: u16,
+    },
+    /// An SDP response is partial.
+    More {
+        /// Connection handle.
+        handle: ConnHandle,
+    },
+    /// An SDP transaction failed.
+    Error {
+        /// Connection handle.
+        handle: ConnHandle,
+        /// Failure reason.
+        error: SdpError,
+    },
+}
+
+/// A link-level event a profile consumes.
+///
+/// Obtain one with [`Event::link`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum LinkEvent {
+    /// An ACL connection was established.
+    Connected {
+        /// Connection handle.
+        handle: ConnHandle,
+        /// Remote address.
+        addr: BdAddr,
+    },
+    /// An ACL connection was released.
+    Disconnected {
+        /// Connection handle.
+        handle: ConnHandle,
+        /// Disconnect reason.
+        reason: Status,
+    },
+    /// The link security state after an authentication or encryption change.
+    SecurityState {
+        /// Connection handle.
+        handle: ConnHandle,
+        /// Current security state.
+        state: SecurityState,
+    },
+    /// A service was blocked because the link does not meet its requirements.
+    SecurityRequired {
+        /// Connection handle.
+        handle: ConnHandle,
+        /// Missing requirements.
+        requirements: SecurityRequirements,
+    },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HANDLE: ConnHandle = match ConnHandle::new(0x0001) {
+        Some(handle) => handle,
+        None => panic!("constant handle must fit"),
+    };
+
+    fn cid(raw: u16) -> ChannelId {
+        ChannelId::new(raw).unwrap()
+    }
+
+    #[test]
+    fn l2cap_accessor_covers_the_channel_lifecycle() {
+        let cid = cid(0x40);
+        assert!(matches!(
+            Event::L2capChannelRequest {
+                handle: HANDLE,
+                cid,
+                psm: 0x19,
+            }
+            .l2cap(),
+            Some(L2capEvent::Request { handle, cid: got, psm: 0x19 })
+                if handle == HANDLE && got == cid
+        ));
+        assert!(matches!(
+            Event::L2capChannelOpened {
+                handle: HANDLE,
+                cid,
+                psm: 0x19,
+                mtu: 672,
+                direction: ChannelDirection::Outbound,
+            }
+            .l2cap(),
+            Some(L2capEvent::Opened {
+                handle,
+                cid: got,
+                mtu: 672,
+                direction: ChannelDirection::Outbound,
+                ..
+            }) if handle == HANDLE && got == cid
+        ));
+        let data = [1u8, 2, 3];
+        assert!(matches!(
+            Event::L2capData {
+                handle: HANDLE,
+                cid,
+                data: &data,
+            }
+            .l2cap(),
+            Some(L2capEvent::Data { data: got, .. }) if got == data.as_slice()
+        ));
+        assert!(matches!(
+            Event::L2capChannelClosed {
+                handle: HANDLE,
+                cid,
+                reason: Status::SUCCESS,
+            }
+            .l2cap(),
+            Some(L2capEvent::Closed {
+                reason: Status::SUCCESS,
+                ..
+            })
+        ));
+        assert!(matches!(
+            Event::L2capTxReady { cid }.l2cap(),
+            Some(L2capEvent::TxReady { cid: got }) if got == cid
+        ));
+        assert!(
+            Event::Ready {
+                bd_addr: BdAddr::NULL,
+                acl_mtu: 64,
+            }
+            .l2cap()
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn sdp_accessor_covers_the_client_transaction() {
+        let attributes = AttributeList::new(&[]);
+        assert!(matches!(
+            Event::SdpServiceRecord {
+                handle: HANDLE,
+                record_handle: 0x1_0000,
+                attributes,
+            }
+            .sdp(),
+            Some(SdpEvent::ServiceRecord {
+                handle,
+                record_handle: 0x1_0000,
+                ..
+            }) if handle == HANDLE
+        ));
+        assert!(matches!(
+            Event::SdpComplete {
+                handle: HANDLE,
+                total_records: 2,
+            }
+            .sdp(),
+            Some(SdpEvent::Complete {
+                total_records: 2,
+                ..
+            })
+        ));
+        assert!(matches!(
+            Event::SdpMore { handle: HANDLE }.sdp(),
+            Some(SdpEvent::More { .. })
+        ));
+        assert!(matches!(
+            Event::SdpError {
+                handle: HANDLE,
+                error: SdpError::Malformed,
+            }
+            .sdp(),
+            Some(SdpEvent::Error {
+                error: SdpError::Malformed,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn link_accessor_collapses_authentication_and_encryption() {
+        let security = SecurityState {
+            authenticated: true,
+            ..SecurityState::NONE
+        };
+        assert!(matches!(
+            Event::AuthenticationComplete {
+                handle: Some(HANDLE),
+                addr: BdAddr::NULL,
+                status: Status::SUCCESS,
+                security,
+            }
+            .link(),
+            Some(LinkEvent::SecurityState { handle, state }) if handle == HANDLE && state == security
+        ));
+        assert!(matches!(
+            Event::EncryptionChanged {
+                handle: HANDLE,
+                enabled: true,
+                key_size: 16,
+                security,
+            }
+            .link(),
+            Some(LinkEvent::SecurityState { handle, state }) if handle == HANDLE && state == security
+        ));
+        // An authentication result with no link handle cannot update a link.
+        assert!(
+            Event::AuthenticationComplete {
+                handle: None,
+                addr: BdAddr::NULL,
+                status: Status::SUCCESS,
+                security,
+            }
+            .link()
+            .is_none()
+        );
+        assert!(matches!(
+            Event::Connected {
+                handle: HANDLE,
+                addr: BdAddr::NULL,
+                role: Role::Central,
+            }
+            .link(),
+            Some(LinkEvent::Connected { handle, .. }) if handle == HANDLE
+        ));
+        assert!(matches!(
+            Event::Disconnected {
+                handle: HANDLE,
+                addr: BdAddr::NULL,
+                reason: Status::SUCCESS,
+            }
+            .link(),
+            Some(LinkEvent::Disconnected { handle, reason: Status::SUCCESS })
+                if handle == HANDLE
+        ));
+        assert!(matches!(
+            Event::SecurityRequired {
+                handle: HANDLE,
+                psm: 0x19,
+                requirements: SecurityRequirements::NONE,
+            }
+            .link(),
+            Some(LinkEvent::SecurityRequired { handle, .. }) if handle == HANDLE
+        ));
+    }
+}

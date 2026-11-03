@@ -13,8 +13,9 @@ depends on the profile crate.
 
 ## Facade semantics
 
-- The application forwards relevant core events through `A2dpInput`; this
-  avoids holding a core borrow while the profile runs.
+- The application passes each core `Event` to the facade by reference; the
+  facade borrows the L2CAP, SDP, and link subsets it consumes only for the call,
+  so no core borrow is held across polls.
 - Actions borrow profile buffers and must be applied before the next poll.
 - `A2dpSource::connect` performs SDP discovery, opens AVDTP signaling,
   discovers endpoints, and configures/opens/starts the stream.

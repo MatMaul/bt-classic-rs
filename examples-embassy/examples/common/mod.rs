@@ -1,7 +1,7 @@
 //! Application setup shared by the embassy adapter examples.
 //!
-//! Profile event mapping and action application live in the profile crates
-//! (`Input::from_event` and `Action::apply`); this module only holds the
+//! Profile event handling and action application live in the profile crates
+//! (`handle_core_event` and `Action::apply`); this module only holds the
 //! transport, address, and link-security helpers the examples use to open a
 //! Linux HCI device.
 

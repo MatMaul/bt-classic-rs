@@ -1,16 +1,16 @@
 //! Shared A2DP profile types and SDP discovery state.
 //!
-//! The source and sink facades are sans-IO: they consume normalized core events
-//! through [`A2dpInput`] and emit [`L2capAction`] values that the application
-//! applies to the core `Stack`.
+//! The source and sink facades are sans-IO: they consume core
+//! [`Event`](bt_classic_core::Event) values and emit [`L2capAction`] values that
+//! the application applies to the core `Stack`.
 
 use bt_classic_core::{
-    AttributeList, AttributeRange, ChannelDirection, ChannelId, ConnHandle, Event, L2capAction,
-    SdpError, SecurityRequirements, SecurityState, Status,
+    AttributeRange, ChannelId, ConnHandle, Event, L2capAction, L2capEvent, SdpEvent,
+    SecurityRequirements, Status,
     sdp::{Discovery as CoreDiscovery, DiscoveryAction, DiscoveryError, well_known},
 };
 
-use crate::avdtp::{self, signal::category};
+use crate::avdtp::signal::category;
 use crate::error::Error;
 use crate::sdp::{self, RecordInfo};
 
@@ -144,254 +144,6 @@ pub enum A2dpEvent {
     Error(Error),
 }
 
-/// A normalized core event the application forwards to the profile.
-#[derive(Clone, Copy, Debug)]
-pub enum A2dpInput<'a> {
-    /// An ACL link was established.
-    Connected {
-        /// ACL connection handle.
-        handle: ConnHandle,
-        /// Peer address.
-        addr: bt_classic_core::BdAddr,
-    },
-    /// The peer requested an inbound L2CAP channel.
-    L2capChannelRequest {
-        /// ACL connection handle.
-        handle: ConnHandle,
-        /// Local channel identifier.
-        cid: ChannelId,
-        /// Requested PSM.
-        psm: u16,
-    },
-    /// An L2CAP channel completed configuration.
-    L2capChannelOpened {
-        /// ACL connection handle.
-        handle: ConnHandle,
-        /// Local channel identifier.
-        cid: ChannelId,
-        /// Channel PSM.
-        psm: u16,
-        /// Peer receive MTU.
-        mtu: u16,
-        /// Whether the local stack opened the channel or accepted it from the
-        /// peer.
-        direction: ChannelDirection,
-    },
-    /// A complete L2CAP SDU was received.
-    L2capData {
-        /// ACL connection handle.
-        handle: ConnHandle,
-        /// Local channel identifier.
-        cid: ChannelId,
-        /// SDU bytes.
-        data: &'a [u8],
-    },
-    /// An L2CAP channel closed.
-    L2capChannelClosed {
-        /// ACL connection handle.
-        handle: ConnHandle,
-        /// Local channel identifier.
-        cid: ChannelId,
-        /// Closure reason.
-        reason: Status,
-    },
-    /// An L2CAP channel's transmit buffer is free again.
-    L2capTxReady {
-        /// Local channel identifier.
-        cid: ChannelId,
-    },
-    /// The core reported the current link security state.
-    SecurityState {
-        /// ACL connection handle.
-        handle: ConnHandle,
-        /// Current security properties.
-        state: SecurityState,
-    },
-    /// The core reported that security is insufficient.
-    SecurityRequired {
-        /// ACL connection handle.
-        handle: ConnHandle,
-        /// Missing requirements.
-        requirements: SecurityRequirements,
-    },
-    /// The ACL link disconnected.
-    Disconnected {
-        /// ACL connection handle.
-        handle: ConnHandle,
-        /// HCI disconnect reason.
-        reason: Status,
-    },
-    /// A service record returned by SDP.
-    SdpServiceRecord {
-        /// ACL connection handle.
-        handle: ConnHandle,
-        /// Service record handle.
-        record_handle: u32,
-        /// Attribute pairs.
-        attributes: AttributeList<'a>,
-    },
-    /// An SDP transaction completed.
-    SdpComplete {
-        /// ACL connection handle.
-        handle: ConnHandle,
-        /// Total number of records reported.
-        total_records: u16,
-    },
-    /// An SDP response is partial.
-    SdpMore {
-        /// ACL connection handle.
-        handle: ConnHandle,
-    },
-    /// An SDP transaction failed.
-    SdpError {
-        /// ACL connection handle.
-        handle: ConnHandle,
-        /// Failure reason.
-        error: SdpError,
-    },
-}
-
-impl<'a> A2dpInput<'a> {
-    /// Maps a core event to the A2DP facade input it affects.
-    ///
-    /// Events that no A2DP role consumes return `None`.
-    pub fn from_event(event: &Event<'a>) -> Option<Self> {
-        Some(match event {
-            Event::Connected { handle, addr, .. } => Self::Connected {
-                handle: *handle,
-                addr: *addr,
-            },
-            Event::L2capChannelRequest { handle, cid, psm } => Self::L2capChannelRequest {
-                handle: *handle,
-                cid: *cid,
-                psm: *psm,
-            },
-            Event::L2capChannelOpened {
-                handle,
-                cid,
-                psm,
-                mtu,
-                direction,
-            } => Self::L2capChannelOpened {
-                handle: *handle,
-                cid: *cid,
-                psm: *psm,
-                mtu: *mtu,
-                direction: *direction,
-            },
-            Event::L2capData { handle, cid, data } => Self::L2capData {
-                handle: *handle,
-                cid: *cid,
-                data,
-            },
-            Event::L2capChannelClosed {
-                handle,
-                cid,
-                reason,
-            } => Self::L2capChannelClosed {
-                handle: *handle,
-                cid: *cid,
-                reason: *reason,
-            },
-            Event::L2capTxReady { cid } => Self::L2capTxReady { cid: *cid },
-            Event::SecurityRequired {
-                handle,
-                requirements,
-                ..
-            } => Self::SecurityRequired {
-                handle: *handle,
-                requirements: *requirements,
-            },
-            Event::EncryptionChanged {
-                handle, security, ..
-            } => Self::SecurityState {
-                handle: *handle,
-                state: *security,
-            },
-            Event::AuthenticationComplete {
-                handle: Some(handle),
-                security,
-                ..
-            } => Self::SecurityState {
-                handle: *handle,
-                state: *security,
-            },
-            Event::Disconnected { handle, reason, .. } => Self::Disconnected {
-                handle: *handle,
-                reason: *reason,
-            },
-            Event::SdpServiceRecord {
-                handle,
-                record_handle,
-                attributes,
-            } => Self::SdpServiceRecord {
-                handle: *handle,
-                record_handle: *record_handle,
-                attributes: *attributes,
-            },
-            Event::SdpComplete {
-                handle,
-                total_records,
-            } => Self::SdpComplete {
-                handle: *handle,
-                total_records: *total_records,
-            },
-            Event::SdpMore { handle } => Self::SdpMore { handle: *handle },
-            Event::SdpError { handle, error } => Self::SdpError {
-                handle: *handle,
-                error: *error,
-            },
-            _ => return None,
-        })
-    }
-
-    /// Converts the input into an AVDTP session input, if it applies.
-    pub(crate) fn avdtp(self) -> Option<avdtp::Input<'a>> {
-        Some(match self {
-            Self::L2capChannelRequest { handle, cid, psm } => {
-                avdtp::Input::L2capChannelRequest { handle, cid, psm }
-            }
-            Self::L2capChannelOpened {
-                handle,
-                cid,
-                psm,
-                mtu,
-                ..
-            } => avdtp::Input::L2capChannelOpened {
-                handle,
-                cid,
-                psm,
-                mtu,
-            },
-            Self::L2capData { handle, cid, data } => avdtp::Input::L2capData { handle, cid, data },
-            Self::L2capChannelClosed {
-                handle,
-                cid,
-                reason,
-            } => avdtp::Input::L2capChannelClosed {
-                handle,
-                cid,
-                reason,
-            },
-            Self::L2capTxReady { cid } => avdtp::Input::L2capTxReady { cid },
-            Self::SecurityState { handle, state } => avdtp::Input::SecurityState { handle, state },
-            Self::SecurityRequired {
-                handle,
-                requirements,
-            } => avdtp::Input::SecurityRequired {
-                handle,
-                requirements,
-            },
-            Self::Disconnected { handle, reason } => avdtp::Input::Disconnected { handle, reason },
-            Self::Connected { .. }
-            | Self::SdpServiceRecord { .. }
-            | Self::SdpComplete { .. }
-            | Self::SdpMore { .. }
-            | Self::SdpError { .. } => return None,
-        })
-    }
-}
-
 /// The attributes needed to validate an A2DP record.
 pub(crate) static A2DP_ATTRIBUTES: [AttributeRange; 5] = [
     AttributeRange::single(bt_classic_core::sdp::SERVICE_CLASS_ID_LIST),
@@ -454,26 +206,31 @@ impl SdpDiscovery {
     ///
     /// Returns `Some(info)` exactly once, when discovery completes with a
     /// usable record.
-    pub(crate) fn handle_input(
-        &mut self,
-        input: A2dpInput<'_>,
-    ) -> Result<Option<RecordInfo>, Error> {
-        match input {
-            A2dpInput::L2capChannelOpened {
-                handle,
-                cid,
-                psm,
-                direction,
-                ..
-            } => {
-                self.inner.on_channel_opened(handle, cid, psm, direction);
-                Ok(None)
-            }
-            A2dpInput::L2capChannelClosed { cid, .. } => {
-                self.inner.on_channel_closed(cid)?;
-                Ok(None)
-            }
-            A2dpInput::SdpServiceRecord { attributes, .. } => {
+    pub(crate) fn handle_input(&mut self, event: &Event<'_>) -> Result<Option<RecordInfo>, Error> {
+        if let Some(l2cap) = event.l2cap() {
+            return match l2cap {
+                L2capEvent::Opened {
+                    handle,
+                    cid,
+                    psm,
+                    direction,
+                    ..
+                } => {
+                    self.inner.on_channel_opened(handle, cid, psm, direction);
+                    Ok(None)
+                }
+                L2capEvent::Closed { cid, .. } => {
+                    self.inner.on_channel_closed(cid)?;
+                    Ok(None)
+                }
+                _ => Ok(None),
+            };
+        }
+        let Some(sdp) = event.sdp() else {
+            return Ok(None);
+        };
+        match sdp {
+            SdpEvent::ServiceRecord { attributes, .. } => {
                 let expects_sink = self.expects_sink;
                 self.inner.on_record(
                     sdp::parse_record(attributes)
@@ -486,7 +243,7 @@ impl SdpDiscovery {
                 );
                 Ok(None)
             }
-            A2dpInput::SdpComplete { handle, .. } => {
+            SdpEvent::Complete { handle, .. } => {
                 if !self.is_active() {
                     return Ok(None);
                 }
@@ -495,17 +252,16 @@ impl SdpDiscovery {
                     .map(Some)
                     .map_err(Error::from)
             }
-            A2dpInput::SdpMore { handle } => {
+            SdpEvent::More { handle } => {
                 self.inner.on_more(handle);
                 Ok(None)
             }
-            A2dpInput::SdpError { handle, error } => {
+            SdpEvent::Error { handle, error } => {
                 if !self.is_active() {
                     return Ok(None);
                 }
                 Err(Error::from(self.inner.on_error(handle, error)))
             }
-            _ => Ok(None),
         }
     }
 
@@ -559,13 +315,14 @@ pub fn encode_sbc_capabilities(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bt_classic_core::{LinkEvent, SdpError, SecurityState};
 
     const HANDLE: ConnHandle = ConnHandle::new(0x0001).unwrap();
 
     #[test]
-    fn security_events_map_to_a_security_state_input() {
+    fn security_events_expose_the_link_security_state() {
         // The core reports link security through authentication and encryption
-        // events; both must reach the facade as the state it checks against the
+        // events; both must expose the state the facade checks against the
         // AVDTP session requirements.
         let security = SecurityState {
             authenticated: true,
@@ -578,8 +335,8 @@ mod tests {
             security,
         };
         assert!(matches!(
-            A2dpInput::from_event(&authenticated),
-            Some(A2dpInput::SecurityState { handle, state })
+            authenticated.link(),
+            Some(LinkEvent::SecurityState { handle, state })
                 if handle == HANDLE && state == security
         ));
 
@@ -596,8 +353,8 @@ mod tests {
             security: encrypted,
         };
         assert!(matches!(
-            A2dpInput::from_event(&changed),
-            Some(A2dpInput::SecurityState { handle, state })
+            changed.link(),
+            Some(LinkEvent::SecurityState { handle, state })
                 if handle == HANDLE && state == encrypted
         ));
     }
@@ -612,7 +369,7 @@ mod tests {
         ));
 
         let error = discovery
-            .handle_input(A2dpInput::SdpError {
+            .handle_input(&Event::SdpError {
                 handle: HANDLE,
                 error: SdpError::Malformed,
             })

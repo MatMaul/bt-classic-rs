@@ -6,8 +6,8 @@
 //! mapping functions in the sibling modules.
 
 use bt_classic_core::{
-    BdAddr, ChannelDirection, ChannelId, ConnHandle, DefaultStack, Event as CoreEvent, ScoLinkType,
-    SdpError, SecurityRequirements, Status,
+    AttributeList, BdAddr, ChannelDirection, ChannelId, ConnHandle, DefaultStack,
+    Event as CoreEvent, Role, ScoLinkType, SdpError, SecurityRequirements, Status,
 };
 
 /// An owned, transport-independent core event.
@@ -95,6 +95,122 @@ pub enum CoreRecord {
 }
 
 impl CoreRecord {
+    /// Rebuilds a borrowed core event from the owned record.
+    ///
+    /// Profiles consume `&Event`, so a harness that recorded an event first
+    /// reconstructs one here. Fields the record does not preserve are filled
+    /// with neutral values (`Role::Central`, `BdAddr::NULL`, PSM `0`); profile
+    /// facades do not consult them.
+    pub fn event(&self) -> CoreEvent<'_> {
+        match self {
+            Self::Connected { handle, addr } => CoreEvent::Connected {
+                handle: *handle,
+                addr: *addr,
+                role: Role::Central,
+            },
+            Self::Request { handle, cid, psm } => CoreEvent::L2capChannelRequest {
+                handle: *handle,
+                cid: *cid,
+                psm: *psm,
+            },
+            Self::Opened {
+                handle,
+                cid,
+                psm,
+                mtu,
+                direction,
+            } => CoreEvent::L2capChannelOpened {
+                handle: *handle,
+                cid: *cid,
+                psm: *psm,
+                mtu: *mtu,
+                direction: *direction,
+            },
+            Self::Data { handle, cid, data } => CoreEvent::L2capData {
+                handle: *handle,
+                cid: *cid,
+                data: data.as_slice(),
+            },
+            Self::Closed {
+                handle,
+                cid,
+                reason,
+            } => CoreEvent::L2capChannelClosed {
+                handle: *handle,
+                cid: *cid,
+                reason: *reason,
+            },
+            Self::TxReady { cid } => CoreEvent::L2capTxReady { cid: *cid },
+            Self::SecurityRequired {
+                handle,
+                requirements,
+            } => CoreEvent::SecurityRequired {
+                handle: *handle,
+                psm: 0,
+                requirements: *requirements,
+            },
+            Self::Disconnected { handle, reason } => CoreEvent::Disconnected {
+                handle: *handle,
+                addr: BdAddr::NULL,
+                reason: *reason,
+            },
+            Self::SdpRecord {
+                handle,
+                record_handle,
+                attributes,
+            } => CoreEvent::SdpServiceRecord {
+                handle: *handle,
+                record_handle: *record_handle,
+                attributes: AttributeList::new(attributes),
+            },
+            Self::SdpComplete {
+                handle,
+                total_records,
+            } => CoreEvent::SdpComplete {
+                handle: *handle,
+                total_records: *total_records,
+            },
+            Self::SdpMore { handle } => CoreEvent::SdpMore { handle: *handle },
+            Self::SdpError { handle, error } => CoreEvent::SdpError {
+                handle: *handle,
+                error: *error,
+            },
+            Self::ScoRequest { addr, link_type } => CoreEvent::ScoConnectionRequest {
+                addr: *addr,
+                link_type: *link_type,
+            },
+            Self::ScoConnected {
+                handle,
+                acl_handle,
+                addr,
+                link_type,
+            } => CoreEvent::ScoConnected {
+                handle: *handle,
+                acl_handle: *acl_handle,
+                addr: *addr,
+                link_type: *link_type,
+            },
+            Self::ScoFailed { addr, status } => CoreEvent::ScoConnectionFailed {
+                addr: *addr,
+                status: *status,
+            },
+            Self::ScoDisconnected { handle, reason } => CoreEvent::ScoDisconnected {
+                handle: *handle,
+                reason: *reason,
+            },
+            Self::ScoData {
+                handle,
+                packet_status,
+                data,
+            } => CoreEvent::ScoData {
+                handle: *handle,
+                packet_status: *packet_status,
+                data: data.as_slice(),
+            },
+            Self::ScoTxReady { handle } => CoreEvent::ScoTxReady { handle: *handle },
+        }
+    }
+
     /// Copies one core event into an owned record.
     ///
     /// Events that no profile harness forwards (readiness, discovery, security

@@ -12,15 +12,16 @@ use bt_classic_core::collections::{Deque, Vec};
 
 use bt_classic_core::{
     BdAddr, ChannelDirection, ChannelId, ConnHandle, ConnectionResult, DefaultStack,
-    Error as CoreError, Instant, L2capAction, SecurityState, Status, sdp::SDP_PSM,
+    Error as CoreError, Event, Instant, L2capAction, L2capEvent, LinkEvent, SdpEvent,
+    SecurityState, Status, sdp::SDP_PSM,
 };
 
 use crate::common::{OutMessage, QueuedAction, QueuedEvent};
 use crate::error::Error;
 use crate::hidp::{self, HandshakeStatus, Message, Protocol, ReportType};
 use crate::profile::{
-    CONTROL_CHANNEL_PSM, HID_SERVICE_UUID, HidChannels, HidEvent, HidHostConfig, HidInput,
-    HidState, INTERRUPT_CHANNEL_PSM,
+    CONTROL_CHANNEL_PSM, HID_SERVICE_UUID, HidChannels, HidEvent, HidHostConfig, HidState,
+    INTERRUPT_CHANNEL_PSM,
 };
 use crate::sdp::{self as hid_sdp, Discovery, DiscoveryError, RecordInfo, SdpAction};
 
@@ -454,51 +455,62 @@ impl<
 
     // ---- Core input ---------------------------------------------------
 
-    /// Handles a normalised core event.
-    pub fn handle_core_event(&mut self, now: Instant, input: HidInput<'_>) -> Result<(), Error> {
+    /// Handles a core event.
+    pub fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Error> {
         self.now = now;
-        match input {
-            HidInput::Connected { handle, addr } => self.on_connected(handle, addr),
-            HidInput::Disconnected { handle, reason } => self.on_disconnected(handle, reason),
-            HidInput::SecurityState { handle, state } => self.on_security(handle, state),
-            HidInput::SecurityRequired {
-                handle,
-                requirements,
-            } => {
-                if let Some(index) = self.link_index(handle) {
-                    self.links[index].awaiting_security = true;
-                }
-                self.emit(QueuedEvent::SecurityRequired {
+        if let Some(link) = event.link() {
+            return match link {
+                LinkEvent::Connected { handle, addr } => self.on_connected(handle, addr),
+                LinkEvent::Disconnected { handle, reason } => self.on_disconnected(handle, reason),
+                LinkEvent::SecurityState { handle, state } => self.on_security(handle, state),
+                LinkEvent::SecurityRequired {
                     handle,
                     requirements,
-                });
-                Ok(())
-            }
-            HidInput::L2capChannelRequest { handle, cid, psm } => {
-                self.on_channel_request(handle, cid, psm)
-            }
-            HidInput::L2capChannelOpened {
-                handle,
-                cid,
-                psm,
-                mtu,
-                direction,
-            } => self.on_channel_opened(handle, cid, psm, mtu, direction),
-            HidInput::L2capData { cid, data, .. } => self.on_data(cid, data),
-            HidInput::L2capChannelClosed { cid, reason, .. } => self.on_channel_closed(cid, reason),
-            HidInput::L2capTxReady { .. } => Ok(()),
-            HidInput::SdpServiceRecord {
+                } => {
+                    if let Some(index) = self.link_index(handle) {
+                        self.links[index].awaiting_security = true;
+                    }
+                    self.emit(QueuedEvent::SecurityRequired {
+                        handle,
+                        requirements,
+                    });
+                    Ok(())
+                }
+            };
+        }
+        if let Some(l2cap) = event.l2cap() {
+            return match l2cap {
+                L2capEvent::Request { handle, cid, psm } => {
+                    self.on_channel_request(handle, cid, psm)
+                }
+                L2capEvent::Opened {
+                    handle,
+                    cid,
+                    psm,
+                    mtu,
+                    direction,
+                } => self.on_channel_opened(handle, cid, psm, mtu, direction),
+                L2capEvent::Data { cid, data, .. } => self.on_data(cid, data),
+                L2capEvent::Closed { cid, reason, .. } => self.on_channel_closed(cid, reason),
+                L2capEvent::TxReady { .. } => Ok(()),
+            };
+        }
+        let Some(sdp) = event.sdp() else {
+            return Ok(());
+        };
+        match sdp {
+            SdpEvent::ServiceRecord {
                 handle, attributes, ..
             } => self.on_sdp_record(handle, attributes),
-            HidInput::SdpMore { handle } => {
+            SdpEvent::More { handle } => {
                 let Some(index) = self.link_index(handle) else {
                     return Ok(());
                 };
                 self.links[index].discovery.on_more(handle);
                 self.drain_sdp(index)
             }
-            HidInput::SdpComplete { handle, .. } => self.on_sdp_complete(handle),
-            HidInput::SdpError { handle, error } => {
+            SdpEvent::Complete { handle, .. } => self.on_sdp_complete(handle),
+            SdpEvent::Error { handle, error } => {
                 let Some(index) = self.link_index(handle) else {
                     return Ok(());
                 };
@@ -1494,7 +1506,7 @@ mod tests {
     use super::*;
     use crate::sdp::{HIDP_UUID, HUMAN_INTERFACE_DEVICE};
     use bt_classic_core::{
-        AttributeList, SecurityRequirements,
+        AttributeList, Role, SecurityRequirements,
         sdp::{
             ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST, PROTOCOL_DESCRIPTOR_LIST, SERVICE_CLASS_ID_LIST,
             Value, well_known,
@@ -1562,9 +1574,10 @@ mod tests {
 
         host.handle_core_event(
             now,
-            HidInput::Connected {
+            &Event::Connected {
                 handle,
                 addr: BdAddr::NULL,
+                role: Role::Central,
             },
         )
         .unwrap();
@@ -1582,7 +1595,7 @@ mod tests {
         ] {
             host.handle_core_event(
                 now,
-                HidInput::L2capChannelOpened {
+                &Event::L2capChannelOpened {
                     handle,
                     cid,
                     psm,
@@ -1595,7 +1608,7 @@ mod tests {
 
         host.handle_core_event(
             now,
-            HidInput::L2capData {
+            &Event::L2capData {
                 handle,
                 cid: interrupt,
                 data: &[0xa1, 0x04],
@@ -1609,7 +1622,7 @@ mod tests {
         let len = hid_attributes(&mut attributes);
         host.handle_core_event(
             now,
-            HidInput::SdpServiceRecord {
+            &Event::SdpServiceRecord {
                 handle,
                 record_handle: 1,
                 attributes: AttributeList::new(&attributes[..len]),
@@ -1618,7 +1631,7 @@ mod tests {
         .unwrap();
         host.handle_core_event(
             now,
-            HidInput::SdpComplete {
+            &Event::SdpComplete {
                 handle,
                 total_records: 1,
             },
@@ -1633,7 +1646,7 @@ mod tests {
         // Once the record is known, the same report is delivered.
         host.handle_core_event(
             now,
-            HidInput::L2capData {
+            &Event::L2capData {
                 handle,
                 cid: interrupt,
                 data: &[0xa1, 0x04],

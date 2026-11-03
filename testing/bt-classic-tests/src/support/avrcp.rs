@@ -1,10 +1,10 @@
 //! AVRCP action application, event mapping, and owned event snapshots.
 
 use bt_classic_avrcp::{
-    AvrcpEvent, AvrcpInput, AvrcpStatus, CoverArtKind, CoverArtResponseCode, ImageHandle,
-    NotificationEvent, PassthroughOperation, PlayStatus,
+    AvrcpEvent, AvrcpStatus, CoverArtKind, CoverArtResponseCode, ImageHandle, NotificationEvent,
+    PassthroughOperation, PlayStatus,
 };
-use bt_classic_core::{AttributeList, DefaultStack, Instant, L2capAction};
+use bt_classic_core::{DefaultStack, Instant, L2capAction};
 
 use crate::support::{l2cap, pending::PendingL2cap, record::CoreRecord};
 
@@ -163,83 +163,7 @@ pub fn apply_action(
     l2cap::apply_action(stack, now, action, pending)
 }
 
-/// Maps an owned core event to the AVRCP facade input.
-pub fn input(record: &CoreRecord) -> Option<AvrcpInput<'_>> {
-    Some(match record {
-        CoreRecord::Connected { handle, addr } => AvrcpInput::Connected {
-            handle: *handle,
-            addr: *addr,
-        },
-        CoreRecord::Request { handle, cid, psm } => AvrcpInput::L2capChannelRequest {
-            handle: *handle,
-            cid: *cid,
-            psm: *psm,
-        },
-        CoreRecord::Opened {
-            handle,
-            cid,
-            psm,
-            mtu,
-            direction,
-        } => AvrcpInput::L2capChannelOpened {
-            handle: *handle,
-            cid: *cid,
-            psm: *psm,
-            mtu: *mtu,
-            direction: *direction,
-        },
-        CoreRecord::Data { handle, cid, data } => AvrcpInput::L2capData {
-            handle: *handle,
-            cid: *cid,
-            data,
-        },
-        CoreRecord::Closed {
-            handle,
-            cid,
-            reason,
-        } => AvrcpInput::L2capChannelClosed {
-            handle: *handle,
-            cid: *cid,
-            reason: *reason,
-        },
-        CoreRecord::TxReady { cid } => AvrcpInput::L2capTxReady { cid: *cid },
-        CoreRecord::SecurityRequired {
-            handle,
-            requirements,
-        } => AvrcpInput::SecurityRequired {
-            handle: *handle,
-            requirements: *requirements,
-        },
-        CoreRecord::Disconnected { handle, reason } => AvrcpInput::Disconnected {
-            handle: *handle,
-            reason: *reason,
-        },
-        CoreRecord::SdpRecord {
-            handle,
-            record_handle,
-            attributes,
-        } => AvrcpInput::SdpServiceRecord {
-            handle: *handle,
-            record_handle: *record_handle,
-            attributes: AttributeList::new(attributes),
-        },
-        CoreRecord::SdpComplete {
-            handle,
-            total_records,
-        } => AvrcpInput::SdpComplete {
-            handle: *handle,
-            total_records: *total_records,
-        },
-        CoreRecord::SdpMore { handle } => AvrcpInput::SdpMore { handle: *handle },
-        CoreRecord::SdpError { handle, error } => AvrcpInput::SdpError {
-            handle: *handle,
-            error: *error,
-        },
-        CoreRecord::ScoRequest { .. }
-        | CoreRecord::ScoConnected { .. }
-        | CoreRecord::ScoFailed { .. }
-        | CoreRecord::ScoDisconnected { .. }
-        | CoreRecord::ScoData { .. }
-        | CoreRecord::ScoTxReady { .. } => return None,
-    })
+/// Rebuilds the core event a facade consumes from an owned record.
+pub fn input(record: &CoreRecord) -> Option<bt_classic_core::Event<'_>> {
+    Some(record.event())
 }

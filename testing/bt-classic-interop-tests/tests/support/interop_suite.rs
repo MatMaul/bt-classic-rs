@@ -27,12 +27,11 @@ use std::time::{Duration as StdDuration, Instant as StdInstant};
 
 use bt_classic_a2dp::avdtp::{self, MediaType, SepType, Session, SessionConfig, StreamState};
 use bt_classic_a2dp::{
-    A2dpEvent, A2dpInput, A2dpSink, A2dpSource, SinkConfig, SinkState, SinkStats, SourceConfig,
-    SourceState,
+    A2dpEvent, A2dpSink, A2dpSource, SinkConfig, SinkState, SinkStats, SourceConfig, SourceState,
 };
 use bt_classic_core::{
     ChannelId, ChannelState, ConnHandle, Error, ErtmCounters, ErtmParams, Event as CoreEvent,
-    Instant, L2capAction, L2capChannelParams, L2capMode, SecurityRequirements, Status,
+    Instant, L2capAction, L2capChannelParams, L2capMode, Role, SecurityRequirements, Status,
 };
 use bt_classic_sbc::{
     AllocationMethod, BitpoolPolicy, Blocks, Capabilities, ChannelMode, Config as SbcConfig,
@@ -315,9 +314,10 @@ fn start_source<B: Backend>(
         Some(handle) => source
             .handle_core_event(
                 now,
-                A2dpInput::Connected {
+                &CoreEvent::Connected {
                     handle,
                     addr: PEER_ADDR,
+                    role: Role::Central,
                 },
             )
             .map_err(|error| format!("deliver connected event: {error:?}"))?,
@@ -432,9 +432,10 @@ fn start_sink<B: Backend>(
                 .map_err(|error| format!("start sink: {error:?}"))?;
             sink.handle_core_event(
                 now,
-                A2dpInput::Connected {
+                &CoreEvent::Connected {
                     handle: secured,
                     addr: PEER_ADDR,
+                    role: Role::Central,
                 },
             )
             .map_err(|error| format!("deliver connected event: {error:?}"))?;
@@ -967,9 +968,11 @@ pub fn source_retries_after_security_required<B: Backend>() {
     source
         .handle_core_event(
             session.clock.now(),
-            A2dpInput::SecurityState {
+            &CoreEvent::EncryptionChanged {
                 handle,
-                state: security,
+                enabled: security.encrypted,
+                key_size: security.key_size,
+                security,
             },
         )
         .expect("deliver the security state");
@@ -2217,7 +2220,7 @@ fn forward_avdtp(session: &mut Session, now: Instant, event: CoreEvent<'_>) -> R
     if let Some(record) = CoreRecord::from_core(event) {
         if let Some(input) = shared_avdtp::input(&record) {
             session
-                .handle_core_event(now, input)
+                .handle_core_event(now, &input)
                 .map_err(|error| format!("AVDTP session rejected a core event: {error:?}"))?;
         }
     }

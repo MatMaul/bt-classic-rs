@@ -4,17 +4,16 @@
 //! The multiplexer runs over a single L2CAP channel on PSM `0x0003`; every data
 //! DLC is multiplexed inside that channel with TS 07.10 frames.
 //!
-//! The application drives the session with [`RfcommInput`] values derived from
-//! core events and applies the returned [`L2capAction`] values to the core
-//! `Stack`. Actions must be delivered before polling again, matching the
-//! contract used by the other profile crates.
+//! The application drives the session with core [`Event`] values and applies the
+//! returned [`L2capAction`] values to the core `Stack`. Actions must be delivered
+//! before polling again, matching the contract used by the other profile crates.
 
 use bt_classic_core::{debug, info, warn};
 
 use bt_classic_core::collections::{Deque, Vec};
 use bt_classic_core::{
     ChannelDirection, ChannelId, ConnHandle, ConnectionResult, Duration, Event, Instant,
-    L2capAction, L2capChannelParams, PsmPolicy, Status,
+    L2capAction, L2capChannelParams, L2capEvent, LinkEvent, PsmPolicy, Status,
 };
 
 use crate::error::{Error, FrameError};
@@ -131,118 +130,6 @@ enum DlcState {
     Open,
     /// DISC was sent and UA is outstanding.
     Closing,
-}
-
-/// A normalized core event consumed by the session.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub enum RfcommInput<'a> {
-    /// An ACL connection was established or already exists.
-    Connected {
-        /// Connection handle.
-        handle: ConnHandle,
-    },
-    /// The ACL connection was released.
-    Disconnected {
-        /// Connection handle.
-        handle: ConnHandle,
-        /// Disconnect reason.
-        reason: Status,
-    },
-    /// A peer requested an L2CAP channel.
-    L2capChannelRequest {
-        /// Connection handle.
-        handle: ConnHandle,
-        /// Local channel identifier.
-        cid: ChannelId,
-        /// Requested PSM.
-        psm: u16,
-    },
-    /// An L2CAP channel completed configuration.
-    L2capChannelOpened {
-        /// Connection handle.
-        handle: ConnHandle,
-        /// Local channel identifier.
-        cid: ChannelId,
-        /// Channel PSM.
-        psm: u16,
-        /// Peer receive MTU.
-        mtu: u16,
-        /// Direction of the channel.
-        direction: ChannelDirection,
-    },
-    /// A complete L2CAP SDU was received.
-    L2capData {
-        /// Connection handle.
-        handle: ConnHandle,
-        /// Local channel identifier.
-        cid: ChannelId,
-        /// SDU bytes.
-        data: &'a [u8],
-    },
-    /// An L2CAP channel was closed.
-    L2capChannelClosed {
-        /// Connection handle.
-        handle: ConnHandle,
-        /// Local channel identifier.
-        cid: ChannelId,
-        /// Close reason.
-        reason: Status,
-    },
-    /// The core can accept another SDU on the channel.
-    L2capTxReady {
-        /// Local channel identifier.
-        cid: ChannelId,
-    },
-}
-
-impl<'a> RfcommInput<'a> {
-    /// Maps a core event to the RFCOMM facade input it affects.
-    ///
-    /// Events that RFCOMM does not consume return `None`.
-    pub fn from_event(event: &Event<'a>) -> Option<Self> {
-        Some(match event {
-            Event::Connected { handle, .. } => Self::Connected { handle: *handle },
-            Event::Disconnected { handle, reason, .. } => Self::Disconnected {
-                handle: *handle,
-                reason: *reason,
-            },
-            Event::L2capChannelRequest { handle, cid, psm } => Self::L2capChannelRequest {
-                handle: *handle,
-                cid: *cid,
-                psm: *psm,
-            },
-            Event::L2capChannelOpened {
-                handle,
-                cid,
-                psm,
-                mtu,
-                direction,
-            } => Self::L2capChannelOpened {
-                handle: *handle,
-                cid: *cid,
-                psm: *psm,
-                mtu: *mtu,
-                direction: *direction,
-            },
-            Event::L2capData { handle, cid, data } => Self::L2capData {
-                handle: *handle,
-                cid: *cid,
-                data,
-            },
-            Event::L2capChannelClosed {
-                handle,
-                cid,
-                reason,
-            } => Self::L2capChannelClosed {
-                handle: *handle,
-                cid: *cid,
-                reason: *reason,
-            },
-            Event::L2capTxReady { cid } => Self::L2capTxReady { cid: *cid },
-            _ => return None,
-        })
-    }
 }
 
 /// An application-visible RFCOMM event.
@@ -1094,36 +981,42 @@ impl<
         })
     }
 
-    /// Consumes one normalized core event.
-    pub fn handle_core_event(&mut self, now: Instant, input: RfcommInput<'_>) -> Result<(), Error> {
+    /// Consumes one core event.
+    pub fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Error> {
         self.now = now;
-        match input {
-            RfcommInput::Connected { handle } => {
-                if self.handle.is_none() {
-                    self.handle = Some(handle);
+        if let Some(link) = event.link() {
+            return match link {
+                LinkEvent::Connected { handle, .. } => {
+                    if self.handle.is_none() {
+                        self.handle = Some(handle);
+                    }
+                    Ok(())
                 }
-                Ok(())
-            }
-            RfcommInput::Disconnected { handle, reason } => {
-                if self.handle.is_some() && self.handle != Some(handle) {
-                    return Ok(());
+                LinkEvent::Disconnected { handle, reason } => {
+                    if self.handle.is_some() && self.handle != Some(handle) {
+                        return Ok(());
+                    }
+                    self.close_all(reason);
+                    self.reset_link(true);
+                    Ok(())
                 }
-                self.close_all(reason);
-                self.reset_link(true);
-                Ok(())
-            }
-            RfcommInput::L2capChannelRequest { handle, cid, psm } => {
-                self.on_l2cap_request(handle, cid, psm)
-            }
-            RfcommInput::L2capChannelOpened {
+                LinkEvent::SecurityState { .. } | LinkEvent::SecurityRequired { .. } => Ok(()),
+            };
+        }
+        let Some(l2cap) = event.l2cap() else {
+            return Ok(());
+        };
+        match l2cap {
+            L2capEvent::Request { handle, cid, psm } => self.on_l2cap_request(handle, cid, psm),
+            L2capEvent::Opened {
                 handle,
                 cid,
                 psm,
                 mtu,
                 direction,
             } => self.on_l2cap_opened(handle, cid, psm, mtu, direction),
-            RfcommInput::L2capData { handle, cid, data } => self.on_l2cap_data(handle, cid, data),
-            RfcommInput::L2capChannelClosed {
+            L2capEvent::Data { handle, cid, data } => self.on_l2cap_data(handle, cid, data),
+            L2capEvent::Closed {
                 handle,
                 cid,
                 reason,
@@ -1138,7 +1031,7 @@ impl<
                 self.reset_link(false);
                 Ok(())
             }
-            RfcommInput::L2capTxReady { cid } => {
+            L2capEvent::TxReady { cid } => {
                 if self.cid == Some(cid) {
                     self.start_pending_outbound();
                     self.pump_tx();
@@ -2499,7 +2392,7 @@ mod tests {
         session
             .handle_core_event(
                 Instant::from_micros(10),
-                RfcommInput::L2capChannelOpened {
+                &Event::L2capChannelOpened {
                     handle: conn,
                     cid,
                     psm: frame::PSM,
@@ -2529,7 +2422,7 @@ mod tests {
         session
             .handle_core_event(
                 Instant::ZERO,
-                RfcommInput::L2capChannelRequest {
+                &Event::L2capChannelRequest {
                     handle: conn,
                     cid,
                     psm: frame::PSM,
@@ -2557,7 +2450,7 @@ mod tests {
         session
             .handle_core_event(
                 Instant::ZERO,
-                RfcommInput::L2capChannelRequest {
+                &Event::L2capChannelRequest {
                     handle: conn,
                     cid,
                     psm: frame::PSM,
@@ -2581,7 +2474,7 @@ mod tests {
         session
             .handle_core_event(
                 Instant::ZERO,
-                RfcommInput::L2capChannelRequest {
+                &Event::L2capChannelRequest {
                     handle: conn,
                     cid,
                     psm: frame::PSM,
@@ -2592,7 +2485,7 @@ mod tests {
         session
             .handle_core_event(
                 Instant::ZERO,
-                RfcommInput::L2capChannelOpened {
+                &Event::L2capChannelOpened {
                     handle: conn,
                     cid,
                     psm: frame::PSM,
@@ -2628,7 +2521,7 @@ mod tests {
         session
             .handle_core_event(
                 Instant::ZERO,
-                RfcommInput::L2capData {
+                &Event::L2capData {
                     handle: conn,
                     cid,
                     data: &frame_buf[..frame_len],
@@ -2716,7 +2609,7 @@ mod tests {
         session
             .handle_core_event(
                 Instant::ZERO,
-                RfcommInput::L2capChannelRequest {
+                &Event::L2capChannelRequest {
                     handle: conn,
                     cid,
                     psm: frame::PSM,
@@ -2727,7 +2620,7 @@ mod tests {
         session
             .handle_core_event(
                 Instant::ZERO,
-                RfcommInput::L2capChannelOpened {
+                &Event::L2capChannelOpened {
                     handle: conn,
                     cid,
                     psm: frame::PSM,
@@ -2740,7 +2633,7 @@ mod tests {
         session
             .handle_core_event(
                 Instant::ZERO,
-                RfcommInput::L2capData {
+                &Event::L2capData {
                     handle: conn,
                     cid,
                     data: &sabm,
@@ -2762,7 +2655,7 @@ mod tests {
         session
             .handle_core_event(
                 Instant::ZERO,
-                RfcommInput::L2capData {
+                &Event::L2capData {
                     handle: conn,
                     cid,
                     data: &keepalive,
@@ -2783,7 +2676,7 @@ mod tests {
         session
             .handle_core_event(
                 Instant::ZERO,
-                RfcommInput::L2capChannelRequest {
+                &Event::L2capChannelRequest {
                     handle: conn,
                     cid,
                     psm: frame::PSM,
@@ -2794,7 +2687,7 @@ mod tests {
         session
             .handle_core_event(
                 Instant::ZERO,
-                RfcommInput::L2capChannelOpened {
+                &Event::L2capChannelOpened {
                     handle: conn,
                     cid,
                     psm: frame::PSM,
@@ -2818,7 +2711,7 @@ mod tests {
         session
             .handle_core_event(
                 Instant::ZERO,
-                RfcommInput::L2capData {
+                &Event::L2capData {
                     handle: conn,
                     cid,
                     data: &frame_bytes,
@@ -2873,7 +2766,7 @@ mod tests {
         session
             .handle_core_event(
                 Instant::ZERO,
-                RfcommInput::L2capChannelOpened {
+                &Event::L2capChannelOpened {
                     handle: conn,
                     cid,
                     psm: frame::PSM,
@@ -2893,7 +2786,7 @@ mod tests {
         session
             .handle_core_event(
                 Instant::ZERO,
-                RfcommInput::L2capData {
+                &Event::L2capData {
                     handle: conn,
                     cid,
                     data: &ua,
@@ -2916,7 +2809,7 @@ mod tests {
         session
             .handle_core_event(
                 Instant::ZERO,
-                RfcommInput::L2capData {
+                &Event::L2capData {
                     handle: conn,
                     cid,
                     data: &sabm,

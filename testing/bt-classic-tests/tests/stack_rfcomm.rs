@@ -5,11 +5,11 @@
 mod support;
 
 use bt_classic_core::{
-    Attribute, ChannelDirection, ChannelId, ConnHandle, DefaultStack, Duration, Instant, PsmPolicy,
-    SdpConfig, ServiceRecord, StackConfig, Status, Value, sdp::well_known, sdp_records,
+    Attribute, ChannelDirection, ChannelId, ConnHandle, DefaultStack, Duration, Event, Instant,
+    PsmPolicy, SdpConfig, ServiceRecord, StackConfig, Status, Value, sdp::well_known, sdp_records,
 };
 use bt_classic_rfcomm::{
-    PSM, RfcommConfig, RfcommEvent, RfcommInput, RfcommSession,
+    PSM, RfcommConfig, RfcommEvent, RfcommSession,
     sdp::{l2cap_protocol, rfcomm_protocol, server_channel_from_record},
 };
 use bt_classic_tests::support::{
@@ -72,7 +72,7 @@ fn service_core_events(
 ) {
     for record in drain_core(stack) {
         if let Some(input) = shared_rfcomm::input(&record) {
-            session.handle_core_event(now, input).unwrap();
+            session.handle_core_event(now, &input).unwrap();
         }
     }
 
@@ -418,7 +418,7 @@ fn malformed_frames_are_reported_without_panicking() {
     session
         .handle_core_event(
             Instant::ZERO,
-            RfcommInput::L2capChannelRequest {
+            &Event::L2capChannelRequest {
                 handle,
                 cid,
                 psm: PSM,
@@ -429,7 +429,7 @@ fn malformed_frames_are_reported_without_panicking() {
     session
         .handle_core_event(
             Instant::ZERO,
-            RfcommInput::L2capChannelOpened {
+            &Event::L2capChannelOpened {
                 handle,
                 cid,
                 psm: PSM,
@@ -448,8 +448,7 @@ fn malformed_frames_are_reported_without_panicking() {
         &[0x03, 0xef, 0x03, 0x7f, 0x01],
     ];
     for data in inputs {
-        let _ =
-            session.handle_core_event(Instant::ZERO, RfcommInput::L2capData { handle, cid, data });
+        let _ = session.handle_core_event(Instant::ZERO, &Event::L2capData { handle, cid, data });
         while let Some(event) = session.poll_event() {
             if matches!(event, RfcommEvent::Error(_)) {
                 continue;

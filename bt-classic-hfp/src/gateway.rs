@@ -17,16 +17,14 @@ use bt_classic_core::{debug, info, warn};
 use bt_classic_core::Error as CoreError;
 use bt_classic_core::collections::Deque;
 use bt_classic_core::{BdAddr, ConnHandle, DefaultStack, Event, Instant, PendingActions, Status};
-use bt_classic_rfcomm::{MAX_DATA_EVENT, RfcommEvent, RfcommInput};
+use bt_classic_rfcomm::{MAX_DATA_EVENT, RfcommEvent};
 
 use crate::error::Error;
 use crate::hfp::at::PhoneNumber;
 use crate::hfp::session::{Engine as HfpEngine, Rfcomm};
-use crate::hfp::{
-    CallState, HfpAction, HfpConfig, HfpEvent, HfpInput, HfpRole, HfpState, Indicators,
-};
+use crate::hfp::{CallState, HfpAction, HfpConfig, HfpEvent, HfpRole, HfpState, Indicators};
 use crate::hsp::session::Engine as HspEngine;
-use crate::hsp::{HspAction, HspConfig, HspEvent, HspInput, HspRole, HspState};
+use crate::hsp::{HspAction, HspConfig, HspEvent, HspRole, HspState};
 use bt_classic_core::pcm::PcmBuffers;
 
 /// The profile that owns an RFCOMM service or an active session.
@@ -74,33 +72,6 @@ impl AudioGatewayAction<'_> {
             Self::Hfp(action) => action.apply(stack, now, pending),
             Self::Hsp(action) => action.apply(stack, now, pending),
         }
-    }
-}
-
-/// A normalized core event for the combined gateway.
-///
-/// Build it with [`Self::from_event`], or construct it directly from an owned
-/// event record in a test harness.
-#[derive(Clone, Copy, Debug)]
-pub struct AudioGatewayInput<'a> {
-    /// The RFCOMM session input, when the event affects the multiplexer.
-    pub rfcomm: Option<RfcommInput<'a>>,
-    /// The HFP input, when the event maps to one.
-    pub hfp: Option<HfpInput<'a>>,
-    /// The HSP input, when the event maps to one.
-    pub hsp: Option<HspInput<'a>>,
-}
-
-impl<'a> AudioGatewayInput<'a> {
-    /// Maps a core event to the inputs consumed by the combined gateway.
-    pub fn from_event(event: &Event<'a>) -> Option<Self> {
-        let rfcomm = RfcommInput::from_event(event);
-        let hfp = HfpInput::from_event(event);
-        let hsp = HspInput::from_event(event);
-        if rfcomm.is_none() && hfp.is_none() && hsp.is_none() {
-            return None;
-        }
-        Some(Self { rfcomm, hfp, hsp })
     }
 }
 
@@ -261,26 +232,16 @@ impl<'a, const SCO_PACKET: usize, const EVENT_COUNT: usize>
 
     /// Consumes one core event, routing RFCOMM traffic to the right profile.
     ///
-    /// The shared session is fed once. SCO events are delivered only to the
-    /// active profile because the core has a single synchronous link per ACL
-    /// connection.
-    pub fn handle_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Error> {
-        match AudioGatewayInput::from_event(event) {
-            Some(input) => self.handle_input(now, input),
-            None => Ok(()),
-        }
-    }
-
-    /// Consumes one normalized input, routing RFCOMM traffic to the right
-    /// profile.
-    pub fn handle_input(
-        &mut self,
-        now: Instant,
-        input: AudioGatewayInput<'_>,
-    ) -> Result<(), Error> {
-        if let Some(rfcomm_input) = input.rfcomm {
-            let disconnected = matches!(input.hfp, Some(HfpInput::Disconnected { .. }));
-            if let Err(error) = self.rfcomm.handle_core_event(now, rfcomm_input) {
+    /// The same event is offered to the shared session and to both engines; an
+    /// event that no part consumes is ignored. SCO events are delivered only to
+    /// the active profile because the core has a single synchronous link per
+    /// ACL connection.
+    pub fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Error> {
+        let rfcomm = matches!(event, Event::Connected { .. } | Event::Disconnected { .. })
+            || event.l2cap().is_some();
+        if rfcomm {
+            let disconnected = matches!(event, Event::Disconnected { .. });
+            if let Err(error) = self.rfcomm.handle_core_event(now, event) {
                 self.push_error(Error::Rfcomm(error));
             }
             if disconnected {
@@ -293,18 +254,10 @@ impl<'a, const SCO_PACKET: usize, const EVENT_COUNT: usize>
             }
         }
 
-        let sco = input.hfp.is_some_and(|input| is_sco_input(&input));
-
-        if sco {
+        if is_sco_event(event) {
             return match self.active {
-                Some(AudioProfile::Hfp) => match input.hfp {
-                    Some(input) => self.hfp.handle_core_event(now, input, &mut self.rfcomm),
-                    None => Ok(()),
-                },
-                Some(AudioProfile::Hsp) => match input.hsp {
-                    Some(input) => self.hsp.handle_core_event(now, input, &mut self.rfcomm),
-                    None => Ok(()),
-                },
+                Some(AudioProfile::Hfp) => self.hfp.handle_core_event(now, event, &mut self.rfcomm),
+                Some(AudioProfile::Hsp) => self.hsp.handle_core_event(now, event, &mut self.rfcomm),
                 None => {
                     debug!("hfp", "sco event dropped", text("no active profile"));
                     Ok(())
@@ -312,14 +265,17 @@ impl<'a, const SCO_PACKET: usize, const EVENT_COUNT: usize>
             };
         }
 
-        if let Some(input) = input.hfp {
-            self.hfp.handle_core_event(now, input, &mut self.rfcomm)?;
+        let profile_event = matches!(
+            event,
+            Event::Connected { .. } | Event::Disconnected { .. } | Event::SecurityRequired { .. }
+        ) || event.l2cap().is_some()
+            || event.sdp().is_some();
+        if profile_event {
+            self.hfp.handle_core_event(now, event, &mut self.rfcomm)?;
+            self.hsp.handle_core_event(now, event, &mut self.rfcomm)?;
+            self.hfp.flush_at(&mut self.rfcomm);
+            self.hsp.flush_at(&mut self.rfcomm);
         }
-        if let Some(input) = input.hsp {
-            self.hsp.handle_core_event(now, input, &mut self.rfcomm)?;
-        }
-        self.hfp.flush_at(&mut self.rfcomm);
-        self.hsp.flush_at(&mut self.rfcomm);
         Ok(())
     }
 
@@ -776,15 +732,15 @@ impl<'a, const SCO_PACKET: usize, const EVENT_COUNT: usize>
     }
 }
 
-fn is_sco_input(input: &HfpInput<'_>) -> bool {
+fn is_sco_event(event: &Event<'_>) -> bool {
     matches!(
-        input,
-        HfpInput::ScoConnectionRequest { .. }
-            | HfpInput::ScoConnected { .. }
-            | HfpInput::ScoConnectionFailed { .. }
-            | HfpInput::ScoDisconnected { .. }
-            | HfpInput::ScoData { .. }
-            | HfpInput::ScoTxReady { .. }
+        event,
+        Event::ScoConnectionRequest { .. }
+            | Event::ScoConnected { .. }
+            | Event::ScoConnectionFailed { .. }
+            | Event::ScoDisconnected { .. }
+            | Event::ScoData { .. }
+            | Event::ScoTxReady { .. }
     )
 }
 
@@ -917,16 +873,25 @@ mod tests {
     }
 
     #[test]
-    fn audio_gateway_input_maps_core_events() {
-        let event = Event::Connected {
-            handle: ConnHandle::new(1).unwrap(),
-            addr: BdAddr::NULL,
-            role: Role::Central,
-        };
-        let input = AudioGatewayInput::from_event(&event).expect("connected maps");
-        assert!(input.rfcomm.is_some());
-        assert!(input.hfp.is_some());
-        assert!(input.hsp.is_some());
+    fn connected_reaches_the_session_and_both_engines() {
+        let now = Instant::from_micros(0);
+        let handle = ConnHandle::new(1).unwrap();
+        let mut gateway = gateway();
+
+        gateway
+            .handle_core_event(
+                now,
+                &Event::Connected {
+                    handle,
+                    addr: BdAddr::NULL,
+                    role: Role::Central,
+                },
+            )
+            .unwrap();
+
+        assert_eq!(gateway.rfcomm.handle(), Some(handle));
+        assert_eq!(gateway.hfp.handle(), Some(handle));
+        assert_eq!(gateway.hsp.handle(), Some(handle));
     }
 
     #[test]
@@ -939,21 +904,12 @@ mod tests {
         gateway.active = Some(AudioProfile::Hfp);
 
         gateway
-            .handle_input(
+            .handle_core_event(
                 now,
-                AudioGatewayInput {
-                    rfcomm: Some(RfcommInput::Disconnected {
-                        handle,
-                        reason: Status::SUCCESS,
-                    }),
-                    hfp: Some(HfpInput::Disconnected {
-                        handle,
-                        reason: Status::SUCCESS,
-                    }),
-                    hsp: Some(HspInput::Disconnected {
-                        handle,
-                        reason: Status::SUCCESS,
-                    }),
+                &Event::Disconnected {
+                    handle,
+                    addr: BdAddr::NULL,
+                    reason: Status::SUCCESS,
                 },
             )
             .unwrap();
@@ -970,40 +926,25 @@ mod tests {
         let mut gateway = gateway();
 
         gateway
-            .handle_input(
+            .handle_core_event(
                 now,
-                AudioGatewayInput {
-                    rfcomm: Some(RfcommInput::Connected { handle }),
-                    hfp: Some(HfpInput::Connected {
-                        handle,
-                        addr: BdAddr::NULL,
-                    }),
-                    hsp: Some(HspInput::Connected {
-                        handle,
-                        addr: BdAddr::NULL,
-                    }),
+                &Event::Connected {
+                    handle,
+                    addr: BdAddr::NULL,
+                    role: Role::Central,
                 },
             )
             .unwrap();
         gateway.active = Some(AudioProfile::Hfp);
 
         gateway
-            .handle_input(
+            .handle_core_event(
                 now,
-                AudioGatewayInput {
-                    rfcomm: None,
-                    hfp: Some(HfpInput::ScoConnected {
-                        handle: sco_handle,
-                        acl_handle: handle,
-                        addr: BdAddr::NULL,
-                        link_type: bt_classic_core::ScoLinkType::Sco,
-                    }),
-                    hsp: Some(HspInput::ScoConnected {
-                        handle: sco_handle,
-                        acl_handle: handle,
-                        addr: BdAddr::NULL,
-                        link_type: bt_classic_core::ScoLinkType::Sco,
-                    }),
+                &Event::ScoConnected {
+                    handle: sco_handle,
+                    acl_handle: handle,
+                    addr: BdAddr::NULL,
+                    link_type: bt_classic_core::ScoLinkType::Sco,
                 },
             )
             .unwrap();

@@ -210,7 +210,7 @@ impl RfcommSession<...> {
     pub fn disconnect(&mut self, now: Instant) -> Result<(), RfcommError>;
     pub fn poll_action(&mut self) -> Option<L2capAction<'_>>;
     pub fn poll_event(&mut self) -> Option<RfcommEvent<'_>>;
-    pub fn handle_core_event(&mut self, now: Instant, input: RfcommInput<'_>) -> Result<(), RfcommError>;
+    pub fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), RfcommError>;
     pub fn handle_timeout(&mut self, now: Instant);
     pub fn next_deadline(&self) -> Option<Instant>;
 }
@@ -328,9 +328,9 @@ pub enum HfpEvent {
   16-bit accessors for wideband mSBC, and reports underrun/overrun and state
   changes.
 
-The combined `bt_classic_hfp::AudioGateway` adds `AudioGatewayInput`,
-`AudioGatewayEvent`, and `AudioGatewayAction` over one shared
-`RfcommSession`; see [HFP](profiles/HFP.md).
+The combined `bt_classic_hfp::AudioGateway` adds `AudioGatewayEvent` and
+`AudioGatewayAction` over one shared `RfcommSession`, and accepts core events
+through `handle_core_event`; see [HFP](profiles/HFP.md).
 
 ## AVCTP and AVRCP
 
@@ -414,7 +414,7 @@ pub enum ObexEvent<'a> {
 
 `bt-classic-hid` provides sans-IO HIDP host and device facades. It depends only
 on the core's L2CAP and SDP APIs. The facades return the core's shared
-`L2capAction` (`HidAction` is an alias) and expose `HidInput::from_event`,
+`L2capAction` (`HidAction` is an alias) and expose `handle_core_event`,
 `register_psms`, and the usual `poll_action`/`poll_event`/`handle_timeout`/
 `next_deadline` surface. The host tracks a configurable number of links; each
 link copies a bounded report descriptor and uses the descriptor walker only to

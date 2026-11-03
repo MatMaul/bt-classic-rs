@@ -9,13 +9,13 @@
 mod support;
 
 use bt_classic_core::{
-    ConnHandle, Instant, L2capAction, SdpConfig, SecurityRequirements, SecurityState,
+    ConnHandle, Event, Instant, L2capAction, Role, SdpConfig, SecurityRequirements, SecurityState,
     ServiceRecord, StackConfig, Status,
 };
 use bt_classic_hid::{
     CONTROL_PSM, HandshakeStatus, HidChannels, HidDevice, HidDeviceConfig, HidEvent, HidHost,
-    HidHostConfig, HidInput, HidReportRequest, HidState, INTERRUPT_PSM, KEYBOARD_RECORD,
-    MOUSE_RECORD, Protocol, ReportType,
+    HidHostConfig, HidReportRequest, HidState, INTERRUPT_PSM, KEYBOARD_RECORD, MOUSE_RECORD,
+    Protocol, ReportType,
 };
 use support::action_queue::ActionQueue;
 use support::stack::{PEER_A, PEER_B, Pair};
@@ -149,18 +149,20 @@ impl Harness {
         self.host
             .handle_core_event(
                 self.now,
-                HidInput::Connected {
+                &Event::Connected {
                     handle: self.pair.handle,
                     addr: PEER_A,
+                    role: Role::Central,
                 },
             )
             .unwrap();
         self.device
             .handle_core_event(
                 self.now,
-                HidInput::Connected {
+                &Event::Connected {
                     handle: self.pair.handle,
                     addr: PEER_B,
+                    role: Role::Peripheral,
                 },
             )
             .unwrap();
@@ -216,11 +218,9 @@ impl Harness {
         let mut progress = false;
         while let Some(event) = self.pair.a.poll_event() {
             progress = true;
-            if let Some(input) = HidInput::from_event(&event) {
-                self.host
-                    .handle_core_event(self.now, input)
-                    .unwrap_or_else(|error| panic!("host profile rejected event: {error:?}"));
-            }
+            self.host
+                .handle_core_event(self.now, &event)
+                .unwrap_or_else(|error| panic!("host profile rejected event: {error:?}"));
         }
         while let Some(event) = self.host.poll_event() {
             progress = true;
@@ -256,11 +256,9 @@ impl Harness {
         let mut progress = false;
         while let Some(event) = self.pair.b.poll_event() {
             progress = true;
-            if let Some(input) = HidInput::from_event(&event) {
-                self.device
-                    .handle_core_event(self.now, input)
-                    .unwrap_or_else(|error| panic!("device profile rejected event: {error:?}"));
-            }
+            self.device
+                .handle_core_event(self.now, &event)
+                .unwrap_or_else(|error| panic!("device profile rejected event: {error:?}"));
         }
 
         let mut records = Vec::new();
@@ -630,9 +628,10 @@ fn security_requirements_block_discovery() {
 
     host.handle_core_event(
         now,
-        HidInput::Connected {
+        &Event::Connected {
             handle: pair.handle,
             addr: PEER_A,
+            role: Role::Central,
         },
     )
     .unwrap();
@@ -648,9 +647,11 @@ fn security_requirements_block_discovery() {
 
     host.handle_core_event(
         now,
-        HidInput::SecurityState {
+        &Event::EncryptionChanged {
             handle: pair.handle,
-            state: SecurityState::NONE,
+            enabled: false,
+            key_size: 0,
+            security: SecurityState::NONE,
         },
     )
     .unwrap();
@@ -658,9 +659,11 @@ fn security_requirements_block_discovery() {
 
     host.handle_core_event(
         now,
-        HidInput::SecurityState {
+        &Event::EncryptionChanged {
             handle: pair.handle,
-            state: SecurityState {
+            enabled: true,
+            key_size: 16,
+            security: SecurityState {
                 authenticated: true,
                 encrypted: true,
                 ..SecurityState::NONE
