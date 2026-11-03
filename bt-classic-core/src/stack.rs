@@ -1961,6 +1961,15 @@ impl<
         self.config.eir.as_ref()
     }
 
+    /// Returns the security configuration.
+    ///
+    /// This is the single source of truth for the local IO capability, used
+    /// both by the automatic reply path and by
+    /// [`crate::SecurityManager`] when it answers on the application's behalf.
+    pub const fn security_config(&self) -> &SecurityConfig {
+        &self.config.security
+    }
+
     /// Updates the local Extended Inquiry Response and queues
     /// `Write Extended Inquiry Response`.
     ///

@@ -139,9 +139,14 @@ Security requirements:
 
 `bt_classic_core::SecurityManager` is the bounded application-facing state
 machine that answers pairing prompts and drives authentication/encryption.
-BTstack may send its own `Set Connection Encryption` as soon as authentication
-completes, which can overlap an explicit `encrypt` call; `SecurityManager`
-retries `WouldBlock`. See [Interoperability](INTEROP.md).
+It answers `Event::IoCapabilityRequest` with
+`SecurityConfig::io_capability`, so the automatic and manager-driven reply
+paths cannot disagree. Prefer `SecurityManager::accept_pairing`,
+`reject_pairing`, and `disconnect` over a separate action queue: they are
+applied from `SecurityManager::service`. BTstack may send its own
+`Set Connection Encryption` as soon as authentication completes, which can
+overlap an explicit `encrypt` call; `SecurityManager` retries `WouldBlock`. See
+[Interoperability](INTEROP.md).
 
 Pairing authorization:
 
@@ -152,6 +157,9 @@ Pairing authorization:
 - `Stack::accept_pairing(addr)` authorizes the link and releases the held
   prompt, so the normal sequence (IO capability, confirmation, and so on)
   continues. `Stack::reject_pairing(addr, reason)` aborts the bond.
+  `SecurityManager::accept_pairing`/`reject_pairing` queue the same replies for
+  its service pass, so an application using the manager can answer every prompt
+  through one mechanism.
 - Authorization is independent of `auto_reply_io_capability`: authorization
   decides *whether* to pair, while the auto-reply flag decides who answers the
   IO capability stage after the application accepts.

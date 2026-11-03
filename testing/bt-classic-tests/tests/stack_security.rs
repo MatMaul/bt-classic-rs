@@ -316,6 +316,72 @@ fn io_capability_can_be_answered_automatically() {
 }
 
 #[test]
+fn security_manager_uses_the_stack_io_capability() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let config = StackConfig {
+        security: bt_classic_core::SecurityConfig::new()
+            .with_io_capability(IoCapabilities::KeyboardDisplay),
+        ..StackConfig::default()
+    };
+    let mut stack = initialized_with(&controller, config, now);
+    let handle = ConnHandle::new(12).unwrap();
+    establish_link(&mut stack, &controller, now, handle, PEER);
+
+    let mut security = SecurityManager::new(PinCode::new(b"1234").unwrap());
+
+    controller.io_capability_request(&mut stack, now, PEER);
+    let event = stack.poll_event().expect("io capability event");
+    security.handle_event(&event);
+    security.service(now, &mut stack);
+
+    let command = poll_one(&mut stack);
+    assert_eq!(command.opcode(), op::IO_CAPABILITY_REQUEST_REPLY);
+    let packet = encode(&command);
+    assert_eq!(
+        packet[9],
+        IoCapabilities::KeyboardDisplay.to_hci(),
+        "the manager replies with the stack's configured capability"
+    );
+}
+
+#[test]
+fn security_manager_authorizes_pairing() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let config = StackConfig {
+        security: bt_classic_core::SecurityConfig::new()
+            .with_pairing_authorization(bt_classic_core::PairingAuthorization::AppDecision),
+        ..StackConfig::default()
+    };
+    let mut stack = initialized_with(&controller, config, now);
+    let handle = ConnHandle::new(13).unwrap();
+    establish_link(&mut stack, &controller, now, handle, PEER);
+
+    let mut security = SecurityManager::new(PinCode::new(b"1234").unwrap());
+
+    controller.io_capability_request(&mut stack, now, PEER);
+    let event = stack.poll_event().expect("pairing request");
+    assert_eq!(event, Event::PairingRequest { addr: PEER });
+    security.handle_event(&event);
+
+    security.accept_pairing(PEER);
+    security.service(now, &mut stack);
+    assert_eq!(
+        stack.poll_event(),
+        Some(Event::IoCapabilityRequest { addr: PEER }),
+        "accepting through the manager releases the held prompt"
+    );
+
+    security.handle_event(&Event::IoCapabilityRequest { addr: PEER });
+    security.service(now, &mut stack);
+    assert_eq!(
+        poll_one(&mut stack).opcode(),
+        op::IO_CAPABILITY_REQUEST_REPLY
+    );
+}
+
+#[test]
 fn pairing_request_can_be_authorized_before_the_reply() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();

@@ -15,7 +15,7 @@
 
 use crate::collections::Deque;
 
-use crate::addr::{BdAddr, ConnHandle, IoCapabilities, LinkKey, LinkKeyType, PinCode};
+use crate::addr::{BdAddr, ConnHandle, LinkKey, LinkKeyType, PinCode};
 use crate::error::Error;
 use crate::event::Event;
 use crate::gap::SecurityRequirements;
@@ -48,11 +48,13 @@ pub enum SecurityStage {
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum SecurityAction {
     /// Answer `IO Capability Request`.
+    ///
+    /// The reply uses the stack's configured
+    /// [`crate::gap::SecurityConfig::io_capability`], so this action carries no
+    /// value of its own.
     ReplyIoCapability {
         /// Remote address.
         addr: BdAddr,
-        /// Local IO capability.
-        capability: IoCapabilities,
     },
     /// Answer `User Confirmation Request`.
     ReplyUserConfirmation {
@@ -81,6 +83,14 @@ pub enum SecurityAction {
         addr: BdAddr,
         /// Passkey value.
         passkey: u32,
+    },
+    /// Authorize a pairing request reported as `Event::PairingRequest`.
+    ///
+    /// This mirrors [`crate::Stack::accept_pairing`] and releases the prompt
+    /// the stack is holding.
+    AcceptPairing {
+        /// Remote address.
+        addr: BdAddr,
     },
     /// Reject the outstanding security request.
     Reject {
@@ -177,11 +187,14 @@ pub enum SecurityNotice {
 }
 
 /// The local policy applied to incoming security requests.
+///
+/// The IO capability is deliberately not part of this policy: the manager
+/// answers `IO Capability Request` with the stack's
+/// [`crate::gap::SecurityConfig::io_capability`], so the manual and automatic
+/// reply paths cannot disagree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct SecurityPolicy {
-    /// IO capability reported to the peer.
-    pub io_capability: IoCapabilities,
     /// Accept numeric comparison confirmations (Just Works).
     pub accept_user_confirmation: bool,
     /// Passkey to enter for a `User Passkey Request`.
@@ -194,10 +207,10 @@ pub struct SecurityPolicy {
 }
 
 impl SecurityPolicy {
-    /// Creates a `NoInputNoOutput` policy with the given legacy PIN.
+    /// Creates a policy that accepts numeric comparison (Just Works) and uses
+    /// the given legacy PIN.
     pub fn new(pin: PinCode) -> Self {
         Self {
-            io_capability: IoCapabilities::NoInputNoOutput,
             accept_user_confirmation: true,
             passkey: None,
             pin,
@@ -363,10 +376,7 @@ impl SecurityManager {
                 })
             }
             Event::IoCapabilityRequest { addr } => {
-                self.queue(SecurityAction::ReplyIoCapability {
-                    addr: *addr,
-                    capability: self.policy.io_capability,
-                });
+                self.queue(SecurityAction::ReplyIoCapability { addr: *addr });
                 Some(SecurityNotice::IoCapabilityRequest { addr: *addr })
             }
             Event::UserConfirmationRequest {
@@ -492,6 +502,33 @@ impl SecurityManager {
         let _ = self.actions.push_front(action);
     }
 
+    /// Authorizes the pairing request reported as `Event::PairingRequest`.
+    ///
+    /// Call this from the event handler; the reply is applied by the next
+    /// [`Self::service`] pass, so the manager stays the single place that
+    /// answers controller prompts. This is the queued equivalent of
+    /// [`crate::Stack::accept_pairing`].
+    pub fn accept_pairing(&mut self, addr: BdAddr) {
+        self.queue(SecurityAction::AcceptPairing { addr });
+    }
+
+    /// Rejects an outstanding pairing or security prompt for `addr`.
+    ///
+    /// Call this from the event handler; the negative reply is applied by the
+    /// next [`Self::service`] pass. This is the queued equivalent of
+    /// [`crate::Stack::reject_pairing`].
+    pub fn reject_pairing(&mut self, addr: BdAddr, reason: Status) {
+        self.queue(SecurityAction::Reject { addr, reason });
+    }
+
+    /// Drops the link, for example after refusing to pair with an unknown peer.
+    ///
+    /// Call this from the event handler; the disconnect is applied by the next
+    /// [`Self::service`] pass.
+    pub fn disconnect(&mut self, handle: ConnHandle, reason: Status) {
+        self.queue(SecurityAction::Disconnect { handle, reason });
+    }
+
     /// Applies queued replies and then drives authentication/encryption.
     ///
     /// Retryable failures (`WouldBlock`, `NoResources`) keep the action queued
@@ -547,7 +584,10 @@ impl SecurityManager {
         let mut issued = false;
         while let Some(action) = self.actions.pop_front() {
             let result = match action {
-                SecurityAction::ReplyIoCapability { addr, capability } => {
+                SecurityAction::ReplyIoCapability { addr } => {
+                    // The stack owns the IO capability, so the automatic and
+                    // manager-driven replies always agree.
+                    let capability = stack.security_config().io_capability;
                     stack.reply_io_capability(addr, capability)
                 }
                 SecurityAction::ReplyUserConfirmation { addr, accept } => {
@@ -558,6 +598,7 @@ impl SecurityManager {
                 SecurityAction::ReplyPasskey { addr, passkey } => {
                     stack.reply_passkey(addr, passkey)
                 }
+                SecurityAction::AcceptPairing { addr } => stack.accept_pairing(addr),
                 SecurityAction::Reject { addr, reason } => stack.reject_pairing(addr, reason),
                 SecurityAction::Disconnect { handle, reason } => stack.disconnect(handle, reason),
             };
@@ -673,10 +714,7 @@ mod tests {
         );
         assert_eq!(
             security.pop_action(),
-            Some(SecurityAction::ReplyIoCapability {
-                addr: PEER,
-                capability: IoCapabilities::NoInputNoOutput,
-            })
+            Some(SecurityAction::ReplyIoCapability { addr: PEER })
         );
 
         security.handle_event(&Event::UserConfirmationRequest {
@@ -706,6 +744,35 @@ mod tests {
             Some(SecurityAction::Reject {
                 addr: PEER,
                 reason: Status::PIN_OR_KEY_MISSING,
+            })
+        );
+    }
+
+    #[test]
+    fn pairing_authorization_is_queued_through_the_manager() {
+        let mut security = manager();
+
+        security.accept_pairing(PEER);
+        assert_eq!(
+            security.pop_action(),
+            Some(SecurityAction::AcceptPairing { addr: PEER })
+        );
+
+        security.reject_pairing(PEER, Status::AUTHENTICATION_FAILURE);
+        assert_eq!(
+            security.pop_action(),
+            Some(SecurityAction::Reject {
+                addr: PEER,
+                reason: Status::AUTHENTICATION_FAILURE,
+            })
+        );
+
+        security.disconnect(handle(), Status::AUTHENTICATION_FAILURE);
+        assert_eq!(
+            security.pop_action(),
+            Some(SecurityAction::Disconnect {
+                handle: handle(),
+                reason: Status::AUTHENTICATION_FAILURE,
             })
         );
     }
