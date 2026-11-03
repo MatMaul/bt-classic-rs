@@ -302,6 +302,20 @@ impl<'a> A2dpInput<'a> {
                 handle: *handle,
                 requirements: *requirements,
             },
+            Event::EncryptionChanged {
+                handle, security, ..
+            } => Self::SecurityState {
+                handle: *handle,
+                state: *security,
+            },
+            Event::AuthenticationComplete {
+                handle: Some(handle),
+                security,
+                ..
+            } => Self::SecurityState {
+                handle: *handle,
+                state: *security,
+            },
             Event::Disconnected { handle, reason, .. } => Self::Disconnected {
                 handle: *handle,
                 reason: *reason,
@@ -547,6 +561,46 @@ mod tests {
     use super::*;
 
     const HANDLE: ConnHandle = ConnHandle::new(0x0001).unwrap();
+
+    #[test]
+    fn security_events_map_to_a_security_state_input() {
+        // The core reports link security through authentication and encryption
+        // events; both must reach the facade as the state it checks against the
+        // AVDTP session requirements.
+        let security = SecurityState {
+            authenticated: true,
+            ..SecurityState::NONE
+        };
+        let authenticated = Event::AuthenticationComplete {
+            handle: Some(HANDLE),
+            addr: bt_classic_core::BdAddr::NULL,
+            status: Status::SUCCESS,
+            security,
+        };
+        assert!(matches!(
+            A2dpInput::from_event(&authenticated),
+            Some(A2dpInput::SecurityState { handle, state })
+                if handle == HANDLE && state == security
+        ));
+
+        let encrypted = SecurityState {
+            authenticated: true,
+            encrypted: true,
+            key_size: 16,
+            ..SecurityState::NONE
+        };
+        let changed = Event::EncryptionChanged {
+            handle: HANDLE,
+            enabled: true,
+            key_size: 16,
+            security: encrypted,
+        };
+        assert!(matches!(
+            A2dpInput::from_event(&changed),
+            Some(A2dpInput::SecurityState { handle, state })
+                if handle == HANDLE && state == encrypted
+        ));
+    }
 
     #[test]
     fn failed_discovery_releases_the_sdp_channel() {

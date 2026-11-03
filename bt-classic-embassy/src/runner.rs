@@ -9,7 +9,7 @@
 use bt_classic_core::{debug, info, warn};
 
 use bt_classic_core::{
-    AclTx, BdAddr, Command, ConnHandle, DefaultStack, Error as CoreError, Event, Instant, PbFlag,
+    AclTx, BdAddr, Command, ConnHandle, Error as CoreError, Event, Instant, PbFlag,
     PendingActions, ScoTx, Stack, Status,
 };
 use bt_hci::ControllerToHostPacket;
@@ -167,6 +167,11 @@ pub trait Application {
     fn handle_event(&mut self, now: Instant, event: Event<'_>);
 
     /// Returns the next profile or media deadline.
+    ///
+    /// The runner calls [`Self::handle_timeout`] once the deadline is reached.
+    /// Return `None` after handling it rather than an already-expired instant:
+    /// the runner ignores an application deadline that has already fired, so a
+    /// stale one does not force it to poll at a bounded rate.
     fn next_deadline(&self) -> Option<Instant> {
         None
     }
@@ -278,12 +283,16 @@ impl Actions {
     }
 
     /// Applies the facade's queued actions, then retries deferred operations.
-    pub fn drive<F: ActionSource + ?Sized>(
+    pub fn drive<F, S>(
         &mut self,
         facade: &mut F,
         now: Instant,
-        stack: &mut DefaultStack,
-    ) -> Result<(), CoreError> {
+        stack: &mut S,
+    ) -> Result<(), CoreError>
+    where
+        F: ActionSource + ?Sized,
+        S: bt_classic_core::StackOps,
+    {
         bt_classic_core::drive(facade, stack, now, &mut self.pending)
     }
 
@@ -502,6 +511,11 @@ where
             *initialized = true;
         }
 
+        // The last application deadline the runner serviced, in microseconds.
+        // A due deadline that has not changed since is ignored so a facade that
+        // never clears it cannot busy-poll or starve controller input.
+        let mut serviced_app_deadline: Option<u64> = None;
+
         loop {
             now = core_now();
             while let Some(event) = stack.poll_event() {
@@ -554,7 +568,16 @@ where
             }
 
             now = core_now();
-            let deadline = bt_classic_core::earliest([stack.next_deadline(), app.next_deadline()]);
+            let app_deadline = app.next_deadline();
+            let app_already_serviced = app_deadline.is_some_and(|deadline| {
+                Instant::reached(now, deadline) && serviced_app_deadline == Some(deadline.as_micros())
+            });
+            let pending_app = if app_already_serviced {
+                None
+            } else {
+                app_deadline
+            };
+            let deadline = bt_classic_core::earliest([stack.next_deadline(), pending_app]);
 
             // How long to wait for controller input. `None` waits indefinitely.
             let wait = match deadline {
@@ -566,13 +589,26 @@ where
                     );
                     stack.handle_timeout(now);
                     app.handle_timeout(now);
-                    match bt_classic_core::earliest([stack.next_deadline(), app.next_deadline()]) {
+                    // Remember which application deadline this pass serviced so
+                    // an unchanged due one is not handled again.
+                    serviced_app_deadline = app_deadline.map(Instant::as_micros);
+                    // A due application deadline that already fired is treated
+                    // as absent in the follow-up check: `handle_timeout` has had
+                    // its chance to advance it, and waiting on it again would
+                    // only starve the transport.
+                    let next_stack = stack.next_deadline();
+                    let next_app = app
+                        .next_deadline()
+                        .filter(|deadline| !Instant::reached(core_now(), *deadline));
+                    match bt_classic_core::earliest([next_stack, next_app]) {
                         // The timer moved forward: run another pass immediately.
                         Some(next) if !Instant::reached(core_now(), next) => continue,
-                        // The deadline is still due. Waiting on it again would
+                        // Nothing is pending: wait for controller input.
+                        None => None,
+                        // A stack deadline is still due. Waiting on it again would
                         // starve the transport, so poll for input at a bounded
                         // rate instead of spinning.
-                        _ => {
+                        Some(_) => {
                             warn!(
                                 "runner",
                                 "deadline not cleared",

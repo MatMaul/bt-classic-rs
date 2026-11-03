@@ -149,26 +149,28 @@ fn legacy_pin_and_authentication_update_security_state() {
     assert!(stack.reply_pin(PEER, b"0000").is_ok());
 
     controller.authentication_complete(&mut stack, now, Status::SUCCESS, handle);
-    assert_eq!(
+    assert!(matches!(
         stack.poll_event(),
         Some(Event::AuthenticationComplete {
-            handle: Some(handle),
+            handle: Some(event_handle),
             addr: PEER,
             status: Status::SUCCESS,
-        })
-    );
+            ..
+        }) if event_handle == handle
+    ));
     assert!(stack.security(handle).unwrap().authenticated);
 
     // A failed re-authentication clears the authenticated state.
     controller.authentication_complete(&mut stack, now, Status::AUTHENTICATION_FAILURE, handle);
-    assert_eq!(
+    assert!(matches!(
         stack.poll_event(),
         Some(Event::AuthenticationComplete {
-            handle: Some(handle),
+            handle: Some(event_handle),
             addr: PEER,
             status: Status::AUTHENTICATION_FAILURE,
-        })
-    );
+            ..
+        }) if event_handle == handle
+    ));
     assert!(!stack.security(handle).unwrap().authenticated);
 }
 
@@ -219,14 +221,15 @@ fn ssp_numeric_comparison_flow_completes() {
     controller.command_complete(&mut stack, now, command.opcode(), &[Status::SUCCESS.raw()]);
 
     controller.simple_pairing_complete(&mut stack, now, Status::SUCCESS, PEER);
-    assert_eq!(
+    assert!(matches!(
         stack.poll_event(),
         Some(Event::AuthenticationComplete {
-            handle: Some(handle),
+            handle: Some(event_handle),
             addr: PEER,
             status: Status::SUCCESS,
-        })
-    );
+            ..
+        }) if event_handle == handle
+    ));
     let security = stack.security(handle).unwrap();
     assert!(security.authenticated);
     assert!(security.mitm_protected);
@@ -465,14 +468,15 @@ fn authenticate_and_encrypt_commands_update_state() {
         Status::SUCCESS,
     );
     controller.authentication_complete(&mut stack, now, Status::SUCCESS, handle);
-    assert_eq!(
+    assert!(matches!(
         stack.poll_event(),
         Some(Event::AuthenticationComplete {
-            handle: Some(handle),
+            handle: Some(event_handle),
             addr: PEER,
             status: Status::SUCCESS,
-        })
-    );
+            ..
+        }) if event_handle == handle
+    ));
     assert!(stack.security(handle).unwrap().authenticated);
 
     stack.encrypt(now, handle, true).unwrap();
@@ -486,27 +490,29 @@ fn authenticate_and_encrypt_commands_update_state() {
     );
 
     controller.encryption_change_v2(&mut stack, now, Status::SUCCESS, handle, true, 16);
-    assert_eq!(
+    assert!(matches!(
         stack.poll_event(),
         Some(Event::EncryptionChanged {
-            handle,
+            handle: event_handle,
             enabled: true,
             key_size: 16,
-        })
-    );
+            ..
+        }) if event_handle == handle
+    ));
     let security = stack.security(handle).unwrap();
     assert!(security.encrypted);
     assert_eq!(security.key_size, 16);
 
     controller.encryption_change(&mut stack, now, Status::SUCCESS, handle, false);
-    assert_eq!(
+    assert!(matches!(
         stack.poll_event(),
         Some(Event::EncryptionChanged {
-            handle,
+            handle: event_handle,
             enabled: false,
             key_size: 0,
-        })
-    );
+            ..
+        }) if event_handle == handle
+    ));
     assert!(!stack.security(handle).unwrap().encrypted);
 
     // A disabled link can be encrypted again without re-authenticating.
@@ -519,14 +525,15 @@ fn authenticate_and_encrypt_commands_update_state() {
         Status::SUCCESS,
     );
     controller.encryption_change_v2(&mut stack, now, Status::SUCCESS, handle, true, 16);
-    assert_eq!(
+    assert!(matches!(
         stack.poll_event(),
         Some(Event::EncryptionChanged {
-            handle,
+            handle: event_handle,
             enabled: true,
             key_size: 16,
-        })
-    );
+            ..
+        }) if event_handle == handle
+    ));
     let security = stack.security(handle).unwrap();
     assert!(security.encrypted);
     assert_eq!(security.key_size, 16);
@@ -594,14 +601,15 @@ fn encryption_requirement_blocks_until_link_is_encrypted() {
 
     // Encryption alone satisfies the requirement.
     controller.encryption_change_v2(&mut stack, now, Status::SUCCESS, handle, true, 16);
-    assert_eq!(
+    assert!(matches!(
         stack.poll_event(),
         Some(Event::EncryptionChanged {
-            handle,
+            handle: event_handle,
             enabled: true,
             key_size: 16,
-        })
-    );
+            ..
+        }) if event_handle == handle
+    ));
     let cid = stack.l2cap_connect(now, handle, PSM).unwrap();
     assert!(stack.l2cap_channel(cid).is_some());
 }
@@ -631,14 +639,15 @@ fn encryption_failure_is_reported_and_can_be_retried() {
         0,
     );
 
-    assert_eq!(
+    assert!(matches!(
         stack.poll_event(),
         Some(Event::EncryptionChanged {
-            handle,
+            handle: event_handle,
             enabled: false,
             key_size: 0,
-        })
-    );
+            ..
+        }) if event_handle == handle
+    ));
     assert!(!stack.security(handle).unwrap().encrypted);
 
     // The failed procedure is complete, so the application may retry.
@@ -669,14 +678,15 @@ fn encryption_timeout_clears_the_procedure() {
 
     let expired = now.wrapping_add(Duration::from_millis(1_001));
     stack.handle_timeout(expired);
-    assert_eq!(
+    assert!(matches!(
         stack.poll_event(),
         Some(Event::EncryptionChanged {
-            handle,
+            handle: event_handle,
             enabled: false,
             key_size: 0,
-        })
-    );
+            ..
+        }) if event_handle == handle
+    ));
     assert!(!stack.security(handle).unwrap().encrypted);
 
     // The procedure no longer blocks a retry.
@@ -700,14 +710,15 @@ fn authentication_failure_is_reported_from_the_command() {
         op::AUTHENTICATION_REQUESTED,
         Status::AUTHENTICATION_FAILURE,
     );
-    assert_eq!(
+    assert!(matches!(
         stack.poll_event(),
         Some(Event::AuthenticationComplete {
-            handle: Some(handle),
+            handle: Some(event_handle),
             addr: PEER,
             status: Status::AUTHENTICATION_FAILURE,
-        })
-    );
+            ..
+        }) if event_handle == handle
+    ));
     assert!(!stack.security(handle).unwrap().authenticated);
 }
 

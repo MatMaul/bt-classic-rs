@@ -422,6 +422,7 @@ impl SecurityManager {
                 handle,
                 addr,
                 status,
+                ..
             } => {
                 if let Some(handle) = *handle {
                     self.handle = Some(handle);
@@ -450,6 +451,7 @@ impl SecurityManager {
                 handle,
                 enabled,
                 key_size,
+                ..
             } => {
                 if *enabled {
                     if self.authenticated {
@@ -692,6 +694,7 @@ fn retryable(error: Error) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::SecurityState;
     use std::format;
 
     const PEER: BdAddr = BdAddr::new([0x99, 0x88, 0x77, 0x66, 0x55, 0x44]);
@@ -880,6 +883,7 @@ mod tests {
             handle: Some(handle),
             addr: PEER,
             status: Status::SUCCESS,
+            security: SecurityState::NONE,
         });
         assert_eq!(
             notice,
@@ -895,6 +899,7 @@ mod tests {
             handle,
             enabled: true,
             key_size: 16,
+            security: SecurityState::NONE,
         });
         assert!(security.is_ready());
 
@@ -903,6 +908,7 @@ mod tests {
             handle: Some(handle),
             addr: PEER,
             status: Status::AUTHENTICATION_FAILURE,
+            security: SecurityState::NONE,
         });
         assert!(security.failed());
         assert_eq!(
@@ -923,11 +929,13 @@ mod tests {
             handle: Some(handle),
             addr: PEER,
             status: Status::SUCCESS,
+            security: SecurityState::NONE,
         });
         security.handle_event(&Event::EncryptionChanged {
             handle,
             enabled: false,
             key_size: 0,
+            security: SecurityState::NONE,
         });
         assert!(security.is_ready());
     }

@@ -1,6 +1,6 @@
 //! AVRCP Target (TG) facade.
 
-use bt_classic_core::{ConnHandle, DefaultStack, Error as CoreError, Instant, L2capAction};
+use bt_classic_core::{ConnHandle, Error as CoreError, Instant, L2capAction};
 use bt_classic_obex::ResponseCode;
 
 use crate::error::Error;
@@ -35,7 +35,10 @@ impl AvrcpTarget {
 
     /// Registers the control, browsing (when enabled), and cover-art PSMs with
     /// the target's channel policies.
-    pub fn register_psms(&self, stack: &mut DefaultStack) -> Result<(), CoreError> {
+    pub fn register_psms(
+        &self,
+        stack: &mut impl bt_classic_core::StackOps,
+    ) -> Result<(), CoreError> {
         let config = self.config();
         stack.register_psm(crate::CONTROL_PSM, config.control_psm_policy())?;
         if config.browsing {
@@ -70,6 +73,11 @@ impl AvrcpTarget {
     /// Returns whether the control channel is open.
     pub fn is_connected(&self) -> bool {
         self.engine.is_connected()
+    }
+
+    /// Returns whether the target is accepting inbound AVCTP channels.
+    pub fn is_listening(&self) -> bool {
+        self.engine.is_listening()
     }
 
     /// Returns whether the browsing channel is open.
@@ -207,5 +215,25 @@ pub type DefaultAvrcpTarget = AvrcpTarget;
 impl bt_classic_core::ActionSource for AvrcpTarget {
     fn poll_action(&mut self) -> Option<L2capAction<'_>> {
         AvrcpTarget::poll_action(self)
+    }
+}
+
+impl bt_classic_core::Profile for AvrcpTarget {
+    type Error = Error;
+
+    fn register(&self, stack: &mut impl bt_classic_core::StackOps) -> Result<(), CoreError> {
+        self.register_psms(stack)
+    }
+
+    fn listen(&mut self, now: Instant) -> Result<(), Error> {
+        AvrcpTarget::listen(self, now)
+    }
+
+    fn is_listening(&self) -> bool {
+        self.engine.is_listening()
+    }
+
+    fn next_deadline(&self) -> Option<Instant> {
+        AvrcpTarget::next_deadline(self)
     }
 }

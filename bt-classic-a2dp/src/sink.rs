@@ -6,7 +6,7 @@ use bt_classic_core::{debug, info, warn};
 use bt_classic_core::collections::Deque;
 use bt_classic_core::pcm::PcmRing;
 use bt_classic_core::{
-    BdAddr, ChannelId, ConnHandle, DefaultStack, Duration, Error as CoreError, Instant, L2capAction,
+    BdAddr, ChannelId, ConnHandle, Duration, Error as CoreError, Instant, L2capAction,
 };
 use bt_classic_sbc::{Decoder, Preferences};
 
@@ -233,7 +233,7 @@ impl<'a> A2dpSink<'a> {
     }
 
     /// Registers the AVDTP PSM with the sink's session policy.
-    pub fn register_psm(&self, stack: &mut DefaultStack) -> Result<(), CoreError> {
+    pub fn register_psm(&self, stack: &mut impl bt_classic_core::StackOps) -> Result<(), CoreError> {
         stack.register_psm(crate::AVDTP_PSM, self.config.avdtp.psm_policy())
     }
 
@@ -422,6 +422,16 @@ impl<'a> A2dpSink<'a> {
             dropped += 1;
         }
         dropped
+    }
+
+    /// Discards up to `frames` whole PCM frames without reporting an underrun.
+    ///
+    /// A frame spans every codec channel, so this is the frame-level
+    /// counterpart to [`Self::discard_pcm`] and keeps the interleaving intact.
+    /// Returns the number of frames dropped.
+    pub fn discard_frames(&mut self, frames: usize) -> usize {
+        let channels = self.codec.map_or(2, |codec| codec.channels()).max(1);
+        self.discard_pcm(frames.saturating_mul(channels)) / channels
     }
 
     /// Returns the next profile deadline.
@@ -753,20 +763,12 @@ impl<'a> A2dpSink<'a> {
             avdtp::Event::Closed { .. } | avdtp::Event::Aborted { .. } => {
                 info!("a2dp", "sink stream stopped");
                 self.stop_stream();
-                self.state = if self.listening {
-                    SinkState::Listening
-                } else {
-                    SinkState::Idle
-                };
+                self.state = self.resting_state();
             }
             avdtp::Event::SignalingClosed { .. } => {
                 info!("a2dp", "signaling closed");
                 self.stop_stream();
-                self.state = if self.listening {
-                    SinkState::Listening
-                } else {
-                    SinkState::Idle
-                };
+                self.state = self.resting_state();
             }
             avdtp::Event::SecurityRequired {
                 handle,
@@ -1112,16 +1114,44 @@ impl<'a> A2dpSink<'a> {
         self.connect_requested = false;
         self.initiated = false;
         self.awaiting_security = false;
-        self.state = if self.listening {
-            SinkState::WaitingForLink
+        self.state = self.resting_state();
+    }
+
+    /// Returns the state the sink rests in when no stream is active.
+    ///
+    /// A listening sink goes back to waiting for an inbound AVDTP channel,
+    /// with or without a current ACL link; otherwise it is idle. This is the
+    /// recoverable state reached after a stream stops or a setup fails.
+    fn resting_state(&self) -> SinkState {
+        if self.listening {
+            if self.handle.is_some() {
+                SinkState::Listening
+            } else {
+                SinkState::WaitingForLink
+            }
         } else {
             SinkState::Idle
-        };
+        }
     }
 
     fn fail(&mut self, error: Error) {
         warn!("a2dp", "sink error");
         self.emit(A2dpEvent::Error(error));
+        // A failed setup can leave the sink between states with a half-open
+        // session. Release it so the application can listen or connect again
+        // instead of being stranded outside `Idle`/`Listening`.
+        self.recover();
+    }
+
+    /// Returns the sink to a state that can accept a new setup.
+    fn recover(&mut self) {
+        self.stop_stream();
+        self.pending_start = false;
+        self.initiated = false;
+        self.connect_requested = false;
+        self.awaiting_security = false;
+        let _ = self.avdtp.disconnect();
+        self.state = self.resting_state();
     }
 
     fn emit(&mut self, event: A2dpEvent) {
@@ -1138,6 +1168,26 @@ pub type DefaultSink<'a> = A2dpSink<'a>;
 impl bt_classic_core::ActionSource for A2dpSink<'_> {
     fn poll_action(&mut self) -> Option<L2capAction<'_>> {
         A2dpSink::poll_action(self)
+    }
+}
+
+impl bt_classic_core::Profile for A2dpSink<'_> {
+    type Error = Error;
+
+    fn register(&self, stack: &mut impl bt_classic_core::StackOps) -> Result<(), CoreError> {
+        self.register_psm(stack)
+    }
+
+    fn listen(&mut self, now: Instant) -> Result<(), Error> {
+        A2dpSink::listen(self, now)
+    }
+
+    fn is_listening(&self) -> bool {
+        self.listening
+    }
+
+    fn next_deadline(&self) -> Option<Instant> {
+        A2dpSink::next_deadline(self)
     }
 }
 
@@ -1507,5 +1557,45 @@ mod tests {
         assert!(!sink.is_listening());
         sink.listen(Instant::ZERO).unwrap();
         assert!(sink.is_listening());
+    }
+
+    #[test]
+    fn discard_frames_drops_whole_frames() {
+        let frame = frame();
+        let mut sink = ready_sink::<8192>();
+        sink.receive_media(&packet(0, 0, &frame));
+        let before = sink.buffered_frames();
+        assert!(before > 0);
+
+        assert_eq!(sink.discard_frames(1), 1);
+        assert_eq!(sink.buffered_frames(), before - 1);
+    }
+
+    #[test]
+    fn a_failure_returns_an_idle_sink_to_idle() {
+        let mut sink = sink_with::<16>(SinkConfig::default());
+        let handle = ConnHandle::new(1).unwrap();
+        // Simulate a setup that failed partway through discovery.
+        sink.handle = Some(handle);
+        sink.state = SinkState::FindingEndpoint;
+        sink.fail(Error::Timeout);
+
+        assert_eq!(sink.state(), SinkState::Idle);
+        assert!(matches!(sink.poll_event(), Some(A2dpEvent::Error(_))));
+        // The sink can start a fresh setup instead of being stranded.
+        sink.connect_direct(Instant::ZERO, handle, BdAddr::NULL)
+            .unwrap();
+    }
+
+    #[test]
+    fn a_failure_keeps_a_listening_sink_ready() {
+        let mut sink = sink_with::<16>(SinkConfig::default());
+        sink.listen(Instant::ZERO).unwrap();
+        sink.state = SinkState::Negotiating;
+        sink.fail(Error::Timeout);
+
+        assert!(sink.is_listening());
+        // No ACL link, so the sink is waiting for the next one.
+        assert_eq!(sink.state(), SinkState::WaitingForLink);
     }
 }

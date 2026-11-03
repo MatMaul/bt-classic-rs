@@ -790,6 +790,20 @@ impl<'a> AvrcpInput<'a> {
                 handle: *handle,
                 requirements: *requirements,
             },
+            Event::EncryptionChanged {
+                handle, security, ..
+            } => Self::SecurityState {
+                handle: *handle,
+                state: *security,
+            },
+            Event::AuthenticationComplete {
+                handle: Some(handle),
+                security,
+                ..
+            } => Self::SecurityState {
+                handle: *handle,
+                state: *security,
+            },
             Event::Disconnected { handle, reason, .. } => Self::Disconnected {
                 handle: *handle,
                 reason: *reason,
@@ -824,6 +838,38 @@ impl<'a> AvrcpInput<'a> {
 mod tests {
     use super::*;
     use bt_classic_core::{ErtmParams, L2capMode, L2capModeMask};
+
+    #[test]
+    fn security_events_map_to_a_security_state_input() {
+        let handle = ConnHandle::new(1).unwrap();
+        let security = SecurityState {
+            authenticated: true,
+            ..SecurityState::NONE
+        };
+        let event = Event::AuthenticationComplete {
+            handle: Some(handle),
+            addr: bt_classic_core::BdAddr::NULL,
+            status: Status::SUCCESS,
+            security,
+        };
+        assert!(matches!(
+            AvrcpInput::from_event(&event),
+            Some(AvrcpInput::SecurityState { handle: h, state })
+                if h == handle && state == security
+        ));
+
+        let changed = Event::EncryptionChanged {
+            handle,
+            enabled: true,
+            key_size: 16,
+            security,
+        };
+        assert!(matches!(
+            AvrcpInput::from_event(&changed),
+            Some(AvrcpInput::SecurityState { handle: h, state })
+                if h == handle && state == security
+        ));
+    }
 
     #[test]
     fn control_psm_policy_follows_the_control_params() {

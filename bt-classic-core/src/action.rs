@@ -10,11 +10,11 @@
 //! later service pass.
 
 use crate::{
-    AttributeRange, ChannelId, ConnHandle, ConnectionResult, DefaultStack, Error, Instant,
-    L2capChannelParams, PendingActions, Uuid,
+    AttributeRange, ChannelId, ConnHandle, ConnectionResult, Error, Instant, L2capChannelParams,
+    PendingActions, StackOps, Uuid,
 };
 
-/// An SDP or L2CAP operation an application applies to a [`DefaultStack`].
+/// An SDP or L2CAP operation an application applies to a [`StackOps`] stack.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum L2capAction<'a> {
@@ -91,9 +91,9 @@ impl L2capAction<'_> {
     /// [`Error::NotFound`] as a no-op: a peer may close a channel or link
     /// before the action reaches the stack. `SdpSearch` and `SdpContinue`
     /// return the core error because they have no deferred form.
-    pub fn apply(
+    pub fn apply<S: StackOps>(
         self,
-        stack: &mut DefaultStack,
+        stack: &mut S,
         now: Instant,
         pending: &mut PendingActions,
     ) -> Result<(), Error> {
@@ -141,9 +141,9 @@ pub trait ActionSource {
 /// This is the apply loop every profile wrapper otherwise writes by hand. An
 /// [`Error::WouldBlock`] action is stored in `pending` and retried on the next
 /// call.
-pub fn drive<F: ActionSource + ?Sized>(
+pub fn drive<F: ActionSource + ?Sized, S: StackOps>(
     facade: &mut F,
-    stack: &mut DefaultStack,
+    stack: &mut S,
     now: Instant,
     pending: &mut PendingActions,
 ) -> Result<(), Error> {

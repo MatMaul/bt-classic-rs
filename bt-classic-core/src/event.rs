@@ -3,7 +3,7 @@
 use core::marker::PhantomData;
 
 use crate::addr::{BdAddr, ClassOfDevice, ConnHandle, LinkKey, LinkKeyType, Role};
-use crate::gap::{DeviceInfo, SecurityRequirements};
+use crate::gap::{DeviceInfo, SecurityRequirements, SecurityState};
 use crate::hci::Status;
 use crate::l2cap::{ChannelDirection, ChannelId};
 use crate::sco::ScoLinkType;
@@ -310,6 +310,8 @@ pub enum Event<'a> {
         addr: BdAddr,
         /// Completion status.
         status: Status,
+        /// The link's security state after the procedure.
+        security: SecurityState,
     },
     /// Link encryption changed.
     EncryptionChanged {
@@ -319,6 +321,8 @@ pub enum Event<'a> {
         enabled: bool,
         /// Negotiated key size in octets, or zero when unknown.
         key_size: u8,
+        /// The link's security state after the change.
+        security: SecurityState,
     },
     /// An L2CAP service was blocked because the link does not meet its security
     /// requirements.

@@ -498,6 +498,10 @@ impl Engine {
         self.control.is_open()
     }
 
+    pub(crate) fn is_listening(&self) -> bool {
+        self.listening
+    }
+
     pub(crate) fn is_browsing(&self) -> bool {
         self.browsing.is_open()
     }

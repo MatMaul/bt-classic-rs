@@ -3915,10 +3915,16 @@ impl<
                 u8("status", status.raw())
             );
         }
+        let security = self
+            .gap
+            .connection_by_addr(addr)
+            .map(|connection| connection.security)
+            .unwrap_or_default();
         self.push_event(EventMeta::AuthenticationComplete {
             handle,
             addr,
             status,
+            security,
         });
     }
 
@@ -3950,10 +3956,16 @@ impl<
                 u8("status", status.raw())
             );
         }
+        let security = self
+            .gap
+            .connection(handle)
+            .map(|connection| connection.security)
+            .unwrap_or_default();
         self.push_event(EventMeta::AuthenticationComplete {
             handle: Some(handle),
             addr,
             status,
+            security,
         });
     }
 
@@ -3993,6 +4005,7 @@ impl<
             handle,
             enabled: security.encrypted,
             key_size: security.key_size,
+            security,
         });
     }
 
@@ -4040,10 +4053,16 @@ impl<
             }
         }
         self.sync_l2cap_security(handle);
+        let security = self
+            .gap
+            .connection(handle)
+            .map(|connection| connection.security)
+            .unwrap_or_default();
         self.push_event(EventMeta::AuthenticationComplete {
             handle: Some(handle),
             addr,
             status,
+            security,
         });
     }
 
@@ -4054,6 +4073,7 @@ impl<
                 handle,
                 enabled: security.encrypted,
                 key_size: security.key_size,
+                security,
             });
         }
     }
@@ -4805,11 +4825,13 @@ enum EventMeta {
         handle: Option<ConnHandle>,
         addr: BdAddr,
         status: Status,
+        security: SecurityState,
     },
     EncryptionChanged {
         handle: ConnHandle,
         enabled: bool,
         key_size: u8,
+        security: SecurityState,
     },
     SecurityRequired {
         handle: ConnHandle,
@@ -4973,19 +4995,23 @@ impl EventMeta {
                 handle,
                 addr,
                 status,
+                security,
             } => Some(Event::AuthenticationComplete {
                 handle,
                 addr,
                 status,
+                security,
             }),
             Self::EncryptionChanged {
                 handle,
                 enabled,
                 key_size,
+                security,
             } => Some(Event::EncryptionChanged {
                 handle,
                 enabled,
                 key_size,
+                security,
             }),
             Self::SecurityRequired {
                 handle,

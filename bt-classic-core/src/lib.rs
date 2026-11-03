@@ -39,6 +39,8 @@
 //!
 //! - [`hci`] — HCI command encoding, event parsing, and ACL header helpers.
 //! - [`action`] — the shared SDP/L2CAP action type and its `apply` helper.
+//! - [`ops`] — the [`StackOps`] and [`Profile`] traits that let facades drive a
+//!   stack generically instead of hard-coding [`DefaultStack`].
 //! - [`stack`] — the sans-IO state machine, command scheduler, and queues.
 //! - [`gap`] — GAP local configuration, discovery, EIR parsing and
 //!   construction, connection management, and link information.
@@ -82,6 +84,7 @@ pub mod event;
 pub mod gap;
 pub mod hci;
 pub mod l2cap;
+pub mod ops;
 pub mod pcm;
 pub mod pending;
 pub mod sco;
@@ -120,6 +123,7 @@ pub use l2cap::{
     L2capChannelParams, L2capMode, L2capModeMask, MIN_DYNAMIC_CID, MIN_MTU, PsmPolicy,
     SIGNALING_CID,
 };
+pub use ops::{Profile, StackOps};
 pub use pending::{PendingActions, PendingL2cap, PendingSco, PendingSdp};
 pub use sco::{
     CodingFormat, DataPath, EscoParams, ScoInfo, ScoLinkType, ScoParams, ScoTx, VoiceSetting,

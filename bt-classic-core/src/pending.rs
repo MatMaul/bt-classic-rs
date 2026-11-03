@@ -7,13 +7,13 @@
 //! fixed capacity; a full queue reports [`Error::NoResources`].
 //!
 //! [`PendingActions`] bundles the three queues that profile actions use.
-//! The queues are convenience wrappers for [`DefaultStack`] and the reachable
+//! The queues are convenience wrappers for [`crate::DefaultStack`] and the reachable
 //! profile action payload sizes. Applications with a custom stack
 //! configuration can apply the same retry policy directly.
 
 use crate::collections::Deque;
 
-use crate::{ChannelId, ConnHandle, DefaultStack, Error, Instant, L2capChannelParams};
+use crate::{ChannelId, ConnHandle, Error, Instant, L2capChannelParams, StackOps};
 
 const MAX_PENDING_CONNECTS: usize = 4;
 const MAX_PENDING_DISCONNECTS: usize = 4;
@@ -25,7 +25,7 @@ const MAX_PENDING_SDP: usize = 8;
 
 /// Deferred L2CAP connections, sends, and disconnects.
 ///
-/// The SDU capacity matches [`DefaultStack`]'s `L2CAP_MTU`. A larger SDU for a
+/// The SDU capacity matches [`crate::DefaultStack`]'s `L2CAP_MTU`. A larger SDU for a
 /// custom stack configuration is reported as `NoResources`.
 #[derive(Debug, Default)]
 pub struct PendingL2cap {
@@ -52,7 +52,7 @@ impl PendingL2cap {
     /// Opens a channel or queues the request for a later retry.
     pub fn connect(
         &mut self,
-        stack: &mut DefaultStack,
+        stack: &mut impl StackOps,
         now: Instant,
         handle: ConnHandle,
         psm: u16,
@@ -71,7 +71,7 @@ impl PendingL2cap {
     /// Sends one SDU or queues it for a later retry.
     pub fn send(
         &mut self,
-        stack: &mut DefaultStack,
+        stack: &mut impl StackOps,
         cid: ChannelId,
         data: &[u8],
     ) -> Result<(), Error> {
@@ -95,7 +95,7 @@ impl PendingL2cap {
     }
 
     /// Disconnects a channel or queues the request for a later retry.
-    pub fn disconnect(&mut self, stack: &mut DefaultStack, cid: ChannelId) -> Result<(), Error> {
+    pub fn disconnect(&mut self, stack: &mut impl StackOps, cid: ChannelId) -> Result<(), Error> {
         match stack.l2cap_disconnect(cid) {
             Ok(()) | Err(Error::NotFound) => Ok(()),
             Err(Error::WouldBlock) => self
@@ -107,7 +107,7 @@ impl PendingL2cap {
     }
 
     /// Retries every deferred operation that can make progress.
-    pub fn retry(&mut self, stack: &mut DefaultStack, now: Instant) -> Result<(), Error> {
+    pub fn retry(&mut self, stack: &mut impl StackOps, now: Instant) -> Result<(), Error> {
         let mut connects = core::mem::take(&mut self.connects);
         while let Some((handle, psm, params)) = connects.pop_front() {
             match stack.l2cap_connect_with_params(now, handle, psm, params) {
@@ -162,7 +162,7 @@ impl PendingL2cap {
 /// Deferred SCO sends.
 ///
 /// The packet capacity is the largest HCI SCO payload accepted by
-/// [`DefaultStack`].
+/// [`crate::DefaultStack`].
 #[derive(Debug, Default)]
 pub struct PendingSco {
     sends: Deque<
@@ -190,7 +190,7 @@ impl PendingSco {
     /// Sends one SCO packet or queues it for a later retry.
     pub fn send(
         &mut self,
-        stack: &mut DefaultStack,
+        stack: &mut impl StackOps,
         handle: ConnHandle,
         data: &[u8],
     ) -> Result<(), Error> {
@@ -209,7 +209,7 @@ impl PendingSco {
     }
 
     /// Retries deferred SCO packets.
-    pub fn retry(&mut self, stack: &mut DefaultStack) -> Result<(), Error> {
+    pub fn retry(&mut self, stack: &mut impl StackOps) -> Result<(), Error> {
         let mut sends = core::mem::take(&mut self.sends);
         let mut blocked = false;
         while let Some((handle, data)) = sends.pop_front() {
@@ -262,7 +262,7 @@ impl PendingSdp {
     /// Opens an SDP channel or queues the request for a later retry.
     pub fn connect(
         &mut self,
-        stack: &mut DefaultStack,
+        stack: &mut impl StackOps,
         now: Instant,
         handle: ConnHandle,
     ) -> Result<(), Error> {
@@ -283,7 +283,7 @@ impl PendingSdp {
     /// Closes an SDP channel or queues the request for a later retry.
     pub fn disconnect(
         &mut self,
-        stack: &mut DefaultStack,
+        stack: &mut impl StackOps,
         handle: ConnHandle,
     ) -> Result<(), Error> {
         match stack.sdp_disconnect(handle) {
@@ -304,7 +304,7 @@ impl PendingSdp {
     ///
     /// Disconnects run first so a channel released by another profile can be
     /// reused by a queued connect on the same service pass.
-    pub fn retry(&mut self, stack: &mut DefaultStack, now: Instant) -> Result<(), Error> {
+    pub fn retry(&mut self, stack: &mut impl StackOps, now: Instant) -> Result<(), Error> {
         let mut disconnects = core::mem::take(&mut self.disconnects);
         while let Some(handle) = disconnects.pop_front() {
             match stack.sdp_disconnect(handle) {
@@ -359,7 +359,7 @@ impl PendingActions {
     }
 
     /// Retries every deferred operation that can make progress.
-    pub fn retry(&mut self, stack: &mut DefaultStack, now: Instant) -> Result<(), Error> {
+    pub fn retry(&mut self, stack: &mut impl StackOps, now: Instant) -> Result<(), Error> {
         self.sdp.retry(stack, now)?;
         self.l2cap.retry(stack, now)?;
         self.sco.retry(stack)
