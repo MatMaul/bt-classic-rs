@@ -1,6 +1,6 @@
 //! Fixed-point SBC encoder.
 
-use crate::config::{AllocationMethod, Config, MAX_FRAME_LEN, SBC_SYNC_WORD, Subbands};
+use crate::config::{AllocationMethod, Blocks, Config, MAX_FRAME_LEN, SBC_SYNC_WORD, Subbands};
 use crate::crc::Crc8;
 use crate::error::Error;
 use crate::tables::{
@@ -13,6 +13,29 @@ pub const SYNC_WORD: u8 = SBC_SYNC_WORD;
 const X_BUFFER_SIZE: usize = 328;
 const SCALE_OUT_BITS: u32 = 15;
 
+/// Returns `N` when it is a compile-time dimension, or `runtime` for the
+/// generic kernel instantiation (which passes zero).
+#[inline(always)]
+const fn dim<const N: usize>(runtime: usize) -> usize {
+    if N == 0 { runtime } else { N }
+}
+
+/// The encoder kernel selected at construction.
+///
+/// The two common configurations get a const-generic instantiation so the
+/// block, subband, and channel loops unroll and their bounds become literal.
+/// Everything else uses the generic instantiation, which reads the dimensions
+/// from the configuration at run time.
+#[derive(Clone, Copy)]
+enum Kernel {
+    Generic,
+    /// Eight subbands, sixteen blocks, two channels (A2DP stereo and joint
+    /// stereo).
+    A2dpStereo,
+    /// The fixed mSBC configuration: eight subbands, fifteen blocks, mono.
+    Msbc,
+}
+
 /// A fixed-point SBC encoder.
 ///
 /// The encoder owns a bounded analysis-filter history. [`encode`](Self::encode)
@@ -22,6 +45,7 @@ const SCALE_OUT_BITS: u32 = 15;
 #[derive(Clone)]
 pub struct Encoder {
     config: Config,
+    kernel: Kernel,
     x: [[i16; X_BUFFER_SIZE]; 2],
     position: usize,
     sample: [[[i32; 8]; 2]; 16],
@@ -53,8 +77,19 @@ impl Encoder {
         for channel in &mut x {
             channel.fill(0);
         }
+        let kernel = if config.subbands == Subbands::Eight
+            && config.blocks == Blocks::Sixteen
+            && config.channels() == 2
+        {
+            Kernel::A2dpStereo
+        } else if config.is_msbc() {
+            Kernel::Msbc
+        } else {
+            Kernel::Generic
+        };
         Self {
             config,
+            kernel,
             x,
             position,
             sample: [[[0; 8]; 2]; 16],
@@ -104,19 +139,46 @@ impl Encoder {
             return Err(Error::BufferTooSmall);
         }
 
-        match self.config.subbands {
-            Subbands::Four => self.process_input_4s(pcm),
-            Subbands::Eight => self.process_input_8s(pcm),
+        match self.kernel {
+            Kernel::A2dpStereo => self.encode_frame::<8, 16, 2>(pcm, out),
+            Kernel::Msbc => self.encode_frame::<8, 15, 1>(pcm, out),
+            Kernel::Generic => self.encode_frame::<0, 0, 0>(pcm, out),
         }
-        self.analyze();
+    }
+
+    /// Encodes one frame with the frame dimensions fixed at compile time.
+    ///
+    /// A zero const parameter means "read it from the configuration", which is
+    /// the generic kernel. Specialized instantiations pass the real values so
+    /// the loops unroll and the bounds fold to literals.
+    // The kernel bodies are dispatched from `encode`; keeping them out of line
+    // stops the three instantiations from being merged into one oversized
+    // function that thrashes the instruction cache on small cores.
+    #[inline(never)]
+    fn encode_frame<const SB: usize, const BLK: usize, const CH: usize>(
+        &mut self,
+        pcm: &[i16],
+        out: &mut [u8],
+    ) -> Result<usize, Error> {
+        let frame_len = self.config.frame_len();
+        let subbands = dim::<SB>(self.config.subbands.count());
+        let channels = dim::<CH>(self.config.channels());
+        let blocks = dim::<BLK>(self.config.blocks.count());
+
+        if subbands == 4 {
+            self.process_input_4s::<SB, BLK, CH>(pcm);
+        } else {
+            self.process_input_8s::<SB, BLK, CH>(pcm);
+        }
+        self.analyze::<SB, BLK, CH>();
 
         let joint = if self.config.is_joint_stereo() {
-            self.calculate_scale_factors_joint()
+            self.calculate_scale_factors_joint::<SB, BLK>()
         } else {
-            self.calculate_scale_factors();
+            self.calculate_scale_factors::<SB, BLK, CH>();
             0
         };
-        self.calculate_bits();
+        self.calculate_bits::<SB, CH>();
 
         let header = self.config.header_octet();
         let bitpool = self.config.header_bitpool();
@@ -128,10 +190,6 @@ impl Encoder {
         let mut crc = Crc8::new();
         crc.update_bits(header as u32, 8);
         crc.update_bits(bitpool as u32, 8);
-
-        let channels = self.config.channels();
-        let subbands = self.config.subbands.count();
-        let blocks = self.config.blocks.count();
 
         let mut writer = BitWriter::new(&mut out[4..]);
         if self.config.is_joint_stereo() {
@@ -191,9 +249,13 @@ impl Encoder {
         Ok(frame_len)
     }
 
-    fn process_input_4s(&mut self, pcm: &[i16]) {
-        let channels = self.config.channels();
-        let mut nsamples = self.config.subbands.count() * self.config.blocks.count();
+    fn process_input_4s<const SB: usize, const BLK: usize, const CH: usize>(
+        &mut self,
+        pcm: &[i16],
+    ) {
+        let channels = dim::<CH>(self.config.channels());
+        let mut nsamples =
+            dim::<SB>(self.config.subbands.count()) * dim::<BLK>(self.config.blocks.count());
 
         if self.position < nsamples {
             for ch in 0..channels {
@@ -226,9 +288,13 @@ impl Encoder {
         }
     }
 
-    fn process_input_8s(&mut self, pcm: &[i16]) {
-        let channels = self.config.channels();
-        let mut nsamples = self.config.subbands.count() * self.config.blocks.count();
+    fn process_input_8s<const SB: usize, const BLK: usize, const CH: usize>(
+        &mut self,
+        pcm: &[i16],
+    ) {
+        let channels = dim::<CH>(self.config.channels());
+        let mut nsamples =
+            dim::<SB>(self.config.subbands.count()) * dim::<BLK>(self.config.blocks.count());
 
         if self.position < nsamples {
             for ch in 0..channels {
@@ -302,43 +368,41 @@ impl Encoder {
         }
     }
 
-    fn analyze(&mut self) {
-        let channels = self.config.channels();
-        let blocks = self.config.blocks.count();
+    fn analyze<const SB: usize, const BLK: usize, const CH: usize>(&mut self) {
+        let channels = dim::<CH>(self.config.channels());
+        let blocks = dim::<BLK>(self.config.blocks.count());
+        let subbands = dim::<SB>(self.config.subbands.count());
         // mSBC alone uses a block count that is not a multiple of four. Its
         // analysis parity carries across the frame boundary, mirroring the
         // reference encoder's one-block-at-a-time path.
         let per_block = !blocks.is_multiple_of(4);
-        match self.config.subbands {
-            Subbands::Four => {
-                for ch in 0..channels {
-                    if per_block {
-                        let x = self.position as isize - 4 + (blocks * 4) as isize;
-                        self.analyze_blocks_4s(ch, x, blocks, self.analysis_odd);
-                    } else {
-                        let mut x = self.position as isize - 16 + (blocks * 4) as isize;
-                        let mut blk = 0;
-                        while blk < blocks {
-                            self.analyze_4b_4s(ch, x, blk);
-                            x -= 16;
-                            blk += 4;
-                        }
+        if subbands == 4 {
+            for ch in 0..channels {
+                if per_block {
+                    let x = self.position as isize - 4 + (blocks * 4) as isize;
+                    self.analyze_blocks_4s(ch, x, blocks, self.analysis_odd);
+                } else {
+                    let mut x = self.position as isize - 16 + (blocks * 4) as isize;
+                    let mut blk = 0;
+                    while blk < blocks {
+                        self.analyze_4b_4s(ch, x, blk);
+                        x -= 16;
+                        blk += 4;
                     }
                 }
             }
-            Subbands::Eight => {
-                for ch in 0..channels {
-                    if per_block {
-                        let x = self.position as isize - 8 + (blocks * 8) as isize;
-                        self.analyze_blocks_8s(ch, x, blocks, self.analysis_odd);
-                    } else {
-                        let mut x = self.position as isize - 32 + (blocks * 8) as isize;
-                        let mut blk = 0;
-                        while blk < blocks {
-                            self.analyze_4b_8s(ch, x, blk);
-                            x -= 32;
-                            blk += 4;
-                        }
+        } else {
+            for ch in 0..channels {
+                if per_block {
+                    let x = self.position as isize - 8 + (blocks * 8) as isize;
+                    self.analyze_blocks_8s(ch, x, blocks, self.analysis_odd);
+                } else {
+                    let mut x = self.position as isize - 32 + (blocks * 8) as isize;
+                    let mut blk = 0;
+                    while blk < blocks {
+                        self.analyze_4b_8s(ch, x, blk);
+                        x -= 32;
+                        blk += 4;
                     }
                 }
             }
@@ -417,6 +481,7 @@ impl Encoder {
         self.analyze_8(ch, x, blk + 3, &ANALYSIS_8_EVEN);
     }
 
+    #[inline(always)]
     fn analyze_4(&mut self, ch: usize, x: isize, blk: usize, constants: &[i16; 56]) {
         // The caller guarantees that a full 40-sample analysis window is in
         // bounds. Taking a fixed-size reference once removes the per-tap bounds
@@ -461,6 +526,7 @@ impl Encoder {
         self.sample[blk][ch][..4].copy_from_slice(&out);
     }
 
+    #[inline(always)]
     fn analyze_8(&mut self, ch: usize, x: isize, blk: usize, constants: &[i16; 144]) {
         // See `analyze_4`: one fixed-size window reference, paired
         // multiply-accumulates, no per-tap bounds checks.
@@ -503,10 +569,10 @@ impl Encoder {
         self.sample[blk][ch].copy_from_slice(&out);
     }
 
-    fn calculate_scale_factors(&mut self) {
-        let channels = self.config.channels();
-        let subbands = self.config.subbands.count();
-        let blocks = self.config.blocks.count();
+    fn calculate_scale_factors<const SB: usize, const BLK: usize, const CH: usize>(&mut self) {
+        let channels = dim::<CH>(self.config.channels());
+        let subbands = dim::<SB>(self.config.subbands.count());
+        let blocks = dim::<BLK>(self.config.blocks.count());
         for ch in 0..channels {
             // Accumulate all subbands in one pass so the block loop exposes
             // eight independent, branch-free maximum searches.
@@ -524,9 +590,9 @@ impl Encoder {
         }
     }
 
-    fn calculate_scale_factors_joint(&mut self) -> u16 {
-        let subbands = self.config.subbands.count();
-        let blocks = self.config.blocks.count();
+    fn calculate_scale_factors_joint<const SB: usize, const BLK: usize>(&mut self) -> u16 {
+        let subbands = dim::<SB>(self.config.subbands.count());
+        let blocks = dim::<BLK>(self.config.blocks.count());
         let last = subbands - 1;
         let mut joint = 0u16;
 
@@ -600,28 +666,27 @@ impl Encoder {
         joint
     }
 
-    fn calculate_bits(&mut self) {
-        let subbands = self.config.subbands.count();
+    fn calculate_bits<const SB: usize, const CH: usize>(&mut self) {
         let bitpool = self.config.bitpool as i32;
         let frequency = self.config.frequency.raw() as usize;
+        let channels = dim::<CH>(self.config.channels());
 
-        if self.config.channels() == 1 || self.config.is_dual_channel() {
-            let channels = self.config.channels();
+        if channels == 1 || self.config.is_dual_channel() {
             for ch in 0..channels {
-                self.calculate_channel_bits(ch, subbands, bitpool, frequency);
+                self.calculate_channel_bits::<SB>(ch, bitpool, frequency);
             }
         } else {
-            self.calculate_shared_bits(subbands, bitpool, frequency);
+            self.calculate_shared_bits::<SB>(bitpool, frequency);
         }
     }
 
-    fn calculate_channel_bits(
+    fn calculate_channel_bits<const SB: usize>(
         &mut self,
         ch: usize,
-        subbands: usize,
         bitpool: i32,
         frequency: usize,
     ) {
+        let subbands = dim::<SB>(self.config.subbands.count());
         let mut bitneed = [0i32; 8];
         let mut max_bitneed = 0;
         match self.config.allocation {
@@ -710,7 +775,8 @@ impl Encoder {
         }
     }
 
-    fn calculate_shared_bits(&mut self, subbands: usize, bitpool: i32, frequency: usize) {
+    fn calculate_shared_bits<const SB: usize>(&mut self, bitpool: i32, frequency: usize) {
+        let subbands = dim::<SB>(self.config.subbands.count());
         let mut bitneed = [[0i32; 8]; 2];
         let mut max_bitneed = 0;
         match self.config.allocation {
