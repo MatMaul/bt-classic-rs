@@ -11,6 +11,7 @@ use bt_classic_core::{
 };
 use bt_classic_sbc::{Decoder, Preferences};
 
+use crate::START_RETRY;
 use crate::avdtp::{self, MediaType, SepType, Session, SessionConfig};
 use crate::error::Error;
 use crate::profile::{
@@ -442,11 +443,11 @@ impl<'a> A2dpSink<'a> {
     pub fn next_deadline(&self) -> Option<Instant> {
         let mut deadline = self.avdtp.next_deadline();
         if self.pending_start {
-            deadline = Some(match deadline {
-                Some(current) if Instant::reached(current, self.now) => self.now,
-                Some(current) => current,
-                None => self.now,
-            });
+            // Not `self.now`: that is the last instant the facade saw, which the
+            // runner has already passed, so the deadline would be due on every
+            // pass while the stream cannot start yet, spinning the runner.
+            deadline =
+                bt_classic_core::earliest([deadline, Some(self.now.wrapping_add(START_RETRY))]);
         }
         bt_classic_core::earliest([deadline, self.delay_due])
     }
@@ -1533,6 +1534,17 @@ mod tests {
         sink.receive_media(&packet(0, 0, &frame));
         assert_eq!(sink.codec.map(|codec| codec.channels()), Some(2));
         assert_eq!(sink.buffered_frames(), sink.buffered_samples() / 2);
+    }
+
+    #[test]
+    fn a_pending_start_retries_on_a_bounded_deadline() {
+        let mut sink = sink_with::<64>(SinkConfig::default());
+        sink.now = Instant::from_micros(1_000);
+        sink.pending_start = true;
+        assert_eq!(
+            sink.next_deadline(),
+            Some(Instant::from_micros(1_000 + 5_000))
+        );
     }
 
     #[test]

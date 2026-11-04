@@ -130,7 +130,7 @@ pub struct StackConfig {
     /// Signaling retransmission timeout for L2CAP connection and configuration
     /// procedures.
     pub l2cap_rtx: Duration,
-    /// Maximum time to wait for authentication or encryption to complete after
+    /// Maximum time to wait for an authentication or encryption to complete after
     /// the controller accepted the command.
     pub security_timeout: Duration,
     /// Service Discovery Protocol configuration.
@@ -446,6 +446,42 @@ impl<
             info!("hci", "initialization started", text("controller reset"));
             self.start_init_stage(InitStage::Reset);
         }
+    }
+
+    /// Restarts the HCI initialization sequence after a failed attempt.
+    ///
+    /// [`Self::init`] ignores repeated calls, so a failed attempt otherwise
+    /// leaves the controller uninitialized for the lifetime of the stack, with
+    /// a power cycle as the only way out. The sequence is synchronous and
+    /// starts with `HCI_Reset`, so running it again is the controller's own
+    /// recovery path: the reset discards whatever state the failed attempt left
+    /// behind.
+    ///
+    /// Returns whether initialization was restarted. `false` means the stack is
+    /// not in the failed state, so a caller that only wants to recover can use
+    /// the return value as a retry gate without tracking the state itself.
+    pub fn retry_init(&mut self, now: Instant) -> bool {
+        if !matches!(self.init, InitState::Failed(_)) {
+            return false;
+        }
+
+        self.now = now;
+
+        // Drop what the failed attempt left behind: the command whose reply
+        // will never arrive, and anything queued behind it.
+        self.in_flight = None;
+        self.commands.clear();
+
+        // `HCI_Reset` returns the controller to its defaults, so the cached
+        // view of it has to be discarded too: a stale ACL buffer count, flow
+        // control flag, or command credit would gate traffic on numbers the
+        // controller no longer reports. `HciState::new` starts with the single
+        // command credit the reset needs.
+        self.hci = HciState::new();
+
+        info!("hci", "initialization restarted", text("controller reset"));
+        self.start_init_stage(InitStage::Reset);
+        true
     }
 
     // ---- ingress ----
@@ -1428,6 +1464,22 @@ impl<
     /// Returns the controller ACL payload limit, or zero before it is known.
     pub const fn controller_acl_mtu(&self) -> u16 {
         self.hci.acl_mtu
+    }
+
+    /// Returns the ACL buffer count the controller advertised, or zero before it
+    /// is known.
+    pub const fn controller_acl_packets(&self) -> u16 {
+        self.hci.acl_total_packets
+    }
+
+    /// Returns whether host ACL flow control is enabled, so the advertised
+    /// buffer count is enforced as a credit limit.
+    ///
+    /// When it is off the controller does not report ACL completions, so
+    /// [`Self::poll_acl`] cannot gate on the advertised count without stalling
+    /// after it; the host then relies on the link to carry what it queues.
+    pub const fn acl_flow_control(&self) -> bool {
+        self.hci.acl_flow_control
     }
 
     /// Returns the HCI command credits currently reported by the controller.
@@ -5088,6 +5140,38 @@ mod tests {
                 status: Status::HOST_TIMEOUT,
             }
         );
+    }
+
+    #[test]
+    fn retry_init_asks_the_controller_again() {
+        let now = Instant::from_micros(0);
+        let mut stack = test_stack();
+        stack.init(now);
+
+        let command = stack.poll_command().unwrap();
+        assert_eq!(command.opcode(), crate::hci::codes::op::RESET);
+        stack.handle_timeout(stack.next_deadline().unwrap());
+        let _ = stack.poll_event().unwrap();
+        assert!(!stack.is_initialized());
+
+        // A failed attempt is otherwise final for the stack's lifetime.
+        assert!(stack.retry_init(now));
+        assert!(!stack.is_initialized());
+
+        // The sequence starts over from the reset, with a credit to send it.
+        assert_eq!(stack.command_credits(), 1);
+        let command = stack.poll_command().unwrap();
+        assert_eq!(command.opcode(), crate::hci::codes::op::RESET);
+    }
+
+    #[test]
+    fn retry_init_is_ignored_unless_initialization_failed() {
+        let now = Instant::from_micros(0);
+        let mut stack = test_stack();
+        assert!(!stack.retry_init(now));
+
+        stack.init(now);
+        assert!(!stack.retry_init(now));
     }
 
     #[test]

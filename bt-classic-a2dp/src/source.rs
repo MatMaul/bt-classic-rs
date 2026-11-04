@@ -11,6 +11,7 @@ use bt_classic_core::{
 };
 use bt_classic_sbc::{Encoder, Preferences};
 
+use crate::START_RETRY;
 use crate::avdtp::{self, MediaType, SepType, Session, SessionConfig};
 use crate::error::Error;
 use crate::profile::{
@@ -459,7 +460,10 @@ impl<'a, const MEDIA_LEN: usize> A2dpSource<'a, MEDIA_LEN> {
     pub fn next_deadline(&self) -> Option<Instant> {
         let mut deadline = self.avdtp.next_deadline();
         if self.pending_start {
-            deadline = Some(earlier(deadline, self.now));
+            // Not `self.now`: that is the last instant the facade saw, which the
+            // runner has already passed, so the deadline would be due on every
+            // pass while the stream cannot start yet, spinning the runner.
+            deadline = Some(earlier(deadline, self.now.wrapping_add(START_RETRY)));
         }
         if self.state == SourceState::Streaming {
             if let Some(media) = self.next_packet {
@@ -957,6 +961,17 @@ mod tests {
             }
             .validate()
             .is_err()
+        );
+    }
+
+    #[test]
+    fn a_pending_start_retries_on_a_bounded_deadline() {
+        let mut source = source_with::<8, 128>(SourceConfig::default());
+        source.now = Instant::from_micros(1_000);
+        source.pending_start = true;
+        assert_eq!(
+            source.next_deadline(),
+            Some(Instant::from_micros(1_000 + 5_000))
         );
     }
 

@@ -321,9 +321,24 @@ pub struct InquiryResults<'a> {
 }
 
 impl<'a> InquiryResults<'a> {
+    /// Size of one record in octets.
+    ///
+    /// A standard record carries two reserved octets after the page scan
+    /// repetition mode; a record with RSSI carries one reserved octet and the
+    /// RSSI octet after the clock offset. Both are 14 octets.
+    const RECORD_LEN: usize = 14;
+
+    /// Returns the offset of the class of device within a record.
+    ///
+    /// The second reserved octet in a standard record sits before the class of
+    /// device, so every field after it is one octet later than in a record with
+    /// RSSI.
+    const fn class_of_device_offset(with_rssi: bool) -> usize {
+        if with_rssi { 8 } else { 9 }
+    }
+
     fn new(data: &'a [u8], count: u8, with_rssi: bool) -> Result<Self, Error> {
-        let record_len = if with_rssi { 14 } else { 13 };
-        let needed = usize::from(count) * record_len;
+        let needed = usize::from(count) * Self::RECORD_LEN;
         if data.len() < needed {
             return Err(Error::Malformed);
         }
@@ -355,17 +370,18 @@ impl Iterator for InquiryResults<'_> {
             return None;
         }
 
-        let record_len = if self.with_rssi { 14 } else { 13 };
-        let offset = usize::from(self.index) * record_len;
-        let record = &self.data[offset..offset + record_len];
+        let offset = usize::from(self.index) * Self::RECORD_LEN;
+        let record = &self.data[offset..offset + Self::RECORD_LEN];
         self.index += 1;
 
         let addr = BdAddr::new([
             record[0], record[1], record[2], record[3], record[4], record[5],
         ]);
-        let class_of_device = ClassOfDevice::from_hci_bytes([record[8], record[9], record[10]]);
-        let clock_offset = u16::from_le_bytes([record[11], record[12]]);
-        let rssi = self.with_rssi.then(|| record[13] as i8);
+        let cod = Self::class_of_device_offset(self.with_rssi);
+        let class_of_device =
+            ClassOfDevice::from_hci_bytes([record[cod], record[cod + 1], record[cod + 2]]);
+        let clock_offset = u16::from_le_bytes([record[cod + 3], record[cod + 4]]);
+        let rssi = self.with_rssi.then(|| record[cod + 5] as i8);
 
         Some(InquiryResult {
             addr,
@@ -748,8 +764,8 @@ mod tests {
     fn inquiry_result_iterates_records() {
         let params = [
             0x02, // count
-            1, 2, 3, 4, 5, 6, 0x01, 0x00, 0x34, 0x12, 0x00, 0x78, 0x56, //
-            7, 8, 9, 10, 11, 12, 0x02, 0x00, 0x78, 0x56, 0x00, 0x34, 0x12,
+            1, 2, 3, 4, 5, 6, 0x01, 0x00, 0x00, 0x34, 0x12, 0x00, 0x78, 0x56, //
+            7, 8, 9, 10, 11, 12, 0x02, 0x00, 0x00, 0x78, 0x56, 0x00, 0x34, 0x12,
         ];
         let event = parse(codes::event_code::INQUIRY_RESULT, &params)
             .unwrap()
@@ -764,6 +780,8 @@ mod tests {
         assert_eq!(first.class_of_device.raw(), 0x1234);
         assert_eq!(first.clock_offset, 0x5678);
         assert_eq!(second.addr, BdAddr::new([7, 8, 9, 10, 11, 12]));
+        assert_eq!(second.class_of_device.raw(), 0x5678);
+        assert_eq!(second.clock_offset, 0x1234);
         assert_eq!(second.rssi, None);
     }
 
@@ -779,12 +797,47 @@ mod tests {
             panic!("wrong event");
         };
         let record = results.into_iter().next().unwrap();
+        assert_eq!(record.class_of_device.raw(), 0x1234);
+        assert_eq!(record.clock_offset, 0x5678);
         assert_eq!(record.rssi, Some(-68));
     }
 
     #[test]
+    fn standard_inquiry_record_has_two_reserved_octets() {
+        // A Bose QC35 report. The standard Inquiry Result event carries two
+        // reserved octets after the page scan repetition mode, so the class of
+        // device sits one octet later than in the with-RSSI event. Missing the
+        // second octet shifts the class of device to `0x04_1800`.
+        let params = [
+            0x01, // count
+            0x6b, 0xe1, 0x09, 0xc7, 0x52, 0x04, // address, HCI order
+            0x00, // page scan repetition mode
+            0x00, 0x00, // reserved
+            0x18, 0x04, 0x24, // class of device: Audio/Video, headphones, audio
+            0x00, 0x20, // clock offset
+        ];
+        let event = parse(codes::event_code::INQUIRY_RESULT, &params)
+            .unwrap()
+            .unwrap();
+        let HciEvent::InquiryResult { results } = event else {
+            panic!("wrong event");
+        };
+        let record = results.into_iter().next().unwrap();
+        assert_eq!(
+            record.addr,
+            BdAddr::new([0x6b, 0xe1, 0x09, 0xc7, 0x52, 0x04])
+        );
+        assert_eq!(record.class_of_device.raw(), 0x24_0418);
+        assert_eq!(record.clock_offset, 0x2000);
+        assert_eq!(record.rssi, None);
+    }
+
+    #[test]
     fn inquiry_result_rejects_short_record() {
-        let params = [0x01, 1, 2, 3];
+        // A 13-octet record omits the second reserved octet and is malformed.
+        let params = [
+            0x01, 1, 2, 3, 4, 5, 6, 0x01, 0x00, 0x34, 0x12, 0x00, 0x78, 0x56,
+        ];
         assert_eq!(
             parse(codes::event_code::INQUIRY_RESULT, &params),
             Err(Error::Malformed)

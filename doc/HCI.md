@@ -71,7 +71,12 @@ Parse rules:
   first return byte as `Status` and use opcode-specific layouts where needed.
 - `Command Status`: `status`, `num_hci_cmd_pkts`, `opcode`.
 - Inquiry results may contain multiple fixed-size records; expose an iterator.
-- Extended inquiry results carry EIR bytes; parse with bounds checks.
+  Every record is 14 octets: `Inquiry Result` carries two reserved octets after
+  the page scan repetition mode, while `Inquiry Result with RSSI` carries one
+  reserved octet and the RSSI octet after the clock offset. The extra reserved
+  octet means the class of device sits one octet later in the standard event.
+- Extended inquiry results carry one reserved octet, the RSSI, and the EIR
+  bytes; parse with bounds checks.
 - Remote names are truncated at the first NUL and capped at 248 bytes.
 - Connection Complete exposes the raw link type; non-ACL links are routed to the
   SCO path when supported, otherwise rejected.

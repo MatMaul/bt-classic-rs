@@ -71,3 +71,11 @@ pub use source::{A2dpSource, DefaultSource, SourceConfig, SourceState};
 
 /// The L2CAP PSM used by AVDTP signaling and media transport.
 pub const AVDTP_PSM: u16 = avdtp::signal::AVDTP_PSM;
+
+/// How long to wait before retrying a start the L2CAP channel could not take.
+///
+/// The media channel is opened by the stack, so a start attempted before it is up
+/// cannot be queued. Retrying after a bounded delay keeps the runner asleep in
+/// between: reporting an instant it has already passed would be due on every
+/// pass and spin the whole loop.
+pub(crate) const START_RETRY: bt_classic_core::Duration = bt_classic_core::Duration::from_millis(5);
