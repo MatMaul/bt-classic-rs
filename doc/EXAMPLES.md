@@ -126,10 +126,12 @@ or a userspace USB transport to carry SCO.
   start both SDP discoveries at once.
 - **Application deadlines are one-shot:** `AudioSourceApp` clears `start_at`
   once it fires. An application that keeps returning an already-expired deadline
-  would otherwise keep the async `Runner` in its timeout path, where it never
-  awaits the transport and so never reads controller events. The runner polls
-  input at a bounded 1 ms rate in that case, which is a safety net, not a
-  substitute for clearing the timer.
+  would otherwise keep the async `Runner` in its timeout path. The runner gives
+  the application one more `service` pass, because some deadlines are advanced
+  there (the A2DP media pacing deadline moves when a packet is sent), and then
+  ignores a deadline that is still due, so the loop never spins. Ignoring is not
+  clearing: the deadline does not fire again until it changes, so clear the
+  timer when its work is done.
 - **Example profile roles:** `audio_source --profile hfp` and
   `audio_source --profile hsp` drive the **Audio Gateway** side and pair with a
   headset in the Hands-Free/Headset role (`auto` serves whatever the device

@@ -430,6 +430,92 @@ fn async_runner_keeps_reading_with_a_stale_deadline() {
     assert!(runner.app().timeouts > 0, "timers were not serviced");
 }
 
+/// An application whose deadline advances only from `service`, at the instant
+/// `handle_timeout` last reported, like the A2DP media pacing deadline.
+struct ServiceDeadlineApp {
+    ready: bool,
+    /// The instant the application last saw, as a facade would track it: events
+    /// and timeouts update it, `service` only reads it.
+    clock: Instant,
+    deadline: Option<Instant>,
+    passes: u32,
+}
+
+impl ServiceDeadlineApp {
+    const fn new() -> Self {
+        Self {
+            ready: false,
+            clock: Instant::from_micros(0),
+            deadline: None,
+            passes: 0,
+        }
+    }
+}
+
+impl Application for ServiceDeadlineApp {
+    type Stack = DefaultStack;
+
+    fn handle_event(&mut self, now: Instant, event: Event<'_>) {
+        self.clock = now;
+        if matches!(&event, Event::Ready { .. }) {
+            self.ready = true;
+            // Already due the first time it is reported.
+            self.deadline = Some(now);
+        }
+    }
+
+    fn next_deadline(&self) -> Option<Instant> {
+        self.deadline
+    }
+
+    fn handle_timeout(&mut self, now: Instant) {
+        // Deliberately leaves the deadline alone: only `service` advances it.
+        self.clock = now;
+    }
+
+    fn service(
+        &mut self,
+        _now: Instant,
+        _stack: &mut Self::Stack,
+    ) -> Result<(), bt_classic_core::Error> {
+        if self
+            .deadline
+            .is_some_and(|deadline| Instant::reached(self.clock, deadline))
+        {
+            self.passes = self.passes.saturating_add(1);
+            self.deadline = Some(
+                self.clock
+                    .wrapping_add(bt_classic_core::Duration::from_millis(1)),
+            );
+        }
+        Ok(())
+    }
+
+    fn finished(&self) -> bool {
+        self.passes >= 3
+    }
+}
+
+/// A deadline that only `service` clears must not stop the runner: waiting for
+/// input after `handle_timeout` would never run the pass that advances it, and
+/// with no stack deadline pending nothing would ever wake the runner again.
+#[test]
+fn async_runner_lets_service_advance_a_due_deadline() {
+    let mut runner = Runner::new(
+        DefaultStack::new(StackConfig::default()),
+        FakeTransport::new(),
+        ServiceDeadlineApp::new(),
+    );
+    let result = block_on(with_timeout(Duration::from_secs(2), runner.run()));
+    assert!(matches!(result, Ok(Ok(()))), "{result:?}");
+    assert!(runner.app().ready);
+    assert!(
+        runner.app().passes >= 3,
+        "the runner stalled instead of running the pass that advances the deadline: {} pass(es)",
+        runner.app().passes
+    );
+}
+
 #[test]
 fn blocking_runner_initializes_the_stack() {
     let mut runner = BlockingRunner::new(

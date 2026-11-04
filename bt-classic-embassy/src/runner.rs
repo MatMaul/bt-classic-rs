@@ -169,9 +169,13 @@ pub trait Application {
     /// Returns the next profile or media deadline.
     ///
     /// The runner calls [`Self::handle_timeout`] once the deadline is reached.
-    /// Return `None` after handling it rather than an already-expired instant:
-    /// the runner ignores an application deadline that has already fired, so a
-    /// stale one does not force it to poll at a bounded rate.
+    /// Return `None` after handling it rather than an already-expired instant.
+    /// If a deadline is still due after `handle_timeout`, the runner runs one
+    /// more [`Self::service`] pass before ignoring it, because some deadlines are
+    /// advanced there rather than in `handle_timeout` (the A2DP media pacing
+    /// deadline moves when a packet is sent, and the send happens in `service`).
+    /// A deadline that survives that pass does not force polling at a bounded
+    /// rate.
     fn next_deadline(&self) -> Option<Instant> {
         None
     }
@@ -593,23 +597,11 @@ where
                     // Remember which application deadline this pass serviced so
                     // an unchanged due one is not handled again.
                     serviced_app_deadline = app_deadline.map(Instant::as_micros);
-                    // A due application deadline that already fired is treated
-                    // as absent in the follow-up check: `handle_timeout` has had
-                    // its chance to advance it, and waiting on it again would
-                    // only starve the transport.
-                    let next_stack = stack.next_deadline();
-                    let next_app = app
-                        .next_deadline()
-                        .filter(|deadline| !Instant::reached(core_now(), *deadline));
-                    match bt_classic_core::earliest([next_stack, next_app]) {
-                        // The timer moved forward: run another pass immediately.
-                        Some(next) if !Instant::reached(core_now(), next) => continue,
-                        // Nothing is pending: wait for controller input.
-                        None => None,
-                        // A stack deadline is still due. Waiting on it again would
-                        // starve the transport, so poll for input at a bounded
-                        // rate instead of spinning.
-                        Some(_) => {
+                    let now = core_now();
+                    match wait_after_timeout(now, stack.next_deadline(), app.next_deadline()) {
+                        NextWait::Pass => continue,
+                        NextWait::Indefinite => None,
+                        NextWait::BoundedPoll => {
                             warn!(
                                 "runner",
                                 "deadline not cleared",
@@ -660,6 +652,111 @@ where
 /// returning an already-expired deadline.
 const SELF_DEADLINE_WAIT_MICROS: u64 = 1_000;
 
+/// What to wait for after handling a due deadline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NextWait {
+    /// Run another pass before waiting: a deadline is pending, and `service` is
+    /// where its work is done.
+    Pass,
+    /// Nothing is pending: wait for controller input.
+    Indefinite,
+    /// A stack deadline survived its timeout: poll for input at a bounded rate.
+    BoundedPoll,
+}
+
+/// Decides how the runner waits once [`Stack::handle_timeout`] and
+/// [`Application::handle_timeout`] have been given the deadline at `now`.
+///
+/// An application deadline that is still due must not stop the runner: facades
+/// advance some deadlines from `service` rather than `handle_timeout`, and
+/// `service` has not run since. The A2DP media pacing deadline is the example: it
+/// moves when a packet is sent, and `poll_media` reads the instant the last
+/// timeout was handled at, so it is only due in a pass that follows
+/// `handle_timeout`. Waiting for input there would stop both the media and the
+/// PCM drain, with nothing left to wake them.
+///
+/// A deadline that survives the extra pass is caught by the caller's
+/// `serviced_app_deadline`, so this cannot spin the loop.
+fn wait_after_timeout(
+    now: Instant,
+    next_stack: Option<Instant>,
+    next_app: Option<Instant>,
+) -> NextWait {
+    match bt_classic_core::earliest([next_stack, next_app]) {
+        // The timer moved forward: run another pass immediately.
+        Some(next) if !Instant::reached(now, next) => NextWait::Pass,
+        // Nothing is pending: wait for controller input.
+        None => NextWait::Indefinite,
+        // Only an application deadline is due: let `service` clear it.
+        Some(_) if next_stack.is_none_or(|deadline| !Instant::reached(now, deadline)) => {
+            NextWait::Pass
+        }
+        // A stack deadline is still due. Waiting on it again would starve the
+        // transport, so poll for input at a bounded rate instead of spinning.
+        Some(_) => NextWait::BoundedPoll,
+    }
+}
+
 fn core_now() -> Instant {
     Instant::from_micros(EmbassyInstant::now().as_micros())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bt_classic_core::Duration;
+
+    const NOW: Instant = Instant::from_micros(1_000);
+
+    fn after(micros: u64) -> Option<Instant> {
+        Some(NOW.wrapping_add(Duration::from_micros(micros)))
+    }
+
+    fn before(micros: u64) -> Option<Instant> {
+        Some(NOW.wrapping_sub(Duration::from_micros(micros)))
+    }
+
+    #[test]
+    fn a_pending_deadline_runs_another_pass() {
+        assert_eq!(
+            wait_after_timeout(NOW, after(10), after(20)),
+            NextWait::Pass
+        );
+        assert_eq!(wait_after_timeout(NOW, None, after(10)), NextWait::Pass);
+        assert_eq!(wait_after_timeout(NOW, after(10), None), NextWait::Pass);
+    }
+
+    #[test]
+    fn nothing_pending_waits_for_controller_input() {
+        assert_eq!(wait_after_timeout(NOW, None, None), NextWait::Indefinite);
+    }
+
+    /// The media pacing deadline is advanced by `service` when a packet is sent,
+    /// so a due one has to run the pass that clears it instead of parking the
+    /// runner on a transport read that nothing would ever satisfy.
+    #[test]
+    fn a_due_application_deadline_runs_another_pass() {
+        assert_eq!(wait_after_timeout(NOW, None, before(10)), NextWait::Pass);
+        assert_eq!(wait_after_timeout(NOW, None, Some(NOW)), NextWait::Pass);
+        // A due application deadline is still due even if the stack has a
+        // later timer of its own.
+        assert_eq!(
+            wait_after_timeout(NOW, after(10), before(10)),
+            NextWait::Pass
+        );
+    }
+
+    /// A stack deadline that its own timeout did not clear is a bug in the
+    /// stack: waiting on it again would spin without reading the transport.
+    #[test]
+    fn a_stuck_stack_deadline_is_polled() {
+        assert_eq!(
+            wait_after_timeout(NOW, before(10), None),
+            NextWait::BoundedPoll
+        );
+        assert_eq!(
+            wait_after_timeout(NOW, Some(NOW), before(10)),
+            NextWait::BoundedPoll
+        );
+    }
 }
