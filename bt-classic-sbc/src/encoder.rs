@@ -2,6 +2,7 @@
 
 use crate::config::{AllocationMethod, Blocks, Config, MAX_FRAME_LEN, SBC_SYNC_WORD, Subbands};
 use crate::crc::Crc8;
+use crate::dim;
 use crate::error::Error;
 use crate::tables::{
     ANALYSIS_4_EVEN, ANALYSIS_4_ODD, ANALYSIS_8_EVEN, ANALYSIS_8_ODD, OFFSET_4, OFFSET_8,
@@ -12,13 +13,6 @@ pub const SYNC_WORD: u8 = SBC_SYNC_WORD;
 
 const X_BUFFER_SIZE: usize = 328;
 const SCALE_OUT_BITS: u32 = 15;
-
-/// Returns `N` when it is a compile-time dimension, or `runtime` for the
-/// generic kernel instantiation (which passes zero).
-#[inline(always)]
-const fn dim<const N: usize>(runtime: usize) -> usize {
-    if N == 0 { runtime } else { N }
-}
 
 /// The encoder kernel selected at construction.
 ///

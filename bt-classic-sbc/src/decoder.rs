@@ -5,6 +5,7 @@ use crate::config::{
     SamplingFrequency, Subbands,
 };
 use crate::crc::Crc8;
+use crate::dim;
 use crate::error::Error;
 use crate::tables::{
     OFFSET_4, OFFSET_8, SYNTH_MATRIX_4_T, SYNTH_MATRIX_8_T, SYNTH_PROTO_4_M0, SYNTH_PROTO_4_M1,
@@ -158,8 +159,36 @@ impl Decoder {
             return Err(Error::BufferTooSmall);
         }
 
-        let subbands = config.subbands.count();
-        let channels = config.channels();
+        // The A2DP mandatory shape and the fixed mSBC shape get a const-generic
+        // instantiation, so the block, subband, and channel loops unroll and
+        // their bounds and table selections become literals. Everything else
+        // uses the generic instantiation, which reads the dimensions from the
+        // header. Unlike the encoder, the configuration is chosen by the peer,
+        // so the kernel is picked per frame rather than at construction.
+        match (config.subbands, config.blocks.count(), config.channels()) {
+            (Subbands::Eight, 16, 2) => self.decode_frame::<8, 16, 2>(&config, frame, out),
+            (Subbands::Eight, 15, 1) => self.decode_frame::<8, 15, 1>(&config, frame, out),
+            _ => self.decode_frame::<0, 0, 0>(&config, frame, out),
+        }
+    }
+
+    /// Decodes one frame with the frame dimensions fixed at compile time.
+    ///
+    /// A zero const parameter means "read it from the header", which is the
+    /// generic instantiation. The kernels stay out of line for the same reason
+    /// the encoder's do: three inlined copies in one function thrash the
+    /// instruction cache on small cores.
+    #[inline(never)]
+    fn decode_frame<const SB: usize, const BLK: usize, const CH: usize>(
+        &mut self,
+        config: &Config,
+        frame: &[u8],
+        out: &mut [i16],
+    ) -> Result<DecodedFrame, Error> {
+        let subbands = dim::<SB>(config.subbands.count());
+        let channels = dim::<CH>(config.channels());
+        let blocks = dim::<BLK>(config.blocks.count());
+
         let mut reader = BitReader::new(&frame[4..]);
         let mut crc = Crc8::new();
         crc.update_bits(frame[1] as u32, 8);
@@ -191,10 +220,10 @@ impl Decoder {
             return Err(Error::BadCrc);
         }
 
-        let bits = calculate_bits(&config, &scale_factor);
+        let bits = calculate_bits::<SB, CH>(config, &scale_factor);
 
         let mut sample = [[[0i32; 8]; 2]; 16];
-        for blk in 0..config.blocks.count() {
+        for blk in 0..blocks {
             for ch in 0..channels {
                 for sb in 0..subbands {
                     let coded_bits = bits[ch][sb];
@@ -215,7 +244,7 @@ impl Decoder {
         }
 
         if config.is_joint_stereo() {
-            for blk in 0..config.blocks.count() {
+            for blk in 0..blocks {
                 for sb in 0..subbands - 1 {
                     if joint_mask & (1 << sb) != 0 {
                         let left = sample[blk][0][sb];
@@ -233,31 +262,28 @@ impl Decoder {
             self.last_channels = channels;
         }
 
-        match config.subbands {
-            Subbands::Four => {
-                for ch in 0..channels {
-                    for blk in 0..config.blocks.count() {
-                        self.synthesize_4(ch, channels, blk, &sample, out);
-                    }
+        if subbands == 4 {
+            for ch in 0..channels {
+                for blk in 0..blocks {
+                    self.synthesize_4::<CH>(ch, channels, blk, &sample, out);
                 }
             }
-            Subbands::Eight => {
-                for ch in 0..channels {
-                    for blk in 0..config.blocks.count() {
-                        self.synthesize_8(ch, channels, blk, &sample, out);
-                    }
+        } else {
+            for ch in 0..channels {
+                for blk in 0..blocks {
+                    self.synthesize_8::<CH>(ch, channels, blk, &sample, out);
                 }
             }
         }
 
         Ok(DecodedFrame {
-            config,
-            bytes_consumed: frame_len,
+            config: *config,
+            bytes_consumed: frame.len(),
             samples: config.pcm_samples(),
         })
     }
 
-    fn synthesize_4(
+    fn synthesize_4<const CH: usize>(
         &mut self,
         ch: usize,
         channels: usize,
@@ -265,6 +291,7 @@ impl Decoder {
         sample: &[[[i32; 8]; 2]; 16],
         out: &mut [i16],
     ) {
+        let channels = dim::<CH>(channels);
         {
             let v = &mut self.v[ch];
             let offset = &mut self.offset[ch];
@@ -323,7 +350,7 @@ impl Decoder {
         }
     }
 
-    fn synthesize_8(
+    fn synthesize_8<const CH: usize>(
         &mut self,
         ch: usize,
         channels: usize,
@@ -331,6 +358,7 @@ impl Decoder {
         sample: &[[[i32; 8]; 2]; 16],
         out: &mut [i16],
     ) {
+        let channels = dim::<CH>(channels);
         {
             let v = &mut self.v[ch];
             let offset = &mut self.offset[ch];
@@ -432,33 +460,38 @@ impl<'a> BitReader<'a> {
     }
 }
 
-fn calculate_bits(config: &Config, scale_factor: &[[u8; 8]; 2]) -> [[i32; 8]; 2] {
-    let subbands = config.subbands.count();
+fn calculate_bits<const SB: usize, const CH: usize>(
+    config: &Config,
+    scale_factor: &[[u8; 8]; 2],
+) -> [[i32; 8]; 2] {
+    let subbands = dim::<SB>(config.subbands.count());
+    let channels = dim::<CH>(config.channels());
     let bitpool = config.bitpool as i32;
-    let frequency = config.frequency.raw() as usize;
     let mut bits = [[0i32; 8]; 2];
 
-    if config.channels() == 1 || config.is_dual_channel() {
-        for ch in 0..config.channels() {
+    // The loudness offset row depends only on the frequency and the subband
+    // count, so select it once instead of once per subband.
+    let frequency = config.frequency.raw() as usize;
+    let offsets: &[i8] = if subbands == 4 {
+        &OFFSET_4[frequency]
+    } else {
+        &OFFSET_8[frequency]
+    };
+
+    if channels == 1 || config.is_dual_channel() {
+        for ch in 0..channels {
             calculate_channel_bits(
                 config,
                 scale_factor,
                 ch,
                 subbands,
+                offsets,
                 bitpool,
-                frequency,
                 &mut bits,
             );
         }
     } else {
-        calculate_shared_bits(
-            config,
-            scale_factor,
-            subbands,
-            bitpool,
-            frequency,
-            &mut bits,
-        );
+        calculate_shared_bits(config, scale_factor, subbands, offsets, bitpool, &mut bits);
     }
 
     bits
@@ -469,7 +502,7 @@ fn bit_need(
     scale_factor: &[[u8; 8]; 2],
     ch: usize,
     sb: usize,
-    frequency: usize,
+    offsets: &[i8],
 ) -> i32 {
     match config.allocation {
         AllocationMethod::Snr => scale_factor[ch][sb] as i32,
@@ -478,11 +511,7 @@ fn bit_need(
             if scale_factor == 0 {
                 -5
             } else {
-                let offset = match config.subbands {
-                    Subbands::Four => OFFSET_4[frequency][sb] as i32,
-                    Subbands::Eight => OFFSET_8[frequency][sb] as i32,
-                };
-                let loudness = scale_factor - offset;
+                let loudness = scale_factor - offsets[sb] as i32;
                 if loudness > 0 { loudness / 2 } else { loudness }
             }
         }
@@ -494,14 +523,14 @@ fn calculate_channel_bits(
     scale_factor: &[[u8; 8]; 2],
     ch: usize,
     subbands: usize,
+    offsets: &[i8],
     bitpool: i32,
-    frequency: usize,
     bits: &mut [[i32; 8]; 2],
 ) {
     let mut bitneed = [0i32; 8];
     let mut max_bitneed = 0;
     for sb in 0..subbands {
-        bitneed[sb] = bit_need(config, scale_factor, ch, sb, frequency);
+        bitneed[sb] = bit_need(config, scale_factor, ch, sb, offsets);
         max_bitneed = max_bitneed.max(bitneed[sb]);
     }
 
@@ -564,15 +593,15 @@ fn calculate_shared_bits(
     config: &Config,
     scale_factor: &[[u8; 8]; 2],
     subbands: usize,
+    offsets: &[i8],
     bitpool: i32,
-    frequency: usize,
     bits: &mut [[i32; 8]; 2],
 ) {
     let mut bitneed = [[0i32; 8]; 2];
     let mut max_bitneed = 0;
     for ch in 0..2 {
         for sb in 0..subbands {
-            bitneed[ch][sb] = bit_need(config, scale_factor, ch, sb, frequency);
+            bitneed[ch][sb] = bit_need(config, scale_factor, ch, sb, offsets);
             max_bitneed = max_bitneed.max(bitneed[ch][sb]);
         }
     }

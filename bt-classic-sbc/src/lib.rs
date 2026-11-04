@@ -61,6 +61,13 @@
 #[cfg(test)]
 extern crate std;
 
+/// Returns `N` when it is a compile-time dimension, or `runtime` for the
+/// generic kernel instantiation (which passes zero).
+#[inline(always)]
+pub(crate) const fn dim<const N: usize>(runtime: usize) -> usize {
+    if N == 0 { runtime } else { N }
+}
+
 pub mod capabilities;
 pub mod config;
 pub mod decoder;

@@ -93,6 +93,18 @@ Representative types are listed in [API](../API.md).
   `bt-classic-sbc::msbc`. The encoder's odd/even analysis constants carry
   across frames because a 15-block frame toggles parity; do not reset that state
   per frame, and keep an FFmpeg round-trip check to catch it.
+- **SBC kernel specialization:** the encoder selects a const-generic kernel at
+  construction and the decoder selects one per frame from the header, for the
+  A2DP 8-subband/16-block/stereo shape and the fixed mSBC shape; every other
+  configuration takes the generic instantiation. On a Cortex-M33 that is worth
+  about 5% of the decoded frame and about 11% of mSBC, and little more is
+  available from loop-level work: splitting the 8-subband synthesis matrix into
+  two passes of eight accumulators, to fit the register file, was measured at
+  only 2% and 4% and was not kept. The remainder is the matrix multiply's own
+  load/store traffic, so start from the data layout (narrow tables and packed
+  16-bit products) rather than from the loop structure. Host benchmarks are a
+  poor proxy for any of this — measure on the target with a cycle counter before
+  and after a change.
 
 A2DP and AVRCP share the core's single per-link SDP client. Start one discovery
 at a time; the example's ordering is in [Examples](../EXAMPLES.md).
