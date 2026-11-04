@@ -182,7 +182,9 @@ impl Encoder {
 
         let header = self.config.header_octet();
         let bitpool = self.config.header_bitpool();
-        out[..frame_len].fill(0);
+        // The payload bit count is fixed by the configuration and the frame
+        // length rounds it up to whole bytes, so every byte up to `frame_len`
+        // is written below. No clearing pass is needed.
         out[0] = self.config.sync_word();
         out[1] = header;
         out[2] = bitpool;
@@ -193,14 +195,14 @@ impl Encoder {
 
         let mut writer = BitWriter::new(&mut out[4..]);
         if self.config.is_joint_stereo() {
-            writer.write(joint as u32, subbands as u8)?;
+            writer.write(joint as u32, subbands as u8);
             crc.update_bits(joint as u32, subbands as u8);
         }
 
         for ch in 0..channels {
             for sb in 0..subbands {
                 let scale_factor = self.scale_factor[ch][sb] as u32;
-                writer.write(scale_factor, 4)?;
+                writer.write(scale_factor, 4);
                 crc.update_bits(scale_factor, 4);
             }
         }
@@ -239,12 +241,15 @@ impl Encoder {
                     }
                     let sample = deltas[ch][sb].wrapping_add(sample_row[sb] as u32) as u64;
                     let quantized = ((levels[ch][sb] as u64 * sample) >> 32) as u32;
-                    writer.write(quantized & masks[ch][sb], bits as u8)?;
+                    writer.write(quantized & masks[ch][sb], bits as u8);
                 }
             }
         }
 
         writer.pad();
+        // The bit allocation fills exactly the advertised payload, which is
+        // what lets `write` skip its per-field capacity check.
+        debug_assert_eq!(writer.byte, frame_len - 4, "payload must fill the frame");
         out[3] = crc.value();
         Ok(frame_len)
     }
@@ -904,7 +909,10 @@ pub const fn max_frame_len() -> usize {
 /// MSB-first bit writer backed by a machine word.
 ///
 /// Bits are accumulated in `acc` and flushed one byte at a time, which avoids
-/// the per-bit branch and shift of a naive writer.
+/// the per-bit branch and shift of a naive writer. The buffer is expected to
+/// hold the whole frame: the encoder checks the caller's buffer once against
+/// the frame length and the bit allocation fills it exactly, so `write` does
+/// not re-check capacity per field.
 struct BitWriter<'a> {
     out: &'a mut [u8],
     /// Index of the next byte to flush.
@@ -926,13 +934,13 @@ impl<'a> BitWriter<'a> {
     }
 
     #[inline]
-    fn write(&mut self, value: u32, bits: u8) -> Result<(), Error> {
+    fn write(&mut self, value: u32, bits: u8) {
         let bits = bits as u32;
         debug_assert!(bits <= 32);
-        let pending = self.byte * 8 + self.nbits as usize;
-        if pending + bits as usize > self.out.len() * 8 {
-            return Err(Error::BufferTooSmall);
-        }
+        debug_assert!(
+            self.byte * 8 + self.nbits as usize + bits as usize <= self.out.len() * 8,
+            "bit writer overflow; the frame length must cover the payload"
+        );
 
         let mask = (1u64 << bits) - 1;
         self.acc = (self.acc << bits) | (value as u64 & mask);
@@ -945,7 +953,6 @@ impl<'a> BitWriter<'a> {
         // Drop the bits that were just flushed; only the low `nbits` remain
         // pending for the next write.
         self.acc &= (1u64 << self.nbits) - 1;
-        Ok(())
     }
 
     /// Writes the pending bits and zero-fills the rest of the last byte.
@@ -1023,7 +1030,7 @@ mod tests {
         let mut actual = [0u8; 64];
         let mut writer = BitWriter::new(&mut actual);
         for &(value, bits) in &fields {
-            writer.write(value, bits).unwrap();
+            writer.write(value, bits);
         }
         writer.pad();
 
@@ -1037,21 +1044,9 @@ mod tests {
     fn bit_writer_zero_pads_the_last_byte() {
         let mut out = [0u8; 1];
         let mut writer = BitWriter::new(&mut out);
-        writer.write(0b101, 3).unwrap();
+        writer.write(0b101, 3);
         writer.pad();
         assert_eq!(out, [0b1010_0000]);
-    }
-
-    #[test]
-    fn bit_writer_rejects_a_write_that_does_not_fit() {
-        let mut out = [0u8; 1];
-        let mut writer = BitWriter::new(&mut out);
-        writer.write(0xF, 4).unwrap();
-        assert_eq!(writer.write(0xFF, 5), Err(Error::BufferTooSmall));
-        // A failed write must not consume any bits.
-        writer.write(0xA, 4).unwrap();
-        writer.pad();
-        assert_eq!(out, [0xFA]);
     }
 
     #[test]
