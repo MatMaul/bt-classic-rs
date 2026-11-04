@@ -387,14 +387,9 @@ impl<'a> A2dpSink<'a> {
     /// Returns the number of samples written. A short read while streaming is
     /// reported as [`A2dpEvent::PcmUnderrun`].
     pub fn read_pcm(&mut self, out: &mut [i16]) -> usize {
-        let mut read = 0;
-        while read < out.len() {
-            let Some(sample) = self.pcm.pop_front() else {
-                break;
-            };
-            out[read] = sample;
-            read += 1;
-        }
+        let read = out.len().min(self.pcm.len());
+        self.pcm.copy_prefix(&mut out[..read]);
+        self.pcm.remove_prefix(read);
         if read < out.len() && self.state == SinkState::Streaming {
             let channels = self.codec.map(|codec| codec.channels()).unwrap_or(2).max(1);
             let frames = (out.len() - read) / channels;
@@ -419,13 +414,8 @@ impl<'a> A2dpSink<'a> {
     /// for clock-drift correction, where a frame is deliberately thrown away
     /// rather than delivered.
     pub fn discard_pcm(&mut self, samples: usize) -> usize {
-        let mut dropped = 0;
-        while dropped < samples {
-            if self.pcm.pop_front().is_none() {
-                break;
-            }
-            dropped += 1;
-        }
+        let dropped = samples.min(self.pcm.len());
+        self.pcm.remove_prefix(dropped);
         dropped
     }
 
@@ -976,9 +966,7 @@ impl<'a> A2dpSink<'a> {
             if self.pcm.len() + samples > self.pcm.capacity() {
                 dropped += samples / codec.channels().max(1);
             } else {
-                for &sample in &self.scratch[..samples] {
-                    let _ = self.pcm.push_back(sample);
-                }
+                self.pcm.push_slice(&self.scratch[..samples]);
             }
             remaining = &remaining[frame_len..];
         }
@@ -1498,6 +1486,25 @@ mod tests {
             sink.poll_event(),
             Some(A2dpEvent::PcmUnderrun { frames: 8, .. })
         ));
+    }
+
+    #[test]
+    fn read_pcm_removes_exactly_what_it_copied() {
+        let frame = frame();
+        let mut sink = ready_sink::<8192>();
+        sink.receive_media(&packet(0, 0, &frame));
+        let buffered = sink.buffered_samples();
+        assert!(buffered > 4);
+
+        let mut out = [0i16; 256];
+        let mut read = 0;
+        while read < buffered {
+            let chunk = (buffered - read).min(3);
+            assert_eq!(sink.read_pcm(&mut out[read..read + chunk]), chunk);
+            read += chunk;
+        }
+        assert_eq!(sink.buffered_samples(), 0);
+        assert_eq!(sink.read_pcm(&mut out[..1]), 0);
     }
 
     #[test]

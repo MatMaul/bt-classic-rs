@@ -326,13 +326,7 @@ impl<'a, const MEDIA_LEN: usize> A2dpSource<'a, MEDIA_LEN> {
     /// Returns the number of samples accepted. The remainder is dropped and
     /// reported as [`A2dpEvent::PcmOverrun`].
     pub fn write_pcm(&mut self, samples: &[i16]) -> Result<usize, Error> {
-        let mut written = 0;
-        for &sample in samples {
-            if self.pcm.push_back(sample).is_err() {
-                break;
-            }
-            written += 1;
-        }
+        let written = self.pcm.push_slice(samples);
         if written < samples.len() {
             let channels = self.codec.map(|codec| codec.channels()).unwrap_or(2).max(1);
             let frames = (samples.len() - written) / channels;
@@ -420,9 +414,7 @@ impl<'a, const MEDIA_LEN: usize> A2dpSource<'a, MEDIA_LEN> {
         {
             let encoder = self.encoder.as_mut()?;
             for _ in 0..frames {
-                for sample in self.scratch.iter_mut().take(frame_samples) {
-                    *sample = self.pcm.pop_front().unwrap_or(0);
-                }
+                self.pcm.copy_out(&mut self.scratch[..frame_samples], 0);
                 let end = offset + frame_len;
                 if end > self.media.len() {
                     encode_error = Some(Error::NoResources);

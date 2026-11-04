@@ -146,11 +146,48 @@ impl<'a, T: Copy> PcmRing<'a, T> {
     }
 
     /// Copies up to `out.len()` samples from the front without removing them.
+    ///
+    /// The buffered samples are at most two contiguous spans of the backing
+    /// slice, so this copies each span whole instead of walking the ring one
+    /// sample at a time.
     pub fn copy_prefix(&self, out: &mut [T]) {
         let count = out.len().min(self.len);
-        for (index, slot) in out[..count].iter_mut().enumerate() {
-            *slot = self.data[(self.head + index) % self.capacity()];
+        let first = count.min(self.capacity() - self.head);
+        out[..first].copy_from_slice(&self.data[self.head..self.head + first]);
+        out[first..count].copy_from_slice(&self.data[..count - first]);
+    }
+
+    /// Copies up to `out.len()` samples from the front into `out`, removing
+    /// them, and fills the rest of `out` with `fill` when the ring runs short.
+    ///
+    /// This is the bulk form of calling [`Self::pop_front`] in a loop, and the
+    /// padding matches `pop_front().unwrap_or(fill)` so a caller that fills
+    /// underruns with a constant reads the same samples in one pass.
+    pub fn copy_out(&mut self, out: &mut [T], fill: T) {
+        let count = out.len().min(self.len);
+        self.copy_prefix(&mut out[..count]);
+        out[count..].fill(fill);
+        self.remove_prefix(count);
+    }
+
+    /// Appends up to `items.len()` samples and returns how many were accepted.
+    ///
+    /// This is the bulk form of calling [`Self::push_back`] in a loop, and it
+    /// stops at the same point: the first sample that does not fit is left
+    /// unwritten. The accepted samples are at most two contiguous spans of the
+    /// backing slice, so each span is copied whole.
+    pub fn push_slice(&mut self, items: &[T]) -> usize {
+        let count = items.len().min(self.capacity() - self.len);
+        if count == 0 {
+            return 0;
         }
+        let capacity = self.capacity();
+        let start = (self.head + self.len) % capacity;
+        let first = count.min(capacity - start);
+        self.data[start..start + first].copy_from_slice(&items[..first]);
+        self.data[..count - first].copy_from_slice(&items[first..count]);
+        self.len += count;
+        count
     }
 
     /// Removes up to `count` samples from the front.
@@ -208,6 +245,77 @@ mod tests {
     }
 
     #[test]
+    fn copy_out_drains_the_ring_and_pads_the_tail() {
+        let mut storage = [0i16; 8];
+        let mut queue = PcmRing::new(&mut storage);
+        for sample in 1..=6 {
+            queue.push_back(sample).unwrap();
+        }
+        queue.remove_prefix(4);
+        for sample in 7..=10 {
+            queue.push_back(sample).unwrap();
+        }
+
+        let mut out = [-1i16; 8];
+        queue.copy_out(&mut out, 0);
+        assert_eq!(out, [5, 6, 7, 8, 9, 10, 0, 0]);
+        assert!(queue.is_empty());
+    }
+
+    #[test]
+    fn copy_out_reads_partially_and_keeps_the_rest() {
+        let mut storage = [0i16; 8];
+        let mut queue = PcmRing::new(&mut storage);
+        for sample in 1..=6 {
+            queue.push_back(sample).unwrap();
+        }
+        queue.remove_prefix(4);
+        for sample in 7..=10 {
+            queue.push_back(sample).unwrap();
+        }
+
+        let mut out = [0i16; 3];
+        queue.copy_out(&mut out, 0);
+        assert_eq!(out, [5, 6, 7]);
+        let mut rest = [0i16; 3];
+        queue.copy_out(&mut rest, 0);
+        assert_eq!(rest, [8, 9, 10]);
+        assert!(queue.is_empty());
+    }
+
+    #[test]
+    fn copy_out_on_an_empty_ring_fills_everything() {
+        let mut storage = [0i16; 4];
+        let mut queue = PcmRing::new(&mut storage);
+        let mut out = [7i16; 3];
+        queue.copy_out(&mut out, -1);
+        assert_eq!(out, [-1, -1, -1]);
+        assert!(queue.is_empty());
+
+        let mut empty: [i16; 0] = [];
+        let mut queue = PcmRing::new(&mut empty);
+        let mut out = [7i16; 1];
+        queue.copy_out(&mut out, -1);
+        assert_eq!(out, [-1]);
+    }
+
+    #[test]
+    fn push_slice_wraps_and_reports_what_fit() {
+        let mut storage = [0i16; 8];
+        let mut queue = PcmRing::new(&mut storage);
+        assert_eq!(queue.push_slice(&[1, 2, 3, 4, 5, 6]), 6);
+        queue.remove_prefix(4);
+        assert_eq!(queue.push_slice(&[7, 8, 9, 10]), 4);
+        assert_eq!(queue.len(), 6);
+        assert_eq!(queue.push_slice(&[11, 12, 13]), 2);
+        assert_eq!(queue.len(), 8);
+
+        let mut copied = [0i16; 8];
+        queue.copy_prefix(&mut copied);
+        assert_eq!(copied, [5, 6, 7, 8, 9, 10, 11, 12]);
+    }
+
+    #[test]
     fn empty_storage_is_safe() {
         let mut storage: [i16; 0] = [];
         let mut queue = PcmRing::new(&mut storage);
@@ -217,6 +325,7 @@ mod tests {
         let mut out = [0i16; 1];
         queue.copy_prefix(&mut out);
         queue.remove_prefix(1);
+        assert_eq!(queue.push_slice(&[1]), 0);
         assert!(queue.is_empty());
     }
 
