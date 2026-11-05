@@ -11,9 +11,8 @@ use bt_classic_core::{debug, info, warn};
 use bt_classic_core::collections::{Deque, Vec};
 
 use bt_classic_core::{
-    BdAddr, ChannelDirection, ChannelId, ConnHandle, ConnectionResult, DefaultStack,
-    Error as CoreError, Event, Instant, L2capAction, L2capEvent, LinkEvent, SdpEvent,
-    SecurityState, Status, sdp::SDP_PSM,
+    BdAddr, ChannelDirection, ChannelId, ConnHandle, ConnectionResult, Error as CoreError, Event,
+    Instant, L2capAction, L2capEvent, LinkEvent, SdpEvent, SecurityState, Status, sdp::SDP_PSM,
 };
 
 use crate::common::{OutMessage, QueuedAction, QueuedEvent};
@@ -165,6 +164,20 @@ impl<
     const ACTIONS: usize,
     const EVENTS: usize,
     const OUT: usize,
+> bt_classic_core::ActionSource for HidHost<DEVICES, REPORT, DESCRIPTOR, ACTIONS, EVENTS, OUT>
+{
+    fn poll_action(&mut self) -> Option<L2capAction<'_>> {
+        HidHost::poll_action(self)
+    }
+}
+
+impl<
+    const DEVICES: usize,
+    const REPORT: usize,
+    const DESCRIPTOR: usize,
+    const ACTIONS: usize,
+    const EVENTS: usize,
+    const OUT: usize,
 > HidHost<DEVICES, REPORT, DESCRIPTOR, ACTIONS, EVENTS, OUT>
 {
     /// Creates a host with the given configuration.
@@ -196,7 +209,10 @@ impl<
     /// Call this after `Event::Ready`. The host does not accept unsolicited
     /// channels by default; registering the PSMs also applies the configured
     /// link security to the outbound connections.
-    pub fn register_psms(&self, stack: &mut DefaultStack) -> Result<(), CoreError> {
+    pub fn register_psms(
+        &self,
+        stack: &mut impl bt_classic_core::StackOps,
+    ) -> Result<(), CoreError> {
         stack.register_psm(CONTROL_CHANNEL_PSM, self.config.control_psm_policy())?;
         stack.register_psm(INTERRUPT_CHANNEL_PSM, self.config.interrupt_psm_policy())
     }

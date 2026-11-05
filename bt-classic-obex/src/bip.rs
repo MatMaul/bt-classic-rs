@@ -290,6 +290,19 @@ impl<
     const ACTIONS: usize,
     const EVENTS: usize,
     const OUT: usize,
+> bt_classic_core::ActionSource for BipClient<PACKET, BODY, ACTIONS, EVENTS, OUT>
+{
+    fn poll_action(&mut self) -> Option<L2capAction<'_>> {
+        BipClient::poll_action(self)
+    }
+}
+
+impl<
+    const PACKET: usize,
+    const BODY: usize,
+    const ACTIONS: usize,
+    const EVENTS: usize,
+    const OUT: usize,
 > BipClient<PACKET, BODY, ACTIONS, EVENTS, OUT>
 {
     /// Creates a BIP Image Pull client configured for AVRCP cover art.
@@ -580,6 +593,19 @@ pub struct BipServer<
 > {
     session: ObexSession<PACKET, BODY, ACTIONS, EVENTS, OUT>,
     active: Option<BipObjectType>,
+}
+
+impl<
+    const PACKET: usize,
+    const BODY: usize,
+    const ACTIONS: usize,
+    const EVENTS: usize,
+    const OUT: usize,
+> bt_classic_core::ActionSource for BipServer<PACKET, BODY, ACTIONS, EVENTS, OUT>
+{
+    fn poll_action(&mut self) -> Option<L2capAction<'_>> {
+        BipServer::poll_action(self)
+    }
 }
 
 impl<

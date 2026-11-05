@@ -359,7 +359,7 @@ pub trait BufferSet {
 /// `max_sco_packet`, because synchronous packets are never fragmented.
 #[derive(Clone, Debug)]
 pub struct Buffers<
-    const RX: usize = 1028,
+    const RX: usize = 1029,
     const COMMAND: usize = 259,
     const ACL: usize = 1024,
     const SCO: usize = 64,
@@ -371,7 +371,15 @@ pub struct Buffers<
 }
 
 /// The buffers sized for [`bt_classic_core::DefaultStack`].
-pub type DefaultBuffers = Buffers<1028, 259, 1024, 64>;
+///
+/// The sizes come from the stack's associated constants, so they track a
+/// changed `DefaultStack` instead of drifting from it.
+pub type DefaultBuffers = Buffers<
+    { bt_classic_core::DefaultStack::MAX_CONTROLLER_PACKET },
+    { bt_classic_core::DefaultStack::MAX_COMMAND_LEN },
+    { bt_classic_core::DefaultStack::MAX_ACL_FRAGMENT },
+    { bt_classic_core::DefaultStack::MAX_SCO_PACKET },
+>;
 
 impl<const RX: usize, const COMMAND: usize, const ACL: usize, const SCO: usize>
     Buffers<RX, COMMAND, ACL, SCO>

@@ -11,8 +11,8 @@ use bt_classic_core::{debug, info, warn};
 use bt_classic_core::collections::{Deque, Vec};
 
 use bt_classic_core::{
-    BdAddr, ChannelDirection, ChannelId, ConnHandle, ConnectionResult, DefaultStack,
-    Error as CoreError, Event, Instant, L2capAction, L2capEvent, LinkEvent, SecurityState, Status,
+    BdAddr, ChannelDirection, ChannelId, ConnHandle, ConnectionResult, Error as CoreError, Event,
+    Instant, L2capAction, L2capEvent, LinkEvent, SecurityState, Status,
 };
 
 use crate::common::{OutMessage, QueuedAction, QueuedEvent};
@@ -64,6 +64,14 @@ pub struct HidDevice<
 }
 
 impl<const REPORT: usize, const ACTIONS: usize, const EVENTS: usize, const OUT: usize>
+    bt_classic_core::ActionSource for HidDevice<REPORT, ACTIONS, EVENTS, OUT>
+{
+    fn poll_action(&mut self) -> Option<L2capAction<'_>> {
+        HidDevice::poll_action(self)
+    }
+}
+
+impl<const REPORT: usize, const ACTIONS: usize, const EVENTS: usize, const OUT: usize>
     HidDevice<REPORT, ACTIONS, EVENTS, OUT>
 {
     /// Creates a device with the given configuration.
@@ -106,7 +114,10 @@ impl<const REPORT: usize, const ACTIONS: usize, const EVENTS: usize, const OUT: 
     ///
     /// Call this after `Event::Ready`. The policies are manual, so the facade
     /// sees every inbound channel request and accepts it itself.
-    pub fn register_psms(&self, stack: &mut DefaultStack) -> Result<(), CoreError> {
+    pub fn register_psms(
+        &self,
+        stack: &mut impl bt_classic_core::StackOps,
+    ) -> Result<(), CoreError> {
         stack.register_psm(CONTROL_CHANNEL_PSM, self.config.control_psm_policy())?;
         stack.register_psm(INTERRUPT_CHANNEL_PSM, self.config.interrupt_psm_policy())
     }

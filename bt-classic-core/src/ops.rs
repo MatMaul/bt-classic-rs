@@ -142,11 +142,12 @@ impl<
     }
 }
 
-/// The common lifecycle of a profile facade.
+/// The common lifecycle of a listening profile facade.
 ///
-/// Both the A2DP and AVRCP facades implement this so an application can drive
+/// The A2DP sink and AVRCP target implement this so an application can drive
 /// their PSM registration, listening state, action queue, and timers without
-/// knowing which profile it holds.
+/// knowing which profile it holds. Initiating facades (the A2DP source and
+/// AVRCP controller) implement [`ActionSource`] but not this trait.
 pub trait Profile: ActionSource {
     /// The profile-specific error returned by [`Self::listen`].
     type Error;

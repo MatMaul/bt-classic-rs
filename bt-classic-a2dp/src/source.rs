@@ -6,8 +6,8 @@ use bt_classic_core::{debug, info, warn};
 use bt_classic_core::collections::Deque;
 use bt_classic_core::pcm::PcmRing;
 use bt_classic_core::{
-    BdAddr, ConnHandle, DefaultStack, Duration, Error as CoreError, Event, Instant, L2capAction,
-    L2capEvent, LinkEvent, sdp::well_known,
+    BdAddr, ConnHandle, Duration, Error as CoreError, Event, Instant, L2capAction, L2capEvent,
+    LinkEvent, sdp::well_known,
 };
 use bt_classic_sbc::{Encoder, Preferences};
 
@@ -194,7 +194,10 @@ impl<'a, const MEDIA_LEN: usize> A2dpSource<'a, MEDIA_LEN> {
     }
 
     /// Registers the AVDTP PSM with the source's session policy.
-    pub fn register_psm(&self, stack: &mut DefaultStack) -> Result<(), CoreError> {
+    pub fn register_psms(
+        &self,
+        stack: &mut impl bt_classic_core::StackOps,
+    ) -> Result<(), CoreError> {
         stack.register_psm(crate::AVDTP_PSM, self.config.avdtp.psm_policy())
     }
 
@@ -509,10 +512,7 @@ impl<'a, const MEDIA_LEN: usize> A2dpSource<'a, MEDIA_LEN> {
                     self.emit(A2dpEvent::Connected { handle, addr });
                     if self.connect_requested {
                         self.connect_requested = false;
-                        if let Err(error) = self.begin_discovery(handle) {
-                            self.emit(A2dpEvent::Error(error));
-                            return Err(error);
-                        }
+                        self.begin_discovery(handle)?;
                     }
                     return Ok(());
                 }
@@ -545,15 +545,11 @@ impl<'a, const MEDIA_LEN: usize> A2dpSource<'a, MEDIA_LEN> {
                 Ok(Some(info)) => {
                     let _ = info;
                     if let Some(handle) = self.handle {
-                        if let Err(error) = self.begin_signaling(handle) {
-                            self.emit(A2dpEvent::Error(error));
-                            return Err(error);
-                        }
+                        self.begin_signaling(handle)?;
                     }
                 }
                 Ok(None) => {}
                 Err(error) => {
-                    self.emit(A2dpEvent::Error(error));
                     return Err(error);
                 }
             }
@@ -562,10 +558,7 @@ impl<'a, const MEDIA_LEN: usize> A2dpSource<'a, MEDIA_LEN> {
 
         let result = self.avdtp.handle_core_event(now, event);
         self.drain_avdtp();
-        if let Err(error) = result {
-            self.emit(A2dpEvent::Error(error));
-            return Err(error);
-        }
+        result?;
         Ok(())
     }
 
@@ -928,6 +921,12 @@ pub use well_known::{A2DP_SINK, A2DP_SOURCE};
 /// A source that uses the default buffer sizes.
 /// A source that uses the default media packet size.
 pub type DefaultSource<'a> = A2dpSource<'a, DEFAULT_MEDIA_LEN>;
+
+impl<'a, const MEDIA_LEN: usize> bt_classic_core::ActionSource for A2dpSource<'a, MEDIA_LEN> {
+    fn poll_action(&mut self) -> Option<L2capAction<'_>> {
+        A2dpSource::poll_action(self)
+    }
+}
 
 #[cfg(test)]
 mod tests {

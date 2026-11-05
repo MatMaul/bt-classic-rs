@@ -24,6 +24,12 @@ impl Stack<...> {
     pub fn poll_acl<'a>(&'a mut self, out: &'a mut [u8]) -> Option<AclTx<'a>>;
     pub fn poll_event(&mut self) -> Option<Event<'_>>;
     pub fn max_acl_fragment(&self) -> usize;
+
+    // Buffer sizes for the caller's transport, so it never has to guess.
+    pub const MAX_COMMAND_LEN: usize;
+    pub const MAX_ACL_FRAGMENT: usize;
+    pub const MAX_SCO_PACKET: usize;
+    pub const MAX_CONTROLLER_PACKET: usize;
 }
 ```
 
@@ -115,11 +121,12 @@ pub enum L2capAction<'a> {
 }
 ```
 
-`L2capAction::apply` applies an action to a `DefaultStack` using the core's
-bounded `PendingActions` retry bundle. Profiles with extra operations (HFP/HSP
-SCO) wrap it in their own action enum.
+`L2capAction::apply` applies an action to any `StackOps` implementation using
+the core's bounded `PendingActions` retry bundle. Profiles with extra
+operations (HFP/HSP SCO) wrap it in their own action enum. Every facade that
+emits `L2capAction` implements `ActionSource`, so `drive` can apply its queue
+and retry deferred operations in one call.
 
-Profiles with an inherent `poll_action` implement `core::ActionSource`, so
 `bt_classic_core::drive(facade, stack, now, &mut pending)` applies the queued
 actions and retries deferred ones in one call:
 
@@ -160,6 +167,10 @@ pub enum A2dpEvent {
     Error(A2dpError),
 }
 ```
+
+`A2dpSource::poll_media` returns a `MediaTx` borrowing the internal media
+buffer. `MediaTx::apply` sends it, and `L2capAction::from(media)` feeds it
+through the retry queue instead.
 
 Semantics are described in [A2DP](profiles/A2DP.md).
 
@@ -424,15 +435,11 @@ decide whether report IDs precede report data.
 pub struct HidHost<...>;
 pub struct HidDevice<...>;
 
-pub enum HidAction<'a> {
-    SdpSearch { handle: ConnHandle, pattern: ..., attributes: ... },
-    SdpContinue { handle: ConnHandle },
-    SdpDisconnect { handle: ConnHandle },
-    L2capConnect { handle: ConnHandle, psm: u16, params: L2capChannelParams },
-    L2capAccept { cid: ChannelId },
-    L2capSend { cid: ChannelId, data: &'a [u8] },
-    L2capDisconnect { cid: ChannelId },
-}
+/// The HID facades use the shared action type under a profile-specific name.
+pub type HidAction<'a> = L2capAction<'a>;
+```
+
+```rust
 
 pub enum HidEvent<'a> {
     Connected { handle: ConnHandle, channels: HidChannels },
@@ -474,6 +481,8 @@ pub trait Application {
     fn handle_timeout(&mut self, now: Instant);
     fn service(&mut self, now: Instant, stack: &mut Self::Stack) -> Result<(), CoreError>;
     fn poll_stack_action(&mut self) -> Option<StackAction>;
+    fn handle_core_error(&mut self, error: CoreError);
+    fn finished(&self) -> bool;
 }
 
 pub enum StackAction {

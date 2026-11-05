@@ -1,9 +1,7 @@
 //! AVRCP Controller (CT) facade.
 
 use bt_classic_core::wire::Writer;
-use bt_classic_core::{
-    BdAddr, ConnHandle, DefaultStack, Error as CoreError, Event, Instant, L2capAction,
-};
+use bt_classic_core::{BdAddr, ConnHandle, Error as CoreError, Event, Instant, L2capAction};
 use bt_classic_obex::ImageHandle;
 
 use crate::error::Error;
@@ -40,7 +38,10 @@ impl AvrcpController {
     }
 
     /// Registers the AVCTP control PSM with the controller's channel policy.
-    pub fn register_psm(&self, stack: &mut DefaultStack) -> Result<(), CoreError> {
+    pub fn register_psms(
+        &self,
+        stack: &mut impl bt_classic_core::StackOps,
+    ) -> Result<(), CoreError> {
         stack.register_psm(crate::CONTROL_PSM, self.config().control_psm_policy())
     }
 
@@ -437,3 +438,9 @@ fn encode_attributes(attributes: &[u32], out: &mut [u8]) -> Result<usize, Error>
 
 /// A controller with the default configuration.
 pub type DefaultAvrcpController = AvrcpController;
+
+impl bt_classic_core::ActionSource for AvrcpController {
+    fn poll_action(&mut self) -> Option<L2capAction<'_>> {
+        AvrcpController::poll_action(self)
+    }
+}

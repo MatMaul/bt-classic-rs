@@ -235,7 +235,7 @@ impl<'a> A2dpSink<'a> {
     }
 
     /// Registers the AVDTP PSM with the sink's session policy.
-    pub fn register_psm(
+    pub fn register_psms(
         &self,
         stack: &mut impl bt_classic_core::StackOps,
     ) -> Result<(), CoreError> {
@@ -516,10 +516,7 @@ impl<'a> A2dpSink<'a> {
                     self.emit(A2dpEvent::Connected { handle, addr });
                     if self.connect_requested {
                         self.connect_requested = false;
-                        if let Err(error) = self.begin_discovery(handle) {
-                            self.emit(A2dpEvent::Error(error));
-                            return Err(error);
-                        }
+                        self.begin_discovery(handle)?;
                     } else if self.listening {
                         self.state = SinkState::Listening;
                     }
@@ -554,15 +551,11 @@ impl<'a> A2dpSink<'a> {
                 Ok(Some(info)) => {
                     let _ = info;
                     if let Some(handle) = self.handle {
-                        if let Err(error) = self.begin_signaling(handle) {
-                            self.emit(A2dpEvent::Error(error));
-                            return Err(error);
-                        }
+                        self.begin_signaling(handle)?;
                     }
                 }
                 Ok(None) => {}
                 Err(error) => {
-                    self.emit(A2dpEvent::Error(error));
                     return Err(error);
                 }
             }
@@ -583,10 +576,7 @@ impl<'a> A2dpSink<'a> {
             _ => self.avdtp.handle_core_event(now, event),
         };
         self.drain_avdtp();
-        if let Err(error) = result {
-            self.emit(A2dpEvent::Error(error));
-            return Err(error);
-        }
+        result?;
 
         if let Some(L2capEvent::Data { data, .. }) = event.l2cap() {
             if media && self.state == SinkState::Streaming {
@@ -1159,7 +1149,7 @@ impl bt_classic_core::Profile for A2dpSink<'_> {
     type Error = Error;
 
     fn register(&self, stack: &mut impl bt_classic_core::StackOps) -> Result<(), CoreError> {
-        self.register_psm(stack)
+        self.register_psms(stack)
     }
 
     fn listen(&mut self, now: Instant) -> Result<(), Error> {

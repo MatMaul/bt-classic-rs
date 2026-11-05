@@ -413,6 +413,18 @@ impl<
     const TX_CAPACITY: usize,
     const RX_BACKLOG: usize,
     const MAX_EVENTS: usize,
+> bt_classic_core::ActionSource for RfcommSession<MAX_DLCS, TX_CAPACITY, RX_BACKLOG, MAX_EVENTS>
+{
+    fn poll_action(&mut self) -> Option<L2capAction<'_>> {
+        RfcommSession::poll_action(self)
+    }
+}
+
+impl<
+    const MAX_DLCS: usize,
+    const TX_CAPACITY: usize,
+    const RX_BACKLOG: usize,
+    const MAX_EVENTS: usize,
 > RfcommSession<MAX_DLCS, TX_CAPACITY, RX_BACKLOG, MAX_EVENTS>
 {
     /// Creates a session.

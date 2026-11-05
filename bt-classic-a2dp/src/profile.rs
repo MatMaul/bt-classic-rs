@@ -71,6 +71,31 @@ pub struct MediaTx<'a> {
     pub frames: u8,
 }
 
+impl MediaTx<'_> {
+    /// Sends this packet with [`bt_classic_core::StackOps::l2cap_send`].
+    ///
+    /// A busy media channel is reported as [`bt_classic_core::Error::WouldBlock`]
+    /// and the packet is dropped. Unlike [`L2capAction::Send`], it is not queued
+    /// for a retry: a late media packet is worse than a lost one, and the sink
+    /// conceals the gap. Convert with `L2capAction::from(media)` when the retry
+    /// queue is wanted instead.
+    pub fn apply(
+        &self,
+        stack: &mut impl bt_classic_core::StackOps,
+    ) -> Result<(), bt_classic_core::Error> {
+        stack.l2cap_send(self.cid, self.data)
+    }
+}
+
+impl<'a> From<MediaTx<'a>> for L2capAction<'a> {
+    fn from(media: MediaTx<'a>) -> Self {
+        Self::Send {
+            cid: media.cid,
+            data: media.data,
+        }
+    }
+}
+
 /// An application-visible A2DP event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum A2dpEvent {

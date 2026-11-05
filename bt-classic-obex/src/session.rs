@@ -12,9 +12,9 @@ use bt_classic_core::{debug, info, warn};
 use bt_classic_core::collections::{Deque, Vec};
 
 use bt_classic_core::{
-    BdAddr, ChannelDirection, ChannelId, ConnHandle, ConnectionResult, DefaultStack,
-    Error as CoreError, Event, Instant, L2capAction, L2capChannelParams, L2capEvent, LinkEvent,
-    SdpEvent, SecurityRequirements, SecurityState, Status, sdp::SDP_PSM,
+    BdAddr, ChannelDirection, ChannelId, ConnHandle, ConnectionResult, Error as CoreError, Event,
+    Instant, L2capAction, L2capChannelParams, L2capEvent, LinkEvent, SdpEvent,
+    SecurityRequirements, SecurityState, Status, sdp::SDP_PSM,
 };
 
 use crate::error::Error;
@@ -180,6 +180,19 @@ impl<
     const ACTIONS: usize,
     const EVENTS: usize,
     const OUT: usize,
+> bt_classic_core::ActionSource for ObexSession<PACKET, BODY, ACTIONS, EVENTS, OUT>
+{
+    fn poll_action(&mut self) -> Option<L2capAction<'_>> {
+        ObexSession::poll_action(self)
+    }
+}
+
+impl<
+    const PACKET: usize,
+    const BODY: usize,
+    const ACTIONS: usize,
+    const EVENTS: usize,
+    const OUT: usize,
 > ObexSession<PACKET, BODY, ACTIONS, EVENTS, OUT>
 {
     /// Creates a client or server session.
@@ -231,7 +244,10 @@ impl<
     }
 
     /// Registers the OBEX PSM with the session's channel policy.
-    pub fn register_psm(&self, stack: &mut DefaultStack) -> Result<(), CoreError> {
+    pub fn register_psms(
+        &self,
+        stack: &mut impl bt_classic_core::StackOps,
+    ) -> Result<(), CoreError> {
         stack.register_psm(crate::PSM, self.config.psm_policy())
     }
 

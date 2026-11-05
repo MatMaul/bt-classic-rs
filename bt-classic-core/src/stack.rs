@@ -421,6 +421,31 @@ impl<
     /// Maximum synchronous payload buffered per link (`SCO_MTU`).
     pub const SCO_PAYLOAD_CAPACITY: usize = SCO_MTU;
 
+    /// Maximum encoded HCI command packet, including the type octet.
+    ///
+    /// Size a command buffer with this value. An HCI command is at most one
+    /// type octet, two opcode octets, one length octet, and 255 parameters.
+    pub const MAX_COMMAND_LEN: usize = 259;
+
+    /// Maximum outbound ACL fragment payload, in octets.
+    ///
+    /// This is the buffer [`Self::poll_acl`] needs. The stack never emits a
+    /// fragment larger than [`Self::max_acl_fragment`].
+    pub const MAX_ACL_FRAGMENT: usize = ACL_MTU;
+
+    /// Maximum outbound synchronous packet payload, in octets.
+    ///
+    /// This is the buffer [`Self::poll_sco`] needs. The stack never emits a
+    /// packet larger than [`Self::max_sco_packet`].
+    pub const MAX_SCO_PACKET: usize = SCO_MTU;
+
+    /// Maximum inbound controller packet, in octets, including the type octet.
+    ///
+    /// This is the receive buffer a transport needs for one complete ACL
+    /// packet: one type octet, four ACL header octets, and `ACL_MTU` payload.
+    /// Events and synchronous packets are smaller.
+    pub const MAX_CONTROLLER_PACKET: usize = ACL_MTU + 5;
+
     /// Creates a stack in the uninitialized state.
     pub fn new(config: StackConfig) -> Self {
         let mut l2cap = L2capState::new(config.l2cap_rtx);
@@ -4412,7 +4437,9 @@ impl<
                 }
             }
             InitStage::WriteInquiryMode => Command::WriteInquiryMode(
-                self.config.inquiry_mode.unwrap_or(InquiryMode::RssiAndExtended),
+                self.config
+                    .inquiry_mode
+                    .unwrap_or(InquiryMode::RssiAndExtended),
             ),
             InitStage::WriteScanEnable => Command::WriteScanEnable(self.config.scan_enable),
             InitStage::WritePageTimeout => Command::WritePageTimeout(self.config.page_timeout),

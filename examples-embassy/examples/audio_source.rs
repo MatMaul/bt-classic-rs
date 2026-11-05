@@ -1256,7 +1256,7 @@ impl Application for AudioSourceApp {
             // The A2DP source is served in every selection: its record is
             // always advertised and a headset that probes it and finds no
             // source hangs up before it opens the HFP SLC.
-            if let Err(error) = self.source.register_psm(stack) {
+            if let Err(error) = self.source.register_psms(stack) {
                 println!("A2DP PSM registration failed: {error:?}");
             }
             // The AVRCP target is served in every profile selection: the
