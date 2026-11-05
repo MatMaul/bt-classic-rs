@@ -452,10 +452,12 @@ impl Engine {
         })
     }
 
+    #[must_use]
     pub(crate) const fn config(&self) -> AvrcpConfig {
         self.config
     }
 
+    #[must_use]
     pub(crate) const fn state(&self) -> AvrcpState {
         self.state
     }
@@ -464,22 +466,27 @@ impl Engine {
         self.handle
     }
 
+    #[must_use]
     pub(crate) const fn peer_features(&self) -> u32 {
         self.peer_features
     }
 
+    #[must_use]
     pub(crate) const fn peer_version(&self) -> u16 {
         self.peer_version
     }
 
+    #[must_use]
     pub(crate) const fn events_dropped(&self) -> u32 {
         self.events_dropped
     }
 
+    #[must_use]
     pub(crate) const fn protocol_errors(&self) -> u32 {
         self.protocol_errors
     }
 
+    #[must_use]
     pub(crate) const fn target(&self) -> TargetConfig {
         self.target
     }
@@ -495,18 +502,22 @@ impl Engine {
         Ok(())
     }
 
+    #[must_use]
     pub(crate) fn is_connected(&self) -> bool {
         self.control.is_open()
     }
 
+    #[must_use]
     pub(crate) fn is_listening(&self) -> bool {
         self.listening
     }
 
+    #[must_use]
     pub(crate) fn is_browsing(&self) -> bool {
         self.browsing.is_open()
     }
 
+    #[must_use]
     pub(crate) fn is_cover_art_connected(&self) -> bool {
         self.cover_art.as_ref().is_some_and(CoverArt::is_connected)
     }

@@ -98,6 +98,7 @@ pub enum Ctype {
 
 impl Ctype {
     /// Decodes a four-bit command type.
+    #[must_use]
     pub const fn from_raw(raw: u8) -> Self {
         match raw & 0x0f {
             0x00 => Self::Control,
@@ -117,6 +118,7 @@ impl Ctype {
     }
 
     /// Returns the four-bit wire value.
+    #[must_use]
     pub const fn as_raw(self) -> u8 {
         match self {
             Self::Control => 0x00,
@@ -136,11 +138,13 @@ impl Ctype {
     }
 
     /// Returns whether this is a response command type.
+    #[must_use]
     pub const fn is_response(self) -> bool {
         self.as_raw() >= 0x08
     }
 
     /// Returns whether this is a command type.
+    #[must_use]
     pub const fn is_command(self) -> bool {
         !self.is_response()
     }
@@ -163,6 +167,7 @@ pub struct Frame<'a> {
 
 impl<'a> Frame<'a> {
     /// Creates a frame addressed to the panel subunit.
+    #[must_use]
     pub const fn panel(ctype: Ctype, opcode: u8, operands: &'a [u8]) -> Self {
         Self {
             ctype,
@@ -174,6 +179,7 @@ impl<'a> Frame<'a> {
     }
 
     /// Returns the encoded subunit address octet.
+    #[must_use]
     pub const fn address(&self) -> u8 {
         ((self.subunit_type & 0x1f) << 3) | (self.subunit_id & 0x07)
     }
@@ -194,6 +200,7 @@ impl<'a> Frame<'a> {
     }
 
     /// Returns the encoded frame length.
+    #[must_use]
     pub const fn encoded_len(&self) -> usize {
         AVC_HEADER_LEN + self.operands.len()
     }

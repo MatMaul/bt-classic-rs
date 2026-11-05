@@ -31,6 +31,7 @@
 
 #![no_std]
 #![deny(unsafe_code)]
+#![deny(missing_docs)]
 
 #[cfg(test)]
 extern crate std;
@@ -43,7 +44,7 @@ pub mod profile;
 pub mod sdp;
 mod session;
 
-#[doc(hidden)]
+/// Composes a static SDP service record. See [`bt_classic_core::sdp_record`].
 pub use bt_classic_core::sdp_record;
 
 pub use bip::{
@@ -51,7 +52,7 @@ pub use bip::{
     COVER_ART_TARGET, COVER_ART_UUID, IMAGE_PROPERTIES_TYPE, IMAGE_TYPE, ImageHandle,
     ImageProperties, LINKED_THUMBNAIL_TYPE,
 };
-pub use error::{Error, ObexError};
+pub use error::Error;
 pub use header::{Bytes, Header, HeaderIter, PacketWriter};
 pub use packet::{ConnectParams, Message, RequestOpcode, ResponseCode, VERSION as OBEX_VERSION};
 pub use profile::{

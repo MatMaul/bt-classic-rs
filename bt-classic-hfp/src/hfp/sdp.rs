@@ -163,11 +163,13 @@ pub struct RecordInfo {
 
 impl RecordInfo {
     /// Returns whether the record can be used by a Hands-Free unit.
+    #[must_use]
     pub const fn usable_for_hands_free(&self) -> bool {
         self.audio_gateway && self.server_channel.is_some()
     }
 
     /// Returns whether the record can be used by an Audio Gateway.
+    #[must_use]
     pub const fn usable_for_audio_gateway(&self) -> bool {
         self.hands_free && self.server_channel.is_some()
     }
@@ -211,11 +213,13 @@ static DISCOVERY_ATTRIBUTES: [AttributeRange; 4] = [
 ];
 
 /// Creates an idle Hands-Free-side discovery.
+#[must_use]
 pub(crate) const fn discovery() -> Discovery {
     Discovery::new(well_known::HANDS_FREE_AUDIO_GATEWAY, &DISCOVERY_ATTRIBUTES)
 }
 
 /// Creates an idle Audio-Gateway-side discovery (the peer's Hands-Free record).
+#[must_use]
 pub(crate) const fn discovery_for_audio_gateway() -> Discovery {
     Discovery::new(well_known::HANDS_FREE, &DISCOVERY_ATTRIBUTES)
 }

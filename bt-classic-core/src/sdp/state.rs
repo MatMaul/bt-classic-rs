@@ -126,6 +126,7 @@ pub(crate) struct SdpState<
 impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: usize>
     SdpState<MAX_CONNECTIONS, MAX_CHANNELS, L2CAP_MTU>
 {
+    #[must_use]
     pub(crate) fn new(config: SdpConfig) -> Self {
         let config_error = config.validate().err();
         if config_error.is_some() {
@@ -152,14 +153,17 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         self.config_error
     }
 
+    #[must_use]
     pub(crate) const fn server_enabled(&self) -> bool {
         self.config_error.is_none() && self.config.server.is_some()
     }
 
+    #[must_use]
     pub(crate) const fn protocol_errors(&self) -> u32 {
         self.server.protocol_errors()
     }
 
+    #[must_use]
     pub(crate) fn tx_scratch(&self) -> &[u8] {
         &self.tx_scratch[..self.tx_len]
     }
@@ -191,6 +195,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         Some(index)
     }
 
+    #[must_use]
     pub(crate) fn has_client(&self, handle: ConnHandle) -> bool {
         self.client_index(handle).is_some()
     }
@@ -219,6 +224,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         }
     }
 
+    #[must_use]
     pub(crate) fn on_channel_closed(
         &mut self,
         handle: ConnHandle,
@@ -532,6 +538,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
 
     // ---- ingress ----
 
+    #[must_use]
     pub(crate) fn client_receive(
         &mut self,
         handle: ConnHandle,
@@ -692,6 +699,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             })
     }
 
+    #[must_use]
     pub(crate) fn handle_timeout(&mut self, now: Instant) -> Vec<ClientEvent, SDP_EFFECTS> {
         let mut effects = Vec::new();
         for slot in &mut self.clients {

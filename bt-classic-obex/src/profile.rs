@@ -241,6 +241,7 @@ impl ObexConfig {
     };
 
     /// Returns the PSM policy for inbound OBEX channels.
+    #[must_use]
     pub const fn psm_policy(&self) -> PsmPolicy {
         let mut policy = PsmPolicy::from_channel_params(self.params);
         if let Some(security) = self.security {

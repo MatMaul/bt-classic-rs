@@ -63,11 +63,13 @@ pub const MSBC_PCM_SAMPLES: usize = Config::msbc().pcm_samples();
 /// sequence number is duplicated in the high nibble (`0b00` for zero and
 /// `0b11` for one), which lets a receiver validate and recover the sequence
 /// number even when some bits are corrupted.
+#[must_use]
 pub const fn h2_header(sequence: u8) -> [u8; H2_HEADER_LEN] {
     [H2_SYNC, h2_second_byte(sequence)]
 }
 
 /// Returns the second H2 header octet for `sequence`.
+#[must_use]
 pub const fn h2_second_byte(sequence: u8) -> u8 {
     let sequence = sequence & 0x03;
     let high = if sequence & 0x02 != 0 { 0xC0 } else { 0x00 };
@@ -125,6 +127,7 @@ impl Default for MsbcEncoder {
 
 impl MsbcEncoder {
     /// Creates an mSBC encoder.
+    #[must_use]
     pub fn new() -> Self {
         Self {
             inner: Encoder::new_msbc(),
@@ -133,6 +136,7 @@ impl MsbcEncoder {
     }
 
     /// Returns the next H2 sequence number.
+    #[must_use]
     pub const fn sequence(&self) -> u8 {
         self.sequence
     }
@@ -192,6 +196,7 @@ impl Default for MsbcDecoder {
 
 impl MsbcDecoder {
     /// Creates an mSBC decoder.
+    #[must_use]
     pub fn new() -> Self {
         Self {
             inner: Decoder::new(),

@@ -41,7 +41,8 @@
 //! - [`action`] — the shared SDP/L2CAP action type and its `apply` helper.
 //! - [`ops`] — the [`StackOps`] and [`Profile`] traits that let facades drive a
 //!   stack generically instead of hard-coding [`DefaultStack`].
-//! - [`stack`] — the sans-IO state machine, command scheduler, and queues.
+//! - [`mod@stack`] — the sans-IO state machine, command scheduler, and
+//!   queues. The crate root also exports the [`stack!`] macro.
 //! - [`gap`] — GAP local configuration, discovery, EIR parsing and
 //!   construction, connection management, and link information.
 //! - [`l2cap`] — L2CAP basic mode, ERTM negotiation/reliability, and multiple
@@ -55,6 +56,8 @@
 //! - [`wire`] — the bounded, fallible byte cursors shared by the protocol
 //!   decoders and slice encoders.
 //! - [`pcm`] — caller-provided PCM ring storage shared by the audio profiles.
+//! - `owned_event` — `alloc`-backed owned snapshots of application events
+//!   (available with the `alloc` feature).
 //! - `log` — the opt-in logging module, compiled with the `log` or `defmt`
 //!   feature (see the module documentation for the backend features).
 //!
@@ -69,6 +72,7 @@
 
 #![no_std]
 #![deny(unsafe_code)]
+#![deny(missing_docs)]
 
 #[cfg(feature = "alloc")]
 extern crate alloc;
@@ -85,6 +89,8 @@ pub mod gap;
 pub mod hci;
 pub mod l2cap;
 pub mod ops;
+#[cfg(feature = "alloc")]
+pub mod owned_event;
 pub mod pcm;
 pub mod pending;
 pub mod sco;
@@ -93,10 +99,9 @@ pub mod security;
 pub mod stack;
 pub mod time;
 pub mod wire;
-// The level macros are always available so call sites stay unconditional. Only
-// the implementations are feature-gated: with `log` or `defmt` they render
-// records, otherwise they expand to nothing.
-#[cfg(any(feature = "log", feature = "defmt"))]
+// The `log` module is always available; the level macros are feature-gated
+// internally so call sites stay unconditional. With `log` or `defmt` the macros
+// render records, otherwise they expand to nothing.
 pub mod log;
 #[cfg(not(any(feature = "log", feature = "defmt")))]
 mod log_noop;
@@ -126,6 +131,8 @@ pub use l2cap::{
     SIGNALING_CID,
 };
 pub use ops::{Profile, StackOps};
+#[cfg(feature = "alloc")]
+pub use owned_event::{OwnedDeviceInfo, OwnedEvent};
 pub use pending::{PendingActions, PendingL2cap, PendingSco, PendingSdp};
 pub use sco::{
     CodingFormat, DataPath, EscoParams, ScoInfo, ScoLinkType, ScoParams, ScoTx, VoiceSetting,
@@ -139,5 +146,7 @@ pub use sdp::{
 pub use security::{
     SecurityAction, SecurityManager, SecurityNotice, SecurityPolicy, SecurityStage,
 };
+#[cfg(feature = "alloc")]
+pub use stack::HeapStack;
 pub use stack::{AclTx, DefaultStack, InitStage, LocalVersion, Stack, StackConfig};
 pub use time::{Duration, Instant, earliest};

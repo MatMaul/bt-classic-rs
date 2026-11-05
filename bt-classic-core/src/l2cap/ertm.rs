@@ -90,6 +90,7 @@ pub(crate) enum Sar {
 
 impl Sar {
     /// Returns the two-bit SAR encoding.
+    #[must_use]
     pub(crate) const fn as_raw(self) -> u8 {
         match self {
             Self::Complete => 0b00,
@@ -100,6 +101,7 @@ impl Sar {
     }
 
     /// Decodes a two-bit SAR value.
+    #[must_use]
     pub(crate) const fn from_raw(raw: u8) -> Self {
         match raw & 0b11 {
             0b00 => Self::Complete,
@@ -125,6 +127,7 @@ pub(crate) enum Supervisory {
 
 impl Supervisory {
     /// Returns the two-bit supervisory function encoding.
+    #[must_use]
     pub(crate) const fn as_raw(self) -> u8 {
         match self {
             Self::Rr => 0b00,
@@ -135,6 +138,7 @@ impl Supervisory {
     }
 
     /// Decodes a two-bit supervisory function.
+    #[must_use]
     pub(crate) const fn from_raw(raw: u8) -> Self {
         match raw & 0b11 {
             0b00 => Self::Rr,
@@ -214,6 +218,7 @@ impl Control {
     ///
     /// Reserved bits are ignored, matching the lenient receive behavior
     /// expected of a host.
+    #[must_use]
     pub(crate) const fn decode(raw: u16) -> Self {
         if raw & 0x0001 == 0 {
             Self::I {
@@ -233,6 +238,7 @@ impl Control {
     }
 
     /// Returns whether this is an information frame.
+    #[must_use]
     pub(crate) const fn is_information(self) -> bool {
         matches!(self, Self::I { .. })
     }
@@ -386,11 +392,13 @@ impl<'a> Frame<'a> {
 /// `x^16 + x^15 + x^2 + 1` (reflected `0xa001`) with an initial value of zero.
 /// It is computed over the entire PDU up to the FCS field and transmitted
 /// little-endian.
+#[must_use]
 pub(crate) fn compute_fcs(data: &[u8]) -> u16 {
     data.iter().fold(0, |crc, &byte| update_fcs(crc, byte))
 }
 
 /// Folds one byte into an ERTM FCS state.
+#[must_use]
 pub(crate) fn update_fcs(crc: u16, byte: u8) -> u16 {
     let mut crc = crc ^ u16::from(byte);
     for _ in 0..8 {
@@ -417,6 +425,7 @@ pub(crate) struct Segment<'a> {
 
 impl Segment<'_> {
     /// Returns the information-field length this segment occupies.
+    #[must_use]
     pub(crate) const fn information_len(&self) -> usize {
         self.data.len()
             + if self.sdu_length.is_some() {
@@ -530,6 +539,7 @@ pub(crate) struct Reassembler<'a> {
 
 impl<'a> Reassembler<'a> {
     /// Creates a reassembler writing into `buffer`.
+    #[must_use]
     pub(crate) fn new(buffer: &'a mut [u8]) -> Self {
         Self {
             buffer,
@@ -545,11 +555,13 @@ impl<'a> Reassembler<'a> {
     }
 
     /// Returns whether a segmented SDU is in progress.
+    #[must_use]
     pub(crate) fn is_active(&self) -> bool {
         self.expected.is_some()
     }
 
     /// Borrows the SDU assembled so far.
+    #[must_use]
     pub(crate) fn sdu(&self) -> &[u8] {
         &self.buffer[..self.len]
     }

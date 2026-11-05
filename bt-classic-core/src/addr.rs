@@ -27,16 +27,19 @@ impl BdAddr {
     pub const NULL: Self = Self([0; 6]);
 
     /// Creates an address from HCI wire-order octets.
+    #[must_use]
     pub const fn new(octets: [u8; 6]) -> Self {
         Self(octets)
     }
 
     /// Returns the address in HCI wire order.
+    #[must_use]
     pub const fn octets(self) -> [u8; 6] {
         self.0
     }
 
     /// Returns a reference to the address in HCI wire order.
+    #[must_use]
     pub const fn as_octets(&self) -> &[u8; 6] {
         &self.0
     }
@@ -58,11 +61,13 @@ impl ConnHandle {
     ///
     /// This is appropriate when decoding an HCI field that combines the handle
     /// with flags.
+    #[must_use]
     pub const fn from_bits(bits: u16) -> Self {
         Self(bits & 0x0fff)
     }
 
     /// Returns the 12-bit handle value.
+    #[must_use]
     pub const fn raw(self) -> u16 {
         self.0
     }
@@ -79,22 +84,26 @@ impl ClassOfDevice {
     pub const UNSPECIFIED: Self = Self(0);
 
     /// Creates a Class of Device from its 24-bit value.
+    #[must_use]
     pub const fn new(raw: u32) -> Self {
         Self(raw & 0x00ff_ffff)
     }
 
     /// Creates a Class of Device from the three HCI octets, least-significant
     /// octet first.
+    #[must_use]
     pub const fn from_hci_bytes(bytes: [u8; 3]) -> Self {
         Self(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], 0]))
     }
 
     /// Returns the 24-bit value.
+    #[must_use]
     pub const fn raw(self) -> u32 {
         self.0
     }
 
     /// Returns the three HCI octets, least-significant octet first.
+    #[must_use]
     pub const fn to_hci_bytes(self) -> [u8; 3] {
         let bytes = self.0.to_le_bytes();
         [bytes[0], bytes[1], bytes[2]]
@@ -122,6 +131,7 @@ impl Role {
     }
 
     /// Returns the HCI role value.
+    #[must_use]
     pub const fn to_hci(self) -> u8 {
         match self {
             Self::Central => 0x00,
@@ -141,11 +151,13 @@ pub struct LinkKey([u8; 16]);
 
 impl LinkKey {
     /// Creates a link key from 16 octets.
+    #[must_use]
     pub const fn new(bytes: [u8; 16]) -> Self {
         Self(bytes)
     }
 
     /// Returns the link key as 16 octets.
+    #[must_use]
     pub const fn as_bytes(&self) -> &[u8; 16] {
         &self.0
     }
@@ -194,16 +206,19 @@ impl PinCode {
     }
 
     /// Returns the PIN bytes.
+    #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
         &self.bytes[..usize::from(self.len)]
     }
 
     /// Returns the PIN length in octets.
+    #[must_use]
     pub const fn len(&self) -> usize {
         self.len as usize
     }
 
     /// Returns whether the PIN is empty.
+    #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.len == 0
     }
@@ -265,6 +280,7 @@ impl LinkKeyType {
     }
 
     /// Returns the HCI key type value.
+    #[must_use]
     pub const fn to_hci(self) -> u8 {
         self as u8
     }
@@ -301,6 +317,7 @@ impl IoCapabilities {
     }
 
     /// Returns the HCI IO capability value.
+    #[must_use]
     pub const fn to_hci(self) -> u8 {
         self as u8
     }

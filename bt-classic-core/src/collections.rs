@@ -51,6 +51,7 @@ mod alloc_backend {
 
     impl<T, const N: usize> Vec<T, N> {
         /// Creates an empty vector. Does not allocate.
+        #[must_use]
         pub const fn new() -> Self {
             Self {
                 inner: AllocVec::new(),
@@ -75,21 +76,25 @@ mod alloc_backend {
         ///
         /// This is the maximum length the vector may reach, like
         /// `heapless::Vec::capacity`.
+        #[must_use]
         pub const fn capacity(&self) -> usize {
             N
         }
 
         /// Number of elements.
+        #[must_use]
         pub fn len(&self) -> usize {
             self.inner.len()
         }
 
         /// Whether the vector is empty.
+        #[must_use]
         pub fn is_empty(&self) -> bool {
             self.inner.is_empty()
         }
 
         /// Whether the vector has reached `N`.
+        #[must_use]
         pub fn is_full(&self) -> bool {
             self.inner.len() >= N
         }
@@ -126,11 +131,13 @@ mod alloc_backend {
         }
 
         /// Removes the element at `index`, shifting the rest left.
+        #[must_use]
         pub fn remove(&mut self, index: usize) -> T {
             self.inner.remove(index)
         }
 
         /// Removes the element at `index` by swapping it with the last one.
+        #[must_use]
         pub fn swap_remove(&mut self, index: usize) -> T {
             self.inner.swap_remove(index)
         }
@@ -194,11 +201,13 @@ mod alloc_backend {
         }
 
         /// The elements as a slice.
+        #[must_use]
         pub fn as_slice(&self) -> &[T] {
             self.inner.as_slice()
         }
 
         /// The elements as a mutable slice.
+        #[must_use]
         pub fn as_mut_slice(&mut self) -> &mut [T] {
             self.inner.as_mut_slice()
         }
@@ -231,6 +240,7 @@ mod alloc_backend {
         }
 
         /// Removes a range and returns an iterator over it.
+        #[must_use]
         pub fn drain<R>(&mut self, range: R) -> vec::Drain<'_, T>
         where
             R: core::ops::RangeBounds<usize>,
@@ -382,6 +392,7 @@ mod alloc_backend {
 
     impl<T, const N: usize> Deque<T, N> {
         /// Creates an empty deque. Does not allocate.
+        #[must_use]
         pub const fn new() -> Self {
             Self {
                 inner: VecDeque::new(),
@@ -389,21 +400,25 @@ mod alloc_backend {
         }
 
         /// The capacity bound `N`.
+        #[must_use]
         pub const fn capacity(&self) -> usize {
             N
         }
 
         /// Number of elements.
+        #[must_use]
         pub fn len(&self) -> usize {
             self.inner.len()
         }
 
         /// Whether the deque is empty.
+        #[must_use]
         pub fn is_empty(&self) -> bool {
             self.inner.is_empty()
         }
 
         /// Whether the deque has reached `N`.
+        #[must_use]
         pub fn is_full(&self) -> bool {
             self.inner.len() >= N
         }
@@ -488,6 +503,7 @@ mod alloc_backend {
         }
 
         /// Iterates from front to back.
+        #[must_use]
         pub fn iter(&self) -> vec_deque::Iter<'_, T> {
             self.inner.iter()
         }
@@ -526,6 +542,7 @@ mod alloc_backend {
         }
 
         /// Returns the contents as a contiguous slice.
+        #[must_use]
         pub fn make_contiguous(&mut self) -> &mut [T] {
             self.inner.make_contiguous()
         }
@@ -584,6 +601,7 @@ mod alloc_backend {
 
     impl<const N: usize> String<N> {
         /// Creates an empty string. Does not allocate.
+        #[must_use]
         pub const fn new() -> Self {
             Self {
                 inner: AllocString::new(),
@@ -591,11 +609,13 @@ mod alloc_backend {
         }
 
         /// Number of bytes.
+        #[must_use]
         pub fn len(&self) -> usize {
             self.inner.len()
         }
 
         /// Whether the string is empty.
+        #[must_use]
         pub fn is_empty(&self) -> bool {
             self.inner.is_empty()
         }
@@ -627,11 +647,13 @@ mod alloc_backend {
         }
 
         /// The contents as a string slice.
+        #[must_use]
         pub fn as_str(&self) -> &str {
             self.inner.as_str()
         }
 
         /// The contents as bytes.
+        #[must_use]
         pub fn as_bytes(&self) -> &[u8] {
             self.inner.as_bytes()
         }

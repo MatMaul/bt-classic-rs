@@ -46,6 +46,7 @@ pub struct AttributeRange {
 
 impl AttributeRange {
     /// Creates a single-attribute range.
+    #[must_use]
     pub const fn single(id: u16) -> Self {
         Self { start: id, end: id }
     }
@@ -60,6 +61,7 @@ impl AttributeRange {
     }
 
     /// Returns whether `id` is inside the range.
+    #[must_use]
     pub const fn contains(self, id: u16) -> bool {
         self.start <= id && id <= self.end
     }
@@ -124,11 +126,13 @@ pub struct UuidList<'a> {
 
 impl<'a> UuidList<'a> {
     /// Creates a list from the payload of a data-element sequence.
+    #[must_use]
     pub const fn new(data: &'a [u8]) -> Self {
         Self { data }
     }
 
     /// Iterates over the UUIDs.
+    #[must_use]
     pub const fn iter(&self) -> UuidIter<'a> {
         UuidIter {
             inner: Element::all(self.data),
@@ -136,11 +140,13 @@ impl<'a> UuidList<'a> {
     }
 
     /// Returns the number of UUIDs.
+    #[must_use]
     pub fn len(&self) -> usize {
         self.iter().count()
     }
 
     /// Returns whether the list is empty.
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.data.is_empty()
     }
@@ -173,11 +179,13 @@ pub struct AttributeRangeList<'a> {
 
 impl<'a> AttributeRangeList<'a> {
     /// Creates a list from the payload of a data-element sequence.
+    #[must_use]
     pub const fn new(data: &'a [u8]) -> Self {
         Self { data }
     }
 
     /// Iterates over the attribute ranges.
+    #[must_use]
     pub const fn iter(&self) -> AttributeRangeIter<'a> {
         AttributeRangeIter {
             inner: Element::all(self.data),
@@ -185,11 +193,13 @@ impl<'a> AttributeRangeList<'a> {
     }
 
     /// Returns the number of entries.
+    #[must_use]
     pub fn len(&self) -> usize {
         self.iter().count()
     }
 
     /// Returns whether the list is empty.
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.data.is_empty()
     }
@@ -229,16 +239,19 @@ pub struct AttributeList<'a> {
 
 impl<'a> AttributeList<'a> {
     /// Creates an attribute list from the sequence payload.
+    #[must_use]
     pub const fn new(data: &'a [u8]) -> Self {
         Self { data }
     }
 
     /// Creates an empty attribute list.
+    #[must_use]
     pub const fn empty() -> Self {
         Self { data: &[] }
     }
 
     /// Iterates over the attribute pairs.
+    #[must_use]
     pub const fn iter(&self) -> AttributeIter<'a> {
         AttributeIter {
             remaining: self.data,
@@ -247,11 +260,13 @@ impl<'a> AttributeList<'a> {
     }
 
     /// Returns the raw sequence payload.
+    #[must_use]
     pub const fn as_bytes(&self) -> &'a [u8] {
         self.data
     }
 
     /// Returns whether the list has no attributes.
+    #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.data.is_empty()
     }
@@ -472,11 +487,13 @@ pub struct AttributeLists<'a> {
 
 impl<'a> AttributeLists<'a> {
     /// Creates a list from the outer sequence payload.
+    #[must_use]
     pub const fn new(data: &'a [u8]) -> Self {
         Self { data }
     }
 
     /// Iterates over the per-record attribute lists.
+    #[must_use]
     pub const fn iter(&self) -> AttributeListsIter<'a> {
         AttributeListsIter {
             remaining: self.data,
@@ -484,11 +501,13 @@ impl<'a> AttributeLists<'a> {
     }
 
     /// Returns the number of attribute lists.
+    #[must_use]
     pub fn len(&self) -> usize {
         self.iter().count()
     }
 
     /// Returns whether the list is empty.
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.data.is_empty()
     }
@@ -752,6 +771,7 @@ fn decode_pair_element(input: &[u8]) -> Result<Option<(Element<'_>, usize)>, Sdp
 // ---- encoders ----
 
 /// Returns the encoded size of a sequence header for `payload_len`.
+#[must_use]
 pub(crate) fn sequence_header_len(payload_len: usize) -> usize {
     if payload_len <= u8::MAX as usize {
         2
@@ -809,6 +829,7 @@ fn write_attribute_id_to(writer: &mut Writer<'_>, id: u16) -> Result<(), Error> 
 }
 
 /// Returns the encoded size of an attribute pair.
+#[must_use]
 pub(crate) fn attribute_pair_len(id: u16, value: &Value<'_>) -> usize {
     let _ = id;
     3 + value.encoded_len()

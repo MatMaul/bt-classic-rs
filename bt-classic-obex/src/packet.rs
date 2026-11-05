@@ -153,6 +153,7 @@ impl RequestOpcode {
     /// Any code that is not one of the defined request opcodes is returned as
     /// [`RequestOpcode::Unknown`]; callers can answer it with
     /// `Not Implemented`.
+    #[must_use]
     pub const fn from_raw(raw: u8) -> Self {
         match raw {
             opcode::CONNECT => Self::Connect,
@@ -176,6 +177,7 @@ impl RequestOpcode {
     }
 
     /// Returns the wire opcode.
+    #[must_use]
     pub const fn as_raw(self) -> u8 {
         match self {
             Self::Connect => opcode::CONNECT,
@@ -200,11 +202,13 @@ impl RequestOpcode {
     }
 
     /// Returns whether this is `CONNECT`.
+    #[must_use]
     pub const fn is_connect(self) -> bool {
         matches!(self, Self::Connect)
     }
 
     /// Returns whether this is `DISCONNECT`.
+    #[must_use]
     pub const fn is_disconnect(self) -> bool {
         matches!(self, Self::Disconnect)
     }
@@ -285,6 +289,7 @@ pub enum ResponseCode {
 
 impl ResponseCode {
     /// Decodes a response code.
+    #[must_use]
     pub const fn from_raw(raw: u8) -> Self {
         match raw {
             response::CONTINUE => Self::Continue,
@@ -324,6 +329,7 @@ impl ResponseCode {
     }
 
     /// Returns the wire response code.
+    #[must_use]
     pub const fn as_raw(self) -> u8 {
         match self {
             Self::Continue => response::CONTINUE,
@@ -363,6 +369,7 @@ impl ResponseCode {
     }
 
     /// Returns whether the response is a successful final response.
+    #[must_use]
     pub const fn is_success(self) -> bool {
         matches!(
             self,
@@ -377,6 +384,7 @@ impl ResponseCode {
     }
 
     /// Returns whether the response requests another body chunk.
+    #[must_use]
     pub const fn is_continue(self) -> bool {
         matches!(self, Self::Continue)
     }
@@ -435,21 +443,25 @@ impl<'a> Message<'a> {
     }
 
     /// Returns the raw opcode or response code.
+    #[must_use]
     pub const fn code(self) -> u8 {
         self.code
     }
 
     /// Returns the request opcode.
+    #[must_use]
     pub const fn request_opcode(self) -> RequestOpcode {
         RequestOpcode::from_raw(self.code)
     }
 
     /// Returns the response code.
+    #[must_use]
     pub const fn response_code(self) -> ResponseCode {
         ResponseCode::from_raw(self.code)
     }
 
     /// Returns the bytes between the packet preamble and the header list.
+    #[must_use]
     pub const fn body(self) -> &'a [u8] {
         self.body
     }
@@ -459,6 +471,7 @@ impl<'a> Message<'a> {
     /// `CONNECT` requests carry four octets and `SETPATH` requests carry two.
     /// Response parameters depend on the request they answer and are obtained
     /// through [`Self::connect_params`] or [`Self::headers_after`].
+    #[must_use]
     pub fn params(self) -> &'a [u8] {
         let length = match self.code {
             opcode::CONNECT => 4,
@@ -469,11 +482,13 @@ impl<'a> Message<'a> {
     }
 
     /// Returns the packet headers, skipping operation-specific parameters.
+    #[must_use]
     pub fn headers(self) -> HeaderIter<'a> {
         HeaderIter::new(&self.body[self.params().len()..])
     }
 
     /// Returns the headers starting at `offset` in the packet body.
+    #[must_use]
     pub fn headers_after(self, offset: usize) -> HeaderIter<'a> {
         HeaderIter::new(&self.body[offset.min(self.body.len())..])
     }

@@ -5,11 +5,29 @@ The type listings are representative; the rustdoc for each crate is the
 authoritative reference. See [Architecture](ARCHITECTURE.md) for the sans-IO
 contract and the driving loop.
 
+`Event` is `#[non_exhaustive]`: match it with a wildcard arm. Retryable
+operations report `WouldBlock`, and each crate's error type exposes
+`is_would_block()` so a service loop can treat it uniformly.
+
 ## Core `Stack`
 
 ```rust
 pub struct Stack<const MAX_CONNECTIONS: usize = 4, ...> { /* private */ }
-pub type DefaultStack = Stack<4, 8, 1024, 672, 16>;
+pub type DefaultStack = Stack<4, 8, 1024, 672, 16, 64>;
+// With the `alloc` feature, `DefaultStack` and `HeapStack` both name the
+// larger heap-backed layout.
+pub type HeapStack = Stack<16, 64, 1024, 672, 128, 64>;
+
+// The positional const generics are easy to mis-order; `stack!` takes the
+// capacities by name and expands to the type.
+type MyStack = bt_classic_core::stack! {
+    connections: 4,
+    channels: 8,
+    acl_mtu: 1024,
+    l2cap_mtu: 672,
+    events: 16,
+    sco_mtu: 64,
+};
 
 impl Stack<...> {
     pub fn new(config: StackConfig) -> Self;
@@ -32,6 +50,11 @@ impl Stack<...> {
     pub const MAX_CONTROLLER_PACKET: usize;
 }
 ```
+
+Events borrow the stack's internal storage. With the `alloc` feature,
+`Event::into_owned()` copies an event into an `OwnedEvent` (with an
+`OwnedDeviceInfo` for discovery events) so it can be buffered, forwarded, or
+stored past the stack borrow.
 
 The core also exposes the caller-provided audio storage used by A2DP and
 HFP/HSP:
@@ -178,7 +201,7 @@ pub enum A2dpEvent {
     PcmUnderrun { handle: ConnHandle, frames: usize },
     PcmOverrun { handle: ConnHandle, frames: usize },
     RtpLoss { handle: ConnHandle, lost: u16 },
-    Error(A2dpError),
+    Error(Error),
 }
 ```
 
@@ -188,25 +211,73 @@ through the retry queue instead.
 
 Semantics are described in [A2DP](profiles/A2DP.md).
 
-`A2dpSink` also exposes:
+Both facades expose the same control, PCM, event, and timer surface:
 
 ```rust
 impl<'a> A2dpSink<'a> {
+    pub fn new(config: SinkConfig, pcm: PcmRing<'a, i16>) -> Result<Self, Error>;
+    pub fn config(&self) -> SinkConfig;
+    pub fn state(&self) -> SinkState;
+    pub fn stats(&self) -> SinkStats;
+    pub fn codec(&self) -> Option<CodecConfig>;
+    pub fn media_cid(&self) -> Option<ChannelId>;
+
+    pub fn listen(&mut self, now: Instant) -> Result<(), Error>;
     pub fn is_listening(&self) -> bool;
+    pub fn connect(&mut self, now: Instant, addr: BdAddr) -> Result<(), Error>;
+    pub fn connect_direct(&mut self, now: Instant, handle: ConnHandle, addr: BdAddr) -> Result<(), Error>;
+    pub fn disconnect(&mut self, now: Instant) -> Result<(), Error>;
+
     pub fn buffered_samples(&self) -> usize;
     pub fn buffered_frames(&self) -> usize;
+    pub fn read_pcm(&mut self, out: &mut [i16]) -> usize;
     pub fn discard_pcm(&mut self, samples: usize) -> usize;
-    pub fn set_delay(&mut self, now: Instant, delay: u16);
-    pub fn clear_delay(&mut self);
+    pub fn discard_frames(&mut self, frames: usize) -> usize;
+
+    pub fn queue_delay_report(&mut self, now: Instant, delay: u16);
+    pub fn clear_delay_report(&mut self);
     pub fn report_delay(&mut self, now: Instant, delay: u16) -> Result<(), Error>;
+
+    pub fn next_deadline(&self) -> Option<Instant>;
+    pub fn handle_timeout(&mut self, now: Instant);
+    pub fn poll_action(&mut self) -> Option<L2capAction<'_>>;
+    pub fn poll_event(&mut self) -> Option<A2dpEvent>;
+    pub fn events_dropped(&self) -> u32;
+    pub fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Error>;
+}
+
+impl<'a, const MEDIA_LEN: usize> A2dpSource<'a, MEDIA_LEN> {
+    pub fn new(config: SourceConfig, pcm: PcmRing<'a, i16>) -> Result<Self, Error>;
+    pub fn config(&self) -> SourceConfig;
+    pub fn state(&self) -> SourceState;
+    pub fn codec(&self) -> Option<CodecConfig>;
+    pub fn media_cid(&self) -> Option<ChannelId>;
+
+    pub fn connect(&mut self, now: Instant, addr: BdAddr) -> Result<(), Error>;
+    pub fn connect_direct(&mut self, now: Instant, handle: ConnHandle, addr: BdAddr) -> Result<(), Error>;
+    pub fn suspend(&mut self, now: Instant) -> Result<(), Error>;
+    pub fn resume(&mut self, now: Instant) -> Result<(), Error>;
+    pub fn close(&mut self, now: Instant) -> Result<(), Error>;
+    pub fn disconnect(&mut self, now: Instant) -> Result<(), Error>;
+
+    pub fn write_pcm(&mut self, samples: &[i16]) -> Result<usize, Error>;
+    pub fn buffered_frames(&self) -> usize;
+    pub fn poll_media(&mut self) -> Option<MediaTx<'_>>;
+
+    pub fn next_deadline(&self) -> Option<Instant>;
+    pub fn handle_timeout(&mut self, now: Instant);
+    pub fn poll_action(&mut self) -> Option<L2capAction<'_>>;
+    pub fn poll_event(&mut self) -> Option<A2dpEvent>;
+    pub fn events_dropped(&self) -> u32;
+    pub fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Error>;
 }
 ```
 
-`set_delay` keeps the latest value and lets the sink schedule and retry the
-AVDTP Delay Reporting transaction, stopping when the peer did not negotiate the
-capability (reported as `Error::DelayNotNegotiated`). `discard_pcm` drops
-buffered samples for clock-drift correction without reporting
-`PcmUnderrun`.
+`queue_delay_report` keeps the latest value and lets the sink schedule and retry
+the AVDTP Delay Reporting transaction, stopping when the peer did not negotiate
+the capability (reported as `Error::DelayNotNegotiated`). `report_delay` sends
+one report immediately. `discard_pcm` drops buffered samples for clock-drift
+correction without reporting `PcmUnderrun`.
 
 ## RFCOMM
 
@@ -220,24 +291,24 @@ pub enum RfcommEvent<'a> {
     Data { handle: ConnHandle, dlci: u8, data: &'a [u8] },
     Closed { handle: ConnHandle, dlci: u8, reason: Status },
     Credit { handle: ConnHandle, dlci: u8, credits: u8 },
-    Error(RfcommError),
+    Error(Error),
 }
 
 impl RfcommSession<...> {
-    pub fn new(config: RfcommConfig) -> Result<Self, RfcommError>;
-    pub fn listen(&mut self, now: Instant, handle: ConnHandle, server_channel: u8) -> Result<(), RfcommError>;
-    pub fn unlisten(&mut self, server_channel: u8) -> Result<(), RfcommError>;
-    pub fn connect(&mut self, now: Instant, handle: ConnHandle, server_channel: u8) -> Result<(), RfcommError>;
-    pub fn accept(&mut self, now: Instant, dlci: u8) -> Result<(), RfcommError>;
-    pub fn reject(&mut self, now: Instant, dlci: u8) -> Result<(), RfcommError>;
-    pub fn send(&mut self, dlci: u8, data: &[u8]) -> Result<(), RfcommError>;
-    pub fn close(&mut self, dlci: u8) -> Result<(), RfcommError>;
-    pub fn disconnect(&mut self, now: Instant) -> Result<(), RfcommError>;
+    pub fn new(config: RfcommConfig) -> Result<Self, Error>;
+    pub fn listen(&mut self, now: Instant, handle: ConnHandle, server_channel: u8) -> Result<(), Error>;
+    pub fn unlisten(&mut self, server_channel: u8) -> Result<(), Error>;
+    pub fn connect(&mut self, now: Instant, handle: ConnHandle, server_channel: u8) -> Result<(), Error>;
+    pub fn accept(&mut self, now: Instant, dlci: u8) -> Result<(), Error>;
+    pub fn reject(&mut self, now: Instant, dlci: u8) -> Result<(), Error>;
+    pub fn send(&mut self, dlci: u8, data: &[u8]) -> Result<(), Error>;
+    pub fn close(&mut self, dlci: u8) -> Result<(), Error>;
+    pub fn disconnect(&mut self, now: Instant) -> Result<(), Error>;
     pub fn register_psms(&self, stack: &mut impl StackOps) -> Result<(), Error>;
     pub fn poll_action(&mut self) -> Option<L2capAction<'_>>;
     pub fn has_action(&self) -> bool;
     pub fn poll_event(&mut self) -> Option<RfcommEvent<'_>>;
-    pub fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), RfcommError>;
+    pub fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Error>;
     pub fn handle_timeout(&mut self, now: Instant);
     pub fn next_deadline(&self) -> Option<Instant>;
 }
@@ -293,7 +364,7 @@ pub enum HspEvent {
     PcmOverrun { handle: ConnHandle, frames: usize },
     SecurityRequired { handle: ConnHandle, requirements: SecurityRequirements },
     Disconnected { handle: ConnHandle, reason: Status },
-    Error(HspError),
+    Error(Error),
 }
 ```
 
@@ -339,7 +410,7 @@ pub enum HfpEvent {
     PcmOverrun { handle: ConnHandle, frames: usize },
     SecurityRequired { handle: ConnHandle, requirements: SecurityRequirements },
     Disconnected { handle: ConnHandle, reason: Status },
-    Error(HfpError),
+    Error(Error),
 }
 ```
 
@@ -414,7 +485,7 @@ pub enum AvrcpEvent<'a> {
     CoverArtDisconnected { handle: ConnHandle, reason: Status },
     Disconnected { handle: ConnHandle, reason: Status },
     SecurityRequired { handle: ConnHandle, requirements: SecurityRequirements },
-    Error(AvrcpError),
+    Error(Error),
 }
 ```
 
@@ -445,7 +516,7 @@ pub enum ObexEvent<'a> {
     Complete { handle: ConnHandle, response: ResponseCode },
     Disconnected { handle: ConnHandle, reason: Status },
     SecurityRequired { handle: ConnHandle, requirements: SecurityRequirements },
-    Error(ObexError),
+    Error(Error),
 }
 ```
 
@@ -493,13 +564,13 @@ pub enum HidEvent<'a> {
     OutputReport { handle: ConnHandle, report_id: u8, data: &'a [u8] },
     FeatureReport { handle: ConnHandle, report_id: u8, data: &'a [u8] },
     ReportRequest { handle: ConnHandle, request: HidReportRequest },
-    Handshake { handle: ConnHandle, status: HidStatus },
+    Handshake { handle: ConnHandle, status: HandshakeStatus },
     ProtocolChanged { handle: ConnHandle, protocol: HidProtocol },
     IdleChanged { handle: ConnHandle, idle: u8 },
     VirtualCableUnplug { handle: ConnHandle },
     Disconnected { handle: ConnHandle, reason: Status },
     SecurityRequired { handle: ConnHandle, requirements: SecurityRequirements },
-    Error(HidError),
+    Error(Error),
 }
 ```
 

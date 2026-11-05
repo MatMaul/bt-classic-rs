@@ -21,6 +21,7 @@ pub enum PbFlag {
 
 impl PbFlag {
     /// Decodes the two flag bits.
+    #[must_use]
     pub const fn from_bits(bits: u8) -> Self {
         match bits & 0b11 {
             0b00 => Self::FirstNonFlushable,
@@ -31,16 +32,19 @@ impl PbFlag {
     }
 
     /// Returns the two flag bits.
+    #[must_use]
     pub const fn to_bits(self) -> u8 {
         self as u8
     }
 
     /// Returns whether this is the first fragment of a higher-layer PDU.
+    #[must_use]
     pub const fn is_first(self) -> bool {
         !matches!(self, Self::Continuing)
     }
 
     /// Returns whether this is a complete higher-layer PDU.
+    #[must_use]
     pub const fn is_complete(self) -> bool {
         matches!(self, Self::Complete)
     }
@@ -63,6 +67,7 @@ pub enum BroadcastFlag {
 
 impl BroadcastFlag {
     /// Decodes the two broadcast bits.
+    #[must_use]
     pub const fn from_bits(bits: u8) -> Self {
         match bits & 0b11 {
             0b00 => Self::PointToPoint,
@@ -73,6 +78,7 @@ impl BroadcastFlag {
     }
 
     /// Returns the two broadcast bits.
+    #[must_use]
     pub const fn to_bits(self) -> u8 {
         self as u8
     }
@@ -95,11 +101,13 @@ impl AclHeader {
     pub const LEN: usize = 4;
 
     /// Creates a header from its fields.
+    #[must_use]
     pub const fn new(handle: ConnHandle, pb: PbFlag, bc: BroadcastFlag) -> Self {
         Self { handle, pb, bc }
     }
 
     /// Decodes the 16-bit handle/flags field.
+    #[must_use]
     pub const fn from_raw(raw: u16) -> Self {
         Self {
             handle: ConnHandle::from_bits(raw),
@@ -114,6 +122,7 @@ impl AclHeader {
     /// higher-layer PDU; the controller-facing value for such a PDU is
     /// [`PbFlag::FirstFlushable`], because `0b11` was previously used and is no
     /// longer a valid packet-boundary value.
+    #[must_use]
     pub const fn to_raw(self) -> u16 {
         let pb = match self.pb {
             PbFlag::Complete => PbFlag::FirstFlushable,

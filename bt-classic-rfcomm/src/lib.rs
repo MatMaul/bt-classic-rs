@@ -40,6 +40,7 @@
 
 #![no_std]
 #![deny(unsafe_code)]
+#![deny(missing_docs)]
 
 #[cfg(test)]
 extern crate std;
@@ -51,8 +52,6 @@ pub mod sdp;
 pub mod session;
 
 pub use error::{Error, FrameError};
-/// Alias for [`Error`] using the name from the implementation plan.
-pub type RfcommError = Error;
 pub use frame::PSM;
 pub use mcc::{Mcc, MccType, Msc, Pn, Rls, Rpn};
 pub use sdp::ServerChannels;

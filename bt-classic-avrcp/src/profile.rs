@@ -56,6 +56,7 @@ pub enum CoverArtKind {
 
 impl CoverArtKind {
     /// Returns the BIP object type.
+    #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Properties => bt_classic_obex::IMAGE_PROPERTIES_TYPE,
@@ -64,6 +65,7 @@ impl CoverArtKind {
         }
     }
 
+    #[must_use]
     pub(crate) const fn from_object(object: bt_classic_obex::BipObjectType) -> Self {
         match object {
             bt_classic_obex::BipObjectType::ImageProperties => Self::Properties,
@@ -151,6 +153,7 @@ pub enum PassthroughOperation {
 
 impl PassthroughOperation {
     /// Decodes a passthrough operation identifier.
+    #[must_use]
     pub const fn from_raw(raw: u8) -> Self {
         match raw & 0x7f {
             0x00 => Self::Select,
@@ -180,6 +183,7 @@ impl PassthroughOperation {
     }
 
     /// Returns the wire value.
+    #[must_use]
     pub const fn as_raw(self) -> u8 {
         match self {
             Self::Select => 0x00,
@@ -294,6 +298,7 @@ impl TargetConfig {
     };
 
     /// Returns whether `event` is advertised.
+    #[must_use]
     pub const fn supports(&self, event: NotificationEvent) -> bool {
         let raw = event.as_raw();
         raw < 16 && self.supported_events & (1 << raw) != 0
@@ -401,6 +406,7 @@ impl AvrcpConfig {
     };
 
     /// Returns the PSM policy for inbound AVCTP control channels.
+    #[must_use]
     pub const fn control_psm_policy(&self) -> PsmPolicy {
         let mut policy = PsmPolicy::from_channel_params(self.control_params);
         if let Some(security) = self.security {
@@ -410,6 +416,7 @@ impl AvrcpConfig {
     }
 
     /// Returns the PSM policy for inbound AVCTP browsing channels.
+    #[must_use]
     pub const fn browsing_psm_policy(&self) -> PsmPolicy {
         let mut policy = PsmPolicy::from_channel_params(self.browsing_params);
         if let Some(security) = self.security {
@@ -419,6 +426,7 @@ impl AvrcpConfig {
     }
 
     /// Returns the PSM policy for the cover-art OBEX channel.
+    #[must_use]
     pub const fn cover_art_psm_policy(&self) -> PsmPolicy {
         let mut policy = PsmPolicy::from_channel_params(self.cover_art.params);
         if let Some(security) = self.security {

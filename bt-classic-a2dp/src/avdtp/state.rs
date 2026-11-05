@@ -99,6 +99,7 @@ impl SessionConfig {
     /// either L2CAP mode so a peer that requests Enhanced Retransmission is
     /// followed; the A2DP facades set the preferred mode with
     /// [`Self::media_mode`].
+    #[must_use]
     pub const fn psm_policy(&self) -> PsmPolicy {
         let mtu = if self.media_mtu > self.signaling_mtu {
             self.media_mtu
@@ -534,6 +535,7 @@ impl Session {
     }
 
     /// Returns the session configuration.
+    #[must_use]
     pub const fn config(&self) -> SessionConfig {
         self.config
     }
@@ -566,11 +568,13 @@ impl Session {
     }
 
     /// Returns the local stream endpoints.
+    #[must_use]
     pub fn local_seps(&self) -> &[LocalSep] {
         &self.local_seps
     }
 
     /// Returns the cached remote stream endpoints.
+    #[must_use]
     pub fn remote_seps(&self) -> &[RemoteSep] {
         &self.remote_seps
     }
@@ -603,16 +607,19 @@ impl Session {
     }
 
     /// Returns the most recently reported peer delay.
+    #[must_use]
     pub const fn last_delay(&self) -> u16 {
         self.last_delay
     }
 
     /// Returns the counters.
+    #[must_use]
     pub const fn counters(&self) -> Counters {
         self.counters
     }
 
     /// Returns the payload of the most recent media SDU.
+    #[must_use]
     pub fn media_rx(&self) -> &[u8] {
         &self.media_rx[..self.media_rx_len]
     }

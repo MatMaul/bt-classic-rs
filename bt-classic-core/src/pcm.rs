@@ -11,7 +11,7 @@
 //! [`PcmRing`] is the bounded FIFO over one slice. The same types serve 16-bit
 //! HFP and A2DP samples and 8-bit HSP samples.
 //!
-//! With the `alloc` feature, [`PcmBuffers::leaked`] allocates a pair once and
+//! With the `alloc` feature, `PcmBuffers::leaked` allocates a pair once and
 //! hands out `'static` storage, which keeps application code free of explicit
 //! buffer fields.
 
@@ -20,7 +20,7 @@
 /// The facade borrows both slices for its lifetime, so the buffers outlive the
 /// facade. Each slice is the full capacity of its ring.
 ///
-/// With the `alloc` feature, [`Self::leaked`] is a convenience for applications
+/// With the `alloc` feature, `Self::leaked` is a convenience for applications
 /// that never drop the stack and let the allocator own the buffers.
 pub struct PcmBuffers<'a, T> {
     tx: &'a mut [T],
@@ -33,21 +33,25 @@ impl<'a, T> PcmBuffers<'a, T> {
     /// The two slices do not have to be the same length; each ring is bounded by
     /// its own slice. An empty slice is accepted and makes that ring reject
     /// every write while reads return nothing.
+    #[must_use]
     pub const fn new(tx: &'a mut [T], rx: &'a mut [T]) -> Self {
         Self { tx, rx }
     }
 
     /// The transmit ring capacity, in samples.
+    #[must_use]
     pub const fn tx_capacity(&self) -> usize {
         self.tx.len()
     }
 
     /// The receive ring capacity, in samples.
+    #[must_use]
     pub const fn rx_capacity(&self) -> usize {
         self.rx.len()
     }
 
     /// Splits the pair into its transmit and receive slices.
+    #[must_use]
     pub fn into_parts(self) -> (&'a mut [T], &'a mut [T]) {
         (self.tx, self.rx)
     }
@@ -91,6 +95,7 @@ pub struct PcmRing<'a, T> {
 
 impl<'a, T: Copy> PcmRing<'a, T> {
     /// Wraps a slice as an empty ring.
+    #[must_use]
     pub const fn new(data: &'a mut [T]) -> Self {
         Self {
             data,
@@ -100,16 +105,19 @@ impl<'a, T: Copy> PcmRing<'a, T> {
     }
 
     /// Number of buffered samples.
+    #[must_use]
     pub const fn len(&self) -> usize {
         self.len
     }
 
     /// Whether the ring holds no samples.
+    #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.len == 0
     }
 
     /// The ring capacity, which is the length of the backing slice.
+    #[must_use]
     pub const fn capacity(&self) -> usize {
         self.data.len()
     }
@@ -176,6 +184,7 @@ impl<'a, T: Copy> PcmRing<'a, T> {
     /// stops at the same point: the first sample that does not fit is left
     /// unwritten. The accepted samples are at most two contiguous spans of the
     /// backing slice, so each span is copied whole.
+    #[must_use]
     pub fn push_slice(&mut self, items: &[T]) -> usize {
         let count = items.len().min(self.capacity() - self.len);
         if count == 0 {
@@ -212,7 +221,7 @@ where
     /// Allocates a zeroed ring and leaks its storage.
     ///
     /// The returned ring is `'static`, so it can be stored next to the facade
-    /// borrowing it. Like [`PcmBuffers::leaked`], the memory is never freed.
+    /// borrowing it. Like `PcmBuffers::leaked`, the memory is never freed.
     #[must_use]
     pub fn leaked(len: usize) -> Self {
         Self::new(leaked_slice(len))

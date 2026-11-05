@@ -146,6 +146,7 @@ impl Default for HspConfig {
 
 impl HspConfig {
     /// Creates a Headset configuration.
+    #[must_use]
     pub fn headset() -> Self {
         Self {
             rfcomm: RfcommConfig {
@@ -157,6 +158,7 @@ impl HspConfig {
     }
 
     /// Creates an Audio Gateway configuration on `server_channel`.
+    #[must_use]
     pub fn audio_gateway(server_channel: u8) -> Self {
         Self {
             rfcomm: RfcommConfig {

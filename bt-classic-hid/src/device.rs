@@ -111,6 +111,7 @@ impl<const REPORT: usize, const ACTIONS: usize, const EVENTS: usize, const OUT: 
     }
 
     /// Returns the device configuration.
+    #[must_use]
     pub const fn config(&self) -> HidDeviceConfig {
         self.config
     }
@@ -128,6 +129,7 @@ impl<const REPORT: usize, const ACTIONS: usize, const EVENTS: usize, const OUT: 
     }
 
     /// Returns the public state.
+    #[must_use]
     pub const fn state(&self) -> HidState {
         self.state
     }
@@ -151,16 +153,19 @@ impl<const REPORT: usize, const ACTIONS: usize, const EVENTS: usize, const OUT: 
     }
 
     /// Returns whether both HID channels are open.
+    #[must_use]
     pub const fn is_connected(&self) -> bool {
         matches!(self.state, HidState::Connected)
     }
 
     /// Returns the current protocol.
+    #[must_use]
     pub const fn protocol(&self) -> Protocol {
         self.protocol
     }
 
     /// Returns the current idle rate in 4 ms units.
+    #[must_use]
     pub const fn idle(&self) -> u8 {
         self.idle
     }
@@ -171,11 +176,13 @@ impl<const REPORT: usize, const ACTIONS: usize, const EVENTS: usize, const OUT: 
     }
 
     /// Returns the number of events dropped because the queue was full.
+    #[must_use]
     pub const fn events_dropped(&self) -> u32 {
         self.events_dropped
     }
 
     /// Returns the number of malformed HIDP messages observed.
+    #[must_use]
     pub const fn protocol_errors(&self) -> u32 {
         self.protocol_errors
     }

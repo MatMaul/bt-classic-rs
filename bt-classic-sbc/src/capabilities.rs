@@ -38,6 +38,7 @@ pub struct Capabilities {
 impl Capabilities {
     /// The mandatory A2DP SBC capability set: 44.1/48 kHz, every channel mode,
     /// 4/8/12/16 blocks, 4/8 subbands, SNR and loudness allocation, bitpool 2-53.
+    #[must_use]
     pub const fn a2dp_mandatory() -> Self {
         Self {
             sampling_frequencies: SamplingFrequency::Hz44100.mask()
@@ -58,6 +59,7 @@ impl Capabilities {
     }
 
     /// Builds capabilities that advertise exactly one configuration.
+    #[must_use]
     pub const fn from_config(config: Config) -> Self {
         Self {
             sampling_frequencies: config.frequency.mask(),

@@ -72,6 +72,7 @@ pub struct Discovery<T: Copy> {
 
 impl<T: Copy> Discovery<T> {
     /// Creates an idle discovery for `pattern` and `attributes`.
+    #[must_use]
     pub const fn new(pattern: Uuid, attributes: &'static [AttributeRange]) -> Self {
         Self {
             phase: Phase::Idle,
@@ -113,6 +114,7 @@ impl<T: Copy> Discovery<T> {
     }
 
     /// Returns whether discovery is in progress.
+    #[must_use]
     pub const fn is_active(&self) -> bool {
         !matches!(self.phase, Phase::Idle)
     }
@@ -209,6 +211,7 @@ impl<T: Copy> Discovery<T> {
     }
 
     /// Abandons discovery after an SDP transaction error.
+    #[must_use]
     pub fn on_error(&mut self, handle: ConnHandle, error: SdpError) -> DiscoveryError {
         self.abort(handle);
         DiscoveryError::Sdp(error)
@@ -220,16 +223,19 @@ impl<T: Copy> Discovery<T> {
     }
 
     /// Returns whether an action is queued.
+    #[must_use]
     pub fn has_action(&self) -> bool {
         !self.pending.is_empty()
     }
 
     /// Returns the current service search pattern.
+    #[must_use]
     pub fn pattern(&self) -> &[Uuid] {
         &self.pattern
     }
 
     /// Returns the attribute ranges to request.
+    #[must_use]
     pub const fn attributes(&self) -> &'static [AttributeRange] {
         self.attributes
     }

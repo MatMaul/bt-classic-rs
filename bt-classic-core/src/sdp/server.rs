@@ -59,6 +59,7 @@ pub struct Attribute {
 
 impl Attribute {
     /// Creates a service attribute. Usable in `static` initializers.
+    #[must_use]
     pub const fn new(id: u16, value: Value<'static>) -> Self {
         Self { id, value }
     }
@@ -75,6 +76,7 @@ pub struct ServiceRecord {
 
 impl ServiceRecord {
     /// Creates a service record. Usable in `static` initializers.
+    #[must_use]
     pub const fn new(handle: u32, attributes: &'static [Attribute]) -> Self {
         Self { handle, attributes }
     }
@@ -223,6 +225,7 @@ pub(crate) struct ServerState<const MAX_CHANNELS: usize> {
 }
 
 impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
+    #[must_use]
     pub(crate) const fn new() -> Self {
         Self {
             transactions: Vec::new(),
@@ -231,6 +234,7 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
         }
     }
 
+    #[must_use]
     pub(crate) const fn protocol_errors(&self) -> u32 {
         self.protocol_errors
     }
@@ -248,6 +252,7 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
     /// Processes one SDP PDU and writes a response into `out`.
     ///
     /// Returns the response length, or zero when the PDU must be dropped.
+    #[must_use]
     pub(crate) fn handle_pdu(
         &mut self,
         _handle: ConnHandle,

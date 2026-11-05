@@ -47,6 +47,7 @@ pub enum BipObjectType {
 
 impl BipObjectType {
     /// Returns the OBEX `Type` string.
+    #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::ImageProperties => IMAGE_PROPERTIES_TYPE,
@@ -56,6 +57,7 @@ impl BipObjectType {
     }
 
     /// Returns the OBEX `Type` bytes.
+    #[must_use]
     pub const fn as_bytes(self) -> &'static [u8] {
         self.as_str().as_bytes()
     }
@@ -117,11 +119,13 @@ impl ImageHandle {
     }
 
     /// Returns the handle bytes.
+    #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
         &self.bytes[..usize::from(self.len)]
     }
 
     /// Returns the handle as a string.
+    #[must_use]
     pub fn as_str(&self) -> &str {
         core::str::from_utf8(self.as_bytes()).unwrap_or("")
     }
@@ -393,11 +397,13 @@ impl<
     }
 
     /// Returns the public session state.
+    #[must_use]
     pub const fn state(&self) -> ObexState {
         self.session.state()
     }
 
     /// Returns whether the OBEX connection is established.
+    #[must_use]
     pub const fn is_connected(&self) -> bool {
         self.session.is_connected()
     }
@@ -413,16 +419,19 @@ impl<
     }
 
     /// Returns the peer's maximum OBEX packet length.
+    #[must_use]
     pub const fn peer_max_packet(&self) -> u16 {
         self.session.peer_max_packet()
     }
 
     /// Returns the number of dropped events.
+    #[must_use]
     pub const fn events_dropped(&self) -> u32 {
         self.session.events_dropped()
     }
 
     /// Returns the number of malformed packets observed.
+    #[must_use]
     pub const fn protocol_errors(&self) -> u32 {
         self.session.protocol_errors()
     }
@@ -697,11 +706,13 @@ impl<
     }
 
     /// Returns the public session state.
+    #[must_use]
     pub const fn state(&self) -> ObexState {
         self.session.state()
     }
 
     /// Returns whether the OBEX connection is established.
+    #[must_use]
     pub const fn is_connected(&self) -> bool {
         self.session.is_connected()
     }
@@ -717,6 +728,7 @@ impl<
     }
 
     /// Returns the peer's maximum OBEX packet length.
+    #[must_use]
     pub const fn peer_max_packet(&self) -> u16 {
         self.session.peer_max_packet()
     }
@@ -816,11 +828,13 @@ impl<
     }
 
     /// Returns the number of dropped events.
+    #[must_use]
     pub const fn events_dropped(&self) -> u32 {
         self.session.events_dropped()
     }
 
     /// Returns the number of malformed packets observed.
+    #[must_use]
     pub const fn protocol_errors(&self) -> u32 {
         self.session.protocol_errors()
     }

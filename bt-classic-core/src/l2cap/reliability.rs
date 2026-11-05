@@ -66,6 +66,7 @@ impl ErtmTxFrame {
     }
 
     /// Returns the complete encoded L2CAP PDU length.
+    #[must_use]
     pub(crate) const fn encoded_len(self, fcs: bool) -> usize {
         4 + 2 + self.information_len() + if fcs { 2 } else { 0 }
     }
@@ -176,6 +177,7 @@ pub(crate) struct ErtmChannel {
 impl ErtmChannel {
     /// Creates the reliability state from the negotiated local and peer
     /// parameters.
+    #[must_use]
     pub(crate) fn new(local: &ErtmParams, remote: &ErtmParams) -> Self {
         // FCS is a channel-wide option in practice: BTstack activates it when
         // either Configuration Request asks for it, and uses that setting in
@@ -225,6 +227,7 @@ impl ErtmChannel {
     ///
     /// FCS is negotiated channel-wide: either side's request enables it in both
     /// directions.
+    #[must_use]
     pub(crate) const fn tx_fcs(&self) -> bool {
         self.tx_fcs
     }
@@ -233,31 +236,37 @@ impl ErtmChannel {
     ///
     /// FCS is negotiated channel-wide: either side's request enables it in both
     /// directions.
+    #[must_use]
     pub(crate) const fn rx_fcs(&self) -> bool {
         self.rx_fcs
     }
 
     /// Returns the local receive MPS.
+    #[must_use]
     pub(crate) const fn local_mps(&self) -> u16 {
         self.local_mps
     }
 
     /// Returns whether an SDU is awaiting acknowledgement.
+    #[must_use]
     pub(crate) const fn tx_active(&self) -> bool {
         self.tx_active
     }
 
     /// Returns whether transmission is currently stalled.
+    #[must_use]
     pub(crate) const fn stalled(&self) -> bool {
         self.stalled
     }
 
     /// Returns a copy of the reliability counters.
+    #[must_use]
     pub(crate) const fn counters(&self) -> ErtmCounters {
         self.counters
     }
 
     /// Returns whether the channel has a control or information frame ready.
+    #[must_use]
     pub(crate) fn has_tx(&self) -> bool {
         if self.pending_ack || self.pending_rnr || self.pending_srej.is_some() {
             return true;
@@ -489,6 +498,7 @@ impl ErtmChannel {
     }
 
     /// Handles a retransmission or monitor timer expiry.
+    #[must_use]
     pub(crate) fn handle_timeout(&mut self, now: Instant) -> ErtmTimeout {
         if self.unacked == 0 {
             self.retransmission_deadline = None;
@@ -527,6 +537,7 @@ impl ErtmChannel {
     }
 
     /// Releases the transmit SDU after a controller flush.
+    #[must_use]
     pub(crate) fn flush(&mut self) -> ErtmFlush {
         self.counters.flushes = self.counters.flushes.saturating_add(1);
         let lost = (self.tx_active && self.unacked > 0).then(|| {
@@ -653,6 +664,7 @@ impl ErtmChannel {
 
     /// Completes the current PDU, validating the FCS and updating reliability
     /// state.
+    #[must_use]
     pub(crate) fn finish_pdu<const N: usize>(
         &mut self,
         sdu: &mut Vec<u8, N>,

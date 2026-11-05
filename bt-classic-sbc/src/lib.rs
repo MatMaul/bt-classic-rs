@@ -54,6 +54,7 @@
 
 #![no_std]
 #![deny(unsafe_code)]
+#![deny(missing_docs)]
 // The DSP loops index fixed-size tables directly to mirror the specification
 // and keep the fixed-point arithmetic explicit.
 #![allow(clippy::needless_range_loop)]
@@ -64,6 +65,7 @@ extern crate std;
 /// Returns `N` when it is a compile-time dimension, or `runtime` for the
 /// generic kernel instantiation (which passes zero).
 #[inline(always)]
+#[must_use]
 pub(crate) const fn dim<const N: usize>(runtime: usize) -> usize {
     if N == 0 { runtime } else { N }
 }
@@ -85,18 +87,9 @@ pub use config::{
     SamplingFrequency, Subbands,
 };
 pub use decoder::{DecodedFrame, Decoder};
-pub use encoder::{Encoder, SYNC_WORD};
+pub use encoder::Encoder;
 pub use error::Error;
 pub use msbc::{
     H2_HEADER_LEN, MSBC_FRAME_LEN, MSBC_PACKET_LEN, MSBC_PADDING_LEN, MSBC_PCM_SAMPLES,
     MsbcDecoder, MsbcEncoder, MsbcFrame, h2_header, h2_second_byte, h2_sequence,
 };
-
-/// Alias for [`Config`] using the name from the implementation plan.
-pub type SbcConfig = Config;
-/// Alias for [`Capabilities`] using the name from the implementation plan.
-pub type SbcCapabilities = Capabilities;
-/// Alias for [`Encoder`].
-pub type SbcEncoder = Encoder;
-/// Alias for [`Decoder`].
-pub type SbcDecoder = Decoder;

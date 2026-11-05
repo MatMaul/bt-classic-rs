@@ -1,15 +1,12 @@
 //! Fixed-point SBC encoder.
 
-use crate::config::{AllocationMethod, Blocks, Config, MAX_FRAME_LEN, SBC_SYNC_WORD, Subbands};
+use crate::config::{AllocationMethod, Blocks, Config, MAX_FRAME_LEN, Subbands};
 use crate::crc::Crc8;
 use crate::dim;
 use crate::error::Error;
 use crate::tables::{
     ANALYSIS_4_EVEN, ANALYSIS_4_ODD, ANALYSIS_8_EVEN, ANALYSIS_8_ODD, OFFSET_4, OFFSET_8,
 };
-
-/// The SBC frame sync word.
-pub const SYNC_WORD: u8 = SBC_SYNC_WORD;
 
 const X_BUFFER_SIZE: usize = 328;
 const SCALE_OUT_BITS: u32 = 15;
@@ -60,6 +57,7 @@ impl Encoder {
     }
 
     /// Creates an encoder for the fixed mSBC configuration.
+    #[must_use]
     pub(crate) fn new_msbc() -> Self {
         Self::from_config(Config::msbc())
     }
@@ -94,16 +92,19 @@ impl Encoder {
     }
 
     /// Returns the encoder configuration.
+    #[must_use]
     pub const fn config(&self) -> Config {
         self.config
     }
 
     /// Returns the encoded frame length in bytes.
+    #[must_use]
     pub const fn frame_len(&self) -> usize {
         self.config.frame_len()
     }
 
     /// Returns the number of interleaved PCM samples consumed by one frame.
+    #[must_use]
     pub const fn pcm_samples(&self) -> usize {
         self.config.pcm_samples()
     }
@@ -872,6 +873,7 @@ const fn clamp_scale_factor(value: u32) -> u8 {
 
 /// Returns the frame length for a configuration, capped to the largest frame
 /// the encoder supports.
+#[must_use]
 pub const fn max_frame_len() -> usize {
     MAX_FRAME_LEN
 }
@@ -940,7 +942,7 @@ impl<'a> BitWriter<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{Blocks, ChannelMode, SamplingFrequency, Subbands};
+    use crate::config::{Blocks, ChannelMode, SBC_SYNC_WORD, SamplingFrequency, Subbands};
 
     #[test]
     fn encodes_a_silent_frame_deterministically() {
@@ -960,7 +962,7 @@ mod tests {
         assert_eq!(len, config.frame_len());
         encoder.encode(&pcm, &mut second).unwrap();
         assert_eq!(first[..len], second[..len]);
-        assert_eq!(first[0], SYNC_WORD);
+        assert_eq!(first[0], SBC_SYNC_WORD);
         assert_eq!(first[1], 0xBD);
         assert_eq!(first[2], 53);
     }

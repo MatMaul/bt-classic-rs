@@ -63,6 +63,7 @@ pub struct Header {
 
 impl Header {
     /// Creates a header with the A2DP defaults.
+    #[must_use]
     pub const fn new(sequence: u16, timestamp: u32, ssrc: u32) -> Self {
         Self {
             marker: false,
@@ -74,6 +75,7 @@ impl Header {
     }
 
     /// Returns the number of octets written by [`Header::encode`].
+    #[must_use]
     pub const fn encoded_len(&self) -> usize {
         HEADER_LEN
     }
@@ -192,6 +194,7 @@ impl<'a> MediaPayload<'a> {
     /// `samples_per_frame` is the negotiated SBC frame size in PCM samples per
     /// channel (`blocks × subbands`). It is 128 for 16 blocks and 8 subbands,
     /// 64 for 16 blocks and 4 subbands, and so on.
+    #[must_use]
     pub const fn timestamp_span(&self, samples_per_frame: u32) -> u32 {
         self.frame_count as u32 * samples_per_frame
     }

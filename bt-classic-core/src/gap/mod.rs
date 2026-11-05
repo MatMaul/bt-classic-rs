@@ -55,6 +55,7 @@ impl InquiryAccessCode {
     }
 
     /// Returns the 24-bit LAP.
+    #[must_use]
     pub const fn lap(self) -> u32 {
         self.0
     }
@@ -80,6 +81,7 @@ impl InquiryParams {
     pub const DEFAULT_DURATION: Duration = Duration::from_millis(10_240);
 
     /// Creates inquiry parameters.
+    #[must_use]
     pub const fn new(lap: InquiryAccessCode, duration: Duration, max_responses: u8) -> Self {
         Self {
             lap,
@@ -89,6 +91,7 @@ impl InquiryParams {
     }
 
     /// Returns the inquiry duration in 1.28-second HCI units.
+    #[must_use]
     pub const fn duration_units(self) -> u8 {
         let micros = self.duration.as_micros();
         let mut units = micros / 1_280_000;

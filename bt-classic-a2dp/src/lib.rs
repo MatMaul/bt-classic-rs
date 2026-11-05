@@ -44,6 +44,7 @@
 
 #![no_std]
 #![deny(unsafe_code)]
+#![deny(missing_docs)]
 
 #[cfg(test)]
 extern crate std;
@@ -56,19 +57,20 @@ pub mod sdp;
 pub mod sink;
 pub mod source;
 
-#[doc(hidden)]
-pub use bt_classic_core::{sdp_record, sdp_record_value};
+/// Composes a static SDP service record. See [`bt_classic_core::sdp_record`].
+pub use bt_classic_core::sdp_record;
+/// Composes a single SDP attribute value. See [`bt_classic_core::sdp_record_value`].
+pub use bt_classic_core::sdp_record_value;
 
 /// The SBC codec, re-exported for profile users.
 pub use bt_classic_sbc as codec;
 
+pub use bt_classic_core::pcm::PcmRing;
 pub use error::Error;
-/// Alias for [`Error`] using the name from the implementation plan.
-pub type A2dpError = Error;
 pub use profile::{A2dpEvent, Codec, CodecConfig, MAX_EVENTS, MAX_SBC_CAPABILITIES_LEN, MediaTx};
 pub use sdp::{A2DP_RECORDS, AUDIO_SINK_RECORD, AUDIO_SOURCE_RECORD, RecordInfo};
-pub use sink::{A2dpSink, DEFAULT_PCM_SAMPLES, DefaultSink, SinkConfig, SinkState, SinkStats};
-pub use source::{A2dpSource, DefaultSource, SourceConfig, SourceState};
+pub use sink::{A2dpSink, DEFAULT_PCM_SAMPLES, SinkConfig, SinkState, SinkStats};
+pub use source::{A2dpSource, DEFAULT_MEDIA_LEN, DefaultSource, SourceConfig, SourceState};
 
 /// The L2CAP PSM used by AVDTP signaling and media transport.
 pub const AVDTP_PSM: u16 = avdtp::signal::AVDTP_PSM;

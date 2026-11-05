@@ -379,6 +379,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
 {
     /// Creates an empty L2CAP state with the given signaling retransmission
     /// timeout.
+    #[must_use]
     pub(crate) fn new(rtx: Duration) -> Self {
         Self {
             channels: Vec::new(),
@@ -446,6 +447,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
 
     /// Returns the default channel parameters for an outbound connection to
     /// `psm`.
+    #[must_use]
     pub(crate) fn default_params(&self, psm: u16) -> L2capChannelParams {
         match self.psm_policy(psm) {
             Some(policy) => L2capChannelParams::from_policy(policy, self.local_mtu_for_psm(psm)),
@@ -895,6 +897,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
     }
 
     /// Returns the number of malformed or out-of-sequence PDUs observed.
+    #[must_use]
     pub(crate) const fn protocol_errors(&self) -> u32 {
         self.protocol_errors
     }
@@ -909,6 +912,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
 
     /// Returns reliability counters accumulated across all channels, including
     /// channels that have been torn down.
+    #[must_use]
     pub(crate) fn ertm_totals(&self) -> ErtmCounters {
         let mut totals = self.removed_ertm;
         for channel in self.channels.iter().flatten() {
@@ -933,6 +937,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
     }
 
     /// Returns whether a complete SDU is waiting on `cid`.
+    #[must_use]
     pub(crate) fn has_rx(&self, cid: ChannelId) -> bool {
         self.channel_index(cid.raw())
             .and_then(|index| self.channels[index].as_ref())
@@ -1395,6 +1400,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
     }
 
     /// Expires channels whose configuration or connection deadline has passed.
+    #[must_use]
     pub(crate) fn handle_timeout(&mut self, now: Instant) -> Effects {
         let mut effects = Effects::new();
         for index in 0..self.channels.len() {
@@ -1494,6 +1500,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
     }
 
     /// Closes every channel on a connection and releases its signaling state.
+    #[must_use]
     pub(crate) fn remove_connection(&mut self, handle: ConnHandle, reason: Status) -> Effects {
         let mut effects = Effects::new();
         for index in 0..self.channels.len() {
@@ -1511,6 +1518,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
     }
 
     /// Discards in-flight TX state after a controller flush.
+    #[must_use]
     pub(crate) fn flush(&mut self, handle: ConnHandle) -> Effects {
         let mut effects = Effects::new();
         if let Some(index) = self.connection_index(handle) {

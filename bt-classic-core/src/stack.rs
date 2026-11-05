@@ -394,6 +394,44 @@ pub type DefaultStack = Stack<4, 8, 1024, 672, 16, 64>;
 #[cfg(feature = "alloc")]
 pub type DefaultStack = Stack<16, 64, 1024, 672, 128, 64>;
 
+/// The heap-backed stack capacities, named explicitly.
+///
+/// This is the same layout as the `alloc` build's [`DefaultStack`]. It exists
+/// as a separate name for code that wants the heap-backed capacities without
+/// depending on which feature set is active.
+#[cfg(feature = "alloc")]
+pub type HeapStack = Stack<16, 64, 1024, 672, 128, 64>;
+
+/// Names a [`Stack`] with labeled buffer capacities.
+///
+/// [`Stack`] takes its capacities as positional const generics, and two of them
+/// are MTU sizes, so a plain `Stack<...>` is easy to mis-order. This macro takes
+/// the same values by name and expands to the type:
+///
+/// ```
+/// type SmallStack = bt_classic_core::stack! {
+///     connections: 2,
+///     channels: 4,
+///     acl_mtu: 512,
+///     l2cap_mtu: 512,
+///     events: 8,
+///     sco_mtu: 32,
+/// };
+/// ```
+#[macro_export]
+macro_rules! stack {
+    (
+        connections: $connections:literal,
+        channels: $channels:literal,
+        acl_mtu: $acl_mtu:literal,
+        l2cap_mtu: $l2cap_mtu:literal,
+        events: $events:literal,
+        sco_mtu: $sco_mtu:literal $(,)?
+    ) => {
+        $crate::Stack<$connections, $channels, $acl_mtu, $l2cap_mtu, $events, $sco_mtu>
+    };
+}
+
 impl<
     const MAX_CONNECTIONS: usize,
     const MAX_L2CAP_CHANNELS: usize,
@@ -447,6 +485,7 @@ impl<
     pub const MAX_CONTROLLER_PACKET: usize = ACL_MTU + 5;
 
     /// Creates a stack in the uninitialized state.
+    #[must_use]
     pub fn new(config: StackConfig) -> Self {
         let mut l2cap = L2capState::new(config.l2cap_rtx);
         let sdp = SdpState::new(config.sdp);
@@ -502,6 +541,7 @@ impl<
     /// Returns whether initialization was restarted. `false` means the stack is
     /// not in the failed state, so a caller that only wants to recover can use
     /// the return value as a retry gate without tracking the state itself.
+    #[must_use]
     pub fn retry_init(&mut self, now: Instant) -> bool {
         if !matches!(self.init, InitState::Failed(_)) {
             return false;
@@ -1344,6 +1384,7 @@ impl<
     }
 
     /// Returns the current maximum ACL fragment size.
+    #[must_use]
     pub fn max_acl_fragment(&self) -> usize {
         let runtime = if self.hci.acl_mtu == 0 {
             ACL_MTU
@@ -1473,6 +1514,7 @@ impl<
     }
 
     /// Returns the current maximum synchronous packet size.
+    #[must_use]
     pub fn max_sco_packet(&self) -> usize {
         let runtime = if self.hci.sco_mtu == 0 {
             SCO_MTU
@@ -1485,6 +1527,7 @@ impl<
     // ---- state accessors ----
 
     /// Returns whether initialization completed successfully.
+    #[must_use]
     pub const fn is_initialized(&self) -> bool {
         matches!(self.init, InitState::Complete)
     }
@@ -1504,12 +1547,14 @@ impl<
     }
 
     /// Returns the controller ACL payload limit, or zero before it is known.
+    #[must_use]
     pub const fn controller_acl_mtu(&self) -> u16 {
         self.hci.acl_mtu
     }
 
     /// Returns the ACL buffer count the controller advertised, or zero before it
     /// is known.
+    #[must_use]
     pub const fn controller_acl_packets(&self) -> u16 {
         self.hci.acl_total_packets
     }
@@ -1520,16 +1565,19 @@ impl<
     /// When it is off the controller does not report ACL completions, so
     /// [`Self::poll_acl`] cannot gate on the advertised count without stalling
     /// after it; the host then relies on the link to carry what it queues.
+    #[must_use]
     pub const fn acl_flow_control(&self) -> bool {
         self.hci.acl_flow_control
     }
 
     /// Returns the HCI command credits currently reported by the controller.
+    #[must_use]
     pub const fn command_credits(&self) -> u8 {
         self.hci.command_credits
     }
 
     /// Returns the number of ACL fragments awaiting a completion event.
+    #[must_use]
     pub const fn outstanding_acl_packets(&self) -> u16 {
         self.hci.acl_outstanding
     }
@@ -1543,11 +1591,13 @@ impl<
 
     /// Returns the controller synchronous payload limit, or zero before it is
     /// known.
+    #[must_use]
     pub const fn controller_sco_mtu(&self) -> u8 {
         self.hci.sco_mtu
     }
 
     /// Returns the number of synchronous packets awaiting a completion event.
+    #[must_use]
     pub const fn outstanding_sco_packets(&self) -> u16 {
         self.hci.sco_outstanding
     }
@@ -1568,6 +1618,7 @@ impl<
     }
 
     /// Returns whether incoming synchronous connection requests are accepted.
+    #[must_use]
     pub const fn sco_acceptance(&self) -> bool {
         self.sco.accept_incoming
     }
@@ -1579,22 +1630,26 @@ impl<
 
     /// Returns the number of malformed or orphaned synchronous packets and
     /// events observed.
+    #[must_use]
     pub const fn sco_protocol_errors(&self) -> u32 {
         self.sco.protocol_errors
     }
 
     /// Returns the number of synchronous packets dropped because the previous
     /// RX packet had not been consumed.
+    #[must_use]
     pub const fn sco_rx_overruns(&self) -> u32 {
         self.sco.rx_overruns
     }
 
     /// Returns the number of completed-packet reports for unknown handles.
+    #[must_use]
     pub const fn unknown_completed_packets(&self) -> u32 {
         self.hci.unknown_completed_packets
     }
 
     /// Returns the local supported LMP features once they have been read.
+    #[must_use]
     pub const fn local_features(&self) -> [u8; 8] {
         self.hci.local_features
     }
@@ -1608,6 +1663,7 @@ impl<
     }
 
     /// Returns the number of events dropped because the event queue was full.
+    #[must_use]
     pub const fn events_dropped(&self) -> u32 {
         self.events_dropped
     }
@@ -2060,6 +2116,7 @@ impl<
     /// This is the single source of truth for the local IO capability, used
     /// both by the automatic reply path and by
     /// [`crate::SecurityManager`] when it answers on the application's behalf.
+    #[must_use]
     pub const fn security_config(&self) -> &SecurityConfig {
         &self.config.security
     }
@@ -2502,6 +2559,7 @@ impl<
     }
 
     /// Returns the number of malformed or out-of-sequence L2CAP PDUs observed.
+    #[must_use]
     pub const fn l2cap_protocol_errors(&self) -> u32 {
         self.l2cap.protocol_errors()
     }
@@ -2513,6 +2571,7 @@ impl<
 
     /// Returns ERTM reliability counters accumulated across all channels,
     /// including channels that have been torn down.
+    #[must_use]
     pub fn l2cap_ertm_totals(&self) -> ErtmCounters {
         self.l2cap.ertm_totals()
     }
@@ -2647,6 +2706,7 @@ impl<
     }
 
     /// Returns the number of malformed SDP requests observed by the server.
+    #[must_use]
     pub const fn sdp_protocol_errors(&self) -> u32 {
         self.sdp.protocol_errors()
     }
@@ -3165,10 +3225,10 @@ impl<
 
         if !status.is_success() {
             let found = if let Some(index) = setup_index {
-                self.sco.pending_setups.swap_remove(index);
+                let _ = self.sco.pending_setups.swap_remove(index);
                 true
             } else if let Some(index) = incoming_index {
-                self.sco.pending_incoming.swap_remove(index);
+                let _ = self.sco.pending_incoming.swap_remove(index);
                 true
             } else {
                 false
@@ -4251,7 +4311,7 @@ impl<
             }
             CommandContext::ScoAccept { addr } => {
                 if let Some(index) = self.sco.pending_incoming_for_addr(addr) {
-                    self.sco.pending_incoming.swap_remove(index);
+                    let _ = self.sco.pending_incoming.swap_remove(index);
                     self.push_event(EventMeta::ScoConnectionFailed {
                         addr,
                         status: Status::HOST_TIMEOUT,
@@ -4338,7 +4398,7 @@ impl<
             }
             CommandContext::ScoAccept { addr } => {
                 if let Some(index) = self.sco.pending_incoming_for_addr(addr) {
-                    self.sco.pending_incoming.swap_remove(index);
+                    let _ = self.sco.pending_incoming.swap_remove(index);
                     self.push_event(EventMeta::ScoConnectionFailed { addr, status });
                 }
             }

@@ -116,6 +116,7 @@ pub(crate) struct CommandIter<'a> {
 
 impl<'a> CommandIter<'a> {
     /// Creates an iterator over a signaling PDU payload.
+    #[must_use]
     pub(crate) const fn new(pdu: &'a [u8]) -> Self {
         Self {
             rest: pdu,
@@ -203,6 +204,7 @@ pub(crate) struct ConfigOptions {
 }
 
 /// Encodes a Retransmission and Flow Control option (type `0x04`).
+#[must_use]
 pub(crate) fn encode_rfc_option(params: &ErtmParams) -> [u8; 11] {
     let retransmission = params.retransmission_timeout.to_le_bytes();
     let monitor = params.monitor_timeout.to_le_bytes();
@@ -223,6 +225,7 @@ pub(crate) fn encode_rfc_option(params: &ErtmParams) -> [u8; 11] {
 }
 
 /// Encodes the FCS option (type `0x05`).
+#[must_use]
 pub(crate) fn encode_fcs_option(fcs: bool) -> [u8; 3] {
     [option::FCS, FCS_OPTION_LEN as u8, u8::from(fcs)]
 }

@@ -54,21 +54,25 @@ pub struct Reader<'a> {
 
 impl<'a> Reader<'a> {
     /// Creates a reader positioned at the start of `data`.
+    #[must_use]
     pub const fn new(data: &'a [u8]) -> Self {
         Self { rest: data }
     }
 
     /// Returns the number of bytes left to read.
+    #[must_use]
     pub const fn remaining(&self) -> usize {
         self.rest.len()
     }
 
     /// Returns whether the input is exhausted.
+    #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.rest.is_empty()
     }
 
     /// Returns the unread bytes without consuming them.
+    #[must_use]
     pub const fn as_slice(&self) -> &'a [u8] {
         self.rest
     }
@@ -86,6 +90,7 @@ impl<'a> Reader<'a> {
     }
 
     /// Consumes and returns every remaining byte.
+    #[must_use]
     pub fn rest(&mut self) -> &'a [u8] {
         let rest = self.rest;
         self.rest = &[];
@@ -149,6 +154,7 @@ pub struct Writer<'a> {
 
 impl<'a> Writer<'a> {
     /// Creates a writer over `out`, positioned at the start.
+    #[must_use]
     pub const fn new(out: &'a mut [u8]) -> Self {
         Self {
             rest: out,
@@ -157,16 +163,19 @@ impl<'a> Writer<'a> {
     }
 
     /// Returns the number of bytes still available.
+    #[must_use]
     pub const fn remaining(&self) -> usize {
         self.rest.len()
     }
 
     /// Returns the number of bytes written so far.
+    #[must_use]
     pub const fn written(&self) -> usize {
         self.written
     }
 
     /// Returns whether the buffer is exhausted.
+    #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.rest.is_empty()
     }

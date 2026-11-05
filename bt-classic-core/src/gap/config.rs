@@ -73,6 +73,7 @@ pub struct SecurityConfig {
 
 impl SecurityConfig {
     /// The default security configuration.
+    #[must_use]
     pub const fn new() -> Self {
         Self {
             simple_pairing: true,
@@ -88,30 +89,35 @@ impl SecurityConfig {
     }
 
     /// Sets the local IO capability.
+    #[must_use]
     pub const fn with_io_capability(mut self, io_capability: IoCapabilities) -> Self {
         self.io_capability = io_capability;
         self
     }
 
     /// Sets the authentication requirements reported to the peer.
+    #[must_use]
     pub const fn with_authentication_requirements(mut self, requirements: u8) -> Self {
         self.authentication_requirements = requirements;
         self
     }
 
     /// Enables or disables automatic IO capability replies.
+    #[must_use]
     pub const fn with_auto_reply_io_capability(mut self, enabled: bool) -> Self {
         self.auto_reply_io_capability = enabled;
         self
     }
 
     /// Sets how pairing prompts are authorized.
+    #[must_use]
     pub const fn with_pairing_authorization(mut self, authorization: PairingAuthorization) -> Self {
         self.pairing_authorization = authorization;
         self
     }
 
     /// Sets the out-of-band pairing data.
+    #[must_use]
     pub const fn with_oob_data(mut self, oob_data: OobData) -> Self {
         self.oob_data = Some(oob_data);
         self

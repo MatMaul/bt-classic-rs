@@ -19,26 +19,31 @@ impl Instant {
     pub const ZERO: Self = Self(0);
 
     /// Creates an instant from a microsecond counter.
+    #[must_use]
     pub const fn from_micros(micros: u64) -> Self {
         Self(micros)
     }
 
     /// Returns the microsecond counter.
+    #[must_use]
     pub const fn as_micros(self) -> u64 {
         self.0
     }
 
     /// Returns `self + duration`, wrapping at the end of the counter range.
+    #[must_use]
     pub const fn wrapping_add(self, duration: Duration) -> Self {
         Self(self.0.wrapping_add(duration.0))
     }
 
     /// Returns `self - duration`, wrapping at the start of the counter range.
+    #[must_use]
     pub const fn wrapping_sub(self, duration: Duration) -> Self {
         Self(self.0.wrapping_sub(duration.0))
     }
 
     /// Returns the duration elapsed since `earlier`, wrapping correctly.
+    #[must_use]
     pub const fn elapsed_since(self, earlier: Self) -> Duration {
         Duration(self.0.wrapping_sub(earlier.0))
     }
@@ -47,6 +52,7 @@ impl Instant {
     ///
     /// The comparison is wrap-safe for deadlines less than half the counter
     /// range away from `now`.
+    #[must_use]
     pub const fn reached(now: Self, deadline: Self) -> bool {
         now.0.wrapping_sub(deadline.0) < (1u64 << 63)
     }
@@ -72,28 +78,39 @@ impl Duration {
     pub const MAX: Self = Self(u64::MAX);
 
     /// Creates a duration from microseconds.
+    #[must_use]
     pub const fn from_micros(micros: u64) -> Self {
         Self(micros)
     }
 
     /// Creates a duration from milliseconds.
+    #[must_use]
     pub const fn from_millis(millis: u64) -> Self {
         Self(millis.saturating_mul(1_000))
     }
 
     /// Creates a duration from seconds.
+    #[must_use]
     pub const fn from_secs(secs: u64) -> Self {
         Self(secs.saturating_mul(1_000_000))
     }
 
     /// Returns the duration in microseconds.
+    #[must_use]
     pub const fn as_micros(self) -> u64 {
         self.0
     }
 
     /// Returns the duration in whole milliseconds.
+    #[must_use]
     pub const fn as_millis(self) -> u64 {
         self.0 / 1_000
+    }
+
+    /// Returns the duration in whole seconds.
+    #[must_use]
+    pub const fn as_secs(self) -> u64 {
+        self.0 / 1_000_000
     }
 }
 

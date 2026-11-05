@@ -17,6 +17,7 @@ pub mod ogf {
 }
 
 /// Builds an HCI opcode from an Opcode Group Field and Opcode Command Field.
+#[must_use]
 pub const fn opcode(ogf: u8, ocf: u16) -> u16 {
     ((ogf as u16) << 10) | (ocf & 0x03ff)
 }
@@ -26,103 +27,192 @@ pub mod op {
     use super::{ogf, opcode};
 
     // Controller and Baseband.
+    /// The `Set Event Mask` command opcode.
     pub const SET_EVENT_MASK: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x0001);
+    /// The `Reset` command opcode.
     pub const RESET: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x0003);
+    /// The `Write Local Name` command opcode.
     pub const WRITE_LOCAL_NAME: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x0013);
+    /// The `Write Connection Accept Timeout` command opcode.
     pub const WRITE_CONNECTION_ACCEPT_TIMEOUT: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x0016);
+    /// The `Write Page Timeout` command opcode.
     pub const WRITE_PAGE_TIMEOUT: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x0018);
+    /// The `Write Scan Enable` command opcode.
     pub const WRITE_SCAN_ENABLE: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x001a);
+    /// The `Write Authentication Enable` command opcode.
     pub const WRITE_AUTHENTICATION_ENABLE: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x0020);
+    /// The `Write Class of Device` command opcode.
     pub const WRITE_CLASS_OF_DEVICE: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x0024);
+    /// The `Read Voice Setting` command opcode.
     pub const READ_VOICE_SETTING: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x0025);
+    /// The `Write Voice Setting` command opcode.
     pub const WRITE_VOICE_SETTING: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x0026);
+    /// The `Set Controller to Host Flow Control` command opcode.
     pub const SET_CONTROLLER_TO_HOST_FLOW_CONTROL: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x0031);
+    /// The `Host Buffer Size` command opcode.
     pub const HOST_BUFFER_SIZE: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x0033);
+    /// The `Write Link Supervision Timeout` command opcode.
     pub const WRITE_LINK_SUPERVISION_TIMEOUT: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x0037);
+    /// The `Write Inquiry Mode` command opcode.
     pub const WRITE_INQUIRY_MODE: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x0045);
+    /// The `Write Extended Inquiry Response` command opcode.
     pub const WRITE_EXTENDED_INQUIRY_RESPONSE: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x0052);
+    /// The `Write Simple Pairing Mode` command opcode.
     pub const WRITE_SIMPLE_PAIRING_MODE: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x0056);
+    /// The `Set Event Mask Page 2` command opcode.
     pub const SET_EVENT_MASK_PAGE_2: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x0063);
+    /// The `Write Secure Connections Host Support` command opcode.
     pub const WRITE_SECURE_CONNECTIONS_HOST_SUPPORT: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x007a);
 
     // Informational Parameters.
+    /// The `Read Local Version Information` command opcode.
     pub const READ_LOCAL_VERSION_INFORMATION: u16 = opcode(ogf::INFO_PARAMETERS, 0x0001);
+    /// The `Read Local Supported Features` command opcode.
     pub const READ_LOCAL_SUPPORTED_FEATURES: u16 = opcode(ogf::INFO_PARAMETERS, 0x0003);
+    /// The `Read Buffer Size` command opcode.
     pub const READ_BUFFER_SIZE: u16 = opcode(ogf::INFO_PARAMETERS, 0x0005);
+    /// The `Read Bd Addr` command opcode.
     pub const READ_BD_ADDR: u16 = opcode(ogf::INFO_PARAMETERS, 0x0009);
 
     // Link Control.
+    /// The `Inquiry` command opcode.
     pub const INQUIRY: u16 = opcode(ogf::LINK_CONTROL, 0x0001);
+    /// The `Inquiry Cancel` command opcode.
     pub const INQUIRY_CANCEL: u16 = opcode(ogf::LINK_CONTROL, 0x0002);
+    /// The `Create Connection` command opcode.
     pub const CREATE_CONNECTION: u16 = opcode(ogf::LINK_CONTROL, 0x0005);
+    /// The `Disconnect` command opcode.
     pub const DISCONNECT: u16 = opcode(ogf::LINK_CONTROL, 0x0006);
+    /// The `Create Connection Cancel` command opcode.
     pub const CREATE_CONNECTION_CANCEL: u16 = opcode(ogf::LINK_CONTROL, 0x0008);
+    /// The `Accept Connection Request` command opcode.
     pub const ACCEPT_CONNECTION_REQUEST: u16 = opcode(ogf::LINK_CONTROL, 0x0009);
+    /// The `Reject Connection Request` command opcode.
     pub const REJECT_CONNECTION_REQUEST: u16 = opcode(ogf::LINK_CONTROL, 0x000a);
+    /// The `Setup Synchronous Connection` command opcode.
     pub const SETUP_SYNCHRONOUS_CONNECTION: u16 = opcode(ogf::LINK_CONTROL, 0x0028);
+    /// The `Accept Synchronous Connection Request` command opcode.
     pub const ACCEPT_SYNCHRONOUS_CONNECTION_REQUEST: u16 = opcode(ogf::LINK_CONTROL, 0x0029);
+    /// The `Reject Synchronous Connection Request` command opcode.
     pub const REJECT_SYNCHRONOUS_CONNECTION_REQUEST: u16 = opcode(ogf::LINK_CONTROL, 0x002a);
+    /// The `Enhanced Setup Synchronous Connection` command opcode.
     pub const ENHANCED_SETUP_SYNCHRONOUS_CONNECTION: u16 = opcode(ogf::LINK_CONTROL, 0x003d);
+    /// The `Enhanced Accept Synchronous Connection Request` command opcode.
     pub const ENHANCED_ACCEPT_SYNCHRONOUS_CONNECTION_REQUEST: u16 =
         opcode(ogf::LINK_CONTROL, 0x003e);
+    /// The `Link Key Request Reply` command opcode.
     pub const LINK_KEY_REQUEST_REPLY: u16 = opcode(ogf::LINK_CONTROL, 0x000b);
+    /// The `Link Key Request Negative Reply` command opcode.
     pub const LINK_KEY_REQUEST_NEGATIVE_REPLY: u16 = opcode(ogf::LINK_CONTROL, 0x000c);
+    /// The `PIN Code Request Reply` command opcode.
     pub const PIN_CODE_REQUEST_REPLY: u16 = opcode(ogf::LINK_CONTROL, 0x000d);
+    /// The `PIN Code Request Negative Reply` command opcode.
     pub const PIN_CODE_REQUEST_NEGATIVE_REPLY: u16 = opcode(ogf::LINK_CONTROL, 0x000e);
+    /// The `Authentication Requested` command opcode.
     pub const AUTHENTICATION_REQUESTED: u16 = opcode(ogf::LINK_CONTROL, 0x0011);
+    /// The `Set Connection Encryption` command opcode.
     pub const SET_CONNECTION_ENCRYPTION: u16 = opcode(ogf::LINK_CONTROL, 0x0013);
+    /// The `Remote Name Request` command opcode.
     pub const REMOTE_NAME_REQUEST: u16 = opcode(ogf::LINK_CONTROL, 0x0019);
+    /// The `Remote Name Request Cancel` command opcode.
     pub const REMOTE_NAME_REQUEST_CANCEL: u16 = opcode(ogf::LINK_CONTROL, 0x001a);
+    /// The `Read Remote Supported Features` command opcode.
     pub const READ_REMOTE_SUPPORTED_FEATURES: u16 = opcode(ogf::LINK_CONTROL, 0x001b);
+    /// The `Read Remote Extended Features` command opcode.
     pub const READ_REMOTE_EXTENDED_FEATURES: u16 = opcode(ogf::LINK_CONTROL, 0x001c);
+    /// The `Read Remote Version Information` command opcode.
     pub const READ_REMOTE_VERSION_INFORMATION: u16 = opcode(ogf::LINK_CONTROL, 0x001d);
+    /// The `Read Clock Offset` command opcode.
     pub const READ_CLOCK_OFFSET: u16 = opcode(ogf::LINK_CONTROL, 0x001f);
+    /// The `Role Discovery` command opcode.
     pub const ROLE_DISCOVERY: u16 = opcode(ogf::LINK_CONTROL, 0x0021);
+    /// The `IO Capability Request Reply` command opcode.
     pub const IO_CAPABILITY_REQUEST_REPLY: u16 = opcode(ogf::LINK_CONTROL, 0x002b);
+    /// The `User Confirmation Request Reply` command opcode.
     pub const USER_CONFIRMATION_REQUEST_REPLY: u16 = opcode(ogf::LINK_CONTROL, 0x002c);
+    /// The `User Confirmation Request Negative Reply` command opcode.
     pub const USER_CONFIRMATION_REQUEST_NEGATIVE_REPLY: u16 = opcode(ogf::LINK_CONTROL, 0x002d);
+    /// The `User Passkey Request Reply` command opcode.
     pub const USER_PASSKEY_REQUEST_REPLY: u16 = opcode(ogf::LINK_CONTROL, 0x002e);
+    /// The `User Passkey Request Negative Reply` command opcode.
     pub const USER_PASSKEY_REQUEST_NEGATIVE_REPLY: u16 = opcode(ogf::LINK_CONTROL, 0x002f);
+    /// The `Remote OOB Data Request Reply` command opcode.
     pub const REMOTE_OOB_DATA_REQUEST_REPLY: u16 = opcode(ogf::LINK_CONTROL, 0x0030);
+    /// The `Remote OOB Data Request Negative Reply` command opcode.
     pub const REMOTE_OOB_DATA_REQUEST_NEGATIVE_REPLY: u16 = opcode(ogf::LINK_CONTROL, 0x0033);
+    /// The `IO Capability Request Negative Reply` command opcode.
     pub const IO_CAPABILITY_REQUEST_NEGATIVE_REPLY: u16 = opcode(ogf::LINK_CONTROL, 0x0034);
 }
 
 /// HCI event codes implemented or recognized by the core.
 pub mod event_code {
+    /// The `Inquiry Complete` event code.
     pub const INQUIRY_COMPLETE: u8 = 0x01;
+    /// The `Inquiry Result` event code.
     pub const INQUIRY_RESULT: u8 = 0x02;
+    /// The `Connection Complete` event code.
     pub const CONNECTION_COMPLETE: u8 = 0x03;
+    /// The `Connection Request` event code.
     pub const CONNECTION_REQUEST: u8 = 0x04;
+    /// The `Disconnection Complete` event code.
     pub const DISCONNECTION_COMPLETE: u8 = 0x05;
+    /// The `Authentication Complete` event code.
     pub const AUTHENTICATION_COMPLETE: u8 = 0x06;
+    /// The `Remote Name Request Complete` event code.
     pub const REMOTE_NAME_REQUEST_COMPLETE: u8 = 0x07;
+    /// The `Encryption Change` event code.
     pub const ENCRYPTION_CHANGE: u8 = 0x08;
+    /// The `Read Remote Supported Features Complete` event code.
     pub const READ_REMOTE_SUPPORTED_FEATURES_COMPLETE: u8 = 0x0b;
+    /// The `Read Remote Version Information Complete` event code.
     pub const READ_REMOTE_VERSION_INFORMATION_COMPLETE: u8 = 0x0c;
+    /// The `Command Complete` event code.
     pub const COMMAND_COMPLETE: u8 = 0x0e;
+    /// The `Command Status` event code.
     pub const COMMAND_STATUS: u8 = 0x0f;
+    /// The `Hardware Error` event code.
     pub const HARDWARE_ERROR: u8 = 0x10;
+    /// The `Flush Occurred` event code.
     pub const FLUSH_OCCURRED: u8 = 0x11;
+    /// The `Role Change` event code.
     pub const ROLE_CHANGE: u8 = 0x12;
+    /// The `Number of Completed Packets` event code.
     pub const NUMBER_OF_COMPLETED_PACKETS: u8 = 0x13;
+    /// The `Synchronous Connection Complete` event code.
     pub const SYNCHRONOUS_CONNECTION_COMPLETE: u8 = 0x2c;
+    /// The `Synchronous Connection Changed` event code.
     pub const SYNCHRONOUS_CONNECTION_CHANGED: u8 = 0x2d;
+    /// The `PIN Code Request` event code.
     pub const PIN_CODE_REQUEST: u8 = 0x16;
+    /// The `Link Key Request` event code.
     pub const LINK_KEY_REQUEST: u8 = 0x17;
+    /// The `Link Key Notification` event code.
     pub const LINK_KEY_NOTIFICATION: u8 = 0x18;
+    /// The `Data Buffer Overflow` event code.
     pub const DATA_BUFFER_OVERFLOW: u8 = 0x1a;
+    /// The `Inquiry Result with RSSI` event code.
     pub const INQUIRY_RESULT_WITH_RSSI: u8 = 0x22;
+    /// The `Read Remote Extended Features Complete` event code.
     pub const READ_REMOTE_EXTENDED_FEATURES_COMPLETE: u8 = 0x23;
+    /// The `Extended Inquiry Result` event code.
     pub const EXTENDED_INQUIRY_RESULT: u8 = 0x2f;
+    /// The `IO Capability Request` event code.
     pub const IO_CAPABILITY_REQUEST: u8 = 0x31;
+    /// The `IO Capability Response` event code.
     pub const IO_CAPABILITY_RESPONSE: u8 = 0x32;
+    /// The `User Confirmation Request` event code.
     pub const USER_CONFIRMATION_REQUEST: u8 = 0x33;
+    /// The `User Passkey Request` event code.
     pub const USER_PASSKEY_REQUEST: u8 = 0x34;
+    /// The `Remote OOB Data Request` event code.
     pub const REMOTE_OOB_DATA_REQUEST: u8 = 0x35;
+    /// The `Simple Pairing Complete` event code.
     pub const SIMPLE_PAIRING_COMPLETE: u8 = 0x36;
+    /// The `User Passkey Notification` event code.
     pub const USER_PASSKEY_NOTIFICATION: u8 = 0x3b;
+    /// The `Keypress Notification` event code.
     pub const KEYPRESS_NOTIFICATION: u8 = 0x3c;
+    /// The `Encryption Change V2` event code.
     pub const ENCRYPTION_CHANGE_V2: u8 = 0x59;
 }
 
@@ -182,6 +272,10 @@ impl Status {
     pub const CONNECTION_TIMEOUT: Self = Self(0x08);
     /// Maximum number of connections reached.
     pub const MAX_NUMBER_OF_CONNECTIONS: Self = Self(0x09);
+    /// Synchronous connection limit to a device exceeded.
+    pub const SYNCHRONOUS_CONNECTION_LIMIT_TO_DEVICE_EXCEEDED: Self = Self(0x0a);
+    /// Connection already exists.
+    pub const CONNECTION_ALREADY_EXISTS: Self = Self(0x0b);
     /// Command disallowed.
     pub const COMMAND_DISALLOWED: Self = Self(0x0c);
     /// Connection rejected due to limited resources.
@@ -227,54 +321,62 @@ impl Status {
     pub const HOST_PROTOCOL_ERROR: Self = Self(0xfd);
 
     /// Creates a status from its raw octet.
+    #[must_use]
     pub const fn new(code: u8) -> Self {
         Self(code)
     }
 
     /// Returns the raw status octet.
+    #[must_use]
     pub const fn raw(self) -> u8 {
         self.0
     }
 
     /// Returns whether the status is success.
+    #[must_use]
     pub const fn is_success(self) -> bool {
         self.0 == Self::SUCCESS.0
     }
 
     /// Returns a human-readable name for common status values.
+    #[must_use]
     pub const fn name(self) -> &'static str {
-        match self.0 {
-            0x00 => "success",
-            0x01 => "unknown HCI command",
-            0x02 => "unknown connection identifier",
-            0x03 => "hardware failure",
-            0x04 => "page timeout",
-            0x05 => "authentication failure",
-            0x06 => "PIN or key missing",
-            0x07 => "memory capacity exceeded",
-            0x08 => "connection timeout",
-            0x09 => "maximum number of connections",
-            0x0a => "synchronous connection limit to a device exceeded",
-            0x0b => "connection already exists",
-            0x0c => "command disallowed",
-            0x0d => "connection rejected: limited resources",
-            0x0e => "connection rejected: security reasons",
-            0x0f => "connection rejected: unacceptable BD_ADDR",
-            0x10 => "connection accept timeout exceeded",
-            0x11 => "unsupported feature or parameter value",
-            0x12 => "invalid HCI command parameters",
-            0x13 => "remote user terminated connection",
-            0x16 => "connection terminated by local host",
-            0x18 => "pairing not allowed",
-            0x1f => "unspecified error",
-            0x20 => "connection failed to be established",
-            0x21 => "role change not allowed",
-            0x22 => "LMP or LL response timeout",
-            0x26 => "link key cannot be changed",
-            0x2f => "insufficient security",
-            0x3a => "controller busy",
-            0xfd => "host protocol error",
-            0xfe => "host command timeout",
+        match self {
+            Self::SUCCESS => "success",
+            Self::UNKNOWN_HCI_COMMAND => "unknown HCI command",
+            Self::UNKNOWN_CONNECTION_IDENTIFIER => "unknown connection identifier",
+            Self::HARDWARE_FAILURE => "hardware failure",
+            Self::PAGE_TIMEOUT => "page timeout",
+            Self::AUTHENTICATION_FAILURE => "authentication failure",
+            Self::PIN_OR_KEY_MISSING => "PIN or key missing",
+            Self::MEMORY_CAPACITY_EXCEEDED => "memory capacity exceeded",
+            Self::CONNECTION_TIMEOUT => "connection timeout",
+            Self::MAX_NUMBER_OF_CONNECTIONS => "maximum number of connections",
+            Self::SYNCHRONOUS_CONNECTION_LIMIT_TO_DEVICE_EXCEEDED => {
+                "synchronous connection limit to a device exceeded"
+            }
+            Self::CONNECTION_ALREADY_EXISTS => "connection already exists",
+            Self::COMMAND_DISALLOWED => "command disallowed",
+            Self::CONNECTION_REJECTED_LIMITED_RESOURCES => "connection rejected: limited resources",
+            Self::CONNECTION_REJECTED_SECURITY_REASONS => "connection rejected: security reasons",
+            Self::CONNECTION_REJECTED_UNACCEPTABLE_BD_ADDR => {
+                "connection rejected: unacceptable BD_ADDR"
+            }
+            Self::CONNECTION_ACCEPT_TIMEOUT_EXCEEDED => "connection accept timeout exceeded",
+            Self::UNSUPPORTED_FEATURE => "unsupported feature or parameter value",
+            Self::INVALID_HCI_COMMAND_PARAMETERS => "invalid HCI command parameters",
+            Self::REMOTE_USER_TERMINATED_CONNECTION => "remote user terminated connection",
+            Self::CONNECTION_TERMINATED_BY_LOCAL_HOST => "connection terminated by local host",
+            Self::PAIRING_NOT_ALLOWED => "pairing not allowed",
+            Self::UNSPECIFIED_ERROR => "unspecified error",
+            Self::CONNECTION_FAILED_TO_BE_ESTABLISHED => "connection failed to be established",
+            Self::ROLE_CHANGE_NOT_ALLOWED => "role change not allowed",
+            Self::LMP_OR_LL_RESPONSE_TIMEOUT => "LMP or LL response timeout",
+            Self::LINK_KEY_CANNOT_BE_CHANGED => "link key cannot be changed",
+            Self::INSUFFICIENT_SECURITY => "insufficient security",
+            Self::CONTROLLER_BUSY => "controller busy",
+            Self::HOST_PROTOCOL_ERROR => "host protocol error",
+            Self::HOST_TIMEOUT => "host command timeout",
             _ => "unknown status",
         }
     }

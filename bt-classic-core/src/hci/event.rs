@@ -352,11 +352,13 @@ impl<'a> InquiryResults<'a> {
     }
 
     /// Returns the number of records.
+    #[must_use]
     pub const fn len(&self) -> usize {
         self.count as usize
     }
 
     /// Returns whether there are no records.
+    #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.count == 0
     }
@@ -424,11 +426,13 @@ impl<'a> CompletedPackets<'a> {
     }
 
     /// Returns the number of handle/count pairs.
+    #[must_use]
     pub const fn len(&self) -> usize {
         self.count as usize
     }
 
     /// Returns whether there are no pairs.
+    #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.count == 0
     }
@@ -464,6 +468,7 @@ impl FusedIterator for CompletedPackets<'_> {}
 ///
 /// Logging redacts the parameters of these events instead of logging the link
 /// key or passkey they carry.
+#[must_use]
 pub const fn carries_secret(code: u8) -> bool {
     matches!(
         code,
@@ -711,6 +716,7 @@ impl HciReader for Reader<'_> {
 }
 
 /// Returns whether an IO capability value is known to this core.
+#[must_use]
 pub const fn is_known_io_capability(value: u8) -> bool {
     IoCapabilities::from_hci(value).is_some()
 }

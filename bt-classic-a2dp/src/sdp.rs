@@ -172,6 +172,7 @@ pub struct RecordInfo {
 
 impl RecordInfo {
     /// Returns whether the record is usable for `is_source`.
+    #[must_use]
     pub const fn usable_for(&self, is_source: bool) -> bool {
         let has_role = if is_source { self.sink } else { self.source };
         has_role && self.avdtp_psm == AVDTP_PSM

@@ -13,17 +13,16 @@ pub enum Error {
     #[display("core error: {_0}")]
     Core(bt_classic_core::Error),
     /// An AVDTP packet was malformed.
-    #[display("avdtp error: {_0:?}")]
-    #[error(ignore)]
+    #[display("avdtp error: {_0}")]
     Malformed(ProtocolError),
     /// An RTP packet was malformed.
     #[display("rtp error: {_0}")]
     Rtp(RtpError),
     /// The SBC codec rejected the data or configuration.
-    #[display("sbc error: {_0:?}")]
+    #[display("sbc error: {_0}")]
     Sbc(bt_classic_sbc::Error),
     /// An SDP transaction failed.
-    #[display("sdp error: {_0:?}")]
+    #[display("sdp error: {_0}")]
     Sdp(bt_classic_core::SdpError),
     /// A parameter is outside its protocol-defined range.
     #[display("invalid parameter")]
@@ -41,9 +40,8 @@ pub enum Error {
     #[display("unexpected state")]
     UnexpectedState,
     /// The peer rejected a signaling command.
-    #[display("peer rejected the request: {_0:?}")]
+    #[display("peer rejected the request: {_0}")]
     #[from(skip)]
-    #[error(ignore)]
     Rejected(ProtocolError),
     /// The requested feature is not implemented.
     #[display("unsupported operation")]
@@ -70,5 +68,18 @@ impl From<bt_classic_core::sdp::DiscoveryError> for Error {
             bt_classic_core::sdp::DiscoveryError::UnexpectedState => Self::UnexpectedState,
             bt_classic_core::sdp::DiscoveryError::NoResources => Self::NoResources,
         }
+    }
+}
+
+impl Error {
+    /// Returns whether the same operation may succeed if retried later.
+    ///
+    /// A [`Self::WouldBlock`] error, or a core [`bt_classic_core::Error::WouldBlock`]
+    /// wrapped in [`Self::Core`], means the caller must first drain queued
+    /// output. [`bt_classic_core::PendingActions`] retries these automatically.
+    #[must_use]
+    pub const fn is_would_block(self) -> bool {
+        matches!(self, Self::WouldBlock)
+            || matches!(self, Self::Core(error) if error.is_would_block())
     }
 }

@@ -65,6 +65,7 @@ pub struct EirAdvertisement {
 
 impl EirAdvertisement {
     /// Creates an empty advertisement.
+    #[must_use]
     pub const fn new() -> Self {
         Self {
             data: [0; MAX_EIR_LEN],
@@ -74,6 +75,7 @@ impl EirAdvertisement {
     }
 
     /// Returns whether the controller should transmit with FEC required.
+    #[must_use]
     pub const fn fec_required(&self) -> bool {
         self.fec_required
     }
@@ -84,16 +86,19 @@ impl EirAdvertisement {
     }
 
     /// Returns the encoded record length in octets.
+    #[must_use]
     pub const fn len(&self) -> usize {
         self.len as usize
     }
 
     /// Returns whether the advertisement contains no records.
+    #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.len == 0
     }
 
     /// Returns the encoded EIR bytes.
+    #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
         &self.data[..usize::from(self.len)]
     }
@@ -310,21 +315,25 @@ pub struct Eir<'a> {
 
 impl<'a> Eir<'a> {
     /// Creates a view over `raw` EIR bytes.
+    #[must_use]
     pub const fn new(raw: &'a [u8]) -> Self {
         Self { raw }
     }
 
     /// Returns the raw EIR bytes.
+    #[must_use]
     pub const fn raw(self) -> &'a [u8] {
         self.raw
     }
 
     /// Returns whether the EIR blob is empty.
+    #[must_use]
     pub const fn is_empty(self) -> bool {
         self.raw.is_empty()
     }
 
     /// Iterates over the raw records.
+    #[must_use]
     pub const fn records(self) -> EirRecords<'a> {
         EirRecords { data: self.raw }
     }
@@ -385,6 +394,7 @@ impl<'a> Eir<'a> {
 
     /// Iterates over the 16-bit service UUIDs in incomplete and complete
     /// lists.
+    #[must_use]
     pub const fn service_uuids16(self) -> Uuids16<'a> {
         Uuids16 {
             records: self.records(),
@@ -394,6 +404,7 @@ impl<'a> Eir<'a> {
 
     /// Iterates over the 32-bit service UUIDs in incomplete and complete
     /// lists.
+    #[must_use]
     pub const fn service_uuids32(self) -> Uuids32<'a> {
         Uuids32 {
             records: self.records(),
@@ -403,6 +414,7 @@ impl<'a> Eir<'a> {
 
     /// Iterates over the 128-bit service UUIDs in incomplete and complete
     /// lists.
+    #[must_use]
     pub const fn service_uuids128(self) -> Uuids128<'a> {
         Uuids128 {
             records: self.records(),

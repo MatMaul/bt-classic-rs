@@ -76,6 +76,7 @@ pub enum FrameType {
 
 impl FrameType {
     /// Classifies a raw control octet, ignoring the P/F bit.
+    #[must_use]
     pub const fn from_control(control: u8) -> Self {
         match control & !PF {
             SABM => Self::Sabm,
@@ -88,6 +89,7 @@ impl FrameType {
     }
 
     /// Returns the control value without the P/F bit.
+    #[must_use]
     pub const fn control(self) -> u8 {
         match self {
             Self::Sabm => SABM,
@@ -100,6 +102,7 @@ impl FrameType {
     }
 
     /// Returns whether the type is UIH.
+    #[must_use]
     pub const fn is_uih(self) -> bool {
         matches!(self, Self::Uih)
     }
@@ -109,31 +112,37 @@ impl FrameType {
 ///
 /// `command` is the C/R bit: commands sent by the multiplexer initiator and
 /// responses sent by the responder set it to `true`.
+#[must_use]
 pub const fn address(dlci: u8, command: bool) -> u8 {
     ((dlci & 0x3f) << 2) | ((command as u8) << 1) | 0x01
 }
 
 /// Extracts the DLCI from an address octet.
+#[must_use]
 pub const fn dlci(address: u8) -> u8 {
     (address >> 2) & 0x3f
 }
 
 /// Extracts the C/R bit from an address octet.
+#[must_use]
 pub const fn is_command(address: u8) -> bool {
     address & 0x02 != 0
 }
 
 /// Builds a control octet with the P/F bit set or cleared.
+#[must_use]
 pub const fn control(frame_type: FrameType, pf: bool) -> u8 {
     (frame_type.control() & !PF) | if pf { PF } else { 0 }
 }
 
 /// Returns whether the DLCI is a valid data DLCI.
+#[must_use]
 pub const fn is_data_dlci(dlci: u8) -> bool {
     dlci >= MIN_DATA_DLCI && dlci <= MAX_DATA_DLCI
 }
 
 /// Returns whether the value is a valid RFCOMM server channel.
+#[must_use]
 pub const fn is_server_channel(channel: u8) -> bool {
     channel >= MIN_SERVER_CHANNEL && channel <= MAX_SERVER_CHANNEL
 }
@@ -143,11 +152,13 @@ pub const fn is_server_channel(channel: u8) -> bool {
 /// The direction bit is `1` when the local multiplexer is the RFCOMM responder
 /// and `0` when it is the initiator, as described by TS 07.10 and implemented
 /// by BlueZ and Zephyr.
+#[must_use]
 pub const fn dlci_for(server_channel: u8, initiator: bool) -> u8 {
     (server_channel << 1) | if initiator { 0 } else { 1 }
 }
 
 /// Returns the server channel encoded in `dlci`.
+#[must_use]
 pub const fn server_channel(dlci: u8) -> u8 {
     dlci >> 1
 }
@@ -156,6 +167,7 @@ pub const fn server_channel(dlci: u8) -> u8 {
 ///
 /// The result is the ones' complement of the CRC-8 remainder. Callers must
 /// pass exactly the octets covered by the frame type.
+#[must_use]
 pub fn fcs(data: &[u8]) -> u8 {
     0xff - crc8(data)
 }

@@ -67,3 +67,16 @@ pub enum Error {
     #[display("timed out")]
     Timeout,
 }
+
+impl Error {
+    /// Returns whether the same operation may succeed if retried later.
+    ///
+    /// A [`Self::WouldBlock`] error, or a core [`bt_classic_core::Error::WouldBlock`]
+    /// wrapped in [`Self::Core`], means the caller must first drain queued
+    /// output. [`bt_classic_core::PendingActions`] retries these automatically.
+    #[must_use]
+    pub const fn is_would_block(self) -> bool {
+        matches!(self, Self::WouldBlock)
+            || matches!(self, Self::Core(error) if error.is_would_block())
+    }
+}

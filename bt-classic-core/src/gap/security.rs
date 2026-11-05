@@ -40,6 +40,7 @@ impl SecurityState {
     };
 
     /// Creates an empty state.
+    #[must_use]
     pub const fn new() -> Self {
         Self::NONE
     }
@@ -48,6 +49,7 @@ impl SecurityState {
     ///
     /// `authorization` is an application policy and is not decided by the
     /// stack; callers enforce it separately.
+    #[must_use]
     pub const fn satisfies(self, requirements: SecurityRequirements) -> bool {
         (!requirements.authentication || self.authenticated)
             && (!requirements.encryption || self.encrypted)
@@ -83,11 +85,13 @@ impl SecurityRequirements {
     };
 
     /// Creates an empty requirement set.
+    #[must_use]
     pub const fn new() -> Self {
         Self::NONE
     }
 
     /// Requires an authenticated link.
+    #[must_use]
     pub const fn authenticated() -> Self {
         Self {
             authentication: true,
@@ -96,6 +100,7 @@ impl SecurityRequirements {
     }
 
     /// Requires an encrypted link.
+    #[must_use]
     pub const fn encrypted() -> Self {
         Self {
             encryption: true,
@@ -104,6 +109,7 @@ impl SecurityRequirements {
     }
 
     /// Requires authentication, encryption, and MITM protection.
+    #[must_use]
     pub const fn high() -> Self {
         Self {
             authentication: true,
@@ -114,6 +120,7 @@ impl SecurityRequirements {
     }
 
     /// Returns whether `state` satisfies these requirements.
+    #[must_use]
     pub const fn is_satisfied_by(self, state: SecurityState) -> bool {
         state.satisfies(self)
     }
@@ -131,16 +138,19 @@ pub struct OobData {
 
 impl OobData {
     /// Creates OOB data from the 16-octet C and R values.
+    #[must_use]
     pub const fn new(c: [u8; 16], r: [u8; 16]) -> Self {
         Self { c, r }
     }
 
     /// Returns the C value.
+    #[must_use]
     pub const fn c(&self) -> &[u8; 16] {
         &self.c
     }
 
     /// Returns the R value.
+    #[must_use]
     pub const fn r(&self) -> &[u8; 16] {
         &self.r
     }

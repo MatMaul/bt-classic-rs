@@ -144,11 +144,13 @@ pub struct RecordInfo {
 
 impl RecordInfo {
     /// Returns whether the record can be used by a Headset.
+    #[must_use]
     pub const fn usable_for_headset(&self) -> bool {
         self.audio_gateway && self.server_channel.is_some()
     }
 
     /// Returns whether the record can be used by an Audio Gateway.
+    #[must_use]
     pub const fn usable_for_audio_gateway(&self) -> bool {
         self.headset && self.server_channel.is_some()
     }
@@ -195,11 +197,13 @@ static DISCOVERY_ATTRIBUTES: [AttributeRange; 4] = [
 ];
 
 /// Creates an idle Headset-side discovery.
+#[must_use]
 pub(crate) const fn discovery() -> Discovery {
     Discovery::new(well_known::HEADSET_AUDIO_GATEWAY, &DISCOVERY_ATTRIBUTES)
 }
 
 /// Creates an idle Audio-Gateway-side discovery (the peer's Headset record).
+#[must_use]
 pub(crate) const fn discovery_for_audio_gateway() -> Discovery {
     Discovery::new(well_known::HEADSET, &DISCOVERY_ATTRIBUTES)
 }

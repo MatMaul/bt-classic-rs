@@ -205,6 +205,7 @@ impl<
     }
 
     /// Returns the host configuration.
+    #[must_use]
     pub const fn config(&self) -> HidHostConfig {
         self.config
     }
@@ -223,6 +224,7 @@ impl<
     }
 
     /// Returns the number of tracked links.
+    #[must_use]
     pub fn link_count(&self) -> usize {
         self.links.len()
     }
@@ -238,6 +240,7 @@ impl<
     }
 
     /// Returns whether `handle` has both HID channels open.
+    #[must_use]
     pub fn is_connected(&self, handle: ConnHandle) -> bool {
         self.link(handle)
             .is_some_and(|link| link.state == HidState::Connected)
@@ -266,17 +269,20 @@ impl<
     }
 
     /// Returns whether `handle` uses report IDs.
+    #[must_use]
     pub fn uses_report_ids(&self, handle: ConnHandle) -> bool {
         self.link(handle)
             .is_some_and(|link| link.report_ids_active())
     }
 
     /// Returns the number of events dropped because the queue was full.
+    #[must_use]
     pub const fn events_dropped(&self) -> u32 {
         self.events_dropped
     }
 
     /// Returns the number of malformed HIDP messages observed.
+    #[must_use]
     pub const fn protocol_errors(&self) -> u32 {
         self.protocol_errors
     }

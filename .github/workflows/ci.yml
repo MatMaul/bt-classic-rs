@@ -30,6 +30,12 @@ jobs:
       - run: cargo fmt --all -- --check
       - name: Documentation links
         run: python3 scripts/check-docs.py
+      - name: Rustdoc
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: |
+          cargo doc --workspace --no-deps --all-features
+          cargo doc --workspace --no-deps --no-default-features
 
   clippy:
     name: Clippy

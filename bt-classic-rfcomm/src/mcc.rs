@@ -98,6 +98,7 @@ pub enum MccType {
 
 impl MccType {
     /// Decodes the six-bit command type.
+    #[must_use]
     pub const fn from_raw(raw: u8) -> Self {
         match raw {
             PN => Self::Pn,
@@ -113,6 +114,7 @@ impl MccType {
     }
 
     /// Returns the six-bit command type.
+    #[must_use]
     pub const fn raw(self) -> u8 {
         match self {
             Self::Pn => PN,
@@ -250,6 +252,7 @@ impl Pn {
     }
 
     /// Returns whether the value requests or accepts credit-based flow control.
+    #[must_use]
     pub const fn credit_based(self) -> bool {
         self.flow_control == PN_FLOW_CONTROL_COMMAND
             || self.flow_control == PN_FLOW_CONTROL_RESPONSE
@@ -281,6 +284,7 @@ impl Rpn {
     pub const LEN: usize = 8;
 
     /// Returns the default 9600 8N1 configuration.
+    #[must_use]
     pub const fn default_for(dlci: u8) -> Self {
         Self {
             dlci,
@@ -358,6 +362,7 @@ impl Msc {
     }
 
     /// Returns whether flow control is asserted.
+    #[must_use]
     pub const fn flow_control(self) -> bool {
         self.signals & V24_FC != 0
     }

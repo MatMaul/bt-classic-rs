@@ -8,6 +8,7 @@ pub(crate) struct ByteQueue<const N: usize> {
 }
 
 impl<const N: usize> ByteQueue<N> {
+    #[must_use]
     pub(crate) const fn new() -> Self {
         Self {
             data: [0; N],
@@ -16,6 +17,7 @@ impl<const N: usize> ByteQueue<N> {
         }
     }
 
+    #[must_use]
     pub(crate) const fn len(&self) -> usize {
         self.len
     }
@@ -25,6 +27,7 @@ impl<const N: usize> ByteQueue<N> {
         self.len = 0;
     }
 
+    #[must_use]
     pub(crate) fn as_slice(&self) -> &[u8] {
         let end = self.head + self.len;
         if end <= N {

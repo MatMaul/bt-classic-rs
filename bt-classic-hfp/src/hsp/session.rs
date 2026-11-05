@@ -144,14 +144,17 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
         })
     }
 
+    #[must_use]
     pub(crate) const fn role(&self) -> HspRole {
         self.role
     }
 
+    #[must_use]
     pub(crate) const fn config(&self) -> HspConfig {
         self.config
     }
 
+    #[must_use]
     pub(crate) const fn state(&self) -> HspState {
         self.state
     }
@@ -164,26 +167,32 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
         self.dlci
     }
 
+    #[must_use]
     pub(crate) const fn is_connected(&self) -> bool {
         self.dlci.is_some()
     }
 
+    #[must_use]
     pub(crate) const fn is_audio_active(&self) -> bool {
         self.sco_handle.is_some()
     }
 
+    #[must_use]
     pub(crate) const fn is_listening(&self) -> bool {
         self.listening
     }
 
+    #[must_use]
     pub(crate) const fn speaker_gain(&self) -> u8 {
         self.local_speaker_gain
     }
 
+    #[must_use]
     pub(crate) const fn microphone_gain(&self) -> u8 {
         self.local_microphone_gain
     }
 
+    #[must_use]
     pub(crate) const fn peer_gains(&self) -> (u8, u8) {
         (self.peer_speaker_gain, self.peer_microphone_gain)
     }
@@ -192,14 +201,17 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
         self.peer_volume_control
     }
 
+    #[must_use]
     pub(crate) const fn events_dropped(&self) -> u32 {
         self.events_dropped
     }
 
+    #[must_use]
     pub(crate) const fn protocol_errors(&self) -> u32 {
         self.protocol_errors
     }
 
+    #[must_use]
     pub(crate) const fn buffered_samples(&self) -> usize {
         self.tx_pcm.len()
     }
@@ -390,6 +402,7 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
         Ok(written)
     }
 
+    #[must_use]
     pub(crate) fn read_pcm(&mut self, out: &mut [i8]) -> usize {
         let mut read = 0;
         while read < out.len() {
@@ -462,6 +475,7 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
     /// audio underrun. It exists so a caller multiplexing two engines over one
     /// shared session can pick the engine to poll without borrowing the
     /// session twice.
+    #[must_use]
     pub(crate) fn has_action(&mut self, rfcomm: &mut Rfcomm) -> bool {
         self.next_action_kind(rfcomm).is_some()
     }

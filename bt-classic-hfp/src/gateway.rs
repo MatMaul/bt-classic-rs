@@ -128,9 +128,6 @@ pub struct AudioGateway<
     events: Deque<AudioGatewayEvent, EVENT_COUNT>,
 }
 
-/// The default combined Audio Gateway capacities.
-pub type DefaultAudioGateway<'a> = AudioGateway<'a>;
-
 /// A typed view into the HFP engine of a combined [`AudioGateway`].
 ///
 /// The view exposes the engine's profile-specific state, control, and PCM
@@ -265,6 +262,7 @@ impl<'a, const SCO_PACKET: usize, const EVENT_COUNT: usize>
     }
 
     /// Returns the RFCOMM server channel advertised for `profile`.
+    #[must_use]
     pub const fn server_channel(&self, profile: AudioProfile) -> u8 {
         match profile {
             AudioProfile::Hfp => self.hfp_channel,
@@ -273,11 +271,13 @@ impl<'a, const SCO_PACKET: usize, const EVENT_COUNT: usize>
     }
 
     /// Returns the open DLCI for each profile, when one is open.
+    #[must_use]
     pub const fn dlci_mapping(&self) -> (Option<u8>, Option<u8>) {
         (self.hfp_dlci, self.hsp_dlci)
     }
 
     /// Returns whether `profile` is enabled for inbound sessions.
+    #[must_use]
     pub const fn is_enabled(&self, profile: AudioProfile) -> bool {
         match profile {
             AudioProfile::Hfp => self.hfp_enabled,
@@ -414,6 +414,7 @@ impl<'a, const SCO_PACKET: usize, const EVENT_COUNT: usize>
     ///
     /// The view borrows the gateway for its lifetime, so drop it before calling
     /// a session operation or [`Self::hsp`].
+    #[must_use]
     pub fn hfp(&mut self) -> HfpView<'_, 'a, SCO_PACKET, EVENT_COUNT> {
         HfpView {
             engine: &mut self.hfp,
@@ -424,6 +425,7 @@ impl<'a, const SCO_PACKET: usize, const EVENT_COUNT: usize>
     ///
     /// The view borrows the gateway for its lifetime, so drop it before calling
     /// a session operation or [`Self::hfp`].
+    #[must_use]
     pub fn hsp(&mut self) -> HspView<'_, 'a, SCO_PACKET, EVENT_COUNT> {
         HspView {
             engine: &mut self.hsp,
@@ -435,6 +437,7 @@ impl<'a, const SCO_PACKET: usize, const EVENT_COUNT: usize>
     /// Use this when one service pass needs both profiles: the separate
     /// [`Self::hfp`] and [`Self::hsp`] accessors borrow the gateway for the
     /// whole view lifetime and cannot be held together.
+    #[must_use]
     pub fn split(
         &mut self,
     ) -> (
@@ -671,16 +674,19 @@ impl<'g, 'a, const SCO_PACKET: usize, const EVENT_COUNT: usize>
     HfpView<'g, 'a, SCO_PACKET, EVENT_COUNT>
 {
     /// Returns the local role.
+    #[must_use]
     pub fn role(&self) -> HfpRole {
         self.engine.role()
     }
 
     /// Returns the configuration.
+    #[must_use]
     pub fn config(&self) -> HfpConfig {
         self.engine.config()
     }
 
     /// Returns the current state.
+    #[must_use]
     pub fn state(&self) -> HfpState {
         self.engine.state()
     }
@@ -696,61 +702,73 @@ impl<'g, 'a, const SCO_PACKET: usize, const EVENT_COUNT: usize>
     }
 
     /// Returns whether the Service Level Connection is open.
+    #[must_use]
     pub fn is_connected(&self) -> bool {
         self.engine.is_connected()
     }
 
     /// Returns whether the SCO audio link is up.
+    #[must_use]
     pub fn is_audio_active(&self) -> bool {
         self.engine.is_audio_active()
     }
 
     /// Returns the negotiated speech codec.
+    #[must_use]
     pub fn codec(&self) -> AudioCodec {
         self.engine.codec()
     }
 
     /// Returns the local speaker gain.
+    #[must_use]
     pub fn speaker_gain(&self) -> u8 {
         self.engine.speaker_gain()
     }
 
     /// Returns the local microphone gain.
+    #[must_use]
     pub fn microphone_gain(&self) -> u8 {
         self.engine.microphone_gain()
     }
 
     /// Returns the most recent gains requested by the peer.
+    #[must_use]
     pub fn peer_gains(&self) -> (u8, u8) {
         self.engine.peer_gains()
     }
 
     /// Returns the peer feature mask from `AT+BRSF` or `+BRSF`.
+    #[must_use]
     pub fn peer_features(&self) -> u32 {
         self.engine.peer_features()
     }
 
     /// Returns the current call state.
+    #[must_use]
     pub fn call_state(&self) -> CallState {
         self.engine.call_state()
     }
 
     /// Returns the current indicator values.
+    #[must_use]
     pub fn indicators(&self) -> Indicators {
         self.engine.indicators()
     }
 
     /// Returns the number of events dropped because the queue was full.
+    #[must_use]
     pub fn events_dropped(&self) -> u32 {
         self.engine.events_dropped()
     }
 
     /// Returns the number of malformed AT lines observed.
+    #[must_use]
     pub fn protocol_errors(&self) -> u32 {
         self.engine.protocol_errors()
     }
 
     /// Returns the number of samples buffered for transmission.
+    #[must_use]
     pub fn buffered_samples(&self) -> usize {
         self.engine.buffered_samples()
     }
@@ -835,11 +853,13 @@ impl<'g, 'a, const SCO_PACKET: usize, const EVENT_COUNT: usize>
     }
 
     /// Reads 8-bit PCM from the receive ring.
+    #[must_use]
     pub fn read_pcm(&mut self, out: &mut [i8]) -> usize {
         self.engine.read_pcm(out)
     }
 
     /// Reads 16-bit PCM from the receive ring.
+    #[must_use]
     pub fn read_pcm_i16(&mut self, out: &mut [i16]) -> usize {
         self.engine.read_pcm_i16(out)
     }
@@ -849,16 +869,19 @@ impl<'g, 'a, const SCO_PACKET: usize, const EVENT_COUNT: usize>
     HspView<'g, 'a, SCO_PACKET, EVENT_COUNT>
 {
     /// Returns the local role.
+    #[must_use]
     pub fn role(&self) -> HspRole {
         self.engine.role()
     }
 
     /// Returns the configuration.
+    #[must_use]
     pub fn config(&self) -> HspConfig {
         self.engine.config()
     }
 
     /// Returns the current state.
+    #[must_use]
     pub fn state(&self) -> HspState {
         self.engine.state()
     }
@@ -874,41 +897,49 @@ impl<'g, 'a, const SCO_PACKET: usize, const EVENT_COUNT: usize>
     }
 
     /// Returns whether the RFCOMM AT channel is open.
+    #[must_use]
     pub fn is_connected(&self) -> bool {
         self.engine.is_connected()
     }
 
     /// Returns whether the SCO audio link is up.
+    #[must_use]
     pub fn is_audio_active(&self) -> bool {
         self.engine.is_audio_active()
     }
 
     /// Returns the local speaker gain.
+    #[must_use]
     pub fn speaker_gain(&self) -> u8 {
         self.engine.speaker_gain()
     }
 
     /// Returns the local microphone gain.
+    #[must_use]
     pub fn microphone_gain(&self) -> u8 {
         self.engine.microphone_gain()
     }
 
     /// Returns the most recent gains requested by the peer.
+    #[must_use]
     pub fn peer_gains(&self) -> (u8, u8) {
         self.engine.peer_gains()
     }
 
     /// Returns the number of events dropped because the queue was full.
+    #[must_use]
     pub fn events_dropped(&self) -> u32 {
         self.engine.events_dropped()
     }
 
     /// Returns the number of malformed AT lines observed.
+    #[must_use]
     pub fn protocol_errors(&self) -> u32 {
         self.engine.protocol_errors()
     }
 
     /// Returns the number of samples buffered for transmission.
+    #[must_use]
     pub fn buffered_samples(&self) -> usize {
         self.engine.buffered_samples()
     }
@@ -944,6 +975,7 @@ impl<'g, 'a, const SCO_PACKET: usize, const EVENT_COUNT: usize>
     }
 
     /// Reads received 8 kHz, 8-bit mono PCM from the receive ring.
+    #[must_use]
     pub fn read_pcm(&mut self, out: &mut [i8]) -> usize {
         self.engine.read_pcm(out)
     }
@@ -1074,8 +1106,8 @@ mod tests {
         PcmBuffers::new(tx, rx)
     }
 
-    fn gateway() -> DefaultAudioGateway<'static> {
-        DefaultAudioGateway::new(
+    fn gateway() -> AudioGateway<'static> {
+        AudioGateway::new(
             HfpConfig::audio_gateway(3),
             HspConfig::audio_gateway(4),
             i16_pcm(),
@@ -1086,16 +1118,13 @@ mod tests {
 
     #[test]
     fn profiles_must_use_different_channels() {
-        assert_eq!(
-            DefaultAudioGateway::new(
-                HfpConfig::audio_gateway(3),
-                HspConfig::audio_gateway(3),
-                i16_pcm(),
-                u8_pcm(),
-            )
-            .err(),
-            Some(Error::InvalidParameter)
+        let gateway: Result<AudioGateway<'static>, Error> = AudioGateway::new(
+            HfpConfig::audio_gateway(3),
+            HspConfig::audio_gateway(3),
+            i16_pcm(),
+            u8_pcm(),
         );
+        assert_eq!(gateway.err(), Some(Error::InvalidParameter));
     }
 
     #[test]

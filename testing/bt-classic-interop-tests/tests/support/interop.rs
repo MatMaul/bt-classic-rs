@@ -948,7 +948,8 @@ impl HciLink {
                 }
                 on_event(now, event)?;
             }
-            if self.answer_security && self.security.service(now, &mut self.stack) {
+            if self.answer_security {
+                self.security.service(now, &mut self.stack);
                 self.send_pending()?;
             }
         }

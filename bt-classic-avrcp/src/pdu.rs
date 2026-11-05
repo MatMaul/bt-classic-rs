@@ -157,6 +157,7 @@ pub enum AvrcpStatus {
 
 impl AvrcpStatus {
     /// Decodes a status code.
+    #[must_use]
     pub const fn from_raw(raw: u8) -> Self {
         match raw {
             0x00 => Self::InvalidCommand,
@@ -187,6 +188,7 @@ impl AvrcpStatus {
     }
 
     /// Returns the wire value.
+    #[must_use]
     pub const fn as_raw(self) -> u8 {
         match self {
             Self::InvalidCommand => 0x00,
@@ -216,6 +218,7 @@ impl AvrcpStatus {
     }
 
     /// Returns whether the operation succeeded.
+    #[must_use]
     pub const fn is_success(self) -> bool {
         matches!(self, Self::Success)
     }
@@ -235,6 +238,7 @@ pub enum CapabilityId {
 
 impl CapabilityId {
     /// Decodes a capability identifier.
+    #[must_use]
     pub const fn from_raw(raw: u8) -> Self {
         match raw {
             0x02 => Self::CompanyId,
@@ -244,6 +248,7 @@ impl CapabilityId {
     }
 
     /// Returns the wire value.
+    #[must_use]
     pub const fn as_raw(self) -> u8 {
         match self {
             Self::CompanyId => 0x02,
@@ -289,6 +294,7 @@ pub enum NotificationEvent {
 
 impl NotificationEvent {
     /// Decodes an event identifier.
+    #[must_use]
     pub const fn from_raw(raw: u8) -> Self {
         match raw {
             0x01 => Self::PlaybackStatusChanged,
@@ -309,6 +315,7 @@ impl NotificationEvent {
     }
 
     /// Returns the wire value.
+    #[must_use]
     pub const fn as_raw(self) -> u8 {
         match self {
             Self::PlaybackStatusChanged => 0x01,
@@ -329,6 +336,7 @@ impl NotificationEvent {
     }
 
     /// Returns whether this is a known event.
+    #[must_use]
     pub const fn is_known(self) -> bool {
         !matches!(self, Self::Unknown(_))
     }
@@ -356,6 +364,7 @@ pub enum PlayStatus {
 
 impl PlayStatus {
     /// Decodes a play status.
+    #[must_use]
     pub const fn from_raw(raw: u8) -> Self {
         match raw {
             0x00 => Self::Stopped,
@@ -369,6 +378,7 @@ impl PlayStatus {
     }
 
     /// Returns the wire value.
+    #[must_use]
     pub const fn as_raw(self) -> u8 {
         match self {
             Self::Stopped => 0x00,
@@ -398,6 +408,7 @@ pub enum BatteryStatus {
 
 impl BatteryStatus {
     /// Decodes a battery status.
+    #[must_use]
     pub const fn from_raw(raw: u8) -> Self {
         match raw {
             0x00 => Self::Normal,
@@ -408,6 +419,7 @@ impl BatteryStatus {
     }
 
     /// Returns the wire value.
+    #[must_use]
     pub const fn as_raw(self) -> u8 {
         match self {
             Self::Normal => 0x00,
@@ -434,6 +446,7 @@ pub enum SystemStatus {
 
 impl SystemStatus {
     /// Decodes a system status.
+    #[must_use]
     pub const fn from_raw(raw: u8) -> Self {
         match raw {
             0x00 => Self::PoweredOn,
@@ -444,6 +457,7 @@ impl SystemStatus {
     }
 
     /// Returns the wire value.
+    #[must_use]
     pub const fn as_raw(self) -> u8 {
         match self {
             Self::PoweredOn => 0x00,
@@ -462,6 +476,7 @@ pub struct AttributeIds<'a> {
 
 impl<'a> AttributeIds<'a> {
     /// Creates an iterator over big-endian 32-bit identifiers.
+    #[must_use]
     pub const fn new(data: &'a [u8]) -> Self {
         Self {
             reader: Reader::new(data),
@@ -469,16 +484,19 @@ impl<'a> AttributeIds<'a> {
     }
 
     /// Returns the number of identifiers.
+    #[must_use]
     pub const fn len(&self) -> usize {
         self.reader.remaining() / 4
     }
 
     /// Returns whether the iterator is empty.
+    #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.reader.is_empty()
     }
 
     /// Returns the raw identifier bytes.
+    #[must_use]
     pub const fn as_bytes(&self) -> &'a [u8] {
         self.reader.as_slice()
     }
@@ -547,6 +565,7 @@ impl<'a> ElementAttributes<'a> {
     }
 
     /// Returns the number of attributes.
+    #[must_use]
     pub const fn count(&self) -> u8 {
         self.count
     }
@@ -835,6 +854,7 @@ impl<'a> Command<'a> {
     }
 
     /// Returns the PDU identifier.
+    #[must_use]
     pub const fn pdu_id(&self) -> u8 {
         match self {
             Self::GetCapabilities { .. } => PDU_GET_CAPABILITIES,
@@ -1535,6 +1555,7 @@ impl<'a> BrowsingCommand<'a> {
     }
 
     /// Returns the PDU identifier.
+    #[must_use]
     pub const fn pdu_id(&self) -> u8 {
         match self {
             Self::SetBrowsedPlayer { .. } => PDU_SET_BROWSED_PLAYER,

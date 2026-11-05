@@ -8,8 +8,8 @@ mod support;
 
 use bt_classic_core::{Event, Instant, PendingActions, Profile, Role, ServiceRecord};
 use bt_classic_hfp::{
-    AudioGatewayEvent, AudioProfile, DefaultAudioGateway, HfpConfig, HfpEvent, HfpFacade,
-    HfpHandsFree, HspConfig, HspEvent, HspFacade, HspHeadset,
+    AudioGateway, AudioGatewayEvent, AudioProfile, HfpConfig, HfpEvent, HfpFacade, HfpHandsFree,
+    HspConfig, HspEvent, HspFacade, HspHeadset,
 };
 use bt_classic_tests::support::{
     hfp as shared_hfp, hsp as shared_hsp, pcm as shared_pcm,
@@ -147,7 +147,7 @@ impl Peer {
 
 struct Harness {
     pair: Pair,
-    gateway: DefaultAudioGateway<'static>,
+    gateway: AudioGateway<'static>,
     peer: Peer,
     profile: AudioProfile,
     pending_gateway: PendingActions,
@@ -177,7 +177,7 @@ impl Harness {
 
         let now = pair.now;
         let handle = pair.handle;
-        let mut gateway = DefaultAudioGateway::new(
+        let mut gateway = AudioGateway::new(
             HfpConfig::audio_gateway(HFP_CHANNEL),
             HspConfig::audio_gateway(HSP_CHANNEL),
             shared_pcm::pcm_i16(),

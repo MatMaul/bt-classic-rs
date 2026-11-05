@@ -42,6 +42,7 @@ pub struct PendingL2cap {
 
 impl PendingL2cap {
     /// Creates an empty queue.
+    #[must_use]
     pub const fn new() -> Self {
         Self {
             connects: Deque::new(),
@@ -51,6 +52,7 @@ impl PendingL2cap {
     }
 
     /// Returns whether any operation is still deferred.
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.connects.is_empty() && self.sends.is_empty() && self.disconnects.is_empty()
     }
@@ -204,6 +206,7 @@ enum PendingScoControl {
 
 impl PendingSco {
     /// Creates an empty queue.
+    #[must_use]
     pub const fn new() -> Self {
         Self {
             control: Deque::new(),
@@ -212,6 +215,7 @@ impl PendingSco {
     }
 
     /// Returns whether any operation is deferred.
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.control.is_empty() && self.sends.is_empty()
     }
@@ -390,6 +394,7 @@ pub struct PendingSdp {
 
 impl PendingSdp {
     /// Creates an empty queue.
+    #[must_use]
     pub const fn new() -> Self {
         Self {
             connects: Deque::new(),
@@ -398,6 +403,7 @@ impl PendingSdp {
     }
 
     /// Returns whether any operation is deferred.
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.connects.is_empty() && self.disconnects.is_empty()
     }
@@ -488,6 +494,7 @@ pub struct PendingActions {
 
 impl PendingActions {
     /// Creates empty queues.
+    #[must_use]
     pub const fn new() -> Self {
         Self {
             l2cap: PendingL2cap::new(),
@@ -497,6 +504,7 @@ impl PendingActions {
     }
 
     /// Returns whether any operation is deferred.
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.l2cap.is_empty() && self.sco.is_empty() && self.sdp.is_empty()
     }

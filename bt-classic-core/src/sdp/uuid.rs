@@ -28,6 +28,7 @@ pub enum Uuid {
 
 impl Uuid {
     /// Expands the UUID to its 128-bit big-endian representation.
+    #[must_use]
     pub const fn to_128(self) -> [u8; 16] {
         let mut value = BLUETOOTH_BASE_UUID;
         match self {
@@ -50,6 +51,7 @@ impl Uuid {
 
     /// Expands the UUID to its 128-bit little-endian representation, as used in
     /// EIR service-UUID lists.
+    #[must_use]
     pub const fn to_le_128(self) -> [u8; 16] {
         let value = self.to_128();
         let mut reversed = [0u8; 16];
@@ -80,6 +82,7 @@ impl Uuid {
     }
 
     /// Returns whether two UUIDs denote the same 128-bit value.
+    #[must_use]
     pub const fn matches(self, other: Self) -> bool {
         let left = self.to_128();
         let right = other.to_128();
@@ -94,6 +97,7 @@ impl Uuid {
     }
 
     /// Returns the size in octets of the compact encoding.
+    #[must_use]
     pub const fn compact_len(self) -> usize {
         match self {
             Self::Uuid16(_) => 2,

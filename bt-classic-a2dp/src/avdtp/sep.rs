@@ -59,21 +59,25 @@ impl Capabilities {
     }
 
     /// Returns the capability bytes.
+    #[must_use]
     pub fn as_slice(&self) -> &[u8] {
         &self.data[..usize::from(self.len)]
     }
 
     /// Returns whether the list is empty.
+    #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.len == 0
     }
 
     /// Returns whether the list contains `category`.
+    #[must_use]
     pub fn contains_category(&self, category: u8) -> bool {
         signal::find_capability(self.as_slice(), category).is_some()
     }
 
     /// Copies the list into `out` and returns the number of bytes written.
+    #[must_use]
     pub(crate) fn write_to(&self, out: &mut [u8]) -> usize {
         let len = self.as_slice().len();
         let copy = len.min(out.len());
@@ -123,16 +127,19 @@ impl LocalSep {
     }
 
     /// Returns the endpoint capabilities.
+    #[must_use]
     pub fn capabilities(&self) -> &[u8] {
         self.capabilities.as_slice()
     }
 
     /// Returns whether the endpoint is configured, open, or streaming.
+    #[must_use]
     pub const fn in_use(&self) -> bool {
         !matches!(self.state, StreamState::Idle)
     }
 
     /// Returns the endpoint information advertised by Discover.
+    #[must_use]
     pub const fn info(&self) -> SepInfo {
         SepInfo {
             seid: self.seid,
@@ -161,6 +168,7 @@ pub struct RemoteSep {
 
 impl RemoteSep {
     /// Creates an entry from SEP Information.
+    #[must_use]
     pub fn new(info: SepInfo) -> Self {
         Self {
             seid: info.seid,
@@ -195,11 +203,13 @@ impl RemoteSep {
     }
 
     /// Returns the cached capabilities, if any.
+    #[must_use]
     pub fn capabilities(&self) -> &[u8] {
         self.capabilities.as_slice()
     }
 
     /// Returns whether the cached capabilities contain `category`.
+    #[must_use]
     pub fn contains_category(&self, category: u8) -> bool {
         self.capabilities.contains_category(category)
     }

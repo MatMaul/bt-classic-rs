@@ -25,21 +25,25 @@ pub enum ScanEnable {
 
 impl ScanEnable {
     /// Returns the HCI parameter value.
+    #[must_use]
     pub const fn to_hci(self) -> u8 {
         self as u8
     }
 
     /// Returns whether inquiry scan is enabled.
+    #[must_use]
     pub const fn inquiry_scan(self) -> bool {
         self.to_hci() & 0x01 != 0
     }
 
     /// Returns whether page scan is enabled.
+    #[must_use]
     pub const fn page_scan(self) -> bool {
         self.to_hci() & 0x02 != 0
     }
 
     /// Returns this mode with inquiry scan enabled or disabled.
+    #[must_use]
     pub const fn with_inquiry_scan(self, enabled: bool) -> Self {
         match (enabled, self.page_scan()) {
             (true, true) => Self::Both,
@@ -50,6 +54,7 @@ impl ScanEnable {
     }
 
     /// Returns this mode with page scan enabled or disabled.
+    #[must_use]
     pub const fn with_page_scan(self, enabled: bool) -> Self {
         match (self.inquiry_scan(), enabled) {
             (true, true) => Self::Both,
@@ -76,6 +81,7 @@ pub enum InquiryMode {
 
 impl InquiryMode {
     /// Returns the HCI parameter value.
+    #[must_use]
     pub const fn to_hci(self) -> u8 {
         self as u8
     }
@@ -358,6 +364,7 @@ impl Command {
     ///
     /// Logging redacts the parameters of these commands instead of logging the
     /// link key, PIN, passkey, or OOB data they carry.
+    #[must_use]
     pub const fn carries_secret(&self) -> bool {
         matches!(
             self,
@@ -369,6 +376,7 @@ impl Command {
     }
 
     /// Returns the 16-bit HCI opcode.
+    #[must_use]
     pub const fn opcode(&self) -> u16 {
         match self {
             Self::Reset => codes::op::RESET,
@@ -451,11 +459,13 @@ impl Command {
 
     /// Returns the total encoded packet length, including the 3-byte HCI
     /// command header.
+    #[must_use]
     pub const fn encoded_len(&self) -> usize {
         3 + self.parameter_len()
     }
 
     /// Returns the parameter length.
+    #[must_use]
     pub const fn parameter_len(&self) -> usize {
         match self {
             Self::Reset

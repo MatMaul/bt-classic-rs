@@ -37,6 +37,7 @@ impl ScoLinkType {
     }
 
     /// Returns the HCI link type value.
+    #[must_use]
     pub const fn to_hci(self) -> u8 {
         match self {
             Self::Sco => SCO_LINK_TYPE,
@@ -77,11 +78,13 @@ impl VoiceSetting {
     pub const TRANSPARENT_SCO: Self = Self(0x0303);
 
     /// Creates a voice setting from its raw 16-bit value.
+    #[must_use]
     pub const fn new(raw: u16) -> Self {
         Self(raw)
     }
 
     /// Returns the raw 16-bit value.
+    #[must_use]
     pub const fn raw(self) -> u16 {
         self.0
     }
@@ -120,6 +123,7 @@ impl CodingFormat {
     pub const MSBC: Self = Self::new(0x05);
 
     /// Creates a format with a zero company and vendor codec identifier.
+    #[must_use]
     pub const fn new(coding_format: u8) -> Self {
         Self {
             coding_format,
@@ -129,6 +133,7 @@ impl CodingFormat {
     }
 
     /// Returns the five HCI octets.
+    #[must_use]
     pub const fn to_hci_bytes(self) -> [u8; 5] {
         let company = self.company_id.to_le_bytes();
         let codec = self.vendor_specific_codec_id.to_le_bytes();
@@ -156,11 +161,13 @@ impl DataPath {
     pub const HCI: Self = Self(0x00);
 
     /// Creates a data path from its raw value.
+    #[must_use]
     pub const fn new(raw: u8) -> Self {
         Self(raw)
     }
 
     /// Returns the raw value.
+    #[must_use]
     pub const fn raw(self) -> u8 {
         self.0
     }
@@ -232,6 +239,7 @@ impl EscoParams {
     /// Linux kernel sends for `BT_CODEC_TRANSPARENT`; a controller rejects the
     /// linear-PCM block (coding format `0x04`, transport unit size zero) with
     /// `Invalid HCI Command Parameters`.
+    #[must_use]
     pub const fn transparent(
         bandwidth: u32,
         codec_frame_size: u16,
@@ -314,6 +322,7 @@ impl ScoParams {
     pub const ESCO_PACKET_MASK: u16 = 0x0080 | 0x0100 | 0x0200;
 
     /// Creates SCO parameters for a narrowband CVSD link.
+    #[must_use]
     pub const fn cvsd() -> Self {
         Self {
             link_type: ScoLinkType::Sco,
@@ -326,6 +335,7 @@ impl ScoParams {
     }
 
     /// Creates eSCO parameters for a transparent host-side codec such as mSBC.
+    #[must_use]
     pub const fn transparent_esco(esco: EscoParams) -> Self {
         Self {
             link_type: ScoLinkType::Esco,
@@ -344,6 +354,7 @@ impl ScoParams {
     /// the basic command: the packet-type mask carries the eSCO types and the
     /// voice setting selects transparent input coding. This mirrors the Linux
     /// kernel's fallback and the path BTstack and Zephyr use for mSBC.
+    #[must_use]
     pub const fn transparent_basic(esco: EscoParams) -> Self {
         Self {
             link_type: ScoLinkType::Sco,
@@ -463,6 +474,7 @@ pub(crate) struct ScoLink<const SCO_MTU: usize> {
 }
 
 impl<const SCO_MTU: usize> ScoLink<SCO_MTU> {
+    #[must_use]
     pub fn info(&self) -> ScoInfo {
         ScoInfo {
             handle: self.handle,
@@ -493,6 +505,7 @@ pub(crate) struct ScoState<const MAX_LINKS: usize, const SCO_MTU: usize> {
 }
 
 impl<const MAX_LINKS: usize, const SCO_MTU: usize> ScoState<MAX_LINKS, SCO_MTU> {
+    #[must_use]
     pub fn new(accept_incoming: bool) -> Self {
         Self {
             links: Vec::new(),
@@ -526,6 +539,7 @@ impl<const MAX_LINKS: usize, const SCO_MTU: usize> ScoState<MAX_LINKS, SCO_MTU> 
             .find(|link| link.acl_handle == acl_handle)
     }
 
+    #[must_use]
     pub fn has_free_slot(&self) -> bool {
         self.links.iter().any(Option::is_none) || self.links.len() < MAX_LINKS
     }

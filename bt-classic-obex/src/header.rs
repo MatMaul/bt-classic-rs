@@ -122,21 +122,25 @@ impl<'a> Header<'a> {
     }
 
     /// Returns the complete wire identifier.
+    #[must_use]
     pub const fn id(self) -> u8 {
         self.id
     }
 
     /// Returns the length-format bits.
+    #[must_use]
     pub const fn format(self) -> u8 {
         self.format
     }
 
     /// Returns the header value without the Unicode NUL terminator.
+    #[must_use]
     pub const fn value(self) -> &'a [u8] {
         self.value
     }
 
     /// Returns whether the header uses the UTF-16BE string encoding.
+    #[must_use]
     pub const fn is_unicode(self) -> bool {
         self.format == FORMAT_UNICODE
     }
@@ -210,6 +214,7 @@ pub struct HeaderIter<'a> {
 
 impl<'a> HeaderIter<'a> {
     /// Creates an iterator over `data`.
+    #[must_use]
     pub const fn new(data: &'a [u8]) -> Self {
         Self {
             reader: Reader::new(data),
@@ -217,6 +222,7 @@ impl<'a> HeaderIter<'a> {
     }
 
     /// Returns the remaining unparsed header bytes.
+    #[must_use]
     pub const fn remaining(self) -> &'a [u8] {
         self.reader.as_slice()
     }
@@ -254,6 +260,7 @@ pub struct Bytes<const N: usize> {
 
 impl<const N: usize> Bytes<N> {
     /// Creates an empty value.
+    #[must_use]
     pub const fn new() -> Self {
         Self {
             data: [0; N],
@@ -275,6 +282,7 @@ impl<const N: usize> Bytes<N> {
     }
 
     /// Returns the stored bytes.
+    #[must_use]
     pub fn as_slice(&self) -> &[u8] {
         &self.data[..usize::from(self.len)]
     }
@@ -285,11 +293,13 @@ impl<const N: usize> Bytes<N> {
     }
 
     /// Returns the number of stored bytes.
+    #[must_use]
     pub const fn len(&self) -> usize {
         self.len as usize
     }
 
     /// Returns whether no bytes are stored.
+    #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.len == 0
     }

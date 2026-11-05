@@ -230,6 +230,7 @@ impl<'a> A2dpSink<'a> {
     }
 
     /// Returns the sink configuration.
+    #[must_use]
     pub const fn config(&self) -> SinkConfig {
         self.config
     }
@@ -243,6 +244,7 @@ impl<'a> A2dpSink<'a> {
     }
 
     /// Returns the current sink state.
+    #[must_use]
     pub const fn state(&self) -> SinkState {
         self.state
     }
@@ -258,6 +260,7 @@ impl<'a> A2dpSink<'a> {
     }
 
     /// Returns the reception counters.
+    #[must_use]
     pub const fn stats(&self) -> SinkStats {
         self.stats
     }
@@ -266,17 +269,20 @@ impl<'a> A2dpSink<'a> {
     ///
     /// This mirrors the internal flag that [`Self::listen`] sets and
     /// [`Self::disconnect`] clears, so callers do not need to track it.
+    #[must_use]
     pub const fn is_listening(&self) -> bool {
         self.listening
     }
 
     /// Returns the number of buffered PCM frames (samples per channel).
+    #[must_use]
     pub fn buffered_frames(&self) -> usize {
         let channels = self.codec.map_or(2, |codec| codec.channels()).max(1);
         self.pcm.len() / channels
     }
 
     /// Returns the AVDTP session for advanced use.
+    #[must_use]
     pub const fn session(&self) -> &Session {
         &self.avdtp
     }
@@ -304,8 +310,8 @@ impl<'a> A2dpSink<'a> {
     /// a normal AVDTP transaction, so [`Error::WouldBlock`] means another
     /// signaling command is outstanding and the caller should retry later.
     ///
-    /// Most applications should use [`Self::set_delay`] instead, which keeps the
-    /// latest value and schedules and retries the transaction itself.
+    /// Most applications should use [`Self::queue_delay_report`] instead, which
+    /// keeps the latest value and schedules and retries the transaction itself.
     pub fn report_delay(&mut self, now: Instant, delay: u16) -> Result<(), Error> {
         self.now = now;
         self.avdtp.report_delay(now, delay)
@@ -317,7 +323,7 @@ impl<'a> A2dpSink<'a> {
     /// can update it as often as they like without handling AVDTP retries. The
     /// sink retries when the signaling channel is busy and stops once the peer
     /// did not negotiate Delay Reporting.
-    pub fn set_delay(&mut self, now: Instant, delay: u16) {
+    pub fn queue_delay_report(&mut self, now: Instant, delay: u16) {
         self.now = now;
         self.delay = Some(delay);
         if self.delay_due.is_none() && self.state == SinkState::Streaming {
@@ -326,7 +332,7 @@ impl<'a> A2dpSink<'a> {
     }
 
     /// Stops delay reporting and forgets the requested value.
-    pub fn clear_delay(&mut self) {
+    pub fn clear_delay_report(&mut self) {
         self.delay = None;
         self.delay_due = None;
     }
@@ -386,6 +392,7 @@ impl<'a> A2dpSink<'a> {
     ///
     /// Returns the number of samples written. A short read while streaming is
     /// reported as [`A2dpEvent::PcmUnderrun`].
+    #[must_use]
     pub fn read_pcm(&mut self, out: &mut [i16]) -> usize {
         let read = out.len().min(self.pcm.len());
         self.pcm.copy_prefix(&mut out[..read]);
@@ -403,6 +410,7 @@ impl<'a> A2dpSink<'a> {
     }
 
     /// Returns the number of buffered PCM samples.
+    #[must_use]
     pub fn buffered_samples(&self) -> usize {
         self.pcm.len()
     }
@@ -413,6 +421,7 @@ impl<'a> A2dpSink<'a> {
     /// Returns the number dropped. This is the counterpart to [`Self::read_pcm`]
     /// for clock-drift correction, where a frame is deliberately thrown away
     /// rather than delivered.
+    #[must_use]
     pub fn discard_pcm(&mut self, samples: usize) -> usize {
         let dropped = samples.min(self.pcm.len());
         self.pcm.remove_prefix(dropped);
@@ -424,6 +433,7 @@ impl<'a> A2dpSink<'a> {
     /// A frame spans every codec channel, so this is the frame-level
     /// counterpart to [`Self::discard_pcm`] and keeps the interleaving intact.
     /// Returns the number of frames dropped.
+    #[must_use]
     pub fn discard_frames(&mut self, frames: usize) -> usize {
         let channels = self.codec.map_or(2, |codec| codec.channels()).max(1);
         self.discard_pcm(frames.saturating_mul(channels)) / channels
@@ -496,6 +506,7 @@ impl<'a> A2dpSink<'a> {
     }
 
     /// Returns the number of events dropped because the queue was full.
+    #[must_use]
     pub const fn events_dropped(&self) -> u32 {
         self.events_dropped
     }
@@ -956,7 +967,7 @@ impl<'a> A2dpSink<'a> {
             if self.pcm.len() + samples > self.pcm.capacity() {
                 dropped += samples / codec.channels().max(1);
             } else {
-                self.pcm.push_slice(&self.scratch[..samples]);
+                let _ = self.pcm.push_slice(&self.scratch[..samples]);
             }
             remaining = &remaining[frame_len..];
         }
@@ -1135,9 +1146,6 @@ impl<'a> A2dpSink<'a> {
         }
     }
 }
-
-/// A sink that uses the default reordering window.
-pub type DefaultSink<'a> = A2dpSink<'a>;
 
 impl bt_classic_core::ActionSource for A2dpSink<'_> {
     type Action<'a>
@@ -1554,10 +1562,10 @@ mod tests {
         let mut sink = ready_sink::<1024>();
         assert!(!sink.is_listening());
 
-        sink.set_delay(Instant::ZERO, 42);
+        sink.queue_delay_report(Instant::ZERO, 42);
         assert_eq!(sink.next_deadline(), Some(Instant::ZERO));
 
-        sink.clear_delay();
+        sink.clear_delay_report();
         // Only the AVDTP deadline remains, which there is none of here.
         assert_eq!(sink.next_deadline(), None);
     }

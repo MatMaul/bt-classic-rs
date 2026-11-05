@@ -361,6 +361,7 @@ pub struct RecordInfo {
 
 impl RecordInfo {
     /// Returns whether the record can be used by a controller.
+    #[must_use]
     pub const fn usable_for_controller(&self) -> bool {
         self.target && self.control_psm.is_some()
     }
@@ -421,6 +422,7 @@ static DISCOVERY_ATTRIBUTES: [AttributeRange; 5] = [
 ];
 
 /// Creates an idle controller-side discovery.
+#[must_use]
 pub(crate) const fn discovery() -> Discovery {
     Discovery::new(well_known::AVRCP_TARGET, &DISCOVERY_ATTRIBUTES)
 }

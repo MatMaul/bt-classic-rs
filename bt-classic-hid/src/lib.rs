@@ -37,6 +37,7 @@
 
 #![no_std]
 #![deny(unsafe_code)]
+#![deny(missing_docs)]
 
 #[cfg(test)]
 extern crate std;
@@ -50,14 +51,14 @@ pub mod host;
 pub mod profile;
 pub mod sdp;
 
-#[doc(hidden)]
+/// Composes a static SDP service record. See [`bt_classic_core::sdp_record`].
 pub use bt_classic_core::sdp_record;
 
 pub use bt_classic_core::L2capAction as HidAction;
 pub use device::{DefaultHidDevice, HidDevice};
-pub use error::{Error, HidError};
+pub use error::Error;
 pub use hidp::{
-    ControlOperation, HandshakeStatus, HidStatus, Message as HidpMessage, Protocol, ReportType,
+    ControlOperation, HandshakeStatus, Message as HidpMessage, Protocol, ReportType,
     TransactionType,
 };
 pub use host::{DefaultHidHost, HidHost};

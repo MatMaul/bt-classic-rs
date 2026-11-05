@@ -33,11 +33,13 @@ pub const SERIAL_PORT: bt_classic_core::sdp::Uuid = well_known::SERIAL_PORT;
 /// ];
 /// # let _ = PROTOCOLS;
 /// ```
+#[must_use]
 pub const fn l2cap_protocol() -> [Value<'static>; 2] {
     [Value::Uuid(well_known::L2CAP), Value::Uint16(frame::PSM)]
 }
 
 /// The RFCOMM entry of a `ProtocolDescriptorList`.
+#[must_use]
 pub const fn rfcomm_protocol(server_channel: u8) -> [Value<'static>; 2] {
     [
         Value::Uuid(well_known::RFCOMM),
@@ -103,6 +105,7 @@ pub struct ServerChannels {
 
 impl ServerChannels {
     /// Creates an empty allocator.
+    #[must_use]
     pub const fn new() -> Self {
         Self { used: 0 }
     }
@@ -146,6 +149,7 @@ impl ServerChannels {
     }
 
     /// Returns whether `channel` is reserved.
+    #[must_use]
     pub const fn is_reserved(self, channel: u8) -> bool {
         if !frame::is_server_channel(channel) {
             return false;
@@ -154,11 +158,13 @@ impl ServerChannels {
     }
 
     /// Returns the number of reserved channels.
+    #[must_use]
     pub const fn len(self) -> u8 {
         self.used.count_ones() as u8
     }
 
     /// Returns whether no channel is reserved.
+    #[must_use]
     pub const fn is_empty(self) -> bool {
         self.used == 0
     }

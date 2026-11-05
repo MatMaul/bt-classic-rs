@@ -209,6 +209,7 @@ pub struct SecurityPolicy {
 impl SecurityPolicy {
     /// Creates a policy that accepts numeric comparison (Just Works) and uses
     /// the given legacy PIN.
+    #[must_use]
     pub fn new(pin: PinCode) -> Self {
         Self {
             accept_user_confirmation: true,
@@ -243,11 +244,13 @@ pub struct SecurityManager {
 
 impl SecurityManager {
     /// Creates an idle manager with the given legacy PIN.
+    #[must_use]
     pub fn new(pin: PinCode) -> Self {
         Self::with_policy(SecurityPolicy::new(pin))
     }
 
     /// Creates an idle manager with an explicit policy.
+    #[must_use]
     pub fn with_policy(policy: SecurityPolicy) -> Self {
         Self {
             stage: SecurityStage::Idle,
@@ -262,6 +265,7 @@ impl SecurityManager {
     }
 
     /// Returns the configured policy.
+    #[must_use]
     pub const fn policy(&self) -> SecurityPolicy {
         self.policy
     }
@@ -272,6 +276,7 @@ impl SecurityManager {
     }
 
     /// Returns the current stage.
+    #[must_use]
     pub const fn stage(&self) -> SecurityStage {
         self.stage
     }
@@ -282,11 +287,13 @@ impl SecurityManager {
     }
 
     /// Returns whether the link is authenticated and ready for a profile.
+    #[must_use]
     pub const fn is_ready(&self) -> bool {
         matches!(self.stage, SecurityStage::Ready)
     }
 
     /// Returns whether security failed on the current link.
+    #[must_use]
     pub const fn failed(&self) -> bool {
         matches!(self.stage, SecurityStage::Failed)
     }
@@ -534,9 +541,9 @@ impl SecurityManager {
     /// Applies queued replies and then drives authentication/encryption.
     ///
     /// Retryable failures (`WouldBlock`, `NoResources`) keep the action queued
-    /// and stop for this pass; the next call retries it. Returns whether the
-    /// manager issued a stack request, so adapters know to flush pending HCI
-    /// commands.
+    /// and stop for this pass; the next call retries it. The manager may queue
+    /// replies or authentication/encryption requests, so callers must drain the
+    /// stack's pending HCI commands after this pass.
     pub fn service<
         const MAX_CONNECTIONS: usize,
         const MAX_L2CAP_CHANNELS: usize,
@@ -555,10 +562,9 @@ impl SecurityManager {
             MAX_EVENTS,
             SCO_MTU,
         >,
-    ) -> bool {
-        let applied = self.apply_actions(stack);
-        let driven = self.drive(now, stack);
-        applied || driven
+    ) {
+        self.apply_actions(stack);
+        self.drive(now, stack);
     }
 
     fn queue(&mut self, action: SecurityAction) {
@@ -582,8 +588,7 @@ impl SecurityManager {
             MAX_EVENTS,
             SCO_MTU,
         >,
-    ) -> bool {
-        let mut issued = false;
+    ) {
         while let Some(action) = self.actions.pop_front() {
             let result = match action {
                 SecurityAction::ReplyIoCapability { addr } => {
@@ -605,7 +610,7 @@ impl SecurityManager {
                 SecurityAction::Disconnect { handle, reason } => stack.disconnect(handle, reason),
             };
             match result {
-                Ok(()) => issued = true,
+                Ok(()) => {}
                 Err(error) if retryable(error) => {
                     let _ = self.actions.push_front(action);
                     break;
@@ -615,7 +620,6 @@ impl SecurityManager {
                 Err(_) => {}
             }
         }
-        issued
     }
 
     fn drive<
@@ -636,46 +640,35 @@ impl SecurityManager {
             MAX_EVENTS,
             SCO_MTU,
         >,
-    ) -> bool {
+    ) {
         let Some(handle) = self.handle else {
-            return false;
+            return;
         };
 
         match self.stage {
             SecurityStage::Authenticating if !self.authentication_requested => {
                 match stack.authenticate(now, handle) {
-                    Ok(()) => {
-                        self.authentication_requested = true;
-                        true
-                    }
-                    Err(error) if retryable(error) => false,
-                    Err(_) => {
-                        self.stage = SecurityStage::Failed;
-                        false
-                    }
+                    Ok(()) => self.authentication_requested = true,
+                    Err(error) if retryable(error) => {}
+                    Err(_) => self.stage = SecurityStage::Failed,
                 }
             }
             SecurityStage::Encrypting if !self.encryption_requested => {
                 if stack.security(handle).is_some_and(|state| state.encrypted) {
                     self.stage = SecurityStage::Ready;
-                    false
                 } else {
                     match stack.encrypt(now, handle, true) {
-                        Ok(()) => {
-                            self.encryption_requested = true;
-                            true
-                        }
-                        Err(error) if retryable(error) => false,
+                        Ok(()) => self.encryption_requested = true,
+                        Err(error) if retryable(error) => {}
                         Err(_) => {
                             // Continue without encryption; a profile that
                             // requires it reports security again.
                             self.stage = SecurityStage::Ready;
-                            false
                         }
                     }
                 }
             }
-            _ => false,
+            _ => {}
         }
     }
 }

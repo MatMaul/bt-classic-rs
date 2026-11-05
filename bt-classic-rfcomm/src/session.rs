@@ -465,6 +465,7 @@ impl<
     }
 
     /// Returns the configuration.
+    #[must_use]
     pub const fn config(&self) -> RfcommConfig {
         self.config
     }
@@ -497,11 +498,13 @@ impl<
     }
 
     /// Returns whether the multiplexer is open.
+    #[must_use]
     pub const fn is_connected(&self) -> bool {
         matches!(self.mux_state, MuxState::Open)
     }
 
     /// Returns whether `server_channel` is listened on.
+    #[must_use]
     pub const fn is_listening(&self, server_channel: u8) -> bool {
         if !frame::is_server_channel(server_channel) {
             return false;
@@ -510,17 +513,20 @@ impl<
     }
 
     /// Returns the number of events dropped because the event queue was full.
+    #[must_use]
     pub const fn events_dropped(&self) -> u32 {
         self.events_dropped
     }
 
     /// Returns the number of L2CAP SDUs dropped because the receive backlog was
     /// full.
+    #[must_use]
     pub const fn rx_dropped(&self) -> u32 {
         self.rx_dropped
     }
 
     /// Returns the number of malformed frames or MCC commands observed.
+    #[must_use]
     pub const fn protocol_errors(&self) -> u32 {
         self.protocol_errors
     }
@@ -647,7 +653,7 @@ impl<
             text("rejected by application")
         );
         self.send_control(dlci, FrameType::Dm, true, self.response_bit())?;
-        self.dlcs.remove(index);
+        let _ = self.dlcs.remove(index);
         if let Some(handle) = handle {
             self.emit(EventMeta::Closed {
                 handle,
@@ -719,6 +725,7 @@ impl<
     /// Profile engines use this to avoid appending a new AT line to a frame
     /// that is still waiting for RFCOMM credits; some peers (Zephyr's HFP
     /// implementation, for example) parse only one AT line per RFCOMM frame.
+    #[must_use]
     pub fn tx_is_empty(&self, dlci: u8) -> bool {
         match self.dlc_index(dlci) {
             Some(index) => self.dlcs[index].tx.is_empty(),
@@ -739,7 +746,7 @@ impl<
                 let handle = self.handle;
                 let dlci = self.dlcs[index].dlci;
                 self.send_control(dlci, FrameType::Disc, true, self.command_bit())?;
-                self.dlcs.remove(index);
+                let _ = self.dlcs.remove(index);
                 if let Some(handle) = handle {
                     self.emit(EventMeta::Closed {
                         handle,
@@ -957,6 +964,7 @@ impl<
     }
 
     /// Returns whether an action is queued.
+    #[must_use]
     pub fn has_action(&self) -> bool {
         !self.actions.is_empty()
     }
@@ -1287,7 +1295,7 @@ impl<
             text("pn sent")
         );
         if let Err(error) = self.send_pn_command(index) {
-            self.dlcs.remove(index);
+            let _ = self.dlcs.remove(index);
             return Err(error);
         }
         Ok(())
@@ -2238,7 +2246,7 @@ impl<
     fn finish_close(&mut self, index: usize, reason: Status) {
         let handle = self.handle;
         let dlci = self.dlcs[index].dlci;
-        self.dlcs.remove(index);
+        let _ = self.dlcs.remove(index);
         if let Some(handle) = handle {
             info!(
                 "rfcomm",

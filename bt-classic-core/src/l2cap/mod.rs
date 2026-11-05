@@ -90,6 +90,7 @@ pub enum L2capMode {
 
 impl L2capMode {
     /// Returns the mode value used by the Retransmission and Flow Control option.
+    #[must_use]
     pub const fn as_raw(self) -> u8 {
         match self {
             Self::Basic => 0x00,
@@ -110,6 +111,7 @@ impl L2capMode {
     }
 
     /// Returns whether this is Enhanced Retransmission Mode.
+    #[must_use]
     pub const fn is_ertm(self) -> bool {
         matches!(self, Self::EnhancedRetransmission)
     }
@@ -135,6 +137,7 @@ impl L2capModeMask {
     pub const ALL: Self = Self(Self::BASIC.0 | Self::ENHANCED_RETRANSMISSION.0);
 
     /// Returns the mask containing exactly `mode`.
+    #[must_use]
     pub const fn from_mode(mode: L2capMode) -> Self {
         match mode {
             L2capMode::Basic => Self::BASIC,
@@ -143,21 +146,25 @@ impl L2capModeMask {
     }
 
     /// Returns whether `mode` is present.
+    #[must_use]
     pub const fn contains(self, mode: L2capMode) -> bool {
         self.0 & Self::from_mode(mode).0 != 0
     }
 
     /// Returns the union of two masks.
+    #[must_use]
     pub const fn union(self, other: Self) -> Self {
         Self(self.0 | other.0)
     }
 
     /// Returns whether the mask is empty.
+    #[must_use]
     pub const fn is_empty(self) -> bool {
         self.0 == 0
     }
 
     /// Returns the raw bit mask.
+    #[must_use]
     pub const fn bits(self) -> u8 {
         self.0
     }
@@ -194,6 +201,7 @@ pub struct ErtmParams {
 
 impl ErtmParams {
     /// Creates a parameter set with the default ERTM values.
+    #[must_use]
     pub const fn new() -> Self {
         Self {
             tx_window: ERTM_DEFAULT_TX_WINDOW,
@@ -209,6 +217,7 @@ impl ErtmParams {
     ///
     /// The MPS is additionally required to be non-zero; upper bounds relative
     /// to the local MTU are checked when a channel is created.
+    #[must_use]
     pub const fn is_valid(&self) -> bool {
         self.tx_window >= ERTM_MIN_TX_WINDOW
             && self.tx_window <= ERTM_MAX_TX_WINDOW
@@ -264,6 +273,7 @@ pub struct L2capChannelParams {
 
 impl L2capChannelParams {
     /// Creates Basic-mode parameters with the given MTU.
+    #[must_use]
     pub const fn basic(mtu: u16) -> Self {
         Self {
             mode: L2capMode::Basic,
@@ -275,6 +285,7 @@ impl L2capChannelParams {
     }
 
     /// Creates Enhanced Retransmission-mode parameters.
+    #[must_use]
     pub const fn enhanced_retransmission(mtu: u16, ertm: ErtmParams) -> Self {
         Self {
             mode: L2capMode::EnhancedRetransmission,
@@ -290,18 +301,21 @@ impl L2capChannelParams {
     /// The preferred [`Self::mode`] does not have to be part of `accept_modes`:
     /// the request is still sent with it, but a peer preferring another mode is
     /// followed instead of rejected.
+    #[must_use]
     pub const fn with_accept_modes(mut self, accept_modes: L2capModeMask) -> Self {
         self.accept_modes = accept_modes;
         self
     }
 
     /// Sets the flush timeout option value.
+    #[must_use]
     pub const fn with_flush_timeout(mut self, timeout: u16) -> Self {
         self.flush_timeout = Some(timeout);
         self
     }
 
     /// Sets the ERTM parameters and selects Enhanced Retransmission mode.
+    #[must_use]
     pub const fn with_ertm(mut self, ertm: ErtmParams) -> Self {
         self.mode = L2capMode::EnhancedRetransmission;
         self.ertm = ertm;
@@ -309,6 +323,7 @@ impl L2capChannelParams {
     }
 
     /// Derives the parameters advertised by a PSM policy.
+    #[must_use]
     pub(crate) const fn from_policy(policy: PsmPolicy, mtu: u16) -> Self {
         Self {
             mode: policy.mode,
@@ -347,11 +362,13 @@ impl ChannelId {
         }
     }
 
+    #[must_use]
     pub(crate) const fn from_raw(raw: u16) -> Self {
         Self(raw)
     }
 
     /// Returns the raw 16-bit channel identifier.
+    #[must_use]
     pub const fn raw(self) -> u16 {
         self.0
     }
@@ -406,6 +423,7 @@ pub struct PsmPolicy {
 
 impl PsmPolicy {
     /// Creates a policy with an explicit MTU and no security requirements.
+    #[must_use]
     pub const fn new(auto_accept: bool, mtu: u16) -> Self {
         Self {
             auto_accept,
@@ -419,12 +437,14 @@ impl PsmPolicy {
     }
 
     /// Sets the security requirements for the service.
+    #[must_use]
     pub const fn with_security(mut self, security: SecurityRequirements) -> Self {
         self.security = security;
         self
     }
 
     /// Sets the default channel mode and adds it to the accepted modes.
+    #[must_use]
     pub const fn with_mode(mut self, mode: L2capMode) -> Self {
         self.mode = mode;
         self.accept_modes = self.accept_modes.union(L2capModeMask::from_mode(mode));
@@ -435,12 +455,14 @@ impl PsmPolicy {
     ///
     /// The set must be non-empty. For auto-accepted channels it must also
     /// contain the default [`Self::mode`].
+    #[must_use]
     pub const fn with_accept_modes(mut self, accept_modes: L2capModeMask) -> Self {
         self.accept_modes = accept_modes;
         self
     }
 
     /// Sets the flush timeout option value.
+    #[must_use]
     pub const fn with_flush_timeout(mut self, timeout: u16) -> Self {
         self.flush_timeout = Some(timeout);
         self
@@ -450,6 +472,7 @@ impl PsmPolicy {
     ///
     /// The accepted modes are unchanged, so a peer that asks for Basic mode is
     /// still followed unless [`Self::accept_modes`] is narrowed.
+    #[must_use]
     pub const fn with_ertm(mut self, ertm: ErtmParams) -> Self {
         self.mode = L2capMode::EnhancedRetransmission;
         self.accept_modes = self
@@ -460,16 +483,19 @@ impl PsmPolicy {
     }
 
     /// Creates an auto-accept policy that prefers Enhanced Retransmission mode.
+    #[must_use]
     pub const fn accepting_ertm(mtu: u16, ertm: ErtmParams) -> Self {
         Self::new(true, mtu).with_ertm(ertm)
     }
 
     /// Creates an auto-accept policy.
+    #[must_use]
     pub const fn accepting(mtu: u16) -> Self {
         Self::new(true, mtu)
     }
 
     /// Creates a manual-accept policy.
+    #[must_use]
     pub const fn manual(mtu: u16) -> Self {
         Self::new(false, mtu)
     }
@@ -478,6 +504,7 @@ impl PsmPolicy {
     ///
     /// The MTU, preferred mode, accepted modes, flush timeout, and ERTM
     /// parameters are taken from `params`. No security requirements are added.
+    #[must_use]
     pub const fn from_channel_params(params: L2capChannelParams) -> Self {
         Self {
             auto_accept: false,
@@ -639,10 +666,12 @@ impl ConnectionResult {
     }
 
     /// Returns the raw result code.
+    #[must_use]
     pub const fn as_raw(self) -> u16 {
         self as u16
     }
 
+    #[must_use]
     pub(crate) const fn status(self) -> crate::hci::Status {
         use crate::hci::Status;
 

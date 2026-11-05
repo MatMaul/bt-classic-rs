@@ -45,3 +45,15 @@ pub enum Error {
     #[display("timed out")]
     Timeout,
 }
+
+impl Error {
+    /// Returns whether the same operation may succeed if retried later.
+    ///
+    /// Only [`Self::WouldBlock`] is retryable in place: the caller must first
+    /// drain queued output (or input). [`crate::PendingActions`] does this
+    /// automatically for profile actions.
+    #[must_use]
+    pub const fn is_would_block(self) -> bool {
+        matches!(self, Self::WouldBlock)
+    }
+}

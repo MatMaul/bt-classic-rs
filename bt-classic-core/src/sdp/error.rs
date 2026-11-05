@@ -42,6 +42,7 @@ pub enum SdpError {
 impl SdpError {
     /// Returns the wire error code for protocol errors, or `0xffff` for local
     /// client conditions that are never sent on the wire.
+    #[must_use]
     pub const fn as_raw(self) -> u16 {
         match self {
             Self::InvalidSdpVersion => 0x0001,
@@ -72,6 +73,7 @@ impl SdpError {
     }
 
     /// Returns whether this error has a defined wire representation.
+    #[must_use]
     pub const fn is_protocol_error(self) -> bool {
         !matches!(
             self,

@@ -104,6 +104,7 @@ pub struct RecordInfo {
 
 impl RecordInfo {
     /// Returns whether the record can be used for BIP Image Pull.
+    #[must_use]
     pub const fn usable_for_client(&self) -> bool {
         self.imaging_responder && self.psm.is_some()
     }
@@ -165,6 +166,7 @@ static DISCOVERY_ATTRIBUTES: [AttributeRange; 5] = [
 ];
 
 /// Creates an idle BIP client discovery.
+#[must_use]
 pub(crate) const fn discovery() -> Discovery {
     Discovery::new(well_known::IMAGING_RESPONDER, &DISCOVERY_ATTRIBUTES)
 }

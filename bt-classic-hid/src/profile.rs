@@ -6,7 +6,7 @@ use bt_classic_core::{
 
 use crate::error::Error;
 pub use crate::hidp::{
-    ControlOperation, HandshakeStatus, HidStatus, Message as HidpMessage, Protocol, ReportType,
+    ControlOperation, HandshakeStatus, Message as HidpMessage, Protocol, ReportType,
     TransactionType,
 };
 use crate::sdp::{CONTROL_PSM, INTERRUPT_PSM};
@@ -194,11 +194,13 @@ impl HidHostConfig {
     };
 
     /// Returns the PSM policy for the control channel.
+    #[must_use]
     pub const fn control_psm_policy(&self) -> PsmPolicy {
         psm_policy(self.control_params, self.security)
     }
 
     /// Returns the PSM policy for the interrupt channel.
+    #[must_use]
     pub const fn interrupt_psm_policy(&self) -> PsmPolicy {
         psm_policy(self.interrupt_params, self.security)
     }
@@ -250,11 +252,13 @@ impl HidDeviceConfig {
     };
 
     /// Returns the PSM policy for the control channel.
+    #[must_use]
     pub const fn control_psm_policy(&self) -> PsmPolicy {
         psm_policy(self.control_params, self.security)
     }
 
     /// Returns the PSM policy for the interrupt channel.
+    #[must_use]
     pub const fn interrupt_psm_policy(&self) -> PsmPolicy {
         psm_policy(self.interrupt_params, self.security)
     }

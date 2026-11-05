@@ -42,6 +42,7 @@
 
 #![no_std]
 #![deny(unsafe_code)]
+#![deny(missing_docs)]
 
 #[cfg(test)]
 extern crate std;
@@ -56,19 +57,19 @@ pub mod sdp;
 mod session;
 pub mod target;
 
-#[doc(hidden)]
-pub use bt_classic_core::{sdp_record, sdp_record_value};
+/// Composes a static SDP service record. See [`bt_classic_core::sdp_record`].
+pub use bt_classic_core::sdp_record;
+/// Composes a single SDP attribute value. See [`bt_classic_core::sdp_record_value`].
+pub use bt_classic_core::sdp_record_value;
 
-pub use controller::{AvrcpController, DefaultAvrcpController, MAX_ATTRIBUTE_IDS};
+pub use controller::{AvrcpController, MAX_ATTRIBUTE_IDS};
 pub use error::Error;
-/// Alias for [`Error`] using the implementation-plan name.
-pub type AvrcpError = Error;
 pub use profile::{
     AvrcpConfig, AvrcpEvent, AvrcpRole, AvrcpState, CoverArtConfig, CoverArtKind,
     DEFAULT_SDP_MAX_BYTES, DEFAULT_TRANSACTION_TIMEOUT, MAX_EVENTS, MAX_METADATA,
     MAX_METADATA_BLOCKS, MetadataConfig, PassthroughOperation, TargetConfig,
 };
-pub use target::{AvrcpTarget, DefaultAvrcpTarget};
+pub use target::AvrcpTarget;
 
 pub use bt_classic_obex::{ImageHandle, ResponseCode as CoverArtResponseCode};
 

@@ -22,11 +22,13 @@ impl AvrcpTarget {
     }
 
     /// Returns the target role.
+    #[must_use]
     pub const fn role(&self) -> AvrcpRole {
         AvrcpRole::Target
     }
 
     /// Returns the configuration.
+    #[must_use]
     pub const fn config(&self) -> AvrcpConfig {
         self.engine.config()
     }
@@ -49,6 +51,7 @@ impl AvrcpTarget {
     }
 
     /// Returns the current default target state.
+    #[must_use]
     pub const fn target(&self) -> TargetConfig {
         self.engine.target()
     }
@@ -59,6 +62,7 @@ impl AvrcpTarget {
     }
 
     /// Returns the profile state.
+    #[must_use]
     pub const fn state(&self) -> AvrcpState {
         self.engine.state()
     }
@@ -69,21 +73,25 @@ impl AvrcpTarget {
     }
 
     /// Returns whether the control channel is open.
+    #[must_use]
     pub fn is_connected(&self) -> bool {
         self.engine.is_connected()
     }
 
     /// Returns whether the target is accepting inbound AVCTP channels.
+    #[must_use]
     pub fn is_listening(&self) -> bool {
         self.engine.is_listening()
     }
 
     /// Returns whether the browsing channel is open.
+    #[must_use]
     pub fn is_browsing(&self) -> bool {
         self.engine.is_browsing()
     }
 
     /// Returns whether the AVRCP 1.6 cover-art OBEX connection is open.
+    #[must_use]
     pub fn is_cover_art_connected(&self) -> bool {
         self.engine.is_cover_art_connected()
     }
@@ -94,11 +102,13 @@ impl AvrcpTarget {
     }
 
     /// Returns the number of dropped application events.
+    #[must_use]
     pub const fn events_dropped(&self) -> u32 {
         self.engine.events_dropped()
     }
 
     /// Returns the number of malformed protocol exchanges.
+    #[must_use]
     pub const fn protocol_errors(&self) -> u32 {
         self.engine.protocol_errors()
     }
@@ -206,9 +216,6 @@ impl AvrcpTarget {
         self.notify_playback_status(now, status)
     }
 }
-
-/// A target with the default configuration.
-pub type DefaultAvrcpTarget = AvrcpTarget;
 
 impl bt_classic_core::ActionSource for AvrcpTarget {
     type Action<'a>

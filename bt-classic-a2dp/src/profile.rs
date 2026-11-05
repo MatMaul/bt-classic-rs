@@ -1,7 +1,7 @@
 //! Shared A2DP profile types and SDP discovery state.
 //!
 //! The source and sink facades are sans-IO: they consume core
-//! [`Event`](bt_classic_core::Event) values and emit [`L2capAction`] values that
+//! [`Event`] values and emit [`L2capAction`] values that
 //! the application applies to the core `Stack`.
 
 use bt_classic_core::{
@@ -37,6 +37,7 @@ pub struct CodecConfig {
 
 impl CodecConfig {
     /// Creates an SBC configuration.
+    #[must_use]
     pub const fn sbc(config: bt_classic_sbc::Config) -> Self {
         Self {
             codec: Codec::Sbc,
@@ -45,16 +46,19 @@ impl CodecConfig {
     }
 
     /// Returns the negotiated sampling rate in hertz.
+    #[must_use]
     pub const fn sample_rate(&self) -> u32 {
         self.sbc.frequency.hertz()
     }
 
     /// Returns the number of interleaved PCM channels.
+    #[must_use]
     pub const fn channels(&self) -> usize {
         self.sbc.channels()
     }
 
     /// Returns the number of interleaved PCM samples in one SBC frame.
+    #[must_use]
     pub const fn pcm_samples(&self) -> usize {
         self.sbc.pcm_samples()
     }
@@ -185,6 +189,7 @@ pub(crate) struct SdpDiscovery {
 
 impl SdpDiscovery {
     /// Creates a discovery state machine.
+    #[must_use]
     pub(crate) const fn new(expects_sink: bool) -> Self {
         let pattern = if expects_sink {
             well_known::A2DP_SINK
@@ -204,6 +209,7 @@ impl SdpDiscovery {
     }
 
     /// Returns whether discovery is in progress.
+    #[must_use]
     pub(crate) const fn is_active(&self) -> bool {
         self.inner.is_active()
     }

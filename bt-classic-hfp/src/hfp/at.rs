@@ -39,6 +39,7 @@ pub struct PhoneNumber {
 
 impl PhoneNumber {
     /// Creates an empty number.
+    #[must_use]
     pub const fn new() -> Self {
         Self {
             bytes: [0; MAX_PHONE_NUMBER],
@@ -72,16 +73,19 @@ impl PhoneNumber {
     }
 
     /// Returns the number as a string slice.
+    #[must_use]
     pub fn as_str(&self) -> &str {
         core::str::from_utf8(&self.bytes[..self.len as usize]).unwrap_or("")
     }
 
     /// Returns the number as bytes.
+    #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
         &self.bytes[..self.len as usize]
     }
 
     /// Returns whether the number is empty.
+    #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.len == 0
     }
@@ -169,7 +173,10 @@ pub enum AtCommand {
     /// `AT+CIND?`.
     CindRead,
     /// `AT+CMER=<mode>,<keyp>,<disp>,<ind>`.
-    Cmer { indicators: bool },
+    Cmer {
+        /// Whether indicator reporting was enabled.
+        indicators: bool,
+    },
     /// `AT+CHLD=?`.
     ChldTest,
     /// `AT+CHLD=<action>`.
@@ -253,6 +260,7 @@ pub struct AtParser {
 
 impl AtParser {
     /// Creates an empty parser.
+    #[must_use]
     pub const fn new() -> Self {
         Self {
             line: bt_classic_core::collections::Vec::new(),
@@ -756,6 +764,7 @@ pub(crate) struct LineBuilder {
 }
 
 impl LineBuilder {
+    #[must_use]
     pub(crate) const fn new() -> Self {
         Self {
             buffer: [0; MAX_AT_LINE],
@@ -796,6 +805,7 @@ impl LineBuilder {
         self.push(&digits[offset..])
     }
 
+    #[must_use]
     pub(crate) fn as_slice(&self) -> &[u8] {
         &self.buffer[..self.len]
     }

@@ -59,6 +59,7 @@ impl<const N: usize> OutMessage<N> {
         Ok(message)
     }
 
+    #[must_use]
     pub(crate) fn as_slice(&self) -> &[u8] {
         &self.data[..usize::from(self.len)]
     }

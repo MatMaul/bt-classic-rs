@@ -48,6 +48,7 @@ pub struct BlockingRunner<S, T, A, B = DefaultBuffers> {
 
 impl<S, T, A> BlockingRunner<S, T, A, DefaultBuffers> {
     /// Creates a runner with the default buffers.
+    #[must_use]
     pub const fn new(stack: S, transport: T, app: A) -> Self {
         Self {
             stack,
@@ -64,6 +65,7 @@ impl<S, T, A> BlockingRunner<S, T, A, DefaultBuffers> {
 
 impl<S, T, A, B> BlockingRunner<S, T, A, B> {
     /// Creates a runner with custom buffers.
+    #[must_use]
     pub const fn with_buffers(stack: S, transport: T, app: A, buffers: B) -> Self {
         Self {
             stack,
@@ -78,31 +80,37 @@ impl<S, T, A, B> BlockingRunner<S, T, A, B> {
     }
 
     /// Returns the stack.
+    #[must_use]
     pub const fn stack(&self) -> &S {
         &self.stack
     }
 
     /// Returns the stack mutably.
+    #[must_use]
     pub fn stack_mut(&mut self) -> &mut S {
         &mut self.stack
     }
 
     /// Returns the transport.
+    #[must_use]
     pub const fn transport(&self) -> &T {
         &self.transport
     }
 
     /// Returns the application.
+    #[must_use]
     pub const fn app(&self) -> &A {
         &self.app
     }
 
     /// Returns the application mutably.
+    #[must_use]
     pub fn app_mut(&mut self) -> &mut A {
         &mut self.app
     }
 
     /// Returns whether the application has finished.
+    #[must_use]
     pub fn is_finished(&self) -> bool
     where
         A: Application,
@@ -111,6 +119,7 @@ impl<S, T, A, B> BlockingRunner<S, T, A, B> {
     }
 
     /// Consumes the runner and returns its parts.
+    #[must_use]
     pub fn into_parts(self) -> (S, T, A, B) {
         (self.stack, self.transport, self.app, self.buffers)
     }

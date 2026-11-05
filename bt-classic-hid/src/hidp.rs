@@ -61,6 +61,7 @@ pub enum TransactionType {
 
 impl TransactionType {
     /// Decodes a transaction type from the high nibble of a HIDP header.
+    #[must_use]
     pub const fn from_raw(raw: u8) -> Self {
         match raw >> 4 {
             0x0 => Self::Handshake,
@@ -78,6 +79,7 @@ impl TransactionType {
     }
 
     /// Returns the transaction type's wire value.
+    #[must_use]
     pub const fn as_raw(self) -> u8 {
         match self {
             Self::Handshake => 0x0,
@@ -111,6 +113,7 @@ pub enum ReportType {
 
 impl ReportType {
     /// Decodes a report type from the low two bits of a HIDP parameter.
+    #[must_use]
     pub const fn from_raw(raw: u8) -> Self {
         match raw & 0x03 {
             0x0 => Self::Other,
@@ -121,6 +124,7 @@ impl ReportType {
     }
 
     /// Returns the report type's wire value.
+    #[must_use]
     pub const fn as_raw(self) -> u8 {
         match self {
             Self::Other => 0x0,
@@ -131,6 +135,7 @@ impl ReportType {
     }
 
     /// Returns whether the type can be used in a GET_REPORT or SET_REPORT.
+    #[must_use]
     pub const fn is_report(self) -> bool {
         !matches!(self, Self::Other)
     }
@@ -157,6 +162,7 @@ impl Protocol {
     }
 
     /// Returns the protocol's wire value.
+    #[must_use]
     pub const fn as_raw(self) -> u8 {
         match self {
             Self::Boot => 0,
@@ -189,6 +195,7 @@ pub enum HandshakeStatus {
 
 impl HandshakeStatus {
     /// Decodes a handshake status from the header parameter.
+    #[must_use]
     pub const fn from_raw(raw: u8) -> Self {
         match raw & 0x0f {
             0x0 => Self::Success,
@@ -203,6 +210,7 @@ impl HandshakeStatus {
     }
 
     /// Returns the status's wire value.
+    #[must_use]
     pub const fn as_raw(self) -> u8 {
         match self {
             Self::Success => 0x0,
@@ -216,9 +224,6 @@ impl HandshakeStatus {
         }
     }
 }
-
-/// Alias using the implementation-plan name.
-pub type HidStatus = HandshakeStatus;
 
 /// A HID_CONTROL operation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -242,6 +247,7 @@ pub enum ControlOperation {
 
 impl ControlOperation {
     /// Decodes a HID_CONTROL operation from the header parameter.
+    #[must_use]
     pub const fn from_raw(raw: u8) -> Self {
         match raw & 0x0f {
             0x0 => Self::Nop,
@@ -255,6 +261,7 @@ impl ControlOperation {
     }
 
     /// Returns the operation's wire value.
+    #[must_use]
     pub const fn as_raw(self) -> u8 {
         match self {
             Self::Nop => 0x0,
@@ -327,6 +334,7 @@ impl Message<'_> {
     /// Returns the number of bytes [`Self::encode`] writes.
     ///
     /// An unsupported message has no encoding and returns zero.
+    #[must_use]
     pub const fn encoded_len(&self) -> usize {
         match self {
             Self::Handshake(_)
@@ -440,6 +448,7 @@ impl Message<'_> {
 }
 
 /// Builds a HIDP header octet.
+#[must_use]
 pub const fn header(transaction: TransactionType, parameter: u8) -> u8 {
     (transaction.as_raw() << 4) | (parameter & 0x0f)
 }

@@ -44,6 +44,7 @@
 
 #![no_std]
 #![deny(unsafe_code)]
+#![deny(missing_docs)]
 
 #[cfg(test)]
 extern crate std;
@@ -53,16 +54,14 @@ pub mod gateway;
 pub mod hfp;
 pub mod hsp;
 
-#[doc(hidden)]
+/// Composes a static SDP service record. See [`bt_classic_core::sdp_record`].
 pub use bt_classic_core::sdp_record;
 
-pub use error::Error;
-/// Alias for [`Error`] using the name from the implementation plan.
-pub type HfpError = Error;
 pub use bt_classic_core::pcm::PcmBuffers;
+pub use error::Error;
 pub use gateway::{
-    AudioGateway, AudioGatewayAction, AudioGatewayEvent, AudioProfile, DefaultAudioGateway,
-    DefaultHfpView, DefaultHspView, HfpView, HspView,
+    AudioGateway, AudioGatewayAction, AudioGatewayEvent, AudioProfile, DefaultHfpView,
+    DefaultHspView, HfpView, HspView,
 };
 pub use hfp::{
     AudioCodec, CallState, CodecSet, DefaultHfpAudioGateway, DefaultHfpHandsFree, HfpAction,

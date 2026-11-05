@@ -280,6 +280,7 @@ pub struct Actions {
 
 impl Actions {
     /// Creates an empty action driver.
+    #[must_use]
     pub const fn new() -> Self {
         Self {
             pending: PendingActions::new(),
@@ -301,17 +302,20 @@ impl Actions {
     }
 
     /// Returns the retry queue for advanced use.
+    #[must_use]
     pub fn pending(&mut self) -> &mut PendingActions {
         &mut self.pending
     }
 }
 
 /// Converts an `embassy-time` duration to the core's microsecond duration.
+#[must_use]
 pub const fn core_duration(duration: embassy_time::Duration) -> bt_classic_core::Duration {
     bt_classic_core::Duration::from_micros(duration.as_micros())
 }
 
 /// Converts a core duration to an `embassy-time` duration.
+#[must_use]
 pub const fn embassy_duration(duration: bt_classic_core::Duration) -> embassy_time::Duration {
     embassy_time::Duration::from_micros(duration.as_micros())
 }
@@ -385,6 +389,7 @@ impl<const RX: usize, const COMMAND: usize, const ACL: usize, const SCO: usize>
     Buffers<RX, COMMAND, ACL, SCO>
 {
     /// Creates zeroed buffers.
+    #[must_use]
     pub const fn new() -> Self {
         Self {
             rx: [0; RX],
@@ -439,6 +444,7 @@ pub struct Runner<S, T, A, B = DefaultBuffers> {
 
 impl<S, T, A> Runner<S, T, A, DefaultBuffers> {
     /// Creates a runner with the default buffers.
+    #[must_use]
     pub const fn new(stack: S, transport: T, app: A) -> Self {
         Self {
             stack,
@@ -452,6 +458,7 @@ impl<S, T, A> Runner<S, T, A, DefaultBuffers> {
 
 impl<S, T, A, B> Runner<S, T, A, B> {
     /// Creates a runner with custom buffers.
+    #[must_use]
     pub const fn with_buffers(stack: S, transport: T, app: A, buffers: B) -> Self {
         Self {
             stack,
@@ -463,36 +470,43 @@ impl<S, T, A, B> Runner<S, T, A, B> {
     }
 
     /// Returns the stack.
+    #[must_use]
     pub const fn stack(&self) -> &S {
         &self.stack
     }
 
     /// Returns the stack mutably.
+    #[must_use]
     pub fn stack_mut(&mut self) -> &mut S {
         &mut self.stack
     }
 
     /// Returns the application.
+    #[must_use]
     pub const fn app(&self) -> &A {
         &self.app
     }
 
     /// Returns the application mutably.
+    #[must_use]
     pub fn app_mut(&mut self) -> &mut A {
         &mut self.app
     }
 
     /// Returns the transport.
+    #[must_use]
     pub const fn transport(&self) -> &T {
         &self.transport
     }
 
     /// Returns the buffers.
+    #[must_use]
     pub const fn buffers(&self) -> &B {
         &self.buffers
     }
 
     /// Consumes the runner and returns its parts.
+    #[must_use]
     pub fn into_parts(self) -> (S, T, A, B) {
         (self.stack, self.transport, self.app, self.buffers)
     }

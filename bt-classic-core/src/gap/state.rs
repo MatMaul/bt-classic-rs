@@ -90,6 +90,7 @@ impl RemoteNameResult {
     }
 
     /// Returns the UTF-8 name (when valid and non-empty) and the raw bytes.
+    #[must_use]
     pub fn view(&self) -> (Option<&str>, &[u8]) {
         let raw = self.name.as_slice();
         (
@@ -119,6 +120,7 @@ pub(crate) enum SecurityProcedure {
 }
 
 impl SecurityProcedure {
+    #[must_use]
     pub const fn deadline(self) -> Instant {
         match self {
             Self::Authenticate { deadline } | Self::Encrypt { deadline, .. } => deadline,
@@ -194,6 +196,7 @@ pub(crate) struct Connection {
 
 impl Connection {
     /// Returns a public snapshot of the connection.
+    #[must_use]
     pub fn info(&self) -> ConnectionInfo {
         ConnectionInfo {
             handle: self.handle,
@@ -258,6 +261,7 @@ impl DeviceEntry {
     }
 
     /// Returns a public view of the cache entry.
+    #[must_use]
     pub fn info(&self) -> DeviceInfo<'_> {
         DeviceInfo {
             addr: self.addr,
@@ -289,6 +293,7 @@ pub(crate) struct GapState<const MAX_CONNECTIONS: usize> {
 }
 
 impl<const MAX_CONNECTIONS: usize> GapState<MAX_CONNECTIONS> {
+    #[must_use]
     pub fn new() -> Self {
         Self {
             inquiry: InquiryState::idle(),
@@ -333,6 +338,7 @@ impl<const MAX_CONNECTIONS: usize> GapState<MAX_CONNECTIONS> {
             .find(|connection| connection.addr == addr)
     }
 
+    #[must_use]
     pub fn connection_count(&self) -> usize {
         self.connections.iter().flatten().count()
     }
@@ -499,6 +505,7 @@ impl<const MAX_CONNECTIONS: usize> GapState<MAX_CONNECTIONS> {
 
     /// Returns the cached page scan repetition mode and clock offset for an
     /// address, or conservative defaults.
+    #[must_use]
     pub fn page_scan_info(&self, addr: BdAddr) -> (u8, u16) {
         self.find_device(addr)
             .and_then(|index| self.devices[index].as_ref())

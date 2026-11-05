@@ -8,7 +8,7 @@
 //!
 //! - `log` renders through the `log` crate, for hosts, tests, and the embassy
 //!   examples.
-//! - `defmt` renders through [`defmt`], for firmware that already has a defmt
+//! - `defmt` renders through `defmt`, for firmware that already has a defmt
 //!   logger. It requires a global defmt logger at link time.
 //!
 //! When both backends are enabled (as with `--all-features`), `log` wins.
@@ -93,6 +93,7 @@ pub struct Line {
 
 impl Line {
     /// Starts a record with a layer prefix, for example `"l2cap"`.
+    #[must_use]
     pub fn new(layer: &str) -> Self {
         let mut line = Self {
             buf: [0; LINE_LEN],
@@ -174,6 +175,7 @@ impl Line {
     }
 
     /// Returns the rendered record.
+    #[must_use]
     pub fn as_str(&self) -> &str {
         core::str::from_utf8(&self.buf[..self.len]).unwrap_or("<log>")
     }
@@ -241,6 +243,12 @@ pub fn emit(level: Level, _layer: &'static str, line: &str) {
         Level::Debug => defmt::debug!("{=str}", line),
         Level::Trace => defmt::trace!("{=str}", line),
     }
+    #[cfg(not(any(feature = "log", feature = "defmt")))]
+    {
+        // No backend: the level macros expand to nothing, so this is only
+        // reachable when an application calls `record`/`emit` directly.
+        let _ = (level, _layer, line);
+    }
 }
 
 /// Renders and emits one structured record.
@@ -252,6 +260,7 @@ pub fn record(level: Level, layer: &'static str, what: &str, body: impl FnOnce(&
 }
 
 /// Returns a short name for an application event.
+#[must_use]
 pub fn event_name(event: &Event<'_>) -> &'static str {
     match event {
         Event::Ready { .. } => "Ready",
@@ -298,8 +307,6 @@ pub fn event_name(event: &Event<'_>) -> &'static str {
         Event::SdpError { .. } => "SdpError",
         Event::SdpRawResponse { .. } => "SdpRawResponse",
         Event::SdpServerConfigError { .. } => "SdpServerConfigError",
-        // `Event` is `#[non_exhaustive]`; the hidden variant has no payload.
-        _ => "Unknown",
     }
 }
 
@@ -307,6 +314,7 @@ pub fn event_name(event: &Event<'_>) -> &'static str {
 ///
 /// Prefer [`error!`], [`warn!`], [`info!`], [`debug!`], or [`trace!`]. This macro
 /// is public only so those macros can reach it from other crates.
+#[cfg(any(feature = "log", feature = "defmt"))]
 #[doc(hidden)]
 #[macro_export]
 macro_rules! log_at {
@@ -328,6 +336,7 @@ macro_rules! log_at {
 /// # use bt_classic_core as core;
 /// core::error!("hci", "initialization failed");
 /// ```
+#[cfg(any(feature = "log", feature = "defmt"))]
 #[macro_export]
 macro_rules! error {
     ($($args:tt)*) => {{
@@ -336,6 +345,7 @@ macro_rules! error {
 }
 
 /// Logs at the warning level.
+#[cfg(any(feature = "log", feature = "defmt"))]
 #[macro_export]
 macro_rules! warn {
     ($($args:tt)*) => {{
@@ -344,6 +354,7 @@ macro_rules! warn {
 }
 
 /// Logs at the informational level.
+#[cfg(any(feature = "log", feature = "defmt"))]
 #[macro_export]
 macro_rules! info {
     ($($args:tt)*) => {{
@@ -352,6 +363,7 @@ macro_rules! info {
 }
 
 /// Logs at the debug level.
+#[cfg(any(feature = "log", feature = "defmt"))]
 #[macro_export]
 macro_rules! debug {
     ($($args:tt)*) => {{
@@ -360,6 +372,7 @@ macro_rules! debug {
 }
 
 /// Logs at the trace level (byte-level detail).
+#[cfg(any(feature = "log", feature = "defmt"))]
 #[macro_export]
 macro_rules! trace {
     ($($args:tt)*) => {{

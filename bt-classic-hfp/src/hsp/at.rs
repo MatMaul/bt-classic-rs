@@ -20,9 +20,19 @@ pub enum AtCommand {
     /// `AT+CKPD=<duration>`.
     Ckpd(u8),
     /// `AT+VGS=<gain>` (`command == true`) or `+VGS=<gain>`.
-    SpeakerGain { gain: u8, command: bool },
+    SpeakerGain {
+        /// Gain value.
+        gain: u8,
+        /// Whether the line was an `AT` command rather than a report.
+        command: bool,
+    },
     /// `AT+VGM=<gain>` (`command == true`) or `+VGM=<gain>`.
-    MicrophoneGain { gain: u8, command: bool },
+    MicrophoneGain {
+        /// Gain value.
+        gain: u8,
+        /// Whether the line was an `AT` command rather than a report.
+        command: bool,
+    },
     /// A malformed `AT` command.
     Invalid,
     /// An unsupported or unsolicited line.
@@ -39,6 +49,7 @@ pub struct AtParser {
 
 impl AtParser {
     /// Creates an empty parser.
+    #[must_use]
     pub const fn new() -> Self {
         Self {
             line: bt_classic_core::collections::Vec::new(),

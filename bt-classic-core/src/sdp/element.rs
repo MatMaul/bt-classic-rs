@@ -106,6 +106,7 @@ pub enum Value<'a> {
 
 impl Value<'_> {
     /// Returns the number of bytes used by the encoded data element.
+    #[must_use]
     pub fn encoded_len(&self) -> usize {
         match self {
             Self::Nil => 1,
@@ -364,6 +365,7 @@ impl<'a> Element<'a> {
     }
 
     /// Decodes every top-level element in `input`.
+    #[must_use]
     pub const fn all(input: &'a [u8]) -> ElementIter<'a> {
         ElementIter {
             remaining: input,
@@ -373,21 +375,25 @@ impl<'a> Element<'a> {
     }
 
     /// Returns the element type.
+    #[must_use]
     pub const fn element_type(&self) -> ElementType {
         self.element_type
     }
 
     /// Returns the raw value bytes (without the header).
+    #[must_use]
     pub const fn data(&self) -> &'a [u8] {
         self.data
     }
 
     /// Returns the number of value bytes.
+    #[must_use]
     pub const fn value_len(&self) -> usize {
         self.data.len()
     }
 
     /// Returns the total encoded length of this element.
+    #[must_use]
     pub const fn encoded_len(&self) -> usize {
         match self.element_type {
             ElementType::Nil => 1,
@@ -615,6 +621,7 @@ pub struct ElementIter<'a> {
 
 impl<'a> ElementIter<'a> {
     /// Creates an iterator over a raw sequence payload.
+    #[must_use]
     pub const fn new(input: &'a [u8]) -> Self {
         Self {
             remaining: input,
@@ -624,11 +631,13 @@ impl<'a> ElementIter<'a> {
     }
 
     /// Returns whether no bytes remain.
+    #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.remaining.is_empty()
     }
 
     /// Returns the remaining unparsed bytes.
+    #[must_use]
     pub const fn remaining(&self) -> &'a [u8] {
         self.remaining
     }

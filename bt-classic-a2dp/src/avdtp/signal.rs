@@ -46,6 +46,7 @@ pub enum PacketType {
 
 impl PacketType {
     /// Returns the two-bit wire value.
+    #[must_use]
     pub const fn as_raw(self) -> u8 {
         match self {
             Self::Single => 0,
@@ -56,6 +57,7 @@ impl PacketType {
     }
 
     /// Decodes the two-bit wire value.
+    #[must_use]
     pub const fn from_raw(raw: u8) -> Self {
         match raw & 0x03 {
             0 => Self::Single,
@@ -82,6 +84,7 @@ pub enum MessageType {
 
 impl MessageType {
     /// Returns the two-bit wire value.
+    #[must_use]
     pub const fn as_raw(self) -> u8 {
         match self {
             Self::Command => 0,
@@ -92,6 +95,7 @@ impl MessageType {
     }
 
     /// Decodes the two-bit wire value.
+    #[must_use]
     pub const fn from_raw(raw: u8) -> Self {
         match raw & 0x03 {
             0 => Self::Command,
@@ -102,6 +106,7 @@ impl MessageType {
     }
 
     /// Returns whether this is a response to a command.
+    #[must_use]
     pub const fn is_response(self) -> bool {
         matches!(self, Self::GeneralReject | Self::Accept | Self::Reject)
     }
@@ -144,6 +149,7 @@ pub enum SignalId {
 
 impl SignalId {
     /// Returns the six-bit wire value.
+    #[must_use]
     pub const fn as_raw(self) -> u8 {
         match self {
             Self::Discover => 0x01,
@@ -164,6 +170,7 @@ impl SignalId {
     }
 
     /// Decodes a six-bit wire value.
+    #[must_use]
     pub const fn from_raw(raw: u8) -> Self {
         match raw & 0x3f {
             0x01 => Self::Discover,
@@ -184,14 +191,16 @@ impl SignalId {
     }
 
     /// Returns whether the identifier is defined by AVDTP 1.3.
+    #[must_use]
     pub const fn is_known(self) -> bool {
         !matches!(self, Self::Unknown(_))
     }
 }
 
 /// AVDTP error codes carried by Reject responses.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, derive_more::Display, derive_more::Error)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[display("AVDTP error 0x{:02x}", self.as_raw())]
 pub enum ProtocolError {
     /// The packet header is malformed.
     BadHeaderFormat,
@@ -214,11 +223,13 @@ pub enum ProtocolError {
     /// The signal is not valid for the current stream state.
     BadState,
     /// A codec-specific error code from a media-codec reject.
+    #[error(ignore)]
     CodecSpecific(u8),
 }
 
 impl ProtocolError {
     /// Returns the AVDTP error code.
+    #[must_use]
     pub const fn as_raw(self) -> u8 {
         match self {
             Self::BadHeaderFormat => 0x01,
@@ -236,6 +247,7 @@ impl ProtocolError {
     }
 
     /// Decodes an AVDTP error code.
+    #[must_use]
     pub const fn from_raw(raw: u8) -> Self {
         match raw {
             0x11 => Self::BadLength,
@@ -283,11 +295,13 @@ impl Header {
     }
 
     /// Encodes the first packet octet.
+    #[must_use]
     pub const fn encode(self) -> u8 {
         (self.transaction << 4) | (self.packet_type.as_raw() << 2) | self.message_type.as_raw()
     }
 
     /// Decodes the first packet octet.
+    #[must_use]
     pub const fn decode(octet: u8) -> Self {
         Self {
             transaction: octet >> 4,
@@ -485,6 +499,7 @@ pub enum SepType {
 
 impl SepType {
     /// Returns the opposite endpoint type.
+    #[must_use]
     pub const fn opposite(self) -> Self {
         match self {
             Self::Source => Self::Sink,
@@ -509,6 +524,7 @@ pub enum MediaType {
 
 impl MediaType {
     /// Returns the four-bit wire value.
+    #[must_use]
     pub const fn as_raw(self) -> u8 {
         match self {
             Self::Audio => 0x00,
@@ -519,6 +535,7 @@ impl MediaType {
     }
 
     /// Decodes the four-bit wire value.
+    #[must_use]
     pub const fn from_raw(raw: u8) -> Self {
         match raw & 0x0f {
             0x00 => Self::Audio,
@@ -548,6 +565,7 @@ pub const SEP_INFO_LEN: usize = 2;
 
 impl SepInfo {
     /// Encodes the SEP Information entry.
+    #[must_use]
     pub const fn encode(self) -> [u8; SEP_INFO_LEN] {
         let first = ((self.seid & 0x3f) << 2) | if self.in_use { 0x02 } else { 0 };
         let second = (self.media_type.as_raw() << 4)
@@ -655,6 +673,7 @@ impl<'a> Iterator for CapabilityIter<'a> {
 }
 
 /// Iterates over a service capability list.
+#[must_use]
 pub const fn capabilities(data: &[u8]) -> CapabilityIter<'_> {
     CapabilityIter {
         reader: Reader::new(data),
@@ -745,6 +764,7 @@ pub enum Body<'a> {
 
 impl Body<'_> {
     /// Returns the encoded body length.
+    #[must_use]
     pub const fn encoded_len(self) -> usize {
         match self {
             Self::Empty => 0,

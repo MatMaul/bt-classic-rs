@@ -86,8 +86,8 @@ use bt_classic_core::{
 };
 use bt_classic_embassy::{Application, Runner};
 use bt_classic_hfp::{
-    AudioCodec, AudioGatewayEvent, AudioProfile, CallState, DEFAULT_PCM_SAMPLES,
-    DefaultAudioGateway, HfpConfig, HfpEvent, HspConfig, HspEvent, PcmBuffers,
+    AudioCodec, AudioGateway, AudioGatewayEvent, AudioProfile, CallState, DEFAULT_PCM_SAMPLES,
+    HfpConfig, HfpEvent, HspConfig, HspEvent, PcmBuffers,
 };
 use static_cell::StaticCell;
 
@@ -260,7 +260,7 @@ struct Options {
 struct AudioSourceApp {
     source: A2dpSource<'static>,
     avrcp: AvrcpTarget,
-    gateway: DefaultAudioGateway<'static>,
+    gateway: AudioGateway<'static>,
     pending: PendingActions,
     selection: Selection,
     target: Option<BdAddr>,
@@ -341,7 +341,7 @@ impl AudioSourceApp {
                 ..AvrcpConfig::default()
             })
             .expect("AVRCP target config"),
-            gateway: DefaultAudioGateway::new(
+            gateway: AudioGateway::new(
                 hfp_config,
                 HspConfig::audio_gateway(HSP_CHANNEL),
                 PcmBuffers::new(

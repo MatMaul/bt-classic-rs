@@ -126,6 +126,7 @@ pub enum AudioCodec {
 
 impl AudioCodec {
     /// The HFP codec identifier carried by `AT+BAC` and `AT+BCS`.
+    #[must_use]
     pub const fn id(self) -> u8 {
         match self {
             Self::Cvsd => 1,
@@ -143,6 +144,7 @@ impl AudioCodec {
     }
 
     /// The codec sample rate in hertz.
+    #[must_use]
     pub const fn sample_rate(self) -> u32 {
         match self {
             Self::Cvsd => 8_000,
@@ -151,6 +153,7 @@ impl AudioCodec {
     }
 
     /// The number of samples carried by one 7.5 ms packet.
+    #[must_use]
     pub const fn packet_samples(self) -> usize {
         match self {
             Self::Cvsd => 60,
@@ -171,6 +174,7 @@ pub struct CodecSet {
 
 impl CodecSet {
     /// Narrowband CVSD only.
+    #[must_use]
     pub const fn cvsd() -> Self {
         Self {
             cvsd: true,
@@ -179,6 +183,7 @@ impl CodecSet {
     }
 
     /// CVSD plus mSBC wideband speech.
+    #[must_use]
     pub const fn wideband() -> Self {
         Self {
             cvsd: true,
@@ -187,6 +192,7 @@ impl CodecSet {
     }
 
     /// Returns whether `codec` is offered.
+    #[must_use]
     pub const fn supports(self, codec: AudioCodec) -> bool {
         match codec {
             AudioCodec::Cvsd => self.cvsd,
@@ -195,6 +201,7 @@ impl CodecSet {
     }
 
     /// The `AT+BAC` codec bitmask.
+    #[must_use]
     pub const fn mask(self) -> u16 {
         let mut mask = 0;
         if self.cvsd {
@@ -317,6 +324,7 @@ impl Default for HfpConfig {
 
 impl HfpConfig {
     /// Creates a Hands-Free unit configuration.
+    #[must_use]
     pub fn hands_free() -> Self {
         Self {
             rfcomm: RfcommConfig {
@@ -329,6 +337,7 @@ impl HfpConfig {
     }
 
     /// Creates an Audio Gateway configuration on `server_channel`.
+    #[must_use]
     pub fn audio_gateway(server_channel: u8) -> Self {
         Self {
             rfcomm: RfcommConfig {
@@ -342,6 +351,7 @@ impl HfpConfig {
     }
 
     /// Enables or disables wideband mSBC speech.
+    #[must_use]
     pub const fn with_wideband(mut self, enabled: bool) -> Self {
         self.codecs = if enabled {
             CodecSet::wideband()
@@ -352,6 +362,7 @@ impl HfpConfig {
     }
 
     /// The advertised profile version.
+    #[must_use]
     pub const fn profile_version(&self) -> u16 {
         if self.codecs.msbc {
             sdp::HFP_VERSION_WIDEBAND
@@ -361,6 +372,7 @@ impl HfpConfig {
     }
 
     /// The Hands-Free feature mask.
+    #[must_use]
     pub const fn hf_features(&self) -> u16 {
         let features = self.features;
         let mut mask = 0;
@@ -392,6 +404,7 @@ impl HfpConfig {
     }
 
     /// The Audio Gateway feature mask.
+    #[must_use]
     pub const fn ag_features(&self) -> u16 {
         let features = self.features;
         let mut mask = 0;
@@ -502,6 +515,7 @@ pub enum CallState {
 
 impl CallState {
     /// Derives the call state from HFP indicator values.
+    #[must_use]
     pub const fn from_indicators(indicators: Indicators) -> Self {
         match indicators.call_setup {
             1 => Self::Incoming,
@@ -518,6 +532,7 @@ impl CallState {
 
     /// Returns the indicator values for this state, preserving service, signal,
     /// roaming, and battery.
+    #[must_use]
     pub const fn apply(self, mut indicators: Indicators) -> Indicators {
         match self {
             Self::Idle => {

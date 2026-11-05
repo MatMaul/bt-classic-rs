@@ -189,6 +189,7 @@ impl<'a, const MEDIA_LEN: usize> A2dpSource<'a, MEDIA_LEN> {
     }
 
     /// Returns the source configuration.
+    #[must_use]
     pub const fn config(&self) -> SourceConfig {
         self.config
     }
@@ -202,6 +203,7 @@ impl<'a, const MEDIA_LEN: usize> A2dpSource<'a, MEDIA_LEN> {
     }
 
     /// Returns the current source state.
+    #[must_use]
     pub const fn state(&self) -> SourceState {
         self.state
     }
@@ -217,22 +219,26 @@ impl<'a, const MEDIA_LEN: usize> A2dpSource<'a, MEDIA_LEN> {
     }
 
     /// Returns the next RTP sequence number.
+    #[must_use]
     pub const fn sequence(&self) -> u16 {
         self.sequence
     }
 
     /// Returns the next RTP timestamp.
+    #[must_use]
     pub const fn timestamp(&self) -> u32 {
         self.timestamp
     }
 
     /// Returns the most recently reported sink delay, in tenths of a
     /// millisecond.
+    #[must_use]
     pub const fn last_delay(&self) -> u16 {
         self.avdtp.last_delay()
     }
 
     /// Returns the AVDTP session for advanced use.
+    #[must_use]
     pub const fn session(&self) -> &Session {
         &self.avdtp
     }
@@ -343,6 +349,7 @@ impl<'a, const MEDIA_LEN: usize> A2dpSource<'a, MEDIA_LEN> {
     }
 
     /// Returns the number of complete SBC frames currently buffered.
+    #[must_use]
     pub fn buffered_frames(&self) -> usize {
         match self.codec {
             Some(codec) => self.pcm.len() / codec.pcm_samples().max(1),
@@ -492,6 +499,7 @@ impl<'a, const MEDIA_LEN: usize> A2dpSource<'a, MEDIA_LEN> {
     }
 
     /// Returns the number of events dropped because the queue was full.
+    #[must_use]
     pub const fn events_dropped(&self) -> u32 {
         self.events_dropped
     }

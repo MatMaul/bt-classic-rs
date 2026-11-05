@@ -77,6 +77,7 @@ impl Default for Decoder {
 
 impl Decoder {
     /// Creates a decoder.
+    #[must_use]
     pub fn new() -> Self {
         let mut offset = [[0usize; 16]; 2];
         for channel in &mut offset {
@@ -702,7 +703,7 @@ fn calculate_shared_bits(
 mod tests {
     use super::*;
     use crate::config::ChannelMode;
-    use crate::encoder::{Encoder, SYNC_WORD};
+    use crate::encoder::Encoder;
 
     fn read_bits_reference(data: &[u8], bit: &mut usize, bits: u8) -> u32 {
         let mut value = 0u32;
@@ -779,7 +780,7 @@ mod tests {
 
     #[test]
     fn parses_a_minimal_header() {
-        let frame = [SYNC_WORD, 0xBD, 53, 0];
+        let frame = [SBC_SYNC_WORD, 0xBD, 53, 0];
         let config = Decoder::parse_config(&frame).unwrap();
         assert_eq!(config.frequency, SamplingFrequency::Hz44100);
         assert_eq!(config.channel_mode, ChannelMode::JointStereo);
@@ -818,9 +819,12 @@ mod tests {
             Decoder::parse_config(&[0x00, 0xBD, 53, 0]),
             Err(Error::BadSyncWord)
         );
-        assert_eq!(Decoder::parse_config(&[SYNC_WORD]), Err(Error::Truncated));
         assert_eq!(
-            Decoder::parse_config(&[SYNC_WORD, 0xBD, 0, 0]),
+            Decoder::parse_config(&[SBC_SYNC_WORD]),
+            Err(Error::Truncated)
+        );
+        assert_eq!(
+            Decoder::parse_config(&[SBC_SYNC_WORD, 0xBD, 0, 0]),
             Err(Error::InvalidParameter)
         );
     }
@@ -880,7 +884,7 @@ mod tests {
         let mut decoder = Decoder::new();
         let mut out = [0i16; 256];
         let mut frame = [0u8; 119];
-        frame[0] = SYNC_WORD;
+        frame[0] = SBC_SYNC_WORD;
         frame[1] = 0xBD;
         frame[2] = 53;
         assert_eq!(decoder.decode(&frame, &mut out), Err(Error::BadCrc));

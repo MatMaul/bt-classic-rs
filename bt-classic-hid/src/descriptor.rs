@@ -85,6 +85,7 @@ pub struct Walker<'a> {
 
 impl<'a> Walker<'a> {
     /// Creates a walker over `descriptor`.
+    #[must_use]
     pub const fn new(descriptor: &'a [u8]) -> Self {
         Self {
             reader: Reader::new(descriptor),
@@ -150,6 +151,7 @@ where
 }
 
 /// Returns whether `descriptor` declares a non-zero report ID.
+#[must_use]
 pub fn uses_report_ids(descriptor: &[u8]) -> bool {
     let mut walker = Walker::new(descriptor);
     while let Some(item) = walker.next_item() {

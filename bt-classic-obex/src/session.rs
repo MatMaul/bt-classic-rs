@@ -244,6 +244,7 @@ impl<
     }
 
     /// Returns the session configuration.
+    #[must_use]
     pub const fn config(&self) -> ObexConfig {
         self.config
     }
@@ -257,11 +258,13 @@ impl<
     }
 
     /// Returns the local role.
+    #[must_use]
     pub const fn role(&self) -> ObexRole {
         self.role
     }
 
     /// Returns the public session state.
+    #[must_use]
     pub const fn state(&self) -> ObexState {
         self.state
     }
@@ -291,11 +294,13 @@ impl<
     /// A peer can advertise more than its L2CAP receive MTU (Android and iOS
     /// are known to do this), so this value is clamped to the negotiated MTU
     /// when the connection is established.
+    #[must_use]
     pub const fn peer_max_packet(&self) -> u16 {
         self.peer_max_packet
     }
 
     /// Returns the negotiated L2CAP MTU.
+    #[must_use]
     pub const fn mtu(&self) -> u16 {
         self.mtu
     }
@@ -306,6 +311,7 @@ impl<
     /// MOPL, and the peer's L2CAP receive MTU. The MTU is enforced separately
     /// because a peer may advertise an MOPL that its L2CAP channel cannot
     /// carry.
+    #[must_use]
     pub fn outgoing_max_packet(&self) -> u16 {
         let mut limit = PACKET.min(u16::MAX as usize) as u16;
         if self.peer_max_packet >= 3 {
@@ -318,21 +324,25 @@ impl<
     }
 
     /// Returns whether the OBEX connection is established.
+    #[must_use]
     pub const fn is_connected(&self) -> bool {
         matches!(self.state, ObexState::Connected)
     }
 
     /// Returns whether single-response mode is active.
+    #[must_use]
     pub const fn srm_active(&self) -> bool {
         matches!(self.srm, SrmState::Active)
     }
 
     /// Returns the number of events dropped because the queue was full.
+    #[must_use]
     pub const fn events_dropped(&self) -> u32 {
         self.events_dropped
     }
 
     /// Returns the number of malformed packets observed.
+    #[must_use]
     pub const fn protocol_errors(&self) -> u32 {
         self.protocol_errors
     }

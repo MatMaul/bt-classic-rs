@@ -103,6 +103,7 @@ pub enum PacketType {
 
 impl PacketType {
     /// Returns the two-bit wire value.
+    #[must_use]
     pub const fn as_raw(self) -> u8 {
         match self {
             Self::Single => 0,
@@ -113,6 +114,7 @@ impl PacketType {
     }
 
     /// Decodes the two-bit wire value.
+    #[must_use]
     pub const fn from_raw(raw: u8) -> Self {
         match raw & 0x03 {
             0 => Self::Single,
@@ -123,6 +125,7 @@ impl PacketType {
     }
 
     /// Returns whether the packet is the first of a message.
+    #[must_use]
     pub const fn is_first(self) -> bool {
         matches!(self, Self::Single | Self::Start)
     }
@@ -140,6 +143,7 @@ pub enum MessageType {
 
 impl MessageType {
     /// Returns the wire value of the command/response bit.
+    #[must_use]
     pub const fn as_raw(self) -> u8 {
         match self {
             Self::Command => 0,
@@ -148,6 +152,7 @@ impl MessageType {
     }
 
     /// Decodes the command/response bit.
+    #[must_use]
     pub const fn from_raw(raw: u8) -> Self {
         if raw & 0x01 == 0 {
             Self::Command
@@ -177,6 +182,7 @@ pub struct Header {
 
 impl Header {
     /// Creates a header for a message.
+    #[must_use]
     pub const fn new(transaction: u8, packet_type: PacketType, message_type: MessageType) -> Self {
         Self {
             transaction,
@@ -189,24 +195,28 @@ impl Header {
     }
 
     /// Sets the profile identifier.
+    #[must_use]
     pub const fn with_profile_id(mut self, profile_id: u16) -> Self {
         self.profile_id = profile_id;
         self
     }
 
     /// Sets the number of packets in a fragmented message.
+    #[must_use]
     pub const fn with_fragments(mut self, fragments: u8) -> Self {
         self.fragments = fragments;
         self
     }
 
     /// Marks the profile identifier as invalid.
+    #[must_use]
     pub const fn with_invalid_profile(mut self, invalid: bool) -> Self {
         self.invalid_profile = invalid;
         self
     }
 
     /// Returns the encoded header length.
+    #[must_use]
     pub const fn encoded_len(self) -> usize {
         match self.packet_type {
             PacketType::Single => SINGLE_HEADER_LEN,
@@ -263,6 +273,7 @@ impl<'a> Frame<'a> {
     }
 
     /// Returns the encoded frame length.
+    #[must_use]
     pub const fn encoded_len(&self) -> usize {
         self.header.encoded_len() + self.payload.len()
     }
@@ -320,6 +331,7 @@ impl<const MAX: usize> Default for Reassembler<MAX> {
 
 impl<const MAX: usize> Reassembler<MAX> {
     /// Creates an empty reassembler.
+    #[must_use]
     pub const fn new() -> Self {
         Self {
             active: false,
@@ -334,36 +346,43 @@ impl<const MAX: usize> Reassembler<MAX> {
     }
 
     /// Returns whether a fragmented message is being assembled.
+    #[must_use]
     pub const fn is_active(&self) -> bool {
         self.active
     }
 
     /// Returns whether a complete message is available.
+    #[must_use]
     pub const fn is_ready(&self) -> bool {
         self.ready
     }
 
     /// Returns the transaction label of the current message.
+    #[must_use]
     pub const fn transaction(&self) -> u8 {
         self.transaction
     }
 
     /// Returns the direction of the current message.
+    #[must_use]
     pub const fn message_type(&self) -> MessageType {
         self.message_type
     }
 
     /// Returns the profile identifier of the current message.
+    #[must_use]
     pub const fn profile_id(&self) -> u16 {
         self.profile_id
     }
 
     /// Returns whether the current message has an invalid profile identifier.
+    #[must_use]
     pub const fn invalid_profile(&self) -> bool {
         self.invalid_profile
     }
 
     /// Returns the reassembled payload.
+    #[must_use]
     pub fn payload(&self) -> &[u8] {
         &self.buffer
     }
@@ -467,6 +486,7 @@ pub struct Framer<const MAX: usize> {
 
 impl<const MAX: usize> Framer<MAX> {
     /// Creates an idle framer.
+    #[must_use]
     pub const fn new() -> Self {
         Self {
             data: [0; MAX],
@@ -507,6 +527,7 @@ impl<const MAX: usize> Framer<MAX> {
     }
 
     /// Returns whether a message is being emitted.
+    #[must_use]
     pub const fn is_active(&self) -> bool {
         self.active
     }

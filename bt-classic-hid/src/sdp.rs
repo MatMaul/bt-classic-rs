@@ -255,6 +255,7 @@ pub struct RecordInfo {
 
 impl RecordInfo {
     /// Returns whether the record carries both HID PSMs.
+    #[must_use]
     pub const fn usable_for_client(&self) -> bool {
         self.control_psm != 0 && self.interrupt_psm != 0
     }
@@ -367,6 +368,7 @@ static DISCOVERY_ATTRIBUTES: [AttributeRange; 5] = [
 ];
 
 /// Creates an idle HID service discovery.
+#[must_use]
 pub(crate) const fn discovery() -> Discovery {
     Discovery::new(HUMAN_INTERFACE_DEVICE, &DISCOVERY_ATTRIBUTES)
 }

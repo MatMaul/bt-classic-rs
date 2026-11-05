@@ -27,6 +27,7 @@ impl Blocks {
     pub const ALL: [Self; 4] = [Self::Four, Self::Eight, Self::Twelve, Self::Sixteen];
 
     /// The number of blocks.
+    #[must_use]
     pub const fn count(self) -> usize {
         match self {
             Self::Four => 4,
@@ -41,6 +42,7 @@ impl Blocks {
     ///
     /// [`Blocks::Fifteen`] is mSBC-only and has no standard frame-header
     /// encoding; this returns zero because the mSBC header bytes are fixed.
+    #[must_use]
     pub const fn raw(self) -> u8 {
         match self {
             Self::Four => 0,
@@ -55,6 +57,7 @@ impl Blocks {
     ///
     /// mSBC is negotiated by HFP rather than AVDTP, so
     /// [`Blocks::Fifteen`] has no capability bit.
+    #[must_use]
     pub const fn mask(self) -> u8 {
         match self {
             Self::Four => 0x80,
@@ -91,6 +94,7 @@ impl Subbands {
     pub const ALL: [Self; 2] = [Self::Four, Self::Eight];
 
     /// The number of subbands.
+    #[must_use]
     pub const fn count(self) -> usize {
         match self {
             Self::Four => 4,
@@ -99,6 +103,7 @@ impl Subbands {
     }
 
     /// The one-bit frame-header encoding.
+    #[must_use]
     pub const fn raw(self) -> u8 {
         match self {
             Self::Four => 0,
@@ -107,6 +112,7 @@ impl Subbands {
     }
 
     /// The AVDTP capability bit.
+    #[must_use]
     pub const fn mask(self) -> u8 {
         match self {
             Self::Four => 0x08,
@@ -115,6 +121,7 @@ impl Subbands {
     }
 
     /// Decodes the one-bit frame-header encoding.
+    #[must_use]
     pub const fn from_raw(raw: u8) -> Self {
         if raw & 0x01 == 0 {
             Self::Four
@@ -143,6 +150,7 @@ impl SamplingFrequency {
     pub const ALL: [Self; 4] = [Self::Hz16000, Self::Hz32000, Self::Hz44100, Self::Hz48000];
 
     /// The sampling rate in hertz.
+    #[must_use]
     pub const fn hertz(self) -> u32 {
         match self {
             Self::Hz16000 => 16_000,
@@ -153,6 +161,7 @@ impl SamplingFrequency {
     }
 
     /// The two-bit frame-header encoding.
+    #[must_use]
     pub const fn raw(self) -> u8 {
         match self {
             Self::Hz16000 => 0,
@@ -163,6 +172,7 @@ impl SamplingFrequency {
     }
 
     /// The AVDTP capability bit.
+    #[must_use]
     pub const fn mask(self) -> u8 {
         match self {
             Self::Hz16000 => 0x80,
@@ -207,6 +217,7 @@ impl ChannelMode {
     ];
 
     /// The number of coded channels.
+    #[must_use]
     pub const fn channels(self) -> usize {
         match self {
             Self::Mono => 1,
@@ -215,6 +226,7 @@ impl ChannelMode {
     }
 
     /// The two-bit frame-header encoding.
+    #[must_use]
     pub const fn raw(self) -> u8 {
         match self {
             Self::Mono => 0,
@@ -225,6 +237,7 @@ impl ChannelMode {
     }
 
     /// The AVDTP capability bit.
+    #[must_use]
     pub const fn mask(self) -> u8 {
         match self {
             Self::Mono => 0x08,
@@ -260,6 +273,7 @@ impl AllocationMethod {
     pub const ALL: [Self; 2] = [Self::Loudness, Self::Snr];
 
     /// The one-bit frame-header encoding.
+    #[must_use]
     pub const fn raw(self) -> u8 {
         match self {
             Self::Loudness => 0,
@@ -268,6 +282,7 @@ impl AllocationMethod {
     }
 
     /// The AVDTP capability bit.
+    #[must_use]
     pub const fn mask(self) -> u8 {
         match self {
             Self::Snr => 0x02,
@@ -276,6 +291,7 @@ impl AllocationMethod {
     }
 
     /// Decodes the one-bit frame-header encoding.
+    #[must_use]
     pub const fn from_raw(raw: u8) -> Self {
         if raw & 0x01 == 0 {
             Self::Loudness
@@ -327,6 +343,7 @@ pub struct Config {
 impl Config {
     /// The fixed mSBC configuration: 16 kHz, mono, 15 blocks, 8 subbands,
     /// loudness allocation, and bitpool 26.
+    #[must_use]
     pub const fn msbc() -> Self {
         Self {
             frequency: SamplingFrequency::Hz16000,
@@ -339,11 +356,13 @@ impl Config {
     }
 
     /// Returns `true` if this is the mSBC configuration.
+    #[must_use]
     pub const fn is_msbc(&self) -> bool {
         matches!(self.blocks, Blocks::Fifteen)
     }
 
     /// Returns the sync word for this configuration.
+    #[must_use]
     pub const fn sync_word(&self) -> u8 {
         if self.is_msbc() {
             MSBC_SYNC_WORD
@@ -372,36 +391,43 @@ impl Config {
     }
 
     /// Returns the number of coded channels.
+    #[must_use]
     pub const fn channels(&self) -> usize {
         self.channel_mode.channels()
     }
 
     /// Returns `true` if the mode uses joint stereo coding.
+    #[must_use]
     pub const fn is_joint_stereo(&self) -> bool {
         matches!(self.channel_mode, ChannelMode::JointStereo)
     }
 
     /// Returns `true` if each channel has its own bitpool.
+    #[must_use]
     pub const fn is_dual_channel(&self) -> bool {
         matches!(self.channel_mode, ChannelMode::DualChannel)
     }
 
     /// Returns the number of interleaved PCM samples in one frame.
+    #[must_use]
     pub const fn pcm_samples(&self) -> usize {
         self.blocks.count() * self.subbands.count() * self.channels()
     }
 
     /// Returns the number of PCM frames (one sample per channel) in one SBC frame.
+    #[must_use]
     pub const fn pcm_frames(&self) -> usize {
         self.blocks.count() * self.subbands.count()
     }
 
     /// Returns the encoded frame length for the configured bitpool.
+    #[must_use]
     pub const fn frame_len(&self) -> usize {
         self.frame_len_for(self.bitpool)
     }
 
     /// Returns the encoded frame length for an arbitrary bitpool.
+    #[must_use]
     pub const fn frame_len_for(&self, bitpool: u8) -> usize {
         let subbands = self.subbands.count();
         let channels = self.channels();
@@ -417,6 +443,7 @@ impl Config {
     ///
     /// mSBC fixes this octet to zero; its codec parameters are implied by the
     /// `0xAD` sync word.
+    #[must_use]
     pub const fn header_octet(&self) -> u8 {
         if self.is_msbc() {
             return 0;
@@ -432,11 +459,13 @@ impl Config {
     ///
     /// mSBC fixes this octet to zero; the coded bitpool is still
     /// [`Config::bitpool`].
+    #[must_use]
     pub const fn header_bitpool(&self) -> u8 {
         if self.is_msbc() { 0 } else { self.bitpool }
     }
 
     /// Returns a copy of this configuration with a different bitpool.
+    #[must_use]
     pub const fn with_bitpool(mut self, bitpool: u8) -> Self {
         self.bitpool = bitpool;
         self

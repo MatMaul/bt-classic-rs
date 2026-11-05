@@ -28,11 +28,13 @@ impl AvrcpController {
     }
 
     /// Returns the controller role.
+    #[must_use]
     pub const fn role(&self) -> AvrcpRole {
         AvrcpRole::Controller
     }
 
     /// Returns the configuration.
+    #[must_use]
     pub const fn config(&self) -> AvrcpConfig {
         self.engine.config()
     }
@@ -46,6 +48,7 @@ impl AvrcpController {
     }
 
     /// Returns the profile state.
+    #[must_use]
     pub const fn state(&self) -> AvrcpState {
         self.engine.state()
     }
@@ -56,16 +59,19 @@ impl AvrcpController {
     }
 
     /// Returns whether the control channel is open.
+    #[must_use]
     pub fn is_connected(&self) -> bool {
         self.engine.is_connected()
     }
 
     /// Returns whether the browsing channel is open.
+    #[must_use]
     pub fn is_browsing(&self) -> bool {
         self.engine.is_browsing()
     }
 
     /// Returns whether the AVRCP 1.6 cover-art OBEX connection is open.
+    #[must_use]
     pub fn is_cover_art_connected(&self) -> bool {
         self.engine.is_cover_art_connected()
     }
@@ -76,21 +82,25 @@ impl AvrcpController {
     }
 
     /// Returns the target's `SupportedFeatures` mask.
+    #[must_use]
     pub const fn peer_features(&self) -> u32 {
         self.engine.peer_features()
     }
 
     /// Returns the target's advertised AVRCP version.
+    #[must_use]
     pub const fn peer_version(&self) -> u16 {
         self.engine.peer_version()
     }
 
     /// Returns the number of dropped application events.
+    #[must_use]
     pub const fn events_dropped(&self) -> u32 {
         self.engine.events_dropped()
     }
 
     /// Returns the number of malformed or timed-out protocol exchanges.
+    #[must_use]
     pub const fn protocol_errors(&self) -> u32 {
         self.engine.protocol_errors()
     }
@@ -435,9 +445,6 @@ fn encode_attributes(attributes: &[u32], out: &mut [u8]) -> Result<usize, Error>
     }
     Ok(writer.written())
 }
-
-/// A controller with the default configuration.
-pub type DefaultAvrcpController = AvrcpController;
 
 impl bt_classic_core::ActionSource for AvrcpController {
     type Action<'a>

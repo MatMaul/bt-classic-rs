@@ -1,7 +1,5 @@
 //! Application-facing events.
 
-use core::marker::PhantomData;
-
 use crate::addr::{BdAddr, ClassOfDevice, ConnHandle, LinkKey, LinkKeyType, Role};
 use crate::gap::{DeviceInfo, SecurityRequirements, SecurityState};
 use crate::hci::Status;
@@ -382,10 +380,6 @@ pub enum Event<'a> {
         /// Configuration error.
         error: SdpError,
     },
-    /// Reserved for future payload-bearing variants.
-    #[doc(hidden)]
-    #[debug("__NonExhaustive")]
-    __NonExhaustive(PhantomData<&'a ()>),
 }
 
 impl<'a> Event<'a> {

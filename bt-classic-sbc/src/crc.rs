@@ -36,6 +36,7 @@ const fn nibble_table() -> [u8; 16] {
 }
 
 impl Crc8 {
+    #[must_use]
     pub(crate) const fn new() -> Self {
         Self { value: 0x0F }
     }
@@ -61,6 +62,7 @@ impl Crc8 {
         }
     }
 
+    #[must_use]
     pub(crate) const fn value(&self) -> u8 {
         self.value
     }
