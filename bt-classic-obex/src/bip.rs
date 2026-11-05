@@ -292,7 +292,10 @@ impl<
     const OUT: usize,
 > bt_classic_core::ActionSource for BipClient<PACKET, BODY, ACTIONS, EVENTS, OUT>
 {
-    type Action<'a> = L2capAction<'a> where Self: 'a;
+    type Action<'a>
+        = L2capAction<'a>
+    where
+        Self: 'a;
 
     fn poll_action(&mut self) -> Option<L2capAction<'_>> {
         BipClient::poll_action(self)
@@ -605,7 +608,10 @@ impl<
     const OUT: usize,
 > bt_classic_core::ActionSource for BipServer<PACKET, BODY, ACTIONS, EVENTS, OUT>
 {
-    type Action<'a> = L2capAction<'a> where Self: 'a;
+    type Action<'a>
+        = L2capAction<'a>
+    where
+        Self: 'a;
 
     fn poll_action(&mut self) -> Option<L2capAction<'_>> {
         BipServer::poll_action(self)

@@ -24,7 +24,9 @@ use bt_classic_rfcomm::{MAX_DATA_EVENT, RfcommEvent};
 use crate::error::Error;
 use crate::hfp::at::PhoneNumber;
 use crate::hfp::session::{Engine as HfpEngine, Rfcomm};
-use crate::hfp::{CallState, HfpAction, HfpConfig, HfpEvent, HfpRole, HfpState, Indicators};
+use crate::hfp::{
+    AudioCodec, CallState, HfpAction, HfpConfig, HfpEvent, HfpRole, HfpState, Indicators,
+};
 use crate::hsp::session::Engine as HspEngine;
 use crate::hsp::{HspAction, HspConfig, HspEvent, HspRole, HspState};
 use bt_classic_core::pcm::PcmBuffers;
@@ -100,6 +102,10 @@ impl ProfileAction for AudioGatewayAction<'_> {
 /// [`AudioGateway::listen_for`] selects a profile at runtime; it does not remove
 /// the other engine's state.
 ///
+/// Use [`Self::hfp`] and [`Self::hsp`] for profile-specific state, control, and
+/// PCM. The gateway itself keeps the shared session, event loop, action loop,
+/// and timers.
+///
 /// Both profiles borrow their PCM rings from the caller: HFP takes
 /// `PcmBuffers<'_, i16>` and HSP takes `PcmBuffers<'_, u8>`. `SCO_PACKET` bounds
 /// the largest audio packet a profile can return, and `EVENT_COUNT` bounds each
@@ -124,6 +130,33 @@ pub struct AudioGateway<
 
 /// The default combined Audio Gateway capacities.
 pub type DefaultAudioGateway<'a> = AudioGateway<'a>;
+
+/// A typed view into the HFP engine of a combined [`AudioGateway`].
+///
+/// The view exposes the engine's profile-specific state, control, and PCM
+/// without an [`AudioProfile`] argument, so calls cannot be made on the wrong
+/// profile. Session operations (`poll_action`, `poll_event`,
+/// `handle_core_event`, `handle_timeout`, `disconnect`) stay on
+/// [`AudioGateway`] because they use the shared RFCOMM session.
+pub struct HfpView<'g, 'a, const SCO_PACKET: usize, const EVENT_COUNT: usize> {
+    engine: &'g mut HfpEngine<'a, SCO_PACKET, EVENT_COUNT>,
+}
+
+/// A typed view into the HSP engine of a combined [`AudioGateway`].
+///
+/// HSP is narrowband, so its view has only the 8-bit PCM accessors. Session
+/// operations stay on [`AudioGateway`].
+pub struct HspView<'g, 'a, const SCO_PACKET: usize, const EVENT_COUNT: usize> {
+    engine: &'g mut HspEngine<'a, SCO_PACKET, EVENT_COUNT>,
+}
+
+/// The default HFP view capacities.
+pub type DefaultHfpView<'g, 'a> =
+    HfpView<'g, 'a, { crate::hsp::DEFAULT_SCO_PACKET }, { crate::hsp::DEFAULT_MAX_EVENTS }>;
+
+/// The default HSP view capacities.
+pub type DefaultHspView<'g, 'a> =
+    HspView<'g, 'a, { crate::hsp::DEFAULT_SCO_PACKET }, { crate::hsp::DEFAULT_MAX_EVENTS }>;
 
 impl<'a, const SCO_PACKET: usize, const EVENT_COUNT: usize>
     AudioGateway<'a, SCO_PACKET, EVENT_COUNT>
@@ -375,172 +408,47 @@ impl<'a, const SCO_PACKET: usize, const EVENT_COUNT: usize>
         }
     }
 
-    // ---- profile control ------------------------------------------------
+    // ---- typed profile access -------------------------------------------
 
-    /// Sends `RING` for `profile`.
-    pub fn ring(&mut self, now: Instant, profile: AudioProfile) -> Result<(), Error> {
-        match profile {
-            AudioProfile::Hfp => self.hfp.ring(now),
-            AudioProfile::Hsp => self.hsp.ring(now),
+    /// Returns a typed view of the HFP engine.
+    ///
+    /// The view borrows the gateway for its lifetime, so drop it before calling
+    /// a session operation or [`Self::hsp`].
+    pub fn hfp(&mut self) -> HfpView<'_, 'a, SCO_PACKET, EVENT_COUNT> {
+        HfpView {
+            engine: &mut self.hfp,
         }
     }
 
-    /// Answers a call for `profile`.
-    pub fn answer(&mut self, now: Instant, profile: AudioProfile) -> Result<(), Error> {
-        match profile {
-            AudioProfile::Hfp => self.hfp.answer(now),
-            AudioProfile::Hsp => self.hsp.answer(now),
+    /// Returns a typed view of the HSP engine.
+    ///
+    /// The view borrows the gateway for its lifetime, so drop it before calling
+    /// a session operation or [`Self::hfp`].
+    pub fn hsp(&mut self) -> HspView<'_, 'a, SCO_PACKET, EVENT_COUNT> {
+        HspView {
+            engine: &mut self.hsp,
         }
     }
 
-    /// Hangs up a call for `profile`.
-    pub fn hang_up(&mut self, now: Instant, profile: AudioProfile) -> Result<(), Error> {
-        match profile {
-            AudioProfile::Hfp => self.hfp.hang_up(now),
-            AudioProfile::Hsp => self.hsp.hang_up(now),
-        }
-    }
-
-    /// Sends `+VGS: <gain>` for `profile`.
-    pub fn set_speaker_gain(
+    /// Returns typed views of both engines.
+    ///
+    /// Use this when one service pass needs both profiles: the separate
+    /// [`Self::hfp`] and [`Self::hsp`] accessors borrow the gateway for the
+    /// whole view lifetime and cannot be held together.
+    pub fn split(
         &mut self,
-        now: Instant,
-        profile: AudioProfile,
-        gain: u8,
-    ) -> Result<(), Error> {
-        match profile {
-            AudioProfile::Hfp => self.hfp.set_speaker_gain(now, gain),
-            AudioProfile::Hsp => self.hsp.set_speaker_gain(now, gain),
-        }
-    }
-
-    /// Sends `+VGM: <gain>` for `profile`.
-    pub fn set_microphone_gain(
-        &mut self,
-        now: Instant,
-        profile: AudioProfile,
-        gain: u8,
-    ) -> Result<(), Error> {
-        match profile {
-            AudioProfile::Hfp => self.hfp.set_microphone_gain(now, gain),
-            AudioProfile::Hsp => self.hsp.set_microphone_gain(now, gain),
-        }
-    }
-
-    /// Copies 8-bit PCM into `profile`'s transmit ring.
-    pub fn write_pcm(&mut self, profile: AudioProfile, samples: &[i8]) -> Result<usize, Error> {
-        match profile {
-            AudioProfile::Hfp => self.hfp.write_pcm(samples),
-            AudioProfile::Hsp => self.hsp.write_pcm(samples),
-        }
-    }
-
-    /// Copies 16-bit PCM into the HFP transmit ring.
-    pub fn write_pcm_i16(&mut self, samples: &[i16]) -> Result<usize, Error> {
-        self.hfp.write_pcm_i16(samples)
-    }
-
-    /// Reads 8-bit PCM from `profile`'s receive ring.
-    pub fn read_pcm(&mut self, profile: AudioProfile, out: &mut [i8]) -> usize {
-        match profile {
-            AudioProfile::Hfp => self.hfp.read_pcm(out),
-            AudioProfile::Hsp => self.hsp.read_pcm(out),
-        }
-    }
-
-    /// Reads 16-bit PCM from the HFP receive ring.
-    pub fn read_pcm_i16(&mut self, out: &mut [i16]) -> usize {
-        self.hfp.read_pcm_i16(out)
-    }
-
-    /// Returns the samples buffered for `profile`.
-    pub fn buffered_samples(&self, profile: AudioProfile) -> usize {
-        match profile {
-            AudioProfile::Hfp => self.hfp.buffered_samples(),
-            AudioProfile::Hsp => self.hsp.buffered_samples(),
-        }
-    }
-
-    /// Returns whether `profile` has an open Service Level Connection.
-    pub fn is_connected(&self, profile: AudioProfile) -> bool {
-        match profile {
-            AudioProfile::Hfp => self.hfp.is_connected(),
-            AudioProfile::Hsp => self.hsp.is_connected(),
-        }
-    }
-
-    /// Returns whether `profile` has an active SCO/eSCO link.
-    pub fn is_audio_active(&self, profile: AudioProfile) -> bool {
-        match profile {
-            AudioProfile::Hfp => self.hfp.is_audio_active(),
-            AudioProfile::Hsp => self.hsp.is_audio_active(),
-        }
-    }
-
-    /// Returns the HFP state.
-    pub const fn hfp_state(&self) -> HfpState {
-        self.hfp.state()
-    }
-
-    /// Returns the HSP state.
-    pub const fn hsp_state(&self) -> HspState {
-        self.hsp.state()
-    }
-
-    /// Returns the HFP call state.
-    pub const fn call_state(&self) -> CallState {
-        self.hfp.call_state()
-    }
-
-    /// Returns the HFP indicator values.
-    pub const fn indicators(&self) -> Indicators {
-        self.hfp.indicators()
-    }
-
-    // ---- HFP-only control ----------------------------------------------
-
-    /// Reports an incoming HFP call and sends `RING` (plus `+CLIP`).
-    pub fn incoming_call(
-        &mut self,
-        now: Instant,
-        number: Option<PhoneNumber>,
-    ) -> Result<(), Error> {
-        self.hfp.incoming_call(now, number)
-    }
-
-    /// Sends a `+CLIP` result on the HFP session.
-    pub fn clip(&mut self, now: Instant, number: PhoneNumber) -> Result<(), Error> {
-        self.hfp.clip(now, number)
-    }
-
-    /// Publishes the HFP call state.
-    pub fn set_call_state(&mut self, now: Instant, state: CallState) -> Result<(), Error> {
-        self.hfp.set_call_state(now, state)
-    }
-
-    /// Publishes the HFP network-service indicator.
-    pub fn set_service(&mut self, now: Instant, value: u8) -> Result<(), Error> {
-        self.hfp.set_service(now, value)
-    }
-
-    /// Publishes the HFP signal-strength indicator.
-    pub fn set_signal(&mut self, now: Instant, value: u8) -> Result<(), Error> {
-        self.hfp.set_signal(now, value)
-    }
-
-    /// Publishes the HFP battery indicator.
-    pub fn set_battery(&mut self, now: Instant, value: u8) -> Result<(), Error> {
-        self.hfp.set_battery(now, value)
-    }
-
-    /// Publishes the HFP roaming indicator.
-    pub fn set_roam(&mut self, now: Instant, value: u8) -> Result<(), Error> {
-        self.hfp.set_roam(now, value)
-    }
-
-    /// Starts HFP audio setup.
-    pub fn start_audio(&mut self, now: Instant) -> Result<(), Error> {
-        self.hfp.start_audio(now)
+    ) -> (
+        HfpView<'_, 'a, SCO_PACKET, EVENT_COUNT>,
+        HspView<'_, 'a, SCO_PACKET, EVENT_COUNT>,
+    ) {
+        (
+            HfpView {
+                engine: &mut self.hfp,
+            },
+            HspView {
+                engine: &mut self.hsp,
+            },
+        )
     }
 
     // ---- internals ------------------------------------------------------
@@ -759,10 +667,295 @@ impl<'a, const SCO_PACKET: usize, const EVENT_COUNT: usize>
     }
 }
 
+impl<'g, 'a, const SCO_PACKET: usize, const EVENT_COUNT: usize>
+    HfpView<'g, 'a, SCO_PACKET, EVENT_COUNT>
+{
+    /// Returns the local role.
+    pub fn role(&self) -> HfpRole {
+        self.engine.role()
+    }
+
+    /// Returns the configuration.
+    pub fn config(&self) -> HfpConfig {
+        self.engine.config()
+    }
+
+    /// Returns the current state.
+    pub fn state(&self) -> HfpState {
+        self.engine.state()
+    }
+
+    /// Returns the bound ACL connection handle.
+    pub fn handle(&self) -> Option<ConnHandle> {
+        self.engine.handle()
+    }
+
+    /// Returns the open RFCOMM DLCI.
+    pub fn dlci(&self) -> Option<u8> {
+        self.engine.dlci()
+    }
+
+    /// Returns whether the Service Level Connection is open.
+    pub fn is_connected(&self) -> bool {
+        self.engine.is_connected()
+    }
+
+    /// Returns whether the SCO audio link is up.
+    pub fn is_audio_active(&self) -> bool {
+        self.engine.is_audio_active()
+    }
+
+    /// Returns the negotiated speech codec.
+    pub fn codec(&self) -> AudioCodec {
+        self.engine.codec()
+    }
+
+    /// Returns the local speaker gain.
+    pub fn speaker_gain(&self) -> u8 {
+        self.engine.speaker_gain()
+    }
+
+    /// Returns the local microphone gain.
+    pub fn microphone_gain(&self) -> u8 {
+        self.engine.microphone_gain()
+    }
+
+    /// Returns the most recent gains requested by the peer.
+    pub fn peer_gains(&self) -> (u8, u8) {
+        self.engine.peer_gains()
+    }
+
+    /// Returns the peer feature mask from `AT+BRSF` or `+BRSF`.
+    pub fn peer_features(&self) -> u32 {
+        self.engine.peer_features()
+    }
+
+    /// Returns the current call state.
+    pub fn call_state(&self) -> CallState {
+        self.engine.call_state()
+    }
+
+    /// Returns the current indicator values.
+    pub fn indicators(&self) -> Indicators {
+        self.engine.indicators()
+    }
+
+    /// Returns the number of events dropped because the queue was full.
+    pub fn events_dropped(&self) -> u32 {
+        self.engine.events_dropped()
+    }
+
+    /// Returns the number of malformed AT lines observed.
+    pub fn protocol_errors(&self) -> u32 {
+        self.engine.protocol_errors()
+    }
+
+    /// Returns the number of samples buffered for transmission.
+    pub fn buffered_samples(&self) -> usize {
+        self.engine.buffered_samples()
+    }
+
+    /// Sends `RING`.
+    pub fn ring(&mut self, now: Instant) -> Result<(), Error> {
+        self.engine.ring(now)
+    }
+
+    /// Reports an incoming call and sends `RING` (plus `+CLIP`).
+    pub fn incoming_call(
+        &mut self,
+        now: Instant,
+        number: Option<PhoneNumber>,
+    ) -> Result<(), Error> {
+        self.engine.incoming_call(now, number)
+    }
+
+    /// Sends a `+CLIP` result.
+    pub fn clip(&mut self, now: Instant, number: PhoneNumber) -> Result<(), Error> {
+        self.engine.clip(now, number)
+    }
+
+    /// Publishes a new call state through the indicators.
+    pub fn set_call_state(&mut self, now: Instant, state: CallState) -> Result<(), Error> {
+        self.engine.set_call_state(now, state)
+    }
+
+    /// Publishes the network service indicator.
+    pub fn set_service(&mut self, now: Instant, value: u8) -> Result<(), Error> {
+        self.engine.set_service(now, value)
+    }
+
+    /// Publishes the signal-strength indicator.
+    pub fn set_signal(&mut self, now: Instant, value: u8) -> Result<(), Error> {
+        self.engine.set_signal(now, value)
+    }
+
+    /// Publishes the battery-charge indicator.
+    pub fn set_battery(&mut self, now: Instant, value: u8) -> Result<(), Error> {
+        self.engine.set_battery(now, value)
+    }
+
+    /// Publishes the roaming indicator.
+    pub fn set_roam(&mut self, now: Instant, value: u8) -> Result<(), Error> {
+        self.engine.set_roam(now, value)
+    }
+
+    /// Answers a call by marking it active and setting up audio.
+    pub fn answer(&mut self, now: Instant) -> Result<(), Error> {
+        self.engine.answer(now)
+    }
+
+    /// Hangs up by marking the call idle and tearing down audio.
+    pub fn hang_up(&mut self, now: Instant) -> Result<(), Error> {
+        self.engine.hang_up(now)
+    }
+
+    /// Starts SCO/eSCO setup, negotiating the codec first when possible.
+    pub fn start_audio(&mut self, now: Instant) -> Result<(), Error> {
+        self.engine.start_audio(now)
+    }
+
+    /// Sends `+VGS: <gain>`.
+    pub fn set_speaker_gain(&mut self, now: Instant, gain: u8) -> Result<(), Error> {
+        self.engine.set_speaker_gain(now, gain)
+    }
+
+    /// Sends `+VGM: <gain>`.
+    pub fn set_microphone_gain(&mut self, now: Instant, gain: u8) -> Result<(), Error> {
+        self.engine.set_microphone_gain(now, gain)
+    }
+
+    /// Copies 8-bit PCM into the transmit ring.
+    pub fn write_pcm(&mut self, samples: &[i8]) -> Result<usize, Error> {
+        self.engine.write_pcm(samples)
+    }
+
+    /// Copies 16-bit PCM into the transmit ring.
+    pub fn write_pcm_i16(&mut self, samples: &[i16]) -> Result<usize, Error> {
+        self.engine.write_pcm_i16(samples)
+    }
+
+    /// Reads 8-bit PCM from the receive ring.
+    pub fn read_pcm(&mut self, out: &mut [i8]) -> usize {
+        self.engine.read_pcm(out)
+    }
+
+    /// Reads 16-bit PCM from the receive ring.
+    pub fn read_pcm_i16(&mut self, out: &mut [i16]) -> usize {
+        self.engine.read_pcm_i16(out)
+    }
+}
+
+impl<'g, 'a, const SCO_PACKET: usize, const EVENT_COUNT: usize>
+    HspView<'g, 'a, SCO_PACKET, EVENT_COUNT>
+{
+    /// Returns the local role.
+    pub fn role(&self) -> HspRole {
+        self.engine.role()
+    }
+
+    /// Returns the configuration.
+    pub fn config(&self) -> HspConfig {
+        self.engine.config()
+    }
+
+    /// Returns the current state.
+    pub fn state(&self) -> HspState {
+        self.engine.state()
+    }
+
+    /// Returns the bound ACL connection handle.
+    pub fn handle(&self) -> Option<ConnHandle> {
+        self.engine.handle()
+    }
+
+    /// Returns the open RFCOMM DLCI.
+    pub fn dlci(&self) -> Option<u8> {
+        self.engine.dlci()
+    }
+
+    /// Returns whether the RFCOMM AT channel is open.
+    pub fn is_connected(&self) -> bool {
+        self.engine.is_connected()
+    }
+
+    /// Returns whether the SCO audio link is up.
+    pub fn is_audio_active(&self) -> bool {
+        self.engine.is_audio_active()
+    }
+
+    /// Returns the local speaker gain.
+    pub fn speaker_gain(&self) -> u8 {
+        self.engine.speaker_gain()
+    }
+
+    /// Returns the local microphone gain.
+    pub fn microphone_gain(&self) -> u8 {
+        self.engine.microphone_gain()
+    }
+
+    /// Returns the most recent gains requested by the peer.
+    pub fn peer_gains(&self) -> (u8, u8) {
+        self.engine.peer_gains()
+    }
+
+    /// Returns the number of events dropped because the queue was full.
+    pub fn events_dropped(&self) -> u32 {
+        self.engine.events_dropped()
+    }
+
+    /// Returns the number of malformed AT lines observed.
+    pub fn protocol_errors(&self) -> u32 {
+        self.engine.protocol_errors()
+    }
+
+    /// Returns the number of samples buffered for transmission.
+    pub fn buffered_samples(&self) -> usize {
+        self.engine.buffered_samples()
+    }
+
+    /// Sends `RING` to the headset.
+    pub fn ring(&mut self, now: Instant) -> Result<(), Error> {
+        self.engine.ring(now)
+    }
+
+    /// Answers a call by setting up SCO audio.
+    pub fn answer(&mut self, now: Instant) -> Result<(), Error> {
+        self.engine.answer(now)
+    }
+
+    /// Hangs up by tearing down SCO audio.
+    pub fn hang_up(&mut self, now: Instant) -> Result<(), Error> {
+        self.engine.hang_up(now)
+    }
+
+    /// Sends `+VGS=<gain>`.
+    pub fn set_speaker_gain(&mut self, now: Instant, gain: u8) -> Result<(), Error> {
+        self.engine.set_speaker_gain(now, gain)
+    }
+
+    /// Sends `+VGM=<gain>`.
+    pub fn set_microphone_gain(&mut self, now: Instant, gain: u8) -> Result<(), Error> {
+        self.engine.set_microphone_gain(now, gain)
+    }
+
+    /// Copies 8 kHz, 8-bit mono PCM into the transmit ring.
+    pub fn write_pcm(&mut self, samples: &[i8]) -> Result<usize, Error> {
+        self.engine.write_pcm(samples)
+    }
+
+    /// Reads received 8 kHz, 8-bit mono PCM from the receive ring.
+    pub fn read_pcm(&mut self, out: &mut [i8]) -> usize {
+        self.engine.read_pcm(out)
+    }
+}
+
 impl<'a, const SCO_PACKET: usize, const EVENT_COUNT: usize> bt_classic_core::ActionSource
     for AudioGateway<'a, SCO_PACKET, EVENT_COUNT>
 {
-    type Action<'b> = AudioGatewayAction<'b> where Self: 'b;
+    type Action<'b>
+        = AudioGatewayAction<'b>
+    where
+        Self: 'b;
 
     fn poll_action(&mut self) -> Option<AudioGatewayAction<'_>> {
         AudioGateway::poll_action(self)

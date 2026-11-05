@@ -64,10 +64,11 @@ forward-looking plan is in [`PLAN.md`](../PLAN.md).
   `RfcommSession` per link plus an HFP engine and an HSP engine, registers a
   distinct server channel for each, and routes inbound DLCIs by server channel.
   It exposes `handle_core_event` over the shared session (`AudioGatewayEvent`
-  and `AudioGatewayAction` report its results); HFP and HSP still
-  have their standalone facades. Simulated two-stack tests cover an HFP
-  Hands-Free unit and an HSP headset reaching their engines through one shared
-  session.
+  and `AudioGatewayAction` report its results), keeps session operations on the
+  gateway, and offers `hfp()`/`hsp()` typed views for profile-specific state,
+  control, and PCM. HFP and HSP still have their standalone facades. Simulated
+  two-stack tests cover an HFP Hands-Free unit and an HSP headset reaching their
+  engines through one shared session.
 - AVRCP: AVCTP over L2CAP PSMs `0x0017` and `0x001B` with transaction
   labels, single/start/continue/end packets, fragmentation, reassembly, and
   transaction timeouts; the AV/C ctype/address/opcode codec; capabilities,

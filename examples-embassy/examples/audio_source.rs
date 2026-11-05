@@ -487,7 +487,11 @@ impl AudioSourceApp {
         let Some(profile) = self.ag_audio else {
             return;
         };
-        if self.gateway.buffered_samples(profile) >= 240 {
+        let buffered = match profile {
+            AudioProfile::Hfp => self.gateway.hfp().buffered_samples(),
+            AudioProfile::Hsp => self.gateway.hsp().buffered_samples(),
+        };
+        if buffered >= 240 {
             return;
         }
         // mSBC is wideband and uses signed 16-bit samples at 16 kHz; CVSD (and
@@ -507,14 +511,21 @@ impl AudioSourceApp {
                 phase = advance_phase(phase, step);
             }
             self.ag_phase = phase;
-            let _ = self.gateway.write_pcm_i16(&self.ag_pcm_i16);
+            let _ = self.gateway.hfp().write_pcm_i16(&self.ag_pcm_i16);
         } else {
             for sample in &mut self.ag_pcm {
                 *sample = (phase.sin() * 40.0) as i8;
                 phase = advance_phase(phase, step);
             }
             self.ag_phase = phase;
-            let _ = self.gateway.write_pcm(profile, &self.ag_pcm);
+            match profile {
+                AudioProfile::Hfp => {
+                    let _ = self.gateway.hfp().write_pcm(&self.ag_pcm);
+                }
+                AudioProfile::Hsp => {
+                    let _ = self.gateway.hsp().write_pcm(&self.ag_pcm);
+                }
+            }
         }
     }
 
@@ -654,10 +665,10 @@ impl AudioSourceApp {
         profile: AudioProfile,
     ) -> Result<(), bt_classic_hfp::Error> {
         match profile {
-            AudioProfile::Hfp => self.gateway.start_audio(now),
+            AudioProfile::Hfp => self.gateway.hfp().start_audio(now),
             // The HSP Audio Gateway has no separate "start audio" entry point:
             // answering the call is what opens the SCO link.
-            AudioProfile::Hsp => self.gateway.answer(now, AudioProfile::Hsp),
+            AudioProfile::Hsp => self.gateway.hsp().answer(now),
         }
     }
 
@@ -711,8 +722,8 @@ impl AudioSourceApp {
         );
         self.start_call(now, profile);
         let result = match profile {
-            AudioProfile::Hfp => self.gateway.incoming_call(now, None),
-            AudioProfile::Hsp => self.gateway.ring(now, AudioProfile::Hsp),
+            AudioProfile::Hfp => self.gateway.hfp().incoming_call(now, None),
+            AudioProfile::Hsp => self.gateway.hsp().ring(now),
         };
         if let Err(error) = result {
             println!("{} ring failed: {error:?}", profile_name(profile));
@@ -737,15 +748,17 @@ impl AudioSourceApp {
         };
         let still_ringing = match profile {
             AudioProfile::Hfp => self.hfp_call_state == CallState::Incoming,
-            AudioProfile::Hsp => {
-                self.hsp_call_active && !self.gateway.is_audio_active(AudioProfile::Hsp)
-            }
+            AudioProfile::Hsp => self.hsp_call_active && !self.gateway.hsp().is_audio_active(),
         };
         if !self.call_sent || !still_ringing {
             self.ring_at = None;
             return;
         }
-        if let Err(error) = self.gateway.ring(now, profile) {
+        let result = match profile {
+            AudioProfile::Hfp => self.gateway.hfp().ring(now),
+            AudioProfile::Hsp => self.gateway.hsp().ring(now),
+        };
+        if let Err(error) = result {
             println!("{} ring failed: {error:?}", profile_name(profile));
         }
         self.ring_at = Some(now.wrapping_add(RING_INTERVAL));
@@ -881,14 +894,14 @@ impl AudioSourceApp {
                 println!("headset dialled {number:?}");
                 // The example has no network, so answer immediately.
                 self.start_call(now, AudioProfile::Hfp);
-                if let Err(error) = self.gateway.set_call_state(now, CallState::Active) {
+                if let Err(error) = self.gateway.hfp().set_call_state(now, CallState::Active) {
                     println!("HFP call state failed: {error:?}");
                 }
             }
             HfpEvent::Redial { .. } => {
                 println!("headset redialled");
                 self.start_call(now, AudioProfile::Hfp);
-                if let Err(error) = self.gateway.set_call_state(now, CallState::Active) {
+                if let Err(error) = self.gateway.hfp().set_call_state(now, CallState::Active) {
                     println!("HFP call state failed: {error:?}");
                 }
             }
@@ -916,12 +929,12 @@ impl AudioSourceApp {
             }
             HspEvent::ButtonPressed { duration, .. } => {
                 println!("headset button pressed ({duration} ms)");
-                let result = if self.gateway.is_audio_active(AudioProfile::Hsp) {
+                let result = if self.gateway.hsp().is_audio_active() {
                     self.end_call(AudioProfile::Hsp);
-                    self.gateway.hang_up(now, AudioProfile::Hsp)
+                    self.gateway.hsp().hang_up(now)
                 } else {
                     self.start_call(now, AudioProfile::Hsp);
-                    self.gateway.answer(now, AudioProfile::Hsp)
+                    self.gateway.hsp().answer(now)
                 };
                 if let Err(error) = result {
                     println!("HSP call control failed: {error:?}");
@@ -1060,9 +1073,16 @@ impl AudioSourceApp {
         if let Some(profile) = self.ag_audio {
             self.fill_ag_pcm();
             if profile == AudioProfile::Hfp && matches!(self.ag_codec, Some(AudioCodec::Msbc)) {
-                let _ = self.gateway.read_pcm_i16(&mut self.ag_received_i16);
+                let _ = self.gateway.hfp().read_pcm_i16(&mut self.ag_received_i16);
             } else {
-                let _ = self.gateway.read_pcm(profile, &mut self.ag_received);
+                match profile {
+                    AudioProfile::Hfp => {
+                        let _ = self.gateway.hfp().read_pcm(&mut self.ag_received);
+                    }
+                    AudioProfile::Hsp => {
+                        let _ = self.gateway.hsp().read_pcm(&mut self.ag_received);
+                    }
+                }
             }
         }
     }

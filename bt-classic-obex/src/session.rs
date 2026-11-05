@@ -182,7 +182,10 @@ impl<
     const OUT: usize,
 > bt_classic_core::ActionSource for ObexSession<PACKET, BODY, ACTIONS, EVENTS, OUT>
 {
-    type Action<'a> = L2capAction<'a> where Self: 'a;
+    type Action<'a>
+        = L2capAction<'a>
+    where
+        Self: 'a;
 
     fn poll_action(&mut self) -> Option<L2capAction<'_>> {
         ObexSession::poll_action(self)

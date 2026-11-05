@@ -415,7 +415,10 @@ impl<
     const MAX_EVENTS: usize,
 > bt_classic_core::ActionSource for RfcommSession<MAX_DLCS, TX_CAPACITY, RX_BACKLOG, MAX_EVENTS>
 {
-    type Action<'a> = L2capAction<'a> where Self: 'a;
+    type Action<'a>
+        = L2capAction<'a>
+    where
+        Self: 'a;
 
     fn poll_action(&mut self) -> Option<L2capAction<'_>> {
         RfcommSession::poll_action(self)

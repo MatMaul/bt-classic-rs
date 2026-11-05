@@ -544,7 +544,10 @@ macro_rules! impl_hsp_facade {
         impl<'a, const SCO_PACKET: usize, const EVENTS: usize> bt_classic_core::ActionSource
             for $type<'a, SCO_PACKET, EVENTS>
         {
-            type Action<'b> = HspAction<'b> where Self: 'b;
+            type Action<'b>
+                = HspAction<'b>
+            where
+                Self: 'b;
 
             fn poll_action(&mut self) -> Option<HspAction<'_>> {
                 <Self as HspFacade>::poll_action(self)

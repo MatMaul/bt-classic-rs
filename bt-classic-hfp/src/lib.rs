@@ -62,6 +62,7 @@ pub type HfpError = Error;
 pub use bt_classic_core::pcm::PcmBuffers;
 pub use gateway::{
     AudioGateway, AudioGatewayAction, AudioGatewayEvent, AudioProfile, DefaultAudioGateway,
+    DefaultHfpView, DefaultHspView, HfpView, HspView,
 };
 pub use hfp::{
     AudioCodec, CallState, CodecSet, DefaultHfpAudioGateway, DefaultHfpHandsFree, HfpAction,

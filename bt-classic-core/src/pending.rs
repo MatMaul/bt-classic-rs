@@ -16,7 +16,9 @@
 
 use crate::collections::Deque;
 
-use crate::{ChannelId, ConnHandle, Error, Instant, L2capChannelParams, ScoParams, StackOps, Status};
+use crate::{
+    ChannelId, ConnHandle, Error, Instant, L2capChannelParams, ScoParams, StackOps, Status,
+};
 
 const MAX_PENDING_CONNECTS: usize = 4;
 const MAX_PENDING_DISCONNECTS: usize = 4;
@@ -229,7 +231,9 @@ impl PendingSco {
         }
         match stack.setup_sco(now, handle, params) {
             Ok(()) | Err(Error::NotFound) => Ok(()),
-            Err(Error::WouldBlock) => self.push_control(PendingScoControl::Setup { handle, params }),
+            Err(Error::WouldBlock) => {
+                self.push_control(PendingScoControl::Setup { handle, params })
+            }
             Err(error) => Err(error),
         }
     }
@@ -247,7 +251,9 @@ impl PendingSco {
         }
         match stack.accept_sco(now, handle, params) {
             Ok(()) | Err(Error::NotFound) => Ok(()),
-            Err(Error::WouldBlock) => self.push_control(PendingScoControl::Accept { handle, params }),
+            Err(Error::WouldBlock) => {
+                self.push_control(PendingScoControl::Accept { handle, params })
+            }
             Err(error) => Err(error),
         }
     }
@@ -264,7 +270,9 @@ impl PendingSco {
         }
         match stack.reject_sco(handle, reason) {
             Ok(()) | Err(Error::NotFound) => Ok(()),
-            Err(Error::WouldBlock) => self.push_control(PendingScoControl::Reject { handle, reason }),
+            Err(Error::WouldBlock) => {
+                self.push_control(PendingScoControl::Reject { handle, reason })
+            }
             Err(error) => Err(error),
         }
     }
@@ -286,7 +294,9 @@ impl PendingSco {
     }
 
     fn push_control(&mut self, action: PendingScoControl) -> Result<(), Error> {
-        self.control.push_back(action).map_err(|_| Error::NoResources)
+        self.control
+            .push_back(action)
+            .map_err(|_| Error::NoResources)
     }
 
     /// Sends one SCO packet or queues it for a later retry.
@@ -316,9 +326,7 @@ impl PendingSco {
         let mut blocked = false;
         while let Some(action) = control.pop_front() {
             let result = match action {
-                PendingScoControl::Setup { handle, params } => {
-                    stack.setup_sco(now, handle, params)
-                }
+                PendingScoControl::Setup { handle, params } => stack.setup_sco(now, handle, params),
                 PendingScoControl::Accept { handle, params } => {
                     stack.accept_sco(now, handle, params)
                 }
@@ -339,7 +347,9 @@ impl PendingSco {
         }
         if blocked {
             while let Some(item) = control.pop_front() {
-                self.control.push_back(item).map_err(|_| Error::NoResources)?;
+                self.control
+                    .push_back(item)
+                    .map_err(|_| Error::NoResources)?;
             }
         }
 
@@ -503,8 +513,8 @@ impl PendingActions {
 mod tests {
     use super::PendingSco;
     use crate::{
-        AttributeRange, ChannelId, ConnHandle, ConnectionResult, Error, Instant, L2capChannelParams,
-        PsmPolicy, ScoParams, StackOps, Status, Uuid,
+        AttributeRange, ChannelId, ConnHandle, ConnectionResult, Error, Instant,
+        L2capChannelParams, PsmPolicy, ScoParams, StackOps, Status, Uuid,
     };
     use std::cell::{Cell, RefCell};
 
@@ -669,7 +679,11 @@ mod tests {
         pending.setup(&mut fake, now, handle, params).unwrap();
         pending.accept(&mut fake, now, handle, params).unwrap();
         pending
-            .reject(&mut fake, handle, Status::CONNECTION_REJECTED_LIMITED_RESOURCES)
+            .reject(
+                &mut fake,
+                handle,
+                Status::CONNECTION_REJECTED_LIMITED_RESOURCES,
+            )
             .unwrap();
         pending.disconnect(&mut fake, handle).unwrap();
         assert!(pending.is_empty());

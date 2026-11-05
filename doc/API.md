@@ -368,6 +368,27 @@ through `handle_core_event`, and implements `ActionSource` and `Profile`.
 `poll_action()` yields the next action from either profile (HFP first, then
 HSP); see [HFP](profiles/HFP.md).
 
+```rust
+pub struct HfpView<'g, 'a, ...>;
+pub struct HspView<'g, 'a, ...>;
+
+impl AudioGateway<'_, ...> {
+    pub fn hfp(&mut self) -> HfpView<'_, ...>;
+    pub fn hsp(&mut self) -> HspView<'_, ...>;
+    pub fn split(&mut self) -> (HfpView<'_, ...>, HspView<'_, ...>);
+}
+```
+
+`hfp()` and `hsp()` return typed views that carry the profile-specific state,
+control, and PCM methods without an `AudioProfile` argument. HFP-only calls
+(call state, indicators, `+CLIP`, mSBC 16-bit PCM) exist only on `HfpView`;
+`HspView` is narrowband and exposes only 8-bit PCM. `AudioProfile` remains on
+routing and configuration calls (`listen_for`, `is_enabled`, `server_channel`,
+`active_profile`) and in the event/action variants. Session operations
+(`poll_action`, `poll_event`, `handle_core_event`, `handle_timeout`,
+`disconnect`, `next_deadline`) stay on `AudioGateway` because they use the
+shared session.
+
 ## AVCTP and AVRCP
 
 ```rust

@@ -211,7 +211,10 @@ impl AvrcpTarget {
 pub type DefaultAvrcpTarget = AvrcpTarget;
 
 impl bt_classic_core::ActionSource for AvrcpTarget {
-    type Action<'a> = L2capAction<'a> where Self: 'a;
+    type Action<'a>
+        = L2capAction<'a>
+    where
+        Self: 'a;
 
     fn poll_action(&mut self) -> Option<L2capAction<'_>> {
         AvrcpTarget::poll_action(self)

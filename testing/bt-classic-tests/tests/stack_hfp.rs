@@ -5,8 +5,8 @@ mod support;
 
 use bt_classic_core::{
     Attribute, ConnHandle, Duration, Event, Instant, L2capAction, Profile, PsmPolicy, Role,
-    ScoLinkType, SdpConfig, SecurityRequirements, SecurityState, ServiceRecord, StackConfig, Status,
-    Value, hci::codes::op, sdp::well_known,
+    ScoLinkType, SdpConfig, SecurityRequirements, SecurityState, ServiceRecord, StackConfig,
+    Status, Value, hci::codes::op, sdp::well_known,
 };
 use bt_classic_hfp::{
     AudioCodec, CallState, DefaultHfpHandsFree, HfpAudioGateway, HfpConfig, HfpEvent, HfpFacade,

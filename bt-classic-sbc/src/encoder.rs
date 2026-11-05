@@ -704,12 +704,7 @@ impl Encoder {
         }
     }
 
-    fn calculate_channel_bits<const SB: usize>(
-        &mut self,
-        ch: usize,
-        bitpool: i32,
-        offsets: &[i8],
-    ) {
+    fn calculate_channel_bits<const SB: usize>(&mut self, ch: usize, bitpool: i32, offsets: &[i8]) {
         let subbands = dim::<SB>(self.config.subbands.count());
         let mut bitneed = [0i32; 8];
         let mut max_bitneed = 0;

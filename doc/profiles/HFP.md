@@ -93,6 +93,14 @@ Audio:
   inbound DLCs itself and reports `RfcommEvent::Incoming` with the server
   channel. SCO events go to the profile whose SLC opened first, because the core
   has one synchronous link per ACL connection.
+- Profile-specific state, control, and PCM live on typed views:
+  `gateway.hfp()` returns `HfpView` and `gateway.hsp()` returns `HspView`.
+  The views borrow only their engine, so they take no `AudioProfile` argument
+  and HFP-only calls cannot be made on the HSP view. `HspView` is narrowband
+  and has only the 8-bit PCM accessors; `HfpView` also has the 16-bit ones.
+  Session operations (`poll_action`, `poll_event`, `handle_core_event`,
+  `handle_timeout`, `disconnect`, `next_deadline`) stay on `AudioGateway`
+  because they use the shared RFCOMM session.
 
 ## Service records
 

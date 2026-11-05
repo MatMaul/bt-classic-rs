@@ -425,7 +425,9 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
             ActionKind::Control => {
                 let action = self.control.pop_front()?;
                 Some(match action {
-                    ControlAction::Setup { handle, params } => HspAction::SetupSco { handle, params },
+                    ControlAction::Setup { handle, params } => {
+                        HspAction::SetupSco { handle, params }
+                    }
                     ControlAction::Accept { handle, params } => {
                         HspAction::AcceptSco { handle, params }
                     }

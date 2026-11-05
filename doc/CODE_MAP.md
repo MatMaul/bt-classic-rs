@@ -71,7 +71,8 @@ Where the implementation lives. Paths are relative to the repository root.
   (`sdp.rs`).
 - `bt-classic-hfp/src/gateway.rs` — the combined `AudioGateway` facade: one
   shared `RfcommSession`, an HFP engine and an HSP engine, server-channel
-  dispatch, profile selection, and the combined input/event/action types.
+  dispatch, profile selection, the combined input/event/action types, and the
+  `HfpView`/`HspView` typed profile accessors.
 - `bt-classic-avrcp/src/avctp.rs` — AVCTP transport header, fragmentation,
   reassembly, and transaction labels.
 - `bt-classic-avrcp/src/avc.rs` — AV/C ctype, subunit address, opcode, passthrough,

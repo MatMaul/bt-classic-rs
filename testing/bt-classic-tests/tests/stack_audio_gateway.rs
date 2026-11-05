@@ -307,8 +307,8 @@ fn hands_free_reaches_the_hfp_engine() {
     let mut harness = Harness::new(AudioProfile::Hfp);
     assert!(Profile::is_listening(&harness.gateway));
     assert_eq!(harness.gateway.active_profile(), Some(AudioProfile::Hfp));
-    assert!(harness.gateway.is_connected(AudioProfile::Hfp));
-    assert!(!harness.gateway.is_connected(AudioProfile::Hsp));
+    assert!(harness.gateway.hfp().is_connected());
+    assert!(!harness.gateway.hsp().is_connected());
     assert_eq!(
         harness.gateway.server_channel(AudioProfile::Hfp),
         HFP_CHANNEL
@@ -325,24 +325,24 @@ fn hands_free_reaches_the_hfp_engine() {
 
 #[test]
 fn headset_reaches_the_hsp_engine() {
-    let harness = Harness::new(AudioProfile::Hsp);
+    let mut harness = Harness::new(AudioProfile::Hsp);
     assert_eq!(harness.gateway.active_profile(), Some(AudioProfile::Hsp));
-    assert!(harness.gateway.is_connected(AudioProfile::Hsp));
-    assert!(!harness.gateway.is_connected(AudioProfile::Hfp));
+    assert!(harness.gateway.hsp().is_connected());
+    assert!(!harness.gateway.hfp().is_connected());
 }
 
 #[test]
 fn gateway_can_initiate_the_hfp_slc() {
-    let harness = Harness::ag_initiated(AudioProfile::Hfp);
+    let mut harness = Harness::ag_initiated(AudioProfile::Hfp);
     assert_eq!(harness.gateway.active_profile(), Some(AudioProfile::Hfp));
-    assert!(harness.gateway.is_connected(AudioProfile::Hfp));
-    assert!(!harness.gateway.is_connected(AudioProfile::Hsp));
+    assert!(harness.gateway.hfp().is_connected());
+    assert!(!harness.gateway.hsp().is_connected());
 }
 
 #[test]
 fn gateway_can_initiate_the_hsp_slc() {
-    let harness = Harness::ag_initiated(AudioProfile::Hsp);
+    let mut harness = Harness::ag_initiated(AudioProfile::Hsp);
     assert_eq!(harness.gateway.active_profile(), Some(AudioProfile::Hsp));
-    assert!(harness.gateway.is_connected(AudioProfile::Hsp));
-    assert!(!harness.gateway.is_connected(AudioProfile::Hfp));
+    assert!(harness.gateway.hsp().is_connected());
+    assert!(!harness.gateway.hfp().is_connected());
 }
