@@ -6,8 +6,8 @@ use std::collections::BTreeSet;
 
 use bt_classic_core::{
     AclHeader, AclPacket, BdAddr, BroadcastFlag, ClassOfDevice, CodingFormat, Command, ConnHandle,
-    Error, IoCapabilities, LinkKey, PbFlag, PinCode, Role, ScanEnable, ScoLinkType, ScoParams,
-    Status, VoiceSetting,
+    Error, InquiryMode, IoCapabilities, LinkKey, PbFlag, PinCode, Role, ScanEnable, ScoLinkType,
+    ScoParams, Status, VoiceSetting,
     hci::{self, HciEvent},
 };
 use bt_classic_test_vectors::{
@@ -22,6 +22,15 @@ fn scan_enable(value: u8) -> ScanEnable {
         2 => ScanEnable::Page,
         3 => ScanEnable::Both,
         other => panic!("unknown Write Scan Enable value {other:#04x}"),
+    }
+}
+
+fn inquiry_mode(value: u8) -> InquiryMode {
+    match value {
+        0 => InquiryMode::Standard,
+        1 => InquiryMode::Rssi,
+        2 => InquiryMode::RssiAndExtended,
+        other => panic!("unknown Write Inquiry Mode value {other:#04x}"),
     }
 }
 
@@ -93,6 +102,9 @@ fn command_from(vector: &bt_classic_test_vectors::HciCommandVector) -> Command {
             fec_required: vector.arg_bool("fec_required"),
             data: vector.arg_array::<240>("data"),
         },
+        "WriteInquiryMode" => {
+            Command::WriteInquiryMode(inquiry_mode(vector.arg_u8("inquiry_mode")))
+        }
         "WriteScanEnable" => Command::WriteScanEnable(scan_enable(vector.arg_u8("scan_enable"))),
         "WritePageTimeout" => Command::WritePageTimeout(vector.arg_u16("timeout")),
         "WriteConnectionAcceptTimeout" => {

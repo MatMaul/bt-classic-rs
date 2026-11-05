@@ -33,6 +33,7 @@ fn initialization_reaches_ready() {
             op::WRITE_SECURE_CONNECTIONS_HOST_SUPPORT,
             op::WRITE_LOCAL_NAME,
             op::WRITE_CLASS_OF_DEVICE,
+            op::WRITE_INQUIRY_MODE,
             op::WRITE_SCAN_ENABLE,
             op::WRITE_PAGE_TIMEOUT,
             op::WRITE_CONNECTION_ACCEPT_TIMEOUT,

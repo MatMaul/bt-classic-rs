@@ -6,7 +6,7 @@ use bt_classic_core::{
     hci::codes::op,
 };
 use support::{
-    fake_controller::FakeController,
+    fake_controller::{FakeController, InquiryRecord},
     stack::{complete_link_info, initialized, initialized_with},
 };
 
@@ -83,6 +83,94 @@ fn inquiry_discovers_devices_and_parses_eir() {
     assert_eq!(devices[0].addr, PEER);
     assert_eq!(devices[0].name, Some("Peer"));
     assert_eq!(devices[0].rssi, Some(-10));
+    assert!(stack.poll_event().is_none());
+}
+
+#[test]
+fn inquiry_result_reports_multiple_devices() {
+    // A controller in the default standard inquiry mode reports devices
+    // through a plain `Inquiry Result` event, which batches multiple records
+    // and carries neither RSSI nor EIR data.
+    const PEER_B: BdAddr = BdAddr::new([0x11, 0x22, 0x33, 0x44, 0x55, 0x66]);
+    const COD_B: ClassOfDevice = ClassOfDevice::new(0x000000);
+
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized(&controller, now);
+
+    stack
+        .start_inquiry(
+            now,
+            InquiryParams {
+                lap: InquiryAccessCode::GIAC,
+                duration: Duration::from_secs(10),
+                max_responses: 0,
+            },
+        )
+        .unwrap();
+
+    let commands = controller.poll_commands(&mut stack);
+    assert_eq!(commands.len(), 1);
+    assert_eq!(commands[0].opcode, op::INQUIRY);
+    controller.command_status(&mut stack, now, op::INQUIRY, Status::SUCCESS);
+
+    controller.inquiry_result(
+        &mut stack,
+        now,
+        &[
+            InquiryRecord {
+                addr: PEER,
+                page_scan_repetition_mode: 1,
+                class_of_device: COD,
+                clock_offset: 0x1234,
+            },
+            InquiryRecord {
+                addr: PEER_B,
+                page_scan_repetition_mode: 0,
+                class_of_device: COD_B,
+                clock_offset: 0x5678,
+            },
+        ],
+    );
+
+    match stack.poll_event().unwrap() {
+        Event::DeviceDiscovered(info) => {
+            assert_eq!(info.addr, PEER);
+            assert_eq!(info.class_of_device, COD);
+            assert_eq!(info.rssi, None);
+            assert_eq!(info.page_scan_repetition_mode, 1);
+            assert_eq!(info.clock_offset, 0x1234);
+            assert_eq!(info.name, None);
+            assert!(info.eir.is_none());
+        }
+        other => panic!("expected DeviceDiscovered, got {other:?}"),
+    }
+
+    match stack.poll_event().unwrap() {
+        Event::DeviceDiscovered(info) => {
+            assert_eq!(info.addr, PEER_B);
+            assert_eq!(info.class_of_device, COD_B);
+            assert_eq!(info.rssi, None);
+            assert_eq!(info.page_scan_repetition_mode, 0);
+            assert_eq!(info.clock_offset, 0x5678);
+            assert_eq!(info.name, None);
+            assert!(info.eir.is_none());
+        }
+        other => panic!("expected DeviceDiscovered, got {other:?}"),
+    }
+
+    controller.inquiry_complete(&mut stack, now, Status::SUCCESS);
+    assert_eq!(
+        stack.poll_event(),
+        Some(Event::InquiryComplete {
+            status: Status::SUCCESS
+        })
+    );
+
+    let devices: Vec<_> = stack.devices().collect();
+    assert_eq!(devices.len(), 2, "both records must be cached");
+    assert!(stack.devices().any(|info| info.addr == PEER));
+    assert!(stack.devices().any(|info| info.addr == PEER_B));
     assert!(stack.poll_event().is_none());
 }
 

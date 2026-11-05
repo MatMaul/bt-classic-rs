@@ -10,6 +10,7 @@ Service discovery is SDP.
 
 - Local name (bounded, max 248 bytes).
 - Class of Device.
+- Inquiry result reporting mode (`inquiry_mode`).
 - Discoverable/connectable mode.
 - Page timeout and connection accept timeout.
 - Security configuration (IO capability, OOB data, authentication requirements,
@@ -32,6 +33,9 @@ implies inquiry scan; connectable implies page scan.
 
 - `start_inquiry` sends `Inquiry`, tracks a safety timeout, and emits
   `InquiryComplete`.
+- `StackConfig::inquiry_mode` requests RSSI and Extended Inquiry Result
+  reporting during initialization, so a real controller reports RSSI, name, and
+  EIR instead of the plain `Inquiry Result` event that carries none of them.
 - Handle `Inquiry Result`, `Inquiry Result with RSSI`, and `Extended Inquiry
   Result`.
 - Deduplicate by `BdAddr` in the bounded device cache; update RSSI/CoD/name/EIR.

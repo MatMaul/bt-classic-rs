@@ -5017,6 +5017,7 @@ fn command_argument_keys(command: &str) -> Option<&'static [&'static str]> {
         "WriteLocalName" => &["name"],
         "WriteClassOfDevice" => &["class_of_device"],
         "WriteExtendedInquiryResponse" => &["fec_required", "data"],
+        "WriteInquiryMode" => &["inquiry_mode"],
         "WriteScanEnable" => &["scan_enable"],
         "WritePageTimeout" | "WriteConnectionAcceptTimeout" => &["timeout"],
         "WriteLinkSupervisionTimeout" => &["handle", "timeout"],

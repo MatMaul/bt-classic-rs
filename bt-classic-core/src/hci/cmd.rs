@@ -60,6 +60,27 @@ impl ScanEnable {
     }
 }
 
+/// Inquiry result reporting mode for the `Write Inquiry Mode` command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[repr(u8)]
+pub enum InquiryMode {
+    /// Report devices with the standard `Inquiry Result` event only.
+    Standard = 0x00,
+    /// Report devices with the `Inquiry Result with RSSI` event.
+    Rssi = 0x01,
+    /// Report devices with the `Inquiry Result with RSSI` and `Extended
+    /// Inquiry Result` events.
+    RssiAndExtended = 0x02,
+}
+
+impl InquiryMode {
+    /// Returns the HCI parameter value.
+    pub const fn to_hci(self) -> u8 {
+        self as u8
+    }
+}
+
 /// A typed HCI command supported by the core.
 ///
 /// Commands carry fixed-size inline parameter storage. This keeps
@@ -93,6 +114,8 @@ pub enum Command {
         /// Zero-padded Extended Inquiry Response data.
         data: [u8; 240],
     },
+    /// Set the inquiry result reporting mode.
+    WriteInquiryMode(InquiryMode),
     /// Set inquiry/page scan enable.
     WriteScanEnable(ScanEnable),
     /// Set the page timeout, in baseband slots.
@@ -358,6 +381,7 @@ impl Command {
             Self::WriteLocalName(_) => codes::op::WRITE_LOCAL_NAME,
             Self::WriteClassOfDevice(_) => codes::op::WRITE_CLASS_OF_DEVICE,
             Self::WriteExtendedInquiryResponse { .. } => codes::op::WRITE_EXTENDED_INQUIRY_RESPONSE,
+            Self::WriteInquiryMode(_) => codes::op::WRITE_INQUIRY_MODE,
             Self::WriteScanEnable(_) => codes::op::WRITE_SCAN_ENABLE,
             Self::WritePageTimeout(_) => codes::op::WRITE_PAGE_TIMEOUT,
             Self::WriteConnectionAcceptTimeout(_) => codes::op::WRITE_CONNECTION_ACCEPT_TIMEOUT,
@@ -447,6 +471,7 @@ impl Command {
             Self::WriteClassOfDevice(_) => 3,
             Self::WriteExtendedInquiryResponse { .. } => 241,
             Self::WriteScanEnable(_)
+            | Self::WriteInquiryMode(_)
             | Self::WriteSimplePairingMode(_)
             | Self::WriteSecureConnectionsHostSupport(_)
             | Self::WriteAuthenticationEnable(_)
@@ -526,6 +551,7 @@ impl Command {
                 out.bytes(data)?;
             }
             Self::WriteScanEnable(mode) => out.u8(mode.to_hci())?,
+            Self::WriteInquiryMode(mode) => out.u8(mode.to_hci())?,
             Self::WritePageTimeout(timeout) | Self::WriteConnectionAcceptTimeout(timeout) => {
                 out.le_u16(*timeout)?;
             }
@@ -948,6 +974,7 @@ mod tests {
                 data: [0; 240],
             },
             Command::WriteScanEnable(ScanEnable::None),
+            Command::WriteInquiryMode(InquiryMode::RssiAndExtended),
             Command::WritePageTimeout(0),
             Command::WriteConnectionAcceptTimeout(0),
             Command::WriteLinkSupervisionTimeout {

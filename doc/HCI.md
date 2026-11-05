@@ -37,6 +37,10 @@ The core implements the synchronous-audio commands:
 - `Write Voice Setting`
 
 `Write Extended Inquiry Response` is implemented for local EIR advertisement.
+`Write Inquiry Mode` is implemented to request RSSI and Extended Inquiry Result
+reporting during discovery; `StackConfig::inquiry_mode` selects the mode and the
+stage is optional, so a controller that rejects the command still reaches
+`Ready`.
 `Write Link Supervision Timeout` is implemented for ACL links:
 `StackConfig::link_supervision_timeout` applies a timeout to every new link and
 `Stack::set_link_supervision_timeout` changes an established link. Both are
@@ -99,13 +103,14 @@ Parse rules:
 10. `Write Local Name`
 11. `Write Class of Device`
 12. Optional `Write Extended Inquiry Response` (when `StackConfig::eir` is set)
-13. `Write Scan Enable`
-14. `Write Page Timeout`
-15. `Write Connection Accept Timeout`
-16. `Write Authentication Enable` (legacy policy)
-17. Optional flow-control setup
-18. Optional voice setting for synchronous audio
-19. Emit `Event::Ready { bd_addr, ... }`
+13. Optional `Write Inquiry Mode` (when `StackConfig::inquiry_mode` is set)
+14. `Write Scan Enable`
+15. `Write Page Timeout`
+16. `Write Connection Accept Timeout`
+17. `Write Authentication Enable` (legacy policy)
+18. Optional flow-control setup
+19. Optional voice setting for synchronous audio
+20. Emit `Event::Ready { bd_addr, ... }`
 
 Some controllers do not support every optional command; treat "unsupported" as a
 warning where the spec allows it and continue. Required failures abort
@@ -159,6 +164,13 @@ SCO/eSCO support belongs to the core. Profiles use it as follows:
 
 ## Known pitfalls
 
+- **Inquiry mode:** a controller left in its default standard mode reports
+  devices with the plain `Inquiry Result` event, which carries neither RSSI nor
+  EIR data, so `DeviceInfo::rssi`, `DeviceInfo::name`, and `DeviceInfo::eir`
+  stay empty during discovery. `StackConfig::inquiry_mode` defaults to
+  `InquiryMode::RssiAndExtended` so the controller sends `Inquiry Result with
+  RSSI` and `Extended Inquiry Result`; set it to `None` to keep the controller
+  default. The stage is optional.
 - **SCO buffering:** `SCO_MTU` is a `Stack` const generic that bounds both the
   per-link TX queue and the RX buffer. `poll_sco` does not fragment, so the
   caller's output buffer must hold a complete `max_sco_packet()` payload.

@@ -21,7 +21,7 @@ use crate::gap::{
     },
 };
 use crate::hci::{
-    Command, PbFlag, Status,
+    Command, InquiryMode, PbFlag, Status,
     codes::{EVENT_MASK_DEFAULT, EVENT_MASK_PAGE_2_DEFAULT},
     event::{self, HciEvent, InquiryResult},
 };
@@ -64,6 +64,17 @@ pub struct StackConfig {
     /// When `None`, the controller keeps its default (empty) EIR. SDP discovery
     /// remains the authoritative service-discovery path either way.
     pub eir: Option<EirAdvertisement>,
+    /// Inquiry result reporting mode written during initialization.
+    ///
+    /// A controller left in its default standard mode reports devices with the
+    /// plain `Inquiry Result` event, which carries neither RSSI nor EIR data, so
+    /// [`crate::gap::DeviceInfo::rssi`], [`crate::gap::DeviceInfo::name`], and
+    /// [`crate::gap::DeviceInfo::eir`] stay empty during discovery. The default
+    /// requests `Inquiry Result with RSSI` and `Extended Inquiry Result` so
+    /// those fields populate. When `None`, the controller keeps its default
+    /// mode. The stage is optional: a controller that rejects the command still
+    /// reaches `Ready`.
+    pub inquiry_mode: Option<InquiryMode>,
     /// Inquiry/page scan enable setting.
     pub scan_enable: ScanEnable,
     /// Page timeout in baseband slots (0.625 ms units).
@@ -146,6 +157,7 @@ impl Default for StackConfig {
             local_name,
             class_of_device: ClassOfDevice::UNSPECIFIED,
             eir: None,
+            inquiry_mode: Some(InquiryMode::RssiAndExtended),
             scan_enable: ScanEnable::None,
             page_timeout: 0x2000,
             connection_accept_timeout: 0x1fa0,
@@ -198,6 +210,8 @@ pub enum InitStage {
     WriteClassOfDevice,
     /// `Write Extended Inquiry Response`
     WriteExtendedInquiryResponse,
+    /// `Write Inquiry Mode`
+    WriteInquiryMode,
     /// `Write Scan Enable`
     WriteScanEnable,
     /// `Write Page Timeout`
@@ -240,7 +254,8 @@ impl InitStage {
             Self::WriteSecureConnectionsHostSupport => Self::WriteLocalName,
             Self::WriteLocalName => Self::WriteClassOfDevice,
             Self::WriteClassOfDevice => Self::WriteExtendedInquiryResponse,
-            Self::WriteExtendedInquiryResponse => Self::WriteScanEnable,
+            Self::WriteExtendedInquiryResponse => Self::WriteInquiryMode,
+            Self::WriteInquiryMode => Self::WriteScanEnable,
             Self::WriteScanEnable => Self::WritePageTimeout,
             Self::WritePageTimeout => Self::WriteConnectionAcceptTimeout,
             Self::WriteConnectionAcceptTimeout => Self::WriteAuthenticationEnable,
@@ -261,6 +276,7 @@ impl InitStage {
                 | Self::SetControllerToHostFlowControl
                 | Self::HostBufferSize
                 | Self::WriteExtendedInquiryResponse
+                | Self::WriteInquiryMode
                 | Self::WriteVoiceSetting
         )
     }
@@ -280,6 +296,7 @@ impl InitStage {
             Self::WriteLocalName => "write-local-name",
             Self::WriteClassOfDevice => "write-class-of-device",
             Self::WriteExtendedInquiryResponse => "write-eir",
+            Self::WriteInquiryMode => "write-inquiry-mode",
             Self::WriteScanEnable => "write-scan-enable",
             Self::WritePageTimeout => "write-page-timeout",
             Self::WriteConnectionAcceptTimeout => "write-accept-timeout",
@@ -4362,6 +4379,7 @@ impl<
             }
             InitStage::WriteAuthenticationEnable => self.config.security.authentication,
             InitStage::WriteExtendedInquiryResponse => self.config.eir.is_some(),
+            InitStage::WriteInquiryMode => self.config.inquiry_mode.is_some(),
             InitStage::SetControllerToHostFlowControl | InitStage::HostBufferSize => {
                 self.config.controller_to_host_flow_control
             }
@@ -4393,6 +4411,9 @@ impl<
                     data,
                 }
             }
+            InitStage::WriteInquiryMode => Command::WriteInquiryMode(
+                self.config.inquiry_mode.unwrap_or(InquiryMode::RssiAndExtended),
+            ),
             InitStage::WriteScanEnable => Command::WriteScanEnable(self.config.scan_enable),
             InitStage::WritePageTimeout => Command::WritePageTimeout(self.config.page_timeout),
             InitStage::WriteConnectionAcceptTimeout => {

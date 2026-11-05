@@ -29,6 +29,22 @@ pub struct InitOutcome {
     pub ready: (BdAddr, u16),
 }
 
+/// One record in a plain `Inquiry Result` event.
+///
+/// A standard inquiry reports neither RSSI nor EIR data, so this record omits
+/// both fields.
+#[derive(Clone, Copy, Debug)]
+pub struct InquiryRecord {
+    /// Responding device address.
+    pub addr: BdAddr,
+    /// Page scan repetition mode.
+    pub page_scan_repetition_mode: u8,
+    /// Class of Device.
+    pub class_of_device: ClassOfDevice,
+    /// Clock offset.
+    pub clock_offset: u16,
+}
+
 /// A deterministic, scripted HCI controller.
 #[derive(Clone, Debug)]
 pub struct FakeController {
@@ -212,6 +228,29 @@ impl FakeController {
             codes::event_code::INQUIRY_COMPLETE,
             &[status.raw()],
         );
+    }
+
+    /// Sends an `Inquiry Result` event containing the given records.
+    ///
+    /// This is the event a controller emits in the default standard inquiry
+    /// mode; it carries neither RSSI nor EIR data.
+    pub fn inquiry_result(
+        &self,
+        stack: &mut DefaultStack,
+        now: Instant,
+        records: &[InquiryRecord],
+    ) {
+        let mut params = Vec::with_capacity(1 + records.len() * 14);
+        params.push(records.len() as u8);
+        for record in records {
+            params.extend_from_slice(&record.addr.octets());
+            params.push(record.page_scan_repetition_mode);
+            params.push(0); // reserved
+            params.push(0); // reserved
+            params.extend_from_slice(&record.class_of_device.to_hci_bytes());
+            params.extend_from_slice(&record.clock_offset.to_le_bytes());
+        }
+        self.event(stack, now, codes::event_code::INQUIRY_RESULT, &params);
     }
 
     /// Sends an `Inquiry Result with RSSI` event containing one record.

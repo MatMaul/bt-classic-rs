@@ -11,6 +11,6 @@ pub mod codes;
 pub mod event;
 
 pub use acl::{AclHeader, AclPacket, BroadcastFlag, PbFlag};
-pub use cmd::{Command, ScanEnable};
+pub use cmd::{Command, InquiryMode, ScanEnable};
 pub use codes::Status;
 pub use event::{CompletedPackets, HciEvent, InquiryResult, InquiryResults};

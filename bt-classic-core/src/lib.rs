@@ -113,7 +113,9 @@ pub use gap::{
     InquiryAccessCode, InquiryParams, OobData, PairingAuthorization, RejectReason, RemoteFeatures,
     RemoteVersion, SecurityConfig, SecurityRequirements, SecurityState, Uuids16, Uuids32, Uuids128,
 };
-pub use hci::{AclHeader, AclPacket, BroadcastFlag, Command, HciEvent, PbFlag, ScanEnable, Status};
+pub use hci::{
+    AclHeader, AclPacket, BroadcastFlag, Command, HciEvent, InquiryMode, PbFlag, ScanEnable, Status,
+};
 pub use l2cap::{
     ChannelDirection, ChannelId, ChannelInfo, ChannelState, ConnectionResult, DEFAULT_MTU,
     ERTM_DEFAULT_MAX_TRANSMIT, ERTM_DEFAULT_MONITOR_TIMEOUT, ERTM_DEFAULT_MPS,
