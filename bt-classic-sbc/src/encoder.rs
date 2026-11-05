@@ -669,13 +669,38 @@ impl Encoder {
         let bitpool = self.config.bitpool as i32;
         let frequency = self.config.frequency.raw() as usize;
         let channels = dim::<CH>(self.config.channels());
+        let subbands = dim::<SB>(self.config.subbands.count());
+
+        // The loudness offset row depends only on the frequency and the subband
+        // count, so select it once instead of once per subband.
+        let offsets: &[i8] = if subbands == 4 {
+            &OFFSET_4[frequency]
+        } else {
+            &OFFSET_8[frequency]
+        };
 
         if channels == 1 || self.config.is_dual_channel() {
             for ch in 0..channels {
-                self.calculate_channel_bits::<SB>(ch, bitpool, frequency);
+                self.calculate_channel_bits::<SB>(ch, bitpool, offsets);
             }
         } else {
-            self.calculate_shared_bits::<SB>(bitpool, frequency);
+            self.calculate_shared_bits::<SB>(bitpool, offsets);
+        }
+    }
+
+    /// Computes the bit need for one subband from its scale factor.
+    fn bit_need(&self, ch: usize, sb: usize, offsets: &[i8]) -> i32 {
+        match self.config.allocation {
+            AllocationMethod::Snr => self.scale_factor[ch][sb] as i32,
+            AllocationMethod::Loudness => {
+                let scale_factor = self.scale_factor[ch][sb] as i32;
+                if scale_factor == 0 {
+                    -5
+                } else {
+                    let loudness = scale_factor - offsets[sb] as i32;
+                    if loudness > 0 { loudness / 2 } else { loudness }
+                }
+            }
         }
     }
 
@@ -683,35 +708,14 @@ impl Encoder {
         &mut self,
         ch: usize,
         bitpool: i32,
-        frequency: usize,
+        offsets: &[i8],
     ) {
         let subbands = dim::<SB>(self.config.subbands.count());
         let mut bitneed = [0i32; 8];
         let mut max_bitneed = 0;
-        match self.config.allocation {
-            AllocationMethod::Snr => {
-                for sb in 0..subbands {
-                    bitneed[sb] = self.scale_factor[ch][sb] as i32;
-                    max_bitneed = max_bitneed.max(bitneed[sb]);
-                }
-            }
-            AllocationMethod::Loudness => {
-                for sb in 0..subbands {
-                    let scale_factor = self.scale_factor[ch][sb] as i32;
-                    let loudness = if scale_factor == 0 {
-                        -5
-                    } else {
-                        let offset = match self.config.subbands {
-                            Subbands::Four => OFFSET_4[frequency][sb] as i32,
-                            Subbands::Eight => OFFSET_8[frequency][sb] as i32,
-                        };
-                        let loudness = scale_factor - offset;
-                        if loudness > 0 { loudness / 2 } else { loudness }
-                    };
-                    bitneed[sb] = loudness;
-                    max_bitneed = max_bitneed.max(loudness);
-                }
-            }
+        for sb in 0..subbands {
+            bitneed[sb] = self.bit_need(ch, sb, offsets);
+            max_bitneed = max_bitneed.max(bitneed[sb]);
         }
 
         let mut bitcount = 0;
@@ -774,37 +778,14 @@ impl Encoder {
         }
     }
 
-    fn calculate_shared_bits<const SB: usize>(&mut self, bitpool: i32, frequency: usize) {
+    fn calculate_shared_bits<const SB: usize>(&mut self, bitpool: i32, offsets: &[i8]) {
         let subbands = dim::<SB>(self.config.subbands.count());
         let mut bitneed = [[0i32; 8]; 2];
         let mut max_bitneed = 0;
-        match self.config.allocation {
-            AllocationMethod::Snr => {
-                for ch in 0..2 {
-                    for sb in 0..subbands {
-                        bitneed[ch][sb] = self.scale_factor[ch][sb] as i32;
-                        max_bitneed = max_bitneed.max(bitneed[ch][sb]);
-                    }
-                }
-            }
-            AllocationMethod::Loudness => {
-                for ch in 0..2 {
-                    for sb in 0..subbands {
-                        let scale_factor = self.scale_factor[ch][sb] as i32;
-                        let loudness = if scale_factor == 0 {
-                            -5
-                        } else {
-                            let offset = match self.config.subbands {
-                                Subbands::Four => OFFSET_4[frequency][sb] as i32,
-                                Subbands::Eight => OFFSET_8[frequency][sb] as i32,
-                            };
-                            let loudness = scale_factor - offset;
-                            if loudness > 0 { loudness / 2 } else { loudness }
-                        };
-                        bitneed[ch][sb] = loudness;
-                        max_bitneed = max_bitneed.max(loudness);
-                    }
-                }
+        for ch in 0..2 {
+            for sb in 0..subbands {
+                bitneed[ch][sb] = self.bit_need(ch, sb, offsets);
+                max_bitneed = max_bitneed.max(bitneed[ch][sb]);
             }
         }
 

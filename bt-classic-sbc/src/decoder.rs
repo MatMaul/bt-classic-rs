@@ -222,6 +222,26 @@ impl Decoder {
 
         let bits = calculate_bits::<SB, CH>(config, &scale_factor);
 
+        // The dequantizer constants depend only on the subband's bit allocation
+        // and scale factor, so compute them once per subband instead of once per
+        // sample. This mirrors the encoder's per-subband quantizer setup.
+        let mut reciprocal = [[0u64; 8]; 2];
+        let mut shift_amount = [[0u32; 8]; 2];
+        let mut offset = [[0u64; 8]; 2];
+        for ch in 0..channels {
+            for sb in 0..subbands {
+                let coded_bits = bits[ch][sb];
+                if coded_bits == 0 {
+                    continue;
+                }
+                let shift = scale_factor[ch][sb] as u32 + 1 + DECODE_EXTRA_BITS;
+                let coded_bits = coded_bits as u32;
+                reciprocal[ch][sb] = LEVELS_RECIPROCAL[coded_bits as usize];
+                shift_amount[ch][sb] = 2 * coded_bits + RECIPROCAL_SHIFT_BASE - shift;
+                offset[ch][sb] = 1u64 << shift;
+            }
+        }
+
         let mut sample = [[[0i32; 8]; 2]; 16];
         for blk in 0..blocks {
             for ch in 0..channels {
@@ -232,12 +252,9 @@ impl Decoder {
                         continue;
                     }
                     let audio = reader.read(coded_bits as u8)?;
-                    let shift = scale_factor[ch][sb] as u32 + 1 + DECODE_EXTRA_BITS;
-                    let bits = coded_bits as u32;
                     let x = ((audio as u64) << 1) | 1;
-                    let quotient = (x * LEVELS_RECIPROCAL[bits as usize])
-                        >> (2 * bits + RECIPROCAL_SHIFT_BASE - shift);
-                    let value = quotient.wrapping_sub(1u64 << shift);
+                    let quotient = (x * reciprocal[ch][sb]) >> shift_amount[ch][sb];
+                    let value = quotient.wrapping_sub(offset[ch][sb]);
                     sample[blk][ch][sb] = value as i32;
                 }
             }
