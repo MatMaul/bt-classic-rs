@@ -6,7 +6,7 @@
 
 mod support;
 
-use bt_classic_core::{Event, Instant, PendingActions, PsmPolicy, Role, ServiceRecord};
+use bt_classic_core::{Event, Instant, PendingActions, Profile, Role, ServiceRecord};
 use bt_classic_hfp::{
     AudioGatewayEvent, AudioProfile, DefaultAudioGateway, HfpConfig, HfpEvent, HfpFacade,
     HfpHandsFree, HspConfig, HspEvent, HspFacade, HspHeadset,
@@ -18,7 +18,6 @@ use bt_classic_tests::support::{
 };
 use support::stack::{PEER_A, PEER_B, Pair};
 
-const RFCOMM_PSM: u16 = 0x0003;
 const HFP_CHANNEL: u8 = 3;
 const HSP_CHANNEL: u8 = 4;
 /// The peers' own server channels, used when the Audio Gateway initiates.
@@ -116,6 +115,16 @@ impl Peer {
         }
     }
 
+    fn register_psms(
+        &self,
+        stack: &mut impl bt_classic_core::StackOps,
+    ) -> Result<(), bt_classic_core::Error> {
+        match self {
+            Self::Hfp(peer) => peer.register_psms(stack),
+            Self::Hsp(peer) => peer.register_psms(stack),
+        }
+    }
+
     fn service_level_connection(&mut self) -> bool {
         match self {
             Self::Hfp(peer) => {
@@ -165,12 +174,6 @@ impl Harness {
             b_config.sdp.server = Some(peer_database(profile));
         }
         let mut pair = Pair::with_configs(1024, a_config, b_config);
-        pair.a
-            .register_psm(RFCOMM_PSM, PsmPolicy::manual(672))
-            .unwrap();
-        pair.b
-            .register_psm(RFCOMM_PSM, PsmPolicy::manual(672))
-            .unwrap();
 
         let now = pair.now;
         let handle = pair.handle;
@@ -182,6 +185,8 @@ impl Harness {
         )
         .unwrap();
         let mut peer = Peer::new(profile);
+        gateway.register_psms(&mut pair.a).unwrap();
+        peer.register_psms(&mut pair.b).unwrap();
 
         gateway
             .handle_core_event(
@@ -244,12 +249,7 @@ impl Harness {
                 .retry(&mut self.pair.b, self.now)
                 .expect("retry peer actions");
 
-            while let Some(action) = self.gateway.poll_action(AudioProfile::Hfp) {
-                action
-                    .apply(&mut self.pair.a, self.now, &mut self.pending_gateway)
-                    .unwrap();
-            }
-            while let Some(action) = self.gateway.poll_action(AudioProfile::Hsp) {
+            while let Some(action) = self.gateway.poll_action() {
                 action
                     .apply(&mut self.pair.a, self.now, &mut self.pending_gateway)
                     .unwrap();
@@ -305,6 +305,7 @@ impl Harness {
 #[test]
 fn hands_free_reaches_the_hfp_engine() {
     let mut harness = Harness::new(AudioProfile::Hfp);
+    assert!(Profile::is_listening(&harness.gateway));
     assert_eq!(harness.gateway.active_profile(), Some(AudioProfile::Hfp));
     assert!(harness.gateway.is_connected(AudioProfile::Hfp));
     assert!(!harness.gateway.is_connected(AudioProfile::Hsp));

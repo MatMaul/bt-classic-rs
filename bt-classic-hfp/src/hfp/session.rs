@@ -51,6 +51,18 @@ enum ControlAction {
     },
 }
 
+/// The source that [`Engine::poll_action`] would take next.
+///
+/// `poll_action` and `has_action` share this classification, so the probe can
+/// never disagree with the action `poll_action` will consume.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ActionKind {
+    Control,
+    Discovery,
+    Audio,
+    Rfcomm,
+}
+
 #[derive(Clone, Copy, Debug)]
 enum RfcommStep {
     None,
@@ -232,6 +244,10 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
 
     pub(crate) const fn is_connected(&self) -> bool {
         self.slc_established
+    }
+
+    pub(crate) const fn is_listening(&self) -> bool {
+        self.listening
     }
 
     pub(crate) const fn is_audio_active(&self) -> bool {
@@ -619,43 +635,73 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
     // ---- Polling -------------------------------------------------------
 
     pub(crate) fn poll_action<'b>(&'b mut self, rfcomm: &'b mut Rfcomm) -> Option<HfpAction<'b>> {
+        match self.next_action_kind(rfcomm)? {
+            ActionKind::Control => {
+                let action = self.control.pop_front()?;
+                Some(match action {
+                    ControlAction::Setup { handle, params } => HfpAction::SetupSco { handle, params },
+                    ControlAction::Accept { handle, params } => {
+                        HfpAction::AcceptSco { handle, params }
+                    }
+                    ControlAction::Reject { handle, reason } => {
+                        HfpAction::RejectSco { handle, reason }
+                    }
+                    ControlAction::Disconnect { handle } => HfpAction::DisconnectSco { handle },
+                })
+            }
+            ActionKind::Discovery => {
+                let action = self.discovery.pop_action()?;
+                Some(HfpAction::L2cap(match action {
+                    SdpAction::Connect(handle) => L2capAction::SdpConnect { handle },
+                    SdpAction::Search(handle) => L2capAction::SdpSearch {
+                        handle,
+                        pattern: self.discovery.pattern(),
+                        attributes: self.discovery.attributes(),
+                        max_bytes: self.config.sdp_max_bytes,
+                    },
+                    SdpAction::Continue(handle) => L2capAction::SdpContinue { handle },
+                    SdpAction::Disconnect(handle) => L2capAction::SdpDisconnect { handle },
+                }))
+            }
+            ActionKind::Audio => self.take_audio(),
+            ActionKind::Rfcomm => rfcomm.poll_action().map(HfpAction::L2cap),
+        }
+    }
+
+    /// Returns whether [`Self::poll_action`] would produce an action.
+    ///
+    /// Like `poll_action`, this flushes queued AT output and reports a pending
+    /// audio underrun. It exists so a caller multiplexing two engines over one
+    /// shared session can pick the engine to poll without borrowing the
+    /// session twice.
+    pub(crate) fn has_action(&mut self, rfcomm: &mut Rfcomm) -> bool {
+        self.next_action_kind(rfcomm).is_some()
+    }
+
+    /// Classifies the next action without consuming it.
+    ///
+    /// This is the single source of truth shared by [`Self::poll_action`] and
+    /// [`Self::has_action`], including the pacing underrun side effect.
+    fn next_action_kind(&mut self, rfcomm: &mut Rfcomm) -> Option<ActionKind> {
         self.flush_at(rfcomm);
 
-        if let Some(action) = self.control.pop_front() {
-            return Some(match action {
-                ControlAction::Setup { handle, params } => HfpAction::SetupSco { handle, params },
-                ControlAction::Accept { handle, params } => HfpAction::AcceptSco { handle, params },
-                ControlAction::Reject { handle, reason } => HfpAction::RejectSco { handle, reason },
-                ControlAction::Disconnect { handle } => HfpAction::DisconnectSco { handle },
-            });
+        if !self.control.is_empty() {
+            return Some(ActionKind::Control);
         }
-
-        if let Some(action) = self.discovery.pop_action() {
-            return Some(HfpAction::L2cap(match action {
-                SdpAction::Connect(handle) => L2capAction::SdpConnect { handle },
-                SdpAction::Search(handle) => L2capAction::SdpSearch {
-                    handle,
-                    pattern: self.discovery.pattern(),
-                    attributes: self.discovery.attributes(),
-                    max_bytes: self.config.sdp_max_bytes,
-                },
-                SdpAction::Continue(handle) => L2capAction::SdpContinue { handle },
-                SdpAction::Disconnect(handle) => L2capAction::SdpDisconnect { handle },
-            }));
-        }
-
-        if self.audio_due() && !self.tx_pcm.is_empty() {
-            return self.take_audio();
+        if self.discovery.has_action() {
+            return Some(ActionKind::Discovery);
         }
         if self.audio_due() {
+            if !self.tx_pcm.is_empty() {
+                return Some(ActionKind::Audio);
+            }
             self.note_audio_underrun();
         }
-
-        if let Some(action) = rfcomm.poll_action() {
-            return Some(HfpAction::L2cap(action));
+        if rfcomm.has_action() {
+            Some(ActionKind::Rfcomm)
+        } else {
+            None
         }
-
-        None
     }
 
     pub(crate) fn poll_event(&mut self) -> Option<HfpEvent> {

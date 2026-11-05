@@ -415,6 +415,8 @@ impl<
     const MAX_EVENTS: usize,
 > bt_classic_core::ActionSource for RfcommSession<MAX_DLCS, TX_CAPACITY, RX_BACKLOG, MAX_EVENTS>
 {
+    type Action<'a> = L2capAction<'a> where Self: 'a;
+
     fn poll_action(&mut self) -> Option<L2capAction<'_>> {
         RfcommSession::poll_action(self)
     }
@@ -462,6 +464,18 @@ impl<
     /// Returns the configuration.
     pub const fn config(&self) -> RfcommConfig {
         self.config
+    }
+
+    /// Registers the RFCOMM PSM with the session's policy.
+    ///
+    /// The session decides whether an inbound L2CAP channel is wanted, so the
+    /// policy leaves acceptance to the session. The local receive MTU comes
+    /// from [`RfcommConfig::l2cap_mtu`].
+    pub fn register_psms(
+        &self,
+        stack: &mut impl bt_classic_core::StackOps,
+    ) -> Result<(), bt_classic_core::Error> {
+        stack.register_psm(frame::PSM, PsmPolicy::manual(self.config.l2cap_mtu))
     }
 
     /// Returns the bound ACL connection handle.
@@ -937,6 +951,11 @@ impl<
             },
             ActionMeta::Disconnect { cid } => L2capAction::Disconnect { cid },
         })
+    }
+
+    /// Returns whether an action is queued.
+    pub fn has_action(&self) -> bool {
+        !self.actions.is_empty()
     }
 
     /// Returns the next application event.

@@ -81,8 +81,8 @@ use bt_classic_a2dp::{A2dpEvent, A2dpSource, SourceConfig, SourceState};
 use bt_classic_avrcp::{AvrcpConfig, AvrcpEvent, AvrcpTarget};
 use bt_classic_core::{
     AUTH_REQUIREMENT_BONDING, BdAddr, ClassOfDevice, ConnHandle, DefaultStack, Duration, Error,
-    Event, InquiryParams, Instant, IoCapabilities, LinkKey, PendingActions, PsmPolicy, Role,
-    ScanEnable, SdpConfig, SecurityManager, ServiceRecord, Status, pcm::PcmRing, sdp_records,
+    Event, InquiryParams, Instant, IoCapabilities, LinkKey, PendingActions, Role, ScanEnable,
+    SdpConfig, SecurityManager, ServiceRecord, Status, pcm::PcmRing, sdp_records,
 };
 use bt_classic_embassy::{Application, Runner};
 use bt_classic_hfp::{
@@ -92,9 +92,6 @@ use bt_classic_hfp::{
 use static_cell::StaticCell;
 
 use crate::common::{earlier_deadline, print_security_notice, security_manager};
-
-/// The RFCOMM PSM shared by HFP and HSP.
-const RFCOMM_PSM: u16 = 0x0003;
 
 /// The HFP Audio Gateway's RFCOMM server channel.
 const HFP_CHANNEL: u8 = 3;
@@ -833,12 +830,10 @@ impl AudioSourceApp {
     }
 
     fn apply_gateway_actions(&mut self, now: Instant, stack: &mut DefaultStack) {
-        for profile in [AudioProfile::Hfp, AudioProfile::Hsp] {
-            while let Some(action) = self.gateway.poll_action(profile) {
-                action
-                    .apply(stack, now, &mut self.pending)
-                    .unwrap_or_else(|error| println!("audio gateway action failed: {error:?}"));
-            }
+        while let Some(action) = self.gateway.poll_action() {
+            action
+                .apply(stack, now, &mut self.pending)
+                .unwrap_or_else(|error| println!("audio gateway action failed: {error:?}"));
         }
     }
 
@@ -1265,7 +1260,7 @@ impl Application for AudioSourceApp {
                 println!("AVRCP PSM registration failed: {error:?}");
             }
             if self.selection.hfp() || self.selection.hsp() {
-                if let Err(error) = stack.register_psm(RFCOMM_PSM, PsmPolicy::manual(672)) {
+                if let Err(error) = self.gateway.register_psms(stack) {
                     println!("RFCOMM PSM registration failed: {error:?}");
                 }
             }

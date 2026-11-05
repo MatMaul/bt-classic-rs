@@ -440,6 +440,8 @@ fn encode_attributes(attributes: &[u32], out: &mut [u8]) -> Result<usize, Error>
 pub type DefaultAvrcpController = AvrcpController;
 
 impl bt_classic_core::ActionSource for AvrcpController {
+    type Action<'a> = L2capAction<'a> where Self: 'a;
+
     fn poll_action(&mut self) -> Option<L2capAction<'_>> {
         AvrcpController::poll_action(self)
     }

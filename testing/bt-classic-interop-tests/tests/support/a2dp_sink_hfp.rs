@@ -18,12 +18,10 @@ use std::time::{Duration as StdDuration, Instant as StdInstant};
 
 use bt_classic_a2dp::{A2dpEvent, A2dpSink, SinkConfig, SinkState};
 use bt_classic_core::{
-    DefaultStack, Event as CoreEvent, Instant, PsmPolicy, SdpConfig, ServiceRecord, StackConfig,
-    sdp_records,
+    DefaultStack, Event as CoreEvent, Instant, SdpConfig, ServiceRecord, StackConfig, sdp_records,
 };
 use bt_classic_hfp::CallState;
 use bt_classic_hfp::hfp::{DefaultHfpHandsFree, HfpConfig, HfpEvent, HfpFacade};
-use bt_classic_rfcomm::PSM as RFCOMM_PSM;
 use bt_classic_tests::support::{
     a2dp as shared_a2dp, hfp as shared_hfp, pcm as shared_pcm, pending::PendingSco,
     record::CoreRecord,
@@ -139,9 +137,6 @@ impl A2dpSinkHfpHarness {
         link.stack.init(clock.now());
         // `wait_initialized` registers the AVDTP PSM for our listening sink.
         wait_initialized(&mut link, &clock, StdDuration::from_secs(10))?;
-        link.stack
-            .register_psm(RFCOMM_PSM, PsmPolicy::manual(672))
-            .map_err(|error| format!("register the RFCOMM PSM: {error:?}"))?;
 
         let mut sink = A2dpSink::new(
             sink_config,
@@ -157,6 +152,8 @@ impl A2dpSinkHfpHarness {
         .with_wideband(wideband);
         let hfp = DefaultHfpHandsFree::new(config, shared_pcm::pcm_i16())
             .map_err(|error| format!("create the HFP Hands-Free unit: {error:?}"))?;
+        hfp.register_psms(&mut link.stack)
+            .map_err(|error| format!("register the RFCOMM PSM: {error:?}"))?;
 
         if secure {
             // The peer source requires an encrypted link before it opens A2DP.

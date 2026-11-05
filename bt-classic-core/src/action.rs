@@ -126,22 +126,64 @@ impl L2capAction<'_> {
     }
 }
 
-/// A profile facade that queues [`L2capAction`] values for the caller.
+/// A profile action that can be applied to any [`StackOps`] stack.
+///
+/// [`L2capAction`] implements it, and so do the profile-specific action enums
+/// that wrap it (such as the HFP and HSP actions with their SCO operations).
+/// Implementing it lets a facade queue its own action type and still be driven
+/// by the generic [`drive`] loop.
+pub trait ProfileAction {
+    /// Applies this action to `stack`.
+    ///
+    /// Operations that return [`Error::WouldBlock`] are queued in `pending` and
+    /// retried with [`PendingActions::retry`] on a later service pass. An
+    /// operation whose target has already gone away (`NotFound`) may be treated
+    /// as done by the implementation. Any other error is returned to the caller;
+    /// [`drive`] stops at that action and leaves the rest of the queue for the
+    /// next call.
+    fn apply<S: StackOps>(
+        self,
+        stack: &mut S,
+        now: Instant,
+        pending: &mut PendingActions,
+    ) -> Result<(), Error>;
+}
+
+impl ProfileAction for L2capAction<'_> {
+    fn apply<S: StackOps>(
+        self,
+        stack: &mut S,
+        now: Instant,
+        pending: &mut PendingActions,
+    ) -> Result<(), Error> {
+        L2capAction::apply(self, stack, now, pending)
+    }
+}
+
+/// A profile facade that queues actions for the caller.
 ///
 /// Profiles emit one action at a time through an inherent `poll_action` method
 /// with the same signature. Implementing this trait lets a facade be driven by
-/// [`drive`], which applies the queue and retries deferred operations.
+/// [`drive`], which applies the queue and retries deferred operations. The
+/// action type is a GAT so a facade can yield its own enum (for example, one
+/// that carries SCO control) as well as [`L2capAction`].
 pub trait ActionSource {
+    /// The action yielded by this facade.
+    type Action<'a>: ProfileAction
+    where
+        Self: 'a;
+
     /// Returns the next queued action.
-    fn poll_action(&mut self) -> Option<L2capAction<'_>>;
+    fn poll_action(&mut self) -> Option<Self::Action<'_>>;
 }
 
 /// Applies every action `facade` queued, then retries deferred operations.
 ///
 /// This is the apply loop every profile wrapper otherwise writes by hand. An
 /// [`Error::WouldBlock`] action is stored in `pending` and retried on the next
-/// call.
-pub fn drive<F: ActionSource + ?Sized, S: StackOps>(
+/// call. Any other error stops the loop immediately, so the remaining actions
+/// stay queued for the caller's next service pass.
+pub fn drive<F: ActionSource, S: StackOps>(
     facade: &mut F,
     stack: &mut S,
     now: Instant,

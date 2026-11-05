@@ -219,6 +219,11 @@ impl<T: Copy> Discovery<T> {
         self.pending.pop_front()
     }
 
+    /// Returns whether an action is queued.
+    pub fn has_action(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
     /// Returns the current service search pattern.
     pub fn pattern(&self) -> &[Uuid] {
         &self.pattern

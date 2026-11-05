@@ -1,9 +1,9 @@
 //! The HSP Audio Gateway facade.
 
-use bt_classic_core::{BdAddr, Instant};
+use bt_classic_core::{BdAddr, Error as CoreError, Instant, Profile, StackOps};
 
 use super::session::{Engine, Rfcomm};
-use super::{DEFAULT_MAX_EVENTS, DEFAULT_SCO_PACKET, HspConfig, HspRole};
+use super::{DEFAULT_MAX_EVENTS, DEFAULT_SCO_PACKET, HspConfig, HspFacade, HspRole};
 use crate::error::Error;
 use bt_classic_core::pcm::PcmBuffers;
 
@@ -32,6 +32,11 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> HspAudioGateway<'a, SCO_P
             engine: Engine::new(HspRole::AudioGateway, config, pcm)?,
             rfcomm,
         })
+    }
+
+    /// Registers the RFCOMM PSM with the session's policy.
+    pub fn register_psms(&self, stack: &mut impl StackOps) -> Result<(), CoreError> {
+        self.rfcomm.register_psms(stack)
     }
 
     /// Starts listening on the configured RFCOMM server channel.
@@ -74,5 +79,27 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> HspAudioGateway<'a, SCO_P
     /// Sends `+VGM=<gain>`.
     pub fn set_microphone_gain(&mut self, now: Instant, gain: u8) -> Result<(), Error> {
         self.engine.set_microphone_gain(now, gain)
+    }
+}
+
+impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Profile
+    for HspAudioGateway<'a, SCO_PACKET, EVENTS>
+{
+    type Error = Error;
+
+    fn register(&self, stack: &mut impl StackOps) -> Result<(), CoreError> {
+        self.register_psms(stack)
+    }
+
+    fn listen(&mut self, now: Instant) -> Result<(), Error> {
+        HspAudioGateway::listen(self, now)
+    }
+
+    fn is_listening(&self) -> bool {
+        self.engine.is_listening()
+    }
+
+    fn next_deadline(&self) -> Option<Instant> {
+        <Self as HspFacade>::next_deadline(self)
     }
 }

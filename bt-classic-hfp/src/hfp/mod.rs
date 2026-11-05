@@ -36,8 +36,8 @@
 //! no clock and performs no I/O.
 
 use bt_classic_core::{
-    ConnHandle, DefaultStack, Error as CoreError, Event, Instant, L2capAction, PendingActions,
-    ScoParams, SecurityRequirements, Status,
+    ConnHandle, Error as CoreError, Event, Instant, L2capAction, PendingActions, ProfileAction,
+    ScoParams, SecurityRequirements, StackOps, Status,
 };
 use bt_classic_rfcomm::RfcommConfig;
 
@@ -611,22 +611,37 @@ pub enum HfpAction<'a> {
 impl<'a> HfpAction<'a> {
     /// Applies this action to the core stack.
     ///
-    /// Operations that return `WouldBlock` are queued in `pending` and must be
-    /// retried with [`PendingActions::retry`] on a later service pass.
-    pub fn apply(
+    /// Operations that return `WouldBlock` are queued in `pending` and retried
+    /// with [`PendingActions::retry`] on a later service pass. This covers SCO
+    /// control (setup, accept, reject, disconnect) as well as L2CAP/SDP work and
+    /// SCO sends. A `NotFound` from an SCO control operation means the peer's
+    /// link is already gone and is treated as done; every other error is
+    /// returned to the caller.
+    pub fn apply<S: StackOps>(
         self,
-        stack: &mut DefaultStack,
+        stack: &mut S,
         now: Instant,
         pending: &mut PendingActions,
     ) -> Result<(), CoreError> {
         match self {
             Self::L2cap(action) => action.apply(stack, now, pending),
-            Self::SetupSco { handle, params } => stack.setup_sco(now, handle, params),
-            Self::AcceptSco { handle, params } => stack.accept_sco(now, handle, params),
-            Self::RejectSco { handle, reason } => stack.reject_sco(handle, reason),
+            Self::SetupSco { handle, params } => pending.sco.setup(stack, now, handle, params),
+            Self::AcceptSco { handle, params } => pending.sco.accept(stack, now, handle, params),
+            Self::RejectSco { handle, reason } => pending.sco.reject(stack, handle, reason),
             Self::SendSco { handle, data } => pending.sco.send(stack, handle, data),
-            Self::DisconnectSco { handle } => stack.disconnect_sco(handle),
+            Self::DisconnectSco { handle } => pending.sco.disconnect(stack, handle),
         }
+    }
+}
+
+impl ProfileAction for HfpAction<'_> {
+    fn apply<S: StackOps>(
+        self,
+        stack: &mut S,
+        now: Instant,
+        pending: &mut PendingActions,
+    ) -> Result<(), CoreError> {
+        HfpAction::apply(self, stack, now, pending)
     }
 }
 
@@ -817,6 +832,14 @@ pub trait HfpFacade {
 
     /// Tears down the profile session.
     fn disconnect(&mut self, now: Instant) -> Result<(), Error>;
+
+    /// Registers the RFCOMM PSM with the session's policy.
+    ///
+    /// This is not part of the object-safe surface: call it on the concrete
+    /// facade before erasing it behind `dyn HfpFacade`.
+    fn register_psms(&self, stack: &mut impl StackOps) -> Result<(), CoreError>
+    where
+        Self: Sized;
 }
 
 macro_rules! impl_hfp_facade {
@@ -951,6 +974,20 @@ macro_rules! impl_hfp_facade {
 
             fn disconnect(&mut self, now: Instant) -> Result<(), Error> {
                 self.engine.disconnect(now, &mut self.rfcomm)
+            }
+
+            fn register_psms(&self, stack: &mut impl StackOps) -> Result<(), CoreError> {
+                self.rfcomm.register_psms(stack)
+            }
+        }
+
+        impl<'a, const SCO_PACKET: usize, const EVENTS: usize> bt_classic_core::ActionSource
+            for $type<'a, SCO_PACKET, EVENTS>
+        {
+            type Action<'b> = HfpAction<'b> where Self: 'b;
+
+            fn poll_action(&mut self) -> Option<HfpAction<'_>> {
+                <Self as HfpFacade>::poll_action(self)
             }
         }
     };

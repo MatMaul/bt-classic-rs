@@ -155,13 +155,18 @@ Records are built with `hfp_hands_free_record!`, `hfp_audio_gateway_record!`, or
 - **HSP SDP records:** the record macros always include
   `RemoteAudioVolumeControl`. Attribute IDs must stay strictly ascending inside
   the record; `ServiceName` (`0x0100`) precedes the volume attribute (`0x0302`).
-- **HSP Audio Gateway:** register RFCOMM PSM `0x0003` with a manual policy and
-  call `listen` before the ACL link arrives (or immediately after
+- **HSP Audio Gateway:** call `register_psms(stack)` to install the RFCOMM PSM
+  policy, then call `listen` before the ACL link arrives (or immediately after
   `Connected`). The facade auto-accepts inbound DLCs on the configured server
   channel.
 - **HSP SCO handles:** `SetupSco`, `AcceptSco`, and `RejectSco` carry the ACL
   handle; `SendSco` and `DisconnectSco` carry the SCO handle from
   `ScoConnected`. Do not mix them up.
+- **SCO action deferral:** every SCO action goes through `PendingActions::sco`.
+  A transient `WouldBlock` from setup, accept, reject, disconnect, or send is
+  queued in submission order and retried on the next service pass; `NotFound`
+  from the control operations is treated as already done. A generic `drive`
+  therefore only stops on real errors.
 - **HSP peer AT framing:** BTstack's HSP parsers accept one AT line per RFCOMM
   packet. The HSP engine therefore waits for the DLC transmit queue to drain and
   emits one complete line per frame; do not coalesce queued responses.

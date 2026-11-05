@@ -7,18 +7,22 @@
 //! fixed capacity; a full queue reports [`Error::NoResources`].
 //!
 //! [`PendingActions`] bundles the three queues that profile actions use.
-//! The queues are convenience wrappers for [`crate::DefaultStack`] and the reachable
-//! profile action payload sizes. Applications with a custom stack
-//! configuration can apply the same retry policy directly.
+//! The SCO queue holds both control operations (setup, accept, reject,
+//! disconnect) and audio packets, so a transient `WouldBlock` never aborts the
+//! generic action loop. The queues are convenience wrappers for
+//! [`crate::DefaultStack`] and the reachable profile action payload sizes.
+//! Applications with a custom stack configuration can apply the same retry
+//! policy directly.
 
 use crate::collections::Deque;
 
-use crate::{ChannelId, ConnHandle, Error, Instant, L2capChannelParams, StackOps};
+use crate::{ChannelId, ConnHandle, Error, Instant, L2capChannelParams, ScoParams, StackOps, Status};
 
 const MAX_PENDING_CONNECTS: usize = 4;
 const MAX_PENDING_DISCONNECTS: usize = 4;
 const MAX_PENDING_SENDS: usize = 4;
 const MAX_PENDING_SDU: usize = 672;
+const MAX_PENDING_SCO_CONTROL: usize = 4;
 const MAX_PENDING_SCO_SENDS: usize = 8;
 const MAX_PENDING_SCO_PACKET: usize = 64;
 const MAX_PENDING_SDP: usize = 8;
@@ -159,12 +163,15 @@ impl PendingL2cap {
     }
 }
 
-/// Deferred SCO sends.
+/// Deferred SCO control operations and sends.
 ///
-/// The packet capacity is the largest HCI SCO payload accepted by
-/// [`crate::DefaultStack`].
+/// Control operations keep their submission order. A transient `WouldBlock`
+/// (for example, a setup that races an existing link) is retried on the next
+/// service pass instead of aborting the caller's action loop. The packet
+/// capacity is the largest HCI SCO payload accepted by [`crate::DefaultStack`].
 #[derive(Debug, Default)]
 pub struct PendingSco {
+    control: Deque<PendingScoControl, MAX_PENDING_SCO_CONTROL>,
     sends: Deque<
         (
             ConnHandle,
@@ -174,17 +181,112 @@ pub struct PendingSco {
     >,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PendingScoControl {
+    Setup {
+        handle: ConnHandle,
+        params: ScoParams,
+    },
+    Accept {
+        handle: ConnHandle,
+        params: ScoParams,
+    },
+    Reject {
+        handle: ConnHandle,
+        reason: Status,
+    },
+    Disconnect {
+        handle: ConnHandle,
+    },
+}
+
 impl PendingSco {
     /// Creates an empty queue.
     pub const fn new() -> Self {
         Self {
+            control: Deque::new(),
             sends: Deque::new(),
         }
     }
 
-    /// Returns whether any packet is deferred.
+    /// Returns whether any operation is deferred.
     pub fn is_empty(&self) -> bool {
-        self.sends.is_empty()
+        self.control.is_empty() && self.sends.is_empty()
+    }
+
+    /// Sets up a synchronous link or queues the request for a later retry.
+    pub fn setup(
+        &mut self,
+        stack: &mut impl StackOps,
+        now: Instant,
+        handle: ConnHandle,
+        params: ScoParams,
+    ) -> Result<(), Error> {
+        // Once one control operation is deferred, queue every later one so the
+        // submission order is preserved.
+        if !self.control.is_empty() {
+            return self.push_control(PendingScoControl::Setup { handle, params });
+        }
+        match stack.setup_sco(now, handle, params) {
+            Ok(()) | Err(Error::NotFound) => Ok(()),
+            Err(Error::WouldBlock) => self.push_control(PendingScoControl::Setup { handle, params }),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Accepts an inbound synchronous request or queues it for a later retry.
+    pub fn accept(
+        &mut self,
+        stack: &mut impl StackOps,
+        now: Instant,
+        handle: ConnHandle,
+        params: ScoParams,
+    ) -> Result<(), Error> {
+        if !self.control.is_empty() {
+            return self.push_control(PendingScoControl::Accept { handle, params });
+        }
+        match stack.accept_sco(now, handle, params) {
+            Ok(()) | Err(Error::NotFound) => Ok(()),
+            Err(Error::WouldBlock) => self.push_control(PendingScoControl::Accept { handle, params }),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Rejects an inbound synchronous request or queues the rejection.
+    pub fn reject(
+        &mut self,
+        stack: &mut impl StackOps,
+        handle: ConnHandle,
+        reason: Status,
+    ) -> Result<(), Error> {
+        if !self.control.is_empty() {
+            return self.push_control(PendingScoControl::Reject { handle, reason });
+        }
+        match stack.reject_sco(handle, reason) {
+            Ok(()) | Err(Error::NotFound) => Ok(()),
+            Err(Error::WouldBlock) => self.push_control(PendingScoControl::Reject { handle, reason }),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Disconnects the synchronous link or queues the request for a later retry.
+    pub fn disconnect(
+        &mut self,
+        stack: &mut impl StackOps,
+        handle: ConnHandle,
+    ) -> Result<(), Error> {
+        if !self.control.is_empty() {
+            return self.push_control(PendingScoControl::Disconnect { handle });
+        }
+        match stack.disconnect_sco(handle) {
+            Ok(()) | Err(Error::NotFound) => Ok(()),
+            Err(Error::WouldBlock) => self.push_control(PendingScoControl::Disconnect { handle }),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn push_control(&mut self, action: PendingScoControl) -> Result<(), Error> {
+        self.control.push_back(action).map_err(|_| Error::NoResources)
     }
 
     /// Sends one SCO packet or queues it for a later retry.
@@ -208,8 +310,39 @@ impl PendingSco {
         }
     }
 
-    /// Retries deferred SCO packets.
-    pub fn retry(&mut self, stack: &mut impl StackOps) -> Result<(), Error> {
+    /// Retries deferred SCO control operations and packets.
+    pub fn retry(&mut self, stack: &mut impl StackOps, now: Instant) -> Result<(), Error> {
+        let mut control = core::mem::take(&mut self.control);
+        let mut blocked = false;
+        while let Some(action) = control.pop_front() {
+            let result = match action {
+                PendingScoControl::Setup { handle, params } => {
+                    stack.setup_sco(now, handle, params)
+                }
+                PendingScoControl::Accept { handle, params } => {
+                    stack.accept_sco(now, handle, params)
+                }
+                PendingScoControl::Reject { handle, reason } => stack.reject_sco(handle, reason),
+                PendingScoControl::Disconnect { handle } => stack.disconnect_sco(handle),
+            };
+            match result {
+                Ok(()) | Err(Error::NotFound) => {}
+                Err(Error::WouldBlock) => {
+                    self.control
+                        .push_back(action)
+                        .map_err(|_| Error::NoResources)?;
+                    blocked = true;
+                    break;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        if blocked {
+            while let Some(item) = control.pop_front() {
+                self.control.push_back(item).map_err(|_| Error::NoResources)?;
+            }
+        }
+
         let mut sends = core::mem::take(&mut self.sends);
         let mut blocked = false;
         while let Some((handle, data)) = sends.pop_front() {
@@ -337,7 +470,7 @@ impl PendingSdp {
 pub struct PendingActions {
     /// Deferred L2CAP operations.
     pub l2cap: PendingL2cap,
-    /// Deferred SCO sends.
+    /// Deferred SCO control operations and sends.
     pub sco: PendingSco,
     /// Deferred SDP operations.
     pub sdp: PendingSdp,
@@ -362,6 +495,183 @@ impl PendingActions {
     pub fn retry(&mut self, stack: &mut impl StackOps, now: Instant) -> Result<(), Error> {
         self.sdp.retry(stack, now)?;
         self.l2cap.retry(stack, now)?;
-        self.sco.retry(stack)
+        self.sco.retry(stack, now)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PendingSco;
+    use crate::{
+        AttributeRange, ChannelId, ConnHandle, ConnectionResult, Error, Instant, L2capChannelParams,
+        PsmPolicy, ScoParams, StackOps, Status, Uuid,
+    };
+    use std::cell::{Cell, RefCell};
+
+    #[derive(Default)]
+    struct Fake {
+        calls: RefCell<std::vec::Vec<&'static str>>,
+        busy_setup: Cell<bool>,
+        missing: Cell<bool>,
+    }
+
+    impl Fake {
+        fn record(&self, call: &'static str) {
+            self.calls.borrow_mut().push(call);
+        }
+    }
+
+    impl StackOps for Fake {
+        fn register_psm(&mut self, _psm: u16, _policy: PsmPolicy) -> Result<(), Error> {
+            unreachable!()
+        }
+
+        fn sdp_connect(&mut self, _now: Instant, _handle: ConnHandle) -> Result<(), Error> {
+            unreachable!()
+        }
+
+        fn sdp_disconnect(&mut self, _handle: ConnHandle) -> Result<(), Error> {
+            unreachable!()
+        }
+
+        fn sdp_search_attributes(
+            &mut self,
+            _handle: ConnHandle,
+            _pattern: &[Uuid],
+            _attributes: &[AttributeRange],
+            _max_bytes: u16,
+        ) -> Result<(), Error> {
+            unreachable!()
+        }
+
+        fn sdp_continue(&mut self, _handle: ConnHandle) -> Result<(), Error> {
+            unreachable!()
+        }
+
+        fn l2cap_connect_with_params(
+            &mut self,
+            _now: Instant,
+            _handle: ConnHandle,
+            _psm: u16,
+            _params: L2capChannelParams,
+        ) -> Result<ChannelId, Error> {
+            unreachable!()
+        }
+
+        fn l2cap_accept_with_params(
+            &mut self,
+            _cid: ChannelId,
+            _params: L2capChannelParams,
+        ) -> Result<(), Error> {
+            unreachable!()
+        }
+
+        fn l2cap_reject(
+            &mut self,
+            _cid: ChannelId,
+            _result: ConnectionResult,
+        ) -> Result<(), Error> {
+            unreachable!()
+        }
+
+        fn l2cap_send(&mut self, _cid: ChannelId, _data: &[u8]) -> Result<(), Error> {
+            unreachable!()
+        }
+
+        fn l2cap_disconnect(&mut self, _cid: ChannelId) -> Result<(), Error> {
+            unreachable!()
+        }
+
+        fn sco_send(&mut self, _handle: ConnHandle, _data: &[u8]) -> Result<(), Error> {
+            unreachable!()
+        }
+
+        fn setup_sco(
+            &mut self,
+            _now: Instant,
+            _handle: ConnHandle,
+            _params: ScoParams,
+        ) -> Result<(), Error> {
+            self.record("setup");
+            if self.missing.get() {
+                return Err(Error::NotFound);
+            }
+            if self.busy_setup.replace(false) {
+                Err(Error::WouldBlock)
+            } else {
+                Ok(())
+            }
+        }
+
+        fn accept_sco(
+            &mut self,
+            _now: Instant,
+            _handle: ConnHandle,
+            _params: ScoParams,
+        ) -> Result<(), Error> {
+            self.record("accept");
+            if self.missing.get() {
+                Err(Error::NotFound)
+            } else {
+                Ok(())
+            }
+        }
+
+        fn reject_sco(&mut self, _handle: ConnHandle, _reason: Status) -> Result<(), Error> {
+            self.record("reject");
+            if self.missing.get() {
+                Err(Error::NotFound)
+            } else {
+                Ok(())
+            }
+        }
+
+        fn disconnect_sco(&mut self, _handle: ConnHandle) -> Result<(), Error> {
+            self.record("disconnect");
+            if self.missing.get() {
+                Err(Error::NotFound)
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    #[test]
+    fn a_busy_sco_setup_is_retried_in_submission_order() {
+        let now = Instant::from_micros(0);
+        let handle = ConnHandle::new(1).unwrap();
+        let params = ScoParams::default();
+        let mut fake = Fake::default();
+        fake.busy_setup.set(true);
+        let mut pending = PendingSco::new();
+
+        pending.setup(&mut fake, now, handle, params).unwrap();
+        pending.disconnect(&mut fake, handle).unwrap();
+
+        assert_eq!(&*fake.calls.borrow(), &["setup"]);
+        assert!(!pending.is_empty());
+
+        // The retry submits the deferred setup, then the queued disconnect.
+        pending.retry(&mut fake, now).unwrap();
+        assert_eq!(&*fake.calls.borrow(), &["setup", "setup", "disconnect"]);
+        assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn a_missing_sco_link_is_treated_as_done() {
+        let now = Instant::from_micros(0);
+        let handle = ConnHandle::new(1).unwrap();
+        let params = ScoParams::default();
+        let mut fake = Fake::default();
+        fake.missing.set(true);
+        let mut pending = PendingSco::new();
+
+        pending.setup(&mut fake, now, handle, params).unwrap();
+        pending.accept(&mut fake, now, handle, params).unwrap();
+        pending
+            .reject(&mut fake, handle, Status::CONNECTION_REJECTED_LIMITED_RESOURCES)
+            .unwrap();
+        pending.disconnect(&mut fake, handle).unwrap();
+        assert!(pending.is_empty());
     }
 }

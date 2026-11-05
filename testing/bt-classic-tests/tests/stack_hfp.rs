@@ -4,9 +4,9 @@
 mod support;
 
 use bt_classic_core::{
-    Attribute, ConnHandle, Duration, Event, Instant, L2capAction, PsmPolicy, Role, ScoLinkType,
-    SdpConfig, SecurityRequirements, SecurityState, ServiceRecord, StackConfig, Status, Value,
-    hci::codes::op, sdp::well_known,
+    Attribute, ConnHandle, Duration, Event, Instant, L2capAction, Profile, PsmPolicy, Role,
+    ScoLinkType, SdpConfig, SecurityRequirements, SecurityState, ServiceRecord, StackConfig, Status,
+    Value, hci::codes::op, sdp::well_known,
 };
 use bt_classic_hfp::{
     AudioCodec, CallState, DefaultHfpHandsFree, HfpAudioGateway, HfpConfig, HfpEvent, HfpFacade,
@@ -636,6 +636,7 @@ fn hands_free_and_gateway_run_the_full_cvsd_flow() {
     let mut harness = Harness::new();
     harness.wait_for_slc();
 
+    assert!(Profile::is_listening(&harness.agent));
     assert!(harness.agent.is_connected());
     assert!(harness.hands_free.is_connected());
     assert!(

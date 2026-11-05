@@ -66,6 +66,8 @@ pub struct HidDevice<
 impl<const REPORT: usize, const ACTIONS: usize, const EVENTS: usize, const OUT: usize>
     bt_classic_core::ActionSource for HidDevice<REPORT, ACTIONS, EVENTS, OUT>
 {
+    type Action<'a> = L2capAction<'a> where Self: 'a;
+
     fn poll_action(&mut self) -> Option<L2capAction<'_>> {
         HidDevice::poll_action(self)
     }

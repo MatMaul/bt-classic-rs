@@ -261,16 +261,16 @@ pub use bt_classic_core::ActionSource;
 /// call from every profile wrapper:
 ///
 /// ```
-/// use bt_classic_core::{DefaultStack, Instant};
+/// use bt_classic_core::{ActionSource, DefaultStack, Instant};
 /// use bt_classic_embassy::Actions;
 ///
-/// fn service(
+/// fn service<F: ActionSource>(
 ///     actions: &mut Actions,
-///     sink: &mut dyn bt_classic_core::ActionSource,
+///     facade: &mut F,
 ///     stack: &mut DefaultStack,
 ///     now: Instant,
 /// ) {
-///     let _ = actions.drive(sink, now, stack);
+///     let _ = actions.drive(facade, now, stack);
 /// }
 /// ```
 #[derive(Debug, Default)]
@@ -294,7 +294,7 @@ impl Actions {
         stack: &mut S,
     ) -> Result<(), CoreError>
     where
-        F: ActionSource + ?Sized,
+        F: ActionSource,
         S: bt_classic_core::StackOps,
     {
         bt_classic_core::drive(facade, stack, now, &mut self.pending)

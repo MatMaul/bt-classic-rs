@@ -15,14 +15,12 @@ use std::time::{Duration as StdDuration, Instant as StdInstant};
 
 use bt_classic_a2dp::{A2dpEvent, A2dpSource, SourceConfig, SourceState};
 use bt_classic_core::{
-    DefaultStack, Event as CoreEvent, Instant, PsmPolicy, SdpConfig, ServiceRecord, StackConfig,
-    sdp_records,
+    DefaultStack, Event as CoreEvent, Instant, SdpConfig, ServiceRecord, StackConfig, sdp_records,
 };
 use bt_classic_hfp::hfp::{
     DefaultHfpAudioGateway, DefaultHfpHandsFree, HfpAction, HfpConfig, HfpEvent, HfpFacade,
 };
 use bt_classic_hfp::{AudioCodec, CallState, Error as HfpError};
-use bt_classic_rfcomm::PSM as RFCOMM_PSM;
 use bt_classic_tests::support::{
     a2dp as shared_a2dp, hfp as shared_hfp, pcm as shared_pcm, pending::PendingSco,
     record::CoreRecord,
@@ -118,6 +116,16 @@ impl HfpEndpoint {
                 config,
                 shared_pcm::pcm_i16(),
             )?))
+        }
+    }
+
+    fn register_psms(
+        &self,
+        stack: &mut impl bt_classic_core::StackOps,
+    ) -> Result<(), bt_classic_core::Error> {
+        match self {
+            Self::Agent(agent) => agent.register_psms(stack),
+            Self::HandsFree(hands_free) => hands_free.register_psms(stack),
         }
     }
 
@@ -325,12 +333,6 @@ impl A2dpHfpHarness {
         .map_err(|error| format!("wrap HCI socket: {error}"))?;
         link.stack.init(clock.now());
         a2dp::wait_initialized(&mut link, &clock, StdDuration::from_secs(10))?;
-        link.stack
-            .register_psm(RFCOMM_PSM, PsmPolicy::manual(672))
-            .map_err(|error| format!("register the RFCOMM PSM: {error:?}"))?;
-
-        peer.signal_rust_ready()
-            .map_err(|error| format!("signal rust ready: {error}"))?;
 
         let mut source = A2dpSource::new(
             SourceConfig::default(),
@@ -348,6 +350,11 @@ impl A2dpHfpHarness {
         .with_wideband(wideband);
         let mut hfp = HfpEndpoint::new(config, local_audio_gateway)
             .map_err(|error| format!("create the HFP endpoint: {error:?}"))?;
+        hfp.register_psms(&mut link.stack)
+            .map_err(|error| format!("register the RFCOMM PSM: {error:?}"))?;
+
+        peer.signal_rust_ready()
+            .map_err(|error| format!("signal rust ready: {error}"))?;
 
         let handle = if secure {
             connect_encrypted(&mut link, &clock, PEER_ADDR, StdDuration::from_secs(10))?

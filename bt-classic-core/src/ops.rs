@@ -13,7 +13,7 @@
 use crate::action::ActionSource;
 use crate::{
     AttributeRange, ChannelId, ConnHandle, ConnectionResult, Error, Instant, L2capChannelParams,
-    PsmPolicy, Stack, Uuid,
+    PsmPolicy, ScoParams, Stack, Status, Uuid,
 };
 
 /// The stack operations profile actions require.
@@ -70,6 +70,28 @@ pub trait StackOps {
 
     /// Queues one synchronous packet.
     fn sco_send(&mut self, handle: ConnHandle, data: &[u8]) -> Result<(), Error>;
+
+    /// Sets up a synchronous audio link on `handle`.
+    fn setup_sco(
+        &mut self,
+        now: Instant,
+        handle: ConnHandle,
+        params: ScoParams,
+    ) -> Result<(), Error>;
+
+    /// Accepts an inbound synchronous connection request on `handle`.
+    fn accept_sco(
+        &mut self,
+        now: Instant,
+        handle: ConnHandle,
+        params: ScoParams,
+    ) -> Result<(), Error>;
+
+    /// Rejects an inbound synchronous connection request on `handle`.
+    fn reject_sco(&mut self, handle: ConnHandle, reason: Status) -> Result<(), Error>;
+
+    /// Disconnects the synchronous audio link on `handle`.
+    fn disconnect_sco(&mut self, handle: ConnHandle) -> Result<(), Error>;
 }
 
 impl<
@@ -139,6 +161,32 @@ impl<
 
     fn sco_send(&mut self, handle: ConnHandle, data: &[u8]) -> Result<(), Error> {
         Stack::sco_send(self, handle, data)
+    }
+
+    fn setup_sco(
+        &mut self,
+        now: Instant,
+        handle: ConnHandle,
+        params: ScoParams,
+    ) -> Result<(), Error> {
+        Stack::setup_sco(self, now, handle, params)
+    }
+
+    fn accept_sco(
+        &mut self,
+        now: Instant,
+        handle: ConnHandle,
+        params: ScoParams,
+    ) -> Result<(), Error> {
+        Stack::accept_sco(self, now, handle, params)
+    }
+
+    fn reject_sco(&mut self, handle: ConnHandle, reason: Status) -> Result<(), Error> {
+        Stack::reject_sco(self, handle, reason)
+    }
+
+    fn disconnect_sco(&mut self, handle: ConnHandle) -> Result<(), Error> {
+        Stack::disconnect_sco(self, handle)
     }
 }
 

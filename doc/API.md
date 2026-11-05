@@ -123,21 +123,35 @@ pub enum L2capAction<'a> {
 
 `L2capAction::apply` applies an action to any `StackOps` implementation using
 the core's bounded `PendingActions` retry bundle. Profiles with extra
-operations (HFP/HSP SCO) wrap it in their own action enum. Every facade that
-emits `L2capAction` implements `ActionSource`, so `drive` can apply its queue
-and retry deferred operations in one call.
+operations (HFP/HSP SCO) wrap it in their own action enum, which implements the
+core's `ProfileAction` trait. `StackOps` covers the SCO control operations
+(`setup_sco`, `accept_sco`, `reject_sco`, `disconnect_sco`) as well as
+`sco_send`, so every profile action can be applied generically. Every facade
+implements `ActionSource`, whose action type is a GAT, so `drive` can apply its
+queue and retry deferred operations in one call.
+
+`PendingActions::sco` defers SCO control as well as SCO sends. A `WouldBlock`
+from setup, accept, reject, or disconnect is queued in submission order and
+retried on the next pass; `NotFound` on those operations is treated as already
+done (the link or request is gone). Any other error is surfaced, and `drive`
+stops at that action and leaves the rest of the queue for the next call.
 
 `bt_classic_core::drive(facade, stack, now, &mut pending)` applies the queued
 actions and retries deferred ones in one call:
 
 ```rust
-pub trait ActionSource {
-    fn poll_action(&mut self) -> Option<L2capAction<'_>>;
+pub trait ProfileAction {
+    fn apply<S: StackOps>(self, stack: &mut S, now: Instant, pending: &mut PendingActions) -> Result<(), Error>;
 }
 
-pub fn drive<F: ActionSource + ?Sized>(
+pub trait ActionSource {
+    type Action<'a>: ProfileAction where Self: 'a;
+    fn poll_action(&mut self) -> Option<Self::Action<'_>>;
+}
+
+pub fn drive<F: ActionSource, S: StackOps>(
     facade: &mut F,
-    stack: &mut DefaultStack,
+    stack: &mut S,
     now: Instant,
     pending: &mut PendingActions,
 ) -> Result<(), Error>;
@@ -219,7 +233,9 @@ impl RfcommSession<...> {
     pub fn send(&mut self, dlci: u8, data: &[u8]) -> Result<(), RfcommError>;
     pub fn close(&mut self, dlci: u8) -> Result<(), RfcommError>;
     pub fn disconnect(&mut self, now: Instant) -> Result<(), RfcommError>;
+    pub fn register_psms(&self, stack: &mut impl StackOps) -> Result<(), Error>;
     pub fn poll_action(&mut self) -> Option<L2capAction<'_>>;
+    pub fn has_action(&self) -> bool;
     pub fn poll_event(&mut self) -> Option<RfcommEvent<'_>>;
     pub fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), RfcommError>;
     pub fn handle_timeout(&mut self, now: Instant);
@@ -227,8 +243,10 @@ impl RfcommSession<...> {
 }
 ```
 
-`RfcommSession::poll_action` returns the shared `L2capAction`. The profile
-handles L2CAP PSM `0x0003` and passes DLCIs, server channels, credits, and data
+`RfcommSession::poll_action` returns the shared `L2capAction`. Registration is
+available through `register_psms`, which installs a manual-accept policy for
+PSM `0x0003` using the session's `l2cap_mtu`, so the session sees inbound L2CAP
+channel requests. The profile passes DLCIs, server channels, credits, and data
 to the application. Inbound DLCs are reported with `Incoming` so the
 application can call `accept` or `reject`; setting `RfcommConfig::auto_accept`
 accepts them automatically on a listened server channel. Data larger than the
@@ -285,6 +303,11 @@ pub enum HspEvent {
   and SCO routing.
 - `SetupSco`, `AcceptSco`, and `RejectSco` carry the ACL handle; `SendSco` and
   `DisconnectSco` carry the SCO handle.
+- Register the RFCOMM PSM with `register_psms`. The Audio Gateway facades
+  implement `ActionSource` and the core `Profile` trait; the Hands-Free and
+  Headset facades implement `ActionSource` as well, so `drive` works uniformly.
+- Sco control actions defer a transient `WouldBlock` through `PendingActions`;
+  see the shared-action section above.
 - HSP PCM is 8 kHz, 8-bit mono. The controller applies CVSD; the profile
   borrows the caller's ring and reports underrun/overrun and audio state
   changes.
@@ -340,8 +363,10 @@ pub enum HfpEvent {
   changes.
 
 The combined `bt_classic_hfp::AudioGateway` adds `AudioGatewayEvent` and
-`AudioGatewayAction` over one shared `RfcommSession`, and accepts core events
-through `handle_core_event`; see [HFP](profiles/HFP.md).
+`AudioGatewayAction` over one shared `RfcommSession`, accepts core events
+through `handle_core_event`, and implements `ActionSource` and `Profile`.
+`poll_action()` yields the next action from either profile (HFP first, then
+HSP); see [HFP](profiles/HFP.md).
 
 ## AVCTP and AVRCP
 
@@ -494,7 +519,7 @@ pub enum StackAction {
 pub struct Actions { /* private */ }
 impl Actions {
     pub const fn new() -> Self;
-    pub fn drive<F: bt_classic_core::ActionSource + ?Sized>(&mut self, facade: &mut F, now: Instant, stack: &mut DefaultStack) -> Result<(), CoreError>;
+    pub fn drive<F: bt_classic_core::ActionSource>(&mut self, facade: &mut F, now: Instant, stack: &mut DefaultStack) -> Result<(), CoreError>;
 }
 ```
 

@@ -16,7 +16,9 @@ use bt_classic_core::{debug, info, warn};
 
 use bt_classic_core::Error as CoreError;
 use bt_classic_core::collections::Deque;
-use bt_classic_core::{BdAddr, ConnHandle, DefaultStack, Event, Instant, PendingActions, Status};
+use bt_classic_core::{
+    BdAddr, ConnHandle, Event, Instant, PendingActions, Profile, ProfileAction, StackOps, Status,
+};
 use bt_classic_rfcomm::{MAX_DATA_EVENT, RfcommEvent};
 
 use crate::error::Error;
@@ -60,11 +62,15 @@ pub enum AudioGatewayAction<'a> {
 impl AudioGatewayAction<'_> {
     /// Applies this action to the core stack.
     ///
-    /// Operations that return `WouldBlock` are queued in `pending` and must be
-    /// retried with [`PendingActions::retry`] on a later service pass.
-    pub fn apply(
+    /// Operations that return `WouldBlock` are queued in `pending` and retried
+    /// with [`PendingActions::retry`] on a later service pass. This covers SCO
+    /// control (setup, accept, reject, disconnect) as well as L2CAP/SDP work and
+    /// SCO sends. A `NotFound` from an SCO control operation means the peer's
+    /// link is already gone and is treated as done; every other error is
+    /// returned to the caller.
+    pub fn apply<S: StackOps>(
         self,
-        stack: &mut DefaultStack,
+        stack: &mut S,
         now: Instant,
         pending: &mut PendingActions,
     ) -> Result<(), CoreError> {
@@ -72,6 +78,17 @@ impl AudioGatewayAction<'_> {
             Self::Hfp(action) => action.apply(stack, now, pending),
             Self::Hsp(action) => action.apply(stack, now, pending),
         }
+    }
+}
+
+impl ProfileAction for AudioGatewayAction<'_> {
+    fn apply<S: StackOps>(
+        self,
+        stack: &mut S,
+        now: Instant,
+        pending: &mut PendingActions,
+    ) -> Result<(), CoreError> {
+        AudioGatewayAction::apply(self, stack, now, pending)
     }
 }
 
@@ -147,6 +164,11 @@ impl<'a, const SCO_PACKET: usize, const EVENT_COUNT: usize>
             active: None,
             events: Deque::new(),
         })
+    }
+
+    /// Registers the RFCOMM PSM with the shared session's policy.
+    pub fn register_psms(&self, stack: &mut impl StackOps) -> Result<(), CoreError> {
+        self.rfcomm.register_psms(stack)
     }
 
     /// Enables both profiles and registers their server channels.
@@ -279,22 +301,27 @@ impl<'a, const SCO_PACKET: usize, const EVENT_COUNT: usize>
         Ok(())
     }
 
-    /// Returns the next queued action for `profile`.
+    /// Returns the next queued action from either profile.
     ///
-    /// Poll each enabled profile separately: an action borrows the shared
-    /// session and the profile that produced it, so the two profiles cannot be
-    /// drained in one call.
-    pub fn poll_action(&mut self, profile: AudioProfile) -> Option<AudioGatewayAction<'_>> {
-        match profile {
-            AudioProfile::Hfp => self
+    /// HFP is asked first, then HSP, so the profile that produced the action is
+    /// already identified by the returned variant.
+    pub fn poll_action(&mut self) -> Option<AudioGatewayAction<'_>> {
+        // Pick one engine first, then borrow the shared session exactly once.
+        // Polling HFP and falling back to HSP in the same expression would
+        // require two overlapping mutable borrows of `rfcomm`.
+        if self.hfp.has_action(&mut self.rfcomm) {
+            return self
                 .hfp
                 .poll_action(&mut self.rfcomm)
-                .map(AudioGatewayAction::Hfp),
-            AudioProfile::Hsp => self
+                .map(AudioGatewayAction::Hfp);
+        }
+        if self.hsp.has_action(&mut self.rfcomm) {
+            return self
                 .hsp
                 .poll_action(&mut self.rfcomm)
-                .map(AudioGatewayAction::Hsp),
+                .map(AudioGatewayAction::Hsp);
         }
+        None
     }
 
     /// Returns the next application event.
@@ -729,6 +756,39 @@ impl<'a, const SCO_PACKET: usize, const EVENT_COUNT: usize>
             Some(AudioProfile::Hsp) => self.hsp.emit_rfcomm_error(error),
             None => self.push_error(Error::Rfcomm(error)),
         }
+    }
+}
+
+impl<'a, const SCO_PACKET: usize, const EVENT_COUNT: usize> bt_classic_core::ActionSource
+    for AudioGateway<'a, SCO_PACKET, EVENT_COUNT>
+{
+    type Action<'b> = AudioGatewayAction<'b> where Self: 'b;
+
+    fn poll_action(&mut self) -> Option<AudioGatewayAction<'_>> {
+        AudioGateway::poll_action(self)
+    }
+}
+
+impl<'a, const SCO_PACKET: usize, const EVENT_COUNT: usize> Profile
+    for AudioGateway<'a, SCO_PACKET, EVENT_COUNT>
+{
+    type Error = Error;
+
+    fn register(&self, stack: &mut impl StackOps) -> Result<(), CoreError> {
+        self.register_psms(stack)
+    }
+
+    fn listen(&mut self, now: Instant) -> Result<(), Error> {
+        AudioGateway::listen(self, now)
+    }
+
+    /// The gateway is listening when either profile is enabled.
+    fn is_listening(&self) -> bool {
+        self.hfp_enabled || self.hsp_enabled
+    }
+
+    fn next_deadline(&self) -> Option<Instant> {
+        AudioGateway::next_deadline(self)
     }
 }
 

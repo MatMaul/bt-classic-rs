@@ -1,10 +1,10 @@
 //! The HFP Audio Gateway facade.
 
-use bt_classic_core::{BdAddr, Instant};
+use bt_classic_core::{BdAddr, Error as CoreError, Instant, Profile, StackOps};
 
 use super::at::PhoneNumber;
 use super::session::{Engine, Rfcomm};
-use super::{CallState, DEFAULT_MAX_EVENTS, DEFAULT_SCO_PACKET, HfpConfig, HfpRole};
+use super::{CallState, DEFAULT_MAX_EVENTS, DEFAULT_SCO_PACKET, HfpConfig, HfpFacade, HfpRole};
 use crate::error::Error;
 use bt_classic_core::pcm::PcmBuffers;
 
@@ -33,6 +33,11 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> HfpAudioGateway<'a, SCO_P
             engine: Engine::new(HfpRole::AudioGateway, config, pcm)?,
             rfcomm,
         })
+    }
+
+    /// Registers the RFCOMM PSM with the session's policy.
+    pub fn register_psms(&self, stack: &mut impl StackOps) -> Result<(), CoreError> {
+        self.rfcomm.register_psms(stack)
     }
 
     /// Starts listening on the configured RFCOMM server channel.
@@ -118,5 +123,27 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> HfpAudioGateway<'a, SCO_P
     /// Starts SCO/eSCO setup, negotiating the codec first when possible.
     pub fn start_audio(&mut self, now: Instant) -> Result<(), Error> {
         self.engine.start_audio(now)
+    }
+}
+
+impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Profile
+    for HfpAudioGateway<'a, SCO_PACKET, EVENTS>
+{
+    type Error = Error;
+
+    fn register(&self, stack: &mut impl StackOps) -> Result<(), CoreError> {
+        self.register_psms(stack)
+    }
+
+    fn listen(&mut self, now: Instant) -> Result<(), Error> {
+        HfpAudioGateway::listen(self, now)
+    }
+
+    fn is_listening(&self) -> bool {
+        self.engine.is_listening()
+    }
+
+    fn next_deadline(&self) -> Option<Instant> {
+        <Self as HfpFacade>::next_deadline(self)
     }
 }

@@ -923,6 +923,8 @@ pub use well_known::{A2DP_SINK, A2DP_SOURCE};
 pub type DefaultSource<'a> = A2dpSource<'a, DEFAULT_MEDIA_LEN>;
 
 impl<'a, const MEDIA_LEN: usize> bt_classic_core::ActionSource for A2dpSource<'a, MEDIA_LEN> {
+    type Action<'b> = L2capAction<'b> where Self: 'b;
+
     fn poll_action(&mut self) -> Option<L2capAction<'_>> {
         A2dpSource::poll_action(self)
     }

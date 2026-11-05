@@ -101,7 +101,7 @@ pub mod log;
 #[cfg(not(any(feature = "log", feature = "defmt")))]
 mod log_noop;
 
-pub use action::{ActionSource, L2capAction, drive};
+pub use action::{ActionSource, L2capAction, ProfileAction, drive};
 pub use addr::{
     BdAddr, ClassOfDevice, ConnHandle, IoCapabilities, LinkKey, LinkKeyType, PinCode, Role,
 };
