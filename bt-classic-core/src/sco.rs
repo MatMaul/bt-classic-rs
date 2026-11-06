@@ -313,12 +313,16 @@ impl ScoParams {
     /// The default EV3 eSCO packet-type bit.
     pub const ESCO_PACKET_EV3: u16 = 0x0008;
 
-    /// The eSCO packet-type mask used for mSBC.
+    /// The eSCO packet-type mask used by the legacy mSBC setup.
     ///
     /// This is the Linux kernel's T2 setting: 3-EV3, 2-EV5, and 3-EV5 (the EDR
     /// eSCO types, without 2-EV3). It negotiates at least a 60-octet payload,
     /// which one mSBC packet needs. The T1 mask (EV3 plus the EDR types) can
     /// settle on EV3's 30-octet payload, which cannot carry an mSBC frame.
+    ///
+    /// `Enhanced Setup Synchronous Connection` has no packet-type parameter,
+    /// so this mask only matters for the `Setup Synchronous Connection`
+    /// fallback built by [`Self::transparent_basic`].
     pub const ESCO_PACKET_MASK: u16 = 0x0080 | 0x0100 | 0x0200;
 
     /// Creates SCO parameters for a narrowband CVSD link.

@@ -227,6 +227,11 @@ pub fn service_sco_commands(
                 }
             }
             op::ENHANCED_SETUP_SYNCHRONOUS_CONNECTION => {
+                // The enhanced command carries the handle and the 55-octet
+                // eSCO block; it has no packet-type parameter. A 59-octet
+                // payload is what controllers reject with status 0x12.
+                assert_eq!(command.packet[2], 57, "enhanced setup parameter length");
+                assert_eq!(command.packet.len(), 60, "enhanced setup packet length");
                 controller.command_status(stack, now, command.opcode, status);
                 if status.is_success() {
                     controller.synchronous_connection_complete(
