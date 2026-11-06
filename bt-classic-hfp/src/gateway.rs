@@ -320,11 +320,15 @@ impl<'a, const SCO_PACKET: usize, const EVENT_COUNT: usize>
             };
         }
 
-        let profile_event = matches!(
-            event,
-            Event::Connected { .. } | Event::Disconnected { .. } | Event::SecurityRequired { .. }
-        ) || event.l2cap().is_some()
-            || event.sdp().is_some();
+        // Forward every link event to both engines. Besides the connection
+        // lifecycle, this carries `AuthenticationComplete` and
+        // `EncryptionChanged`, whose security state is what the profiles gate
+        // their service connections on. Dropping those leaves an engine with
+        // `SecurityState::NONE` forever, so a profile configured to require an
+        // authenticated link waits in `WaitingForSecurity` and never starts
+        // SDP.
+        let profile_event =
+            event.link().is_some() || event.l2cap().is_some() || event.sdp().is_some();
         if profile_event {
             self.hfp.handle_core_event(now, event, &mut self.rfcomm)?;
             self.hsp.handle_core_event(now, event, &mut self.rfcomm)?;

@@ -6,10 +6,13 @@
 
 mod support;
 
-use bt_classic_core::{Event, Instant, PendingActions, Profile, Role, ServiceRecord};
+use bt_classic_core::{
+    ConnHandle, Event, Instant, L2capAction, PendingActions, Profile, Role, SecurityRequirements,
+    SecurityState, ServiceRecord, Status,
+};
 use bt_classic_hfp::{
-    AudioGateway, AudioGatewayEvent, AudioProfile, HfpConfig, HfpEvent, HfpFacade, HfpHandsFree,
-    HspConfig, HspEvent, HspFacade, HspHeadset,
+    AudioGateway, AudioGatewayAction, AudioGatewayEvent, AudioProfile, HfpAction, HfpConfig,
+    HfpEvent, HfpFacade, HfpHandsFree, HspConfig, HspEvent, HspFacade, HspHeadset,
 };
 use bt_classic_tests::support::{
     hfp as shared_hfp, hsp as shared_hsp, pcm as shared_pcm,
@@ -345,4 +348,71 @@ fn gateway_can_initiate_the_hsp_slc() {
     assert_eq!(harness.gateway.active_profile(), Some(AudioProfile::Hsp));
     assert!(harness.gateway.hsp().is_connected());
     assert!(!harness.gateway.hfp().is_connected());
+}
+
+#[test]
+fn security_state_reaches_the_engines() {
+    // The combined gateway must forward `AuthenticationComplete` (and
+    // `EncryptionChanged`) to both engines. Otherwise a profile configured to
+    // require an authenticated link never leaves `WaitingForSecurity`, and an
+    // AG-initiated SLC never starts its SDP discovery.
+    let mut hfp = HfpConfig::audio_gateway(HFP_CHANNEL);
+    hfp.security = Some(SecurityRequirements::authenticated());
+    let mut hsp = HspConfig::audio_gateway(HSP_CHANNEL);
+    hsp.security = Some(SecurityRequirements::authenticated());
+
+    let mut gateway = AudioGateway::new(hfp, hsp, shared_pcm::pcm_i16(), shared_pcm::pcm_u8())
+        .expect("valid gateway configuration");
+    let now = Instant::from_micros(0);
+    let handle = ConnHandle::new(1).expect("valid handle");
+
+    gateway.listen(now).unwrap();
+    gateway
+        .handle_core_event(
+            now,
+            &Event::Connected {
+                handle,
+                addr: PEER_A,
+                role: Role::Central,
+            },
+        )
+        .unwrap();
+    gateway.connect_hfp(now, PEER_A).unwrap();
+
+    // The link is not authenticated yet, so the engine waits instead of
+    // starting SDP.
+    assert!(!drains_to_sdp(&mut gateway));
+
+    gateway
+        .handle_core_event(
+            now,
+            &Event::AuthenticationComplete {
+                handle: Some(handle),
+                addr: PEER_A,
+                status: Status::SUCCESS,
+                security: SecurityState {
+                    authenticated: true,
+                    ..SecurityState::NONE
+                },
+            },
+        )
+        .unwrap();
+
+    assert!(
+        drains_to_sdp(&mut gateway),
+        "the gateway must forward AuthenticationComplete to the profiles"
+    );
+}
+
+fn drains_to_sdp(gateway: &mut AudioGateway<'static>) -> bool {
+    let mut found = false;
+    while let Some(action) = gateway.poll_action() {
+        if matches!(
+            action,
+            AudioGatewayAction::Hfp(HfpAction::L2cap(L2capAction::SdpConnect { .. }))
+        ) {
+            found = true;
+        }
+    }
+    found
 }
