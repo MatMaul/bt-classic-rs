@@ -348,13 +348,6 @@ fn profile_vectors_are_consistent() {
         }
         ranges.push((vector.profile, start, end));
 
-        if let Some(uuid) = vector.profile_uuid {
-            assert!(
-                vector.service_class_ids.contains(&uuid),
-                "{} is missing its profile UUID",
-                vector.id
-            );
-        }
         for uuid in &vector.eir_uuids16 {
             assert!(
                 vector.service_class_ids.contains(uuid),

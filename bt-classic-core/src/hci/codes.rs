@@ -124,8 +124,6 @@ pub mod op {
     pub const READ_REMOTE_VERSION_INFORMATION: u16 = opcode(ogf::LINK_CONTROL, 0x001d);
     /// The `Read Clock Offset` command opcode.
     pub const READ_CLOCK_OFFSET: u16 = opcode(ogf::LINK_CONTROL, 0x001f);
-    /// The `Role Discovery` command opcode.
-    pub const ROLE_DISCOVERY: u16 = opcode(ogf::LINK_CONTROL, 0x0021);
     /// The `IO Capability Request Reply` command opcode.
     pub const IO_CAPABILITY_REQUEST_REPLY: u16 = opcode(ogf::LINK_CONTROL, 0x002b);
     /// The `User Confirmation Request Reply` command opcode.
@@ -142,6 +140,10 @@ pub mod op {
     pub const REMOTE_OOB_DATA_REQUEST_NEGATIVE_REPLY: u16 = opcode(ogf::LINK_CONTROL, 0x0033);
     /// The `IO Capability Request Negative Reply` command opcode.
     pub const IO_CAPABILITY_REQUEST_NEGATIVE_REPLY: u16 = opcode(ogf::LINK_CONTROL, 0x0034);
+
+    // Link Policy.
+    /// The `Role Discovery` command opcode.
+    pub const ROLE_DISCOVERY: u16 = opcode(ogf::LINK_POLICY, 0x0009);
 }
 
 /// HCI event codes implemented or recognized by the core.

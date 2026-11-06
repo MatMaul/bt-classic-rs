@@ -438,9 +438,9 @@ packet boundary.
     them.
 - Egress types implement `bt_hci_transport::PacketToController`:
   - `RawCommand<'_>` wraps the bytes from `Command::encode`.
-  - `RawAcl<'_>` writes the handle/boundary header and payload; the host-side
-    `PbFlag::Complete` is encoded as `FirstFlushable`, matching the core's ACL
-    header encoder.
+  - `RawAcl<'_>` writes the handle/boundary header and payload, including
+    `PbFlag::Complete` as the complete boundary value (`0b11`), matching the
+    core's ACL header encoder.
   - `RawSync<'_>` writes the synchronous handle/status header and payload.
 - Transports that need the H4 packet indicator (for example
   `bt-hci-serial`) add it themselves; the adapter writes packet bodies only.

@@ -227,11 +227,59 @@ pub fn service_sco_commands(
                 }
             }
             op::ENHANCED_SETUP_SYNCHRONOUS_CONNECTION => {
-                // The enhanced command carries the handle and the 55-octet
-                // eSCO block; it has no packet-type parameter. A 59-octet
-                // payload is what controllers reject with status 0x12.
-                assert_eq!(command.packet[2], 57, "enhanced setup parameter length");
-                assert_eq!(command.packet.len(), 60, "enhanced setup packet length");
+                // Core v5.4 Vol 4 Part E 7.1.45: the enhanced command carries
+                // the 2-octet handle, the 55-octet eSCO block with Packet_Type
+                // inserted between Max_Latency and Retransmission_Effort.
+                // Validate the layout only when the controller accepts the
+                // command; the fallback test deliberately rejects it first.
+                if status.is_success() {
+                    assert_eq!(command.packet[2], 59, "enhanced setup parameter length");
+                    assert_eq!(command.packet.len(), 62, "enhanced setup packet length");
+                    let packet_type = u16::from_le_bytes([command.packet[59], command.packet[60]]);
+                    assert_eq!(
+                        packet_type,
+                        ScoParams::ESCO_PACKET_MASK,
+                        "enhanced setup packet type"
+                    );
+                    assert_eq!(
+                        command.packet[61], 0x02,
+                        "enhanced setup retransmission effort"
+                    );
+                }
+                controller.command_status(stack, now, command.opcode, status);
+                if status.is_success() {
+                    controller.synchronous_connection_complete(
+                        stack,
+                        now,
+                        Status::SUCCESS,
+                        sco_handle,
+                        peer,
+                        enhanced_link_type.to_hci(),
+                        0x0c,
+                        0x04,
+                        60,
+                        60,
+                        0x02,
+                    );
+                }
+            }
+            op::ENHANCED_ACCEPT_SYNCHRONOUS_CONNECTION_REQUEST => {
+                // Core v5.4 Vol 4 Part E 7.1.46: BD_ADDR followed by the same
+                // 55-octet block with Packet_Type before Retransmission_Effort.
+                if status.is_success() {
+                    assert_eq!(command.packet[2], 63, "enhanced accept parameter length");
+                    assert_eq!(command.packet.len(), 66, "enhanced accept packet length");
+                    let packet_type = u16::from_le_bytes([command.packet[63], command.packet[64]]);
+                    assert_eq!(
+                        packet_type,
+                        ScoParams::ESCO_PACKET_MASK,
+                        "enhanced accept packet type"
+                    );
+                    assert_eq!(
+                        command.packet[65], 0x02,
+                        "enhanced accept retransmission effort"
+                    );
+                }
                 controller.command_status(stack, now, command.opcode, status);
                 if status.is_success() {
                     controller.synchronous_connection_complete(

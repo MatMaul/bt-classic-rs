@@ -86,6 +86,7 @@ Common fields:
 | `kind`        | string | yes      | Vector family                                |
 | `source`      | string | yes      | Independent reference the bytes came from    |
 | `description` | string | no       | Human-readable note                          |
+| `comment`     | string | no       | Free-form verification note (top-level only) |
 
 Conventions:
 
@@ -267,10 +268,12 @@ database used by the test is documented in `sdp::server`'s unit tests.
 These vectors cover the one-octet AVDTP signaling header (transaction label,
 packet type, message type), the signal identifier octet, and Start/Continue/End
 fragmentation. `signal` is present for single/start packets and absent for
-continue/end and General Reject packets. Decode vectors carry `expect` with the
-header fields, optional `signal`, `data`, and `num_signal_structures` for Start
-packets. `outcome: "malformed"` covers empty, truncated, reserved-bit, and
-invalid Start packets.
+continue/end and General Reject packets. Start packets carry a one-octet count
+of the total number of signal packets in the fragmented message; the decode
+field name `num_signal_structures` holds that count. Decode vectors carry
+`expect` with the header fields, optional `signal`, `data`, and
+`num_signal_structures` for Start packets. `outcome: "malformed"` covers empty,
+truncated, reserved-bit, and invalid Start packets.
 
 ### `avdtp_capabilities`
 

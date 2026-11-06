@@ -223,15 +223,16 @@ SCO/eSCO support belongs to the core. Profiles use it as follows:
   `0x02`, and transport unit size `1` over the HCI data path, with coded data
   size `16`. The mSBC default uses the kernel's **T2** timing (13 ms,
   retransmission effort `0x02`). The T2 packet-type mask (3-EV3, 2-EV5, and
-  3-EV5, `0x0380`) only applies to the legacy `Setup Synchronous Connection`
-  fallback: `Enhanced Setup Synchronous Connection` has no `Packet_Type`
-  parameter and the controller selects the eSCO packet types itself. Encoding
-  the mask into the enhanced command adds two stray octets (59 instead of 57),
-  which controllers reject with `Invalid HCI Command Parameters` (`0x12`).
-  The T1 mask (`0x03c8`, 8 ms) is what the kernel tries only when the peer
-  lacks 2M eSCO, and it can settle on an EV3 link whose 30-octet payload cannot
-  carry a 60-octet mSBC packet, which looks like a working link with silent
-  audio.
+  3-EV5, `0x0380`) is carried by both setup forms. `Enhanced Setup Synchronous
+  Connection` places `Packet_Type` between `Max_Latency` and
+  `Retransmission_Effort`, so its payload is 59 octets (and the enhanced accept
+  command's is 63). Omitting the field shifts `Retransmission_Effort` and the
+  controller rejects the command with `Invalid HCI Command Parameters`
+  (`0x12`). The legacy `Setup Synchronous Connection` fallback carries the same
+  mask in its own `Packet_Type` field. The T1 mask (`0x03c8`, 8 ms) is what the
+  kernel tries only when the peer lacks 2M eSCO, and it can settle on an EV3
+  link whose 30-octet payload cannot carry a 60-octet mSBC packet, which looks
+  like a working link with silent audio.
 - **Enhanced vs. legacy synchronous setup:** `HfpConfig::sco_msbc` uses
   `ScoParams::transparent_esco`, i.e. `Enhanced Setup Synchronous Connection`,
   because that is what the kernel sends whenever the controller advertises the

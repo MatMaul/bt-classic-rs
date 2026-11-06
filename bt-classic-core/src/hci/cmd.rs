@@ -491,8 +491,8 @@ impl Command {
             Self::SetupSynchronousConnection { .. } => 17,
             Self::AcceptSynchronousConnectionRequest { .. } => 21,
             Self::RejectSynchronousConnectionRequest { .. } => 7,
-            Self::EnhancedSetupSynchronousConnection { .. } => 57,
-            Self::EnhancedAcceptSynchronousConnectionRequest { .. } => 61,
+            Self::EnhancedSetupSynchronousConnection { .. } => 59,
+            Self::EnhancedAcceptSynchronousConnectionRequest { .. } => 63,
             Self::WriteVoiceSetting(_) => 2,
             Self::HostBufferSize { .. } => 7,
             Self::Inquiry { .. } => 5,
@@ -766,6 +766,7 @@ fn encode_esco_parameters(out: &mut Writer<'_>, params: ScoParams) -> Result<(),
     out.u8(esco.input_transport_unit_size)?;
     out.u8(esco.output_transport_unit_size)?;
     out.le_u16(esco.max_latency)?;
+    out.le_u16(params.packet_type)?;
     out.u8(esco.retransmission_effort)?;
     Ok(())
 }
@@ -955,18 +956,17 @@ mod tests {
             command.opcode(),
             codes::op::ENHANCED_SETUP_SYNCHRONOUS_CONNECTION
         );
-        // 2-octet handle plus the 55-octet eSCO block. The enhanced command
-        // has no packet-type parameter: the controller picks the eSCO packet
-        // types itself, and a 59-octet payload is rejected as invalid.
-        assert_eq!(command.parameter_len(), 57);
+        // 2-octet handle plus the 55-octet eSCO block and the 2-octet packet
+        // type that sits between Max_Latency and Retransmission_Effort.
+        assert_eq!(command.parameter_len(), 59);
 
         let packet = encoded(&command, &mut buffer);
-        assert_eq!(packet.len(), 60);
-        assert_eq!(&packet[..5], &[0x3d, 0x04, 0x39, 0x23, 0x01]);
+        assert_eq!(packet.len(), 62);
+        assert_eq!(&packet[..5], &[0x3d, 0x04, 0x3b, 0x23, 0x01]);
         assert_eq!(&packet[5..9], &8_000u32.to_le_bytes());
         assert_eq!(&packet[13..18], &[0x03, 0x00, 0x00, 0x00, 0x00]);
-        // The block ends with Max_Latency and Retransmission_Effort.
-        assert_eq!(&packet[57..60], &[0xff, 0xff, 0x02]);
+        // Max_Latency, Packet_Type, then Retransmission_Effort.
+        assert_eq!(&packet[57..62], &[0xff, 0xff, 0x80, 0x03, 0x02]);
     }
 
     #[test]

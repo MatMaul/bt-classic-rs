@@ -540,9 +540,9 @@ pub enum ConnectionResult {
     /// No channel resources are available.
     NoResourcesAvailable = 0x0004,
     /// The source CID is not valid.
-    InvalidSourceCid = 0x0005,
+    InvalidSourceCid = 0x0006,
     /// The source CID is already in use.
-    SourceCidAlreadyAllocated = 0x0006,
+    SourceCidAlreadyAllocated = 0x0007,
 }
 
 /// The state of a connection-oriented L2CAP channel.
@@ -659,8 +659,8 @@ impl ConnectionResult {
             0x0002 => Some(Self::PsmNotSupported),
             0x0003 => Some(Self::SecurityBlock),
             0x0004 => Some(Self::NoResourcesAvailable),
-            0x0005 => Some(Self::InvalidSourceCid),
-            0x0006 => Some(Self::SourceCidAlreadyAllocated),
+            0x0006 => Some(Self::InvalidSourceCid),
+            0x0007 => Some(Self::SourceCidAlreadyAllocated),
             _ => None,
         }
     }

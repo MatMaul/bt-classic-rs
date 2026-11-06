@@ -425,6 +425,51 @@ fn fragmentation_is_reassembled() {
 }
 
 #[test]
+fn fragmented_message_announces_the_total_packet_count() {
+    let mut pair = Pair::new(1024);
+    pair.a.register_psm(PSM, policy()).unwrap();
+    pair.b.register_psm(PSM, policy()).unwrap();
+    pair.pump();
+
+    let config = SessionConfig {
+        max_signal_packet: 8,
+        ..SessionConfig::default()
+    };
+    let mut a = Session::new(config).unwrap();
+    let mut b = Session::new(config).unwrap();
+    a.add_local_sep(1, SepType::Source, MediaType::Audio, CAPS)
+        .unwrap();
+    b.add_local_sep(1, SepType::Sink, MediaType::Audio, CAPS)
+        .unwrap();
+    connect(&mut pair, &mut a, &mut b);
+
+    // Inject a Get Capabilities command for SEID 1 directly on B's signaling
+    // channel. B's CAPS response does not fit in one 8-octet signal packet, so
+    // its first response fragment is a Start whose count must announce every
+    // fragment, not a hard-coded 1.
+    let command = [0x00, 0x02, 0x04];
+    let event = CoreEvent::L2capData {
+        handle: pair.handle,
+        cid: b.signaling_cid().expect("signaling channel"),
+        data: &command,
+    };
+    b.handle_core_event(pair.now, &event).unwrap();
+
+    let action = b.poll_action().expect("first response fragment");
+    let announced = match &action {
+        L2capAction::Send { data, .. } => {
+            assert_eq!((data[0] >> 2) & 0x03, 0x01, "expected a Start packet");
+            data[1]
+        }
+        other => panic!("unexpected action {other:?}"),
+    };
+    assert!(
+        announced >= 2,
+        "fragmented message announced {announced} packets"
+    );
+}
+
+#[test]
 fn wrong_transaction_label_is_reported() {
     let (mut pair, mut a, mut b) = setup();
     connect(&mut pair, &mut a, &mut b);

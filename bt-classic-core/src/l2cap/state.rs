@@ -2463,10 +2463,11 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             .handle;
 
         let Some(index) = self.channel_index(destination_cid) else {
-            return self.send_command_reject(
+            return self.send_invalid_cid_reject(
                 conn_index,
                 command.identifier,
-                signal::reject_reason::INVALID_CID_IN_REQUEST,
+                destination_cid,
+                0,
             );
         };
         let Some(channel) = self.channels[index].as_ref() else {
@@ -2475,10 +2476,11 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         if channel.handle != handle
             || !matches!(channel.state, ChannelState::Config | ChannelState::Open)
         {
-            return self.send_command_reject(
+            return self.send_invalid_cid_reject(
                 conn_index,
                 command.identifier,
-                signal::reject_reason::INVALID_CID_IN_REQUEST,
+                destination_cid,
+                0,
             );
         }
         // Configure Response Source CID is the requester's local CID, which is
@@ -2895,20 +2897,22 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             .handle;
 
         let Some(index) = self.channel_index(destination_cid) else {
-            return self.send_command_reject(
+            return self.send_invalid_cid_reject(
                 conn_index,
                 command.identifier,
-                signal::reject_reason::INVALID_CID_IN_REQUEST,
+                destination_cid,
+                source_cid,
             );
         };
         let Some(channel) = self.channels[index].as_ref() else {
             return Ok(());
         };
         if channel.handle != handle {
-            return self.send_command_reject(
+            return self.send_invalid_cid_reject(
                 conn_index,
                 command.identifier,
-                signal::reject_reason::INVALID_CID_IN_REQUEST,
+                destination_cid,
+                source_cid,
             );
         }
         let local_cid = channel.local_cid;
@@ -2979,7 +2983,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         }
         let info_type_value = Reader::new(command.data).le_u16()?;
 
-        let mut response = Vec::<u8, 8>::new();
+        let mut response = Vec::<u8, 12>::new();
         let _ = response.extend_from_slice(&info_type_value.to_le_bytes());
         match info_type_value {
             info_type::EXTENDED_FEATURES => {
@@ -2988,8 +2992,9 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             }
             info_type::FIXED_CHANNELS_SUPPORTED => {
                 let _ = response.extend_from_slice(&info_result::SUCCESS.to_le_bytes());
-                // Bit 0: the signaling channel.
-                let _ = response.extend_from_slice(&1u32.to_le_bytes());
+                // Bit 0: the signaling channel. Fixed Channels Supported is a
+                // 64-bit mask.
+                let _ = response.extend_from_slice(&1u64.to_le_bytes());
             }
             _ => {
                 let _ = response.extend_from_slice(&info_result::NOT_SUPPORTED.to_le_bytes());
@@ -3054,6 +3059,22 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             code::COMMAND_REJECT,
             &reason.to_le_bytes(),
         )
+    }
+
+    /// Sends a Command Reject for an invalid CID. The reason-specific payload
+    /// echoes the rejected request's destination and source CIDs.
+    fn send_invalid_cid_reject(
+        &mut self,
+        conn_index: usize,
+        identifier: u8,
+        destination_cid: u16,
+        source_cid: u16,
+    ) -> Result<(), Error> {
+        let mut data = [0u8; 6];
+        data[..2].copy_from_slice(&signal::reject_reason::INVALID_CID_IN_REQUEST.to_le_bytes());
+        data[2..4].copy_from_slice(&destination_cid.to_le_bytes());
+        data[4..6].copy_from_slice(&source_cid.to_le_bytes());
+        self.send_response(conn_index, identifier, code::COMMAND_REJECT, &data)
     }
 }
 

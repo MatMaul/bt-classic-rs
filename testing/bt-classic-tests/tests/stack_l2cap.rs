@@ -353,10 +353,61 @@ fn unknown_cid_in_configuration_gets_a_command_reject() {
 
     let response = poll_pdu(&mut stack, &controller, now);
     // L2CAP header (4) + signaling header (4): command code 0x01
-    // (Command Reject), identifier 9.
-    assert_eq!(&response[..6], &[0x06, 0x00, 0x01, 0x00, 0x01, 9]);
-    // Reject reason: invalid CID in request.
-    assert_eq!(&response[8..10], &[0x02, 0x00]);
+    // (Command Reject), identifier 9, and a 6-octet reject payload.
+    assert_eq!(
+        &response[..8],
+        &[0x0a, 0x00, 0x01, 0x00, 0x01, 9, 0x06, 0x00]
+    );
+    // Reject reason 0x0002 (invalid CID in request) echoes the request's
+    // Destination CID and Source CID.
+    assert_eq!(&response[8..], &[0x02, 0x00, 0x42, 0x00, 0x00, 0x00]);
+}
+
+#[test]
+fn unknown_cid_in_disconnection_gets_a_command_reject() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized(&controller, now);
+    let handle = ConnHandle::new(8).unwrap();
+    establish_link(&mut stack, &controller, now, handle, PEER_A);
+    drain(&mut stack);
+
+    let disconnect = signal_command(0x06, 10, &[0x42, 0x00, 0x40, 0x00]);
+    let packet = l2cap_pdu(SIGNALING_CID, &disconnect);
+    stack
+        .handle_acl_data(now, handle, PbFlag::Complete, &packet)
+        .unwrap();
+
+    let response = poll_pdu(&mut stack, &controller, now);
+    assert_eq!(
+        &response[..8],
+        &[0x0a, 0x00, 0x01, 0x00, 0x01, 10, 0x06, 0x00]
+    );
+    assert_eq!(&response[8..], &[0x02, 0x00, 0x42, 0x00, 0x40, 0x00]);
+}
+
+#[test]
+fn connection_request_with_source_cid_zero_gets_invalid_source_cid() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized(&controller, now);
+    let handle = ConnHandle::new(9).unwrap();
+    establish_link(&mut stack, &controller, now, handle, PEER_A);
+    drain(&mut stack);
+    stack.register_psm(PSM, PsmPolicy::accepting(672)).unwrap();
+
+    let request = signal_command(0x02, 1, &[0x01, 0x10, 0x00, 0x00]);
+    let packet = l2cap_pdu(SIGNALING_CID, &request);
+    stack
+        .handle_acl_data(now, handle, PbFlag::Complete, &packet)
+        .unwrap();
+
+    let response = poll_pdu(&mut stack, &controller, now);
+    assert_eq!(&response[4..6], &[0x03, 1]);
+    // Destination CID, source CID, result, status.
+    assert_eq!(&response[8..12], &[0x00, 0x00, 0x00, 0x00]);
+    assert_eq!(&response[12..14], &0x0006u16.to_le_bytes());
+    assert_eq!(&response[14..16], &[0x00, 0x00]);
 }
 
 #[test]
@@ -484,9 +535,15 @@ fn echo_and_information_requests_are_answered() {
         &signal_command(0x0a, 3, &[0x03, 0x00]),
     );
     let fixed = poll_pdu(&mut stack, &controller, now);
+    // Command code 0x0b, identifier 3, 12-octet data (2 type + 2 result +
+    // 8-octet Fixed Channels mask).
+    assert_eq!(&fixed[4..8], &[0x0b, 3, 0x0c, 0x00]);
     assert_eq!(&fixed[8..10], &[0x03, 0x00]); // info type
     assert_eq!(&fixed[10..12], &[0x00, 0x00]); // success
-    assert_eq!(&fixed[12..16], &[0x01, 0x00, 0x00, 0x00]);
+    assert_eq!(
+        &fixed[12..20],
+        &[0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
+    );
 
     inject_signaling(
         &mut stack,

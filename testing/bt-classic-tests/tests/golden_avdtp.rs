@@ -100,8 +100,11 @@ fn signal_encode_vectors() {
         )
         .expect("valid transaction label");
         let signal = vector.signal.map(SignalId::from_raw);
+        // The Start header carries the total number of signal packets in the
+        // fragmented message. It is part of the committed `packet`, so use it
+        // as the encoder input rather than assuming a single-packet message.
         let num_packets = match vector.packet_type {
-            AvdtpPacketType::Start => 1,
+            AvdtpPacketType::Start => *vector.packet.get(1).unwrap_or(&1),
             _ => 0,
         };
         let mut buffer = [0u8; 512];

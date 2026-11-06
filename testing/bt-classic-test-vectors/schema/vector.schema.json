@@ -56,6 +56,10 @@
     "description": {
       "type": "string",
       "description": "Human-readable note."
+    },
+    "comment": {
+      "type": "string",
+      "description": "Free-form verification/provenance note. Accepted on top-level vector objects only."
     }
   },
   "allOf": [

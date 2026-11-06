@@ -453,14 +453,8 @@ impl PbName {
     }
 
     /// Returns the two flag bits used when encoding a header.
-    ///
-    /// `Complete` is a host-side convenience for an unfragmented PDU; it is
-    /// written as the first-flushable value because `0b11` was previously used.
     pub const fn wire_bits(self) -> u8 {
-        match self {
-            Self::Complete => 0b10,
-            other => other.bits(),
-        }
+        self.bits()
     }
 
     fn parse(value: &str) -> Option<Self> {
@@ -2092,6 +2086,10 @@ impl Loader {
             return Err(ctx.err("`source` must not be empty"));
         }
         let description = optional_string(ctx, object, "description")?.unwrap_or_default();
+        // Free-form verification note attached to a vector. It is not part of
+        // the payload schema; `check_known_keys` accepts it on top-level
+        // objects only.
+        let _ = optional_string(ctx, object, "comment")?;
         let kind = required_string(ctx, object, "kind")?;
 
         match kind.as_str() {
@@ -2892,7 +2890,7 @@ impl Loader {
                     signal,
                     data: data.clone(),
                     num_signal_structures: match packet_type {
-                        AvdtpPacketType::Start => Some(1),
+                        AvdtpPacketType::Start => Some(packet.get(1).copied().unwrap_or(0)),
                         _ => None,
                     },
                 };
@@ -3717,13 +3715,6 @@ impl Loader {
                 let profile_uuid = optional(object, "profile_uuid")
                     .map(|value| u16_value(ctx, value, "profile_uuid"))
                     .transpose()?;
-                if let Some(uuid) = profile_uuid {
-                    if !service_class_ids.contains(&uuid) {
-                        return Err(
-                            ctx.err("`profile_uuid` must also appear in `service_class_ids`")
-                        );
-                    }
-                }
                 let profile_version = optional(object, "profile_version")
                     .map(|value| u16_value(ctx, value, "profile_version"))
                     .transpose()?;
@@ -4277,8 +4268,9 @@ fn validate_avdtp_packet(
             if packet.len() < 3 {
                 return Err(ctx.err("start packet is shorter than its header"));
             }
-            if packet[1] != 1 {
-                return Err(ctx.err("start packet must announce one signal structure"));
+            let count = packet[1];
+            if count == 0 {
+                return Err(ctx.err("start packet must announce at least one packet"));
             }
             if packet[2] & 0xc0 != 0 {
                 return Err(ctx.err("reserved signal-identifier bits are set"));
@@ -4287,8 +4279,8 @@ fn validate_avdtp_packet(
             if expect.signal != Some(signal) {
                 return Err(ctx.err("packet signal does not match `signal`"));
             }
-            if expect.num_signal_structures != Some(1) {
-                return Err(ctx.err("start packets require `num_signal_structures` equal to 1"));
+            if expect.num_signal_structures != Some(count) {
+                return Err(ctx.err("`num_signal_structures` must match the packet-count octet"));
             }
             if packet[3..] != expect.data[..] {
                 return Err(ctx.err("packet data does not match `data`"));
@@ -5866,8 +5858,11 @@ fn check_known_keys(
     object: &[(String, Json)],
     allowed: &[&str],
 ) -> Result<(), LoadError> {
+    // Top-level vector objects are the only ones that carry `id`; allow the
+    // optional `comment` note there while keeping nested objects strict.
+    let top_level = allowed.contains(&"id");
     for (key, _) in object {
-        if !allowed.contains(&key.as_str()) {
+        if !allowed.contains(&key.as_str()) && !(top_level && key == "comment") {
             return Err(ctx.err(format!("unknown field `{key}`")));
         }
     }

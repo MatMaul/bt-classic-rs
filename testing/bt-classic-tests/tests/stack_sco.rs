@@ -3,11 +3,11 @@
 mod support;
 
 use bt_classic_core::{
-    ConnHandle, DefaultStack, Error, Event, Instant, ScoLinkType, ScoParams, StackConfig, Status,
-    VoiceSetting, hci::codes::op,
+    ConnHandle, DefaultStack, Error, EscoParams, Event, Instant, ScoLinkType, ScoParams,
+    StackConfig, Status, VoiceSetting, hci::codes::op,
 };
 use support::fake_controller::FakeController;
-use support::stack::{PEER_A, establish_link, initialized};
+use support::stack::{PEER_A, establish_link, initialized, service_sco_commands};
 
 const ACL_HANDLE: u16 = 1;
 const SCO_HANDLE: u16 = 2;
@@ -44,6 +44,21 @@ fn establish_sco(
             op::SETUP_SYNCHRONOUS_CONNECTION
         }
     );
+    if let Some(esco) = params.esco {
+        // Core v5.4 Vol 4 Part E 7.1.45: 59 parameter octets, with Packet_Type
+        // between Max_Latency and Retransmission_Effort.
+        assert_eq!(commands[0].packet[2], 59, "enhanced setup parameter length");
+        assert_eq!(commands[0].packet.len(), 62, "enhanced setup packet length");
+        let packet_type = u16::from_le_bytes([commands[0].packet[59], commands[0].packet[60]]);
+        assert_eq!(
+            packet_type, params.packet_type,
+            "enhanced setup packet type"
+        );
+        assert_eq!(
+            commands[0].packet[61], esco.retransmission_effort,
+            "enhanced setup retransmission effort"
+        );
+    }
     controller.command_status(stack, now, commands[0].opcode, Status::SUCCESS);
 
     controller.synchronous_connection_complete(
@@ -377,6 +392,49 @@ fn incoming_sco_request_can_be_accepted() {
         0,
     );
     assert!(stack.sco_connection(sco_handle()).is_some());
+}
+
+/// An incoming eSCO request accepted with enhanced parameters must use the
+/// enhanced accept command with the spec's 63-octet payload and Packet_Type
+/// between Max_Latency and Retransmission_Effort.
+#[test]
+fn incoming_esco_request_uses_the_enhanced_accept_layout() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = connected(&controller, now);
+    stack.set_sco_acceptance(true);
+
+    controller.connection_request(
+        &mut stack,
+        now,
+        PEER_A,
+        bt_classic_core::ClassOfDevice::UNSPECIFIED,
+        ScoLinkType::Esco.to_hci(),
+    );
+
+    match stack.poll_event().unwrap() {
+        Event::ScoConnectionRequest { addr, link_type } => {
+            assert_eq!(addr, PEER_A);
+            assert_eq!(link_type, ScoLinkType::Esco);
+        }
+        other => panic!("expected ScoConnectionRequest, got {other:?}"),
+    }
+
+    let params = ScoParams::transparent_esco(EscoParams::transparent(8_000, 60, 13, 0x02));
+    stack.accept_sco(now, acl_handle(), params).unwrap();
+    // The strict controller peer validates the enhanced-accept payload and
+    // completes the link.
+    service_sco_commands(
+        &mut stack,
+        &controller,
+        now,
+        PEER_A,
+        sco_handle(),
+        ScoLinkType::Esco,
+    );
+
+    let link = stack.sco_connection(sco_handle()).expect("eSCO link");
+    assert_eq!(link.link_type, ScoLinkType::Esco);
 }
 
 #[test]

@@ -1,9 +1,14 @@
 mod support;
 
-use bt_classic_core::{ConnHandle, Error, Instant, PbFlag, StackConfig, Status, hci::codes::op};
+use bt_classic_core::{
+    AclHeader, AclPacket, BroadcastFlag, ConnHandle, Error, Instant, PbFlag, StackConfig, Status,
+    hci::codes::op,
+};
 use support::{
     fake_controller::FakeController,
-    stack::{initialized, initialized_with},
+    stack::{
+        PEER_A, establish_link, initialized, initialized_with, l2cap_pdu, poll_pdu, signal_command,
+    },
 };
 
 /// Config that enables host flow control, so the advertised ACL buffer count
@@ -127,4 +132,37 @@ fn completed_packets_for_unknown_handles_is_counted() {
 
     assert_eq!(stack.outstanding_acl_packets(), 0);
     assert_eq!(stack.unknown_completed_packets(), 3);
+}
+
+/// A complete L2CAP PDU that fits in one ACL packet must carry the `Complete`
+/// packet-boundary flag on the wire, and the peer must still decode the PDU.
+#[test]
+fn complete_pdu_uses_the_complete_boundary_flag_on_the_wire() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized(&controller, now);
+    let handle = ConnHandle::new(9).unwrap();
+    establish_link(&mut stack, &controller, now, handle, PEER_A);
+    while stack.poll_event().is_some() {}
+
+    // Signal an Echo Request on the signaling channel as one ACL payload.
+    let payload = l2cap_pdu(0x0001, &signal_command(0x08, 1, &[0xaa, 0xbb]));
+    let header = AclHeader::new(handle, PbFlag::Complete, BroadcastFlag::PointToPoint);
+    let mut wire = [0u8; 4 + 16];
+    assert_eq!(header.write(&mut wire, payload.len() as u16).unwrap(), 4);
+    wire[4..4 + payload.len()].copy_from_slice(&payload);
+
+    let parsed = AclPacket::parse(&wire[..4 + payload.len()]).unwrap();
+    assert_eq!(
+        parsed.header.pb,
+        PbFlag::Complete,
+        "a complete L2CAP PDU must use the Complete packet-boundary flag"
+    );
+
+    stack
+        .handle_acl_data(now, parsed.header.handle, parsed.header.pb, parsed.data)
+        .unwrap();
+    let response = poll_pdu(&mut stack, &controller, now);
+    assert_eq!(&response[4..6], &[0x09, 1]);
+    assert_eq!(&response[8..], &[0xaa, 0xbb]);
 }
