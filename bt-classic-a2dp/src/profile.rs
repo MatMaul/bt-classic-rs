@@ -317,8 +317,13 @@ pub const MAX_SBC_CAPABILITIES_LEN: usize = 12;
 
 /// Encodes an SBC capability list in AVDTP form.
 ///
-/// The result contains the Media Transport and SBC Media Codec service
-/// categories, plus the Delay Reporting category when `delay_reporting` is set.
+/// The result contains the Media Transport, SBC Media Codec, and (when
+/// `delay_reporting` is set) Delay Reporting service categories. Delay
+/// Reporting is emitted before Media Codec because some peers commit the
+/// stream configuration as soon as they parse the Media Codec capability and
+/// only record Delay Reporting when it appears later; BTstack behaves this way,
+/// so the capability would be dropped from its `SetConfiguration`.
+///
 /// It is ready to pass to `Session::add_audio_sep` or `Session::set_configuration`.
 /// Delay Reporting belongs in a configuration only when the peer advertised it;
 /// local endpoints can advertise it unconditionally.
@@ -331,15 +336,18 @@ pub fn encode_sbc_capabilities(
     if out.len() < len {
         return Err(Error::InvalidParameter);
     }
-    capabilities.encode(&mut out[4..10])?;
     out[0] = category::MEDIA_TRANSPORT;
     out[1] = 0;
-    out[2] = category::MEDIA_CODEC;
-    out[3] = bt_classic_sbc::CAPABILITY_LEN as u8;
-    if delay_reporting {
-        out[10] = category::DELAY_REPORTING;
-        out[11] = 0;
-    }
+    let codec = if delay_reporting {
+        out[2] = category::DELAY_REPORTING;
+        out[3] = 0;
+        4
+    } else {
+        2
+    };
+    out[codec] = category::MEDIA_CODEC;
+    out[codec + 1] = bt_classic_sbc::CAPABILITY_LEN as u8;
+    capabilities.encode(&mut out[codec + 2..codec + 2 + bt_classic_sbc::CAPABILITY_LEN])?;
     Ok(len)
 }
 
@@ -427,9 +435,9 @@ mod tests {
         .unwrap();
         assert_eq!(len, MAX_SBC_CAPABILITIES_LEN);
         assert_eq!(&bytes[..2], &[category::MEDIA_TRANSPORT, 0]);
-        assert_eq!(&bytes[2..4], &[category::MEDIA_CODEC, 6]);
-        assert_eq!(&bytes[4..10], &[0x00, 0x00, 0x3f, 0xff, 0x02, 0x35]);
-        assert_eq!(&bytes[10..12], &[category::DELAY_REPORTING, 0]);
+        assert_eq!(&bytes[2..4], &[category::DELAY_REPORTING, 0]);
+        assert_eq!(&bytes[4..6], &[category::MEDIA_CODEC, 6]);
+        assert_eq!(&bytes[6..12], &[0x00, 0x00, 0x3f, 0xff, 0x02, 0x35]);
 
         let len = encode_sbc_capabilities(
             &bt_classic_sbc::Capabilities::a2dp_mandatory(),
@@ -438,5 +446,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(len, 10);
+        assert_eq!(&bytes[..2], &[category::MEDIA_TRANSPORT, 0]);
+        assert_eq!(&bytes[2..4], &[category::MEDIA_CODEC, 6]);
+        assert_eq!(&bytes[4..10], &[0x00, 0x00, 0x3f, 0xff, 0x02, 0x35]);
     }
 }

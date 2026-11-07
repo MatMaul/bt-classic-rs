@@ -324,9 +324,7 @@ impl SecurityManager {
     /// A key for another peer is kept, so forgetting one bond does not unpair a
     /// different device.
     pub fn forget(&mut self, addr: BdAddr) {
-        if let Some((known, _)) = self.link_key
-            && known == addr
-        {
+        if matches!(self.link_key, Some((known, _)) if known == addr) {
             self.link_key = None;
         }
     }

@@ -162,6 +162,12 @@ or pacing-related, to rule out CPU contention.
   `AvrcpConfig::browsing_params` to
   `L2capChannelParams::enhanced_retransmission` and secure the ACL link before
   starting AVRCP. Keep the PSM policy's accepted modes in sync.
+- **BTstack A2DP Delay Reporting:** BTstack selects the stream configuration as
+  soon as it parses the Media Codec capability and records Delay Reporting only
+  when that capability is parsed later. Advertise Delay Reporting before the
+  Media Codec category (as `encode_sbc_capabilities` does); otherwise BTstack's
+  `SetConfiguration` omits it and `report_delay` fails with
+  `DelayNotNegotiated`.
 - **BTstack HSP PCM:** the BTstack peer defines `ENABLE_SCO_OVER_HCI` and
   registers `hci_register_sco_packet_handler`, then fills SCO packets with
   `hci_send_sco_packet_buffer`. HSP sets up a legacy SCO link without an L2CAP
