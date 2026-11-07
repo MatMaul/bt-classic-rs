@@ -19,7 +19,6 @@ under [`doc/`](doc/README.md). Read:
 - [`doc/EXAMPLES.md`](doc/EXAMPLES.md), [`doc/LOGGING.md`](doc/LOGGING.md), and
   [`doc/MEMORY.md`](doc/MEMORY.md) for the example, logging, and footprint.
 - [`PLAN.md`](PLAN.md) for the roadmap and milestones.
-- [`CHANGELOG.md`](CHANGELOG.md) for user-visible API changes.
 
 ### Topic routing
 
