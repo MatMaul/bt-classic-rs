@@ -117,9 +117,19 @@ impl AclHeader {
     }
 
     /// Encodes the 16-bit handle/flags field.
+    ///
+    /// [`PbFlag::Complete`] is a host-side convenience for an unfragmented
+    /// higher-layer PDU; the controller-facing value for such a PDU is
+    /// [`PbFlag::FirstFlushable`] (`0b10`), because `0b11` is reserved for ACL
+    /// data packets (Core spec, Vol 4, Part E, section 5.4.2). Peers such as
+    /// Bumble and Zephyr reject `0b11` on receive.
     #[must_use]
     pub const fn to_raw(self) -> u16 {
-        self.handle.raw() | ((self.pb.to_bits() as u16) << 12) | ((self.bc.to_bits() as u16) << 14)
+        let pb = match self.pb {
+            PbFlag::Complete => PbFlag::FirstFlushable,
+            pb => pb,
+        };
+        self.handle.raw() | ((pb.to_bits() as u16) << 12) | ((self.bc.to_bits() as u16) << 14)
     }
 
     /// Writes the complete four-byte ACL header.
@@ -211,14 +221,19 @@ mod tests {
     }
 
     #[test]
-    fn complete_flag_round_trips() {
+    fn complete_flag_is_encoded_as_first_flushable() {
+        // Core spec, Vol 4, Part E, 5.4.2: `0b11` is reserved for ACL data, so
+        // a whole PDU uses the first-flushable value on the wire.
         let header = AclHeader::new(
             ConnHandle::new(0x0123).unwrap(),
             PbFlag::Complete,
             BroadcastFlag::PointToPoint,
         );
-        assert_eq!(header.to_raw(), 0x3123);
-        assert_eq!(AclHeader::from_raw(header.to_raw()), header);
+        assert_eq!(header.to_raw(), 0x2123);
+        assert_eq!(
+            AclHeader::from_raw(header.to_raw()).pb,
+            PbFlag::FirstFlushable
+        );
     }
 
     #[test]

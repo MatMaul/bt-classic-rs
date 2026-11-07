@@ -453,8 +453,15 @@ impl PbName {
     }
 
     /// Returns the two flag bits used when encoding a header.
+    ///
+    /// `Complete` is a host-side convenience for an unfragmented PDU; it is
+    /// written as the first-flushable value because `0b11` is reserved for ACL
+    /// data packets.
     pub const fn wire_bits(self) -> u8 {
-        self.bits()
+        match self {
+            Self::Complete => 0b10,
+            other => other.bits(),
+        }
     }
 
     fn parse(value: &str) -> Option<Self> {

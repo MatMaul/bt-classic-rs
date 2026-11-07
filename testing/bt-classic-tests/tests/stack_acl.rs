@@ -134,10 +134,11 @@ fn completed_packets_for_unknown_handles_is_counted() {
     assert_eq!(stack.unknown_completed_packets(), 3);
 }
 
-/// A complete L2CAP PDU that fits in one ACL packet must carry the `Complete`
-/// packet-boundary flag on the wire, and the peer must still decode the PDU.
+/// A complete L2CAP PDU that fits in one ACL packet is written with the
+/// first-flushable packet-boundary flag on the wire, and the peer must still
+/// decode the PDU.
 #[test]
-fn complete_pdu_uses_the_complete_boundary_flag_on_the_wire() {
+fn complete_pdu_is_written_as_first_flushable_on_the_wire() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
     let mut stack = initialized(&controller, now);
@@ -155,8 +156,8 @@ fn complete_pdu_uses_the_complete_boundary_flag_on_the_wire() {
     let parsed = AclPacket::parse(&wire[..4 + payload.len()]).unwrap();
     assert_eq!(
         parsed.header.pb,
-        PbFlag::Complete,
-        "a complete L2CAP PDU must use the Complete packet-boundary flag"
+        PbFlag::FirstFlushable,
+        "an unfragmented PDU must use the first-flushable packet-boundary flag"
     );
 
     stack

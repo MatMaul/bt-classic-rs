@@ -879,6 +879,15 @@ impl HciLink {
         self.retry_pending(now)?;
         self.send_pending()?;
 
+        // Drive managed security even when the controller has nothing to send.
+        // The read loop below only runs the security state machine after a
+        // successful read, so a quiet link would otherwise never issue the
+        // Authentication Requested/Set Connection Encryption commands.
+        if self.answer_security {
+            self.security.service(now, &mut self.stack);
+            self.send_pending()?;
+        }
+
         for _ in 0..128 {
             match self.reader.next_packet() {
                 Ok(H4Packet::Event { code, params }) => {

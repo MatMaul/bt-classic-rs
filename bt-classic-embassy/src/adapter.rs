@@ -149,7 +149,14 @@ impl PacketToController for RawAcl<'_> {
 
 impl RawAcl<'_> {
     fn raw_header(&self) -> u16 {
-        self.handle.raw() | ((self.pb.to_bits() as u16) << 12)
+        // The core uses `Complete` as a host-side convenience for an
+        // unfragmented PDU. On the wire that is `FirstFlushable`, matching
+        // `bt_classic_core::hci::AclHeader::to_raw`.
+        let pb = match self.pb {
+            PbFlag::Complete => PbFlag::FirstFlushable,
+            other => other,
+        };
+        self.handle.raw() | ((pb.to_bits() as u16) << 12)
     }
 
     fn data_len(&self) -> u16 {
@@ -420,7 +427,7 @@ mod tests {
     }
 
     #[test]
-    fn acl_complete_uses_the_complete_boundary_value() {
+    fn acl_complete_is_encoded_as_first_flushable() {
         let packet = RawAcl {
             handle: ConnHandle::from_bits(0x0123),
             pb: PbFlag::Complete,
@@ -432,7 +439,7 @@ mod tests {
             .write_hci(&mut writer)
             .unwrap_or_else(|never| match never {});
         assert_eq!(out[0], 0x23);
-        assert_eq!(out[1], 0x31);
+        assert_eq!(out[1], 0x21);
         assert_eq!(out[2], 0x03);
         assert_eq!(out[3], 0x00);
         assert_eq!(&out[4..7], &[1, 2, 3]);

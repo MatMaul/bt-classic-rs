@@ -89,6 +89,11 @@ or pacing-related, to rule out CPU contention.
   Unix socket report `ECONNRESET` instead of EOF. `HciLink::service` treats
   reset/aborted/broken transports as a closed link, so lifecycle drains end
   cleanly.
+- **Managed security needs an idle pass:** `HciLink::service` drives
+  `SecurityManager` before the read loop. Running it only after a successful
+  read stalls encrypted tests on a quiet link, because a 2 ms socket timeout
+  exits the loop before the Authentication Requested / Set Connection
+  Encryption commands are queued.
 
 ## Peer quirks
 
