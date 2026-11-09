@@ -87,6 +87,39 @@ impl InquiryMode {
     }
 }
 
+/// Parameters for the Broadcom/Cypress/Infineon `Write_SCO_PCM_Int_Param`
+/// vendor command.
+///
+/// The command selects where the controller sends and receives synchronous
+/// audio. `routing == 0` is the PCM/I2S interface and `routing == 1` is the HCI
+/// transport. The remaining fields only matter for the PCM route; a host that
+/// carries SCO over HCI leaves them zero.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct ScoPcmIntParams {
+    /// SCO routing: 0 = PCM/I2S, 1 = HCI transport, 2 = codec, 3 = I2S.
+    pub routing: u8,
+    /// PCM interface rate: 0 = 128 kbit/s, 1 = 256, 2 = 512, 3 = 1024, 4 = 2048.
+    pub pcm_interface_rate: u8,
+    /// PCM frame type: 0 = short, 1 = long.
+    pub frame_type: u8,
+    /// PCM sync mode: 0 = slave, 1 = master.
+    pub sync_mode: u8,
+    /// PCM clock mode: 0 = slave, 1 = master.
+    pub clock_mode: u8,
+}
+
+impl ScoPcmIntParams {
+    /// Routes synchronous audio over the HCI transport.
+    pub const HCI_TRANSPORT: Self = Self {
+        routing: 1,
+        pcm_interface_rate: 0,
+        frame_type: 0,
+        sync_mode: 0,
+        clock_mode: 0,
+    };
+}
+
 /// A typed HCI command supported by the core.
 ///
 /// Commands carry fixed-size inline parameter storage. This keeps
@@ -154,6 +187,10 @@ pub enum Command {
         /// Total host synchronous data packets.
         sco_packets: u16,
     },
+    /// Enable or disable synchronous flow control reporting.
+    WriteSynchronousFlowControlEnable(bool),
+    /// Set the Broadcom/Cypress/Infineon synchronous audio route.
+    WriteScoPcmIntParam(ScoPcmIntParams),
     /// Start an inquiry.
     Inquiry {
         /// Inquiry Access Code LAP.
@@ -403,6 +440,10 @@ impl Command {
                 codes::op::SET_CONTROLLER_TO_HOST_FLOW_CONTROL
             }
             Self::HostBufferSize { .. } => codes::op::HOST_BUFFER_SIZE,
+            Self::WriteSynchronousFlowControlEnable(_) => {
+                codes::op::WRITE_SYNCHRONOUS_FLOW_CONTROL_ENABLE
+            }
+            Self::WriteScoPcmIntParam(_) => codes::op::WRITE_SCO_PCM_INT_PARAM,
             Self::Inquiry { .. } => codes::op::INQUIRY,
             Self::InquiryCancel => codes::op::INQUIRY_CANCEL,
             Self::RemoteNameRequest { .. } => codes::op::REMOTE_NAME_REQUEST,
@@ -485,6 +526,7 @@ impl Command {
             | Self::WriteSimplePairingMode(_)
             | Self::WriteSecureConnectionsHostSupport(_)
             | Self::WriteAuthenticationEnable(_)
+            | Self::WriteSynchronousFlowControlEnable(_)
             | Self::SetControllerToHostFlowControl(_) => 1,
             Self::WritePageTimeout(_) | Self::WriteConnectionAcceptTimeout(_) => 2,
             Self::WriteLinkSupervisionTimeout { .. } => 4,
@@ -495,6 +537,7 @@ impl Command {
             Self::EnhancedAcceptSynchronousConnectionRequest { .. } => 63,
             Self::WriteVoiceSetting(_) => 2,
             Self::HostBufferSize { .. } => 7,
+            Self::WriteScoPcmIntParam(_) => 5,
             Self::Inquiry { .. } => 5,
             Self::RemoteNameRequest { .. } => 10,
             Self::RemoteNameRequestCancel(_) | Self::CreateConnectionCancel(_) => 6,
@@ -573,6 +616,14 @@ impl Command {
             | Self::WriteSecureConnectionsHostSupport(enabled)
             | Self::WriteAuthenticationEnable(enabled) => out.u8(u8::from(*enabled))?,
             Self::SetControllerToHostFlowControl(mode) => out.u8(*mode)?,
+            Self::WriteSynchronousFlowControlEnable(enabled) => out.u8(u8::from(*enabled))?,
+            Self::WriteScoPcmIntParam(params) => {
+                out.u8(params.routing)?;
+                out.u8(params.pcm_interface_rate)?;
+                out.u8(params.frame_type)?;
+                out.u8(params.sync_mode)?;
+                out.u8(params.clock_mode)?;
+            }
             Self::HostBufferSize {
                 acl_mtu,
                 sco_mtu,
@@ -944,6 +995,37 @@ mod tests {
     }
 
     #[test]
+    fn sco_routing_encodes_the_broadcom_vendor_command() {
+        let mut buffer = [0u8; 8];
+        assert_eq!(
+            encoded(
+                &Command::WriteScoPcmIntParam(ScoPcmIntParams::HCI_TRANSPORT),
+                &mut buffer
+            ),
+            &[0x1c, 0xfc, 0x05, 0x01, 0x00, 0x00, 0x00, 0x00]
+        );
+    }
+
+    #[test]
+    fn synchronous_flow_control_enable_encodes() {
+        let mut buffer = [0u8; 8];
+        assert_eq!(
+            encoded(
+                &Command::WriteSynchronousFlowControlEnable(true),
+                &mut buffer
+            ),
+            &[0x2f, 0x0c, 0x01, 0x01]
+        );
+        assert_eq!(
+            encoded(
+                &Command::WriteSynchronousFlowControlEnable(false),
+                &mut buffer
+            ),
+            &[0x2f, 0x0c, 0x01, 0x00]
+        );
+    }
+
+    #[test]
     fn enhanced_synchronous_connection_uses_esco_parameters() {
         let mut buffer = [0u8; 64];
         let params = ScoParams::transparent_esco(EscoParams::transparent(8_000, 60, 0xffff, 0x02));
@@ -1003,6 +1085,8 @@ mod tests {
                 acl_packets: 0,
                 sco_packets: 0,
             },
+            Command::WriteSynchronousFlowControlEnable(true),
+            Command::WriteScoPcmIntParam(ScoPcmIntParams::HCI_TRANSPORT),
             Command::InquiryCancel,
             Command::ReadVoiceSetting,
             Command::WriteVoiceSetting(VoiceSetting::CVSD),

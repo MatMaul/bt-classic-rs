@@ -100,6 +100,64 @@ fn host_buffer_size_advertises_configured_sco_buffers() {
 }
 
 #[test]
+fn sco_over_hci_routes_synchronous_audio_on_a_broadcom_controller() {
+    let now = Instant::from_micros(0);
+    let config = StackConfig {
+        controller_to_host_flow_control: true,
+        sco_over_hci: true,
+        ..StackConfig::default()
+    };
+    let mut stack = DefaultStack::new(config);
+    // The default fake controller reports manufacturer 0x000f (Broadcom).
+    let controller = FakeController::default();
+
+    stack.init(now);
+    let outcome = controller.run_until_ready(&mut stack, now).unwrap();
+
+    let routing = outcome
+        .commands
+        .iter()
+        .find(|command| command.opcode == op::WRITE_SCO_PCM_INT_PARAM)
+        .expect("the Broadcom SCO routing command should be sent");
+    assert_eq!(
+        routing.packet,
+        [0x1c, 0xfc, 0x05, 0x01, 0x00, 0x00, 0x00, 0x00]
+    );
+
+    let flow_control = outcome
+        .commands
+        .iter()
+        .find(|command| command.opcode == op::WRITE_SYNCHRONOUS_FLOW_CONTROL_ENABLE)
+        .expect("synchronous flow control reporting should be enabled");
+    assert_eq!(flow_control.packet, [0x2f, 0x0c, 0x01, 0x01]);
+}
+
+#[test]
+fn sco_routing_is_not_sent_to_other_manufacturers() {
+    let now = Instant::from_micros(0);
+    let config = StackConfig {
+        sco_over_hci: true,
+        ..StackConfig::default()
+    };
+    let mut stack = DefaultStack::new(config);
+    let mut controller = FakeController::default();
+    // Ericsson, not a controller with the Broadcom SCO routing command.
+    controller.local_version[4] = 0x01;
+    controller.local_version[5] = 0x00;
+
+    stack.init(now);
+    let outcome = controller.run_until_ready(&mut stack, now).unwrap();
+
+    assert!(
+        outcome
+            .commands
+            .iter()
+            .all(|command| command.opcode != op::WRITE_SCO_PCM_INT_PARAM),
+        "the vendor routing command is Broadcom-specific"
+    );
+}
+
+#[test]
 fn local_name_command_carries_config() {
     let now = Instant::from_micros(0);
     let mut config = StackConfig::default();

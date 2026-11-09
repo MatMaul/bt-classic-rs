@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use bt_classic_core::{
     AclHeader, AclPacket, BdAddr, BroadcastFlag, ClassOfDevice, CodingFormat, Command, ConnHandle,
     Error, InquiryMode, IoCapabilities, LinkKey, PbFlag, PinCode, Role, ScanEnable, ScoLinkType,
-    ScoParams, Status, VoiceSetting,
+    ScoParams, ScoPcmIntParams, Status, VoiceSetting,
     hci::{self, HciEvent},
 };
 use bt_classic_test_vectors::{
@@ -130,6 +130,16 @@ fn command_from(vector: &bt_classic_test_vectors::HciCommandVector) -> Command {
             acl_packets: vector.arg_u16("acl_packets"),
             sco_packets: vector.arg_u16("sco_packets"),
         },
+        "WriteSynchronousFlowControlEnable" => {
+            Command::WriteSynchronousFlowControlEnable(vector.arg_bool("enabled"))
+        }
+        "WriteScoPcmIntParam" => Command::WriteScoPcmIntParam(ScoPcmIntParams {
+            routing: vector.arg_u8("routing"),
+            pcm_interface_rate: vector.arg_u8("pcm_interface_rate"),
+            frame_type: vector.arg_u8("frame_type"),
+            sync_mode: vector.arg_u8("sync_mode"),
+            clock_mode: vector.arg_u8("clock_mode"),
+        }),
         "Inquiry" => Command::Inquiry {
             lap: vector.arg_u32("lap"),
             duration: vector.arg_u8("duration"),

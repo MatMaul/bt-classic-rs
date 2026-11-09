@@ -119,7 +119,8 @@ pub use gap::{
     RemoteVersion, SecurityConfig, SecurityRequirements, SecurityState, Uuids16, Uuids32, Uuids128,
 };
 pub use hci::{
-    AclHeader, AclPacket, BroadcastFlag, Command, HciEvent, InquiryMode, PbFlag, ScanEnable, Status,
+    AclHeader, AclPacket, BroadcastFlag, Command, HciEvent, InquiryMode, PbFlag, ScanEnable,
+    ScoPcmIntParams, Status,
 };
 pub use l2cap::{
     ChannelDirection, ChannelId, ChannelInfo, ChannelState, ConnectionResult, DEFAULT_MTU,

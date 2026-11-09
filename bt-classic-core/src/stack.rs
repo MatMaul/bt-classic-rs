@@ -21,8 +21,8 @@ use crate::gap::{
     },
 };
 use crate::hci::{
-    Command, InquiryMode, PbFlag, Status,
-    codes::{EVENT_MASK_DEFAULT, EVENT_MASK_PAGE_2_DEFAULT},
+    Command, InquiryMode, PbFlag, ScoPcmIntParams, Status,
+    codes::{EVENT_MASK_DEFAULT, EVENT_MASK_PAGE_2_DEFAULT, manufacturer},
     event::{self, HciEvent, InquiryResult},
 };
 use crate::l2cap::{
@@ -114,6 +114,22 @@ pub struct StackConfig {
     pub connect_timeout: Duration,
     /// Configure controller-to-host flow control during initialization.
     pub controller_to_host_flow_control: bool,
+    /// Route synchronous (SCO/eSCO) audio over the HCI transport.
+    ///
+    /// Controllers in the Broadcom/Cypress/Infineon family default their
+    /// synchronous audio to the PCM/I2S interface. A host that carries SCO
+    /// over HCI — the only route this stack supports — has to switch the route
+    /// with the vendor `Write_SCO_PCM_Int_Param` command during
+    /// initialization. Without it, such a controller can accept a synchronous
+    /// setup command but never report the resulting link when the PCM
+    /// interface is not wired, which is the case on the Pico W's CYW43439.
+    ///
+    /// The routing command is only sent when the controller reports a
+    /// matching manufacturer, so other controllers are unaffected. When
+    /// [`Self::controller_to_host_flow_control`] is also set, the
+    /// initialization sequence additionally enables synchronous flow control
+    /// reporting.
+    pub sco_over_hci: bool,
     /// Host ACL buffer size advertised when controller-to-host flow control is
     /// configured.
     pub host_acl_mtu: u16,
@@ -168,6 +184,7 @@ impl Default for StackConfig {
             accept_role: Role::Peripheral,
             connect_timeout: Duration::from_secs(10),
             controller_to_host_flow_control: false,
+            sco_over_hci: false,
             host_acl_mtu: 1024,
             host_acl_packets: 8,
             host_sco_mtu: 64,
@@ -224,6 +241,10 @@ pub enum InitStage {
     SetControllerToHostFlowControl,
     /// `Host Buffer Size`
     HostBufferSize,
+    /// `Write Synchronous Flow Control Enable`
+    WriteSynchronousFlowControlEnable,
+    /// Broadcom/Cypress/Infineon `Write_SCO_PCM_Int_Param`
+    WriteScoRouting,
     /// `Write Voice Setting`
     WriteVoiceSetting,
     /// Initialization is complete.
@@ -261,7 +282,9 @@ impl InitStage {
             Self::WriteConnectionAcceptTimeout => Self::WriteAuthenticationEnable,
             Self::WriteAuthenticationEnable => Self::SetControllerToHostFlowControl,
             Self::SetControllerToHostFlowControl => Self::HostBufferSize,
-            Self::HostBufferSize => Self::WriteVoiceSetting,
+            Self::HostBufferSize => Self::WriteSynchronousFlowControlEnable,
+            Self::WriteSynchronousFlowControlEnable => Self::WriteScoRouting,
+            Self::WriteScoRouting => Self::WriteVoiceSetting,
             Self::WriteVoiceSetting | Self::Ready => Self::Ready,
         }
     }
@@ -275,6 +298,8 @@ impl InitStage {
                 | Self::WriteAuthenticationEnable
                 | Self::SetControllerToHostFlowControl
                 | Self::HostBufferSize
+                | Self::WriteSynchronousFlowControlEnable
+                | Self::WriteScoRouting
                 | Self::WriteExtendedInquiryResponse
                 | Self::WriteInquiryMode
                 | Self::WriteVoiceSetting
@@ -303,6 +328,8 @@ impl InitStage {
             Self::WriteAuthenticationEnable => "write-authentication-enable",
             Self::SetControllerToHostFlowControl => "flow-control",
             Self::HostBufferSize => "host-buffer-size",
+            Self::WriteSynchronousFlowControlEnable => "write-sync-flow-control",
+            Self::WriteScoRouting => "write-sco-routing",
             Self::WriteVoiceSetting => "write-voice-setting",
             Self::Ready => "ready",
         }
@@ -4468,6 +4495,21 @@ impl<
             InitStage::SetControllerToHostFlowControl | InitStage::HostBufferSize => {
                 self.config.controller_to_host_flow_control
             }
+            InitStage::WriteSynchronousFlowControlEnable => {
+                self.config.sco_over_hci && self.config.controller_to_host_flow_control
+            }
+            InitStage::WriteScoRouting => {
+                if !self.config.sco_over_hci {
+                    return false;
+                }
+                let Some(version) = self.hci.local_version else {
+                    return false;
+                };
+                matches!(
+                    version.manufacturer,
+                    manufacturer::BROADCOM | manufacturer::CYPRESS | manufacturer::INFINEON
+                )
+            }
             InitStage::WriteVoiceSetting => self.config.voice_setting.is_some(),
             _ => true,
         }
@@ -4544,6 +4586,12 @@ impl<
                     acl_packets: self.config.host_acl_packets,
                     sco_packets: self.config.host_sco_packets,
                 }
+            }
+            InitStage::WriteSynchronousFlowControlEnable => {
+                Command::WriteSynchronousFlowControlEnable(true)
+            }
+            InitStage::WriteScoRouting => {
+                Command::WriteScoPcmIntParam(ScoPcmIntParams::HCI_TRANSPORT)
             }
             InitStage::WriteVoiceSetting => {
                 Command::WriteVoiceSetting(self.config.voice_setting.unwrap_or_default())

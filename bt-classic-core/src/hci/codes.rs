@@ -14,12 +14,24 @@ pub mod ogf {
     pub const STATUS_PARAMETERS: u8 = 0x05;
     /// Testing commands.
     pub const TESTING: u8 = 0x06;
+    /// Vendor-specific commands.
+    pub const VENDOR: u8 = 0x3f;
 }
 
 /// Builds an HCI opcode from an Opcode Group Field and Opcode Command Field.
 #[must_use]
 pub const fn opcode(ogf: u8, ocf: u16) -> u16 {
     ((ogf as u16) << 10) | (ocf & 0x03ff)
+}
+
+/// Controller manufacturer identifiers relevant to initialization.
+pub mod manufacturer {
+    /// Broadcom Corporation.
+    pub const BROADCOM: u16 = 0x000f;
+    /// Cypress Semiconductor Corporation.
+    pub const CYPRESS: u16 = 0x0131;
+    /// Infineon Technologies AG.
+    pub const INFINEON: u16 = 0x0009;
 }
 
 /// Opcodes implemented by this core.
@@ -47,6 +59,8 @@ pub mod op {
     pub const READ_VOICE_SETTING: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x0025);
     /// The `Write Voice Setting` command opcode.
     pub const WRITE_VOICE_SETTING: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x0026);
+    /// The `Write Synchronous Flow Control Enable` command opcode.
+    pub const WRITE_SYNCHRONOUS_FLOW_CONTROL_ENABLE: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x002f);
     /// The `Set Controller to Host Flow Control` command opcode.
     pub const SET_CONTROLLER_TO_HOST_FLOW_CONTROL: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x0031);
     /// The `Host Buffer Size` command opcode.
@@ -63,6 +77,13 @@ pub mod op {
     pub const SET_EVENT_MASK_PAGE_2: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x0063);
     /// The `Write Secure Connections Host Support` command opcode.
     pub const WRITE_SECURE_CONNECTIONS_HOST_SUPPORT: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x007a);
+
+    // Vendor-specific (Broadcom/Cypress/Infineon).
+    /// The `Write_SCO_PCM_Int_Param` vendor command opcode.
+    ///
+    /// Selects whether the controller routes synchronous audio over its PCM/I2S
+    /// interface or over the HCI transport.
+    pub const WRITE_SCO_PCM_INT_PARAM: u16 = opcode(ogf::VENDOR, 0x001c);
 
     // Informational Parameters.
     /// The `Read Local Version Information` command opcode.
@@ -397,6 +418,8 @@ mod tests {
         assert_eq!(op::WRITE_SCAN_ENABLE, 0x0c1a);
         assert_eq!(op::WRITE_INQUIRY_MODE, 0x0c45);
         assert_eq!(op::WRITE_EXTENDED_INQUIRY_RESPONSE, 0x0c52);
+        assert_eq!(op::WRITE_SYNCHRONOUS_FLOW_CONTROL_ENABLE, 0x0c2f);
+        assert_eq!(op::WRITE_SCO_PCM_INT_PARAM, 0xfc1c);
     }
 
     #[test]
