@@ -2056,6 +2056,9 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
         let Some(handle) = self.handle else {
             return Err(Error::UnexpectedState);
         };
+        // Each call gets its own single legacy fallback, so a call that failed
+        // after the fallback does not disarm it for the next one.
+        self.sco_setup_fallback = false;
         self.sco_pending = true;
         if self.codec_negotiation_supported() {
             let codec = self.select_codec();
@@ -2126,10 +2129,19 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
                 let _ = self.send_line(b"OK");
                 self.sco_pending = true;
                 if let Some(handle) = self.handle {
-                    if let Err(error) = self.push_control(ControlAction::Setup {
-                        handle,
-                        params: self.sco_params(codec),
-                    }) {
+                    let params = self.sco_params(codec);
+                    // The codec alone does not say which HCI command goes out:
+                    // mSBC uses `Enhanced Setup Synchronous Connection` with
+                    // explicit codec parameters, CVSD the legacy command, and
+                    // the two fail differently on a controller.
+                    info!(
+                        "hfp",
+                        "synchronous link setup",
+                        u8("codec", codec.id()),
+                        bool("enhanced", params.esco.is_some()),
+                        u16("packet_type", params.packet_type)
+                    );
+                    if let Err(error) = self.push_control(ControlAction::Setup { handle, params }) {
                         self.sco_pending = false;
                         self.emit(HfpEvent::Error(error));
                     }
@@ -2159,10 +2171,15 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
             self.sco_pending = false;
             return Err(Error::UnexpectedState);
         };
-        self.push_control(ControlAction::Setup {
-            handle,
-            params: self.sco_params(codec),
-        })
+        let params = self.sco_params(codec);
+        info!(
+            "hfp",
+            "synchronous link setup",
+            u8("codec", codec.id()),
+            bool("enhanced", params.esco.is_some()),
+            u16("packet_type", params.packet_type)
+        );
+        self.push_control(ControlAction::Setup { handle, params })
     }
 
     fn on_ag_error(&mut self) {
