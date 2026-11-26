@@ -65,6 +65,8 @@ pub mod op {
     pub const SET_CONTROLLER_TO_HOST_FLOW_CONTROL: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x0031);
     /// The `Host Buffer Size` command opcode.
     pub const HOST_BUFFER_SIZE: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x0033);
+    /// The `Host Number Of Completed Packets` command opcode.
+    pub const HOST_NUMBER_OF_COMPLETED_PACKETS: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x0035);
     /// The `Write Link Supervision Timeout` command opcode.
     pub const WRITE_LINK_SUPERVISION_TIMEOUT: u16 = opcode(ogf::CONTROLLER_BASEBAND, 0x0037);
     /// The `Write Inquiry Mode` command opcode.

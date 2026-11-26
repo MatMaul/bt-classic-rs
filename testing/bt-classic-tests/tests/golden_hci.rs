@@ -130,6 +130,10 @@ fn command_from(vector: &bt_classic_test_vectors::HciCommandVector) -> Command {
             acl_packets: vector.arg_u16("acl_packets"),
             sco_packets: vector.arg_u16("sco_packets"),
         },
+        "HostNumberOfCompletedPackets" => Command::HostNumberOfCompletedPackets {
+            handle: handle(),
+            count: vector.arg_u16("count"),
+        },
         "WriteSynchronousFlowControlEnable" => {
             Command::WriteSynchronousFlowControlEnable(vector.arg_bool("enabled"))
         }

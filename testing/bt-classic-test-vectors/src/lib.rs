@@ -5025,6 +5025,7 @@ fn command_argument_keys(command: &str) -> Option<&'static [&'static str]> {
         | "WriteAuthenticationEnable" => &["enabled"],
         "SetControllerToHostFlowControl" => &["mode"],
         "HostBufferSize" => &["acl_mtu", "sco_mtu", "acl_packets", "sco_packets"],
+        "HostNumberOfCompletedPackets" => &["handle", "count"],
         "WriteSynchronousFlowControlEnable" => &["enabled"],
         "WriteScoPcmIntParam" => &[
             "routing",

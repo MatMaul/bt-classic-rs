@@ -81,6 +81,51 @@ fn rejected_flow_control_does_not_stall_acl_transmission() {
 }
 
 #[test]
+fn inbound_acl_packets_return_host_buffers() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized_with(&controller, flow_controlled(), now);
+    let handle = ConnHandle::new(1).unwrap();
+    establish_link(&mut stack, &controller, now, handle, PEER_A);
+
+    // The payload need not belong to an open L2CAP channel: the controller's
+    // buffer is free as soon as the stack has copied the packet.
+    stack
+        .handle_acl_data(now, handle, PbFlag::Complete, &[0, 0, 0, 0])
+        .unwrap();
+    stack
+        .handle_acl_data(now, handle, PbFlag::Complete, &[0, 0, 0, 0])
+        .unwrap();
+
+    let command = stack.poll_command().expect("host completion command");
+    assert_eq!(command.opcode(), op::HOST_NUMBER_OF_COMPLETED_PACKETS);
+    let mut packet = [0u8; 259];
+    let len = command.encode(&mut packet).unwrap();
+    assert_eq!(&packet[3..len], &[1, 0x01, 0x00, 0x02, 0x00]);
+    assert!(
+        stack.poll_command().is_none(),
+        "one command drains the count"
+    );
+}
+
+#[test]
+fn inbound_acl_packets_do_not_return_buffers_without_flow_control() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized(&controller, now);
+    let handle = ConnHandle::new(1).unwrap();
+    establish_link(&mut stack, &controller, now, handle, PEER_A);
+
+    stack
+        .handle_acl_data(now, handle, PbFlag::Complete, &[0, 0, 0, 0])
+        .unwrap();
+    assert!(
+        stack.poll_command().is_none(),
+        "there is no host flow control to replenish"
+    );
+}
+
+#[test]
 fn acl_message_larger_than_controller_mtu_is_fragmented() {
     let now = Instant::from_micros(0);
     let mut controller = FakeController::default();

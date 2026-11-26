@@ -470,6 +470,10 @@ pub(crate) struct ScoLink<const SCO_MTU: usize> {
     /// audio link, so it only gates submission once a completion proves that
     /// the controller accounts for this link.
     pub credits_reported: bool,
+    /// Inbound synchronous packets whose controller-to-host buffers have not
+    /// been returned yet. A `Host Number Of Completed Packets` command drains
+    /// this.
+    pub host_completions: u16,
     pub disconnecting: bool,
     pub tx: Deque<Vec<u8, SCO_MTU>, MAX_SCO_TX_PACKETS>,
     pub rx: Option<Vec<u8, SCO_MTU>>,
@@ -707,6 +711,7 @@ mod tests {
             air_mode: 0,
             outstanding: 0,
             credits_reported: false,
+            host_completions: 0,
             disconnecting: false,
             tx: Deque::new(),
             rx: None,
@@ -730,6 +735,7 @@ mod tests {
             air_mode: 0,
             outstanding: 0,
             credits_reported: false,
+            host_completions: 0,
             disconnecting: false,
             tx: Deque::new(),
             rx: None,

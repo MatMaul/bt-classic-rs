@@ -192,6 +192,9 @@ pub(crate) struct Connection {
     /// ACL fragments outstanding on this connection according to the
     /// controller's completed-packet reports.
     pub outstanding_acl: u16,
+    /// Inbound ACL packets whose controller-to-host buffers have not been
+    /// returned yet. A `Host Number Of Completed Packets` command drains this.
+    pub host_completions: u16,
 }
 
 impl Connection {
@@ -686,6 +689,7 @@ mod tests {
             link_info: Some(LinkInfoStage::Features),
             disconnecting: false,
             outstanding_acl: 0,
+            host_completions: 0,
         };
 
         assert!(state.insert_connection(connection).is_some());

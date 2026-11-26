@@ -113,6 +113,10 @@ pub struct StackConfig {
     /// Maximum time to wait for a connection procedure to complete.
     pub connect_timeout: Duration,
     /// Configure controller-to-host flow control during initialization.
+    ///
+    /// The stack advertises the [`Self::host_acl_packets`] and
+    /// [`Self::host_sco_packets`] buffers and returns them to the controller
+    /// with `Host Number Of Completed Packets` as inbound data is consumed.
     pub controller_to_host_flow_control: bool,
     /// Route synchronous (SCO/eSCO) audio over the HCI transport.
     ///
@@ -914,6 +918,15 @@ impl<
         data: &[u8],
     ) -> Result<(), Error> {
         self.now = now;
+        // The controller handed us one of its ACL buffers. Return it once the
+        // packet has been copied into the stack, whether or not the payload is
+        // accepted, or the controller stops delivering once the advertised
+        // `host_acl_packets` count is exhausted.
+        if self.hci.host_flow_control
+            && let Some(connection) = self.gap.connection_mut(handle)
+        {
+            connection.host_completions = connection.host_completions.saturating_add(1);
+        }
         if data.len() > ACL_MTU {
             warn!(
                 "hci",
@@ -954,6 +967,13 @@ impl<
             line.u8("status", packet_status);
             line.u16("len", data.len().min(u16::MAX as usize) as u16);
         });
+        // As for ACL data, the controller's synchronous buffer is free as soon
+        // as the packet is copied into the link.
+        if self.hci.host_flow_control
+            && let Some(link) = self.sco.link_mut(handle)
+        {
+            link.host_completions = link.host_completions.saturating_add(1);
+        }
         if data.len() > SCO_MTU {
             warn!(
                 "hci",
@@ -1156,6 +1176,14 @@ impl<
     /// Returns the next HCI command to send, if a command slot and controller
     /// credit are available.
     pub fn poll_command(&mut self) -> Option<Command> {
+        // `Host Number Of Completed Packets` generates no completion event, so
+        // it bypasses the single in-flight command slot and the command-credit
+        // accounting. Return inbound buffers before the controller stalls.
+        if let Some(command) = self.take_host_completion() {
+            self.trace_command(&command);
+            return Some(command);
+        }
+
         if self.in_flight.is_some() || self.hci.command_credits == 0 {
             return None;
         }
@@ -1172,19 +1200,59 @@ impl<
                 context: queued.context,
                 deadline: self.now.wrapping_add(self.config.command_timeout),
             });
-            trace!("hci", "tx command", |line| {
-                line.u16("opcode", queued.command.opcode());
-                if queued.command.carries_secret() {
-                    line.text("<redacted>");
-                } else {
-                    let mut buffer = [0u8; 259];
-                    if let Ok(len) = queued.command.encode(&mut buffer) {
-                        line.hex(&buffer[3..len]);
-                    }
-                }
-            });
+            self.trace_command(&queued.command);
             return Some(queued.command);
         }
+    }
+
+    /// Takes one pending controller-to-host completion into a command.
+    ///
+    /// One command can carry a count for a single handle, so each link keeps
+    /// its own counter and the command drains it.
+    fn take_host_completion(&mut self) -> Option<Command> {
+        if !self.hci.host_flow_control {
+            return None;
+        }
+        for slot in &mut self.gap.connections {
+            let Some(connection) = slot.as_mut() else {
+                continue;
+            };
+            if connection.host_completions != 0 {
+                let count = connection.host_completions;
+                connection.host_completions = 0;
+                return Some(Command::HostNumberOfCompletedPackets {
+                    handle: connection.handle,
+                    count,
+                });
+            }
+        }
+        for link in self.sco.links.iter_mut().flatten() {
+            if link.host_completions != 0 {
+                let count = link.host_completions;
+                link.host_completions = 0;
+                return Some(Command::HostNumberOfCompletedPackets {
+                    handle: link.handle,
+                    count,
+                });
+            }
+        }
+        None
+    }
+
+    fn trace_command(&self, command: &Command) {
+        // Without a logging backend the macro expands to nothing.
+        let _ = command;
+        trace!("hci", "tx command", |line| {
+            line.u16("opcode", command.opcode());
+            if command.carries_secret() {
+                line.text("<redacted>");
+            } else {
+                let mut buffer = [0u8; 259];
+                if let Ok(len) = command.encode(&mut buffer) {
+                    line.hex(&buffer[3..len]);
+                }
+            }
+        });
     }
 
     fn command_is_stale(&self, context: CommandContext) -> bool {
@@ -3340,6 +3408,7 @@ impl<
             air_mode,
             outstanding: 0,
             credits_reported: false,
+            host_completions: 0,
             disconnecting: false,
             tx: Deque::new(),
             rx: None,
@@ -3519,6 +3588,7 @@ impl<
             link_info: Some(LinkInfoStage::Features),
             disconnecting: false,
             outstanding_acl: 0,
+            host_completions: 0,
         };
 
         if self.gap.insert_connection(connection).is_none() {
@@ -4724,9 +4794,12 @@ impl<
             }
             InitStage::SetControllerToHostFlowControl => {
                 // The controller now reports `NumberOfCompletedPackets` for
-                // ACL traffic, so its advertised buffer count is a real credit
-                // limit rather than a number that never decrements.
+                // outbound ACL traffic, and expects `Host Number Of Completed
+                // Packets` for the inbound direction. Both flags are set by
+                // this stage; without the second command the controller stalls
+                // inbound data after the advertised host buffer count.
                 self.hci.acl_flow_control = true;
+                self.hci.host_flow_control = true;
             }
             _ => {}
         }
@@ -4837,6 +4910,13 @@ struct HciState {
     /// not report `NumberOfCompletedPackets` for ACL traffic, so the
     /// outstanding count would never decrease and gating on it would stall.
     acl_flow_control: bool,
+    /// Whether controller-to-host flow control is enabled.
+    ///
+    /// Set once `Set Controller To Host Flow Control` succeeds. The host must
+    /// then return buffers with `Host Number Of Completed Packets`, otherwise
+    /// the controller stops delivering ACL and synchronous data after the
+    /// advertised `HostBufferSize` counts are used.
+    host_flow_control: bool,
     /// Whether the missing-synchronous-completion diagnostic has been logged.
     sco_missing_completions_logged: bool,
     command_credits: u8,
@@ -4857,6 +4937,7 @@ impl HciState {
             acl_outstanding: 0,
             sco_outstanding: 0,
             acl_flow_control: false,
+            host_flow_control: false,
             sco_missing_completions_logged: false,
             // The host starts with one command credit until the controller
             // reports the real value.

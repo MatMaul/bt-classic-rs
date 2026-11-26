@@ -189,12 +189,23 @@ SCO/eSCO support belongs to the core. Profiles use it as follows:
   reintroduce a hard gate on `Stack::outstanding_sco_packets` before `poll_sco`.
 - **ACL flow control:** the controller's advertised ACL buffer count from `Read
   Buffer Size` is a credit limit only after `Set Controller To Host Flow
-  Control` succeeds, because that is what makes the controller report
-  `NumberOfCompletedPackets` and decrement `acl_outstanding`. A controller that
+  Control` succeeds, because that is the stage after which the stack trusts
+  `NumberOfCompletedPackets` to decrement `acl_outstanding`. A controller that
   rejects the command with `Command Disallowed` never reports ACL completions,
   so gating `poll_acl` on the count without tracking success would stall
   transmission after that many fragments. `HciState::acl_flow_control` records
   the successful init stage; do not gate on `acl_total_packets` without it.
+- **Controller-to-host flow control:** `Set Controller To Host Flow Control`
+  controls the *inbound* direction, so the host must return each consumed ACL
+  and synchronous packet with `Host Number Of Completed Packets`. The stack
+  tracks the consumed count per link (`Connection::host_completions` and
+  `ScoLink::host_completions`) and emits the command from `poll_command`. It
+  generates no `Command Complete` or `Command Status`, so it bypasses the
+  single in-flight command slot and the command-credit accounting. Without it
+  the controller silently stops delivering inbound data once `Host Buffer Size`
+  advertised counts are exhausted, which looks like a peer that stopped
+  responding mid-handshake. Do not enable this stage without returning the
+  completions.
 - **Host buffer size:** `Host Buffer Size` advertises the configured host
   buffers clamped to the controller's own data packet lengths from `Read Buffer
   Size`, because some controllers reject a host length larger than their own.

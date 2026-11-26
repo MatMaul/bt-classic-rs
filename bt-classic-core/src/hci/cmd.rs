@@ -187,6 +187,18 @@ pub enum Command {
         /// Total host synchronous data packets.
         sco_packets: u16,
     },
+    /// Return controller-to-host buffers to the controller.
+    ///
+    /// This command does not generate a `Command Complete` or `Command
+    /// Status` event. It is only sent while controller-to-host flow control is
+    /// enabled; without it the controller stops delivering ACL/SCO packets
+    /// once the host buffers advertised by [`Self::HostBufferSize`] are used.
+    HostNumberOfCompletedPackets {
+        /// Connection handle the packets belonged to.
+        handle: ConnHandle,
+        /// Number of completed packets for this handle.
+        count: u16,
+    },
     /// Enable or disable synchronous flow control reporting.
     WriteSynchronousFlowControlEnable(bool),
     /// Set the Broadcom/Cypress/Infineon synchronous audio route.
@@ -440,6 +452,9 @@ impl Command {
                 codes::op::SET_CONTROLLER_TO_HOST_FLOW_CONTROL
             }
             Self::HostBufferSize { .. } => codes::op::HOST_BUFFER_SIZE,
+            Self::HostNumberOfCompletedPackets { .. } => {
+                codes::op::HOST_NUMBER_OF_COMPLETED_PACKETS
+            }
             Self::WriteSynchronousFlowControlEnable(_) => {
                 codes::op::WRITE_SYNCHRONOUS_FLOW_CONTROL_ENABLE
             }
@@ -537,6 +552,7 @@ impl Command {
             Self::EnhancedAcceptSynchronousConnectionRequest { .. } => 63,
             Self::WriteVoiceSetting(_) => 2,
             Self::HostBufferSize { .. } => 7,
+            Self::HostNumberOfCompletedPackets { .. } => 5,
             Self::WriteScoPcmIntParam(_) => 5,
             Self::Inquiry { .. } => 5,
             Self::RemoteNameRequest { .. } => 10,
@@ -634,6 +650,11 @@ impl Command {
                 out.u8(*sco_mtu)?;
                 out.le_u16(*acl_packets)?;
                 out.le_u16(*sco_packets)?;
+            }
+            Self::HostNumberOfCompletedPackets { handle, count } => {
+                out.u8(1)?;
+                out.le_u16(handle.raw())?;
+                out.le_u16(*count)?;
             }
             Self::Inquiry {
                 lap,
@@ -1084,6 +1105,10 @@ mod tests {
                 sco_mtu: 0,
                 acl_packets: 0,
                 sco_packets: 0,
+            },
+            Command::HostNumberOfCompletedPackets {
+                handle: ConnHandle::new(1).unwrap(),
+                count: 0,
             },
             Command::WriteSynchronousFlowControlEnable(true),
             Command::WriteScoPcmIntParam(ScoPcmIntParams::HCI_TRANSPORT),
