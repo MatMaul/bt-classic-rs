@@ -1,8 +1,8 @@
 //! AVRCP action application, event mapping, and owned event snapshots.
 
 use bt_classic_avrcp::{
-    AvrcpEvent, AvrcpStatus, CoverArtKind, CoverArtResponseCode, ImageHandle, NotificationEvent,
-    PassthroughOperation, PlayStatus,
+    AvrcpCoverArtEvent, AvrcpEvent, AvrcpStatus, CoverArtKind, CoverArtResponseCode, ImageHandle,
+    NotificationEvent, PassthroughOperation, PlayStatus,
 };
 use bt_classic_core::{DefaultStack, Instant, L2capAction};
 
@@ -111,8 +111,20 @@ pub fn seen(event: AvrcpEvent<'_>) -> Seen {
             uid_counter,
             item_count,
         },
-        AvrcpEvent::CoverArtConnected { .. } => Seen::CoverArtConnected,
-        AvrcpEvent::CoverArtRequest {
+        AvrcpEvent::Disconnected { .. } => Seen::Disconnected,
+        AvrcpEvent::SecurityRequired { .. } => {
+            Seen::Error(bt_classic_avrcp::Error::InsufficientSecurity)
+        }
+        AvrcpEvent::DiscoveryFallback { error, .. } => Seen::Error(error),
+        AvrcpEvent::Error(error) => Seen::Error(error),
+    }
+}
+
+/// Copies one cover-art event into an owned snapshot.
+pub fn seen_cover_art(event: AvrcpCoverArtEvent<'_>) -> Seen {
+    match event {
+        AvrcpCoverArtEvent::Connected { .. } => Seen::CoverArtConnected,
+        AvrcpCoverArtEvent::Request {
             kind,
             image_handle,
             srm,
@@ -122,18 +134,18 @@ pub fn seen(event: AvrcpEvent<'_>) -> Seen {
             image_handle,
             srm,
         },
-        AvrcpEvent::CoverArtContinue { kind, .. } => Seen::CoverArtContinue(kind),
-        AvrcpEvent::CoverArtData {
+        AvrcpCoverArtEvent::Continue { kind, .. } => Seen::CoverArtContinue(kind),
+        AvrcpCoverArtEvent::Data {
             kind, data, end, ..
         } => Seen::CoverArtData {
             kind,
             data: data.to_vec(),
             end,
         },
-        AvrcpEvent::CoverArtComplete { kind, response, .. } => {
+        AvrcpCoverArtEvent::Complete { kind, response, .. } => {
             Seen::CoverArtComplete { kind, response }
         }
-        AvrcpEvent::CoverArtResponse {
+        AvrcpCoverArtEvent::Response {
             kind,
             response,
             length,
@@ -143,13 +155,11 @@ pub fn seen(event: AvrcpEvent<'_>) -> Seen {
             response,
             length,
         },
-        AvrcpEvent::CoverArtDisconnected { .. } => Seen::CoverArtDisconnected,
-        AvrcpEvent::Disconnected { .. } => Seen::Disconnected,
-        AvrcpEvent::SecurityRequired { .. } => {
+        AvrcpCoverArtEvent::Disconnected { .. } => Seen::CoverArtDisconnected,
+        AvrcpCoverArtEvent::SecurityRequired { .. } => {
             Seen::Error(bt_classic_avrcp::Error::InsufficientSecurity)
         }
-        AvrcpEvent::DiscoveryFallback { error, .. } => Seen::Error(error),
-        AvrcpEvent::Error(error) => Seen::Error(error),
+        AvrcpCoverArtEvent::Error(error) => Seen::Error(error),
     }
 }
 

@@ -2,8 +2,17 @@
 
 The crate implements AVCTP framing and transactions, the AV/C codec, AVRCP
 control and browsing PDUs through 1.6, the `AvrcpController`/`AvrcpTarget`
-facades, and controller/target SDP records. AVRCP 1.6 cover art is embedded
-BIP Image Pull over OBEX, described in [OBEX](OBEX.md).
+facades, and controller/target SDP records. AVRCP 1.6 cover art is a separate
+`AvrcpCoverArt` facade over BIP Image Pull, described in [OBEX](OBEX.md).
+
+The AVCTP facades and `AvrcpCoverArt` are generic over their buffer capacities.
+`DefaultBufferProfile`/`SmallBufferProfile` and
+`DefaultCoverArtProfile`/`SmallCoverArtProfile` name common sets; the facades
+default to the `Default*` values. `DefaultAvrcpTarget`, `DefaultAvrcpController`,
+`DefaultAvrcpCoverArt`, `SmallAvrcpTarget`, `SmallAvrcpController`, and
+`SmallAvrcpCoverArt` are ready-made aliases for the two sets. The core facades
+carry no cover-art state, so an application that never instantiates
+`AvrcpCoverArt` pays nothing for it.
 
 ## SDP records
 
@@ -45,8 +54,9 @@ form.
 - Applications own the player state, metadata, play status, browsing database,
   and cover-art image store. The facade provides default target behavior for
   common cases.
-- Security: require an authenticated/encrypted link before
-  control/browsing/cover-art channels open.
+- Security: require an authenticated/encrypted link before control/browsing
+  channels open; `AvrcpCoverArt` applies its own security policy to the OBEX
+  channel.
 - A controller falls back to the well-known control PSM when SDP discovery
   fails (configurable).
 
@@ -57,7 +67,15 @@ form.
 - The CT advertises `GET_IMAGE_PROPERTIES`, `GET_IMAGE`, and
   `GET_LINKED_THUMBNAIL` and uses BIP Image Pull to fetch images by handle.
 - Cover art travels over a separate OBEX/GOEP session, not over AVCTP. The OBEX
-  layer is implemented in `bt-classic-obex` and embedded in the AVRCP facades.
+  layer is implemented in `bt-classic-obex` and owned by `AvrcpCoverArt`.
+- An application creates `AvrcpCoverArt` only when it wants cover art. It
+  registers the OBEX PSM with `AvrcpCoverArt::register_psm` (target role), calls
+  `listen` (target) or `connect` (controller), and forwards every core event to
+  both the AVRCP facade and the cover-art facade. Actions from both are applied
+  to the same stack and `PendingActions`.
+- The controller passes `AvrcpController::peer_cover_art_psm()` as the optional
+  PSM to `AvrcpCoverArt::connect`; `None` falls back to a separate BIP service
+  search, which some peers do not publish.
 - The application provides/consumes image bytes in bounded chunks; the profile
   does not allocate image-sized buffers.
 
@@ -159,28 +177,30 @@ For an AVRCP Target (TG):
   browsing folders. Update it (or call the `notify_*` methods) when the player
   state changes; the facade never owns application media state.
 - **AVRCP 1.6 cover art:** it is BIP Image Pull over OBEX/GOEP on a separate
-  L2CAP channel discovered through SDP, not an AVCTP PDU. Enable
-  `AvrcpConfig::cover_art` and publish a BIP Imaging Responder record (from
+  L2CAP channel discovered through SDP, not an AVCTP PDU. Create an
+  `AvrcpCoverArt` and publish a BIP Imaging Responder record (from
   `bt-classic-obex`) alongside the AVRCP 1.6 target record. The target returns
   its `TargetConfig::default_cover_art` handle for `DefaultCoverArt`; the
-  controller discovers the BIP service, then sends OBEX `GET` requests for
-  image properties, the image, and linked thumbnails. Image bytes never cross
-  AVCTP.
+  controller discovers the BIP service or uses the advertised PSM, then sends
+  OBEX `GET` requests for image properties, the image, and linked thumbnails.
+  Image bytes never cross AVCTP.
 - **Cover-art PSM advertisement:** an AVRCP target advertises its cover-art
   OBEX PSM as the second entry in the record's additional protocol descriptor
   list, after the browsing PSM. Use
   `avrcp_target_record_with_cover_art!(features, version, psm)`; BTstack's
   cover-art client and Zephyr's controller discover the PSM there, and a
   standalone BIP record alone is not enough for an AVRCP controller.
-- **Cover-art event routing:** the embedded OBEX session uses the standard OBEX
-  PSM `0x1001`, but its SDP discovery and L2CAP channel share the core's SDP
-  and L2CAP events with AVCTP. `Engine::handle_core_event` routes SDP events to
-  the cover-art session while it is discovering and routes L2CAP data/closes by
-  the session's channel ID. Do not start the AVRCP and BIP SDP discoveries at
-  the same time, and do not register the OBEX PSM with an `auto_accept` policy
-  on the target side or the target will not see `L2capChannelRequest`.
-- **Cover-art buffers:** the embedded BIP client/server use 512-octet packets
-  and bodies. Advertise and honour `max_packet`, chunk larger objects with
-  `respond_cover_art`, and keep SRM state consistent: with SRM active the
-  target may stream several responses without a new `GET`, while without SRM
-  each `Continue` needs another bare `GET`.
+- **Cover-art event routing:** `AvrcpCoverArt` owns the OBEX session. The
+  AVRCP facades ignore non-AVCTP PSMs and unknown channel IDs, and the OBEX
+  session filters SDP events by its own channel, so an application can forward
+  every core event to both facades. Do not register the OBEX PSM with an
+  `auto_accept` policy on the target side or the target will not see
+  `L2capChannelRequest`. Start the AVRCP and BIP SDP discoveries separately if
+  both are used, and deliver each facade's actions before polling it again.
+- **Cover-art buffers:** `AvrcpCoverArt` is generic over `PACKET`, `BODY`,
+  `ACTIONS`, `EVENTS`, and `OUT`. Keep `BODY >= PACKET`: a body header larger
+  than `BODY` is rejected as malformed rather than truncated. Advertise and
+  honour `max_packet`, chunk larger objects with `respond_cover_art`, and keep
+  SRM state consistent: with SRM active the target may stream several
+  responses without a new `GET`, while without SRM each `Continue` needs
+  another bare `GET`.

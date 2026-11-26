@@ -78,7 +78,7 @@
 mod common;
 
 use bt_classic_a2dp::{A2dpEvent, A2dpSource, SourceConfig, SourceState};
-use bt_classic_avrcp::{AvrcpConfig, AvrcpEvent, AvrcpTarget};
+use bt_classic_avrcp::{AvrcpConfig, AvrcpEvent, SmallAvrcpTarget};
 use bt_classic_core::{
     AUTH_REQUIREMENT_BONDING, BdAddr, ClassOfDevice, ConnHandle, DefaultStack, Duration, Error,
     Event, InquiryParams, Instant, IoCapabilities, LinkKey, PendingActions, Role, ScanEnable,
@@ -259,7 +259,7 @@ struct Options {
 /// an HFP/HSP Audio Gateway over the same ACL link.
 struct AudioSourceApp {
     source: A2dpSource<'static>,
-    avrcp: AvrcpTarget,
+    avrcp: SmallAvrcpTarget,
     gateway: AudioGateway<'static>,
     pending: PendingActions,
     selection: Selection,
@@ -335,7 +335,7 @@ impl AudioSourceApp {
                 PcmRing::new(A2DP_PCM.init([0; bt_classic_a2dp::source::DEFAULT_PCM_SAMPLES])),
             )
             .expect("A2DP source config"),
-            avrcp: AvrcpTarget::new(AvrcpConfig {
+            avrcp: SmallAvrcpTarget::new(AvrcpConfig {
                 browsing: false,
                 transaction_timeout: Duration::from_secs(5),
                 ..AvrcpConfig::default()

@@ -3,17 +3,6 @@
 use bt_classic_core::wire::Reader;
 use bt_classic_core::{debug, info, warn};
 
-use bt_classic_core::collections::Deque;
-use bt_classic_core::{
-    BdAddr, ChannelDirection, ChannelId, ConnHandle, ConnectionResult, DEFAULT_MTU, Event, Instant,
-    L2capAction, L2capChannelParams, L2capEvent, LinkEvent, SecurityRequirements, SecurityState,
-    Status, sdp::SDP_PSM,
-};
-use bt_classic_obex::{
-    BipClient, BipClientEvent, BipObjectType, BipServer, BipServerEvent, ImageHandle, ObexConfig,
-    ObexState, ResponseCode,
-};
-
 use crate::avc::{
     self, Ctype, Message as AvcMessage, OPCODE_SUBUNIT_INFO, OPCODE_UNIT_INFO, SUBUNIT_ID_IGNORE,
     SUBUNIT_PANEL, SUBUNIT_UNIT,
@@ -33,10 +22,16 @@ use crate::pdu::{
     PDU_SET_BROWSED_PLAYER, PduError, PlayStatus, PlayStatusInfo,
 };
 use crate::profile::{
-    AvrcpConfig, AvrcpEvent, AvrcpRole, AvrcpState, CoverArtKind, MAX_CONTROL_MESSAGE, MAX_EVENTS,
-    MAX_METADATA, MAX_METADATA_BLOCKS, PassthroughOperation, TargetConfig,
+    AvrcpConfig, AvrcpEvent, AvrcpRole, AvrcpState, MAX_DEFAULT_COVER_ART, PassthroughOperation,
+    TargetConfig,
 };
 use crate::sdp::{self, Discovery, SdpAction, discovery};
+use bt_classic_core::collections::Deque;
+use bt_classic_core::{
+    BdAddr, ChannelDirection, ChannelId, ConnHandle, ConnectionResult, DEFAULT_MTU, Event, Instant,
+    L2capAction, L2capChannelParams, L2capEvent, LinkEvent, SecurityRequirements, SecurityState,
+    Status, sdp::SDP_PSM,
+};
 
 /// Maximum number of queued control L2CAP operations.
 const MAX_ACTIONS: usize = 8;
@@ -53,23 +48,23 @@ const MAX_CONTROL_OUT: usize = 4;
 /// Maximum number of queued browsing messages.
 const MAX_BROWSING_OUT: usize = 2;
 
-/// Largest packet accepted from the peer, matching the default L2CAP MTU.
-const MAX_PACKET: usize = 672;
+/// Number of metadata blocks kept for borrowed `Metadata` events.
+const MAX_METADATA_BLOCKS: usize = 2;
 
 #[derive(Clone, Copy, Debug)]
-struct OutMessage {
+struct OutMessage<const MSG: usize> {
     transaction: u8,
     message_type: MessageType,
     len: u16,
-    data: [u8; MAX_CONTROL_MESSAGE],
+    data: [u8; MSG],
 }
 
-impl OutMessage {
+impl<const MSG: usize> OutMessage<MSG> {
     fn new(transaction: u8, message_type: MessageType, payload: &[u8]) -> Result<Self, Error> {
-        if payload.len() > MAX_CONTROL_MESSAGE {
+        if payload.len() > MSG {
             return Err(Error::NoResources);
         }
-        let mut data = [0u8; MAX_CONTROL_MESSAGE];
+        let mut data = [0u8; MSG];
         data[..payload.len()].copy_from_slice(payload);
         Ok(Self {
             transaction,
@@ -80,18 +75,18 @@ impl OutMessage {
     }
 }
 
-struct Channel<const OUT: usize> {
+struct Channel<const OUT: usize, const MSG: usize, const PKT: usize> {
     cid: Option<ChannelId>,
     mtu: u16,
-    rx: Reassembler<MAX_CONTROL_MESSAGE>,
-    out: Deque<OutMessage, OUT>,
-    framer: Framer<MAX_CONTROL_MESSAGE>,
-    frame: [u8; MAX_PACKET],
+    rx: Reassembler<MSG>,
+    out: Deque<OutMessage<MSG>, OUT>,
+    framer: Framer<MSG>,
+    frame: [u8; PKT],
     frame_len: usize,
     frame_returned: bool,
 }
 
-impl<const OUT: usize> Channel<OUT> {
+impl<const OUT: usize, const MSG: usize, const PKT: usize> Channel<OUT, MSG, PKT> {
     const fn new() -> Self {
         Self {
             cid: None,
@@ -99,7 +94,7 @@ impl<const OUT: usize> Channel<OUT> {
             rx: Reassembler::new(),
             out: Deque::new(),
             framer: Framer::new(),
-            frame: [0; MAX_PACKET],
+            frame: [0; PKT],
             frame_len: 0,
             frame_returned: false,
         }
@@ -107,7 +102,10 @@ impl<const OUT: usize> Channel<OUT> {
 
     fn open(&mut self, cid: ChannelId, mtu: u16) {
         self.cid = Some(cid);
-        self.mtu = mtu.clamp(avctp::START_HEADER_LEN as u16, MAX_PACKET as u16);
+        self.mtu = mtu.clamp(
+            avctp::START_HEADER_LEN as u16,
+            PKT.min(u16::MAX as usize) as u16,
+        );
         self.rx.reset();
         self.out.clear();
         self.framer = Framer::new();
@@ -298,84 +296,32 @@ enum QueuedEvent {
     Error(Error),
 }
 
-/// The embedded BIP Image Pull transport used for AVRCP 1.6 cover art.
-///
-/// The OBEX session is role-specific and owns its own bounded packet and body
-/// buffers. Image bytes never cross the AVCTP channels.
-enum CoverArt {
-    Client(BipClient<512, 512, 8, 8, 4>),
-    Server(BipServer<512, 512, 8, 8, 4>),
-}
-
-impl CoverArt {
-    fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Error> {
-        match self {
-            Self::Client(client) => client.handle_core_event(now, event).map_err(Into::into),
-            Self::Server(server) => server.handle_core_event(now, event).map_err(Into::into),
-        }
-    }
-
-    fn handle_timeout(&mut self, now: Instant) {
-        match self {
-            Self::Client(client) => client.handle_timeout(now),
-            Self::Server(server) => server.handle_timeout(now),
-        }
-    }
-
-    fn next_deadline(&self) -> Option<Instant> {
-        match self {
-            Self::Client(client) => client.next_deadline(),
-            Self::Server(server) => server.next_deadline(),
-        }
-    }
-
-    const fn state(&self) -> ObexState {
-        match self {
-            Self::Client(client) => client.state(),
-            Self::Server(server) => server.state(),
-        }
-    }
-
-    const fn channel(&self) -> Option<ChannelId> {
-        match self {
-            Self::Client(client) => client.channel(),
-            Self::Server(server) => server.channel(),
-        }
-    }
-
-    const fn is_connected(&self) -> bool {
-        match self {
-            Self::Client(client) => client.is_connected(),
-            Self::Server(server) => server.is_connected(),
-        }
-    }
-
-    fn disconnect(&mut self, now: Instant) -> Result<(), Error> {
-        match self {
-            Self::Client(client) => client.disconnect(now).map_err(Into::into),
-            Self::Server(server) => server.disconnect(now).map_err(Into::into),
-        }
-    }
-}
-
 /// The shared AVRCP engine.
-pub(crate) struct Engine {
+///
+/// `CONTROL_MESSAGE`, `BROWSING_MESSAGE`, `PACKET`, `METADATA`, and `EVENTS`
+/// bound the AVCTP reassembly/framing buffers, the metadata blocks kept for
+/// borrowed events, and the application event queue.
+pub(crate) struct Engine<
+    const CONTROL_MESSAGE: usize,
+    const BROWSING_MESSAGE: usize,
+    const PACKET: usize,
+    const METADATA: usize,
+    const EVENTS: usize,
+> {
     role: AvrcpRole,
     config: AvrcpConfig,
     target: TargetConfig,
     discovery: Discovery,
-    control: Channel<MAX_CONTROL_OUT>,
-    browsing: Channel<MAX_BROWSING_OUT>,
+    control: Channel<MAX_CONTROL_OUT, CONTROL_MESSAGE, PACKET>,
+    browsing: Channel<MAX_BROWSING_OUT, BROWSING_MESSAGE, PACKET>,
     actions: Deque<ControlAction, MAX_ACTIONS>,
-    events: Deque<QueuedEvent, MAX_EVENTS>,
+    events: Deque<QueuedEvent, EVENTS>,
     pending: [Option<Pending>; MAX_TRANSACTIONS],
     registrations: [Option<Registration>; MAX_REGISTRATIONS],
-    metadata: [[u8; MAX_METADATA]; MAX_METADATA_BLOCKS],
+    metadata: [[u8; METADATA]; MAX_METADATA_BLOCKS],
     metadata_next: usize,
     pending_browsing_psm: Option<u16>,
     peer_cover_art_psm: Option<u16>,
-    cover_art: Option<CoverArt>,
-    cover_art_psm: Option<u16>,
     now: Instant,
     handle: Option<ConnHandle>,
     addr: Option<BdAddr>,
@@ -392,32 +338,22 @@ pub(crate) struct Engine {
     protocol_errors: u32,
 }
 
-impl Engine {
+impl<
+    const CONTROL_MESSAGE: usize,
+    const BROWSING_MESSAGE: usize,
+    const PACKET: usize,
+    const METADATA: usize,
+    const EVENTS: usize,
+> Engine<CONTROL_MESSAGE, BROWSING_MESSAGE, PACKET, METADATA, EVENTS>
+{
     pub(crate) fn new(role: AvrcpRole, config: AvrcpConfig) -> Result<Self, Error> {
         if config.target.volume > 0x7f {
             return Err(Error::InvalidParameter);
         }
-        if config.target.default_cover_art.len() > ImageHandle::MAX_LEN {
+        if config.target.default_cover_art.len() > MAX_DEFAULT_COVER_ART {
             return Err(Error::InvalidParameter);
         }
-        let cover_art = if config.cover_art.enabled {
-            let obex = ObexConfig {
-                security: None,
-                params: config.cover_art.params,
-                target: None,
-                discovery_uuid: bt_classic_core::well_known::IMAGING_RESPONDER,
-                srm: config.cover_art.srm,
-                max_packet: config.cover_art.max_packet,
-                sdp_max_bytes: config.cover_art.sdp_max_bytes,
-                response_timeout: config.cover_art.response_timeout,
-            };
-            Some(match role {
-                AvrcpRole::Controller => CoverArt::Client(BipClient::new(obex)?),
-                AvrcpRole::Target => CoverArt::Server(BipServer::new(obex)?),
-            })
-        } else {
-            None
-        };
+        Self::validate_buffers()?;
         Ok(Self {
             role,
             config,
@@ -429,12 +365,10 @@ impl Engine {
             events: Deque::new(),
             pending: [None; MAX_TRANSACTIONS],
             registrations: [None; MAX_REGISTRATIONS],
-            metadata: [[0; MAX_METADATA]; MAX_METADATA_BLOCKS],
+            metadata: [[0; METADATA]; MAX_METADATA_BLOCKS],
             metadata_next: 0,
             pending_browsing_psm: None,
             peer_cover_art_psm: None,
-            cover_art,
-            cover_art_psm: None,
             now: Instant::ZERO,
             handle: None,
             addr: None,
@@ -450,6 +384,30 @@ impl Engine {
             events_dropped: 0,
             protocol_errors: 0,
         })
+    }
+
+    /// Rejects buffer profiles that cannot frame or reassemble a message.
+    fn validate_buffers() -> Result<(), Error> {
+        let header = avctp::START_HEADER_LEN;
+        if CONTROL_MESSAGE == 0 || BROWSING_MESSAGE == 0 || METADATA == 0 || EVENTS == 0 {
+            return Err(Error::InvalidParameter);
+        }
+        if CONTROL_MESSAGE > u16::MAX as usize
+            || BROWSING_MESSAGE > u16::MAX as usize
+            || PACKET > u16::MAX as usize
+        {
+            return Err(Error::InvalidParameter);
+        }
+        if PACKET <= header
+            || CONTROL_MESSAGE + header > PACKET
+            || BROWSING_MESSAGE + header > PACKET
+        {
+            return Err(Error::InvalidParameter);
+        }
+        if METADATA > CONTROL_MESSAGE {
+            return Err(Error::InvalidParameter);
+        }
+        Ok(())
     }
 
     #[must_use]
@@ -495,7 +453,7 @@ impl Engine {
         if target.volume > 0x7f {
             return Err(Error::InvalidParameter);
         }
-        if target.default_cover_art.len() > ImageHandle::MAX_LEN {
+        if target.default_cover_art.len() > MAX_DEFAULT_COVER_ART {
             return Err(Error::InvalidParameter);
         }
         self.target = target;
@@ -517,34 +475,15 @@ impl Engine {
         self.browsing.is_open()
     }
 
+    /// Returns the cover-art OBEX PSM advertised by the peer's AVRCP record.
+    ///
+    /// A controller passes this to [`crate::AvrcpCoverArt::connect`] so a peer
+    /// that publishes the cover-art transport only in its AVRCP additional
+    /// protocol descriptor list can be reached without a separate BIP service
+    /// search.
     #[must_use]
-    pub(crate) fn is_cover_art_connected(&self) -> bool {
-        self.cover_art.as_ref().is_some_and(CoverArt::is_connected)
-    }
-
-    pub(crate) fn cover_art_state(&self) -> Option<ObexState> {
-        self.cover_art.as_ref().map(CoverArt::state)
-    }
-
-    fn cover_art_channel(&self) -> Option<ChannelId> {
-        self.cover_art.as_ref().and_then(CoverArt::channel)
-    }
-
-    fn cover_art_discovering(&self) -> bool {
-        matches!(self.cover_art_state(), Some(ObexState::Discovering))
-    }
-
-    fn is_cover_art_psm(&self, psm: u16) -> bool {
-        self.cover_art.is_some()
-            && (psm == bt_classic_core::OBEX_PSM || self.cover_art_psm == Some(psm))
-    }
-
-    /// Forwards a core event to the embedded cover-art session.
-    fn forward_cover_art(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Error> {
-        match &mut self.cover_art {
-            Some(cover_art) => cover_art.handle_core_event(now, event),
-            None => Ok(()),
-        }
+    pub(crate) const fn peer_cover_art_psm(&self) -> Option<u16> {
+        self.peer_cover_art_psm
     }
 
     // ---- Role commands -------------------------------------------------
@@ -587,158 +526,6 @@ impl Engine {
         self.begin_control(handle, CONTROL_PSM, None)
     }
 
-    pub(crate) fn connect_cover_art(
-        &mut self,
-        now: Instant,
-        psm: Option<u16>,
-    ) -> Result<(), Error> {
-        self.now = now;
-        if self.role != AvrcpRole::Controller {
-            return Err(Error::UnexpectedState);
-        }
-        self.require_controller_connected()?;
-        if !self.security_satisfied() {
-            return Err(Error::InsufficientSecurity);
-        }
-        let Some(handle) = self.handle else {
-            return Err(Error::UnexpectedState);
-        };
-        let Some(CoverArt::Client(client)) = &mut self.cover_art else {
-            return Err(Error::Unsupported);
-        };
-        // A target that advertises AVRCP 1.6 cover art publishes the OBEX PSM
-        // in its AVRCP record's additional protocol descriptor list. Prefer
-        // that over a separate BIP service search, which not every peer
-        // publishes (Zephyr's AVRCP target, for example, only advertises the
-        // additional list).
-        match psm.or(self.peer_cover_art_psm) {
-            Some(psm) => {
-                debug!(
-                    "avrcp",
-                    "cover art connect",
-                    text("using the advertised psm"),
-                    u16("psm", psm)
-                );
-                client.connect_direct(now, handle, psm)
-            }
-            None => {
-                debug!(
-                    "avrcp",
-                    "cover art connect",
-                    text("discovering the imaging responder")
-                );
-                client.connect(now, handle)
-            }
-        }
-        .map_err(Into::into)
-    }
-
-    pub(crate) fn disconnect_cover_art(&mut self, now: Instant) -> Result<(), Error> {
-        self.now = now;
-        let Some(cover_art) = &mut self.cover_art else {
-            return Err(Error::Unsupported);
-        };
-        cover_art.disconnect(now)
-    }
-
-    pub(crate) fn get_cover_art_properties(
-        &mut self,
-        now: Instant,
-        handle: ImageHandle,
-    ) -> Result<(), Error> {
-        self.now = now;
-        let Some(CoverArt::Client(client)) = &mut self.cover_art else {
-            return Err(Error::Unsupported);
-        };
-        debug!("avrcp", "cover art request", text("image properties"));
-        client.get_image_properties(now, handle).map_err(Into::into)
-    }
-
-    pub(crate) fn get_cover_art_image(
-        &mut self,
-        now: Instant,
-        handle: ImageHandle,
-        descriptor: Option<&[u8]>,
-    ) -> Result<(), Error> {
-        self.now = now;
-        let Some(CoverArt::Client(client)) = &mut self.cover_art else {
-            return Err(Error::Unsupported);
-        };
-        debug!(
-            "avrcp",
-            "cover art request",
-            text("image"),
-            bool("descriptor", descriptor.is_some())
-        );
-        client
-            .get_image(now, handle, descriptor)
-            .map_err(Into::into)
-    }
-
-    pub(crate) fn get_cover_art_thumbnail(
-        &mut self,
-        now: Instant,
-        handle: ImageHandle,
-    ) -> Result<(), Error> {
-        self.now = now;
-        let Some(CoverArt::Client(client)) = &mut self.cover_art else {
-            return Err(Error::Unsupported);
-        };
-        debug!("avrcp", "cover art request", text("linked thumbnail"));
-        client.get_linked_thumbnail(now, handle).map_err(Into::into)
-    }
-
-    pub(crate) fn respond_cover_art(
-        &mut self,
-        now: Instant,
-        kind: CoverArtKind,
-        length: u32,
-        data: &[u8],
-        end_of_body: bool,
-    ) -> Result<(), Error> {
-        self.now = now;
-        let Some(CoverArt::Server(server)) = &mut self.cover_art else {
-            return Err(Error::Unsupported);
-        };
-        debug!("avrcp", "cover art response", |line| {
-            line.text(match kind {
-                CoverArtKind::Properties => "properties",
-                CoverArtKind::Image => "image",
-                CoverArtKind::Thumbnail => "thumbnail",
-            });
-            line.bool("final", end_of_body);
-        });
-        match kind {
-            CoverArtKind::Properties => server
-                .respond_properties(now, ResponseCode::Success, length, data, end_of_body)
-                .map_err(Into::into),
-            CoverArtKind::Image => server
-                .respond_image(now, BipObjectType::Image, length, data, end_of_body)
-                .map_err(Into::into),
-            CoverArtKind::Thumbnail => server
-                .respond_image(
-                    now,
-                    BipObjectType::LinkedThumbnail,
-                    length,
-                    data,
-                    end_of_body,
-                )
-                .map_err(Into::into),
-        }
-    }
-
-    pub(crate) fn respond_cover_art_error(
-        &mut self,
-        now: Instant,
-        code: ResponseCode,
-    ) -> Result<(), Error> {
-        self.now = now;
-        let Some(CoverArt::Server(server)) = &mut self.cover_art else {
-            return Err(Error::Unsupported);
-        };
-        server.respond_error(now, code).map_err(Into::into)
-    }
-
     pub(crate) fn listen(&mut self, now: Instant) -> Result<(), Error> {
         self.now = now;
         if self.role != AvrcpRole::Target {
@@ -754,9 +541,6 @@ impl Engine {
             return Err(Error::UnexpectedState);
         }
         self.listening = true;
-        if let Some(CoverArt::Server(server)) = &mut self.cover_art {
-            server.listen(now)?;
-        }
         if self.handle.is_some() {
             if !self.security_satisfied() {
                 self.require_security();
@@ -810,10 +594,6 @@ impl Engine {
         if let Some(handle) = self.handle {
             self.discovery.abort(handle);
         }
-        if let Some(cover_art) = &mut self.cover_art {
-            let _ = cover_art.disconnect(now);
-        }
-        self.cover_art_psm = None;
         if let Some(cid) = self.browsing.cid {
             self.browsing.close();
             let _ = self.push_action(ControlAction::Disconnect { cid });
@@ -913,11 +693,11 @@ impl Engine {
         self.now = now;
         self.require_controller_connected()?;
 
-        let mut params = [0u8; MAX_CONTROL_MESSAGE];
+        let mut params = [0u8; CONTROL_MESSAGE];
         let params_len = command.encode(&mut params)?;
         let pdu = command.pdu_id();
         let ctype = command_ctype(&command);
-        let mut frame = [0u8; MAX_CONTROL_MESSAGE];
+        let mut frame = [0u8; CONTROL_MESSAGE];
         let frame_len =
             avc::encode_vendor_dependent(ctype, pdu, &params[..params_len], &mut frame)?;
 
@@ -949,10 +729,10 @@ impl Engine {
             return Err(Error::UnexpectedState);
         }
 
-        let mut params = [0u8; MAX_CONTROL_MESSAGE];
+        let mut params = [0u8; BROWSING_MESSAGE];
         let params_len = command.encode(&mut params)?;
         let pdu = command.pdu_id();
-        let mut frame = [0u8; MAX_CONTROL_MESSAGE];
+        let mut frame = [0u8; BROWSING_MESSAGE];
         let frame_len = pdu::encode_browsing_frame(pdu, &params[..params_len], &mut frame)?;
 
         let transaction = self.begin_transaction(PendingKind::Vendor {
@@ -985,10 +765,10 @@ impl Engine {
             return Err(Error::UnexpectedState);
         }
 
-        let mut params = [0u8; MAX_CONTROL_MESSAGE];
+        let mut params = [0u8; CONTROL_MESSAGE];
         params[0] = event.as_raw();
         let len = 1 + value.encode(&mut params[1..])?;
-        let mut frame = [0u8; MAX_CONTROL_MESSAGE];
+        let mut frame = [0u8; CONTROL_MESSAGE];
         let frame_len = avc::encode_vendor_dependent(
             Ctype::ChangedStable,
             PDU_REGISTER_NOTIFICATION,
@@ -1088,21 +868,9 @@ impl Engine {
         self.now = now;
         if let Some(link) = event.link() {
             return match link {
-                LinkEvent::Connected { handle, addr } => {
-                    let result = self.on_connected(handle, addr);
-                    self.forward_cover_art(now, event)?;
-                    result
-                }
-                LinkEvent::Disconnected { handle, reason } => {
-                    let result = self.on_disconnected(handle, reason);
-                    self.forward_cover_art(now, event)?;
-                    result
-                }
-                LinkEvent::SecurityState { handle, state } => {
-                    let result = self.on_security(handle, state);
-                    self.forward_cover_art(now, event)?;
-                    result
-                }
+                LinkEvent::Connected { handle, addr } => self.on_connected(handle, addr),
+                LinkEvent::Disconnected { handle, reason } => self.on_disconnected(handle, reason),
+                LinkEvent::SecurityState { handle, state } => self.on_security(handle, state),
                 LinkEvent::SecurityRequired {
                     handle,
                     requirements,
@@ -1119,20 +887,6 @@ impl Engine {
         if let Some(l2cap) = event.l2cap() {
             return match l2cap {
                 L2capEvent::Request { handle, cid, psm } => {
-                    if self.role == AvrcpRole::Target && self.is_cover_art_psm(psm) {
-                        if !self.security_satisfied() {
-                            warn!(
-                                "avrcp",
-                                "cover art channel rejected",
-                                text("security requirements not met")
-                            );
-                            return self.push_action(ControlAction::Reject {
-                                cid,
-                                result: ConnectionResult::SecurityBlock,
-                            });
-                        }
-                        return self.forward_cover_art(now, event);
-                    }
                     self.on_channel_request(handle, cid, psm)
                 }
                 L2capEvent::Opened {
@@ -1141,30 +895,13 @@ impl Engine {
                     psm,
                     mtu,
                     direction,
-                } => {
-                    let cover_art = (psm == SDP_PSM && self.cover_art_discovering())
-                        || (psm != SDP_PSM && self.is_cover_art_psm(psm));
-                    if cover_art {
-                        return self.forward_cover_art(now, event);
-                    }
-                    self.on_channel_opened(handle, cid, psm, mtu, direction)
-                }
-                L2capEvent::Data { handle, cid, data } => {
-                    if self.cover_art_channel() == Some(cid) {
-                        return self.forward_cover_art(now, event);
-                    }
-                    self.on_data(handle, cid, data)
-                }
+                } => self.on_channel_opened(handle, cid, psm, mtu, direction),
+                L2capEvent::Data { handle, cid, data } => self.on_data(handle, cid, data),
                 L2capEvent::Closed {
                     handle,
                     cid,
                     reason,
-                } => {
-                    if self.cover_art_channel() == Some(cid) || self.cover_art_discovering() {
-                        return self.forward_cover_art(now, event);
-                    }
-                    self.on_channel_closed(handle, cid, reason)
-                }
+                } => self.on_channel_closed(handle, cid, reason),
                 L2capEvent::TxReady { .. } => Ok(()),
             };
         }
@@ -1173,9 +910,6 @@ impl Engine {
         }
         if self.role != AvrcpRole::Controller {
             return Ok(());
-        }
-        if self.cover_art_discovering() {
-            return self.forward_cover_art(now, event);
         }
         match sdp::handle_input(&mut self.discovery, event) {
             Ok(Some(info)) => {
@@ -1245,9 +979,6 @@ impl Engine {
                 self.emit(QueuedEvent::Error(Error::Timeout));
             }
         }
-        if let Some(cover_art) = &mut self.cover_art {
-            cover_art.handle_timeout(now);
-        }
     }
 
     pub(crate) fn next_deadline(&self) -> Option<Instant> {
@@ -1256,12 +987,6 @@ impl Engine {
             let Some(value) = pending.deadline else {
                 continue;
             };
-            deadline = Some(match deadline {
-                Some(current) if current.as_micros() <= value.as_micros() => current,
-                _ => value,
-            });
-        }
-        if let Some(value) = self.cover_art.as_ref().and_then(CoverArt::next_deadline) {
             deadline = Some(match deadline {
                 Some(current) if current.as_micros() <= value.as_micros() => current,
                 _ => value,
@@ -1309,19 +1034,6 @@ impl Engine {
             return Some(L2capAction::Send { cid, data });
         }
 
-        if let Some(cover_art) = &mut self.cover_art {
-            let action = match cover_art {
-                CoverArt::Client(client) => client.poll_action(),
-                CoverArt::Server(server) => server.poll_action(),
-            };
-            if let Some(action) = action {
-                if let L2capAction::Connect { psm, .. } = action {
-                    self.cover_art_psm = Some(psm);
-                }
-                return Some(action);
-            }
-        }
-
         None
     }
 
@@ -1352,7 +1064,7 @@ impl Engine {
                 QueuedEvent::Metadata { handle, block, len } => AvrcpEvent::Metadata {
                     handle,
                     attributes: &self.metadata[usize::from(block)]
-                        [..usize::from(len).min(MAX_METADATA)],
+                        [..usize::from(len).min(METADATA)],
                 },
                 QueuedEvent::PlayStatus { handle, status } => {
                     AvrcpEvent::PlayStatus { handle, status }
@@ -1412,133 +1124,7 @@ impl Engine {
             });
         }
 
-        self.poll_cover_art_event()
-    }
-
-    fn poll_cover_art_event(&mut self) -> Option<AvrcpEvent<'_>> {
-        match self.cover_art.as_mut()? {
-            CoverArt::Client(client) => {
-                let event = client.poll_event()?;
-                Some(match event {
-                    BipClientEvent::Connected { handle, .. } => {
-                        info!("avrcp", "cover art channel up", u16("handle", handle.raw()));
-                        AvrcpEvent::CoverArtConnected { handle }
-                    }
-                    BipClientEvent::Response {
-                        handle,
-                        object,
-                        code,
-                        length,
-                    } => AvrcpEvent::CoverArtResponse {
-                        handle,
-                        kind: object.map(CoverArtKind::from_object),
-                        response: code,
-                        length,
-                    },
-                    BipClientEvent::Data {
-                        handle,
-                        object,
-                        data,
-                        end,
-                    } => AvrcpEvent::CoverArtData {
-                        handle,
-                        kind: CoverArtKind::from_object(object),
-                        data,
-                        end,
-                    },
-                    BipClientEvent::Complete {
-                        handle,
-                        object,
-                        response,
-                    } => {
-                        debug!(
-                            "avrcp",
-                            "cover art complete",
-                            u8("response", response.as_raw())
-                        );
-                        AvrcpEvent::CoverArtComplete {
-                            handle,
-                            kind: Some(CoverArtKind::from_object(object)),
-                            response,
-                        }
-                    }
-                    BipClientEvent::Disconnected { handle, reason } => {
-                        info!(
-                            "avrcp",
-                            "cover art channel down",
-                            u16("handle", handle.raw())
-                        );
-                        AvrcpEvent::CoverArtDisconnected { handle, reason }
-                    }
-                    BipClientEvent::SecurityRequired {
-                        handle,
-                        requirements,
-                    } => AvrcpEvent::SecurityRequired {
-                        handle,
-                        requirements,
-                    },
-                    BipClientEvent::Error(error) => AvrcpEvent::Error(Error::Obex(error)),
-                })
-            }
-            CoverArt::Server(server) => {
-                let event = server.poll_event()?;
-                Some(match event {
-                    BipServerEvent::Connected { handle, .. } => {
-                        info!("avrcp", "cover art channel up", u16("handle", handle.raw()));
-                        AvrcpEvent::CoverArtConnected { handle }
-                    }
-                    BipServerEvent::Request { handle, request } => {
-                        debug!("avrcp", "cover art request", bool("srm", request.srm));
-                        AvrcpEvent::CoverArtRequest {
-                            handle,
-                            kind: request.object.map(CoverArtKind::from_object),
-                            image_handle: request.image_handle,
-                            srm: request.srm,
-                        }
-                    }
-                    BipServerEvent::Continue { handle, object } => {
-                        debug!("avrcp", "cover art continuation", |line| {
-                            line.text(match object {
-                                BipObjectType::ImageProperties => "properties",
-                                BipObjectType::Image => "image",
-                                BipObjectType::LinkedThumbnail => "thumbnail",
-                            });
-                        });
-                        AvrcpEvent::CoverArtContinue {
-                            handle,
-                            kind: CoverArtKind::from_object(object),
-                        }
-                    }
-                    BipServerEvent::Data { handle, data, end } => AvrcpEvent::CoverArtData {
-                        handle,
-                        kind: CoverArtKind::Image,
-                        data,
-                        end,
-                    },
-                    BipServerEvent::Complete { handle, response } => AvrcpEvent::CoverArtComplete {
-                        handle,
-                        kind: None,
-                        response,
-                    },
-                    BipServerEvent::Disconnected { handle, reason } => {
-                        info!(
-                            "avrcp",
-                            "cover art channel down",
-                            u16("handle", handle.raw())
-                        );
-                        AvrcpEvent::CoverArtDisconnected { handle, reason }
-                    }
-                    BipServerEvent::SecurityRequired {
-                        handle,
-                        requirements,
-                    } => AvrcpEvent::SecurityRequired {
-                        handle,
-                        requirements,
-                    },
-                    BipServerEvent::Error(error) => AvrcpEvent::Error(Error::Obex(error)),
-                })
-            }
-        }
+        None
     }
 
     // ---- Link handling -------------------------------------------------
@@ -1572,7 +1158,6 @@ impl Engine {
             );
         }
         self.discovery.reset();
-        self.cover_art_psm = None;
         self.control.close();
         self.browsing.close();
         self.actions.clear();
@@ -1627,8 +1212,8 @@ impl Engine {
         psm: u16,
     ) -> Result<(), Error> {
         if psm != CONTROL_PSM && psm != BROWSING_PSM {
-            // Cover art is handled by the embedded OBEX session; other PSMs
-            // belong to another profile.
+            // Cover art runs on its own OBEX facade; other PSMs belong to
+            // another profile.
             return Ok(());
         }
         if self.handle.is_some() && self.handle != Some(handle) {
@@ -1724,8 +1309,8 @@ impl Engine {
         }
 
         if psm != CONTROL_PSM && psm != BROWSING_PSM {
-            // The embedded OBEX session owns the cover-art channel; other PSMs
-            // belong to another profile.
+            // Cover art runs on its own OBEX facade; other PSMs belong to
+            // another profile.
             return Ok(());
         }
 
@@ -2145,7 +1730,7 @@ impl Engine {
             count += 1;
         }
 
-        let mut response = [0u8; MAX_CONTROL_MESSAGE];
+        let mut response = [0u8; CONTROL_MESSAGE];
         let len = pdu::encode_element_attributes_response(&attributes[..count], &mut response)?;
         self.respond_implemented(transaction, PDU_GET_ELEMENT_ATTRIBUTES, &response[..len])
     }
@@ -2354,7 +1939,7 @@ impl Engine {
         pdu: u8,
         params: &[u8],
     ) -> Result<(), Error> {
-        let mut frame = [0u8; MAX_CONTROL_MESSAGE];
+        let mut frame = [0u8; CONTROL_MESSAGE];
         let len = avc::encode_vendor_dependent(ctype, pdu, params, &mut frame)?;
         self.control
             .enqueue(transaction, MessageType::Response, &frame[..len])
@@ -2607,7 +2192,7 @@ impl Engine {
     fn store_metadata(&mut self, params: &[u8]) {
         let block = self.metadata_next;
         self.metadata_next = (self.metadata_next + 1) % MAX_METADATA_BLOCKS;
-        let len = params.len().min(MAX_METADATA);
+        let len = params.len().min(METADATA);
         self.metadata[block][..len].copy_from_slice(&params[..len]);
         if let Some(handle) = self.handle {
             self.emit(QueuedEvent::Metadata {
@@ -3038,18 +2623,18 @@ fn pending_pdu(kind: PendingKind) -> u8 {
     }
 }
 
-fn feed_channel<const OUT: usize>(
-    channel: &mut Channel<OUT>,
+fn feed_channel<const OUT: usize, const MSG: usize, const PKT: usize>(
+    channel: &mut Channel<OUT, MSG, PKT>,
     data: &[u8],
-) -> Result<Option<IncomingMessage>, AvctpError> {
+) -> Result<Option<IncomingMessage<MSG>>, AvctpError> {
     if !channel.push(data)? {
         return Ok(None);
     }
 
     let transaction = channel.rx.transaction();
     let message_type = channel.rx.message_type();
-    let mut data = [0u8; MAX_CONTROL_MESSAGE];
-    let len = channel.rx.payload().len().min(MAX_CONTROL_MESSAGE);
+    let mut data = [0u8; MSG];
+    let len = channel.rx.payload().len().min(MSG);
     data[..len].copy_from_slice(&channel.rx.payload()[..len]);
     channel.rx.reset();
     Ok(Some(IncomingMessage {
@@ -3060,10 +2645,10 @@ fn feed_channel<const OUT: usize>(
     }))
 }
 
-struct IncomingMessage {
+struct IncomingMessage<const MSG: usize> {
     transaction: u8,
     message_type: MessageType,
-    data: [u8; MAX_CONTROL_MESSAGE],
+    data: [u8; MSG],
     len: usize,
 }
 
@@ -3110,7 +2695,9 @@ mod tests {
 
     #[test]
     fn failed_discovery_falls_back_to_the_control_psm() {
-        let mut engine = Engine::new(AvrcpRole::Controller, AvrcpConfig::default()).unwrap();
+        let mut engine =
+            Engine::<512, 512, 672, 512, 16>::new(AvrcpRole::Controller, AvrcpConfig::default())
+                .unwrap();
         let addr = BdAddr::new([0x06, 0x05, 0x04, 0x03, 0x02, 0x01]);
         let handle = ConnHandle::new(0x0001).unwrap();
         let now = Instant::ZERO;

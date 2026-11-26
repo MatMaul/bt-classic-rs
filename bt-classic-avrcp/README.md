@@ -4,8 +4,13 @@ Sans-IO AVCTP and AVRCP controller/target profiles for Bluetooth Classic.
 
 The crate provides AVCTP framing and transactions, the AV/C codec, control and
 browsing PDUs through AVRCP 1.6, absolute volume, notifications, automatic target
-responses, AVRCP 1.6 cover art over an embedded OBEX/BIP Image Pull transport,
-and controller/target SDP records.
+responses, an optional AVRCP 1.6 cover-art OBEX/BIP Image Pull facade, and
+controller/target SDP records.
+
+The AVCTP facades and the cover-art facade are generic over their buffer
+capacities. `DefaultBufferProfile`/`SmallBufferProfile` and their cover-art
+counterparts name common sets; an application that never creates an
+`AvrcpCoverArt` pays nothing for cover art.
 
 `no_std` by default, allocation-free, and `unsafe`-free. MSRV: 1.87.
 
@@ -19,7 +24,7 @@ and controller/target SDP records.
 ## Documentation
 
 - API reference: <https://docs.rs/bt-classic-avrcp>
-- AVCTP, AV/C, AVRCP, browsing, and cover art:
+- AVCTP, AV/C, AVRCP, browsing, and the cover-art facade:
   <https://github.com/MatMaul/bt-classic-rs/blob/main/doc/profiles/AVRCP.md>
 - OBEX/BIP cover-art transport:
   <https://github.com/MatMaul/bt-classic-rs/blob/main/doc/profiles/OBEX.md>

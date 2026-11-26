@@ -2,7 +2,6 @@
 
 use bt_classic_core::wire::Writer;
 use bt_classic_core::{BdAddr, ConnHandle, Error as CoreError, Event, Instant, L2capAction};
-use bt_classic_obex::ImageHandle;
 
 use crate::error::Error;
 use crate::pdu::{
@@ -15,11 +14,28 @@ use crate::session::Engine;
 pub const MAX_ATTRIBUTE_IDS: usize = 16;
 
 /// An AVRCP Controller.
-pub struct AvrcpController {
-    engine: Engine,
+///
+/// The const parameters bound the AVCTP message reassembly/framing buffers,
+/// the metadata blocks retained for borrowed events, and the application event
+/// queue. See [`crate::DefaultBufferProfile`] and [`crate::SmallBufferProfile`].
+pub struct AvrcpController<
+    const CONTROL_MESSAGE: usize = { crate::profile::DefaultBufferProfile::CONTROL_MESSAGE },
+    const BROWSING_MESSAGE: usize = { crate::profile::DefaultBufferProfile::BROWSING_MESSAGE },
+    const PACKET: usize = { crate::profile::DefaultBufferProfile::PACKET },
+    const METADATA: usize = { crate::profile::DefaultBufferProfile::METADATA },
+    const EVENTS: usize = { crate::profile::DefaultBufferProfile::EVENTS },
+> {
+    engine: Engine<CONTROL_MESSAGE, BROWSING_MESSAGE, PACKET, METADATA, EVENTS>,
 }
 
-impl AvrcpController {
+impl<
+    const CONTROL_MESSAGE: usize,
+    const BROWSING_MESSAGE: usize,
+    const PACKET: usize,
+    const METADATA: usize,
+    const EVENTS: usize,
+> AvrcpController<CONTROL_MESSAGE, BROWSING_MESSAGE, PACKET, METADATA, EVENTS>
+{
     /// Creates a controller.
     pub fn new(config: AvrcpConfig) -> Result<Self, Error> {
         Ok(Self {
@@ -70,15 +86,14 @@ impl AvrcpController {
         self.engine.is_browsing()
     }
 
-    /// Returns whether the AVRCP 1.6 cover-art OBEX connection is open.
+    /// Returns the cover-art OBEX PSM advertised by the target's AVRCP record.
+    ///
+    /// Pass this to [`crate::AvrcpCoverArt::connect`]. A target that publishes
+    /// the cover-art transport only in its AVRCP additional protocol descriptor
+    /// list (Zephyr, for example) is reachable without a separate BIP search.
     #[must_use]
-    pub fn is_cover_art_connected(&self) -> bool {
-        self.engine.is_cover_art_connected()
-    }
-
-    /// Returns the cover-art transport state, when cover art is enabled.
-    pub fn cover_art_state(&self) -> Option<bt_classic_obex::ObexState> {
-        self.engine.cover_art_state()
+    pub const fn peer_cover_art_psm(&self) -> Option<u16> {
+        self.engine.peer_cover_art_psm()
     }
 
     /// Returns the target's `SupportedFeatures` mask.
@@ -124,50 +139,6 @@ impl AvrcpController {
     /// Closes the browsing channel.
     pub fn disconnect_browsing(&mut self, now: Instant) -> Result<(), Error> {
         self.engine.disconnect_browsing(now)
-    }
-
-    /// Discovers the target's BIP Imaging Responder and opens the cover-art
-    /// OBEX channel.
-    pub fn connect_cover_art(&mut self, now: Instant) -> Result<(), Error> {
-        self.engine.connect_cover_art(now, None)
-    }
-
-    /// Opens the cover-art OBEX channel on a known PSM.
-    pub fn connect_cover_art_direct(&mut self, now: Instant, psm: u16) -> Result<(), Error> {
-        self.engine.connect_cover_art(now, Some(psm))
-    }
-
-    /// Closes the cover-art OBEX channel.
-    pub fn disconnect_cover_art(&mut self, now: Instant) -> Result<(), Error> {
-        self.engine.disconnect_cover_art(now)
-    }
-
-    /// Fetches the properties of a cover-art image.
-    pub fn get_cover_art_properties(
-        &mut self,
-        now: Instant,
-        handle: ImageHandle,
-    ) -> Result<(), Error> {
-        self.engine.get_cover_art_properties(now, handle)
-    }
-
-    /// Fetches a cover-art image.
-    pub fn get_cover_art_image(
-        &mut self,
-        now: Instant,
-        handle: ImageHandle,
-        descriptor: Option<&[u8]>,
-    ) -> Result<(), Error> {
-        self.engine.get_cover_art_image(now, handle, descriptor)
-    }
-
-    /// Fetches a linked cover-art thumbnail.
-    pub fn get_cover_art_thumbnail(
-        &mut self,
-        now: Instant,
-        handle: ImageHandle,
-    ) -> Result<(), Error> {
-        self.engine.get_cover_art_thumbnail(now, handle)
     }
 
     /// Closes the AVRCP channels.
@@ -446,7 +417,15 @@ fn encode_attributes(attributes: &[u32], out: &mut [u8]) -> Result<usize, Error>
     Ok(writer.written())
 }
 
-impl bt_classic_core::ActionSource for AvrcpController {
+impl<
+    const CONTROL_MESSAGE: usize,
+    const BROWSING_MESSAGE: usize,
+    const PACKET: usize,
+    const METADATA: usize,
+    const EVENTS: usize,
+> bt_classic_core::ActionSource
+    for AvrcpController<CONTROL_MESSAGE, BROWSING_MESSAGE, PACKET, METADATA, EVENTS>
+{
     type Action<'a>
         = L2capAction<'a>
     where

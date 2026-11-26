@@ -29,9 +29,9 @@ The workspace currently contains thirteen crates:
 - [`bt-classic-avrcp`](bt-classic-avrcp/) — the sans-IO AVCTP and AVRCP
   controller/target profiles: transaction labels, fragmentation and
   reassembly, the AV/C codec, control and browsing PDUs through AVRCP 1.6,
-  absolute volume, notifications, automatic target responses, AVRCP 1.6 cover
-  art over an embedded OBEX/BIP Image Pull transport, and controller/target
-  SDP records.
+  absolute volume, notifications, automatic target responses, an optional
+  AVRCP 1.6 cover-art OBEX/BIP Image Pull facade, and controller/target SDP
+  records. The facades are generic over their buffer capacities.
 - [`bt-classic-obex`](bt-classic-obex/) — the sans-IO OBEX/GOEP session and
   BIP Image Pull client/server used by AVRCP 1.6 cover art: header and packet
   codecs, CONNECT/DISCONNECT/GET/PUT/ABORT/SETPATH, single-response mode,

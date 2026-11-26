@@ -22,10 +22,10 @@ use bt_classic_avrcp::pdu::{
     PDU_SET_BROWSED_PLAYER, SCOPE_MEDIA_PLAYER,
 };
 use bt_classic_avrcp::{
-    AvrcpConfig, AvrcpController, AvrcpEvent, AvrcpState, AvrcpStatus, AvrcpTarget, CoverArtConfig,
-    CoverArtKind, CoverArtResponseCode, ImageHandle, MetadataConfig, NotificationEvent,
-    PassthroughOperation, PlayStatus, TargetConfig, avrcp_target_record,
-    avrcp_target_record_with_cover_art,
+    AvrcpConfig, AvrcpController, AvrcpCoverArt, AvrcpCoverArtConfig, AvrcpCoverArtEvent,
+    AvrcpEvent, AvrcpRole, AvrcpState, AvrcpStatus, AvrcpTarget, CoverArtKind,
+    CoverArtResponseCode, ImageHandle, MetadataConfig, NotificationEvent, PassthroughOperation,
+    PlayStatus, TargetConfig, avrcp_target_record, avrcp_target_record_with_cover_art,
 };
 use bt_classic_core::{
     BdAddr, ConnHandle, DEFAULT_MTU, DefaultStack, ErtmParams, Event as CoreEvent, Instant,
@@ -33,7 +33,7 @@ use bt_classic_core::{
     StackConfig,
 };
 use bt_classic_obex::bip_imaging_responder_record;
-use bt_classic_tests::support::avrcp::{Seen, seen};
+use bt_classic_tests::support::avrcp::{Seen, seen, seen_cover_art};
 use bt_classic_tests::support::{avrcp as shared_avrcp, pending::PendingL2cap, record::CoreRecord};
 
 use super::interop::{
@@ -242,54 +242,10 @@ impl Device {
         }
     }
 
-    fn connect_cover_art(&mut self, now: Instant) -> Result<(), bt_classic_avrcp::Error> {
+    fn peer_cover_art_psm(&self) -> Option<u16> {
         match self {
-            Self::Controller(controller) => controller.connect_cover_art(now),
-            Self::Target(_) => Err(bt_classic_avrcp::Error::UnexpectedState),
-        }
-    }
-
-    fn get_cover_art_properties(
-        &mut self,
-        now: Instant,
-        handle: ImageHandle,
-    ) -> Result<(), bt_classic_avrcp::Error> {
-        match self {
-            Self::Controller(controller) => controller.get_cover_art_properties(now, handle),
-            Self::Target(_) => Err(bt_classic_avrcp::Error::UnexpectedState),
-        }
-    }
-
-    fn get_cover_art_image(
-        &mut self,
-        now: Instant,
-        handle: ImageHandle,
-    ) -> Result<(), bt_classic_avrcp::Error> {
-        match self {
-            // Zephyr's BIP server only matches GetImage when the request
-            // carries an image descriptor.
-            Self::Controller(controller) => {
-                controller.get_cover_art_image(now, handle, Some(b"image/jpeg"))
-            }
-            Self::Target(_) => Err(bt_classic_avrcp::Error::UnexpectedState),
-        }
-    }
-
-    fn get_cover_art_thumbnail(
-        &mut self,
-        now: Instant,
-        handle: ImageHandle,
-    ) -> Result<(), bt_classic_avrcp::Error> {
-        match self {
-            Self::Controller(controller) => controller.get_cover_art_thumbnail(now, handle),
-            Self::Target(_) => Err(bt_classic_avrcp::Error::UnexpectedState),
-        }
-    }
-
-    fn is_cover_art_connected(&self) -> bool {
-        match self {
-            Self::Controller(controller) => controller.is_cover_art_connected(),
-            Self::Target(target) => target.is_cover_art_connected(),
+            Self::Controller(controller) => controller.peer_cover_art_psm(),
+            Self::Target(_) => None,
         }
     }
 
@@ -322,7 +278,7 @@ pub struct AvrcpHarness {
     clock: Clock,
     device: Device,
     role: AvrcpSessionRole,
-    cover_art: bool,
+    cover_art_device: Option<AvrcpCoverArt>,
     events: Vec<Seen>,
     pending: PendingL2cap,
     last_command: &'static str,
@@ -421,11 +377,6 @@ impl AvrcpHarness {
                 AvrcpController::new(AvrcpConfig {
                     browsing,
                     browsing_params: browsing_params(browsing),
-                    cover_art: CoverArtConfig {
-                        enabled: cover_art,
-                        params: cover_art_params,
-                        ..CoverArtConfig::DEFAULT
-                    },
                     ..AvrcpConfig::default()
                 })
                 .map_err(|error| format!("create the AVRCP controller: {error:?}"))?,
@@ -434,16 +385,29 @@ impl AvrcpHarness {
                 AvrcpTarget::new(AvrcpConfig {
                     browsing,
                     browsing_params: browsing_params(browsing),
-                    cover_art: CoverArtConfig {
-                        enabled: cover_art,
-                        params: cover_art_params,
-                        ..CoverArtConfig::DEFAULT
-                    },
                     target: target_config(cover_art),
                     ..AvrcpConfig::default()
                 })
                 .map_err(|error| format!("create the AVRCP target: {error:?}"))?,
             ),
+        };
+        let cover_art_device = if cover_art {
+            let role = match role {
+                AvrcpSessionRole::Controller => AvrcpRole::Controller,
+                AvrcpSessionRole::Target => AvrcpRole::Target,
+            };
+            Some(
+                AvrcpCoverArt::new(
+                    role,
+                    AvrcpCoverArtConfig {
+                        params: cover_art_params,
+                        ..AvrcpCoverArtConfig::DEFAULT
+                    },
+                )
+                .map_err(|error| format!("create the cover-art transport: {error:?}"))?,
+            )
+        } else {
+            None
         };
 
         let mut harness = Self {
@@ -452,7 +416,7 @@ impl AvrcpHarness {
             clock,
             device,
             role,
-            cover_art,
+            cover_art_device,
             events: Vec::new(),
             pending: PendingL2cap::default(),
             last_command: "connect",
@@ -469,6 +433,11 @@ impl AvrcpHarness {
                 .device
                 .listen(now)
                 .map_err(|error| format!("cannot start AVRCP listening: {error:?}"))?;
+            if let Some(cover_art) = harness.cover_art_device.as_mut() {
+                cover_art
+                    .listen(now)
+                    .map_err(|error| format!("cannot start cover-art listening: {error:?}"))?;
+            }
         }
         harness
             .link
@@ -719,6 +688,7 @@ impl AvrcpHarness {
         let Self {
             link,
             device,
+            cover_art_device,
             events,
             pending,
             ..
@@ -744,6 +714,14 @@ impl AvrcpHarness {
                             "the AVRCP profile rejected a core event after `{last_command}`: {error:?}"
                         )
                     })?;
+                    if let Some(cover_art) = cover_art_device.as_mut() {
+                        cover_art.handle_core_event(now, &input).map_err(|error| {
+                            format!(
+                                "the cover-art transport rejected a core event after \
+                                 `{last_command}`: {error:?}"
+                            )
+                        })?;
+                    }
                 }
             }
             Ok(())
@@ -755,30 +733,36 @@ impl AvrcpHarness {
         pending.retry(&mut link.stack, now)?;
         apply_actions(link, device, now, pending)?;
         device.handle_timeout(now);
+        if let Some(cover_art) = cover_art_device.as_mut() {
+            cover_art.handle_timeout(now);
+            apply_cover_art_actions(link, cover_art, now, pending)?;
+        }
         pending.retry(&mut link.stack, now)?;
         apply_actions(link, device, now, pending)?;
 
-        let is_target = matches!(device, Device::Target(_));
-        let mut cover_art_responses = Vec::new();
         while let Some(event) = device.poll_event() {
-            if is_target {
+            events.push(seen(event));
+        }
+        if let Some(cover_art) = cover_art_device.as_mut() {
+            let mut cover_art_responses = Vec::new();
+            while let Some(event) = cover_art.poll_event() {
                 match &event {
-                    AvrcpEvent::CoverArtRequest {
+                    AvrcpCoverArtEvent::Request {
                         kind: Some(kind), ..
                     } => cover_art_responses.push(*kind),
-                    AvrcpEvent::CoverArtContinue { kind, .. } => {
+                    AvrcpCoverArtEvent::Continue { kind, .. } => {
                         cover_art_responses.push(*kind);
                     }
                     _ => {}
                 }
+                events.push(seen_cover_art(event));
             }
-            events.push(seen(event));
-        }
-        if !cover_art_responses.is_empty() {
-            for kind in cover_art_responses {
-                respond_to_cover_art(device, now, kind)?;
+            if !cover_art_responses.is_empty() {
+                for kind in cover_art_responses {
+                    respond_to_cover_art(cover_art, now, kind)?;
+                }
+                apply_cover_art_actions(link, cover_art, now, pending)?;
             }
-            apply_actions(link, device, now, pending)?;
         }
         Ok(())
     }
@@ -900,6 +884,9 @@ impl AvrcpHarness {
     pub fn disconnect(&mut self) -> Result<(), String> {
         self.last_command = "disconnect";
         let now = self.clock.now();
+        if let Some(cover_art) = self.cover_art_device.as_mut() {
+            let _ = cover_art.disconnect(now);
+        }
         self.device
             .disconnect(now)
             .map_err(|error| format!("cannot disconnect AVRCP: {error:?}"))
@@ -909,8 +896,11 @@ impl AvrcpHarness {
     pub fn connect_cover_art(&mut self) -> Result<(), String> {
         self.last_command = "connect_cover_art";
         let now = self.clock.now();
-        self.device
-            .connect_cover_art(now)
+        let psm = self.device.peer_cover_art_psm();
+        self.cover_art_device
+            .as_mut()
+            .ok_or_else(|| "the session has no cover-art transport".to_string())?
+            .connect(now, psm)
             .map_err(|error| format!("cannot connect cover art: {error:?}"))
     }
 
@@ -918,7 +908,9 @@ impl AvrcpHarness {
     pub fn get_cover_art_properties(&mut self, handle: ImageHandle) -> Result<(), String> {
         self.last_command = "get_cover_art_properties";
         let now = self.clock.now();
-        self.device
+        self.cover_art_device
+            .as_mut()
+            .ok_or_else(|| "the session has no cover-art transport".to_string())?
             .get_cover_art_properties(now, handle)
             .map_err(|error| format!("cannot fetch cover-art properties: {error:?}"))
     }
@@ -927,8 +919,12 @@ impl AvrcpHarness {
     pub fn get_cover_art_image(&mut self, handle: ImageHandle) -> Result<(), String> {
         self.last_command = "get_cover_art_image";
         let now = self.clock.now();
-        self.device
-            .get_cover_art_image(now, handle)
+        self.cover_art_device
+            .as_mut()
+            .ok_or_else(|| "the session has no cover-art transport".to_string())?
+            // Zephyr's BIP server only matches GetImage when the request
+            // carries an image descriptor.
+            .get_cover_art_image(now, handle, Some(b"image/jpeg"))
             .map_err(|error| format!("cannot fetch a cover-art image: {error:?}"))
     }
 
@@ -936,14 +932,18 @@ impl AvrcpHarness {
     pub fn get_cover_art_thumbnail(&mut self, handle: ImageHandle) -> Result<(), String> {
         self.last_command = "get_cover_art_thumbnail";
         let now = self.clock.now();
-        self.device
+        self.cover_art_device
+            .as_mut()
+            .ok_or_else(|| "the session has no cover-art transport".to_string())?
             .get_cover_art_thumbnail(now, handle)
             .map_err(|error| format!("cannot fetch a cover-art thumbnail: {error:?}"))
     }
 
     /// Returns whether the cover-art OBEX channel is open.
     pub fn is_cover_art_connected(&self) -> bool {
-        self.device.is_cover_art_connected()
+        self.cover_art_device
+            .as_ref()
+            .is_some_and(|cover_art| cover_art.is_connected())
     }
 
     // ---- Target operations ---------------------------------------------
@@ -967,13 +967,10 @@ impl AvrcpHarness {
 }
 
 fn respond_to_cover_art(
-    device: &mut Device,
+    cover_art: &mut AvrcpCoverArt,
     now: Instant,
     kind: CoverArtKind,
 ) -> Result<(), String> {
-    let Device::Target(target) = device else {
-        return Ok(());
-    };
     let (length, body) = match kind {
         CoverArtKind::Properties => (COVER_ART_PROPERTIES.len() as u32, COVER_ART_PROPERTIES),
         CoverArtKind::Image => {
@@ -985,7 +982,7 @@ fn respond_to_cover_art(
             COVER_ART_THUMBNAIL as &[u8],
         ),
     };
-    target
+    cover_art
         .respond_cover_art(now, kind, length, body, true)
         .map_err(|error| format!("cannot answer a cover-art request: {error:?}"))
 }
@@ -1048,6 +1045,18 @@ fn apply_actions(
     pending: &mut PendingL2cap,
 ) -> Result<(), String> {
     while let Some(action) = device.poll_action() {
+        shared_avrcp::apply_action(&mut link.stack, now, action, pending)?;
+    }
+    Ok(())
+}
+
+fn apply_cover_art_actions(
+    link: &mut HciLink,
+    cover_art: &mut AvrcpCoverArt,
+    now: Instant,
+    pending: &mut PendingL2cap,
+) -> Result<(), String> {
+    while let Some(action) = cover_art.poll_action() {
         shared_avrcp::apply_action(&mut link.stack, now, action, pending)?;
     }
     Ok(())

@@ -5,9 +5,9 @@
 mod support;
 
 use bt_classic_avrcp::{
-    AvrcpConfig, AvrcpController, AvrcpState, AvrcpStatus, AvrcpTarget, CoverArtConfig,
-    CoverArtKind, ElementAttributes, ImageHandle, NotificationEvent, PassthroughOperation,
-    PlayStatus, TargetConfig, avrcp_target_record,
+    AvrcpConfig, AvrcpController, AvrcpCoverArt, AvrcpCoverArtConfig, AvrcpRole, AvrcpState,
+    AvrcpStatus, AvrcpTarget, CoverArtKind, ElementAttributes, ImageHandle, NotificationEvent,
+    PassthroughOperation, PlayStatus, TargetConfig, avrcp_target_record,
     pdu::{
         MEDIA_ATTRIBUTE_ARTIST, MEDIA_ATTRIBUTE_DEFAULT_COVER_ART, MEDIA_ATTRIBUTE_TITLE,
         PDU_GET_TOTAL_NUMBER_OF_ITEMS, PDU_SET_BROWSED_PLAYER, SCOPE_MEDIA_PLAYER,
@@ -19,7 +19,7 @@ use bt_classic_core::{
     StackConfig,
 };
 use bt_classic_obex::{ImageProperties, ResponseCode, bip_imaging_responder_record};
-use bt_classic_tests::support::avrcp::{Seen, seen};
+use bt_classic_tests::support::avrcp::{Seen, seen, seen_cover_art};
 use bt_classic_tests::support::{avrcp as shared_avrcp, pending::PendingL2cap, record::drain_core};
 use support::stack::{PEER_A, PEER_B, Pair};
 
@@ -42,6 +42,8 @@ struct Harness {
     pair: Pair,
     controller: AvrcpController,
     target: AvrcpTarget,
+    controller_cover: AvrcpCoverArt,
+    target_cover: AvrcpCoverArt,
     controller_seen: Vec<Seen>,
     target_seen: Vec<Seen>,
     pending_a: PendingL2cap,
@@ -126,21 +128,11 @@ impl Harness {
         let handle = pair.handle;
         let mut controller = AvrcpController::new(AvrcpConfig {
             control_params: controller_params,
-            cover_art: CoverArtConfig {
-                enabled: true,
-                srm,
-                ..CoverArtConfig::DEFAULT
-            },
             ..AvrcpConfig::default()
         })
         .unwrap();
         let mut target = AvrcpTarget::new(AvrcpConfig {
             control_params: target_params,
-            cover_art: CoverArtConfig {
-                enabled: true,
-                srm,
-                ..CoverArtConfig::DEFAULT
-            },
             target: TargetConfig {
                 metadata: bt_classic_avrcp::MetadataConfig {
                     title: b"Title",
@@ -165,26 +157,29 @@ impl Harness {
         })
         .unwrap();
 
-        controller
-            .handle_core_event(
-                now,
-                &Event::Connected {
-                    handle,
-                    addr: PEER_B,
-                    role: Role::Central,
-                },
-            )
-            .unwrap();
-        target
-            .handle_core_event(
-                now,
-                &Event::Connected {
-                    handle,
-                    addr: PEER_A,
-                    role: Role::Central,
-                },
-            )
-            .unwrap();
+        let link_b = Event::Connected {
+            handle,
+            addr: PEER_B,
+            role: Role::Central,
+        };
+        let link_a = Event::Connected {
+            handle,
+            addr: PEER_A,
+            role: Role::Central,
+        };
+        controller.handle_core_event(now, &link_b).unwrap();
+        target.handle_core_event(now, &link_a).unwrap();
+
+        let cover_config = AvrcpCoverArtConfig {
+            srm,
+            ..AvrcpCoverArtConfig::DEFAULT
+        };
+        let mut controller_cover = AvrcpCoverArt::new(AvrcpRole::Controller, cover_config).unwrap();
+        let mut target_cover = AvrcpCoverArt::new(AvrcpRole::Target, cover_config).unwrap();
+        controller_cover.handle_core_event(now, &link_b).unwrap();
+        target_cover.handle_core_event(now, &link_a).unwrap();
+        target_cover.listen(now).unwrap();
+
         target.listen(now).unwrap();
         controller.connect(now, PEER_B).unwrap();
 
@@ -192,6 +187,8 @@ impl Harness {
             pair,
             controller,
             target,
+            controller_cover,
+            target_cover,
             controller_seen: Vec::new(),
             target_seen: Vec::new(),
             pending_a: PendingL2cap::default(),
@@ -233,6 +230,14 @@ impl Harness {
             shared_avrcp::apply_action(&mut self.pair.b, now, action, &mut self.pending_b)
                 .expect("apply Target action");
         }
+        while let Some(action) = self.controller_cover.poll_action() {
+            shared_avrcp::apply_action(&mut self.pair.a, now, action, &mut self.pending_a)
+                .expect("apply cover-art controller action");
+        }
+        while let Some(action) = self.target_cover.poll_action() {
+            shared_avrcp::apply_action(&mut self.pair.b, now, action, &mut self.pending_b)
+                .expect("apply cover-art target action");
+        }
     }
 
     fn forward(&mut self) {
@@ -240,19 +245,23 @@ impl Harness {
         for event in drain_core(&mut self.pair.a) {
             if let Some(input) = shared_avrcp::input(&event) {
                 let _ = self.controller.handle_core_event(now, &input);
+                let _ = self.controller_cover.handle_core_event(now, &input);
             }
         }
         for event in drain_core(&mut self.pair.b) {
             if let Some(input) = shared_avrcp::input(&event) {
                 let _ = self.target.handle_core_event(now, &input);
+                let _ = self.target_cover.handle_core_event(now, &input);
             }
         }
     }
 
     fn collect_events(&mut self) {
-        let mut controller_events = Vec::new();
         while let Some(event) = self.controller.poll_event() {
-            let event = seen(event);
+            self.controller_seen.push(seen(event));
+        }
+        while let Some(event) = self.controller_cover.poll_event() {
+            let event = seen_cover_art(event);
             if let Seen::CoverArtData { kind, data, .. } = &event {
                 match kind {
                     CoverArtKind::Properties => self.cover_art_properties.extend_from_slice(data),
@@ -260,13 +269,15 @@ impl Harness {
                     CoverArtKind::Thumbnail => self.cover_art_thumbnail.extend_from_slice(data),
                 }
             }
-            controller_events.push(event);
+            self.controller_seen.push(event);
         }
-        self.controller_seen.extend(controller_events);
 
-        let mut target_events = Vec::new();
         while let Some(event) = self.target.poll_event() {
-            target_events.push(seen(event));
+            self.target_seen.push(seen(event));
+        }
+        let mut target_events = Vec::new();
+        while let Some(event) = self.target_cover.poll_event() {
+            target_events.push(seen_cover_art(event));
         }
         for event in &target_events {
             match event {
@@ -291,11 +302,11 @@ impl Harness {
         let now = self.pair.now;
         match kind {
             CoverArtKind::Properties => self
-                .target
+                .target_cover
                 .respond_cover_art(now, kind, PROPERTIES.len() as u32, PROPERTIES, true)
                 .unwrap(),
             CoverArtKind::Thumbnail => self
-                .target
+                .target_cover
                 .respond_cover_art(now, kind, THUMBNAIL.len() as u32, THUMBNAIL, true)
                 .unwrap(),
             CoverArtKind::Image => {
@@ -318,7 +329,7 @@ impl Harness {
         let chunk: Vec<u8> =
             self.target_image[self.target_image_offset..self.target_image_offset + length].to_vec();
         self.target_image_offset += length;
-        self.target
+        self.target_cover
             .respond_cover_art(
                 now,
                 CoverArtKind::Image,
@@ -983,11 +994,11 @@ fn controller_fetches_cover_art_from_the_target() {
     let mut harness = Harness::new();
     let now = harness.pair.now;
 
-    harness.controller.connect_cover_art(now).unwrap();
+    harness.controller_cover.connect(now, None).unwrap();
     harness.drive(1024);
 
-    assert!(harness.controller.is_cover_art_connected());
-    assert!(harness.target.is_cover_art_connected());
+    assert!(harness.controller_cover.is_connected());
+    assert!(harness.target_cover.is_connected());
     assert!(
         harness
             .controller_seen
@@ -1004,7 +1015,7 @@ fn controller_fetches_cover_art_from_the_target() {
     let handle = ImageHandle::new(COVER_ART_HANDLE).unwrap();
 
     harness
-        .controller
+        .controller_cover
         .get_cover_art_properties(now, handle)
         .unwrap();
     harness.drive(512);
@@ -1030,7 +1041,7 @@ fn controller_fetches_cover_art_from_the_target() {
     )));
 
     harness
-        .controller
+        .controller_cover
         .get_cover_art_image(now, handle, None)
         .unwrap();
     harness.drive(2048);
@@ -1075,7 +1086,7 @@ fn controller_fetches_cover_art_from_the_target() {
     )));
 
     harness
-        .controller
+        .controller_cover
         .get_cover_art_thumbnail(now, handle)
         .unwrap();
     harness.drive(512);
@@ -1095,15 +1106,15 @@ fn cover_art_disconnects_independently() {
     let mut harness = Harness::new();
     let now = harness.pair.now;
 
-    harness.controller.connect_cover_art(now).unwrap();
+    harness.controller_cover.connect(now, None).unwrap();
     harness.drive(1024);
-    assert!(harness.controller.is_cover_art_connected());
+    assert!(harness.controller_cover.is_connected());
 
-    harness.controller.disconnect_cover_art(now).unwrap();
+    harness.controller_cover.disconnect(now).unwrap();
     harness.drive(256);
 
-    assert!(!harness.controller.is_cover_art_connected());
-    assert!(!harness.target.is_cover_art_connected());
+    assert!(!harness.controller_cover.is_connected());
+    assert!(!harness.target_cover.is_connected());
     assert!(
         harness
             .controller_seen
@@ -1125,13 +1136,13 @@ fn cover_art_falls_back_to_get_continuation_without_srm() {
     let mut harness = Harness::with_srm(false);
     let now = harness.pair.now;
 
-    harness.controller.connect_cover_art(now).unwrap();
+    harness.controller_cover.connect(now, None).unwrap();
     harness.drive(1024);
-    assert!(harness.controller.is_cover_art_connected());
+    assert!(harness.controller_cover.is_connected());
 
     let handle = ImageHandle::new(COVER_ART_HANDLE).unwrap();
     harness
-        .controller
+        .controller_cover
         .get_cover_art_image(now, handle, None)
         .unwrap();
     harness.drive(2048);
@@ -1146,11 +1157,19 @@ fn cover_art_falls_back_to_get_continuation_without_srm() {
 }
 
 #[test]
-fn cover_art_requires_an_enabled_configuration() {
+fn cover_art_facade_checks_its_role() {
     let now = Instant::from_micros(0);
-    let mut target = AvrcpTarget::new(AvrcpConfig::default()).unwrap();
+    let mut target: AvrcpCoverArt =
+        AvrcpCoverArt::new(AvrcpRole::Target, AvrcpCoverArtConfig::DEFAULT).unwrap();
     assert_eq!(
-        target.respond_cover_art_error(now, ResponseCode::NotFound),
-        Err(bt_classic_avrcp::Error::Unsupported)
+        target.get_cover_art_properties(now, ImageHandle::new(COVER_ART_HANDLE).unwrap()),
+        Err(bt_classic_avrcp::Error::UnexpectedState)
+    );
+
+    let mut controller: AvrcpCoverArt =
+        AvrcpCoverArt::new(AvrcpRole::Controller, AvrcpCoverArtConfig::DEFAULT).unwrap();
+    assert_eq!(
+        controller.respond_cover_art(now, CoverArtKind::Properties, 0, &[], true),
+        Err(bt_classic_avrcp::Error::UnexpectedState)
     );
 }

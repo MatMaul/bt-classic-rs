@@ -81,15 +81,16 @@ Where the implementation lives. Paths are relative to the repository root.
   notification values, element attributes, and status codes.
 - `bt-classic-avrcp/src/sdp.rs` — AVRCP controller/target SDP records through
   1.6 and controller-side discovery.
-- `bt-classic-avrcp/src/session.rs` — the shared control/browsing and
-  cover-art engines, transaction and notification tables, automatic target
-  responses, the embedded BIP client/server routing, and the controller's
-  control-PSM fallback when SDP discovery fails.
-- `bt-classic-avrcp/src/profile.rs` — shared AVRCP types and the
-  control/browsing/cover-art PSM policies; the facade returns
+- `bt-classic-avrcp/src/session.rs` — the shared control/browsing engine,
+  transaction and notification tables, automatic target responses, and the
+  controller's control-PSM fallback when SDP discovery fails.
+- `bt-classic-avrcp/src/cover_art.rs` — the optional `AvrcpCoverArt` facade, its
+  config/events, and the `bt-classic-obex` BIP client/server routing.
+- `bt-classic-avrcp/src/profile.rs` — shared AVRCP types, buffer profiles, and
+  the control/browsing PSM policies; the facade returns
   `bt_classic_core::L2capAction`.
-- `bt-classic-avrcp/src/controller.rs`, `target.rs` — profile facades,
-  PSM-registration helpers, and the cover-art commands/responses.
+- `bt-classic-avrcp/src/controller.rs`, `target.rs` — profile facades and
+  PSM-registration helpers.
 - `bt-classic-obex/src/header.rs` — OBEX header identifiers, parsing, writing,
   and bounded values.
 - `bt-classic-obex/src/packet.rs` — operations, response codes, and packet

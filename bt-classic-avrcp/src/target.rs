@@ -1,19 +1,35 @@
 //! AVRCP Target (TG) facade.
 
 use bt_classic_core::{ConnHandle, Error as CoreError, Event, Instant, L2capAction};
-use bt_classic_obex::ResponseCode;
 
 use crate::error::Error;
 use crate::pdu::{NotificationEvent, NotificationValue, PlayStatus};
-use crate::profile::{AvrcpConfig, AvrcpEvent, AvrcpRole, AvrcpState, CoverArtKind, TargetConfig};
+use crate::profile::{AvrcpConfig, AvrcpEvent, AvrcpRole, AvrcpState, TargetConfig};
 use crate::session::Engine;
 
 /// An AVRCP Target.
-pub struct AvrcpTarget {
-    engine: Engine,
+///
+/// The const parameters bound the AVCTP message reassembly/framing buffers,
+/// the metadata blocks retained for borrowed events, and the application event
+/// queue. See [`crate::DefaultBufferProfile`] and [`crate::SmallBufferProfile`].
+pub struct AvrcpTarget<
+    const CONTROL_MESSAGE: usize = { crate::profile::DefaultBufferProfile::CONTROL_MESSAGE },
+    const BROWSING_MESSAGE: usize = { crate::profile::DefaultBufferProfile::BROWSING_MESSAGE },
+    const PACKET: usize = { crate::profile::DefaultBufferProfile::PACKET },
+    const METADATA: usize = { crate::profile::DefaultBufferProfile::METADATA },
+    const EVENTS: usize = { crate::profile::DefaultBufferProfile::EVENTS },
+> {
+    engine: Engine<CONTROL_MESSAGE, BROWSING_MESSAGE, PACKET, METADATA, EVENTS>,
 }
 
-impl AvrcpTarget {
+impl<
+    const CONTROL_MESSAGE: usize,
+    const BROWSING_MESSAGE: usize,
+    const PACKET: usize,
+    const METADATA: usize,
+    const EVENTS: usize,
+> AvrcpTarget<CONTROL_MESSAGE, BROWSING_MESSAGE, PACKET, METADATA, EVENTS>
+{
     /// Creates a target.
     pub fn new(config: AvrcpConfig) -> Result<Self, Error> {
         Ok(Self {
@@ -33,8 +49,11 @@ impl AvrcpTarget {
         self.engine.config()
     }
 
-    /// Registers the control, browsing (when enabled), and cover-art PSMs with
-    /// the target's channel policies.
+    /// Registers the control and browsing (when enabled) PSMs with the
+    /// target's channel policies.
+    ///
+    /// Cover art uses a separate OBEX PSM; register it with
+    /// [`crate::AvrcpCoverArt::register_psm`].
     pub fn register_psms(
         &self,
         stack: &mut impl bt_classic_core::StackOps,
@@ -43,9 +62,6 @@ impl AvrcpTarget {
         stack.register_psm(crate::CONTROL_PSM, config.control_psm_policy())?;
         if config.browsing {
             stack.register_psm(crate::BROWSING_PSM, config.browsing_psm_policy())?;
-        }
-        if config.cover_art.enabled {
-            stack.register_psm(bt_classic_obex::PSM, config.cover_art_psm_policy())?;
         }
         Ok(())
     }
@@ -90,17 +106,6 @@ impl AvrcpTarget {
         self.engine.is_browsing()
     }
 
-    /// Returns whether the AVRCP 1.6 cover-art OBEX connection is open.
-    #[must_use]
-    pub fn is_cover_art_connected(&self) -> bool {
-        self.engine.is_cover_art_connected()
-    }
-
-    /// Returns the cover-art transport state, when cover art is enabled.
-    pub fn cover_art_state(&self) -> Option<bt_classic_obex::ObexState> {
-        self.engine.cover_art_state()
-    }
-
     /// Returns the number of dropped application events.
     #[must_use]
     pub const fn events_dropped(&self) -> u32 {
@@ -116,31 +121,6 @@ impl AvrcpTarget {
     /// Starts accepting inbound AVCTP channels.
     pub fn listen(&mut self, now: Instant) -> Result<(), Error> {
         self.engine.listen(now)
-    }
-
-    /// Answers a BIP Image Pull request with the next body chunk.
-    ///
-    /// `length` is the complete object length; `data` is this chunk. Set
-    /// `end_of_body` on the final chunk. The application owns the image bytes.
-    pub fn respond_cover_art(
-        &mut self,
-        now: Instant,
-        kind: CoverArtKind,
-        length: u32,
-        data: &[u8],
-        end_of_body: bool,
-    ) -> Result<(), Error> {
-        self.engine
-            .respond_cover_art(now, kind, length, data, end_of_body)
-    }
-
-    /// Answers a BIP Image Pull request with an error.
-    pub fn respond_cover_art_error(
-        &mut self,
-        now: Instant,
-        code: ResponseCode,
-    ) -> Result<(), Error> {
-        self.engine.respond_cover_art_error(now, code)
     }
 
     /// Closes the AVRCP channels.
@@ -217,7 +197,15 @@ impl AvrcpTarget {
     }
 }
 
-impl bt_classic_core::ActionSource for AvrcpTarget {
+impl<
+    const CONTROL_MESSAGE: usize,
+    const BROWSING_MESSAGE: usize,
+    const PACKET: usize,
+    const METADATA: usize,
+    const EVENTS: usize,
+> bt_classic_core::ActionSource
+    for AvrcpTarget<CONTROL_MESSAGE, BROWSING_MESSAGE, PACKET, METADATA, EVENTS>
+{
     type Action<'a>
         = L2capAction<'a>
     where
@@ -228,7 +216,15 @@ impl bt_classic_core::ActionSource for AvrcpTarget {
     }
 }
 
-impl bt_classic_core::Profile for AvrcpTarget {
+impl<
+    const CONTROL_MESSAGE: usize,
+    const BROWSING_MESSAGE: usize,
+    const PACKET: usize,
+    const METADATA: usize,
+    const EVENTS: usize,
+> bt_classic_core::Profile
+    for AvrcpTarget<CONTROL_MESSAGE, BROWSING_MESSAGE, PACKET, METADATA, EVENTS>
+{
     type Error = Error;
 
     fn register(&self, stack: &mut impl bt_classic_core::StackOps) -> Result<(), CoreError> {

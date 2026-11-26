@@ -467,6 +467,7 @@ pub struct AvrcpController<...>;   // CT
 pub struct AvrcpTarget<...>;       // TG
 
 // Both facades return the shared `L2capAction` from `poll_action`.
+// `<...>` is `CONTROL_MESSAGE, BROWSING_MESSAGE, PACKET, METADATA, EVENTS`.
 
 pub enum AvrcpEvent<'a> {
     Connected { handle: ConnHandle, role: AvrcpRole },
@@ -476,13 +477,19 @@ pub enum AvrcpEvent<'a> {
     Volume { handle: ConnHandle, absolute: u8 },
     Metadata { handle: ConnHandle, attributes: ... },
     PlayStatus { handle: ConnHandle, status: PlayStatus },
-    CoverArtConnected { handle: ConnHandle },
-    CoverArtRequest { handle: ConnHandle, kind: Option<CoverArtKind>, image_handle: Option<ImageHandle>, srm: bool },
-    CoverArtContinue { handle: ConnHandle, kind: CoverArtKind },
-    CoverArtData { handle: ConnHandle, kind: CoverArtKind, data: &'a [u8], end: bool },
-    CoverArtComplete { handle: ConnHandle, kind: Option<CoverArtKind>, response: ResponseCode },
-    CoverArtResponse { handle: ConnHandle, kind: Option<CoverArtKind>, response: ResponseCode, length: Option<u32> },
-    CoverArtDisconnected { handle: ConnHandle, reason: Status },
+    Disconnected { handle: ConnHandle, reason: Status },
+    SecurityRequired { handle: ConnHandle, requirements: SecurityRequirements },
+    Error(Error),
+}
+
+pub struct AvrcpCoverArt<...>;  // optional, separate OBEX/BIP transport
+pub enum AvrcpCoverArtEvent<'a> {
+    Connected { handle: ConnHandle },
+    Request { handle: ConnHandle, kind: Option<CoverArtKind>, image_handle: Option<ImageHandle>, srm: bool },
+    Continue { handle: ConnHandle, kind: CoverArtKind },
+    Data { handle: ConnHandle, kind: CoverArtKind, data: &'a [u8], end: bool },
+    Complete { handle: ConnHandle, kind: Option<CoverArtKind>, response: ResponseCode },
+    Response { handle: ConnHandle, kind: Option<CoverArtKind>, response: ResponseCode, length: Option<u32> },
     Disconnected { handle: ConnHandle, reason: Status },
     SecurityRequired { handle: ConnHandle, requirements: SecurityRequirements },
     Error(Error),
@@ -493,13 +500,17 @@ pub enum AvrcpEvent<'a> {
   codec.
 - The control channel uses L2CAP PSM `0x0017`; browsing (AVRCP 1.4+) uses PSM
   `0x001B`.
-- AVRCP 1.6 cover art uses a separate OBEX/BIP channel. The target returns a
-  cover-art image handle through the `DefaultCoverArt` element attribute; the
-  controller uses it with BIP Image Pull. The AVRCP facade exposes cover-art
-  connection/request/data events and lets the application supply image bytes
-  for the target role.
+- AVRCP 1.6 cover art uses a separate `AvrcpCoverArt` facade over an OBEX/BIP
+  channel. The target returns a cover-art image handle through the
+  `DefaultCoverArt` element attribute; the controller uses it with BIP Image
+  Pull. `AvrcpCoverArt` exposes connection/request/data events and lets the
+  application supply image bytes for the target role. The core AVRCP facades
+  carry no cover-art state or buffers.
 - Applications own the player/browsing database and cover-art image store; the
   facade provides defaults for common metadata and player settings.
+- `DefaultBufferProfile`/`SmallBufferProfile` and
+  `DefaultCoverArtProfile`/`SmallCoverArtProfile` name buffer capacities; the
+  `DefaultAvrcp*`/`SmallAvrcp*` type aliases select them.
 
 ## OBEX/GOEP and BIP
 

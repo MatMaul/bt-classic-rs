@@ -54,7 +54,10 @@ Per-unit costs:
 | `HfpHandsFree` / `HfpAudioGateway` | 12,336 | RFCOMM + SBC 4,064 + AT TX 512; PCM rings are caller-provided |
 | `HspHeadset` / `HspAudioGateway` | 6,512 | RFCOMM + AT TX 128; PCM rings are caller-provided |
 | `AudioGateway` (combined) | 14,240 | shared RFCOMM + HFP engine + HSP engine; both PCM pairs are caller-provided |
-| `AvrcpController` / `AvrcpTarget` | 16,968 | embedded BIP 6,816 + metadata 2 × 512 + out queues |
+| `AvrcpController` / `AvrcpTarget` | 9,072 | metadata 2 × 512 + two AVCTP channels; no cover-art state |
+| `AvrcpTarget` with `SmallBufferProfile` | 5,072 | 256-B messages, 336-B packets, 256-B metadata |
+| `AvrcpCoverArt` | 7,904 | 8 × 512-B event bodies + 4 × 512-B out packets |
+| `AvrcpCoverArt` with `SmallCoverArtProfile` | 2,624 | 4 × 256-B event bodies + 2 × 256-B out packets |
 | `ObexSession` | 6,808 | 8 × 512-B event bodies + 2 × 512-B out packets |
 | `BipClient` / `BipServer` | 6,816 | wraps `ObexSession` |
 | `HidHost` | 5,976 | 4 devices × (256-B descriptor + 256-B report) |
@@ -74,8 +77,16 @@ Core and adapter state is `DefaultStack` + `Buffers` + `PendingActions` +
 | Core only (stack + HCI buffers) | 38.8 KiB | 3.4 KiB |
 | Core + profile adapters | 42.8 KiB | 4.1 KiB |
 | A2DP source | 49.6 KiB | 9.2 KiB |
-| A2DP source + AVRCP target | 66.2 KiB | 14.6 KiB |
-| Combined A2DP + AVRCP target + HFP/HSP Audio Gateway | 80.1 KiB | 25.2 KiB |
+| A2DP source + AVRCP target | 58.5 KiB | 13.4 KiB |
+| Combined A2DP + AVRCP target + HFP/HSP Audio Gateway | 72.4 KiB | 24.0 KiB |
+
+`AvrcpTarget`/`AvrcpController` are generic over `CONTROL_MESSAGE`,
+`BROWSING_MESSAGE`, `PACKET`, `METADATA`, and `EVENTS`; `AvrcpCoverArt` is
+generic over `PACKET`, `BODY`, `ACTIONS`, `EVENTS`, and `OUT`. The aliases in
+`DefaultBufferProfile`/`SmallBufferProfile` and
+`DefaultCoverArtProfile`/`SmallCoverArtProfile` select the rows above. A
+cover-art-free application never instantiates `AvrcpCoverArt`, so the BIP
+storage does not exist in the binary.
 
 With `alloc`, the core's connection, channel, SCO, SDP-client, and device-cache
 tables are growable vectors. The `Stack` object is 1,136 B regardless of the

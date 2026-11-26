@@ -80,9 +80,11 @@ forward-looking plan is in [`PLAN.md`](../PLAN.md).
   roles against Bumble and BTstack. BTstack also covers live browsing in both
   directions over an encrypted ACL link and an ERTM browsing channel; Bumble has
   no browsing implementation.
-- AVRCP 1.6 cover art: the AVRCP facades embed the `bt-classic-obex` BIP Image
-  Pull client/server on a separate OBEX L2CAP channel. The target returns its
-  `DefaultCoverArt` image handle through `GetElementAttributes`, the controller
+- AVRCP 1.6 cover art: a separate `AvrcpCoverArt` facade owns the
+  `bt-classic-obex` BIP Image Pull client/server on a separate OBEX L2CAP
+  channel; the core AVRCP facades carry no cover-art state or buffers. The
+  target returns its `DefaultCoverArt` image handle through
+  `GetElementAttributes`, the controller
   discovers the BIP Imaging Responder over SDP, and both roles stream image
   properties, images, and linked thumbnails in bounded chunks without putting
   image bytes in AVCTP messages. Live interop covers our controller against
@@ -100,8 +102,8 @@ forward-looking plan is in [`PLAN.md`](../PLAN.md).
   image-properties parsing, and BIP Imaging Responder SDP records. Simulated
   two-stack tests cover SDP discovery, direct-PSM connect, image properties,
   SRM and non-SRM chunked images, thumbnails, malformed input, security
-  gating, and teardown. The AVRCP facades embed the BIP client/server and
-  expose the cover-art actions/events.
+  gating, and teardown. `AvrcpCoverArt` owns the BIP client/server, exposes the
+  cover-art actions/events, and is sized independently from AVCTP.
 - HID: `bt-classic-hid` provides `HidHost` and `HidDevice` facades, the
   HIDP message codec (HANDSHAKE, HID_CONTROL, HID_GET/SET_REPORT,
   HID_GET/SET_PROTOCOL, HID_GET/SET_IDLE, HID_DATA), boot and report
@@ -200,7 +202,7 @@ were removed once the work landed. In short:
   milestone in `PLAN.md`. The pinned Bumble, BTstack, and Zephyr live suites run
   in CI.
 - M6.2 is implemented: `bt-classic-obex` provides OBEX/GOEP and BIP Image Pull,
-  the AVRCP facades embed the client/server and expose cover-art
+  the `AvrcpCoverArt` facade owns the client/server and exposes cover-art
   actions/events, the target returns its `DefaultCoverArt` handle, and live
   interop covers our controller against Zephyr's BIP responder and our target
   against BTstack's cover-art client and Zephyr's cover-art controller.

@@ -9,7 +9,9 @@
 //! - [`pdu`] — AVRCP control and browsing PDU codecs.
 //! - [`sdp`] — Controller and target service records through AVRCP 1.6.
 //! - [`controller`] / [`target`] — the [`AvrcpController`] and [`AvrcpTarget`]
-//!   facades, including the AVRCP 1.6 cover-art OBEX/BIP transport.
+//!   facades.
+//! - [`cover_art`] — the optional AVRCP 1.6 cover-art OBEX/BIP transport,
+//!   sized independently from the AVCTP facades.
 //!
 //! # Contract
 //!
@@ -26,11 +28,19 @@
 //! to push playback status, track, position, and volume changes.
 //!
 //! AVRCP 1.6 cover art runs as BIP Image Pull over a separate OBEX L2CAP
-//! channel. Enable [`CoverArtConfig`], compose the target's AVRCP record with a
-//! BIP Imaging Responder record from `bt-classic-obex`, and exchange
-//! [`AvrcpEvent::CoverArtRequest`], [`AvrcpEvent::CoverArtData`], and
-//! [`AvrcpEvent::CoverArtComplete`]. Image bytes never enter AVCTP messages and
-//! are streamed in bounded chunks.
+//! channel. Create an [`AvrcpCoverArt`], compose the target's AVRCP record with
+//! a BIP Imaging Responder record from `bt-classic-obex`, and exchange
+//! [`AvrcpCoverArtEvent::Request`], [`AvrcpCoverArtEvent::Data`], and
+//! [`AvrcpCoverArtEvent::Complete`]. The core AVRCP facades carry no cover-art
+//! state or buffers, so an application that does not instantiate
+//! [`AvrcpCoverArt`] pays nothing for it. Image bytes never enter AVCTP
+//! messages and are streamed in bounded chunks.
+//!
+//! Both the AVCTP facades and [`AvrcpCoverArt`] are generic over their buffer
+//! capacities. [`DefaultBufferProfile`], [`SmallBufferProfile`],
+//! [`DefaultCoverArtProfile`], and [`SmallCoverArtProfile`] name common sets;
+//! [`DefaultAvrcpTarget`]/[`SmallAvrcpTarget`] and
+//! [`DefaultAvrcpCoverArt`]/[`SmallAvrcpCoverArt`] select them.
 //!
 //! The profile owns no clock and performs no I/O. It is `no_std`,
 //! allocation-free, and denies `unsafe_code`.
@@ -50,6 +60,7 @@ extern crate std;
 pub mod avc;
 pub mod avctp;
 pub mod controller;
+pub mod cover_art;
 pub mod error;
 pub mod pdu;
 pub mod profile;
@@ -63,15 +74,55 @@ pub use bt_classic_core::sdp_record;
 pub use bt_classic_core::sdp_record_value;
 
 pub use controller::{AvrcpController, MAX_ATTRIBUTE_IDS};
+pub use cover_art::{
+    AvrcpCoverArt, AvrcpCoverArtConfig, AvrcpCoverArtEvent, CoverArtKind, DefaultAvrcpCoverArt,
+    DefaultCoverArtProfile, SmallAvrcpCoverArt, SmallCoverArtProfile,
+};
 pub use error::Error;
 pub use profile::{
-    AvrcpConfig, AvrcpEvent, AvrcpRole, AvrcpState, CoverArtConfig, CoverArtKind,
-    DEFAULT_SDP_MAX_BYTES, DEFAULT_TRANSACTION_TIMEOUT, MAX_EVENTS, MAX_METADATA,
-    MAX_METADATA_BLOCKS, MetadataConfig, PassthroughOperation, TargetConfig,
+    AvrcpConfig, AvrcpEvent, AvrcpRole, AvrcpState, DEFAULT_SDP_MAX_BYTES,
+    DEFAULT_TRANSACTION_TIMEOUT, DefaultBufferProfile, MAX_DEFAULT_COVER_ART, MetadataConfig,
+    PassthroughOperation, SmallBufferProfile, TargetConfig,
 };
 pub use target::AvrcpTarget;
 
 pub use bt_classic_obex::{ImageHandle, ResponseCode as CoverArtResponseCode};
+
+/// An AVRCP target with the default AVCTP/AVRCP buffer capacities.
+pub type DefaultAvrcpTarget = AvrcpTarget<
+    { DefaultBufferProfile::CONTROL_MESSAGE },
+    { DefaultBufferProfile::BROWSING_MESSAGE },
+    { DefaultBufferProfile::PACKET },
+    { DefaultBufferProfile::METADATA },
+    { DefaultBufferProfile::EVENTS },
+>;
+
+/// An AVRCP controller with the default AVCTP/AVRCP buffer capacities.
+pub type DefaultAvrcpController = AvrcpController<
+    { DefaultBufferProfile::CONTROL_MESSAGE },
+    { DefaultBufferProfile::BROWSING_MESSAGE },
+    { DefaultBufferProfile::PACKET },
+    { DefaultBufferProfile::METADATA },
+    { DefaultBufferProfile::EVENTS },
+>;
+
+/// An AVRCP target with reduced AVCTP/AVRCP buffer capacities.
+pub type SmallAvrcpTarget = AvrcpTarget<
+    { SmallBufferProfile::CONTROL_MESSAGE },
+    { SmallBufferProfile::BROWSING_MESSAGE },
+    { SmallBufferProfile::PACKET },
+    { SmallBufferProfile::METADATA },
+    { SmallBufferProfile::EVENTS },
+>;
+
+/// An AVRCP controller with reduced AVCTP/AVRCP buffer capacities.
+pub type SmallAvrcpController = AvrcpController<
+    { SmallBufferProfile::CONTROL_MESSAGE },
+    { SmallBufferProfile::BROWSING_MESSAGE },
+    { SmallBufferProfile::PACKET },
+    { SmallBufferProfile::METADATA },
+    { SmallBufferProfile::EVENTS },
+>;
 
 pub use pdu::{
     AvrcpStatus, BatteryStatus, BrowsingCommand, CapabilityId, Command, ElementAttribute,
@@ -87,3 +138,56 @@ pub const BROWSING_PSM: u16 = avctp::BROWSING_PSM;
 
 /// The AVRCP profile identifier carried in AVCTP frames.
 pub const PROFILE_ID: u16 = avctp::PROFILE_ID;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bt_classic_core::Instant;
+    use core::mem::size_of;
+
+    #[test]
+    fn reduced_profiles_shrink_the_facades() {
+        assert!(size_of::<SmallAvrcpTarget>() < size_of::<AvrcpTarget<512, 512, 672, 512, 16>>());
+        assert!(
+            size_of::<SmallAvrcpController>()
+                < size_of::<AvrcpController<512, 512, 672, 512, 16>>()
+        );
+        assert!(size_of::<SmallAvrcpCoverArt>() < size_of::<AvrcpCoverArt<512, 512, 8, 8, 4>>());
+    }
+
+    #[test]
+    fn reduced_target_is_usable() {
+        let mut target = SmallAvrcpTarget::new(AvrcpConfig::default()).unwrap();
+        target.listen(Instant::ZERO).unwrap();
+        assert!(target.is_listening());
+        assert_eq!(target.next_deadline(), None);
+    }
+
+    #[test]
+    fn invalid_buffer_profiles_are_rejected() {
+        assert!(matches!(
+            AvrcpTarget::<0, 512, 672, 512, 16>::new(AvrcpConfig::default()),
+            Err(Error::InvalidParameter)
+        ));
+        assert!(matches!(
+            AvrcpTarget::<512, 512, 512, 512, 16>::new(AvrcpConfig::default()),
+            Err(Error::InvalidParameter)
+        ));
+        assert!(matches!(
+            AvrcpCoverArt::<256, 128, 8, 8, 4>::new(
+                AvrcpRole::Target,
+                AvrcpCoverArtConfig::DEFAULT
+            ),
+            Err(Error::InvalidParameter)
+        ));
+    }
+
+    #[test]
+    fn reduced_cover_art_is_usable() {
+        let mut cover_art =
+            SmallAvrcpCoverArt::new(AvrcpRole::Target, AvrcpCoverArtConfig::DEFAULT).unwrap();
+        cover_art.listen(Instant::ZERO).unwrap();
+        assert!(cover_art.is_listening());
+        assert_eq!(cover_art.poll_event(), None);
+    }
+}

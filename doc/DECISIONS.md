@@ -222,13 +222,17 @@ code stops justifying the combination.
 PDU.
 
 **Decision:** Run cover art as BIP Image Pull over an OBEX/GOEP L2CAP channel
-discovered through SDP. The AVRCP facades embed the `bt-classic-obex` client and
-server and stream image bytes in bounded chunks. Image bytes never enter AVCTP
-messages.
+discovered through SDP. A separate `AvrcpCoverArt` facade owns the
+`bt-classic-obex` client/server and streams image bytes in bounded chunks; the
+core `AvrcpController`/`AvrcpTarget` carry no cover-art state or buffers. Image
+bytes never enter AVCTP messages.
 
-**Consequences:** AVRCP and BIP share the core's single per-link SDP client, so
-their discoveries must not start simultaneously. Do not advertise the cover-art
-PSM unless the BIP path and image store are available.
+**Consequences:** Applications forward every core event to the AVRCP facade and,
+when used, to `AvrcpCoverArt`, and apply actions from both. AVRCP and BIP share
+the core's single per-link SDP client, so their discoveries must not start
+simultaneously. Do not advertise the cover-art PSM unless the BIP path and
+image store are available. Because cover art is optional at the type level, an
+application that never instantiates `AvrcpCoverArt` pays no storage for it.
 
 **Alternatives rejected:** tunneling images through AVCTP is not the specified
 transport and would break peer interoperability.
