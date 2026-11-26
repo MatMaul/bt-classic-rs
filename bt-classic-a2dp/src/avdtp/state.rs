@@ -705,7 +705,14 @@ impl Session {
     }
 
     /// Opens the outbound AVDTP signaling channel.
-    pub fn connect_signaling(&mut self, now: Instant, handle: ConnHandle) -> Result<(), Error> {
+    ///
+    /// Returns `true` when this call queued an outbound connection, so this
+    /// side is the initiator and must drive endpoint discovery. Returns `false`
+    /// when the session is already attached to (or accepting) a peer-initiated
+    /// signaling channel: the peer is the initiator and this side must wait
+    /// for its commands. Some sinks, including the Bose QC35, open the
+    /// signaling channel themselves.
+    pub fn connect_signaling(&mut self, now: Instant, handle: ConnHandle) -> Result<bool, Error> {
         self.now = now;
         if let Some(current) = self.handle {
             if current != handle {
@@ -716,7 +723,7 @@ impl Session {
             // A peer that opens the signaling channel first (some sinks do this
             // during SDP discovery) already attached the session: a later local
             // connect must not surface a spurious error.
-            return Ok(());
+            return Ok(false);
         }
         if self.signaling_connecting {
             // The peer's inbound signaling channel is accepted but has not
@@ -728,7 +735,7 @@ impl Session {
                 .iter()
                 .any(|pending| pending.role == ChannelRole::Signaling)
             {
-                return Ok(());
+                return Ok(false);
             }
             return Err(Error::UnexpectedState);
         }
@@ -752,7 +759,8 @@ impl Session {
                 role: ChannelRole::Signaling,
             })
             .map_err(|_| Error::NoResources)?;
-        self.queue_connect(handle, L2capChannelParams::basic(self.config.signaling_mtu))
+        self.queue_connect(handle, L2capChannelParams::basic(self.config.signaling_mtu))?;
+        Ok(true)
     }
 
     /// Closes the signaling and media channels, if any.
@@ -2649,5 +2657,49 @@ mod tests {
     fn session_state_is_bounded() {
         let size = core::mem::size_of::<Session>();
         assert!(size <= 3072, "Session is {size} bytes");
+    }
+
+    #[test]
+    fn an_inbound_signaling_channel_reports_the_peer_as_initiator() {
+        let mut session = Session::new(SessionConfig::default()).unwrap();
+        let handle = ConnHandle::new(1).unwrap();
+        let cid = ChannelId::new(0x40).unwrap();
+
+        session
+            .handle_core_event(
+                Instant::ZERO,
+                &CoreEvent::L2capChannelRequest {
+                    handle,
+                    cid,
+                    psm: AVDTP_PSM,
+                },
+            )
+            .unwrap();
+        assert!(matches!(
+            session.poll_action(),
+            Some(L2capAction::Accept { .. })
+        ));
+
+        session
+            .handle_core_event(
+                Instant::ZERO,
+                &CoreEvent::L2capChannelOpened {
+                    handle,
+                    cid,
+                    psm: AVDTP_PSM,
+                    mtu: 672,
+                    direction: bt_classic_core::ChannelDirection::Inbound,
+                },
+            )
+            .unwrap();
+        assert!(matches!(
+            session.poll_event(),
+            Some(Event::SignalingConnected { .. })
+        ));
+
+        // The peer opened the channel, so a racing local connect must not
+        // claim the initiator role or queue a second channel.
+        assert_eq!(session.connect_signaling(Instant::ZERO, handle), Ok(false));
+        assert!(session.poll_action().is_none());
     }
 }

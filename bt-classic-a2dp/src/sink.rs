@@ -615,9 +615,13 @@ impl<'a> A2dpSink<'a> {
 
     fn begin_signaling(&mut self, handle: ConnHandle) -> Result<(), Error> {
         self.state = SinkState::Connecting;
-        self.initiated = true;
         match self.avdtp.connect_signaling(self.now, handle) {
-            Ok(()) => Ok(()),
+            Ok(initiated) => {
+                // A source that opened the signaling channel itself is the
+                // initiator; a sink only answers its commands.
+                self.initiated = initiated;
+                Ok(())
+            }
             Err(Error::InsufficientSecurity) => {
                 self.awaiting_security = true;
                 self.state = SinkState::WaitingForSecurity;

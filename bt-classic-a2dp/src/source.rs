@@ -588,9 +588,13 @@ impl<'a, const MEDIA_LEN: usize> A2dpSource<'a, MEDIA_LEN> {
 
     fn begin_signaling(&mut self, handle: ConnHandle) -> Result<(), Error> {
         self.state = SourceState::Connecting;
-        self.initiated = true;
         match self.avdtp.connect_signaling(self.now, handle) {
-            Ok(()) => Ok(()),
+            Ok(initiated) => {
+                // A sink that opened the signaling channel itself is the
+                // initiator and expects this source to answer its commands.
+                self.initiated = initiated;
+                Ok(())
+            }
             Err(Error::InsufficientSecurity) => {
                 self.awaiting_security = true;
                 self.state = SourceState::WaitingForSecurity;
@@ -615,10 +619,17 @@ impl<'a, const MEDIA_LEN: usize> A2dpSource<'a, MEDIA_LEN> {
                 // for the remote initiator (for example a sink using
                 // `A2dpSink::connect`) to drive the stream setup.
                 if self.initiated {
+                    info!("a2dp", "signaling connected", text("driving discovery"));
                     self.state = SourceState::FindingEndpoint;
                     if let Err(error) = self.avdtp.discover(self.now) {
                         self.fail(error);
                     }
+                } else {
+                    info!(
+                        "a2dp",
+                        "signaling connected",
+                        text("peer initiated, waiting for its setup")
+                    );
                 }
             }
             avdtp::Event::DiscoveryComplete { .. } => {
@@ -1043,6 +1054,52 @@ mod tests {
                 },
             )
             .unwrap();
+    }
+
+    #[test]
+    fn an_inbound_signaling_channel_is_left_to_the_peer() {
+        let mut source = source_with::<8, 128>(SourceConfig::default());
+        let handle = ConnHandle::new(1).unwrap();
+        let cid = bt_classic_core::ChannelId::new(0x40).unwrap();
+
+        source
+            .handle_core_event(
+                Instant::ZERO,
+                &Event::L2capChannelRequest {
+                    handle,
+                    cid,
+                    psm: avdtp::AVDTP_PSM,
+                },
+            )
+            .unwrap();
+        assert!(matches!(
+            source.poll_action(),
+            Some(L2capAction::Accept { .. })
+        ));
+
+        source
+            .handle_core_event(
+                Instant::ZERO,
+                &Event::L2capChannelOpened {
+                    handle,
+                    cid,
+                    psm: avdtp::AVDTP_PSM,
+                    mtu: 672,
+                    direction: bt_classic_core::ChannelDirection::Inbound,
+                },
+            )
+            .unwrap();
+
+        // The peer drives discovery on its channel; the source must wait for
+        // its commands instead of sending Discover itself.
+        assert!(source.poll_action().is_none());
+        source
+            .connect_direct(Instant::ZERO, handle, BdAddr::NULL)
+            .unwrap();
+        assert!(
+            source.poll_action().is_none(),
+            "a connect racing the peer's channel must not start discovery"
+        );
     }
 
     #[test]

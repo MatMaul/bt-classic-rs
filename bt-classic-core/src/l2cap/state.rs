@@ -2008,12 +2008,15 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         let mode = channel.mode;
         let params = channel.params;
         let remote_ertm = channel.remote_ertm;
-        info!(
-            "l2cap",
-            "channel opened",
-            u16("handle", handle.raw()),
-            u16("cid", local_cid)
-        );
+        info!("l2cap", "channel opened", |line| {
+            line.u16("handle", handle.raw());
+            line.u16("cid", local_cid);
+            line.u16("psm", psm);
+            line.text(match direction {
+                ChannelDirection::Outbound => "outbound",
+                ChannelDirection::Inbound => "inbound",
+            });
+        });
 
         if let Some(channel) = self.channels[index].as_mut() {
             channel.state = ChannelState::Open;

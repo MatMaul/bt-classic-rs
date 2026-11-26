@@ -1260,4 +1260,99 @@ mod tests {
             }
         }
     }
+
+    static PNP_CLASSES: &[Value<'static>] = &[Value::Uuid(Uuid::Uuid16(0x1200))];
+    static PNP_BROWSE: &[Value<'static>] = &[Value::Uuid(Uuid::Uuid16(0x1002))];
+    static PNP_ATTRS: &[Attribute] = &[
+        Attribute {
+            id: SERVICE_RECORD_HANDLE,
+            value: Value::Uint(0x0009_0001),
+        },
+        Attribute {
+            id: SERVICE_CLASS_ID_LIST,
+            value: Value::Sequence(PNP_CLASSES),
+        },
+        Attribute {
+            id: BROWSE_GROUP_LIST,
+            value: Value::Sequence(PNP_BROWSE),
+        },
+        Attribute {
+            id: 0x0200,
+            value: Value::Uint16(0x0103),
+        },
+        Attribute {
+            id: 0x0201,
+            value: Value::Uint16(0x02e5),
+        },
+        Attribute {
+            id: 0x0202,
+            value: Value::Uint16(0x0001),
+        },
+        Attribute {
+            id: 0x0203,
+            value: Value::Uint16(0x0001),
+        },
+        Attribute {
+            id: 0x0204,
+            value: Value::Bool(true),
+        },
+        Attribute {
+            id: 0x0205,
+            value: Value::Uint16(1),
+        },
+    ];
+    static PNP_RECORDS: &[ServiceRecord] = &[ServiceRecord {
+        handle: 0x0009_0001,
+        attributes: PNP_ATTRS,
+    }];
+
+    #[test]
+    fn pnp_information_query_returns_the_device_id_record() {
+        // This is the first query the Bose QC35 sends: the PnP Information
+        // service with attributes 0x0200..=0x0205. An empty answer makes it
+        // abandon service discovery before it ever looks for Audio Source.
+        let pattern = [Uuid::Uuid16(0x1200)];
+        let ranges = [
+            AttributeRange::single(0x0200),
+            AttributeRange::single(0x0201),
+            AttributeRange::single(0x0202),
+            AttributeRange::single(0x0203),
+            AttributeRange::single(0x0204),
+            AttributeRange::single(0x0205),
+        ];
+        let mut request = [0u8; 64];
+        let len = pdu::encode_service_search_attribute_request(
+            &mut request,
+            0,
+            &pattern,
+            512,
+            &ranges,
+            &[],
+        )
+        .unwrap();
+        let mut response = [0u8; 672];
+        let mut server = ServerState::<8>::new();
+        let handle = ConnHandle::new(1).unwrap();
+        let cid = crate::ChannelId::new(0x40).unwrap();
+        let n = server.handle_pdu(
+            handle,
+            cid,
+            &request[..len],
+            PNP_RECORDS,
+            679,
+            &mut response,
+        );
+
+        let (header, parameters) = pdu::parse_pdu(&response[..n]).unwrap();
+        let pdu::Response::ServiceSearchAttribute(response) =
+            pdu::parse_response(header.pdu_id, parameters).unwrap()
+        else {
+            panic!("expected a service search attribute response");
+        };
+        let mut records = response.records.iter();
+        let record = records.next().expect("the PnP record must match");
+        let ids: std::vec::Vec<u16> = record.iter().map(|(id, _)| id).collect();
+        assert_eq!(ids, [0x0200, 0x0201, 0x0202, 0x0203, 0x0204, 0x0205]);
+        assert!(records.next().is_none());
+    }
 }
