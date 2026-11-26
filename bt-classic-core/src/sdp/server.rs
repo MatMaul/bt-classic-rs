@@ -1185,6 +1185,33 @@ mod tests {
     }
 
     #[test]
+    fn search_attribute_request_without_matches_gets_an_empty_response() {
+        // A TWS earbud searching for its AVRCP target after the A2DP stream is
+        // up. A host that exports no AVRCP record must still answer, or the
+        // earbud's SDP client times out and it drops the link.
+        const REQUEST: &[u8] = &[
+            0x06, 0x00, 0x00, 0x00, 0x19, 0x35, 0x06, 0x19, 0x11, 0x0c, 0x19, 0x00, 0x17, 0x02,
+            0x00, 0x35, 0x0c, 0x09, 0x00, 0x01, 0x09, 0x00, 0x04, 0x09, 0x00, 0x09, 0x09, 0x03,
+            0x11, 0x00,
+        ];
+        let mut server = ServerState::<8>::new();
+        let mut response = [0u8; 672];
+        let len = server.handle_pdu(
+            ConnHandle::new(1).unwrap(),
+            super::super::ChannelId::new(0x42).unwrap(),
+            REQUEST,
+            RECORDS,
+            679,
+            &mut response,
+        );
+        assert_eq!(
+            response[..len][0],
+            pdu::PDU_SERVICE_SEARCH_ATTRIBUTE_RESPONSE
+        );
+        assert_eq!(&response[..len][5..7], &[0x00, 0x03]);
+    }
+
+    #[test]
     fn search_attribute_response_fits() {
         let pattern = [Uuid::Uuid16(0x1101)];
         let ranges = [
