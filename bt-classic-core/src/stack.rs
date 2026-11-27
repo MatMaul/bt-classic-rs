@@ -4144,7 +4144,19 @@ impl<
                 connection.security.authenticated = false;
                 connection.security.mitm_protected = false;
             }
-            connection.security_procedure = None;
+            // The pairing phase is over, but an `Authentication Requested`
+            // procedure is still outstanding: the controller follows this event
+            // with `Authentication Complete`. Clearing it here would let a host
+            // start another security procedure (typically encryption) too early;
+            // some controllers then drop that command, leaving the host waiting
+            // for a completion that never comes. The completion or the security
+            // timeout clears the procedure instead.
+            if !matches!(
+                connection.security_procedure,
+                Some(SecurityProcedure::Authenticate { .. })
+            ) {
+                connection.security_procedure = None;
+            }
             changed = true;
         }
         if changed {
@@ -4190,7 +4202,16 @@ impl<
             if !status.is_success() {
                 connection.security.mitm_protected = false;
             }
-            connection.security_procedure = None;
+            // Only the authentication procedure completes here. A pending
+            // encryption request keeps its own deadline, so a late or lost
+            // completion still surfaces through the security timeout instead of
+            // silently wedging the host's security state machine.
+            if matches!(
+                connection.security_procedure,
+                Some(SecurityProcedure::Authenticate { .. })
+            ) {
+                connection.security_procedure = None;
+            }
         }
         self.sync_l2cap_security(handle);
         if status.is_success() {

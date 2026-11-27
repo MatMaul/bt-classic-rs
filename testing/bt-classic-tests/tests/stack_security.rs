@@ -880,6 +880,58 @@ fn security_manager_drives_authentication_and_encryption() {
 }
 
 #[test]
+fn security_manager_waits_for_authentication_before_encrypting_after_pairing() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized_with(&controller, StackConfig::default(), now);
+    let handle = ConnHandle::new(14).unwrap();
+    establish_link(&mut stack, &controller, now, handle, PEER);
+
+    let mut security = SecurityManager::new(PinCode::new(b"1234").unwrap());
+    security.on_connected(handle);
+    security.service(now, &mut stack);
+    assert_eq!(poll_one(&mut stack).opcode(), op::AUTHENTICATION_REQUESTED);
+    controller.command_status(
+        &mut stack,
+        now,
+        op::AUTHENTICATION_REQUESTED,
+        Status::SUCCESS,
+    );
+
+    // Secure Simple Pairing reports the completed pairing phase while the
+    // `Authentication Requested` procedure is still outstanding. The manager
+    // moves on to encryption, but the controller has not finished yet.
+    controller.simple_pairing_complete(&mut stack, now, Status::SUCCESS, PEER);
+    let event = stack.poll_event().expect("pairing event");
+    security.handle_event(&event);
+    assert_eq!(security.stage(), SecurityStage::Encrypting);
+
+    // Encryption must wait for the real `Authentication Complete`. Starting it
+    // now makes some controllers (the ESP32 among them) drop the command, and
+    // the host never sees an encryption event, so it stays stuck forever.
+    security.service(now, &mut stack);
+    assert_eq!(stack.poll_command(), None);
+
+    controller.authentication_complete(&mut stack, now, Status::SUCCESS, handle);
+    let event = stack.poll_event().expect("authentication event");
+    security.handle_event(&event);
+
+    security.service(now, &mut stack);
+    assert_eq!(poll_one(&mut stack).opcode(), op::SET_CONNECTION_ENCRYPTION);
+
+    controller.command_status(
+        &mut stack,
+        now,
+        op::SET_CONNECTION_ENCRYPTION,
+        Status::SUCCESS,
+    );
+    controller.encryption_change_v2(&mut stack, now, Status::SUCCESS, handle, true, 16);
+    let event = stack.poll_event().expect("encryption event");
+    security.handle_event(&event);
+    assert!(security.is_ready());
+}
+
+#[test]
 fn security_manager_disconnects_after_authentication_failure() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
