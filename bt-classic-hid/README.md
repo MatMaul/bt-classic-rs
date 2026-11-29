@@ -8,7 +8,7 @@ protocol and idle requests, virtual-cable unplug, reconnect-initiate, bounded
 multi-device host tracking, a bounded report-descriptor walker, and HID Device
 SDP records.
 
-`no_std` by default, allocation-free, and `unsafe`-free. MSRV: 1.87.
+`no_std` by default, allocation-free, and `unsafe`-free. MSRV: 1.95.
 
 ## Features
 

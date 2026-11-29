@@ -22,7 +22,7 @@ let hands_free = HfpHandsFree::new(
 )?;
 ```
 
-`no_std` by default, allocation-free, and `unsafe`-free. MSRV: 1.87.
+`no_std` by default, allocation-free, and `unsafe`-free. MSRV: 1.95.
 
 ## Features
 

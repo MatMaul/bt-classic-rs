@@ -9,7 +9,7 @@ non-blocking `step` loop and retains a packet that the transport reports as
 busy. Applications implement `Application` to forward core events into profile
 facades and apply the resulting actions.
 
-`no_std`, allocation-free by default, and `unsafe`-free. MSRV: 1.87.
+`no_std`, allocation-free by default, and `unsafe`-free. MSRV: 1.95.
 
 ## Features
 

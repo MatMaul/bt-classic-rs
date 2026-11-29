@@ -12,7 +12,7 @@ capacities. `DefaultBufferProfile`/`SmallBufferProfile` and their cover-art
 counterparts name common sets; an application that never creates an
 `AvrcpCoverArt` pays nothing for cover art.
 
-`no_std` by default, allocation-free, and `unsafe`-free. MSRV: 1.87.
+`no_std` by default, allocation-free, and `unsafe`-free. MSRV: 1.95.
 
 ## Features
 

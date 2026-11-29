@@ -13,7 +13,7 @@ let mut pcm = [0i16; DEFAULT_PCM_SAMPLES];
 let sink = A2dpSink::new(config, PcmRing::new(&mut pcm))?;
 ```
 
-`no_std` by default, allocation-free, and `unsafe`-free. MSRV: 1.87.
+`no_std` by default, allocation-free, and `unsafe`-free. MSRV: 1.95.
 
 ## Features
 

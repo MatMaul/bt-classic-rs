@@ -2,7 +2,7 @@
 name = "bt-classic-embassy"
 version = "0.0.1"
 edition = "2024"
-rust-version = "1.87"
+rust-version = "1.95"
 description = "Embassy async and blocking adapters for the bt-classic sans-IO Bluetooth Classic core"
 license = "MIT OR Apache-2.0"
 keywords = ["bluetooth", "hci", "embassy", "sans-io", "no-std"]

@@ -2,7 +2,7 @@
 name = "bt-classic-core"
 version = "0.0.1"
 edition = "2024"
-rust-version = "1.87"
+rust-version = "1.95"
 description = "Sans-IO Bluetooth BR/EDR host protocol core"
 license = "MIT OR Apache-2.0"
 keywords = ["bluetooth", "hci", "sans-io", "no-std"]

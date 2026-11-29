@@ -127,9 +127,9 @@ cancel superseded pull-request runs. Most jobs pass `--locked`, so a stale
     default for faster iteration. Add it only when investigating a failure that
     looks timing- or pacing-related.
 - **MSRV**
-  - Rust 1.87 with `--all-features` for the whole workspace.
+  - Rust 1.95 with `--all-features` for the whole workspace.
   - `bt-hci` 0.11 sets this floor, and every crate declares
-    `rust-version = "1.87"`.
+    `rust-version = "1.95"`.
 
 The live interoperability suites stay `#[ignore]`d by default. CI compiles them
 in the workspace test job and runs the three pinned peers in the dedicated

@@ -2,7 +2,7 @@
 name = "bt-classic-obex"
 version = "0.0.1"
 edition = "2024"
-rust-version = "1.87"
+rust-version = "1.95"
 description = "Sans-IO OBEX/GOEP and BIP Image Pull for Bluetooth Classic"
 license = "MIT OR Apache-2.0"
 keywords = ["bluetooth", "obex", "goep", "bip", "no-std"]

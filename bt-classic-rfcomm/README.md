@@ -6,7 +6,7 @@ The crate provides frame and MCC coding, multiplexer and DLC state machines,
 credit-based flow control, bounded per-DLC buffers, retry timers, and RFCOMM SDP
 server-channel helpers over L2CAP PSM `0x0003`.
 
-`no_std` by default, allocation-free, and `unsafe`-free. MSRV: 1.87.
+`no_std` by default, allocation-free, and `unsafe`-free. MSRV: 1.95.
 
 ## Features
 
