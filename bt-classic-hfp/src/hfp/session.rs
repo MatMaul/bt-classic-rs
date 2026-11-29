@@ -389,10 +389,10 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
             return Err(Error::UnexpectedState);
         }
         self.set_indicators(CallState::Incoming.apply(self.indicators))?;
-        if self.peer_cli {
-            if let Some(number) = number {
-                self.send_clip(&number)?;
-            }
+        if self.peer_cli
+            && let Some(number) = number
+        {
+            self.send_clip(&number)?;
         }
         self.send_line(b"RING")
     }
@@ -817,11 +817,11 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
                             );
                         }
                     }
-                    if let Some(handle) = self.handle {
-                        if self.dlci.is_none() {
-                            let channel = info.server_channel.unwrap_or(self.config.server_channel);
-                            self.begin_rfcomm(handle, channel, rfcomm)?;
-                        }
+                    if let Some(handle) = self.handle
+                        && self.dlci.is_none()
+                    {
+                        let channel = info.server_channel.unwrap_or(self.config.server_channel);
+                        self.begin_rfcomm(handle, channel, rfcomm)?;
                     }
                 }
                 Ok(None) => {}
@@ -2089,11 +2089,11 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
             return Ok(());
         }
         self.sco_pending = true;
-        if self.codec_negotiation_supported() {
-            if let Err(error) = self.send_command(b"AT+BCC", HfPending::User) {
-                self.sco_pending = false;
-                return Err(error);
-            }
+        if self.codec_negotiation_supported()
+            && let Err(error) = self.send_command(b"AT+BCC", HfPending::User)
+        {
+            self.sco_pending = false;
+            return Err(error);
         }
         Ok(())
     }

@@ -178,10 +178,10 @@ impl RfcommHarness {
     pub fn received_bytes(&self, dlci: u8) -> Vec<u8> {
         let mut bytes = Vec::new();
         for event in &self.events {
-            if let RfcommTestEvent::Data(event_dlci, data) = event {
-                if *event_dlci == dlci {
-                    bytes.extend_from_slice(data);
-                }
+            if let RfcommTestEvent::Data(event_dlci, data) = event
+                && *event_dlci == dlci
+            {
+                bytes.extend_from_slice(data);
             }
         }
         bytes
@@ -330,21 +330,21 @@ impl RfcommHarness {
                     handle: connection, ..
                 } => {
                     *handle = Some(*connection);
-                    if let Some(channel) = listen_channel.take() {
-                        if let Err(error) = session.listen(now, *connection, channel) {
-                            listen_error =
-                                Some(format!("cannot listen on the RFCOMM channel: {error:?}"));
-                        }
+                    if let Some(channel) = listen_channel.take()
+                        && let Err(error) = session.listen(now, *connection, channel)
+                    {
+                        listen_error =
+                            Some(format!("cannot listen on the RFCOMM channel: {error:?}"));
                     }
                 }
                 _ => {}
             }
-            if let Some(record) = CoreRecord::from_core(event) {
-                if let Some(input) = shared_rfcomm::input(&record) {
-                    session
-                        .handle_core_event(now, &input)
-                        .map_err(|error| format!("session rejected a core event: {error:?}"))?;
-                }
+            if let Some(record) = CoreRecord::from_core(event)
+                && let Some(input) = shared_rfcomm::input(&record)
+            {
+                session
+                    .handle_core_event(now, &input)
+                    .map_err(|error| format!("session rejected a core event: {error:?}"))?;
             }
             Ok(())
         })?;

@@ -577,11 +577,11 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
             match sdp::handle_input(&mut self.discovery, event, self.role) {
                 Ok(Some(info)) => {
                     self.peer_volume_control = Some(info.volume_control);
-                    if let Some(handle) = self.handle {
-                        if self.dlci.is_none() {
-                            let channel = info.server_channel.unwrap_or(self.config.server_channel);
-                            self.begin_rfcomm(handle, channel, rfcomm)?;
-                        }
+                    if let Some(handle) = self.handle
+                        && self.dlci.is_none()
+                    {
+                        let channel = info.server_channel.unwrap_or(self.config.server_channel);
+                        self.begin_rfcomm(handle, channel, rfcomm)?;
                     }
                 }
                 Ok(None) => {}

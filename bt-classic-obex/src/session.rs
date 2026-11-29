@@ -1088,10 +1088,8 @@ impl<
         } else {
             ObexState::Idle
         };
-        if was_active {
-            if let Some(handle) = handle {
-                self.emit(QueuedEvent::Disconnected { handle, reason });
-            }
+        if was_active && let Some(handle) = handle {
+            self.emit(QueuedEvent::Disconnected { handle, reason });
         }
         Ok(())
     }

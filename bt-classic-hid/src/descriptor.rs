@@ -171,12 +171,12 @@ pub fn uses_report_ids(descriptor: &[u8]) -> bool {
 /// Calls `visit` for every declared non-zero report ID.
 pub fn report_ids(descriptor: &[u8], mut visit: impl FnMut(u8)) -> Result<(), Error> {
     walk(descriptor, |item| {
-        if item.kind == ItemKind::Global && item.tag == REPORT_ID_TAG {
-            if let Some(id) = item.as_u32().and_then(|id| u8::try_from(id).ok()) {
-                if id != 0 {
-                    visit(id);
-                }
-            }
+        if item.kind == ItemKind::Global
+            && item.tag == REPORT_ID_TAG
+            && let Some(id) = item.as_u32().and_then(|id| u8::try_from(id).ok())
+            && id != 0
+        {
+            visit(id);
         }
     })
 }

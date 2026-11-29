@@ -142,10 +142,10 @@ pub fn validate_records(records: &[ServiceRecord]) -> Result<(), SdpError> {
 
         let mut previous_id = None;
         for attribute in record.attributes {
-            if let Some(previous) = previous_id {
-                if attribute.id <= previous {
-                    return Err(SdpError::InvalidRequestSyntax);
-                }
+            if let Some(previous) = previous_id
+                && attribute.id <= previous
+            {
+                return Err(SdpError::InvalidRequestSyntax);
             }
             previous_id = Some(attribute.id);
 

@@ -1339,15 +1339,15 @@ pub fn sink_connects_to_source<B: Backend>() {
             B::NAME
         );
     }
-    if B::REPORTS.sdp_version {
-        if let Some(version) = outcome.text("sdp_version") {
-            assert_eq!(
-                version,
-                "1.3",
-                "{} did not resolve our Audio Sink record through SDP",
-                B::NAME
-            );
-        }
+    if B::REPORTS.sdp_version
+        && let Some(version) = outcome.text("sdp_version")
+    {
+        assert_eq!(
+            version,
+            "1.3",
+            "{} did not resolve our Audio Sink record through SDP",
+            B::NAME
+        );
     }
     if B::REPORTS.delay_received {
         assert!(
@@ -1485,10 +1485,10 @@ pub fn source_reconfigures_sink<B: Backend>() {
         let now = session.clock.now();
         pump_sink_recording(&mut session.link, &mut sink, now, &mut events).expect("pump sink");
         for event in &events {
-            if let A2dpEvent::Configured { codec, .. } = event {
-                if codec.sbc.frequency == SamplingFrequency::Hz48000 {
-                    saw_48k = true;
-                }
+            if let A2dpEvent::Configured { codec, .. } = event
+                && codec.sbc.frequency == SamplingFrequency::Hz48000
+            {
+                saw_48k = true;
             }
         }
         let read = sink.read_pcm(&mut pcm);
@@ -2217,12 +2217,12 @@ fn default_reconfigure_sink_config() -> SinkConfig {
 
 /// Forwards one core event to an AVDTP session.
 fn forward_avdtp(session: &mut Session, now: Instant, event: CoreEvent<'_>) -> Result<(), String> {
-    if let Some(record) = CoreRecord::from_core(event) {
-        if let Some(input) = shared_avdtp::input(&record) {
-            session
-                .handle_core_event(now, &input)
-                .map_err(|error| format!("AVDTP session rejected a core event: {error:?}"))?;
-        }
+    if let Some(record) = CoreRecord::from_core(event)
+        && let Some(input) = shared_avdtp::input(&record)
+    {
+        session
+            .handle_core_event(now, &input)
+            .map_err(|error| format!("AVDTP session rejected a core event: {error:?}"))?;
     }
     Ok(())
 }

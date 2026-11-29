@@ -195,19 +195,19 @@ impl Harness {
     fn forward(&mut self) {
         let now = self.pair.now;
         for event in drain_core(&mut self.pair.a) {
-            if let Some(input) = shared_hsp::input(&event) {
-                if self.agent.handle_core_event(now, &input).is_err() {
-                    // Errors are reported through the event queue.
-                }
+            if let Some(input) = shared_hsp::input(&event)
+                && self.agent.handle_core_event(now, &input).is_err()
+            {
+                // Errors are reported through the event queue.
             }
         }
         for event in drain_core(&mut self.pair.b) {
             if let CoreRecord::Data { data, .. } = &event {
                 self.record_agent_frames(data);
             }
-            if let Some(input) = shared_hsp::input(&event) {
-                if self.headset.handle_core_event(now, &input).is_err() {}
-            }
+            if let Some(input) = shared_hsp::input(&event)
+                && self.headset.handle_core_event(now, &input).is_err()
+            {}
         }
 
         // The simulated link does not carry SCO packets between the two

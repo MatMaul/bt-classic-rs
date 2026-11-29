@@ -215,38 +215,38 @@ impl Harness {
         let now = self.pair.now;
         for record in drain_core(&mut self.pair.a) {
             if self.local_audio_gateway {
-                if let Some(input) = shared_a2dp::input(&record) {
-                    if self.source.handle_core_event(now, &input).is_err() {
-                        // Errors are reported through the event queue.
-                    }
+                if let Some(input) = shared_a2dp::input(&record)
+                    && self.source.handle_core_event(now, &input).is_err()
+                {
+                    // Errors are reported through the event queue.
                 }
-                if let Some(input) = shared_hfp::input(&record) {
-                    if self.agent.handle_core_event(now, &input).is_err() {}
-                }
+                if let Some(input) = shared_hfp::input(&record)
+                    && self.agent.handle_core_event(now, &input).is_err()
+                {}
             } else {
-                if let Some(input) = shared_a2dp::input(&record) {
-                    if self.sink.handle_core_event(now, &input).is_err() {}
-                }
-                if let Some(input) = shared_hfp::input(&record) {
-                    if self.hands_free.handle_core_event(now, &input).is_err() {}
-                }
+                if let Some(input) = shared_a2dp::input(&record)
+                    && self.sink.handle_core_event(now, &input).is_err()
+                {}
+                if let Some(input) = shared_hfp::input(&record)
+                    && self.hands_free.handle_core_event(now, &input).is_err()
+                {}
             }
         }
         for record in drain_core(&mut self.pair.b) {
             if self.local_audio_gateway {
-                if let Some(input) = shared_a2dp::input(&record) {
-                    if self.sink.handle_core_event(now, &input).is_err() {}
-                }
-                if let Some(input) = shared_hfp::input(&record) {
-                    if self.hands_free.handle_core_event(now, &input).is_err() {}
-                }
+                if let Some(input) = shared_a2dp::input(&record)
+                    && self.sink.handle_core_event(now, &input).is_err()
+                {}
+                if let Some(input) = shared_hfp::input(&record)
+                    && self.hands_free.handle_core_event(now, &input).is_err()
+                {}
             } else {
-                if let Some(input) = shared_a2dp::input(&record) {
-                    if self.source.handle_core_event(now, &input).is_err() {}
-                }
-                if let Some(input) = shared_hfp::input(&record) {
-                    if self.agent.handle_core_event(now, &input).is_err() {}
-                }
+                if let Some(input) = shared_a2dp::input(&record)
+                    && self.source.handle_core_event(now, &input).is_err()
+                {}
+                if let Some(input) = shared_hfp::input(&record)
+                    && self.agent.handle_core_event(now, &input).is_err()
+                {}
             }
         }
 

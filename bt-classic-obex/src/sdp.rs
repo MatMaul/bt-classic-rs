@@ -120,23 +120,22 @@ pub fn parse_record(attributes: AttributeList<'_>) -> Result<RecordInfo, Error> 
 
     info.psm = l2cap_psm(attributes);
 
-    if info.psm.is_none() {
-        if let Some(element) = attributes.get(GOEP_L2CAP_PSM) {
-            info.psm = element
-                .as_uint()
-                .and_then(|value| u16::try_from(value).ok());
-        }
+    if info.psm.is_none()
+        && let Some(element) = attributes.get(GOEP_L2CAP_PSM)
+    {
+        info.psm = element
+            .as_uint()
+            .and_then(|value| u16::try_from(value).ok());
     }
 
-    if info.psm.is_none() {
-        if let Some(element) = attributes.get(ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST) {
-            if let Some(lists) = element.sequence() {
-                for list in lists {
-                    if let Some(psm) = protocol_psm(list) {
-                        info.psm = Some(psm);
-                        break;
-                    }
-                }
+    if info.psm.is_none()
+        && let Some(element) = attributes.get(ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST)
+        && let Some(lists) = element.sequence()
+    {
+        for list in lists {
+            if let Some(psm) = protocol_psm(list) {
+                info.psm = Some(psm);
+                break;
             }
         }
     }

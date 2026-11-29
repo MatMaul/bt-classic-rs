@@ -378,20 +378,20 @@ pub fn parse_record(attributes: AttributeList<'_>) -> Result<RecordInfo, Error> 
 
     info.control_psm = l2cap_psm(attributes);
 
-    if let Some(element) = attributes.get(ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST) {
-        if let Some(lists) = element.sequence() {
-            for list in lists {
-                let Some(psm) = protocol_psm(list) else {
-                    continue;
-                };
-                // AVRCP 1.6 appends the cover-art transport after the browsing
-                // transport. Keep the reads positional so a record with only
-                // one additional list still reports browsing.
-                if info.browsing_psm.is_none() {
-                    info.browsing_psm = Some(psm);
-                } else if info.cover_art_psm.is_none() {
-                    info.cover_art_psm = Some(psm);
-                }
+    if let Some(element) = attributes.get(ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST)
+        && let Some(lists) = element.sequence()
+    {
+        for list in lists {
+            let Some(psm) = protocol_psm(list) else {
+                continue;
+            };
+            // AVRCP 1.6 appends the cover-art transport after the browsing
+            // transport. Keep the reads positional so a record with only
+            // one additional list still reports browsing.
+            if info.browsing_psm.is_none() {
+                info.browsing_psm = Some(psm);
+            } else if info.cover_art_psm.is_none() {
+                info.cover_art_psm = Some(psm);
             }
         }
     }

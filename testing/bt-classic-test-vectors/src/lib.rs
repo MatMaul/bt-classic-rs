@@ -4060,7 +4060,7 @@ fn validate_msbc_encode(ctx: Ctx, pcm: &[i16], frames: &[u8]) -> Result<(), Load
             count * MSBC_PCM_SAMPLES
         )));
     }
-    for frame in frames.chunks_exact(MSBC_FRAME_LEN) {
+    for frame in frames.as_chunks::<MSBC_FRAME_LEN>().0 {
         if frame[0] != 0xAD || frame[1] != 0 || frame[2] != 0 {
             return Err(ctx.err("mSBC frames must start with `AD 00 00`"));
         }
@@ -4092,7 +4092,7 @@ fn validate_msbc_packets(
     if lost.len() != count {
         return Err(ctx.err("`lost` must have one entry per packet"));
     }
-    for (index, packet) in bytes.chunks_exact(MSBC_PACKET_LEN).enumerate() {
+    for (index, packet) in bytes.as_chunks::<MSBC_PACKET_LEN>().0.iter().enumerate() {
         if packet[0] != 0x01 {
             return Err(ctx.err("H2 packets must start with the `0x01` sync octet"));
         }
@@ -4370,10 +4370,10 @@ fn parse_avdtp_body(
     };
 
     let no_extra = |fields: &[&str], ctx: Ctx| -> Result<(), LoadError> {
-        if let Some(acp) = acp_seid {
-            if !fields.contains(&"acp_seid") {
-                return Err(ctx.err(format!("unexpected `acp_seid` ({acp})")));
-            }
+        if let Some(acp) = acp_seid
+            && !fields.contains(&"acp_seid")
+        {
+            return Err(ctx.err(format!("unexpected `acp_seid` ({acp})")));
         }
         if int_seid.is_some() && !fields.contains(&"int_seid") {
             return Err(ctx.err("unexpected `int_seid`"));

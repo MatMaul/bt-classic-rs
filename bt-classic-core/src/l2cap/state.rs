@@ -423,10 +423,10 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
 
     /// Updates the cached security state used for the PSM security check.
     pub(crate) fn set_security(&mut self, handle: ConnHandle, security: SecurityState) {
-        if let Some(index) = self.connection_index(handle) {
-            if let Some(connection) = self.connections[index].as_mut() {
-                connection.security = security;
-            }
+        if let Some(index) = self.connection_index(handle)
+            && let Some(connection) = self.connections[index].as_mut()
+        {
+            connection.security = security;
         }
     }
 
@@ -984,12 +984,12 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
 
     /// Discards a partial ERTM PDU and restores the SDU reassembly snapshot.
     fn abort_ertm_rx(&mut self, target: RxTarget) {
-        if let RxTarget::Ertm(index) = target {
-            if let Some(channel) = self.channels[index].as_mut() {
-                let Channel { ertm, rx_buf, .. } = channel;
-                if let Some(ertm) = ertm.as_mut() {
-                    ertm.abort_pdu(rx_buf);
-                }
+        if let RxTarget::Ertm(index) = target
+            && let Some(channel) = self.channels[index].as_mut()
+        {
+            let Channel { ertm, rx_buf, .. } = channel;
+            if let Some(ertm) = ertm.as_mut() {
+                ertm.abort_pdu(rx_buf);
             }
         }
     }
@@ -1144,11 +1144,11 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                             .ok_or(Error::NotFound)?
                             .rx
                             .header;
-                        if let Some(channel) = self.channels[index].as_mut() {
-                            if let Some(ertm) = channel.ertm.as_mut() {
-                                ertm.begin_pdu(&header, info_len, fcs_len);
-                                target = RxTarget::Ertm(index);
-                            }
+                        if let Some(channel) = self.channels[index].as_mut()
+                            && let Some(ertm) = channel.ertm.as_mut()
+                        {
+                            ertm.begin_pdu(&header, info_len, fcs_len);
+                            target = RxTarget::Ertm(index);
                         }
                     }
                 } else if busy || length > capacity {
@@ -1310,17 +1310,18 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 }
             }
             RxTarget::Channel(index) => {
-                if let Some(channel) = self.channels[index].as_mut() {
-                    if channel.state == ChannelState::Open && !channel.rx_ready {
-                        channel.rx_ready = true;
-                        emit(
-                            &mut effects,
-                            L2capEvent::Data {
-                                handle,
-                                cid: ChannelId::from_raw(channel.local_cid),
-                            },
-                        );
-                    }
+                if let Some(channel) = self.channels[index].as_mut()
+                    && channel.state == ChannelState::Open
+                    && !channel.rx_ready
+                {
+                    channel.rx_ready = true;
+                    emit(
+                        &mut effects,
+                        L2capEvent::Data {
+                            handle,
+                            cid: ChannelId::from_raw(channel.local_cid),
+                        },
+                    );
                 }
             }
             RxTarget::Ertm(index) => {
@@ -1419,15 +1420,13 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             }
 
             let conn_index = self.connection_index(handle);
-            if let Some(conn_index) = conn_index {
-                if let Some(conn) = self.connections[conn_index].as_mut() {
-                    if conn
-                        .pending
-                        .is_some_and(|pending| pending.kind.channel() == index)
-                    {
-                        conn.pending = None;
-                    }
-                }
+            if let Some(conn_index) = conn_index
+                && let Some(conn) = self.connections[conn_index].as_mut()
+                && conn
+                    .pending
+                    .is_some_and(|pending| pending.kind.channel() == index)
+            {
+                conn.pending = None;
             }
 
             warn!("l2cap", "channel timeout", |line| {
@@ -1521,11 +1520,11 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
     #[must_use]
     pub(crate) fn flush(&mut self, handle: ConnHandle) -> Effects {
         let mut effects = Effects::new();
-        if let Some(index) = self.connection_index(handle) {
-            if let Some(conn) = self.connections[index].as_mut() {
-                conn.tx_active = None;
-                conn.signal_tx.clear();
-            }
+        if let Some(index) = self.connection_index(handle)
+            && let Some(conn) = self.connections[index].as_mut()
+        {
+            conn.tx_active = None;
+            conn.signal_tx.clear();
         }
 
         for channel in self.channels.iter_mut().flatten() {
@@ -1825,15 +1824,13 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 if let Some(channel) = self.channels[index].as_mut() {
                     channel.deferred_config_response = None;
                 }
-                if let Some(identifier) = identifier {
-                    if self
+                if let Some(identifier) = identifier
+                    && self
                         .send_configure_accept(index, conn_index, identifier)
                         .is_ok()
-                    {
-                        if let Some(channel) = self.channels[index].as_mut() {
-                            channel.remote_cfg_rsp_sent = true;
-                        }
-                    }
+                    && let Some(channel) = self.channels[index].as_mut()
+                {
+                    channel.remote_cfg_rsp_sent = true;
                 }
                 self.try_open(index, &mut effects);
             }
@@ -1869,11 +1866,10 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                     &data,
                 )
                 .is_ok()
+                && let Some(channel) = self.channels[index].as_mut()
             {
-                if let Some(channel) = self.channels[index].as_mut() {
-                    channel.disconnect_deferred = false;
-                    channel.deadline = Some(now.wrapping_add(self.rtx));
-                }
+                channel.disconnect_deferred = false;
+                channel.deadline = Some(now.wrapping_add(self.rtx));
             }
             return effects;
         }
@@ -2021,10 +2017,10 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         if let Some(channel) = self.channels[index].as_mut() {
             channel.state = ChannelState::Open;
             channel.deadline = None;
-            if mode.is_ertm() {
-                if let Some(remote) = remote_ertm {
-                    channel.ertm = Some(ErtmChannel::new(&params.ertm, &remote));
-                }
+            if mode.is_ertm()
+                && let Some(remote) = remote_ertm
+            {
+                channel.ertm = Some(ErtmChannel::new(&params.ertm, &remote));
             }
         }
 
@@ -2045,45 +2041,45 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             return;
         };
 
-        if let Some(conn_index) = self.connection_index(channel.handle) {
-            if let Some(conn) = self.connections[conn_index].as_mut() {
-                if conn
-                    .pending
-                    .is_some_and(|pending| pending.kind.channel() == index)
-                {
-                    conn.pending = None;
-                }
-                if conn.tx_active.is_some_and(|active| match active.source {
-                    TxSource::Channel(active_index) => active_index == index,
-                    TxSource::Ertm {
-                        index: active_index,
-                        ..
-                    } => active_index == index,
-                    TxSource::Signal => false,
-                }) {
-                    conn.tx_active = None;
-                }
-
-                let active_signal = conn
-                    .tx_active
-                    .is_some_and(|active| active.source == TxSource::Signal);
-                let active_removed = active_signal
-                    && conn
-                        .signal_tx
-                        .front()
-                        .is_some_and(|pdu| pdu.channel == Some(index));
-                if active_removed {
-                    conn.tx_active = None;
-                }
-
-                let mut kept = Deque::new();
-                while let Some(pdu) = conn.signal_tx.pop_front() {
-                    if pdu.channel != Some(index) {
-                        let _ = kept.push_back(pdu);
-                    }
-                }
-                conn.signal_tx = kept;
+        if let Some(conn_index) = self.connection_index(channel.handle)
+            && let Some(conn) = self.connections[conn_index].as_mut()
+        {
+            if conn
+                .pending
+                .is_some_and(|pending| pending.kind.channel() == index)
+            {
+                conn.pending = None;
             }
+            if conn.tx_active.is_some_and(|active| match active.source {
+                TxSource::Channel(active_index) => active_index == index,
+                TxSource::Ertm {
+                    index: active_index,
+                    ..
+                } => active_index == index,
+                TxSource::Signal => false,
+            }) {
+                conn.tx_active = None;
+            }
+
+            let active_signal = conn
+                .tx_active
+                .is_some_and(|active| active.source == TxSource::Signal);
+            let active_removed = active_signal
+                && conn
+                    .signal_tx
+                    .front()
+                    .is_some_and(|pdu| pdu.channel == Some(index));
+            if active_removed {
+                conn.tx_active = None;
+            }
+
+            let mut kept = Deque::new();
+            while let Some(pdu) = conn.signal_tx.pop_front() {
+                if pdu.channel != Some(index) {
+                    let _ = kept.push_back(pdu);
+                }
+            }
+            conn.signal_tx = kept;
         }
 
         info!(

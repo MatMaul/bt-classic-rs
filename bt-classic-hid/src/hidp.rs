@@ -434,10 +434,10 @@ impl Message<'_> {
                 data,
             } => {
                 writer.u8(header(TransactionType::Data, report_type.as_raw()))?;
-                if !matches!(report_type, ReportType::Other) {
-                    if let Some(report_id) = report_id {
-                        writer.u8(*report_id)?;
-                    }
+                if !matches!(report_type, ReportType::Other)
+                    && let Some(report_id) = report_id
+                {
+                    writer.u8(*report_id)?;
                 }
                 writer.bytes(data)?;
             }

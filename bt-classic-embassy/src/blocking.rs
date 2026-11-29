@@ -223,12 +223,12 @@ where
         }
 
         let deadline = bt_classic_core::earliest([stack.next_deadline(), app.next_deadline()]);
-        if let Some(deadline) = deadline {
-            if Instant::reached(now, deadline) {
-                debug!("runner", "timer due");
-                stack.handle_timeout(now);
-                app.handle_timeout(now);
-            }
+        if let Some(deadline) = deadline
+            && Instant::reached(now, deadline)
+        {
+            debug!("runner", "timer due");
+            stack.handle_timeout(now);
+            app.handle_timeout(now);
         }
 
         if pending_command.is_none() {

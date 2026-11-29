@@ -217,10 +217,11 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
     }
 
     pub(crate) fn on_channel_opened(&mut self, handle: ConnHandle, cid: ChannelId) {
-        if let Some(client) = self.client_mut(handle) {
-            if client.cid == cid && client.state == ClientState::Connecting {
-                client.state = ClientState::Idle;
-            }
+        if let Some(client) = self.client_mut(handle)
+            && client.cid == cid
+            && client.state == ClientState::Connecting
+        {
+            client.state = ClientState::Idle;
         }
     }
 

@@ -97,20 +97,19 @@ impl Harness {
 
     fn forward(&mut self) {
         for event in drain_core(&mut self.pair.a) {
-            if let Some(input) = input(&event) {
-                if self
+            if let Some(input) = input(&event)
+                && self
                     .source
                     .handle_core_event(self.pair.now, &input)
                     .is_err()
-                {
-                    // Errors are reported through the event queue.
-                }
+            {
+                // Errors are reported through the event queue.
             }
         }
         for event in drain_core(&mut self.pair.b) {
-            if let Some(input) = input(&event) {
-                if self.sink.handle_core_event(self.pair.now, &input).is_err() {}
-            }
+            if let Some(input) = input(&event)
+                && self.sink.handle_core_event(self.pair.now, &input).is_err()
+            {}
         }
     }
 

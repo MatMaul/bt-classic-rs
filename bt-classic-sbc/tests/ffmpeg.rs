@@ -65,7 +65,9 @@ fn write_pcm(path: &Path, samples: &[i16]) {
 fn read_pcm(path: &Path) -> Vec<i16> {
     let bytes = std::fs::read(path).unwrap();
     bytes
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|chunk| i16::from_le_bytes([chunk[0], chunk[1]]))
         .collect()
 }
@@ -375,7 +377,7 @@ fn ffmpeg_msbc_encoder_is_decoded_identically() {
     let reference = read_pcm(&reference_path);
     let mut decoder = Decoder::new();
     let mut ours = Vec::new();
-    for chunk in stream.chunks_exact(MSBC_FRAME_LEN) {
+    for chunk in stream.as_chunks::<MSBC_FRAME_LEN>().0 {
         let config = Decoder::parse_config(chunk).unwrap();
         assert_eq!(config, Config::msbc());
         let mut decoded = vec![0i16; config.pcm_samples()];

@@ -707,21 +707,21 @@ impl AvrcpHarness {
                 }
                 _ => {}
             }
-            if let Some(record) = CoreRecord::from_core(event) {
-                if let Some(input) = shared_avrcp::input(&record) {
-                    device.handle_core_event(now, &input).map_err(|error| {
+            if let Some(record) = CoreRecord::from_core(event)
+                && let Some(input) = shared_avrcp::input(&record)
+            {
+                device.handle_core_event(now, &input).map_err(|error| {
+                    format!(
+                        "the AVRCP profile rejected a core event after `{last_command}`: {error:?}"
+                    )
+                })?;
+                if let Some(cover_art) = cover_art_device.as_mut() {
+                    cover_art.handle_core_event(now, &input).map_err(|error| {
                         format!(
-                            "the AVRCP profile rejected a core event after `{last_command}`: {error:?}"
+                            "the cover-art transport rejected a core event after \
+                                 `{last_command}`: {error:?}"
                         )
                     })?;
-                    if let Some(cover_art) = cover_art_device.as_mut() {
-                        cover_art.handle_core_event(now, &input).map_err(|error| {
-                            format!(
-                                "the cover-art transport rejected a core event after \
-                                 `{last_command}`: {error:?}"
-                            )
-                        })?;
-                    }
                 }
             }
             Ok(())

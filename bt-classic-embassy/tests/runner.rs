@@ -575,10 +575,10 @@ impl Application for A2dpApp {
         let ready = matches!(&event, Event::Ready { .. });
         let connected = matches!(&event, Event::Connected { .. });
 
-        if let Some(record) = CoreRecord::from_core(event) {
-            if let Some(input) = a2dp_support::input(&record) {
-                let _ = self.source.handle_core_event(now, &input);
-            }
+        if let Some(record) = CoreRecord::from_core(event)
+            && let Some(input) = a2dp_support::input(&record)
+        {
+            let _ = self.source.handle_core_event(now, &input);
         }
 
         if ready {

@@ -676,14 +676,14 @@ impl<const REPORT: usize, const ACTIONS: usize, const EVENTS: usize, const OUT: 
             self.queue_connect(ChannelKind::Interrupt)?;
         }
 
-        if let Some(channels) = self.channels() {
-            if self.state != HidState::Connected {
-                self.state = HidState::Connected;
-                let Some(handle) = self.handle else {
-                    return Ok(());
-                };
-                self.emit(QueuedEvent::Connected { handle, channels });
-            }
+        if let Some(channels) = self.channels()
+            && self.state != HidState::Connected
+        {
+            self.state = HidState::Connected;
+            let Some(handle) = self.handle else {
+                return Ok(());
+            };
+            self.emit(QueuedEvent::Connected { handle, channels });
         }
         Ok(())
     }
@@ -748,11 +748,10 @@ impl<const REPORT: usize, const ACTIONS: usize, const EVENTS: usize, const OUT: 
                 // HANDSHAKE. Dropping the request silently makes it wait for
                 // its response timeout; answer with the closest status
                 // instead. Requests only travel on the control channel.
-                if self.control == Some(cid) {
-                    if let Some(status) = malformed_request_status(packet, error) {
-                        let _ =
-                            self.queue_message(ChannelKind::Control, Message::Handshake(status));
-                    }
+                if self.control == Some(cid)
+                    && let Some(status) = malformed_request_status(packet, error)
+                {
+                    let _ = self.queue_message(ChannelKind::Control, Message::Handshake(status));
                 }
                 return Ok(());
             }

@@ -935,22 +935,21 @@ impl<
                 if self.config.control_psm_fallback
                     && self.state == AvrcpState::Discovering
                     && !self.control.is_open()
+                    && let Some(handle) = self.handle
                 {
-                    if let Some(handle) = self.handle {
-                        warn!(
-                            "avrcp",
-                            "sdp discovery failed",
-                            text("falling back to the control psm")
-                        );
-                        self.emit(QueuedEvent::DiscoveryFallback { handle, error });
-                        return match self.begin_control(handle, CONTROL_PSM, None) {
-                            Ok(()) => Ok(()),
-                            Err(error) => {
-                                self.emit(QueuedEvent::Error(error));
-                                Err(error)
-                            }
-                        };
-                    }
+                    warn!(
+                        "avrcp",
+                        "sdp discovery failed",
+                        text("falling back to the control psm")
+                    );
+                    self.emit(QueuedEvent::DiscoveryFallback { handle, error });
+                    return match self.begin_control(handle, CONTROL_PSM, None) {
+                        Ok(()) => Ok(()),
+                        Err(error) => {
+                            self.emit(QueuedEvent::Error(error));
+                            Err(error)
+                        }
+                    };
                 }
                 warn!("avrcp", "sdp discovery failed", text("no fallback"));
                 self.emit(QueuedEvent::Error(error));
@@ -1795,11 +1794,12 @@ impl<
                 stored = true;
                 break;
             }
-            if let Some(registration) = slot {
-                if registration.event == event && registration.transaction == transaction {
-                    stored = true;
-                    break;
-                }
+            if let Some(registration) = slot
+                && registration.event == event
+                && registration.transaction == transaction
+            {
+                stored = true;
+                break;
             }
         }
         if !stored {
@@ -2028,14 +2028,14 @@ impl<
                 } else {
                     operation
                 };
-                if ctype.is_response() {
-                    if let Some(handle) = self.handle {
-                        self.emit(QueuedEvent::Passthrough {
-                            handle,
-                            operation,
-                            pressed: expected_pressed && pressed,
-                        });
-                    }
+                if ctype.is_response()
+                    && let Some(handle) = self.handle
+                {
+                    self.emit(QueuedEvent::Passthrough {
+                        handle,
+                        operation,
+                        pressed: expected_pressed && pressed,
+                    });
                 }
                 Ok(())
             }
@@ -2094,13 +2094,13 @@ impl<
                 let value = pdu::parse_notification(event, params).ok();
                 if let Some(handle) = self.handle {
                     self.emit(QueuedEvent::Notification { handle, event });
-                    if event == NotificationEvent::VolumeChanged {
-                        if let Some(NotificationValue::Volume(volume)) = value {
-                            self.emit(QueuedEvent::Volume {
-                                handle,
-                                absolute: volume,
-                            });
-                        }
+                    if event == NotificationEvent::VolumeChanged
+                        && let Some(NotificationValue::Volume(volume)) = value
+                    {
+                        self.emit(QueuedEvent::Volume {
+                            handle,
+                            absolute: volume,
+                        });
                     }
                 }
                 if ctype == Ctype::ChangedStable {
@@ -2525,16 +2525,16 @@ impl<
             && matches!(ctype, Ctype::Interim | Ctype::ChangedStable)
         {
             // Prefer the registration that owns this label, if any.
-            if let Some(pending) = self.pending_by_transaction(transaction) {
-                if matches!(
+            if let Some(pending) = self.pending_by_transaction(transaction)
+                && matches!(
                     pending.kind,
                     PendingKind::Vendor {
                         notification: Some(_),
                         ..
                     }
-                ) {
-                    return Some(transaction);
-                }
+                )
+            {
+                return Some(transaction);
             }
             if let Some(&raw) = params.first() {
                 let event = NotificationEvent::from_raw(raw);

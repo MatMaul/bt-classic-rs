@@ -339,10 +339,10 @@ impl<'a, const MEDIA_LEN: usize> A2dpSource<'a, MEDIA_LEN> {
         if written < samples.len() {
             let channels = self.codec.map(|codec| codec.channels()).unwrap_or(2).max(1);
             let frames = (samples.len() - written) / channels;
-            if frames > 0 {
-                if let Some(handle) = self.handle {
-                    self.emit(A2dpEvent::PcmOverrun { handle, frames });
-                }
+            if frames > 0
+                && let Some(handle) = self.handle
+            {
+                self.emit(A2dpEvent::PcmOverrun { handle, frames });
             }
         }
         Ok(written)
@@ -467,10 +467,10 @@ impl<'a, const MEDIA_LEN: usize> A2dpSource<'a, MEDIA_LEN> {
             // pass while the stream cannot start yet, spinning the runner.
             deadline = Some(earlier(deadline, self.now.wrapping_add(START_RETRY)));
         }
-        if self.state == SourceState::Streaming {
-            if let Some(media) = self.next_packet {
-                deadline = Some(earlier(deadline, media));
-            }
+        if self.state == SourceState::Streaming
+            && let Some(media) = self.next_packet
+        {
+            deadline = Some(earlier(deadline, media));
         }
         deadline
     }
@@ -510,10 +510,10 @@ impl<'a, const MEDIA_LEN: usize> A2dpSource<'a, MEDIA_LEN> {
         if let Some(link) = event.link() {
             match link {
                 LinkEvent::Connected { handle, addr } => {
-                    if let Some(current) = self.handle {
-                        if current != handle {
-                            return Ok(());
-                        }
+                    if let Some(current) = self.handle
+                        && current != handle
+                    {
+                        return Ok(());
                     }
                     self.handle = Some(handle);
                     self.addr = Some(addr);
@@ -680,14 +680,12 @@ impl<'a, const MEDIA_LEN: usize> A2dpSource<'a, MEDIA_LEN> {
                     .stream()
                     .map(|stream| stream.initiator)
                     .unwrap_or(false);
-                if initiator {
-                    if let Some(seid) = self.remote_seid {
-                        self.state = SourceState::Opening;
-                        if let Err(error) = self.avdtp.open(self.now, seid) {
-                            if error != Error::WouldBlock {
-                                self.fail(error);
-                            }
-                        }
+                if initiator && let Some(seid) = self.remote_seid {
+                    self.state = SourceState::Opening;
+                    if let Err(error) = self.avdtp.open(self.now, seid)
+                        && error != Error::WouldBlock
+                    {
+                        self.fail(error);
                     }
                 }
             }

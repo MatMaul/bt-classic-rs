@@ -361,10 +361,10 @@ impl ErtmChannel {
             return None;
         }
 
-        if let Some(seq) = self.selective.take() {
-            if distance(self.base_seq, seq) < self.unacked {
-                return self.build_i_frame(now, sdu, seq, false);
-            }
+        if let Some(seq) = self.selective.take()
+            && distance(self.base_seq, seq) < self.unacked
+        {
+            return self.build_i_frame(now, sdu, seq, false);
         }
 
         if self.remote_busy {
@@ -475,10 +475,10 @@ impl ErtmChannel {
         if distance(self.base_seq, self.send_seq) >= self.unacked {
             self.send_seq = self.next_seq;
         }
-        if let Some(seq) = self.selective {
-            if distance(self.base_seq, seq) >= self.unacked {
-                self.selective = None;
-            }
+        if let Some(seq) = self.selective
+            && distance(self.base_seq, seq) >= self.unacked
+        {
+            self.selective = None;
         }
 
         if self.unacked == 0 {

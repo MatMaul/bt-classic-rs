@@ -1017,11 +1017,11 @@ impl<
             link.rx_queued = true;
         }
 
-        if !self.push_event(EventMeta::ScoData { handle }) {
-            if let Some(link) = self.sco.link_mut(handle) {
-                link.rx = None;
-                link.rx_queued = false;
-            }
+        if !self.push_event(EventMeta::ScoData { handle })
+            && let Some(link) = self.sco.link_mut(handle)
+        {
+            link.rx = None;
+            link.rx_queued = false;
         }
         Ok(())
     }
@@ -1030,12 +1030,12 @@ impl<
     pub fn handle_timeout(&mut self, now: Instant) {
         self.now = now;
 
-        if let Some(in_flight) = self.in_flight {
-            if Instant::reached(now, in_flight.deadline) {
-                warn!("hci", "command timeout", u16("opcode", in_flight.opcode));
-                self.in_flight = None;
-                self.expire_command(in_flight.context);
-            }
+        if let Some(in_flight) = self.in_flight
+            && Instant::reached(now, in_flight.deadline)
+        {
+            warn!("hci", "command timeout", u16("opcode", in_flight.opcode));
+            self.in_flight = None;
+            self.expire_command(in_flight.context);
         }
 
         if self.gap.inquiry.active && Instant::reached(now, self.gap.inquiry.deadline) {
@@ -1079,10 +1079,10 @@ impl<
             }
         }
 
-        if let Some(pending) = self.gap.pending_remote_name {
-            if Instant::reached(now, pending.deadline) {
-                self.finish_remote_name(pending.addr, Status::HOST_TIMEOUT);
-            }
+        if let Some(pending) = self.gap.pending_remote_name
+            && Instant::reached(now, pending.deadline)
+        {
+            self.finish_remote_name(pending.addr, Status::HOST_TIMEOUT);
         }
 
         self.expire_security_procedures(now);
@@ -1383,10 +1383,10 @@ impl<
     pub fn poll_event(&mut self) -> Option<Event<'_>> {
         // The previous synchronous packet has been dropped by the caller; its
         // buffer can be reused.
-        if let Some(handle) = self.sco_delivered.take() {
-            if let Some(link) = self.sco.link_mut(handle) {
-                link.delivered = None;
-            }
+        if let Some(handle) = self.sco_delivered.take()
+            && let Some(link) = self.sco.link_mut(handle)
+        {
+            link.delivered = None;
         }
 
         if self.pending_payload.is_none() {
@@ -3030,16 +3030,16 @@ impl<
     /// events. Such slots must not be evicted.
     fn pinned_device_slots(&self) -> u32 {
         let mut mask = 0u32;
-        if let Some(EventMeta::DeviceDiscovered { slot }) = self.pending_payload {
-            if slot < 32 {
-                mask |= 1 << slot;
-            }
+        if let Some(EventMeta::DeviceDiscovered { slot }) = self.pending_payload
+            && slot < 32
+        {
+            mask |= 1 << slot;
         }
         for event in &self.events {
-            if let EventMeta::DeviceDiscovered { slot } = event {
-                if *slot < 32 {
-                    mask |= 1 << *slot;
-                }
+            if let EventMeta::DeviceDiscovered { slot } = event
+                && *slot < 32
+            {
+                mask |= 1 << *slot;
             }
         }
         mask
@@ -3758,11 +3758,11 @@ impl<
             self.gap.remote_name_result.set(name);
 
             let pinned = self.pinned_device_slots();
-            if let Some(slot) = self.gap.find_or_insert_device(addr, self.now, pinned) {
-                if let Some(entry) = self.gap.devices[slot].as_mut() {
-                    entry.set_name(name);
-                    entry.last_seen = self.now;
-                }
+            if let Some(slot) = self.gap.find_or_insert_device(addr, self.now, pinned)
+                && let Some(entry) = self.gap.devices[slot].as_mut()
+            {
+                entry.set_name(name);
+                entry.last_seen = self.now;
             }
         } else {
             self.gap.remote_name_result.clear();
@@ -3922,10 +3922,9 @@ impl<
         if self
             .enqueue_command(CommandContext::GapLinkInfo { handle, stage }, command)
             .is_err()
+            && let Some(connection) = self.gap.connection_mut(handle)
         {
-            if let Some(connection) = self.gap.connection_mut(handle) {
-                connection.link_info = None;
-            }
+            connection.link_info = None;
         }
     }
 
@@ -4318,11 +4317,11 @@ impl<
             .connection(handle)
             .map(|connection| connection.addr)
             .unwrap_or(BdAddr::NULL);
-        if let Some(connection) = self.gap.connection_mut(handle) {
-            if !status.is_success() {
-                connection.security.authenticated = false;
-                connection.security.mitm_protected = false;
-            }
+        if let Some(connection) = self.gap.connection_mut(handle)
+            && !status.is_success()
+        {
+            connection.security.authenticated = false;
+            connection.security.mitm_protected = false;
         }
         self.sync_l2cap_security(handle);
         let security = self

@@ -290,10 +290,10 @@ impl Harness {
                     continue;
                 }
             }
-            if let Some(input) = shared_hfp::input(&event) {
-                if self.agent.handle_core_event(now, &input).is_err() {
-                    // Errors are reported through the event queue.
-                }
+            if let Some(input) = shared_hfp::input(&event)
+                && self.agent.handle_core_event(now, &input).is_err()
+            {
+                // Errors are reported through the event queue.
             }
         }
         for event in drain_core(&mut self.pair.b) {
@@ -302,9 +302,9 @@ impl Harness {
                 // Gateway.
                 self.record_at(AtOrigin::AudioGateway, data);
             }
-            if let Some(input) = shared_hfp::input(&event) {
-                if self.hands_free.handle_core_event(now, &input).is_err() {}
-            }
+            if let Some(input) = shared_hfp::input(&event)
+                && self.hands_free.handle_core_event(now, &input).is_err()
+            {}
         }
 
         // The simulated link does not carry SCO packets between the two

@@ -645,19 +645,19 @@ impl Session {
     /// Expires due timers.
     pub fn handle_timeout(&mut self, now: Instant) {
         self.now = now;
-        if let Some(transaction) = self.pending_transaction {
-            if Instant::reached(now, transaction.deadline) {
-                self.pending_transaction = None;
-                self.counters.timeouts = self.counters.timeouts.saturating_add(1);
-                warn!(
-                    "avdtp",
-                    "transaction timeout",
-                    u8("signal", transaction.signal.as_raw())
-                );
-                self.emit(Event::Timeout {
-                    signal: transaction.signal,
-                });
-            }
+        if let Some(transaction) = self.pending_transaction
+            && Instant::reached(now, transaction.deadline)
+        {
+            self.pending_transaction = None;
+            self.counters.timeouts = self.counters.timeouts.saturating_add(1);
+            warn!(
+                "avdtp",
+                "transaction timeout",
+                u8("signal", transaction.signal.as_raw())
+            );
+            self.emit(Event::Timeout {
+                signal: transaction.signal,
+            });
         }
         if self.rx_fragment.active && Instant::reached(now, self.rx_fragment.deadline) {
             self.rx_fragment.reset();
@@ -714,10 +714,10 @@ impl Session {
     /// signaling channel themselves.
     pub fn connect_signaling(&mut self, now: Instant, handle: ConnHandle) -> Result<bool, Error> {
         self.now = now;
-        if let Some(current) = self.handle {
-            if current != handle {
-                return Err(Error::UnexpectedState);
-            }
+        if let Some(current) = self.handle
+            && current != handle
+        {
+            return Err(Error::UnexpectedState);
         }
         if self.signaling.is_some() {
             // A peer that opens the signaling channel first (some sinks do this
@@ -2184,7 +2184,7 @@ impl Session {
             return self.protocol_failure(ProtocolError::BadLength);
         }
         self.remote_seps.clear();
-        for chunk in bytes.chunks_exact(signal::SEP_INFO_LEN) {
+        for chunk in bytes.as_chunks::<{ signal::SEP_INFO_LEN }>().0 {
             let info = match SepInfo::decode(chunk) {
                 Ok(info) => info,
                 Err(error) => {
@@ -2367,11 +2367,9 @@ impl Session {
             {
                 local.state = StreamState::Idle;
             }
-            if close_media {
-                if let Some(cid) = stream.media_cid.or(self.media) {
-                    self.media = None;
-                    self.queue_disconnect(cid)?;
-                }
+            if close_media && let Some(cid) = stream.media_cid.or(self.media) {
+                self.media = None;
+                self.queue_disconnect(cid)?;
             }
         }
         self.media = None;
@@ -2423,14 +2421,13 @@ impl Session {
                 stream.media_cid = None;
                 stream.state = StreamState::Idle;
             }
-            if let Some(stream) = self.stream.take() {
-                if let Some(local) = self
+            if let Some(stream) = self.stream.take()
+                && let Some(local) = self
                     .local_seps
                     .iter_mut()
                     .find(|sep| sep.seid == stream.local_seid)
-                {
-                    local.state = StreamState::Idle;
-                }
+            {
+                local.state = StreamState::Idle;
             }
             self.emit(Event::MediaClosed { cid, reason });
             Ok(())

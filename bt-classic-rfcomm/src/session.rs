@@ -825,52 +825,52 @@ impl<
     pub fn handle_timeout(&mut self, now: Instant) {
         self.now = now;
 
-        if let Some(deadline) = self.mux_deadline {
-            if Instant::reached(now, deadline) {
-                self.mux_deadline = None;
-                match self.mux_state {
-                    MuxState::WaitUa => {
-                        warn!(
-                            "rfcomm",
-                            "multiplexer procedure timed out",
-                            text("sabm"),
-                            dec("retry", u32::from(self.mux_retries))
-                        );
-                        if self.mux_retries < self.config.max_retries {
-                            self.mux_retries = self.mux_retries.saturating_add(1);
-                            if self
-                                .send_control(0, FrameType::Sabm, true, self.command_bit())
-                                .is_ok()
-                            {
-                                self.mux_deadline =
-                                    Some(now.wrapping_add(self.config.response_timeout));
-                            }
-                        } else {
-                            self.abort_mux(Status::CONNECTION_TIMEOUT);
+        if let Some(deadline) = self.mux_deadline
+            && Instant::reached(now, deadline)
+        {
+            self.mux_deadline = None;
+            match self.mux_state {
+                MuxState::WaitUa => {
+                    warn!(
+                        "rfcomm",
+                        "multiplexer procedure timed out",
+                        text("sabm"),
+                        dec("retry", u32::from(self.mux_retries))
+                    );
+                    if self.mux_retries < self.config.max_retries {
+                        self.mux_retries = self.mux_retries.saturating_add(1);
+                        if self
+                            .send_control(0, FrameType::Sabm, true, self.command_bit())
+                            .is_ok()
+                        {
+                            self.mux_deadline =
+                                Some(now.wrapping_add(self.config.response_timeout));
                         }
+                    } else {
+                        self.abort_mux(Status::CONNECTION_TIMEOUT);
                     }
-                    MuxState::Closing => {
-                        warn!(
-                            "rfcomm",
-                            "multiplexer procedure timed out",
-                            text("disc"),
-                            dec("retry", u32::from(self.mux_retries))
-                        );
-                        if self.mux_retries < self.config.max_retries {
-                            self.mux_retries = self.mux_retries.saturating_add(1);
-                            if self
-                                .send_control(0, FrameType::Disc, true, self.command_bit())
-                                .is_ok()
-                            {
-                                self.mux_deadline =
-                                    Some(now.wrapping_add(self.config.response_timeout));
-                            }
-                        } else {
-                            self.abort_mux(Status::CONNECTION_TIMEOUT);
-                        }
-                    }
-                    _ => {}
                 }
+                MuxState::Closing => {
+                    warn!(
+                        "rfcomm",
+                        "multiplexer procedure timed out",
+                        text("disc"),
+                        dec("retry", u32::from(self.mux_retries))
+                    );
+                    if self.mux_retries < self.config.max_retries {
+                        self.mux_retries = self.mux_retries.saturating_add(1);
+                        if self
+                            .send_control(0, FrameType::Disc, true, self.command_bit())
+                            .is_ok()
+                        {
+                            self.mux_deadline =
+                                Some(now.wrapping_add(self.config.response_timeout));
+                        }
+                    } else {
+                        self.abort_mux(Status::CONNECTION_TIMEOUT);
+                    }
+                }
+                _ => {}
             }
         }
 
@@ -1454,15 +1454,16 @@ impl<
             };
             dlc.remote_flow_control = false;
         }
-        if credit_based && pn.credits > 0 {
-            if let Some(handle) = self.handle {
-                let dlci = self.dlcs[index].dlci;
-                self.emit(EventMeta::Credit {
-                    handle,
-                    dlci,
-                    credits: pn.credits,
-                });
-            }
+        if credit_based
+            && pn.credits > 0
+            && let Some(handle) = self.handle
+        {
+            let dlci = self.dlcs[index].dlci;
+            self.emit(EventMeta::Credit {
+                handle,
+                dlci,
+                credits: pn.credits,
+            });
         }
         self.pump_tx();
     }
@@ -1902,21 +1903,21 @@ impl<
             return Ok(());
         }
 
-        if let Some(credits) = frame.credit {
-            if self.dlcs[index].credit_based {
-                let total = self.dlcs[index]
-                    .tx_credits
-                    .saturating_add(u16::from(credits))
-                    .min(255);
-                self.dlcs[index].tx_credits = total;
-                if let Some(handle) = self.handle {
-                    let dlci = self.dlcs[index].dlci;
-                    self.emit(EventMeta::Credit {
-                        handle,
-                        dlci,
-                        credits,
-                    });
-                }
+        if let Some(credits) = frame.credit
+            && self.dlcs[index].credit_based
+        {
+            let total = self.dlcs[index]
+                .tx_credits
+                .saturating_add(u16::from(credits))
+                .min(255);
+            self.dlcs[index].tx_credits = total;
+            if let Some(handle) = self.handle {
+                let dlci = self.dlcs[index].dlci;
+                self.emit(EventMeta::Credit {
+                    handle,
+                    dlci,
+                    credits,
+                });
             }
         }
 
@@ -2297,15 +2298,15 @@ impl<
 
     fn close_all(&mut self, reason: Status) {
         let handle = self.handle;
-        if !matches!(self.mux_state, MuxState::Closed) {
-            if let Some(handle) = handle {
-                info!("rfcomm", "multiplexer closed", u8("reason", reason.raw()));
-                self.emit(EventMeta::Closed {
-                    handle,
-                    dlci: 0,
-                    reason,
-                });
-            }
+        if !matches!(self.mux_state, MuxState::Closed)
+            && let Some(handle) = handle
+        {
+            info!("rfcomm", "multiplexer closed", u8("reason", reason.raw()));
+            self.emit(EventMeta::Closed {
+                handle,
+                dlci: 0,
+                reason,
+            });
         }
         while let Some(dlc) = self.dlcs.pop() {
             if let Some(handle) = handle {

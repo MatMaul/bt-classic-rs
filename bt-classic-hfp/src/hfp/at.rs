@@ -609,10 +609,10 @@ fn parse_quoted_number(value: &[u8]) -> Option<PhoneNumber> {
 fn parse_codec_list(value: &[u8]) -> u16 {
     let mut mask = 0u16;
     for part in value.split(|&byte| byte == b',') {
-        if let Some(codec) = parse_u8(trim(part)) {
-            if codec < 16 {
-                mask |= 1 << codec;
-            }
+        if let Some(codec) = parse_u8(trim(part))
+            && codec < 16
+        {
+            mask |= 1 << codec;
         }
     }
     mask

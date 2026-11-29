@@ -324,21 +324,22 @@ impl HidHarness {
                 }
                 _ => {}
             }
-            if let Some(record) = CoreRecord::from_core(event) {
-                if let Some(input) = shared_hid::input(&record) {
-                    facade.handle_core_event(now, &input)?;
-                }
+            if let Some(record) = CoreRecord::from_core(event)
+                && let Some(input) = shared_hid::input(&record)
+            {
+                facade.handle_core_event(now, &input)?;
             }
             Ok(())
         })?;
         if let Some(error) = failure {
             return Err(error);
         }
-        if *role == HidInteropRole::Host && !*connect_started {
-            if let Some(handle) = *handle {
-                facade.connect_host(now, handle)?;
-                *connect_started = true;
-            }
+        if *role == HidInteropRole::Host
+            && !*connect_started
+            && let Some(handle) = *handle
+        {
+            facade.connect_host(now, handle)?;
+            *connect_started = true;
         }
 
         pending_sdp

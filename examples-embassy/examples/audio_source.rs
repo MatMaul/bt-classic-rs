@@ -820,10 +820,10 @@ impl AudioSourceApp {
         println!("{} error: {error:?}", profile_name(profile));
         // A failed SCO/eSCO setup is often transient, so retry while a call is
         // active instead of leaving the call without audio.
-        if let bt_classic_hfp::Error::Status(status) = error {
-            if status == Status::CONNECTION_FAILED_TO_BE_ESTABLISHED {
-                self.schedule_audio_retry(now, profile);
-            }
+        if let bt_classic_hfp::Error::Status(status) = error
+            && status == Status::CONNECTION_FAILED_TO_BE_ESTABLISHED
+        {
+            self.schedule_audio_retry(now, profile);
         }
     }
 
@@ -966,10 +966,10 @@ impl AudioSourceApp {
         // A2DP starts as soon as the link is secure, in every selection: the
         // headset probes the advertised A2DP source and hangs up when it finds
         // no usable stream. The AVRCP target does not gate the stream.
-        if self.security.is_ready() {
-            if let Some(addr) = self.connected {
-                self.start_a2dp(now, addr);
-            }
+        if self.security.is_ready()
+            && let Some(addr) = self.connected
+        {
+            self.start_a2dp(now, addr);
         }
 
         while let Some(action) = self.source.poll_action() {
@@ -1245,17 +1245,17 @@ impl Application for AudioSourceApp {
         {
             self.reconnect_at = None;
         }
-        if let Some(retry) = self.audio_retry {
-            if Instant::reached(now, retry.at) {
-                self.audio_retry = None;
-                if self.call_active(retry.profile) {
-                    println!("retrying {} audio setup", profile_name(retry.profile));
-                    if let Err(error) = self.start_audio(now, retry.profile) {
-                        println!(
-                            "{} audio retry failed: {error:?}",
-                            profile_name(retry.profile)
-                        );
-                    }
+        if let Some(retry) = self.audio_retry
+            && Instant::reached(now, retry.at)
+        {
+            self.audio_retry = None;
+            if self.call_active(retry.profile) {
+                println!("retrying {} audio setup", profile_name(retry.profile));
+                if let Err(error) = self.start_audio(now, retry.profile) {
+                    println!(
+                        "{} audio retry failed: {error:?}",
+                        profile_name(retry.profile)
+                    );
                 }
             }
         }
@@ -1279,10 +1279,10 @@ impl Application for AudioSourceApp {
             if let Err(error) = self.avrcp.register_psms(stack) {
                 println!("AVRCP PSM registration failed: {error:?}");
             }
-            if self.selection.hfp() || self.selection.hsp() {
-                if let Err(error) = self.gateway.register_psms(stack) {
-                    println!("RFCOMM PSM registration failed: {error:?}");
-                }
+            if (self.selection.hfp() || self.selection.hsp())
+                && let Err(error) = self.gateway.register_psms(stack)
+            {
+                println!("RFCOMM PSM registration failed: {error:?}");
             }
         }
         if self.ready && !self.avrcp_listening {
@@ -1310,10 +1310,10 @@ impl Application for AudioSourceApp {
         // Dump a response that failed to parse while it is still retained.
         if self.sdp_dump {
             self.sdp_dump = false;
-            if let Some(handle) = self.security.handle() {
-                if let Some(response) = stack.sdp_last_response(handle) {
-                    println!("sdp response ({} bytes): {response:02x?}", response.len());
-                }
+            if let Some(handle) = self.security.handle()
+                && let Some(response) = stack.sdp_last_response(handle)
+            {
+                println!("sdp response ({} bytes): {response:02x?}", response.len());
             }
         }
 

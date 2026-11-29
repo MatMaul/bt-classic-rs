@@ -203,7 +203,7 @@ fn msbc_encode_vectors() {
         let mut encoder = MsbcEncoder::new();
         let mut frame = [0u8; MSBC_FRAME_LEN];
         let mut encoded = Vec::new();
-        for chunk in vector.pcm.chunks_exact(MSBC_PCM_SAMPLES) {
+        for chunk in vector.pcm.as_chunks::<MSBC_PCM_SAMPLES>().0 {
             let len = encoder
                 .encode_frame(chunk, &mut frame)
                 .unwrap_or_else(|error| panic!("{}: {error:?}", vector.id));
@@ -228,7 +228,7 @@ fn msbc_packet_vectors() {
         let mut pcm = Vec::new();
         let mut sequences = Vec::new();
         let mut lost = Vec::new();
-        for packet in vector.bytes.chunks_exact(MSBC_PACKET_LEN) {
+        for packet in vector.bytes.as_chunks::<MSBC_PACKET_LEN>().0 {
             let frame = decoder
                 .decode_packet(packet, &mut packet_pcm)
                 .unwrap_or_else(|error| panic!("{}: {error:?}", vector.id));

@@ -1238,15 +1238,15 @@ pub fn forward_source(
         return Err(format!("connection to {addr} failed: {status:?}"));
     }
     let kind = event_kind(&event);
-    if let Some(record) = CoreRecord::from_core(event) {
-        if let Some(input) = shared_a2dp::input(&record) {
-            source.handle_core_event(now, &input).map_err(|error| {
-                format!(
-                    "source rejected {kind}: {error:?} state={}",
-                    source.state_name()
-                )
-            })?;
-        }
+    if let Some(record) = CoreRecord::from_core(event)
+        && let Some(input) = shared_a2dp::input(&record)
+    {
+        source.handle_core_event(now, &input).map_err(|error| {
+            format!(
+                "source rejected {kind}: {error:?} state={}",
+                source.state_name()
+            )
+        })?;
     }
     Ok(())
 }
@@ -1303,11 +1303,11 @@ pub fn forward_sink(
             "HCI initialization failed at {stage:?}: {status:?}"
         ));
     }
-    if let Some(record) = CoreRecord::from_core(event) {
-        if let Some(input) = shared_a2dp::input(&record) {
-            sink.handle_core_event(now, &input)
-                .map_err(|error| format!("sink rejected a core event: {error:?}"))?;
-        }
+    if let Some(record) = CoreRecord::from_core(event)
+        && let Some(input) = shared_a2dp::input(&record)
+    {
+        sink.handle_core_event(now, &input)
+            .map_err(|error| format!("sink rejected a core event: {error:?}"))?;
     }
     Ok(())
 }

@@ -400,10 +400,10 @@ impl<'a> A2dpSink<'a> {
         if read < out.len() && self.state == SinkState::Streaming {
             let channels = self.codec.map(|codec| codec.channels()).unwrap_or(2).max(1);
             let frames = (out.len() - read) / channels;
-            if frames > 0 {
-                if let Some(handle) = self.handle {
-                    self.emit(A2dpEvent::PcmUnderrun { handle, frames });
-                }
+            if frames > 0
+                && let Some(handle) = self.handle
+            {
+                self.emit(A2dpEvent::PcmUnderrun { handle, frames });
             }
         }
         read
@@ -517,10 +517,10 @@ impl<'a> A2dpSink<'a> {
         if let Some(link) = event.link() {
             match link {
                 LinkEvent::Connected { handle, addr } => {
-                    if let Some(current) = self.handle {
-                        if current != handle {
-                            return Ok(());
-                        }
+                    if let Some(current) = self.handle
+                        && current != handle
+                    {
+                        return Ok(());
                     }
                     self.handle = Some(handle);
                     self.addr = Some(addr);
@@ -589,10 +589,11 @@ impl<'a> A2dpSink<'a> {
         self.drain_avdtp();
         result?;
 
-        if let Some(L2capEvent::Data { data, .. }) = event.l2cap() {
-            if media && self.state == SinkState::Streaming {
-                self.receive_media(data);
-            }
+        if let Some(L2capEvent::Data { data, .. }) = event.l2cap()
+            && media
+            && self.state == SinkState::Streaming
+        {
+            self.receive_media(data);
         }
         Ok(())
     }
@@ -705,14 +706,12 @@ impl<'a> A2dpSink<'a> {
                     .stream()
                     .map(|stream| stream.initiator)
                     .unwrap_or(false);
-                if initiator {
-                    if let Some(seid) = self.remote_seid {
-                        self.state = SinkState::Opening;
-                        if let Err(error) = self.avdtp.open(self.now, seid) {
-                            if error != Error::WouldBlock {
-                                self.fail(error);
-                            }
-                        }
+                if initiator && let Some(seid) = self.remote_seid {
+                    self.state = SinkState::Opening;
+                    if let Err(error) = self.avdtp.open(self.now, seid)
+                        && error != Error::WouldBlock
+                    {
+                        self.fail(error);
                     }
                 }
             }
@@ -983,10 +982,10 @@ impl<'a> A2dpSink<'a> {
 
         self.stats.received = self.stats.received.saturating_add(1);
         self.stats.lost = self.stats.lost.saturating_add(u32::from(lost));
-        if lost > 0 {
-            if let Some(handle) = self.handle {
-                self.emit(A2dpEvent::RtpLoss { handle, lost });
-            }
+        if lost > 0
+            && let Some(handle) = self.handle
+        {
+            self.emit(A2dpEvent::RtpLoss { handle, lost });
         }
         if dropped > 0 {
             self.stats.overruns = self.stats.overruns.saturating_add(dropped as u32);
