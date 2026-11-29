@@ -51,8 +51,14 @@ const MAX_CONTROL_FRAME: usize = mcc::MAX_VALUE_LEN + MAX_FRAME_OVERHEAD + 2;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct RfcommConfig {
-    /// Local L2CAP receive MTU advertised for PSM `0x0003`.
-    pub l2cap_mtu: u16,
+    /// L2CAP parameters requested for the RFCOMM channel.
+    ///
+    /// Defaults to Basic mode with [`DEFAULT_L2CAP_MTU`] and accepts either
+    /// mode, so a peer that requests Enhanced Retransmission is followed. Set
+    /// this to [`L2capChannelParams::enhanced_retransmission`] to ask for ERTM
+    /// first. [`L2capChannelParams::mtu`] is the local receive MTU advertised
+    /// for PSM `0x0003`.
+    pub l2cap_params: L2capChannelParams,
     /// Largest RFCOMM information field this side accepts.
     pub max_frame_size: u16,
     /// Initial credit grant when credit-based flow control is used.
@@ -69,7 +75,7 @@ pub struct RfcommConfig {
 impl Default for RfcommConfig {
     fn default() -> Self {
         Self {
-            l2cap_mtu: DEFAULT_L2CAP_MTU,
+            l2cap_params: L2capChannelParams::basic(DEFAULT_L2CAP_MTU),
             max_frame_size: DEFAULT_MAX_FRAME_SIZE,
             initial_credits: DEFAULT_INITIAL_CREDITS,
             response_timeout: Duration::from_secs(20),
@@ -82,10 +88,11 @@ impl Default for RfcommConfig {
 impl RfcommConfig {
     /// Validates the configuration.
     pub fn validate(self) -> Result<(), Error> {
-        if self.l2cap_mtu < 48
+        let l2cap_mtu = self.l2cap_params.mtu;
+        if l2cap_mtu < 48
             || self.max_frame_size == 0
             || usize::from(self.max_frame_size) > MAX_FRAME_PAYLOAD
-            || u32::from(self.max_frame_size) + 5 > u32::from(self.l2cap_mtu)
+            || u32::from(self.max_frame_size) + 5 > u32::from(l2cap_mtu)
             || self.initial_credits == 0
             || self.response_timeout == Duration::ZERO
         {
@@ -444,7 +451,7 @@ impl<
             mux_state: MuxState::Closed,
             mux_deadline: None,
             mux_retries: 0,
-            peer_l2cap_mtu: config.l2cap_mtu,
+            peer_l2cap_mtu: config.l2cap_params.mtu,
             local_frame_size: config.max_frame_size,
             server_channels: 0,
             flow_off: false,
@@ -473,13 +480,16 @@ impl<
     /// Registers the RFCOMM PSM with the session's policy.
     ///
     /// The session decides whether an inbound L2CAP channel is wanted, so the
-    /// policy leaves acceptance to the session. The local receive MTU comes
-    /// from [`RfcommConfig::l2cap_mtu`].
+    /// policy leaves acceptance to the session. The local receive MTU and the
+    /// requested mode come from [`RfcommConfig::l2cap_params`].
     pub fn register_psms(
         &self,
         stack: &mut impl bt_classic_core::StackOps,
     ) -> Result<(), bt_classic_core::Error> {
-        stack.register_psm(frame::PSM, PsmPolicy::manual(self.config.l2cap_mtu))
+        stack.register_psm(
+            frame::PSM,
+            PsmPolicy::from_channel_params(self.config.l2cap_params),
+        )
     }
 
     /// Returns the bound ACL connection handle.
@@ -1131,7 +1141,7 @@ impl<
         self.role = Some(RfcommRole::Acceptor);
         self.mux_state = MuxState::WaitSabm;
         self.mux_deadline = None;
-        self.peer_l2cap_mtu = self.config.l2cap_mtu;
+        self.peer_l2cap_mtu = self.config.l2cap_params.mtu;
         self.local_frame_size = self.config.max_frame_size;
         self.queue_accept(cid)
     }
@@ -2001,14 +2011,14 @@ impl<
         self.queue_action(ActionMeta::Connect {
             handle,
             psm: frame::PSM,
-            params: L2capChannelParams::basic(self.config.l2cap_mtu),
+            params: self.config.l2cap_params,
         })
     }
 
     fn queue_accept(&mut self, cid: ChannelId) -> Result<(), Error> {
         self.queue_action(ActionMeta::Accept {
             cid,
-            params: L2capChannelParams::basic(self.config.l2cap_mtu),
+            params: self.config.l2cap_params,
         })
     }
 
@@ -2319,7 +2329,7 @@ impl<
         self.mux_state = MuxState::Closed;
         self.mux_deadline = None;
         self.mux_retries = 0;
-        self.peer_l2cap_mtu = self.config.l2cap_mtu;
+        self.peer_l2cap_mtu = self.config.l2cap_params.mtu;
         self.local_frame_size = self.config.max_frame_size;
         self.flow_off = false;
         self.role = None;
@@ -2406,12 +2416,39 @@ mod tests {
         assert_eq!(
             RfcommConfig {
                 max_frame_size: 700,
-                l2cap_mtu: 672,
+                l2cap_params: L2capChannelParams::basic(600),
                 ..RfcommConfig::default()
             }
             .validate(),
             Err(Error::InvalidParameter)
         );
+    }
+
+    #[test]
+    fn default_configuration_requests_basic_l2cap() {
+        let config = RfcommConfig::default();
+        assert_eq!(config.l2cap_params.mode, bt_classic_core::L2capMode::Basic);
+        assert_eq!(config.l2cap_params.mtu, DEFAULT_L2CAP_MTU);
+    }
+
+    #[test]
+    fn outbound_connect_uses_configured_l2cap_params() {
+        let mut config = config();
+        config.l2cap_params =
+            L2capChannelParams::enhanced_retransmission(672, bt_classic_core::ErtmParams::new());
+        let mut session = RfcommSession::<8, 256, 512, 8>::new(config).unwrap();
+        let conn = handle(1);
+        session.connect(Instant::ZERO, conn, 3).unwrap();
+        match session.poll_action().unwrap() {
+            L2capAction::Connect { params, .. } => {
+                assert_eq!(
+                    params.mode,
+                    bt_classic_core::L2capMode::EnhancedRetransmission
+                );
+                assert_eq!(params.mtu, 672);
+            }
+            other => panic!("unexpected action {other:?}"),
+        }
     }
 
     #[test]

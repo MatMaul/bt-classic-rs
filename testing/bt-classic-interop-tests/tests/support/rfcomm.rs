@@ -14,8 +14,8 @@ use std::os::unix::net::UnixStream;
 use std::time::{Duration as StdDuration, Instant as StdInstant};
 
 use bt_classic_core::{
-    ConnHandle, DefaultStack, Duration, Event as CoreEvent, Instant, PsmPolicy, ScanEnable,
-    StackConfig,
+    ConnHandle, DefaultStack, Duration, Event as CoreEvent, Instant, L2capChannelParams, PsmPolicy,
+    ScanEnable, StackConfig,
 };
 use bt_classic_rfcomm::{Error as RfcommError, PSM, RfcommConfig, RfcommEvent, RfcommSession};
 use bt_classic_tests::support::{record::CoreRecord, rfcomm as shared_rfcomm};
@@ -420,7 +420,7 @@ impl RfcommHarness {
 
 fn config() -> RfcommConfig {
     RfcommConfig {
-        l2cap_mtu: 672,
+        l2cap_params: L2capChannelParams::basic(672),
         max_frame_size: 127,
         initial_credits: 7,
         response_timeout: Duration::from_secs(5),

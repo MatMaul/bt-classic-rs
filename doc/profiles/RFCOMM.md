@@ -45,6 +45,12 @@ server-channel helpers.
 - **RFCOMM framing boundary:** an L2CAP SDU carries one or more complete
   RFCOMM frames. RFCOMM frames are never split across L2CAP SDUs; an incomplete
   trailing frame is malformed.
+- **RFCOMM L2CAP mode:** `RfcommConfig::l2cap_params` defaults to Basic and
+  accepts either mode, so a peer that requests Enhanced Retransmission is
+  followed. Asking for ERTM is opt-in. Because the core keeps one SDU
+  outstanding per channel and RFCOMM emits one frame per SDU, ERTM serializes
+  frames on acknowledgement and lowers throughput; keep Basic unless the
+  application needs baseband-flush recovery or the peer requires ERTM.
 - **RFCOMM credit control:** PN commands use flow-control value `0xF0` and PN
   responses use `0xE0`. The PN credit field grants the peer its initial TX
   credits; later grants travel in UIH frames with P/F set and a credit octet.

@@ -316,8 +316,9 @@ impl RfcommSession<...> {
 
 `RfcommSession::poll_action` returns the shared `L2capAction`. Registration is
 available through `register_psms`, which installs a manual-accept policy for
-PSM `0x0003` using the session's `l2cap_mtu`, so the session sees inbound L2CAP
-channel requests. The profile passes DLCIs, server channels, credits, and data
+PSM `0x0003` using the session's `l2cap_params` (receive MTU and requested
+mode), so the session sees inbound L2CAP channel requests. The profile passes
+DLCIs, server channels, credits, and data
 to the application. Inbound DLCs are reported with `Incoming` so the
 application can call `accept` or `reject`; setting `RfcommConfig::auto_accept`
 accepts them automatically on a listened server channel. Data larger than the

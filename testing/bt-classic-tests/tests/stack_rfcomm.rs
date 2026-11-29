@@ -6,7 +6,8 @@ mod support;
 
 use bt_classic_core::{
     Attribute, ChannelDirection, ChannelId, ConnHandle, DefaultStack, Duration, Event, Instant,
-    PsmPolicy, SdpConfig, ServiceRecord, StackConfig, Status, Value, sdp::well_known, sdp_records,
+    L2capChannelParams, PsmPolicy, SdpConfig, ServiceRecord, StackConfig, Status, Value,
+    sdp::well_known, sdp_records,
 };
 use bt_classic_rfcomm::{
     PSM, RfcommConfig, RfcommEvent, RfcommSession,
@@ -32,7 +33,7 @@ enum AppEvent {
 
 fn config() -> RfcommConfig {
     RfcommConfig {
-        l2cap_mtu: 672,
+        l2cap_params: L2capChannelParams::basic(672),
         max_frame_size: 127,
         initial_credits: 7,
         response_timeout: Duration::from_secs(5),
@@ -43,7 +44,7 @@ fn config() -> RfcommConfig {
 
 fn config_with_l2cap_mtu(l2cap_mtu: u16) -> RfcommConfig {
     RfcommConfig {
-        l2cap_mtu,
+        l2cap_params: L2capChannelParams::basic(l2cap_mtu),
         max_frame_size: 127.min(l2cap_mtu.saturating_sub(5)),
         ..config()
     }
