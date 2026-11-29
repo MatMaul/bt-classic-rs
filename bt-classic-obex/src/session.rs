@@ -715,6 +715,11 @@ impl<
                 self.drain_sdp()
             }
             SdpEvent::Complete { handle, .. } => {
+                // Another profile may run its own SDP discovery on the same
+                // link, so only the transaction this session started is ours.
+                if !self.discovery.is_active() {
+                    return Ok(());
+                }
                 let result = self.discovery.on_complete(handle).map_err(Error::from);
                 self.drain_sdp()?;
                 match result {
@@ -738,6 +743,9 @@ impl<
                 }
             }
             SdpEvent::Error { handle, error } => {
+                if !self.discovery.is_active() {
+                    return Ok(());
+                }
                 let _ = self.discovery.on_error(handle, error);
                 self.drain_sdp()?;
                 self.state = ObexState::Idle;
@@ -1880,6 +1888,46 @@ mod tests {
         );
         let mut client = client();
         assert_eq!(client.listen(Instant::ZERO), Err(Error::UnexpectedState));
+    }
+
+    #[test]
+    fn ignores_sdp_events_from_another_profiles_discovery() {
+        let mut session: ObexSession = ObexSession::new(
+            ObexRole::Client,
+            ObexConfig {
+                security: None,
+                ..ObexConfig::default()
+            },
+        )
+        .unwrap();
+        let handle = ConnHandle::new(1).unwrap();
+        session
+            .connect_direct(Instant::ZERO, handle, bip_sdp::PSM)
+            .unwrap();
+        assert_eq!(session.state, ObexState::Connecting);
+
+        // A profile may run its own SDP discovery on the same link after a
+        // direct-PSM connect. An unrelated SDP completion must not abort the
+        // pending OBEX connection.
+        session
+            .handle_core_event(
+                Instant::ZERO,
+                &Event::SdpComplete {
+                    handle,
+                    total_records: 1,
+                },
+            )
+            .unwrap();
+        session
+            .handle_core_event(
+                Instant::ZERO,
+                &Event::SdpError {
+                    handle,
+                    error: bt_classic_core::SdpError::Malformed,
+                },
+            )
+            .unwrap();
+        assert_eq!(session.state, ObexState::Connecting);
     }
 
     #[test]
