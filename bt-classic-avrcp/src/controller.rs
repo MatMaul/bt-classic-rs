@@ -90,7 +90,9 @@ impl<
     ///
     /// Pass this to [`crate::AvrcpCoverArt::connect`]. A target that publishes
     /// the cover-art transport only in its AVRCP additional protocol descriptor
-    /// list (Zephyr, for example) is reachable without a separate BIP search.
+    /// list (Zephyr, for example) is reachable without a separate BIP search,
+    /// which also avoids contending for the one SDP client the core runs per
+    /// link.
     #[must_use]
     pub const fn peer_cover_art_psm(&self) -> Option<u16> {
         self.engine.peer_cover_art_psm()

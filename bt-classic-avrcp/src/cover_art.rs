@@ -436,6 +436,13 @@ impl<
     /// `psm` is the OBEX PSM advertised by the target's AVRCP record. Pass
     /// `None` to perform a separate BIP service search instead. Only a
     /// controller can connect.
+    ///
+    /// # Discovery serialization
+    ///
+    /// The core runs one SDP client per link, so this BIP search cannot
+    /// overlap with another profile's discovery. Call it once the AVRCP
+    /// session is connected, or pass the PSM from
+    /// [`crate::AvrcpController::peer_cover_art_psm`] to skip SDP entirely.
     pub fn connect(&mut self, now: Instant, psm: Option<u16>) -> Result<(), Error> {
         let Transport::Client(client) = &mut self.transport else {
             return Err(Error::UnexpectedState);
