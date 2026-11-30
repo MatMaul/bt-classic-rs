@@ -84,8 +84,17 @@ impl<
     const L2CAP_MTU: usize,
     const MAX_EVENTS: usize,
     const SCO_MTU: usize,
+    const MAX_DEVICES: usize,
 > StackAccess
-    for Stack<MAX_CONNECTIONS, MAX_L2CAP_CHANNELS, ACL_MTU, L2CAP_MTU, MAX_EVENTS, SCO_MTU>
+    for Stack<
+        MAX_CONNECTIONS,
+        MAX_L2CAP_CHANNELS,
+        ACL_MTU,
+        L2CAP_MTU,
+        MAX_EVENTS,
+        SCO_MTU,
+        MAX_DEVICES,
+    >
 {
     fn init(&mut self, now: Instant) {
         Stack::init(self, now);

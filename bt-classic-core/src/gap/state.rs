@@ -10,8 +10,10 @@ use crate::gap::{
 };
 use crate::time::Instant;
 
-/// Maximum number of cached devices.
-pub(crate) const MAX_DEVICES: usize = 16;
+/// Default maximum number of cached devices.
+///
+/// A [`crate::Stack`] can override this with its `MAX_DEVICES` parameter.
+pub(crate) const DEFAULT_MAX_DEVICES: usize = 16;
 
 /// Maximum number of security requests awaiting an application reply.
 pub(crate) const MAX_PENDING_SECURITY: usize = 8;
@@ -283,7 +285,10 @@ impl DeviceEntry {
 }
 
 /// GAP state owned by a [`crate::Stack`].
-pub(crate) struct GapState<const MAX_CONNECTIONS: usize> {
+pub(crate) struct GapState<
+    const MAX_CONNECTIONS: usize,
+    const MAX_DEVICES: usize = DEFAULT_MAX_DEVICES,
+> {
     pub inquiry: InquiryState,
     pub pending_connects: Vec<PendingConnect, MAX_CONNECTIONS>,
     pub pending_incoming: Vec<PendingIncoming, MAX_CONNECTIONS>,
@@ -295,7 +300,9 @@ pub(crate) struct GapState<const MAX_CONNECTIONS: usize> {
     pub devices: Vec<Option<DeviceEntry>, MAX_DEVICES>,
 }
 
-impl<const MAX_CONNECTIONS: usize> GapState<MAX_CONNECTIONS> {
+impl<const MAX_CONNECTIONS: usize, const MAX_DEVICES: usize>
+    GapState<MAX_CONNECTIONS, MAX_DEVICES>
+{
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -608,7 +615,7 @@ mod tests {
     #[test]
     fn device_cache_evicts_oldest_unpinned_entry() {
         let mut state = state();
-        for index in 0..MAX_DEVICES as u8 {
+        for index in 0..DEFAULT_MAX_DEVICES as u8 {
             state
                 .find_or_insert_device(addr(index), Instant::from_micros(u64::from(index)), 0)
                 .unwrap();
@@ -624,7 +631,7 @@ mod tests {
     #[test]
     fn pinned_device_is_not_evicted() {
         let mut state = state();
-        for index in 0..MAX_DEVICES as u8 {
+        for index in 0..DEFAULT_MAX_DEVICES as u8 {
             state
                 .find_or_insert_device(addr(index), Instant::from_micros(u64::from(index)), 0)
                 .unwrap();

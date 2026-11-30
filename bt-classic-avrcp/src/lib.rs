@@ -115,6 +115,19 @@ pub type SmallAvrcpTarget = AvrcpTarget<
     { SmallBufferProfile::EVENTS },
 >;
 
+/// An AVRCP target with the reduced control buffers and no browsing buffers.
+///
+/// Use this with `AvrcpConfig { browsing: false, .. }`: the browsing channel
+/// storage costs nothing, and the engine forces browsing off.
+pub type ControlOnlyAvrcpTarget = AvrcpTarget<
+    { SmallBufferProfile::CONTROL_MESSAGE },
+    0,
+    { SmallBufferProfile::PACKET },
+    { SmallBufferProfile::METADATA },
+    { SmallBufferProfile::EVENTS },
+    0,
+>;
+
 /// An AVRCP controller with reduced AVCTP/AVRCP buffer capacities.
 pub type SmallAvrcpController = AvrcpController<
     { SmallBufferProfile::CONTROL_MESSAGE },

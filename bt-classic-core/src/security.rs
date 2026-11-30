@@ -549,6 +549,7 @@ impl SecurityManager {
         const L2CAP_MTU: usize,
         const MAX_EVENTS: usize,
         const SCO_MTU: usize,
+        const MAX_DEVICES: usize,
     >(
         &mut self,
         now: Instant,
@@ -559,6 +560,7 @@ impl SecurityManager {
             L2CAP_MTU,
             MAX_EVENTS,
             SCO_MTU,
+            MAX_DEVICES,
         >,
     ) {
         self.apply_actions(stack);
@@ -576,6 +578,7 @@ impl SecurityManager {
         const L2CAP_MTU: usize,
         const MAX_EVENTS: usize,
         const SCO_MTU: usize,
+        const MAX_DEVICES: usize,
     >(
         &mut self,
         stack: &mut Stack<
@@ -585,6 +588,7 @@ impl SecurityManager {
             L2CAP_MTU,
             MAX_EVENTS,
             SCO_MTU,
+            MAX_DEVICES,
         >,
     ) {
         while let Some(action) = self.actions.pop_front() {
@@ -627,6 +631,7 @@ impl SecurityManager {
         const L2CAP_MTU: usize,
         const MAX_EVENTS: usize,
         const SCO_MTU: usize,
+        const MAX_DEVICES: usize,
     >(
         &mut self,
         now: Instant,
@@ -637,6 +642,7 @@ impl SecurityManager {
             L2CAP_MTU,
             MAX_EVENTS,
             SCO_MTU,
+            MAX_DEVICES,
         >,
     ) {
         let Some(handle) = self.handle else {

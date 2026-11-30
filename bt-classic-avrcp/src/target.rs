@@ -18,8 +18,9 @@ pub struct AvrcpTarget<
     const PACKET: usize = { crate::profile::DefaultBufferProfile::PACKET },
     const METADATA: usize = { crate::profile::DefaultBufferProfile::METADATA },
     const EVENTS: usize = { crate::profile::DefaultBufferProfile::EVENTS },
+    const BROWSING_PACKET: usize = PACKET,
 > {
-    engine: Engine<CONTROL_MESSAGE, BROWSING_MESSAGE, PACKET, METADATA, EVENTS>,
+    engine: Engine<CONTROL_MESSAGE, BROWSING_MESSAGE, PACKET, METADATA, EVENTS, BROWSING_PACKET>,
 }
 
 impl<
@@ -28,7 +29,8 @@ impl<
     const PACKET: usize,
     const METADATA: usize,
     const EVENTS: usize,
-> AvrcpTarget<CONTROL_MESSAGE, BROWSING_MESSAGE, PACKET, METADATA, EVENTS>
+    const BROWSING_PACKET: usize,
+> AvrcpTarget<CONTROL_MESSAGE, BROWSING_MESSAGE, PACKET, METADATA, EVENTS, BROWSING_PACKET>
 {
     /// Creates a target.
     pub fn new(config: AvrcpConfig) -> Result<Self, Error> {
@@ -203,8 +205,9 @@ impl<
     const PACKET: usize,
     const METADATA: usize,
     const EVENTS: usize,
+    const BROWSING_PACKET: usize,
 > bt_classic_core::ActionSource
-    for AvrcpTarget<CONTROL_MESSAGE, BROWSING_MESSAGE, PACKET, METADATA, EVENTS>
+    for AvrcpTarget<CONTROL_MESSAGE, BROWSING_MESSAGE, PACKET, METADATA, EVENTS, BROWSING_PACKET>
 {
     type Action<'a>
         = L2capAction<'a>
@@ -222,8 +225,9 @@ impl<
     const PACKET: usize,
     const METADATA: usize,
     const EVENTS: usize,
+    const BROWSING_PACKET: usize,
 > bt_classic_core::Profile
-    for AvrcpTarget<CONTROL_MESSAGE, BROWSING_MESSAGE, PACKET, METADATA, EVENTS>
+    for AvrcpTarget<CONTROL_MESSAGE, BROWSING_MESSAGE, PACKET, METADATA, EVENTS, BROWSING_PACKET>
 {
     type Error = Error;
 

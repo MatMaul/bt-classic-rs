@@ -22,7 +22,7 @@ use crate::{
 
 const MAX_PENDING_CONNECTS: usize = 4;
 const MAX_PENDING_DISCONNECTS: usize = 4;
-const MAX_PENDING_SENDS: usize = 4;
+const MAX_PENDING_SENDS: usize = 2;
 const MAX_PENDING_SDU: usize = 672;
 const MAX_PENDING_SCO_CONTROL: usize = 4;
 const MAX_PENDING_SCO_SENDS: usize = 8;

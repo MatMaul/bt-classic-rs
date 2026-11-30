@@ -15,9 +15,9 @@ use crate::gap::{
     InquiryParams, MAX_EIR_LEN, PairingAuthorization, RejectReason, RemoteVersion, ScanEnable,
     SecurityConfig, SecurityRequirements, SecurityState,
     state::{
-        Connection, GapState, InquiryState, LinkInfoStage, PendingConnect, PendingIncoming,
-        PendingPairing, PendingRemoteName, PendingSecurityRequest, SecurityProcedure,
-        SecurityRequestKind,
+        Connection, DEFAULT_MAX_DEVICES, GapState, InquiryState, LinkInfoStage, PendingConnect,
+        PendingIncoming, PendingPairing, PendingRemoteName, PendingSecurityRequest,
+        SecurityProcedure, SecurityRequestKind,
     },
 };
 use crate::hci::{
@@ -385,12 +385,13 @@ pub struct Stack<
     const L2CAP_MTU: usize = 672,
     const MAX_EVENTS: usize = 16,
     const SCO_MTU: usize = 64,
+    const MAX_DEVICES: usize = DEFAULT_MAX_DEVICES,
 > {
     config: StackConfig,
     now: Instant,
     hci: HciState,
     init: InitState,
-    gap: GapState<MAX_CONNECTIONS>,
+    gap: GapState<MAX_CONNECTIONS, MAX_DEVICES>,
     l2cap: L2capState<MAX_CONNECTIONS, MAX_L2CAP_CHANNELS, L2CAP_MTU>,
     sdp: SdpState<MAX_CONNECTIONS, MAX_L2CAP_CHANNELS, L2CAP_MTU>,
     sco: ScoState<MAX_CONNECTIONS, SCO_MTU>,
@@ -470,7 +471,8 @@ impl<
     const L2CAP_MTU: usize,
     const MAX_EVENTS: usize,
     const SCO_MTU: usize,
-> Stack<MAX_CONNECTIONS, MAX_L2CAP_CHANNELS, ACL_MTU, L2CAP_MTU, MAX_EVENTS, SCO_MTU>
+    const MAX_DEVICES: usize,
+> Stack<MAX_CONNECTIONS, MAX_L2CAP_CHANNELS, ACL_MTU, L2CAP_MTU, MAX_EVENTS, SCO_MTU, MAX_DEVICES>
 {
     /// Maximum number of ACL connections (`MAX_CONNECTIONS`).
     pub const CONNECTION_CAPACITY: usize = MAX_CONNECTIONS;
@@ -489,6 +491,9 @@ impl<
 
     /// Maximum synchronous payload buffered per link (`SCO_MTU`).
     pub const SCO_PAYLOAD_CAPACITY: usize = SCO_MTU;
+
+    /// Maximum number of cached inquiry/name devices (`MAX_DEVICES`).
+    pub const DEVICE_CAPACITY: usize = MAX_DEVICES;
 
     /// Maximum encoded HCI command packet, including the type octet.
     ///

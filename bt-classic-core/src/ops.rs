@@ -101,7 +101,17 @@ impl<
     const L2CAP_MTU: usize,
     const MAX_EVENTS: usize,
     const SCO_MTU: usize,
-> StackOps for Stack<MAX_CONNECTIONS, MAX_L2CAP_CHANNELS, ACL_MTU, L2CAP_MTU, MAX_EVENTS, SCO_MTU>
+    const MAX_DEVICES: usize,
+> StackOps
+    for Stack<
+        MAX_CONNECTIONS,
+        MAX_L2CAP_CHANNELS,
+        ACL_MTU,
+        L2CAP_MTU,
+        MAX_EVENTS,
+        SCO_MTU,
+        MAX_DEVICES,
+    >
 {
     fn register_psm(&mut self, psm: u16, policy: PsmPolicy) -> Result<(), Error> {
         Stack::register_psm(self, psm, policy)

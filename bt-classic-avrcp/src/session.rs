@@ -307,13 +307,14 @@ pub(crate) struct Engine<
     const PACKET: usize,
     const METADATA: usize,
     const EVENTS: usize,
+    const BROWSING_PACKET: usize = PACKET,
 > {
     role: AvrcpRole,
     config: AvrcpConfig,
     target: TargetConfig,
     discovery: Discovery,
     control: Channel<MAX_CONTROL_OUT, CONTROL_MESSAGE, PACKET>,
-    browsing: Channel<MAX_BROWSING_OUT, BROWSING_MESSAGE, PACKET>,
+    browsing: Channel<MAX_BROWSING_OUT, BROWSING_MESSAGE, BROWSING_PACKET>,
     actions: Deque<ControlAction, MAX_ACTIONS>,
     events: Deque<QueuedEvent, EVENTS>,
     pending: [Option<Pending>; MAX_TRANSACTIONS],
@@ -344,9 +345,15 @@ impl<
     const PACKET: usize,
     const METADATA: usize,
     const EVENTS: usize,
-> Engine<CONTROL_MESSAGE, BROWSING_MESSAGE, PACKET, METADATA, EVENTS>
+    const BROWSING_PACKET: usize,
+> Engine<CONTROL_MESSAGE, BROWSING_MESSAGE, PACKET, METADATA, EVENTS, BROWSING_PACKET>
 {
-    pub(crate) fn new(role: AvrcpRole, config: AvrcpConfig) -> Result<Self, Error> {
+    pub(crate) fn new(role: AvrcpRole, mut config: AvrcpConfig) -> Result<Self, Error> {
+        // A zero-sized browsing buffer profile cannot carry a browsing channel.
+        // Force it off so the engine never tries to open one.
+        if BROWSING_MESSAGE == 0 || BROWSING_PACKET == 0 {
+            config.browsing = false;
+        }
         if config.target.volume > 0x7f {
             return Err(Error::InvalidParameter);
         }
@@ -389,18 +396,23 @@ impl<
     /// Rejects buffer profiles that cannot frame or reassemble a message.
     fn validate_buffers() -> Result<(), Error> {
         let header = avctp::START_HEADER_LEN;
-        if CONTROL_MESSAGE == 0 || BROWSING_MESSAGE == 0 || METADATA == 0 || EVENTS == 0 {
+        if CONTROL_MESSAGE == 0 || METADATA == 0 || EVENTS == 0 {
             return Err(Error::InvalidParameter);
         }
         if CONTROL_MESSAGE > u16::MAX as usize
             || BROWSING_MESSAGE > u16::MAX as usize
             || PACKET > u16::MAX as usize
+            || BROWSING_PACKET > u16::MAX as usize
         {
             return Err(Error::InvalidParameter);
         }
-        if PACKET <= header
-            || CONTROL_MESSAGE + header > PACKET
-            || BROWSING_MESSAGE + header > PACKET
+        if PACKET <= header || CONTROL_MESSAGE + header > PACKET {
+            return Err(Error::InvalidParameter);
+        }
+        // A zero browsing buffer means the browsing channel is disabled, not
+        // that the profile is invalid.
+        if BROWSING_MESSAGE != 0
+            && (BROWSING_PACKET <= header || BROWSING_MESSAGE + header > BROWSING_PACKET)
         {
             return Err(Error::InvalidParameter);
         }
