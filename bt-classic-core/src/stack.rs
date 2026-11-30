@@ -452,8 +452,42 @@ pub type HeapStack = Stack<16, 64, 1024, 672, 128, 64>;
 ///     sco_mtu: 32,
 /// };
 /// ```
+///
+/// `devices` is optional and selects the discovery cache capacity (default 16,
+/// at most 32):
+///
+/// ```
+/// type SourceStack = bt_classic_core::stack! {
+///     connections: 1,
+///     channels: 4,
+///     acl_mtu: 704,
+///     l2cap_mtu: 672,
+///     events: 8,
+///     sco_mtu: 64,
+///     devices: 4,
+/// };
+/// ```
 #[macro_export]
 macro_rules! stack {
+    (
+        connections: $connections:literal,
+        channels: $channels:literal,
+        acl_mtu: $acl_mtu:literal,
+        l2cap_mtu: $l2cap_mtu:literal,
+        events: $events:literal,
+        sco_mtu: $sco_mtu:literal,
+        devices: $devices:literal $(,)?
+    ) => {
+        $crate::Stack<
+            $connections,
+            $channels,
+            $acl_mtu,
+            $l2cap_mtu,
+            $events,
+            $sco_mtu,
+            $devices,
+        >
+    };
     (
         connections: $connections:literal,
         channels: $channels:literal,

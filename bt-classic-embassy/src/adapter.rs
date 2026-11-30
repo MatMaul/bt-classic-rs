@@ -303,6 +303,11 @@ mod tests {
     }
 
     impl StackAccess for Recording {
+        const MAX_CONTROLLER_PACKET: usize = bt_classic_core::DefaultStack::MAX_CONTROLLER_PACKET;
+        const MAX_COMMAND_LEN: usize = bt_classic_core::DefaultStack::MAX_COMMAND_LEN;
+        const MAX_ACL_FRAGMENT: usize = bt_classic_core::DefaultStack::MAX_ACL_FRAGMENT;
+        const MAX_SCO_PACKET: usize = bt_classic_core::DefaultStack::MAX_SCO_PACKET;
+
         fn init(&mut self, _now: Instant) {}
 
         fn handle_hci_event(

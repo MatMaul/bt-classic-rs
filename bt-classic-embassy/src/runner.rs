@@ -25,6 +25,18 @@ use crate::adapter::{RawAcl, RawCommand, RawSync, ingest_controller_packet};
 /// boundary. It is implemented for every `Stack` instantiation and can also be
 /// implemented by a test double.
 pub trait StackAccess {
+    /// Maximum inbound controller packet, including the type octet.
+    const MAX_CONTROLLER_PACKET: usize;
+
+    /// Maximum encoded HCI command packet, including the type octet.
+    const MAX_COMMAND_LEN: usize;
+
+    /// Maximum outbound ACL fragment payload.
+    const MAX_ACL_FRAGMENT: usize;
+
+    /// Maximum outbound synchronous packet payload.
+    const MAX_SCO_PACKET: usize;
+
     /// Starts initialization.
     fn init(&mut self, now: Instant);
 
@@ -96,6 +108,43 @@ impl<
         MAX_DEVICES,
     >
 {
+    const MAX_CONTROLLER_PACKET: usize = Stack::<
+        MAX_CONNECTIONS,
+        MAX_L2CAP_CHANNELS,
+        ACL_MTU,
+        L2CAP_MTU,
+        MAX_EVENTS,
+        SCO_MTU,
+        MAX_DEVICES,
+    >::MAX_CONTROLLER_PACKET;
+    const MAX_COMMAND_LEN: usize = Stack::<
+        MAX_CONNECTIONS,
+        MAX_L2CAP_CHANNELS,
+        ACL_MTU,
+        L2CAP_MTU,
+        MAX_EVENTS,
+        SCO_MTU,
+        MAX_DEVICES,
+    >::MAX_COMMAND_LEN;
+    const MAX_ACL_FRAGMENT: usize = Stack::<
+        MAX_CONNECTIONS,
+        MAX_L2CAP_CHANNELS,
+        ACL_MTU,
+        L2CAP_MTU,
+        MAX_EVENTS,
+        SCO_MTU,
+        MAX_DEVICES,
+    >::MAX_ACL_FRAGMENT;
+    const MAX_SCO_PACKET: usize = Stack::<
+        MAX_CONNECTIONS,
+        MAX_L2CAP_CHANNELS,
+        ACL_MTU,
+        L2CAP_MTU,
+        MAX_EVENTS,
+        SCO_MTU,
+        MAX_DEVICES,
+    >::MAX_SCO_PACKET;
+
     fn init(&mut self, now: Instant) {
         Stack::init(self, now);
     }
@@ -394,6 +443,28 @@ pub type DefaultBuffers = Buffers<
     { bt_classic_core::DefaultStack::MAX_SCO_PACKET },
 >;
 
+/// Names the [`Buffers`] type sized for a concrete [`StackAccess`] type.
+///
+/// [`Buffers`] takes its sizes as const generics, which cannot be derived from a
+/// type parameter on stable Rust. Use this macro with the concrete stack type to
+/// avoid sizing a custom stack's buffers from [`DefaultStack`](bt_classic_core::DefaultStack):
+///
+/// ```
+/// type Stack = bt_classic_core::DefaultStack;
+/// type StackBuffers = bt_classic_embassy::buffers_for!(Stack);
+/// ```
+#[macro_export]
+macro_rules! buffers_for {
+    ($stack:ty $(,)?) => {
+        $crate::Buffers<
+            { <$stack as $crate::StackAccess>::MAX_CONTROLLER_PACKET },
+            { <$stack as $crate::StackAccess>::MAX_COMMAND_LEN },
+            { <$stack as $crate::StackAccess>::MAX_ACL_FRAGMENT },
+            { <$stack as $crate::StackAccess>::MAX_SCO_PACKET },
+        >
+    };
+}
+
 impl<const RX: usize, const COMMAND: usize, const ACL: usize, const SCO: usize>
     Buffers<RX, COMMAND, ACL, SCO>
 {
@@ -538,6 +609,26 @@ where
             buffers,
             initialized,
         } = self;
+
+        // `Runner::new` sizes its buffers from `DefaultStack`, which may not
+        // match a custom stack. Catch a too-small buffer before the transport
+        // writes past it; `buffers_for!(Stack)` avoids the mismatch entirely.
+        debug_assert!(
+            buffers.rx().len() >= S::MAX_CONTROLLER_PACKET,
+            "runner rx buffer is smaller than the stack's controller packet"
+        );
+        debug_assert!(
+            buffers.command().len() >= S::MAX_COMMAND_LEN,
+            "runner command buffer is smaller than the stack's command packet"
+        );
+        debug_assert!(
+            buffers.acl().len() >= S::MAX_ACL_FRAGMENT,
+            "runner acl buffer is smaller than the stack's ACL fragment"
+        );
+        debug_assert!(
+            buffers.sco().len() >= S::MAX_SCO_PACKET,
+            "runner sco buffer is smaller than the stack's SCO packet"
+        );
 
         let mut now = core_now();
         if !*initialized {
