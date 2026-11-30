@@ -43,6 +43,7 @@ use crate::time::{Duration, Instant};
 const MAX_PENDING_COMMANDS: usize = 4;
 
 /// The maximum number of queued outbound ACL messages.
+#[cfg(feature = "raw-acl")]
 const MAX_PENDING_ACL: usize = 2;
 
 /// The default bandwidth used for basic SCO/eSCO setup commands, in bytes per
@@ -401,6 +402,7 @@ pub struct Stack<
     events_dropped: u32,
     commands: Deque<QueuedCommand, MAX_PENDING_COMMANDS>,
     in_flight: Option<InFlight>,
+    #[cfg(feature = "raw-acl")]
     acl_tx: AclTxState<ACL_MTU>,
 }
 
@@ -545,6 +547,7 @@ impl<
             events_dropped: 0,
             commands: Deque::new(),
             in_flight: None,
+            #[cfg(feature = "raw-acl")]
             acl_tx: AclTxState::new(),
         };
         if let Some(error) = sdp_config_error {
@@ -1307,6 +1310,7 @@ impl<
             return None;
         }
 
+        #[cfg(feature = "raw-acl")]
         if let Some((handle, pb, len)) = Self::poll_raw_acl(&mut self.acl_tx, out, max) {
             self.note_acl_sent(handle);
             trace!(
@@ -1347,6 +1351,7 @@ impl<
         })
     }
 
+    #[cfg(feature = "raw-acl")]
     fn poll_raw_acl(
         state: &mut AclTxState<ACL_MTU>,
         out: &mut [u8],
@@ -2999,9 +3004,11 @@ impl<
 
     /// Queues a raw ACL payload for transmission.
     ///
-    /// This is a low-level API used by L2CAP and by adapters/tests. Higher-level
-    /// code should normally use the L2CAP or profile APIs. The payload is split
-    /// according to [`Self::max_acl_fragment`] when polled.
+    /// Only available with the `raw-acl` feature. This is a low-level escape
+    /// hatch for adapters and tests; higher-level code should normally use the
+    /// L2CAP or profile APIs. The payload is split according to
+    /// [`Self::max_acl_fragment`] when polled.
+    #[cfg(feature = "raw-acl")]
     pub fn queue_acl(&mut self, handle: ConnHandle, pb: PbFlag, data: &[u8]) -> Result<(), Error> {
         if data.len() > ACL_MTU {
             return Err(Error::BufferTooSmall);
@@ -4974,10 +4981,12 @@ impl HciState {
     }
 }
 
+#[cfg(feature = "raw-acl")]
 struct AclTxState<const ACL_MTU: usize> {
     queue: Deque<PendingAcl<ACL_MTU>, MAX_PENDING_ACL>,
 }
 
+#[cfg(feature = "raw-acl")]
 impl<const ACL_MTU: usize> AclTxState<ACL_MTU> {
     const fn new() -> Self {
         Self {
@@ -4986,6 +4995,7 @@ impl<const ACL_MTU: usize> AclTxState<ACL_MTU> {
     }
 }
 
+#[cfg(feature = "raw-acl")]
 struct PendingAcl<const ACL_MTU: usize> {
     handle: ConnHandle,
     pb: PbFlag,
@@ -5437,6 +5447,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "raw-acl")]
     fn acl_credits_limit_outstanding_fragments() {
         let mut stack = test_stack();
         stack.hci.acl_mtu = 16;
@@ -5467,6 +5478,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "raw-acl")]
     fn acl_buffer_count_does_not_gate_without_flow_control() {
         let mut stack = test_stack();
         stack.hci.acl_mtu = 16;
@@ -5487,6 +5499,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "raw-acl")]
     fn large_acl_message_is_segmented() {
         let mut stack = test_stack();
         stack.hci.acl_mtu = 4;

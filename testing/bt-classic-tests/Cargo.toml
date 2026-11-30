@@ -6,7 +6,7 @@ rust-version = "1.95"
 publish = false
 
 [dependencies]
-bt-classic-core = { path = "../../bt-classic-core" }
+bt-classic-core = { path = "../../bt-classic-core", features = ["raw-acl"] }
 bt-classic-a2dp = { path = "../../bt-classic-a2dp" }
 bt-classic-rfcomm = { path = "../../bt-classic-rfcomm" }
 bt-classic-hfp = { path = "../../bt-classic-hfp" }

@@ -58,6 +58,8 @@
 //! - [`pcm`] — caller-provided PCM ring storage shared by the audio profiles.
 //! - `owned_event` — `alloc`-backed owned snapshots of application events
 //!   (available with the `alloc` feature).
+//! - `Stack::queue_acl` — the low-level raw ACL send path (available with the
+//!   `raw-acl` feature).
 //! - `log` — the opt-in logging module, compiled with the `log` or `defmt`
 //!   feature (see the module documentation for the backend features).
 //!

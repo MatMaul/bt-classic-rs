@@ -28,6 +28,10 @@ default = []
 # allocator in the final binary.
 alloc = []
 defmt = ["dep:defmt"]
+# Provide `Stack::queue_acl`, the low-level raw ACL send path. It stages up to
+# two raw fragments inline in the `Stack`, so leave it off for firmware that
+# only sends L2CAP data. Tests and adapters that use raw ACL enable it.
+raw-acl = []
 # Compile in log records and render them through the `log` crate. With neither
 # this nor `defmt` the macros expand to nothing, so the build carries no logging
 # cost.
