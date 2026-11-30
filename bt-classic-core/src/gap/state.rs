@@ -12,7 +12,8 @@ use crate::time::Instant;
 
 /// Default maximum number of cached devices.
 ///
-/// A [`crate::Stack`] can override this with its `MAX_DEVICES` parameter.
+/// A [`crate::Stack`] can override this with its `MAX_DEVICES` parameter, but the
+/// value must stay at or below 32 because event pinning uses a `u32` bitmask.
 pub(crate) const DEFAULT_MAX_DEVICES: usize = 16;
 
 /// Maximum number of security requests awaiting an application reply.
@@ -305,6 +306,11 @@ impl<const MAX_CONNECTIONS: usize, const MAX_DEVICES: usize>
 {
     #[must_use]
     pub fn new() -> Self {
+        // The stack pins cache slots referenced by queued events with a `u32`
+        // bitmask, so only the first 32 slots are protected from eviction. A
+        // larger cache could reuse a slot while a `DeviceDiscovered` event
+        // still refers to it.
+        const { assert!(MAX_DEVICES <= 32, "MAX_DEVICES must be at most 32") };
         Self {
             inquiry: InquiryState::idle(),
             pending_connects: Vec::new(),

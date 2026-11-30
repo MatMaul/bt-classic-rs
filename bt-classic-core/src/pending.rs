@@ -22,7 +22,14 @@ use crate::{
 
 const MAX_PENDING_CONNECTS: usize = 4;
 const MAX_PENDING_DISCONNECTS: usize = 4;
+// Deferred L2CAP sends. The bounded build matches the stack's ACL TX queue
+// depth, so the queue never holds more SDUs than the controller can drain. The
+// heap-backed build pays nothing for the extra slots statically, so it keeps
+// the larger bound for multi-connection hosts.
+#[cfg(not(feature = "alloc"))]
 const MAX_PENDING_SENDS: usize = 2;
+#[cfg(feature = "alloc")]
+const MAX_PENDING_SENDS: usize = 4;
 const MAX_PENDING_SDU: usize = 672;
 const MAX_PENDING_SCO_CONTROL: usize = 4;
 const MAX_PENDING_SCO_SENDS: usize = 8;
