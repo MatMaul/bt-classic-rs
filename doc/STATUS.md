@@ -25,7 +25,7 @@ forward-looking plan is in [`PLAN.md`](../PLAN.md).
   voice settings, bounded per-link TX/RX buffers, and SCO packet credits.
 - SDP server/client with static records and continuation.
 - Profile SDP UUID constants (HSP, HFP, AVRCP, AVCTP, AVDTP, RFCOMM, Serial
-  Port, OBEX, BIP, and AVRCP cover art), const record constructors, the
+  Port, OBEX, BIP, AVRCP cover art, and PBAP), const record constructors, the
   `sdp_records!` composition macro, and documented per-profile record-handle
   ranges.
 - A2DP/AVDTP/SBC/RTP source and sink, delay reporting, and live
@@ -115,6 +115,19 @@ forward-looking plan is in [`PLAN.md`](../PLAN.md).
   SRM and non-SRM chunked images, thumbnails, malformed input, security
   gating, and teardown. `AvrcpCoverArt` owns the BIP client/server, exposes the
   cover-art actions/events, and is sized independently from AVCTP.
+- PBAP: `bt-classic-pbap` provides `PbapClient` and `PbapServer` facades over
+  the `bt-classic-obex` OBEX session, Phonebook Access PCE/PSE SDP records and
+  client discovery, the PBAP application-parameter codec (order, search,
+  listing limits, property selectors, vCard format, size, counters, database
+  identifier, and supported features), repository/phonebook path helpers, a
+  bounded vCard-listing parser, PullPhoneBook, PullvCardListing,
+  PullvCardEntry, size queries, number lookup, root-relative SETPATH
+  navigation, and ABORT. Simulated two-stack tests cover SDP discovery, OBEX
+  setup, folder navigation, size queries, phonebook/listing/vCard transfer,
+  number lookup, and teardown. Live interop covers BTstack's PCE against our
+  PSE over SDP, OBEX/L2CAP ERTM, size query, phonebook, folder navigation,
+  listing, and vCard pull. The shared OBEX session supports the L2CAP bearer;
+  PBAP over RFCOMM is not implemented.
 - HID: `bt-classic-hid` provides `HidHost` and `HidDevice` facades, the
   HIDP message codec (HANDSHAKE, HID_CONTROL, HID_GET/SET_REPORT,
   HID_GET/SET_PROTOCOL, HID_GET/SET_IDLE, HID_DATA), boot and report
@@ -170,8 +183,9 @@ forward-looking plan is in [`PLAN.md`](../PLAN.md).
 
 - Dynamic SDP record registration (static multi-profile composition is
   implemented).
-- Remaining classic profiles: PAN/BNEP, OPP/FTP/PBAP/MAP/SYNC, DUN, SAP,
-  and Device ID/PnP.
+- Remaining classic profiles: PAN/BNEP, OPP/FTP/MAP/SYNC, DUN, SAP, and Device
+  ID/PnP. PBAP is implemented over L2CAP; its RFCOMM bearer is deferred with the
+  other OBEX profiles.
 
 Next work is M8 (interoperability and conformance completion). See the roadmap
 in [`PLAN.md`](../PLAN.md).
@@ -225,6 +239,14 @@ were removed once the work landed. In short:
   Simulated tests cover SRM, continuation, chunking, the default handle, and
   independent teardown. BTstack has no BIP Image Pull responder; Bumble has no
   BIP/OBEX implementation.
+- PBAP is implemented: `bt-classic-pbap` provides the PCE/PSE facades, the
+  application-parameter codec, SDP records and discovery, phonebook/folder
+  helpers, a bounded listing parser, and the PullPhoneBook/PullvCardListing/
+  PullvCardEntry/size/number-lookup/SETPATH flows. Simulated two-stack tests
+  cover discovery, folder navigation, both size queries, the three object
+  types, number lookup, and teardown. Live interop runs BTstack's client
+  against our PSE. The L2CAP bearer is supported; RFCOMM PBAP remains deferred
+  with the shared OBEX transport.
 - M7 is implemented: `bt-classic-hid` provides the HIDP codec, host/device
   facades, boot and report protocols, report and control transactions, a
   bounded descriptor walker, and HID SDP records. Simulated two-stack tests

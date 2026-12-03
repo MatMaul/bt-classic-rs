@@ -5,7 +5,7 @@
 A `no_std`, allocation-free-by-default, sans-IO host protocol core for Bluetooth
 Classic (BR/EDR).
 
-The workspace currently contains fourteen crates:
+The workspace currently contains fifteen crates:
 
 - [`bt-classic-core`](bt-classic-core/) — the protocol core: HCI, GAP, L2CAP
   (basic + ERTM), SCO/eSCO, and SDP.
@@ -23,7 +23,7 @@ The workspace currently contains fourteen crates:
 - [`bt-classic-spp`](bt-classic-spp/) — the sans-IO Serial Port Profile:
   `Spp` client/server facades over RFCOMM, SPP Serial Port SDP records,
   client-side server-channel discovery, bounded byte-stream data transfer,
-  write-readiness reporting, link-security gating, and live BTstack interop.
+  write-readiness reporting and link-security gating.
 - [`bt-classic-hfp`](bt-classic-hfp/) — the sans-IO HSP 1.2 and HFP profiles:
   `HspHeadset`/`HspAudioGateway` and `HfpHandsFree`/`HfpAudioGateway`
   facades, the bounded AT command engines, the HFP SLC state machine,
@@ -46,6 +46,11 @@ The workspace currently contains fourteen crates:
   input/output/feature reports, GET/SET report, protocol, and idle requests,
   bounded multi-device host tracking, a report-descriptor walker, and HID
   Device SDP records.
+- [`bt-classic-pbap`](bt-classic-pbap/) — the sans-IO Phonebook Access Profile:
+  `PbapClient`/`PbapServer` facades over OBEX, PCE/PSE SDP records, the PBAP
+  application-parameter codec, folder helpers, a bounded vCard-listing parser,
+  PullPhoneBook/PullvCardListing/PullvCardEntry, size queries, number lookup,
+  and SETPATH navigation.
 - [`bt-classic-embassy`](bt-classic-embassy/) — async and blocking `bt-hci`
   adapters for the core and profiles. The async `Runner` selects between
   controller input, core/profile deadlines, and outbound writes; the
@@ -193,8 +198,9 @@ The core builds for targets without `std` and denies `unsafe_code`.
 ## Status
 
 The core, A2DP, SBC/mSBC, RFCOMM, SPP, HSP, HFP, AVCTP/AVRCP through 1.6,
-OBEX/BIP cover art, HID, the `bt-hci` adapter, and live profile interoperability
-are implemented. The next track is interoperability and conformance completion.
+OBEX/BIP cover art, HID, PBAP over L2CAP, the `bt-hci` adapter, and live
+profile interoperability are implemented. The next track is interoperability
+and conformance completion.
 
 See [`doc/STATUS.md`](doc/STATUS.md) for the detailed baseline and milestone
 history, and [`PLAN.md`](PLAN.md) for the roadmap.

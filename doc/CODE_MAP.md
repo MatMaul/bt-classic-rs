@@ -108,7 +108,19 @@ Where the implementation lives. Paths are relative to the repository root.
   handles, object types, and image-properties parsing.
 - `bt-classic-obex/src/sdp.rs` — BIP Imaging Responder records and discovery.
 - `bt-classic-obex/src/profile.rs` —
-  `ObexConfig::psm_policy`; the session returns `bt_classic_core::L2capAction`.
+  `ObexConfig::psm_policy`, `GetRequest`/`ResponseSpec`, and the session's
+  `bt_classic_core::L2capAction`.
+- `bt-classic-pbap/src/client.rs` — the `PbapClient` PCE facade: PSE SDP
+  discovery, OBEX connect, folder navigation, object pulls, size queries, and
+  number lookup.
+- `bt-classic-pbap/src/server.rs` — the `PbapServer` PSE facade: inbound OBEX
+  sessions, normalized requests, and typed responses.
+- `bt-classic-pbap/src/params.rs` — the PBAP `ApplicationParameters` codec.
+- `bt-classic-pbap/src/vcard.rs` — the bounded vCard-listing XML parser.
+- `bt-classic-pbap/src/sdp.rs` — PSE/PCE records, record parsing, and client
+  discovery.
+- `bt-classic-pbap/src/profile.rs` — PBAP constants, folders, object types,
+  feature/property masks, and client/server events.
 - `bt-classic-hid/src/hidp.rs` — HIDP headers, transactions, report types,
   protocols, handshake statuses, and HID_CONTROL operations.
 - `bt-classic-hid/src/descriptor.rs` — the bounded report-descriptor walker,
@@ -176,6 +188,9 @@ Where the implementation lives. Paths are relative to the repository root.
   browsing, passthrough, timeouts, malformed input, AVRCP 1.6 cover-art
   handles/properties/images/thumbnails, SRM and continuation paths, and
   teardown.
+- `testing/bt-classic-tests/tests/stack_pbap.rs` — two-stack PBAP SDP discovery,
+  OBEX setup, folder navigation, size queries, phonebook/listing/vCard transfer,
+  number lookup, path helpers, record validation, and teardown.
 - `testing/bt-classic-tests/tests/stack_obex.rs` — two-stack BIP SDP discovery,
   direct-PSM connect, image properties, SRM and non-SRM chunked images,
   thumbnails, malformed input, security gating, and teardown.
@@ -224,6 +239,8 @@ Where the implementation lives. Paths are relative to the repository root.
   source's encoder constrains the negotiated SBC parameters.
 - `testing/bt-classic-interop-tests/tests/support/hid.rs` — shared live HID
   harness and the host/device role tests used by `interop_btstack.rs`.
+- `testing/bt-classic-interop-tests/tests/support/pbap.rs` — shared live PBAP
+  harness and the BTstack PCE against our PSE test.
 - `testing/bt-classic-interop-tests/tests/support/h4.rs` — H4 framing.
 - `testing/bt-classic-interop-tests/tests/support/interop.rs` — live peer spawning,
   the HCI link and its `SecurityManager`-driven link-security setup, the

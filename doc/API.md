@@ -593,9 +593,13 @@ pub enum ObexEvent<'a> {
 - OBEX CONNECT, DISCONNECT, GET, PUT, ABORT, and SETPATH are implemented as
   needed by BIP Image Pull; unsupported operations are rejected with the proper
   OBEX response.
-- The OBEX headers used by BIP are supported: Name, Type, Length,
-  Body/EndOfBody, ConnectionId, single-response-mode headers, image handle
-  (`0x30`), and image descriptor (`0x71`).
+- The OBEX headers used by BIP and PBAP are supported: Name, Type, Length,
+  Body/EndOfBody, ConnectionId, ApplicationParameters, single-response-mode
+  headers, image handle (`0x30`), and image descriptor (`0x71`).
+- `ObexSession::get_with` and `ObexSession::respond_with` take a generic
+  `GetRequest`/`ResponseSpec` for profiles (such as PBAP) that add a `Name` or
+  `ApplicationParameters`; `get`, `respond`, and `set_path_with` remain the
+  BIP-oriented conveniences.
 - BIP Image Pull client: connect to the peer's BIP service, GET image properties
   (`x-bt/img-properties`), images (`x-bt/img-img`), and linked thumbnails
   (`x-bt/img-thm`) by image handle.
@@ -607,6 +611,58 @@ pub enum ObexEvent<'a> {
   normal GET continuation.
 - The application supplies and consumes image data in bounded chunks; the OBEX
   layer never allocates an image-sized buffer.
+
+## PBAP
+
+`bt-classic-pbap` provides sans-IO Phonebook Access client and server facades
+over `bt-classic-obex`. It depends on the core's SDP APIs and the OBEX session;
+both facades return the core's shared `L2capAction` (`PbapAction` is an alias).
+
+```rust
+pub struct PbapClient<...>;
+pub struct PbapServer<...>;
+
+pub enum ClientEvent<'a> {
+    Connected { handle: ConnHandle, connection_id: u32 },
+    Response {
+        handle: ConnHandle,
+        object: Option<ObjectType>,
+        code: ResponseCode,
+        length: Option<u32>,
+        parameters: Option<ApplicationParameters>,
+    },
+    Data { handle: ConnHandle, object: ObjectType, data: &'a [u8], end: bool },
+    Complete { handle: ConnHandle, object: Option<ObjectType>, response: ResponseCode },
+    Disconnected { handle: ConnHandle, reason: Status },
+    SecurityRequired { handle: ConnHandle, requirements: SecurityRequirements },
+    Error(Error),
+}
+
+pub enum ServerEvent<'a> {
+    Connected { handle: ConnHandle, connection_id: u32 },
+    Request { handle: ConnHandle, request: PbapRequest },
+    Data { handle: ConnHandle, data: &'a [u8], end: bool },
+    Complete { handle: ConnHandle, response: ResponseCode },
+    Disconnected { handle: ConnHandle, reason: Status },
+    SecurityRequired { handle: ConnHandle, requirements: SecurityRequirements },
+    Error(Error),
+}
+```
+
+- Client: discover the peer's PSE record over SDP, connect over OBEX, navigate
+  folders with `set_folder`, and pull phonebooks, vCard listings, and vCards.
+  Size queries use `MaxListCount = 0`; number lookup sets `SearchValue` and
+  `SearchProperty = Number`.
+- Server: accept inbound channels and expose normalized `PbapRequest` values.
+  The application answers with `respond_phonebook`, `respond_listing`,
+  `respond_vcard`, `respond_size`, `respond_parameters`, or `respond_error`.
+- `ApplicationParameters` is a typed, fixed-size codec for order, search,
+  listing limits, property/vCard selectors, format, size, counters, database
+  identifier, and supported features.
+- `Phonebook`/`Repository` build the standard `/telecom/...` and `/sim1/...`
+  paths; `Listing` parses a PullvCardListing body into borrowed `Card` values.
+- The client supports the L2CAP OBEX bearer. PBAP over RFCOMM is not
+  implemented.
 
 ## HID
 

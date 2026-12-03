@@ -8,6 +8,7 @@ members = [
     "bt-classic-spp",
     "bt-classic-avrcp",
     "bt-classic-obex",
+    "bt-classic-pbap",
     "bt-classic-hid",
     "bt-classic-embassy",
     "examples-embassy",

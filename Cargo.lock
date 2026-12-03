@@ -90,6 +90,7 @@ dependencies = [
  "bt-classic-hfp",
  "bt-classic-hid",
  "bt-classic-obex",
+ "bt-classic-pbap",
  "bt-classic-rfcomm",
  "bt-classic-sbc",
  "bt-classic-spp",
@@ -101,6 +102,16 @@ name = "bt-classic-obex"
 version = "0.0.1"
 dependencies = [
  "bt-classic-core",
+ "defmt",
+ "derive_more",
+]
+
+[[package]]
+name = "bt-classic-pbap"
+version = "0.0.1"
+dependencies = [
+ "bt-classic-core",
+ "bt-classic-obex",
  "defmt",
  "derive_more",
 ]
@@ -151,6 +162,7 @@ dependencies = [
  "bt-classic-hfp",
  "bt-classic-hid",
  "bt-classic-obex",
+ "bt-classic-pbap",
  "bt-classic-rfcomm",
  "bt-classic-sbc",
  "bt-classic-spp",

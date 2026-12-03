@@ -121,6 +121,7 @@ async def async_main(args) -> int:
         "hfp-hf",
         "hid-host",
         "hid-device",
+        "pbap-client",
     ):
         command.extend(["--start", c_start_path])
     if args.encrypt:
@@ -157,6 +158,7 @@ async def async_main(args) -> int:
             "hfp-hf",
             "hid-host",
             "hid-device",
+            "pbap-client",
         ):
             with open(c_start_path, "w", encoding="utf-8") as start:
                 start.write("start\n")
@@ -249,6 +251,7 @@ def parse_args(argv):
             "avrcp-controller",
             "hid-device",
             "hid-host",
+            "pbap-client",
         ),
         required=True,
     )
@@ -270,6 +273,7 @@ def parse_args(argv):
             "avrcp-session",
             "avrcp-cover-art",
             "hid-session",
+            "pbap-session",
         ),
         default="stream",
     )

@@ -267,6 +267,8 @@ pub enum PeerRole {
     HidDevice,
     /// The peer is a HID Host; the Rust side is a Device.
     HidHost,
+    /// The peer is a PBAP Phonebook Access Client; the Rust side is a PSE.
+    PbapClient,
 }
 
 impl PeerRole {
@@ -290,6 +292,7 @@ impl PeerRole {
             Self::AvrcpController => "avrcp-controller",
             Self::HidDevice => "hid-device",
             Self::HidHost => "hid-host",
+            Self::PbapClient => "pbap-client",
         }
     }
 }
@@ -345,6 +348,9 @@ pub enum PeerScenario {
     AvrcpCoverArt,
     /// The peer runs a HID session in the role selected by [`PeerRole`].
     HidSession,
+    /// The peer runs a PBAP Phonebook Access Client session against our PSE:
+    /// size query, phonebook pull, folder navigation, listing, and vCard pull.
+    PbapSession,
 }
 
 impl PeerScenario {
@@ -368,6 +374,7 @@ impl PeerScenario {
             Self::AvrcpSession => "avrcp-session",
             Self::AvrcpCoverArt => "avrcp-cover-art",
             Self::HidSession => "hid-session",
+            Self::PbapSession => "pbap-session",
         }
     }
 }

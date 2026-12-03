@@ -34,6 +34,10 @@ adapter. The public type surface is in [API](API.md); measured sizes are in
 - **OBEX/GOEP and BIP:** the OBEX session layer and BIP Image Pull client/server
   needed for AVRCP 1.6 cover art, including image handles, image-property/type
   headers, chunked transfers, and Single Response Mode.
+- **PBAP:** Phonebook Access Client/Server over OBEX on L2CAP, the PBAP
+  application parameters, PullPhoneBook, PullvCardListing, PullvCardEntry,
+  size queries, number lookup, folder navigation, and PCE/PSE SDP records. The
+  application owns the phonebook store and vCards.
 - **HID:** the HID Profile (HIDP) host and device roles over L2CAP control
   (`0x0011`) and interrupt (`0x0013`) channels, boot and report protocols,
   input/output/feature reports, virtual cable, reconnect handling, and HID SDP
@@ -46,8 +50,8 @@ adapter. The public type surface is in [API](API.md); measured sizes are in
 ### Out of scope
 
 - LE, LE Audio, ISO, and dual-mode controller management.
-- PAN, OBEX profiles other than the BIP Image Pull used by AVRCP cover art, and
-  other profiles not listed above.
+- PAN, OBEX profiles other than the BIP Image Pull used by AVRCP cover art and
+  PBAP, and other profiles not listed above.
 - Audio resampling, mixing, acoustic echo cancellation, and audio device
   drivers. The application supplies and consumes PCM.
 - Host-side cryptographic pairing computations. BR/EDR pairing remains
@@ -72,9 +76,10 @@ candidates for M11 or later:
 - **PAN/BNEP:** Bluetooth Network Encapsulation Protocol over L2CAP PSM
   `0x000F`, with NAP/PANU/GN roles and SDP records
   (`0x1115`/`0x1116`/`0x1117`). Common for tethering.
-- **OBEX profiles:** OPP (`0x1105`), FTP (`0x1106`), PBAP
-  (`0x1130`/`0x1131`), MAP (`0x1132`/`0x1133`), and SYNC. The OBEX layer is in
-  scope for AVRCP cover art, but these profile facades are not.
+- **OBEX profiles:** OPP (`0x1105`), FTP (`0x1106`), MAP
+  (`0x1132`/`0x1133`), and SYNC. The OBEX layer is in scope for AVRCP cover art
+  and PBAP, but these profile facades are not. PBAP is implemented over L2CAP;
+  RFCOMM-bearer OBEX profiles wait for the shared session to support RFCOMM.
 - **DUN:** Dial-up Networking over RFCOMM (`0x1103`). Mostly legacy, but still
   used by some modems and automotive units.
 - **SAP:** SIM Access Profile over RFCOMM (`0x112D`). Automotive telematics use
@@ -104,10 +109,12 @@ candidates for M11 or later:
 - RFCOMM and AVCTP use L2CAP basic mode.
 - SPP runs over RFCOMM and therefore uses the same L2CAP basic-mode policy;
   its serial data is a byte stream with no application message boundaries.
-- AVRCP 1.6 cover art uses BIP Image Pull over OBEX/GOEP. OBEX may run over
-  L2CAP (including ERTM) or RFCOMM depending on the peer's SDP record; the
-  implementation supports the L2CAP bearer and follows the PSM/application
-  parameters discovered through SDP.
+- AVRCP 1.6 cover art uses BIP Image Pull over OBEX/GOEP. PBAP also uses OBEX.
+  OBEX may run over L2CAP (including ERTM) or RFCOMM depending on the peer's
+  SDP record; the implementation supports the L2CAP bearer and follows the
+  PSM/application parameters discovered through SDP. A PBAP peer that only
+  advertises the RFCOMM bearer cannot be reached until the shared session
+  supports RFCOMM.
 - SDP records are static and selected at build/config time.
 
 ## Design principles
@@ -131,9 +138,9 @@ candidates for M11 or later:
 8. **Layered, but not over-abstracted.** HCI, L2CAP, GAP, and SDP are internal
    core modules; the public `Stack` is the primary API. Profile crates use the
    public core APIs.
-9. **Profiles are additive.** A2DP, RFCOMM, SPP, HSP/HFP, AVRCP, OBEX, and HID
-   live in separate crates. Transport features that belong to the radio (ERTM,
-   SCO/eSCO) live in the core, not in a profile.
+9. **Profiles are additive.** A2DP, RFCOMM, SPP, HSP/HFP, AVRCP, OBEX, HID, and
+   PBAP live in separate crates. Transport features that belong to the radio
+   (ERTM, SCO/eSCO) live in the core, not in a profile.
 10. **Codecs are deterministic and bounded.** SBC and mSBC use fixed-point
     arithmetic, fixed-size state, and no heap.
 11. **Formatting traits are derived.** `derive_more` (v2,
@@ -161,6 +168,7 @@ bt-classic-rs/
 ├── bt-classic-avrcp/
 ├── bt-classic-obex/
 ├── bt-classic-hid/
+├── bt-classic-pbap/
 ├── bt-classic-embassy/       # bt-hci async and blocking adapters
 ├── examples-embassy/
 └── testing/
@@ -180,7 +188,8 @@ bt-classic-core
 │   ├── bt-classic-spp
 │   └── bt-classic-hfp
 ├── bt-classic-obex
-│   └── bt-classic-avrcp      (cover art)
+│   ├── bt-classic-avrcp      (cover art)
+│   └── bt-classic-pbap
 └── bt-classic-hid
 ```
 
@@ -192,6 +201,7 @@ bt-classic-core
 - `bt-classic-obex` depends only on the core's L2CAP and SDP APIs.
 - `bt-classic-avrcp` depends on `bt-classic-obex` for cover art.
 - `bt-classic-hid` depends only on `bt-classic-core` (L2CAP and SDP).
+- `bt-classic-pbap` depends on `bt-classic-obex` and the core's SDP APIs.
 - `bt-classic-embassy` depends on `bt-classic-core` and `bt-hci`; its tests use
   the profile crates and the shared harness support. The core never depends on
   `bt-hci` or `embassy`.
@@ -218,6 +228,7 @@ members = [
     "bt-classic-hfp",
     "bt-classic-avrcp",
     "bt-classic-obex",
+    "bt-classic-pbap",
     "bt-classic-embassy",
     "examples-embassy",
     "testing/*",

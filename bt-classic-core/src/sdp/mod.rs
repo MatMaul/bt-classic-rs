@@ -53,6 +53,7 @@
 //! | [`OBEX_HANDLE_RANGE`] | OBEX, BIP, and AVRCP cover art |
 //! | [`RFCOMM_HANDLE_RANGE`] | RFCOMM-based serial profiles |
 //! | [`HID_HANDLE_RANGE`] | HID host/device |
+//! | [`PBAP_HANDLE_RANGE`] | Phonebook Access client/server |
 //! | `0x0009_0000..=0xffff_ffff` | Future profiles and applications |
 //!
 //! The low 16 bits are reserved for records within a profile. Keep a profile's
@@ -137,6 +138,8 @@ pub const OBEX_HANDLE_RANGE: (u32, u32) = (0x0005_0000, 0x0005_00ff);
 pub const RFCOMM_HANDLE_RANGE: (u32, u32) = (0x0006_0000, 0x0006_00ff);
 /// Record-handle range owned by the HID profile.
 pub const HID_HANDLE_RANGE: (u32, u32) = (0x0007_0000, 0x0007_00ff);
+/// Record-handle range owned by the Phonebook Access Profile.
+pub const PBAP_HANDLE_RANGE: (u32, u32) = (0x0008_0000, 0x0008_00ff);
 
 /// Builds a `&'static [ServiceRecord]` database from records supplied by
 /// multiple profile crates.

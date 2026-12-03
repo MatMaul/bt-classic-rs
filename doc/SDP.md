@@ -22,6 +22,8 @@ Encoding types for application-provided records:
 pub enum Value<'a> {
     Nil,
     Uint(u64),
+    Uint16(u16),   // fixed 16-bit encoding for PSMs and profile versions
+    Uint32(u32),   // fixed 32-bit encoding for feature bitmasks
     Int(i64),
     Uuid(Uuid),
     Text(&'a [u8]),

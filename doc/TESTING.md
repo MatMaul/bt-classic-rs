@@ -165,6 +165,8 @@ cargo test -p bt-classic-tests --test stack_audio_gateway
 cargo test -p bt-classic-tests --test stack_avrcp
 cargo test -p bt-classic-obex
 cargo test -p bt-classic-tests --test stack_obex
+cargo test -p bt-classic-pbap
+cargo test -p bt-classic-tests --test stack_pbap
 cargo test -p bt-classic-hid
 cargo test -p bt-classic-tests --test stack_hid
 cargo test -p bt-classic-embassy

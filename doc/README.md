@@ -43,6 +43,8 @@ Entry points:
 - [AVCTP and AVRCP](profiles/AVRCP.md) — control/browsing channels, AV/C, and
   cover art.
 - [OBEX and BIP](profiles/OBEX.md) — OBEX/GOEP sessions and BIP Image Pull.
+- [PBAP](profiles/PBAP.md) — Phonebook Access client/server, application
+  parameters, folders, vCards, and records.
 - [HID](profiles/HID.md) — HIDP host/device, boot/report protocols, and records.
 
 ## Testing and operation

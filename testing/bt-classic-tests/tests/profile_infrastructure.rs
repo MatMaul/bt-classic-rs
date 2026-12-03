@@ -13,7 +13,8 @@ use bt_classic_core::{
     hci::codes::op,
     sdp::{
         self, A2DP_HANDLE_RANGE, AVRCP_HANDLE_RANGE, HFP_HANDLE_RANGE, HID_HANDLE_RANGE,
-        HSP_HANDLE_RANGE, OBEX_HANDLE_RANGE, OBEX_PSM, RFCOMM_HANDLE_RANGE, well_known,
+        HSP_HANDLE_RANGE, OBEX_HANDLE_RANGE, OBEX_PSM, PBAP_HANDLE_RANGE, RFCOMM_HANDLE_RANGE,
+        well_known,
     },
     sdp_records,
 };
@@ -71,6 +72,9 @@ fn constant_for_profile_uuid(name: &str) -> Uuid {
         "imaging-referenced-objects" => well_known::IMAGING_REFERENCED_OBJECTS,
         "hfp-hands-free" => well_known::HANDS_FREE,
         "hfp-audio-gateway" => well_known::HANDS_FREE_AUDIO_GATEWAY,
+        "pbap-pce" => well_known::PHONEBOOK_ACCESS_PCE,
+        "pbap-pse" => well_known::PHONEBOOK_ACCESS_PSE,
+        "pbap" => well_known::PHONEBOOK_ACCESS,
         "cover-art-obex" => well_known::COVER_ART_OBEX,
         "hidp" => well_known::HIDP,
         "human-interface-device" => well_known::HUMAN_INTERFACE_DEVICE,
@@ -101,6 +105,9 @@ fn constant_for_uuid16(value: u16) -> Uuid {
         0x111e => well_known::HANDS_FREE,
         0x111f => well_known::HANDS_FREE_AUDIO_GATEWAY,
         0x1124 => well_known::HUMAN_INTERFACE_DEVICE,
+        0x112e => well_known::PHONEBOOK_ACCESS_PCE,
+        0x112f => well_known::PHONEBOOK_ACCESS_PSE,
+        0x1130 => well_known::PHONEBOOK_ACCESS,
         other => panic!("unknown profile UUID {other:#06x}"),
     }
 }
@@ -149,6 +156,9 @@ fn profile_uuid_vectors_match_the_constants() {
         0x48,
     ])));
     assert_eq!(OBEX_PSM, 0x1001);
+    assert!(well_known::PHONEBOOK_ACCESS_PCE.matches(Uuid::Uuid16(0x112e)));
+    assert!(well_known::PHONEBOOK_ACCESS_PSE.matches(Uuid::Uuid16(0x112f)));
+    assert!(well_known::PHONEBOOK_ACCESS.matches(Uuid::Uuid16(0x1130)));
 }
 
 #[test]
@@ -239,6 +249,7 @@ static AVRCP_RECORD: ServiceRecord = ServiceRecord::new(AVRCP_HANDLE_RANGE.0 + 1
 static BIP_RECORD: ServiceRecord = ServiceRecord::new(OBEX_HANDLE_RANGE.0 + 1, &[]);
 static RFCOMM_RECORD: ServiceRecord = ServiceRecord::new(RFCOMM_HANDLE_RANGE.0 + 1, &[]);
 static HID_RECORD: ServiceRecord = ServiceRecord::new(HID_HANDLE_RANGE.0 + 1, &[]);
+static PBAP_RECORD: ServiceRecord = ServiceRecord::new(PBAP_HANDLE_RANGE.0 + 1, &[]);
 
 static COMBINED_RECORDS: &[ServiceRecord] = sdp_records![
     a2dp_sdp::AUDIO_SOURCE_RECORD,
@@ -249,6 +260,7 @@ static COMBINED_RECORDS: &[ServiceRecord] = sdp_records![
     BIP_RECORD,
     RFCOMM_RECORD,
     HID_RECORD,
+    PBAP_RECORD,
 ];
 
 #[test]

@@ -34,6 +34,7 @@ under [`doc/`](doc/README.md). Read:
 | HSP and HFP | [doc/profiles/HFP.md](doc/profiles/HFP.md) |
 | AVCTP and AVRCP | [doc/profiles/AVRCP.md](doc/profiles/AVRCP.md) |
 | OBEX and BIP | [doc/profiles/OBEX.md](doc/profiles/OBEX.md) |
+| PBAP | [doc/profiles/PBAP.md](doc/profiles/PBAP.md) |
 | HID | [doc/profiles/HID.md](doc/profiles/HID.md) |
 | Golden vectors | [testing/bt-classic-test-vectors/README.md](testing/bt-classic-test-vectors/README.md) |
 | Zephyr peer application | [testing/bt-classic-interop-tests/interop/zephyr/README.md](testing/bt-classic-interop-tests/interop/zephyr/README.md) |
@@ -57,6 +58,8 @@ Library crates:
 - [`bt-classic-avrcp`](bt-classic-avrcp/README.md) — AVCTP, AV/C, AVRCP through 1.6, facades, cover art, and
   SDP records.
 - [`bt-classic-obex`](bt-classic-obex/README.md) — OBEX/GOEP sessions, BIP Image Pull, and BIP SDP records.
+- [`bt-classic-pbap`](bt-classic-pbap/README.md) — PBAP client/server facades over OBEX/L2CAP, the
+  application-parameter codec, folder/vCard helpers, and PCE/PSE SDP records.
 - [`bt-classic-hid`](bt-classic-hid/README.md) — HIDP host/device facades, boot/report protocols, a bounded
   descriptor walker, and HID SDP records.
 - [`bt-classic-embassy`](bt-classic-embassy/README.md) — async and blocking `bt-hci` adapters.

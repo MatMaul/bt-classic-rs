@@ -21,8 +21,8 @@ use crate::error::Error;
 use crate::header::{self, Bytes, PacketWriter};
 use crate::packet::{self, ConnectParams, Message, RequestOpcode, ResponseCode, VERSION};
 use crate::profile::{
-    MAX_IMAGE_HANDLE, MAX_NAME, MAX_OBJECT_TYPE, ObexConfig, ObexEvent, ObexHeaders, ObexOperation,
-    ObexRequest, ObexResponse, ObexRole, ObexState,
+    GetRequest, MAX_IMAGE_HANDLE, MAX_NAME, MAX_OBJECT_TYPE, ObexConfig, ObexEvent, ObexHeaders,
+    ObexOperation, ObexRequest, ObexResponse, ObexRole, ObexState, ResponseSpec,
 };
 use crate::sdp::{self as bip_sdp, Discovery, SdpAction, discovery};
 
@@ -485,6 +485,23 @@ impl<
         image_handle: Option<&[u8]>,
         image_descriptor: Option<&[u8]>,
     ) -> Result<(), Error> {
+        self.get_with(
+            now,
+            GetRequest {
+                object_type: Some(object_type),
+                image_handle,
+                image_descriptor,
+                ..GetRequest::default()
+            },
+        )
+    }
+
+    /// Issues a `GET` request with an explicit header set.
+    ///
+    /// Profiles such as PBAP put the object path in `Name` and their
+    /// parameters in `ApplicationParameters`; BIP callers can keep using
+    /// [`Self::get`].
+    pub fn get_with(&mut self, now: Instant, request: GetRequest<'_>) -> Result<(), Error> {
         self.now = now;
         self.require_client_connected()?;
         if self.active.is_some() {
@@ -500,7 +517,7 @@ impl<
         } else {
             SrmState::Disabled
         };
-        if let Err(error) = self.send_get(object_type, image_handle, image_descriptor, true) {
+        if let Err(error) = self.send_get(&request, true) {
             self.srm = SrmState::Disabled;
             return Err(error);
         }
@@ -510,7 +527,7 @@ impl<
             "obex",
             "transfer started",
             text("get"),
-            bool("image_handle", image_handle.is_some())
+            bool("image_handle", request.image_handle.is_some())
         );
         Ok(())
     }
@@ -578,6 +595,19 @@ impl<
 
     /// Issues a `SETPATH` request.
     pub fn set_path(&mut self, now: Instant, flags: u8) -> Result<(), Error> {
+        self.set_path_with(now, flags, None)
+    }
+
+    /// Issues a `SETPATH` request for one directory element.
+    ///
+    /// PBAP folder navigation sends an empty `Name` to return to the root and
+    /// then one `SETPATH` per path element.
+    pub fn set_path_with(
+        &mut self,
+        now: Instant,
+        flags: u8,
+        name: Option<&[u8]>,
+    ) -> Result<(), Error> {
         self.now = now;
         self.require_client_connected()?;
         if self.active.is_some() {
@@ -588,7 +618,7 @@ impl<
             first_request: true,
             deadline: self.now.wrapping_add(self.config.response_timeout),
         };
-        self.send_set_path(flags)?;
+        self.send_set_path(flags, name)?;
         self.active = Some(active);
         self.state = ObexState::Receiving;
         Ok(())
@@ -610,6 +640,24 @@ impl<
         body: &[u8],
         end_of_body: bool,
     ) -> Result<(), Error> {
+        self.respond_with(
+            now,
+            ResponseSpec {
+                code,
+                object_type,
+                length,
+                body,
+                end_of_body,
+                ..ResponseSpec::new(code)
+            },
+        )
+    }
+
+    /// Answers the current server request with an explicit header set.
+    ///
+    /// PBAP responses carry `Name`, `Type`, `ApplicationParameters`, and a
+    /// `Length`; BIP callers can keep using [`Self::respond`].
+    pub fn respond_with(&mut self, now: Instant, spec: ResponseSpec<'_>) -> Result<(), Error> {
         self.now = now;
         if self.role != ObexRole::Server || !self.session_active {
             return Err(Error::UnexpectedState);
@@ -619,7 +667,7 @@ impl<
         }
 
         let mut buffer = [0u8; PACKET];
-        let mut writer = PacketWriter::response(&mut buffer, code.as_raw())?;
+        let mut writer = PacketWriter::response(&mut buffer, spec.code.as_raw())?;
         writer.add_connection_id(self.connection_id)?;
 
         if matches!(self.srm, SrmState::Requested) {
@@ -631,21 +679,27 @@ impl<
                 self.srm = SrmState::Active;
             }
         }
-        if let Some(object_type) = object_type {
+        if let Some(name) = spec.name {
+            writer.add_name(name)?;
+        }
+        if let Some(object_type) = spec.object_type {
             writer.add_type(object_type)?;
         }
-        if let Some(length) = length {
+        if let Some(length) = spec.length {
             writer.add_length(length)?;
         }
-        if !body.is_empty() || end_of_body {
-            writer.add_body(body, end_of_body)?;
+        if let Some(parameters) = spec.application_parameters {
+            writer.add_application_parameters(parameters)?;
+        }
+        if !spec.body.is_empty() || spec.end_of_body {
+            writer.add_body(spec.body, spec.end_of_body)?;
         }
         let packet = writer.finish()?;
         self.queue_packet(packet)?;
 
         self.server_continue_pending =
-            code == ResponseCode::Continue && !matches!(self.srm, SrmState::Active);
-        if !code.is_continue() {
+            spec.code == ResponseCode::Continue && !matches!(self.srm, SrmState::Active);
+        if !spec.code.is_continue() {
             self.server_continue_pending = false;
             self.server_srmp_wait = false;
             self.srm = SrmState::Disabled;
@@ -1604,31 +1658,36 @@ impl<
         self.queue_packet(packet)
     }
 
-    fn send_set_path(&mut self, flags: u8) -> Result<(), Error> {
+    fn send_set_path(&mut self, flags: u8, name: Option<&[u8]>) -> Result<(), Error> {
         let mut buffer = [0u8; PACKET];
         let mut writer = PacketWriter::request(&mut buffer, packet::opcode::SETPATH)?;
         writer.push(&[flags, 0])?;
         writer.add_connection_id(self.connection_id)?;
+        if let Some(name) = name {
+            writer.add_name(name)?;
+        }
         let packet = writer.finish()?;
         self.queue_packet(packet)
     }
 
-    fn send_get(
-        &mut self,
-        object_type: &[u8],
-        image_handle: Option<&[u8]>,
-        image_descriptor: Option<&[u8]>,
-        first: bool,
-    ) -> Result<(), Error> {
+    fn send_get(&mut self, request: &GetRequest<'_>, first: bool) -> Result<(), Error> {
         let mut buffer = [0u8; PACKET];
         let mut writer = PacketWriter::request(&mut buffer, packet::opcode::GET_FINAL)?;
         writer.add_connection_id(self.connection_id)?;
         if first {
-            writer.add_type(object_type)?;
-            if let Some(handle) = image_handle {
+            if let Some(name) = request.name {
+                writer.add_name(name)?;
+            }
+            if let Some(object_type) = request.object_type {
+                writer.add_type(object_type)?;
+            }
+            if let Some(parameters) = request.application_parameters {
+                writer.add_application_parameters(parameters)?;
+            }
+            if let Some(handle) = request.image_handle {
                 writer.add_image_handle(handle)?;
             }
-            if let Some(descriptor) = image_descriptor {
+            if let Some(descriptor) = request.image_descriptor {
                 writer.add_image_descriptor(descriptor)?;
             }
             if matches!(self.srm, SrmState::Requested) {
@@ -1840,6 +1899,9 @@ fn read_headers<const BODY: usize>(
             }
             header::id::IMAGE_DESCRIPTOR => {
                 headers.image_descriptor = Bytes::from_slice(header.value()).ok();
+            }
+            header::id::APPLICATION_PARAMETERS => {
+                headers.application_parameters = Bytes::from_slice(header.value()).ok();
             }
             header::id::TARGET => {
                 headers.target = Bytes::from_slice(header.value()).ok();

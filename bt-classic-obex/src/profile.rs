@@ -18,6 +18,8 @@ pub const MAX_IMAGE_HANDLE: usize = 16;
 pub const MAX_IMAGE_DESCRIPTOR: usize = 64;
 /// Maximum `Target` header bytes retained in an event.
 pub const MAX_TARGET: usize = 16;
+/// Maximum `ApplicationParameters` header bytes retained in an event.
+pub const MAX_APPLICATION_PARAMETERS: usize = 255;
 
 /// The local role of an [`super::ObexSession`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,6 +109,8 @@ pub struct ObexHeaders {
     pub image_handle: Option<Bytes<MAX_IMAGE_HANDLE>>,
     /// BIP `ImageDescriptor`.
     pub image_descriptor: Option<Bytes<MAX_IMAGE_DESCRIPTOR>>,
+    /// `ApplicationParameters` for profiles such as PBAP.
+    pub application_parameters: Option<Bytes<MAX_APPLICATION_PARAMETERS>>,
     /// `Target`.
     pub target: Option<Bytes<MAX_TARGET>>,
     /// `SingleResponseMode`.
@@ -198,6 +202,60 @@ pub enum ObexEvent<'a> {
     },
     /// A recoverable or terminal profile error.
     Error(Error),
+}
+
+/// The headers of one `GET` request.
+///
+/// This is the generic form used by profiles whose requests carry a `Name`,
+/// `ApplicationParameters`, or profile-specific headers. [`super::ObexSession::get`]
+/// is the BIP-oriented convenience wrapper.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GetRequest<'a> {
+    /// `Name` header.
+    pub name: Option<&'a [u8]>,
+    /// `Type` header.
+    pub object_type: Option<&'a [u8]>,
+    /// `ApplicationParameters` header.
+    pub application_parameters: Option<&'a [u8]>,
+    /// BIP `ImageHandle` header.
+    pub image_handle: Option<&'a [u8]>,
+    /// BIP `ImageDescriptor` header.
+    pub image_descriptor: Option<&'a [u8]>,
+}
+
+/// The headers of one server response.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ResponseSpec<'a> {
+    /// The response code.
+    pub code: ResponseCode,
+    /// `Name` header.
+    pub name: Option<&'a [u8]>,
+    /// `Type` header.
+    pub object_type: Option<&'a [u8]>,
+    /// `Length` header.
+    pub length: Option<u32>,
+    /// `ApplicationParameters` header.
+    pub application_parameters: Option<&'a [u8]>,
+    /// `Body` or `EndOfBody` bytes.
+    pub body: &'a [u8],
+    /// Whether the body header is `EndOfBody`.
+    pub end_of_body: bool,
+}
+
+impl<'a> ResponseSpec<'a> {
+    /// Creates a response with no headers and no body.
+    #[must_use]
+    pub const fn new(code: ResponseCode) -> Self {
+        Self {
+            code,
+            name: None,
+            object_type: None,
+            length: None,
+            application_parameters: None,
+            body: &[],
+            end_of_body: false,
+        }
+    }
 }
 
 /// OBEX session configuration.

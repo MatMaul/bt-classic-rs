@@ -174,6 +174,12 @@ pub mod well_known {
     pub const HANDS_FREE: Uuid = Uuid::Uuid16(0x111e);
     /// Hands-Free Audio Gateway.
     pub const HANDS_FREE_AUDIO_GATEWAY: Uuid = Uuid::Uuid16(0x111f);
+    /// Phonebook Access Profile (PBAP) client equipment role.
+    pub const PHONEBOOK_ACCESS_PCE: Uuid = Uuid::Uuid16(0x112e);
+    /// Phonebook Access Profile (PBAP) server equipment role.
+    pub const PHONEBOOK_ACCESS_PSE: Uuid = Uuid::Uuid16(0x112f);
+    /// Phonebook Access Profile (PBAP).
+    pub const PHONEBOOK_ACCESS: Uuid = Uuid::Uuid16(0x1130);
     /// AVRCP 1.6 cover-art OBEX target.
     pub const COVER_ART_OBEX: Uuid = Uuid::Uuid128([
         0x71, 0x63, 0xdd, 0x54, 0x4a, 0x7e, 0x11, 0xe2, 0xb4, 0x7c, 0x00, 0x50, 0xc2, 0x49, 0x00,

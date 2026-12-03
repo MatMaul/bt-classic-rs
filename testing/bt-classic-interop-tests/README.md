@@ -82,6 +82,7 @@ Coverage matrix (`yes` means the suite test is generated for that peer):
 | Peer ERTM MTU / FCS configuration (2 tests) | no | yes | no |
 | Our HID host connects to a peer HID device | no | yes | no |
 | Our HID device accepts a peer HID host | no | yes | no |
+| A peer PBAP client pulls from our PSE | no | yes | no |
 
 The raw ERTM tests keep the cross-implementation canaries: the baseline exchange,
 our retransmission path after a dropped outbound fragment, acceptance of the
@@ -143,6 +144,11 @@ The gaps are deliberate:
   channels, an input report from the device, SET_REPORT and GET_REPORT, the
   boot/report protocol exchange, and teardown. Bumble and Zephyr have no HID
   profile.
+- BTstack is the only peer with a PBAP client. It discovers our PSE record,
+  opens OBEX over L2CAP in ERTM, queries the phonebook size, pulls a phonebook,
+  navigates folders, pulls a vCard listing and one vCard, and disconnects.
+  BTstack has no PBAP server, so our client against a peer PSE is not
+  generated; the in-process `stack_pbap` suite covers both roles.
 
 Bumble-only coverage for the narrowband (16-block/4-subband) sink and AVDTP
 signaling fragmentation remains in `interop_bumble.rs`. Zephyr-only coverage for
@@ -343,6 +349,29 @@ timer. The HID Device also sends an input report as soon as its channels open,
 which can precede our Host's SDP discovery; the host deliberately drops
 pre-discovery HIDP data because the report-ID declaration is not known yet.
 
+## PBAP
+
+BTstack has a Phonebook Access Client (PCE) but no Phonebook Access Server
+(PSE). The BTstack suite therefore runs one live direction from
+`support/pbap.rs`:
+
+| Test | Bumble | BTstack | Zephyr |
+| --- | --- | --- | --- |
+| A peer PBAP client pulls from our PSE | no | yes | no |
+
+BTstack discovers our `PSE_RECORD` through SDP, opens OBEX over L2CAP in ERTM,
+queries the phonebook size, pulls the aggregate phonebook, navigates
+`telecom` and `telecom/pb` with SETPATH, pulls a vCard listing, pulls one
+vCard, and disconnects. The peer verifies the size, the phonebook and vCard
+contents, and both listing entries. Our side checks the request sequence,
+including the five SETPATH requests that BTstack emits while returning to the
+root and walking each folder.
+
+BTstack advertises a small OBEX maximum packet length on this bearer. The
+interop fixture uses a compact listing so the response fits one packet; a real
+PSE streams larger listings with `Continue` responses. The in-process
+`stack_pbap` suite covers both PBAP roles with small fixtures.
+
 ## Bumble
 
 `bumble_peer.py` is a pure-Python A2DP source/sink, RFCOMM peer, HFP Audio
@@ -369,7 +398,7 @@ BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/bumble_peer.py" \
 
 `btstack/btstack_peer.c` is a classic-only A2DP source/sink, RFCOMM
 server/client, SPP server/client, HSP Audio Gateway/Headset, HFP Audio
-Gateway/Hands-Free unit,
+Gateway/Hands-Free unit, PBAP client,
 combined A2DP sink plus HFP Hands-Free (`--role a2dp-hf`) or Audio Gateway
 (`--role a2dp-ag`), A2DP source plus Audio Gateway (`--role a2dp-source-ag`),
 and raw L2CAP ERTM server built on BlueKitchen BTstack.
@@ -417,6 +446,8 @@ Scenarios:
 - `signaling`: a sink that accepts AVDTP transactions but expects no media. Our
   side drives `GetAllCapabilities`, `GetConfiguration`, `Reconfigure`, and
   `Abort` directly against BTstack's endpoint state machine.
+- `pbap-session`: BTstack's PBAP client pages our PSE, discovers the PSE record,
+  and runs the size/phonebook/folder/listing/vCard sequence.
 
 `--role rfcomm-server` registers RFCOMM server channel `3` and lets our client
 open the multiplexer and DLC. `--role rfcomm-client` pages the Rust host and

@@ -16,18 +16,22 @@ usable.
 
 ## Peer coverage
 
-| Peer | A2DP | RFCOMM | SPP | HFP | HSP | AVRCP | AVRCP browsing | Cover art | HID |
-|---|---|---|---|---|---|---|---|---|---|
-| Bumble | yes | yes | no | yes | no | yes | no | no | no |
-| BTstack | yes | yes | yes | yes | yes | yes | yes (ERTM) | yes (client) | yes |
-| Zephyr | yes | yes | no | yes | no | yes | no | yes (both roles) | no |
-| BlueZ | optional | — | — | — | — | — | — | — | — |
+| Peer | A2DP | RFCOMM | SPP | HFP | HSP | AVRCP | AVRCP browsing | Cover art | HID | PBAP |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Bumble | yes | yes | no | yes | no | yes | no | no | no | no |
+| BTstack | yes | yes | yes | yes | yes | yes | yes (ERTM) | yes (client) | yes | yes (client) |
+| Zephyr | yes | yes | no | yes | no | yes | no | yes (both roles) | no | no |
+| BlueZ | optional | — | — | — | — | — | — | — | — | — |
 
 Bumble has no BIP/OBEX implementation, so it does not run cover-art tests.
 BTstack has a cover-art client but no BIP Image Pull responder. Zephyr has both
-cover-art roles. BTstack is the only peer with native HSP, SPP, and HID
-implementations. Bumble and Zephyr expose RFCOMM but no SPP profile, so their
-suites use the shared RFCOMM scenarios instead.
+cover-art roles. BTstack is the only peer with native HSP, SPP, HID, and PBAP
+client implementations. Its PBAP client discovers our PSE record, opens OBEX
+over L2CAP in ERTM, and pulls the phonebook size, a phonebook, a vCard listing,
+and a vCard. BTstack has no PBAP server, so our client's live PSE path is not
+exercised; the in-process two-stack suite covers it. Bumble and Zephyr expose
+RFCOMM but no SPP profile, so their suites use the shared RFCOMM scenarios
+instead.
 
 The live suite also covers a combined A2DP-to-HFP profile switch in both
 directions on one ACL link:
@@ -188,6 +192,13 @@ or pacing-related, to rule out CPU contention.
   publishes `spp_create_sdp_record` in the server role; in the client role it
   queries `BLUETOOTH_SERVICE_CLASS_SERIAL_PORT` and then calls
   `rfcomm_create_channel_with_initial_credits` on the reported channel.
+- **BTstack PBAP MOPL:** BTstack's PBAP client opens OBEX over L2CAP in ERTM and
+  advertises an OBEX maximum packet length equal to the negotiated bearer MTU,
+  which is small in this harness (220 octets in the current run). Keep the
+  interop listing fixture under that limit; a real PSE must stream larger
+  listings as continuations instead of forcing one response. BTstack also
+  returns to the root and sends one SETPATH per folder element, so a
+  `telecom/pb` walk produces five requests.
 - **HFP mSBC interop:** live peers need an explicit wideband mode
   (`PeerOptions::wideband`, passed as `--wideband`). BTstack needs
   `ENABLE_HFP_WIDE_BAND_SPEECH` and a clean rebuild when

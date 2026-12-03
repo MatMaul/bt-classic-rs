@@ -56,8 +56,9 @@ pub use error::Error;
 pub use header::{Bytes, Header, HeaderIter, PacketWriter};
 pub use packet::{ConnectParams, Message, RequestOpcode, ResponseCode, VERSION as OBEX_VERSION};
 pub use profile::{
-    MAX_IMAGE_DESCRIPTOR, MAX_IMAGE_HANDLE, MAX_NAME, MAX_OBJECT_TYPE, MAX_TARGET, ObexConfig,
-    ObexEvent, ObexHeaders, ObexOperation, ObexRequest, ObexResponse, ObexRole, ObexState,
+    GetRequest, MAX_APPLICATION_PARAMETERS, MAX_IMAGE_DESCRIPTOR, MAX_IMAGE_HANDLE, MAX_NAME,
+    MAX_OBJECT_TYPE, MAX_TARGET, ObexConfig, ObexEvent, ObexHeaders, ObexOperation, ObexRequest,
+    ObexResponse, ObexRole, ObexState, ResponseSpec,
 };
 pub use session::ObexSession;
 

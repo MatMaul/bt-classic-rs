@@ -4,6 +4,7 @@ Sans-IO OBEX/GOEP sessions and BIP Image Pull for Bluetooth Classic.
 
 The crate provides OBEX header and packet codecs, an `ObexSession` over L2CAP
 with SDP discovery or a known PSM, CONNECT/DISCONNECT/GET/PUT/ABORT/SETPATH,
+generic `get_with`/`respond_with` headers (including `ApplicationParameters`),
 Single Response Mode, bounded body streaming, BIP Image Pull client/server
 helpers, image-properties parsing, and BIP Imaging Responder SDP records.
 

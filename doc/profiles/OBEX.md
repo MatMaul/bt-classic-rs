@@ -7,12 +7,17 @@ records.
 
 ## Session
 
-- OBEX session over L2CAP (preferred) or RFCOMM when the peer's SDP record
-  selects it.
+- OBEX session over L2CAP. RFCOMM is the other OBEX bearer in the profiles, but
+  the shared session currently implements the L2CAP bearer only; an SDP record
+  that advertises RFCOMM only is not usable.
 - Operations: CONNECT, DISCONNECT, GET, ABORT, and the subset of PUT/SETPATH
   needed for interoperability.
-- Headers: Name, Type, Length, Body/EndOfBody, ConnectionId, SRM/SRMP, image
-  handle (`0x30`), image descriptor (`0x71`), and target UUID.
+- Headers: Name, Type, Length, Body/EndOfBody, ConnectionId,
+  ApplicationParameters, SRM/SRMP, image handle (`0x30`), image descriptor
+  (`0x71`), and target UUID.
+- `ObexSession::get_with` and `respond_with` accept a generic
+  `GetRequest`/`ResponseSpec` so profiles such as PBAP can add a `Name` or
+  ApplicationParameters header without another session implementation.
 - Single Response Mode is supported when negotiated; otherwise use normal GET
   continuation.
 - Bounded state: header parser, object buffer, and per-connection queues all

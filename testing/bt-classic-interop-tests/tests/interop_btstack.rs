@@ -421,3 +421,20 @@ fn our_hid_host_connects_to_a_btstack_device() {
 fn our_hid_device_accepts_a_btstack_host() {
     support::hid::device_accepts_a_peer_host().expect("HID Device interop with BTstack");
 }
+
+// ---------------------------------------------------------------------------
+// PBAP coverage
+// ---------------------------------------------------------------------------
+//
+// BTstack implements a Phonebook Access Client but no PSE, so the live
+// direction is BTstack's client against our server. It discovers our PSE
+// record over SDP, opens OBEX over L2CAP in ERTM, queries the phonebook size,
+// pulls the phonebook, navigates folders, pulls a vCard listing and one vCard,
+// and disconnects. Bumble and Zephyr do not implement PBAP; the reverse
+// direction remains covered by the in-process two-stack suite.
+
+#[test]
+#[ignore = "requires a built BTstack peer; see testing/bt-classic-interop-tests/scripts/build-interop-btstack.sh"]
+fn our_pbap_server_serves_a_btstack_client() {
+    support::pbap::server_serves_a_peer_client().expect("PBAP PSE interop with a BTstack client");
+}

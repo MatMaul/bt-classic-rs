@@ -1,0 +1,30 @@
+# bt-classic-pbap
+
+Sans-IO Phonebook Access Profile (PBAP) client and server for Bluetooth Classic.
+
+The crate provides `PbapClient` and `PbapServer` facades over the
+`bt-classic-obex` OBEX/GOEP session, client-side PSE discovery, PSE/PCE SDP
+records, the PBAP application-parameter codec, phonebook and folder helpers, a
+bounded vCard-listing XML parser, PullPhoneBook, PullvCardListing,
+PullvCardEntry, size queries, number lookup, SETPATH navigation, and ABORT.
+
+`no_std` by default, allocation-free, and `unsafe`-free. MSRV: 1.95.
+
+## Features
+
+- `default = []`
+- `alloc` — heap-backed bounded collections.
+- `log` — render log records through the `log` crate.
+- `defmt` — derive `defmt::Format` and render log records through `defmt`.
+
+## Documentation
+
+- API reference: <https://docs.rs/bt-classic-pbap>
+- PBAP design, folder layout, application parameters, SDP records, and pitfalls:
+  <https://github.com/MatMaul/bt-classic-rs/blob/main/doc/profiles/PBAP.md>
+- Architecture and sans-IO contract:
+  <https://github.com/MatMaul/bt-classic-rs/blob/main/doc/ARCHITECTURE.md>
+
+## License
+
+Licensed under either of MIT or Apache-2.0, at your option.
