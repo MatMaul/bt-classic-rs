@@ -1,16 +1,17 @@
-//! BIP service records and client-side SDP discovery.
+//! Bearer-aware OBEX SDP records and discovery.
 //!
-//! A BIP Imaging Responder advertises the Basic Imaging and Imaging Responder
-//! service classes, L2CAP with the OBEX PSM, the OBEX protocol, and the
-//! `GoepL2capPsm` attribute. The record uses the OBEX record-handle range so it
-//! composes with A2DP, HSP, HFP, AVRCP, and RFCOMM records.
+//! GOEP/OBEX can run over L2CAP or RFCOMM. A service record advertises one or
+//! both bearers through its `ProtocolDescriptorList`, the `GoepL2capPsm`
+//! attribute, or additional protocol descriptor lists. This module normalises
+//! those conventions so BIP, PBAP, and future OBEX profiles select a bearer the
+//! same way.
+//!
+//! The record uses the OBEX record-handle range so it composes with A2DP, HSP,
+//! HFP, AVRCP, and RFCOMM records.
 
 use bt_classic_core::{
     AttributeList, AttributeRange, Uuid,
-    sdp::{
-        Discovery as CoreDiscovery, l2cap_psm, profile_version, protocol_psm, service_class_ids,
-        well_known,
-    },
+    sdp::{Discovery as CoreDiscovery, profile_version, service_class_ids, well_known},
 };
 
 use crate::error::Error;
@@ -30,6 +31,9 @@ pub const GOEP_L2CAP_PSM: u16 = 0x0200;
 /// The L2CAP PSM used by OBEX, BIP, and AVRCP cover art.
 pub const PSM: u16 = bt_classic_core::OBEX_PSM;
 
+/// The L2CAP PSM used by the RFCOMM multiplexer.
+pub const RFCOMM_PSM: u16 = bt_classic_rfcomm::PSM;
+
 /// Record handle of the BIP Imaging Responder service record.
 pub const RESPONDER_HANDLE: u32 = bt_classic_core::OBEX_HANDLE_RANGE.0;
 
@@ -45,7 +49,172 @@ pub const BASIC_IMAGING: Uuid = well_known::BASIC_IMAGING;
 /// The Imaging Responder service class.
 pub const IMAGING_RESPONDER: Uuid = well_known::IMAGING_RESPONDER;
 
-/// Builds a BIP Imaging Responder service record for `psm`.
+/// One OBEX bearer discovered in a service record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum Bearer {
+    /// OBEX over L2CAP with the advertised PSM.
+    L2cap {
+        /// The OBEX PSM.
+        psm: u16,
+    },
+    /// OBEX over RFCOMM with the advertised server channel.
+    Rfcomm {
+        /// The RFCOMM server channel.
+        server_channel: u8,
+    },
+}
+
+/// Bearer selection policy for a client.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum BearerPreference {
+    /// Prefer L2CAP and fall back to RFCOMM.
+    #[default]
+    PreferL2cap,
+    /// Prefer RFCOMM and fall back to L2CAP.
+    PreferRfcomm,
+    /// Accept only L2CAP.
+    L2capOnly,
+    /// Accept only RFCOMM.
+    RfcommOnly,
+}
+
+impl BearerPreference {
+    /// Chooses a bearer from the advertised options.
+    #[must_use]
+    pub const fn choose(
+        self,
+        l2cap_psm: Option<u16>,
+        rfcomm_channel: Option<u8>,
+    ) -> Option<Bearer> {
+        match self {
+            Self::L2capOnly => match l2cap_psm {
+                Some(psm) => Some(Bearer::L2cap { psm }),
+                None => None,
+            },
+            Self::RfcommOnly => match rfcomm_channel {
+                Some(server_channel) => Some(Bearer::Rfcomm { server_channel }),
+                None => None,
+            },
+            Self::PreferL2cap => match l2cap_psm {
+                Some(psm) => Some(Bearer::L2cap { psm }),
+                None => match rfcomm_channel {
+                    Some(server_channel) => Some(Bearer::Rfcomm { server_channel }),
+                    None => None,
+                },
+            },
+            Self::PreferRfcomm => match rfcomm_channel {
+                Some(server_channel) => Some(Bearer::Rfcomm { server_channel }),
+                None => match l2cap_psm {
+                    Some(psm) => Some(Bearer::L2cap { psm }),
+                    None => None,
+                },
+            },
+        }
+    }
+}
+
+/// The bearer options advertised by one OBEX service record.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct BearerInfo {
+    /// The OBEX L2CAP PSM, when advertised.
+    pub l2cap_psm: Option<u16>,
+    /// The RFCOMM server channel, when advertised.
+    pub rfcomm_channel: Option<u8>,
+}
+
+impl BearerInfo {
+    /// Returns whether any bearer is advertised.
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.l2cap_psm.is_none() && self.rfcomm_channel.is_none()
+    }
+
+    /// Chooses a bearer with `preference`.
+    #[must_use]
+    pub fn choose(self, preference: BearerPreference) -> Option<Bearer> {
+        preference.choose(self.l2cap_psm, self.rfcomm_channel)
+    }
+}
+
+/// Extracts every OBEX bearer advertised by a decoded attribute list.
+#[must_use]
+pub fn bearer_info(attributes: AttributeList<'_>) -> BearerInfo {
+    let mut info = BearerInfo::default();
+
+    if let Some(element) = attributes.get(GOEP_L2CAP_PSM) {
+        info.l2cap_psm = element
+            .as_uint()
+            .and_then(|value| u16::try_from(value).ok());
+    }
+
+    if let Some(element) = attributes.get(PROTOCOL_DESCRIPTOR_LIST) {
+        let (psm, channel) = bearer_from_protocols(element);
+        info.l2cap_psm = info.l2cap_psm.or(psm);
+        info.rfcomm_channel = channel;
+    }
+
+    if let Some(element) = attributes.get(ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST)
+        && let Some(lists) = element.sequence()
+    {
+        for list in lists {
+            let (psm, channel) = bearer_from_protocols(list);
+            if info.l2cap_psm.is_none() {
+                info.l2cap_psm = psm;
+            }
+            if info.rfcomm_channel.is_none() {
+                info.rfcomm_channel = channel;
+            }
+        }
+    }
+
+    info
+}
+
+/// Returns `(OBEX L2CAP PSM, RFCOMM server channel)` from one descriptor list.
+///
+/// An RFCOMM list starts with L2CAP PSM `0x0003`, which is not an OBEX PSM, so
+/// the L2CAP bearer is only accepted when the list does not contain RFCOMM.
+fn bearer_from_protocols(element: bt_classic_core::sdp::Element<'_>) -> (Option<u16>, Option<u8>) {
+    let mut l2cap_psm = None;
+    let mut rfcomm_channel = None;
+    let mut has_obex = false;
+    let Some(protocols) = element.sequence() else {
+        return (None, None);
+    };
+    for protocol in protocols {
+        let Some(mut fields) = protocol.sequence() else {
+            continue;
+        };
+        let Some(uuid) = fields.next().and_then(|field| field.as_uuid()) else {
+            continue;
+        };
+        if uuid.matches(well_known::L2CAP) {
+            l2cap_psm = fields
+                .next()
+                .and_then(|field| field.as_uint())
+                .and_then(|value| u16::try_from(value).ok());
+        } else if uuid.matches(well_known::RFCOMM) {
+            rfcomm_channel = fields
+                .next()
+                .and_then(|field| field.as_uint())
+                .and_then(|value| u8::try_from(value).ok());
+        } else if uuid.matches(well_known::OBEX) {
+            has_obex = true;
+        }
+    }
+    if rfcomm_channel.is_some() {
+        (None, rfcomm_channel)
+    } else if has_obex {
+        (l2cap_psm, None)
+    } else {
+        (None, None)
+    }
+}
+
+/// Builds a BIP Imaging Responder service record over L2CAP for `psm`.
 ///
 /// The macro expands to a `&'static [ServiceRecord; 1]` and can initialize a
 /// `static`.
@@ -84,6 +253,41 @@ macro_rules! bip_imaging_responder_record {
     }};
 }
 
+/// Builds a BIP Imaging Responder service record over RFCOMM.
+#[macro_export]
+macro_rules! bip_imaging_responder_rfcomm_record {
+    ($channel:expr) => {{
+        const RECORD_CHANNEL: u8 = $channel;
+        $crate::sdp_record! {
+            handle: $crate::sdp::RESPONDER_HANDLE,
+            classes: [
+                $crate::sdp::BASIC_IMAGING,
+                $crate::sdp::IMAGING_RESPONDER,
+            ],
+            protocols: [
+                [
+                    $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::L2CAP),
+                    $crate::sdp::Value::Uint16($crate::sdp::RFCOMM_PSM),
+                ],
+                [
+                    $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::RFCOMM),
+                    $crate::sdp::Value::Uint(RECORD_CHANNEL as u64),
+                ],
+                [
+                    $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::OBEX),
+                    $crate::sdp::Value::Uint16($crate::sdp::OBEX_VERSION),
+                ],
+            ],
+            profile: [
+                $crate::sdp::BASIC_IMAGING,
+                $crate::sdp::Value::Uint16($crate::sdp::PROFILE_VERSION),
+            ],
+            name: b"Imaging Responder",
+            attributes: [],
+        }
+    }};
+}
+
 /// The BIP Imaging Responder service record on the standard OBEX PSM.
 pub static IMAGING_RESPONDER_RECORD: &[ServiceRecord] = bip_imaging_responder_record!(PSM);
 
@@ -94,8 +298,12 @@ pub static COVER_ART_RECORD: &[ServiceRecord] = IMAGING_RESPONDER_RECORD;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct RecordInfo {
-    /// The OBEX L2CAP PSM.
-    pub psm: Option<u16>,
+    /// The selected OBEX bearer.
+    pub bearer: Option<Bearer>,
+    /// The OBEX L2CAP PSM, when advertised.
+    pub l2cap_psm: Option<u16>,
+    /// The RFCOMM server channel, when advertised.
+    pub rfcomm_channel: Option<u8>,
     /// The advertised BIP profile version.
     pub profile_version: u16,
     /// The record advertises the Imaging Responder class.
@@ -106,45 +314,42 @@ impl RecordInfo {
     /// Returns whether the record can be used for BIP Image Pull.
     #[must_use]
     pub const fn usable_for_client(&self) -> bool {
-        self.imaging_responder && self.psm.is_some()
+        self.imaging_responder && self.bearer.is_some()
+    }
+
+    /// Returns whether the record advertises the L2CAP bearer.
+    #[must_use]
+    pub const fn usable_for_l2cap(&self) -> bool {
+        self.imaging_responder && self.l2cap_psm.is_some()
     }
 }
 
-/// Parses a decoded BIP attribute list.
+/// Parses a decoded BIP attribute list with the default L2CAP-first preference.
 pub fn parse_record(attributes: AttributeList<'_>) -> Result<RecordInfo, Error> {
+    parse_record_with_preference(attributes, BearerPreference::PreferL2cap)
+}
+
+/// Parses a decoded BIP attribute list with an explicit bearer preference.
+pub fn parse_record_with_preference(
+    attributes: AttributeList<'_>,
+    preference: BearerPreference,
+) -> Result<RecordInfo, Error> {
     let mut info = RecordInfo::default();
 
     for uuid in service_class_ids(attributes) {
         info.imaging_responder |= uuid.matches(IMAGING_RESPONDER) || uuid.matches(BASIC_IMAGING);
     }
 
-    info.psm = l2cap_psm(attributes);
-
-    if info.psm.is_none()
-        && let Some(element) = attributes.get(GOEP_L2CAP_PSM)
-    {
-        info.psm = element
-            .as_uint()
-            .and_then(|value| u16::try_from(value).ok());
-    }
-
-    if info.psm.is_none()
-        && let Some(element) = attributes.get(ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST)
-        && let Some(lists) = element.sequence()
-    {
-        for list in lists {
-            if let Some(psm) = protocol_psm(list) {
-                info.psm = Some(psm);
-                break;
-            }
-        }
-    }
+    let bearers = bearer_info(attributes);
+    info.l2cap_psm = bearers.l2cap_psm;
+    info.rfcomm_channel = bearers.rfcomm_channel;
+    info.bearer = bearers.choose(preference);
 
     info.profile_version = profile_version(attributes, BASIC_IMAGING)
         .or_else(|| profile_version(attributes, IMAGING_RESPONDER))
         .unwrap_or(0);
 
-    if info.psm.is_none() {
+    if info.bearer.is_none() {
         return Err(Error::NotFound);
     }
     Ok(info)
@@ -164,10 +369,10 @@ static DISCOVERY_ATTRIBUTES: [AttributeRange; 5] = [
     AttributeRange::single(GOEP_L2CAP_PSM),
 ];
 
-/// Creates an idle BIP client discovery.
+/// Creates an idle OBEX client discovery for `uuid`.
 #[must_use]
-pub(crate) const fn discovery() -> Discovery {
-    Discovery::new(well_known::IMAGING_RESPONDER, &DISCOVERY_ATTRIBUTES)
+pub(crate) const fn discovery(uuid: Uuid) -> Discovery {
+    Discovery::new(uuid, &DISCOVERY_ATTRIBUTES)
 }
 
 #[cfg(test)]
@@ -180,7 +385,7 @@ mod tests {
         use bt_classic_core::ConnHandle;
 
         let handle = ConnHandle::new(0x0001).unwrap();
-        let mut discovery = discovery();
+        let mut discovery = discovery(well_known::IMAGING_RESPONDER);
         discovery
             .start_with(handle, well_known::IMAGING_RESPONDER)
             .unwrap();
@@ -196,7 +401,7 @@ mod tests {
     }
 
     #[test]
-    fn record_is_valid_and_advertises_bip() {
+    fn record_is_valid_and_advertises_bip_l2cap() {
         server::validate_records(IMAGING_RESPONDER_RECORD).unwrap();
         let record = &IMAGING_RESPONDER_RECORD[0];
         assert_eq!(record.handle, RESPONDER_HANDLE);
@@ -213,11 +418,43 @@ mod tests {
                 .iter()
                 .any(|attribute| attribute.id == GOEP_L2CAP_PSM)
         );
+        let mut encoded = [0u8; 512];
+        let mut len = 0;
+        for attribute in record.attributes {
+            len += Value::Uint16(attribute.id)
+                .encode(&mut encoded[len..])
+                .unwrap();
+            len += attribute.value.encode(&mut encoded[len..]).unwrap();
+        }
+        let list = AttributeList::new(&encoded[..len]);
+        let info = parse_record(list).unwrap();
+        assert_eq!(info.bearer, Some(Bearer::L2cap { psm: PSM }));
     }
 
     #[test]
-    fn default_discovery_uses_the_imaging_responder_uuid() {
-        let machine = discovery();
+    fn default_discovery_uses_the_requested_uuid() {
+        let machine = discovery(well_known::IMAGING_RESPONDER);
         assert_eq!(machine.pattern(), &[well_known::IMAGING_RESPONDER]);
+    }
+
+    #[test]
+    fn preference_prefers_l2cap_then_falls_back_to_rfcomm() {
+        assert_eq!(
+            BearerPreference::PreferL2cap.choose(Some(0x1001), Some(3)),
+            Some(Bearer::L2cap { psm: 0x1001 })
+        );
+        assert_eq!(
+            BearerPreference::PreferL2cap.choose(None, Some(3)),
+            Some(Bearer::Rfcomm { server_channel: 3 })
+        );
+        assert_eq!(
+            BearerPreference::PreferRfcomm.choose(Some(0x1001), Some(3)),
+            Some(Bearer::Rfcomm { server_channel: 3 })
+        );
+        assert_eq!(BearerPreference::L2capOnly.choose(None, Some(3)), None);
+        assert_eq!(
+            BearerPreference::RfcommOnly.choose(Some(0x1001), None),
+            None
+        );
     }
 }

@@ -31,13 +31,15 @@ adapter. The public type surface is in [API](API.md); measured sizes are in
   metadata, play status, notifications, absolute volume (1.4+), browsing
   (1.4+), and AVRCP 1.6 cover art through BIP Image Pull over OBEX/GOEP.
   AVRCP 1.0, 1.3, 1.4, 1.5, and 1.6 are the target versions.
-- **OBEX/GOEP and BIP:** the OBEX session layer and BIP Image Pull client/server
-  needed for AVRCP 1.6 cover art, including image handles, image-property/type
-  headers, chunked transfers, and Single Response Mode.
-- **PBAP:** Phonebook Access Client/Server over OBEX on L2CAP, the PBAP
-  application parameters, PullPhoneBook, PullvCardListing, PullvCardEntry,
-  size queries, number lookup, folder navigation, and PCE/PSE SDP records. The
-  application owns the phonebook store and vCards.
+- **OBEX/GOEP and BIP:** a transport-neutral OBEX state machine with thin
+  L2CAP and RFCOMM adapters, and the BIP Image Pull client/server needed for
+  AVRCP 1.6 cover art, including image handles, image-property/type headers,
+  chunked transfers, and Single Response Mode.
+- **PBAP:** Phonebook Access Client/Server over OBEX on either L2CAP or RFCOMM,
+  the PBAP application parameters, PullPhoneBook, PullvCardListing,
+  PullvCardEntry, size queries, number lookup, folder navigation, and PCE/PSE
+  SDP records including RFCOMM and dual-bearer records. The application owns
+  the phonebook store, vCards, and the shared `RfcommSession`.
 - **HID:** the HID Profile (HIDP) host and device roles over L2CAP control
   (`0x0011`) and interrupt (`0x0013`) channels, boot and report protocols,
   input/output/feature reports, virtual cable, reconnect handling, and HID SDP
@@ -77,9 +79,10 @@ candidates for M11 or later:
   `0x000F`, with NAP/PANU/GN roles and SDP records
   (`0x1115`/`0x1116`/`0x1117`). Common for tethering.
 - **OBEX profiles:** OPP (`0x1105`), FTP (`0x1106`), MAP
-  (`0x1132`/`0x1133`), and SYNC. The OBEX layer is in scope for AVRCP cover art
-  and PBAP, but these profile facades are not. PBAP is implemented over L2CAP;
-  RFCOMM-bearer OBEX profiles wait for the shared session to support RFCOMM.
+  (`0x1132`/`0x1133`), and SYNC. The OBEX core and both bearers are in scope and
+  used by AVRCP cover art and PBAP; these profile facades are not yet
+  implemented. Add them on the existing `ObexSession` plus the appropriate
+  adapter rather than another OBEX session.
 - **DUN:** Dial-up Networking over RFCOMM (`0x1103`). Mostly legacy, but still
   used by some modems and automotive units.
 - **SAP:** SIM Access Profile over RFCOMM (`0x112D`). Automotive telematics use
@@ -109,12 +112,12 @@ candidates for M11 or later:
 - RFCOMM and AVCTP use L2CAP basic mode.
 - SPP runs over RFCOMM and therefore uses the same L2CAP basic-mode policy;
   its serial data is a byte stream with no application message boundaries.
-- AVRCP 1.6 cover art uses BIP Image Pull over OBEX/GOEP. PBAP also uses OBEX.
-  OBEX may run over L2CAP (including ERTM) or RFCOMM depending on the peer's
-  SDP record; the implementation supports the L2CAP bearer and follows the
-  PSM/application parameters discovered through SDP. A PBAP peer that only
-  advertises the RFCOMM bearer cannot be reached until the shared session
-  supports RFCOMM.
+- AVRCP 1.6 cover art uses BIP Image Pull over OBEX/GOEP on L2CAP. PBAP also
+  uses OBEX and may run over L2CAP (including ERTM) or RFCOMM depending on the
+  peer's SDP record. The OBEX core is transport-neutral; the L2CAP and RFCOMM
+  adapters own their bearer policy. PBAP selects the bearer from the PSE record
+  with an L2CAP-first default. RFCOMM profiles share one `RfcommSession` per
+  ACL link.
 - SDP records are static and selected at build/config time.
 
 ## Design principles
@@ -187,9 +190,10 @@ bt-classic-core
 ├── bt-classic-rfcomm
 │   ├── bt-classic-spp
 │   └── bt-classic-hfp
-├── bt-classic-obex
-│   ├── bt-classic-avrcp      (cover art)
-│   └── bt-classic-pbap
+├── bt-classic-rfcomm
+│   └── bt-classic-obex       (RFCOMM bearer adapter)
+│       ├── bt-classic-avrcp  (cover art)
+│       └── bt-classic-pbap
 └── bt-classic-hid
 ```
 
@@ -198,10 +202,14 @@ bt-classic-core
   `bt-classic-obex`) are dependencies where appropriate.
 - `bt-classic-hfp` depends on `bt-classic-rfcomm` and `bt-classic-sbc`.
 - `bt-classic-spp` depends on `bt-classic-rfcomm` and the core's SDP APIs.
-- `bt-classic-obex` depends only on the core's L2CAP and SDP APIs.
-- `bt-classic-avrcp` depends on `bt-classic-obex` for cover art.
+- `bt-classic-obex` depends on the core's L2CAP/SDP APIs and on
+  `bt-classic-rfcomm` for the RFCOMM adapter and action model. Its pure protocol
+  core has no transport dependency.
+- `bt-classic-avrcp` depends on `bt-classic-obex` for cover art over the L2CAP
+  adapter.
 - `bt-classic-hid` depends only on `bt-classic-core` (L2CAP and SDP).
-- `bt-classic-pbap` depends on `bt-classic-obex` and the core's SDP APIs.
+- `bt-classic-pbap` depends on `bt-classic-obex`, `bt-classic-rfcomm`, and the
+  core's SDP APIs.
 - `bt-classic-embassy` depends on `bt-classic-core` and `bt-hci`; its tests use
   the profile crates and the shared harness support. The core never depends on
   `bt-hci` or `embassy`.
@@ -414,14 +422,38 @@ profile crate exposes:
 - `handle_core_event(now, &event)` to consume a borrowed core event.
 - `bt_classic_core::L2capAction` values for SDP/L2CAP operations, applied with
   `L2capAction::apply` (profiles with SCO add a profile action enum that wraps
-  it).
+  it). OBEX profiles with an RFCOMM bearer emit `bt_classic_obex::ObexAction`,
+  applying RFCOMM variants to a shared `RfcommSession`.
 - `handle_timeout`/`next_deadline` for profile timers.
 - PSM policy and registration helpers.
 
 The core provides the bounded `PendingActions` bundle (`PendingL2cap`,
 `PendingSco`, and `PendingSdp`) for operations that return `WouldBlock`.
 
+### OBEX transport split
+
+`bt-classic-obex` separates protocol semantics from bearer state:
+
+- `protocol::ObexSession` owns CONNECT/DISCONNECT/GET/PUT/ABORT/SETPATH,
+  headers, application parameters, body streaming, continuation, SRM/SRMP, and
+  response timeouts. It has no `ConnHandle`, `ChannelId`, action, RFCOMM, or SDP
+  state.
+- `l2cap::ObexL2cap` owns SDP discovery, PSM/MTU and security policy,
+  `register_psms`, and the L2CAP lifecycle. One SDU is one OBEX packet.
+- `rfcomm::ObexRfcomm` owns 3-byte OBEX stream reassembly, its server channel,
+  security gating, and RFCOMM actions. It does **not** own an `RfcommSession`.
+  Applications share one `RfcommSession` per ACL link with SPP, HFP, and PBAP.
+- `action::ObexAction` wraps either an `L2capAction` or an
+  `RfcommObexAction`. `RfcommObexAction::apply` targets the shared session, and
+  `bt_classic_embassy::Actions::drive_obex` drives a facade with both surfaces.
+- A facade that emits RFCOMM sends must call `send_complete` after each send so
+  `WouldBlock` retains the same packet for a retry.
+- `bt-classic-obex::sdp` extracts L2CAP and RFCOMM bearers from primary and
+  additional protocol descriptor lists. `BearerPreference` defaults to L2CAP
+  with RFCOMM fallback.
+
 ### Multi-profile composition
+
 
 - Every facade consumes the whole core event stream through
   `handle_core_event(now, &event)`, so each facade sees every

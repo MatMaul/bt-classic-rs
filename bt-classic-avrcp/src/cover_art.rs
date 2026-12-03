@@ -16,8 +16,8 @@ use bt_classic_core::{
     L2capChannelParams, LinkEvent, PsmPolicy, SecurityRequirements, StackOps, Status,
 };
 use bt_classic_obex::{
-    BipClient, BipClientEvent, BipObjectType, BipServer, BipServerEvent, ImageHandle, ObexConfig,
-    ObexState, ResponseCode,
+    BipClient, BipClientEvent, BipObjectType, BipServer, BipServerEvent, ImageHandle,
+    ObexL2capConfig, ObexState, ResponseCode,
 };
 
 use crate::error::Error;
@@ -373,15 +373,17 @@ impl<
             // truncated, so the transport could not complete a transfer.
             return Err(Error::InvalidParameter);
         }
-        let obex = ObexConfig {
+        let obex = ObexL2capConfig {
+            obex: bt_classic_obex::ObexConfig {
+                target: None,
+                srm: config.srm,
+                max_packet: config.max_packet,
+                response_timeout: config.response_timeout,
+            },
             security: config.security,
             params: config.params,
-            target: None,
             discovery_uuid: bt_classic_core::well_known::IMAGING_RESPONDER,
-            srm: config.srm,
-            max_packet: config.max_packet,
             sdp_max_bytes: config.sdp_max_bytes,
-            response_timeout: config.response_timeout,
         };
         let transport = match role {
             AvrcpRole::Controller => Transport::Client(BipClient::new(obex)?),

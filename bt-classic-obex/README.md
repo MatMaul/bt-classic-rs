@@ -1,12 +1,17 @@
 # bt-classic-obex
 
-Sans-IO OBEX/GOEP sessions and BIP Image Pull for Bluetooth Classic.
+Sans-IO OBEX/GOEP core with L2CAP and RFCOMM adapters, plus BIP Image Pull for
+Bluetooth Classic.
 
-The crate provides OBEX header and packet codecs, an `ObexSession` over L2CAP
-with SDP discovery or a known PSM, CONNECT/DISCONNECT/GET/PUT/ABORT/SETPATH,
-generic `get_with`/`respond_with` headers (including `ApplicationParameters`),
-Single Response Mode, bounded body streaming, BIP Image Pull client/server
-helpers, image-properties parsing, and BIP Imaging Responder SDP records.
+The crate provides OBEX header and packet codecs; a pure, transport-neutral
+`ObexSession` with CONNECT/DISCONNECT/GET/PUT/ABORT/SETPATH, generic
+`get_with`/`respond_with` headers (including `ApplicationParameters`), Single
+Response Mode, and bounded body streaming; a thin `ObexL2cap` adapter with SDP
+discovery/PSM/MTU/security policy; a thin `ObexRfcomm` adapter that reassembles
+the RFCOMM byte stream and emits actions for a shared `RfcommSession`; and
+bearer-aware SDP helpers. BIP Image Pull client/server helpers,
+image-properties parsing, and BIP Imaging Responder records use the L2CAP
+adapter.
 
 `no_std` by default, allocation-free, and `unsafe`-free. MSRV: 1.95.
 

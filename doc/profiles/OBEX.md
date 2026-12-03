@@ -1,28 +1,126 @@
 # OBEX, GOEP, and BIP (`bt-classic-obex`)
 
-The crate provides the OBEX/GOEP session layer and BIP Image Pull client/server
-used by AVRCP 1.6 cover art: header and packet codecs, the session over L2CAP,
-Single Response Mode, image-properties parsing, and BIP Imaging Responder SDP
-records.
+The crate provides a transport-neutral OBEX/GOEP protocol core, a thin L2CAP
+adapter, a thin RFCOMM adapter, and the BIP Image Pull client/server used by
+AVRCP 1.6 cover art. The split keeps OPP, FTP, MAP, and SYNC from duplicating
+OBEX operation, continuation, SRM, and timeout logic.
 
-## Session
+## Layers
 
-- OBEX session over L2CAP. RFCOMM is the other OBEX bearer in the profiles, but
-  the shared session currently implements the L2CAP bearer only; an SDP record
-  that advertises RFCOMM only is not usable.
-- Operations: CONNECT, DISCONNECT, GET, ABORT, and the subset of PUT/SETPATH
-  needed for interoperability.
-- Headers: Name, Type, Length, Body/EndOfBody, ConnectionId,
-  ApplicationParameters, SRM/SRMP, image handle (`0x30`), image descriptor
-  (`0x71`), and target UUID.
-- `ObexSession::get_with` and `respond_with` accept a generic
-  `GetRequest`/`ResponseSpec` so profiles such as PBAP can add a `Name` or
-  ApplicationParameters header without another session implementation.
-- Single Response Mode is supported when negotiated; otherwise use normal GET
-  continuation.
-- Bounded state: header parser, object buffer, and per-connection queues all
-  have compile-time limits. Large images are streamed, not buffered whole.
-- Security: cover art requires an authenticated/encrypted link.
+- `protocol` — the pure `ObexSession` state machine. It owns CONNECT,
+  DISCONNECT, GET, PUT, ABORT, and SETPATH, headers, application parameters,
+  body streaming, client operation tracking, continuation, SRM/SRMP, and
+  protocol errors. It has no `ChannelId`, `ConnHandle`, L2CAP action, RFCOMM
+  session, or SDP state.
+- `l2cap` — `ObexL2cap`, the bearer adapter for L2CAP. It owns SDP discovery,
+  PSM/MTU policy, security gating, and the connect/accept/listen/disconnect
+  lifecycle. One complete L2CAP SDU is one OBEX packet.
+- `rfcomm` — `ObexRfcomm`, the bearer adapter for RFCOMM. It owns stream
+  reassembly, its server channel, security gating, and RFCOMM actions. It does
+  not own an `RfcommSession`.
+- `action` — `ObexAction`, `RfcommObexAction`, and `ObexActionSource`.
+- `bip` — BIP Image Pull helpers on the L2CAP adapter.
+- `sdp` — bearer-aware OBEX records and discovery.
+
+`ObexConfig` contains only bearer-neutral policy: the OBEX target UUID, SRM,
+maximum packet size, and response timeout. L2CAP PSM/MTU/security/SDP policy
+belongs to `ObexL2capConfig`; the RFCOMM server channel and RFCOMM-specific
+policy belong to `ObexRfcommConfig`.
+
+## Protocol core
+
+```rust
+pub struct ObexSession<const PACKET, const BODY, const EVENTS, const OUT>;
+
+impl ObexSession<...> {
+    pub fn new(role: ObexRole, config: ObexConfig) -> Result<Self, Error>;
+    pub fn connected(&mut self, now: Instant, connection_id_hint: u32);
+    pub fn received(&mut self, now: Instant, packet: &[u8]) -> Result<(), Error>;
+    pub fn disconnected(&mut self, now: Instant, reason: DisconnectReason);
+    pub fn handle_timeout(&mut self, now: Instant);
+    pub fn poll_packet(&mut self) -> Option<&[u8]>;
+    pub fn poll_event(&mut self) -> Option<ObexEvent<'_>>;
+    pub fn next_deadline(&self) -> Option<Instant>;
+}
+```
+
+- The core receives exactly one complete OBEX packet per `received` call.
+  `Message::parse` rejects a declared length that does not match the packet;
+  malformed headers and oversized bodies are reported, never panicked.
+- A server uses `connection_id_hint` as its OBEX `ConnectionId`; an L2CAP
+  adapter passes the channel identifier and an RFCOMM adapter passes the DLCI.
+  A client adopts the peer's `ConnectionId` from the CONNECT response.
+- `set_bearer_max_packet` bounds outgoing packets by an L2CAP MTU. RFCOMM leaves
+  it unset because the byte stream has no SDU limit.
+- `poll_packet` yields a complete outbound packet borrowed until the next poll.
+  `current_packet`/`packet_delivered` let the RFCOMM adapter retry the same
+  packet without loss or duplication. `take_disconnect` is only true after the
+  outbound queue has drained, so a final response reaches the peer first.
+- Time comes only from the caller. `Instant::reached` makes deadline checks
+  wrap-safe.
+
+## L2CAP adapter
+
+`ObexL2cap` keeps the current L2CAP behavior: SDP discovery of the peer service,
+an explicit `connect_direct` PSM path, `register_psms`, security gating, and
+the connect/accept/listen/disconnect lifecycle. It feeds each SDU to
+`ObexSession::received` and maps `poll_packet` to `L2capAction::Send`. It
+implements the core `ActionSource` trait, so existing `Actions::drive` paths and
+L2CAP-only facades keep working.
+
+## RFCOMM adapter and sharing
+
+`ObexRfcomm` consumes `RfcommEvent` and returns `ObexAction::Rfcomm` values. The
+application owns **one** `RfcommSession` per ACL link and shares it with SPP,
+HFP, and PBAP. This is the required composition model; the OBEX adapter never
+creates a private multiplexer. Events for DLCIs or server channels owned by
+another profile are ignored.
+
+`RfcommObexAction` contains `Listen`, `Connect`, `Accept`, `Reject`, `Send`, and
+`Disconnect`. Apply it to the shared session with
+`RfcommObexAction::apply`. `ObexActionSource` lets a composed facade queue both
+SDP/L2CAP and RFCOMM actions; `bt_classic_embassy::Actions::drive_obex` applies
+one to the stack and the shared RFCOMM session in a single loop.
+
+### Framing
+
+RFCOMM is a byte stream. `RfcommEvent::Data` may contain part of one packet,
+one packet, or several coalesced packets. The adapter:
+
+- appends bytes to a reassembly buffer bounded by the configured OBEX packet
+  limit;
+- reads the three-octet big-endian packet length;
+- consumes only complete packets, looping when one event contains several;
+- holds partial headers and bodies until more bytes arrive;
+- clears the stream and reports `Error::Malformed` for a length below three,
+  above the configured maximum, or beyond the buffer.
+
+A disconnect or link loss mid-packet resets the reassembly buffer and session
+state; it never emits a truncated packet.
+
+### Flow control
+
+Each complete OBEX packet is queued once. `poll_action` returns a `Send`; if
+RFCOMM returns `WouldBlock` (no credits, aggregate flow control off, or no TX
+space), call `ObexRfcomm::send_complete(Err(WouldBlock))`. The packet stays
+queued and the same bytes are returned on the next poll. Call
+`send_complete(Ok(()))` after a successful send. A different RFCOMM error drops
+that packet and reports it; RFCOMM lifecycle/send actions must be delivered
+before polling the adapter again.
+
+## SDP and bearer discovery
+
+`bt-classic-obex::sdp` normalises:
+
+- L2CAP + OBEX (`ProtocolDescriptorList`, or a `GoepL2capPsm` attribute);
+- RFCOMM + OBEX (`L2CAP PSM 0x0003` + `RFCOMM` server channel + `OBEX`);
+- both bearers through either a second record or an
+  `AdditionalProtocolDescriptorList`.
+
+`BearerInfo` extracts both options. `BearerPreference::PreferL2cap` is the
+default and falls back to RFCOMM; `PreferRfcomm`, `L2capOnly`, and
+`RfcommOnly` are also available. A record whose L2CAP entry is the RFCOMM
+multiplexer PSM is not treated as an OBEX L2CAP bearer.
 
 ## BIP Image Pull
 
@@ -32,15 +130,18 @@ records.
 - BIP Image Pull server: answer CONNECT/GET, expose image properties and image
   bytes, and stream large objects in bounded chunks.
 - Cover Art OBEX target UUID: `7163DD54-4A7E-11E2-B47C-0050C2490048`.
+- BIP helpers use the L2CAP adapter. RFCOMM BIP records are available for peers
+  that advertise them, but AVRCP cover art remains L2CAP-based.
 
 ## Service records
 
-`bt-classic-obex::sdp` provides BIP Imaging Responder records and discovery.
+`bt-classic-obex::sdp` provides L2CAP, RFCOMM, and discovery helpers for BIP.
 Publish a BIP/Imaging Responder record when the target provides cover art:
 
 - `ServiceClassIDList` contains Basic Imaging Profile (`0x111A`) and Imaging
   Responder (`0x111B`) as appropriate.
-- `ProtocolDescriptorList` contains L2CAP + OBEX.
+- `ProtocolDescriptorList` contains L2CAP + OBEX (and/or the RFCOMM protocol
+  descriptors).
 - `BluetoothProfileDescriptorList` contains BIP with the supported version.
 - Advertise the OBEX-over-L2CAP PSM through the `GoepL2capPsm` attribute
   (`0x0200`) or through the AVRCP cover-art protocol descriptor, matching the
@@ -54,10 +155,10 @@ Publish a BIP/Imaging Responder record when the target provides cover art:
   the CONNECT response must echo the same UUID in `Who`, in addition to the
   `ConnectionId` header. Zephyr's OBEX client rejects a response without it.
 - **OBEX server teardown:** after answering an OBEX `DISCONNECT`, the server
-  closes the L2CAP channel. Signaling PDUs are emitted before queued ACL data,
-  so the Disconnection Request can overtake the OBEX response at the peer. Do
-  not make the peer's OBEX disconnect callback the only path that tears down a
-  higher layer (AVRCP); drive that teardown explicitly as well.
+  closes the bearer. Signaling PDUs are emitted before queued ACL data, so the
+  Disconnection Request can overtake the OBEX response at the peer. Do not make
+  the peer's OBEX disconnect callback the only path that tears down a higher
+  layer (AVRCP); drive that teardown explicitly as well.
 - **OBEX header encoding:** the two high bits of the header identifier select
   UTF-16BE (2-octet length), byte sequence (2-octet length), one-octet value,
   or four-octet value. The constants in `bt-classic-obex::header::id` are the
@@ -70,15 +171,20 @@ Publish a BIP/Imaging Responder record when the target provides cover art:
   a server confirms it in the first response and may then stream `Continue`
   responses without further `GET` requests. Without SRM, the client sends a
   bare `GET` after each `Continue`. Do not send multiple unconfirmed responses.
-- **OBEX packet boundary:** one L2CAP SDU carries one complete OBEX packet.
-  `ObexSession` returns `Malformed` for a declared length that does not match
-  the SDU; it never treats a trailing partial frame as valid.
+- **Packet boundary:** one L2CAP SDU carries one complete OBEX packet. RFCOMM
+  is a byte stream and must be reassembled by the 3-byte OBEX length before the
+  core sees it. The pure core never treats a trailing partial frame as valid.
 - **OBEX connection ID:** the server picks the OBEX `ConnectionId` from its
-  L2CAP channel identifier. Include it in every request and response after
-  `CONNECT`; clients accept peers that omit it.
+  bearer hint (L2CAP channel identifier or RFCOMM DLCI). Include it in every
+  request and response after `CONNECT`; clients accept peers that omit it.
 - **OBEX MOPL and L2CAP MTU:** a peer may advertise an OBEX MOPL larger than
-  its L2CAP receive MTU. Android and iOS do this routinely. `ObexSession`
-  clamps `peer_max_packet` to the negotiated MTU and bounds every outgoing
-  packet with `outgoing_max_packet()`; without that check `Stack::l2cap_send`
-  rejects the SDU after the OBEX layer has accepted it, so chunk larger
-  objects to `outgoing_max_packet()`.
+  its L2CAP receive MTU. Android and iOS do this routinely. The L2CAP adapter
+  calls `set_bearer_max_packet`, and the core bounds every outgoing packet with
+  `outgoing_max_packet()`; without that check `Stack::l2cap_send` rejects the
+  SDU after the OBEX layer has accepted it, so chunk larger objects to
+  `outgoing_max_packet()`.
+- **Shared RFCOMM ownership:** a PBAP facade does not own an `RfcommSession`.
+  The application must forward the same core events to the shared session and
+  to the facade, then forward `RfcommEvent` values to the facade. Register the
+  RFCOMM PSM on that shared session once. Do not create a second RFCOMM
+  multiplexer for PBAP on the same ACL link.

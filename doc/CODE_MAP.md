@@ -102,25 +102,35 @@ Where the implementation lives. Paths are relative to the repository root.
   and bounded values.
 - `bt-classic-obex/src/packet.rs` — operations, response codes, and packet
   framing.
-- `bt-classic-obex/src/session.rs` — the `ObexSession` L2CAP/SDP state machine,
-  SRM/SRMP handling, bounded body streaming, and `register_psm`.
-- `bt-classic-obex/src/bip.rs` — BIP Image Pull client/server helpers, image
-  handles, object types, and image-properties parsing.
-- `bt-classic-obex/src/sdp.rs` — BIP Imaging Responder records and discovery.
-- `bt-classic-obex/src/profile.rs` —
-  `ObexConfig::psm_policy`, `GetRequest`/`ResponseSpec`, and the session's
-  `bt_classic_core::L2capAction`.
+- `bt-classic-obex/src/protocol.rs` — the pure `ObexSession` state machine:
+  operation tracking, continuation, headers, bounded body streaming, SRM/SRMP,
+  and response timeouts, with no transport state.
+- `bt-classic-obex/src/l2cap.rs` — the `ObexL2cap` adapter: SDP discovery,
+  PSM/MTU and security policy, `register_psms`, and the L2CAP lifecycle.
+- `bt-classic-obex/src/rfcomm.rs` — the `ObexRfcomm` adapter: 3-byte OBEX stream
+  reassembly, RFCOMM server channel policy, shared-`RfcommSession` actions, and
+  credit/WouldBlock send retry.
+- `bt-classic-obex/src/action.rs` — `ObexAction`, `RfcommObexAction`, apply
+  helpers, and `ObexActionSource`.
+- `bt-classic-obex/src/bip.rs` — BIP Image Pull client/server helpers over the
+  L2CAP adapter, image handles, object types, and image-properties parsing.
+- `bt-classic-obex/src/sdp.rs` — bearer-aware OBEX records and discovery
+  (`Bearer`, `BearerInfo`, `BearerPreference`), plus BIP Imaging Responder
+  helpers.
+- `bt-classic-obex/src/profile.rs` — bearer-neutral session config, public
+  events, `GetRequest`/`ResponseSpec`, and header/role/state types.
 - `bt-classic-pbap/src/client.rs` — the `PbapClient` PCE facade: PSE SDP
-  discovery, OBEX connect, folder navigation, object pulls, size queries, and
-  number lookup.
+  discovery, bearer selection, L2CAP/RFCOMM connect, folder navigation, object
+  pulls, size queries, and number lookup.
 - `bt-classic-pbap/src/server.rs` — the `PbapServer` PSE facade: inbound OBEX
-  sessions, normalized requests, and typed responses.
+  sessions on either bearer, normalized requests, typed responses, and one
+  active connection per facade.
 - `bt-classic-pbap/src/params.rs` — the PBAP `ApplicationParameters` codec.
 - `bt-classic-pbap/src/vcard.rs` — the bounded vCard-listing XML parser.
-- `bt-classic-pbap/src/sdp.rs` — PSE/PCE records, record parsing, and client
-  discovery.
+- `bt-classic-pbap/src/sdp.rs` — L2CAP, RFCOMM, and dual PSE/PCE records,
+  bearer-aware record parsing, and client discovery.
 - `bt-classic-pbap/src/profile.rs` — PBAP constants, folders, object types,
-  feature/property masks, and client/server events.
+  feature/property masks, `PbapConfig`, and client/server events.
 - `bt-classic-hid/src/hidp.rs` — HIDP headers, transactions, report types,
   protocols, handshake statuses, and HID_CONTROL operations.
 - `bt-classic-hid/src/descriptor.rs` — the bounded report-descriptor walker,
@@ -191,6 +201,10 @@ Where the implementation lives. Paths are relative to the repository root.
 - `testing/bt-classic-tests/tests/stack_pbap.rs` — two-stack PBAP SDP discovery,
   OBEX setup, folder navigation, size queries, phonebook/listing/vCard transfer,
   number lookup, path helpers, record validation, and teardown.
+- `testing/bt-classic-tests/tests/stack_pbap_rfcomm.rs` — two-stack PBAP over
+  RFCOMM with one shared `RfcommSession` per side, bearer selection from an
+  RFCOMM PSE record, size and phonebook pulls, teardown, and foreign-channel
+  rejection.
 - `testing/bt-classic-tests/tests/stack_obex.rs` — two-stack BIP SDP discovery,
   direct-PSM connect, image properties, SRM and non-SRM chunked images,
   thumbnails, malformed input, security gating, and teardown.

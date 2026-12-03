@@ -573,54 +573,111 @@ pub enum AvrcpCoverArtEvent<'a> {
 
 ## OBEX/GOEP and BIP
 
+`bt-classic-obex` is split into a pure protocol core and two bearer adapters.
+`ObexConfig` is bearer-neutral; `ObexL2capConfig` and `ObexRfcommConfig` carry
+the transport policy.
+
 ```rust
-pub struct ObexSession<...>;
+pub struct ObexSession<const PACKET, const BODY, const EVENTS, const OUT>;
 
-// `ObexSession::poll_action` returns the shared `L2capAction`.
+impl ObexSession<...> {
+    pub fn new(role: ObexRole, config: ObexConfig) -> Result<Self, Error>;
+    pub fn connected(&mut self, now: Instant, connection_id_hint: u32);
+    pub fn received(&mut self, now: Instant, packet: &[u8]) -> Result<(), Error>;
+    pub fn disconnected(&mut self, now: Instant, reason: DisconnectReason);
+    pub fn handle_timeout(&mut self, now: Instant);
+    pub fn poll_packet(&mut self) -> Option<&[u8]>;
+    pub fn poll_event(&mut self) -> Option<ObexEvent<'_>>;
+    pub fn next_deadline(&self) -> Option<Instant>;
+}
 
-pub enum ObexEvent<'a> {
-    Connected { handle: ConnHandle, connection_id: u32, max_packet: u16 },
-    Request { handle: ConnHandle, request: ObexRequest },
-    Response { handle: ConnHandle, response: ObexResponse },
-    Data { handle: ConnHandle, data: &'a [u8], end: bool },
-    Complete { handle: ConnHandle, response: ResponseCode },
-    Disconnected { handle: ConnHandle, reason: Status },
-    SecurityRequired { handle: ConnHandle, requirements: SecurityRequirements },
-    Error(Error),
+pub struct ObexL2cap<...>;   // implements ActionSource<Action = L2capAction>
+pub struct ObexRfcomm<...>;  // implements ObexActionSource
+
+pub enum ObexAction<'a> {
+    L2cap(L2capAction<'a>),
+    Rfcomm(RfcommObexAction<'a>),
+}
+
+pub enum RfcommObexAction<'a> {
+    Listen { handle: ConnHandle, server_channel: u8 },
+    Connect { handle: ConnHandle, server_channel: u8 },
+    Accept { dlci: u8 },
+    Reject { dlci: u8 },
+    Send { dlci: u8, data: &'a [u8] },
+    Disconnect { dlci: u8 },
+}
+
+pub struct ObexL2capConfig {
+    pub obex: ObexConfig,
+    pub security: Option<SecurityRequirements>,
+    pub params: L2capChannelParams,
+    pub discovery_uuid: Uuid,
+    pub sdp_max_bytes: u16,
+}
+
+pub struct ObexRfcommConfig {
+    pub obex: ObexConfig,
+    pub security: Option<SecurityRequirements>,
+    pub server_channel: u8,
+    pub discovery_uuid: Uuid,
+    pub sdp_max_bytes: u16,
+    pub preference: BearerPreference,
 }
 ```
 
-- OBEX CONNECT, DISCONNECT, GET, PUT, ABORT, and SETPATH are implemented as
-  needed by BIP Image Pull; unsupported operations are rejected with the proper
-  OBEX response.
-- The OBEX headers used by BIP and PBAP are supported: Name, Type, Length,
-  Body/EndOfBody, ConnectionId, ApplicationParameters, single-response-mode
-  headers, image handle (`0x30`), and image descriptor (`0x71`).
-- `ObexSession::get_with` and `ObexSession::respond_with` take a generic
-  `GetRequest`/`ResponseSpec` for profiles (such as PBAP) that add a `Name` or
-  `ApplicationParameters`; `get`, `respond`, and `set_path_with` remain the
-  BIP-oriented conveniences.
-- BIP Image Pull client: connect to the peer's BIP service, GET image properties
-  (`x-bt/img-properties`), images (`x-bt/img-img`), and linked thumbnails
-  (`x-bt/img-thm`) by image handle.
-- BIP Image Pull server: answer CONNECT/GET, expose image properties and image
-  bytes, and stream large objects in bounded chunks.
-- Use the Cover Art OBEX target UUID
+- `ObexSession` owns only OBEX semantics. It has no `ConnHandle`, `ChannelId`,
+  L2CAP action, RFCOMM session, or SDP state. `received` takes exactly one
+  complete OBEX packet. `poll_packet` returns an outbound packet borrowed until
+  the next poll; `current_packet`/`packet_delivered` support RFCOMM send retry.
+- `ObexL2cap` owns SDP discovery, PSM/MTU/security policy, `register_psms`, and
+  the connect/accept/listen/disconnect lifecycle. One L2CAP SDU is one OBEX
+  packet. It remains compatible with `Actions::drive`.
+- `ObexRfcomm` consumes `RfcommEvent` and emits `ObexAction::Rfcomm`. It does
+  not own an `RfcommSession`; the application shares one per ACL link with SPP,
+  HFP, and PBAP. It reassembles the byte stream by the 3-byte OBEX length,
+  handles partial and coalesced packets, and bounds reassembly by the configured
+  packet limit.
+- Apply RFCOMM actions to the shared session with `RfcommObexAction::apply`.
+  After an RFCOMM `Send`, call `send_complete(result)`; `WouldBlock` keeps the
+  packet queued and returns the same bytes on the next poll.
+  `bt_classic_embassy::Actions::drive_obex` drives a facade together with a
+  shared `RfcommSession`.
+- OBEX CONNECT, DISCONNECT, GET, PUT, ABORT, and SETPATH are implemented;
+  unsupported operations are rejected with the proper OBEX response.
+- Headers: Name, Type, Length, Body/EndOfBody, ConnectionId,
+  ApplicationParameters, SRM/SRMP, image handle (`0x30`), and image descriptor
+  (`0x71`). `get_with`/`respond_with` take a generic
+  `GetRequest`/`ResponseSpec` for profiles such as PBAP.
+- SDP is bearer-aware: `BearerInfo` extracts L2CAP PSM and RFCOMM server
+  channel from protocol descriptor lists, additional lists, and
+  `GoepL2capPsm`. `BearerPreference` defaults to L2CAP with RFCOMM fallback.
+- BIP Image Pull client/server helpers use the L2CAP adapter: image properties
+  (`x-bt/img-properties`), images (`x-bt/img-img`), linked thumbnails
+  (`x-bt/img-thm`), bounded chunks, and SRM/SRMP. Cover Art target UUID:
   `7163DD54-4A7E-11E2-B47C-0050C2490048`.
-- Support Single Response Mode (SRM/SRMP) where negotiated; otherwise use
-  normal GET continuation.
 - The application supplies and consumes image data in bounded chunks; the OBEX
   layer never allocates an image-sized buffer.
 
 ## PBAP
 
 `bt-classic-pbap` provides sans-IO Phonebook Access client and server facades
-over `bt-classic-obex`. It depends on the core's SDP APIs and the OBEX session;
-both facades return the core's shared `L2capAction` (`PbapAction` is an alias).
+over `bt-classic-obex`. It depends on the core SDP APIs and both OBEX adapters.
+Both facades expose `poll_action() -> Option<PbapAction>`, where `PbapAction`
+is `ObexAction`.
 
 ```rust
 pub struct PbapClient<...>;
 pub struct PbapServer<...>;
+
+pub struct PbapConfig {
+    pub obex: ObexConfig,
+    pub security: Option<SecurityRequirements>,
+    pub l2cap_params: L2capChannelParams,
+    pub sdp_max_bytes: u16,
+    pub rfcomm_server_channel: u8,
+    pub preference: BearerPreference,
+}
 
 pub enum ClientEvent<'a> {
     Connected { handle: ConnHandle, connection_id: u32 },
@@ -649,20 +706,30 @@ pub enum ServerEvent<'a> {
 }
 ```
 
-- Client: discover the peer's PSE record over SDP, connect over OBEX, navigate
-  folders with `set_folder`, and pull phonebooks, vCard listings, and vCards.
+- `PbapClient::connect` discovers the PSE record, selects L2CAP or RFCOMM from
+  the advertised bearers using `PbapConfig::preference`, and opens that bearer.
+  `connect_direct` selects a known OBEX PSM; `connect_channel` selects a known
+  RFCOMM server channel.
+- Client operations: folder navigation with `set_folder`, PullPhoneBook,
+  PullvCardListing, PullvCardEntry, size queries, number lookup, and ABORT.
   Size queries use `MaxListCount = 0`; number lookup sets `SearchValue` and
   `SearchProperty = Number`.
-- Server: accept inbound channels and expose normalized `PbapRequest` values.
-  The application answers with `respond_phonebook`, `respond_listing`,
-  `respond_vcard`, `respond_size`, `respond_parameters`, or `respond_error`.
+- Server: accepts either bearer, exposes normalized `PbapRequest` values, and
+  answers with `respond_phonebook`, `respond_listing`, `respond_vcard`,
+  `respond_size`, `respond_parameters`, or `respond_error`. One facade has one
+  active PBAP connection; an inbound RFCOMM DLC while L2CAP is active is
+  rejected.
 - `ApplicationParameters` is a typed, fixed-size codec for order, search,
   listing limits, property/vCard selectors, format, size, counters, database
   identifier, and supported features.
 - `Phonebook`/`Repository` build the standard `/telecom/...` and `/sim1/...`
   paths; `Listing` parses a PullvCardListing body into borrowed `Card` values.
-- The client supports the L2CAP OBEX bearer. PBAP over RFCOMM is not
-  implemented.
+- SDP constructors: `pbap_pse_record!`, `pbap_pse_rfcomm_record!`,
+  `pbap_pse_dual_record!`, `pbap_pce_record!`, `pbap_pce_rfcomm_record!`, and
+  `pbap_pce_dual_record!`.
+  The dual record uses an `AdditionalProtocolDescriptorList` for RFCOMM.
+- For RFCOMM, the application owns and forwards events through the shared
+  `RfcommSession`; call `send_complete` after each RFCOMM `Send` action.
 
 ## HID
 

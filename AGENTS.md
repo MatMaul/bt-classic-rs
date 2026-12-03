@@ -57,9 +57,11 @@ Library crates:
   negotiation, SDP records, and PCM rings over SCO/eSCO.
 - [`bt-classic-avrcp`](bt-classic-avrcp/README.md) — AVCTP, AV/C, AVRCP through 1.6, facades, cover art, and
   SDP records.
-- [`bt-classic-obex`](bt-classic-obex/README.md) — OBEX/GOEP sessions, BIP Image Pull, and BIP SDP records.
-- [`bt-classic-pbap`](bt-classic-pbap/README.md) — PBAP client/server facades over OBEX/L2CAP, the
-  application-parameter codec, folder/vCard helpers, and PCE/PSE SDP records.
+- [`bt-classic-obex`](bt-classic-obex/README.md) — a transport-neutral OBEX/GOEP core,
+  thin L2CAP and RFCOMM adapters, BIP Image Pull, and bearer-aware SDP records.
+- [`bt-classic-pbap`](bt-classic-pbap/README.md) — PBAP client/server facades over OBEX/L2CAP
+  or shared RFCOMM, the application-parameter codec, folder/vCard helpers, and PCE/PSE SDP
+  records including RFCOMM and dual-bearer variants.
 - [`bt-classic-hid`](bt-classic-hid/README.md) — HIDP host/device facades, boot/report protocols, a bounded
   descriptor walker, and HID SDP records.
 - [`bt-classic-embassy`](bt-classic-embassy/README.md) — async and blocking `bt-hci` adapters.
@@ -83,8 +85,11 @@ Test-only crates: `bt-classic-tests`,
 - Secret material (`LinkKey`, `PinCode`, OOB data, passkeys) stays redacted in
   `Debug`/`defmt`.
 - Profile crates depend on `bt-classic-core`; the core never depends on a
-  profile.
-- Actions returned by `poll_*` must be delivered before polling again.
+  profile. `bt-classic-obex` depends on `bt-classic-rfcomm` only for its RFCOMM
+  adapter; the OBEX protocol core stays transport-neutral.
+- Actions returned by `poll_*` must be delivered before polling again. OBEX
+  facades that emit RFCOMM sends must call `send_complete` so a `WouldBlock`
+  retry keeps the same packet.
 - Do not add milestone labels (`M1`, `M7.2`, etc.) to source comments or test
   headers. Describe the behavior instead. Milestone numbers belong in
   `PLAN.md`, not in code or tests.

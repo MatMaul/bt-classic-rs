@@ -7,7 +7,9 @@ The async `Runner` selects between controller input, the earliest core/profile
 deadline, and outbound writes. The blocking `BlockingRunner` mirrors it with a
 non-blocking `step` loop and retains a packet that the transport reports as
 busy. Applications implement `Application` to forward core events into profile
-facades and apply the resulting actions.
+facades and apply the resulting actions. `Actions::drive` applies a profile's
+`L2capAction` queue; `Actions::drive_obex` also applies OBEX RFCOMM actions to a
+shared `RfcommSession`.
 
 `no_std`, allocation-free by default, and `unsafe`-free. MSRV: 1.95.
 

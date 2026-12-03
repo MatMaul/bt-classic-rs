@@ -14,9 +14,9 @@ pub use crate::sdp;
 
 use crate::error::Error;
 use crate::header::Bytes;
+use crate::l2cap::{ObexL2cap, ObexL2capConfig};
 use crate::packet::ResponseCode;
-use crate::profile::{MAX_IMAGE_DESCRIPTOR, ObexConfig, ObexEvent, ObexOperation, ObexState};
-use crate::session::ObexSession;
+use crate::profile::{MAX_IMAGE_DESCRIPTOR, ObexEvent, ObexOperation, ObexState};
 
 /// BIP image-properties object type.
 pub const IMAGE_PROPERTIES_TYPE: &str = "x-bt/img-properties";
@@ -284,7 +284,7 @@ pub struct BipClient<
     const EVENTS: usize = 8,
     const OUT: usize = 2,
 > {
-    session: ObexSession<PACKET, BODY, ACTIONS, EVENTS, OUT>,
+    session: ObexL2cap<PACKET, BODY, ACTIONS, EVENTS, OUT>,
     active: Option<BipObjectType>,
 }
 
@@ -315,10 +315,10 @@ impl<
 > BipClient<PACKET, BODY, ACTIONS, EVENTS, OUT>
 {
     /// Creates a BIP Image Pull client configured for AVRCP cover art.
-    pub fn new(mut config: ObexConfig) -> Result<Self, Error> {
-        config.target = Some(COVER_ART_TARGET);
+    pub fn new(mut config: ObexL2capConfig) -> Result<Self, Error> {
+        config.obex.target = Some(COVER_ART_TARGET);
         Ok(Self {
-            session: ObexSession::new(crate::ObexRole::Client, config)?,
+            session: ObexL2cap::new(crate::ObexRole::Client, config)?,
             active: None,
         })
     }
@@ -513,7 +513,7 @@ impl<
     }
 
     /// Returns the next timer deadline.
-    pub const fn next_deadline(&self) -> Option<bt_classic_core::Instant> {
+    pub fn next_deadline(&self) -> Option<bt_classic_core::Instant> {
         self.session.next_deadline()
     }
 }
@@ -605,7 +605,7 @@ pub struct BipServer<
     const EVENTS: usize = 8,
     const OUT: usize = 2,
 > {
-    session: ObexSession<PACKET, BODY, ACTIONS, EVENTS, OUT>,
+    session: ObexL2cap<PACKET, BODY, ACTIONS, EVENTS, OUT>,
     active: Option<BipObjectType>,
 }
 
@@ -636,10 +636,10 @@ impl<
 > BipServer<PACKET, BODY, ACTIONS, EVENTS, OUT>
 {
     /// Creates a BIP Imaging Responder configured for AVRCP cover art.
-    pub fn new(mut config: ObexConfig) -> Result<Self, Error> {
-        config.target = Some(COVER_ART_TARGET);
+    pub fn new(mut config: ObexL2capConfig) -> Result<Self, Error> {
+        config.obex.target = Some(COVER_ART_TARGET);
         Ok(Self {
-            session: ObexSession::new(crate::ObexRole::Server, config)?,
+            session: ObexL2cap::new(crate::ObexRole::Server, config)?,
             active: None,
         })
     }
@@ -823,7 +823,7 @@ impl<
     }
 
     /// Returns the next timer deadline.
-    pub const fn next_deadline(&self) -> Option<bt_classic_core::Instant> {
+    pub fn next_deadline(&self) -> Option<bt_classic_core::Instant> {
         self.session.next_deadline()
     }
 

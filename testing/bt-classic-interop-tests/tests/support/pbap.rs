@@ -19,9 +19,10 @@ use bt_classic_core::{
     DEFAULT_MTU, DefaultStack, ErtmParams, Event as CoreEvent, Instant, L2capChannelParams,
     ScanEnable, SdpConfig, SecurityRequirements, StackConfig, Status,
 };
-use bt_classic_obex::{ObexConfig, ObexOperation, ResponseCode};
+use bt_classic_obex::{ObexAction, ObexConfig, ObexOperation, ResponseCode, RfcommObexAction};
 use bt_classic_pbap::{
-    ApplicationParameters, DefaultPbapServer, ObjectType, PbapRequest, ServerEvent, sdp::PSE_RECORD,
+    ApplicationParameters, DefaultPbapServer, ObjectType, PbapConfig, PbapRequest, ServerEvent,
+    sdp::PSE_RECORD,
 };
 use bt_classic_tests::support::l2cap as shared_l2cap;
 
@@ -101,10 +102,14 @@ impl PbapHarness {
 
         // BTstack's PBAP client opens OBEX over L2CAP in ERTM. Prefer ERTM on
         // the inbound PSE channel; the policy still accepts a Basic-mode peer.
-        let mut server = DefaultPbapServer::new(ObexConfig {
+        let mut server = DefaultPbapServer::new(PbapConfig {
+            obex: ObexConfig::default(),
             security: Some(SecurityRequirements::NONE),
-            params: L2capChannelParams::enhanced_retransmission(DEFAULT_MTU, ErtmParams::new()),
-            ..ObexConfig::default()
+            l2cap_params: L2capChannelParams::enhanced_retransmission(
+                DEFAULT_MTU,
+                ErtmParams::new(),
+            ),
+            ..PbapConfig::DEFAULT
         })
         .map_err(|error| format!("create the PBAP server: {error:?}"))?;
         server
@@ -284,7 +289,15 @@ fn apply_actions(
     now: Instant,
 ) -> Result<(), String> {
     while let Some(action) = server.poll_action() {
-        shared_l2cap::apply_action(&mut link.stack, now, action, &mut link.pending)?;
+        match action {
+            ObexAction::L2cap(action) => {
+                shared_l2cap::apply_action(&mut link.stack, now, action, &mut link.pending)?;
+            }
+            ObexAction::Rfcomm(RfcommObexAction::Listen { .. }) => {}
+            ObexAction::Rfcomm(_) => {
+                return Err("unexpected RFCOMM action on the L2CAP interop link".into());
+            }
+        }
     }
     Ok(())
 }

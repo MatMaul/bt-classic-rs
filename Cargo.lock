@@ -47,6 +47,8 @@ version = "0.0.1"
 dependencies = [
  "bt-classic-a2dp",
  "bt-classic-core",
+ "bt-classic-obex",
+ "bt-classic-rfcomm",
  "bt-classic-tests",
  "bt-hci",
  "bt-hci-transport",
@@ -102,6 +104,7 @@ name = "bt-classic-obex"
 version = "0.0.1"
 dependencies = [
  "bt-classic-core",
+ "bt-classic-rfcomm",
  "defmt",
  "derive_more",
 ]
@@ -112,6 +115,7 @@ version = "0.0.1"
 dependencies = [
  "bt-classic-core",
  "bt-classic-obex",
+ "bt-classic-rfcomm",
  "defmt",
  "derive_more",
 ]

@@ -1,8 +1,6 @@
 //! Public OBEX session configuration, actions, and events.
 
-use bt_classic_core::{
-    ConnHandle, L2capChannelParams, PsmPolicy, SecurityRequirements, Status, Uuid,
-};
+use bt_classic_core::{ConnHandle, SecurityRequirements, Status};
 
 use crate::error::Error;
 use crate::header::Bytes;
@@ -259,23 +257,18 @@ impl<'a> ResponseSpec<'a> {
 }
 
 /// OBEX session configuration.
+///
+/// This type contains only bearer-neutral OBEX policy. The transport adapters
+/// own their PSM, MTU, security, discovery, RFCOMM, and server-channel policy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ObexConfig {
-    /// Required link security, or `None` to accept any link.
-    pub security: Option<SecurityRequirements>,
-    /// L2CAP parameters for the OBEX channel.
-    pub params: L2capChannelParams,
     /// `Target` header sent in `CONNECT`. BIP cover-art clients use the
     /// cover-art UUID; `None` omits the header.
     pub target: Option<[u8; 16]>,
-    /// Service UUID to search for when discovering the peer.
-    pub discovery_uuid: Uuid,
     /// Request single-response mode for client operations.
     pub srm: bool,
     /// Maximum OBEX packet size advertised and generated.
     pub max_packet: u16,
-    /// Maximum SDP response size.
-    pub sdp_max_bytes: u16,
     /// Time to wait for an OBEX response.
     pub response_timeout: bt_classic_core::Duration,
 }
@@ -283,30 +276,11 @@ pub struct ObexConfig {
 impl ObexConfig {
     /// The default configuration.
     pub const DEFAULT: Self = Self {
-        security: Some(SecurityRequirements {
-            authentication: true,
-            encryption: true,
-            mitm_protection: false,
-            authorization: false,
-        }),
-        params: L2capChannelParams::basic(bt_classic_core::DEFAULT_MTU),
         target: None,
-        discovery_uuid: bt_classic_core::well_known::IMAGING_RESPONDER,
         srm: true,
         max_packet: 512,
-        sdp_max_bytes: 512,
         response_timeout: bt_classic_core::Duration::from_secs(20),
     };
-
-    /// Returns the PSM policy for inbound OBEX channels.
-    #[must_use]
-    pub const fn psm_policy(&self) -> PsmPolicy {
-        let mut policy = PsmPolicy::from_channel_params(self.params);
-        if let Some(security) = self.security {
-            policy.security = security;
-        }
-        policy
-    }
 }
 
 impl Default for ObexConfig {

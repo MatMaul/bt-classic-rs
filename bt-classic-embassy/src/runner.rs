@@ -359,6 +359,65 @@ impl Actions {
         bt_classic_core::drive(facade, stack, now, &mut self.pending)
     }
 
+    /// Drives an OBEX facade that yields [`bt_classic_obex::ObexAction`].
+    ///
+    /// L2CAP and SDP actions are applied to `stack`; RFCOMM actions are applied
+    /// to the shared `rfcomm` session. An RFCOMM send that returns `WouldBlock`
+    /// stays queued in the facade, and the loop stops so the caller can wait for
+    /// credits or transmit space before trying again.
+    pub fn drive_obex<
+        F,
+        S,
+        const MAX_DLCS: usize,
+        const TX_CAPACITY: usize,
+        const RX_BACKLOG: usize,
+        const MAX_EVENTS: usize,
+    >(
+        &mut self,
+        facade: &mut F,
+        rfcomm: &mut bt_classic_rfcomm::RfcommSession<
+            MAX_DLCS,
+            TX_CAPACITY,
+            RX_BACKLOG,
+            MAX_EVENTS,
+        >,
+        now: Instant,
+        stack: &mut S,
+    ) -> Result<(), bt_classic_obex::Error>
+    where
+        F: bt_classic_obex::ObexActionSource,
+        S: bt_classic_core::StackOps,
+    {
+        while let Some(action) = facade.poll_obex_action() {
+            match action {
+                bt_classic_obex::ObexAction::L2cap(action) => {
+                    action
+                        .apply(stack, now, &mut self.pending)
+                        .map_err(bt_classic_obex::Error::Core)?;
+                }
+                bt_classic_obex::ObexAction::Rfcomm(bt_classic_obex::RfcommObexAction::Send {
+                    dlci,
+                    data,
+                }) => {
+                    let result = rfcomm.send(dlci, data);
+                    let blocked = result == Err(bt_classic_rfcomm::Error::WouldBlock);
+                    facade.obex_send_complete(result);
+                    if blocked {
+                        break;
+                    }
+                }
+                bt_classic_obex::ObexAction::Rfcomm(action) => {
+                    action
+                        .apply(rfcomm, now)
+                        .map_err(bt_classic_obex::Error::Rfcomm)?;
+                }
+            }
+        }
+        self.pending
+            .retry(stack, now)
+            .map_err(bt_classic_obex::Error::Core)
+    }
+
     /// Returns the retry queue for advanced use.
     #[must_use]
     pub fn pending(&mut self) -> &mut PendingActions {

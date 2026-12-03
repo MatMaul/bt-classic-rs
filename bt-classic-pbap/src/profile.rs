@@ -706,3 +706,43 @@ pub enum ServerEvent<'a> {
 pub const fn channel_params() -> L2capChannelParams {
     L2capChannelParams::basic(bt_classic_core::DEFAULT_MTU)
 }
+
+/// PBAP bearer configuration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PbapConfig {
+    /// Bearer-neutral OBEX policy.
+    pub obex: bt_classic_obex::ObexConfig,
+    /// Required link security, or `None` to accept any link.
+    pub security: Option<SecurityRequirements>,
+    /// L2CAP parameters for the OBEX channel.
+    pub l2cap_params: L2capChannelParams,
+    /// Maximum SDP response size.
+    pub sdp_max_bytes: u16,
+    /// Local RFCOMM server channel used by a PSE.
+    pub rfcomm_server_channel: u8,
+    /// Bearer selection policy for a client.
+    pub preference: bt_classic_obex::sdp::BearerPreference,
+}
+
+impl PbapConfig {
+    /// The default configuration.
+    pub const DEFAULT: Self = Self {
+        obex: bt_classic_obex::ObexConfig::DEFAULT,
+        security: Some(SecurityRequirements {
+            authentication: true,
+            encryption: true,
+            mitm_protection: false,
+            authorization: false,
+        }),
+        l2cap_params: channel_params(),
+        sdp_max_bytes: 512,
+        rfcomm_server_channel: 1,
+        preference: bt_classic_obex::sdp::BearerPreference::PreferL2cap,
+    };
+}
+
+impl Default for PbapConfig {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}

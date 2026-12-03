@@ -13,7 +13,7 @@ use bt_classic_core::{
 };
 use bt_classic_obex::{
     BipClient, BipClientEvent, BipObjectType, BipRequest, BipServer, BipServerEvent, Error,
-    ImageHandle, ImageProperties, ObexConfig, ObexOperation, ResponseCode,
+    ImageHandle, ImageProperties, ObexConfig, ObexL2capConfig, ObexOperation, ResponseCode,
     sdp::{self, IMAGING_RESPONDER_RECORD},
 };
 use support::action_queue::ActionQueue;
@@ -80,16 +80,22 @@ impl Harness {
         let mut pair = Pair::with_configs(1024, StackConfig::default(), server_stack);
         pair.b.register_psm(PSM, PsmPolicy::manual(1024)).unwrap();
 
-        let client = TestClient::new(ObexConfig {
+        let client = TestClient::new(ObexL2capConfig {
+            obex: ObexConfig {
+                srm: client_srm,
+                ..ObexConfig::default()
+            },
             security: Some(SecurityRequirements::NONE),
-            srm: client_srm,
-            ..ObexConfig::default()
+            ..ObexL2capConfig::DEFAULT
         })
         .unwrap();
-        let server = TestServer::new(ObexConfig {
+        let server = TestServer::new(ObexL2capConfig {
+            obex: ObexConfig {
+                srm: server_srm,
+                ..ObexConfig::default()
+            },
             security: Some(SecurityRequirements::NONE),
-            srm: server_srm,
-            ..ObexConfig::default()
+            ..ObexL2capConfig::DEFAULT
         })
         .unwrap();
 
@@ -509,14 +515,14 @@ fn malformed_headers_are_reported_without_panicking() {
 fn security_requirements_block_connection_until_satisfied() {
     let now = Instant::from_micros(0);
     let pair = Pair::new(1024);
-    let mut client = TestClient::new(ObexConfig {
+    let mut client = TestClient::new(ObexL2capConfig {
         security: Some(SecurityRequirements {
             authentication: true,
             encryption: true,
             mitm_protection: false,
             authorization: false,
         }),
-        ..ObexConfig::default()
+        ..ObexL2capConfig::DEFAULT
     })
     .unwrap();
     client

@@ -29,9 +29,11 @@ cover-art roles. BTstack is the only peer with native HSP, SPP, HID, and PBAP
 client implementations. Its PBAP client discovers our PSE record, opens OBEX
 over L2CAP in ERTM, and pulls the phonebook size, a phonebook, a vCard listing,
 and a vCard. BTstack has no PBAP server, so our client's live PSE path is not
-exercised; the in-process two-stack suite covers it. Bumble and Zephyr expose
-RFCOMM but no SPP profile, so their suites use the shared RFCOMM scenarios
-instead.
+exercised; the in-process two-stack suite covers it. The live BTstack path is
+L2CAP only. PBAP over RFCOMM is covered by the in-process two-stack suite with
+a shared `RfcommSession`; no pinned peer exposes a PBAP PSE over RFCOMM. Bumble
+and Zephyr expose RFCOMM but no SPP profile, so their suites use the shared
+RFCOMM scenarios instead.
 
 The live suite also covers a combined A2DP-to-HFP profile switch in both
 directions on one ACL link:

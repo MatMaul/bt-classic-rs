@@ -11,11 +11,11 @@ use bt_classic_core::{
     Event as CoreEvent, Instant, PsmPolicy, Role, SdpConfig, SecurityRequirements, StackConfig,
     Status,
 };
-use bt_classic_obex::{ObexConfig, ObexOperation, ResponseCode};
+use bt_classic_obex::{ObexAction, ObexConfig, ObexOperation, ResponseCode, RfcommObexAction};
 use bt_classic_pbap::{
     ApplicationParameters, ClientEvent, ClientState, Error, Listing, ObjectType, PbapClient,
-    PbapRequest, PbapServer, Phonebook, PropertyMask, Repository, SearchProperty, ServerEvent,
-    sdp::PSE_RECORD,
+    PbapConfig, PbapRequest, PbapServer, Phonebook, PropertyMask, Repository, SearchProperty,
+    ServerEvent, sdp::PSE_RECORD,
 };
 use support::action_queue::ActionQueue;
 use support::stack::{PEER_A, PEER_B, Pair};
@@ -87,14 +87,16 @@ impl Harness {
         let mut pair = Pair::with_configs(1024, StackConfig::default(), server_stack);
         pair.b.register_psm(PSM, PsmPolicy::manual(1024)).unwrap();
 
-        let client = TestClient::new(ObexConfig {
+        let client = TestClient::new(PbapConfig {
+            obex: ObexConfig::default(),
             security: Some(SecurityRequirements::NONE),
-            ..ObexConfig::default()
+            ..PbapConfig::DEFAULT
         })
         .unwrap();
-        let server = TestServer::new(ObexConfig {
+        let server = TestServer::new(PbapConfig {
+            obex: ObexConfig::default(),
             security: Some(SecurityRequirements::NONE),
-            ..ObexConfig::default()
+            ..PbapConfig::DEFAULT
         })
         .unwrap();
 
@@ -168,8 +170,14 @@ impl Harness {
             .retry_connects(&mut self.pair.a, self.now);
         let mut progress = false;
         while let Some(action) = self.client.poll_action() {
-            self.client_actions
-                .apply(&mut self.pair.a, self.now, action);
+            match action {
+                ObexAction::L2cap(action) => {
+                    self.client_actions
+                        .apply(&mut self.pair.a, self.now, action);
+                }
+                ObexAction::Rfcomm(RfcommObexAction::Listen { .. }) => {}
+                ObexAction::Rfcomm(_) => panic!("unexpected RFCOMM action in an L2CAP test"),
+            }
             progress = true;
         }
         progress
@@ -180,8 +188,14 @@ impl Harness {
             .retry_connects(&mut self.pair.b, self.now);
         let mut progress = false;
         while let Some(action) = self.server.poll_action() {
-            self.server_actions
-                .apply(&mut self.pair.b, self.now, action);
+            match action {
+                ObexAction::L2cap(action) => {
+                    self.server_actions
+                        .apply(&mut self.pair.b, self.now, action);
+                }
+                ObexAction::Rfcomm(RfcommObexAction::Listen { .. }) => {}
+                ObexAction::Rfcomm(_) => panic!("unexpected RFCOMM action in an L2CAP test"),
+            }
             progress = true;
         }
         progress

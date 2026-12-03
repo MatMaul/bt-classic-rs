@@ -35,6 +35,9 @@ pub enum Error {
     /// The requested feature is not implemented.
     #[display("unsupported operation")]
     Unsupported,
+    /// The RFCOMM bearer rejected the operation.
+    #[display("rfcomm error: {_0}")]
+    Rfcomm(bt_classic_rfcomm::Error),
     /// The link does not satisfy the configured security requirements.
     #[display("insufficient link security")]
     InsufficientSecurity,

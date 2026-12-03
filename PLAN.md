@@ -1,8 +1,9 @@
 # `bt-classic-rs` — Implementation Plan
 
 **Status:** The core, A2DP, SBC/mSBC, RFCOMM, SPP, HSP, HFP, AVCTP/AVRCP
-through 1.6, OBEX/BIP cover art, HID, PBAP over L2CAP, the `bt-hci` adapter, and
-live profile interoperability layers are implemented. The next track is
+through 1.6, transport-neutral OBEX with L2CAP and RFCOMM adapters, BIP cover
+art, HID, PBAP over both L2CAP and RFCOMM, the `bt-hci` adapter, and live
+profile interoperability layers are implemented. The next track is
 interoperability and conformance completion. Current state and milestone
 history are in [`doc/STATUS.md`](doc/STATUS.md); the design is in
 [`doc/ARCHITECTURE.md`](doc/ARCHITECTURE.md).
@@ -14,7 +15,7 @@ history are in [`doc/STATUS.md`](doc/STATUS.md); the design is in
 **Profile crates:** `bt-classic-a2dp`, `bt-classic-rfcomm`, `bt-classic-spp`,
 `bt-classic-hfp` (HFP + HSP), `bt-classic-obex` (OBEX/GOEP + BIP),
 `bt-classic-avrcp`, `bt-classic-hid` (HIDP host/device), and
-`bt-classic-pbap` (PBAP over OBEX/L2CAP).
+`bt-classic-pbap` (PBAP over OBEX/L2CAP or RFCOMM).
 
 **Adapter:** `bt-classic-embassy`, built on `bt-hci` with async and blocking
 runners.
@@ -132,8 +133,9 @@ crates, and memory/feature matrices are documented.
 - Fixed-channel registration for ATT/SMP.
 - A2DP multi-stream/bidirectional audio and runtime role changes.
 - Remaining classic profiles: PAN/BNEP, OPP, FTP, MAP, SYNC, DUN, SAP, and
-  Device ID/PnP. PBAP is implemented over L2CAP; RFCOMM-bearer PBAP, OPP, FTP,
-  MAP, and SYNC wait for the shared OBEX transport to support RFCOMM.
+  Device ID/PnP. OBEX now has a transport-neutral core plus L2CAP and RFCOMM
+  adapters, so OPP, FTP, MAP, and SYNC can be added without another OBEX session
+  implementation.
 - Optional A2DP codecs beyond SBC (AAC, aptX, LDAC).
 
 ## Suggested next steps

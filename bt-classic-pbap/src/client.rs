@@ -1,19 +1,23 @@
 //! The sans-IO PBAP client equipment (PCE) facade.
 //!
-//! A client discovers the peer's Phonebook Access Server over SDP, opens the
-//! OBEX channel, and issues PullPhoneBook, PullvCardListing, PullvCardEntry,
-//! SETPATH, and ABORT operations. The facade owns one
-//! [`bt_classic_obex::ObexSession`] and one SDP discovery state machine, and
-//! returns [`bt_classic_core::L2capAction`] values for both.
+//! A client discovers the peer's Phonebook Access Server over SDP, chooses the
+//! advertised OBEX bearer, and issues PullPhoneBook, PullvCardListing,
+//! PullvCardEntry, SETPATH, and ABORT operations. L2CAP is selected when the
+//! record advertises it; RFCOMM is used otherwise. The application owns the
+//! shared `RfcommSession` and applies the RFCOMM actions this facade emits.
 
 use bt_classic_core::{
-    ActionSource, ConnHandle, Event, Instant, L2capAction, SdpEvent, sdp::SDP_PSM,
+    ConnHandle, Event, Instant, L2capAction, L2capEvent, LinkEvent, SdpEvent, sdp::SDP_PSM,
 };
-use bt_classic_obex::{GetRequest, ObexConfig, ObexEvent, ObexRole, ObexSession};
+use bt_classic_obex::sdp::{Bearer, BearerPreference};
+use bt_classic_obex::{
+    GetRequest, ObexAction, ObexEvent, ObexL2cap, ObexL2capConfig, ObexRfcomm, ObexRfcommConfig,
+};
+use bt_classic_rfcomm::RfcommEvent;
 
 use crate::params::ApplicationParameters;
 use crate::profile::{
-    ClientEvent, ClientState, MAX_PATH, MAX_PATH_ELEMENT, ObjectType, PSE, PSM,
+    ClientEvent, ClientState, MAX_PATH, MAX_PATH_ELEMENT, ObjectType, PSE, PbapConfig,
     SETPATH_DONT_CREATE, TARGET,
 };
 use crate::sdp::{self, Discovery, SdpAction};
@@ -27,17 +31,20 @@ struct FolderNavigation {
 
 /// A sans-IO Phonebook Access client.
 ///
-/// `PACKET`, `BODY`, `ACTIONS`, `EVENTS`, and `OUT` are the corresponding
-/// [`ObexSession`] capacities.
+/// `PACKET`, `BODY`, `ACTIONS`, `EVENTS`, and `OUT` are the corresponding OBEX
+/// core and adapter capacities.
 pub struct PbapClient<
     const PACKET: usize = 512,
     const BODY: usize = 512,
     const ACTIONS: usize = 8,
     const EVENTS: usize = 8,
-    const OUT: usize = 2,
+    const OUT: usize = 4,
 > {
-    session: ObexSession<PACKET, BODY, ACTIONS, EVENTS, OUT>,
+    l2cap: ObexL2cap<PACKET, BODY, ACTIONS, EVENTS, OUT>,
+    rfcomm: ObexRfcomm<PACKET, BODY, ACTIONS, EVENTS, OUT>,
     discovery: Discovery,
+    preference: BearerPreference,
+    bearer: Option<Bearer>,
     handle: Option<ConnHandle>,
     state: ClientState,
     active: Option<ObjectType>,
@@ -53,15 +60,14 @@ impl<
     const ACTIONS: usize,
     const EVENTS: usize,
     const OUT: usize,
-> ActionSource for PbapClient<PACKET, BODY, ACTIONS, EVENTS, OUT>
+> bt_classic_obex::ObexActionSource for PbapClient<PACKET, BODY, ACTIONS, EVENTS, OUT>
 {
-    type Action<'a>
-        = L2capAction<'a>
-    where
-        Self: 'a;
-
-    fn poll_action(&mut self) -> Option<L2capAction<'_>> {
+    fn poll_obex_action(&mut self) -> Option<ObexAction<'_>> {
         PbapClient::poll_action(self)
+    }
+
+    fn obex_send_complete(&mut self, result: Result<(), bt_classic_rfcomm::Error>) {
+        PbapClient::send_complete(self, result);
     }
 }
 
@@ -74,15 +80,36 @@ impl<
 > PbapClient<PACKET, BODY, ACTIONS, EVENTS, OUT>
 {
     /// Creates a PBAP client.
-    ///
-    /// The supplied [`ObexConfig`] is adjusted to use the PBAP OBEX target UUID
-    /// and to search for the PSE service over SDP.
-    pub fn new(mut config: ObexConfig) -> Result<Self, Error> {
-        config.target = Some(TARGET);
-        config.discovery_uuid = PSE;
+    pub fn new(config: PbapConfig) -> Result<Self, Error> {
+        let mut obex = config.obex;
+        obex.target = Some(TARGET);
+        let l2cap = ObexL2cap::new(
+            bt_classic_obex::ObexRole::Client,
+            ObexL2capConfig {
+                obex,
+                security: config.security,
+                params: config.l2cap_params,
+                discovery_uuid: PSE,
+                sdp_max_bytes: config.sdp_max_bytes,
+            },
+        )?;
+        let rfcomm = ObexRfcomm::new(
+            bt_classic_obex::ObexRole::Client,
+            ObexRfcommConfig {
+                obex,
+                security: config.security,
+                server_channel: config.rfcomm_server_channel,
+                discovery_uuid: PSE,
+                sdp_max_bytes: config.sdp_max_bytes,
+                preference: config.preference,
+            },
+        )?;
         Ok(Self {
-            session: ObexSession::new(ObexRole::Client, config)?,
+            l2cap,
+            rfcomm,
             discovery: sdp::discovery(),
+            preference: config.preference,
+            bearer: None,
             handle: None,
             state: ClientState::Idle,
             active: None,
@@ -105,39 +132,78 @@ impl<
         self.handle
     }
 
-    /// Returns the OBEX connection identifier.
-    pub fn connection_id(&self) -> Option<u32> {
-        self.session.connection_id()
+    /// Returns the selected OBEX bearer.
+    #[must_use]
+    pub const fn bearer(&self) -> Option<Bearer> {
+        self.bearer
     }
 
-    /// Returns the local L2CAP channel.
+    /// Returns the OBEX connection identifier.
+    pub fn connection_id(&self) -> Option<u32> {
+        match self.bearer {
+            Some(Bearer::L2cap { .. }) => self.l2cap.connection_id(),
+            Some(Bearer::Rfcomm { .. }) => self.rfcomm.connection_id(),
+            None => None,
+        }
+    }
+
+    /// Returns the local L2CAP channel for the L2CAP bearer.
     #[must_use]
     pub const fn channel(&self) -> Option<bt_classic_core::ChannelId> {
-        self.session.channel()
+        self.l2cap.channel()
+    }
+
+    /// Returns the local RFCOMM DLCI for the RFCOMM bearer.
+    #[must_use]
+    pub const fn dlci(&self) -> Option<u8> {
+        self.rfcomm.dlci()
     }
 
     /// Returns whether the OBEX connection is established.
     #[must_use]
     pub const fn is_connected(&self) -> bool {
-        self.session.is_connected()
+        match self.bearer {
+            Some(Bearer::L2cap { .. }) => self.l2cap.is_connected(),
+            Some(Bearer::Rfcomm { .. }) => self.rfcomm.is_connected(),
+            None => false,
+        }
     }
 
     /// Returns the peer's maximum OBEX packet length.
     #[must_use]
     pub const fn peer_max_packet(&self) -> u16 {
-        self.session.peer_max_packet()
+        match self.bearer {
+            Some(Bearer::L2cap { .. }) => self.l2cap.peer_max_packet(),
+            Some(Bearer::Rfcomm { .. }) => self.rfcomm.peer_max_packet(),
+            None => 0,
+        }
     }
 
     /// Returns the number of dropped events.
     #[must_use]
     pub const fn events_dropped(&self) -> u32 {
-        self.session.events_dropped()
+        self.l2cap
+            .events_dropped()
+            .saturating_add(self.rfcomm.events_dropped())
     }
 
     /// Returns the number of malformed packets observed.
     #[must_use]
     pub const fn protocol_errors(&self) -> u32 {
-        self.session.protocol_errors()
+        self.l2cap
+            .protocol_errors()
+            .saturating_add(self.rfcomm.protocol_errors())
+    }
+
+    /// Registers the OBEX L2CAP PSM with the L2CAP bearer policy.
+    ///
+    /// A client using RFCOMM registers the RFCOMM PSM on the `RfcommSession` it
+    /// shares with the application.
+    pub fn register_psms(
+        &self,
+        stack: &mut impl bt_classic_core::StackOps,
+    ) -> Result<(), bt_classic_core::Error> {
+        self.l2cap.register_psms(stack)
     }
 
     /// Starts a session by discovering the peer's PSE service over SDP.
@@ -152,7 +218,7 @@ impl<
         Ok(())
     }
 
-    /// Starts a session against a known OBEX PSM without SDP discovery.
+    /// Starts a session against a known OBEX PSM (L2CAP bearer).
     pub fn connect_direct(
         &mut self,
         now: Instant,
@@ -161,7 +227,23 @@ impl<
     ) -> Result<(), Error> {
         self.now = now;
         self.handle = Some(handle);
-        self.session.connect_direct(now, handle, psm)?;
+        self.bearer = Some(Bearer::L2cap { psm });
+        self.l2cap.connect_direct(now, handle, psm)?;
+        self.state = ClientState::Connecting;
+        Ok(())
+    }
+
+    /// Starts a session against a known RFCOMM server channel.
+    pub fn connect_channel(
+        &mut self,
+        now: Instant,
+        handle: ConnHandle,
+        server_channel: u8,
+    ) -> Result<(), Error> {
+        self.now = now;
+        self.handle = Some(handle);
+        self.bearer = Some(Bearer::Rfcomm { server_channel });
+        self.rfcomm.connect_channel(now, handle, server_channel)?;
         self.state = ClientState::Connecting;
         Ok(())
     }
@@ -172,7 +254,11 @@ impl<
         self.folder = None;
         self.pending_folder_step = false;
         self.state = ClientState::Disconnecting;
-        self.session.disconnect(now)?;
+        match self.bearer {
+            Some(Bearer::L2cap { .. }) => self.l2cap.disconnect(now)?,
+            Some(Bearer::Rfcomm { .. }) => self.rfcomm.disconnect(now)?,
+            None => {}
+        }
         Ok(())
     }
 
@@ -181,16 +267,12 @@ impl<
         self.now = now;
         self.require_connected()?;
         self.folder = None;
-        self.session
-            .set_path_with(now, SETPATH_DONT_CREATE, Some(b""))?;
+        self.session_set_path(now, SETPATH_DONT_CREATE, Some(b""))?;
         self.state = ClientState::Transferring;
         Ok(())
     }
 
     /// Navigates to an absolute folder path such as `/telecom/pb`.
-    ///
-    /// The client first returns to the root and then sends one `SETPATH` per
-    /// path element. Empty elements and duplicate separators are ignored.
     pub fn set_folder(&mut self, now: Instant, path: &[u8]) -> Result<(), Error> {
         self.now = now;
         self.require_connected()?;
@@ -204,10 +286,7 @@ impl<
             len: path.len() as u8,
             offset: 0,
         };
-        self.session
-            .set_path_with(now, SETPATH_DONT_CREATE, Some(b""))?;
-        // Keep the navigation only after the first request was accepted, so a
-        // busy action queue cannot leave a half-started folder walk behind.
+        self.session_set_path(now, SETPATH_DONT_CREATE, Some(b""))?;
         self.folder = Some(folder);
         self.state = ClientState::Transferring;
         Ok(())
@@ -218,7 +297,7 @@ impl<
         self.now = now;
         self.require_connected()?;
         self.folder = None;
-        self.session.set_path_with(now, flags, name)?;
+        self.session_set_path(now, flags, name)?;
         self.state = ClientState::Transferring;
         Ok(())
     }
@@ -239,9 +318,6 @@ impl<
     }
 
     /// Pulls a vCard listing.
-    ///
-    /// `name` is relative to the current folder; pass `None` for the current
-    /// folder itself.
     pub fn pull_vcard_listing(
         &mut self,
         now: Instant,
@@ -290,7 +366,11 @@ impl<
     pub fn abort(&mut self, now: Instant) -> Result<(), Error> {
         self.now = now;
         self.require_connected()?;
-        self.session.abort(now)?;
+        match self.bearer {
+            Some(Bearer::L2cap { .. }) => self.l2cap.abort(now)?,
+            Some(Bearer::Rfcomm { .. }) => self.rfcomm.abort(now)?,
+            None => return Err(Error::UnexpectedState),
+        }
         self.state = ClientState::Transferring;
         Ok(())
     }
@@ -298,26 +378,31 @@ impl<
     /// Handles a normalized core event.
     pub fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Error> {
         self.now = now;
-        self.session.handle_core_event(now, event)?;
+        self.l2cap.handle_core_event(now, event)?;
+        self.rfcomm.handle_core_event(now, event)?;
         match event.link() {
-            Some(bt_classic_core::LinkEvent::Connected { handle, .. }) => {
+            Some(LinkEvent::Connected { handle, .. }) => {
                 if self.handle.is_none() {
                     self.handle = Some(handle);
                 }
             }
-            Some(bt_classic_core::LinkEvent::Disconnected { .. }) => {
+            Some(LinkEvent::Disconnected { .. }) => {
                 self.discovery.reset();
                 self.handle = None;
                 self.folder = None;
                 self.pending_folder_step = false;
                 self.active = None;
+                self.bearer = None;
                 self.state = ClientState::Idle;
+            }
+            Some(LinkEvent::SecurityRequired { .. }) => {
+                self.state = ClientState::WaitingForSecurity;
             }
             _ => {}
         }
         if let Some(l2cap) = event.l2cap() {
             match l2cap {
-                bt_classic_core::L2capEvent::Opened {
+                L2capEvent::Opened {
                     handle,
                     cid,
                     psm,
@@ -327,7 +412,7 @@ impl<
                     self.discovery
                         .on_channel_opened(handle, cid, psm, direction);
                 }
-                bt_classic_core::L2capEvent::Closed { cid, .. } => {
+                L2capEvent::Closed { cid, .. } => {
                     let closed_early = self.discovery.on_channel_closed(cid).is_err();
                     if closed_early {
                         self.discovery.reset();
@@ -346,20 +431,40 @@ impl<
         Ok(())
     }
 
+    /// Consumes an RFCOMM event from the application's shared session.
+    pub fn handle_rfcomm_event(
+        &mut self,
+        now: Instant,
+        event: &RfcommEvent<'_>,
+    ) -> Result<(), Error> {
+        self.now = now;
+        if matches!(self.bearer, Some(Bearer::L2cap { .. })) {
+            return Ok(());
+        }
+        self.rfcomm
+            .handle_rfcomm_event(now, event)
+            .map_err(Error::from)
+    }
+
     /// Advances time-based state.
     pub fn handle_timeout(&mut self, now: Instant) {
         self.now = now;
-        self.session.handle_timeout(now);
+        self.l2cap.handle_timeout(now);
+        self.rfcomm.handle_timeout(now);
     }
 
     /// Returns the next timer deadline.
-    #[must_use]
-    pub const fn next_deadline(&self) -> Option<Instant> {
-        self.session.next_deadline()
+    pub fn next_deadline(&self) -> Option<Instant> {
+        match (self.l2cap.next_deadline(), self.rfcomm.next_deadline()) {
+            (Some(a), Some(b)) => Some(if Instant::reached(b, a) { b } else { a }),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        }
     }
 
-    /// Returns the next action to apply to the core.
-    pub fn poll_action(&mut self) -> Option<L2capAction<'_>> {
+    /// Returns the next action to apply.
+    pub fn poll_action(&mut self) -> Option<ObexAction<'_>> {
         if self.pending_folder_step {
             self.pending_folder_step = false;
             if let Err(error) = self.advance_folder() {
@@ -370,20 +475,30 @@ impl<
         }
 
         if let Some(action) = self.discovery.pop_action() {
-            return Some(match action {
+            return Some(ObexAction::L2cap(match action {
                 SdpAction::Connect(handle) => L2capAction::SdpConnect { handle },
                 SdpAction::Search(handle) => L2capAction::SdpSearch {
                     handle,
                     pattern: self.discovery.pattern(),
                     attributes: self.discovery.attributes(),
-                    max_bytes: self.session.config().sdp_max_bytes,
+                    max_bytes: self.l2cap.config().sdp_max_bytes,
                 },
                 SdpAction::Continue(handle) => L2capAction::SdpContinue { handle },
                 SdpAction::Disconnect(handle) => L2capAction::SdpDisconnect { handle },
-            });
+            }));
         }
 
-        self.session.poll_action()
+        match self.bearer {
+            Some(Bearer::L2cap { .. }) => self.l2cap.poll_action().map(ObexAction::L2cap),
+            Some(Bearer::Rfcomm { .. }) => self.rfcomm.poll_action(),
+            None => None,
+        }
+    }
+
+    /// Commits or retries the RFCOMM send most recently returned by
+    /// [`Self::poll_action`].
+    pub fn send_complete(&mut self, result: Result<(), bt_classic_rfcomm::Error>) {
+        self.rfcomm.send_complete(result);
     }
 
     /// Returns the next application event.
@@ -392,7 +507,11 @@ impl<
             return Some(ClientEvent::Error(error));
         }
         let active = self.active;
-        let event = self.session.poll_event()?;
+        let event = match self.bearer {
+            Some(Bearer::L2cap { .. }) => self.l2cap.poll_event()?,
+            Some(Bearer::Rfcomm { .. }) => self.rfcomm.poll_event()?,
+            None => return None,
+        };
         Some(match event {
             ObexEvent::Connected {
                 handle,
@@ -462,6 +581,7 @@ impl<
                 self.active = None;
                 self.folder = None;
                 self.pending_folder_step = false;
+                self.bearer = None;
                 ClientEvent::Disconnected { handle, reason }
             }
             ObexEvent::SecurityRequired {
@@ -494,7 +614,7 @@ impl<
         match event {
             SdpEvent::ServiceRecord { attributes, .. } => {
                 self.discovery.on_record(
-                    sdp::parse_record(attributes)
+                    sdp::parse_record_with_preference(attributes, self.preference)
                         .map(|info| info.usable_for_client().then_some(info))
                         .map_err(|_| sdp::DiscoveryError::NotFound),
                 );
@@ -506,11 +626,23 @@ impl<
                 }
                 let result = self.discovery.on_complete(handle).map_err(Error::from);
                 match result {
-                    Ok(info) => {
-                        let psm = info.psm.unwrap_or(PSM);
-                        self.session.connect_direct(self.now, handle, psm)?;
-                        self.state = ClientState::Connecting;
-                    }
+                    Ok(info) => match info.bearer {
+                        Some(Bearer::L2cap { psm }) => {
+                            self.bearer = Some(Bearer::L2cap { psm });
+                            self.l2cap.connect_direct(self.now, handle, psm)?;
+                            self.state = ClientState::Connecting;
+                        }
+                        Some(Bearer::Rfcomm { server_channel }) => {
+                            self.bearer = Some(Bearer::Rfcomm { server_channel });
+                            self.rfcomm
+                                .connect_channel(self.now, handle, server_channel)?;
+                            self.state = ClientState::Connecting;
+                        }
+                        None => {
+                            self.state = ClientState::Idle;
+                            self.set_error(Error::NotFound);
+                        }
+                    },
                     Err(error) => {
                         self.state = ClientState::Idle;
                         self.set_error(error);
@@ -539,17 +671,33 @@ impl<
         self.require_connected()?;
         let mut encoded = [0u8; bt_classic_obex::MAX_APPLICATION_PARAMETERS];
         let length = parameters.encode(&mut encoded)?;
-        self.session.get_with(
-            now,
-            GetRequest {
-                name,
-                object_type: Some(object.as_bytes()),
-                application_parameters: (length != 0).then_some(&encoded[..length]),
-                ..GetRequest::default()
-            },
-        )?;
+        let request = GetRequest {
+            name,
+            object_type: Some(object.as_bytes()),
+            application_parameters: (length != 0).then_some(&encoded[..length]),
+            ..GetRequest::default()
+        };
+        match self.bearer {
+            Some(Bearer::L2cap { .. }) => self.l2cap.get_with(now, request)?,
+            Some(Bearer::Rfcomm { .. }) => self.rfcomm.get_with(now, request)?,
+            None => return Err(Error::UnexpectedState),
+        }
         self.active = Some(object);
         self.state = ClientState::Transferring;
+        Ok(())
+    }
+
+    fn session_set_path(
+        &mut self,
+        now: Instant,
+        flags: u8,
+        name: Option<&[u8]>,
+    ) -> Result<(), Error> {
+        match self.bearer {
+            Some(Bearer::L2cap { .. }) => self.l2cap.set_path_with(now, flags, name)?,
+            Some(Bearer::Rfcomm { .. }) => self.rfcomm.set_path_with(now, flags, name)?,
+            None => return Err(Error::UnexpectedState),
+        }
         Ok(())
     }
 
@@ -580,10 +728,7 @@ impl<
             self.state = ClientState::Connected;
             return Ok(());
         }
-        self.session
-            .set_path_with(self.now, SETPATH_DONT_CREATE, Some(&segment[..length]))?;
-        // Advance only after the request was queued: a full action queue or
-        // output queue must not skip a path element.
+        self.session_set_path(self.now, SETPATH_DONT_CREATE, Some(&segment[..length]))?;
         if let Some(folder) = self.folder.as_mut() {
             folder.offset = index as u8;
         }
@@ -591,7 +736,7 @@ impl<
     }
 
     fn require_connected(&self) -> Result<(), Error> {
-        if self.session.is_connected() {
+        if self.is_connected() {
             Ok(())
         } else {
             Err(Error::UnexpectedState)

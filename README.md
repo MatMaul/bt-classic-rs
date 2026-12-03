@@ -36,18 +36,20 @@ The workspace currently contains fifteen crates:
   absolute volume, notifications, automatic target responses, an optional
   AVRCP 1.6 cover-art OBEX/BIP Image Pull facade, and controller/target SDP
   records. The facades are generic over their buffer capacities.
-- [`bt-classic-obex`](bt-classic-obex/) — the sans-IO OBEX/GOEP session and
-  BIP Image Pull client/server used by AVRCP 1.6 cover art: header and packet
-  codecs, CONNECT/DISCONNECT/GET/PUT/ABORT/SETPATH, single-response mode,
-  chunked object transfer, image-properties parsing, and BIP/Imaging
-  Responder SDP records.
+- [`bt-classic-obex`](bt-classic-obex/) — a transport-neutral sans-IO
+  OBEX/GOEP core with thin L2CAP and RFCOMM adapters, plus the BIP Image Pull
+  client/server used by AVRCP 1.6 cover art: header and packet codecs,
+  CONNECT/DISCONNECT/GET/PUT/ABORT/SETPATH, single-response mode, chunked
+  object transfer, bearer-aware SDP, image-properties parsing, and BIP/Imaging
+  Responder records.
 - [`bt-classic-hid`](bt-classic-hid/) — the sans-IO HID Profile (HIDP)
   host/device crate: the HIDP message codec, boot and report protocols,
   input/output/feature reports, GET/SET report, protocol, and idle requests,
   bounded multi-device host tracking, a report-descriptor walker, and HID
   Device SDP records.
 - [`bt-classic-pbap`](bt-classic-pbap/) — the sans-IO Phonebook Access Profile:
-  `PbapClient`/`PbapServer` facades over OBEX, PCE/PSE SDP records, the PBAP
+  `PbapClient`/`PbapServer` facades over OBEX on L2CAP or RFCOMM, PCE/PSE SDP
+  records including RFCOMM and dual-bearer variants, bearer selection, the PBAP
   application-parameter codec, folder helpers, a bounded vCard-listing parser,
   PullPhoneBook/PullvCardListing/PullvCardEntry, size queries, number lookup,
   and SETPATH navigation.
@@ -198,8 +200,8 @@ The core builds for targets without `std` and denies `unsafe_code`.
 ## Status
 
 The core, A2DP, SBC/mSBC, RFCOMM, SPP, HSP, HFP, AVCTP/AVRCP through 1.6,
-OBEX/BIP cover art, HID, PBAP over L2CAP, the `bt-hci` adapter, and live
-profile interoperability are implemented. The next track is interoperability
+transport-neutral OBEX/BIP cover art, HID, PBAP over L2CAP and RFCOMM, the
+`bt-hci` adapter, and live profile interoperability are implemented. The next track is interoperability
 and conformance completion.
 
 See [`doc/STATUS.md`](doc/STATUS.md) for the detailed baseline and milestone

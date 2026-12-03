@@ -33,13 +33,14 @@ during development. Live peer setup and peer-specific quirks are in
      AVDTP/A2DP, RFCOMM multiplexer/DLC/credit states.
    - Implemented: HFP SLC/indicators/codec negotiation, HSP call/audio states,
      AVCTP transaction matching, AVRCP CT/TG command/notification states,
+     transport-neutral OBEX sessions, RFCOMM OBEX framing/flow control,
      OBEX/BIP cover-art transfer states, and HID host/device transaction states.
 
 4. **End-to-end simulation**
    - Fake HCI controller responds to init, ACL, SCO, and synchronous connection
      commands.
    - Two-stack simulated links cover L2CAP, SDP, A2DP, RFCOMM, SPP, HFP/HSP,
-     AVRCP, OBEX/BIP, and HID.
+     AVRCP, OBEX/BIP, PBAP over L2CAP and shared RFCOMM, and HID.
    - Scenario tests include inquiry/connect/disconnect, RFCOMM channel setup and
      data, SPP discovery/data/acceptance, HSP ring/audio, HFP SLC/call/audio,
      AVRCP passthrough/volume/notifications, AVRCP 1.6 cover-art image transfer,
@@ -90,7 +91,7 @@ cancel superseded pull-request runs. Most jobs pass `--locked`, so a stale
   - `cargo build --target <target> --no-default-features` for
     `bt-classic-core`, `bt-classic-sbc`, `bt-classic-rfcomm`,
     `bt-classic-a2dp`, `bt-classic-spp`, `bt-classic-hfp`, `bt-classic-avrcp`,
-    `bt-classic-obex`, and `bt-classic-hid`.
+    `bt-classic-obex`, `bt-classic-pbap`, and `bt-classic-hid`.
   - The same crates with `--features alloc`, except `bt-classic-sbc`, which has
     no `alloc` feature.
   - `bt-classic-embassy` on `riscv32imac-unknown-none-elf`, with and without
@@ -167,6 +168,7 @@ cargo test -p bt-classic-obex
 cargo test -p bt-classic-tests --test stack_obex
 cargo test -p bt-classic-pbap
 cargo test -p bt-classic-tests --test stack_pbap
+cargo test -p bt-classic-tests --test stack_pbap_rfcomm
 cargo test -p bt-classic-hid
 cargo test -p bt-classic-tests --test stack_hid
 cargo test -p bt-classic-embassy
@@ -191,6 +193,7 @@ cargo build -p bt-classic-core --target riscv32imac-unknown-none-elf --no-defaul
 cargo build -p bt-classic-hfp --target riscv32imac-unknown-none-elf --no-default-features
 cargo build -p bt-classic-avrcp --target riscv32imac-unknown-none-elf --no-default-features
 cargo build -p bt-classic-obex --target riscv32imac-unknown-none-elf --no-default-features
+cargo build -p bt-classic-pbap --target riscv32imac-unknown-none-elf --no-default-features
 cargo build -p bt-classic-hid --target riscv32imac-unknown-none-elf --no-default-features
 cargo build -p bt-classic-embassy --target riscv32imac-unknown-none-elf --no-default-features
 ```

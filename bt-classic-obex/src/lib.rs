@@ -4,18 +4,24 @@
 //!
 //! - [`header`] — OBEX header identifiers, parsing, writing, and bounded values.
 //! - [`packet`] — operations, response codes, and packet framing.
-//! - [`ObexSession`] — drives one OBEX connection over one L2CAP channel and
-//!   can discover the peer's BIP service through SDP.
+//! - [`protocol::ObexSession`] — the pure, transport-neutral OBEX state machine.
+//! - [`ObexL2cap`] — the L2CAP adapter with SDP, PSM/MTU, security, and the
+//!   L2CAP lifecycle.
+//! - [`ObexRfcomm`] — the RFCOMM adapter with stream reassembly and actions for
+//!   a shared [`bt_classic_rfcomm::RfcommSession`].
+//! - [`action`] — the composed action surface and apply helpers.
 //! - [`bip`] — Basic Imaging Profile Image Pull client/server helpers and
 //!   image-properties parsing.
-//! - [`sdp`] — BIP Imaging Responder service records and discovery.
+//! - [`sdp`] — bearer-aware OBEX records and discovery.
 //!
 //! # Contract
 //!
-//! The application drives the core `Stack` as usual and forwards the relevant
-//! core events to one session per ACL connection. The session returns
-//! [`bt_classic_core::L2capAction`] values that are applied to the core: SDP
-//! and L2CAP operations. Actions must be delivered before polling again.
+//! The pure core accepts exactly one complete OBEX packet per
+//! [`protocol::ObexSession::received`] call. The L2CAP adapter maps one SDU to
+//! one packet; the RFCOMM adapter reassembles the byte stream by the 3-byte OBEX
+//! length. Actions must be delivered before polling again. An RFCOMM `Send` that
+//! returns `WouldBlock` is retained and must be completed with
+//! [`ObexRfcomm::send_complete`].
 //!
 //! Large objects are streamed as bounded `Body`/`EndOfBody` chunks. The session
 //! never allocates and never buffers a whole image. Single-response mode is
@@ -26,8 +32,8 @@
 //!
 //! # See also
 //!
-//! `doc/profiles/OBEX.md` for OBEX/GOEP and BIP Image Pull design, headers,
-//! SRM, and cover-art integration.
+//! `doc/profiles/OBEX.md` for the protocol core, bearer adapters, framing,
+//! flow control, SDP bearer selection, and BIP cover-art integration.
 
 #![no_std]
 #![deny(unsafe_code)]
@@ -36,17 +42,21 @@
 #[cfg(test)]
 extern crate std;
 
+pub mod action;
 pub mod bip;
 pub mod error;
 pub mod header;
+pub mod l2cap;
 pub mod packet;
 pub mod profile;
+pub mod protocol;
+pub mod rfcomm;
 pub mod sdp;
-mod session;
 
 /// Composes a static SDP service record. See [`bt_classic_core::sdp_record`].
 pub use bt_classic_core::sdp_record;
 
+pub use action::{ObexAction, ObexActionSource, RfcommObexAction};
 pub use bip::{
     BipClient, BipClientEvent, BipObjectType, BipRequest, BipServer, BipServerEvent,
     COVER_ART_TARGET, COVER_ART_UUID, IMAGE_PROPERTIES_TYPE, IMAGE_TYPE, ImageHandle,
@@ -54,13 +64,15 @@ pub use bip::{
 };
 pub use error::Error;
 pub use header::{Bytes, Header, HeaderIter, PacketWriter};
+pub use l2cap::{DefaultObexL2cap, ObexL2cap, ObexL2capConfig};
 pub use packet::{ConnectParams, Message, RequestOpcode, ResponseCode, VERSION as OBEX_VERSION};
 pub use profile::{
     GetRequest, MAX_APPLICATION_PARAMETERS, MAX_IMAGE_DESCRIPTOR, MAX_IMAGE_HANDLE, MAX_NAME,
     MAX_OBJECT_TYPE, MAX_TARGET, ObexConfig, ObexEvent, ObexHeaders, ObexOperation, ObexRequest,
     ObexResponse, ObexRole, ObexState, ResponseSpec,
 };
-pub use session::ObexSession;
+pub use protocol::{DisconnectReason, ObexSession};
+pub use rfcomm::{DefaultObexRfcomm, ObexRfcomm, ObexRfcommConfig};
 
 /// The L2CAP PSM used by OBEX, BIP, and AVRCP cover art.
 pub const PSM: u16 = sdp::PSM;
@@ -69,10 +81,10 @@ pub const PSM: u16 = sdp::PSM;
 pub const COVER_ART_TARGET_UUID: [u8; 16] = bip::COVER_ART_TARGET;
 
 /// A default [`ObexSession`] sized for 512-octet packets and body chunks.
-pub type DefaultObexSession = ObexSession<512, 512, 8, 8, 2>;
+pub type DefaultObexSession = ObexSession<512, 512, 8, 4>;
 
 /// A default BIP Image Pull client.
-pub type DefaultBipClient = BipClient<512, 512, 8, 8, 2>;
+pub type DefaultBipClient = BipClient<512, 512, 8, 8, 4>;
 
 /// A default BIP Imaging Responder.
-pub type DefaultBipServer = BipServer<512, 512, 8, 8, 2>;
+pub type DefaultBipServer = BipServer<512, 512, 8, 8, 4>;

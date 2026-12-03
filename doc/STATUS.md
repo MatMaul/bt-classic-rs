@@ -106,28 +106,35 @@ forward-looking plan is in [`PLAN.md`](../PLAN.md).
   AVRCP record's additional protocol descriptor list. Zephyr's AVRCP/BIP servers
   require `BT_SECURITY_L2`, GOEP selects ERTM for OBEX, and Zephyr needs
   `CONFIG_BT_L2CAP_FCS` to accept our FCS option.
-- OBEX/GOEP and BIP Image Pull: the `bt-classic-obex` crate provides the OBEX
-  header and packet codecs, `ObexSession` over L2CAP with SDP discovery or a
-  known PSM, CONNECT/DISCONNECT/GET/PUT/ABORT/SETPATH, SRM/SRMP negotiation,
-  bounded body streaming, BIP Image Pull `BipClient`/`BipServer` helpers,
-  image-properties parsing, and BIP Imaging Responder SDP records. Simulated
-  two-stack tests cover SDP discovery, direct-PSM connect, image properties,
-  SRM and non-SRM chunked images, thumbnails, malformed input, security
-  gating, and teardown. `AvrcpCoverArt` owns the BIP client/server, exposes the
-  cover-art actions/events, and is sized independently from AVCTP.
+- OBEX/GOEP and BIP Image Pull: the `bt-classic-obex` crate provides a pure,
+  transport-neutral `ObexSession` (CONNECT/DISCONNECT/GET/PUT/ABORT/SETPATH,
+  headers, application parameters, bounded body streaming, continuation, and
+  SRM/SRMP), a thin `ObexL2cap` adapter, and a thin `ObexRfcomm` adapter. The
+  L2CAP adapter keeps SDP discovery, PSM/MTU and security policy,
+  `register_psms`, and the L2CAP lifecycle. The RFCOMM adapter reassembles the
+  OBEX byte stream by the 3-byte length and emits actions for a shared
+  `RfcommSession`, with credit-aware `WouldBlock` retry without packet loss or
+  duplication. SDP parsing is bearer-aware (L2CAP, RFCOMM, both, and fallback).
+  BIP Image Pull `BipClient`/`BipServer` helpers, image-properties parsing, and
+  Imaging Responder records use the L2CAP adapter. Simulated two-stack tests
+  cover SDP discovery, direct-PSM connect, image properties, SRM and non-SRM
+  chunked images, thumbnails, malformed input, security gating, and teardown.
+  RFCOMM framing tests cover every split boundary, coalesced packets, malformed
+  lengths, disconnect mid-packet, and WouldBlock retry.
 - PBAP: `bt-classic-pbap` provides `PbapClient` and `PbapServer` facades over
-  the `bt-classic-obex` OBEX session, Phonebook Access PCE/PSE SDP records and
-  client discovery, the PBAP application-parameter codec (order, search,
-  listing limits, property selectors, vCard format, size, counters, database
-  identifier, and supported features), repository/phonebook path helpers, a
-  bounded vCard-listing parser, PullPhoneBook, PullvCardListing,
-  PullvCardEntry, size queries, number lookup, root-relative SETPATH
-  navigation, and ABORT. Simulated two-stack tests cover SDP discovery, OBEX
-  setup, folder navigation, size queries, phonebook/listing/vCard transfer,
-  number lookup, and teardown. Live interop covers BTstack's PCE against our
-  PSE over SDP, OBEX/L2CAP ERTM, size query, phonebook, folder navigation,
-  listing, and vCard pull. The shared OBEX session supports the L2CAP bearer;
-  PBAP over RFCOMM is not implemented.
+  the new OBEX core, Phonebook Access PCE/PSE SDP records (L2CAP, RFCOMM, and
+  dual-bearer), bearer selection from the PSE record, the PBAP
+  application-parameter codec (order, search, listing limits, property
+  selectors, vCard format, size, counters, database identifier, and supported
+  features), repository/phonebook path helpers, a bounded vCard-listing parser,
+  PullPhoneBook, PullvCardListing, PullvCardEntry, size queries, number lookup,
+  root-relative SETPATH navigation, and ABORT. Simulated two-stack tests cover
+  L2CAP and shared-RFCOMM PBAP, SDP discovery, bearer selection, folder
+  navigation, size queries, phonebook/listing/vCard transfer, number lookup,
+  and teardown. Live interop covers BTstack's PCE against our PSE over SDP,
+  OBEX/L2CAP ERTM, size query, phonebook, folder navigation, listing, and vCard
+  pull. BTstack has no PSE, so our RFCOMM client path is covered by the
+  in-process two-stack suite.
 - HID: `bt-classic-hid` provides `HidHost` and `HidDevice` facades, the
   HIDP message codec (HANDSHAKE, HID_CONTROL, HID_GET/SET_REPORT,
   HID_GET/SET_PROTOCOL, HID_GET/SET_IDLE, HID_DATA), boot and report
@@ -184,8 +191,8 @@ forward-looking plan is in [`PLAN.md`](../PLAN.md).
 - Dynamic SDP record registration (static multi-profile composition is
   implemented).
 - Remaining classic profiles: PAN/BNEP, OPP/FTP/MAP/SYNC, DUN, SAP, and Device
-  ID/PnP. PBAP is implemented over L2CAP; its RFCOMM bearer is deferred with the
-  other OBEX profiles.
+  ID/PnP. PBAP is implemented over both L2CAP and RFCOMM; the other OBEX
+  profiles can reuse the shared core and adapters.
 
 Next work is M8 (interoperability and conformance completion). See the roadmap
 in [`PLAN.md`](../PLAN.md).
@@ -240,13 +247,13 @@ were removed once the work landed. In short:
   independent teardown. BTstack has no BIP Image Pull responder; Bumble has no
   BIP/OBEX implementation.
 - PBAP is implemented: `bt-classic-pbap` provides the PCE/PSE facades, the
-  application-parameter codec, SDP records and discovery, phonebook/folder
-  helpers, a bounded listing parser, and the PullPhoneBook/PullvCardListing/
-  PullvCardEntry/size/number-lookup/SETPATH flows. Simulated two-stack tests
-  cover discovery, folder navigation, both size queries, the three object
-  types, number lookup, and teardown. Live interop runs BTstack's client
-  against our PSE. The L2CAP bearer is supported; RFCOMM PBAP remains deferred
-  with the shared OBEX transport.
+  application-parameter codec, L2CAP/RFCOMM/dual SDP records and discovery,
+  bearer selection, phonebook/folder helpers, a bounded listing parser, and the
+  PullPhoneBook/PullvCardListing/PullvCardEntry/size/number-lookup/SETPATH
+  flows. Simulated two-stack tests cover discovery, L2CAP and shared-RFCOMM
+  transports, folder navigation, both size queries, the three object types,
+  number lookup, and teardown. Live interop runs BTstack's client against our
+  PSE over L2CAP; BTstack has no PSE, so the reverse direction is in-process.
 - M7 is implemented: `bt-classic-hid` provides the HIDP codec, host/device
   facades, boot and report protocols, report and control transactions, a
   bounded descriptor walker, and HID SDP records. Simulated two-stack tests

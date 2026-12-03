@@ -2,8 +2,8 @@
 
 The crate implements the Phonebook Access Profile: a Phonebook Access Client
 (PCE) that discovers and reads a peer's phonebook, and a Phonebook Access
-Server (PSE) that exposes a local phonebook store over OBEX. It builds on
-`bt-classic-obex` and the core SDP/L2CAP APIs.
+Server (PSE) that exposes a local phonebook store over OBEX. It builds on the
+transport-neutral `bt-classic-obex` core and its L2CAP and RFCOMM adapters.
 
 ## Scope and bearer
 
@@ -12,18 +12,32 @@ Server (PSE) that exposes a local phonebook store over OBEX. It builds on
   ABORT.
 - Client-side discovery of the peer's PSE record and server-side PSE/PCE SDP
   records.
-- OBEX over L2CAP on the OBEX PSM (`0x1001`).
+- OBEX over L2CAP on the OBEX PSM (`0x1001`) and OBEX over RFCOMM on the
+  record's advertised server channel.
+- A client chooses the bearer from the PSE record. The default preference is
+  L2CAP with RFCOMM fallback; `PbapConfig::preference` can require one bearer
+  or prefer RFCOMM.
 - The application owns the phonebook database, vCard bodies, folder
-  authorization, and search policy. The server facade never stores or
-  allocates a whole phonebook.
-- PBAP over RFCOMM is not implemented. The shared `bt-classic-obex` session
-  currently supports the L2CAP bearer only, so a peer that advertises PBAP only
-  over RFCOMM cannot be reached. The PSE record advertises the L2CAP bearer and
-  the `GoepL2capPsm` attribute.
-- Live interoperability runs BTstack's Phonebook Access Client against our PSE:
-  SDP discovery, OBEX over L2CAP in ERTM, phonebook size, phonebook, folder
-  navigation, vCard listing, and vCard pull. BTstack has no PSE, so our client
-  is exercised by the in-process two-stack suite rather than a live peer.
+  authorization, search policy, and (for RFCOMM) the shared `RfcommSession`.
+  The server facade never stores or allocates a whole phonebook.
+
+## Configuration
+
+```rust
+pub struct PbapConfig {
+    pub obex: ObexConfig,                 // target, SRM, packet size, timeout
+    pub security: Option<SecurityRequirements>,
+    pub l2cap_params: L2capChannelParams,
+    pub sdp_max_bytes: u16,
+    pub rfcomm_server_channel: u8,
+    pub preference: BearerPreference,
+}
+```
+
+`PbapClient::new` and `PbapServer::new` take this config. The OBEX target UUID
+is always set to PBAP. The client registers the OBEX L2CAP PSM with
+`register_psms`; the application registers the RFCOMM PSM on the `RfcommSession`
+it shares with SPP/HFP/PBAP.
 
 ## Objects and folder layout
 
@@ -82,25 +96,31 @@ response parameters (`ClientEvent::Response`).
 
 ## SDP records
 
-- PSE: `ServiceClassIDList` contains Phonebook Access PSE (`0x112f`) and
+- PSE L2CAP: `ServiceClassIDList` contains Phonebook Access PSE (`0x112f`) and
   Phonebook Access (`0x1130`); `ProtocolDescriptorList` contains L2CAP with the
   OBEX PSM and OBEX; the profile descriptor advertises PBAP 1.2; the
   `SupportedFeatures` attribute (`0x0317`) is a 32-bit bitmask and
   `GoepL2capPsm` (`0x0200`) carries the PSM.
+- PSE RFCOMM: the protocol descriptor list contains L2CAP PSM `0x0003`, the
+  RFCOMM server channel, and OBEX. Use `pbap_pse_rfcomm_record!`.
+- PSE dual bearer: the primary list is L2CAP + OBEX and the
+  `AdditionalProtocolDescriptorList` carries RFCOMM + OBEX. Use
+  `pbap_pse_dual_record!`.
 - PCE: `ServiceClassIDList` contains Phonebook Access PCE (`0x112e`).
-- Build a composed database with `pbap_pse_record!` and `pbap_pce_record!`, or
-  use `sdp::PSE_RECORD`/`sdp::PCE_RECORD`. Pass the feature set the
-  application actually implements to the PSE macro; the default record
-  advertises every feature this crate names.
+  `pbap_pce_record!` and `pbap_pce_rfcomm_record!` build L2CAP and RFCOMM
+  variants.
+- Use `sdp::PSE_RECORD`/`sdp::PCE_RECORD` for the default L2CAP records.
 - Record handles come from `bt_classic_core::PBAP_HANDLE_RANGE`
   (`0x0008_0000`-`0x0008_00ff`).
+- Record parsing returns both bearer options and the selected `Bearer`;
+  `L2capOnly`/`RfcommOnly` reject a record that does not advertise that bearer.
 
 ## Client
 
-`PbapClient` owns one `ObexSession` and one SDP discovery:
+`PbapClient` owns one L2CAP adapter, one RFCOMM adapter, and one SDP discovery:
 
 ```rust
-client.connect(now, handle)?;              // discover PSE over SDP
+client.connect(now, handle)?;              // discover PSE and select bearer
 client.set_folder(now, b"/telecom/pb")?;   // root, telecom, pb
 client.get_phonebook_size(now, b"/telecom/pb.vcf")?;
 client.pull_phonebook(now, b"/telecom/pb.vcf", &parameters)?;
@@ -111,15 +131,25 @@ client.disconnect(now)?;
 ```
 
 `connect_direct` skips SDP when the application already knows the peer's OBEX
-PSM. Borrowed body chunks arrive as `ClientEvent::Data`; the final response
-arrives as `ClientEvent::Complete`. The `vcard::Listing` parser iterates over a
-listing body without allocating.
+PSM; `connect_channel` does the same for a known RFCOMM server channel.
+Borrowed body chunks arrive as `ClientEvent::Data`; the final response arrives
+as `ClientEvent::Complete`. The `vcard::Listing` parser iterates over a listing
+body without allocating.
+
+`poll_action` returns `PbapAction` (`ObexAction`):
+
+- `ObexAction::L2cap` covers SDP and L2CAP operations.
+- `ObexAction::Rfcomm` covers shared-RFCOMM lifecycle and data operations.
+  Apply it to the shared `RfcommSession`. After a `Send`, call
+  `client.send_complete(result)` with the RFCOMM result; `WouldBlock` retains
+  the packet for a retry.
 
 ## Server
 
-`PbapServer` accepts OBEX channels and exposes `ServerEvent::Request` with a
-normalized `PbapRequest` (operation, object type, name, decoded parameters,
-SRM state). The application answers with:
+`PbapServer` can accept either bearer. It owns one L2CAP adapter and one RFCOMM
+adapter and exposes `ServerEvent::Request` with a normalized `PbapRequest`
+(operation, object type, name, decoded parameters, SRM state). The application
+answers with:
 
 - `respond_phonebook`
 - `respond_listing`
@@ -132,6 +162,23 @@ SRM state). The application answers with:
 The server does not enforce folder existence or authorization. A PSE should
 reject `PUT` (PBAP is read-only) and answer `ABORT` with success; the test
 harness shows one policy.
+
+### Shared RFCOMM and coexistence
+
+- The server facade does not own an `RfcommSession`. The application creates
+  one per ACL link, shares it with SPP/HFP/PBAP, forwards every core event to
+  it, and forwards its `RfcommEvent` values to `PbapServer::handle_rfcomm_event`.
+- PBAP on one facade uses one active connection at a time. An L2CAP session and
+  an RFCOMM session cannot coexist on the same `PbapServer`; the first bearer
+  that becomes active wins. An inbound RFCOMM DLC on the PBAP server channel
+  while L2CAP is active is rejected cleanly through `RfcommObexAction::Reject`.
+- If the application configures the shared `RfcommSession` with
+  `auto_accept = true`, it must still forward `ChannelOpened` and `Data` to the
+  PBAP facade. With `auto_accept = false`, the facade's `Accept`/`Reject`
+  actions let PBAP decide.
+- `PbapServer::listen` queues an RFCOMM `Listen` action even if the application
+  only uses L2CAP. L2CAP-only applications may ignore that action and need not
+  construct an `RfcommSession`.
 
 ## Known pitfalls
 
@@ -147,12 +194,17 @@ harness shows one policy.
 - **Application-parameter bounds:** the OBEX header parser retains at most 255
   octets of `ApplicationParameters`; a request with more is truncated. Keep
   search values short or carry the data in the vCard body.
-- **RFCOMM bearer:** PBAP peers commonly advertise RFCOMM first. This crate
-  uses L2CAP only, so check the peer's PSE record and skip peers without the
-  L2CAP/OBEX descriptor instead of trying RFCOMM.
+- **Bearer selection:** peers commonly advertise RFCOMM first. Parse the whole
+  record (including `AdditionalProtocolDescriptorList`) and select with
+  `PbapConfig::preference`; do not assume the first protocol descriptor is the
+  selected bearer.
 - **Folder version counters and database identifiers** are exposed as
   parameters but not validated or generated by the profile. The application
   decides whether they are stable.
 - **PBAP and SDP concurrency:** the core has one SDP client per link. The client
   facade discovers PSE before opening any OBEX channel; do not start another
   profile's SDP discovery on the same link at the same time.
+- **RFCOMM flow control:** PBAP responses and OBEX requests share the RFCOMM
+  DLC with other profiles, so `send` may return `WouldBlock` even when the OBEX
+  packet itself fits. Retain the packet through `send_complete`; do not
+  regenerate it, or the OBEX sequence can duplicate a request or response.

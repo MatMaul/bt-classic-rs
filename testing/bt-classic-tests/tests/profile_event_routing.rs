@@ -19,7 +19,7 @@ use bt_classic_hid::{
     CONTROL_PSM as HID_CONTROL_PSM, DefaultHidDevice, DefaultHidHost, HidDeviceConfig,
     HidHostConfig, INTERRUPT_PSM as HID_INTERRUPT_PSM,
 };
-use bt_classic_obex::{DefaultObexSession, ObexConfig, ObexRole};
+use bt_classic_obex::{DefaultObexL2cap, ObexL2capConfig, ObexRole};
 use bt_classic_rfcomm::{DefaultRfcommSession, RfcommConfig};
 use bt_classic_spp::{DefaultSpp, SppConfig};
 use bt_classic_tests::support::pcm as shared_pcm;
@@ -268,7 +268,7 @@ fn shared_actions_treat_missing_links_and_channels_as_no_ops() {
 enum Facade {
     A2dp(Box<A2dpSource<'static>>),
     Avrcp(Box<AvrcpController>),
-    Obex(Box<DefaultObexSession>),
+    Obex(Box<DefaultObexL2cap>),
     Rfcomm(Box<DefaultRfcommSession>),
     Spp(Box<DefaultSpp>),
     Hfp(Box<DefaultHfpHandsFree<'static>>),
@@ -283,7 +283,7 @@ impl Facade {
             Self::A2dp(Box::new(source())),
             Self::Avrcp(Box::new(controller())),
             Self::Obex(Box::new(
-                DefaultObexSession::new(ObexRole::Client, ObexConfig::default())
+                DefaultObexL2cap::new(ObexRole::Client, ObexL2capConfig::default())
                     .expect("OBEX client configuration"),
             )),
             Self::Rfcomm(Box::new(

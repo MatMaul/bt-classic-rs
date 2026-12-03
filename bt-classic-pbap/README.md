@@ -3,10 +3,12 @@
 Sans-IO Phonebook Access Profile (PBAP) client and server for Bluetooth Classic.
 
 The crate provides `PbapClient` and `PbapServer` facades over the
-`bt-classic-obex` OBEX/GOEP session, client-side PSE discovery, PSE/PCE SDP
-records, the PBAP application-parameter codec, phonebook and folder helpers, a
-bounded vCard-listing XML parser, PullPhoneBook, PullvCardListing,
-PullvCardEntry, size queries, number lookup, SETPATH navigation, and ABORT.
+transport-neutral `bt-classic-obex` core, with L2CAP and shared-RFCOMM bearer
+adapters. It includes client-side PSE discovery, L2CAP/RFCOMM/dual-bearer
+PSE/PCE SDP records, bearer selection, the PBAP application-parameter codec,
+phonebook and folder helpers, a bounded vCard-listing XML parser,
+PullPhoneBook, PullvCardListing, PullvCardEntry, size queries, number lookup,
+SETPATH navigation, and ABORT.
 
 `no_std` by default, allocation-free, and `unsafe`-free. MSRV: 1.95.
 
