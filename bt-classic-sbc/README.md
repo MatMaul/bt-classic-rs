@@ -25,4 +25,4 @@ sequence tracking, and packet-loss concealment.
 
 ## License
 
-Licensed under either of MIT or Apache-2.0, at your option.
+This software is released into the public domain under the Unlicense. See the repository LICENSE file for details.
