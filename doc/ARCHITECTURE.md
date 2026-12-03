@@ -18,6 +18,9 @@ adapter. The public type surface is in [API](API.md); measured sizes are in
   codecs.
 - **RFCOMM:** the TS 07.10 multiplexer, DLCI state machines, modem status,
   parameter negotiation, and credit-based flow control over L2CAP PSM `0x0003`.
+- **SPP:** the Serial Port Profile over RFCOMM, with the Serial Port SDP
+  record (`0x1101`), client-side server-channel discovery, a byte-stream
+  serial-port facade, and write-readiness reporting.
 - **HSP 1.2:** Headset and Audio Gateway roles, RFCOMM, SCO audio, and the HSP
   SDP record.
 - **HFP:** Hands-Free and Audio Gateway roles, SLC establishment, indicators,
@@ -66,9 +69,6 @@ adapter. The public type surface is in [API](API.md); measured sizes are in
 The following common BR/EDR profiles are not in the current roadmap and remain
 candidates for M11 or later:
 
-- **SPP (Serial Port Profile):** RFCOMM plus the Serial Port SDP record
-  (`0x1101`) and a small serial-port facade. RFCOMM itself is in scope, but SPP
-  is not a separate milestone.
 - **PAN/BNEP:** Bluetooth Network Encapsulation Protocol over L2CAP PSM
   `0x000F`, with NAP/PANU/GN roles and SDP records
   (`0x1115`/`0x1116`/`0x1117`). Common for tethering.
@@ -102,6 +102,8 @@ candidates for M11 or later:
 - HFP/HSP audio uses SCO or eSCO depending on the negotiated codec and
   controller support. CVSD is controller-side; mSBC is host-side.
 - RFCOMM and AVCTP use L2CAP basic mode.
+- SPP runs over RFCOMM and therefore uses the same L2CAP basic-mode policy;
+  its serial data is a byte stream with no application message boundaries.
 - AVRCP 1.6 cover art uses BIP Image Pull over OBEX/GOEP. OBEX may run over
   L2CAP (including ERTM) or RFCOMM depending on the peer's SDP record; the
   implementation supports the L2CAP bearer and follows the PSM/application
@@ -129,8 +131,8 @@ candidates for M11 or later:
 8. **Layered, but not over-abstracted.** HCI, L2CAP, GAP, and SDP are internal
    core modules; the public `Stack` is the primary API. Profile crates use the
    public core APIs.
-9. **Profiles are additive.** A2DP, RFCOMM, HSP/HFP, AVRCP, OBEX, and HID live
-   in separate crates. Transport features that belong to the radio (ERTM,
+9. **Profiles are additive.** A2DP, RFCOMM, SPP, HSP/HFP, AVRCP, OBEX, and HID
+   live in separate crates. Transport features that belong to the radio (ERTM,
    SCO/eSCO) live in the core, not in a profile.
 10. **Codecs are deterministic and bounded.** SBC and mSBC use fixed-point
     arithmetic, fixed-size state, and no heap.
@@ -154,6 +156,7 @@ bt-classic-rs/
 ├── bt-classic-a2dp/
 ├── bt-classic-sbc/
 ├── bt-classic-rfcomm/
+├── bt-classic-spp/
 ├── bt-classic-hfp/
 ├── bt-classic-avrcp/
 ├── bt-classic-obex/
@@ -174,6 +177,7 @@ bt-classic-core
 │   ├── bt-classic-a2dp
 │   └── bt-classic-hfp        (mSBC via bt-classic-sbc)
 ├── bt-classic-rfcomm
+│   ├── bt-classic-spp
 │   └── bt-classic-hfp
 ├── bt-classic-obex
 │   └── bt-classic-avrcp      (cover art)
@@ -184,6 +188,7 @@ bt-classic-core
   lower-level crates (`bt-classic-rfcomm`, `bt-classic-sbc`,
   `bt-classic-obex`) are dependencies where appropriate.
 - `bt-classic-hfp` depends on `bt-classic-rfcomm` and `bt-classic-sbc`.
+- `bt-classic-spp` depends on `bt-classic-rfcomm` and the core's SDP APIs.
 - `bt-classic-obex` depends only on the core's L2CAP and SDP APIs.
 - `bt-classic-avrcp` depends on `bt-classic-obex` for cover art.
 - `bt-classic-hid` depends only on `bt-classic-core` (L2CAP and SDP).
@@ -209,6 +214,7 @@ members = [
     "bt-classic-a2dp",
     "bt-classic-sbc",
     "bt-classic-rfcomm",
+    "bt-classic-spp",
     "bt-classic-hfp",
     "bt-classic-avrcp",
     "bt-classic-obex",

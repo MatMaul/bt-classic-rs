@@ -30,6 +30,7 @@ under [`doc/`](doc/README.md). Read:
 | SDP, records, composition | [doc/SDP.md](doc/SDP.md) |
 | A2DP, AVDTP, RTP, SBC/mSBC | [doc/profiles/A2DP.md](doc/profiles/A2DP.md) |
 | RFCOMM | [doc/profiles/RFCOMM.md](doc/profiles/RFCOMM.md) |
+| SPP | [doc/profiles/SPP.md](doc/profiles/SPP.md) |
 | HSP and HFP | [doc/profiles/HFP.md](doc/profiles/HFP.md) |
 | AVCTP and AVRCP | [doc/profiles/AVRCP.md](doc/profiles/AVRCP.md) |
 | OBEX and BIP | [doc/profiles/OBEX.md](doc/profiles/OBEX.md) |
@@ -49,6 +50,8 @@ Library crates:
 - [`bt-classic-a2dp`](bt-classic-a2dp/README.md) — AVDTP, RTP, SDP records, and the A2DP facades.
 - [`bt-classic-rfcomm`](bt-classic-rfcomm/README.md) — TS 07.10 framing, MCC, multiplexer/DLC state machines,
   credits, timers, and RFCOMM SDP helpers.
+- [`bt-classic-spp`](bt-classic-spp/README.md) — the Serial Port Profile facade, SPP SDP records, and
+  client-side serial-port discovery.
 - [`bt-classic-hfp`](bt-classic-hfp/README.md) — HSP 1.2 and HFP facades, AT engines, the SLC, codec
   negotiation, SDP records, and PCM rings over SCO/eSCO.
 - [`bt-classic-avrcp`](bt-classic-avrcp/README.md) — AVCTP, AV/C, AVRCP through 1.6, facades, cover art, and

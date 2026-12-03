@@ -16,17 +16,18 @@ usable.
 
 ## Peer coverage
 
-| Peer | A2DP | RFCOMM | HFP | HSP | AVRCP | AVRCP browsing | Cover art | HID |
-|---|---|---|---|---|---|---|---|---|
-| Bumble | yes | yes | yes | no | yes | no | no | no |
-| BTstack | yes | yes | yes | yes | yes | yes (ERTM) | yes (client) | yes |
-| Zephyr | yes | yes | yes | no | yes | no | yes (both roles) | no |
-| BlueZ | optional | — | — | — | — | — | — | — |
+| Peer | A2DP | RFCOMM | SPP | HFP | HSP | AVRCP | AVRCP browsing | Cover art | HID |
+|---|---|---|---|---|---|---|---|---|---|
+| Bumble | yes | yes | no | yes | no | yes | no | no | no |
+| BTstack | yes | yes | yes | yes | yes | yes | yes (ERTM) | yes (client) | yes |
+| Zephyr | yes | yes | no | yes | no | yes | no | yes (both roles) | no |
+| BlueZ | optional | — | — | — | — | — | — | — | — |
 
 Bumble has no BIP/OBEX implementation, so it does not run cover-art tests.
 BTstack has a cover-art client but no BIP Image Pull responder. Zephyr has both
-cover-art roles. BTstack is the only peer with native HSP and HID
-implementations.
+cover-art roles. BTstack is the only peer with native HSP, SPP, and HID
+implementations. Bumble and Zephyr expose RFCOMM but no SPP profile, so their
+suites use the shared RFCOMM scenarios instead.
 
 The live suite also covers a combined A2DP-to-HFP profile switch in both
 directions on one ACL link:
@@ -182,6 +183,11 @@ or pacing-related, to rule out CPU contention.
   GET_REPORT from a short timer rather than from inside that event. The BTstack
   HID device also sends an input report immediately on channel open, before SDP
   discovery, which is why the host drops pre-discovery data.
+- **BTstack SPP:** BTstack exposes an SPP server record helper and a generic SDP
+  RFCOMM-channel query rather than a dedicated SPP client API. The peer
+  publishes `spp_create_sdp_record` in the server role; in the client role it
+  queries `BLUETOOTH_SERVICE_CLASS_SERIAL_PORT` and then calls
+  `rfcomm_create_channel_with_initial_credits` on the reported channel.
 - **HFP mSBC interop:** live peers need an explicit wideband mode
   (`PeerOptions::wideband`, passed as `--wideband`). BTstack needs
   `ENABLE_HFP_WIDE_BAND_SPEECH` and a clean rebuild when

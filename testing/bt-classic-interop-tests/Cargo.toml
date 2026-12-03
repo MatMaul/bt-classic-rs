@@ -9,6 +9,7 @@ publish = false
 bt-classic-core = { path = "../../bt-classic-core" }
 bt-classic-a2dp = { path = "../../bt-classic-a2dp" }
 bt-classic-rfcomm = { path = "../../bt-classic-rfcomm" }
+bt-classic-spp = { path = "../../bt-classic-spp" }
 bt-classic-hfp = { path = "../../bt-classic-hfp" }
 bt-classic-avrcp = { path = "../../bt-classic-avrcp" }
 bt-classic-hid = { path = "../../bt-classic-hid" }
@@ -28,6 +29,7 @@ log = [
     "bt-classic-core/log",
     "bt-classic-a2dp/log",
     "bt-classic-rfcomm/log",
+    "bt-classic-spp/log",
     "bt-classic-hfp/log",
     "bt-classic-avrcp/log",
     "bt-classic-obex/log",
@@ -38,6 +40,7 @@ alloc = [
     "bt-classic-core/alloc",
     "bt-classic-a2dp/alloc",
     "bt-classic-rfcomm/alloc",
+    "bt-classic-spp/alloc",
     "bt-classic-hfp/alloc",
     "bt-classic-avrcp/alloc",
     "bt-classic-obex/alloc",

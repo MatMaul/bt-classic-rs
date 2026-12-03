@@ -5,6 +5,7 @@ members = [
     "bt-classic-sbc",
     "bt-classic-rfcomm",
     "bt-classic-hfp",
+    "bt-classic-spp",
     "bt-classic-avrcp",
     "bt-classic-obex",
     "bt-classic-hid",

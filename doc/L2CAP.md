@@ -145,7 +145,7 @@ RX:
 - L2CAP checks the connection's `SecurityState` before accepting/opening.
 - Security failures are reported explicitly; automatic deferred acceptance is a
   later enhancement.
-- RFCOMM, HFP/HSP, and AVRCP should normally require an authenticated and
+- RFCOMM, SPP, HFP/HSP, and AVRCP should normally require an authenticated and
   encrypted link. HID also normally requires one.
 
 ## ERTM
@@ -170,8 +170,8 @@ configured.
 - The signaling channel remains in basic mode.
 - ERTM buffers are bounded by `L2CAP_MTU`; the negotiated TX window bounds
   outstanding frames.
-- ERTM is not required for RFCOMM, HSP/HFP, or AVCTP; those channels still
-  follow a peer that requests it.
+- ERTM is not required for RFCOMM, SPP, HSP/HFP, or AVCTP; those channels
+  still follow a peer that requests it.
 
 ## Known pitfalls
 

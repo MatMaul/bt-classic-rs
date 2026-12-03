@@ -3,7 +3,8 @@
 RFCOMM provides serial-port emulation over L2CAP PSM `0x0003`, based on
 TS 07.10. The crate implements frame and MCC coding, the multiplexer and DLC
 state machines, credit-based flow control, timers, and RFCOMM SDP
-server-channel helpers.
+server-channel helpers. The Serial Port Profile facade built on this layer is
+in [`bt-classic-spp`](SPP.md).
 
 ## Required behavior
 

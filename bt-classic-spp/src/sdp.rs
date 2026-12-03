@@ -1,0 +1,254 @@
+//! Serial Port Profile service records and client-side discovery.
+//!
+//! An SPP server advertises the Serial Port service (`0x1101`) with an L2CAP
+//! and RFCOMM `ProtocolDescriptorList`, the SPP profile descriptor, and a
+//! public browse group. The RFCOMM server channel in that descriptor is the
+//! only endpoint information a client needs.
+//!
+//! Records use the RFCOMM record-handle range so they compose with the other
+//! profile crates.
+
+use bt_classic_core::{
+    AttributeList, AttributeRange, Event, L2capEvent, SdpEvent, Uuid,
+    sdp::{
+        Discovery as CoreDiscovery, DiscoveryError, profile_version, service_class_ids, well_known,
+    },
+};
+use bt_classic_rfcomm::sdp::server_channel_from_protocols;
+
+pub use bt_classic_core::sdp::{
+    Attribute, BLUETOOTH_PROFILE_DESCRIPTOR_LIST, BROWSE_GROUP_LIST, PROTOCOL_DESCRIPTOR_LIST,
+    SERVICE_CLASS_ID_LIST, SERVICE_NAME, SERVICE_RECORD_HANDLE, ServiceRecord, Value,
+    well_known as sdp_well_known,
+};
+pub use bt_classic_rfcomm::sdp::{l2cap_protocol, rfcomm_protocol};
+
+use crate::error::Error;
+
+/// The Serial Port Profile UUID (`0x1101`).
+pub const SPP_PROFILE: Uuid = well_known::SERIAL_PORT;
+
+/// The SPP version advertised by this crate (1.2).
+pub const SPP_VERSION: u16 = 0x0102;
+
+/// Record handle of the Serial Port service record.
+pub const SERIAL_PORT_HANDLE: u32 = bt_classic_core::RFCOMM_HANDLE_RANGE.0;
+
+/// Builds a Serial Port service record.
+///
+/// `server_channel` is the RFCOMM server channel (1 through 30). The macro
+/// expands to a `&'static [ServiceRecord; 1]` and can initialize a `static`.
+///
+/// ```
+/// use bt_classic_core::ServiceRecord;
+///
+/// static RECORDS: [ServiceRecord; 1] = *bt_classic_spp::spp_record!(3);
+/// static DATABASE: &[ServiceRecord] = &RECORDS;
+/// # let _ = DATABASE;
+/// ```
+#[macro_export]
+macro_rules! spp_record {
+    ($server_channel:expr $(,)?) => {
+        $crate::spp_record!($server_channel, b"Serial Port")
+    };
+    ($server_channel:expr, $name:expr $(,)?) => {{
+        const CHANNEL: u8 = $server_channel;
+        const _: () = assert!(
+            CHANNEL >= 1 && CHANNEL <= 30,
+            "RFCOMM server channel must be between 1 and 30"
+        );
+        $crate::sdp_record! {
+            handle: $crate::sdp::SERIAL_PORT_HANDLE,
+            classes: [$crate::sdp::sdp_well_known::SERIAL_PORT],
+            protocols: [
+                $crate::sdp::l2cap_protocol(),
+                $crate::sdp::rfcomm_protocol(CHANNEL),
+            ],
+            profile: [
+                $crate::sdp::SPP_PROFILE,
+                $crate::sdp::Value::Uint16($crate::sdp::SPP_VERSION),
+            ],
+            name: $name,
+            attributes: [],
+        }
+    }};
+}
+
+/// A validated summary of an SPP service record.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct RecordInfo {
+    /// The RFCOMM server channel, when present.
+    pub server_channel: Option<u8>,
+    /// The SPP profile version (1.2 is `0x0102`).
+    pub profile_version: u16,
+}
+
+impl RecordInfo {
+    /// Returns whether the record can be used to open an RFCOMM connection.
+    #[must_use]
+    pub const fn usable_for_client(&self) -> bool {
+        self.server_channel.is_some()
+    }
+}
+
+/// Parses a decoded SPP attribute list.
+pub fn parse_record(attributes: AttributeList<'_>) -> Result<RecordInfo, Error> {
+    if !service_class_ids(attributes).any(|uuid| uuid.matches(SPP_PROFILE)) {
+        return Err(Error::NotFound);
+    }
+
+    let server_channel = attributes
+        .get(PROTOCOL_DESCRIPTOR_LIST)
+        .and_then(server_channel_from_protocols);
+    if server_channel.is_none() {
+        return Err(Error::NotFound);
+    }
+
+    Ok(RecordInfo {
+        server_channel,
+        profile_version: profile_version(attributes, SPP_PROFILE).unwrap_or(0),
+    })
+}
+
+/// The profile's specialization of the shared SDP discovery machine.
+pub(crate) type Discovery = CoreDiscovery<RecordInfo>;
+
+pub(crate) use bt_classic_core::sdp::DiscoveryAction as SdpAction;
+
+static DISCOVERY_ATTRIBUTES: [AttributeRange; 3] = [
+    AttributeRange::single(SERVICE_CLASS_ID_LIST),
+    AttributeRange::single(PROTOCOL_DESCRIPTOR_LIST),
+    AttributeRange::single(BLUETOOTH_PROFILE_DESCRIPTOR_LIST),
+];
+
+/// Creates an idle SPP service discovery.
+#[must_use]
+pub(crate) const fn discovery() -> Discovery {
+    Discovery::new(SPP_PROFILE, &DISCOVERY_ATTRIBUTES)
+}
+
+/// Feeds one core event to `discovery`.
+pub(crate) fn handle_input(
+    discovery: &mut Discovery,
+    event: &Event<'_>,
+) -> Result<Option<RecordInfo>, Error> {
+    if let Some(l2cap) = event.l2cap() {
+        return match l2cap {
+            L2capEvent::Opened {
+                handle,
+                cid,
+                psm,
+                direction,
+                ..
+            } => {
+                discovery.on_channel_opened(handle, cid, psm, direction);
+                Ok(None)
+            }
+            L2capEvent::Closed { cid, .. } => {
+                if discovery.cid() == Some(cid) {
+                    discovery.on_channel_closed(cid)?;
+                }
+                Ok(None)
+            }
+            _ => Ok(None),
+        };
+    }
+
+    let Some(sdp) = event.sdp() else {
+        return Ok(None);
+    };
+    if !discovery.is_active() {
+        return Ok(None);
+    }
+    match sdp {
+        SdpEvent::ServiceRecord { attributes, .. } => {
+            discovery.on_record(
+                parse_record(attributes)
+                    .map(Some)
+                    .map_err(|_| DiscoveryError::NotFound),
+            );
+            Ok(None)
+        }
+        SdpEvent::Complete { handle, .. } => {
+            discovery.on_complete(handle).map(Some).map_err(Error::from)
+        }
+        SdpEvent::More { handle } => {
+            discovery.on_more(handle);
+            Ok(None)
+        }
+        SdpEvent::Error { handle, error } => Err(Error::from(discovery.on_error(handle, error))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bt_classic_core::sdp::{Attribute, Value, server};
+
+    #[test]
+    fn records_are_valid_and_parse_their_server_channel() {
+        static RECORDS: [ServiceRecord; 1] = *crate::spp_record!(7);
+        server::validate_records(&RECORDS).unwrap();
+
+        let record = &RECORDS[0];
+        assert_eq!(record.handle, SERIAL_PORT_HANDLE);
+        assert!(
+            record
+                .service_class_ids()
+                .any(|uuid| uuid.matches(SPP_PROFILE))
+        );
+
+        let mut encoded = [0u8; 256];
+        let mut len = 0;
+        let mut push = |id: u16, value: Value<'_>| {
+            encoded[len] = 0x09;
+            encoded[len + 1..len + 3].copy_from_slice(&id.to_be_bytes());
+            len += 3;
+            len += value.encode(&mut encoded[len..]).unwrap();
+        };
+        for attribute in record.attributes {
+            push(attribute.id, attribute.value);
+        }
+
+        let info = parse_record(AttributeList::new(&encoded[..len])).unwrap();
+        assert_eq!(info.server_channel, Some(7));
+        assert_eq!(info.profile_version, SPP_VERSION);
+        assert!(info.usable_for_client());
+    }
+
+    #[test]
+    fn a_record_without_the_spp_class_is_not_usable() {
+        static CLASSES: [Value<'static>; 1] = [Value::Uuid(well_known::DIAL_UP_NETWORKING)];
+        static ATTRIBUTES: [Attribute; 1] = [Attribute::new(
+            SERVICE_CLASS_ID_LIST,
+            Value::Sequence(&CLASSES),
+        )];
+        static RECORD: ServiceRecord = ServiceRecord::new(SERIAL_PORT_HANDLE, &ATTRIBUTES);
+        let mut encoded = [0u8; 64];
+        let mut len = 0;
+        for attribute in RECORD.attributes {
+            encoded[len] = 0x09;
+            encoded[len + 1..len + 3].copy_from_slice(&attribute.id.to_be_bytes());
+            len += 3;
+            len += attribute.value.encode(&mut encoded[len..]).unwrap();
+        }
+        assert_eq!(
+            parse_record(AttributeList::new(&encoded[..len])),
+            Err(Error::NotFound)
+        );
+    }
+
+    #[test]
+    fn discovery_searches_for_the_spp_service() {
+        let machine = discovery();
+        assert_eq!(machine.pattern(), &[SPP_PROFILE]);
+        assert!(
+            machine
+                .attributes()
+                .iter()
+                .any(|range| range.start <= PROTOCOL_DESCRIPTOR_LIST
+                    && range.end >= PROTOCOL_DESCRIPTOR_LIST)
+        );
+    }
+}

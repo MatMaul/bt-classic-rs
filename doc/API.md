@@ -323,7 +323,65 @@ to the application. Inbound DLCs are reported with `Incoming` so the
 application can call `accept` or `reject`; setting `RfcommConfig::auto_accept`
 accepts them automatically on a listened server channel. Data larger than the
 negotiated frame size is fragmented across UIH frames and paced by the peer's
-credit grants.
+credit grants. `tx_free` reports the remaining per-DLC transmit-buffer space,
+and `close_at` is the time-aware form of `close`.
+
+## SPP
+
+```rust
+pub struct Spp<...>;
+pub type DefaultSpp = Spp<2, 1024, 1024, 16>;
+
+pub enum SppState {
+    Idle, WaitingForLink, WaitingForSecurity, Discovering, Connecting,
+    Listening, Connected, Disconnecting,
+}
+
+pub enum SppEvent<'a> {
+    Connected { handle: ConnHandle, dlci: u8, server_channel: u8 },
+    Incoming { handle: ConnHandle, dlci: u8, server_channel: u8 },
+    Data { handle: ConnHandle, dlci: u8, data: &'a [u8] },
+    WriteReady { handle: ConnHandle, dlci: u8 },
+    Disconnected { handle: ConnHandle, reason: Status },
+    SecurityRequired { handle: ConnHandle, requirements: SecurityRequirements },
+    Error(Error),
+}
+
+impl Spp<...> {
+    pub fn new(config: SppConfig) -> Result<Self, Error>;
+    pub fn register_psms(&self, stack: &mut impl StackOps) -> Result<(), bt_classic_core::Error>;
+    pub fn connect(&mut self, now: Instant, addr: BdAddr) -> Result<(), Error>;
+    pub fn connect_channel(&mut self, now: Instant, addr: BdAddr, server_channel: u8) -> Result<(), Error>;
+    pub fn listen(&mut self, now: Instant) -> Result<(), Error>;
+    pub fn accept(&mut self, now: Instant, dlci: u8) -> Result<(), Error>;
+    pub fn reject(&mut self, now: Instant, dlci: u8) -> Result<(), Error>;
+    pub fn send(&mut self, data: &[u8]) -> Result<usize, Error>;
+    pub fn close(&mut self, now: Instant) -> Result<(), Error>;
+    pub fn disconnect(&mut self, now: Instant) -> Result<(), Error>;
+    pub fn poll_action(&mut self) -> Option<L2capAction<'_>>;
+    pub fn poll_event(&mut self) -> Option<SppEvent<'_>>;
+    pub fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Error>;
+    pub fn handle_timeout(&mut self, now: Instant);
+    pub fn next_deadline(&self) -> Option<Instant>;
+}
+
+pub const SPP_PROFILE: Uuid;       // 0x1101
+pub const SPP_VERSION: u16;        // 0x0102
+pub const SERIAL_PORT_HANDLE: u32; // RFCOMM_HANDLE_RANGE.0
+
+// Expands to `&'static [ServiceRecord; 1]`.
+spp_record!(server_channel);
+spp_record!(server_channel, service_name);
+```
+
+`Spp` returns the shared `L2capAction` for SDP, L2CAP, and RFCOMM operations. A
+client discovers the peer's Serial Port service and opens the advertised RFCOMM
+server channel; `connect_channel` skips SDP for out-of-band channel knowledge.
+`Spp::send` queues as many bytes as the RFCOMM transmit buffer accepts and
+returns the count; a zero result waits for `WriteReady`. `SppConfig::rfcomm`
+leaves inbound acceptance manual or automatic, matching the RFCOMM session.
+`close` releases only the data DLC; `disconnect` tears down the multiplexer and
+L2CAP channel.
 
 ## HSP and HFP
 

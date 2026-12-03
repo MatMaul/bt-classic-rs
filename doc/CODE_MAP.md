@@ -61,6 +61,13 @@ Where the implementation lives. Paths are relative to the repository root.
   credits, timers, and bounded buffers.
 - `bt-classic-rfcomm/src/sdp.rs` — server-channel allocation and RFCOMM
   `ProtocolDescriptorList` helpers.
+- `bt-classic-spp/src/session.rs` — the `Spp` serial-port facade: SDP/RFCOMM
+  lifecycle, security gating, byte-stream sends, write readiness, and one-DLC
+  policy.
+- `bt-classic-spp/src/sdp.rs` — `spp_record!`, Serial Port record parsing, and
+  client discovery.
+- `bt-classic-spp/src/profile.rs` — the public configuration, state, and event
+  types.
 - `bt-classic-hfp/src/hsp/` — HSP facades (`headset.rs`, `audio_gateway.rs`),
   the shared state machine (`session.rs`), the AT parser (`at.rs`), SDP records
   and discovery (`sdp.rs`), and the bounded byte ring (`queue.rs`) used for AT
@@ -144,6 +151,9 @@ Where the implementation lives. Paths are relative to the repository root.
 - `testing/bt-classic-tests/tests/stack_rfcomm.rs` — two-stack RFCOMM multiplexer/DLC
   setup, credit-controlled data exchange, small ACL and peer L2CAP MTUs,
   malformed input, link loss, teardown, and SDP server-channel records.
+- `testing/bt-classic-tests/tests/stack_spp.rs` — two-stack SPP SDP discovery,
+  automatic and manual inbound acceptance, direct-channel setup, bidirectional
+  data, write readiness, security gating, link loss, and record validation.
 - `testing/bt-classic-tests/tests/golden_rfcomm.rs` — RFCOMM frame and MCC golden
   vectors.
 - `testing/bt-classic-tests/tests/stack_sco.rs` — SCO/eSCO setup, incoming requests,
@@ -225,6 +235,10 @@ Where the implementation lives. Paths are relative to the repository root.
 - `testing/bt-classic-interop-tests/tests/support/rfcomm.rs` — shared live RFCOMM
   harness, the two multiplexer-role test bodies used by every peer suite, and
   the Bumble-only small peer L2CAP MTU canary.
+- `testing/bt-classic-interop-tests/tests/support/spp.rs` — shared live SPP
+  harness and the client/server role tests used by `interop_btstack.rs`. The
+  Rust server advertises `spp_record!`; the client discovers the peer record
+  and checks the reported server channel.
 - `testing/bt-classic-interop-tests/tests/support/interop_suite.rs` — the
   peer-independent A2DP interop test bodies plus the `Backend` capability
   description and test macro. Each `interop_*.rs` file instantiates only the

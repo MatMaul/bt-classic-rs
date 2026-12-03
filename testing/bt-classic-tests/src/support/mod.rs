@@ -12,3 +12,4 @@ pub mod pcm;
 pub mod pending;
 pub mod record;
 pub mod rfcomm;
+pub mod spp;

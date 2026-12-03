@@ -24,9 +24,10 @@ forward-looking plan is in [`PLAN.md`](../PLAN.md).
 - SCO/eSCO synchronous audio: setup, accept/reject, enhanced eSCO parameters,
   voice settings, bounded per-link TX/RX buffers, and SCO packet credits.
 - SDP server/client with static records and continuation.
-- Profile SDP UUID constants (HSP, HFP, AVRCP, AVCTP, AVDTP, RFCOMM, OBEX, BIP,
-  and AVRCP cover art), const record constructors, the `sdp_records!`
-  composition macro, and documented per-profile record-handle ranges.
+- Profile SDP UUID constants (HSP, HFP, AVRCP, AVCTP, AVDTP, RFCOMM, Serial
+  Port, OBEX, BIP, and AVRCP cover art), const record constructors, the
+  `sdp_records!` composition macro, and documented per-profile record-handle
+  ranges.
 - A2DP/AVDTP/SBC/RTP source and sink, delay reporting, and live
   Bumble/BTstack/Zephyr interoperability. The Zephyr peer covers streams and
   source-driven lifecycle in both directions, plus multi-endpoint discovery,
@@ -38,6 +39,16 @@ forward-looking plan is in [`PLAN.md`](../PLAN.md).
   control, per-DLC bounded TX buffers, retry timers, inbound acceptance, and
   RFCOMM SDP server-channel helpers. Live interoperability covers both
   multiplexer roles against Bumble, BTstack, and Zephyr.
+- SPP: `bt-classic-spp` provides the `Spp` serial-port facade, the Serial Port
+  service record (`0x1101`, SPP 1.2) through `spp_record!`, client-side SDP
+  discovery of the peer's RFCOMM server channel, direct-channel connection,
+  bounded byte-stream send/receive, partial-write reporting with `WriteReady`,
+  manual or automatic inbound-channel acceptance, link-security gating, and
+  close-versus-disconnect teardown. Simulated two-stack tests cover discovery,
+  both acceptance modes, direct channel setup, bidirectional data, security
+  gating, link loss, and record validation. Live SPP interop covers both roles
+  against BTstack, which implements the SPP server record helper and an SDP
+  RFCOMM-channel client. Bumble and Zephyr have no SPP profile implementation.
 - mSBC for HFP wideband speech: the fixed 15-block configuration, raw `AD`
   frames, H2 packet framing, sequence-gap reporting, and packet-loss
   concealment, verified against FFmpeg in both directions.
@@ -129,9 +140,9 @@ forward-looking plan is in [`PLAN.md`](../PLAN.md).
   `handle_core_event` adapters, the shared `bt_classic_core::L2capAction::apply`
   helper, and the core's `PendingActions` retry queues, so they do not depend on
   the harness support in `testing/`.
-- Application adapters: the A2DP, AVRCP, RFCOMM, HFP, HSP, OBEX, and HID crates
-  expose `handle_core_event`, plus profile-local PSM policy and registration
-  helpers. SDP and L2CAP operations are the core's shared
+- Application adapters: the A2DP, AVRCP, RFCOMM, SPP, HFP, HSP, OBEX, and HID
+  crates expose `handle_core_event`, plus profile-local PSM policy and
+  registration helpers. SDP and L2CAP operations are the core's shared
   `bt_classic_core::L2capAction`, which owns the `apply` helper; profiles with
   extra operations (HFP/HSP SCO) add their own enum around it. `bt-classic-core`
   also provides the bounded `PendingActions` bundle (`PendingL2cap`,
@@ -159,7 +170,7 @@ forward-looking plan is in [`PLAN.md`](../PLAN.md).
 
 - Dynamic SDP record registration (static multi-profile composition is
   implemented).
-- Remaining classic profiles: SPP, PAN/BNEP, OPP/FTP/PBAP/MAP/SYNC, DUN, SAP,
+- Remaining classic profiles: PAN/BNEP, OPP/FTP/PBAP/MAP/SYNC, DUN, SAP,
   and Device ID/PnP.
 
 Next work is M8 (interoperability and conformance completion). See the roadmap
@@ -178,6 +189,11 @@ were removed once the work landed. In short:
   SDP server-channel helpers, golden vectors, and two-stack integration tests
   landed. Live RFCOMM interop covers both multiplexer roles against Bumble,
   BTstack, and Zephyr.
+- SPP is implemented on top of RFCOMM: the serial-port facade, SPP service
+  record, client-side server-channel discovery, partial-write and
+  write-readiness handling, manual/automatic inbound acceptance, security
+  gating, and simulated two-stack coverage. Live SPP interop covers both roles
+  against BTstack.
 - HSP (M4) is implemented and covered by two-stack simulated tests: SDP
   discovery, RFCOMM AT setup, volume, ring/answer, SCO audio, PCM flow, security
   gating, and teardown. Live HSP interop covers both roles against BTstack, the

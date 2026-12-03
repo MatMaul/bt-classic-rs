@@ -56,6 +56,8 @@ typedef enum {
     PEER_ROLE_ERTM,
     PEER_ROLE_RFCOMM_SERVER,
     PEER_ROLE_RFCOMM_CLIENT,
+    PEER_ROLE_SPP_SERVER,
+    PEER_ROLE_SPP_CLIENT,
     PEER_ROLE_HSP_AG,
     PEER_ROLE_HSP_HS,
     PEER_ROLE_HFP_AG,
@@ -79,6 +81,7 @@ typedef enum {
     PEER_SCENARIO_SOURCE_ABORT,
     PEER_SCENARIO_MULTI_ENDPOINT,
     PEER_SCENARIO_RFCOMM_EXCHANGE,
+    PEER_SCENARIO_SPP_SESSION,
     PEER_SCENARIO_HSP_SESSION,
     PEER_SCENARIO_HFP_SESSION,
     PEER_SCENARIO_AVRCP_SESSION,
@@ -401,6 +404,8 @@ static uint16_t rfcomm_tx_len;
 static uint16_t rfcomm_tx_offset;
 static uint32_t rfcomm_bytes_received;
 static uint32_t rfcomm_bytes_sent;
+static uint8_t spp_service_buffer[200];
+static uint16_t spp_channel;
 
 /* ------------------------------------------------------------------------- */
 /* Results                                                                   */
@@ -431,6 +436,8 @@ static void write_result(void) {
             role == PEER_ROLE_ERTM ? "ertm" :
             role == PEER_ROLE_RFCOMM_SERVER ? "rfcomm-server" :
             role == PEER_ROLE_RFCOMM_CLIENT ? "rfcomm-client" :
+            role == PEER_ROLE_SPP_SERVER ? "spp-server" :
+            role == PEER_ROLE_SPP_CLIENT ? "spp-client" :
             role == PEER_ROLE_HSP_AG ? "hsp-ag" :
             role == PEER_ROLE_HSP_HS ? "hsp-hs" :
             role == PEER_ROLE_HFP_AG ? "hfp-ag" :
@@ -450,6 +457,7 @@ static void write_result(void) {
             scenario == PEER_SCENARIO_SOURCE_RECONFIGURE ? "source-reconfigure" :
             scenario == PEER_SCENARIO_MULTI_ENDPOINT ? "multi-endpoint" :
             scenario == PEER_SCENARIO_RFCOMM_EXCHANGE ? "rfcomm-exchange" :
+            scenario == PEER_SCENARIO_SPP_SESSION ? "spp-session" :
             scenario == PEER_SCENARIO_HSP_SESSION ? "hsp-session" :
             scenario == PEER_SCENARIO_HFP_SESSION ? "hfp-session" :
             scenario == PEER_SCENARIO_AVRCP_SESSION ? "avrcp-session" :
@@ -497,6 +505,17 @@ static void write_result(void) {
         fprintf(output, "rfcomm_bytes_sent=%" PRIu32 "\n", rfcomm_bytes_sent);
         fprintf(output, "rfcomm_valid=%s\n",
                 (rfcomm_valid && rfcomm_echo_done) ? "true" : "false");
+    } else if (role == PEER_ROLE_SPP_SERVER || role == PEER_ROLE_SPP_CLIENT) {
+        fprintf(output, "rfcomm_open=%s\n", rfcomm_open ? "true" : "false");
+        fprintf(output, "rfcomm_bytes_received=%" PRIu32 "\n", rfcomm_bytes_received);
+        fprintf(output, "rfcomm_bytes_sent=%" PRIu32 "\n", rfcomm_bytes_sent);
+        fprintf(output, "rfcomm_valid=%s\n",
+                (rfcomm_valid && rfcomm_echo_done) ? "true" : "false");
+        fprintf(output, "spp_channel=%u\n", spp_channel);
+        fprintf(output, "spp_valid=%s\n",
+                (valid && spp_channel == RFCOMM_SERVER_CHANNEL && rfcomm_valid &&
+                 rfcomm_echo_done)
+                    ? "true" : "false");
     } else if (role == PEER_ROLE_HSP_AG || role == PEER_ROLE_HSP_HS) {
         fprintf(output, "hsp_slc=%s\n", hsp_slc ? "true" : "false");
         fprintf(output, "hsp_ring=%s\n", hsp_ring ? "true" : "false");
@@ -663,6 +682,18 @@ static void deadline_handler(btstack_timer_source_t * timer) {
             rfcomm_bytes_received < rfcomm_expected_length ||
             rfcomm_bytes_sent < rfcomm_expected_length) {
             set_error("the RFCOMM exchange did not complete");
+        }
+        finish(0);
+        return;
+    }
+    if (role == PEER_ROLE_SPP_SERVER || role == PEER_ROLE_SPP_CLIENT) {
+        if (spp_channel != RFCOMM_SERVER_CHANNEL) {
+            set_error("the SPP service did not advertise the expected RFCOMM channel");
+        }
+        if (!rfcomm_open || !rfcomm_echo_done ||
+            rfcomm_bytes_received < rfcomm_expected_length ||
+            rfcomm_bytes_sent < rfcomm_expected_length) {
+            set_error("the SPP exchange did not complete");
         }
         finish(0);
         return;
@@ -2883,9 +2914,76 @@ static void rfcomm_setup(void) {
         }
     }
 
+    if (role == PEER_ROLE_SPP_SERVER) {
+        uint8_t status = rfcomm_register_service(rfcomm_packet_handler,
+                                                 RFCOMM_SERVER_CHANNEL,
+                                                 RFCOMM_MAX_FRAME_SIZE);
+        if (status != ERROR_CODE_SUCCESS) {
+            set_error("BTstack could not register the SPP server channel");
+            finish(1);
+        }
+        memset(spp_service_buffer, 0, sizeof(spp_service_buffer));
+        spp_create_sdp_record(spp_service_buffer, sdp_create_service_record_handle(),
+                              RFCOMM_SERVER_CHANNEL, "bt-classic SPP peer");
+        sdp_register_service(spp_service_buffer);
+        spp_channel = RFCOMM_SERVER_CHANNEL;
+    }
+
     gap_set_local_name("bt-classic BTstack RFCOMM peer");
     gap_set_class_of_device(0x200404);
     gap_connectable_control(1);
+}
+
+/* ------------------------------------------------------------------------- */
+/* SPP client                                                                */
+/* ------------------------------------------------------------------------- */
+
+static void spp_sdp_query_handler(uint8_t packet_type, uint16_t channel,
+                                  uint8_t * packet, uint16_t size) {
+    (void) channel;
+    (void) size;
+    if (packet_type != HCI_EVENT_PACKET) return;
+
+    switch (hci_event_packet_get_type(packet)) {
+        case SDP_EVENT_QUERY_RFCOMM_SERVICE:
+            spp_channel = sdp_event_query_rfcomm_service_get_rfcomm_channel(packet);
+            break;
+
+        case SDP_EVENT_QUERY_COMPLETE:
+            if (sdp_event_query_complete_get_status(packet) != ERROR_CODE_SUCCESS) {
+                set_error("the SDP query for the SPP service failed");
+                schedule_finish(200);
+                break;
+            }
+            if (spp_channel == 0) {
+                set_error("the peer advertised no SPP RFCOMM channel");
+                schedule_finish(200);
+                break;
+            }
+            add_event("spp-sdp");
+            {
+                uint8_t status = rfcomm_create_channel_with_initial_credits(
+                    rfcomm_packet_handler, rust_addr, spp_channel,
+                    RFCOMM_INITIAL_CREDITS, &rfcomm_cid);
+                if (status != ERROR_CODE_SUCCESS) {
+                    set_error("BTstack could not start the SPP connection");
+                    schedule_finish(200);
+                }
+            }
+            break;
+
+        default:
+            break;
+    }
+}
+
+static void spp_client_start(void) {
+    uint8_t status = sdp_client_query_rfcomm_channel_and_name_for_uuid(
+        spp_sdp_query_handler, rust_addr, BLUETOOTH_SERVICE_CLASS_SERIAL_PORT);
+    if (status != ERROR_CODE_SUCCESS) {
+        set_error("BTstack could not start the SPP SDP query");
+        finish(1);
+    }
 }
 
 /* ------------------------------------------------------------------------- */
@@ -2936,6 +3034,10 @@ static void start_timer_handler(btstack_timer_source_t * timer) {
         }
         return;
     }
+    if (role == PEER_ROLE_SPP_CLIENT) {
+        spp_client_start();
+        return;
+    }
     if (scenario == PEER_SCENARIO_ACCEPTOR ||
         scenario == PEER_SCENARIO_MULTI_ENDPOINT) {
         // Wait for the Rust sink to discover and configure this source.
@@ -2966,7 +3068,7 @@ static void hci_packet_handler(uint8_t packet_type, uint16_t channel,
             }
             service_started();
             if (role == PEER_ROLE_SOURCE || role == PEER_ROLE_A2DP_SOURCE_AG ||
-                role == PEER_ROLE_RFCOMM_CLIENT ||
+                role == PEER_ROLE_RFCOMM_CLIENT || role == PEER_ROLE_SPP_CLIENT ||
                 role == PEER_ROLE_HSP_HS || role == PEER_ROLE_HFP_HF ||
                 role == PEER_ROLE_HID_HOST || role == PEER_ROLE_HID_DEVICE) {
                 if (start_path) {
@@ -2982,6 +3084,8 @@ static void hci_packet_handler(uint8_t packet_type, uint16_t channel,
                         set_error("BTstack could not start the RFCOMM connection");
                         finish(1);
                     }
+                } else if (role == PEER_ROLE_SPP_CLIENT) {
+                    spp_client_start();
                 } else if (role == PEER_ROLE_HID_HOST) {
                     uint8_t status = hid_host_connect(rust_addr, HID_PROTOCOL_MODE_REPORT,
                                                       &hid_cid);
@@ -3043,7 +3147,8 @@ static void hci_packet_handler(uint8_t packet_type, uint16_t channel,
 static void usage(const char * program) {
     fprintf(stderr,
             "usage: %s --uart PATH "
-            "--role sink|source|ertm|rfcomm-server|rfcomm-client|hsp-ag|hsp-hs|hfp-ag|hfp-hf|"
+            "--role sink|source|ertm|rfcomm-server|rfcomm-client|spp-server|spp-client|"
+            "hsp-ag|hsp-hs|hfp-ag|hfp-hf|"
             "a2dp-hf|a2dp-ag|a2dp-source-ag|avrcp-target|avrcp-controller|hid-device|hid-host "
             "--rust-address ADDR "
             "--result PATH [--ready PATH] [--start PATH] [--scenario NAME] "
@@ -3071,6 +3176,14 @@ static int parse_role(const char * value) {
     }
     if (strcmp(value, "rfcomm-client") == 0) {
         role = PEER_ROLE_RFCOMM_CLIENT;
+        return 1;
+    }
+    if (strcmp(value, "spp-server") == 0) {
+        role = PEER_ROLE_SPP_SERVER;
+        return 1;
+    }
+    if (strcmp(value, "spp-client") == 0) {
+        role = PEER_ROLE_SPP_CLIENT;
         return 1;
     }
     if (strcmp(value, "hsp-ag") == 0) {
@@ -3155,6 +3268,10 @@ static int parse_scenario(const char * value) {
     }
     if (strcmp(value, "rfcomm-exchange") == 0) {
         scenario = PEER_SCENARIO_RFCOMM_EXCHANGE;
+        return 1;
+    }
+    if (strcmp(value, "spp-session") == 0) {
+        scenario = PEER_SCENARIO_SPP_SESSION;
         return 1;
     }
     if (strcmp(value, "hsp-session") == 0) {

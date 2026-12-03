@@ -21,6 +21,7 @@ use bt_classic_hid::{
 };
 use bt_classic_obex::{DefaultObexSession, ObexConfig, ObexRole};
 use bt_classic_rfcomm::{DefaultRfcommSession, RfcommConfig};
+use bt_classic_spp::{DefaultSpp, SppConfig};
 use bt_classic_tests::support::pcm as shared_pcm;
 use support::{fake_controller::FakeController, stack::initialized};
 
@@ -269,6 +270,7 @@ enum Facade {
     Avrcp(Box<AvrcpController>),
     Obex(Box<DefaultObexSession>),
     Rfcomm(Box<DefaultRfcommSession>),
+    Spp(Box<DefaultSpp>),
     Hfp(Box<DefaultHfpHandsFree<'static>>),
     Hsp(Box<DefaultHspHeadset<'static>>),
     HidHost(Box<DefaultHidHost>),
@@ -276,7 +278,7 @@ enum Facade {
 }
 
 impl Facade {
-    fn all() -> [Self; 8] {
+    fn all() -> [Self; 9] {
         [
             Self::A2dp(Box::new(source())),
             Self::Avrcp(Box::new(controller())),
@@ -286,6 +288,9 @@ impl Facade {
             )),
             Self::Rfcomm(Box::new(
                 DefaultRfcommSession::new(RfcommConfig::default()).expect("RFCOMM configuration"),
+            )),
+            Self::Spp(Box::new(
+                DefaultSpp::new(SppConfig::default()).expect("SPP configuration"),
             )),
             Self::Hfp(Box::new(
                 DefaultHfpHandsFree::new(HfpConfig::default(), shared_pcm::pcm_i16())
@@ -312,7 +317,9 @@ impl Facade {
             Self::A2dp(_) => psm == AVDTP_PSM,
             Self::Avrcp(_) => psm == CONTROL_PSM || psm == BROWSING_PSM,
             Self::Obex(_) => psm == bt_classic_obex::PSM,
-            Self::Rfcomm(_) | Self::Hfp(_) | Self::Hsp(_) => psm == bt_classic_rfcomm::PSM,
+            Self::Rfcomm(_) | Self::Spp(_) | Self::Hfp(_) | Self::Hsp(_) => {
+                psm == bt_classic_rfcomm::PSM
+            }
             Self::HidHost(_) | Self::HidDevice(_) => {
                 psm == HID_CONTROL_PSM || psm == HID_INTERRUPT_PSM
             }
@@ -344,6 +351,12 @@ impl Facade {
                 profile
                     .handle_core_event(now, event)
                     .expect("RFCOMM must accept the event");
+                profile.poll_action().is_some()
+            }
+            Self::Spp(profile) => {
+                profile
+                    .handle_core_event(now, event)
+                    .expect("SPP must accept the event");
                 profile.poll_action().is_some()
             }
             Self::Hfp(profile) => {

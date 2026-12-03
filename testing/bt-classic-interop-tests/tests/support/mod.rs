@@ -23,3 +23,5 @@ pub mod interop_suite;
 pub mod live_audio;
 #[cfg(unix)]
 pub mod rfcomm;
+#[cfg(unix)]
+pub mod spp;

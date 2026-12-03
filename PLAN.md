@@ -1,7 +1,7 @@
 # `bt-classic-rs` — Implementation Plan
 
-**Status:** The core, A2DP, SBC/mSBC, RFCOMM, HSP, HFP, AVCTP/AVRCP through 1.6,
-OBEX/BIP cover art, HID, the `bt-hci` adapter, and live profile
+**Status:** The core, A2DP, SBC/mSBC, RFCOMM, SPP, HSP, HFP, AVCTP/AVRCP
+through 1.6, OBEX/BIP cover art, HID, the `bt-hci` adapter, and live profile
 interoperability layers are implemented. The next track is interoperability and
 conformance completion. Current state and milestone history are in
 [`doc/STATUS.md`](doc/STATUS.md); the design is in
@@ -11,9 +11,9 @@ conformance completion. Current state and milestone history are in
 
 **Primary crate:** `bt-classic-core`
 
-**Profile crates:** `bt-classic-a2dp`, `bt-classic-rfcomm`, `bt-classic-hfp`
-(HFP + HSP), `bt-classic-obex` (OBEX/GOEP + BIP), `bt-classic-avrcp`, and
-`bt-classic-hid` (HIDP host/device).
+**Profile crates:** `bt-classic-a2dp`, `bt-classic-rfcomm`, `bt-classic-spp`,
+`bt-classic-hfp` (HFP + HSP), `bt-classic-obex` (OBEX/GOEP + BIP),
+`bt-classic-avrcp`, and `bt-classic-hid` (HIDP host/device).
 
 **Adapter:** `bt-classic-embassy`, built on `bt-hci` with async and blocking
 runners.
@@ -92,8 +92,8 @@ docs. Completed milestones are summarized in [`doc/STATUS.md`](doc/STATUS.md).
   remaining phases are in
   [`testing/bt-classic-interop-tests/interop/zephyr/README.md`](testing/bt-classic-interop-tests/interop/zephyr/README.md).
 - Add AVRCP interop scenarios to the BTstack, Bumble, and Zephyr harnesses.
-  RFCOMM and HFP scenarios are now covered against every peer; HSP is covered
-  against BTstack.
+  RFCOMM and HFP scenarios are now covered against every peer; HSP and SPP are
+  covered against BTstack.
 - Add AVRCP 1.6 cover-art interop: use BTstack's cover-art client against our
   target and Zephyr's BIP Image Pull responder for our controller.
 - Add SCO data support to the live HCI harness.
@@ -130,8 +130,8 @@ crates, and memory/feature matrices are documented.
 - Dynamic SDP record registration.
 - Fixed-channel registration for ATT/SMP.
 - A2DP multi-stream/bidirectional audio and runtime role changes.
-- Remaining classic profiles: SPP, PAN/BNEP, OPP, FTP, PBAP, MAP, SYNC, DUN,
-  SAP, and Device ID/PnP.
+- Remaining classic profiles: PAN/BNEP, OPP, FTP, PBAP, MAP, SYNC, DUN, SAP,
+  and Device ID/PnP.
 - Optional A2DP codecs beyond SBC (AAC, aptX, LDAC).
 
 ## Suggested next steps

@@ -38,12 +38,12 @@ during development. Live peer setup and peer-specific quirks are in
 4. **End-to-end simulation**
    - Fake HCI controller responds to init, ACL, SCO, and synchronous connection
      commands.
-   - Two-stack simulated links cover L2CAP, SDP, A2DP, RFCOMM, HFP/HSP, AVRCP,
-     OBEX/BIP, and HID.
+   - Two-stack simulated links cover L2CAP, SDP, A2DP, RFCOMM, SPP, HFP/HSP,
+     AVRCP, OBEX/BIP, and HID.
    - Scenario tests include inquiry/connect/disconnect, RFCOMM channel setup and
-     data, HSP ring/audio, HFP SLC/call/audio, AVRCP
-     passthrough/volume/notifications, AVRCP 1.6 cover-art image transfer, and
-     HID keyboard/mouse boot/report traffic.
+     data, SPP discovery/data/acceptance, HSP ring/audio, HFP SLC/call/audio,
+     AVRCP passthrough/volume/notifications, AVRCP 1.6 cover-art image transfer,
+     and HID keyboard/mouse boot/report traffic.
 
 5. **Property and fuzz tests**
    - Proptest under `std`: arbitrary bytes into every parser.
@@ -89,7 +89,7 @@ cancel superseded pull-request runs. Most jobs pass `--locked`, so a stale
   `thumbv7em-none-eabihf`)
   - `cargo build --target <target> --no-default-features` for
     `bt-classic-core`, `bt-classic-sbc`, `bt-classic-rfcomm`,
-    `bt-classic-a2dp`, `bt-classic-hfp`, `bt-classic-avrcp`,
+    `bt-classic-a2dp`, `bt-classic-spp`, `bt-classic-hfp`, `bt-classic-avrcp`,
     `bt-classic-obex`, and `bt-classic-hid`.
   - The same crates with `--features alloc`, except `bt-classic-sbc`, which has
     no `alloc` feature.
@@ -158,6 +158,7 @@ Focused suites:
 ```sh
 cargo test -p bt-classic-test-vectors
 cargo test -p bt-classic-tests --test golden_rfcomm --test stack_rfcomm
+cargo test -p bt-classic-tests --test stack_spp
 cargo test -p bt-classic-tests --test stack_hsp --test stack_hfp
 cargo test -p bt-classic-tests --test stack_profile_switch
 cargo test -p bt-classic-tests --test stack_audio_gateway

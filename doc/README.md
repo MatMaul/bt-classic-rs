@@ -37,6 +37,7 @@ Entry points:
 
 - [A2DP](profiles/A2DP.md) — AVDTP, RTP, SBC/mSBC, and the source/sink facades.
 - [RFCOMM](profiles/RFCOMM.md) — TS 07.10 multiplexer, DLCs, and credits.
+- [SPP](profiles/SPP.md) — the serial-port facade, SPP records, and discovery.
 - [HSP and HFP](profiles/HFP.md) — Headset/Audio Gateway and Hands-Free/Audio
   Gateway, AT engines, and PCM.
 - [AVCTP and AVRCP](profiles/AVRCP.md) — control/browsing channels, AV/C, and

@@ -87,6 +87,7 @@ jobs:
           -p bt-classic-core
           -p bt-classic-sbc
           -p bt-classic-rfcomm
+          -p bt-classic-spp
           -p bt-classic-a2dp
           -p bt-classic-hfp
           -p bt-classic-avrcp
@@ -97,6 +98,7 @@ jobs:
           cargo check --locked --no-default-features --features alloc
           -p bt-classic-core
           -p bt-classic-rfcomm
+          -p bt-classic-spp
           -p bt-classic-a2dp
           -p bt-classic-hfp
           -p bt-classic-avrcp
@@ -128,6 +130,7 @@ jobs:
           -p bt-classic-core
           -p bt-classic-sbc
           -p bt-classic-rfcomm
+          -p bt-classic-spp
           -p bt-classic-a2dp
           -p bt-classic-hfp
           -p bt-classic-avrcp
@@ -139,6 +142,7 @@ jobs:
           --no-default-features --features alloc
           -p bt-classic-core
           -p bt-classic-rfcomm
+          -p bt-classic-spp
           -p bt-classic-a2dp
           -p bt-classic-hfp
           -p bt-classic-avrcp

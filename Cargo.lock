@@ -92,6 +92,7 @@ dependencies = [
  "bt-classic-obex",
  "bt-classic-rfcomm",
  "bt-classic-sbc",
+ "bt-classic-spp",
  "bt-classic-tests",
 ]
 
@@ -124,6 +125,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "bt-classic-spp"
+version = "0.0.1"
+dependencies = [
+ "bt-classic-core",
+ "bt-classic-rfcomm",
+ "defmt",
+ "derive_more",
+]
+
+[[package]]
 name = "bt-classic-test-vectors"
 version = "0.0.1"
 dependencies = [
@@ -142,6 +153,7 @@ dependencies = [
  "bt-classic-obex",
  "bt-classic-rfcomm",
  "bt-classic-sbc",
+ "bt-classic-spp",
  "bt-classic-test-vectors",
  "heapless",
  "log",

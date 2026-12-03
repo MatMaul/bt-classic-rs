@@ -51,6 +51,7 @@ Per-unit costs:
 | `A2dpSource` | 7,008 | SBC encoder 2,432 + AVDTP 2,824 + media buffer; PCM ring is caller-provided |
 | `A2dpSink` | 5,552 | SBC decoder 1,632 + AVDTP 2,824; PCM ring is caller-provided |
 | `RfcommSession` | 14,424 | 8 × 1,024-B DLC TX + 1,024 RX backlog + 2,048 action scratch |
+| `Spp` | 10,384 | RFCOMM 2 × 1,024-B DLC TX + 1,024 RX backlog + event queue |
 | `HfpHandsFree` / `HfpAudioGateway` | 12,336 | RFCOMM + SBC 4,064 + AT TX 512; PCM rings are caller-provided |
 | `HspHeadset` / `HspAudioGateway` | 6,512 | RFCOMM + AT TX 128; PCM rings are caller-provided |
 | `AudioGateway` (combined) | 14,240 | shared RFCOMM + HFP engine + HSP engine; both PCM pairs are caller-provided |

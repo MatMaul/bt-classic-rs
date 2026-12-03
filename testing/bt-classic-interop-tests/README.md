@@ -177,6 +177,27 @@ canary: the peer's own echo verifies that both sides agree on the shrunken
 frames. The in-process RFCOMM suite covers small ACL fragments, a small peer
 L2CAP MTU, malformed frames, and link loss through `Disconnection Complete`.
 
+## SPP
+
+Only BTstack implements SPP among the pinned peers. The BTstack suite runs both
+directions through `support/spp.rs`:
+
+| Test | Bumble | BTstack | Zephyr |
+| --- | --- | --- | --- |
+| Our client discovers the peer SPP record and exchanges data | no | yes | no |
+| Our server accepts a peer SPP client and exchanges data | no | yes | no |
+
+Both directions publish or discover the Serial Port service (`0x1101`) through
+SDP and open RFCOMM server channel `3`. The Rust side exchanges the same
+deterministic 512-byte payload used by the RFCOMM suite; the peer verifies the
+payload and echo, and reports `spp_channel`, `spp_valid`, `rfcomm_open`,
+`rfcomm_bytes_received`, `rfcomm_bytes_sent`, and `rfcomm_valid`. The Rust
+client also checks the server channel reported by `SppEvent::Connected`.
+
+Bumble and Zephyr expose RFCOMM but no SPP profile implementation, so their
+suites continue to cover the shared RFCOMM harness instead of reimplementing SPP
+inside a peer driver.
+
 ## HSP
 
 Only BTstack implements HSP natively. Each `interop_btstack.rs` file runs the two
@@ -328,7 +349,8 @@ pre-discovery HIDP data because the report-ID declaration is not known yet.
 Gateway/Hands-Free unit, AVRCP target/controller, and combined A2DP sink plus
 HFP Hands-Free (`--role a2dp-hf`) or Audio Gateway (`--role a2dp-ag`), or A2DP
 source plus Audio Gateway (`--role a2dp-source-ag`). It
-does not provide HSP or BIP: Bumble has no implementation of either profile.
+does not provide HSP, SPP, or BIP: Bumble has no implementation of those
+profiles.
 Install it with:
 
 ```sh
@@ -346,14 +368,15 @@ BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/bumble_peer.py" \
 ## BTstack
 
 `btstack/btstack_peer.c` is a classic-only A2DP source/sink, RFCOMM
-server/client, HSP Audio Gateway/Headset, HFP Audio Gateway/Hands-Free unit,
+server/client, SPP server/client, HSP Audio Gateway/Headset, HFP Audio
+Gateway/Hands-Free unit,
 combined A2DP sink plus HFP Hands-Free (`--role a2dp-hf`) or Audio Gateway
 (`--role a2dp-ag`), A2DP source plus Audio Gateway (`--role a2dp-source-ag`),
 and raw L2CAP ERTM server built on BlueKitchen BTstack.
 `btstack_peer.py` runs it behind a PTY and bridges its H4 transport to a Bumble
 virtual BR/EDR controller.
 Bumble supplies only the controller/link emulation here; SDP, AVDTP, RTP, SBC,
-RFCOMM, and ERTM on the peer side are BTstack.
+RFCOMM, SPP, and ERTM on the peer side are BTstack.
 
 Build the peer with:
 
@@ -401,6 +424,13 @@ opens channel `3` against our listening server. In both roles the peer verifies
 the payload, echoes it back, and reports the byte counts; the Rust side closes
 the DLC and multiplexer afterwards.
 
+`--role spp-server` registers RFCOMM server channel `3`, publishes the Serial
+Port SDP record, and lets our SPP client discover it. `--role spp-client` pages
+the Rust host, queries its SPP record through SDP, opens the discovered RFCOMM
+channel, and reports `spp_channel`. Both SPP roles use the same deterministic
+payload and echo validation as the RFCOMM roles and additionally report
+`spp_valid`.
+
 `--role ertm` runs a raw L2CAP Enhanced Retransmission Mode server instead of
 an A2DP profile. It registers a private PSM, accepts our outbound ERTM channel,
 echoes every SDU it receives, and sends a deterministic SDU sequence of its
@@ -425,9 +455,10 @@ restore the older two-SEID body.
 
 `zephyr_peer.py` runs Zephyr's BR/EDR host on the `native_sim/native/64` board
 as a normal Linux process. The peer application uses Zephyr's built-in A2DP,
-RFCOMM, HFP, AVRCP, and BIP implementations. It also exposes combined A2DP
-sink plus HFP Hands-Free (`a2dp-hf`) or Audio Gateway (`a2dp-ag`), and A2DP
-source plus Audio Gateway (`a2dp-source-ag`) roles.
+RFCOMM, HFP, AVRCP, and BIP implementations. Zephyr has no SPP profile, so the
+Zephyr suite exercises the shared RFCOMM harness instead. It also exposes
+combined A2DP sink plus HFP Hands-Free (`a2dp-hf`) or Audio Gateway
+(`a2dp-ag`), and A2DP source plus Audio Gateway (`a2dp-source-ag`) roles.
 It connects to the harness over an
 HCI H4 Unix socket, so no root, kernel module, `/dev/vhci`, emulator, or hardware
 is required. Bumble still supplies both virtual controllers: one is served to the

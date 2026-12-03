@@ -743,6 +743,18 @@ impl<
         }
     }
 
+    /// Returns the number of bytes that can still be queued for a DLC.
+    ///
+    /// The result is zero when the DLC does not exist or its per-DLC transmit
+    /// buffer is full.
+    #[must_use]
+    pub fn tx_free(&self, dlci: u8) -> usize {
+        match self.dlc_index(dlci) {
+            Some(index) => TX_CAPACITY.saturating_sub(self.dlcs[index].tx.len()),
+            None => 0,
+        }
+    }
+
     /// Closes a DLC.
     ///
     /// The session uses the most recent `now` supplied by another call.
@@ -777,6 +789,15 @@ impl<
             DlcState::Closing => {}
         }
         Ok(())
+    }
+
+    /// Closes a DLC at `now`.
+    ///
+    /// This is the time-aware form of [`Self::close`]. The session uses the
+    /// supplied time for the disconnect response deadline.
+    pub fn close_at(&mut self, now: Instant, dlci: u8) -> Result<(), Error> {
+        self.now = now;
+        self.close(dlci)
     }
 
     /// Closes the multiplexer and releases the L2CAP channel.

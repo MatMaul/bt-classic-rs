@@ -5,7 +5,7 @@
 A `no_std`, allocation-free-by-default, sans-IO host protocol core for Bluetooth
 Classic (BR/EDR).
 
-The workspace currently contains thirteen crates:
+The workspace currently contains fourteen crates:
 
 - [`bt-classic-core`](bt-classic-core/) — the protocol core: HCI, GAP, L2CAP
   (basic + ERTM), SCO/eSCO, and SDP.
@@ -20,6 +20,10 @@ The workspace currently contains thirteen crates:
   multiplexer: frame and MCC coding, DLC state machines, parameter and port
   negotiation, modem status, credit-based flow control, timers, and RFCOMM SDP
   server-channel helpers.
+- [`bt-classic-spp`](bt-classic-spp/) — the sans-IO Serial Port Profile:
+  `Spp` client/server facades over RFCOMM, SPP Serial Port SDP records,
+  client-side server-channel discovery, bounded byte-stream data transfer,
+  write-readiness reporting, link-security gating, and live BTstack interop.
 - [`bt-classic-hfp`](bt-classic-hfp/) — the sans-IO HSP 1.2 and HFP profiles:
   `HspHeadset`/`HspAudioGateway` and `HfpHandsFree`/`HfpAudioGateway`
   facades, the bounded AT command engines, the HFP SLC state machine,
@@ -188,7 +192,7 @@ The core builds for targets without `std` and denies `unsafe_code`.
 
 ## Status
 
-The core, A2DP, SBC/mSBC, RFCOMM, HSP, HFP, AVCTP/AVRCP through 1.6,
+The core, A2DP, SBC/mSBC, RFCOMM, SPP, HSP, HFP, AVCTP/AVRCP through 1.6,
 OBEX/BIP cover art, HID, the `bt-hci` adapter, and live profile interoperability
 are implemented. The next track is interoperability and conformance completion.
 

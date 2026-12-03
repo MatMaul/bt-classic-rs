@@ -238,6 +238,10 @@ pub enum PeerRole {
     /// The peer is an RFCOMM client (multiplexer initiator); the Rust side
     /// listens as the RFCOMM server.
     RfcommClient,
+    /// The peer is an SPP server; the Rust side is an SPP client.
+    SppServer,
+    /// The peer is an SPP client; the Rust side is an SPP server.
+    SppClient,
     /// The peer is an HSP Audio Gateway; the Rust side is a Headset.
     HspAudioGateway,
     /// The peer is an HSP Headset; the Rust side is an Audio Gateway.
@@ -273,6 +277,8 @@ impl PeerRole {
             Self::Ertm => "ertm",
             Self::RfcommServer => "rfcomm-server",
             Self::RfcommClient => "rfcomm-client",
+            Self::SppServer => "spp-server",
+            Self::SppClient => "spp-client",
             Self::HspAudioGateway => "hsp-ag",
             Self::HspHeadset => "hsp-hs",
             Self::HfpAudioGateway => "hfp-ag",
@@ -322,6 +328,9 @@ pub enum PeerScenario {
     /// The peer opens an RFCOMM data channel, verifies the Rust payload, echoes
     /// it back, and reports the byte counts.
     RfcommExchange,
+    /// The peer runs an SPP session in the role selected by [`PeerRole`]. It
+    /// either advertises the SPP service or discovers the Rust record with SDP.
+    SppSession,
     /// The peer runs a complete HSP service-level and audio session in the role
     /// selected by [`PeerRole`].
     HspSession,
@@ -353,6 +362,7 @@ impl PeerScenario {
             Self::Acceptor => "acceptor",
             Self::Signaling => "signaling",
             Self::RfcommExchange => "rfcomm-exchange",
+            Self::SppSession => "spp-session",
             Self::HspSession => "hsp-session",
             Self::HfpSession => "hfp-session",
             Self::AvrcpSession => "avrcp-session",

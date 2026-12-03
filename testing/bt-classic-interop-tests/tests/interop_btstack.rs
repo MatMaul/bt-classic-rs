@@ -379,6 +379,30 @@ fn our_rfcomm_server_exchanges_data_with_a_btstack_client() {
 }
 
 // ---------------------------------------------------------------------------
+// SPP coverage
+// ---------------------------------------------------------------------------
+//
+// BTstack has an SPP server record helper and its SDP client can discover an
+// RFCOMM server channel, so both SPP directions run here. The peer verifies the
+// SDP record/channel, the deterministic payload, and the echo byte counts.
+// Bumble and Zephyr expose RFCOMM but no SPP profile, so these tests are
+// BTstack-only.
+
+#[test]
+#[ignore = "requires a built BTstack peer; see testing/bt-classic-interop-tests/scripts/build-interop-btstack.sh"]
+fn our_spp_client_exchanges_data_with_a_btstack_server() {
+    support::spp::client_exchanges_data_with_a_peer_server()
+        .expect("SPP client interop with BTstack");
+}
+
+#[test]
+#[ignore = "requires a built BTstack peer; see testing/bt-classic-interop-tests/scripts/build-interop-btstack.sh"]
+fn our_spp_server_exchanges_data_with_a_btstack_client() {
+    support::spp::server_exchanges_data_with_a_peer_client()
+        .expect("SPP server interop with BTstack");
+}
+
+// ---------------------------------------------------------------------------
 // HID coverage
 // ---------------------------------------------------------------------------
 //
