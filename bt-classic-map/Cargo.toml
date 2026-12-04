@@ -1,6 +1,6 @@
 [package]
 name = "bt-classic-map"
-version = "0.0.1"
+version = "0.0.2"
 edition = "2024"
 rust-version = "1.95"
 description = "Sans-IO Message Access Profile (MAP) client and server for Bluetooth Classic"
@@ -12,9 +12,9 @@ repository = "https://github.com/MatMaul/bt-classic-rs"
 documentation = "https://docs.rs/bt-classic-map"
 
 [dependencies]
-bt-classic-core = { version = "0.0.1", path = "../bt-classic-core" }
-bt-classic-obex = { version = "0.0.1", path = "../bt-classic-obex" }
-bt-classic-rfcomm = { version = "0.0.1", path = "../bt-classic-rfcomm" }
+bt-classic-core = { version = "0.0.2", path = "../bt-classic-core" }
+bt-classic-obex = { version = "0.0.2", path = "../bt-classic-obex" }
+bt-classic-rfcomm = { version = "0.0.2", path = "../bt-classic-rfcomm" }
 defmt = { version = "1", optional = true }
 derive_more = { version = "2", default-features = false, features = ["debug", "display", "from", "error"] }
 

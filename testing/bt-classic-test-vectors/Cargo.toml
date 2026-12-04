@@ -1,6 +1,6 @@
 [package]
 name = "bt-classic-test-vectors"
-version = "0.0.1"
+version = "0.0.2"
 edition = "2024"
 rust-version = "1.95"
 description = "Golden packet vectors for the bt-classic-core test suite"
