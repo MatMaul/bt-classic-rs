@@ -36,6 +36,23 @@ another module.
 defaults. Set `ZEPHYR_TAG` alongside `ZEPHYR_COMMIT` when overriding the pin.
 The workspace, build directory, and venv are git-ignored.
 
+## Source layout
+
+| Path | Contents |
+|---|---|
+| `src/main.c` | Environment parsing, A2DP, HFP, RFCOMM, connection/security callbacks, and startup. |
+| `src/peer.h` | Role/scenario enums, shared result fields, and the MAP/AVRCP init/start/report API. Scoped to the Zephyr peer only. |
+| `src/peer_result.h` / `src/peer_result.c` | `static const` role/scenario tables, parsing and name lookup, `record_event`, `print_error`, and `report_results`. |
+| `src/map.c` | MAP MAS/MNS session, SDP discovery, report, and deadline state. |
+| `src/avrcp.c` | AVRCP 1.6 target/controller cover art over BIP. |
+| `CMakeLists.txt` | Lists the application translation units explicitly. |
+| `prj.conf` | Zephyr Kconfig for the classic host, A2DP, HFP, MAP, AVRCP, and BIP. |
+
+The profile translation units expose only init/start/report entry points through
+`src/peer.h`; their Zephyr callback tables and session state stay private. The
+role and scenario names, environment parsing, and `READY` output all read the
+same `static const` tables in `src/peer_result.c`.
+
 ## Run
 
 The Rust test suite spawns `zephyr_peer.py`, which supplies the environment and

@@ -330,8 +330,14 @@ Where the implementation lives. Paths are relative to the repository root.
   supervisors and profile drivers live in per-target packages under `peers/`
   (`peers/bumble/`, `peers/btstack/`, `peers/zephyr/`); `peer_common.py` holds
   the shared Bumble classic-controller workarounds, PTY bridge, result-file, and
-  supervisor helpers; `btstack/` holds the C peer and its `btstack_config.h`;
-  `zephyr/` is the out-of-tree Zephyr application.
+  supervisor helpers. `btstack/` holds the C peer, split into
+  `btstack_peer.c` (A2DP, ERTM, RFCOMM/SPP, HSP/HFP, startup), `peer.h`,
+  `peer_result.c`, `peer_hid.c`, `peer_pbap.c`, and `peer_avrcp.c`; see its
+  [README](../testing/bt-classic-interop-tests/interop/btstack/README.md).
+  `zephyr/` is the out-of-tree Zephyr application, split across `src/main.c`
+  (A2DP, HFP, RFCOMM, connection hooks), `src/peer_result.c`, `src/map.c`, and
+  `src/avrcp.c`; see its
+  [README](../testing/bt-classic-interop-tests/interop/zephyr/README.md).
 
 ## Tooling
 

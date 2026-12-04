@@ -99,7 +99,11 @@ compile "$BTSTACK_REPO"/3rd-party/md5/md5.c
 compile "$BTSTACK_REPO"/3rd-party/rijndael/rijndael.c
 compile "$BTSTACK_REPO"/3rd-party/yxml/yxml.c
 
-compile "$BTSTACK_SHIM/btstack_peer.c"
+compile "$BTSTACK_SHIM/btstack_peer.c" \
+    "$BTSTACK_SHIM/peer_result.c" \
+    "$BTSTACK_SHIM/peer_hid.c" \
+    "$BTSTACK_SHIM/peer_pbap.c" \
+    "$BTSTACK_SHIM/peer_avrcp.c"
 
 $CC -o "$BTSTACK_BUILD/btstack_peer" $OBJECTS -lm -lpthread
 

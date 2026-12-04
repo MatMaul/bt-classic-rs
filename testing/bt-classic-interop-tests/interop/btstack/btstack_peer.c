@@ -29,77 +29,23 @@
 #include "btstack.h"
 #include "btstack_audio_generator.h"
 #include "btstack_run_loop_posix.h"
-#include "classic/avrcp.h"
-#include "classic/avrcp_browsing.h"
-#include "classic/avrcp_browsing_controller.h"
-#include "classic/avrcp_browsing_target.h"
-#include "classic/avrcp_controller.h"
-#include "classic/avrcp_cover_art_client.h"
-#include "classic/avrcp_target.h"
-#include "classic/obex.h"
 #include "classic/btstack_sbc_bluedroid.h"
 #include "classic/hfp_ag.h"
 #include "classic/hfp_hf.h"
-#include "classic/hid_device.h"
-#include "classic/hid_host.h"
-#include "classic/pbap.h"
-#include "classic/pbap_client.h"
 #include "hci_transport_h4.h"
+#include "peer.h"
 
-#define MAX_EVENTS 16
-#define EVENT_NAME_MAX 32
 #define MAX_PACKETS 4096
 #define SBC_STORAGE_SIZE 1030
 #define MAX_SBC_FRAMES_PER_PACKET 15
 
-typedef enum {
-    PEER_ROLE_SINK,
-    PEER_ROLE_SOURCE,
-    PEER_ROLE_ERTM,
-    PEER_ROLE_RFCOMM_SERVER,
-    PEER_ROLE_RFCOMM_CLIENT,
-    PEER_ROLE_SPP_SERVER,
-    PEER_ROLE_SPP_CLIENT,
-    PEER_ROLE_HSP_AG,
-    PEER_ROLE_HSP_HS,
-    PEER_ROLE_HFP_AG,
-    PEER_ROLE_HFP_HF,
-    PEER_ROLE_A2DP_HF,
-    PEER_ROLE_A2DP_AG,
-    PEER_ROLE_A2DP_SOURCE_AG,
-    PEER_ROLE_AVRCP_TARGET,
-    PEER_ROLE_AVRCP_CONTROLLER,
-    PEER_ROLE_HID_DEVICE,
-    PEER_ROLE_HID_HOST,
-    PEER_ROLE_PBAP_CLIENT,
-} peer_role_t;
 
-typedef enum {
-    PEER_SCENARIO_STREAM,
-    PEER_SCENARIO_LIFECYCLE,
-    PEER_SCENARIO_SOURCE_LIFECYCLE,
-    PEER_SCENARIO_ACCEPTOR,
-    PEER_SCENARIO_SIGNALING,
-    PEER_SCENARIO_SOURCE_RECONFIGURE,
-    PEER_SCENARIO_SOURCE_ABORT,
-    PEER_SCENARIO_MULTI_ENDPOINT,
-    PEER_SCENARIO_RFCOMM_EXCHANGE,
-    PEER_SCENARIO_SPP_SESSION,
-    PEER_SCENARIO_HSP_SESSION,
-    PEER_SCENARIO_HFP_SESSION,
-    PEER_SCENARIO_AVRCP_SESSION,
-    PEER_SCENARIO_AVRCP_COVER_ART,
-    PEER_SCENARIO_HID_SESSION,
-    PEER_SCENARIO_PBAP_SESSION,
-} peer_scenario_t;
-
-static peer_role_t role;
-static peer_scenario_t scenario;
-static const char * result_path;
+peer_role_t role;
+peer_scenario_t scenario;
 static const char * ready_path;
 static const char * start_path;
 static const char * uart_path;
-static bd_addr_t rust_addr;
+bd_addr_t rust_addr;
 static uint32_t target_packets = 60;
 static uint32_t duration_seconds = 30;
 
@@ -107,23 +53,19 @@ static uint16_t a2dp_cid;
 static uint8_t local_seid;
 static uint8_t remote_seid;
 
-static bool configured;
-static bool streaming;
+bool configured;
+bool streaming;
 static bool stream_opened;
-static bool encrypted;
+bool encrypted;
 static bool encrypt_link;
-static bool valid = true;
-static char error_message[256];
-static char events[MAX_EVENTS][EVENT_NAME_MAX];
-static unsigned int event_count;
 
-static uint32_t rtp_packets;
-static uint32_t sbc_frames;
-static uint32_t decoded_samples;
-static uint32_t packets_sent;
-static bool delay_sent;
-static bool delay_received;
-static uint16_t delay_100us;
+uint32_t rtp_packets;
+uint32_t sbc_frames;
+uint32_t decoded_samples;
+uint32_t packets_sent;
+bool delay_sent;
+bool delay_received;
+uint16_t delay_100us;
 static unsigned int delay_attempts;
 
 static bool have_last_rtp;
@@ -135,23 +77,22 @@ static uint8_t sbc_subbands = 4;
 static uint8_t sbc_allocation = 0;
 static uint8_t sbc_channel_mode_value = AVDTP_CHANNEL_MODE_JOINT_STEREO;
 static uint8_t sbc_bitpool = 53;
-static bool reconfigured;
-static uint32_t reconfigure_sampling_frequency;
+bool reconfigured;
+uint32_t reconfigure_sampling_frequency;
 
 // First and largest RTP header values observed by the sink. The Rust tests use
 // these to check the source-side configuration knobs.
-static bool have_first_rtp;
-static uint16_t first_sequence;
-static uint32_t first_timestamp;
-static uint32_t first_ssrc;
-static uint8_t first_payload_type;
-static uint8_t first_frames;
-static uint8_t max_frames_per_packet;
-static uint16_t max_rtp_size;
+bool have_first_rtp;
+uint16_t first_sequence;
+uint32_t first_timestamp;
+uint32_t first_ssrc;
+uint8_t first_payload_type;
+uint8_t first_frames;
+uint8_t max_frames_per_packet;
+uint16_t max_rtp_size;
 
 static btstack_packet_callback_registration_t hci_event_callback_registration;
 static btstack_timer_source_t deadline_timer;
-static btstack_timer_source_t finish_timer;
 static btstack_timer_source_t start_timer;
 static btstack_timer_source_t audio_timer;
 static btstack_timer_source_t lifecycle_timer;
@@ -204,23 +145,23 @@ static uint8_t profile_phase;
 #define ERTM_RX_BUFFERS 8
 
 static uint16_t ertm_cid;
-static bool ertm_channel_open;
+bool ertm_channel_open;
 static bool ertm_echo_pending;
 static uint16_t ertm_echo_length;
 static uint8_t ertm_echo[ERTM_STORAGE_SIZE];
 static uint16_t ertm_local_mtu = ERTM_MTU;
 static bool ertm_use_fcs = true;
-static uint32_t ertm_sdus_sent;
-static uint32_t ertm_bytes_sent;
-static uint32_t ertm_sdus_received;
-static uint32_t ertm_bytes_received;
+uint32_t ertm_sdus_sent;
+uint32_t ertm_bytes_sent;
+uint32_t ertm_sdus_received;
+uint32_t ertm_bytes_received;
 static btstack_timer_source_t ertm_pump_timer;
 
 // The ERTM state and packet buffers live in this storage. It must be aligned
 // because BTstack stores typed state arrays at its start.
 static uint8_t ertm_storage[ERTM_STORAGE_SIZE] __attribute__((aligned(16)));
 
-static l2cap_ertm_config_t ertm_config = {
+l2cap_ertm_config_t ertm_config = {
     .ertm_mandatory = 1,
     .max_transmit = 8,
     .retransmission_timeout_ms = 2000,
@@ -237,7 +178,6 @@ static l2cap_ertm_config_t ertm_config = {
 
 // The Rust test uses the same server channel, frame size, credit grant, and
 // ``--packets * 64`` payload length.
-#define RFCOMM_SERVER_CHANNEL 3
 #define RFCOMM_MAX_FRAME_SIZE 127
 #define RFCOMM_INITIAL_CREDITS 7
 #define RFCOMM_CHUNK_BYTES 64
@@ -251,14 +191,14 @@ static l2cap_ertm_config_t ertm_config = {
 #define HSP_AUDIO_SAMPLES 60
 
 static uint8_t hsp_sdp_buffer[400];
-static bool hsp_slc;
-static bool hsp_ring;
-static bool hsp_button;
-static bool hsp_volume;
-static bool hsp_audio;
-static bool hsp_audio_valid = true;
-static uint32_t hsp_audio_rx;
-static uint32_t hsp_audio_tx;
+bool hsp_slc;
+bool hsp_ring;
+bool hsp_button;
+bool hsp_volume;
+bool hsp_audio;
+bool hsp_audio_valid = true;
+uint32_t hsp_audio_rx;
+uint32_t hsp_audio_tx;
 static uint32_t hsp_audio_target;
 static hci_con_handle_t hsp_sco_handle = HCI_CON_HANDLE_INVALID;
 
@@ -269,460 +209,35 @@ static hci_con_handle_t hsp_sco_handle = HCI_CON_HANDLE_INVALID;
 #define HFP_SERVER_CHANNEL 3
 
 static uint8_t hfp_sdp_buffer[400];
-static bool hfp_slc;
-static bool hfp_ring;
-static bool hfp_answer;
-static bool hfp_volume;
-static bool hfp_audio;
-static bool hfp_codec_msbc;
+bool hfp_slc;
+bool hfp_ring;
+bool hfp_answer;
+bool hfp_volume;
+bool hfp_audio;
+bool hfp_codec_msbc;
 static hci_con_handle_t hfp_acl_handle = HCI_CON_HANDLE_INVALID;
 static hci_con_handle_t hfp_sco_handle = HCI_CON_HANDLE_INVALID;
 
-/* ------------------------------------------------------------------------- */
-/* AVRCP peer                                                                */
-/* ------------------------------------------------------------------------- */
 
-#define AVRCP_SDP_BUFFER_SIZE 400
 
-static uint8_t avrcp_sdp_buffer[AVRCP_SDP_BUFFER_SIZE];
-static uint16_t avrcp_cid;
-static bool avrcp_connected;
-static bool avrcp_capabilities;
-static bool avrcp_play_status;
-static bool avrcp_metadata;
-static bool avrcp_volume;
-static bool avrcp_passthrough;
-static bool avrcp_notification;
-static bool avrcp_notification_update;
-static bool avrcp_browsing_seen;
-static bool avrcp_browsing_done;
-static bool avrcp_started;
-#ifdef ENABLE_AVRCP_COVER_ART
-static avrcp_cover_art_client_t avrcp_cover_art_client;
-static uint16_t avrcp_cover_art_cid;
-static bool avrcp_cover_art_connected;
-static bool avrcp_cover_art_properties;
-static bool avrcp_cover_art_image;
-static bool avrcp_cover_art_thumbnail;
-static uint8_t avrcp_cover_art_step;
-static uint32_t avrcp_cover_art_bytes;
-static uint32_t avrcp_cover_art_properties_len;
-static uint32_t avrcp_cover_art_image_len;
-static uint32_t avrcp_cover_art_thumbnail_len;
-static uint8_t avrcp_cover_art_properties_data[512];
-static const char avrcp_cover_art_handle[] = "1234567";
-#endif
-static uint16_t avrcp_browsing_cid;
-static uint8_t avrcp_browsing_step;
-static uint8_t avrcp_browsing_ertm_buffer[4096] __attribute__((aligned(16)));
-static bool avrcp_pass_through_sent;
-static bool avrcp_metadata_timer_scheduled;
-static btstack_timer_source_t avrcp_notification_timer;
-static btstack_timer_source_t avrcp_metadata_timer;
 
-/* ------------------------------------------------------------------------- */
-/* HID peer                                                                  */
-/* ------------------------------------------------------------------------- */
 
-#define HID_SDP_BUFFER_SIZE 400
-#define HID_DESCRIPTOR_STORAGE_SIZE 1024
-
-static uint8_t hid_sdp_buffer[HID_SDP_BUFFER_SIZE];
-static uint8_t hid_descriptor_storage[HID_DESCRIPTOR_STORAGE_SIZE];
-static uint16_t hid_cid;
-static bool hid_connected;
-static bool hid_input_sent;
-static bool hid_input_report_received;
-static bool hid_output_received;
-static bool hid_get_report_received;
-static bool hid_set_report_ok;
-static bool hid_get_report_ok;
-static bool hid_get_report_sent;
-static btstack_timer_source_t hid_get_report_timer;
-static uint16_t hid_input_report_len;
-
-/* ------------------------------------------------------------------------- */
-/* PBAP client                                                               */
-/* ------------------------------------------------------------------------- */
-
-/* The Rust PSE serves this deterministic database. */
-#define PBAP_EXPECTED_SIZE 2
-#define PBAP_PHONEBOOK_CAPACITY 1024
-#define PBAP_VCARD_CAPACITY 512
-
-typedef enum {
-    PBAP_PHASE_SIZE = 1,
-    PBAP_PHASE_PHONEBOOK,
-    PBAP_PHASE_SET_PATH_TELECOM,
-    PBAP_PHASE_LISTING,
-    PBAP_PHASE_SET_PATH_FOLDER,
-    PBAP_PHASE_VCARD,
-    PBAP_PHASE_DISCONNECT,
-} pbap_phase_t;
-
-static uint16_t pbap_cid;
-static bool pbap_connected;
-static bool pbap_size_received;
-static uint16_t pbap_size;
-static bool pbap_phonebook_valid;
-static uint32_t pbap_phonebook_bytes;
-static bool pbap_listing_valid;
-static uint32_t pbap_listing_cards;
-static bool pbap_card_1;
-static bool pbap_card_2;
-static bool pbap_vcard_valid;
-static uint32_t pbap_vcard_bytes;
-static pbap_phase_t pbap_phase;
-static uint8_t pbap_phonebook_data[PBAP_PHONEBOOK_CAPACITY];
-static uint8_t pbap_vcard_data[PBAP_VCARD_CAPACITY];
-static uint16_t pbap_phonebook_len;
-static uint16_t pbap_vcard_len;
-
-// A simple keyboard with Report ID 1, close to USB HID 1.1 Appendix B.1.
-static const uint8_t hid_descriptor_keyboard[] = {
-    0x05, 0x01,        // Usage Page (Generic Desktop)
-    0x09, 0x06,        // Usage (Keyboard)
-    0xa1, 0x01,        // Collection (Application)
-    0x85, 0x01,        // Report ID (1)
-    0x75, 0x01,        // Report Size (1)
-    0x95, 0x08,        // Report Count (8)
-    0x05, 0x07,        // Usage Page (Key codes)
-    0x19, 0xe0,        // Usage Minimum (Keyboard LeftControl)
-    0x29, 0xe7,        // Usage Maximum (Keyboard Right GUI)
-    0x15, 0x00,        // Logical Minimum (0)
-    0x25, 0x01,        // Logical Maximum (1)
-    0x81, 0x02,        // Input (Data, Variable, Absolute)
-    0x75, 0x01,        // Report Size (1)
-    0x95, 0x08,        // Report Count (8)
-    0x81, 0x03,        // Input (Constant, Variable, Absolute)
-    0x95, 0x05,        // Report Count (5)
-    0x75, 0x01,        // Report Size (1)
-    0x05, 0x08,        // Usage Page (LEDs)
-    0x19, 0x01,        // Usage Minimum (Num Lock)
-    0x29, 0x05,        // Usage Maximum (Kana)
-    0x91, 0x02,        // Output (Data, Variable, Absolute)
-    0x95, 0x01,        // Report Count (1)
-    0x75, 0x03,        // Report Size (3)
-    0x91, 0x03,        // Output (Constant, Variable, Absolute)
-    0x95, 0x06,        // Report Count (6)
-    0x75, 0x08,        // Report Size (8)
-    0x15, 0x00,        // Logical Minimum (0)
-    0x25, 0xff,        // Logical Maximum (255)
-    0x05, 0x07,        // Usage Page (Key codes)
-    0x19, 0x00,        // Usage Minimum (0)
-    0x29, 0xff,        // Usage Maximum (255)
-    0x81, 0x00,        // Input (Data, Array)
-    0xc0,              // End Collection
-};
-
-static const uint8_t hid_input_report[8] = { 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00 };
-
-static char avrcp_title[] = "Title";
-static char avrcp_artist[] = "Artist";
-static char avrcp_album[] = "Album";
-static char avrcp_genre[] = "Rock";
-
-static avrcp_track_t avrcp_track = {
-    .track_id = {0, 0, 0, 0, 0, 0, 0, 1},
-    .track_nr = 1,
-    .title = avrcp_title,
-    .artist = avrcp_artist,
-    .album = avrcp_album,
-    .genre = avrcp_genre,
-    .song_length_ms = 123000,
-    .song_position_ms = 4000,
-};
 
 static uint16_t rfcomm_cid;
-static bool rfcomm_open;
-static bool rfcomm_echo_done;
-static bool rfcomm_valid = true;
+bool rfcomm_open;
+bool rfcomm_echo_done;
+bool rfcomm_valid = true;
 static uint16_t rfcomm_expected_length;
 static uint8_t rfcomm_rx[RFCOMM_MAX_PAYLOAD];
 static uint16_t rfcomm_rx_len;
 static uint8_t rfcomm_tx[RFCOMM_MAX_PAYLOAD];
 static uint16_t rfcomm_tx_len;
 static uint16_t rfcomm_tx_offset;
-static uint32_t rfcomm_bytes_received;
-static uint32_t rfcomm_bytes_sent;
+uint32_t rfcomm_bytes_received;
+uint32_t rfcomm_bytes_sent;
 static uint8_t spp_service_buffer[200];
-static uint16_t spp_channel;
+uint16_t spp_channel;
 
-/* ------------------------------------------------------------------------- */
-/* Results                                                                   */
-/* ------------------------------------------------------------------------- */
-
-static void add_event(const char * name) {
-    if (event_count == MAX_EVENTS) return;
-    snprintf(events[event_count], EVENT_NAME_MAX, "%s", name);
-    event_count++;
-}
-
-static void set_error(const char * message) {
-    snprintf(error_message, sizeof(error_message), "%s", message);
-    valid = false;
-}
-
-static void write_result(void) {
-    if (!result_path) return;
-
-    char temporary[512];
-    snprintf(temporary, sizeof(temporary), "%s.tmp", result_path);
-    FILE * output = fopen(temporary, "w");
-    if (!output) return;
-
-    fprintf(output, "role=%s\n",
-            role == PEER_ROLE_SINK ? "sink" :
-            role == PEER_ROLE_SOURCE ? "source" :
-            role == PEER_ROLE_ERTM ? "ertm" :
-            role == PEER_ROLE_RFCOMM_SERVER ? "rfcomm-server" :
-            role == PEER_ROLE_RFCOMM_CLIENT ? "rfcomm-client" :
-            role == PEER_ROLE_SPP_SERVER ? "spp-server" :
-            role == PEER_ROLE_SPP_CLIENT ? "spp-client" :
-            role == PEER_ROLE_HSP_AG ? "hsp-ag" :
-            role == PEER_ROLE_HSP_HS ? "hsp-hs" :
-            role == PEER_ROLE_HFP_AG ? "hfp-ag" :
-            role == PEER_ROLE_HFP_HF ? "hfp-hf" :
-            role == PEER_ROLE_A2DP_HF ? "a2dp-hf" :
-            role == PEER_ROLE_A2DP_AG ? "a2dp-ag" :
-            role == PEER_ROLE_A2DP_SOURCE_AG ? "a2dp-source-ag" :
-            role == PEER_ROLE_AVRCP_TARGET ? "avrcp-target" :
-            role == PEER_ROLE_AVRCP_CONTROLLER ? "avrcp-controller" :
-            role == PEER_ROLE_HID_DEVICE ? "hid-device" :
-            role == PEER_ROLE_HID_HOST ? "hid-host" : "pbap-client");
-    fprintf(output, "scenario=%s\n",
-            scenario == PEER_SCENARIO_STREAM ? "stream" :
-            scenario == PEER_SCENARIO_LIFECYCLE ? "lifecycle" :
-            scenario == PEER_SCENARIO_SOURCE_LIFECYCLE ? "source-lifecycle" :
-            scenario == PEER_SCENARIO_ACCEPTOR ? "acceptor" :
-            scenario == PEER_SCENARIO_SIGNALING ? "signaling" :
-            scenario == PEER_SCENARIO_SOURCE_RECONFIGURE ? "source-reconfigure" :
-            scenario == PEER_SCENARIO_MULTI_ENDPOINT ? "multi-endpoint" :
-            scenario == PEER_SCENARIO_RFCOMM_EXCHANGE ? "rfcomm-exchange" :
-            scenario == PEER_SCENARIO_SPP_SESSION ? "spp-session" :
-            scenario == PEER_SCENARIO_HSP_SESSION ? "hsp-session" :
-            scenario == PEER_SCENARIO_HFP_SESSION ? "hfp-session" :
-            scenario == PEER_SCENARIO_AVRCP_SESSION ? "avrcp-session" :
-            scenario == PEER_SCENARIO_AVRCP_COVER_ART ? "avrcp-cover-art" :
-            scenario == PEER_SCENARIO_HID_SESSION ? "hid-session" :
-            scenario == PEER_SCENARIO_PBAP_SESSION ? "pbap-session" :
-            "source-abort");
-    fprintf(output, "configured=%s\n", configured ? "true" : "false");
-    fprintf(output, "configured_codec=%s\n", configured ? "sbc" : "");
-    fprintf(output, "streaming=%s\n", streaming ? "true" : "false");
-    fprintf(output, "encrypted=%s\n", encrypted ? "true" : "false");
-    fprintf(output, "delay_sent=%s\n", delay_sent ? "true" : "false");
-    fprintf(output, "delay_received=%s\n", delay_received ? "true" : "false");
-    fprintf(output, "delay_100us=%u\n", delay_received ? delay_100us : 0);
-    fprintf(output, "events=");
-    for (unsigned int i = 0; i < event_count; i++) {
-        fprintf(output, "%s%s", i == 0 ? "" : ",", events[i]);
-    }
-    fprintf(output, "\n");
-    if (role == PEER_ROLE_SINK || role == PEER_ROLE_A2DP_HF ||
-        role == PEER_ROLE_A2DP_AG) {
-        fprintf(output, "rtp_packets=%" PRIu32 "\n", rtp_packets);
-        fprintf(output, "sbc_frames=%" PRIu32 "\n", sbc_frames);
-        fprintf(output, "decoded_samples=%" PRIu32 "\n", decoded_samples);
-        if (have_first_rtp) {
-            fprintf(output, "first_sequence=%u\n", first_sequence);
-            fprintf(output, "first_timestamp=%" PRIu32 "\n", first_timestamp);
-            fprintf(output, "first_ssrc=%" PRIu32 "\n", first_ssrc);
-            fprintf(output, "first_payload_type=%u\n", first_payload_type);
-            fprintf(output, "first_frames=%u\n", first_frames);
-            fprintf(output, "max_frames_per_packet=%u\n", max_frames_per_packet);
-            fprintf(output, "max_rtp_size=%u\n", max_rtp_size);
-        }
-        fprintf(output, "valid=%s\n", valid ? "true" : "false");
-    } else if (role == PEER_ROLE_SOURCE) {
-        fprintf(output, "packets_sent=%" PRIu32 "\n", packets_sent);
-        fprintf(output, "reconfigured=%s\n", reconfigured ? "true" : "false");
-        fprintf(output, "reconfigure_sampling_frequency=%" PRIu32 "\n",
-                reconfigure_sampling_frequency);
-    } else if (role == PEER_ROLE_A2DP_SOURCE_AG) {
-        fprintf(output, "packets_sent=%" PRIu32 "\n", packets_sent);
-        fprintf(output, "valid=%s\n", valid ? "true" : "false");
-    } else if (role == PEER_ROLE_RFCOMM_SERVER || role == PEER_ROLE_RFCOMM_CLIENT) {
-        fprintf(output, "rfcomm_open=%s\n", rfcomm_open ? "true" : "false");
-        fprintf(output, "rfcomm_bytes_received=%" PRIu32 "\n", rfcomm_bytes_received);
-        fprintf(output, "rfcomm_bytes_sent=%" PRIu32 "\n", rfcomm_bytes_sent);
-        fprintf(output, "rfcomm_valid=%s\n",
-                (rfcomm_valid && rfcomm_echo_done) ? "true" : "false");
-    } else if (role == PEER_ROLE_SPP_SERVER || role == PEER_ROLE_SPP_CLIENT) {
-        fprintf(output, "rfcomm_open=%s\n", rfcomm_open ? "true" : "false");
-        fprintf(output, "rfcomm_bytes_received=%" PRIu32 "\n", rfcomm_bytes_received);
-        fprintf(output, "rfcomm_bytes_sent=%" PRIu32 "\n", rfcomm_bytes_sent);
-        fprintf(output, "rfcomm_valid=%s\n",
-                (rfcomm_valid && rfcomm_echo_done) ? "true" : "false");
-        fprintf(output, "spp_channel=%u\n", spp_channel);
-        fprintf(output, "spp_valid=%s\n",
-                (valid && spp_channel == RFCOMM_SERVER_CHANNEL && rfcomm_valid &&
-                 rfcomm_echo_done)
-                    ? "true" : "false");
-    } else if (role == PEER_ROLE_HSP_AG || role == PEER_ROLE_HSP_HS) {
-        fprintf(output, "hsp_slc=%s\n", hsp_slc ? "true" : "false");
-        fprintf(output, "hsp_ring=%s\n", hsp_ring ? "true" : "false");
-        fprintf(output, "hsp_button=%s\n", hsp_button ? "true" : "false");
-        fprintf(output, "hsp_volume=%s\n", hsp_volume ? "true" : "false");
-        fprintf(output, "hsp_audio=%s\n", hsp_audio ? "true" : "false");
-        fprintf(output, "hsp_audio_rx=%" PRIu32 "\n", hsp_audio_rx);
-        fprintf(output, "hsp_audio_tx=%" PRIu32 "\n", hsp_audio_tx);
-        fprintf(output, "hsp_audio_valid=%s\n",
-                hsp_audio_valid ? "true" : "false");
-        fprintf(output, "hsp_valid=%s\n",
-                (valid && hsp_slc && hsp_audio && hsp_audio_valid)
-                    ? "true" : "false");
-    } else if (role == PEER_ROLE_AVRCP_TARGET || role == PEER_ROLE_AVRCP_CONTROLLER) {
-        if (scenario == PEER_SCENARIO_AVRCP_COVER_ART) {
-            bool cover_art_ok = false;
-#ifdef ENABLE_AVRCP_COVER_ART
-            cover_art_ok = avrcp_connected && avrcp_cover_art_connected &&
-                           avrcp_cover_art_properties && avrcp_cover_art_image &&
-                           avrcp_cover_art_thumbnail;
-#endif
-            fprintf(output, "avrcp_connected=%s\n", avrcp_connected ? "true" : "false");
-            fprintf(output, "avrcp_bip_connected=%s\n",
-                    avrcp_cover_art_connected ? "true" : "false");
-            fprintf(output, "avrcp_bip_properties=%s\n",
-                    avrcp_cover_art_properties ? "true" : "false");
-            fprintf(output, "avrcp_bip_image=%s\n",
-                    avrcp_cover_art_image ? "true" : "false");
-            fprintf(output, "avrcp_bip_thumbnail=%s\n",
-                    avrcp_cover_art_thumbnail ? "true" : "false");
-            fprintf(output, "avrcp_bip_properties_bytes=%" PRIu32 "\n",
-                    avrcp_cover_art_properties_len);
-            fprintf(output, "avrcp_bip_image_bytes=%" PRIu32 "\n",
-                    avrcp_cover_art_image_len);
-            fprintf(output, "avrcp_bip_thumbnail_bytes=%" PRIu32 "\n",
-                    avrcp_cover_art_thumbnail_len);
-            fprintf(output, "avrcp_valid=%s\n",
-                    (valid && cover_art_ok) ? "true" : "false");
-        } else {
-            bool controller = role == PEER_ROLE_AVRCP_CONTROLLER;
-            bool browsing_ok = controller ? avrcp_browsing_done : avrcp_browsing_seen;
-            bool avrcp_ok =
-                avrcp_connected && avrcp_volume && avrcp_passthrough && browsing_ok;
-            if (controller) {
-                avrcp_ok = avrcp_ok && avrcp_capabilities && avrcp_play_status &&
-                           avrcp_metadata && avrcp_notification &&
-                           avrcp_notification_update;
-            } else {
-                avrcp_ok = avrcp_ok && avrcp_notification_update;
-            }
-            fprintf(output, "avrcp_connected=%s\n", avrcp_connected ? "true" : "false");
-            fprintf(output, "avrcp_capabilities=%s\n",
-                    avrcp_capabilities ? "true" : "false");
-            fprintf(output, "avrcp_play_status=%s\n",
-                    avrcp_play_status ? "true" : "false");
-            fprintf(output, "avrcp_metadata=%s\n", avrcp_metadata ? "true" : "false");
-            fprintf(output, "avrcp_volume=%s\n", avrcp_volume ? "true" : "false");
-            fprintf(output, "avrcp_passthrough=%s\n",
-                    avrcp_passthrough ? "true" : "false");
-            fprintf(output, "avrcp_notification=%s\n",
-                    avrcp_notification ? "true" : "false");
-            fprintf(output, "avrcp_notification_update=%s\n",
-                    avrcp_notification_update ? "true" : "false");
-            fprintf(output, "avrcp_browsing=%s\n",
-                    browsing_ok ? "true" : "false");
-            fprintf(output, "avrcp_valid=%s\n",
-                    (valid && avrcp_ok) ? "true" : "false");
-        }
-    } else if (role == PEER_ROLE_PBAP_CLIENT) {
-        bool pbap_ok = pbap_connected && pbap_size_received && pbap_phonebook_valid &&
-                       pbap_listing_valid && pbap_vcard_valid;
-        fprintf(output, "pbap_connected=%s\n", pbap_connected ? "true" : "false");
-        fprintf(output, "pbap_size=%u\n", pbap_size);
-        fprintf(output, "pbap_phonebook_bytes=%" PRIu32 "\n", pbap_phonebook_bytes);
-        fprintf(output, "pbap_phonebook_valid=%s\n",
-                pbap_phonebook_valid ? "true" : "false");
-        fprintf(output, "pbap_listing_cards=%" PRIu32 "\n", pbap_listing_cards);
-        fprintf(output, "pbap_listing_valid=%s\n",
-                pbap_listing_valid ? "true" : "false");
-        fprintf(output, "pbap_vcard_bytes=%" PRIu32 "\n", pbap_vcard_bytes);
-        fprintf(output, "pbap_vcard_valid=%s\n", pbap_vcard_valid ? "true" : "false");
-        fprintf(output, "pbap_valid=%s\n", (valid && pbap_ok) ? "true" : "false");
-    } else if (role == PEER_ROLE_HID_DEVICE || role == PEER_ROLE_HID_HOST) {
-        bool hid_ok = hid_connected;
-        if (role == PEER_ROLE_HID_DEVICE) {
-            hid_ok = hid_ok && hid_input_sent && hid_output_received &&
-                     hid_get_report_received;
-        } else {
-            hid_ok = hid_ok && hid_input_report_received && hid_set_report_ok &&
-                     hid_get_report_ok;
-        }
-        fprintf(output, "hid_connected=%s\n", hid_connected ? "true" : "false");
-        fprintf(output, "hid_input_sent=%s\n", hid_input_sent ? "true" : "false");
-        fprintf(output, "hid_input_report_received=%s\n",
-                hid_input_report_received ? "true" : "false");
-        fprintf(output, "hid_output_received=%s\n",
-                hid_output_received ? "true" : "false");
-        fprintf(output, "hid_get_report_received=%s\n",
-                hid_get_report_received ? "true" : "false");
-        fprintf(output, "hid_set_report_ok=%s\n",
-                hid_set_report_ok ? "true" : "false");
-        fprintf(output, "hid_get_report_ok=%s\n",
-                hid_get_report_ok ? "true" : "false");
-        fprintf(output, "hid_input_report_len=%u\n", hid_input_report_len);
-        fprintf(output, "hid_valid=%s\n", (valid && hid_ok) ? "true" : "false");
-    } else if (role == PEER_ROLE_HFP_AG || role == PEER_ROLE_HFP_HF) {
-        fprintf(output, "hfp_slc=%s\n", hfp_slc ? "true" : "false");
-        fprintf(output, "hfp_ring=%s\n", hfp_ring ? "true" : "false");
-        fprintf(output, "hfp_answer=%s\n", hfp_answer ? "true" : "false");
-        fprintf(output, "hfp_volume=%s\n", hfp_volume ? "true" : "false");
-        fprintf(output, "hfp_audio=%s\n", hfp_audio ? "true" : "false");
-        fprintf(output, "hfp_audio_rx=0\n");
-        fprintf(output, "hfp_audio_tx=0\n");
-        fprintf(output, "hfp_audio_valid=%s\n", hfp_audio ? "true" : "false");
-        fprintf(output, "hfp_codec=%s\n", hfp_codec_msbc ? "msbc" : "cvsd");
-        fprintf(output, "hfp_valid=%s\n",
-                (valid && hfp_slc && hfp_ring && hfp_answer && hfp_audio)
-                    ? "true" : "false");
-    } else {
-        fprintf(output, "ertm_channel_open=%s\n", ertm_channel_open ? "true" : "false");
-        fprintf(output, "sdus_sent=%" PRIu32 "\n", ertm_sdus_sent);
-        fprintf(output, "bytes_sent=%" PRIu32 "\n", ertm_bytes_sent);
-        fprintf(output, "sdus_received=%" PRIu32 "\n", ertm_sdus_received);
-        fprintf(output, "bytes_received=%" PRIu32 "\n", ertm_bytes_received);
-        fprintf(output, "valid=%s\n", valid ? "true" : "false");
-    }
-    if (role == PEER_ROLE_A2DP_HF || role == PEER_ROLE_A2DP_AG ||
-        role == PEER_ROLE_A2DP_SOURCE_AG) {
-        fprintf(output, "hfp_slc=%s\n", hfp_slc ? "true" : "false");
-        fprintf(output, "hfp_ring=%s\n", hfp_ring ? "true" : "false");
-        fprintf(output, "hfp_answer=%s\n", hfp_answer ? "true" : "false");
-        fprintf(output, "hfp_volume=%s\n", hfp_volume ? "true" : "false");
-        fprintf(output, "hfp_audio=%s\n", hfp_audio ? "true" : "false");
-        fprintf(output, "hfp_audio_rx=0\n");
-        fprintf(output, "hfp_audio_tx=0\n");
-        fprintf(output, "hfp_audio_valid=%s\n", hfp_audio ? "true" : "false");
-        fprintf(output, "hfp_codec=%s\n", hfp_codec_msbc ? "msbc" : "cvsd");
-        fprintf(output, "hfp_valid=%s\n",
-                (valid && hfp_slc && hfp_ring && hfp_answer && hfp_audio)
-                    ? "true" : "false");
-    }
-    if (error_message[0]) {
-        fprintf(output, "error=%s\n", error_message);
-    }
-    fclose(output);
-    rename(temporary, result_path);
-}
-
-static void finish(int status) {
-    write_result();
-    exit(status);
-}
-
-static void finish_from_timer(btstack_timer_source_t * timer) {
-    (void) timer;
-    finish(0);
-}
-
-static void schedule_finish(uint32_t delay_ms) {
-    btstack_run_loop_remove_timer(&finish_timer);
-    btstack_run_loop_set_timer_handler(&finish_timer, &finish_from_timer);
-    btstack_run_loop_set_timer(&finish_timer, delay_ms);
-    btstack_run_loop_add_timer(&finish_timer);
-}
 
 static void deadline_handler(btstack_timer_source_t * timer) {
     (void) timer;
@@ -735,10 +250,7 @@ static void deadline_handler(btstack_timer_source_t * timer) {
         return;
     }
     if (role == PEER_ROLE_PBAP_CLIENT) {
-        if (!pbap_connected || !pbap_size_received || !pbap_phonebook_valid ||
-            !pbap_listing_valid || !pbap_vcard_valid) {
-            set_error("the PBAP session did not complete");
-        }
+        peer_pbap_check_deadline();
         finish(0);
         return;
     }
@@ -803,37 +315,12 @@ static void deadline_handler(btstack_timer_source_t * timer) {
         return;
     }
     if (role == PEER_ROLE_AVRCP_TARGET || role == PEER_ROLE_AVRCP_CONTROLLER) {
-        if (scenario == PEER_SCENARIO_AVRCP_COVER_ART) {
-            bool cover_art_ok = false;
-#ifdef ENABLE_AVRCP_COVER_ART
-            cover_art_ok = avrcp_connected && avrcp_cover_art_connected &&
-                           avrcp_cover_art_properties && avrcp_cover_art_image &&
-                           avrcp_cover_art_thumbnail;
-#endif
-            if (!cover_art_ok) {
-                set_error("the AVRCP cover-art session did not complete");
-            }
-        } else {
-            bool browsing_ok = role == PEER_ROLE_AVRCP_CONTROLLER ? avrcp_browsing_done
-                                                                   : avrcp_browsing_seen;
-            if (!avrcp_connected || !avrcp_volume || !avrcp_passthrough ||
-                !browsing_ok) {
-                set_error("the AVRCP session did not complete");
-            }
-        }
+        peer_avrcp_check_deadline();
         finish(0);
         return;
     }
     if (role == PEER_ROLE_HID_DEVICE || role == PEER_ROLE_HID_HOST) {
-        if (!hid_connected) {
-            set_error("the HID connection did not open");
-        } else if (role == PEER_ROLE_HID_DEVICE &&
-                   (!hid_input_sent || !hid_output_received || !hid_get_report_received)) {
-            set_error("the HID device session did not complete");
-        } else if (role == PEER_ROLE_HID_HOST &&
-                   (!hid_input_report_received || !hid_set_report_ok || !hid_get_report_ok)) {
-            set_error("the HID host session did not complete");
-        }
+        peer_hid_check_deadline();
         finish(0);
         return;
     }
@@ -2242,721 +1729,7 @@ static void a2dp_ag_setup(void) {
     gap_connectable_control(1);
 }
 
-/* ------------------------------------------------------------------------- */
-/* AVRCP peer                                                                */
-/* ------------------------------------------------------------------------- */
 
-static void avrcp_notification_timer_handler(btstack_timer_source_t * timer) {
-    (void) timer;
-    /* The controller's SetAbsoluteVolume response and the CHANGED_STABLE
-     * notification are prepared in the same callback; BTstack's target state
-     * machine sends the response first and leaves the notification pending.
-     * A later can-send request flushes it. */
-    avrcp_target_volume_changed(avrcp_cid, 0x30);
-}
-
-static void avrcp_send_pass_through(void) {
-    if (avrcp_pass_through_sent) return;
-    avrcp_pass_through_sent = true;
-    avrcp_controller_send_pass_through_cmd(avrcp_cid, AVRCP_OPERATION_ID_PLAY);
-}
-
-static void avrcp_metadata_timer_handler(btstack_timer_source_t * timer) {
-    (void) timer;
-    avrcp_metadata_timer_scheduled = false;
-    avrcp_send_pass_through();
-}
-
-static void avrcp_schedule_pass_through(void) {
-    avrcp_metadata = true;
-    if (avrcp_pass_through_sent || avrcp_metadata_timer_scheduled) return;
-    avrcp_metadata_timer_scheduled = true;
-    btstack_run_loop_remove_timer(&avrcp_metadata_timer);
-    btstack_run_loop_set_timer_handler(&avrcp_metadata_timer,
-                                       &avrcp_metadata_timer_handler);
-    btstack_run_loop_set_timer(&avrcp_metadata_timer, 100);
-    btstack_run_loop_add_timer(&avrcp_metadata_timer);
-}
-
-static void avrcp_target_configure(void) {
-    avrcp_target_support_event(avrcp_cid,
-                               AVRCP_NOTIFICATION_EVENT_PLAYBACK_STATUS_CHANGED);
-    avrcp_target_support_event(avrcp_cid, AVRCP_NOTIFICATION_EVENT_TRACK_CHANGED);
-    avrcp_target_support_event(avrcp_cid, AVRCP_NOTIFICATION_EVENT_VOLUME_CHANGED);
-    avrcp_target_set_unit_info(avrcp_cid, AVRCP_SUBUNIT_TYPE_PANEL, 0x001958);
-    avrcp_target_set_now_playing_info(avrcp_cid, &avrcp_track, 9);
-    avrcp_target_play_status(avrcp_cid, 123000, 4000,
-                             AVRCP_PLAYBACK_STATUS_PLAYING);
-    avrcp_target_set_playback_status(avrcp_cid, AVRCP_PLAYBACK_STATUS_PLAYING);
-}
-
-#ifdef ENABLE_AVRCP_COVER_ART
-static void avrcp_cover_art_start_request(void) {
-    uint8_t status = ERROR_CODE_SUCCESS;
-    avrcp_cover_art_bytes = 0;
-    switch (avrcp_cover_art_step) {
-        case 0:
-            avrcp_cover_art_properties_len = 0;
-            status = avrcp_cover_art_client_get_image_properties(
-                avrcp_cover_art_cid, avrcp_cover_art_handle);
-            break;
-        case 1:
-            avrcp_cover_art_image_len = 0;
-            status = avrcp_cover_art_client_get_image(
-                avrcp_cover_art_cid, avrcp_cover_art_handle, "image/jpeg");
-            break;
-        case 2:
-            avrcp_cover_art_thumbnail_len = 0;
-            status = avrcp_cover_art_client_get_linked_thumbnail(
-                avrcp_cover_art_cid, avrcp_cover_art_handle);
-            break;
-        default:
-            status = avrcp_cover_art_client_disconnect(avrcp_cover_art_cid);
-            break;
-    }
-    if (status != ERROR_CODE_SUCCESS) {
-        set_error("BTstack could not start a cover-art request");
-        finish(1);
-    }
-}
-
-static void avrcp_cover_art_packet_handler(uint8_t packet_type, uint16_t channel,
-                                           uint8_t * packet, uint16_t size) {
-    (void) channel;
-    if (packet_type == BIP_DATA_PACKET) {
-        if (avrcp_cover_art_step == 0) {
-            uint16_t offset = (uint16_t) avrcp_cover_art_properties_len;
-            if ((uint32_t) offset + size <= sizeof(avrcp_cover_art_properties_data)) {
-                memcpy(&avrcp_cover_art_properties_data[offset], packet, size);
-            }
-            avrcp_cover_art_properties_len += size;
-        }
-        avrcp_cover_art_bytes += size;
-        return;
-    }
-    if (packet_type != HCI_EVENT_PACKET) return;
-    if (hci_event_packet_get_type(packet) != HCI_EVENT_AVRCP_META) return;
-
-    switch (hci_event_avrcp_meta_get_subevent_code(packet)) {
-        case AVRCP_SUBEVENT_COVER_ART_CONNECTION_ESTABLISHED: {
-            uint8_t status =
-                avrcp_subevent_cover_art_connection_established_get_status(packet);
-            if (status != ERROR_CODE_SUCCESS) {
-                set_error("BTstack could not connect AVRCP cover art");
-                break;
-            }
-            avrcp_cover_art_cid =
-                avrcp_subevent_cover_art_connection_established_get_cover_art_cid(packet);
-            avrcp_cover_art_connected = true;
-            add_event("bip-connected");
-            avrcp_cover_art_step = 0;
-            avrcp_cover_art_start_request();
-            break;
-        }
-
-        case AVRCP_SUBEVENT_COVER_ART_OPERATION_COMPLETE: {
-            uint8_t status =
-                avrcp_subevent_cover_art_operation_complete_get_status(packet);
-            if (status != ERROR_CODE_SUCCESS) {
-                // The OBEX disconnect completes with OBEX_DISCONNECTED, which
-                // is not an error once all three objects were fetched.
-                if (avrcp_cover_art_step < 3) {
-                    set_error("a BTstack cover-art request failed");
-                }
-                break;
-            }
-            if (avrcp_cover_art_step >= 3) {
-                break;
-            }
-            switch (avrcp_cover_art_step) {
-                case 0:
-                    avrcp_cover_art_properties_len = avrcp_cover_art_bytes;
-                    avrcp_cover_art_properties = true;
-                    add_event("bip-properties");
-                    break;
-                case 1:
-                    avrcp_cover_art_image_len = avrcp_cover_art_bytes;
-                    avrcp_cover_art_image = true;
-                    add_event("bip-image");
-                    break;
-                case 2:
-                    avrcp_cover_art_thumbnail_len = avrcp_cover_art_bytes;
-                    avrcp_cover_art_thumbnail = true;
-                    add_event("bip-thumbnail");
-                    break;
-                default:
-                    break;
-            }
-            avrcp_cover_art_step++;
-            avrcp_cover_art_start_request();
-            break;
-        }
-
-        case AVRCP_SUBEVENT_COVER_ART_CONNECTION_RELEASED:
-            // Keep the "connected" flag sticky: the result reports that the
-            // channel was established, and teardown happens immediately after
-            // the three objects are fetched.
-            add_event("bip-disconnected");
-            avrcp_disconnect(avrcp_cid);
-            break;
-
-        default:
-            break;
-    }
-}
-#endif /* ENABLE_AVRCP_COVER_ART */
-
-static void avrcp_core_packet_handler(uint8_t packet_type, uint16_t channel,
-                                      uint8_t * packet, uint16_t size) {
-    (void) channel;
-    (void) size;
-
-    if (packet_type != HCI_EVENT_PACKET) return;
-    if (hci_event_packet_get_type(packet) != HCI_EVENT_AVRCP_META) return;
-
-    switch (hci_event_avrcp_meta_get_subevent_code(packet)) {
-        case AVRCP_SUBEVENT_CONNECTION_ESTABLISHED:
-            if (avrcp_subevent_connection_established_get_status(packet) !=
-                ERROR_CODE_SUCCESS) {
-                set_error("BTstack could not open the AVRCP control channel");
-                break;
-            }
-            avrcp_cid = avrcp_subevent_connection_established_get_avrcp_cid(packet);
-            avrcp_connected = true;
-            add_event("connected");
-            if (role == PEER_ROLE_AVRCP_TARGET) {
-                avrcp_target_configure();
-            } else if (scenario == PEER_SCENARIO_AVRCP_COVER_ART) {
-#ifdef ENABLE_AVRCP_COVER_ART
-                uint8_t status = avrcp_cover_art_client_connect(
-                    &avrcp_cover_art_client, &avrcp_cover_art_packet_handler,
-                    rust_addr, avrcp_browsing_ertm_buffer,
-                    sizeof(avrcp_browsing_ertm_buffer), &ertm_config,
-                    &avrcp_cover_art_cid);
-                if (status != ERROR_CODE_SUCCESS) {
-                    set_error("BTstack could not connect AVRCP cover art");
-                }
-#else
-                set_error("BTstack was built without AVRCP cover art");
-#endif
-            } else {
-                avrcp_controller_get_supported_events(avrcp_cid);
-                avrcp_browsing_connect(
-                    rust_addr, avrcp_browsing_ertm_buffer,
-                    sizeof(avrcp_browsing_ertm_buffer), &ertm_config,
-                    &avrcp_browsing_cid);
-            }
-            break;
-
-        case AVRCP_SUBEVENT_CONNECTION_RELEASED:
-            add_event("disconnected");
-            schedule_finish(300);
-            break;
-
-        default:
-            break;
-    }
-}
-
-static void avrcp_packet_handler(uint8_t packet_type, uint16_t channel,
-                                 uint8_t * packet, uint16_t size) {
-    (void) channel;
-    (void) size;
-
-    if (packet_type != HCI_EVENT_PACKET) return;
-    if (hci_event_packet_get_type(packet) != HCI_EVENT_AVRCP_META) return;
-
-    switch (hci_event_avrcp_meta_get_subevent_code(packet)) {
-        case AVRCP_SUBEVENT_OPERATION:
-            if (avrcp_subevent_operation_get_operation_id(packet) ==
-                AVRCP_OPERATION_ID_PLAY) {
-                avrcp_passthrough = true;
-                add_event("passthrough");
-            }
-            break;
-
-        case AVRCP_SUBEVENT_PLAY_STATUS_QUERY:
-            avrcp_target_play_status(avrcp_cid, 123000, 4000,
-                                     AVRCP_PLAYBACK_STATUS_PLAYING);
-            break;
-
-        case AVRCP_SUBEVENT_NOTIFICATION_VOLUME_CHANGED: {
-            uint8_t volume =
-                avrcp_subevent_notification_volume_changed_get_absolute_volume(packet);
-            uint8_t command_type =
-                avrcp_subevent_notification_volume_changed_get_command_type(packet);
-            if (role == PEER_ROLE_AVRCP_CONTROLLER) {
-                if (command_type == AVRCP_CTYPE_RESPONSE_CHANGED_STABLE &&
-                    volume == 0x20) {
-                    avrcp_notification_update = true;
-                    add_event("notification-update");
-                    avrcp_disconnect(avrcp_cid);
-                }
-            } else {
-                avrcp_volume = true;
-                avrcp_notification = true;
-                avrcp_notification_update = true;
-                add_event("volume");
-                /* BTstack already stored the controller's volume before
-                 * emitting this event, so notify a different value to force a
-                 * CHANGED_STABLE response on the registration label. */
-                btstack_run_loop_remove_timer(&avrcp_notification_timer);
-                btstack_run_loop_set_timer_handler(&avrcp_notification_timer,
-                                                   &avrcp_notification_timer_handler);
-                btstack_run_loop_set_timer(&avrcp_notification_timer, 50);
-                btstack_run_loop_add_timer(&avrcp_notification_timer);
-            }
-            break;
-        }
-
-        case AVRCP_SUBEVENT_OPERATION_COMPLETE:
-            if (avrcp_subevent_operation_complete_get_operation_id(packet) ==
-                    AVRCP_OPERATION_ID_PLAY &&
-                avrcp_subevent_operation_complete_get_status(packet) ==
-                    ERROR_CODE_SUCCESS) {
-                avrcp_passthrough = true;
-                add_event("passthrough");
-                avrcp_controller_enable_notification(
-                    avrcp_cid, AVRCP_NOTIFICATION_EVENT_VOLUME_CHANGED);
-            }
-            break;
-
-        case AVRCP_SUBEVENT_GET_CAPABILITY_EVENT_ID:
-        case AVRCP_SUBEVENT_GET_CAPABILITY_COMPANY_ID:
-            avrcp_capabilities = true;
-            break;
-
-        case AVRCP_SUBEVENT_GET_CAPABILITY_EVENT_ID_DONE:
-            if (avrcp_subevent_get_capability_event_id_done_get_status(packet) ==
-                ERROR_CODE_SUCCESS) {
-                avrcp_capabilities = true;
-                add_event("capabilities");
-            }
-            avrcp_controller_get_supported_company_ids(avrcp_cid);
-            break;
-
-        case AVRCP_SUBEVENT_GET_CAPABILITY_COMPANY_ID_DONE:
-            avrcp_controller_get_play_status(avrcp_cid);
-            break;
-
-        case AVRCP_SUBEVENT_PLAY_STATUS:
-            avrcp_play_status =
-                avrcp_subevent_play_status_get_play_status(packet) ==
-                AVRCP_PLAYBACK_STATUS_PLAYING;
-            add_event("play-status");
-            avrcp_controller_get_now_playing_info(avrcp_cid);
-            break;
-
-        case AVRCP_SUBEVENT_NOW_PLAYING_TITLE_INFO: {
-            uint8_t value_len =
-                avrcp_subevent_now_playing_title_info_get_value_len(packet);
-            const uint8_t * value =
-                avrcp_subevent_now_playing_title_info_get_value(packet);
-            if (value_len == (uint8_t) strlen(avrcp_title) &&
-                memcmp(value, avrcp_title, value_len) == 0) {
-                avrcp_metadata = true;
-            }
-            avrcp_schedule_pass_through();
-            break;
-        }
-
-        case AVRCP_SUBEVENT_NOW_PLAYING_ARTIST_INFO: {
-            uint8_t value_len =
-                avrcp_subevent_now_playing_artist_info_get_value_len(packet);
-            const uint8_t * value =
-                avrcp_subevent_now_playing_artist_info_get_value(packet);
-            if (value_len == (uint8_t) strlen(avrcp_artist) &&
-                memcmp(value, avrcp_artist, value_len) == 0) {
-                avrcp_metadata = true;
-            }
-            avrcp_schedule_pass_through();
-            break;
-        }
-
-        case AVRCP_SUBEVENT_NOW_PLAYING_INFO_DONE:
-            add_event("metadata");
-            avrcp_send_pass_through();
-            break;
-
-        case AVRCP_SUBEVENT_NOTIFICATION_STATE:
-            if (avrcp_subevent_notification_state_get_event_id(packet) ==
-                    AVRCP_NOTIFICATION_EVENT_VOLUME_CHANGED &&
-                avrcp_subevent_notification_state_get_enabled(packet) == 1) {
-                avrcp_notification = true;
-                add_event("notification");
-                avrcp_controller_set_absolute_volume(avrcp_cid, 0x20);
-            }
-            break;
-
-        case AVRCP_SUBEVENT_SET_ABSOLUTE_VOLUME_RESPONSE:
-            avrcp_volume = true;
-            add_event("volume");
-            break;
-
-        default:
-            break;
-    }
-}
-
-static void avrcp_browsing_packet_handler(uint8_t packet_type, uint16_t channel,
-                                         uint8_t * packet, uint16_t size) {
-    (void) channel;
-    (void) size;
-
-    if (packet_type != HCI_EVENT_PACKET) return;
-    if (hci_event_packet_get_type(packet) != HCI_EVENT_AVRCP_META) return;
-
-    switch (hci_event_avrcp_meta_get_subevent_code(packet)) {
-        case AVRCP_SUBEVENT_INCOMING_BROWSING_CONNECTION:
-            if (role == PEER_ROLE_AVRCP_TARGET) {
-                avrcp_browsing_cid =
-                    avrcp_subevent_incoming_browsing_connection_get_browsing_cid(packet);
-                avrcp_browsing_configure_incoming_connection(
-                    avrcp_browsing_cid, avrcp_browsing_ertm_buffer,
-                    sizeof(avrcp_browsing_ertm_buffer), &ertm_config);
-            }
-            break;
-
-        case AVRCP_SUBEVENT_BROWSING_CONNECTION_ESTABLISHED:
-            if (avrcp_subevent_browsing_connection_established_get_status(packet) ==
-                ERROR_CODE_SUCCESS) {
-                avrcp_browsing_cid =
-                    avrcp_subevent_browsing_connection_established_get_browsing_cid(packet);
-                avrcp_browsing_seen = true;
-                add_event("browsing");
-                if (role == PEER_ROLE_AVRCP_CONTROLLER) {
-                    avrcp_browsing_step = 1;
-                    avrcp_browsing_controller_set_browsed_player(avrcp_browsing_cid, 1);
-                }
-            } else {
-                set_error("BTstack could not open the AVRCP browsing channel");
-            }
-            break;
-
-        case AVRCP_SUBEVENT_BROWSING_SET_BROWSED_PLAYER:
-            if (role == PEER_ROLE_AVRCP_TARGET) {
-                uint16_t player_id =
-                    avrcp_subevent_browsing_set_browsed_player_get_player_id(packet);
-                /* Folder count (4), character set (2), depth (1). */
-                uint8_t folder_info[7] = {0x00, 0x00, 0x00, 0x03, 0x00, 0x6a, 0x00};
-                avrcp_browsing_target_send_accept_set_browsed_player(
-                    avrcp_browsing_cid, 7, player_id, folder_info,
-                    sizeof(folder_info));
-            }
-            break;
-
-        case AVRCP_SUBEVENT_BROWSING_GET_TOTAL_NUM_ITEMS:
-            if (role == PEER_ROLE_AVRCP_TARGET) {
-                avrcp_browsing_target_send_get_total_num_items_response(
-                    avrcp_browsing_cid, 7, 3);
-            }
-            break;
-
-        case AVRCP_SUBEVENT_BROWSING_DONE:
-            if (role == PEER_ROLE_AVRCP_CONTROLLER &&
-                avrcp_subevent_browsing_done_get_browsing_status(packet) ==
-                    AVRCP_BROWSING_ERROR_CODE_SUCCESS) {
-                if (avrcp_browsing_step == 1) {
-                    avrcp_browsing_step = 2;
-                    avrcp_browsing_controller_get_total_nr_items_for_scope(
-                        avrcp_browsing_cid, AVRCP_BROWSING_MEDIA_PLAYER_LIST);
-                } else if (avrcp_browsing_step == 2) {
-                    avrcp_browsing_done = true;
-                    add_event("browsing-items");
-                    avrcp_browsing_disconnect(avrcp_browsing_cid);
-                }
-            }
-            break;
-
-        case AVRCP_SUBEVENT_BROWSING_CONNECTION_RELEASED:
-            avrcp_browsing_seen = true;
-            add_event("browsing-close");
-            break;
-
-        default:
-            break;
-    }
-}
-
-static void avrcp_setup(void) {
-    l2cap_init();
-    sdp_init();
-
-    avrcp_init();
-    avrcp_controller_init();
-    avrcp_target_init();
-#ifdef ENABLE_AVRCP_COVER_ART
-    avrcp_cover_art_client_init();
-#endif
-    avrcp_browsing_init();
-    avrcp_browsing_controller_init();
-    avrcp_browsing_target_init();
-    avrcp_register_packet_handler(&avrcp_core_packet_handler);
-    avrcp_controller_register_packet_handler(&avrcp_packet_handler);
-    avrcp_target_register_packet_handler(&avrcp_packet_handler);
-    avrcp_browsing_register_packet_handler(&avrcp_browsing_packet_handler);
-    avrcp_browsing_controller_register_packet_handler(&avrcp_browsing_packet_handler);
-    avrcp_browsing_target_register_packet_handler(&avrcp_browsing_packet_handler);
-
-    memset(avrcp_sdp_buffer, 0, sizeof(avrcp_sdp_buffer));
-    if (role == PEER_ROLE_AVRCP_TARGET) {
-        avrcp_target_create_sdp_record(
-            avrcp_sdp_buffer, sdp_create_service_record_handle(),
-            AVRCP_FEATURE_MASK_CATEGORY_PLAYER_OR_RECORDER |
-                AVRCP_FEATURE_MASK_PLAYER_APPLICATION_SETTINGS |
-                AVRCP_FEATURE_MASK_BROWSING,
-            "bt-classic AVRCP Target", "BlueKitchen");
-    } else {
-        avrcp_controller_create_sdp_record(
-            avrcp_sdp_buffer, sdp_create_service_record_handle(),
-            AVRCP_FEATURE_MASK_CATEGORY_PLAYER_OR_RECORDER |
-                AVRCP_FEATURE_MASK_BROWSING,
-            "bt-classic AVRCP Controller", "BlueKitchen");
-    }
-    if (sdp_register_service(avrcp_sdp_buffer) != ERROR_CODE_SUCCESS) {
-        set_error("BTstack could not register the AVRCP SDP record");
-        finish(1);
-    }
-
-    gap_set_local_name("bt-classic BTstack AVRCP peer");
-    gap_set_class_of_device(0x200404);
-    gap_connectable_control(1);
-}
-
-/* ------------------------------------------------------------------------- */
-/* HID peer                                                                  */
-/* ------------------------------------------------------------------------- */
-
-static void maybe_finish_hid(void) {
-    bool complete = false;
-    if (role == PEER_ROLE_HID_DEVICE) {
-        complete = hid_connected && hid_input_sent && hid_output_received &&
-                   hid_get_report_received;
-    } else if (role == PEER_ROLE_HID_HOST) {
-        complete = hid_connected && hid_input_report_received && hid_set_report_ok &&
-                   hid_get_report_ok;
-    }
-    // Let BTstack flush the response that triggered the last observation
-    // before the process writes its result and exits.
-    if (complete) schedule_finish(100);
-}
-
-static int hid_device_get_report_cb(uint16_t cid, hid_report_type_t report_type,
-                                    uint16_t report_id, int * out_report_size,
-                                    uint8_t * out_report) {
-    (void) cid;
-    if (report_id != 1) return -1;
-    switch (report_type) {
-        case HID_REPORT_TYPE_INPUT:
-            memcpy(out_report, hid_input_report, sizeof(hid_input_report));
-            *out_report_size = sizeof(hid_input_report);
-            hid_get_report_received = true;
-            add_event("hid-get-report");
-            maybe_finish_hid();
-            return 1;
-        case HID_REPORT_TYPE_OUTPUT:
-            out_report[0] = 0;
-            *out_report_size = 1;
-            hid_get_report_received = true;
-            add_event("hid-get-report");
-            maybe_finish_hid();
-            return 1;
-        case HID_REPORT_TYPE_FEATURE:
-            out_report[0] = 0xaa;
-            *out_report_size = 1;
-            hid_get_report_received = true;
-            add_event("hid-get-report");
-            maybe_finish_hid();
-            return 1;
-        default:
-            return -1;
-    }
-}
-
-static void hid_device_set_report_cb(uint16_t cid, hid_report_type_t report_type,
-                                     int report_size, uint8_t * report) {
-    (void) cid;
-    if (report_type != HID_REPORT_TYPE_OUTPUT || report_size < 2 || report[0] != 1 ||
-        report[1] != 0x02) {
-        set_error("unexpected HID output report");
-        return;
-    }
-    hid_output_received = true;
-    add_event("hid-output");
-    maybe_finish_hid();
-}
-
-static void hid_device_packet_handler(uint8_t packet_type, uint16_t channel,
-                                      uint8_t * packet, uint16_t size) {
-    (void) channel;
-    (void) size;
-    if (packet_type != HCI_EVENT_PACKET) return;
-    if (hci_event_packet_get_type(packet) != HCI_EVENT_HID_META) return;
-
-    switch (hci_event_hid_meta_get_subevent_code(packet)) {
-        case HID_SUBEVENT_CONNECTION_OPENED:
-            if (hid_subevent_connection_opened_get_status(packet) != ERROR_CODE_SUCCESS) {
-                set_error("the HID device connection failed");
-                finish(1);
-                return;
-            }
-            hid_cid = hid_subevent_connection_opened_get_hid_cid(packet);
-            hid_connected = true;
-            add_event("hid-connected");
-            hid_device_request_can_send_now_event(hid_cid);
-            break;
-        case HID_SUBEVENT_CAN_SEND_NOW:
-            if (!hid_input_sent && hid_cid != 0) {
-                uint8_t message[] = {0xa1, 0x01, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00};
-                hid_device_send_interrupt_message(hid_cid, message, sizeof(message));
-                hid_input_sent = true;
-                add_event("hid-input-sent");
-            }
-            break;
-        case HID_SUBEVENT_VIRTUAL_CABLE_UNPLUG:
-            add_event("hid-unplug");
-            break;
-        case HID_SUBEVENT_CONNECTION_CLOSED:
-            add_event("hid-closed");
-            break;
-        default:
-            break;
-    }
-    maybe_finish_hid();
-}
-
-static void hid_get_report_timer_handler(btstack_timer_source_t * timer) {
-    (void) timer;
-    if (hid_cid == 0) return;
-    uint8_t status = hid_host_send_get_report(hid_cid, HID_REPORT_TYPE_INPUT,
-                                              HID_REPORT_ID_UNDEFINED);
-    if (status != ERROR_CODE_SUCCESS) {
-        set_error("the HID host could not request the input report");
-    }
-}
-
-static void hid_host_packet_handler(uint8_t packet_type, uint16_t channel,
-                                    uint8_t * packet, uint16_t size) {
-    (void) channel;
-    (void) size;
-    if (packet_type != HCI_EVENT_PACKET) return;
-    if (hci_event_packet_get_type(packet) != HCI_EVENT_HID_META) return;
-
-    switch (hci_event_hid_meta_get_subevent_code(packet)) {
-        case HID_SUBEVENT_INCOMING_CONNECTION:
-            if (hid_subevent_incoming_connection_get_status(packet) == ERROR_CODE_SUCCESS) {
-                hid_host_accept_connection(
-                    hid_subevent_incoming_connection_get_hid_cid(packet),
-                    HID_PROTOCOL_MODE_REPORT);
-            } else {
-                set_error("the HID host incoming connection failed");
-            }
-            break;
-        case HID_SUBEVENT_CONNECTION_OPENED:
-            if (hid_subevent_connection_opened_get_status(packet) != ERROR_CODE_SUCCESS) {
-                set_error("the HID host connection failed");
-                finish(1);
-                return;
-            }
-            hid_cid = hid_subevent_connection_opened_get_hid_cid(packet);
-            hid_connected = true;
-            add_event("hid-connected");
-            break;
-        case HID_SUBEVENT_DESCRIPTOR_AVAILABLE:
-            if (hid_subevent_descriptor_available_get_status(packet) != ERROR_CODE_SUCCESS) {
-                set_error("the HID descriptor was not available");
-                break;
-            }
-            add_event("hid-descriptor");
-            {
-                uint8_t output = 0x02;
-                uint8_t status = hid_host_send_set_report(hid_cid, HID_REPORT_TYPE_OUTPUT,
-                                                          HID_REPORT_ID_UNDEFINED, &output, 1);
-                if (status != ERROR_CODE_SUCCESS) {
-                    set_error("the HID host could not send the output report");
-                }
-            }
-            break;
-        case HID_SUBEVENT_REPORT:
-            hid_input_report_received = true;
-            hid_input_report_len = hid_subevent_report_get_report_len(packet);
-            add_event("hid-input-report");
-            break;
-        case HID_SUBEVENT_SET_REPORT_RESPONSE:
-            hid_set_report_ok =
-                hid_subevent_set_report_response_get_handshake_status(packet) ==
-                HID_HANDSHAKE_PARAM_TYPE_SUCCESSFUL;
-            if (hid_set_report_ok) add_event("hid-set-report");
-            if (hid_set_report_ok && !hid_get_report_sent) {
-                // BTstack restores its connection state after this callback
-                // returns, so issue GET_REPORT from a short timer instead of
-                // from inside the SET_REPORT_RESPONSE handler.
-                hid_get_report_sent = true;
-                btstack_run_loop_set_timer_handler(&hid_get_report_timer,
-                                                   &hid_get_report_timer_handler);
-                btstack_run_loop_set_timer(&hid_get_report_timer, 20);
-                btstack_run_loop_add_timer(&hid_get_report_timer);
-            }
-            break;
-        case HID_SUBEVENT_GET_REPORT_RESPONSE:
-            hid_get_report_ok =
-                hid_subevent_get_report_response_get_handshake_status(packet) ==
-                    HID_HANDSHAKE_PARAM_TYPE_SUCCESSFUL &&
-                hid_subevent_get_report_response_get_report_len(packet) >= 8;
-            if (hid_get_report_ok) add_event("hid-get-report-response");
-            break;
-        case HID_SUBEVENT_CONNECTION_CLOSED:
-            add_event("hid-closed");
-            break;
-        default:
-            break;
-    }
-    maybe_finish_hid();
-}
-
-static void hid_device_setup(void) {
-    l2cap_init();
-    sdp_init();
-
-    hid_sdp_record_t params = {
-        .hid_device_subclass = 0x40,
-        .hid_country_code = 0,
-        .hid_virtual_cable = 1,
-        .hid_remote_wake = 1,
-        .hid_reconnect_initiate = 1,
-        .hid_normally_connectable = true,
-        .hid_boot_device = true,
-        .hid_ssr_host_max_latency = 0xffff,
-        .hid_ssr_host_min_timeout = 0xffff,
-        .hid_supervision_timeout = 0x0c80,
-        .hid_descriptor = hid_descriptor_keyboard,
-        .hid_descriptor_size = sizeof(hid_descriptor_keyboard),
-        .device_name = "BTstack HID Keyboard",
-    };
-    hid_create_sdp_record(hid_sdp_buffer, sdp_create_service_record_handle(), &params);
-    sdp_register_service(hid_sdp_buffer);
-
-    hid_device_init(true, sizeof(hid_descriptor_keyboard), hid_descriptor_keyboard);
-    hid_device_register_packet_handler(hid_device_packet_handler);
-    hid_device_register_report_request_callback(hid_device_get_report_cb);
-    hid_device_register_set_report_callback(hid_device_set_report_cb);
-
-    gap_set_local_name("bt-classic BTstack HID device");
-    gap_set_class_of_device(0x2540);
-    gap_connectable_control(1);
-}
-
-static void hid_host_setup(void) {
-    l2cap_init();
-    sdp_init();
-    hid_host_init(hid_descriptor_storage, sizeof(hid_descriptor_storage));
-    hid_host_register_packet_handler(hid_host_packet_handler);
-
-    gap_set_local_name("bt-classic BTstack HID host");
-    gap_set_class_of_device(0x2540);
-    gap_connectable_control(1);
-    gap_discoverable_control(0);
-}
 
 static void rfcomm_setup(void) {
     l2cap_init();
@@ -3051,222 +1824,6 @@ static void spp_client_start(void) {
     }
 }
 
-/* ------------------------------------------------------------------------- */
-/* PBAP client                                                               */
-/* ------------------------------------------------------------------------- */
-
-static bool pbap_contains(const uint8_t * data, uint16_t data_len, const char * needle) {
-    size_t needle_len = strlen(needle);
-    if (needle_len == 0 || needle_len > data_len) return false;
-    for (uint16_t i = 0; i + needle_len <= data_len; i++) {
-        if (memcmp(&data[i], needle, needle_len) == 0) return true;
-    }
-    return false;
-}
-
-static void pbap_append(uint8_t * data, uint16_t * data_len, uint16_t capacity,
-                        const uint8_t * source, uint16_t source_len) {
-    if ((uint32_t) *data_len + source_len > capacity) {
-        set_error("PBAP object exceeds the peer buffer");
-        return;
-    }
-    memcpy(&data[*data_len], source, source_len);
-    *data_len = (uint16_t) (*data_len + source_len);
-}
-
-static void pbap_card_result(uint8_t * packet) {
-    const uint8_t * name = pbap_subevent_card_result_get_name(packet);
-    uint8_t name_len = pbap_subevent_card_result_get_name_len(packet);
-    const uint8_t * handle = pbap_subevent_card_result_get_handle(packet);
-    uint8_t handle_len = pbap_subevent_card_result_get_handle_len(packet);
-    pbap_listing_cards++;
-    if (handle_len == 5 && memcmp(handle, "1.vcf", 5) == 0 &&
-        name_len == 5 && memcmp(name, "Alice", 5) == 0) {
-        pbap_card_1 = true;
-    }
-    if (handle_len == 5 && memcmp(handle, "2.vcf", 5) == 0 &&
-        name_len == 3 && memcmp(name, "Bob", 3) == 0) {
-        pbap_card_2 = true;
-    }
-}
-
-static void pbap_operation_completed(uint8_t status) {
-    if (status != ERROR_CODE_SUCCESS && pbap_phase != PBAP_PHASE_DISCONNECT) {
-        snprintf(error_message, sizeof(error_message),
-                 "PBAP operation failed with status 0x%02x in phase %u",
-                 status, (unsigned int) pbap_phase);
-        valid = false;
-    }
-    switch (pbap_phase) {
-        case PBAP_PHASE_PHONEBOOK:
-            pbap_phonebook_bytes = pbap_phonebook_len;
-            pbap_phonebook_valid = pbap_phonebook_len > 0 &&
-                pbap_contains(pbap_phonebook_data, pbap_phonebook_len, "BEGIN:VCARD") &&
-                pbap_contains(pbap_phonebook_data, pbap_phonebook_len, "FN:Alice") &&
-                pbap_contains(pbap_phonebook_data, pbap_phonebook_len, "FN:Bob");
-            if (!pbap_phonebook_valid) {
-                set_error("the pulled phonebook did not contain both contacts");
-            }
-            add_event("pbap-phonebook");
-            pbap_phase = PBAP_PHASE_SET_PATH_TELECOM;
-            if (pbap_set_phonebook(pbap_cid, "telecom") != ERROR_CODE_SUCCESS) {
-                set_error("BTstack could not set the PBAP telecom folder");
-            }
-            break;
-        case PBAP_PHASE_SET_PATH_TELECOM:
-            add_event("pbap-path-telecom");
-            pbap_phase = PBAP_PHASE_LISTING;
-            if (pbap_pull_vcard_listing(pbap_cid, "pb") != ERROR_CODE_SUCCESS) {
-                set_error("BTstack could not pull the PBAP vCard listing");
-            }
-            break;
-        case PBAP_PHASE_LISTING:
-            pbap_listing_valid = pbap_card_1 && pbap_card_2;
-            if (!pbap_listing_valid) {
-                set_error("the pulled vCard listing did not contain both cards");
-            }
-            add_event("pbap-listing");
-            pbap_phase = PBAP_PHASE_SET_PATH_FOLDER;
-            if (pbap_set_phonebook(pbap_cid, "telecom/pb") != ERROR_CODE_SUCCESS) {
-                set_error("BTstack could not set the PBAP phonebook folder");
-            }
-            break;
-        case PBAP_PHASE_SET_PATH_FOLDER:
-            add_event("pbap-path-phonebook");
-            pbap_phase = PBAP_PHASE_VCARD;
-            if (pbap_pull_vcard_entry(pbap_cid, "1.vcf") != ERROR_CODE_SUCCESS) {
-                set_error("BTstack could not pull the PBAP vCard");
-            }
-            break;
-        case PBAP_PHASE_VCARD:
-            pbap_vcard_bytes = pbap_vcard_len;
-            pbap_vcard_valid = pbap_vcard_len > 0 &&
-                pbap_contains(pbap_vcard_data, pbap_vcard_len, "BEGIN:VCARD") &&
-                pbap_contains(pbap_vcard_data, pbap_vcard_len, "FN:Alice");
-            if (!pbap_vcard_valid) {
-                set_error("the pulled vCard did not contain the first contact");
-            }
-            add_event("pbap-vcard");
-            pbap_phase = PBAP_PHASE_DISCONNECT;
-            if (pbap_disconnect(pbap_cid) != ERROR_CODE_SUCCESS) {
-                set_error("BTstack could not disconnect the PBAP session");
-            }
-            break;
-        case PBAP_PHASE_DISCONNECT:
-            break;
-        default:
-            set_error("unexpected PBAP operation completion");
-            break;
-    }
-}
-
-static void pbap_packet_handler(uint8_t packet_type, uint16_t channel,
-                                uint8_t * packet, uint16_t size) {
-    (void) channel;
-    uint8_t status;
-
-    switch (packet_type) {
-        case HCI_EVENT_PACKET:
-            if (hci_event_packet_get_type(packet) != HCI_EVENT_PBAP_META) return;
-            switch (hci_event_pbap_meta_get_subevent_code(packet)) {
-                case PBAP_SUBEVENT_CONNECTION_OPENED:
-                    pbap_cid = pbap_subevent_connection_opened_get_pbap_cid(packet);
-                    status = pbap_subevent_connection_opened_get_status(packet);
-                    if (status != ERROR_CODE_SUCCESS) {
-                        snprintf(error_message, sizeof(error_message),
-                                 "the PBAP connection failed with status 0x%02x", status);
-                        valid = false;
-                        finish(1);
-                        return;
-                    }
-                    pbap_connected = true;
-                    add_event("pbap-connect");
-                    pbap_phase = PBAP_PHASE_SIZE;
-                    if (pbap_get_phonebook_size(pbap_cid, "telecom/pb.vcf") !=
-                        ERROR_CODE_SUCCESS) {
-                        set_error("BTstack could not request the PBAP phonebook size");
-                        finish(1);
-                    }
-                    break;
-
-                case PBAP_SUBEVENT_PHONEBOOK_SIZE:
-                    if (pbap_phase != PBAP_PHASE_SIZE) break;
-                    status = pbap_subevent_phonebook_size_get_status(packet);
-                    if (status != ERROR_CODE_SUCCESS) {
-                        set_error("the PBAP phonebook-size request failed");
-                        break;
-                    }
-                    pbap_size = pbap_subevent_phonebook_size_get_phonebook_size(packet);
-                    pbap_size_received = pbap_size == PBAP_EXPECTED_SIZE;
-                    if (!pbap_size_received) {
-                        snprintf(error_message, sizeof(error_message),
-                                 "unexpected PBAP phonebook size %u", pbap_size);
-                        valid = false;
-                    }
-                    add_event("pbap-size");
-                    pbap_phase = PBAP_PHASE_PHONEBOOK;
-                    pbap_phonebook_len = 0;
-                    if (pbap_pull_phonebook(pbap_cid, "telecom/pb.vcf") !=
-                        ERROR_CODE_SUCCESS) {
-                        set_error("BTstack could not pull the PBAP phonebook");
-                    }
-                    break;
-
-                case PBAP_SUBEVENT_OPERATION_COMPLETED:
-                    pbap_operation_completed(
-                        pbap_subevent_operation_completed_get_status(packet));
-                    break;
-
-                case PBAP_SUBEVENT_CARD_RESULT:
-                    if (pbap_phase == PBAP_PHASE_LISTING) {
-                        pbap_card_result(packet);
-                    }
-                    break;
-
-                case PBAP_SUBEVENT_CONNECTION_CLOSED:
-                    if (pbap_phase == PBAP_PHASE_DISCONNECT) {
-                        add_event("pbap-close");
-                        finish(0);
-                    }
-                    break;
-
-                default:
-                    break;
-            }
-            break;
-
-        case PBAP_DATA_PACKET:
-            if (pbap_phase == PBAP_PHASE_PHONEBOOK) {
-                pbap_append(pbap_phonebook_data, &pbap_phonebook_len,
-                            sizeof(pbap_phonebook_data), packet, size);
-            } else if (pbap_phase == PBAP_PHASE_VCARD) {
-                pbap_append(pbap_vcard_data, &pbap_vcard_len,
-                            sizeof(pbap_vcard_data), packet, size);
-            }
-            break;
-
-        default:
-            break;
-    }
-}
-
-static void pbap_client_setup(void) {
-    l2cap_init();
-    sdp_init();
-    pbap_client_init();
-
-    gap_set_local_name("bt-classic BTstack PBAP client");
-    gap_set_class_of_device(0x200404);
-    gap_connectable_control(1);
-}
-
-static void pbap_client_start(void) {
-    uint8_t status = pbap_connect(pbap_packet_handler, rust_addr, &pbap_cid);
-    if (status != ERROR_CODE_SUCCESS) {
-        set_error("BTstack could not start the PBAP connection");
-        finish(1);
-    }
-}
 
 /* ------------------------------------------------------------------------- */
 /* HCI and startup                                                           */
@@ -3279,7 +1836,7 @@ static void start_timer_handler(btstack_timer_source_t * timer) {
         return;
     }
     if (role == PEER_ROLE_PBAP_CLIENT) {
-        pbap_client_start();
+        peer_pbap_client_start();
         return;
     }
     if (role == PEER_ROLE_HSP_HS) {
@@ -3294,20 +1851,8 @@ static void start_timer_handler(btstack_timer_source_t * timer) {
         }
         return;
     }
-    if (role == PEER_ROLE_HID_HOST) {
-        uint8_t status = hid_host_connect(rust_addr, HID_PROTOCOL_MODE_REPORT, &hid_cid);
-        if (status != ERROR_CODE_SUCCESS) {
-            set_error("BTstack could not start the HID host connection");
-            finish(1);
-        }
-        return;
-    }
-    if (role == PEER_ROLE_HID_DEVICE) {
-        uint8_t status = hid_device_connect(rust_addr, &hid_cid);
-        if (status != ERROR_CODE_SUCCESS) {
-            set_error("BTstack could not start the HID device connection");
-            finish(1);
-        }
+    if (role == PEER_ROLE_HID_HOST || role == PEER_ROLE_HID_DEVICE) {
+        peer_hid_start();
         return;
     }
     if (role == PEER_ROLE_RFCOMM_CLIENT) {
@@ -3373,21 +1918,11 @@ static void hci_packet_handler(uint8_t packet_type, uint16_t channel,
                     }
                 } else if (role == PEER_ROLE_SPP_CLIENT) {
                     spp_client_start();
-                } else if (role == PEER_ROLE_HID_HOST) {
-                    uint8_t status = hid_host_connect(rust_addr, HID_PROTOCOL_MODE_REPORT,
-                                                      &hid_cid);
-                    if (status != ERROR_CODE_SUCCESS) {
-                        set_error("BTstack could not start the HID host connection");
-                        finish(1);
-                    }
-                } else if (role == PEER_ROLE_HID_DEVICE) {
-                    uint8_t status = hid_device_connect(rust_addr, &hid_cid);
-                    if (status != ERROR_CODE_SUCCESS) {
-                        set_error("BTstack could not start the HID device connection");
-                        finish(1);
-                    }
+                } else if (role == PEER_ROLE_HID_HOST ||
+                           role == PEER_ROLE_HID_DEVICE) {
+                    peer_hid_start();
                 } else if (role == PEER_ROLE_PBAP_CLIENT) {
-                    pbap_client_start();
+                    peer_pbap_client_start();
                 } else {
                     a2dp_source_establish_stream(rust_addr, &a2dp_cid);
                 }
@@ -3405,15 +1940,10 @@ static void hci_packet_handler(uint8_t packet_type, uint16_t channel,
                 hci_remote_features_query(
                     hci_event_connection_complete_get_connection_handle(packet));
             }
-            if (role == PEER_ROLE_AVRCP_CONTROLLER && !avrcp_started &&
+            if (role == PEER_ROLE_AVRCP_CONTROLLER &&
                 hci_event_connection_complete_get_status(packet) ==
                     ERROR_CODE_SUCCESS) {
-                avrcp_started = true;
-                uint8_t status = avrcp_connect(rust_addr, &avrcp_cid);
-                if (status != ERROR_CODE_SUCCESS) {
-                    set_error("BTstack could not connect AVRCP");
-                    finish(1);
-                }
+                peer_avrcp_controller_start();
             }
             break;
 
@@ -3434,165 +1964,17 @@ static void hci_packet_handler(uint8_t packet_type, uint16_t channel,
 }
 
 static void usage(const char * program) {
+    fprintf(stderr, "usage: %s --uart PATH --role ", program);
+    size_t role_count;
+    const peer_role_name_t * roles = peer_role_table(&role_count);
+    for (size_t i = 0; i < role_count; i++) {
+        fprintf(stderr, "%s%s", i == 0 ? "" : "|", roles[i].name);
+    }
     fprintf(stderr,
-            "usage: %s --uart PATH "
-            "--role sink|source|ertm|rfcomm-server|rfcomm-client|spp-server|spp-client|"
-            "hsp-ag|hsp-hs|hfp-ag|hfp-hf|"
-            "a2dp-hf|a2dp-ag|a2dp-source-ag|avrcp-target|avrcp-controller|hid-device|hid-host|"
-            "pbap-client "
-            "--rust-address ADDR "
+            " --rust-address ADDR "
             "--result PATH [--ready PATH] [--start PATH] [--scenario NAME] "
             "[--encrypt] [--wideband] [--packets N] [--duration SECONDS] "
-            "[--ertm-mtu N] [--ertm-fcs 0|1]\n",
-            program);
-}
-
-static int parse_role(const char * value) {
-    if (strcmp(value, "sink") == 0) {
-        role = PEER_ROLE_SINK;
-        return 1;
-    }
-    if (strcmp(value, "source") == 0) {
-        role = PEER_ROLE_SOURCE;
-        return 1;
-    }
-    if (strcmp(value, "ertm") == 0) {
-        role = PEER_ROLE_ERTM;
-        return 1;
-    }
-    if (strcmp(value, "rfcomm-server") == 0) {
-        role = PEER_ROLE_RFCOMM_SERVER;
-        return 1;
-    }
-    if (strcmp(value, "rfcomm-client") == 0) {
-        role = PEER_ROLE_RFCOMM_CLIENT;
-        return 1;
-    }
-    if (strcmp(value, "spp-server") == 0) {
-        role = PEER_ROLE_SPP_SERVER;
-        return 1;
-    }
-    if (strcmp(value, "spp-client") == 0) {
-        role = PEER_ROLE_SPP_CLIENT;
-        return 1;
-    }
-    if (strcmp(value, "hsp-ag") == 0) {
-        role = PEER_ROLE_HSP_AG;
-        return 1;
-    }
-    if (strcmp(value, "hsp-hs") == 0) {
-        role = PEER_ROLE_HSP_HS;
-        return 1;
-    }
-    if (strcmp(value, "hfp-ag") == 0) {
-        role = PEER_ROLE_HFP_AG;
-        return 1;
-    }
-    if (strcmp(value, "hfp-hf") == 0) {
-        role = PEER_ROLE_HFP_HF;
-        return 1;
-    }
-    if (strcmp(value, "a2dp-hf") == 0) {
-        role = PEER_ROLE_A2DP_HF;
-        return 1;
-    }
-    if (strcmp(value, "a2dp-ag") == 0) {
-        role = PEER_ROLE_A2DP_AG;
-        return 1;
-    }
-    if (strcmp(value, "a2dp-source-ag") == 0) {
-        role = PEER_ROLE_A2DP_SOURCE_AG;
-        return 1;
-    }
-    if (strcmp(value, "avrcp-target") == 0) {
-        role = PEER_ROLE_AVRCP_TARGET;
-        return 1;
-    }
-    if (strcmp(value, "avrcp-controller") == 0) {
-        role = PEER_ROLE_AVRCP_CONTROLLER;
-        return 1;
-    }
-    if (strcmp(value, "hid-device") == 0) {
-        role = PEER_ROLE_HID_DEVICE;
-        return 1;
-    }
-    if (strcmp(value, "hid-host") == 0) {
-        role = PEER_ROLE_HID_HOST;
-        return 1;
-    }
-    if (strcmp(value, "pbap-client") == 0) {
-        role = PEER_ROLE_PBAP_CLIENT;
-        return 1;
-    }
-    return 0;
-}
-
-static int parse_scenario(const char * value) {
-    if (strcmp(value, "stream") == 0) {
-        scenario = PEER_SCENARIO_STREAM;
-        return 1;
-    }
-    if (strcmp(value, "lifecycle") == 0) {
-        scenario = PEER_SCENARIO_LIFECYCLE;
-        return 1;
-    }
-    if (strcmp(value, "source-lifecycle") == 0) {
-        scenario = PEER_SCENARIO_SOURCE_LIFECYCLE;
-        return 1;
-    }
-    if (strcmp(value, "acceptor") == 0) {
-        scenario = PEER_SCENARIO_ACCEPTOR;
-        return 1;
-    }
-    if (strcmp(value, "signaling") == 0) {
-        scenario = PEER_SCENARIO_SIGNALING;
-        return 1;
-    }
-    if (strcmp(value, "source-reconfigure") == 0) {
-        scenario = PEER_SCENARIO_SOURCE_RECONFIGURE;
-        return 1;
-    }
-    if (strcmp(value, "source-abort") == 0) {
-        scenario = PEER_SCENARIO_SOURCE_ABORT;
-        return 1;
-    }
-    if (strcmp(value, "multi-endpoint") == 0) {
-        scenario = PEER_SCENARIO_MULTI_ENDPOINT;
-        return 1;
-    }
-    if (strcmp(value, "rfcomm-exchange") == 0) {
-        scenario = PEER_SCENARIO_RFCOMM_EXCHANGE;
-        return 1;
-    }
-    if (strcmp(value, "spp-session") == 0) {
-        scenario = PEER_SCENARIO_SPP_SESSION;
-        return 1;
-    }
-    if (strcmp(value, "hsp-session") == 0) {
-        scenario = PEER_SCENARIO_HSP_SESSION;
-        return 1;
-    }
-    if (strcmp(value, "hfp-session") == 0) {
-        scenario = PEER_SCENARIO_HFP_SESSION;
-        return 1;
-    }
-    if (strcmp(value, "avrcp-session") == 0) {
-        scenario = PEER_SCENARIO_AVRCP_SESSION;
-        return 1;
-    }
-    if (strcmp(value, "avrcp-cover-art") == 0) {
-        scenario = PEER_SCENARIO_AVRCP_COVER_ART;
-        return 1;
-    }
-    if (strcmp(value, "hid-session") == 0) {
-        scenario = PEER_SCENARIO_HID_SESSION;
-        return 1;
-    }
-    if (strcmp(value, "pbap-session") == 0) {
-        scenario = PEER_SCENARIO_PBAP_SESSION;
-        return 1;
-    }
-    return 0;
+            "[--ertm-mtu N] [--ertm-fcs 0|1]\n");
 }
 
 int main(int argc, char ** argv) {
@@ -3627,13 +2009,13 @@ int main(int argc, char ** argv) {
                 encrypt_link = true;
                 break;
             case 'r':
-                if (!parse_role(optarg)) {
+                if (!peer_parse_role(optarg, &role)) {
                     usage(argv[0]);
                     return 2;
                 }
                 break;
             case 's':
-                if (!parse_scenario(optarg)) {
+                if (!peer_parse_scenario(optarg, &scenario)) {
                     usage(argv[0]);
                     return 2;
                 }
@@ -3740,13 +2122,11 @@ int main(int argc, char ** argv) {
         profile_switch = true;
         a2dp_source_ag_setup();
     } else if (role == PEER_ROLE_AVRCP_TARGET || role == PEER_ROLE_AVRCP_CONTROLLER) {
-        avrcp_setup();
-    } else if (role == PEER_ROLE_HID_DEVICE) {
-        hid_device_setup();
-    } else if (role == PEER_ROLE_HID_HOST) {
-        hid_host_setup();
+        peer_avrcp_setup();
+    } else if (role == PEER_ROLE_HID_DEVICE || role == PEER_ROLE_HID_HOST) {
+        peer_hid_setup();
     } else if (role == PEER_ROLE_PBAP_CLIENT) {
-        pbap_client_setup();
+        peer_pbap_client_setup();
     } else {
         rfcomm_setup();
     }
