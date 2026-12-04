@@ -54,6 +54,7 @@ Entry points:
 ## Testing and operation
 
 - [Testing](TESTING.md) — test layers, CI matrix, and commands.
+- [Releasing](RELEASING.md) — crates.io publishing order, script, and follow-up.
 - [Interoperability](INTEROP.md) — live peers, coverage, and peer quirks.
 - [Examples](EXAMPLES.md) — the `audio_source` application.
 - [Logging](LOGGING.md) — opt-in logging, `BT_LOG`, and record conventions.
