@@ -1,0 +1,421 @@
+use super::*;
+use crate::trace;
+
+impl<
+    const MAX_CONNECTIONS: usize,
+    const MAX_L2CAP_CHANNELS: usize,
+    const ACL_MTU: usize,
+    const L2CAP_MTU: usize,
+    const MAX_EVENTS: usize,
+    const SCO_MTU: usize,
+    const MAX_DEVICES: usize,
+> Stack<MAX_CONNECTIONS, MAX_L2CAP_CHANNELS, ACL_MTU, L2CAP_MTU, MAX_EVENTS, SCO_MTU, MAX_DEVICES>
+{
+    /// Returns the next HCI command to send, if a command slot and controller
+    /// credit are available.
+    pub fn poll_command(&mut self) -> Option<Command> {
+        // `Host Number Of Completed Packets` generates no completion event, so
+        // it bypasses the single in-flight command slot and the command-credit
+        // accounting. Return inbound buffers before the controller stalls.
+        if let Some(command) = self.take_host_completion() {
+            self.trace_command(&command);
+            return Some(command);
+        }
+
+        if self.in_flight.is_some() || self.hci.command_credits == 0 {
+            return None;
+        }
+
+        loop {
+            let queued = self.commands.pop_front()?;
+            if self.command_is_stale(queued.context) {
+                continue;
+            }
+
+            self.hci.command_credits -= 1;
+            self.in_flight = Some(InFlight {
+                opcode: queued.command.opcode(),
+                context: queued.context,
+                deadline: self.now.wrapping_add(self.config.command_timeout),
+            });
+            self.trace_command(&queued.command);
+            return Some(queued.command);
+        }
+    }
+
+    /// Takes one pending controller-to-host completion into a command.
+    ///
+    /// One command can carry a count for a single handle, so each link keeps
+    /// its own counter and the command drains it.
+    fn take_host_completion(&mut self) -> Option<Command> {
+        if !self.hci.host_flow_control {
+            return None;
+        }
+        for slot in &mut self.gap.connections {
+            let Some(connection) = slot.as_mut() else {
+                continue;
+            };
+            if connection.host_completions != 0 {
+                let count = connection.host_completions;
+                connection.host_completions = 0;
+                return Some(Command::HostNumberOfCompletedPackets {
+                    handle: connection.handle,
+                    count,
+                });
+            }
+        }
+        for link in self.sco.links.iter_mut().flatten() {
+            if link.host_completions != 0 {
+                let count = link.host_completions;
+                link.host_completions = 0;
+                return Some(Command::HostNumberOfCompletedPackets {
+                    handle: link.handle,
+                    count,
+                });
+            }
+        }
+        None
+    }
+
+    fn trace_command(&self, command: &Command) {
+        // Without a logging backend the macro expands to nothing.
+        let _ = command;
+        trace!("hci", "tx command", |line| {
+            line.u16("opcode", command.opcode());
+            if command.carries_secret() {
+                line.text("<redacted>");
+            } else {
+                let mut buffer = [0u8; 259];
+                if let Ok(len) = command.encode(&mut buffer) {
+                    line.hex(&buffer[3..len]);
+                }
+            }
+        });
+    }
+
+    fn command_is_stale(&self, context: CommandContext) -> bool {
+        match context {
+            CommandContext::GapLinkInfo { handle, .. }
+            | CommandContext::GapLinkSupervision(handle)
+            | CommandContext::GapDisconnect(handle)
+            | CommandContext::GapAuthenticate(handle)
+            | CommandContext::GapEncrypt { handle, .. } => self.gap.connection(handle).is_none(),
+            CommandContext::GapAccept(addr) => !self
+                .gap
+                .pending_incoming
+                .iter()
+                .any(|pending| pending.addr == addr),
+            CommandContext::ScoSetup { acl_handle } => self.gap.connection(acl_handle).is_none(),
+            CommandContext::ScoAccept { addr } => {
+                self.sco.pending_incoming_for_addr(addr).is_none()
+            }
+            CommandContext::ScoDisconnect { handle } => self.sco.link(handle).is_none(),
+            _ => false,
+        }
+    }
+
+    pub(super) fn enqueue_command(
+        &mut self,
+        context: CommandContext,
+        command: Command,
+    ) -> Result<(), Error> {
+        self.commands
+            .push_back(QueuedCommand { context, command })
+            .map_err(|_| Error::NoResources)
+    }
+
+    pub(super) fn expire_command(&mut self, context: CommandContext) {
+        match context {
+            CommandContext::HciInit(stage) => self.fail_init(stage, Status::HOST_TIMEOUT),
+            CommandContext::GapInquiry | CommandContext::GapInquiryCancel => {
+                if self.gap.inquiry.active {
+                    self.gap.inquiry.active = false;
+                    self.push_event(EventMeta::InquiryComplete {
+                        status: Status::HOST_TIMEOUT,
+                    });
+                }
+            }
+            CommandContext::GapRemoteName(addr) => {
+                self.finish_remote_name(addr, Status::HOST_TIMEOUT)
+            }
+            CommandContext::GapRemoteNameCancel(_) => {}
+            CommandContext::GapConnect(addr) => {
+                let _ = self.gap.take_pending_connect(addr);
+                self.push_event(EventMeta::ConnectionFailed {
+                    addr,
+                    status: Status::HOST_TIMEOUT,
+                });
+            }
+            CommandContext::GapConnectCancel(_) => {}
+            CommandContext::GapAccept(addr) => {
+                let _ = self.gap.take_pending_incoming(addr);
+                self.push_event(EventMeta::ConnectionFailed {
+                    addr,
+                    status: Status::HOST_TIMEOUT,
+                });
+            }
+            CommandContext::GapReject(_) => {}
+            CommandContext::GapDisconnect(handle) => {
+                if let Some(connection) = self.gap.connection_mut(handle) {
+                    connection.disconnecting = false;
+                }
+            }
+            CommandContext::GapDisconnectRaw(_) => {}
+            CommandContext::GapLinkInfo { handle, stage } => {
+                self.advance_link_info(handle, stage, false)
+            }
+            CommandContext::GapLinkSupervision(_) => {}
+            CommandContext::GapConfig(_) => {}
+            CommandContext::GapAuthenticate(handle) => {
+                self.clear_security_procedure(handle);
+                self.emit_authentication_result(handle, Status::HOST_TIMEOUT);
+            }
+            CommandContext::GapEncrypt { handle, .. } => {
+                self.clear_security_procedure(handle);
+                self.emit_encryption_state(handle);
+            }
+            CommandContext::GapSecurity => {}
+            CommandContext::ScoSetup { acl_handle } => {
+                if let Some(index) = self.sco.pending_setup_for_acl(acl_handle) {
+                    let pending = self.sco.pending_setups.swap_remove(index);
+                    self.push_event(EventMeta::ScoConnectionFailed {
+                        addr: pending.addr,
+                        status: Status::HOST_TIMEOUT,
+                    });
+                }
+            }
+            CommandContext::ScoAccept { addr } => {
+                if let Some(index) = self.sco.pending_incoming_for_addr(addr) {
+                    let _ = self.sco.pending_incoming.swap_remove(index);
+                    self.push_event(EventMeta::ScoConnectionFailed {
+                        addr,
+                        status: Status::HOST_TIMEOUT,
+                    });
+                }
+            }
+            CommandContext::ScoReject { .. } | CommandContext::ScoDisconnectRaw(_) => {}
+            CommandContext::ScoDisconnect { handle } => {
+                if let Some(link) = self.sco.link_mut(handle) {
+                    link.disconnecting = false;
+                }
+            }
+        }
+    }
+
+    fn handle_command_result(&mut self, context: CommandContext, status: Status) {
+        if status.is_success() {
+            return;
+        }
+
+        match context {
+            CommandContext::HciInit(stage) => {
+                if Self::tolerate_init_error(stage, status) {
+                    self.start_init_stage(stage.next());
+                } else {
+                    self.fail_init(stage, status);
+                }
+            }
+            CommandContext::GapInquiry | CommandContext::GapInquiryCancel => {
+                if self.gap.inquiry.active {
+                    self.gap.inquiry.active = false;
+                    self.push_event(EventMeta::InquiryComplete { status });
+                }
+            }
+            CommandContext::GapRemoteName(addr) => self.finish_remote_name(addr, status),
+            CommandContext::GapRemoteNameCancel(_) => {}
+            CommandContext::GapConnect(addr) => {
+                let _ = self.gap.take_pending_connect(addr);
+                self.push_event(EventMeta::ConnectionFailed { addr, status });
+            }
+            CommandContext::GapConnectCancel(_) => {}
+            CommandContext::GapAccept(addr) => {
+                let _ = self.gap.take_pending_incoming(addr);
+                self.push_event(EventMeta::ConnectionFailed { addr, status });
+            }
+            CommandContext::GapReject(_) => {}
+            CommandContext::GapDisconnect(handle) => {
+                // A link the controller already dropped can surface as a failed
+                // `Disconnect` instead of `Disconnection Complete`. Other
+                // statuses mean the link is still there, so keep it and let the
+                // application retry: Intel controllers answer a teardown race
+                // with `Invalid HCI Command Parameters` while the connection
+                // still exists, and dropping it locally would leave the host
+                // unable to page the peer again (`Connection Already Exists`).
+                if status == Status::UNKNOWN_CONNECTION_IDENTIFIER {
+                    self.drop_lost_link(handle, status);
+                } else if let Some(connection) = self.gap.connection_mut(handle) {
+                    connection.disconnecting = false;
+                }
+            }
+            CommandContext::GapDisconnectRaw(_) => {}
+            CommandContext::GapLinkInfo { handle, stage } => {
+                self.advance_link_info(handle, stage, false)
+            }
+            CommandContext::GapLinkSupervision(_) => {}
+            CommandContext::GapConfig(_) => {}
+            CommandContext::GapAuthenticate(handle) => {
+                self.clear_security_procedure(handle);
+                self.emit_authentication_result(handle, status);
+            }
+            CommandContext::GapEncrypt { handle, .. } => {
+                self.clear_security_procedure(handle);
+                self.emit_encryption_state(handle);
+            }
+            CommandContext::GapSecurity => {}
+            CommandContext::ScoSetup { acl_handle } => {
+                if let Some(index) = self.sco.pending_setup_for_acl(acl_handle) {
+                    let pending = self.sco.pending_setups.swap_remove(index);
+                    self.push_event(EventMeta::ScoConnectionFailed {
+                        addr: pending.addr,
+                        status,
+                    });
+                }
+            }
+            CommandContext::ScoAccept { addr } => {
+                if let Some(index) = self.sco.pending_incoming_for_addr(addr) {
+                    let _ = self.sco.pending_incoming.swap_remove(index);
+                    self.push_event(EventMeta::ScoConnectionFailed { addr, status });
+                }
+            }
+            CommandContext::ScoReject { .. } | CommandContext::ScoDisconnectRaw(_) => {}
+            CommandContext::ScoDisconnect { handle } => {
+                if status == Status::UNKNOWN_CONNECTION_IDENTIFIER {
+                    if self.sco.remove(handle).is_some() {
+                        self.push_event(EventMeta::ScoDisconnected {
+                            handle,
+                            reason: status,
+                        });
+                    }
+                } else if let Some(link) = self.sco.link_mut(handle) {
+                    link.disconnecting = false;
+                }
+            }
+        }
+    }
+
+    pub(super) fn handle_command_complete(
+        &mut self,
+        num_hci_command_packets: u8,
+        opcode: u16,
+        params: &[u8],
+    ) -> Result<(), Error> {
+        self.hci.command_credits = num_hci_command_packets;
+
+        let Some(in_flight) = self.in_flight.take() else {
+            return Ok(());
+        };
+        if in_flight.opcode != opcode {
+            self.in_flight = Some(in_flight);
+            return Ok(());
+        }
+
+        let Some(&raw_status) = params.first() else {
+            self.in_flight = Some(in_flight);
+            return Err(Error::Malformed);
+        };
+        let status = Status::new(raw_status);
+
+        match in_flight.context {
+            CommandContext::HciInit(stage) => self.complete_init_stage(stage, status, params)?,
+            context => self.handle_command_result(context, status),
+        }
+        Ok(())
+    }
+
+    pub(super) fn handle_command_status(
+        &mut self,
+        status: Status,
+        num_hci_command_packets: u8,
+        opcode: u16,
+    ) -> Result<(), Error> {
+        self.hci.command_credits = num_hci_command_packets;
+
+        let Some(in_flight) = self.in_flight.take() else {
+            return Ok(());
+        };
+        if in_flight.opcode != opcode {
+            self.in_flight = Some(in_flight);
+            return Ok(());
+        }
+
+        match in_flight.context {
+            CommandContext::HciInit(stage) => {
+                if status.is_success() {
+                    // The initialization commands are synchronous and must
+                    // complete with Command Complete, which carries the return
+                    // parameters. A success status alone is a protocol error.
+                    self.fail_init(stage, Status::HOST_PROTOCOL_ERROR);
+                } else if Self::tolerate_init_error(stage, status) {
+                    self.start_init_stage(stage.next());
+                } else {
+                    self.fail_init(stage, status);
+                }
+            }
+            context => self.handle_command_result(context, status),
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CommandContext {
+    HciInit(InitStage),
+    GapInquiry,
+    GapInquiryCancel,
+    GapRemoteName(BdAddr),
+    GapRemoteNameCancel(BdAddr),
+    GapConnect(BdAddr),
+    GapConnectCancel(BdAddr),
+    GapAccept(BdAddr),
+    GapReject(BdAddr),
+    GapDisconnect(ConnHandle),
+    GapDisconnectRaw(ConnHandle),
+    GapLinkInfo {
+        handle: ConnHandle,
+        stage: LinkInfoStage,
+    },
+    GapLinkSupervision(ConnHandle),
+    GapConfig(ConfigKind),
+    GapAuthenticate(ConnHandle),
+    GapEncrypt {
+        handle: ConnHandle,
+        enable: bool,
+    },
+    GapSecurity,
+    ScoSetup {
+        acl_handle: ConnHandle,
+    },
+    ScoAccept {
+        addr: BdAddr,
+    },
+    ScoReject {
+        addr: BdAddr,
+    },
+    ScoDisconnect {
+        handle: ConnHandle,
+    },
+    ScoDisconnectRaw(ConnHandle),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ConfigKind {
+    LocalName,
+    ClassOfDevice,
+    ExtendedInquiryResponse,
+    ScanEnable,
+    PageTimeout,
+    ConnectionAcceptTimeout,
+    VoiceSetting,
+}
+
+pub(super) struct QueuedCommand {
+    context: CommandContext,
+    command: Command,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct InFlight {
+    pub(super) opcode: u16,
+    pub(super) context: CommandContext,
+    pub(super) deadline: Instant,
+}

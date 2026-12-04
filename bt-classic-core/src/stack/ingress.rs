@@ -1,0 +1,585 @@
+use super::*;
+use crate::{debug, trace, warn};
+
+impl<
+    const MAX_CONNECTIONS: usize,
+    const MAX_L2CAP_CHANNELS: usize,
+    const ACL_MTU: usize,
+    const L2CAP_MTU: usize,
+    const MAX_EVENTS: usize,
+    const SCO_MTU: usize,
+    const MAX_DEVICES: usize,
+> Stack<MAX_CONNECTIONS, MAX_L2CAP_CHANNELS, ACL_MTU, L2CAP_MTU, MAX_EVENTS, SCO_MTU, MAX_DEVICES>
+{
+    /// Handles an HCI event.
+    ///
+    /// Malformed known events return [`Error::Malformed`] and leave protocol
+    /// state unchanged. Unknown event codes are ignored.
+    pub fn handle_hci_event(&mut self, now: Instant, code: u8, params: &[u8]) -> Result<(), Error> {
+        self.now = now;
+        trace!("hci", "rx event", |line| {
+            line.u8("code", code);
+            if crate::hci::event::carries_secret(code) {
+                line.text("<redacted>");
+            } else {
+                line.hex(params);
+            }
+        });
+        let Some(hci_event) = event::parse(code, params)? else {
+            return Ok(());
+        };
+
+        match hci_event {
+            HciEvent::CommandComplete {
+                num_hci_command_packets,
+                opcode,
+                return_params,
+            } => self.handle_command_complete(num_hci_command_packets, opcode, return_params),
+            HciEvent::CommandStatus {
+                status,
+                num_hci_command_packets,
+                opcode,
+            } => self.handle_command_status(status, num_hci_command_packets, opcode),
+            HciEvent::NumberOfCompletedPackets { handles } => {
+                for (handle, completed) in handles {
+                    let mut sco_ready = false;
+                    if let Some(link) = self.sco.link_mut(handle) {
+                        self.hci.sco_outstanding =
+                            self.hci.sco_outstanding.saturating_sub(completed);
+                        link.outstanding = link.outstanding.saturating_sub(completed);
+                        if !link.credits_reported {
+                            link.credits_reported = true;
+                            debug!(
+                                "hci",
+                                "synchronous completions in use",
+                                u16("handle", handle.raw())
+                            );
+                        }
+                        sco_ready = true;
+                    }
+
+                    if sco_ready {
+                        self.push_event(EventMeta::ScoTxReady { handle });
+                        continue;
+                    }
+
+                    self.hci.acl_outstanding = self.hci.acl_outstanding.saturating_sub(completed);
+                    if let Some(connection) = self.gap.connection_mut(handle) {
+                        connection.outstanding_acl =
+                            connection.outstanding_acl.saturating_sub(completed);
+                    } else {
+                        self.hci.unknown_completed_packets = self
+                            .hci
+                            .unknown_completed_packets
+                            .saturating_add(u32::from(completed));
+                    }
+                }
+                Ok(())
+            }
+            HciEvent::HardwareError { code } => {
+                self.push_event(EventMeta::HardwareError { code });
+                Ok(())
+            }
+            HciEvent::DataBufferOverflow { link_type } => {
+                self.push_event(EventMeta::DataBufferOverflow { link_type });
+                Ok(())
+            }
+            HciEvent::FlushOccurred { handle } => {
+                if let Some(connection) = self.gap.connection_mut(handle) {
+                    self.hci.acl_outstanding = self
+                        .hci
+                        .acl_outstanding
+                        .saturating_sub(connection.outstanding_acl);
+                    connection.outstanding_acl = 0;
+                }
+                let effects = self.l2cap.flush(handle);
+                self.push_l2cap_effects(effects);
+                self.push_event(EventMeta::FlushOccurred { handle });
+                Ok(())
+            }
+            HciEvent::InquiryComplete { status } => {
+                self.handle_inquiry_complete(status);
+                Ok(())
+            }
+            HciEvent::InquiryResult { results } => {
+                for result in results {
+                    self.handle_inquiry_result(result);
+                }
+                Ok(())
+            }
+            HciEvent::InquiryResultWithRssi { results } => {
+                for result in results {
+                    self.handle_inquiry_result(result);
+                }
+                Ok(())
+            }
+            HciEvent::ExtendedInquiryResult {
+                addr,
+                page_scan_repetition_mode,
+                class_of_device,
+                clock_offset,
+                rssi,
+                eir,
+            } => {
+                self.handle_extended_inquiry_result(
+                    addr,
+                    page_scan_repetition_mode,
+                    class_of_device,
+                    clock_offset,
+                    rssi,
+                    eir,
+                );
+                Ok(())
+            }
+            HciEvent::ConnectionComplete {
+                status,
+                handle,
+                addr,
+                link_type,
+                encryption_enabled,
+            } => {
+                self.handle_connection_complete(status, handle, addr, link_type, encryption_enabled)
+            }
+            HciEvent::SynchronousConnectionComplete {
+                status,
+                handle,
+                addr,
+                link_type,
+                transmission_interval,
+                retransmission_window,
+                rx_packet_length,
+                tx_packet_length,
+                air_mode,
+            } => {
+                self.handle_synchronous_connection_complete(
+                    status,
+                    handle,
+                    addr,
+                    link_type,
+                    transmission_interval,
+                    retransmission_window,
+                    rx_packet_length,
+                    tx_packet_length,
+                    air_mode,
+                );
+                Ok(())
+            }
+            HciEvent::SynchronousConnectionChanged {
+                status,
+                handle,
+                transmission_interval,
+                retransmission_window,
+                rx_packet_length,
+                tx_packet_length,
+            } => {
+                self.handle_synchronous_connection_changed(
+                    status,
+                    handle,
+                    transmission_interval,
+                    retransmission_window,
+                    rx_packet_length,
+                    tx_packet_length,
+                );
+                Ok(())
+            }
+            HciEvent::ConnectionRequest {
+                addr,
+                class_of_device,
+                link_type,
+            } => self.handle_connection_request(addr, class_of_device, link_type),
+            HciEvent::DisconnectionComplete {
+                status,
+                handle,
+                reason,
+            } => self.handle_disconnection_complete(status, handle, reason),
+            HciEvent::RemoteNameRequestComplete { status, addr, name } => {
+                self.handle_remote_name_complete(status, addr, name);
+                Ok(())
+            }
+            HciEvent::ReadRemoteSupportedFeaturesComplete {
+                status,
+                handle,
+                features,
+            } => {
+                self.handle_remote_supported_features_complete(status, handle, features);
+                Ok(())
+            }
+            HciEvent::ReadRemoteExtendedFeaturesComplete {
+                status,
+                handle,
+                page_number,
+                max_page_number,
+                features,
+            } => {
+                self.handle_remote_extended_features_complete(
+                    status,
+                    handle,
+                    page_number,
+                    max_page_number,
+                    features,
+                );
+                Ok(())
+            }
+            HciEvent::ReadRemoteVersionInformationComplete {
+                status,
+                handle,
+                version,
+                manufacturer,
+                subversion,
+            } => {
+                self.handle_remote_version_information_complete(
+                    status,
+                    handle,
+                    version,
+                    manufacturer,
+                    subversion,
+                );
+                Ok(())
+            }
+            HciEvent::RoleChange {
+                status,
+                addr,
+                new_role,
+            } => {
+                self.handle_role_change(status, addr, new_role);
+                Ok(())
+            }
+            HciEvent::LinkKeyRequest { addr } => {
+                self.handle_link_key_request(addr);
+                Ok(())
+            }
+            HciEvent::LinkKeyNotification {
+                addr,
+                key,
+                key_type,
+            } => {
+                self.handle_link_key_notification(addr, key, key_type);
+                Ok(())
+            }
+            HciEvent::PinCodeRequest { addr } => {
+                self.handle_pin_code_request(addr);
+                Ok(())
+            }
+            HciEvent::IoCapabilityRequest { addr } => {
+                self.handle_io_capability_request(addr);
+                Ok(())
+            }
+            HciEvent::IoCapabilityResponse {
+                addr,
+                io_capability,
+                oob_data_present,
+                authentication_requirements,
+            } => {
+                self.handle_io_capability_response(
+                    addr,
+                    io_capability,
+                    oob_data_present,
+                    authentication_requirements,
+                );
+                Ok(())
+            }
+            HciEvent::UserConfirmationRequest {
+                addr,
+                numeric_value,
+            } => {
+                self.handle_user_confirmation_request(addr, numeric_value);
+                Ok(())
+            }
+            HciEvent::UserPasskeyRequest { addr } => {
+                self.handle_user_passkey_request(addr);
+                Ok(())
+            }
+            HciEvent::UserPasskeyNotification { addr, passkey } => {
+                self.push_event(EventMeta::UserPasskeyNotification { addr, passkey });
+                Ok(())
+            }
+            HciEvent::RemoteOobDataRequest { addr } => {
+                self.handle_remote_oob_data_request(addr);
+                Ok(())
+            }
+            HciEvent::SimplePairingComplete { status, addr } => {
+                self.handle_simple_pairing_complete(status, addr);
+                Ok(())
+            }
+            HciEvent::KeypressNotification { .. } => Ok(()),
+            HciEvent::AuthenticationComplete { status, handle } => {
+                self.handle_authentication_complete(status, handle);
+                Ok(())
+            }
+            HciEvent::EncryptionChange {
+                status,
+                handle,
+                enabled,
+                key_size,
+            } => {
+                self.handle_encryption_change(status, handle, enabled, key_size);
+                Ok(())
+            }
+        }
+    }
+
+    /// Handles an HCI ACL packet.
+    ///
+    /// The payload is reassembled into an L2CAP PDU and routed to the
+    /// signaling channel or to the target connection-oriented channel.
+    pub fn handle_acl_data(
+        &mut self,
+        now: Instant,
+        handle: ConnHandle,
+        pb: PbFlag,
+        data: &[u8],
+    ) -> Result<(), Error> {
+        self.now = now;
+        // The controller handed us one of its ACL buffers. Return it once the
+        // packet has been copied into the stack, whether or not the payload is
+        // accepted, or the controller stops delivering once the advertised
+        // `host_acl_packets` count is exhausted.
+        if self.hci.host_flow_control
+            && let Some(connection) = self.gap.connection_mut(handle)
+        {
+            connection.host_completions = connection.host_completions.saturating_add(1);
+        }
+        if data.len() > ACL_MTU {
+            warn!(
+                "hci",
+                "acl packet too large",
+                u16("handle", handle.raw()),
+                u16("len", data.len().min(u16::MAX as usize) as u16)
+            );
+            return Err(Error::BufferTooSmall);
+        }
+        trace!(
+            "hci",
+            "rx acl",
+            u16("handle", handle.raw()),
+            text(if pb.is_first() { "first" } else { "continuing" }),
+            hex(data)
+        );
+        let effects = self.l2cap.receive(handle, pb, data, now)?;
+        self.push_l2cap_effects(effects);
+        Ok(())
+    }
+
+    /// Handles an HCI synchronous data packet.
+    ///
+    /// `packet_status` is the HCI received packet-status byte. Unknown handles
+    /// are ignored and counted in [`Self::sco_protocol_errors`]. If the link's
+    /// previous RX packet has not been consumed yet, the new packet is dropped
+    /// and reported with [`Event::ScoRxOverrun`].
+    pub fn handle_sco_data(
+        &mut self,
+        now: Instant,
+        handle: ConnHandle,
+        packet_status: u8,
+        data: &[u8],
+    ) -> Result<(), Error> {
+        self.now = now;
+        trace!("hci", "rx sco", |line| {
+            line.u16("handle", handle.raw());
+            line.u8("status", packet_status);
+            line.u16("len", data.len().min(u16::MAX as usize) as u16);
+        });
+        // As for ACL data, the controller's synchronous buffer is free as soon
+        // as the packet is copied into the link.
+        if self.hci.host_flow_control
+            && let Some(link) = self.sco.link_mut(handle)
+        {
+            link.host_completions = link.host_completions.saturating_add(1);
+        }
+        if data.len() > SCO_MTU {
+            warn!(
+                "hci",
+                "sco packet too large",
+                u16("handle", handle.raw()),
+                u16("len", data.len().min(u16::MAX as usize) as u16)
+            );
+            self.sco.protocol_errors = self.sco.protocol_errors.saturating_add(1);
+            return Err(Error::BufferTooSmall);
+        }
+
+        let Some(full) = self
+            .sco
+            .link(handle)
+            .map(|link| link.rx.is_some() || link.rx_queued)
+        else {
+            warn!(
+                "hci",
+                "sco data for unknown link",
+                u16("handle", handle.raw())
+            );
+            self.sco.protocol_errors = self.sco.protocol_errors.saturating_add(1);
+            return Ok(());
+        };
+
+        if full {
+            warn!("hci", "sco receive overrun", u16("handle", handle.raw()));
+            self.sco.rx_overruns = self.sco.rx_overruns.saturating_add(1);
+            self.push_event(EventMeta::ScoRxOverrun { handle });
+            return Ok(());
+        }
+
+        let len = data.len();
+        let mut buffer = Vec::new();
+        buffer
+            .extend_from_slice(&data[..len])
+            .map_err(|_| Error::BufferTooSmall)?;
+        if let Some(link) = self.sco.link_mut(handle) {
+            link.rx = Some(buffer);
+            link.rx_status = packet_status;
+            link.rx_queued = true;
+        }
+
+        if !self.push_event(EventMeta::ScoData { handle })
+            && let Some(link) = self.sco.link_mut(handle)
+        {
+            link.rx = None;
+            link.rx_queued = false;
+        }
+        Ok(())
+    }
+
+    /// Expires all timers that have reached their deadline.
+    pub fn handle_timeout(&mut self, now: Instant) {
+        self.now = now;
+
+        if let Some(in_flight) = self.in_flight
+            && Instant::reached(now, in_flight.deadline)
+        {
+            warn!("hci", "command timeout", u16("opcode", in_flight.opcode));
+            self.in_flight = None;
+            self.expire_command(in_flight.context);
+        }
+
+        if self.gap.inquiry.active && Instant::reached(now, self.gap.inquiry.deadline) {
+            self.gap.inquiry.active = false;
+            self.push_event(EventMeta::InquiryComplete {
+                status: Status::HOST_TIMEOUT,
+            });
+            let _ = self.enqueue_command(CommandContext::GapInquiryCancel, Command::InquiryCancel);
+        }
+
+        let mut index = 0;
+        while index < self.gap.pending_connects.len() {
+            if Instant::reached(now, self.gap.pending_connects[index].deadline) {
+                let pending = self.gap.pending_connects.swap_remove(index);
+                self.push_event(EventMeta::ConnectionFailed {
+                    addr: pending.addr,
+                    status: Status::HOST_TIMEOUT,
+                });
+                let _ = self.enqueue_command(
+                    CommandContext::GapConnectCancel(pending.addr),
+                    Command::CreateConnectionCancel(pending.addr),
+                );
+            } else {
+                index += 1;
+            }
+        }
+
+        let mut index = 0;
+        while index < self.gap.pending_incoming.len() {
+            if Instant::reached(now, self.gap.pending_incoming[index].deadline) {
+                let pending = self.gap.pending_incoming.swap_remove(index);
+                let _ = self.enqueue_command(
+                    CommandContext::GapReject(pending.addr),
+                    Command::RejectConnectionRequest {
+                        addr: pending.addr,
+                        reason: Status::CONNECTION_ACCEPT_TIMEOUT_EXCEEDED,
+                    },
+                );
+            } else {
+                index += 1;
+            }
+        }
+
+        if let Some(pending) = self.gap.pending_remote_name
+            && Instant::reached(now, pending.deadline)
+        {
+            self.finish_remote_name(pending.addr, Status::HOST_TIMEOUT);
+        }
+
+        self.expire_security_procedures(now);
+
+        let mut index = 0;
+        while index < self.sco.pending_setups.len() {
+            if Instant::reached(now, self.sco.pending_setups[index].deadline) {
+                let pending = self.sco.pending_setups.swap_remove(index);
+                self.push_event(EventMeta::ScoConnectionFailed {
+                    addr: pending.addr,
+                    status: Status::HOST_TIMEOUT,
+                });
+            } else {
+                index += 1;
+            }
+        }
+
+        let mut index = 0;
+        while index < self.sco.pending_incoming.len() {
+            if Instant::reached(now, self.sco.pending_incoming[index].deadline) {
+                let pending = self.sco.pending_incoming.swap_remove(index);
+                let _ = self.enqueue_command(
+                    CommandContext::ScoReject { addr: pending.addr },
+                    Command::RejectSynchronousConnectionRequest {
+                        addr: pending.addr,
+                        reason: Status::CONNECTION_ACCEPT_TIMEOUT_EXCEEDED,
+                    },
+                );
+            } else {
+                index += 1;
+            }
+        }
+
+        let effects = self.l2cap.handle_timeout(now);
+        self.push_l2cap_effects(effects);
+
+        let sdp_effects = self.sdp.handle_timeout(now);
+        self.push_sdp_effects(sdp_effects);
+    }
+
+    /// Returns the next active timer deadline, if any.
+    pub fn next_deadline(&self) -> Option<Instant> {
+        let mut deadline = self.in_flight.as_ref().map(|in_flight| in_flight.deadline);
+
+        if self.gap.inquiry.active {
+            deadline = Self::earlier(deadline, self.gap.inquiry.deadline);
+        }
+        for pending in &self.gap.pending_connects {
+            deadline = Self::earlier(deadline, pending.deadline);
+        }
+        for pending in &self.gap.pending_incoming {
+            deadline = Self::earlier(deadline, pending.deadline);
+        }
+        if let Some(pending) = self.gap.pending_remote_name {
+            deadline = Self::earlier(deadline, pending.deadline);
+        }
+        if let Some(security_deadline) = self.gap.security_deadline() {
+            deadline = Self::earlier(deadline, security_deadline);
+        }
+        for pending in &self.sco.pending_setups {
+            deadline = Self::earlier(deadline, pending.deadline);
+        }
+        for pending in &self.sco.pending_incoming {
+            deadline = Self::earlier(deadline, pending.deadline);
+        }
+        if let Some(l2cap_deadline) = self.l2cap.next_deadline() {
+            deadline = Self::earlier(deadline, l2cap_deadline);
+        }
+        if let Some(sdp_deadline) = self.sdp.next_deadline() {
+            deadline = Self::earlier(deadline, sdp_deadline);
+        }
+
+        deadline
+    }
+
+    fn earlier(current: Option<Instant>, other: Instant) -> Option<Instant> {
+        Some(match current {
+            Some(current) => {
+                if Instant::reached(other, current) {
+                    current
+                } else {
+                    other
+                }
+            }
+            None => other,
+        })
+    }
+}

@@ -1,0 +1,664 @@
+use super::*;
+use crate::{debug, info, warn};
+
+impl<
+    const MAX_CONNECTIONS: usize,
+    const MAX_L2CAP_CHANNELS: usize,
+    const ACL_MTU: usize,
+    const L2CAP_MTU: usize,
+    const MAX_EVENTS: usize,
+    const SCO_MTU: usize,
+    const MAX_DEVICES: usize,
+> Stack<MAX_CONNECTIONS, MAX_L2CAP_CHANNELS, ACL_MTU, L2CAP_MTU, MAX_EVENTS, SCO_MTU, MAX_DEVICES>
+{
+    /// Requests authentication of an established link.
+    ///
+    /// The result is reported through [`Event::AuthenticationComplete`].
+    pub fn authenticate(&mut self, now: Instant, handle: ConnHandle) -> Result<(), Error> {
+        self.now = now;
+        self.require_ready()?;
+        let Some(connection) = self.gap.connection(handle) else {
+            return Err(Error::NotFound);
+        };
+        if connection.security_procedure.is_some() {
+            return Err(Error::WouldBlock);
+        }
+
+        self.enqueue_command(
+            CommandContext::GapAuthenticate(handle),
+            Command::AuthenticationRequested(handle),
+        )?;
+        if let Some(connection) = self.gap.connection_mut(handle) {
+            connection.security_procedure = Some(SecurityProcedure::Authenticate {
+                deadline: now.wrapping_add(self.config.security_timeout),
+            });
+        }
+        Ok(())
+    }
+
+    /// Enables or disables link encryption.
+    ///
+    /// The outcome is reported through [`Event::EncryptionChanged`].
+    pub fn encrypt(&mut self, now: Instant, handle: ConnHandle, enable: bool) -> Result<(), Error> {
+        self.now = now;
+        self.require_ready()?;
+        let Some(connection) = self.gap.connection(handle) else {
+            return Err(Error::NotFound);
+        };
+        if connection.security_procedure.is_some() {
+            return Err(Error::WouldBlock);
+        }
+
+        self.enqueue_command(
+            CommandContext::GapEncrypt { handle, enable },
+            Command::SetConnectionEncryption { handle, enable },
+        )?;
+        if let Some(connection) = self.gap.connection_mut(handle) {
+            connection.security_procedure = Some(SecurityProcedure::Encrypt {
+                enable,
+                deadline: now.wrapping_add(self.config.security_timeout),
+            });
+        }
+        Ok(())
+    }
+
+    /// Replies to [`Event::IoCapabilityRequest`].
+    pub fn reply_io_capability(&mut self, addr: BdAddr, caps: IoCapabilities) -> Result<(), Error> {
+        self.require_ready()?;
+        self.ensure_security_request(addr, SecurityRequestKind::IoCapability)?;
+
+        self.enqueue_command(
+            CommandContext::GapSecurity,
+            Command::IoCapabilityRequestReply {
+                addr,
+                io_capability: caps,
+                oob_data_present: self.config.security.oob_data_present,
+                authentication_requirements: self.config.security.authentication_requirements,
+            },
+        )?;
+        let _ = self
+            .gap
+            .take_security_request(addr, SecurityRequestKind::IoCapability);
+        Ok(())
+    }
+
+    /// Accepts or rejects [`Event::UserConfirmationRequest`].
+    pub fn reply_user_confirmation(&mut self, addr: BdAddr, accept: bool) -> Result<(), Error> {
+        self.require_ready()?;
+        self.ensure_security_request(addr, SecurityRequestKind::UserConfirmation)?;
+
+        let command = if accept {
+            Command::UserConfirmationRequestReply(addr)
+        } else {
+            Command::UserConfirmationRequestNegativeReply(addr)
+        };
+        self.enqueue_command(CommandContext::GapSecurity, command)?;
+        let _ = self
+            .gap
+            .take_security_request(addr, SecurityRequestKind::UserConfirmation);
+        Ok(())
+    }
+
+    /// Replies to [`Event::UserPasskeyRequest`].
+    pub fn reply_passkey(&mut self, addr: BdAddr, passkey: u32) -> Result<(), Error> {
+        self.require_ready()?;
+        if passkey > 999_999 {
+            return Err(Error::InvalidParameter);
+        }
+        self.ensure_security_request(addr, SecurityRequestKind::UserPasskey)?;
+
+        self.enqueue_command(
+            CommandContext::GapSecurity,
+            Command::UserPasskeyRequestReply { addr, passkey },
+        )?;
+        let _ = self
+            .gap
+            .take_security_request(addr, SecurityRequestKind::UserPasskey);
+        Ok(())
+    }
+
+    /// Replies to [`Event::PinCodeRequest`] with a legacy PIN code.
+    pub fn reply_pin(&mut self, addr: BdAddr, pin: &[u8]) -> Result<(), Error> {
+        self.require_ready()?;
+        let pin = PinCode::new(pin)?;
+        self.ensure_security_request(addr, SecurityRequestKind::PinCode)?;
+
+        self.enqueue_command(
+            CommandContext::GapSecurity,
+            Command::PinCodeRequestReply { addr, pin },
+        )?;
+        let _ = self
+            .gap
+            .take_security_request(addr, SecurityRequestKind::PinCode);
+        Ok(())
+    }
+
+    /// Replies to [`Event::LinkKeyRequest`] with an application-owned key.
+    pub fn reply_link_key(&mut self, addr: BdAddr, key: &LinkKey) -> Result<(), Error> {
+        self.require_ready()?;
+        self.ensure_security_request(addr, SecurityRequestKind::LinkKey)?;
+
+        self.enqueue_command(
+            CommandContext::GapSecurity,
+            Command::LinkKeyRequestReply { addr, key: *key },
+        )?;
+        let _ = self
+            .gap
+            .take_security_request(addr, SecurityRequestKind::LinkKey);
+        Ok(())
+    }
+
+    /// Rejects the outstanding security request for `addr`.
+    ///
+    /// `reason` is used by the IO capability negative reply; the other negative
+    /// replies carry no reason parameter. This also rejects a pairing prompt
+    /// held for [`Event::PairingRequest`].
+    pub fn reject_pairing(&mut self, addr: BdAddr, reason: Status) -> Result<(), Error> {
+        self.require_ready()?;
+        if let Some(pending) = self.gap.take_pending_pairing(addr) {
+            let command = negative_security_reply(pending.kind, addr, reason);
+            self.enqueue_command(CommandContext::GapSecurity, command)?;
+            return Ok(());
+        }
+        let request = self
+            .gap
+            .pending_security
+            .iter()
+            .find(|pending| pending.addr == addr)
+            .copied()
+            .ok_or(Error::NotFound)?;
+
+        let command = negative_security_reply(request.kind, addr, reason);
+        self.enqueue_command(CommandContext::GapSecurity, command)?;
+        let _ = self.gap.take_any_security_request(addr);
+        Ok(())
+    }
+
+    /// Accepts a pairing request reported as [`Event::PairingRequest`].
+    ///
+    /// Marks the link as authorized and releases the held controller prompt, so
+    /// the normal prompt sequence (IO capability, confirmation, and so on)
+    /// continues. Calling this with no held prompt still authorizes the link.
+    pub fn accept_pairing(&mut self, addr: BdAddr) -> Result<(), Error> {
+        self.require_ready()?;
+        if let Some(connection) = self.gap.connection_mut_by_addr(addr) {
+            connection.pairing_authorized = true;
+        }
+        if let Some(pending) = self.gap.take_pending_pairing(addr) {
+            info!(
+                "security",
+                "pairing authorized",
+                text("addr"),
+                hex(&addr.octets())
+            );
+            self.emit_security_prompt(pending.kind, addr);
+        }
+        Ok(())
+    }
+
+    fn ensure_security_request(
+        &self,
+        addr: BdAddr,
+        kind: SecurityRequestKind,
+    ) -> Result<(), Error> {
+        if self.gap.security_request(addr, kind).is_some() {
+            Ok(())
+        } else if self
+            .gap
+            .pending_security
+            .iter()
+            .any(|pending| pending.addr == addr)
+        {
+            Err(Error::UnexpectedEvent)
+        } else {
+            Err(Error::NotFound)
+        }
+    }
+
+    pub(super) fn handle_link_key_request(&mut self, addr: BdAddr) {
+        info!(
+            "security",
+            "link key requested",
+            text("addr"),
+            hex(&addr.octets())
+        );
+        self.gap.push_security_request(PendingSecurityRequest {
+            addr,
+            kind: SecurityRequestKind::LinkKey,
+        });
+        self.push_event(EventMeta::LinkKeyRequest { addr });
+    }
+
+    pub(super) fn handle_pin_code_request(&mut self, addr: BdAddr) {
+        if self.gate_pairing(addr, SecurityRequestKind::PinCode) {
+            return;
+        }
+        self.emit_pin_code_request(addr);
+    }
+
+    fn emit_pin_code_request(&mut self, addr: BdAddr) {
+        info!(
+            "security",
+            "pin code requested",
+            text("addr"),
+            hex(&addr.octets())
+        );
+        self.gap.push_security_request(PendingSecurityRequest {
+            addr,
+            kind: SecurityRequestKind::PinCode,
+        });
+        self.push_event(EventMeta::PinCodeRequest { addr });
+    }
+
+    pub(super) fn handle_io_capability_request(&mut self, addr: BdAddr) {
+        if self.gate_pairing(addr, SecurityRequestKind::IoCapability) {
+            return;
+        }
+        self.emit_io_capability_request(addr);
+    }
+
+    fn emit_io_capability_request(&mut self, addr: BdAddr) {
+        if self.config.security.auto_reply_io_capability {
+            let command = Command::IoCapabilityRequestReply {
+                addr,
+                io_capability: self.config.security.io_capability,
+                oob_data_present: self.config.security.oob_data_present,
+                authentication_requirements: self.config.security.authentication_requirements,
+            };
+            if self
+                .enqueue_command(CommandContext::GapSecurity, command)
+                .is_ok()
+            {
+                debug!(
+                    "security",
+                    "io capability auto reply",
+                    text("addr"),
+                    hex(&addr.octets()),
+                    u8("capability", self.config.security.io_capability.to_hci())
+                );
+                return;
+            }
+        }
+
+        self.gap.push_security_request(PendingSecurityRequest {
+            addr,
+            kind: SecurityRequestKind::IoCapability,
+        });
+        self.push_event(EventMeta::IoCapabilityRequest { addr });
+    }
+
+    /// Holds a pairing prompt for the application, returning whether it was
+    /// gated.
+    ///
+    /// Only the first prompt of a pairing attempt is gated: once
+    /// [`Self::accept_pairing`] authorizes the link, the remaining prompts are
+    /// answered through the normal sequence.
+    fn gate_pairing(&mut self, addr: BdAddr, kind: SecurityRequestKind) -> bool {
+        if self.config.security.pairing_authorization != PairingAuthorization::AppDecision {
+            return false;
+        }
+        if self
+            .gap
+            .connection_by_addr(addr)
+            .is_some_and(|connection| connection.pairing_authorized)
+        {
+            return false;
+        }
+        info!(
+            "security",
+            "pairing authorization requested",
+            text("addr"),
+            hex(&addr.octets())
+        );
+        self.gap.push_pending_pairing(PendingPairing { addr, kind });
+        self.push_event(EventMeta::PairingRequest { addr });
+        true
+    }
+
+    /// Releases the pairing prompt held for `addr` after an application
+    /// acceptance.
+    fn emit_security_prompt(&mut self, kind: SecurityRequestKind, addr: BdAddr) {
+        match kind {
+            SecurityRequestKind::PinCode => self.emit_pin_code_request(addr),
+            SecurityRequestKind::IoCapability => self.emit_io_capability_request(addr),
+            SecurityRequestKind::UserPasskey => self.emit_user_passkey_request(addr),
+            _ => {}
+        }
+    }
+
+    pub(super) fn handle_io_capability_response(
+        &mut self,
+        addr: BdAddr,
+        io_capability: u8,
+        oob_data_present: u8,
+        authentication_requirements: u8,
+    ) {
+        if let Some(connection) = self.gap.connection_mut_by_addr(addr) {
+            connection.remote_io_capability = Some(io_capability);
+            connection.remote_oob_data_present = oob_data_present;
+            connection.remote_authentication_requirements = authentication_requirements;
+        }
+    }
+
+    pub(super) fn handle_user_confirmation_request(&mut self, addr: BdAddr, numeric_value: u32) {
+        self.gap.push_security_request(PendingSecurityRequest {
+            addr,
+            kind: SecurityRequestKind::UserConfirmation,
+        });
+        self.push_event(EventMeta::UserConfirmationRequest {
+            addr,
+            numeric_value,
+        });
+    }
+
+    pub(super) fn handle_user_passkey_request(&mut self, addr: BdAddr) {
+        if self.gate_pairing(addr, SecurityRequestKind::UserPasskey) {
+            return;
+        }
+        self.emit_user_passkey_request(addr);
+    }
+
+    fn emit_user_passkey_request(&mut self, addr: BdAddr) {
+        self.gap.push_security_request(PendingSecurityRequest {
+            addr,
+            kind: SecurityRequestKind::UserPasskey,
+        });
+        self.push_event(EventMeta::UserPasskeyRequest { addr });
+    }
+
+    pub(super) fn handle_remote_oob_data_request(&mut self, addr: BdAddr) {
+        let command = match self.config.security.oob_data {
+            Some(oob) => Command::RemoteOobDataRequestReply {
+                addr,
+                c: *oob.c(),
+                r: *oob.r(),
+            },
+            None => Command::RemoteOobDataRequestNegativeReply(addr),
+        };
+        let _ = self.enqueue_command(CommandContext::GapSecurity, command);
+    }
+
+    pub(super) fn handle_link_key_notification(
+        &mut self,
+        addr: BdAddr,
+        key: LinkKey,
+        key_type: LinkKeyType,
+    ) {
+        if let Some(connection) = self.gap.connection_mut_by_addr(addr) {
+            connection.security.bonded = true;
+            if matches!(
+                key_type,
+                LinkKeyType::AuthenticatedCombination | LinkKeyType::AuthenticatedCombinationP256
+            ) {
+                connection.security.authenticated = true;
+                connection.security.mitm_protected = true;
+            }
+        }
+        self.sync_l2cap_security_by_addr(addr);
+        info!(
+            "security",
+            "link key stored",
+            text("addr"),
+            hex(&addr.octets())
+        );
+        self.push_event(EventMeta::LinkKeyNotification {
+            addr,
+            key,
+            key_type,
+        });
+    }
+
+    pub(super) fn handle_simple_pairing_complete(&mut self, status: Status, addr: BdAddr) {
+        let handle = self
+            .gap
+            .connection_by_addr(addr)
+            .map(|connection| connection.handle);
+        let mut changed = false;
+        if let Some(connection) = self.gap.connection_mut_by_addr(addr) {
+            if status.is_success() {
+                connection.security.authenticated = true;
+                if self.config.security.authentication_requirements & AUTH_REQUIREMENT_MITM != 0 {
+                    connection.security.mitm_protected = true;
+                }
+            } else {
+                connection.security.authenticated = false;
+                connection.security.mitm_protected = false;
+            }
+            // The pairing phase is over, but an `Authentication Requested`
+            // procedure is still outstanding: the controller follows this event
+            // with `Authentication Complete`. Clearing it here would let a host
+            // start another security procedure (typically encryption) too early;
+            // some controllers then drop that command, leaving the host waiting
+            // for a completion that never comes. The completion or the security
+            // timeout clears the procedure instead.
+            if !matches!(
+                connection.security_procedure,
+                Some(SecurityProcedure::Authenticate { .. })
+            ) {
+                connection.security_procedure = None;
+            }
+            changed = true;
+        }
+        if changed {
+            self.sync_l2cap_security_by_addr(addr);
+        }
+        if status.is_success() {
+            info!(
+                "security",
+                "pairing complete",
+                text("addr"),
+                hex(&addr.octets())
+            );
+        } else {
+            warn!(
+                "security",
+                "pairing failed",
+                text("addr"),
+                hex(&addr.octets()),
+                u8("status", status.raw())
+            );
+        }
+        let security = self
+            .gap
+            .connection_by_addr(addr)
+            .map(|connection| connection.security)
+            .unwrap_or_default();
+        self.push_event(EventMeta::AuthenticationComplete {
+            handle,
+            addr,
+            status,
+            security,
+        });
+    }
+
+    pub(super) fn handle_authentication_complete(&mut self, status: Status, handle: ConnHandle) {
+        let addr = self
+            .gap
+            .connection(handle)
+            .map(|connection| connection.addr)
+            .unwrap_or(BdAddr::NULL);
+        if let Some(connection) = self.gap.connection_mut(handle) {
+            connection.security.authenticated = status.is_success();
+            if !status.is_success() {
+                connection.security.mitm_protected = false;
+            }
+            // Only the authentication procedure completes here. A pending
+            // encryption request keeps its own deadline, so a late or lost
+            // completion still surfaces through the security timeout instead of
+            // silently wedging the host's security state machine.
+            if matches!(
+                connection.security_procedure,
+                Some(SecurityProcedure::Authenticate { .. })
+            ) {
+                connection.security_procedure = None;
+            }
+        }
+        self.sync_l2cap_security(handle);
+        if status.is_success() {
+            info!(
+                "security",
+                "authentication complete",
+                u16("handle", handle.raw())
+            );
+        } else {
+            warn!(
+                "security",
+                "authentication failed",
+                u16("handle", handle.raw()),
+                u8("status", status.raw())
+            );
+        }
+        let security = self
+            .gap
+            .connection(handle)
+            .map(|connection| connection.security)
+            .unwrap_or_default();
+        self.push_event(EventMeta::AuthenticationComplete {
+            handle: Some(handle),
+            addr,
+            status,
+            security,
+        });
+    }
+
+    pub(super) fn handle_encryption_change(
+        &mut self,
+        status: Status,
+        handle: ConnHandle,
+        enabled: bool,
+        key_size: Option<u8>,
+    ) {
+        let Some(connection) = self.gap.connection_mut(handle) else {
+            return;
+        };
+        if status.is_success() {
+            connection.security.encrypted = enabled;
+            connection.security.key_size = if enabled { key_size.unwrap_or(16) } else { 0 };
+        }
+        connection.security_procedure = None;
+        let security = connection.security;
+        self.sync_l2cap_security(handle);
+        if status.is_success() {
+            info!(
+                "security",
+                "link encryption changed",
+                u16("handle", handle.raw()),
+                bool("encrypted", security.encrypted)
+            );
+        } else {
+            warn!(
+                "security",
+                "encryption procedure failed",
+                u16("handle", handle.raw()),
+                u8("status", status.raw())
+            );
+        }
+        self.push_event(EventMeta::EncryptionChanged {
+            handle,
+            enabled: security.encrypted,
+            key_size: security.key_size,
+            security,
+        });
+    }
+
+    pub(super) fn expire_security_procedures(&mut self, now: Instant) {
+        let mut expired = [None; MAX_CONNECTIONS];
+        let mut count = 0;
+        for connection in self.gap.connections.iter().flatten() {
+            let Some(procedure) = connection.security_procedure else {
+                continue;
+            };
+            if Instant::reached(now, procedure.deadline()) {
+                expired[count] = Some((connection.handle, procedure));
+                count += 1;
+            }
+        }
+
+        for entry in expired.into_iter().flatten() {
+            let (handle, procedure) = entry;
+            self.clear_security_procedure(handle);
+            match procedure {
+                SecurityProcedure::Authenticate { .. } => {
+                    self.emit_authentication_result(handle, Status::HOST_TIMEOUT);
+                }
+                SecurityProcedure::Encrypt { .. } => self.emit_encryption_state(handle),
+            }
+        }
+    }
+
+    pub(super) fn clear_security_procedure(&mut self, handle: ConnHandle) {
+        if let Some(connection) = self.gap.connection_mut(handle) {
+            connection.security_procedure = None;
+        }
+    }
+
+    pub(super) fn emit_authentication_result(&mut self, handle: ConnHandle, status: Status) {
+        let addr = self
+            .gap
+            .connection(handle)
+            .map(|connection| connection.addr)
+            .unwrap_or(BdAddr::NULL);
+        if let Some(connection) = self.gap.connection_mut(handle)
+            && !status.is_success()
+        {
+            connection.security.authenticated = false;
+            connection.security.mitm_protected = false;
+        }
+        self.sync_l2cap_security(handle);
+        let security = self
+            .gap
+            .connection(handle)
+            .map(|connection| connection.security)
+            .unwrap_or_default();
+        self.push_event(EventMeta::AuthenticationComplete {
+            handle: Some(handle),
+            addr,
+            status,
+            security,
+        });
+    }
+
+    pub(super) fn emit_encryption_state(&mut self, handle: ConnHandle) {
+        if let Some(connection) = self.gap.connection(handle) {
+            let security = connection.security;
+            self.push_event(EventMeta::EncryptionChanged {
+                handle,
+                enabled: security.encrypted,
+                key_size: security.key_size,
+                security,
+            });
+        }
+    }
+
+    fn sync_l2cap_security(&mut self, handle: ConnHandle) {
+        if let Some(security) = self
+            .gap
+            .connection(handle)
+            .map(|connection| connection.security)
+        {
+            self.l2cap.set_security(handle, security);
+        }
+    }
+
+    fn sync_l2cap_security_by_addr(&mut self, addr: BdAddr) {
+        if let Some(connection) = self.gap.connection_by_addr(addr) {
+            let handle = connection.handle;
+            self.sync_l2cap_security(handle);
+        }
+    }
+}
+
+/// Builds the negative reply that aborts the controller prompt of `kind`.
+fn negative_security_reply(kind: SecurityRequestKind, addr: BdAddr, reason: Status) -> Command {
+    match kind {
+        SecurityRequestKind::LinkKey => Command::LinkKeyRequestNegativeReply(addr),
+        SecurityRequestKind::PinCode => Command::PinCodeRequestNegativeReply(addr),
+        SecurityRequestKind::IoCapability => {
+            Command::IoCapabilityRequestNegativeReply { addr, reason }
+        }
+        SecurityRequestKind::UserConfirmation => {
+            Command::UserConfirmationRequestNegativeReply(addr)
+        }
+        SecurityRequestKind::UserPasskey => Command::UserPasskeyRequestNegativeReply(addr),
+    }
+}

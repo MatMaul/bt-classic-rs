@@ -1,0 +1,640 @@
+use super::*;
+use crate::{debug, info, warn};
+
+impl<
+    const MAX_CONNECTIONS: usize,
+    const MAX_L2CAP_CHANNELS: usize,
+    const ACL_MTU: usize,
+    const L2CAP_MTU: usize,
+    const MAX_EVENTS: usize,
+    const SCO_MTU: usize,
+    const MAX_DEVICES: usize,
+> Stack<MAX_CONNECTIONS, MAX_L2CAP_CHANNELS, ACL_MTU, L2CAP_MTU, MAX_EVENTS, SCO_MTU, MAX_DEVICES>
+{
+    pub(super) fn handle_inquiry_complete(&mut self, status: Status) {
+        if !self.gap.inquiry.active {
+            // A late completion after a cancel or timeout is ignored.
+            return;
+        }
+
+        self.gap.inquiry.active = false;
+        self.push_event(EventMeta::InquiryComplete { status });
+    }
+
+    pub(super) fn handle_inquiry_result(&mut self, result: InquiryResult) {
+        let pinned = self.pinned_device_slots();
+        let Some(slot) = self
+            .gap
+            .find_or_insert_device(result.addr, self.now, pinned)
+        else {
+            return;
+        };
+
+        if let Some(entry) = self.gap.devices[slot].as_mut() {
+            entry.class_of_device = result.class_of_device;
+            entry.page_scan_repetition_mode = result.page_scan_repetition_mode;
+            entry.clock_offset = result.clock_offset;
+            if let Some(rssi) = result.rssi {
+                entry.rssi = Some(rssi);
+            }
+            entry.last_seen = self.now;
+        }
+
+        self.push_event(EventMeta::DeviceDiscovered { slot });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn handle_extended_inquiry_result(
+        &mut self,
+        addr: BdAddr,
+        page_scan_repetition_mode: u8,
+        class_of_device: ClassOfDevice,
+        clock_offset: u16,
+        rssi: i8,
+        eir: &[u8],
+    ) {
+        let pinned = self.pinned_device_slots();
+        let Some(slot) = self.gap.find_or_insert_device(addr, self.now, pinned) else {
+            return;
+        };
+
+        let local_name = Eir::new(eir).local_name();
+        if let Some(entry) = self.gap.devices[slot].as_mut() {
+            entry.class_of_device = class_of_device;
+            entry.page_scan_repetition_mode = page_scan_repetition_mode;
+            entry.clock_offset = clock_offset;
+            entry.rssi = Some(rssi);
+            entry.last_seen = self.now;
+
+            entry.eir.clear();
+            let len = eir.len().min(MAX_EIR_LEN);
+            let _ = entry.eir.extend_from_slice(&eir[..len]);
+
+            if let Some(name) = local_name {
+                entry.set_name(name);
+            }
+        }
+
+        self.push_event(EventMeta::DeviceDiscovered { slot });
+    }
+
+    pub(super) fn handle_connection_request(
+        &mut self,
+        addr: BdAddr,
+        class_of_device: ClassOfDevice,
+        link_type: u8,
+    ) -> Result<(), Error> {
+        if link_type == SCO_LINK_TYPE || link_type == ESCO_LINK_TYPE {
+            return self.handle_sco_connection_request(addr, link_type);
+        }
+
+        if link_type != ACL_LINK_TYPE {
+            let _ = self.enqueue_command(
+                CommandContext::GapReject(addr),
+                Command::RejectConnectionRequest {
+                    addr,
+                    reason: Status::UNSUPPORTED_FEATURE,
+                },
+            );
+            return Ok(());
+        }
+
+        let reserved = self.gap.connection_count()
+            + self.gap.pending_incoming.len()
+            + self.gap.pending_connects.len();
+        if !self.config.scan_enable.page_scan() || reserved >= MAX_CONNECTIONS {
+            let _ = self.enqueue_command(
+                CommandContext::GapReject(addr),
+                Command::RejectConnectionRequest {
+                    addr,
+                    reason: Status::CONNECTION_REJECTED_LIMITED_RESOURCES,
+                },
+            );
+            return Ok(());
+        }
+
+        if self
+            .gap
+            .pending_incoming
+            .iter()
+            .any(|pending| pending.addr == addr)
+        {
+            return Ok(());
+        }
+
+        let pending = PendingIncoming {
+            addr,
+            class_of_device,
+            role: None,
+            deadline: self
+                .now
+                .wrapping_add(self.timeout_from_slots(self.config.connection_accept_timeout)),
+        };
+        if self.gap.pending_incoming.push(pending).is_err() {
+            let _ = self.enqueue_command(
+                CommandContext::GapReject(addr),
+                Command::RejectConnectionRequest {
+                    addr,
+                    reason: Status::CONNECTION_REJECTED_LIMITED_RESOURCES,
+                },
+            );
+            return Ok(());
+        }
+        debug!("gap", "inbound link request", |line| {
+            line.text(if self.config.auto_accept_connections {
+                "auto-accepted"
+            } else {
+                "forwarded to application"
+            });
+        });
+
+        if self.config.auto_accept_connections {
+            let role = self.config.accept_role;
+            if self
+                .enqueue_command(
+                    CommandContext::GapAccept(addr),
+                    Command::AcceptConnectionRequest { addr, role },
+                )
+                .is_ok()
+            {
+                let deadline = self
+                    .now
+                    .wrapping_add(self.timeout_from_slots(self.config.connection_accept_timeout));
+                if let Some(pending) = self
+                    .gap
+                    .pending_incoming
+                    .iter_mut()
+                    .find(|pending| pending.addr == addr)
+                {
+                    pending.role = Some(role);
+                    pending.deadline = deadline;
+                }
+            } else {
+                let _ = self.gap.take_pending_incoming(addr);
+                let _ = self.enqueue_command(
+                    CommandContext::GapReject(addr),
+                    Command::RejectConnectionRequest {
+                        addr,
+                        reason: Status::CONNECTION_REJECTED_LIMITED_RESOURCES,
+                    },
+                );
+            }
+        } else {
+            self.push_event(EventMeta::ConnectionRequest {
+                addr,
+                class_of_device,
+            });
+        }
+
+        Ok(())
+    }
+
+    pub(super) fn handle_connection_complete(
+        &mut self,
+        status: Status,
+        handle: ConnHandle,
+        addr: BdAddr,
+        link_type: u8,
+        encryption_enabled: bool,
+    ) -> Result<(), Error> {
+        if link_type == SCO_LINK_TYPE || link_type == ESCO_LINK_TYPE {
+            // Some controllers report synchronous links through the generic
+            // Connection Complete event. Route them to the synchronous path only
+            // when a synchronous procedure is outstanding; otherwise treat the
+            // link as unexpected and fail any ACL procedure for the address.
+            let sco_pending = self
+                .sco
+                .pending_setups
+                .iter()
+                .any(|pending| pending.addr == addr)
+                || self
+                    .sco
+                    .pending_incoming
+                    .iter()
+                    .any(|pending| pending.addr == addr);
+            if sco_pending {
+                self.handle_synchronous_connection_complete(
+                    status, handle, addr, link_type, 0, 0, 0, 0, 0,
+                );
+                return Ok(());
+            }
+        }
+
+        let pending_incoming = self.gap.take_pending_incoming(addr);
+        let pending_connect = self.gap.take_pending_connect(addr);
+
+        if !status.is_success() {
+            warn!(
+                "gap",
+                "connection failed",
+                text("addr"),
+                hex(&addr.octets()),
+                u8("status", status.raw())
+            );
+            if pending_incoming.is_some() || pending_connect.is_some() {
+                self.push_event(EventMeta::ConnectionFailed { addr, status });
+            }
+            return Ok(());
+        }
+
+        if link_type != ACL_LINK_TYPE {
+            if pending_incoming.is_some() || pending_connect.is_some() {
+                self.push_event(EventMeta::ConnectionFailed {
+                    addr,
+                    status: Status::UNSUPPORTED_FEATURE,
+                });
+            }
+            let _ = self.enqueue_command(
+                CommandContext::GapDisconnectRaw(handle),
+                Command::Disconnect {
+                    handle,
+                    reason: Status::UNSUPPORTED_FEATURE,
+                },
+            );
+            return Ok(());
+        }
+
+        let role = pending_incoming
+            .and_then(|pending| pending.role)
+            .unwrap_or(Role::Central);
+
+        if self.gap.connection_count() >= MAX_CONNECTIONS {
+            let _ = self.enqueue_command(
+                CommandContext::GapDisconnectRaw(handle),
+                Command::Disconnect {
+                    handle,
+                    reason: Status::MEMORY_CAPACITY_EXCEEDED,
+                },
+            );
+            self.push_event(EventMeta::ConnectionFailed {
+                addr,
+                status: Status::MEMORY_CAPACITY_EXCEEDED,
+            });
+            return Ok(());
+        }
+
+        if self.gap.connection_by_addr(addr).is_some() || self.gap.connection(handle).is_some() {
+            let _ = self.enqueue_command(
+                CommandContext::GapDisconnectRaw(handle),
+                Command::Disconnect {
+                    handle,
+                    reason: Status::CONNECTION_REJECTED_LIMITED_RESOURCES,
+                },
+            );
+            return Ok(());
+        }
+
+        let security = SecurityState {
+            encrypted: encryption_enabled,
+            key_size: if encryption_enabled { 16 } else { 0 },
+            ..SecurityState::NONE
+        };
+        let connection = Connection {
+            handle,
+            addr,
+            role,
+            encryption_enabled,
+            security,
+            security_procedure: None,
+            pairing_authorized: false,
+            remote_io_capability: None,
+            remote_oob_data_present: 0,
+            remote_authentication_requirements: 0,
+            features: None,
+            extended_features: [None; 2],
+            max_feature_page: 0,
+            version: None,
+            link_info: Some(LinkInfoStage::Features),
+            disconnecting: false,
+            outstanding_acl: 0,
+            host_completions: 0,
+        };
+
+        if self.gap.insert_connection(connection).is_none() {
+            let _ = self.enqueue_command(
+                CommandContext::GapDisconnectRaw(handle),
+                Command::Disconnect {
+                    handle,
+                    reason: Status::MEMORY_CAPACITY_EXCEEDED,
+                },
+            );
+            self.push_event(EventMeta::ConnectionFailed {
+                addr,
+                status: Status::MEMORY_CAPACITY_EXCEEDED,
+            });
+            return Ok(());
+        }
+
+        if self.l2cap.add_connection(handle).is_err() {
+            let _ = self.gap.remove_connection(handle);
+            let _ = self.enqueue_command(
+                CommandContext::GapDisconnectRaw(handle),
+                Command::Disconnect {
+                    handle,
+                    reason: Status::MEMORY_CAPACITY_EXCEEDED,
+                },
+            );
+            self.push_event(EventMeta::ConnectionFailed {
+                addr,
+                status: Status::MEMORY_CAPACITY_EXCEEDED,
+            });
+            return Ok(());
+        }
+
+        self.l2cap.set_security(handle, security);
+        info!(
+            "gap",
+            "link connected",
+            u16("handle", handle.raw()),
+            text("addr"),
+            hex(&addr.octets())
+        );
+        self.push_event(EventMeta::Connected { handle, addr, role });
+        if let Some(timeout) = self
+            .config
+            .link_supervision_timeout
+            .filter(|timeout| *timeout != 0)
+        {
+            let _ = self.enqueue_command(
+                CommandContext::GapLinkSupervision(handle),
+                Command::WriteLinkSupervisionTimeout { handle, timeout },
+            );
+        }
+        self.queue_link_info(handle, LinkInfoStage::Features);
+        Ok(())
+    }
+
+    pub(super) fn handle_disconnection_complete(
+        &mut self,
+        status: Status,
+        handle: ConnHandle,
+        reason: Status,
+    ) -> Result<(), Error> {
+        if self.gap.connection(handle).is_some() {
+            if status.is_success() {
+                self.drop_lost_link(handle, reason);
+            } else if let Some(connection) = self.gap.connection_mut(handle) {
+                // The link is still up; allow the application to retry.
+                connection.disconnecting = false;
+            }
+            return Ok(());
+        }
+
+        if self.sco.link(handle).is_some() {
+            if status.is_success() {
+                if self.sco.remove(handle).is_some() {
+                    info!(
+                        "sco",
+                        "link disconnected",
+                        u16("handle", handle.raw()),
+                        u8("reason", reason.raw())
+                    );
+                    self.push_event(EventMeta::ScoDisconnected { handle, reason });
+                }
+            } else if let Some(link) = self.sco.link_mut(handle) {
+                link.disconnecting = false;
+            }
+        }
+        Ok(())
+    }
+
+    /// Tears down the local state for an ACL link the controller no longer has.
+    ///
+    /// A peer can disappear without the controller reporting
+    /// `Disconnection Complete`; a later `Disconnect` for the dead link then
+    /// answers `Unknown Connection Identifier`. The host has to drop its own
+    /// state in that case, otherwise it keeps a phantom connection and
+    /// [`Self::connect`] reports `WouldBlock` for that address forever.
+    pub(super) fn drop_lost_link(&mut self, handle: ConnHandle, reason: Status) {
+        let effects = self.l2cap.remove_connection(handle, reason);
+        self.push_l2cap_effects(effects);
+
+        if let Some(link) = self.sco.remove_for_acl(handle) {
+            self.push_event(EventMeta::ScoDisconnected {
+                handle: link.handle,
+                reason,
+            });
+        }
+        self.fail_pending_sco_for_acl(handle, reason);
+
+        if let Some(connection) = self.gap.remove_connection(handle) {
+            self.gap.remove_security_requests(connection.addr);
+            info!(
+                "gap",
+                "link lost",
+                u16("handle", handle.raw()),
+                text("addr"),
+                hex(&connection.addr.octets()),
+                u8("reason", reason.raw())
+            );
+            self.push_event(EventMeta::Disconnected {
+                handle,
+                addr: connection.addr,
+                reason,
+            });
+        }
+    }
+
+    pub(super) fn handle_remote_name_complete(
+        &mut self,
+        status: Status,
+        addr: BdAddr,
+        name: &[u8],
+    ) {
+        let Some(pending) = self.gap.pending_remote_name else {
+            return;
+        };
+        if pending.addr != addr {
+            return;
+        }
+
+        self.gap.pending_remote_name = None;
+
+        if status.is_success() {
+            self.gap.remote_name_result.set(name);
+
+            let pinned = self.pinned_device_slots();
+            if let Some(slot) = self.gap.find_or_insert_device(addr, self.now, pinned)
+                && let Some(entry) = self.gap.devices[slot].as_mut()
+            {
+                entry.set_name(name);
+                entry.last_seen = self.now;
+            }
+        } else {
+            self.gap.remote_name_result.clear();
+        }
+
+        self.push_event(EventMeta::RemoteName { addr });
+    }
+
+    pub(super) fn finish_remote_name(&mut self, addr: BdAddr, status: Status) {
+        let Some(pending) = self.gap.pending_remote_name else {
+            return;
+        };
+        if pending.addr != addr {
+            return;
+        }
+
+        self.gap.pending_remote_name = None;
+        self.gap.remote_name_result.clear();
+        self.push_event(EventMeta::RemoteName { addr });
+
+        // Only a host timeout leaves the controller-side procedure running.
+        if status == Status::HOST_TIMEOUT {
+            let _ = self.enqueue_command(
+                CommandContext::GapRemoteNameCancel(addr),
+                Command::RemoteNameRequestCancel(addr),
+            );
+        }
+    }
+
+    pub(super) fn handle_remote_supported_features_complete(
+        &mut self,
+        status: Status,
+        handle: ConnHandle,
+        features: [u8; 8],
+    ) {
+        let Some(connection) = self.gap.connection_mut(handle) else {
+            return;
+        };
+        if connection.link_info != Some(LinkInfoStage::Features) {
+            return;
+        }
+        if status.is_success() {
+            connection.features = Some(features);
+        }
+
+        self.advance_link_info(handle, LinkInfoStage::Features, status.is_success());
+    }
+
+    pub(super) fn handle_remote_extended_features_complete(
+        &mut self,
+        status: Status,
+        handle: ConnHandle,
+        page_number: u8,
+        max_page_number: u8,
+        features: [u8; 8],
+    ) {
+        let success = status.is_success();
+        {
+            let Some(connection) = self.gap.connection_mut(handle) else {
+                return;
+            };
+            if connection.link_info != Some(LinkInfoStage::ExtendedFeatures { page: page_number }) {
+                return;
+            }
+            if success {
+                connection.max_feature_page = max_page_number;
+                if let Some(slot) = connection
+                    .extended_features
+                    .get_mut(usize::from(page_number))
+                {
+                    *slot = Some(features);
+                }
+            }
+        }
+
+        self.advance_link_info(
+            handle,
+            LinkInfoStage::ExtendedFeatures { page: page_number },
+            success,
+        );
+    }
+
+    pub(super) fn handle_remote_version_information_complete(
+        &mut self,
+        status: Status,
+        handle: ConnHandle,
+        version: u8,
+        manufacturer: u16,
+        subversion: u16,
+    ) {
+        let success = status.is_success();
+        {
+            let Some(connection) = self.gap.connection_mut(handle) else {
+                return;
+            };
+            if connection.link_info != Some(LinkInfoStage::Version) {
+                return;
+            }
+            if success {
+                connection.version = Some(RemoteVersion {
+                    lmp_version: version,
+                    manufacturer,
+                    lmp_subversion: subversion,
+                });
+            }
+        }
+
+        self.advance_link_info(handle, LinkInfoStage::Version, success);
+    }
+
+    pub(super) fn advance_link_info(
+        &mut self,
+        handle: ConnHandle,
+        stage: LinkInfoStage,
+        success: bool,
+    ) {
+        let next = {
+            let Some(connection) = self.gap.connection_mut(handle) else {
+                return;
+            };
+            if connection.link_info != Some(stage) {
+                return;
+            }
+
+            let next = match stage {
+                LinkInfoStage::Features => {
+                    if success {
+                        Some(LinkInfoStage::ExtendedFeatures { page: 0 })
+                    } else {
+                        Some(LinkInfoStage::Version)
+                    }
+                }
+                LinkInfoStage::ExtendedFeatures { page } => {
+                    if success && page == 0 && connection.max_feature_page >= 1 {
+                        Some(LinkInfoStage::ExtendedFeatures { page: 1 })
+                    } else {
+                        Some(LinkInfoStage::Version)
+                    }
+                }
+                LinkInfoStage::Version => None,
+            };
+
+            connection.link_info = next;
+            next
+        };
+
+        if let Some(next) = next {
+            self.queue_link_info(handle, next);
+        }
+    }
+
+    fn queue_link_info(&mut self, handle: ConnHandle, stage: LinkInfoStage) {
+        let command = match stage {
+            LinkInfoStage::Features => Command::ReadRemoteSupportedFeatures(handle),
+            LinkInfoStage::ExtendedFeatures { page } => Command::ReadRemoteExtendedFeatures {
+                handle,
+                page_number: page,
+            },
+            LinkInfoStage::Version => Command::ReadRemoteVersionInformation(handle),
+        };
+
+        if self
+            .enqueue_command(CommandContext::GapLinkInfo { handle, stage }, command)
+            .is_err()
+            && let Some(connection) = self.gap.connection_mut(handle)
+        {
+            connection.link_info = None;
+        }
+    }
+
+    pub(super) fn handle_role_change(&mut self, status: Status, addr: BdAddr, new_role: Role) {
+        if !status.is_success() {
+            return;
+        }
+        if let Some(connection) = self.gap.connection_mut_by_addr(addr) {
+            connection.role = new_role;
+        }
+    }
+}

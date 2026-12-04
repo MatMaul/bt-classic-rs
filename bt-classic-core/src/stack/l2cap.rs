@@ -1,0 +1,152 @@
+use super::*;
+
+impl<
+    const MAX_CONNECTIONS: usize,
+    const MAX_L2CAP_CHANNELS: usize,
+    const ACL_MTU: usize,
+    const L2CAP_MTU: usize,
+    const MAX_EVENTS: usize,
+    const SCO_MTU: usize,
+    const MAX_DEVICES: usize,
+> Stack<MAX_CONNECTIONS, MAX_L2CAP_CHANNELS, ACL_MTU, L2CAP_MTU, MAX_EVENTS, SCO_MTU, MAX_DEVICES>
+{
+    /// Registers or updates a PSM policy.
+    ///
+    /// PSMs are 16-bit values with the least-significant bit set. Registering
+    /// an existing PSM replaces its policy.
+    pub fn register_psm(&mut self, psm: u16, policy: PsmPolicy) -> Result<(), Error> {
+        self.require_ready()?;
+        self.l2cap.register_psm(psm, policy)
+    }
+
+    /// Opens an outbound L2CAP channel to `psm` on an established ACL link.
+    ///
+    /// Multiple channels may target the same PSM on the same connection; each
+    /// one negotiates its own mode and parameters.
+    pub fn l2cap_connect(
+        &mut self,
+        now: Instant,
+        handle: ConnHandle,
+        psm: u16,
+    ) -> Result<ChannelId, Error> {
+        let params = self.l2cap.default_params(psm);
+        self.l2cap_connect_with_params(now, handle, psm, params)
+    }
+
+    /// Opens an outbound L2CAP channel with explicit channel parameters.
+    ///
+    /// Use this method to request Enhanced Retransmission Mode, a specific MTU,
+    /// a flush timeout, or a non-default ERTM parameter set. The PSM policy is
+    /// still consulted for security requirements.
+    pub fn l2cap_connect_with_params(
+        &mut self,
+        now: Instant,
+        handle: ConnHandle,
+        psm: u16,
+        params: L2capChannelParams,
+    ) -> Result<ChannelId, Error> {
+        self.now = now;
+        self.require_ready()?;
+
+        let requirements = self
+            .l2cap
+            .psm_security(psm)
+            .unwrap_or(SecurityRequirements::NONE);
+        let security = self
+            .l2cap
+            .connection_security(handle)
+            .ok_or(Error::NotFound)?;
+        if !requirements.is_satisfied_by(security) {
+            self.push_event(EventMeta::SecurityRequired {
+                handle,
+                psm,
+                requirements,
+            });
+            return Err(Error::InsufficientSecurity);
+        }
+
+        self.l2cap.connect_with(handle, psm, params, now)
+    }
+
+    /// Accepts an inbound channel request signalled by
+    /// [`Event::L2capChannelRequest`].
+    pub fn l2cap_accept(&mut self, cid: ChannelId) -> Result<(), Error> {
+        self.require_ready()?;
+        let effects = self.l2cap.accept(cid, self.now)?;
+        self.push_l2cap_effects(effects);
+        Ok(())
+    }
+
+    /// Accepts an inbound channel request with explicit channel parameters.
+    ///
+    /// The requested mode must be included in the PSM policy's
+    /// [`crate::PsmPolicy::accept_modes`].
+    pub fn l2cap_accept_with_params(
+        &mut self,
+        cid: ChannelId,
+        params: L2capChannelParams,
+    ) -> Result<(), Error> {
+        self.require_ready()?;
+        let effects = self.l2cap.accept_with(cid, params, self.now)?;
+        self.push_l2cap_effects(effects);
+        Ok(())
+    }
+
+    /// Rejects an inbound channel request.
+    pub fn l2cap_reject(&mut self, cid: ChannelId, result: ConnectionResult) -> Result<(), Error> {
+        self.require_ready()?;
+        let effects = self.l2cap.reject(cid, result, self.now)?;
+        self.push_l2cap_effects(effects);
+        Ok(())
+    }
+
+    /// Queues an SDU on an open channel.
+    ///
+    /// Returns [`Error::WouldBlock`] while the previous SDU is still being
+    /// segmented (Basic mode) or acknowledged (ERTM).
+    /// [`Event::L2capTxReady`] reports that the buffer is free again.
+    pub fn l2cap_send(&mut self, cid: ChannelId, data: &[u8]) -> Result<(), Error> {
+        self.require_ready()?;
+        self.l2cap.send(cid, data)
+    }
+
+    /// Closes a channel.
+    ///
+    /// Open channels send a Disconnection Request; channels that have not
+    /// completed configuration are closed locally.
+    pub fn l2cap_disconnect(&mut self, cid: ChannelId) -> Result<(), Error> {
+        self.require_ready()?;
+        let effects = self.l2cap.disconnect(cid, self.now)?;
+        self.push_l2cap_effects(effects);
+        Ok(())
+    }
+
+    /// Returns a snapshot of a channel, including its negotiated mode and ERTM
+    /// parameters.
+    pub fn l2cap_channel(&self, cid: ChannelId) -> Option<ChannelInfo> {
+        self.l2cap.channel(cid)
+    }
+
+    /// Iterates over the current L2CAP channels.
+    pub fn l2cap_channels(&self) -> impl Iterator<Item = ChannelInfo> + '_ {
+        self.l2cap.channels()
+    }
+
+    /// Returns the number of malformed or out-of-sequence L2CAP PDUs observed.
+    #[must_use]
+    pub const fn l2cap_protocol_errors(&self) -> u32 {
+        self.l2cap.protocol_errors()
+    }
+
+    /// Returns the ERTM reliability counters for `cid`.
+    pub fn l2cap_ertm_counters(&self, cid: ChannelId) -> Option<ErtmCounters> {
+        self.l2cap.ertm_counters(cid)
+    }
+
+    /// Returns ERTM reliability counters accumulated across all channels,
+    /// including channels that have been torn down.
+    #[must_use]
+    pub fn l2cap_ertm_totals(&self) -> ErtmCounters {
+        self.l2cap.ertm_totals()
+    }
+}

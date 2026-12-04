@@ -4,8 +4,23 @@ Where the implementation lives. Paths are relative to the repository root.
 
 ## Core
 
-- `bt-classic-core/src/stack.rs` — `Stack`, ingress/egress, scheduler, queues,
-  connection state, and application events.
+- `bt-classic-core/src/stack.rs` — the `Stack` type, its configuration and
+  capacities, the public constructor and state accessors, and the `stack!`
+  macro. The rest of the implementation is split by concern under
+  `bt-classic-core/src/stack/`:
+  - `ingress.rs` — HCI event/data ingress, timers, and deadline selection.
+  - `init.rs` — the HCI initialization sequence.
+  - `command.rs` — command scheduling, command contexts, and completion/timeout
+    dispatch.
+  - `acl.rs` — raw ACL TX queueing and fragment polling.
+  - `sco.rs` — synchronous link setup, TX/RX polling, and SCO event handling.
+  - `gap.rs` — GAP requests and local configuration.
+  - `gap_events.rs` — discovery, connection, disconnection, remote-name, and
+    link-information event handling.
+  - `security.rs` — pairing/authentication requests and security event handling.
+  - `l2cap.rs` and `sdp.rs` — the L2CAP and SDP request surface.
+  - `events.rs` — the internal event queue, payload resolution, and L2CAP/SDP
+    effect translation.
 - `bt-classic-core/src/hci/` — `cmd.rs` typed commands, `event.rs` parsing,
   `acl.rs` ACL headers, `codes.rs` opcodes/event codes/status.
 - `bt-classic-core/src/gap/` — local config, EIR parsing and the
