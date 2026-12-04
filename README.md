@@ -5,7 +5,7 @@
 A `no_std`, allocation-free-by-default, sans-IO host protocol core for Bluetooth
 Classic (BR/EDR).
 
-The workspace currently contains fifteen crates:
+The workspace currently contains sixteen crates:
 
 - [`bt-classic-core`](bt-classic-core/) — the protocol core: HCI, GAP, L2CAP
   (basic + ERTM), SCO/eSCO, and SDP.
@@ -53,6 +53,14 @@ The workspace currently contains fifteen crates:
   application-parameter codec, folder helpers, a bounded vCard-listing parser,
   PullPhoneBook/PullvCardListing/PullvCardEntry, size queries, number lookup,
   and SETPATH navigation.
+- [`bt-classic-map`](bt-classic-map/) — the sans-IO Message Access Profile:
+  `MapClient`/`MapServer` MAS facades over OBEX on L2CAP or RFCOMM,
+  `MapNotificationClient`/`MapNotificationServer` MNS facades, MAS/MNS SDP
+  records including RFCOMM and dual-bearer variants, bearer selection, the MAP
+  application-parameter codec, mailbox folder helpers, bounded message/folder
+  listing and event-report parsers, bMessage access, message download/upload,
+  status updates, notification registration and filtering, conversation
+  listings, owner status, and SETPATH navigation.
 - [`bt-classic-embassy`](bt-classic-embassy/) — async and blocking `bt-hci`
   adapters for the core and profiles. The async `Runner` selects between
   controller input, core/profile deadlines, and outbound writes; the
@@ -200,8 +208,8 @@ The core builds for targets without `std` and denies `unsafe_code`.
 ## Status
 
 The core, A2DP, SBC/mSBC, RFCOMM, SPP, HSP, HFP, AVCTP/AVRCP through 1.6,
-transport-neutral OBEX/BIP cover art, HID, PBAP over L2CAP and RFCOMM, the
-`bt-hci` adapter, and live profile interoperability are implemented. The next track is interoperability
+transport-neutral OBEX/BIP cover art, HID, PBAP and MAP over L2CAP and RFCOMM,
+the `bt-hci` adapter, and live profile interoperability are implemented. The next track is interoperability
 and conformance completion.
 
 See [`doc/STATUS.md`](doc/STATUS.md) for the detailed baseline and milestone

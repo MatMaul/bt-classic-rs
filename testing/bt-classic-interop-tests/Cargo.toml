@@ -16,6 +16,7 @@ bt-classic-avrcp = { path = "../../bt-classic-avrcp" }
 bt-classic-hid = { path = "../../bt-classic-hid" }
 bt-classic-obex = { path = "../../bt-classic-obex" }
 bt-classic-pbap = { path = "../../bt-classic-pbap" }
+bt-classic-map = { path = "../../bt-classic-map" }
 bt-classic-sbc = { path = "../../bt-classic-sbc" }
 bt-classic-tests = { path = "../bt-classic-tests" }
 
@@ -37,6 +38,7 @@ log = [
     "bt-classic-obex/log",
     "bt-classic-hid/log",
     "bt-classic-pbap/log",
+    "bt-classic-map/log",
 ]
 alloc = [
     "bt-classic-tests/alloc",
@@ -49,4 +51,5 @@ alloc = [
     "bt-classic-obex/alloc",
     "bt-classic-hid/alloc",
     "bt-classic-pbap/alloc",
+    "bt-classic-map/alloc",
 ]

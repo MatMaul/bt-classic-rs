@@ -647,8 +647,9 @@ pub struct ObexRfcommConfig {
   unsupported operations are rejected with the proper OBEX response.
 - Headers: Name, Type, Length, Body/EndOfBody, ConnectionId,
   ApplicationParameters, SRM/SRMP, image handle (`0x30`), and image descriptor
-  (`0x71`). `get_with`/`respond_with` take a generic
-  `GetRequest`/`ResponseSpec` for profiles such as PBAP.
+  (`0x71`). `get_with`/`put_with`/`respond_with` take generic
+  `GetRequest`/`PutRequest`/`ResponseSpec` values for profiles such as PBAP and
+  MAP.
 - SDP is bearer-aware: `BearerInfo` extracts L2CAP PSM and RFCOMM server
   channel from protocol descriptor lists, additional lists, and
   `GoepL2capPsm`. `BearerPreference` defaults to L2CAP with RFCOMM fallback.
@@ -728,6 +729,63 @@ pub enum ServerEvent<'a> {
   `pbap_pse_dual_record!`, `pbap_pce_record!`, `pbap_pce_rfcomm_record!`, and
   `pbap_pce_dual_record!`.
   The dual record uses an `AdditionalProtocolDescriptorList` for RFCOMM.
+- For RFCOMM, the application owns and forwards events through the shared
+  `RfcommSession`; call `send_complete` after each RFCOMM `Send` action.
+
+## MAP
+
+`bt-classic-map` provides sans-IO MAS client/server and MNS client/server
+facades over `bt-classic-obex`. It depends on the core SDP APIs and both OBEX
+adapters. The MAS facades expose `poll_action() -> Option<MapAction>`, where
+`MapAction` is `ObexAction`.
+
+```rust
+pub struct MapClient<...>;
+pub struct MapServer<...>;
+pub struct MapNotificationClient<...>;
+pub struct MapNotificationServer<...>;
+
+pub struct MapConfig {
+    pub obex: ObexConfig,
+    pub security: Option<SecurityRequirements>,
+    pub l2cap_params: L2capChannelParams,
+    pub sdp_max_bytes: u16,
+    pub mas_psm: u16,
+    pub mns_psm: u16,
+    pub mas_rfcomm_server_channel: u8,
+    pub mns_rfcomm_server_channel: u8,
+    pub preference: BearerPreference,
+}
+```
+
+- `MapClient::connect` discovers the MAS record, selects L2CAP or RFCOMM from
+  the advertised bearers using `MapConfig::preference`, and opens that bearer.
+  `connect_direct` selects a known OBEX PSM; `connect_channel` selects a known
+  RFCOMM server channel.
+- MAS client operations: `set_folder`, `get_folder_listing`,
+  `get_message_listing`, `get_message`, `push_message`, `set_message_status`,
+  `update_inbox`, `get_mas_instance_information`, `get_owner_status`,
+  `get_conversation_listing`, `set_notification_registration`,
+  `set_notification_filter`, `put_body`, and `abort`.
+- `MapServer` accepts either MAS bearer, exposes normalized `MapRequest`
+  values, and answers with `respond_folder_listing`, `respond_message_listing`,
+  `respond_message`, `respond_size`, `respond_parameters`, `respond_success`,
+  or `respond_error`. Collect `PUT` body chunks and answer after the final one.
+- `ApplicationParameters` is a typed, fixed-size codec for the full MAP 1.4
+  parameter set: listing limits and filters, status, notifications, MAS
+  instance, message/conversation/notification masks, conversation and owner
+  status, and supported features.
+- `Folder` builds the standard `/telecom/msg/...` paths. `MessageListing` and
+  `FolderListing` parse listing bodies into borrowed values. `EventReport`
+  parses MNS event reports, and `BMessage` exposes the bMessage envelope,
+  vCard, and message body.
+- `MapNotificationServer` is the MCE-side MNS OBEX server; the application
+  collects `NotificationServerEvent::Data` chunks and calls
+  `respond_event_report`. `MapNotificationClient` is the MSE-side MNS OBEX
+  client and sends reports with `send_event`.
+- SDP constructors: `mas_record!`, `mas_rfcomm_record!`, `mas_dual_record!`,
+  `mns_record!`, `mns_rfcomm_record!`, and `mns_dual_record!`. MAS and MNS use
+  distinct handles from `MAP_HANDLE_RANGE`.
 - For RFCOMM, the application owns and forwards events through the shared
   `RfcommSession`; call `send_complete` after each RFCOMM `Send` action.
 

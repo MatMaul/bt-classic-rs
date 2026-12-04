@@ -69,7 +69,7 @@ pub use packet::{ConnectParams, Message, RequestOpcode, ResponseCode, VERSION as
 pub use profile::{
     GetRequest, MAX_APPLICATION_PARAMETERS, MAX_IMAGE_DESCRIPTOR, MAX_IMAGE_HANDLE, MAX_NAME,
     MAX_OBJECT_TYPE, MAX_TARGET, ObexConfig, ObexEvent, ObexHeaders, ObexOperation, ObexRequest,
-    ObexResponse, ObexRole, ObexState, ResponseSpec,
+    ObexResponse, ObexRole, ObexState, PutRequest, ResponseSpec,
 };
 pub use protocol::{DisconnectReason, ObexSession};
 pub use rfcomm::{DefaultObexRfcomm, ObexRfcomm, ObexRfcommConfig};

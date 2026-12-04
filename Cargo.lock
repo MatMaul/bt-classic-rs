@@ -91,12 +91,24 @@ dependencies = [
  "bt-classic-core",
  "bt-classic-hfp",
  "bt-classic-hid",
+ "bt-classic-map",
  "bt-classic-obex",
  "bt-classic-pbap",
  "bt-classic-rfcomm",
  "bt-classic-sbc",
  "bt-classic-spp",
  "bt-classic-tests",
+]
+
+[[package]]
+name = "bt-classic-map"
+version = "0.0.1"
+dependencies = [
+ "bt-classic-core",
+ "bt-classic-obex",
+ "bt-classic-rfcomm",
+ "defmt",
+ "derive_more",
 ]
 
 [[package]]
@@ -165,6 +177,7 @@ dependencies = [
  "bt-classic-core",
  "bt-classic-hfp",
  "bt-classic-hid",
+ "bt-classic-map",
  "bt-classic-obex",
  "bt-classic-pbap",
  "bt-classic-rfcomm",

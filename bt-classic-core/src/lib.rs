@@ -143,8 +143,8 @@ pub use sco::{
 pub use sdp::{
     A2DP_HANDLE_RANGE, AVRCP_HANDLE_RANGE, Attribute, AttributeList, AttributeLists,
     AttributeRange, Element, ElementIter, ElementType, HFP_HANDLE_RANGE, HID_HANDLE_RANGE,
-    HSP_HANDLE_RANGE, OBEX_HANDLE_RANGE, OBEX_PSM, PBAP_HANDLE_RANGE, RFCOMM_HANDLE_RANGE,
-    SdpConfig, SdpError, ServiceRecord, Uuid, Value, well_known,
+    HSP_HANDLE_RANGE, MAP_HANDLE_RANGE, OBEX_HANDLE_RANGE, OBEX_PSM, PBAP_HANDLE_RANGE,
+    RFCOMM_HANDLE_RANGE, SdpConfig, SdpError, ServiceRecord, Uuid, Value, well_known,
 };
 pub use security::{
     SecurityAction, SecurityManager, SecurityNotice, SecurityPolicy, SecurityStage,

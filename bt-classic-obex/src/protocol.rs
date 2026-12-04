@@ -20,7 +20,7 @@ use crate::header::{self, Bytes, PacketWriter};
 use crate::packet::{self, ConnectParams, Message, RequestOpcode, ResponseCode, VERSION};
 use crate::profile::{
     GetRequest, MAX_IMAGE_HANDLE, MAX_NAME, MAX_OBJECT_TYPE, ObexConfig, ObexHeaders,
-    ObexOperation, ObexRequest, ObexResponse, ObexRole, ObexState, ResponseSpec,
+    ObexOperation, ObexRequest, ObexResponse, ObexRole, ObexState, PutRequest, ResponseSpec,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -565,6 +565,21 @@ impl<const PACKET: usize, const BODY: usize, const EVENTS: usize, const OUT: usi
         body: &[u8],
         end_of_body: bool,
     ) -> Result<(), Error> {
+        self.put_with(
+            now,
+            PutRequest {
+                name,
+                object_type,
+                length,
+                application_parameters: None,
+                body,
+                end_of_body,
+            },
+        )
+    }
+
+    /// Issues a `PUT` request with an explicit header set.
+    pub fn put_with(&mut self, now: Instant, request: PutRequest<'_>) -> Result<(), Error> {
         self.now = now;
         self.require_client_connected()?;
         let first = match self.active.as_ref().map(|active| active.kind) {
@@ -573,7 +588,7 @@ impl<const PACKET: usize, const BODY: usize, const EVENTS: usize, const OUT: usi
             Some(_) => return Err(Error::UnexpectedState),
         };
         let deadline = self.now.wrapping_add(self.config.response_timeout);
-        self.send_put(name, object_type, length, body, end_of_body, first)?;
+        self.send_put(&request, first)?;
         if first {
             self.active = Some(ActiveOperation {
                 kind: ClientOperation::Put,
@@ -1184,16 +1199,8 @@ impl<const PACKET: usize, const BODY: usize, const EVENTS: usize, const OUT: usi
         self.queue_packet(packet)
     }
 
-    fn send_put(
-        &mut self,
-        name: Option<&[u8]>,
-        object_type: Option<&[u8]>,
-        length: Option<u32>,
-        body: &[u8],
-        end_of_body: bool,
-        first: bool,
-    ) -> Result<(), Error> {
-        let opcode = if end_of_body {
+    fn send_put(&mut self, request: &PutRequest<'_>, first: bool) -> Result<(), Error> {
+        let opcode = if request.end_of_body {
             packet::opcode::PUT_FINAL
         } else {
             packet::opcode::PUT
@@ -1202,17 +1209,20 @@ impl<const PACKET: usize, const BODY: usize, const EVENTS: usize, const OUT: usi
         let mut writer = PacketWriter::request(&mut buffer, opcode)?;
         writer.add_connection_id(self.connection_id)?;
         if first {
-            if let Some(name) = name {
+            if let Some(name) = request.name {
                 writer.add_name(name)?;
             }
-            if let Some(object_type) = object_type {
+            if let Some(object_type) = request.object_type {
                 writer.add_type(object_type)?;
             }
-            if let Some(length) = length {
+            if let Some(length) = request.length {
                 writer.add_length(length)?;
             }
+            if let Some(parameters) = request.application_parameters {
+                writer.add_application_parameters(parameters)?;
+            }
         }
-        writer.add_body(body, end_of_body)?;
+        writer.add_body(request.body, request.end_of_body)?;
         let packet = writer.finish()?;
         self.queue_packet(packet)
     }

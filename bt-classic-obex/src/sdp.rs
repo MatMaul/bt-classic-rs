@@ -3,8 +3,8 @@
 //! GOEP/OBEX can run over L2CAP or RFCOMM. A service record advertises one or
 //! both bearers through its `ProtocolDescriptorList`, the `GoepL2capPsm`
 //! attribute, or additional protocol descriptor lists. This module normalises
-//! those conventions so BIP, PBAP, and future OBEX profiles select a bearer the
-//! same way.
+//! those conventions so BIP, PBAP, MAP, and future OBEX profiles select a
+//! bearer the same way.
 //!
 //! The record uses the OBEX record-handle range so it composes with A2DP, HSP,
 //! HFP, AVRCP, and RFCOMM records.

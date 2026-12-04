@@ -160,7 +160,13 @@ async def async_main(args) -> int:
         return 1
 
     defer_launch = (
-        args.role in ("source", "a2dp-source-ag", "rfcomm-client", "hfp-hf")
+        args.role in (
+            "source",
+            "a2dp-source-ag",
+            "rfcomm-client",
+            "hfp-hf",
+            "map-mce",
+        )
         and args.scenario not in _IMMEDIATE_SCENARIOS
     )
 
@@ -354,6 +360,8 @@ def parse_args(argv):
             "a2dp-source-ag",
             "avrcp-target",
             "avrcp-controller",
+            "map-mse",
+            "map-mce",
         ),
         required=True,
     )
@@ -372,6 +380,7 @@ def parse_args(argv):
             "rfcomm-exchange",
             "hfp-session",
             "avrcp-cover-art",
+            "map-session",
         ),
         default="stream",
     )

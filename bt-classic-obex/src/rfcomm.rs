@@ -35,7 +35,8 @@ use bt_classic_rfcomm::{RfcommEvent, frame};
 use crate::action::{ObexAction, ObexActionSource, RfcommObexAction};
 use crate::error::Error;
 use crate::profile::{
-    GetRequest, ObexConfig, ObexEvent, ObexRequest, ObexResponse, ObexRole, ObexState, ResponseSpec,
+    GetRequest, ObexConfig, ObexEvent, ObexRequest, ObexResponse, ObexRole, ObexState, PutRequest,
+    ResponseSpec,
 };
 use crate::protocol::{DisconnectReason, ObexSession};
 use crate::sdp::{self, Bearer, BearerPreference, Discovery, SdpAction};
@@ -447,6 +448,13 @@ impl<
     ) -> Result<(), Error> {
         self.core
             .put(now, name, object_type, length, body, end_of_body)?;
+        self.state = ObexState::Receiving;
+        Ok(())
+    }
+
+    /// Issues a `PUT` request with an explicit header set.
+    pub fn put_with(&mut self, now: Instant, request: PutRequest<'_>) -> Result<(), Error> {
+        self.core.put_with(now, request)?;
         self.state = ObexState::Receiving;
         Ok(())
     }

@@ -25,7 +25,7 @@ forward-looking plan is in [`PLAN.md`](../PLAN.md).
   voice settings, bounded per-link TX/RX buffers, and SCO packet credits.
 - SDP server/client with static records and continuation.
 - Profile SDP UUID constants (HSP, HFP, AVRCP, AVCTP, AVDTP, RFCOMM, Serial
-  Port, OBEX, BIP, AVRCP cover art, and PBAP), const record constructors, the
+  Port, OBEX, BIP, AVRCP cover art, PBAP, and MAP), const record constructors, the
   `sdp_records!` composition macro, and documented per-profile record-handle
   ranges.
 - A2DP/AVDTP/SBC/RTP source and sink, delay reporting, and live
@@ -121,6 +121,18 @@ forward-looking plan is in [`PLAN.md`](../PLAN.md).
   chunked images, thumbnails, malformed input, security gating, and teardown.
   RFCOMM framing tests cover every split boundary, coalesced packets, malformed
   lengths, disconnect mid-packet, and WouldBlock retry.
+- MAP: `bt-classic-map` provides `MapClient`/`MapServer` MAS facades and
+  `MapNotificationClient`/`MapNotificationServer` MNS facades over OBEX on
+  L2CAP or shared RFCOMM. It includes client-side MAS/MNS discovery,
+  L2CAP/RFCOMM/dual-bearer records, bearer selection, the MAP
+  application-parameter codec, mailbox folder helpers, bounded message and
+  folder listing parsers, event-report and bMessage access, folder navigation,
+  listings, message download/upload, message status, notification registration
+  and filtering, conversation listings, and owner status. Simulated two-stack
+  tests cover MAS over L2CAP and shared RFCOMM, notification registration,
+  message listings and downloads, uploads, status updates, and MNS event
+  reports. Live interop runs both Zephyr v4.5 MAP roles over L2CAP: our MAS
+  client against Zephyr's MSE and Zephyr's MCE against our MAS server.
 - PBAP: `bt-classic-pbap` provides `PbapClient` and `PbapServer` facades over
   the new OBEX core, Phonebook Access PCE/PSE SDP records (L2CAP, RFCOMM, and
   dual-bearer), bearer selection from the PSE record, the PBAP
@@ -190,9 +202,9 @@ forward-looking plan is in [`PLAN.md`](../PLAN.md).
 
 - Dynamic SDP record registration (static multi-profile composition is
   implemented).
-- Remaining classic profiles: PAN/BNEP, OPP/FTP/MAP/SYNC, DUN, SAP, and Device
-  ID/PnP. PBAP is implemented over both L2CAP and RFCOMM; the other OBEX
-  profiles can reuse the shared core and adapters.
+- Remaining classic profiles: PAN/BNEP, OPP/FTP/SYNC, DUN, SAP, and Device
+  ID/PnP. PBAP and MAP are implemented over both L2CAP and RFCOMM; the other
+  OBEX profiles can reuse the shared core and adapters.
 
 Next work is M8 (interoperability and conformance completion). See the roadmap
 in [`PLAN.md`](../PLAN.md).
@@ -246,6 +258,12 @@ were removed once the work landed. In short:
   Simulated tests cover SRM, continuation, chunking, the default handle, and
   independent teardown. BTstack has no BIP Image Pull responder; Bumble has no
   BIP/OBEX implementation.
+- MAP is implemented: `bt-classic-map` provides the MAS client/server and MNS
+  client/server facades, the application-parameter codec, L2CAP/RFCOMM/dual
+  MAS and MNS records and discovery, bearer selection, mailbox folder helpers,
+  bounded message/folder listing and event-report parsers, bMessage access,
+  and the full MAS operation set plus MNS event reports. Simulated two-stack
+  tests cover MAS over L2CAP and shared RFCOMM and the MNS notification path.
 - PBAP is implemented: `bt-classic-pbap` provides the PCE/PSE facades, the
   application-parameter codec, L2CAP/RFCOMM/dual SDP records and discovery,
   bearer selection, phonebook/folder helpers, a bounded listing parser, and the

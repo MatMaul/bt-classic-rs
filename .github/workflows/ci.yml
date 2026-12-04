@@ -92,6 +92,7 @@ jobs:
           -p bt-classic-hfp
           -p bt-classic-avrcp
           -p bt-classic-obex
+          -p bt-classic-map
           -p bt-classic-hid
       - name: alloc without a logging backend
         run: >
@@ -103,6 +104,7 @@ jobs:
           -p bt-classic-hfp
           -p bt-classic-avrcp
           -p bt-classic-obex
+          -p bt-classic-map
           -p bt-classic-hid
 
   no_std:
@@ -135,6 +137,7 @@ jobs:
           -p bt-classic-hfp
           -p bt-classic-avrcp
           -p bt-classic-obex
+          -p bt-classic-map
           -p bt-classic-hid
       - name: Library crates with alloc
         run: >
@@ -147,6 +150,7 @@ jobs:
           -p bt-classic-hfp
           -p bt-classic-avrcp
           -p bt-classic-obex
+          -p bt-classic-map
           -p bt-classic-hid
       - name: Embassy adapter
         if: matrix.target == 'riscv32imac-unknown-none-elf'

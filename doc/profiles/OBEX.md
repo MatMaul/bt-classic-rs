@@ -2,8 +2,8 @@
 
 The crate provides a transport-neutral OBEX/GOEP protocol core, a thin L2CAP
 adapter, a thin RFCOMM adapter, and the BIP Image Pull client/server used by
-AVRCP 1.6 cover art. The split keeps OPP, FTP, MAP, and SYNC from duplicating
-OBEX operation, continuation, SRM, and timeout logic.
+AVRCP 1.6 cover art. MAP is built on this core. The split keeps OPP, FTP, and
+SYNC from duplicating OBEX operation, continuation, SRM, and timeout logic.
 
 ## Layers
 
@@ -72,7 +72,7 @@ L2CAP-only facades keep working.
 
 `ObexRfcomm` consumes `RfcommEvent` and returns `ObexAction::Rfcomm` values. The
 application owns **one** `RfcommSession` per ACL link and shares it with SPP,
-HFP, and PBAP. This is the required composition model; the OBEX adapter never
+HFP, PBAP, and MAP. This is the required composition model; the OBEX adapter never
 creates a private multiplexer. Events for DLCIs or server channels owned by
 another profile are ignored.
 
@@ -183,8 +183,9 @@ Publish a BIP/Imaging Responder record when the target provides cover art:
   `outgoing_max_packet()`; without that check `Stack::l2cap_send` rejects the
   SDU after the OBEX layer has accepted it, so chunk larger objects to
   `outgoing_max_packet()`.
-- **Shared RFCOMM ownership:** a PBAP facade does not own an `RfcommSession`.
+- **Shared RFCOMM ownership:** a PBAP or MAP facade does not own an
+  `RfcommSession`.
   The application must forward the same core events to the shared session and
   to the facade, then forward `RfcommEvent` values to the facade. Register the
   RFCOMM PSM on that shared session once. Do not create a second RFCOMM
-  multiplexer for PBAP on the same ACL link.
+  multiplexer for PBAP or MAP on the same ACL link.

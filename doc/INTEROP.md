@@ -16,17 +16,23 @@ usable.
 
 ## Peer coverage
 
-| Peer | A2DP | RFCOMM | SPP | HFP | HSP | AVRCP | AVRCP browsing | Cover art | HID | PBAP |
-|---|---|---|---|---|---|---|---|---|---|---|
-| Bumble | yes | yes | no | yes | no | yes | no | no | no | no |
-| BTstack | yes | yes | yes | yes | yes | yes | yes (ERTM) | yes (client) | yes | yes (client) |
-| Zephyr | yes | yes | no | yes | no | yes | no | yes (both roles) | no | no |
-| BlueZ | optional | — | — | — | — | — | — | — | — | — |
+| Peer | A2DP | RFCOMM | SPP | HFP | HSP | AVRCP | AVRCP browsing | Cover art | HID | PBAP | MAP |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| Bumble | yes | yes | no | yes | no | yes | no | no | no | no | no |
+| BTstack | yes | yes | yes | yes | yes | yes | yes (ERTM) | yes (client) | yes | yes (client) | no |
+| Zephyr | yes | yes | no | yes | no | yes | no | yes (both roles) | no | no | yes (both roles) |
+| BlueZ | optional | — | — | — | — | — | — | — | — | — | — |
 
 Bumble has no BIP/OBEX implementation, so it does not run cover-art tests.
 BTstack has a cover-art client but no BIP Image Pull responder. Zephyr has both
 cover-art roles. BTstack is the only peer with native HSP, SPP, HID, and PBAP
-client implementations. Its PBAP client discovers our PSE record, opens OBEX
+client implementations. Zephyr v4.5 implements both MAP roles: its MSE MAS
+server serves our MAS client, and its MCE MAS client drives our MAS server over
+L2CAP. Both live directions cover folder navigation, folder and message
+listings, bMessage download/upload, message status, notification registration,
+inbox update, and teardown. Bumble and BTstack have no MAP implementation, so
+they do not run the MAP scenarios. The in-process suite additionally covers MAP
+over shared RFCOMM and the MNS notification path. Its PBAP client discovers our PSE record, opens OBEX
 over L2CAP in ERTM, and pulls the phonebook size, a phonebook, a vCard listing,
 and a vCard. BTstack has no PBAP server, so our client's live PSE path is not
 exercised; the in-process two-stack suite covers it. The live BTstack path is
@@ -194,6 +200,13 @@ or pacing-related, to rule out CPU contention.
   publishes `spp_create_sdp_record` in the server role; in the client role it
   queries `BLUETOOTH_SERVICE_CLASS_SERIAL_PORT` and then calls
   `rfcomm_create_channel_with_initial_credits` on the reported channel.
+- **Zephyr MAP transport:** Zephyr's GOEP L2CAP server requires an encrypted
+  link and Enhanced Retransmission Mode. The harness starts the peer with
+  `--encrypt`, secures Rust-initiated links, and configures the MAP L2CAP
+  channels for ERTM. Zephyr also requires the `Name` header on message-listing
+  and message GET requests (an empty name is valid), the `Attachment` and
+  `Charset` parameters for message GET, the `Charset` parameter for message
+  push, and SRM on L2CAP GET requests.
 - **BTstack PBAP MOPL:** BTstack's PBAP client opens OBEX over L2CAP in ERTM and
   advertises an OBEX maximum packet length equal to the negotiated bearer MTU,
   which is small in this harness (220 octets in the current run). Keep the

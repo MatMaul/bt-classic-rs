@@ -269,6 +269,10 @@ pub enum PeerRole {
     HidHost,
     /// The peer is a PBAP Phonebook Access Client; the Rust side is a PSE.
     PbapClient,
+    /// The peer is a MAP Message Server Equipment MAS; the Rust side is an MCE.
+    MapMessageServer,
+    /// The peer is a MAP Message Client Equipment MAS client; the Rust side is an MSE.
+    MapMessageClient,
 }
 
 impl PeerRole {
@@ -293,6 +297,8 @@ impl PeerRole {
             Self::HidDevice => "hid-device",
             Self::HidHost => "hid-host",
             Self::PbapClient => "pbap-client",
+            Self::MapMessageServer => "map-mse",
+            Self::MapMessageClient => "map-mce",
         }
     }
 }
@@ -351,6 +357,10 @@ pub enum PeerScenario {
     /// The peer runs a PBAP Phonebook Access Client session against our PSE:
     /// size query, phonebook pull, folder navigation, listing, and vCard pull.
     PbapSession,
+    /// The peer runs a MAP MAS session in the role selected by [`PeerRole`]:
+    /// folder navigation, listings, message download/upload, status, and
+    /// notification registration.
+    MapSession,
 }
 
 impl PeerScenario {
@@ -375,6 +385,7 @@ impl PeerScenario {
             Self::AvrcpCoverArt => "avrcp-cover-art",
             Self::HidSession => "hid-session",
             Self::PbapSession => "pbap-session",
+            Self::MapSession => "map-session",
         }
     }
 }

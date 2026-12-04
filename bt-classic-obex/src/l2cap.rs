@@ -15,7 +15,8 @@ use bt_classic_core::{
 
 use crate::error::Error;
 use crate::profile::{
-    GetRequest, ObexConfig, ObexEvent, ObexRequest, ObexResponse, ObexRole, ObexState, ResponseSpec,
+    GetRequest, ObexConfig, ObexEvent, ObexRequest, ObexResponse, ObexRole, ObexState, PutRequest,
+    ResponseSpec,
 };
 use crate::protocol::{DisconnectReason, ObexSession};
 use crate::sdp::{self, Discovery, SdpAction};
@@ -135,6 +136,7 @@ pub struct ObexL2cap<
 > {
     role: ObexRole,
     config: ObexL2capConfig,
+    local_psm: u16,
     core: ObexSession<PACKET, BODY, EVENTS, OUT>,
     state: ObexState,
     handle: Option<ConnHandle>,
@@ -186,12 +188,26 @@ impl<
 {
     /// Creates an L2CAP OBEX adapter.
     pub fn new(role: ObexRole, config: ObexL2capConfig) -> Result<Self, Error> {
+        Self::new_with_psm(role, config, crate::PSM)
+    }
+
+    /// Creates an L2CAP OBEX adapter with an explicit local PSM.
+    ///
+    /// The PSM is used for inbound channels and for [`Self::register_psms`]. A
+    /// client that discovers the peer over SDP still connects to the PSM
+    /// advertised by the peer's service record.
+    pub fn new_with_psm(
+        role: ObexRole,
+        config: ObexL2capConfig,
+        local_psm: u16,
+    ) -> Result<Self, Error> {
         if ACTIONS == 0 || EVENTS == 0 {
             return Err(Error::InvalidParameter);
         }
         Ok(Self {
             role,
             config,
+            local_psm,
             core: ObexSession::new(role, config.obex)?,
             state: ObexState::Idle,
             handle: None,
@@ -219,9 +235,15 @@ impl<
         self.config
     }
 
+    /// Returns the local PSM used for inbound channels.
+    #[must_use]
+    pub const fn psm(&self) -> u16 {
+        self.local_psm
+    }
+
     /// Registers the OBEX PSM with the adapter's channel policy.
     pub fn register_psms(&self, stack: &mut impl StackOps) -> Result<(), bt_classic_core::Error> {
-        stack.register_psm(crate::PSM, self.config.psm_policy())
+        stack.register_psm(self.local_psm, self.config.psm_policy())
     }
 
     /// Returns the local role.
@@ -428,6 +450,13 @@ impl<
     ) -> Result<(), Error> {
         self.core
             .put(now, name, object_type, length, body, end_of_body)?;
+        self.state = ObexState::Receiving;
+        Ok(())
+    }
+
+    /// Issues a `PUT` request with an explicit header set.
+    pub fn put_with(&mut self, now: Instant, request: PutRequest<'_>) -> Result<(), Error> {
+        self.core.put_with(now, request)?;
         self.state = ObexState::Receiving;
         Ok(())
     }
@@ -765,7 +794,7 @@ impl<
         cid: ChannelId,
         psm: u16,
     ) -> Result<(), Error> {
-        if psm != crate::PSM {
+        if psm != self.local_psm {
             return Ok(());
         }
         if self.handle.is_some() && self.handle != Some(handle) {
@@ -815,7 +844,7 @@ impl<
             return self.drain_sdp();
         }
 
-        let expected = self.connect_psm.unwrap_or(crate::PSM);
+        let expected = self.connect_psm.unwrap_or(self.local_psm);
         if psm != expected {
             return Ok(());
         }

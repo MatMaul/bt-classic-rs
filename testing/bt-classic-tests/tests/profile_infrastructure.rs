@@ -13,8 +13,8 @@ use bt_classic_core::{
     hci::codes::op,
     sdp::{
         self, A2DP_HANDLE_RANGE, AVRCP_HANDLE_RANGE, HFP_HANDLE_RANGE, HID_HANDLE_RANGE,
-        HSP_HANDLE_RANGE, OBEX_HANDLE_RANGE, OBEX_PSM, PBAP_HANDLE_RANGE, RFCOMM_HANDLE_RANGE,
-        well_known,
+        HSP_HANDLE_RANGE, MAP_HANDLE_RANGE, OBEX_HANDLE_RANGE, OBEX_PSM, PBAP_HANDLE_RANGE,
+        RFCOMM_HANDLE_RANGE, well_known,
     },
     sdp_records,
 };
@@ -75,6 +75,9 @@ fn constant_for_profile_uuid(name: &str) -> Uuid {
         "pbap-pce" => well_known::PHONEBOOK_ACCESS_PCE,
         "pbap-pse" => well_known::PHONEBOOK_ACCESS_PSE,
         "pbap" => well_known::PHONEBOOK_ACCESS,
+        "map-mas" => well_known::MESSAGE_ACCESS_SERVER,
+        "map-mns" => well_known::MESSAGE_NOTIFICATION_SERVER,
+        "map" => well_known::MESSAGE_ACCESS_PROFILE,
         "cover-art-obex" => well_known::COVER_ART_OBEX,
         "hidp" => well_known::HIDP,
         "human-interface-device" => well_known::HUMAN_INTERFACE_DEVICE,
@@ -108,6 +111,9 @@ fn constant_for_uuid16(value: u16) -> Uuid {
         0x112e => well_known::PHONEBOOK_ACCESS_PCE,
         0x112f => well_known::PHONEBOOK_ACCESS_PSE,
         0x1130 => well_known::PHONEBOOK_ACCESS,
+        0x1132 => well_known::MESSAGE_ACCESS_SERVER,
+        0x1133 => well_known::MESSAGE_NOTIFICATION_SERVER,
+        0x1134 => well_known::MESSAGE_ACCESS_PROFILE,
         other => panic!("unknown profile UUID {other:#06x}"),
     }
 }
@@ -159,6 +165,9 @@ fn profile_uuid_vectors_match_the_constants() {
     assert!(well_known::PHONEBOOK_ACCESS_PCE.matches(Uuid::Uuid16(0x112e)));
     assert!(well_known::PHONEBOOK_ACCESS_PSE.matches(Uuid::Uuid16(0x112f)));
     assert!(well_known::PHONEBOOK_ACCESS.matches(Uuid::Uuid16(0x1130)));
+    assert!(well_known::MESSAGE_ACCESS_SERVER.matches(Uuid::Uuid16(0x1132)));
+    assert!(well_known::MESSAGE_NOTIFICATION_SERVER.matches(Uuid::Uuid16(0x1133)));
+    assert!(well_known::MESSAGE_ACCESS_PROFILE.matches(Uuid::Uuid16(0x1134)));
 }
 
 #[test]
@@ -250,6 +259,8 @@ static BIP_RECORD: ServiceRecord = ServiceRecord::new(OBEX_HANDLE_RANGE.0 + 1, &
 static RFCOMM_RECORD: ServiceRecord = ServiceRecord::new(RFCOMM_HANDLE_RANGE.0 + 1, &[]);
 static HID_RECORD: ServiceRecord = ServiceRecord::new(HID_HANDLE_RANGE.0 + 1, &[]);
 static PBAP_RECORD: ServiceRecord = ServiceRecord::new(PBAP_HANDLE_RANGE.0 + 1, &[]);
+static MAP_MAS_RECORD: ServiceRecord = ServiceRecord::new(MAP_HANDLE_RANGE.0, &[]);
+static MAP_MNS_RECORD: ServiceRecord = ServiceRecord::new(MAP_HANDLE_RANGE.0 + 1, &[]);
 
 static COMBINED_RECORDS: &[ServiceRecord] = sdp_records![
     a2dp_sdp::AUDIO_SOURCE_RECORD,
@@ -261,6 +272,8 @@ static COMBINED_RECORDS: &[ServiceRecord] = sdp_records![
     RFCOMM_RECORD,
     HID_RECORD,
     PBAP_RECORD,
+    MAP_MAS_RECORD,
+    MAP_MNS_RECORD,
 ];
 
 #[test]

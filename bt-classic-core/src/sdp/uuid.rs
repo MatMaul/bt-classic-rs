@@ -180,6 +180,18 @@ pub mod well_known {
     pub const PHONEBOOK_ACCESS_PSE: Uuid = Uuid::Uuid16(0x112f);
     /// Phonebook Access Profile (PBAP).
     pub const PHONEBOOK_ACCESS: Uuid = Uuid::Uuid16(0x1130);
+    /// Message Access Profile (MAP) Message Access Server role.
+    pub const MESSAGE_ACCESS_SERVER: Uuid = Uuid::Uuid16(0x1132);
+    /// Message Access Profile (MAP) Message Notification Server role.
+    pub const MESSAGE_NOTIFICATION_SERVER: Uuid = Uuid::Uuid16(0x1133);
+    /// Message Access Profile (MAP).
+    pub const MESSAGE_ACCESS_PROFILE: Uuid = Uuid::Uuid16(0x1134);
+    /// Short alias for the MAP Message Access Server role (`0x1132`).
+    pub const MAP_MAS: Uuid = Uuid::Uuid16(0x1132);
+    /// Short alias for the MAP Message Notification Server role (`0x1133`).
+    pub const MAP_MNS: Uuid = Uuid::Uuid16(0x1133);
+    /// Short alias for the MAP service class (`0x1134`).
+    pub const MAP: Uuid = Uuid::Uuid16(0x1134);
     /// AVRCP 1.6 cover-art OBEX target.
     pub const COVER_ART_OBEX: Uuid = Uuid::Uuid128([
         0x71, 0x63, 0xdd, 0x54, 0x4a, 0x7e, 0x11, 0xe2, 0xb4, 0x7c, 0x00, 0x50, 0xc2, 0x49, 0x00,

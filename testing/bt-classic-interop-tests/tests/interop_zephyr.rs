@@ -443,3 +443,30 @@ fn a_source_connects_directly_and_streams_to_our_sink() {
         "sink saw no Streaming event: {events:?}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// MAP coverage
+// ---------------------------------------------------------------------------
+//
+// Zephyr v4.5 implements both MAP roles. Our MAS client discovers and drives
+// Zephyr's MSE MAS server, and Zephyr's MCE MAS client discovers and drives our
+// MAS server. Both directions negotiate OBEX over L2CAP, navigate to the inbox,
+// fetch the folder and message listings and a bMessage, register notifications,
+// change a message status, upload a message, update the inbox, and disconnect.
+//
+// Bumble and BTstack have no MAP implementation in the pinned peers, so this
+// suite does not instantiate MAP against them. The in-process `stack_map` and
+// `stack_map_notification` suites cover the remaining MAS and MNS combinations.
+
+#[test]
+#[ignore = "requires a built Zephyr peer; see testing/bt-classic-interop-tests/scripts/build-interop-zephyr.sh"]
+fn our_map_client_lists_messages_from_a_zephyr_mse() {
+    support::map::client_lists_messages_from_a_peer_mse()
+        .expect("MAP MAS client interop with Zephyr");
+}
+
+#[test]
+#[ignore = "requires a built Zephyr peer; see testing/bt-classic-interop-tests/scripts/build-interop-zephyr.sh"]
+fn our_map_server_serves_a_zephyr_mce() {
+    support::map::server_serves_a_peer_mce().expect("MAP MAS server interop with Zephyr");
+}

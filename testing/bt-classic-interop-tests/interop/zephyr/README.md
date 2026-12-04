@@ -50,8 +50,8 @@ its configuration from environment variables:
 
 | Variable | Meaning |
 |---|---|
-| `BT_ZEPHYR_ROLE` | `sink`, `source`, `rfcomm-server`, `rfcomm-client`, `hfp-ag`, `hfp-hf`, `avrcp-target`, or `avrcp-controller` |
-| `BT_ZEPHYR_SCENARIO` | `stream`, `lifecycle`, `direct-connect`, `acceptor`, `signaling`, `source-lifecycle`, `source-reconfigure`, `source-abort`, `multi-endpoint`, `rfcomm-exchange`, `hfp-session`, or `avrcp-cover-art` |
+| `BT_ZEPHYR_ROLE` | `sink`, `source`, `rfcomm-server`, `rfcomm-client`, `hfp-ag`, `hfp-hf`, `avrcp-target`, `avrcp-controller`, `map-mse`, or `map-mce` |
+| `BT_ZEPHYR_SCENARIO` | `stream`, `lifecycle`, `direct-connect`, `acceptor`, `signaling`, `source-lifecycle`, `source-reconfigure`, `source-abort`, `multi-endpoint`, `rfcomm-exchange`, `hfp-session`, `avrcp-cover-art`, or `map-session` |
 | `BT_ZEPHYR_RUST_ADDRESS` | Rust-side controller address |
 | `BT_ZEPHYR_PEER_ADDRESS` | expected local controller address |
 | `BT_ZEPHYR_PACKETS` | target RTP packet count |
@@ -104,6 +104,13 @@ supervisor terminates it.
   ringing so the call and SCO setup stay deterministic. The host does not carry
   SCO payload packets in this configuration, so the peer reports the audio link
   without PCM telemetry.
+- `map-mse` / `map-mce` with `map-session`: exercise Zephyr's MAP MAS server
+  and client roles. The MSE publishes a MAS record and answers folder/message
+  listings, bMessage downloads, status, notification registration, upload, and
+  inbox updates. The MCE discovers the Rust MAS record and drives the same
+  sequence. Both use L2CAP and require an encrypted link because Zephyr's GOEP
+  server requires `BT_SECURITY_L2`. The MCE sends SRM on GET requests and the
+  required Name/application-parameter headers.
 - `avrcp-target` / `avrcp-controller` with `avrcp-cover-art`: exercise
   Zephyr's AVRCP 1.6 cover-art roles over BIP Image Pull. The target registers
   `bt_avrcp_cover_art_tg_cb_register` and answers image-properties, image, and

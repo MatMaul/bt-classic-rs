@@ -221,6 +221,27 @@ pub struct GetRequest<'a> {
     pub image_descriptor: Option<&'a [u8]>,
 }
 
+/// The headers of one `PUT` request.
+///
+/// This is the generic form used by profiles whose requests carry a `Name`,
+/// `ApplicationParameters`, or profile-specific headers. [`super::ObexSession::put`]
+/// is the BIP-oriented convenience wrapper.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PutRequest<'a> {
+    /// `Name` header.
+    pub name: Option<&'a [u8]>,
+    /// `Type` header.
+    pub object_type: Option<&'a [u8]>,
+    /// `Length` header.
+    pub length: Option<u32>,
+    /// `ApplicationParameters` header.
+    pub application_parameters: Option<&'a [u8]>,
+    /// `Body` or `EndOfBody` bytes.
+    pub body: &'a [u8],
+    /// Whether the body header is `EndOfBody`.
+    pub end_of_body: bool,
+}
+
 /// The headers of one server response.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ResponseSpec<'a> {

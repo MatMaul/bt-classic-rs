@@ -131,6 +131,23 @@ Where the implementation lives. Paths are relative to the repository root.
   bearer-aware record parsing, and client discovery.
 - `bt-classic-pbap/src/profile.rs` — PBAP constants, folders, object types,
   feature/property masks, `PbapConfig`, and client/server events.
+- `bt-classic-map/src/client.rs` — the `MapClient` MCE MAS facade: MAS SDP
+  discovery, bearer selection, L2CAP/RFCOMM connect, folder navigation, folder
+  and message listings, downloads, uploads, status, and notification
+  registration.
+- `bt-classic-map/src/server.rs` — the `MapServer` MSE MAS facade: inbound OBEX
+  sessions on either bearer, normalized requests, typed responses, and one
+  active connection per facade.
+- `bt-classic-map/src/notification.rs` — the MNS client/server facades for
+  event reports.
+- `bt-classic-map/src/params.rs` — the MAP `ApplicationParameters` codec.
+- `bt-classic-map/src/listing.rs` — bounded message and folder listing parsers.
+- `bt-classic-map/src/event_report.rs` — the bounded MNS event-report parser.
+- `bt-classic-map/src/bmessage.rs` — borrowed bMessage envelope and body access.
+- `bt-classic-map/src/sdp.rs` — L2CAP, RFCOMM, and dual MAS/MNS records,
+  bearer-aware record parsing, and client discovery.
+- `bt-classic-map/src/profile.rs` — MAP constants, folders, object types,
+  feature/filter/mask types, `MapConfig`, and client/server events.
 - `bt-classic-hid/src/hidp.rs` — HIDP headers, transactions, report types,
   protocols, handshake statuses, and HID_CONTROL operations.
 - `bt-classic-hid/src/descriptor.rs` — the bounded report-descriptor walker,
@@ -205,6 +222,14 @@ Where the implementation lives. Paths are relative to the repository root.
   RFCOMM with one shared `RfcommSession` per side, bearer selection from an
   RFCOMM PSE record, size and phonebook pulls, teardown, and foreign-channel
   rejection.
+- `testing/bt-classic-tests/tests/stack_map.rs` — two-stack MAP MAS SDP
+  discovery, OBEX setup, folder navigation, folder/message listings, downloads,
+  uploads, status updates, notification registration, and teardown.
+- `testing/bt-classic-tests/tests/stack_map_rfcomm.rs` — two-stack MAP MAS over
+  RFCOMM with one shared `RfcommSession` per side and bearer selection from an
+  RFCOMM record.
+- `testing/bt-classic-tests/tests/stack_map_notification.rs` — MSE-to-MCE MNS
+  discovery, event report transfer, parsing, and teardown.
 - `testing/bt-classic-tests/tests/stack_obex.rs` — two-stack BIP SDP discovery,
   direct-PSM connect, image properties, SRM and non-SRM chunked images,
   thumbnails, malformed input, security gating, and teardown.

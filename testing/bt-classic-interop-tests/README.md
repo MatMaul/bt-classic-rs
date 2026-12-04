@@ -83,6 +83,8 @@ Coverage matrix (`yes` means the suite test is generated for that peer):
 | Our HID host connects to a peer HID device | no | yes | no |
 | Our HID device accepts a peer HID host | no | yes | no |
 | A peer PBAP client pulls from our PSE | no | yes | no |
+| Our MAP MAS client lists messages from a peer MSE | no | no | yes |
+| Our MAP MAS server serves a peer MCE | no | no | yes |
 
 The raw ERTM tests keep the cross-implementation canaries: the baseline exchange,
 our retransmission path after a dropped outbound fragment, acceptance of the
@@ -203,6 +205,27 @@ client also checks the server channel reported by `SppEvent::Connected`.
 Bumble and Zephyr expose RFCOMM but no SPP profile implementation, so their
 suites continue to cover the shared RFCOMM harness instead of reimplementing SPP
 inside a peer driver.
+
+## MAP
+
+Zephyr v4.5 implements both MAP roles. The Zephyr suite runs both directions
+over L2CAP:
+
+| Test | Bumble | BTstack | Zephyr |
+| --- | --- | --- | --- |
+| Our MAS client discovers a peer MSE and walks the mailbox | no | no | yes |
+| Our MAS server accepts a peer MCE and serves the mailbox | no | no | yes |
+
+Our client discovers Zephyr's MAS record, navigates to `telecom/msg/inbox`,
+pulls the folder listing and a message listing, downloads a bMessage, registers
+notifications, changes a message status, uploads a message, updates the inbox,
+and disconnects. Zephyr's MCE client runs the same sequence against our MAS
+server. Both directions negotiate ERTM on the OBEX L2CAP channel and require an
+encrypted link because Zephyr's GOEP server demands `BT_SECURITY_L2`.
+
+Bumble and BTstack have no MAP implementation in the pinned peers. The
+in-process `stack_map`, `stack_map_rfcomm`, and `stack_map_notification` suites
+cover both MAS bearers, both roles, and MNS event reports.
 
 ## HSP
 
@@ -358,6 +381,8 @@ BTstack has a Phonebook Access Client (PCE) but no Phonebook Access Server
 | Test | Bumble | BTstack | Zephyr |
 | --- | --- | --- | --- |
 | A peer PBAP client pulls from our PSE | no | yes | no |
+| Our MAP MAS client lists messages from a peer MSE | no | no | yes |
+| Our MAP MAS server serves a peer MCE | no | no | yes |
 
 BTstack discovers our `PSE_RECORD` through SDP, opens OBEX over L2CAP in ERTM,
 queries the phonebook size, pulls the aggregate phonebook, navigates
