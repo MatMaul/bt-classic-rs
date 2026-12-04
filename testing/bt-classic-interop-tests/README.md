@@ -37,13 +37,18 @@ test with `--test-threads=1` to rule out CPU contention.
 
 ## Shared test suite
 
-The peer-independent test bodies live in
-`testing/bt-classic-interop-tests/tests/support/interop_suite.rs`. Each `interop_*.rs`
-file declares a `Backend` (encryption requirements, optional result fields, optional
-peer events, and expected protocol errors) and instantiates the subset of the
-suite that peer implements. A test for an unsupported feature is not generated
-at all, so it cannot silently pass; the module documentation in each
-`interop_*.rs` file records why it is absent.
+The peer-independent test bodies live under
+`testing/bt-classic-interop-tests/tests/support/interop_suite/`. They are split
+by direction: `source.rs` (our A2DP source), `sink.rs` (our A2DP sink),
+`transactions.rs` (raw AVDTP), and `ertm.rs` (raw L2CAP ERTM), with shared
+session, assertion, and codec-configuration helpers in `session.rs`,
+`assertions.rs`, and `config.rs`. `mod.rs` holds the `Backend` capability
+description and the test macros. Each `interop_*.rs` file declares a `Backend`
+(encryption requirements, optional result fields, optional peer events, and
+expected protocol errors) and instantiates the subset of the suite that peer
+implements. A test for an unsupported feature is not generated at all, so it
+cannot silently pass; the module documentation in each `interop_*.rs` file
+records why it is absent.
 
 The suite asserts Rust-side behavior everywhere (state machines, PCM
 statistics, counters, and application events). Peer-side assertions are layered

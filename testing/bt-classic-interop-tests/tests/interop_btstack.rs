@@ -133,7 +133,7 @@ mod support;
 
 use bt_classic_a2dp::avdtp;
 use support::avrcp::AvrcpCapabilities;
-use support::interop_suite::{Backend, Events, Reports, suite_tests};
+use support::interop_suite::{Backend, Events, Reports, peer_tests, suite_tests};
 
 struct Btstack;
 
@@ -220,66 +220,43 @@ const BTSTACK_HFP: support::hfp::HfpCapabilities = support::hfp::HfpCapabilities
     peer_volume: true,
 };
 
-#[test]
-#[ignore = "requires a built BTstack peer; see testing/bt-classic-interop-tests/scripts/build-interop-btstack.sh"]
-fn our_hands_free_connects_to_a_btstack_audio_gateway() {
-    support::hfp::hands_free_connects_to_a_peer_audio_gateway(BTSTACK_HFP)
-        .expect("HFP Hands-Free interop with BTstack");
-}
+peer_tests! {
+    ignore = "requires a built BTstack peer; see testing/bt-classic-interop-tests/scripts/build-interop-btstack.sh";
 
-#[test]
-#[ignore = "requires a built BTstack peer; see testing/bt-classic-interop-tests/scripts/build-interop-btstack.sh"]
-fn our_audio_gateway_accepts_a_btstack_hands_free() {
-    support::hfp::audio_gateway_accepts_a_peer_hands_free(BTSTACK_HFP)
-        .expect("HFP Audio Gateway interop with BTstack");
-}
-
-#[test]
-#[ignore = "requires a built BTstack peer; see testing/bt-classic-interop-tests/scripts/build-interop-btstack.sh"]
-fn our_hands_free_negotiates_msbc_with_a_btstack_audio_gateway() {
-    support::hfp::hands_free_negotiates_msbc_with_a_peer_audio_gateway(BTSTACK_HFP)
-        .expect("HFP mSBC Hands-Free interop with BTstack");
-}
-
-#[test]
-#[ignore = "requires a built BTstack peer; see testing/bt-classic-interop-tests/scripts/build-interop-btstack.sh"]
-fn our_audio_gateway_negotiates_msbc_with_a_btstack_hands_free() {
-    support::hfp::audio_gateway_negotiates_msbc_with_a_peer_hands_free(BTSTACK_HFP)
-        .expect("HFP mSBC Audio Gateway interop with BTstack");
-}
-
-#[test]
-#[ignore = "requires a built BTstack peer; see testing/bt-classic-interop-tests/scripts/build-interop-btstack.sh"]
-fn our_audio_gateway_switches_from_a2dp_to_msbc_hfp_with_a_btstack_hands_free() {
-    support::a2dp_hfp::audio_gateway_switches_from_a2dp_to_hfp(
-        support::hfp::HfpCodec::Msbc,
-        BTSTACK_HFP,
-        false,
-    )
-    .expect("A2DP-to-mSBC HFP profile switch against BTstack");
-}
-
-#[test]
-#[ignore = "requires a built BTstack peer; see testing/bt-classic-interop-tests/scripts/build-interop-btstack.sh"]
-fn our_hands_free_switches_from_a2dp_to_msbc_hfp_with_a_btstack_audio_gateway() {
-    support::a2dp_hfp::hands_free_switches_from_a2dp_to_hfp(
-        support::hfp::HfpCodec::Msbc,
-        BTSTACK_HFP,
-        false,
-    )
-    .expect("A2DP-to-mSBC HFP reverse profile switch against BTstack");
-}
-
-#[test]
-#[ignore = "requires a built BTstack peer; see testing/bt-classic-interop-tests/scripts/build-interop-btstack.sh"]
-fn our_sink_switches_from_a2dp_to_msbc_hfp_with_a_btstack_audio_gateway() {
-    support::a2dp_sink_hfp::sink_hands_free_switches_from_a2dp_to_hfp(
-        support::hfp::HfpCodec::Msbc,
-        BTSTACK_HFP,
-        false,
-        support::a2dp::narrow_sink_config(),
-    )
-    .expect("full-reverse A2DP-to-mSBC HFP switch against BTstack");
+    our_hands_free_connects_to_a_btstack_audio_gateway =>
+        support::hfp::hands_free_connects_to_a_peer_audio_gateway(BTSTACK_HFP)
+            .expect("HFP Hands-Free interop with BTstack"),
+    our_audio_gateway_accepts_a_btstack_hands_free =>
+        support::hfp::audio_gateway_accepts_a_peer_hands_free(BTSTACK_HFP)
+            .expect("HFP Audio Gateway interop with BTstack"),
+    our_hands_free_negotiates_msbc_with_a_btstack_audio_gateway =>
+        support::hfp::hands_free_negotiates_msbc_with_a_peer_audio_gateway(BTSTACK_HFP)
+            .expect("HFP mSBC Hands-Free interop with BTstack"),
+    our_audio_gateway_negotiates_msbc_with_a_btstack_hands_free =>
+        support::hfp::audio_gateway_negotiates_msbc_with_a_peer_hands_free(BTSTACK_HFP)
+            .expect("HFP mSBC Audio Gateway interop with BTstack"),
+    our_audio_gateway_switches_from_a2dp_to_msbc_hfp_with_a_btstack_hands_free =>
+        support::a2dp_hfp::audio_gateway_switches_from_a2dp_to_hfp(
+            support::hfp::HfpCodec::Msbc,
+            BTSTACK_HFP,
+            false,
+        )
+        .expect("A2DP-to-mSBC HFP profile switch against BTstack"),
+    our_hands_free_switches_from_a2dp_to_msbc_hfp_with_a_btstack_audio_gateway =>
+        support::a2dp_hfp::hands_free_switches_from_a2dp_to_hfp(
+            support::hfp::HfpCodec::Msbc,
+            BTSTACK_HFP,
+            false,
+        )
+        .expect("A2DP-to-mSBC HFP reverse profile switch against BTstack"),
+    our_sink_switches_from_a2dp_to_msbc_hfp_with_a_btstack_audio_gateway =>
+        support::a2dp_sink_hfp::sink_hands_free_switches_from_a2dp_to_hfp(
+            support::hfp::HfpCodec::Msbc,
+            BTSTACK_HFP,
+            false,
+            support::a2dp::narrow_sink_config(),
+        )
+        .expect("full-reverse A2DP-to-mSBC HFP switch against BTstack"),
 }
 
 // ---------------------------------------------------------------------------
@@ -296,18 +273,15 @@ const BTSTACK_HSP: support::hsp::HspCapabilities = support::hsp::HspCapabilities
     audio_data: true,
 };
 
-#[test]
-#[ignore = "requires a built BTstack peer; see testing/bt-classic-interop-tests/scripts/build-interop-btstack.sh"]
-fn our_headset_connects_to_a_btstack_audio_gateway() {
-    support::hsp::headset_connects_to_a_peer_audio_gateway(BTSTACK_HSP)
-        .expect("HSP headset interop with BTstack");
-}
+peer_tests! {
+    ignore = "requires a built BTstack peer; see testing/bt-classic-interop-tests/scripts/build-interop-btstack.sh";
 
-#[test]
-#[ignore = "requires a built BTstack peer; see testing/bt-classic-interop-tests/scripts/build-interop-btstack.sh"]
-fn our_audio_gateway_accepts_a_btstack_headset() {
-    support::hsp::audio_gateway_accepts_a_peer_headset(BTSTACK_HSP)
-        .expect("HSP Audio Gateway interop with BTstack");
+    our_headset_connects_to_a_btstack_audio_gateway =>
+        support::hsp::headset_connects_to_a_peer_audio_gateway(BTSTACK_HSP)
+            .expect("HSP headset interop with BTstack"),
+    our_audio_gateway_accepts_a_btstack_headset =>
+        support::hsp::audio_gateway_accepts_a_peer_headset(BTSTACK_HSP)
+            .expect("HSP Audio Gateway interop with BTstack"),
 }
 
 // ---------------------------------------------------------------------------
@@ -334,25 +308,18 @@ const BTSTACK_AVRCP: AvrcpCapabilities = AvrcpCapabilities {
     browsing: true,
 };
 
-#[test]
-#[ignore = "requires a built BTstack peer; see testing/bt-classic-interop-tests/scripts/build-interop-btstack.sh"]
-fn our_controller_connects_to_a_btstack_target() {
-    support::avrcp::controller_drives_a_peer_target(BTSTACK_AVRCP)
-        .expect("AVRCP Controller interop with BTstack");
-}
+peer_tests! {
+    ignore = "requires a built BTstack peer; see testing/bt-classic-interop-tests/scripts/build-interop-btstack.sh";
 
-#[test]
-#[ignore = "requires a built BTstack peer; see testing/bt-classic-interop-tests/scripts/build-interop-btstack.sh"]
-fn our_target_accepts_a_btstack_controller() {
-    support::avrcp::target_serves_a_peer_controller(BTSTACK_AVRCP)
-        .expect("AVRCP Target interop with BTstack");
-}
-
-#[test]
-#[ignore = "requires a built BTstack peer; see testing/bt-classic-interop-tests/scripts/build-interop-btstack.sh"]
-fn our_target_serves_a_btstack_cover_art_controller() {
-    support::avrcp::target_serves_peer_cover_art(support::avrcp::CoverArtTransport::ERTM)
-        .expect("AVRCP 1.6 cover-art interop with a BTstack controller");
+    our_controller_connects_to_a_btstack_target =>
+        support::avrcp::controller_drives_a_peer_target(BTSTACK_AVRCP)
+            .expect("AVRCP Controller interop with BTstack"),
+    our_target_accepts_a_btstack_controller =>
+        support::avrcp::target_serves_a_peer_controller(BTSTACK_AVRCP)
+            .expect("AVRCP Target interop with BTstack"),
+    our_target_serves_a_btstack_cover_art_controller =>
+        support::avrcp::target_serves_peer_cover_art(support::avrcp::CoverArtTransport::ERTM)
+            .expect("AVRCP 1.6 cover-art interop with a BTstack controller"),
 }
 
 // ---------------------------------------------------------------------------
@@ -364,18 +331,15 @@ fn our_target_serves_a_btstack_cover_art_controller() {
 // accepts BTstack's client. Each side exchanges a deterministic payload and
 // checks the echo before closing the DLC and multiplexer.
 
-#[test]
-#[ignore = "requires a built BTstack peer; see testing/bt-classic-interop-tests/scripts/build-interop-btstack.sh"]
-fn our_rfcomm_client_exchanges_data_with_a_btstack_server() {
-    support::rfcomm::client_exchanges_data_with_a_peer_server()
-        .expect("RFCOMM client interop with BTstack");
-}
+peer_tests! {
+    ignore = "requires a built BTstack peer; see testing/bt-classic-interop-tests/scripts/build-interop-btstack.sh";
 
-#[test]
-#[ignore = "requires a built BTstack peer; see testing/bt-classic-interop-tests/scripts/build-interop-btstack.sh"]
-fn our_rfcomm_server_exchanges_data_with_a_btstack_client() {
-    support::rfcomm::server_exchanges_data_with_a_peer_client()
-        .expect("RFCOMM server interop with BTstack");
+    our_rfcomm_client_exchanges_data_with_a_btstack_server =>
+        support::rfcomm::client_exchanges_data_with_a_peer_server()
+            .expect("RFCOMM client interop with BTstack"),
+    our_rfcomm_server_exchanges_data_with_a_btstack_client =>
+        support::rfcomm::server_exchanges_data_with_a_peer_client()
+            .expect("RFCOMM server interop with BTstack"),
 }
 
 // ---------------------------------------------------------------------------
@@ -388,18 +352,15 @@ fn our_rfcomm_server_exchanges_data_with_a_btstack_client() {
 // Bumble and Zephyr expose RFCOMM but no SPP profile, so these tests are
 // BTstack-only.
 
-#[test]
-#[ignore = "requires a built BTstack peer; see testing/bt-classic-interop-tests/scripts/build-interop-btstack.sh"]
-fn our_spp_client_exchanges_data_with_a_btstack_server() {
-    support::spp::client_exchanges_data_with_a_peer_server()
-        .expect("SPP client interop with BTstack");
-}
+peer_tests! {
+    ignore = "requires a built BTstack peer; see testing/bt-classic-interop-tests/scripts/build-interop-btstack.sh";
 
-#[test]
-#[ignore = "requires a built BTstack peer; see testing/bt-classic-interop-tests/scripts/build-interop-btstack.sh"]
-fn our_spp_server_exchanges_data_with_a_btstack_client() {
-    support::spp::server_exchanges_data_with_a_peer_client()
-        .expect("SPP server interop with BTstack");
+    our_spp_client_exchanges_data_with_a_btstack_server =>
+        support::spp::client_exchanges_data_with_a_peer_server()
+            .expect("SPP client interop with BTstack"),
+    our_spp_server_exchanges_data_with_a_btstack_client =>
+        support::spp::server_exchanges_data_with_a_peer_client()
+            .expect("SPP server interop with BTstack"),
 }
 
 // ---------------------------------------------------------------------------
@@ -410,16 +371,13 @@ fn our_spp_server_exchanges_data_with_a_btstack_client() {
 // BTstack's keyboard, and our device accepts BTstack's host. Bumble and Zephyr
 // do not implement HID, so these tests are BTstack-only.
 
-#[test]
-#[ignore = "requires a built BTstack peer; see testing/bt-classic-interop-tests/scripts/build-interop-btstack.sh"]
-fn our_hid_host_connects_to_a_btstack_device() {
-    support::hid::host_connects_to_a_peer_device().expect("HID Host interop with BTstack");
-}
+peer_tests! {
+    ignore = "requires a built BTstack peer; see testing/bt-classic-interop-tests/scripts/build-interop-btstack.sh";
 
-#[test]
-#[ignore = "requires a built BTstack peer; see testing/bt-classic-interop-tests/scripts/build-interop-btstack.sh"]
-fn our_hid_device_accepts_a_btstack_host() {
-    support::hid::device_accepts_a_peer_host().expect("HID Device interop with BTstack");
+    our_hid_host_connects_to_a_btstack_device =>
+        support::hid::host_connects_to_a_peer_device().expect("HID Host interop with BTstack"),
+    our_hid_device_accepts_a_btstack_host =>
+        support::hid::device_accepts_a_peer_host().expect("HID Device interop with BTstack"),
 }
 
 // ---------------------------------------------------------------------------
@@ -433,8 +391,10 @@ fn our_hid_device_accepts_a_btstack_host() {
 // and disconnects. Bumble and Zephyr do not implement PBAP; the reverse
 // direction remains covered by the in-process two-stack suite.
 
-#[test]
-#[ignore = "requires a built BTstack peer; see testing/bt-classic-interop-tests/scripts/build-interop-btstack.sh"]
-fn our_pbap_server_serves_a_btstack_client() {
-    support::pbap::server_serves_a_peer_client().expect("PBAP PSE interop with a BTstack client");
+peer_tests! {
+    ignore = "requires a built BTstack peer; see testing/bt-classic-interop-tests/scripts/build-interop-btstack.sh";
+
+    our_pbap_server_serves_a_btstack_client =>
+        support::pbap::server_serves_a_peer_client()
+            .expect("PBAP PSE interop with a BTstack client"),
 }

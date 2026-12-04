@@ -89,7 +89,7 @@ use support::a2dp::{
     InteropSession, PACKETS, SessionOptions, pump_sink_recording, wait_sink_streaming,
 };
 use support::interop::{PeerRole, PeerScenario};
-use support::interop_suite::{Backend, Events, Reports, suite_tests};
+use support::interop_suite::{Backend, Events, Reports, peer_tests, suite_tests};
 
 struct Zephyr;
 
@@ -199,66 +199,43 @@ const ZEPHYR_HFP: support::hfp::HfpCapabilities = support::hfp::HfpCapabilities 
     peer_volume: true,
 };
 
-#[test]
-#[ignore = "requires a built Zephyr peer; see testing/bt-classic-interop-tests/scripts/build-interop-zephyr.sh"]
-fn our_hands_free_connects_to_a_zephyr_audio_gateway() {
-    support::hfp::hands_free_connects_to_a_peer_audio_gateway(ZEPHYR_HFP)
-        .expect("HFP Hands-Free interop with Zephyr");
-}
+peer_tests! {
+    ignore = "requires a built Zephyr peer; see testing/bt-classic-interop-tests/scripts/build-interop-zephyr.sh";
 
-#[test]
-#[ignore = "requires a built Zephyr peer; see testing/bt-classic-interop-tests/scripts/build-interop-zephyr.sh"]
-fn our_audio_gateway_accepts_a_zephyr_hands_free() {
-    support::hfp::audio_gateway_accepts_a_peer_hands_free(ZEPHYR_HFP)
-        .expect("HFP Audio Gateway interop with Zephyr");
-}
-
-#[test]
-#[ignore = "requires a built Zephyr peer; see testing/bt-classic-interop-tests/scripts/build-interop-zephyr.sh"]
-fn our_hands_free_negotiates_msbc_with_a_zephyr_audio_gateway() {
-    support::hfp::hands_free_negotiates_msbc_with_a_peer_audio_gateway(ZEPHYR_HFP)
-        .expect("HFP mSBC Hands-Free interop with Zephyr");
-}
-
-#[test]
-#[ignore = "requires a built Zephyr peer; see testing/bt-classic-interop-tests/scripts/build-interop-zephyr.sh"]
-fn our_audio_gateway_negotiates_msbc_with_a_zephyr_hands_free() {
-    support::hfp::audio_gateway_negotiates_msbc_with_a_peer_hands_free(ZEPHYR_HFP)
-        .expect("HFP mSBC Audio Gateway interop with Zephyr");
-}
-
-#[test]
-#[ignore = "requires a built Zephyr peer; see testing/bt-classic-interop-tests/scripts/build-interop-zephyr.sh"]
-fn our_audio_gateway_switches_from_a2dp_to_msbc_hfp_with_a_zephyr_hands_free() {
-    support::a2dp_hfp::audio_gateway_switches_from_a2dp_to_hfp(
-        support::hfp::HfpCodec::Msbc,
-        ZEPHYR_HFP,
-        true,
-    )
-    .expect("A2DP-to-mSBC HFP profile switch against Zephyr");
-}
-
-#[test]
-#[ignore = "requires a built Zephyr peer; see testing/bt-classic-interop-tests/scripts/build-interop-zephyr.sh"]
-fn our_hands_free_switches_from_a2dp_to_msbc_hfp_with_a_zephyr_audio_gateway() {
-    support::a2dp_hfp::hands_free_switches_from_a2dp_to_hfp(
-        support::hfp::HfpCodec::Msbc,
-        ZEPHYR_HFP,
-        true,
-    )
-    .expect("A2DP-to-mSBC HFP reverse profile switch against Zephyr");
-}
-
-#[test]
-#[ignore = "requires a built Zephyr peer; see testing/bt-classic-interop-tests/scripts/build-interop-zephyr.sh"]
-fn our_sink_switches_from_a2dp_to_msbc_hfp_with_a_zephyr_audio_gateway() {
-    support::a2dp_sink_hfp::sink_hands_free_switches_from_a2dp_to_hfp(
-        support::hfp::HfpCodec::Msbc,
-        ZEPHYR_HFP,
-        true,
-        zephyr_sink_config(),
-    )
-    .expect("full-reverse A2DP-to-mSBC HFP switch against Zephyr");
+    our_hands_free_connects_to_a_zephyr_audio_gateway =>
+        support::hfp::hands_free_connects_to_a_peer_audio_gateway(ZEPHYR_HFP)
+            .expect("HFP Hands-Free interop with Zephyr"),
+    our_audio_gateway_accepts_a_zephyr_hands_free =>
+        support::hfp::audio_gateway_accepts_a_peer_hands_free(ZEPHYR_HFP)
+            .expect("HFP Audio Gateway interop with Zephyr"),
+    our_hands_free_negotiates_msbc_with_a_zephyr_audio_gateway =>
+        support::hfp::hands_free_negotiates_msbc_with_a_peer_audio_gateway(ZEPHYR_HFP)
+            .expect("HFP mSBC Hands-Free interop with Zephyr"),
+    our_audio_gateway_negotiates_msbc_with_a_zephyr_hands_free =>
+        support::hfp::audio_gateway_negotiates_msbc_with_a_peer_hands_free(ZEPHYR_HFP)
+            .expect("HFP mSBC Audio Gateway interop with Zephyr"),
+    our_audio_gateway_switches_from_a2dp_to_msbc_hfp_with_a_zephyr_hands_free =>
+        support::a2dp_hfp::audio_gateway_switches_from_a2dp_to_hfp(
+            support::hfp::HfpCodec::Msbc,
+            ZEPHYR_HFP,
+            true,
+        )
+        .expect("A2DP-to-mSBC HFP profile switch against Zephyr"),
+    our_hands_free_switches_from_a2dp_to_msbc_hfp_with_a_zephyr_audio_gateway =>
+        support::a2dp_hfp::hands_free_switches_from_a2dp_to_hfp(
+            support::hfp::HfpCodec::Msbc,
+            ZEPHYR_HFP,
+            true,
+        )
+        .expect("A2DP-to-mSBC HFP reverse profile switch against Zephyr"),
+    our_sink_switches_from_a2dp_to_msbc_hfp_with_a_zephyr_audio_gateway =>
+        support::a2dp_sink_hfp::sink_hands_free_switches_from_a2dp_to_hfp(
+            support::hfp::HfpCodec::Msbc,
+            ZEPHYR_HFP,
+            true,
+            zephyr_sink_config(),
+        )
+        .expect("full-reverse A2DP-to-mSBC HFP switch against Zephyr"),
 }
 
 // ---------------------------------------------------------------------------
@@ -270,18 +247,15 @@ fn our_sink_switches_from_a2dp_to_msbc_hfp_with_a_zephyr_audio_gateway() {
 // accepts Zephyr's client. The exchange payload is echoed and checked on both
 // sides before the DLC and multiplexer close.
 
-#[test]
-#[ignore = "requires a built Zephyr peer; see testing/bt-classic-interop-tests/scripts/build-interop-zephyr.sh"]
-fn our_rfcomm_client_exchanges_data_with_a_zephyr_server() {
-    support::rfcomm::client_exchanges_data_with_a_peer_server()
-        .expect("RFCOMM client interop with Zephyr");
-}
+peer_tests! {
+    ignore = "requires a built Zephyr peer; see testing/bt-classic-interop-tests/scripts/build-interop-zephyr.sh";
 
-#[test]
-#[ignore = "requires a built Zephyr peer; see testing/bt-classic-interop-tests/scripts/build-interop-zephyr.sh"]
-fn our_rfcomm_server_exchanges_data_with_a_zephyr_client() {
-    support::rfcomm::server_exchanges_data_with_a_peer_client()
-        .expect("RFCOMM server interop with Zephyr");
+    our_rfcomm_client_exchanges_data_with_a_zephyr_server =>
+        support::rfcomm::client_exchanges_data_with_a_peer_server()
+            .expect("RFCOMM client interop with Zephyr"),
+    our_rfcomm_server_exchanges_data_with_a_zephyr_client =>
+        support::rfcomm::server_exchanges_data_with_a_peer_client()
+            .expect("RFCOMM server interop with Zephyr"),
 }
 
 // ---------------------------------------------------------------------------
@@ -294,18 +268,15 @@ fn our_rfcomm_server_exchanges_data_with_a_zephyr_client() {
 // linked thumbnail. Zephyr's controller discovers our target's cover-art
 // transport the same way and fetches the same objects from our target.
 
-#[test]
-#[ignore = "requires a built Zephyr peer; see testing/bt-classic-interop-tests/scripts/build-interop-zephyr.sh"]
-fn our_controller_fetches_cover_art_from_a_zephyr_target() {
-    support::avrcp::controller_fetches_peer_cover_art_ertm()
-        .expect("AVRCP 1.6 cover-art interop with a Zephyr target");
-}
+peer_tests! {
+    ignore = "requires a built Zephyr peer; see testing/bt-classic-interop-tests/scripts/build-interop-zephyr.sh";
 
-#[test]
-#[ignore = "requires a built Zephyr peer; see testing/bt-classic-interop-tests/scripts/build-interop-zephyr.sh"]
-fn our_target_serves_a_zephyr_cover_art_controller() {
-    support::avrcp::target_serves_peer_cover_art(support::avrcp::CoverArtTransport::SECURE_ERTM)
-        .expect("AVRCP 1.6 cover-art interop with a Zephyr controller");
+    our_controller_fetches_cover_art_from_a_zephyr_target =>
+        support::avrcp::controller_fetches_peer_cover_art_ertm()
+            .expect("AVRCP 1.6 cover-art interop with a Zephyr target"),
+    our_target_serves_a_zephyr_cover_art_controller =>
+        support::avrcp::target_serves_peer_cover_art(support::avrcp::CoverArtTransport::SECURE_ERTM)
+            .expect("AVRCP 1.6 cover-art interop with a Zephyr controller"),
 }
 
 fn zephyr_sink_config() -> SinkConfig {
@@ -458,15 +429,12 @@ fn a_source_connects_directly_and_streams_to_our_sink() {
 // suite does not instantiate MAP against them. The in-process `stack_map` and
 // `stack_map_notification` suites cover the remaining MAS and MNS combinations.
 
-#[test]
-#[ignore = "requires a built Zephyr peer; see testing/bt-classic-interop-tests/scripts/build-interop-zephyr.sh"]
-fn our_map_client_lists_messages_from_a_zephyr_mse() {
-    support::map::client_lists_messages_from_a_peer_mse()
-        .expect("MAP MAS client interop with Zephyr");
-}
+peer_tests! {
+    ignore = "requires a built Zephyr peer; see testing/bt-classic-interop-tests/scripts/build-interop-zephyr.sh";
 
-#[test]
-#[ignore = "requires a built Zephyr peer; see testing/bt-classic-interop-tests/scripts/build-interop-zephyr.sh"]
-fn our_map_server_serves_a_zephyr_mce() {
-    support::map::server_serves_a_peer_mce().expect("MAP MAS server interop with Zephyr");
+    our_map_client_lists_messages_from_a_zephyr_mse =>
+        support::map::client_lists_messages_from_a_peer_mse()
+            .expect("MAP MAS client interop with Zephyr"),
+    our_map_server_serves_a_zephyr_mce =>
+        support::map::server_serves_a_peer_mce().expect("MAP MAS server interop with Zephyr"),
 }

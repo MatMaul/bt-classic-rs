@@ -92,7 +92,7 @@ use bt_classic_a2dp::SourceConfig;
 use support::a2dp::{PACKETS, SourceHarness};
 use support::avrcp::AvrcpCapabilities;
 use support::interop::PeerScenario;
-use support::interop_suite::{Backend, Events, Reports, suite_tests};
+use support::interop_suite::{Backend, Events, Reports, peer_tests, suite_tests};
 
 struct Bumble;
 
@@ -155,25 +155,18 @@ fn stream_our_source(
     (outcome, produced)
 }
 
-#[test]
-#[ignore = "requires Python and a pinned Bumble install; see testing/bt-classic-interop-tests/scripts/install-interop-bumble.sh"]
-fn our_rfcomm_client_exchanges_data_with_a_bumble_server() {
-    support::rfcomm::client_exchanges_data_with_a_peer_server()
-        .expect("RFCOMM client interop with Bumble");
-}
+peer_tests! {
+    ignore = "requires Python and a pinned Bumble install; see testing/bt-classic-interop-tests/scripts/install-interop-bumble.sh";
 
-#[test]
-#[ignore = "requires Python and a pinned Bumble install; see testing/bt-classic-interop-tests/scripts/install-interop-bumble.sh"]
-fn our_rfcomm_server_exchanges_data_with_a_bumble_client() {
-    support::rfcomm::server_exchanges_data_with_a_peer_client()
-        .expect("RFCOMM server interop with Bumble");
-}
-
-#[test]
-#[ignore = "requires Python and a pinned Bumble install; see testing/bt-classic-interop-tests/scripts/install-interop-bumble.sh"]
-fn our_rfcomm_client_survives_a_small_peer_l2cap_mtu() {
-    support::rfcomm::client_exchanges_data_with_a_small_peer_l2cap_mtu()
-        .expect("RFCOMM client small peer MTU against Bumble");
+    our_rfcomm_client_exchanges_data_with_a_bumble_server =>
+        support::rfcomm::client_exchanges_data_with_a_peer_server()
+            .expect("RFCOMM client interop with Bumble"),
+    our_rfcomm_server_exchanges_data_with_a_bumble_client =>
+        support::rfcomm::server_exchanges_data_with_a_peer_client()
+            .expect("RFCOMM server interop with Bumble"),
+    our_rfcomm_client_survives_a_small_peer_l2cap_mtu =>
+        support::rfcomm::client_exchanges_data_with_a_small_peer_l2cap_mtu()
+            .expect("RFCOMM client small peer MTU against Bumble"),
 }
 
 // ---------------------------------------------------------------------------
@@ -185,70 +178,49 @@ fn our_rfcomm_client_survives_a_small_peer_l2cap_mtu() {
 // also the PCM-capable peer: the shared harness exchanges the deterministic SCO
 // payload in both directions.
 
-#[test]
-#[ignore = "requires Python and a pinned Bumble install; see testing/bt-classic-interop-tests/scripts/install-interop-bumble.sh"]
-fn our_hands_free_connects_to_a_bumble_audio_gateway() {
-    support::hfp::hands_free_connects_to_a_peer_audio_gateway(support::hfp::HfpCapabilities::FULL)
-        .expect("HFP Hands-Free interop with Bumble");
-}
+peer_tests! {
+    ignore = "requires Python and a pinned Bumble install; see testing/bt-classic-interop-tests/scripts/install-interop-bumble.sh";
 
-#[test]
-#[ignore = "requires Python and a pinned Bumble install; see testing/bt-classic-interop-tests/scripts/install-interop-bumble.sh"]
-fn our_audio_gateway_accepts_a_bumble_hands_free() {
-    support::hfp::audio_gateway_accepts_a_peer_hands_free(support::hfp::HfpCapabilities::FULL)
-        .expect("HFP Audio Gateway interop with Bumble");
-}
-
-#[test]
-#[ignore = "requires Python and a pinned Bumble install; see testing/bt-classic-interop-tests/scripts/install-interop-bumble.sh"]
-fn our_hands_free_negotiates_msbc_with_a_bumble_audio_gateway() {
-    support::hfp::hands_free_negotiates_msbc_with_a_peer_audio_gateway(
-        support::hfp::HfpCapabilities::CONTROL_ONLY,
-    )
-    .expect("HFP mSBC Hands-Free interop with Bumble");
-}
-
-#[test]
-#[ignore = "requires Python and a pinned Bumble install; see testing/bt-classic-interop-tests/scripts/install-interop-bumble.sh"]
-fn our_audio_gateway_negotiates_msbc_with_a_bumble_hands_free() {
-    support::hfp::audio_gateway_negotiates_msbc_with_a_peer_hands_free(
-        support::hfp::HfpCapabilities::CONTROL_ONLY,
-    )
-    .expect("HFP mSBC Audio Gateway interop with Bumble");
-}
-
-#[test]
-#[ignore = "requires Python and a pinned Bumble install; see testing/bt-classic-interop-tests/scripts/install-interop-bumble.sh"]
-fn our_audio_gateway_switches_from_a2dp_to_hfp() {
-    support::a2dp_hfp::audio_gateway_switches_from_a2dp_to_hfp(
-        support::hfp::HfpCodec::Cvsd,
-        support::hfp::HfpCapabilities::FULL,
-        false,
-    )
-    .expect("A2DP-to-HFP profile switch against Bumble");
-}
-
-#[test]
-#[ignore = "requires Python and a pinned Bumble install; see testing/bt-classic-interop-tests/scripts/install-interop-bumble.sh"]
-fn our_hands_free_switches_from_a2dp_to_hfp_with_a_bumble_audio_gateway() {
-    support::a2dp_hfp::hands_free_switches_from_a2dp_to_hfp(
-        support::hfp::HfpCodec::Cvsd,
-        support::hfp::HfpCapabilities::FULL,
-        false,
-    )
-    .expect("A2DP-to-HFP reverse profile switch against Bumble");
-}
-
-#[test]
-#[ignore = "requires Python and a pinned Bumble install; see testing/bt-classic-interop-tests/scripts/install-interop-bumble.sh"]
-fn our_sink_switches_from_a2dp_to_hfp_with_a_bumble_audio_gateway() {
-    support::a2dp_sink_hfp::sink_hands_free_switches_from_a2dp_to_hfp(
-        support::hfp::HfpCodec::Cvsd,
-        support::hfp::HfpCapabilities::FULL,
-        false,
-        support::a2dp::narrow_sink_config(),
-    )
-    .expect("full-reverse A2DP-to-HFP switch against Bumble");
+    our_hands_free_connects_to_a_bumble_audio_gateway =>
+        support::hfp::hands_free_connects_to_a_peer_audio_gateway(
+            support::hfp::HfpCapabilities::FULL,
+        )
+        .expect("HFP Hands-Free interop with Bumble"),
+    our_audio_gateway_accepts_a_bumble_hands_free =>
+        support::hfp::audio_gateway_accepts_a_peer_hands_free(support::hfp::HfpCapabilities::FULL)
+            .expect("HFP Audio Gateway interop with Bumble"),
+    our_hands_free_negotiates_msbc_with_a_bumble_audio_gateway =>
+        support::hfp::hands_free_negotiates_msbc_with_a_peer_audio_gateway(
+            support::hfp::HfpCapabilities::CONTROL_ONLY,
+        )
+        .expect("HFP mSBC Hands-Free interop with Bumble"),
+    our_audio_gateway_negotiates_msbc_with_a_bumble_hands_free =>
+        support::hfp::audio_gateway_negotiates_msbc_with_a_peer_hands_free(
+            support::hfp::HfpCapabilities::CONTROL_ONLY,
+        )
+        .expect("HFP mSBC Audio Gateway interop with Bumble"),
+    our_audio_gateway_switches_from_a2dp_to_hfp =>
+        support::a2dp_hfp::audio_gateway_switches_from_a2dp_to_hfp(
+            support::hfp::HfpCodec::Cvsd,
+            support::hfp::HfpCapabilities::FULL,
+            false,
+        )
+        .expect("A2DP-to-HFP profile switch against Bumble"),
+    our_hands_free_switches_from_a2dp_to_hfp_with_a_bumble_audio_gateway =>
+        support::a2dp_hfp::hands_free_switches_from_a2dp_to_hfp(
+            support::hfp::HfpCodec::Cvsd,
+            support::hfp::HfpCapabilities::FULL,
+            false,
+        )
+        .expect("A2DP-to-HFP reverse profile switch against Bumble"),
+    our_sink_switches_from_a2dp_to_hfp_with_a_bumble_audio_gateway =>
+        support::a2dp_sink_hfp::sink_hands_free_switches_from_a2dp_to_hfp(
+            support::hfp::HfpCodec::Cvsd,
+            support::hfp::HfpCapabilities::FULL,
+            false,
+            support::a2dp::narrow_sink_config(),
+        )
+        .expect("full-reverse A2DP-to-HFP switch against Bumble"),
 }
 
 // ---------------------------------------------------------------------------
@@ -276,18 +248,15 @@ const BUMBLE_AVRCP_CONTROLLER: AvrcpCapabilities = AvrcpCapabilities {
     browsing: false,
 };
 
-#[test]
-#[ignore = "requires Python and a pinned Bumble install; see testing/bt-classic-interop-tests/scripts/install-interop-bumble.sh"]
-fn our_controller_connects_to_a_bumble_target() {
-    support::avrcp::controller_drives_a_peer_target(BUMBLE_AVRCP_TARGET)
-        .expect("AVRCP Controller interop with Bumble");
-}
+peer_tests! {
+    ignore = "requires Python and a pinned Bumble install; see testing/bt-classic-interop-tests/scripts/install-interop-bumble.sh";
 
-#[test]
-#[ignore = "requires Python and a pinned Bumble install; see testing/bt-classic-interop-tests/scripts/install-interop-bumble.sh"]
-fn our_target_accepts_a_bumble_controller() {
-    support::avrcp::target_serves_a_peer_controller(BUMBLE_AVRCP_CONTROLLER)
-        .expect("AVRCP Target interop with Bumble");
+    our_controller_connects_to_a_bumble_target =>
+        support::avrcp::controller_drives_a_peer_target(BUMBLE_AVRCP_TARGET)
+            .expect("AVRCP Controller interop with Bumble"),
+    our_target_accepts_a_bumble_controller =>
+        support::avrcp::target_serves_a_peer_controller(BUMBLE_AVRCP_CONTROLLER)
+            .expect("AVRCP Target interop with Bumble"),
 }
 
 /// Asserts that a Bumble sink accepted the whole stream we produced.

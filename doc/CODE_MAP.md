@@ -319,10 +319,12 @@ Where the implementation lives. Paths are relative to the repository root.
   harness and the client/server role tests used by `interop_btstack.rs`. The
   Rust server advertises `spp_record!`; the client discovers the peer record
   and checks the reported server channel.
-- `testing/bt-classic-interop-tests/tests/support/interop_suite.rs` — the
+- `testing/bt-classic-interop-tests/tests/support/interop_suite/` — the
   peer-independent A2DP interop test bodies plus the `Backend` capability
-  description and test macro. Each `interop_*.rs` file instantiates only the
-  tests its peer supports.
+  description and test macros. `mod.rs` holds the backend model; `source.rs`,
+  `sink.rs`, `transactions.rs`, and `ertm.rs` group the bodies by direction;
+  `session.rs`, `assertions.rs`, and `config.rs` hold shared helpers. Each
+  `interop_*.rs` file instantiates only the tests its peer supports.
 - `testing/bt-classic-interop-tests/interop/` — Bumble, BTstack, and Zephyr peer
   drivers. `peer_common.py` holds the shared Bumble classic-controller
   workarounds; `btstack/` holds the C peer and its `btstack_config.h`; `zephyr/`
