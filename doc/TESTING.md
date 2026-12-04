@@ -10,7 +10,8 @@ during development. Live peer setup and peer-specific quirks are in
 1. **Codec unit tests**
    - HCI commands/events, ACL and SCO headers, L2CAP signaling/ERTM, SDP
      elements/PDUs, AVDTP, RTP, SBC, RFCOMM frames, AT commands, AVCTP, AVRCP,
-     OBEX headers/operations, BIP image pull, HIDP messages, and mSBC.
+     OBEX headers/operations, BIP image pull, HIDP messages, BNEP packets, and
+     mSBC.
    - Malformed/truncated/oversized inputs must never panic.
 
 2. **Independent golden-vector corpus**
@@ -40,11 +41,13 @@ during development. Live peer setup and peer-specific quirks are in
    - Fake HCI controller responds to init, ACL, SCO, and synchronous connection
      commands.
    - Two-stack simulated links cover L2CAP, SDP, A2DP, RFCOMM, SPP, HFP/HSP,
-     AVRCP, OBEX/BIP, PBAP and MAP over L2CAP and shared RFCOMM, and HID.
+     AVRCP, OBEX/BIP, PBAP and MAP over L2CAP and shared RFCOMM, HID, and
+     PAN/BNEP.
    - Scenario tests include inquiry/connect/disconnect, RFCOMM channel setup and
      data, SPP discovery/data/acceptance, HSP ring/audio, HFP SLC/call/audio,
      AVRCP passthrough/volume/notifications, AVRCP 1.6 cover-art image transfer,
-     and HID keyboard/mouse boot/report traffic.
+     and HID keyboard/mouse boot/report traffic, and PAN discovery, role
+     validation, frame exchange, filters, and compressed frames.
 
 5. **Property and fuzz tests**
    - Proptest under `std`: arbitrary bytes into every parser.
@@ -91,8 +94,8 @@ cancel superseded pull-request runs. Most jobs pass `--locked`, so a stale
   - `cargo build --target <target> --no-default-features` for
     `bt-classic-core`, `bt-classic-sbc`, `bt-classic-rfcomm`,
     `bt-classic-a2dp`, `bt-classic-spp`, `bt-classic-hfp`, `bt-classic-avrcp`,
-    `bt-classic-obex`, `bt-classic-pbap`, `bt-classic-map`, and
-    `bt-classic-hid`.
+    `bt-classic-obex`, `bt-classic-pbap`, `bt-classic-map`, `bt-classic-hid`, and
+    `bt-classic-pan`.
   - The same crates with `--features alloc`, except `bt-classic-sbc`, which has
     no `alloc` feature.
   - `bt-classic-embassy` on `riscv32imac-unknown-none-elf`, with and without

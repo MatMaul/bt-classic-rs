@@ -48,6 +48,8 @@ Entry points:
 - [MAP](profiles/MAP.md) — Message Access client/server, MAS/MNS notification,
   application parameters, folders, listings, bMessages, and records.
 - [HID](profiles/HID.md) — HIDP host/device, boot/report protocols, and records.
+- [PAN](profiles/PAN.md) — BNEP, NAP/GN/PANU roles, setup handshake, filters,
+  and records.
 
 ## Testing and operation
 

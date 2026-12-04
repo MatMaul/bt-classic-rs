@@ -11,6 +11,7 @@ members = [
     "bt-classic-pbap",
     "bt-classic-map",
     "bt-classic-hid",
+    "bt-classic-pan",
     "bt-classic-embassy",
     "examples-embassy",
     "testing/*",

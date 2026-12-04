@@ -134,6 +134,8 @@ pub mod well_known {
     pub const RFCOMM: Uuid = Uuid::Uuid16(0x0003);
     /// OBEX protocol.
     pub const OBEX: Uuid = Uuid::Uuid16(0x0008);
+    /// Bluetooth Network Encapsulation Protocol (BNEP).
+    pub const BNEP: Uuid = Uuid::Uuid16(0x000f);
     /// Human Interface Device Profile (HIDP) protocol.
     pub const HIDP: Uuid = Uuid::Uuid16(0x0011);
     /// AVCTP protocol.
@@ -146,6 +148,12 @@ pub mod well_known {
     pub const SERIAL_PORT: Uuid = Uuid::Uuid16(0x1101);
     /// Dial-up Networking profile.
     pub const DIAL_UP_NETWORKING: Uuid = Uuid::Uuid16(0x1103);
+    /// PAN User (PANU) service class.
+    pub const PAN_USER: Uuid = Uuid::Uuid16(0x1115);
+    /// Network Access Point (NAP) service class.
+    pub const NETWORK_ACCESS_POINT: Uuid = Uuid::Uuid16(0x1116);
+    /// Group Network (GN) service class.
+    pub const GROUP_NETWORK: Uuid = Uuid::Uuid16(0x1117);
     /// Headset Profile (HSP) headset role.
     pub const HEADSET: Uuid = Uuid::Uuid16(0x1108);
     /// Advanced Audio Distribution Source.

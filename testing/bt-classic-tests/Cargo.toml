@@ -16,6 +16,7 @@ bt-classic-avrcp = { path = "../../bt-classic-avrcp" }
 bt-classic-hid = { path = "../../bt-classic-hid" }
 bt-classic-pbap = { path = "../../bt-classic-pbap" }
 bt-classic-map = { path = "../../bt-classic-map" }
+bt-classic-pan = { path = "../../bt-classic-pan" }
 bt-classic-sbc = { path = "../../bt-classic-sbc" }
 log = { version = "0.4", optional = true }
 
@@ -40,6 +41,7 @@ log = [
     "bt-classic-obex/log",
     "bt-classic-pbap/log",
     "bt-classic-map/log",
+    "bt-classic-pan/log",
 ]
 alloc = [
     "bt-classic-core/alloc",
@@ -52,6 +54,7 @@ alloc = [
     "bt-classic-obex/alloc",
     "bt-classic-pbap/alloc",
     "bt-classic-map/alloc",
+    "bt-classic-pan/alloc",
 ]
 
 [lints.rust]

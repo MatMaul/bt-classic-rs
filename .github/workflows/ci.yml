@@ -94,6 +94,7 @@ jobs:
           -p bt-classic-obex
           -p bt-classic-map
           -p bt-classic-hid
+          -p bt-classic-pan
       - name: alloc without a logging backend
         run: >
           cargo check --locked --no-default-features --features alloc
@@ -106,6 +107,7 @@ jobs:
           -p bt-classic-obex
           -p bt-classic-map
           -p bt-classic-hid
+          -p bt-classic-pan
 
   no_std:
     name: no_std (${{ matrix.target }})
@@ -139,6 +141,7 @@ jobs:
           -p bt-classic-obex
           -p bt-classic-map
           -p bt-classic-hid
+          -p bt-classic-pan
       - name: Library crates with alloc
         run: >
           cargo build --locked --target ${{ matrix.target }}
@@ -152,6 +155,7 @@ jobs:
           -p bt-classic-obex
           -p bt-classic-map
           -p bt-classic-hid
+          -p bt-classic-pan
       - name: Embassy adapter
         if: matrix.target == 'riscv32imac-unknown-none-elf'
         run: |

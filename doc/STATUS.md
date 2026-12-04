@@ -25,9 +25,9 @@ forward-looking plan is in [`PLAN.md`](../PLAN.md).
   voice settings, bounded per-link TX/RX buffers, and SCO packet credits.
 - SDP server/client with static records and continuation.
 - Profile SDP UUID constants (HSP, HFP, AVRCP, AVCTP, AVDTP, RFCOMM, Serial
-  Port, OBEX, BIP, AVRCP cover art, PBAP, and MAP), const record constructors, the
-  `sdp_records!` composition macro, and documented per-profile record-handle
-  ranges.
+  Port, OBEX, BIP, AVRCP cover art, PBAP, MAP, BNEP, and PAN roles), const record
+  constructors, the `sdp_records!` composition macro, and documented per-profile
+  record-handle ranges.
 - A2DP/AVDTP/SBC/RTP source and sink, delay reporting, and live
   Bumble/BTstack/Zephyr interoperability. The Zephyr peer covers streams and
   source-driven lifecycle in both directions, plus multi-endpoint discovery,
@@ -157,6 +157,17 @@ forward-looking plan is in [`PLAN.md`](../PLAN.md).
   and idle changes, report IDs, malformed messages, security gating, and
   teardown. Live HID interop covers both roles against BTstack, the only peer
   with a native HID implementation.
+- PAN/BNEP: `bt-classic-pan` provides the `Pan` NAP/GN/PANU facade, the BNEP
+  codec (general and compressed Ethernet frames, control messages, filter
+  requests, and setup handshakes), the L2CAP PSM `0x000F` lifecycle, the setup
+  connection handshake with role validation, NAP/GN/PANU SDP records through
+  `pan_record!`, client-side discovery, Ethernet frame transport, explicit
+  network-type and multicast filter requests, and enforcement of the peer's
+  filters on outbound frames. Simulated two-stack tests cover discovery, both
+  roles, bidirectional frame exchange, filter enforcement, compressed-frame
+  address recovery, and an acceptor that is not listening. Live PAN
+  interoperability is not implemented yet; the interop harness has no virtual
+  Ethernet peer.
 - `bt-classic-embassy` adapter: the async `Runner` selects between `bt-hci`
   controller input, the earliest core/profile deadline, and outbound writes;
   the blocking `BlockingRunner` mirrors it with a non-blocking `step` loop and
@@ -172,8 +183,8 @@ forward-looking plan is in [`PLAN.md`](../PLAN.md).
   `handle_core_event` adapters, the shared `bt_classic_core::L2capAction::apply`
   helper, and the core's `PendingActions` retry queues, so they do not depend on
   the harness support in `testing/`.
-- Application adapters: the A2DP, AVRCP, RFCOMM, SPP, HFP, HSP, OBEX, and HID
-  crates expose `handle_core_event`, plus profile-local PSM policy and
+- Application adapters: the A2DP, AVRCP, RFCOMM, SPP, HFP, HSP, OBEX, HID, and
+  PAN crates expose `handle_core_event`, plus profile-local PSM policy and
   registration helpers. SDP and L2CAP operations are the core's shared
   `bt_classic_core::L2capAction`, which owns the `apply` helper; profiles with
   extra operations (HFP/HSP SCO) add their own enum around it. `bt-classic-core`
@@ -202,9 +213,9 @@ forward-looking plan is in [`PLAN.md`](../PLAN.md).
 
 - Dynamic SDP record registration (static multi-profile composition is
   implemented).
-- Remaining classic profiles: PAN/BNEP, OPP/FTP/SYNC, DUN, SAP, and Device
-  ID/PnP. PBAP and MAP are implemented over both L2CAP and RFCOMM; the other
-  OBEX profiles can reuse the shared core and adapters.
+- Remaining classic profiles: OPP/FTP/SYNC, DUN, SAP, and Device ID/PnP.
+  PAN/BNEP, PBAP, and MAP are implemented; the other OBEX profiles can reuse the
+  shared core and adapters.
 
 Next work is M8 (interoperability and conformance completion). See the roadmap
 in [`PLAN.md`](../PLAN.md).

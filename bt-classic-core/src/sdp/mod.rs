@@ -55,7 +55,8 @@
 //! | [`HID_HANDLE_RANGE`] | HID host/device |
 //! | [`PBAP_HANDLE_RANGE`] | Phonebook Access client/server |
 //! | [`MAP_HANDLE_RANGE`] | Message Access client/server and notification |
-//! | `0x000a_0000..=0xffff_ffff` | Future profiles and applications |
+//! | [`PAN_HANDLE_RANGE`] | Personal Area Networking (NAP/GN/PANU) |
+//! | `0x000b_0000..=0xffff_ffff` | Future profiles and applications |
 //!
 //! The low 16 bits are reserved for records within a profile. Keep a profile's
 //! records inside its own range even when only one profile is compiled in, so
@@ -143,6 +144,8 @@ pub const HID_HANDLE_RANGE: (u32, u32) = (0x0007_0000, 0x0007_00ff);
 pub const PBAP_HANDLE_RANGE: (u32, u32) = (0x0008_0000, 0x0008_00ff);
 /// Record-handle range owned by the Message Access Profile.
 pub const MAP_HANDLE_RANGE: (u32, u32) = (0x0009_0000, 0x0009_00ff);
+/// Record-handle range owned by the Personal Area Networking profile.
+pub const PAN_HANDLE_RANGE: (u32, u32) = (0x000a_0000, 0x000a_00ff);
 
 /// Builds a `&'static [ServiceRecord]` database from records supplied by
 /// multiple profile crates.

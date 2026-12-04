@@ -5,7 +5,7 @@
 A `no_std`, allocation-free-by-default, sans-IO host protocol core for Bluetooth
 Classic (BR/EDR).
 
-The workspace currently contains sixteen crates:
+The workspace currently contains seventeen crates:
 
 - [`bt-classic-core`](bt-classic-core/) — the protocol core: HCI, GAP, L2CAP
   (basic + ERTM), SCO/eSCO, and SDP.
@@ -47,6 +47,10 @@ The workspace currently contains sixteen crates:
   input/output/feature reports, GET/SET report, protocol, and idle requests,
   bounded multi-device host tracking, a report-descriptor walker, and HID
   Device SDP records.
+- [`bt-classic-pan`](bt-classic-pan/) — the sans-IO Personal Area Networking
+  profile: the BNEP codec over L2CAP PSM `0x000F`, the `Pan` NAP/GN/PANU
+  facade, the setup connection handshake, Ethernet frame transport,
+  network-type and multicast filters, and PAN SDP records.
 - [`bt-classic-pbap`](bt-classic-pbap/) — the sans-IO Phonebook Access Profile:
   `PbapClient`/`PbapServer` facades over OBEX on L2CAP or RFCOMM, PCE/PSE SDP
   records including RFCOMM and dual-bearer variants, bearer selection, the PBAP
@@ -209,8 +213,8 @@ The core builds for targets without `std` and denies `unsafe_code`.
 
 The core, A2DP, SBC/mSBC, RFCOMM, SPP, HSP, HFP, AVCTP/AVRCP through 1.6,
 transport-neutral OBEX/BIP cover art, HID, PBAP and MAP over L2CAP and RFCOMM,
-the `bt-hci` adapter, and live profile interoperability are implemented. The next track is interoperability
-and conformance completion.
+PAN/BNEP, the `bt-hci` adapter, and live profile interoperability are
+implemented. The next track is interoperability and conformance completion.
 
 See [`doc/STATUS.md`](doc/STATUS.md) for the detailed baseline and milestone
 history, and [`PLAN.md`](PLAN.md) for the roadmap.

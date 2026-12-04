@@ -37,6 +37,7 @@ under [`doc/`](doc/README.md). Read:
 | PBAP | [doc/profiles/PBAP.md](doc/profiles/PBAP.md) |
 | MAP | [doc/profiles/MAP.md](doc/profiles/MAP.md) |
 | HID | [doc/profiles/HID.md](doc/profiles/HID.md) |
+| PAN and BNEP | [doc/profiles/PAN.md](doc/profiles/PAN.md) |
 | Golden vectors | [testing/bt-classic-test-vectors/README.md](testing/bt-classic-test-vectors/README.md) |
 | Zephyr peer application | [testing/bt-classic-interop-tests/interop/zephyr/README.md](testing/bt-classic-interop-tests/interop/zephyr/README.md) |
 
@@ -68,6 +69,8 @@ Library crates:
   event reports, and MAS/MNS SDP records including RFCOMM and dual-bearer variants.
 - [`bt-classic-hid`](bt-classic-hid/README.md) — HIDP host/device facades, boot/report protocols, a bounded
   descriptor walker, and HID SDP records.
+- [`bt-classic-pan`](bt-classic-pan/README.md) — the BNEP codec, NAP/GN/PANU roles,
+  the setup handshake, Ethernet frame transport, filters, and PAN SDP records.
 - [`bt-classic-embassy`](bt-classic-embassy/README.md) — async and blocking `bt-hci` adapters.
 
 Example crate: `examples-embassy` (unpublished).

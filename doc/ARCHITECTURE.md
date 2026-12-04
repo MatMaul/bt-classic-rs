@@ -49,6 +49,10 @@ adapter. The public type surface is in [API](API.md); measured sizes are in
   (`0x0011`) and interrupt (`0x0013`) channels, boot and report protocols,
   input/output/feature reports, virtual cable, reconnect handling, and HID SDP
   records with report descriptors.
+- **PAN:** the Personal Area Networking profile over BNEP on L2CAP PSM
+  `0x000F`, with NAP, GN, and PANU roles, the setup connection handshake,
+  general Ethernet frames, compressed-frame address recovery, network-type and
+  multicast filters, and PAN SDP records (`0x1115`/`0x1116`/`0x1117`).
 - Separate `no_std`, allocation-free, sans-IO profile crates that compose the
   core through its public L2CAP/SDP/HCI APIs.
 - Hardware-free simulation tests, golden vectors, and live Bumble/BTstack/Zephyr
@@ -57,8 +61,8 @@ adapter. The public type surface is in [API](API.md); measured sizes are in
 ### Out of scope
 
 - LE, LE Audio, ISO, and dual-mode controller management.
-- PAN, OBEX profiles other than the BIP Image Pull used by AVRCP cover art,
-  PBAP, and MAP, and other profiles not listed above.
+- OBEX profiles other than the BIP Image Pull used by AVRCP cover art, PBAP,
+  and MAP, and other profiles not listed above.
 - Audio resampling, mixing, acoustic echo cancellation, and audio device
   drivers. The application supplies and consumes PCM.
 - Host-side cryptographic pairing computations. BR/EDR pairing remains
@@ -80,9 +84,6 @@ adapter. The public type surface is in [API](API.md); measured sizes are in
 The following common BR/EDR profiles are not in the current roadmap and remain
 candidates for M11 or later:
 
-- **PAN/BNEP:** Bluetooth Network Encapsulation Protocol over L2CAP PSM
-  `0x000F`, with NAP/PANU/GN roles and SDP records
-  (`0x1115`/`0x1116`/`0x1117`). Common for tethering.
 - **OBEX profiles:** OPP (`0x1105`), FTP (`0x1106`), and SYNC. The OBEX core
   and both bearers are in scope and used by AVRCP cover art, PBAP, and MAP;
   these profile facades are not yet implemented. Add them on the existing
@@ -122,6 +123,10 @@ candidates for M11 or later:
   RFCOMM adapters own their bearer policy. PBAP and MAP select the bearer from
   the peer's service record with an L2CAP-first default. RFCOMM profiles share
   one `RfcommSession` per ACL link.
+- PAN uses BNEP over L2CAP basic mode on PSM `0x000F`, with an MTU of at
+  least 1691 octets. The application owns the Ethernet interface, IP
+  configuration, routing, and any bridging; the profile transports frames and
+  applies the peer's requested filters.
 - SDP records are static and selected at build/config time.
 
 ## Design principles
@@ -146,8 +151,8 @@ candidates for M11 or later:
    core modules; the public `Stack` is the primary API. Profile crates use the
    public core APIs.
 9. **Profiles are additive.** A2DP, RFCOMM, SPP, HSP/HFP, AVRCP, OBEX, HID,
-   PBAP, and MAP live in separate crates. Transport features that belong to the radio
-   (ERTM, SCO/eSCO) live in the core, not in a profile.
+   PAN, PBAP, and MAP live in separate crates. Transport features that belong to
+   the radio (ERTM, SCO/eSCO) live in the core, not in a profile.
 10. **Codecs are deterministic and bounded.** SBC and mSBC use fixed-point
     arithmetic, fixed-size state, and no heap.
 11. **Formatting traits are derived.** `derive_more` (v2,
@@ -175,6 +180,7 @@ bt-classic-rs/
 ├── bt-classic-avrcp/
 ├── bt-classic-obex/
 ├── bt-classic-hid/
+├── bt-classic-pan/
 ├── bt-classic-pbap/
 ├── bt-classic-map/
 ├── bt-classic-embassy/       # bt-hci async and blocking adapters
@@ -200,7 +206,8 @@ bt-classic-core
 │       ├── bt-classic-avrcp  (cover art)
 │       ├── bt-classic-pbap
 │       └── bt-classic-map
-└── bt-classic-hid
+├── bt-classic-hid
+└── bt-classic-pan
 ```
 
 - Profile crates do not depend on each other's profile logic; shared
@@ -214,6 +221,7 @@ bt-classic-core
 - `bt-classic-avrcp` depends on `bt-classic-obex` for cover art over the L2CAP
   adapter.
 - `bt-classic-hid` depends only on `bt-classic-core` (L2CAP and SDP).
+- `bt-classic-pan` depends only on `bt-classic-core` (L2CAP and SDP).
 - `bt-classic-pbap` depends on `bt-classic-obex`, `bt-classic-rfcomm`, and the
   core's SDP APIs.
 - `bt-classic-map` depends on `bt-classic-obex`, `bt-classic-rfcomm`, and the
@@ -246,6 +254,8 @@ members = [
     "bt-classic-obex",
     "bt-classic-pbap",
     "bt-classic-map",
+    "bt-classic-hid",
+    "bt-classic-pan",
     "bt-classic-embassy",
     "examples-embassy",
     "testing/*",

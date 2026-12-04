@@ -86,6 +86,10 @@ Coverage matrix (`yes` means the suite test is generated for that peer):
 | Our MAP MAS client lists messages from a peer MSE | no | no | yes |
 | Our MAP MAS server serves a peer MCE | no | no | yes |
 
+PAN/BNEP scenarios are not generated for any pinned peer yet: none of them
+provides a usable Ethernet-side PAN role over the virtual controller harness.
+The in-process `bt-classic-tests` suite (`stack_pan.rs`) covers the profile.
+
 The raw ERTM tests keep the cross-implementation canaries: the baseline exchange,
 our retransmission path after a dropped outbound fragment, acceptance of the
 peer's retransmissions, adaptation to the peer's smaller MTU, and FCS negotiation

@@ -839,6 +839,60 @@ pub enum HidEvent<'a> {
 - The application owns device-specific policy (report maps, output-report
   handling, idle timers) and supplies reports in bounded chunks.
 
+## PAN
+
+`bt-classic-pan` provides a sans-IO Personal Area Networking facade over BNEP
+on L2CAP PSM `0x000F`. It depends only on the core's L2CAP and SDP APIs. The
+facade returns the core's shared `L2capAction` and exposes
+`handle_core_event`, `register_psms`, `listen`, `connect`, `send`,
+`disconnect`, and the usual `poll_action`/`poll_event`/`handle_timeout`/
+`next_deadline` surface.
+
+```rust
+pub struct Pan<...>;
+pub type DefaultPan = Pan<4, 1691, 8, 8, 4, 8>;
+
+pub struct PanConfig {
+    pub role: PanRole,
+    pub peer_role: PanRole,
+    pub security: Option<SecurityRequirements>,
+    pub params: L2capChannelParams,
+    pub sdp_max_bytes: u16,
+    pub connect_timeout: Duration,
+}
+
+pub enum PanState {
+    Idle, WaitingForLink, WaitingForSecurity, Discovering, Connecting,
+    SettingUp, Connected, Disconnecting,
+}
+
+pub enum PanEvent<'a> {
+    Connected { handle: ConnHandle, peer_role: PanRole },
+    Frame { handle: ConnHandle, frame: EthernetFrame<'a> },
+    FilterChanged { handle: ConnHandle },
+    FilterResponse { handle: ConnHandle, multicast: bool, code: FilterResponse },
+    SetupFailed { handle: ConnHandle, code: SetupResponse },
+    Disconnected { handle: ConnHandle, reason: Status },
+    SecurityRequired { handle: ConnHandle, requirements: SecurityRequirements },
+    Error(Error),
+}
+```
+
+- A PAN user configures `role = Panu` and `peer_role = Nap` (or `Gn`), calls
+  `connect`, and discovers the peer's PAN record before opening the BNEP
+  channel and sending the setup request.
+- A NAP or GN configures `role = Nap`/`Gn`, calls `listen`, and accepts inbound
+  BNEP channels. The setup request must name the local role as destination and
+  an allowed source role.
+- `send` encodes a general Ethernet frame and applies the peer's network-type
+  and multicast filters. A filtered frame returns `Error::Filtered`.
+- `set_net_type_filter` and `set_multicast_filter` ask the peer to filter the
+  frames it sends.
+- The application owns ARP, DHCP, IP configuration, routing, and bridging. The
+  profile transports Ethernet frames.
+- `PanRole`, `EthernetFrame`, `MacAddr`, `NetTypeRange`, and `MulticastRange`
+  are in `bt_classic_pan`; the BNEP codec is in `bt_classic_pan::bnep`.
+
 ## Embassy adapter (`bt-classic-embassy`)
 
 ```rust

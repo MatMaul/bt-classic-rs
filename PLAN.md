@@ -3,9 +3,9 @@
 **Status:** The core, A2DP, SBC/mSBC, RFCOMM, SPP, HSP, HFP, AVCTP/AVRCP
 through 1.6, transport-neutral OBEX with L2CAP and RFCOMM adapters, BIP cover
 art, HID, PBAP over both L2CAP and RFCOMM, MAP (MAS and MNS) over both
-bearers, live MAP MAS interoperability against both Zephyr roles, the `bt-hci`
-adapter, and live profile interoperability layers are implemented. The next track is
-interoperability and conformance completion. Current state and milestone
+bearers, PAN/BNEP, live MAP MAS interoperability against both Zephyr roles, the
+`bt-hci` adapter, and live profile interoperability layers are implemented. The
+next track is interoperability and conformance completion. Current state and milestone
 history are in [`doc/STATUS.md`](doc/STATUS.md); the design is in
 [`doc/ARCHITECTURE.md`](doc/ARCHITECTURE.md).
 
@@ -16,6 +16,7 @@ history are in [`doc/STATUS.md`](doc/STATUS.md); the design is in
 **Profile crates:** `bt-classic-a2dp`, `bt-classic-rfcomm`, `bt-classic-spp`,
 `bt-classic-hfp` (HFP + HSP), `bt-classic-obex` (OBEX/GOEP + BIP),
 `bt-classic-avrcp`, `bt-classic-hid` (HIDP host/device),
+`bt-classic-pan` (PAN/BNEP NAP/GN/PANU),
 `bt-classic-pbap` (PBAP over OBEX/L2CAP or RFCOMM), and `bt-classic-map`
 (MAP MAS/MNS over OBEX/L2CAP or RFCOMM).
 
@@ -134,10 +135,10 @@ crates, and memory/feature matrices are documented.
 - Dynamic SDP record registration.
 - Fixed-channel registration for ATT/SMP.
 - A2DP multi-stream/bidirectional audio and runtime role changes.
-- Remaining classic profiles: PAN/BNEP, OPP, FTP, SYNC, DUN, SAP, and
-  Device ID/PnP. MAP is implemented in `bt-classic-map`. OBEX now has a
-  transport-neutral core plus L2CAP and RFCOMM adapters, so OPP, FTP, and SYNC
-  can be added without another OBEX session implementation.
+- Remaining classic profiles: OPP, FTP, SYNC, DUN, SAP, and Device ID/PnP.
+  PAN/BNEP is implemented in `bt-classic-pan`, MAP in `bt-classic-map`, and
+  OBEX has a transport-neutral core plus L2CAP and RFCOMM adapters, so OPP, FTP,
+  and SYNC can be added without another OBEX session implementation.
 - Optional A2DP codecs beyond SBC (AAC, aptX, LDAC).
 
 ## Suggested next steps

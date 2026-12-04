@@ -122,6 +122,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "bt-classic-pan"
+version = "0.0.1"
+dependencies = [
+ "bt-classic-core",
+ "defmt",
+ "derive_more",
+]
+
+[[package]]
 name = "bt-classic-pbap"
 version = "0.0.1"
 dependencies = [
@@ -179,6 +188,7 @@ dependencies = [
  "bt-classic-hid",
  "bt-classic-map",
  "bt-classic-obex",
+ "bt-classic-pan",
  "bt-classic-pbap",
  "bt-classic-rfcomm",
  "bt-classic-sbc",

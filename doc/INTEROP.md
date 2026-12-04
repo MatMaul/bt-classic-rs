@@ -39,7 +39,10 @@ exercised; the in-process two-stack suite covers it. The live BTstack path is
 L2CAP only. PBAP over RFCOMM is covered by the in-process two-stack suite with
 a shared `RfcommSession`; no pinned peer exposes a PBAP PSE over RFCOMM. Bumble
 and Zephyr expose RFCOMM but no SPP profile, so their suites use the shared
-RFCOMM scenarios instead.
+RFCOMM scenarios instead. PAN/BNEP has no live peer coverage yet: none of the
+pinned peers exposes a usable Ethernet-side PAN role over the virtual
+controller harness. The in-process two-stack suite covers PAN discovery, roles,
+the setup handshake, frame exchange, filters, and compressed frames.
 
 The live suite also covers a combined A2DP-to-HFP profile switch in both
 directions on one ACL link:

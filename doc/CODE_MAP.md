@@ -161,6 +161,15 @@ Where the implementation lives. Paths are relative to the repository root.
   and input reports.
 - `bt-classic-hid/src/profile.rs` — the shared
   `HidEvent` surface, and the host/device configuration and PSM policies.
+- `bt-classic-pan/src/bnep.rs` — the BNEP codec: general and compressed
+  Ethernet frames, control messages, filter requests, setup handshakes, and
+  extension-header handling.
+- `bt-classic-pan/src/sdp.rs` — `pan_record!`, the NAP/GN/PANU records, record
+  parsing, and client discovery.
+- `bt-classic-pan/src/session.rs` — the `Pan` facade: SDP discovery, L2CAP
+  lifecycle, setup handshake, frame transport, filter enforcement, and
+  timeouts.
+- `bt-classic-pan/src/profile.rs` — `PanConfig`, `PanState`, and `PanEvent`.
 - `bt-classic-embassy/src/adapter.rs` — `ControllerToHostPacket` ingress
   (including reserved-handle validation and the synchronous-header
   workaround) and `RawCommand`/`RawAcl`/`RawSync` egress.

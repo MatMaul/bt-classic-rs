@@ -216,7 +216,8 @@ strictly ascending, and
 `ServiceClassIDList` well formed. Profile crates allocate handles from the
 disjoint ranges documented in `bt-classic-core::sdp` (`A2DP_HANDLE_RANGE`,
 `HSP_HANDLE_RANGE`, `HFP_HANDLE_RANGE`, `AVRCP_HANDLE_RANGE`,
-`OBEX_HANDLE_RANGE`, `RFCOMM_HANDLE_RANGE`, and `HID_HANDLE_RANGE`).
+`OBEX_HANDLE_RANGE`, `RFCOMM_HANDLE_RANGE`, `HID_HANDLE_RANGE`,
+`PAN_HANDLE_RANGE`, `PBAP_HANDLE_RANGE`, and `MAP_HANDLE_RANGE`).
 
 Dynamic SDP registration remains a post-core extension (M11).
 

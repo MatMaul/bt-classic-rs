@@ -81,6 +81,10 @@ fn constant_for_profile_uuid(name: &str) -> Uuid {
         "cover-art-obex" => well_known::COVER_ART_OBEX,
         "hidp" => well_known::HIDP,
         "human-interface-device" => well_known::HUMAN_INTERFACE_DEVICE,
+        "bnep" => well_known::BNEP,
+        "panu" => well_known::PAN_USER,
+        "nap" => well_known::NETWORK_ACCESS_POINT,
+        "gn" => well_known::GROUP_NETWORK,
         other => panic!("unknown profile UUID name `{other}`"),
     }
 }
@@ -89,6 +93,7 @@ fn constant_for_uuid16(value: u16) -> Uuid {
     match value {
         0x0003 => well_known::RFCOMM,
         0x0008 => well_known::OBEX,
+        0x000f => well_known::BNEP,
         0x0011 => well_known::HIDP,
         0x0017 => well_known::AVCTP,
         0x0019 => well_known::AVDTP,
@@ -101,6 +106,9 @@ fn constant_for_uuid16(value: u16) -> Uuid {
         0x110e => well_known::AVRCP,
         0x110f => well_known::AVRCP_CONTROLLER,
         0x1112 => well_known::HEADSET_AUDIO_GATEWAY,
+        0x1115 => well_known::PAN_USER,
+        0x1116 => well_known::NETWORK_ACCESS_POINT,
+        0x1117 => well_known::GROUP_NETWORK,
         0x111a => well_known::BASIC_IMAGING,
         0x111b => well_known::IMAGING_RESPONDER,
         0x111c => well_known::IMAGING_AUTOMATIC_ARCHIVE,
@@ -168,6 +176,10 @@ fn profile_uuid_vectors_match_the_constants() {
     assert!(well_known::MESSAGE_ACCESS_SERVER.matches(Uuid::Uuid16(0x1132)));
     assert!(well_known::MESSAGE_NOTIFICATION_SERVER.matches(Uuid::Uuid16(0x1133)));
     assert!(well_known::MESSAGE_ACCESS_PROFILE.matches(Uuid::Uuid16(0x1134)));
+    assert!(well_known::BNEP.matches(Uuid::Uuid16(0x000f)));
+    assert!(well_known::PAN_USER.matches(Uuid::Uuid16(0x1115)));
+    assert!(well_known::NETWORK_ACCESS_POINT.matches(Uuid::Uuid16(0x1116)));
+    assert!(well_known::GROUP_NETWORK.matches(Uuid::Uuid16(0x1117)));
 }
 
 #[test]
