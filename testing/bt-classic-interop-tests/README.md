@@ -408,7 +408,8 @@ PSE streams larger listings with `Continue` responses. The in-process
 
 ## Bumble
 
-`bumble_peer.py` is a pure-Python A2DP source/sink, RFCOMM peer, HFP Audio
+`bumble_peer.py` (with its implementation split across `peers/bumble/`) is a
+pure-Python A2DP source/sink, RFCOMM peer, HFP Audio
 Gateway/Hands-Free unit, AVRCP target/controller, and combined A2DP sink plus
 HFP Hands-Free (`--role a2dp-hf`) or Audio Gateway (`--role a2dp-ag`), or A2DP
 source plus Audio Gateway (`--role a2dp-source-ag`). It
@@ -436,8 +437,8 @@ Gateway/Hands-Free unit, PBAP client,
 combined A2DP sink plus HFP Hands-Free (`--role a2dp-hf`) or Audio Gateway
 (`--role a2dp-ag`), A2DP source plus Audio Gateway (`--role a2dp-source-ag`),
 and raw L2CAP ERTM server built on BlueKitchen BTstack.
-`btstack_peer.py` runs it behind a PTY and bridges its H4 transport to a Bumble
-virtual BR/EDR controller.
+`btstack_peer.py` (with its supervisor in `peers/btstack/`) runs it behind a PTY
+and bridges its H4 transport to a Bumble virtual BR/EDR controller.
 Bumble supplies only the controller/link emulation here; SDP, AVDTP, RTP, SBC,
 RFCOMM, SPP, and ERTM on the peer side are BTstack.
 
@@ -518,7 +519,8 @@ restore the older two-SEID body.
 
 ## Zephyr
 
-`zephyr_peer.py` runs Zephyr's BR/EDR host on the `native_sim/native/64` board
+`zephyr_peer.py` (with its supervisor and console parser in `peers/zephyr/`)
+runs Zephyr's BR/EDR host on the `native_sim/native/64` board
 as a normal Linux process. The peer application uses Zephyr's built-in A2DP,
 RFCOMM, HFP, AVRCP, and BIP implementations. Zephyr has no SPP profile, so the
 Zephyr suite exercises the shared RFCOMM harness instead. It also exposes

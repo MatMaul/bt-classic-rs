@@ -25,7 +25,13 @@ from pathlib import Path
 
 from bumble import hci, lmp
 from bumble.controller import Controller
+from bumble.link import LocalLink
+from bumble.transport import open_transport
 from bumble.transport.common import PacketParser
+
+# Build outputs (`.btstack-build`, `.zephyr-build`) and the thin entry scripts
+# live in this directory, which is also the import root for `peers/`.
+INTEROP_ROOT = Path(__file__).resolve().parent
 
 # A realistic BR/EDR feature set. Bumble's default mask advertises
 # ``BR_EDR_NOT_SUPPORTED``, which makes a BR/EDR-only host such as Zephyr abort
@@ -691,6 +697,51 @@ def die_with_parent() -> None:
         pass
 
 
+def terminate_process(child: subprocess.Popen, timeout: float = 5.0) -> None:
+    """Terminates a child, killing it if it ignores SIGTERM."""
+    if child.poll() is not None:
+        return
+    child.terminate()
+    try:
+        child.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        child.kill()
+        child.wait()
+
+
+def raise_task_exception(tasks) -> None:
+    """Re-raises the first exception reported by a finished task."""
+    for task in tasks:
+        if task.done() and not task.cancelled():
+            exception = task.exception()
+            if exception is not None:
+                raise exception
+
+
+async def wait_until(
+    condition,
+    timeout: float,
+    *,
+    tasks=(),
+    transport=None,
+) -> bool:
+    """Polls ``condition`` until it holds, a task fails, or the link closes.
+
+    Returns ``True`` when the condition was met and ``False`` on timeout or
+    when the Rust host disconnected first.
+    """
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        raise_task_exception(tasks)
+        if condition():
+            return True
+        if transport is not None and transport.source.terminated.done():
+            return False
+        await asyncio.sleep(0.01)
+    raise_task_exception(tasks)
+    return False
+
+
 def open_pty_bridge(controller: Controller) -> tuple[int, int, PtyBridge]:
     """Opens a PTY and bridges its master to a controller.
 
@@ -735,6 +786,39 @@ def apply_common_controller_options(controllers, args) -> None:
     if getattr(args, "acl_mtu", None):
         for controller in controllers:
             controller.acl_data_packet_length = args.acl_mtu
+
+
+def create_controller_pair(
+    args, peer_name: str, *, v2_encryption_change: bool = False
+) -> tuple[LocalLink, Controller, Controller]:
+    """Creates the two virtual controllers joined by a `LocalLink`.
+
+    Returns ``(link, rust_controller, peer_controller)``. The Rust-side
+    controller adds the H4 packet-status prefix its reader expects.
+    """
+    link = LocalLink()
+    controller_class = classic_controller_class(
+        v2_encryption_change=v2_encryption_change
+    )
+    rust_controller = controller_class(
+        "rust-controller", link=link, public_address=args.rust_address
+    )
+    # The Rust H4 reader expects the controller-to-host packet-status octet as
+    # an SCO payload prefix.
+    rust_controller.sco_status_prefix = True
+    peer_controller = controller_class(
+        peer_name, link=link, public_address=args.peer_address
+    )
+    apply_common_controller_options((rust_controller, peer_controller), args)
+    return link, rust_controller, peer_controller
+
+
+async def open_rust_hci(args, rust_controller: Controller):
+    """Serves the Rust host's H4 socket and connects it to its controller."""
+    transport = await open_transport(f"unix-server:{args.socket}")
+    transport.source.set_packet_sink(rust_controller)
+    rust_controller.set_packet_sink(transport.sink)
+    return transport
 
 
 def run_supervisor(entry, args, loglevel_env: str) -> int:

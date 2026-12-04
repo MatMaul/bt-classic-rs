@@ -325,10 +325,13 @@ Where the implementation lives. Paths are relative to the repository root.
   `sink.rs`, `transactions.rs`, and `ertm.rs` group the bodies by direction;
   `session.rs`, `assertions.rs`, and `config.rs` hold shared helpers. Each
   `interop_*.rs` file instantiates only the tests its peer supports.
-- `testing/bt-classic-interop-tests/interop/` — Bumble, BTstack, and Zephyr peer
-  drivers. `peer_common.py` holds the shared Bumble classic-controller
-  workarounds; `btstack/` holds the C peer and its `btstack_config.h`; `zephyr/`
-  is the out-of-tree Zephyr application.
+- `testing/bt-classic-interop-tests/interop/` — the thin `bumble_peer.py`,
+  `btstack_peer.py`, and `zephyr_peer.py` process entry points. Their Python
+  supervisors and profile drivers live in per-target packages under `peers/`
+  (`peers/bumble/`, `peers/btstack/`, `peers/zephyr/`); `peer_common.py` holds
+  the shared Bumble classic-controller workarounds, PTY bridge, result-file, and
+  supervisor helpers; `btstack/` holds the C peer and its `btstack_config.h`;
+  `zephyr/` is the out-of-tree Zephyr application.
 
 ## Tooling
 
