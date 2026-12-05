@@ -32,4 +32,4 @@ adapter.
 
 ## License
 
-This software is released into the public domain under the Unlicense. See the repository LICENSE file for details.
+Licensed under either of MIT or Apache-2.0, at your option.

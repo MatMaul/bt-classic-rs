@@ -90,7 +90,8 @@ This has been almost fully vibe-coded using DeepSeek V4.1 Flash.
 Current costs is quite less than 100 euros of tokens at API rate
 (mostly offpeak hours), and about 30 hours of senior engineer work.
 
-Unlicense was choosen because let's be honest, I didn't wrote the code, a LLM did.
+MIT or Apache-2.0 licences were choosen because, let's be honest, I didn't wrote
+the code, a LLM did.
 
 ## Status
 

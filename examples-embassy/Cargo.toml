@@ -4,7 +4,6 @@ version = "0.0.2"
 edition = "2024"
 rust-version = "1.95"
 description = "Linux HCI examples for the bt-classic embassy adapters"
-license = "Unlicense"
 publish = false
 
 [dependencies]
