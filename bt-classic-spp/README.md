@@ -1,6 +1,6 @@
 # bt-classic-spp
 
-Sans-IO Serial Port Profile (SPP) for Bluetooth Classic.
+Untested. Sans-IO Serial Port Profile (SPP) for Bluetooth Classic.
 
 The crate provides an `Spp` serial-port facade over `bt-classic-rfcomm`, the
 SPP SDP record (`0x1101`), client-side SDP discovery of a peer's RFCOMM server

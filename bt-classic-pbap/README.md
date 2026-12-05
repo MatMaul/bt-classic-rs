@@ -1,6 +1,6 @@
 # bt-classic-pbap
 
-Sans-IO Phonebook Access Profile (PBAP) client and server for Bluetooth Classic.
+Untested. Sans-IO Phonebook Access Profile (PBAP) client and server for Bluetooth Classic.
 
 The crate provides `PbapClient` and `PbapServer` facades over the
 transport-neutral `bt-classic-obex` core, with L2CAP and shared-RFCOMM bearer

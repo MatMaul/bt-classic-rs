@@ -83,7 +83,7 @@ The workspace currently contains seventeen crates:
   provenance-tracked golden-vector corpus used by the tests. This crate is not
   published and is never a normal dependency of the core or profile crate.
 
-## Disclaimer
+## AI Disclaimer
 
 This has been almost fully vibe-coded using DeepSeek V4.1 Flash.
 
@@ -92,8 +92,10 @@ Current costs is quite less than 100 euros of tokens at API rate
 
 Unlicense was choosen because let's be honest, I didn't wrote the code, a LLM did.
 
+## Status
+
 A2DP Source has been tested on an Intel laptop, a Raspberry Pico 2W and an ESP32.
-HFP/HSP Audio Gateway is mostly working too, but it's still not reliable.
+HFP/HSP Audio Gateway is mostly working too, but it's still not well tested.
 
 The rest of the profiles are untested on hardware for now, but has been checked
 against other implementations through the interop harness.

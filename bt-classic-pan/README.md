@@ -1,6 +1,6 @@
 # bt-classic-pan
 
-Sans-IO Personal Area Networking (PAN/BNEP) for Bluetooth Classic.
+Untested. Sans-IO Personal Area Networking (PAN/BNEP) for Bluetooth Classic.
 
 The crate provides the `Pan` facade, the Bluetooth Network Encapsulation
 Protocol (BNEP) codec, NAP/GN/PANU service records, client-side SDP discovery,

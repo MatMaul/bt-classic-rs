@@ -1,6 +1,6 @@
 # bt-classic-map
 
-Sans-IO Message Access Profile (MAP) client and server for Bluetooth Classic.
+Untested. Sans-IO Message Access Profile (MAP) client and server for Bluetooth Classic.
 
 The crate provides `MapClient` (MCE) and `MapServer` (MSE) MAS facades over the
 transport-neutral `bt-classic-obex` core, with L2CAP and shared-RFCOMM bearer
