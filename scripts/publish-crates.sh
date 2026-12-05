@@ -119,6 +119,7 @@ publish_crate() {
   return 1
 }
 
+export CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow
 for crate in "${crates[@]}"; do
   version=$(crate_version "$crate")
   if crate_exists "$crate" "$version"; then
