@@ -93,14 +93,6 @@ Current costs is quite less than 100 euros of tokens at API rate
 MIT or Apache-2.0 licences were choosen because, let's be honest, I didn't wrote
 the code, a LLM did.
 
-## Status
-
-A2DP Source has been tested on an Intel laptop, a Raspberry Pico 2W and an ESP32.
-HFP/HSP Audio Gateway is mostly working too, but it's still not well tested.
-
-The rest of the profiles are untested on hardware for now, but has been checked
-against other implementations through the interop harness.
-
 ## Documentation
 
 Start at [`doc/README.md`](doc/README.md). The main entry points are:
@@ -232,7 +224,13 @@ The core builds for targets without `std` and denies `unsafe_code`.
 The core, A2DP, SBC/mSBC, RFCOMM, SPP, HSP, HFP, AVCTP/AVRCP through 1.6,
 transport-neutral OBEX/BIP cover art, HID, PBAP and MAP over L2CAP and RFCOMM,
 PAN/BNEP, the `bt-hci` adapter, and live profile interoperability are
-implemented. The next track is interoperability and conformance completion.
+implemented.
+
+A2DP Source has been tested on an Intel laptop, a Raspberry Pico 2W and an ESP32.
+HFP/HSP Audio Gateway is mostly working too, but it's still not well tested.
+
+The rest of the profiles are untested on hardware for now, but has been checked
+against other implementations through the interop harness.
 
 See [`doc/STATUS.md`](doc/STATUS.md) for the detailed baseline and milestone
 history, and [`PLAN.md`](PLAN.md) for the roadmap.
