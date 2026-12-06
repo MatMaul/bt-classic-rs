@@ -56,6 +56,10 @@ pub mod hsp;
 
 /// Composes a static SDP service record. See [`bt_classic_core::sdp_record`].
 pub use bt_classic_core::sdp_record;
+pub use bt_classic_core::sdp_record_value;
+
+#[doc(hidden)]
+pub use bt_classic_core::sdp::ServiceRecord;
 
 pub use bt_classic_core::pcm::PcmBuffers;
 pub use error::Error;

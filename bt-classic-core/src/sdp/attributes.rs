@@ -8,7 +8,10 @@
 
 use super::{
     AttributeList, Element, Uuid,
-    server::{BLUETOOTH_PROFILE_DESCRIPTOR_LIST, PROTOCOL_DESCRIPTOR_LIST, SERVICE_CLASS_ID_LIST},
+    server::{
+        ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST, BLUETOOTH_PROFILE_DESCRIPTOR_LIST,
+        PROTOCOL_DESCRIPTOR_LIST, SERVICE_CLASS_ID_LIST, SERVICE_NAME,
+    },
     well_known,
 };
 
@@ -28,6 +31,26 @@ pub fn service_class_ids<'a>(attributes: AttributeList<'a>) -> impl Iterator<Ite
 /// Returns the unsigned value of attribute `id`, if present.
 pub fn uint_attribute(attributes: AttributeList<'_>, id: u16) -> Option<u64> {
     attributes.get(id).and_then(|element| element.as_uint())
+}
+
+/// Returns the unsigned value of attribute `id` when it fits in 16 bits.
+pub fn uint16_attribute(attributes: AttributeList<'_>, id: u16) -> Option<u16> {
+    uint_attribute(attributes, id).and_then(|value| u16::try_from(value).ok())
+}
+
+/// Returns the unsigned value of attribute `id` when it fits in 32 bits.
+pub fn uint32_attribute(attributes: AttributeList<'_>, id: u16) -> Option<u32> {
+    uint_attribute(attributes, id).and_then(|value| u32::try_from(value).ok())
+}
+
+/// Returns the boolean value of attribute `id`, if present.
+pub fn bool_attribute(attributes: AttributeList<'_>, id: u16) -> Option<bool> {
+    attributes.get(id).and_then(|element| element.as_bool())
+}
+
+/// Returns the `ServiceName` text bytes, if present.
+pub fn service_name<'a>(attributes: AttributeList<'a>) -> Option<&'a [u8]> {
+    attributes.get(SERVICE_NAME)?.as_text()
 }
 
 /// Returns the profile version advertised in `BluetoothProfileDescriptorList`
@@ -85,4 +108,41 @@ pub fn l2cap_psm(attributes: AttributeList<'_>) -> Option<u16> {
     attributes
         .get(PROTOCOL_DESCRIPTOR_LIST)
         .and_then(protocol_psm)
+}
+
+/// Returns the RFCOMM server channel from a decoded `ProtocolDescriptorList`.
+pub fn protocol_rfcomm_channel(element: Element<'_>) -> Option<u8> {
+    const MAX_RFCOMM_SERVER_CHANNEL: u8 = 30;
+    for protocol in element.sequence()? {
+        let Some(mut fields) = protocol.sequence() else {
+            continue;
+        };
+        let Some(uuid) = fields.next().and_then(|field| field.as_uuid()) else {
+            continue;
+        };
+        if uuid.matches(well_known::RFCOMM) {
+            return fields
+                .next()
+                .and_then(|field| field.as_uint())
+                .and_then(|value| u8::try_from(value).ok())
+                .filter(|channel| *channel <= MAX_RFCOMM_SERVER_CHANNEL);
+        }
+    }
+    None
+}
+
+/// Returns the RFCOMM server channel advertised by a service record.
+///
+/// The primary `ProtocolDescriptorList` is consulted first; when it has no
+/// RFCOMM entry, the additional descriptor lists are searched in order.
+pub fn rfcomm_channel(attributes: AttributeList<'_>) -> Option<u8> {
+    attributes
+        .get(PROTOCOL_DESCRIPTOR_LIST)
+        .and_then(protocol_rfcomm_channel)
+        .or_else(|| {
+            let lists = attributes
+                .get(ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST)?
+                .sequence()?;
+            lists.filter_map(protocol_rfcomm_channel).next()
+        })
 }

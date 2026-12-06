@@ -39,6 +39,34 @@ pub enum SdpError {
     NoResources,
 }
 
+/// A semantic error found while interpreting a decoded service record.
+///
+/// Unlike [`SdpError`], which reports wire-level transaction failures, this
+/// type describes a record that is well-formed SDP but does not describe the
+/// service a profile needs. Profile crates typically map it into their own
+/// error type at the discovery boundary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, derive_more::Display, derive_more::Error)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum SdpRecordError {
+    /// A required attribute is absent.
+    #[display("missing SDP attribute 0x{_0:04x}")]
+    #[error(ignore)]
+    Missing(u16),
+    /// An attribute is present but has the wrong data-element type.
+    #[display("unexpected element type for SDP attribute 0x{_0:04x}")]
+    #[error(ignore)]
+    UnexpectedType(u16),
+    /// The record is structurally malformed.
+    #[display("malformed SDP record")]
+    Malformed,
+    /// No usable service record was found.
+    #[display("SDP service not found")]
+    NotFound,
+    /// The record describes a service this implementation does not support.
+    #[display("unsupported SDP service")]
+    Unsupported,
+}
+
 impl SdpError {
     /// Returns the wire error code for protocol errors, or `0xffff` for local
     /// client conditions that are never sent on the wire.

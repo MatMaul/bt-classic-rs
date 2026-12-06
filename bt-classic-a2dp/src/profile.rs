@@ -5,8 +5,7 @@
 //! the application applies to the core `Stack`.
 
 use bt_classic_core::{
-    AttributeRange, ChannelId, ConnHandle, Event, L2capAction, L2capEvent, SdpEvent,
-    SecurityRequirements, Status,
+    ChannelId, ConnHandle, Event, L2capAction, L2capEvent, SdpEvent, SecurityRequirements, Status,
     sdp::{Discovery as CoreDiscovery, DiscoveryAction, DiscoveryError, well_known},
 };
 
@@ -174,13 +173,8 @@ pub enum A2dpEvent {
 }
 
 /// The attributes needed to validate an A2DP record.
-pub(crate) static A2DP_ATTRIBUTES: [AttributeRange; 5] = [
-    AttributeRange::single(bt_classic_core::sdp::SERVICE_CLASS_ID_LIST),
-    AttributeRange::single(bt_classic_core::sdp::PROTOCOL_DESCRIPTOR_LIST),
-    AttributeRange::single(bt_classic_core::sdp::BLUETOOTH_PROFILE_DESCRIPTOR_LIST),
-    AttributeRange::single(sdp::SERVICE_NAME),
-    AttributeRange::single(sdp::SUPPORTED_FEATURES),
-];
+pub(crate) static A2DP_ATTRIBUTES: &[bt_classic_core::sdp::AttributeRange] =
+    bt_classic_core::sdp_discovery_attributes![];
 /// The SDP discovery state machine shared by the source and sink facades.
 pub(crate) struct SdpDiscovery {
     expects_sink: bool,
@@ -198,7 +192,7 @@ impl SdpDiscovery {
         };
         Self {
             expects_sink,
-            inner: CoreDiscovery::new(pattern, &A2DP_ATTRIBUTES),
+            inner: CoreDiscovery::new(pattern, A2DP_ATTRIBUTES),
         }
     }
 

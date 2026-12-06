@@ -52,20 +52,26 @@ const WIDEBAND_HF_FEATURES: u16 = 0x02f7;
 const AG_VERSION: u16 = 0x0105;
 const WIDEBAND_AG_VERSION: u16 = 0x0106;
 
-static AG_HFP_RECORDS: [ServiceRecord; 1] =
-    *bt_classic_hfp::hfp_audio_gateway_record!(SERVER_CHANNEL, AG_FEATURES, AG_VERSION);
-static WIDEBAND_AG_HFP_RECORDS: [ServiceRecord; 1] = *bt_classic_hfp::hfp_audio_gateway_record!(
+static AG_HFP_RECORDS: [ServiceRecord; 1] = [bt_classic_hfp::hfp_audio_gateway_record!(
+    SERVER_CHANNEL,
+    AG_FEATURES,
+    AG_VERSION
+)];
+static WIDEBAND_AG_HFP_RECORDS: [ServiceRecord; 1] = [bt_classic_hfp::hfp_audio_gateway_record!(
     SERVER_CHANNEL,
     WIDEBAND_AG_FEATURES,
     WIDEBAND_AG_VERSION
-);
-static HF_RECORDS: [ServiceRecord; 1] =
-    *bt_classic_hfp::hfp_hands_free_record!(SERVER_CHANNEL, HF_FEATURES, AG_VERSION);
-static WIDEBAND_HF_RECORDS: [ServiceRecord; 1] = *bt_classic_hfp::hfp_hands_free_record!(
+)];
+static HF_RECORDS: [ServiceRecord; 1] = [bt_classic_hfp::hfp_hands_free_record!(
+    SERVER_CHANNEL,
+    HF_FEATURES,
+    AG_VERSION
+)];
+static WIDEBAND_HF_RECORDS: [ServiceRecord; 1] = [bt_classic_hfp::hfp_hands_free_record!(
     SERVER_CHANNEL,
     WIDEBAND_HF_FEATURES,
     WIDEBAND_AG_VERSION
-);
+)];
 static AG_DATABASE: &[ServiceRecord] =
     sdp_records![bt_classic_a2dp::sdp::AUDIO_SOURCE_RECORD, AG_HFP_RECORDS[0]];
 static WIDEBAND_AG_DATABASE: &[ServiceRecord] = sdp_records![

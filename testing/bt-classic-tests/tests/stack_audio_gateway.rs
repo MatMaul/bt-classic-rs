@@ -30,13 +30,19 @@ const AG_FEATURES: u16 = 0x01eb;
 const AG_VERSION: u16 = 0x0105;
 const HF_FEATURES: u16 = 0x0077;
 
-static HFP_RECORDS: [ServiceRecord; 1] =
-    *bt_classic_hfp::hfp_audio_gateway_record!(HFP_CHANNEL, AG_FEATURES, AG_VERSION);
-static HSP_RECORDS: [ServiceRecord; 1] = *bt_classic_hfp::hsp_audio_gateway_record!(HSP_CHANNEL);
+static HFP_RECORDS: [ServiceRecord; 1] = [bt_classic_hfp::hfp_audio_gateway_record!(
+    HFP_CHANNEL,
+    AG_FEATURES,
+    AG_VERSION
+)];
+static HSP_RECORDS: [ServiceRecord; 1] = [bt_classic_hfp::hsp_audio_gateway_record!(HSP_CHANNEL)];
 static AG_RECORDS: [ServiceRecord; 2] = [HFP_RECORDS[0], HSP_RECORDS[0]];
-static HF_RECORDS: [ServiceRecord; 1] =
-    *bt_classic_hfp::hfp_hands_free_record!(HF_CHANNEL, HF_FEATURES, AG_VERSION);
-static HS_RECORDS: [ServiceRecord; 1] = *bt_classic_hfp::hsp_headset_record!(HS_CHANNEL);
+static HF_RECORDS: [ServiceRecord; 1] = [bt_classic_hfp::hfp_hands_free_record!(
+    HF_CHANNEL,
+    HF_FEATURES,
+    AG_VERSION
+)];
+static HS_RECORDS: [ServiceRecord; 1] = [bt_classic_hfp::hsp_headset_record!(HS_CHANNEL)];
 
 fn peer_database(profile: AudioProfile) -> &'static [ServiceRecord] {
     match profile {

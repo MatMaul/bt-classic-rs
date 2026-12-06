@@ -13,7 +13,7 @@ use bt_classic_core::{
 };
 use bt_classic_map::{
     ApplicationParameters, ClientEvent, MapClient, MapConfig, MapRequest, MapServer, ObjectType,
-    ServerEvent, SupportedFeatures, SupportedMessageType, mas_rfcomm_record,
+    ServerEvent, SupportedFeatures, SupportedMessageType, mas_record,
 };
 use bt_classic_obex::{ObexAction, ObexConfig, ObexOperation, ResponseCode, RfcommObexAction};
 use bt_classic_rfcomm::{PSM as RFCOMM_PSM, RfcommConfig, RfcommSession};
@@ -31,12 +31,12 @@ const LISTING: &[u8] = b"<?xml version=\"1.0\"?>\r\n\
 <msg handle=\"42\" subject=\"Hello\" sender_name=\"Alice\" read=\"no\"/>\r\n\
 </MAP-msg-listing>";
 
-static MAS_RECORD: &[ServiceRecord] = mas_rfcomm_record!(
-    SERVER_CHANNEL,
-    0,
-    SupportedMessageType::ALL,
-    SupportedFeatures::MANDATORY
-);
+static MAS_RECORD: &[ServiceRecord] = &[mas_record! {
+    bearer: rfcomm(SERVER_CHANNEL),
+    instance: 0,
+    message_types: SupportedMessageType::ALL,
+    features: SupportedFeatures::MANDATORY,
+}];
 
 struct Harness {
     pair: Pair,

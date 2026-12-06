@@ -73,6 +73,10 @@ Representative types are listed in [API](../API.md).
   Audio Distribution (`0x110D`); same protocol/profile descriptors with sink
   feature bits.
 - A2DP source searches for Audio Sink; A2DP sink searches for Audio Source.
+- `a2dp_audio_source_record!` and `a2dp_audio_sink_record!` build a record from
+a feature mask. Pass `name: b"..."` to override the default `ServiceName`.
+- The shared `SERVICE_NAME`, `PROVIDER_NAME`, and `SUPPORTED_FEATURES`
+attribute IDs are re-exported from `bt_classic_core::sdp`.
 - Codec capabilities are discovered through AVDTP, not SDP.
 - Records are static; runtime changes require M11 dynamic registration or
   static composition.

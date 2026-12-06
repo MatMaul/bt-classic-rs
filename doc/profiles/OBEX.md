@@ -136,7 +136,10 @@ multiplexer PSM is not treated as an OBEX L2CAP bearer.
 ## Service records
 
 `bt-classic-obex::sdp` provides L2CAP, RFCOMM, and discovery helpers for BIP.
-Publish a BIP/Imaging Responder record when the target provides cover art:
+Publish a BIP/Imaging Responder record when the target provides cover art;
+`bip_imaging_responder_record!` accepts an optional `name: b"..."` override.
+`SERVICE_NAME` and `GOEP_L2CAP_PSM` are re-exported from
+`bt_classic_core::sdp`.
 
 - `ServiceClassIDList` contains Basic Imaging Profile (`0x111A`) and Imaging
   Responder (`0x111B`) as appropriate.

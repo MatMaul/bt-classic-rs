@@ -54,7 +54,9 @@ mod rfcomm;
 pub mod sdp;
 
 /// Composes a static SDP service record. See [`bt_classic_core::sdp_record`].
+pub use bt_classic_core::sdp_obex_record;
 pub use bt_classic_core::sdp_record;
+pub use bt_classic_core::sdp_record_value;
 
 pub use action::{ObexAction, ObexActionSource, RfcommObexAction};
 pub use bip::{

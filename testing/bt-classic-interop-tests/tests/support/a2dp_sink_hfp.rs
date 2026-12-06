@@ -53,13 +53,16 @@ const WIDEBAND_HF_FEATURES: u16 = 0x02f7;
 const PROFILE_VERSION: u16 = 0x0105;
 const WIDEBAND_PROFILE_VERSION: u16 = 0x0106;
 
-static HF_RECORDS: [ServiceRecord; 1] =
-    *bt_classic_hfp::hfp_hands_free_record!(SERVER_CHANNEL, HF_FEATURES, PROFILE_VERSION);
-static WIDEBAND_HF_RECORDS: [ServiceRecord; 1] = *bt_classic_hfp::hfp_hands_free_record!(
+static HF_RECORDS: [ServiceRecord; 1] = [bt_classic_hfp::hfp_hands_free_record!(
+    SERVER_CHANNEL,
+    HF_FEATURES,
+    PROFILE_VERSION
+)];
+static WIDEBAND_HF_RECORDS: [ServiceRecord; 1] = [bt_classic_hfp::hfp_hands_free_record!(
     SERVER_CHANNEL,
     WIDEBAND_HF_FEATURES,
     WIDEBAND_PROFILE_VERSION
-);
+)];
 static HF_DATABASE: &[ServiceRecord] =
     sdp_records![bt_classic_a2dp::sdp::AUDIO_SINK_RECORD, HF_RECORDS[0]];
 static WIDEBAND_HF_DATABASE: &[ServiceRecord] = sdp_records![

@@ -160,13 +160,18 @@ All parsers are bounded tag or line walkers; malformed input never panics.
   `SupportedMessageTypes` (`0x0316`), `MAPSupportedFeatures` (`0x0317`), and
   `GoepL2capPsm` (`0x0200`) carry the service parameters.
 - MAS RFCOMM: the protocol descriptor list contains L2CAP PSM `0x0003`, the
-  RFCOMM server channel, and OBEX. Use `mas_rfcomm_record!`.
+  RFCOMM server channel, and OBEX. Build it with
+  `mas_record! { bearer: rfcomm(channel), .. }`.
 - MAS dual bearer: the primary list is L2CAP + OBEX and the
-  `AdditionalProtocolDescriptorList` carries RFCOMM + OBEX. Use
-  `mas_dual_record!`.
-- MNS records use Message Notification Server (`0x1133`) and the same bearer
-  variants: `mns_record!`, `mns_rfcomm_record!`, and `mns_dual_record!`.
+  `AdditionalProtocolDescriptorList` carries RFCOMM + OBEX. Build it with
+  `mas_record! { bearer: dual(psm, channel), .. }`.
+- MNS records use Message Notification Server (`0x1133`) with the same
+  `mns_record!` builder and `bearer: l2cap(psm)`, `rfcomm(channel)`, or
+  `dual(psm, channel)`.
 - Use `sdp::MAS_RECORD` and `sdp::MNS_RECORD` for the default L2CAP records.
+- `mas_record!` and `mns_record!` accept an optional `name: b"..."` override for
+  `ServiceName`. `GOEP_L2CAP_PSM_ATTRIBUTE` is an alias of
+  `bt_classic_core::sdp::GOEP_L2CAP_PSM`.
 - Record handles come from `bt_classic_core::MAP_HANDLE_RANGE`
   (`0x0009_0000`-`0x0009_00ff`); MAS is the first handle and MNS the second.
 - Record parsing returns both bearer options, the selected `Bearer`, the MAS

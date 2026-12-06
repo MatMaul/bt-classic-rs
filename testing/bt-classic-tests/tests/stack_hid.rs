@@ -31,7 +31,7 @@ const REPORT_ID_DESCRIPTOR: &[u8] = &[
     0xc0,
 ];
 
-static REPORT_ID_RECORD: &[ServiceRecord] = bt_classic_hid::hid_device_record! {
+static REPORT_ID_RECORD: &[ServiceRecord] = &[bt_classic_hid::hid_device_record! {
     handle: 0x0007_0010,
     name: b"Report ID Device",
     descriptor: REPORT_ID_DESCRIPTOR,
@@ -42,7 +42,7 @@ static REPORT_ID_RECORD: &[ServiceRecord] = bt_classic_hid::hid_device_record! {
     remote_wake: false,
     normally_connectable: false,
     boot_device: false,
-};
+}];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum HostApp {

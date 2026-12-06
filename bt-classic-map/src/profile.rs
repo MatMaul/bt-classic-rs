@@ -52,7 +52,7 @@ pub const SUPPORTED_MESSAGE_TYPES_ATTRIBUTE: u16 = 0x0316;
 /// The `MAPSupportedFeatures` SDP attribute ID.
 pub const SUPPORTED_FEATURES_ATTRIBUTE: u16 = 0x0317;
 /// The `GoepL2capPsm` SDP attribute ID.
-pub const GOEP_L2CAP_PSM_ATTRIBUTE: u16 = 0x0200;
+pub const GOEP_L2CAP_PSM_ATTRIBUTE: u16 = bt_classic_core::sdp::GOEP_L2CAP_PSM;
 
 /// Maximum bytes in a MAP folder path.
 pub const MAX_PATH: usize = 128;

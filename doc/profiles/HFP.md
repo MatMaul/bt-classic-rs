@@ -107,7 +107,8 @@ Audio:
 `bt-classic-hfp::hsp::sdp` provides `hsp_headset_record!`,
 `hsp_audio_gateway_record!`, and `hsp_records!`. Each macro takes the RFCOMM
 server channel and expands to a `&'static [ServiceRecord; N]` usable in a
-`static` initializer. The records advertise the HSP profile UUID (`0x1108`) and
+`static` initializer. Pass an optional `name: b"..."` to override the default
+`ServiceName`. The records advertise the HSP profile UUID (`0x1108`) and
 version 1.2, include the RFCOMM protocol descriptor, and set
 `RemoteAudioVolumeControl` (`0x0302`).
 
@@ -145,7 +146,9 @@ For an HFP Audio Gateway:
   wideband bits, and the profile negotiates with `AT+BAC`/`AT+BCC`/`AT+BCS`.
 
 Records are built with `hfp_hands_free_record!`, `hfp_audio_gateway_record!`, or
-`hfp_records!` and use the `HFP_HANDLE_RANGE` handles.
+`hfp_records!` and use the `HFP_HANDLE_RANGE` handles. Each record macro
+accepts an optional `name: b"..."` override; `SERVICE_NAME` and
+`SUPPORTED_FEATURES` are re-exported from `bt_classic_core::sdp`.
 
 ## Known pitfalls
 

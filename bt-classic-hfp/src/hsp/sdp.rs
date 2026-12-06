@@ -7,16 +7,13 @@
 //! channel and the `RemoteAudioVolumeControl` attribute (`0x0302`).
 
 use bt_classic_core::{
-    AttributeList, AttributeRange, Event, L2capEvent, SdpEvent, Uuid,
-    sdp::{
-        Discovery as CoreDiscovery, DiscoveryError, profile_version, service_class_ids, well_known,
-    },
+    AttributeList, Event, L2capEvent, SdpEvent, Uuid,
+    sdp::{Discovery as CoreDiscovery, DiscoveryError, RecordView, well_known},
 };
-use bt_classic_rfcomm::sdp::server_channel_from_protocols;
 
 pub use bt_classic_core::sdp::{
     Attribute, BLUETOOTH_PROFILE_DESCRIPTOR_LIST, BROWSE_GROUP_LIST, PROTOCOL_DESCRIPTOR_LIST,
-    SERVICE_CLASS_ID_LIST, SERVICE_RECORD_HANDLE, ServiceRecord, Value,
+    SERVICE_CLASS_ID_LIST, SERVICE_NAME, SERVICE_RECORD_HANDLE, ServiceRecord, Value,
     well_known as sdp_well_known,
 };
 pub use bt_classic_rfcomm::sdp::{l2cap_protocol, rfcomm_protocol};
@@ -33,9 +30,6 @@ pub const HSP_VERSION: u16 = 0x0102;
 /// The `RemoteAudioVolumeControl` attribute ID.
 pub const REMOTE_AUDIO_VOLUME_CONTROL: u16 = 0x0302;
 
-/// The `ServiceName` attribute ID (base language offset zero).
-pub const SERVICE_NAME: u16 = 0x0100;
-
 /// Record handle of the Headset service record.
 pub const HEADSET_HANDLE: u32 = bt_classic_core::HSP_HANDLE_RANGE.0;
 
@@ -44,18 +38,29 @@ pub const AUDIO_GATEWAY_HANDLE: u32 = bt_classic_core::HSP_HANDLE_RANGE.0 + 1;
 
 /// Builds a Headset service record for `server_channel`.
 ///
-/// The macro expands to a `&'static [ServiceRecord; 1]` and can be used in a
-/// `static` initializer. It includes the `RemoteAudioVolumeControl`
-/// attribute.
+/// The macro expands to a [`ServiceRecord`] value and can be used in a
+/// `static` initializer. It includes the `RemoteAudioVolumeControl` attribute.
+/// Pass `name: b"..."` to override the default service name.
 #[macro_export]
 macro_rules! hsp_headset_record {
-    ($server_channel:expr) => {{
+    (name: $name:expr, $server_channel:expr $(,)?) => {
+        $crate::__hsp_headset_record!($name, $server_channel)
+    };
+    ($server_channel:expr $(,)?) => {
+        $crate::__hsp_headset_record!(b"Headset", $server_channel)
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __hsp_headset_record {
+    ($name:expr, $server_channel:expr) => {{
         const CHANNEL: u8 = $server_channel;
         const _: () = assert!(
             CHANNEL >= 1 && CHANNEL <= 30,
             "RFCOMM server channel must be between 1 and 30"
         );
-        $crate::sdp_record! {
+        $crate::sdp_record_value! {
             handle: $crate::hsp::sdp::HEADSET_HANDLE,
             classes: [$crate::hsp::sdp::sdp_well_known::HEADSET],
             protocols: [
@@ -66,7 +71,7 @@ macro_rules! hsp_headset_record {
                 $crate::hsp::sdp::HSP_PROFILE,
                 $crate::hsp::sdp::Value::Uint16($crate::hsp::sdp::HSP_VERSION),
             ],
-            name: b"Headset",
+            name: $name,
             attributes: [
                 (
                     $crate::hsp::sdp::REMOTE_AUDIO_VOLUME_CONTROL,
@@ -79,18 +84,29 @@ macro_rules! hsp_headset_record {
 
 /// Builds an Audio Gateway service record for `server_channel`.
 ///
-/// The macro expands to a `&'static [ServiceRecord; 1]` and can be used in a
-/// `static` initializer. It includes the `RemoteAudioVolumeControl`
-/// attribute.
+/// The macro expands to a [`ServiceRecord`] value and can be used in a
+/// `static` initializer. It includes the `RemoteAudioVolumeControl` attribute.
+/// Pass `name: b"..."` to override the default service name.
 #[macro_export]
 macro_rules! hsp_audio_gateway_record {
-    ($server_channel:expr) => {{
+    (name: $name:expr, $server_channel:expr $(,)?) => {
+        $crate::__hsp_audio_gateway_record!($name, $server_channel)
+    };
+    ($server_channel:expr $(,)?) => {
+        $crate::__hsp_audio_gateway_record!(b"Headset Audio Gateway", $server_channel)
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __hsp_audio_gateway_record {
+    ($name:expr, $server_channel:expr) => {{
         const CHANNEL: u8 = $server_channel;
         const _: () = assert!(
             CHANNEL >= 1 && CHANNEL <= 30,
             "RFCOMM server channel must be between 1 and 30"
         );
-        $crate::sdp_record! {
+        $crate::sdp_record_value! {
             handle: $crate::hsp::sdp::AUDIO_GATEWAY_HANDLE,
             classes: [$crate::hsp::sdp::sdp_well_known::HEADSET_AUDIO_GATEWAY],
             protocols: [
@@ -101,7 +117,7 @@ macro_rules! hsp_audio_gateway_record {
                 $crate::hsp::sdp::HSP_PROFILE,
                 $crate::hsp::sdp::Value::Uint16($crate::hsp::sdp::HSP_VERSION),
             ],
-            name: b"Headset Audio Gateway",
+            name: $name,
             attributes: [
                 (
                     $crate::hsp::sdp::REMOTE_AUDIO_VOLUME_CONTROL,
@@ -116,12 +132,10 @@ macro_rules! hsp_audio_gateway_record {
 #[macro_export]
 macro_rules! hsp_records {
     ($server_channel:expr) => {{
-        static HEADSET_RECORDS: [$crate::hsp::sdp::ServiceRecord; 1] =
-            *$crate::hsp_headset_record!($server_channel);
-        static GATEWAY_RECORDS: [$crate::hsp::sdp::ServiceRecord; 1] =
-            *$crate::hsp_audio_gateway_record!($server_channel);
-        static RECORDS: [$crate::hsp::sdp::ServiceRecord; 2] =
-            [HEADSET_RECORDS[0], GATEWAY_RECORDS[0]];
+        static RECORDS: [$crate::ServiceRecord; 2] = [
+            $crate::hsp_headset_record!($server_channel),
+            $crate::hsp_audio_gateway_record!($server_channel),
+        ];
         &RECORDS
     }};
 }
@@ -158,25 +172,26 @@ impl RecordInfo {
 
 /// Parses a decoded HSP attribute list.
 pub fn parse_record(attributes: AttributeList<'_>) -> Result<RecordInfo, Error> {
+    let view = RecordView::new(attributes);
     let mut info = RecordInfo::default();
 
-    for uuid in service_class_ids(attributes) {
+    for uuid in view.classes() {
         info.headset |= uuid.matches(well_known::HEADSET);
         info.audio_gateway |= uuid.matches(well_known::HEADSET_AUDIO_GATEWAY);
     }
 
-    info.server_channel = attributes
-        .get(PROTOCOL_DESCRIPTOR_LIST)
-        .and_then(server_channel_from_protocols);
+    info.server_channel = view.rfcomm_channel();
 
-    if let Some(element) = attributes.get(REMOTE_AUDIO_VOLUME_CONTROL) {
-        info.volume_control = element
-            .as_bool()
-            .or_else(|| element.as_uint().map(|value| value != 0))
-            .unwrap_or(false);
-    }
+    info.volume_control = view
+        .attribute(REMOTE_AUDIO_VOLUME_CONTROL)
+        .and_then(|element| {
+            element
+                .as_bool()
+                .or_else(|| element.as_uint().map(|value| value != 0))
+        })
+        .unwrap_or(false);
 
-    info.profile_version = profile_version(attributes, HSP_PROFILE).unwrap_or(0);
+    info.profile_version = view.profile_version(HSP_PROFILE).unwrap_or(0);
 
     if info.server_channel.is_none() {
         return Err(Error::NotFound);
@@ -189,23 +204,26 @@ pub(crate) type Discovery = CoreDiscovery<RecordInfo>;
 
 pub(crate) use bt_classic_core::sdp::DiscoveryAction as SdpAction;
 
-static DISCOVERY_ATTRIBUTES: [AttributeRange; 4] = [
-    AttributeRange::single(SERVICE_CLASS_ID_LIST),
-    AttributeRange::single(PROTOCOL_DESCRIPTOR_LIST),
-    AttributeRange::single(BLUETOOTH_PROFILE_DESCRIPTOR_LIST),
-    AttributeRange::single(REMOTE_AUDIO_VOLUME_CONTROL),
-];
-
 /// Creates an idle Headset-side discovery.
 #[must_use]
 pub(crate) const fn discovery() -> Discovery {
-    Discovery::new(well_known::HEADSET_AUDIO_GATEWAY, &DISCOVERY_ATTRIBUTES)
+    Discovery::new(
+        well_known::HEADSET_AUDIO_GATEWAY,
+        bt_classic_core::sdp_discovery_attributes![bt_classic_core::sdp::AttributeRange::single(
+            REMOTE_AUDIO_VOLUME_CONTROL
+        )],
+    )
 }
 
 /// Creates an idle Audio-Gateway-side discovery (the peer's Headset record).
 #[must_use]
 pub(crate) const fn discovery_for_audio_gateway() -> Discovery {
-    Discovery::new(well_known::HEADSET, &DISCOVERY_ATTRIBUTES)
+    Discovery::new(
+        well_known::HEADSET,
+        bt_classic_core::sdp_discovery_attributes![bt_classic_core::sdp::AttributeRange::single(
+            REMOTE_AUDIO_VOLUME_CONTROL
+        )],
+    )
 }
 
 /// Feeds one core event to `discovery`.
@@ -272,11 +290,12 @@ pub(crate) fn handle_input(
 mod tests {
     use super::*;
     use bt_classic_core::sdp::{Attribute, ServiceRecord, Value};
+    use bt_classic_rfcomm::sdp::server_channel_from_protocols;
 
     #[test]
     fn records_have_the_expected_shape() {
-        static HEADSET_RECORDS: [ServiceRecord; 1] = *crate::hsp_headset_record!(7);
-        static GATEWAY_RECORDS: [ServiceRecord; 1] = *crate::hsp_audio_gateway_record!(7);
+        static HEADSET_RECORDS: [ServiceRecord; 1] = [crate::hsp_headset_record!(7)];
+        static GATEWAY_RECORDS: [ServiceRecord; 1] = [crate::hsp_audio_gateway_record!(7)];
         let headset = &HEADSET_RECORDS[0];
         let gateway = &GATEWAY_RECORDS[0];
 

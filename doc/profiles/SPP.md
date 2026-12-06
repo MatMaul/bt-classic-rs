@@ -32,17 +32,17 @@ record-handle range (`RFCOMM_HANDLE_RANGE`):
 - `BluetoothProfileDescriptorList` contains SPP (`0x1101`) and version 1.2
   (`0x0102`).
 - `ServiceName` defaults to `Serial Port`; pass a byte string as the second
-  argument to override it.
+  argument or use `name: b"..."` to override it.
 
 `spp_record!` expands to a `&'static [ServiceRecord; 1]`, like the records in
 the other profile crates. It can be composed with `sdp_records!` and other
 profile records.
 
-Client discovery searches for the Serial Port service class and requests
-`ServiceClassIDList`, `ProtocolDescriptorList`, and
-`BluetoothProfileDescriptorList`. `sdp::parse_record` validates that the record
-carries the SPP class and an RFCOMM server channel, and reports the advertised
-profile version.
+Client discovery searches for the Serial Port service class and requests the
+common `sdp_discovery_attributes!` set (class list, protocol list, profile
+descriptor list, service name, and supported features). `sdp::parse_record`
+validates that the record carries the SPP class and an RFCOMM server channel,
+and reports the advertised profile version.
 
 ## Driving the facade
 

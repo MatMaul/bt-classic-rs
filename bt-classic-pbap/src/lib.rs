@@ -52,7 +52,9 @@ mod server;
 pub mod vcard;
 
 /// Composes a static SDP service record. See [`bt_classic_core::sdp_record`].
+pub use bt_classic_core::sdp_obex_record;
 pub use bt_classic_core::sdp_record;
+pub use bt_classic_core::sdp_record_value;
 
 pub use bt_classic_obex::{ObexAction as PbapAction, RfcommObexAction};
 pub use client::PbapClient;
@@ -61,9 +63,9 @@ pub use params::{ApplicationParameters, tag as parameter};
 pub use profile::{
     ClientEvent, ClientState, GOEP_L2CAP_PSM_ATTRIBUTE, MAX_CARD_NAME, MAX_HANDLE, MAX_PATH,
     MAX_PATH_ELEMENT, OBEX_VERSION, ObjectType, Order, PBAP, PCE, PHONEBOOK_TYPE, PROFILE_VERSION,
-    PSE, PSM, TARGET, PbapConfig, PbapRequest, Phonebook, PropertyMask, Repository, SETPATH_DIR_UP,
+    PSE, PSM, PbapConfig, PbapRequest, Phonebook, PropertyMask, Repository, SETPATH_DIR_UP,
     SETPATH_DONT_CREATE, SUPPORTED_FEATURES_ATTRIBUTE, SearchProperty, ServerEvent,
-    SupportedFeatures, VCARD_LISTING_TYPE, VCARD_TYPE, VCardFormat, VCardSelectorOperator,
+    SupportedFeatures, TARGET, VCARD_LISTING_TYPE, VCARD_TYPE, VCardFormat, VCardSelectorOperator,
     channel_params,
 };
 pub use server::PbapServer;

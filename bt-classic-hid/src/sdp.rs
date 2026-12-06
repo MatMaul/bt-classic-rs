@@ -10,12 +10,8 @@
 //! profile crates.
 
 use bt_classic_core::{
-    AttributeList, AttributeRange, Uuid,
-    sdp::{
-        ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST, BLUETOOTH_PROFILE_DESCRIPTOR_LIST,
-        PROTOCOL_DESCRIPTOR_LIST, SERVICE_CLASS_ID_LIST, l2cap_psm, profile_version, protocol_psm,
-        service_class_ids, well_known,
-    },
+    AttributeList, Uuid,
+    sdp::{ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST, RecordView, protocol_psm, well_known},
 };
 
 use crate::descriptor::{self as hid_descriptor, REPORT_DESCRIPTOR_TYPE};
@@ -78,8 +74,9 @@ pub const HID_BOOT_DEVICE: u16 = 0x020e;
 
 /// Builds a HID Device service record.
 ///
-/// The macro expands to a `&'static [ServiceRecord; 1]` and can initialize a
-/// `static`. `descriptor` is the HID report descriptor as a byte slice.
+/// The macro expands to a [`ServiceRecord`] value and can initialize a
+/// `static`. `descriptor` is the HID report descriptor as a byte slice. The
+/// `name:` field is optional and defaults to `b"HID Device"`.
 #[macro_export]
 macro_rules! hid_device_record {
     (
@@ -94,6 +91,61 @@ macro_rules! hid_device_record {
         normally_connectable: $normally_connectable:expr,
         boot_device: $boot_device:expr
         $(,)?
+    ) => {
+        $crate::__hid_device_record!(
+            $name,
+            $handle,
+            $descriptor,
+            $subclass,
+            $country_code,
+            $virtual_cable,
+            $reconnect_initiate,
+            $remote_wake,
+            $normally_connectable,
+            $boot_device
+        )
+    };
+    (
+        handle: $handle:expr,
+        descriptor: $descriptor:expr,
+        subclass: $subclass:expr,
+        country_code: $country_code:expr,
+        virtual_cable: $virtual_cable:expr,
+        reconnect_initiate: $reconnect_initiate:expr,
+        remote_wake: $remote_wake:expr,
+        normally_connectable: $normally_connectable:expr,
+        boot_device: $boot_device:expr
+        $(,)?
+    ) => {
+        $crate::__hid_device_record!(
+            b"HID Device",
+            $handle,
+            $descriptor,
+            $subclass,
+            $country_code,
+            $virtual_cable,
+            $reconnect_initiate,
+            $remote_wake,
+            $normally_connectable,
+            $boot_device
+        )
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __hid_device_record {
+    (
+        $name:expr,
+        $handle:expr,
+        $descriptor:expr,
+        $subclass:expr,
+        $country_code:expr,
+        $virtual_cable:expr,
+        $reconnect_initiate:expr,
+        $remote_wake:expr,
+        $normally_connectable:expr,
+        $boot_device:expr
     ) => {{
         const DESCRIPTOR_BYTES: &[u8] = $descriptor;
         const DESCRIPTOR_FIELDS: &[$crate::sdp::Value<'static>] = &[
@@ -102,7 +154,7 @@ macro_rules! hid_device_record {
         ];
         const DESCRIPTOR_LIST: &[$crate::sdp::Value<'static>] =
             &[$crate::sdp::Value::Sequence(DESCRIPTOR_FIELDS)];
-        $crate::sdp_record! {
+        $crate::sdp_record_value! {
             handle: $handle,
             classes: [$crate::sdp::HUMAN_INTERFACE_DEVICE],
             protocols: [
@@ -190,7 +242,7 @@ pub const KEYBOARD_HANDLE: u32 = bt_classic_core::HID_HANDLE_RANGE.0;
 pub const MOUSE_HANDLE: u32 = bt_classic_core::HID_HANDLE_RANGE.0 + 1;
 
 /// A boot keyboard service record using the standard boot report descriptor.
-pub static KEYBOARD_RECORD: &[ServiceRecord] = hid_device_record! {
+pub static KEYBOARD_RECORD: &[ServiceRecord] = &[hid_device_record! {
     handle: KEYBOARD_HANDLE,
     name: b"Boot Keyboard",
     descriptor: hid_descriptor::BOOT_KEYBOARD_DESCRIPTOR,
@@ -201,10 +253,10 @@ pub static KEYBOARD_RECORD: &[ServiceRecord] = hid_device_record! {
     remote_wake: true,
     normally_connectable: true,
     boot_device: true,
-};
+}];
 
 /// A boot mouse service record using the standard boot report descriptor.
-pub static MOUSE_RECORD: &[ServiceRecord] = hid_device_record! {
+pub static MOUSE_RECORD: &[ServiceRecord] = &[hid_device_record! {
     handle: MOUSE_HANDLE,
     name: b"Boot Mouse",
     descriptor: hid_descriptor::BOOT_MOUSE_DESCRIPTOR,
@@ -215,7 +267,7 @@ pub static MOUSE_RECORD: &[ServiceRecord] = hid_device_record! {
     remote_wake: true,
     normally_connectable: true,
     boot_device: true,
-};
+}];
 
 /// A validated summary of a HID Device service record.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -286,11 +338,13 @@ pub fn report_descriptor<'a>(attributes: AttributeList<'a>) -> Option<&'a [u8]> 
 /// devices ship an incomplete record, so a missing (or echoed) PSM falls back
 /// to the well-known value instead of making the device undiscoverable.
 pub fn parse_record(attributes: AttributeList<'_>) -> Result<RecordInfo, Error> {
-    if !service_class_ids(attributes).any(|class| class.matches(HUMAN_INTERFACE_DEVICE)) {
+    let view = RecordView::new(attributes);
+    if !view.has_class(HUMAN_INTERFACE_DEVICE) {
         return Err(Error::NotFound);
     }
 
-    let control_psm = l2cap_psm(attributes)
+    let control_psm = view
+        .l2cap_psm()
         .filter(|psm| *psm != 0)
         .unwrap_or(CONTROL_PSM);
     let interrupt_psm = interrupt_psm(attributes)
@@ -304,29 +358,25 @@ pub fn parse_record(attributes: AttributeList<'_>) -> Result<RecordInfo, Error> 
     Ok(RecordInfo {
         control_psm,
         interrupt_psm,
-        profile_version: profile_version(attributes, HUMAN_INTERFACE_DEVICE).unwrap_or(0),
-        release_number: uint(attributes, HID_DEVICE_RELEASE_NUMBER)
-            .and_then(|value| u16::try_from(value).ok())
-            .unwrap_or(0),
-        parser_version: uint(attributes, HID_PARSER_VERSION)
-            .and_then(|value| u16::try_from(value).ok())
-            .unwrap_or(0),
-        subclass: uint(attributes, HID_DEVICE_SUBCLASS)
+        profile_version: view.profile_version(HUMAN_INTERFACE_DEVICE).unwrap_or(0),
+        release_number: view.uint16(HID_DEVICE_RELEASE_NUMBER).unwrap_or(0),
+        parser_version: view.uint16(HID_PARSER_VERSION).unwrap_or(0),
+        subclass: view
+            .uint16(HID_DEVICE_SUBCLASS)
             .and_then(|value| u8::try_from(value).ok())
             .unwrap_or(0),
-        country_code: uint(attributes, HID_COUNTRY_CODE)
+        country_code: view
+            .uint16(HID_COUNTRY_CODE)
             .and_then(|value| u8::try_from(value).ok())
             .unwrap_or(0),
-        virtual_cable: boolean(attributes, HID_VIRTUAL_CABLE),
-        reconnect_initiate: boolean(attributes, HID_RECONNECT_INITIATE),
-        normally_connectable: boolean(attributes, HID_NORMALLY_CONNECTABLE),
-        remote_wake: boolean(attributes, HID_REMOTE_WAKE),
-        battery_power: boolean(attributes, HID_BATTERY_POWER),
-        sdp_disable: boolean(attributes, HID_SDP_DISABLE),
+        virtual_cable: view.bool(HID_VIRTUAL_CABLE) == Some(true),
+        reconnect_initiate: view.bool(HID_RECONNECT_INITIATE) == Some(true),
+        normally_connectable: view.bool(HID_NORMALLY_CONNECTABLE) == Some(true),
+        remote_wake: view.bool(HID_REMOTE_WAKE) == Some(true),
+        battery_power: view.bool(HID_BATTERY_POWER) == Some(true),
+        sdp_disable: view.bool(HID_SDP_DISABLE) == Some(true),
         uses_report_ids: descriptor.is_some_and(hid_descriptor::uses_report_ids),
-        supervision_timeout: uint(attributes, HID_SUPERVISION_TIMEOUT)
-            .and_then(|value| u16::try_from(value).ok())
-            .unwrap_or(0),
+        supervision_timeout: view.uint16(HID_SUPERVISION_TIMEOUT).unwrap_or(0),
     })
 }
 
@@ -342,26 +392,15 @@ fn interrupt_psm(attributes: AttributeList<'_>) -> Option<u16> {
     None
 }
 
-fn uint(attributes: AttributeList<'_>, id: u16) -> Option<u64> {
-    attributes.get(id)?.as_uint()
-}
-
-fn boolean(attributes: AttributeList<'_>, id: u16) -> bool {
-    attributes.get(id).and_then(|value| value.as_bool()) == Some(true)
-}
-
 /// The profile's specialization of the shared SDP discovery machine.
 pub(crate) type Discovery = bt_classic_core::sdp::Discovery<RecordInfo>;
 
 pub(crate) use bt_classic_core::sdp::DiscoveryAction as SdpAction;
 pub(crate) use bt_classic_core::sdp::DiscoveryError;
 
-static DISCOVERY_ATTRIBUTES: [AttributeRange; 5] = [
-    AttributeRange::single(SERVICE_CLASS_ID_LIST),
-    AttributeRange::single(PROTOCOL_DESCRIPTOR_LIST),
-    AttributeRange::single(ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST),
-    AttributeRange::single(BLUETOOTH_PROFILE_DESCRIPTOR_LIST),
-    AttributeRange {
+static DISCOVERY_ATTRIBUTES: &[bt_classic_core::sdp::AttributeRange] = bt_classic_core::sdp_discovery_attributes![
+    bt_classic_core::sdp::AttributeRange::single(ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST),
+    bt_classic_core::sdp::AttributeRange {
         start: HID_DEVICE_RELEASE_NUMBER,
         end: HID_BOOT_DEVICE,
     },
@@ -370,12 +409,13 @@ static DISCOVERY_ATTRIBUTES: [AttributeRange; 5] = [
 /// Creates an idle HID service discovery.
 #[must_use]
 pub(crate) const fn discovery() -> Discovery {
-    Discovery::new(HUMAN_INTERFACE_DEVICE, &DISCOVERY_ATTRIBUTES)
+    Discovery::new(HUMAN_INTERFACE_DEVICE, DISCOVERY_ATTRIBUTES)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bt_classic_core::sdp::{PROTOCOL_DESCRIPTOR_LIST, SERVICE_CLASS_ID_LIST};
     use bt_classic_core::sdp::{Value, server};
 
     #[test]

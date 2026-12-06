@@ -51,18 +51,7 @@ pub const fn rfcomm_protocol(server_channel: u8) -> [Value<'static>; 2] {
 ///
 /// The element must be the sequence value of attribute `0x0004`.
 pub fn server_channel_from_protocols(element: Element<'_>) -> Option<u8> {
-    for protocol in element.sequence()? {
-        let mut fields = protocol.sequence()?;
-        let uuid = fields.next()?.as_uuid()?;
-        if uuid.matches(well_known::RFCOMM) {
-            let channel = fields.next()?.as_uint()?;
-            if channel <= u64::from(frame::MAX_SERVER_CHANNEL) {
-                return Some(channel as u8);
-            }
-            return None;
-        }
-    }
-    None
+    bt_classic_core::sdp::protocol_rfcomm_channel(element)
 }
 
 /// Returns the RFCOMM server channel from a static service record.

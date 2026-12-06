@@ -6,8 +6,8 @@
 //! range so they compose with the other profiles.
 
 use bt_classic_core::{
-    AttributeList, AttributeRange, Uuid,
-    sdp::{Discovery as CoreDiscovery, profile_version, service_class_ids},
+    AttributeList, Uuid,
+    sdp::{Discovery as CoreDiscovery, RecordView},
 };
 use bt_classic_obex::sdp::{Bearer, BearerInfo, BearerPreference};
 
@@ -41,307 +41,134 @@ pub const MAS_HANDLE: u32 = bt_classic_core::MAP_HANDLE_RANGE.0;
 /// Record handle of the Message Notification Server service record.
 pub const MNS_HANDLE: u32 = bt_classic_core::MAP_HANDLE_RANGE.0 + 1;
 
-/// Builds a Message Access Server service record over L2CAP.
+/// Builds a Message Access Server service record for the given bearer.
 ///
-/// The macro expands to a `&'static [ServiceRecord; 1]` and can initialize a
-/// `static`.
+/// `bearer` is `l2cap(psm)`, `rfcomm(channel)`, or `dual(psm, channel)`.
+/// The macro expands to a [`ServiceRecord`] value and composes with
+/// `sdp_records!`. Pass `name: b"..."` to override the default service name.
 #[macro_export]
 macro_rules! mas_record {
-    ($psm:expr, $instance:expr, $message_types:expr, $features:expr) => {{
-        const RECORD_PSM: u16 = $psm;
-        const RECORD_INSTANCE: u8 = $instance;
-        const RECORD_MESSAGE_TYPES: u8 = ($message_types).bits();
-        const RECORD_FEATURES: u32 = ($features).bits();
-        $crate::sdp_record! {
-            handle: $crate::sdp::MAS_HANDLE,
-            classes: [
-                $crate::sdp::MAS,
-            ],
-            protocols: [
-                [
-                    $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::L2CAP),
-                    $crate::sdp::Value::Uint16(RECORD_PSM),
-                ],
-                [
-                    $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::OBEX),
-                    $crate::sdp::Value::Uint16($crate::sdp::OBEX_VERSION),
-                ],
-            ],
-            profile: [
-                $crate::sdp::MAP,
-                $crate::sdp::Value::Uint16($crate::sdp::PROFILE_VERSION),
-            ],
-            name: b"Message Access Server",
-            attributes: [
-                (
-                    $crate::sdp::GOEP_L2CAP_PSM_ATTRIBUTE,
-                    $crate::sdp::Value::Uint16(RECORD_PSM),
-                ),
-                (
-                    $crate::sdp::MAS_INSTANCE_ID_ATTRIBUTE,
-                    $crate::sdp::Value::Uint(RECORD_INSTANCE as u64),
-                ),
-                (
-                    $crate::sdp::SUPPORTED_MESSAGE_TYPES_ATTRIBUTE,
-                    $crate::sdp::Value::Uint(RECORD_MESSAGE_TYPES as u64),
-                ),
-                (
-                    $crate::sdp::SUPPORTED_FEATURES_ATTRIBUTE,
-                    $crate::sdp::Value::Uint32(RECORD_FEATURES),
-                ),
-            ],
-        }
-    }};
+    {
+        name: $name:expr,
+        bearer: $bearer:ident $(($($bearer_arg:expr),* $(,)?))?,
+        instance: $instance:expr,
+        message_types: $message_types:expr,
+        features: $features:expr $(,)?
+    } => {
+        $crate::__mas_record!(
+            $name,
+            $bearer $(($($bearer_arg),*))?,
+            $instance,
+            $message_types,
+            $features
+        )
+    };
+    {
+        bearer: $bearer:ident $(($($bearer_arg:expr),* $(,)?))?,
+        instance: $instance:expr,
+        message_types: $message_types:expr,
+        features: $features:expr $(,)?
+    } => {
+        $crate::__mas_record!(
+            b"Message Access Server",
+            $bearer $(($($bearer_arg),*))?,
+            $instance,
+            $message_types,
+            $features
+        )
+    };
 }
 
-/// Builds a Message Access Server service record over RFCOMM.
+#[doc(hidden)]
 #[macro_export]
-macro_rules! mas_rfcomm_record {
-    ($channel:expr, $instance:expr, $message_types:expr, $features:expr) => {{
-        const RECORD_CHANNEL: u8 = $channel;
-        const RECORD_INSTANCE: u8 = $instance;
-        const RECORD_MESSAGE_TYPES: u8 = ($message_types).bits();
-        const RECORD_FEATURES: u32 = ($features).bits();
-        $crate::sdp_record! {
+macro_rules! __mas_record {
+    (
+        $name:expr,
+        $bearer:ident $(($($bearer_arg:expr),* $(,)?))?,
+        $instance:expr,
+        $message_types:expr,
+        $features:expr
+    ) => {{
+        $crate::sdp_obex_record! {
             handle: $crate::sdp::MAS_HANDLE,
-            classes: [
-                $crate::sdp::MAS,
-            ],
-            protocols: [
-                [
-                    $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::L2CAP),
-                    $crate::sdp::Value::Uint16($crate::sdp::RFCOMM_PSM),
-                ],
-                [
-                    $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::RFCOMM),
-                    $crate::sdp::Value::Uint(RECORD_CHANNEL as u64),
-                ],
-                [
-                    $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::OBEX),
-                    $crate::sdp::Value::Uint16($crate::sdp::OBEX_VERSION),
-                ],
-            ],
+            classes: [$crate::sdp::MAS],
             profile: [
                 $crate::sdp::MAP,
                 $crate::sdp::Value::Uint16($crate::sdp::PROFILE_VERSION),
             ],
-            name: b"Message Access Server",
+            name: $name,
+            obex_version: $crate::sdp::OBEX_VERSION,
+            bearer: $bearer $(($($bearer_arg),*))?,
             attributes: [
                 (
                     $crate::sdp::MAS_INSTANCE_ID_ATTRIBUTE,
-                    $crate::sdp::Value::Uint(RECORD_INSTANCE as u64),
+                    $crate::sdp::Value::Uint(($instance) as u64),
                 ),
                 (
                     $crate::sdp::SUPPORTED_MESSAGE_TYPES_ATTRIBUTE,
-                    $crate::sdp::Value::Uint(RECORD_MESSAGE_TYPES as u64),
+                    $crate::sdp::Value::Uint(($message_types).bits() as u64),
                 ),
                 (
                     $crate::sdp::SUPPORTED_FEATURES_ATTRIBUTE,
-                    $crate::sdp::Value::Uint32(RECORD_FEATURES),
+                    $crate::sdp::Value::Uint32(($features).bits()),
                 ),
             ],
         }
     }};
 }
 
-/// Builds a dual-bearer Message Access Server service record.
-#[macro_export]
-macro_rules! mas_dual_record {
-    ($psm:expr, $channel:expr, $instance:expr, $message_types:expr, $features:expr) => {{
-        const RECORD_PSM: u16 = $psm;
-        const RECORD_CHANNEL: u8 = $channel;
-        const RECORD_INSTANCE: u8 = $instance;
-        const RECORD_MESSAGE_TYPES: u8 = ($message_types).bits();
-        const RECORD_FEATURES: u32 = ($features).bits();
-        $crate::sdp_record! {
-            handle: $crate::sdp::MAS_HANDLE,
-            classes: [
-                $crate::sdp::MAS,
-            ],
-            protocols: [
-                [
-                    $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::L2CAP),
-                    $crate::sdp::Value::Uint16(RECORD_PSM),
-                ],
-                [
-                    $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::OBEX),
-                    $crate::sdp::Value::Uint16($crate::sdp::OBEX_VERSION),
-                ],
-            ],
-            profile: [
-                $crate::sdp::MAP,
-                $crate::sdp::Value::Uint16($crate::sdp::PROFILE_VERSION),
-            ],
-            name: b"Message Access Server",
-            additional: [
-                [
-                    [
-                        $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::L2CAP),
-                        $crate::sdp::Value::Uint16($crate::sdp::RFCOMM_PSM),
-                    ],
-                    [
-                        $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::RFCOMM),
-                        $crate::sdp::Value::Uint(RECORD_CHANNEL as u64),
-                    ],
-                    [
-                        $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::OBEX),
-                        $crate::sdp::Value::Uint16($crate::sdp::OBEX_VERSION),
-                    ],
-                ],
-            ],
-            attributes: [
-                (
-                    $crate::sdp::GOEP_L2CAP_PSM_ATTRIBUTE,
-                    $crate::sdp::Value::Uint16(RECORD_PSM),
-                ),
-                (
-                    $crate::sdp::MAS_INSTANCE_ID_ATTRIBUTE,
-                    $crate::sdp::Value::Uint(RECORD_INSTANCE as u64),
-                ),
-                (
-                    $crate::sdp::SUPPORTED_MESSAGE_TYPES_ATTRIBUTE,
-                    $crate::sdp::Value::Uint(RECORD_MESSAGE_TYPES as u64),
-                ),
-                (
-                    $crate::sdp::SUPPORTED_FEATURES_ATTRIBUTE,
-                    $crate::sdp::Value::Uint32(RECORD_FEATURES),
-                ),
-            ],
-        }
-    }};
-}
-
-/// Builds a Message Notification Server service record over L2CAP.
+/// Builds a Message Notification Server service record for the given bearer.
+///
+/// `bearer` is `l2cap(psm)`, `rfcomm(channel)`, or `dual(psm, channel)`.
+/// The macro expands to a [`ServiceRecord`] value and composes with
+/// `sdp_records!`. Pass `name: b"..."` to override the default service name.
 #[macro_export]
 macro_rules! mns_record {
-    ($psm:expr, $features:expr) => {{
-        const RECORD_PSM: u16 = $psm;
-        const RECORD_FEATURES: u32 = ($features).bits();
-        $crate::sdp_record! {
-            handle: $crate::sdp::MNS_HANDLE,
-            classes: [
-                $crate::sdp::MNS,
-            ],
-            protocols: [
-                [
-                    $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::L2CAP),
-                    $crate::sdp::Value::Uint16(RECORD_PSM),
-                ],
-                [
-                    $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::OBEX),
-                    $crate::sdp::Value::Uint16($crate::sdp::OBEX_VERSION),
-                ],
-            ],
-            profile: [
-                $crate::sdp::MAP,
-                $crate::sdp::Value::Uint16($crate::sdp::PROFILE_VERSION),
-            ],
-            name: b"Message Notification Server",
-            attributes: [
-                (
-                    $crate::sdp::GOEP_L2CAP_PSM_ATTRIBUTE,
-                    $crate::sdp::Value::Uint16(RECORD_PSM),
-                ),
-                (
-                    $crate::sdp::SUPPORTED_FEATURES_ATTRIBUTE,
-                    $crate::sdp::Value::Uint32(RECORD_FEATURES),
-                ),
-            ],
-        }
-    }};
+    {
+        name: $name:expr,
+        bearer: $bearer:ident $(($($bearer_arg:expr),* $(,)?))?,
+        features: $features:expr $(,)?
+    } => {
+        $crate::__mns_record!(
+            $name,
+            $bearer $(($($bearer_arg),*))?,
+            $features
+        )
+    };
+    {
+        bearer: $bearer:ident $(($($bearer_arg:expr),* $(,)?))?,
+        features: $features:expr $(,)?
+    } => {
+        $crate::__mns_record!(
+            b"Message Notification Server",
+            $bearer $(($($bearer_arg),*))?,
+            $features
+        )
+    };
 }
 
-/// Builds a Message Notification Server service record over RFCOMM.
+#[doc(hidden)]
 #[macro_export]
-macro_rules! mns_rfcomm_record {
-    ($channel:expr, $features:expr) => {{
-        const RECORD_CHANNEL: u8 = $channel;
-        const RECORD_FEATURES: u32 = ($features).bits();
-        $crate::sdp_record! {
+macro_rules! __mns_record {
+    (
+        $name:expr,
+        $bearer:ident $(($($bearer_arg:expr),* $(,)?))?,
+        $features:expr
+    ) => {{
+        $crate::sdp_obex_record! {
             handle: $crate::sdp::MNS_HANDLE,
-            classes: [
-                $crate::sdp::MNS,
-            ],
-            protocols: [
-                [
-                    $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::L2CAP),
-                    $crate::sdp::Value::Uint16($crate::sdp::RFCOMM_PSM),
-                ],
-                [
-                    $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::RFCOMM),
-                    $crate::sdp::Value::Uint(RECORD_CHANNEL as u64),
-                ],
-                [
-                    $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::OBEX),
-                    $crate::sdp::Value::Uint16($crate::sdp::OBEX_VERSION),
-                ],
-            ],
+            classes: [$crate::sdp::MNS],
             profile: [
                 $crate::sdp::MAP,
                 $crate::sdp::Value::Uint16($crate::sdp::PROFILE_VERSION),
             ],
-            name: b"Message Notification Server",
+            name: $name,
+            obex_version: $crate::sdp::OBEX_VERSION,
+            bearer: $bearer $(($($bearer_arg),*))?,
             attributes: [
                 (
                     $crate::sdp::SUPPORTED_FEATURES_ATTRIBUTE,
-                    $crate::sdp::Value::Uint32(RECORD_FEATURES),
-                ),
-            ],
-        }
-    }};
-}
-
-/// Builds a dual-bearer Message Notification Server service record.
-#[macro_export]
-macro_rules! mns_dual_record {
-    ($psm:expr, $channel:expr, $features:expr) => {{
-        const RECORD_PSM: u16 = $psm;
-        const RECORD_CHANNEL: u8 = $channel;
-        const RECORD_FEATURES: u32 = ($features).bits();
-        $crate::sdp_record! {
-            handle: $crate::sdp::MNS_HANDLE,
-            classes: [
-                $crate::sdp::MNS,
-            ],
-            protocols: [
-                [
-                    $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::L2CAP),
-                    $crate::sdp::Value::Uint16(RECORD_PSM),
-                ],
-                [
-                    $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::OBEX),
-                    $crate::sdp::Value::Uint16($crate::sdp::OBEX_VERSION),
-                ],
-            ],
-            profile: [
-                $crate::sdp::MAP,
-                $crate::sdp::Value::Uint16($crate::sdp::PROFILE_VERSION),
-            ],
-            name: b"Message Notification Server",
-            additional: [
-                [
-                    [
-                        $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::L2CAP),
-                        $crate::sdp::Value::Uint16($crate::sdp::RFCOMM_PSM),
-                    ],
-                    [
-                        $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::RFCOMM),
-                        $crate::sdp::Value::Uint(RECORD_CHANNEL as u64),
-                    ],
-                    [
-                        $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::OBEX),
-                        $crate::sdp::Value::Uint16($crate::sdp::OBEX_VERSION),
-                    ],
-                ],
-            ],
-            attributes: [
-                (
-                    $crate::sdp::GOEP_L2CAP_PSM_ATTRIBUTE,
-                    $crate::sdp::Value::Uint16(RECORD_PSM),
-                ),
-                (
-                    $crate::sdp::SUPPORTED_FEATURES_ATTRIBUTE,
-                    $crate::sdp::Value::Uint32(RECORD_FEATURES),
+                    $crate::sdp::Value::Uint32(($features).bits()),
                 ),
             ],
         }
@@ -349,15 +176,18 @@ macro_rules! mns_dual_record {
 }
 
 /// The default Message Access Server service record on the OBEX PSM.
-pub static MAS_RECORD: &[ServiceRecord] = mas_record!(
-    PSM,
-    DEFAULT_MAS_INSTANCE_ID,
-    DEFAULT_MESSAGE_TYPES,
-    DEFAULT_FEATURES
-);
+pub static MAS_RECORD: &[ServiceRecord] = &[mas_record! {
+    bearer: l2cap(PSM),
+    instance: DEFAULT_MAS_INSTANCE_ID,
+    message_types: DEFAULT_MESSAGE_TYPES,
+    features: DEFAULT_FEATURES,
+}];
 
 /// The default Message Notification Server service record on the MNS PSM.
-pub static MNS_RECORD: &[ServiceRecord] = mns_record!(crate::profile::MNS_PSM, DEFAULT_FEATURES);
+pub static MNS_RECORD: &[ServiceRecord] = &[mns_record! {
+    bearer: l2cap(crate::profile::MNS_PSM),
+    features: DEFAULT_FEATURES,
+}];
 
 /// A validated summary of a MAP service record.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -413,9 +243,10 @@ pub fn parse_record_with_preference(
     attributes: AttributeList<'_>,
     preference: BearerPreference,
 ) -> Result<RecordInfo, Error> {
+    let view = RecordView::new(attributes);
     let mut info = RecordInfo::default();
 
-    for uuid in service_class_ids(attributes) {
+    for uuid in view.classes() {
         info.mas |= uuid.matches(MAS);
         info.mns |= uuid.matches(MNS);
     }
@@ -428,21 +259,17 @@ pub fn parse_record_with_preference(
     info.rfcomm_channel = rfcomm_channel;
     info.bearer = preference.choose(l2cap_psm, rfcomm_channel);
 
-    info.profile_version = profile_version(attributes, MAP).unwrap_or(0);
-    info.mas_instance_id = attributes
-        .get(MAS_INSTANCE_ID_ATTRIBUTE)
-        .and_then(|element| element.as_uint())
+    info.profile_version = view.profile_version(MAP).unwrap_or(0);
+    info.mas_instance_id = view
+        .uint16(MAS_INSTANCE_ID_ATTRIBUTE)
         .and_then(|value| u8::try_from(value).ok());
-    info.supported_message_types = attributes
-        .get(SUPPORTED_MESSAGE_TYPES_ATTRIBUTE)
-        .and_then(|element| element.as_uint())
+    info.supported_message_types = view
+        .uint16(SUPPORTED_MESSAGE_TYPES_ATTRIBUTE)
         .and_then(|value| u8::try_from(value).ok())
         .map(SupportedMessageType::from_bits)
         .unwrap_or(SupportedMessageType::NONE);
-    info.supported_features = attributes
-        .get(SUPPORTED_FEATURES_ATTRIBUTE)
-        .and_then(|element| element.as_uint())
-        .and_then(|value| u32::try_from(value).ok())
+    info.supported_features = view
+        .uint32(SUPPORTED_FEATURES_ATTRIBUTE)
         .map(SupportedFeatures::from_bits)
         .unwrap_or(SupportedFeatures::NONE);
 
@@ -458,27 +285,24 @@ pub(crate) type Discovery = CoreDiscovery<RecordInfo>;
 pub(crate) use bt_classic_core::sdp::DiscoveryAction as SdpAction;
 pub(crate) use bt_classic_core::sdp::DiscoveryError;
 
-static DISCOVERY_ATTRIBUTES_WITH_FEATURES: [AttributeRange; 8] = [
-    AttributeRange::single(SERVICE_CLASS_ID_LIST),
-    AttributeRange::single(PROTOCOL_DESCRIPTOR_LIST),
-    AttributeRange::single(ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST),
-    AttributeRange::single(BLUETOOTH_PROFILE_DESCRIPTOR_LIST),
-    AttributeRange::single(GOEP_L2CAP_PSM_ATTRIBUTE),
-    AttributeRange::single(MAS_INSTANCE_ID_ATTRIBUTE),
-    AttributeRange::single(SUPPORTED_MESSAGE_TYPES_ATTRIBUTE),
-    AttributeRange::single(SUPPORTED_FEATURES_ATTRIBUTE),
+static DISCOVERY_ATTRIBUTES_WITH_FEATURES: &[bt_classic_core::sdp::AttributeRange] = bt_classic_core::sdp_discovery_attributes![
+    bt_classic_core::sdp::AttributeRange::single(ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST),
+    bt_classic_core::sdp::AttributeRange::single(GOEP_L2CAP_PSM_ATTRIBUTE),
+    bt_classic_core::sdp::AttributeRange::single(MAS_INSTANCE_ID_ATTRIBUTE),
+    bt_classic_core::sdp::AttributeRange::single(SUPPORTED_MESSAGE_TYPES_ATTRIBUTE),
+    bt_classic_core::sdp::AttributeRange::single(SUPPORTED_FEATURES_ATTRIBUTE),
 ];
 
 /// Creates an idle MAS client discovery.
 #[must_use]
 pub(crate) const fn mas_discovery() -> Discovery {
-    Discovery::new(MAS, &DISCOVERY_ATTRIBUTES_WITH_FEATURES)
+    Discovery::new(MAS, DISCOVERY_ATTRIBUTES_WITH_FEATURES)
 }
 
 /// Creates an idle MNS client discovery.
 #[must_use]
 pub(crate) const fn mns_discovery() -> Discovery {
-    Discovery::new(MNS, &DISCOVERY_ATTRIBUTES_WITH_FEATURES)
+    Discovery::new(MNS, DISCOVERY_ATTRIBUTES_WITH_FEATURES)
 }
 
 /// Returns the SDP UUID searched for a MAS client.
@@ -543,12 +367,12 @@ mod tests {
 
     #[test]
     fn rfcomm_mas_record_advertises_its_server_channel() {
-        static RECORD: &[ServiceRecord] = crate::mas_rfcomm_record!(
-            5,
-            2,
-            SupportedMessageType::SMS_GSM,
-            SupportedFeatures::MANDATORY
-        );
+        static RECORD: &[ServiceRecord] = &[crate::mas_record! {
+            bearer: rfcomm(5),
+            instance: 2,
+            message_types: SupportedMessageType::SMS_GSM,
+            features: SupportedFeatures::MANDATORY,
+        }];
         server::validate_records(RECORD).unwrap();
         let info = parse(&RECORD[0], BearerPreference::RfcommOnly).unwrap();
         assert_eq!(info.bearer, Some(Bearer::Rfcomm { server_channel: 5 }));
@@ -562,13 +386,12 @@ mod tests {
 
     #[test]
     fn dual_mas_record_advertises_both_bearers() {
-        static RECORD: &[ServiceRecord] = crate::mas_dual_record!(
-            0x1001,
-            7,
-            1,
-            SupportedMessageType::ALL,
-            SupportedFeatures::ALL
-        );
+        static RECORD: &[ServiceRecord] = &[crate::mas_record! {
+            bearer: dual(0x1001, 7),
+            instance: 1,
+            message_types: SupportedMessageType::ALL,
+            features: SupportedFeatures::ALL,
+        }];
         server::validate_records(RECORD).unwrap();
         let l2cap = parse(&RECORD[0], BearerPreference::PreferL2cap).unwrap();
         assert_eq!(l2cap.bearer, Some(Bearer::L2cap { psm: 0x1001 }));
@@ -580,12 +403,12 @@ mod tests {
 
     #[test]
     fn bearer_specific_preferences_reject_the_other_bearer() {
-        static RFCOMM: &[ServiceRecord] = crate::mas_rfcomm_record!(
-            3,
-            0,
-            SupportedMessageType::ALL,
-            SupportedFeatures::MANDATORY
-        );
+        static RFCOMM: &[ServiceRecord] = &[crate::mas_record! {
+            bearer: rfcomm(3),
+            instance: 0,
+            message_types: SupportedMessageType::ALL,
+            features: SupportedFeatures::MANDATORY,
+        }];
         assert_eq!(
             parse(&RFCOMM[0], BearerPreference::L2capOnly),
             Err(Error::NotFound)
@@ -593,6 +416,33 @@ mod tests {
         assert_eq!(
             parse(&MAS_RECORD[0], BearerPreference::RfcommOnly),
             Err(Error::NotFound)
+        );
+    }
+
+    #[test]
+    fn custom_service_name_overrides_the_default() {
+        static RECORD: &[ServiceRecord] = &[crate::mas_record! {
+            name: b"Alice's MAS",
+            bearer: l2cap(PSM),
+            instance: 0,
+            message_types: SupportedMessageType::ALL,
+            features: SupportedFeatures::MANDATORY,
+        }];
+        server::validate_records(RECORD).unwrap();
+        assert_eq!(
+            RECORD[0].attribute(bt_classic_core::sdp::SERVICE_NAME),
+            Some(&Attribute {
+                id: bt_classic_core::sdp::SERVICE_NAME,
+                value: Value::Text(b"Alice's MAS"),
+            })
+        );
+        assert_eq!(
+            MAS_RECORD[0].attribute(bt_classic_core::sdp::SERVICE_NAME),
+            Some(&Attribute {
+                id: bt_classic_core::sdp::SERVICE_NAME,
+                value: Value::Text(b"Message Access Server"),
+            }),
+            "the default service name must be preserved"
         );
     }
 

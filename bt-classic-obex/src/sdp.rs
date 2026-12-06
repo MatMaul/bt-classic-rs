@@ -10,23 +10,19 @@
 //! HFP, AVRCP, and RFCOMM records.
 
 use bt_classic_core::{
-    AttributeList, AttributeRange, Uuid,
-    sdp::{Discovery as CoreDiscovery, profile_version, service_class_ids, well_known},
+    AttributeList, Uuid,
+    sdp::{
+        Discovery as CoreDiscovery, RecordView, protocol_psm, protocol_rfcomm_channel, well_known,
+    },
 };
 
 use crate::error::Error;
 
 pub use bt_classic_core::sdp::{
     ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST, Attribute, BLUETOOTH_PROFILE_DESCRIPTOR_LIST,
-    BROWSE_GROUP_LIST, PROTOCOL_DESCRIPTOR_LIST, SERVICE_CLASS_ID_LIST, SERVICE_RECORD_HANDLE,
-    ServiceRecord, Value, well_known as sdp_well_known,
+    BROWSE_GROUP_LIST, GOEP_L2CAP_PSM, PROTOCOL_DESCRIPTOR_LIST, SERVICE_CLASS_ID_LIST,
+    SERVICE_NAME, SERVICE_RECORD_HANDLE, ServiceRecord, Value, well_known as sdp_well_known,
 };
-
-/// The `ServiceName` attribute ID.
-pub const SERVICE_NAME: u16 = 0x0100;
-
-/// The `GoepL2capPsm` attribute ID.
-pub const GOEP_L2CAP_PSM: u16 = 0x0200;
 
 /// The L2CAP PSM used by OBEX, BIP, and AVRCP cover art.
 pub const PSM: u16 = bt_classic_core::OBEX_PSM;
@@ -178,118 +174,83 @@ pub fn bearer_info(attributes: AttributeList<'_>) -> BearerInfo {
 /// An RFCOMM list starts with L2CAP PSM `0x0003`, which is not an OBEX PSM, so
 /// the L2CAP bearer is only accepted when the list does not contain RFCOMM.
 fn bearer_from_protocols(element: bt_classic_core::sdp::Element<'_>) -> (Option<u16>, Option<u8>) {
-    let mut l2cap_psm = None;
-    let mut rfcomm_channel = None;
     let mut has_obex = false;
     let Some(protocols) = element.sequence() else {
         return (None, None);
     };
     for protocol in protocols {
-        let Some(mut fields) = protocol.sequence() else {
+        let Some(uuid) = protocol
+            .sequence()
+            .and_then(|mut fields| fields.next())
+            .and_then(|field| field.as_uuid())
+        else {
             continue;
         };
-        let Some(uuid) = fields.next().and_then(|field| field.as_uuid()) else {
-            continue;
-        };
-        if uuid.matches(well_known::L2CAP) {
-            l2cap_psm = fields
-                .next()
-                .and_then(|field| field.as_uint())
-                .and_then(|value| u16::try_from(value).ok());
-        } else if uuid.matches(well_known::RFCOMM) {
-            rfcomm_channel = fields
-                .next()
-                .and_then(|field| field.as_uint())
-                .and_then(|value| u8::try_from(value).ok());
-        } else if uuid.matches(well_known::OBEX) {
+        if uuid.matches(well_known::OBEX) {
             has_obex = true;
         }
     }
-    if rfcomm_channel.is_some() {
-        (None, rfcomm_channel)
+    if let Some(server_channel) = protocol_rfcomm_channel(element) {
+        (None, Some(server_channel))
     } else if has_obex {
-        (l2cap_psm, None)
+        (protocol_psm(element), None)
     } else {
         (None, None)
     }
 }
 
-/// Builds a BIP Imaging Responder service record over L2CAP for `psm`.
+/// Builds a BIP Imaging Responder service record for the given bearer.
 ///
-/// The macro expands to a `&'static [ServiceRecord; 1]` and can initialize a
-/// `static`.
+/// `bearer` is `l2cap(psm)`, `rfcomm(channel)`, or `dual(psm, channel)`.
+/// The macro expands to a [`ServiceRecord`] value and composes with
+/// `sdp_records!`. Pass `name: b"..."` to override the default service name.
 #[macro_export]
 macro_rules! bip_imaging_responder_record {
-    ($psm:expr) => {{
-        const RECORD_PSM: u16 = $psm;
-        $crate::sdp_record! {
-            handle: $crate::sdp::RESPONDER_HANDLE,
-            classes: [
-                $crate::sdp::BASIC_IMAGING,
-                $crate::sdp::IMAGING_RESPONDER,
-            ],
-            protocols: [
-                [
-                    $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::L2CAP),
-                    $crate::sdp::Value::Uint16(RECORD_PSM),
-                ],
-                [
-                    $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::OBEX),
-                    $crate::sdp::Value::Uint16($crate::sdp::OBEX_VERSION),
-                ],
-            ],
-            profile: [
-                $crate::sdp::BASIC_IMAGING,
-                $crate::sdp::Value::Uint16($crate::sdp::PROFILE_VERSION),
-            ],
-            name: b"Imaging Responder",
-            attributes: [
-                (
-                    $crate::sdp::GOEP_L2CAP_PSM,
-                    $crate::sdp::Value::Uint16(RECORD_PSM),
-                ),
-            ],
-        }
-    }};
+    {
+        name: $name:expr,
+        bearer: $bearer:ident $(($($bearer_arg:expr),* $(,)?))? $(,)?
+    } => {
+        $crate::__bip_imaging_responder_record!(
+            $name,
+            $bearer $(($($bearer_arg),*))?
+        )
+    };
+    {
+        bearer: $bearer:ident $(($($bearer_arg:expr),* $(,)?))? $(,)?
+    } => {
+        $crate::__bip_imaging_responder_record!(
+            b"Imaging Responder",
+            $bearer $(($($bearer_arg),*))?
+        )
+    };
 }
 
-/// Builds a BIP Imaging Responder service record over RFCOMM.
+#[doc(hidden)]
 #[macro_export]
-macro_rules! bip_imaging_responder_rfcomm_record {
-    ($channel:expr) => {{
-        const RECORD_CHANNEL: u8 = $channel;
-        $crate::sdp_record! {
+macro_rules! __bip_imaging_responder_record {
+    {
+        $name:expr,
+        $bearer:ident $(($($bearer_arg:expr),* $(,)?))?
+    } => {{
+        $crate::sdp_obex_record! {
             handle: $crate::sdp::RESPONDER_HANDLE,
-            classes: [
-                $crate::sdp::BASIC_IMAGING,
-                $crate::sdp::IMAGING_RESPONDER,
-            ],
-            protocols: [
-                [
-                    $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::L2CAP),
-                    $crate::sdp::Value::Uint16($crate::sdp::RFCOMM_PSM),
-                ],
-                [
-                    $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::RFCOMM),
-                    $crate::sdp::Value::Uint(RECORD_CHANNEL as u64),
-                ],
-                [
-                    $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::OBEX),
-                    $crate::sdp::Value::Uint16($crate::sdp::OBEX_VERSION),
-                ],
-            ],
+            classes: [$crate::sdp::BASIC_IMAGING, $crate::sdp::IMAGING_RESPONDER],
             profile: [
                 $crate::sdp::BASIC_IMAGING,
                 $crate::sdp::Value::Uint16($crate::sdp::PROFILE_VERSION),
             ],
-            name: b"Imaging Responder",
+            name: $name,
+            obex_version: $crate::sdp::OBEX_VERSION,
+            bearer: $bearer $(($($bearer_arg),*))?,
             attributes: [],
         }
     }};
 }
 
 /// The BIP Imaging Responder service record on the standard OBEX PSM.
-pub static IMAGING_RESPONDER_RECORD: &[ServiceRecord] = bip_imaging_responder_record!(PSM);
+pub static IMAGING_RESPONDER_RECORD: &[ServiceRecord] = &[bip_imaging_responder_record! {
+    bearer: l2cap(PSM),
+}];
 
 /// Alias used by AVRCP 1.6 cover-art applications.
 pub static COVER_ART_RECORD: &[ServiceRecord] = IMAGING_RESPONDER_RECORD;
@@ -334,9 +295,10 @@ pub fn parse_record_with_preference(
     attributes: AttributeList<'_>,
     preference: BearerPreference,
 ) -> Result<RecordInfo, Error> {
+    let view = RecordView::new(attributes);
     let mut info = RecordInfo::default();
 
-    for uuid in service_class_ids(attributes) {
+    for uuid in view.classes() {
         info.imaging_responder |= uuid.matches(IMAGING_RESPONDER) || uuid.matches(BASIC_IMAGING);
     }
 
@@ -345,8 +307,9 @@ pub fn parse_record_with_preference(
     info.rfcomm_channel = bearers.rfcomm_channel;
     info.bearer = bearers.choose(preference);
 
-    info.profile_version = profile_version(attributes, BASIC_IMAGING)
-        .or_else(|| profile_version(attributes, IMAGING_RESPONDER))
+    info.profile_version = view
+        .profile_version(BASIC_IMAGING)
+        .or_else(|| view.profile_version(IMAGING_RESPONDER))
         .unwrap_or(0);
 
     if info.bearer.is_none() {
@@ -361,18 +324,15 @@ pub(crate) type Discovery = CoreDiscovery<RecordInfo>;
 pub(crate) use bt_classic_core::sdp::DiscoveryAction as SdpAction;
 pub(crate) use bt_classic_core::sdp::DiscoveryError;
 
-static DISCOVERY_ATTRIBUTES: [AttributeRange; 5] = [
-    AttributeRange::single(SERVICE_CLASS_ID_LIST),
-    AttributeRange::single(PROTOCOL_DESCRIPTOR_LIST),
-    AttributeRange::single(ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST),
-    AttributeRange::single(BLUETOOTH_PROFILE_DESCRIPTOR_LIST),
-    AttributeRange::single(GOEP_L2CAP_PSM),
+static DISCOVERY_ATTRIBUTES: &[bt_classic_core::sdp::AttributeRange] = bt_classic_core::sdp_discovery_attributes![
+    bt_classic_core::sdp::AttributeRange::single(ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST),
+    bt_classic_core::sdp::AttributeRange::single(GOEP_L2CAP_PSM),
 ];
 
 /// Creates an idle OBEX client discovery for `uuid`.
 #[must_use]
 pub(crate) const fn discovery(uuid: Uuid) -> Discovery {
-    Discovery::new(uuid, &DISCOVERY_ATTRIBUTES)
+    Discovery::new(uuid, DISCOVERY_ATTRIBUTES)
 }
 
 #[cfg(test)]

@@ -212,14 +212,100 @@ application records. `sdp_record!` expands to a `&'static [ServiceRecord; 1]`;
 AVRCP `avrcp_*_record!` macros return a `ServiceRecord`, and the
 `avrcp_*_records!` variants return the one-element array. The server validates
 the database when the stack is created: handles must be unique, attribute IDs
-strictly ascending, and
-`ServiceClassIDList` well formed. Profile crates allocate handles from the
-disjoint ranges documented in `bt-classic-core::sdp` (`A2DP_HANDLE_RANGE`,
+strictly ascending, and `ServiceClassIDList` well formed.
+
+The specification reserves handles below `0x0001_0000`; `0x0000_0000` is the
+SDP Server service record. Profile crates allocate handles from the disjoint
+ranges documented in `bt-classic-core::sdp` (`A2DP_HANDLE_RANGE`,
 `HSP_HANDLE_RANGE`, `HFP_HANDLE_RANGE`, `AVRCP_HANDLE_RANGE`,
 `OBEX_HANDLE_RANGE`, `RFCOMM_HANDLE_RANGE`, `HID_HANDLE_RANGE`,
-`PAN_HANDLE_RANGE`, `PBAP_HANDLE_RANGE`, and `MAP_HANDLE_RANGE`).
+`PAN_HANDLE_RANGE`, `PBAP_HANDLE_RANGE`, and `MAP_HANDLE_RANGE`). Application
+records use handles outside those ranges, for example `0x000b_0001`.
 
 Dynamic SDP registration remains a post-core extension (M11).
+
+## Record views and client discovery
+
+Client-side parsing is shared through `bt_classic_core::sdp::RecordView`, a
+zero-copy wrapper around a decoded `AttributeList`:
+
+```rust
+pub struct RecordView<'a>;
+impl<'a> RecordView<'a> {
+    pub const fn new(attributes: AttributeList<'a>) -> Self;
+    pub fn classes(&self) -> impl Iterator<Item = Uuid> + 'a;
+    pub fn has_class(&self, class: Uuid) -> bool;
+    pub fn profile_version(&self, profile: Uuid) -> Option<u16>;
+    pub fn l2cap_psm(&self) -> Option<u16>;
+    pub fn rfcomm_channel(&self) -> Option<u8>;
+    pub fn uint(&self, id: u16) -> Option<u64>;
+    pub fn uint16(&self, id: u16) -> Option<u16>;
+    pub fn uint32(&self, id: u16) -> Option<u32>;
+    pub fn bool(&self, id: u16) -> Option<bool>;
+    pub fn attribute(&self, id: u16) -> Option<Element<'a>>;
+    pub fn service_name(&self) -> Option<&'a [u8]>;
+}
+```
+
+`rfcomm_channel` checks the primary `ProtocolDescriptorList` first and then the
+additional descriptor lists, so dual-bearer OBEX records resolve the same way
+as RFCOMM-only records. Semantic failures use
+`bt_classic_core::sdp::SdpRecordError`, which is separate from the wire-level
+`SdpError`:
+
+```rust
+pub enum SdpRecordError {
+    Missing(u16),
+    UnexpectedType(u16),
+    Malformed,
+    NotFound,
+    Unsupported,
+}
+```
+
+Profiles map it into their own error type at the discovery boundary.
+
+`sdp_discovery_attributes!` supplies the common client attribute set
+(`ServiceClassIDList`, `ProtocolDescriptorList`,
+`BluetoothProfileDescriptorList`, `ServiceName`, and `SupportedFeatures`) and
+accepts profile-specific ranges:
+
+```rust
+const ATTRIBUTES: &[AttributeRange] = sdp_discovery_attributes![
+    AttributeRange::single(ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST),
+];
+```
+
+The universal attribute IDs have a single definition in
+`bt_classic_core::sdp`: `SERVICE_NAME` (`0x0100`), `PROVIDER_NAME` (`0x0102`),
+`GOEP_L2CAP_PSM` (`0x0200`), `RFCOMM_PSM` (`0x0003`), and
+`SUPPORTED_FEATURES` (`0x0311`). Profile crates re-export or alias these
+instead of redefining the numbers.
+
+## Optional service names
+
+Every profile record macro keeps its historical default `ServiceName` and
+accepts an optional `name:` field (or first argument) to override it:
+
+```rust
+static DEFAULT: ServiceRecord = mas_record! {
+    bearer: l2cap(0x1001),
+    instance: 0,
+    message_types: SupportedMessageType::ALL,
+    features: SupportedFeatures::MANDATORY,
+};
+
+static CUSTOM: ServiceRecord = mas_record! {
+    name: b"Alice's MAS",
+    bearer: l2cap(0x1001),
+    instance: 0,
+    message_types: SupportedMessageType::ALL,
+    features: SupportedFeatures::MANDATORY,
+};
+```
+
+A custom name is emitted as the standard `ServiceName` attribute (`0x0100`) and
+still passes the macro's compile-time `const_validate` check.
 
 Zephyr's SDP client uses a 64-byte receive MTU, so a large response must be
 split across continuation chunks; see [Interoperability](INTEROP.md).

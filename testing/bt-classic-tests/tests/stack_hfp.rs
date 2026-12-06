@@ -36,23 +36,36 @@ const CVSD_AG_FEATURES: u16 = 0x01eb;
 const WIDEBAND_AG_FEATURES: u16 = 0x0beb;
 const WIDEBAND_HF_FEATURES: u16 = 0x02f7;
 
-static AG_RECORDS: [ServiceRecord; 1] =
-    *bt_classic_hfp::hfp_audio_gateway_record!(SERVER_CHANNEL, CVSD_AG_FEATURES, 0x0105);
+static AG_RECORDS: [ServiceRecord; 1] = [bt_classic_hfp::hfp_audio_gateway_record!(
+    SERVER_CHANNEL,
+    CVSD_AG_FEATURES,
+    0x0105
+)];
 static AG_DATABASE: &[ServiceRecord] = &AG_RECORDS;
-static WIDEBAND_AG_RECORDS: [ServiceRecord; 1] =
-    *bt_classic_hfp::hfp_audio_gateway_record!(SERVER_CHANNEL, WIDEBAND_AG_FEATURES, 0x0106);
+static WIDEBAND_AG_RECORDS: [ServiceRecord; 1] = [bt_classic_hfp::hfp_audio_gateway_record!(
+    SERVER_CHANNEL,
+    WIDEBAND_AG_FEATURES,
+    0x0106
+)];
 static WIDEBAND_AG_DATABASE: &[ServiceRecord] = &WIDEBAND_AG_RECORDS;
-static HFP_096_AG_RECORDS: [ServiceRecord; 1] =
-    *bt_classic_hfp::hfp_audio_gateway_record!(SERVER_CHANNEL, CVSD_AG_FEATURES, 0x0096);
+static HFP_096_AG_RECORDS: [ServiceRecord; 1] = [bt_classic_hfp::hfp_audio_gateway_record!(
+    SERVER_CHANNEL,
+    CVSD_AG_FEATURES,
+    0x0096
+)];
 static HFP_096_AG_DATABASE: &[ServiceRecord] = &HFP_096_AG_RECORDS;
-static HF_RECORDS: [ServiceRecord; 1] =
-    *hfp_hands_free_record!(HF_SERVER_CHANNEL, CVSD_HF_FEATURES, 0x0105);
+static HF_RECORDS: [ServiceRecord; 1] = [hfp_hands_free_record!(
+    HF_SERVER_CHANNEL,
+    CVSD_HF_FEATURES,
+    0x0105
+)];
 static HF_DATABASE: &[ServiceRecord] = &HF_RECORDS;
 
 // Bumble's Audio Gateway record puts the Audio Gateway service UUID in
 // `BluetoothProfileDescriptorList`, so a lookup of the Hands-Free profile UUID
 // finds no version. The record is otherwise valid and must still drive the
 // feature exchange.
+const BUMBLE_AG_HANDLE: u32 = bt_classic_hfp::hfp::sdp::AUDIO_GATEWAY_HANDLE;
 static BUMBLE_AG_L2CAP: [Value<'static>; 2] = l2cap_protocol();
 static BUMBLE_AG_RFCOMM: [Value<'static>; 2] = rfcomm_protocol(SERVER_CHANNEL);
 static BUMBLE_AG_PROTOCOLS: [Value<'static>; 2] = [
@@ -68,7 +81,7 @@ static BUMBLE_AG_PROFILES: [Value<'static>; 1] = [Value::Sequence(&BUMBLE_AG_PRO
 static BUMBLE_AG_ATTRIBUTES: [Attribute; 5] = [
     Attribute {
         id: bt_classic_core::sdp::SERVICE_RECORD_HANDLE,
-        value: Value::Uint(0x0001_0003),
+        value: Value::Uint(BUMBLE_AG_HANDLE as u64),
     },
     Attribute {
         id: bt_classic_core::sdp::SERVICE_CLASS_ID_LIST,
@@ -87,7 +100,8 @@ static BUMBLE_AG_ATTRIBUTES: [Attribute; 5] = [
         value: Value::Uint16(CVSD_AG_FEATURES),
     },
 ];
-static BUMBLE_AG_RECORD: ServiceRecord = ServiceRecord::new(0x0001_0003, &BUMBLE_AG_ATTRIBUTES);
+static BUMBLE_AG_RECORD: ServiceRecord =
+    ServiceRecord::new(BUMBLE_AG_HANDLE, &BUMBLE_AG_ATTRIBUTES);
 static BUMBLE_AG_RECORDS: [ServiceRecord; 1] = [BUMBLE_AG_RECORD];
 static BUMBLE_AG_DATABASE: &[ServiceRecord] = &BUMBLE_AG_RECORDS;
 
@@ -1270,8 +1284,11 @@ fn hfp_records_are_valid_for_the_stack() {
     }
 
     // The narrowband record advertises 1.5.
-    static NARROWBAND: [ServiceRecord; 1] =
-        *hfp_hands_free_record!(SERVER_CHANNEL, 0x0077, HFP_VERSION_CVSD);
+    static NARROWBAND: [ServiceRecord; 1] = [hfp_hands_free_record!(
+        SERVER_CHANNEL,
+        0x0077,
+        HFP_VERSION_CVSD
+    )];
     let attribute = NARROWBAND[0]
         .attribute(BLUETOOTH_PROFILE_DESCRIPTOR_LIST)
         .unwrap();

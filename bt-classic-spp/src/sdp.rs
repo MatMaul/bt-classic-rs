@@ -9,12 +9,9 @@
 //! profile crates.
 
 use bt_classic_core::{
-    AttributeList, AttributeRange, Event, L2capEvent, SdpEvent, Uuid,
-    sdp::{
-        Discovery as CoreDiscovery, DiscoveryError, profile_version, service_class_ids, well_known,
-    },
+    AttributeList, Event, L2capEvent, SdpEvent, Uuid,
+    sdp::{Discovery as CoreDiscovery, DiscoveryError, RecordView, well_known},
 };
-use bt_classic_rfcomm::sdp::server_channel_from_protocols;
 
 pub use bt_classic_core::sdp::{
     Attribute, BLUETOOTH_PROFILE_DESCRIPTOR_LIST, BROWSE_GROUP_LIST, PROTOCOL_DESCRIPTOR_LIST,
@@ -37,27 +34,40 @@ pub const SERIAL_PORT_HANDLE: u32 = bt_classic_core::RFCOMM_HANDLE_RANGE.0;
 /// Builds a Serial Port service record.
 ///
 /// `server_channel` is the RFCOMM server channel (1 through 30). The macro
-/// expands to a `&'static [ServiceRecord; 1]` and can initialize a `static`.
+/// expands to a [`ServiceRecord`] value and can initialize a `static`. The
+/// service name defaults to `b"Serial Port"`; pass `name: b"..."` or a second
+/// byte-string argument to override it.
 ///
 /// ```
 /// use bt_classic_core::ServiceRecord;
 ///
-/// static RECORDS: [ServiceRecord; 1] = *bt_classic_spp::spp_record!(3);
+/// static RECORDS: [ServiceRecord; 1] = [bt_classic_spp::spp_record!(3)];
 /// static DATABASE: &[ServiceRecord] = &RECORDS;
 /// # let _ = DATABASE;
 /// ```
 #[macro_export]
 macro_rules! spp_record {
-    ($server_channel:expr $(,)?) => {
-        $crate::spp_record!($server_channel, b"Serial Port")
+    (name: $name:expr, $server_channel:expr $(,)?) => {
+        $crate::__spp_record!($name, $server_channel)
     };
-    ($server_channel:expr, $name:expr $(,)?) => {{
+    ($server_channel:expr, $name:expr $(,)?) => {
+        $crate::__spp_record!($name, $server_channel)
+    };
+    ($server_channel:expr $(,)?) => {
+        $crate::__spp_record!(b"Serial Port", $server_channel)
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __spp_record {
+    ($name:expr, $server_channel:expr) => {{
         const CHANNEL: u8 = $server_channel;
         const _: () = assert!(
             CHANNEL >= 1 && CHANNEL <= 30,
             "RFCOMM server channel must be between 1 and 30"
         );
-        $crate::sdp_record! {
+        $crate::sdp_record_value! {
             handle: $crate::sdp::SERIAL_PORT_HANDLE,
             classes: [$crate::sdp::sdp_well_known::SERIAL_PORT],
             protocols: [
@@ -94,20 +104,18 @@ impl RecordInfo {
 
 /// Parses a decoded SPP attribute list.
 pub fn parse_record(attributes: AttributeList<'_>) -> Result<RecordInfo, Error> {
-    if !service_class_ids(attributes).any(|uuid| uuid.matches(SPP_PROFILE)) {
+    let view = RecordView::new(attributes);
+    if !view.has_class(SPP_PROFILE) {
         return Err(Error::NotFound);
     }
 
-    let server_channel = attributes
-        .get(PROTOCOL_DESCRIPTOR_LIST)
-        .and_then(server_channel_from_protocols);
-    if server_channel.is_none() {
+    let Some(server_channel) = view.rfcomm_channel() else {
         return Err(Error::NotFound);
-    }
+    };
 
     Ok(RecordInfo {
-        server_channel,
-        profile_version: profile_version(attributes, SPP_PROFILE).unwrap_or(0),
+        server_channel: Some(server_channel),
+        profile_version: view.profile_version(SPP_PROFILE).unwrap_or(0),
     })
 }
 
@@ -116,16 +124,10 @@ pub(crate) type Discovery = CoreDiscovery<RecordInfo>;
 
 pub(crate) use bt_classic_core::sdp::DiscoveryAction as SdpAction;
 
-static DISCOVERY_ATTRIBUTES: [AttributeRange; 3] = [
-    AttributeRange::single(SERVICE_CLASS_ID_LIST),
-    AttributeRange::single(PROTOCOL_DESCRIPTOR_LIST),
-    AttributeRange::single(BLUETOOTH_PROFILE_DESCRIPTOR_LIST),
-];
-
 /// Creates an idle SPP service discovery.
 #[must_use]
 pub(crate) const fn discovery() -> Discovery {
-    Discovery::new(SPP_PROFILE, &DISCOVERY_ATTRIBUTES)
+    Discovery::new(SPP_PROFILE, bt_classic_core::sdp_discovery_attributes![])
 }
 
 /// Feeds one core event to `discovery`.
@@ -188,7 +190,7 @@ mod tests {
 
     #[test]
     fn records_are_valid_and_parse_their_server_channel() {
-        static RECORDS: [ServiceRecord; 1] = *crate::spp_record!(7);
+        static RECORDS: [ServiceRecord; 1] = [crate::spp_record!(7)];
         server::validate_records(&RECORDS).unwrap();
 
         let record = &RECORDS[0];

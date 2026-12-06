@@ -121,9 +121,10 @@ static NAP: &[bt_classic_core::ServiceRecord] = pan_record! {
 };
 ```
 
-`NAP_RECORD`, `GN_RECORD`, and `PANU_RECORD` provide default records. Keep
-custom handles inside `PAN_HANDLE_RANGE` and attributes in strictly ascending
-ID order.
+`NAP_RECORD`, `GN_RECORD`, and `PANU_RECORD` provide default records. The
+`name:` field is optional; without it the role-specific default is used
+(`PAN User`, `PAN Network Access Point`, or `PAN Group Network`). Keep custom
+handles inside `PAN_HANDLE_RANGE` and attributes in strictly ascending ID order.
 
 ## Facade contract
 

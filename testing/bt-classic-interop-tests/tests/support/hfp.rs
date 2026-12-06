@@ -347,34 +347,42 @@ fn stack_config(role: HfpRole, wideband: bool) -> StackConfig {
             ScanEnable::None,
             false,
             Some(if wideband {
-                &*bt_classic_hfp::hfp_hands_free_record!(
-                    SERVER_CHANNEL,
-                    WIDEBAND_HF_FEATURES,
-                    WIDEBAND_PROFILE_VERSION
-                )
+                static RECORD: [bt_classic_core::ServiceRecord; 1] =
+                    [bt_classic_hfp::hfp_hands_free_record!(
+                        SERVER_CHANNEL,
+                        WIDEBAND_HF_FEATURES,
+                        WIDEBAND_PROFILE_VERSION
+                    )];
+                &RECORD
             } else {
-                &*bt_classic_hfp::hfp_hands_free_record!(
-                    SERVER_CHANNEL,
-                    HF_FEATURES,
-                    PROFILE_VERSION
-                )
+                static RECORD: [bt_classic_core::ServiceRecord; 1] =
+                    [bt_classic_hfp::hfp_hands_free_record!(
+                        SERVER_CHANNEL,
+                        HF_FEATURES,
+                        PROFILE_VERSION
+                    )];
+                &RECORD
             }),
         ),
         HfpRole::AudioGateway => (
             ScanEnable::Page,
             true,
             Some(if wideband {
-                &*bt_classic_hfp::hfp_audio_gateway_record!(
-                    SERVER_CHANNEL,
-                    WIDEBAND_AG_FEATURES,
-                    WIDEBAND_PROFILE_VERSION
-                )
+                static RECORD: [bt_classic_core::ServiceRecord; 1] =
+                    [bt_classic_hfp::hfp_audio_gateway_record!(
+                        SERVER_CHANNEL,
+                        WIDEBAND_AG_FEATURES,
+                        WIDEBAND_PROFILE_VERSION
+                    )];
+                &RECORD
             } else {
-                &*bt_classic_hfp::hfp_audio_gateway_record!(
-                    SERVER_CHANNEL,
-                    AG_FEATURES,
-                    PROFILE_VERSION
-                )
+                static RECORD: [bt_classic_core::ServiceRecord; 1] =
+                    [bt_classic_hfp::hfp_audio_gateway_record!(
+                        SERVER_CHANNEL,
+                        AG_FEATURES,
+                        PROFILE_VERSION
+                    )];
+                &RECORD
             }),
         ),
     };

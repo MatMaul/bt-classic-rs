@@ -80,9 +80,10 @@ mod common;
 use bt_classic_a2dp::{A2dpEvent, A2dpSource, SourceConfig, SourceState};
 use bt_classic_avrcp::{AvrcpConfig, AvrcpEvent, SmallAvrcpTarget};
 use bt_classic_core::{
-    AUTH_REQUIREMENT_BONDING, BdAddr, ClassOfDevice, ConnHandle, DefaultStack, Duration, Error,
-    Event, InquiryParams, Instant, IoCapabilities, LinkKey, PendingActions, Role, ScanEnable,
-    SdpConfig, SecurityManager, ServiceRecord, Status, pcm::PcmRing, sdp_records,
+    AUTH_REQUIREMENT_BONDING, AttributeList, BdAddr, ClassOfDevice, ConnHandle, DefaultStack,
+    Duration, Error, Event, InquiryParams, Instant, IoCapabilities, LinkKey, PendingActions,
+    RecordView, Role, ScanEnable, SdpConfig, SecurityManager, ServiceRecord, Status, pcm::PcmRing,
+    sdp_records,
 };
 use bt_classic_embassy::{Application, Runner};
 use bt_classic_hfp::{
@@ -182,21 +183,53 @@ fn advance_phase(mut phase: f32, step: f32) -> f32 {
     phase
 }
 
+/// Decodes a discovered SDP record for the `BT_LOG` event trace.
+///
+/// The profiles match on service classes, transport, profile version, and
+/// service name, so print those fields through [`RecordView`] instead of only
+/// the raw attribute bytes.
+fn print_sdp_record(record_handle: u32, attributes: AttributeList<'_>) {
+    const PROFILES: [(&str, bt_classic_core::Uuid); 4] = [
+        ("A2DP", bt_classic_a2dp::sdp::A2DP_PROFILE),
+        ("AVRCP", bt_classic_avrcp::sdp::AVRCP_PROFILE),
+        ("HFP", bt_classic_hfp::hfp::sdp::HFP_PROFILE),
+        ("HSP", bt_classic_hfp::hsp::sdp::HSP_PROFILE),
+    ];
+
+    let view = RecordView::new(attributes);
+    let classes: Vec<_> = view.classes().collect();
+    let versions: Vec<_> = PROFILES
+        .into_iter()
+        .filter_map(|(name, profile)| {
+            view.profile_version(profile)
+                .map(|version| format!("{name} {}.{}", version >> 8, version & 0xff))
+        })
+        .collect();
+    println!(
+        "sdp record {record_handle:#010x}: classes={classes:?} profile_versions={versions:?} \
+         l2cap_psm={:?} rfcomm_channel={:?} name={:?}",
+        view.l2cap_psm(),
+        view.rfcomm_channel(),
+        view.service_name()
+            .map(|name| String::from_utf8_lossy(name)),
+    );
+}
+
 /// The audio source owns the media player, so it is the AVRCP target; a sink,
 /// headset, or speaker is the controller that sends commands to it.
 static AVRCP_TARGET_RECORD: ServiceRecord = bt_classic_avrcp::avrcp_target_record!(
     bt_classic_avrcp::sdp::target_features::DEFAULT,
     bt_classic_avrcp::sdp::AVRCP_PROFILE_VERSION
 );
-static HFP_RECORD: [ServiceRecord; 1] =
-    *bt_classic_hfp::hfp_audio_gateway_record!(HFP_CHANNEL, AG_FEATURES, AG_VERSION);
-static HSP_RECORD: [ServiceRecord; 1] = *bt_classic_hfp::hsp_audio_gateway_record!(HSP_CHANNEL);
+static HFP_RECORD: ServiceRecord =
+    bt_classic_hfp::hfp_audio_gateway_record!(HFP_CHANNEL, AG_FEATURES, AG_VERSION);
+static HSP_RECORD: ServiceRecord = bt_classic_hfp::hsp_audio_gateway_record!(HSP_CHANNEL);
 
 static SDP_RECORDS: &[ServiceRecord] = sdp_records![
     bt_classic_a2dp::AUDIO_SOURCE_RECORD,
     AVRCP_TARGET_RECORD,
-    HFP_RECORD[0],
-    HSP_RECORD[0],
+    HFP_RECORD,
+    HSP_RECORD,
 ];
 
 // The HFP/HSP PCM rings are statically allocated and borrowed by the gateway.
@@ -1192,10 +1225,7 @@ impl Application for AudioSourceApp {
                     record_handle,
                     attributes,
                     ..
-                } => println!(
-                    "sdp record {record_handle:#010x}: {:02x?}",
-                    attributes.as_bytes()
-                ),
+                } => print_sdp_record(*record_handle, *attributes),
                 Event::SdpMore { .. } => println!("sdp more"),
                 Event::SdpComplete { total_records, .. } => {
                     println!("sdp complete: {total_records} record(s)");

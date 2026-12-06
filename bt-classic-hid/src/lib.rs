@@ -53,6 +53,7 @@ pub mod sdp;
 
 /// Composes a static SDP service record. See [`bt_classic_core::sdp_record`].
 pub use bt_classic_core::sdp_record;
+pub use bt_classic_core::sdp_record_value;
 
 pub use bt_classic_core::L2capAction as HidAction;
 pub use device::{DefaultHidDevice, HidDevice};

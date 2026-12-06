@@ -24,7 +24,10 @@ use bt_classic_avrcp::{
     AvrcpConfig, AvrcpEvent, ControlOnlyAvrcpTarget, NotificationEvent, NotificationValue,
     PlayStatus,
 };
-use bt_classic_core::sdp::{BROWSE_GROUP_LIST, SERVICE_CLASS_ID_LIST, SERVICE_RECORD_HANDLE};
+use bt_classic_core::sdp::{
+    BROWSE_GROUP_LIST, ENCODING_UTF8, LANGUAGE_BASE_ATTRIBUTE_ID_LIST, LANGUAGE_ENGLISH,
+    SERVICE_CLASS_ID_LIST, SERVICE_NAME, SERVICE_RECORD_HANDLE,
+};
 use bt_classic_core::{
     AUTH_REQUIREMENT_BONDING, Attribute, BdAddr, ClassOfDevice, ConnHandle, DeviceInfo, Duration,
     EirAdvertisement, Event, InquiryMode, InquiryParams, Instant, IoCapabilities, LinkKey,
@@ -62,8 +65,14 @@ static SDP_RECORDS: &[ServiceRecord] = sdp_records![
     AVRCP_TARGET_RECORD
 ];
 
-/// Device ID (PnP Information) record handle, in the application range.
-const PNP_RECORD_HANDLE: u32 = 0x0009_0001;
+/// Device ID (PnP Information) record handle.
+///
+/// The specification reserves handles below `0x0001_0000` (with
+/// `0x0000_0000` the SDP Server service record). `0x000b_0001` is in the
+/// application range, outside every profile handle range documented in
+/// `bt_classic_core::sdp`, so it cannot collide with a composed profile
+/// database.
+const PNP_RECORD_HANDLE: u32 = 0x000b_0001;
 
 /// Device ID attribute IDs, from the Bluetooth Device ID specification.
 const SPECIFICATION_ID: u16 = 0x0200;
@@ -86,44 +95,32 @@ const PNP_VENDOR_ID_SOURCE_BLUETOOTH_SIG: u16 = 1;
 
 static PNP_CLASSES: [Value<'static>; 1] = [Value::Uuid(well_known::PNP_INFORMATION)];
 static PNP_BROWSE_GROUP: [Value<'static>; 1] = [Value::Uuid(well_known::PUBLIC_BROWSE_GROUP)];
+/// The same `LanguageBaseAttributeIDList` the `sdp_record!` macro emits, so a
+/// hand-written record has the same shape as the macro-generated ones.
+static PNP_LANGUAGE_BASE: [Value<'static>; 3] = [
+    Value::Uint16(LANGUAGE_ENGLISH),
+    Value::Uint16(ENCODING_UTF8),
+    Value::Uint16(SERVICE_NAME),
+];
 
-static PNP_ATTRIBUTES: [Attribute; 9] = [
-    Attribute {
-        id: SERVICE_RECORD_HANDLE,
-        value: Value::Uint(PNP_RECORD_HANDLE as u64),
-    },
-    Attribute {
-        id: SERVICE_CLASS_ID_LIST,
-        value: Value::Sequence(&PNP_CLASSES),
-    },
-    Attribute {
-        id: BROWSE_GROUP_LIST,
-        value: Value::Sequence(&PNP_BROWSE_GROUP),
-    },
-    Attribute {
-        id: SPECIFICATION_ID,
-        value: Value::Uint16(PNP_SPECIFICATION_ID),
-    },
-    Attribute {
-        id: VENDOR_ID,
-        value: Value::Uint16(PNP_VENDOR_ID),
-    },
-    Attribute {
-        id: PRODUCT_ID,
-        value: Value::Uint16(PNP_PRODUCT_ID),
-    },
-    Attribute {
-        id: VERSION,
-        value: Value::Uint16(PNP_VERSION),
-    },
-    Attribute {
-        id: PRIMARY_RECORD,
-        value: Value::Bool(true),
-    },
-    Attribute {
-        id: VENDOR_ID_SOURCE,
-        value: Value::Uint16(PNP_VENDOR_ID_SOURCE_BLUETOOTH_SIG),
-    },
+static PNP_ATTRIBUTES: [Attribute; 11] = [
+    Attribute::new(SERVICE_RECORD_HANDLE, Value::Uint(PNP_RECORD_HANDLE as u64)),
+    Attribute::new(SERVICE_CLASS_ID_LIST, Value::Sequence(&PNP_CLASSES)),
+    Attribute::new(BROWSE_GROUP_LIST, Value::Sequence(&PNP_BROWSE_GROUP)),
+    Attribute::new(
+        LANGUAGE_BASE_ATTRIBUTE_ID_LIST,
+        Value::Sequence(&PNP_LANGUAGE_BASE),
+    ),
+    Attribute::new(SERVICE_NAME, Value::Text(b"Device ID")),
+    Attribute::new(SPECIFICATION_ID, Value::Uint16(PNP_SPECIFICATION_ID)),
+    Attribute::new(VENDOR_ID, Value::Uint16(PNP_VENDOR_ID)),
+    Attribute::new(PRODUCT_ID, Value::Uint16(PNP_PRODUCT_ID)),
+    Attribute::new(VERSION, Value::Uint16(PNP_VERSION)),
+    Attribute::new(PRIMARY_RECORD, Value::Bool(true)),
+    Attribute::new(
+        VENDOR_ID_SOURCE,
+        Value::Uint16(PNP_VENDOR_ID_SOURCE_BLUETOOTH_SIG),
+    ),
 ];
 
 static PNP_INFORMATION_RECORD: ServiceRecord =

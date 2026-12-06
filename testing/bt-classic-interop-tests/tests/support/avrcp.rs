@@ -91,8 +91,9 @@ static COVER_ART_AVRCP_RECORD: ServiceRecord = avrcp_target_record_with_cover_ar
     bt_classic_avrcp::sdp::AVRCP_VERSION_1_6,
     bt_classic_avrcp::sdp::COVER_ART_PSM
 );
-static COVER_ART_BIP_RECORDS: [ServiceRecord; 1] =
-    *bip_imaging_responder_record!(bt_classic_core::OBEX_PSM);
+static COVER_ART_BIP_RECORDS: [ServiceRecord; 1] = [bip_imaging_responder_record! {
+    bearer: l2cap(bt_classic_core::OBEX_PSM),
+}];
 static COVER_ART_TARGET_RECORDS: [ServiceRecord; 2] =
     [COVER_ART_AVRCP_RECORD, COVER_ART_BIP_RECORDS[0]];
 static COVER_ART_DATABASE: &[ServiceRecord] = &COVER_ART_TARGET_RECORDS;

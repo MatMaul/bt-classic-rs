@@ -55,7 +55,8 @@ Protocol details:
 
 A HID Device advertises the Human Interface Device service (`0x1124`) through
 `hid_device_record!` (plus `hid_boot_keyboard_record!` and
-`hid_boot_mouse_record!`):
+`hid_boot_mouse_record!`). The `name:` field is optional and defaults to
+`HID Device`:
 
 - `ServiceClassIDList` contains `0x1124`.
 - `ProtocolDescriptorList` contains L2CAP with the HID control PSM `0x0011`.

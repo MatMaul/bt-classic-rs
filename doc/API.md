@@ -180,6 +180,45 @@ pub fn drive<F: ActionSource, S: StackOps>(
 ) -> Result<(), Error>;
 ```
 
+## SDP record helpers
+
+The core exposes a profile-neutral view over a decoded attribute list:
+
+```rust
+pub struct RecordView<'a>;
+impl<'a> RecordView<'a> {
+    pub const fn new(attributes: AttributeList<'a>) -> Self;
+    pub fn classes(&self) -> impl Iterator<Item = Uuid> + 'a;
+    pub fn has_class(&self, class: Uuid) -> bool;
+    pub fn profile_version(&self, profile: Uuid) -> Option<u16>;
+    pub fn l2cap_psm(&self) -> Option<u16>;
+    pub fn rfcomm_channel(&self) -> Option<u8>;
+    pub fn uint(&self, id: u16) -> Option<u64>;
+    pub fn uint16(&self, id: u16) -> Option<u16>;
+    pub fn uint32(&self, id: u16) -> Option<u32>;
+    pub fn bool(&self, id: u16) -> Option<bool>;
+    pub fn attribute(&self, id: u16) -> Option<Element<'a>>;
+    pub fn service_name(&self) -> Option<&'a [u8]>;
+}
+
+pub enum SdpRecordError {
+    Missing(u16),
+    UnexpectedType(u16),
+    Malformed,
+    NotFound,
+    Unsupported,
+}
+
+sdp_discovery_attributes![profile_specific_ranges...] -> &'static [AttributeRange]
+```
+
+`sdp_discovery_attributes!` expands to the common client attribute set followed
+by any profile-specific ranges. Profile record macros keep their default
+`ServiceName` and accept an optional `name:` override. Shared attribute IDs
+(`SERVICE_NAME`, `PROVIDER_NAME`, `GOEP_L2CAP_PSM`, `RFCOMM_PSM`, and
+`SUPPORTED_FEATURES`) are defined once in `bt_classic_core::sdp` and re-exported
+or aliased by the profile crates.
+
 ## A2DP
 
 ```rust
@@ -725,10 +764,10 @@ pub enum ServerEvent<'a> {
   identifier, and supported features.
 - `Phonebook`/`Repository` build the standard `/telecom/...` and `/sim1/...`
   paths; `Listing` parses a PullvCardListing body into borrowed `Card` values.
-- SDP constructors: `pbap_pse_record!`, `pbap_pse_rfcomm_record!`,
-  `pbap_pse_dual_record!`, `pbap_pce_record!`, `pbap_pce_rfcomm_record!`, and
-  `pbap_pce_dual_record!`.
-  The dual record uses an `AdditionalProtocolDescriptorList` for RFCOMM.
+- SDP constructors: `pbap_pse_record!` and `pbap_pce_record!`, each
+  parameterized by `bearer: l2cap(psm)`, `rfcomm(channel)`, or
+  `dual(psm, channel)` (PCE also accepts `bearer: none`). The dual form uses an
+  `AdditionalProtocolDescriptorList` for RFCOMM.
 - For RFCOMM, the application owns and forwards events through the shared
   `RfcommSession`; call `send_complete` after each RFCOMM `Send` action.
 
@@ -783,9 +822,9 @@ pub struct MapConfig {
   collects `NotificationServerEvent::Data` chunks and calls
   `respond_event_report`. `MapNotificationClient` is the MSE-side MNS OBEX
   client and sends reports with `send_event`.
-- SDP constructors: `mas_record!`, `mas_rfcomm_record!`, `mas_dual_record!`,
-  `mns_record!`, `mns_rfcomm_record!`, and `mns_dual_record!`. MAS and MNS use
-  distinct handles from `MAP_HANDLE_RANGE`.
+- SDP constructors: `mas_record!` and `mns_record!`, both parameterized by
+  `bearer: l2cap(psm)`, `rfcomm(channel)`, or `dual(psm, channel)`. MAS and MNS
+  use distinct handles from `MAP_HANDLE_RANGE`.
 - For RFCOMM, the application owns and forwards events through the shared
   `RfcommSession`; call `send_complete` after each RFCOMM `Send` action.
 

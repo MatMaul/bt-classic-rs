@@ -102,14 +102,18 @@ response parameters (`ClientEvent::Response`).
   `SupportedFeatures` attribute (`0x0317`) is a 32-bit bitmask and
   `GoepL2capPsm` (`0x0200`) carries the PSM.
 - PSE RFCOMM: the protocol descriptor list contains L2CAP PSM `0x0003`, the
-  RFCOMM server channel, and OBEX. Use `pbap_pse_rfcomm_record!`.
+  RFCOMM server channel, and OBEX. Build it with
+  `pbap_pse_record! { bearer: rfcomm(channel), .. }`.
 - PSE dual bearer: the primary list is L2CAP + OBEX and the
-  `AdditionalProtocolDescriptorList` carries RFCOMM + OBEX. Use
-  `pbap_pse_dual_record!`.
+  `AdditionalProtocolDescriptorList` carries RFCOMM + OBEX. Build it with
+  `pbap_pse_record! { bearer: dual(psm, channel), .. }`.
 - PCE: `ServiceClassIDList` contains Phonebook Access PCE (`0x112e`).
-  `pbap_pce_record!` and `pbap_pce_rfcomm_record!` build L2CAP and RFCOMM
-  variants.
+  `pbap_pce_record!` accepts `bearer: l2cap(psm)`, `rfcomm(channel)`,
+  `dual(psm, channel)`, or `none`.
 - Use `sdp::PSE_RECORD`/`sdp::PCE_RECORD` for the default L2CAP records.
+- `pbap_pse_record!` and `pbap_pce_record!` accept an optional `name: b"..."`
+  override for `ServiceName`. `GOEP_L2CAP_PSM_ATTRIBUTE` is an alias of
+  `bt_classic_core::sdp::GOEP_L2CAP_PSM`.
 - Record handles come from `bt_classic_core::PBAP_HANDLE_RANGE`
   (`0x0008_0000`-`0x0008_00ff`).
 - Record parsing returns both bearer options and the selected `Bearer`;

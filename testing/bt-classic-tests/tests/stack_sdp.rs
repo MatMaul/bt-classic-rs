@@ -32,11 +32,11 @@ static RECORDS: &[ServiceRecord] = &[ServiceRecord {
 
 static RECORDS_TWO: &[ServiceRecord] = &[
     ServiceRecord {
-        handle: 0x0001_1000,
+        handle: 0x0006_0001,
         attributes: ATTRIBUTES,
     },
     ServiceRecord {
-        handle: 0x0001_1001,
+        handle: 0x0006_0002,
         attributes: ATTRIBUTES,
     },
 ];
@@ -60,7 +60,7 @@ static AVCTP_ATTRIBUTES: &[Attribute] = &[
 ];
 
 static AVCTP_RECORDS: &[ServiceRecord] = &[ServiceRecord {
-    handle: 0x0001_2000,
+    handle: 0x0004_0001,
     attributes: AVCTP_ATTRIBUTES,
 }];
 
@@ -291,7 +291,7 @@ fn search_matches_a_uuid_in_the_protocol_descriptor_list() {
     let events = drain(&mut pair.a);
     let records = record_events(&events);
     assert_eq!(records.len(), 1, "AVCTP protocol UUID did not match");
-    assert_eq!(records[0].0, 0x0001_2000);
+    assert_eq!(records[0].0, 0x0004_0001);
     assert!(
         events
             .iter()
@@ -398,11 +398,11 @@ fn missing_record_reports_invalid_handle() {
 fn invalid_server_configuration_is_reported() {
     static DUPLICATE: &[ServiceRecord] = &[
         ServiceRecord {
-            handle: 0x1000,
+            handle: 0x000b_0001,
             attributes: ATTRIBUTES,
         },
         ServiceRecord {
-            handle: 0x1000,
+            handle: 0x000b_0001,
             attributes: ATTRIBUTES,
         },
     ];

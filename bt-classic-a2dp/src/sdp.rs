@@ -37,18 +37,26 @@
 //! [`bt_classic_core::Stack::set_eir`].
 
 use bt_classic_core::{
-    AttributeList, ServiceRecord, Uuid, Value,
-    sdp::{
-        BLUETOOTH_PROFILE_DESCRIPTOR_LIST, PROTOCOL_DESCRIPTOR_LIST, SERVICE_CLASS_ID_LIST,
-        l2cap_psm, profile_version, uint_attribute, well_known,
-    },
+    AttributeList, ServiceRecord, Uuid,
+    sdp::{RecordView, well_known},
 };
+
+pub use bt_classic_core::sdp::{PROVIDER_NAME, SERVICE_NAME, SUPPORTED_FEATURES, Value};
 
 use crate::avdtp::signal::{AVDTP_PSM, category};
 use crate::error::Error;
 
 /// The Advanced Audio Distribution profile UUID.
 pub const A2DP_PROFILE: Uuid = Uuid::Uuid16(0x110d);
+
+/// The A2DP Audio Source service-class UUID.
+pub const A2DP_SOURCE: Uuid = well_known::A2DP_SOURCE;
+
+/// The A2DP Audio Sink service-class UUID.
+pub const A2DP_SINK: Uuid = well_known::A2DP_SINK;
+
+/// The L2CAP protocol UUID used in the AVDTP protocol descriptor.
+pub const L2CAP_UUID: Uuid = well_known::L2CAP;
 
 /// The AVDTP protocol UUID.
 pub const AVDTP_PROTOCOL: Uuid = Uuid::Uuid16(0x0019);
@@ -58,15 +66,6 @@ pub const A2DP_PROFILE_VERSION: u16 = 0x0103;
 
 /// The AVDTP protocol version advertised by the default records (1.3).
 pub const AVDTP_VERSION: u16 = 0x0103;
-
-/// The SupportedFeatures attribute ID.
-pub const SUPPORTED_FEATURES: u16 = 0x0311;
-
-/// The ServiceName attribute ID (base language).
-pub const SERVICE_NAME: u16 = 0x0100;
-
-/// The ProviderName attribute ID (base language).
-pub const PROVIDER_NAME: u16 = 0x0102;
 
 /// Audio Source feature bits.
 pub mod source_features {
@@ -98,6 +97,99 @@ pub mod sink_features {
 
     /// The default sink feature set.
     pub const DEFAULT: u16 = HEADPHONE | SPEAKER | RECORDER | AMPLIFIER;
+}
+
+/// Builds an A2DP Audio Source service record with `features` in
+/// `SupportedFeatures`.
+///
+/// The macro expands to a [`ServiceRecord`] value, so it composes with
+/// `sdp_records!`. The caller owns the feature mask and typically passes
+/// `sdp::source_features::DEFAULT`. Pass `name: b"..."` to override the
+/// default service name.
+#[macro_export]
+macro_rules! a2dp_audio_source_record {
+    (name: $name:expr, $features:expr $(,)?) => {
+        $crate::__a2dp_audio_source_record!($name, $features)
+    };
+    ($features:expr $(,)?) => {
+        $crate::__a2dp_audio_source_record!(b"Audio Source", $features)
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __a2dp_audio_source_record {
+    ($name:expr, $features:expr) => {{
+        $crate::sdp_record_value! {
+            handle: $crate::sdp::AUDIO_SOURCE_HANDLE,
+            classes: [$crate::sdp::A2DP_SOURCE, $crate::sdp::A2DP_PROFILE],
+            protocols: [
+                [
+                    $crate::sdp::Value::Uuid($crate::sdp::L2CAP_UUID),
+                    $crate::sdp::Value::Uint16($crate::AVDTP_PSM),
+                ],
+                [
+                    $crate::sdp::Value::Uuid($crate::sdp::AVDTP_PROTOCOL),
+                    $crate::sdp::Value::Uint16($crate::sdp::AVDTP_VERSION),
+                ],
+            ],
+            profile: [
+                $crate::sdp::A2DP_PROFILE,
+                $crate::sdp::Value::Uint16($crate::sdp::A2DP_PROFILE_VERSION),
+            ],
+            name: $name,
+            attributes: [(
+                $crate::sdp::SUPPORTED_FEATURES,
+                $crate::sdp::Value::Uint16($features),
+            )],
+        }
+    }};
+}
+
+/// Builds an A2DP Audio Sink service record with `features` in
+/// `SupportedFeatures`.
+///
+/// The macro expands to a [`ServiceRecord`] value; the caller typically passes
+/// `sdp::sink_features::DEFAULT`. Pass `name: b"..."` to override the
+/// default service name.
+#[macro_export]
+macro_rules! a2dp_audio_sink_record {
+    (name: $name:expr, $features:expr $(,)?) => {
+        $crate::__a2dp_audio_sink_record!($name, $features)
+    };
+    ($features:expr $(,)?) => {
+        $crate::__a2dp_audio_sink_record!(b"Audio Sink", $features)
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __a2dp_audio_sink_record {
+    ($name:expr, $features:expr) => {{
+        $crate::sdp_record_value! {
+            handle: $crate::sdp::AUDIO_SINK_HANDLE,
+            classes: [$crate::sdp::A2DP_SINK, $crate::sdp::A2DP_PROFILE],
+            protocols: [
+                [
+                    $crate::sdp::Value::Uuid($crate::sdp::L2CAP_UUID),
+                    $crate::sdp::Value::Uint16($crate::AVDTP_PSM),
+                ],
+                [
+                    $crate::sdp::Value::Uuid($crate::sdp::AVDTP_PROTOCOL),
+                    $crate::sdp::Value::Uint16($crate::sdp::AVDTP_VERSION),
+                ],
+            ],
+            profile: [
+                $crate::sdp::A2DP_PROFILE,
+                $crate::sdp::Value::Uint16($crate::sdp::A2DP_PROFILE_VERSION),
+            ],
+            name: $name,
+            attributes: [(
+                $crate::sdp::SUPPORTED_FEATURES,
+                $crate::sdp::Value::Uint16($features),
+            )],
+        }
+    }};
 }
 
 /// The record handle of the default Audio Source record.
@@ -186,23 +278,22 @@ impl RecordInfo {
 /// or an A2DP PSM other than `0x0019` is rejected with [`Error::NotFound`]; a
 /// structurally malformed record is rejected with [`Error::Malformed`].
 pub fn parse_record(attributes: AttributeList<'_>) -> Result<RecordInfo, Error> {
-    let classes = attributes
-        .get(SERVICE_CLASS_ID_LIST)
+    let view = RecordView::new(attributes);
+    if view
+        .attribute(bt_classic_core::sdp::SERVICE_CLASS_ID_LIST)
         .and_then(|element| element.sequence())
-        .ok_or(Error::Malformed(
+        .is_none()
+    {
+        return Err(Error::Malformed(
             crate::avdtp::signal::ProtocolError::BadPayloadFormat,
-        ))?;
+        ));
+    }
 
     let mut info = RecordInfo::default();
-    for class in classes {
-        let Some(uuid) = class.as_uuid() else {
-            return Err(Error::Malformed(
-                crate::avdtp::signal::ProtocolError::BadPayloadFormat,
-            ));
-        };
-        if uuid.matches(well_known::A2DP_SOURCE) {
+    for class in view.classes() {
+        if class.matches(well_known::A2DP_SOURCE) {
             info.source = true;
-        } else if uuid.matches(well_known::A2DP_SINK) {
+        } else if class.matches(well_known::A2DP_SINK) {
             info.sink = true;
         }
     }
@@ -210,12 +301,12 @@ pub fn parse_record(attributes: AttributeList<'_>) -> Result<RecordInfo, Error> 
     // The A2DP profile UUID normally appears in both the service class list and
     // the profile descriptor list, but some stacks (including Bumble) only put
     // it in the latter. The profile descriptor below is authoritative.
-    let Some(version) = profile_version(attributes, A2DP_PROFILE) else {
+    let Some(version) = view.profile_version(A2DP_PROFILE) else {
         return Err(Error::NotFound);
     };
     info.profile_version = version;
 
-    let Some(avdtp_psm) = l2cap_psm(attributes) else {
+    let Some(avdtp_psm) = view.l2cap_psm() else {
         return Err(Error::NotFound);
     };
     if avdtp_psm != AVDTP_PSM {
@@ -223,97 +314,28 @@ pub fn parse_record(attributes: AttributeList<'_>) -> Result<RecordInfo, Error> 
     }
     info.avdtp_psm = avdtp_psm;
 
-    info.features = uint_attribute(attributes, SUPPORTED_FEATURES)
-        .and_then(|features| u16::try_from(features).ok())
-        .unwrap_or(0);
+    info.features = view.uint16(SUPPORTED_FEATURES).unwrap_or(0);
     Ok(info)
 }
 
 /// Inspects a static service record without re-encoding it.
 ///
 /// This is primarily useful for tests and configuration validation. It applies
-/// the same checks as [`parse_record`].
+/// the same checks as [`parse_record`] by encoding the record into a bounded
+/// scratch buffer and decoding it through the shared [`RecordView`] path.
 pub fn inspect_record(record: &ServiceRecord) -> Result<RecordInfo, Error> {
-    let mut info = RecordInfo::default();
-    let mut has_profile = false;
-
+    let mut encoded = [0u8; 512];
+    let mut len = 0;
     for attribute in record.attributes {
-        match attribute.id {
-            SERVICE_CLASS_ID_LIST => {
-                let Value::Sequence(class_ids) = attribute.value else {
-                    return Err(Error::NotFound);
-                };
-                for class in class_ids {
-                    let Value::Uuid(uuid) = class else {
-                        return Err(Error::NotFound);
-                    };
-                    if uuid.matches(well_known::A2DP_SOURCE) {
-                        info.source = true;
-                    } else if uuid.matches(well_known::A2DP_SINK) {
-                        info.sink = true;
-                    }
-                }
-            }
-            BLUETOOTH_PROFILE_DESCRIPTOR_LIST => {
-                let Value::Sequence(descriptors) = attribute.value else {
-                    continue;
-                };
-                for descriptor in descriptors {
-                    let Value::Sequence(fields) = descriptor else {
-                        continue;
-                    };
-                    let Some(Value::Uuid(uuid)) = fields.first() else {
-                        continue;
-                    };
-                    if uuid.matches(A2DP_PROFILE) {
-                        has_profile = true;
-                        info.profile_version = fields
-                            .get(1)
-                            .and_then(|value| match value {
-                                Value::Uint(version) => u16::try_from(*version).ok(),
-                                Value::Uint16(version) => Some(*version),
-                                _ => None,
-                            })
-                            .unwrap_or(0);
-                    }
-                }
-            }
-            PROTOCOL_DESCRIPTOR_LIST => {
-                let Value::Sequence(descriptors) = attribute.value else {
-                    continue;
-                };
-                for descriptor in descriptors {
-                    let Value::Sequence(fields) = descriptor else {
-                        continue;
-                    };
-                    let Some(Value::Uuid(uuid)) = fields.first() else {
-                        continue;
-                    };
-                    if uuid.matches(well_known::L2CAP) {
-                        info.avdtp_psm = fields
-                            .get(1)
-                            .and_then(|value| match value {
-                                Value::Uint(psm) => u16::try_from(*psm).ok(),
-                                Value::Uint16(psm) => Some(*psm),
-                                _ => None,
-                            })
-                            .unwrap_or(0);
-                    }
-                }
-            }
-            SUPPORTED_FEATURES => match attribute.value {
-                Value::Uint(features) => info.features = u16::try_from(features).unwrap_or(0),
-                Value::Uint16(features) => info.features = features,
-                _ => {}
-            },
-            _ => {}
-        }
+        len += Value::Uint16(attribute.id)
+            .encode(&mut encoded[len..])
+            .map_err(|_| Error::Malformed(crate::avdtp::signal::ProtocolError::BadPayloadFormat))?;
+        len += attribute
+            .value
+            .encode(&mut encoded[len..])
+            .map_err(|_| Error::Malformed(crate::avdtp::signal::ProtocolError::BadPayloadFormat))?;
     }
-
-    if !has_profile || info.avdtp_psm != AVDTP_PSM {
-        return Err(Error::NotFound);
-    }
-    Ok(info)
+    parse_record(AttributeList::new(&encoded[..len]))
 }
 
 /// Returns the media-codec service category of an AVDTP capability list, if
@@ -333,6 +355,9 @@ pub fn sbc_capability(capabilities: &[u8]) -> Result<&[u8], Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bt_classic_core::sdp::{
+        BLUETOOTH_PROFILE_DESCRIPTOR_LIST, PROTOCOL_DESCRIPTOR_LIST, SERVICE_CLASS_ID_LIST,
+    };
 
     #[test]
     fn avdtp_psm_uses_a_fixed_16_bit_encoding() {
@@ -406,5 +431,16 @@ mod tests {
         assert_eq!(info.profile_version, A2DP_PROFILE_VERSION);
         assert_eq!(info.avdtp_psm, AVDTP_PSM);
         assert!(info.usable_for(true));
+    }
+
+    #[test]
+    fn record_macros_build_valid_records() {
+        let source = crate::a2dp_audio_source_record!(source_features::DEFAULT);
+        let sink = crate::a2dp_audio_sink_record!(sink_features::DEFAULT);
+        assert_eq!(source.handle, AUDIO_SOURCE_HANDLE);
+        assert_eq!(sink.handle, AUDIO_SINK_HANDLE);
+        bt_classic_core::sdp::server::validate_records(&[source, sink]).unwrap();
+        assert!(inspect_record(&source).unwrap().source);
+        assert!(inspect_record(&sink).unwrap().sink);
     }
 }

@@ -43,7 +43,7 @@ const CONNECT_TIMEOUT: StdDuration = StdDuration::from_secs(15);
 const EXCHANGE_TIMEOUT: StdDuration = StdDuration::from_secs(20);
 const FINISH_TIMEOUT: StdDuration = StdDuration::from_secs(35);
 
-static SPP_RECORDS: [ServiceRecord; 1] = *spp_record!(SERVER_CHANNEL);
+static SPP_RECORDS: [ServiceRecord; 1] = [spp_record!(SERVER_CHANNEL)];
 static SPP_DATABASE: &[ServiceRecord] = &SPP_RECORDS;
 
 /// The deterministic payload both sides exchange.

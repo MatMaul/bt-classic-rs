@@ -20,7 +20,7 @@ use support::stack::{PEER_A, PEER_B, Pair};
 const SERVER_CHANNEL: u8 = 3;
 const PAYLOAD_LEN: usize = 300;
 
-static SERVER_RECORDS: [ServiceRecord; 1] = *spp_record!(SERVER_CHANNEL);
+static SERVER_RECORDS: [ServiceRecord; 1] = [spp_record!(SERVER_CHANNEL)];
 static SERVER_DATABASE: &[ServiceRecord] = &SERVER_RECORDS;
 
 #[derive(Clone, Debug, PartialEq, Eq)]

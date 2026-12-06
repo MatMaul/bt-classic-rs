@@ -6,12 +6,8 @@
 //! record-handle range so they compose with the other profile crates.
 
 use bt_classic_core::{
-    AttributeList, AttributeRange, Uuid,
-    sdp::{
-        ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST, BLUETOOTH_PROFILE_DESCRIPTOR_LIST,
-        PROTOCOL_DESCRIPTOR_LIST, SERVICE_CLASS_ID_LIST, l2cap_psm, profile_version,
-        service_class_ids, uint_attribute,
-    },
+    AttributeList, Uuid,
+    sdp::{ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST, RecordView},
 };
 
 // Re-exported for `pan_record!` and for applications that build records by hand.
@@ -49,14 +45,15 @@ pub const NET_ACCESS_TYPE_OTHER: u16 = 0xfffe;
 ///
 /// `role` is `panu`, `nap`, or `gn`. `attributes` holds profile-specific
 /// `(id, value)` pairs after `ServiceName`, in strictly ascending ID order.
-/// The macro expands to a `&'static [ServiceRecord; 1]` and can initialize a
-/// `static`.
+/// The macro expands to a [`ServiceRecord`] value and can initialize a
+/// `static`. The `name:` field is optional and defaults to the role's standard
+/// service name.
 ///
 /// ```
 /// use bt_classic_core::sdp::Value;
 /// use bt_classic_pan::pan_record;
 ///
-/// static RECORD: &[bt_classic_core::ServiceRecord] = pan_record! {
+/// static RECORD: bt_classic_core::ServiceRecord = pan_record! {
 ///     handle: bt_classic_core::PAN_HANDLE_RANGE.0,
 ///     role: nap,
 ///     name: b"PAN Network Access Point",
@@ -93,12 +90,36 @@ macro_rules! pan_record {
             attributes: [$($attribute)*]
         )
     };
+    (handle: $handle:expr, role: panu, attributes: [$($attribute:tt)*] $(,)?) => {
+        $crate::pan_record!(@build
+            handle: $handle,
+            uuid: $crate::sdp::PANU_UUID,
+            name: b"PAN User",
+            attributes: [$($attribute)*]
+        )
+    };
+    (handle: $handle:expr, role: nap, attributes: [$($attribute:tt)*] $(,)?) => {
+        $crate::pan_record!(@build
+            handle: $handle,
+            uuid: $crate::sdp::NAP_UUID,
+            name: b"PAN Network Access Point",
+            attributes: [$($attribute)*]
+        )
+    };
+    (handle: $handle:expr, role: gn, attributes: [$($attribute:tt)*] $(,)?) => {
+        $crate::pan_record!(@build
+            handle: $handle,
+            uuid: $crate::sdp::GN_UUID,
+            name: b"PAN Group Network",
+            attributes: [$($attribute)*]
+        )
+    };
     (@build handle: $handle:expr, uuid: $uuid:expr, name: $name:expr, attributes: [$($attribute:tt)*] $(,)?) => {{
         const NET_PROTOCOLS: &[$crate::sdp::Value<'static>] = &[
             $crate::sdp::Value::Uint16($crate::sdp::NET_PROTOCOL_IPV4),
             $crate::sdp::Value::Uint16($crate::sdp::NET_PROTOCOL_ARP),
         ];
-        $crate::sdp_record! {
+        $crate::sdp_record_value! {
             handle: $handle,
             classes: [$uuid],
             protocols: [
@@ -130,7 +151,7 @@ pub const GN_HANDLE: u32 = bt_classic_core::PAN_HANDLE_RANGE.0 + 1;
 pub const PANU_HANDLE: u32 = bt_classic_core::PAN_HANDLE_RANGE.0 + 2;
 
 /// A default NAP service record.
-pub static NAP_RECORD: &[ServiceRecord] = pan_record! {
+pub static NAP_RECORD: &[ServiceRecord] = &[pan_record! {
     handle: NAP_HANDLE,
     role: nap,
     name: b"PAN Network Access Point",
@@ -139,27 +160,27 @@ pub static NAP_RECORD: &[ServiceRecord] = pan_record! {
         (NET_ACCESS_TYPE, Value::Uint16(NET_ACCESS_TYPE_OTHER)),
         (MAX_NET_ACCESS_RATE, Value::Uint32(0)),
     ],
-};
+}];
 
 /// A default GN service record.
-pub static GN_RECORD: &[ServiceRecord] = pan_record! {
+pub static GN_RECORD: &[ServiceRecord] = &[pan_record! {
     handle: GN_HANDLE,
     role: gn,
     name: b"PAN Group Network",
     attributes: [
         (SECURITY_DESCRIPTION, Value::Uint16(0)),
     ],
-};
+}];
 
 /// A default PANU service record.
-pub static PANU_RECORD: &[ServiceRecord] = pan_record! {
+pub static PANU_RECORD: &[ServiceRecord] = &[pan_record! {
     handle: PANU_HANDLE,
     role: panu,
     name: b"PAN User",
     attributes: [
         (SECURITY_DESCRIPTION, Value::Uint16(0)),
     ],
-};
+}];
 
 /// A validated summary of a PAN service record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -181,21 +202,18 @@ pub struct RecordInfo {
 
 /// Parses a decoded PAN attribute list.
 pub fn parse_record(attributes: AttributeList<'_>) -> Result<RecordInfo, Error> {
-    let role = service_class_ids(attributes)
+    let view = RecordView::new(attributes);
+    let role = view
+        .classes()
         .find_map(PanRole::from_uuid)
         .ok_or(Error::NotFound)?;
     Ok(RecordInfo {
         role,
-        psm: l2cap_psm(attributes)
-            .filter(|psm| *psm != 0)
-            .unwrap_or(BNEP_PSM),
-        profile_version: profile_version(attributes, role.uuid()).unwrap_or(0),
-        security_description: uint_attribute(attributes, SECURITY_DESCRIPTION)
-            .and_then(|value| u16::try_from(value).ok()),
-        net_access_type: uint_attribute(attributes, NET_ACCESS_TYPE)
-            .and_then(|value| u16::try_from(value).ok()),
-        max_net_access_rate: uint_attribute(attributes, MAX_NET_ACCESS_RATE)
-            .and_then(|value| u32::try_from(value).ok()),
+        psm: view.l2cap_psm().filter(|psm| *psm != 0).unwrap_or(BNEP_PSM),
+        profile_version: view.profile_version(role.uuid()).unwrap_or(0),
+        security_description: view.uint16(SECURITY_DESCRIPTION),
+        net_access_type: view.uint16(NET_ACCESS_TYPE),
+        max_net_access_rate: view.uint32(MAX_NET_ACCESS_RATE),
     })
 }
 
@@ -215,12 +233,9 @@ pub(crate) type Discovery = bt_classic_core::sdp::Discovery<RecordInfo>;
 pub(crate) use bt_classic_core::sdp::DiscoveryAction as SdpAction;
 pub(crate) use bt_classic_core::sdp::DiscoveryError;
 
-static DISCOVERY_ATTRIBUTES: [AttributeRange; 5] = [
-    AttributeRange::single(SERVICE_CLASS_ID_LIST),
-    AttributeRange::single(PROTOCOL_DESCRIPTOR_LIST),
-    AttributeRange::single(ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST),
-    AttributeRange::single(BLUETOOTH_PROFILE_DESCRIPTOR_LIST),
-    AttributeRange {
+static DISCOVERY_ATTRIBUTES: &[bt_classic_core::sdp::AttributeRange] = bt_classic_core::sdp_discovery_attributes![
+    bt_classic_core::sdp::AttributeRange::single(ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST),
+    bt_classic_core::sdp::AttributeRange {
         start: SECURITY_DESCRIPTION,
         end: IPV6_SUBNET,
     },
@@ -229,7 +244,7 @@ static DISCOVERY_ATTRIBUTES: [AttributeRange; 5] = [
 /// Creates an idle PAN service discovery.
 #[must_use]
 pub(crate) const fn discovery() -> Discovery {
-    Discovery::new(NAP_UUID, &DISCOVERY_ATTRIBUTES)
+    Discovery::new(NAP_UUID, DISCOVERY_ATTRIBUTES)
 }
 
 #[cfg(test)]

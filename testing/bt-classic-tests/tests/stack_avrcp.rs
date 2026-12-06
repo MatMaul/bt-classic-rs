@@ -34,7 +34,9 @@ const PROPERTIES: &[u8] = b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<image-p
 
 static AVRCP_RECORD: ServiceRecord =
     avrcp_target_record!(TARGET_FEATURES, bt_classic_avrcp::sdp::AVRCP_VERSION_1_6);
-static BIP_RECORDS: [ServiceRecord; 1] = *bip_imaging_responder_record!(COVER_ART_PSM);
+static BIP_RECORDS: [ServiceRecord; 1] = [bip_imaging_responder_record! {
+    bearer: l2cap(COVER_ART_PSM),
+}];
 static TARGET_RECORDS: [ServiceRecord; 2] = [AVRCP_RECORD, BIP_RECORDS[0]];
 static TARGET_DATABASE: &[ServiceRecord] = &TARGET_RECORDS;
 

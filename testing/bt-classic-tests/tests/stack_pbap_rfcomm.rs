@@ -14,7 +14,7 @@ use bt_classic_core::{
 use bt_classic_obex::{ObexAction, ObexConfig, ObexOperation, ResponseCode, RfcommObexAction};
 use bt_classic_pbap::{
     ApplicationParameters, ClientEvent, ObjectType, PbapClient, PbapConfig, PbapRequest,
-    PbapServer, Phonebook, Repository, ServerEvent, SupportedFeatures, pbap_pse_rfcomm_record,
+    PbapServer, Phonebook, Repository, ServerEvent, SupportedFeatures, pbap_pse_record,
 };
 use bt_classic_rfcomm::{PSM as RFCOMM_PSM, RfcommConfig, RfcommEvent, RfcommSession};
 use bt_classic_tests::support::{pending::PendingL2cap, rfcomm as shared_rfcomm};
@@ -29,8 +29,10 @@ const SERVER_CHANNEL: u8 = 3;
 const PHONEBOOK_SIZE: u16 = 1;
 const PHONEBOOK: &[u8] = b"BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Alice\r\nTEL:12345\r\nEND:VCARD\r\n";
 
-static PSE_RECORD: &[ServiceRecord] =
-    pbap_pse_rfcomm_record!(SERVER_CHANNEL, SupportedFeatures::ALL);
+static PSE_RECORD: &[ServiceRecord] = &[pbap_pse_record! {
+    bearer: rfcomm(SERVER_CHANNEL),
+    features: SupportedFeatures::ALL,
+}];
 
 struct Harness {
     pair: Pair,

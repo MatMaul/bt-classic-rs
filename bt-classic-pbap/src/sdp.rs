@@ -6,8 +6,8 @@
 //! so they compose with the other profiles.
 
 use bt_classic_core::{
-    AttributeList, AttributeRange, Uuid,
-    sdp::{Discovery as CoreDiscovery, profile_version, service_class_ids, well_known},
+    AttributeList, Uuid,
+    sdp::{Discovery as CoreDiscovery, RecordView, well_known},
 };
 use bt_classic_obex::sdp::{Bearer, BearerInfo, BearerPreference};
 
@@ -36,251 +36,123 @@ pub const PSE_HANDLE: u32 = bt_classic_core::PBAP_HANDLE_RANGE.0;
 /// Record handle of the Phonebook Access PCE service record.
 pub const PCE_HANDLE: u32 = bt_classic_core::PBAP_HANDLE_RANGE.0 + 1;
 
-/// Builds a Phonebook Access PSE service record for `psm` and `features`.
+/// Builds a Phonebook Access PSE service record for the given bearer.
 ///
-/// The macro expands to a `&'static [ServiceRecord; 1]` and can initialize a
-/// `static`.
+/// `bearer` is `l2cap(psm)`, `rfcomm(channel)`, or `dual(psm, channel)`.
+/// The macro expands to a [`ServiceRecord`] value and composes with
+/// `sdp_records!`. Pass `name: b"..."` to override the default service name.
 #[macro_export]
 macro_rules! pbap_pse_record {
-    ($psm:expr, $features:expr) => {{
-        const RECORD_PSM: u16 = $psm;
-        const RECORD_FEATURES: u32 = ($features).bits();
-        $crate::sdp_record! {
-            handle: $crate::sdp::PSE_HANDLE,
-            classes: [
-                $crate::sdp::PSE,
-                $crate::sdp::PBAP,
-            ],
-            protocols: [
-                [
-                    $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::L2CAP),
-                    $crate::sdp::Value::Uint16(RECORD_PSM),
-                ],
-                [
-                    $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::OBEX),
-                    $crate::sdp::Value::Uint16($crate::sdp::OBEX_VERSION),
-                ],
-            ],
-            profile: [
-                $crate::sdp::PBAP,
-                $crate::sdp::Value::Uint16($crate::sdp::PROFILE_VERSION),
-            ],
-            name: b"Phonebook Access PSE",
-            attributes: [
-                (
-                    $crate::sdp::GOEP_L2CAP_PSM_ATTRIBUTE,
-                    $crate::sdp::Value::Uint16(RECORD_PSM),
-                ),
-                (
-                    $crate::sdp::SUPPORTED_FEATURES_ATTRIBUTE,
-                    $crate::sdp::Value::Uint32(RECORD_FEATURES),
-                ),
-            ],
-        }
-    }};
+    {
+        name: $name:expr,
+        bearer: $bearer:ident $(($($bearer_arg:expr),* $(,)?))?,
+        features: $features:expr $(,)?
+    } => {
+        $crate::__pbap_pse_record!(
+            $name,
+            $bearer $(($($bearer_arg),*))?,
+            $features
+        )
+    };
+    {
+        bearer: $bearer:ident $(($($bearer_arg:expr),* $(,)?))?,
+        features: $features:expr $(,)?
+    } => {
+        $crate::__pbap_pse_record!(
+            b"Phonebook Access PSE",
+            $bearer $(($($bearer_arg),*))?,
+            $features
+        )
+    };
 }
 
-/// Builds a Phonebook Access PSE service record over RFCOMM.
+#[doc(hidden)]
 #[macro_export]
-macro_rules! pbap_pse_rfcomm_record {
-    ($channel:expr, $features:expr) => {{
-        const RECORD_CHANNEL: u8 = $channel;
-        const RECORD_FEATURES: u32 = ($features).bits();
-        $crate::sdp_record! {
+macro_rules! __pbap_pse_record {
+    (
+        $name:expr,
+        $bearer:ident $(($($bearer_arg:expr),* $(,)?))?,
+        $features:expr
+    ) => {{
+        $crate::sdp_obex_record! {
             handle: $crate::sdp::PSE_HANDLE,
-            classes: [
-                $crate::sdp::PSE,
-                $crate::sdp::PBAP,
-            ],
-            protocols: [
-                [
-                    $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::L2CAP),
-                    $crate::sdp::Value::Uint16($crate::sdp::RFCOMM_PSM),
-                ],
-                [
-                    $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::RFCOMM),
-                    $crate::sdp::Value::Uint(RECORD_CHANNEL as u64),
-                ],
-                [
-                    $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::OBEX),
-                    $crate::sdp::Value::Uint16($crate::sdp::OBEX_VERSION),
-                ],
-            ],
+            classes: [$crate::sdp::PSE, $crate::sdp::PBAP],
             profile: [
                 $crate::sdp::PBAP,
                 $crate::sdp::Value::Uint16($crate::sdp::PROFILE_VERSION),
             ],
-            name: b"Phonebook Access PSE",
+            name: $name,
+            obex_version: $crate::sdp::OBEX_VERSION,
+            bearer: $bearer $(($($bearer_arg),*))?,
             attributes: [
                 (
                     $crate::sdp::SUPPORTED_FEATURES_ATTRIBUTE,
-                    $crate::sdp::Value::Uint32(RECORD_FEATURES),
+                    $crate::sdp::Value::Uint32(($features).bits()),
                 ),
             ],
         }
     }};
 }
 
-/// Builds a dual-bearer Phonebook Access PSE service record.
+/// Builds a Phonebook Access PCE service record for the given bearer.
 ///
-/// The primary protocol descriptor list advertises L2CAP + OBEX and the
-/// additional list advertises RFCOMM + OBEX, matching records used by phones
-/// that expose both bearers.
-#[macro_export]
-macro_rules! pbap_pse_dual_record {
-    ($psm:expr, $channel:expr, $features:expr) => {{
-        const RECORD_PSM: u16 = $psm;
-        const RECORD_CHANNEL: u8 = $channel;
-        const RECORD_FEATURES: u32 = ($features).bits();
-        $crate::sdp_record! {
-            handle: $crate::sdp::PSE_HANDLE,
-            classes: [
-                $crate::sdp::PSE,
-                $crate::sdp::PBAP,
-            ],
-            protocols: [
-                [
-                    $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::L2CAP),
-                    $crate::sdp::Value::Uint16(RECORD_PSM),
-                ],
-                [
-                    $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::OBEX),
-                    $crate::sdp::Value::Uint16($crate::sdp::OBEX_VERSION),
-                ],
-            ],
-            profile: [
-                $crate::sdp::PBAP,
-                $crate::sdp::Value::Uint16($crate::sdp::PROFILE_VERSION),
-            ],
-            name: b"Phonebook Access PSE",
-            additional: [
-                [
-                    [
-                        $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::L2CAP),
-                        $crate::sdp::Value::Uint16($crate::sdp::RFCOMM_PSM),
-                    ],
-                    [
-                        $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::RFCOMM),
-                        $crate::sdp::Value::Uint(RECORD_CHANNEL as u64),
-                    ],
-                    [
-                        $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::OBEX),
-                        $crate::sdp::Value::Uint16($crate::sdp::OBEX_VERSION),
-                    ],
-                ],
-            ],
-            attributes: [
-                (
-                    $crate::sdp::GOEP_L2CAP_PSM_ATTRIBUTE,
-                    $crate::sdp::Value::Uint16(RECORD_PSM),
-                ),
-                (
-                    $crate::sdp::SUPPORTED_FEATURES_ATTRIBUTE,
-                    $crate::sdp::Value::Uint32(RECORD_FEATURES),
-                ),
-            ],
-        }
-    }};
-}
-
-/// Builds a Phonebook Access PCE service record over RFCOMM.
-#[macro_export]
-macro_rules! pbap_pce_rfcomm_record {
-    ($channel:expr) => {{
-        const RECORD_CHANNEL: u8 = $channel;
-        $crate::sdp_record! {
-            handle: $crate::sdp::PCE_HANDLE,
-            classes: [
-                $crate::sdp::PCE,
-            ],
-            protocols: [
-                [
-                    $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::L2CAP),
-                    $crate::sdp::Value::Uint16($crate::sdp::RFCOMM_PSM),
-                ],
-                [
-                    $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::RFCOMM),
-                    $crate::sdp::Value::Uint(RECORD_CHANNEL as u64),
-                ],
-            ],
-            profile: [
-                $crate::sdp::PBAP,
-                $crate::sdp::Value::Uint16($crate::sdp::PROFILE_VERSION),
-            ],
-            name: b"Phonebook Access PCE",
-            attributes: [],
-        }
-    }};
-}
-
-/// Builds a dual-bearer Phonebook Access PCE service record.
-#[macro_export]
-macro_rules! pbap_pce_dual_record {
-    ($psm:expr, $channel:expr) => {{
-        const RECORD_PSM: u16 = $psm;
-        const RECORD_CHANNEL: u8 = $channel;
-        $crate::sdp_record! {
-            handle: $crate::sdp::PCE_HANDLE,
-            classes: [
-                $crate::sdp::PCE,
-            ],
-            protocols: [
-                [
-                    $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::L2CAP),
-                    $crate::sdp::Value::Uint16(RECORD_PSM),
-                ],
-                [
-                    $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::OBEX),
-                    $crate::sdp::Value::Uint16($crate::sdp::OBEX_VERSION),
-                ],
-            ],
-            profile: [
-                $crate::sdp::PBAP,
-                $crate::sdp::Value::Uint16($crate::sdp::PROFILE_VERSION),
-            ],
-            name: b"Phonebook Access PCE",
-            additional: [
-                [
-                    [
-                        $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::L2CAP),
-                        $crate::sdp::Value::Uint16($crate::sdp::RFCOMM_PSM),
-                    ],
-                    [
-                        $crate::sdp::Value::Uuid($crate::sdp::sdp_well_known::RFCOMM),
-                        $crate::sdp::Value::Uint(RECORD_CHANNEL as u64),
-                    ],
-                ],
-            ],
-            attributes: [],
-        }
-    }};
-}
-
-/// Builds a Phonebook Access PCE service record.
+/// `bearer` is `l2cap(psm)`, `rfcomm(channel)`, `dual(psm, channel)`, or
+/// `none` (no protocol descriptor list).
+/// The macro expands to a [`ServiceRecord`] value and composes with
+/// `sdp_records!`. Pass `name: b"..."` to override the default service name.
 #[macro_export]
 macro_rules! pbap_pce_record {
-    () => {{
-        $crate::sdp_record! {
+    {
+        name: $name:expr,
+        bearer: $bearer:ident $(($($bearer_arg:expr),* $(,)?))? $(,)?
+    } => {
+        $crate::__pbap_pce_record!(
+            $name,
+            $bearer $(($($bearer_arg),*))?
+        )
+    };
+    {
+        bearer: $bearer:ident $(($($bearer_arg:expr),* $(,)?))? $(,)?
+    } => {
+        $crate::__pbap_pce_record!(
+            b"Phonebook Access PCE",
+            $bearer $(($($bearer_arg),*))?
+        )
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __pbap_pce_record {
+    (
+        $name:expr,
+        $bearer:ident $(($($bearer_arg:expr),* $(,)?))?
+    ) => {{
+        $crate::sdp_obex_record! {
             handle: $crate::sdp::PCE_HANDLE,
-            classes: [
-                $crate::sdp::PCE,
-            ],
-            protocols: [],
+            classes: [$crate::sdp::PCE],
             profile: [
                 $crate::sdp::PBAP,
                 $crate::sdp::Value::Uint16($crate::sdp::PROFILE_VERSION),
             ],
-            name: b"Phonebook Access PCE",
+            name: $name,
+            obex_version: $crate::sdp::OBEX_VERSION,
+            bearer: $bearer $(($($bearer_arg),*))?,
             attributes: [],
         }
     }};
 }
 
 /// The default Phonebook Access PSE service record on the OBEX PSM.
-pub static PSE_RECORD: &[ServiceRecord] = pbap_pse_record!(PSM, DEFAULT_FEATURES);
+pub static PSE_RECORD: &[ServiceRecord] = &[pbap_pse_record! {
+    bearer: l2cap(PSM),
+    features: DEFAULT_FEATURES,
+}];
 
 /// The Phonebook Access PCE service record.
-pub static PCE_RECORD: &[ServiceRecord] = pbap_pce_record!();
+pub static PCE_RECORD: &[ServiceRecord] = &[pbap_pce_record! {
+    bearer: none,
+}];
 
 /// A validated summary of a PBAP PSE service record.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -318,9 +190,10 @@ pub fn parse_record_with_preference(
     attributes: AttributeList<'_>,
     preference: BearerPreference,
 ) -> Result<RecordInfo, Error> {
+    let view = RecordView::new(attributes);
     let mut info = RecordInfo::default();
 
-    for uuid in service_class_ids(attributes) {
+    for uuid in view.classes() {
         info.pse |= uuid.matches(PSE) || uuid.matches(PBAP);
     }
 
@@ -332,11 +205,9 @@ pub fn parse_record_with_preference(
     info.rfcomm_channel = rfcomm_channel;
     info.bearer = preference.choose(l2cap_psm, rfcomm_channel);
 
-    info.profile_version = profile_version(attributes, PBAP).unwrap_or(0);
-    info.supported_features = attributes
-        .get(SUPPORTED_FEATURES_ATTRIBUTE)
-        .and_then(|element| element.as_uint())
-        .and_then(|value| u32::try_from(value).ok())
+    info.profile_version = view.profile_version(PBAP).unwrap_or(0);
+    info.supported_features = view
+        .uint32(SUPPORTED_FEATURES_ATTRIBUTE)
         .map(SupportedFeatures::from_bits)
         .unwrap_or(SupportedFeatures::NONE);
 
@@ -352,19 +223,16 @@ pub(crate) type Discovery = CoreDiscovery<RecordInfo>;
 pub(crate) use bt_classic_core::sdp::DiscoveryAction as SdpAction;
 pub(crate) use bt_classic_core::sdp::DiscoveryError;
 
-static DISCOVERY_ATTRIBUTES: [AttributeRange; 6] = [
-    AttributeRange::single(SERVICE_CLASS_ID_LIST),
-    AttributeRange::single(PROTOCOL_DESCRIPTOR_LIST),
-    AttributeRange::single(ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST),
-    AttributeRange::single(BLUETOOTH_PROFILE_DESCRIPTOR_LIST),
-    AttributeRange::single(SUPPORTED_FEATURES_ATTRIBUTE),
-    AttributeRange::single(GOEP_L2CAP_PSM_ATTRIBUTE),
+static DISCOVERY_ATTRIBUTES: &[bt_classic_core::sdp::AttributeRange] = bt_classic_core::sdp_discovery_attributes![
+    bt_classic_core::sdp::AttributeRange::single(ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST),
+    bt_classic_core::sdp::AttributeRange::single(SUPPORTED_FEATURES_ATTRIBUTE),
+    bt_classic_core::sdp::AttributeRange::single(GOEP_L2CAP_PSM_ATTRIBUTE),
 ];
 
 /// Creates an idle PBAP client discovery.
 #[must_use]
 pub(crate) const fn discovery() -> Discovery {
-    Discovery::new(well_known::PHONEBOOK_ACCESS_PSE, &DISCOVERY_ATTRIBUTES)
+    Discovery::new(well_known::PHONEBOOK_ACCESS_PSE, DISCOVERY_ATTRIBUTES)
 }
 
 /// Returns the SDP UUID searched by a client.
@@ -433,7 +301,10 @@ mod tests {
 
     #[test]
     fn rfcomm_pse_record_advertises_its_server_channel() {
-        static RECORD: &[ServiceRecord] = crate::pbap_pse_rfcomm_record!(5, SupportedFeatures::ALL);
+        static RECORD: &[ServiceRecord] = &[crate::pbap_pse_record! {
+            bearer: rfcomm(5),
+            features: SupportedFeatures::ALL,
+        }];
         server::validate_records(RECORD).unwrap();
         let info = parse(&RECORD[0], BearerPreference::RfcommOnly).unwrap();
         assert_eq!(info.bearer, Some(Bearer::Rfcomm { server_channel: 5 }));
@@ -447,8 +318,10 @@ mod tests {
 
     #[test]
     fn dual_pse_record_advertises_both_bearers() {
-        static RECORD: &[ServiceRecord] =
-            crate::pbap_pse_dual_record!(0x1001, 7, SupportedFeatures::ALL);
+        static RECORD: &[ServiceRecord] = &[crate::pbap_pse_record! {
+            bearer: dual(0x1001, 7),
+            features: SupportedFeatures::ALL,
+        }];
         server::validate_records(RECORD).unwrap();
         let l2cap = parse(&RECORD[0], BearerPreference::PreferL2cap).unwrap();
         assert_eq!(l2cap.bearer, Some(Bearer::L2cap { psm: 0x1001 }));
@@ -460,7 +333,10 @@ mod tests {
 
     #[test]
     fn bearer_specific_preferences_reject_the_other_bearer() {
-        static RFCOMM: &[ServiceRecord] = crate::pbap_pse_rfcomm_record!(3, SupportedFeatures::ALL);
+        static RFCOMM: &[ServiceRecord] = &[crate::pbap_pse_record! {
+            bearer: rfcomm(3),
+            features: SupportedFeatures::ALL,
+        }];
         assert_eq!(
             parse(&RFCOMM[0], BearerPreference::L2capOnly),
             Err(Error::NotFound)

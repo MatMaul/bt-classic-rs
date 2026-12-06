@@ -27,9 +27,9 @@ const SERVER_CHANNEL: u8 = 3;
 /// initiates the SLC.
 const HS_SERVER_CHANNEL: u8 = 7;
 
-static AG_RECORDS: [ServiceRecord; 1] = *bt_classic_hfp::hsp_audio_gateway_record!(SERVER_CHANNEL);
+static AG_RECORDS: [ServiceRecord; 1] = [bt_classic_hfp::hsp_audio_gateway_record!(SERVER_CHANNEL)];
 static AG_DATABASE: &[ServiceRecord] = &AG_RECORDS;
-static HS_RECORDS: [ServiceRecord; 1] = *bt_classic_hfp::hsp_headset_record!(HS_SERVER_CHANNEL);
+static HS_RECORDS: [ServiceRecord; 1] = [bt_classic_hfp::hsp_headset_record!(HS_SERVER_CHANNEL)];
 static HS_DATABASE: &[ServiceRecord] = &HS_RECORDS;
 
 struct Harness {

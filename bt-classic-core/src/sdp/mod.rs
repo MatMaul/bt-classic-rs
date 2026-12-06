@@ -21,8 +21,8 @@
 //! ```
 //! use bt_classic_core::{ServiceRecord, SdpConfig, StackConfig, sdp_records};
 //!
-//! static RECORD_A: ServiceRecord = ServiceRecord::new(0x0002_0001, &[]);
-//! static RECORD_B: ServiceRecord = ServiceRecord::new(0x0003_0001, &[]);
+//! static RECORD_A: ServiceRecord = ServiceRecord::new(0x000b_0001, &[]);
+//! static RECORD_B: ServiceRecord = ServiceRecord::new(0x000b_0002, &[]);
 //! static DATABASE: &[ServiceRecord] = sdp_records![RECORD_A, RECORD_B];
 //!
 //! let config = StackConfig {
@@ -40,12 +40,12 @@
 //!
 //! # Record-handle ranges
 //!
-//! Profile crates allocate handles from disjoint 16-bit ranges so a device can
-//! serve several profiles from one database without coordination:
+//! Profile crates allocate handles from disjoint ranges so a device can serve
+//! several profiles from one database without coordination:
 //!
 //! | Range | Owner |
 //! | --- | --- |
-//! | `0x0000_0000..=0x0000_ffff` | Application or core records |
+//! | `0x0000_0000..=0x0000_ffff` | Reserved; `0x0000_0000` is the SDP Server service record |
 //! | [`A2DP_HANDLE_RANGE`] | A2DP Audio Source/Sink |
 //! | [`HSP_HANDLE_RANGE`] | HSP Headset/Audio Gateway |
 //! | [`HFP_HANDLE_RANGE`] | HFP Hands-Free/Audio Gateway |
@@ -58,9 +58,12 @@
 //! | [`PAN_HANDLE_RANGE`] | Personal Area Networking (NAP/GN/PANU) |
 //! | `0x000b_0000..=0xffff_ffff` | Future profiles and applications |
 //!
-//! The low 16 bits are reserved for records within a profile. Keep a profile's
-//! records inside its own range even when only one profile is compiled in, so
-//! composing databases later cannot introduce duplicate handles.
+//! The specification reserves handles below `0x0001_0000` for the SDP Server
+//! service record and future use; profiles and applications assign handles
+//! `0x0001_0000` and above. Applications outside a profile use `0x000b_0000`
+//! and above. Keep a profile's records inside its own range even when only one
+//! profile is compiled in, so composing databases later cannot introduce
+//! duplicate handles.
 //!
 //! # Class of Device and EIR recommendations
 //!
@@ -93,16 +96,21 @@ mod discovery;
 mod element;
 mod error;
 pub mod pdu;
+mod record;
 pub mod server;
 mod state;
 mod uuid;
 
 use crate::l2cap::ChannelId;
 
-pub use attributes::{l2cap_psm, profile_version, protocol_psm, service_class_ids, uint_attribute};
+pub use attributes::{
+    bool_attribute, l2cap_psm, profile_version, protocol_psm, protocol_rfcomm_channel,
+    rfcomm_channel, service_class_ids, service_name, uint_attribute, uint16_attribute,
+    uint32_attribute,
+};
 pub use discovery::{Discovery, DiscoveryAction, DiscoveryError};
 pub use element::{Element, ElementIter, ElementType, MAX_ELEMENT_DEPTH, MAX_ELEMENTS, Value};
-pub use error::SdpError;
+pub use error::{SdpError, SdpRecordError};
 pub use pdu::{
     AttributeIter, AttributeList, AttributeLists, AttributeListsIter, AttributeRange,
     AttributeRangeIter, ErrorResponse, HEADER_LEN, MAX_ATTRIBUTE_RANGES, MAX_CONTINUATION_STATE,
@@ -113,12 +121,14 @@ pub use pdu::{
     ServiceSearchAttributeRequest, ServiceSearchAttributeResponse, ServiceSearchRequest,
     ServiceSearchResponse, UuidIter, UuidList,
 };
+pub use record::RecordView;
 pub use server::{
     ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST, Attribute, BLUETOOTH_PROFILE_DESCRIPTOR_LIST,
-    BROWSE_GROUP_LIST, CLIENT_EXECUTABLE_URL, DOCUMENTATION_URL, ICON_URL,
-    LANGUAGE_BASE_ATTRIBUTE_ID_LIST, PROTOCOL_DESCRIPTOR_LIST, SDP_PSM, SERVICE_AVAILABILITY,
-    SERVICE_CLASS_ID_LIST, SERVICE_ID, SERVICE_INFO_TIME_TO_LIVE, SERVICE_NAME,
-    SERVICE_RECORD_HANDLE, SERVICE_RECORD_STATE, ServiceRecord,
+    BROWSE_GROUP_LIST, CLIENT_EXECUTABLE_URL, DOCUMENTATION_URL, ENCODING_UTF8, GOEP_L2CAP_PSM,
+    ICON_URL, LANGUAGE_BASE_ATTRIBUTE_ID_LIST, LANGUAGE_ENGLISH, PROTOCOL_DESCRIPTOR_LIST,
+    PROVIDER_NAME, RFCOMM_PSM, SDP_PSM, SERVICE_AVAILABILITY, SERVICE_CLASS_ID_LIST, SERVICE_ID,
+    SERVICE_INFO_TIME_TO_LIVE, SERVICE_NAME, SERVICE_RECORD_HANDLE, SERVICE_RECORD_STATE,
+    SUPPORTED_FEATURES, ServiceRecord,
 };
 pub use state::SdpConfig;
 pub use uuid::{BLUETOOTH_BASE_UUID, Uuid, well_known};
@@ -156,8 +166,8 @@ pub const PAN_HANDLE_RANGE: (u32, u32) = (0x000a_0000, 0x000a_00ff);
 /// ```
 /// use bt_classic_core::{ServiceRecord, sdp_records};
 ///
-/// static A: ServiceRecord = ServiceRecord::new(0x0002_0001, &[]);
-/// static B: ServiceRecord = ServiceRecord::new(0x0003_0001, &[]);
+/// static A: ServiceRecord = ServiceRecord::new(0x000b_0001, &[]);
+/// static B: ServiceRecord = ServiceRecord::new(0x000b_0002, &[]);
 /// static DATABASE: &[ServiceRecord] = sdp_records![A, B];
 /// # let _ = DATABASE;
 /// ```
@@ -165,6 +175,41 @@ pub const PAN_HANDLE_RANGE: (u32, u32) = (0x000a_0000, 0x000a_00ff);
 macro_rules! sdp_records {
     ($($record:expr),* $(,)?) => {
         const { &[$($record),*] as &'static [$crate::sdp::ServiceRecord] }
+    };
+}
+
+/// Builds the attribute ranges a client-side SDP discovery requests.
+///
+/// The expansion starts with the ranges every profile needs —
+/// `ServiceClassIDList`, `ProtocolDescriptorList`,
+/// `BluetoothProfileDescriptorList`, `ServiceName`, and `SupportedFeatures` —
+/// followed by any profile-specific ranges supplied by the caller. It yields a
+/// `&'static [AttributeRange]`, so it can initialize a `static` or be passed
+/// directly to [`sdp::Discovery::new`](crate::sdp::Discovery::new):
+///
+/// ```
+/// use bt_classic_core::sdp::{ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST, AttributeRange, Discovery};
+/// use bt_classic_core::{Uuid, sdp_discovery_attributes};
+///
+/// static ATTRIBUTES: &[AttributeRange] = sdp_discovery_attributes![
+///     AttributeRange::single(ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST),
+/// ];
+/// static DISCOVERY: Discovery<u16> = Discovery::new(Uuid::Uuid16(0x1101), ATTRIBUTES);
+/// # let _ = (ATTRIBUTES, &DISCOVERY);
+/// ```
+#[macro_export]
+macro_rules! sdp_discovery_attributes {
+    ($($extra:expr),* $(,)?) => {
+        const {
+            &[
+                $crate::sdp::AttributeRange::single($crate::sdp::SERVICE_CLASS_ID_LIST),
+                $crate::sdp::AttributeRange::single($crate::sdp::PROTOCOL_DESCRIPTOR_LIST),
+                $crate::sdp::AttributeRange::single($crate::sdp::BLUETOOTH_PROFILE_DESCRIPTOR_LIST),
+                $crate::sdp::AttributeRange::single($crate::sdp::SERVICE_NAME),
+                $crate::sdp::AttributeRange::single($crate::sdp::SUPPORTED_FEATURES),
+                $($extra),*
+            ] as &'static [$crate::sdp::AttributeRange]
+        }
     };
 }
 
@@ -179,7 +224,7 @@ macro_rules! sdp_records {
 /// use bt_classic_core::sdp::{well_known, Value};
 ///
 /// static RECORD: ServiceRecord = sdp_record_value! {
-///     handle: 0x0001_0001,
+///     handle: 0x0006_0001,
 ///     classes: [Uuid::Uuid16(0x1101)],
 ///     protocols: [
 ///         [Value::Uuid(well_known::L2CAP), Value::Uint16(0x0003)],
@@ -204,22 +249,24 @@ macro_rules! sdp_record_value {
 ///
 /// The macro emits the record handle, `ServiceClassIDList`,
 /// `ProtocolDescriptorList`, public `BrowseGroupList`,
+/// `LanguageBaseAttributeIDList` (English, UTF-8, base `0x0100`),
 /// `BluetoothProfileDescriptorList`, and `ServiceName` in the order SDP
 /// requires. `protocols` contains one array expression per protocol
 /// descriptor; `additional` optionally adds protocol descriptor lists after
 /// the profile descriptor list. `attributes` holds profile-specific
 /// `(id, value)` pairs and is appended after `ServiceName`, in the order given.
 ///
-/// The macro expands to a `&'static [ServiceRecord; 1]`, so it can initialize
-/// a `static` directly. Attribute IDs in `attributes` must stay strictly
-/// ascending and above `ServiceName` (`0x0100`).
+/// The macro expands to a `&'static [ServiceRecord; 1]`, so it can initialize a
+/// `static` directly. Attribute IDs in `attributes` must stay strictly
+/// ascending and above `ServiceName` (`0x0100`); the macro validates the
+/// resulting record at compile time, so an out-of-order list fails to build.
 ///
 /// ```
 /// use bt_classic_core::{ServiceRecord, Uuid, sdp_record};
 /// use bt_classic_core::sdp::{well_known, Value};
 ///
 /// static RECORD: &[ServiceRecord; 1] = sdp_record! {
-///     handle: 0x0001_0001,
+///     handle: 0x0006_0001,
 ///     classes: [Uuid::Uuid16(0x1101)],
 ///     protocols: [
 ///         [Value::Uuid(well_known::L2CAP), Value::Uint16(0x0003)],
@@ -316,6 +363,11 @@ macro_rules! __sdp_record_build {
         const BROWSE: &[$crate::sdp::Value<'static>] = &[
             $crate::sdp::Value::Uuid($crate::sdp::well_known::PUBLIC_BROWSE_GROUP),
         ];
+        const LANGUAGE_BASE: &[$crate::sdp::Value<'static>] = &[
+            $crate::sdp::Value::Uint16($crate::sdp::LANGUAGE_ENGLISH),
+            $crate::sdp::Value::Uint16($crate::sdp::ENCODING_UTF8),
+            $crate::sdp::Value::Uint16($crate::sdp::SERVICE_NAME),
+        ];
         $($additional_const)*
         const ATTRIBUTES: &[$crate::sdp::Attribute] = &[
             $crate::sdp::Attribute {
@@ -333,6 +385,10 @@ macro_rules! __sdp_record_build {
             $crate::sdp::Attribute {
                 id: $crate::sdp::BROWSE_GROUP_LIST,
                 value: $crate::sdp::Value::Sequence(BROWSE),
+            },
+            $crate::sdp::Attribute {
+                id: $crate::sdp::LANGUAGE_BASE_ATTRIBUTE_ID_LIST,
+                value: $crate::sdp::Value::Sequence(LANGUAGE_BASE),
             },
             $crate::sdp::Attribute {
                 id: $crate::sdp::BLUETOOTH_PROFILE_DESCRIPTOR_LIST,
@@ -354,7 +410,163 @@ macro_rules! __sdp_record_build {
                 attributes: ATTRIBUTES,
             },
         ];
+        const _: () = $crate::sdp::server::const_validate(&RECORDS[0]);
         RECORDS
+    }};
+}
+
+/// Builds an OBEX-profile service record for a selected bearer.
+///
+/// `bearer` selects how the OBEX transport is advertised:
+///
+/// - `bearer: l2cap(psm)` — `ProtocolDescriptorList` is L2CAP + OBEX and the
+///   record carries a `GoepL2capPsm` attribute.
+/// - `bearer: rfcomm(channel)` — `ProtocolDescriptorList` is L2CAP (RFCOMM PSM)
+///   + RFCOMM (server channel) + OBEX.
+/// - `bearer: dual(psm, channel)` — the primary list is L2CAP + OBEX, the
+///   additional list is the RFCOMM path, and the record carries `GoepL2capPsm`.
+/// - `bearer: none` — no protocol descriptor list (client-only records).
+///
+/// `handle`, `classes`, `profile`, `name`, `obex_version`, and the
+/// profile-specific `attributes` are shared across bearers. Profile attributes
+/// follow the `GoepL2capPsm` attribute and must be strictly ascending. The macro
+/// expands to a [`ServiceRecord`] value.
+#[macro_export]
+macro_rules! sdp_obex_record {
+    (
+        handle: $handle:expr,
+        classes: [$($class:expr),* $(,)?],
+        profile: [$profile_uuid:expr, $profile_version:expr $(,)?],
+        name: $name:expr,
+        obex_version: $obex_version:expr,
+        bearer: l2cap($psm:expr),
+        attributes: [$(($attribute_id:expr, $attribute_value:expr $(,)?)),* $(,)?] $(,)?
+    ) => {{
+        $crate::sdp_record_value! {
+            handle: $handle,
+            classes: [$($class),*],
+            protocols: [
+                [
+                    $crate::sdp::Value::Uuid($crate::sdp::well_known::L2CAP),
+                    $crate::sdp::Value::Uint16($psm),
+                ],
+                [
+                    $crate::sdp::Value::Uuid($crate::sdp::well_known::OBEX),
+                    $crate::sdp::Value::Uint16($obex_version),
+                ],
+            ],
+            profile: [$profile_uuid, $profile_version],
+            name: $name,
+            attributes: [
+                (
+                    $crate::sdp::GOEP_L2CAP_PSM,
+                    $crate::sdp::Value::Uint16($psm),
+                ),
+                $(($attribute_id, $attribute_value)),*
+            ],
+        }
+    }};
+    (
+        handle: $handle:expr,
+        classes: [$($class:expr),* $(,)?],
+        profile: [$profile_uuid:expr, $profile_version:expr $(,)?],
+        name: $name:expr,
+        obex_version: $obex_version:expr,
+        bearer: rfcomm($channel:expr),
+        attributes: [$(($attribute_id:expr, $attribute_value:expr $(,)?)),* $(,)?] $(,)?
+    ) => {{
+        $crate::sdp_record_value! {
+            handle: $handle,
+            classes: [$($class),*],
+            protocols: [
+                [
+                    $crate::sdp::Value::Uuid($crate::sdp::well_known::L2CAP),
+                    $crate::sdp::Value::Uint16($crate::sdp::RFCOMM_PSM),
+                ],
+                [
+                    $crate::sdp::Value::Uuid($crate::sdp::well_known::RFCOMM),
+                    $crate::sdp::Value::Uint(($channel) as u64),
+                ],
+                [
+                    $crate::sdp::Value::Uuid($crate::sdp::well_known::OBEX),
+                    $crate::sdp::Value::Uint16($obex_version),
+                ],
+            ],
+            profile: [$profile_uuid, $profile_version],
+            name: $name,
+            attributes: [
+                $(($attribute_id, $attribute_value)),*
+            ],
+        }
+    }};
+    (
+        handle: $handle:expr,
+        classes: [$($class:expr),* $(,)?],
+        profile: [$profile_uuid:expr, $profile_version:expr $(,)?],
+        name: $name:expr,
+        obex_version: $obex_version:expr,
+        bearer: dual($psm:expr, $channel:expr),
+        attributes: [$(($attribute_id:expr, $attribute_value:expr $(,)?)),* $(,)?] $(,)?
+    ) => {{
+        $crate::sdp_record_value! {
+            handle: $handle,
+            classes: [$($class),*],
+            protocols: [
+                [
+                    $crate::sdp::Value::Uuid($crate::sdp::well_known::L2CAP),
+                    $crate::sdp::Value::Uint16($psm),
+                ],
+                [
+                    $crate::sdp::Value::Uuid($crate::sdp::well_known::OBEX),
+                    $crate::sdp::Value::Uint16($obex_version),
+                ],
+            ],
+            profile: [$profile_uuid, $profile_version],
+            name: $name,
+            additional: [
+                [
+                    [
+                        $crate::sdp::Value::Uuid($crate::sdp::well_known::L2CAP),
+                        $crate::sdp::Value::Uint16($crate::sdp::RFCOMM_PSM),
+                    ],
+                    [
+                        $crate::sdp::Value::Uuid($crate::sdp::well_known::RFCOMM),
+                        $crate::sdp::Value::Uint(($channel) as u64),
+                    ],
+                    [
+                        $crate::sdp::Value::Uuid($crate::sdp::well_known::OBEX),
+                        $crate::sdp::Value::Uint16($obex_version),
+                    ],
+                ],
+            ],
+            attributes: [
+                (
+                    $crate::sdp::GOEP_L2CAP_PSM,
+                    $crate::sdp::Value::Uint16($psm),
+                ),
+                $(($attribute_id, $attribute_value)),*
+            ],
+        }
+    }};
+    (
+        handle: $handle:expr,
+        classes: [$($class:expr),* $(,)?],
+        profile: [$profile_uuid:expr, $profile_version:expr $(,)?],
+        name: $name:expr,
+        obex_version: $_obex_version:expr,
+        bearer: none,
+        attributes: [$(($attribute_id:expr, $attribute_value:expr $(,)?)),* $(,)?] $(,)?
+    ) => {{
+        $crate::sdp_record_value! {
+            handle: $handle,
+            classes: [$($class),*],
+            protocols: [],
+            profile: [$profile_uuid, $profile_version],
+            name: $name,
+            attributes: [
+                $(($attribute_id, $attribute_value)),*
+            ],
+        }
     }};
 }
 
@@ -366,7 +578,7 @@ mod tests {
     use super::*;
 
     static SIMPLE: &[ServiceRecord; 1] = sdp_record! {
-        handle: 0x0001_0001,
+        handle: 0x0006_0001,
         classes: [Uuid::Uuid16(0x1101)],
         protocols: [
             [Value::Uuid(well_known::L2CAP), Value::Uint16(0x0003)],
@@ -378,7 +590,7 @@ mod tests {
     };
 
     static WITH_ADDITIONAL: &[ServiceRecord; 1] = sdp_record! {
-        handle: 0x0002_0001,
+        handle: 0x0004_0001,
         classes: [Uuid::Uuid16(0x110e)],
         protocols: [
             [Value::Uuid(well_known::L2CAP), Value::Uint16(0x0017)],
@@ -403,7 +615,7 @@ mod tests {
     fn record_macro_emits_the_shared_attribute_set() {
         server::validate_records(SIMPLE).unwrap();
         let record = &SIMPLE[0];
-        assert_eq!(record.handle, 0x0001_0001);
+        assert_eq!(record.handle, 0x0006_0001);
         let ids: std::vec::Vec<u16> = record
             .attributes
             .iter()
@@ -416,10 +628,22 @@ mod tests {
                 SERVICE_CLASS_ID_LIST,
                 PROTOCOL_DESCRIPTOR_LIST,
                 BROWSE_GROUP_LIST,
+                LANGUAGE_BASE_ATTRIBUTE_ID_LIST,
                 BLUETOOTH_PROFILE_DESCRIPTOR_LIST,
                 SERVICE_NAME,
                 0x0311,
             ]
+        );
+        assert_eq!(
+            record
+                .attribute(LANGUAGE_BASE_ATTRIBUTE_ID_LIST)
+                .unwrap()
+                .value,
+            Value::Sequence(&[
+                Value::Uint16(LANGUAGE_ENGLISH),
+                Value::Uint16(ENCODING_UTF8),
+                Value::Uint16(SERVICE_NAME),
+            ])
         );
         assert!(
             record

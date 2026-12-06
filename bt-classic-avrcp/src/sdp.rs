@@ -10,19 +10,16 @@
 //! Target (`0x110C`).
 
 use bt_classic_core::{
-    AttributeList, AttributeRange, Event, L2capEvent, SdpEvent, Uuid,
-    sdp::{
-        Discovery as CoreDiscovery, DiscoveryError, l2cap_psm, profile_version, protocol_psm,
-        service_class_ids, uint_attribute, well_known,
-    },
+    AttributeList, Event, L2capEvent, SdpEvent, Uuid,
+    sdp::{Discovery as CoreDiscovery, DiscoveryError, RecordView, protocol_psm, well_known},
 };
 
 use crate::error::Error;
 
 pub use bt_classic_core::sdp::{
     ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST, Attribute, BLUETOOTH_PROFILE_DESCRIPTOR_LIST,
-    BROWSE_GROUP_LIST, PROTOCOL_DESCRIPTOR_LIST, SERVICE_CLASS_ID_LIST, SERVICE_RECORD_HANDLE,
-    ServiceRecord, Value, well_known as sdp_well_known,
+    BROWSE_GROUP_LIST, PROTOCOL_DESCRIPTOR_LIST, SERVICE_CLASS_ID_LIST, SERVICE_NAME,
+    SERVICE_RECORD_HANDLE, SUPPORTED_FEATURES, ServiceRecord, Value, well_known as sdp_well_known,
 };
 
 /// The AVRCP profile UUID.
@@ -33,12 +30,6 @@ pub const AVRCP_TARGET: Uuid = well_known::AVRCP_TARGET;
 
 /// The A/V Remote Control Controller service class.
 pub const AVRCP_CONTROLLER: Uuid = well_known::AVRCP_CONTROLLER;
-
-/// The `SupportedFeatures` attribute ID.
-pub const SUPPORTED_FEATURES: u16 = 0x0311;
-
-/// The `ServiceName` attribute ID.
-pub const SERVICE_NAME: u16 = 0x0100;
 
 /// The AVCTP protocol version advertised in service records.
 pub const AVCTP_VERSION: u16 = 0x0104;
@@ -138,10 +129,21 @@ pub mod target_features {
 /// `features` is the controller feature mask and `version` the advertised
 /// AVRCP version. The macro expands to a [`ServiceRecord`] value, so it can be
 /// passed directly to `sdp_records!`; use `avrcp_controller_records!` for the
-/// array form.
+/// array form. Pass `name: b"..."` to override the default service name.
 #[macro_export]
 macro_rules! avrcp_controller_record {
-    ($features:expr, $version:expr) => {{
+    (name: $name:expr, $features:expr, $version:expr $(,)?) => {
+        $crate::__avrcp_controller_record!($name, $features, $version)
+    };
+    ($features:expr, $version:expr $(,)?) => {
+        $crate::__avrcp_controller_record!(b"AVRCP Controller", $features, $version)
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __avrcp_controller_record {
+    ($name:expr, $features:expr, $version:expr) => {{
         $crate::sdp_record_value! {
             handle: $crate::sdp::CONTROLLER_HANDLE,
             classes: [
@@ -162,7 +164,7 @@ macro_rules! avrcp_controller_record {
                 $crate::sdp::AVRCP_PROFILE,
                 $crate::sdp::Value::Uint16($version),
             ],
-            name: b"AVRCP Controller",
+            name: $name,
             additional: [
                 [
                     [
@@ -189,10 +191,22 @@ macro_rules! avrcp_controller_record {
 ///
 /// `features` is the target feature mask and `version` the advertised AVRCP
 /// version. The macro expands to a [`ServiceRecord`] value; use
-/// `avrcp_target_records!` for the array form.
+/// `avrcp_target_records!` for the array form. Pass `name: b"..."` to override
+/// the default service name.
 #[macro_export]
 macro_rules! avrcp_target_record {
-    ($features:expr, $version:expr) => {{
+    (name: $name:expr, $features:expr, $version:expr $(,)?) => {
+        $crate::__avrcp_target_record!($name, $features, $version)
+    };
+    ($features:expr, $version:expr $(,)?) => {
+        $crate::__avrcp_target_record!(b"AVRCP Target", $features, $version)
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __avrcp_target_record {
+    ($name:expr, $features:expr, $version:expr) => {{
         $crate::sdp_record_value! {
             handle: $crate::sdp::TARGET_HANDLE,
             classes: [$crate::sdp::sdp_well_known::AVRCP_TARGET],
@@ -210,7 +224,7 @@ macro_rules! avrcp_target_record {
                 $crate::sdp::AVRCP_PROFILE,
                 $crate::sdp::Value::Uint16($version),
             ],
-            name: b"AVRCP Target",
+            name: $name,
             additional: [
                 [
                     [
@@ -243,9 +257,21 @@ macro_rules! avrcp_target_record {
 ///
 /// The record still needs the `COVER_ART` target feature and a BIP Imaging
 /// Responder implementation on `$psm`; the macro only advertises the transport.
+/// Pass `name: b"..."` to override the default service name.
 #[macro_export]
 macro_rules! avrcp_target_record_with_cover_art {
-    ($features:expr, $version:expr, $psm:expr) => {{
+    (name: $name:expr, $features:expr, $version:expr, $psm:expr $(,)?) => {
+        $crate::__avrcp_target_record_with_cover_art!($name, $features, $version, $psm)
+    };
+    ($features:expr, $version:expr, $psm:expr $(,)?) => {
+        $crate::__avrcp_target_record_with_cover_art!(b"AVRCP Target", $features, $version, $psm)
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __avrcp_target_record_with_cover_art {
+    ($name:expr, $features:expr, $version:expr, $psm:expr) => {{
         const COVER_ART_PSM_VALUE: u16 = $psm;
         $crate::sdp_record_value! {
             handle: $crate::sdp::TARGET_HANDLE,
@@ -264,7 +290,7 @@ macro_rules! avrcp_target_record_with_cover_art {
                 $crate::sdp::AVRCP_PROFILE,
                 $crate::sdp::Value::Uint16($version),
             ],
-            name: b"AVRCP Target",
+            name: $name,
             additional: [
                 [
                     [
@@ -369,16 +395,17 @@ impl RecordInfo {
 
 /// Parses a decoded AVRCP attribute list.
 pub fn parse_record(attributes: AttributeList<'_>) -> Result<RecordInfo, Error> {
+    let view = RecordView::new(attributes);
     let mut info = RecordInfo::default();
 
-    for uuid in service_class_ids(attributes) {
+    for uuid in view.classes() {
         info.controller |= uuid.matches(well_known::AVRCP_CONTROLLER);
         info.target |= uuid.matches(well_known::AVRCP_TARGET);
     }
 
-    info.control_psm = l2cap_psm(attributes);
+    info.control_psm = view.l2cap_psm();
 
-    if let Some(element) = attributes.get(ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST)
+    if let Some(element) = view.attribute(ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST)
         && let Some(lists) = element.sequence()
     {
         for list in lists {
@@ -396,11 +423,8 @@ pub fn parse_record(attributes: AttributeList<'_>) -> Result<RecordInfo, Error> 
         }
     }
 
-    info.features = uint_attribute(attributes, SUPPORTED_FEATURES)
-        .map(|value| value as u32)
-        .unwrap_or(0);
-
-    info.profile_version = profile_version(attributes, AVRCP_PROFILE).unwrap_or(0);
+    info.features = view.uint32(SUPPORTED_FEATURES).unwrap_or(0);
+    info.profile_version = view.profile_version(AVRCP_PROFILE).unwrap_or(0);
 
     if info.control_psm.is_none() {
         return Err(Error::NotFound);
@@ -413,18 +437,15 @@ pub(crate) type Discovery = CoreDiscovery<RecordInfo>;
 
 pub(crate) use bt_classic_core::sdp::DiscoveryAction as SdpAction;
 
-static DISCOVERY_ATTRIBUTES: [AttributeRange; 5] = [
-    AttributeRange::single(SERVICE_CLASS_ID_LIST),
-    AttributeRange::single(PROTOCOL_DESCRIPTOR_LIST),
-    AttributeRange::single(ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST),
-    AttributeRange::single(BLUETOOTH_PROFILE_DESCRIPTOR_LIST),
-    AttributeRange::single(SUPPORTED_FEATURES),
-];
-
 /// Creates an idle controller-side discovery.
 #[must_use]
 pub(crate) const fn discovery() -> Discovery {
-    Discovery::new(well_known::AVRCP_TARGET, &DISCOVERY_ATTRIBUTES)
+    Discovery::new(
+        well_known::AVRCP_TARGET,
+        bt_classic_core::sdp_discovery_attributes![bt_classic_core::sdp::AttributeRange::single(
+            ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST
+        ),],
+    )
 }
 
 /// Feeds one core event to `discovery`.
@@ -544,11 +565,21 @@ mod tests {
         );
 
         let mut encoded = [0u8; 256];
-        let len = controller.attributes[2].value.encode(&mut encoded).unwrap();
+        let len = controller
+            .attribute(PROTOCOL_DESCRIPTOR_LIST)
+            .unwrap()
+            .value
+            .encode(&mut encoded)
+            .unwrap();
         let (element, _) = bt_classic_core::Element::decode(&encoded[..len]).unwrap();
         assert_eq!(protocol_psm(element), Some(CONTROL_PSM));
 
-        let len = controller.attributes[5].value.encode(&mut encoded).unwrap();
+        let len = controller
+            .attribute(ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST)
+            .unwrap()
+            .value
+            .encode(&mut encoded)
+            .unwrap();
         let (element, _) = bt_classic_core::Element::decode(&encoded[..len]).unwrap();
         let mut lists = element.sequence().unwrap();
         assert_eq!(protocol_psm(lists.next().unwrap()), Some(BROWSING_PSM));
@@ -583,7 +614,12 @@ mod tests {
         );
 
         let mut encoded = [0u8; 128];
-        let len = TARGET.attributes[4].value.encode(&mut encoded).unwrap();
+        let len = TARGET
+            .attribute(BLUETOOTH_PROFILE_DESCRIPTOR_LIST)
+            .unwrap()
+            .value
+            .encode(&mut encoded)
+            .unwrap();
         let (element, _) = bt_classic_core::Element::decode(&encoded[..len]).unwrap();
         let mut profiles = element.sequence().unwrap();
         let mut profile = profiles.next().unwrap().sequence().unwrap();
@@ -603,7 +639,12 @@ mod tests {
         // The cover-art feature adds a second additional protocol descriptor
         // list carrying the OBEX PSM, which is how BTstack and Zephyr discover
         // the cover-art channel.
-        let len = TARGET.attributes[5].value.encode(&mut encoded).unwrap();
+        let len = TARGET
+            .attribute(ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST)
+            .unwrap()
+            .value
+            .encode(&mut encoded)
+            .unwrap();
         let (element, _) = bt_classic_core::Element::decode(&encoded[..len]).unwrap();
         let mut lists = element.sequence().unwrap();
         assert_eq!(protocol_psm(lists.next().unwrap()), Some(BROWSING_PSM));

@@ -21,7 +21,9 @@ carry no cover-art state, so an application that never instantiates
 can be passed straight to `sdp_records!` alongside the records of other
 profiles. The `avrcp_controller_records!`, `avrcp_target_records!`, and
 `avrcp_target_records_with_cover_art!` variants return the one-element array
-form.
+form. Each record builder accepts an optional `name: b"..."` override for
+`ServiceName`; `SUPPORTED_FEATURES` and `SERVICE_NAME` are re-exported from
+`bt_classic_core::sdp`.
 
 ## AVCTP
 

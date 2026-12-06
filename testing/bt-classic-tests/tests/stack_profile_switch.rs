@@ -37,10 +37,16 @@ const AG_FEATURES: u16 = 0x01eb;
 const HF_FEATURES: u16 = 0x0077;
 const AG_VERSION: u16 = 0x0105;
 
-static AG_HFP_RECORDS: [ServiceRecord; 1] =
-    *bt_classic_hfp::hfp_audio_gateway_record!(AG_CHANNEL, AG_FEATURES, AG_VERSION);
-static HF_RECORDS: [ServiceRecord; 1] =
-    *bt_classic_hfp::hfp_hands_free_record!(HF_CHANNEL, HF_FEATURES, AG_VERSION);
+static AG_HFP_RECORDS: [ServiceRecord; 1] = [bt_classic_hfp::hfp_audio_gateway_record!(
+    AG_CHANNEL,
+    AG_FEATURES,
+    AG_VERSION
+)];
+static HF_RECORDS: [ServiceRecord; 1] = [bt_classic_hfp::hfp_hands_free_record!(
+    HF_CHANNEL,
+    HF_FEATURES,
+    AG_VERSION
+)];
 
 /// The Audio Gateway advertises the A2DP source it streams from and the HFP
 /// Audio Gateway it becomes when a call arrives.

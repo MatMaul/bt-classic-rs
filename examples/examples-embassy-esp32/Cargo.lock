@@ -135,7 +135,6 @@ version = "0.0.2"
 dependencies = [
  "defmt 1.2.0",
  "derive_more",
- "heapless",
 ]
 
 [[package]]

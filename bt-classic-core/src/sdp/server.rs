@@ -15,6 +15,8 @@ use super::pdu::{self, AttributeRange, HEADER_LEN, MAX_ATTRIBUTE_RANGES, MAX_SER
 
 /// The L2CAP PSM used by SDP.
 pub const SDP_PSM: u16 = 0x0001;
+/// The standard L2CAP PSM used by RFCOMM.
+pub const RFCOMM_PSM: u16 = 0x0003;
 
 /// ServiceRecordHandle attribute ID.
 pub const SERVICE_RECORD_HANDLE: u16 = 0x0000;
@@ -47,6 +49,18 @@ pub const ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST: u16 = 0x000d;
 
 /// ServiceName attribute ID (base language offset zero).
 pub const SERVICE_NAME: u16 = 0x0100;
+/// ProviderName attribute ID (base language offset zero).
+pub const PROVIDER_NAME: u16 = 0x0102;
+
+/// Language code for English (`en`) in a `LanguageBaseAttributeIDList`.
+pub const LANGUAGE_ENGLISH: u16 = 0x656e;
+/// Encoding code for UTF-8 in a `LanguageBaseAttributeIDList`.
+pub const ENCODING_UTF8: u16 = 0x006a;
+
+/// `GoepL2capPsm` attribute ID shared by OBEX-based profiles.
+pub const GOEP_L2CAP_PSM: u16 = 0x0200;
+/// `SupportedFeatures` attribute ID shared by A2DP, AVRCP, and HFP.
+pub const SUPPORTED_FEATURES: u16 = 0x0311;
 
 /// A service attribute in the static database.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,6 +139,53 @@ fn value_contains_uuid(value: Value<'_>, wanted: Uuid) -> bool {
             .iter()
             .any(|value| value_contains_uuid(*value, wanted)),
         _ => false,
+    }
+}
+
+/// Validates one service record at compile time.
+///
+/// This is the `const`-evaluable counterpart of [`validate_records`]. The
+/// `sdp_record!` macro invokes it so a malformed record fails to compile
+/// instead of failing when the stack starts. It is public only so the exported
+/// macro can reach it; do not call it directly.
+#[doc(hidden)]
+pub const fn const_validate(record: &ServiceRecord) {
+    let mut index = 0;
+    let mut previous: Option<u16> = None;
+    while index < record.attributes.len() {
+        let attribute = &record.attributes[index];
+        if let Some(previous) = previous
+            && attribute.id <= previous
+        {
+            panic!("SDP service record attributes must be in strictly ascending ID order");
+        }
+        previous = Some(attribute.id);
+
+        if attribute.id == SERVICE_RECORD_HANDLE {
+            match attribute.value {
+                Value::Uint(value) if value == record.handle as u64 => {}
+                _ => panic!("SDP ServiceRecordHandle attribute must match the record handle"),
+            }
+        }
+
+        if attribute.id == SERVICE_CLASS_ID_LIST {
+            match attribute.value {
+                Value::Sequence(values) => {
+                    if values.is_empty() {
+                        panic!("SDP ServiceClassIDList must not be empty");
+                    }
+                    let mut value_index = 0;
+                    while value_index < values.len() {
+                        if !matches!(values[value_index], Value::Uuid(_)) {
+                            panic!("SDP ServiceClassIDList must contain only UUIDs");
+                        }
+                        value_index += 1;
+                    }
+                }
+                _ => panic!("SDP ServiceClassIDList must be a sequence"),
+            }
+        }
+        index += 1;
     }
 }
 
@@ -1041,11 +1102,11 @@ mod tests {
     ];
     static RECORDS: &[ServiceRecord] = &[
         ServiceRecord {
-            handle: 0x1000,
+            handle: 0x000b_0001,
             attributes: ATTRS,
         },
         ServiceRecord {
-            handle: 0x1001,
+            handle: 0x000b_0002,
             attributes: ATTRS,
         },
     ];
@@ -1074,7 +1135,7 @@ mod tests {
         },
     ];
     static BULK_RECORDS: &[ServiceRecord] = &[ServiceRecord {
-        handle: 0x2000,
+        handle: 0x000b_0001,
         attributes: BULK_ATTRS,
     }];
 
@@ -1090,7 +1151,7 @@ mod tests {
             .collect::<std::vec::Vec<_>>()
             .iter()
             .sum();
-        assert_eq!(payload, 24);
+        assert_eq!(payload, 26);
     }
 
     #[test]
@@ -1293,7 +1354,7 @@ mod tests {
     static PNP_ATTRS: &[Attribute] = &[
         Attribute {
             id: SERVICE_RECORD_HANDLE,
-            value: Value::Uint(0x0009_0001),
+            value: Value::Uint(0x000b_0001),
         },
         Attribute {
             id: SERVICE_CLASS_ID_LIST,
@@ -1329,7 +1390,7 @@ mod tests {
         },
     ];
     static PNP_RECORDS: &[ServiceRecord] = &[ServiceRecord {
-        handle: 0x0009_0001,
+        handle: 0x000b_0001,
         attributes: PNP_ATTRS,
     }];
 
