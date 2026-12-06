@@ -73,7 +73,7 @@ Library crates:
   the setup handshake, Ethernet frame transport, filters, and PAN SDP records.
 - [`bt-classic-embassy`](bt-classic-embassy/README.md) — async and blocking `bt-hci` adapters.
 
-Example crate: `examples-embassy` (unpublished).
+Example crate: `examples-embassy-linux` (unpublished).
 
 Test-only crates: `bt-classic-tests`,
 [`bt-classic-interop-tests`](testing/bt-classic-interop-tests/README.md), and

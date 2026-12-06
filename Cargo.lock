@@ -450,7 +450,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "examples-embassy"
+name = "examples-embassy-linux"
 version = "0.0.2"
 dependencies = [
  "bt-classic-a2dp",

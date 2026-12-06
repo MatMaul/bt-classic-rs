@@ -1,17 +1,23 @@
 [package]
-name = "examples-embassy"
+name = "examples-embassy-linux"
 version = "0.0.2"
 edition = "2024"
 rust-version = "1.95"
 description = "Linux HCI examples for the bt-classic embassy adapters"
 publish = false
 
+# The example sources sit at the crate root, so declare the target explicitly:
+# Cargo only auto-discovers a top-level `examples/` directory.
+[[example]]
+name = "audio_source"
+path = "audio_source.rs"
+
 [dependencies]
-bt-classic-a2dp = { path = "../bt-classic-a2dp" }
-bt-classic-avrcp = { path = "../bt-classic-avrcp" }
-bt-classic-core = { path = "../bt-classic-core" }
-bt-classic-embassy = { path = "../bt-classic-embassy" }
-bt-classic-hfp = { path = "../bt-classic-hfp" }
+bt-classic-a2dp = { path = "../../bt-classic-a2dp" }
+bt-classic-avrcp = { path = "../../bt-classic-avrcp" }
+bt-classic-core = { path = "../../bt-classic-core" }
+bt-classic-embassy = { path = "../../bt-classic-embassy" }
+bt-classic-hfp = { path = "../../bt-classic-hfp" }
 bt-hci-linux = "0.2"
 # The runner samples `embassy-time`; the std driver supplies the host clock and
 # timer queue for these applications.

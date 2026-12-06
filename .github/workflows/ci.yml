@@ -186,7 +186,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: examples
-      - run: cargo build -p examples-embassy --examples --all-features --locked
+      - run: cargo build -p examples-embassy-linux --examples --all-features --locked
 
   # Live interoperability suites run against pinned external peers over Bumble
   # virtual controllers. No root, /dev/vhci, or hardware is required. Each peer

@@ -195,14 +195,14 @@ Where the implementation lives. Paths are relative to the repository root.
 
 ## Examples
 
-- `examples-embassy/examples/` — `audio_source` (pairing, A2DP/AVRCP
+- `examples/examples-embassy-linux/` — `audio_source` (pairing, A2DP/AVRCP
   streaming, and an HFP/HSP Audio Gateway over one ACL link) over
-  `bt-hci-linux`, with shared application glue in `examples/common/`.
-- `examples-embassy/examples/common/mod.rs` — shared example setup: the
+  `bt-hci-linux`, with shared application glue in `common/`.
+- `examples/examples-embassy-linux/common/mod.rs` — shared example setup: the
   `BT_LOG` logger, address and stack helpers, the legacy PIN from the
   environment, and security-notice logging. The security state machine itself
   lives in `bt-classic-core::security`.
-- `examples-embassy/examples/audio_source.rs` — the application logic:
+- `examples/examples-embassy-linux/audio_source.rs` — the application logic:
   core-event forwarding, profile action application, profile selection, AVRCP
   target service, and audio generation for A2DP, HFP, and HSP.
 

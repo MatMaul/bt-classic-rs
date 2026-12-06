@@ -13,7 +13,7 @@ members = [
     "bt-classic-hid",
     "bt-classic-pan",
     "bt-classic-embassy",
-    "examples-embassy",
+    "examples/examples-embassy-linux",
     "testing/*",
 ]
 resolver = "3"

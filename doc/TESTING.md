@@ -104,7 +104,7 @@ cancel superseded pull-request runs. Most jobs pass `--locked`, so a stale
   - `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
     --all-features --locked`
 - **Examples**
-  - `cargo build -p examples-embassy --examples --all-features --locked`
+  - `cargo build -p examples-embassy-linux --examples --all-features --locked`
 - **Interop** (Bumble, BTstack, and Zephyr)
   - Installs the pinned Bumble environment with
     `testing/bt-classic-interop-tests/scripts/install-interop-bumble.sh`.
@@ -195,7 +195,7 @@ The harness feature is required, not just `BT_LOG`. For the live suite use
 Builds:
 
 ```sh
-cargo build -p examples-embassy --examples
+cargo build -p examples-embassy-linux --examples
 cargo build -p bt-classic-core --target riscv32imac-unknown-none-elf --no-default-features
 cargo build -p bt-classic-core --target riscv32imac-unknown-none-elf --no-default-features --features alloc
 cargo build -p bt-classic-hfp --target riscv32imac-unknown-none-elf --no-default-features

@@ -175,7 +175,7 @@ forward-looking plan is in [`PLAN.md`](../PLAN.md).
   `Application` to forward core events into profile facades and apply their
   actions from `service`. The core and profiles do not depend on `bt-hci` or
   `embassy`.
-- `examples-embassy` applications: the merged `audio_source` example runs an
+- `examples-embassy-linux` applications: the merged `audio_source` example runs an
   inquiry, pairs/encrypts the link, streams A2DP, serves the AVRCP target, and
   serves an HFP/HSP Audio Gateway over one ACL link. It advertises all four
   services, selects the profile with `--profile auto|a2dp|hfp|hsp`, and sets a
@@ -296,7 +296,7 @@ were removed once the work landed. In short:
   `BlockingRunner` provides the same loop for polled transports. Integration
   tests cover stack initialization over fake async and blocking transports,
   A2DP SDP discovery through the runner, reserved-handle rejection, and busy
-  write backpressure. The separate `examples-embassy` crate uses `bt-hci-linux`
+  write backpressure. The separate `examples-embassy-linux` crate uses `bt-hci-linux`
   for A2DP source streaming and for HFP/HSP Audio Gateway sessions with a real
   headset.
 

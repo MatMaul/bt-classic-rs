@@ -205,12 +205,17 @@ SCO/eSCO support belongs to the core. Profiles use it as follows:
   the controller silently stops delivering inbound data once `Host Buffer Size`
   advertised counts are exhausted, which looks like a peer that stopped
   responding mid-handshake. Do not enable this stage without returning the
-  completions.
+  completions. A controller that rejects `Host Buffer Size` never learns the
+  counts at all; the ESP32 then withholds inbound ACL data indefinitely while
+  flow control is on, so make sure the advertised host ACL length is accepted
+  (see the next bullet) before enabling it.
 - **Host buffer size:** `Host Buffer Size` advertises the configured host
-  buffers clamped to the controller's own data packet lengths from `Read Buffer
-  Size`, because some controllers reject a host length larger than their own.
-  The static stack capacities are the fallback when the controller reports
-  nothing.
+  buffers clamped to the controller's own data packet length from `Read Buffer
+  Size`. The clamp is an upper bound only: some controllers reject a host ACL
+  length *smaller* than their own ACL MTU. The ESP32 in dual mode, for example,
+  returns `Unsupported Feature or Parameter Value` (0x11) below 1021 bytes, so
+  configure `host_acl_mtu` at least as large as the controller's ACL MTU and
+  size the receive path for it.
 - **One SCO per ACL:** the SCO table is sized like the ACL connection table and
   each ACL link owns at most one synchronous link. Opening a second one returns
   `WouldBlock`.

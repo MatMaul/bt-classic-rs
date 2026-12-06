@@ -2,8 +2,8 @@
 //! Gateway.
 //!
 //! ```text
-//! cargo run -p examples-embassy --example audio_source -- 0 [AA:BB:CC:DD:EE:FF]
-//! cargo run -p examples-embassy --example audio_source -- 0 --profile hfp
+//! cargo run -p examples-embassy-linux --example audio_source -- 0 [AA:BB:CC:DD:EE:FF]
+//! cargo run -p examples-embassy-linux --example audio_source -- 0 --profile hfp
 //! ```
 //!
 //! The example advertises all four services in SDP (A2DP Audio Source, AVRCP

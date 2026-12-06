@@ -184,7 +184,8 @@ bt-classic-rs/
 ├── bt-classic-pbap/
 ├── bt-classic-map/
 ├── bt-classic-embassy/       # bt-hci async and blocking adapters
-├── examples-embassy/
+├── examples/
+│   └── examples-embassy-linux/
 └── testing/
     ├── bt-classic-tests/
     ├── bt-classic-interop-tests/
@@ -229,7 +230,7 @@ bt-classic-core
 - `bt-classic-embassy` depends on `bt-classic-core` and `bt-hci`; its tests use
   the profile crates and the shared harness support. The core never depends on
   `bt-hci` or `embassy`.
-- `examples-embassy` depends on the profile crates and `bt-classic-embassy` and
+- `examples-embassy-linux` depends on the profile crates and `bt-classic-embassy` and
   is not published. It keeps its own event/action adapters so it does not
   depend on the test harness in `testing/`.
 - HSP and HFP share RFCOMM, SCO, and AT infrastructure, so they live in one
@@ -257,7 +258,7 @@ members = [
     "bt-classic-hid",
     "bt-classic-pan",
     "bt-classic-embassy",
-    "examples-embassy",
+    "examples/examples-embassy-linux",
     "testing/*",
 ]
 resolver = "3"

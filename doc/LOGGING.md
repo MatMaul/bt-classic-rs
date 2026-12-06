@@ -65,7 +65,7 @@ module name matches the record's layer as a prefix:
 BT_LOG=trace                                  # every record
 BT_LOG=info,l2cap=debug                       # info everywhere, debug for L2CAP
 BT_LOG=off,hci=trace,rfcomm=warn              # only those two modules
-BT_LOG=avdtp cargo run -p examples-embassy --example audio_source --features log -- 0
+BT_LOG=avdtp cargo run -p examples-embassy-linux --example audio_source --features log -- 0
 BT_LOG=l2cap cargo test -p bt-classic-tests --features log -- --nocapture
 ```
 

@@ -1,6 +1,6 @@
-# Examples (`examples-embassy`)
+# Examples (`examples-embassy-linux`)
 
-The `examples-embassy` crate is unpublished. It drives the profiles through
+The `examples-embassy-linux` crate is unpublished. It drives the profiles through
 `bt-classic-embassy` over `bt-hci-linux`.
 
 ## `audio_source`
@@ -29,8 +29,8 @@ keeps the call path narrowband (no `AT+BAC`/`+BCS` exchange), which isolates the
 wideband path when a headset plays noise instead of the call tone.
 
 ```sh
-cargo run -p examples-embassy --example audio_source -- 0 [AA:BB:CC:DD:EE:FF]
-cargo run -p examples-embassy --example audio_source -- 0 --profile hfp
+cargo run -p examples-embassy-linux --example audio_source -- 0 [AA:BB:CC:DD:EE:FF]
+cargo run -p examples-embassy-linux --example audio_source -- 0 --profile hfp
 ```
 
 The PCM rings (the A2DP source ring and the HFP `i16`/HSP `u8` transmit and

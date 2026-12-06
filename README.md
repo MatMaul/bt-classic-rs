@@ -69,7 +69,7 @@ The workspace currently contains seventeen crates:
   adapters for the core and profiles. The async `Runner` selects between
   controller input, core/profile deadlines, and outbound writes; the
   `BlockingRunner` provides a non-blocking `step` loop.
-- [`examples-embassy`](examples-embassy/) — A2DP source, HFP Audio Gateway, and
+- [`examples-embassy-linux`](examples/examples-embassy-linux/) — A2DP source, HFP Audio Gateway, and
   HSP Audio Gateway applications over `bt-hci-linux` that demonstrate driving
   the profiles through the embassy runner. This crate is not published.
 - [`bt-classic-tests`](testing/bt-classic-tests/) — simulated integration tests,
@@ -241,13 +241,13 @@ history, and [`PLAN.md`](PLAN.md) for the roadmap.
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-features
-cargo build -p examples-embassy --examples
+cargo build -p examples-embassy-linux --examples
 ```
 
 The full command list, focused suites, `no_std` cross-builds, and CI matrix are
 in [`doc/TESTING.md`](doc/TESTING.md).
 
-The `examples-embassy` example runs against a Linux HCI device through
+The `examples-embassy-linux` example runs against a Linux HCI device through
 `bt-hci-linux`. It always advertises A2DP Audio Source, the AVRCP Target, and
 HFP/HSP Audio Gateways, and `--profile a2dp|hfp|hsp` selects the side it
 actively drives. See [`doc/EXAMPLES.md`](doc/EXAMPLES.md) for the profile
