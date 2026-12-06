@@ -62,6 +62,16 @@ security requirements, the facade emits `SppEvent::SecurityRequired` and waits
 for the core's security state to satisfy `SppConfig::security` before starting
 SDP, RFCOMM, or accepting an inbound connection.
 
+### Shared RFCOMM
+
+`Spp` owns one `RfcommSession` for standalone use. Composed applications use
+`SppCore`, the session-less state machine: `connect`, `listen`, `accept`,
+`reject`, `send`, `close`, and `disconnect` take the caller's `RfcommSession`,
+and the caller routes `RfcommEvent::Incoming` by server channel and the later
+`ChannelOpened`/`Data`/`Closed` events by DLCI. `bt-classic-stack` does this for
+HFP, HSP, and SPP over one multiplexer. Do not create a second `Spp` alongside
+another RFCOMM facade for the same link.
+
 ## Data and flow control
 
 SPP is a byte stream; it has no message boundaries. `send` queues as many bytes

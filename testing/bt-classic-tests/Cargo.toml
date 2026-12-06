@@ -25,6 +25,7 @@ bt-classic-map = { workspace = true }
 bt-classic-obex = { workspace = true }
 bt-classic-pan = { workspace = true }
 bt-classic-pbap = { workspace = true }
+bt-classic-stack = { workspace = true }
 bt-classic-test-vectors = { workspace = true }
 heapless = "0.9"
 
@@ -45,6 +46,7 @@ log = [
     "bt-classic-pbap/log",
     "bt-classic-map/log",
     "bt-classic-pan/log",
+    "bt-classic-stack/log",
 ]
 alloc = [
     "bt-classic-core/alloc",
@@ -58,6 +60,7 @@ alloc = [
     "bt-classic-pbap/alloc",
     "bt-classic-map/alloc",
     "bt-classic-pan/alloc",
+    "bt-classic-stack/alloc",
 ]
 
 [lints.rust]

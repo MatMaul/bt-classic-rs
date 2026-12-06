@@ -7,7 +7,7 @@ use bt_classic_core::{
     BdAddr, ChannelDirection, ConnHandle, Duration, Event, Instant, L2capAction, L2capEvent,
     LinkEvent, ScoLinkType, ScoParams, SecurityState, Status, sdp::SDP_PSM,
 };
-use bt_classic_rfcomm::{MAX_DATA_EVENT, RfcommEvent, RfcommSession};
+use bt_classic_rfcomm::{MAX_DATA_EVENT, RfcommEvent};
 
 use super::at::{AtCommand, AtParser};
 use super::queue::ByteQueue;
@@ -16,7 +16,7 @@ use super::{AT_TX_CAPACITY, CONTROL_ACTIONS, HspAction, HspConfig, HspEvent, Hsp
 use crate::error::Error;
 use bt_classic_core::pcm::{PcmBuffers, PcmRing};
 
-pub(crate) type Rfcomm = RfcommSession<2, 512, 512, 8>;
+pub(crate) type Rfcomm = crate::hfp::session::Rfcomm;
 
 const PCM_SAMPLE_RATE: u64 = 8_000;
 

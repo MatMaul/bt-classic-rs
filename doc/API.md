@@ -984,6 +984,58 @@ pub enum PanEvent<'a> {
 - `PanRole`, `EthernetFrame`, `MacAddr`, `NetTypeRange`, and `MulticastRange`
   are in `bt_classic_pan`; the BNEP codec is in `bt_classic_pan::bnep`.
 
+## Composed stack (`bt-classic-stack`)
+
+`bt-classic-stack` composes the A2DP source, AVRCP target, HFP/HSP Audio
+Gateway, and SPP facades around one shared RFCOMM session:
+
+```rust
+pub struct BluetoothStack<'a> { /* private */ }
+pub type DefaultBluetoothStack<'a> = BluetoothStack<'a>;
+
+pub struct Config {
+    pub rfcomm: bt_classic_rfcomm::RfcommConfig,
+    #[cfg(feature = "a2dp")] pub a2dp: Option<bt_classic_a2dp::SourceConfig>,
+    #[cfg(feature = "avrcp")] pub avrcp: Option<bt_classic_avrcp::AvrcpConfig>,
+    #[cfg(feature = "hfp")] pub audio_gateway: Option<AgConfig>,
+    #[cfg(feature = "spp")] pub spp: Option<bt_classic_spp::SppConfig>,
+}
+
+pub struct Media<'a> { /* A2DP ring, HFP 16-bit pair, HSP 8-bit pair */ }
+
+impl<'a> BluetoothStack<'a> {
+    pub fn new(config: Config, media: Media<'a>) -> Result<Self, Error>;
+    pub fn register(&self, core: &mut impl StackOps) -> Result<(), Error>;
+    pub fn listen(&mut self, now: Instant) -> Result<(), Error>;
+    pub fn handle_event(&mut self, now: Instant, routed: RoutedEvent<'_>);
+    pub fn service(&mut self, now: Instant, core: &mut impl StackOps) -> Result<(), Error>;
+    pub fn handle_timeout(&mut self, now: Instant);
+    pub fn next_deadline(&self) -> Option<Instant>;
+
+    #[cfg(feature = "a2dp")] pub fn a2dp(&mut self) -> Option<&mut bt_classic_a2dp::DefaultSource<'a>>;
+    #[cfg(feature = "avrcp")] pub fn avrcp(&mut self) -> Option<&mut bt_classic_avrcp::DefaultAvrcpTarget>;
+    #[cfg(feature = "hfp")] pub fn audio_gateway(&mut self) -> Option<&mut bt_classic_hfp::GatewayCore<'a>>;
+    #[cfg(feature = "spp")] pub fn spp(&mut self) -> Option<SppView<'_>>;
+}
+```
+
+`register` registers PSM `0x0003` once through the shared session (with
+auto-accept disabled), registers the AVDTP and AVCTP PSMs, and assigns
+`RFCOMM_OWNER`, `A2DP_OWNER`, `AVRCP_OWNER`, `AUDIO_GATEWAY_OWNER`, and
+`SPP_OWNER` to the matching PSMs. `handle_event` forwards link and L2CAP events
+to the session, drains `RfcommEvent`s, routes inbound DLCs by server channel and
+later traffic by DLCI, and delivers the core event to each facade whose owner
+matches. `service` polls every facade, applies actions with the right owner,
+retries deferred operations, applies the shared session's actions, and drains
+new RFCOMM events. `SppView` borrows the SPP core and the session together so
+the application can call `send`, `accept`, `reject`, `connect`, `close`, and
+`disconnect` without touching the multiplexer.
+
+The HFP/HSP `GatewayCore` and the SPP `SppCore` are the session-less forms of
+the standalone facades. Their methods take `&mut RfcommSession`; the standalone
+`AudioGateway` and `Spp` wrappers own a session for applications that use one
+profile.
+
 ## Embassy adapter (`bt-classic-embassy`)
 
 ```rust

@@ -168,6 +168,13 @@ forward-looking plan is in [`PLAN.md`](../PLAN.md).
   address recovery, and an acceptor that is not listening. Live PAN
   interoperability is not implemented yet; the interop harness has no virtual
   Ethernet peer.
+- Composed stack: `bt-classic-stack` provides `BluetoothStack`, one shared
+  RFCOMM multiplexer for HFP, HSP, SPP (and future OBEX profiles), owner-tagged
+  core-event routing, action application with per-profile owners, deferred
+  action retries, and aggregated deadlines. It composes the A2DP source, AVRCP
+  target, HFP/HSP Audio Gateway, and SPP facades behind feature flags. The
+  `composed_source` example drives the same services as `audio_source` through
+  it.
 - `bt-classic-embassy` adapter: the async `Runner` selects between `bt-hci`
   controller input, the earliest core/profile deadline, and outbound writes;
   the blocking `BlockingRunner` mirrors it with a non-blocking `step` loop and

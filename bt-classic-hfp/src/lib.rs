@@ -65,8 +65,10 @@ pub use bt_classic_core::pcm::PcmBuffers;
 pub use error::Error;
 pub use gateway::{
     AudioGateway, AudioGatewayAction, AudioGatewayEvent, AudioProfile, DefaultHfpView,
-    DefaultHspView, HfpView, HspView,
+    DefaultHspView, GatewayCore, HfpView, HspView,
 };
+/// The shared RFCOMM session type used by the HFP/HSP engines and the gateways.
+pub use hfp::session::Rfcomm as GatewayRfcommSession;
 pub use hfp::{
     AudioCodec, CallState, CodecSet, DefaultHfpAudioGateway, DefaultHfpHandsFree, HfpAction,
     HfpAudioGateway, HfpConfig, HfpEvent, HfpFacade, HfpFeatureConfig, HfpHandsFree, HfpRole,

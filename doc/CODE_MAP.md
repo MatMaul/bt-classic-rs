@@ -81,9 +81,12 @@ Where the implementation lives. Paths are relative to the repository root.
   `helpers` submodules.
 - `bt-classic-rfcomm/src/sdp.rs` — server-channel allocation and RFCOMM
   `ProtocolDescriptorList` helpers.
-- `bt-classic-spp/src/session.rs` — the `Spp` serial-port facade: SDP/RFCOMM
-  lifecycle, security gating, byte-stream sends, write readiness, and one-DLC
-  policy.
+- `bt-classic-spp/src/session.rs` — the `Spp` serial-port facade: an owned
+  `RfcommSession` plus the session-less `SppCore`, with SDP/RFCOMM lifecycle,
+  security gating, byte-stream sends, write readiness, and one-DLC policy.
+- `bt-classic-spp/src/shared.rs` — `SppCore`, the session-less SPP state machine
+  used by `bt-classic-stack`; every session operation takes the caller's
+  `RfcommSession`.
 - `bt-classic-spp/src/sdp.rs` — `spp_record!`, Serial Port record parsing, and
   client discovery.
 - `bt-classic-spp/src/profile.rs` — the public configuration, state, and event
@@ -98,10 +101,11 @@ Where the implementation lives. Paths are relative to the repository root.
   (`sdp.rs`). The engine is split into `api`, `roles`, `pcm`, `polling`,
   `link`, `at`, `slc`, `indicators`, `output`, `codec`, `audio`, and `events`
   submodules.
-- `bt-classic-hfp/src/gateway.rs` — the combined `AudioGateway` facade: one
-  shared `RfcommSession`, an HFP engine and an HSP engine, server-channel
+- `bt-classic-hfp/src/gateway.rs` — the combined `AudioGateway` facade and the
+  session-less `GatewayCore`: an HFP engine and an HSP engine, server-channel
   dispatch, profile selection, the combined input/event/action types, and the
-  `HfpView`/`HspView` typed profile accessors.
+  `HfpView`/`HspView` typed profile accessors. `AudioGateway` owns one
+  `RfcommSession`; `GatewayCore` takes the caller's session on each call.
 - `bt-classic-avrcp/src/avctp.rs` — AVCTP transport header, fragmentation,
   reassembly, and transaction labels.
 - `bt-classic-avrcp/src/avc.rs` — AV/C ctype, subunit address, opcode, passthrough,
@@ -194,6 +198,12 @@ Where the implementation lives. Paths are relative to the repository root.
   lifecycle, setup handshake, frame transport, filter enforcement, and
   timeouts.
 - `bt-classic-pan/src/profile.rs` — `PanConfig`, `PanState`, and `PanEvent`.
+- `bt-classic-stack/src/stack.rs` — `BluetoothStack`: the shared
+  `RfcommSession`, PSM registration and owner assignment, core-event owner
+  routing, RFCOMM DLCI routing, action polling/application, deadline
+  aggregation, and the `SppView`.
+- `bt-classic-stack/src/config.rs` — `Config`, `AgConfig`, and the caller-owned
+  `Media` PCM bundle.
 - `bt-classic-embassy/src/adapter.rs` — `ControllerToHostPacket` ingress
   (including reserved-handle validation and the synchronous-header
   workaround) and `RawCommand`/`RawAcl`/`RawSync` egress.
@@ -214,6 +224,9 @@ Where the implementation lives. Paths are relative to the repository root.
 - `examples/examples-embassy-linux/audio_source.rs` — the application logic:
   core-event forwarding, profile action application, profile selection, AVRCP
   target service, and audio generation for A2DP, HFP, and HSP.
+- `examples/examples-embassy-linux/composed_source.rs` — the same services
+  driven through `bt_classic_stack::BluetoothStack`: register, listen, route,
+  service, and typed accessors.
 - `examples/examples-embassy-esp32/` — the ESP32 Bluetooth Classic audio-source
   firmware (A2DP source) over `esp-hal`/`esp-radio`. It is a standalone
   `esp`-toolchain workspace with its own `AGENTS.md`.

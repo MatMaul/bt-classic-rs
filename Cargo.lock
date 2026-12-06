@@ -171,6 +171,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "bt-classic-stack"
+version = "0.0.3"
+dependencies = [
+ "bt-classic-a2dp",
+ "bt-classic-avrcp",
+ "bt-classic-core",
+ "bt-classic-hfp",
+ "bt-classic-rfcomm",
+ "bt-classic-spp",
+ "defmt",
+ "derive_more",
+]
+
+[[package]]
 name = "bt-classic-test-vectors"
 version = "0.0.3"
 dependencies = [
@@ -193,6 +207,7 @@ dependencies = [
  "bt-classic-rfcomm",
  "bt-classic-sbc",
  "bt-classic-spp",
+ "bt-classic-stack",
  "bt-classic-test-vectors",
  "heapless",
  "log",
@@ -458,6 +473,8 @@ dependencies = [
  "bt-classic-core",
  "bt-classic-embassy",
  "bt-classic-hfp",
+ "bt-classic-spp",
+ "bt-classic-stack",
  "bt-hci-linux",
  "embassy-time",
  "log",

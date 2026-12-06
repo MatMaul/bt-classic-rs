@@ -4,7 +4,10 @@
 //! SPP emulates a serial cable over RFCOMM. The crate provides:
 //!
 //! - [`Spp`] — one serial-port facade per ACL connection, with client and
-//!   server roles.
+//!   server roles. It owns an RFCOMM multiplexer for standalone use.
+//! - [`SppCore`] — the same state machine without an owned session, for
+//!   applications that share one multiplexer with HFP, HSP, and the OBEX
+//!   profiles.
 //! - [`sdp`] — the Serial Port service record (`0x1101`), server-channel
 //!   parsing, and client-side discovery.
 //! - [`SppConfig`], [`SppState`], and [`SppEvent`] — the application-facing
@@ -43,6 +46,7 @@ pub mod sdp;
 
 mod profile;
 mod session;
+mod shared;
 
 /// Composes a static SDP service record. See [`bt_classic_core::sdp_record`].
 pub use bt_classic_core::sdp_record;
@@ -51,6 +55,7 @@ pub use bt_classic_core::sdp_record_value;
 pub use error::Error;
 pub use profile::{SppConfig, SppEvent, SppState};
 pub use session::{DefaultSpp, Spp};
+pub use shared::{DefaultSppCore, SppCore};
 
 /// Re-exported for applications that build an SPP service record.
 pub use sdp::{SERIAL_PORT_HANDLE, SPP_PROFILE, SPP_VERSION};

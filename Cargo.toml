@@ -12,6 +12,7 @@ members = [
     "bt-classic-map",
     "bt-classic-hid",
     "bt-classic-pan",
+    "bt-classic-stack",
     "bt-classic-embassy",
     "examples/examples-embassy-linux",
     "testing/*",
@@ -38,6 +39,7 @@ bt-classic-pbap = { version = "0.0.3", path = "bt-classic-pbap" }
 bt-classic-map = { version = "0.0.3", path = "bt-classic-map" }
 bt-classic-hid = { version = "0.0.3", path = "bt-classic-hid" }
 bt-classic-pan = { version = "0.0.3", path = "bt-classic-pan" }
+bt-classic-stack = { version = "0.0.3", path = "bt-classic-stack" }
 bt-classic-embassy = { version = "0.0.3", path = "bt-classic-embassy" }
 # Test-only crates are unpublished, so they only need a path.
 bt-classic-tests = { path = "testing/bt-classic-tests" }

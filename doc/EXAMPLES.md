@@ -97,7 +97,23 @@ path therefore stays silent on a USB controller (watch for
 `hci0: sending frame failed (-19)` in `dmesg`); use a UART/serial HCI transport
 or a userspace USB transport to carry SCO.
 
-## Known pitfalls
+## `composed_source`
+
+`composed_source` advertises the same four services plus SPP and drives them
+through `bt_classic_stack::BluetoothStack`. The application constructs one
+`Config` and `Media` bundle, calls `register`, `listen`, `handle_event`,
+`service`, `handle_timeout`, and `next_deadline`, and reaches the profiles
+through the typed accessors. The umbrella owns the one RFCOMM multiplexer,
+assigns one owner per profile, routes inbound DLCs, and aggregates deadlines.
+
+```sh
+cargo run -p examples-embassy-linux --example composed_source -- 0 AA:BB:CC:DD:EE:FF
+```
+
+The example pages the peer, starts A2DP when the link is up, streams a 440 Hz
+tone, and prints AVRCP target, Audio Gateway, and SPP events. It is smaller than
+`audio_source` on purpose: it demonstrates the composed integration surface.
+
 
 - **Example link security:** `bt_classic_core::SecurityManager` authenticates
   and encrypts the ACL link after it comes up. The A2DP side waits for it

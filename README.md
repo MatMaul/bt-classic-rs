@@ -5,7 +5,7 @@
 A `no_std`, allocation-free-by-default, sans-IO host protocol core for Bluetooth
 Classic (BR/EDR).
 
-The workspace currently contains seventeen crates, plus a standalone ESP32
+The workspace contains the following crates, plus a standalone ESP32
 example workspace:
 
 - [`bt-classic-core`](bt-classic-core/) — the protocol core: HCI, GAP, L2CAP
@@ -52,6 +52,10 @@ example workspace:
   profile: the BNEP codec over L2CAP PSM `0x000F`, the `Pan` NAP/GN/PANU
   facade, the setup connection handshake, Ethernet frame transport,
   network-type and multicast filters, and PAN SDP records.
+- [`bt-classic-stack`](bt-classic-stack/) — the composed umbrella facade: one
+  shared RFCOMM multiplexer, optional A2DP Audio Source, AVRCP Target,
+  HFP/HSP Audio Gateway, and SPP facades, one owner ID per profile, core-event
+  routing, action application, and aggregated deadlines.
 - [`bt-classic-pbap`](bt-classic-pbap/) — the sans-IO Phonebook Access Profile:
   `PbapClient`/`PbapServer` facades over OBEX on L2CAP or RFCOMM, PCE/PSE SDP
   records including RFCOMM and dual-bearer variants, bearer selection, the PBAP
@@ -72,7 +76,9 @@ example workspace:
   `BlockingRunner` provides a non-blocking `step` loop.
 - [`examples-embassy-linux`](examples/examples-embassy-linux/) — A2DP source, HFP Audio Gateway, and
   HSP Audio Gateway applications over `bt-hci-linux` that demonstrate driving
-  the profiles through the embassy runner. This crate is not published.
+  the profiles through the embassy runner (`audio_source`), plus a composed
+  `composed_source` example driven through `bt-classic-stack`. This crate is not
+  published.
 - [`examples-embassy-esp32`](examples/examples-embassy-esp32/) — an ESP32
   Bluetooth Classic audio source over `esp-hal`/`esp-radio`, driven through the
   embassy runner. It is its own `esp`-toolchain workspace and is not published.
@@ -227,8 +233,8 @@ The core builds for targets without `std` and denies `unsafe_code`.
 
 The core, A2DP, SBC/mSBC, RFCOMM, SPP, HSP, HFP, AVCTP/AVRCP through 1.6,
 transport-neutral OBEX/BIP cover art, HID, PBAP and MAP over L2CAP and RFCOMM,
-PAN/BNEP, the `bt-hci` adapter, and live profile interoperability are
-implemented.
+PAN/BNEP, the composed `BluetoothStack`, the `bt-hci` adapter, and live profile
+interoperability are implemented.
 
 A2DP Source has been tested on an Intel laptop, a Raspberry Pico 2W and an ESP32.
 HFP/HSP Audio Gateway is mostly working too, but it's still not well tested.

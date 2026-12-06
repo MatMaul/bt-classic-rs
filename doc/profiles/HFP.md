@@ -250,6 +250,12 @@ accepts an optional `name: b"..."` override; `SERVICE_NAME` and
   facades for one link: each owns a multiplexer and they would both accept the
   same L2CAP channel. SCO events are routed only to the first profile whose SLC
   opened because the core has one synchronous link per ACL connection.
+- **Session-less gateway:** `GatewayCore` is the same state machine without an
+  owned session. Every session operation takes `&mut RfcommSession`, matching
+  the OBEX RFCOMM adapter. `bt-classic-stack` uses it so HFP, HSP, SPP, and the
+  OBEX profiles share one multiplexer. The engines and both gateways use
+  `bt_classic_rfcomm::DefaultRfcommSession` (8 DLCs, 1024-byte TX/RX, 16 events)
+  so that shared session can carry every channel.
 - **AG-initiated SLC:** both HFP and HSP let either side open the service-level
   connection. A headset that only probes A2DP and never opens RFCOMM by itself
   is served by `HfpAudioGateway::connect` / `HspAudioGateway::connect` (or the

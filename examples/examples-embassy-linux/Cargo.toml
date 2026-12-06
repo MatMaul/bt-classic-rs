@@ -12,12 +12,18 @@ publish = false
 name = "audio_source"
 path = "audio_source.rs"
 
+[[example]]
+name = "composed_source"
+path = "composed_source.rs"
+
 [dependencies]
 bt-classic-a2dp = { workspace = true }
 bt-classic-avrcp = { workspace = true }
 bt-classic-core = { workspace = true }
 bt-classic-embassy = { workspace = true }
 bt-classic-hfp = { workspace = true }
+bt-classic-spp = { workspace = true }
+bt-classic-stack = { workspace = true }
 bt-hci-linux = "0.2"
 # The runner samples `embassy-time`; the std driver supplies the host clock and
 # timer queue for these applications.
@@ -35,6 +41,8 @@ alloc = [
     "bt-classic-core/alloc",
     "bt-classic-embassy/alloc",
     "bt-classic-hfp/alloc",
+    "bt-classic-spp/alloc",
+    "bt-classic-stack/alloc",
 ]
 # Render the library crates' log records through `log`. Run with
 # `BT_LOG=<level>[,<module>=<level>...]` to see them; see `common::init_log`.
@@ -44,6 +52,8 @@ log = [
     "bt-classic-core/log",
     "bt-classic-embassy/log",
     "bt-classic-hfp/log",
+    "bt-classic-spp/log",
+    "bt-classic-stack/log",
 ]
 
 [lints.rust]
