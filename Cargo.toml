@@ -21,24 +21,24 @@ resolver = "3"
 [workspace.package]
 # Single source of truth for the version shared by every crate in the release.
 # Members inherit it with `version.workspace = true`.
-version = "0.0.2"
+version = "0.0.3"
 
 [workspace.dependencies]
 # Internal crates are declared once here so the path, version, and feature
 # wiring live in a single place. Publishable crates use `workspace = true`.
-bt-classic-core = { version = "0.0.2", path = "bt-classic-core" }
-bt-classic-sbc = { version = "0.0.2", path = "bt-classic-sbc" }
-bt-classic-rfcomm = { version = "0.0.2", path = "bt-classic-rfcomm" }
-bt-classic-a2dp = { version = "0.0.2", path = "bt-classic-a2dp" }
-bt-classic-spp = { version = "0.0.2", path = "bt-classic-spp" }
-bt-classic-hfp = { version = "0.0.2", path = "bt-classic-hfp" }
-bt-classic-avrcp = { version = "0.0.2", path = "bt-classic-avrcp" }
-bt-classic-obex = { version = "0.0.2", path = "bt-classic-obex" }
-bt-classic-pbap = { version = "0.0.2", path = "bt-classic-pbap" }
-bt-classic-map = { version = "0.0.2", path = "bt-classic-map" }
-bt-classic-hid = { version = "0.0.2", path = "bt-classic-hid" }
-bt-classic-pan = { version = "0.0.2", path = "bt-classic-pan" }
-bt-classic-embassy = { version = "0.0.2", path = "bt-classic-embassy" }
+bt-classic-core = { version = "0.0.3", path = "bt-classic-core" }
+bt-classic-sbc = { version = "0.0.3", path = "bt-classic-sbc" }
+bt-classic-rfcomm = { version = "0.0.3", path = "bt-classic-rfcomm" }
+bt-classic-a2dp = { version = "0.0.3", path = "bt-classic-a2dp" }
+bt-classic-spp = { version = "0.0.3", path = "bt-classic-spp" }
+bt-classic-hfp = { version = "0.0.3", path = "bt-classic-hfp" }
+bt-classic-avrcp = { version = "0.0.3", path = "bt-classic-avrcp" }
+bt-classic-obex = { version = "0.0.3", path = "bt-classic-obex" }
+bt-classic-pbap = { version = "0.0.3", path = "bt-classic-pbap" }
+bt-classic-map = { version = "0.0.3", path = "bt-classic-map" }
+bt-classic-hid = { version = "0.0.3", path = "bt-classic-hid" }
+bt-classic-pan = { version = "0.0.3", path = "bt-classic-pan" }
+bt-classic-embassy = { version = "0.0.3", path = "bt-classic-embassy" }
 # Test-only crates are unpublished, so they only need a path.
 bt-classic-tests = { path = "testing/bt-classic-tests" }
 bt-classic-test-vectors = { path = "testing/bt-classic-test-vectors" }
