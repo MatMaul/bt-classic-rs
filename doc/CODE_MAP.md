@@ -26,7 +26,9 @@ Where the implementation lives. Paths are relative to the repository root.
 - `bt-classic-core/src/gap/` — local config, EIR parsing and the
   `EirAdvertisement` builder, security, connection state.
 - `bt-classic-core/src/l2cap/` — public types, signaling, ERTM codec, and
-  reliability state.
+  reliability state. The per-stack state machine (`state.rs`) is split into
+  `api`, `rx`, `tx`, `configuration`, `signaling`, `timers`, and `lifecycle`
+  submodules.
 - `bt-classic-core/src/sco.rs` — SCO/eSCO public types, the bounded link
   table, TX/RX buffers, and packet-credit state.
 - `bt-classic-core/src/security.rs` — `SecurityManager`, the bounded
@@ -62,7 +64,8 @@ Where the implementation lives. Paths are relative to the repository root.
   `bt_classic_core::L2capAction::apply` helper for applications that drive a
   `DefaultStack`.
 - `bt-classic-a2dp/src/avdtp/` — AVDTP signaling and stream state, including
-  `SessionConfig::psm_policy`.
+  `SessionConfig::psm_policy`. The `state` machine is split into `api`, `tx`,
+  `ingress`, `signaling`, `stream`, and `actions` submodules.
 - `bt-classic-a2dp/src/source.rs`, `sink.rs` — profile facades and their
   `register_psm` helpers. Both take a caller-provided `PcmRing` for their PCM
   storage.
@@ -73,7 +76,9 @@ Where the implementation lives. Paths are relative to the repository root.
   FCS coding.
 - `bt-classic-rfcomm/src/mcc.rs` — PN, RPN, RLS, MSC, FCON/FCOFF, TEST, and NSC.
 - `bt-classic-rfcomm/src/session.rs` — multiplexer and DLC state machines,
-  credits, timers, and bounded buffers.
+  credits, timers, and bounded buffers, split into `api`, `channels`,
+  `polling`, `link`, `dlc_setup`, `ingress`, `tx`, `pump`, `teardown`, and
+  `helpers` submodules.
 - `bt-classic-rfcomm/src/sdp.rs` — server-channel allocation and RFCOMM
   `ProtocolDescriptorList` helpers.
 - `bt-classic-spp/src/session.rs` — the `Spp` serial-port facade: SDP/RFCOMM
@@ -90,7 +95,9 @@ Where the implementation lives. Paths are relative to the repository root.
 - `bt-classic-hfp/src/hfp/` — HFP facades (`hands_free.rs`,
   `audio_gateway.rs`), the shared SLC/audio engine (`session.rs`), the bounded
   HFP AT parser and writer (`at.rs`), and HFP SDP records and discovery
-  (`sdp.rs`).
+  (`sdp.rs`). The engine is split into `api`, `roles`, `pcm`, `polling`,
+  `link`, `at`, `slc`, `indicators`, `output`, `codec`, `audio`, and `events`
+  submodules.
 - `bt-classic-hfp/src/gateway.rs` — the combined `AudioGateway` facade: one
   shared `RfcommSession`, an HFP engine and an HSP engine, server-channel
   dispatch, profile selection, the combined input/event/action types, and the
@@ -105,7 +112,9 @@ Where the implementation lives. Paths are relative to the repository root.
   1.6 and controller-side discovery.
 - `bt-classic-avrcp/src/session.rs` — the shared control/browsing engine,
   transaction and notification tables, automatic target responses, and the
-  controller's control-PSM fallback when SDP discovery fails.
+  controller's control-PSM fallback when SDP discovery fails. The engine is
+  split into `api`, `roles`, `controller`, `notifications`, `core_input`,
+  `link`, `target`, `responses`, `browsing`, and `helpers` submodules.
 - `bt-classic-avrcp/src/cover_art.rs` — the optional `AvrcpCoverArt` facade, its
   config/events, and the `bt-classic-obex` BIP client/server routing.
 - `bt-classic-avrcp/src/profile.rs` — shared AVRCP types, buffer profiles, and

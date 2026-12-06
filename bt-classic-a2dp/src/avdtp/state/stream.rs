@@ -1,0 +1,152 @@
+//! Media-channel setup, teardown, and stream reset.
+
+use super::*;
+
+impl Session {
+    pub(super) fn open_media_outbound(&mut self) -> Result<(), Error> {
+        let Some(handle) = self.handle else {
+            return Err(Error::UnexpectedState);
+        };
+        let Some(stream) = self.stream else {
+            return Ok(());
+        };
+        if stream.media != MediaState::None || self.media.is_some() {
+            return Ok(());
+        }
+        self.pending_outbound
+            .push_back(PendingChannel {
+                handle,
+                role: ChannelRole::Media,
+            })
+            .map_err(|_| Error::NoResources)?;
+        debug!(
+            "avdtp",
+            "opening media channel",
+            u16("handle", handle.raw())
+        );
+        if let Some(stream) = self.stream.as_mut() {
+            stream.media = MediaState::Connecting;
+        }
+        self.queue_connect(handle, self.media_params())
+    }
+
+    pub(super) fn teardown_stream(&mut self, close_media: bool) -> Result<(), Error> {
+        if let Some(stream) = self.stream.take() {
+            debug!(
+                "avdtp",
+                "stream torn down",
+                bool("close_media", close_media)
+            );
+            if let Some(local) = self
+                .local_seps
+                .iter_mut()
+                .find(|sep| sep.seid == stream.local_seid)
+            {
+                local.state = StreamState::Idle;
+            }
+            if close_media && let Some(cid) = stream.media_cid.or(self.media) {
+                self.media = None;
+                self.queue_disconnect(cid)?;
+            }
+        }
+        self.media = None;
+        self.media_validated = false;
+        Ok(())
+    }
+
+    pub(super) fn handle_channel_closed(
+        &mut self,
+        handle: ConnHandle,
+        cid: ChannelId,
+        reason: Status,
+    ) -> Result<(), Error> {
+        if Some(cid) == self.signaling {
+            let media_cid = self.media.take();
+            info!(
+                "avdtp",
+                "signaling closed",
+                u16("handle", handle.raw()),
+                u8("reason", reason.raw())
+            );
+            self.signaling = None;
+            self.signaling_connecting = false;
+            self.pending_transaction = None;
+            self.rx_fragment.reset();
+            self.tx_queue.clear();
+            self.tx_in_flight = false;
+            self.stream = None;
+            self.media_validated = false;
+            for sep in &mut self.local_seps {
+                sep.state = StreamState::Idle;
+            }
+            if let Some(media_cid) = media_cid {
+                self.queue_disconnect(media_cid)?;
+            }
+            self.emit(Event::SignalingClosed { handle });
+            Ok(())
+        } else if Some(cid) == self.media {
+            info!(
+                "avdtp",
+                "media closed",
+                u16("cid", cid.raw()),
+                u8("reason", reason.raw())
+            );
+            self.media = None;
+            self.media_validated = false;
+            if let Some(stream) = self.stream.as_mut() {
+                stream.media = MediaState::None;
+                stream.media_cid = None;
+                stream.state = StreamState::Idle;
+            }
+            if let Some(stream) = self.stream.take()
+                && let Some(local) = self
+                    .local_seps
+                    .iter_mut()
+                    .find(|sep| sep.seid == stream.local_seid)
+            {
+                local.state = StreamState::Idle;
+            }
+            self.emit(Event::MediaClosed { cid, reason });
+            Ok(())
+        } else {
+            Ok(())
+        }
+    }
+
+    pub(super) fn reset_link(&mut self) {
+        info!("avdtp", "link reset", text("dropping all session state"));
+        self.signaling = None;
+        self.signaling_connecting = false;
+        self.media = None;
+        self.stream = None;
+        self.remote_seps.clear();
+        self.pending_transaction = None;
+        self.pending_outbound.clear();
+        self.pending_inbound.clear();
+        self.rx_fragment.reset();
+        self.tx_queue.clear();
+        self.tx_in_flight = false;
+        self.actions.clear();
+        self.action_data_len = 0;
+        self.pending_sends = 0;
+        self.media_rx_len = 0;
+        self.media_validated = false;
+        for sep in &mut self.local_seps {
+            sep.state = StreamState::Idle;
+        }
+    }
+
+    pub(super) fn media_params(&self) -> L2capChannelParams {
+        let params = match self.config.media_mode {
+            L2capMode::Basic => L2capChannelParams::basic(self.config.media_mtu),
+            L2capMode::EnhancedRetransmission => L2capChannelParams::enhanced_retransmission(
+                self.config.media_mtu,
+                self.config.media_ertm,
+            ),
+        };
+        match self.config.media_flush_timeout {
+            Some(timeout) => params.with_flush_timeout(timeout),
+            None => params,
+        }
+    }
+}

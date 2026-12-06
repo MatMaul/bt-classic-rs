@@ -1,0 +1,788 @@
+//! Inbound AVDTP command and response handlers.
+
+use super::*;
+
+impl Session {
+    pub(super) fn handle_command(
+        &mut self,
+        transaction: u8,
+        signal: SignalId,
+        data: &[u8],
+    ) -> Result<(), Error> {
+        if !signal.is_known() {
+            self.counters.unsupported_signals = self.counters.unsupported_signals.saturating_add(1);
+            warn!("avdtp", "unsupported signal", u8("signal", signal.as_raw()));
+            return self.send_general_reject(transaction, ProtocolError::NotSupportedCommand);
+        }
+
+        let body = match signal::decode_body(signal, MessageType::Command, data) {
+            Ok(body) => body,
+            Err(error) => {
+                self.counters.malformed_packets = self.counters.malformed_packets.saturating_add(1);
+                self.counters.rejected_commands = self.counters.rejected_commands.saturating_add(1);
+                return self.send_reject(transaction, signal, error);
+            }
+        };
+
+        if matches!(
+            signal,
+            SignalId::SetConfiguration
+                | SignalId::GetConfiguration
+                | SignalId::Reconfigure
+                | SignalId::Open
+                | SignalId::Start
+                | SignalId::Close
+                | SignalId::Suspend
+                | SignalId::DelayReporting
+        ) && !self.security_ok()
+        {
+            warn!(
+                "avdtp",
+                "command blocked by security",
+                u8("signal", signal.as_raw())
+            );
+            if let Some(handle) = self.handle {
+                self.emit(Event::SecurityRequired {
+                    handle,
+                    requirements: self.config.security,
+                });
+            }
+            return self.send_reject(transaction, signal, ProtocolError::BadState);
+        }
+
+        match (signal, body) {
+            (SignalId::Discover, Body::Empty) => self.handle_discover(transaction),
+            (SignalId::GetCapabilities | SignalId::GetAllCapabilities, Body::Seid(seid)) => {
+                self.handle_get_capabilities(transaction, signal, seid)
+            }
+            (
+                SignalId::SetConfiguration,
+                Body::Configuration {
+                    acp_seid,
+                    int_seid: Some(int_seid),
+                    capabilities,
+                },
+            ) => self.handle_set_configuration(transaction, acp_seid, int_seid, capabilities),
+            (SignalId::GetConfiguration, Body::Seid(seid)) => {
+                self.handle_get_configuration(transaction, seid)
+            }
+            (
+                SignalId::Reconfigure,
+                Body::Configuration {
+                    acp_seid,
+                    int_seid: None,
+                    capabilities,
+                },
+            ) => self.handle_reconfigure(transaction, acp_seid, capabilities),
+            (SignalId::Open, Body::Seid(seid)) => self.handle_open(transaction, seid),
+            (SignalId::Start, Body::Seid(seid)) => self.handle_start(transaction, seid),
+            (SignalId::Suspend, Body::Seid(seid)) => self.handle_suspend(transaction, seid),
+            (SignalId::Close, Body::Seid(seid)) => self.handle_close(transaction, seid),
+            (SignalId::Abort, Body::Seid(seid)) => self.handle_abort(seid),
+            (SignalId::SecurityControl, Body::Security { .. }) => {
+                self.counters.unsupported_signals =
+                    self.counters.unsupported_signals.saturating_add(1);
+                self.send_reject(transaction, signal, ProtocolError::NotSupportedCommand)
+            }
+            (SignalId::DelayReporting, Body::Delay { acp_seid, delay }) => {
+                self.handle_delay_reporting(transaction, acp_seid, delay)
+            }
+            _ => self.send_reject(transaction, signal, ProtocolError::BadLength),
+        }
+    }
+
+    pub(super) fn handle_discover(&mut self, transaction: u8) -> Result<(), Error> {
+        let mut buffer = [0u8; MAX_LOCAL_SEPS * signal::SEP_INFO_LEN];
+        let mut len = 0;
+        for sep in &self.local_seps {
+            let encoded = sep.info().encode();
+            buffer[len..len + signal::SEP_INFO_LEN].copy_from_slice(&encoded);
+            len += signal::SEP_INFO_LEN;
+        }
+        self.send_accept(
+            transaction,
+            SignalId::Discover,
+            Body::Discover(&buffer[..len]),
+        )
+    }
+
+    pub(super) fn handle_get_capabilities(
+        &mut self,
+        transaction: u8,
+        signal: SignalId,
+        seid: u8,
+    ) -> Result<(), Error> {
+        let mut buffer = [0u8; MAX_CAPABILITY_LEN];
+        let len = match self.local_seps.iter().find(|sep| sep.seid == seid) {
+            Some(sep) => {
+                let capabilities = sep.capabilities();
+                let len = capabilities.len().min(MAX_CAPABILITY_LEN);
+                buffer[..len].copy_from_slice(&capabilities[..len]);
+                len
+            }
+            None => {
+                return self.send_reject(transaction, signal, ProtocolError::BadAcpSeid);
+            }
+        };
+        self.send_accept(transaction, signal, Body::Capabilities(&buffer[..len]))
+    }
+
+    pub(super) fn handle_set_configuration(
+        &mut self,
+        transaction: u8,
+        acp_seid: u8,
+        int_seid: u8,
+        capabilities: &[u8],
+    ) -> Result<(), Error> {
+        let Some(local) = self.local_seps.iter().find(|sep| sep.seid == acp_seid) else {
+            return self.send_reject(
+                transaction,
+                SignalId::SetConfiguration,
+                ProtocolError::BadAcpSeid,
+            );
+        };
+        if local.state != StreamState::Idle
+            || self.stream.is_some()
+            || matches!(
+                self.pending_transaction
+                    .map(|transaction| transaction.context),
+                Some(TxContext::SetConfiguration { .. })
+            )
+        {
+            return self.send_reject(
+                transaction,
+                SignalId::SetConfiguration,
+                ProtocolError::SepInUse,
+            );
+        }
+        if local.media_type != MediaType::Audio {
+            return self.send_reject(
+                transaction,
+                SignalId::SetConfiguration,
+                ProtocolError::BadServiceCategory,
+            );
+        }
+        let capabilities = match Capabilities::new(capabilities) {
+            Ok(capabilities) => capabilities,
+            Err(error) => {
+                return self.send_reject(transaction, SignalId::SetConfiguration, error);
+            }
+        };
+        if !capabilities.contains_category(category::MEDIA_TRANSPORT) {
+            return self.send_reject(
+                transaction,
+                SignalId::SetConfiguration,
+                ProtocolError::BadPayloadFormat,
+            );
+        }
+        let tsep = local.tsep;
+        let media_type = local.media_type;
+
+        if self.remote_sep(int_seid).is_none() {
+            let remote = RemoteSep::inferred(int_seid, tsep.opposite(), media_type)?;
+            self.remote_seps
+                .push(remote)
+                .map_err(|_| Error::NoResources)?;
+        } else if self.remote_sep(int_seid).map(|sep| sep.tsep) != Some(tsep.opposite()) {
+            return self.send_reject(
+                transaction,
+                SignalId::SetConfiguration,
+                ProtocolError::BadAcpSeid,
+            );
+        }
+
+        self.stream = Some(ActiveStream {
+            local_seid: acp_seid,
+            remote_seid: int_seid,
+            state: StreamState::Configured,
+            initiator: false,
+            capabilities,
+            media: MediaState::None,
+            media_cid: None,
+        });
+        if let Some(local) = self.local_seps.iter_mut().find(|sep| sep.seid == acp_seid) {
+            local.state = StreamState::Configured;
+        }
+        self.send_accept(transaction, SignalId::SetConfiguration, Body::Empty)?;
+        info!(
+            "avdtp",
+            "stream configured",
+            u8("local_seid", acp_seid),
+            u8("remote_seid", int_seid)
+        );
+        self.emit(Event::Configured {
+            local_seid: acp_seid,
+            remote_seid: int_seid,
+        });
+        Ok(())
+    }
+
+    pub(super) fn handle_get_configuration(
+        &mut self,
+        transaction: u8,
+        seid: u8,
+    ) -> Result<(), Error> {
+        let Some(stream) = self.stream else {
+            return self.send_reject(
+                transaction,
+                SignalId::GetConfiguration,
+                ProtocolError::BadState,
+            );
+        };
+        if stream.local_seid != seid
+            || !matches!(
+                stream.state,
+                StreamState::Configured | StreamState::Open | StreamState::Streaming
+            )
+        {
+            return self.send_reject(
+                transaction,
+                SignalId::GetConfiguration,
+                ProtocolError::BadState,
+            );
+        }
+        let mut buffer = [0u8; MAX_CAPABILITY_LEN];
+        let len = stream.capabilities.write_to(&mut buffer);
+        self.send_accept(
+            transaction,
+            SignalId::GetConfiguration,
+            Body::Capabilities(&buffer[..len]),
+        )
+    }
+
+    pub(super) fn handle_reconfigure(
+        &mut self,
+        transaction: u8,
+        seid: u8,
+        capabilities: &[u8],
+    ) -> Result<(), Error> {
+        let Some(stream) = self.stream else {
+            return self.send_reject(transaction, SignalId::Reconfigure, ProtocolError::BadState);
+        };
+        if stream.local_seid != seid || stream.state != StreamState::Open {
+            return self.send_reject(transaction, SignalId::Reconfigure, ProtocolError::BadState);
+        }
+        let capabilities = match Capabilities::new(capabilities) {
+            Ok(capabilities) => capabilities,
+            Err(error) => {
+                return self.send_reject(transaction, SignalId::Reconfigure, error);
+            }
+        };
+        if !capabilities.contains_category(category::MEDIA_CODEC)
+            && !capabilities.contains_category(category::CONTENT_PROTECTION)
+        {
+            return self.send_reject(
+                transaction,
+                SignalId::Reconfigure,
+                ProtocolError::BadPayloadFormat,
+            );
+        }
+        let (local_seid, remote_seid) = (stream.local_seid, stream.remote_seid);
+        if let Some(stream) = self.stream.as_mut() {
+            stream.capabilities = capabilities;
+        }
+        self.send_accept(transaction, SignalId::Reconfigure, Body::Empty)?;
+        debug!(
+            "avdtp",
+            "stream reconfigured",
+            u8("local_seid", local_seid),
+            u8("remote_seid", remote_seid)
+        );
+        self.emit(Event::Configured {
+            local_seid,
+            remote_seid,
+        });
+        Ok(())
+    }
+
+    pub(super) fn handle_open(&mut self, transaction: u8, seid: u8) -> Result<(), Error> {
+        let Some(stream) = self.stream else {
+            return self.send_reject(transaction, SignalId::Open, ProtocolError::BadState);
+        };
+        if stream.local_seid != seid || stream.state != StreamState::Configured {
+            return self.send_reject(transaction, SignalId::Open, ProtocolError::BadState);
+        }
+        let (local_seid, remote_seid, initiator) =
+            (stream.local_seid, stream.remote_seid, stream.initiator);
+        if let Some(stream) = self.stream.as_mut() {
+            stream.state = StreamState::Open;
+        }
+        if let Some(local) = self
+            .local_seps
+            .iter_mut()
+            .find(|sep| sep.seid == local_seid)
+        {
+            local.state = StreamState::Open;
+        }
+        self.send_accept(transaction, SignalId::Open, Body::Empty)?;
+        info!(
+            "avdtp",
+            "stream open",
+            u8("local_seid", local_seid),
+            u8("remote_seid", remote_seid)
+        );
+        self.emit(Event::Opened {
+            local_seid,
+            remote_seid,
+        });
+        if initiator {
+            self.open_media_outbound()
+        } else {
+            if let Some(stream) = self.stream.as_mut() {
+                stream.media = MediaState::AwaitingInbound;
+            }
+            Ok(())
+        }
+    }
+
+    pub(super) fn handle_start(&mut self, transaction: u8, seid: u8) -> Result<(), Error> {
+        let Some(stream) = self.stream else {
+            return self.send_reject(transaction, SignalId::Start, ProtocolError::BadState);
+        };
+        if stream.local_seid != seid || stream.state != StreamState::Open {
+            return self.send_reject(transaction, SignalId::Start, ProtocolError::BadState);
+        }
+        let (local_seid, remote_seid) = (stream.local_seid, stream.remote_seid);
+        if let Some(stream) = self.stream.as_mut() {
+            stream.state = StreamState::Streaming;
+        }
+        if let Some(local) = self
+            .local_seps
+            .iter_mut()
+            .find(|sep| sep.seid == local_seid)
+        {
+            local.state = StreamState::Streaming;
+        }
+        self.send_accept(transaction, SignalId::Start, Body::Empty)?;
+        info!(
+            "avdtp",
+            "stream started",
+            u8("local_seid", local_seid),
+            u8("remote_seid", remote_seid)
+        );
+        self.emit(Event::Started {
+            local_seid,
+            remote_seid,
+        });
+        Ok(())
+    }
+
+    pub(super) fn handle_suspend(&mut self, transaction: u8, seid: u8) -> Result<(), Error> {
+        let Some(stream) = self.stream else {
+            return self.send_reject(transaction, SignalId::Suspend, ProtocolError::BadState);
+        };
+        if stream.local_seid != seid || stream.state != StreamState::Streaming {
+            return self.send_reject(transaction, SignalId::Suspend, ProtocolError::BadState);
+        }
+        let (local_seid, remote_seid) = (stream.local_seid, stream.remote_seid);
+        if let Some(stream) = self.stream.as_mut() {
+            stream.state = StreamState::Open;
+        }
+        if let Some(local) = self
+            .local_seps
+            .iter_mut()
+            .find(|sep| sep.seid == local_seid)
+        {
+            local.state = StreamState::Open;
+        }
+        self.send_accept(transaction, SignalId::Suspend, Body::Empty)?;
+        info!(
+            "avdtp",
+            "stream suspended",
+            u8("local_seid", local_seid),
+            u8("remote_seid", remote_seid)
+        );
+        self.emit(Event::Suspended {
+            local_seid,
+            remote_seid,
+        });
+        Ok(())
+    }
+
+    pub(super) fn handle_close(&mut self, transaction: u8, seid: u8) -> Result<(), Error> {
+        let Some(stream) = self.stream else {
+            return self.send_reject(transaction, SignalId::Close, ProtocolError::BadState);
+        };
+        if stream.local_seid != seid
+            || !matches!(
+                stream.state,
+                StreamState::Configured | StreamState::Open | StreamState::Streaming
+            )
+        {
+            return self.send_reject(transaction, SignalId::Close, ProtocolError::BadState);
+        }
+        let (local_seid, remote_seid) = (stream.local_seid, stream.remote_seid);
+        self.send_accept(transaction, SignalId::Close, Body::Empty)?;
+        // The peer that sent Close owns the transport-channel teardown; closing
+        // it here would race with the peer's L2CAP Disconnection Request.
+        self.teardown_stream(false)?;
+        info!(
+            "avdtp",
+            "stream closed by peer",
+            u8("local_seid", local_seid),
+            u8("remote_seid", remote_seid)
+        );
+        self.emit(Event::Closed {
+            local_seid,
+            remote_seid,
+        });
+        Ok(())
+    }
+
+    pub(super) fn handle_abort(&mut self, seid: u8) -> Result<(), Error> {
+        let Some(stream) = self.stream else {
+            return Ok(());
+        };
+        if stream.local_seid != seid {
+            return Ok(());
+        }
+        let (local_seid, remote_seid) = (stream.local_seid, stream.remote_seid);
+        self.teardown_stream(true)?;
+        warn!(
+            "avdtp",
+            "stream aborted",
+            u8("local_seid", local_seid),
+            u8("remote_seid", remote_seid)
+        );
+        self.emit(Event::Aborted {
+            local_seid,
+            remote_seid,
+        });
+        Ok(())
+    }
+
+    pub(super) fn handle_delay_reporting(
+        &mut self,
+        transaction: u8,
+        seid: u8,
+        delay: u16,
+    ) -> Result<(), Error> {
+        let Some(stream) = self.stream else {
+            return self.send_reject(
+                transaction,
+                SignalId::DelayReporting,
+                ProtocolError::BadAcpSeid,
+            );
+        };
+        if stream.local_seid != seid {
+            return self.send_reject(
+                transaction,
+                SignalId::DelayReporting,
+                ProtocolError::BadAcpSeid,
+            );
+        }
+        self.last_delay = delay;
+        self.send_accept(transaction, SignalId::DelayReporting, Body::Empty)?;
+        self.emit(Event::DelayReported { delay });
+        Ok(())
+    }
+
+    pub(super) fn handle_response(
+        &mut self,
+        transaction: u8,
+        message_type: MessageType,
+        signal: SignalId,
+        data: &[u8],
+    ) -> Result<(), Error> {
+        let Some(pending) = self.pending_transaction else {
+            self.emit(Event::ProtocolError {
+                error: ProtocolError::BadState,
+            });
+            return Ok(());
+        };
+        if pending.label != transaction {
+            self.counters.wrong_transaction_labels =
+                self.counters.wrong_transaction_labels.saturating_add(1);
+            warn!(
+                "avdtp",
+                "response rejected",
+                text("wrong transaction label")
+            );
+            self.emit(Event::ProtocolError {
+                error: ProtocolError::BadHeaderFormat,
+            });
+            return Ok(());
+        }
+        if pending.signal != signal {
+            warn!(
+                "avdtp",
+                "response rejected",
+                text("response does not match the outstanding command")
+            );
+            self.emit(Event::ProtocolError {
+                error: ProtocolError::BadHeaderFormat,
+            });
+            return Ok(());
+        }
+        self.pending_transaction = None;
+
+        if message_type == MessageType::Reject {
+            let error = match signal::decode_body(signal, message_type, data) {
+                Ok(Body::Error(raw)) => ProtocolError::from_raw(raw),
+                _ => ProtocolError::BadLength,
+            };
+            warn!(
+                "avdtp",
+                "command rejected by peer",
+                u8("signal", signal.as_raw()),
+                u8("error", error.as_raw())
+            );
+            self.emit(Event::Rejected { signal, error });
+            return Ok(());
+        }
+
+        let body = match signal::decode_body(signal, message_type, data) {
+            Ok(body) => body,
+            Err(error) => {
+                self.counters.malformed_packets = self.counters.malformed_packets.saturating_add(1);
+                self.emit(Event::ProtocolError { error });
+                return Ok(());
+            }
+        };
+
+        match (pending.context, body) {
+            (TxContext::Discover, Body::Discover(bytes)) => self.handle_discover_response(bytes),
+            (
+                TxContext::GetCapabilities { seid } | TxContext::GetAllCapabilities { seid },
+                Body::Capabilities(bytes),
+            ) => self.handle_capabilities_response(seid, bytes),
+            (
+                TxContext::SetConfiguration {
+                    acp_seid,
+                    int_seid,
+                    capabilities,
+                },
+                Body::Empty,
+            ) => {
+                self.stream = Some(ActiveStream {
+                    local_seid: int_seid,
+                    remote_seid: acp_seid,
+                    state: StreamState::Configured,
+                    initiator: true,
+                    capabilities,
+                    media: MediaState::None,
+                    media_cid: None,
+                });
+                if let Some(local) = self.local_seps.iter_mut().find(|sep| sep.seid == int_seid) {
+                    local.state = StreamState::Configured;
+                }
+                self.emit(Event::Configured {
+                    local_seid: int_seid,
+                    remote_seid: acp_seid,
+                });
+                Ok(())
+            }
+            (TxContext::GetConfiguration { seid }, Body::Capabilities(capabilities)) => {
+                self.handle_capabilities_response(seid, capabilities)
+            }
+            (TxContext::Reconfigure { seid, capabilities }, Body::Empty) => {
+                let Some(stream) = self.stream else {
+                    return self.protocol_failure(ProtocolError::BadState);
+                };
+                if stream.remote_seid != seid {
+                    return self.protocol_failure(ProtocolError::BadAcpSeid);
+                }
+                if let Some(stream) = self.stream.as_mut() {
+                    stream.capabilities = capabilities;
+                }
+                self.emit(Event::Configured {
+                    local_seid: stream.local_seid,
+                    remote_seid: stream.remote_seid,
+                });
+                Ok(())
+            }
+            (TxContext::Open { seid }, Body::Empty) => self.handle_open_response(seid),
+            (TxContext::Start { seid }, Body::Empty) => self.handle_start_response(seid),
+            (TxContext::Close { seid }, Body::Empty) => self.handle_close_response(seid),
+            (TxContext::Suspend { seid }, Body::Empty) => self.handle_suspend_response(seid),
+            (TxContext::DelayReporting, Body::Empty) => Ok(()),
+            (_, _) => self.protocol_failure(ProtocolError::BadLength),
+        }
+    }
+
+    pub(super) fn handle_rejection(
+        &mut self,
+        transaction: u8,
+        signal: Option<SignalId>,
+        data: &[u8],
+    ) -> Result<(), Error> {
+        let Some(pending) = self.pending_transaction else {
+            return Ok(());
+        };
+        if pending.label != transaction {
+            self.counters.wrong_transaction_labels =
+                self.counters.wrong_transaction_labels.saturating_add(1);
+            self.emit(Event::ProtocolError {
+                error: ProtocolError::BadHeaderFormat,
+            });
+            return Ok(());
+        }
+        self.pending_transaction = None;
+        let error = if data.len() == 1 {
+            ProtocolError::from_raw(data[0])
+        } else {
+            ProtocolError::BadLength
+        };
+        warn!(
+            "avdtp",
+            "general reject received",
+            u8("error", error.as_raw())
+        );
+        self.emit(Event::Rejected {
+            signal: signal.unwrap_or(pending.signal),
+            error,
+        });
+        Ok(())
+    }
+
+    pub(super) fn handle_discover_response(&mut self, bytes: &[u8]) -> Result<(), Error> {
+        if !bytes.len().is_multiple_of(signal::SEP_INFO_LEN) {
+            return self.protocol_failure(ProtocolError::BadLength);
+        }
+        self.remote_seps.clear();
+        for chunk in bytes.as_chunks::<{ signal::SEP_INFO_LEN }>().0 {
+            let info = match SepInfo::decode(chunk) {
+                Ok(info) => info,
+                Err(error) => {
+                    self.remote_seps.clear();
+                    return self.protocol_failure(error);
+                }
+            };
+            if self.remote_seps.push(RemoteSep::new(info)).is_err() {
+                self.remote_seps.clear();
+                return self.protocol_failure(ProtocolError::BadState);
+            }
+        }
+        let count = self.remote_seps.len() as u8;
+        let mut endpoints = [(0, MediaType::Audio, SepType::Source, false); MAX_REMOTE_SEPS];
+        for (slot, sep) in endpoints.iter_mut().zip(self.remote_seps.iter()) {
+            *slot = (sep.seid, sep.media_type, sep.tsep, sep.in_use);
+        }
+        for (seid, media_type, tsep, in_use) in endpoints[..self.remote_seps.len()].iter().copied()
+        {
+            self.emit(Event::EndpointDiscovered {
+                seid,
+                media_type,
+                tsep,
+                in_use,
+            });
+        }
+        self.emit(Event::DiscoveryComplete { count });
+        debug!("avdtp", "discovery complete", u8("endpoints", count));
+        Ok(())
+    }
+
+    pub(super) fn handle_capabilities_response(
+        &mut self,
+        seid: u8,
+        bytes: &[u8],
+    ) -> Result<(), Error> {
+        let Some(index) = self.remote_seps.iter().position(|sep| sep.seid == seid) else {
+            return self.protocol_failure(ProtocolError::BadAcpSeid);
+        };
+        if self.remote_seps[index].set_capabilities(bytes).is_err() {
+            return self.protocol_failure(ProtocolError::BadPayloadFormat);
+        }
+        self.emit(Event::CapabilitiesReceived { seid });
+        Ok(())
+    }
+
+    pub(super) fn handle_open_response(&mut self, seid: u8) -> Result<(), Error> {
+        let Some(stream) = self.stream else {
+            return self.protocol_failure(ProtocolError::BadState);
+        };
+        if stream.remote_seid != seid || stream.state != StreamState::Configured {
+            return self.protocol_failure(ProtocolError::BadState);
+        }
+        let (local_seid, remote_seid, initiator) =
+            (stream.local_seid, stream.remote_seid, stream.initiator);
+        if let Some(stream) = self.stream.as_mut() {
+            stream.state = StreamState::Open;
+        }
+        if let Some(local) = self
+            .local_seps
+            .iter_mut()
+            .find(|sep| sep.seid == local_seid)
+        {
+            local.state = StreamState::Open;
+        }
+        self.emit(Event::Opened {
+            local_seid,
+            remote_seid,
+        });
+        if initiator {
+            self.open_media_outbound()
+        } else {
+            if let Some(stream) = self.stream.as_mut() {
+                stream.media = MediaState::AwaitingInbound;
+            }
+            Ok(())
+        }
+    }
+
+    pub(super) fn handle_start_response(&mut self, seid: u8) -> Result<(), Error> {
+        let Some(stream) = self.stream else {
+            return self.protocol_failure(ProtocolError::BadState);
+        };
+        if stream.remote_seid != seid || stream.state != StreamState::Open {
+            return self.protocol_failure(ProtocolError::BadState);
+        }
+        let (local_seid, remote_seid) = (stream.local_seid, stream.remote_seid);
+        if let Some(stream) = self.stream.as_mut() {
+            stream.state = StreamState::Streaming;
+        }
+        if let Some(local) = self
+            .local_seps
+            .iter_mut()
+            .find(|sep| sep.seid == local_seid)
+        {
+            local.state = StreamState::Streaming;
+        }
+        self.emit(Event::Started {
+            local_seid,
+            remote_seid,
+        });
+        Ok(())
+    }
+
+    pub(super) fn handle_suspend_response(&mut self, seid: u8) -> Result<(), Error> {
+        let Some(stream) = self.stream else {
+            return self.protocol_failure(ProtocolError::BadState);
+        };
+        if stream.remote_seid != seid || stream.state != StreamState::Streaming {
+            return self.protocol_failure(ProtocolError::BadState);
+        }
+        let (local_seid, remote_seid) = (stream.local_seid, stream.remote_seid);
+        if let Some(stream) = self.stream.as_mut() {
+            stream.state = StreamState::Open;
+        }
+        if let Some(local) = self
+            .local_seps
+            .iter_mut()
+            .find(|sep| sep.seid == local_seid)
+        {
+            local.state = StreamState::Open;
+        }
+        self.emit(Event::Suspended {
+            local_seid,
+            remote_seid,
+        });
+        Ok(())
+    }
+
+    pub(super) fn handle_close_response(&mut self, seid: u8) -> Result<(), Error> {
+        let Some(stream) = self.stream else {
+            return self.protocol_failure(ProtocolError::BadState);
+        };
+        if stream.remote_seid != seid {
+            return self.protocol_failure(ProtocolError::BadAcpSeid);
+        }
+        let (local_seid, remote_seid) = (stream.local_seid, stream.remote_seid);
+        self.teardown_stream(true)?;
+        self.emit(Event::Closed {
+            local_seid,
+            remote_seid,
+        });
+        Ok(())
+    }
+}

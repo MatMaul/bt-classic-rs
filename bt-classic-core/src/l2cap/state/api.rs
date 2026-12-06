@@ -1,0 +1,491 @@
+//! Application-facing channel operations: PSM registration, connect,
+//! accept, reject, send, disconnect, and channel queries.
+
+use super::*;
+
+impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: usize>
+    L2capState<MAX_CONNECTIONS, MAX_CHANNELS, L2CAP_MTU>
+{
+    /// Registers or updates a PSM policy.
+    pub(crate) fn register_psm(&mut self, psm: u16, policy: PsmPolicy) -> Result<(), Error> {
+        if !Self::valid_psm(psm) {
+            return Err(Error::InvalidParameter);
+        }
+
+        let mtu = self.clamp_mtu(policy.mtu);
+        if policy.accept_modes.is_empty() {
+            return Err(Error::InvalidParameter);
+        }
+        // Auto-accept has no application-supplied parameters, so its default
+        // mode must be permitted by the policy. Manual accept validates the
+        // selected mode when `l2cap_accept`/`l2cap_accept_with_params` is called.
+        if policy.auto_accept && !policy.accept_modes.contains(policy.mode) {
+            return Err(Error::InvalidParameter);
+        }
+
+        let mut ertm = policy.ertm;
+        if policy.mode.is_ertm()
+            || policy
+                .accept_modes
+                .contains(L2capMode::EnhancedRetransmission)
+        {
+            if !ertm.is_valid() {
+                return Err(Error::InvalidParameter);
+            }
+            ertm.mps = ertm.mps.min(mtu);
+        }
+
+        let policy = PsmPolicy {
+            auto_accept: policy.auto_accept,
+            security: policy.security,
+            mtu,
+            mode: policy.mode,
+            accept_modes: policy.accept_modes,
+            flush_timeout: policy.flush_timeout,
+            ertm,
+        };
+
+        debug!("l2cap", "psm registered", |line| {
+            line.u16("psm", psm);
+            line.text(if policy.mode.is_ertm() {
+                "ertm"
+            } else {
+                "basic"
+            });
+            line.u16("mtu", mtu);
+            line.bool("auto_accept", policy.auto_accept);
+        });
+
+        if let Some(entry) = self.psms.iter_mut().find(|entry| entry.psm == psm) {
+            entry.policy = policy;
+            return Ok(());
+        }
+
+        self.psms
+            .push(PsmEntry {
+                psm,
+                policy,
+                owner: OwnerId::UNOWNED,
+            })
+            .map_err(|_| Error::NoResources)
+    }
+
+    /// Creates an outbound channel and sends a Connection Request.
+    pub(crate) fn connect(
+        &mut self,
+        handle: ConnHandle,
+        psm: u16,
+        now: Instant,
+    ) -> Result<ChannelId, Error> {
+        let params = self.default_params(psm);
+        self.connect_with(handle, psm, params, now)
+    }
+
+    /// Creates an outbound channel with explicit parameters.
+    pub(crate) fn connect_with(
+        &mut self,
+        handle: ConnHandle,
+        psm: u16,
+        params: L2capChannelParams,
+        now: Instant,
+    ) -> Result<ChannelId, Error> {
+        if !Self::valid_psm(psm) {
+            return Err(Error::InvalidParameter);
+        }
+
+        let params = self.normalize_params(params)?;
+        let conn_index = self.connection_index(handle).ok_or(Error::NotFound)?;
+        if self.connections[conn_index]
+            .as_ref()
+            .is_some_and(|conn| conn.pending.is_some())
+        {
+            return Err(Error::WouldBlock);
+        }
+
+        if let Some(requirements) = self.psm_security(psm) {
+            let security = self.connections[conn_index]
+                .as_ref()
+                .map(|connection| connection.security)
+                .unwrap_or(SecurityState::NONE);
+            if !requirements.is_satisfied_by(security) {
+                return Err(Error::InsufficientSecurity);
+            }
+        }
+
+        let channel_index = self.free_channel_slot().ok_or(Error::NoResources)?;
+        let local_cid = self.allocate_cid().ok_or(Error::NoResources)?;
+        let deadline = now.wrapping_add(self.rtx);
+        let owner = self.psm_owner(psm);
+
+        self.channels[channel_index] = Some(Channel::new(
+            handle,
+            local_cid,
+            None,
+            psm,
+            owner,
+            ChannelDirection::Outbound,
+            ChannelState::WaitConnectRsp,
+            params,
+            params.accept_modes,
+            Some(deadline),
+        ));
+
+        let request = [
+            psm.to_le_bytes()[0],
+            psm.to_le_bytes()[1],
+            local_cid.to_le_bytes()[0],
+            local_cid.to_le_bytes()[1],
+        ];
+        if let Err(error) = self.send_request(
+            conn_index,
+            PendingKind::Connect(channel_index),
+            code::CONNECTION_REQUEST,
+            &request,
+        ) {
+            self.channels[channel_index] = None;
+            return Err(error);
+        }
+
+        Ok(ChannelId::from_raw(local_cid))
+    }
+
+    /// Accepts an inbound channel request with the policy's default parameters.
+    pub(crate) fn accept(&mut self, cid: ChannelId, now: Instant) -> Result<Effects, Error> {
+        self.accept_inner(cid, None, now)
+    }
+
+    /// Accepts an inbound channel request with explicit parameters.
+    pub(crate) fn accept_with(
+        &mut self,
+        cid: ChannelId,
+        params: L2capChannelParams,
+        now: Instant,
+    ) -> Result<Effects, Error> {
+        self.accept_inner(cid, Some(params), now)
+    }
+
+    pub(super) fn accept_inner(
+        &mut self,
+        cid: ChannelId,
+        params: Option<L2capChannelParams>,
+        now: Instant,
+    ) -> Result<Effects, Error> {
+        let index = self.channel_index(cid.raw()).ok_or(Error::NotFound)?;
+        let (handle, remote_cid, request_id, accept_modes, current_params) = {
+            let channel = self.channels[index].as_ref().ok_or(Error::NotFound)?;
+            if channel.state != ChannelState::WaitConnect {
+                return Err(Error::UnexpectedEvent);
+            }
+            (
+                channel.handle,
+                channel.remote_cid.ok_or(Error::UnexpectedEvent)?,
+                channel.connect_request_id.ok_or(Error::UnexpectedEvent)?,
+                channel.accept_modes,
+                channel.params,
+            )
+        };
+
+        let params = match params {
+            Some(params) => {
+                let params = self.normalize_params(params)?;
+                if !accept_modes.contains(params.mode) {
+                    return Err(Error::InvalidParameter);
+                }
+                params
+            }
+            None => {
+                if !accept_modes.contains(current_params.mode) {
+                    return Err(Error::InvalidParameter);
+                }
+                current_params
+            }
+        };
+
+        let conn_index = self.connection_index(handle).ok_or(Error::NotFound)?;
+        let response = response_data(cid.raw(), remote_cid, ConnectionResult::Success.as_raw(), 0);
+        self.send_response(conn_index, request_id, code::CONNECTION_RESPONSE, &response)?;
+
+        if let Some(channel) = self.channels[index].as_mut() {
+            channel.set_params(params);
+            channel.state = ChannelState::Config;
+            channel.local_cfg_sent = false;
+            channel.local_cfg_rsp_received = false;
+            channel.local_cfg_retried = false;
+            channel.deferred_config_response = None;
+            channel.remote_cfg_received = false;
+            channel.remote_cfg_rsp_sent = false;
+            channel.deadline = Some(now.wrapping_add(self.rtx));
+        }
+
+        Ok(self.start_next_configuration(conn_index, now))
+    }
+
+    /// Rejects an inbound channel request.
+    pub(crate) fn reject(
+        &mut self,
+        cid: ChannelId,
+        result: ConnectionResult,
+        now: Instant,
+    ) -> Result<Effects, Error> {
+        let mut effects = Effects::new();
+        let index = self.channel_index(cid.raw()).ok_or(Error::NotFound)?;
+        let (handle, remote_cid, request_id) = {
+            let channel = self.channels[index].as_ref().ok_or(Error::NotFound)?;
+            if channel.state != ChannelState::WaitConnect {
+                return Err(Error::UnexpectedEvent);
+            }
+            (
+                channel.handle,
+                channel.remote_cid.ok_or(Error::UnexpectedEvent)?,
+                channel.connect_request_id.ok_or(Error::UnexpectedEvent)?,
+            )
+        };
+
+        if result == ConnectionResult::Success {
+            return Err(Error::InvalidParameter);
+        }
+
+        let conn_index = self.connection_index(handle).ok_or(Error::NotFound)?;
+        let response = response_data(0, remote_cid, result.as_raw(), 0);
+        self.send_response(conn_index, request_id, code::CONNECTION_RESPONSE, &response)?;
+
+        if result == ConnectionResult::Pending {
+            if let Some(channel) = self.channels[index].as_mut() {
+                channel.deadline = Some(now.wrapping_add(self.rtx));
+            }
+        } else {
+            self.remove_channel(index, result.status(), &mut effects);
+        }
+
+        Ok(effects)
+    }
+
+    /// Sends an SDU on an open channel.
+    pub(crate) fn send(&mut self, cid: ChannelId, data: &[u8]) -> Result<(), Error> {
+        let max_mtu = self.max_mtu();
+        let index = self.channel_index(cid.raw()).ok_or(Error::NotFound)?;
+        let channel = self.channels[index].as_mut().ok_or(Error::NotFound)?;
+
+        if channel.state != ChannelState::Open {
+            return Err(Error::UnexpectedEvent);
+        }
+        if data.len() > L2CAP_MTU {
+            return Err(Error::BufferTooSmall);
+        }
+
+        let remote_mtu = channel.remote_mtu.unwrap_or(DEFAULT_MTU).min(max_mtu);
+        if data.len() > usize::from(remote_mtu) {
+            return Err(Error::InvalidParameter);
+        }
+
+        let Channel {
+            ertm,
+            tx_buf,
+            tx_pending,
+            mode,
+            ..
+        } = channel;
+        if mode.is_ertm() {
+            let ertm = ertm.as_mut().ok_or(Error::UnexpectedEvent)?;
+            if ertm.tx_active() {
+                return Err(Error::WouldBlock);
+            }
+            ertm.start_sdu(data.len())?;
+            tx_buf.clear();
+            tx_buf
+                .extend_from_slice(data)
+                .map_err(|_| Error::BufferTooSmall)?;
+            return Ok(());
+        }
+
+        if *tx_pending {
+            return Err(Error::WouldBlock);
+        }
+        tx_buf.clear();
+        tx_buf
+            .extend_from_slice(data)
+            .map_err(|_| Error::BufferTooSmall)?;
+        *tx_pending = true;
+        Ok(())
+    }
+
+    /// Closes a channel, sending a Disconnection Request when appropriate.
+    pub(crate) fn disconnect(&mut self, cid: ChannelId, now: Instant) -> Result<Effects, Error> {
+        let mut effects = Effects::new();
+        let index = self.channel_index(cid.raw()).ok_or(Error::NotFound)?;
+        let (handle, state, remote_cid) = {
+            let channel = self.channels[index].as_ref().ok_or(Error::NotFound)?;
+            (channel.handle, channel.state, channel.remote_cid)
+        };
+        let conn_index = self.connection_index(handle).ok_or(Error::NotFound)?;
+
+        match state {
+            ChannelState::Open => {
+                if self.connections[conn_index]
+                    .as_ref()
+                    .is_some_and(|conn| conn.pending.is_some())
+                {
+                    // Another channel owns the single outstanding signaling
+                    // transaction. Keep the channel open and send the
+                    // Disconnection Request as soon as that transaction
+                    // completes; dropping it locally would leave the peer with
+                    // a stale channel.
+                    if let Some(channel) = self.channels[index].as_mut() {
+                        channel.state = ChannelState::WaitDisconnect;
+                        channel.disconnect_deferred = true;
+                        channel.deadline = Some(now.wrapping_add(self.rtx));
+                    }
+                    debug!("l2cap", "disconnect deferred", u16("cid", cid.raw()));
+                    return Ok(effects);
+                }
+                let remote_cid = remote_cid.ok_or(Error::UnexpectedEvent)?;
+                let data = [
+                    remote_cid.to_le_bytes()[0],
+                    remote_cid.to_le_bytes()[1],
+                    cid.raw().to_le_bytes()[0],
+                    cid.raw().to_le_bytes()[1],
+                ];
+                self.send_request(
+                    conn_index,
+                    PendingKind::Disconnect(index),
+                    code::DISCONNECTION_REQUEST,
+                    &data,
+                )?;
+                if let Some(channel) = self.channels[index].as_mut() {
+                    channel.state = ChannelState::WaitDisconnect;
+                    channel.deadline = Some(now.wrapping_add(self.rtx));
+                }
+                Ok(effects)
+            }
+            ChannelState::WaitDisconnect => Err(Error::WouldBlock),
+            _ => {
+                debug!("l2cap", "disconnect before open", u16("cid", cid.raw()));
+                self.remove_channel(index, Status::SUCCESS, &mut effects);
+                merge_effects(&mut effects, self.start_next_configuration(conn_index, now));
+                Ok(effects)
+            }
+        }
+    }
+
+    /// Returns a snapshot of one channel.
+    pub(crate) fn channel(&self, cid: ChannelId) -> Option<ChannelInfo> {
+        self.channel_index(cid.raw())
+            .and_then(|index| self.channels[index].as_ref())
+            .map(Channel::info)
+    }
+
+    /// Assigns an existing channel to `owner`.
+    pub(crate) fn set_channel_owner(
+        &mut self,
+        cid: ChannelId,
+        owner: OwnerId,
+    ) -> Result<(), Error> {
+        let index = self.channel_index(cid.raw()).ok_or(Error::NotFound)?;
+        let channel = self.channels[index].as_mut().ok_or(Error::NotFound)?;
+        channel.owner = owner;
+        Ok(())
+    }
+
+    /// Iterates over the current channels.
+    pub(crate) fn channels(&self) -> impl Iterator<Item = ChannelInfo> + '_ {
+        self.channels.iter().flatten().map(Channel::info)
+    }
+
+    /// Returns the number of malformed or out-of-sequence PDUs observed.
+    #[must_use]
+    pub(crate) const fn protocol_errors(&self) -> u32 {
+        self.protocol_errors
+    }
+
+    /// Returns the reliability counters for `cid`, if it is an ERTM channel.
+    pub(crate) fn ertm_counters(&self, cid: ChannelId) -> Option<ErtmCounters> {
+        self.channel_index(cid.raw())
+            .and_then(|index| self.channels[index].as_ref())
+            .and_then(|channel| channel.ertm.as_ref())
+            .map(ErtmChannel::counters)
+    }
+
+    /// Returns reliability counters accumulated across all channels, including
+    /// channels that have been torn down.
+    #[must_use]
+    pub(crate) fn ertm_totals(&self) -> ErtmCounters {
+        let mut totals = self.removed_ertm;
+        for channel in self.channels.iter().flatten() {
+            if let Some(ertm) = channel.ertm.as_ref() {
+                totals.accumulate(ertm.counters());
+            }
+        }
+        totals
+    }
+
+    /// Marks a received SDU as consumed by the application.
+    pub(crate) fn mark_rx_consumed(&mut self, cid: ChannelId) {
+        if let Some(channel) = self
+            .channel_index(cid.raw())
+            .and_then(|index| self.channels[index].as_mut())
+        {
+            channel.rx_ready = false;
+            if let Some(ertm) = channel.ertm.as_mut() {
+                ertm.rx_consumed();
+            }
+        }
+    }
+
+    /// Returns whether a complete SDU is waiting on `cid`.
+    #[must_use]
+    pub(crate) fn has_rx(&self, cid: ChannelId) -> bool {
+        self.channel_index(cid.raw())
+            .and_then(|index| self.channels[index].as_ref())
+            .is_some_and(|channel| channel.rx_ready)
+    }
+
+    /// Marks the buffered SDU as consumed without discarding it.
+    pub(crate) fn clear_rx(&mut self, cid: ChannelId) {
+        if let Some(channel) = self
+            .channel_index(cid.raw())
+            .and_then(|index| self.channels[index].as_mut())
+        {
+            channel.rx_ready = false;
+            if let Some(ertm) = channel.ertm.as_mut() {
+                ertm.rx_consumed();
+            }
+        }
+    }
+
+    /// Borrows the buffered SDU on `cid`.
+    pub(crate) fn rx_data(&self, cid: ChannelId) -> Option<&[u8]> {
+        self.channel_index(cid.raw())
+            .and_then(|index| self.channels[index].as_ref())
+            .map(|channel| channel.rx_buf.as_slice())
+    }
+
+    /// Resets the connection-level reassembly state, rolling back a partial
+    /// ERTM PDU if one was in progress.
+    pub(super) fn reset_rx_pdu(&mut self, conn_index: usize) -> Result<(), Error> {
+        let target = self
+            .connections
+            .get(conn_index)
+            .and_then(Option::as_ref)
+            .map_or(RxTarget::None, |conn| conn.rx.target);
+        self.connections
+            .get_mut(conn_index)
+            .and_then(Option::as_mut)
+            .ok_or(Error::NotFound)?
+            .rx
+            .reset();
+        self.abort_ertm_rx(target);
+        Ok(())
+    }
+
+    /// Discards a partial ERTM PDU and restores the SDU reassembly snapshot.
+    pub(super) fn abort_ertm_rx(&mut self, target: RxTarget) {
+        if let RxTarget::Ertm(index) = target
+            && let Some(channel) = self.channels[index].as_mut()
+        {
+            let Channel { ertm, rx_buf, .. } = channel;
+            if let Some(ertm) = ertm.as_mut() {
+                ertm.abort_pdu(rx_buf);
+            }
+        }
+    }
+}

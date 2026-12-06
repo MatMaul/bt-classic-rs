@@ -1,0 +1,89 @@
+//! Per-connection creation, teardown, and flush.
+
+use super::*;
+
+impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: usize>
+    L2capState<MAX_CONNECTIONS, MAX_CHANNELS, L2CAP_MTU>
+{
+    /// Creates the per-connection L2CAP state.
+    pub(crate) fn add_connection(&mut self, handle: ConnHandle) -> Result<(), Error> {
+        if self.connection_index(handle).is_some() {
+            return Ok(());
+        }
+        let index = self.free_connection_slot().ok_or(Error::NoResources)?;
+        self.connections[index] = Some(ConnectionState::new(handle));
+        Ok(())
+    }
+
+    /// Closes every channel on a connection and releases its signaling state.
+    #[must_use]
+    pub(crate) fn remove_connection(&mut self, handle: ConnHandle, reason: Status) -> Effects {
+        let mut effects = Effects::new();
+        for index in 0..self.channels.len() {
+            if self.channels[index]
+                .as_ref()
+                .is_some_and(|channel| channel.handle == handle)
+            {
+                self.remove_channel(index, reason, &mut effects);
+            }
+        }
+        if let Some(index) = self.connection_index(handle) {
+            self.connections[index] = None;
+        }
+        effects
+    }
+
+    /// Discards in-flight TX state after a controller flush.
+    #[must_use]
+    pub(crate) fn flush(&mut self, handle: ConnHandle) -> Effects {
+        let mut effects = Effects::new();
+        if let Some(index) = self.connection_index(handle)
+            && let Some(conn) = self.connections[index].as_mut()
+        {
+            conn.tx_active = None;
+            conn.signal_tx.clear();
+        }
+
+        for channel in self.channels.iter_mut().flatten() {
+            if channel.handle != handle {
+                continue;
+            }
+            if let Some(ertm) = channel.ertm.as_mut() {
+                let flushed = ertm.flush();
+                if flushed.aborted {
+                    channel.tx_buf.clear();
+                    emit(
+                        &mut effects,
+                        L2capEvent::TxReady {
+                            cid: ChannelId::from_raw(channel.local_cid),
+                            owner: channel.owner,
+                        },
+                    );
+                }
+                if let Some((first_seq, last_seq)) = flushed.lost {
+                    emit(
+                        &mut effects,
+                        L2capEvent::ErtmFlush {
+                            handle,
+                            cid: ChannelId::from_raw(channel.local_cid),
+                            first_seq,
+                            last_seq,
+                            owner: channel.owner,
+                        },
+                    );
+                }
+            } else if channel.tx_pending {
+                channel.tx_pending = false;
+                channel.tx_buf.clear();
+                emit(
+                    &mut effects,
+                    L2capEvent::TxReady {
+                        cid: ChannelId::from_raw(channel.local_cid),
+                        owner: channel.owner,
+                    },
+                );
+            }
+        }
+        effects
+    }
+}
