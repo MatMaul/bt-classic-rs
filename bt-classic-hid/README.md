@@ -1,6 +1,8 @@
 # bt-classic-hid
 
-Untested. Sans-IO HID Profile (HIDP) host and device for Bluetooth Classic.
+Untested on real hardware for now.
+
+Sans-IO HID Profile (HIDP) host and device for Bluetooth Classic.
 
 The crate provides `HidHost` and `HidDevice` facades, the HIDP message codec,
 boot and report protocols, input/output/feature reports, GET/SET report,
