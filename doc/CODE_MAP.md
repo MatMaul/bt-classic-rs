@@ -205,6 +205,9 @@ Where the implementation lives. Paths are relative to the repository root.
 - `examples/examples-embassy-linux/audio_source.rs` — the application logic:
   core-event forwarding, profile action application, profile selection, AVRCP
   target service, and audio generation for A2DP, HFP, and HSP.
+- `examples/examples-embassy-esp32/` — the ESP32 Bluetooth Classic audio-source
+  firmware (A2DP source) over `esp-hal`/`esp-radio`. It is a standalone
+  `esp`-toolchain workspace with its own `AGENTS.md`.
 
 ## Simulated tests (`bt-classic-tests`)
 

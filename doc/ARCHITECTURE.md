@@ -185,7 +185,8 @@ bt-classic-rs/
 ├── bt-classic-map/
 ├── bt-classic-embassy/       # bt-hci async and blocking adapters
 ├── examples/
-│   └── examples-embassy-linux/
+│   ├── examples-embassy-linux/
+│   └── examples-embassy-esp32/   # separate `esp`-toolchain workspace
 └── testing/
     ├── bt-classic-tests/
     ├── bt-classic-interop-tests/
@@ -233,6 +234,10 @@ bt-classic-core
 - `examples-embassy-linux` depends on the profile crates and `bt-classic-embassy` and
   is not published. It keeps its own event/action adapters so it does not
   depend on the test harness in `testing/`.
+- `examples-embassy-esp32` depends on the profile crates, `bt-classic-embassy`,
+  and the `esp-hal` crates (pinned to a git commit). It is a separate workspace
+  because it builds for `xtensa-esp32-none-elf` with the `esp` toolchain, and it
+  is not published.
 - HSP and HFP share RFCOMM, SCO, and AT infrastructure, so they live in one
   crate with separate `hsp` and `hfp` modules.
 - `bt-classic-a2dp` and `bt-classic-avrcp` remain independent; an application

@@ -1,7 +1,8 @@
 # Releasing
 
-The library crates are published to crates.io. `examples-embassy-linux` and the
-crates under `testing/` set `publish = false` and are never uploaded.
+The library crates are published to crates.io. `examples-embassy-linux`,
+`examples-embassy-esp32`, and the crates under `testing/` set `publish = false`
+and are never uploaded.
 
 ## Before the first publish
 

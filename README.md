@@ -5,7 +5,8 @@
 A `no_std`, allocation-free-by-default, sans-IO host protocol core for Bluetooth
 Classic (BR/EDR).
 
-The workspace currently contains seventeen crates:
+The workspace currently contains seventeen crates, plus a standalone ESP32
+example workspace:
 
 - [`bt-classic-core`](bt-classic-core/) — the protocol core: HCI, GAP, L2CAP
   (basic + ERTM), SCO/eSCO, and SDP.
@@ -72,6 +73,9 @@ The workspace currently contains seventeen crates:
 - [`examples-embassy-linux`](examples/examples-embassy-linux/) — A2DP source, HFP Audio Gateway, and
   HSP Audio Gateway applications over `bt-hci-linux` that demonstrate driving
   the profiles through the embassy runner. This crate is not published.
+- [`examples-embassy-esp32`](examples/examples-embassy-esp32/) — an ESP32
+  Bluetooth Classic audio source over `esp-hal`/`esp-radio`, driven through the
+  embassy runner. It is its own `esp`-toolchain workspace and is not published.
 - [`bt-classic-tests`](testing/bt-classic-tests/) — simulated integration tests,
   the shared transport-independent harness support library used by the live
   suite, and the scripted fake HCI controller. This crate is not published.

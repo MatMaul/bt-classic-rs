@@ -200,3 +200,12 @@ or a userspace USB transport to carry SCO.
   bitpool its 229 kbps encoder can produce), so the harness takes the peer's
   `SinkConfig` instead of the narrow default. Zephyr also requires an encrypted
   link: answer its security prompts before signalling the Rust side ready.
+
+## ESP32 (`examples-embassy-esp32`)
+
+[`examples/examples-embassy-esp32`](../examples/examples-embassy-esp32/) holds
+the ESP32 A2DP-source firmware. It is a standalone workspace that builds with
+the `esp` toolchain for `xtensa-esp32-none-elf`, so it is not part of the main
+`bt-classic-rs` workspace. See its
+[`AGENTS.md`](../examples/examples-embassy-esp32/AGENTS.md) for build, flash,
+and monitor instructions.

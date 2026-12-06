@@ -1,0 +1,97 @@
+# This example is its own workspace: it builds with the `esp` toolchain and the
+# `xtensa-esp32-none-elf` target, which the rest of `bt-classic-rs` does not use.
+[workspace]
+
+[package]
+edition      = "2024"
+name         = "examples-embassy-esp32"
+publish      = false
+rust-version = "1.100"
+version      = "0.1.0"
+
+[[bin]]
+name = "examples-embassy-esp32"
+path = "./src/bin/main.rs"
+
+[dependencies]
+esp-hal = { git = "https://github.com/esp-rs/esp-hal", rev = "4eafe04cc0afff0e1a971beaede14e58aa83632d", features = ["defmt", "esp32", "unstable"] }
+
+esp-rtos = { git = "https://github.com/esp-rs/esp-hal", rev = "4eafe04cc0afff0e1a971beaede14e58aa83632d", features = [
+  "defmt",
+  "embassy",
+  "esp-alloc",
+  "esp-radio",
+  "esp32",
+] }
+
+esp-bootloader-esp-idf = { git = "https://github.com/esp-rs/esp-hal", rev = "4eafe04cc0afff0e1a971beaede14e58aa83632d", features = [
+    "defmt",
+    "esp32",
+    "unstable-hal",
+] }
+
+esp-alloc = { git = "https://github.com/esp-rs/esp-hal", rev = "4eafe04cc0afff0e1a971beaede14e58aa83632d", features = ["defmt", "esp32"] }
+esp-backtrace = { git = "https://github.com/esp-rs/esp-hal", rev = "4eafe04cc0afff0e1a971beaede14e58aa83632d", features = [
+  "defmt",
+  "esp32",
+  "panic-handler",
+] }
+esp-println = { git = "https://github.com/esp-rs/esp-hal", rev = "4eafe04cc0afff0e1a971beaede14e58aa83632d", features = ["defmt-espflash", "esp32"] }
+esp-radio = { git = "https://github.com/esp-rs/esp-hal", rev = "4eafe04cc0afff0e1a971beaede14e58aa83632d", features = [
+  "ble",
+  "bredr",
+  "defmt",
+  "esp-alloc",
+  "esp32",
+  "unstable",
+] }
+
+embassy-executor = { version = "0.10", features = ["defmt"] }
+embassy-time = { version = "0.5", features = [
+    "defmt",
+    "defmt-timestamp-uptime",
+] }
+
+bt-classic-a2dp = { path = "../../bt-classic-a2dp", features = [
+  "defmt",
+  "alloc",
+] }
+bt-classic-avrcp = { path = "../../bt-classic-avrcp", features = [
+  "defmt",
+  "alloc",
+] }
+bt-classic-core = { path = "../../bt-classic-core", features = [
+  "defmt",
+  "alloc",
+] }
+bt-classic-embassy = { path = "../../bt-classic-embassy", features = [
+  # "defmt",
+  "alloc",
+] }
+
+defmt = "1"
+static_cell = "2"
+
+# For fine tuning these settings, please refer to https://doc.rust-lang.org/cargo/reference/profiles.html
+[profile.dev]
+# The default debug profile is too slow and too big for resource-constrained devices.
+# Always build with some optimizations enabled.
+opt-level = 2
+debug = 2
+
+[profile.dev.package.bt-classic-sbc]
+# SBC encoding is the one hot loop in the audio path; keep it faster than the
+# rest of the debug image so the source can keep up with the packet deadline.
+opt-level = 3
+
+[profile.release]
+codegen-units = 1     # LLVM can perform better optimizations using a single thread
+debug         = 2     # prefer slower builds but better debugging experience
+lto           = 'fat'
+opt-level     = 3
+
+[profile.release.package.bt-classic-sbc]
+# The encoder is the hot loop in the audio path; keep it faster than the
+# size-optimized rest of the image so the source keeps up with the packet
+# deadline.
+opt-level = 3
