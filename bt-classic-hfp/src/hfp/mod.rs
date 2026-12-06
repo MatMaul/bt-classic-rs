@@ -43,9 +43,9 @@ use bt_classic_rfcomm::RfcommConfig;
 
 use crate::error::Error;
 
-pub mod at;
-pub mod audio_gateway;
-pub mod hands_free;
+mod at;
+mod audio_gateway;
+mod hands_free;
 pub mod sdp;
 pub(crate) mod session;
 

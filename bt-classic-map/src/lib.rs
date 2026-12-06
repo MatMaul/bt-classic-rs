@@ -47,15 +47,15 @@
 extern crate std;
 
 pub mod bmessage;
-pub mod client;
-pub mod error;
+mod client;
+mod error;
 pub mod event_report;
 pub mod listing;
-pub mod notification;
+mod notification;
 pub mod params;
-pub mod profile;
+mod profile;
 pub mod sdp;
-pub mod server;
+mod server;
 
 mod xml;
 

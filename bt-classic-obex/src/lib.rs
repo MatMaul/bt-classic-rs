@@ -44,13 +44,13 @@ extern crate std;
 
 pub mod action;
 pub mod bip;
-pub mod error;
+mod error;
 pub mod header;
-pub mod l2cap;
+mod l2cap;
 pub mod packet;
-pub mod profile;
+mod profile;
 pub mod protocol;
-pub mod rfcomm;
+mod rfcomm;
 pub mod sdp;
 
 /// Composes a static SDP service record. See [`bt_classic_core::sdp_record`].

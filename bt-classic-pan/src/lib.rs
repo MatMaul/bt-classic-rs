@@ -45,8 +45,8 @@
 extern crate std;
 
 pub mod bnep;
-pub mod error;
-pub mod profile;
+mod error;
+mod profile;
 pub mod sdp;
 
 mod common;

@@ -22,7 +22,7 @@ use bt_classic_core::{
 use bt_classic_rfcomm::{MAX_DATA_EVENT, RfcommEvent};
 
 use crate::error::Error;
-use crate::hfp::at::PhoneNumber;
+use crate::hfp::PhoneNumber;
 use crate::hfp::session::{Engine as HfpEngine, Rfcomm};
 use crate::hfp::{
     AudioCodec, CallState, HfpAction, HfpConfig, HfpEvent, HfpRole, HfpState, Indicators,

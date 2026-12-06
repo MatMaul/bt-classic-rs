@@ -87,15 +87,15 @@
 //! incomplete UUID list only when the complete list does not fit the 240-octet
 //! EIR; keep SDP authoritative in all cases.
 
-pub mod attributes;
+mod attributes;
 mod client;
-pub mod discovery;
-pub mod element;
-pub mod error;
+mod discovery;
+mod element;
+mod error;
 pub mod pdu;
 pub mod server;
 mod state;
-pub mod uuid;
+mod uuid;
 
 use crate::l2cap::ChannelId;
 

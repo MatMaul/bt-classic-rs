@@ -5,8 +5,8 @@
 //! values that can be encoded to raw HCI packet bytes. ACL egress is represented
 //! by the stack's [`crate::stack::AclTx`].
 
-pub mod acl;
-pub mod cmd;
+mod acl;
+mod cmd;
 pub mod codes;
 pub mod event;
 

@@ -49,7 +49,7 @@
 #[cfg(test)]
 extern crate std;
 
-pub mod error;
+mod error;
 pub mod gateway;
 pub mod hfp;
 pub mod hsp;

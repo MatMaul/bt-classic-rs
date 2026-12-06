@@ -5,9 +5,9 @@
 //! the public GAP value types; the per-stack state machine lives in
 //! [`crate::stack::Stack`].
 
-pub mod config;
-pub mod eir;
-pub mod security;
+mod config;
+mod eir;
+mod security;
 pub(crate) mod state;
 
 pub use crate::hci::ScanEnable;
@@ -15,7 +15,12 @@ pub use config::{
     AUTH_REQUIREMENT_BONDING, AUTH_REQUIREMENT_DEDICATED_BONDING, AUTH_REQUIREMENT_MITM,
     PairingAuthorization, SecurityConfig,
 };
-pub use eir::{Eir, EirAdvertisement, EirRecord, EirRecords, Uuids16, Uuids32, Uuids128};
+pub use eir::{
+    EIR_CLASS_OF_DEVICE, EIR_FLAGS, EIR_MANUFACTURER_DATA, EIR_NAME_COMPLETE, EIR_NAME_SHORT,
+    EIR_SERVICE_DATA, EIR_TX_POWER, EIR_UUID128_COMPLETE, EIR_UUID128_INCOMPLETE,
+    EIR_UUID16_COMPLETE, EIR_UUID16_INCOMPLETE, EIR_UUID32_COMPLETE, EIR_UUID32_INCOMPLETE, Eir,
+    EirAdvertisement, EirRecord, EirRecords, Uuids16, Uuids32, Uuids128,
+};
 pub use security::{OobData, SecurityRequirements, SecurityState};
 
 use crate::addr::{BdAddr, ClassOfDevice, ConnHandle, Role};

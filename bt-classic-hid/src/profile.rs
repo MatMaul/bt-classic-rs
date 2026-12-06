@@ -5,10 +5,7 @@ use bt_classic_core::{
 };
 
 use crate::error::Error;
-pub use crate::hidp::{
-    ControlOperation, HandshakeStatus, Message as HidpMessage, Protocol, ReportType,
-    TransactionType,
-};
+use crate::hidp::{HandshakeStatus, Protocol, ReportType};
 use crate::sdp::{CONTROL_PSM, INTERRUPT_PSM};
 
 /// The local role of a HID facade.

@@ -38,7 +38,7 @@
 #[cfg(test)]
 extern crate std;
 
-pub mod error;
+mod error;
 pub mod sdp;
 
 mod profile;

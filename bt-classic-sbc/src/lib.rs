@@ -74,7 +74,7 @@ pub mod capabilities;
 pub mod config;
 pub mod decoder;
 pub mod encoder;
-pub mod error;
+mod error;
 pub mod msbc;
 
 mod crc;

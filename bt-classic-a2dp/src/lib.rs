@@ -50,8 +50,8 @@
 extern crate std;
 
 pub mod avdtp;
-pub mod error;
-pub mod profile;
+mod error;
+mod profile;
 pub mod rtp;
 pub mod sdp;
 pub mod sink;
@@ -67,7 +67,10 @@ pub use bt_classic_sbc as codec;
 
 pub use bt_classic_core::pcm::PcmRing;
 pub use error::Error;
-pub use profile::{A2dpEvent, Codec, CodecConfig, MAX_EVENTS, MAX_SBC_CAPABILITIES_LEN, MediaTx};
+pub use profile::{
+    A2dpEvent, Codec, CodecConfig, MAX_EVENTS, MAX_SBC_CAPABILITIES_LEN, MediaTx,
+    encode_sbc_capabilities,
+};
 pub use sdp::{A2DP_RECORDS, AUDIO_SINK_RECORD, AUDIO_SOURCE_RECORD, RecordInfo};
 pub use sink::{A2dpSink, DEFAULT_PCM_SAMPLES, SinkConfig, SinkState, SinkStats};
 pub use source::{A2dpSource, DEFAULT_MEDIA_LEN, DefaultSource, SourceConfig, SourceState};

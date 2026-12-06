@@ -43,12 +43,12 @@
 #[cfg(test)]
 extern crate std;
 
-pub mod client;
-pub mod error;
+mod client;
+mod error;
 pub mod params;
-pub mod profile;
+mod profile;
 pub mod sdp;
-pub mod server;
+mod server;
 pub mod vcard;
 
 /// Composes a static SDP service record. See [`bt_classic_core::sdp_record`].
@@ -61,7 +61,7 @@ pub use params::{ApplicationParameters, tag as parameter};
 pub use profile::{
     ClientEvent, ClientState, GOEP_L2CAP_PSM_ATTRIBUTE, MAX_CARD_NAME, MAX_HANDLE, MAX_PATH,
     MAX_PATH_ELEMENT, OBEX_VERSION, ObjectType, Order, PBAP, PCE, PHONEBOOK_TYPE, PROFILE_VERSION,
-    PSE, PSM, PbapConfig, PbapRequest, Phonebook, PropertyMask, Repository, SETPATH_DIR_UP,
+    PSE, PSM, TARGET, PbapConfig, PbapRequest, Phonebook, PropertyMask, Repository, SETPATH_DIR_UP,
     SETPATH_DONT_CREATE, SUPPORTED_FEATURES_ATTRIBUTE, SearchProperty, ServerEvent,
     SupportedFeatures, VCARD_LISTING_TYPE, VCARD_TYPE, VCardFormat, VCardSelectorOperator,
     channel_params,

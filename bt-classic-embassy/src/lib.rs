@@ -57,9 +57,9 @@
 #[cfg(test)]
 extern crate std;
 
-pub mod adapter;
-pub mod blocking;
-pub mod runner;
+mod adapter;
+mod blocking;
+mod runner;
 
 pub use adapter::{RawAcl, RawCommand, RawSync, encode_command, ingest_controller_packet};
 pub use blocking::BlockingRunner;

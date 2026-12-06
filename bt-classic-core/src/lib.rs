@@ -85,7 +85,7 @@ extern crate std;
 pub mod action;
 pub mod addr;
 pub mod collections;
-pub mod error;
+mod error;
 pub mod event;
 pub mod gap;
 pub mod hci;

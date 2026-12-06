@@ -44,11 +44,11 @@ extern crate std;
 
 mod common;
 pub mod descriptor;
-pub mod device;
-pub mod error;
+mod device;
+mod error;
 pub mod hidp;
-pub mod host;
-pub mod profile;
+mod host;
+mod profile;
 pub mod sdp;
 
 /// Composes a static SDP service record. See [`bt_classic_core::sdp_record`].
