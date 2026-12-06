@@ -1,23 +1,23 @@
 [package]
 name = "bt-classic-interop-tests"
-version = "0.0.2"
+version.workspace = true
 edition = "2024"
 rust-version = "1.95"
 publish = false
 
 [dev-dependencies]
-bt-classic-core = { path = "../../bt-classic-core" }
-bt-classic-a2dp = { path = "../../bt-classic-a2dp" }
-bt-classic-rfcomm = { path = "../../bt-classic-rfcomm" }
-bt-classic-spp = { path = "../../bt-classic-spp" }
-bt-classic-hfp = { path = "../../bt-classic-hfp" }
-bt-classic-avrcp = { path = "../../bt-classic-avrcp" }
-bt-classic-hid = { path = "../../bt-classic-hid" }
-bt-classic-obex = { path = "../../bt-classic-obex" }
-bt-classic-pbap = { path = "../../bt-classic-pbap" }
-bt-classic-map = { path = "../../bt-classic-map" }
-bt-classic-sbc = { path = "../../bt-classic-sbc" }
-bt-classic-tests = { path = "../bt-classic-tests" }
+bt-classic-core = { workspace = true }
+bt-classic-a2dp = { workspace = true }
+bt-classic-rfcomm = { workspace = true }
+bt-classic-spp = { workspace = true }
+bt-classic-hfp = { workspace = true }
+bt-classic-avrcp = { workspace = true }
+bt-classic-hid = { workspace = true }
+bt-classic-obex = { workspace = true }
+bt-classic-pbap = { workspace = true }
+bt-classic-map = { workspace = true }
+bt-classic-sbc = { workspace = true }
+bt-classic-tests = { workspace = true }
 
 [lints.rust]
 unsafe_code = "deny"

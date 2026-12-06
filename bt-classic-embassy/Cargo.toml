@@ -1,6 +1,6 @@
 [package]
 name = "bt-classic-embassy"
-version = "0.0.2"
+version.workspace = true
 edition = "2024"
 rust-version = "1.95"
 description = "Embassy async and blocking adapters for the bt-classic sans-IO Bluetooth Classic core"
@@ -12,9 +12,9 @@ repository = "https://github.com/MatMaul/bt-classic-rs"
 documentation = "https://docs.rs/bt-classic-embassy"
 
 [dependencies]
-bt-classic-core = { version = "0.0.2", path = "../bt-classic-core" }
-bt-classic-obex = { version = "0.0.2", path = "../bt-classic-obex" }
-bt-classic-rfcomm = { version = "0.0.2", path = "../bt-classic-rfcomm" }
+bt-classic-core = { workspace = true }
+bt-classic-obex = { workspace = true }
+bt-classic-rfcomm = { workspace = true }
 bt-hci = "0.11"
 bt-hci-transport = "0.1"
 derive_more = { version = "2", default-features = false, features = ["display", "from"] }
@@ -24,8 +24,8 @@ embedded-io = "0.7"
 embedded-io-async = "0.7"
 
 [dev-dependencies]
-bt-classic-a2dp = { path = "../bt-classic-a2dp" }
-bt-classic-tests = { path = "../testing/bt-classic-tests" }
+bt-classic-a2dp = { workspace = true }
+bt-classic-tests = { workspace = true }
 embassy-sync = "0.8"
 embassy-time = { version = "0.5", features = ["std", "generic-queue-8"] }
 futures = "0.3"

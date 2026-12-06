@@ -1,6 +1,6 @@
 [package]
 name = "bt-classic-pan"
-version = "0.0.2"
+version.workspace = true
 edition = "2024"
 rust-version = "1.95"
 description = "Untested. Sans-IO Personal Area Networking (PAN/BNEP) profile for Bluetooth Classic"
@@ -12,7 +12,7 @@ repository = "https://github.com/MatMaul/bt-classic-rs"
 documentation = "https://docs.rs/bt-classic-pan"
 
 [dependencies]
-bt-classic-core = { version = "0.0.2", path = "../bt-classic-core" }
+bt-classic-core = { workspace = true }
 defmt = { version = "1", optional = true }
 derive_more = { version = "2", default-features = false, features = ["display", "from", "error"] }
 

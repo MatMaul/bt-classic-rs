@@ -1,27 +1,31 @@
 [package]
 name = "bt-classic-tests"
-version = "0.0.2"
+version.workspace = true
 edition = "2024"
 rust-version = "1.95"
 publish = false
 
 [dependencies]
-bt-classic-core = { path = "../../bt-classic-core", features = ["raw-acl"] }
-bt-classic-a2dp = { path = "../../bt-classic-a2dp" }
-bt-classic-rfcomm = { path = "../../bt-classic-rfcomm" }
-bt-classic-hfp = { path = "../../bt-classic-hfp" }
-bt-classic-spp = { path = "../../bt-classic-spp" }
-bt-classic-avrcp = { path = "../../bt-classic-avrcp" }
-bt-classic-hid = { path = "../../bt-classic-hid" }
-bt-classic-pbap = { path = "../../bt-classic-pbap" }
-bt-classic-map = { path = "../../bt-classic-map" }
-bt-classic-pan = { path = "../../bt-classic-pan" }
-bt-classic-sbc = { path = "../../bt-classic-sbc" }
+bt-classic-core = { workspace = true, features = ["raw-acl"] }
+bt-classic-a2dp = { workspace = true }
+bt-classic-rfcomm = { workspace = true }
+bt-classic-hfp = { workspace = true }
+bt-classic-spp = { workspace = true }
+bt-classic-avrcp = { workspace = true }
+bt-classic-sbc = { workspace = true }
 log = { version = "0.4", optional = true }
 
 [dev-dependencies]
-bt-classic-obex = { path = "../../bt-classic-obex" }
-bt-classic-test-vectors = { path = "../bt-classic-test-vectors" }
+# These facades are driven only by the integration tests in `tests/`, not by
+# the shared adapters in `src/support`. Cargo's `unused_dependencies` lint does
+# not count usage in integration tests, so keeping them here avoids reporting
+# test-only profile crates as unused.
+bt-classic-hid = { workspace = true }
+bt-classic-map = { workspace = true }
+bt-classic-obex = { workspace = true }
+bt-classic-pan = { workspace = true }
+bt-classic-pbap = { workspace = true }
+bt-classic-test-vectors = { workspace = true }
 heapless = "0.9"
 
 [features]

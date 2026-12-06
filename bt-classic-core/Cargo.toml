@@ -1,6 +1,6 @@
 [package]
 name = "bt-classic-core"
-version = "0.0.2"
+version.workspace = true
 edition = "2024"
 rust-version = "1.95"
 description = "Sans-IO Bluetooth BR/EDR host protocol core"
@@ -18,7 +18,7 @@ derive_more = { version = "2", default-features = false, features = ["debug", "d
 log = { version = "0.4", optional = true }
 
 [dev-dependencies]
-bt-classic-test-vectors = { path = "../testing/bt-classic-test-vectors" }
+bt-classic-test-vectors = { workspace = true }
 
 [features]
 default = []

@@ -99,6 +99,11 @@ Guidelines:
   `readme`, `repository`, `documentation`, and `[package.metadata.docs.rs]`
   fields. The publishable library crates already do this; test-only and example
   crates stay `publish = false` and do not need one.
+- Release versions live in the root `Cargo.toml`: `[workspace.package].version`
+  is inherited by every member through `version.workspace = true`, and the
+  internal dependency requirements are declared once under
+  `[workspace.dependencies]`. Bump both when cutting a release, then run
+  `scripts/publish-crates.sh`.
 
 ### Repository documents
 

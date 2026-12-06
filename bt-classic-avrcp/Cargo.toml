@@ -1,6 +1,6 @@
 [package]
 name = "bt-classic-avrcp"
-version = "0.0.2"
+version.workspace = true
 edition = "2024"
 rust-version = "1.95"
 description = "Sans-IO AVCTP and AVRCP controller/target profiles for Bluetooth Classic"
@@ -12,13 +12,13 @@ repository = "https://github.com/MatMaul/bt-classic-rs"
 documentation = "https://docs.rs/bt-classic-avrcp"
 
 [dependencies]
-bt-classic-core = { version = "0.0.2", path = "../bt-classic-core" }
-bt-classic-obex = { version = "0.0.2", path = "../bt-classic-obex" }
+bt-classic-core = { workspace = true }
+bt-classic-obex = { workspace = true }
 defmt = { version = "1", optional = true }
 derive_more = { version = "2", default-features = false, features = ["display", "from", "error"] }
 
 [dev-dependencies]
-bt-classic-test-vectors = { path = "../testing/bt-classic-test-vectors" }
+bt-classic-test-vectors = { workspace = true }
 
 [features]
 default = []
