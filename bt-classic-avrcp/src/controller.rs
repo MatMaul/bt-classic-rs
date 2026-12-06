@@ -437,3 +437,23 @@ impl<
         AvrcpController::poll_action(self)
     }
 }
+
+impl<
+    const CONTROL_MESSAGE: usize,
+    const BROWSING_MESSAGE: usize,
+    const PACKET: usize,
+    const METADATA: usize,
+    const EVENTS: usize,
+> bt_classic_core::CoreEventHandler
+    for AvrcpController<CONTROL_MESSAGE, BROWSING_MESSAGE, PACKET, METADATA, EVENTS>
+{
+    type Error = Error;
+
+    fn owned_psms(&self) -> &[u16] {
+        &[crate::CONTROL_PSM]
+    }
+
+    fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Self::Error> {
+        AvrcpController::handle_core_event(self, now, event)
+    }
+}

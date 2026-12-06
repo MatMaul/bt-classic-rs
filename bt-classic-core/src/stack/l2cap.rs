@@ -19,6 +19,16 @@ impl<
         self.l2cap.register_psm(psm, policy)
     }
 
+    /// Assigns a registered PSM to a profile facade.
+    ///
+    /// Channels created for the PSM, inbound or outbound, inherit the owner and
+    /// their channel-scoped events are stamped with it. Assigning an owner has
+    /// no protocol effect; it only affects event routing.
+    pub fn set_psm_owner(&mut self, psm: u16, owner: OwnerId) -> Result<(), Error> {
+        self.require_ready()?;
+        self.l2cap.set_psm_owner(psm, owner)
+    }
+
     /// Opens an outbound L2CAP channel to `psm` on an established ACL link.
     ///
     /// Multiple channels may target the same PSM on the same connection; each
@@ -57,10 +67,12 @@ impl<
             .connection_security(handle)
             .ok_or(Error::NotFound)?;
         if !requirements.is_satisfied_by(security) {
+            let owner = self.l2cap.psm_owner(psm);
             self.push_event(EventMeta::SecurityRequired {
                 handle,
                 psm,
                 requirements,
+                owner,
             });
             return Err(Error::InsufficientSecurity);
         }
@@ -125,6 +137,21 @@ impl<
     /// parameters.
     pub fn l2cap_channel(&self, cid: ChannelId) -> Option<ChannelInfo> {
         self.l2cap.channel(cid)
+    }
+
+    /// Returns the facade that owns `cid`, or `None` when the channel is gone.
+    #[must_use]
+    pub fn l2cap_owner(&self, cid: ChannelId) -> Option<OwnerId> {
+        self.l2cap.channel(cid).map(|info| info.owner)
+    }
+
+    /// Assigns an existing channel to a profile facade.
+    ///
+    /// Action authorization uses this when an owned action creates or claims a
+    /// channel. It has no protocol effect.
+    pub fn l2cap_set_owner(&mut self, cid: ChannelId, owner: OwnerId) -> Result<(), Error> {
+        self.require_ready()?;
+        self.l2cap.set_channel_owner(cid, owner)
     }
 
     /// Iterates over the current L2CAP channels.

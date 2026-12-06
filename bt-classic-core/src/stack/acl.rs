@@ -68,7 +68,11 @@ impl<
             hex(&out[..tx.len])
         );
         if let Some(cid) = tx.completed {
-            self.push_event(EventMeta::L2capTxReady { cid });
+            let owner = self
+                .l2cap
+                .channel(cid)
+                .map_or(OwnerId::UNOWNED, |info| info.owner);
+            self.push_event(EventMeta::L2capTxReady { cid, owner });
         }
 
         Some(AclTx {

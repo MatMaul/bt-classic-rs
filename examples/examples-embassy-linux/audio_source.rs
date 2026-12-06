@@ -81,9 +81,9 @@ use bt_classic_a2dp::{A2dpEvent, A2dpSource, SourceConfig, SourceState};
 use bt_classic_avrcp::{AvrcpConfig, AvrcpEvent, SmallAvrcpTarget};
 use bt_classic_core::{
     AUTH_REQUIREMENT_BONDING, AttributeList, BdAddr, ClassOfDevice, ConnHandle, DefaultStack,
-    Duration, Error, Event, InquiryParams, Instant, IoCapabilities, LinkKey, PendingActions,
-    RecordView, Role, ScanEnable, SdpConfig, SecurityManager, ServiceRecord, Status, pcm::PcmRing,
-    sdp_records,
+    Duration, Error, Event, InquiryParams, Instant, IoCapabilities, LinkKey, OwnerId,
+    PendingActions, RecordView, Role, RoutedEvent, RoutedHandler, ScanEnable, SdpConfig,
+    SecurityManager, ServiceRecord, Status, assign_owners, dispatch, pcm::PcmRing, sdp_records,
 };
 use bt_classic_embassy::{Application, Runner};
 use bt_classic_hfp::{
@@ -93,6 +93,13 @@ use bt_classic_hfp::{
 use static_cell::StaticCell;
 
 use crate::common::{earlier_deadline, print_security_notice, security_manager};
+
+/// The owner assigned to the A2DP source facade.
+const A2DP_OWNER: OwnerId = OwnerId::new(1);
+/// The owner assigned to the AVRCP target facade.
+const AVRCP_OWNER: OwnerId = OwnerId::new(2);
+/// The owner assigned to the Audio Gateway facade.
+const GATEWAY_OWNER: OwnerId = OwnerId::new(3);
 
 /// The HFP Audio Gateway's RFCOMM server channel.
 const HFP_CHANNEL: u8 = 3;
@@ -878,7 +885,7 @@ impl AudioSourceApp {
     fn apply_gateway_actions(&mut self, now: Instant, stack: &mut DefaultStack) {
         while let Some(action) = self.gateway.poll_action() {
             action
-                .apply(stack, now, &mut self.pending)
+                .apply_for(GATEWAY_OWNER, stack, now, &mut self.pending)
                 .unwrap_or_else(|error| println!("audio gateway action failed: {error:?}"));
         }
     }
@@ -1007,7 +1014,7 @@ impl AudioSourceApp {
 
         while let Some(action) = self.source.poll_action() {
             action
-                .apply(stack, now, &mut self.pending)
+                .apply_for(A2DP_OWNER, stack, now, &mut self.pending)
                 .unwrap_or_else(|error| println!("A2DP action failed: {error}"));
         }
 
@@ -1052,7 +1059,7 @@ impl AudioSourceApp {
         }
 
         while let Some(media) = self.source.poll_media() {
-            if let Err(error) = stack.l2cap_send(media.cid, media.data) {
+            if let Err(error) = media.apply_for(A2DP_OWNER, stack) {
                 // A busy channel means the packet is lost; this is acceptable
                 // for a generated test tone.
                 if error != Error::WouldBlock {
@@ -1093,7 +1100,7 @@ impl AudioSourceApp {
         }
         while let Some(action) = self.avrcp.poll_action() {
             action
-                .apply(stack, now, &mut self.pending)
+                .apply_for(AVRCP_OWNER, stack, now, &mut self.pending)
                 .unwrap_or_else(|error| println!("AVRCP action failed: {error}"));
         }
     }
@@ -1124,7 +1131,8 @@ impl AudioSourceApp {
 impl Application for AudioSourceApp {
     type Stack = DefaultStack;
 
-    fn handle_event(&mut self, now: Instant, event: Event<'_>) {
+    fn handle_event(&mut self, now: Instant, routed: RoutedEvent<'_>) {
+        let RoutedEvent { event, owner } = routed;
         if self.log_events {
             println!("event: {event:?}");
         }
@@ -1234,19 +1242,23 @@ impl Application for AudioSourceApp {
             }
         }
 
-        if let Err(error) = self.source.handle_core_event(now, &event) {
-            println!("A2DP input error: {error:?}");
-        }
-        // The AVRCP target is always served: its record is always advertised,
-        // and a headset drives the local player through it in HFP/HSP runs too.
-        if let Err(error) = self.avrcp.handle_core_event(now, &event) {
-            println!("AVRCP input error: {error:?}");
-        }
-        // The Audio Gateway sees every event: it feeds the shared RFCOMM
-        // session once and routes each DLCI to the profile that owns it.
-        if let Err(error) = self.gateway.handle_core_event(now, &event) {
-            println!("audio gateway input error: {error:?}");
-        }
+        // The dispatcher delivers channel-scoped L2CAP events only to the
+        // facade that owns the PSM or channel, and broadcasts link, security,
+        // GAP, SDP, and SCO events to all three.
+        let mut handlers = [
+            RoutedHandler::new(A2DP_OWNER, &mut self.source),
+            RoutedHandler::new(AVRCP_OWNER, &mut self.avrcp),
+            RoutedHandler::new(GATEWAY_OWNER, &mut self.gateway),
+        ];
+        let mut on_error = |error: &dyn core::fmt::Debug| {
+            println!("profile input error: {error:?}");
+        };
+        dispatch(
+            now,
+            RoutedEvent::new(event, owner),
+            &mut handlers,
+            &mut on_error,
+        );
     }
 
     fn handle_core_error(&mut self, error: Error) {
@@ -1313,6 +1325,21 @@ impl Application for AudioSourceApp {
                 && let Err(error) = self.gateway.register_psms(stack)
             {
                 println!("RFCOMM PSM registration failed: {error:?}");
+            }
+
+            let source = [RoutedHandler::new(A2DP_OWNER, &mut self.source)];
+            if let Err(error) = assign_owners(stack, &source) {
+                println!("A2DP owner assignment failed: {error:?}");
+            }
+            let avrcp = [RoutedHandler::new(AVRCP_OWNER, &mut self.avrcp)];
+            if let Err(error) = assign_owners(stack, &avrcp) {
+                println!("AVRCP owner assignment failed: {error:?}");
+            }
+            if self.selection.hfp() || self.selection.hsp() {
+                let gateway = [RoutedHandler::new(GATEWAY_OWNER, &mut self.gateway)];
+                if let Err(error) = assign_owners(stack, &gateway) {
+                    println!("Audio Gateway owner assignment failed: {error:?}");
+                }
             }
         }
         if self.ready && !self.avrcp_listening {

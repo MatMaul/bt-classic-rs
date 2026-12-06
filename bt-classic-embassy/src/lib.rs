@@ -26,7 +26,11 @@
 //! impl Application for App {
 //!     type Stack = DefaultStack;
 //!
-//!     fn handle_event(&mut self, _now: bt_classic_core::Instant, _event: bt_classic_core::Event<'_>) {
+//!     fn handle_event(
+//!         &mut self,
+//!         _now: bt_classic_core::Instant,
+//!         _event: bt_classic_core::RoutedEvent<'_>,
+//!     ) {
 //!     }
 //! }
 //!

@@ -6,8 +6,8 @@ use bt_classic_core::{debug, info, warn};
 use bt_classic_core::collections::Deque;
 use bt_classic_core::pcm::PcmRing;
 use bt_classic_core::{
-    BdAddr, ChannelId, ConnHandle, Duration, Error as CoreError, Event, Instant, L2capAction,
-    L2capEvent, LinkEvent,
+    BdAddr, ChannelId, ConnHandle, CoreEventHandler, Duration, Error as CoreError, Event, Instant,
+    L2capAction, L2capEvent, LinkEvent,
 };
 use bt_classic_sbc::{Decoder, Preferences};
 
@@ -1178,6 +1178,18 @@ impl bt_classic_core::Profile for A2dpSink<'_> {
 
     fn next_deadline(&self) -> Option<Instant> {
         A2dpSink::next_deadline(self)
+    }
+}
+
+impl<'a> CoreEventHandler for A2dpSink<'a> {
+    type Error = Error;
+
+    fn owned_psms(&self) -> &[u16] {
+        &[crate::AVDTP_PSM]
+    }
+
+    fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Self::Error> {
+        A2dpSink::handle_core_event(self, now, event)
     }
 }
 

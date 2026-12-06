@@ -16,7 +16,7 @@ use super::signal::{
 use super::{
     ChannelDirection, ChannelId, ChannelInfo, ChannelState, ConnectionResult, DEFAULT_MTU,
     ErtmCounters, ErtmParams, L2capChannelParams, L2capMode, L2capModeMask, MIN_DYNAMIC_CID,
-    MIN_MTU, PsmPolicy, SIGNALING_CID,
+    MIN_MTU, OwnerId, PsmPolicy, SIGNALING_CID,
 };
 use crate::addr::ConnHandle;
 use crate::error::Error;
@@ -41,6 +41,7 @@ pub(crate) enum L2capEvent {
         handle: ConnHandle,
         cid: ChannelId,
         psm: u16,
+        owner: OwnerId,
     },
     ChannelOpened {
         handle: ConnHandle,
@@ -48,33 +49,40 @@ pub(crate) enum L2capEvent {
         psm: u16,
         mtu: u16,
         direction: ChannelDirection,
+        owner: OwnerId,
     },
     Data {
         handle: ConnHandle,
         cid: ChannelId,
+        owner: OwnerId,
     },
     ChannelClosed {
         handle: ConnHandle,
         cid: ChannelId,
         reason: Status,
+        owner: OwnerId,
     },
     TxReady {
         cid: ChannelId,
+        owner: OwnerId,
     },
     RxOverrun {
         handle: ConnHandle,
         cid: Option<ChannelId>,
+        owner: OwnerId,
     },
     ErtmFlush {
         handle: ConnHandle,
         cid: ChannelId,
         first_seq: u8,
         last_seq: u8,
+        owner: OwnerId,
     },
     SecurityRequired {
         handle: ConnHandle,
         psm: u16,
         requirements: SecurityRequirements,
+        owner: OwnerId,
     },
 }
 
@@ -108,6 +116,7 @@ pub(crate) struct L2capTx {
 struct PsmEntry {
     psm: u16,
     policy: PsmPolicy,
+    owner: OwnerId,
 }
 
 /// The transaction kind of an outstanding outbound signaling request.
@@ -252,6 +261,7 @@ struct Channel<const L2CAP_MTU: usize> {
     local_cid: u16,
     remote_cid: Option<u16>,
     psm: u16,
+    owner: OwnerId,
     direction: ChannelDirection,
     state: ChannelState,
     mode: L2capMode,
@@ -296,6 +306,7 @@ impl<const L2CAP_MTU: usize> Channel<L2CAP_MTU> {
         local_cid: u16,
         remote_cid: Option<u16>,
         psm: u16,
+        owner: OwnerId,
         direction: ChannelDirection,
         state: ChannelState,
         params: L2capChannelParams,
@@ -307,6 +318,7 @@ impl<const L2CAP_MTU: usize> Channel<L2CAP_MTU> {
             local_cid,
             remote_cid,
             psm,
+            owner,
             direction,
             state,
             mode: params.mode,
@@ -339,6 +351,7 @@ impl<const L2CAP_MTU: usize> Channel<L2CAP_MTU> {
             local_cid: ChannelId::from_raw(self.local_cid),
             remote_cid: self.remote_cid,
             psm: self.psm,
+            owner: self.owner,
             state: self.state,
             direction: self.direction,
             local_mtu: self.local_mtu,
@@ -414,6 +427,33 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             .iter()
             .find(|entry| entry.psm == psm)
             .map(|entry| entry.policy)
+    }
+
+    /// Returns the facade that owns `psm`.
+    pub(crate) fn psm_owner(&self, psm: u16) -> OwnerId {
+        self.psms
+            .iter()
+            .find(|entry| entry.psm == psm)
+            .map_or(OwnerId::UNOWNED, |entry| entry.owner)
+    }
+
+    /// Assigns `psm` to `owner`.
+    ///
+    /// Channels already created for the PSM inherit the new owner, so the
+    /// assignment can be made after a channel request has been reported.
+    pub(crate) fn set_psm_owner(&mut self, psm: u16, owner: OwnerId) -> Result<(), Error> {
+        let entry = self
+            .psms
+            .iter_mut()
+            .find(|entry| entry.psm == psm)
+            .ok_or(Error::NotFound)?;
+        entry.owner = owner;
+        for channel in self.channels.iter_mut().flatten() {
+            if channel.psm == psm {
+                channel.owner = owner;
+            }
+        }
+        Ok(())
     }
 
     /// Returns the security requirements registered for `psm`.
@@ -585,7 +625,11 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         }
 
         self.psms
-            .push(PsmEntry { psm, policy })
+            .push(PsmEntry {
+                psm,
+                policy,
+                owner: OwnerId::UNOWNED,
+            })
             .map_err(|_| Error::NoResources)
     }
 
@@ -634,12 +678,14 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         let channel_index = self.free_channel_slot().ok_or(Error::NoResources)?;
         let local_cid = self.allocate_cid().ok_or(Error::NoResources)?;
         let deadline = now.wrapping_add(self.rtx);
+        let owner = self.psm_owner(psm);
 
         self.channels[channel_index] = Some(Channel::new(
             handle,
             local_cid,
             None,
             psm,
+            owner,
             ChannelDirection::Outbound,
             ChannelState::WaitConnectRsp,
             params,
@@ -891,6 +937,18 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             .map(Channel::info)
     }
 
+    /// Assigns an existing channel to `owner`.
+    pub(crate) fn set_channel_owner(
+        &mut self,
+        cid: ChannelId,
+        owner: OwnerId,
+    ) -> Result<(), Error> {
+        let index = self.channel_index(cid.raw()).ok_or(Error::NotFound)?;
+        let channel = self.channels[index].as_mut().ok_or(Error::NotFound)?;
+        channel.owner = owner;
+        Ok(())
+    }
+
     /// Iterates over the current channels.
     pub(crate) fn channels(&self) -> impl Iterator<Item = ChannelInfo> + '_ {
         self.channels.iter().flatten().map(Channel::info)
@@ -1093,10 +1151,17 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                     target = RxTarget::Signaling;
                 } else {
                     self.protocol_errors = self.protocol_errors.saturating_add(1);
-                    emit(&mut effects, L2capEvent::RxOverrun { handle, cid: None });
+                    emit(
+                        &mut effects,
+                        L2capEvent::RxOverrun {
+                            handle,
+                            cid: None,
+                            owner: OwnerId::UNOWNED,
+                        },
+                    );
                 }
             } else if let Some(index) = self.channel_index(cid) {
-                let (channel_handle, state, mode, busy, capacity, local_mps, fcs) = {
+                let (channel_handle, owner, state, mode, busy, capacity, local_mps, fcs) = {
                     let channel = self.channels[index].as_ref().ok_or(Error::NotFound)?;
                     let (local_mps, fcs) = channel
                         .ertm
@@ -1105,6 +1170,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                         .unwrap_or((channel.params.ertm.mps, channel.params.ertm.fcs));
                     (
                         channel.handle,
+                        channel.owner,
                         channel.state,
                         channel.mode,
                         channel.rx_ready,
@@ -1121,6 +1187,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                         L2capEvent::RxOverrun {
                             handle,
                             cid: ChannelId::new(cid),
+                            owner,
                         },
                     );
                 } else if state != ChannelState::Open {
@@ -1135,6 +1202,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                             L2capEvent::RxOverrun {
                                 handle,
                                 cid: ChannelId::new(cid),
+                                owner,
                             },
                         );
                     } else {
@@ -1158,6 +1226,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                         L2capEvent::RxOverrun {
                             handle,
                             cid: ChannelId::new(cid),
+                            owner,
                         },
                     );
                 } else {
@@ -1170,6 +1239,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                     L2capEvent::RxOverrun {
                         handle,
                         cid: ChannelId::new(cid),
+                        owner: OwnerId::UNOWNED,
                     },
                 );
             }
@@ -1320,6 +1390,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                         L2capEvent::Data {
                             handle,
                             cid: ChannelId::from_raw(channel.local_cid),
+                            owner: channel.owner,
                         },
                     );
                 }
@@ -1327,8 +1398,10 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             RxTarget::Ertm(index) => {
                 let mut result = ErtmRxResult::default();
                 let mut cid = None;
+                let mut owner = OwnerId::UNOWNED;
                 if let Some(channel) = self.channels[index].as_mut() {
                     cid = Some(ChannelId::from_raw(channel.local_cid));
+                    owner = channel.owner;
                     let Channel {
                         ertm,
                         rx_buf,
@@ -1348,10 +1421,10 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 }
                 if let Some(cid) = cid {
                     if result.data {
-                        emit(&mut effects, L2capEvent::Data { handle, cid });
+                        emit(&mut effects, L2capEvent::Data { handle, cid, owner });
                     }
                     if result.tx_complete {
-                        emit(&mut effects, L2capEvent::TxReady { cid });
+                        emit(&mut effects, L2capEvent::TxReady { cid, owner });
                     }
                 }
             }
@@ -1539,6 +1612,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                         &mut effects,
                         L2capEvent::TxReady {
                             cid: ChannelId::from_raw(channel.local_cid),
+                            owner: channel.owner,
                         },
                     );
                 }
@@ -1550,6 +1624,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                             cid: ChannelId::from_raw(channel.local_cid),
                             first_seq,
                             last_seq,
+                            owner: channel.owner,
                         },
                     );
                 }
@@ -1560,6 +1635,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                     &mut effects,
                     L2capEvent::TxReady {
                         cid: ChannelId::from_raw(channel.local_cid),
+                        owner: channel.owner,
                     },
                 );
             }
@@ -1999,6 +2075,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         let handle = channel.handle;
         let local_cid = channel.local_cid;
         let psm = channel.psm;
+        let owner = channel.owner;
         let direction = channel.direction;
         let mtu = channel.remote_mtu.unwrap_or(DEFAULT_MTU);
         let mode = channel.mode;
@@ -2032,6 +2109,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 psm,
                 mtu,
                 direction,
+                owner,
             },
         );
     }
@@ -2100,6 +2178,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 handle: channel.handle,
                 cid: ChannelId::from_raw(channel.local_cid),
                 reason,
+                owner: channel.owner,
             },
         );
     }
@@ -2237,6 +2316,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         }
 
         let policy = policy.ok_or(Error::InvalidParameter)?;
+        let owner = self.psm_owner(psm);
         let authorization_blocks_auto_accept = policy.auto_accept && policy.security.authorization;
         if !policy.security.is_satisfied_by(security) || authorization_blocks_auto_accept {
             info!(
@@ -2251,6 +2331,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                     handle,
                     psm,
                     requirements: policy.security,
+                    owner,
                 },
             );
             let response =
@@ -2303,6 +2384,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             local_cid,
             Some(source_cid),
             psm,
+            owner,
             ChannelDirection::Inbound,
             ChannelState::WaitConnect,
             params,
@@ -2343,6 +2425,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                     handle,
                     cid: ChannelId::from_raw(local_cid),
                     psm,
+                    owner,
                 },
             );
         }
@@ -3131,4 +3214,32 @@ fn configure_response_data(source_cid: u16, result: u16, echo: &[u8]) -> Vec<u8,
     let _ = data.extend_from_slice(&result.to_le_bytes());
     let _ = data.extend_from_slice(echo);
     data
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn psm_owner_round_trips_and_survives_a_policy_update() {
+        let mut state = L2capState::<2, 4, 64>::new(Duration::from_millis(100));
+        state
+            .register_psm(0x1001, PsmPolicy::accepting(MIN_MTU))
+            .unwrap();
+        assert_eq!(state.psm_owner(0x1001), OwnerId::UNOWNED);
+
+        state.set_psm_owner(0x1001, OwnerId::new(3)).unwrap();
+        assert_eq!(state.psm_owner(0x1001), OwnerId::new(3));
+
+        // Re-registering the policy keeps the routing assignment.
+        state
+            .register_psm(0x1001, PsmPolicy::accepting(MIN_MTU))
+            .unwrap();
+        assert_eq!(state.psm_owner(0x1001), OwnerId::new(3));
+
+        assert_eq!(
+            state.set_psm_owner(0x1003, OwnerId::new(1)),
+            Err(Error::NotFound)
+        );
+    }
 }

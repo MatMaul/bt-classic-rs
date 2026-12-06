@@ -13,6 +13,14 @@ impl<
 {
     /// Returns the next application event.
     pub fn poll_event(&mut self) -> Option<Event<'_>> {
+        self.poll_routed_event().map(|routed| routed.event)
+    }
+
+    /// Returns the next application event together with the facade that owns it.
+    ///
+    /// Channel-scoped L2CAP events carry the owner assigned to their PSM or
+    /// channel; link, GAP, SDP, and SCO events are broadcast (`owner` is `None`).
+    pub fn poll_routed_event(&mut self) -> Option<RoutedEvent<'_>> {
         // The previous synchronous packet has been dropped by the caller; its
         // buffer can be reused.
         if let Some(handle) = self.sco_delivered.take()
@@ -23,31 +31,33 @@ impl<
 
         if self.pending_payload.is_none() {
             loop {
-                let event = self.events.pop_front()?;
-                match event {
+                let meta = self.events.pop_front()?;
+                match meta {
                     EventMeta::DeviceDiscovered { .. }
                     | EventMeta::RemoteName { .. }
                     | EventMeta::L2capData { .. }
                     | EventMeta::ScoData { .. }
                     | EventMeta::SdpServiceRecord { .. }
                     | EventMeta::SdpRawResponse { .. } => {
-                        self.pending_payload = Some(event);
+                        self.pending_payload = Some(meta);
                         break;
                     }
-                    event => {
-                        if let Some(event) = event.to_event() {
+                    meta => {
+                        if let Some(event) = meta.to_event() {
+                            let owner = meta.owner();
                             debug!("event", crate::log::event_name(&event));
-                            return Some(event);
+                            return Some(RoutedEvent { event, owner });
                         }
                     }
                 }
             }
         }
 
-        let event = self.pending_payload.take()?;
-        let event = self.resolve_payload(event)?;
+        let meta = self.pending_payload.take()?;
+        let owner = meta.owner();
+        let event = self.resolve_payload(meta)?;
         debug!("event", crate::log::event_name(&event));
-        Some(event)
+        Some(RoutedEvent { event, owner })
     }
 
     fn resolve_payload(&mut self, event: EventMeta) -> Option<Event<'_>> {
@@ -59,7 +69,11 @@ impl<
                 let (name, raw) = self.gap.remote_name_result.view();
                 Some(Event::RemoteName { addr, name, raw })
             }
-            EventMeta::L2capData { handle, cid } => {
+            EventMeta::L2capData {
+                handle,
+                cid,
+                owner: _,
+            } => {
                 if !self.l2cap.has_rx(cid) {
                     return None;
                 }
@@ -113,7 +127,7 @@ impl<
     pub(super) fn push_l2cap_effects(&mut self, effects: L2capEffects) {
         for effect in effects {
             match effect {
-                L2capEvent::Data { handle, cid } => {
+                L2capEvent::Data { handle, cid, owner } => {
                     if self.sdp.client_for_cid(cid).is_some() {
                         let now = self.now;
                         let sdp_effects = match self.l2cap.rx_data(cid) {
@@ -147,7 +161,7 @@ impl<
                         continue;
                     }
 
-                    let meta = EventMeta::L2capData { handle, cid };
+                    let meta = EventMeta::L2capData { handle, cid, owner };
                     if !self.push_event(meta) {
                         self.l2cap.mark_rx_consumed(cid);
                     }
@@ -158,6 +172,7 @@ impl<
                     psm,
                     mtu,
                     direction,
+                    owner,
                 } => {
                     if psm == SDP_PSM {
                         self.sdp.on_channel_opened(handle, cid);
@@ -168,12 +183,14 @@ impl<
                         psm,
                         mtu,
                         direction,
+                        owner,
                     });
                 }
                 L2capEvent::ChannelClosed {
                     handle,
                     cid,
                     reason,
+                    owner,
                 } => {
                     let sdp_effects = self.sdp.on_channel_closed(handle, cid);
                     self.push_sdp_effects(sdp_effects);
@@ -181,39 +198,54 @@ impl<
                         handle,
                         cid,
                         reason,
+                        owner,
                     });
                 }
-                L2capEvent::ChannelRequest { handle, cid, psm } => {
-                    let _ = self.push_event(EventMeta::L2capChannelRequest { handle, cid, psm });
+                L2capEvent::ChannelRequest {
+                    handle,
+                    cid,
+                    psm,
+                    owner,
+                } => {
+                    let _ = self.push_event(EventMeta::L2capChannelRequest {
+                        handle,
+                        cid,
+                        psm,
+                        owner,
+                    });
                 }
-                L2capEvent::TxReady { cid } => {
-                    let _ = self.push_event(EventMeta::L2capTxReady { cid });
+                L2capEvent::TxReady { cid, owner } => {
+                    let _ = self.push_event(EventMeta::L2capTxReady { cid, owner });
                 }
-                L2capEvent::RxOverrun { handle, cid } => {
-                    let _ = self.push_event(EventMeta::RxOverrun { handle, cid });
+                L2capEvent::RxOverrun { handle, cid, owner } => {
+                    let _ = self.push_event(EventMeta::RxOverrun { handle, cid, owner });
                 }
                 L2capEvent::ErtmFlush {
                     handle,
                     cid,
                     first_seq,
                     last_seq,
+                    owner,
                 } => {
                     let _ = self.push_event(EventMeta::L2capFlush {
                         handle,
                         cid,
                         first_seq,
                         last_seq,
+                        owner,
                     });
                 }
                 L2capEvent::SecurityRequired {
                     handle,
                     psm,
                     requirements,
+                    owner,
                 } => {
                     let _ = self.push_event(EventMeta::SecurityRequired {
                         handle,
                         psm,
                         requirements,
+                        owner,
                     });
                 }
             }
@@ -396,6 +428,7 @@ pub(super) enum EventMeta {
         handle: ConnHandle,
         cid: ChannelId,
         psm: u16,
+        owner: OwnerId,
     },
     L2capChannelOpened {
         handle: ConnHandle,
@@ -403,28 +436,34 @@ pub(super) enum EventMeta {
         psm: u16,
         mtu: u16,
         direction: ChannelDirection,
+        owner: OwnerId,
     },
     L2capData {
         handle: ConnHandle,
         cid: ChannelId,
+        owner: OwnerId,
     },
     L2capChannelClosed {
         handle: ConnHandle,
         cid: ChannelId,
         reason: Status,
+        owner: OwnerId,
     },
     L2capTxReady {
         cid: ChannelId,
+        owner: OwnerId,
     },
     RxOverrun {
         handle: ConnHandle,
         cid: Option<ChannelId>,
+        owner: OwnerId,
     },
     L2capFlush {
         handle: ConnHandle,
         cid: ChannelId,
         first_seq: u8,
         last_seq: u8,
+        owner: OwnerId,
     },
     LinkKeyRequest {
         addr: BdAddr,
@@ -470,6 +509,7 @@ pub(super) enum EventMeta {
         handle: ConnHandle,
         psm: u16,
         requirements: SecurityRequirements,
+        owner: OwnerId,
     },
     SdpServiceRecord {
         handle: ConnHandle,
@@ -562,15 +602,19 @@ impl EventMeta {
             Self::HardwareError { code } => Some(Event::HardwareError { code }),
             Self::DataBufferOverflow { link_type } => Some(Event::DataBufferOverflow { link_type }),
             Self::FlushOccurred { handle } => Some(Event::FlushOccurred { handle }),
-            Self::L2capChannelRequest { handle, cid, psm } => {
-                Some(Event::L2capChannelRequest { handle, cid, psm })
-            }
+            Self::L2capChannelRequest {
+                handle,
+                cid,
+                psm,
+                owner: _,
+            } => Some(Event::L2capChannelRequest { handle, cid, psm }),
             Self::L2capChannelOpened {
                 handle,
                 cid,
                 psm,
                 mtu,
                 direction,
+                owner: _,
             } => Some(Event::L2capChannelOpened {
                 handle,
                 cid,
@@ -582,18 +626,24 @@ impl EventMeta {
                 handle,
                 cid,
                 reason,
+                owner: _,
             } => Some(Event::L2capChannelClosed {
                 handle,
                 cid,
                 reason,
             }),
-            Self::L2capTxReady { cid } => Some(Event::L2capTxReady { cid }),
-            Self::RxOverrun { handle, cid } => Some(Event::RxOverrun { handle, cid }),
+            Self::L2capTxReady { cid, owner: _ } => Some(Event::L2capTxReady { cid }),
+            Self::RxOverrun {
+                handle,
+                cid,
+                owner: _,
+            } => Some(Event::RxOverrun { handle, cid }),
             Self::L2capFlush {
                 handle,
                 cid,
                 first_seq,
                 last_seq,
+                owner: _,
             } => Some(Event::L2capFlush {
                 handle,
                 cid,
@@ -650,6 +700,7 @@ impl EventMeta {
                 handle,
                 psm,
                 requirements,
+                owner: _,
             } => Some(Event::SecurityRequired {
                 handle,
                 psm,
@@ -673,5 +724,108 @@ impl EventMeta {
             | Self::SdpServiceRecord { .. }
             | Self::SdpRawResponse { .. } => None,
         }
+    }
+
+    /// Returns the facade that owns this event, when it is channel-scoped.
+    fn owner(self) -> Option<OwnerId> {
+        match self {
+            Self::L2capChannelRequest { owner, .. }
+            | Self::L2capChannelOpened { owner, .. }
+            | Self::L2capData { owner, .. }
+            | Self::L2capChannelClosed { owner, .. }
+            | Self::L2capTxReady { owner, .. }
+            | Self::RxOverrun { owner, .. }
+            | Self::L2capFlush { owner, .. }
+            | Self::SecurityRequired { owner, .. } => (owner != OwnerId::UNOWNED).then_some(owner),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn handle() -> ConnHandle {
+        ConnHandle::new(1).unwrap()
+    }
+
+    fn cid() -> ChannelId {
+        ChannelId::new(0x40).unwrap()
+    }
+
+    #[test]
+    fn channel_scoped_events_report_the_assigned_owner() {
+        let owner = OwnerId::new(3);
+        let metas = [
+            EventMeta::L2capChannelRequest {
+                handle: handle(),
+                cid: cid(),
+                psm: 0x1001,
+                owner,
+            },
+            EventMeta::L2capChannelOpened {
+                handle: handle(),
+                cid: cid(),
+                psm: 0x1001,
+                mtu: 672,
+                direction: ChannelDirection::Outbound,
+                owner,
+            },
+            EventMeta::L2capData {
+                handle: handle(),
+                cid: cid(),
+                owner,
+            },
+            EventMeta::L2capChannelClosed {
+                handle: handle(),
+                cid: cid(),
+                reason: Status::SUCCESS,
+                owner,
+            },
+            EventMeta::L2capTxReady { cid: cid(), owner },
+            EventMeta::RxOverrun {
+                handle: handle(),
+                cid: Some(cid()),
+                owner,
+            },
+            EventMeta::L2capFlush {
+                handle: handle(),
+                cid: cid(),
+                first_seq: 1,
+                last_seq: 2,
+                owner,
+            },
+            EventMeta::SecurityRequired {
+                handle: handle(),
+                psm: 0x1001,
+                requirements: SecurityRequirements::NONE,
+                owner,
+            },
+        ];
+        for meta in metas {
+            assert_eq!(meta.owner(), Some(owner));
+        }
+    }
+
+    #[test]
+    fn unowned_and_broadcast_events_have_no_owner() {
+        assert_eq!(
+            EventMeta::L2capData {
+                handle: handle(),
+                cid: cid(),
+                owner: OwnerId::UNOWNED,
+            }
+            .owner(),
+            None
+        );
+        assert_eq!(
+            EventMeta::Ready {
+                bd_addr: BdAddr::NULL,
+                acl_mtu: 0,
+            }
+            .owner(),
+            None
+        );
     }
 }

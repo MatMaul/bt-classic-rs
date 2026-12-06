@@ -11,8 +11,8 @@ use bt_classic_core::{debug, info, warn};
 use bt_classic_core::collections::{Deque, Vec};
 
 use bt_classic_core::{
-    BdAddr, ChannelDirection, ChannelId, ConnHandle, ConnectionResult, Error as CoreError, Event,
-    Instant, L2capAction, L2capEvent, LinkEvent, SecurityState, Status,
+    BdAddr, ChannelDirection, ChannelId, ConnHandle, ConnectionResult, CoreEventHandler,
+    Error as CoreError, Event, Instant, L2capAction, L2capEvent, LinkEvent, SecurityState, Status,
 };
 
 use crate::common::{OutMessage, QueuedAction, QueuedEvent};
@@ -1078,4 +1078,18 @@ fn malformed_request_status(packet: &[u8], error: Error) -> Option<HandshakeStat
         Error::Unsupported => HandshakeStatus::UnsupportedRequest,
         _ => HandshakeStatus::InvalidParameter,
     })
+}
+
+impl<const REPORT: usize, const ACTIONS: usize, const EVENTS: usize, const OUT: usize>
+    CoreEventHandler for HidDevice<REPORT, ACTIONS, EVENTS, OUT>
+{
+    type Error = Error;
+
+    fn owned_psms(&self) -> &[u16] {
+        &[CONTROL_CHANNEL_PSM, INTERRUPT_CHANNEL_PSM]
+    }
+
+    fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Self::Error> {
+        HidDevice::handle_core_event(self, now, event)
+    }
 }

@@ -12,8 +12,8 @@ use std::sync::Mutex;
 use bt_classic_a2dp::{A2dpSource, SourceConfig};
 use bt_classic_core::L2capAction;
 use bt_classic_core::{
-    BdAddr, DefaultStack, Event, Instant, IoCapabilities, PairingAuthorization, SecurityConfig,
-    StackConfig, Status,
+    BdAddr, DefaultStack, Event, Instant, IoCapabilities, PairingAuthorization, RoutedEvent,
+    SecurityConfig, StackConfig, Status,
     hci::codes::{event_code, op},
 };
 use bt_classic_embassy::{Application, BlockingRunner, Error, Runner, StackAction};
@@ -349,8 +349,8 @@ struct InitApp {
 impl Application for InitApp {
     type Stack = DefaultStack;
 
-    fn handle_event(&mut self, _now: Instant, event: Event<'_>) {
-        if matches!(&event, Event::Ready { .. }) {
+    fn handle_event(&mut self, _now: Instant, event: RoutedEvent<'_>) {
+        if matches!(&event.event, Event::Ready { .. }) {
             self.ready = true;
         }
     }
@@ -390,8 +390,8 @@ struct StaleDeadlineApp {
 impl Application for StaleDeadlineApp {
     type Stack = DefaultStack;
 
-    fn handle_event(&mut self, _now: Instant, event: Event<'_>) {
-        if matches!(&event, Event::Ready { .. }) {
+    fn handle_event(&mut self, _now: Instant, event: RoutedEvent<'_>) {
+        if matches!(&event.event, Event::Ready { .. }) {
             self.ready = true;
         }
     }
@@ -455,9 +455,9 @@ impl ServiceDeadlineApp {
 impl Application for ServiceDeadlineApp {
     type Stack = DefaultStack;
 
-    fn handle_event(&mut self, now: Instant, event: Event<'_>) {
+    fn handle_event(&mut self, now: Instant, event: RoutedEvent<'_>) {
         self.clock = now;
-        if matches!(&event, Event::Ready { .. }) {
+        if matches!(&event.event, Event::Ready { .. }) {
             self.ready = true;
             // Already due the first time it is reported.
             self.deadline = Some(now);
@@ -571,7 +571,8 @@ impl A2dpApp {
 impl Application for A2dpApp {
     type Stack = DefaultStack;
 
-    fn handle_event(&mut self, now: Instant, event: Event<'_>) {
+    fn handle_event(&mut self, now: Instant, event: RoutedEvent<'_>) {
+        let RoutedEvent { event, .. } = event;
         let ready = matches!(&event, Event::Ready { .. });
         let connected = matches!(&event, Event::Connected { .. });
 
@@ -699,7 +700,8 @@ impl PairingApp {
 impl Application for PairingApp {
     type Stack = DefaultStack;
 
-    fn handle_event(&mut self, _now: Instant, event: Event<'_>) {
+    fn handle_event(&mut self, _now: Instant, event: RoutedEvent<'_>) {
+        let RoutedEvent { event, .. } = event;
         match &event {
             Event::Ready { .. } => self.ready = true,
             Event::Connected { .. } => self.connected = true,

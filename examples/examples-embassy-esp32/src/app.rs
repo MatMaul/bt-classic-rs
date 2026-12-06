@@ -30,15 +30,19 @@ use bt_classic_core::sdp::{
 };
 use bt_classic_core::{
     AUTH_REQUIREMENT_BONDING, Attribute, BdAddr, ClassOfDevice, ConnHandle, DeviceInfo, Duration,
-    EirAdvertisement, Event, InquiryMode, InquiryParams, Instant, IoCapabilities, LinkKey,
-    PairingAuthorization, PendingActions, PinCode, Role, ScanEnable, SdpConfig, SecurityConfig,
-    SecurityManager, ServiceRecord, Stack, StackConfig, Status, Value, sdp_records, well_known,
+    EirAdvertisement, Event, InquiryMode, InquiryParams, Instant, IoCapabilities, LinkKey, OwnerId,
+    PairingAuthorization, PendingActions, PinCode, Role, RoutedEvent, RoutedHandler, ScanEnable,
+    SdpConfig, SecurityConfig, SecurityManager, ServiceRecord, Stack, StackConfig, Status, Value,
+    assign_owners, dispatch, sdp_records, well_known,
 };
 use bt_classic_embassy::Application;
 use defmt::{debug, info, warn};
 
-use crate::a2dp::A2dpTone;
+use crate::a2dp::{A2DP_OWNER, A2dpTone};
 use crate::bond::BondStore;
+
+/// The owner assigned to the AVRCP target facade.
+const AVRCP_OWNER: OwnerId = OwnerId::new(2);
 
 /// The name the source advertises and serves over SDP.
 const DEVICE_NAME: &str = "ESP32 A2DP Source";
@@ -712,7 +716,7 @@ impl App {
         }
 
         while let Some(action) = self.avrcp.poll_action() {
-            if let Err(error) = action.apply(stack, now, &mut self.pending) {
+            if let Err(error) = action.apply_for(AVRCP_OWNER, stack, now, &mut self.pending) {
                 warn!("avrcp: action failed: {}", error);
             }
         }
@@ -731,14 +735,8 @@ impl Default for App {
 impl Application for App {
     type Stack = BtStack;
 
-    fn handle_event(&mut self, now: Instant, event: Event<'_>) {
-        // The profile needs every link, security, and L2CAP event to follow the
-        // AVDTP setup. It never calls the stack from here; its actions are
-        // applied from `service`.
-        self.stream.on_event(now, &event);
-        if let Err(error) = self.avrcp.handle_core_event(now, &event) {
-            warn!("avrcp: input rejected: {}", error);
-        }
+    fn handle_event(&mut self, now: Instant, routed: RoutedEvent<'_>) {
+        let RoutedEvent { event, owner } = routed;
 
         match &event {
             Event::Ready { bd_addr, acl_mtu } => {
@@ -883,6 +881,23 @@ impl Application for App {
         if let Some(notice) = self.security.handle_event(&event) {
             info!("security: {}", defmt::Debug2Format(&notice));
         }
+
+        // The dispatcher delivers channel-scoped L2CAP events only to the
+        // facade that owns the PSM or channel; link, security, GAP, SDP, and
+        // SCO events are broadcast to both facades.
+        let mut handlers = [
+            RoutedHandler::new(A2DP_OWNER, &mut self.stream),
+            RoutedHandler::new(AVRCP_OWNER, &mut self.avrcp),
+        ];
+        let mut on_error = |error: &dyn core::fmt::Debug| {
+            warn!("profile input rejected: {}", defmt::Debug2Format(error));
+        };
+        dispatch(
+            now,
+            RoutedEvent::new(event, owner),
+            &mut handlers,
+            &mut on_error,
+        );
     }
 
     fn next_deadline(&self) -> Option<Instant> {
@@ -931,6 +946,15 @@ impl Application for App {
                     Ok(()) => self.avrcp_listening = true,
                     Err(error) => debug!("avrcp: listen failed: {}", error),
                 }
+            }
+
+            let stream = [RoutedHandler::new(A2DP_OWNER, &mut self.stream)];
+            if let Err(error) = assign_owners(stack, &stream) {
+                debug!("a2dp: assigning PSM owner failed: {}", error);
+            }
+            let avrcp = [RoutedHandler::new(AVRCP_OWNER, &mut self.avrcp)];
+            if let Err(error) = assign_owners(stack, &avrcp) {
+                debug!("avrcp: assigning PSM owner failed: {}", error);
             }
         }
 

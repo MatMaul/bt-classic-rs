@@ -10,7 +10,8 @@
 //! or connects to the peer MNS and sends event reports.
 
 use bt_classic_core::{
-    ConnHandle, Event, Instant, L2capAction, L2capEvent, LinkEvent, SdpEvent, sdp::SDP_PSM,
+    ConnHandle, CoreEventHandler, Event, Instant, L2capAction, L2capEvent, LinkEvent, SdpEvent,
+    sdp::SDP_PSM,
 };
 use bt_classic_obex::sdp::{Bearer, BearerPreference};
 use bt_classic_obex::{
@@ -980,5 +981,43 @@ impl<
     /// Answers the current request with an error and no object.
     pub fn respond_error(&mut self, now: Instant, code: ResponseCode) -> Result<(), Error> {
         self.respond(now, ResponseSpec::new(code))
+    }
+}
+
+impl<
+    const PACKET: usize,
+    const BODY: usize,
+    const ACTIONS: usize,
+    const EVENTS: usize,
+    const OUT: usize,
+> CoreEventHandler for MapNotificationClient<PACKET, BODY, ACTIONS, EVENTS, OUT>
+{
+    type Error = Error;
+
+    fn owned_psms(&self) -> &[u16] {
+        &[bt_classic_obex::PSM]
+    }
+
+    fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Self::Error> {
+        MapNotificationClient::handle_core_event(self, now, event)
+    }
+}
+
+impl<
+    const PACKET: usize,
+    const BODY: usize,
+    const ACTIONS: usize,
+    const EVENTS: usize,
+    const OUT: usize,
+> CoreEventHandler for MapNotificationServer<PACKET, BODY, ACTIONS, EVENTS, OUT>
+{
+    type Error = Error;
+
+    fn owned_psms(&self) -> &[u16] {
+        &[bt_classic_obex::PSM]
+    }
+
+    fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Self::Error> {
+        MapNotificationServer::handle_core_event(self, now, event)
     }
 }

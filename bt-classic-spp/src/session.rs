@@ -11,7 +11,8 @@
 
 use bt_classic_core::collections::Deque;
 use bt_classic_core::{
-    BdAddr, ConnHandle, Event, Instant, L2capAction, L2capEvent, LinkEvent, SecurityState, Status,
+    BdAddr, ConnHandle, CoreEventHandler, Event, Instant, L2capAction, L2capEvent, LinkEvent,
+    SecurityState, Status,
 };
 use bt_classic_rfcomm::{MAX_DATA_EVENT, RfcommEvent, RfcommSession, frame};
 
@@ -861,5 +862,23 @@ impl<
                 self.write_ready_queued = false;
             }
         }
+    }
+}
+
+impl<
+    const MAX_DLCS: usize,
+    const TX_CAPACITY: usize,
+    const RX_BACKLOG: usize,
+    const MAX_EVENTS: usize,
+> CoreEventHandler for Spp<MAX_DLCS, TX_CAPACITY, RX_BACKLOG, MAX_EVENTS>
+{
+    type Error = Error;
+
+    fn owned_psms(&self) -> &[u16] {
+        &[bt_classic_rfcomm::PSM]
+    }
+
+    fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Self::Error> {
+        Spp::handle_core_event(self, now, event)
     }
 }

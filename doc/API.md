@@ -41,6 +41,9 @@ impl Stack<...> {
     pub fn poll_command(&mut self) -> Option<hci::Command>;
     pub fn poll_acl<'a>(&'a mut self, out: &'a mut [u8]) -> Option<AclTx<'a>>;
     pub fn poll_event(&mut self) -> Option<Event<'_>>;
+    pub fn poll_routed_event(&mut self) -> Option<RoutedEvent<'_>>;
+    pub fn register_psm(&mut self, psm: u16, policy: PsmPolicy) -> Result<(), Error>;
+    pub fn set_psm_owner(&mut self, psm: u16, owner: OwnerId) -> Result<(), Error>;
     pub fn max_acl_fragment(&self) -> usize;
 
     // Buffer sizes for the caller's transport, so it never has to guess.
@@ -49,6 +52,37 @@ impl Stack<...> {
     pub const MAX_SCO_PACKET: usize;
     pub const MAX_CONTROLLER_PACKET: usize;
 }
+```
+
+`poll_routed_event` returns the event together with an optional `OwnerId`.
+Channel-scoped L2CAP events carry the owner assigned to their PSM or channel;
+link, security, GAP, SDP, and SCO events are broadcast. The core also exposes
+`CoreEventHandler`, `RoutedHandler`, `assign_owners`, and `dispatch` for
+composed applications:
+
+```rust
+pub trait CoreEventHandler {
+    type Error: core::fmt::Debug;
+    fn owned_psms(&self) -> &[u16];
+    fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Self::Error>;
+}
+
+pub struct RoutedHandler<'a> { /* private */ }
+impl<'a> RoutedHandler<'a> {
+    pub fn new<H: CoreEventHandler>(owner: OwnerId, handler: &'a mut H) -> Self;
+}
+
+pub fn assign_owners<S: StackOps + ?Sized>(
+    stack: &mut S,
+    handlers: &[RoutedHandler<'_>],
+) -> Result<(), Error>;
+
+pub fn dispatch(
+    now: Instant,
+    routed: RoutedEvent<'_>,
+    handlers: &mut [RoutedHandler<'_>],
+    on_error: &mut dyn FnMut(&dyn core::fmt::Debug),
+);
 ```
 
 Events borrow the stack's internal storage. With the `alloc` feature,
@@ -145,13 +179,22 @@ pub enum L2capAction<'a> {
 ```
 
 `L2capAction::apply` applies an action to any `StackOps` implementation using
-the core's bounded `PendingActions` retry bundle. Profiles with extra
-operations (HFP/HSP SCO) wrap it in their own action enum, which implements the
-core's `ProfileAction` trait. `StackOps` covers the SCO control operations
+the core's bounded `PendingActions` retry bundle. `L2capAction::apply_for` does
+the same on behalf of an `OwnerId` and rejects an operation against a channel
+that belongs to another facade with `Error::NotOwner`. The ownerless `apply` is
+equivalent to `apply_for(OwnerId::UNOWNED)`: it works on unowned channels but is
+rejected on an owned one.
+
+Profiles with extra operations (HFP/HSP SCO) wrap the L2CAP action in their own
+enum, which implements the core's `ProfileAction` trait; `apply_for` forwards
+the owner to the wrapped action. `StackOps` covers the SCO control operations
 (`setup_sco`, `accept_sco`, `reject_sco`, `disconnect_sco`) as well as
 `sco_send`, so every profile action can be applied generically. Every facade
-implements `ActionSource`, whose action type is a GAT, so `drive` can apply its
-queue and retry deferred operations in one call.
+implements `ActionSource`, whose action type is a GAT, so `drive_for` can apply
+its queue and retry deferred operations in one call.
+
+A connect assigns its channel to the action owner. Accept and reject may claim a
+channel that has no owner yet; send and disconnect require an exact match.
 
 `PendingActions::sco` defers SCO control as well as SCO sends. A `WouldBlock`
 from setup, accept, reject, or disconnect is queued in submission order and
@@ -159,12 +202,14 @@ retried on the next pass; `NotFound` on those operations is treated as already
 done (the link or request is gone). Any other error is surfaced, and `drive`
 stops at that action and leaves the rest of the queue for the next call.
 
-`bt_classic_core::drive(facade, stack, now, &mut pending)` applies the queued
-actions and retries deferred ones in one call:
+`bt_classic_core::drive_for(facade, owner, stack, now, &mut pending)` applies
+the queued actions on behalf of `owner` and retries deferred ones in one call.
+`drive` is the ownerless shorthand:
 
 ```rust
 pub trait ProfileAction {
     fn apply<S: StackOps>(self, stack: &mut S, now: Instant, pending: &mut PendingActions) -> Result<(), Error>;
+    fn apply_for<S: StackOps>(self, owner: OwnerId, stack: &mut S, now: Instant, pending: &mut PendingActions) -> Result<(), Error>;
 }
 
 pub trait ActionSource {
@@ -172,13 +217,20 @@ pub trait ActionSource {
     fn poll_action(&mut self) -> Option<Self::Action<'_>>;
 }
 
-pub fn drive<F: ActionSource, S: StackOps>(
+pub fn drive_for<F: ActionSource, S: StackOps>(
     facade: &mut F,
+    owner: OwnerId,
     stack: &mut S,
     now: Instant,
     pending: &mut PendingActions,
 ) -> Result<(), Error>;
+
+pub fn drive<F: ActionSource, S: StackOps>(/* ... */) -> Result<(), Error>;
 ```
+
+`bt_classic_embassy::Actions` mirrors this with `drive_for` and
+`drive_obex_for`. Use the `_for` variant whenever the facade has an `OwnerId`;
+the deferred-action queues preserve the owner across `WouldBlock` retries.
 
 ## SDP record helpers
 

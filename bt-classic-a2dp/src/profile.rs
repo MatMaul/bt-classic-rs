@@ -5,7 +5,8 @@
 //! the application applies to the core `Stack`.
 
 use bt_classic_core::{
-    ChannelId, ConnHandle, Event, L2capAction, L2capEvent, SdpEvent, SecurityRequirements, Status,
+    ChannelId, ConnHandle, Event, L2capAction, L2capEvent, OwnerId, SdpEvent, SecurityRequirements,
+    Status,
     sdp::{Discovery as CoreDiscovery, DiscoveryAction, DiscoveryError, well_known},
 };
 
@@ -86,7 +87,23 @@ impl MediaTx<'_> {
         &self,
         stack: &mut impl bt_classic_core::StackOps,
     ) -> Result<(), bt_classic_core::Error> {
-        stack.l2cap_send(self.cid, self.data)
+        self.apply_for(OwnerId::UNOWNED, stack)
+    }
+
+    /// Sends this packet on behalf of `owner`.
+    ///
+    /// The media channel must belong to `owner`; a channel owned by another
+    /// facade is rejected with [`bt_classic_core::Error::NotOwner`].
+    pub fn apply_for(
+        &self,
+        owner: OwnerId,
+        stack: &mut impl bt_classic_core::StackOps,
+    ) -> Result<(), bt_classic_core::Error> {
+        match stack.l2cap_owner(self.cid) {
+            Some(channel_owner) if channel_owner == owner => stack.l2cap_send(self.cid, self.data),
+            Some(_) => Err(bt_classic_core::Error::NotOwner),
+            None => Err(bt_classic_core::Error::NotFound),
+        }
     }
 }
 

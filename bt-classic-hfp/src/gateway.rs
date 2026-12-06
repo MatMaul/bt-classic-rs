@@ -17,7 +17,8 @@ use bt_classic_core::{debug, info, warn};
 use bt_classic_core::Error as CoreError;
 use bt_classic_core::collections::Deque;
 use bt_classic_core::{
-    BdAddr, ConnHandle, Event, Instant, PendingActions, Profile, ProfileAction, StackOps, Status,
+    BdAddr, ConnHandle, CoreEventHandler, Event, Instant, OwnerId, PendingActions, Profile,
+    ProfileAction, StackOps, Status,
 };
 use bt_classic_rfcomm::{MAX_DATA_EVENT, RfcommEvent};
 
@@ -81,6 +82,20 @@ impl AudioGatewayAction<'_> {
             Self::Hsp(action) => action.apply(stack, now, pending),
         }
     }
+
+    /// Applies this action on behalf of `owner`.
+    pub fn apply_for<S: StackOps>(
+        self,
+        owner: OwnerId,
+        stack: &mut S,
+        now: Instant,
+        pending: &mut PendingActions,
+    ) -> Result<(), CoreError> {
+        match self {
+            Self::Hfp(action) => action.apply_for(owner, stack, now, pending),
+            Self::Hsp(action) => action.apply_for(owner, stack, now, pending),
+        }
+    }
 }
 
 impl ProfileAction for AudioGatewayAction<'_> {
@@ -91,6 +106,16 @@ impl ProfileAction for AudioGatewayAction<'_> {
         pending: &mut PendingActions,
     ) -> Result<(), CoreError> {
         AudioGatewayAction::apply(self, stack, now, pending)
+    }
+
+    fn apply_for<S: StackOps>(
+        self,
+        owner: OwnerId,
+        stack: &mut S,
+        now: Instant,
+        pending: &mut PendingActions,
+    ) -> Result<(), CoreError> {
+        AudioGatewayAction::apply_for(self, owner, stack, now, pending)
     }
 }
 
@@ -1090,6 +1115,20 @@ impl RfcommStep {
             },
             RfcommEvent::Error(error) => Self::Error(error),
         }
+    }
+}
+
+impl<'a, const SCO_PACKET: usize, const EVENT_COUNT: usize> CoreEventHandler
+    for AudioGateway<'a, SCO_PACKET, EVENT_COUNT>
+{
+    type Error = Error;
+
+    fn owned_psms(&self) -> &[u16] {
+        &[bt_classic_rfcomm::PSM]
+    }
+
+    fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Self::Error> {
+        AudioGateway::handle_core_event(self, now, event)
     }
 }
 

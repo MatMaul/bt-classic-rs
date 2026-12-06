@@ -9,9 +9,10 @@
 //! [`PendingActions`] and must be retried with [`PendingActions::retry`] on a
 //! later service pass.
 
+use crate::ops::authorize_l2cap;
 use crate::{
     AttributeRange, ChannelId, ConnHandle, ConnectionResult, Error, Instant, L2capChannelParams,
-    PendingActions, StackOps, Uuid,
+    OwnerId, PendingActions, StackOps, Uuid,
 };
 
 /// An SDP or L2CAP operation an application applies to a [`StackOps`] stack.
@@ -82,7 +83,12 @@ pub enum L2capAction<'a> {
 }
 
 impl L2capAction<'_> {
-    /// Applies this action to the core stack.
+    /// Applies this action to the core stack as an unowned caller.
+    ///
+    /// This is equivalent to [`Self::apply_for`] with [`OwnerId::UNOWNED`]. It
+    /// works on channels that have no owner and is rejected with
+    /// [`Error::NotOwner`] on a channel owned by a profile facade. Use
+    /// [`Self::apply_for`] when the action came from a facade that has an owner.
     ///
     /// Operations that return [`Error::WouldBlock`] are queued in `pending` and
     /// must be retried with [`PendingActions::retry`] on a later service pass.
@@ -93,6 +99,22 @@ impl L2capAction<'_> {
     /// return the core error because they have no deferred form.
     pub fn apply<S: StackOps>(
         self,
+        stack: &mut S,
+        now: Instant,
+        pending: &mut PendingActions,
+    ) -> Result<(), Error> {
+        self.apply_for(OwnerId::UNOWNED, stack, now, pending)
+    }
+
+    /// Applies this action on behalf of `owner`.
+    ///
+    /// Channel-scoped variants are rejected with [`Error::NotOwner`] when the
+    /// channel belongs to another facade. A connect assigns the new channel to
+    /// `owner`. Accept and reject may claim a channel that has no owner yet;
+    /// send and disconnect require the channel to belong to `owner`.
+    pub fn apply_for<S: StackOps>(
+        self,
+        owner: OwnerId,
         stack: &mut S,
         now: Instant,
         pending: &mut PendingActions,
@@ -111,17 +133,39 @@ impl L2capAction<'_> {
                 handle,
                 psm,
                 params,
-            } => pending.l2cap.connect(stack, now, handle, psm, params),
-            Self::Accept { cid, params } => match stack.l2cap_accept_with_params(cid, params) {
-                Ok(()) | Err(Error::NotFound) => Ok(()),
-                Err(error) => Err(error),
-            },
-            Self::Reject { cid, result } => match stack.l2cap_reject(cid, result) {
-                Ok(()) | Err(Error::NotFound) => Ok(()),
-                Err(error) => Err(error),
-            },
-            Self::Send { cid, data } => pending.l2cap.send(stack, cid, data),
-            Self::Disconnect { cid } => pending.l2cap.disconnect(stack, cid),
+            } => pending
+                .l2cap
+                .connect_for(stack, now, handle, psm, params, owner),
+            Self::Accept { cid, params } => {
+                let claim = match authorize_l2cap(stack, cid, owner, true) {
+                    Ok(claim) => claim,
+                    Err(Error::NotFound) => return Ok(()),
+                    Err(error) => return Err(error),
+                };
+                match stack.l2cap_accept_with_params(cid, params) {
+                    Ok(()) => {
+                        if claim {
+                            let _ = stack.l2cap_set_owner(cid, owner);
+                        }
+                        Ok(())
+                    }
+                    Err(Error::NotFound) => Ok(()),
+                    Err(error) => Err(error),
+                }
+            }
+            Self::Reject { cid, result } => {
+                match authorize_l2cap(stack, cid, owner, true) {
+                    Ok(_) => {}
+                    Err(Error::NotFound) => return Ok(()),
+                    Err(error) => return Err(error),
+                }
+                match stack.l2cap_reject(cid, result) {
+                    Ok(()) | Err(Error::NotFound) => Ok(()),
+                    Err(error) => Err(error),
+                }
+            }
+            Self::Send { cid, data } => pending.l2cap.send_for(stack, cid, data, owner),
+            Self::Disconnect { cid } => pending.l2cap.disconnect_for(stack, cid, owner),
         }
     }
 }
@@ -147,6 +191,25 @@ pub trait ProfileAction {
         now: Instant,
         pending: &mut PendingActions,
     ) -> Result<(), Error>;
+
+    /// Applies this action on behalf of `owner`.
+    ///
+    /// The default implementation ignores the owner and calls [`Self::apply`].
+    /// Action types that wrap an [`L2capAction`] should forward the owner to the
+    /// wrapped action so channel ownership is enforced.
+    fn apply_for<S: StackOps>(
+        self,
+        owner: OwnerId,
+        stack: &mut S,
+        now: Instant,
+        pending: &mut PendingActions,
+    ) -> Result<(), Error>
+    where
+        Self: Sized,
+    {
+        let _ = owner;
+        self.apply(stack, now, pending)
+    }
 }
 
 impl ProfileAction for L2capAction<'_> {
@@ -157,6 +220,16 @@ impl ProfileAction for L2capAction<'_> {
         pending: &mut PendingActions,
     ) -> Result<(), Error> {
         L2capAction::apply(self, stack, now, pending)
+    }
+
+    fn apply_for<S: StackOps>(
+        self,
+        owner: OwnerId,
+        stack: &mut S,
+        now: Instant,
+        pending: &mut PendingActions,
+    ) -> Result<(), Error> {
+        L2capAction::apply_for(self, owner, stack, now, pending)
     }
 }
 
@@ -189,8 +262,23 @@ pub fn drive<F: ActionSource, S: StackOps>(
     now: Instant,
     pending: &mut PendingActions,
 ) -> Result<(), Error> {
+    drive_for(facade, OwnerId::UNOWNED, stack, now, pending)
+}
+
+/// Applies every action `facade` queued on behalf of `owner`, then retries
+/// deferred operations.
+///
+/// This is [`drive`] with channel ownership enforced for every action the
+/// facade emits.
+pub fn drive_for<F: ActionSource, S: StackOps>(
+    facade: &mut F,
+    owner: OwnerId,
+    stack: &mut S,
+    now: Instant,
+    pending: &mut PendingActions,
+) -> Result<(), Error> {
     while let Some(action) = facade.poll_action() {
-        action.apply(stack, now, pending)?;
+        action.apply_for(owner, stack, now, pending)?;
     }
     pending.retry(stack, now)
 }

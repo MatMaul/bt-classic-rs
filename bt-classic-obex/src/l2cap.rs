@@ -8,9 +8,9 @@
 
 use bt_classic_core::collections::Deque;
 use bt_classic_core::{
-    BdAddr, ChannelDirection, ChannelId, ConnHandle, ConnectionResult, Event, Instant, L2capAction,
-    L2capChannelParams, L2capEvent, LinkEvent, PsmPolicy, SdpEvent, SecurityRequirements,
-    SecurityState, StackOps, Status, Uuid, sdp::SDP_PSM,
+    BdAddr, ChannelDirection, ChannelId, ConnHandle, ConnectionResult, CoreEventHandler, Event,
+    Instant, L2capAction, L2capChannelParams, L2capEvent, LinkEvent, PsmPolicy, SdpEvent,
+    SecurityRequirements, SecurityState, StackOps, Status, Uuid, sdp::SDP_PSM,
 };
 
 use crate::error::Error;
@@ -1064,5 +1064,24 @@ impl<
         } else {
             ObexState::Idle
         };
+    }
+}
+
+impl<
+    const PACKET: usize,
+    const BODY: usize,
+    const ACTIONS: usize,
+    const EVENTS: usize,
+    const OUT: usize,
+> CoreEventHandler for ObexL2cap<PACKET, BODY, ACTIONS, EVENTS, OUT>
+{
+    type Error = Error;
+
+    fn owned_psms(&self) -> &[u16] {
+        core::slice::from_ref(&self.local_psm)
+    }
+
+    fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Self::Error> {
+        ObexL2cap::handle_core_event(self, now, event)
     }
 }

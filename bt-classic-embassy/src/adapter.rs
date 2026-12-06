@@ -364,6 +364,10 @@ mod tests {
             None
         }
 
+        fn poll_routed_event(&mut self) -> Option<bt_classic_core::RoutedEvent<'_>> {
+            None
+        }
+
         fn disconnect(
             &mut self,
             _handle: ConnHandle,

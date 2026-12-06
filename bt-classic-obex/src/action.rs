@@ -12,7 +12,7 @@
 //! polling the adapter again.
 
 use bt_classic_core::{
-    ConnHandle, Error as CoreError, Instant, L2capAction, PendingActions, StackOps,
+    ConnHandle, Error as CoreError, Instant, L2capAction, OwnerId, PendingActions, StackOps,
 };
 use bt_classic_rfcomm::RfcommSession;
 
@@ -135,8 +135,19 @@ impl ObexAction<'_> {
         now: Instant,
         pending: &mut PendingActions,
     ) -> Result<(), CoreError> {
+        self.apply_l2cap_for(OwnerId::UNOWNED, stack, now, pending)
+    }
+
+    /// Applies an L2CAP-only action on behalf of `owner`.
+    pub fn apply_l2cap_for<S: StackOps>(
+        self,
+        owner: OwnerId,
+        stack: &mut S,
+        now: Instant,
+        pending: &mut PendingActions,
+    ) -> Result<(), CoreError> {
         match self {
-            Self::L2cap(action) => action.apply(stack, now, pending),
+            Self::L2cap(action) => action.apply_for(owner, stack, now, pending),
             Self::Rfcomm(_) => Err(CoreError::InvalidParameter),
         }
     }
@@ -159,8 +170,29 @@ impl ObexAction<'_> {
         now: Instant,
         pending: &mut PendingActions,
     ) -> Result<(), Error> {
+        self.apply_for(OwnerId::UNOWNED, stack, rfcomm, now, pending)
+    }
+
+    /// Applies the action on behalf of `owner`, using `rfcomm` for the RFCOMM
+    /// variants.
+    pub fn apply_for<
+        S: StackOps,
+        const MAX_DLCS: usize,
+        const TX_CAPACITY: usize,
+        const RX_BACKLOG: usize,
+        const MAX_EVENTS: usize,
+    >(
+        self,
+        owner: OwnerId,
+        stack: &mut S,
+        rfcomm: &mut RfcommSession<MAX_DLCS, TX_CAPACITY, RX_BACKLOG, MAX_EVENTS>,
+        now: Instant,
+        pending: &mut PendingActions,
+    ) -> Result<(), Error> {
         match self {
-            Self::L2cap(action) => action.apply(stack, now, pending).map_err(Error::Core),
+            Self::L2cap(action) => action
+                .apply_for(owner, stack, now, pending)
+                .map_err(Error::Core),
             Self::Rfcomm(action) => action.apply(rfcomm, now).map_err(Error::Rfcomm),
         }
     }

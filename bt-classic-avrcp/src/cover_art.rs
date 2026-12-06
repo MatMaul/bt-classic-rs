@@ -760,3 +760,22 @@ impl<
         AvrcpCoverArt::next_deadline(self)
     }
 }
+
+impl<
+    const PACKET: usize,
+    const BODY: usize,
+    const ACTIONS: usize,
+    const EVENTS: usize,
+    const OUT: usize,
+> bt_classic_core::CoreEventHandler for AvrcpCoverArt<PACKET, BODY, ACTIONS, EVENTS, OUT>
+{
+    type Error = Error;
+
+    fn owned_psms(&self) -> &[u16] {
+        &[bt_classic_obex::PSM]
+    }
+
+    fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Self::Error> {
+        AvrcpCoverArt::handle_core_event(self, now, event)
+    }
+}

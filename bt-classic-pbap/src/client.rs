@@ -7,7 +7,8 @@
 //! shared `RfcommSession` and applies the RFCOMM actions this facade emits.
 
 use bt_classic_core::{
-    ConnHandle, Event, Instant, L2capAction, L2capEvent, LinkEvent, SdpEvent, sdp::SDP_PSM,
+    ConnHandle, CoreEventHandler, Event, Instant, L2capAction, L2capEvent, LinkEvent, SdpEvent,
+    sdp::SDP_PSM,
 };
 use bt_classic_obex::sdp::{Bearer, BearerPreference};
 use bt_classic_obex::{
@@ -747,5 +748,24 @@ impl<
         if self.error.is_none() {
             self.error = Some(error);
         }
+    }
+}
+
+impl<
+    const PACKET: usize,
+    const BODY: usize,
+    const ACTIONS: usize,
+    const EVENTS: usize,
+    const OUT: usize,
+> CoreEventHandler for PbapClient<PACKET, BODY, ACTIONS, EVENTS, OUT>
+{
+    type Error = Error;
+
+    fn owned_psms(&self) -> &[u16] {
+        &[bt_classic_obex::PSM]
+    }
+
+    fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Self::Error> {
+        PbapClient::handle_core_event(self, now, event)
     }
 }

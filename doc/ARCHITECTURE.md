@@ -446,9 +446,10 @@ profile crate exposes:
 
 - `handle_core_event(now, &event)` to consume a borrowed core event.
 - `bt_classic_core::L2capAction` values for SDP/L2CAP operations, applied with
-  `L2capAction::apply` (profiles with SCO add a profile action enum that wraps
-  it). OBEX profiles with an RFCOMM bearer emit `bt_classic_obex::ObexAction`,
-  applying RFCOMM variants to a shared `RfcommSession`.
+  `L2capAction::apply_for` / `drive_for` so channel ownership is enforced
+  (profiles with SCO add a profile action enum that wraps it). OBEX profiles
+  with an RFCOMM bearer emit `bt_classic_obex::ObexAction`, applying RFCOMM
+  variants to a shared `RfcommSession`.
 - `handle_timeout`/`next_deadline` for profile timers.
 - PSM policy and registration helpers.
 
@@ -481,12 +482,21 @@ The core provides the bounded `PendingActions` bundle (`PendingL2cap`,
 ### Multi-profile composition
 
 
-- Every facade consumes the whole core event stream through
-  `handle_core_event(now, &event)`, so each facade sees every
-  `L2capChannelRequest`, `L2capChannelOpened`, and `L2capData`. A
-  facade must ignore PSMs and CIDs it does not own; do not reject a foreign PSM
-  or disconnect a foreign channel, or a composed app tears down another
-  profile's channel.
+- The core tags channel-scoped L2CAP events with the [`OwnerId`] assigned to
+  their PSM or channel. `Stack::poll_routed_event` returns a `RoutedEvent`; the
+  ownerless `Stack::poll_event` remains available when routing is not needed.
+- An application assigns one owner to each facade, registers the facade's PSMs,
+  and calls `assign_owners` (or `Stack::set_psm_owner`) with the same owner it
+  passes to `RoutedHandler`. `dispatch(now, routed, handlers, on_error)` then
+  delivers an owned L2CAP event only to the matching facade and broadcasts
+  link, security, GAP, SDP, and SCO events to every facade.
+- Facades still ignore foreign PSMs and CIDs defensively, but routing no longer
+  depends on every facade re-deriving the same filter. Shared-PSM
+  multiplexers (the RFCOMM session) own the bearer and route DLCIs to their
+  sub-profiles.
+- Facades that are driven directly can keep calling their inherent
+  `handle_core_event`; `CoreEventHandler` is the object-safe adapter used by
+  `dispatch`.
 - `L2capAccept`/`L2capReject` treat `NotFound` as a no-op because a peer may
   close an inbound channel before the action is applied.
 - The core has a single per-link SDP client, so start one discovery at a time
@@ -595,15 +605,25 @@ does not poll a second outbound packet until that one is delivered.
   completes. Register PSMs from `Application::service` after the `Event::Ready`
   event, not in `main` before `Runner::run`. The A2DP, HFP, and HSP examples do
   this on their first post-`Ready` service pass.
-- **Multi-profile event fan-out:** every facade consumes the whole core event
-  stream through `handle_core_event(now, &event)`, so every profile facade in an
-  application sees every
-  `L2capChannelRequest`, `L2capChannelOpened`, and `L2capData`. A facade must
-  ignore PSMs and CIDs it does not own; do not reject a foreign PSM or
-  disconnect a foreign channel, or a composed app tears down another profile's
-  channel (an A2DP source used to disconnect the AVRCP control channel this
-  way). `L2capAccept`/`L2capReject` also treat `NotFound` as a no-op because a
-  peer may close an inbound channel before the action is applied.
+- **Multi-profile event fan-out:** use `poll_routed_event` plus `dispatch` so
+  each facade only receives channel-scoped L2CAP events for the owner assigned
+  to its PSMs. If an application still calls every facade's
+  `handle_core_event` directly, each facade must ignore PSMs and CIDs it does
+  not own; do not reject a foreign PSM or disconnect a foreign channel, or a
+  composed app tears down another profile's channel (an A2DP source used to
+  disconnect the AVRCP control channel this way).
+  `L2capAccept`/`L2capReject` also treat `NotFound` as a no-op because a peer
+  may close an inbound channel before the action is applied.
+- **Unowned channels are broadcast:** channels created before `set_psm_owner`
+  (or for a PSM that was never assigned) have `OwnerId::UNOWNED` and are
+  delivered to every handler, preserving the old behavior.
+- **Apply actions on behalf of their owner:** use `L2capAction::apply_for`,
+  `ProfileAction::apply_for`, `drive_for`, or `Actions::drive_for`. These reject
+  a send or disconnect against a channel owned by another facade with
+  `Error::NotOwner`. The ownerless `apply`/`drive` path uses
+  `OwnerId::UNOWNED`; it works on unowned channels and is rejected on owned
+  ones. A connect assigns the new channel to the action owner, and accept or
+  reject may claim a channel that has not been assigned yet.
 - **`bt-hci` adapter:** `ControllerToHostPacket::Sync` exposes no raw header
   accessor, and both `SyncPacket::handle()` and
   `AclPacket::handle()` assert on reserved handles `0xF00`–`0xFFF`; validate

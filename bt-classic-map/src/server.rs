@@ -7,7 +7,7 @@
 //! connection at a time; if an L2CAP session is already active, RFCOMM attempts
 //! are ignored.
 
-use bt_classic_core::{ConnHandle, Event, Instant};
+use bt_classic_core::{ConnHandle, CoreEventHandler, Event, Instant};
 use bt_classic_obex::sdp::Bearer;
 use bt_classic_obex::{
     ObexAction, ObexEvent, ObexL2cap, ObexL2capConfig, ObexOperation, ObexRfcomm, ObexRfcommConfig,
@@ -552,5 +552,24 @@ impl<
                 end_of_body,
             },
         )
+    }
+}
+
+impl<
+    const PACKET: usize,
+    const BODY: usize,
+    const ACTIONS: usize,
+    const EVENTS: usize,
+    const OUT: usize,
+> CoreEventHandler for MapServer<PACKET, BODY, ACTIONS, EVENTS, OUT>
+{
+    type Error = Error;
+
+    fn owned_psms(&self) -> &[u16] {
+        &[bt_classic_obex::PSM]
+    }
+
+    fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Self::Error> {
+        MapServer::handle_core_event(self, now, event)
     }
 }

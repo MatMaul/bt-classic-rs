@@ -341,6 +341,51 @@ impl Default for L2capChannelParams {
     }
 }
 
+/// An opaque routing key that identifies the profile facade owning a PSM or a
+/// channel.
+///
+/// The core never interprets an owner. An application assigns one owner to
+/// each facade, registers the facade's PSMs with that owner, and routes
+/// channel-scoped events by [`crate::RoutedEvent::owner`]. Channels that no
+/// facade owns (for example an internal SDP channel) use [`Self::UNOWNED`],
+/// which the dispatcher treats as a broadcast event.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, derive_more::Debug)]
+#[debug("OwnerId({})", _0)]
+pub struct OwnerId(u8);
+
+impl OwnerId {
+    /// The owner value assigned to channels and PSMs with no facade.
+    pub const UNOWNED: Self = Self(0);
+
+    /// Creates an owner from a raw value.
+    ///
+    /// Applications normally allocate values from `1..=u8::MAX`; `0` is
+    /// reserved for [`Self::UNOWNED`].
+    #[must_use]
+    pub const fn new(raw: u8) -> Self {
+        Self(raw)
+    }
+
+    /// Returns the raw value.
+    #[must_use]
+    pub const fn raw(self) -> u8 {
+        self.0
+    }
+}
+
+impl Default for OwnerId {
+    fn default() -> Self {
+        Self::UNOWNED
+    }
+}
+
+#[cfg(feature = "defmt")]
+impl defmt::Format for OwnerId {
+    fn format(&self, f: defmt::Formatter<'_>) {
+        defmt::write!(f, "OwnerId({=u8})", self.0);
+    }
+}
+
 /// A local L2CAP channel identifier.
 ///
 /// Only dynamically allocated connection-oriented channels are exposed to the
@@ -625,6 +670,8 @@ pub struct ChannelInfo {
     pub remote_cid: Option<u16>,
     /// Protocol/service multiplexer value.
     pub psm: u16,
+    /// Routing owner assigned to the channel, or [`OwnerId::UNOWNED`].
+    pub owner: OwnerId,
     /// Current channel state.
     pub state: ChannelState,
     /// Whether the local stack opened this channel or accepted it from the

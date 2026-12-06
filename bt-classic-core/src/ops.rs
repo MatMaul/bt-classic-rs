@@ -12,9 +12,165 @@
 
 use crate::action::ActionSource;
 use crate::{
-    AttributeRange, ChannelId, ConnHandle, ConnectionResult, Error, Instant, L2capChannelParams,
-    PsmPolicy, ScoParams, Stack, Status, Uuid,
+    AttributeRange, ChannelId, ConnHandle, ConnectionResult, Error, Event, Instant,
+    L2capChannelParams, OwnerId, PsmPolicy, RoutedEvent, ScoParams, Stack, Status, Uuid,
 };
+
+/// A profile facade that consumes core events.
+///
+/// Implementing this trait lets an application hand its facades to [`dispatch`],
+/// which delivers channel-scoped L2CAP events only to the facade that owns the
+/// PSM or channel and broadcasts link, GAP, SDP, and SCO events to every facade.
+///
+/// An implementation usually forwards to the facade's inherent
+/// `handle_core_event` method:
+///
+/// ```ignore
+/// impl CoreEventHandler for MyFacade {
+///     type Error = MyError;
+///
+///     fn owned_psms(&self) -> &[u16] {
+///         &[MY_PSM]
+///     }
+///
+///     fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Self::Error> {
+///         MyFacade::handle_core_event(self, now, event)
+///     }
+/// }
+/// ```
+pub trait CoreEventHandler {
+    /// Error returned when the facade rejects an event.
+    type Error: core::fmt::Debug;
+
+    /// Returns the PSMs this facade owns.
+    ///
+    /// The dispatcher assigns these PSMs to the facade's [`OwnerId`] with
+    /// [`StackOps::set_psm_owner`]. A facade that owns no PSM returns an empty
+    /// slice.
+    fn owned_psms(&self) -> &[u16];
+
+    /// Consumes one core event.
+    fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Self::Error>;
+}
+
+/// Object-safe form of [`CoreEventHandler`] with type-erased errors.
+///
+/// This trait is implemented for every [`CoreEventHandler`], so applications do
+/// not implement it directly.
+pub trait DynCoreEventHandler {
+    /// Returns the PSMs this facade owns.
+    fn owned_psms(&self) -> &[u16];
+
+    /// Consumes one core event and reports a rejection to `on_error`.
+    fn handle_core_event(
+        &mut self,
+        now: Instant,
+        event: &Event<'_>,
+        on_error: &mut dyn FnMut(&dyn core::fmt::Debug),
+    );
+}
+
+impl<T: CoreEventHandler> DynCoreEventHandler for T {
+    fn owned_psms(&self) -> &[u16] {
+        CoreEventHandler::owned_psms(self)
+    }
+
+    fn handle_core_event(
+        &mut self,
+        now: Instant,
+        event: &Event<'_>,
+        on_error: &mut dyn FnMut(&dyn core::fmt::Debug),
+    ) {
+        if let Err(error) = CoreEventHandler::handle_core_event(self, now, event) {
+            on_error(&error);
+        }
+    }
+}
+
+/// A facade paired with the owner assigned to it.
+///
+/// Build one for each facade and pass the slice to [`dispatch`]. The owner must
+/// be the same value used to register the facade's PSMs, or assigned later with
+/// [`assign_owners`].
+pub struct RoutedHandler<'a> {
+    owner: OwnerId,
+    handler: &'a mut dyn DynCoreEventHandler,
+}
+
+impl<'a> RoutedHandler<'a> {
+    /// Pairs a facade with its owner.
+    pub fn new<H: CoreEventHandler>(owner: OwnerId, handler: &'a mut H) -> Self {
+        Self { owner, handler }
+    }
+
+    /// Returns the owner assigned to the facade.
+    #[must_use]
+    pub const fn owner(&self) -> OwnerId {
+        self.owner
+    }
+}
+
+/// Assigns every facade's declared PSMs to its owner.
+///
+/// Call this after the facades have registered their PSM policies and before
+/// the first core event is dispatched. A declared PSM that is not registered
+/// is skipped, so a facade can declare an optional service that its
+/// configuration disabled.
+pub fn assign_owners<S: StackOps + ?Sized>(
+    stack: &mut S,
+    handlers: &[RoutedHandler<'_>],
+) -> Result<(), Error> {
+    for routed in handlers {
+        for &psm in routed.handler.owned_psms() {
+            match stack.set_psm_owner(psm, routed.owner) {
+                Ok(()) | Err(Error::NotFound) => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Delivers one routed core event to the facades that should see it.
+///
+/// Channel-scoped L2CAP events go only to the facade whose [`OwnerId`] matches
+/// [`RoutedEvent::owner`]. Every other event is broadcast to all handlers. A
+/// facade rejection is passed to `on_error`; the remaining handlers still see
+/// the event.
+pub fn dispatch(
+    now: Instant,
+    routed: RoutedEvent<'_>,
+    handlers: &mut [RoutedHandler<'_>],
+    on_error: &mut dyn FnMut(&dyn core::fmt::Debug),
+) {
+    for handler in handlers.iter_mut() {
+        if routed.is_for(handler.owner) {
+            handler
+                .handler
+                .handle_core_event(now, &routed.event, on_error);
+        }
+    }
+}
+
+/// Checks whether `owner` may operate on `cid`.
+///
+/// Returns `Ok(true)` when the channel is unowned and the caller may claim it.
+/// Returns `Ok(false)` when the channel already belongs to `owner`. A missing
+/// channel reports [`Error::NotFound`], which action application treats as a
+/// completed teardown.
+pub(crate) fn authorize_l2cap<S: StackOps + ?Sized>(
+    stack: &S,
+    cid: ChannelId,
+    owner: OwnerId,
+    claim_unowned: bool,
+) -> Result<bool, Error> {
+    match stack.l2cap_owner(cid) {
+        None => Err(Error::NotFound),
+        Some(channel_owner) if channel_owner == owner => Ok(false),
+        Some(OwnerId::UNOWNED) if claim_unowned && owner != OwnerId::UNOWNED => Ok(true),
+        Some(_) => Err(Error::NotOwner),
+    }
+}
 
 /// The stack operations profile actions require.
 ///
@@ -24,6 +180,9 @@ use crate::{
 pub trait StackOps {
     /// Registers or updates a PSM policy.
     fn register_psm(&mut self, psm: u16, policy: PsmPolicy) -> Result<(), Error>;
+
+    /// Assigns a registered PSM to a profile facade.
+    fn set_psm_owner(&mut self, psm: u16, owner: OwnerId) -> Result<(), Error>;
 
     /// Opens the SDP channel to `handle`.
     fn sdp_connect(&mut self, now: Instant, handle: ConnHandle) -> Result<(), Error>;
@@ -42,6 +201,12 @@ pub trait StackOps {
 
     /// Continues an SDP transaction after a partial response.
     fn sdp_continue(&mut self, handle: ConnHandle) -> Result<(), Error>;
+
+    /// Returns the facade that owns `cid`, or `None` when the channel is gone.
+    fn l2cap_owner(&self, cid: ChannelId) -> Option<OwnerId>;
+
+    /// Assigns an existing channel to a facade.
+    fn l2cap_set_owner(&mut self, cid: ChannelId, owner: OwnerId) -> Result<(), Error>;
 
     /// Opens an outbound L2CAP channel with explicit parameters.
     fn l2cap_connect_with_params(
@@ -117,6 +282,10 @@ impl<
         Stack::register_psm(self, psm, policy)
     }
 
+    fn set_psm_owner(&mut self, psm: u16, owner: OwnerId) -> Result<(), Error> {
+        Stack::set_psm_owner(self, psm, owner)
+    }
+
     fn sdp_connect(&mut self, now: Instant, handle: ConnHandle) -> Result<(), Error> {
         Stack::sdp_connect(self, now, handle)
     }
@@ -137,6 +306,14 @@ impl<
 
     fn sdp_continue(&mut self, handle: ConnHandle) -> Result<(), Error> {
         Stack::sdp_continue(self, handle)
+    }
+
+    fn l2cap_owner(&self, cid: ChannelId) -> Option<OwnerId> {
+        Stack::l2cap_owner(self, cid)
+    }
+
+    fn l2cap_set_owner(&mut self, cid: ChannelId, owner: OwnerId) -> Result<(), Error> {
+        Stack::l2cap_set_owner(self, cid, owner)
     }
 
     fn l2cap_connect_with_params(
@@ -221,4 +398,83 @@ pub trait Profile: ActionSource {
 
     /// Returns the next profile deadline.
     fn next_deadline(&self) -> Option<Instant>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ChannelId, ConnHandle, Event, OwnerId, RoutedEvent};
+
+    struct Recorder {
+        seen: u32,
+    }
+
+    impl CoreEventHandler for Recorder {
+        type Error = core::convert::Infallible;
+
+        fn owned_psms(&self) -> &[u16] {
+            &[]
+        }
+
+        fn handle_core_event(
+            &mut self,
+            _now: Instant,
+            _event: &Event<'_>,
+        ) -> Result<(), Self::Error> {
+            self.seen += 1;
+            Ok(())
+        }
+    }
+
+    fn data_event() -> Event<'static> {
+        Event::L2capData {
+            handle: ConnHandle::new(1).unwrap(),
+            cid: ChannelId::new(0x40).unwrap(),
+            data: &[0x01, 0x02],
+        }
+    }
+
+    #[test]
+    fn dispatch_routes_owned_events_to_one_facade() {
+        let now = Instant::from_micros(0);
+        let mut first = Recorder { seen: 0 };
+        let mut second = Recorder { seen: 0 };
+        {
+            let mut handlers = [
+                RoutedHandler::new(OwnerId::new(1), &mut first),
+                RoutedHandler::new(OwnerId::new(2), &mut second),
+            ];
+            let mut on_error = |_error: &dyn core::fmt::Debug| unreachable!();
+            dispatch(
+                now,
+                RoutedEvent::new(data_event(), Some(OwnerId::new(2))),
+                &mut handlers,
+                &mut on_error,
+            );
+        }
+        assert_eq!(first.seen, 0);
+        assert_eq!(second.seen, 1);
+    }
+
+    #[test]
+    fn dispatch_broadcasts_unowned_events() {
+        let now = Instant::from_micros(0);
+        let mut first = Recorder { seen: 0 };
+        let mut second = Recorder { seen: 0 };
+        {
+            let mut handlers = [
+                RoutedHandler::new(OwnerId::new(1), &mut first),
+                RoutedHandler::new(OwnerId::new(2), &mut second),
+            ];
+            let mut on_error = |_error: &dyn core::fmt::Debug| unreachable!();
+            dispatch(
+                now,
+                RoutedEvent::new(data_event(), None),
+                &mut handlers,
+                &mut on_error,
+            );
+        }
+        assert_eq!(first.seen, 1);
+        assert_eq!(second.seen, 1);
+    }
 }

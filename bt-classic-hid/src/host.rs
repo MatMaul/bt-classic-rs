@@ -11,8 +11,9 @@ use bt_classic_core::{debug, info, warn};
 use bt_classic_core::collections::{Deque, Vec};
 
 use bt_classic_core::{
-    BdAddr, ChannelDirection, ChannelId, ConnHandle, ConnectionResult, Error as CoreError, Event,
-    Instant, L2capAction, L2capEvent, LinkEvent, SdpEvent, SecurityState, Status, sdp::SDP_PSM,
+    BdAddr, ChannelDirection, ChannelId, ConnHandle, ConnectionResult, CoreEventHandler,
+    Error as CoreError, Event, Instant, L2capAction, L2capEvent, LinkEvent, SdpEvent,
+    SecurityState, Status, sdp::SDP_PSM,
 };
 
 use crate::common::{OutMessage, QueuedAction, QueuedEvent};
@@ -1527,6 +1528,26 @@ impl<
 
 /// A HID host with the default capacities.
 pub type DefaultHidHost = HidHost<4, 256, 256, 8, 8, 4>;
+
+impl<
+    const DEVICES: usize,
+    const REPORT: usize,
+    const DESCRIPTOR: usize,
+    const ACTIONS: usize,
+    const EVENTS: usize,
+    const OUT: usize,
+> CoreEventHandler for HidHost<DEVICES, REPORT, DESCRIPTOR, ACTIONS, EVENTS, OUT>
+{
+    type Error = Error;
+
+    fn owned_psms(&self) -> &[u16] {
+        &[CONTROL_CHANNEL_PSM, INTERRUPT_CHANNEL_PSM]
+    }
+
+    fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Self::Error> {
+        HidHost::handle_core_event(self, now, event)
+    }
+}
 
 #[cfg(test)]
 mod tests {

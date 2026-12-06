@@ -16,8 +16,9 @@
 
 use crate::collections::Deque;
 
+use crate::ops::authorize_l2cap;
 use crate::{
-    ChannelId, ConnHandle, Error, Instant, L2capChannelParams, ScoParams, StackOps, Status,
+    ChannelId, ConnHandle, Error, Instant, L2capChannelParams, OwnerId, ScoParams, StackOps, Status,
 };
 
 const MAX_PENDING_CONNECTS: usize = 4;
@@ -42,9 +43,16 @@ const MAX_PENDING_SDP: usize = 8;
 /// custom stack configuration is reported as `NoResources`.
 #[derive(Debug, Default)]
 pub struct PendingL2cap {
-    connects: Deque<(ConnHandle, u16, L2capChannelParams), MAX_PENDING_CONNECTS>,
-    sends: Deque<(ChannelId, crate::collections::Vec<u8, MAX_PENDING_SDU>), MAX_PENDING_SENDS>,
-    disconnects: Deque<ChannelId, MAX_PENDING_DISCONNECTS>,
+    connects: Deque<(ConnHandle, u16, L2capChannelParams, OwnerId), MAX_PENDING_CONNECTS>,
+    sends: Deque<
+        (
+            ChannelId,
+            OwnerId,
+            crate::collections::Vec<u8, MAX_PENDING_SDU>,
+        ),
+        MAX_PENDING_SENDS,
+    >,
+    disconnects: Deque<(ChannelId, OwnerId), MAX_PENDING_DISCONNECTS>,
 }
 
 impl PendingL2cap {
@@ -73,11 +81,31 @@ impl PendingL2cap {
         psm: u16,
         params: L2capChannelParams,
     ) -> Result<(), Error> {
+        self.connect_for(stack, now, handle, psm, params, OwnerId::UNOWNED)
+    }
+
+    /// Opens a channel on behalf of `owner`, or queues the request for a later
+    /// retry.
+    pub fn connect_for(
+        &mut self,
+        stack: &mut impl StackOps,
+        now: Instant,
+        handle: ConnHandle,
+        psm: u16,
+        params: L2capChannelParams,
+        owner: OwnerId,
+    ) -> Result<(), Error> {
         match stack.l2cap_connect_with_params(now, handle, psm, params) {
-            Ok(_) | Err(Error::NotFound) => Ok(()),
+            Ok(cid) => {
+                if owner != OwnerId::UNOWNED {
+                    let _ = stack.l2cap_set_owner(cid, owner);
+                }
+                Ok(())
+            }
+            Err(Error::NotFound) => Ok(()),
             Err(Error::WouldBlock) => self
                 .connects
-                .push_back((handle, psm, params))
+                .push_back((handle, psm, params, owner))
                 .map_err(|_| Error::NoResources),
             Err(error) => Err(error),
         }
@@ -90,6 +118,22 @@ impl PendingL2cap {
         cid: ChannelId,
         data: &[u8],
     ) -> Result<(), Error> {
+        self.send_for(stack, cid, data, OwnerId::UNOWNED)
+    }
+
+    /// Sends one SDU on behalf of `owner`, or queues it for a later retry.
+    pub fn send_for(
+        &mut self,
+        stack: &mut impl StackOps,
+        cid: ChannelId,
+        data: &[u8],
+        owner: OwnerId,
+    ) -> Result<(), Error> {
+        match authorize_l2cap(stack, cid, owner, false) {
+            Ok(_) => {}
+            Err(Error::NotFound) => return Ok(()),
+            Err(error) => return Err(error),
+        }
         match stack.l2cap_send(cid, data) {
             Ok(()) | Err(Error::NotFound) => Ok(()),
             Err(Error::WouldBlock) => {
@@ -97,7 +141,7 @@ impl PendingL2cap {
                 copy.extend_from_slice(data)
                     .map_err(|_| Error::NoResources)?;
                 self.sends
-                    .push_back((cid, copy))
+                    .push_back((cid, owner, copy))
                     .map_err(|_| Error::NoResources)
             }
             Err(Error::UnexpectedEvent) => {
@@ -111,11 +155,27 @@ impl PendingL2cap {
 
     /// Disconnects a channel or queues the request for a later retry.
     pub fn disconnect(&mut self, stack: &mut impl StackOps, cid: ChannelId) -> Result<(), Error> {
+        self.disconnect_for(stack, cid, OwnerId::UNOWNED)
+    }
+
+    /// Disconnects a channel on behalf of `owner`, or queues the request for a
+    /// later retry.
+    pub fn disconnect_for(
+        &mut self,
+        stack: &mut impl StackOps,
+        cid: ChannelId,
+        owner: OwnerId,
+    ) -> Result<(), Error> {
+        match authorize_l2cap(stack, cid, owner, false) {
+            Ok(_) => {}
+            Err(Error::NotFound) => return Ok(()),
+            Err(error) => return Err(error),
+        }
         match stack.l2cap_disconnect(cid) {
             Ok(()) | Err(Error::NotFound) => Ok(()),
             Err(Error::WouldBlock) => self
                 .disconnects
-                .push_back(cid)
+                .push_back((cid, owner))
                 .map_err(|_| Error::NoResources),
             Err(error) => Err(error),
         }
@@ -124,24 +184,34 @@ impl PendingL2cap {
     /// Retries every deferred operation that can make progress.
     pub fn retry(&mut self, stack: &mut impl StackOps, now: Instant) -> Result<(), Error> {
         let mut connects = core::mem::take(&mut self.connects);
-        while let Some((handle, psm, params)) = connects.pop_front() {
+        while let Some((handle, psm, params, owner)) = connects.pop_front() {
             match stack.l2cap_connect_with_params(now, handle, psm, params) {
-                Ok(_) | Err(Error::NotFound) => {}
+                Ok(cid) => {
+                    if owner != OwnerId::UNOWNED {
+                        let _ = stack.l2cap_set_owner(cid, owner);
+                    }
+                }
+                Err(Error::NotFound) => {}
                 Err(Error::WouldBlock) => self
                     .connects
-                    .push_back((handle, psm, params))
+                    .push_back((handle, psm, params, owner))
                     .map_err(|_| Error::NoResources)?,
                 Err(error) => return Err(error),
             }
         }
 
         let mut disconnects = core::mem::take(&mut self.disconnects);
-        while let Some(cid) = disconnects.pop_front() {
+        while let Some((cid, owner)) = disconnects.pop_front() {
+            match authorize_l2cap(stack, cid, owner, false) {
+                Ok(_) => {}
+                Err(Error::NotFound | Error::NotOwner) => continue,
+                Err(error) => return Err(error),
+            }
             match stack.l2cap_disconnect(cid) {
                 Ok(()) | Err(Error::NotFound) => {}
                 Err(Error::WouldBlock) => self
                     .disconnects
-                    .push_back(cid)
+                    .push_back((cid, owner))
                     .map_err(|_| Error::NoResources)?,
                 Err(error) => return Err(error),
             }
@@ -150,12 +220,17 @@ impl PendingL2cap {
         // Stop at the first busy channel so SDUs keep their submission order.
         let mut sends = core::mem::take(&mut self.sends);
         let mut blocked = false;
-        while let Some((cid, data)) = sends.pop_front() {
+        while let Some((cid, owner, data)) = sends.pop_front() {
+            match authorize_l2cap(stack, cid, owner, false) {
+                Ok(_) => {}
+                Err(Error::NotFound | Error::NotOwner) => continue,
+                Err(error) => return Err(error),
+            }
             match stack.l2cap_send(cid, &data) {
                 Ok(()) | Err(Error::NotFound) => {}
                 Err(Error::WouldBlock) => {
                     self.sends
-                        .push_back((cid, data))
+                        .push_back((cid, owner, data))
                         .map_err(|_| Error::NoResources)?;
                     blocked = true;
                     break;
@@ -551,6 +626,10 @@ mod tests {
             unreachable!()
         }
 
+        fn set_psm_owner(&mut self, _psm: u16, _owner: crate::OwnerId) -> Result<(), Error> {
+            unreachable!()
+        }
+
         fn sdp_connect(&mut self, _now: Instant, _handle: ConnHandle) -> Result<(), Error> {
             unreachable!()
         }
@@ -570,6 +649,18 @@ mod tests {
         }
 
         fn sdp_continue(&mut self, _handle: ConnHandle) -> Result<(), Error> {
+            unreachable!()
+        }
+
+        fn l2cap_owner(&self, _cid: ChannelId) -> Option<crate::OwnerId> {
+            unreachable!()
+        }
+
+        fn l2cap_set_owner(
+            &mut self,
+            _cid: ChannelId,
+            _owner: crate::OwnerId,
+        ) -> Result<(), Error> {
             unreachable!()
         }
 

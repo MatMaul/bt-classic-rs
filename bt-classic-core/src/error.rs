@@ -38,6 +38,9 @@ pub enum Error {
     /// The requested connection, channel, or procedure does not exist.
     #[display("not found")]
     NotFound,
+    /// The operation targets a channel owned by another profile facade.
+    #[display("channel is owned by another facade")]
+    NotOwner,
     /// The link does not satisfy the security requirements of the operation.
     #[display("insufficient link security")]
     InsufficientSecurity,

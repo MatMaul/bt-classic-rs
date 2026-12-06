@@ -3,7 +3,7 @@
 use crate::addr::{BdAddr, ClassOfDevice, ConnHandle, LinkKey, LinkKeyType, Role};
 use crate::gap::{DeviceInfo, SecurityRequirements, SecurityState};
 use crate::hci::Status;
-use crate::l2cap::{ChannelDirection, ChannelId};
+use crate::l2cap::{ChannelDirection, ChannelId, OwnerId};
 use crate::sco::ScoLinkType;
 use crate::sdp::{AttributeList, SdpError};
 use crate::stack::InitStage;
@@ -380,6 +380,38 @@ pub enum Event<'a> {
         /// Configuration error.
         error: SdpError,
     },
+}
+
+/// An application event together with the facade that owns it.
+///
+/// The core stamps channel-scoped L2CAP events with the [`OwnerId`] assigned
+/// to their PSM or channel. Link, GAP, SDP, SCO, and other broadcast events
+/// have no owner. Use [`crate::dispatch`] to deliver a routed event to the
+/// facades that should see it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct RoutedEvent<'a> {
+    /// The event.
+    pub event: Event<'a>,
+    /// The owning facade, or `None` for a broadcast event.
+    pub owner: Option<OwnerId>,
+}
+
+impl<'a> RoutedEvent<'a> {
+    /// Creates a routed event.
+    #[must_use]
+    pub const fn new(event: Event<'a>, owner: Option<OwnerId>) -> Self {
+        Self { event, owner }
+    }
+
+    /// Returns whether this event should be delivered to `owner`.
+    ///
+    /// A broadcast event is delivered to every facade; an owned event is
+    /// delivered only to the facade with the matching owner.
+    #[must_use]
+    pub fn is_for(&self, owner: OwnerId) -> bool {
+        self.owner.is_none_or(|event_owner| event_owner == owner)
+    }
 }
 
 impl<'a> Event<'a> {

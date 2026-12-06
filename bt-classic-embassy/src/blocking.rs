@@ -204,7 +204,7 @@ where
             }
         }
 
-        while let Some(event) = stack.poll_event() {
+        while let Some(event) = stack.poll_routed_event() {
             app.handle_event(now, event);
         }
         app.service(now, stack).map_err(Error::Stack)?;

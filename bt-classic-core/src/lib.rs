@@ -108,12 +108,12 @@ pub mod log;
 #[cfg(not(any(feature = "log", feature = "defmt")))]
 mod log_noop;
 
-pub use action::{ActionSource, L2capAction, ProfileAction, drive};
+pub use action::{ActionSource, L2capAction, ProfileAction, drive, drive_for};
 pub use addr::{
     BdAddr, ClassOfDevice, ConnHandle, IoCapabilities, LinkKey, LinkKeyType, PinCode, Role,
 };
 pub use error::Error;
-pub use event::{Event, L2capEvent, LinkEvent, SdpEvent};
+pub use event::{Event, L2capEvent, LinkEvent, RoutedEvent, SdpEvent};
 pub use gap::{
     AUTH_REQUIREMENT_BONDING, AUTH_REQUIREMENT_DEDICATED_BONDING, AUTH_REQUIREMENT_MITM,
     ConnectionInfo, DeviceInfo, DisconnectReason, Eir, EirAdvertisement, EirRecord, EirRecords,
@@ -130,10 +130,13 @@ pub use l2cap::{
     ERTM_DEFAULT_RETRANSMISSION_TIMEOUT, ERTM_DEFAULT_TX_WINDOW, ERTM_MAX_MONITOR_TIMEOUT,
     ERTM_MAX_RETRANSMISSION_TIMEOUT, ERTM_MAX_TX_WINDOW, ERTM_MIN_MONITOR_TIMEOUT,
     ERTM_MIN_RETRANSMISSION_TIMEOUT, ERTM_MIN_TX_WINDOW, ErtmCounters, ErtmParams,
-    L2capChannelParams, L2capMode, L2capModeMask, MIN_DYNAMIC_CID, MIN_MTU, PsmPolicy,
+    L2capChannelParams, L2capMode, L2capModeMask, MIN_DYNAMIC_CID, MIN_MTU, OwnerId, PsmPolicy,
     SIGNALING_CID,
 };
-pub use ops::{Profile, StackOps};
+pub use ops::{
+    CoreEventHandler, DynCoreEventHandler, Profile, RoutedHandler, StackOps, assign_owners,
+    dispatch,
+};
 #[cfg(feature = "alloc")]
 pub use owned_event::{OwnedDeviceInfo, OwnedEvent};
 pub use pending::{PendingActions, PendingL2cap, PendingSco, PendingSdp};

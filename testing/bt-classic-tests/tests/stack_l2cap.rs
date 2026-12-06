@@ -1,8 +1,8 @@
 mod support;
 
 use bt_classic_core::{
-    ChannelId, ChannelState, ConnHandle, DefaultStack, Event, Instant, PbFlag, PsmPolicy,
-    StackConfig, Status,
+    ChannelId, ChannelState, ConnHandle, DefaultStack, Error, Event, Instant, L2capAction,
+    L2capChannelParams, OwnerId, PbFlag, PendingActions, PsmPolicy, StackConfig, Status,
 };
 use support::{
     fake_controller::FakeController,
@@ -737,5 +737,168 @@ fn second_sdu_is_dropped_until_the_first_event_is_drained() {
         !events
             .iter()
             .any(|event| matches!(event, TestEvent::Data { data, .. } if data == &[4, 5, 6]))
+    );
+}
+
+#[test]
+fn actions_are_rejected_on_a_foreign_channel() {
+    let now = Instant::from_micros(0);
+    let mut ca = FakeController::default();
+    let mut cb = FakeController::default();
+    ca.acl_mtu = 672;
+    cb.acl_mtu = 672;
+
+    let mut a = initialized(&ca, now);
+    let mut b = initialized(&cb, now);
+    let handle = ConnHandle::new(1).unwrap();
+    establish_link(&mut a, &ca, now, handle, PEER_A);
+    establish_link(&mut b, &cb, now, handle, PEER_B);
+
+    let owner = OwnerId::new(1);
+    b.register_psm(PSM, PsmPolicy::accepting(672)).unwrap();
+    b.set_psm_owner(PSM, owner).unwrap();
+
+    let _ = a.l2cap_connect(now, handle, PSM).unwrap();
+    pump(&mut a, &ca, &mut b, &cb, now);
+
+    let cid_b = loop {
+        match b.poll_event() {
+            Some(Event::L2capChannelOpened { cid, .. }) => break cid,
+            Some(_) => continue,
+            None => panic!("responder did not report an opened channel"),
+        }
+    };
+    while a.poll_event().is_some() {}
+
+    let mut pending = PendingActions::default();
+    let foreign = OwnerId::new(2);
+    assert_eq!(
+        L2capAction::Send {
+            cid: cid_b,
+            data: &[1],
+        }
+        .apply_for(foreign, &mut b, now, &mut pending),
+        Err(Error::NotOwner)
+    );
+    assert_eq!(
+        L2capAction::Disconnect { cid: cid_b }.apply_for(foreign, &mut b, now, &mut pending),
+        Err(Error::NotOwner)
+    );
+    // The ownerless shorthand is not a wildcard on an owned channel.
+    assert_eq!(
+        L2capAction::Send {
+            cid: cid_b,
+            data: &[1],
+        }
+        .apply(&mut b, now, &mut pending),
+        Err(Error::NotOwner)
+    );
+
+    L2capAction::Send {
+        cid: cid_b,
+        data: &[1],
+    }
+    .apply_for(owner, &mut b, now, &mut pending)
+    .unwrap();
+}
+
+#[test]
+fn accepting_an_unowned_request_claims_it_for_the_action_owner() {
+    let now = Instant::from_micros(0);
+    let mut ca = FakeController::default();
+    let mut cb = FakeController::default();
+    ca.acl_mtu = 672;
+    cb.acl_mtu = 672;
+
+    let mut a = initialized(&ca, now);
+    let mut b = initialized(&cb, now);
+    let handle = ConnHandle::new(1).unwrap();
+    establish_link(&mut a, &ca, now, handle, PEER_A);
+    establish_link(&mut b, &cb, now, handle, PEER_B);
+
+    b.register_psm(PSM, PsmPolicy::manual(672)).unwrap();
+    let _ = a.l2cap_connect(now, handle, PSM).unwrap();
+    pump(&mut a, &ca, &mut b, &cb, now);
+
+    let cid_b = loop {
+        match b.poll_event() {
+            Some(Event::L2capChannelRequest { cid, .. }) => break cid,
+            Some(_) => continue,
+            None => panic!("responder did not report a channel request"),
+        }
+    };
+    assert_eq!(b.l2cap_owner(cid_b), Some(OwnerId::UNOWNED));
+
+    let owner = OwnerId::new(4);
+    let mut pending = PendingActions::default();
+    L2capAction::Accept {
+        cid: cid_b,
+        params: L2capChannelParams::basic(672),
+    }
+    .apply_for(owner, &mut b, now, &mut pending)
+    .unwrap();
+    assert_eq!(b.l2cap_owner(cid_b), Some(owner));
+
+    pump(&mut a, &ca, &mut b, &cb, now);
+    assert_eq!(
+        L2capAction::Disconnect { cid: cid_b }.apply_for(
+            OwnerId::new(5),
+            &mut b,
+            now,
+            &mut pending
+        ),
+        Err(Error::NotOwner)
+    );
+}
+
+#[test]
+fn channel_events_carry_the_psm_owner() {
+    let now = Instant::from_micros(0);
+    let mut ca = FakeController::default();
+    let mut cb = FakeController::default();
+    ca.acl_mtu = 672;
+    cb.acl_mtu = 672;
+
+    let mut a = initialized(&ca, now);
+    let mut b = initialized(&cb, now);
+    let handle = ConnHandle::new(1).unwrap();
+    establish_link(&mut a, &ca, now, handle, PEER_A);
+    establish_link(&mut b, &cb, now, handle, PEER_B);
+
+    let owner = OwnerId::new(7);
+    b.register_psm(PSM, PsmPolicy::accepting(672)).unwrap();
+    b.set_psm_owner(PSM, owner).unwrap();
+
+    let _ = a.l2cap_connect(now, handle, PSM).unwrap();
+    pump(&mut a, &ca, &mut b, &cb, now);
+
+    let mut saw_opened = false;
+    while let Some(routed) = b.poll_routed_event() {
+        match &routed.event {
+            Event::L2capChannelRequest { psm, .. } | Event::L2capChannelOpened { psm, .. }
+                if *psm == PSM =>
+            {
+                assert_eq!(routed.owner, Some(owner));
+                if matches!(&routed.event, Event::L2capChannelOpened { .. }) {
+                    saw_opened = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    assert!(saw_opened, "responder did not report an opened channel");
+
+    // The initiator never registered an owner for the PSM, so its outbound
+    // channel is reported as a broadcast event.
+    let mut saw_initiator_opened = false;
+    while let Some(routed) = a.poll_routed_event() {
+        if matches!(&routed.event, Event::L2capChannelOpened { psm, .. } if *psm == PSM) {
+            assert_eq!(routed.owner, None);
+            saw_initiator_opened = true;
+        }
+    }
+    assert!(
+        saw_initiator_opened,
+        "initiator did not report an opened channel"
     );
 }

@@ -15,8 +15,8 @@ use bt_classic_a2dp::codec::{
 use bt_classic_a2dp::{A2dpEvent, A2dpSource, SourceConfig, SourceState};
 use bt_classic_core::pcm::PcmRing;
 use bt_classic_core::{
-    BdAddr, ChannelId, ConnHandle, Duration, Error as CoreError, Event, Instant, PendingActions,
-    StackOps,
+    BdAddr, ChannelId, ConnHandle, CoreEventHandler, Duration, Error as CoreError, Event, Instant,
+    OwnerId, PendingActions, StackOps,
 };
 use defmt::{debug, info, warn};
 use static_cell::StaticCell;
@@ -56,6 +56,9 @@ const SAMPLE_RATE: SamplingFrequency = SamplingFrequency::Hz44100;
 /// A2DP high-quality point, which matters when the controller's ACL queue
 /// stalls during RF retries. The tone does not need the extra bitrate.
 const TARGET_BITRATE: u32 = 229_000;
+
+/// The owner assigned to the A2DP source facade.
+pub const A2DP_OWNER: OwnerId = OwnerId::new(1);
 
 /// How long to wait for the sink to open the AVDTP signaling channel itself.
 ///
@@ -142,8 +145,7 @@ impl A2dpTone {
         }
     }
 
-    /// Applies a core event.
-    pub fn on_event(&mut self, now: Instant, event: &Event<'_>) {
+    fn observe_media(&mut self, now: Instant, event: &Event<'_>) {
         let media_cid = self.source.media_cid();
         if let Event::L2capTxReady { cid } = event
             && Some(*cid) == media_cid
@@ -161,9 +163,6 @@ impl A2dpTone {
         {
             self.media_ready = false;
             self.media_blocked_at = None;
-        }
-        if let Err(error) = self.source.handle_core_event(now, event) {
-            warn!("a2dp: input rejected: {}", error);
         }
     }
 
@@ -237,7 +236,9 @@ impl A2dpTone {
         stack: &mut S,
         pending: &mut PendingActions,
     ) {
-        if let Err(error) = bt_classic_core::drive(&mut self.source, stack, now, pending) {
+        if let Err(error) =
+            bt_classic_core::drive_for(&mut self.source, A2DP_OWNER, stack, now, pending)
+        {
             warn!("a2dp: action failed: {}", error);
         }
 
@@ -254,7 +255,7 @@ impl A2dpTone {
         if self.media_ready
             && let Some(media) = self.source.poll_media()
         {
-            match media.apply(stack) {
+            match media.apply_for(A2DP_OWNER, stack) {
                 Ok(()) => {
                     if let Some(last) = self.last_media_at {
                         let gap = now.elapsed_since(last).as_millis();
@@ -404,6 +405,19 @@ impl A2dpTone {
                 _ => break,
             }
         }
+    }
+}
+
+impl CoreEventHandler for A2dpTone {
+    type Error = bt_classic_a2dp::Error;
+
+    fn owned_psms(&self) -> &[u16] {
+        &[bt_classic_a2dp::AVDTP_PSM]
+    }
+
+    fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Self::Error> {
+        self.observe_media(now, event);
+        self.source.handle_core_event(now, event)
     }
 }
 

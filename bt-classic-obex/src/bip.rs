@@ -7,7 +7,8 @@
 //! typed BIP helpers on top of the generic [`crate::ObexSession`].
 
 use bt_classic_core::{
-    ConnHandle, Event, L2capAction, SecurityRequirements, Status, Uuid, sdp::well_known,
+    ConnHandle, CoreEventHandler, Event, L2capAction, SecurityRequirements, Status, Uuid,
+    sdp::well_known,
 };
 
 pub use crate::sdp;
@@ -837,6 +838,52 @@ impl<
     #[must_use]
     pub const fn protocol_errors(&self) -> u32 {
         self.session.protocol_errors()
+    }
+}
+
+impl<
+    const PACKET: usize,
+    const BODY: usize,
+    const ACTIONS: usize,
+    const EVENTS: usize,
+    const OUT: usize,
+> CoreEventHandler for BipClient<PACKET, BODY, ACTIONS, EVENTS, OUT>
+{
+    type Error = Error;
+
+    fn owned_psms(&self) -> &[u16] {
+        CoreEventHandler::owned_psms(&self.session)
+    }
+
+    fn handle_core_event(
+        &mut self,
+        now: bt_classic_core::Instant,
+        event: &Event<'_>,
+    ) -> Result<(), Self::Error> {
+        BipClient::handle_core_event(self, now, event)
+    }
+}
+
+impl<
+    const PACKET: usize,
+    const BODY: usize,
+    const ACTIONS: usize,
+    const EVENTS: usize,
+    const OUT: usize,
+> CoreEventHandler for BipServer<PACKET, BODY, ACTIONS, EVENTS, OUT>
+{
+    type Error = Error;
+
+    fn owned_psms(&self) -> &[u16] {
+        CoreEventHandler::owned_psms(&self.session)
+    }
+
+    fn handle_core_event(
+        &mut self,
+        now: bt_classic_core::Instant,
+        event: &Event<'_>,
+    ) -> Result<(), Self::Error> {
+        BipServer::handle_core_event(self, now, event)
     }
 }
 

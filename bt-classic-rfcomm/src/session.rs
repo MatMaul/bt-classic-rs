@@ -12,8 +12,8 @@ use bt_classic_core::{debug, info, warn};
 
 use bt_classic_core::collections::{Deque, Vec};
 use bt_classic_core::{
-    ChannelDirection, ChannelId, ConnHandle, ConnectionResult, Duration, Event, Instant,
-    L2capAction, L2capChannelParams, L2capEvent, LinkEvent, PsmPolicy, Status,
+    ChannelDirection, ChannelId, ConnHandle, ConnectionResult, CoreEventHandler, Duration, Event,
+    Instant, L2capAction, L2capChannelParams, L2capEvent, LinkEvent, PsmPolicy, Status,
 };
 
 use crate::error::{Error, FrameError};
@@ -2402,6 +2402,24 @@ impl<
 
     fn response_bit(&self) -> bool {
         matches!(self.role, Some(RfcommRole::Acceptor))
+    }
+}
+
+impl<
+    const MAX_DLCS: usize,
+    const TX_CAPACITY: usize,
+    const RX_BACKLOG: usize,
+    const MAX_EVENTS: usize,
+> CoreEventHandler for RfcommSession<MAX_DLCS, TX_CAPACITY, RX_BACKLOG, MAX_EVENTS>
+{
+    type Error = Error;
+
+    fn owned_psms(&self) -> &[u16] {
+        &[crate::PSM]
+    }
+
+    fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Self::Error> {
+        RfcommSession::handle_core_event(self, now, event)
     }
 }
 

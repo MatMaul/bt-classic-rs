@@ -27,8 +27,8 @@
 
 use bt_classic_core::collections::Deque;
 use bt_classic_core::{
-    BdAddr, ConnHandle, Event, Instant, L2capAction, L2capEvent, LinkEvent, SdpEvent,
-    SecurityRequirements, SecurityState, Status, Uuid, sdp::SDP_PSM,
+    BdAddr, ConnHandle, CoreEventHandler, Event, Instant, L2capAction, L2capEvent, LinkEvent,
+    SdpEvent, SecurityRequirements, SecurityState, Status, Uuid, sdp::SDP_PSM,
 };
 use bt_classic_rfcomm::{RfcommEvent, frame};
 
@@ -1168,6 +1168,25 @@ impl<
         } else {
             ObexState::Idle
         };
+    }
+}
+
+impl<
+    const PACKET: usize,
+    const BODY: usize,
+    const ACTIONS: usize,
+    const EVENTS: usize,
+    const OUT: usize,
+> CoreEventHandler for ObexRfcomm<PACKET, BODY, ACTIONS, EVENTS, OUT>
+{
+    type Error = Error;
+
+    fn owned_psms(&self) -> &[u16] {
+        &[]
+    }
+
+    fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Self::Error> {
+        ObexRfcomm::handle_core_event(self, now, event)
     }
 }
 

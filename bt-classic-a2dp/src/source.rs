@@ -6,8 +6,8 @@ use bt_classic_core::{debug, info, warn};
 use bt_classic_core::collections::Deque;
 use bt_classic_core::pcm::PcmRing;
 use bt_classic_core::{
-    BdAddr, ConnHandle, Duration, Error as CoreError, Event, Instant, L2capAction, L2capEvent,
-    LinkEvent, sdp::well_known,
+    BdAddr, ConnHandle, CoreEventHandler, Duration, Error as CoreError, Event, Instant,
+    L2capAction, L2capEvent, LinkEvent, sdp::well_known,
 };
 use bt_classic_sbc::{Encoder, Preferences};
 
@@ -947,6 +947,18 @@ impl<'a, const MEDIA_LEN: usize> bt_classic_core::ActionSource for A2dpSource<'a
 
     fn poll_action(&mut self) -> Option<L2capAction<'_>> {
         A2dpSource::poll_action(self)
+    }
+}
+
+impl<'a, const MEDIA_LEN: usize> CoreEventHandler for A2dpSource<'a, MEDIA_LEN> {
+    type Error = Error;
+
+    fn owned_psms(&self) -> &[u16] {
+        &[crate::AVDTP_PSM]
+    }
+
+    fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Self::Error> {
+        A2dpSource::handle_core_event(self, now, event)
     }
 }
 

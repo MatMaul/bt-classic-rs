@@ -36,8 +36,8 @@
 //! no clock and performs no I/O.
 
 use bt_classic_core::{
-    ConnHandle, Error as CoreError, Event, Instant, L2capAction, PendingActions, ProfileAction,
-    ScoParams, SecurityRequirements, StackOps, Status,
+    ConnHandle, Error as CoreError, Event, Instant, L2capAction, OwnerId, PendingActions,
+    ProfileAction, ScoParams, SecurityRequirements, StackOps, Status,
 };
 use bt_classic_rfcomm::RfcommConfig;
 
@@ -647,6 +647,20 @@ impl<'a> HfpAction<'a> {
             Self::DisconnectSco { handle } => pending.sco.disconnect(stack, handle),
         }
     }
+
+    /// Applies this action on behalf of `owner`.
+    pub fn apply_for<S: StackOps>(
+        self,
+        owner: OwnerId,
+        stack: &mut S,
+        now: Instant,
+        pending: &mut PendingActions,
+    ) -> Result<(), CoreError> {
+        match self {
+            Self::L2cap(action) => action.apply_for(owner, stack, now, pending),
+            other => other.apply(stack, now, pending),
+        }
+    }
 }
 
 impl ProfileAction for HfpAction<'_> {
@@ -657,6 +671,16 @@ impl ProfileAction for HfpAction<'_> {
         pending: &mut PendingActions,
     ) -> Result<(), CoreError> {
         HfpAction::apply(self, stack, now, pending)
+    }
+
+    fn apply_for<S: StackOps>(
+        self,
+        owner: OwnerId,
+        stack: &mut S,
+        now: Instant,
+        pending: &mut PendingActions,
+    ) -> Result<(), CoreError> {
+        HfpAction::apply_for(self, owner, stack, now, pending)
     }
 }
 
@@ -1006,6 +1030,24 @@ macro_rules! impl_hfp_facade {
 
             fn poll_action(&mut self) -> Option<HfpAction<'_>> {
                 <Self as HfpFacade>::poll_action(self)
+            }
+        }
+
+        impl<'a, const SCO_PACKET: usize, const EVENTS: usize> bt_classic_core::CoreEventHandler
+            for $type<'a, SCO_PACKET, EVENTS>
+        {
+            type Error = Error;
+
+            fn owned_psms(&self) -> &[u16] {
+                &[bt_classic_rfcomm::PSM]
+            }
+
+            fn handle_core_event(
+                &mut self,
+                now: Instant,
+                event: &Event<'_>,
+            ) -> Result<(), Self::Error> {
+                <Self as HfpFacade>::handle_core_event(self, now, event)
             }
         }
     };

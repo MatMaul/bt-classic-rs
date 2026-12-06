@@ -13,7 +13,7 @@ use crate::addr::{
     BdAddr, ClassOfDevice, ConnHandle, IoCapabilities, LinkKey, LinkKeyType, PinCode, Role,
 };
 use crate::error::Error;
-use crate::event::Event;
+use crate::event::{Event, RoutedEvent};
 use crate::gap::{
     AUTH_REQUIREMENT_MITM, ConnectionInfo, DeviceInfo, DisconnectReason, Eir, EirAdvertisement,
     InquiryParams, MAX_EIR_LEN, PairingAuthorization, RejectReason, RemoteVersion, ScanEnable,
@@ -31,7 +31,8 @@ use crate::hci::{
 };
 use crate::l2cap::{
     ChannelDirection, ChannelId, ChannelInfo, ConnectionResult, DEFAULT_MTU,
-    Effects as L2capEffects, ErtmCounters, L2capChannelParams, L2capEvent, L2capState, PsmPolicy,
+    Effects as L2capEffects, ErtmCounters, L2capChannelParams, L2capEvent, L2capState, OwnerId,
+    PsmPolicy,
 };
 use crate::sco::{
     ESCO_LINK_TYPE, PendingScoIncoming, PendingScoSetup, SCO_LINK_TYPE, ScoInfo, ScoLink,

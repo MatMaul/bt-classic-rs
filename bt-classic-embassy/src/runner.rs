@@ -9,8 +9,8 @@
 use bt_classic_core::{debug, info, warn};
 
 use bt_classic_core::{
-    AclTx, BdAddr, Command, ConnHandle, Error as CoreError, Event, Instant, PbFlag, PendingActions,
-    ScoTx, Stack, Status,
+    AclTx, BdAddr, Command, ConnHandle, Error as CoreError, Event, Instant, OwnerId, PbFlag,
+    PendingActions, RoutedEvent, ScoTx, Stack, Status,
 };
 use bt_hci::ControllerToHostPacket;
 use bt_hci::transport::Transport;
@@ -78,6 +78,9 @@ pub trait StackAccess {
 
     /// Returns the next application event.
     fn poll_event(&mut self) -> Option<Event<'_>>;
+
+    /// Returns the next application event with its owning facade.
+    fn poll_routed_event(&mut self) -> Option<RoutedEvent<'_>>;
 
     /// Disconnects an established ACL link.
     fn disconnect(&mut self, handle: ConnHandle, reason: Status) -> Result<(), CoreError>;
@@ -197,6 +200,10 @@ impl<
         Stack::poll_event(self)
     }
 
+    fn poll_routed_event(&mut self) -> Option<RoutedEvent<'_>> {
+        Stack::poll_routed_event(self)
+    }
+
     fn disconnect(&mut self, handle: ConnHandle, reason: Status) -> Result<(), CoreError> {
         Stack::disconnect(self, handle, reason)
     }
@@ -218,11 +225,13 @@ pub trait Application {
     /// The stack type this application drives.
     type Stack: StackAccess;
 
-    /// Handles one core event.
+    /// Handles one routed core event.
     ///
     /// The event borrows the stack, so queue any profile action and apply it
-    /// from [`Self::service`] after the event has been dropped.
-    fn handle_event(&mut self, now: Instant, event: Event<'_>);
+    /// from [`Self::service`] after the event has been dropped. Channel-scoped
+    /// L2CAP events carry their owner in [`RoutedEvent::owner`]; pass the whole
+    /// value to [`bt_classic_core::dispatch`] to route it.
+    fn handle_event(&mut self, now: Instant, event: RoutedEvent<'_>);
 
     /// Returns the next profile or media deadline.
     ///
@@ -346,6 +355,10 @@ impl Actions {
     }
 
     /// Applies the facade's queued actions, then retries deferred operations.
+    ///
+    /// This is equivalent to [`Self::drive_for`] with [`OwnerId::UNOWNED`].
+    /// Channel actions against a channel owned by another facade are rejected
+    /// with [`CoreError::NotOwner`].
     pub fn drive<F, S>(
         &mut self,
         facade: &mut F,
@@ -356,7 +369,23 @@ impl Actions {
         F: ActionSource,
         S: bt_classic_core::StackOps,
     {
-        bt_classic_core::drive(facade, stack, now, &mut self.pending)
+        self.drive_for(facade, OwnerId::UNOWNED, now, stack)
+    }
+
+    /// Applies the facade's queued actions on behalf of `owner`, then retries
+    /// deferred operations.
+    pub fn drive_for<F, S>(
+        &mut self,
+        facade: &mut F,
+        owner: OwnerId,
+        now: Instant,
+        stack: &mut S,
+    ) -> Result<(), CoreError>
+    where
+        F: ActionSource,
+        S: bt_classic_core::StackOps,
+    {
+        bt_classic_core::drive_for(facade, owner, stack, now, &mut self.pending)
     }
 
     /// Drives an OBEX facade that yields [`bt_classic_obex::ObexAction`].
@@ -388,11 +417,39 @@ impl Actions {
         F: bt_classic_obex::ObexActionSource,
         S: bt_classic_core::StackOps,
     {
+        self.drive_obex_for(facade, OwnerId::UNOWNED, rfcomm, now, stack)
+    }
+
+    /// Drives an OBEX facade on behalf of `owner`.
+    pub fn drive_obex_for<
+        F,
+        S,
+        const MAX_DLCS: usize,
+        const TX_CAPACITY: usize,
+        const RX_BACKLOG: usize,
+        const MAX_EVENTS: usize,
+    >(
+        &mut self,
+        facade: &mut F,
+        owner: OwnerId,
+        rfcomm: &mut bt_classic_rfcomm::RfcommSession<
+            MAX_DLCS,
+            TX_CAPACITY,
+            RX_BACKLOG,
+            MAX_EVENTS,
+        >,
+        now: Instant,
+        stack: &mut S,
+    ) -> Result<(), bt_classic_obex::Error>
+    where
+        F: bt_classic_obex::ObexActionSource,
+        S: bt_classic_core::StackOps,
+    {
         while let Some(action) = facade.poll_obex_action() {
             match action {
                 bt_classic_obex::ObexAction::L2cap(action) => {
                     action
-                        .apply(stack, now, &mut self.pending)
+                        .apply_for(owner, stack, now, &mut self.pending)
                         .map_err(bt_classic_obex::Error::Core)?;
                 }
                 bt_classic_obex::ObexAction::Rfcomm(bt_classic_obex::RfcommObexAction::Send {
@@ -703,7 +760,7 @@ where
 
         loop {
             now = core_now();
-            while let Some(event) = stack.poll_event() {
+            while let Some(event) = stack.poll_routed_event() {
                 app.handle_event(now, event);
             }
             app.service(now, stack).map_err(Error::Stack)?;

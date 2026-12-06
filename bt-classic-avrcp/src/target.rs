@@ -247,3 +247,28 @@ impl<
         AvrcpTarget::next_deadline(self)
     }
 }
+
+impl<
+    const CONTROL_MESSAGE: usize,
+    const BROWSING_MESSAGE: usize,
+    const PACKET: usize,
+    const METADATA: usize,
+    const EVENTS: usize,
+    const BROWSING_PACKET: usize,
+> bt_classic_core::CoreEventHandler
+    for AvrcpTarget<CONTROL_MESSAGE, BROWSING_MESSAGE, PACKET, METADATA, EVENTS, BROWSING_PACKET>
+{
+    type Error = Error;
+
+    fn owned_psms(&self) -> &[u16] {
+        if self.config().browsing {
+            &[crate::CONTROL_PSM, crate::BROWSING_PSM]
+        } else {
+            &[crate::CONTROL_PSM]
+        }
+    }
+
+    fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Self::Error> {
+        AvrcpTarget::handle_core_event(self, now, event)
+    }
+}

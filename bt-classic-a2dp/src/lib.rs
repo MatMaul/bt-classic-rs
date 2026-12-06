@@ -23,9 +23,10 @@
 //!
 //! Media is separate from the action queue: a source returns complete RTP
 //! packets from [`A2dpSource::poll_media`](source::A2dpSource::poll_media), and
-//! the application sends each [`MediaTx`] with `MediaTx::apply` (a busy channel
-//! drops the packet) or converts it with `L2capAction::from` to use the retry
-//! queue. A sink receives media as `L2capData` events and exposes decoded PCM
+//! the application sends each [`MediaTx`] with `MediaTx::apply_for` when the
+//! channel has an owner (a busy channel drops the packet) or converts it with
+//! `L2capAction::from` to use the retry queue. `MediaTx::apply` is the ownerless
+//! shorthand. A sink receives media as `L2capData` events and exposes decoded PCM
 //! through [`A2dpSink::read_pcm`](sink::A2dpSink::read_pcm).
 //!
 //! The PCM ring is caller-provided: [`A2dpSource::new`](source::A2dpSource::new)

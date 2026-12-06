@@ -2,8 +2,9 @@
 
 use bt_classic_core::collections::{Deque, Vec};
 use bt_classic_core::{
-    BdAddr, ChannelDirection, ChannelId, ConnHandle, ConnectionResult, Error as CoreError, Event,
-    Instant, L2capAction, L2capEvent, LinkEvent, SdpEvent, SecurityState, Status, sdp::SDP_PSM,
+    BdAddr, ChannelDirection, ChannelId, ConnHandle, ConnectionResult, CoreEventHandler,
+    Error as CoreError, Event, Instant, L2capAction, L2capEvent, LinkEvent, SdpEvent,
+    SecurityState, Status, sdp::SDP_PSM,
 };
 
 use crate::bnep::{
@@ -1209,3 +1210,23 @@ impl<
 
 /// A PAN facade with the default capacities.
 pub type DefaultPan = Pan<4, 1691, 8, 8, 4, 8>;
+
+impl<
+    const LINKS: usize,
+    const BUFFER: usize,
+    const ACTIONS: usize,
+    const EVENTS: usize,
+    const OUT: usize,
+    const FILTERS: usize,
+> CoreEventHandler for Pan<LINKS, BUFFER, ACTIONS, EVENTS, OUT, FILTERS>
+{
+    type Error = Error;
+
+    fn owned_psms(&self) -> &[u16] {
+        &[crate::bnep::PSM]
+    }
+
+    fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Self::Error> {
+        Pan::handle_core_event(self, now, event)
+    }
+}
