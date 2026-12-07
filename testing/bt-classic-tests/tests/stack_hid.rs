@@ -9,8 +9,8 @@
 mod support;
 
 use bt_classic_core::{
-    ConnHandle, Event, Instant, L2capAction, Role, SdpConfig, SecurityRequirements, SecurityState,
-    ServiceRecord, StackConfig, Status,
+    ConnHandle, Event, HostConfig, Instant, L2capAction, Role, SdpConfig, SecurityRequirements,
+    SecurityState, ServiceRecord, Status,
 };
 use bt_classic_hid::{
     CONTROL_PSM, HandshakeStatus, HidChannels, HidDevice, HidDeviceConfig, HidEvent, HidHost,
@@ -90,14 +90,14 @@ struct Harness {
 impl Harness {
     fn new(record: &'static [ServiceRecord], device_protocol: Protocol, report_ids: bool) -> Self {
         let now = Instant::from_micros(0);
-        let device_stack = StackConfig {
+        let device_stack = HostConfig {
             sdp: SdpConfig {
                 server: Some(record),
                 ..SdpConfig::default()
             },
-            ..StackConfig::default()
+            ..HostConfig::default()
         };
-        let mut pair = Pair::with_configs(1024, StackConfig::default(), device_stack);
+        let mut pair = Pair::with_configs(1024, HostConfig::default(), device_stack);
 
         let host = TestHost::new(HidHostConfig {
             security: Some(SecurityRequirements::NONE),

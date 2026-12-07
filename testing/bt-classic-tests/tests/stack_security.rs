@@ -1,9 +1,9 @@
 mod support;
 
 use bt_classic_core::{
-    BdAddr, ChannelState, ConnHandle, DefaultStack, Duration, Error, Event, Instant,
+    BdAddr, ChannelState, ConnHandle, DefaultHost, Duration, Error, Event, HostConfig, Instant,
     IoCapabilities, LinkKey, LinkKeyType, OobData, PbFlag, PinCode, PsmPolicy, SecurityManager,
-    SecurityRequirements, SecurityStage, SecurityState, StackConfig, Status, hci::codes::op,
+    SecurityRequirements, SecurityStage, SecurityState, Status, hci::codes::op,
 };
 use support::{
     fake_controller::FakeController,
@@ -14,7 +14,7 @@ const PEER: BdAddr = BdAddr::new([0x99, 0x88, 0x77, 0x66, 0x55, 0x44]);
 const PSM: u16 = 0x1001;
 const SIGNALING_CID: u16 = 0x0001;
 
-fn poll_one(stack: &mut DefaultStack) -> bt_classic_core::hci::Command {
+fn poll_one(stack: &mut DefaultHost) -> bt_classic_core::hci::Command {
     stack.poll_command().expect("expected an HCI command")
 }
 
@@ -35,7 +35,7 @@ fn l2cap_connection_request(identifier: u8, psm: u16, source_cid: u16) -> Vec<u8
 fn link_key_request_before_connection_is_answered_and_notified() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
-    let mut stack = initialized_with(&controller, StackConfig::default(), now);
+    let mut stack = initialized_with(&controller, HostConfig::default(), now);
 
     // The controller may request a key while a connection is still being set
     // up, before this stack has a connection table entry.
@@ -92,7 +92,7 @@ fn link_key_request_before_connection_is_answered_and_notified() {
 fn link_key_request_can_be_rejected() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
-    let mut stack = initialized_with(&controller, StackConfig::default(), now);
+    let mut stack = initialized_with(&controller, HostConfig::default(), now);
 
     controller.link_key_request(&mut stack, now, PEER);
     assert_eq!(
@@ -117,7 +117,7 @@ fn link_key_request_can_be_rejected() {
 fn legacy_pin_and_authentication_update_security_state() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
-    let mut stack = initialized_with(&controller, StackConfig::default(), now);
+    let mut stack = initialized_with(&controller, HostConfig::default(), now);
     let handle = ConnHandle::new(1).unwrap();
     establish_link(&mut stack, &controller, now, handle, PEER);
 
@@ -178,11 +178,11 @@ fn legacy_pin_and_authentication_update_security_state() {
 fn ssp_numeric_comparison_flow_completes() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
-    let config = StackConfig {
+    let config = HostConfig {
         security: bt_classic_core::SecurityConfig::new()
             .with_io_capability(IoCapabilities::KeyboardDisplay)
             .with_authentication_requirements(bt_classic_core::AUTH_REQUIREMENT_MITM),
-        ..StackConfig::default()
+        ..HostConfig::default()
     };
     let mut stack = initialized_with(&controller, config, now);
     let handle = ConnHandle::new(2).unwrap();
@@ -239,10 +239,10 @@ fn ssp_numeric_comparison_flow_completes() {
 fn ssp_passkey_and_oob_flows() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
-    let config = StackConfig {
+    let config = HostConfig {
         security: bt_classic_core::SecurityConfig::new()
             .with_oob_data(OobData::new([0x11; 16], [0x22; 16])),
-        ..StackConfig::default()
+        ..HostConfig::default()
     };
     let mut stack = initialized_with(&controller, config, now);
 
@@ -288,7 +288,7 @@ fn ssp_passkey_and_oob_flows() {
 fn oob_request_is_rejected_when_not_configured() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
-    let mut stack = initialized_with(&controller, StackConfig::default(), now);
+    let mut stack = initialized_with(&controller, HostConfig::default(), now);
 
     controller.remote_oob_data_request(&mut stack, now, PEER);
     assert_eq!(
@@ -301,11 +301,11 @@ fn oob_request_is_rejected_when_not_configured() {
 fn io_capability_can_be_answered_automatically() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
-    let config = StackConfig {
+    let config = HostConfig {
         security: bt_classic_core::SecurityConfig::new()
             .with_io_capability(IoCapabilities::DisplayYesNo)
             .with_auto_reply_io_capability(true),
-        ..StackConfig::default()
+        ..HostConfig::default()
     };
     let mut stack = initialized_with(&controller, config, now);
 
@@ -322,10 +322,10 @@ fn io_capability_can_be_answered_automatically() {
 fn security_manager_uses_the_stack_io_capability() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
-    let config = StackConfig {
+    let config = HostConfig {
         security: bt_classic_core::SecurityConfig::new()
             .with_io_capability(IoCapabilities::KeyboardDisplay),
-        ..StackConfig::default()
+        ..HostConfig::default()
     };
     let mut stack = initialized_with(&controller, config, now);
     let handle = ConnHandle::new(12).unwrap();
@@ -352,10 +352,10 @@ fn security_manager_uses_the_stack_io_capability() {
 fn security_manager_authorizes_pairing() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
-    let config = StackConfig {
+    let config = HostConfig {
         security: bt_classic_core::SecurityConfig::new()
             .with_pairing_authorization(bt_classic_core::PairingAuthorization::AppDecision),
-        ..StackConfig::default()
+        ..HostConfig::default()
     };
     let mut stack = initialized_with(&controller, config, now);
     let handle = ConnHandle::new(13).unwrap();
@@ -388,10 +388,10 @@ fn security_manager_authorizes_pairing() {
 fn pairing_request_can_be_authorized_before_the_reply() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
-    let config = StackConfig {
+    let config = HostConfig {
         security: bt_classic_core::SecurityConfig::new()
             .with_pairing_authorization(bt_classic_core::PairingAuthorization::AppDecision),
-        ..StackConfig::default()
+        ..HostConfig::default()
     };
     let mut stack = initialized_with(&controller, config, now);
     let handle = ConnHandle::new(3).unwrap();
@@ -426,10 +426,10 @@ fn pairing_request_can_be_authorized_before_the_reply() {
 fn pairing_request_can_be_rejected() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
-    let config = StackConfig {
+    let config = HostConfig {
         security: bt_classic_core::SecurityConfig::new()
             .with_pairing_authorization(bt_classic_core::PairingAuthorization::AppDecision),
-        ..StackConfig::default()
+        ..HostConfig::default()
     };
     let mut stack = initialized_with(&controller, config, now);
     let handle = ConnHandle::new(4).unwrap();
@@ -454,7 +454,7 @@ fn pairing_request_can_be_rejected() {
 fn authenticate_and_encrypt_commands_update_state() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
-    let mut stack = initialized_with(&controller, StackConfig::default(), now);
+    let mut stack = initialized_with(&controller, HostConfig::default(), now);
     let handle = ConnHandle::new(3).unwrap();
     establish_link(&mut stack, &controller, now, handle, PEER);
 
@@ -543,7 +543,7 @@ fn authenticate_and_encrypt_commands_update_state() {
 fn encryption_requirement_blocks_until_link_is_encrypted() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
-    let mut stack = initialized_with(&controller, StackConfig::default(), now);
+    let mut stack = initialized_with(&controller, HostConfig::default(), now);
     let handle = ConnHandle::new(7).unwrap();
     establish_link(&mut stack, &controller, now, handle, PEER);
 
@@ -618,7 +618,7 @@ fn encryption_requirement_blocks_until_link_is_encrypted() {
 fn encryption_failure_is_reported_and_can_be_retried() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
-    let mut stack = initialized_with(&controller, StackConfig::default(), now);
+    let mut stack = initialized_with(&controller, HostConfig::default(), now);
     let handle = ConnHandle::new(8).unwrap();
     establish_link(&mut stack, &controller, now, handle, PEER);
 
@@ -659,9 +659,9 @@ fn encryption_failure_is_reported_and_can_be_retried() {
 fn encryption_timeout_clears_the_procedure() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
-    let config = StackConfig {
+    let config = HostConfig {
         security_timeout: Duration::from_millis(1_000),
-        ..StackConfig::default()
+        ..HostConfig::default()
     };
     let mut stack = initialized_with(&controller, config, now);
     let handle = ConnHandle::new(9).unwrap();
@@ -698,7 +698,7 @@ fn encryption_timeout_clears_the_procedure() {
 fn authentication_failure_is_reported_from_the_command() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
-    let mut stack = initialized_with(&controller, StackConfig::default(), now);
+    let mut stack = initialized_with(&controller, HostConfig::default(), now);
     let handle = ConnHandle::new(4).unwrap();
     establish_link(&mut stack, &controller, now, handle, PEER);
 
@@ -726,7 +726,7 @@ fn authentication_failure_is_reported_from_the_command() {
 fn psm_security_requirement_blocks_and_reports() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
-    let mut stack = initialized_with(&controller, StackConfig::default(), now);
+    let mut stack = initialized_with(&controller, HostConfig::default(), now);
     let handle = ConnHandle::new(5).unwrap();
     establish_link(&mut stack, &controller, now, handle, PEER);
     while stack.poll_event().is_some() {}
@@ -799,7 +799,7 @@ fn psm_security_requirement_blocks_and_reports() {
 fn disconnect_clears_security_state_and_pending_requests() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
-    let mut stack = initialized_with(&controller, StackConfig::default(), now);
+    let mut stack = initialized_with(&controller, HostConfig::default(), now);
     let handle = ConnHandle::new(6).unwrap();
     establish_link(&mut stack, &controller, now, handle, PEER);
 
@@ -841,7 +841,7 @@ fn security_state_defaults_are_empty() {
 fn security_manager_drives_authentication_and_encryption() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
-    let mut stack = initialized_with(&controller, StackConfig::default(), now);
+    let mut stack = initialized_with(&controller, HostConfig::default(), now);
     let handle = ConnHandle::new(10).unwrap();
     establish_link(&mut stack, &controller, now, handle, PEER);
 
@@ -883,7 +883,7 @@ fn security_manager_drives_authentication_and_encryption() {
 fn security_manager_waits_for_authentication_before_encrypting_after_pairing() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
-    let mut stack = initialized_with(&controller, StackConfig::default(), now);
+    let mut stack = initialized_with(&controller, HostConfig::default(), now);
     let handle = ConnHandle::new(14).unwrap();
     establish_link(&mut stack, &controller, now, handle, PEER);
 
@@ -935,7 +935,7 @@ fn security_manager_waits_for_authentication_before_encrypting_after_pairing() {
 fn security_manager_disconnects_after_authentication_failure() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
-    let mut stack = initialized_with(&controller, StackConfig::default(), now);
+    let mut stack = initialized_with(&controller, HostConfig::default(), now);
     let handle = ConnHandle::new(11).unwrap();
     establish_link(&mut stack, &controller, now, handle, PEER);
 

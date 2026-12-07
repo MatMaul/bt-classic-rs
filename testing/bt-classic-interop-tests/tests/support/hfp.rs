@@ -15,7 +15,7 @@
 use std::ops::{Deref, DerefMut};
 use std::time::Duration as StdDuration;
 
-use bt_classic_core::{BdAddr, Instant, ScanEnable, SdpConfig, StackConfig};
+use bt_classic_core::{BdAddr, HostConfig, Instant, ScanEnable, SdpConfig};
 use bt_classic_hfp::{AudioCodec, CallState, Error as HfpError, PhoneNumber};
 use bt_classic_hfp::{
     DefaultHfpAudioGateway, DefaultHfpHandsFree, HfpAudioGateway, HfpConfig, HfpEvent, HfpFacade,
@@ -208,7 +208,7 @@ impl HfpHarness {
             PeerScenario::HfpSession,
             AUDIO_PACKETS,
             wideband,
-            stack_config(role, wideband),
+            host_config(role, wideband),
             device,
         )?;
 
@@ -334,7 +334,7 @@ impl LiveAudioDevice for Box<dyn HfpDevice> {
     }
 }
 
-fn stack_config(role: HfpRole, wideband: bool) -> StackConfig {
+fn host_config(role: HfpRole, wideband: bool) -> HostConfig {
     let (scan_enable, auto_accept_connections, server): (
         ScanEnable,
         bool,
@@ -386,7 +386,7 @@ fn stack_config(role: HfpRole, wideband: bool) -> StackConfig {
             }),
         ),
     };
-    StackConfig {
+    HostConfig {
         // Both roles receive an SCO request: the Audio Gateway initiates it in
         // the usual HFP flow, while a Hands-Free unit must accept it. The
         // profile applies its own `accept_sco` policy once the core forwards
@@ -398,7 +398,7 @@ fn stack_config(role: HfpRole, wideband: bool) -> StackConfig {
             server,
             ..SdpConfig::default()
         },
-        ..StackConfig::default()
+        ..HostConfig::default()
     }
 }
 

@@ -8,7 +8,7 @@ mod support;
 
 use bt_classic_a2dp::sdp as a2dp_sdp;
 use bt_classic_core::{
-    ClassOfDevice, DefaultStack, EirAdvertisement, Instant, SdpConfig, ServiceRecord, StackConfig,
+    ClassOfDevice, DefaultHost, EirAdvertisement, HostConfig, Instant, SdpConfig, ServiceRecord,
     Uuid,
     hci::codes::op,
     sdp::{
@@ -293,15 +293,15 @@ fn records_from_several_profiles_compose() {
     sdp::server::validate_records(COMBINED_RECORDS)
         .expect("disjoint profile ranges must validate together");
 
-    let config = StackConfig {
+    let config = HostConfig {
         sdp: SdpConfig {
             server: Some(COMBINED_RECORDS),
             ..SdpConfig::default()
         },
-        ..StackConfig::default()
+        ..HostConfig::default()
     };
     config.sdp.validate().expect("combined database is valid");
-    let _stack = DefaultStack::new(config);
+    let _stack = DefaultHost::new(config);
 
     let handles: Vec<u32> = COMBINED_RECORDS
         .iter()
@@ -332,12 +332,12 @@ fn initialization_writes_the_configured_eir() {
 
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
-    let config = StackConfig {
+    let config = HostConfig {
         eir: Some(advertisement),
         scan_enable: bt_classic_core::ScanEnable::Both,
-        ..StackConfig::default()
+        ..HostConfig::default()
     };
-    let mut stack = DefaultStack::new(config);
+    let mut stack = DefaultHost::new(config);
     stack.init(now);
     let outcome = controller
         .run_until_ready(&mut stack, now)
@@ -387,7 +387,7 @@ fn initialization_writes_the_configured_eir() {
 fn set_eir_queues_the_command() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
-    let mut stack = DefaultStack::new(StackConfig::default());
+    let mut stack = DefaultHost::new(HostConfig::default());
     stack.init(now);
     controller
         .run_until_ready(&mut stack, now)
@@ -416,7 +416,7 @@ fn set_eir_queues_the_command() {
 fn eir_configuration_is_optional() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
-    let mut stack = DefaultStack::new(StackConfig::default());
+    let mut stack = DefaultHost::new(HostConfig::default());
     stack.init(now);
     let outcome = controller
         .run_until_ready(&mut stack, now)

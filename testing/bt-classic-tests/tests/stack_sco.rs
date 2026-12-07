@@ -3,8 +3,8 @@
 mod support;
 
 use bt_classic_core::{
-    ConnHandle, DefaultStack, Error, EscoParams, Event, Instant, ScoLinkType, ScoParams,
-    StackConfig, Status, VoiceSetting, hci::codes::op,
+    ConnHandle, DefaultHost, Error, EscoParams, Event, HostConfig, Instant, ScoLinkType, ScoParams,
+    Status, VoiceSetting, hci::codes::op,
 };
 use support::fake_controller::FakeController;
 use support::stack::{PEER_A, establish_link, initialized, service_sco_commands};
@@ -20,14 +20,14 @@ fn sco_handle() -> ConnHandle {
     ConnHandle::new(SCO_HANDLE).unwrap()
 }
 
-fn connected(controller: &FakeController, now: Instant) -> DefaultStack {
+fn connected(controller: &FakeController, now: Instant) -> DefaultHost {
     let mut stack = initialized(controller, now);
     establish_link(&mut stack, controller, now, acl_handle(), PEER_A);
     stack
 }
 
 fn establish_sco(
-    stack: &mut DefaultStack,
+    stack: &mut DefaultHost,
     controller: &FakeController,
     now: Instant,
     params: ScoParams,
@@ -628,12 +628,12 @@ fn malformed_synchronous_events_are_rejected() {
 fn voice_setting_is_written_during_initialization_when_configured() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
-    let config = StackConfig {
+    let config = HostConfig {
         voice_setting: Some(VoiceSetting::TRANSPARENT),
-        ..StackConfig::default()
+        ..HostConfig::default()
     };
 
-    let mut stack = DefaultStack::new(config);
+    let mut stack = DefaultHost::new(config);
     stack.init(now);
     let outcome = controller.run_until_ready(&mut stack, now).unwrap();
 

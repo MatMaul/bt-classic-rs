@@ -1201,7 +1201,7 @@ impl<
     const OUT: usize,
 > Registrar for ObexRfcomm<PACKET, BODY, ACTIONS, EVENTS, OUT>
 {
-    fn register<S: bt_classic_core::StackOps>(
+    fn register<S: bt_classic_core::HostOps>(
         &self,
         _stack: &mut S,
         _owner: OwnerId,

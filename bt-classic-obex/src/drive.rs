@@ -5,7 +5,7 @@
 //! in order and retries deferred L2CAP/SDP operations, so an application does
 //! not have to wire the two action surfaces itself.
 
-use bt_classic_core::{Instant, OwnerId, PendingActions, StackOps};
+use bt_classic_core::{HostOps, Instant, OwnerId, PendingActions};
 use bt_classic_rfcomm::RfcommSession;
 
 use crate::action::{ObexAction, ObexActionSource, RfcommObexAction};
@@ -29,7 +29,7 @@ pub fn drive_obex<
 ) -> Result<(), Error>
 where
     F: ObexActionSource,
-    S: StackOps,
+    S: HostOps,
 {
     drive_obex_for(facade, OwnerId::UNOWNED, rfcomm, now, stack, pending)
 }
@@ -59,7 +59,7 @@ pub fn drive_obex_for<
 ) -> Result<(), Error>
 where
     F: ObexActionSource,
-    S: StackOps,
+    S: HostOps,
 {
     while let Some(action) = facade.poll_obex_action() {
         match action {

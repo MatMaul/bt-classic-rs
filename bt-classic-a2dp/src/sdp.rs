@@ -9,14 +9,14 @@
 //!
 //! ```no_run
 //! use bt_classic_a2dp::sdp;
-//! use bt_classic_core::{SdpConfig, StackConfig};
+//! use bt_classic_core::{SdpConfig, HostConfig};
 //!
-//! let config = StackConfig {
+//! let config = HostConfig {
 //!     sdp: SdpConfig {
 //!         server: Some(&sdp::A2DP_RECORDS),
 //!         ..SdpConfig::default()
 //!     },
-//!     ..StackConfig::default()
+//!     ..HostConfig::default()
 //! };
 //! # let _ = config;
 //! ```
@@ -33,8 +33,8 @@
 //! bit. The recommended 16-bit EIR service UUIDs are `0x110A` (Audio Source)
 //! or `0x110B` (Audio Sink), together with `0x110D` (Advanced Audio
 //! Distribution). Add them to an [`bt_classic_core::EirAdvertisement`] and set it
-//! through [`bt_classic_core::StackConfig::eir`] or
-//! [`bt_classic_core::Stack::set_eir`].
+//! through [`bt_classic_core::HostConfig::eir`] or
+//! [`bt_classic_core::Host::set_eir`].
 
 use bt_classic_core::{
     AttributeList, ServiceRecord, Uuid,

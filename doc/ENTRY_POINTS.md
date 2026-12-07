@@ -26,15 +26,15 @@ profile crate, or `bt-classic-stack`.
 
 | What you are building | Depend on / enable | What you drive |
 |---|---|---|
-| A raw BR/EDR host | `bt-classic` (no features) | `bt_classic::core::DefaultStack` |
-| One L2CAP/SDP profile (HID, PAN) | `bt-classic` with `hid` or `pan` | the profile facade + `core::DefaultStack` |
-| One RFCOMM profile (SPP, HFP, HSP) | `bt-classic` with the profile feature | the profile facade + `core::DefaultStack` |
-| Several profiles sharing one RFCOMM multiplexer | `bt-classic` with `stack` + profile features, plus role features on `bt-classic-stack` | `bt_classic::stack::BluetoothStack` |
-| A phone / audio gateway (source side) | `bt-classic` with `stack,a2dp,avrcp,hfp,hsp`; `bt-classic-stack` with `a2dp-source,avrcp-target,hfp-ag,hsp-ag` | `bt_classic::stack::BluetoothStack` |
-| Headphones without a microphone | `bt-classic` with `stack,a2dp,avrcp`; `bt-classic-stack` with `a2dp-sink,avrcp-controller` | `bt_classic::stack::BluetoothStack` |
-| A headset (sink + microphone) | `bt-classic` with `stack,a2dp,avrcp,hfp,hsp`; `bt-classic-stack` with `a2dp-sink,avrcp-controller,hfp-hf,hsp-hs` | `bt_classic::stack::BluetoothStack` |
-| OBEX servers (PBAP PSE, MAP MAS/MNS) | `bt-classic` with `stack,pbap,map`; `bt-classic-stack` with `pbap-server,map-server` | `bt_classic::stack::BluetoothStack` |
-| The composed stack without the facade | `bt-classic-stack` | `bt_classic_stack::BluetoothStack` |
+| A raw BR/EDR host | `bt-classic` (no features) | `bt_classic::core::DefaultHost` |
+| One L2CAP/SDP profile (HID, PAN) | `bt-classic` with `hid` or `pan` | the profile facade + `core::DefaultHost` |
+| One RFCOMM profile (SPP, HFP, HSP) | `bt-classic` with the profile feature | the profile facade + `core::DefaultHost` |
+| Several profiles sharing one RFCOMM multiplexer | `bt-classic` with `stack` + profile features, plus role features on `bt-classic-stack` | `bt_classic::stack::ComposedStack` |
+| A phone / audio gateway (source side) | `bt-classic` with `stack,a2dp,avrcp,hfp,hsp`; `bt-classic-stack` with `a2dp-source,avrcp-target,hfp-ag,hsp-ag` | `bt_classic::stack::ComposedStack` |
+| Headphones without a microphone | `bt-classic` with `stack,a2dp,avrcp`; `bt-classic-stack` with `a2dp-sink,avrcp-controller` | `bt_classic::stack::ComposedStack` |
+| A headset (sink + microphone) | `bt-classic` with `stack,a2dp,avrcp,hfp,hsp`; `bt-classic-stack` with `a2dp-sink,avrcp-controller,hfp-hf,hsp-hs` | `bt_classic::stack::ComposedStack` |
+| OBEX servers (PBAP PSE, MAP MAS/MNS) | `bt-classic` with `stack,pbap,map`; `bt-classic-stack` with `pbap-server,map-server` | `bt_classic::stack::ComposedStack` |
+| The composed stack without the facade | `bt-classic-stack` | `bt_classic_stack::ComposedStack` |
 | A protocol layer directly | `bt-classic-core`, `bt-classic-rfcomm`, … | that crate's types |
 
 Notes:
@@ -62,11 +62,11 @@ bt-classic = { version = "0.0.4", features = ["hid"] }
 
 ```rust,ignore
 use bt_classic::core::{
-    DefaultStack, Event, Instant, OwnerId, PendingActions, Registrar, StackConfig, drive,
+    DefaultHost, Event, Instant, OwnerId, PendingActions, Registrar, HostConfig, drive,
 };
 use bt_classic::hid::{DefaultHidHost, HidHostConfig};
 
-let mut core = DefaultStack::new(StackConfig::default());
+let mut core = DefaultHost::new(HostConfig::default());
 let mut hid = DefaultHidHost::new(HidHostConfig::default())?;
 let mut pending = PendingActions::new();
 
@@ -106,7 +106,7 @@ bt-classic-stack = { version = "0.0.4", default-features = false, features = [
 
 ```rust,ignore
 use bt_classic::core::pcm::{PcmBuffers, PcmRing};
-use bt_classic::stack::{BluetoothStack, Config, Media};
+use bt_classic::stack::{ComposedStack, Config, Media};
 
 let mut config = Config::default();
 config.spp = Some(bt_classic::spp::SppConfig::server(5));
@@ -116,7 +116,7 @@ let media = Media::new()
     .with_hfp(PcmBuffers::new(&mut HFP_TX, &mut HFP_RX))
     .with_hsp(PcmBuffers::new(&mut HSP_TX, &mut HSP_RX));
 
-let mut stack = BluetoothStack::new(config, media)?;
+let mut stack = ComposedStack::new(config, media)?;
 
 // After `Event::Ready`:
 stack.register(&mut core)?;
@@ -132,7 +132,7 @@ while let Some(event) = stack.a2dp_source().and_then(|source| source.poll_event(
 
 The composed stack owns one RFCOMM multiplexer per ACL link. `Config::rfcomm`
 tunes that session; the profile crates' own RFCOMM configurations are ignored on
-this path. `BluetoothStack::disconnect_rfcomm` tears down the whole shared
+this path. `ComposedStack::disconnect_rfcomm` tears down the whole shared
 session, so it affects every RFCOMM profile at once.
 
 See [`ARCHITECTURE.md`](ARCHITECTURE.md#multi-profile-composition) for the

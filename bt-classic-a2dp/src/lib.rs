@@ -14,7 +14,7 @@
 //!
 //! # Contract
 //!
-//! The application drives the core `Stack` as usual and forwards the relevant
+//! The application drives the core `Host` as usual and forwards the relevant
 //! core [`Event`](bt_classic_core::Event) values to the profile. The profile returns
 //! [`bt_classic_core::L2capAction`] values that are applied to the core
 //! (`sdp_connect`, `sdp_search_attributes`, `sdp_continue`, `sdp_disconnect`,

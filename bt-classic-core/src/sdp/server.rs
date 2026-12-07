@@ -1,7 +1,7 @@
 //! SDP server: static service records, matching, and continuation.
 //!
 //! The server database is a `&'static [ServiceRecord]` supplied through
-//! [`crate::StackConfig`]. Records are validated when the stack is created.
+//! [`crate::HostConfig`]. Records are validated when the stack is created.
 //! Requests are processed synchronously into the caller's bounded buffer.
 
 use crate::collections::Vec;

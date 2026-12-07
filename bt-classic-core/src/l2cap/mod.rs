@@ -1,7 +1,7 @@
 //! Logical Link Control and Adaptation Protocol.
 //!
 //! This module provides the public L2CAP value types. The per-stack state
-//! machine is driven by [`crate::Stack`]:
+//! machine is driven by [`crate::Host`]:
 //!
 //! - the signaling channel (`CID 0x0001`) with request/response matching,
 //! - dynamic connection-oriented channels in basic mode,
@@ -434,7 +434,7 @@ pub struct PsmPolicy {
     ///
     /// When `false`, the stack emits
     /// [`crate::Event::L2capChannelRequest`] and waits for
-    /// [`crate::Stack::l2cap_accept`] or [`crate::Stack::l2cap_reject`].
+    /// [`crate::Host::l2cap_accept`] or [`crate::Host::l2cap_reject`].
     pub auto_accept: bool,
     /// Security properties required before the channel is accepted or opened.
     pub security: SecurityRequirements,
@@ -452,7 +452,7 @@ pub struct PsmPolicy {
     /// Modes an inbound channel may settle on.
     ///
     /// An application accepting manually can choose any mode in this set with
-    /// [`crate::Stack::l2cap_accept_with_params`]. Auto-accepted channels start
+    /// [`crate::Host::l2cap_accept_with_params`]. Auto-accepted channels start
     /// with [`Self::mode`]. The configuration procedure follows a peer that
     /// requests another mode in this set.
     ///

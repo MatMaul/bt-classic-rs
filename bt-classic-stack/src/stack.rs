@@ -11,7 +11,7 @@
 use bt_classic_core::Registrar;
 #[cfg(any(feature = "pbap-server", feature = "map-server"))]
 use bt_classic_core::{CoreEventHandler, Listening, Timeline};
-use bt_classic_core::{Event, Instant, OwnerId, PendingActions, RoutedEvent, StackOps};
+use bt_classic_core::{Event, HostOps, Instant, OwnerId, PendingActions, RoutedEvent};
 use bt_classic_rfcomm::{MuxEvent, RfcommEvent, RfcommMux, RoutedRfcommEvent};
 
 #[cfg(feature = "a2dp-sink")]
@@ -106,7 +106,7 @@ enum ObexFacade {
 
 #[cfg(any(feature = "pbap-server", feature = "map-server"))]
 impl ObexFacade {
-    fn register_psms(&self, core: &mut impl StackOps) -> Result<(), Error> {
+    fn register_psms(&self, core: &mut impl HostOps) -> Result<(), Error> {
         match self {
             #[cfg(feature = "pbap-server")]
             Self::Pbap(pbap) => pbap.register_psms(core).map_err(Error::Core),
@@ -211,7 +211,7 @@ impl CoreEventHandler for ObexFacade {
 
 #[cfg(any(feature = "pbap-server", feature = "map-server"))]
 impl Registrar for ObexFacade {
-    fn register<S: StackOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Self::Error> {
+    fn register<S: HostOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Self::Error> {
         self.register_psms(stack)?;
         bt_classic_core::assign_owner(stack, self.l2cap_psm(), owner)?;
         Ok(())
@@ -260,7 +260,7 @@ enum A2dpFacade<'a> {
 
 #[cfg(any(feature = "a2dp-source", feature = "a2dp-sink"))]
 impl<'a> A2dpFacade<'a> {
-    fn register(&self, core: &mut impl StackOps, owner: OwnerId) -> Result<(), Error> {
+    fn register(&self, core: &mut impl HostOps, owner: OwnerId) -> Result<(), Error> {
         match self {
             #[cfg(feature = "a2dp-source")]
             Self::Source(source) => Registrar::register(source, core, owner)?,
@@ -296,7 +296,7 @@ impl<'a> A2dpFacade<'a> {
     fn drive(
         &mut self,
         owner: OwnerId,
-        core: &mut impl StackOps,
+        core: &mut impl HostOps,
         now: Instant,
         pending: &mut PendingActions,
     ) -> Result<(), Error> {
@@ -361,7 +361,7 @@ enum AvrcpFacade {
 
 #[cfg(any(feature = "avrcp-target", feature = "avrcp-controller"))]
 impl AvrcpFacade {
-    fn register(&self, core: &mut impl StackOps, owner: OwnerId) -> Result<(), Error> {
+    fn register(&self, core: &mut impl HostOps, owner: OwnerId) -> Result<(), Error> {
         match self {
             #[cfg(feature = "avrcp-target")]
             Self::Target(target) => Registrar::register(target, core, owner)?,
@@ -397,7 +397,7 @@ impl AvrcpFacade {
     fn drive(
         &mut self,
         owner: OwnerId,
-        core: &mut impl StackOps,
+        core: &mut impl HostOps,
         now: Instant,
         pending: &mut PendingActions,
     ) -> Result<(), Error> {
@@ -455,14 +455,14 @@ impl AvrcpFacade {
 /// profile facades.
 ///
 /// The generic profile features select which facades exist. `Config` selects
-/// which compiled profiles are actually constructed. One `BluetoothStack`
+/// which compiled profiles are actually constructed. One `ComposedStack`
 /// represents one controller and one active ACL link at a time, matching the
 /// single-session model of the profile crates.
 ///
 /// The const parameters bound the shared session and the profile queues so a
-/// constrained target can shrink them. Use [`DefaultBluetoothStack`] for the
+/// constrained target can shrink them. Use [`DefaultComposedStack`] for the
 /// profile crates' default capacities.
-pub struct BluetoothStack<
+pub struct ComposedStack<
     'a,
     const RFCOMM_DLCS: usize = DEFAULT_RFCOMM_DLCS,
     const RFCOMM_TX_CAPACITY: usize = DEFAULT_RFCOMM_TX_CAPACITY,
@@ -506,7 +506,7 @@ pub struct BluetoothStack<
 }
 
 /// The composed stack with the profile crates' default capacities.
-pub type DefaultBluetoothStack<'a> = BluetoothStack<
+pub type DefaultComposedStack<'a> = ComposedStack<
     'a,
     DEFAULT_RFCOMM_DLCS,
     DEFAULT_RFCOMM_TX_CAPACITY,
@@ -527,7 +527,7 @@ impl<
     const AUDIO_EVENTS: usize,
     const SPP_EVENTS: usize,
 >
-    BluetoothStack<
+    ComposedStack<
         'a,
         RFCOMM_DLCS,
         RFCOMM_TX_CAPACITY,
@@ -683,7 +683,7 @@ impl<
     ///
     /// Call this after `Event::Ready` and before [`Self::listen`]. The shared
     /// RFCOMM PSM is registered once, with auto-accept disabled.
-    pub fn register(&self, core: &mut impl StackOps) -> Result<(), Error> {
+    pub fn register(&self, core: &mut impl HostOps) -> Result<(), Error> {
         if self.uses_rfcomm() {
             bt_classic_core::Registrar::register(&*self.mux, core, RFCOMM_OWNER)?;
         }
@@ -856,7 +856,7 @@ impl<
 
     /// Polls every facade, applies the queued actions with the correct owner,
     /// retries deferred actions, and routes new RFCOMM events.
-    pub fn service(&mut self, now: Instant, core: &mut impl StackOps) -> Result<(), Error> {
+    pub fn service(&mut self, now: Instant, core: &mut impl HostOps) -> Result<(), Error> {
         self.pending.retry(core, now)?;
 
         #[cfg(any(feature = "a2dp-source", feature = "a2dp-sink"))]
@@ -1107,7 +1107,7 @@ impl<
     /// [`Config`]. The caller can drive profile-specific state and control
     /// through the returned core. Session operations (`listen`, `poll_action`,
     /// `connect`, `handle_core_event`, `disconnect`) still go through
-    /// [`BluetoothStack`] so the shared multiplexer keeps its routing state.
+    /// [`ComposedStack`] so the shared multiplexer keeps its routing state.
     #[cfg(any(feature = "hfp-ag", feature = "hfp-hf"))]
     #[must_use]
     pub fn hfp(&mut self) -> Option<&mut HfpCore<'a, AUDIO_SCO_PACKET, AUDIO_EVENTS>> {
@@ -1119,7 +1119,7 @@ impl<
     /// The role (Audio Gateway or Headset) is the one selected in [`Config`].
     /// The caller can drive profile-specific state and control through the
     /// returned core. Session operations (`listen`, `poll_action`, `connect`,
-    /// `handle_core_event`, `disconnect`) still go through [`BluetoothStack`] so
+    /// `handle_core_event`, `disconnect`) still go through [`ComposedStack`] so
     /// the shared multiplexer keeps its routing state.
     #[cfg(any(feature = "hsp-ag", feature = "hsp-hs"))]
     #[must_use]
@@ -1463,7 +1463,7 @@ impl<
     const AUDIO_EVENTS: usize,
     const SPP_EVENTS: usize,
 >
-    BluetoothStack<
+    ComposedStack<
         'a,
         RFCOMM_DLCS,
         RFCOMM_TX_CAPACITY,

@@ -1,6 +1,6 @@
 //! `bt-classic-stack` — the composed Bluetooth Classic stack.
 //!
-//! This crate owns [`BluetoothStack`], the configuration and media bundles, and
+//! This crate owns [`ComposedStack`], the configuration and media bundles, and
 //! the composition code that ties several profile crates around one shared
 //! RFCOMM multiplexer. The role features live here: a composed application that
 //! uses the `bt-classic` facade for its module and `stack` re-exports also
@@ -9,7 +9,7 @@
 //! The profile crates in this workspace are independent sans-IO facades. An
 //! application that enables several of them must register each profile's PSMs,
 //! assign owners, route core events, poll and apply actions, share one RFCOMM
-//! multiplexer, and aggregate timers. [`BluetoothStack`] does that work once:
+//! multiplexer, and aggregate timers. [`ComposedStack`] does that work once:
 //!
 //! - one shared [`bt_classic_rfcomm::RfcommMux`] per ACL link, with inbound
 //!   DLCs routed to HFP, HSP, SPP, PBAP, or MAP by server channel and subsequent
@@ -51,16 +51,16 @@
 //!
 //! # Const generics
 //!
-//! [`BluetoothStack`] is generic over the shared RFCOMM capacities and the
+//! [`ComposedStack`] is generic over the shared RFCOMM capacities and the
 //! profile event queues. All parameters default to the profile crates' defaults,
-//! so `BluetoothStack<'a>` and [`DefaultBluetoothStack`] name the common case.
+//! so `ComposedStack<'a>` and [`DefaultComposedStack`] name the common case.
 //! A constrained target can spell out smaller values directly, for example
-//! `BluetoothStack<'a, 4, 512, 512, 8, 60, 8, 8>`.
+//! `ComposedStack<'a, 4, 512, 512, 8, 60, 8, 8>`.
 //!
 //! # Usage
 //!
 //! ```rust,ignore
-//! let mut stack = BluetoothStack::new(Config::default(), Media::new()
+//! let mut stack = ComposedStack::new(Config::default(), Media::new()
 //!     .with_a2dp(PcmRing::new(&mut A2DP_PCM))
 //!     .with_hfp(PcmBuffers::new(&mut HFP_TX, &mut HFP_RX))
 //!     .with_hsp(PcmBuffers::new(&mut HSP_TX, &mut HSP_RX)))?;
@@ -75,7 +75,7 @@
 //!
 //! # Scope
 //!
-//! One `BluetoothStack` represents one controller and one active ACL link,
+//! One `ComposedStack` represents one controller and one active ACL link,
 //! matching the single-session model of the RFCOMM and profile facades. HID and
 //! PAN are not composed; their L2CAP/SDP facades can be driven alongside this
 //! stack with the core's owner routing. Other shared-session profiles can use
@@ -112,7 +112,7 @@ pub use config::{
     DEFAULT_RFCOMM_TX_CAPACITY, DEFAULT_SPP_EVENTS, Media,
 };
 pub use error::Error;
-pub use stack::{BluetoothStack, DefaultBluetoothStack, RFCOMM_OWNER};
+pub use stack::{ComposedStack, DefaultComposedStack, RFCOMM_OWNER};
 
 #[cfg(feature = "spp")]
 pub use bt_classic_spp::SppView;

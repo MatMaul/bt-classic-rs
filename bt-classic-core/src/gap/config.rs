@@ -1,7 +1,7 @@
 //! GAP local configuration types.
 //!
 //! Discovery, connection management, and security procedures are implemented
-//! by [`crate::Stack`].
+//! by [`crate::Host`].
 
 use crate::addr::IoCapabilities;
 use crate::gap::security::OobData;
@@ -29,7 +29,7 @@ pub enum PairingAuthorization {
     #[default]
     Always,
     /// Report [`crate::Event::PairingRequest`] and wait for
-    /// [`crate::Stack::accept_pairing`] or [`crate::Stack::reject_pairing`].
+    /// [`crate::Host::accept_pairing`] or [`crate::Host::reject_pairing`].
     AppDecision,
 }
 
@@ -55,7 +55,7 @@ pub struct SecurityConfig {
     /// Reply to `IO Capability Request` automatically from this configuration.
     ///
     /// When disabled, the stack emits [`crate::Event::IoCapabilityRequest`] and
-    /// waits for [`crate::Stack::reply_io_capability`].
+    /// waits for [`crate::Host::reply_io_capability`].
     pub auto_reply_io_capability: bool,
     /// Whether pairing prompts need an application decision.
     ///

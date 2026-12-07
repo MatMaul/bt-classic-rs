@@ -5,13 +5,13 @@
 //! [`bt_classic_core::L2capAction::apply`] directly. This module keeps the
 //! mapping in one place for both harnesses.
 
-use bt_classic_core::{DefaultStack, Instant, L2capAction};
+use bt_classic_core::{DefaultHost, Instant, L2capAction};
 
 use super::pending::PendingL2cap;
 
 /// Applies one shared SDP/L2CAP action to the core stack.
 pub fn apply_action(
-    stack: &mut DefaultStack,
+    stack: &mut DefaultHost,
     now: Instant,
     action: L2capAction<'_>,
     pending: &mut PendingL2cap,

@@ -4,7 +4,7 @@
 
 mod support;
 
-use bt_classic_core::{Event, Instant, Role, SdpConfig, ServiceRecord, StackConfig, Status};
+use bt_classic_core::{Event, HostConfig, Instant, Role, SdpConfig, ServiceRecord, Status};
 use bt_classic_pan::{
     EthernetFrame, FilterResponse, MacAddr, NAP_RECORD, NET_PROTOCOL_ARP, NET_PROTOCOL_IPV4,
     NetTypeRange, Pan, PanConfig, PanEvent, PanRole, SetupResponse,
@@ -74,14 +74,14 @@ struct Harness {
 impl Harness {
     fn new(server_record: &'static [ServiceRecord]) -> Self {
         let now = Instant::from_micros(0);
-        let server_stack = StackConfig {
+        let server_stack = HostConfig {
             sdp: SdpConfig {
                 server: Some(server_record),
                 ..SdpConfig::default()
             },
-            ..StackConfig::default()
+            ..HostConfig::default()
         };
-        let mut pair = Pair::with_configs(1024, StackConfig::default(), server_stack);
+        let mut pair = Pair::with_configs(1024, HostConfig::default(), server_stack);
 
         let client = TestPan::new(PanConfig {
             role: PanRole::Panu,
@@ -430,14 +430,14 @@ fn compressed_frames_reuse_the_last_addresses() {
 #[test]
 fn an_acceptor_that_is_not_listening_rejects_the_channel() {
     let now = Instant::from_micros(0);
-    let server_stack = StackConfig {
+    let server_stack = HostConfig {
         sdp: SdpConfig {
             server: Some(NAP_RECORD),
             ..SdpConfig::default()
         },
-        ..StackConfig::default()
+        ..HostConfig::default()
     };
-    let mut pair = Pair::with_configs(1024, StackConfig::default(), server_stack);
+    let mut pair = Pair::with_configs(1024, HostConfig::default(), server_stack);
 
     let mut client = TestPan::new(PanConfig {
         role: PanRole::Panu,

@@ -15,8 +15,8 @@ use bt_classic_a2dp::codec::{
 use bt_classic_a2dp::{A2dpEvent, A2dpSource, SourceConfig, SourceState};
 use bt_classic_core::pcm::PcmRing;
 use bt_classic_core::{
-    BdAddr, ChannelId, ConnHandle, CoreEventHandler, Duration, Error as CoreError, Event, Instant,
-    OwnerId, PendingActions, Registrar, StackOps, Timeline, assign_owner,
+    BdAddr, ChannelId, ConnHandle, CoreEventHandler, Duration, Error as CoreError, Event, HostOps,
+    Instant, OwnerId, PendingActions, Registrar, Timeline, assign_owner,
 };
 use defmt::{debug, info, warn};
 use static_cell::StaticCell;
@@ -164,7 +164,6 @@ impl A2dpTone {
         }
     }
 
-
     /// Points the facade at an established, secure ACL link.
     ///
     /// Cheap to call every pass: it only acts while the facade is idle, and a
@@ -215,7 +214,7 @@ impl A2dpTone {
     /// `pending` is shared with the other profiles: the application services
     /// them sequentially over one stack, so they also share one deferred-action
     /// queue.
-    pub fn service<S: StackOps>(
+    pub fn service<S: HostOps>(
         &mut self,
         now: Instant,
         stack: &mut S,
@@ -403,7 +402,7 @@ impl CoreEventHandler for A2dpTone {
 }
 
 impl Registrar for A2dpTone {
-    fn register<S: StackOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Self::Error> {
+    fn register<S: HostOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Self::Error> {
         self.source.register_psms(stack)?;
         assign_owner(stack, bt_classic_a2dp::AVDTP_PSM, owner)?;
         Ok(())

@@ -3,14 +3,14 @@
 use crate::addr::{BdAddr, ClassOfDevice, ConnHandle, LinkKey, LinkKeyType, Role};
 use crate::gap::{DeviceInfo, SecurityRequirements, SecurityState};
 use crate::hci::Status;
+use crate::host::InitStage;
 use crate::l2cap::{ChannelDirection, ChannelId, OwnerId};
 use crate::sco::ScoLinkType;
 use crate::sdp::{AttributeList, SdpError};
-use crate::stack::InitStage;
 
 /// An event produced by the stack for the application.
 ///
-/// Events are drained with [`crate::Stack::poll_event`]. Payload-bearing
+/// Events are drained with [`crate::Host::poll_event`]. Payload-bearing
 /// variants borrow stable internal storage; the lifetime on this type makes that
 /// borrow explicit and prevents ingress methods from being called while an event
 /// is alive.
@@ -83,9 +83,9 @@ pub enum Event<'a> {
     },
     /// A remote device requested a synchronous connection.
     ///
-    /// Reply with [`crate::Stack::accept_sco`] or
-    /// [`crate::Stack::reject_sco`]. Incoming requests are only reported when
-    /// [`crate::Stack::set_sco_acceptance`] enables them.
+    /// Reply with [`crate::Host::accept_sco`] or
+    /// [`crate::Host::reject_sco`]. Incoming requests are only reported when
+    /// [`crate::Host::set_sco_acceptance`] enables them.
     ScoConnectionRequest {
         /// Remote address.
         addr: BdAddr,
@@ -239,8 +239,8 @@ pub enum Event<'a> {
     },
     /// The controller requests a link key for `addr`.
     ///
-    /// Reply with [`crate::Stack::reply_link_key`] or
-    /// [`crate::Stack::reject_pairing`].
+    /// Reply with [`crate::Host::reply_link_key`] or
+    /// [`crate::Host::reject_pairing`].
     LinkKeyRequest {
         /// Remote address.
         addr: BdAddr,
@@ -261,8 +261,8 @@ pub enum Event<'a> {
     ///
     /// This is only emitted when [`crate::PairingAuthorization`] is
     /// [`crate::PairingAuthorization::AppDecision`]. The controller's prompt is
-    /// held until the application calls [`crate::Stack::accept_pairing`] or
-    /// [`crate::Stack::reject_pairing`], so accepting resumes the normal prompt
+    /// held until the application calls [`crate::Host::accept_pairing`] or
+    /// [`crate::Host::reject_pairing`], so accepting resumes the normal prompt
     /// sequence and rejecting aborts the bond.
     PairingRequest {
         /// Remote address.
@@ -355,7 +355,7 @@ pub enum Event<'a> {
         total_records: u16,
     },
     /// An SDP response is partial and the application may call
-    /// [`crate::Stack::sdp_continue`].
+    /// [`crate::Host::sdp_continue`].
     SdpMore {
         /// Connection handle.
         handle: ConnHandle,
@@ -367,7 +367,7 @@ pub enum Event<'a> {
         /// Failure reason.
         error: SdpError,
     },
-    /// A raw response received in response to [`crate::Stack::sdp_send_raw_pdu`].
+    /// A raw response received in response to [`crate::Host::sdp_send_raw_pdu`].
     SdpRawResponse {
         /// Connection handle.
         handle: ConnHandle,

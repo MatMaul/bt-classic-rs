@@ -2,7 +2,7 @@
 //!
 //! The source and sink facades are sans-IO: they consume core
 //! [`Event`] values and emit [`L2capAction`] values that
-//! the application applies to the core `Stack`.
+//! the application applies to the core `Host`.
 
 use bt_classic_core::{
     ChannelId, ConnHandle, Event, L2capAction, L2capEvent, OwnerId, SdpEvent, SecurityRequirements,
@@ -76,7 +76,7 @@ pub struct MediaTx<'a> {
 }
 
 impl MediaTx<'_> {
-    /// Sends this packet with [`bt_classic_core::StackOps::l2cap_send`].
+    /// Sends this packet with [`bt_classic_core::HostOps::l2cap_send`].
     ///
     /// A busy media channel is reported as [`bt_classic_core::Error::WouldBlock`]
     /// and the packet is dropped. Unlike [`L2capAction::Send`], it is not queued
@@ -85,7 +85,7 @@ impl MediaTx<'_> {
     /// queue is wanted instead.
     pub fn apply(
         &self,
-        stack: &mut impl bt_classic_core::StackOps,
+        stack: &mut impl bt_classic_core::HostOps,
     ) -> Result<(), bt_classic_core::Error> {
         self.apply_for(OwnerId::UNOWNED, stack)
     }
@@ -97,7 +97,7 @@ impl MediaTx<'_> {
     pub fn apply_for(
         &self,
         owner: OwnerId,
-        stack: &mut impl bt_classic_core::StackOps,
+        stack: &mut impl bt_classic_core::HostOps,
     ) -> Result<(), bt_classic_core::Error> {
         match stack.l2cap_owner(self.cid) {
             Some(channel_owner) if channel_owner == owner => stack.l2cap_send(self.cid, self.data),

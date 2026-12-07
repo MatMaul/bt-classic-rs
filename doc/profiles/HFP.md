@@ -271,6 +271,6 @@ accepts an optional `name: b"..."` override; `SERVICE_NAME` and
   framing, the Hands-Free unit's decoder, and asserts the decoded pitch. Use it
   before blaming the payload when a real headset plays noise: a clean round trip
   means the frames are valid and the headset, the negotiation, or the air mode
-  is the difference. The harness drains `Stack::poll_sco` because the per-link
+  is the difference. The harness drains `Host::poll_sco` because the per-link
   synchronous queue is two packets deep; without the drain a test can only
   submit two frames.

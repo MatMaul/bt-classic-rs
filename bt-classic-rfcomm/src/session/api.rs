@@ -54,7 +54,7 @@ impl<
     /// requested mode come from [`RfcommConfig::l2cap_params`].
     pub fn register_psms(
         &self,
-        stack: &mut impl bt_classic_core::StackOps,
+        stack: &mut impl bt_classic_core::HostOps,
     ) -> Result<(), bt_classic_core::Error> {
         stack.register_psm(
             frame::PSM,

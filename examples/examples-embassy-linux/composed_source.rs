@@ -1,11 +1,11 @@
 //! A composed A2DP source, AVRCP target, HFP/HSP Audio Gateway, and SPP serial
-//! port driven through `bt_classic::stack::BluetoothStack`.
+//! port driven through `bt_classic::stack::ComposedStack`.
 //!
 //! ```text
 //! cargo run -p examples-embassy-linux --example composed_source -- 0 AA:BB:CC:DD:EE:FF
 //! ```
 //!
-//! This is the `BluetoothStack` counterpart of `audio_source`: it advertises the
+//! This is the `ComposedStack` counterpart of `audio_source`: it advertises the
 //! same services, but the composed stack owns one RFCOMM multiplexer, registers
 //! every profile's PSMs, assigns owners, routes core events, applies queued
 //! actions,
@@ -17,7 +17,7 @@
 
 mod common;
 
-use bt_classic::stack::{BluetoothStack, Config, HfpRoleConfig, HspRoleConfig, Media};
+use bt_classic::stack::{ComposedStack, Config, HfpRoleConfig, HspRoleConfig, Media};
 use bt_classic_core::{
     AUTH_REQUIREMENT_BONDING, BdAddr, ClassOfDevice, Error, Event, Instant, IoCapabilities,
     LinkKey, Role, RoutedEvent, ScanEnable, SdpConfig, SecurityManager, ServiceRecord,
@@ -65,7 +65,7 @@ static HSP_TX: StaticCell<[u8; DEFAULT_PCM_SAMPLES]> = StaticCell::new();
 static HSP_RX: StaticCell<[u8; DEFAULT_PCM_SAMPLES]> = StaticCell::new();
 
 struct ComposedApp {
-    stack: BluetoothStack<'static>,
+    stack: ComposedStack<'static>,
     security: SecurityManager,
     target: Option<BdAddr>,
     ready: bool,
@@ -108,7 +108,7 @@ impl ComposedApp {
             ));
 
         Self {
-            stack: BluetoothStack::new(config, media).expect("composed stack configuration"),
+            stack: ComposedStack::new(config, media).expect("composed stack configuration"),
             security,
             target,
             ready: false,
@@ -137,7 +137,7 @@ impl ComposedApp {
 }
 
 impl Application for ComposedApp {
-    type Stack = bt_classic_core::DefaultStack;
+    type Host = bt_classic_core::DefaultHost;
 
     fn handle_event(&mut self, now: Instant, routed: RoutedEvent<'_>) {
         let RoutedEvent { event, owner } = routed;
@@ -213,7 +213,7 @@ impl Application for ComposedApp {
     fn service(
         &mut self,
         now: Instant,
-        stack: &mut bt_classic_core::DefaultStack,
+        stack: &mut bt_classic_core::DefaultHost,
     ) -> Result<(), Error> {
         if self.ready && !self.started {
             self.started = true;
@@ -293,7 +293,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let transport = bt_hci_linux::Transport::new(dev)?;
     println!("opened HCI device {dev}");
 
-    let mut config = common::stack_config("bt-classic composed source");
+    let mut config = common::host_config("bt-classic composed source");
     config.controller_to_host_flow_control = true;
     config.sdp = SdpConfig {
         server: Some(SDP_RECORDS),
@@ -308,7 +308,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     config.accept_incoming_sco = true;
     config.class_of_device = AG_CLASS_OF_DEVICE;
 
-    let stack = bt_classic_core::DefaultStack::new(config);
+    let stack = bt_classic_core::DefaultHost::new(config);
     let app = ComposedApp::new(target, None);
     let mut runner = Runner::new(stack, transport, app);
     runner.run().await?;

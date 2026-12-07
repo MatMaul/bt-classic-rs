@@ -2,8 +2,8 @@
 
 use bt_classic_core::wire::Writer;
 use bt_classic_core::{
-    BdAddr, ConnHandle, CoreEventHandler, Error as CoreError, Event, Instant, L2capAction, OwnerId,
-    Registrar, StackOps, Timeline, assign_owner,
+    BdAddr, ConnHandle, CoreEventHandler, Error as CoreError, Event, HostOps, Instant, L2capAction,
+    OwnerId, Registrar, Timeline, assign_owner,
 };
 
 use crate::error::Error;
@@ -61,7 +61,7 @@ impl<
     /// Registers the AVCTP control PSM with the controller's channel policy.
     pub fn register_psms(
         &self,
-        stack: &mut impl bt_classic_core::StackOps,
+        stack: &mut impl bt_classic_core::HostOps,
     ) -> Result<(), CoreError> {
         stack.register_psm(crate::CONTROL_PSM, self.config().control_psm_policy())
     }
@@ -465,7 +465,7 @@ impl<
     const EVENTS: usize,
 > Registrar for AvrcpController<CONTROL_MESSAGE, BROWSING_MESSAGE, PACKET, METADATA, EVENTS>
 {
-    fn register<S: StackOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Error> {
+    fn register<S: HostOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Error> {
         self.register_psms(stack)?;
         assign_owner(stack, crate::CONTROL_PSM, owner)?;
         Ok(())

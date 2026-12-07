@@ -4,9 +4,9 @@
 mod support;
 
 use bt_classic_core::{
-    Attribute, ConnHandle, Duration, Event, Instant, L2capAction, Listening, PsmPolicy, Role,
-    ScoLinkType, SdpConfig, SecurityRequirements, SecurityState, ServiceRecord, StackConfig,
-    Status, Value, hci::codes::op, sdp::well_known,
+    Attribute, ConnHandle, Duration, Event, HostConfig, Instant, L2capAction, Listening, PsmPolicy,
+    Role, ScoLinkType, SdpConfig, SecurityRequirements, SecurityState, ServiceRecord, Status,
+    Value, hci::codes::op, sdp::well_known,
 };
 use bt_classic_hfp::{
     AudioCodec, CallState, DefaultHfpHandsFree, HfpAction, HfpAudioGateway, HfpConfig, HfpEvent,
@@ -159,10 +159,10 @@ impl Harness {
         hands_free_config: HfpConfig,
         database: &'static [ServiceRecord],
     ) -> Self {
-        let mut agent_stack = StackConfig::default();
+        let mut agent_stack = HostConfig::default();
         agent_stack.sdp.server = Some(database);
 
-        let mut pair = Pair::with_configs(1024, agent_stack, StackConfig::default());
+        let mut pair = Pair::with_configs(1024, agent_stack, HostConfig::default());
         pair.a
             .register_psm(RFCOMM_PSM, PsmPolicy::manual(672))
             .unwrap();
@@ -203,9 +203,9 @@ impl Harness {
 
     /// An Audio Gateway that initiates the SLC to a listening Hands-Free unit.
     fn ag_initiated() -> Self {
-        let mut agent_stack = StackConfig::default();
+        let mut agent_stack = HostConfig::default();
         agent_stack.sdp.server = Some(AG_DATABASE);
-        let mut hands_free_stack = StackConfig::default();
+        let mut hands_free_stack = HostConfig::default();
         hands_free_stack.sdp.server = Some(HF_DATABASE);
 
         let mut pair = Pair::with_configs(1024, agent_stack, hands_free_stack);
@@ -1299,12 +1299,12 @@ fn hfp_records_are_valid_for_the_stack() {
     };
     assert_eq!(fields[1], Value::Uint16(HFP_VERSION_CVSD));
 
-    let config = StackConfig {
+    let config = HostConfig {
         sdp: SdpConfig {
             server: Some(DATABASE),
             ..SdpConfig::default()
         },
-        ..StackConfig::default()
+        ..HostConfig::default()
     };
     let controller = FakeController::default();
     let stack = initialized_with(&controller, config, Instant::ZERO);

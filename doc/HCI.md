@@ -2,7 +2,7 @@
 
 This document covers the HCI boundary, the command and event subset, the
 initialization sequence, ACL/SCO flow control, and the HCI synchronous-audio
-path. The public `Stack` methods for SCO are listed in [API](API.md).
+path. The public `Host` methods for SCO are listed in [API](API.md).
 
 ## Boundary
 
@@ -38,12 +38,12 @@ The core implements the synchronous-audio commands:
 
 `Write Extended Inquiry Response` is implemented for local EIR advertisement.
 `Write Inquiry Mode` is implemented to request RSSI and Extended Inquiry Result
-reporting during discovery; `StackConfig::inquiry_mode` selects the mode and the
+reporting during discovery; `HostConfig::inquiry_mode` selects the mode and the
 stage is optional, so a controller that rejects the command still reaches
 `Ready`.
 `Write Link Supervision Timeout` is implemented for ACL links:
-`StackConfig::link_supervision_timeout` applies a timeout to every new link and
-`Stack::set_link_supervision_timeout` changes an established link. Both are
+`HostConfig::link_supervision_timeout` applies a timeout to every new link and
+`Host::set_link_supervision_timeout` changes an established link. Both are
 opt-in, so the controller keeps its own value unless the application configures
 one.
 
@@ -89,7 +89,7 @@ Parse rules:
 
 ## Initialization sequence
 
-`Stack::init(now)` issues commands sequentially:
+`Host::init(now)` issues commands sequentially:
 
 1. `Reset`
 2. `Read Local Version Information`
@@ -102,8 +102,8 @@ Parse rules:
 9. `Write Secure Connections Host Support` (if enabled and supported)
 10. `Write Local Name`
 11. `Write Class of Device`
-12. Optional `Write Extended Inquiry Response` (when `StackConfig::eir` is set)
-13. Optional `Write Inquiry Mode` (when `StackConfig::inquiry_mode` is set)
+12. Optional `Write Extended Inquiry Response` (when `HostConfig::eir` is set)
+13. Optional `Write Inquiry Mode` (when `HostConfig::inquiry_mode` is set)
 14. `Write Scan Enable`
 15. `Write Page Timeout`
 16. `Write Connection Accept Timeout`
@@ -167,11 +167,11 @@ SCO/eSCO support belongs to the core. Profiles use it as follows:
 - **Inquiry mode:** a controller left in its default standard mode reports
   devices with the plain `Inquiry Result` event, which carries neither RSSI nor
   EIR data, so `DeviceInfo::rssi`, `DeviceInfo::name`, and `DeviceInfo::eir`
-  stay empty during discovery. `StackConfig::inquiry_mode` defaults to
+  stay empty during discovery. `HostConfig::inquiry_mode` defaults to
   `InquiryMode::RssiAndExtended` so the controller sends `Inquiry Result with
   RSSI` and `Extended Inquiry Result`; set it to `None` to keep the controller
   default. The stage is optional.
-- **SCO buffering:** `SCO_MTU` is a `Stack` const generic that bounds both the
+- **SCO buffering:** `SCO_MTU` is a `Host` const generic that bounds both the
   per-link TX queue and the RX buffer. `poll_sco` does not fragment, so the
   caller's output buffer must hold a complete `max_sco_packet()` payload.
 - **SCO flow control:** `Set Controller To Host Flow Control` enables both ACL
@@ -180,13 +180,13 @@ SCO/eSCO support belongs to the core. Profiles use it as follows:
   then never send `NumberOfCompletedPackets` for SCO/eSCO packets. The
   advertised synchronous buffer count would then stop submission after a few
   packets, which looks like a live link with silent audio and `NoResources`
-  from the profile action once the per-link TX queue fills. `Stack::poll_sco`
+  from the profile action once the per-link TX queue fills. `Host::poll_sco`
   therefore gates on the controller count only after the controller has reported
   a completion for the link (`ScoLink::credits_reported`); until then the codec
   pacing of the profile facade is the only limit. A `controller does not report
   synchronous completions` warning is logged once when that happens, and
   `synchronous completions in use` when the first completion arrives. Do not
-  reintroduce a hard gate on `Stack::outstanding_sco_packets` before `poll_sco`.
+  reintroduce a hard gate on `Host::outstanding_sco_packets` before `poll_sco`.
 - **ACL flow control:** the controller's advertised ACL buffer count from `Read
   Buffer Size` is a credit limit only after `Set Controller To Host Flow
   Control` succeeds, because that is the stage after which the stack trusts
@@ -272,7 +272,7 @@ SCO/eSCO support belongs to the core. Profiles use it as follows:
   is the Peripheral. BlueZ's working trace accepts the inbound link as Central
   and is then switched to Peripheral by the headset ~3 s later, and the
   enhanced setup still succeeds, so a failing setup cannot be blamed on the
-  ACL role alone. `StackConfig::accept_role` exists to match BlueZ's accept
+  ACL role alone. `HostConfig::accept_role` exists to match BlueZ's accept
   request, not to fix a rejection.
 - **H4 framing:** synchronous data uses indicator `0x03`, a 2-byte handle, and
   a 1-byte length. Controller-to-host packets prefix the payload with the

@@ -8,7 +8,7 @@ The `examples-embassy-linux` crate is unpublished. It drives the profiles throug
 `audio_source` always advertises all four services in SDP (A2DP Audio Source,
 AVRCP Target, HFP Audio Gateway on RFCOMM channel 3, and HSP Audio Gateway on
 RFCOMM channel 4) and serves whichever one the peer uses. It drives the composed
-`bt_classic::stack::BluetoothStack`, which owns the one shared RFCOMM
+`bt_classic::stack::ComposedStack`, which owns the one shared RFCOMM
 multiplexer and routes core events and actions for it:
 
 - an A2DP sink gets a 440 Hz tone for a short preview after AVDTP setup;
@@ -75,7 +75,7 @@ connection.
 The HFP and HSP selections set `ScanEnable::Page`, `auto_accept_connections =
 true`, `accept_incoming_sco = true`, and a smartphone Class of Device
 (`0x5a020c`), because a real headset is the client in HFP/HSP. Call
-`BluetoothStack::listen` in the first post-`Ready` service pass,
+`ComposedStack::listen` in the first post-`Ready` service pass,
 before the ACL link arrives, or the headset's RFCOMM request can be rejected
 because no server channel is registered yet.
 
@@ -102,7 +102,7 @@ or a userspace USB transport to carry SCO.
 ## `composed_source`
 
 `composed_source` advertises the same four services plus SPP and drives them
-through `bt_classic::stack::BluetoothStack`. The application constructs one
+through `bt_classic::stack::ComposedStack`. The application constructs one
 `Config` and `Media` bundle, calls `register`, `listen`, `handle_event`,
 `service`, `handle_timeout`, and `next_deadline`, and reaches the profiles
 through the typed accessors. The composed stack owns the one RFCOMM
@@ -179,10 +179,10 @@ entry points side by side.
   (`hfp_audio_gateway_record!`, `hsp_audio_gateway_record!`) and listens on its
   RFCOMM server channel; the headset opens the service-level connection and,
   for HFP, answers `RING` with `ATA` (HSP uses `AT+CKPD`). Call
-  `BluetoothStack::listen` in the first post-`Ready` service pass,
+  `ComposedStack::listen` in the first post-`Ready` service pass,
   before the ACL link arrives, or the headset's RFCOMM request can be rejected
   because no server channel is registered yet.
-- **Example Audio Gateway link setup:** the `StackConfig` defaults leave the
+- **Example Audio Gateway link setup:** the `HostConfig` defaults leave the
   controller non-connectable (`scan_enable: ScanEnable::None`), reject inbound
   ACL requests (`auto_accept_connections: false`), and advertise the
   miscellaneous Class of Device `0x000000`. A real headset is the client in

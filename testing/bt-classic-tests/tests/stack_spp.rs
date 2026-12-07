@@ -5,8 +5,8 @@
 mod support;
 
 use bt_classic_core::{
-    Duration, Event, Instant, Role, SdpConfig, SecurityRequirements, SecurityState, ServiceRecord,
-    StackConfig, Status,
+    Duration, Event, HostConfig, Instant, Role, SdpConfig, SecurityRequirements, SecurityState,
+    ServiceRecord, Status,
 };
 use bt_classic_rfcomm::RfcommConfig;
 use bt_classic_spp::{DefaultSpp, Error as SppError, SppConfig, SppEvent, SppState, spp_record};
@@ -81,14 +81,14 @@ impl Harness {
         client_config.server_channel = SERVER_CHANNEL;
         server_config.server_channel = SERVER_CHANNEL;
 
-        let server_stack = StackConfig {
+        let server_stack = HostConfig {
             sdp: SdpConfig {
                 server: Some(SERVER_DATABASE),
                 ..SdpConfig::default()
             },
-            ..StackConfig::default()
+            ..HostConfig::default()
         };
-        let mut pair = Pair::with_configs(1024, StackConfig::default(), server_stack);
+        let mut pair = Pair::with_configs(1024, HostConfig::default(), server_stack);
 
         let mut client = DefaultSpp::new(client_config).unwrap();
         let mut server = DefaultSpp::new(server_config).unwrap();

@@ -15,7 +15,7 @@ use std::time::{Duration as StdDuration, Instant as StdInstant};
 
 use bt_classic_a2dp::{A2dpEvent, A2dpSource, SourceConfig, SourceState};
 use bt_classic_core::{
-    DefaultStack, Event as CoreEvent, Instant, SdpConfig, ServiceRecord, StackConfig, sdp_records,
+    DefaultHost, Event as CoreEvent, HostConfig, Instant, SdpConfig, ServiceRecord, sdp_records,
 };
 use bt_classic_hfp::{AudioCodec, CallState, Error as HfpError};
 use bt_classic_hfp::{
@@ -85,20 +85,20 @@ static WIDEBAND_HF_DATABASE: &[ServiceRecord] = sdp_records![
     WIDEBAND_HF_RECORDS[0]
 ];
 
-fn stack_config(wideband: bool, local_audio_gateway: bool) -> StackConfig {
+fn host_config(wideband: bool, local_audio_gateway: bool) -> HostConfig {
     let server = match (local_audio_gateway, wideband) {
         (true, true) => WIDEBAND_AG_DATABASE,
         (true, false) => AG_DATABASE,
         (false, true) => WIDEBAND_HF_DATABASE,
         (false, false) => HF_DATABASE,
     };
-    StackConfig {
+    HostConfig {
         accept_incoming_sco: true,
         sdp: SdpConfig {
             server: Some(server),
             ..SdpConfig::default()
         },
-        ..StackConfig::default()
+        ..HostConfig::default()
     }
 }
 
@@ -127,7 +127,7 @@ impl HfpEndpoint {
 
     fn register_psms(
         &self,
-        stack: &mut impl bt_classic_core::StackOps,
+        stack: &mut impl bt_classic_core::HostOps,
     ) -> Result<(), bt_classic_core::Error> {
         match self {
             Self::Agent(agent) => agent.register_psms(stack),
@@ -334,7 +334,7 @@ impl A2dpHfpHarness {
             .map_err(|error| format!("connect to peer HCI socket: {error}"))?;
         let mut link = HciLink::new(
             stream,
-            DefaultStack::new(stack_config(wideband, local_audio_gateway)),
+            DefaultHost::new(host_config(wideband, local_audio_gateway)),
         )
         .map_err(|error| format!("wrap HCI socket: {error}"))?;
         link.stack.init(clock.now());

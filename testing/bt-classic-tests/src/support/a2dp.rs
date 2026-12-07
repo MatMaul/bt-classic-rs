@@ -1,7 +1,7 @@
 //! A2DP action application, event mapping, and shared test configuration.
 
 use bt_classic_a2dp::SinkConfig;
-use bt_classic_core::{DefaultStack, ErtmParams, Instant, L2capAction, L2capModeMask, PsmPolicy};
+use bt_classic_core::{DefaultHost, ErtmParams, Instant, L2capAction, L2capModeMask, PsmPolicy};
 use bt_classic_sbc::{
     AllocationMethod, BitpoolPolicy, Blocks, Capabilities, ChannelMode, Config as SbcConfig,
     Preferences, SamplingFrequency, Subbands,
@@ -50,7 +50,7 @@ pub fn narrow_sink_config() -> SinkConfig {
 
 /// Applies one A2DP facade action to the core stack.
 pub fn apply_action(
-    stack: &mut DefaultStack,
+    stack: &mut DefaultHost,
     now: Instant,
     action: L2capAction<'_>,
     pending: &mut PendingL2cap,

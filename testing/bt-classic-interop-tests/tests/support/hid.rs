@@ -16,8 +16,8 @@ use std::thread;
 use std::time::{Duration as StdDuration, Instant as StdInstant};
 
 use bt_classic_core::{
-    ConnHandle, DefaultStack, Event as CoreEvent, Instant, PendingSdp, ScanEnable, SdpConfig,
-    SecurityRequirements, StackConfig, Status,
+    ConnHandle, DefaultHost, Event as CoreEvent, HostConfig, Instant, PendingSdp, ScanEnable,
+    SdpConfig, SecurityRequirements, Status,
 };
 use bt_classic_hid::{
     DefaultHidDevice, DefaultHidHost, HandshakeStatus, HidAction, HidDeviceConfig, HidEvent,
@@ -71,7 +71,7 @@ enum Facade {
 }
 
 impl Facade {
-    fn register_psms(&self, stack: &mut DefaultStack) -> Result<(), String> {
+    fn register_psms(&self, stack: &mut DefaultHost) -> Result<(), String> {
         match self {
             Self::Host(host) => host.register_psms(stack),
             Self::Device(device) => device.register_psms(stack),
@@ -173,7 +173,7 @@ impl HidHarness {
 
         let stream = UnixStream::connect(peer.socket_path())
             .map_err(|error| format!("connect to peer HCI socket: {error}"))?;
-        let mut link = HciLink::new(stream, DefaultStack::new(stack_config(role)))
+        let mut link = HciLink::new(stream, DefaultHost::new(host_config(role)))
             .map_err(|error| format!("wrap HCI socket: {error}"))?;
         link.stack.init(clock.now());
         wait_initialized(&mut link, &clock, StdDuration::from_secs(10))?;
@@ -432,21 +432,21 @@ impl HidHarness {
     }
 }
 
-fn stack_config(role: HidInteropRole) -> StackConfig {
+fn host_config(role: HidInteropRole) -> HostConfig {
     match role {
-        HidInteropRole::Host => StackConfig {
+        HidInteropRole::Host => HostConfig {
             scan_enable: ScanEnable::Page,
             auto_accept_connections: true,
-            ..StackConfig::default()
+            ..HostConfig::default()
         },
-        HidInteropRole::Device => StackConfig {
+        HidInteropRole::Device => HostConfig {
             scan_enable: ScanEnable::Page,
             auto_accept_connections: true,
             sdp: SdpConfig {
                 server: Some(KEYBOARD_RECORD),
                 ..SdpConfig::default()
             },
-            ..StackConfig::default()
+            ..HostConfig::default()
         },
     }
 }

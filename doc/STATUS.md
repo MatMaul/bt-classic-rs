@@ -12,12 +12,12 @@ forward-looking plan is in [`PLAN.md`](../PLAN.md).
 - GAP discovery, names, ACL connections, link information, roles, SSP/legacy
   pairing, authentication, and encryption.
 - Per-link link supervision timeouts (`Write Link Supervision Timeout`)
-  through `StackConfig::link_supervision_timeout` for every new ACL link and
-  `Stack::set_link_supervision_timeout` for an established one. The local role
+  through `HostConfig::link_supervision_timeout` for every new ACL link and
+  `Host::set_link_supervision_timeout` for an established one. The local role
   requested when auto-accepting an inbound ACL link is configurable through
-  `StackConfig::accept_role`.
+  `HostConfig::accept_role`.
 - Local EIR construction and advertisement (`Write Extended Inquiry Response`),
-  including `EirAdvertisement`, `StackConfig::eir`, and `Stack::set_eir`.
+  including `EirAdvertisement`, `HostConfig::eir`, and `Host::set_eir`.
 - L2CAP basic mode and ERTM, including multi-channel-per-PSM support, FCS,
   retransmission/reliability, and per-channel cleanup. Mode configuration
   follows a peer's ERTM request and settles on Basic when the peer requires it.
@@ -165,7 +165,7 @@ forward-looking plan is in [`PLAN.md`](../PLAN.md).
   address recovery, and an acceptor that is not listening. Live PAN
   interoperability is not implemented yet; the interop harness has no virtual
   Ethernet peer.
-- Composed stack: `bt-classic-stack` provides `BluetoothStack`, one shared
+- Composed stack: `bt-classic-stack` provides `ComposedStack`, one shared
   RFCOMM multiplexer for HFP, HSP, SPP, PBAP, and MAP, owner-tagged
   core-event routing, action application with per-profile owners, deferred
   action retries, and aggregated deadlines. It composes the A2DP source, AVRCP
@@ -209,7 +209,7 @@ forward-looking plan is in [`PLAN.md`](../PLAN.md).
   with the `alloc` feature. Capacity `N` stays a hard bound, so protocol limits,
   overflow handling, and failure modes are unchanged; only the storage location
   differs. Every library crate forwards `alloc`. The `alloc` build's
-  `DefaultStack` also uses larger table capacities (16 connections, 64 L2CAP
+  `DefaultHost` also uses larger table capacities (16 connections, 64 L2CAP
   channels, 128 events) while keeping the ACL/L2CAP/SCO payload bounds. See
   [Memory](MEMORY.md) for the measured footprints.
 - Opt-in logging: `bt-classic-core::log` renders bounded single-line records

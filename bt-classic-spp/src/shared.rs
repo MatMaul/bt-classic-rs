@@ -12,8 +12,8 @@
 
 use bt_classic_core::collections::Deque;
 use bt_classic_core::{
-    BdAddr, ConnHandle, Error as CoreError, Event, Instant, L2capAction, LinkEvent, SecurityState,
-    StackOps, Status,
+    BdAddr, ConnHandle, Error as CoreError, Event, HostOps, Instant, L2capAction, LinkEvent,
+    SecurityState, Status,
 };
 use bt_classic_rfcomm::{MAX_DATA_EVENT, RfcommEvent, RfcommSession, frame};
 
@@ -191,7 +191,7 @@ impl<const MAX_EVENTS: usize> SppCore<MAX_EVENTS> {
     ///
     /// Composed stacks register PSM `0x0003` once through the session they own;
     /// this helper mirrors that policy for callers that drive the core alone.
-    pub fn register_psms(&self, stack: &mut impl StackOps) -> Result<(), CoreError> {
+    pub fn register_psms(&self, stack: &mut impl HostOps) -> Result<(), CoreError> {
         stack.register_psm(
             frame::PSM,
             bt_classic_core::PsmPolicy::from_channel_params(self.config.rfcomm.l2cap_params),

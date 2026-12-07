@@ -45,12 +45,12 @@ growth-dependent without auditing those parsers.
 **Alternatives rejected:** always allocating, or switching to unbounded `Vec`,
 would remove the embedded footprint guarantee.
 
-## D3 — One `Stack` per controller; application owns policy
+## D3 — One `Host` per controller; application owns policy
 
 **Context:** A host stack can either be an OS-like daemon or a library that the
 application composes.
 
-**Decision:** One `Stack` instance represents one BR/EDR controller. The
+**Decision:** One `Host` instance represents one BR/EDR controller. The
 application owns the HCI transport, time source, link-key persistence, PCM
 capture/playback, role and power policy, and profile choice.
 
@@ -105,7 +105,7 @@ extra operations (HFP/HSP SCO) wrap it in their own action enum. The core also
 owns the bounded `PendingActions` bundle (`PendingL2cap`, `PendingSco`, and
 `PendingSdp`) for operations that returned `WouldBlock`.
 
-**Consequences:** There is one way to apply SDP/L2CAP actions to a `DefaultStack`.
+**Consequences:** There is one way to apply SDP/L2CAP actions to a `DefaultHost`.
 Every service pass must call `retry` or a deferred operation is dropped. Do not
 duplicate the action enum or the retry logic in a profile.
 

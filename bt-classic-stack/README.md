@@ -28,7 +28,7 @@ role among the compiled variants:
 
 RFCOMM has one multiplexer per ACL link on PSM `0x0003`. HFP, HSP, SPP, PBAP, and
 MAP all share it. Instantiating one `RfcommSession` per profile would open the
-same multiplexer twice and route DLCs to the wrong engine. `BluetoothStack`
+same multiplexer twice and route DLCs to the wrong engine. `ComposedStack`
 owns exactly one session, routes inbound DLCs by server channel and later
 traffic by DLCI, and keeps the profile facades session-less.
 
@@ -44,7 +44,7 @@ It also removes the per-application glue:
 
 ```rust,ignore
 use bt_classic_core::pcm::{PcmBuffers, PcmRing};
-use bt_classic_stack::{BluetoothStack, Config, Media};
+use bt_classic_stack::{ComposedStack, Config, Media};
 
 let media = Media::new()
     .with_a2dp(PcmRing::new(&mut A2DP_PCM))
@@ -57,7 +57,7 @@ let mut config = Config::default();
 // Optional, with the `pbap-server` feature: run the PBAP server.
 // config.obex_server = Some(ObexServerConfig::Pbap(PbapConfig::DEFAULT));
 
-let mut stack = BluetoothStack::new(config, media)?;
+let mut stack = ComposedStack::new(config, media)?;
 
 // After `Event::Ready`:
 stack.register(&mut core)?;
@@ -85,9 +85,9 @@ if let Some(mut spp) = stack.spp() {
 ```
 
 The const parameters default to the profile crates' capacities. Use
-`DefaultBluetoothStack<'a>` (or just `BluetoothStack<'a>`) for the common case,
+`DefaultComposedStack<'a>` (or just `ComposedStack<'a>`) for the common case,
 and spell out smaller values on a constrained target, for example
-`BluetoothStack<'a, 4, 512, 512, 8, 60, 8, 8>`.
+`ComposedStack<'a, 4, 512, 512, 8, 60, 8, 8>`.
 
 ## Features
 
@@ -126,7 +126,7 @@ runs one of them at a time; MAP MNS uses its own PSM and can coexist with PBAP.
 
 ## Scope and limitations
 
-- One `BluetoothStack` represents one controller and one active ACL link,
+- One `ComposedStack` represents one controller and one active ACL link,
   matching the single-session model of the profile crates.
 - The stack composes either direction of A2DP, AVRCP, HFP, and HSP, plus SPP and
   the opt-in PBAP PSE, MAP MAS, and MAP MNS servers. PBAP client and MAP client
@@ -145,7 +145,7 @@ runs one of them at a time; MAP MNS uses its own PSM and can coexist with PBAP.
   without the other; `Config::hfp` and `Config::hsp` select the role and whether
   each profile is constructed. HFP and HSP share one SCO link, which the stack
   arbitrates between the two cores.
-- `BluetoothStack::disconnect_rfcomm` tears down the one shared multiplexer and
+- `ComposedStack::disconnect_rfcomm` tears down the one shared multiplexer and
   therefore every RFCOMM profile (HFP/HSP SLCs, SPP, PBAP, and MAP); A2DP and
   AVRCP use independent L2CAP channels and are unaffected.
 

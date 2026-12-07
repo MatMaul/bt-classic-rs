@@ -5,17 +5,17 @@
 //! time, and application requests. In return it produces typed HCI commands,
 //! ACL fragments, application events, and timer deadlines.
 //!
-//! # Driving the stack
+//! # Driving the host
 //!
 //! ```
-//! use bt_classic_core::{DefaultStack, Event, Instant, StackConfig};
+//! use bt_classic_core::{DefaultHost, Event, Instant, HostConfig};
 //!
 //! let now = Instant::from_micros(0);
-//! let mut stack = DefaultStack::new(StackConfig::default());
-//! stack.init(now);
+//! let mut host = DefaultHost::new(HostConfig::default());
+//! host.init(now);
 //!
-//! // Deliver every command the stack wants to send.
-//! while let Some(command) = stack.poll_command() {
+//! // Deliver every command the host wants to send.
+//! while let Some(command) = host.poll_command() {
 //!     let mut packet = [0u8; 259];
 //!     let len = command.encode(&mut packet).unwrap();
 //!     // Send `packet[..len]` over the HCI transport.
@@ -23,7 +23,7 @@
 //! }
 //!
 //! // Deliver application events.
-//! while let Some(event) = stack.poll_event() {
+//! while let Some(event) = host.poll_event() {
 //!     match event {
 //!         Event::Ready { bd_addr, acl_mtu } => {
 //!             let _ = (bd_addr, acl_mtu);
@@ -39,10 +39,10 @@
 //!
 //! - [`hci`] — HCI command encoding, event parsing, and ACL header helpers.
 //! - [`action`] — the shared SDP/L2CAP action type and its `apply` helper.
-//! - [`ops`] — the [`StackOps`] and [`Profile`] traits that let facades drive a
-//!   stack generically instead of hard-coding [`DefaultStack`].
-//! - [`mod@stack`] — the sans-IO state machine, command scheduler, and
-//!   queues. The crate root also exports the [`stack!`] macro.
+//! - [`ops`] — the [`HostOps`] and [`Profile`] traits that let facades drive a
+//!   host generically instead of hard-coding [`DefaultHost`].
+//! - [`mod@host`] — the sans-IO state machine, command scheduler, and
+//!   queues. The crate root also exports the [`host!`] macro.
 //! - [`gap`] — GAP local configuration, discovery, EIR parsing and
 //!   construction, connection management, and link information.
 //! - [`l2cap`] — L2CAP basic mode, ERTM negotiation/reliability, and multiple
@@ -58,7 +58,7 @@
 //! - [`pcm`] — caller-provided PCM ring storage shared by the audio profiles.
 //! - `owned_event` — `alloc`-backed owned snapshots of application events
 //!   (available with the `alloc` feature).
-//! - `Stack::queue_acl` — the low-level raw ACL send path (available with the
+//! - `Host::queue_acl` — the low-level raw ACL send path (available with the
 //!   `raw-acl` feature).
 //! - `log` — the opt-in logging module, compiled with the `log` or `defmt`
 //!   feature (see the module documentation for the backend features).
@@ -90,6 +90,7 @@ mod error;
 pub mod event;
 pub mod gap;
 pub mod hci;
+pub mod host;
 pub mod l2cap;
 pub mod ops;
 #[cfg(feature = "alloc")]
@@ -99,7 +100,6 @@ pub mod pending;
 pub mod sco;
 pub mod sdp;
 pub mod security;
-pub mod stack;
 pub mod time;
 pub mod wire;
 // The `log` module is always available; the level macros are feature-gated
@@ -126,6 +126,9 @@ pub use hci::{
     AclHeader, AclPacket, BroadcastFlag, Command, HciEvent, InquiryMode, PbFlag, ScanEnable,
     ScoPcmIntParams, Status,
 };
+#[cfg(feature = "alloc")]
+pub use host::HeapHost;
+pub use host::{AclTx, DefaultHost, Host, HostConfig, InitStage, LocalVersion};
 pub use l2cap::{
     ChannelDirection, ChannelId, ChannelInfo, ChannelState, ConnectionResult, DEFAULT_MTU,
     ERTM_DEFAULT_MAX_TRANSMIT, ERTM_DEFAULT_MONITOR_TIMEOUT, ERTM_DEFAULT_MPS,
@@ -136,8 +139,8 @@ pub use l2cap::{
     SIGNALING_CID,
 };
 pub use ops::{
-    ActionProfile, CoreEventHandler, DynCoreEventHandler, Listening, ListeningProfile, Profile,
-    Registrar, RoutedHandler, StackOps, Timeline, assign_owner, dispatch,
+    ActionProfile, CoreEventHandler, DynCoreEventHandler, HostOps, Listening, ListeningProfile,
+    Profile, Registrar, RoutedHandler, Timeline, assign_owner, dispatch,
 };
 #[cfg(feature = "alloc")]
 pub use owned_event::{OwnedDeviceInfo, OwnedEvent};
@@ -155,7 +158,4 @@ pub use sdp::{
 pub use security::{
     SecurityAction, SecurityManager, SecurityNotice, SecurityPolicy, SecurityStage,
 };
-#[cfg(feature = "alloc")]
-pub use stack::HeapStack;
-pub use stack::{AclTx, DefaultStack, InitStage, LocalVersion, Stack, StackConfig};
 pub use time::{Duration, Instant, earliest};

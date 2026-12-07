@@ -10,8 +10,8 @@
 //! or connects to the peer MNS and sends event reports.
 
 use bt_classic_core::{
-    ConnHandle, CoreEventHandler, Event, Instant, L2capAction, L2capEvent, LinkEvent, Listening,
-    OwnerId, Registrar, SdpEvent, StackOps, Timeline, sdp::SDP_PSM,
+    ConnHandle, CoreEventHandler, Event, HostOps, Instant, L2capAction, L2capEvent, LinkEvent,
+    Listening, OwnerId, Registrar, SdpEvent, Timeline, sdp::SDP_PSM,
 };
 use bt_classic_obex::sdp::{Bearer, BearerPreference};
 use bt_classic_obex::{
@@ -284,7 +284,7 @@ impl<
     /// Registers the OBEX L2CAP PSM with the client's L2CAP bearer policy.
     pub fn register_psms(
         &self,
-        stack: &mut impl bt_classic_core::StackOps,
+        stack: &mut impl bt_classic_core::HostOps,
     ) -> Result<(), bt_classic_core::Error> {
         self.l2cap.register_psms(stack)
     }
@@ -687,7 +687,7 @@ impl<
     /// Registers the OBEX L2CAP PSM with the server's L2CAP policy.
     pub fn register_psms(
         &self,
-        stack: &mut impl bt_classic_core::StackOps,
+        stack: &mut impl bt_classic_core::HostOps,
     ) -> Result<(), bt_classic_core::Error> {
         self.l2cap.register_psms(stack)
     }
@@ -1019,7 +1019,7 @@ impl<
     const OUT: usize,
 > Registrar for MapNotificationClient<PACKET, BODY, ACTIONS, EVENTS, OUT>
 {
-    fn register<S: StackOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Error> {
+    fn register<S: HostOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Error> {
         Registrar::register(&self.l2cap, stack, owner)?;
         Ok(())
     }
@@ -1065,7 +1065,7 @@ impl<
     const OUT: usize,
 > Registrar for MapNotificationServer<PACKET, BODY, ACTIONS, EVENTS, OUT>
 {
-    fn register<S: StackOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Error> {
+    fn register<S: HostOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Error> {
         Registrar::register(&self.l2cap, stack, owner)?;
         Ok(())
     }

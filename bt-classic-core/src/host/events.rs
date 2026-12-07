@@ -9,7 +9,7 @@ impl<
     const MAX_EVENTS: usize,
     const SCO_MTU: usize,
     const MAX_DEVICES: usize,
-> Stack<MAX_CONNECTIONS, MAX_L2CAP_CHANNELS, ACL_MTU, L2CAP_MTU, MAX_EVENTS, SCO_MTU, MAX_DEVICES>
+> Host<MAX_CONNECTIONS, MAX_L2CAP_CHANNELS, ACL_MTU, L2CAP_MTU, MAX_EVENTS, SCO_MTU, MAX_DEVICES>
 {
     /// Returns the next application event.
     pub fn poll_event(&mut self) -> Option<Event<'_>> {

@@ -8,7 +8,7 @@
 mod support;
 
 use bt_classic_core::{
-    ChannelId, ChannelState, DefaultStack, Duration, ErtmParams, Event, L2capChannelParams,
+    ChannelId, ChannelState, DefaultHost, Duration, ErtmParams, Event, L2capChannelParams,
     L2capMode, L2capModeMask, PbFlag, PsmPolicy, Status,
 };
 use support::stack::Pair;
@@ -26,7 +26,7 @@ enum TestEvent {
     Other,
 }
 
-fn drain(stack: &mut DefaultStack) -> Vec<TestEvent> {
+fn drain(stack: &mut DefaultHost) -> Vec<TestEvent> {
     let mut events = Vec::new();
     while let Some(event) = stack.poll_event() {
         events.push(match event {
@@ -589,7 +589,7 @@ fn channel_table_exhaustion_is_deterministic() {
     let mut pair = new_pair(1024);
 
     // One PSM may occupy every channel slot in the default stack.
-    let capacity = bt_classic_core::DefaultStack::L2CAP_CHANNEL_CAPACITY;
+    let capacity = bt_classic_core::DefaultHost::L2CAP_CHANNEL_CAPACITY;
     let mut channels = Vec::new();
     for _ in 0..capacity {
         channels.push(open_channel(&mut pair, basic(672)));

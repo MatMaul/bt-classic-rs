@@ -1,12 +1,12 @@
 mod support;
 
-use bt_classic_core::{BdAddr, DefaultStack, Event, Instant, StackConfig, hci::codes::op};
+use bt_classic_core::{BdAddr, DefaultHost, Event, HostConfig, Instant, hci::codes::op};
 use support::fake_controller::FakeController;
 
 #[test]
 fn initialization_reaches_ready() {
     let now = Instant::from_micros(0);
-    let mut stack = DefaultStack::new(StackConfig::default());
+    let mut stack = DefaultHost::new(HostConfig::default());
     let controller = FakeController::default();
 
     stack.init(now);
@@ -63,15 +63,15 @@ fn initialization_reaches_ready() {
 #[test]
 fn host_buffer_size_advertises_configured_sco_buffers() {
     let now = Instant::from_micros(0);
-    let config = StackConfig {
+    let config = HostConfig {
         controller_to_host_flow_control: true,
         host_acl_mtu: 512,
         host_sco_mtu: 40,
         host_sco_packets: 3,
-        ..StackConfig::default()
+        ..HostConfig::default()
     };
 
-    let mut stack = DefaultStack::new(config);
+    let mut stack = DefaultHost::new(config);
     let controller = FakeController::default();
 
     stack.init(now);
@@ -102,12 +102,12 @@ fn host_buffer_size_advertises_configured_sco_buffers() {
 #[test]
 fn sco_over_hci_routes_synchronous_audio_on_a_broadcom_controller() {
     let now = Instant::from_micros(0);
-    let config = StackConfig {
+    let config = HostConfig {
         controller_to_host_flow_control: true,
         sco_over_hci: true,
-        ..StackConfig::default()
+        ..HostConfig::default()
     };
-    let mut stack = DefaultStack::new(config);
+    let mut stack = DefaultHost::new(config);
     // The default fake controller reports manufacturer 0x000f (Broadcom).
     let controller = FakeController::default();
 
@@ -135,11 +135,11 @@ fn sco_over_hci_routes_synchronous_audio_on_a_broadcom_controller() {
 #[test]
 fn sco_routing_is_not_sent_to_other_manufacturers() {
     let now = Instant::from_micros(0);
-    let config = StackConfig {
+    let config = HostConfig {
         sco_over_hci: true,
-        ..StackConfig::default()
+        ..HostConfig::default()
     };
-    let mut stack = DefaultStack::new(config);
+    let mut stack = DefaultHost::new(config);
     let mut controller = FakeController::default();
     // Ericsson, not a controller with the Broadcom SCO routing command.
     controller.local_version[4] = 0x01;
@@ -160,11 +160,11 @@ fn sco_routing_is_not_sent_to_other_manufacturers() {
 #[test]
 fn local_name_command_carries_config() {
     let now = Instant::from_micros(0);
-    let mut config = StackConfig::default();
+    let mut config = HostConfig::default();
     config.local_name.clear();
     config.local_name.push_str("test-device").unwrap();
 
-    let mut stack = DefaultStack::new(config);
+    let mut stack = DefaultHost::new(config);
     let controller = FakeController::default();
 
     stack.init(now);

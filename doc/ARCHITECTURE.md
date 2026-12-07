@@ -102,7 +102,7 @@ candidates for M11 or later:
 
 ### Assumptions
 
-- One `Stack` instance represents one BR/EDR controller/host.
+- One `Host` instance represents one BR/EDR controller/host.
 - A controller can have multiple simultaneous ACL connections, bounded by
   configuration.
 - The application drives the stack from a single task/thread. No internal
@@ -148,7 +148,7 @@ candidates for M11 or later:
 7. **Bounded resource use.** Every queue, table, buffer, and parser depth has a
    compile-time limit.
 8. **Layered, but not over-abstracted.** HCI, L2CAP, GAP, and SDP are internal
-   core modules; the public `Stack` is the primary API. Profile crates use the
+   core modules; the public `Host` is the primary API. Profile crates use the
    public core APIs.
 9. **Profiles are additive.** A2DP, RFCOMM, SPP, HSP/HFP, AVRCP, OBEX, HID,
    PAN, PBAP, and MAP live in separate crates. Transport features that belong to
@@ -306,7 +306,7 @@ The core consumes:
 - HCI ACL data: `(handle: ConnHandle, pb: PbFlag, data: &[u8])`
 - HCI synchronous data: `(handle: ConnHandle, packet_status: u8, data: &[u8])`
 - Time: `now: Instant`
-- Application requests through `Stack` methods
+- Application requests through `Host` methods
 
 The core produces:
 
@@ -399,7 +399,7 @@ should drain events promptly.
 ## Core state
 
 ```text
-Stack
+Host
 ├── hci: HciState
 │   ├── local buffer sizes, features, bd_addr
 │   ├── command queue + in-flight command + command credits
@@ -510,8 +510,8 @@ The core provides the bounded `PendingActions` bundle (`PendingL2cap`,
 
 
 - The core tags channel-scoped L2CAP events with the [`OwnerId`] assigned to
-  their PSM or channel. `Stack::poll_routed_event` returns a `RoutedEvent`; the
-  ownerless `Stack::poll_event` remains available when routing is not needed.
+  their PSM or channel. `Host::poll_routed_event` returns a `RoutedEvent`; the
+  ownerless `Host::poll_event` remains available when routing is not needed.
 - An application calls `Registrar::register(facade, stack, owner)` for each
   facade, using the same owner it passes to `RoutedHandler`. Registration
   installs the PSM policies and assigns their owner in one step, so routing and
@@ -549,7 +549,7 @@ queued actions with its owner, and aggregates timers. RFCOMM profiles therefore
 never instantiate their own multiplexer. `Config::hfp`/`Config::hsp` select the
 audio profiles, and `disconnect_rfcomm` tears down the one
 multiplexer (and therefore every RFCOMM profile). The stack is const-generic
-over the session and profile queue capacities, with `DefaultBluetoothStack`
+over the session and profile queue capacities, with `DefaultComposedStack`
 naming the defaults. See
 [`bt-classic-stack/README.md`](../bt-classic-stack/README.md) and
 [`ENTRY_POINTS.md`](ENTRY_POINTS.md).
@@ -625,7 +625,7 @@ loop {
   deadlines advance (a media packet moves the A2DP pacing deadline). A stack
   deadline that survives its timeout is polled at a bounded rate instead, so
   controller input is never starved.
-- `Buffers` is const-generic; `DefaultBuffers` matches `DefaultStack`
+- `Buffers` is const-generic; `DefaultBuffers` matches `DefaultHost`
   (1028-byte receive, 259-byte command, 1024-byte ACL, 64-byte SCO).
 
 ### Blocking runner
@@ -659,7 +659,7 @@ does not poll a second outbound packet until that one is delivered.
   use them. The A2DP example hit this after an AVRCP SDP failure, when the
   AVRCP control-channel connect was deferred while the SDP channel was still
   closing.
-- **PSM registration requires `Ready`:** `Stack::register_psm` calls
+- **PSM registration requires `Ready`:** `Host::register_psm` calls
   `require_ready` and returns `Error::NotInitialized` before initialization
   completes. Register PSMs from `Application::service` after the `Event::Ready`
   event, not in `main` before `Runner::run`. The A2DP, HFP, and HSP examples do

@@ -1,8 +1,8 @@
 mod support;
 
 use bt_classic_core::{
-    Attribute, AttributeRange, DefaultStack, ElementType, Event, Instant, SdpError, ServiceRecord,
-    StackConfig, Value, well_known,
+    Attribute, AttributeRange, DefaultHost, ElementType, Event, HostConfig, Instant, SdpError,
+    ServiceRecord, Value, well_known,
 };
 use support::{fake_controller::FakeController, stack::Pair};
 
@@ -83,7 +83,7 @@ enum TestEvent {
     Other,
 }
 
-fn drain(stack: &mut DefaultStack) -> Vec<TestEvent> {
+fn drain(stack: &mut DefaultHost) -> Vec<TestEvent> {
     let mut events = Vec::new();
     while let Some(event) = stack.poll_event() {
         events.push(match event {
@@ -111,9 +111,9 @@ fn drain(stack: &mut DefaultStack) -> Vec<TestEvent> {
 }
 
 fn connected_pair(server_records: Option<&'static [ServiceRecord]>, acl_mtu: u16) -> Pair {
-    let mut server_config = StackConfig::default();
+    let mut server_config = HostConfig::default();
     server_config.sdp.server = server_records;
-    let mut pair = Pair::with_configs(acl_mtu, StackConfig::default(), server_config);
+    let mut pair = Pair::with_configs(acl_mtu, HostConfig::default(), server_config);
 
     pair.a.sdp_connect(pair.now, pair.handle).unwrap();
     pair.pump();
@@ -408,9 +408,9 @@ fn invalid_server_configuration_is_reported() {
     ];
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
-    let mut config = StackConfig::default();
+    let mut config = HostConfig::default();
     config.sdp.server = Some(DUPLICATE);
-    let mut stack = DefaultStack::new(config);
+    let mut stack = DefaultHost::new(config);
     let events = drain(&mut stack);
     assert!(events.iter().any(|event| matches!(
         event,

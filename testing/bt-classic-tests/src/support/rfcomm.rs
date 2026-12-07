@@ -1,12 +1,12 @@
 //! RFCOMM action application and event mapping.
 
-use bt_classic_core::{DefaultStack, Instant, L2capAction};
+use bt_classic_core::{DefaultHost, Instant, L2capAction};
 
 use crate::support::{l2cap, pending::PendingL2cap, record::CoreRecord};
 
 /// Applies one RFCOMM facade action to the core stack.
 pub fn apply_action(
-    stack: &mut DefaultStack,
+    stack: &mut DefaultHost,
     now: Instant,
     action: L2capAction<'_>,
     pending: &mut PendingL2cap,

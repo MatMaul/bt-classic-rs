@@ -42,9 +42,8 @@
 extern crate std;
 
 use bt_classic_core::{
-    ConnHandle, Error as CoreError, Event, Instant, L2capAction, Listening, OwnerId,
-    PendingActions, ProfileAction, Registrar, ScoParams, SecurityRequirements, StackOps, Status,
-    Timeline,
+    ConnHandle, Error as CoreError, Event, HostOps, Instant, L2capAction, Listening, OwnerId,
+    PendingActions, ProfileAction, Registrar, ScoParams, SecurityRequirements, Status, Timeline,
 };
 use bt_classic_rfcomm::{RfcommConfig, RfcommSession};
 
@@ -269,7 +268,7 @@ impl<'a> HspAction<'a> {
     /// SCO sends. A `NotFound` from an SCO control operation means the peer's
     /// link is already gone and is treated as done; every other error is
     /// returned to the caller.
-    pub fn apply<S: StackOps>(
+    pub fn apply<S: HostOps>(
         self,
         stack: &mut S,
         now: Instant,
@@ -286,7 +285,7 @@ impl<'a> HspAction<'a> {
     }
 
     /// Applies this action on behalf of `owner`.
-    pub fn apply_for<S: StackOps>(
+    pub fn apply_for<S: HostOps>(
         self,
         owner: OwnerId,
         stack: &mut S,
@@ -301,7 +300,7 @@ impl<'a> HspAction<'a> {
 }
 
 impl ProfileAction for HspAction<'_> {
-    fn apply<S: StackOps>(
+    fn apply<S: HostOps>(
         self,
         stack: &mut S,
         now: Instant,
@@ -310,7 +309,7 @@ impl ProfileAction for HspAction<'_> {
         HspAction::apply(self, stack, now, pending)
     }
 
-    fn apply_for<S: StackOps>(
+    fn apply_for<S: HostOps>(
         self,
         owner: OwnerId,
         stack: &mut S,
@@ -469,7 +468,7 @@ pub trait HspFacade {
     ///
     /// This is not part of the object-safe surface: call it on the concrete
     /// facade before erasing it behind `dyn HspFacade`.
-    fn register_psms(&self, stack: &mut impl StackOps) -> Result<(), CoreError>
+    fn register_psms(&self, stack: &mut impl HostOps) -> Result<(), CoreError>
     where
         Self: Sized;
 }
@@ -584,7 +583,7 @@ macro_rules! impl_hsp_facade {
                 self.engine.disconnect(now, &mut self.rfcomm)
             }
 
-            fn register_psms(&self, stack: &mut impl StackOps) -> Result<(), CoreError> {
+            fn register_psms(&self, stack: &mut impl HostOps) -> Result<(), CoreError> {
                 self.rfcomm.register_psms(stack)
             }
         }
@@ -619,7 +618,7 @@ macro_rules! impl_hsp_facade {
         impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Registrar
             for $type<'a, SCO_PACKET, EVENTS>
         {
-            fn register<S: StackOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Error> {
+            fn register<S: HostOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Error> {
                 self.rfcomm.register_psms(stack)?;
                 bt_classic_core::assign_owner(stack, bt_classic_rfcomm::PSM, owner)?;
                 Ok(())

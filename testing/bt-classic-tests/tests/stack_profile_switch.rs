@@ -84,8 +84,8 @@ impl Harness {
     /// Audio Gateway and A2DP source; otherwise our side is the Hands-Free
     /// unit and A2DP sink, and the peer is the Audio Gateway and source.
     fn new(local_audio_gateway: bool) -> Self {
-        let mut a_config = bt_classic_core::StackConfig::default();
-        let mut b_config = bt_classic_core::StackConfig::default();
+        let mut a_config = bt_classic_core::HostConfig::default();
+        let mut b_config = bt_classic_core::HostConfig::default();
         if local_audio_gateway {
             a_config.sdp.server = Some(AG_DATABASE);
             b_config.sdp.server = Some(HF_DATABASE);

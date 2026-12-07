@@ -17,7 +17,7 @@ Entry points:
   `bt-hci`/embassy adapter.
 - [Decisions](DECISIONS.md) — why non-obvious constraints exist and what not to
   change casually.
-- [API](API.md) — the core `Stack`, shared `L2capAction`, and the profile facade
+- [API](API.md) — the core `Host`, shared `L2capAction`, and the profile facade
   surfaces.
 - [Code map](CODE_MAP.md) — where each implementation lives.
 - [Memory](MEMORY.md) — measured footprints and capacity tuning.

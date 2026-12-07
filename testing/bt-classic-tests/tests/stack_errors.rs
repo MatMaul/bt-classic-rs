@@ -1,7 +1,7 @@
 mod support;
 
 use bt_classic_core::{
-    Command, DefaultStack, Error, Event, Instant, StackConfig, Status,
+    Command, DefaultHost, Error, Event, HostConfig, Instant, Status,
     hci::codes::{event_code, op},
 };
 use support::fake_controller::FakeController;
@@ -9,7 +9,7 @@ use support::fake_controller::FakeController;
 #[test]
 fn required_command_failure_reports_stage() {
     let now = Instant::from_micros(0);
-    let mut stack = DefaultStack::new(StackConfig::default());
+    let mut stack = DefaultHost::new(HostConfig::default());
     let mut controller = FakeController::default();
     controller.set_status(op::RESET, Status::HARDWARE_FAILURE.raw());
 
@@ -33,7 +33,7 @@ fn required_command_failure_reports_stage() {
 #[test]
 fn unsupported_optional_command_does_not_fail_initialization() {
     let now = Instant::from_micros(0);
-    let mut stack = DefaultStack::new(StackConfig::default());
+    let mut stack = DefaultHost::new(HostConfig::default());
     let mut controller = FakeController::default();
     controller.set_status(
         op::WRITE_SIMPLE_PAIRING_MODE,
@@ -54,7 +54,7 @@ fn unsupported_optional_command_does_not_fail_initialization() {
 #[test]
 fn command_status_failure_aborts_initialization() {
     let now = Instant::from_micros(0);
-    let mut stack = DefaultStack::new(StackConfig::default());
+    let mut stack = DefaultHost::new(HostConfig::default());
     let controller = FakeController::default();
 
     stack.init(now);
@@ -75,7 +75,7 @@ fn command_status_failure_aborts_initialization() {
 #[test]
 fn malformed_event_leaves_stack_usable() {
     let now = Instant::from_micros(0);
-    let mut stack = DefaultStack::new(StackConfig::default());
+    let mut stack = DefaultHost::new(HostConfig::default());
     let controller = FakeController::default();
 
     assert_eq!(
@@ -96,7 +96,7 @@ fn malformed_event_leaves_stack_usable() {
 #[test]
 fn unknown_event_is_ignored() {
     let now = Instant::from_micros(0);
-    let mut stack = DefaultStack::new(StackConfig::default());
+    let mut stack = DefaultHost::new(HostConfig::default());
     assert_eq!(stack.handle_hci_event(now, 0xfe, &[1, 2, 3]), Ok(()));
     assert!(stack.poll_event().is_none());
 }
@@ -104,7 +104,7 @@ fn unknown_event_is_ignored() {
 #[test]
 fn completion_for_wrong_opcode_is_ignored() {
     let now = Instant::from_micros(0);
-    let mut stack = DefaultStack::new(StackConfig::default());
+    let mut stack = DefaultHost::new(HostConfig::default());
     let controller = FakeController::default();
 
     stack.init(now);
@@ -127,7 +127,7 @@ fn completion_for_wrong_opcode_is_ignored() {
 #[test]
 fn hardware_error_event_is_delivered() {
     let now = Instant::from_micros(0);
-    let mut stack = DefaultStack::new(StackConfig::default());
+    let mut stack = DefaultHost::new(HostConfig::default());
 
     stack
         .handle_hci_event(now, event_code::HARDWARE_ERROR, &[0x42])
@@ -141,7 +141,7 @@ fn hardware_error_event_is_delivered() {
 #[test]
 fn init_is_idempotent() {
     let now = Instant::from_micros(0);
-    let mut stack = DefaultStack::new(StackConfig::default());
+    let mut stack = DefaultHost::new(HostConfig::default());
 
     stack.init(now);
     let first = stack.poll_command().expect("Reset should be queued");

@@ -9,18 +9,18 @@ contract and the driving loop.
 operations report `WouldBlock`, and each crate's error type exposes
 `is_would_block()` so a service loop can treat it uniformly.
 
-## Core `Stack`
+## Core `Host`
 
 ```rust
-pub struct Stack<const MAX_CONNECTIONS: usize = 4, ...> { /* private */ }
-pub type DefaultStack = Stack<4, 8, 1024, 672, 16, 64>;
-// With the `alloc` feature, `DefaultStack` and `HeapStack` both name the
+pub struct Host<const MAX_CONNECTIONS: usize = 4, ...> { /* private */ }
+pub type DefaultHost = Host<4, 8, 1024, 672, 16, 64>;
+// With the `alloc` feature, `DefaultHost` and `HeapHost` both name the
 // larger heap-backed layout.
-pub type HeapStack = Stack<16, 64, 1024, 672, 128, 64>;
+pub type HeapHost = Host<16, 64, 1024, 672, 128, 64>;
 
-// The positional const generics are easy to mis-order; `stack!` takes the
+// The positional const generics are easy to mis-order; `host!` takes the
 // capacities by name and expands to the type.
-type MyStack = bt_classic_core::stack! {
+type MyStack = bt_classic_core::host! {
     connections: 4,
     channels: 8,
     acl_mtu: 1024,
@@ -29,8 +29,8 @@ type MyStack = bt_classic_core::stack! {
     sco_mtu: 64,
 };
 
-impl Stack<...> {
-    pub fn new(config: StackConfig) -> Self;
+impl Host<...> {
+    pub fn new(config: HostConfig) -> Self;
     pub fn init(&mut self, now: Instant);
 
     pub fn handle_hci_event(&mut self, now: Instant, code: u8, params: &[u8]) -> Result<(), Error>;
@@ -73,7 +73,7 @@ impl<'a> RoutedHandler<'a> {
 }
 
 pub trait Registrar: CoreEventHandler {
-    fn register<S: StackOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Self::Error>;
+    fn register<S: HostOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Self::Error>;
 }
 
 pub trait Timeline {
@@ -89,7 +89,7 @@ pub trait Listening: CoreEventHandler {
 }
 pub trait ListeningProfile: Profile + Listening {}
 
-pub fn assign_owner<S: StackOps + ?Sized>(
+pub fn assign_owner<S: HostOps + ?Sized>(
     stack: &mut S,
     psm: u16,
     owner: OwnerId,
@@ -155,7 +155,7 @@ pub struct ScoTx<'a> {
     pub data: &'a [u8],
 }
 
-impl Stack<...> {
+impl Host<...> {
     pub fn handle_sco_data(&mut self, now: Instant, handle: ConnHandle, packet_status: u8, data: &[u8]) -> Result<(), Error>;
     pub fn setup_sco(&mut self, now: Instant, handle: ConnHandle, params: ScoParams) -> Result<(), Error>;
     pub fn accept_sco(&mut self, now: Instant, handle: ConnHandle, params: ScoParams) -> Result<(), Error>;
@@ -181,8 +181,8 @@ rather than adding profile-specific hooks to the core.
 Pairing authorization is a first-class policy: with
 `SecurityConfig::pairing_authorization = PairingAuthorization::AppDecision`,
 the first prompt of a pairing attempt is held and reported as
-`Event::PairingRequest`. `Stack::accept_pairing(addr)` releases the prompt and
-`Stack::reject_pairing(addr, reason)` aborts the bond. See [GAP](GAP.md).
+`Event::PairingRequest`. `Host::accept_pairing(addr)` releases the prompt and
+`Host::reject_pairing(addr, reason)` aborts the bond. See [GAP](GAP.md).
 
 ## Shared L2CAP/SDP action
 
@@ -202,7 +202,7 @@ pub enum L2capAction<'a> {
 }
 ```
 
-`L2capAction::apply` applies an action to any `StackOps` implementation using
+`L2capAction::apply` applies an action to any `HostOps` implementation using
 the core's bounded `PendingActions` retry bundle. `L2capAction::apply_for` does
 the same on behalf of an `OwnerId` and rejects an operation against a channel
 that belongs to another facade with `Error::NotOwner`. The ownerless `apply` is
@@ -211,7 +211,7 @@ rejected on an owned one.
 
 Profiles with extra operations (HFP/HSP SCO) wrap the L2CAP action in their own
 enum, which implements the core's `ProfileAction` trait; `apply_for` forwards
-the owner to the wrapped action. `StackOps` covers the SCO control operations
+the owner to the wrapped action. `HostOps` covers the SCO control operations
 (`setup_sco`, `accept_sco`, `reject_sco`, `disconnect_sco`) as well as
 `sco_send`, so every profile action can be applied generically. Every facade
 implements `ActionSource` (OBEX facades implement `ObexActionSource` instead),
@@ -238,8 +238,8 @@ the queued actions on behalf of `owner` and retries deferred ones in one call.
 
 ```rust
 pub trait ProfileAction {
-    fn apply<S: StackOps>(self, stack: &mut S, now: Instant, pending: &mut PendingActions) -> Result<(), Error>;
-    fn apply_for<S: StackOps>(self, owner: OwnerId, stack: &mut S, now: Instant, pending: &mut PendingActions) -> Result<(), Error>;
+    fn apply<S: HostOps>(self, stack: &mut S, now: Instant, pending: &mut PendingActions) -> Result<(), Error>;
+    fn apply_for<S: HostOps>(self, owner: OwnerId, stack: &mut S, now: Instant, pending: &mut PendingActions) -> Result<(), Error>;
 }
 
 pub trait ActionSource {
@@ -247,7 +247,7 @@ pub trait ActionSource {
     fn poll_action(&mut self) -> Option<Self::Action<'_>>;
 }
 
-pub fn drive_for<F: ActionSource, S: StackOps>(
+pub fn drive_for<F: ActionSource, S: HostOps>(
     facade: &mut F,
     owner: OwnerId,
     stack: &mut S,
@@ -255,7 +255,7 @@ pub fn drive_for<F: ActionSource, S: StackOps>(
     pending: &mut PendingActions,
 ) -> Result<(), Error>;
 
-pub fn drive<F: ActionSource, S: StackOps>(/* ... */) -> Result<(), Error>;
+pub fn drive<F: ActionSource, S: HostOps>(/* ... */) -> Result<(), Error>;
 ```
 
 `bt_classic_core::Driver` bundles the retry queue with the uniform lifecycle,
@@ -266,8 +266,8 @@ facade without profile-specific glue:
 pub struct Driver { /* private */ }
 impl Driver {
     pub const fn new() -> Self;
-    pub fn register<F: Registrar, S: StackOps>(&self, facade: &F, stack: &mut S, owner: OwnerId) -> Result<(), F::Error>;
-    pub fn service<F: ActionProfile, S: StackOps>(&mut self, facade: &mut F, stack: &mut S, owner: OwnerId, now: Instant) -> Result<(), Error>;
+    pub fn register<F: Registrar, S: HostOps>(&self, facade: &F, stack: &mut S, owner: OwnerId) -> Result<(), F::Error>;
+    pub fn service<F: ActionProfile, S: HostOps>(&mut self, facade: &mut F, stack: &mut S, owner: OwnerId, now: Instant) -> Result<(), Error>;
     pub fn timeout<F: Timeline>(&self, facade: &mut F, now: Instant);
     pub fn next_deadline<F: Timeline>(&self, facade: &F) -> Option<Instant>;
     pub fn pending(&mut self) -> &mut PendingActions;
@@ -444,7 +444,7 @@ impl RfcommSession<...> {
     pub fn send(&mut self, dlci: u8, data: &[u8]) -> Result<(), Error>;
     pub fn close(&mut self, dlci: u8) -> Result<(), Error>;
     pub fn disconnect(&mut self, now: Instant) -> Result<(), Error>;
-    pub fn register_psms(&self, stack: &mut impl StackOps) -> Result<(), Error>;
+    pub fn register_psms(&self, stack: &mut impl HostOps) -> Result<(), Error>;
     pub fn poll_action(&mut self) -> Option<L2capAction<'_>>;
     pub fn has_action(&self) -> bool;
     pub fn poll_event(&mut self) -> Option<RfcommEvent<'_>>;
@@ -527,7 +527,7 @@ pub enum SppEvent<'a> {
 
 impl Spp<...> {
     pub fn new(config: SppConfig) -> Result<Self, Error>;
-    pub fn register_psms(&self, stack: &mut impl StackOps) -> Result<(), bt_classic_core::Error>;
+    pub fn register_psms(&self, stack: &mut impl HostOps) -> Result<(), bt_classic_core::Error>;
     pub fn connect(&mut self, now: Instant, addr: BdAddr) -> Result<(), Error>;
     pub fn connect_channel(&mut self, now: Instant, addr: BdAddr, server_channel: u8) -> Result<(), Error>;
     pub fn listen(&mut self, now: Instant) -> Result<(), Error>;
@@ -563,7 +563,7 @@ L2CAP channel.
 
 `SppCore` is the session-less form. `SppView::new(core, &mut rfcomm)` borrows the
 core together with a caller-owned session, which is the same ergonomic surface
-`bt-classic-stack` exposes through `BluetoothStack::spp` (re-exported as
+`bt-classic-stack` exposes through `ComposedStack::spp` (re-exported as
 `bt_classic::stack` by the facade).
 
 ## HSP and HFP (separate crates)
@@ -1096,7 +1096,7 @@ depends on this crate to select the role features; the facade's profile
 features are role-neutral.
 
 ```rust
-pub struct BluetoothStack<
+pub struct ComposedStack<
     'a,
     const RFCOMM_DLCS: usize = 8,
     const RFCOMM_TX_CAPACITY: usize = 1024,
@@ -1106,7 +1106,7 @@ pub struct BluetoothStack<
     const AUDIO_EVENTS: usize = 16,
     const SPP_EVENTS: usize = 16,
 > { /* private */ }
-pub type DefaultBluetoothStack<'a> = BluetoothStack<'a>;
+pub type DefaultComposedStack<'a> = ComposedStack<'a>;
 
 pub struct Config {
     pub rfcomm: bt_classic_rfcomm::RfcommConfig,
@@ -1152,12 +1152,12 @@ pub enum ObexServerConfig {
 
 pub struct Media<'a> { /* A2DP ring, HFP 16-bit pair, HSP 8-bit pair */ }
 
-impl<'a, const ...> BluetoothStack<'a, ...> {
+impl<'a, const ...> ComposedStack<'a, ...> {
     pub fn new(config: Config, media: Media<'a>) -> Result<Self, Error>;
-    pub fn register(&self, core: &mut impl StackOps) -> Result<(), Error>;
+    pub fn register(&self, core: &mut impl HostOps) -> Result<(), Error>;
     pub fn listen(&mut self, now: Instant) -> Result<(), Error>;
     pub fn handle_event(&mut self, now: Instant, routed: RoutedEvent<'_>);
-    pub fn service(&mut self, now: Instant, core: &mut impl StackOps) -> Result<(), Error>;
+    pub fn service(&mut self, now: Instant, core: &mut impl HostOps) -> Result<(), Error>;
     pub fn handle_timeout(&mut self, now: Instant);
     pub fn next_deadline(&self) -> Option<Instant>;
     pub fn disconnect_rfcomm(&mut self, now: Instant) -> Result<(), Error>;
@@ -1204,7 +1204,7 @@ connections instead; call `connect` through their accessors.
 `disconnect_rfcomm` tears down the one shared multiplexer and therefore affects
 every RFCOMM profile (HFP/HSP SLCs and SPP), not just one; the independent A2DP
 and AVRCP L2CAP channels stay open. The const parameters default to the profile
-crates' capacities, so `BluetoothStack<'a>` and `DefaultBluetoothStack<'a>` are
+crates' capacities, so `ComposedStack<'a>` and `DefaultComposedStack<'a>` are
 the common case and a constrained target can spell out smaller values.
 
 Profile crates expose single-profile facades and session-less cores;
@@ -1245,17 +1245,17 @@ PAN-only build. See [`ENTRY_POINTS.md`](ENTRY_POINTS.md).
 
 ```rust
 pub trait Application {
-    type Stack: StackAccess;
+    type Host: HostAccess;
     fn handle_event(&mut self, now: Instant, event: Event<'_>);
     fn next_deadline(&self) -> Option<Instant>;
     fn handle_timeout(&mut self, now: Instant);
-    fn service(&mut self, now: Instant, stack: &mut Self::Stack) -> Result<(), CoreError>;
-    fn poll_stack_action(&mut self) -> Option<StackAction>;
+    fn service(&mut self, now: Instant, host: &mut Self::Host) -> Result<(), CoreError>;
+    fn poll_host_action(&mut self) -> Option<HostAction>;
     fn handle_core_error(&mut self, error: CoreError);
     fn finished(&self) -> bool;
 }
 
-pub enum StackAction {
+pub enum HostAction {
     Disconnect { handle: ConnHandle, reason: Status },
     AcceptPairing { addr: BdAddr },
     RejectPairing { addr: BdAddr, reason: Status },
@@ -1264,12 +1264,12 @@ pub enum StackAction {
 pub struct Actions { /* private */ }
 impl Actions {
     pub const fn new() -> Self;
-    pub fn drive<F: bt_classic_core::ActionProfile>(&mut self, facade: &mut F, now: Instant, stack: &mut DefaultStack) -> Result<(), CoreError>;
+    pub fn drive<F: bt_classic_core::ActionProfile>(&mut self, facade: &mut F, now: Instant, host: &mut DefaultHost) -> Result<(), CoreError>;
 }
 ```
 
-- `handle_event` cannot call the stack because the event borrows it, so an
-  application queues `StackAction` values (for example a pairing decision) and
+- `handle_event` cannot call the host because the event borrows it, so an
+  application queues `HostAction` values (for example a pairing decision) and
   the runner applies them after `service`.
 - `Actions` wraps `bt_classic_core::Driver`, so a profile wrapper no longer
   writes the poll/apply/retry loop by hand; `register`, `timeout`, and

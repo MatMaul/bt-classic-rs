@@ -12,7 +12,7 @@ mod support;
 use std::collections::VecDeque;
 
 use bt_classic_core::{
-    ChannelId, ChannelState, ConnHandle, DefaultStack, ErtmParams, Event, Instant,
+    ChannelId, ChannelState, ConnHandle, DefaultHost, ErtmParams, Event, Instant,
     L2capChannelParams, L2capMode, PbFlag, PsmPolicy,
 };
 use support::{
@@ -110,7 +110,7 @@ fn ertm_params(tx_window: u8, mps: u16, fcs: bool) -> ErtmParams {
     }
 }
 
-fn drain(stack: &mut DefaultStack) -> Vec<EventSnapshot> {
+fn drain(stack: &mut DefaultHost) -> Vec<EventSnapshot> {
     let mut events = Vec::new();
     while let Some(event) = stack.poll_event() {
         events.push(match event {
@@ -414,7 +414,7 @@ fn simultaneous_disconnect_requests_close_cleanly() {
 // Targeted ordering regressions
 // ---------------------------------------------------------------------------
 
-fn setup_stack(now: Instant) -> (DefaultStack, FakeController, ConnHandle) {
+fn setup_stack(now: Instant) -> (DefaultHost, FakeController, ConnHandle) {
     let controller = FakeController::default();
     let mut stack = initialized(&controller, now);
     let handle = ConnHandle::new(1).unwrap();
@@ -424,7 +424,7 @@ fn setup_stack(now: Instant) -> (DefaultStack, FakeController, ConnHandle) {
 }
 
 fn feed_connection_request(
-    stack: &mut DefaultStack,
+    stack: &mut DefaultHost,
     now: Instant,
     handle: ConnHandle,
     identifier: u8,
@@ -440,7 +440,7 @@ fn feed_connection_request(
 }
 
 fn feed_connection_response(
-    stack: &mut DefaultStack,
+    stack: &mut DefaultHost,
     now: Instant,
     handle: ConnHandle,
     identifier: u8,
@@ -459,7 +459,7 @@ fn feed_connection_response(
 }
 
 fn feed_basic_configure_request(
-    stack: &mut DefaultStack,
+    stack: &mut DefaultHost,
     now: Instant,
     handle: ConnHandle,
     local_cid: ChannelId,
@@ -476,7 +476,7 @@ fn feed_basic_configure_request(
 }
 
 fn feed_ertm_configure_request(
-    stack: &mut DefaultStack,
+    stack: &mut DefaultHost,
     now: Instant,
     handle: ConnHandle,
     local_cid: ChannelId,
@@ -497,7 +497,7 @@ fn feed_ertm_configure_request(
 }
 
 fn accept_our_configure(
-    stack: &mut DefaultStack,
+    stack: &mut DefaultHost,
     now: Instant,
     handle: ConnHandle,
     local_cid: ChannelId,

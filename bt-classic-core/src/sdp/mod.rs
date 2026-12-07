@@ -9,8 +9,8 @@
 //! - an app-driven client transaction state machine with continuation.
 //!
 //! The stack integrates the server automatically when
-//! [`crate::StackConfig::sdp`] contains a database. Client requests are issued
-//! through the `Stack::sdp_*` methods.
+//! [`crate::HostConfig::sdp`] contains a database. Client requests are issued
+//! through the `Host::sdp_*` methods.
 //!
 //! # Composing a multi-profile database
 //!
@@ -19,18 +19,18 @@
 //! `sdp_records!` macro materializes the combined array in one place:
 //!
 //! ```
-//! use bt_classic_core::{ServiceRecord, SdpConfig, StackConfig, sdp_records};
+//! use bt_classic_core::{ServiceRecord, SdpConfig, HostConfig, sdp_records};
 //!
 //! static RECORD_A: ServiceRecord = ServiceRecord::new(0x000b_0001, &[]);
 //! static RECORD_B: ServiceRecord = ServiceRecord::new(0x000b_0002, &[]);
 //! static DATABASE: &[ServiceRecord] = sdp_records![RECORD_A, RECORD_B];
 //!
-//! let config = StackConfig {
+//! let config = HostConfig {
 //!     sdp: SdpConfig {
 //!         server: Some(DATABASE),
 //!         ..SdpConfig::default()
 //!     },
-//!     ..StackConfig::default()
+//!     ..HostConfig::default()
 //! };
 //! # let _ = config;
 //! ```

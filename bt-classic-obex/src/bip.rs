@@ -7,8 +7,8 @@
 //! typed BIP helpers on top of the generic [`crate::ObexSession`].
 
 use bt_classic_core::{
-    ConnHandle, CoreEventHandler, Event, Instant, L2capAction, Listening, OwnerId, Registrar,
-    SecurityRequirements, StackOps, Status, Timeline, Uuid, sdp::well_known,
+    ConnHandle, CoreEventHandler, Event, HostOps, Instant, L2capAction, Listening, OwnerId,
+    Registrar, SecurityRequirements, Status, Timeline, Uuid, sdp::well_known,
 };
 
 pub use crate::sdp;
@@ -864,7 +864,7 @@ impl<
     const OUT: usize,
 > Registrar for BipClient<PACKET, BODY, ACTIONS, EVENTS, OUT>
 {
-    fn register<S: StackOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Error> {
+    fn register<S: HostOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Error> {
         Registrar::register(&self.session, stack, owner)
     }
 }
@@ -909,7 +909,7 @@ impl<
     const OUT: usize,
 > Registrar for BipServer<PACKET, BODY, ACTIONS, EVENTS, OUT>
 {
-    fn register<S: StackOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Error> {
+    fn register<S: HostOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Error> {
         Registrar::register(&self.session, stack, owner)
     }
 }

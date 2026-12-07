@@ -6,7 +6,7 @@
 
 use std::collections::VecDeque;
 
-use bt_classic_core::{ChannelId, ConnHandle, DefaultStack, Error, Instant, L2capChannelParams};
+use bt_classic_core::{ChannelId, ConnHandle, DefaultHost, Error, Instant, L2capChannelParams};
 
 /// Deferred L2CAP connections, sends, and disconnects.
 #[derive(Debug, Default)]
@@ -28,7 +28,7 @@ impl PendingL2cap {
     /// Opens a channel or queues the request for a later retry.
     pub fn connect(
         &mut self,
-        stack: &mut DefaultStack,
+        stack: &mut DefaultHost,
         now: Instant,
         handle: ConnHandle,
         psm: u16,
@@ -47,7 +47,7 @@ impl PendingL2cap {
     /// Sends one SDU or queues it for a later retry.
     pub fn send(
         &mut self,
-        stack: &mut DefaultStack,
+        stack: &mut DefaultHost,
         cid: ChannelId,
         data: &[u8],
     ) -> Result<(), String> {
@@ -67,7 +67,7 @@ impl PendingL2cap {
     }
 
     /// Disconnects a channel or queues the request for a later retry.
-    pub fn disconnect(&mut self, stack: &mut DefaultStack, cid: ChannelId) -> Result<(), String> {
+    pub fn disconnect(&mut self, stack: &mut DefaultHost, cid: ChannelId) -> Result<(), String> {
         match stack.l2cap_disconnect(cid) {
             Ok(()) | Err(Error::NotFound) => Ok(()),
             Err(Error::WouldBlock) => {
@@ -79,7 +79,7 @@ impl PendingL2cap {
     }
 
     /// Retries every deferred operation that can make progress.
-    pub fn retry(&mut self, stack: &mut DefaultStack, now: Instant) -> Result<(), String> {
+    pub fn retry(&mut self, stack: &mut DefaultHost, now: Instant) -> Result<(), String> {
         let connects = std::mem::take(&mut self.connects);
         for (handle, psm, params) in connects {
             match stack.l2cap_connect_with_params(now, handle, psm, params) {
@@ -145,7 +145,7 @@ impl PendingSco {
     /// Sends one SCO packet or queues it for a later retry.
     pub fn send(
         &mut self,
-        stack: &mut DefaultStack,
+        stack: &mut DefaultHost,
         handle: ConnHandle,
         data: &[u8],
     ) -> Result<(), String> {
@@ -163,7 +163,7 @@ impl PendingSco {
     }
 
     /// Retries deferred SCO packets.
-    pub fn retry(&mut self, stack: &mut DefaultStack) -> Result<(), String> {
+    pub fn retry(&mut self, stack: &mut DefaultHost) -> Result<(), String> {
         while let Some((handle, data)) = self.sends.pop_front() {
             match stack.sco_send(handle, &data) {
                 Ok(()) | Err(Error::NotFound) => {}

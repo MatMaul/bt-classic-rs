@@ -1,6 +1,6 @@
 //! The HFP Audio Gateway facade.
 
-use bt_classic_core::{BdAddr, Error as CoreError, Instant, StackOps};
+use bt_classic_core::{BdAddr, Error as CoreError, HostOps, Instant};
 
 use super::at::PhoneNumber;
 use super::session::{Engine, Rfcomm};
@@ -36,7 +36,7 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> HfpAudioGateway<'a, SCO_P
     }
 
     /// Registers the RFCOMM PSM with the session's policy.
-    pub fn register_psms(&self, stack: &mut impl StackOps) -> Result<(), CoreError> {
+    pub fn register_psms(&self, stack: &mut impl HostOps) -> Result<(), CoreError> {
         self.rfcomm.register_psms(stack)
     }
 

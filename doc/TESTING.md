@@ -59,7 +59,7 @@ during development. Live peer setup and peer-specific quirks are in
      `riscv32imac-unknown-none-elf`.
 
 7. **Size checks**
-   - Report `size_of::<DefaultStack>()` and profile facade sizes.
+   - Report `size_of::<DefaultHost>()` and profile facade sizes.
 
 8. **Live interoperability**
    - Bumble, BTstack, and Zephyr peers where each supports the profile. See

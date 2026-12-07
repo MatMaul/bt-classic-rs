@@ -3,7 +3,7 @@
 #[cfg(feature = "map")]
 use bt_classic::stack::MAP_NOTIFICATION_OWNER;
 use bt_classic::stack::{
-    A2DP_OWNER, AUDIO_OWNER, AVRCP_OWNER, BluetoothStack, Config, DefaultBluetoothStack,
+    A2DP_OWNER, AUDIO_OWNER, AVRCP_OWNER, ComposedStack, Config, DefaultComposedStack,
     HfpRoleConfig, HspRoleConfig, Media, RFCOMM_OWNER, SPP_OWNER,
 };
 #[cfg(feature = "sink")]
@@ -16,9 +16,9 @@ use bt_classic_a2dp::SinkConfig;
 use bt_classic_avrcp::AvrcpConfig;
 use bt_classic_core::pcm::{PcmBuffers, PcmRing};
 use bt_classic_core::{
-    AttributeRange, ChannelDirection, ChannelId, ConnHandle, ConnectionResult, Error, L2capAction,
-    L2capChannelParams, OwnerId, PendingActions, PsmPolicy, Role, RoutedEvent, ScoParams, StackOps,
-    Status, Uuid,
+    AttributeRange, ChannelDirection, ChannelId, ConnHandle, ConnectionResult, Error, HostOps,
+    L2capAction, L2capChannelParams, OwnerId, PendingActions, PsmPolicy, Role, RoutedEvent,
+    ScoParams, Status, Uuid,
 };
 use bt_classic_hfp::HfpConfig;
 #[cfg(feature = "sink")]
@@ -40,7 +40,7 @@ fn cid() -> ChannelId {
     ChannelId::new(0x40).unwrap()
 }
 
-/// A recording `StackOps` double.
+/// A recording `HostOps` double.
 ///
 /// It claims every channel for the manager that first accepts or connects it,
 /// so the core's owner checks behave as they do on a real stack.
@@ -81,7 +81,7 @@ impl FakeStack {
     }
 }
 
-impl StackOps for FakeStack {
+impl HostOps for FakeStack {
     fn register_psm(&mut self, _psm: u16, _policy: PsmPolicy) -> Result<(), Error> {
         self.registered += 1;
         Ok(())
@@ -197,7 +197,7 @@ impl StackOps for FakeStack {
 }
 
 struct Fixture {
-    stack: BluetoothStack<'static>,
+    stack: ComposedStack<'static>,
     fake: FakeStack,
 }
 
@@ -236,7 +236,7 @@ fn fixture_unlistened_with(configure: impl FnOnce(&mut Config)) -> Fixture {
         .with_hfp(PcmBuffers::new(hfp_tx, hfp_rx))
         .with_hsp(PcmBuffers::new(hsp_tx, hsp_rx));
 
-    let stack = BluetoothStack::new(config, media).unwrap();
+    let stack = ComposedStack::new(config, media).unwrap();
     let mut fake = FakeStack::new();
     stack.register(&mut fake).unwrap();
     Fixture { stack, fake }
@@ -728,12 +728,12 @@ fn disconnect_rfcomm_tears_down_every_rfcomm_profile() {
 
 #[test]
 fn custom_const_capacities_and_default_alias_construct() {
-    type Small = BluetoothStack<'static, 4, 512, 512, 8, 60, 8, 8>;
-    let stack: Small = BluetoothStack::new(Config::empty(), Media::new()).unwrap();
+    type Small = ComposedStack<'static, 4, 512, 512, 8, 60, 8, 8>;
+    let stack: Small = ComposedStack::new(Config::empty(), Media::new()).unwrap();
     assert!(!stack.uses_rfcomm());
 
-    let _: DefaultBluetoothStack<'static> =
-        BluetoothStack::new(Config::empty(), Media::new()).unwrap();
+    let _: DefaultComposedStack<'static> =
+        ComposedStack::new(Config::empty(), Media::new()).unwrap();
 }
 
 #[test]

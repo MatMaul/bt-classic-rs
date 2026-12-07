@@ -12,9 +12,7 @@
 //! same [`crate::Profile`] lifecycle.
 
 use crate::action::drive_for;
-use crate::{
-    ActionProfile, Error, Instant, OwnerId, PendingActions, Registrar, StackOps, Timeline,
-};
+use crate::{ActionProfile, Error, HostOps, Instant, OwnerId, PendingActions, Registrar, Timeline};
 
 /// A reusable driver for the uniform profile lifecycle.
 #[derive(Debug, Default)]
@@ -32,7 +30,7 @@ impl Driver {
     }
 
     /// Registers `facade`'s PSM policies and assigns their owner.
-    pub fn register<F: Registrar, S: StackOps>(
+    pub fn register<F: Registrar, S: HostOps>(
         &self,
         facade: &F,
         stack: &mut S,
@@ -43,7 +41,7 @@ impl Driver {
 
     /// Applies every action `facade` queued on behalf of `owner`, then retries
     /// deferred operations.
-    pub fn service<F: ActionProfile, S: StackOps>(
+    pub fn service<F: ActionProfile, S: HostOps>(
         &mut self,
         facade: &mut F,
         stack: &mut S,

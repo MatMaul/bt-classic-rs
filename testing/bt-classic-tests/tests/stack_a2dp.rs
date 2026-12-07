@@ -4,7 +4,7 @@ mod support;
 
 use bt_classic_a2dp::{A2dpEvent, A2dpSink, A2dpSource, SinkConfig, SourceConfig, rtp, sdp};
 use bt_classic_core::{
-    AttributeRange, ChannelDirection, Duration, Event, L2capMode, Role, StackConfig, Status,
+    AttributeRange, ChannelDirection, Duration, Event, HostConfig, L2capMode, Role, Status,
 };
 use bt_classic_sbc::{BitpoolPolicy, Capabilities, Encoder, MAX_FRAME_LEN, Preferences};
 use bt_classic_tests::support::{
@@ -35,9 +35,9 @@ impl Harness {
     }
 
     fn with_acl_mtu(acl_mtu: u16, source_config: SourceConfig, sink_config: SinkConfig) -> Self {
-        let mut config_a = StackConfig::default();
+        let mut config_a = HostConfig::default();
         config_a.sdp.server = Some(&sdp::A2DP_RECORDS);
-        let mut config_b = StackConfig::default();
+        let mut config_b = HostConfig::default();
         config_b.sdp.server = Some(&sdp::A2DP_RECORDS);
 
         let mut pair = Pair::with_configs(acl_mtu, config_a, config_b);

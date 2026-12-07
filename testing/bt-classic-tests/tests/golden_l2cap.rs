@@ -6,7 +6,7 @@
 
 mod support;
 
-use bt_classic_core::{ConnHandle, DefaultStack, Event, Instant, L2capModeMask, PbFlag, PsmPolicy};
+use bt_classic_core::{ConnHandle, DefaultHost, Event, Instant, L2capModeMask, PbFlag, PsmPolicy};
 use bt_classic_test_vectors::{L2capScenario, load};
 use support::{
     fake_controller::FakeController,
@@ -29,7 +29,7 @@ fn event_tag(event: Event<'_>) -> Option<&'static str> {
     })
 }
 
-fn drain_l2cap_events(stack: &mut DefaultStack) -> Vec<String> {
+fn drain_l2cap_events(stack: &mut DefaultHost) -> Vec<String> {
     let mut tags = Vec::new();
     while let Some(event) = stack.poll_event() {
         if let Some(tag) = event_tag(event) {
@@ -45,7 +45,7 @@ fn drain_l2cap_events(stack: &mut DefaultStack) -> Vec<String> {
 /// The PSM only accepts Basic mode so the rejection vectors stay meaningful;
 /// [`setup_inbound_channel_any_mode`] registers a policy that follows ERTM too.
 fn setup_inbound_channel(
-    stack: &mut DefaultStack,
+    stack: &mut DefaultHost,
     controller: &FakeController,
     now: Instant,
     handle: ConnHandle,
@@ -54,7 +54,7 @@ fn setup_inbound_channel(
 }
 
 fn setup_inbound_channel_any_mode(
-    stack: &mut DefaultStack,
+    stack: &mut DefaultHost,
     controller: &FakeController,
     now: Instant,
     handle: ConnHandle,
@@ -74,7 +74,7 @@ fn setup_inbound_channel_any_mode(
 }
 
 fn setup_inbound_channel_with(
-    stack: &mut DefaultStack,
+    stack: &mut DefaultHost,
     controller: &FakeController,
     now: Instant,
     handle: ConnHandle,
@@ -102,7 +102,7 @@ fn setup_inbound_channel_with(
 }
 
 fn setup_inbound_open(
-    stack: &mut DefaultStack,
+    stack: &mut DefaultHost,
     controller: &FakeController,
     now: Instant,
     handle: ConnHandle,
@@ -134,7 +134,7 @@ fn setup_inbound_open(
 }
 
 struct Harness {
-    stack: DefaultStack,
+    stack: DefaultHost,
     controller: FakeController,
     now: Instant,
     handle: ConnHandle,

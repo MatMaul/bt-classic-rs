@@ -1,8 +1,8 @@
 mod support;
 
 use bt_classic_core::{
-    ChannelId, ChannelState, ConnHandle, DefaultStack, Error, Event, Instant, L2capAction,
-    L2capChannelParams, OwnerId, PbFlag, PendingActions, PsmPolicy, StackConfig, Status,
+    ChannelId, ChannelState, ConnHandle, DefaultHost, Error, Event, HostConfig, Instant,
+    L2capAction, L2capChannelParams, OwnerId, PbFlag, PendingActions, PsmPolicy, Status,
 };
 use support::{
     fake_controller::FakeController,
@@ -46,7 +46,7 @@ enum TestEvent {
     Other,
 }
 
-fn drain(stack: &mut DefaultStack) -> Vec<TestEvent> {
+fn drain(stack: &mut DefaultHost) -> Vec<TestEvent> {
     let mut events = Vec::new();
     while let Some(event) = stack.poll_event() {
         events.push(match event {
@@ -86,9 +86,9 @@ fn drain(stack: &mut DefaultStack) -> Vec<TestEvent> {
 }
 
 struct Pair {
-    a: DefaultStack,
+    a: DefaultHost,
     ca: FakeController,
-    b: DefaultStack,
+    b: DefaultHost,
     cb: FakeController,
     cid_a: ChannelId,
     cid_b: ChannelId,
@@ -171,7 +171,7 @@ fn open_pair(acl_mtu: u16, auto_accept: bool) -> Pair {
     }
 }
 
-fn inject_signaling(stack: &mut DefaultStack, now: Instant, handle: ConnHandle, command: &[u8]) {
+fn inject_signaling(stack: &mut DefaultHost, now: Instant, handle: ConnHandle, command: &[u8]) {
     let packet = l2cap_pdu(SIGNALING_CID, command);
     stack
         .handle_acl_data(now, handle, PbFlag::Complete, &packet)
@@ -667,11 +667,11 @@ fn inbound_request_can_be_rejected() {
 fn l2cap_timeout_closes_the_channel() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
-    let config = StackConfig {
+    let config = HostConfig {
         l2cap_rtx: bt_classic_core::Duration::from_millis(100),
-        ..StackConfig::default()
+        ..HostConfig::default()
     };
-    let mut stack = DefaultStack::new(config);
+    let mut stack = DefaultHost::new(config);
     stack.init(now);
     controller.run_until_ready(&mut stack, now).unwrap();
     let handle = ConnHandle::new(10).unwrap();

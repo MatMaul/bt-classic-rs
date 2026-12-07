@@ -70,7 +70,7 @@ pub struct SecurityRequirements {
     /// Require explicit application authorization.
     ///
     /// The stack cannot evaluate this itself. Automatic acceptance is blocked
-    /// when it is set; a manual policy lets [`crate::Stack::l2cap_accept`]
+    /// when it is set; a manual policy lets [`crate::Host::l2cap_accept`]
     /// serve as the authorization step.
     pub authorization: bool,
 }

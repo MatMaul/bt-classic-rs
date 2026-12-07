@@ -12,7 +12,7 @@ use crate::time::Instant;
 
 /// Default maximum number of cached devices.
 ///
-/// A [`crate::Stack`] can override this with its `MAX_DEVICES` parameter, but the
+/// A [`crate::Host`] can override this with its `MAX_DEVICES` parameter, but the
 /// value must stay at or below 32 because event pinning uses a `u32` bitmask.
 pub(crate) const DEFAULT_MAX_DEVICES: usize = 16;
 
@@ -180,7 +180,7 @@ pub(crate) struct Connection {
     pub security_procedure: Option<SecurityProcedure>,
     /// The application authorized pairing on this link.
     ///
-    /// Set by [`crate::Stack::accept_pairing`]; cleared when the link is
+    /// Set by [`crate::Host::accept_pairing`]; cleared when the link is
     /// released, so the next connection asks for a decision again.
     pub pairing_authorized: bool,
     pub remote_io_capability: Option<u8>,
@@ -285,7 +285,7 @@ impl DeviceEntry {
     }
 }
 
-/// GAP state owned by a [`crate::Stack`].
+/// GAP state owned by a [`crate::Host`].
 pub(crate) struct GapState<
     const MAX_CONNECTIONS: usize,
     const MAX_DEVICES: usize = DEFAULT_MAX_DEVICES,

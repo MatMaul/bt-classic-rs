@@ -6,8 +6,8 @@ use bt_classic_core::{debug, info, warn};
 use bt_classic_core::collections::Deque;
 use bt_classic_core::pcm::PcmRing;
 use bt_classic_core::{
-    BdAddr, ChannelId, ConnHandle, CoreEventHandler, Duration, Error as CoreError, Event, Instant,
-    L2capAction, L2capEvent, LinkEvent, OwnerId, Registrar, StackOps, Timeline, assign_owner,
+    BdAddr, ChannelId, ConnHandle, CoreEventHandler, Duration, Error as CoreError, Event, HostOps,
+    Instant, L2capAction, L2capEvent, LinkEvent, OwnerId, Registrar, Timeline, assign_owner,
 };
 use bt_classic_sbc::{Decoder, Preferences};
 
@@ -238,7 +238,7 @@ impl<'a> A2dpSink<'a> {
     /// Registers the AVDTP PSM with the sink's session policy.
     pub fn register_psms(
         &self,
-        stack: &mut impl bt_classic_core::StackOps,
+        stack: &mut impl bt_classic_core::HostOps,
     ) -> Result<(), CoreError> {
         stack.register_psm(crate::AVDTP_PSM, self.config.avdtp.psm_policy())
     }
@@ -1162,7 +1162,7 @@ impl bt_classic_core::ActionSource for A2dpSink<'_> {
 }
 
 impl Registrar for A2dpSink<'_> {
-    fn register<S: StackOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Error> {
+    fn register<S: HostOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Error> {
         self.register_psms(stack)?;
         assign_owner(stack, crate::AVDTP_PSM, owner)?;
         Ok(())

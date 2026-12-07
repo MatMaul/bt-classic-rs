@@ -2,7 +2,7 @@
 //!
 //! The controller and target facades consume core [`Event`](bt_classic_core::Event)
 //! values and emit [`bt_classic_core::L2capAction`] values that the application
-//! applies to the core `Stack`.
+//! applies to the core `Host`.
 
 use bt_classic_core::{
     ConnHandle, DEFAULT_MTU, Duration, L2capChannelParams, PsmPolicy, SecurityRequirements, Status,

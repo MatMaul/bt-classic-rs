@@ -1,6 +1,6 @@
 //! Errors produced by the composed stack.
 
-/// An error produced by [`crate::BluetoothStack`].
+/// An error produced by [`crate::ComposedStack`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, derive_more::Display, derive_more::From)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[non_exhaustive]

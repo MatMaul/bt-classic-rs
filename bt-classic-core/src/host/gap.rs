@@ -8,7 +8,7 @@ impl<
     const MAX_EVENTS: usize,
     const SCO_MTU: usize,
     const MAX_DEVICES: usize,
-> Stack<MAX_CONNECTIONS, MAX_L2CAP_CHANNELS, ACL_MTU, L2CAP_MTU, MAX_EVENTS, SCO_MTU, MAX_DEVICES>
+> Host<MAX_CONNECTIONS, MAX_L2CAP_CHANNELS, ACL_MTU, L2CAP_MTU, MAX_EVENTS, SCO_MTU, MAX_DEVICES>
 {
     pub(super) fn require_ready(&self) -> Result<(), Error> {
         if self.is_initialized() {
@@ -358,7 +358,7 @@ impl<
     /// without a `Disconnection Complete`.
     ///
     /// This applies to the given link only. Set
-    /// [`StackConfig::link_supervision_timeout`] to apply a timeout to every new
+    /// [`HostConfig::link_supervision_timeout`] to apply a timeout to every new
     /// ACL link. Failure to apply the command is not reported; the link stays
     /// usable with the controller's previous value.
     pub fn set_link_supervision_timeout(

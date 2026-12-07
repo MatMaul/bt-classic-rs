@@ -129,7 +129,7 @@ pub enum HspRoleConfig {
     Headset(HspConfig),
 }
 
-/// The OBEX server composed into a [`BluetoothStack`](crate::BluetoothStack).
+/// The OBEX server composed into a [`ComposedStack`](crate::ComposedStack).
 ///
 /// PBAP and MAP MAS both use the OBEX L2CAP PSM `0x1001`. A stack can run one of
 /// them on L2CAP, so the composed stack exposes a single choice instead of two
@@ -150,7 +150,7 @@ pub enum ObexServerConfig {
     Map(MapConfig),
 }
 
-/// Configuration for the profiles enabled in a [`crate::BluetoothStack`].
+/// Configuration for the profiles enabled in a [`crate::ComposedStack`].
 ///
 /// Every field is optional so an application can build a feature-enabled crate
 /// but run a smaller subset. The defaults enable every compiled profile and,

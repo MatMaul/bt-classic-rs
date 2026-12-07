@@ -16,14 +16,14 @@ bt-classic
 
 | You are building… | Enable | Drive |
 |---|---|---|
-| A raw BR/EDR host | (nothing) | `bt_classic::core::DefaultStack` |
-| One L2CAP/SDP profile, such as HID or PAN | `hid` / `pan` | the profile facade + `core::DefaultStack` |
-| One RFCOMM profile, such as SPP | `spp` | the profile facade + `core::DefaultStack` |
-| Several profiles sharing one RFCOMM multiplexer | `stack` here + profile features here + role features on `bt-classic-stack` | `bt_classic::stack::BluetoothStack` |
-| A phone/audio gateway (source side) | `stack,a2dp,avrcp,hfp,hsp` here; `a2dp-source,avrcp-target,hfp-ag,hsp-ag` on the stack | `bt_classic::stack::BluetoothStack` |
-| Headphones without a microphone | `stack,a2dp,avrcp` here; `a2dp-sink,avrcp-controller` on the stack | `bt_classic::stack::BluetoothStack` |
-| A headset (sink + microphone) | `stack,a2dp,avrcp,hfp,hsp` here; `a2dp-sink,avrcp-controller,hfp-hf,hsp-hs` on the stack | `bt_classic::stack::BluetoothStack` |
-| OBEX servers (PBAP PSE, MAP MAS/MNS) | `stack,pbap,map` here; `pbap-server,map-server` on the stack | `bt_classic::stack::BluetoothStack` |
+| A raw BR/EDR host | (nothing) | `bt_classic::core::DefaultHost` |
+| One L2CAP/SDP profile, such as HID or PAN | `hid` / `pan` | the profile facade + `core::DefaultHost` |
+| One RFCOMM profile, such as SPP | `spp` | the profile facade + `core::DefaultHost` |
+| Several profiles sharing one RFCOMM multiplexer | `stack` here + profile features here + role features on `bt-classic-stack` | `bt_classic::stack::ComposedStack` |
+| A phone/audio gateway (source side) | `stack,a2dp,avrcp,hfp,hsp` here; `a2dp-source,avrcp-target,hfp-ag,hsp-ag` on the stack | `bt_classic::stack::ComposedStack` |
+| Headphones without a microphone | `stack,a2dp,avrcp` here; `a2dp-sink,avrcp-controller` on the stack | `bt_classic::stack::ComposedStack` |
+| A headset (sink + microphone) | `stack,a2dp,avrcp,hfp,hsp` here; `a2dp-sink,avrcp-controller,hfp-hf,hsp-hs` on the stack | `bt_classic::stack::ComposedStack` |
+| OBEX servers (PBAP PSE, MAP MAS/MNS) | `stack,pbap,map` here; `pbap-server,map-server` on the stack | `bt_classic::stack::ComposedStack` |
 
 See [`doc/ENTRY_POINTS.md`](../doc/ENTRY_POINTS.md) for the full guide.
 
@@ -34,10 +34,10 @@ a HID-only build enables just the `hid` module (the facade leaves
 `bt-classic-rfcomm` out of the dependency graph):
 
 ```rust,ignore
-use bt_classic::core::{DefaultStack, Event, Instant, OwnerId, Registrar, StackConfig};
+use bt_classic::core::{DefaultHost, Event, Instant, OwnerId, Registrar, HostConfig};
 use bt_classic::hid::{DefaultHidHost, HidHostConfig};
 
-let mut core = DefaultStack::new(StackConfig::default());
+let mut core = DefaultHost::new(HostConfig::default());
 let mut hid = DefaultHidHost::new(HidHostConfig::default())?;
 let mut pending = bt_classic::core::PendingActions::default();
 
@@ -70,7 +70,7 @@ bt-classic-stack = { version = "0.0.4", default-features = false, features = [
 
 ```rust,ignore
 use bt_classic::core::pcm::{PcmBuffers, PcmRing};
-use bt_classic::stack::{BluetoothStack, Config, Media};
+use bt_classic::stack::{ComposedStack, Config, Media};
 
 let mut config = Config::default();
 let media = Media::new()
@@ -78,7 +78,7 @@ let media = Media::new()
     .with_hfp(PcmBuffers::new(&mut HFP_TX, &mut HFP_RX))
     .with_hsp(PcmBuffers::new(&mut HSP_TX, &mut HSP_RX));
 
-let mut stack = BluetoothStack::new(config, media)?;
+let mut stack = ComposedStack::new(config, media)?;
 
 // After `Event::Ready`: register and listen.
 stack.register(&mut core)?;

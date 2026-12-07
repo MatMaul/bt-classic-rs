@@ -3,7 +3,7 @@
 //! Ingress is byte-oriented: event code plus parameter bytes, and ACL handle,
 //! packet-boundary flag, and payload. Egress commands are typed [`Command`]
 //! values that can be encoded to raw HCI packet bytes. ACL egress is represented
-//! by the stack's [`crate::stack::AclTx`].
+//! by the host's [`crate::host::AclTx`].
 
 mod acl;
 mod cmd;

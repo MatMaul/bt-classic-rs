@@ -14,7 +14,7 @@
 //!
 //! # Contract
 //!
-//! The application drives the core `Stack` as usual and forwards the relevant
+//! The application drives the core `Host` as usual and forwards the relevant
 //! core events through [`HidHost::handle_core_event`] or
 //! [`HidDevice::handle_core_event`]. Both facades return
 //! [`bt_classic_core::L2capAction`] values that the application applies to the

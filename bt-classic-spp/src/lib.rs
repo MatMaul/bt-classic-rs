@@ -15,7 +15,7 @@
 //!
 //! # Contract
 //!
-//! The application drives the core `Stack` as usual and forwards the relevant
+//! The application drives the core `Host` as usual and forwards the relevant
 //! core [`Event`](bt_classic_core::Event) values to one [`Spp`] per ACL
 //! connection. The facade returns [`bt_classic_core::L2capAction`] values that
 //! are applied to the core: SDP discovery, RFCOMM multiplexer startup, and

@@ -6,7 +6,7 @@
 //! mapping functions in the sibling modules.
 
 use bt_classic_core::{
-    AttributeList, BdAddr, ChannelDirection, ChannelId, ConnHandle, DefaultStack,
+    AttributeList, BdAddr, ChannelDirection, ChannelId, ConnHandle, DefaultHost,
     Event as CoreEvent, Role, ScoLinkType, SdpError, SecurityRequirements, Status,
 };
 
@@ -314,7 +314,7 @@ impl CoreRecord {
 /// `poll_event` can return `None` once while discarding a stale payload event
 /// whose channel no longer exists, so poll a few extra times before concluding
 /// the queue is empty.
-pub fn drain_core(stack: &mut DefaultStack) -> Vec<CoreRecord> {
+pub fn drain_core(stack: &mut DefaultHost) -> Vec<CoreRecord> {
     let mut records = Vec::new();
     let mut idle = 0;
     while idle < 8 {

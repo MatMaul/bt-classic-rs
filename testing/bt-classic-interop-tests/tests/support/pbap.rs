@@ -16,8 +16,8 @@ use std::thread;
 use std::time::{Duration as StdDuration, Instant as StdInstant};
 
 use bt_classic_core::{
-    DEFAULT_MTU, DefaultStack, ErtmParams, Event as CoreEvent, Instant, L2capChannelParams,
-    ScanEnable, SdpConfig, SecurityRequirements, StackConfig, Status,
+    DEFAULT_MTU, DefaultHost, ErtmParams, Event as CoreEvent, HostConfig, Instant,
+    L2capChannelParams, ScanEnable, SdpConfig, SecurityRequirements, Status,
 };
 use bt_classic_obex::{ObexAction, ObexConfig, ObexOperation, ResponseCode, RfcommObexAction};
 use bt_classic_pbap::{
@@ -95,7 +95,7 @@ impl PbapHarness {
 
         let stream = UnixStream::connect(peer.socket_path())
             .map_err(|error| format!("connect to peer HCI socket: {error}"))?;
-        let mut link = HciLink::new(stream, DefaultStack::new(stack_config()))
+        let mut link = HciLink::new(stream, DefaultHost::new(host_config()))
             .map_err(|error| format!("wrap HCI socket: {error}"))?;
         link.stack.init(clock.now());
         wait_initialized(&mut link, &clock, StdDuration::from_secs(10))?;
@@ -271,15 +271,15 @@ impl PbapHarness {
     }
 }
 
-fn stack_config() -> StackConfig {
-    StackConfig {
+fn host_config() -> HostConfig {
+    HostConfig {
         scan_enable: ScanEnable::Page,
         auto_accept_connections: true,
         sdp: SdpConfig {
             server: Some(PSE_RECORD),
             ..SdpConfig::default()
         },
-        ..StackConfig::default()
+        ..HostConfig::default()
     }
 }
 

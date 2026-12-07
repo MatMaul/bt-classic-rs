@@ -8,7 +8,7 @@
 #![allow(dead_code)]
 
 use bt_classic_core::{
-    BdAddr, Instant, LinkKey, PinCode, SecurityManager, SecurityNotice, StackConfig,
+    BdAddr, HostConfig, Instant, LinkKey, PinCode, SecurityManager, SecurityNotice,
 };
 
 /// The RFCOMM PSM used by the Audio Gateway in the example.
@@ -69,10 +69,10 @@ pub fn format_link_key(key: &LinkKey) -> String {
 }
 
 /// Base stack configuration shared by the examples.
-pub fn stack_config(name: &str) -> StackConfig {
-    StackConfig {
+pub fn host_config(name: &str) -> HostConfig {
+    HostConfig {
         local_name: name.try_into().unwrap_or_default(),
-        ..StackConfig::default()
+        ..HostConfig::default()
     }
 }
 

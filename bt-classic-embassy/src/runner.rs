@@ -1,6 +1,6 @@
 //! The async runner and the traits that connect it to the core and profiles.
 //!
-//! The runner owns a sans-IO stack, a `bt-hci` transport, and an
+//! The runner owns a sans-IO host, a `bt-hci` transport, and an
 //! [`Application`]. Its loop selects between controller input, core/profile
 //! timers, and outbound transport writes. Profiles are driven through
 //! [`Application::handle_event`], [`Application::handle_timeout`], and
@@ -9,8 +9,8 @@
 use bt_classic_core::{debug, info, warn};
 
 use bt_classic_core::{
-    AclTx, BdAddr, Command, ConnHandle, Error as CoreError, Event, Instant, OwnerId, PbFlag,
-    PendingActions, RoutedEvent, ScoTx, Stack, Status,
+    AclTx, BdAddr, Command, ConnHandle, Error as CoreError, Event, Host, Instant, OwnerId, PbFlag,
+    PendingActions, RoutedEvent, ScoTx, Status,
 };
 use bt_hci::ControllerToHostPacket;
 use bt_hci::transport::Transport;
@@ -19,12 +19,12 @@ use embassy_time::{Instant as EmbassyInstant, Timer};
 
 use crate::adapter::{RawAcl, RawCommand, RawSync, ingest_controller_packet};
 
-/// The stack operations the runners need.
+/// The host operations the runners need.
 ///
-/// This trait mirrors the subset of [`bt_classic_core::Stack`] used at the HCI
-/// boundary. It is implemented for every `Stack` instantiation and can also be
+/// This trait mirrors the subset of [`bt_classic_core::Host`] used at the HCI
+/// boundary. It is implemented for every `Host` instantiation and can also be
 /// implemented by a test double.
-pub trait StackAccess {
+pub trait HostAccess {
     /// Maximum inbound controller packet, including the type octet.
     const MAX_CONTROLLER_PACKET: usize;
 
@@ -100,8 +100,8 @@ impl<
     const MAX_EVENTS: usize,
     const SCO_MTU: usize,
     const MAX_DEVICES: usize,
-> StackAccess
-    for Stack<
+> HostAccess
+    for Host<
         MAX_CONNECTIONS,
         MAX_L2CAP_CHANNELS,
         ACL_MTU,
@@ -111,7 +111,7 @@ impl<
         MAX_DEVICES,
     >
 {
-    const MAX_CONTROLLER_PACKET: usize = Stack::<
+    const MAX_CONTROLLER_PACKET: usize = Host::<
         MAX_CONNECTIONS,
         MAX_L2CAP_CHANNELS,
         ACL_MTU,
@@ -120,7 +120,7 @@ impl<
         SCO_MTU,
         MAX_DEVICES,
     >::MAX_CONTROLLER_PACKET;
-    const MAX_COMMAND_LEN: usize = Stack::<
+    const MAX_COMMAND_LEN: usize = Host::<
         MAX_CONNECTIONS,
         MAX_L2CAP_CHANNELS,
         ACL_MTU,
@@ -129,7 +129,7 @@ impl<
         SCO_MTU,
         MAX_DEVICES,
     >::MAX_COMMAND_LEN;
-    const MAX_ACL_FRAGMENT: usize = Stack::<
+    const MAX_ACL_FRAGMENT: usize = Host::<
         MAX_CONNECTIONS,
         MAX_L2CAP_CHANNELS,
         ACL_MTU,
@@ -138,7 +138,7 @@ impl<
         SCO_MTU,
         MAX_DEVICES,
     >::MAX_ACL_FRAGMENT;
-    const MAX_SCO_PACKET: usize = Stack::<
+    const MAX_SCO_PACKET: usize = Host::<
         MAX_CONNECTIONS,
         MAX_L2CAP_CHANNELS,
         ACL_MTU,
@@ -149,11 +149,11 @@ impl<
     >::MAX_SCO_PACKET;
 
     fn init(&mut self, now: Instant) {
-        Stack::init(self, now);
+        Host::init(self, now);
     }
 
     fn handle_hci_event(&mut self, now: Instant, code: u8, params: &[u8]) -> Result<(), CoreError> {
-        Stack::handle_hci_event(self, now, code, params)
+        Host::handle_hci_event(self, now, code, params)
     }
 
     fn handle_acl_data(
@@ -163,7 +163,7 @@ impl<
         pb: PbFlag,
         data: &[u8],
     ) -> Result<(), CoreError> {
-        Stack::handle_acl_data(self, now, handle, pb, data)
+        Host::handle_acl_data(self, now, handle, pb, data)
     }
 
     fn handle_sco_data(
@@ -173,47 +173,47 @@ impl<
         packet_status: u8,
         data: &[u8],
     ) -> Result<(), CoreError> {
-        Stack::handle_sco_data(self, now, handle, packet_status, data)
+        Host::handle_sco_data(self, now, handle, packet_status, data)
     }
 
     fn handle_timeout(&mut self, now: Instant) {
-        Stack::handle_timeout(self, now);
+        Host::handle_timeout(self, now);
     }
 
     fn next_deadline(&self) -> Option<Instant> {
-        Stack::next_deadline(self)
+        Host::next_deadline(self)
     }
 
     fn poll_command(&mut self) -> Option<Command> {
-        Stack::poll_command(self)
+        Host::poll_command(self)
     }
 
     fn poll_acl<'a>(&'a mut self, out: &'a mut [u8]) -> Option<AclTx<'a>> {
-        Stack::poll_acl(self, out)
+        Host::poll_acl(self, out)
     }
 
     fn poll_sco<'a>(&'a mut self, out: &'a mut [u8]) -> Option<ScoTx<'a>> {
-        Stack::poll_sco(self, out)
+        Host::poll_sco(self, out)
     }
 
     fn poll_event(&mut self) -> Option<Event<'_>> {
-        Stack::poll_event(self)
+        Host::poll_event(self)
     }
 
     fn poll_routed_event(&mut self) -> Option<RoutedEvent<'_>> {
-        Stack::poll_routed_event(self)
+        Host::poll_routed_event(self)
     }
 
     fn disconnect(&mut self, handle: ConnHandle, reason: Status) -> Result<(), CoreError> {
-        Stack::disconnect(self, handle, reason)
+        Host::disconnect(self, handle, reason)
     }
 
     fn accept_pairing(&mut self, addr: BdAddr) -> Result<(), CoreError> {
-        Stack::accept_pairing(self, addr)
+        Host::accept_pairing(self, addr)
     }
 
     fn reject_pairing(&mut self, addr: BdAddr, reason: Status) -> Result<(), CoreError> {
-        Stack::reject_pairing(self, addr, reason)
+        Host::reject_pairing(self, addr, reason)
     }
 }
 
@@ -222,12 +222,12 @@ impl<
 /// An application normally owns one or more profile facades, forwards core
 /// events to them, and applies their actions from [`Self::service`].
 pub trait Application {
-    /// The stack type this application drives.
-    type Stack: StackAccess;
+    /// The host type this application drives.
+    type Host: HostAccess;
 
     /// Handles one routed core event.
     ///
-    /// The event borrows the stack, so queue any profile action and apply it
+    /// The event borrows the host, so queue any profile action and apply it
     /// from [`Self::service`] after the event has been dropped. Channel-scoped
     /// L2CAP events carry their owner in [`RoutedEvent::owner`]; pass the whole
     /// value to [`bt_classic_core::dispatch`] to route it.
@@ -252,26 +252,26 @@ pub trait Application {
         let _ = now;
     }
 
-    /// Returns the next stack-level action to apply.
+    /// Returns the next host-level action to apply.
     ///
-    /// [`Self::handle_event`] cannot call the stack because the event borrows
+    /// [`Self::handle_event`] cannot call the host because the event borrows
     /// it, so an application that must react to an event (for example by
     /// refusing a pairing request) queues the action here. The runner applies
     /// every queued action after [`Self::service`].
-    fn poll_stack_action(&mut self) -> Option<StackAction> {
+    fn poll_host_action(&mut self) -> Option<HostAction> {
         None
     }
 
-    /// Applies queued profile actions to the stack.
-    fn service(&mut self, now: Instant, stack: &mut Self::Stack) -> Result<(), CoreError> {
-        let _ = (now, stack);
+    /// Applies queued profile actions to the host.
+    fn service(&mut self, now: Instant, host: &mut Self::Host) -> Result<(), CoreError> {
+        let _ = (now, host);
         Ok(())
     }
 
     /// Reports a malformed or unexpected controller packet.
     ///
     /// The default implementation ignores it; the runner keeps running either
-    /// way because rejecting one packet does not corrupt the stack.
+    /// way because rejecting one packet does not corrupt the host.
     fn handle_core_error(&mut self, error: CoreError) {
         let _ = error;
     }
@@ -282,9 +282,9 @@ pub trait Application {
     }
 }
 
-/// A stack-level request an [`Application`] cannot make from `handle_event`.
+/// A host-level request an [`Application`] cannot make from `handle_event`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum StackAction {
+pub enum HostAction {
     /// Disconnect an ACL link.
     Disconnect {
         /// Connection handle.
@@ -306,15 +306,15 @@ pub enum StackAction {
     },
 }
 
-/// Applies one [`StackAction`].
-pub(crate) fn apply_stack_action<S: StackAccess>(
-    stack: &mut S,
-    action: StackAction,
+/// Applies one [`HostAction`].
+pub(crate) fn apply_host_action<S: HostAccess>(
+    host: &mut S,
+    action: HostAction,
 ) -> Result<(), CoreError> {
     match action {
-        StackAction::Disconnect { handle, reason } => stack.disconnect(handle, reason),
-        StackAction::AcceptPairing { addr } => stack.accept_pairing(addr),
-        StackAction::RejectPairing { addr, reason } => stack.reject_pairing(addr, reason),
+        HostAction::Disconnect { handle, reason } => host.disconnect(handle, reason),
+        HostAction::AcceptPairing { addr } => host.accept_pairing(addr),
+        HostAction::RejectPairing { addr, reason } => host.reject_pairing(addr, reason),
     }
 }
 
@@ -330,16 +330,16 @@ pub use bt_classic_core::{
 /// call from every profile wrapper:
 ///
 /// ```
-/// use bt_classic_core::{ActionProfile, DefaultStack, Instant};
+/// use bt_classic_core::{ActionProfile, DefaultHost, Instant};
 /// use bt_classic_embassy::Actions;
 ///
 /// fn service<F: ActionProfile>(
 ///     actions: &mut Actions,
 ///     facade: &mut F,
-///     stack: &mut DefaultStack,
+///     host: &mut DefaultHost,
 ///     now: Instant,
 /// ) {
-///     let _ = actions.drive(facade, now, stack);
+///     let _ = actions.drive(facade, now, host);
 /// }
 /// ```
 #[derive(Debug, Default)]
@@ -357,12 +357,12 @@ impl Actions {
     }
 
     /// Registers a facade's PSM policies and assigns their owner.
-    pub fn register<F, S>(&self, facade: &F, stack: &mut S, owner: OwnerId) -> Result<(), F::Error>
+    pub fn register<F, S>(&self, facade: &F, host: &mut S, owner: OwnerId) -> Result<(), F::Error>
     where
         F: Registrar,
-        S: bt_classic_core::StackOps,
+        S: bt_classic_core::HostOps,
     {
-        self.driver.register(facade, stack, owner)
+        self.driver.register(facade, host, owner)
     }
 
     /// Expires a facade's timers.
@@ -385,13 +385,13 @@ impl Actions {
         &mut self,
         facade: &mut F,
         now: Instant,
-        stack: &mut S,
+        host: &mut S,
     ) -> Result<(), CoreError>
     where
         F: ActionProfile,
-        S: bt_classic_core::StackOps,
+        S: bt_classic_core::HostOps,
     {
-        self.drive_for(facade, OwnerId::UNOWNED, now, stack)
+        self.drive_for(facade, OwnerId::UNOWNED, now, host)
     }
 
     /// Applies the facade's queued actions on behalf of `owner`, then retries
@@ -401,18 +401,18 @@ impl Actions {
         facade: &mut F,
         owner: OwnerId,
         now: Instant,
-        stack: &mut S,
+        host: &mut S,
     ) -> Result<(), CoreError>
     where
         F: ActionProfile,
-        S: bt_classic_core::StackOps,
+        S: bt_classic_core::HostOps,
     {
-        self.driver.service(facade, stack, owner, now)
+        self.driver.service(facade, host, owner, now)
     }
 
     /// Drives an OBEX facade that yields [`bt_classic_obex::ObexAction`].
     ///
-    /// L2CAP and SDP actions are applied to `stack`; RFCOMM actions are applied
+    /// L2CAP and SDP actions are applied to `host`; RFCOMM actions are applied
     /// to the shared `rfcomm` session. An RFCOMM send that returns `WouldBlock`
     /// stays queued in the facade, and the loop stops so the caller can wait for
     /// credits or transmit space before trying again.
@@ -433,13 +433,13 @@ impl Actions {
             MAX_EVENTS,
         >,
         now: Instant,
-        stack: &mut S,
+        host: &mut S,
     ) -> Result<(), bt_classic_obex::Error>
     where
         F: bt_classic_obex::ObexProfile,
-        S: bt_classic_core::StackOps,
+        S: bt_classic_core::HostOps,
     {
-        self.drive_obex_for(facade, OwnerId::UNOWNED, rfcomm, now, stack)
+        self.drive_obex_for(facade, OwnerId::UNOWNED, rfcomm, now, host)
     }
 
     /// Drives an OBEX facade on behalf of `owner`.
@@ -461,13 +461,13 @@ impl Actions {
             MAX_EVENTS,
         >,
         now: Instant,
-        stack: &mut S,
+        host: &mut S,
     ) -> Result<(), bt_classic_obex::Error>
     where
         F: bt_classic_obex::ObexProfile,
-        S: bt_classic_core::StackOps,
+        S: bt_classic_core::HostOps,
     {
-        bt_classic_obex::drive_obex_for(facade, owner, rfcomm, now, stack, self.driver.pending())
+        bt_classic_obex::drive_obex_for(facade, owner, rfcomm, now, host, self.driver.pending())
     }
 
     /// Returns the retry queue for advanced use.
@@ -497,15 +497,15 @@ pub enum Error<E> {
     #[from(skip)]
     Transport(E),
     /// The core rejected a packet or an application action.
-    #[display("stack error: {_0}")]
-    Stack(CoreError),
+    #[display("host error: {_0}")]
+    Host(CoreError),
 }
 
 impl<E: core::error::Error + 'static> core::error::Error for Error<E> {
     fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         match self {
             Self::Transport(error) => Some(error),
-            Self::Stack(error) => Some(error),
+            Self::Host(error) => Some(error),
         }
     }
 }
@@ -528,7 +528,7 @@ pub trait BufferSet {
 /// Fixed runner buffers.
 ///
 /// `RX` must hold one complete inbound ACL fragment (four header octets plus
-/// the controller ACL MTU) and `SCO` must be at least the stack's
+/// the controller ACL MTU) and `SCO` must be at least the host's
 /// `max_sco_packet`, because synchronous packets are never fragmented.
 #[derive(Clone, Debug)]
 pub struct Buffers<
@@ -543,35 +543,35 @@ pub struct Buffers<
     sco: [u8; SCO],
 }
 
-/// The buffers sized for [`bt_classic_core::DefaultStack`].
+/// The buffers sized for [`bt_classic_core::DefaultHost`].
 ///
-/// The sizes come from the stack's associated constants, so they track a
-/// changed `DefaultStack` instead of drifting from it.
+/// The sizes come from the host's associated constants, so they track a
+/// changed `DefaultHost` instead of drifting from it.
 pub type DefaultBuffers = Buffers<
-    { bt_classic_core::DefaultStack::MAX_CONTROLLER_PACKET },
-    { bt_classic_core::DefaultStack::MAX_COMMAND_LEN },
-    { bt_classic_core::DefaultStack::MAX_ACL_FRAGMENT },
-    { bt_classic_core::DefaultStack::MAX_SCO_PACKET },
+    { bt_classic_core::DefaultHost::MAX_CONTROLLER_PACKET },
+    { bt_classic_core::DefaultHost::MAX_COMMAND_LEN },
+    { bt_classic_core::DefaultHost::MAX_ACL_FRAGMENT },
+    { bt_classic_core::DefaultHost::MAX_SCO_PACKET },
 >;
 
-/// Names the [`Buffers`] type sized for a concrete [`StackAccess`] type.
+/// Names the [`Buffers`] type sized for a concrete [`HostAccess`] type.
 ///
 /// [`Buffers`] takes its sizes as const generics, which cannot be derived from a
-/// type parameter on stable Rust. Use this macro with the concrete stack type to
-/// avoid sizing a custom stack's buffers from [`DefaultStack`](bt_classic_core::DefaultStack):
+/// type parameter on stable Rust. Use this macro with the concrete host type to
+/// avoid sizing a custom host's buffers from [`DefaultHost`](bt_classic_core::DefaultHost):
 ///
 /// ```
-/// type Stack = bt_classic_core::DefaultStack;
-/// type StackBuffers = bt_classic_embassy::buffers_for!(Stack);
+/// type Host = bt_classic_core::DefaultHost;
+/// type HostBuffers = bt_classic_embassy::buffers_for!(Host);
 /// ```
 #[macro_export]
 macro_rules! buffers_for {
-    ($stack:ty $(,)?) => {
+    ($host:ty $(,)?) => {
         $crate::Buffers<
-            { <$stack as $crate::StackAccess>::MAX_CONTROLLER_PACKET },
-            { <$stack as $crate::StackAccess>::MAX_COMMAND_LEN },
-            { <$stack as $crate::StackAccess>::MAX_ACL_FRAGMENT },
-            { <$stack as $crate::StackAccess>::MAX_SCO_PACKET },
+            { <$host as $crate::HostAccess>::MAX_CONTROLLER_PACKET },
+            { <$host as $crate::HostAccess>::MAX_COMMAND_LEN },
+            { <$host as $crate::HostAccess>::MAX_ACL_FRAGMENT },
+            { <$host as $crate::HostAccess>::MAX_SCO_PACKET },
         >
     };
 }
@@ -621,12 +621,12 @@ impl<const RX: usize, const COMMAND: usize, const ACL: usize, const SCO: usize> 
 
 /// An async `bt-hci` transport runner.
 ///
-/// The runner initializes the stack on the first call to [`Self::run`], then
+/// The runner initializes the host on the first call to [`Self::run`], then
 /// selects between controller input, the earliest core/profile deadline, and
 /// outbound writes. It never polls a new outbound packet before the previous
 /// one has been written.
 pub struct Runner<S, T, A, B = DefaultBuffers> {
-    stack: S,
+    host: S,
     transport: T,
     app: A,
     buffers: B,
@@ -636,9 +636,9 @@ pub struct Runner<S, T, A, B = DefaultBuffers> {
 impl<S, T, A> Runner<S, T, A, DefaultBuffers> {
     /// Creates a runner with the default buffers.
     #[must_use]
-    pub const fn new(stack: S, transport: T, app: A) -> Self {
+    pub const fn new(host: S, transport: T, app: A) -> Self {
         Self {
-            stack,
+            host,
             transport,
             app,
             buffers: Buffers::new(),
@@ -650,9 +650,9 @@ impl<S, T, A> Runner<S, T, A, DefaultBuffers> {
 impl<S, T, A, B> Runner<S, T, A, B> {
     /// Creates a runner with custom buffers.
     #[must_use]
-    pub const fn with_buffers(stack: S, transport: T, app: A, buffers: B) -> Self {
+    pub const fn with_buffers(host: S, transport: T, app: A, buffers: B) -> Self {
         Self {
-            stack,
+            host,
             transport,
             app,
             buffers,
@@ -660,16 +660,16 @@ impl<S, T, A, B> Runner<S, T, A, B> {
         }
     }
 
-    /// Returns the stack.
+    /// Returns the host.
     #[must_use]
-    pub const fn stack(&self) -> &S {
-        &self.stack
+    pub const fn host(&self) -> &S {
+        &self.host
     }
 
-    /// Returns the stack mutably.
+    /// Returns the host mutably.
     #[must_use]
-    pub fn stack_mut(&mut self) -> &mut S {
-        &mut self.stack
+    pub fn host_mut(&mut self) -> &mut S {
+        &mut self.host
     }
 
     /// Returns the application.
@@ -699,52 +699,52 @@ impl<S, T, A, B> Runner<S, T, A, B> {
     /// Consumes the runner and returns its parts.
     #[must_use]
     pub fn into_parts(self) -> (S, T, A, B) {
-        (self.stack, self.transport, self.app, self.buffers)
+        (self.host, self.transport, self.app, self.buffers)
     }
 }
 
 impl<S, T, A, B> Runner<S, T, A, B>
 where
-    S: StackAccess,
+    S: HostAccess,
     T: Transport,
-    A: Application<Stack = S>,
+    A: Application<Host = S>,
     B: BufferSet,
 {
-    /// Runs until the transport fails, the stack rejects an action, or
+    /// Runs until the transport fails, the host rejects an action, or
     /// [`Application::finished`] returns `true`.
     pub async fn run(&mut self) -> Result<(), Error<T::Error>> {
         let Self {
-            stack,
+            host,
             transport,
             app,
             buffers,
             initialized,
         } = self;
 
-        // `Runner::new` sizes its buffers from `DefaultStack`, which may not
-        // match a custom stack. Catch a too-small buffer before the transport
-        // writes past it; `buffers_for!(Stack)` avoids the mismatch entirely.
+        // `Runner::new` sizes its buffers from `DefaultHost`, which may not
+        // match a custom host. Catch a too-small buffer before the transport
+        // writes past it; `buffers_for!(Host)` avoids the mismatch entirely.
         debug_assert!(
             buffers.rx().len() >= S::MAX_CONTROLLER_PACKET,
-            "runner rx buffer is smaller than the stack's controller packet"
+            "runner rx buffer is smaller than the host's controller packet"
         );
         debug_assert!(
             buffers.command().len() >= S::MAX_COMMAND_LEN,
-            "runner command buffer is smaller than the stack's command packet"
+            "runner command buffer is smaller than the host's command packet"
         );
         debug_assert!(
             buffers.acl().len() >= S::MAX_ACL_FRAGMENT,
-            "runner acl buffer is smaller than the stack's ACL fragment"
+            "runner acl buffer is smaller than the host's ACL fragment"
         );
         debug_assert!(
             buffers.sco().len() >= S::MAX_SCO_PACKET,
-            "runner sco buffer is smaller than the stack's SCO packet"
+            "runner sco buffer is smaller than the host's SCO packet"
         );
 
         let mut now = core_now();
         if !*initialized {
-            info!("runner", "initializing stack");
-            stack.init(now);
+            info!("runner", "initializing host");
+            host.init(now);
             *initialized = true;
         }
 
@@ -755,25 +755,25 @@ where
 
         loop {
             now = core_now();
-            while let Some(event) = stack.poll_routed_event() {
+            while let Some(event) = host.poll_routed_event() {
                 app.handle_event(now, event);
             }
-            app.service(now, stack).map_err(Error::Stack)?;
+            app.service(now, host).map_err(Error::Host)?;
             let mut applied_action = false;
-            while let Some(action) = app.poll_stack_action() {
-                apply_stack_action(stack, action).map_err(Error::Stack)?;
+            while let Some(action) = app.poll_host_action() {
+                apply_host_action(host, action).map_err(Error::Host)?;
                 applied_action = true;
             }
 
-            while let Some(command) = stack.poll_command() {
-                let len = command.encode(buffers.command()).map_err(Error::Stack)?;
+            while let Some(command) = host.poll_command() {
+                let len = command.encode(buffers.command()).map_err(Error::Host)?;
                 let packet = RawCommand {
                     data: &buffers.command()[..len],
                 };
                 transport.write(&packet).await.map_err(Error::Transport)?;
             }
 
-            while let Some(tx) = stack.poll_acl(buffers.acl()) {
+            while let Some(tx) = host.poll_acl(buffers.acl()) {
                 let packet = RawAcl {
                     handle: tx.handle,
                     pb: tx.pb,
@@ -782,7 +782,7 @@ where
                 transport.write(&packet).await.map_err(Error::Transport)?;
             }
 
-            while let Some(tx) = stack.poll_sco(buffers.sco()) {
+            while let Some(tx) = host.poll_sco(buffers.sco()) {
                 let packet = RawSync {
                     handle: tx.handle,
                     packet_status: 0,
@@ -796,7 +796,7 @@ where
                 return Ok(());
             }
 
-            // A stack action can queue an application event without producing
+            // A host action can queue an application event without producing
             // an HCI command. Re-run the loop so the event is delivered before
             // waiting on the transport, which would otherwise block forever
             // when no deadline is pending.
@@ -815,7 +815,7 @@ where
             } else {
                 app_deadline
             };
-            let deadline = bt_classic_core::earliest([stack.next_deadline(), pending_app]);
+            let deadline = bt_classic_core::earliest([host.next_deadline(), pending_app]);
 
             // How long to wait for controller input. `None` waits indefinitely.
             let wait = match deadline {
@@ -825,13 +825,13 @@ where
                         "timer due",
                         dec("now_us", now.as_micros().min(u64::from(u32::MAX)) as u32)
                     );
-                    stack.handle_timeout(now);
+                    host.handle_timeout(now);
                     app.handle_timeout(now);
                     // Remember which application deadline this pass serviced so
                     // an unchanged due one is not handled again.
                     serviced_app_deadline = app_deadline.map(Instant::as_micros);
                     let now = core_now();
-                    match wait_after_timeout(now, stack.next_deadline(), app.next_deadline()) {
+                    match wait_after_timeout(now, host.next_deadline(), app.next_deadline()) {
                         NextWait::Pass => continue,
                         NextWait::Indefinite => None,
                         NextWait::BoundedPoll => {
@@ -855,13 +855,13 @@ where
                         Either::First(result) => {
                             let packet = result.map_err(Error::Transport)?;
                             let now = core_now();
-                            if let Err(error) = ingest_controller_packet(stack, now, packet) {
+                            if let Err(error) = ingest_controller_packet(host, now, packet) {
                                 app.handle_core_error(error);
                             }
                         }
                         Either::Second(()) => {
                             let now = core_now();
-                            stack.handle_timeout(now);
+                            host.handle_timeout(now);
                             app.handle_timeout(now);
                         }
                     }
@@ -872,7 +872,7 @@ where
                         .await
                         .map_err(Error::Transport)?;
                     let now = core_now();
-                    if let Err(error) = ingest_controller_packet(stack, now, packet) {
+                    if let Err(error) = ingest_controller_packet(host, now, packet) {
                         app.handle_core_error(error);
                     }
                 }
@@ -893,11 +893,11 @@ enum NextWait {
     Pass,
     /// Nothing is pending: wait for controller input.
     Indefinite,
-    /// A stack deadline survived its timeout: poll for input at a bounded rate.
+    /// A host deadline survived its timeout: poll for input at a bounded rate.
     BoundedPoll,
 }
 
-/// Decides how the runner waits once [`Stack::handle_timeout`] and
+/// Decides how the runner waits once [`Host::handle_timeout`] and
 /// [`Application::handle_timeout`] have been given the deadline at `now`.
 ///
 /// An application deadline that is still due must not stop the runner: facades
@@ -924,7 +924,7 @@ fn wait_after_timeout(
         Some(_) if next_stack.is_none_or(|deadline| !Instant::reached(now, deadline)) => {
             NextWait::Pass
         }
-        // A stack deadline is still due. Waiting on it again would starve the
+        // A host deadline is still due. Waiting on it again would starve the
         // transport, so poll for input at a bounded rate instead of spinning.
         Some(_) => NextWait::BoundedPoll,
     }
@@ -971,7 +971,7 @@ mod tests {
     fn a_due_application_deadline_runs_another_pass() {
         assert_eq!(wait_after_timeout(NOW, None, before(10)), NextWait::Pass);
         assert_eq!(wait_after_timeout(NOW, None, Some(NOW)), NextWait::Pass);
-        // A due application deadline is still due even if the stack has a
+        // A due application deadline is still due even if the host has a
         // later timer of its own.
         assert_eq!(
             wait_after_timeout(NOW, after(10), before(10)),
@@ -979,8 +979,8 @@ mod tests {
         );
     }
 
-    /// A stack deadline that its own timeout did not clear is a bug in the
-    /// stack: waiting on it again would spin without reading the transport.
+    /// A host deadline that its own timeout did not clear is a bug in the
+    /// host: waiting on it again would spin without reading the transport.
     #[test]
     fn a_stuck_stack_deadline_is_polled() {
         assert_eq!(

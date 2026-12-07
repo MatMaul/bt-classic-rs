@@ -8,7 +8,7 @@
 use std::time::{Duration as StdDuration, Instant as StdInstant};
 
 use bt_classic_a2dp::{A2dpEvent, A2dpSink, A2dpSource, SourceConfig, sdp};
-use bt_classic_core::{ConnHandle, Instant, Role, ScanEnable, StackConfig};
+use bt_classic_core::{ConnHandle, HostConfig, Instant, Role, ScanEnable};
 pub use bt_classic_tests::support::a2dp::{PSM as A2DP_PSM, narrow_sink_config, policy};
 use bt_classic_tests::support::pcm::pcm_ring_i16;
 
@@ -24,8 +24,8 @@ pub const PACKETS: u32 = 60;
 ///
 /// `incoming` enables page scanning so our sink can answer a peer-initiated
 /// connection.
-pub fn stack_config(incoming: bool) -> StackConfig {
-    let mut config = StackConfig::default();
+pub fn host_config(incoming: bool) -> HostConfig {
+    let mut config = HostConfig::default();
     config.sdp.server = Some(&sdp::A2DP_RECORDS);
     if incoming {
         config.scan_enable = ScanEnable::Page;
@@ -40,7 +40,7 @@ pub fn connect_link(peer: &Peer, incoming: bool, clock: &Clock) -> HciLink {
         .expect("connect to peer HCI socket");
     let mut link = HciLink::new(
         stream,
-        bt_classic_core::DefaultStack::new(stack_config(incoming)),
+        bt_classic_core::DefaultHost::new(host_config(incoming)),
     )
     .expect("wrap HCI socket");
     link.stack.init(clock.now());

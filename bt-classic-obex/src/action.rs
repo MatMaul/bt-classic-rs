@@ -12,7 +12,7 @@
 //! polling the adapter again.
 
 use bt_classic_core::{
-    ConnHandle, Error as CoreError, Instant, L2capAction, OwnerId, PendingActions, StackOps,
+    ConnHandle, Error as CoreError, HostOps, Instant, L2capAction, OwnerId, PendingActions,
 };
 use bt_classic_rfcomm::RfcommSession;
 
@@ -147,7 +147,7 @@ pub enum ObexAction<'a> {
 
 impl ObexAction<'_> {
     /// Applies an L2CAP-only action to a stack.
-    pub fn apply_l2cap<S: StackOps>(
+    pub fn apply_l2cap<S: HostOps>(
         self,
         stack: &mut S,
         now: Instant,
@@ -157,7 +157,7 @@ impl ObexAction<'_> {
     }
 
     /// Applies an L2CAP-only action on behalf of `owner`.
-    pub fn apply_l2cap_for<S: StackOps>(
+    pub fn apply_l2cap_for<S: HostOps>(
         self,
         owner: OwnerId,
         stack: &mut S,
@@ -176,7 +176,7 @@ impl ObexAction<'_> {
     /// packet in the adapter. The caller must notify the adapter with its
     /// `send_complete` method and must not poll it for a new action first.
     pub fn apply<
-        S: StackOps,
+        S: HostOps,
         const MAX_DLCS: usize,
         const TX_CAPACITY: usize,
         const RX_BACKLOG: usize,
@@ -194,7 +194,7 @@ impl ObexAction<'_> {
     /// Applies the action on behalf of `owner`, using `rfcomm` for the RFCOMM
     /// variants.
     pub fn apply_for<
-        S: StackOps,
+        S: HostOps,
         const MAX_DLCS: usize,
         const TX_CAPACITY: usize,
         const RX_BACKLOG: usize,

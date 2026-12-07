@@ -14,9 +14,8 @@ use bt_classic_avrcp::{
     },
 };
 use bt_classic_core::{
-    ChannelId, ChannelState, DEFAULT_MTU, ErtmParams, Event, Instant, L2capAction,
+    ChannelId, ChannelState, DEFAULT_MTU, ErtmParams, Event, HostConfig, Instant, L2capAction,
     L2capChannelParams, L2capMode, L2capModeMask, PsmPolicy, Role, SdpConfig, ServiceRecord,
-    StackConfig,
 };
 use bt_classic_obex::{ImageProperties, ResponseCode, bip_imaging_responder_record};
 use bt_classic_tests::support::avrcp::{Seen, seen, seen_cover_art};
@@ -101,15 +100,15 @@ impl Harness {
         controller_params: L2capChannelParams,
         target_params: L2capChannelParams,
     ) -> Self {
-        let target_config = StackConfig {
+        let target_config = HostConfig {
             sdp: SdpConfig {
                 server: Some(TARGET_DATABASE),
                 ..SdpConfig::default()
             },
-            ..StackConfig::default()
+            ..HostConfig::default()
         };
 
-        let mut pair = Pair::with_configs(1024, StackConfig::default(), target_config);
+        let mut pair = Pair::with_configs(1024, HostConfig::default(), target_config);
         // The target accepts whichever modes its `control_params` allow; the
         // accept path uses the facade's parameters.
         pair.b

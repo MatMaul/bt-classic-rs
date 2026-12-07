@@ -12,11 +12,11 @@ use std::sync::Mutex;
 use bt_classic_a2dp::{A2dpSource, SourceConfig};
 use bt_classic_core::L2capAction;
 use bt_classic_core::{
-    BdAddr, DefaultStack, Event, Instant, IoCapabilities, PairingAuthorization, RoutedEvent,
-    SecurityConfig, StackConfig, Status,
+    BdAddr, DefaultHost, Event, HostConfig, Instant, IoCapabilities, PairingAuthorization,
+    RoutedEvent, SecurityConfig, Status,
     hci::codes::{event_code, op},
 };
-use bt_classic_embassy::{Application, BlockingRunner, Error, Runner, StackAction};
+use bt_classic_embassy::{Application, BlockingRunner, Error, HostAction, Runner};
 use bt_classic_tests::support::{a2dp as a2dp_support, record::CoreRecord};
 use bt_hci::ReadHciError;
 use bt_hci::transport::{PacketKind, PacketToController, PacketToHost, Transport};
@@ -347,7 +347,7 @@ struct InitApp {
 }
 
 impl Application for InitApp {
-    type Stack = DefaultStack;
+    type Host = DefaultHost;
 
     fn handle_event(&mut self, _now: Instant, event: RoutedEvent<'_>) {
         if matches!(&event.event, Event::Ready { .. }) {
@@ -363,7 +363,7 @@ impl Application for InitApp {
 #[test]
 fn async_runner_initializes_the_stack() {
     let mut runner = Runner::new(
-        DefaultStack::new(StackConfig::default()),
+        DefaultHost::new(HostConfig::default()),
         FakeTransport::new(),
         InitApp { ready: false },
     );
@@ -388,7 +388,7 @@ struct StaleDeadlineApp {
 }
 
 impl Application for StaleDeadlineApp {
-    type Stack = DefaultStack;
+    type Host = DefaultHost;
 
     fn handle_event(&mut self, _now: Instant, event: RoutedEvent<'_>) {
         if matches!(&event.event, Event::Ready { .. }) {
@@ -414,7 +414,7 @@ impl Application for StaleDeadlineApp {
 #[test]
 fn async_runner_keeps_reading_with_a_stale_deadline() {
     let mut runner = Runner::new(
-        DefaultStack::new(StackConfig::default()),
+        DefaultHost::new(HostConfig::default()),
         FakeTransport::new(),
         StaleDeadlineApp {
             ready: false,
@@ -453,7 +453,7 @@ impl ServiceDeadlineApp {
 }
 
 impl Application for ServiceDeadlineApp {
-    type Stack = DefaultStack;
+    type Host = DefaultHost;
 
     fn handle_event(&mut self, now: Instant, event: RoutedEvent<'_>) {
         self.clock = now;
@@ -476,7 +476,7 @@ impl Application for ServiceDeadlineApp {
     fn service(
         &mut self,
         _now: Instant,
-        _stack: &mut Self::Stack,
+        _stack: &mut Self::Host,
     ) -> Result<(), bt_classic_core::Error> {
         if self
             .deadline
@@ -498,11 +498,11 @@ impl Application for ServiceDeadlineApp {
 
 /// A deadline that only `service` clears must not stop the runner: waiting for
 /// input after `handle_timeout` would never run the pass that advances it, and
-/// with no stack deadline pending nothing would ever wake the runner again.
+/// with no host deadline pending nothing would ever wake the runner again.
 #[test]
 fn async_runner_lets_service_advance_a_due_deadline() {
     let mut runner = Runner::new(
-        DefaultStack::new(StackConfig::default()),
+        DefaultHost::new(HostConfig::default()),
         FakeTransport::new(),
         ServiceDeadlineApp::new(),
     );
@@ -519,7 +519,7 @@ fn async_runner_lets_service_advance_a_due_deadline() {
 #[test]
 fn blocking_runner_initializes_the_stack() {
     let mut runner = BlockingRunner::new(
-        DefaultStack::new(StackConfig::default()),
+        DefaultHost::new(HostConfig::default()),
         BlockingFake::new(),
         InitApp { ready: false },
     );
@@ -569,7 +569,7 @@ impl A2dpApp {
 }
 
 impl Application for A2dpApp {
-    type Stack = DefaultStack;
+    type Host = DefaultHost;
 
     fn handle_event(&mut self, now: Instant, event: RoutedEvent<'_>) {
         let RoutedEvent { event, .. } = event;
@@ -601,15 +601,15 @@ impl Application for A2dpApp {
     fn service(
         &mut self,
         now: Instant,
-        stack: &mut Self::Stack,
+        host: &mut Self::Host,
     ) -> Result<(), bt_classic_core::Error> {
         if self.ready && !self.psm_registered {
             self.psm_registered = true;
-            stack.register_psm(a2dp_support::PSM, a2dp_support::policy())?;
+            host.register_psm(a2dp_support::PSM, a2dp_support::policy())?;
         }
         if self.ready && !self.acl_connect_requested {
             self.acl_connect_requested = true;
-            let _ = stack.connect(now, self.target);
+            let _ = host.connect(now, self.target);
         }
         if self.connected && !self.profile_connect_requested {
             self.profile_connect_requested = true;
@@ -620,7 +620,7 @@ impl Application for A2dpApp {
             if matches!(&action, L2capAction::SdpConnect { .. }) {
                 self.sdp_started = true;
             }
-            a2dp_support::apply_action(stack, now, action, &mut self.pending)
+            a2dp_support::apply_action(host, now, action, &mut self.pending)
                 .expect("A2DP action applies");
         }
         Ok(())
@@ -635,7 +635,7 @@ impl Application for A2dpApp {
 fn async_runner_drives_a2dp_sdp_discovery() {
     let transport = FakeTransport::new();
     let app = A2dpApp::new(PEER);
-    let mut runner = Runner::new(DefaultStack::new(StackConfig::default()), transport, app);
+    let mut runner = Runner::new(DefaultHost::new(HostConfig::default()), transport, app);
 
     let result = block_on(with_timeout(Duration::from_secs(2), runner.run()));
     assert!(matches!(result, Ok(Ok(()))), "{result:?}");
@@ -673,7 +673,7 @@ struct PairingApp {
     /// Set once the fake controller has started pairing on the link.
     injected: bool,
     /// Queued for the runner to apply after `service`.
-    action: Option<StackAction>,
+    action: Option<HostAction>,
     /// The accepted prompt reached the application.
     io_requested: bool,
     replied: bool,
@@ -698,7 +698,7 @@ impl PairingApp {
 }
 
 impl Application for PairingApp {
-    type Stack = DefaultStack;
+    type Host = DefaultHost;
 
     fn handle_event(&mut self, _now: Instant, event: RoutedEvent<'_>) {
         let RoutedEvent { event, .. } = event;
@@ -707,10 +707,10 @@ impl Application for PairingApp {
             Event::Connected { .. } => self.connected = true,
             Event::PairingRequest { addr } => match self.decision {
                 PairingDecision::Accept => {
-                    self.action = Some(StackAction::AcceptPairing { addr: *addr });
+                    self.action = Some(HostAction::AcceptPairing { addr: *addr });
                 }
                 PairingDecision::Reject => {
-                    self.action = Some(StackAction::RejectPairing {
+                    self.action = Some(HostAction::RejectPairing {
                         addr: *addr,
                         reason: Status::AUTHENTICATION_FAILURE,
                     });
@@ -725,34 +725,33 @@ impl Application for PairingApp {
     fn service(
         &mut self,
         now: Instant,
-        stack: &mut Self::Stack,
+        host: &mut Self::Host,
     ) -> Result<(), bt_classic_core::Error> {
-        if self.ready && !self.connect_requested && stack.connect(now, self.target).is_ok() {
+        if self.ready && !self.connect_requested && host.connect(now, self.target).is_ok() {
             self.connect_requested = true;
         }
 
         // Stand in for the controller: once the link is up, the peer starts
         // pairing by asking for the local IO capability. Feeding the event
-        // through the runner's stack exercises the real event path.
+        // through the runner's host exercises the real event path.
         if self.connected && !self.injected {
             self.injected = true;
-            stack
-                .handle_hci_event(
-                    now,
-                    event_code::IO_CAPABILITY_REQUEST,
-                    &self.target.octets(),
-                )
-                .expect("IO capability request is accepted");
+            host.handle_hci_event(
+                now,
+                event_code::IO_CAPABILITY_REQUEST,
+                &self.target.octets(),
+            )
+            .expect("IO capability request is accepted");
         }
 
         if self.io_requested && !self.replied {
-            stack.reply_io_capability(self.target, IoCapabilities::NoInputNoOutput)?;
+            host.reply_io_capability(self.target, IoCapabilities::NoInputNoOutput)?;
             self.replied = true;
         }
         Ok(())
     }
 
-    fn poll_stack_action(&mut self) -> Option<StackAction> {
+    fn poll_host_action(&mut self) -> Option<HostAction> {
         self.action.take()
     }
 
@@ -764,11 +763,11 @@ impl Application for PairingApp {
     }
 }
 
-fn pairing_config() -> StackConfig {
-    StackConfig {
+fn pairing_config() -> HostConfig {
+    HostConfig {
         security: SecurityConfig::new()
             .with_pairing_authorization(PairingAuthorization::AppDecision),
-        ..StackConfig::default()
+        ..HostConfig::default()
     }
 }
 
@@ -776,7 +775,7 @@ fn pairing_config() -> StackConfig {
 fn async_runner_accepts_an_authorized_pairing() {
     let transport = FakeTransport::new();
     let mut runner = Runner::new(
-        DefaultStack::new(pairing_config()),
+        DefaultHost::new(pairing_config()),
         transport,
         PairingApp::new(PEER, PairingDecision::Accept),
     );
@@ -812,7 +811,7 @@ fn async_runner_accepts_an_authorized_pairing() {
 fn async_runner_rejects_an_unauthorized_pairing() {
     let transport = FakeTransport::new();
     let mut runner = Runner::new(
-        DefaultStack::new(pairing_config()),
+        DefaultHost::new(pairing_config()),
         transport,
         PairingApp::new(PEER, PairingDecision::Reject),
     );
@@ -863,7 +862,7 @@ fn runner_reports_transport_errors() {
     }
 
     let mut runner = Runner::new(
-        DefaultStack::new(StackConfig::default()),
+        DefaultHost::new(HostConfig::default()),
         FailingTransport,
         InitApp { ready: false },
     );
@@ -914,7 +913,7 @@ fn blocking_runner_holds_a_busy_packet_until_it_is_written() {
         busy_writes: 3,
     };
     let mut runner = BlockingRunner::new(
-        DefaultStack::new(StackConfig::default()),
+        DefaultHost::new(HostConfig::default()),
         transport,
         InitApp { ready: false },
     );

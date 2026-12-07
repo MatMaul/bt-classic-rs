@@ -9,7 +9,7 @@
 use std::collections::VecDeque;
 
 use bt_classic_core::{
-    ChannelId, ConnHandle, DefaultStack, Error, Instant, L2capAction, L2capChannelParams,
+    ChannelId, ConnHandle, DefaultHost, Error, Instant, L2capAction, L2capChannelParams,
 };
 
 /// Deferred L2CAP sends and connect attempts for one side of a harness.
@@ -23,7 +23,7 @@ impl ActionQueue {
     /// Applies one facade action. Returns whether the facade produced work.
     pub fn apply(
         &mut self,
-        stack: &mut DefaultStack,
+        stack: &mut DefaultHost,
         now: Instant,
         action: L2capAction<'_>,
     ) -> bool {
@@ -75,7 +75,7 @@ impl ActionQueue {
     }
 
     /// Retries every deferred connect that can make progress.
-    pub fn retry_connects(&mut self, stack: &mut DefaultStack, now: Instant) {
+    pub fn retry_connects(&mut self, stack: &mut DefaultHost, now: Instant) {
         self.connects.retain(|(handle, psm, params)| {
             matches!(
                 stack.l2cap_connect_with_params(now, *handle, *psm, *params),
@@ -88,7 +88,7 @@ impl ActionQueue {
     ///
     /// `label` names the harness side in the panic message when the stack
     /// rejects a send for a reason other than `WouldBlock` or `NotFound`.
-    pub fn flush(&mut self, stack: &mut DefaultStack, label: &str) -> bool {
+    pub fn flush(&mut self, stack: &mut DefaultHost, label: &str) -> bool {
         let mut progress = false;
         while let Some((cid, data)) = self.sends.front().cloned() {
             match stack.l2cap_send(cid, &data) {

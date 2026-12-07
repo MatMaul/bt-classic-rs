@@ -2,8 +2,8 @@
 //!
 //! GAP covers local device configuration, device discovery, name discovery,
 //! connection management, link information, and security. This module provides
-//! the public GAP value types; the per-stack state machine lives in
-//! [`crate::stack::Stack`].
+//! the public GAP value types; the per-host state machine lives in
+//! [`crate::Host`].
 
 mod config;
 mod eir;

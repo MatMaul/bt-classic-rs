@@ -5,8 +5,8 @@
 mod support;
 
 use bt_classic_core::{
-    Attribute, ChannelDirection, ChannelId, ConnHandle, DefaultStack, Duration, Event, Instant,
-    L2capChannelParams, PsmPolicy, SdpConfig, ServiceRecord, StackConfig, Status, Value,
+    Attribute, ChannelDirection, ChannelId, ConnHandle, DefaultHost, Duration, Event, HostConfig,
+    Instant, L2capChannelParams, PsmPolicy, SdpConfig, ServiceRecord, Status, Value,
     sdp::well_known, sdp_records,
 };
 use bt_classic_rfcomm::{
@@ -53,7 +53,7 @@ fn config_with_l2cap_mtu(l2cap_mtu: u16) -> RfcommConfig {
 /// Delivers queued session actions to `stack`.
 fn service_actions(
     session: &mut Session,
-    stack: &mut DefaultStack,
+    stack: &mut DefaultHost,
     now: Instant,
     pending: &mut PendingL2cap,
 ) {
@@ -66,7 +66,7 @@ fn service_actions(
 /// Forwards the core events relevant to RFCOMM into the session and collects
 /// the resulting application events.
 fn service_core_events(
-    stack: &mut DefaultStack,
+    stack: &mut DefaultHost,
     session: &mut Session,
     now: Instant,
     events: &mut Vec<AppEvent>,
@@ -490,12 +490,12 @@ fn rfcomm_sdp_record_is_valid_for_the_stack() {
 
     assert_eq!(server_channel_from_record(&RECORD), Some(3));
 
-    let config = StackConfig {
+    let config = HostConfig {
         sdp: SdpConfig {
             server: Some(DATABASE),
             ..SdpConfig::default()
         },
-        ..StackConfig::default()
+        ..HostConfig::default()
     };
     let controller = FakeController::default();
     let stack = initialized_with(&controller, config, Instant::ZERO);

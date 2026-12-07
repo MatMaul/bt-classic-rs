@@ -18,13 +18,13 @@
 //! # Driving the async runner
 //!
 //! ```no_run
-//! use bt_classic_core::{DefaultStack, StackConfig};
+//! use bt_classic_core::{DefaultHost, HostConfig};
 //! use bt_classic_embassy::{Application, Runner};
 //!
 //! struct App;
 //!
 //! impl Application for App {
-//!     type Stack = DefaultStack;
+//!     type Host = DefaultHost;
 //!
 //!     fn handle_event(
 //!         &mut self,
@@ -35,18 +35,18 @@
 //! }
 //!
 //! # async fn run<T: bt_hci::transport::Transport>(transport: T) {
-//! let stack = DefaultStack::new(StackConfig::default());
-//! let mut runner = Runner::new(stack, transport, App);
+//! let host = DefaultHost::new(HostConfig::default());
+//! let mut runner = Runner::new(host, transport, App);
 //! runner.run().await.unwrap();
 //! # }
 //! ```
 //!
-//! The runner initializes the stack on its first pass, selects between
+//! The runner initializes the host on its first pass, selects between
 //! controller input and the earliest core/profile deadline, and writes each
 //! outbound packet before polling the next one. The application must provide an
 //! `embassy-time` driver; the runner samples `embassy_time::Instant::now()` on
 //! every pass and converts it to the core's microsecond clock. The default
-//! buffers match `bt_classic_core::DefaultStack`; use `Runner::with_buffers`
+//! buffers match `bt_classic_core::DefaultHost`; use `Runner::with_buffers`
 //! to shrink them for a constrained target.
 //!
 //! # See also
@@ -69,6 +69,6 @@ pub use adapter::{RawAcl, RawCommand, RawSync, encode_command, ingest_controller
 pub use blocking::BlockingRunner;
 pub use runner::{
     ActionProfile, ActionSource, Actions, Application, BufferSet, Buffers, DefaultBuffers, Driver,
-    Error, Listening, ListeningProfile, Profile, Registrar, Runner, StackAccess, StackAction,
+    Error, HostAccess, HostAction, Listening, ListeningProfile, Profile, Registrar, Runner,
     Timeline, core_duration, embassy_duration,
 };

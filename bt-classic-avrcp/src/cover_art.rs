@@ -12,9 +12,9 @@
 //! state or buffers.
 
 use bt_classic_core::{
-    ConnHandle, DEFAULT_MTU, Duration, Error as CoreError, Event, Instant, L2capAction,
+    ConnHandle, DEFAULT_MTU, Duration, Error as CoreError, Event, HostOps, Instant, L2capAction,
     L2capChannelParams, LinkEvent, Listening, OwnerId, PsmPolicy, Registrar, SecurityRequirements,
-    StackOps, Status, Timeline, assign_owner,
+    Status, Timeline, assign_owner,
 };
 use bt_classic_obex::{
     BipClient, BipClientEvent, BipObjectType, BipServer, BipServerEvent, ImageHandle,
@@ -412,7 +412,7 @@ impl<
     }
 
     /// Registers the OBEX PSM with the transport's channel policy.
-    pub fn register_psm(&self, stack: &mut impl StackOps) -> Result<(), CoreError> {
+    pub fn register_psm(&self, stack: &mut impl HostOps) -> Result<(), CoreError> {
         stack.register_psm(bt_classic_obex::PSM, self.config.psm_policy())
     }
 
@@ -743,7 +743,7 @@ impl<
     const OUT: usize,
 > Registrar for AvrcpCoverArt<PACKET, BODY, ACTIONS, EVENTS, OUT>
 {
-    fn register<S: StackOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Error> {
+    fn register<S: HostOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Error> {
         self.register_psm(stack)?;
         assign_owner(stack, bt_classic_obex::PSM, owner)?;
         Ok(())

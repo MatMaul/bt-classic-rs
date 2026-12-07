@@ -113,8 +113,8 @@ example workspace:
 
 This has been almost fully vibe-coded using DeepSeek V4.1 Flash.
 
-Current costs is quite less than 100 euros of tokens at API rate
-(mostly offpeak hours), and about 30 hours of senior engineer work.
+Current costs is less than 100 euros of tokens at API rate
+(mostly offpeak hours), and about 50 hours of senior engineer work.
 
 MIT or Apache-2.0 licences were choosen because, let's be honest, I didn't wrote
 the code, a LLM did.
@@ -144,7 +144,7 @@ The core consumes:
 - HCI ACL data: `(handle: ConnHandle, pb: PbFlag, data: &[u8])`
 - HCI synchronous data: `(handle: ConnHandle, packet_status: u8, data: &[u8])`
 - Time: `Instant`
-- Application requests through `Stack` methods
+- Application requests through `Host` methods
 
 The core produces:
 
@@ -163,33 +163,33 @@ driving loop, and the borrow/backpressure rules.
 
 ```rust,ignore
 use bt_classic_core::{
-    DefaultStack, Event, Instant, StackConfig, hci,
+    DefaultHost, Event, Instant, HostConfig, hci,
 };
 
 let now = Instant::from_micros(0);
-let mut stack = DefaultStack::new(StackConfig::default());
-stack.init(now);
+let mut host = DefaultHost::new(HostConfig::default());
+host.init(now);
 
 loop {
-    // 1. Deliver everything the stack wants to send.
-    while let Some(command) = stack.poll_command() {
+    // 1. Deliver everything the host wants to send.
+    while let Some(command) = host.poll_command() {
         let mut packet = [0u8; 259];
         let len = command.encode(&mut packet).expect("command buffer too small");
         controller.send_command(&packet[..len]);
     }
 
     let mut acl = [0u8; 1024];
-    while let Some(tx) = stack.poll_acl(&mut acl) {
+    while let Some(tx) = host.poll_acl(&mut acl) {
         controller.send_acl(tx.handle, tx.pb, tx.data);
     }
 
     let mut sco = [0u8; 64];
-    while let Some(tx) = stack.poll_sco(&mut sco) {
+    while let Some(tx) = host.poll_sco(&mut sco) {
         controller.send_sco(tx.handle, tx.data);
     }
 
     // 2. Deliver application events.
-    while let Some(event) = stack.poll_event() {
+    while let Some(event) = host.poll_event() {
         match event {
             Event::Ready { bd_addr, acl_mtu } => {
                 // The controller is initialized.
@@ -199,23 +199,23 @@ loop {
     }
 
     // 3. Wait for controller input or the next deadline, whichever is first.
-    match controller.next_input(stack.next_deadline()) {
+    match controller.next_input(host.next_deadline()) {
         Input::Event { code, params } => {
-            stack.handle_hci_event(now, code, params).unwrap();
+            host.handle_hci_event(now, code, params).unwrap();
         }
         Input::Acl { handle, pb, data } => {
-            stack.handle_acl_data(now, handle, pb, data).unwrap();
+            host.handle_acl_data(now, handle, pb, data).unwrap();
         }
         Input::Sco {
             handle,
             packet_status,
             data,
         } => {
-            stack
+            host
                 .handle_sco_data(now, handle, packet_status, data)
                 .unwrap();
         }
-        Input::Timeout => stack.handle_timeout(now),
+        Input::Timeout => host.handle_timeout(now),
         Input::None => {}
     }
 }
@@ -232,9 +232,9 @@ dependency on any transport crate, async runtime, or HCI library.
   Storage is allocated lazily on the heap, so an idle object carries pointers
   instead of inline buffers. The capacity bound `N` and the fallible API are
   unchanged, so protocol behaviour, overflow handling, and failure modes are
-  identical to the default build for a given `N`. `DefaultStack` also uses
+  identical to the default build for a given `N`. `DefaultHost` also uses
   larger table capacities in this build (16 connections, 64 L2CAP channels, 128
-  events instead of 4/8/16); those tables grow on demand, so the `Stack` object
+  events instead of 4/8/16); those tables grow on demand, so the `Host` object
   is the same size for any `N` and memory is only charged for live slots. The
   ACL, L2CAP, and SCO payload bounds are unchanged. Requires a global allocator
   in the final binary; the library crates remain `no_std`. See
@@ -251,7 +251,7 @@ The core builds for targets without `std` and denies `unsafe_code`.
 
 The core, A2DP, SBC/mSBC, RFCOMM, SPP, HSP, HFP, AVCTP/AVRCP through 1.6,
 transport-neutral OBEX/BIP cover art, HID, PBAP and MAP over L2CAP and RFCOMM,
-PAN/BNEP, the composed `BluetoothStack`, the `bt-hci` adapter, and live profile
+PAN/BNEP, the composed `ComposedStack`, the `bt-hci` adapter, and live profile
 interoperability are implemented.
 
 A2DP Source has been tested on an Intel laptop, a Raspberry Pico 2W and an ESP32.

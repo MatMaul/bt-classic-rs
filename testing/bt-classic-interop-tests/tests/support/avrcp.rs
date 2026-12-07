@@ -28,9 +28,9 @@ use bt_classic_avrcp::{
     PlayStatus, TargetConfig, avrcp_target_record, avrcp_target_record_with_cover_art,
 };
 use bt_classic_core::{
-    BdAddr, ConnHandle, DEFAULT_MTU, DefaultStack, ErtmParams, Event as CoreEvent, Instant,
-    L2capAction, L2capChannelParams, L2capModeMask, OBEX_PSM, PsmPolicy, SdpConfig, ServiceRecord,
-    StackConfig,
+    BdAddr, ConnHandle, DEFAULT_MTU, DefaultHost, ErtmParams, Event as CoreEvent, HostConfig,
+    Instant, L2capAction, L2capChannelParams, L2capModeMask, OBEX_PSM, PsmPolicy, SdpConfig,
+    ServiceRecord,
 };
 use bt_classic_obex::bip_imaging_responder_record;
 use bt_classic_tests::support::avrcp::{Seen, seen, seen_cover_art};
@@ -338,7 +338,7 @@ impl AvrcpHarness {
 
         let stream = UnixStream::connect(peer.socket_path())
             .map_err(|error| format!("connect to peer HCI socket: {error}"))?;
-        let mut link = HciLink::new(stream, DefaultStack::new(stack_config(role, cover_art)))
+        let mut link = HciLink::new(stream, DefaultHost::new(host_config(role, cover_art)))
             .map_err(|error| format!("wrap HCI socket: {error}"))?;
         link.stack.init(clock.now());
         wait_initialized(&mut link, &clock, StdDuration::from_secs(10))?;
@@ -996,19 +996,19 @@ fn browsing_params(browsing: bool) -> L2capChannelParams {
     }
 }
 
-fn stack_config(role: AvrcpSessionRole, cover_art: bool) -> StackConfig {
+fn host_config(role: AvrcpSessionRole, cover_art: bool) -> HostConfig {
     let server = match role {
         AvrcpSessionRole::Controller => None,
         AvrcpSessionRole::Target if cover_art => Some(COVER_ART_DATABASE),
         AvrcpSessionRole::Target => Some(TARGET_DATABASE),
     };
-    StackConfig {
+    HostConfig {
         auto_accept_connections: role == AvrcpSessionRole::Target,
         sdp: SdpConfig {
             server,
             ..SdpConfig::default()
         },
-        ..StackConfig::default()
+        ..HostConfig::default()
     }
 }
 

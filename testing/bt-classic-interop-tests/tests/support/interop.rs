@@ -3,7 +3,7 @@
 //! The peer runs in a separate process and exposes a raw H4 transport over a
 //! Unix socket. These helpers spawn and supervise that process, connect the
 //! socket, and shuttle HCI packets between the transport and the sans-IO
-//! [`DefaultStack`]. They contain no Bumble-specific knowledge, so a different
+//! [`DefaultHost`]. They contain no Bumble-specific knowledge, so a different
 //! peer can reuse them.
 //!
 //! The tests that use this module are `#[ignore]`d because they need Python and
@@ -25,7 +25,7 @@ use std::time::{Duration as StdDuration, Instant as StdInstant};
 
 use bt_classic_a2dp::Error as A2dpError;
 use bt_classic_core::{
-    BdAddr, ChannelId, ConnHandle, DefaultStack, Event as CoreEvent, Instant, L2capAction, PbFlag,
+    BdAddr, ChannelId, ConnHandle, DefaultHost, Event as CoreEvent, Instant, L2capAction, PbFlag,
     SecurityManager,
 };
 use bt_classic_tests::support::{a2dp as shared_a2dp, pending::PendingL2cap, record::CoreRecord};
@@ -745,7 +745,7 @@ impl Default for Clock {
 /// An HCI link to a peer controller and the stack it drives.
 pub struct HciLink {
     /// The sans-IO stack.
-    pub stack: DefaultStack,
+    pub stack: DefaultHost,
     reader: H4Reader<UnixStream>,
     writer: H4Writer<UnixStream>,
     control: UnixStream,
@@ -762,7 +762,7 @@ pub struct HciLink {
 
 impl HciLink {
     /// Wraps an established Unix socket and the stack it will drive.
-    pub fn new(stream: UnixStream, stack: DefaultStack) -> io::Result<Self> {
+    pub fn new(stream: UnixStream, stack: DefaultHost) -> io::Result<Self> {
         bt_classic_tests::log::init();
         let reader_stream = stream.try_clone()?;
         let control = stream.try_clone()?;

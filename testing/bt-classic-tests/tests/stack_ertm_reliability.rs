@@ -10,7 +10,7 @@
 mod support;
 
 use bt_classic_core::{
-    ChannelId, ChannelState, DefaultStack, Duration, ErtmCounters, ErtmParams, Event,
+    ChannelId, ChannelState, DefaultHost, Duration, ErtmCounters, ErtmParams, Event,
     L2capChannelParams, L2capMode, PbFlag, PsmPolicy, Status, hci::codes::event_code,
 };
 use support::{ertm, stack::Pair};
@@ -44,7 +44,7 @@ enum TestEvent {
     Other,
 }
 
-fn drain(stack: &mut DefaultStack) -> Vec<TestEvent> {
+fn drain(stack: &mut DefaultHost) -> Vec<TestEvent> {
     let mut events = Vec::new();
     while let Some(event) = stack.poll_event() {
         events.push(match event {

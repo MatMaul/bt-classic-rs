@@ -1,6 +1,6 @@
 //! HFP action application and event mapping.
 
-use bt_classic_core::{DefaultStack, Instant};
+use bt_classic_core::{DefaultHost, Instant};
 use bt_classic_hfp::HfpAction;
 
 use crate::support::{
@@ -11,7 +11,7 @@ use crate::support::{
 
 /// Applies one HFP facade action to the core stack.
 pub fn apply_action(
-    stack: &mut DefaultStack,
+    stack: &mut DefaultHost,
     now: Instant,
     action: HfpAction<'_>,
     pending_l2cap: &mut PendingL2cap,

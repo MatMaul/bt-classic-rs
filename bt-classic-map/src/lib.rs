@@ -19,7 +19,7 @@
 //!
 //! # Contract
 //!
-//! The application drives the core `Stack` as usual and forwards the relevant
+//! The application drives the core `Host` as usual and forwards the relevant
 //! core events through the facades. Both MAS facades return
 //! [`bt_classic_obex::ObexAction`] values. L2CAP/SDP actions apply to the core;
 //! RFCOMM actions apply to the `RfcommSession` the application shares with

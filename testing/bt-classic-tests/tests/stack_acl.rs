@@ -1,7 +1,7 @@
 mod support;
 
 use bt_classic_core::{
-    AclHeader, AclPacket, BroadcastFlag, ConnHandle, Error, Instant, PbFlag, StackConfig, Status,
+    AclHeader, AclPacket, BroadcastFlag, ConnHandle, Error, HostConfig, Instant, PbFlag, Status,
     hci::codes::op,
 };
 use support::{
@@ -13,10 +13,10 @@ use support::{
 
 /// Config that enables host flow control, so the advertised ACL buffer count
 /// is a real credit limit.
-fn flow_controlled() -> StackConfig {
-    StackConfig {
+fn flow_controlled() -> HostConfig {
+    HostConfig {
         controller_to_host_flow_control: true,
-        ..StackConfig::default()
+        ..HostConfig::default()
     }
 }
 

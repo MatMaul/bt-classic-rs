@@ -9,8 +9,8 @@
 use bt_classic_core::collections::Deque;
 use bt_classic_core::{
     BdAddr, ChannelDirection, ChannelId, ConnHandle, ConnectionResult, CoreEventHandler, Event,
-    Instant, L2capAction, L2capChannelParams, L2capEvent, LinkEvent, Listening, OwnerId, PsmPolicy,
-    Registrar, SdpEvent, SecurityRequirements, SecurityState, StackOps, Status, Timeline, Uuid,
+    HostOps, Instant, L2capAction, L2capChannelParams, L2capEvent, LinkEvent, Listening, OwnerId,
+    PsmPolicy, Registrar, SdpEvent, SecurityRequirements, SecurityState, Status, Timeline, Uuid,
     assign_owner, sdp::SDP_PSM,
 };
 
@@ -243,7 +243,7 @@ impl<
     }
 
     /// Registers the OBEX PSM with the adapter's channel policy.
-    pub fn register_psms(&self, stack: &mut impl StackOps) -> Result<(), bt_classic_core::Error> {
+    pub fn register_psms(&self, stack: &mut impl HostOps) -> Result<(), bt_classic_core::Error> {
         stack.register_psm(self.local_psm, self.config.psm_policy())
     }
 
@@ -1097,7 +1097,7 @@ impl<
     const OUT: usize,
 > Registrar for ObexL2cap<PACKET, BODY, ACTIONS, EVENTS, OUT>
 {
-    fn register<S: StackOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Error> {
+    fn register<S: HostOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Error> {
         self.register_psms(stack)?;
         assign_owner(stack, self.local_psm, owner)?;
         Ok(())

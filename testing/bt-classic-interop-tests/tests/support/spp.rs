@@ -15,8 +15,8 @@ use std::os::unix::net::UnixStream;
 use std::time::{Duration as StdDuration, Instant as StdInstant};
 
 use bt_classic_core::{
-    ConnHandle, DefaultStack, Duration, Event as CoreEvent, Instant, L2capChannelParams, PsmPolicy,
-    ScanEnable, SdpConfig, ServiceRecord, StackConfig, Status,
+    ConnHandle, DefaultHost, Duration, Event as CoreEvent, HostConfig, Instant, L2capChannelParams,
+    PsmPolicy, ScanEnable, SdpConfig, ServiceRecord, Status,
 };
 use bt_classic_rfcomm::PSM;
 use bt_classic_spp::{DefaultSpp, Error as SppError, SppConfig, SppEvent, spp_record};
@@ -105,7 +105,7 @@ impl SppHarness {
 
         let stream = UnixStream::connect(peer.socket_path())
             .map_err(|error| format!("connect to peer HCI socket: {error}"))?;
-        let mut link = HciLink::new(stream, DefaultStack::new(stack_config(rust_is_server)))
+        let mut link = HciLink::new(stream, DefaultHost::new(host_config(rust_is_server)))
             .map_err(|error| format!("wrap HCI socket: {error}"))?;
         link.stack.init(clock.now());
         wait_initialized(&mut link, &clock, StdDuration::from_secs(10))?;
@@ -419,19 +419,19 @@ fn config() -> SppConfig {
     config
 }
 
-fn stack_config(server: bool) -> StackConfig {
+fn host_config(server: bool) -> HostConfig {
     if server {
-        StackConfig {
+        HostConfig {
             scan_enable: ScanEnable::Page,
             auto_accept_connections: true,
             sdp: SdpConfig {
                 server: Some(SPP_DATABASE),
                 ..SdpConfig::default()
             },
-            ..StackConfig::default()
+            ..HostConfig::default()
         }
     } else {
-        StackConfig::default()
+        HostConfig::default()
     }
 }
 

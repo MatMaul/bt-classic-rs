@@ -18,8 +18,8 @@ use std::thread;
 use std::time::{Duration as StdDuration, Instant as StdInstant};
 
 use bt_classic_core::{
-    ChannelId, DEFAULT_MTU, DefaultStack, ErtmParams, Event as CoreEvent, Instant, L2capAction,
-    L2capChannelParams, ScanEnable, SdpConfig, SecurityRequirements, StackConfig, Status,
+    ChannelId, DEFAULT_MTU, DefaultHost, ErtmParams, Event as CoreEvent, HostConfig, Instant,
+    L2capAction, L2capChannelParams, ScanEnable, SdpConfig, SecurityRequirements, Status,
 };
 use bt_classic_map::{
     ApplicationParameters, ClientEvent, DefaultMapClient, DefaultMapServer, Folder, FolderListing,
@@ -64,23 +64,23 @@ const OPERATION_TIMEOUT: StdDuration = StdDuration::from_secs(25);
 const FINISH_TIMEOUT: StdDuration = StdDuration::from_secs(60);
 const PEER_DURATION: StdDuration = StdDuration::from_secs(60);
 
-fn client_stack_config() -> StackConfig {
-    StackConfig {
+fn client_host_config() -> HostConfig {
+    HostConfig {
         scan_enable: ScanEnable::Page,
         auto_accept_connections: true,
-        ..StackConfig::default()
+        ..HostConfig::default()
     }
 }
 
-fn server_stack_config() -> StackConfig {
-    StackConfig {
+fn server_host_config() -> HostConfig {
+    HostConfig {
         scan_enable: ScanEnable::Page,
         auto_accept_connections: true,
         sdp: SdpConfig {
             server: Some(MAS_RECORD),
             ..SdpConfig::default()
         },
-        ..StackConfig::default()
+        ..HostConfig::default()
     }
 }
 
@@ -187,7 +187,7 @@ impl MapClientHarness {
 
         let stream = UnixStream::connect(peer.socket_path())
             .map_err(|error| format!("connect to peer HCI socket: {error}"))?;
-        let mut link = HciLink::new(stream, DefaultStack::new(client_stack_config()))
+        let mut link = HciLink::new(stream, DefaultHost::new(client_host_config()))
             .map_err(|error| format!("wrap HCI socket: {error}"))?;
         link.stack.init(clock.now());
         wait_initialized(&mut link, &clock, StdDuration::from_secs(10))?;
@@ -551,7 +551,7 @@ impl MapServerHarness {
 
         let stream = UnixStream::connect(peer.socket_path())
             .map_err(|error| format!("connect to peer HCI socket: {error}"))?;
-        let mut link = HciLink::new(stream, DefaultStack::new(server_stack_config()))
+        let mut link = HciLink::new(stream, DefaultHost::new(server_host_config()))
             .map_err(|error| format!("wrap HCI socket: {error}"))?;
         link.stack.init(clock.now());
         wait_initialized(&mut link, &clock, StdDuration::from_secs(10))?;

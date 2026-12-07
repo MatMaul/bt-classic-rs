@@ -4,8 +4,8 @@
 mod support;
 
 use bt_classic_core::{
-    ConnHandle, Duration, Event, Instant, L2capAction, Listening, PsmPolicy, Role, ScoLinkType,
-    SdpConfig, SecurityRequirements, SecurityState, ServiceRecord, StackConfig, Status,
+    ConnHandle, Duration, Event, HostConfig, Instant, L2capAction, Listening, PsmPolicy, Role,
+    ScoLinkType, SdpConfig, SecurityRequirements, SecurityState, ServiceRecord, Status,
     sdp::well_known,
 };
 use bt_classic_hsp::{
@@ -56,10 +56,10 @@ impl Harness {
     }
 
     fn with_configs(agent_config: HspConfig, headset_config: HspConfig) -> Self {
-        let mut agent_stack = StackConfig::default();
+        let mut agent_stack = HostConfig::default();
         agent_stack.sdp.server = Some(AG_DATABASE);
 
-        let mut pair = Pair::with_configs(1024, agent_stack, StackConfig::default());
+        let mut pair = Pair::with_configs(1024, agent_stack, HostConfig::default());
         pair.a
             .register_psm(RFCOMM_PSM, PsmPolicy::manual(672))
             .unwrap();
@@ -100,9 +100,9 @@ impl Harness {
 
     /// An Audio Gateway that initiates the SLC to a listening Headset.
     fn ag_initiated() -> Self {
-        let mut agent_stack = StackConfig::default();
+        let mut agent_stack = HostConfig::default();
         agent_stack.sdp.server = Some(AG_DATABASE);
-        let mut headset_stack = StackConfig::default();
+        let mut headset_stack = HostConfig::default();
         headset_stack.sdp.server = Some(HS_DATABASE);
 
         let mut pair = Pair::with_configs(1024, agent_stack, headset_stack);
@@ -682,12 +682,12 @@ fn hsp_records_are_valid_for_the_stack() {
         );
     }
 
-    let config = StackConfig {
+    let config = HostConfig {
         sdp: SdpConfig {
             server: Some(DATABASE),
             ..SdpConfig::default()
         },
-        ..StackConfig::default()
+        ..HostConfig::default()
     };
     let controller = FakeController::default();
     let stack = initialized_with(&controller, config, Instant::ZERO);

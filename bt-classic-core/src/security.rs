@@ -20,7 +20,7 @@ use crate::error::Error;
 use crate::event::Event;
 use crate::gap::SecurityRequirements;
 use crate::hci::Status;
-use crate::stack::Stack;
+use crate::host::Host;
 use crate::time::Instant;
 
 /// Maximum number of security actions that can be queued at once.
@@ -86,7 +86,7 @@ pub enum SecurityAction {
     },
     /// Authorize a pairing request reported as `Event::PairingRequest`.
     ///
-    /// This mirrors [`crate::Stack::accept_pairing`] and releases the prompt
+    /// This mirrors [`crate::Host::accept_pairing`] and releases the prompt
     /// the stack is holding.
     AcceptPairing {
         /// Remote address.
@@ -514,7 +514,7 @@ impl SecurityManager {
     /// Call this from the event handler; the reply is applied by the next
     /// [`Self::service`] pass, so the manager stays the single place that
     /// answers controller prompts. This is the queued equivalent of
-    /// [`crate::Stack::accept_pairing`].
+    /// [`crate::Host::accept_pairing`].
     pub fn accept_pairing(&mut self, addr: BdAddr) {
         self.queue(SecurityAction::AcceptPairing { addr });
     }
@@ -523,7 +523,7 @@ impl SecurityManager {
     ///
     /// Call this from the event handler; the negative reply is applied by the
     /// next [`Self::service`] pass. This is the queued equivalent of
-    /// [`crate::Stack::reject_pairing`].
+    /// [`crate::Host::reject_pairing`].
     pub fn reject_pairing(&mut self, addr: BdAddr, reason: Status) {
         self.queue(SecurityAction::Reject { addr, reason });
     }
@@ -553,7 +553,7 @@ impl SecurityManager {
     >(
         &mut self,
         now: Instant,
-        stack: &mut Stack<
+        stack: &mut Host<
             MAX_CONNECTIONS,
             MAX_L2CAP_CHANNELS,
             ACL_MTU,
@@ -581,7 +581,7 @@ impl SecurityManager {
         const MAX_DEVICES: usize,
     >(
         &mut self,
-        stack: &mut Stack<
+        stack: &mut Host<
             MAX_CONNECTIONS,
             MAX_L2CAP_CHANNELS,
             ACL_MTU,
@@ -635,7 +635,7 @@ impl SecurityManager {
     >(
         &mut self,
         now: Instant,
-        stack: &mut Stack<
+        stack: &mut Host<
             MAX_CONNECTIONS,
             MAX_L2CAP_CHANNELS,
             ACL_MTU,

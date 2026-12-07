@@ -186,7 +186,7 @@ Publish a BIP/Imaging Responder record when the target provides cover art;
 - **OBEX MOPL and L2CAP MTU:** a peer may advertise an OBEX MOPL larger than
   its L2CAP receive MTU. Android and iOS do this routinely. The L2CAP adapter
   calls `set_bearer_max_packet`, and the core bounds every outgoing packet with
-  `outgoing_max_packet()`; without that check `Stack::l2cap_send` rejects the
+  `outgoing_max_packet()`; without that check `Host::l2cap_send` rejects the
   SDU after the OBEX layer has accepted it, so chunk larger objects to
   `outgoing_max_packet()`.
 - **Shared RFCOMM ownership:** a PBAP or MAP facade does not own an

@@ -13,7 +13,7 @@
 
 use std::ops::{Deref, DerefMut};
 
-use bt_classic_core::{BdAddr, Instant, ScanEnable, SdpConfig, StackConfig};
+use bt_classic_core::{BdAddr, HostConfig, Instant, ScanEnable, SdpConfig};
 use bt_classic_hsp::Error as HspError;
 use bt_classic_hsp::{
     DefaultHspAudioGateway, DefaultHspHeadset, HspAudioGateway, HspConfig, HspEvent, HspFacade,
@@ -160,7 +160,7 @@ impl HspHarness {
             PeerScenario::HspSession,
             AUDIO_PACKETS,
             false,
-            stack_config(role),
+            host_config(role),
             device,
         )?;
 
@@ -282,7 +282,7 @@ impl LiveAudioDevice for Box<dyn HspDevice> {
         HspFacade::read_pcm(self.as_mut(), out)
     }
 }
-fn stack_config(role: HspRole) -> StackConfig {
+fn host_config(role: HspRole) -> HostConfig {
     let (scan_enable, auto_accept_connections, server): (
         ScanEnable,
         bool,
@@ -295,7 +295,7 @@ fn stack_config(role: HspRole) -> StackConfig {
             Some(bt_classic_hsp::hsp_records!(SERVER_CHANNEL)),
         ),
     };
-    StackConfig {
+    HostConfig {
         // Both roles receive an SCO request: the Audio Gateway initiates it in
         // the usual HSP flow, while a Headset must accept it. The profile
         // applies its own `accept_sco` policy once the core forwards it.
@@ -306,7 +306,7 @@ fn stack_config(role: HspRole) -> StackConfig {
             server,
             ..SdpConfig::default()
         },
-        ..StackConfig::default()
+        ..HostConfig::default()
     }
 }
 

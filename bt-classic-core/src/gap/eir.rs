@@ -45,12 +45,12 @@ pub const EIR_MANUFACTURER_DATA: u8 = 0xff;
 
 /// A local Extended Inquiry Response advertisement.
 ///
-/// The advertisement is a fixed-size buffer so it can live in [`StackConfig`].
+/// The advertisement is a fixed-size buffer so it can live in [`HostConfig`].
 /// Build it with the `add_*` methods, which append length-type-value records and
 /// return [`Error::BufferTooSmall`] rather than truncating. The EIR wire format
 /// allows at most 240 octets of records.
 ///
-/// [`StackConfig`]: crate::StackConfig
+/// [`HostConfig`]: crate::HostConfig
 #[derive(Clone, Copy, PartialEq, Eq, derive_more::Debug)]
 #[debug(
     "EirAdvertisement {{ fec_required: {}, data: {:?} }}",

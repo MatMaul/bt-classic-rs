@@ -16,8 +16,8 @@
 //! [`SppCore`] instead; it borrows the session on every call.
 
 use bt_classic_core::{
-    BdAddr, ConnHandle, CoreEventHandler, Event, Instant, L2capAction, Listening, OwnerId,
-    Registrar, StackOps, Timeline, assign_owner,
+    BdAddr, ConnHandle, CoreEventHandler, Event, HostOps, Instant, L2capAction, Listening, OwnerId,
+    Registrar, Timeline, assign_owner,
 };
 use bt_classic_rfcomm::{RfcommEvent, RfcommSession};
 
@@ -139,7 +139,7 @@ impl<
     /// accepted automatically or reported as [`SppEvent::Incoming`].
     pub fn register_psms(
         &self,
-        stack: &mut impl bt_classic_core::StackOps,
+        stack: &mut impl bt_classic_core::HostOps,
     ) -> Result<(), bt_classic_core::Error> {
         self.rfcomm.register_psms(stack)
     }
@@ -314,7 +314,7 @@ impl<
     const MAX_EVENTS: usize,
 > Registrar for Spp<MAX_DLCS, TX_CAPACITY, RX_BACKLOG, MAX_EVENTS>
 {
-    fn register<S: StackOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Error> {
+    fn register<S: HostOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Error> {
         self.register_psms(stack)?;
         assign_owner(stack, bt_classic_rfcomm::PSM, owner)?;
         Ok(())

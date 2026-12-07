@@ -8,7 +8,7 @@
 mod support;
 
 use bt_classic_core::{
-    Event as CoreEvent, Instant, PsmPolicy, Role, SdpConfig, SecurityRequirements, StackConfig,
+    Event as CoreEvent, HostConfig, Instant, PsmPolicy, Role, SdpConfig, SecurityRequirements,
     Status,
 };
 use bt_classic_map::{
@@ -81,14 +81,14 @@ struct Harness {
 impl Harness {
     fn new() -> Self {
         let now = Instant::from_micros(0);
-        let server_stack = StackConfig {
+        let server_stack = HostConfig {
             sdp: SdpConfig {
                 server: Some(MAS_RECORD),
                 ..SdpConfig::default()
             },
-            ..StackConfig::default()
+            ..HostConfig::default()
         };
-        let mut pair = Pair::with_configs(1024, StackConfig::default(), server_stack);
+        let mut pair = Pair::with_configs(1024, HostConfig::default(), server_stack);
         pair.b.register_psm(PSM, PsmPolicy::manual(1024)).unwrap();
 
         let client = TestClient::new(MapConfig {

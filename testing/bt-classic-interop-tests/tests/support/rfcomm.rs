@@ -14,8 +14,8 @@ use std::os::unix::net::UnixStream;
 use std::time::{Duration as StdDuration, Instant as StdInstant};
 
 use bt_classic_core::{
-    ConnHandle, DefaultStack, Duration, Event as CoreEvent, Instant, L2capChannelParams, PsmPolicy,
-    ScanEnable, StackConfig,
+    ConnHandle, DefaultHost, Duration, Event as CoreEvent, HostConfig, Instant, L2capChannelParams,
+    PsmPolicy, ScanEnable,
 };
 use bt_classic_rfcomm::{Error as RfcommError, PSM, RfcommConfig, RfcommEvent, RfcommSession};
 use bt_classic_tests::support::{record::CoreRecord, rfcomm as shared_rfcomm};
@@ -123,7 +123,7 @@ impl RfcommHarness {
             .map_err(|error| format!("connect to peer HCI socket: {error}"))?;
         let mut link = HciLink::new(
             stream,
-            DefaultStack::new(stack_config(role == PeerRole::RfcommClient)),
+            DefaultHost::new(host_config(role == PeerRole::RfcommClient)),
         )
         .map_err(|error| format!("wrap HCI socket: {error}"))?;
         link.stack.init(clock.now());
@@ -429,8 +429,8 @@ fn config() -> RfcommConfig {
     }
 }
 
-fn stack_config(incoming: bool) -> StackConfig {
-    let mut config = StackConfig::default();
+fn host_config(incoming: bool) -> HostConfig {
+    let mut config = HostConfig::default();
     if incoming {
         config.scan_enable = ScanEnable::Page;
         config.auto_accept_connections = true;

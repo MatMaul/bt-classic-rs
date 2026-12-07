@@ -1,9 +1,9 @@
-//! The sans-IO stack core: ingress, egress, command scheduling, and bounded
+//! The sans-IO host core: ingress, egress, command scheduling, and bounded
 //! queues.
 //!
-//! This module owns the [`Stack`] type, its configuration and capacities, the
+//! This module owns the [`Host`] type, its configuration and capacities, the
 //! constructor, and the state accessors. The rest of the implementation lives
-//! under `stack/`, split by concern, and each submodule starts with
+//! under `host/`, split by concern, and each submodule starts with
 //! `use super::*;`. Keeping the shared imports here gives those submodules one
 //! dependency list instead of repeating the same long block.
 
@@ -76,9 +76,9 @@ const DEFAULT_SCO_BANDWIDTH: u32 = 8_000;
 /// The HCI link type value for an ACL link.
 const ACL_LINK_TYPE: u8 = 0x01;
 
-/// Stack configuration.
+/// Host configuration.
 #[derive(Clone, Debug)]
-pub struct StackConfig {
+pub struct HostConfig {
     /// Local device name written during initialization.
     pub local_name: String<248>,
     /// Local Class of Device.
@@ -132,7 +132,7 @@ pub struct StackConfig {
     /// topology, which is what this stack has always sent. BlueZ asks for
     /// [`Role::Central`] instead, so a host that owns the piconet (an Audio
     /// Gateway, for example) can match it. This does not affect
-    /// [`Stack::accept_connection`], which takes the role from its caller.
+    /// [`Host::accept_connection`], which takes the role from its caller.
     pub accept_role: Role,
     /// Maximum time to wait for a connection procedure to complete.
     pub connect_timeout: Duration,
@@ -178,7 +178,7 @@ pub struct StackConfig {
     ///
     /// When disabled, incoming synchronous connection requests are rejected.
     /// This can also be changed at runtime with
-    /// [`Stack::set_sco_acceptance`].
+    /// [`Host::set_sco_acceptance`].
     pub accept_incoming_sco: bool,
     /// Maximum time to wait for a command completion or status event.
     pub command_timeout: Duration,
@@ -192,7 +192,7 @@ pub struct StackConfig {
     pub sdp: SdpConfig,
 }
 
-impl Default for StackConfig {
+impl Default for HostConfig {
     fn default() -> Self {
         let mut local_name = String::new();
         // The string is shorter than the fixed capacity.
@@ -391,7 +391,7 @@ pub struct AclTx<'a> {
     pub data: &'a [u8],
 }
 
-/// The sans-IO Bluetooth Classic stack core.
+/// The sans-IO Bluetooth Classic host core.
 ///
 /// The type parameters bound all dynamic state:
 ///
@@ -402,7 +402,7 @@ pub struct AclTx<'a> {
 /// - `MAX_EVENTS`: application event queue capacity.
 /// - `SCO_MTU`: maximum HCI synchronous payload buffered per link.
 #[allow(clippy::type_complexity)]
-pub struct Stack<
+pub struct Host<
     const MAX_CONNECTIONS: usize = 4,
     const MAX_L2CAP_CHANNELS: usize = 8,
     const ACL_MTU: usize = 1024,
@@ -411,7 +411,7 @@ pub struct Stack<
     const SCO_MTU: usize = 64,
     const MAX_DEVICES: usize = DEFAULT_MAX_DEVICES,
 > {
-    config: StackConfig,
+    config: HostConfig,
     now: Instant,
     hci: HciState,
     init: InitState,
@@ -437,36 +437,36 @@ pub struct Stack<
 /// charged as the tables fill. The ACL, L2CAP, and SCO payload bounds stay the
 /// same in both builds so the HCI and adapter buffer contracts do not move.
 ///
-/// Use the `*_CAPACITY` associated constants on [`Stack`] when a test or an
+/// Use the `*_CAPACITY` associated constants on [`Host`] when a test or an
 /// application needs the effective bound instead of duplicating the numbers.
 #[cfg(not(feature = "alloc"))]
-pub type DefaultStack = Stack<4, 8, 1024, 672, 16, 64>;
+pub type DefaultHost = Host<4, 8, 1024, 672, 16, 64>;
 
 /// The default stack capacities for the heap-backed build.
 ///
 /// The table capacities are much larger because their storage grows on demand
-/// on the heap: the `Stack` object is the same size for every `N`, and memory
+/// on the heap: the `Host` object is the same size for every `N`, and memory
 /// is only charged for slots that are actually live. The payload bounds match
 /// the bounded build so the HCI and adapter buffer contracts do not move.
 #[cfg(feature = "alloc")]
-pub type DefaultStack = Stack<16, 64, 1024, 672, 128, 64>;
+pub type DefaultHost = Host<16, 64, 1024, 672, 128, 64>;
 
 /// The heap-backed stack capacities, named explicitly.
 ///
-/// This is the same layout as the `alloc` build's [`DefaultStack`]. It exists
+/// This is the same layout as the `alloc` build's [`DefaultHost`]. It exists
 /// as a separate name for code that wants the heap-backed capacities without
 /// depending on which feature set is active.
 #[cfg(feature = "alloc")]
-pub type HeapStack = Stack<16, 64, 1024, 672, 128, 64>;
+pub type HeapHost = Host<16, 64, 1024, 672, 128, 64>;
 
-/// Names a [`Stack`] with labeled buffer capacities.
+/// Names a [`Host`] with labeled buffer capacities.
 ///
-/// [`Stack`] takes its capacities as positional const generics, and two of them
-/// are MTU sizes, so a plain `Stack<...>` is easy to mis-order. This macro takes
+/// [`Host`] takes its capacities as positional const generics, and two of them
+/// are MTU sizes, so a plain `Host<...>` is easy to mis-order. This macro takes
 /// the same values by name and expands to the type:
 ///
 /// ```
-/// type SmallStack = bt_classic_core::stack! {
+/// type SmallStack = bt_classic_core::host! {
 ///     connections: 2,
 ///     channels: 4,
 ///     acl_mtu: 512,
@@ -480,7 +480,7 @@ pub type HeapStack = Stack<16, 64, 1024, 672, 128, 64>;
 /// at most 32):
 ///
 /// ```
-/// type SourceStack = bt_classic_core::stack! {
+/// type SourceStack = bt_classic_core::host! {
 ///     connections: 1,
 ///     channels: 4,
 ///     acl_mtu: 704,
@@ -491,7 +491,7 @@ pub type HeapStack = Stack<16, 64, 1024, 672, 128, 64>;
 /// };
 /// ```
 #[macro_export]
-macro_rules! stack {
+macro_rules! host {
     (
         connections: $connections:literal,
         channels: $channels:literal,
@@ -501,7 +501,7 @@ macro_rules! stack {
         sco_mtu: $sco_mtu:literal,
         devices: $devices:literal $(,)?
     ) => {
-        $crate::Stack<
+        $crate::Host<
             $connections,
             $channels,
             $acl_mtu,
@@ -519,7 +519,7 @@ macro_rules! stack {
         events: $events:literal,
         sco_mtu: $sco_mtu:literal $(,)?
     ) => {
-        $crate::Stack<$connections, $channels, $acl_mtu, $l2cap_mtu, $events, $sco_mtu>
+        $crate::Host<$connections, $channels, $acl_mtu, $l2cap_mtu, $events, $sco_mtu>
     };
 }
 
@@ -531,7 +531,7 @@ impl<
     const MAX_EVENTS: usize,
     const SCO_MTU: usize,
     const MAX_DEVICES: usize,
-> Stack<MAX_CONNECTIONS, MAX_L2CAP_CHANNELS, ACL_MTU, L2CAP_MTU, MAX_EVENTS, SCO_MTU, MAX_DEVICES>
+> Host<MAX_CONNECTIONS, MAX_L2CAP_CHANNELS, ACL_MTU, L2CAP_MTU, MAX_EVENTS, SCO_MTU, MAX_DEVICES>
 {
     /// Maximum number of ACL connections (`MAX_CONNECTIONS`).
     pub const CONNECTION_CAPACITY: usize = MAX_CONNECTIONS;
@@ -581,7 +581,7 @@ impl<
 
     /// Creates a stack in the uninitialized state.
     #[must_use]
-    pub fn new(config: StackConfig) -> Self {
+    pub fn new(config: HostConfig) -> Self {
         let mut l2cap = L2capState::new(config.l2cap_rtx);
         let sdp = SdpState::new(config.sdp);
         let sdp_config_error = sdp.config_error();
@@ -800,8 +800,8 @@ impl HciState {
 mod tests {
     use super::*;
 
-    fn test_stack() -> Stack<4, 8, 16, 672, 16> {
-        Stack::new(StackConfig::default())
+    fn test_stack() -> Host<4, 8, 16, 672, 16> {
+        Host::new(HostConfig::default())
     }
 
     #[test]

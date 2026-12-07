@@ -18,7 +18,7 @@ use bt_hci::{ControllerToHostPacket, WriteHci};
 use embedded_io::Write as BlockingWrite;
 use embedded_io_async::Write as AsyncWrite;
 
-use crate::runner::StackAccess;
+use crate::runner::HostAccess;
 
 /// Recovers the raw handle and packet-status bits from a parsed synchronous
 /// packet without calling the panicking `SyncPacket::handle` accessor.
@@ -52,30 +52,30 @@ fn checked_handle(raw: u16) -> Result<ConnHandle, CoreError> {
     Ok(ConnHandle::from_bits(handle))
 }
 
-/// Delivers one parsed controller packet to the stack.
+/// Delivers one parsed controller packet to the host.
 ///
 /// Events, ACL fragments, and synchronous packets are forwarded verbatim.
 /// Isochronous packets are ignored because the BR/EDR core does not consume
 /// them. A malformed handle is reported as [`CoreError::Malformed`] without
-/// touching stack state.
-pub fn ingest_controller_packet<S: StackAccess>(
-    stack: &mut S,
+/// touching host state.
+pub fn ingest_controller_packet<S: HostAccess>(
+    host: &mut S,
     now: Instant,
     packet: ControllerToHostPacket<'_>,
 ) -> Result<(), CoreError> {
     match packet {
         ControllerToHostPacket::Event(event) => {
-            stack.handle_hci_event(now, event.kind.0, event.data)
+            host.handle_hci_event(now, event.kind.0, event.data)
         }
         ControllerToHostPacket::Acl(acl) => {
             let handle = checked_handle(acl.header().handle)?;
-            stack.handle_acl_data(now, handle, boundary(acl.boundary_flag()), acl.data())
+            host.handle_acl_data(now, handle, boundary(acl.boundary_flag()), acl.data())
         }
         ControllerToHostPacket::Sync(sync) => {
             let raw = sync_raw_handle(&sync);
             let handle = checked_handle(raw)?;
             let packet_status = ((raw >> 12) & 0x03) as u8;
-            stack.handle_sco_data(now, handle, packet_status, sync.data())
+            host.handle_sco_data(now, handle, packet_status, sync.data())
         }
         ControllerToHostPacket::Iso(_) => Ok(()),
     }
@@ -302,11 +302,11 @@ mod tests {
         sco: std::vec::Vec<(u16, u8, std::vec::Vec<u8>)>,
     }
 
-    impl StackAccess for Recording {
-        const MAX_CONTROLLER_PACKET: usize = bt_classic_core::DefaultStack::MAX_CONTROLLER_PACKET;
-        const MAX_COMMAND_LEN: usize = bt_classic_core::DefaultStack::MAX_COMMAND_LEN;
-        const MAX_ACL_FRAGMENT: usize = bt_classic_core::DefaultStack::MAX_ACL_FRAGMENT;
-        const MAX_SCO_PACKET: usize = bt_classic_core::DefaultStack::MAX_SCO_PACKET;
+    impl HostAccess for Recording {
+        const MAX_CONTROLLER_PACKET: usize = bt_classic_core::DefaultHost::MAX_CONTROLLER_PACKET;
+        const MAX_COMMAND_LEN: usize = bt_classic_core::DefaultHost::MAX_COMMAND_LEN;
+        const MAX_ACL_FRAGMENT: usize = bt_classic_core::DefaultHost::MAX_ACL_FRAGMENT;
+        const MAX_SCO_PACKET: usize = bt_classic_core::DefaultHost::MAX_SCO_PACKET;
 
         fn init(&mut self, _now: Instant) {}
 
@@ -391,48 +391,48 @@ mod tests {
 
     #[test]
     fn controller_packets_are_forwarded() {
-        let mut stack = Recording::default();
+        let mut host = Recording::default();
         let now = Instant::from_micros(7);
 
         let (event, _) = EventPacket::from_hci_bytes(&[0x03, 0x01, 0x09]).expect("event");
-        ingest_controller_packet(&mut stack, now, ControllerToHostPacket::Event(event))
+        ingest_controller_packet(&mut host, now, ControllerToHostPacket::Event(event))
             .expect("event ingestion");
 
         let (acl, _) =
             AclPacket::from_hci_bytes(&[0x23, 0x21, 0x02, 0x00, 0xaa, 0xbb]).expect("ACL packet");
-        ingest_controller_packet(&mut stack, now, ControllerToHostPacket::Acl(acl))
+        ingest_controller_packet(&mut host, now, ControllerToHostPacket::Acl(acl))
             .expect("ACL ingestion");
 
         // Raw handle 0x2042: ACL handle 0x042 and packet status 2.
         let (sync, _) =
             SyncPacket::from_hci_bytes(&[0x42, 0x20, 0x03, 9, 8, 7]).expect("sync packet");
-        ingest_controller_packet(&mut stack, now, ControllerToHostPacket::Sync(sync))
+        ingest_controller_packet(&mut host, now, ControllerToHostPacket::Sync(sync))
             .expect("sync ingestion");
 
-        assert_eq!(stack.events, std::vec![(0x03, std::vec![0x09])]);
+        assert_eq!(host.events, std::vec![(0x03, std::vec![0x09])]);
         assert_eq!(
-            stack.acl,
+            host.acl,
             std::vec![(
                 0x0123,
                 PbFlag::FirstFlushable.to_bits(),
                 std::vec![0xaa, 0xbb]
             )]
         );
-        assert_eq!(stack.sco, std::vec![(0x042, 2, std::vec![9, 8, 7])]);
+        assert_eq!(host.sco, std::vec![(0x042, 2, std::vec![9, 8, 7])]);
     }
 
     #[test]
     fn reserved_sync_handle_is_rejected() {
-        let mut stack = Recording::default();
+        let mut host = Recording::default();
         // Raw handle 0x2f00 has the reserved 12-bit handle 0xf00.
         let (sync, _) = SyncPacket::from_hci_bytes(&[0x00, 0x2f, 0x01, 0x00]).expect("sync packet");
         let result = ingest_controller_packet(
-            &mut stack,
+            &mut host,
             Instant::from_micros(0),
             ControllerToHostPacket::Sync(sync),
         );
         assert_eq!(result, Err(CoreError::Malformed));
-        assert!(stack.sco.is_empty());
+        assert!(host.sco.is_empty());
     }
 
     #[test]

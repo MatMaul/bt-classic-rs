@@ -12,7 +12,7 @@
 //!
 //! # Contract
 //!
-//! The application drives the core `Stack` as usual and forwards the relevant
+//! The application drives the core `Host` as usual and forwards the relevant
 //! core events through [`Pan::handle_core_event`]. The facade returns
 //! [`bt_classic_core::L2capAction`] values that the application applies to the
 //! core; PAN has no operations beyond SDP and L2CAP. Actions must be delivered

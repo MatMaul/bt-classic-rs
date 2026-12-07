@@ -7,7 +7,7 @@
 mod support;
 
 use bt_classic_core::{
-    ChannelId, ChannelState, ConnHandle, DefaultStack, Error, ErtmParams, Event, Instant,
+    ChannelId, ChannelState, ConnHandle, DefaultHost, Error, ErtmParams, Event, Instant,
     L2capChannelParams, L2capMode, L2capModeMask, PbFlag, PsmPolicy,
 };
 use support::{
@@ -27,7 +27,7 @@ enum TestEvent {
     Other,
 }
 
-fn drain(stack: &mut DefaultStack) -> Vec<TestEvent> {
+fn drain(stack: &mut DefaultHost) -> Vec<TestEvent> {
     let mut events = Vec::new();
     while let Some(event) = stack.poll_event() {
         events.push(match event {
@@ -492,7 +492,7 @@ fn outbound_connect_validates_ertm_parameters() {
 /// Creates one initialized stack with an inbound channel in the configuration
 /// state and returns the identifier of the stack's Configure Request.
 fn setup_inbound_channel(
-    stack: &mut DefaultStack,
+    stack: &mut DefaultHost,
     controller: &FakeController,
     now: Instant,
     handle: ConnHandle,
@@ -517,7 +517,7 @@ fn setup_inbound_channel(
 /// configuration state and returns the identifier of the stack's Configure
 /// Request.
 fn setup_inbound_ertm_channel(
-    stack: &mut DefaultStack,
+    stack: &mut DefaultHost,
     controller: &FakeController,
     now: Instant,
     handle: ConnHandle,
@@ -686,7 +686,7 @@ fn option_present(options: &[u8], wanted: u8) -> bool {
 /// Opens an outbound Basic channel and returns its local CID and the
 /// identifier of the Configure Request it emitted.
 fn open_outbound_basic(
-    stack: &mut DefaultStack,
+    stack: &mut DefaultHost,
     controller: &FakeController,
     now: Instant,
     handle: ConnHandle,
@@ -717,7 +717,7 @@ fn open_outbound_basic(
 /// Feeds the ERTM Configure Request a CSR-based sink sends after accepting a
 /// Basic request. The timeout fields are zero, as in the captured trace.
 fn feed_peers_ertm_request(
-    stack: &mut DefaultStack,
+    stack: &mut DefaultHost,
     now: Instant,
     handle: ConnHandle,
     cid: ChannelId,
@@ -740,7 +740,7 @@ fn feed_peers_ertm_request(
 
 /// Accepts one of our Configure Requests with a positive response.
 fn accept_our_configure(
-    stack: &mut DefaultStack,
+    stack: &mut DefaultHost,
     now: Instant,
     handle: ConnHandle,
     cid: ChannelId,

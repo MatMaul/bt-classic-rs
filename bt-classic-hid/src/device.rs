@@ -12,8 +12,8 @@ use bt_classic_core::collections::{Deque, Vec};
 
 use bt_classic_core::{
     BdAddr, ChannelDirection, ChannelId, ConnHandle, ConnectionResult, CoreEventHandler,
-    Error as CoreError, Event, Instant, L2capAction, L2capEvent, LinkEvent, OwnerId, Registrar,
-    SecurityState, StackOps, Status, Timeline, assign_owner,
+    Error as CoreError, Event, HostOps, Instant, L2capAction, L2capEvent, LinkEvent, OwnerId,
+    Registrar, SecurityState, Status, Timeline, assign_owner,
 };
 
 use crate::common::{OutMessage, QueuedAction, QueuedEvent};
@@ -123,7 +123,7 @@ impl<const REPORT: usize, const ACTIONS: usize, const EVENTS: usize, const OUT: 
     /// sees every inbound channel request and accepts it itself.
     pub fn register_psms(
         &self,
-        stack: &mut impl bt_classic_core::StackOps,
+        stack: &mut impl bt_classic_core::HostOps,
     ) -> Result<(), CoreError> {
         stack.register_psm(CONTROL_CHANNEL_PSM, self.config.control_psm_policy())?;
         stack.register_psm(INTERRUPT_CHANNEL_PSM, self.config.interrupt_psm_policy())
@@ -1094,7 +1094,7 @@ impl<const REPORT: usize, const ACTIONS: usize, const EVENTS: usize, const OUT: 
 impl<const REPORT: usize, const ACTIONS: usize, const EVENTS: usize, const OUT: usize> Registrar
     for HidDevice<REPORT, ACTIONS, EVENTS, OUT>
 {
-    fn register<S: StackOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Error> {
+    fn register<S: HostOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Error> {
         self.register_psms(stack)?;
         assign_owner(stack, CONTROL_CHANNEL_PSM, owner)?;
         assign_owner(stack, INTERRUPT_CHANNEL_PSM, owner)?;

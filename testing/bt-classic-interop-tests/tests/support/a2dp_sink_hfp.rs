@@ -18,7 +18,7 @@ use std::time::{Duration as StdDuration, Instant as StdInstant};
 
 use bt_classic_a2dp::{A2dpEvent, A2dpSink, SinkConfig, SinkState};
 use bt_classic_core::{
-    DefaultStack, Event as CoreEvent, Instant, SdpConfig, ServiceRecord, StackConfig, sdp_records,
+    DefaultHost, Event as CoreEvent, HostConfig, Instant, SdpConfig, ServiceRecord, sdp_records,
 };
 use bt_classic_hfp::CallState;
 use bt_classic_hfp::{DefaultHfpHandsFree, HfpConfig, HfpEvent, HfpFacade};
@@ -72,8 +72,8 @@ static WIDEBAND_HF_DATABASE: &[ServiceRecord] = sdp_records![
 
 /// Our stack accepts the peer source's ACL connection and advertises the
 /// Audio Sink record it discovers through SDP.
-fn stack_config(wideband: bool) -> StackConfig {
-    StackConfig {
+fn host_config(wideband: bool) -> HostConfig {
+    HostConfig {
         scan_enable: bt_classic_core::ScanEnable::Page,
         auto_accept_connections: true,
         accept_incoming_sco: true,
@@ -85,7 +85,7 @@ fn stack_config(wideband: bool) -> StackConfig {
             }),
             ..SdpConfig::default()
         },
-        ..StackConfig::default()
+        ..HostConfig::default()
     }
 }
 
@@ -135,7 +135,7 @@ impl A2dpSinkHfpHarness {
 
         let stream = UnixStream::connect(peer.socket_path())
             .map_err(|error| format!("connect to peer HCI socket: {error}"))?;
-        let mut link = HciLink::new(stream, DefaultStack::new(stack_config(wideband)))
+        let mut link = HciLink::new(stream, DefaultHost::new(host_config(wideband)))
             .map_err(|error| format!("wrap HCI socket: {error}"))?;
         link.stack.init(clock.now());
         // `wait_initialized` registers the AVDTP PSM for our listening sink.

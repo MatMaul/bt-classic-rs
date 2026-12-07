@@ -6,7 +6,7 @@ Service discovery is SDP.
 
 ## Local configuration
 
-`StackConfig` includes:
+`HostConfig` includes:
 
 - Local name (bounded, max 248 bytes).
 - Class of Device.
@@ -33,7 +33,7 @@ implies inquiry scan; connectable implies page scan.
 
 - `start_inquiry` sends `Inquiry`, tracks a safety timeout, and emits
   `InquiryComplete`.
-- `StackConfig::inquiry_mode` requests RSSI and Extended Inquiry Result
+- `HostConfig::inquiry_mode` requests RSSI and Extended Inquiry Result
   reporting during initialization, so a real controller reports RSSI, name, and
   EIR instead of the plain `Inquiry Result` event that carries none of them.
 - Handle `Inquiry Result`, `Inquiry Result with RSSI`, and `Extended Inquiry
@@ -77,7 +77,7 @@ Inbound:
   enabled; otherwise reject it.
 - If the stack is not connectable or the table is full, reject with a meaningful
   HCI reason.
-- The local role requested when auto-accepting is `StackConfig::accept_role`.
+- The local role requested when auto-accepting is `HostConfig::accept_role`.
 
 Disconnection:
 
@@ -158,9 +158,9 @@ Pairing authorization:
   `PairingAuthorization::Always`. Set `AppDecision` to hold the first prompt of
   a pairing attempt and emit `Event::PairingRequest { addr }` instead of
   answering the controller.
-- `Stack::accept_pairing(addr)` authorizes the link and releases the held
+- `Host::accept_pairing(addr)` authorizes the link and releases the held
   prompt, so the normal sequence (IO capability, confirmation, and so on)
-  continues. `Stack::reject_pairing(addr, reason)` aborts the bond.
+  continues. `Host::reject_pairing(addr, reason)` aborts the bond.
   `SecurityManager::accept_pairing`/`reject_pairing` queue the same replies for
   its service pass, so an application using the manager can answer every prompt
   through one mechanism.
@@ -189,8 +189,8 @@ forcing everything through the event queue. Secret material remains redacted.
 ## Local EIR advertisement
 
 The core builds and advertises a local Extended Inquiry Response with
-`EirAdvertisement` and `Write Extended Inquiry Response`. `StackConfig::eir`
-writes the configured advertisement during initialization; `Stack::set_eir`
+`EirAdvertisement` and `Write Extended Inquiry Response`. `HostConfig::eir`
+writes the configured advertisement during initialization; `Host::set_eir`
 updates it at runtime. The builder covers flags, complete and incomplete
 16/32/128-bit service UUID lists, local names, Class of Device, transmit power,
 service data, and manufacturer data. Records that do not fit the 240-octet EIR
@@ -209,13 +209,13 @@ service-discovery path.
   still reach `Ready`; SDP remains the authoritative discovery path.
 - **Disconnect on a phantom link:** a controller can keep a link alive after the
   headset is switched off (link supervision is opt-in: set
-  `StackConfig::link_supervision_timeout` or call
-  `Stack::set_link_supervision_timeout`), and a `Disconnect` for such a link can
+  `HostConfig::link_supervision_timeout` or call
+  `Host::set_link_supervision_timeout`), and a `Disconnect` for such a link can
   come back as `Invalid HCI Command Parameters` instead of `Disconnection
   Complete`. That status does **not** mean the link is gone; Intel controllers
   answer it while the connection still exists and then reject `Create
   Connection` for the address with `Connection Already Exists`, so the stack
   keeps the link and lets the application retry. Only `Unknown Connection
   Identifier` tears the host state down. The page loop is deadline-driven and
-  polls `Stack::connect` (which reports an in-flight page as `WouldBlock`), so
+  polls `Host::connect` (which reports an in-flight page as `WouldBlock`), so
   it recovers without a link event.

@@ -28,7 +28,7 @@ commands are in [Testing](TESTING.md).
   - a `Command` variant and opcode constant,
   - encoding and unit tests,
   - a golden vector in `bt-classic-test-vectors`,
-  - the corresponding `Stack` command context if it is asynchronous.
+  - the corresponding `Host` command context if it is asynchronous.
 - For new HCI events, add:
   - an `HciEvent` variant and parser branch,
   - event-code and event-mask coverage,
@@ -46,7 +46,7 @@ commands are in [Testing](TESTING.md).
   ranges per profile.
 - Put the application-facing profile adapters in the profile crates:
   `handle_core_event(now, &event)` consumes a borrowed core event, and `L2capAction::apply` (or a
-  profile action's `apply`) applies an action to `DefaultStack` using the core's
+  profile action's `apply`) applies an action to `DefaultHost` using the core's
   bounded `PendingActions` retry bundle. Profile crates also own their PSM
   policies and registration helpers
   (`SessionConfig::psm_policy`, `AvrcpConfig::*_psm_policy`,

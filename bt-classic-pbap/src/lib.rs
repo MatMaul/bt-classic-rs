@@ -16,7 +16,7 @@
 //!
 //! # Contract
 //!
-//! The application drives the core `Stack` as usual and forwards the relevant
+//! The application drives the core `Host` as usual and forwards the relevant
 //! core events through [`PbapClient::handle_core_event`] or
 //! [`PbapServer::handle_core_event`]. Both facades return
 //! [`bt_classic_obex::ObexAction`] values. L2CAP/SDP actions apply to the core;

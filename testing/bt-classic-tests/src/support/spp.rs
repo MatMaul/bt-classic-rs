@@ -1,6 +1,6 @@
 //! SPP action application and event mapping.
 
-use bt_classic_core::{DefaultStack, Instant, L2capAction};
+use bt_classic_core::{DefaultHost, Instant, L2capAction};
 
 use crate::support::{l2cap, pending::PendingL2cap, record::CoreRecord};
 
@@ -8,7 +8,7 @@ pub use bt_classic_spp::{DefaultSpp, SppConfig, SppEvent, SppState};
 
 /// Applies one SPP facade action to the core stack.
 pub fn apply_action(
-    stack: &mut DefaultStack,
+    stack: &mut DefaultHost,
     now: Instant,
     action: L2capAction<'_>,
     pending: &mut PendingL2cap,

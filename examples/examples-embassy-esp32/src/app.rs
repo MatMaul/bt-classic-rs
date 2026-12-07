@@ -30,10 +30,10 @@ use bt_classic_core::sdp::{
 };
 use bt_classic_core::{
     AUTH_REQUIREMENT_BONDING, Attribute, BdAddr, ClassOfDevice, ConnHandle, DeviceInfo, Duration,
-    EirAdvertisement, Event, InquiryMode, InquiryParams, Instant, IoCapabilities, LinkKey, OwnerId,
-    PairingAuthorization, PendingActions, PinCode, Role, RoutedEvent, RoutedHandler, ScanEnable,
-    SdpConfig, SecurityConfig, SecurityManager, ServiceRecord, Stack, StackConfig, Status, Value,
-    dispatch, sdp_records, well_known,
+    EirAdvertisement, Event, Host, HostConfig, InquiryMode, InquiryParams, Instant, IoCapabilities,
+    LinkKey, OwnerId, PairingAuthorization, PendingActions, PinCode, Role, RoutedEvent,
+    RoutedHandler, ScanEnable, SdpConfig, SecurityConfig, SecurityManager, ServiceRecord, Status,
+    Value, dispatch, sdp_records, well_known,
 };
 use bt_classic_embassy::Application;
 use defmt::{debug, info, warn};
@@ -172,7 +172,7 @@ const MAX_PAGE_ATTEMPTS: u8 = 3;
 /// has to accept it. An inbound terminal like the A2DP source still fits a media
 /// PDU in one fragment: four octets of L2CAP header plus the 672-octet SBC
 /// packet.
-pub type BtStack = Stack<1, 4, 1021, 672, 8, 64>;
+pub type BtHost = Host<1, 4, 1021, 672, 8, 64>;
 
 /// Ignores the bond stored in flash at boot.
 ///
@@ -204,8 +204,8 @@ fn eir() -> EirAdvertisement {
 }
 
 /// The stack configuration for a discoverable A2DP source.
-pub fn stack_config() -> StackConfig {
-    StackConfig {
+pub fn host_config() -> HostConfig {
+    HostConfig {
         local_name: DEVICE_NAME.try_into().unwrap_or_default(),
         class_of_device: LOCAL_CLASS_OF_DEVICE,
         eir: Some(eir()),
@@ -242,7 +242,7 @@ pub fn stack_config() -> StackConfig {
             server: Some(SDP_RECORDS),
             ..SdpConfig::default()
         },
-        ..StackConfig::default()
+        ..HostConfig::default()
     }
 }
 
@@ -471,7 +471,7 @@ impl App {
     }
 
     /// Accepts or refuses a pending inbound connection request.
-    fn answer_incoming(&mut self, stack: &mut BtStack) {
+    fn answer_incoming(&mut self, stack: &mut BtHost) {
         let Some((addr, accept)) = self.incoming.take() else {
             return;
         };
@@ -500,7 +500,7 @@ impl App {
     }
 
     /// Pages the target or runs an inquiry, when no connection is in flight.
-    fn drive_link(&mut self, now: Instant, stack: &mut BtStack) {
+    fn drive_link(&mut self, now: Instant, stack: &mut BtHost) {
         if !self.ready || self.connected.is_some() || self.connecting || self.inquiry_active {
             return;
         }
@@ -602,7 +602,7 @@ impl App {
     }
 
     /// Logs the media channel's negotiated L2CAP mode once per stream.
-    fn log_media_mode(&mut self, stack: &BtStack) {
+    fn log_media_mode(&mut self, stack: &BtHost) {
         let Some(cid) = self.stream.media_cid() else {
             self.media_mode_logged = false;
             return;
@@ -621,7 +621,7 @@ impl App {
     /// The source is the central and already connected, so scan windows only
     /// steal radio time from the ACL link. They are restored as soon as the
     /// stream stops, so a dropped link can still page us.
-    fn update_scan_mode(&mut self, stack: &mut BtStack) {
+    fn update_scan_mode(&mut self, stack: &mut BtHost) {
         let streaming = self.stream.streaming();
         if streaming && !self.scan_quiet {
             match stack.set_scan_enable(ScanEnable::None) {
@@ -674,7 +674,7 @@ impl App {
 
     /// Drains the AVRCP target: the sink is the controller and sends its media
     /// keys, notifications, and absolute-volume updates to us.
-    fn service_avrcp(&mut self, now: Instant, stack: &mut BtStack) {
+    fn service_avrcp(&mut self, now: Instant, stack: &mut BtHost) {
         while let Some(event) = self.avrcp.poll_event() {
             match event {
                 AvrcpEvent::Connected { handle, role } => {
@@ -733,7 +733,7 @@ impl Default for App {
 }
 
 impl Application for App {
-    type Stack = BtStack;
+    type Host = BtHost;
 
     fn handle_event(&mut self, now: Instant, routed: RoutedEvent<'_>) {
         let RoutedEvent { event, owner } = routed;
@@ -926,7 +926,7 @@ impl Application for App {
     fn service(
         &mut self,
         now: Instant,
-        stack: &mut Self::Stack,
+        stack: &mut Self::Host,
     ) -> Result<(), bt_classic_core::Error> {
         // Answer controller security prompts (IO capability, confirmation,
         // link key, PIN) and drive authentication/encryption. This must run on

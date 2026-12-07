@@ -5,7 +5,7 @@
 //! DLC is multiplexed inside that channel with TS 07.10 frames.
 //!
 //! The application drives the session with core [`Event`] values and applies the
-//! returned [`L2capAction`] values to the core `Stack`. Actions must be delivered
+//! returned [`L2capAction`] values to the core `Host`. Actions must be delivered
 //! before polling again, matching the contract used by the other profile crates.
 
 use bt_classic_core::{debug, info, warn};
@@ -465,7 +465,7 @@ impl<
     const MAX_EVENTS: usize,
 > Registrar for RfcommSession<MAX_DLCS, TX_CAPACITY, RX_BACKLOG, MAX_EVENTS>
 {
-    fn register<S: bt_classic_core::StackOps>(
+    fn register<S: bt_classic_core::HostOps>(
         &self,
         stack: &mut S,
         owner: OwnerId,

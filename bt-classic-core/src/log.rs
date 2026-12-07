@@ -17,7 +17,7 @@
 //!
 //! Byte-level packet records are emitted at the **HCI boundary only**: every
 //! command, event, ACL fragment, and synchronous packet is rendered once, in
-//! [`Stack::handle_hci_event`](crate::Stack::handle_hci_event) and its
+//! [`Host::handle_hci_event`](crate::Host::handle_hci_event) and its
 //! neighbours. Higher layers log *decisions* instead of re-rendering the same
 //! bytes: state transitions, negotiated parameters, timers, drops, and errors.
 //!

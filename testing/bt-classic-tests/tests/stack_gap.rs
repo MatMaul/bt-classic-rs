@@ -1,9 +1,8 @@
 mod support;
 
 use bt_classic_core::{
-    BdAddr, ClassOfDevice, ConnHandle, DefaultStack, Duration, Eir, Error, Event,
-    InquiryAccessCode, InquiryParams, Instant, Role, ScanEnable, StackConfig, Status,
-    hci::codes::op,
+    BdAddr, ClassOfDevice, ConnHandle, DefaultHost, Duration, Eir, Error, Event, HostConfig,
+    InquiryAccessCode, InquiryParams, Instant, Role, ScanEnable, Status, hci::codes::op,
 };
 use support::{
     fake_controller::{FakeController, InquiryRecord},
@@ -463,9 +462,9 @@ fn cancel_connect_tolerates_a_late_completion() {
 fn inbound_connection_can_be_accepted() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
-    let config = StackConfig {
+    let config = HostConfig {
         scan_enable: ScanEnable::Both,
-        ..StackConfig::default()
+        ..HostConfig::default()
     };
     let mut stack = initialized_with(&controller, config, now);
     let handle = ConnHandle::new(3).unwrap();
@@ -508,9 +507,9 @@ fn inbound_connection_can_be_accepted() {
 fn inbound_connection_can_be_rejected() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
-    let config = StackConfig {
+    let config = HostConfig {
         scan_enable: ScanEnable::Both,
-        ..StackConfig::default()
+        ..HostConfig::default()
     };
     let mut stack = initialized_with(&controller, config, now);
     let handle = ConnHandle::new(4).unwrap();
@@ -585,9 +584,9 @@ fn inquiry_cancel_waits_for_completion_and_ignores_late_events() {
 fn connect_timeout_reports_failure_and_cancels_the_procedure() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
-    let config = StackConfig {
+    let config = HostConfig {
         connect_timeout: Duration::from_millis(100),
-        ..StackConfig::default()
+        ..HostConfig::default()
     };
     let mut stack = initialized_with(&controller, config, now);
 
@@ -652,9 +651,9 @@ fn configuration_setters_queue_hci_commands() {
 fn link_supervision_timeout_is_applied_to_new_links() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
-    let config = StackConfig {
+    let config = HostConfig {
         link_supervision_timeout: Some(0x2000),
-        ..StackConfig::default()
+        ..HostConfig::default()
     };
     let mut stack = initialized_with(&controller, config, now);
     let handle = ConnHandle::new(0x0123).unwrap();
@@ -719,9 +718,9 @@ fn link_supervision_timeout_can_change_for_an_established_link() {
 fn queued_link_supervision_timeout_is_dropped_with_the_link() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
-    let config = StackConfig {
+    let config = HostConfig {
         link_supervision_timeout: Some(0x2000),
-        ..StackConfig::default()
+        ..HostConfig::default()
     };
     let mut stack = initialized_with(&controller, config, now);
     let handle = ConnHandle::new(5).unwrap();
@@ -778,10 +777,10 @@ fn non_acl_completion_is_rejected_and_disconnected() {
 fn auto_accept_connects_without_an_application_request() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
-    let config = StackConfig {
+    let config = HostConfig {
         scan_enable: ScanEnable::Both,
         auto_accept_connections: true,
-        ..StackConfig::default()
+        ..HostConfig::default()
     };
     let mut stack = initialized_with(&controller, config, now);
     let handle = ConnHandle::new(8).unwrap();
@@ -819,11 +818,11 @@ fn auto_accept_connects_without_an_application_request() {
 fn auto_accept_uses_the_configured_role() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
-    let config = StackConfig {
+    let config = HostConfig {
         scan_enable: ScanEnable::Both,
         auto_accept_connections: true,
         accept_role: Role::Central,
-        ..StackConfig::default()
+        ..HostConfig::default()
     };
     let mut stack = initialized_with(&controller, config, now);
     let handle = ConnHandle::new(9).unwrap();
@@ -861,7 +860,7 @@ fn auto_accept_uses_the_configured_role() {
 #[test]
 fn not_initialized_requests_are_rejected() {
     let now = Instant::from_micros(0);
-    let mut stack = DefaultStack::new(StackConfig::default());
+    let mut stack = DefaultHost::new(HostConfig::default());
 
     assert_eq!(
         stack.start_inquiry(now, InquiryParams::default()),

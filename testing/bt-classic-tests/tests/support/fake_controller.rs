@@ -6,7 +6,7 @@
 #![allow(dead_code)]
 
 use bt_classic_core::{
-    BdAddr, ClassOfDevice, ConnHandle, DefaultStack, Event, Instant, LinkKey, LinkKeyType, Role,
+    BdAddr, ClassOfDevice, ConnHandle, DefaultHost, Event, Instant, LinkKey, LinkKeyType, Role,
     Status,
     hci::codes::{self, op},
 };
@@ -105,7 +105,7 @@ impl FakeController {
     }
 
     /// Polls and records every command the stack is willing to emit.
-    pub fn poll_commands(&self, stack: &mut DefaultStack) -> Vec<CommandRecord> {
+    pub fn poll_commands(&self, stack: &mut DefaultHost) -> Vec<CommandRecord> {
         let mut records = Vec::new();
         while let Some(command) = stack.poll_command() {
             let mut packet = [0u8; 259];
@@ -121,12 +121,7 @@ impl FakeController {
     }
 
     /// Sends a default `Command Complete` for a command.
-    pub fn complete_default(
-        &self,
-        stack: &mut DefaultStack,
-        now: Instant,
-        command: &CommandRecord,
-    ) {
+    pub fn complete_default(&self, stack: &mut DefaultHost, now: Instant, command: &CommandRecord) {
         let status = self
             .status_overrides
             .iter()
@@ -165,7 +160,7 @@ impl FakeController {
     /// the status octet).
     pub fn command_complete(
         &self,
-        stack: &mut DefaultStack,
+        stack: &mut DefaultHost,
         now: Instant,
         opcode: u16,
         params: &[u8],
@@ -182,7 +177,7 @@ impl FakeController {
     /// Sends a `Command Status`.
     pub fn command_status(
         &self,
-        stack: &mut DefaultStack,
+        stack: &mut DefaultHost,
         now: Instant,
         opcode: u16,
         status: Status,
@@ -199,7 +194,7 @@ impl FakeController {
     /// Sends a `Number Of Completed Packets` event.
     pub fn completed_packets(
         &self,
-        stack: &mut DefaultStack,
+        stack: &mut DefaultHost,
         now: Instant,
         handle: bt_classic_core::ConnHandle,
         count: u16,
@@ -214,14 +209,14 @@ impl FakeController {
     }
 
     /// Sends a raw event through the public ingress API.
-    pub fn event(&self, stack: &mut DefaultStack, now: Instant, code: u8, params: &[u8]) {
+    pub fn event(&self, stack: &mut DefaultHost, now: Instant, code: u8, params: &[u8]) {
         stack
             .handle_hci_event(now, code, params)
             .expect("event should parse");
     }
 
     /// Sends an `Inquiry Complete` event.
-    pub fn inquiry_complete(&self, stack: &mut DefaultStack, now: Instant, status: Status) {
+    pub fn inquiry_complete(&self, stack: &mut DefaultHost, now: Instant, status: Status) {
         self.event(
             stack,
             now,
@@ -234,12 +229,7 @@ impl FakeController {
     ///
     /// This is the event a controller emits in the default standard inquiry
     /// mode; it carries neither RSSI nor EIR data.
-    pub fn inquiry_result(
-        &self,
-        stack: &mut DefaultStack,
-        now: Instant,
-        records: &[InquiryRecord],
-    ) {
+    pub fn inquiry_result(&self, stack: &mut DefaultHost, now: Instant, records: &[InquiryRecord]) {
         let mut params = Vec::with_capacity(1 + records.len() * 14);
         params.push(records.len() as u8);
         for record in records {
@@ -257,7 +247,7 @@ impl FakeController {
     #[allow(clippy::too_many_arguments)]
     pub fn inquiry_result_with_rssi(
         &self,
-        stack: &mut DefaultStack,
+        stack: &mut DefaultHost,
         now: Instant,
         addr: BdAddr,
         page_scan_repetition_mode: u8,
@@ -285,7 +275,7 @@ impl FakeController {
     #[allow(clippy::too_many_arguments)]
     pub fn extended_inquiry_result(
         &self,
-        stack: &mut DefaultStack,
+        stack: &mut DefaultHost,
         now: Instant,
         addr: BdAddr,
         page_scan_repetition_mode: u8,
@@ -315,7 +305,7 @@ impl FakeController {
     #[allow(clippy::too_many_arguments)]
     pub fn connection_complete(
         &self,
-        stack: &mut DefaultStack,
+        stack: &mut DefaultHost,
         now: Instant,
         status: Status,
         handle: ConnHandle,
@@ -336,7 +326,7 @@ impl FakeController {
     #[allow(clippy::too_many_arguments)]
     pub fn synchronous_connection_complete(
         &self,
-        stack: &mut DefaultStack,
+        stack: &mut DefaultHost,
         now: Instant,
         status: Status,
         handle: ConnHandle,
@@ -370,7 +360,7 @@ impl FakeController {
     #[allow(clippy::too_many_arguments)]
     pub fn synchronous_connection_changed(
         &self,
-        stack: &mut DefaultStack,
+        stack: &mut DefaultHost,
         now: Instant,
         status: Status,
         handle: ConnHandle,
@@ -397,7 +387,7 @@ impl FakeController {
     /// Sends a `Connection Request` event.
     pub fn connection_request(
         &self,
-        stack: &mut DefaultStack,
+        stack: &mut DefaultHost,
         now: Instant,
         addr: BdAddr,
         class_of_device: ClassOfDevice,
@@ -413,7 +403,7 @@ impl FakeController {
     /// Sends a `Disconnection Complete` event.
     pub fn disconnection_complete(
         &self,
-        stack: &mut DefaultStack,
+        stack: &mut DefaultHost,
         now: Instant,
         status: Status,
         handle: ConnHandle,
@@ -434,7 +424,7 @@ impl FakeController {
     /// Sends a `Remote Name Request Complete` event.
     pub fn remote_name_request_complete(
         &self,
-        stack: &mut DefaultStack,
+        stack: &mut DefaultHost,
         now: Instant,
         status: Status,
         addr: BdAddr,
@@ -458,7 +448,7 @@ impl FakeController {
     /// Sends a `Read Remote Supported Features Complete` event.
     pub fn read_remote_supported_features_complete(
         &self,
-        stack: &mut DefaultStack,
+        stack: &mut DefaultHost,
         now: Instant,
         status: Status,
         handle: ConnHandle,
@@ -480,7 +470,7 @@ impl FakeController {
     #[allow(clippy::too_many_arguments)]
     pub fn read_remote_extended_features_complete(
         &self,
-        stack: &mut DefaultStack,
+        stack: &mut DefaultHost,
         now: Instant,
         status: Status,
         handle: ConnHandle,
@@ -506,7 +496,7 @@ impl FakeController {
     #[allow(clippy::too_many_arguments)]
     pub fn read_remote_version_information_complete(
         &self,
-        stack: &mut DefaultStack,
+        stack: &mut DefaultHost,
         now: Instant,
         status: Status,
         handle: ConnHandle,
@@ -531,7 +521,7 @@ impl FakeController {
     /// Sends a `Role Change` event.
     pub fn role_change(
         &self,
-        stack: &mut DefaultStack,
+        stack: &mut DefaultHost,
         now: Instant,
         status: Status,
         addr: BdAddr,
@@ -545,7 +535,7 @@ impl FakeController {
     }
 
     /// Sends a `Link Key Request` event.
-    pub fn link_key_request(&self, stack: &mut DefaultStack, now: Instant, addr: BdAddr) {
+    pub fn link_key_request(&self, stack: &mut DefaultHost, now: Instant, addr: BdAddr) {
         self.event(
             stack,
             now,
@@ -557,7 +547,7 @@ impl FakeController {
     /// Sends a `Link Key Notification` event.
     pub fn link_key_notification(
         &self,
-        stack: &mut DefaultStack,
+        stack: &mut DefaultHost,
         now: Instant,
         addr: BdAddr,
         key: &LinkKey,
@@ -576,7 +566,7 @@ impl FakeController {
     }
 
     /// Sends a `PIN Code Request` event.
-    pub fn pin_code_request(&self, stack: &mut DefaultStack, now: Instant, addr: BdAddr) {
+    pub fn pin_code_request(&self, stack: &mut DefaultHost, now: Instant, addr: BdAddr) {
         self.event(
             stack,
             now,
@@ -586,7 +576,7 @@ impl FakeController {
     }
 
     /// Sends an `IO Capability Request` event.
-    pub fn io_capability_request(&self, stack: &mut DefaultStack, now: Instant, addr: BdAddr) {
+    pub fn io_capability_request(&self, stack: &mut DefaultHost, now: Instant, addr: BdAddr) {
         self.event(
             stack,
             now,
@@ -598,7 +588,7 @@ impl FakeController {
     /// Sends an `IO Capability Response` event.
     pub fn io_capability_response(
         &self,
-        stack: &mut DefaultStack,
+        stack: &mut DefaultHost,
         now: Instant,
         addr: BdAddr,
         io_capability: u8,
@@ -621,7 +611,7 @@ impl FakeController {
     /// Sends a `User Confirmation Request` event.
     pub fn user_confirmation_request(
         &self,
-        stack: &mut DefaultStack,
+        stack: &mut DefaultHost,
         now: Instant,
         addr: BdAddr,
         numeric_value: u32,
@@ -638,7 +628,7 @@ impl FakeController {
     }
 
     /// Sends a `User Passkey Request` event.
-    pub fn user_passkey_request(&self, stack: &mut DefaultStack, now: Instant, addr: BdAddr) {
+    pub fn user_passkey_request(&self, stack: &mut DefaultHost, now: Instant, addr: BdAddr) {
         self.event(
             stack,
             now,
@@ -650,7 +640,7 @@ impl FakeController {
     /// Sends a `User Passkey Notification` event.
     pub fn user_passkey_notification(
         &self,
-        stack: &mut DefaultStack,
+        stack: &mut DefaultHost,
         now: Instant,
         addr: BdAddr,
         passkey: u32,
@@ -667,7 +657,7 @@ impl FakeController {
     }
 
     /// Sends a `Remote OOB Data Request` event.
-    pub fn remote_oob_data_request(&self, stack: &mut DefaultStack, now: Instant, addr: BdAddr) {
+    pub fn remote_oob_data_request(&self, stack: &mut DefaultHost, now: Instant, addr: BdAddr) {
         self.event(
             stack,
             now,
@@ -679,7 +669,7 @@ impl FakeController {
     /// Sends a `Simple Pairing Complete` event.
     pub fn simple_pairing_complete(
         &self,
-        stack: &mut DefaultStack,
+        stack: &mut DefaultHost,
         now: Instant,
         status: Status,
         addr: BdAddr,
@@ -698,7 +688,7 @@ impl FakeController {
     /// Sends an `Authentication Complete` event.
     pub fn authentication_complete(
         &self,
-        stack: &mut DefaultStack,
+        stack: &mut DefaultHost,
         now: Instant,
         status: Status,
         handle: ConnHandle,
@@ -717,7 +707,7 @@ impl FakeController {
     /// Sends a version 1 `Encryption Change` event.
     pub fn encryption_change(
         &self,
-        stack: &mut DefaultStack,
+        stack: &mut DefaultHost,
         now: Instant,
         status: Status,
         handle: ConnHandle,
@@ -733,7 +723,7 @@ impl FakeController {
     /// Sends a version 2 `Encryption Change` event with a key size.
     pub fn encryption_change_v2(
         &self,
-        stack: &mut DefaultStack,
+        stack: &mut DefaultHost,
         now: Instant,
         status: Status,
         handle: ConnHandle,
@@ -751,7 +741,7 @@ impl FakeController {
     /// Sends a `Keypress Notification` event.
     pub fn keypress_notification(
         &self,
-        stack: &mut DefaultStack,
+        stack: &mut DefaultHost,
         now: Instant,
         addr: BdAddr,
         notification_type: u8,
@@ -771,7 +761,7 @@ impl FakeController {
     /// default completion.
     pub fn run_until_ready(
         &self,
-        stack: &mut DefaultStack,
+        stack: &mut DefaultHost,
         now: Instant,
     ) -> Result<InitOutcome, String> {
         let mut commands = Vec::new();

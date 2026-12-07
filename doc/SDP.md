@@ -143,7 +143,7 @@ pub struct Attribute {
 }
 ```
 
-- `StackConfig` carries the static database and SDP client limits.
+- `HostConfig` carries the static database and SDP client limits.
 - The server registers on L2CAP PSM `0x0001` when enabled.
 - Per SDP channel, store transaction ID, request kind, retained parameters,
   continuation cursor, and continuation state.

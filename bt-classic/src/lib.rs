@@ -15,10 +15,10 @@
 //! # Choosing an entry point
 //!
 //! - A single HID, PAN, or other L2CAP/SDP profile: enable that profile feature
-//!   and drive the profile facade alongside [`core::DefaultStack`].
+//!   and drive the profile facade alongside [`core::DefaultHost`].
 //! - Several profiles that share one RFCOMM multiplexer: enable `stack` and the
 //!   profile features here, enable the role features on `bt-classic-stack`, then
-//!   use `stack::BluetoothStack`.
+//!   use `stack::ComposedStack`.
 //! - Only the low-level host: use [`core`].
 //!
 //! See `doc/ENTRY_POINTS.md` in the repository for the full decision table and
@@ -86,10 +86,10 @@ pub use bt_classic_stack as stack;
 /// no profile or composed-stack items.
 pub mod prelude {
     pub use crate::core::{
-        BdAddr, ClassOfDevice, ConnHandle, Duration, Error, Event, Instant, IoCapabilities,
-        L2capAction, L2capEvent, LinkEvent, LinkKey, OwnerId, PendingActions, PinCode, RoutedEvent,
-        SdpConfig, SdpEvent, SecurityManager, SecurityRequirements, ServiceRecord, Stack,
-        StackConfig, StackOps, Status, Uuid, well_known,
+        BdAddr, ClassOfDevice, ConnHandle, Duration, Error, Event, Host, HostConfig, HostOps,
+        Instant, IoCapabilities, L2capAction, L2capEvent, LinkEvent, LinkKey, OwnerId,
+        PendingActions, PinCode, RoutedEvent, SdpConfig, SdpEvent, SecurityManager,
+        SecurityRequirements, ServiceRecord, Status, Uuid, well_known,
     };
-    pub use crate::core::{DefaultStack, sdp_records};
+    pub use crate::core::{DefaultHost, sdp_records};
 }

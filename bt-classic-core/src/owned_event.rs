@@ -14,10 +14,10 @@ use crate::addr::{BdAddr, ClassOfDevice, ConnHandle, LinkKey, LinkKeyType, Role}
 use crate::event::Event;
 use crate::gap::{DeviceInfo, Eir, SecurityRequirements, SecurityState};
 use crate::hci::Status;
+use crate::host::InitStage;
 use crate::l2cap::{ChannelDirection, ChannelId};
 use crate::sco::ScoLinkType;
 use crate::sdp::{AttributeList, SdpError};
-use crate::stack::InitStage;
 use crate::time::Instant;
 
 /// An owned snapshot of a [`DeviceInfo`].

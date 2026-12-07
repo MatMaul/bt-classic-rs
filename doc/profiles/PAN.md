@@ -128,7 +128,7 @@ handles inside `PAN_HANDLE_RANGE` and attributes in strictly ascending ID order.
 
 ## Facade contract
 
-The application drives the core `Stack` as usual and forwards the relevant
+The application drives the core `Host` as usual and forwards the relevant
 events through `Pan::handle_core_event`. The facade returns
 `bt_classic_core::L2capAction` values. Register the BNEP PSM with
 `Pan::register_psms` after `Event::Ready`.

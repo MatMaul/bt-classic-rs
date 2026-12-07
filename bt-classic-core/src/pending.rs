@@ -10,7 +10,7 @@
 //! The SCO queue holds both control operations (setup, accept, reject,
 //! disconnect) and audio packets, so a transient `WouldBlock` never aborts the
 //! generic action loop. The queues are convenience wrappers for
-//! [`crate::DefaultStack`] and the reachable profile action payload sizes.
+//! [`crate::DefaultHost`] and the reachable profile action payload sizes.
 //! Applications with a custom stack configuration can apply the same retry
 //! policy directly.
 
@@ -18,7 +18,7 @@ use crate::collections::Deque;
 
 use crate::ops::authorize_l2cap;
 use crate::{
-    ChannelId, ConnHandle, Error, Instant, L2capChannelParams, OwnerId, ScoParams, StackOps, Status,
+    ChannelId, ConnHandle, Error, HostOps, Instant, L2capChannelParams, OwnerId, ScoParams, Status,
 };
 
 const MAX_PENDING_CONNECTS: usize = 4;
@@ -39,7 +39,7 @@ const MAX_PENDING_SDP: usize = 8;
 
 /// Deferred L2CAP connections, sends, and disconnects.
 ///
-/// The SDU capacity matches [`crate::DefaultStack`]'s `L2CAP_MTU`. A larger SDU for a
+/// The SDU capacity matches [`crate::DefaultHost`]'s `L2CAP_MTU`. A larger SDU for a
 /// custom stack configuration is reported as `NoResources`.
 #[derive(Debug, Default)]
 pub struct PendingL2cap {
@@ -75,7 +75,7 @@ impl PendingL2cap {
     /// Opens a channel or queues the request for a later retry.
     pub fn connect(
         &mut self,
-        stack: &mut impl StackOps,
+        stack: &mut impl HostOps,
         now: Instant,
         handle: ConnHandle,
         psm: u16,
@@ -88,7 +88,7 @@ impl PendingL2cap {
     /// retry.
     pub fn connect_for(
         &mut self,
-        stack: &mut impl StackOps,
+        stack: &mut impl HostOps,
         now: Instant,
         handle: ConnHandle,
         psm: u16,
@@ -114,7 +114,7 @@ impl PendingL2cap {
     /// Sends one SDU or queues it for a later retry.
     pub fn send(
         &mut self,
-        stack: &mut impl StackOps,
+        stack: &mut impl HostOps,
         cid: ChannelId,
         data: &[u8],
     ) -> Result<(), Error> {
@@ -124,7 +124,7 @@ impl PendingL2cap {
     /// Sends one SDU on behalf of `owner`, or queues it for a later retry.
     pub fn send_for(
         &mut self,
-        stack: &mut impl StackOps,
+        stack: &mut impl HostOps,
         cid: ChannelId,
         data: &[u8],
         owner: OwnerId,
@@ -154,7 +154,7 @@ impl PendingL2cap {
     }
 
     /// Disconnects a channel or queues the request for a later retry.
-    pub fn disconnect(&mut self, stack: &mut impl StackOps, cid: ChannelId) -> Result<(), Error> {
+    pub fn disconnect(&mut self, stack: &mut impl HostOps, cid: ChannelId) -> Result<(), Error> {
         self.disconnect_for(stack, cid, OwnerId::UNOWNED)
     }
 
@@ -162,7 +162,7 @@ impl PendingL2cap {
     /// later retry.
     pub fn disconnect_for(
         &mut self,
-        stack: &mut impl StackOps,
+        stack: &mut impl HostOps,
         cid: ChannelId,
         owner: OwnerId,
     ) -> Result<(), Error> {
@@ -182,7 +182,7 @@ impl PendingL2cap {
     }
 
     /// Retries every deferred operation that can make progress.
-    pub fn retry(&mut self, stack: &mut impl StackOps, now: Instant) -> Result<(), Error> {
+    pub fn retry(&mut self, stack: &mut impl HostOps, now: Instant) -> Result<(), Error> {
         let mut connects = core::mem::take(&mut self.connects);
         while let Some((handle, psm, params, owner)) = connects.pop_front() {
             match stack.l2cap_connect_with_params(now, handle, psm, params) {
@@ -254,7 +254,7 @@ impl PendingL2cap {
 /// Control operations keep their submission order. A transient `WouldBlock`
 /// (for example, a setup that races an existing link) is retried on the next
 /// service pass instead of aborting the caller's action loop. The packet
-/// capacity is the largest HCI SCO payload accepted by [`crate::DefaultStack`].
+/// capacity is the largest HCI SCO payload accepted by [`crate::DefaultHost`].
 #[derive(Debug, Default)]
 pub struct PendingSco {
     control: Deque<PendingScoControl, MAX_PENDING_SCO_CONTROL>,
@@ -305,7 +305,7 @@ impl PendingSco {
     /// Sets up a synchronous link or queues the request for a later retry.
     pub fn setup(
         &mut self,
-        stack: &mut impl StackOps,
+        stack: &mut impl HostOps,
         now: Instant,
         handle: ConnHandle,
         params: ScoParams,
@@ -327,7 +327,7 @@ impl PendingSco {
     /// Accepts an inbound synchronous request or queues it for a later retry.
     pub fn accept(
         &mut self,
-        stack: &mut impl StackOps,
+        stack: &mut impl HostOps,
         now: Instant,
         handle: ConnHandle,
         params: ScoParams,
@@ -347,7 +347,7 @@ impl PendingSco {
     /// Rejects an inbound synchronous request or queues the rejection.
     pub fn reject(
         &mut self,
-        stack: &mut impl StackOps,
+        stack: &mut impl HostOps,
         handle: ConnHandle,
         reason: Status,
     ) -> Result<(), Error> {
@@ -366,7 +366,7 @@ impl PendingSco {
     /// Disconnects the synchronous link or queues the request for a later retry.
     pub fn disconnect(
         &mut self,
-        stack: &mut impl StackOps,
+        stack: &mut impl HostOps,
         handle: ConnHandle,
     ) -> Result<(), Error> {
         if !self.control.is_empty() {
@@ -388,7 +388,7 @@ impl PendingSco {
     /// Sends one SCO packet or queues it for a later retry.
     pub fn send(
         &mut self,
-        stack: &mut impl StackOps,
+        stack: &mut impl HostOps,
         handle: ConnHandle,
         data: &[u8],
     ) -> Result<(), Error> {
@@ -407,7 +407,7 @@ impl PendingSco {
     }
 
     /// Retries deferred SCO control operations and packets.
-    pub fn retry(&mut self, stack: &mut impl StackOps, now: Instant) -> Result<(), Error> {
+    pub fn retry(&mut self, stack: &mut impl HostOps, now: Instant) -> Result<(), Error> {
         let mut control = core::mem::take(&mut self.control);
         let mut blocked = false;
         while let Some(action) = control.pop_front() {
@@ -493,7 +493,7 @@ impl PendingSdp {
     /// Opens an SDP channel or queues the request for a later retry.
     pub fn connect(
         &mut self,
-        stack: &mut impl StackOps,
+        stack: &mut impl HostOps,
         now: Instant,
         handle: ConnHandle,
     ) -> Result<(), Error> {
@@ -514,7 +514,7 @@ impl PendingSdp {
     /// Closes an SDP channel or queues the request for a later retry.
     pub fn disconnect(
         &mut self,
-        stack: &mut impl StackOps,
+        stack: &mut impl HostOps,
         handle: ConnHandle,
     ) -> Result<(), Error> {
         match stack.sdp_disconnect(handle) {
@@ -535,7 +535,7 @@ impl PendingSdp {
     ///
     /// Disconnects run first so a channel released by another profile can be
     /// reused by a queued connect on the same service pass.
-    pub fn retry(&mut self, stack: &mut impl StackOps, now: Instant) -> Result<(), Error> {
+    pub fn retry(&mut self, stack: &mut impl HostOps, now: Instant) -> Result<(), Error> {
         let mut disconnects = core::mem::take(&mut self.disconnects);
         while let Some(handle) = disconnects.pop_front() {
             match stack.sdp_disconnect(handle) {
@@ -592,7 +592,7 @@ impl PendingActions {
     }
 
     /// Retries every deferred operation that can make progress.
-    pub fn retry(&mut self, stack: &mut impl StackOps, now: Instant) -> Result<(), Error> {
+    pub fn retry(&mut self, stack: &mut impl HostOps, now: Instant) -> Result<(), Error> {
         self.sdp.retry(stack, now)?;
         self.l2cap.retry(stack, now)?;
         self.sco.retry(stack, now)
@@ -603,8 +603,8 @@ impl PendingActions {
 mod tests {
     use super::PendingSco;
     use crate::{
-        AttributeRange, ChannelId, ConnHandle, ConnectionResult, Error, Instant,
-        L2capChannelParams, PsmPolicy, ScoParams, StackOps, Status, Uuid,
+        AttributeRange, ChannelId, ConnHandle, ConnectionResult, Error, HostOps, Instant,
+        L2capChannelParams, PsmPolicy, ScoParams, Status, Uuid,
     };
     use std::cell::{Cell, RefCell};
 
@@ -621,7 +621,7 @@ mod tests {
         }
     }
 
-    impl StackOps for Fake {
+    impl HostOps for Fake {
         fn register_psm(&mut self, _psm: u16, _policy: PsmPolicy) -> Result<(), Error> {
             unreachable!()
         }

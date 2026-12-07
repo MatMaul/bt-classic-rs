@@ -13,7 +13,7 @@ use std::thread;
 use std::time::{Duration as StdDuration, Instant as StdInstant};
 
 use bt_classic_core::{
-    ConnHandle, DefaultStack, Event as CoreEvent, Instant, PsmPolicy, StackConfig,
+    ConnHandle, DefaultHost, Event as CoreEvent, HostConfig, Instant, PsmPolicy,
 };
 use bt_classic_rfcomm::PSM;
 use bt_classic_tests::support::{pending::PendingSco, record::CoreRecord};
@@ -92,7 +92,7 @@ impl<D: LiveAudioDevice> LiveAudioSession<D> {
         scenario: PeerScenario,
         packets: u32,
         wideband: bool,
-        stack_config: StackConfig,
+        host_config: HostConfig,
         device: D,
     ) -> Result<Self, String> {
         let clock = Clock::new();
@@ -110,7 +110,7 @@ impl<D: LiveAudioDevice> LiveAudioSession<D> {
 
         let stream = UnixStream::connect(peer.socket_path())
             .map_err(|error| format!("connect to peer HCI socket: {error}"))?;
-        let mut link = HciLink::new(stream, DefaultStack::new(stack_config))
+        let mut link = HciLink::new(stream, DefaultHost::new(host_config))
             .map_err(|error| format!("wrap HCI socket: {error}"))?;
         link.stack.init(clock.now());
         wait_initialized(&mut link, &clock, INIT_TIMEOUT)?;

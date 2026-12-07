@@ -1,10 +1,10 @@
-//! Stack operations and profile lifecycle traits.
+//! Host operations and profile lifecycle traits.
 //!
 //! Profile facades only need a small, well-defined surface of the core stack to
-//! apply their actions and register their PSMs. [`StackOps`] exposes exactly
+//! apply their actions and register their PSMs. [`HostOps`] exposes exactly
 //! that surface, so facades (and the action retry queues in [`crate::pending`])
 //! can be generic over any stack that implements it instead of hard-coding
-//! [`crate::DefaultStack`].
+//! [`crate::DefaultHost`].
 //!
 //! The lifecycle is split into small, orthogonal traits so every facade,
 //! regardless of whether it owns an RFCOMM session or emits OBEX actions, can
@@ -24,8 +24,8 @@
 
 use crate::action::ActionSource;
 use crate::{
-    AttributeRange, ChannelId, ConnHandle, ConnectionResult, Error, Event, Instant,
-    L2capChannelParams, OwnerId, PsmPolicy, RoutedEvent, ScoParams, Stack, Status, Uuid,
+    AttributeRange, ChannelId, ConnHandle, ConnectionResult, Error, Event, Host, Instant,
+    L2capChannelParams, OwnerId, PsmPolicy, RoutedEvent, ScoParams, Status, Uuid,
 };
 
 /// A profile facade that consumes core events.
@@ -128,7 +128,7 @@ pub fn dispatch(
 ///
 /// A PSM that the stack never registered is skipped, so a facade can declare an
 /// optional service that its configuration disabled.
-pub fn assign_owner<S: StackOps + ?Sized>(
+pub fn assign_owner<S: HostOps + ?Sized>(
     stack: &mut S,
     psm: u16,
     owner: OwnerId,
@@ -145,7 +145,7 @@ pub fn assign_owner<S: StackOps + ?Sized>(
 /// Returns `Ok(false)` when the channel already belongs to `owner`. A missing
 /// channel reports [`Error::NotFound`], which action application treats as a
 /// completed teardown.
-pub(crate) fn authorize_l2cap<S: StackOps + ?Sized>(
+pub(crate) fn authorize_l2cap<S: HostOps + ?Sized>(
     stack: &S,
     cid: ChannelId,
     owner: OwnerId,
@@ -161,10 +161,10 @@ pub(crate) fn authorize_l2cap<S: StackOps + ?Sized>(
 
 /// The stack operations profile actions require.
 ///
-/// This is implemented for every [`Stack`] instantiation. A test double or a
+/// This is implemented for every [`Host`] instantiation. A test double or a
 /// custom harness can implement it to apply facade actions without owning the
 /// full stack.
-pub trait StackOps {
+pub trait HostOps {
     /// Registers or updates a PSM policy.
     fn register_psm(&mut self, psm: u16, policy: PsmPolicy) -> Result<(), Error>;
 
@@ -254,8 +254,8 @@ impl<
     const MAX_EVENTS: usize,
     const SCO_MTU: usize,
     const MAX_DEVICES: usize,
-> StackOps
-    for Stack<
+> HostOps
+    for Host<
         MAX_CONNECTIONS,
         MAX_L2CAP_CHANNELS,
         ACL_MTU,
@@ -266,19 +266,19 @@ impl<
     >
 {
     fn register_psm(&mut self, psm: u16, policy: PsmPolicy) -> Result<(), Error> {
-        Stack::register_psm(self, psm, policy)
+        Host::register_psm(self, psm, policy)
     }
 
     fn set_psm_owner(&mut self, psm: u16, owner: OwnerId) -> Result<(), Error> {
-        Stack::set_psm_owner(self, psm, owner)
+        Host::set_psm_owner(self, psm, owner)
     }
 
     fn sdp_connect(&mut self, now: Instant, handle: ConnHandle) -> Result<(), Error> {
-        Stack::sdp_connect(self, now, handle)
+        Host::sdp_connect(self, now, handle)
     }
 
     fn sdp_disconnect(&mut self, handle: ConnHandle) -> Result<(), Error> {
-        Stack::sdp_disconnect(self, handle)
+        Host::sdp_disconnect(self, handle)
     }
 
     fn sdp_search_attributes(
@@ -288,19 +288,19 @@ impl<
         attributes: &[AttributeRange],
         max_bytes: u16,
     ) -> Result<(), Error> {
-        Stack::sdp_search_attributes(self, handle, pattern, attributes, max_bytes)
+        Host::sdp_search_attributes(self, handle, pattern, attributes, max_bytes)
     }
 
     fn sdp_continue(&mut self, handle: ConnHandle) -> Result<(), Error> {
-        Stack::sdp_continue(self, handle)
+        Host::sdp_continue(self, handle)
     }
 
     fn l2cap_owner(&self, cid: ChannelId) -> Option<OwnerId> {
-        Stack::l2cap_owner(self, cid)
+        Host::l2cap_owner(self, cid)
     }
 
     fn l2cap_set_owner(&mut self, cid: ChannelId, owner: OwnerId) -> Result<(), Error> {
-        Stack::l2cap_set_owner(self, cid, owner)
+        Host::l2cap_set_owner(self, cid, owner)
     }
 
     fn l2cap_connect_with_params(
@@ -310,7 +310,7 @@ impl<
         psm: u16,
         params: L2capChannelParams,
     ) -> Result<ChannelId, Error> {
-        Stack::l2cap_connect_with_params(self, now, handle, psm, params)
+        Host::l2cap_connect_with_params(self, now, handle, psm, params)
     }
 
     fn l2cap_accept_with_params(
@@ -318,23 +318,23 @@ impl<
         cid: ChannelId,
         params: L2capChannelParams,
     ) -> Result<(), Error> {
-        Stack::l2cap_accept_with_params(self, cid, params)
+        Host::l2cap_accept_with_params(self, cid, params)
     }
 
     fn l2cap_reject(&mut self, cid: ChannelId, result: ConnectionResult) -> Result<(), Error> {
-        Stack::l2cap_reject(self, cid, result)
+        Host::l2cap_reject(self, cid, result)
     }
 
     fn l2cap_send(&mut self, cid: ChannelId, data: &[u8]) -> Result<(), Error> {
-        Stack::l2cap_send(self, cid, data)
+        Host::l2cap_send(self, cid, data)
     }
 
     fn l2cap_disconnect(&mut self, cid: ChannelId) -> Result<(), Error> {
-        Stack::l2cap_disconnect(self, cid)
+        Host::l2cap_disconnect(self, cid)
     }
 
     fn sco_send(&mut self, handle: ConnHandle, data: &[u8]) -> Result<(), Error> {
-        Stack::sco_send(self, handle, data)
+        Host::sco_send(self, handle, data)
     }
 
     fn setup_sco(
@@ -343,7 +343,7 @@ impl<
         handle: ConnHandle,
         params: ScoParams,
     ) -> Result<(), Error> {
-        Stack::setup_sco(self, now, handle, params)
+        Host::setup_sco(self, now, handle, params)
     }
 
     fn accept_sco(
@@ -352,15 +352,15 @@ impl<
         handle: ConnHandle,
         params: ScoParams,
     ) -> Result<(), Error> {
-        Stack::accept_sco(self, now, handle, params)
+        Host::accept_sco(self, now, handle, params)
     }
 
     fn reject_sco(&mut self, handle: ConnHandle, reason: Status) -> Result<(), Error> {
-        Stack::reject_sco(self, handle, reason)
+        Host::reject_sco(self, handle, reason)
     }
 
     fn disconnect_sco(&mut self, handle: ConnHandle) -> Result<(), Error> {
-        Stack::disconnect_sco(self, handle)
+        Host::disconnect_sco(self, handle)
     }
 }
 
@@ -386,7 +386,7 @@ pub trait Timeline {
 /// the L2CAP policy it owns and leaves the shared bearer's owner to the session.
 pub trait Registrar: CoreEventHandler {
     /// Registers the facade's PSM policies and assigns each owned PSM to `owner`.
-    fn register<S: StackOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Self::Error>;
+    fn register<S: HostOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Self::Error>;
 }
 
 /// The common lifecycle shared by every profile facade.

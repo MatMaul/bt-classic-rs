@@ -3,8 +3,8 @@
 use bt_classic_core::collections::{Deque, Vec};
 use bt_classic_core::{
     BdAddr, ChannelDirection, ChannelId, ConnHandle, ConnectionResult, CoreEventHandler,
-    Error as CoreError, Event, Instant, L2capAction, L2capEvent, LinkEvent, Listening, OwnerId,
-    Registrar, SdpEvent, SecurityState, StackOps, Status, Timeline, assign_owner, sdp::SDP_PSM,
+    Error as CoreError, Event, HostOps, Instant, L2capAction, L2capEvent, LinkEvent, Listening,
+    OwnerId, Registrar, SdpEvent, SecurityState, Status, Timeline, assign_owner, sdp::SDP_PSM,
 };
 
 use crate::bnep::{
@@ -184,7 +184,7 @@ impl<
     /// Registers the BNEP PSM with the configured channel policy.
     pub fn register_psms(
         &self,
-        stack: &mut impl bt_classic_core::StackOps,
+        stack: &mut impl bt_classic_core::HostOps,
     ) -> Result<(), CoreError> {
         stack.register_psm(bnep::PSM, self.config.psm_policy())
     }
@@ -1236,7 +1236,7 @@ impl<
     const FILTERS: usize,
 > Registrar for Pan<LINKS, BUFFER, ACTIONS, EVENTS, OUT, FILTERS>
 {
-    fn register<S: StackOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Error> {
+    fn register<S: HostOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Error> {
         self.register_psms(stack)?;
         assign_owner(stack, crate::bnep::PSM, owner)?;
         Ok(())

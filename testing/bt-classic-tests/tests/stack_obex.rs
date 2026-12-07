@@ -8,8 +8,8 @@
 mod support;
 
 use bt_classic_core::{
-    ConnHandle, Event as CoreEvent, Instant, PsmPolicy, Role, SdpConfig, SecurityRequirements,
-    StackConfig, Status,
+    ConnHandle, Event as CoreEvent, HostConfig, Instant, PsmPolicy, Role, SdpConfig,
+    SecurityRequirements, Status,
 };
 use bt_classic_obex::{
     BipClient, BipClientEvent, BipObjectType, BipRequest, BipServer, BipServerEvent, Error,
@@ -70,14 +70,14 @@ struct Harness {
 impl Harness {
     fn new(client_srm: bool, server_srm: bool) -> Self {
         let now = Instant::from_micros(0);
-        let server_stack = StackConfig {
+        let server_stack = HostConfig {
             sdp: SdpConfig {
                 server: Some(IMAGING_RESPONDER_RECORD),
                 ..SdpConfig::default()
             },
-            ..StackConfig::default()
+            ..HostConfig::default()
         };
-        let mut pair = Pair::with_configs(1024, StackConfig::default(), server_stack);
+        let mut pair = Pair::with_configs(1024, HostConfig::default(), server_stack);
         pair.b.register_psm(PSM, PsmPolicy::manual(1024)).unwrap();
 
         let client = TestClient::new(ObexL2capConfig {

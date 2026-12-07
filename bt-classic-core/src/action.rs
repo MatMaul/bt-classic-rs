@@ -11,11 +11,11 @@
 
 use crate::ops::authorize_l2cap;
 use crate::{
-    AttributeRange, ChannelId, ConnHandle, ConnectionResult, Error, Instant, L2capChannelParams,
-    OwnerId, PendingActions, StackOps, Uuid,
+    AttributeRange, ChannelId, ConnHandle, ConnectionResult, Error, HostOps, Instant,
+    L2capChannelParams, OwnerId, PendingActions, Uuid,
 };
 
-/// An SDP or L2CAP operation an application applies to a [`StackOps`] stack.
+/// An SDP or L2CAP operation an application applies to a [`HostOps`] stack.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum L2capAction<'a> {
@@ -97,7 +97,7 @@ impl L2capAction<'_> {
     /// [`Error::NotFound`] as a no-op: a peer may close a channel or link
     /// before the action reaches the stack. `SdpSearch` and `SdpContinue`
     /// return the core error because they have no deferred form.
-    pub fn apply<S: StackOps>(
+    pub fn apply<S: HostOps>(
         self,
         stack: &mut S,
         now: Instant,
@@ -112,7 +112,7 @@ impl L2capAction<'_> {
     /// channel belongs to another facade. A connect assigns the new channel to
     /// `owner`. Accept and reject may claim a channel that has no owner yet;
     /// send and disconnect require the channel to belong to `owner`.
-    pub fn apply_for<S: StackOps>(
+    pub fn apply_for<S: HostOps>(
         self,
         owner: OwnerId,
         stack: &mut S,
@@ -170,7 +170,7 @@ impl L2capAction<'_> {
     }
 }
 
-/// A profile action that can be applied to any [`StackOps`] stack.
+/// A profile action that can be applied to any [`HostOps`] stack.
 ///
 /// [`L2capAction`] implements it, and so do the profile-specific action enums
 /// that wrap it (such as the HFP and HSP actions with their SCO operations).
@@ -185,7 +185,7 @@ pub trait ProfileAction {
     /// as done by the implementation. Any other error is returned to the caller;
     /// [`drive`] stops at that action and leaves the rest of the queue for the
     /// next call.
-    fn apply<S: StackOps>(
+    fn apply<S: HostOps>(
         self,
         stack: &mut S,
         now: Instant,
@@ -197,7 +197,7 @@ pub trait ProfileAction {
     /// The default implementation ignores the owner and calls [`Self::apply`].
     /// Action types that wrap an [`L2capAction`] should forward the owner to the
     /// wrapped action so channel ownership is enforced.
-    fn apply_for<S: StackOps>(
+    fn apply_for<S: HostOps>(
         self,
         owner: OwnerId,
         stack: &mut S,
@@ -213,7 +213,7 @@ pub trait ProfileAction {
 }
 
 impl ProfileAction for L2capAction<'_> {
-    fn apply<S: StackOps>(
+    fn apply<S: HostOps>(
         self,
         stack: &mut S,
         now: Instant,
@@ -222,7 +222,7 @@ impl ProfileAction for L2capAction<'_> {
         L2capAction::apply(self, stack, now, pending)
     }
 
-    fn apply_for<S: StackOps>(
+    fn apply_for<S: HostOps>(
         self,
         owner: OwnerId,
         stack: &mut S,
@@ -256,7 +256,7 @@ pub trait ActionSource {
 /// [`Error::WouldBlock`] action is stored in `pending` and retried on the next
 /// call. Any other error stops the loop immediately, so the remaining actions
 /// stay queued for the caller's next service pass.
-pub fn drive<F: ActionSource, S: StackOps>(
+pub fn drive<F: ActionSource, S: HostOps>(
     facade: &mut F,
     stack: &mut S,
     now: Instant,
@@ -270,7 +270,7 @@ pub fn drive<F: ActionSource, S: StackOps>(
 ///
 /// This is [`drive`] with channel ownership enforced for every action the
 /// facade emits.
-pub fn drive_for<F: ActionSource, S: StackOps>(
+pub fn drive_for<F: ActionSource, S: HostOps>(
     facade: &mut F,
     owner: OwnerId,
     stack: &mut S,

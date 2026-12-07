@@ -18,7 +18,7 @@ bt-classic-a2dp = { version = "0.0.1", features = ["alloc"] }
 Each profile crate forwards `alloc` to its dependencies, and the default build
 keeps every buffer inline except the caller-provided PCM rings.
 
-## Core (`DefaultStack` = 37,312 B, 36.4 KiB)
+## Core (`DefaultHost` = 37,312 B, 36.4 KiB)
 
 | Component | Bytes | Notes |
 |---|---:|---|
@@ -28,7 +28,7 @@ keeps every buffer inline except the caller-provided PCM rings.
 | `ScoState<4, 64>` | 2,480 | 4 links × 424 |
 | `AclTxState<1024>` | 2,120 | 2 queued ACL messages × 1,048 |
 | Command queue | ~1,088 | 4 × 272 (every slot sized for `WriteLocalName`) |
-| `StackConfig` | 632 | local name (248) + EIR (242) + policy |
+| `HostConfig` | 632 | local name (248) + EIR (242) + policy |
 | Event queue | 408 | 16 × 24 |
 | HCI state, timers, padding | ~136 | |
 
@@ -70,7 +70,7 @@ Per-unit costs:
 
 ### Estimated totals
 
-Core and adapter state is `DefaultStack` + `Buffers` + `PendingActions` +
+Core and adapter state is `DefaultHost` + `Buffers` + `PendingActions` +
 `SecurityManager` = **43,824 B (42.8 KiB)**.
 
 | Configuration | Default | With `alloc` (object) |
@@ -90,13 +90,13 @@ cover-art-free application never instantiates `AvrcpCoverArt`, so the BIP
 storage does not exist in the binary.
 
 With `alloc`, the core's connection, channel, SCO, SDP-client, and device-cache
-tables are growable vectors. The `Stack` object is 1,136 B regardless of the
+tables are growable vectors. The `Host` object is 1,136 B regardless of the
 configured `N`, and a slot is allocated the first time it is used. Live memory
 is therefore proportional to the connections, channels, and queued events in
 use, up to the configured caps. The caps are still enforced: growth past `N`
 reports `NoResources`.
 
-| `Stack` | Bounded build | `alloc` object |
+| `Host` | Bounded build | `alloc` object |
 |---|---:|---:|
 | `<4, 8, 1024, 672, 16, 64>` | 37,312 | 1,136 |
 | `<16, 64, 1024, 672, 128, 64>` (alloc default) | 183,648 | 1,136 |
@@ -117,12 +117,12 @@ are the lengths of the slices passed to the facade:
 
 | Variant | Bytes |
 |---|---:|
-| `Stack<1, 4, 256, 256, 8, 64>` | 16,072 (vs 37,312) |
+| `Host<1, 4, 256, 256, 8, 64>` | 16,072 (vs 37,312) |
 | `HfpHandsFree<60, 8>` | 12,016 (vs 12,336) |
 | `HidHost<2, 128, 128, 8, 8, 2>` | 2,720 (vs 5,976) |
 | `ObexSession<256, 256, 8, 4, 2>` | 2,648 (vs 6,808) |
 
-With `alloc`, the `Stack` row is 1,136 B for every capacity combination: the
+With `alloc`, the `Host` row is 1,136 B for every capacity combination: the
 capacities act as caps on demand-grown heap tables, so they cost nothing until
 the slots are used. The profile rows still include their fixed arrays.
 
@@ -157,10 +157,10 @@ slice is the sizing knob; an empty slice is safe and simply rejects writes.
   `extend_from_slice`, `resize`, and `insert` still fail at `N`, so overflow
   tests and `NoResources` paths behave identically in both builds. An allocation
   failure is reported through the same capacity error, and the final binary
-  needs a global allocator. The `DefaultStack` alias itself differs: the `alloc`
+  needs a global allocator. The `DefaultHost` alias itself differs: the `alloc`
   build uses 16/64/128 table capacities instead of 4/8/16, so code that names
-  the concrete `Stack<...>` parameters must not assume the bounded defaults.
-  Read `Stack::*_CAPACITY` instead of duplicating the numbers. Do not make the
+  the concrete `Host<...>` parameters must not assume the bounded defaults.
+  Read `Host::*_CAPACITY` instead of duplicating the numbers. Do not make the
   bound growth-dependent without auditing the wire parsers (AT lines, SDP
   responses, L2CAP reassembly, PCM rings), which rely on push failure to reject
   oversized input.

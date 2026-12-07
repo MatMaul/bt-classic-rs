@@ -7,8 +7,6 @@
 )]
 #![deny(clippy::large_stack_frames)]
 
-use examples_embassy_esp32::app::{App, BtStack, stack_config};
-use examples_embassy_esp32::bond::BondStore;
 use bt_classic_embassy::Runner;
 use defmt::{info, warn};
 use embassy_executor::Spawner;
@@ -17,15 +15,17 @@ use esp_backtrace as _;
 use esp_hal::clock::CpuClock;
 use esp_hal::timer::timg::TimerGroup;
 use esp_println as _;
+use examples_embassy_esp32::app::{App, BtHost, host_config};
+use examples_embassy_esp32::bond::BondStore;
 // `TxPower` is only used by `with_bredr_max_tx_power`, which the pinned
 // `esp-hal` main commit does not expose yet.
 // use esp_radio::ble::TxPower;
 
 extern crate alloc;
 
-/// HCI buffers sized from `BtStack` rather than `DefaultStack`, so shrinking
+/// HCI buffers sized from `BtHost` rather than `DefaultHost`, so shrinking
 /// `ACL_MTU` also shrinks the outbound ACL fragment and inbound packet buffers.
-type BtBuffers = bt_classic_embassy::buffers_for!(BtStack);
+type BtBuffers = bt_classic_embassy::buffers_for!(BtHost);
 
 // This creates a default app-descriptor required by the esp-idf bootloader.
 // For more information see: <https://docs.espressif.com/projects/esp-idf/en/stable/esp32/api-reference/system/app_image_format.html#application-description>
@@ -96,22 +96,16 @@ async fn main(_spawner: Spawner) -> ! {
     // roughly twice the usable range.
     let connector = esp_radio::ble::controller::BleConnector::new(
         peripherals.BT,
-        esp_radio::ble::Config::default()
-            .with_bredr_max_connections(2)
-            // .with_bredr_max_tx_power(TxPower::P9),
+        esp_radio::ble::Config::default().with_bredr_max_connections(2), // .with_bredr_max_tx_power(TxPower::P9),
     )
     .unwrap();
 
     // `Runner` initializes the stack on its first pass, then drives the
     // discovery/pairing application over HCI. Constructing the stack inline
     // keeps it out of the async main future twice.
-    let mut runner = Runner::with_buffers(
-        BtStack::new(stack_config()),
-        connector,
-        app,
-        BtBuffers::new(),
-    );
-    if let Some(error) = runner.stack().sdp_config_error() {
+    let mut runner =
+        Runner::with_buffers(BtHost::new(host_config()), connector, app, BtBuffers::new());
+    if let Some(error) = runner.host().sdp_config_error() {
         warn!("SDP database is invalid: {}", error);
     }
     if let Err(error) = runner.run().await {

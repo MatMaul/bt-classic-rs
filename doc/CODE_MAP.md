@@ -4,10 +4,10 @@ Where the implementation lives. Paths are relative to the repository root.
 
 ## Core
 
-- `bt-classic-core/src/stack.rs` — the `Stack` type, its configuration and
-  capacities, the public constructor and state accessors, and the `stack!`
+- `bt-classic-core/src/host.rs` — the `Host` type, its configuration and
+  capacities, the public constructor and state accessors, and the `host!`
   macro. The rest of the implementation is split by concern under
-  `bt-classic-core/src/stack/`:
+  `bt-classic-core/src/host/`:
   - `ingress.rs` — HCI event/data ingress, timers, and deadline selection.
   - `init.rs` — the HCI initialization sequence.
   - `command.rs` — command scheduling, command contexts, and completion/timeout
@@ -62,7 +62,7 @@ Where the implementation lives. Paths are relative to the repository root.
 
 - `bt-classic-a2dp/src/profile.rs` — the shared A2DP SDP discovery state and the
   `bt_classic_core::L2capAction::apply` helper for applications that drive a
-  `DefaultStack`.
+  `DefaultHost`.
 - `bt-classic-a2dp/src/avdtp/` — AVDTP signaling and stream state, including
   `SessionConfig::psm_policy`. The `state` machine is split into `api`, `tx`,
   `ingress`, `signaling`, `stream`, and `actions` submodules.
@@ -197,7 +197,7 @@ Where the implementation lives. Paths are relative to the repository root.
   lifecycle, setup handshake, frame transport, filter enforcement, and
   timeouts.
 - `bt-classic-pan/src/profile.rs` — `PanConfig`, `PanState`, and `PanEvent`.
-- `bt-classic-stack/src/stack.rs` — `BluetoothStack`: the shared
+- `bt-classic-stack/src/stack.rs` — `ComposedStack`: the shared
   `RfcommSession`, PSM registration and owner assignment, core-event owner
   routing, RFCOMM DLCI routing, action polling/application, deadline
   aggregation, and the `SppView`.
@@ -209,7 +209,7 @@ Where the implementation lives. Paths are relative to the repository root.
 - `bt-classic-embassy/src/adapter.rs` — `ControllerToHostPacket` ingress
   (including reserved-handle validation and the synchronous-header
   workaround) and `RawCommand`/`RawAcl`/`RawSync` egress.
-- `bt-classic-embassy/src/runner.rs` — `StackAccess`, `Application`, `Buffers`,
+- `bt-classic-embassy/src/runner.rs` — `HostAccess`, `Application`, `Buffers`,
   and the async `select`-based `Runner`.
 - `bt-classic-embassy/src/blocking.rs` — the non-blocking `BlockingRunner` and
   its busy-write backpressure state.
@@ -227,7 +227,7 @@ Where the implementation lives. Paths are relative to the repository root.
   core-event forwarding, profile action application, profile selection, AVRCP
   target service, and audio generation for A2DP, HFP, and HSP.
 - `examples/examples-embassy-linux/composed_source.rs` — the same services
-  driven through `bt_classic::stack::BluetoothStack`: register, listen, route,
+  driven through `bt_classic::stack::ComposedStack`: register, listen, route,
   service, and typed accessors.
 - `examples/examples-embassy-linux/hid_host.rs` — a standalone HID host driven
   by `bt-classic-core` and `bt-classic-hid` directly, without the composed

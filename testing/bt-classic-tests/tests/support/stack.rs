@@ -3,7 +3,7 @@
 #![allow(dead_code)]
 
 use bt_classic_core::{
-    BdAddr, ConnHandle, DefaultStack, Instant, PbFlag, ScoLinkType, ScoParams, StackConfig, Status,
+    BdAddr, ConnHandle, DefaultHost, HostConfig, Instant, PbFlag, ScoLinkType, ScoParams, Status,
     VoiceSetting, hci::codes::op,
 };
 
@@ -12,17 +12,17 @@ use super::fake_controller::FakeController;
 pub const PEER_A: BdAddr = BdAddr::new([0x11, 0x22, 0x33, 0x44, 0x55, 0x66]);
 pub const PEER_B: BdAddr = BdAddr::new([0x66, 0x55, 0x44, 0x33, 0x22, 0x11]);
 
-pub fn initialized(controller: &FakeController, now: Instant) -> DefaultStack {
-    initialized_with(controller, StackConfig::default(), now)
+pub fn initialized(controller: &FakeController, now: Instant) -> DefaultHost {
+    initialized_with(controller, HostConfig::default(), now)
 }
 
 pub fn initialized_with(
     controller: &FakeController,
-    config: StackConfig,
+    config: HostConfig,
     now: Instant,
-) -> DefaultStack {
+) -> DefaultHost {
     bt_classic_tests::log::init();
-    let mut stack = DefaultStack::new(config);
+    let mut stack = DefaultHost::new(config);
     stack.init(now);
     controller.run_until_ready(&mut stack, now).unwrap();
     stack
@@ -30,7 +30,7 @@ pub fn initialized_with(
 
 /// Completes the post-connection feature/version discovery sequence.
 pub fn complete_link_info(
-    stack: &mut DefaultStack,
+    stack: &mut DefaultHost,
     controller: &FakeController,
     now: Instant,
     handle: ConnHandle,
@@ -88,7 +88,7 @@ pub fn complete_link_info(
 /// Injects an ACL connection, completes the link-information sequence, and
 /// drains the resulting application events.
 pub fn establish_link(
-    stack: &mut DefaultStack,
+    stack: &mut DefaultHost,
     controller: &FakeController,
     now: Instant,
     handle: ConnHandle,
@@ -102,9 +102,9 @@ pub fn establish_link(
 /// Exchanges every pending ACL fragment in both directions until the stacks
 /// are idle, completing each fragment on the sending side.
 pub fn pump(
-    a: &mut DefaultStack,
+    a: &mut DefaultHost,
     ca: &FakeController,
-    b: &mut DefaultStack,
+    b: &mut DefaultHost,
     cb: &FakeController,
     now: Instant,
 ) {
@@ -115,9 +115,9 @@ pub fn pump(
 
 /// Like [`pump`], but records the largest ACL fragment each side emits.
 fn pump_recording(
-    a: &mut DefaultStack,
+    a: &mut DefaultHost,
     ca: &FakeController,
-    b: &mut DefaultStack,
+    b: &mut DefaultHost,
     cb: &FakeController,
     now: Instant,
     max_from_a: &mut usize,
@@ -167,7 +167,7 @@ fn pump_recording(
 /// the eSCO packet-type mask and transparent input coding; the completion then
 /// uses `enhanced_link_type`. Plain SCO (CVSD) completes as SCO.
 pub fn service_sco_commands(
-    stack: &mut DefaultStack,
+    stack: &mut DefaultHost,
     controller: &FakeController,
     now: Instant,
     peer: BdAddr,
@@ -330,7 +330,7 @@ pub fn signal_command(code: u8, identifier: u8, data: &[u8]) -> Vec<u8> {
 }
 
 /// Polls one complete outgoing PDU and acknowledges the ACL fragment.
-pub fn poll_pdu(stack: &mut DefaultStack, controller: &FakeController, now: Instant) -> Vec<u8> {
+pub fn poll_pdu(stack: &mut DefaultHost, controller: &FakeController, now: Instant) -> Vec<u8> {
     let mut buffer = [0u8; 1024];
     let tx = stack
         .poll_acl(&mut buffer)
@@ -343,9 +343,9 @@ pub fn poll_pdu(stack: &mut DefaultStack, controller: &FakeController, now: Inst
 }
 
 pub struct Pair {
-    pub a: DefaultStack,
+    pub a: DefaultHost,
     pub ca: FakeController,
-    pub b: DefaultStack,
+    pub b: DefaultHost,
     pub cb: FakeController,
     pub handle: ConnHandle,
     pub now: Instant,
@@ -360,10 +360,10 @@ pub struct Pair {
 impl Pair {
     /// Creates two initialized stacks connected over a simulated ACL link.
     pub fn new(acl_mtu: u16) -> Self {
-        Self::with_configs(acl_mtu, StackConfig::default(), StackConfig::default())
+        Self::with_configs(acl_mtu, HostConfig::default(), HostConfig::default())
     }
 
-    pub fn with_configs(acl_mtu: u16, a_config: StackConfig, b_config: StackConfig) -> Self {
+    pub fn with_configs(acl_mtu: u16, a_config: HostConfig, b_config: HostConfig) -> Self {
         let now = Instant::from_micros(0);
         let mut ca = FakeController::default();
         let mut cb = FakeController::default();

@@ -55,7 +55,7 @@ async runner and a blocking step loop.
 
 - The core is `no_std`, allocation-free by default, sans-IO, and denies
   `unsafe_code`. Profile crates follow the same rules.
-- One `Stack` represents one BR/EDR controller. The application owns the HCI
+- One `Host` represents one BR/EDR controller. The application owns the HCI
   transport, the clock, link keys, PCM capture/playback, and application policy.
 - The core keeps at most one HCI command in flight. L2CAP keeps one SDU buffered
   per channel and direction.

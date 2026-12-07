@@ -78,12 +78,12 @@
 mod common;
 
 use bt_classic::stack::{
-    A2DP_OWNER, AvrcpRoleConfig, BluetoothStack, Config, HfpRoleConfig, HspRoleConfig, Media,
+    A2DP_OWNER, AvrcpRoleConfig, ComposedStack, Config, HfpRoleConfig, HspRoleConfig, Media,
 };
 use bt_classic_a2dp::{A2dpEvent, SourceState};
 use bt_classic_avrcp::{AvrcpConfig, AvrcpEvent};
 use bt_classic_core::{
-    AUTH_REQUIREMENT_BONDING, AttributeList, BdAddr, ClassOfDevice, ConnHandle, DefaultStack,
+    AUTH_REQUIREMENT_BONDING, AttributeList, BdAddr, ClassOfDevice, ConnHandle, DefaultHost,
     Duration, Error, Event, InquiryParams, Instant, IoCapabilities, LinkKey, RecordView, Role,
     RoutedEvent, ScanEnable, SdpConfig, SecurityManager, ServiceRecord, Status, pcm::PcmRing,
     sdp_records,
@@ -123,7 +123,7 @@ enum GatewayEvent {
     Hsp(HspEvent),
 }
 
-struct Gateway<'s>(&'s mut BluetoothStack<'static>);
+struct Gateway<'s>(&'s mut ComposedStack<'static>);
 
 impl Gateway<'_> {
     fn hfp(&mut self) -> &mut HfpCore<'static> {
@@ -368,7 +368,7 @@ struct Options {
 /// Audio source application: inquiry, link security, A2DP/AVRCP streaming, and
 /// an HFP/HSP Audio Gateway over the same ACL link.
 struct AudioSourceApp {
-    stack: BluetoothStack<'static>,
+    stack: ComposedStack<'static>,
     selection: Selection,
     target: Option<BdAddr>,
     ready: bool,
@@ -466,7 +466,7 @@ impl AudioSourceApp {
             ));
 
         Self {
-            stack: BluetoothStack::new(config, media).expect("composed stack configuration"),
+            stack: ComposedStack::new(config, media).expect("composed stack configuration"),
             selection,
             target,
             ready: false,
@@ -529,7 +529,7 @@ impl AudioSourceApp {
         self.failed
     }
 
-    fn connect(&mut self, now: Instant, stack: &mut DefaultStack, addr: BdAddr) {
+    fn connect(&mut self, now: Instant, stack: &mut DefaultHost, addr: BdAddr) {
         if self.acl_requested {
             return;
         }
@@ -1107,7 +1107,7 @@ impl AudioSourceApp {
         }
     }
 
-    fn service_a2dp(&mut self, now: Instant, stack: &mut DefaultStack) {
+    fn service_a2dp(&mut self, now: Instant, stack: &mut DefaultHost) {
         // A2DP starts as soon as the link is secure, in every selection: the
         // headset probes the advertised A2DP source and hangs up when it finds
         // no usable stream. The AVRCP target does not gate the stream.
@@ -1190,7 +1190,7 @@ impl AudioSourceApp {
 
     /// Drains the AVRCP target: a headset or speaker acts as the controller and
     /// sends its media commands to us.
-    fn service_avrcp(&mut self, now: Instant, stack: &mut DefaultStack) {
+    fn service_avrcp(&mut self, now: Instant, stack: &mut DefaultHost) {
         let _ = (now, stack);
         while let Some(event) = self
             .stack
@@ -1245,7 +1245,7 @@ impl AudioSourceApp {
 }
 
 impl Application for AudioSourceApp {
-    type Stack = DefaultStack;
+    type Host = DefaultHost;
 
     fn handle_event(&mut self, now: Instant, routed: RoutedEvent<'_>) {
         let RoutedEvent { event, owner } = routed;
@@ -1406,7 +1406,7 @@ impl Application for AudioSourceApp {
         self.failed || self.security.failed() || !self.reconnect
     }
 
-    fn service(&mut self, now: Instant, stack: &mut DefaultStack) -> Result<(), Error> {
+    fn service(&mut self, now: Instant, stack: &mut DefaultHost) -> Result<(), Error> {
         if self.ready && !self.psms_registered {
             self.psms_registered = true;
             // One call registers the A2DP and AVCTP PSMs plus the RFCOMM PSM
@@ -1594,7 +1594,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let transport = bt_hci_linux::Transport::new(options.dev)?;
     println!("opened HCI device {}", options.dev);
-    let mut config = common::stack_config("bt-classic audio source");
+    let mut config = common::host_config("bt-classic audio source");
     // Synchronous flow control must be enabled so the controller reports SCO
     // packet completions; otherwise the host stalls after the controller's
     // initial SCO buffer count.
@@ -1618,7 +1618,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     config.accept_incoming_sco = true;
     config.class_of_device = AG_CLASS_OF_DEVICE;
     config.link_supervision_timeout = options.supervision_timeout;
-    let stack = DefaultStack::new(config);
+    let stack = DefaultHost::new(config);
     if let Some(error) = stack.sdp_config_error() {
         eprintln!("SDP record database is invalid: {error:?}");
     }

@@ -6,7 +6,7 @@
 //!
 //! This example deliberately does not use `bt-classic-stack` (or the
 //! `bt_classic::stack` module). HID is an L2CAP/SDP profile: the application
-//! drives one core `DefaultStack` and forwards the relevant events to
+//! drives one core `DefaultHost` and forwards the relevant events to
 //! `HidHost`, then applies the actions the facade queues. That is the same
 //! pattern any single-profile application uses.
 //!
@@ -16,14 +16,14 @@
 mod common;
 
 use bt_classic_core::{
-    AUTH_REQUIREMENT_BONDING, BdAddr, ClassOfDevice, ConnHandle, DefaultStack, Duration, Error,
+    AUTH_REQUIREMENT_BONDING, BdAddr, ClassOfDevice, ConnHandle, DefaultHost, Duration, Error,
     Event, Instant, IoCapabilities, LinkKey, PendingActions, RoutedEvent, ScanEnable,
     SecurityManager,
 };
 use bt_classic_embassy::{Application, Runner};
 use bt_classic_hid::{DefaultHidHost, HidEvent, HidHostConfig};
 
-use crate::common::{earlier_deadline, print_security_notice, security_manager, stack_config};
+use crate::common::{earlier_deadline, host_config, print_security_notice, security_manager};
 
 const RECONNECT_DELAY: Duration = Duration::from_secs(10);
 const HOST_CLASS_OF_DEVICE: ClassOfDevice = ClassOfDevice::new(0x000104);
@@ -99,7 +99,7 @@ impl HidHostApp {
 }
 
 impl Application for HidHostApp {
-    type Stack = DefaultStack;
+    type Host = DefaultHost;
 
     fn handle_event(&mut self, now: Instant, routed: RoutedEvent<'_>) {
         let RoutedEvent { event, .. } = routed;
@@ -141,7 +141,7 @@ impl Application for HidHostApp {
         }
     }
 
-    fn service(&mut self, now: Instant, stack: &mut DefaultStack) -> Result<(), Error> {
+    fn service(&mut self, now: Instant, stack: &mut DefaultHost) -> Result<(), Error> {
         if self.ready && !self.started {
             self.started = true;
             if let Err(error) = self.hid.register_psms(stack) {
@@ -205,14 +205,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let transport = bt_hci_linux::Transport::new(dev)?;
     println!("opened HCI device {dev}");
 
-    let mut config = stack_config("bt-classic HID host");
+    let mut config = host_config("bt-classic HID host");
     config.security.io_capability = IoCapabilities::NoInputNoOutput;
     config.security.auto_reply_io_capability = true;
     config.security.authentication_requirements = AUTH_REQUIREMENT_BONDING;
     config.scan_enable = ScanEnable::None;
     config.class_of_device = HOST_CLASS_OF_DEVICE;
 
-    let stack = DefaultStack::new(config);
+    let stack = DefaultHost::new(config);
     let app = HidHostApp::new(target, None)?;
     let mut runner = Runner::new(stack, transport, app);
     runner.run().await?;

@@ -4,7 +4,7 @@ use bt_classic_avrcp::{
     AvrcpCoverArtEvent, AvrcpEvent, AvrcpStatus, CoverArtKind, CoverArtResponseCode, ImageHandle,
     NotificationEvent, PassthroughOperation, PlayStatus,
 };
-use bt_classic_core::{DefaultStack, Instant, L2capAction};
+use bt_classic_core::{DefaultHost, Instant, L2capAction};
 
 use crate::support::{l2cap, pending::PendingL2cap, record::CoreRecord};
 
@@ -165,7 +165,7 @@ pub fn seen_cover_art(event: AvrcpCoverArtEvent<'_>) -> Seen {
 
 /// Applies one AVRCP facade action to the core stack.
 pub fn apply_action(
-    stack: &mut DefaultStack,
+    stack: &mut DefaultHost,
     now: Instant,
     action: L2capAction<'_>,
     pending: &mut PendingL2cap,
