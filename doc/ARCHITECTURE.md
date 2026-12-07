@@ -484,7 +484,8 @@ The core provides the bounded `PendingActions` bundle (`PendingL2cap`,
   MAP.
 - `action::ObexAction` wraps either an `L2capAction` or an
   `RfcommObexAction`. `RfcommObexAction::apply` targets the shared session, and
-  `bt_classic_embassy::Actions::drive_obex` drives a facade with both surfaces.
+  `bt_classic_obex::drive_obex_for` (also re-exported by
+  `bt_classic_embassy::Actions`) drives a facade with both surfaces.
 - A facade that emits RFCOMM sends must call `send_complete` after each send so
   `WouldBlock` retains the same packet for a retry.
 - `bt-classic-obex::sdp` extracts L2CAP and RFCOMM bearers from primary and
@@ -514,18 +515,18 @@ The core provides the bounded `PendingActions` bundle (`PendingL2cap`,
 - The core has a single per-link SDP client, so start one discovery at a time
   per link. See [Examples](EXAMPLES.md) for the A2DP/AVRCP ordering.
 
-`bt-classic` packages this composition. It owns one `RfcommSession` per
-ACL link and the session-less profile cores (`bt_classic_hfp::GatewayCore` and
-`bt_classic_spp::SppCore`) that take the session on every call. It registers
-PSMs, assigns one owner per profile, routes `RoutedEvent`s by owner, drains the
-shared RFCOMM session, routes inbound DLCs by server channel and later traffic
-by DLCI, applies each facade's queued actions with its owner, and aggregates
-timers. RFCOMM profiles therefore never instantiate their own multiplexer.
-`listen`/`listen_for` select the HFP/HSP roles at listen time, and
-`disconnect_rfcomm` tears down the one multiplexer (and therefore every RFCOMM
-profile). The stack is const-generic over the session and profile queue
-capacities, with `DefaultBluetoothStack` naming the defaults. See
-[`bt-classic/README.md`](../bt-classic/README.md).
+`bt-classic` packages this composition. It owns one `RfcommMux` (an
+`RfcommSession` plus an `RfcommRouter`) per ACL link and the session-less
+profile cores (`bt_classic_hfp::GatewayCore` and `bt_classic_spp::SppCore`)
+that take the session on every call. It registers PSM owners, assigns one owner
+per profile, routes `RoutedEvent`s by owner, drains the shared mux, routes
+inbound DLCs by server channel and later traffic by DLCI, applies each facade's
+queued actions with its owner, and aggregates timers. RFCOMM profiles therefore
+never instantiate their own multiplexer. `listen`/`listen_for` select the
+HFP/HSP roles at listen time, and `disconnect_rfcomm` tears down the one
+multiplexer (and therefore every RFCOMM profile). The stack is const-generic
+over the session and profile queue capacities, with `DefaultBluetoothStack`
+naming the defaults. See [`bt-classic/README.md`](../bt-classic/README.md).
 
 ## `bt-classic-embassy` adapter
 

@@ -1,7 +1,7 @@
 //! The composed Bluetooth Classic stack.
 
 use bt_classic_core::{Event, Instant, OwnerId, PendingActions, RoutedEvent, StackOps};
-use bt_classic_rfcomm::{MAX_DATA_EVENT, RfcommEvent, RfcommSession};
+use bt_classic_rfcomm::{MuxEvent, RfcommEvent, RfcommMux, RoutedRfcommEvent};
 
 #[cfg(feature = "a2dp")]
 use bt_classic_a2dp::{AVDTP_PSM, DefaultSource};
@@ -12,7 +12,7 @@ use bt_classic_hfp::HspState;
 #[cfg(feature = "hfp")]
 use bt_classic_hfp::{AudioProfile, GatewayCore, HfpState};
 #[cfg(feature = "spp")]
-use bt_classic_spp::{SppCore, SppEvent, SppState};
+use bt_classic_spp::{SppCore, SppState, SppView};
 
 #[cfg(feature = "hfp")]
 use crate::config::AgConfig;
@@ -38,8 +38,8 @@ pub const AUDIO_GATEWAY_OWNER: OwnerId = OwnerId::new(4);
 #[cfg(feature = "spp")]
 pub const SPP_OWNER: OwnerId = OwnerId::new(5);
 
-/// The number of RFCOMM DLCs tracked for event routing.
-const ROUTED_DLCS: usize = 8;
+/// The number of RFCOMM server channels tracked for inbound routing.
+const ROUTED_PROFILES: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Slot {
@@ -49,54 +49,6 @@ enum Slot {
     Hsp,
     #[cfg(feature = "spp")]
     Spp,
-}
-
-#[derive(Clone, Copy)]
-struct DlciTable {
-    entries: [Option<(u8, Slot)>; ROUTED_DLCS],
-}
-
-impl DlciTable {
-    const fn new() -> Self {
-        Self {
-            entries: [None; ROUTED_DLCS],
-        }
-    }
-
-    fn get(&self, dlci: u8) -> Option<Slot> {
-        self.entries
-            .iter()
-            .flatten()
-            .find(|(candidate, _)| *candidate == dlci)
-            .map(|(_, slot)| *slot)
-    }
-
-    fn set(&mut self, dlci: u8, slot: Slot) {
-        if let Some(entry) = self
-            .entries
-            .iter_mut()
-            .flatten()
-            .find(|(candidate, _)| *candidate == dlci)
-        {
-            entry.1 = slot;
-            return;
-        }
-        if let Some(free) = self.entries.iter_mut().find(|entry| entry.is_none()) {
-            *free = Some((dlci, slot));
-        }
-    }
-
-    fn clear(&mut self, dlci: u8) {
-        for entry in self.entries.iter_mut() {
-            if matches!(entry, Some((candidate, _)) if *candidate == dlci) {
-                *entry = None;
-            }
-        }
-    }
-
-    fn clear_all(&mut self) {
-        self.entries = [None; ROUTED_DLCS];
-    }
 }
 
 /// The HFP/HSP roles enabled at listen time.
@@ -159,9 +111,15 @@ pub struct BluetoothStack<
     const AUDIO_EVENTS: usize = DEFAULT_AUDIO_EVENTS,
     const SPP_EVENTS: usize = DEFAULT_SPP_EVENTS,
 > {
-    rfcomm: RfcommSession<RFCOMM_DLCS, RFCOMM_TX_CAPACITY, RFCOMM_RX_BACKLOG, RFCOMM_EVENTS>,
+    mux: RfcommMux<
+        Slot,
+        RFCOMM_DLCS,
+        RFCOMM_TX_CAPACITY,
+        RFCOMM_RX_BACKLOG,
+        RFCOMM_EVENTS,
+        ROUTED_PROFILES,
+    >,
     pending: PendingActions,
-    dlcis: DlciTable,
     #[cfg(feature = "a2dp")]
     a2dp: Option<DefaultSource<'a>>,
     #[cfg(feature = "avrcp")]
@@ -219,12 +177,7 @@ impl<
         let _ = &mut media;
         let mut rfcomm_config = config.rfcomm;
         rfcomm_config.auto_accept = false;
-        let rfcomm = RfcommSession::<
-            RFCOMM_DLCS,
-            RFCOMM_TX_CAPACITY,
-            RFCOMM_RX_BACKLOG,
-            RFCOMM_EVENTS,
-        >::new(rfcomm_config)?;
+        let mut mux = RfcommMux::new(rfcomm_config)?;
 
         #[cfg(feature = "a2dp")]
         let a2dp = match config.a2dp {
@@ -257,10 +210,20 @@ impl<
         #[cfg(feature = "spp")]
         let spp = config.spp.map(SppCore::<SPP_EVENTS>::new).transpose()?;
 
+        #[cfg(feature = "hfp")]
+        if let Some(gateway) = &audio_gateway {
+            let _ = mux.register(Slot::Hfp, gateway.server_channel(AudioProfile::Hfp));
+            #[cfg(feature = "hsp")]
+            let _ = mux.register(Slot::Hsp, gateway.server_channel(AudioProfile::Hsp));
+        }
+        #[cfg(feature = "spp")]
+        if let Some(spp) = &spp {
+            let _ = mux.register(Slot::Spp, spp.config().server_channel);
+        }
+
         Ok(Self {
-            rfcomm,
+            mux,
             pending: PendingActions::new(),
-            dlcis: DlciTable::new(),
             #[cfg(feature = "a2dp")]
             a2dp,
             #[cfg(feature = "avrcp")]
@@ -281,7 +244,7 @@ impl<
     /// RFCOMM PSM is registered once, with auto-accept disabled.
     pub fn register(&self, core: &mut impl StackOps) -> Result<(), Error> {
         if self.uses_rfcomm() {
-            self.rfcomm.register_psms(core)?;
+            self.mux.register_psms(core)?;
             assign(core, bt_classic_rfcomm::PSM, RFCOMM_OWNER)?;
         }
 
@@ -317,11 +280,11 @@ impl<
         if let Some(gateway) = self.audio_gateway.as_mut() {
             let roles = self.audio_roles;
             if roles.hfp {
-                gateway.listen_for(now, AudioProfile::Hfp, &mut self.rfcomm)?;
+                gateway.listen_for(now, AudioProfile::Hfp, &mut self.mux)?;
             }
             #[cfg(feature = "hsp")]
             if roles.hsp {
-                gateway.listen_for(now, AudioProfile::Hsp, &mut self.rfcomm)?;
+                gateway.listen_for(now, AudioProfile::Hsp, &mut self.mux)?;
             }
             #[cfg(not(feature = "hsp"))]
             let _ = roles.hsp;
@@ -329,7 +292,7 @@ impl<
 
         #[cfg(feature = "spp")]
         if let Some(spp) = self.spp.as_mut() {
-            spp.listen(now, &mut self.rfcomm)?;
+            spp.listen(now, &mut self.mux)?;
         }
 
         Ok(())
@@ -368,14 +331,14 @@ impl<
     /// [`RoutedEvent::is_for`] matches their owner.
     pub fn handle_event(&mut self, now: Instant, routed: RoutedEvent<'_>) {
         if is_rfcomm_event(&routed.event) {
-            let _ = self.rfcomm.handle_core_event(now, &routed.event);
+            let _ = self.mux.handle_core_event(now, &routed.event);
             self.drain_rfcomm(now);
         }
         if matches!(routed.event, Event::Disconnected { .. }) {
             // The session usually closes every DLC and emits `Closed` events
             // before this point; clear the routing table anyway so a session
             // that reset without events cannot leave a stale DLCI owner.
-            self.dlcis.clear_all();
+            self.mux.clear_dlcis();
             #[cfg(feature = "hfp")]
             if let Some(gateway) = self.audio_gateway.as_mut() {
                 gateway.clear_dlcis();
@@ -400,14 +363,14 @@ impl<
         if routed.is_for(AUDIO_GATEWAY_OWNER)
             && let Some(gateway) = self.audio_gateway.as_mut()
         {
-            let _ = gateway.handle_core_event(now, &routed.event, &mut self.rfcomm);
+            let _ = gateway.handle_core_event(now, &routed.event, &mut self.mux);
         }
 
         #[cfg(feature = "spp")]
         if routed.is_for(SPP_OWNER)
             && let Some(spp) = self.spp.as_mut()
         {
-            let _ = spp.handle_core_event(now, &routed.event, &mut self.rfcomm);
+            let _ = spp.handle_core_event(now, &routed.event, &mut self.mux);
         }
     }
 
@@ -428,8 +391,8 @@ impl<
 
         #[cfg(feature = "hfp")]
         if let Some(gateway) = self.audio_gateway.as_mut() {
-            gateway.flush(&mut self.rfcomm);
-            while let Some(action) = gateway.poll_action(&mut self.rfcomm) {
+            gateway.flush(&mut self.mux);
+            while let Some(action) = gateway.poll_action(&mut self.mux) {
                 action.apply_for(AUDIO_GATEWAY_OWNER, core, now, &mut self.pending)?;
             }
         }
@@ -441,7 +404,7 @@ impl<
             }
         }
 
-        while let Some(action) = self.rfcomm.poll_action() {
+        while let Some(action) = self.mux.poll_action() {
             action.apply_for(RFCOMM_OWNER, core, now, &mut self.pending)?;
         }
 
@@ -452,7 +415,7 @@ impl<
 
     /// Expires every profile timer and the shared session.
     pub fn handle_timeout(&mut self, now: Instant) {
-        self.rfcomm.handle_timeout(now);
+        self.mux.handle_timeout(now);
         self.drain_rfcomm(now);
 
         #[cfg(feature = "a2dp")]
@@ -467,7 +430,7 @@ impl<
 
         #[cfg(feature = "hfp")]
         if let Some(gateway) = self.audio_gateway.as_mut() {
-            gateway.handle_timeout(now, &mut self.rfcomm);
+            gateway.handle_timeout(now, &mut self.mux);
         }
 
         #[cfg(feature = "spp")]
@@ -482,26 +445,26 @@ impl<
     /// enabled profile.
     pub fn next_deadline(&self) -> Option<Instant> {
         #[allow(unused_mut)]
-        let mut deadline = self.rfcomm.next_deadline();
+        let mut deadline = self.mux.next_deadline();
 
         #[cfg(feature = "a2dp")]
         if let Some(source) = &self.a2dp {
-            deadline = earliest(deadline, source.next_deadline());
+            deadline = bt_classic_core::earliest([deadline, source.next_deadline()]);
         }
 
         #[cfg(feature = "avrcp")]
         if let Some(target) = &self.avrcp {
-            deadline = earliest(deadline, target.next_deadline());
+            deadline = bt_classic_core::earliest([deadline, target.next_deadline()]);
         }
 
         #[cfg(feature = "hfp")]
         if let Some(gateway) = &self.audio_gateway {
-            deadline = earliest(deadline, gateway.next_deadline());
+            deadline = bt_classic_core::earliest([deadline, gateway.next_deadline()]);
         }
 
         #[cfg(feature = "spp")]
         if let Some(spp) = &self.spp {
-            deadline = earliest(deadline, spp.next_deadline());
+            deadline = bt_classic_core::earliest([deadline, spp.next_deadline()]);
         }
 
         deadline
@@ -520,8 +483,8 @@ impl<
     ///
     /// A session with no open multiplexer is treated as already torn down.
     pub fn disconnect_rfcomm(&mut self, now: Instant) -> Result<(), Error> {
-        let result = self.rfcomm.disconnect(now);
-        self.dlcis.clear_all();
+        let result = self.mux.disconnect(now);
+        self.mux.clear_dlcis();
         #[cfg(feature = "hfp")]
         if let Some(gateway) = self.audio_gateway.as_mut() {
             gateway.clear_dlcis();
@@ -588,140 +551,46 @@ impl<
         SppView<'s, RFCOMM_DLCS, RFCOMM_TX_CAPACITY, RFCOMM_RX_BACKLOG, RFCOMM_EVENTS, SPP_EVENTS>,
     > {
         let core = self.spp.as_mut()?;
-        Some(SppView {
-            core,
-            rfcomm: &mut self.rfcomm,
-        })
+        Some(SppView::new(core, &mut self.mux))
     }
 
     /// Returns the shared RFCOMM multiplexer's bound ACL handle, when open.
     #[must_use]
     pub fn rfcomm_handle(&self) -> Option<bt_classic_core::ConnHandle> {
-        self.rfcomm.handle()
+        self.mux.handle()
     }
 
     fn drain_rfcomm(&mut self, now: Instant) {
-        loop {
-            let step = match self.rfcomm.poll_event() {
-                None => break,
-                Some(RfcommEvent::Connected { .. }) => continue,
-                Some(RfcommEvent::Incoming {
-                    handle,
-                    dlci,
-                    server_channel,
-                }) => Step::Incoming {
-                    handle,
-                    dlci,
-                    server_channel,
-                },
-                Some(RfcommEvent::ChannelOpened { handle, dlci }) => Step::Opened { handle, dlci },
-                Some(RfcommEvent::Data { handle, dlci, data }) => {
-                    let len = data.len().min(MAX_DATA_EVENT);
-                    let mut buffer = [0u8; MAX_DATA_EVENT];
-                    buffer[..len].copy_from_slice(&data[..len]);
-                    Step::Data {
+        while let Some(step) = self.mux.poll_step(now) {
+            match step {
+                MuxEvent::Routed { key, event } => match event {
+                    RoutedRfcommEvent::Incoming {
                         handle,
                         dlci,
-                        len,
-                        buffer,
+                        server_channel,
+                    } => self.on_incoming(now, key, handle, dlci, server_channel),
+                    event => {
+                        let borrowed = event.as_event();
+                        self.deliver(Some(key), now, &borrowed);
                     }
-                }
-                Some(RfcommEvent::Closed {
-                    handle,
-                    dlci,
-                    reason,
-                }) => Step::Closed {
-                    handle,
-                    dlci,
-                    reason,
                 },
-                Some(RfcommEvent::Credit {
-                    handle,
-                    dlci,
-                    credits,
-                }) => Step::Credit {
-                    handle,
-                    dlci,
-                    credits,
-                },
-                Some(RfcommEvent::Error(error)) => Step::Error(error),
-            };
-            self.dispatch_step(now, step);
-        }
-    }
-
-    fn dispatch_step(&mut self, now: Instant, step: Step) {
-        match step {
-            Step::Incoming {
-                handle,
-                dlci,
-                server_channel,
-            } => self.on_incoming(now, handle, dlci, server_channel),
-            Step::Opened { handle, dlci } => {
-                let slot = self.dlcis.get(dlci).or_else(|| self.infer_slot());
-                if let Some(slot) = slot {
-                    self.dlcis.set(dlci, slot);
-                }
-                let event = RfcommEvent::ChannelOpened { handle, dlci };
-                self.deliver(slot, now, &event);
-            }
-            Step::Data {
-                handle,
-                dlci,
-                len,
-                buffer,
-            } => {
-                let event = RfcommEvent::Data {
-                    handle,
-                    dlci,
-                    data: &buffer[..len],
-                };
-                let slot = self.dlcis.get(dlci);
-                match slot {
-                    Some(slot) => self.deliver(Some(slot), now, &event),
-                    None => self.broadcast(now, &event),
-                }
-            }
-            Step::Closed {
-                handle,
-                dlci,
-                reason,
-            } => {
-                let event = RfcommEvent::Closed {
-                    handle,
-                    dlci,
-                    reason,
-                };
-                if dlci == 0 {
-                    self.dlcis.clear_all();
-                    self.broadcast(now, &event);
-                } else {
-                    let slot = self.dlcis.get(dlci);
+                MuxEvent::Unrouted(event) => {
+                    let borrowed = event.as_event();
+                    let slot = match event {
+                        RoutedRfcommEvent::Opened { dlci, .. } => {
+                            let slot = self.infer_slot();
+                            if let Some(slot) = slot {
+                                self.mux.bind(dlci, slot);
+                            }
+                            slot
+                        }
+                        _ => None,
+                    };
                     match slot {
-                        Some(slot) => self.deliver(Some(slot), now, &event),
-                        None => self.broadcast(now, &event),
+                        Some(slot) => self.deliver(Some(slot), now, &borrowed),
+                        None => self.broadcast(now, &borrowed),
                     }
-                    self.dlcis.clear(dlci);
                 }
-            }
-            Step::Credit {
-                handle,
-                dlci,
-                credits,
-            } => {
-                let event = RfcommEvent::Credit {
-                    handle,
-                    dlci,
-                    credits,
-                };
-                match self.dlcis.get(dlci) {
-                    Some(slot) => self.deliver(Some(slot), now, &event),
-                    None => self.broadcast(now, &event),
-                }
-            }
-            Step::Error(error) => {
-                let event = RfcommEvent::Error(error);
-                self.broadcast(now, &event);
             }
         }
     }
@@ -729,35 +598,57 @@ impl<
     fn on_incoming(
         &mut self,
         now: Instant,
+        slot: Slot,
         handle: bt_classic_core::ConnHandle,
         dlci: u8,
         server_channel: u8,
     ) {
-        let _ = (handle, dlci, server_channel);
-        let Some(slot) = self.slot_for_channel(server_channel) else {
-            let _ = self.rfcomm.reject(now, dlci);
-            return;
-        };
+        let _ = handle;
 
-        #[cfg(all(feature = "hfp", feature = "hsp"))]
-        if matches!(slot, Slot::Hfp | Slot::Hsp)
-            && let Some(gateway) = self.audio_gateway.as_mut()
-        {
-            gateway.claim_incoming(dlci, server_channel);
+        #[cfg(feature = "hfp")]
+        if slot == Slot::Hfp {
+            let claimed = self
+                .audio_gateway
+                .as_mut()
+                .is_some_and(|gateway| gateway.claim_incoming(dlci, server_channel));
+            if claimed {
+                let _ = self.mux.accept(now, dlci);
+            } else {
+                self.mux.unbind(dlci);
+                let _ = self.mux.reject(now, dlci);
+            }
+            return;
         }
-        #[cfg(all(feature = "hfp", not(feature = "hsp")))]
-        if matches!(slot, Slot::Hfp)
-            && let Some(gateway) = self.audio_gateway.as_mut()
-        {
-            gateway.claim_incoming(dlci, server_channel);
+
+        #[cfg(feature = "hsp")]
+        if slot == Slot::Hsp {
+            let claimed = self
+                .audio_gateway
+                .as_mut()
+                .is_some_and(|gateway| gateway.claim_incoming(dlci, server_channel));
+            if claimed {
+                let _ = self.mux.accept(now, dlci);
+            } else {
+                self.mux.unbind(dlci);
+                let _ = self.mux.reject(now, dlci);
+            }
+            return;
         }
 
         #[cfg(feature = "spp")]
         if slot == Slot::Spp {
-            self.dlcis.set(dlci, slot);
+            let owns = self
+                .spp
+                .as_ref()
+                .is_some_and(|spp| spp.owns_server_channel(server_channel));
+            if !owns {
+                self.mux.unbind(dlci);
+                let _ = self.mux.reject(now, dlci);
+                return;
+            }
             if let Some(spp) = self.spp.as_mut() {
                 if spp.config().rfcomm.auto_accept {
-                    let _ = self.rfcomm.accept(now, dlci);
+                    let _ = self.mux.accept(now, dlci);
                 } else {
                     spp.handle_incoming(now, handle, dlci, server_channel);
                 }
@@ -765,33 +656,9 @@ impl<
             return;
         }
 
-        let _ = self.rfcomm.accept(now, dlci);
-        self.dlcis.set(dlci, slot);
-    }
-
-    fn slot_for_channel(&self, server_channel: u8) -> Option<Slot> {
-        let _ = server_channel;
-        #[cfg(feature = "hfp")]
-        if let Some(gateway) = &self.audio_gateway {
-            #[cfg(feature = "hsp")]
-            if gateway.is_enabled(AudioProfile::Hsp)
-                && server_channel == gateway.server_channel(AudioProfile::Hsp)
-            {
-                return Some(Slot::Hsp);
-            }
-            if gateway.is_enabled(AudioProfile::Hfp)
-                && server_channel == gateway.server_channel(AudioProfile::Hfp)
-            {
-                return Some(Slot::Hfp);
-            }
-        }
-        #[cfg(feature = "spp")]
-        if let Some(spp) = &self.spp
-            && spp.owns_server_channel(server_channel)
-        {
-            return Some(Slot::Spp);
-        }
-        None
+        let _ = slot;
+        self.mux.unbind(dlci);
+        let _ = self.mux.reject(now, dlci);
     }
 
     fn infer_slot(&mut self) -> Option<Slot> {
@@ -876,7 +743,7 @@ impl<
     /// Returns whether the shared session is listening on `server_channel`.
     #[must_use]
     pub fn is_listening_on(&self, server_channel: u8) -> bool {
-        self.rfcomm.is_listening(server_channel)
+        self.mux.is_listening(server_channel)
     }
 }
 
@@ -887,178 +754,6 @@ fn assign(core: &mut impl StackOps, psm: u16, owner: OwnerId) -> Result<(), Erro
     }
 }
 
-#[allow(dead_code)]
-fn earliest(current: Option<Instant>, candidate: Option<Instant>) -> Option<Instant> {
-    match (current, candidate) {
-        (Some(a), Some(b)) => Some(if Instant::reached(b, a) { a } else { b }),
-        (Some(a), None) => Some(a),
-        (None, Some(b)) => Some(b),
-        (None, None) => None,
-    }
-}
-
 fn is_rfcomm_event(event: &Event<'_>) -> bool {
     matches!(event, Event::Connected { .. } | Event::Disconnected { .. }) || event.l2cap().is_some()
-}
-
-enum Step {
-    Incoming {
-        handle: bt_classic_core::ConnHandle,
-        dlci: u8,
-        server_channel: u8,
-    },
-    Opened {
-        handle: bt_classic_core::ConnHandle,
-        dlci: u8,
-    },
-    Data {
-        handle: bt_classic_core::ConnHandle,
-        dlci: u8,
-        len: usize,
-        buffer: [u8; MAX_DATA_EVENT],
-    },
-    Closed {
-        handle: bt_classic_core::ConnHandle,
-        dlci: u8,
-        reason: bt_classic_core::Status,
-    },
-    Credit {
-        handle: bt_classic_core::ConnHandle,
-        dlci: u8,
-        credits: u8,
-    },
-    Error(bt_classic_rfcomm::Error),
-}
-
-/// A view of the SPP serial port sharing the stack's RFCOMM session.
-///
-/// The view borrows the facade and the session together, so the application
-/// can drive SPP control and data transfer without touching the multiplexer.
-#[cfg(feature = "spp")]
-pub struct SppView<
-    's,
-    const RFCOMM_DLCS: usize,
-    const RFCOMM_TX_CAPACITY: usize,
-    const RFCOMM_RX_BACKLOG: usize,
-    const RFCOMM_EVENTS: usize,
-    const SPP_EVENTS: usize,
-> {
-    core: &'s mut SppCore<SPP_EVENTS>,
-    rfcomm:
-        &'s mut RfcommSession<RFCOMM_DLCS, RFCOMM_TX_CAPACITY, RFCOMM_RX_BACKLOG, RFCOMM_EVENTS>,
-}
-
-#[cfg(feature = "spp")]
-impl<
-    's,
-    const RFCOMM_DLCS: usize,
-    const RFCOMM_TX_CAPACITY: usize,
-    const RFCOMM_RX_BACKLOG: usize,
-    const RFCOMM_EVENTS: usize,
-    const SPP_EVENTS: usize,
-> SppView<'s, RFCOMM_DLCS, RFCOMM_TX_CAPACITY, RFCOMM_RX_BACKLOG, RFCOMM_EVENTS, SPP_EVENTS>
-{
-    /// Returns the current SPP state.
-    #[must_use]
-    pub fn state(&self) -> SppState {
-        self.core.state()
-    }
-
-    /// Returns the open RFCOMM DLCI.
-    #[must_use]
-    pub fn dlci(&self) -> Option<u8> {
-        self.core.dlci()
-    }
-
-    /// Returns whether the serial-port data channel is open.
-    #[must_use]
-    pub fn is_connected(&self) -> bool {
-        self.core.is_connected()
-    }
-
-    /// Returns whether the server is listening.
-    #[must_use]
-    pub fn is_listening(&self) -> bool {
-        self.core.is_listening()
-    }
-
-    /// Returns whether the transmit buffer has no queued bytes.
-    #[must_use]
-    pub fn tx_is_empty(&self) -> bool {
-        self.core.tx_is_empty(self.rfcomm)
-    }
-
-    /// Returns the next SPP application event.
-    pub fn poll_event(&mut self) -> Option<SppEvent<'_>> {
-        self.core.poll_event()
-    }
-
-    /// Connects to the Serial Port service at `addr`.
-    pub fn connect(&mut self, now: Instant, addr: bt_classic_core::BdAddr) -> Result<(), Error> {
-        self.core.connect(now, addr, self.rfcomm)?;
-        Ok(())
-    }
-
-    /// Connects to `server_channel` at `addr` without SDP discovery.
-    pub fn connect_channel(
-        &mut self,
-        now: Instant,
-        addr: bt_classic_core::BdAddr,
-        server_channel: u8,
-    ) -> Result<(), Error> {
-        self.core
-            .connect_channel(now, addr, server_channel, self.rfcomm)?;
-        Ok(())
-    }
-
-    /// Listens for an inbound Serial Port connection.
-    pub fn listen(&mut self, now: Instant) -> Result<(), Error> {
-        self.core.listen(now, self.rfcomm)?;
-        Ok(())
-    }
-
-    /// Accepts an inbound data channel.
-    pub fn accept(&mut self, now: Instant, dlci: u8) -> Result<(), Error> {
-        self.core.accept(now, dlci, self.rfcomm)?;
-        Ok(())
-    }
-
-    /// Rejects an inbound data channel.
-    pub fn reject(&mut self, now: Instant, dlci: u8) -> Result<(), Error> {
-        self.core.reject(now, dlci, self.rfcomm)?;
-        Ok(())
-    }
-
-    /// Queues bytes for transmission.
-    pub fn send(&mut self, data: &[u8]) -> Result<usize, Error> {
-        self.core.send(data, self.rfcomm).map_err(Into::into)
-    }
-
-    /// Closes the data channel.
-    pub fn close(&mut self, now: Instant) -> Result<(), Error> {
-        self.core.close(now, self.rfcomm)?;
-        Ok(())
-    }
-
-    /// Closes the data channel and the multiplexer.
-    pub fn disconnect(&mut self, now: Instant) -> Result<(), Error> {
-        self.core.disconnect(now, self.rfcomm)?;
-        Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn earliest_selects_the_soonest_deadline() {
-        let now = Instant::from_micros(1_000);
-        let later = Instant::from_micros(5_000);
-        assert_eq!(earliest(None, None), None);
-        assert_eq!(earliest(Some(now), None), Some(now));
-        assert_eq!(earliest(None, Some(later)), Some(later));
-        assert_eq!(earliest(Some(later), Some(now)), Some(now));
-        assert_eq!(earliest(Some(now), Some(later)), Some(now));
-    }
 }

@@ -11,7 +11,8 @@ discovery/PSM/MTU/security policy; a thin `ObexRfcomm` adapter that reassembles
 the RFCOMM byte stream and emits actions for a shared `RfcommSession`; and
 bearer-aware SDP helpers. BIP Image Pull client/server helpers,
 image-properties parsing, and BIP Imaging Responder records use the L2CAP
-adapter.
+adapter. `drive_obex` / `drive_obex_for` apply both halves of an OBEX facade's
+action queue to a core stack and a shared RFCOMM session.
 
 `no_std` by default, allocation-free, and `unsafe`-free. MSRV: 1.95.
 

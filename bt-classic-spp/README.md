@@ -9,6 +9,11 @@ SPP SDP record (`0x1101`), client-side SDP discovery of a peer's RFCOMM server
 channel, byte-stream data transfer, write-readiness reporting, link-security
 gating, and live BTstack interoperability.
 
+`SppCore` is the session-less form for applications that share one RFCOMM
+multiplexer with other profiles. `SppView::new(core, &mut session)` pairs it
+with the caller's session so connect, listen, accept, send, and close can be
+called without threading the session through every argument.
+
 `no_std` by default, allocation-free, and `unsafe`-free. MSRV: 1.95.
 
 ## Features

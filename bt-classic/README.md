@@ -100,8 +100,9 @@ minimal stack.
   **Audio Gateway** roles. Sink, controller, and Hands-Free roles are available
   through the profile crates directly.
 - OBEX profiles (PBAP, MAP), HID, and PAN are not composed yet. Their facades
-  can be driven alongside this stack, but they are not given the shared session
-  automatically.
+  can be driven alongside this stack. Shared-session profiles can pair
+  `bt_classic_rfcomm::RfcommMux` with `bt_classic_obex::drive_obex_for`; HID and
+  PAN use L2CAP/SDP only and can be driven with the core's owner routing.
 - `Config::rfcomm` configures the one shared session. The profile crates' own
   RFCOMM configurations are ignored in the composed path; the umbrella forces
   `auto_accept = false` to route DLCs itself.

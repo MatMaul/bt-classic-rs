@@ -173,8 +173,12 @@ forward-looking plan is in [`PLAN.md`](../PLAN.md).
   core-event routing, action application with per-profile owners, deferred
   action retries, and aggregated deadlines. It composes the A2DP source, AVRCP
   target, HFP/HSP Audio Gateway, and SPP facades behind feature flags. The
-  `composed_source` example drives the same services as `audio_source` through
-  it.
+  shared-session machinery is reusable outside the umbrella:
+  `bt-classic-rfcomm::RfcommRouter`/`RfcommMux` provide the channel/DLCI routing
+  and event pump, `bt-classic-spp::SppView` pairs a session-less SPP core with a
+  caller-owned session, and `bt-classic-obex::drive_obex_for` applies an OBEX
+  facade's L2CAP/SDP and RFCOMM actions. The `composed_source` example drives
+  the same services as `audio_source` through it.
 - `bt-classic-embassy` adapter: the async `Runner` selects between `bt-hci`
   controller input, the earliest core/profile deadline, and outbound writes;
   the blocking `BlockingRunner` mirrors it with a non-blocking `step` loop and

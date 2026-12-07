@@ -59,8 +59,9 @@
 //! One `BluetoothStack` represents one controller and one active ACL link,
 //! matching the single-session model of the RFCOMM and profile facades. OBEX
 //! profiles (PBAP, MAP), HID, and PAN are not composed yet; drive them alongside
-//! this stack, or extend it with another facade that takes the same shared
-//! session.
+//! this stack. Shared-session profiles can use
+//! [`bt_classic_rfcomm::RfcommMux`] and [`bt_classic_rfcomm::RfcommRouter`]
+//! directly, or share this stack's session through the same routing model.
 //!
 //! The crate is `no_std`, allocation-free by default, and denies
 //! `unsafe_code`.
@@ -86,6 +87,8 @@ pub use config::{
 pub use error::Error;
 pub use stack::{BluetoothStack, DefaultBluetoothStack, RFCOMM_OWNER};
 
+#[cfg(feature = "spp")]
+pub use bt_classic_spp::SppView;
 #[cfg(feature = "a2dp")]
 pub use stack::A2DP_OWNER;
 #[cfg(feature = "hfp")]
@@ -93,4 +96,4 @@ pub use stack::AUDIO_GATEWAY_OWNER;
 #[cfg(feature = "avrcp")]
 pub use stack::AVRCP_OWNER;
 #[cfg(feature = "spp")]
-pub use stack::{SPP_OWNER, SppView};
+pub use stack::SPP_OWNER;

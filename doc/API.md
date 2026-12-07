@@ -230,7 +230,9 @@ pub fn drive<F: ActionSource, S: StackOps>(/* ... */) -> Result<(), Error>;
 
 `bt_classic_embassy::Actions` mirrors this with `drive_for` and
 `drive_obex_for`. Use the `_for` variant whenever the facade has an `OwnerId`;
-the deferred-action queues preserve the owner across `WouldBlock` retries.
+the deferred-action queues preserve the owner across `WouldBlock` retries. The
+sans-IO `bt_classic_obex::drive_obex_for` is the same helper without the embassy
+runner, so applications that drive an OBEX facade directly can use it.
 
 ## SDP record helpers
 
@@ -403,6 +405,36 @@ impl RfcommSession<...> {
     pub fn handle_timeout(&mut self, now: Instant);
     pub fn next_deadline(&self) -> Option<Instant>;
 }
+
+/// Bounded channel and DLCI routing table for one shared session.
+pub struct RfcommRouter<K, const DLCS: usize = 8, const ROUTES: usize = 8>;
+impl<K: Copy + Eq, ...> RfcommRouter<K, ...> {
+    pub const fn new() -> Self;
+    pub fn register(&mut self, key: K, server_channel: u8) -> bool;
+    pub fn unregister(&mut self, server_channel: u8);
+    pub fn key_for_channel(&self, server_channel: u8) -> Option<K>;
+    pub fn key_for_dlci(&self, dlci: u8) -> Option<K>;
+    pub fn bind(&mut self, dlci: u8, key: K) -> bool;
+    pub fn unbind(&mut self, dlci: u8);
+    pub fn clear_dlcis(&mut self);
+    pub fn clear(&mut self);
+}
+
+/// One shared session plus its routing table.
+pub struct RfcommMux<K, ...>; // owns `RfcommSession` and `RfcommRouter`
+pub enum MuxEvent<K> {
+    Routed { key: K, event: RoutedRfcommEvent },
+    Unrouted(RoutedRfcommEvent),
+}
+impl<K: Copy + Eq, ...> RfcommMux<K, ...> {
+    pub fn new(config: RfcommConfig) -> Result<Self, Error>;
+    pub fn register(&mut self, key: K, server_channel: u8) -> bool;
+    pub fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Error>;
+    pub fn poll_step(&mut self, now: Instant) -> Option<MuxEvent<K>>;
+    pub fn bind(&mut self, dlci: u8, key: K) -> bool;
+    pub fn unbind(&mut self, dlci: u8);
+    pub fn clear_dlcis(&mut self);
+}
 ```
 
 `RfcommSession::poll_action` returns the shared `L2capAction`. Registration is
@@ -416,6 +448,13 @@ accepts them automatically on a listened server channel. Data larger than the
 negotiated frame size is fragmented across UIH frames and paced by the peer's
 credit grants. `tx_free` reports the remaining per-DLC transmit-buffer space,
 and `close_at` is the time-aware form of `close`.
+
+`RfcommRouter` and `RfcommMux` make shared-session composition reusable. A
+profile registers each server channel once; `RfcommMux::poll_step` yields
+`MuxEvent::Routed` for DLCs bound to that channel and `MuxEvent::Unrouted` for
+events no route claimed. `RoutedRfcommEvent` owns a copy of the data, so the
+caller can keep the session borrowed while dispatching to facades. `bt-classic`
+is built on this mux instead of carrying its own routing table.
 
 ## SPP
 
@@ -473,6 +512,10 @@ returns the count; a zero result waits for `WriteReady`. `SppConfig::rfcomm`
 leaves inbound acceptance manual or automatic, matching the RFCOMM session.
 `close` releases only the data DLC; `disconnect` tears down the multiplexer and
 L2CAP channel.
+
+`SppCore` is the session-less form. `SppView::new(core, &mut rfcomm)` borrows the
+core together with a caller-owned session, which is the same ergonomic surface
+`bt-classic` exposes through `BluetoothStack::spp`.
 
 ## HSP and HFP
 
@@ -760,8 +803,9 @@ pub struct ObexRfcommConfig {
 - Apply RFCOMM actions to the shared session with `RfcommObexAction::apply`.
   After an RFCOMM `Send`, call `send_complete(result)`; `WouldBlock` keeps the
   packet queued and returns the same bytes on the next poll.
-  `bt_classic_embassy::Actions::drive_obex` drives a facade together with a
-  shared `RfcommSession`.
+  `bt_classic_obex::drive_obex` / `drive_obex_for` drives a facade together
+  with a shared `RfcommSession`; `bt_classic_embassy::Actions` re-exports the
+  same helper for the embassy runner.
 - OBEX CONNECT, DISCONNECT, GET, PUT, ABORT, and SETPATH are implemented;
   unsupported operations are rejected with the proper OBEX response.
 - Headers: Name, Type, Length, Body/EndOfBody, ConnectionId,

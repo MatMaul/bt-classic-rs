@@ -445,34 +445,7 @@ impl Actions {
         F: bt_classic_obex::ObexActionSource,
         S: bt_classic_core::StackOps,
     {
-        while let Some(action) = facade.poll_obex_action() {
-            match action {
-                bt_classic_obex::ObexAction::L2cap(action) => {
-                    action
-                        .apply_for(owner, stack, now, &mut self.pending)
-                        .map_err(bt_classic_obex::Error::Core)?;
-                }
-                bt_classic_obex::ObexAction::Rfcomm(bt_classic_obex::RfcommObexAction::Send {
-                    dlci,
-                    data,
-                }) => {
-                    let result = rfcomm.send(dlci, data);
-                    let blocked = result == Err(bt_classic_rfcomm::Error::WouldBlock);
-                    facade.obex_send_complete(result);
-                    if blocked {
-                        break;
-                    }
-                }
-                bt_classic_obex::ObexAction::Rfcomm(action) => {
-                    action
-                        .apply(rfcomm, now)
-                        .map_err(bt_classic_obex::Error::Rfcomm)?;
-                }
-            }
-        }
-        self.pending
-            .retry(stack, now)
-            .map_err(bt_classic_obex::Error::Core)
+        bt_classic_obex::drive_obex_for(facade, owner, rfcomm, now, stack, &mut self.pending)
     }
 
     /// Returns the retry queue for advanced use.

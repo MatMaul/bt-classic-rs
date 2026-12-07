@@ -44,6 +44,7 @@ extern crate std;
 
 pub mod action;
 pub mod bip;
+pub mod drive;
 mod error;
 pub mod header;
 mod l2cap;
@@ -64,6 +65,7 @@ pub use bip::{
     COVER_ART_TARGET, COVER_ART_UUID, IMAGE_PROPERTIES_TYPE, IMAGE_TYPE, ImageHandle,
     ImageProperties, LINKED_THUMBNAIL_TYPE,
 };
+pub use drive::{drive_obex, drive_obex_for};
 pub use error::Error;
 pub use header::{Bytes, Header, HeaderIter, PacketWriter};
 pub use l2cap::{DefaultObexL2cap, ObexL2cap, ObexL2capConfig};

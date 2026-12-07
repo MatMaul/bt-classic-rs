@@ -48,12 +48,16 @@ extern crate std;
 mod error;
 pub mod frame;
 pub mod mcc;
+pub mod mux;
+pub mod router;
 pub mod sdp;
 pub mod session;
 
 pub use error::{Error, FrameError};
 pub use frame::PSM;
 pub use mcc::{Mcc, MccType, Msc, Pn, Rls, Rpn};
+pub use mux::{DefaultRfcommMux, MuxEvent, RfcommMux, RoutedRfcommEvent};
+pub use router::RfcommRouter;
 pub use sdp::ServerChannels;
 pub use session::{
     DEFAULT_INITIAL_CREDITS, DEFAULT_L2CAP_MTU, DEFAULT_MAX_FRAME_SIZE, DEFAULT_PSM_POLICY,

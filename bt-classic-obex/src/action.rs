@@ -103,9 +103,10 @@ impl RfcommObexAction<'_> {
 
 /// A facade that emits [`ObexAction`] values.
 ///
-/// Composed applications use this trait with
-/// `bt_classic_embassy::Actions::drive_obex` (or apply the actions directly) so
-/// SDP/L2CAP operations and RFCOMM lifecycle/data operations share one queue.
+/// Composed applications use this trait with [`crate::drive_obex`] (or
+/// [`crate::drive_obex_for`]) so SDP/L2CAP operations and RFCOMM lifecycle/data
+/// operations share one queue. `bt_classic_embassy::Actions` also delegates its
+/// OBEX driver to this helper.
 pub trait ObexActionSource {
     /// Returns the next queued action.
     fn poll_obex_action(&mut self) -> Option<ObexAction<'_>>;

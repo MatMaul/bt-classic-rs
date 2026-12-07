@@ -47,6 +47,7 @@ pub mod sdp;
 mod profile;
 mod session;
 mod shared;
+mod view;
 
 /// Composes a static SDP service record. See [`bt_classic_core::sdp_record`].
 pub use bt_classic_core::sdp_record;
@@ -56,6 +57,7 @@ pub use error::Error;
 pub use profile::{SppConfig, SppEvent, SppState};
 pub use session::{DefaultSpp, Spp};
 pub use shared::{DefaultSppCore, SppCore};
+pub use view::SppView;
 
 /// Re-exported for applications that build an SPP service record.
 pub use sdp::{SERIAL_PORT_HANDLE, SPP_PROFILE, SPP_VERSION};
