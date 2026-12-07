@@ -6,9 +6,9 @@
 //! assign owners, route core events, poll and apply actions, share one RFCOMM
 //! multiplexer, and aggregate timers. [`BluetoothStack`] does that work once:
 //!
-//! - one shared [`bt_classic_rfcomm::RfcommSession`] per ACL link, with inbound
-//!   DLCs routed to HFP, HSP, or SPP by server channel and subsequent traffic
-//!   routed by DLCI,
+//! - one shared [`bt_classic_rfcomm::RfcommMux`] per ACL link, with inbound
+//!   DLCs routed to HFP, HSP, SPP, PBAP, or MAP by server channel and subsequent
+//!   traffic routed by DLCI,
 //! - owner-tagged delivery of core events to the matching facade,
 //! - action polling and application with the correct [`OwnerId`](bt_classic_core::OwnerId),
 //! - deferred-action retries through one
@@ -24,9 +24,14 @@
 //!   enabled at listen time).
 //! - `hsp` — also allow HSP to be enabled. Implies `hfp`.
 //! - `spp` — SPP serial port over the shared session.
+//! - `pbap` — PBAP Phonebook Server (PSE) over OBEX. Opt-in.
+//! - `map` — MAP MAS and MNS servers over OBEX. Opt-in.
 //! - `alloc`, `defmt`, `log` — forwarded to the profile crates.
 //!
-//! The default set enables every implemented profile.
+//! The default set enables the audio and serial profiles. `pbap` and `map` are
+//! opt-in. PBAP PSE and MAP MAS share the OBEX L2CAP PSM, so `Config` exposes a
+//! single `ObexServerConfig` choice; MAP MNS uses its own PSM and can coexist
+//! with PBAP.
 //!
 //! # Const generics
 //!
@@ -57,11 +62,11 @@
 //! # Scope
 //!
 //! One `BluetoothStack` represents one controller and one active ACL link,
-//! matching the single-session model of the RFCOMM and profile facades. OBEX
-//! profiles (PBAP, MAP), HID, and PAN are not composed yet; drive them alongside
-//! this stack. Shared-session profiles can use
+//! matching the single-session model of the RFCOMM and profile facades. HID and
+//! PAN are not composed; their L2CAP/SDP facades can be driven alongside this
+//! stack with the core's owner routing. Other shared-session profiles can use
 //! [`bt_classic_rfcomm::RfcommMux`] and [`bt_classic_rfcomm::RfcommRouter`]
-//! directly, or share this stack's session through the same routing model.
+//! directly, or pair `bt_classic_obex::drive_obex_for` with an OBEX facade.
 //!
 //! The crate is `no_std`, allocation-free by default, and denies
 //! `unsafe_code`.
@@ -79,6 +84,8 @@ mod stack;
 
 #[cfg(feature = "hfp")]
 pub use config::AgConfig;
+#[cfg(any(feature = "pbap", feature = "map"))]
+pub use config::ObexServerConfig;
 pub use config::{
     Config, DEFAULT_AUDIO_EVENTS, DEFAULT_AUDIO_SCO_PACKET, DEFAULT_RFCOMM_DLCS,
     DEFAULT_RFCOMM_EVENTS, DEFAULT_RFCOMM_FRAME_SIZE, DEFAULT_RFCOMM_RX_BACKLOG,
@@ -95,5 +102,9 @@ pub use stack::A2DP_OWNER;
 pub use stack::AUDIO_GATEWAY_OWNER;
 #[cfg(feature = "avrcp")]
 pub use stack::AVRCP_OWNER;
+#[cfg(feature = "map")]
+pub use stack::MAP_NOTIFICATION_OWNER;
+#[cfg(any(feature = "pbap", feature = "map"))]
+pub use stack::OBEX_OWNER;
 #[cfg(feature = "spp")]
 pub use stack::SPP_OWNER;

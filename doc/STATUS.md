@@ -169,10 +169,12 @@ forward-looking plan is in [`PLAN.md`](../PLAN.md).
   interoperability is not implemented yet; the interop harness has no virtual
   Ethernet peer.
 - Composed stack: `bt-classic` provides `BluetoothStack`, one shared
-  RFCOMM multiplexer for HFP, HSP, SPP (and future OBEX profiles), owner-tagged
+  RFCOMM multiplexer for HFP, HSP, SPP, PBAP, and MAP, owner-tagged
   core-event routing, action application with per-profile owners, deferred
   action retries, and aggregated deadlines. It composes the A2DP source, AVRCP
-  target, HFP/HSP Audio Gateway, and SPP facades behind feature flags. The
+  target, HFP/HSP Audio Gateway, and SPP facades behind feature flags, plus the
+  opt-in PBAP PSE, MAP MAS, and MAP MNS servers. PBAP and MAP MAS share the OBEX
+  L2CAP PSM, so `Config::obex_server` selects one; MAP MNS has its own PSM. The
   shared-session machinery is reusable outside the umbrella:
   `bt-classic-rfcomm::RfcommRouter`/`RfcommMux` provide the channel/DLCI routing
   and event pump, `bt-classic-spp::SppView` pairs a session-less SPP core with a

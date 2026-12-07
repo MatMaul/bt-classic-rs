@@ -528,6 +528,13 @@ multiplexer (and therefore every RFCOMM profile). The stack is const-generic
 over the session and profile queue capacities, with `DefaultBluetoothStack`
 naming the defaults. See [`bt-classic/README.md`](../bt-classic/README.md).
 
+PBAP PSE, MAP MAS, and MAP MNS are optional servers in the umbrella. PBAP and
+MAP MAS both use the OBEX L2CAP PSM `0x1001`, so `Config` exposes a single
+`ObexServerConfig` rather than two independent fields; MAP MNS uses PSM `0x1003`
+and can run alongside PBAP. Their RFCOMM server channels are registered in the
+same mux, and `service` drives their combined L2CAP/SDP and RFCOMM action queues
+with `bt_classic_obex::drive_obex_for`.
+
 ## `bt-classic-embassy` adapter
 
 The core must not depend on `bt-hci`. `bt-classic-embassy` translates at the

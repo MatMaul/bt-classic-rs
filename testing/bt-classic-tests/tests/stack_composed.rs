@@ -1,9 +1,13 @@
 //! Composed-facade tests for `bt-classic`.
 
+#[cfg(feature = "map")]
+use bt_classic::MAP_NOTIFICATION_OWNER;
 use bt_classic::{
     A2DP_OWNER, AUDIO_GATEWAY_OWNER, AVRCP_OWNER, AgConfig, BluetoothStack, Config,
     DefaultBluetoothStack, Media, RFCOMM_OWNER, SPP_OWNER,
 };
+#[cfg(any(feature = "pbap", feature = "map"))]
+use bt_classic::{OBEX_OWNER, ObexServerConfig};
 use bt_classic_core::pcm::{PcmBuffers, PcmRing};
 use bt_classic_core::{
     AttributeRange, ChannelDirection, ChannelId, ConnHandle, ConnectionResult, Error, L2capAction,
@@ -333,6 +337,65 @@ fn listen_registers_every_server_channel_once_the_link_is_up() {
     assert!(fixture.stack.is_listening_on(HSP_CHANNEL));
     assert!(fixture.stack.is_listening_on(SPP_CHANNEL));
     assert!(!fixture.stack.is_listening_on(9));
+}
+
+#[cfg(feature = "pbap")]
+#[test]
+fn pbap_server_registers_its_psm_and_server_channel() {
+    let mut fixture = fixture_unlistened_with(|config| {
+        config.obex_server = Some(ObexServerConfig::Pbap(bt_classic_pbap::PbapConfig {
+            security: Some(bt_classic_core::SecurityRequirements::NONE),
+            rfcomm_server_channel: 6,
+            ..bt_classic_pbap::PbapConfig::DEFAULT
+        }));
+    });
+
+    assert!(fixture.stack.uses_rfcomm());
+    assert_eq!(
+        fixture.fake.owner_of(bt_classic_pbap::PSM),
+        Some(OBEX_OWNER)
+    );
+    assert!(fixture.stack.pbap().is_some());
+
+    let now = bt_classic_core::Instant::ZERO;
+    fixture.stack.listen(now).unwrap();
+    fixture
+        .stack
+        .handle_event(now, RoutedEvent::new(connected_event(), None));
+    fixture.stack.service(now, &mut fixture.fake).unwrap();
+    assert!(fixture.stack.is_listening_on(6));
+}
+
+#[cfg(feature = "map")]
+#[test]
+fn map_servers_register_their_psms_and_server_channels() {
+    let map_config = bt_classic_map::MapConfig {
+        security: Some(bt_classic_core::SecurityRequirements::NONE),
+        mas_rfcomm_server_channel: 7,
+        mns_rfcomm_server_channel: 8,
+        ..bt_classic_map::MapConfig::DEFAULT
+    };
+    let mut fixture = fixture_unlistened_with(|config| {
+        config.obex_server = Some(ObexServerConfig::Map(map_config));
+        config.map_notification = Some(map_config);
+    });
+
+    assert_eq!(fixture.fake.owner_of(bt_classic_map::PSM), Some(OBEX_OWNER));
+    assert_eq!(
+        fixture.fake.owner_of(bt_classic_map::MNS_PSM),
+        Some(MAP_NOTIFICATION_OWNER)
+    );
+    assert!(fixture.stack.map().is_some());
+    assert!(fixture.stack.map_notification().is_some());
+
+    let now = bt_classic_core::Instant::ZERO;
+    fixture.stack.listen(now).unwrap();
+    fixture
+        .stack
+        .handle_event(now, RoutedEvent::new(connected_event(), None));
+    fixture.stack.service(now, &mut fixture.fake).unwrap();
+    assert!(fixture.stack.is_listening_on(7));
+    assert!(fixture.stack.is_listening_on(8));
 }
 
 #[test]

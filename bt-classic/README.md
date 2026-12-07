@@ -12,6 +12,8 @@ The profile crates stay independent and sans-IO. This crate composes them:
 - `bt-classic-avrcp` — AVRCP Target
 - `bt-classic-hfp` — HFP and HSP Audio Gateway engines
 - `bt-classic-spp` — SPP serial port
+- `bt-classic-pbap` — PBAP Phonebook Server (PSE), optional
+- `bt-classic-map` — MAP MAS and MNS servers, optional
 
 ## Why
 
@@ -45,6 +47,8 @@ let media = Media::new()
 let mut config = Config::default();
 // Optional: select the Audio Gateway roles enabled by `listen`.
 config.audio_gateway = Some(AgConfig::new(3, 4).with_roles(true, false));
+// Optional, with the `pbap` feature: run the PBAP server.
+// config.obex_server = Some(ObexServerConfig::Pbap(PbapConfig::DEFAULT));
 
 let mut stack = BluetoothStack::new(config, media)?;
 
@@ -85,24 +89,32 @@ and spell out smaller values on a constrained target, for example
 | `hfp` | HFP and HSP Audio Gateway engines |
 | `hsp` | Also enable HSP at listen time (implies `hfp`) |
 | `spp` | SPP serial port |
+| `pbap` | PBAP Phonebook Server (PSE), opt-in |
+| `map` | MAP MAS and MNS servers, opt-in |
 | `alloc` | Heap-backed collections in the profile crates |
 | `defmt` | `defmt::Format` for log-friendly values |
 | `log` | Render log records through `log` |
 
-The default set enables every implemented profile. Disable features to build a
-minimal stack.
+The default set enables the audio and serial profiles. `pbap` and `map` are
+opt-in because they add the OBEX server state machines. PBAP PSE and MAP MAS
+both use the OBEX L2CAP PSM `0x1001`, so a stack runs one of them at a time;
+MAP MNS uses its own PSM and can coexist with PBAP.
 
 ## Scope and limitations
 
 - One `BluetoothStack` represents one controller and one active ACL link,
   matching the single-session model of the profile crates.
-- The umbrella implements the A2DP **source**, AVRCP **target**, and HFP/HSP
-  **Audio Gateway** roles. Sink, controller, and Hands-Free roles are available
-  through the profile crates directly.
-- OBEX profiles (PBAP, MAP), HID, and PAN are not composed yet. Their facades
-  can be driven alongside this stack. Shared-session profiles can pair
-  `bt_classic_rfcomm::RfcommMux` with `bt_classic_obex::drive_obex_for`; HID and
-  PAN use L2CAP/SDP only and can be driven with the core's owner routing.
+- The umbrella implements the A2DP **source**, AVRCP **target**, HFP/HSP
+  **Audio Gateway**, SPP, and (opt-in) PBAP **PSE**, MAP **MAS**, and MAP **MNS**
+  roles. Sink, controller, Hands-Free, PBAP client, and MAP client roles are
+  available through the profile crates directly.
+- PBAP PSE and MAP MAS both use the OBEX L2CAP PSM `0x1001`, so `Config`
+  exposes a single `ObexServerConfig` choice instead of two independent fields.
+  MAP MNS uses PSM `0x1003` and can run alongside PBAP.
+- HID and PAN are not composed. Their facades use L2CAP/SDP only and can be
+  driven alongside this stack with the core's owner routing. Shared-session
+  profiles can pair `bt_classic_rfcomm::RfcommMux` with
+  `bt_classic_obex::drive_obex_for`.
 - `Config::rfcomm` configures the one shared session. The profile crates' own
   RFCOMM configurations are ignored in the composed path; the umbrella forces
   `auto_accept = false` to route DLCs itself.
@@ -110,8 +122,8 @@ minimal stack.
   gateway core. Either role can be disabled at runtime through `AgConfig` role
   flags or selected with `BluetoothStack::listen_for`.
 - `BluetoothStack::disconnect_rfcomm` tears down the one shared multiplexer and
-  therefore every RFCOMM profile (HFP/HSP SLCs and SPP); A2DP and AVRCP use
-  independent L2CAP channels and are unaffected.
+  therefore every RFCOMM profile (HFP/HSP SLCs, SPP, PBAP, and MAP); A2DP and
+  AVRCP use independent L2CAP channels and are unaffected.
 
 Profile crates expose single-profile facades and session-less cores;
 combinations of profiles that share one multiplexer live in this crate.

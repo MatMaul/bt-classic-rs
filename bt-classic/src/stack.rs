@@ -11,11 +11,19 @@ use bt_classic_avrcp::{BROWSING_PSM, CONTROL_PSM, DefaultAvrcpTarget};
 use bt_classic_hfp::HspState;
 #[cfg(feature = "hfp")]
 use bt_classic_hfp::{AudioProfile, GatewayCore, HfpState};
+#[cfg(feature = "map")]
+use bt_classic_map::{DefaultMapNotificationServer, DefaultMapServer};
+#[cfg(any(feature = "pbap", feature = "map"))]
+use bt_classic_obex::ObexActionSource;
+#[cfg(feature = "pbap")]
+use bt_classic_pbap::DefaultPbapServer;
 #[cfg(feature = "spp")]
 use bt_classic_spp::{SppCore, SppState, SppView};
 
 #[cfg(feature = "hfp")]
 use crate::config::AgConfig;
+#[cfg(any(feature = "pbap", feature = "map"))]
+use crate::config::ObexServerConfig;
 use crate::config::{
     Config, DEFAULT_AUDIO_EVENTS, DEFAULT_AUDIO_SCO_PACKET, DEFAULT_RFCOMM_DLCS,
     DEFAULT_RFCOMM_EVENTS, DEFAULT_RFCOMM_RX_BACKLOG, DEFAULT_RFCOMM_TX_CAPACITY,
@@ -37,6 +45,12 @@ pub const AUDIO_GATEWAY_OWNER: OwnerId = OwnerId::new(4);
 /// The owner assigned to the SPP serial port.
 #[cfg(feature = "spp")]
 pub const SPP_OWNER: OwnerId = OwnerId::new(5);
+/// The owner assigned to the PBAP or MAP MAS server.
+#[cfg(any(feature = "pbap", feature = "map"))]
+pub const OBEX_OWNER: OwnerId = OwnerId::new(6);
+/// The owner assigned to the MAP notification server.
+#[cfg(feature = "map")]
+pub const MAP_NOTIFICATION_OWNER: OwnerId = OwnerId::new(7);
 
 /// The number of RFCOMM server channels tracked for inbound routing.
 const ROUTED_PROFILES: usize = 8;
@@ -49,6 +63,115 @@ enum Slot {
     Hsp,
     #[cfg(feature = "spp")]
     Spp,
+    #[cfg(any(feature = "pbap", feature = "map"))]
+    Obex,
+    #[cfg(feature = "map")]
+    MapNotification,
+}
+
+/// The PBAP PSE or MAP MAS facade, chosen by [`ObexServerConfig`].
+#[cfg(any(feature = "pbap", feature = "map"))]
+enum ObexFacade {
+    #[cfg(feature = "pbap")]
+    Pbap(DefaultPbapServer),
+    #[cfg(feature = "map")]
+    Map(DefaultMapServer),
+}
+
+#[cfg(any(feature = "pbap", feature = "map"))]
+impl ObexFacade {
+    fn register_psms(&self, core: &mut impl StackOps) -> Result<(), Error> {
+        match self {
+            #[cfg(feature = "pbap")]
+            Self::Pbap(pbap) => pbap.register_psms(core).map_err(Error::Core),
+            #[cfg(feature = "map")]
+            Self::Map(map) => map.register_psms(core).map_err(Error::Core),
+        }
+    }
+
+    fn listen(&mut self, now: Instant) -> Result<(), Error> {
+        match self {
+            #[cfg(feature = "pbap")]
+            Self::Pbap(pbap) => pbap.listen(now).map_err(Error::Pbap),
+            #[cfg(feature = "map")]
+            Self::Map(map) => map.listen(now).map_err(Error::Map),
+        }
+    }
+
+    fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Error> {
+        match self {
+            #[cfg(feature = "pbap")]
+            Self::Pbap(pbap) => pbap.handle_core_event(now, event).map_err(Error::Pbap),
+            #[cfg(feature = "map")]
+            Self::Map(map) => map.handle_core_event(now, event).map_err(Error::Map),
+        }
+    }
+
+    fn handle_rfcomm_event(&mut self, now: Instant, event: &RfcommEvent<'_>) -> Result<(), Error> {
+        match self {
+            #[cfg(feature = "pbap")]
+            Self::Pbap(pbap) => pbap.handle_rfcomm_event(now, event).map_err(Error::Pbap),
+            #[cfg(feature = "map")]
+            Self::Map(map) => map.handle_rfcomm_event(now, event).map_err(Error::Map),
+        }
+    }
+
+    fn handle_timeout(&mut self, now: Instant) {
+        match self {
+            #[cfg(feature = "pbap")]
+            Self::Pbap(pbap) => pbap.handle_timeout(now),
+            #[cfg(feature = "map")]
+            Self::Map(map) => map.handle_timeout(now),
+        }
+    }
+
+    fn next_deadline(&self) -> Option<Instant> {
+        match self {
+            #[cfg(feature = "pbap")]
+            Self::Pbap(pbap) => pbap.next_deadline(),
+            #[cfg(feature = "map")]
+            Self::Map(map) => map.next_deadline(),
+        }
+    }
+
+    fn rfcomm_server_channel(&self) -> u8 {
+        match self {
+            #[cfg(feature = "pbap")]
+            Self::Pbap(pbap) => pbap.rfcomm_server_channel(),
+            #[cfg(feature = "map")]
+            Self::Map(map) => map.rfcomm_server_channel(),
+        }
+    }
+
+    fn l2cap_psm(&self) -> u16 {
+        match self {
+            #[cfg(feature = "pbap")]
+            Self::Pbap(pbap) => pbap.l2cap_psm(),
+            #[cfg(feature = "map")]
+            Self::Map(map) => map.l2cap_psm(),
+        }
+    }
+}
+
+#[cfg(any(feature = "pbap", feature = "map"))]
+impl ObexActionSource for ObexFacade {
+    fn poll_obex_action(&mut self) -> Option<bt_classic_obex::ObexAction<'_>> {
+        match self {
+            #[cfg(feature = "pbap")]
+            Self::Pbap(pbap) => pbap.poll_action(),
+            #[cfg(feature = "map")]
+            Self::Map(map) => map.poll_action(),
+        }
+    }
+
+    fn obex_send_complete(&mut self, result: Result<(), bt_classic_rfcomm::Error>) {
+        match self {
+            #[cfg(feature = "pbap")]
+            Self::Pbap(pbap) => pbap.send_complete(result),
+            #[cfg(feature = "map")]
+            Self::Map(map) => map.send_complete(result),
+        }
+    }
 }
 
 /// The HFP/HSP roles enabled at listen time.
@@ -130,6 +253,10 @@ pub struct BluetoothStack<
     audio_roles: AudioRoles,
     #[cfg(feature = "spp")]
     spp: Option<SppCore<SPP_EVENTS>>,
+    #[cfg(any(feature = "pbap", feature = "map"))]
+    obex: Option<ObexFacade>,
+    #[cfg(feature = "map")]
+    map_notification: Option<DefaultMapNotificationServer>,
     marker: core::marker::PhantomData<&'a ()>,
 }
 
@@ -210,6 +337,23 @@ impl<
         #[cfg(feature = "spp")]
         let spp = config.spp.map(SppCore::<SPP_EVENTS>::new).transpose()?;
 
+        #[cfg(any(feature = "pbap", feature = "map"))]
+        let obex = match config.obex_server {
+            #[cfg(feature = "pbap")]
+            Some(ObexServerConfig::Pbap(pbap)) => {
+                Some(ObexFacade::Pbap(DefaultPbapServer::new(pbap)?))
+            }
+            #[cfg(feature = "map")]
+            Some(ObexServerConfig::Map(map)) => Some(ObexFacade::Map(DefaultMapServer::new(map)?)),
+            _ => None,
+        };
+
+        #[cfg(feature = "map")]
+        let map_notification = config
+            .map_notification
+            .map(DefaultMapNotificationServer::new)
+            .transpose()?;
+
         #[cfg(feature = "hfp")]
         if let Some(gateway) = &audio_gateway {
             let _ = mux.register(Slot::Hfp, gateway.server_channel(AudioProfile::Hfp));
@@ -219,6 +363,14 @@ impl<
         #[cfg(feature = "spp")]
         if let Some(spp) = &spp {
             let _ = mux.register(Slot::Spp, spp.config().server_channel);
+        }
+        #[cfg(any(feature = "pbap", feature = "map"))]
+        if let Some(obex) = &obex {
+            let _ = mux.register(Slot::Obex, obex.rfcomm_server_channel());
+        }
+        #[cfg(feature = "map")]
+        if let Some(mns) = &map_notification {
+            let _ = mux.register(Slot::MapNotification, mns.rfcomm_server_channel());
         }
 
         Ok(Self {
@@ -234,6 +386,10 @@ impl<
             audio_roles: AudioRoles::from_config(config.audio_gateway),
             #[cfg(feature = "spp")]
             spp,
+            #[cfg(any(feature = "pbap", feature = "map"))]
+            obex,
+            #[cfg(feature = "map")]
+            map_notification,
             marker: core::marker::PhantomData,
         })
     }
@@ -259,6 +415,18 @@ impl<
             target.register_psms(core)?;
             assign(core, CONTROL_PSM, AVRCP_OWNER)?;
             assign(core, BROWSING_PSM, AVRCP_OWNER)?;
+        }
+
+        #[cfg(any(feature = "pbap", feature = "map"))]
+        if let Some(obex) = &self.obex {
+            obex.register_psms(core)?;
+            assign(core, obex.l2cap_psm(), OBEX_OWNER)?;
+        }
+
+        #[cfg(feature = "map")]
+        if let Some(mns) = &self.map_notification {
+            mns.register_psms(core)?;
+            assign(core, mns.l2cap_psm(), MAP_NOTIFICATION_OWNER)?;
         }
 
         Ok(())
@@ -293,6 +461,16 @@ impl<
         #[cfg(feature = "spp")]
         if let Some(spp) = self.spp.as_mut() {
             spp.listen(now, &mut self.mux)?;
+        }
+
+        #[cfg(any(feature = "pbap", feature = "map"))]
+        if let Some(obex) = self.obex.as_mut() {
+            obex.listen(now)?;
+        }
+
+        #[cfg(feature = "map")]
+        if let Some(mns) = self.map_notification.as_mut() {
+            mns.listen(now)?;
         }
 
         Ok(())
@@ -372,6 +550,20 @@ impl<
         {
             let _ = spp.handle_core_event(now, &routed.event, &mut self.mux);
         }
+
+        #[cfg(any(feature = "pbap", feature = "map"))]
+        if routed.is_for(OBEX_OWNER)
+            && let Some(obex) = self.obex.as_mut()
+        {
+            let _ = obex.handle_core_event(now, &routed.event);
+        }
+
+        #[cfg(feature = "map")]
+        if routed.is_for(MAP_NOTIFICATION_OWNER)
+            && let Some(mns) = self.map_notification.as_mut()
+        {
+            let _ = mns.handle_core_event(now, &routed.event);
+        }
     }
 
     /// Polls every facade, applies the queued actions with the correct owner,
@@ -402,6 +594,30 @@ impl<
             while let Some(action) = spp.poll_action() {
                 action.apply_for(SPP_OWNER, core, now, &mut self.pending)?;
             }
+        }
+
+        #[cfg(any(feature = "pbap", feature = "map"))]
+        if let Some(obex) = self.obex.as_mut() {
+            bt_classic_obex::drive_obex_for(
+                obex,
+                OBEX_OWNER,
+                &mut self.mux,
+                now,
+                core,
+                &mut self.pending,
+            )?;
+        }
+
+        #[cfg(feature = "map")]
+        if let Some(mns) = self.map_notification.as_mut() {
+            bt_classic_obex::drive_obex_for(
+                mns,
+                MAP_NOTIFICATION_OWNER,
+                &mut self.mux,
+                now,
+                core,
+                &mut self.pending,
+            )?;
         }
 
         while let Some(action) = self.mux.poll_action() {
@@ -438,6 +654,16 @@ impl<
             spp.handle_timeout(now);
         }
 
+        #[cfg(any(feature = "pbap", feature = "map"))]
+        if let Some(obex) = self.obex.as_mut() {
+            obex.handle_timeout(now);
+        }
+
+        #[cfg(feature = "map")]
+        if let Some(mns) = self.map_notification.as_mut() {
+            mns.handle_timeout(now);
+        }
+
         self.drain_rfcomm(now);
     }
 
@@ -465,6 +691,16 @@ impl<
         #[cfg(feature = "spp")]
         if let Some(spp) = &self.spp {
             deadline = bt_classic_core::earliest([deadline, spp.next_deadline()]);
+        }
+
+        #[cfg(any(feature = "pbap", feature = "map"))]
+        if let Some(obex) = &self.obex {
+            deadline = bt_classic_core::earliest([deadline, obex.next_deadline()]);
+        }
+
+        #[cfg(feature = "map")]
+        if let Some(mns) = &self.map_notification {
+            deadline = bt_classic_core::earliest([deadline, mns.next_deadline()]);
         }
 
         deadline
@@ -511,6 +747,14 @@ impl<
         {
             used |= self.spp.is_some();
         }
+        #[cfg(any(feature = "pbap", feature = "map"))]
+        {
+            used |= self.obex.is_some();
+        }
+        #[cfg(feature = "map")]
+        {
+            used |= self.map_notification.is_some();
+        }
         used
     }
 
@@ -552,6 +796,37 @@ impl<
     > {
         let core = self.spp.as_mut()?;
         Some(SppView::new(core, &mut self.mux))
+    }
+
+    /// Returns the PBAP server, when it is the configured OBEX server.
+    #[cfg(feature = "pbap")]
+    #[must_use]
+    pub fn pbap(&mut self) -> Option<&mut DefaultPbapServer> {
+        match self.obex.as_mut()? {
+            #[cfg(feature = "pbap")]
+            ObexFacade::Pbap(pbap) => Some(pbap),
+            #[cfg(feature = "map")]
+            ObexFacade::Map(_) => None,
+        }
+    }
+
+    /// Returns the MAP MAS server, when it is the configured OBEX server.
+    #[cfg(feature = "map")]
+    #[must_use]
+    pub fn map(&mut self) -> Option<&mut DefaultMapServer> {
+        match self.obex.as_mut()? {
+            #[cfg(feature = "pbap")]
+            ObexFacade::Pbap(_) => None,
+            #[cfg(feature = "map")]
+            ObexFacade::Map(map) => Some(map),
+        }
+    }
+
+    /// Returns the MAP notification server, when enabled.
+    #[cfg(feature = "map")]
+    #[must_use]
+    pub fn map_notification(&mut self) -> Option<&mut DefaultMapNotificationServer> {
+        self.map_notification.as_mut()
     }
 
     /// Returns the shared RFCOMM multiplexer's bound ACL handle, when open.
@@ -656,6 +931,38 @@ impl<
             return;
         }
 
+        #[cfg(any(feature = "pbap", feature = "map"))]
+        if slot == Slot::Obex {
+            if let Some(obex) = self.obex.as_mut() {
+                let event = RfcommEvent::Incoming {
+                    handle,
+                    dlci,
+                    server_channel,
+                };
+                let _ = obex.handle_rfcomm_event(now, &event);
+            } else {
+                self.mux.unbind(dlci);
+                let _ = self.mux.reject(now, dlci);
+            }
+            return;
+        }
+
+        #[cfg(feature = "map")]
+        if slot == Slot::MapNotification {
+            if let Some(mns) = self.map_notification.as_mut() {
+                let event = RfcommEvent::Incoming {
+                    handle,
+                    dlci,
+                    server_channel,
+                };
+                let _ = mns.handle_rfcomm_event(now, &event);
+            } else {
+                self.mux.unbind(dlci);
+                let _ = self.mux.reject(now, dlci);
+            }
+            return;
+        }
+
         let _ = slot;
         self.mux.unbind(dlci);
         let _ = self.mux.reject(now, dlci);
@@ -702,6 +1009,18 @@ impl<
                     let _ = spp.handle_rfcomm_event(now, event);
                 }
             }
+            #[cfg(any(feature = "pbap", feature = "map"))]
+            Some(Slot::Obex) => {
+                if let Some(obex) = self.obex.as_mut() {
+                    let _ = obex.handle_rfcomm_event(now, event);
+                }
+            }
+            #[cfg(feature = "map")]
+            Some(Slot::MapNotification) => {
+                if let Some(mns) = self.map_notification.as_mut() {
+                    let _ = mns.handle_rfcomm_event(now, event);
+                }
+            }
             _ => {}
         }
     }
@@ -715,6 +1034,14 @@ impl<
         #[cfg(feature = "spp")]
         if let Some(spp) = self.spp.as_mut() {
             let _ = spp.handle_rfcomm_event(now, event);
+        }
+        #[cfg(any(feature = "pbap", feature = "map"))]
+        if let Some(obex) = self.obex.as_mut() {
+            let _ = obex.handle_rfcomm_event(now, event);
+        }
+        #[cfg(feature = "map")]
+        if let Some(mns) = self.map_notification.as_mut() {
+            let _ = mns.handle_rfcomm_event(now, event);
         }
     }
 }

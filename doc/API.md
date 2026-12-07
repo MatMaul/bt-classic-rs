@@ -1059,7 +1059,8 @@ pub enum PanEvent<'a> {
 ## Composed stack (`bt-classic`)
 
 `bt-classic` composes the A2DP source, AVRCP target, HFP/HSP Audio
-Gateway core, and SPP core around one shared RFCOMM session:
+Gateway core, SPP core, and the opt-in PBAP PSE / MAP MAS / MAP MNS servers
+around one shared RFCOMM multiplexer:
 
 ```rust
 pub struct BluetoothStack<
@@ -1080,6 +1081,16 @@ pub struct Config {
     #[cfg(feature = "avrcp")] pub avrcp: Option<bt_classic_avrcp::AvrcpConfig>,
     #[cfg(feature = "hfp")] pub audio_gateway: Option<AgConfig>,
     #[cfg(feature = "spp")] pub spp: Option<bt_classic_spp::SppConfig>,
+    #[cfg(any(feature = "pbap", feature = "map"))]
+    pub obex_server: Option<ObexServerConfig>,
+    #[cfg(feature = "map")] pub map_notification: Option<bt_classic_map::MapConfig>,
+}
+
+// PBAP and MAP MAS share the OBEX L2CAP PSM, so a stack picks one.
+#[cfg(any(feature = "pbap", feature = "map"))]
+pub enum ObexServerConfig {
+    #[cfg(feature = "pbap")] Pbap(bt_classic_pbap::PbapConfig),
+    #[cfg(feature = "map")] Map(bt_classic_map::MapConfig),
 }
 
 #[cfg(feature = "hfp")]
@@ -1110,13 +1121,18 @@ impl<'a, const ...> BluetoothStack<'a, ...> {
     pub fn audio_gateway(&mut self)
         -> Option<&mut bt_classic_hfp::GatewayCore<'a, AUDIO_SCO_PACKET, AUDIO_EVENTS>>;
     #[cfg(feature = "spp")] pub fn spp(&mut self) -> Option<SppView<'_>>;
+    #[cfg(feature = "pbap")] pub fn pbap(&mut self) -> Option<&mut bt_classic_pbap::DefaultPbapServer>;
+    #[cfg(feature = "map")] pub fn map(&mut self) -> Option<&mut bt_classic_map::DefaultMapServer>;
+    #[cfg(feature = "map")]
+    pub fn map_notification(&mut self) -> Option<&mut bt_classic_map::DefaultMapNotificationServer>;
 }
 ```
 
 `register` registers PSM `0x0003` once through the shared session (with
-auto-accept disabled), registers the AVDTP and AVCTP PSMs, and assigns
-`RFCOMM_OWNER`, `A2DP_OWNER`, `AVRCP_OWNER`, `AUDIO_GATEWAY_OWNER`, and
-`SPP_OWNER` to the matching PSMs. `handle_event` forwards link and L2CAP events
+auto-accept disabled), registers the AVDTP and AVCTP PSMs, and, when enabled,
+the OBEX L2CAP PSMs. It assigns `RFCOMM_OWNER`, `A2DP_OWNER`, `AVRCP_OWNER`,
+`AUDIO_GATEWAY_OWNER`, `SPP_OWNER`, `OBEX_OWNER`, and, for MAP MNS,
+`MAP_NOTIFICATION_OWNER`. `handle_event` forwards link and L2CAP events
 to the session, drains `RfcommEvent`s, routes inbound DLCs by server channel and
 later traffic by DLCI, and delivers the core event to each facade whose owner
 matches. `service` polls every facade, applies actions with the right owner,

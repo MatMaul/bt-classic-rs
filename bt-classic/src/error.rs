@@ -27,6 +27,18 @@ pub enum Error {
     #[cfg(feature = "spp")]
     #[display("spp error: {_0}")]
     Spp(bt_classic_spp::Error),
+    /// A PBAP operation failed.
+    #[cfg(feature = "pbap")]
+    #[display("pbap error: {_0}")]
+    Pbap(bt_classic_pbap::Error),
+    /// A MAP operation failed.
+    #[cfg(feature = "map")]
+    #[display("map error: {_0}")]
+    Map(bt_classic_map::Error),
+    /// An OBEX action failed while driving an OBEX facade.
+    #[cfg(any(feature = "pbap", feature = "map"))]
+    #[display("obex error: {_0}")]
+    Obex(bt_classic_obex::Error),
     /// A configuration value is outside its protocol-defined range.
     #[display("invalid parameter")]
     InvalidParameter,
@@ -54,6 +66,12 @@ impl Error {
             Self::Hfp(error) => error.is_would_block(),
             #[cfg(feature = "spp")]
             Self::Spp(error) => error.is_would_block(),
+            #[cfg(feature = "pbap")]
+            Self::Pbap(error) => error.is_would_block(),
+            #[cfg(feature = "map")]
+            Self::Map(error) => error.is_would_block(),
+            #[cfg(any(feature = "pbap", feature = "map"))]
+            Self::Obex(error) => error.is_would_block(),
             _ => false,
         }
     }

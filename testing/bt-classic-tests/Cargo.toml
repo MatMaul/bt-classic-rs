@@ -31,6 +31,10 @@ heapless = "0.9"
 
 [features]
 default = []
+# Compose the PBAP PSE into `bt-classic` for the composed-stack tests.
+pbap = ["bt-classic/pbap"]
+# Compose the MAP MAS/MNS servers into `bt-classic` for the composed-stack tests.
+map = ["bt-classic/map"]
 # Enable the library crates' log records and the `log` logger in
 # `crate::log`. Filter them with `BT_LOG=<level>[,<module>=<level>...]`.
 log = [

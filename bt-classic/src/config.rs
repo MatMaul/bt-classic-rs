@@ -14,6 +14,10 @@ use bt_classic_a2dp::SourceConfig;
 use bt_classic_avrcp::AvrcpConfig;
 #[cfg(feature = "hfp")]
 use bt_classic_hfp::{HfpConfig, HspConfig};
+#[cfg(feature = "map")]
+use bt_classic_map::MapConfig;
+#[cfg(feature = "pbap")]
+use bt_classic_pbap::PbapConfig;
 #[cfg(feature = "spp")]
 use bt_classic_spp::SppConfig;
 
@@ -46,6 +50,27 @@ const _: () = assert!(DEFAULT_AUDIO_EVENTS == bt_classic_hfp::hsp::DEFAULT_MAX_E
 #[cfg(feature = "spp")]
 const _: () = assert!(DEFAULT_SPP_EVENTS == 16);
 
+/// The OBEX server composed into a [`BluetoothStack`](crate::BluetoothStack).
+///
+/// PBAP and MAP MAS both use the OBEX L2CAP PSM `0x1001`. A stack can run one of
+/// them on L2CAP, so the umbrella exposes a single choice instead of two
+/// independent config fields. Both can still share the RFCOMM multiplexer by
+/// disabling the other profile.
+///
+/// The RFCOMM server channel in the selected profile configuration must not
+/// collide with another enabled RFCOMM profile's channel.
+#[cfg(any(feature = "pbap", feature = "map"))]
+#[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
+pub enum ObexServerConfig {
+    /// PBAP Phonebook Server Equipment (PSE).
+    #[cfg(feature = "pbap")]
+    Pbap(PbapConfig),
+    /// MAP Message Access Server (MAS).
+    #[cfg(feature = "map")]
+    Map(MapConfig),
+}
+
 /// Configuration for the profiles enabled in a [`crate::BluetoothStack`].
 ///
 /// Every field is optional so an application can build a feature-enabled crate
@@ -72,6 +97,17 @@ pub struct Config {
     /// SPP serial port, or `None` to leave it out.
     #[cfg(feature = "spp")]
     pub spp: Option<SppConfig>,
+    /// The OBEX server (PBAP PSE or MAP MAS), or `None` to leave it out.
+    ///
+    /// PBAP and MAP MAS share the OBEX L2CAP PSM, so this is a single choice.
+    #[cfg(any(feature = "pbap", feature = "map"))]
+    pub obex_server: Option<ObexServerConfig>,
+    /// The MAP notification server (MNS), or `None` to leave it out.
+    ///
+    /// MNS uses its own L2CAP PSM, so it can run alongside PBAP. Its RFCOMM
+    /// server channel must not collide with another enabled profile's channel.
+    #[cfg(feature = "map")]
+    pub map_notification: Option<MapConfig>,
 }
 
 /// The HFP and HSP Audio Gateway configuration.
@@ -141,6 +177,35 @@ impl AgConfig {
     }
 }
 
+#[cfg(feature = "pbap")]
+fn default_pbap_config() -> PbapConfig {
+    PbapConfig {
+        rfcomm_server_channel: 6,
+        ..PbapConfig::DEFAULT
+    }
+}
+
+#[cfg(feature = "map")]
+fn default_map_config() -> MapConfig {
+    MapConfig {
+        mas_rfcomm_server_channel: 7,
+        mns_rfcomm_server_channel: 8,
+        ..MapConfig::DEFAULT
+    }
+}
+
+#[cfg(any(feature = "pbap", feature = "map"))]
+fn default_obex_server() -> Option<ObexServerConfig> {
+    #[cfg(feature = "pbap")]
+    {
+        Some(ObexServerConfig::Pbap(default_pbap_config()))
+    }
+    #[cfg(all(feature = "map", not(feature = "pbap")))]
+    {
+        Some(ObexServerConfig::Map(default_map_config()))
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -157,6 +222,10 @@ impl Default for Config {
             audio_gateway: Some(AgConfig::default()),
             #[cfg(feature = "spp")]
             spp: Some(SppConfig::default()),
+            #[cfg(any(feature = "pbap", feature = "map"))]
+            obex_server: default_obex_server(),
+            #[cfg(feature = "map")]
+            map_notification: Some(default_map_config()),
         }
     }
 }
@@ -179,6 +248,10 @@ impl Config {
             audio_gateway: None,
             #[cfg(feature = "spp")]
             spp: None,
+            #[cfg(any(feature = "pbap", feature = "map"))]
+            obex_server: None,
+            #[cfg(feature = "map")]
+            map_notification: None,
         }
     }
 
@@ -194,6 +267,14 @@ impl Config {
         #[cfg(feature = "spp")]
         {
             used |= self.spp.is_some();
+        }
+        #[cfg(any(feature = "pbap", feature = "map"))]
+        {
+            used |= self.obex_server.is_some();
+        }
+        #[cfg(feature = "map")]
+        {
+            used |= self.map_notification.is_some();
         }
         used
     }

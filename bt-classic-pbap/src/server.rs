@@ -125,6 +125,18 @@ impl<
         Ok(())
     }
 
+    /// Returns the local L2CAP PSM used for inbound OBEX channels.
+    #[must_use]
+    pub const fn l2cap_psm(&self) -> u16 {
+        self.l2cap.psm()
+    }
+
+    /// Returns the RFCOMM server channel used for inbound OBEX DLCs.
+    #[must_use]
+    pub const fn rfcomm_server_channel(&self) -> u8 {
+        self.rfcomm.config().server_channel
+    }
+
     /// Returns the active OBEX bearer.
     #[must_use]
     pub const fn bearer(&self) -> Option<Bearer> {
