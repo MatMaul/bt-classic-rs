@@ -77,7 +77,9 @@
 
 mod common;
 
-use bt_classic::stack::{A2DP_OWNER, BluetoothStack, Config, Media};
+use bt_classic::stack::{
+    A2DP_OWNER, AvrcpRoleConfig, BluetoothStack, Config, HfpRoleConfig, HspRoleConfig, Media,
+};
 use bt_classic_a2dp::{A2dpEvent, SourceState};
 use bt_classic_avrcp::{AvrcpConfig, AvrcpEvent};
 use bt_classic_core::{
@@ -437,17 +439,19 @@ impl AudioSourceApp {
         let mut config = Config::default();
         // Only configure the profiles this run serves. An A2DP-only run still
         // advertises the AVRCP target but has no reason to register RFCOMM.
-        config.hfp = selection.hfp().then_some(hfp_config);
+        config.hfp = selection
+            .hfp()
+            .then_some(HfpRoleConfig::AudioGateway(hfp_config));
         config.hsp = selection
             .hsp()
-            .then(|| HspConfig::audio_gateway(HSP_CHANNEL));
+            .then(|| HspRoleConfig::AudioGateway(HspConfig::audio_gateway(HSP_CHANNEL)));
         // This example does not advertise or serve SPP.
         config.spp = None;
-        config.avrcp = Some(AvrcpConfig {
+        config.avrcp = Some(AvrcpRoleConfig::Target(AvrcpConfig {
             browsing: false,
             transaction_timeout: Duration::from_secs(5),
             ..AvrcpConfig::default()
-        });
+        }));
         let media = Media::new()
             .with_a2dp(PcmRing::new(
                 A2DP_PCM.init([0; bt_classic_a2dp::source::DEFAULT_PCM_SAMPLES]),
@@ -568,7 +572,7 @@ impl AudioSourceApp {
         }
         self.profile_requested = true;
         println!("starting A2DP discovery");
-        if let Some(source) = self.stack.a2dp()
+        if let Some(source) = self.stack.a2dp_source()
             && let Err(error) = source.connect(now, addr)
         {
             println!("A2DP connect failed: {error:?}");
@@ -593,7 +597,7 @@ impl AudioSourceApp {
                 self.phase -= core::f32::consts::TAU;
             }
         }
-        if let Some(source) = self.stack.a2dp() {
+        if let Some(source) = self.stack.a2dp_source() {
             let _ = source.write_pcm(&self.pcm);
         }
     }
@@ -701,7 +705,7 @@ impl AudioSourceApp {
         if self.media_paused {
             return;
         }
-        let Some(source) = self.stack.a2dp() else {
+        let Some(source) = self.stack.a2dp_source() else {
             return;
         };
         if source.state() != SourceState::Streaming {
@@ -1113,7 +1117,11 @@ impl AudioSourceApp {
             self.start_a2dp(now, addr);
         }
 
-        while let Some(event) = self.stack.a2dp().and_then(|source| source.poll_event()) {
+        while let Some(event) = self
+            .stack
+            .a2dp_source()
+            .and_then(|source| source.poll_event())
+        {
             match event {
                 A2dpEvent::Configured { codec, .. } => {
                     self.channels = codec.channels().max(1);
@@ -1153,7 +1161,11 @@ impl AudioSourceApp {
             }
         }
 
-        while let Some(media) = self.stack.a2dp().and_then(|source| source.poll_media()) {
+        while let Some(media) = self
+            .stack
+            .a2dp_source()
+            .and_then(|source| source.poll_media())
+        {
             if let Err(error) = media.apply_for(A2DP_OWNER, stack) {
                 // A busy channel means the packet is lost; this is acceptable
                 // for a generated test tone.
@@ -1165,11 +1177,11 @@ impl AudioSourceApp {
 
         let streaming = self
             .stack
-            .a2dp()
+            .a2dp_source()
             .is_some_and(|source| source.state() == SourceState::Streaming);
         let buffered = self
             .stack
-            .a2dp()
+            .a2dp_source()
             .is_some_and(|source| source.buffered_frames() < 20);
         if streaming && buffered {
             self.fill_pcm();
@@ -1180,7 +1192,11 @@ impl AudioSourceApp {
     /// sends its media commands to us.
     fn service_avrcp(&mut self, now: Instant, stack: &mut DefaultStack) {
         let _ = (now, stack);
-        while let Some(event) = self.stack.avrcp().and_then(|target| target.poll_event()) {
+        while let Some(event) = self
+            .stack
+            .avrcp_target()
+            .and_then(|target| target.poll_event())
+        {
             match event {
                 AvrcpEvent::Connected { handle, role } => {
                     println!("AVRCP connected on {handle:?} ({role:?})");

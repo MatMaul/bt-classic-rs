@@ -3,11 +3,17 @@
 #[cfg(feature = "map")]
 use bt_classic::stack::MAP_NOTIFICATION_OWNER;
 use bt_classic::stack::{
-    A2DP_OWNER, AUDIO_OWNER, AVRCP_OWNER, BluetoothStack, Config, DefaultBluetoothStack, Media,
-    RFCOMM_OWNER, SPP_OWNER,
+    A2DP_OWNER, AUDIO_OWNER, AVRCP_OWNER, BluetoothStack, Config, DefaultBluetoothStack,
+    HfpRoleConfig, HspRoleConfig, Media, RFCOMM_OWNER, SPP_OWNER,
 };
+#[cfg(feature = "sink")]
+use bt_classic::stack::{A2dpRoleConfig, AvrcpRoleConfig};
 #[cfg(any(feature = "pbap", feature = "map"))]
 use bt_classic::stack::{OBEX_OWNER, ObexServerConfig};
+#[cfg(feature = "sink")]
+use bt_classic_a2dp::SinkConfig;
+#[cfg(feature = "sink")]
+use bt_classic_avrcp::AvrcpConfig;
 use bt_classic_core::pcm::{PcmBuffers, PcmRing};
 use bt_classic_core::{
     AttributeRange, ChannelDirection, ChannelId, ConnHandle, ConnectionResult, Error, L2capAction,
@@ -15,7 +21,11 @@ use bt_classic_core::{
     Status, Uuid,
 };
 use bt_classic_hfp::HfpConfig;
+#[cfg(feature = "sink")]
+use bt_classic_hfp::HfpRole;
 use bt_classic_hsp::HspConfig;
+#[cfg(feature = "sink")]
+use bt_classic_hsp::HspRole;
 use bt_classic_rfcomm::{MccType, Pn, frame, mcc};
 
 const HFP_CHANNEL: u8 = 3;
@@ -213,8 +223,12 @@ fn fixture_unlistened_with(configure: impl FnOnce(&mut Config)) -> Fixture {
     let hsp_rx = std::boxed::Box::leak(std::boxed::Box::new([0u8; 256]));
 
     let mut config = Config::default();
-    config.hfp = Some(HfpConfig::audio_gateway(HFP_CHANNEL));
-    config.hsp = Some(HspConfig::audio_gateway(HSP_CHANNEL));
+    config.hfp = Some(HfpRoleConfig::AudioGateway(HfpConfig::audio_gateway(
+        HFP_CHANNEL,
+    )));
+    config.hsp = Some(HspRoleConfig::AudioGateway(HspConfig::audio_gateway(
+        HSP_CHANNEL,
+    )));
     config.spp = Some(bt_classic_spp::SppConfig::server(SPP_CHANNEL));
     configure(&mut config);
     let media = Media::new()
@@ -427,6 +441,35 @@ fn map_servers_register_their_psms_and_server_channels() {
     fixture.stack.service(now, &mut fixture.fake).unwrap();
     assert!(fixture.stack.is_listening_on(7));
     assert!(fixture.stack.is_listening_on(8));
+}
+
+#[cfg(feature = "sink")]
+#[test]
+fn config_selects_sink_roles() {
+    let mut fixture = fixture_unlistened_with(|config| {
+        config.a2dp = Some(A2dpRoleConfig::Sink(SinkConfig::default()));
+        config.avrcp = Some(AvrcpRoleConfig::Controller(AvrcpConfig::default()));
+        config.hfp = Some(HfpRoleConfig::HandsFree(HfpConfig::hands_free()));
+        let mut hsp = HspConfig::headset();
+        hsp.server_channel = HSP_CHANNEL;
+        config.hsp = Some(HspRoleConfig::Headset(hsp));
+        config.spp = None;
+    });
+
+    assert!(fixture.stack.a2dp_sink().is_some());
+    assert!(fixture.stack.a2dp_source().is_none());
+    assert!(fixture.stack.avrcp_controller().is_some());
+    assert!(fixture.stack.avrcp_target().is_none());
+    assert_eq!(fixture.stack.hfp().unwrap().role(), HfpRole::HandsFree);
+    assert_eq!(fixture.stack.hsp().unwrap().role(), HspRole::Headset);
+
+    let now = bt_classic_core::Instant::ZERO;
+    fixture.stack.listen(now).unwrap();
+    fixture
+        .stack
+        .handle_event(now, RoutedEvent::new(connected_event(), None));
+    assert!(fixture.stack.is_listening_on(HFP_CHANNEL));
+    assert!(fixture.stack.is_listening_on(HSP_CHANNEL));
 }
 
 #[test]
@@ -759,10 +802,10 @@ fn avrcp_events_do_not_touch_the_a2dp_source() {
         ),
     );
 
-    assert!(fixture.stack.a2dp().is_some());
+    assert!(fixture.stack.a2dp_source().is_some());
     // The A2DP source is still constructed and idle after an AVRCP-only event.
     assert_eq!(
-        fixture.stack.a2dp().unwrap().state(),
+        fixture.stack.a2dp_source().unwrap().state(),
         bt_classic_a2dp::SourceState::Idle
     );
 }

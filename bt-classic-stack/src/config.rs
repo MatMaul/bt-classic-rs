@@ -3,22 +3,29 @@
 use bt_classic_rfcomm::RfcommConfig;
 use core::marker::PhantomData;
 
-#[cfg(any(feature = "hfp", feature = "hsp"))]
+#[cfg(any(
+    feature = "hfp-ag",
+    feature = "hfp-hf",
+    feature = "hsp-ag",
+    feature = "hsp-hs"
+))]
 use bt_classic_core::pcm::PcmBuffers;
-#[cfg(feature = "a2dp")]
+#[cfg(any(feature = "a2dp-source", feature = "a2dp-sink"))]
 use bt_classic_core::pcm::PcmRing;
 
-#[cfg(feature = "a2dp")]
+#[cfg(feature = "a2dp-sink")]
+use bt_classic_a2dp::SinkConfig;
+#[cfg(feature = "a2dp-source")]
 use bt_classic_a2dp::SourceConfig;
-#[cfg(feature = "avrcp")]
+#[cfg(any(feature = "avrcp-target", feature = "avrcp-controller"))]
 use bt_classic_avrcp::AvrcpConfig;
-#[cfg(feature = "hfp")]
+#[cfg(any(feature = "hfp-ag", feature = "hfp-hf"))]
 use bt_classic_hfp::HfpConfig;
-#[cfg(feature = "hsp")]
+#[cfg(any(feature = "hsp-ag", feature = "hsp-hs"))]
 use bt_classic_hsp::HspConfig;
-#[cfg(feature = "map")]
+#[cfg(feature = "map-server")]
 use bt_classic_map::MapConfig;
-#[cfg(feature = "pbap")]
+#[cfg(feature = "pbap-server")]
 use bt_classic_pbap::PbapConfig;
 #[cfg(feature = "spp")]
 use bt_classic_spp::SppConfig;
@@ -45,16 +52,82 @@ pub const DEFAULT_AUDIO_EVENTS: usize = 16;
 /// The default SPP application event-queue capacity.
 pub const DEFAULT_SPP_EVENTS: usize = 16;
 
-#[cfg(feature = "hfp")]
+#[cfg(any(feature = "hfp-ag", feature = "hfp-hf"))]
 const _: () = assert!(DEFAULT_AUDIO_SCO_PACKET == bt_classic_hfp::DEFAULT_SCO_PACKET);
-#[cfg(feature = "hfp")]
+#[cfg(any(feature = "hfp-ag", feature = "hfp-hf"))]
 const _: () = assert!(DEFAULT_AUDIO_EVENTS == bt_classic_hfp::DEFAULT_MAX_EVENTS);
-#[cfg(feature = "hsp")]
+#[cfg(any(feature = "hsp-ag", feature = "hsp-hs"))]
 const _: () = assert!(DEFAULT_AUDIO_SCO_PACKET == bt_classic_hsp::DEFAULT_SCO_PACKET);
-#[cfg(feature = "hsp")]
+#[cfg(any(feature = "hsp-ag", feature = "hsp-hs"))]
 const _: () = assert!(DEFAULT_AUDIO_EVENTS == bt_classic_hsp::DEFAULT_MAX_EVENTS);
 #[cfg(feature = "spp")]
 const _: () = assert!(DEFAULT_SPP_EVENTS == 16);
+
+/// The A2DP role selected in a [`Config`].
+///
+/// Enable `a2dp-source` or `a2dp-sink` (or both) to make the matching variant
+/// available. A running stack uses exactly one A2DP role because source and
+/// sink share the AVDTP PSM.
+#[cfg(any(feature = "a2dp-source", feature = "a2dp-sink"))]
+#[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
+pub enum A2dpRoleConfig {
+    /// A2DP Audio Source.
+    #[cfg(feature = "a2dp-source")]
+    Source(SourceConfig),
+    /// A2DP Audio Sink.
+    #[cfg(feature = "a2dp-sink")]
+    Sink(SinkConfig),
+}
+
+/// The AVRCP role selected in a [`Config`].
+///
+/// Enable `avrcp-target` or `avrcp-controller` (or both) to make the matching
+/// variant available. A running stack uses exactly one AVRCP role because both
+/// roles share the AVCTP PSMs.
+#[cfg(any(feature = "avrcp-target", feature = "avrcp-controller"))]
+#[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
+pub enum AvrcpRoleConfig {
+    /// AVRCP Target.
+    #[cfg(feature = "avrcp-target")]
+    Target(AvrcpConfig),
+    /// AVRCP Controller.
+    #[cfg(feature = "avrcp-controller")]
+    Controller(AvrcpConfig),
+}
+
+/// The HFP role selected in a [`Config`].
+///
+/// Enable `hfp-ag` or `hfp-hf` (or both) to make the matching variant
+/// available.
+#[cfg(any(feature = "hfp-ag", feature = "hfp-hf"))]
+#[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
+pub enum HfpRoleConfig {
+    /// HFP Audio Gateway.
+    #[cfg(feature = "hfp-ag")]
+    AudioGateway(HfpConfig),
+    /// HFP Hands-Free unit.
+    #[cfg(feature = "hfp-hf")]
+    HandsFree(HfpConfig),
+}
+
+/// The HSP role selected in a [`Config`].
+///
+/// Enable `hsp-ag` or `hsp-hs` (or both) to make the matching variant
+/// available.
+#[cfg(any(feature = "hsp-ag", feature = "hsp-hs"))]
+#[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
+pub enum HspRoleConfig {
+    /// HSP Audio Gateway.
+    #[cfg(feature = "hsp-ag")]
+    AudioGateway(HspConfig),
+    /// HSP Headset.
+    #[cfg(feature = "hsp-hs")]
+    Headset(HspConfig),
+}
 
 /// The OBEX server composed into a [`BluetoothStack`](crate::BluetoothStack).
 ///
@@ -65,22 +138,24 @@ const _: () = assert!(DEFAULT_SPP_EVENTS == 16);
 ///
 /// The RFCOMM server channel in the selected profile configuration must not
 /// collide with another enabled RFCOMM profile's channel.
-#[cfg(any(feature = "pbap", feature = "map"))]
+#[cfg(any(feature = "pbap-server", feature = "map-server"))]
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
 pub enum ObexServerConfig {
     /// PBAP Phonebook Server Equipment (PSE).
-    #[cfg(feature = "pbap")]
+    #[cfg(feature = "pbap-server")]
     Pbap(PbapConfig),
     /// MAP Message Access Server (MAS).
-    #[cfg(feature = "map")]
+    #[cfg(feature = "map-server")]
     Map(MapConfig),
 }
 
 /// Configuration for the profiles enabled in a [`crate::BluetoothStack`].
 ///
 /// Every field is optional so an application can build a feature-enabled crate
-/// but run a smaller subset. The defaults enable every compiled profile.
+/// but run a smaller subset. The defaults enable every compiled profile and,
+/// when both directions of a profile are compiled, select the source-side role
+/// (source, target, Audio Gateway).
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
 pub struct Config {
@@ -91,35 +166,35 @@ pub struct Config {
     /// configurations are ignored by the stack; use this field to tune frame
     /// size, credits, timers, and L2CAP parameters.
     pub rfcomm: RfcommConfig,
-    /// A2DP Audio Source, or `None` to leave it out.
-    #[cfg(feature = "a2dp")]
-    pub a2dp: Option<SourceConfig>,
-    /// AVRCP Target, or `None` to leave it out.
-    #[cfg(feature = "avrcp")]
-    pub avrcp: Option<AvrcpConfig>,
-    /// HFP Audio Gateway, or `None` to leave it out.
-    #[cfg(feature = "hfp")]
-    pub hfp: Option<HfpConfig>,
-    /// HSP Audio Gateway, or `None` to leave it out.
-    #[cfg(feature = "hsp")]
-    pub hsp: Option<HspConfig>,
+    /// The A2DP role and its configuration, or `None` to leave it out.
+    #[cfg(any(feature = "a2dp-source", feature = "a2dp-sink"))]
+    pub a2dp: Option<A2dpRoleConfig>,
+    /// The AVRCP role and its configuration, or `None` to leave it out.
+    #[cfg(any(feature = "avrcp-target", feature = "avrcp-controller"))]
+    pub avrcp: Option<AvrcpRoleConfig>,
+    /// The HFP role and its configuration, or `None` to leave it out.
+    #[cfg(any(feature = "hfp-ag", feature = "hfp-hf"))]
+    pub hfp: Option<HfpRoleConfig>,
+    /// The HSP role and its configuration, or `None` to leave it out.
+    #[cfg(any(feature = "hsp-ag", feature = "hsp-hs"))]
+    pub hsp: Option<HspRoleConfig>,
     /// SPP serial port, or `None` to leave it out.
     #[cfg(feature = "spp")]
     pub spp: Option<SppConfig>,
     /// The OBEX server (PBAP PSE or MAP MAS), or `None` to leave it out.
     ///
     /// PBAP and MAP MAS share the OBEX L2CAP PSM, so this is a single choice.
-    #[cfg(any(feature = "pbap", feature = "map"))]
+    #[cfg(any(feature = "pbap-server", feature = "map-server"))]
     pub obex_server: Option<ObexServerConfig>,
     /// The MAP notification server (MNS), or `None` to leave it out.
     ///
     /// MNS uses its own L2CAP PSM, so it can run alongside PBAP. Its RFCOMM
     /// server channel must not collide with another enabled profile's channel.
-    #[cfg(feature = "map")]
+    #[cfg(feature = "map-server")]
     pub map_notification: Option<MapConfig>,
 }
 
-#[cfg(feature = "pbap")]
+#[cfg(feature = "pbap-server")]
 fn default_pbap_config() -> PbapConfig {
     PbapConfig {
         rfcomm_server_channel: 6,
@@ -127,7 +202,7 @@ fn default_pbap_config() -> PbapConfig {
     }
 }
 
-#[cfg(feature = "map")]
+#[cfg(feature = "map-server")]
 fn default_map_config() -> MapConfig {
     MapConfig {
         mas_rfcomm_server_channel: 7,
@@ -136,15 +211,41 @@ fn default_map_config() -> MapConfig {
     }
 }
 
-#[cfg(any(feature = "pbap", feature = "map"))]
+#[cfg(any(feature = "pbap-server", feature = "map-server"))]
 fn default_obex_server() -> Option<ObexServerConfig> {
-    #[cfg(feature = "pbap")]
+    #[cfg(feature = "pbap-server")]
     {
         Some(ObexServerConfig::Pbap(default_pbap_config()))
     }
-    #[cfg(all(feature = "map", not(feature = "pbap")))]
+    #[cfg(all(feature = "map-server", not(feature = "pbap-server")))]
     {
         Some(ObexServerConfig::Map(default_map_config()))
+    }
+}
+
+#[cfg(any(feature = "hfp-ag", feature = "hfp-hf"))]
+fn default_hfp_role() -> HfpRoleConfig {
+    #[cfg(feature = "hfp-ag")]
+    {
+        HfpRoleConfig::AudioGateway(HfpConfig::audio_gateway(3))
+    }
+    #[cfg(all(feature = "hfp-hf", not(feature = "hfp-ag")))]
+    {
+        HfpRoleConfig::HandsFree(HfpConfig::hands_free())
+    }
+}
+
+#[cfg(any(feature = "hsp-ag", feature = "hsp-hs"))]
+fn default_hsp_role() -> HspRoleConfig {
+    #[cfg(feature = "hsp-ag")]
+    {
+        HspRoleConfig::AudioGateway(HspConfig::audio_gateway(4))
+    }
+    #[cfg(all(feature = "hsp-hs", not(feature = "hsp-ag")))]
+    {
+        let mut config = HspConfig::headset();
+        config.server_channel = 4;
+        HspRoleConfig::Headset(config)
     }
 }
 
@@ -156,19 +257,23 @@ impl Default for Config {
                 max_frame_size: DEFAULT_RFCOMM_FRAME_SIZE,
                 ..RfcommConfig::default()
             },
-            #[cfg(feature = "a2dp")]
-            a2dp: Some(SourceConfig::default()),
-            #[cfg(feature = "avrcp")]
-            avrcp: Some(AvrcpConfig::default()),
-            #[cfg(feature = "hfp")]
-            hfp: Some(HfpConfig::audio_gateway(3)),
-            #[cfg(feature = "hsp")]
-            hsp: Some(HspConfig::audio_gateway(4)),
+            #[cfg(feature = "a2dp-source")]
+            a2dp: Some(A2dpRoleConfig::Source(SourceConfig::default())),
+            #[cfg(all(feature = "a2dp-sink", not(feature = "a2dp-source")))]
+            a2dp: Some(A2dpRoleConfig::Sink(SinkConfig::default())),
+            #[cfg(feature = "avrcp-target")]
+            avrcp: Some(AvrcpRoleConfig::Target(AvrcpConfig::default())),
+            #[cfg(all(feature = "avrcp-controller", not(feature = "avrcp-target")))]
+            avrcp: Some(AvrcpRoleConfig::Controller(AvrcpConfig::default())),
+            #[cfg(any(feature = "hfp-ag", feature = "hfp-hf"))]
+            hfp: Some(default_hfp_role()),
+            #[cfg(any(feature = "hsp-ag", feature = "hsp-hs"))]
+            hsp: Some(default_hsp_role()),
             #[cfg(feature = "spp")]
             spp: Some(SppConfig::default()),
-            #[cfg(any(feature = "pbap", feature = "map"))]
+            #[cfg(any(feature = "pbap-server", feature = "map-server"))]
             obex_server: default_obex_server(),
-            #[cfg(feature = "map")]
+            #[cfg(feature = "map-server")]
             map_notification: Some(default_map_config()),
         }
     }
@@ -184,19 +289,19 @@ impl Config {
                 max_frame_size: DEFAULT_RFCOMM_FRAME_SIZE,
                 ..RfcommConfig::default()
             },
-            #[cfg(feature = "a2dp")]
+            #[cfg(any(feature = "a2dp-source", feature = "a2dp-sink"))]
             a2dp: None,
-            #[cfg(feature = "avrcp")]
+            #[cfg(any(feature = "avrcp-target", feature = "avrcp-controller"))]
             avrcp: None,
-            #[cfg(feature = "hfp")]
+            #[cfg(any(feature = "hfp-ag", feature = "hfp-hf"))]
             hfp: None,
-            #[cfg(feature = "hsp")]
+            #[cfg(any(feature = "hsp-ag", feature = "hsp-hs"))]
             hsp: None,
             #[cfg(feature = "spp")]
             spp: None,
-            #[cfg(any(feature = "pbap", feature = "map"))]
+            #[cfg(any(feature = "pbap-server", feature = "map-server"))]
             obex_server: None,
-            #[cfg(feature = "map")]
+            #[cfg(feature = "map-server")]
             map_notification: None,
         }
     }
@@ -206,11 +311,11 @@ impl Config {
     #[allow(unused_mut)]
     pub const fn uses_rfcomm(&self) -> bool {
         let mut used = false;
-        #[cfg(feature = "hfp")]
+        #[cfg(any(feature = "hfp-ag", feature = "hfp-hf"))]
         {
             used |= self.hfp.is_some();
         }
-        #[cfg(feature = "hsp")]
+        #[cfg(any(feature = "hsp-ag", feature = "hsp-hs"))]
         {
             used |= self.hsp.is_some();
         }
@@ -218,11 +323,11 @@ impl Config {
         {
             used |= self.spp.is_some();
         }
-        #[cfg(any(feature = "pbap", feature = "map"))]
+        #[cfg(any(feature = "pbap-server", feature = "map-server"))]
         {
             used |= self.obex_server.is_some();
         }
-        #[cfg(feature = "map")]
+        #[cfg(feature = "map-server")]
         {
             used |= self.map_notification.is_some();
         }
@@ -233,14 +338,15 @@ impl Config {
 /// Caller-owned PCM storage for the media profiles.
 ///
 /// A2DP borrows an interleaved 16-bit ring. HFP and HSP borrow their own PCM
-/// pairs, so the two profiles can live in different memory regions.
+/// pairs, so the two profiles can live in different memory regions. The
+/// buffers are identical for either role of each profile.
 #[derive(Default)]
 pub struct Media<'a> {
-    #[cfg(feature = "a2dp")]
+    #[cfg(any(feature = "a2dp-source", feature = "a2dp-sink"))]
     a2dp: Option<PcmRing<'a, i16>>,
-    #[cfg(feature = "hfp")]
+    #[cfg(any(feature = "hfp-ag", feature = "hfp-hf"))]
     hfp: Option<PcmBuffers<'a, i16>>,
-    #[cfg(feature = "hsp")]
+    #[cfg(any(feature = "hsp-ag", feature = "hsp-hs"))]
     hsp: Option<PcmBuffers<'a, u8>>,
     marker: PhantomData<&'a ()>,
 }
@@ -250,34 +356,34 @@ impl<'a> Media<'a> {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            #[cfg(feature = "a2dp")]
+            #[cfg(any(feature = "a2dp-source", feature = "a2dp-sink"))]
             a2dp: None,
-            #[cfg(feature = "hfp")]
+            #[cfg(any(feature = "hfp-ag", feature = "hfp-hf"))]
             hfp: None,
-            #[cfg(feature = "hsp")]
+            #[cfg(any(feature = "hsp-ag", feature = "hsp-hs"))]
             hsp: None,
             marker: PhantomData,
         }
     }
 
-    /// Supplies the A2DP PCM ring.
-    #[cfg(feature = "a2dp")]
+    /// Supplies the A2DP PCM ring for whichever A2DP role is configured.
+    #[cfg(any(feature = "a2dp-source", feature = "a2dp-sink"))]
     #[must_use]
     pub const fn with_a2dp(mut self, ring: PcmRing<'a, i16>) -> Self {
         self.a2dp = Some(ring);
         self
     }
 
-    /// Supplies the HFP PCM pair.
-    #[cfg(feature = "hfp")]
+    /// Supplies the HFP PCM pair for whichever HFP role is configured.
+    #[cfg(any(feature = "hfp-ag", feature = "hfp-hf"))]
     #[must_use]
     pub const fn with_hfp(mut self, pcm: PcmBuffers<'a, i16>) -> Self {
         self.hfp = Some(pcm);
         self
     }
 
-    /// Supplies the HSP PCM pair.
-    #[cfg(feature = "hsp")]
+    /// Supplies the HSP PCM pair for whichever HSP role is configured.
+    #[cfg(any(feature = "hsp-ag", feature = "hsp-hs"))]
     #[must_use]
     pub const fn with_hsp(mut self, pcm: PcmBuffers<'a, u8>) -> Self {
         self.hsp = Some(pcm);
@@ -285,27 +391,26 @@ impl<'a> Media<'a> {
     }
 
     /// Supplies both HFP and HSP PCM pairs.
-    #[cfg(all(feature = "hfp", feature = "hsp"))]
+    #[cfg(all(
+        any(feature = "hfp-ag", feature = "hfp-hf"),
+        any(feature = "hsp-ag", feature = "hsp-hs")
+    ))]
     #[must_use]
-    pub const fn with_audio_gateway(
-        self,
-        hfp: PcmBuffers<'a, i16>,
-        hsp: PcmBuffers<'a, u8>,
-    ) -> Self {
+    pub const fn with_audio(self, hfp: PcmBuffers<'a, i16>, hsp: PcmBuffers<'a, u8>) -> Self {
         self.with_hfp(hfp).with_hsp(hsp)
     }
 
-    #[cfg(feature = "a2dp")]
+    #[cfg(any(feature = "a2dp-source", feature = "a2dp-sink"))]
     pub(crate) fn take_a2dp(&mut self) -> Option<PcmRing<'a, i16>> {
         self.a2dp.take()
     }
 
-    #[cfg(feature = "hfp")]
+    #[cfg(any(feature = "hfp-ag", feature = "hfp-hf"))]
     pub(crate) fn take_hfp(&mut self) -> Option<PcmBuffers<'a, i16>> {
         self.hfp.take()
     }
 
-    #[cfg(feature = "hsp")]
+    #[cfg(any(feature = "hsp-ag", feature = "hsp-hs"))]
     pub(crate) fn take_hsp(&mut self) -> Option<PcmBuffers<'a, u8>> {
         self.hsp.take()
     }

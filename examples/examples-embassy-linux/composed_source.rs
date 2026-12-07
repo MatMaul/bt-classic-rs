@@ -17,7 +17,7 @@
 
 mod common;
 
-use bt_classic::stack::{BluetoothStack, Config, Media};
+use bt_classic::stack::{BluetoothStack, Config, HfpRoleConfig, HspRoleConfig, Media};
 use bt_classic_core::{
     AUTH_REQUIREMENT_BONDING, BdAddr, ClassOfDevice, Error, Event, Instant, IoCapabilities,
     LinkKey, Role, RoutedEvent, ScanEnable, SdpConfig, SecurityManager, ServiceRecord,
@@ -87,8 +87,12 @@ impl ComposedApp {
         }
 
         let mut config = Config::default();
-        config.hfp = Some(HfpConfig::audio_gateway(HFP_CHANNEL));
-        config.hsp = Some(HspConfig::audio_gateway(HSP_CHANNEL));
+        config.hfp = Some(HfpRoleConfig::AudioGateway(HfpConfig::audio_gateway(
+            HFP_CHANNEL,
+        )));
+        config.hsp = Some(HspRoleConfig::AudioGateway(HspConfig::audio_gateway(
+            HSP_CHANNEL,
+        )));
         config.spp = Some(bt_classic_spp::SppConfig::server(SPP_CHANNEL));
         let media = Media::new()
             .with_a2dp(PcmRing::new(
@@ -126,7 +130,7 @@ impl ComposedApp {
             let value = (self.phase * core::f32::consts::TAU).sin();
             *sample = (value * 8000.0) as i16;
         }
-        if let Some(source) = self.stack.a2dp() {
+        if let Some(source) = self.stack.a2dp_source() {
             let _ = source.write_pcm(&self.pcm);
         }
     }
@@ -149,7 +153,7 @@ impl Application for ComposedApp {
             self.acl_requested = false;
             if self.target == Some(*addr) && !self.a2dp_requested {
                 self.a2dp_requested = true;
-                if let Some(source) = self.stack.a2dp()
+                if let Some(source) = self.stack.a2dp_source()
                     && let Err(error) = source.connect(now, *addr)
                 {
                     println!("A2DP connect failed: {error:?}");
@@ -173,7 +177,11 @@ impl Application for ComposedApp {
         // the shared RFCOMM session.
         self.stack.handle_event(now, RoutedEvent::new(event, owner));
 
-        while let Some(event) = self.stack.a2dp().and_then(|source| source.poll_event()) {
+        while let Some(event) = self
+            .stack
+            .a2dp_source()
+            .and_then(|source| source.poll_event())
+        {
             println!("a2dp: {event:?}");
             match event {
                 bt_classic_a2dp::A2dpEvent::Streaming { .. } => self.streaming = true,
@@ -182,7 +190,11 @@ impl Application for ComposedApp {
                 _ => {}
             }
         }
-        while let Some(event) = self.stack.avrcp().and_then(|target| target.poll_event()) {
+        while let Some(event) = self
+            .stack
+            .avrcp_target()
+            .and_then(|target| target.poll_event())
+        {
             println!("avrcp: {event:?}");
         }
         while let Some(event) = self.stack.hfp().and_then(|hfp| hfp.poll_event()) {
@@ -238,7 +250,7 @@ impl Application for ComposedApp {
 
         if self.streaming {
             self.fill_pcm();
-            if let Some(source) = self.stack.a2dp()
+            if let Some(source) = self.stack.a2dp_source()
                 && let Some(media) = source.poll_media()
             {
                 let _ = stack.l2cap_send(media.cid, media.data);

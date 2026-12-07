@@ -12,19 +12,19 @@ pub enum Error {
     #[display("rfcomm error: {_0}")]
     Rfcomm(bt_classic_rfcomm::Error),
     /// An A2DP operation failed.
-    #[cfg(feature = "a2dp")]
+    #[cfg(any(feature = "a2dp-source", feature = "a2dp-sink"))]
     #[display("a2dp error: {_0}")]
     A2dp(bt_classic_a2dp::Error),
     /// An AVRCP operation failed.
-    #[cfg(feature = "avrcp")]
+    #[cfg(any(feature = "avrcp-target", feature = "avrcp-controller"))]
     #[display("avrcp error: {_0}")]
     Avrcp(bt_classic_avrcp::Error),
     /// An HFP operation failed.
-    #[cfg(feature = "hfp")]
+    #[cfg(any(feature = "hfp-ag", feature = "hfp-hf"))]
     #[display("hfp error: {_0}")]
     Hfp(bt_classic_hfp::Error),
     /// An HSP operation failed.
-    #[cfg(feature = "hsp")]
+    #[cfg(any(feature = "hsp-ag", feature = "hsp-hs"))]
     #[display("hsp error: {_0}")]
     Hsp(bt_classic_hsp::Error),
     /// An SPP operation failed.
@@ -32,15 +32,15 @@ pub enum Error {
     #[display("spp error: {_0}")]
     Spp(bt_classic_spp::Error),
     /// A PBAP operation failed.
-    #[cfg(feature = "pbap")]
+    #[cfg(feature = "pbap-server")]
     #[display("pbap error: {_0}")]
     Pbap(bt_classic_pbap::Error),
     /// A MAP operation failed.
-    #[cfg(feature = "map")]
+    #[cfg(feature = "map-server")]
     #[display("map error: {_0}")]
     Map(bt_classic_map::Error),
     /// An OBEX action failed while driving an OBEX facade.
-    #[cfg(any(feature = "pbap", feature = "map"))]
+    #[cfg(any(feature = "pbap-server", feature = "map-server"))]
     #[display("obex error: {_0}")]
     Obex(bt_classic_obex::Error),
     /// A configuration value is outside its protocol-defined range.
@@ -62,21 +62,21 @@ impl Error {
         match self {
             Self::Core(error) => error.is_would_block(),
             Self::Rfcomm(error) => error.is_would_block(),
-            #[cfg(feature = "a2dp")]
+            #[cfg(any(feature = "a2dp-source", feature = "a2dp-sink"))]
             Self::A2dp(error) => error.is_would_block(),
-            #[cfg(feature = "avrcp")]
+            #[cfg(any(feature = "avrcp-target", feature = "avrcp-controller"))]
             Self::Avrcp(error) => error.is_would_block(),
-            #[cfg(feature = "hfp")]
+            #[cfg(any(feature = "hfp-ag", feature = "hfp-hf"))]
             Self::Hfp(error) => error.is_would_block(),
-            #[cfg(feature = "hsp")]
+            #[cfg(any(feature = "hsp-ag", feature = "hsp-hs"))]
             Self::Hsp(error) => error.is_would_block(),
             #[cfg(feature = "spp")]
             Self::Spp(error) => error.is_would_block(),
-            #[cfg(feature = "pbap")]
+            #[cfg(feature = "pbap-server")]
             Self::Pbap(error) => error.is_would_block(),
-            #[cfg(feature = "map")]
+            #[cfg(feature = "map-server")]
             Self::Map(error) => error.is_would_block(),
-            #[cfg(any(feature = "pbap", feature = "map"))]
+            #[cfg(any(feature = "pbap-server", feature = "map-server"))]
             Self::Obex(error) => error.is_would_block(),
             _ => false,
         }

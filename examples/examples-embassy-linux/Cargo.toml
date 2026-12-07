@@ -29,7 +29,21 @@ bt-classic-hfp = { workspace = true }
 bt-classic-hsp = { workspace = true }
 bt-classic-hid = { workspace = true }
 bt-classic-spp = { workspace = true }
-bt-classic = { workspace = true, features = ["stack", "audio-gateway", "spp"] }
+bt-classic = { workspace = true, features = [
+    "stack",
+    "a2dp",
+    "avrcp",
+    "hfp",
+    "hsp",
+    "spp",
+] }
+bt-classic-stack = { workspace = true, default-features = false, features = [
+    "a2dp-source",
+    "avrcp-target",
+    "hfp-ag",
+    "hsp-ag",
+    "spp",
+] }
 bt-hci-linux = "0.2"
 # The runner samples `embassy-time`; the std driver supplies the host clock and
 # timer queue for these applications.

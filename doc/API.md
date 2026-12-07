@@ -1088,10 +1088,12 @@ pub enum PanEvent<'a> {
 
 ## Composed stack (`bt-classic-stack`)
 
-`bt-classic-stack` composes the A2DP source, AVRCP target, HFP/HSP Audio
-Gateway core, SPP core, and the opt-in PBAP PSE / MAP MAS / MAP MNS servers
+`bt-classic-stack` composes one role of A2DP, AVRCP, HFP, and HSP (either
+direction), the SPP core, and the opt-in PBAP PSE / MAP MAS / MAP MNS servers
 around one shared RFCOMM multiplexer. The `bt-classic` facade re-exports it as
-`bt_classic::stack` behind the `stack` feature.
+`bt_classic::stack` behind the `stack` feature. A composed application also
+depends on this crate to select the role features; the facade's profile
+features are role-neutral.
 
 ```rust
 pub struct BluetoothStack<
@@ -1108,21 +1110,44 @@ pub type DefaultBluetoothStack<'a> = BluetoothStack<'a>;
 
 pub struct Config {
     pub rfcomm: bt_classic_rfcomm::RfcommConfig,
-    #[cfg(feature = "a2dp")] pub a2dp: Option<bt_classic_a2dp::SourceConfig>,
-    #[cfg(feature = "avrcp")] pub avrcp: Option<bt_classic_avrcp::AvrcpConfig>,
-    #[cfg(feature = "hfp")] pub hfp: Option<bt_classic_hfp::HfpConfig>,
-    #[cfg(feature = "hsp")] pub hsp: Option<bt_classic_hsp::HspConfig>,
+    #[cfg(any(feature = "a2dp-source", feature = "a2dp-sink"))]
+    pub a2dp: Option<A2dpRoleConfig>,
+    #[cfg(any(feature = "avrcp-target", feature = "avrcp-controller"))]
+    pub avrcp: Option<AvrcpRoleConfig>,
+    #[cfg(any(feature = "hfp-ag", feature = "hfp-hf"))]
+    pub hfp: Option<HfpRoleConfig>,
+    #[cfg(any(feature = "hsp-ag", feature = "hsp-hs"))]
+    pub hsp: Option<HspRoleConfig>,
     #[cfg(feature = "spp")] pub spp: Option<bt_classic_spp::SppConfig>,
-    #[cfg(any(feature = "pbap", feature = "map"))]
+    #[cfg(any(feature = "pbap-server", feature = "map-server"))]
     pub obex_server: Option<ObexServerConfig>,
-    #[cfg(feature = "map")] pub map_notification: Option<bt_classic_map::MapConfig>,
+    #[cfg(feature = "map-server")]
+    pub map_notification: Option<bt_classic_map::MapConfig>,
+}
+
+// Each role enum only exposes the variants compiled by its role features.
+pub enum A2dpRoleConfig {
+    #[cfg(feature = "a2dp-source")] Source(bt_classic_a2dp::SourceConfig),
+    #[cfg(feature = "a2dp-sink")] Sink(bt_classic_a2dp::SinkConfig),
+}
+pub enum AvrcpRoleConfig {
+    #[cfg(feature = "avrcp-target")] Target(bt_classic_avrcp::AvrcpConfig),
+    #[cfg(feature = "avrcp-controller")] Controller(bt_classic_avrcp::AvrcpConfig),
+}
+pub enum HfpRoleConfig {
+    #[cfg(feature = "hfp-ag")] AudioGateway(bt_classic_hfp::HfpConfig),
+    #[cfg(feature = "hfp-hf")] HandsFree(bt_classic_hfp::HfpConfig),
+}
+pub enum HspRoleConfig {
+    #[cfg(feature = "hsp-ag")] AudioGateway(bt_classic_hsp::HspConfig),
+    #[cfg(feature = "hsp-hs")] Headset(bt_classic_hsp::HspConfig),
 }
 
 // PBAP and MAP MAS share the OBEX L2CAP PSM, so a stack picks one.
-#[cfg(any(feature = "pbap", feature = "map"))]
+#[cfg(any(feature = "pbap-server", feature = "map-server"))]
 pub enum ObexServerConfig {
-    #[cfg(feature = "pbap")] Pbap(bt_classic_pbap::PbapConfig),
-    #[cfg(feature = "map")] Map(bt_classic_map::MapConfig),
+    #[cfg(feature = "pbap-server")] Pbap(bt_classic_pbap::PbapConfig),
+    #[cfg(feature = "map-server")] Map(bt_classic_map::MapConfig),
 }
 
 pub struct Media<'a> { /* A2DP ring, HFP 16-bit pair, HSP 8-bit pair */ }
@@ -1137,16 +1162,24 @@ impl<'a, const ...> BluetoothStack<'a, ...> {
     pub fn next_deadline(&self) -> Option<Instant>;
     pub fn disconnect_rfcomm(&mut self, now: Instant) -> Result<(), Error>;
 
-    #[cfg(feature = "a2dp")] pub fn a2dp(&mut self) -> Option<&mut bt_classic_a2dp::DefaultSource<'a>>;
-    #[cfg(feature = "avrcp")] pub fn avrcp(&mut self) -> Option<&mut bt_classic_avrcp::DefaultAvrcpTarget>;
-    #[cfg(feature = "hfp")]
+    #[cfg(feature = "a2dp-source")]
+    pub fn a2dp_source(&mut self) -> Option<&mut bt_classic_a2dp::DefaultSource<'a>>;
+    #[cfg(feature = "a2dp-sink")]
+    pub fn a2dp_sink(&mut self) -> Option<&mut bt_classic_a2dp::A2dpSink<'a>>;
+    #[cfg(feature = "avrcp-target")]
+    pub fn avrcp_target(&mut self) -> Option<&mut bt_classic_avrcp::DefaultAvrcpTarget>;
+    #[cfg(feature = "avrcp-controller")]
+    pub fn avrcp_controller(&mut self) -> Option<&mut bt_classic_avrcp::DefaultAvrcpController>;
+    #[cfg(any(feature = "hfp-ag", feature = "hfp-hf"))]
     pub fn hfp(&mut self) -> Option<&mut bt_classic_hfp::HfpCore<'a, AUDIO_SCO_PACKET, AUDIO_EVENTS>>;
-    #[cfg(feature = "hsp")]
+    #[cfg(any(feature = "hsp-ag", feature = "hsp-hs"))]
     pub fn hsp(&mut self) -> Option<&mut bt_classic_hsp::HspCore<'a, AUDIO_SCO_PACKET, AUDIO_EVENTS>>;
     #[cfg(feature = "spp")] pub fn spp(&mut self) -> Option<SppView<'_>>;
-    #[cfg(feature = "pbap")] pub fn pbap(&mut self) -> Option<&mut bt_classic_pbap::DefaultPbapServer>;
-    #[cfg(feature = "map")] pub fn map(&mut self) -> Option<&mut bt_classic_map::DefaultMapServer>;
-    #[cfg(feature = "map")]
+    #[cfg(feature = "pbap-server")]
+    pub fn pbap(&mut self) -> Option<&mut bt_classic_pbap::DefaultPbapServer>;
+    #[cfg(feature = "map-server")]
+    pub fn map(&mut self) -> Option<&mut bt_classic_map::DefaultMapServer>;
+    #[cfg(feature = "map-server")]
     pub fn map_notification(&mut self) -> Option<&mut bt_classic_map::DefaultMapNotificationServer>;
 }
 ```
@@ -1164,7 +1197,10 @@ new RFCOMM events. `SppView` borrows the SPP core and the session together so
 the application can call `send`, `accept`, `reject`, `connect`, `close`, and
 `disconnect` without touching the multiplexer.
 
-`listen` starts every audio profile whose `Config::hfp`/`Config::hsp` is set.
+`listen` starts every passive role: the A2DP sink (when selected), the AVRCP
+target (when selected), the HFP/HSP cores whose `Config::hfp`/`Config::hsp` is
+set, SPP, and the OBEX servers. The A2DP source and AVRCP controller initiate
+connections instead; call `connect` through their accessors.
 `disconnect_rfcomm` tears down the one shared multiplexer and therefore affects
 every RFCOMM profile (HFP/HSP SLCs and SPP), not just one; the independent A2DP
 and AVRCP L2CAP channels stay open. The const parameters default to the profile
@@ -1199,11 +1235,11 @@ pub mod prelude {
 }
 ```
 
-`default = []`. Each profile feature enables its crate and, when `stack` is
-enabled, forwards the profile into the composed stack
-(`bt-classic-stack?/a2dp`). `audio-gateway` and `obex-server` are presets.
-`bt-classic-rfcomm` and the composed stack stay out of a HID- or PAN-only build.
-See [`ENTRY_POINTS.md`](ENTRY_POINTS.md).
+`default = []`. Each profile feature enables its crate. `stack` only re-exports
+the composed stack; the role each profile builds is selected with
+`bt-classic-stack`'s role features, so a composed application depends on both
+crates. `bt-classic-rfcomm` and the composed stack stay out of a HID- or
+PAN-only build. See [`ENTRY_POINTS.md`](ENTRY_POINTS.md).
 
 ## Embassy adapter (`bt-classic-embassy`)
 

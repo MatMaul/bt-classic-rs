@@ -34,20 +34,18 @@ bt-classic-pan = { workspace = true, optional = true }
 default = []
 # The composed stack: one shared RFCOMM multiplexer over several profiles.
 stack = ["dep:bt-classic-stack"]
-# Profile modules. Each one re-exports its crate and, when the composed stack is
-# enabled, forwards the profile into `bt-classic-stack`.
-a2dp = ["dep:bt-classic-a2dp", "bt-classic-stack?/a2dp"]
-avrcp = ["dep:bt-classic-avrcp", "bt-classic-stack?/avrcp"]
-hfp = ["dep:bt-classic-hfp", "dep:bt-classic-rfcomm", "bt-classic-stack?/hfp"]
-hsp = ["dep:bt-classic-hsp", "dep:bt-classic-rfcomm", "bt-classic-stack?/hsp"]
-spp = ["dep:bt-classic-spp", "dep:bt-classic-rfcomm", "bt-classic-stack?/spp"]
-pbap = ["dep:bt-classic-pbap", "dep:bt-classic-rfcomm", "bt-classic-stack?/pbap"]
-map = ["dep:bt-classic-map", "dep:bt-classic-rfcomm", "bt-classic-stack?/map"]
+# Profile modules. Each feature re-exports its crate. Enable `stack` for the
+# composed stack; its role features live on `bt-classic-stack`, so a composed
+# application also depends on that crate to select the role it builds.
+a2dp = ["dep:bt-classic-a2dp"]
+avrcp = ["dep:bt-classic-avrcp"]
+hfp = ["dep:bt-classic-hfp", "dep:bt-classic-rfcomm"]
+hsp = ["dep:bt-classic-hsp", "dep:bt-classic-rfcomm"]
+spp = ["dep:bt-classic-spp", "dep:bt-classic-rfcomm"]
+pbap = ["dep:bt-classic-pbap", "dep:bt-classic-rfcomm"]
+map = ["dep:bt-classic-map", "dep:bt-classic-rfcomm"]
 hid = ["dep:bt-classic-hid"]
 pan = ["dep:bt-classic-pan"]
-# Presets for common entry points.
-audio-gateway = ["a2dp", "avrcp", "hfp", "hsp"]
-obex-server = ["pbap", "map"]
 # Heap-backed collections; see `bt_classic_core::collections`.
 alloc = [
     "bt-classic-core/alloc",

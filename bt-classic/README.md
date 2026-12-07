@@ -19,9 +19,11 @@ bt-classic
 | A raw BR/EDR host | (nothing) | `bt_classic::core::DefaultStack` |
 | One L2CAP/SDP profile, such as HID or PAN | `hid` / `pan` | the profile facade + `core::DefaultStack` |
 | One RFCOMM profile, such as SPP | `spp` | the profile facade + `core::DefaultStack` |
-| Several profiles sharing one RFCOMM multiplexer | `stack` + profile features | `bt_classic::stack::BluetoothStack` |
-| An audio source/gateway | `stack,audio-gateway` | `bt_classic::stack::BluetoothStack` |
-| OBEX servers (PBAP PSE, MAP MAS/MNS) | `stack,obex-server` | `bt_classic::stack::BluetoothStack` |
+| Several profiles sharing one RFCOMM multiplexer | `stack` here + profile features here + role features on `bt-classic-stack` | `bt_classic::stack::BluetoothStack` |
+| A phone/audio gateway (source side) | `stack,a2dp,avrcp,hfp,hsp` here; `a2dp-source,avrcp-target,hfp-ag,hsp-ag` on the stack | `bt_classic::stack::BluetoothStack` |
+| Headphones without a microphone | `stack,a2dp,avrcp` here; `a2dp-sink,avrcp-controller` on the stack | `bt_classic::stack::BluetoothStack` |
+| A headset (sink + microphone) | `stack,a2dp,avrcp,hfp,hsp` here; `a2dp-sink,avrcp-controller,hfp-hf,hsp-hs` on the stack | `bt_classic::stack::BluetoothStack` |
+| OBEX servers (PBAP PSE, MAP MAS/MNS) | `stack,pbap,map` here; `pbap-server,map-server` on the stack | `bt_classic::stack::BluetoothStack` |
 
 See [`doc/ENTRY_POINTS.md`](../doc/ENTRY_POINTS.md) for the full guide.
 
@@ -54,10 +56,16 @@ while let Some(event) = hid.poll_event() { /* ... */ }
 ## Minimal composed-stack example
 
 Several profiles that share one RFCOMM multiplexer are composed by
-`bt-classic-stack`. Enable `stack` plus the profiles you want:
+`bt-classic-stack`. Enable `stack` and the profile modules here, and select the
+role each profile builds on `bt-classic-stack`:
 
 ```toml
-bt-classic = { version = "0.0.4", features = ["stack", "audio-gateway"] }
+bt-classic = { version = "0.0.4", features = [
+    "stack", "a2dp", "avrcp", "hfp", "hsp", "spp",
+] }
+bt-classic-stack = { version = "0.0.4", default-features = false, features = [
+    "a2dp-source", "avrcp-target", "hfp-ag", "hsp-ag", "spp",
+] }
 ```
 
 ```rust,ignore
@@ -95,15 +103,27 @@ stack.service(now, &mut core)?;
 | `map` | `bt-classic-map`, re-exported as `map` |
 | `hid` | `bt-classic-hid`, re-exported as `hid` |
 | `pan` | `bt-classic-pan`, re-exported as `pan` |
-| `audio-gateway` | preset: `a2dp`, `avrcp`, `hfp`, `hsp` |
-| `obex-server` | preset: `pbap`, `map` |
 | `alloc` | heap-backed collections in the enabled crates |
 | `log` | render log records through `log` |
 | `defmt` | `defmt::Format` and `defmt` log records |
 
-Each profile feature also forwards to the composed stack when `stack` is
-enabled (`bt-classic-stack?/a2dp`, and so on). `default = []`: a HID-only build
+Profile features are role-neutral: the standalone module exposes both directions
+of its profile. `stack` only re-exports the composed stack; the role each
+profile builds is selected with `bt-classic-stack`'s role features, so a
+composed application depends on both crates. `default = []`: a HID-only build
 does not pull in RFCOMM or the composed stack.
+
+`bt-classic-stack` has its own default source-side features. A sink or headset
+build should disable them and enable only the roles it needs:
+
+```toml
+bt-classic = { version = "0.0.4", features = [
+    "stack", "a2dp", "avrcp", "hfp", "hsp",
+] }
+bt-classic-stack = { version = "0.0.4", default-features = false, features = [
+    "a2dp-sink", "avrcp-controller", "hfp-hf", "hsp-hs",
+] }
+```
 
 See [`doc/ENTRY_POINTS.md`](../doc/ENTRY_POINTS.md),
 [`doc/ARCHITECTURE.md`](../doc/ARCHITECTURE.md), and

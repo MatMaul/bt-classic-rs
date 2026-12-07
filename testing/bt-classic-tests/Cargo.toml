@@ -26,16 +26,37 @@ bt-classic-map = { workspace = true }
 bt-classic-obex = { workspace = true }
 bt-classic-pan = { workspace = true }
 bt-classic-pbap = { workspace = true }
-bt-classic = { workspace = true, features = ["stack", "audio-gateway", "spp"] }
+bt-classic = { workspace = true, features = [
+    "stack",
+    "a2dp",
+    "avrcp",
+    "hfp",
+    "hsp",
+    "spp",
+] }
+bt-classic-stack = { workspace = true, default-features = false, features = [
+    "a2dp-source",
+    "avrcp-target",
+    "hfp-ag",
+    "hsp-ag",
+    "spp",
+] }
 bt-classic-test-vectors = { workspace = true }
 heapless = { workspace = true }
 
 [features]
 default = []
-# Compose the PBAP PSE into `bt-classic` for the composed-stack tests.
-pbap = ["bt-classic/pbap"]
-# Compose the MAP MAS/MNS servers into `bt-classic` for the composed-stack tests.
-map = ["bt-classic/map"]
+# Compose the sink/headset roles into `bt-classic-stack` for the composed tests.
+sink = [
+    "bt-classic-stack/a2dp-sink",
+    "bt-classic-stack/avrcp-controller",
+    "bt-classic-stack/hfp-hf",
+    "bt-classic-stack/hsp-hs",
+]
+# Compose the PBAP PSE for the composed-stack tests.
+pbap = ["bt-classic/pbap", "bt-classic-stack/pbap-server"]
+# Compose the MAP MAS/MNS servers for the composed-stack tests.
+map = ["bt-classic/map", "bt-classic-stack/map-server"]
 # Enable the library crates' log records and the `log` logger in
 # `crate::log`. Filter them with `BT_LOG=<level>[,<module>=<level>...]`.
 log = [

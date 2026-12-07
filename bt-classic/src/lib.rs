@@ -5,9 +5,10 @@
 //! import root and enable only the features it needs:
 //!
 //! - [`core`] is always available: the sans-IO BR/EDR host core.
-//! - The profile modules (`a2dp`, `avrcp`, `hfp`, `spp`, `pbap`, `map`, `hid`,
-//!   and `pan`) are feature-gated re-exports of the standalone profile crates.
-//! - [`stack`] is the composed stack behind the `stack` feature: one shared
+//! - The profile modules (`a2dp`, `avrcp`, `hfp`, `hsp`, `spp`, `pbap`, `map`,
+//!   `hid`, and `pan`) are feature-gated re-exports of the standalone profile
+//!   crates.
+//! - `stack` is the composed stack behind the `stack` feature: one shared
 //!   RFCOMM multiplexer over several profiles.
 //! - [`prelude`] re-exports the common core vocabulary only.
 //!
@@ -16,7 +17,8 @@
 //! - A single HID, PAN, or other L2CAP/SDP profile: enable that profile feature
 //!   and drive the profile facade alongside [`core::DefaultStack`].
 //! - Several profiles that share one RFCOMM multiplexer: enable `stack` and the
-//!   profile features, then use [`stack::BluetoothStack`].
+//!   profile features here, enable the role features on `bt-classic-stack`, then
+//!   use `stack::BluetoothStack`.
 //! - Only the low-level host: use [`core`].
 //!
 //! See `doc/ENTRY_POINTS.md` in the repository for the full decision table and
@@ -26,13 +28,12 @@
 //!
 //! `default = []`. Every module is opt-in except [`core`].
 //!
-//! - `stack` — the composed [`stack`] module (`bt-classic-stack`).
+//! - `stack` — the composed `stack` module (`bt-classic-stack`). The role each
+//!   profile builds is selected with `bt-classic-stack`'s role features, so a
+//!   composed application also depends on that crate.
 //! - `a2dp`, `avrcp`, `hfp`, `hsp`, `spp`, `pbap`, `map`, `hid`, `pan` — the
-//!   matching profile module. `hfp` and `hsp` are separate crates and separate
-//!   features. When `stack` is also enabled, the profile is composed into the
-//!   stack as well.
-//! - `audio-gateway` — `a2dp`, `avrcp`, `hfp`, and `hsp`.
-//! - `obex-server` — `pbap` and `map`.
+//!   matching profile module. A profile module exposes both directions of its
+//!   profile; this facade does not select a side.
 //! - `alloc`, `log`, `defmt` — forwarded to the enabled crates.
 //!
 //! The crate is `no_std`, allocation-free by default, and denies
@@ -48,19 +49,19 @@
 pub use bt_classic_core as core;
 
 #[cfg(feature = "a2dp")]
-/// The A2DP Audio Source profile.
+/// The A2DP profile (Audio Source and Sink facades).
 pub use bt_classic_a2dp as a2dp;
 #[cfg(feature = "avrcp")]
-/// The AVRCP Target profile.
+/// The AVRCP profile (Controller and Target facades).
 pub use bt_classic_avrcp as avrcp;
 #[cfg(feature = "hfp")]
-/// The Hands-Free Profile.
+/// The Hands-Free Profile (Hands-Free and Audio Gateway facades).
 pub use bt_classic_hfp as hfp;
 #[cfg(feature = "hid")]
 /// The HID Profile (HIDP) host and device.
 pub use bt_classic_hid as hid;
 #[cfg(feature = "hsp")]
-/// The Headset Profile.
+/// The Headset Profile (Headset and Audio Gateway facades).
 pub use bt_classic_hsp as hsp;
 #[cfg(feature = "map")]
 /// The Message Access Profile.

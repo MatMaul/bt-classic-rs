@@ -262,8 +262,9 @@ bt-classic
   and the `esp-hal` crates (pinned to a git commit). It is a separate workspace
   because it builds for `xtensa-esp32-none-elf` with the `esp` toolchain, and it
   is not published.
-- HSP and HFP share RFCOMM, SCO, and AT infrastructure, so they live in one
-  crate with separate `hsp` and `hfp` modules.
+- HSP and HFP are separate crates (`bt-classic-hsp` and `bt-classic-hfp`).
+  They still share the core RFCOMM, SCO, and AT infrastructure, and the
+  composed stack arbitrates the one SCO link between them.
 - `bt-classic-a2dp` and `bt-classic-avrcp` remain independent; an application
   can compose them.
 - `bt-classic-tests`, `bt-classic-interop-tests`, and

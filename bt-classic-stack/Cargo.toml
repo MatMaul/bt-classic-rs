@@ -26,23 +26,30 @@ defmt = { workspace = true, optional = true }
 derive_more = { workspace = true, features = ["display", "from", "error"] }
 
 [features]
-default = ["a2dp", "avrcp", "hfp", "hsp", "spp"]
-# Audio distribution and control.
-a2dp = ["dep:bt-classic-a2dp"]
-avrcp = ["dep:bt-classic-avrcp"]
-# Hands-Free and Headset Audio Gateway. HFP and HSP are separate crates, so
-# `hsp` does not imply `hfp`. Enabling both composes them over the one shared
-# RFCOMM session.
-hfp = ["dep:bt-classic-hfp"]
-hsp = ["dep:bt-classic-hsp"]
-# Serial Port Profile over the shared RFCOMM session.
+# The default source-side audio and serial composition.
+default = ["a2dp-source", "avrcp-target", "hfp-ag", "hsp-ag", "spp"]
+# A2DP roles. Enable the direction the device implements; one stack runs one
+# A2DP role because source and sink share the AVDTP PSM.
+a2dp-source = ["dep:bt-classic-a2dp"]
+a2dp-sink = ["dep:bt-classic-a2dp"]
+# AVRCP roles. The controller sends commands; the target answers them.
+avrcp-target = ["dep:bt-classic-avrcp"]
+avrcp-controller = ["dep:bt-classic-avrcp"]
+# HFP roles. HFP and HSP are separate crates, so no role implies another.
+hfp-ag = ["dep:bt-classic-hfp"]
+hfp-hf = ["dep:bt-classic-hfp"]
+# HSP roles.
+hsp-ag = ["dep:bt-classic-hsp"]
+hsp-hs = ["dep:bt-classic-hsp"]
+# Serial Port Profile over the shared RFCOMM session. The stack listens as a
+# server; a client can connect through the `SppView` accessor.
 spp = ["dep:bt-classic-spp"]
-# PBAP Phonebook Server (PSE) over OBEX. Opt-in because it uses the shared
-# OBEX L2CAP PSM; enable either `pbap` or `map`, not both on one stack.
-pbap = ["dep:bt-classic-obex", "dep:bt-classic-pbap"]
+# PBAP Phonebook Server Equipment (PSE) over OBEX. Opt-in because it uses the
+# shared OBEX L2CAP PSM; select it through `ObexServerConfig`.
+pbap-server = ["dep:bt-classic-obex", "dep:bt-classic-pbap"]
 # MAP MAS and MNS servers over OBEX. Opt-in; MAS shares the OBEX L2CAP PSM
 # with PBAP, so configure it through `ObexServerConfig` when both are built.
-map = ["dep:bt-classic-obex", "dep:bt-classic-map"]
+map-server = ["dep:bt-classic-obex", "dep:bt-classic-map"]
 # Heap-backed collections; see `bt_classic_core::collections`.
 alloc = [
     "bt-classic-core/alloc",

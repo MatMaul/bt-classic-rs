@@ -63,11 +63,13 @@ example workspace:
   `core` is always available, each profile crate is a feature-gated module
   (`a2dp`, `avrcp`, `hfp`, `hsp`, `spp`, `pbap`, `map`, `hid`, `pan`), the composed
   stack is the feature-gated `stack` module, and `prelude` carries the common
-  core types. It contains no composition logic.
+  core types. It contains no composition logic. The profile features are
+  role-neutral; the role each composed profile builds is selected with
+  `bt-classic-stack`'s role features.
 - [`bt-classic-stack`](bt-classic-stack/) — the composed stack: one shared
-  RFCOMM multiplexer, optional A2DP Audio Source, AVRCP Target, HFP and HSP
-  Audio Gateway, and SPP facades, plus the opt-in PBAP PSE and MAP MAS/MNS servers,
-  one owner ID per profile, core-event routing, action application, and
+  RFCOMM multiplexer, one role each for A2DP, AVRCP, HFP, and HSP, SPP, plus the
+  opt-in PBAP PSE and MAP MAS/MNS servers, one owner ID per profile, core-event
+  routing, action application, and
   aggregated deadlines.
 - [`bt-classic-pbap`](bt-classic-pbap/) — the sans-IO Phonebook Access Profile:
   `PbapClient`/`PbapServer` facades over OBEX on L2CAP or RFCOMM, PCE/PSE SDP

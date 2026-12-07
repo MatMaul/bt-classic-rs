@@ -1,30 +1,49 @@
 //! The composed Bluetooth Classic stack.
 
-#[cfg(any(feature = "a2dp", feature = "avrcp", feature = "pbap", feature = "map"))]
+#[cfg(any(
+    feature = "a2dp-source",
+    feature = "a2dp-sink",
+    feature = "avrcp-target",
+    feature = "avrcp-controller",
+    feature = "pbap-server",
+    feature = "map-server"
+))]
 use bt_classic_core::Registrar;
-#[cfg(any(feature = "pbap", feature = "map"))]
+#[cfg(any(feature = "pbap-server", feature = "map-server"))]
 use bt_classic_core::{CoreEventHandler, Listening, Timeline};
 use bt_classic_core::{Event, Instant, OwnerId, PendingActions, RoutedEvent, StackOps};
 use bt_classic_rfcomm::{MuxEvent, RfcommEvent, RfcommMux, RoutedRfcommEvent};
 
-#[cfg(feature = "a2dp")]
+#[cfg(feature = "a2dp-sink")]
+use bt_classic_a2dp::A2dpSink;
+#[cfg(feature = "a2dp-source")]
 use bt_classic_a2dp::DefaultSource;
-#[cfg(feature = "avrcp")]
+#[cfg(feature = "avrcp-controller")]
+use bt_classic_avrcp::DefaultAvrcpController;
+#[cfg(feature = "avrcp-target")]
 use bt_classic_avrcp::DefaultAvrcpTarget;
-#[cfg(feature = "hfp")]
-use bt_classic_hfp::{HfpCore, HfpState};
-#[cfg(feature = "hsp")]
-use bt_classic_hsp::{HspCore, HspState};
-#[cfg(feature = "map")]
+#[cfg(any(feature = "hfp-ag", feature = "hfp-hf"))]
+use bt_classic_hfp::{HfpCore, HfpRole, HfpState};
+#[cfg(any(feature = "hsp-ag", feature = "hsp-hs"))]
+use bt_classic_hsp::{HspCore, HspRole, HspState};
+#[cfg(feature = "map-server")]
 use bt_classic_map::{DefaultMapNotificationServer, DefaultMapServer};
-#[cfg(any(feature = "pbap", feature = "map"))]
+#[cfg(any(feature = "pbap-server", feature = "map-server"))]
 use bt_classic_obex::ObexActionSource;
-#[cfg(feature = "pbap")]
+#[cfg(feature = "pbap-server")]
 use bt_classic_pbap::DefaultPbapServer;
 #[cfg(feature = "spp")]
 use bt_classic_spp::{SppCore, SppState, SppView};
 
-#[cfg(any(feature = "pbap", feature = "map"))]
+#[cfg(any(feature = "a2dp-source", feature = "a2dp-sink"))]
+use crate::config::A2dpRoleConfig;
+#[cfg(any(feature = "avrcp-target", feature = "avrcp-controller"))]
+use crate::config::AvrcpRoleConfig;
+#[cfg(any(feature = "hfp-ag", feature = "hfp-hf"))]
+use crate::config::HfpRoleConfig;
+#[cfg(any(feature = "hsp-ag", feature = "hsp-hs"))]
+use crate::config::HspRoleConfig;
+#[cfg(any(feature = "pbap-server", feature = "map-server"))]
 use crate::config::ObexServerConfig;
 use crate::config::{
     Config, DEFAULT_AUDIO_EVENTS, DEFAULT_AUDIO_SCO_PACKET, DEFAULT_RFCOMM_DLCS,
@@ -35,23 +54,28 @@ use crate::error::Error;
 
 /// The owner assigned to the one shared RFCOMM multiplexer.
 pub const RFCOMM_OWNER: OwnerId = OwnerId::new(1);
-/// The owner assigned to the A2DP source.
-#[cfg(feature = "a2dp")]
+/// The owner assigned to the A2DP profile.
+#[cfg(any(feature = "a2dp-source", feature = "a2dp-sink"))]
 pub const A2DP_OWNER: OwnerId = OwnerId::new(2);
-/// The owner assigned to the AVRCP target.
-#[cfg(feature = "avrcp")]
+/// The owner assigned to the AVRCP profile.
+#[cfg(any(feature = "avrcp-target", feature = "avrcp-controller"))]
 pub const AVRCP_OWNER: OwnerId = OwnerId::new(3);
 /// The owner assigned to the HFP and HSP profiles.
-#[cfg(any(feature = "hfp", feature = "hsp"))]
+#[cfg(any(
+    feature = "hfp-ag",
+    feature = "hfp-hf",
+    feature = "hsp-ag",
+    feature = "hsp-hs"
+))]
 pub const AUDIO_OWNER: OwnerId = OwnerId::new(4);
 /// The owner assigned to the SPP serial port.
 #[cfg(feature = "spp")]
 pub const SPP_OWNER: OwnerId = OwnerId::new(5);
 /// The owner assigned to the PBAP or MAP MAS server.
-#[cfg(any(feature = "pbap", feature = "map"))]
+#[cfg(any(feature = "pbap-server", feature = "map-server"))]
 pub const OBEX_OWNER: OwnerId = OwnerId::new(6);
 /// The owner assigned to the MAP notification server.
-#[cfg(feature = "map")]
+#[cfg(feature = "map-server")]
 pub const MAP_NOTIFICATION_OWNER: OwnerId = OwnerId::new(7);
 
 /// The number of RFCOMM server channels tracked for inbound routing.
@@ -59,124 +83,124 @@ const ROUTED_PROFILES: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Slot {
-    #[cfg(feature = "hfp")]
+    #[cfg(any(feature = "hfp-ag", feature = "hfp-hf"))]
     Hfp,
-    #[cfg(feature = "hsp")]
+    #[cfg(any(feature = "hsp-ag", feature = "hsp-hs"))]
     Hsp,
     #[cfg(feature = "spp")]
     Spp,
-    #[cfg(any(feature = "pbap", feature = "map"))]
+    #[cfg(any(feature = "pbap-server", feature = "map-server"))]
     Obex,
-    #[cfg(feature = "map")]
+    #[cfg(feature = "map-server")]
     MapNotification,
 }
 
 /// The PBAP PSE or MAP MAS facade, chosen by [`ObexServerConfig`].
-#[cfg(any(feature = "pbap", feature = "map"))]
+#[cfg(any(feature = "pbap-server", feature = "map-server"))]
 enum ObexFacade {
-    #[cfg(feature = "pbap")]
+    #[cfg(feature = "pbap-server")]
     Pbap(DefaultPbapServer),
-    #[cfg(feature = "map")]
+    #[cfg(feature = "map-server")]
     Map(DefaultMapServer),
 }
 
-#[cfg(any(feature = "pbap", feature = "map"))]
+#[cfg(any(feature = "pbap-server", feature = "map-server"))]
 impl ObexFacade {
     fn register_psms(&self, core: &mut impl StackOps) -> Result<(), Error> {
         match self {
-            #[cfg(feature = "pbap")]
+            #[cfg(feature = "pbap-server")]
             Self::Pbap(pbap) => pbap.register_psms(core).map_err(Error::Core),
-            #[cfg(feature = "map")]
+            #[cfg(feature = "map-server")]
             Self::Map(map) => map.register_psms(core).map_err(Error::Core),
         }
     }
 
     fn listen(&mut self, now: Instant) -> Result<(), Error> {
         match self {
-            #[cfg(feature = "pbap")]
+            #[cfg(feature = "pbap-server")]
             Self::Pbap(pbap) => pbap.listen(now).map_err(Error::Pbap),
-            #[cfg(feature = "map")]
+            #[cfg(feature = "map-server")]
             Self::Map(map) => map.listen(now).map_err(Error::Map),
         }
     }
 
     fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Error> {
         match self {
-            #[cfg(feature = "pbap")]
+            #[cfg(feature = "pbap-server")]
             Self::Pbap(pbap) => pbap.handle_core_event(now, event).map_err(Error::Pbap),
-            #[cfg(feature = "map")]
+            #[cfg(feature = "map-server")]
             Self::Map(map) => map.handle_core_event(now, event).map_err(Error::Map),
         }
     }
 
     fn handle_rfcomm_event(&mut self, now: Instant, event: &RfcommEvent<'_>) -> Result<(), Error> {
         match self {
-            #[cfg(feature = "pbap")]
+            #[cfg(feature = "pbap-server")]
             Self::Pbap(pbap) => pbap.handle_rfcomm_event(now, event).map_err(Error::Pbap),
-            #[cfg(feature = "map")]
+            #[cfg(feature = "map-server")]
             Self::Map(map) => map.handle_rfcomm_event(now, event).map_err(Error::Map),
         }
     }
 
     fn handle_timeout(&mut self, now: Instant) {
         match self {
-            #[cfg(feature = "pbap")]
+            #[cfg(feature = "pbap-server")]
             Self::Pbap(pbap) => pbap.handle_timeout(now),
-            #[cfg(feature = "map")]
+            #[cfg(feature = "map-server")]
             Self::Map(map) => map.handle_timeout(now),
         }
     }
 
     fn next_deadline(&self) -> Option<Instant> {
         match self {
-            #[cfg(feature = "pbap")]
+            #[cfg(feature = "pbap-server")]
             Self::Pbap(pbap) => pbap.next_deadline(),
-            #[cfg(feature = "map")]
+            #[cfg(feature = "map-server")]
             Self::Map(map) => map.next_deadline(),
         }
     }
 
     fn rfcomm_server_channel(&self) -> u8 {
         match self {
-            #[cfg(feature = "pbap")]
+            #[cfg(feature = "pbap-server")]
             Self::Pbap(pbap) => pbap.rfcomm_server_channel(),
-            #[cfg(feature = "map")]
+            #[cfg(feature = "map-server")]
             Self::Map(map) => map.rfcomm_server_channel(),
         }
     }
 
     fn l2cap_psm(&self) -> u16 {
         match self {
-            #[cfg(feature = "pbap")]
+            #[cfg(feature = "pbap-server")]
             Self::Pbap(pbap) => pbap.l2cap_psm(),
-            #[cfg(feature = "map")]
+            #[cfg(feature = "map-server")]
             Self::Map(map) => map.l2cap_psm(),
         }
     }
 }
 
-#[cfg(any(feature = "pbap", feature = "map"))]
+#[cfg(any(feature = "pbap-server", feature = "map-server"))]
 impl ObexActionSource for ObexFacade {
     fn poll_obex_action(&mut self) -> Option<bt_classic_obex::ObexAction<'_>> {
         match self {
-            #[cfg(feature = "pbap")]
+            #[cfg(feature = "pbap-server")]
             Self::Pbap(pbap) => pbap.poll_action(),
-            #[cfg(feature = "map")]
+            #[cfg(feature = "map-server")]
             Self::Map(map) => map.poll_action(),
         }
     }
 
     fn obex_send_complete(&mut self, result: Result<(), bt_classic_rfcomm::Error>) {
         match self {
-            #[cfg(feature = "pbap")]
+            #[cfg(feature = "pbap-server")]
             Self::Pbap(pbap) => pbap.send_complete(result),
-            #[cfg(feature = "map")]
+            #[cfg(feature = "map-server")]
             Self::Map(map) => map.send_complete(result),
         }
     }
 }
 
-#[cfg(any(feature = "pbap", feature = "map"))]
+#[cfg(any(feature = "pbap-server", feature = "map-server"))]
 impl CoreEventHandler for ObexFacade {
     type Error = Error;
 
@@ -185,7 +209,7 @@ impl CoreEventHandler for ObexFacade {
     }
 }
 
-#[cfg(any(feature = "pbap", feature = "map"))]
+#[cfg(any(feature = "pbap-server", feature = "map-server"))]
 impl Registrar for ObexFacade {
     fn register<S: StackOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Self::Error> {
         self.register_psms(stack)?;
@@ -194,7 +218,7 @@ impl Registrar for ObexFacade {
     }
 }
 
-#[cfg(any(feature = "pbap", feature = "map"))]
+#[cfg(any(feature = "pbap-server", feature = "map-server"))]
 impl Timeline for ObexFacade {
     fn handle_timeout(&mut self, now: Instant) {
         ObexFacade::handle_timeout(self, now);
@@ -205,7 +229,7 @@ impl Timeline for ObexFacade {
     }
 }
 
-#[cfg(any(feature = "pbap", feature = "map"))]
+#[cfg(any(feature = "pbap-server", feature = "map-server"))]
 impl Listening for ObexFacade {
     fn listen(&mut self, now: Instant) -> Result<(), Self::Error> {
         ObexFacade::listen(self, now)
@@ -213,10 +237,216 @@ impl Listening for ObexFacade {
 
     fn is_listening(&self) -> bool {
         match self {
-            #[cfg(feature = "pbap")]
+            #[cfg(feature = "pbap-server")]
             Self::Pbap(pbap) => Listening::is_listening(pbap),
-            #[cfg(feature = "map")]
+            #[cfg(feature = "map-server")]
             Self::Map(map) => Listening::is_listening(map),
+        }
+    }
+}
+
+/// The selected A2DP role.
+// Both variants are only compiled together under `--all-features` or another
+// dual-role build. Boxing would require an allocator, and the two roles are
+// mutually exclusive at runtime, so the extra enum padding is acceptable.
+#[allow(clippy::large_enum_variant)]
+#[cfg(any(feature = "a2dp-source", feature = "a2dp-sink"))]
+enum A2dpFacade<'a> {
+    #[cfg(feature = "a2dp-source")]
+    Source(DefaultSource<'a>),
+    #[cfg(feature = "a2dp-sink")]
+    Sink(A2dpSink<'a>),
+}
+
+#[cfg(any(feature = "a2dp-source", feature = "a2dp-sink"))]
+impl<'a> A2dpFacade<'a> {
+    fn register(&self, core: &mut impl StackOps, owner: OwnerId) -> Result<(), Error> {
+        match self {
+            #[cfg(feature = "a2dp-source")]
+            Self::Source(source) => Registrar::register(source, core, owner)?,
+            #[cfg(feature = "a2dp-sink")]
+            Self::Sink(sink) => Registrar::register(sink, core, owner)?,
+        }
+        Ok(())
+    }
+
+    fn listen(&mut self, now: Instant) -> Result<(), Error> {
+        let _ = now;
+        match self {
+            #[cfg(feature = "a2dp-source")]
+            Self::Source(_) => Ok(()),
+            #[cfg(feature = "a2dp-sink")]
+            Self::Sink(sink) => sink.listen(now).map_err(Error::A2dp),
+        }
+    }
+
+    fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) {
+        match self {
+            #[cfg(feature = "a2dp-source")]
+            Self::Source(source) => {
+                let _ = source.handle_core_event(now, event);
+            }
+            #[cfg(feature = "a2dp-sink")]
+            Self::Sink(sink) => {
+                let _ = sink.handle_core_event(now, event);
+            }
+        }
+    }
+
+    fn drive(
+        &mut self,
+        owner: OwnerId,
+        core: &mut impl StackOps,
+        now: Instant,
+        pending: &mut PendingActions,
+    ) -> Result<(), Error> {
+        match self {
+            #[cfg(feature = "a2dp-source")]
+            Self::Source(source) => {
+                bt_classic_core::drive_for(source, owner, core, now, pending)?;
+            }
+            #[cfg(feature = "a2dp-sink")]
+            Self::Sink(sink) => {
+                bt_classic_core::drive_for(sink, owner, core, now, pending)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn handle_timeout(&mut self, now: Instant) {
+        match self {
+            #[cfg(feature = "a2dp-source")]
+            Self::Source(source) => source.handle_timeout(now),
+            #[cfg(feature = "a2dp-sink")]
+            Self::Sink(sink) => sink.handle_timeout(now),
+        }
+    }
+
+    fn next_deadline(&self) -> Option<Instant> {
+        match self {
+            #[cfg(feature = "a2dp-source")]
+            Self::Source(source) => source.next_deadline(),
+            #[cfg(feature = "a2dp-sink")]
+            Self::Sink(sink) => sink.next_deadline(),
+        }
+    }
+
+    #[cfg(feature = "a2dp-source")]
+    fn as_source(&mut self) -> Option<&mut DefaultSource<'a>> {
+        match self {
+            Self::Source(source) => Some(source),
+            #[cfg(feature = "a2dp-sink")]
+            Self::Sink(_) => None,
+        }
+    }
+
+    #[cfg(feature = "a2dp-sink")]
+    fn as_sink(&mut self) -> Option<&mut A2dpSink<'a>> {
+        match self {
+            #[cfg(feature = "a2dp-source")]
+            Self::Source(_) => None,
+            Self::Sink(sink) => Some(sink),
+        }
+    }
+}
+
+/// The selected AVRCP role.
+#[cfg(any(feature = "avrcp-target", feature = "avrcp-controller"))]
+enum AvrcpFacade {
+    #[cfg(feature = "avrcp-target")]
+    Target(DefaultAvrcpTarget),
+    #[cfg(feature = "avrcp-controller")]
+    Controller(DefaultAvrcpController),
+}
+
+#[cfg(any(feature = "avrcp-target", feature = "avrcp-controller"))]
+impl AvrcpFacade {
+    fn register(&self, core: &mut impl StackOps, owner: OwnerId) -> Result<(), Error> {
+        match self {
+            #[cfg(feature = "avrcp-target")]
+            Self::Target(target) => Registrar::register(target, core, owner)?,
+            #[cfg(feature = "avrcp-controller")]
+            Self::Controller(controller) => Registrar::register(controller, core, owner)?,
+        }
+        Ok(())
+    }
+
+    fn listen(&mut self, now: Instant) -> Result<(), Error> {
+        let _ = now;
+        match self {
+            #[cfg(feature = "avrcp-target")]
+            Self::Target(target) => target.listen(now).map_err(Error::Avrcp),
+            #[cfg(feature = "avrcp-controller")]
+            Self::Controller(_) => Ok(()),
+        }
+    }
+
+    fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) {
+        match self {
+            #[cfg(feature = "avrcp-target")]
+            Self::Target(target) => {
+                let _ = target.handle_core_event(now, event);
+            }
+            #[cfg(feature = "avrcp-controller")]
+            Self::Controller(controller) => {
+                let _ = controller.handle_core_event(now, event);
+            }
+        }
+    }
+
+    fn drive(
+        &mut self,
+        owner: OwnerId,
+        core: &mut impl StackOps,
+        now: Instant,
+        pending: &mut PendingActions,
+    ) -> Result<(), Error> {
+        match self {
+            #[cfg(feature = "avrcp-target")]
+            Self::Target(target) => {
+                bt_classic_core::drive_for(target, owner, core, now, pending)?;
+            }
+            #[cfg(feature = "avrcp-controller")]
+            Self::Controller(controller) => {
+                bt_classic_core::drive_for(controller, owner, core, now, pending)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn handle_timeout(&mut self, now: Instant) {
+        match self {
+            #[cfg(feature = "avrcp-target")]
+            Self::Target(target) => target.handle_timeout(now),
+            #[cfg(feature = "avrcp-controller")]
+            Self::Controller(controller) => controller.handle_timeout(now),
+        }
+    }
+
+    fn next_deadline(&self) -> Option<Instant> {
+        match self {
+            #[cfg(feature = "avrcp-target")]
+            Self::Target(target) => target.next_deadline(),
+            #[cfg(feature = "avrcp-controller")]
+            Self::Controller(controller) => controller.next_deadline(),
+        }
+    }
+
+    #[cfg(feature = "avrcp-target")]
+    fn as_target(&mut self) -> Option<&mut DefaultAvrcpTarget> {
+        match self {
+            Self::Target(target) => Some(target),
+            #[cfg(feature = "avrcp-controller")]
+            Self::Controller(_) => None,
+        }
+    }
+
+    #[cfg(feature = "avrcp-controller")]
+    fn as_controller(&mut self) -> Option<&mut DefaultAvrcpController> {
+        match self {
+            #[cfg(feature = "avrcp-target")]
+            Self::Target(_) => None,
+            Self::Controller(controller) => Some(controller),
         }
     }
 }
@@ -251,21 +481,26 @@ pub struct BluetoothStack<
         ROUTED_PROFILES,
     >,
     pending: PendingActions,
-    #[cfg(feature = "a2dp")]
-    a2dp: Option<DefaultSource<'a>>,
-    #[cfg(feature = "avrcp")]
-    avrcp: Option<DefaultAvrcpTarget>,
-    #[cfg(feature = "hfp")]
+    #[cfg(any(feature = "a2dp-source", feature = "a2dp-sink"))]
+    a2dp: Option<A2dpFacade<'a>>,
+    #[cfg(any(feature = "avrcp-target", feature = "avrcp-controller"))]
+    avrcp: Option<AvrcpFacade>,
+    #[cfg(any(feature = "hfp-ag", feature = "hfp-hf"))]
     hfp: Option<HfpCore<'a, AUDIO_SCO_PACKET, AUDIO_EVENTS>>,
-    #[cfg(feature = "hsp")]
+    #[cfg(any(feature = "hsp-ag", feature = "hsp-hs"))]
     hsp: Option<HspCore<'a, AUDIO_SCO_PACKET, AUDIO_EVENTS>>,
-    #[cfg(any(feature = "hfp", feature = "hsp"))]
+    #[cfg(any(
+        feature = "hfp-ag",
+        feature = "hfp-hf",
+        feature = "hsp-ag",
+        feature = "hsp-hs"
+    ))]
     active_audio: Option<Slot>,
     #[cfg(feature = "spp")]
     spp: Option<SppCore<SPP_EVENTS>>,
-    #[cfg(any(feature = "pbap", feature = "map"))]
+    #[cfg(any(feature = "pbap-server", feature = "map-server"))]
     obex: Option<ObexFacade>,
-    #[cfg(feature = "map")]
+    #[cfg(feature = "map-server")]
     map_notification: Option<DefaultMapNotificationServer>,
     marker: core::marker::PhantomData<&'a ()>,
 }
@@ -317,40 +552,60 @@ impl<
         #[allow(unused_mut)]
         let mut mux = RfcommMux::new(rfcomm_config)?;
 
-        #[cfg(feature = "a2dp")]
+        #[cfg(any(feature = "a2dp-source", feature = "a2dp-sink"))]
         let a2dp = match config.a2dp {
-            Some(source) => {
+            #[cfg(feature = "a2dp-source")]
+            Some(A2dpRoleConfig::Source(config)) => {
                 let ring = media.take_a2dp().ok_or(Error::MissingMedia("a2dp"))?;
-                Some(DefaultSource::new(source, ring)?)
+                Some(A2dpFacade::Source(DefaultSource::new(config, ring)?))
+            }
+            #[cfg(feature = "a2dp-sink")]
+            Some(A2dpRoleConfig::Sink(config)) => {
+                let ring = media.take_a2dp().ok_or(Error::MissingMedia("a2dp"))?;
+                Some(A2dpFacade::Sink(A2dpSink::new(config, ring)?))
             }
             None => None,
         };
 
-        #[cfg(feature = "avrcp")]
-        let avrcp = config.avrcp.map(DefaultAvrcpTarget::new).transpose()?;
+        #[cfg(any(feature = "avrcp-target", feature = "avrcp-controller"))]
+        let avrcp = match config.avrcp {
+            #[cfg(feature = "avrcp-target")]
+            Some(AvrcpRoleConfig::Target(config)) => {
+                Some(AvrcpFacade::Target(DefaultAvrcpTarget::new(config)?))
+            }
+            #[cfg(feature = "avrcp-controller")]
+            Some(AvrcpRoleConfig::Controller(config)) => Some(AvrcpFacade::Controller(
+                DefaultAvrcpController::new(config)?,
+            )),
+            None => None,
+        };
 
-        #[cfg(feature = "hfp")]
+        #[cfg(any(feature = "hfp-ag", feature = "hfp-hf"))]
         let hfp = match config.hfp {
-            Some(config) => {
+            #[cfg(feature = "hfp-ag")]
+            Some(HfpRoleConfig::AudioGateway(config)) => {
                 let pcm = media.take_hfp().ok_or(Error::MissingMedia("hfp"))?;
-                Some(HfpCore::new(
-                    bt_classic_hfp::HfpRole::AudioGateway,
-                    config,
-                    pcm,
-                )?)
+                Some(HfpCore::new(HfpRole::AudioGateway, config, pcm)?)
+            }
+            #[cfg(feature = "hfp-hf")]
+            Some(HfpRoleConfig::HandsFree(config)) => {
+                let pcm = media.take_hfp().ok_or(Error::MissingMedia("hfp"))?;
+                Some(HfpCore::new(HfpRole::HandsFree, config, pcm)?)
             }
             None => None,
         };
 
-        #[cfg(feature = "hsp")]
+        #[cfg(any(feature = "hsp-ag", feature = "hsp-hs"))]
         let hsp = match config.hsp {
-            Some(config) => {
+            #[cfg(feature = "hsp-ag")]
+            Some(HspRoleConfig::AudioGateway(config)) => {
                 let pcm = media.take_hsp().ok_or(Error::MissingMedia("hsp"))?;
-                Some(HspCore::new(
-                    bt_classic_hsp::HspRole::AudioGateway,
-                    config,
-                    pcm,
-                )?)
+                Some(HspCore::new(HspRole::AudioGateway, config, pcm)?)
+            }
+            #[cfg(feature = "hsp-hs")]
+            Some(HspRoleConfig::Headset(config)) => {
+                let pcm = media.take_hsp().ok_or(Error::MissingMedia("hsp"))?;
+                Some(HspCore::new(HspRole::Headset, config, pcm)?)
             }
             None => None,
         };
@@ -358,28 +613,28 @@ impl<
         #[cfg(feature = "spp")]
         let spp = config.spp.map(SppCore::<SPP_EVENTS>::new).transpose()?;
 
-        #[cfg(any(feature = "pbap", feature = "map"))]
+        #[cfg(any(feature = "pbap-server", feature = "map-server"))]
         let obex = match config.obex_server {
-            #[cfg(feature = "pbap")]
+            #[cfg(feature = "pbap-server")]
             Some(ObexServerConfig::Pbap(pbap)) => {
                 Some(ObexFacade::Pbap(DefaultPbapServer::new(pbap)?))
             }
-            #[cfg(feature = "map")]
+            #[cfg(feature = "map-server")]
             Some(ObexServerConfig::Map(map)) => Some(ObexFacade::Map(DefaultMapServer::new(map)?)),
             _ => None,
         };
 
-        #[cfg(feature = "map")]
+        #[cfg(feature = "map-server")]
         let map_notification = config
             .map_notification
             .map(DefaultMapNotificationServer::new)
             .transpose()?;
 
-        #[cfg(feature = "hfp")]
+        #[cfg(any(feature = "hfp-ag", feature = "hfp-hf"))]
         if let Some(hfp) = &hfp {
             let _ = mux.register(Slot::Hfp, hfp.server_channel());
         }
-        #[cfg(feature = "hsp")]
+        #[cfg(any(feature = "hsp-ag", feature = "hsp-hs"))]
         if let Some(hsp) = &hsp {
             let _ = mux.register(Slot::Hsp, hsp.server_channel());
         }
@@ -387,11 +642,11 @@ impl<
         if let Some(spp) = &spp {
             let _ = mux.register(Slot::Spp, spp.config().server_channel);
         }
-        #[cfg(any(feature = "pbap", feature = "map"))]
+        #[cfg(any(feature = "pbap-server", feature = "map-server"))]
         if let Some(obex) = &obex {
             let _ = mux.register(Slot::Obex, obex.rfcomm_server_channel());
         }
-        #[cfg(feature = "map")]
+        #[cfg(feature = "map-server")]
         if let Some(mns) = &map_notification {
             let _ = mux.register(Slot::MapNotification, mns.rfcomm_server_channel());
         }
@@ -399,21 +654,26 @@ impl<
         Ok(Self {
             mux,
             pending: PendingActions::new(),
-            #[cfg(feature = "a2dp")]
+            #[cfg(any(feature = "a2dp-source", feature = "a2dp-sink"))]
             a2dp,
-            #[cfg(feature = "avrcp")]
+            #[cfg(any(feature = "avrcp-target", feature = "avrcp-controller"))]
             avrcp,
-            #[cfg(feature = "hfp")]
+            #[cfg(any(feature = "hfp-ag", feature = "hfp-hf"))]
             hfp,
-            #[cfg(feature = "hsp")]
+            #[cfg(any(feature = "hsp-ag", feature = "hsp-hs"))]
             hsp,
-            #[cfg(any(feature = "hfp", feature = "hsp"))]
+            #[cfg(any(
+                feature = "hfp-ag",
+                feature = "hfp-hf",
+                feature = "hsp-ag",
+                feature = "hsp-hs"
+            ))]
             active_audio: None,
             #[cfg(feature = "spp")]
             spp,
-            #[cfg(any(feature = "pbap", feature = "map"))]
+            #[cfg(any(feature = "pbap-server", feature = "map-server"))]
             obex,
-            #[cfg(feature = "map")]
+            #[cfg(feature = "map-server")]
             map_notification,
             marker: core::marker::PhantomData,
         })
@@ -428,22 +688,22 @@ impl<
             bt_classic_core::Registrar::register(&*self.mux, core, RFCOMM_OWNER)?;
         }
 
-        #[cfg(feature = "a2dp")]
-        if let Some(source) = &self.a2dp {
-            Registrar::register(source, core, A2DP_OWNER)?;
+        #[cfg(any(feature = "a2dp-source", feature = "a2dp-sink"))]
+        if let Some(a2dp) = &self.a2dp {
+            a2dp.register(core, A2DP_OWNER)?;
         }
 
-        #[cfg(feature = "avrcp")]
-        if let Some(target) = &self.avrcp {
-            Registrar::register(target, core, AVRCP_OWNER)?;
+        #[cfg(any(feature = "avrcp-target", feature = "avrcp-controller"))]
+        if let Some(avrcp) = &self.avrcp {
+            avrcp.register(core, AVRCP_OWNER)?;
         }
 
-        #[cfg(any(feature = "pbap", feature = "map"))]
+        #[cfg(any(feature = "pbap-server", feature = "map-server"))]
         if let Some(obex) = &self.obex {
             Registrar::register(obex, core, OBEX_OWNER)?;
         }
 
-        #[cfg(feature = "map")]
+        #[cfg(feature = "map-server")]
         if let Some(mns) = &self.map_notification {
             Registrar::register(mns, core, MAP_NOTIFICATION_OWNER)?;
         }
@@ -452,19 +712,28 @@ impl<
     }
 
     /// Starts listening and accepting for every enabled profile.
+    ///
+    /// The A2DP source and AVRCP controller roles initiate connections instead
+    /// of listening, so this is a no-op for them. Use their accessors to call
+    /// `connect`.
     #[allow(unused_variables)]
     pub fn listen(&mut self, now: Instant) -> Result<(), Error> {
-        #[cfg(feature = "avrcp")]
-        if let Some(target) = self.avrcp.as_mut() {
-            target.listen(now)?;
+        #[cfg(any(feature = "a2dp-source", feature = "a2dp-sink"))]
+        if let Some(a2dp) = self.a2dp.as_mut() {
+            a2dp.listen(now)?;
         }
 
-        #[cfg(feature = "hfp")]
+        #[cfg(any(feature = "avrcp-target", feature = "avrcp-controller"))]
+        if let Some(avrcp) = self.avrcp.as_mut() {
+            avrcp.listen(now)?;
+        }
+
+        #[cfg(any(feature = "hfp-ag", feature = "hfp-hf"))]
         if let Some(hfp) = self.hfp.as_mut() {
             hfp.listen(now, &mut self.mux)?;
         }
 
-        #[cfg(feature = "hsp")]
+        #[cfg(any(feature = "hsp-ag", feature = "hsp-hs"))]
         if let Some(hsp) = self.hsp.as_mut() {
             hsp.listen(now, &mut self.mux)?;
         }
@@ -474,12 +743,12 @@ impl<
             spp.listen(now, &mut self.mux)?;
         }
 
-        #[cfg(any(feature = "pbap", feature = "map"))]
+        #[cfg(any(feature = "pbap-server", feature = "map-server"))]
         if let Some(obex) = self.obex.as_mut() {
             Listening::listen(obex, now)?;
         }
 
-        #[cfg(feature = "map")]
+        #[cfg(feature = "map-server")]
         if let Some(mns) = self.map_notification.as_mut() {
             Listening::listen(mns, now)?;
         }
@@ -503,37 +772,47 @@ impl<
             // before this point; clear the routing table anyway so a session
             // that reset without events cannot leave a stale DLCI owner.
             self.mux.clear_dlcis();
-            #[cfg(any(feature = "hfp", feature = "hsp"))]
+            #[cfg(any(
+                feature = "hfp-ag",
+                feature = "hfp-hf",
+                feature = "hsp-ag",
+                feature = "hsp-hs"
+            ))]
             {
                 self.active_audio = None;
             }
         }
 
-        #[cfg(feature = "a2dp")]
+        #[cfg(any(feature = "a2dp-source", feature = "a2dp-sink"))]
         if routed.is_for(A2DP_OWNER)
-            && let Some(source) = self.a2dp.as_mut()
+            && let Some(a2dp) = self.a2dp.as_mut()
         {
-            let _ = source.handle_core_event(now, &routed.event);
+            a2dp.handle_core_event(now, &routed.event);
         }
 
-        #[cfg(feature = "avrcp")]
+        #[cfg(any(feature = "avrcp-target", feature = "avrcp-controller"))]
         if routed.is_for(AVRCP_OWNER)
-            && let Some(target) = self.avrcp.as_mut()
+            && let Some(avrcp) = self.avrcp.as_mut()
         {
-            let _ = target.handle_core_event(now, &routed.event);
+            avrcp.handle_core_event(now, &routed.event);
         }
 
-        #[cfg(any(feature = "hfp", feature = "hsp"))]
+        #[cfg(any(
+            feature = "hfp-ag",
+            feature = "hfp-hf",
+            feature = "hsp-ag",
+            feature = "hsp-hs"
+        ))]
         if routed.is_for(AUDIO_OWNER) {
             if is_sco_event(&routed.event) {
                 match self.active_audio {
-                    #[cfg(feature = "hfp")]
+                    #[cfg(any(feature = "hfp-ag", feature = "hfp-hf"))]
                     Some(Slot::Hfp) => {
                         if let Some(hfp) = self.hfp.as_mut() {
                             let _ = hfp.handle_core_event(now, &routed.event, &mut self.mux);
                         }
                     }
-                    #[cfg(feature = "hsp")]
+                    #[cfg(any(feature = "hsp-ag", feature = "hsp-hs"))]
                     Some(Slot::Hsp) => {
                         if let Some(hsp) = self.hsp.as_mut() {
                             let _ = hsp.handle_core_event(now, &routed.event, &mut self.mux);
@@ -542,11 +821,11 @@ impl<
                     _ => {}
                 }
             } else {
-                #[cfg(feature = "hfp")]
+                #[cfg(any(feature = "hfp-ag", feature = "hfp-hf"))]
                 if let Some(hfp) = self.hfp.as_mut() {
                     let _ = hfp.handle_core_event(now, &routed.event, &mut self.mux);
                 }
-                #[cfg(feature = "hsp")]
+                #[cfg(any(feature = "hsp-ag", feature = "hsp-hs"))]
                 if let Some(hsp) = self.hsp.as_mut() {
                     let _ = hsp.handle_core_event(now, &routed.event, &mut self.mux);
                 }
@@ -560,14 +839,14 @@ impl<
             let _ = spp.handle_core_event(now, &routed.event, &mut self.mux);
         }
 
-        #[cfg(any(feature = "pbap", feature = "map"))]
+        #[cfg(any(feature = "pbap-server", feature = "map-server"))]
         if routed.is_for(OBEX_OWNER)
             && let Some(obex) = self.obex.as_mut()
         {
             let _ = obex.handle_core_event(now, &routed.event);
         }
 
-        #[cfg(feature = "map")]
+        #[cfg(feature = "map-server")]
         if routed.is_for(MAP_NOTIFICATION_OWNER)
             && let Some(mns) = self.map_notification.as_mut()
         {
@@ -580,17 +859,17 @@ impl<
     pub fn service(&mut self, now: Instant, core: &mut impl StackOps) -> Result<(), Error> {
         self.pending.retry(core, now)?;
 
-        #[cfg(feature = "a2dp")]
-        if let Some(source) = self.a2dp.as_mut() {
-            bt_classic_core::drive_for(source, A2DP_OWNER, core, now, &mut self.pending)?;
+        #[cfg(any(feature = "a2dp-source", feature = "a2dp-sink"))]
+        if let Some(a2dp) = self.a2dp.as_mut() {
+            a2dp.drive(A2DP_OWNER, core, now, &mut self.pending)?;
         }
 
-        #[cfg(feature = "avrcp")]
-        if let Some(target) = self.avrcp.as_mut() {
-            bt_classic_core::drive_for(target, AVRCP_OWNER, core, now, &mut self.pending)?;
+        #[cfg(any(feature = "avrcp-target", feature = "avrcp-controller"))]
+        if let Some(avrcp) = self.avrcp.as_mut() {
+            avrcp.drive(AVRCP_OWNER, core, now, &mut self.pending)?;
         }
 
-        #[cfg(feature = "hfp")]
+        #[cfg(any(feature = "hfp-ag", feature = "hfp-hf"))]
         if let Some(hfp) = self.hfp.as_mut() {
             hfp.flush(&mut self.mux);
             while let Some(action) = hfp.poll_action(&mut self.mux) {
@@ -598,7 +877,7 @@ impl<
             }
         }
 
-        #[cfg(feature = "hsp")]
+        #[cfg(any(feature = "hsp-ag", feature = "hsp-hs"))]
         if let Some(hsp) = self.hsp.as_mut() {
             hsp.flush(&mut self.mux);
             while let Some(action) = hsp.poll_action(&mut self.mux) {
@@ -613,7 +892,7 @@ impl<
             }
         }
 
-        #[cfg(any(feature = "pbap", feature = "map"))]
+        #[cfg(any(feature = "pbap-server", feature = "map-server"))]
         if let Some(obex) = self.obex.as_mut() {
             bt_classic_obex::drive_obex_for(
                 obex,
@@ -625,7 +904,7 @@ impl<
             )?;
         }
 
-        #[cfg(feature = "map")]
+        #[cfg(feature = "map-server")]
         if let Some(mns) = self.map_notification.as_mut() {
             bt_classic_obex::drive_obex_for(
                 mns,
@@ -651,22 +930,22 @@ impl<
         self.mux.handle_timeout(now);
         self.drain_rfcomm(now);
 
-        #[cfg(feature = "a2dp")]
-        if let Some(source) = self.a2dp.as_mut() {
-            source.handle_timeout(now);
+        #[cfg(any(feature = "a2dp-source", feature = "a2dp-sink"))]
+        if let Some(a2dp) = self.a2dp.as_mut() {
+            a2dp.handle_timeout(now);
         }
 
-        #[cfg(feature = "avrcp")]
-        if let Some(target) = self.avrcp.as_mut() {
-            target.handle_timeout(now);
+        #[cfg(any(feature = "avrcp-target", feature = "avrcp-controller"))]
+        if let Some(avrcp) = self.avrcp.as_mut() {
+            avrcp.handle_timeout(now);
         }
 
-        #[cfg(feature = "hfp")]
+        #[cfg(any(feature = "hfp-ag", feature = "hfp-hf"))]
         if let Some(hfp) = self.hfp.as_mut() {
             hfp.handle_timeout(now, &mut self.mux);
         }
 
-        #[cfg(feature = "hsp")]
+        #[cfg(any(feature = "hsp-ag", feature = "hsp-hs"))]
         if let Some(hsp) = self.hsp.as_mut() {
             hsp.handle_timeout(now, &mut self.mux);
         }
@@ -676,12 +955,12 @@ impl<
             spp.handle_timeout(now);
         }
 
-        #[cfg(any(feature = "pbap", feature = "map"))]
+        #[cfg(any(feature = "pbap-server", feature = "map-server"))]
         if let Some(obex) = self.obex.as_mut() {
             obex.handle_timeout(now);
         }
 
-        #[cfg(feature = "map")]
+        #[cfg(feature = "map-server")]
         if let Some(mns) = self.map_notification.as_mut() {
             mns.handle_timeout(now);
         }
@@ -695,22 +974,22 @@ impl<
         #[allow(unused_mut)]
         let mut deadline = self.mux.next_deadline();
 
-        #[cfg(feature = "a2dp")]
-        if let Some(source) = &self.a2dp {
-            deadline = bt_classic_core::earliest([deadline, source.next_deadline()]);
+        #[cfg(any(feature = "a2dp-source", feature = "a2dp-sink"))]
+        if let Some(a2dp) = &self.a2dp {
+            deadline = bt_classic_core::earliest([deadline, a2dp.next_deadline()]);
         }
 
-        #[cfg(feature = "avrcp")]
-        if let Some(target) = &self.avrcp {
-            deadline = bt_classic_core::earliest([deadline, target.next_deadline()]);
+        #[cfg(any(feature = "avrcp-target", feature = "avrcp-controller"))]
+        if let Some(avrcp) = &self.avrcp {
+            deadline = bt_classic_core::earliest([deadline, avrcp.next_deadline()]);
         }
 
-        #[cfg(feature = "hfp")]
+        #[cfg(any(feature = "hfp-ag", feature = "hfp-hf"))]
         if let Some(hfp) = &self.hfp {
             deadline = bt_classic_core::earliest([deadline, hfp.next_deadline()]);
         }
 
-        #[cfg(feature = "hsp")]
+        #[cfg(any(feature = "hsp-ag", feature = "hsp-hs"))]
         if let Some(hsp) = &self.hsp {
             deadline = bt_classic_core::earliest([deadline, hsp.next_deadline()]);
         }
@@ -720,12 +999,12 @@ impl<
             deadline = bt_classic_core::earliest([deadline, spp.next_deadline()]);
         }
 
-        #[cfg(any(feature = "pbap", feature = "map"))]
+        #[cfg(any(feature = "pbap-server", feature = "map-server"))]
         if let Some(obex) = &self.obex {
             deadline = bt_classic_core::earliest([deadline, obex.next_deadline()]);
         }
 
-        #[cfg(feature = "map")]
+        #[cfg(feature = "map-server")]
         if let Some(mns) = &self.map_notification {
             deadline = bt_classic_core::earliest([deadline, mns.next_deadline()]);
         }
@@ -748,7 +1027,12 @@ impl<
     pub fn disconnect_rfcomm(&mut self, now: Instant) -> Result<(), Error> {
         let result = self.mux.disconnect(now);
         self.mux.clear_dlcis();
-        #[cfg(any(feature = "hfp", feature = "hsp"))]
+        #[cfg(any(
+            feature = "hfp-ag",
+            feature = "hfp-hf",
+            feature = "hsp-ag",
+            feature = "hsp-hs"
+        ))]
         {
             self.active_audio = None;
         }
@@ -766,11 +1050,11 @@ impl<
     pub fn uses_rfcomm(&self) -> bool {
         #[allow(unused_mut)]
         let mut used = false;
-        #[cfg(feature = "hfp")]
+        #[cfg(any(feature = "hfp-ag", feature = "hfp-hf"))]
         {
             used |= self.hfp.is_some();
         }
-        #[cfg(feature = "hsp")]
+        #[cfg(any(feature = "hsp-ag", feature = "hsp-hs"))]
         {
             used |= self.hsp.is_some();
         }
@@ -778,50 +1062,66 @@ impl<
         {
             used |= self.spp.is_some();
         }
-        #[cfg(any(feature = "pbap", feature = "map"))]
+        #[cfg(any(feature = "pbap-server", feature = "map-server"))]
         {
             used |= self.obex.is_some();
         }
-        #[cfg(feature = "map")]
+        #[cfg(feature = "map-server")]
         {
             used |= self.map_notification.is_some();
         }
         used
     }
 
-    /// Returns the A2DP Audio Source, when enabled.
-    #[cfg(feature = "a2dp")]
+    /// Returns the A2DP Audio Source, when it is the configured A2DP role.
+    #[cfg(feature = "a2dp-source")]
     #[must_use]
-    pub fn a2dp(&mut self) -> Option<&mut DefaultSource<'a>> {
-        self.a2dp.as_mut()
+    pub fn a2dp_source(&mut self) -> Option<&mut DefaultSource<'a>> {
+        self.a2dp.as_mut()?.as_source()
     }
 
-    /// Returns the AVRCP Target, when enabled.
-    #[cfg(feature = "avrcp")]
+    /// Returns the A2DP Audio Sink, when it is the configured A2DP role.
+    #[cfg(feature = "a2dp-sink")]
     #[must_use]
-    pub fn avrcp(&mut self) -> Option<&mut DefaultAvrcpTarget> {
-        self.avrcp.as_mut()
+    pub fn a2dp_sink(&mut self) -> Option<&mut A2dpSink<'a>> {
+        self.a2dp.as_mut()?.as_sink()
     }
 
-    /// Returns the HFP Audio Gateway core, when enabled.
+    /// Returns the AVRCP Target, when it is the configured AVRCP role.
+    #[cfg(feature = "avrcp-target")]
+    #[must_use]
+    pub fn avrcp_target(&mut self) -> Option<&mut DefaultAvrcpTarget> {
+        self.avrcp.as_mut()?.as_target()
+    }
+
+    /// Returns the AVRCP Controller, when it is the configured AVRCP role.
+    #[cfg(feature = "avrcp-controller")]
+    #[must_use]
+    pub fn avrcp_controller(&mut self) -> Option<&mut DefaultAvrcpController> {
+        self.avrcp.as_mut()?.as_controller()
+    }
+
+    /// Returns the HFP core, when enabled.
     ///
-    /// The caller can drive profile-specific state and control through the
-    /// returned core. Session operations (`listen`, `poll_action`, `connect`,
-    /// `handle_core_event`, `disconnect`) still go through [`BluetoothStack`] so
-    /// the shared multiplexer keeps its routing state.
-    #[cfg(feature = "hfp")]
+    /// The role (Audio Gateway or Hands-Free) is the one selected in
+    /// [`Config`]. The caller can drive profile-specific state and control
+    /// through the returned core. Session operations (`listen`, `poll_action`,
+    /// `connect`, `handle_core_event`, `disconnect`) still go through
+    /// [`BluetoothStack`] so the shared multiplexer keeps its routing state.
+    #[cfg(any(feature = "hfp-ag", feature = "hfp-hf"))]
     #[must_use]
     pub fn hfp(&mut self) -> Option<&mut HfpCore<'a, AUDIO_SCO_PACKET, AUDIO_EVENTS>> {
         self.hfp.as_mut()
     }
 
-    /// Returns the HSP Audio Gateway core, when enabled.
+    /// Returns the HSP core, when enabled.
     ///
+    /// The role (Audio Gateway or Headset) is the one selected in [`Config`].
     /// The caller can drive profile-specific state and control through the
     /// returned core. Session operations (`listen`, `poll_action`, `connect`,
     /// `handle_core_event`, `disconnect`) still go through [`BluetoothStack`] so
     /// the shared multiplexer keeps its routing state.
-    #[cfg(feature = "hsp")]
+    #[cfg(any(feature = "hsp-ag", feature = "hsp-hs"))]
     #[must_use]
     pub fn hsp(&mut self) -> Option<&mut HspCore<'a, AUDIO_SCO_PACKET, AUDIO_EVENTS>> {
         self.hsp.as_mut()
@@ -840,31 +1140,31 @@ impl<
     }
 
     /// Returns the PBAP server, when it is the configured OBEX server.
-    #[cfg(feature = "pbap")]
+    #[cfg(feature = "pbap-server")]
     #[must_use]
     pub fn pbap(&mut self) -> Option<&mut DefaultPbapServer> {
         match self.obex.as_mut()? {
-            #[cfg(feature = "pbap")]
+            #[cfg(feature = "pbap-server")]
             ObexFacade::Pbap(pbap) => Some(pbap),
-            #[cfg(feature = "map")]
+            #[cfg(feature = "map-server")]
             ObexFacade::Map(_) => None,
         }
     }
 
     /// Returns the MAP MAS server, when it is the configured OBEX server.
-    #[cfg(feature = "map")]
+    #[cfg(feature = "map-server")]
     #[must_use]
     pub fn map(&mut self) -> Option<&mut DefaultMapServer> {
         match self.obex.as_mut()? {
-            #[cfg(feature = "pbap")]
+            #[cfg(feature = "pbap-server")]
             ObexFacade::Pbap(_) => None,
-            #[cfg(feature = "map")]
+            #[cfg(feature = "map-server")]
             ObexFacade::Map(map) => Some(map),
         }
     }
 
     /// Returns the MAP notification server, when enabled.
-    #[cfg(feature = "map")]
+    #[cfg(feature = "map-server")]
     #[must_use]
     pub fn map_notification(&mut self) -> Option<&mut DefaultMapNotificationServer> {
         self.map_notification.as_mut()
@@ -922,7 +1222,7 @@ impl<
         let _ = handle;
         let _ = server_channel;
 
-        #[cfg(feature = "hfp")]
+        #[cfg(any(feature = "hfp-ag", feature = "hfp-hf"))]
         if slot == Slot::Hfp {
             let claimed = self
                 .hfp
@@ -937,7 +1237,7 @@ impl<
             return;
         }
 
-        #[cfg(feature = "hsp")]
+        #[cfg(any(feature = "hsp-ag", feature = "hsp-hs"))]
         if slot == Slot::Hsp {
             let claimed = self
                 .hsp
@@ -973,7 +1273,7 @@ impl<
             return;
         }
 
-        #[cfg(any(feature = "pbap", feature = "map"))]
+        #[cfg(any(feature = "pbap-server", feature = "map-server"))]
         if slot == Slot::Obex {
             if let Some(obex) = self.obex.as_mut() {
                 let event = RfcommEvent::Incoming {
@@ -989,7 +1289,7 @@ impl<
             return;
         }
 
-        #[cfg(feature = "map")]
+        #[cfg(feature = "map-server")]
         if slot == Slot::MapNotification {
             if let Some(mns) = self.map_notification.as_mut() {
                 let event = RfcommEvent::Incoming {
@@ -1011,13 +1311,13 @@ impl<
     }
 
     fn infer_slot(&mut self) -> Option<Slot> {
-        #[cfg(feature = "hsp")]
+        #[cfg(any(feature = "hsp-ag", feature = "hsp-hs"))]
         if let Some(hsp) = self.hsp.as_ref()
             && hsp.state() == HspState::Connecting
         {
             return Some(Slot::Hsp);
         }
-        #[cfg(feature = "hfp")]
+        #[cfg(any(feature = "hfp-ag", feature = "hfp-hf"))]
         if let Some(hfp) = self.hfp.as_ref()
             && hfp.state() == HfpState::Connecting
         {
@@ -1034,24 +1334,29 @@ impl<
 
     fn deliver(&mut self, slot: Option<Slot>, now: Instant, event: &RfcommEvent<'_>) {
         let _ = (now, event);
-        #[cfg(any(feature = "hfp", feature = "hsp"))]
+        #[cfg(any(
+            feature = "hfp-ag",
+            feature = "hfp-hf",
+            feature = "hsp-ag",
+            feature = "hsp-hs"
+        ))]
         if matches!(event, RfcommEvent::ChannelOpened { .. }) && self.active_audio.is_none() {
             match slot {
-                #[cfg(feature = "hfp")]
+                #[cfg(any(feature = "hfp-ag", feature = "hfp-hf"))]
                 Some(Slot::Hfp) => self.active_audio = Some(Slot::Hfp),
-                #[cfg(feature = "hsp")]
+                #[cfg(any(feature = "hsp-ag", feature = "hsp-hs"))]
                 Some(Slot::Hsp) => self.active_audio = Some(Slot::Hsp),
                 _ => {}
             }
         }
         match slot {
-            #[cfg(feature = "hfp")]
+            #[cfg(any(feature = "hfp-ag", feature = "hfp-hf"))]
             Some(Slot::Hfp) => {
                 if let Some(hfp) = self.hfp.as_mut() {
                     hfp.handle_rfcomm_event(now, event);
                 }
             }
-            #[cfg(feature = "hsp")]
+            #[cfg(any(feature = "hsp-ag", feature = "hsp-hs"))]
             Some(Slot::Hsp) => {
                 if let Some(hsp) = self.hsp.as_mut() {
                     hsp.handle_rfcomm_event(now, event);
@@ -1063,13 +1368,13 @@ impl<
                     let _ = spp.handle_rfcomm_event(now, event);
                 }
             }
-            #[cfg(any(feature = "pbap", feature = "map"))]
+            #[cfg(any(feature = "pbap-server", feature = "map-server"))]
             Some(Slot::Obex) => {
                 if let Some(obex) = self.obex.as_mut() {
                     let _ = obex.handle_rfcomm_event(now, event);
                 }
             }
-            #[cfg(feature = "map")]
+            #[cfg(feature = "map-server")]
             Some(Slot::MapNotification) => {
                 if let Some(mns) = self.map_notification.as_mut() {
                     let _ = mns.handle_rfcomm_event(now, event);
@@ -1077,7 +1382,12 @@ impl<
             }
             _ => {}
         }
-        #[cfg(any(feature = "hfp", feature = "hsp"))]
+        #[cfg(any(
+            feature = "hfp-ag",
+            feature = "hfp-hf",
+            feature = "hsp-ag",
+            feature = "hsp-hs"
+        ))]
         if matches!(event, RfcommEvent::Closed { .. }) {
             self.recompute_active_audio();
         }
@@ -1087,13 +1397,13 @@ impl<
         let _ = (now, event);
         // An unrouted `ChannelOpened` has no valid audio slot; `infer_slot`
         // already failed above. Do not let both audio cores race to claim it.
-        #[cfg(feature = "hfp")]
+        #[cfg(any(feature = "hfp-ag", feature = "hfp-hf"))]
         if !matches!(event, RfcommEvent::ChannelOpened { .. })
             && let Some(hfp) = self.hfp.as_mut()
         {
             hfp.handle_rfcomm_event(now, event);
         }
-        #[cfg(feature = "hsp")]
+        #[cfg(any(feature = "hsp-ag", feature = "hsp-hs"))]
         if !matches!(event, RfcommEvent::ChannelOpened { .. })
             && let Some(hsp) = self.hsp.as_mut()
         {
@@ -1103,29 +1413,39 @@ impl<
         if let Some(spp) = self.spp.as_mut() {
             let _ = spp.handle_rfcomm_event(now, event);
         }
-        #[cfg(any(feature = "pbap", feature = "map"))]
+        #[cfg(any(feature = "pbap-server", feature = "map-server"))]
         if let Some(obex) = self.obex.as_mut() {
             let _ = obex.handle_rfcomm_event(now, event);
         }
-        #[cfg(feature = "map")]
+        #[cfg(feature = "map-server")]
         if let Some(mns) = self.map_notification.as_mut() {
             let _ = mns.handle_rfcomm_event(now, event);
         }
-        #[cfg(any(feature = "hfp", feature = "hsp"))]
+        #[cfg(any(
+            feature = "hfp-ag",
+            feature = "hfp-hf",
+            feature = "hsp-ag",
+            feature = "hsp-hs"
+        ))]
         if matches!(event, RfcommEvent::Closed { .. }) {
             self.recompute_active_audio();
         }
     }
 
-    #[cfg(any(feature = "hfp", feature = "hsp"))]
+    #[cfg(any(
+        feature = "hfp-ag",
+        feature = "hfp-hf",
+        feature = "hsp-ag",
+        feature = "hsp-hs"
+    ))]
     fn recompute_active_audio(&mut self) {
         #[allow(unused_mut)]
         let mut active = None;
-        #[cfg(feature = "hfp")]
+        #[cfg(any(feature = "hfp-ag", feature = "hfp-hf"))]
         if self.hfp.as_ref().is_some_and(|hfp| hfp.dlci().is_some()) {
             active = Some(Slot::Hfp);
         }
-        #[cfg(feature = "hsp")]
+        #[cfg(any(feature = "hsp-ag", feature = "hsp-hs"))]
         if active.is_none() && self.hsp.as_ref().is_some_and(|hsp| hsp.dlci().is_some()) {
             active = Some(Slot::Hsp);
         }
@@ -1161,7 +1481,12 @@ impl<
     }
 }
 
-#[cfg(any(feature = "hfp", feature = "hsp"))]
+#[cfg(any(
+    feature = "hfp-ag",
+    feature = "hfp-hf",
+    feature = "hsp-ag",
+    feature = "hsp-hs"
+))]
 fn is_sco_event(event: &Event<'_>) -> bool {
     matches!(
         event,

@@ -6,17 +6,20 @@ for event routing, action polling, timer aggregation, PSM registration, and
 listening. The crate is `no_std`, allocation-free by default, and denies
 `unsafe_code`.
 
-This is the implementation crate. The documented entry point is
-[`bt-classic`](../bt-classic/), which re-exports the core, each profile crate,
-and this crate as its `stack` module. Depend on `bt-classic` unless you
-specifically want the composed stack without the facade.
+This is the implementation crate and the place where the role of each composed
+profile is selected. [`bt-classic`](../bt-classic/) re-exports the core, each
+profile crate, and this crate as its `stack` module; a composed application
+normally depends on both: `bt-classic` for the import surface and this crate for
+its role features.
 
-The profile crates stay independent and sans-IO. This crate composes them:
+The profile crates stay independent and sans-IO. This crate composes them. Its
+role features select which side is compiled, and `Config` selects the active
+role among the compiled variants:
 
-- `bt-classic-a2dp` — A2DP Audio Source
-- `bt-classic-avrcp` — AVRCP Target
-- `bt-classic-hfp` — HFP Audio Gateway
-- `bt-classic-hsp` — HSP Audio Gateway
+- `bt-classic-a2dp` — A2DP Audio Source or Sink
+- `bt-classic-avrcp` — AVRCP Target or Controller
+- `bt-classic-hfp` — HFP Audio Gateway or Hands-Free unit
+- `bt-classic-hsp` — HSP Audio Gateway or Headset
 - `bt-classic-spp` — SPP serial port
 - `bt-classic-pbap` — PBAP Phonebook Server (PSE), optional
 - `bt-classic-map` — MAP MAS and MNS servers, optional
@@ -51,7 +54,7 @@ let media = Media::new()
 let mut config = Config::default();
 // Optional: leave a profile out of the composed stack.
 // config.hsp = None;
-// Optional, with the `pbap` feature: run the PBAP server.
+// Optional, with the `pbap-server` feature: run the PBAP server.
 // config.obex_server = Some(ObexServerConfig::Pbap(PbapConfig::DEFAULT));
 
 let mut stack = BluetoothStack::new(config, media)?;
@@ -73,7 +76,7 @@ stack.service(now, &mut core)?;
 // stack.disconnect_rfcomm(now)?;
 
 // Application-level events and controls:
-while let Some(event) = stack.a2dp().and_then(|source| source.poll_event()) { /* ... */ }
+while let Some(event) = stack.a2dp_source().and_then(|source| source.poll_event()) { /* ... */ }
 while let Some(event) = stack.hfp().and_then(|hfp| hfp.poll_event()) { /* ... */ }
 while let Some(event) = stack.hsp().and_then(|hsp| hsp.poll_event()) { /* ... */ }
 if let Some(mut spp) = stack.spp() {
@@ -88,32 +91,46 @@ and spell out smaller values on a constrained target, for example
 
 ## Features
 
-| Feature | Enables |
+| Feature | Role composed |
 |---|---|
-| `a2dp` | A2DP Audio Source |
-| `avrcp` | AVRCP Target |
-| `hfp` | HFP Audio Gateway (`bt-classic-hfp`) |
-| `hsp` | HSP Audio Gateway (`bt-classic-hsp`) |
+| `a2dp-source` | A2DP Audio Source |
+| `a2dp-sink` | A2DP Audio Sink |
+| `avrcp-target` | AVRCP Target |
+| `avrcp-controller` | AVRCP Controller |
+| `hfp-ag` | HFP Audio Gateway (`bt-classic-hfp`) |
+| `hfp-hf` | HFP Hands-Free unit (`bt-classic-hfp`) |
+| `hsp-ag` | HSP Audio Gateway (`bt-classic-hsp`) |
+| `hsp-hs` | HSP Headset (`bt-classic-hsp`) |
 | `spp` | SPP serial port |
-| `pbap` | PBAP Phonebook Server (PSE), opt-in |
-| `map` | MAP MAS and MNS servers, opt-in |
+| `pbap-server` | PBAP Phonebook Server (PSE), opt-in |
+| `map-server` | MAP MAS and MNS servers, opt-in |
 | `alloc` | Heap-backed collections in the profile crates |
 | `defmt` | `defmt::Format` for log-friendly values |
 | `log` | Render log records through `log` |
 
-The default set enables the audio and serial profiles. `pbap` and `map` are
-opt-in because they add the OBEX server state machines. PBAP PSE and MAP MAS
-both use the OBEX L2CAP PSM `0x1001`, so a stack runs one of them at a time;
-MAP MNS uses its own PSM and can coexist with PBAP.
+Enable the role features for the device you are building. Both directions of a
+profile may be compiled, but `Config` selects exactly one role per profile; the
+defaults select the source-side role when both are available. The default
+feature set is `a2dp-source`, `avrcp-target`, `hfp-ag`, `hsp-ag`, and `spp`.
+A sink or headset build should disable the defaults and enable the sink roles:
+
+```toml
+bt-classic-stack = { version = "0.0.4", default-features = false, features = [
+    "a2dp-sink", "avrcp-controller", "hfp-hf", "hsp-hs",
+] }
+```
+
+`pbap-server` and `map-server` are opt-in because they add the OBEX server state
+machines. PBAP PSE and MAP MAS both use the OBEX L2CAP PSM `0x1001`, so a stack
+runs one of them at a time; MAP MNS uses its own PSM and can coexist with PBAP.
 
 ## Scope and limitations
 
 - One `BluetoothStack` represents one controller and one active ACL link,
   matching the single-session model of the profile crates.
-- The stack implements the A2DP **source**, AVRCP **target**, HFP/HSP
-  **Audio Gateway**, SPP, and (opt-in) PBAP **PSE**, MAP **MAS**, and MAP **MNS**
-  roles. Sink, controller, Hands-Free, PBAP client, and MAP client roles are
-  available through the profile crates directly.
+- The stack composes either direction of A2DP, AVRCP, HFP, and HSP, plus SPP and
+  the opt-in PBAP PSE, MAP MAS, and MAP MNS servers. PBAP client and MAP client
+  roles are not composed; use the profile crates directly for those.
 - PBAP PSE and MAP MAS both use the OBEX L2CAP PSM `0x1001`, so `Config`
   exposes a single `ObexServerConfig` choice instead of two independent fields.
   MAP MNS uses PSM `0x1003` and can run alongside PBAP.
@@ -125,8 +142,9 @@ MAP MNS uses its own PSM and can coexist with PBAP.
   RFCOMM configurations are ignored in the composed path; the stack forces
   `auto_accept = false` to route DLCs itself.
 - HFP and HSP are separate crates and separate features. Either can be enabled
-  without the other; `Config::hfp` and `Config::hsp` select which profiles are
-  constructed.
+  without the other; `Config::hfp` and `Config::hsp` select the role and whether
+  each profile is constructed. HFP and HSP share one SCO link, which the stack
+  arbitrates between the two cores.
 - `BluetoothStack::disconnect_rfcomm` tears down the one shared multiplexer and
   therefore every RFCOMM profile (HFP/HSP SLCs, SPP, PBAP, and MAP); A2DP and
   AVRCP use independent L2CAP channels and are unaffected.

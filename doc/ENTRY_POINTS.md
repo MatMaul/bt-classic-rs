@@ -29,9 +29,11 @@ profile crate, or `bt-classic-stack`.
 | A raw BR/EDR host | `bt-classic` (no features) | `bt_classic::core::DefaultStack` |
 | One L2CAP/SDP profile (HID, PAN) | `bt-classic` with `hid` or `pan` | the profile facade + `core::DefaultStack` |
 | One RFCOMM profile (SPP, HFP, HSP) | `bt-classic` with the profile feature | the profile facade + `core::DefaultStack` |
-| Several profiles sharing one RFCOMM multiplexer | `bt-classic` with `stack` + profile features | `bt_classic::stack::BluetoothStack` |
-| An audio source / gateway | `bt-classic` with `stack,audio-gateway` | `bt_classic::stack::BluetoothStack` |
-| OBEX servers (PBAP PSE, MAP MAS/MNS) | `bt-classic` with `stack,obex-server` | `bt_classic::stack::BluetoothStack` |
+| Several profiles sharing one RFCOMM multiplexer | `bt-classic` with `stack` + profile features, plus role features on `bt-classic-stack` | `bt_classic::stack::BluetoothStack` |
+| A phone / audio gateway (source side) | `bt-classic` with `stack,a2dp,avrcp,hfp,hsp`; `bt-classic-stack` with `a2dp-source,avrcp-target,hfp-ag,hsp-ag` | `bt_classic::stack::BluetoothStack` |
+| Headphones without a microphone | `bt-classic` with `stack,a2dp,avrcp`; `bt-classic-stack` with `a2dp-sink,avrcp-controller` | `bt_classic::stack::BluetoothStack` |
+| A headset (sink + microphone) | `bt-classic` with `stack,a2dp,avrcp,hfp,hsp`; `bt-classic-stack` with `a2dp-sink,avrcp-controller,hfp-hf,hsp-hs` | `bt_classic::stack::BluetoothStack` |
+| OBEX servers (PBAP PSE, MAP MAS/MNS) | `bt-classic` with `stack,pbap,map`; `bt-classic-stack` with `pbap-server,map-server` | `bt_classic::stack::BluetoothStack` |
 | The composed stack without the facade | `bt-classic-stack` | `bt_classic_stack::BluetoothStack` |
 | A protocol layer directly | `bt-classic-core`, `bt-classic-rfcomm`, … | that crate's types |
 
@@ -39,13 +41,13 @@ Notes:
 
 - The profile modules are independent. Enabling one does not pull in the others,
   and enabling `hid` or `pan` does not pull in RFCOMM or the composed stack.
-- `stack` alone enables `bt-classic-stack` with no profiles compiled. Add the
-  profile features you want and they are forwarded to the stack
-  (`bt-classic-stack?/a2dp`, and so on).
-- `hfp` and `hsp` are separate crates and separate features. Enabling `hsp` no
-  longer pulls in HFP (or vice versa).
-- The presets are convenience bundles: `audio-gateway = ["a2dp", "avrcp",
-  "hfp", "hsp"]` and `obex-server = ["pbap", "map"]`.
+- `bt-classic` features are role-neutral module features. `stack` only enables
+  the `bt-classic-stack` re-export; it compiles no profiles by itself.
+- Role selection lives on `bt-classic-stack`: `a2dp-source`/`a2dp-sink`,
+  `avrcp-target`/`avrcp-controller`, `hfp-ag`/`hfp-hf`, `hsp-ag`/`hsp-hs`,
+  `pbap-server`/`map-server`. A composed application depends on both crates.
+- `hfp-ag`/`hfp-hf` and `hsp-ag`/`hsp-hs` are separate features over separate
+  crates. No HFP role pulls in HSP or vice versa.
 - `alloc`, `log`, and `defmt` forward to every enabled crate.
 
 ## Minimal HID example
@@ -89,11 +91,17 @@ and `bt-classic-hid` directly and never constructs the composed stack.
 ## Minimal composed-stack example
 
 Several RFCOMM profiles must share one multiplexer. Enable `stack` and the
-profiles; the facade routes each profile feature into `bt-classic-stack`:
+profile modules on `bt-classic`, then select the role each profile builds on
+`bt-classic-stack`:
 
 ```toml
 [dependencies]
-bt-classic = { version = "0.0.4", features = ["stack", "audio-gateway", "spp"] }
+bt-classic = { version = "0.0.4", features = [
+    "stack", "a2dp", "avrcp", "hfp", "hsp", "spp",
+] }
+bt-classic-stack = { version = "0.0.4", default-features = false, features = [
+    "a2dp-source", "avrcp-target", "hfp-ag", "hsp-ag", "spp",
+] }
 ```
 
 ```rust,ignore
@@ -119,7 +127,7 @@ stack.handle_event(now, routed);
 stack.service(now, &mut core)?;
 
 // Typed accessors expose the profile facades:
-while let Some(event) = stack.a2dp().and_then(|source| source.poll_event()) { /* ... */ }
+while let Some(event) = stack.a2dp_source().and_then(|source| source.poll_event()) { /* ... */ }
 ```
 
 The composed stack owns one RFCOMM multiplexer per ACL link. `Config::rfcomm`
