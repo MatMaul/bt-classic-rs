@@ -113,7 +113,7 @@ impl PbapHarness {
         })
         .map_err(|error| format!("create the PBAP server: {error:?}"))?;
         server
-            .register_psms(&mut link.stack)
+            .register_psms(&mut link.stack, bt_classic_core::OwnerId::UNOWNED)
             .map_err(|error| format!("cannot register the OBEX PSM: {error:?}"))?;
         server
             .listen(clock.now())

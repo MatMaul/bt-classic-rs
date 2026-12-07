@@ -1,6 +1,6 @@
 //! The HSP Audio Gateway facade.
 
-use bt_classic_core::{BdAddr, Error as CoreError, HostOps, Instant};
+use bt_classic_core::{BdAddr, Error as CoreError, HostOps, Instant, OwnerId};
 
 use super::session::{Engine, Rfcomm};
 use super::{DEFAULT_MAX_EVENTS, DEFAULT_SCO_PACKET, HspConfig, HspRole};
@@ -35,8 +35,8 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> HspAudioGateway<'a, SCO_P
     }
 
     /// Registers the RFCOMM PSM with the session's policy.
-    pub fn register_psms(&self, stack: &mut impl HostOps) -> Result<(), CoreError> {
-        self.rfcomm.register_psms(stack)
+    pub fn register_psms(&self, stack: &mut impl HostOps, owner: OwnerId) -> Result<(), CoreError> {
+        self.rfcomm.register_psms(stack, owner)
     }
 
     /// Starts listening on the configured RFCOMM server channel.

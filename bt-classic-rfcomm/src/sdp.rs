@@ -9,7 +9,7 @@
 use bt_classic_core::sdp::{Element, ServiceRecord, Value, well_known};
 
 use crate::error::Error;
-use crate::frame;
+use crate::frame::{self, ServerChannel};
 
 /// The SDP `ProtocolDescriptorList` attribute ID.
 pub const PROTOCOL_DESCRIPTOR_LIST: u16 = bt_classic_core::sdp::PROTOCOL_DESCRIPTOR_LIST;
@@ -23,16 +23,19 @@ pub const SERIAL_PORT: bt_classic_core::sdp::Uuid = well_known::SERIAL_PORT;
 ///
 /// ```
 /// use bt_classic_core::sdp::Value;
+/// use bt_classic_rfcomm::ServerChannel;
 /// use bt_classic_rfcomm::sdp::{l2cap_protocol, rfcomm_protocol};
 ///
 /// static L2CAP: [Value<'static>; 2] = l2cap_protocol();
-/// static RFCOMM: [Value<'static>; 2] = rfcomm_protocol(3);
+/// static RFCOMM: [Value<'static>; 2] = rfcomm_protocol(ServerChannel::new(3).unwrap());
 /// static PROTOCOLS: [Value<'static>; 2] = [
 ///     Value::Sequence(&L2CAP),
 ///     Value::Sequence(&RFCOMM),
 /// ];
 /// # let _ = PROTOCOLS;
 /// ```
+///
+/// `ServerChannel::new` is `const`, so this can initialize a `static`.
 #[must_use]
 pub const fn l2cap_protocol() -> [Value<'static>; 2] {
     [Value::Uuid(well_known::L2CAP), Value::Uint16(frame::PSM)]
@@ -40,22 +43,22 @@ pub const fn l2cap_protocol() -> [Value<'static>; 2] {
 
 /// The RFCOMM entry of a `ProtocolDescriptorList`.
 #[must_use]
-pub const fn rfcomm_protocol(server_channel: u8) -> [Value<'static>; 2] {
+pub const fn rfcomm_protocol(server_channel: ServerChannel) -> [Value<'static>; 2] {
     [
         Value::Uuid(well_known::RFCOMM),
-        Value::Uint(server_channel as u64),
+        Value::Uint(server_channel.get() as u64),
     ]
 }
 
 /// Returns the RFCOMM server channel from a decoded `ProtocolDescriptorList`.
 ///
 /// The element must be the sequence value of attribute `0x0004`.
-pub fn server_channel_from_protocols(element: Element<'_>) -> Option<u8> {
-    bt_classic_core::sdp::protocol_rfcomm_channel(element)
+pub fn server_channel_from_protocols(element: Element<'_>) -> Option<ServerChannel> {
+    bt_classic_core::sdp::protocol_rfcomm_channel(element).and_then(ServerChannel::new)
 }
 
 /// Returns the RFCOMM server channel from a static service record.
-pub fn server_channel_from_record(record: &ServiceRecord) -> Option<u8> {
+pub fn server_channel_from_record(record: &ServiceRecord) -> Option<ServerChannel> {
     let attribute = record.attribute(PROTOCOL_DESCRIPTOR_LIST)?;
     let Value::Sequence(protocols) = attribute.value else {
         return None;
@@ -71,10 +74,7 @@ pub fn server_channel_from_record(record: &ServiceRecord) -> Option<u8> {
             let Some(Value::Uint(channel)) = fields.get(1) else {
                 return None;
             };
-            if *channel <= u64::from(frame::MAX_SERVER_CHANNEL) {
-                return Some(*channel as u8);
-            }
-            return None;
+            return u8::try_from(*channel).ok().and_then(ServerChannel::new);
         }
     }
     None
@@ -100,23 +100,20 @@ impl ServerChannels {
     }
 
     /// Allocates the lowest free server channel.
-    pub fn allocate(&mut self) -> Option<u8> {
+    pub fn allocate(&mut self) -> Option<ServerChannel> {
         for channel in frame::MIN_SERVER_CHANNEL..=frame::MAX_SERVER_CHANNEL {
             let mask = 1u32 << (channel - 1);
             if self.used & mask == 0 {
                 self.used |= mask;
-                return Some(channel);
+                return ServerChannel::new(channel);
             }
         }
         None
     }
 
     /// Reserves a specific server channel.
-    pub fn reserve(&mut self, channel: u8) -> Result<(), Error> {
-        if !frame::is_server_channel(channel) {
-            return Err(Error::InvalidParameter);
-        }
-        let mask = 1u32 << (channel - 1);
+    pub fn reserve(&mut self, channel: ServerChannel) -> Result<(), Error> {
+        let mask = 1u32 << (channel.get() - 1);
         if self.used & mask != 0 {
             return Err(Error::NoResources);
         }
@@ -125,11 +122,8 @@ impl ServerChannels {
     }
 
     /// Releases a reserved server channel.
-    pub fn release(&mut self, channel: u8) -> Result<(), Error> {
-        if !frame::is_server_channel(channel) {
-            return Err(Error::InvalidParameter);
-        }
-        let mask = 1u32 << (channel - 1);
+    pub fn release(&mut self, channel: ServerChannel) -> Result<(), Error> {
+        let mask = 1u32 << (channel.get() - 1);
         if self.used & mask == 0 {
             return Err(Error::NotFound);
         }
@@ -139,11 +133,8 @@ impl ServerChannels {
 
     /// Returns whether `channel` is reserved.
     #[must_use]
-    pub const fn is_reserved(self, channel: u8) -> bool {
-        if !frame::is_server_channel(channel) {
-            return false;
-        }
-        self.used & (1u32 << (channel - 1)) != 0
+    pub const fn is_reserved(self, channel: ServerChannel) -> bool {
+        self.used & (1u32 << (channel.get() - 1)) != 0
     }
 
     /// Returns the number of reserved channels.
@@ -166,21 +157,26 @@ mod tests {
     #[test]
     fn allocator_uses_the_lowest_free_channel() {
         let mut channels = ServerChannels::new();
-        assert_eq!(channels.allocate(), Some(1));
-        assert_eq!(channels.allocate(), Some(2));
-        assert!(channels.reserve(1).is_err());
-        assert!(channels.is_reserved(1));
-        channels.release(1).unwrap();
-        assert_eq!(channels.allocate(), Some(1));
+        let one = ServerChannel::new(1).unwrap();
+        let two = ServerChannel::new(2).unwrap();
+        assert_eq!(channels.allocate(), Some(one));
+        assert_eq!(channels.allocate(), Some(two));
+        assert!(channels.reserve(one).is_err());
+        assert!(channels.is_reserved(one));
+        channels.release(one).unwrap();
+        assert_eq!(channels.allocate(), Some(one));
         assert_eq!(channels.len(), 2);
     }
 
     #[test]
     fn allocator_rejects_invalid_channels() {
         let mut channels = ServerChannels::new();
-        assert_eq!(channels.reserve(0), Err(Error::InvalidParameter));
-        assert_eq!(channels.reserve(31), Err(Error::InvalidParameter));
-        assert_eq!(channels.release(1), Err(Error::NotFound));
+        assert_eq!(ServerChannel::new(0), None);
+        assert_eq!(ServerChannel::new(31), None);
+        assert_eq!(
+            channels.release(ServerChannel::new(1).unwrap()),
+            Err(Error::NotFound)
+        );
     }
 
     #[test]
@@ -189,7 +185,7 @@ mod tests {
         assert_eq!(l2cap[0], Value::Uuid(well_known::L2CAP));
         assert_eq!(l2cap[1], Value::Uint16(frame::PSM));
 
-        let rfcomm = rfcomm_protocol(3);
+        let rfcomm = rfcomm_protocol(ServerChannel::new(3).unwrap());
         assert_eq!(rfcomm[0], Value::Uuid(well_known::RFCOMM));
         assert_eq!(rfcomm[1], Value::Uint(3));
     }
@@ -197,7 +193,7 @@ mod tests {
     #[test]
     fn record_parser_finds_the_server_channel() {
         static L2CAP: [Value<'static>; 2] = l2cap_protocol();
-        static RFCOMM: [Value<'static>; 2] = rfcomm_protocol(7);
+        static RFCOMM: [Value<'static>; 2] = rfcomm_protocol(ServerChannel::new(7).unwrap());
         static PROTOCOLS: [Value<'static>; 2] = [Value::Sequence(&L2CAP), Value::Sequence(&RFCOMM)];
         static ATTRIBUTES: [bt_classic_core::sdp::Attribute; 2] = [
             bt_classic_core::sdp::Attribute {
@@ -210,12 +206,15 @@ mod tests {
             },
         ];
         static RECORD: ServiceRecord = ServiceRecord::new(0x0006_0001, &ATTRIBUTES);
-        assert_eq!(server_channel_from_record(&RECORD), Some(7));
+        assert_eq!(server_channel_from_record(&RECORD), ServerChannel::new(7));
 
         let mut encoded = [0u8; 64];
         let len = RECORD.attributes[1].value.encode(&mut encoded).unwrap();
         let (element, _) = Element::decode(&encoded[..len]).unwrap();
-        assert_eq!(server_channel_from_protocols(element), Some(7));
+        assert_eq!(
+            server_channel_from_protocols(element),
+            ServerChannel::new(7)
+        );
     }
 
     #[test]

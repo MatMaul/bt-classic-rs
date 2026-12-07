@@ -21,8 +21,10 @@ use crate::error::Error;
 
 /// L2CAP PSM of the HID control channel.
 pub const CONTROL_PSM: u16 = 0x0011;
+const _: () = assert!(CONTROL_PSM == bt_classic_core::Psm::HID_CONTROL.get());
 /// L2CAP PSM of the HID interrupt channel.
 pub const INTERRUPT_PSM: u16 = 0x0013;
+const _: () = assert!(INTERRUPT_PSM == bt_classic_core::Psm::HID_INTERRUPT.get());
 
 /// The protocol ID advertised by a HID service record.
 pub const HIDP_PROTOCOL: u16 = 0x0011;

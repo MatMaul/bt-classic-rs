@@ -31,7 +31,7 @@ use bt_classic_core::{
     Listening, OwnerId, Registrar, SdpEvent, SecurityRequirements, SecurityState, Status, Timeline,
     Uuid, sdp::SDP_PSM,
 };
-use bt_classic_rfcomm::{RfcommEvent, frame};
+use bt_classic_rfcomm::{RfcommEvent, ServerChannel};
 
 use crate::action::{ObexAction, ObexActionSource, RfcommObexAction};
 use crate::error::Error;
@@ -50,7 +50,7 @@ pub struct ObexRfcommConfig {
     /// Required link security, or `None` to accept any link.
     pub security: Option<SecurityRequirements>,
     /// Local RFCOMM server channel used by a server.
-    pub server_channel: u8,
+    pub server_channel: ServerChannel,
     /// Service UUID searched during client discovery.
     pub discovery_uuid: Uuid,
     /// Maximum SDP response size.
@@ -69,7 +69,7 @@ impl ObexRfcommConfig {
             mitm_protection: false,
             authorization: false,
         }),
-        server_channel: 1,
+        server_channel: ServerChannel::new(1).unwrap(),
         discovery_uuid: bt_classic_core::well_known::IMAGING_RESPONDER,
         sdp_max_bytes: 512,
         preference: BearerPreference::PreferRfcomm,
@@ -90,11 +90,11 @@ enum QueuedAction {
     SdpDisconnect(ConnHandle),
     Listen {
         handle: ConnHandle,
-        server_channel: u8,
+        server_channel: ServerChannel,
     },
     Connect {
         handle: ConnHandle,
-        server_channel: u8,
+        server_channel: ServerChannel,
     },
     Accept {
         dlci: u8,
@@ -162,7 +162,7 @@ pub struct ObexRfcomm<
     security: SecurityState,
     awaiting_security: bool,
     connect_requested: bool,
-    connect_channel: Option<u8>,
+    connect_channel: Option<ServerChannel>,
     listening: bool,
     discovery: Discovery,
     discovery_deadline: Option<Instant>,
@@ -213,9 +213,6 @@ impl<
             return Err(Error::InvalidParameter);
         }
         if config.obex.max_packet as usize > PACKET {
-            return Err(Error::InvalidParameter);
-        }
-        if role == ObexRole::Server && !frame::is_server_channel(config.server_channel) {
             return Err(Error::InvalidParameter);
         }
         Ok(Self {
@@ -343,14 +340,11 @@ impl<
         &mut self,
         now: Instant,
         handle: ConnHandle,
-        server_channel: u8,
+        server_channel: ServerChannel,
     ) -> Result<(), Error> {
         self.now = now;
         if self.role != ObexRole::Client {
             return Err(Error::UnexpectedState);
-        }
-        if !frame::is_server_channel(server_channel) {
-            return Err(Error::InvalidParameter);
         }
         if !matches!(
             self.state,
@@ -993,7 +987,11 @@ impl<
         self.drain_sdp()
     }
 
-    fn begin_connect(&mut self, handle: ConnHandle, server_channel: u8) -> Result<(), Error> {
+    fn begin_connect(
+        &mut self,
+        handle: ConnHandle,
+        server_channel: ServerChannel,
+    ) -> Result<(), Error> {
         self.state = ObexState::Connecting;
         self.discovery_deadline = None;
         self.push_action(QueuedAction::Connect {
@@ -1250,6 +1248,7 @@ mod tests {
     use super::*;
     use crate::header::PacketWriter;
     use crate::packet::{self, Message};
+    use bt_classic_rfcomm::frame;
 
     type TestAdapter = ObexRfcomm<512, 512, 8, 8, 8>;
 
@@ -1258,7 +1257,7 @@ mod tests {
             ObexRole::Server,
             ObexRfcommConfig {
                 security: None,
-                server_channel: 3,
+                server_channel: ServerChannel::new(3).unwrap(),
                 ..ObexRfcommConfig::DEFAULT
             },
         )
@@ -1450,7 +1449,7 @@ mod tests {
                     mitm_protection: false,
                     authorization: false,
                 }),
-                server_channel: 3,
+                server_channel: ServerChannel::new(3).unwrap(),
                 ..ObexRfcommConfig::DEFAULT
             },
         )
@@ -1462,7 +1461,7 @@ mod tests {
                 &RfcommEvent::Incoming {
                     handle: handle(),
                     dlci: dlci(),
-                    server_channel: 3,
+                    server_channel: ServerChannel::new(3).unwrap(),
                 },
             )
             .unwrap();

@@ -96,16 +96,28 @@ impl Harness {
 
         let mut pair = Pair::with_configs(1024, a_config, b_config);
         pair.a
-            .register_psm(shared_a2dp::PSM, shared_a2dp::policy())
+            .register_psm(
+                bt_classic_core::Psm::new(shared_a2dp::PSM).unwrap(),
+                shared_a2dp::policy(),
+            )
             .unwrap();
         pair.b
-            .register_psm(shared_a2dp::PSM, shared_a2dp::policy())
+            .register_psm(
+                bt_classic_core::Psm::new(shared_a2dp::PSM).unwrap(),
+                shared_a2dp::policy(),
+            )
             .unwrap();
         pair.a
-            .register_psm(RFCOMM_PSM, PsmPolicy::manual(672))
+            .register_psm(
+                bt_classic_core::Psm::new(RFCOMM_PSM).unwrap(),
+                PsmPolicy::manual(672),
+            )
             .unwrap();
         pair.b
-            .register_psm(RFCOMM_PSM, PsmPolicy::manual(672))
+            .register_psm(
+                bt_classic_core::Psm::new(RFCOMM_PSM).unwrap(),
+                PsmPolicy::manual(672),
+            )
             .unwrap();
 
         let handle = pair.handle;
@@ -120,12 +132,14 @@ impl Harness {
             shared_pcm::pcm_ring_i16(bt_classic_a2dp::sink::DEFAULT_PCM_SAMPLES),
         )
         .unwrap();
-        let mut agent =
-            HfpAudioGateway::new(HfpConfig::audio_gateway(AG_CHANNEL), shared_pcm::pcm_i16())
-                .unwrap();
+        let mut agent = HfpAudioGateway::new(
+            HfpConfig::audio_gateway(bt_classic_hfp::ServerChannel::new(AG_CHANNEL).unwrap()),
+            shared_pcm::pcm_i16(),
+        )
+        .unwrap();
         let mut hands_free = HfpHandsFree::new(
             HfpConfig {
-                server_channel: HF_CHANNEL,
+                server_channel: bt_classic_hfp::ServerChannel::new(HF_CHANNEL).unwrap(),
                 ..HfpConfig::hands_free()
             },
             shared_pcm::pcm_i16(),

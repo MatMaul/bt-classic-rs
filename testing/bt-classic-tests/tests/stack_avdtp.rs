@@ -90,8 +90,12 @@ fn drain_events(session: &mut Session) -> Vec<Event> {
 
 fn setup() -> (Pair, Session, Session) {
     let mut pair = Pair::new(1024);
-    pair.a.register_psm(PSM, policy()).unwrap();
-    pair.b.register_psm(PSM, policy()).unwrap();
+    pair.a
+        .register_psm(bt_classic_core::Psm::new(PSM).unwrap(), policy())
+        .unwrap();
+    pair.b
+        .register_psm(bt_classic_core::Psm::new(PSM).unwrap(), policy())
+        .unwrap();
     pair.pump();
 
     let mut a = Session::new(SessionConfig::default()).unwrap();
@@ -330,8 +334,12 @@ fn media_flush_timeout_is_advertised_for_media_only() {
         ..SessionConfig::default()
     };
     let mut pair = Pair::new(1024);
-    pair.a.register_psm(PSM, policy()).unwrap();
-    pair.b.register_psm(PSM, policy()).unwrap();
+    pair.a
+        .register_psm(bt_classic_core::Psm::new(PSM).unwrap(), policy())
+        .unwrap();
+    pair.b
+        .register_psm(bt_classic_core::Psm::new(PSM).unwrap(), policy())
+        .unwrap();
     pair.pump();
 
     let mut a = Session::new(config).unwrap();
@@ -396,8 +404,12 @@ fn inbound_setup_is_accepted_and_streams() {
 #[test]
 fn fragmentation_is_reassembled() {
     let mut pair = Pair::new(1024);
-    pair.a.register_psm(PSM, policy()).unwrap();
-    pair.b.register_psm(PSM, policy()).unwrap();
+    pair.a
+        .register_psm(bt_classic_core::Psm::new(PSM).unwrap(), policy())
+        .unwrap();
+    pair.b
+        .register_psm(bt_classic_core::Psm::new(PSM).unwrap(), policy())
+        .unwrap();
     pair.pump();
 
     let config = SessionConfig {
@@ -427,8 +439,12 @@ fn fragmentation_is_reassembled() {
 #[test]
 fn fragmented_message_announces_the_total_packet_count() {
     let mut pair = Pair::new(1024);
-    pair.a.register_psm(PSM, policy()).unwrap();
-    pair.b.register_psm(PSM, policy()).unwrap();
+    pair.a
+        .register_psm(bt_classic_core::Psm::new(PSM).unwrap(), policy())
+        .unwrap();
+    pair.b
+        .register_psm(bt_classic_core::Psm::new(PSM).unwrap(), policy())
+        .unwrap();
     pair.pump();
 
     let config = SessionConfig {
@@ -507,8 +523,12 @@ fn response_timeout_is_reported() {
         ..SessionConfig::default()
     };
     let mut pair = Pair::new(1024);
-    pair.a.register_psm(PSM, policy()).unwrap();
-    pair.b.register_psm(PSM, policy()).unwrap();
+    pair.a
+        .register_psm(bt_classic_core::Psm::new(PSM).unwrap(), policy())
+        .unwrap();
+    pair.b
+        .register_psm(bt_classic_core::Psm::new(PSM).unwrap(), policy())
+        .unwrap();
     pair.pump();
 
     let mut a = Session::new(config).unwrap();
@@ -537,8 +557,12 @@ fn security_requirement_blocks_setup_until_satisfied() {
         ..SessionConfig::default()
     };
     let mut pair = Pair::new(1024);
-    pair.a.register_psm(PSM, policy()).unwrap();
-    pair.b.register_psm(PSM, policy()).unwrap();
+    pair.a
+        .register_psm(bt_classic_core::Psm::new(PSM).unwrap(), policy())
+        .unwrap();
+    pair.b
+        .register_psm(bt_classic_core::Psm::new(PSM).unwrap(), policy())
+        .unwrap();
     pair.pump();
 
     let mut a = Session::new(config).unwrap();

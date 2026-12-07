@@ -3,7 +3,7 @@
 use bt_classic_core::wire::Writer;
 use bt_classic_core::{
     BdAddr, ConnHandle, CoreEventHandler, Error as CoreError, Event, HostOps, Instant, L2capAction,
-    OwnerId, Registrar, Timeline, assign_owner,
+    OwnerId, Psm, Registrar, Timeline,
 };
 
 use crate::error::Error;
@@ -62,8 +62,9 @@ impl<
     pub fn register_psms(
         &self,
         stack: &mut impl bt_classic_core::HostOps,
+        owner: OwnerId,
     ) -> Result<(), CoreError> {
-        stack.register_psm(crate::CONTROL_PSM, self.config().control_psm_policy())
+        stack.register_psm_for(Psm::AVCTP, owner, self.config().control_psm_policy())
     }
 
     /// Returns the profile state.
@@ -466,9 +467,7 @@ impl<
 > Registrar for AvrcpController<CONTROL_MESSAGE, BROWSING_MESSAGE, PACKET, METADATA, EVENTS>
 {
     fn register<S: HostOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Error> {
-        self.register_psms(stack)?;
-        assign_owner(stack, crate::CONTROL_PSM, owner)?;
-        Ok(())
+        self.register_psms(stack, owner).map_err(Error::Core)
     }
 }
 

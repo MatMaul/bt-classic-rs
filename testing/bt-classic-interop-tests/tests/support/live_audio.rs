@@ -115,7 +115,10 @@ impl<D: LiveAudioDevice> LiveAudioSession<D> {
         link.stack.init(clock.now());
         wait_initialized(&mut link, &clock, INIT_TIMEOUT)?;
         link.stack
-            .register_psm(PSM, PsmPolicy::manual(672))
+            .register_psm(
+                bt_classic_core::Psm::new(PSM).unwrap(),
+                PsmPolicy::manual(672),
+            )
             .map_err(|error| format!("register the RFCOMM PSM: {error:?}"))?;
 
         peer.signal_rust_ready()

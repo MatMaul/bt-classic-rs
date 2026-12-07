@@ -112,8 +112,11 @@ impl Harness {
         })
         .unwrap();
 
-        host.register_psms(&mut pair.a).unwrap();
-        device.register_psms(&mut pair.b).unwrap();
+        host.register_psms(&mut pair.a, bt_classic_core::OwnerId::UNOWNED)
+            .unwrap();
+        device
+            .register_psms(&mut pair.b, bt_classic_core::OwnerId::UNOWNED)
+            .unwrap();
 
         Self {
             pair,

@@ -62,7 +62,7 @@ fn new_pair(acl_mtu: u16) -> Pair {
     // or ERTM per channel even though all channels share the PSM.
     pair.b
         .register_psm(
-            PSM,
+            bt_classic_core::Psm::new(PSM).unwrap(),
             PsmPolicy::manual(672).with_accept_modes(L2capModeMask::ALL),
         )
         .unwrap();
@@ -74,7 +74,12 @@ fn new_pair(acl_mtu: u16) -> Pair {
 fn open_channel(pair: &mut Pair, params: L2capChannelParams) -> (ChannelId, ChannelId) {
     let cid_a = pair
         .a
-        .l2cap_connect_with_params(pair.now, pair.handle, PSM, params)
+        .l2cap_connect_with_params(
+            pair.now,
+            pair.handle,
+            bt_classic_core::Psm::new(PSM).unwrap(),
+            params,
+        )
         .unwrap();
     pair.pump();
 
@@ -422,7 +427,12 @@ fn disconnect_is_deferred_while_a_sibling_configures() {
     // Start a second channel and let the responder accept it.
     let cid_a2 = pair
         .a
-        .l2cap_connect_with_params(pair.now, pair.handle, PSM, basic(672))
+        .l2cap_connect_with_params(
+            pair.now,
+            pair.handle,
+            bt_classic_core::Psm::new(PSM).unwrap(),
+            basic(672),
+        )
         .unwrap();
     pair.pump();
     let request_cid = drain(&mut pair.b)
@@ -481,7 +491,12 @@ fn disconnect_uses_the_peer_cid_with_asymmetric_identifiers() {
     // channel.
     let rejected = pair
         .a
-        .l2cap_connect_with_params(pair.now, pair.handle, 0x0fff, basic(672))
+        .l2cap_connect_with_params(
+            pair.now,
+            pair.handle,
+            bt_classic_core::Psm::new(0x0fff).unwrap(),
+            basic(672),
+        )
         .unwrap();
     pair.pump();
     assert!(pair.a.l2cap_channel(rejected).is_none());
@@ -599,7 +614,11 @@ fn channel_table_exhaustion_is_deterministic() {
 
     // A local connect fails without changing existing channels.
     assert_eq!(
-        pair.a.l2cap_connect(pair.now, pair.handle, PSM),
+        pair.a.l2cap_connect(
+            pair.now,
+            pair.handle,
+            bt_classic_core::Psm::new(PSM).unwrap()
+        ),
         Err(bt_classic_core::Error::NoResources)
     );
     assert_eq!(pair.a.l2cap_channels().count(), capacity);
@@ -609,7 +628,12 @@ fn channel_table_exhaustion_is_deterministic() {
 
     // A remote Connection Request for one more channel is answered with
     // "No Resources Available" rather than being ignored.
-    pair.a.register_psm(PSM, PsmPolicy::manual(672)).unwrap();
+    pair.a
+        .register_psm(
+            bt_classic_core::Psm::new(PSM).unwrap(),
+            PsmPolicy::manual(672),
+        )
+        .unwrap();
     let request = [PSM.to_le_bytes()[0], PSM.to_le_bytes()[1], 0x00, 0x01];
     let mut command = vec![0x02u8, 0x7f]; // Connection Request, identifier 127
     command.extend_from_slice(&(request.len() as u16).to_le_bytes());

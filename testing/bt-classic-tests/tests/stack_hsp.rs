@@ -11,7 +11,7 @@ use bt_classic_core::{
 use bt_classic_hsp::{
     DefaultHspHeadset, HspAction, HspAudioGateway, HspConfig, HspEvent, HspFacade, HspHeadset,
 };
-use bt_classic_rfcomm::{frame, sdp::server_channel_from_record};
+use bt_classic_rfcomm::{ServerChannel, frame, sdp::server_channel_from_record};
 use bt_classic_tests::support::{
     hsp as shared_hsp, pcm as shared_pcm,
     pending::{PendingL2cap, PendingSco},
@@ -50,7 +50,7 @@ struct Harness {
 impl Harness {
     fn new() -> Self {
         Self::with_configs(
-            HspConfig::audio_gateway(SERVER_CHANNEL),
+            HspConfig::audio_gateway(ServerChannel::new(SERVER_CHANNEL).unwrap()),
             HspConfig::headset(),
         )
     }
@@ -61,10 +61,16 @@ impl Harness {
 
         let mut pair = Pair::with_configs(1024, agent_stack, HostConfig::default());
         pair.a
-            .register_psm(RFCOMM_PSM, PsmPolicy::manual(672))
+            .register_psm(
+                bt_classic_core::Psm::new(RFCOMM_PSM).unwrap(),
+                PsmPolicy::manual(672),
+            )
             .unwrap();
         pair.b
-            .register_psm(RFCOMM_PSM, PsmPolicy::manual(672))
+            .register_psm(
+                bt_classic_core::Psm::new(RFCOMM_PSM).unwrap(),
+                PsmPolicy::manual(672),
+            )
             .unwrap();
 
         let handle = pair.handle;
@@ -107,22 +113,28 @@ impl Harness {
 
         let mut pair = Pair::with_configs(1024, agent_stack, headset_stack);
         pair.a
-            .register_psm(RFCOMM_PSM, PsmPolicy::manual(672))
+            .register_psm(
+                bt_classic_core::Psm::new(RFCOMM_PSM).unwrap(),
+                PsmPolicy::manual(672),
+            )
             .unwrap();
         pair.b
-            .register_psm(RFCOMM_PSM, PsmPolicy::manual(672))
+            .register_psm(
+                bt_classic_core::Psm::new(RFCOMM_PSM).unwrap(),
+                PsmPolicy::manual(672),
+            )
             .unwrap();
 
         let handle = pair.handle;
         let now = pair.now;
         let mut agent = HspAudioGateway::new(
-            HspConfig::audio_gateway(SERVER_CHANNEL),
+            HspConfig::audio_gateway(ServerChannel::new(SERVER_CHANNEL).unwrap()),
             shared_pcm::pcm_u8(),
         )
         .unwrap();
         let mut headset = HspHeadset::new(
             HspConfig {
-                server_channel: HS_SERVER_CHANNEL,
+                server_channel: ServerChannel::new(HS_SERVER_CHANNEL).unwrap(),
                 ..HspConfig::headset()
             },
             shared_pcm::pcm_u8(),
@@ -659,8 +671,14 @@ fn hsp_records_are_valid_for_the_stack() {
             .service_class_ids()
             .any(|uuid| uuid.matches(well_known::HEADSET_AUDIO_GATEWAY))
     );
-    assert_eq!(server_channel_from_record(headset), Some(SERVER_CHANNEL));
-    assert_eq!(server_channel_from_record(gateway), Some(SERVER_CHANNEL));
+    assert_eq!(
+        server_channel_from_record(headset),
+        Some(ServerChannel::new(SERVER_CHANNEL).unwrap())
+    );
+    assert_eq!(
+        server_channel_from_record(gateway),
+        Some(ServerChannel::new(SERVER_CHANNEL).unwrap())
+    );
 
     for record in [headset, gateway] {
         let attribute = record

@@ -67,10 +67,17 @@ fn establish_pair(
     b_params: Option<L2capChannelParams>,
 ) -> (Pair, ChannelId, Option<ChannelId>) {
     let mut pair = Pair::new(1024);
-    pair.b.register_psm(PSM, b_policy).unwrap();
+    pair.b
+        .register_psm(bt_classic_core::Psm::new(PSM).unwrap(), b_policy)
+        .unwrap();
     let cid_a = pair
         .a
-        .l2cap_connect_with_params(pair.now, pair.handle, PSM, a_params)
+        .l2cap_connect_with_params(
+            pair.now,
+            pair.handle,
+            bt_classic_core::Psm::new(PSM).unwrap(),
+            a_params,
+        )
         .unwrap();
     pair.pump();
 
@@ -189,13 +196,18 @@ fn ertm_falls_back_to_basic_when_the_peer_is_basic_only() {
     let mut pair = Pair::new(1024);
     pair.b
         .register_psm(
-            PSM,
+            bt_classic_core::Psm::new(PSM).unwrap(),
             PsmPolicy::accepting(672).with_accept_modes(L2capModeMask::BASIC),
         )
         .unwrap();
     let cid_a = pair
         .a
-        .l2cap_connect_with_params(pair.now, pair.handle, PSM, ertm_channel(8))
+        .l2cap_connect_with_params(
+            pair.now,
+            pair.handle,
+            bt_classic_core::Psm::new(PSM).unwrap(),
+            ertm_channel(8),
+        )
         .unwrap();
     pair.pump();
 
@@ -224,7 +236,12 @@ fn ertm_retries_in_basic_after_a_rejection() {
     drain(&mut stack);
 
     let cid = stack
-        .l2cap_connect_with_params(now, handle, PSM, ertm_channel(8))
+        .l2cap_connect_with_params(
+            now,
+            handle,
+            bt_classic_core::Psm::new(PSM).unwrap(),
+            ertm_channel(8),
+        )
         .unwrap();
     let request = poll_pdu(&mut stack, &controller, now);
     let mut data = Vec::new();
@@ -270,7 +287,7 @@ fn strict_ertm_is_rejected_by_a_basic_only_peer() {
     let mut pair = Pair::new(1024);
     pair.b
         .register_psm(
-            PSM,
+            bt_classic_core::Psm::new(PSM).unwrap(),
             PsmPolicy::accepting(672).with_accept_modes(L2capModeMask::BASIC),
         )
         .unwrap();
@@ -279,7 +296,7 @@ fn strict_ertm_is_rejected_by_a_basic_only_peer() {
         .l2cap_connect_with_params(
             pair.now,
             pair.handle,
-            PSM,
+            bt_classic_core::Psm::new(PSM).unwrap(),
             ertm_channel(8).with_accept_modes(L2capModeMask::ENHANCED_RETRANSMISSION),
         )
         .unwrap();
@@ -304,11 +321,19 @@ fn basic_follows_an_ertm_request() {
     // initiator follows the peer's ERTM request instead of rejecting it.
     let mut pair = Pair::new(1024);
     pair.b
-        .register_psm(PSM, PsmPolicy::accepting_ertm(672, ertm_params(8)))
+        .register_psm(
+            bt_classic_core::Psm::new(PSM).unwrap(),
+            PsmPolicy::accepting_ertm(672, ertm_params(8)),
+        )
         .unwrap();
     let cid_a = pair
         .a
-        .l2cap_connect_with_params(pair.now, pair.handle, PSM, L2capChannelParams::basic(672))
+        .l2cap_connect_with_params(
+            pair.now,
+            pair.handle,
+            bt_classic_core::Psm::new(PSM).unwrap(),
+            L2capChannelParams::basic(672),
+        )
         .unwrap();
     pair.pump();
 
@@ -336,10 +361,20 @@ fn basic_channel_follows_an_ertm_request_from_the_responder() {
     // Basic, but the responder accepts the channel and requests ERTM for its
     // own receive direction.
     let mut pair = Pair::new(1024);
-    pair.b.register_psm(PSM, PsmPolicy::manual(672)).unwrap();
+    pair.b
+        .register_psm(
+            bt_classic_core::Psm::new(PSM).unwrap(),
+            PsmPolicy::manual(672),
+        )
+        .unwrap();
     let cid_a = pair
         .a
-        .l2cap_connect_with_params(pair.now, pair.handle, PSM, L2capChannelParams::basic(672))
+        .l2cap_connect_with_params(
+            pair.now,
+            pair.handle,
+            bt_classic_core::Psm::new(PSM).unwrap(),
+            L2capChannelParams::basic(672),
+        )
         .unwrap();
     pair.pump();
 
@@ -386,13 +421,18 @@ fn default_accept_checks_the_policy_mode_set() {
     let mut pair = Pair::new(1024);
     pair.b
         .register_psm(
-            PSM,
+            bt_classic_core::Psm::new(PSM).unwrap(),
             PsmPolicy::manual(672).with_accept_modes(L2capModeMask::ENHANCED_RETRANSMISSION),
         )
         .unwrap();
     let cid_a = pair
         .a
-        .l2cap_connect_with_params(pair.now, pair.handle, PSM, ertm_channel(8))
+        .l2cap_connect_with_params(
+            pair.now,
+            pair.handle,
+            bt_classic_core::Psm::new(PSM).unwrap(),
+            ertm_channel(8),
+        )
         .unwrap();
     pair.pump();
 
@@ -422,13 +462,18 @@ fn accept_parameters_must_be_allowed_by_the_policy() {
     let mut pair = Pair::new(1024);
     pair.b
         .register_psm(
-            PSM,
+            bt_classic_core::Psm::new(PSM).unwrap(),
             PsmPolicy::manual(672).with_accept_modes(L2capModeMask::BASIC),
         )
         .unwrap();
     let cid_a = pair
         .a
-        .l2cap_connect_with_params(pair.now, pair.handle, PSM, L2capChannelParams::basic(672))
+        .l2cap_connect_with_params(
+            pair.now,
+            pair.handle,
+            bt_classic_core::Psm::new(PSM).unwrap(),
+            L2capChannelParams::basic(672),
+        )
         .unwrap();
     pair.pump();
 
@@ -457,7 +502,7 @@ fn policy_registration_validates_mode_and_parameters() {
     let mut stack = initialized(&controller, now);
     assert_eq!(
         stack.register_psm(
-            PSM,
+            bt_classic_core::Psm::new(PSM).unwrap(),
             PsmPolicy::accepting(672)
                 .with_mode(L2capMode::EnhancedRetransmission)
                 .with_accept_modes(L2capModeMask::BASIC)
@@ -468,7 +513,10 @@ fn policy_registration_validates_mode_and_parameters() {
     let mut invalid = ertm_params(8);
     invalid.tx_window = 0;
     assert_eq!(
-        stack.register_psm(PSM, PsmPolicy::accepting_ertm(672, invalid)),
+        stack.register_psm(
+            bt_classic_core::Psm::new(PSM).unwrap(),
+            PsmPolicy::accepting_ertm(672, invalid)
+        ),
         Err(Error::InvalidParameter)
     );
 }
@@ -482,7 +530,7 @@ fn outbound_connect_validates_ertm_parameters() {
         pair.a.l2cap_connect_with_params(
             pair.now,
             pair.handle,
-            PSM,
+            bt_classic_core::Psm::new(PSM).unwrap(),
             L2capChannelParams::enhanced_retransmission(672, invalid),
         ),
         Err(Error::InvalidParameter)
@@ -497,7 +545,12 @@ fn setup_inbound_channel(
     now: Instant,
     handle: ConnHandle,
 ) -> u8 {
-    stack.register_psm(PSM, PsmPolicy::accepting(672)).unwrap();
+    stack
+        .register_psm(
+            bt_classic_core::Psm::new(PSM).unwrap(),
+            PsmPolicy::accepting(672),
+        )
+        .unwrap();
     let connect = l2cap_pdu(
         SIGNALING_CID,
         &signal_command(0x02, 1, &[0x01, 0x10, 0x42, 0x00]),
@@ -523,7 +576,10 @@ fn setup_inbound_ertm_channel(
     handle: ConnHandle,
 ) -> u8 {
     stack
-        .register_psm(PSM, PsmPolicy::accepting_ertm(672, ertm_params(8)))
+        .register_psm(
+            bt_classic_core::Psm::new(PSM).unwrap(),
+            PsmPolicy::accepting_ertm(672, ertm_params(8)),
+        )
         .unwrap();
     let connect = l2cap_pdu(
         SIGNALING_CID,
@@ -692,7 +748,12 @@ fn open_outbound_basic(
     handle: ConnHandle,
 ) -> (ChannelId, u8) {
     let cid = stack
-        .l2cap_connect_with_params(now, handle, PSM, L2capChannelParams::basic(672))
+        .l2cap_connect_with_params(
+            now,
+            handle,
+            bt_classic_core::Psm::new(PSM).unwrap(),
+            L2capChannelParams::basic(672),
+        )
         .unwrap();
 
     let connect = poll_pdu(stack, controller, now);

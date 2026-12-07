@@ -41,8 +41,12 @@ impl Harness {
         config_b.sdp.server = Some(&sdp::A2DP_RECORDS);
 
         let mut pair = Pair::with_configs(acl_mtu, config_a, config_b);
-        pair.a.register_psm(PSM, policy()).unwrap();
-        pair.b.register_psm(PSM, policy()).unwrap();
+        pair.a
+            .register_psm(bt_classic_core::Psm::new(PSM).unwrap(), policy())
+            .unwrap();
+        pair.b
+            .register_psm(bt_classic_core::Psm::new(PSM).unwrap(), policy())
+            .unwrap();
         pair.pump();
 
         let source = A2dpSource::new(

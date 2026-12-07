@@ -15,6 +15,7 @@ use std::ops::{Deref, DerefMut};
 
 use bt_classic_core::{BdAddr, HostConfig, Instant, ScanEnable, SdpConfig};
 use bt_classic_hsp::Error as HspError;
+use bt_classic_hsp::ServerChannel;
 use bt_classic_hsp::{
     DefaultHspAudioGateway, DefaultHspHeadset, HspAudioGateway, HspConfig, HspEvent, HspFacade,
     HspHeadset, HspRole,
@@ -29,6 +30,10 @@ use super::live_audio::{CONNECT_TIMEOUT, EVENT_TIMEOUT, LiveAudioDevice, LiveAud
 
 /// The RFCOMM server channel an HSP Audio Gateway listens on.
 pub const SERVER_CHANNEL: u8 = 3;
+
+fn channel(raw: u8) -> ServerChannel {
+    ServerChannel::new(raw).unwrap()
+}
 
 /// What a peer can do beyond the mandatory HSP control plane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -148,7 +153,7 @@ impl HspHarness {
             ),
             HspRole::AudioGateway => Box::new(
                 DefaultHspAudioGateway::new(
-                    HspConfig::audio_gateway(SERVER_CHANNEL),
+                    HspConfig::audio_gateway(channel(SERVER_CHANNEL)),
                     shared_pcm::pcm_u8(),
                 )
                 .map_err(|error| format!("create the HSP Audio Gateway: {error:?}"))?,

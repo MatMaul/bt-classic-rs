@@ -6,6 +6,23 @@
 //! both mappings in fixed-size arrays so a composed stack, or an application
 //! driving the session directly, does not have to duplicate that bookkeeping.
 
+use crate::frame::ServerChannel;
+
+/// Why a server-channel route could not be registered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum RouteError<K> {
+    /// Another owner already claimed the channel.
+    ChannelInUse {
+        /// The conflicting channel.
+        channel: ServerChannel,
+        /// The owner already registered for the channel.
+        owner: K,
+    },
+    /// The bounded route table has no free slot.
+    TableFull,
+}
+
 /// A bounded map from RFCOMM server channels and DLCIs to profile keys.
 ///
 /// `K` identifies the profile that owns a channel or DLC. The router does not
@@ -20,7 +37,7 @@
 /// [`Self::unbind`].
 #[derive(Clone, Copy)]
 pub struct RfcommRouter<K, const DLCS: usize = 8, const ROUTES: usize = 8> {
-    channels: [Option<(K, u8)>; ROUTES],
+    channels: [Option<(K, ServerChannel)>; ROUTES],
     dlcis: [Option<(u8, K)>; DLCS],
 }
 
@@ -34,29 +51,50 @@ impl<K: Copy + Eq, const DLCS: usize, const ROUTES: usize> RfcommRouter<K, DLCS,
         }
     }
 
+    /// Creates a router from a fixed set of routes.
+    ///
+    /// Registration is validated as a unit: a duplicate channel with a
+    /// different owner fails instead of silently replacing the earlier owner.
+    pub fn try_new(
+        routes: impl IntoIterator<Item = (K, ServerChannel)>,
+    ) -> Result<Self, RouteError<K>> {
+        let mut router = Self::new();
+        for (key, channel) in routes {
+            router.register(key, channel)?;
+        }
+        Ok(router)
+    }
+
     /// Registers `key` as the owner of `server_channel`.
     ///
-    /// Re-registering an existing channel replaces its key. Returns `false`
-    /// when the route table is full and the channel was not already present.
-    pub fn register(&mut self, key: K, server_channel: u8) -> bool {
-        if let Some(entry) = self
+    /// Re-registering the same key for the same channel is idempotent. A
+    /// different key is rejected with [`RouteError::ChannelInUse`] so a
+    /// composition bug cannot silently redirect inbound traffic.
+    pub fn register(&mut self, key: K, server_channel: ServerChannel) -> Result<(), RouteError<K>> {
+        if let Some((owner, _)) = self
             .channels
-            .iter_mut()
+            .iter()
             .flatten()
             .find(|(_, candidate)| *candidate == server_channel)
         {
-            entry.0 = key;
-            return true;
+            return if *owner == key {
+                Ok(())
+            } else {
+                Err(RouteError::ChannelInUse {
+                    channel: server_channel,
+                    owner: *owner,
+                })
+            };
         }
         if let Some(free) = self.channels.iter_mut().find(|entry| entry.is_none()) {
             *free = Some((key, server_channel));
-            return true;
+            return Ok(());
         }
-        false
+        Err(RouteError::TableFull)
     }
 
     /// Removes the registration for `server_channel`, if any.
-    pub fn unregister(&mut self, server_channel: u8) {
+    pub fn unregister(&mut self, server_channel: ServerChannel) {
         for entry in self.channels.iter_mut() {
             if matches!(entry, Some((_, candidate)) if *candidate == server_channel) {
                 *entry = None;
@@ -66,7 +104,7 @@ impl<K: Copy + Eq, const DLCS: usize, const ROUTES: usize> RfcommRouter<K, DLCS,
 
     /// Returns the key registered for `server_channel`.
     #[must_use]
-    pub fn key_for_channel(&self, server_channel: u8) -> Option<K> {
+    pub fn key_for_channel(&self, server_channel: ServerChannel) -> Option<K> {
         self.channels
             .iter()
             .flatten()
@@ -148,7 +186,8 @@ impl<K: Copy + Eq, const DLCS: usize, const ROUTES: usize> Default
 
 #[cfg(test)]
 mod tests {
-    use super::RfcommRouter;
+    use super::{RfcommRouter, RouteError};
+    use crate::frame::ServerChannel;
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum Profile {
@@ -156,15 +195,19 @@ mod tests {
         B,
     }
 
+    fn channel(raw: u8) -> ServerChannel {
+        ServerChannel::new(raw).unwrap()
+    }
+
     #[test]
     fn routes_by_channel_and_dlci() {
         let mut router: RfcommRouter<Profile, 4, 2> = RfcommRouter::new();
-        assert!(router.register(Profile::A, 3));
-        assert!(router.register(Profile::B, 4));
+        assert_eq!(router.register(Profile::A, channel(3)), Ok(()));
+        assert_eq!(router.register(Profile::B, channel(4)), Ok(()));
 
-        assert_eq!(router.key_for_channel(3), Some(Profile::A));
-        assert_eq!(router.key_for_channel(4), Some(Profile::B));
-        assert_eq!(router.key_for_channel(5), None);
+        assert_eq!(router.key_for_channel(channel(3)), Some(Profile::A));
+        assert_eq!(router.key_for_channel(channel(4)), Some(Profile::B));
+        assert_eq!(router.key_for_channel(channel(5)), None);
 
         assert!(router.bind(7, Profile::A));
         assert_eq!(router.key_for_dlci(7), Some(Profile::A));
@@ -180,11 +223,22 @@ mod tests {
     #[test]
     fn capacities_are_bounded() {
         let mut router: RfcommRouter<Profile, 1, 1> = RfcommRouter::new();
-        assert!(router.register(Profile::A, 1));
-        assert!(!router.register(Profile::B, 2));
-        // Re-registering an existing channel still succeeds.
-        assert!(router.register(Profile::B, 1));
-        assert_eq!(router.key_for_channel(1), Some(Profile::B));
+        assert_eq!(router.register(Profile::A, channel(1)), Ok(()));
+        assert_eq!(
+            router.register(Profile::B, channel(2)),
+            Err(RouteError::TableFull)
+        );
+        // Re-registering the same owner is idempotent.
+        assert_eq!(router.register(Profile::A, channel(1)), Ok(()));
+        // A different owner is a hard conflict.
+        assert_eq!(
+            router.register(Profile::B, channel(1)),
+            Err(RouteError::ChannelInUse {
+                channel: channel(1),
+                owner: Profile::A,
+            })
+        );
+        assert_eq!(router.key_for_channel(channel(1)), Some(Profile::A));
 
         assert!(router.bind(1, Profile::A));
         assert!(!router.bind(2, Profile::A));
@@ -196,14 +250,14 @@ mod tests {
     #[test]
     fn clearing_keeps_routes_optional() {
         let mut router: RfcommRouter<Profile, 2, 2> = RfcommRouter::new();
-        router.register(Profile::A, 1);
+        router.register(Profile::A, channel(1)).unwrap();
         router.bind(3, Profile::A);
 
         router.clear_dlcis();
         assert_eq!(router.key_for_dlci(3), None);
-        assert_eq!(router.key_for_channel(1), Some(Profile::A));
+        assert_eq!(router.key_for_channel(channel(1)), Some(Profile::A));
 
         router.clear();
-        assert_eq!(router.key_for_channel(1), None);
+        assert_eq!(router.key_for_channel(channel(1)), None);
     }
 }

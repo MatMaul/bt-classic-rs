@@ -10,7 +10,7 @@ use bt_classic_core::{
     sdp::well_known, sdp_records,
 };
 use bt_classic_rfcomm::{
-    PSM, RfcommConfig, RfcommEvent, RfcommSession,
+    PSM, RfcommConfig, RfcommEvent, RfcommSession, ServerChannel,
     sdp::{l2cap_protocol, rfcomm_protocol, server_channel_from_record},
 };
 use bt_classic_tests::support::{
@@ -20,6 +20,10 @@ use support::fake_controller::FakeController;
 use support::stack::{Pair, initialized_with};
 
 type Session = RfcommSession<8, 1024, 1024, 16>;
+
+fn channel(raw: u8) -> ServerChannel {
+    ServerChannel::new(raw).unwrap()
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum AppEvent {
@@ -130,15 +134,25 @@ fn two_stacks_exchange_data_with_a_small_peer_l2cap_mtu() {
 #[test]
 fn link_loss_closes_the_session_and_channels() {
     let mut pair = Pair::new(672);
-    pair.a.register_psm(PSM, PsmPolicy::manual(672)).unwrap();
-    pair.b.register_psm(PSM, PsmPolicy::manual(672)).unwrap();
+    pair.a
+        .register_psm(
+            bt_classic_core::Psm::new(PSM).unwrap(),
+            PsmPolicy::manual(672),
+        )
+        .unwrap();
+    pair.b
+        .register_psm(
+            bt_classic_core::Psm::new(PSM).unwrap(),
+            PsmPolicy::manual(672),
+        )
+        .unwrap();
 
     let mut a = Session::new(config()).unwrap();
     let mut b = Session::new(config()).unwrap();
     let handle = pair.handle;
     let now = pair.now;
-    b.listen(now, handle, 3).unwrap();
-    a.connect(now, handle, 3).unwrap();
+    b.listen(now, handle, channel(3)).unwrap();
+    a.connect(now, handle, channel(3)).unwrap();
 
     let mut pending_a = PendingL2cap::default();
     let mut pending_b = PendingL2cap::default();
@@ -191,17 +205,25 @@ fn link_loss_closes_the_session_and_channels() {
 
 fn run_two_stack_session(acl_mtu: u16, peer_l2cap_mtu: u16) {
     let mut pair = Pair::new(acl_mtu);
-    pair.a.register_psm(PSM, PsmPolicy::manual(672)).unwrap();
+    pair.a
+        .register_psm(
+            bt_classic_core::Psm::new(PSM).unwrap(),
+            PsmPolicy::manual(672),
+        )
+        .unwrap();
     pair.b
-        .register_psm(PSM, PsmPolicy::manual(peer_l2cap_mtu))
+        .register_psm(
+            bt_classic_core::Psm::new(PSM).unwrap(),
+            PsmPolicy::manual(peer_l2cap_mtu),
+        )
         .unwrap();
 
     let mut a = Session::new(config()).unwrap();
     let mut b = Session::new(config_with_l2cap_mtu(peer_l2cap_mtu)).unwrap();
     let handle = pair.handle;
     let mut now = pair.now;
-    b.listen(now, handle, 3).unwrap();
-    a.connect(now, handle, 3).unwrap();
+    b.listen(now, handle, channel(3)).unwrap();
+    a.connect(now, handle, channel(3)).unwrap();
 
     let mut pending_a = PendingL2cap::default();
     let mut pending_b = PendingL2cap::default();
@@ -415,7 +437,7 @@ fn malformed_frames_are_reported_without_panicking() {
     let mut session = Session::new(config()).unwrap();
     let handle = ConnHandle::new(1).unwrap();
     let cid = ChannelId::new(0x40).unwrap();
-    session.listen(Instant::ZERO, handle, 1).unwrap();
+    session.listen(Instant::ZERO, handle, channel(1)).unwrap();
     session
         .handle_core_event(
             Instant::ZERO,
@@ -463,7 +485,7 @@ fn malformed_frames_are_reported_without_panicking() {
 #[test]
 fn rfcomm_sdp_record_is_valid_for_the_stack() {
     static L2CAP: [Value<'static>; 2] = l2cap_protocol();
-    static RFCOMM: [Value<'static>; 2] = rfcomm_protocol(3);
+    static RFCOMM: [Value<'static>; 2] = rfcomm_protocol(ServerChannel::new(3).unwrap());
     static PROTOCOLS: [Value<'static>; 2] = [Value::Sequence(&L2CAP), Value::Sequence(&RFCOMM)];
     static CLASS_IDS: [Value<'static>; 1] = [Value::Uuid(well_known::SERIAL_PORT)];
     static BROWSE_GROUPS: [Value<'static>; 1] = [Value::Uuid(well_known::PUBLIC_BROWSE_GROUP)];
@@ -488,7 +510,10 @@ fn rfcomm_sdp_record_is_valid_for_the_stack() {
     static RECORD: ServiceRecord = ServiceRecord::new(0x0006_0001, &ATTRIBUTES);
     static DATABASE: &[ServiceRecord] = sdp_records![RECORD];
 
-    assert_eq!(server_channel_from_record(&RECORD), Some(3));
+    assert_eq!(
+        server_channel_from_record(&RECORD),
+        Some(ServerChannel::new(3).unwrap())
+    );
 
     let config = HostConfig {
         sdp: SdpConfig {

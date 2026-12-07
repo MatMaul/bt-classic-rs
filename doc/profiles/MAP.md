@@ -42,10 +42,10 @@ pub struct MapConfig {
     pub security: Option<SecurityRequirements>,
     pub l2cap_params: L2capChannelParams,
     pub sdp_max_bytes: u16,
-    pub mas_psm: u16,
-    pub mns_psm: u16,
-    pub mas_rfcomm_server_channel: u8,
-    pub mns_rfcomm_server_channel: u8,
+    pub mas_psm: Psm,
+    pub mns_psm: Psm,
+    pub mas_rfcomm_server_channel: ServerChannel,
+    pub mns_rfcomm_server_channel: ServerChannel,
     pub preference: BearerPreference,
 }
 ```

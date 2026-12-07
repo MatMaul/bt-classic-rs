@@ -38,14 +38,23 @@ impl<
             return Ok(());
         }
 
-        let server_channel = frame::server_channel(frame.dlci);
+        let Some(server_channel) = ServerChannel::new(frame::server_channel(frame.dlci)) else {
+            warn!(
+                "rfcomm",
+                "dlc rejected",
+                u8("dlci", frame.dlci),
+                text("invalid server channel")
+            );
+            self.send_control(frame.dlci, FrameType::Dm, true, self.response_bit())?;
+            return Ok(());
+        };
         let Some(index) = self.dlc_index(frame.dlci) else {
-            if !frame::is_server_channel(server_channel) || !self.is_listening(server_channel) {
+            if !self.is_listening(server_channel) {
                 warn!(
                     "rfcomm",
                     "dlc rejected",
                     u8("dlci", frame.dlci),
-                    u8("server_channel", server_channel),
+                    u8("server_channel", server_channel.get()),
                     text("server channel not listened on")
                 );
                 self.send_control(frame.dlci, FrameType::Dm, true, self.response_bit())?;
@@ -272,19 +281,30 @@ impl<
             }
             return Ok(());
         }
-        let server_channel = frame::server_channel(pn.dlci);
+        let Some(server_channel) = ServerChannel::new(frame::server_channel(pn.dlci)) else {
+            if mcc.command {
+                warn!(
+                    "rfcomm",
+                    "pn rejected",
+                    u8("dlci", pn.dlci),
+                    text("invalid server channel")
+                );
+                self.send_control(pn.dlci, FrameType::Dm, true, self.response_bit())?;
+            }
+            return Ok(());
+        };
 
         match self.dlc_index(pn.dlci) {
             None => {
                 if !mcc.command {
                     return Ok(());
                 }
-                if !frame::is_server_channel(server_channel) || !self.is_listening(server_channel) {
+                if !self.is_listening(server_channel) {
                     warn!(
                         "rfcomm",
                         "dlc rejected",
                         u8("dlci", pn.dlci),
-                        u8("server_channel", server_channel),
+                        u8("server_channel", server_channel.get()),
                         text("server channel not listened on")
                     );
                     self.send_control(pn.dlci, FrameType::Dm, true, self.response_bit())?;

@@ -55,9 +55,11 @@ impl<
     pub fn register_psms(
         &self,
         stack: &mut impl bt_classic_core::HostOps,
+        owner: bt_classic_core::OwnerId,
     ) -> Result<(), bt_classic_core::Error> {
-        stack.register_psm(
-            frame::PSM,
+        stack.register_psm_for(
+            bt_classic_core::Psm::RFCOMM,
+            owner,
             PsmPolicy::from_channel_params(self.config.l2cap_params),
         )
     }
@@ -85,11 +87,8 @@ impl<
 
     /// Returns whether `server_channel` is listened on.
     #[must_use]
-    pub const fn is_listening(&self, server_channel: u8) -> bool {
-        if !frame::is_server_channel(server_channel) {
-            return false;
-        }
-        self.server_channels & (1u32 << (server_channel - 1)) != 0
+    pub const fn is_listening(&self, server_channel: ServerChannel) -> bool {
+        self.server_channels & (1u32 << (server_channel.get() - 1)) != 0
     }
 
     /// Returns the number of events dropped because the event queue was full.

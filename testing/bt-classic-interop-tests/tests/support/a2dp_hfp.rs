@@ -17,6 +17,7 @@ use bt_classic_a2dp::{A2dpEvent, A2dpSource, SourceConfig, SourceState};
 use bt_classic_core::{
     DefaultHost, Event as CoreEvent, HostConfig, Instant, SdpConfig, ServiceRecord, sdp_records,
 };
+use bt_classic_hfp::ServerChannel;
 use bt_classic_hfp::{AudioCodec, CallState, Error as HfpError};
 use bt_classic_hfp::{
     DefaultHfpAudioGateway, DefaultHfpHandsFree, HfpAction, HfpConfig, HfpEvent, HfpFacade,
@@ -128,10 +129,11 @@ impl HfpEndpoint {
     fn register_psms(
         &self,
         stack: &mut impl bt_classic_core::HostOps,
+        owner: bt_classic_core::OwnerId,
     ) -> Result<(), bt_classic_core::Error> {
         match self {
-            Self::Agent(agent) => agent.register_psms(stack),
-            Self::HandsFree(hands_free) => hands_free.register_psms(stack),
+            Self::Agent(agent) => agent.register_psms(stack, owner),
+            Self::HandsFree(hands_free) => hands_free.register_psms(stack, owner),
         }
     }
 
@@ -346,17 +348,17 @@ impl A2dpHfpHarness {
         )
         .map_err(|error| format!("create source: {error:?}"))?;
         let config = if local_audio_gateway {
-            HfpConfig::audio_gateway(SERVER_CHANNEL)
+            HfpConfig::audio_gateway(ServerChannel::new(SERVER_CHANNEL).unwrap())
         } else {
             HfpConfig {
-                server_channel: SERVER_CHANNEL,
+                server_channel: ServerChannel::new(SERVER_CHANNEL).unwrap(),
                 ..HfpConfig::hands_free()
             }
         }
         .with_wideband(wideband);
         let mut hfp = HfpEndpoint::new(config, local_audio_gateway)
             .map_err(|error| format!("create the HFP endpoint: {error:?}"))?;
-        hfp.register_psms(&mut link.stack)
+        hfp.register_psms(&mut link.stack, bt_classic_core::OwnerId::UNOWNED)
             .map_err(|error| format!("register the RFCOMM PSM: {error:?}"))?;
 
         peer.signal_rust_ready()

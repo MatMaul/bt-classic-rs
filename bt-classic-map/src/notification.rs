@@ -18,7 +18,7 @@ use bt_classic_obex::{
     ObexAction, ObexEvent, ObexL2cap, ObexL2capConfig, ObexRfcomm, ObexRfcommConfig, PutRequest,
     ResponseCode, ResponseSpec,
 };
-use bt_classic_rfcomm::RfcommEvent;
+use bt_classic_rfcomm::{RfcommEvent, ServerChannel};
 
 use crate::Error;
 use crate::params::ApplicationParameters;
@@ -285,8 +285,9 @@ impl<
     pub fn register_psms(
         &self,
         stack: &mut impl bt_classic_core::HostOps,
+        owner: OwnerId,
     ) -> Result<(), bt_classic_core::Error> {
-        self.l2cap.register_psms(stack)
+        self.l2cap.register_psms(stack, owner)
     }
 
     /// Discovers the peer MNS and connects.
@@ -319,7 +320,7 @@ impl<
         &mut self,
         now: Instant,
         handle: ConnHandle,
-        server_channel: u8,
+        server_channel: ServerChannel,
     ) -> Result<(), Error> {
         self.now = now;
         self.handle = Some(handle);
@@ -688,8 +689,9 @@ impl<
     pub fn register_psms(
         &self,
         stack: &mut impl bt_classic_core::HostOps,
+        owner: OwnerId,
     ) -> Result<(), bt_classic_core::Error> {
-        self.l2cap.register_psms(stack)
+        self.l2cap.register_psms(stack, owner)
     }
 
     /// Makes the server ready to accept inbound MNS connections.
@@ -720,7 +722,7 @@ impl<
 
     /// Returns the RFCOMM server channel used for inbound OBEX DLCs.
     #[must_use]
-    pub const fn rfcomm_server_channel(&self) -> u8 {
+    pub const fn rfcomm_server_channel(&self) -> ServerChannel {
         self.rfcomm.config().server_channel
     }
 

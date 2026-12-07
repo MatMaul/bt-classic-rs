@@ -2,7 +2,7 @@
 
 use bt_classic_core::pcm::PcmBuffers;
 use bt_classic_core::{BdAddr, ConnHandle, Event, Instant};
-use bt_classic_rfcomm::{RfcommEvent, RfcommSession};
+use bt_classic_rfcomm::{RfcommEvent, RfcommSession, ServerChannel};
 
 use crate::at::PhoneNumber;
 use crate::session::Engine;
@@ -136,13 +136,13 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> HfpCore<'a, SCO_PACKET, E
 
     /// Returns the advertised RFCOMM server channel.
     #[must_use]
-    pub fn server_channel(&self) -> u8 {
+    pub fn server_channel(&self) -> ServerChannel {
         self.engine.config().server_channel
     }
 
     /// Returns whether this core owns `server_channel` and is listening on it.
     #[must_use]
-    pub fn owns_channel(&self, server_channel: u8) -> bool {
+    pub fn owns_channel(&self, server_channel: ServerChannel) -> bool {
         self.is_listening() && self.server_channel() == server_channel
     }
 

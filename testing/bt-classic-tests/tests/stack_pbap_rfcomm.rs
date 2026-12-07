@@ -16,7 +16,9 @@ use bt_classic_pbap::{
     ApplicationParameters, ClientEvent, ObjectType, PbapClient, PbapConfig, PbapRequest,
     PbapServer, Phonebook, Repository, ServerEvent, SupportedFeatures, pbap_pse_record,
 };
-use bt_classic_rfcomm::{PSM as RFCOMM_PSM, RfcommConfig, RfcommEvent, RfcommSession};
+use bt_classic_rfcomm::{
+    PSM as RFCOMM_PSM, RfcommConfig, RfcommEvent, RfcommSession, ServerChannel,
+};
 use bt_classic_tests::support::{pending::PendingL2cap, rfcomm as shared_rfcomm};
 use support::action_queue::ActionQueue;
 use support::stack::{PEER_A, PEER_B, Pair};
@@ -26,6 +28,10 @@ type TestServer = PbapServer<1024, 512, 16, 16, 8>;
 type Session = RfcommSession<8, 1024, 1024, 16>;
 
 const SERVER_CHANNEL: u8 = 3;
+
+fn channel(raw: u8) -> ServerChannel {
+    ServerChannel::new(raw).unwrap()
+}
 const PHONEBOOK_SIZE: u16 = 1;
 const PHONEBOOK: &[u8] = b"BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Alice\r\nTEL:12345\r\nEND:VCARD\r\n";
 
@@ -63,10 +69,16 @@ impl Harness {
         };
         let mut pair = Pair::with_configs(1024, HostConfig::default(), server_stack);
         pair.a
-            .register_psm(RFCOMM_PSM, PsmPolicy::manual(1024))
+            .register_psm(
+                bt_classic_core::Psm::new(RFCOMM_PSM).unwrap(),
+                PsmPolicy::manual(1024),
+            )
             .unwrap();
         pair.b
-            .register_psm(RFCOMM_PSM, PsmPolicy::manual(1024))
+            .register_psm(
+                bt_classic_core::Psm::new(RFCOMM_PSM).unwrap(),
+                PsmPolicy::manual(1024),
+            )
             .unwrap();
 
         let mut config = PbapConfig {
@@ -75,7 +87,7 @@ impl Harness {
                 ..ObexConfig::default()
             },
             security: Some(SecurityRequirements::NONE),
-            rfcomm_server_channel: SERVER_CHANNEL,
+            rfcomm_server_channel: channel(SERVER_CHANNEL),
             ..PbapConfig::DEFAULT
         };
         config.preference = bt_classic_obex::sdp::BearerPreference::RfcommOnly;
@@ -369,7 +381,7 @@ fn pbap_pulls_over_rfcomm_with_a_shared_session() {
     assert_eq!(
         harness.client.bearer(),
         Some(bt_classic_obex::sdp::Bearer::Rfcomm {
-            server_channel: SERVER_CHANNEL,
+            server_channel: channel(SERVER_CHANNEL),
         })
     );
     assert!(harness.client.dlci().is_some());
@@ -426,7 +438,7 @@ fn rfcomm_server_rejects_a_foreign_server_channel() {
             &RfcommEvent::Incoming {
                 handle,
                 dlci: foreign,
-                server_channel: 4,
+                server_channel: channel(4),
             },
         )
         .unwrap();

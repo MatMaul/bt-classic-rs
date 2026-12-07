@@ -431,7 +431,9 @@ impl AudioSourceApp {
             // `LinkKey Request` without going through pairing again.
             security.set_link_key(addr, key);
         }
-        let mut hfp_config = HfpConfig::audio_gateway(HFP_CHANNEL).with_wideband(wideband);
+        let mut hfp_config =
+            HfpConfig::audio_gateway(bt_classic_hfp::ServerChannel::new(HFP_CHANNEL).unwrap())
+                .with_wideband(wideband);
         // The example never streams ring audio over SCO, so let the headset
         // generate its own ring tone instead of waiting for an in-band one.
         hfp_config.features.in_band_ring = false;
@@ -442,9 +444,11 @@ impl AudioSourceApp {
         config.hfp = selection
             .hfp()
             .then_some(HfpRoleConfig::AudioGateway(hfp_config));
-        config.hsp = selection
-            .hsp()
-            .then(|| HspRoleConfig::AudioGateway(HspConfig::audio_gateway(HSP_CHANNEL)));
+        config.hsp = selection.hsp().then(|| {
+            HspRoleConfig::AudioGateway(HspConfig::audio_gateway(
+                bt_classic_hsp::ServerChannel::new(HSP_CHANNEL).unwrap(),
+            ))
+        });
         // This example does not advertise or serve SPP.
         config.spp = None;
         config.avrcp = Some(AvrcpRoleConfig::Target(AvrcpConfig {

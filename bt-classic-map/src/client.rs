@@ -16,7 +16,7 @@ use bt_classic_obex::{
     GetRequest, ObexAction, ObexEvent, ObexL2cap, ObexL2capConfig, ObexRfcomm, ObexRfcommConfig,
     PutRequest,
 };
-use bt_classic_rfcomm::RfcommEvent;
+use bt_classic_rfcomm::{RfcommEvent, ServerChannel};
 
 use crate::Error;
 use crate::params::ApplicationParameters;
@@ -206,8 +206,9 @@ impl<
     pub fn register_psms(
         &self,
         stack: &mut impl bt_classic_core::HostOps,
+        owner: OwnerId,
     ) -> Result<(), bt_classic_core::Error> {
-        self.l2cap.register_psms(stack)
+        self.l2cap.register_psms(stack, owner)
     }
 
     /// Starts a session by discovering the peer's MAS service over SDP.
@@ -242,7 +243,7 @@ impl<
         &mut self,
         now: Instant,
         handle: ConnHandle,
-        server_channel: u8,
+        server_channel: ServerChannel,
     ) -> Result<(), Error> {
         self.now = now;
         self.handle = Some(handle);

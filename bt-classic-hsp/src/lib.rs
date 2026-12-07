@@ -45,6 +45,7 @@ use bt_classic_core::{
     ConnHandle, Error as CoreError, Event, HostOps, Instant, L2capAction, Listening, OwnerId,
     PendingActions, ProfileAction, Registrar, ScoParams, SecurityRequirements, Status, Timeline,
 };
+pub use bt_classic_rfcomm::ServerChannel;
 use bt_classic_rfcomm::{RfcommConfig, RfcommSession};
 
 mod at;
@@ -134,8 +135,8 @@ pub struct HspConfig {
     pub sco: ScoParams,
     /// Link security required before SDP or RFCOMM starts.
     pub security: Option<SecurityRequirements>,
-    /// RFCOMM server channel advertised by an Audio Gateway (1 through 30).
-    pub server_channel: u8,
+    /// RFCOMM server channel advertised by an Audio Gateway.
+    pub server_channel: ServerChannel,
     /// Initial local speaker gain (0 through 15).
     pub speaker_gain: u8,
     /// Initial local microphone gain (0 through 15).
@@ -155,7 +156,7 @@ impl Default for HspConfig {
             rfcomm: RfcommConfig::default(),
             sco: ScoParams::cvsd(),
             security: None,
-            server_channel: 3,
+            server_channel: ServerChannel::new(3).unwrap(),
             speaker_gain: 8,
             microphone_gain: 8,
             accept_sco: true,
@@ -180,7 +181,7 @@ impl HspConfig {
 
     /// Creates an Audio Gateway configuration on `server_channel`.
     #[must_use]
-    pub fn audio_gateway(server_channel: u8) -> Self {
+    pub fn audio_gateway(server_channel: ServerChannel) -> Self {
         Self {
             rfcomm: RfcommConfig {
                 auto_accept: true,
@@ -198,7 +199,6 @@ impl HspConfig {
             || self.microphone_gain > 15
             || self.sco_packet_len == 0
             || self.sdp_max_bytes < 32
-            || !bt_classic_rfcomm::frame::is_server_channel(self.server_channel)
         {
             return Err(Error::InvalidParameter);
         }
@@ -468,7 +468,7 @@ pub trait HspFacade {
     ///
     /// This is not part of the object-safe surface: call it on the concrete
     /// facade before erasing it behind `dyn HspFacade`.
-    fn register_psms(&self, stack: &mut impl HostOps) -> Result<(), CoreError>
+    fn register_psms(&self, stack: &mut impl HostOps, owner: OwnerId) -> Result<(), CoreError>
     where
         Self: Sized;
 }
@@ -583,8 +583,12 @@ macro_rules! impl_hsp_facade {
                 self.engine.disconnect(now, &mut self.rfcomm)
             }
 
-            fn register_psms(&self, stack: &mut impl HostOps) -> Result<(), CoreError> {
-                self.rfcomm.register_psms(stack)
+            fn register_psms(
+                &self,
+                stack: &mut impl HostOps,
+                owner: OwnerId,
+            ) -> Result<(), CoreError> {
+                self.rfcomm.register_psms(stack, owner)
             }
         }
 
@@ -619,9 +623,7 @@ macro_rules! impl_hsp_facade {
             for $type<'a, SCO_PACKET, EVENTS>
         {
             fn register<S: HostOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Error> {
-                self.rfcomm.register_psms(stack)?;
-                bt_classic_core::assign_owner(stack, bt_classic_rfcomm::PSM, owner)?;
-                Ok(())
+                self.rfcomm.register_psms(stack, owner).map_err(Error::Core)
             }
         }
 

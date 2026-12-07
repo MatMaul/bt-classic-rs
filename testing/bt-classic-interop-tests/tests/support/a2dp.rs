@@ -56,7 +56,7 @@ pub fn wait_initialized(
 ) -> Result<(), String> {
     super::interop::wait_initialized(link, clock, timeout)?;
     link.stack
-        .register_psm(A2DP_PSM, policy())
+        .register_psm(bt_classic_core::Psm::new(A2DP_PSM).unwrap(), policy())
         .map_err(|error| format!("cannot register the AVDTP PSM: {error:?}"))
 }
 

@@ -144,7 +144,10 @@ impl Application for HidHostApp {
     fn service(&mut self, now: Instant, stack: &mut DefaultHost) -> Result<(), Error> {
         if self.ready && !self.started {
             self.started = true;
-            if let Err(error) = self.hid.register_psms(stack) {
+            if let Err(error) = self
+                .hid
+                .register_psms(stack, bt_classic_core::OwnerId::UNOWNED)
+            {
                 println!("HID PSM registration failed: {error:?}");
             }
         }

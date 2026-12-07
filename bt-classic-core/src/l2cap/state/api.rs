@@ -6,12 +6,76 @@ use super::*;
 impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: usize>
     L2capState<MAX_CONNECTIONS, MAX_CHANNELS, L2CAP_MTU>
 {
-    /// Registers or updates a PSM policy.
+    /// Registers or updates an unowned PSM policy.
     pub(crate) fn register_psm(&mut self, psm: u16, policy: PsmPolicy) -> Result<(), Error> {
-        if !Self::valid_psm(psm) {
-            return Err(Error::InvalidParameter);
+        self.register_psm_for(psm, OwnerId::UNOWNED, policy)
+    }
+
+    /// Registers or updates a PSM policy on behalf of `owner`.
+    pub(crate) fn register_psm_for(
+        &mut self,
+        psm: u16,
+        owner: OwnerId,
+        policy: PsmPolicy,
+    ) -> Result<(), Error> {
+        let policy = self.normalize_psm_policy(policy)?;
+        debug!("l2cap", "psm registered", |line| {
+            line.u16("psm", psm);
+            line.text(if policy.mode.is_ertm() {
+                "ertm"
+            } else {
+                "basic"
+            });
+            line.u16("mtu", policy.mtu);
+            line.bool("auto_accept", policy.auto_accept);
+        });
+
+        if let Some(entry) = self.psms.iter_mut().find(|entry| entry.psm == psm) {
+            if entry.reserved || (entry.owner != OwnerId::UNOWNED && entry.owner != owner) {
+                return Err(Error::PsmInUse);
+            }
+            entry.policy = policy;
+            if owner != OwnerId::UNOWNED {
+                entry.owner = owner;
+            }
+            return Ok(());
         }
 
+        self.psms
+            .push(PsmEntry {
+                psm,
+                policy,
+                owner,
+                reserved: false,
+            })
+            .map_err(|_| Error::NoResources)
+    }
+
+    /// Registers a PSM reserved by the core.
+    pub(crate) fn register_psm_reserved(
+        &mut self,
+        psm: u16,
+        policy: PsmPolicy,
+    ) -> Result<(), Error> {
+        let policy = self.normalize_psm_policy(policy)?;
+        if let Some(entry) = self.psms.iter_mut().find(|entry| entry.psm == psm) {
+            if !entry.reserved {
+                return Err(Error::PsmInUse);
+            }
+            entry.policy = policy;
+            return Ok(());
+        }
+        self.psms
+            .push(PsmEntry {
+                psm,
+                policy,
+                owner: OwnerId::UNOWNED,
+                reserved: true,
+            })
+            .map_err(|_| Error::NoResources)
+    }
+
+    fn normalize_psm_policy(&self, policy: PsmPolicy) -> Result<PsmPolicy, Error> {
         let mtu = self.clamp_mtu(policy.mtu);
         if policy.accept_modes.is_empty() {
             return Err(Error::InvalidParameter);
@@ -35,7 +99,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             ertm.mps = ertm.mps.min(mtu);
         }
 
-        let policy = PsmPolicy {
+        Ok(PsmPolicy {
             auto_accept: policy.auto_accept,
             security: policy.security,
             mtu,
@@ -43,31 +107,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             accept_modes: policy.accept_modes,
             flush_timeout: policy.flush_timeout,
             ertm,
-        };
-
-        debug!("l2cap", "psm registered", |line| {
-            line.u16("psm", psm);
-            line.text(if policy.mode.is_ertm() {
-                "ertm"
-            } else {
-                "basic"
-            });
-            line.u16("mtu", mtu);
-            line.bool("auto_accept", policy.auto_accept);
-        });
-
-        if let Some(entry) = self.psms.iter_mut().find(|entry| entry.psm == psm) {
-            entry.policy = policy;
-            return Ok(());
-        }
-
-        self.psms
-            .push(PsmEntry {
-                psm,
-                policy,
-                owner: OwnerId::UNOWNED,
-            })
-            .map_err(|_| Error::NoResources)
+        })
     }
 
     /// Creates an outbound channel and sends a Connection Request.

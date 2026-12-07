@@ -16,7 +16,7 @@ use bt_classic_map::{
     ServerEvent, SupportedFeatures, SupportedMessageType, mas_record,
 };
 use bt_classic_obex::{ObexAction, ObexConfig, ObexOperation, ResponseCode, RfcommObexAction};
-use bt_classic_rfcomm::{PSM as RFCOMM_PSM, RfcommConfig, RfcommSession};
+use bt_classic_rfcomm::{PSM as RFCOMM_PSM, RfcommConfig, RfcommSession, ServerChannel};
 use bt_classic_tests::support::{pending::PendingL2cap, rfcomm as shared_rfcomm};
 use support::action_queue::ActionQueue;
 use support::stack::{PEER_A, PEER_B, Pair};
@@ -26,6 +26,10 @@ type TestServer = MapServer<1024, 512, 16, 16, 8>;
 type Session = RfcommSession<8, 1024, 1024, 16>;
 
 const SERVER_CHANNEL: u8 = 3;
+
+fn channel(raw: u8) -> ServerChannel {
+    ServerChannel::new(raw).unwrap()
+}
 const LISTING: &[u8] = b"<?xml version=\"1.0\"?>\r\n\
 <MAP-msg-listing version=\"1.0\">\r\n\
 <msg handle=\"42\" subject=\"Hello\" sender_name=\"Alice\" read=\"no\"/>\r\n\
@@ -67,10 +71,16 @@ impl Harness {
         };
         let mut pair = Pair::with_configs(1024, HostConfig::default(), server_stack);
         pair.a
-            .register_psm(RFCOMM_PSM, PsmPolicy::manual(1024))
+            .register_psm(
+                bt_classic_core::Psm::new(RFCOMM_PSM).unwrap(),
+                PsmPolicy::manual(1024),
+            )
             .unwrap();
         pair.b
-            .register_psm(RFCOMM_PSM, PsmPolicy::manual(1024))
+            .register_psm(
+                bt_classic_core::Psm::new(RFCOMM_PSM).unwrap(),
+                PsmPolicy::manual(1024),
+            )
             .unwrap();
 
         let mut config = MapConfig {
@@ -79,7 +89,7 @@ impl Harness {
                 ..ObexConfig::default()
             },
             security: Some(SecurityRequirements::NONE),
-            mas_rfcomm_server_channel: SERVER_CHANNEL,
+            mas_rfcomm_server_channel: channel(SERVER_CHANNEL),
             ..MapConfig::DEFAULT
         };
         config.preference = bt_classic_obex::sdp::BearerPreference::RfcommOnly;
@@ -361,7 +371,7 @@ fn map_lists_messages_over_rfcomm_with_a_shared_session() {
     assert_eq!(
         harness.client.bearer(),
         Some(bt_classic_obex::sdp::Bearer::Rfcomm {
-            server_channel: SERVER_CHANNEL,
+            server_channel: channel(SERVER_CHANNEL),
         })
     );
     assert!(harness.client.dlci().is_some());

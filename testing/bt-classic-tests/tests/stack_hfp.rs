@@ -8,6 +8,7 @@ use bt_classic_core::{
     Role, ScoLinkType, SdpConfig, SecurityRequirements, SecurityState, ServiceRecord, Status,
     Value, hci::codes::op, sdp::well_known,
 };
+use bt_classic_hfp::ServerChannel;
 use bt_classic_hfp::{
     AudioCodec, CallState, DefaultHfpHandsFree, HfpAction, HfpAudioGateway, HfpConfig, HfpEvent,
     HfpFacade, HfpHandsFree, Indicators, PhoneNumber, hfp_hands_free_record,
@@ -30,6 +31,10 @@ const SERVER_CHANNEL: u8 = 3;
 /// The Hands-Free unit's own RFCOMM server channel, used when the Audio
 /// Gateway initiates the SLC.
 const HF_SERVER_CHANNEL: u8 = 7;
+
+fn channel(raw: u8) -> ServerChannel {
+    ServerChannel::new(raw).unwrap()
+}
 const CVSD_HF_FEATURES: u16 = 0x0077;
 const CVSD_AG_FEATURES: u16 = 0x01eb;
 const WIDEBAND_AG_FEATURES: u16 = 0x0beb;
@@ -66,7 +71,8 @@ static HF_DATABASE: &[ServiceRecord] = &HF_RECORDS;
 // feature exchange.
 const BUMBLE_AG_HANDLE: u32 = bt_classic_hfp::sdp::AUDIO_GATEWAY_HANDLE;
 static BUMBLE_AG_L2CAP: [Value<'static>; 2] = l2cap_protocol();
-static BUMBLE_AG_RFCOMM: [Value<'static>; 2] = rfcomm_protocol(SERVER_CHANNEL);
+static BUMBLE_AG_RFCOMM: [Value<'static>; 2] =
+    rfcomm_protocol(ServerChannel::new(SERVER_CHANNEL).unwrap());
 static BUMBLE_AG_PROTOCOLS: [Value<'static>; 2] = [
     Value::Sequence(&BUMBLE_AG_L2CAP),
     Value::Sequence(&BUMBLE_AG_RFCOMM),
@@ -131,7 +137,7 @@ struct Harness {
 impl Harness {
     fn new() -> Self {
         Self::with_configs(
-            HfpConfig::audio_gateway(SERVER_CHANNEL),
+            HfpConfig::audio_gateway(channel(SERVER_CHANNEL)),
             HfpConfig::hands_free(),
             AG_DATABASE,
         )
@@ -139,7 +145,7 @@ impl Harness {
 
     fn wideband() -> Self {
         Self::with_configs(
-            HfpConfig::audio_gateway(SERVER_CHANNEL).with_wideband(true),
+            HfpConfig::audio_gateway(channel(SERVER_CHANNEL)).with_wideband(true),
             HfpConfig::hands_free().with_wideband(true),
             WIDEBAND_AG_DATABASE,
         )
@@ -148,7 +154,7 @@ impl Harness {
     /// An Audio Gateway that advertises HFP 0.96 in SDP.
     fn with_old_gateway() -> Self {
         Self::with_configs(
-            HfpConfig::audio_gateway(SERVER_CHANNEL),
+            HfpConfig::audio_gateway(channel(SERVER_CHANNEL)),
             HfpConfig::hands_free(),
             HFP_096_AG_DATABASE,
         )
@@ -164,10 +170,16 @@ impl Harness {
 
         let mut pair = Pair::with_configs(1024, agent_stack, HostConfig::default());
         pair.a
-            .register_psm(RFCOMM_PSM, PsmPolicy::manual(672))
+            .register_psm(
+                bt_classic_core::Psm::new(RFCOMM_PSM).unwrap(),
+                PsmPolicy::manual(672),
+            )
             .unwrap();
         pair.b
-            .register_psm(RFCOMM_PSM, PsmPolicy::manual(672))
+            .register_psm(
+                bt_classic_core::Psm::new(RFCOMM_PSM).unwrap(),
+                PsmPolicy::manual(672),
+            )
             .unwrap();
 
         let handle = pair.handle;
@@ -210,22 +222,28 @@ impl Harness {
 
         let mut pair = Pair::with_configs(1024, agent_stack, hands_free_stack);
         pair.a
-            .register_psm(RFCOMM_PSM, PsmPolicy::manual(672))
+            .register_psm(
+                bt_classic_core::Psm::new(RFCOMM_PSM).unwrap(),
+                PsmPolicy::manual(672),
+            )
             .unwrap();
         pair.b
-            .register_psm(RFCOMM_PSM, PsmPolicy::manual(672))
+            .register_psm(
+                bt_classic_core::Psm::new(RFCOMM_PSM).unwrap(),
+                PsmPolicy::manual(672),
+            )
             .unwrap();
 
         let handle = pair.handle;
         let now = pair.now;
         let mut agent = HfpAudioGateway::new(
-            HfpConfig::audio_gateway(SERVER_CHANNEL),
+            HfpConfig::audio_gateway(channel(SERVER_CHANNEL)),
             shared_pcm::pcm_i16(),
         )
         .unwrap();
         let mut hands_free = HfpHandsFree::new(
             HfpConfig {
-                server_channel: HF_SERVER_CHANNEL,
+                server_channel: channel(HF_SERVER_CHANNEL),
                 ..HfpConfig::hands_free()
             },
             shared_pcm::pcm_i16(),
@@ -1135,7 +1153,7 @@ fn hands_free_requests_audio_with_bcc() {
 #[test]
 fn narrowband_peer_falls_back_to_cvsd() {
     let mut harness = Harness::with_configs(
-        HfpConfig::audio_gateway(SERVER_CHANNEL).with_wideband(true),
+        HfpConfig::audio_gateway(channel(SERVER_CHANNEL)).with_wideband(true),
         HfpConfig::hands_free(),
         WIDEBAND_AG_DATABASE,
     );
@@ -1257,8 +1275,14 @@ fn hfp_records_are_valid_for_the_stack() {
             .service_class_ids()
             .any(|uuid| uuid.matches(well_known::HANDS_FREE_AUDIO_GATEWAY))
     );
-    assert_eq!(server_channel_from_record(hands_free), Some(SERVER_CHANNEL));
-    assert_eq!(server_channel_from_record(gateway), Some(SERVER_CHANNEL));
+    assert_eq!(
+        server_channel_from_record(hands_free),
+        Some(ServerChannel::new(SERVER_CHANNEL).unwrap())
+    );
+    assert_eq!(
+        server_channel_from_record(gateway),
+        Some(ServerChannel::new(SERVER_CHANNEL).unwrap())
+    );
     assert_eq!(
         hands_free.attribute(SUPPORTED_FEATURES).unwrap().value,
         Value::Uint16(0x0077)
@@ -1530,7 +1554,7 @@ fn a_gateway_with_an_ag_uuid_profile_descriptor_still_exchanges_features() {
     // UUID, so the Hands-Free version lookup finds nothing. This must not be
     // mistaken for an HFP 0.96 gateway.
     let mut harness = Harness::with_configs(
-        HfpConfig::audio_gateway(SERVER_CHANNEL),
+        HfpConfig::audio_gateway(channel(SERVER_CHANNEL)),
         HfpConfig::hands_free(),
         BUMBLE_AG_DATABASE,
     );

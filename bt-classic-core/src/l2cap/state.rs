@@ -125,6 +125,7 @@ struct PsmEntry {
     psm: u16,
     policy: PsmPolicy,
     owner: OwnerId,
+    reserved: bool,
 }
 
 /// The transaction kind of an outstanding outbound signaling request.
@@ -437,12 +438,17 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             .map(|entry| entry.policy)
     }
 
-    /// Returns the facade that owns `psm`.
-    pub(crate) fn psm_owner(&self, psm: u16) -> OwnerId {
+    /// Returns the facade that owns `psm`, or `None` when it is not registered.
+    pub(crate) fn psm_registered_owner(&self, psm: u16) -> Option<OwnerId> {
         self.psms
             .iter()
             .find(|entry| entry.psm == psm)
-            .map_or(OwnerId::UNOWNED, |entry| entry.owner)
+            .map(|entry| entry.owner)
+    }
+
+    /// Returns the facade that owns `psm`.
+    pub(crate) fn psm_owner(&self, psm: u16) -> OwnerId {
+        self.psm_registered_owner(psm).unwrap_or(OwnerId::UNOWNED)
     }
 
     /// Assigns `psm` to `owner`.
@@ -455,6 +461,9 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             .iter_mut()
             .find(|entry| entry.psm == psm)
             .ok_or(Error::NotFound)?;
+        if entry.reserved || (entry.owner != OwnerId::UNOWNED && entry.owner != owner) {
+            return Err(Error::PsmInUse);
+        }
         entry.owner = owner;
         for channel in self.channels.iter_mut().flatten() {
             if channel.psm == psm {
@@ -607,21 +616,42 @@ mod tests {
     use super::*;
 
     #[test]
-    fn psm_owner_round_trips_and_survives_a_policy_update() {
+    fn psm_ownership_is_exclusive_and_updates_in_place() {
         let mut state = L2capState::<2, 4, 64>::new(Duration::from_millis(100));
+        let owner = OwnerId::new(3);
         state
-            .register_psm(0x1001, PsmPolicy::accepting(MIN_MTU))
+            .register_psm_for(0x1001, owner, PsmPolicy::accepting(MIN_MTU))
             .unwrap();
-        assert_eq!(state.psm_owner(0x1001), OwnerId::UNOWNED);
+        assert_eq!(state.psm_owner(0x1001), owner);
 
-        state.set_psm_owner(0x1001, OwnerId::new(3)).unwrap();
-        assert_eq!(state.psm_owner(0x1001), OwnerId::new(3));
-
-        // Re-registering the policy keeps the routing assignment.
+        // The same owner may update the policy.
         state
-            .register_psm(0x1001, PsmPolicy::accepting(MIN_MTU))
+            .register_psm_for(0x1001, owner, PsmPolicy::manual(MIN_MTU))
             .unwrap();
-        assert_eq!(state.psm_owner(0x1001), OwnerId::new(3));
+        assert_eq!(state.psm_owner(0x1001), owner);
+
+        // Another owner, or an unowned registration, cannot replace it.
+        assert_eq!(
+            state.register_psm_for(0x1001, OwnerId::new(4), PsmPolicy::accepting(MIN_MTU)),
+            Err(Error::PsmInUse)
+        );
+        assert_eq!(
+            state.register_psm(0x1001, PsmPolicy::accepting(MIN_MTU)),
+            Err(Error::PsmInUse)
+        );
+        assert_eq!(
+            state.set_psm_owner(0x1001, OwnerId::new(4)),
+            Err(Error::PsmInUse)
+        );
+
+        // Core-reserved PSMs reject every facade.
+        state
+            .register_psm_reserved(0x0001, PsmPolicy::accepting(MIN_MTU))
+            .unwrap();
+        assert_eq!(
+            state.register_psm_for(0x0001, owner, PsmPolicy::accepting(MIN_MTU)),
+            Err(Error::PsmInUse)
+        );
 
         assert_eq!(
             state.set_psm_owner(0x1003, OwnerId::new(1)),

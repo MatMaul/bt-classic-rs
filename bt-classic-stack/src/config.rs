@@ -1,6 +1,13 @@
 //! Configuration and application-owned media buffers.
 
 use bt_classic_rfcomm::RfcommConfig;
+#[cfg(any(
+    feature = "hfp-ag",
+    feature = "hfp-hf",
+    feature = "hsp-ag",
+    feature = "hsp-hs"
+))]
+use bt_classic_rfcomm::ServerChannel;
 use core::marker::PhantomData;
 
 #[cfg(any(
@@ -136,8 +143,8 @@ pub enum HspRoleConfig {
 /// independent config fields. Both can still share the RFCOMM multiplexer by
 /// disabling the other profile.
 ///
-/// The RFCOMM server channel in the selected profile configuration must not
-/// collide with another enabled RFCOMM profile's channel.
+/// The RFCOMM server channel in the selected profile configuration is
+/// validated against every other enabled RFCOMM profile at construction.
 #[cfg(any(feature = "pbap-server", feature = "map-server"))]
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
@@ -156,6 +163,10 @@ pub enum ObexServerConfig {
 /// but run a smaller subset. The defaults enable every compiled profile and,
 /// when both directions of a profile are compiled, select the source-side role
 /// (source, target, Audio Gateway).
+///
+/// [`ComposedStack`](crate::ComposedStack) validates the resulting RFCOMM
+/// server channels and L2CAP PSMs before construction. Two enabled profiles
+/// that claim the same value are rejected with [`Error::Plan`](crate::Error::Plan).
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
 pub struct Config {
@@ -189,37 +200,21 @@ pub struct Config {
     /// The MAP notification server (MNS), or `None` to leave it out.
     ///
     /// MNS uses its own L2CAP PSM, so it can run alongside PBAP. Its RFCOMM
-    /// server channel must not collide with another enabled profile's channel.
+    /// server channel is validated against every other enabled profile at
+    /// construction.
     #[cfg(feature = "map-server")]
     pub map_notification: Option<MapConfig>,
-}
-
-#[cfg(feature = "pbap-server")]
-fn default_pbap_config() -> PbapConfig {
-    PbapConfig {
-        rfcomm_server_channel: 6,
-        ..PbapConfig::DEFAULT
-    }
-}
-
-#[cfg(feature = "map-server")]
-fn default_map_config() -> MapConfig {
-    MapConfig {
-        mas_rfcomm_server_channel: 7,
-        mns_rfcomm_server_channel: 8,
-        ..MapConfig::DEFAULT
-    }
 }
 
 #[cfg(any(feature = "pbap-server", feature = "map-server"))]
 fn default_obex_server() -> Option<ObexServerConfig> {
     #[cfg(feature = "pbap-server")]
     {
-        Some(ObexServerConfig::Pbap(default_pbap_config()))
+        Some(ObexServerConfig::Pbap(PbapConfig::DEFAULT))
     }
     #[cfg(all(feature = "map-server", not(feature = "pbap-server")))]
     {
-        Some(ObexServerConfig::Map(default_map_config()))
+        Some(ObexServerConfig::Map(MapConfig::DEFAULT))
     }
 }
 
@@ -227,7 +222,7 @@ fn default_obex_server() -> Option<ObexServerConfig> {
 fn default_hfp_role() -> HfpRoleConfig {
     #[cfg(feature = "hfp-ag")]
     {
-        HfpRoleConfig::AudioGateway(HfpConfig::audio_gateway(3))
+        HfpRoleConfig::AudioGateway(HfpConfig::audio_gateway(ServerChannel::new(3).unwrap()))
     }
     #[cfg(all(feature = "hfp-hf", not(feature = "hfp-ag")))]
     {
@@ -239,12 +234,12 @@ fn default_hfp_role() -> HfpRoleConfig {
 fn default_hsp_role() -> HspRoleConfig {
     #[cfg(feature = "hsp-ag")]
     {
-        HspRoleConfig::AudioGateway(HspConfig::audio_gateway(4))
+        HspRoleConfig::AudioGateway(HspConfig::audio_gateway(ServerChannel::new(4).unwrap()))
     }
     #[cfg(all(feature = "hsp-hs", not(feature = "hsp-ag")))]
     {
         let mut config = HspConfig::headset();
-        config.server_channel = 4;
+        config.server_channel = ServerChannel::new(4).unwrap();
         HspRoleConfig::Headset(config)
     }
 }
@@ -274,7 +269,7 @@ impl Default for Config {
             #[cfg(any(feature = "pbap-server", feature = "map-server"))]
             obex_server: default_obex_server(),
             #[cfg(feature = "map-server")]
-            map_notification: Some(default_map_config()),
+            map_notification: Some(MapConfig::DEFAULT),
         }
     }
 }
@@ -304,6 +299,14 @@ impl Config {
             #[cfg(feature = "map-server")]
             map_notification: None,
         }
+    }
+
+    /// Validates every local RFCOMM channel and L2CAP PSM binding.
+    ///
+    /// This is the cheap check [`ComposedStack`](crate::ComposedStack) runs
+    /// before constructing any facade. It reports the two conflicting slots.
+    pub fn validate(&self) -> Result<(), crate::PlanError> {
+        crate::ServicePlan::from_config(self).map(|_| ())
     }
 
     /// Returns whether any enabled profile uses the shared RFCOMM session.

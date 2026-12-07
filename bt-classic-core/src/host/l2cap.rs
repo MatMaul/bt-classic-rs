@@ -1,4 +1,5 @@
 use super::*;
+use crate::Psm;
 
 impl<
     const MAX_CONNECTIONS: usize,
@@ -10,23 +11,45 @@ impl<
     const MAX_DEVICES: usize,
 > Host<MAX_CONNECTIONS, MAX_L2CAP_CHANNELS, ACL_MTU, L2CAP_MTU, MAX_EVENTS, SCO_MTU, MAX_DEVICES>
 {
-    /// Registers or updates a PSM policy.
+    /// Registers or updates an unowned PSM policy.
     ///
-    /// PSMs are 16-bit values with the least-significant bit set. Registering
-    /// an existing PSM replaces its policy.
-    pub fn register_psm(&mut self, psm: u16, policy: PsmPolicy) -> Result<(), Error> {
+    /// A PSM that another facade already owns, or that the core reserved for an
+    /// internal service, is not replaced and reports [`Error::PsmInUse`].
+    pub fn register_psm(&mut self, psm: Psm, policy: PsmPolicy) -> Result<(), Error> {
         self.require_ready()?;
-        self.l2cap.register_psm(psm, policy)
+        self.l2cap.register_psm(psm.get(), policy)
+    }
+
+    /// Registers or updates a PSM policy on behalf of `owner`.
+    ///
+    /// Re-registering the same PSM for the same owner updates its policy. A PSM
+    /// owned by another facade, or reserved by the core, reports
+    /// [`Error::PsmInUse`] instead of silently replacing it.
+    pub fn register_psm_for(
+        &mut self,
+        psm: Psm,
+        owner: OwnerId,
+        policy: PsmPolicy,
+    ) -> Result<(), Error> {
+        self.require_ready()?;
+        self.l2cap.register_psm_for(psm.get(), owner, policy)
+    }
+
+    /// Returns the facade that owns `psm`, or `None` when it is not registered.
+    #[must_use]
+    pub fn psm_owner(&self, psm: Psm) -> Option<OwnerId> {
+        self.l2cap.psm_registered_owner(psm.get())
     }
 
     /// Assigns a registered PSM to a profile facade.
     ///
     /// Channels created for the PSM, inbound or outbound, inherit the owner and
     /// their channel-scoped events are stamped with it. Assigning an owner has
-    /// no protocol effect; it only affects event routing.
-    pub fn set_psm_owner(&mut self, psm: u16, owner: OwnerId) -> Result<(), Error> {
+    /// no protocol effect; it only affects event routing. A PSM owned by a
+    /// different facade reports [`Error::PsmInUse`].
+    pub fn set_psm_owner(&mut self, psm: Psm, owner: OwnerId) -> Result<(), Error> {
         self.require_ready()?;
-        self.l2cap.set_psm_owner(psm, owner)
+        self.l2cap.set_psm_owner(psm.get(), owner)
     }
 
     /// Opens an outbound L2CAP channel to `psm` on an established ACL link.
@@ -37,9 +60,9 @@ impl<
         &mut self,
         now: Instant,
         handle: ConnHandle,
-        psm: u16,
+        psm: Psm,
     ) -> Result<ChannelId, Error> {
-        let params = self.l2cap.default_params(psm);
+        let params = self.l2cap.default_params(psm.get());
         self.l2cap_connect_with_params(now, handle, psm, params)
     }
 
@@ -52,7 +75,7 @@ impl<
         &mut self,
         now: Instant,
         handle: ConnHandle,
-        psm: u16,
+        psm: Psm,
         params: L2capChannelParams,
     ) -> Result<ChannelId, Error> {
         self.now = now;
@@ -60,24 +83,24 @@ impl<
 
         let requirements = self
             .l2cap
-            .psm_security(psm)
+            .psm_security(psm.get())
             .unwrap_or(SecurityRequirements::NONE);
         let security = self
             .l2cap
             .connection_security(handle)
             .ok_or(Error::NotFound)?;
         if !requirements.is_satisfied_by(security) {
-            let owner = self.l2cap.psm_owner(psm);
+            let owner = self.l2cap.psm_owner(psm.get());
             self.push_event(EventMeta::SecurityRequired {
                 handle,
-                psm,
+                psm: psm.get(),
                 requirements,
                 owner,
             });
             return Err(Error::InsufficientSecurity);
         }
 
-        self.l2cap.connect_with(handle, psm, params, now)
+        self.l2cap.connect_with(handle, psm.get(), params, now)
     }
 
     /// Accepts an inbound channel request signalled by

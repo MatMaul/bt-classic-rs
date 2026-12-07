@@ -29,7 +29,7 @@ pub struct PbapConfig {
     pub security: Option<SecurityRequirements>,
     pub l2cap_params: L2capChannelParams,
     pub sdp_max_bytes: u16,
-    pub rfcomm_server_channel: u8,
+    pub rfcomm_server_channel: ServerChannel,
     pub preference: BearerPreference,
 }
 ```

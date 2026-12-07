@@ -210,7 +210,7 @@ impl MapClientHarness {
         };
         harness
             .client
-            .register_psms(&mut harness.link.stack)
+            .register_psms(&mut harness.link.stack, bt_classic_core::OwnerId::UNOWNED)
             .map_err(|error| format!("register the OBEX PSM: {error:?}"))?;
         harness
             .peer
@@ -560,7 +560,7 @@ impl MapServerHarness {
         let mut server = MapServer::new(map_config())
             .map_err(|error| format!("create the MAP server: {error:?}"))?;
         server
-            .register_psms(&mut link.stack)
+            .register_psms(&mut link.stack, bt_classic_core::OwnerId::UNOWNED)
             .map_err(|error| format!("cannot register the OBEX PSM: {error:?}"))?;
         server
             .listen(clock.now())

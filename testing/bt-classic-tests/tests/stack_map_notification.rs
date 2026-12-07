@@ -71,7 +71,10 @@ impl Harness {
         };
         let mut pair = Pair::with_configs(1024, server_stack, HostConfig::default());
         pair.a
-            .register_psm(MNS_PSM, PsmPolicy::manual(1024))
+            .register_psm(
+                bt_classic_core::Psm::new(MNS_PSM).unwrap(),
+                PsmPolicy::manual(1024),
+            )
             .unwrap();
 
         let client = TestClient::new(MapConfig {

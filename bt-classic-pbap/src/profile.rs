@@ -1,9 +1,10 @@
 //! PBAP constants and the public profile types shared by the client and server.
 
 use bt_classic_core::{
-    ConnHandle, L2capChannelParams, SecurityRequirements, Status, Uuid, well_known,
+    ConnHandle, L2capChannelParams, Psm, SecurityRequirements, Status, Uuid, well_known,
 };
 use bt_classic_obex::{ObexOperation, ResponseCode};
+use bt_classic_rfcomm::ServerChannel;
 
 use crate::params::ApplicationParameters;
 
@@ -28,6 +29,7 @@ pub const VCARD_TYPE: &str = "x-bt/vcard";
 
 /// The L2CAP PSM used by OBEX, including PBAP.
 pub const PSM: u16 = bt_classic_core::OBEX_PSM;
+const _: () = assert!(PSM == Psm::OBEX.get());
 
 /// The PBAP profile version advertised in service records (1.2).
 pub const PROFILE_VERSION: u16 = 0x0102;
@@ -719,7 +721,7 @@ pub struct PbapConfig {
     /// Maximum SDP response size.
     pub sdp_max_bytes: u16,
     /// Local RFCOMM server channel used by a PSE.
-    pub rfcomm_server_channel: u8,
+    pub rfcomm_server_channel: ServerChannel,
     /// Bearer selection policy for a client.
     pub preference: bt_classic_obex::sdp::BearerPreference,
 }
@@ -736,7 +738,7 @@ impl PbapConfig {
         }),
         l2cap_params: channel_params(),
         sdp_max_bytes: 512,
-        rfcomm_server_channel: 1,
+        rfcomm_server_channel: ServerChannel::new(6).unwrap(),
         preference: bt_classic_obex::sdp::BearerPreference::PreferL2cap,
     };
 }

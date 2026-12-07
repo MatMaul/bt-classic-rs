@@ -7,7 +7,7 @@ use bt_classic_core::collections::Deque;
 use bt_classic_core::pcm::PcmRing;
 use bt_classic_core::{
     BdAddr, ChannelId, ConnHandle, CoreEventHandler, Duration, Error as CoreError, Event, HostOps,
-    Instant, L2capAction, L2capEvent, LinkEvent, OwnerId, Registrar, Timeline, assign_owner,
+    Instant, L2capAction, L2capEvent, LinkEvent, OwnerId, Psm, Registrar, Timeline,
 };
 use bt_classic_sbc::{Decoder, Preferences};
 
@@ -239,8 +239,9 @@ impl<'a> A2dpSink<'a> {
     pub fn register_psms(
         &self,
         stack: &mut impl bt_classic_core::HostOps,
+        owner: OwnerId,
     ) -> Result<(), CoreError> {
-        stack.register_psm(crate::AVDTP_PSM, self.config.avdtp.psm_policy())
+        stack.register_psm_for(Psm::AVDTP, owner, self.config.avdtp.psm_policy())
     }
 
     /// Returns the current sink state.
@@ -1163,9 +1164,7 @@ impl bt_classic_core::ActionSource for A2dpSink<'_> {
 
 impl Registrar for A2dpSink<'_> {
     fn register<S: HostOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Error> {
-        self.register_psms(stack)?;
-        assign_owner(stack, crate::AVDTP_PSM, owner)?;
-        Ok(())
+        self.register_psms(stack, owner).map_err(Error::Core)
     }
 }
 

@@ -97,8 +97,12 @@ impl Harness {
         })
         .unwrap();
 
-        client.register_psms(&mut pair.a).unwrap();
-        server.register_psms(&mut pair.b).unwrap();
+        client
+            .register_psms(&mut pair.a, bt_classic_core::OwnerId::UNOWNED)
+            .unwrap();
+        server
+            .register_psms(&mut pair.b, bt_classic_core::OwnerId::UNOWNED)
+            .unwrap();
 
         let mut harness = Self {
             pair,
@@ -452,8 +456,12 @@ fn an_acceptor_that_is_not_listening_rejects_the_channel() {
         ..PanConfig::default()
     })
     .unwrap();
-    client.register_psms(&mut pair.a).unwrap();
-    server.register_psms(&mut pair.b).unwrap();
+    client
+        .register_psms(&mut pair.a, bt_classic_core::OwnerId::UNOWNED)
+        .unwrap();
+    server
+        .register_psms(&mut pair.b, bt_classic_core::OwnerId::UNOWNED)
+        .unwrap();
     client
         .handle_core_event(
             now,

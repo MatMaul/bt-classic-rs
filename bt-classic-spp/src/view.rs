@@ -6,7 +6,7 @@
 //! the foreground session on every call.
 
 use bt_classic_core::{BdAddr, Instant};
-use bt_classic_rfcomm::RfcommSession;
+use bt_classic_rfcomm::{RfcommSession, ServerChannel};
 
 use crate::error::Error;
 use crate::profile::{SppEvent, SppState};
@@ -96,7 +96,7 @@ impl<
         &mut self,
         now: Instant,
         addr: BdAddr,
-        server_channel: u8,
+        server_channel: ServerChannel,
     ) -> Result<(), Error> {
         self.core
             .connect_channel(now, addr, server_channel, self.rfcomm)

@@ -120,7 +120,7 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
     pub(super) fn begin_rfcomm<const D: usize, const T: usize, const R: usize, const E: usize>(
         &mut self,
         handle: ConnHandle,
-        channel: u8,
+        channel: ServerChannel,
         rfcomm: &mut RfcommSession<D, T, R, E>,
     ) -> Result<(), Error> {
         self.state = HspState::Connecting;

@@ -343,7 +343,10 @@ impl AvrcpHarness {
         link.stack.init(clock.now());
         wait_initialized(&mut link, &clock, StdDuration::from_secs(10))?;
         link.stack
-            .register_psm(CONTROL_PSM, PsmPolicy::manual(DEFAULT_MTU))
+            .register_psm(
+                bt_classic_core::Psm::new(CONTROL_PSM).unwrap(),
+                PsmPolicy::manual(DEFAULT_MTU),
+            )
             .map_err(|error| format!("register the AVCTP control PSM: {error:?}"))?;
         if browsing && role == AvrcpSessionRole::Target {
             let policy = PsmPolicy::manual(DEFAULT_MTU)
@@ -352,7 +355,7 @@ impl AvrcpHarness {
                 )
                 .with_ertm(ErtmParams::new());
             link.stack
-                .register_psm(BROWSING_PSM, policy)
+                .register_psm(bt_classic_core::Psm::new(BROWSING_PSM).unwrap(), policy)
                 .map_err(|error| format!("register the AVCTP browsing PSM: {error:?}"))?;
         }
         if cover_art && role == AvrcpSessionRole::Target {
@@ -364,7 +367,7 @@ impl AvrcpHarness {
                 )
                 .with_ertm(ErtmParams::new());
             link.stack
-                .register_psm(OBEX_PSM, policy)
+                .register_psm(bt_classic_core::Psm::new(OBEX_PSM).unwrap(), policy)
                 .map_err(|error| format!("register the OBEX PSM: {error:?}"))?;
         }
 

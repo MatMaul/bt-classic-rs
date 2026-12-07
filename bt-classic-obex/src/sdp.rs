@@ -16,6 +16,8 @@ use bt_classic_core::{
     },
 };
 
+use bt_classic_rfcomm::ServerChannel;
+
 use crate::error::Error;
 
 pub use bt_classic_core::sdp::{
@@ -26,6 +28,7 @@ pub use bt_classic_core::sdp::{
 
 /// The L2CAP PSM used by OBEX, BIP, and AVRCP cover art.
 pub const PSM: u16 = bt_classic_core::OBEX_PSM;
+const _: () = assert!(PSM == bt_classic_core::Psm::OBEX.get());
 
 /// The L2CAP PSM used by the RFCOMM multiplexer.
 pub const RFCOMM_PSM: u16 = bt_classic_rfcomm::PSM;
@@ -57,7 +60,7 @@ pub enum Bearer {
     /// OBEX over RFCOMM with the advertised server channel.
     Rfcomm {
         /// The RFCOMM server channel.
-        server_channel: u8,
+        server_channel: ServerChannel,
     },
 }
 
@@ -82,7 +85,7 @@ impl BearerPreference {
     pub const fn choose(
         self,
         l2cap_psm: Option<u16>,
-        rfcomm_channel: Option<u8>,
+        rfcomm_channel: Option<ServerChannel>,
     ) -> Option<Bearer> {
         match self {
             Self::L2capOnly => match l2cap_psm {
@@ -118,7 +121,7 @@ pub struct BearerInfo {
     /// The OBEX L2CAP PSM, when advertised.
     pub l2cap_psm: Option<u16>,
     /// The RFCOMM server channel, when advertised.
-    pub rfcomm_channel: Option<u8>,
+    pub rfcomm_channel: Option<ServerChannel>,
 }
 
 impl BearerInfo {
@@ -173,7 +176,9 @@ pub fn bearer_info(attributes: AttributeList<'_>) -> BearerInfo {
 ///
 /// An RFCOMM list starts with L2CAP PSM `0x0003`, which is not an OBEX PSM, so
 /// the L2CAP bearer is only accepted when the list does not contain RFCOMM.
-fn bearer_from_protocols(element: bt_classic_core::sdp::Element<'_>) -> (Option<u16>, Option<u8>) {
+fn bearer_from_protocols(
+    element: bt_classic_core::sdp::Element<'_>,
+) -> (Option<u16>, Option<ServerChannel>) {
     let mut has_obex = false;
     let Some(protocols) = element.sequence() else {
         return (None, None);
@@ -190,7 +195,7 @@ fn bearer_from_protocols(element: bt_classic_core::sdp::Element<'_>) -> (Option<
             has_obex = true;
         }
     }
-    if let Some(server_channel) = protocol_rfcomm_channel(element) {
+    if let Some(server_channel) = protocol_rfcomm_channel(element).and_then(ServerChannel::new) {
         (None, Some(server_channel))
     } else if has_obex {
         (protocol_psm(element), None)
@@ -264,7 +269,7 @@ pub struct RecordInfo {
     /// The OBEX L2CAP PSM, when advertised.
     pub l2cap_psm: Option<u16>,
     /// The RFCOMM server channel, when advertised.
-    pub rfcomm_channel: Option<u8>,
+    pub rfcomm_channel: Option<ServerChannel>,
     /// The advertised BIP profile version.
     pub profile_version: u16,
     /// The record advertises the Imaging Responder class.
@@ -400,18 +405,27 @@ mod tests {
     #[test]
     fn preference_prefers_l2cap_then_falls_back_to_rfcomm() {
         assert_eq!(
-            BearerPreference::PreferL2cap.choose(Some(0x1001), Some(3)),
+            BearerPreference::PreferL2cap
+                .choose(Some(0x1001), Some(ServerChannel::new(3).unwrap())),
             Some(Bearer::L2cap { psm: 0x1001 })
         );
         assert_eq!(
-            BearerPreference::PreferL2cap.choose(None, Some(3)),
-            Some(Bearer::Rfcomm { server_channel: 3 })
+            BearerPreference::PreferL2cap.choose(None, Some(ServerChannel::new(3).unwrap())),
+            Some(Bearer::Rfcomm {
+                server_channel: ServerChannel::new(3).unwrap()
+            })
         );
         assert_eq!(
-            BearerPreference::PreferRfcomm.choose(Some(0x1001), Some(3)),
-            Some(Bearer::Rfcomm { server_channel: 3 })
+            BearerPreference::PreferRfcomm
+                .choose(Some(0x1001), Some(ServerChannel::new(3).unwrap())),
+            Some(Bearer::Rfcomm {
+                server_channel: ServerChannel::new(3).unwrap()
+            })
         );
-        assert_eq!(BearerPreference::L2capOnly.choose(None, Some(3)), None);
+        assert_eq!(
+            BearerPreference::L2capOnly.choose(None, Some(ServerChannel::new(3).unwrap())),
+            None
+        );
         assert_eq!(
             BearerPreference::RfcommOnly.choose(Some(0x1001), None),
             None

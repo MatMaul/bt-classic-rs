@@ -1,8 +1,8 @@
 //! AVRCP Target (TG) facade.
 
 use bt_classic_core::{
-    ConnHandle, Error as CoreError, Event, HostOps, Instant, L2capAction, Listening, OwnerId,
-    Registrar, Timeline, assign_owner,
+    ConnHandle, Error as CoreError, Event, HostOps, Instant, L2capAction, Listening, OwnerId, Psm,
+    Registrar, Timeline,
 };
 
 use crate::error::Error;
@@ -62,11 +62,12 @@ impl<
     pub fn register_psms(
         &self,
         stack: &mut impl bt_classic_core::HostOps,
+        owner: OwnerId,
     ) -> Result<(), CoreError> {
         let config = self.config();
-        stack.register_psm(crate::CONTROL_PSM, config.control_psm_policy())?;
+        stack.register_psm_for(Psm::AVCTP, owner, config.control_psm_policy())?;
         if config.browsing {
-            stack.register_psm(crate::BROWSING_PSM, config.browsing_psm_policy())?;
+            stack.register_psm_for(Psm::AVCTP_BROWSING, owner, config.browsing_psm_policy())?;
         }
         Ok(())
     }
@@ -233,12 +234,7 @@ impl<
     for AvrcpTarget<CONTROL_MESSAGE, BROWSING_MESSAGE, PACKET, METADATA, EVENTS, BROWSING_PACKET>
 {
     fn register<S: HostOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Error> {
-        self.register_psms(stack)?;
-        assign_owner(stack, crate::CONTROL_PSM, owner)?;
-        if self.config().browsing {
-            assign_owner(stack, crate::BROWSING_PSM, owner)?;
-        }
-        Ok(())
+        self.register_psms(stack, owner).map_err(Error::Core)
     }
 }
 

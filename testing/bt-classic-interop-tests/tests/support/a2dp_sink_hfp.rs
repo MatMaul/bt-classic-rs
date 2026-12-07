@@ -21,6 +21,7 @@ use bt_classic_core::{
     DefaultHost, Event as CoreEvent, HostConfig, Instant, SdpConfig, ServiceRecord, sdp_records,
 };
 use bt_classic_hfp::CallState;
+use bt_classic_hfp::ServerChannel;
 use bt_classic_hfp::{DefaultHfpHandsFree, HfpConfig, HfpEvent, HfpFacade};
 use bt_classic_tests::support::{
     a2dp as shared_a2dp, hfp as shared_hfp, pcm as shared_pcm, pending::PendingSco,
@@ -149,13 +150,13 @@ impl A2dpSinkHfpHarness {
         sink.listen(clock.now())
             .map_err(|error| format!("listen for an inbound stream: {error:?}"))?;
         let config = HfpConfig {
-            server_channel: SERVER_CHANNEL,
+            server_channel: ServerChannel::new(SERVER_CHANNEL).unwrap(),
             ..HfpConfig::hands_free()
         }
         .with_wideband(wideband);
         let hfp = DefaultHfpHandsFree::new(config, shared_pcm::pcm_i16())
             .map_err(|error| format!("create the HFP Hands-Free unit: {error:?}"))?;
-        hfp.register_psms(&mut link.stack)
+        hfp.register_psms(&mut link.stack, bt_classic_core::OwnerId::UNOWNED)
             .map_err(|error| format!("register the RFCOMM PSM: {error:?}"))?;
 
         if secure {

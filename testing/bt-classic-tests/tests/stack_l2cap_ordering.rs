@@ -176,10 +176,17 @@ fn negotiate(
     b_policy: PsmPolicy,
 ) -> (Pair, ChannelId, ChannelId) {
     let mut pair = Pair::new(acl_mtu);
-    pair.b.register_psm(PSM, b_policy).unwrap();
+    pair.b
+        .register_psm(bt_classic_core::Psm::new(PSM).unwrap(), b_policy)
+        .unwrap();
     let cid_a = pair
         .a
-        .l2cap_connect_with_params(pair.now, pair.handle, PSM, a_params)
+        .l2cap_connect_with_params(
+            pair.now,
+            pair.handle,
+            bt_classic_core::Psm::new(PSM).unwrap(),
+            a_params,
+        )
         .unwrap();
 
     let mut rng = Rng::new(seed);
@@ -322,15 +329,29 @@ fn simultaneous_connect_requests_keep_their_channels_separate() {
         for inner in 0..32u64 {
             let seed = (case as u64) << 32 | inner;
             let mut pair = Pair::new(if seed.is_multiple_of(2) { 64 } else { 1024 });
-            pair.a.register_psm(PSM, a_policy).unwrap();
-            pair.b.register_psm(PSM, b_policy).unwrap();
+            pair.a
+                .register_psm(bt_classic_core::Psm::new(PSM).unwrap(), a_policy)
+                .unwrap();
+            pair.b
+                .register_psm(bt_classic_core::Psm::new(PSM).unwrap(), b_policy)
+                .unwrap();
             let a_out = pair
                 .a
-                .l2cap_connect_with_params(pair.now, pair.handle, PSM, a_params)
+                .l2cap_connect_with_params(
+                    pair.now,
+                    pair.handle,
+                    bt_classic_core::Psm::new(PSM).unwrap(),
+                    a_params,
+                )
                 .unwrap();
             let b_out = pair
                 .b
-                .l2cap_connect_with_params(pair.now, pair.handle, PSM, b_params)
+                .l2cap_connect_with_params(
+                    pair.now,
+                    pair.handle,
+                    bt_classic_core::Psm::new(PSM).unwrap(),
+                    b_params,
+                )
                 .unwrap();
 
             let mut rng = Rng::new(seed);
@@ -524,7 +545,12 @@ fn extended_flow_specification_and_absent_mtu_are_accepted() {
     // option. The option is advisory here, and an absent MTU means 672.
     let now = Instant::from_micros(0);
     let (mut stack, controller, handle) = setup_stack(now);
-    stack.register_psm(PSM, PsmPolicy::accepting(672)).unwrap();
+    stack
+        .register_psm(
+            bt_classic_core::Psm::new(PSM).unwrap(),
+            PsmPolicy::accepting(672),
+        )
+        .unwrap();
 
     feed_connection_request(&mut stack, now, handle, 1, 0x0042);
     let response = poll_pdu(&mut stack, &controller, now);
@@ -559,7 +585,12 @@ fn retransmitted_configure_request_is_answered_again() {
     // the duplicate as a protocol error would close a healthy channel.
     let now = Instant::from_micros(0);
     let (mut stack, controller, handle) = setup_stack(now);
-    stack.register_psm(PSM, PsmPolicy::accepting(672)).unwrap();
+    stack
+        .register_psm(
+            bt_classic_core::Psm::new(PSM).unwrap(),
+            PsmPolicy::accepting(672),
+        )
+        .unwrap();
 
     feed_connection_request(&mut stack, now, handle, 1, 0x0042);
     let response = poll_pdu(&mut stack, &controller, now);
@@ -597,11 +628,21 @@ fn mode_switch_waits_for_a_sibling_signaling_transaction() {
     // makes a peer that does not retry abandon the channel.
     let now = Instant::from_micros(0);
     let (mut stack, controller, handle) = setup_stack(now);
-    stack.register_psm(PSM, PsmPolicy::accepting(672)).unwrap();
+    stack
+        .register_psm(
+            bt_classic_core::Psm::new(PSM).unwrap(),
+            PsmPolicy::accepting(672),
+        )
+        .unwrap();
 
     // Channel 1: outbound, Basic. Stop after our Configure Request.
     let cid1 = stack
-        .l2cap_connect_with_params(now, handle, PSM, L2capChannelParams::basic(672))
+        .l2cap_connect_with_params(
+            now,
+            handle,
+            bt_classic_core::Psm::new(PSM).unwrap(),
+            L2capChannelParams::basic(672),
+        )
         .unwrap();
     let connect = poll_pdu(&mut stack, &controller, now);
     assert_eq!(connect[4], 0x02);
@@ -672,7 +713,12 @@ fn unknown_configuration_options_leave_the_channel_configurable() {
     // option we do not implement lose the channel outright.
     let now = Instant::from_micros(0);
     let (mut stack, controller, handle) = setup_stack(now);
-    stack.register_psm(PSM, PsmPolicy::accepting(672)).unwrap();
+    stack
+        .register_psm(
+            bt_classic_core::Psm::new(PSM).unwrap(),
+            PsmPolicy::accepting(672),
+        )
+        .unwrap();
 
     feed_connection_request(&mut stack, now, handle, 1, 0x0042);
     let response = poll_pdu(&mut stack, &controller, now);

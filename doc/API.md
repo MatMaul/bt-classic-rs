@@ -42,8 +42,10 @@ impl Host<...> {
     pub fn poll_acl<'a>(&'a mut self, out: &'a mut [u8]) -> Option<AclTx<'a>>;
     pub fn poll_event(&mut self) -> Option<Event<'_>>;
     pub fn poll_routed_event(&mut self) -> Option<RoutedEvent<'_>>;
-    pub fn register_psm(&mut self, psm: u16, policy: PsmPolicy) -> Result<(), Error>;
-    pub fn set_psm_owner(&mut self, psm: u16, owner: OwnerId) -> Result<(), Error>;
+    pub fn register_psm(&mut self, psm: Psm, policy: PsmPolicy) -> Result<(), Error>;
+    pub fn register_psm_for(&mut self, psm: Psm, owner: OwnerId, policy: PsmPolicy) -> Result<(), Error>;
+    pub fn psm_owner(&self, psm: Psm) -> Option<OwnerId>;
+    pub fn set_psm_owner(&mut self, psm: Psm, owner: OwnerId) -> Result<(), Error>;
     pub fn max_acl_fragment(&self) -> usize;
 
     // Buffer sizes for the caller's transport, so it never has to guess.
@@ -422,11 +424,18 @@ correction without reporting `PcmUnderrun`.
 ## RFCOMM
 
 ```rust
+/// A validated RFCOMM server channel in `1..=30`.
+pub struct ServerChannel(/* NonZeroU8 */);
+impl ServerChannel {
+    pub const fn new(raw: u8) -> Option<Self>;
+    pub const fn get(self) -> u8;
+}
+
 pub struct RfcommSession<...>;
 
 pub enum RfcommEvent<'a> {
     Connected { handle: ConnHandle, dlci: u8 },
-    Incoming { handle: ConnHandle, dlci: u8, server_channel: u8 },
+    Incoming { handle: ConnHandle, dlci: u8, server_channel: ServerChannel },
     ChannelOpened { handle: ConnHandle, dlci: u8 },
     Data { handle: ConnHandle, dlci: u8, data: &'a [u8] },
     Closed { handle: ConnHandle, dlci: u8, reason: Status },
@@ -436,9 +445,9 @@ pub enum RfcommEvent<'a> {
 
 impl RfcommSession<...> {
     pub fn new(config: RfcommConfig) -> Result<Self, Error>;
-    pub fn listen(&mut self, now: Instant, handle: ConnHandle, server_channel: u8) -> Result<(), Error>;
-    pub fn unlisten(&mut self, server_channel: u8) -> Result<(), Error>;
-    pub fn connect(&mut self, now: Instant, handle: ConnHandle, server_channel: u8) -> Result<(), Error>;
+    pub fn listen(&mut self, now: Instant, handle: ConnHandle, server_channel: ServerChannel) -> Result<(), Error>;
+    pub fn unlisten(&mut self, server_channel: ServerChannel) -> Result<(), Error>;
+    pub fn connect(&mut self, now: Instant, handle: ConnHandle, server_channel: ServerChannel) -> Result<(), Error>;
     pub fn accept(&mut self, now: Instant, dlci: u8) -> Result<(), Error>;
     pub fn reject(&mut self, now: Instant, dlci: u8) -> Result<(), Error>;
     pub fn send(&mut self, dlci: u8, data: &[u8]) -> Result<(), Error>;
@@ -457,9 +466,9 @@ impl RfcommSession<...> {
 pub struct RfcommRouter<K, const DLCS: usize = 8, const ROUTES: usize = 8>;
 impl<K: Copy + Eq, ...> RfcommRouter<K, ...> {
     pub const fn new() -> Self;
-    pub fn register(&mut self, key: K, server_channel: u8) -> bool;
-    pub fn unregister(&mut self, server_channel: u8);
-    pub fn key_for_channel(&self, server_channel: u8) -> Option<K>;
+    pub fn register(&mut self, key: K, server_channel: ServerChannel) -> Result<(), RouteError<K>>;
+    pub fn unregister(&mut self, server_channel: ServerChannel);
+    pub fn key_for_channel(&self, server_channel: ServerChannel) -> Option<K>;
     pub fn key_for_dlci(&self, dlci: u8) -> Option<K>;
     pub fn bind(&mut self, dlci: u8, key: K) -> bool;
     pub fn unbind(&mut self, dlci: u8);
@@ -475,7 +484,7 @@ pub enum MuxEvent<K> {
 }
 impl<K: Copy + Eq, ...> RfcommMux<K, ...> {
     pub fn new(config: RfcommConfig) -> Result<Self, Error>;
-    pub fn register(&mut self, key: K, server_channel: u8) -> bool;
+    pub fn register(&mut self, key: K, server_channel: ServerChannel) -> Result<(), RouteError<K>>;
     pub fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Error>;
     pub fn poll_step(&mut self, now: Instant) -> Option<MuxEvent<K>>;
     pub fn bind(&mut self, dlci: u8, key: K) -> bool;
@@ -516,8 +525,8 @@ pub enum SppState {
 }
 
 pub enum SppEvent<'a> {
-    Connected { handle: ConnHandle, dlci: u8, server_channel: u8 },
-    Incoming { handle: ConnHandle, dlci: u8, server_channel: u8 },
+    Connected { handle: ConnHandle, dlci: u8, server_channel: ServerChannel },
+    Incoming { handle: ConnHandle, dlci: u8, server_channel: ServerChannel },
     Data { handle: ConnHandle, dlci: u8, data: &'a [u8] },
     WriteReady { handle: ConnHandle, dlci: u8 },
     Disconnected { handle: ConnHandle, reason: Status },
@@ -529,7 +538,7 @@ impl Spp<...> {
     pub fn new(config: SppConfig) -> Result<Self, Error>;
     pub fn register_psms(&self, stack: &mut impl HostOps) -> Result<(), bt_classic_core::Error>;
     pub fn connect(&mut self, now: Instant, addr: BdAddr) -> Result<(), Error>;
-    pub fn connect_channel(&mut self, now: Instant, addr: BdAddr, server_channel: u8) -> Result<(), Error>;
+    pub fn connect_channel(&mut self, now: Instant, addr: BdAddr, server_channel: ServerChannel) -> Result<(), Error>;
     pub fn listen(&mut self, now: Instant) -> Result<(), Error>;
     pub fn accept(&mut self, now: Instant, dlci: u8) -> Result<(), Error>;
     pub fn reject(&mut self, now: Instant, dlci: u8) -> Result<(), Error>;
@@ -792,8 +801,8 @@ pub enum ObexAction<'a> {
 }
 
 pub enum RfcommObexAction<'a> {
-    Listen { handle: ConnHandle, server_channel: u8 },
-    Connect { handle: ConnHandle, server_channel: u8 },
+    Listen { handle: ConnHandle, server_channel: ServerChannel },
+    Connect { handle: ConnHandle, server_channel: ServerChannel },
     Accept { dlci: u8 },
     Reject { dlci: u8 },
     Send { dlci: u8, data: &'a [u8] },
@@ -811,7 +820,7 @@ pub struct ObexL2capConfig {
 pub struct ObexRfcommConfig {
     pub obex: ObexConfig,
     pub security: Option<SecurityRequirements>,
-    pub server_channel: u8,
+    pub server_channel: ServerChannel,
     pub discovery_uuid: Uuid,
     pub sdp_max_bytes: u16,
     pub preference: BearerPreference,
@@ -869,7 +878,7 @@ pub struct PbapConfig {
     pub security: Option<SecurityRequirements>,
     pub l2cap_params: L2capChannelParams,
     pub sdp_max_bytes: u16,
-    pub rfcomm_server_channel: u8,
+    pub rfcomm_server_channel: ServerChannel,
     pub preference: BearerPreference,
 }
 
@@ -943,10 +952,10 @@ pub struct MapConfig {
     pub security: Option<SecurityRequirements>,
     pub l2cap_params: L2capChannelParams,
     pub sdp_max_bytes: u16,
-    pub mas_psm: u16,
-    pub mns_psm: u16,
-    pub mas_rfcomm_server_channel: u8,
-    pub mns_rfcomm_server_channel: u8,
+    pub mas_psm: Psm,
+    pub mns_psm: Psm,
+    pub mas_rfcomm_server_channel: ServerChannel,
+    pub mns_rfcomm_server_channel: ServerChannel,
     pub preference: BearerPreference,
 }
 ```
@@ -1124,6 +1133,21 @@ pub struct Config {
     #[cfg(feature = "map-server")]
     pub map_notification: Option<bt_classic_map::MapConfig>,
 }
+
+impl Config {
+    /// Rejects duplicate RFCOMM channels and L2CAP PSMs before construction.
+    pub fn validate(&self) -> Result<(), PlanError>;
+}
+
+pub struct ServicePlan; // validated bindings, available from ComposedStack
+pub enum PlanError {
+    RfcommChannelInUse { channel: ServerChannel, first: Slot, second: Slot },
+    PsmInUse { psm: Psm, first: Slot, second: Slot },
+    TooManyRfcommChannels,
+    TooManyPsms,
+    PsmNotRegistered { psm: Psm, slot: Slot },
+}
+pub enum Slot { /* SDP, RFCOMM, and every enabled profile */ }
 
 // Each role enum only exposes the variants compiled by its role features.
 pub enum A2dpRoleConfig {

@@ -82,7 +82,7 @@ fn setup_inbound_channel_with(
 ) -> u8 {
     stack
         .register_psm(
-            PSM,
+            bt_classic_core::Psm::new(PSM).unwrap(),
             PsmPolicy::accepting(672).with_accept_modes(accept_modes),
         )
         .unwrap();
@@ -151,10 +151,20 @@ fn harness(scenario: L2capScenario) -> Harness {
     match scenario {
         L2capScenario::Connected => {}
         L2capScenario::AutoAcceptPsm => {
-            stack.register_psm(PSM, PsmPolicy::accepting(672)).unwrap();
+            stack
+                .register_psm(
+                    bt_classic_core::Psm::new(PSM).unwrap(),
+                    PsmPolicy::accepting(672),
+                )
+                .unwrap();
         }
         L2capScenario::ManualAcceptPsm => {
-            stack.register_psm(PSM, PsmPolicy::manual(672)).unwrap();
+            stack
+                .register_psm(
+                    bt_classic_core::Psm::new(PSM).unwrap(),
+                    PsmPolicy::manual(672),
+                )
+                .unwrap();
         }
         L2capScenario::InboundChannel => {
             setup_inbound_channel(&mut stack, &controller, now, handle);
@@ -166,7 +176,9 @@ fn harness(scenario: L2capScenario) -> Harness {
             setup_inbound_open(&mut stack, &controller, now, handle);
         }
         L2capScenario::OutboundChannel => {
-            stack.l2cap_connect(now, handle, PSM).unwrap();
+            stack
+                .l2cap_connect(now, handle, bt_classic_core::Psm::new(PSM).unwrap())
+                .unwrap();
             let _ = poll_pdu(&mut stack, &controller, now);
         }
     }

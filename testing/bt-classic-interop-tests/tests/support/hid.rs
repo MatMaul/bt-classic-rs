@@ -71,10 +71,14 @@ enum Facade {
 }
 
 impl Facade {
-    fn register_psms(&self, stack: &mut DefaultHost) -> Result<(), String> {
+    fn register_psms(
+        &self,
+        stack: &mut DefaultHost,
+        owner: bt_classic_core::OwnerId,
+    ) -> Result<(), String> {
         match self {
-            Self::Host(host) => host.register_psms(stack),
-            Self::Device(device) => device.register_psms(stack),
+            Self::Host(host) => host.register_psms(stack, owner),
+            Self::Device(device) => device.register_psms(stack, owner),
         }
         .map_err(|error| format!("cannot register the HID PSMs: {error:?}"))
     }
@@ -196,7 +200,7 @@ impl HidHarness {
                 .map_err(|error| format!("create the HID device: {error:?}"))?,
             )),
         };
-        facade.register_psms(&mut link.stack)?;
+        facade.register_psms(&mut link.stack, bt_classic_core::OwnerId::UNOWNED)?;
 
         let harness = Self {
             peer,

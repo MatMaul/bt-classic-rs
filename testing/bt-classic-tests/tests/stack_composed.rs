@@ -26,11 +26,15 @@ use bt_classic_hfp::HfpRole;
 use bt_classic_hsp::HspConfig;
 #[cfg(feature = "sink")]
 use bt_classic_hsp::HspRole;
-use bt_classic_rfcomm::{MccType, Pn, frame, mcc};
+use bt_classic_rfcomm::{MccType, Pn, ServerChannel, frame, mcc};
 
 const HFP_CHANNEL: u8 = 3;
 const HSP_CHANNEL: u8 = 4;
 const SPP_CHANNEL: u8 = 5;
+
+fn channel(raw: u8) -> ServerChannel {
+    ServerChannel::new(raw).unwrap()
+}
 
 fn handle() -> ConnHandle {
     ConnHandle::new(1).unwrap()
@@ -82,14 +86,35 @@ impl FakeStack {
 }
 
 impl HostOps for FakeStack {
-    fn register_psm(&mut self, _psm: u16, _policy: PsmPolicy) -> Result<(), Error> {
+    fn register_psm(
+        &mut self,
+        _psm: bt_classic_core::Psm,
+        _policy: PsmPolicy,
+    ) -> Result<(), Error> {
         self.registered += 1;
         Ok(())
     }
 
-    fn set_psm_owner(&mut self, psm: u16, owner: OwnerId) -> Result<(), Error> {
+    fn register_psm_for(
+        &mut self,
+        psm: bt_classic_core::Psm,
+        owner: OwnerId,
+        _policy: PsmPolicy,
+    ) -> Result<(), Error> {
+        self.registered += 1;
         if let Some(slot) = self.psm_owners.iter_mut().find(|slot| slot.is_none()) {
-            *slot = Some((psm, owner));
+            *slot = Some((psm.get(), owner));
+        }
+        Ok(())
+    }
+
+    fn psm_owner(&self, psm: bt_classic_core::Psm) -> Option<OwnerId> {
+        self.owner_of(psm.get())
+    }
+
+    fn set_psm_owner(&mut self, psm: bt_classic_core::Psm, owner: OwnerId) -> Result<(), Error> {
+        if let Some(slot) = self.psm_owners.iter_mut().find(|slot| slot.is_none()) {
+            *slot = Some((psm.get(), owner));
         }
         Ok(())
     }
@@ -133,7 +158,7 @@ impl HostOps for FakeStack {
         &mut self,
         _now: bt_classic_core::Instant,
         _handle: ConnHandle,
-        _psm: u16,
+        _psm: bt_classic_core::Psm,
         _params: L2capChannelParams,
     ) -> Result<ChannelId, Error> {
         self.connects += 1;
@@ -224,12 +249,12 @@ fn fixture_unlistened_with(configure: impl FnOnce(&mut Config)) -> Fixture {
 
     let mut config = Config::default();
     config.hfp = Some(HfpRoleConfig::AudioGateway(HfpConfig::audio_gateway(
-        HFP_CHANNEL,
+        channel(HFP_CHANNEL),
     )));
     config.hsp = Some(HspRoleConfig::AudioGateway(HspConfig::audio_gateway(
-        HSP_CHANNEL,
+        channel(HSP_CHANNEL),
     )));
-    config.spp = Some(bt_classic_spp::SppConfig::server(SPP_CHANNEL));
+    config.spp = Some(bt_classic_spp::SppConfig::server(channel(SPP_CHANNEL)));
     configure(&mut config);
     let media = Media::new()
         .with_a2dp(PcmRing::new(a2dp))
@@ -390,10 +415,10 @@ fn listen_registers_every_server_channel_once_the_link_is_up() {
             RoutedEvent::new(connected_event(), None),
         )
         .unwrap();
-    assert!(fixture.stack.is_listening_on(HFP_CHANNEL));
-    assert!(fixture.stack.is_listening_on(HSP_CHANNEL));
-    assert!(fixture.stack.is_listening_on(SPP_CHANNEL));
-    assert!(!fixture.stack.is_listening_on(9));
+    assert!(fixture.stack.is_listening_on(channel(HFP_CHANNEL)));
+    assert!(fixture.stack.is_listening_on(channel(HSP_CHANNEL)));
+    assert!(fixture.stack.is_listening_on(channel(SPP_CHANNEL)));
+    assert!(!fixture.stack.is_listening_on(channel(9)));
 }
 
 #[cfg(feature = "pbap")]
@@ -402,7 +427,7 @@ fn pbap_server_registers_its_psm_and_server_channel() {
     let mut fixture = fixture_unlistened_with(|config| {
         config.obex_server = Some(ObexServerConfig::Pbap(bt_classic_pbap::PbapConfig {
             security: Some(bt_classic_core::SecurityRequirements::NONE),
-            rfcomm_server_channel: 6,
+            rfcomm_server_channel: channel(6),
             ..bt_classic_pbap::PbapConfig::DEFAULT
         }));
     });
@@ -421,7 +446,7 @@ fn pbap_server_registers_its_psm_and_server_channel() {
         .handle_event(now, RoutedEvent::new(connected_event(), None))
         .unwrap();
     fixture.stack.service(now, &mut fixture.fake).unwrap();
-    assert!(fixture.stack.is_listening_on(6));
+    assert!(fixture.stack.is_listening_on(channel(6)));
 }
 
 #[cfg(feature = "map")]
@@ -429,8 +454,8 @@ fn pbap_server_registers_its_psm_and_server_channel() {
 fn map_servers_register_their_psms_and_server_channels() {
     let map_config = bt_classic_map::MapConfig {
         security: Some(bt_classic_core::SecurityRequirements::NONE),
-        mas_rfcomm_server_channel: 7,
-        mns_rfcomm_server_channel: 8,
+        mas_rfcomm_server_channel: channel(7),
+        mns_rfcomm_server_channel: channel(8),
         ..bt_classic_map::MapConfig::DEFAULT
     };
     let mut fixture = fixture_unlistened_with(|config| {
@@ -453,8 +478,8 @@ fn map_servers_register_their_psms_and_server_channels() {
         .handle_event(now, RoutedEvent::new(connected_event(), None))
         .unwrap();
     fixture.stack.service(now, &mut fixture.fake).unwrap();
-    assert!(fixture.stack.is_listening_on(7));
-    assert!(fixture.stack.is_listening_on(8));
+    assert!(fixture.stack.is_listening_on(channel(7)));
+    assert!(fixture.stack.is_listening_on(channel(8)));
 }
 
 #[cfg(feature = "sink")]
@@ -465,7 +490,7 @@ fn config_selects_sink_roles() {
         config.avrcp = Some(AvrcpRoleConfig::Controller(AvrcpConfig::default()));
         config.hfp = Some(HfpRoleConfig::HandsFree(HfpConfig::hands_free()));
         let mut hsp = HspConfig::headset();
-        hsp.server_channel = HSP_CHANNEL;
+        hsp.server_channel = channel(HSP_CHANNEL);
         config.hsp = Some(HspRoleConfig::Headset(hsp));
         config.spp = None;
     });
@@ -483,8 +508,8 @@ fn config_selects_sink_roles() {
         .stack
         .handle_event(now, RoutedEvent::new(connected_event(), None))
         .unwrap();
-    assert!(fixture.stack.is_listening_on(HFP_CHANNEL));
-    assert!(fixture.stack.is_listening_on(HSP_CHANNEL));
+    assert!(fixture.stack.is_listening_on(channel(HFP_CHANNEL)));
+    assert!(fixture.stack.is_listening_on(channel(HSP_CHANNEL)));
 }
 
 #[test]
@@ -498,10 +523,10 @@ fn config_selects_audio_profiles_at_listen() {
         .stack
         .handle_event(now, RoutedEvent::new(connected_event(), None))
         .unwrap();
-    assert!(fixture.stack.is_listening_on(HFP_CHANNEL));
-    assert!(!fixture.stack.is_listening_on(HSP_CHANNEL));
+    assert!(fixture.stack.is_listening_on(channel(HFP_CHANNEL)));
+    assert!(!fixture.stack.is_listening_on(channel(HSP_CHANNEL)));
     // Non-audio RFCOMM profiles still listen.
-    assert!(fixture.stack.is_listening_on(SPP_CHANNEL));
+    assert!(fixture.stack.is_listening_on(channel(SPP_CHANNEL)));
     assert!(fixture.stack.hfp().is_some());
     assert!(fixture.stack.hsp().is_none());
 }
@@ -797,7 +822,7 @@ fn deadlines_aggregate_the_session_and_profiles() {
         .stack
         .spp()
         .unwrap()
-        .connect_channel(now, bt_classic_core::BdAddr::NULL, 1)
+        .connect_channel(now, bt_classic_core::BdAddr::NULL, channel(1))
         .unwrap();
     fixture.stack.service(now, &mut fixture.fake).unwrap();
 

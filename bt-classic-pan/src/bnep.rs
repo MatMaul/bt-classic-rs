@@ -21,6 +21,7 @@ use bt_classic_core::wire::{Full, Reader, Writer};
 
 /// The L2CAP PSM used by BNEP.
 pub const PSM: u16 = 0x000f;
+const _: () = assert!(PSM == bt_classic_core::Psm::BNEP.get());
 
 /// The minimum L2CAP MTU a BNEP endpoint should advertise.
 pub const MTU: u16 = 1691;

@@ -114,10 +114,14 @@ RX:
 
 ## PSM registry and data API
 
-- `register_psm(psm, PsmPolicy)` stores a bounded entry.
+- `register_psm_for(psm, owner, PsmPolicy)` stores a bounded entry and claims
+  it for one facade. Re-registering the same owner updates the policy; another
+  owner reports `Error::PsmInUse` instead of replacing it.
+- `register_psm(psm, PsmPolicy)` registers an unowned entry and cannot replace
+  an owned or core-reserved PSM.
 - `PsmPolicy` includes auto-accept, security requirements, MTU, mode/accept
   modes, ERTM parameters, and flush timeout.
-- The SDP server automatically registers PSM `0x0001`.
+- The SDP server automatically reserves PSM `0x0001`; profiles cannot claim it.
 - Profile PSMs:
   - RFCOMM: `0x0003`
   - HID control: `0x0011`

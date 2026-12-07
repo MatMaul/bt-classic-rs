@@ -9,14 +9,14 @@
 use std::collections::VecDeque;
 
 use bt_classic_core::{
-    ChannelId, ConnHandle, DefaultHost, Error, Instant, L2capAction, L2capChannelParams,
+    ChannelId, ConnHandle, DefaultHost, Error, Instant, L2capAction, L2capChannelParams, Psm,
 };
 
 /// Deferred L2CAP sends and connect attempts for one side of a harness.
 #[derive(Default)]
 pub struct ActionQueue {
     sends: VecDeque<(ChannelId, Vec<u8>)>,
-    connects: VecDeque<(ConnHandle, u16, L2capChannelParams)>,
+    connects: VecDeque<(ConnHandle, Psm, L2capChannelParams)>,
 }
 
 impl ActionQueue {
@@ -52,6 +52,7 @@ impl ActionQueue {
                 psm,
                 params,
             } => {
+                let psm = Psm::new(psm).expect("facade emitted an invalid PSM");
                 if stack.l2cap_connect_with_params(now, handle, psm, params)
                     == Err(Error::WouldBlock)
                 {

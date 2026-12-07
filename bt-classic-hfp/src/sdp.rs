@@ -19,6 +19,7 @@ pub use bt_classic_core::sdp::{
     SERVICE_CLASS_ID_LIST, SERVICE_NAME, SERVICE_RECORD_HANDLE, SUPPORTED_FEATURES, ServiceRecord,
     Value, well_known as sdp_well_known,
 };
+pub use bt_classic_rfcomm::ServerChannel;
 pub use bt_classic_rfcomm::sdp::{l2cap_protocol, rfcomm_protocol};
 
 use super::HfpRole;
@@ -81,7 +82,7 @@ macro_rules! __hfp_hands_free_record {
             classes: [$crate::sdp::sdp_well_known::HANDS_FREE],
             protocols: [
                 $crate::sdp::l2cap_protocol(),
-                $crate::sdp::rfcomm_protocol(CHANNEL),
+                $crate::sdp::rfcomm_protocol($crate::sdp::ServerChannel::new(CHANNEL).unwrap()),
             ],
             profile: [
                 $crate::sdp::HFP_PROFILE,
@@ -133,7 +134,7 @@ macro_rules! __hfp_audio_gateway_record {
             classes: [$crate::sdp::sdp_well_known::HANDS_FREE_AUDIO_GATEWAY],
             protocols: [
                 $crate::sdp::l2cap_protocol(),
-                $crate::sdp::rfcomm_protocol(CHANNEL),
+                $crate::sdp::rfcomm_protocol($crate::sdp::ServerChannel::new(CHANNEL).unwrap()),
             ],
             profile: [
                 $crate::sdp::HFP_PROFILE,
@@ -150,6 +151,7 @@ macro_rules! __hfp_audio_gateway_record {
     }};
 }
 
+/// Builds the Hands-Free and Audio Gateway records for one channel.
 /// Builds both HFP service records.
 #[macro_export]
 macro_rules! hfp_records {
@@ -171,7 +173,7 @@ pub struct RecordInfo {
     /// The record advertises the Hands-Free Audio Gateway service class.
     pub audio_gateway: bool,
     /// The RFCOMM server channel, when present.
-    pub server_channel: Option<u8>,
+    pub server_channel: Option<ServerChannel>,
     /// The Hands-Free profile version (1.5 is `0x0105`).
     pub profile_version: u16,
     /// The `SupportedFeatures` mask.
@@ -202,7 +204,7 @@ pub fn parse_record(attributes: AttributeList<'_>) -> Result<RecordInfo, Error> 
         info.audio_gateway |= uuid.matches(well_known::HANDS_FREE_AUDIO_GATEWAY);
     }
 
-    info.server_channel = view.rfcomm_channel();
+    info.server_channel = view.rfcomm_channel().and_then(ServerChannel::new);
     info.features = view.uint32(SUPPORTED_FEATURES).unwrap_or(0);
     info.profile_version = view.profile_version(HFP_PROFILE).unwrap_or(0);
 
@@ -332,6 +334,9 @@ mod tests {
         let mut encoded = [0u8; 256];
         let len = gateway.attributes[2].value.encode(&mut encoded).unwrap();
         let (element, _) = bt_classic_core::Element::decode(&encoded[..len]).unwrap();
-        assert_eq!(server_channel_from_protocols(element), Some(7));
+        assert_eq!(
+            server_channel_from_protocols(element),
+            ServerChannel::new(7)
+        );
     }
 }

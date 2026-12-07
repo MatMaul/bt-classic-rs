@@ -6,13 +6,15 @@
 
 use std::collections::VecDeque;
 
-use bt_classic_core::{ChannelId, ConnHandle, DefaultHost, Error, Instant, L2capChannelParams};
+use bt_classic_core::{
+    ChannelId, ConnHandle, DefaultHost, Error, Instant, L2capChannelParams, Psm,
+};
 
 /// Deferred L2CAP connections, sends, and disconnects.
 #[derive(Debug, Default)]
 pub struct PendingL2cap {
     /// Connections that returned `WouldBlock`.
-    pub connects: Vec<(ConnHandle, u16, L2capChannelParams)>,
+    pub connects: Vec<(ConnHandle, Psm, L2capChannelParams)>,
     /// SDUs that returned `WouldBlock`, in submission order.
     pub sends: VecDeque<(ChannelId, Vec<u8>)>,
     /// Disconnects that returned `WouldBlock`.
@@ -31,7 +33,7 @@ impl PendingL2cap {
         stack: &mut DefaultHost,
         now: Instant,
         handle: ConnHandle,
-        psm: u16,
+        psm: Psm,
         params: L2capChannelParams,
     ) -> Result<(), String> {
         match stack.l2cap_connect_with_params(now, handle, psm, params) {

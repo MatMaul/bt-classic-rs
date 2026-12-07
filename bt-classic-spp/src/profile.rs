@@ -1,7 +1,7 @@
 //! Public SPP configuration, state, and events.
 
 use bt_classic_core::{ConnHandle, SecurityRequirements, Status};
-use bt_classic_rfcomm::{RfcommConfig, frame};
+use bt_classic_rfcomm::{RfcommConfig, ServerChannel};
 
 use crate::error::Error;
 
@@ -32,12 +32,12 @@ pub enum SppState {
 pub struct SppConfig {
     /// Required link security, or `None` to accept any link.
     pub security: Option<SecurityRequirements>,
-    /// RFCOMM server channel advertised by a server (1 through 30).
+    /// RFCOMM server channel advertised by a server.
     ///
     /// A client uses the channel discovered through SDP. This value is only
     /// the local listening channel unless [`super::Spp::connect_channel`] is
     /// used.
-    pub server_channel: u8,
+    pub server_channel: ServerChannel,
     /// RFCOMM multiplexer, frame, credit, and timer configuration.
     ///
     /// [`RfcommConfig::auto_accept`] controls whether an SPP server accepts an
@@ -54,7 +54,7 @@ impl Default for SppConfig {
     fn default() -> Self {
         Self {
             security: None,
-            server_channel: 1,
+            server_channel: ServerChannel::new(1).unwrap(),
             rfcomm: RfcommConfig {
                 auto_accept: true,
                 ..RfcommConfig::default()
@@ -67,7 +67,7 @@ impl Default for SppConfig {
 impl SppConfig {
     /// Creates a server configuration that listens on `server_channel`.
     #[must_use]
-    pub fn server(server_channel: u8) -> Self {
+    pub fn server(server_channel: ServerChannel) -> Self {
         Self {
             server_channel,
             ..Self::default()
@@ -83,7 +83,7 @@ impl SppConfig {
 
     /// Validates the configuration.
     pub fn validate(self) -> Result<(), Error> {
-        if !frame::is_server_channel(self.server_channel) || self.sdp_max_bytes < 16 {
+        if self.sdp_max_bytes < 16 {
             return Err(Error::InvalidParameter);
         }
         self.rfcomm.validate()?;
@@ -101,7 +101,7 @@ pub enum SppEvent<'a> {
         /// Open RFCOMM DLCI.
         dlci: u8,
         /// RFCOMM server channel carried by the DLCI.
-        server_channel: u8,
+        server_channel: ServerChannel,
     },
     /// An inbound data channel is waiting for [`super::Spp::accept`] or
     /// [`super::Spp::reject`].
@@ -114,7 +114,7 @@ pub enum SppEvent<'a> {
         /// Incoming RFCOMM DLCI.
         dlci: u8,
         /// RFCOMM server channel carried by the DLCI.
-        server_channel: u8,
+        server_channel: ServerChannel,
     },
     /// Data was received on the serial port.
     Data {

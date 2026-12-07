@@ -403,9 +403,9 @@ impl CoreEventHandler for A2dpTone {
 
 impl Registrar for A2dpTone {
     fn register<S: HostOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Self::Error> {
-        self.source.register_psms(stack)?;
-        assign_owner(stack, bt_classic_a2dp::AVDTP_PSM, owner)?;
-        Ok(())
+        self.source
+            .register_psms(stack, owner)
+            .map_err(bt_classic_a2dp::Error::Core)
     }
 }
 

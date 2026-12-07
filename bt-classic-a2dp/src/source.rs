@@ -7,8 +7,7 @@ use bt_classic_core::collections::Deque;
 use bt_classic_core::pcm::PcmRing;
 use bt_classic_core::{
     BdAddr, ConnHandle, CoreEventHandler, Duration, Error as CoreError, Event, HostOps, Instant,
-    L2capAction, L2capEvent, LinkEvent, OwnerId, Registrar, Timeline, assign_owner,
-    sdp::well_known,
+    L2capAction, L2capEvent, LinkEvent, OwnerId, Psm, Registrar, Timeline, sdp::well_known,
 };
 use bt_classic_sbc::{Encoder, Preferences};
 
@@ -199,8 +198,9 @@ impl<'a, const MEDIA_LEN: usize> A2dpSource<'a, MEDIA_LEN> {
     pub fn register_psms(
         &self,
         stack: &mut impl bt_classic_core::HostOps,
+        owner: OwnerId,
     ) -> Result<(), CoreError> {
-        stack.register_psm(crate::AVDTP_PSM, self.config.avdtp.psm_policy())
+        stack.register_psm_for(Psm::AVDTP, owner, self.config.avdtp.psm_policy())
     }
 
     /// Returns the current source state.
@@ -953,9 +953,7 @@ impl<'a, const MEDIA_LEN: usize> bt_classic_core::ActionSource for A2dpSource<'a
 
 impl<'a, const MEDIA_LEN: usize> Registrar for A2dpSource<'a, MEDIA_LEN> {
     fn register<S: HostOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Error> {
-        self.register_psms(stack)?;
-        assign_owner(stack, crate::AVDTP_PSM, owner)?;
-        Ok(())
+        self.register_psms(stack, owner).map_err(Error::Core)
     }
 }
 

@@ -18,6 +18,7 @@ pub use bt_classic_core::sdp::{
     SERVICE_CLASS_ID_LIST, SERVICE_NAME, SERVICE_RECORD_HANDLE, ServiceRecord, Value,
     well_known as sdp_well_known,
 };
+pub use bt_classic_rfcomm::ServerChannel;
 pub use bt_classic_rfcomm::sdp::{l2cap_protocol, rfcomm_protocol};
 
 use crate::error::Error;
@@ -72,7 +73,7 @@ macro_rules! __spp_record {
             classes: [$crate::sdp::sdp_well_known::SERIAL_PORT],
             protocols: [
                 $crate::sdp::l2cap_protocol(),
-                $crate::sdp::rfcomm_protocol(CHANNEL),
+                $crate::sdp::rfcomm_protocol($crate::sdp::ServerChannel::new(CHANNEL).unwrap()),
             ],
             profile: [
                 $crate::sdp::SPP_PROFILE,
@@ -89,7 +90,7 @@ macro_rules! __spp_record {
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct RecordInfo {
     /// The RFCOMM server channel, when present.
-    pub server_channel: Option<u8>,
+    pub server_channel: Option<ServerChannel>,
     /// The SPP profile version (1.2 is `0x0102`).
     pub profile_version: u16,
 }
@@ -109,7 +110,7 @@ pub fn parse_record(attributes: AttributeList<'_>) -> Result<RecordInfo, Error> 
         return Err(Error::NotFound);
     }
 
-    let Some(server_channel) = view.rfcomm_channel() else {
+    let Some(server_channel) = view.rfcomm_channel().and_then(ServerChannel::new) else {
         return Err(Error::NotFound);
     };
 
@@ -214,7 +215,7 @@ mod tests {
         }
 
         let info = parse_record(AttributeList::new(&encoded[..len])).unwrap();
-        assert_eq!(info.server_channel, Some(7));
+        assert_eq!(info.server_channel, ServerChannel::new(7));
         assert_eq!(info.profile_version, SPP_VERSION);
         assert!(info.usable_for_client());
     }

@@ -13,7 +13,8 @@
 use bt_classic_core::{ConnHandle, Event, Instant, Status};
 
 use crate::Error;
-use crate::router::RfcommRouter;
+use crate::frame::ServerChannel;
+use crate::router::{RfcommRouter, RouteError};
 use crate::session::{MAX_DATA_EVENT, RfcommConfig, RfcommEvent, RfcommSession};
 
 /// One routed or unrouted RFCOMM event.
@@ -54,7 +55,7 @@ pub enum RoutedRfcommEvent {
         /// Incoming DLCI.
         dlci: u8,
         /// Server channel carried by the DLCI.
-        server_channel: u8,
+        server_channel: ServerChannel,
     },
     /// A DLC is open and may carry data.
     Opened {
@@ -221,12 +222,15 @@ impl<
     }
 
     /// Registers `key` as the owner of `server_channel`.
-    pub fn register(&mut self, key: K, server_channel: u8) -> bool {
+    ///
+    /// Re-registering the same owner is idempotent; a different owner for the
+    /// same channel is rejected instead of replacing the earlier route.
+    pub fn register(&mut self, key: K, server_channel: ServerChannel) -> Result<(), RouteError<K>> {
         self.router.register(key, server_channel)
     }
 
     /// Removes the registration for `server_channel`.
-    pub fn unregister(&mut self, server_channel: u8) {
+    pub fn unregister(&mut self, server_channel: ServerChannel) {
         self.router.unregister(server_channel);
     }
 
@@ -447,7 +451,7 @@ enum OwnedStep<K> {
         key: Option<K>,
         handle: ConnHandle,
         dlci: u8,
-        server_channel: u8,
+        server_channel: ServerChannel,
     },
     Opened {
         key: Option<K>,

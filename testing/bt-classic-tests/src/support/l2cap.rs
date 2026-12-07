@@ -5,7 +5,7 @@
 //! [`bt_classic_core::L2capAction::apply`] directly. This module keeps the
 //! mapping in one place for both harnesses.
 
-use bt_classic_core::{DefaultHost, Instant, L2capAction};
+use bt_classic_core::{DefaultHost, Instant, L2capAction, Psm};
 
 use super::pending::PendingL2cap;
 
@@ -38,7 +38,10 @@ pub fn apply_action(
             handle,
             psm,
             params,
-        } => pending.connect(stack, now, handle, psm, params)?,
+        } => {
+            let psm = Psm::new(psm).ok_or_else(|| format!("invalid PSM {psm}"))?;
+            pending.connect(stack, now, handle, psm, params)?;
+        }
         L2capAction::Accept { cid, params } => {
             stack
                 .l2cap_accept_with_params(cid, params)

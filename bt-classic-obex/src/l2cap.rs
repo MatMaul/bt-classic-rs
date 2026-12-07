@@ -10,8 +10,8 @@ use bt_classic_core::collections::Deque;
 use bt_classic_core::{
     BdAddr, ChannelDirection, ChannelId, ConnHandle, ConnectionResult, CoreEventHandler, Event,
     HostOps, Instant, L2capAction, L2capChannelParams, L2capEvent, LinkEvent, Listening, OwnerId,
-    PsmPolicy, Registrar, SdpEvent, SecurityRequirements, SecurityState, Status, Timeline, Uuid,
-    assign_owner, sdp::SDP_PSM,
+    Psm, PsmPolicy, Registrar, SdpEvent, SecurityRequirements, SecurityState, Status, Timeline,
+    Uuid, sdp::SDP_PSM,
 };
 
 use crate::error::Error;
@@ -137,7 +137,7 @@ pub struct ObexL2cap<
 > {
     role: ObexRole,
     config: ObexL2capConfig,
-    local_psm: u16,
+    local_psm: Psm,
     core: ObexSession<PACKET, BODY, EVENTS, OUT>,
     state: ObexState,
     handle: Option<ConnHandle>,
@@ -189,7 +189,7 @@ impl<
 {
     /// Creates an L2CAP OBEX adapter.
     pub fn new(role: ObexRole, config: ObexL2capConfig) -> Result<Self, Error> {
-        Self::new_with_psm(role, config, crate::PSM)
+        Self::new_with_psm(role, config, Psm::OBEX)
     }
 
     /// Creates an L2CAP OBEX adapter with an explicit local PSM.
@@ -200,7 +200,7 @@ impl<
     pub fn new_with_psm(
         role: ObexRole,
         config: ObexL2capConfig,
-        local_psm: u16,
+        local_psm: Psm,
     ) -> Result<Self, Error> {
         if ACTIONS == 0 || EVENTS == 0 {
             return Err(Error::InvalidParameter);
@@ -239,12 +239,16 @@ impl<
     /// Returns the local PSM used for inbound channels.
     #[must_use]
     pub const fn psm(&self) -> u16 {
-        self.local_psm
+        self.local_psm.get()
     }
 
     /// Registers the OBEX PSM with the adapter's channel policy.
-    pub fn register_psms(&self, stack: &mut impl HostOps) -> Result<(), bt_classic_core::Error> {
-        stack.register_psm(self.local_psm, self.config.psm_policy())
+    pub fn register_psms(
+        &self,
+        stack: &mut impl HostOps,
+        owner: OwnerId,
+    ) -> Result<(), bt_classic_core::Error> {
+        stack.register_psm_for(self.local_psm, owner, self.config.psm_policy())
     }
 
     /// Returns the local role.
@@ -801,7 +805,7 @@ impl<
         cid: ChannelId,
         psm: u16,
     ) -> Result<(), Error> {
-        if psm != self.local_psm {
+        if psm != self.local_psm.get() {
             return Ok(());
         }
         if self.handle.is_some() && self.handle != Some(handle) {
@@ -851,7 +855,7 @@ impl<
             return self.drain_sdp();
         }
 
-        let expected = self.connect_psm.unwrap_or(self.local_psm);
+        let expected = self.connect_psm.unwrap_or(self.local_psm.get());
         if psm != expected {
             return Ok(());
         }
@@ -1098,9 +1102,7 @@ impl<
 > Registrar for ObexL2cap<PACKET, BODY, ACTIONS, EVENTS, OUT>
 {
     fn register<S: HostOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Error> {
-        self.register_psms(stack)?;
-        assign_owner(stack, self.local_psm, owner)?;
-        Ok(())
+        self.register_psms(stack, owner).map_err(Error::Core)
     }
 }
 

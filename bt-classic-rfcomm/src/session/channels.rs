@@ -17,28 +17,22 @@ impl<
         &mut self,
         now: Instant,
         handle: ConnHandle,
-        server_channel: u8,
+        server_channel: ServerChannel,
     ) -> Result<(), Error> {
         self.now = now;
         self.bind_handle(handle)?;
-        if !frame::is_server_channel(server_channel) {
-            return Err(Error::InvalidParameter);
-        }
         if matches!(self.role, Some(RfcommRole::Initiator))
             && !matches!(self.mux_state, MuxState::Closed)
         {
             return Err(Error::UnexpectedState);
         }
-        self.server_channels |= 1u32 << (server_channel - 1);
+        self.server_channels |= 1u32 << (server_channel.get() - 1);
         Ok(())
     }
 
     /// Stops listening on a server channel.
-    pub fn unlisten(&mut self, server_channel: u8) -> Result<(), Error> {
-        if !frame::is_server_channel(server_channel) {
-            return Err(Error::InvalidParameter);
-        }
-        let mask = 1u32 << (server_channel - 1);
+    pub fn unlisten(&mut self, server_channel: ServerChannel) -> Result<(), Error> {
+        let mask = 1u32 << (server_channel.get() - 1);
         if self.server_channels & mask == 0 {
             return Err(Error::NotFound);
         }
@@ -55,13 +49,10 @@ impl<
         &mut self,
         now: Instant,
         handle: ConnHandle,
-        server_channel: u8,
+        server_channel: ServerChannel,
     ) -> Result<(), Error> {
         self.now = now;
         self.bind_handle(handle)?;
-        if !frame::is_server_channel(server_channel) {
-            return Err(Error::InvalidParameter);
-        }
         if matches!(self.role, Some(RfcommRole::Acceptor))
             && !matches!(self.mux_state, MuxState::Closed)
         {
@@ -69,33 +60,33 @@ impl<
         }
         self.role = Some(RfcommRole::Initiator);
         match self.mux_state {
-            MuxState::Open => self.start_dlc(server_channel),
+            MuxState::Open => self.start_dlc(server_channel.get()),
             MuxState::Closed => {
-                if self.pending_outbound.contains(&server_channel) {
+                if self.pending_outbound.contains(&server_channel.get()) {
                     return Err(Error::UnexpectedState);
                 }
                 self.pending_outbound
-                    .push(server_channel)
+                    .push(server_channel.get())
                     .map_err(|_| Error::NoResources)?;
                 self.mux_state = MuxState::WaitL2cap;
                 self.queue_connect()
             }
             MuxState::WaitL2cap => {
-                if self.pending_outbound.contains(&server_channel) {
+                if self.pending_outbound.contains(&server_channel.get()) {
                     return Err(Error::UnexpectedState);
                 }
                 self.pending_outbound
-                    .push(server_channel)
+                    .push(server_channel.get())
                     .map_err(|_| Error::NoResources)?;
                 Ok(())
             }
             MuxState::Closing => Err(Error::UnexpectedState),
             MuxState::WaitSabm | MuxState::WaitUa => {
-                if self.pending_outbound.contains(&server_channel) {
+                if self.pending_outbound.contains(&server_channel.get()) {
                     return Err(Error::UnexpectedState);
                 }
                 self.pending_outbound
-                    .push(server_channel)
+                    .push(server_channel.get())
                     .map_err(|_| Error::NoResources)?;
                 Ok(())
             }

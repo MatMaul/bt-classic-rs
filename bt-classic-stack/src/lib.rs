@@ -94,6 +94,7 @@ extern crate std;
 
 mod config;
 mod error;
+mod plan;
 mod stack;
 
 #[cfg(any(feature = "a2dp-source", feature = "a2dp-sink"))]
@@ -112,6 +113,7 @@ pub use config::{
     DEFAULT_RFCOMM_TX_CAPACITY, DEFAULT_SPP_EVENTS, Media,
 };
 pub use error::Error;
+pub use plan::{PlanError, ServicePlan, Slot};
 pub use stack::{ComposedStack, DefaultComposedStack, RFCOMM_OWNER};
 
 #[cfg(feature = "spp")]

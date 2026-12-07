@@ -17,7 +17,9 @@ use bt_classic_core::{
     ConnHandle, DefaultHost, Duration, Event as CoreEvent, HostConfig, Instant, L2capChannelParams,
     PsmPolicy, ScanEnable,
 };
-use bt_classic_rfcomm::{Error as RfcommError, PSM, RfcommConfig, RfcommEvent, RfcommSession};
+use bt_classic_rfcomm::{
+    Error as RfcommError, PSM, RfcommConfig, RfcommEvent, RfcommSession, ServerChannel,
+};
 use bt_classic_tests::support::{record::CoreRecord, rfcomm as shared_rfcomm};
 
 use super::interop::{
@@ -27,6 +29,10 @@ use super::interop::{
 
 /// The RFCOMM server channel every peer listens on or connects to.
 pub const SERVER_CHANNEL: u8 = 3;
+
+fn channel(raw: u8) -> ServerChannel {
+    ServerChannel::new(raw).unwrap()
+}
 
 /// The size of one deterministic payload chunk.
 pub const CHUNK_BYTES: usize = 64;
@@ -73,7 +79,7 @@ pub struct RfcommHarness {
     pub session: Session,
     pub events: Vec<RfcommTestEvent>,
     handle: Option<ConnHandle>,
-    listen_channel: Option<u8>,
+    listen_channel: Option<ServerChannel>,
 }
 
 impl RfcommHarness {
@@ -129,7 +135,10 @@ impl RfcommHarness {
         link.stack.init(clock.now());
         wait_initialized(&mut link, &clock, StdDuration::from_secs(10))?;
         link.stack
-            .register_psm(PSM, PsmPolicy::manual(672))
+            .register_psm(
+                bt_classic_core::Psm::new(PSM).unwrap(),
+                PsmPolicy::manual(672),
+            )
             .map_err(|error| format!("register the RFCOMM PSM: {error:?}"))?;
 
         let mut harness = Self {
@@ -153,7 +162,7 @@ impl RfcommHarness {
                 harness.open_outbound()?;
             }
             PeerRole::RfcommClient => {
-                harness.listen_channel = Some(SERVER_CHANNEL);
+                harness.listen_channel = Some(channel(SERVER_CHANNEL));
                 harness
                     .peer
                     .signal_rust_ready()
@@ -203,7 +212,7 @@ impl RfcommHarness {
             .handle
             .ok_or_else(|| "the ACL link disappeared before RFCOMM started".to_string())?;
         self.session
-            .connect(self.clock.now(), handle, SERVER_CHANNEL)
+            .connect(self.clock.now(), handle, channel(SERVER_CHANNEL))
             .map_err(|error| format!("cannot open the RFCOMM channel: {error:?}"))?;
         self.wait_channel_opened()
     }

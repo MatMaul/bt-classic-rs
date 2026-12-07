@@ -28,8 +28,99 @@ pub(crate) mod state;
 
 pub(crate) use state::{Effects, L2capEvent, L2capState};
 
+use core::num::NonZeroU16;
+
 use crate::addr::ConnHandle;
 use crate::gap::SecurityRequirements;
+
+/// A validated L2CAP Protocol/Service Multiplexer value.
+///
+/// PSMs are non-zero, odd 16-bit values. The newtype keeps an invalid value
+/// from reaching the PSM registry or a profile configuration.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, derive_more::Display)]
+#[display("{_0}")]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct Psm(NonZeroU16);
+
+impl Psm {
+    /// SDP (`0x0001`).
+    pub const SDP: Self = Self::from_static(0x0001);
+    /// RFCOMM (`0x0003`).
+    pub const RFCOMM: Self = Self::from_static(0x0003);
+    /// BNEP (`0x000f`).
+    pub const BNEP: Self = Self::from_static(0x000f);
+    /// HID control (`0x0011`).
+    pub const HID_CONTROL: Self = Self::from_static(0x0011);
+    /// HID interrupt (`0x0013`).
+    pub const HID_INTERRUPT: Self = Self::from_static(0x0013);
+    /// AVCTP control (`0x0017`).
+    pub const AVCTP: Self = Self::from_static(0x0017);
+    /// AVDTP (`0x0019`).
+    pub const AVDTP: Self = Self::from_static(0x0019);
+    /// AVCTP browsing (`0x001b`).
+    pub const AVCTP_BROWSING: Self = Self::from_static(0x001b);
+    /// OBEX (`0x1001`).
+    pub const OBEX: Self = Self::from_static(0x1001);
+    /// MAP notification (`0x1003`).
+    pub const MAP_NOTIFICATION: Self = Self::from_static(0x1003);
+
+    /// Creates a PSM from a raw value, returning `None` for zero or an even
+    /// value.
+    #[must_use]
+    pub const fn new(raw: u16) -> Option<Self> {
+        match NonZeroU16::new(raw) {
+            Some(value) if raw & 1 == 1 => Some(Self(value)),
+            _ => None,
+        }
+    }
+
+    /// Creates a known-valid PSM in a `const` context.
+    ///
+    /// # Panics
+    ///
+    /// Panics at compile time when `raw` is zero or even.
+    #[must_use]
+    pub const fn from_static(raw: u16) -> Self {
+        assert!(raw != 0 && raw & 1 == 1, "invalid L2CAP PSM");
+        match NonZeroU16::new(raw) {
+            Some(value) => Self(value),
+            None => panic!("invalid L2CAP PSM"),
+        }
+    }
+
+    /// Returns the raw PSM value.
+    #[must_use]
+    pub const fn get(self) -> u16 {
+        self.0.get()
+    }
+
+    /// Returns whether this is a fixed/well-known PSM.
+    #[must_use]
+    pub const fn is_fixed(self) -> bool {
+        self.get() < 0x1000
+    }
+
+    /// Returns whether this is a dynamically assigned PSM.
+    #[must_use]
+    pub const fn is_dynamic(self) -> bool {
+        !self.is_fixed()
+    }
+}
+
+impl TryFrom<u16> for Psm {
+    type Error = crate::Error;
+
+    fn try_from(raw: u16) -> Result<Self, Self::Error> {
+        Self::new(raw).ok_or(crate::Error::InvalidParameter)
+    }
+}
+
+impl From<Psm> for u16 {
+    fn from(psm: Psm) -> Self {
+        psm.get()
+    }
+}
 
 /// The fixed signaling channel identifier.
 pub const SIGNALING_CID: u16 = 0x0001;

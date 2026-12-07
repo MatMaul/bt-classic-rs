@@ -113,15 +113,21 @@ impl Harness {
         // accept path uses the facade's parameters.
         pair.b
             .register_psm(
-                CONTROL_PSM,
+                bt_classic_core::Psm::new(CONTROL_PSM).unwrap(),
                 PsmPolicy::manual(672).with_accept_modes(target_params.accept_modes),
             )
             .unwrap();
         pair.b
-            .register_psm(BROWSING_PSM, PsmPolicy::manual(672))
+            .register_psm(
+                bt_classic_core::Psm::new(BROWSING_PSM).unwrap(),
+                PsmPolicy::manual(672),
+            )
             .unwrap();
         pair.b
-            .register_psm(COVER_ART_PSM, PsmPolicy::manual(672))
+            .register_psm(
+                bt_classic_core::Psm::new(COVER_ART_PSM).unwrap(),
+                PsmPolicy::manual(672),
+            )
             .unwrap();
 
         let target_image = (0..700).map(|index| (index % 251) as u8).collect();

@@ -8,7 +8,7 @@ use bt_classic_core::{
     Duration, Event, HostConfig, Instant, Role, SdpConfig, SecurityRequirements, SecurityState,
     ServiceRecord, Status,
 };
-use bt_classic_rfcomm::RfcommConfig;
+use bt_classic_rfcomm::{RfcommConfig, ServerChannel};
 use bt_classic_spp::{DefaultSpp, Error as SppError, SppConfig, SppEvent, SppState, spp_record};
 use bt_classic_tests::support::{
     pending::PendingL2cap,
@@ -18,6 +18,10 @@ use bt_classic_tests::support::{
 use support::stack::{PEER_A, PEER_B, Pair};
 
 const SERVER_CHANNEL: u8 = 3;
+
+fn channel(raw: u8) -> ServerChannel {
+    ServerChannel::new(raw).unwrap()
+}
 const PAYLOAD_LEN: usize = 300;
 
 static SERVER_RECORDS: [ServiceRecord; 1] = [spp_record!(SERVER_CHANNEL)];
@@ -43,7 +47,7 @@ impl AppEvent {
                 ..
             } => Self::Connected {
                 dlci,
-                server_channel,
+                server_channel: server_channel.get(),
             },
             SppEvent::Incoming {
                 dlci,
@@ -51,7 +55,7 @@ impl AppEvent {
                 ..
             } => Self::Incoming {
                 dlci,
-                server_channel,
+                server_channel: server_channel.get(),
             },
             SppEvent::Data { dlci, data, .. } => Self::Data {
                 dlci,
@@ -78,8 +82,8 @@ struct Harness {
 
 impl Harness {
     fn new(mut client_config: SppConfig, mut server_config: SppConfig) -> Self {
-        client_config.server_channel = SERVER_CHANNEL;
-        server_config.server_channel = SERVER_CHANNEL;
+        client_config.server_channel = channel(SERVER_CHANNEL);
+        server_config.server_channel = channel(SERVER_CHANNEL);
 
         let server_stack = HostConfig {
             sdp: SdpConfig {
@@ -92,8 +96,12 @@ impl Harness {
 
         let mut client = DefaultSpp::new(client_config).unwrap();
         let mut server = DefaultSpp::new(server_config).unwrap();
-        client.register_psms(&mut pair.a).unwrap();
-        server.register_psms(&mut pair.b).unwrap();
+        client
+            .register_psms(&mut pair.a, bt_classic_core::OwnerId::UNOWNED)
+            .unwrap();
+        server
+            .register_psms(&mut pair.b, bt_classic_core::OwnerId::UNOWNED)
+            .unwrap();
 
         let handle = pair.handle;
         let now = pair.now;
@@ -355,7 +363,10 @@ fn is_disconnected(event: &AppEvent) -> bool {
 
 #[test]
 fn client_discovers_the_server_record_and_exchanges_data() {
-    let mut harness = Harness::new(SppConfig::default(), SppConfig::server(SERVER_CHANNEL));
+    let mut harness = Harness::new(
+        SppConfig::default(),
+        SppConfig::server(channel(SERVER_CHANNEL)),
+    );
     harness.connect(false);
 
     assert!(harness.client_events.iter().any(|event| matches!(
@@ -385,7 +396,7 @@ fn a_server_with_manual_acceptance_reports_and_accepts_the_channel() {
             auto_accept: false,
             ..RfcommConfig::default()
         },
-        ..SppConfig::server(SERVER_CHANNEL)
+        ..SppConfig::server(channel(SERVER_CHANNEL))
     };
     let mut harness = Harness::new(SppConfig::default(), server_config);
     harness.connect(true);
@@ -410,7 +421,7 @@ fn security_gates_discovery_and_connection() {
         encryption: true,
         ..SecurityRequirements::NONE
     }));
-    let mut harness = Harness::new(client_config, SppConfig::server(SERVER_CHANNEL));
+    let mut harness = Harness::new(client_config, SppConfig::server(channel(SERVER_CHANNEL)));
 
     let now = harness.pair.now;
     harness.client.connect(now, PEER_A).unwrap();
@@ -466,11 +477,14 @@ fn security_gates_discovery_and_connection() {
 
 #[test]
 fn direct_channel_connection_skips_sdp() {
-    let mut harness = Harness::new(SppConfig::default(), SppConfig::server(SERVER_CHANNEL));
+    let mut harness = Harness::new(
+        SppConfig::default(),
+        SppConfig::server(channel(SERVER_CHANNEL)),
+    );
     let now = harness.pair.now;
     harness
         .client
-        .connect_channel(now, PEER_A, SERVER_CHANNEL)
+        .connect_channel(now, PEER_A, channel(SERVER_CHANNEL))
         .unwrap();
     harness.server.listen(now).unwrap();
 
@@ -494,7 +508,10 @@ fn direct_channel_connection_skips_sdp() {
 
 #[test]
 fn link_loss_closes_the_serial_port() {
-    let mut harness = Harness::new(SppConfig::default(), SppConfig::server(SERVER_CHANNEL));
+    let mut harness = Harness::new(
+        SppConfig::default(),
+        SppConfig::server(channel(SERVER_CHANNEL)),
+    );
     harness.connect(false);
 
     let now = harness.pair.now;
@@ -519,7 +536,7 @@ fn link_loss_closes_the_serial_port() {
 fn the_default_record_advertises_rfcomm_and_the_spp_version() {
     assert_eq!(SERVER_RECORDS[0].handle, bt_classic_spp::SERIAL_PORT_HANDLE);
     let channel = bt_classic_rfcomm::sdp::server_channel_from_record(&SERVER_RECORDS[0]);
-    assert_eq!(channel, Some(SERVER_CHANNEL));
+    assert_eq!(channel, Some(ServerChannel::new(SERVER_CHANNEL).unwrap()));
     assert!(
         SERVER_RECORDS[0]
             .service_class_ids()
@@ -528,21 +545,9 @@ fn the_default_record_advertises_rfcomm_and_the_spp_version() {
 }
 
 #[test]
-fn a_client_config_rejects_invalid_server_channels() {
-    let config = SppConfig {
-        server_channel: 0,
-        ..SppConfig::default()
-    };
-    assert!(matches!(
-        DefaultSpp::new(config),
-        Err(SppError::InvalidParameter)
-    ));
-
-    let mut harness = Harness::new(SppConfig::default(), SppConfig::server(SERVER_CHANNEL));
-    let now = harness.pair.now;
-    assert_eq!(
-        harness.client.connect_channel(now, PEER_A, 31),
-        Err(SppError::InvalidParameter)
-    );
-    assert_eq!(harness.client.send(b"x"), Err(SppError::UnexpectedState));
+fn server_channels_are_validated_at_the_type_boundary() {
+    assert_eq!(ServerChannel::new(0), None);
+    assert_eq!(ServerChannel::new(31), None);
+    assert!(ServerChannel::new(1).is_some());
+    assert!(ServerChannel::new(30).is_some());
 }

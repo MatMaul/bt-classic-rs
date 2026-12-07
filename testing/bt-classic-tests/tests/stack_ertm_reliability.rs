@@ -101,14 +101,17 @@ fn establish_pair_with(
 ) -> (Pair, ChannelId, ChannelId) {
     let mut pair = Pair::new(acl_mtu);
     pair.b
-        .register_psm(PSM, PsmPolicy::accepting_ertm(672, b_params))
+        .register_psm(
+            bt_classic_core::Psm::new(PSM).unwrap(),
+            PsmPolicy::accepting_ertm(672, b_params),
+        )
         .unwrap();
     let cid_a = pair
         .a
         .l2cap_connect_with_params(
             pair.now,
             pair.handle,
-            PSM,
+            bt_classic_core::Psm::new(PSM).unwrap(),
             L2capChannelParams::enhanced_retransmission(672, a_params),
         )
         .unwrap();
@@ -577,8 +580,20 @@ fn truncated_pdu_rolls_back_reassembly() {
 #[test]
 fn basic_mode_counters_are_absent() {
     let mut pair = Pair::new(1024);
-    pair.b.register_psm(PSM, PsmPolicy::accepting(672)).unwrap();
-    let cid_a = pair.a.l2cap_connect(pair.now, pair.handle, PSM).unwrap();
+    pair.b
+        .register_psm(
+            bt_classic_core::Psm::new(PSM).unwrap(),
+            PsmPolicy::accepting(672),
+        )
+        .unwrap();
+    let cid_a = pair
+        .a
+        .l2cap_connect(
+            pair.now,
+            pair.handle,
+            bt_classic_core::Psm::new(PSM).unwrap(),
+        )
+        .unwrap();
     pair.pump();
     let cid_b = drain(&mut pair.b)
         .into_iter()

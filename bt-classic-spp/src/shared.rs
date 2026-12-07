@@ -15,7 +15,7 @@ use bt_classic_core::{
     BdAddr, ConnHandle, Error as CoreError, Event, HostOps, Instant, L2capAction, LinkEvent,
     SecurityState, Status,
 };
-use bt_classic_rfcomm::{MAX_DATA_EVENT, RfcommEvent, RfcommSession, frame};
+use bt_classic_rfcomm::{MAX_DATA_EVENT, RfcommEvent, RfcommSession, ServerChannel, frame};
 
 use crate::error::Error;
 use crate::profile::{SppConfig, SppEvent, SppState};
@@ -26,12 +26,12 @@ enum QueuedEvent {
     Connected {
         handle: ConnHandle,
         dlci: u8,
-        server_channel: u8,
+        server_channel: ServerChannel,
     },
     Incoming {
         handle: ConnHandle,
         dlci: u8,
-        server_channel: u8,
+        server_channel: ServerChannel,
     },
     Data {
         handle: ConnHandle,
@@ -93,7 +93,7 @@ pub struct SppCore<const MAX_EVENTS: usize = 16> {
     dlci: Option<u8>,
     listening: bool,
     connect_requested: bool,
-    direct_channel: Option<u8>,
+    direct_channel: Option<ServerChannel>,
     awaiting_security: bool,
     security: SecurityState,
     session_active: bool,
@@ -191,9 +191,14 @@ impl<const MAX_EVENTS: usize> SppCore<MAX_EVENTS> {
     ///
     /// Composed stacks register PSM `0x0003` once through the session they own;
     /// this helper mirrors that policy for callers that drive the core alone.
-    pub fn register_psms(&self, stack: &mut impl HostOps) -> Result<(), CoreError> {
-        stack.register_psm(
-            frame::PSM,
+    pub fn register_psms(
+        &self,
+        stack: &mut impl HostOps,
+        owner: bt_classic_core::OwnerId,
+    ) -> Result<(), CoreError> {
+        stack.register_psm_for(
+            bt_classic_core::Psm::RFCOMM,
+            owner,
             bt_classic_core::PsmPolicy::from_channel_params(self.config.rfcomm.l2cap_params),
         )
     }
@@ -213,12 +218,9 @@ impl<const MAX_EVENTS: usize> SppCore<MAX_EVENTS> {
         &mut self,
         now: Instant,
         addr: BdAddr,
-        server_channel: u8,
+        server_channel: ServerChannel,
         rfcomm: &mut RfcommSession<D, T, R, E>,
     ) -> Result<(), Error> {
-        if !frame::is_server_channel(server_channel) {
-            return Err(Error::InvalidParameter);
-        }
         self.begin_connect(now, addr, Some(server_channel), rfcomm)
     }
 
@@ -226,7 +228,7 @@ impl<const MAX_EVENTS: usize> SppCore<MAX_EVENTS> {
         &mut self,
         now: Instant,
         addr: BdAddr,
-        channel: Option<u8>,
+        channel: Option<ServerChannel>,
         rfcomm: &mut RfcommSession<D, T, R, E>,
     ) -> Result<(), Error> {
         self.now = now;
@@ -590,12 +592,11 @@ impl<const MAX_EVENTS: usize> SppCore<MAX_EVENTS> {
     /// with [`Self::accept`] or [`Self::reject`].
     pub fn handle_incoming(
         &mut self,
-        now: Instant,
+        _now: Instant,
         handle: ConnHandle,
         dlci: u8,
-        server_channel: u8,
+        server_channel: ServerChannel,
     ) {
-        self.now = now;
         self.emit(QueuedEvent::Incoming {
             handle,
             dlci,
@@ -605,7 +606,7 @@ impl<const MAX_EVENTS: usize> SppCore<MAX_EVENTS> {
 
     /// Returns whether this core wants an inbound DLC on `server_channel`.
     #[must_use]
-    pub fn owns_server_channel(&self, server_channel: u8) -> bool {
+    pub fn owns_server_channel(&self, server_channel: ServerChannel) -> bool {
         self.listening && server_channel == self.config.server_channel
     }
 
@@ -706,7 +707,7 @@ impl<const MAX_EVENTS: usize> SppCore<MAX_EVENTS> {
     fn begin_rfcomm<const D: usize, const T: usize, const R: usize, const E: usize>(
         &mut self,
         handle: ConnHandle,
-        server_channel: u8,
+        server_channel: ServerChannel,
         rfcomm: &mut RfcommSession<D, T, R, E>,
     ) -> Result<(), Error> {
         self.state = SppState::Connecting;
@@ -812,10 +813,13 @@ impl<const MAX_EVENTS: usize> SppCore<MAX_EVENTS> {
         self.session_active = true;
         self.connect_requested = false;
         self.state = SppState::Connected;
+        let Some(server_channel) = ServerChannel::new(frame::server_channel(dlci)) else {
+            return;
+        };
         self.emit(QueuedEvent::Connected {
             handle,
             dlci,
-            server_channel: frame::server_channel(dlci),
+            server_channel,
         });
         self.write_ready_queued = false;
         self.queue_write_ready();

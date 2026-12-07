@@ -114,9 +114,12 @@ fn open_pair(acl_mtu: u16, auto_accept: bool) -> Pair {
     } else {
         PsmPolicy::manual(672)
     };
-    b.register_psm(PSM, policy).unwrap();
+    b.register_psm(bt_classic_core::Psm::new(PSM).unwrap(), policy)
+        .unwrap();
 
-    let cid_a = a.l2cap_connect(now, handle, PSM).unwrap();
+    let cid_a = a
+        .l2cap_connect(now, handle, bt_classic_core::Psm::new(PSM).unwrap())
+        .unwrap();
     pump(&mut a, &ca, &mut b, &cb, now);
 
     let (cid_b, b_opened) = if auto_accept {
@@ -191,12 +194,20 @@ fn outbound_pdu_targets_the_peer_channel_cid() {
 
     // Burn the first local CID with a connection that the peer rejects, so the
     // two sides allocate different local CIDs for the channel below.
-    let _ = a.l2cap_connect(now, handle, PSM).unwrap();
+    let _ = a
+        .l2cap_connect(now, handle, bt_classic_core::Psm::new(PSM).unwrap())
+        .unwrap();
     pump(&mut a, &ca, &mut b, &cb, now);
     drain(&mut a);
 
-    b.register_psm(PSM, PsmPolicy::accepting(672)).unwrap();
-    let local = a.l2cap_connect(now, handle, PSM).unwrap();
+    b.register_psm(
+        bt_classic_core::Psm::new(PSM).unwrap(),
+        PsmPolicy::accepting(672),
+    )
+    .unwrap();
+    let local = a
+        .l2cap_connect(now, handle, bt_classic_core::Psm::new(PSM).unwrap())
+        .unwrap();
     pump(&mut a, &ca, &mut b, &cb, now);
     let remote = drain(&mut b)
         .into_iter()
@@ -322,7 +333,9 @@ fn unknown_psm_is_rejected() {
     drain(&mut a);
     drain(&mut b);
 
-    let cid = a.l2cap_connect(now, handle, PSM).unwrap();
+    let cid = a
+        .l2cap_connect(now, handle, bt_classic_core::Psm::new(PSM).unwrap())
+        .unwrap();
     pump(&mut a, &ca, &mut b, &cb, now);
 
     let events = drain(&mut a);
@@ -394,7 +407,12 @@ fn connection_request_with_source_cid_zero_gets_invalid_source_cid() {
     let handle = ConnHandle::new(9).unwrap();
     establish_link(&mut stack, &controller, now, handle, PEER_A);
     drain(&mut stack);
-    stack.register_psm(PSM, PsmPolicy::accepting(672)).unwrap();
+    stack
+        .register_psm(
+            bt_classic_core::Psm::new(PSM).unwrap(),
+            PsmPolicy::accepting(672),
+        )
+        .unwrap();
 
     let request = signal_command(0x02, 1, &[0x01, 0x10, 0x00, 0x00]);
     let packet = l2cap_pdu(SIGNALING_CID, &request);
@@ -447,7 +465,9 @@ fn configuration_rejection_closes_the_channel() {
     establish_link(&mut stack, &controller, now, handle, PEER_A);
     drain(&mut stack);
 
-    let cid = stack.l2cap_connect(now, handle, PSM).unwrap();
+    let cid = stack
+        .l2cap_connect(now, handle, bt_classic_core::Psm::new(PSM).unwrap())
+        .unwrap();
 
     // Consume the outgoing Connection Request to learn its identifier.
     let request = poll_pdu(&mut stack, &controller, now);
@@ -565,7 +585,9 @@ fn disconnect_before_connection_response_closes_locally() {
     establish_link(&mut stack, &controller, now, handle, PEER_A);
     drain(&mut stack);
 
-    let cid = stack.l2cap_connect(now, handle, PSM).unwrap();
+    let cid = stack
+        .l2cap_connect(now, handle, bt_classic_core::Psm::new(PSM).unwrap())
+        .unwrap();
     assert_eq!(
         stack.l2cap_channel(cid).unwrap().state,
         ChannelState::WaitConnectRsp
@@ -594,7 +616,12 @@ fn inbound_waiting_channel_can_be_disconnected() {
     let handle = ConnHandle::new(8).unwrap();
     establish_link(&mut stack, &controller, now, handle, PEER_A);
     drain(&mut stack);
-    stack.register_psm(PSM, PsmPolicy::manual(672)).unwrap();
+    stack
+        .register_psm(
+            bt_classic_core::Psm::new(PSM).unwrap(),
+            PsmPolicy::manual(672),
+        )
+        .unwrap();
 
     let psm = PSM.to_le_bytes();
     inject_signaling(
@@ -634,7 +661,12 @@ fn inbound_request_can_be_rejected() {
     let handle = ConnHandle::new(9).unwrap();
     establish_link(&mut stack, &controller, now, handle, PEER_A);
     drain(&mut stack);
-    stack.register_psm(PSM, PsmPolicy::manual(672)).unwrap();
+    stack
+        .register_psm(
+            bt_classic_core::Psm::new(PSM).unwrap(),
+            PsmPolicy::manual(672),
+        )
+        .unwrap();
 
     let psm = PSM.to_le_bytes();
     inject_signaling(
@@ -678,7 +710,9 @@ fn l2cap_timeout_closes_the_channel() {
     establish_link(&mut stack, &controller, now, handle, PEER_A);
     drain(&mut stack);
 
-    let cid = stack.l2cap_connect(now, handle, PSM).unwrap();
+    let cid = stack
+        .l2cap_connect(now, handle, bt_classic_core::Psm::new(PSM).unwrap())
+        .unwrap();
     let deadline = stack.next_deadline().unwrap();
     stack.handle_timeout(deadline);
 
@@ -755,10 +789,17 @@ fn actions_are_rejected_on_a_foreign_channel() {
     establish_link(&mut b, &cb, now, handle, PEER_B);
 
     let owner = OwnerId::new(1);
-    b.register_psm(PSM, PsmPolicy::accepting(672)).unwrap();
-    b.set_psm_owner(PSM, owner).unwrap();
+    b.register_psm(
+        bt_classic_core::Psm::new(PSM).unwrap(),
+        PsmPolicy::accepting(672),
+    )
+    .unwrap();
+    b.set_psm_owner(bt_classic_core::Psm::new(PSM).unwrap(), owner)
+        .unwrap();
 
-    let _ = a.l2cap_connect(now, handle, PSM).unwrap();
+    let _ = a
+        .l2cap_connect(now, handle, bt_classic_core::Psm::new(PSM).unwrap())
+        .unwrap();
     pump(&mut a, &ca, &mut b, &cb, now);
 
     let cid_b = loop {
@@ -816,8 +857,14 @@ fn accepting_an_unowned_request_claims_it_for_the_action_owner() {
     establish_link(&mut a, &ca, now, handle, PEER_A);
     establish_link(&mut b, &cb, now, handle, PEER_B);
 
-    b.register_psm(PSM, PsmPolicy::manual(672)).unwrap();
-    let _ = a.l2cap_connect(now, handle, PSM).unwrap();
+    b.register_psm(
+        bt_classic_core::Psm::new(PSM).unwrap(),
+        PsmPolicy::manual(672),
+    )
+    .unwrap();
+    let _ = a
+        .l2cap_connect(now, handle, bt_classic_core::Psm::new(PSM).unwrap())
+        .unwrap();
     pump(&mut a, &ca, &mut b, &cb, now);
 
     let cid_b = loop {
@@ -866,10 +913,17 @@ fn channel_events_carry_the_psm_owner() {
     establish_link(&mut b, &cb, now, handle, PEER_B);
 
     let owner = OwnerId::new(7);
-    b.register_psm(PSM, PsmPolicy::accepting(672)).unwrap();
-    b.set_psm_owner(PSM, owner).unwrap();
+    b.register_psm(
+        bt_classic_core::Psm::new(PSM).unwrap(),
+        PsmPolicy::accepting(672),
+    )
+    .unwrap();
+    b.set_psm_owner(bt_classic_core::Psm::new(PSM).unwrap(), owner)
+        .unwrap();
 
-    let _ = a.l2cap_connect(now, handle, PSM).unwrap();
+    let _ = a
+        .l2cap_connect(now, handle, bt_classic_core::Psm::new(PSM).unwrap())
+        .unwrap();
     pump(&mut a, &ca, &mut b, &cb, now);
 
     let mut saw_opened = false;

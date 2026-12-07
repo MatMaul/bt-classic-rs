@@ -35,6 +35,9 @@ pub enum Error {
     /// The requested feature or command is not implemented by this core.
     #[display("unsupported operation")]
     Unsupported,
+    /// Another facade already owns the PSM or it is reserved by the core.
+    #[display("PSM is already registered")]
+    PsmInUse,
     /// The requested connection, channel, or procedure does not exist.
     #[display("not found")]
     NotFound,

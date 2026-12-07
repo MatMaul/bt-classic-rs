@@ -1,5 +1,9 @@
 //! Errors produced by the composed stack.
 
+use bt_classic_rfcomm::RouteError;
+
+use crate::plan::{PlanError, Slot};
+
 /// An error produced by [`crate::ComposedStack`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, derive_more::Display, derive_more::From)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -43,6 +47,12 @@ pub enum Error {
     #[cfg(any(feature = "pbap-server", feature = "map-server"))]
     #[display("obex error: {_0}")]
     Obex(bt_classic_obex::Error),
+    /// The enabled profiles claim the same local RFCOMM channel or L2CAP PSM.
+    #[display("service plan error: {_0}")]
+    Plan(PlanError),
+    /// The shared RFCOMM router rejected a validated route.
+    #[display("rfcomm route error: {_0:?}")]
+    Route(RouteError<Slot>),
     /// A configuration value is outside its protocol-defined range.
     #[display("invalid parameter")]
     InvalidParameter,

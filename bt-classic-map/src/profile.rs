@@ -12,9 +12,10 @@
 //! [`crate::MapNotificationClient`] and [`crate::MapNotificationServer`].
 
 use bt_classic_core::{
-    ConnHandle, L2capChannelParams, SecurityRequirements, Status, Uuid, well_known,
+    ConnHandle, L2capChannelParams, Psm, SecurityRequirements, Status, Uuid, well_known,
 };
 use bt_classic_obex::{Bytes, ObexOperation, ResponseCode};
+use bt_classic_rfcomm::ServerChannel;
 
 use crate::params::ApplicationParameters;
 
@@ -39,6 +40,8 @@ pub const MNS_TARGET: [u8; 16] = [
 pub const PSM: u16 = bt_classic_core::OBEX_PSM;
 /// The default OBEX over L2CAP PSM used by MNS.
 pub const MNS_PSM: u16 = 0x1003;
+const _: () = assert!(PSM == Psm::OBEX.get());
+const _: () = assert!(MNS_PSM == Psm::MAP_NOTIFICATION.get());
 
 /// The MAP profile version advertised in service records (1.4).
 pub const PROFILE_VERSION: u16 = 0x0104;
@@ -1108,13 +1111,13 @@ pub struct MapConfig {
     /// Maximum SDP response size.
     pub sdp_max_bytes: u16,
     /// Local L2CAP PSM advertised and used by MAS.
-    pub mas_psm: u16,
+    pub mas_psm: Psm,
     /// Local L2CAP PSM advertised and used by MNS.
-    pub mns_psm: u16,
+    pub mns_psm: Psm,
     /// Local RFCOMM server channel used by a MAS server.
-    pub mas_rfcomm_server_channel: u8,
+    pub mas_rfcomm_server_channel: ServerChannel,
     /// Local RFCOMM server channel used by an MNS server.
-    pub mns_rfcomm_server_channel: u8,
+    pub mns_rfcomm_server_channel: ServerChannel,
     /// Bearer selection policy for a client.
     pub preference: bt_classic_obex::sdp::BearerPreference,
 }
@@ -1131,10 +1134,10 @@ impl MapConfig {
         }),
         l2cap_params: channel_params(),
         sdp_max_bytes: 512,
-        mas_psm: PSM,
-        mns_psm: MNS_PSM,
-        mas_rfcomm_server_channel: 1,
-        mns_rfcomm_server_channel: 2,
+        mas_psm: Psm::OBEX,
+        mns_psm: Psm::from_static(MNS_PSM),
+        mas_rfcomm_server_channel: ServerChannel::new(7).unwrap(),
+        mns_rfcomm_server_channel: ServerChannel::new(8).unwrap(),
         preference: bt_classic_obex::sdp::BearerPreference::PreferL2cap,
     };
 }

@@ -23,9 +23,10 @@ use bt_classic_core::wire::{Reader, Writer};
 
 /// The L2CAP PSM used by the AVCTP control channel.
 pub const CONTROL_PSM: u16 = 0x0017;
-
 /// The L2CAP PSM used by the optional AVCTP browsing channel.
 pub const BROWSING_PSM: u16 = 0x001b;
+const _: () = assert!(CONTROL_PSM == bt_classic_core::Psm::AVCTP.get());
+const _: () = assert!(BROWSING_PSM == bt_classic_core::Psm::AVCTP_BROWSING.get());
 
 /// The AVRCP profile identifier carried in AVCTP single and start packets.
 pub const PROFILE_ID: u16 = 0x110e;

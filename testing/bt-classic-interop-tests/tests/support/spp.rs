@@ -18,7 +18,7 @@ use bt_classic_core::{
     ConnHandle, DefaultHost, Duration, Event as CoreEvent, HostConfig, Instant, L2capChannelParams,
     PsmPolicy, ScanEnable, SdpConfig, ServiceRecord, Status,
 };
-use bt_classic_rfcomm::PSM;
+use bt_classic_rfcomm::{PSM, ServerChannel};
 use bt_classic_spp::{DefaultSpp, Error as SppError, SppConfig, SppEvent, spp_record};
 use bt_classic_tests::support::{record::CoreRecord, spp as shared_spp};
 
@@ -29,6 +29,10 @@ use super::interop::{
 
 /// The RFCOMM server channel every SPP peer advertises and opens.
 pub const SERVER_CHANNEL: u8 = 3;
+
+fn channel(raw: u8) -> ServerChannel {
+    ServerChannel::new(raw).unwrap()
+}
 
 /// The size of one deterministic payload chunk.
 pub const CHUNK_BYTES: usize = 64;
@@ -110,7 +114,10 @@ impl SppHarness {
         link.stack.init(clock.now());
         wait_initialized(&mut link, &clock, StdDuration::from_secs(10))?;
         link.stack
-            .register_psm(PSM, PsmPolicy::manual(672))
+            .register_psm(
+                bt_classic_core::Psm::new(PSM).unwrap(),
+                PsmPolicy::manual(672),
+            )
             .map_err(|error| format!("register the RFCOMM PSM: {error:?}"))?;
 
         let spp = DefaultSpp::new(config())
@@ -125,7 +132,7 @@ impl SppHarness {
         };
         harness
             .spp
-            .register_psms(&mut harness.link.stack)
+            .register_psms(&mut harness.link.stack, bt_classic_core::OwnerId::UNOWNED)
             .map_err(|error| format!("register the SPP PSM: {error:?}"))?;
 
         let now = harness.clock.now();
@@ -342,7 +349,7 @@ impl SppHarness {
                     ..
                 }) => Step::Connected {
                     dlci,
-                    server_channel,
+                    server_channel: server_channel.get(),
                 },
                 Some(SppEvent::Incoming { dlci, .. }) => Step::Incoming(dlci),
                 Some(SppEvent::Data { dlci, data, .. }) => Step::Data {
@@ -411,7 +418,7 @@ impl SppHarness {
 }
 
 fn config() -> SppConfig {
-    let mut config = SppConfig::server(SERVER_CHANNEL);
+    let mut config = SppConfig::server(channel(SERVER_CHANNEL));
     config.rfcomm.l2cap_params = L2capChannelParams::basic(672);
     config.rfcomm.max_frame_size = 127;
     config.rfcomm.initial_credits = 7;

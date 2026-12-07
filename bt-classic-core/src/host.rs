@@ -586,7 +586,7 @@ impl<
         let sdp = SdpState::new(config.sdp);
         let sdp_config_error = sdp.config_error();
         if sdp.server_enabled() {
-            let _ = l2cap.register_psm(SDP_PSM, PsmPolicy::accepting(DEFAULT_MTU));
+            let _ = l2cap.register_psm_reserved(SDP_PSM, PsmPolicy::accepting(DEFAULT_MTU));
         }
         let accept_incoming_sco = config.accept_incoming_sco;
         let mut stack = Self {

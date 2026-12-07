@@ -78,7 +78,12 @@ impl Harness {
             ..HostConfig::default()
         };
         let mut pair = Pair::with_configs(1024, HostConfig::default(), server_stack);
-        pair.b.register_psm(PSM, PsmPolicy::manual(1024)).unwrap();
+        pair.b
+            .register_psm(
+                bt_classic_core::Psm::new(PSM).unwrap(),
+                PsmPolicy::manual(1024),
+            )
+            .unwrap();
 
         let client = TestClient::new(ObexL2capConfig {
             obex: ObexConfig {

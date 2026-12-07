@@ -53,6 +53,8 @@ mod view;
 pub use bt_classic_core::sdp_record;
 pub use bt_classic_core::sdp_record_value;
 
+pub use bt_classic_rfcomm::ServerChannel;
+
 pub use error::Error;
 pub use profile::{SppConfig, SppEvent, SppState};
 pub use session::{DefaultSpp, Spp};

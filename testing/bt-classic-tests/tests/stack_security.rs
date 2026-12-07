@@ -549,7 +549,10 @@ fn encryption_requirement_blocks_until_link_is_encrypted() {
 
     let requirements = SecurityRequirements::encrypted();
     stack
-        .register_psm(PSM, PsmPolicy::accepting(672).with_security(requirements))
+        .register_psm(
+            bt_classic_core::Psm::new(PSM).unwrap(),
+            PsmPolicy::accepting(672).with_security(requirements),
+        )
         .unwrap();
 
     // An unencrypted inbound request is rejected and reported to the
@@ -587,7 +590,7 @@ fn encryption_requirement_blocks_until_link_is_encrypted() {
 
     // Outbound channels are refused with the same event.
     assert_eq!(
-        stack.l2cap_connect(now, handle, PSM),
+        stack.l2cap_connect(now, handle, bt_classic_core::Psm::new(PSM).unwrap()),
         Err(Error::InsufficientSecurity)
     );
     assert_eq!(
@@ -610,7 +613,9 @@ fn encryption_requirement_blocks_until_link_is_encrypted() {
             ..
         }) if event_handle == handle
     ));
-    let cid = stack.l2cap_connect(now, handle, PSM).unwrap();
+    let cid = stack
+        .l2cap_connect(now, handle, bt_classic_core::Psm::new(PSM).unwrap())
+        .unwrap();
     assert!(stack.l2cap_channel(cid).is_some());
 }
 
@@ -736,7 +741,10 @@ fn psm_security_requirement_blocks_and_reports() {
         ..SecurityRequirements::NONE
     };
     stack
-        .register_psm(PSM, PsmPolicy::accepting(672).with_security(requirements))
+        .register_psm(
+            bt_classic_core::Psm::new(PSM).unwrap(),
+            PsmPolicy::accepting(672).with_security(requirements),
+        )
         .unwrap();
 
     // An unauthenticated inbound request is rejected with Security Block and
@@ -768,7 +776,7 @@ fn psm_security_requirement_blocks_and_reports() {
     // Outbound channels with the same requirement are refused until the link is
     // authenticated.
     assert_eq!(
-        stack.l2cap_connect(now, handle, PSM),
+        stack.l2cap_connect(now, handle, bt_classic_core::Psm::new(PSM).unwrap()),
         Err(Error::InsufficientSecurity)
     );
     assert_eq!(
@@ -787,7 +795,9 @@ fn psm_security_requirement_blocks_and_reports() {
         Some(Event::AuthenticationComplete { .. })
     ));
 
-    let cid = stack.l2cap_connect(now, handle, PSM).unwrap();
+    let cid = stack
+        .l2cap_connect(now, handle, bt_classic_core::Psm::new(PSM).unwrap())
+        .unwrap();
     assert!(stack.l2cap_channel(cid).is_some());
     assert_eq!(
         stack.l2cap_channel(cid).map(|channel| channel.state),

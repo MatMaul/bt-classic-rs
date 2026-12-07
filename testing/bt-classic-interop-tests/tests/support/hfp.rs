@@ -16,6 +16,7 @@ use std::ops::{Deref, DerefMut};
 use std::time::Duration as StdDuration;
 
 use bt_classic_core::{BdAddr, HostConfig, Instant, ScanEnable, SdpConfig};
+use bt_classic_hfp::ServerChannel;
 use bt_classic_hfp::{AudioCodec, CallState, Error as HfpError, PhoneNumber};
 use bt_classic_hfp::{
     DefaultHfpAudioGateway, DefaultHfpHandsFree, HfpAudioGateway, HfpConfig, HfpEvent, HfpFacade,
@@ -31,6 +32,10 @@ use super::live_audio::{CONNECT_TIMEOUT, EVENT_TIMEOUT, LiveAudioDevice, LiveAud
 
 /// The RFCOMM server channel an HFP Audio Gateway listens on.
 pub const SERVER_CHANNEL: u8 = 3;
+
+fn channel(raw: u8) -> ServerChannel {
+    ServerChannel::new(raw).unwrap()
+}
 
 /// The feature masks advertised by the default narrow-band configuration.
 const HF_FEATURES: u16 = 0x0077;
@@ -196,7 +201,7 @@ impl HfpHarness {
             ),
             HfpRole::AudioGateway => Box::new(
                 DefaultHfpAudioGateway::new(
-                    HfpConfig::audio_gateway(SERVER_CHANNEL).with_wideband(wideband),
+                    HfpConfig::audio_gateway(channel(SERVER_CHANNEL)).with_wideband(wideband),
                     shared_pcm::pcm_i16(),
                 )
                 .map_err(|error| format!("create the HFP Audio Gateway: {error:?}"))?,

@@ -88,12 +88,14 @@ impl ComposedApp {
 
         let mut config = Config::default();
         config.hfp = Some(HfpRoleConfig::AudioGateway(HfpConfig::audio_gateway(
-            HFP_CHANNEL,
+            bt_classic_hfp::ServerChannel::new(HFP_CHANNEL).unwrap(),
         )));
         config.hsp = Some(HspRoleConfig::AudioGateway(HspConfig::audio_gateway(
-            HSP_CHANNEL,
+            bt_classic_hsp::ServerChannel::new(HSP_CHANNEL).unwrap(),
         )));
-        config.spp = Some(bt_classic_spp::SppConfig::server(SPP_CHANNEL));
+        config.spp = Some(bt_classic_spp::SppConfig::server(
+            bt_classic_spp::ServerChannel::new(SPP_CHANNEL).unwrap(),
+        ));
         let media = Media::new()
             .with_a2dp(PcmRing::new(
                 A2DP_PCM.init([0; bt_classic_a2dp::source::DEFAULT_PCM_SAMPLES]),

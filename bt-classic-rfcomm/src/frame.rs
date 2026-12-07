@@ -15,12 +15,15 @@
 //! This matches the behaviour required by the RFCOMM specification and used
 //! by BlueZ, BTstack, and Zephyr.
 
+use core::num::NonZeroU8;
+
 use bt_classic_core::wire::{Reader, Writer};
 
 use crate::error::FrameError;
 
 /// The L2CAP PSM used by RFCOMM.
 pub const PSM: u16 = 0x0003;
+const _: () = assert!(PSM == bt_classic_core::Psm::RFCOMM.get());
 
 /// The DLCI of the multiplexer control channel.
 pub const CONTROL_DLCI: u8 = 0;
@@ -32,6 +35,53 @@ pub const MAX_DATA_DLCI: u8 = 61;
 pub const MIN_SERVER_CHANNEL: u8 = 1;
 /// The last RFCOMM server channel.
 pub const MAX_SERVER_CHANNEL: u8 = 30;
+
+/// A validated RFCOMM server channel.
+///
+/// RFCOMM server channels are numbered `1..=30`. The newtype makes an invalid
+/// channel unrepresentable at the API boundary, so configuration, routing, and
+/// SDP records all agree on the same value range.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, derive_more::Display)]
+#[display("{_0}")]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct ServerChannel(NonZeroU8);
+
+impl ServerChannel {
+    /// Creates a server channel from a raw value, returning `None` when it is
+    /// outside `1..=30`.
+    #[must_use]
+    pub const fn new(raw: u8) -> Option<Self> {
+        if is_server_channel(raw) {
+            match NonZeroU8::new(raw) {
+                Some(value) => Some(Self(value)),
+                None => None,
+            }
+        } else {
+            None
+        }
+    }
+
+    /// Returns the raw server-channel number.
+    #[must_use]
+    pub const fn get(self) -> u8 {
+        self.0.get()
+    }
+}
+
+impl TryFrom<u8> for ServerChannel {
+    type Error = FrameError;
+
+    fn try_from(raw: u8) -> Result<Self, Self::Error> {
+        Self::new(raw).ok_or(FrameError::InvalidParameter)
+    }
+}
+
+impl From<ServerChannel> for u8 {
+    fn from(channel: ServerChannel) -> Self {
+        channel.get()
+    }
+}
 
 /// Set Parameter/Frame bit in the control octet.
 pub const PF: u8 = 0x10;

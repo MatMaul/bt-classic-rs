@@ -17,9 +17,9 @@
 
 use bt_classic_core::{
     BdAddr, ConnHandle, CoreEventHandler, Event, HostOps, Instant, L2capAction, Listening, OwnerId,
-    Registrar, Timeline, assign_owner,
+    Registrar, Timeline,
 };
-use bt_classic_rfcomm::{RfcommEvent, RfcommSession};
+use bt_classic_rfcomm::{RfcommEvent, RfcommSession, ServerChannel};
 
 use crate::error::Error;
 use crate::profile::{SppConfig, SppEvent, SppState};
@@ -140,8 +140,9 @@ impl<
     pub fn register_psms(
         &self,
         stack: &mut impl bt_classic_core::HostOps,
+        owner: OwnerId,
     ) -> Result<(), bt_classic_core::Error> {
-        self.rfcomm.register_psms(stack)
+        self.rfcomm.register_psms(stack, owner)
     }
 
     /// Connects to the Serial Port service at `addr`.
@@ -156,7 +157,7 @@ impl<
         &mut self,
         now: Instant,
         addr: BdAddr,
-        server_channel: u8,
+        server_channel: ServerChannel,
     ) -> Result<(), Error> {
         self.core
             .connect_channel(now, addr, server_channel, &mut self.rfcomm)?;
@@ -315,9 +316,7 @@ impl<
 > Registrar for Spp<MAX_DLCS, TX_CAPACITY, RX_BACKLOG, MAX_EVENTS>
 {
     fn register<S: HostOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Error> {
-        self.register_psms(stack)?;
-        assign_owner(stack, bt_classic_rfcomm::PSM, owner)?;
-        Ok(())
+        self.register_psms(stack, owner).map_err(Error::Core)
     }
 }
 

@@ -23,6 +23,7 @@ use bt_classic_core::wire::{Reader, Writer};
 
 /// The L2CAP PSM reserved for AVDTP signaling and media transport.
 pub const AVDTP_PSM: u16 = 0x0019;
+const _: () = assert!(AVDTP_PSM == bt_classic_core::Psm::AVDTP.get());
 
 /// Maximum encoded signaling packet accepted by the default configuration.
 pub const MAX_SIGNAL_PACKET: usize = 672;

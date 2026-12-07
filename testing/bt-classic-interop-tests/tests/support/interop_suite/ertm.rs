@@ -152,10 +152,12 @@ fn open_ertm_channel_with_params(
 
     let start = StdInstant::now();
     let cid = loop {
-        match link
-            .stack
-            .l2cap_connect_with_params(clock.now(), handle, ERTM_PSM, params)
-        {
+        match link.stack.l2cap_connect_with_params(
+            clock.now(),
+            handle,
+            bt_classic_core::Psm::new(ERTM_PSM).unwrap(),
+            params,
+        ) {
             Ok(cid) => break cid,
             Err(Error::WouldBlock) => {
                 service_ertm(link, clock, events)?;

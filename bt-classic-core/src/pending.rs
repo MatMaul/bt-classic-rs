@@ -95,6 +95,7 @@ impl PendingL2cap {
         params: L2capChannelParams,
         owner: OwnerId,
     ) -> Result<(), Error> {
+        let psm = crate::Psm::new(psm).ok_or(Error::InvalidParameter)?;
         match stack.l2cap_connect_with_params(now, handle, psm, params) {
             Ok(cid) => {
                 if owner != OwnerId::UNOWNED {
@@ -105,7 +106,7 @@ impl PendingL2cap {
             Err(Error::NotFound) => Ok(()),
             Err(Error::WouldBlock) => self
                 .connects
-                .push_back((handle, psm, params, owner))
+                .push_back((handle, psm.get(), params, owner))
                 .map_err(|_| Error::NoResources),
             Err(error) => Err(error),
         }
@@ -185,6 +186,7 @@ impl PendingL2cap {
     pub fn retry(&mut self, stack: &mut impl HostOps, now: Instant) -> Result<(), Error> {
         let mut connects = core::mem::take(&mut self.connects);
         while let Some((handle, psm, params, owner)) = connects.pop_front() {
+            let psm = crate::Psm::new(psm).ok_or(Error::InvalidParameter)?;
             match stack.l2cap_connect_with_params(now, handle, psm, params) {
                 Ok(cid) => {
                     if owner != OwnerId::UNOWNED {
@@ -194,7 +196,7 @@ impl PendingL2cap {
                 Err(Error::NotFound) => {}
                 Err(Error::WouldBlock) => self
                     .connects
-                    .push_back((handle, psm, params, owner))
+                    .push_back((handle, psm.get(), params, owner))
                     .map_err(|_| Error::NoResources)?,
                 Err(error) => return Err(error),
             }
@@ -622,11 +624,24 @@ mod tests {
     }
 
     impl HostOps for Fake {
-        fn register_psm(&mut self, _psm: u16, _policy: PsmPolicy) -> Result<(), Error> {
+        fn register_psm(&mut self, _psm: crate::Psm, _policy: PsmPolicy) -> Result<(), Error> {
             unreachable!()
         }
 
-        fn set_psm_owner(&mut self, _psm: u16, _owner: crate::OwnerId) -> Result<(), Error> {
+        fn register_psm_for(
+            &mut self,
+            _psm: crate::Psm,
+            _owner: crate::OwnerId,
+            _policy: PsmPolicy,
+        ) -> Result<(), Error> {
+            unreachable!()
+        }
+
+        fn psm_owner(&self, _psm: crate::Psm) -> Option<crate::OwnerId> {
+            unreachable!()
+        }
+
+        fn set_psm_owner(&mut self, _psm: crate::Psm, _owner: crate::OwnerId) -> Result<(), Error> {
             unreachable!()
         }
 
@@ -668,7 +683,7 @@ mod tests {
             &mut self,
             _now: Instant,
             _handle: ConnHandle,
-            _psm: u16,
+            _psm: crate::Psm,
             _params: L2capChannelParams,
         ) -> Result<ChannelId, Error> {
             unreachable!()

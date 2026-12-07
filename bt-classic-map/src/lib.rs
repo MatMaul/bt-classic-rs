@@ -59,6 +59,8 @@ mod server;
 
 mod xml;
 
+pub use bt_classic_rfcomm::ServerChannel;
+
 /// Composes a static SDP service record. See [`bt_classic_core::sdp_record`].
 pub use bt_classic_core::sdp_obex_record;
 pub use bt_classic_core::sdp_record;

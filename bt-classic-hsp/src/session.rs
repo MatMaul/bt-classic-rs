@@ -7,7 +7,7 @@ use bt_classic_core::{
     BdAddr, ChannelDirection, ConnHandle, Duration, Event, Instant, L2capAction, L2capEvent,
     LinkEvent, ScoLinkType, ScoParams, SecurityState, Status, sdp::SDP_PSM,
 };
-use bt_classic_rfcomm::{MAX_DATA_EVENT, RfcommEvent, RfcommSession};
+use bt_classic_rfcomm::{MAX_DATA_EVENT, RfcommEvent, RfcommSession, ServerChannel};
 
 use super::at::{AtCommand, AtParser};
 use super::sdp::{self, Discovery, SdpAction, discovery};

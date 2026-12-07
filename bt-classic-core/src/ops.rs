@@ -25,7 +25,7 @@
 use crate::action::ActionSource;
 use crate::{
     AttributeRange, ChannelId, ConnHandle, ConnectionResult, Error, Event, Host, Instant,
-    L2capChannelParams, OwnerId, PsmPolicy, RoutedEvent, ScoParams, Status, Uuid,
+    L2capChannelParams, OwnerId, Psm, PsmPolicy, RoutedEvent, ScoParams, Status, Uuid,
 };
 
 /// A profile facade that consumes core events.
@@ -130,7 +130,7 @@ pub fn dispatch(
 /// optional service that its configuration disabled.
 pub fn assign_owner<S: HostOps + ?Sized>(
     stack: &mut S,
-    psm: u16,
+    psm: Psm,
     owner: OwnerId,
 ) -> Result<(), Error> {
     match stack.set_psm_owner(psm, owner) {
@@ -165,11 +165,23 @@ pub(crate) fn authorize_l2cap<S: HostOps + ?Sized>(
 /// custom harness can implement it to apply facade actions without owning the
 /// full stack.
 pub trait HostOps {
-    /// Registers or updates a PSM policy.
-    fn register_psm(&mut self, psm: u16, policy: PsmPolicy) -> Result<(), Error>;
+    /// Registers or updates an unowned PSM policy.
+    fn register_psm(&mut self, psm: Psm, policy: PsmPolicy) -> Result<(), Error>;
+
+    /// Registers or updates a PSM policy on behalf of `owner`.
+    fn register_psm_for(
+        &mut self,
+        psm: Psm,
+        owner: OwnerId,
+        policy: PsmPolicy,
+    ) -> Result<(), Error>;
+
+    /// Returns the facade that owns `psm`, or `None` when it is not
+    /// registered.
+    fn psm_owner(&self, psm: Psm) -> Option<OwnerId>;
 
     /// Assigns a registered PSM to a profile facade.
-    fn set_psm_owner(&mut self, psm: u16, owner: OwnerId) -> Result<(), Error>;
+    fn set_psm_owner(&mut self, psm: Psm, owner: OwnerId) -> Result<(), Error>;
 
     /// Opens the SDP channel to `handle`.
     fn sdp_connect(&mut self, now: Instant, handle: ConnHandle) -> Result<(), Error>;
@@ -200,7 +212,7 @@ pub trait HostOps {
         &mut self,
         now: Instant,
         handle: ConnHandle,
-        psm: u16,
+        psm: Psm,
         params: L2capChannelParams,
     ) -> Result<ChannelId, Error>;
 
@@ -265,11 +277,24 @@ impl<
         MAX_DEVICES,
     >
 {
-    fn register_psm(&mut self, psm: u16, policy: PsmPolicy) -> Result<(), Error> {
+    fn register_psm(&mut self, psm: Psm, policy: PsmPolicy) -> Result<(), Error> {
         Host::register_psm(self, psm, policy)
     }
 
-    fn set_psm_owner(&mut self, psm: u16, owner: OwnerId) -> Result<(), Error> {
+    fn register_psm_for(
+        &mut self,
+        psm: Psm,
+        owner: OwnerId,
+        policy: PsmPolicy,
+    ) -> Result<(), Error> {
+        Host::register_psm_for(self, psm, owner, policy)
+    }
+
+    fn psm_owner(&self, psm: Psm) -> Option<OwnerId> {
+        Host::psm_owner(self, psm)
+    }
+
+    fn set_psm_owner(&mut self, psm: Psm, owner: OwnerId) -> Result<(), Error> {
         Host::set_psm_owner(self, psm, owner)
     }
 
@@ -307,7 +332,7 @@ impl<
         &mut self,
         now: Instant,
         handle: ConnHandle,
-        psm: u16,
+        psm: Psm,
         params: L2capChannelParams,
     ) -> Result<ChannelId, Error> {
         Host::l2cap_connect_with_params(self, now, handle, psm, params)

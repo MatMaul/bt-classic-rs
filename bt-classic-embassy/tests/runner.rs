@@ -605,7 +605,10 @@ impl Application for A2dpApp {
     ) -> Result<(), bt_classic_core::Error> {
         if self.ready && !self.psm_registered {
             self.psm_registered = true;
-            host.register_psm(a2dp_support::PSM, a2dp_support::policy())?;
+            host.register_psm(
+                bt_classic_core::Psm::new(a2dp_support::PSM).unwrap(),
+                a2dp_support::policy(),
+            )?;
         }
         if self.ready && !self.acl_connect_requested {
             self.acl_connect_requested = true;

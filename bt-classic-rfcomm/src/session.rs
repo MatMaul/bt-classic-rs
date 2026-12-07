@@ -14,11 +14,11 @@ use bt_classic_core::collections::{Deque, Vec};
 use bt_classic_core::{
     ChannelDirection, ChannelId, ConnHandle, ConnectionResult, CoreEventHandler, Duration, Event,
     Instant, L2capAction, L2capChannelParams, L2capEvent, LinkEvent, OwnerId, PsmPolicy, Registrar,
-    Status, Timeline, assign_owner,
+    Status, Timeline,
 };
 
 use crate::error::{Error, FrameError};
-use crate::frame::{self, Frame, FrameType};
+use crate::frame::{self, Frame, FrameType, ServerChannel};
 use crate::mcc::{self, Mcc, MccType, Msc, Pn, Rls, Rpn};
 
 /// The L2CAP receive MTU advertised for the RFCOMM channel by default.
@@ -159,7 +159,7 @@ pub enum RfcommEvent<'a> {
         /// Incoming DLCI.
         dlci: u8,
         /// Server channel carried by the DLCI.
-        server_channel: u8,
+        server_channel: ServerChannel,
     },
     /// A DLC is open and may carry data.
     ChannelOpened {
@@ -208,7 +208,7 @@ enum EventMeta {
     Incoming {
         handle: ConnHandle,
         dlci: u8,
-        server_channel: u8,
+        server_channel: ServerChannel,
     },
     ChannelOpened {
         handle: ConnHandle,
@@ -470,9 +470,7 @@ impl<
         stack: &mut S,
         owner: OwnerId,
     ) -> Result<(), Self::Error> {
-        self.register_psms(stack)?;
-        assign_owner(stack, crate::PSM, owner)?;
-        Ok(())
+        self.register_psms(stack, owner).map_err(Error::Core)
     }
 }
 
@@ -502,6 +500,10 @@ mod tests {
 
     fn channel(raw: u16) -> ChannelId {
         ChannelId::new(raw).unwrap()
+    }
+
+    fn server(raw: u8) -> ServerChannel {
+        ServerChannel::new(raw).unwrap()
     }
 
     fn config() -> RfcommConfig {
@@ -547,7 +549,7 @@ mod tests {
             L2capChannelParams::enhanced_retransmission(672, bt_classic_core::ErtmParams::new());
         let mut session = RfcommSession::<8, 256, 512, 8>::new(config).unwrap();
         let conn = handle(1);
-        session.connect(Instant::ZERO, conn, 3).unwrap();
+        session.connect(Instant::ZERO, conn, server(3)).unwrap();
         match session.poll_action().unwrap() {
             L2capAction::Connect { params, .. } => {
                 assert_eq!(
@@ -564,7 +566,7 @@ mod tests {
     fn outbound_sequence_starts_l2cap_then_sabm() {
         let mut session = RfcommSession::<8, 256, 512, 8>::new(config()).unwrap();
         let conn = handle(1);
-        session.connect(Instant::ZERO, conn, 3).unwrap();
+        session.connect(Instant::ZERO, conn, server(3)).unwrap();
         match session.poll_action().unwrap() {
             L2capAction::Connect {
                 handle: action_handle,
@@ -634,7 +636,7 @@ mod tests {
         let mut session = RfcommSession::<8, 256, 512, 8>::new(config()).unwrap();
         let conn = handle(1);
         let cid = channel(0x40);
-        session.listen(Instant::ZERO, conn, 1).unwrap();
+        session.listen(Instant::ZERO, conn, server(1)).unwrap();
         session
             .handle_core_event(
                 Instant::ZERO,
@@ -658,7 +660,7 @@ mod tests {
         let mut session = RfcommSession::<8, 256, 512, 8>::new(config()).unwrap();
         let conn = handle(1);
         let cid = channel(0x40);
-        session.listen(Instant::ZERO, conn, 3).unwrap();
+        session.listen(Instant::ZERO, conn, server(3)).unwrap();
         session
             .handle_core_event(
                 Instant::ZERO,
@@ -793,7 +795,7 @@ mod tests {
         conn: ConnHandle,
         cid: ChannelId,
     ) {
-        session.listen(Instant::ZERO, conn, 3).unwrap();
+        session.listen(Instant::ZERO, conn, server(3)).unwrap();
         session
             .handle_core_event(
                 Instant::ZERO,
@@ -860,7 +862,7 @@ mod tests {
         let mut session = RfcommSession::<8, 256, 512, 8>::new(config()).unwrap();
         let conn = handle(1);
         let cid = channel(0x40);
-        session.listen(Instant::ZERO, conn, 3).unwrap();
+        session.listen(Instant::ZERO, conn, server(3)).unwrap();
         session
             .handle_core_event(
                 Instant::ZERO,
@@ -939,7 +941,7 @@ mod tests {
         let mut session = RfcommSession::<8, 256, 512, 8>::new(config()).unwrap();
         let conn = handle(1);
         let cid = channel(0x40);
-        session.connect(Instant::ZERO, conn, 3).unwrap();
+        session.connect(Instant::ZERO, conn, server(3)).unwrap();
         match session.poll_action().unwrap() {
             L2capAction::Connect {
                 handle: action_handle,

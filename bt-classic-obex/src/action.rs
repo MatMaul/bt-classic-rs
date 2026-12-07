@@ -14,7 +14,7 @@
 use bt_classic_core::{
     ConnHandle, Error as CoreError, HostOps, Instant, L2capAction, OwnerId, PendingActions,
 };
-use bt_classic_rfcomm::RfcommSession;
+use bt_classic_rfcomm::{RfcommSession, ServerChannel};
 
 use crate::error::Error;
 
@@ -26,14 +26,14 @@ pub enum RfcommObexAction<'a> {
         /// ACL connection handle.
         handle: ConnHandle,
         /// RFCOMM server channel.
-        server_channel: u8,
+        server_channel: ServerChannel,
     },
     /// Open an outbound DLC on the peer's server channel.
     Connect {
         /// ACL connection handle.
         handle: ConnHandle,
         /// Peer RFCOMM server channel.
-        server_channel: u8,
+        server_channel: ServerChannel,
     },
     /// Accept an inbound DLC.
     Accept {

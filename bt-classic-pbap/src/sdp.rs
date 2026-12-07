@@ -10,6 +10,7 @@ use bt_classic_core::{
     sdp::{Discovery as CoreDiscovery, RecordView, well_known},
 };
 use bt_classic_obex::sdp::{Bearer, BearerInfo, BearerPreference};
+use bt_classic_rfcomm::ServerChannel;
 
 pub use crate::profile::{
     GOEP_L2CAP_PSM_ATTRIBUTE, OBEX_VERSION, PBAP, PCE, PROFILE_VERSION, PSE,
@@ -163,7 +164,7 @@ pub struct RecordInfo {
     /// The OBEX L2CAP PSM, when advertised.
     pub l2cap_psm: Option<u16>,
     /// The RFCOMM server channel, when advertised.
-    pub rfcomm_channel: Option<u8>,
+    pub rfcomm_channel: Option<ServerChannel>,
     /// The advertised PBAP profile version.
     pub profile_version: u16,
     /// The advertised optional features.
@@ -307,7 +308,12 @@ mod tests {
         }];
         server::validate_records(RECORD).unwrap();
         let info = parse(&RECORD[0], BearerPreference::RfcommOnly).unwrap();
-        assert_eq!(info.bearer, Some(Bearer::Rfcomm { server_channel: 5 }));
+        assert_eq!(
+            info.bearer,
+            Some(Bearer::Rfcomm {
+                server_channel: ServerChannel::new(5).unwrap()
+            })
+        );
         assert_eq!(info.l2cap_psm, None);
         assert!(info.pse);
         assert!(
@@ -325,9 +331,14 @@ mod tests {
         server::validate_records(RECORD).unwrap();
         let l2cap = parse(&RECORD[0], BearerPreference::PreferL2cap).unwrap();
         assert_eq!(l2cap.bearer, Some(Bearer::L2cap { psm: 0x1001 }));
-        assert_eq!(l2cap.rfcomm_channel, Some(7));
+        assert_eq!(l2cap.rfcomm_channel, Some(ServerChannel::new(7).unwrap()));
         let rfcomm = parse(&RECORD[0], BearerPreference::PreferRfcomm).unwrap();
-        assert_eq!(rfcomm.bearer, Some(Bearer::Rfcomm { server_channel: 7 }));
+        assert_eq!(
+            rfcomm.bearer,
+            Some(Bearer::Rfcomm {
+                server_channel: ServerChannel::new(7).unwrap()
+            })
+        );
         assert_eq!(rfcomm.l2cap_psm, Some(0x1001));
     }
 

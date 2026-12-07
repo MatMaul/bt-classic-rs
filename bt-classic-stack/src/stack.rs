@@ -12,7 +12,7 @@ use bt_classic_core::Registrar;
 #[cfg(any(feature = "pbap-server", feature = "map-server"))]
 use bt_classic_core::{CoreEventHandler, Listening, Timeline};
 use bt_classic_core::{Event, HostOps, Instant, OwnerId, PendingActions, RoutedEvent};
-use bt_classic_rfcomm::{MuxEvent, RfcommEvent, RfcommMux, RoutedRfcommEvent};
+use bt_classic_rfcomm::{MuxEvent, RfcommEvent, RfcommMux, RoutedRfcommEvent, ServerChannel};
 
 #[cfg(feature = "a2dp-sink")]
 use bt_classic_a2dp::A2dpSink;
@@ -51,6 +51,7 @@ use crate::config::{
     DEFAULT_SPP_EVENTS, Media,
 };
 use crate::error::Error;
+use crate::plan::{PlanError, ServicePlan, Slot};
 
 /// The owner assigned to the one shared RFCOMM multiplexer.
 pub const RFCOMM_OWNER: OwnerId = OwnerId::new(1);
@@ -81,20 +82,6 @@ pub const MAP_NOTIFICATION_OWNER: OwnerId = OwnerId::new(7);
 /// The number of RFCOMM server channels tracked for inbound routing.
 const ROUTED_PROFILES: usize = 8;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Slot {
-    #[cfg(any(feature = "hfp-ag", feature = "hfp-hf"))]
-    Hfp,
-    #[cfg(any(feature = "hsp-ag", feature = "hsp-hs"))]
-    Hsp,
-    #[cfg(feature = "spp")]
-    Spp,
-    #[cfg(any(feature = "pbap-server", feature = "map-server"))]
-    Obex,
-    #[cfg(feature = "map-server")]
-    MapNotification,
-}
-
 /// The PBAP PSE or MAP MAS facade, chosen by [`ObexServerConfig`].
 #[cfg(any(feature = "pbap-server", feature = "map-server"))]
 enum ObexFacade {
@@ -106,12 +93,12 @@ enum ObexFacade {
 
 #[cfg(any(feature = "pbap-server", feature = "map-server"))]
 impl ObexFacade {
-    fn register_psms(&self, core: &mut impl HostOps) -> Result<(), Error> {
+    fn register_psms(&self, core: &mut impl HostOps, owner: OwnerId) -> Result<(), Error> {
         match self {
             #[cfg(feature = "pbap-server")]
-            Self::Pbap(pbap) => pbap.register_psms(core).map_err(Error::Core),
+            Self::Pbap(pbap) => pbap.register_psms(core, owner).map_err(Error::Core),
             #[cfg(feature = "map-server")]
-            Self::Map(map) => map.register_psms(core).map_err(Error::Core),
+            Self::Map(map) => map.register_psms(core, owner).map_err(Error::Core),
         }
     }
 
@@ -159,24 +146,6 @@ impl ObexFacade {
             Self::Map(map) => map.next_deadline(),
         }
     }
-
-    fn rfcomm_server_channel(&self) -> u8 {
-        match self {
-            #[cfg(feature = "pbap-server")]
-            Self::Pbap(pbap) => pbap.rfcomm_server_channel(),
-            #[cfg(feature = "map-server")]
-            Self::Map(map) => map.rfcomm_server_channel(),
-        }
-    }
-
-    fn l2cap_psm(&self) -> u16 {
-        match self {
-            #[cfg(feature = "pbap-server")]
-            Self::Pbap(pbap) => pbap.l2cap_psm(),
-            #[cfg(feature = "map-server")]
-            Self::Map(map) => map.l2cap_psm(),
-        }
-    }
 }
 
 #[cfg(any(feature = "pbap-server", feature = "map-server"))]
@@ -212,9 +181,7 @@ impl CoreEventHandler for ObexFacade {
 #[cfg(any(feature = "pbap-server", feature = "map-server"))]
 impl Registrar for ObexFacade {
     fn register<S: HostOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Self::Error> {
-        self.register_psms(stack)?;
-        bt_classic_core::assign_owner(stack, self.l2cap_psm(), owner)?;
-        Ok(())
+        self.register_psms(stack, owner)
     }
 }
 
@@ -496,6 +463,7 @@ pub struct ComposedStack<
     obex: Option<ObexFacade>,
     #[cfg(feature = "map-server")]
     map_notification: Option<DefaultMapNotificationServer>,
+    plan: ServicePlan,
     marker: core::marker::PhantomData<&'a ()>,
 }
 
@@ -539,7 +507,13 @@ impl<
     /// a missing ring returns [`Error::MissingMedia`]. The shared RFCOMM
     /// session always disables auto-accept so the stack can route inbound DLCs
     /// by server channel.
+    ///
+    /// Every enabled profile's RFCOMM server channel and L2CAP PSM are
+    /// validated before any facade is built. Two profiles that claim the same
+    /// value are rejected with [`Error::Plan`], so a conflicting configuration
+    /// cannot silently overwrite a route.
     pub fn new(config: Config, mut media: Media<'a>) -> Result<Self, Error> {
+        let plan = ServicePlan::from_config(&config)?;
         let _ = &mut media;
         let mut rfcomm_config = config.rfcomm;
         rfcomm_config.auto_accept = false;
@@ -624,25 +598,8 @@ impl<
             .map(DefaultMapNotificationServer::new)
             .transpose()?;
 
-        #[cfg(any(feature = "hfp-ag", feature = "hfp-hf"))]
-        if let Some(hfp) = &hfp {
-            let _ = mux.register(Slot::Hfp, hfp.server_channel());
-        }
-        #[cfg(any(feature = "hsp-ag", feature = "hsp-hs"))]
-        if let Some(hsp) = &hsp {
-            let _ = mux.register(Slot::Hsp, hsp.server_channel());
-        }
-        #[cfg(feature = "spp")]
-        if let Some(spp) = &spp {
-            let _ = mux.register(Slot::Spp, spp.config().server_channel);
-        }
-        #[cfg(any(feature = "pbap-server", feature = "map-server"))]
-        if let Some(obex) = &obex {
-            let _ = mux.register(Slot::Obex, obex.rfcomm_server_channel());
-        }
-        #[cfg(feature = "map-server")]
-        if let Some(mns) = &map_notification {
-            let _ = mux.register(Slot::MapNotification, mns.rfcomm_server_channel());
+        for (slot, channel) in plan.rfcomm_bindings() {
+            mux.register(slot, channel)?;
         }
 
         Ok(Self {
@@ -669,6 +626,7 @@ impl<
             obex,
             #[cfg(feature = "map-server")]
             map_notification,
+            plan,
             marker: core::marker::PhantomData,
         })
     }
@@ -702,7 +660,22 @@ impl<
             Registrar::register(mns, core, MAP_NOTIFICATION_OWNER)?;
         }
 
+        for (slot, psm) in self.plan.psm_bindings() {
+            let Some(owner) = owner_for_slot(slot) else {
+                continue;
+            };
+            if core.psm_owner(psm) != Some(owner) {
+                return Err(Error::Plan(PlanError::PsmNotRegistered { psm, slot }));
+            }
+        }
+
         Ok(())
+    }
+
+    /// Returns the validated plan used to construct this stack.
+    #[must_use]
+    pub const fn service_plan(&self) -> &ServicePlan {
+        &self.plan
     }
 
     /// Starts listening and accepting for every enabled profile.
@@ -1250,7 +1223,7 @@ impl<
         slot: Slot,
         handle: bt_classic_core::ConnHandle,
         dlci: u8,
-        server_channel: u8,
+        server_channel: ServerChannel,
     ) -> Result<(), Error> {
         let _ = handle;
         let _ = server_channel;
@@ -1522,8 +1495,30 @@ impl<
 {
     /// Returns whether the shared session is listening on `server_channel`.
     #[must_use]
-    pub fn is_listening_on(&self, server_channel: u8) -> bool {
+    pub fn is_listening_on(&self, server_channel: ServerChannel) -> bool {
         self.mux.is_listening(server_channel)
+    }
+}
+
+fn owner_for_slot(slot: Slot) -> Option<OwnerId> {
+    match slot {
+        // SDP is registered by the core itself, not by a composed facade.
+        Slot::Sdp => None,
+        Slot::Rfcomm => Some(RFCOMM_OWNER),
+        #[cfg(any(feature = "a2dp-source", feature = "a2dp-sink"))]
+        Slot::A2dp => Some(A2DP_OWNER),
+        #[cfg(any(feature = "avrcp-target", feature = "avrcp-controller"))]
+        Slot::AvrcpControl | Slot::AvrcpBrowsing => Some(AVRCP_OWNER),
+        #[cfg(any(feature = "hfp-ag", feature = "hfp-hf"))]
+        Slot::Hfp => Some(AUDIO_OWNER),
+        #[cfg(any(feature = "hsp-ag", feature = "hsp-hs"))]
+        Slot::Hsp => Some(AUDIO_OWNER),
+        #[cfg(feature = "spp")]
+        Slot::Spp => Some(SPP_OWNER),
+        #[cfg(any(feature = "pbap-server", feature = "map-server"))]
+        Slot::Obex => Some(OBEX_OWNER),
+        #[cfg(feature = "map-server")]
+        Slot::MapNotification => Some(MAP_NOTIFICATION_OWNER),
     }
 }
 
