@@ -10,7 +10,7 @@ checksum = "bef38d45163c2f1dde094a7dfd33ccf595c92905c8f8f4fdc18d06fb1037718a"
 
 [[package]]
 name = "bt-classic"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "bt-classic-a2dp",
  "bt-classic-avrcp",
@@ -28,7 +28,7 @@ dependencies = [
 
 [[package]]
 name = "bt-classic-a2dp"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "bt-classic-core",
  "bt-classic-sbc",
@@ -39,7 +39,7 @@ dependencies = [
 
 [[package]]
 name = "bt-classic-avrcp"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "bt-classic-core",
  "bt-classic-obex",
@@ -50,7 +50,7 @@ dependencies = [
 
 [[package]]
 name = "bt-classic-core"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "bt-classic-test-vectors",
  "defmt",
@@ -61,7 +61,7 @@ dependencies = [
 
 [[package]]
 name = "bt-classic-embassy"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "bt-classic-a2dp",
  "bt-classic-core",
@@ -81,7 +81,7 @@ dependencies = [
 
 [[package]]
 name = "bt-classic-hfp"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "bt-classic-core",
  "bt-classic-rfcomm",
@@ -93,7 +93,7 @@ dependencies = [
 
 [[package]]
 name = "bt-classic-hid"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "bt-classic-core",
  "defmt",
@@ -102,7 +102,7 @@ dependencies = [
 
 [[package]]
 name = "bt-classic-hsp"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "bt-classic-core",
  "bt-classic-rfcomm",
@@ -112,7 +112,7 @@ dependencies = [
 
 [[package]]
 name = "bt-classic-interop-tests"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "bt-classic-a2dp",
  "bt-classic-avrcp",
@@ -131,7 +131,7 @@ dependencies = [
 
 [[package]]
 name = "bt-classic-map"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "bt-classic-core",
  "bt-classic-obex",
@@ -142,7 +142,7 @@ dependencies = [
 
 [[package]]
 name = "bt-classic-obex"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "bt-classic-core",
  "bt-classic-rfcomm",
@@ -152,7 +152,7 @@ dependencies = [
 
 [[package]]
 name = "bt-classic-pan"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "bt-classic-core",
  "defmt",
@@ -161,7 +161,7 @@ dependencies = [
 
 [[package]]
 name = "bt-classic-pbap"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "bt-classic-core",
  "bt-classic-obex",
@@ -172,7 +172,7 @@ dependencies = [
 
 [[package]]
 name = "bt-classic-rfcomm"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "bt-classic-core",
  "bt-classic-test-vectors",
@@ -182,7 +182,7 @@ dependencies = [
 
 [[package]]
 name = "bt-classic-sbc"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "bt-classic-test-vectors",
  "defmt",
@@ -191,7 +191,7 @@ dependencies = [
 
 [[package]]
 name = "bt-classic-spp"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "bt-classic-core",
  "bt-classic-rfcomm",
@@ -201,7 +201,7 @@ dependencies = [
 
 [[package]]
 name = "bt-classic-stack"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "bt-classic-a2dp",
  "bt-classic-avrcp",
@@ -219,14 +219,14 @@ dependencies = [
 
 [[package]]
 name = "bt-classic-test-vectors"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "derive_more",
 ]
 
 [[package]]
 name = "bt-classic-tests"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "bt-classic",
  "bt-classic-a2dp",
@@ -501,7 +501,7 @@ dependencies = [
 
 [[package]]
 name = "examples-embassy-linux"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "bt-classic",
  "bt-classic-a2dp",
