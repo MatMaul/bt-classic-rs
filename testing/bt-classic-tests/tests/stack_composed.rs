@@ -294,12 +294,14 @@ fn open_dlc(fixture: &mut Fixture, dlci: u8) {
     let pn = pn_frame(dlci);
     fixture
         .stack
-        .handle_event(now, RoutedEvent::new(l2cap_data(&pn), Some(RFCOMM_OWNER)));
+        .handle_event(now, RoutedEvent::new(l2cap_data(&pn), Some(RFCOMM_OWNER)))
+        .unwrap();
     fixture.stack.service(now, &mut fixture.fake).unwrap();
     let sabm = control_frame(dlci, true, frame::control(frame::FrameType::Sabm, true));
     fixture
         .stack
-        .handle_event(now, RoutedEvent::new(l2cap_data(&sabm), Some(RFCOMM_OWNER)));
+        .handle_event(now, RoutedEvent::new(l2cap_data(&sabm), Some(RFCOMM_OWNER)))
+        .unwrap();
     fixture.stack.service(now, &mut fixture.fake).unwrap();
 }
 
@@ -321,37 +323,44 @@ fn l2cap_data(data: &[u8]) -> bt_classic_core::Event<'_> {
 
 fn open_inbound_mux(fixture: &mut Fixture) {
     let now = bt_classic_core::Instant::ZERO;
-    fixture.stack.handle_event(
-        now,
-        RoutedEvent::new(
-            bt_classic_core::Event::L2capChannelRequest {
-                handle: handle(),
-                cid: cid(),
-                psm: bt_classic_rfcomm::PSM,
-            },
-            Some(RFCOMM_OWNER),
-        ),
-    );
+    fixture
+        .stack
+        .handle_event(
+            now,
+            RoutedEvent::new(
+                bt_classic_core::Event::L2capChannelRequest {
+                    handle: handle(),
+                    cid: cid(),
+                    psm: bt_classic_rfcomm::PSM,
+                },
+                Some(RFCOMM_OWNER),
+            ),
+        )
+        .unwrap();
     fixture.stack.service(now, &mut fixture.fake).unwrap();
 
-    fixture.stack.handle_event(
-        now,
-        RoutedEvent::new(
-            bt_classic_core::Event::L2capChannelOpened {
-                handle: handle(),
-                cid: cid(),
-                psm: bt_classic_rfcomm::PSM,
-                mtu: 672,
-                direction: ChannelDirection::Inbound,
-            },
-            Some(RFCOMM_OWNER),
-        ),
-    );
+    fixture
+        .stack
+        .handle_event(
+            now,
+            RoutedEvent::new(
+                bt_classic_core::Event::L2capChannelOpened {
+                    handle: handle(),
+                    cid: cid(),
+                    psm: bt_classic_rfcomm::PSM,
+                    mtu: 672,
+                    direction: ChannelDirection::Inbound,
+                },
+                Some(RFCOMM_OWNER),
+            ),
+        )
+        .unwrap();
 
     let sabm = control_frame(0, true, frame::control(frame::FrameType::Sabm, true));
     fixture
         .stack
-        .handle_event(now, RoutedEvent::new(l2cap_data(&sabm), Some(RFCOMM_OWNER)));
+        .handle_event(now, RoutedEvent::new(l2cap_data(&sabm), Some(RFCOMM_OWNER)))
+        .unwrap();
     fixture.stack.service(now, &mut fixture.fake).unwrap();
 }
 
@@ -374,10 +383,13 @@ fn register_assigns_one_owner_per_profile() {
 #[test]
 fn listen_registers_every_server_channel_once_the_link_is_up() {
     let mut fixture = fixture();
-    fixture.stack.handle_event(
-        bt_classic_core::Instant::ZERO,
-        RoutedEvent::new(connected_event(), None),
-    );
+    fixture
+        .stack
+        .handle_event(
+            bt_classic_core::Instant::ZERO,
+            RoutedEvent::new(connected_event(), None),
+        )
+        .unwrap();
     assert!(fixture.stack.is_listening_on(HFP_CHANNEL));
     assert!(fixture.stack.is_listening_on(HSP_CHANNEL));
     assert!(fixture.stack.is_listening_on(SPP_CHANNEL));
@@ -406,7 +418,8 @@ fn pbap_server_registers_its_psm_and_server_channel() {
     fixture.stack.listen(now).unwrap();
     fixture
         .stack
-        .handle_event(now, RoutedEvent::new(connected_event(), None));
+        .handle_event(now, RoutedEvent::new(connected_event(), None))
+        .unwrap();
     fixture.stack.service(now, &mut fixture.fake).unwrap();
     assert!(fixture.stack.is_listening_on(6));
 }
@@ -437,7 +450,8 @@ fn map_servers_register_their_psms_and_server_channels() {
     fixture.stack.listen(now).unwrap();
     fixture
         .stack
-        .handle_event(now, RoutedEvent::new(connected_event(), None));
+        .handle_event(now, RoutedEvent::new(connected_event(), None))
+        .unwrap();
     fixture.stack.service(now, &mut fixture.fake).unwrap();
     assert!(fixture.stack.is_listening_on(7));
     assert!(fixture.stack.is_listening_on(8));
@@ -467,7 +481,8 @@ fn config_selects_sink_roles() {
     fixture.stack.listen(now).unwrap();
     fixture
         .stack
-        .handle_event(now, RoutedEvent::new(connected_event(), None));
+        .handle_event(now, RoutedEvent::new(connected_event(), None))
+        .unwrap();
     assert!(fixture.stack.is_listening_on(HFP_CHANNEL));
     assert!(fixture.stack.is_listening_on(HSP_CHANNEL));
 }
@@ -481,7 +496,8 @@ fn config_selects_audio_profiles_at_listen() {
     fixture.stack.listen(now).unwrap();
     fixture
         .stack
-        .handle_event(now, RoutedEvent::new(connected_event(), None));
+        .handle_event(now, RoutedEvent::new(connected_event(), None))
+        .unwrap();
     assert!(fixture.stack.is_listening_on(HFP_CHANNEL));
     assert!(!fixture.stack.is_listening_on(HSP_CHANNEL));
     // Non-audio RFCOMM profiles still listen.
@@ -511,19 +527,22 @@ fn rfcomm_routes_each_inbound_dlc_to_the_owning_profile() {
     let now = bt_classic_core::Instant::ZERO;
     fixture
         .stack
-        .handle_event(now, RoutedEvent::new(connected_event(), None));
+        .handle_event(now, RoutedEvent::new(connected_event(), None))
+        .unwrap();
     open_inbound_mux(&mut fixture);
 
     // DLCI 6 is server channel 3: the HFP Audio Gateway.
     let pn = pn_frame(6);
     fixture
         .stack
-        .handle_event(now, RoutedEvent::new(l2cap_data(&pn), Some(RFCOMM_OWNER)));
+        .handle_event(now, RoutedEvent::new(l2cap_data(&pn), Some(RFCOMM_OWNER)))
+        .unwrap();
     fixture.stack.service(now, &mut fixture.fake).unwrap();
     let sabm = control_frame(6, true, frame::control(frame::FrameType::Sabm, true));
     fixture
         .stack
-        .handle_event(now, RoutedEvent::new(l2cap_data(&sabm), Some(RFCOMM_OWNER)));
+        .handle_event(now, RoutedEvent::new(l2cap_data(&sabm), Some(RFCOMM_OWNER)))
+        .unwrap();
     fixture.stack.service(now, &mut fixture.fake).unwrap();
 
     assert_eq!(fixture.stack.hfp().unwrap().dlci(), Some(6));
@@ -534,11 +553,13 @@ fn rfcomm_routes_each_inbound_dlc_to_the_owning_profile() {
     let pn = pn_frame(8);
     fixture
         .stack
-        .handle_event(now, RoutedEvent::new(l2cap_data(&pn), Some(RFCOMM_OWNER)));
+        .handle_event(now, RoutedEvent::new(l2cap_data(&pn), Some(RFCOMM_OWNER)))
+        .unwrap();
     let sabm = control_frame(8, true, frame::control(frame::FrameType::Sabm, true));
     fixture
         .stack
-        .handle_event(now, RoutedEvent::new(l2cap_data(&sabm), Some(RFCOMM_OWNER)));
+        .handle_event(now, RoutedEvent::new(l2cap_data(&sabm), Some(RFCOMM_OWNER)))
+        .unwrap();
     fixture.stack.service(now, &mut fixture.fake).unwrap();
     assert_eq!(fixture.stack.hsp().unwrap().dlci(), Some(8));
 
@@ -546,12 +567,14 @@ fn rfcomm_routes_each_inbound_dlc_to_the_owning_profile() {
     let pn = pn_frame(10);
     fixture
         .stack
-        .handle_event(now, RoutedEvent::new(l2cap_data(&pn), Some(RFCOMM_OWNER)));
+        .handle_event(now, RoutedEvent::new(l2cap_data(&pn), Some(RFCOMM_OWNER)))
+        .unwrap();
     fixture.stack.service(now, &mut fixture.fake).unwrap();
     let sabm = control_frame(10, true, frame::control(frame::FrameType::Sabm, true));
     fixture
         .stack
-        .handle_event(now, RoutedEvent::new(l2cap_data(&sabm), Some(RFCOMM_OWNER)));
+        .handle_event(now, RoutedEvent::new(l2cap_data(&sabm), Some(RFCOMM_OWNER)))
+        .unwrap();
     fixture.stack.service(now, &mut fixture.fake).unwrap();
     assert!(fixture.stack.spp().unwrap().is_connected());
     // HFP still owns only its own DLC.
@@ -564,7 +587,8 @@ fn hfp_and_hsp_share_one_rfcomm_session() {
     let now = bt_classic_core::Instant::ZERO;
     fixture
         .stack
-        .handle_event(now, RoutedEvent::new(connected_event(), None));
+        .handle_event(now, RoutedEvent::new(connected_event(), None))
+        .unwrap();
     open_inbound_mux(&mut fixture);
 
     open_dlc(&mut fixture, 6);
@@ -577,10 +601,13 @@ fn hfp_and_hsp_share_one_rfcomm_session() {
     // Audio Gateway emit a button event and queue one `OK`.
     let before = fixture.fake.sends;
     let frame = data_frame(8, b"AT+CKPD=200\r");
-    fixture.stack.handle_event(
-        now,
-        RoutedEvent::new(l2cap_data(&frame), Some(RFCOMM_OWNER)),
-    );
+    fixture
+        .stack
+        .handle_event(
+            now,
+            RoutedEvent::new(l2cap_data(&frame), Some(RFCOMM_OWNER)),
+        )
+        .unwrap();
     fixture.stack.service(now, &mut fixture.fake).unwrap();
 
     let hsp_events: std::vec::Vec<_> =
@@ -600,10 +627,13 @@ fn hfp_and_hsp_share_one_rfcomm_session() {
     // `AT+BRSF` without producing an HSP button event.
     let before = fixture.fake.sends;
     let frame = data_frame(6, b"AT+BRSF=0\r");
-    fixture.stack.handle_event(
-        now,
-        RoutedEvent::new(l2cap_data(&frame), Some(RFCOMM_OWNER)),
-    );
+    fixture
+        .stack
+        .handle_event(
+            now,
+            RoutedEvent::new(l2cap_data(&frame), Some(RFCOMM_OWNER)),
+        )
+        .unwrap();
     fixture.stack.service(now, &mut fixture.fake).unwrap();
     assert!(
         fixture.fake.sends > before,
@@ -616,31 +646,37 @@ fn hfp_and_hsp_share_one_rfcomm_session() {
 
     // The first opened audio profile owns the single SCO link. A broadcast SCO
     // request must reach only HFP, not both engines.
-    fixture.stack.handle_event(
-        now,
-        RoutedEvent::new(
-            bt_classic_core::Event::ScoConnectionRequest {
-                addr: bt_classic_core::BdAddr::NULL,
-                link_type: bt_classic_core::ScoLinkType::Sco,
-            },
-            None,
-        ),
-    );
+    fixture
+        .stack
+        .handle_event(
+            now,
+            RoutedEvent::new(
+                bt_classic_core::Event::ScoConnectionRequest {
+                    addr: bt_classic_core::BdAddr::NULL,
+                    link_type: bt_classic_core::ScoLinkType::Sco,
+                },
+                None,
+            ),
+        )
+        .unwrap();
     fixture.stack.service(now, &mut fixture.fake).unwrap();
     assert_eq!(fixture.fake.sco_accepts, 1);
 
-    fixture.stack.handle_event(
-        now,
-        RoutedEvent::new(
-            bt_classic_core::Event::ScoConnected {
-                handle: ConnHandle::new(2).unwrap(),
-                acl_handle: handle(),
-                addr: bt_classic_core::BdAddr::NULL,
-                link_type: bt_classic_core::ScoLinkType::Sco,
-            },
-            None,
-        ),
-    );
+    fixture
+        .stack
+        .handle_event(
+            now,
+            RoutedEvent::new(
+                bt_classic_core::Event::ScoConnected {
+                    handle: ConnHandle::new(2).unwrap(),
+                    acl_handle: handle(),
+                    addr: bt_classic_core::BdAddr::NULL,
+                    link_type: bt_classic_core::ScoLinkType::Sco,
+                },
+                None,
+            ),
+        )
+        .unwrap();
     fixture.stack.service(now, &mut fixture.fake).unwrap();
     assert!(fixture.stack.hfp().unwrap().is_audio_active());
     assert!(!fixture.stack.hsp().unwrap().is_audio_active());
@@ -652,31 +688,37 @@ fn link_teardown_resets_every_rfcomm_profile() {
     let now = bt_classic_core::Instant::ZERO;
     fixture
         .stack
-        .handle_event(now, RoutedEvent::new(connected_event(), None));
+        .handle_event(now, RoutedEvent::new(connected_event(), None))
+        .unwrap();
     open_inbound_mux(&mut fixture);
 
     let pn = pn_frame(10);
     fixture
         .stack
-        .handle_event(now, RoutedEvent::new(l2cap_data(&pn), Some(RFCOMM_OWNER)));
+        .handle_event(now, RoutedEvent::new(l2cap_data(&pn), Some(RFCOMM_OWNER)))
+        .unwrap();
     let sabm = control_frame(10, true, frame::control(frame::FrameType::Sabm, true));
     fixture
         .stack
-        .handle_event(now, RoutedEvent::new(l2cap_data(&sabm), Some(RFCOMM_OWNER)));
+        .handle_event(now, RoutedEvent::new(l2cap_data(&sabm), Some(RFCOMM_OWNER)))
+        .unwrap();
     fixture.stack.service(now, &mut fixture.fake).unwrap();
     assert!(fixture.stack.spp().unwrap().is_connected());
 
-    fixture.stack.handle_event(
-        now,
-        RoutedEvent::new(
-            bt_classic_core::Event::Disconnected {
-                handle: handle(),
-                addr: bt_classic_core::BdAddr::NULL,
-                reason: Status::CONNECTION_TERMINATED_BY_LOCAL_HOST,
-            },
-            None,
-        ),
-    );
+    fixture
+        .stack
+        .handle_event(
+            now,
+            RoutedEvent::new(
+                bt_classic_core::Event::Disconnected {
+                    handle: handle(),
+                    addr: bt_classic_core::BdAddr::NULL,
+                    reason: Status::CONNECTION_TERMINATED_BY_LOCAL_HOST,
+                },
+                None,
+            ),
+        )
+        .unwrap();
     fixture.stack.service(now, &mut fixture.fake).unwrap();
 
     assert!(!fixture.stack.spp().unwrap().is_connected());
@@ -696,17 +738,20 @@ fn disconnect_rfcomm_tears_down_every_rfcomm_profile() {
     let now = bt_classic_core::Instant::ZERO;
     fixture
         .stack
-        .handle_event(now, RoutedEvent::new(connected_event(), None));
+        .handle_event(now, RoutedEvent::new(connected_event(), None))
+        .unwrap();
     open_inbound_mux(&mut fixture);
 
     let pn = pn_frame(10);
     fixture
         .stack
-        .handle_event(now, RoutedEvent::new(l2cap_data(&pn), Some(RFCOMM_OWNER)));
+        .handle_event(now, RoutedEvent::new(l2cap_data(&pn), Some(RFCOMM_OWNER)))
+        .unwrap();
     let sabm = control_frame(10, true, frame::control(frame::FrameType::Sabm, true));
     fixture
         .stack
-        .handle_event(now, RoutedEvent::new(l2cap_data(&sabm), Some(RFCOMM_OWNER)));
+        .handle_event(now, RoutedEvent::new(l2cap_data(&sabm), Some(RFCOMM_OWNER)))
+        .unwrap();
     fixture.stack.service(now, &mut fixture.fake).unwrap();
     assert!(fixture.stack.spp().unwrap().is_connected());
 
@@ -742,7 +787,8 @@ fn deadlines_aggregate_the_session_and_profiles() {
     let now = bt_classic_core::Instant::ZERO;
     fixture
         .stack
-        .handle_event(now, RoutedEvent::new(connected_event(), None));
+        .handle_event(now, RoutedEvent::new(connected_event(), None))
+        .unwrap();
     assert_eq!(fixture.stack.next_deadline(), None);
 
     // Start an outbound SPP DLC. RFCOMM opens its multiplexer and arms the
@@ -755,19 +801,22 @@ fn deadlines_aggregate_the_session_and_profiles() {
         .unwrap();
     fixture.stack.service(now, &mut fixture.fake).unwrap();
 
-    fixture.stack.handle_event(
-        now,
-        RoutedEvent::new(
-            bt_classic_core::Event::L2capChannelOpened {
-                handle: handle(),
-                cid: cid(),
-                psm: bt_classic_rfcomm::PSM,
-                mtu: 672,
-                direction: ChannelDirection::Outbound,
-            },
-            Some(RFCOMM_OWNER),
-        ),
-    );
+    fixture
+        .stack
+        .handle_event(
+            now,
+            RoutedEvent::new(
+                bt_classic_core::Event::L2capChannelOpened {
+                    handle: handle(),
+                    cid: cid(),
+                    psm: bt_classic_rfcomm::PSM,
+                    mtu: 672,
+                    direction: ChannelDirection::Outbound,
+                },
+                Some(RFCOMM_OWNER),
+            ),
+        )
+        .unwrap();
 
     let session_deadline = fixture.stack.next_deadline();
     assert!(
@@ -787,20 +836,24 @@ fn avrcp_events_do_not_touch_the_a2dp_source() {
     let now = bt_classic_core::Instant::ZERO;
     fixture
         .stack
-        .handle_event(now, RoutedEvent::new(connected_event(), None));
+        .handle_event(now, RoutedEvent::new(connected_event(), None))
+        .unwrap();
 
     // An AVRCP-owned channel closes; A2DP never sees it.
-    fixture.stack.handle_event(
-        now,
-        RoutedEvent::new(
-            bt_classic_core::Event::L2capChannelClosed {
-                handle: handle(),
-                cid: ChannelId::new(0x41).unwrap(),
-                reason: Status::SUCCESS,
-            },
-            Some(AVRCP_OWNER),
-        ),
-    );
+    fixture
+        .stack
+        .handle_event(
+            now,
+            RoutedEvent::new(
+                bt_classic_core::Event::L2capChannelClosed {
+                    handle: handle(),
+                    cid: ChannelId::new(0x41).unwrap(),
+                    reason: Status::SUCCESS,
+                },
+                Some(AVRCP_OWNER),
+            ),
+        )
+        .unwrap();
 
     assert!(fixture.stack.a2dp_source().is_some());
     // The A2DP source is still constructed and idle after an AVRCP-only event.

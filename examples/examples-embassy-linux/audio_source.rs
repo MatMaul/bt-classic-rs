@@ -1360,7 +1360,9 @@ impl Application for AudioSourceApp {
 
         // The composed stack delivers the core event to the owning facade and
         // drains the shared RFCOMM session.
-        self.stack.handle_event(now, RoutedEvent::new(event, owner));
+        if let Err(error) = self.stack.handle_event(now, RoutedEvent::new(event, owner)) {
+            println!("stack event error: {error:?}");
+        }
     }
 
     fn handle_core_error(&mut self, error: Error) {
@@ -1377,7 +1379,9 @@ impl Application for AudioSourceApp {
     }
 
     fn handle_timeout(&mut self, now: Instant) {
-        self.stack.handle_timeout(now);
+        if let Err(error) = self.stack.handle_timeout(now) {
+            println!("stack timeout error: {error:?}");
+        }
         self.service_call(now);
         self.service_ring(now);
         if self

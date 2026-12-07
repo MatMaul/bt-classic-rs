@@ -1156,9 +1156,9 @@ impl<'a, const ...> ComposedStack<'a, ...> {
     pub fn new(config: Config, media: Media<'a>) -> Result<Self, Error>;
     pub fn register(&self, core: &mut impl HostOps) -> Result<(), Error>;
     pub fn listen(&mut self, now: Instant) -> Result<(), Error>;
-    pub fn handle_event(&mut self, now: Instant, routed: RoutedEvent<'_>);
+    pub fn handle_event(&mut self, now: Instant, routed: RoutedEvent<'_>) -> Result<(), Error>;
     pub fn service(&mut self, now: Instant, core: &mut impl HostOps) -> Result<(), Error>;
-    pub fn handle_timeout(&mut self, now: Instant);
+    pub fn handle_timeout(&mut self, now: Instant) -> Result<(), Error>;
     pub fn next_deadline(&self) -> Option<Instant>;
     pub fn disconnect_rfcomm(&mut self, now: Instant) -> Result<(), Error>;
 

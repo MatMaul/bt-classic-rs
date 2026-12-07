@@ -175,7 +175,9 @@ impl Application for ComposedApp {
 
         // The composed stack routes this event to the owning facade and drains
         // the shared RFCOMM session.
-        self.stack.handle_event(now, RoutedEvent::new(event, owner));
+        if let Err(error) = self.stack.handle_event(now, RoutedEvent::new(event, owner)) {
+            println!("stack event error: {error:?}");
+        }
 
         while let Some(event) = self
             .stack
@@ -265,7 +267,9 @@ impl Application for ComposedApp {
     }
 
     fn handle_timeout(&mut self, now: Instant) {
-        self.stack.handle_timeout(now);
+        if let Err(error) = self.stack.handle_timeout(now) {
+            println!("stack timeout error: {error:?}");
+        }
         if let Some(deadline) = self.reconnect_at
             && Instant::reached(now, deadline)
         {

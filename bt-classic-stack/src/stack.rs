@@ -280,16 +280,12 @@ impl<'a> A2dpFacade<'a> {
         }
     }
 
-    fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) {
+    fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Error> {
         match self {
             #[cfg(feature = "a2dp-source")]
-            Self::Source(source) => {
-                let _ = source.handle_core_event(now, event);
-            }
+            Self::Source(source) => source.handle_core_event(now, event).map_err(Error::A2dp),
             #[cfg(feature = "a2dp-sink")]
-            Self::Sink(sink) => {
-                let _ = sink.handle_core_event(now, event);
-            }
+            Self::Sink(sink) => sink.handle_core_event(now, event).map_err(Error::A2dp),
         }
     }
 
@@ -381,16 +377,14 @@ impl AvrcpFacade {
         }
     }
 
-    fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) {
+    fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Error> {
         match self {
             #[cfg(feature = "avrcp-target")]
-            Self::Target(target) => {
-                let _ = target.handle_core_event(now, event);
-            }
+            Self::Target(target) => target.handle_core_event(now, event).map_err(Error::Avrcp),
             #[cfg(feature = "avrcp-controller")]
-            Self::Controller(controller) => {
-                let _ = controller.handle_core_event(now, event);
-            }
+            Self::Controller(controller) => controller
+                .handle_core_event(now, event)
+                .map_err(Error::Avrcp),
         }
     }
 
@@ -762,10 +756,15 @@ impl<
     /// resulting [`RfcommEvent`] is delivered to the profile that owns the
     /// server channel or DLCI. Other facades receive the event when
     /// [`RoutedEvent::is_for`] matches their owner.
-    pub fn handle_event(&mut self, now: Instant, routed: RoutedEvent<'_>) {
+    ///
+    /// Every facade still receives the event when an earlier one fails. The
+    /// first failure is logged and returned so the caller can react to it.
+    pub fn handle_event(&mut self, now: Instant, routed: RoutedEvent<'_>) -> Result<(), Error> {
+        let mut error = None;
+
         if is_rfcomm_event(&routed.event) {
-            let _ = self.mux.handle_core_event(now, &routed.event);
-            self.drain_rfcomm(now);
+            note_error(&mut error, self.mux.handle_core_event(now, &routed.event));
+            note_error(&mut error, self.drain_rfcomm(now));
         }
         if matches!(routed.event, Event::Disconnected { .. }) {
             // The session usually closes every DLC and emits `Closed` events
@@ -787,14 +786,14 @@ impl<
         if routed.is_for(A2DP_OWNER)
             && let Some(a2dp) = self.a2dp.as_mut()
         {
-            a2dp.handle_core_event(now, &routed.event);
+            note_error(&mut error, a2dp.handle_core_event(now, &routed.event));
         }
 
         #[cfg(any(feature = "avrcp-target", feature = "avrcp-controller"))]
         if routed.is_for(AVRCP_OWNER)
             && let Some(avrcp) = self.avrcp.as_mut()
         {
-            avrcp.handle_core_event(now, &routed.event);
+            note_error(&mut error, avrcp.handle_core_event(now, &routed.event));
         }
 
         #[cfg(any(
@@ -809,13 +808,19 @@ impl<
                     #[cfg(any(feature = "hfp-ag", feature = "hfp-hf"))]
                     Some(Slot::Hfp) => {
                         if let Some(hfp) = self.hfp.as_mut() {
-                            let _ = hfp.handle_core_event(now, &routed.event, &mut self.mux);
+                            note_error(
+                                &mut error,
+                                hfp.handle_core_event(now, &routed.event, &mut self.mux),
+                            );
                         }
                     }
                     #[cfg(any(feature = "hsp-ag", feature = "hsp-hs"))]
                     Some(Slot::Hsp) => {
                         if let Some(hsp) = self.hsp.as_mut() {
-                            let _ = hsp.handle_core_event(now, &routed.event, &mut self.mux);
+                            note_error(
+                                &mut error,
+                                hsp.handle_core_event(now, &routed.event, &mut self.mux),
+                            );
                         }
                     }
                     _ => {}
@@ -823,11 +828,17 @@ impl<
             } else {
                 #[cfg(any(feature = "hfp-ag", feature = "hfp-hf"))]
                 if let Some(hfp) = self.hfp.as_mut() {
-                    let _ = hfp.handle_core_event(now, &routed.event, &mut self.mux);
+                    note_error(
+                        &mut error,
+                        hfp.handle_core_event(now, &routed.event, &mut self.mux),
+                    );
                 }
                 #[cfg(any(feature = "hsp-ag", feature = "hsp-hs"))]
                 if let Some(hsp) = self.hsp.as_mut() {
-                    let _ = hsp.handle_core_event(now, &routed.event, &mut self.mux);
+                    note_error(
+                        &mut error,
+                        hsp.handle_core_event(now, &routed.event, &mut self.mux),
+                    );
                 }
             }
         }
@@ -836,22 +847,27 @@ impl<
         if routed.is_for(SPP_OWNER)
             && let Some(spp) = self.spp.as_mut()
         {
-            let _ = spp.handle_core_event(now, &routed.event, &mut self.mux);
+            note_error(
+                &mut error,
+                spp.handle_core_event(now, &routed.event, &mut self.mux),
+            );
         }
 
         #[cfg(any(feature = "pbap-server", feature = "map-server"))]
         if routed.is_for(OBEX_OWNER)
             && let Some(obex) = self.obex.as_mut()
         {
-            let _ = obex.handle_core_event(now, &routed.event);
+            note_error(&mut error, obex.handle_core_event(now, &routed.event));
         }
 
         #[cfg(feature = "map-server")]
         if routed.is_for(MAP_NOTIFICATION_OWNER)
             && let Some(mns) = self.map_notification.as_mut()
         {
-            let _ = mns.handle_core_event(now, &routed.event);
+            note_error(&mut error, mns.handle_core_event(now, &routed.event));
         }
+
+        error.map_or(Ok(()), Err)
     }
 
     /// Polls every facade, applies the queued actions with the correct owner,
@@ -921,14 +937,18 @@ impl<
         }
 
         self.pending.retry(core, now)?;
-        self.drain_rfcomm(now);
+        self.drain_rfcomm(now)?;
         Ok(())
     }
 
     /// Expires every profile timer and the shared session.
-    pub fn handle_timeout(&mut self, now: Instant) {
+    ///
+    /// Returns the first facade error produced while draining the resulting
+    /// RFCOMM events, after every timer has still been serviced.
+    pub fn handle_timeout(&mut self, now: Instant) -> Result<(), Error> {
+        let mut error = None;
         self.mux.handle_timeout(now);
-        self.drain_rfcomm(now);
+        note_error(&mut error, self.drain_rfcomm(now));
 
         #[cfg(any(feature = "a2dp-source", feature = "a2dp-sink"))]
         if let Some(a2dp) = self.a2dp.as_mut() {
@@ -965,7 +985,8 @@ impl<
             mns.handle_timeout(now);
         }
 
-        self.drain_rfcomm(now);
+        note_error(&mut error, self.drain_rfcomm(now));
+        error.map_or(Ok(()), Err)
     }
 
     /// Returns the earliest deadline across the shared session and every
@@ -1036,13 +1057,18 @@ impl<
         {
             self.active_audio = None;
         }
-        self.drain_rfcomm(now);
-        match result {
-            Ok(()) => Ok(()),
-            Err(bt_classic_rfcomm::Error::UnexpectedState)
-            | Err(bt_classic_rfcomm::Error::NotFound) => Ok(()),
-            Err(error) => Err(Error::Rfcomm(error)),
-        }
+        let mut error = None;
+        note_error(
+            &mut error,
+            match result {
+                Ok(())
+                | Err(bt_classic_rfcomm::Error::UnexpectedState)
+                | Err(bt_classic_rfcomm::Error::NotFound) => Ok(()),
+                Err(error) => Err(Error::Rfcomm(error)),
+            },
+        );
+        note_error(&mut error, self.drain_rfcomm(now));
+        error.map_or(Ok(()), Err)
     }
 
     /// Returns whether any enabled profile uses the shared RFCOMM session.
@@ -1176,7 +1202,8 @@ impl<
         self.mux.handle()
     }
 
-    fn drain_rfcomm(&mut self, now: Instant) {
+    fn drain_rfcomm(&mut self, now: Instant) -> Result<(), Error> {
+        let mut error = None;
         while let Some(step) = self.mux.poll_step(now) {
             match step {
                 MuxEvent::Routed { key, event } => match event {
@@ -1184,10 +1211,13 @@ impl<
                         handle,
                         dlci,
                         server_channel,
-                    } => self.on_incoming(now, key, handle, dlci, server_channel),
+                    } => note_error(
+                        &mut error,
+                        self.on_incoming(now, key, handle, dlci, server_channel),
+                    ),
                     event => {
                         let borrowed = event.as_event();
-                        self.deliver(Some(key), now, &borrowed);
+                        note_error(&mut error, self.deliver(Some(key), now, &borrowed));
                     }
                 },
                 MuxEvent::Unrouted(event) => {
@@ -1203,12 +1233,15 @@ impl<
                         _ => None,
                     };
                     match slot {
-                        Some(slot) => self.deliver(Some(slot), now, &borrowed),
-                        None => self.broadcast(now, &borrowed),
+                        Some(slot) => {
+                            note_error(&mut error, self.deliver(Some(slot), now, &borrowed));
+                        }
+                        None => note_error(&mut error, self.broadcast(now, &borrowed)),
                     }
                 }
             }
         }
+        error.map_or(Ok(()), Err)
     }
 
     fn on_incoming(
@@ -1218,9 +1251,10 @@ impl<
         handle: bt_classic_core::ConnHandle,
         dlci: u8,
         server_channel: u8,
-    ) {
+    ) -> Result<(), Error> {
         let _ = handle;
         let _ = server_channel;
+        let mut error = None;
 
         #[cfg(any(feature = "hfp-ag", feature = "hfp-hf"))]
         if slot == Slot::Hfp {
@@ -1229,12 +1263,12 @@ impl<
                 .as_ref()
                 .is_some_and(|hfp| hfp.owns_channel(server_channel));
             if claimed {
-                let _ = self.mux.accept(now, dlci);
+                note_error(&mut error, self.mux.accept(now, dlci));
             } else {
                 self.mux.unbind(dlci);
-                let _ = self.mux.reject(now, dlci);
+                note_error(&mut error, self.mux.reject(now, dlci));
             }
-            return;
+            return error.map_or(Ok(()), Err);
         }
 
         #[cfg(any(feature = "hsp-ag", feature = "hsp-hs"))]
@@ -1244,12 +1278,12 @@ impl<
                 .as_ref()
                 .is_some_and(|hsp| hsp.owns_channel(server_channel));
             if claimed {
-                let _ = self.mux.accept(now, dlci);
+                note_error(&mut error, self.mux.accept(now, dlci));
             } else {
                 self.mux.unbind(dlci);
-                let _ = self.mux.reject(now, dlci);
+                note_error(&mut error, self.mux.reject(now, dlci));
             }
-            return;
+            return error.map_or(Ok(()), Err);
         }
 
         #[cfg(feature = "spp")]
@@ -1260,17 +1294,17 @@ impl<
                 .is_some_and(|spp| spp.owns_server_channel(server_channel));
             if !owns {
                 self.mux.unbind(dlci);
-                let _ = self.mux.reject(now, dlci);
-                return;
+                note_error(&mut error, self.mux.reject(now, dlci));
+                return error.map_or(Ok(()), Err);
             }
             if let Some(spp) = self.spp.as_mut() {
                 if spp.config().rfcomm.auto_accept {
-                    let _ = self.mux.accept(now, dlci);
+                    note_error(&mut error, self.mux.accept(now, dlci));
                 } else {
                     spp.handle_incoming(now, handle, dlci, server_channel);
                 }
             }
-            return;
+            return error.map_or(Ok(()), Err);
         }
 
         #[cfg(any(feature = "pbap-server", feature = "map-server"))]
@@ -1281,12 +1315,12 @@ impl<
                     dlci,
                     server_channel,
                 };
-                let _ = obex.handle_rfcomm_event(now, &event);
+                note_error(&mut error, obex.handle_rfcomm_event(now, &event));
             } else {
                 self.mux.unbind(dlci);
-                let _ = self.mux.reject(now, dlci);
+                note_error(&mut error, self.mux.reject(now, dlci));
             }
-            return;
+            return error.map_or(Ok(()), Err);
         }
 
         #[cfg(feature = "map-server")]
@@ -1297,17 +1331,18 @@ impl<
                     dlci,
                     server_channel,
                 };
-                let _ = mns.handle_rfcomm_event(now, &event);
+                note_error(&mut error, mns.handle_rfcomm_event(now, &event));
             } else {
                 self.mux.unbind(dlci);
-                let _ = self.mux.reject(now, dlci);
+                note_error(&mut error, self.mux.reject(now, dlci));
             }
-            return;
+            return error.map_or(Ok(()), Err);
         }
 
         let _ = slot;
         self.mux.unbind(dlci);
-        let _ = self.mux.reject(now, dlci);
+        note_error(&mut error, self.mux.reject(now, dlci));
+        error.map_or(Ok(()), Err)
     }
 
     fn infer_slot(&mut self) -> Option<Slot> {
@@ -1332,8 +1367,15 @@ impl<
         None
     }
 
-    fn deliver(&mut self, slot: Option<Slot>, now: Instant, event: &RfcommEvent<'_>) {
+    fn deliver(
+        &mut self,
+        slot: Option<Slot>,
+        now: Instant,
+        event: &RfcommEvent<'_>,
+    ) -> Result<(), Error> {
         let _ = (now, event);
+        #[allow(unused_mut)]
+        let mut error = None;
         #[cfg(any(
             feature = "hfp-ag",
             feature = "hfp-hf",
@@ -1365,19 +1407,19 @@ impl<
             #[cfg(feature = "spp")]
             Some(Slot::Spp) => {
                 if let Some(spp) = self.spp.as_mut() {
-                    let _ = spp.handle_rfcomm_event(now, event);
+                    note_error(&mut error, spp.handle_rfcomm_event(now, event));
                 }
             }
             #[cfg(any(feature = "pbap-server", feature = "map-server"))]
             Some(Slot::Obex) => {
                 if let Some(obex) = self.obex.as_mut() {
-                    let _ = obex.handle_rfcomm_event(now, event);
+                    note_error(&mut error, obex.handle_rfcomm_event(now, event));
                 }
             }
             #[cfg(feature = "map-server")]
             Some(Slot::MapNotification) => {
                 if let Some(mns) = self.map_notification.as_mut() {
-                    let _ = mns.handle_rfcomm_event(now, event);
+                    note_error(&mut error, mns.handle_rfcomm_event(now, event));
                 }
             }
             _ => {}
@@ -1391,10 +1433,13 @@ impl<
         if matches!(event, RfcommEvent::Closed { .. }) {
             self.recompute_active_audio();
         }
+        error.map_or(Ok(()), Err)
     }
 
-    fn broadcast(&mut self, now: Instant, event: &RfcommEvent<'_>) {
+    fn broadcast(&mut self, now: Instant, event: &RfcommEvent<'_>) -> Result<(), Error> {
         let _ = (now, event);
+        #[allow(unused_mut)]
+        let mut error = None;
         // An unrouted `ChannelOpened` has no valid audio slot; `infer_slot`
         // already failed above. Do not let both audio cores race to claim it.
         #[cfg(any(feature = "hfp-ag", feature = "hfp-hf"))]
@@ -1411,15 +1456,15 @@ impl<
         }
         #[cfg(feature = "spp")]
         if let Some(spp) = self.spp.as_mut() {
-            let _ = spp.handle_rfcomm_event(now, event);
+            note_error(&mut error, spp.handle_rfcomm_event(now, event));
         }
         #[cfg(any(feature = "pbap-server", feature = "map-server"))]
         if let Some(obex) = self.obex.as_mut() {
-            let _ = obex.handle_rfcomm_event(now, event);
+            note_error(&mut error, obex.handle_rfcomm_event(now, event));
         }
         #[cfg(feature = "map-server")]
         if let Some(mns) = self.map_notification.as_mut() {
-            let _ = mns.handle_rfcomm_event(now, event);
+            note_error(&mut error, mns.handle_rfcomm_event(now, event));
         }
         #[cfg(any(
             feature = "hfp-ag",
@@ -1430,6 +1475,7 @@ impl<
         if matches!(event, RfcommEvent::Closed { .. }) {
             self.recompute_active_audio();
         }
+        error.map_or(Ok(()), Err)
     }
 
     #[cfg(any(
@@ -1501,4 +1547,25 @@ fn is_sco_event(event: &Event<'_>) -> bool {
 
 fn is_rfcomm_event(event: &Event<'_>) -> bool {
     matches!(event, Event::Connected { .. } | Event::Disconnected { .. }) || event.l2cap().is_some()
+}
+
+/// Records a facade failure, logging it and keeping the first one for the
+/// caller.
+///
+/// Delivery to the remaining facades continues after a failure, so a single
+/// event cannot starve the profiles that follow it in the routing order. The
+/// caller receives the first error, while every error is still logged when a
+/// logging backend is enabled.
+fn note_error<E: Into<Error>>(first: &mut Option<Error>, result: Result<(), E>) {
+    let Err(failure) = result else {
+        return;
+    };
+    let failure = failure.into();
+    bt_classic_core::warn!("stack", "profile event delivery failed", |line| {
+        use core::fmt::Write as _;
+        let _ = core::write!(line, " {failure}");
+    });
+    if first.is_none() {
+        *first = Some(failure);
+    }
 }

@@ -68,7 +68,7 @@
 //! stack.register(&mut core)?;
 //! stack.listen(now)?;
 //! // For each routed core event:
-//! stack.handle_event(now, routed);
+//! stack.handle_event(now, routed)?;
 //! // Each service pass:
 //! stack.service(now, &mut core)?;
 //! ```

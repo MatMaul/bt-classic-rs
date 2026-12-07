@@ -67,7 +67,7 @@ while let Some(event) = stack.hfp().and_then(|hfp| hfp.poll_event()) { /* ... */
 while let Some(event) = stack.hsp().and_then(|hsp| hsp.poll_event()) { /* ... */ }
 
 // For every routed core event:
-stack.handle_event(now, routed);
+stack.handle_event(now, routed)?;
 
 // Every service pass:
 stack.service(now, &mut core)?;
