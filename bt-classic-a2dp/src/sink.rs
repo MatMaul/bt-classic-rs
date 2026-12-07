@@ -7,7 +7,7 @@ use bt_classic_core::collections::Deque;
 use bt_classic_core::pcm::PcmRing;
 use bt_classic_core::{
     BdAddr, ChannelId, ConnHandle, CoreEventHandler, Duration, Error as CoreError, Event, Instant,
-    L2capAction, L2capEvent, LinkEvent,
+    L2capAction, L2capEvent, LinkEvent, OwnerId, Registrar, StackOps, Timeline, assign_owner,
 };
 use bt_classic_sbc::{Decoder, Preferences};
 
@@ -1161,19 +1161,17 @@ impl bt_classic_core::ActionSource for A2dpSink<'_> {
     }
 }
 
-impl bt_classic_core::Profile for A2dpSink<'_> {
-    type Error = Error;
-
-    fn register(&self, stack: &mut impl bt_classic_core::StackOps) -> Result<(), CoreError> {
-        self.register_psms(stack)
+impl Registrar for A2dpSink<'_> {
+    fn register<S: StackOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Error> {
+        self.register_psms(stack)?;
+        assign_owner(stack, crate::AVDTP_PSM, owner)?;
+        Ok(())
     }
+}
 
-    fn listen(&mut self, now: Instant) -> Result<(), Error> {
-        A2dpSink::listen(self, now)
-    }
-
-    fn is_listening(&self) -> bool {
-        self.listening
+impl Timeline for A2dpSink<'_> {
+    fn handle_timeout(&mut self, now: Instant) {
+        A2dpSink::handle_timeout(self, now);
     }
 
     fn next_deadline(&self) -> Option<Instant> {
@@ -1181,12 +1179,18 @@ impl bt_classic_core::Profile for A2dpSink<'_> {
     }
 }
 
+impl bt_classic_core::Listening for A2dpSink<'_> {
+    fn listen(&mut self, now: Instant) -> Result<(), Error> {
+        A2dpSink::listen(self, now)
+    }
+
+    fn is_listening(&self) -> bool {
+        self.listening
+    }
+}
+
 impl<'a> CoreEventHandler for A2dpSink<'a> {
     type Error = Error;
-
-    fn owned_psms(&self) -> &[u16] {
-        &[crate::AVDTP_PSM]
-    }
 
     fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Self::Error> {
         A2dpSink::handle_core_event(self, now, event)

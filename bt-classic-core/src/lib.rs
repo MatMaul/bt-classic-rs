@@ -85,6 +85,7 @@ extern crate std;
 pub mod action;
 pub mod addr;
 pub mod collections;
+pub mod driver;
 mod error;
 pub mod event;
 pub mod gap;
@@ -112,6 +113,7 @@ pub use action::{ActionSource, L2capAction, ProfileAction, drive, drive_for};
 pub use addr::{
     BdAddr, ClassOfDevice, ConnHandle, IoCapabilities, LinkKey, LinkKeyType, PinCode, Role,
 };
+pub use driver::Driver;
 pub use error::Error;
 pub use event::{Event, L2capEvent, LinkEvent, RoutedEvent, SdpEvent};
 pub use gap::{
@@ -134,8 +136,8 @@ pub use l2cap::{
     SIGNALING_CID,
 };
 pub use ops::{
-    CoreEventHandler, DynCoreEventHandler, Profile, RoutedHandler, StackOps, assign_owners,
-    dispatch,
+    ActionProfile, CoreEventHandler, DynCoreEventHandler, Listening, ListeningProfile, Profile,
+    Registrar, RoutedHandler, StackOps, Timeline, assign_owner, dispatch,
 };
 #[cfg(feature = "alloc")]
 pub use owned_event::{OwnedDeviceInfo, OwnedEvent};

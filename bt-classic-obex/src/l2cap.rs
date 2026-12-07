@@ -9,8 +9,9 @@
 use bt_classic_core::collections::Deque;
 use bt_classic_core::{
     BdAddr, ChannelDirection, ChannelId, ConnHandle, ConnectionResult, CoreEventHandler, Event,
-    Instant, L2capAction, L2capChannelParams, L2capEvent, LinkEvent, PsmPolicy, SdpEvent,
-    SecurityRequirements, SecurityState, StackOps, Status, Uuid, sdp::SDP_PSM,
+    Instant, L2capAction, L2capChannelParams, L2capEvent, LinkEvent, Listening, OwnerId, PsmPolicy,
+    Registrar, SdpEvent, SecurityRequirements, SecurityState, StackOps, Status, Timeline, Uuid,
+    assign_owner, sdp::SDP_PSM,
 };
 
 use crate::error::Error;
@@ -371,6 +372,12 @@ impl<
             return Ok(());
         }
         self.begin_connect(handle, psm)
+    }
+
+    /// Returns whether the adapter is accepting inbound OBEX channels.
+    #[must_use]
+    pub const fn is_listening(&self) -> bool {
+        self.listening
     }
 
     /// Makes a server session ready to accept inbound OBEX channels.
@@ -1077,11 +1084,56 @@ impl<
 {
     type Error = Error;
 
-    fn owned_psms(&self) -> &[u16] {
-        core::slice::from_ref(&self.local_psm)
-    }
-
     fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Self::Error> {
         ObexL2cap::handle_core_event(self, now, event)
+    }
+}
+
+impl<
+    const PACKET: usize,
+    const BODY: usize,
+    const ACTIONS: usize,
+    const EVENTS: usize,
+    const OUT: usize,
+> Registrar for ObexL2cap<PACKET, BODY, ACTIONS, EVENTS, OUT>
+{
+    fn register<S: StackOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Error> {
+        self.register_psms(stack)?;
+        assign_owner(stack, self.local_psm, owner)?;
+        Ok(())
+    }
+}
+
+impl<
+    const PACKET: usize,
+    const BODY: usize,
+    const ACTIONS: usize,
+    const EVENTS: usize,
+    const OUT: usize,
+> Timeline for ObexL2cap<PACKET, BODY, ACTIONS, EVENTS, OUT>
+{
+    fn handle_timeout(&mut self, now: Instant) {
+        ObexL2cap::handle_timeout(self, now);
+    }
+
+    fn next_deadline(&self) -> Option<Instant> {
+        ObexL2cap::next_deadline(self)
+    }
+}
+
+impl<
+    const PACKET: usize,
+    const BODY: usize,
+    const ACTIONS: usize,
+    const EVENTS: usize,
+    const OUT: usize,
+> Listening for ObexL2cap<PACKET, BODY, ACTIONS, EVENTS, OUT>
+{
+    fn listen(&mut self, now: Instant) -> Result<(), Error> {
+        ObexL2cap::listen(self, now)
+    }
+
+    fn is_listening(&self) -> bool {
+        ObexL2cap::is_listening(self)
     }
 }

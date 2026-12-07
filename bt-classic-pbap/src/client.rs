@@ -7,8 +7,8 @@
 //! shared `RfcommSession` and applies the RFCOMM actions this facade emits.
 
 use bt_classic_core::{
-    ConnHandle, CoreEventHandler, Event, Instant, L2capAction, L2capEvent, LinkEvent, SdpEvent,
-    sdp::SDP_PSM,
+    ConnHandle, CoreEventHandler, Event, Instant, L2capAction, L2capEvent, LinkEvent, OwnerId,
+    Registrar, SdpEvent, StackOps, Timeline, sdp::SDP_PSM,
 };
 use bt_classic_obex::sdp::{Bearer, BearerPreference};
 use bt_classic_obex::{
@@ -761,11 +761,38 @@ impl<
 {
     type Error = Error;
 
-    fn owned_psms(&self) -> &[u16] {
-        &[bt_classic_obex::PSM]
-    }
-
     fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Self::Error> {
         PbapClient::handle_core_event(self, now, event)
+    }
+}
+
+impl<
+    const PACKET: usize,
+    const BODY: usize,
+    const ACTIONS: usize,
+    const EVENTS: usize,
+    const OUT: usize,
+> Registrar for PbapClient<PACKET, BODY, ACTIONS, EVENTS, OUT>
+{
+    fn register<S: StackOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Error> {
+        Registrar::register(&self.l2cap, stack, owner)?;
+        Ok(())
+    }
+}
+
+impl<
+    const PACKET: usize,
+    const BODY: usize,
+    const ACTIONS: usize,
+    const EVENTS: usize,
+    const OUT: usize,
+> Timeline for PbapClient<PACKET, BODY, ACTIONS, EVENTS, OUT>
+{
+    fn handle_timeout(&mut self, now: Instant) {
+        PbapClient::handle_timeout(self, now);
+    }
+
+    fn next_deadline(&self) -> Option<Instant> {
+        PbapClient::next_deadline(self)
     }
 }

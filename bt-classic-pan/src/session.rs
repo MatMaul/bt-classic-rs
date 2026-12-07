@@ -3,8 +3,8 @@
 use bt_classic_core::collections::{Deque, Vec};
 use bt_classic_core::{
     BdAddr, ChannelDirection, ChannelId, ConnHandle, ConnectionResult, CoreEventHandler,
-    Error as CoreError, Event, Instant, L2capAction, L2capEvent, LinkEvent, SdpEvent,
-    SecurityState, Status, sdp::SDP_PSM,
+    Error as CoreError, Event, Instant, L2capAction, L2capEvent, LinkEvent, Listening, OwnerId,
+    Registrar, SdpEvent, SecurityState, StackOps, Status, Timeline, assign_owner, sdp::SDP_PSM,
 };
 
 use crate::bnep::{
@@ -1222,11 +1222,59 @@ impl<
 {
     type Error = Error;
 
-    fn owned_psms(&self) -> &[u16] {
-        &[crate::bnep::PSM]
-    }
-
     fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Self::Error> {
         Pan::handle_core_event(self, now, event)
+    }
+}
+
+impl<
+    const LINKS: usize,
+    const BUFFER: usize,
+    const ACTIONS: usize,
+    const EVENTS: usize,
+    const OUT: usize,
+    const FILTERS: usize,
+> Registrar for Pan<LINKS, BUFFER, ACTIONS, EVENTS, OUT, FILTERS>
+{
+    fn register<S: StackOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Error> {
+        self.register_psms(stack)?;
+        assign_owner(stack, crate::bnep::PSM, owner)?;
+        Ok(())
+    }
+}
+
+impl<
+    const LINKS: usize,
+    const BUFFER: usize,
+    const ACTIONS: usize,
+    const EVENTS: usize,
+    const OUT: usize,
+    const FILTERS: usize,
+> Timeline for Pan<LINKS, BUFFER, ACTIONS, EVENTS, OUT, FILTERS>
+{
+    fn handle_timeout(&mut self, now: Instant) {
+        Pan::handle_timeout(self, now);
+    }
+
+    fn next_deadline(&self) -> Option<Instant> {
+        Pan::next_deadline(self)
+    }
+}
+
+impl<
+    const LINKS: usize,
+    const BUFFER: usize,
+    const ACTIONS: usize,
+    const EVENTS: usize,
+    const OUT: usize,
+    const FILTERS: usize,
+> Listening for Pan<LINKS, BUFFER, ACTIONS, EVENTS, OUT, FILTERS>
+{
+    fn listen(&mut self, now: Instant) -> Result<(), Error> {
+        Pan::listen(self, now)
+    }
+
+    fn is_listening(&self) -> bool {
+        Pan::is_listening(self)
     }
 }

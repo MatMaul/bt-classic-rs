@@ -13,7 +13,8 @@ use bt_classic_core::{debug, info, warn};
 use bt_classic_core::collections::{Deque, Vec};
 use bt_classic_core::{
     ChannelDirection, ChannelId, ConnHandle, ConnectionResult, CoreEventHandler, Duration, Event,
-    Instant, L2capAction, L2capChannelParams, L2capEvent, LinkEvent, PsmPolicy, Status,
+    Instant, L2capAction, L2capChannelParams, L2capEvent, LinkEvent, OwnerId, PsmPolicy, Registrar,
+    Status, Timeline, assign_owner,
 };
 
 use crate::error::{Error, FrameError};
@@ -452,12 +453,42 @@ impl<
 {
     type Error = Error;
 
-    fn owned_psms(&self) -> &[u16] {
-        &[crate::PSM]
-    }
-
     fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Self::Error> {
         RfcommSession::handle_core_event(self, now, event)
+    }
+}
+
+impl<
+    const MAX_DLCS: usize,
+    const TX_CAPACITY: usize,
+    const RX_BACKLOG: usize,
+    const MAX_EVENTS: usize,
+> Registrar for RfcommSession<MAX_DLCS, TX_CAPACITY, RX_BACKLOG, MAX_EVENTS>
+{
+    fn register<S: bt_classic_core::StackOps>(
+        &self,
+        stack: &mut S,
+        owner: OwnerId,
+    ) -> Result<(), Self::Error> {
+        self.register_psms(stack)?;
+        assign_owner(stack, crate::PSM, owner)?;
+        Ok(())
+    }
+}
+
+impl<
+    const MAX_DLCS: usize,
+    const TX_CAPACITY: usize,
+    const RX_BACKLOG: usize,
+    const MAX_EVENTS: usize,
+> Timeline for RfcommSession<MAX_DLCS, TX_CAPACITY, RX_BACKLOG, MAX_EVENTS>
+{
+    fn handle_timeout(&mut self, now: Instant) {
+        RfcommSession::handle_timeout(self, now);
+    }
+
+    fn next_deadline(&self) -> Option<Instant> {
+        RfcommSession::next_deadline(self)
     }
 }
 

@@ -12,8 +12,8 @@ use bt_classic_core::collections::{Deque, Vec};
 
 use bt_classic_core::{
     BdAddr, ChannelDirection, ChannelId, ConnHandle, ConnectionResult, CoreEventHandler,
-    Error as CoreError, Event, Instant, L2capAction, L2capEvent, LinkEvent, SdpEvent,
-    SecurityState, Status, sdp::SDP_PSM,
+    Error as CoreError, Event, Instant, L2capAction, L2capEvent, LinkEvent, OwnerId, Registrar,
+    SdpEvent, SecurityState, StackOps, Status, Timeline, assign_owner, sdp::SDP_PSM,
 };
 
 use crate::common::{OutMessage, QueuedAction, QueuedEvent};
@@ -1540,12 +1540,43 @@ impl<
 {
     type Error = Error;
 
-    fn owned_psms(&self) -> &[u16] {
-        &[CONTROL_CHANNEL_PSM, INTERRUPT_CHANNEL_PSM]
-    }
-
     fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Self::Error> {
         HidHost::handle_core_event(self, now, event)
+    }
+}
+
+impl<
+    const DEVICES: usize,
+    const REPORT: usize,
+    const DESCRIPTOR: usize,
+    const ACTIONS: usize,
+    const EVENTS: usize,
+    const OUT: usize,
+> Registrar for HidHost<DEVICES, REPORT, DESCRIPTOR, ACTIONS, EVENTS, OUT>
+{
+    fn register<S: StackOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Error> {
+        self.register_psms(stack)?;
+        assign_owner(stack, CONTROL_CHANNEL_PSM, owner)?;
+        assign_owner(stack, INTERRUPT_CHANNEL_PSM, owner)?;
+        Ok(())
+    }
+}
+
+impl<
+    const DEVICES: usize,
+    const REPORT: usize,
+    const DESCRIPTOR: usize,
+    const ACTIONS: usize,
+    const EVENTS: usize,
+    const OUT: usize,
+> Timeline for HidHost<DEVICES, REPORT, DESCRIPTOR, ACTIONS, EVENTS, OUT>
+{
+    fn handle_timeout(&mut self, now: Instant) {
+        HidHost::handle_timeout(self, now);
+    }
+
+    fn next_deadline(&self) -> Option<Instant> {
+        HidHost::next_deadline(self)
     }
 }
 

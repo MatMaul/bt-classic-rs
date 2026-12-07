@@ -68,6 +68,7 @@ mod runner;
 pub use adapter::{RawAcl, RawCommand, RawSync, encode_command, ingest_controller_packet};
 pub use blocking::BlockingRunner;
 pub use runner::{
-    ActionSource, Actions, Application, BufferSet, Buffers, DefaultBuffers, Error, Runner,
-    StackAccess, StackAction, core_duration, embassy_duration,
+    ActionProfile, ActionSource, Actions, Application, BufferSet, Buffers, DefaultBuffers, Driver,
+    Error, Listening, ListeningProfile, Profile, Registrar, Runner, StackAccess, StackAction,
+    Timeline, core_duration, embassy_duration,
 };

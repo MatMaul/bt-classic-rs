@@ -1,6 +1,9 @@
 //! AVRCP Target (TG) facade.
 
-use bt_classic_core::{ConnHandle, Error as CoreError, Event, Instant, L2capAction};
+use bt_classic_core::{
+    ConnHandle, Error as CoreError, Event, Instant, L2capAction, Listening, OwnerId, Registrar,
+    StackOps, Timeline, assign_owner,
+};
 
 use crate::error::Error;
 use crate::pdu::{NotificationEvent, NotificationValue, PlayStatus};
@@ -226,21 +229,31 @@ impl<
     const METADATA: usize,
     const EVENTS: usize,
     const BROWSING_PACKET: usize,
-> bt_classic_core::Profile
+> Registrar
     for AvrcpTarget<CONTROL_MESSAGE, BROWSING_MESSAGE, PACKET, METADATA, EVENTS, BROWSING_PACKET>
 {
-    type Error = Error;
-
-    fn register(&self, stack: &mut impl bt_classic_core::StackOps) -> Result<(), CoreError> {
-        self.register_psms(stack)
+    fn register<S: StackOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Error> {
+        self.register_psms(stack)?;
+        assign_owner(stack, crate::CONTROL_PSM, owner)?;
+        if self.config().browsing {
+            assign_owner(stack, crate::BROWSING_PSM, owner)?;
+        }
+        Ok(())
     }
+}
 
-    fn listen(&mut self, now: Instant) -> Result<(), Error> {
-        AvrcpTarget::listen(self, now)
-    }
-
-    fn is_listening(&self) -> bool {
-        self.engine.is_listening()
+impl<
+    const CONTROL_MESSAGE: usize,
+    const BROWSING_MESSAGE: usize,
+    const PACKET: usize,
+    const METADATA: usize,
+    const EVENTS: usize,
+    const BROWSING_PACKET: usize,
+> Timeline
+    for AvrcpTarget<CONTROL_MESSAGE, BROWSING_MESSAGE, PACKET, METADATA, EVENTS, BROWSING_PACKET>
+{
+    fn handle_timeout(&mut self, now: Instant) {
+        AvrcpTarget::handle_timeout(self, now);
     }
 
     fn next_deadline(&self) -> Option<Instant> {
@@ -255,18 +268,29 @@ impl<
     const METADATA: usize,
     const EVENTS: usize,
     const BROWSING_PACKET: usize,
+> Listening
+    for AvrcpTarget<CONTROL_MESSAGE, BROWSING_MESSAGE, PACKET, METADATA, EVENTS, BROWSING_PACKET>
+{
+    fn listen(&mut self, now: Instant) -> Result<(), Error> {
+        AvrcpTarget::listen(self, now)
+    }
+
+    fn is_listening(&self) -> bool {
+        self.engine.is_listening()
+    }
+}
+
+impl<
+    const CONTROL_MESSAGE: usize,
+    const BROWSING_MESSAGE: usize,
+    const PACKET: usize,
+    const METADATA: usize,
+    const EVENTS: usize,
+    const BROWSING_PACKET: usize,
 > bt_classic_core::CoreEventHandler
     for AvrcpTarget<CONTROL_MESSAGE, BROWSING_MESSAGE, PACKET, METADATA, EVENTS, BROWSING_PACKET>
 {
     type Error = Error;
-
-    fn owned_psms(&self) -> &[u16] {
-        if self.config().browsing {
-            &[crate::CONTROL_PSM, crate::BROWSING_PSM]
-        } else {
-            &[crate::CONTROL_PSM]
-        }
-    }
 
     fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Self::Error> {
         AvrcpTarget::handle_core_event(self, now, event)

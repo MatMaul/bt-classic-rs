@@ -6,7 +6,9 @@
 //! application. One facade has one active PBAP connection at a time; if an
 //! L2CAP session is already active, RFCOMM attempts are ignored.
 
-use bt_classic_core::{ConnHandle, CoreEventHandler, Event, Instant};
+use bt_classic_core::{
+    ConnHandle, CoreEventHandler, Event, Instant, Listening, OwnerId, Registrar, StackOps, Timeline,
+};
 use bt_classic_obex::sdp::Bearer;
 use bt_classic_obex::{
     ObexAction, ObexEvent, ObexL2cap, ObexL2capConfig, ObexOperation, ObexRfcomm, ObexRfcommConfig,
@@ -549,11 +551,55 @@ impl<
 {
     type Error = Error;
 
-    fn owned_psms(&self) -> &[u16] {
-        &[bt_classic_obex::PSM]
-    }
-
     fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Self::Error> {
         PbapServer::handle_core_event(self, now, event)
+    }
+}
+
+impl<
+    const PACKET: usize,
+    const BODY: usize,
+    const ACTIONS: usize,
+    const EVENTS: usize,
+    const OUT: usize,
+> Registrar for PbapServer<PACKET, BODY, ACTIONS, EVENTS, OUT>
+{
+    fn register<S: StackOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Error> {
+        Registrar::register(&self.l2cap, stack, owner)?;
+        Ok(())
+    }
+}
+
+impl<
+    const PACKET: usize,
+    const BODY: usize,
+    const ACTIONS: usize,
+    const EVENTS: usize,
+    const OUT: usize,
+> Timeline for PbapServer<PACKET, BODY, ACTIONS, EVENTS, OUT>
+{
+    fn handle_timeout(&mut self, now: Instant) {
+        PbapServer::handle_timeout(self, now);
+    }
+
+    fn next_deadline(&self) -> Option<Instant> {
+        PbapServer::next_deadline(self)
+    }
+}
+
+impl<
+    const PACKET: usize,
+    const BODY: usize,
+    const ACTIONS: usize,
+    const EVENTS: usize,
+    const OUT: usize,
+> Listening for PbapServer<PACKET, BODY, ACTIONS, EVENTS, OUT>
+{
+    fn listen(&mut self, now: Instant) -> Result<(), Error> {
+        PbapServer::listen(self, now)
+    }
+
+    fn is_listening(&self) -> bool {
+        self.l2cap.is_listening()
     }
 }

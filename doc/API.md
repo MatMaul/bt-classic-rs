@@ -57,13 +57,13 @@ impl Stack<...> {
 `poll_routed_event` returns the event together with an optional `OwnerId`.
 Channel-scoped L2CAP events carry the owner assigned to their PSM or channel;
 link, security, GAP, SDP, and SCO events are broadcast. The core also exposes
-`CoreEventHandler`, `RoutedHandler`, `assign_owners`, and `dispatch` for
-composed applications:
+`CoreEventHandler`, `RoutedHandler`, and `dispatch` for composed applications.
+The lifecycle traits (`Registrar`, `Timeline`, `Profile`, `ActionProfile`, and
+`Listening`) give every facade the same register/service/time/listen surface:
 
 ```rust
 pub trait CoreEventHandler {
     type Error: core::fmt::Debug;
-    fn owned_psms(&self) -> &[u16];
     fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Self::Error>;
 }
 
@@ -72,9 +72,27 @@ impl<'a> RoutedHandler<'a> {
     pub fn new<H: CoreEventHandler>(owner: OwnerId, handler: &'a mut H) -> Self;
 }
 
-pub fn assign_owners<S: StackOps + ?Sized>(
+pub trait Registrar: CoreEventHandler {
+    fn register<S: StackOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Self::Error>;
+}
+
+pub trait Timeline {
+    fn handle_timeout(&mut self, now: Instant);
+    fn next_deadline(&self) -> Option<Instant>;
+}
+
+pub trait Profile: CoreEventHandler + Registrar + Timeline {}
+pub trait ActionProfile: Profile + ActionSource {}
+pub trait Listening: CoreEventHandler {
+    fn listen(&mut self, now: Instant) -> Result<(), Self::Error>;
+    fn is_listening(&self) -> bool;
+}
+pub trait ListeningProfile: Profile + Listening {}
+
+pub fn assign_owner<S: StackOps + ?Sized>(
     stack: &mut S,
-    handlers: &[RoutedHandler<'_>],
+    psm: u16,
+    owner: OwnerId,
 ) -> Result<(), Error>;
 
 pub fn dispatch(
@@ -84,6 +102,12 @@ pub fn dispatch(
     on_error: &mut dyn FnMut(&dyn core::fmt::Debug),
 );
 ```
+
+`Registrar::register` installs PSM policies and assigns their owner in one
+call, so registration and routing cannot drift apart. `Profile` is implemented
+automatically for any facade that consumes core events, registers, and reports
+timers; `ActionProfile` adds the core action queue. OBEX profiles use the
+`bt_classic_obex::ObexProfile`/`ListeningObexProfile` bundles instead.
 
 Events borrow the stack's internal storage. With the `alloc` feature,
 `Event::into_owned()` copies an event into an `OwnedEvent` (with an
@@ -190,8 +214,14 @@ enum, which implements the core's `ProfileAction` trait; `apply_for` forwards
 the owner to the wrapped action. `StackOps` covers the SCO control operations
 (`setup_sco`, `accept_sco`, `reject_sco`, `disconnect_sco`) as well as
 `sco_send`, so every profile action can be applied generically. Every facade
-implements `ActionSource`, whose action type is a GAT, so `drive_for` can apply
-its queue and retry deferred operations in one call.
+implements `ActionSource` (OBEX facades implement `ObexActionSource` instead),
+whose action type is a GAT, so `drive_for` can apply its queue and retry
+deferred operations in one call.
+
+Every facade implements `CoreEventHandler`, `Registrar`, and `Timeline`. Facades
+that emit core actions also implement `ActionSource`; OBEX facades implement
+`ObexActionSource`. `Actions` requires `ActionProfile`, and `drive_obex` requires
+`ObexProfile`, so a driver can rely on the full lifecycle for either family.
 
 A connect assigns its channel to the action owner. Accept and reject may claim a
 channel that has no owner yet; send and disconnect require an exact match.
@@ -228,7 +258,24 @@ pub fn drive_for<F: ActionSource, S: StackOps>(
 pub fn drive<F: ActionSource, S: StackOps>(/* ... */) -> Result<(), Error>;
 ```
 
-`bt_classic_embassy::Actions` mirrors this with `drive_for` and
+`bt_classic_core::Driver` bundles the retry queue with the uniform lifecycle,
+so a lightweight multi-profile driver can register, service, and time each
+facade without profile-specific glue:
+
+```rust
+pub struct Driver { /* private */ }
+impl Driver {
+    pub const fn new() -> Self;
+    pub fn register<F: Registrar, S: StackOps>(&self, facade: &F, stack: &mut S, owner: OwnerId) -> Result<(), F::Error>;
+    pub fn service<F: ActionProfile, S: StackOps>(&mut self, facade: &mut F, stack: &mut S, owner: OwnerId, now: Instant) -> Result<(), Error>;
+    pub fn timeout<F: Timeline>(&self, facade: &mut F, now: Instant);
+    pub fn next_deadline<F: Timeline>(&self, facade: &F) -> Option<Instant>;
+    pub fn pending(&mut self) -> &mut PendingActions;
+}
+```
+
+`bt_classic_embassy::Actions` wraps `Driver` and adds the OBEX service pass
+with `drive_for` and
 `drive_obex_for`. Use the `_for` variant whenever the facade has an `OwnerId`;
 the deferred-action queues preserve the owner across `WouldBlock` retries. The
 sans-IO `bt_classic_obex::drive_obex_for` is the same helper without the embassy
@@ -569,9 +616,9 @@ pub enum HspEvent {
   and SCO routing.
 - `SetupSco`, `AcceptSco`, and `RejectSco` carry the ACL handle; `SendSco` and
   `DisconnectSco` carry the SCO handle.
-- Register the RFCOMM PSM with `register_psms`. The Audio Gateway facades
-  implement `ActionSource` and the core `Profile` trait; the Hands-Free and
-  Headset facades implement `ActionSource` as well, so `drive` works uniformly.
+- Register the RFCOMM PSM with `Registrar::register`. Every HFP/HSP facade
+  implements `Registrar`, `Timeline`, and `Listening` (and therefore `Profile`);
+  all four roles implement `ActionSource`, so `drive`/`drive_for` work uniformly.
 - Sco control actions defer a transient `WouldBlock` through `PendingActions`;
   see the shared-action section above.
 - HSP PCM is 8 kHz, 8-bit mono. The controller applies CVSD; the profile
@@ -1208,15 +1255,16 @@ pub enum StackAction {
 pub struct Actions { /* private */ }
 impl Actions {
     pub const fn new() -> Self;
-    pub fn drive<F: bt_classic_core::ActionSource>(&mut self, facade: &mut F, now: Instant, stack: &mut DefaultStack) -> Result<(), CoreError>;
+    pub fn drive<F: bt_classic_core::ActionProfile>(&mut self, facade: &mut F, now: Instant, stack: &mut DefaultStack) -> Result<(), CoreError>;
 }
 ```
 
 - `handle_event` cannot call the stack because the event borrows it, so an
   application queues `StackAction` values (for example a pairing decision) and
   the runner applies them after `service`.
-- `Actions` bundles a `PendingActions` queue with `bt_classic_core::drive`, so a
-  profile wrapper no longer writes the poll/apply/retry loop by hand.
+- `Actions` wraps `bt_classic_core::Driver`, so a profile wrapper no longer
+  writes the poll/apply/retry loop by hand; `register`, `timeout`, and
+  `next_deadline` cover the rest of the lifecycle.
 - Core and `embassy-time` durations are converted with `core_duration` and
   `embassy_duration`, because the orphan rules prevent a `From` impl in this
   crate.

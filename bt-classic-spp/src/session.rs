@@ -15,7 +15,10 @@
 //! Applications that share one RFCOMM multiplexer across profiles use
 //! [`SppCore`] instead; it borrows the session on every call.
 
-use bt_classic_core::{BdAddr, ConnHandle, CoreEventHandler, Event, Instant, L2capAction};
+use bt_classic_core::{
+    BdAddr, ConnHandle, CoreEventHandler, Event, Instant, L2capAction, Listening, OwnerId,
+    Registrar, StackOps, Timeline, assign_owner,
+};
 use bt_classic_rfcomm::{RfcommEvent, RfcommSession};
 
 use crate::error::Error;
@@ -299,11 +302,53 @@ impl<
 {
     type Error = Error;
 
-    fn owned_psms(&self) -> &[u16] {
-        &[bt_classic_rfcomm::PSM]
-    }
-
     fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Self::Error> {
         Spp::handle_core_event(self, now, event)
+    }
+}
+
+impl<
+    const MAX_DLCS: usize,
+    const TX_CAPACITY: usize,
+    const RX_BACKLOG: usize,
+    const MAX_EVENTS: usize,
+> Registrar for Spp<MAX_DLCS, TX_CAPACITY, RX_BACKLOG, MAX_EVENTS>
+{
+    fn register<S: StackOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Error> {
+        self.register_psms(stack)?;
+        assign_owner(stack, bt_classic_rfcomm::PSM, owner)?;
+        Ok(())
+    }
+}
+
+impl<
+    const MAX_DLCS: usize,
+    const TX_CAPACITY: usize,
+    const RX_BACKLOG: usize,
+    const MAX_EVENTS: usize,
+> Timeline for Spp<MAX_DLCS, TX_CAPACITY, RX_BACKLOG, MAX_EVENTS>
+{
+    fn handle_timeout(&mut self, now: Instant) {
+        Spp::handle_timeout(self, now);
+    }
+
+    fn next_deadline(&self) -> Option<Instant> {
+        Spp::next_deadline(self)
+    }
+}
+
+impl<
+    const MAX_DLCS: usize,
+    const TX_CAPACITY: usize,
+    const RX_BACKLOG: usize,
+    const MAX_EVENTS: usize,
+> Listening for Spp<MAX_DLCS, TX_CAPACITY, RX_BACKLOG, MAX_EVENTS>
+{
+    fn listen(&mut self, now: Instant) -> Result<(), Error> {
+        Spp::listen(self, now)
+    }
+
+    fn is_listening(&self) -> bool {
+        Spp::is_listening(self)
     }
 }

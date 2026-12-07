@@ -103,6 +103,9 @@ impl RfcommObexAction<'_> {
 
 /// A facade that emits [`ObexAction`] values.
 ///
+/// Combine it with [`bt_classic_core::Profile`] through [`ObexProfile`] to get
+/// the uniform registration, timer, and event-handling surface.
+///
 /// Composed applications use this trait with [`crate::drive_obex`] (or
 /// [`crate::drive_obex_for`]) so SDP/L2CAP operations and RFCOMM lifecycle/data
 /// operations share one queue. `bt_classic_embassy::Actions` also delegates its
@@ -118,6 +121,20 @@ pub trait ObexActionSource {
         let _ = result;
     }
 }
+
+/// An OBEX profile facade with the common core lifecycle.
+///
+/// This is the OBEX counterpart of [`bt_classic_core::ActionProfile`]: it bundles
+/// registration, event handling, timers, and the OBEX action queue so a driver
+/// can service OBEX profiles the same way it services core-action profiles.
+pub trait ObexProfile: bt_classic_core::Profile + ObexActionSource {}
+
+impl<T: bt_classic_core::Profile + ObexActionSource> ObexProfile for T {}
+
+/// An [`ObexProfile`] that accepts inbound connections.
+pub trait ListeningObexProfile: ObexProfile + bt_classic_core::Listening {}
+
+impl<T: ObexProfile + bt_classic_core::Listening> ListeningObexProfile for T {}
 
 /// An action emitted by an OBEX bearer adapter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

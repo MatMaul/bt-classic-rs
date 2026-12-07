@@ -507,18 +507,27 @@ The core provides the bounded `PendingActions` bundle (`PendingL2cap`,
 - The core tags channel-scoped L2CAP events with the [`OwnerId`] assigned to
   their PSM or channel. `Stack::poll_routed_event` returns a `RoutedEvent`; the
   ownerless `Stack::poll_event` remains available when routing is not needed.
-- An application assigns one owner to each facade, registers the facade's PSMs,
-  and calls `assign_owners` (or `Stack::set_psm_owner`) with the same owner it
-  passes to `RoutedHandler`. `dispatch(now, routed, handlers, on_error)` then
+- An application calls `Registrar::register(facade, stack, owner)` for each
+  facade, using the same owner it passes to `RoutedHandler`. Registration
+  installs the PSM policies and assigns their owner in one step, so routing and
+  registration cannot drift. `dispatch(now, routed, handlers, on_error)` then
   delivers an owned L2CAP event only to the matching facade and broadcasts
   link, security, GAP, SDP, and SCO events to every facade.
+- `Timeline` (`handle_timeout`/`next_deadline`) and `Listening`
+  (`listen`/`is_listening`) complete the lifecycle. `Profile` bundles event
+  handling, registration, and timers; `ActionProfile` adds `ActionSource`, and
+  the OBEX crate mirrors it with `ObexProfile`.
+- `bt_classic_core::Driver` bundles the retry queue with this lifecycle, so a
+  lightweight driver can register, service, and time any facade. Profiles that
+  borrow one shared `RfcommSession` still need the session passed on each call;
+  `bt-classic-stack` remains the reference composition for that case.
 - Facades still ignore foreign PSMs and CIDs defensively, but routing no longer
   depends on every facade re-deriving the same filter. Shared-PSM
   multiplexers (the RFCOMM session) own the bearer and route DLCIs to their
   sub-profiles.
-- Facades that are driven directly can keep calling their inherent
-  `handle_core_event`; `CoreEventHandler` is the object-safe adapter used by
-  `dispatch`.
+- Facades can keep calling their inherent `handle_core_event`, but every
+  facade also implements `CoreEventHandler`, the adapter used by `dispatch`, as
+  well as `Registrar`, `Timeline`, and (for listeners) `Listening`.
 - `L2capAccept`/`L2capReject` treat `NotFound` as a no-op because a peer may
   close an inbound channel before the action is applied.
 - The core has a single per-link SDP client, so start one discovery at a time

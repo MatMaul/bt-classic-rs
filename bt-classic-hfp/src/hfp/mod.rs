@@ -36,8 +36,9 @@
 //! no clock and performs no I/O.
 
 use bt_classic_core::{
-    ConnHandle, Error as CoreError, Event, Instant, L2capAction, OwnerId, PendingActions,
-    ProfileAction, ScoParams, SecurityRequirements, StackOps, Status,
+    ConnHandle, Error as CoreError, Event, Instant, L2capAction, Listening, OwnerId,
+    PendingActions, ProfileAction, Registrar, ScoParams, SecurityRequirements, StackOps, Status,
+    Timeline,
 };
 use bt_classic_rfcomm::RfcommConfig;
 
@@ -1038,16 +1039,46 @@ macro_rules! impl_hfp_facade {
         {
             type Error = Error;
 
-            fn owned_psms(&self) -> &[u16] {
-                &[bt_classic_rfcomm::PSM]
-            }
-
             fn handle_core_event(
                 &mut self,
                 now: Instant,
                 event: &Event<'_>,
             ) -> Result<(), Self::Error> {
                 <Self as HfpFacade>::handle_core_event(self, now, event)
+            }
+        }
+
+        impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Registrar
+            for $type<'a, SCO_PACKET, EVENTS>
+        {
+            fn register<S: StackOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Error> {
+                self.rfcomm.register_psms(stack)?;
+                bt_classic_core::assign_owner(stack, bt_classic_rfcomm::PSM, owner)?;
+                Ok(())
+            }
+        }
+
+        impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Timeline
+            for $type<'a, SCO_PACKET, EVENTS>
+        {
+            fn handle_timeout(&mut self, now: Instant) {
+                <Self as HfpFacade>::handle_timeout(self, now);
+            }
+
+            fn next_deadline(&self) -> Option<Instant> {
+                <Self as HfpFacade>::next_deadline(self)
+            }
+        }
+
+        impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Listening
+            for $type<'a, SCO_PACKET, EVENTS>
+        {
+            fn listen(&mut self, now: Instant) -> Result<(), Error> {
+                $type::listen(self, now)
+            }
+
+            fn is_listening(&self) -> bool {
+                self.engine.is_listening()
             }
         }
     };

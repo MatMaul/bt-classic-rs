@@ -28,7 +28,8 @@
 use bt_classic_core::collections::Deque;
 use bt_classic_core::{
     BdAddr, ConnHandle, CoreEventHandler, Event, Instant, L2capAction, L2capEvent, LinkEvent,
-    SdpEvent, SecurityRequirements, SecurityState, Status, Uuid, sdp::SDP_PSM,
+    Listening, OwnerId, Registrar, SdpEvent, SecurityRequirements, SecurityState, Status, Timeline,
+    Uuid, sdp::SDP_PSM,
 };
 use bt_classic_rfcomm::{RfcommEvent, frame};
 
@@ -365,6 +366,12 @@ impl<
             return Ok(());
         }
         self.begin_connect(handle, server_channel)
+    }
+
+    /// Returns whether the adapter is accepting inbound OBEX DLCs.
+    #[must_use]
+    pub const fn is_listening(&self) -> bool {
+        self.listening
     }
 
     /// Makes a server ready to accept inbound OBEX DLCs on its server channel.
@@ -1181,12 +1188,60 @@ impl<
 {
     type Error = Error;
 
-    fn owned_psms(&self) -> &[u16] {
-        &[]
-    }
-
     fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Self::Error> {
         ObexRfcomm::handle_core_event(self, now, event)
+    }
+}
+
+impl<
+    const PACKET: usize,
+    const BODY: usize,
+    const ACTIONS: usize,
+    const EVENTS: usize,
+    const OUT: usize,
+> Registrar for ObexRfcomm<PACKET, BODY, ACTIONS, EVENTS, OUT>
+{
+    fn register<S: bt_classic_core::StackOps>(
+        &self,
+        _stack: &mut S,
+        _owner: OwnerId,
+    ) -> Result<(), Error> {
+        // The shared RFCOMM session owns the RFCOMM PSM; the adapter owns none.
+        Ok(())
+    }
+}
+
+impl<
+    const PACKET: usize,
+    const BODY: usize,
+    const ACTIONS: usize,
+    const EVENTS: usize,
+    const OUT: usize,
+> Timeline for ObexRfcomm<PACKET, BODY, ACTIONS, EVENTS, OUT>
+{
+    fn handle_timeout(&mut self, now: Instant) {
+        ObexRfcomm::handle_timeout(self, now);
+    }
+
+    fn next_deadline(&self) -> Option<Instant> {
+        ObexRfcomm::next_deadline(self)
+    }
+}
+
+impl<
+    const PACKET: usize,
+    const BODY: usize,
+    const ACTIONS: usize,
+    const EVENTS: usize,
+    const OUT: usize,
+> Listening for ObexRfcomm<PACKET, BODY, ACTIONS, EVENTS, OUT>
+{
+    fn listen(&mut self, now: Instant) -> Result<(), Error> {
+        ObexRfcomm::listen(self, now)
+    }
+
+    fn is_listening(&self) -> bool {
+        ObexRfcomm::is_listening(self)
     }
 }
 

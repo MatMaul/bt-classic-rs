@@ -16,7 +16,7 @@ use bt_classic_a2dp::{A2dpEvent, A2dpSource, SourceConfig, SourceState};
 use bt_classic_core::pcm::PcmRing;
 use bt_classic_core::{
     BdAddr, ChannelId, ConnHandle, CoreEventHandler, Duration, Error as CoreError, Event, Instant,
-    OwnerId, PendingActions, StackOps,
+    OwnerId, PendingActions, Registrar, StackOps, Timeline, assign_owner,
 };
 use defmt::{debug, info, warn};
 use static_cell::StaticCell;
@@ -113,7 +113,6 @@ pub struct A2dpTone {
     last_media_at: Option<Instant>,
     /// When the current media SDU became outstanding, for stall diagnostics.
     media_blocked_at: Option<Instant>,
-    psms_registered: bool,
 }
 
 impl A2dpTone {
@@ -141,7 +140,6 @@ impl A2dpTone {
             media_ready: false,
             last_media_at: None,
             media_blocked_at: None,
-            psms_registered: false,
         }
     }
 
@@ -166,19 +164,6 @@ impl A2dpTone {
         }
     }
 
-    /// Registers the AVDTP PSM.
-    ///
-    /// A source normally opens the signaling channel itself, but registering
-    /// the PSM also lets a sink that initiates the connection reach us.
-    pub fn register(&mut self, stack: &mut impl StackOps) {
-        if self.psms_registered {
-            return;
-        }
-        match self.source.register_psms(stack) {
-            Ok(()) => self.psms_registered = true,
-            Err(error) => debug!("a2dp: registering the AVDTP PSM failed: {}", error),
-        }
-    }
 
     /// Points the facade at an established, secure ACL link.
     ///
@@ -411,13 +396,27 @@ impl A2dpTone {
 impl CoreEventHandler for A2dpTone {
     type Error = bt_classic_a2dp::Error;
 
-    fn owned_psms(&self) -> &[u16] {
-        &[bt_classic_a2dp::AVDTP_PSM]
-    }
-
     fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Self::Error> {
         self.observe_media(now, event);
         self.source.handle_core_event(now, event)
+    }
+}
+
+impl Registrar for A2dpTone {
+    fn register<S: StackOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Self::Error> {
+        self.source.register_psms(stack)?;
+        assign_owner(stack, bt_classic_a2dp::AVDTP_PSM, owner)?;
+        Ok(())
+    }
+}
+
+impl Timeline for A2dpTone {
+    fn handle_timeout(&mut self, now: Instant) {
+        self.source.handle_timeout(now);
+    }
+
+    fn next_deadline(&self) -> Option<Instant> {
+        self.source.next_deadline()
     }
 }
 

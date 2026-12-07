@@ -59,7 +59,9 @@ pub use bt_classic_core::sdp_obex_record;
 pub use bt_classic_core::sdp_record;
 pub use bt_classic_core::sdp_record_value;
 
-pub use action::{ObexAction, ObexActionSource, RfcommObexAction};
+pub use action::{
+    ListeningObexProfile, ObexAction, ObexActionSource, ObexProfile, RfcommObexAction,
+};
 pub use bip::{
     BipClient, BipClientEvent, BipObjectType, BipRequest, BipServer, BipServerEvent,
     COVER_ART_TARGET, COVER_ART_UUID, IMAGE_PROPERTIES_TYPE, IMAGE_TYPE, ImageHandle,

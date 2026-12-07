@@ -4,7 +4,7 @@
 mod support;
 
 use bt_classic_core::{
-    ConnHandle, Duration, Event, Instant, L2capAction, Profile, PsmPolicy, Role, ScoLinkType,
+    ConnHandle, Duration, Event, Instant, L2capAction, Listening, PsmPolicy, Role, ScoLinkType,
     SdpConfig, SecurityRequirements, SecurityState, ServiceRecord, StackConfig, Status,
     sdp::well_known,
 };
@@ -441,7 +441,7 @@ fn headset_and_gateway_run_the_full_hsp_flow() {
     let mut harness = Harness::new();
     harness.wait_for_slc();
 
-    assert!(Profile::is_listening(&harness.agent));
+    assert!(Listening::is_listening(&harness.agent));
     assert!(harness.agent.is_connected());
     assert!(harness.headset.is_connected());
     assert!(

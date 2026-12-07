@@ -318,9 +318,11 @@ pub(crate) fn apply_stack_action<S: StackAccess>(
     }
 }
 
-/// Re-exported so a facade driven by [`Actions`] can implement it without an
-/// extra import.
-pub use bt_classic_core::ActionSource;
+/// Re-exported so a facade driven by [`Actions`] can name the lifecycle traits
+/// without extra imports.
+pub use bt_classic_core::{
+    ActionProfile, ActionSource, Driver, Listening, ListeningProfile, Profile, Registrar, Timeline,
+};
 
 /// Applies profile actions and retries deferred ones.
 ///
@@ -328,10 +330,10 @@ pub use bt_classic_core::ActionSource;
 /// call from every profile wrapper:
 ///
 /// ```
-/// use bt_classic_core::{ActionSource, DefaultStack, Instant};
+/// use bt_classic_core::{ActionProfile, DefaultStack, Instant};
 /// use bt_classic_embassy::Actions;
 ///
-/// fn service<F: ActionSource>(
+/// fn service<F: ActionProfile>(
 ///     actions: &mut Actions,
 ///     facade: &mut F,
 ///     stack: &mut DefaultStack,
@@ -342,7 +344,7 @@ pub use bt_classic_core::ActionSource;
 /// ```
 #[derive(Debug, Default)]
 pub struct Actions {
-    pending: PendingActions,
+    driver: bt_classic_core::Driver,
 }
 
 impl Actions {
@@ -350,8 +352,28 @@ impl Actions {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            pending: PendingActions::new(),
+            driver: bt_classic_core::Driver::new(),
         }
+    }
+
+    /// Registers a facade's PSM policies and assigns their owner.
+    pub fn register<F, S>(&self, facade: &F, stack: &mut S, owner: OwnerId) -> Result<(), F::Error>
+    where
+        F: Registrar,
+        S: bt_classic_core::StackOps,
+    {
+        self.driver.register(facade, stack, owner)
+    }
+
+    /// Expires a facade's timers.
+    pub fn timeout<F: Timeline>(&self, facade: &mut F, now: Instant) {
+        self.driver.timeout(facade, now);
+    }
+
+    /// Returns a facade's next deadline.
+    #[must_use]
+    pub fn next_deadline<F: Timeline>(&self, facade: &F) -> Option<Instant> {
+        self.driver.next_deadline(facade)
     }
 
     /// Applies the facade's queued actions, then retries deferred operations.
@@ -366,7 +388,7 @@ impl Actions {
         stack: &mut S,
     ) -> Result<(), CoreError>
     where
-        F: ActionSource,
+        F: ActionProfile,
         S: bt_classic_core::StackOps,
     {
         self.drive_for(facade, OwnerId::UNOWNED, now, stack)
@@ -382,10 +404,10 @@ impl Actions {
         stack: &mut S,
     ) -> Result<(), CoreError>
     where
-        F: ActionSource,
+        F: ActionProfile,
         S: bt_classic_core::StackOps,
     {
-        bt_classic_core::drive_for(facade, owner, stack, now, &mut self.pending)
+        self.driver.service(facade, stack, owner, now)
     }
 
     /// Drives an OBEX facade that yields [`bt_classic_obex::ObexAction`].
@@ -414,7 +436,7 @@ impl Actions {
         stack: &mut S,
     ) -> Result<(), bt_classic_obex::Error>
     where
-        F: bt_classic_obex::ObexActionSource,
+        F: bt_classic_obex::ObexProfile,
         S: bt_classic_core::StackOps,
     {
         self.drive_obex_for(facade, OwnerId::UNOWNED, rfcomm, now, stack)
@@ -442,16 +464,16 @@ impl Actions {
         stack: &mut S,
     ) -> Result<(), bt_classic_obex::Error>
     where
-        F: bt_classic_obex::ObexActionSource,
+        F: bt_classic_obex::ObexProfile,
         S: bt_classic_core::StackOps,
     {
-        bt_classic_obex::drive_obex_for(facade, owner, rfcomm, now, stack, &mut self.pending)
+        bt_classic_obex::drive_obex_for(facade, owner, rfcomm, now, stack, self.driver.pending())
     }
 
     /// Returns the retry queue for advanced use.
     #[must_use]
     pub fn pending(&mut self) -> &mut PendingActions {
-        &mut self.pending
+        self.driver.pending()
     }
 }
 

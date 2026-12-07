@@ -4,7 +4,7 @@
 mod support;
 
 use bt_classic_core::{
-    Attribute, ConnHandle, Duration, Event, Instant, L2capAction, Profile, PsmPolicy, Role,
+    Attribute, ConnHandle, Duration, Event, Instant, L2capAction, Listening, PsmPolicy, Role,
     ScoLinkType, SdpConfig, SecurityRequirements, SecurityState, ServiceRecord, StackConfig,
     Status, Value, hci::codes::op, sdp::well_known,
 };
@@ -650,7 +650,7 @@ fn hands_free_and_gateway_run_the_full_cvsd_flow() {
     let mut harness = Harness::new();
     harness.wait_for_slc();
 
-    assert!(Profile::is_listening(&harness.agent));
+    assert!(Listening::is_listening(&harness.agent));
     assert!(harness.agent.is_connected());
     assert!(harness.hands_free.is_connected());
     assert!(

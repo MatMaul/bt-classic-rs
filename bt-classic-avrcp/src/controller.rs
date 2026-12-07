@@ -1,7 +1,10 @@
 //! AVRCP Controller (CT) facade.
 
 use bt_classic_core::wire::Writer;
-use bt_classic_core::{BdAddr, ConnHandle, Error as CoreError, Event, Instant, L2capAction};
+use bt_classic_core::{
+    BdAddr, ConnHandle, CoreEventHandler, Error as CoreError, Event, Instant, L2capAction, OwnerId,
+    Registrar, StackOps, Timeline, assign_owner,
+};
 
 use crate::error::Error;
 use crate::pdu::{
@@ -444,16 +447,44 @@ impl<
     const PACKET: usize,
     const METADATA: usize,
     const EVENTS: usize,
-> bt_classic_core::CoreEventHandler
+> CoreEventHandler
     for AvrcpController<CONTROL_MESSAGE, BROWSING_MESSAGE, PACKET, METADATA, EVENTS>
 {
     type Error = Error;
 
-    fn owned_psms(&self) -> &[u16] {
-        &[crate::CONTROL_PSM]
-    }
-
     fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Self::Error> {
         AvrcpController::handle_core_event(self, now, event)
+    }
+}
+
+impl<
+    const CONTROL_MESSAGE: usize,
+    const BROWSING_MESSAGE: usize,
+    const PACKET: usize,
+    const METADATA: usize,
+    const EVENTS: usize,
+> Registrar for AvrcpController<CONTROL_MESSAGE, BROWSING_MESSAGE, PACKET, METADATA, EVENTS>
+{
+    fn register<S: StackOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Error> {
+        self.register_psms(stack)?;
+        assign_owner(stack, crate::CONTROL_PSM, owner)?;
+        Ok(())
+    }
+}
+
+impl<
+    const CONTROL_MESSAGE: usize,
+    const BROWSING_MESSAGE: usize,
+    const PACKET: usize,
+    const METADATA: usize,
+    const EVENTS: usize,
+> Timeline for AvrcpController<CONTROL_MESSAGE, BROWSING_MESSAGE, PACKET, METADATA, EVENTS>
+{
+    fn handle_timeout(&mut self, now: Instant) {
+        AvrcpController::handle_timeout(self, now);
+    }
+
+    fn next_deadline(&self) -> Option<Instant> {
+        AvrcpController::next_deadline(self)
     }
 }

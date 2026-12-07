@@ -79,8 +79,11 @@ another profile are ignored.
 `RfcommObexAction` contains `Listen`, `Connect`, `Accept`, `Reject`, `Send`, and
 `Disconnect`. Apply it to the shared session with
 `RfcommObexAction::apply`. `ObexActionSource` lets a composed facade queue both
-SDP/L2CAP and RFCOMM actions; `bt_classic_embassy::Actions::drive_obex` applies
-one to the stack and the shared RFCOMM session in a single loop.
+SDP/L2CAP and RFCOMM actions. `ObexProfile` bundles it with the common core
+lifecycle (`CoreEventHandler`, `Registrar`, and `Timeline`), so a driver can
+register, route, time, and service an OBEX facade the same way it services a
+core-action profile. `bt_classic_embassy::Actions::drive_obex` applies the queue
+to the stack and the shared RFCOMM session in a single loop.
 
 ### Framing
 

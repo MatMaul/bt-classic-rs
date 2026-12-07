@@ -7,8 +7,8 @@
 //! typed BIP helpers on top of the generic [`crate::ObexSession`].
 
 use bt_classic_core::{
-    ConnHandle, CoreEventHandler, Event, L2capAction, SecurityRequirements, Status, Uuid,
-    sdp::well_known,
+    ConnHandle, CoreEventHandler, Event, Instant, L2capAction, Listening, OwnerId, Registrar,
+    SecurityRequirements, StackOps, Status, Timeline, Uuid, sdp::well_known,
 };
 
 pub use crate::sdp;
@@ -851,16 +851,38 @@ impl<
 {
     type Error = Error;
 
-    fn owned_psms(&self) -> &[u16] {
-        CoreEventHandler::owned_psms(&self.session)
+    fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Self::Error> {
+        BipClient::handle_core_event(self, now, event)
+    }
+}
+
+impl<
+    const PACKET: usize,
+    const BODY: usize,
+    const ACTIONS: usize,
+    const EVENTS: usize,
+    const OUT: usize,
+> Registrar for BipClient<PACKET, BODY, ACTIONS, EVENTS, OUT>
+{
+    fn register<S: StackOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Error> {
+        Registrar::register(&self.session, stack, owner)
+    }
+}
+
+impl<
+    const PACKET: usize,
+    const BODY: usize,
+    const ACTIONS: usize,
+    const EVENTS: usize,
+    const OUT: usize,
+> Timeline for BipClient<PACKET, BODY, ACTIONS, EVENTS, OUT>
+{
+    fn handle_timeout(&mut self, now: Instant) {
+        BipClient::handle_timeout(self, now);
     }
 
-    fn handle_core_event(
-        &mut self,
-        now: bt_classic_core::Instant,
-        event: &Event<'_>,
-    ) -> Result<(), Self::Error> {
-        BipClient::handle_core_event(self, now, event)
+    fn next_deadline(&self) -> Option<Instant> {
+        BipClient::next_deadline(self)
     }
 }
 
@@ -874,16 +896,55 @@ impl<
 {
     type Error = Error;
 
-    fn owned_psms(&self) -> &[u16] {
-        CoreEventHandler::owned_psms(&self.session)
+    fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Self::Error> {
+        BipServer::handle_core_event(self, now, event)
+    }
+}
+
+impl<
+    const PACKET: usize,
+    const BODY: usize,
+    const ACTIONS: usize,
+    const EVENTS: usize,
+    const OUT: usize,
+> Registrar for BipServer<PACKET, BODY, ACTIONS, EVENTS, OUT>
+{
+    fn register<S: StackOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Error> {
+        Registrar::register(&self.session, stack, owner)
+    }
+}
+
+impl<
+    const PACKET: usize,
+    const BODY: usize,
+    const ACTIONS: usize,
+    const EVENTS: usize,
+    const OUT: usize,
+> Timeline for BipServer<PACKET, BODY, ACTIONS, EVENTS, OUT>
+{
+    fn handle_timeout(&mut self, now: Instant) {
+        BipServer::handle_timeout(self, now);
     }
 
-    fn handle_core_event(
-        &mut self,
-        now: bt_classic_core::Instant,
-        event: &Event<'_>,
-    ) -> Result<(), Self::Error> {
-        BipServer::handle_core_event(self, now, event)
+    fn next_deadline(&self) -> Option<Instant> {
+        BipServer::next_deadline(self)
+    }
+}
+
+impl<
+    const PACKET: usize,
+    const BODY: usize,
+    const ACTIONS: usize,
+    const EVENTS: usize,
+    const OUT: usize,
+> Listening for BipServer<PACKET, BODY, ACTIONS, EVENTS, OUT>
+{
+    fn listen(&mut self, now: Instant) -> Result<(), Error> {
+        BipServer::listen(self, now)
+    }
+
+    fn is_listening(&self) -> bool {
+        self.session.is_listening()
     }
 }
 

@@ -13,7 +13,8 @@
 
 use bt_classic_core::{
     ConnHandle, DEFAULT_MTU, Duration, Error as CoreError, Event, Instant, L2capAction,
-    L2capChannelParams, LinkEvent, PsmPolicy, SecurityRequirements, StackOps, Status,
+    L2capChannelParams, LinkEvent, Listening, OwnerId, PsmPolicy, Registrar, SecurityRequirements,
+    StackOps, Status, Timeline, assign_owner,
 };
 use bt_classic_obex::{
     BipClient, BipClientEvent, BipObjectType, BipServer, BipServerEvent, ImageHandle,
@@ -740,20 +741,25 @@ impl<
     const ACTIONS: usize,
     const EVENTS: usize,
     const OUT: usize,
-> bt_classic_core::Profile for AvrcpCoverArt<PACKET, BODY, ACTIONS, EVENTS, OUT>
+> Registrar for AvrcpCoverArt<PACKET, BODY, ACTIONS, EVENTS, OUT>
 {
-    type Error = Error;
-
-    fn register(&self, stack: &mut impl StackOps) -> Result<(), CoreError> {
-        self.register_psm(stack)
+    fn register<S: StackOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Error> {
+        self.register_psm(stack)?;
+        assign_owner(stack, bt_classic_obex::PSM, owner)?;
+        Ok(())
     }
+}
 
-    fn listen(&mut self, now: Instant) -> Result<(), Self::Error> {
-        AvrcpCoverArt::listen(self, now)
-    }
-
-    fn is_listening(&self) -> bool {
-        AvrcpCoverArt::is_listening(self)
+impl<
+    const PACKET: usize,
+    const BODY: usize,
+    const ACTIONS: usize,
+    const EVENTS: usize,
+    const OUT: usize,
+> Timeline for AvrcpCoverArt<PACKET, BODY, ACTIONS, EVENTS, OUT>
+{
+    fn handle_timeout(&mut self, now: Instant) {
+        AvrcpCoverArt::handle_timeout(self, now);
     }
 
     fn next_deadline(&self) -> Option<Instant> {
@@ -767,13 +773,26 @@ impl<
     const ACTIONS: usize,
     const EVENTS: usize,
     const OUT: usize,
+> Listening for AvrcpCoverArt<PACKET, BODY, ACTIONS, EVENTS, OUT>
+{
+    fn listen(&mut self, now: Instant) -> Result<(), Error> {
+        AvrcpCoverArt::listen(self, now)
+    }
+
+    fn is_listening(&self) -> bool {
+        AvrcpCoverArt::is_listening(self)
+    }
+}
+
+impl<
+    const PACKET: usize,
+    const BODY: usize,
+    const ACTIONS: usize,
+    const EVENTS: usize,
+    const OUT: usize,
 > bt_classic_core::CoreEventHandler for AvrcpCoverArt<PACKET, BODY, ACTIONS, EVENTS, OUT>
 {
     type Error = Error;
-
-    fn owned_psms(&self) -> &[u16] {
-        &[bt_classic_obex::PSM]
-    }
 
     fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Self::Error> {
         AvrcpCoverArt::handle_core_event(self, now, event)

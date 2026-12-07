@@ -33,7 +33,7 @@ use bt_classic_core::{
     EirAdvertisement, Event, InquiryMode, InquiryParams, Instant, IoCapabilities, LinkKey, OwnerId,
     PairingAuthorization, PendingActions, PinCode, Role, RoutedEvent, RoutedHandler, ScanEnable,
     SdpConfig, SecurityConfig, SecurityManager, ServiceRecord, Stack, StackConfig, Status, Value,
-    assign_owners, dispatch, sdp_records, well_known,
+    dispatch, sdp_records, well_known,
 };
 use bt_classic_embassy::Application;
 use defmt::{debug, info, warn};
@@ -934,27 +934,22 @@ impl Application for App {
         self.security.service(now, stack);
 
         if self.ready {
-            self.stream.register(stack);
+            if let Err(error) =
+                bt_classic_core::Registrar::register(&self.stream, stack, A2DP_OWNER)
+            {
+                debug!("a2dp: registering PSMs failed: {}", error);
+            }
             if !self.avrcp_registered {
-                match self.avrcp.register_psms(stack) {
+                match bt_classic_core::Registrar::register(&self.avrcp, stack, AVRCP_OWNER) {
                     Ok(()) => self.avrcp_registered = true,
                     Err(error) => debug!("avrcp: registering PSMs failed: {}", error),
                 }
             }
             if !self.avrcp_listening {
-                match self.avrcp.listen(now) {
+                match bt_classic_core::Listening::listen(&mut self.avrcp, now) {
                     Ok(()) => self.avrcp_listening = true,
                     Err(error) => debug!("avrcp: listen failed: {}", error),
                 }
-            }
-
-            let stream = [RoutedHandler::new(A2DP_OWNER, &mut self.stream)];
-            if let Err(error) = assign_owners(stack, &stream) {
-                debug!("a2dp: assigning PSM owner failed: {}", error);
-            }
-            let avrcp = [RoutedHandler::new(AVRCP_OWNER, &mut self.avrcp)];
-            if let Err(error) = assign_owners(stack, &avrcp) {
-                debug!("avrcp: assigning PSM owner failed: {}", error);
             }
         }
 

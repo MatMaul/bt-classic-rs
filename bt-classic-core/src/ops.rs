@@ -6,9 +6,21 @@
 //! can be generic over any stack that implements it instead of hard-coding
 //! [`crate::DefaultStack`].
 //!
-//! [`Profile`] gives the facades a uniform lifecycle: register the profile's
-//! PSMs with the stack, start listening for inbound channels, report whether it
-//! is listening, and report the next timer deadline.
+//! The lifecycle is split into small, orthogonal traits so every facade,
+//! regardless of whether it owns an RFCOMM session or emits OBEX actions, can
+//! be driven the same way:
+//!
+//! - [`CoreEventHandler`] consumes routed core events.
+//! - [`crate::ActionSource`] yields queued actions.
+//! - [`Timeline`] expires timers and reports the next deadline.
+//! - [`Registrar`] registers the facade's PSM policies and assigns their owner.
+//! - [`Listening`] starts and reports inbound acceptance.
+//!
+//! [`Profile`] bundles the first three lifecycle pieces; [`ActionProfile`] adds
+//! the core action source, and the OBEX crate adds an equivalent bundle around
+//! its own action source. A multi-profile driver can rely on [`Profile`] for
+//! registration, routing, timers, and deadlines, and on either [`ActionProfile`]
+//! or the OBEX bundle for the service pass.
 
 use crate::action::ActionSource;
 use crate::{
@@ -29,10 +41,6 @@ use crate::{
 /// impl CoreEventHandler for MyFacade {
 ///     type Error = MyError;
 ///
-///     fn owned_psms(&self) -> &[u16] {
-///         &[MY_PSM]
-///     }
-///
 ///     fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Self::Error> {
 ///         MyFacade::handle_core_event(self, now, event)
 ///     }
@@ -41,13 +49,6 @@ use crate::{
 pub trait CoreEventHandler {
     /// Error returned when the facade rejects an event.
     type Error: core::fmt::Debug;
-
-    /// Returns the PSMs this facade owns.
-    ///
-    /// The dispatcher assigns these PSMs to the facade's [`OwnerId`] with
-    /// [`StackOps::set_psm_owner`]. A facade that owns no PSM returns an empty
-    /// slice.
-    fn owned_psms(&self) -> &[u16];
 
     /// Consumes one core event.
     fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Self::Error>;
@@ -58,9 +59,6 @@ pub trait CoreEventHandler {
 /// This trait is implemented for every [`CoreEventHandler`], so applications do
 /// not implement it directly.
 pub trait DynCoreEventHandler {
-    /// Returns the PSMs this facade owns.
-    fn owned_psms(&self) -> &[u16];
-
     /// Consumes one core event and reports a rejection to `on_error`.
     fn handle_core_event(
         &mut self,
@@ -71,10 +69,6 @@ pub trait DynCoreEventHandler {
 }
 
 impl<T: CoreEventHandler> DynCoreEventHandler for T {
-    fn owned_psms(&self) -> &[u16] {
-        CoreEventHandler::owned_psms(self)
-    }
-
     fn handle_core_event(
         &mut self,
         now: Instant,
@@ -90,8 +84,7 @@ impl<T: CoreEventHandler> DynCoreEventHandler for T {
 /// A facade paired with the owner assigned to it.
 ///
 /// Build one for each facade and pass the slice to [`dispatch`]. The owner must
-/// be the same value used to register the facade's PSMs, or assigned later with
-/// [`assign_owners`].
+/// be the same value passed to [`Registrar::register`].
 pub struct RoutedHandler<'a> {
     owner: OwnerId,
     handler: &'a mut dyn DynCoreEventHandler,
@@ -108,27 +101,6 @@ impl<'a> RoutedHandler<'a> {
     pub const fn owner(&self) -> OwnerId {
         self.owner
     }
-}
-
-/// Assigns every facade's declared PSMs to its owner.
-///
-/// Call this after the facades have registered their PSM policies and before
-/// the first core event is dispatched. A declared PSM that is not registered
-/// is skipped, so a facade can declare an optional service that its
-/// configuration disabled.
-pub fn assign_owners<S: StackOps + ?Sized>(
-    stack: &mut S,
-    handlers: &[RoutedHandler<'_>],
-) -> Result<(), Error> {
-    for routed in handlers {
-        for &psm in routed.handler.owned_psms() {
-            match stack.set_psm_owner(psm, routed.owner) {
-                Ok(()) | Err(Error::NotFound) => {}
-                Err(error) => return Err(error),
-            }
-        }
-    }
-    Ok(())
 }
 
 /// Delivers one routed core event to the facades that should see it.
@@ -149,6 +121,21 @@ pub fn dispatch(
                 .handler
                 .handle_core_event(now, &routed.event, on_error);
         }
+    }
+}
+
+/// Assigns a registered PSM to `owner` if the PSM exists.
+///
+/// A PSM that the stack never registered is skipped, so a facade can declare an
+/// optional service that its configuration disabled.
+pub fn assign_owner<S: StackOps + ?Sized>(
+    stack: &mut S,
+    psm: u16,
+    owner: OwnerId,
+) -> Result<(), Error> {
+    match stack.set_psm_owner(psm, owner) {
+        Ok(()) | Err(Error::NotFound) => Ok(()),
+        Err(error) => Err(error),
     }
 }
 
@@ -377,28 +364,59 @@ impl<
     }
 }
 
-/// The common lifecycle of a listening profile facade.
+/// The timer surface of a profile facade.
 ///
-/// The A2DP sink and AVRCP target implement this so an application can drive
-/// their PSM registration, listening state, action queue, and timers without
-/// knowing which profile it holds. Initiating facades (the A2DP source and
-/// AVRCP controller) implement [`ActionSource`] but not this trait.
-pub trait Profile: ActionSource {
-    /// The profile-specific error returned by [`Self::listen`].
-    type Error;
-
-    /// Registers the profile's PSMs with the stack's policies.
-    fn register(&self, stack: &mut impl StackOps) -> Result<(), Error>;
-
-    /// Starts accepting inbound channels.
-    fn listen(&mut self, now: Instant) -> Result<(), Self::Error>;
-
-    /// Returns whether the profile is accepting inbound channels.
-    fn is_listening(&self) -> bool;
+/// Every standalone facade implements it, including the OBEX adapters, so a
+/// driver can expire timers and aggregate deadlines without knowing the profile
+/// family. The session-less cores (`SppCore`, `GatewayCore`) expose the same
+/// methods inherently because they borrow the RFCOMM session on each call.
+pub trait Timeline {
+    /// Expires timers and retries deferred operations.
+    fn handle_timeout(&mut self, now: Instant);
 
     /// Returns the next profile deadline.
     fn next_deadline(&self) -> Option<Instant>;
 }
+
+/// Registers a facade's PSM policies and assigns their owner.
+///
+/// The owner is the same value passed to [`RoutedHandler::new`], so registration
+/// and routing cannot drift apart. A facade that shares a bearer with another
+/// profile (for example an OBEX adapter over a shared RFCOMM session) registers
+/// the L2CAP policy it owns and leaves the shared bearer's owner to the session.
+pub trait Registrar: CoreEventHandler {
+    /// Registers the facade's PSM policies and assigns each owned PSM to `owner`.
+    fn register<S: StackOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Self::Error>;
+}
+
+/// The common lifecycle shared by every profile facade.
+///
+/// [`Profile`] is implemented automatically for any type that consumes core
+/// events, registers its PSMs, and reports timers. It does not include the
+/// action surface because OBEX profiles emit their own action type instead of a
+/// core [`crate::ProfileAction`].
+pub trait Profile: CoreEventHandler + Registrar + Timeline {}
+
+impl<T: CoreEventHandler + Registrar + Timeline> Profile for T {}
+
+/// A [`Profile`] that emits core [`crate::ActionSource`] actions.
+pub trait ActionProfile: Profile + ActionSource {}
+
+impl<T: Profile + ActionSource> ActionProfile for T {}
+
+/// A facade that accepts inbound connections.
+pub trait Listening: CoreEventHandler {
+    /// Starts accepting inbound channels.
+    fn listen(&mut self, now: Instant) -> Result<(), Self::Error>;
+
+    /// Returns whether the facade is accepting inbound channels.
+    fn is_listening(&self) -> bool;
+}
+
+/// A [`Profile`] that accepts inbound connections.
+pub trait ListeningProfile: Profile + Listening {}
+
+impl<T: Profile + Listening> ListeningProfile for T {}
 
 #[cfg(test)]
 mod tests {
@@ -411,10 +429,6 @@ mod tests {
 
     impl CoreEventHandler for Recorder {
         type Error = core::convert::Infallible;
-
-        fn owned_psms(&self) -> &[u16] {
-            &[]
-        }
 
         fn handle_core_event(
             &mut self,

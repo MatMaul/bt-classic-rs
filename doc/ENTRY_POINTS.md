@@ -56,7 +56,9 @@ bt-classic = { version = "0.0.4", features = ["hid"] }
 ```
 
 ```rust,ignore
-use bt_classic::core::{DefaultStack, Event, Instant, PendingActions, StackConfig, drive};
+use bt_classic::core::{
+    DefaultStack, Event, Instant, OwnerId, PendingActions, Registrar, StackConfig, drive,
+};
 use bt_classic::hid::{DefaultHidHost, HidHostConfig};
 
 let mut core = DefaultStack::new(StackConfig::default());
@@ -64,7 +66,7 @@ let mut hid = DefaultHidHost::new(HidHostConfig::default())?;
 let mut pending = PendingActions::new();
 
 // After `Event::Ready`:
-hid.register_psms(&mut core)?;
+Registrar::register(&hid, &mut core, OwnerId::UNOWNED)?;
 
 // For each core event:
 hid.handle_core_event(now, &event)?;

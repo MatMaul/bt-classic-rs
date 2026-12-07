@@ -1,12 +1,16 @@
 //! The composed Bluetooth Classic stack.
 
+#[cfg(any(feature = "a2dp", feature = "avrcp", feature = "pbap", feature = "map"))]
+use bt_classic_core::Registrar;
+#[cfg(any(feature = "pbap", feature = "map"))]
+use bt_classic_core::{CoreEventHandler, Listening, Timeline};
 use bt_classic_core::{Event, Instant, OwnerId, PendingActions, RoutedEvent, StackOps};
 use bt_classic_rfcomm::{MuxEvent, RfcommEvent, RfcommMux, RoutedRfcommEvent};
 
 #[cfg(feature = "a2dp")]
-use bt_classic_a2dp::{AVDTP_PSM, DefaultSource};
+use bt_classic_a2dp::DefaultSource;
 #[cfg(feature = "avrcp")]
-use bt_classic_avrcp::{BROWSING_PSM, CONTROL_PSM, DefaultAvrcpTarget};
+use bt_classic_avrcp::DefaultAvrcpTarget;
 #[cfg(feature = "hsp")]
 use bt_classic_hfp::HspState;
 #[cfg(feature = "hfp")]
@@ -170,6 +174,51 @@ impl ObexActionSource for ObexFacade {
             Self::Pbap(pbap) => pbap.send_complete(result),
             #[cfg(feature = "map")]
             Self::Map(map) => map.send_complete(result),
+        }
+    }
+}
+
+#[cfg(any(feature = "pbap", feature = "map"))]
+impl CoreEventHandler for ObexFacade {
+    type Error = Error;
+
+    fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Self::Error> {
+        ObexFacade::handle_core_event(self, now, event)
+    }
+}
+
+#[cfg(any(feature = "pbap", feature = "map"))]
+impl Registrar for ObexFacade {
+    fn register<S: StackOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Self::Error> {
+        self.register_psms(stack)?;
+        bt_classic_core::assign_owner(stack, self.l2cap_psm(), owner)?;
+        Ok(())
+    }
+}
+
+#[cfg(any(feature = "pbap", feature = "map"))]
+impl Timeline for ObexFacade {
+    fn handle_timeout(&mut self, now: Instant) {
+        ObexFacade::handle_timeout(self, now);
+    }
+
+    fn next_deadline(&self) -> Option<Instant> {
+        ObexFacade::next_deadline(self)
+    }
+}
+
+#[cfg(any(feature = "pbap", feature = "map"))]
+impl Listening for ObexFacade {
+    fn listen(&mut self, now: Instant) -> Result<(), Self::Error> {
+        ObexFacade::listen(self, now)
+    }
+
+    fn is_listening(&self) -> bool {
+        match self {
+            #[cfg(feature = "pbap")]
+            Self::Pbap(pbap) => Listening::is_listening(pbap),
+            #[cfg(feature = "map")]
+            Self::Map(map) => Listening::is_listening(map),
         }
     }
 }
@@ -401,33 +450,27 @@ impl<
     /// RFCOMM PSM is registered once, with auto-accept disabled.
     pub fn register(&self, core: &mut impl StackOps) -> Result<(), Error> {
         if self.uses_rfcomm() {
-            self.mux.register_psms(core)?;
-            assign(core, bt_classic_rfcomm::PSM, RFCOMM_OWNER)?;
+            bt_classic_core::Registrar::register(&*self.mux, core, RFCOMM_OWNER)?;
         }
 
         #[cfg(feature = "a2dp")]
         if let Some(source) = &self.a2dp {
-            source.register_psms(core)?;
-            assign(core, AVDTP_PSM, A2DP_OWNER)?;
+            Registrar::register(source, core, A2DP_OWNER)?;
         }
 
         #[cfg(feature = "avrcp")]
         if let Some(target) = &self.avrcp {
-            target.register_psms(core)?;
-            assign(core, CONTROL_PSM, AVRCP_OWNER)?;
-            assign(core, BROWSING_PSM, AVRCP_OWNER)?;
+            Registrar::register(target, core, AVRCP_OWNER)?;
         }
 
         #[cfg(any(feature = "pbap", feature = "map"))]
         if let Some(obex) = &self.obex {
-            obex.register_psms(core)?;
-            assign(core, obex.l2cap_psm(), OBEX_OWNER)?;
+            Registrar::register(obex, core, OBEX_OWNER)?;
         }
 
         #[cfg(feature = "map")]
         if let Some(mns) = &self.map_notification {
-            mns.register_psms(core)?;
-            assign(core, mns.l2cap_psm(), MAP_NOTIFICATION_OWNER)?;
+            Registrar::register(mns, core, MAP_NOTIFICATION_OWNER)?;
         }
 
         Ok(())
@@ -466,12 +509,12 @@ impl<
 
         #[cfg(any(feature = "pbap", feature = "map"))]
         if let Some(obex) = self.obex.as_mut() {
-            obex.listen(now)?;
+            Listening::listen(obex, now)?;
         }
 
         #[cfg(feature = "map")]
         if let Some(mns) = self.map_notification.as_mut() {
-            mns.listen(now)?;
+            Listening::listen(mns, now)?;
         }
 
         Ok(())
@@ -1073,13 +1116,6 @@ impl<
     #[must_use]
     pub fn is_listening_on(&self, server_channel: u8) -> bool {
         self.mux.is_listening(server_channel)
-    }
-}
-
-fn assign(core: &mut impl StackOps, psm: u16, owner: OwnerId) -> Result<(), Error> {
-    match core.set_psm_owner(psm, owner) {
-        Ok(()) | Err(bt_classic_core::Error::NotFound) => Ok(()),
-        Err(error) => Err(error.into()),
     }
 }
 

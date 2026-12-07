@@ -32,15 +32,15 @@ a HID-only build enables just the `hid` module (the facade leaves
 `bt-classic-rfcomm` out of the dependency graph):
 
 ```rust,ignore
-use bt_classic::core::{DefaultStack, Event, Instant, StackConfig};
+use bt_classic::core::{DefaultStack, Event, Instant, OwnerId, Registrar, StackConfig};
 use bt_classic::hid::{DefaultHidHost, HidHostConfig};
 
 let mut core = DefaultStack::new(StackConfig::default());
 let mut hid = DefaultHidHost::new(HidHostConfig::default())?;
 let mut pending = bt_classic::core::PendingActions::default();
 
-// After `Event::Ready`, register the HID PSMs.
-hid.register_psms(&mut core)?;
+// After `Event::Ready`, register the HID PSMs and assign their owner.
+Registrar::register(&hid, &mut core, OwnerId::UNOWNED)?;
 
 // Feed every core event into the profile facade.
 hid.handle_core_event(now, &event)?;
