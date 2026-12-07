@@ -1,8 +1,8 @@
 [package]
 name = "bt-classic-interop-tests"
 version.workspace = true
-edition = "2024"
-rust-version = "1.95"
+edition.workspace = true
+rust-version.workspace = true
 publish = false
 
 [dev-dependencies]
@@ -19,8 +19,8 @@ bt-classic-map = { workspace = true }
 bt-classic-sbc = { workspace = true }
 bt-classic-tests = { workspace = true }
 
-[lints.rust]
-unsafe_code = "deny"
+[lints]
+workspace = true
 
 [features]
 default = []

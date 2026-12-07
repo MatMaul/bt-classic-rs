@@ -96,13 +96,22 @@ Guidelines:
   one.
 - When preparing a crate for publishing, add a short per-crate `README.md`
   (description, features, links to `doc/` and docs.rs) and set the Cargo
-  `readme`, `repository`, `documentation`, and `[package.metadata.docs.rs]`
-  fields. The publishable library crates already do this; test-only and example
-  crates stay `publish = false` and do not need one.
-- Release versions live in the root `Cargo.toml`: `[workspace.package].version`
-  is inherited by every member through `version.workspace = true`, and the
-  internal dependency requirements are declared once under
-  `[workspace.dependencies]`. Bump both when cutting a release, then run
+  `readme`, `documentation`, and `[package.metadata.docs.rs]` fields; inherit
+  `repository` with `repository.workspace = true`. The publishable library
+  crates already do this; test-only and example crates stay `publish = false`
+  and do not need one.
+- Shared package metadata lives in the root `Cargo.toml`: members inherit
+  `version`, `edition`, `rust-version`, `license`, and `repository` from
+  `[workspace.package]` through `<field>.workspace = true`. Crate-specific
+  fields (`description`, `keywords`, `categories`, `readme`, `documentation`)
+  stay in each manifest.
+- Dependency requirements are declared once under `[workspace.dependencies]`,
+  including the shared external dependencies (`defmt`, `derive_more`,
+  `heapless`, `log`). Members inherit the version and list only the features
+  they use. Shared lints live under `[workspace.lints]`; members opt in with
+  `[lints] workspace = true`.
+- Bump `[workspace.package].version` and the internal `bt-classic-*` version
+  requirements together when cutting a release, then run
   `scripts/publish-crates.sh`.
 
 ### Repository documents

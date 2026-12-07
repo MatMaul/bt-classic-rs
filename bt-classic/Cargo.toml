@@ -1,14 +1,14 @@
 [package]
 name = "bt-classic"
 version.workspace = true
-edition = "2024"
-rust-version = "1.95"
+edition.workspace = true
+rust-version.workspace = true
 description = "Entry point and re-export facade for the bt-classic Bluetooth Classic crates"
-license = "MIT OR Apache-2.0"
+license.workspace = true
 keywords = ["bluetooth", "classic", "facade", "no-std"]
 categories = ["embedded", "network-programming", "no-std"]
 readme = "README.md"
-repository = "https://github.com/MatMaul/bt-classic-rs"
+repository.workspace = true
 documentation = "https://docs.rs/bt-classic"
 
 [dependencies]
@@ -89,8 +89,8 @@ defmt = [
     "bt-classic-pan?/defmt",
 ]
 
-[lints.rust]
-unsafe_code = "deny"
+[lints]
+workspace = true
 
 [package.metadata.docs.rs]
 all-features = true

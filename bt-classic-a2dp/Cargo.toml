@@ -1,21 +1,21 @@
 [package]
 name = "bt-classic-a2dp"
 version.workspace = true
-edition = "2024"
-rust-version = "1.95"
+edition.workspace = true
+rust-version.workspace = true
 description = "Sans-IO A2DP profile with AVDTP signaling, RTP, and SBC source/sink"
-license = "MIT OR Apache-2.0"
+license.workspace = true
 keywords = ["bluetooth", "a2dp", "avdtp", "rtp", "no-std"]
 categories = ["embedded", "network-programming", "no-std"]
 readme = "README.md"
-repository = "https://github.com/MatMaul/bt-classic-rs"
+repository.workspace = true
 documentation = "https://docs.rs/bt-classic-a2dp"
 
 [dependencies]
 bt-classic-core = { workspace = true }
 bt-classic-sbc = { workspace = true }
-defmt = { version = "1", optional = true }
-derive_more = { version = "2", default-features = false, features = ["debug", "display", "from", "error"] }
+defmt = { workspace = true, optional = true }
+derive_more = { workspace = true, features = ["debug", "display", "from", "error"] }
 
 [dev-dependencies]
 bt-classic-test-vectors = { workspace = true }
@@ -28,8 +28,8 @@ defmt = ["dep:defmt", "bt-classic-core/defmt", "bt-classic-sbc/defmt"]
 # Render log records through the `log` crate; see `bt_classic_core::log`.
 log = ["bt-classic-core/log"]
 
-[lints.rust]
-unsafe_code = "deny"
+[lints]
+workspace = true
 
 [package.metadata.docs.rs]
 all-features = true

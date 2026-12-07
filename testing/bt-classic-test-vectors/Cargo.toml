@@ -1,13 +1,13 @@
 [package]
 name = "bt-classic-test-vectors"
 version.workspace = true
-edition = "2024"
-rust-version = "1.95"
+edition.workspace = true
+rust-version.workspace = true
 description = "Golden packet vectors for the bt-classic-core test suite"
 publish = false
 
 [dependencies]
-derive_more = { version = "2", default-features = false, features = ["display", "error"] }
+derive_more = { workspace = true, features = ["display", "error"] }
 
-[lints.rust]
-unsafe_code = "deny"
+[lints]
+workspace = true

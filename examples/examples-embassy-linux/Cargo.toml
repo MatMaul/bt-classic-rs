@@ -1,8 +1,8 @@
 [package]
 name = "examples-embassy-linux"
 version.workspace = true
-edition = "2024"
-rust-version = "1.95"
+edition.workspace = true
+rust-version.workspace = true
 description = "Linux HCI examples for the bt-classic embassy adapters"
 publish = false
 
@@ -33,7 +33,7 @@ bt-hci-linux = "0.2"
 # The runner samples `embassy-time`; the std driver supplies the host clock and
 # timer queue for these applications.
 embassy-time = { version = "0.5", features = ["std", "generic-queue-8"] }
-log = "0.4"
+log = { workspace = true }
 static_cell = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 
@@ -63,5 +63,5 @@ log = [
     "bt-classic/log",
 ]
 
-[lints.rust]
-unsafe_code = "deny"
+[lints]
+workspace = true

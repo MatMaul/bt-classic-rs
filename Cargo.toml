@@ -21,9 +21,16 @@ members = [
 resolver = "3"
 
 [workspace.package]
-# Single source of truth for the version shared by every crate in the release.
-# Members inherit it with `version.workspace = true`.
+# Single source of truth for metadata shared by every crate in the release.
+# Members inherit each field with `<field>.workspace = true`.
 version = "0.0.4"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/MatMaul/bt-classic-rs"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
 
 [workspace.dependencies]
 # Internal crates are declared once here so the path, version, and feature
@@ -46,3 +53,9 @@ bt-classic-embassy = { version = "0.0.4", path = "bt-classic-embassy" }
 # Test-only crates are unpublished, so they only need a path.
 bt-classic-tests = { path = "testing/bt-classic-tests" }
 bt-classic-test-vectors = { path = "testing/bt-classic-test-vectors" }
+# External dependencies shared across the workspace. Members inherit the
+# version (and `default-features` where set) and list only the features they use.
+defmt = { version = "1" }
+derive_more = { version = "2", default-features = false }
+heapless = "0.9"
+log = { version = "0.4" }

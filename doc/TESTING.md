@@ -133,8 +133,9 @@ cancel superseded pull-request runs. Most jobs pass `--locked`, so a stale
     looks timing- or pacing-related.
 - **MSRV**
   - Rust 1.95 with `--all-features` for the whole workspace.
-  - `bt-hci` 0.11 sets this floor, and every crate declares
-    `rust-version = "1.95"`.
+  - `bt-hci` 0.11 sets this floor. The workspace declares
+    `rust-version = "1.95"` in `[workspace.package]`, and every crate inherits
+    it.
 
 The live interoperability suites stay `#[ignore]`d by default. CI compiles them
 in the workspace test job and runs the three pinned peers in the dedicated
