@@ -71,9 +71,9 @@ Library crates:
   descriptor walker, and HID SDP records.
 - [`bt-classic-pan`](bt-classic-pan/README.md) — the BNEP codec, NAP/GN/PANU roles,
   the setup handshake, Ethernet frame transport, filters, and PAN SDP records.
-- [`bt-classic-stack`](bt-classic-stack/README.md) — the composed umbrella facade:
-  one shared RFCOMM session, a configurable set of A2DP source, AVRCP target,
-  HFP/HSP Audio Gateway, and SPP facades, owner routing, and aggregated
+- [`bt-classic`](bt-classic/README.md) — the main entry point and composed
+  facade: one shared RFCOMM session, a configurable set of A2DP source, AVRCP
+  target, HFP/HSP Audio Gateway, and SPP facades, owner routing, and aggregated
   deadlines.
 - [`bt-classic-embassy`](bt-classic-embassy/README.md) — async and blocking `bt-hci` adapters.
 
@@ -99,7 +99,7 @@ Test-only crates: `bt-classic-tests`,
 - Profile crates depend on `bt-classic-core`; the core never depends on a
   profile. `bt-classic-obex` depends on `bt-classic-rfcomm` only for its RFCOMM
   adapter; the OBEX protocol core stays transport-neutral.
-- `bt-classic-stack` may depend on the profile crates; the core and profile
+- `bt-classic` may depend on the profile crates; the core and profile
   crates never depend on the umbrella. It owns exactly one `RfcommSession` per
   ACL link and does not let a profile create its own multiplexer.
 - Actions returned by `poll_*` must be delivered before polling again. OBEX

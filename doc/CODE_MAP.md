@@ -85,7 +85,7 @@ Where the implementation lives. Paths are relative to the repository root.
   `RfcommSession` plus the session-less `SppCore`, with SDP/RFCOMM lifecycle,
   security gating, byte-stream sends, write readiness, and one-DLC policy.
 - `bt-classic-spp/src/shared.rs` — `SppCore`, the session-less SPP state machine
-  used by `bt-classic-stack`; every session operation takes the caller's
+  used by `bt-classic`; every session operation takes the caller's
   `RfcommSession`.
 - `bt-classic-spp/src/sdp.rs` — `spp_record!`, Serial Port record parsing, and
   client discovery.
@@ -105,7 +105,7 @@ Where the implementation lives. Paths are relative to the repository root.
   (`GatewayCore`): an HFP engine and an HSP engine, server-channel dispatch,
   profile selection, the combined input/event/action types, and the
   `HfpView`/`HspView` typed profile accessors. The core does not own a session;
-  every session operation takes `&mut RfcommSession`, and `bt-classic-stack`
+  every session operation takes `&mut RfcommSession`, and `bt-classic`
   supplies the shared multiplexer.
 - `bt-classic-avrcp/src/avctp.rs` — AVCTP transport header, fragmentation,
   reassembly, and transaction labels.
@@ -199,11 +199,11 @@ Where the implementation lives. Paths are relative to the repository root.
   lifecycle, setup handshake, frame transport, filter enforcement, and
   timeouts.
 - `bt-classic-pan/src/profile.rs` — `PanConfig`, `PanState`, and `PanEvent`.
-- `bt-classic-stack/src/stack.rs` — `BluetoothStack`: the shared
+- `bt-classic/src/stack.rs` — `BluetoothStack`: the shared
   `RfcommSession`, PSM registration and owner assignment, core-event owner
   routing, RFCOMM DLCI routing, action polling/application, deadline
   aggregation, and the `SppView`.
-- `bt-classic-stack/src/config.rs` — `Config`, `AgConfig`, and the caller-owned
+- `bt-classic/src/config.rs` — `Config`, `AgConfig`, and the caller-owned
   `Media` PCM bundle.
 - `bt-classic-embassy/src/adapter.rs` — `ControllerToHostPacket` ingress
   (including reserved-handle validation and the synchronous-header
@@ -226,7 +226,7 @@ Where the implementation lives. Paths are relative to the repository root.
   core-event forwarding, profile action application, profile selection, AVRCP
   target service, and audio generation for A2DP, HFP, and HSP.
 - `examples/examples-embassy-linux/composed_source.rs` — the same services
-  driven through `bt_classic_stack::BluetoothStack`: register, listen, route,
+  driven through `bt_classic::BluetoothStack`: register, listen, route,
   service, and typed accessors.
 - `examples/examples-embassy-esp32/` — the ESP32 Bluetooth Classic audio-source
   firmware (A2DP source) over `esp-hal`/`esp-radio`. It is a standalone

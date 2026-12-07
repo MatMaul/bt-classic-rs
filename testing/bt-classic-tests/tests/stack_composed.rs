@@ -1,5 +1,9 @@
-//! Composed-facade tests for `bt-classic-stack`.
+//! Composed-facade tests for `bt-classic`.
 
+use bt_classic::{
+    A2DP_OWNER, AUDIO_GATEWAY_OWNER, AVRCP_OWNER, AgConfig, BluetoothStack, Config,
+    DefaultBluetoothStack, Media, RFCOMM_OWNER, SPP_OWNER,
+};
 use bt_classic_core::pcm::{PcmBuffers, PcmRing};
 use bt_classic_core::{
     AttributeRange, ChannelDirection, ChannelId, ConnHandle, ConnectionResult, Error, L2capAction,
@@ -8,10 +12,6 @@ use bt_classic_core::{
 };
 use bt_classic_hfp::AudioProfile;
 use bt_classic_rfcomm::{MccType, Pn, frame, mcc};
-use bt_classic_stack::{
-    A2DP_OWNER, AUDIO_GATEWAY_OWNER, AVRCP_OWNER, AgConfig, BluetoothStack, Config,
-    DefaultBluetoothStack, Media, RFCOMM_OWNER, SPP_OWNER,
-};
 
 const HFP_CHANNEL: u8 = 3;
 const HSP_CHANNEL: u8 = 4;

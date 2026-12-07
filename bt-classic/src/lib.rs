@@ -1,5 +1,5 @@
-//! `bt-classic-stack` — a composed umbrella facade for Bluetooth Classic
-//! profiles.
+//! `bt-classic` — the main entry point: a composed umbrella facade for
+//! Bluetooth Classic profiles.
 //!
 //! The profile crates in this workspace are independent sans-IO facades. An
 //! application that enables several of them must register each profile's PSMs,

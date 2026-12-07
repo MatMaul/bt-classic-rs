@@ -13,7 +13,7 @@ umbrella that composes it.
 
 Profile crates expose single-profile facades and session-less cores.
 Combinations of profiles that share one RFCOMM multiplexer live in
-`bt-classic-stack`.
+`bt-classic`.
 
 PCM storage is caller-provided. Each facade borrows a `PcmBuffers` pair, so the
 application chooses a static, a `StaticCell`, or DMA-capable memory, and the

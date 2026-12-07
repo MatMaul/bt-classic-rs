@@ -1,15 +1,15 @@
 [package]
-name = "bt-classic-stack"
+name = "bt-classic"
 version.workspace = true
 edition = "2024"
 rust-version = "1.95"
-description = "Sans-IO composed facade for Bluetooth Classic profiles"
+description = "Main entry point: Sans-IO composed facade for Bluetooth Classic profiles"
 license = "MIT OR Apache-2.0"
 keywords = ["bluetooth", "classic", "profiles", "facade", "no-std"]
 categories = ["embedded", "network-programming", "no-std"]
 readme = "README.md"
 repository = "https://github.com/MatMaul/bt-classic-rs"
-documentation = "https://docs.rs/bt-classic-stack"
+documentation = "https://docs.rs/bt-classic"
 
 [dependencies]
 bt-classic-core = { workspace = true }

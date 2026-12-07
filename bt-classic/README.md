@@ -1,9 +1,10 @@
-# bt-classic-stack
+# bt-classic
 
-A `no_std`, allocation-free-by-default composed facade for Bluetooth Classic
-profiles. It owns one shared RFCOMM multiplexer and a configurable set of
-profile facades, and exposes one integration point for event routing, action
-polling, timer aggregation, PSM registration, and listening.
+The main entry point for Bluetooth Classic applications, and a `no_std`,
+allocation-free-by-default composed facade for the profile crates. It owns one
+shared RFCOMM multiplexer and a configurable set of profile facades, and exposes
+one integration point for event routing, action polling, timer aggregation, PSM
+registration, and listening.
 
 The profile crates stay independent and sans-IO. This crate composes them:
 
@@ -32,7 +33,7 @@ It also removes the per-application glue:
 
 ```rust,ignore
 use bt_classic_core::pcm::{PcmBuffers, PcmRing};
-use bt_classic_stack::{AgConfig, BluetoothStack, Config, Media};
+use bt_classic::{AgConfig, BluetoothStack, Config, Media};
 
 let media = Media::new()
     .with_a2dp(PcmRing::new(&mut A2DP_PCM))

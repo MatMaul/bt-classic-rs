@@ -76,7 +76,7 @@ forward-looking plan is in [`PLAN.md`](../PLAN.md).
   routes inbound DLCIs by server channel over a caller-owned `RfcommSession`.
   It exposes `handle_core_event`, `AudioGatewayEvent`, and `AudioGatewayAction`,
   and offers `hfp()`/`hsp()` typed views for profile-specific state, control, and
-  PCM. HFP and HSP still have their standalone facades. `bt-classic-stack` owns
+  PCM. HFP and HSP still have their standalone facades. `bt-classic` owns
   the shared session and enables either role at listen time. Simulated
   two-stack tests cover an HFP Hands-Free unit and an HSP headset reaching their
   engines through one shared session.
@@ -168,7 +168,7 @@ forward-looking plan is in [`PLAN.md`](../PLAN.md).
   address recovery, and an acceptor that is not listening. Live PAN
   interoperability is not implemented yet; the interop harness has no virtual
   Ethernet peer.
-- Composed stack: `bt-classic-stack` provides `BluetoothStack`, one shared
+- Composed stack: `bt-classic` provides `BluetoothStack`, one shared
   RFCOMM multiplexer for HFP, HSP, SPP (and future OBEX profiles), owner-tagged
   core-event routing, action application with per-profile owners, deferred
   action retries, and aggregated deadlines. It composes the A2DP source, AVRCP

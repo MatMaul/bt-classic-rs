@@ -68,7 +68,7 @@ SDP, RFCOMM, or accepting an inbound connection.
 `SppCore`, the session-less state machine: `connect`, `listen`, `accept`,
 `reject`, `send`, `close`, and `disconnect` take the caller's `RfcommSession`,
 and the caller routes `RfcommEvent::Incoming` by server channel and the later
-`ChannelOpened`/`Data`/`Closed` events by DLCI. `bt-classic-stack` does this for
+`ChannelOpened`/`Data`/`Closed` events by DLCI. `bt-classic` does this for
 HFP, HSP, and SPP over one multiplexer. Do not create a second `Spp` alongside
 another RFCOMM facade for the same link.
 

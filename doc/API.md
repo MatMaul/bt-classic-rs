@@ -588,7 +588,7 @@ The combined `bt_classic_hfp::GatewayCore` adds `AudioGatewayEvent` and
 through `handle_core_event`, and `poll_action(&mut rfcomm)` yields the next
 action from either profile (HFP first, then HSP); see [HFP](profiles/HFP.md).
 Profile crates expose single-profile facades and session-less cores;
-combinations of profiles that share one multiplexer live in `bt-classic-stack`.
+combinations of profiles that share one multiplexer live in `bt-classic`.
 
 ```rust
 pub struct GatewayCore<'a, ...>;
@@ -1012,9 +1012,9 @@ pub enum PanEvent<'a> {
 - `PanRole`, `EthernetFrame`, `MacAddr`, `NetTypeRange`, and `MulticastRange`
   are in `bt_classic_pan`; the BNEP codec is in `bt_classic_pan::bnep`.
 
-## Composed stack (`bt-classic-stack`)
+## Composed stack (`bt-classic`)
 
-`bt-classic-stack` composes the A2DP source, AVRCP target, HFP/HSP Audio
+`bt-classic` composes the A2DP source, AVRCP target, HFP/HSP Audio
 Gateway core, and SPP core around one shared RFCOMM session:
 
 ```rust
@@ -1090,7 +1090,7 @@ crates' capacities, so `BluetoothStack<'a>` and `DefaultBluetoothStack<'a>` are
 the common case and a constrained target can spell out smaller values.
 
 Profile crates expose single-profile facades and session-less cores;
-combinations of profiles that share one multiplexer live in `bt-classic-stack`.
+combinations of profiles that share one multiplexer live in `bt-classic`.
 The standalone `HfpAudioGateway`, `HspAudioGateway`, and `Spp` facades own a
 session for one-profile applications, while `GatewayCore` and `SppCore` are the
 session-less forms the umbrella drives.

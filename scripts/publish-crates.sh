@@ -38,6 +38,7 @@ crates=(
   bt-classic-hid
   bt-classic-pan
   bt-classic-embassy
+  bt-classic
 )
 
 dry_run=0

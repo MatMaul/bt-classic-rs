@@ -8,7 +8,7 @@ The `examples-embassy-linux` crate is unpublished. It drives the profiles throug
 `audio_source` always advertises all four services in SDP (A2DP Audio Source,
 AVRCP Target, HFP Audio Gateway on RFCOMM channel 3, and HSP Audio Gateway on
 RFCOMM channel 4) and serves whichever one the peer uses. It drives the composed
-`bt_classic_stack::BluetoothStack`, which owns the one shared RFCOMM
+`bt_classic::BluetoothStack`, which owns the one shared RFCOMM
 multiplexer and routes core events and actions for it:
 
 - an A2DP sink gets a 440 Hz tone for a short preview after AVDTP setup;
@@ -102,7 +102,7 @@ or a userspace USB transport to carry SCO.
 ## `composed_source`
 
 `composed_source` advertises the same four services plus SPP and drives them
-through `bt_classic_stack::BluetoothStack`. The application constructs one
+through `bt_classic::BluetoothStack`. The application constructs one
 `Config` and `Media` bundle, calls `register`, `listen`, `handle_event`,
 `service`, `handle_timeout`, and `next_deadline`, and reaches the profiles
 through the typed accessors. The umbrella owns the one RFCOMM multiplexer,

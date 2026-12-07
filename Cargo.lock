@@ -9,6 +9,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bef38d45163c2f1dde094a7dfd33ccf595c92905c8f8f4fdc18d06fb1037718a"
 
 [[package]]
+name = "bt-classic"
+version = "0.0.3"
+dependencies = [
+ "bt-classic-a2dp",
+ "bt-classic-avrcp",
+ "bt-classic-core",
+ "bt-classic-hfp",
+ "bt-classic-rfcomm",
+ "bt-classic-spp",
+ "defmt",
+ "derive_more",
+]
+
+[[package]]
 name = "bt-classic-a2dp"
 version = "0.0.3"
 dependencies = [
@@ -171,20 +185,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "bt-classic-stack"
-version = "0.0.3"
-dependencies = [
- "bt-classic-a2dp",
- "bt-classic-avrcp",
- "bt-classic-core",
- "bt-classic-hfp",
- "bt-classic-rfcomm",
- "bt-classic-spp",
- "defmt",
- "derive_more",
-]
-
-[[package]]
 name = "bt-classic-test-vectors"
 version = "0.0.3"
 dependencies = [
@@ -195,6 +195,7 @@ dependencies = [
 name = "bt-classic-tests"
 version = "0.0.3"
 dependencies = [
+ "bt-classic",
  "bt-classic-a2dp",
  "bt-classic-avrcp",
  "bt-classic-core",
@@ -207,7 +208,6 @@ dependencies = [
  "bt-classic-rfcomm",
  "bt-classic-sbc",
  "bt-classic-spp",
- "bt-classic-stack",
  "bt-classic-test-vectors",
  "heapless",
  "log",
@@ -468,13 +468,13 @@ dependencies = [
 name = "examples-embassy-linux"
 version = "0.0.3"
 dependencies = [
+ "bt-classic",
  "bt-classic-a2dp",
  "bt-classic-avrcp",
  "bt-classic-core",
  "bt-classic-embassy",
  "bt-classic-hfp",
  "bt-classic-spp",
- "bt-classic-stack",
  "bt-hci-linux",
  "embassy-time",
  "log",

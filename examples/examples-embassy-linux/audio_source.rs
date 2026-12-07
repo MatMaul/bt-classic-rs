@@ -77,6 +77,7 @@
 
 mod common;
 
+use bt_classic::{A2DP_OWNER, AgConfig, BluetoothStack, Config, Media};
 use bt_classic_a2dp::{A2dpEvent, SourceState};
 use bt_classic_avrcp::{AvrcpConfig, AvrcpEvent};
 use bt_classic_core::{
@@ -90,7 +91,6 @@ use bt_classic_hfp::{
     AudioCodec, AudioGatewayEvent, AudioProfile, CallState, DEFAULT_PCM_SAMPLES, HfpConfig,
     HfpEvent, HspEvent, PcmBuffers,
 };
-use bt_classic_stack::{A2DP_OWNER, AgConfig, BluetoothStack, Config, Media};
 use static_cell::StaticCell;
 
 use crate::common::{earlier_deadline, print_security_notice, security_manager};

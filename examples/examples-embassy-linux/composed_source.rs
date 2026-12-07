@@ -1,5 +1,5 @@
 //! A composed A2DP source, AVRCP target, HFP/HSP Audio Gateway, and SPP serial
-//! port driven through `bt_classic_stack::BluetoothStack`.
+//! port driven through `bt_classic::BluetoothStack`.
 //!
 //! ```text
 //! cargo run -p examples-embassy-linux --example composed_source -- 0 AA:BB:CC:DD:EE:FF
@@ -16,6 +16,7 @@
 
 mod common;
 
+use bt_classic::{BluetoothStack, Config, Media};
 use bt_classic_core::{
     AUTH_REQUIREMENT_BONDING, BdAddr, ClassOfDevice, Error, Event, Instant, IoCapabilities,
     LinkKey, Role, RoutedEvent, ScanEnable, SdpConfig, SecurityManager, ServiceRecord,
@@ -23,7 +24,6 @@ use bt_classic_core::{
 };
 use bt_classic_embassy::{Application, Runner};
 use bt_classic_hfp::DEFAULT_PCM_SAMPLES;
-use bt_classic_stack::{BluetoothStack, Config, Media};
 use static_cell::StaticCell;
 
 use crate::common::{earlier_deadline, print_security_notice, security_manager};
@@ -85,7 +85,7 @@ impl ComposedApp {
         }
 
         let mut config = Config::default();
-        config.audio_gateway = Some(bt_classic_stack::AgConfig::new(HFP_CHANNEL, HSP_CHANNEL));
+        config.audio_gateway = Some(bt_classic::AgConfig::new(HFP_CHANNEL, HSP_CHANNEL));
         config.spp = Some(bt_classic_spp::SppConfig::server(SPP_CHANNEL));
         let media = Media::new()
             .with_a2dp(PcmRing::new(

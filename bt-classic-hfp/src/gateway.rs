@@ -5,7 +5,7 @@
 //! channel. [`GatewayCore`] therefore holds an HFP engine and an HSP engine,
 //! registers one server channel per profile, and routes each inbound DLC to the
 //! engine that advertised it. It does not own a session: a composed application
-//! (such as `bt-classic-stack`) owns one
+//! (such as `bt-classic`) owns one
 //! [`bt_classic_rfcomm::RfcommSession`] and passes it to `GatewayCore` so HFP,
 //! HSP, SPP, and the OBEX profiles share one multiplexer.
 //!
