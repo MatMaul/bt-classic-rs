@@ -75,7 +75,7 @@ connection.
 The HFP and HSP selections set `ScanEnable::Page`, `auto_accept_connections =
 true`, `accept_incoming_sco = true`, and a smartphone Class of Device
 (`0x5a020c`), because a real headset is the client in HFP/HSP. Call
-`BluetoothStack::listen`/`listen_for` in the first post-`Ready` service pass,
+`BluetoothStack::listen` in the first post-`Ready` service pass,
 before the ACL link arrives, or the headset's RFCOMM request can be rejected
 because no server channel is registered yet.
 
@@ -179,7 +179,7 @@ entry points side by side.
   (`hfp_audio_gateway_record!`, `hsp_audio_gateway_record!`) and listens on its
   RFCOMM server channel; the headset opens the service-level connection and,
   for HFP, answers `RING` with `ATA` (HSP uses `AT+CKPD`). Call
-  `BluetoothStack::listen`/`listen_for` in the first post-`Ready` service pass,
+  `BluetoothStack::listen` in the first post-`Ready` service pass,
   before the ACL link arrives, or the headset's RFCOMM request can be rejected
   because no server channel is registered yet.
 - **Example Audio Gateway link setup:** the `StackConfig` defaults leave the
@@ -199,7 +199,7 @@ entry points side by side.
   target in **every** selection because it always advertises them, and a headset
   that probes A2DP and finds no stream hangs up before it opens the HFP SLC.
   When the A2DP stream starts, the example asks the Audio Gateway core to open
-  the HFP SLC (`GatewayCore::connect_hfp`), or the HSP SLC in `--hsp` mode,
+  the HFP SLC (`HfpCore::connect`), or the HSP SLC in `--hsp` mode,
   because some headsets never open RFCOMM themselves. The example plays a short A2DP
   preview before simulating an incoming call; the call timer is anchored to the
   `A2dpEvent::Streaming` event and falls back to the SLC when no stream ever

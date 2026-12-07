@@ -14,7 +14,7 @@ history are in [`doc/STATUS.md`](doc/STATUS.md); the design is in
 **Primary crate:** `bt-classic-core`
 
 **Profile crates:** `bt-classic-a2dp`, `bt-classic-rfcomm`, `bt-classic-spp`,
-`bt-classic-hfp` (HFP + HSP), `bt-classic-obex` (OBEX/GOEP + BIP),
+`bt-classic-hfp` (HFP), `bt-classic-hsp` (HSP), `bt-classic-obex` (OBEX/GOEP + BIP),
 `bt-classic-avrcp`, `bt-classic-hid` (HIDP host/device),
 `bt-classic-pan` (PAN/BNEP NAP/GN/PANU),
 `bt-classic-pbap` (PBAP over OBEX/L2CAP or RFCOMM), and `bt-classic-map`

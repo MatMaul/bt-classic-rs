@@ -368,7 +368,7 @@ impl<
 ///
 /// Every standalone facade implements it, including the OBEX adapters, so a
 /// driver can expire timers and aggregate deadlines without knowing the profile
-/// family. The session-less cores (`SppCore`, `GatewayCore`) expose the same
+/// family. The session-less cores (`SppCore`, `HfpCore`, `HspCore`) expose the same
 /// methods inherently because they borrow the RFCOMM session on each call.
 pub trait Timeline {
     /// Expires timers and retries deferred operations.

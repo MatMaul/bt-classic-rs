@@ -10,7 +10,7 @@
 //! Unknown lines are reported as [`AtCommand::Unknown`] and ignored by the
 //! profile.
 
-use crate::hsp::queue::ByteQueue;
+use bt_classic_core::collections::{ByteQueue, ByteQueueError};
 
 /// The largest AT line accepted before it is discarded as malformed.
 pub const MAX_AT_LINE: usize = 192;
@@ -730,9 +730,12 @@ fn strip_prefix_ignore_case<'a>(value: &'a [u8], prefix: &[u8]) -> Option<&'a [u
 /// Appends `bytes` followed by `\r` to `queue`.
 ///
 /// The line is either queued completely or not at all.
-pub(crate) fn push_line<const N: usize>(queue: &mut ByteQueue<N>, bytes: &[u8]) -> Result<(), ()> {
+pub(crate) fn push_line<const N: usize>(
+    queue: &mut ByteQueue<N>,
+    bytes: &[u8],
+) -> Result<(), ByteQueueError> {
     if bytes.len() + 1 > N - queue.len() {
-        return Err(());
+        return Err(ByteQueueError);
     }
     queue.push_slice(bytes)?;
     queue.push(b'\r')
@@ -745,9 +748,9 @@ pub(crate) fn push_line<const N: usize>(queue: &mut ByteQueue<N>, bytes: &[u8]) 
 pub(crate) fn push_response_line<const N: usize>(
     queue: &mut ByteQueue<N>,
     bytes: &[u8],
-) -> Result<(), ()> {
+) -> Result<(), ByteQueueError> {
     if bytes.len() + 4 > N - queue.len() {
-        return Err(());
+        return Err(ByteQueueError);
     }
     queue.push_slice(b"\r\n")?;
     queue.push_slice(bytes)?;

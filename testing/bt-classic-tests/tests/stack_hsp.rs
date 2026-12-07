@@ -8,9 +8,8 @@ use bt_classic_core::{
     SdpConfig, SecurityRequirements, SecurityState, ServiceRecord, StackConfig, Status,
     sdp::well_known,
 };
-use bt_classic_hfp::{
-    DefaultHspHeadset, HspAudioGateway, HspHeadset,
-    hsp::{HspAction, HspConfig, HspEvent, HspFacade},
+use bt_classic_hsp::{
+    DefaultHspHeadset, HspAction, HspAudioGateway, HspConfig, HspEvent, HspFacade, HspHeadset,
 };
 use bt_classic_rfcomm::{frame, sdp::server_channel_from_record};
 use bt_classic_tests::support::{
@@ -27,9 +26,9 @@ const SERVER_CHANNEL: u8 = 3;
 /// initiates the SLC.
 const HS_SERVER_CHANNEL: u8 = 7;
 
-static AG_RECORDS: [ServiceRecord; 1] = [bt_classic_hfp::hsp_audio_gateway_record!(SERVER_CHANNEL)];
+static AG_RECORDS: [ServiceRecord; 1] = [bt_classic_hsp::hsp_audio_gateway_record!(SERVER_CHANNEL)];
 static AG_DATABASE: &[ServiceRecord] = &AG_RECORDS;
-static HS_RECORDS: [ServiceRecord; 1] = [bt_classic_hfp::hsp_headset_record!(HS_SERVER_CHANNEL)];
+static HS_RECORDS: [ServiceRecord; 1] = [bt_classic_hsp::hsp_headset_record!(HS_SERVER_CHANNEL)];
 static HS_DATABASE: &[ServiceRecord] = &HS_RECORDS;
 
 struct Harness {
@@ -634,7 +633,7 @@ fn security_is_required_before_discovery() {
 
     assert!(matches!(
         headset.poll_action(),
-        Some(bt_classic_hfp::hsp::HspAction::L2cap(
+        Some(bt_classic_hsp::HspAction::L2cap(
             L2capAction::SdpConnect { .. }
         ))
     ));
@@ -643,9 +642,9 @@ fn security_is_required_before_discovery() {
 #[test]
 fn hsp_records_are_valid_for_the_stack() {
     use bt_classic_core::sdp::{BLUETOOTH_PROFILE_DESCRIPTOR_LIST, Value};
-    use bt_classic_hfp::hsp::sdp::{HSP_PROFILE, HSP_VERSION, REMOTE_AUDIO_VOLUME_CONTROL};
+    use bt_classic_hsp::sdp::{HSP_PROFILE, HSP_VERSION, REMOTE_AUDIO_VOLUME_CONTROL};
 
-    static RECORDS: [ServiceRecord; 2] = *bt_classic_hfp::hsp_records!(SERVER_CHANNEL);
+    static RECORDS: [ServiceRecord; 2] = *bt_classic_hsp::hsp_records!(SERVER_CHANNEL);
     static DATABASE: &[ServiceRecord] = &RECORDS;
 
     let headset = &RECORDS[0];

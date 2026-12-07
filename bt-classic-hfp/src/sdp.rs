@@ -77,21 +77,21 @@ macro_rules! __hfp_hands_free_record {
             "RFCOMM server channel must be between 1 and 30"
         );
         $crate::sdp_record_value! {
-            handle: $crate::hfp::sdp::HANDS_FREE_HANDLE,
-            classes: [$crate::hfp::sdp::sdp_well_known::HANDS_FREE],
+            handle: $crate::sdp::HANDS_FREE_HANDLE,
+            classes: [$crate::sdp::sdp_well_known::HANDS_FREE],
             protocols: [
-                $crate::hfp::sdp::l2cap_protocol(),
-                $crate::hfp::sdp::rfcomm_protocol(CHANNEL),
+                $crate::sdp::l2cap_protocol(),
+                $crate::sdp::rfcomm_protocol(CHANNEL),
             ],
             profile: [
-                $crate::hfp::sdp::HFP_PROFILE,
-                $crate::hfp::sdp::Value::Uint16($version),
+                $crate::sdp::HFP_PROFILE,
+                $crate::sdp::Value::Uint16($version),
             ],
             name: $name,
             attributes: [
                 (
-                    $crate::hfp::sdp::SUPPORTED_FEATURES,
-                    $crate::hfp::sdp::Value::Uint16($features),
+                    $crate::sdp::SUPPORTED_FEATURES,
+                    $crate::sdp::Value::Uint16($features),
                 ),
             ],
         }
@@ -129,21 +129,21 @@ macro_rules! __hfp_audio_gateway_record {
             "RFCOMM server channel must be between 1 and 30"
         );
         $crate::sdp_record_value! {
-            handle: $crate::hfp::sdp::AUDIO_GATEWAY_HANDLE,
-            classes: [$crate::hfp::sdp::sdp_well_known::HANDS_FREE_AUDIO_GATEWAY],
+            handle: $crate::sdp::AUDIO_GATEWAY_HANDLE,
+            classes: [$crate::sdp::sdp_well_known::HANDS_FREE_AUDIO_GATEWAY],
             protocols: [
-                $crate::hfp::sdp::l2cap_protocol(),
-                $crate::hfp::sdp::rfcomm_protocol(CHANNEL),
+                $crate::sdp::l2cap_protocol(),
+                $crate::sdp::rfcomm_protocol(CHANNEL),
             ],
             profile: [
-                $crate::hfp::sdp::HFP_PROFILE,
-                $crate::hfp::sdp::Value::Uint16($version),
+                $crate::sdp::HFP_PROFILE,
+                $crate::sdp::Value::Uint16($version),
             ],
             name: $name,
             attributes: [
                 (
-                    $crate::hfp::sdp::SUPPORTED_FEATURES,
-                    $crate::hfp::sdp::Value::Uint16($features),
+                    $crate::sdp::SUPPORTED_FEATURES,
+                    $crate::sdp::Value::Uint16($features),
                 ),
             ],
         }

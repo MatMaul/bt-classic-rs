@@ -1,19 +1,20 @@
-# HSP and HFP (`bt-classic-hfp`)
+# HSP and HFP (`bt-classic-hsp`, `bt-classic-hfp`)
 
-The `bt-classic-hfp` crate implements HSP 1.2 and HFP in one crate because they
-share RFCOMM, SCO, and AT infrastructure. The `hsp` and `hfp` modules are
-independent facades over the shared RFCOMM session and SCO audio path.
+HSP 1.2 and HFP are separate crates. They share RFCOMM, SCO, and AT concepts,
+but their state machines are independent and the shared surface is only a small
+byte queue, an error enum, and an RFCOMM session alias. Each crate keeps private
+copies of those helpers.
 
 - HSP 1.2: Headset (HS) and Audio Gateway (AG), RFCOMM AT commands, SCO audio.
 - HFP: Hands-Free (HF) and Audio Gateway (AG), the Service Level Connection
   (SLC), indicators, call control, volume, and CVSD or mSBC audio.
-- `bt_classic_hfp::GatewayCore` holds both Audio Gateway engines and the
-  routing table over a caller-owned `RfcommSession`. It does not own a session
-  itself.
+- Each crate exposes a session-less core (`HspCore`, `HfpCore`) plus facades
+  that own their own `RfcommSession`.
 
 Profile crates expose single-profile facades and session-less cores;
 combinations of profiles that share one RFCOMM multiplexer live in
-`bt-classic-stack`.
+`bt-classic-stack`, which composes the two cores and arbitrates the single SCO
+link.
 
 ## HSP 1.2
 
@@ -87,37 +88,26 @@ Audio:
   `PcmBuffers` pair by borrow, so the application places the storage and picks
   the capacity (the slice length). The profile reports underrun/overrun.
 
-## Combined HFP/HSP Audio Gateway
+## Composing HFP and HSP
 
 - HFP and HSP share the RFCOMM L2CAP PSM (`0x0003`) and demultiplex by server
   channel.
-- `bt_classic_hfp::GatewayCore` holds the HFP and HSP engines and the routing
-  table, registering one server channel per profile and routing each inbound
-  DLCI to the owning engine. It does not own a session: the caller owns one
-  `RfcommSession` and passes it to `listen`, `listen_for`,
-  `handle_core_event`, `poll_action`, `handle_timeout`, and `disconnect`. The
-  two channels must differ, and the SDP records advertise them.
-- The shared session is built with `auto_accept = false` so the gateway accepts
-  inbound DLCs itself and reports `RfcommEvent::Incoming` with the server
-  channel. SCO events go to the profile whose SLC opened first, because the core
-  has one synchronous link per ACL connection.
-- Profile-specific state, control, and PCM live on typed views:
-  `gateway.hfp()` returns `HfpView` and `gateway.hsp()` returns `HspView`.
-  The views borrow only their engine, so they take no `AudioProfile` argument
-  and HFP-only calls cannot be made on the HSP view. `HspView` is narrowband
-  and has only the 8-bit PCM accessors; `HfpView` also has the 16-bit ones.
-  Session operations (`poll_action`, `poll_event`, `handle_core_event`,
-  `handle_timeout`, `disconnect`, `next_deadline`) stay on `GatewayCore`
-  because they take the shared RFCOMM session.
-- A composed application reaches this core through
-  `bt_classic::stack::BluetoothStack` (or `bt_classic_stack::BluetoothStack`
-  directly), which owns the session, enables HFP and/or HSP at listen time with
-  `AgConfig` role flags or `BluetoothStack::listen_for`, and composes the
-  gateway with SPP over the same multiplexer.
+- `bt-classic-stack` owns one `RfcommSession` and one `HfpCore`/`HspCore` per
+  configured profile. It routes inbound DLCs by server channel and later traffic
+  by DLCI, applying each core's actions with the audio owner.
+- `Config::hfp` and `Config::hsp` select which cores are constructed. The two
+  server channels must differ, and the SDP records advertise them.
+- The shared session is built with `auto_accept = false` so the stack accepts
+  inbound DLCs itself and routes `RfcommEvent::Incoming` by server channel. SCO
+  events go to the profile whose SLC is active, because there is one synchronous
+  link per ACL connection.
+- Profile-specific state, control, and PCM live directly on `HfpCore` and
+  `HspCore`; the stack exposes them as `stack.hfp()` and `stack.hsp()`. There is
+  no combined event or action enum.
 
 ## Service records
 
-`bt-classic-hfp::hsp::sdp` provides `hsp_headset_record!`,
+`bt-classic-hsp::sdp` provides `hsp_headset_record!`,
 `hsp_audio_gateway_record!`, and `hsp_records!`. Each macro takes the RFCOMM
 server channel and expands to a `&'static [ServiceRecord; N]` usable in a
 `static` initializer. Pass an optional `name: b"..."` to override the default
@@ -254,25 +244,23 @@ accepts an optional `name: b"..."` override; `SERVICE_NAME` and
   implement are `AtCommand::Unsupported`, not `AtCommand::Invalid`. The Audio
   Gateway answers `ERROR` without incrementing `protocol_errors`. Peers query
   optional commands such as `AT+COPS?` during SLC.
-- **Shared RFCOMM session:** `bt_classic_hfp::GatewayCore` registers one server
-  channel per Audio Gateway profile over a caller-owned `RfcommSession`; the two
-  channels must differ and the SDP records must advertise them. The composed
-  application builds the session with `auto_accept = false` so the gateway can
-  accept inbound DLCs itself and route them by server channel
-  (`RfcommEvent::Incoming`), then feeds the selected engine
-  `ChannelOpened`/`Data`/`Closed`. Do not create two RFCOMM facades for one link:
-  each owns a multiplexer and they would both accept the same L2CAP channel. SCO
-  events are routed only to the first profile whose SLC opened because the core
-  has one synchronous link per ACL connection.
-- **Session-less gateway:** `GatewayCore` takes `&mut RfcommSession` on every
-  session operation, matching the OBEX RFCOMM adapter. `bt-classic-stack` owns
-  the session so HFP, HSP, SPP, and the OBEX profiles can share one multiplexer.
-  `GatewayCore` accepts any `RfcommSession` capacities, so the composed stack's
-  const generics can shrink the session for constrained targets.
+- **Shared RFCOMM session:** `bt-classic-stack` registers one server channel
+  per configured audio profile over its caller-owned `RfcommSession`; the two
+  channels must differ and the SDP records must advertise them. The stack builds
+  the session with `auto_accept = false`, accepts inbound DLCs itself, and routes
+  them by server channel (`RfcommEvent::Incoming`). Do not create two RFCOMM
+  facades for one link: each owns a multiplexer and they would both accept the
+  same L2CAP channel. SCO events go only to the active audio profile because
+  there is one synchronous link per ACL connection.
+- **Session-less cores:** `HfpCore` and `HspCore` take `&mut RfcommSession` on
+  every session operation, matching the OBEX RFCOMM adapter. `bt-classic-stack`
+  owns the session so HFP, HSP, SPP, and the OBEX profiles can share one
+  multiplexer. The cores accept any `RfcommSession` capacities, so the composed
+  stack's const generics can shrink the session for constrained targets.
 - **AG-initiated SLC:** both HFP and HSP let either side open the service-level
   connection. A headset that only probes A2DP and never opens RFCOMM by itself
   is served by `HfpAudioGateway::connect` / `HspAudioGateway::connect` (or
-  `GatewayCore::connect_hfp` / `connect_hsp`), which discovers the peer's
+  `HfpCore::connect` / `HspCore::connect`), which discovers the peer's
   Hands-Free (`0x111E`) or Headset (`0x1108`) record and opens the DLC on its
   RFCOMM server channel. `HfpHandsFree::listen` and `HspHeadset::listen` accept
   an Audio-Gateway-initiated SLC, and the AG's own `listen` still covers the

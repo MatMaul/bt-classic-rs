@@ -26,6 +26,7 @@ bt-classic-avrcp = { workspace = true }
 bt-classic-core = { workspace = true }
 bt-classic-embassy = { workspace = true }
 bt-classic-hfp = { workspace = true }
+bt-classic-hsp = { workspace = true }
 bt-classic-hid = { workspace = true }
 bt-classic-spp = { workspace = true }
 bt-classic = { workspace = true, features = ["stack", "audio-gateway", "spp"] }
@@ -46,6 +47,7 @@ alloc = [
     "bt-classic-core/alloc",
     "bt-classic-embassy/alloc",
     "bt-classic-hfp/alloc",
+    "bt-classic-hsp/alloc",
     "bt-classic-hid/alloc",
     "bt-classic-spp/alloc",
     "bt-classic/alloc",
@@ -58,6 +60,7 @@ log = [
     "bt-classic-core/log",
     "bt-classic-embassy/log",
     "bt-classic-hfp/log",
+    "bt-classic-hsp/log",
     "bt-classic-hid/log",
     "bt-classic-spp/log",
     "bt-classic/log",

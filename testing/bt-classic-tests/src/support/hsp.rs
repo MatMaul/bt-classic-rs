@@ -1,7 +1,7 @@
 //! HSP action application and event mapping.
 
 use bt_classic_core::{DefaultStack, Instant};
-use bt_classic_hfp::hsp::HspAction;
+use bt_classic_hsp::HspAction;
 
 use crate::support::{
     l2cap,

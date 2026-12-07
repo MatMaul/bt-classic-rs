@@ -1,7 +1,7 @@
 //! HFP action application and event mapping.
 
 use bt_classic_core::{DefaultStack, Instant};
-use bt_classic_hfp::hfp::HfpAction;
+use bt_classic_hfp::HfpAction;
 
 use crate::support::{
     l2cap,

@@ -719,6 +719,128 @@ mod alloc_backend {
 #[cfg(feature = "alloc")]
 pub use alloc_backend::{CapacityError, Deque, String, Vec};
 
+/// The byte queue is full.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ByteQueueError;
+
+/// A bounded FIFO of bytes with contiguous access to the queued prefix.
+///
+/// The queue never allocates: its storage is the inline `[u8; N]` array. It is
+/// used for bounded protocol output buffers such as AT-command lines.
+pub struct ByteQueue<const N: usize> {
+    data: [u8; N],
+    head: usize,
+    len: usize,
+}
+
+impl<const N: usize> ByteQueue<N> {
+    /// Creates an empty queue.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            data: [0; N],
+            head: 0,
+            len: 0,
+        }
+    }
+
+    /// Returns the number of queued bytes.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Returns whether the queue is empty.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Removes every queued byte.
+    pub fn clear(&mut self) {
+        self.head = 0;
+        self.len = 0;
+    }
+
+    /// Returns the queued bytes that are contiguous from the head.
+    ///
+    /// This may be shorter than [`Self::len`] after the queue has wrapped. Call
+    /// [`Self::remove_prefix`] with the consumed length and call this again.
+    #[must_use]
+    pub fn as_slice(&self) -> &[u8] {
+        let end = self.head + self.len;
+        if end <= N {
+            &self.data[self.head..end]
+        } else {
+            &self.data[self.head..N]
+        }
+    }
+
+    /// Appends one byte, or returns [`ByteQueueError`] when the queue is full.
+    pub fn push(&mut self, byte: u8) -> Result<(), ByteQueueError> {
+        if self.len == N {
+            return Err(ByteQueueError);
+        }
+        let index = (self.head + self.len) % N;
+        self.data[index] = byte;
+        self.len += 1;
+        Ok(())
+    }
+
+    /// Appends a slice atomically, or returns [`ByteQueueError`] when it does
+    /// not fit.
+    pub fn push_slice(&mut self, bytes: &[u8]) -> Result<(), ByteQueueError> {
+        if bytes.len() > N - self.len {
+            return Err(ByteQueueError);
+        }
+        for &byte in bytes {
+            self.push(byte)?;
+        }
+        Ok(())
+    }
+
+    /// Removes up to `count` bytes from the front.
+    pub fn remove_prefix(&mut self, count: usize) {
+        let count = count.min(self.len);
+        self.head = (self.head + count) % N;
+        self.len -= count;
+        if self.len == 0 {
+            self.head = 0;
+        }
+    }
+}
+
+impl<const N: usize> Default for ByteQueue<N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(test)]
+mod byte_queue_tests {
+    use super::ByteQueue;
+
+    #[test]
+    fn queue_wraps_and_preserves_order() {
+        let mut queue = ByteQueue::<8>::new();
+        queue.push_slice(&[1, 2, 3, 4, 5, 6]).unwrap();
+        queue.remove_prefix(4);
+        queue.push_slice(&[7, 8]).unwrap();
+        assert_eq!(queue.len(), 4);
+        assert_eq!(queue.as_slice(), &[5, 6, 7, 8]);
+        queue.clear();
+        assert_eq!(queue.len(), 0);
+    }
+
+    #[test]
+    fn push_slice_is_atomic() {
+        let mut queue = ByteQueue::<4>::new();
+        queue.push_slice(&[1, 2]).unwrap();
+        assert!(queue.push_slice(&[3, 4, 5]).is_err());
+        assert_eq!(queue.as_slice(), &[1, 2]);
+    }
+}
+
 #[cfg(all(test, feature = "alloc"))]
 mod alloc_tests {
     use super::{Deque, String, Vec};

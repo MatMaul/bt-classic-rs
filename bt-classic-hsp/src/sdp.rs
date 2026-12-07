@@ -61,21 +61,21 @@ macro_rules! __hsp_headset_record {
             "RFCOMM server channel must be between 1 and 30"
         );
         $crate::sdp_record_value! {
-            handle: $crate::hsp::sdp::HEADSET_HANDLE,
-            classes: [$crate::hsp::sdp::sdp_well_known::HEADSET],
+            handle: $crate::sdp::HEADSET_HANDLE,
+            classes: [$crate::sdp::sdp_well_known::HEADSET],
             protocols: [
-                $crate::hsp::sdp::l2cap_protocol(),
-                $crate::hsp::sdp::rfcomm_protocol(CHANNEL),
+                $crate::sdp::l2cap_protocol(),
+                $crate::sdp::rfcomm_protocol(CHANNEL),
             ],
             profile: [
-                $crate::hsp::sdp::HSP_PROFILE,
-                $crate::hsp::sdp::Value::Uint16($crate::hsp::sdp::HSP_VERSION),
+                $crate::sdp::HSP_PROFILE,
+                $crate::sdp::Value::Uint16($crate::sdp::HSP_VERSION),
             ],
             name: $name,
             attributes: [
                 (
-                    $crate::hsp::sdp::REMOTE_AUDIO_VOLUME_CONTROL,
-                    $crate::hsp::sdp::Value::Bool(true),
+                    $crate::sdp::REMOTE_AUDIO_VOLUME_CONTROL,
+                    $crate::sdp::Value::Bool(true),
                 ),
             ],
         }
@@ -107,21 +107,21 @@ macro_rules! __hsp_audio_gateway_record {
             "RFCOMM server channel must be between 1 and 30"
         );
         $crate::sdp_record_value! {
-            handle: $crate::hsp::sdp::AUDIO_GATEWAY_HANDLE,
-            classes: [$crate::hsp::sdp::sdp_well_known::HEADSET_AUDIO_GATEWAY],
+            handle: $crate::sdp::AUDIO_GATEWAY_HANDLE,
+            classes: [$crate::sdp::sdp_well_known::HEADSET_AUDIO_GATEWAY],
             protocols: [
-                $crate::hsp::sdp::l2cap_protocol(),
-                $crate::hsp::sdp::rfcomm_protocol(CHANNEL),
+                $crate::sdp::l2cap_protocol(),
+                $crate::sdp::rfcomm_protocol(CHANNEL),
             ],
             profile: [
-                $crate::hsp::sdp::HSP_PROFILE,
-                $crate::hsp::sdp::Value::Uint16($crate::hsp::sdp::HSP_VERSION),
+                $crate::sdp::HSP_PROFILE,
+                $crate::sdp::Value::Uint16($crate::sdp::HSP_VERSION),
             ],
             name: $name,
             attributes: [
                 (
-                    $crate::hsp::sdp::REMOTE_AUDIO_VOLUME_CONTROL,
-                    $crate::hsp::sdp::Value::Bool(true),
+                    $crate::sdp::REMOTE_AUDIO_VOLUME_CONTROL,
+                    $crate::sdp::Value::Bool(true),
                 ),
             ],
         }

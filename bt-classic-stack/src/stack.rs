@@ -11,10 +11,10 @@ use bt_classic_rfcomm::{MuxEvent, RfcommEvent, RfcommMux, RoutedRfcommEvent};
 use bt_classic_a2dp::DefaultSource;
 #[cfg(feature = "avrcp")]
 use bt_classic_avrcp::DefaultAvrcpTarget;
-#[cfg(feature = "hsp")]
-use bt_classic_hfp::HspState;
 #[cfg(feature = "hfp")]
-use bt_classic_hfp::{AudioProfile, GatewayCore, HfpState};
+use bt_classic_hfp::{HfpCore, HfpState};
+#[cfg(feature = "hsp")]
+use bt_classic_hsp::{HspCore, HspState};
 #[cfg(feature = "map")]
 use bt_classic_map::{DefaultMapNotificationServer, DefaultMapServer};
 #[cfg(any(feature = "pbap", feature = "map"))]
@@ -24,8 +24,6 @@ use bt_classic_pbap::DefaultPbapServer;
 #[cfg(feature = "spp")]
 use bt_classic_spp::{SppCore, SppState, SppView};
 
-#[cfg(feature = "hfp")]
-use crate::config::AgConfig;
 #[cfg(any(feature = "pbap", feature = "map"))]
 use crate::config::ObexServerConfig;
 use crate::config::{
@@ -43,9 +41,9 @@ pub const A2DP_OWNER: OwnerId = OwnerId::new(2);
 /// The owner assigned to the AVRCP target.
 #[cfg(feature = "avrcp")]
 pub const AVRCP_OWNER: OwnerId = OwnerId::new(3);
-/// The owner assigned to the HFP/HSP Audio Gateway.
-#[cfg(feature = "hfp")]
-pub const AUDIO_GATEWAY_OWNER: OwnerId = OwnerId::new(4);
+/// The owner assigned to the HFP and HSP profiles.
+#[cfg(any(feature = "hfp", feature = "hsp"))]
+pub const AUDIO_OWNER: OwnerId = OwnerId::new(4);
 /// The owner assigned to the SPP serial port.
 #[cfg(feature = "spp")]
 pub const SPP_OWNER: OwnerId = OwnerId::new(5);
@@ -223,45 +221,6 @@ impl Listening for ObexFacade {
     }
 }
 
-/// The HFP/HSP roles enabled at listen time.
-#[cfg(feature = "hfp")]
-#[derive(Clone, Copy, Debug)]
-struct AudioRoles {
-    hfp: bool,
-    hsp: bool,
-}
-
-#[cfg(feature = "hfp")]
-impl AudioRoles {
-    const NONE: Self = Self {
-        hfp: false,
-        hsp: false,
-    };
-
-    fn from_config(config: Option<AgConfig>) -> Self {
-        match config {
-            Some(config) => Self {
-                hfp: config.hfp_enabled,
-                hsp: config.hsp_enabled,
-            },
-            None => Self::NONE,
-        }
-    }
-
-    const fn only(profile: AudioProfile) -> Self {
-        match profile {
-            AudioProfile::Hfp => Self {
-                hfp: true,
-                hsp: false,
-            },
-            AudioProfile::Hsp => Self {
-                hfp: false,
-                hsp: true,
-            },
-        }
-    }
-}
-
 /// A composed stack that owns one RFCOMM multiplexer and a configurable set of
 /// profile facades.
 ///
@@ -297,9 +256,11 @@ pub struct BluetoothStack<
     #[cfg(feature = "avrcp")]
     avrcp: Option<DefaultAvrcpTarget>,
     #[cfg(feature = "hfp")]
-    audio_gateway: Option<GatewayCore<'a, AUDIO_SCO_PACKET, AUDIO_EVENTS>>,
-    #[cfg(feature = "hfp")]
-    audio_roles: AudioRoles,
+    hfp: Option<HfpCore<'a, AUDIO_SCO_PACKET, AUDIO_EVENTS>>,
+    #[cfg(feature = "hsp")]
+    hsp: Option<HspCore<'a, AUDIO_SCO_PACKET, AUDIO_EVENTS>>,
+    #[cfg(any(feature = "hfp", feature = "hsp"))]
+    active_audio: Option<Slot>,
     #[cfg(feature = "spp")]
     spp: Option<SppCore<SPP_EVENTS>>,
     #[cfg(any(feature = "pbap", feature = "map"))]
@@ -369,16 +330,26 @@ impl<
         let avrcp = config.avrcp.map(DefaultAvrcpTarget::new).transpose()?;
 
         #[cfg(feature = "hfp")]
-        let audio_gateway = match config.audio_gateway {
-            Some(gateway) => {
-                let (hfp, hsp) = media
-                    .take_audio_gateway()
-                    .ok_or(Error::MissingMedia("audio gateway"))?;
-                Some(GatewayCore::<AUDIO_SCO_PACKET, AUDIO_EVENTS>::new(
-                    gateway.hfp,
-                    gateway.hsp,
-                    hfp,
-                    hsp,
+        let hfp = match config.hfp {
+            Some(config) => {
+                let pcm = media.take_hfp().ok_or(Error::MissingMedia("hfp"))?;
+                Some(HfpCore::new(
+                    bt_classic_hfp::HfpRole::AudioGateway,
+                    config,
+                    pcm,
+                )?)
+            }
+            None => None,
+        };
+
+        #[cfg(feature = "hsp")]
+        let hsp = match config.hsp {
+            Some(config) => {
+                let pcm = media.take_hsp().ok_or(Error::MissingMedia("hsp"))?;
+                Some(HspCore::new(
+                    bt_classic_hsp::HspRole::AudioGateway,
+                    config,
+                    pcm,
                 )?)
             }
             None => None,
@@ -405,10 +376,12 @@ impl<
             .transpose()?;
 
         #[cfg(feature = "hfp")]
-        if let Some(gateway) = &audio_gateway {
-            let _ = mux.register(Slot::Hfp, gateway.server_channel(AudioProfile::Hfp));
-            #[cfg(feature = "hsp")]
-            let _ = mux.register(Slot::Hsp, gateway.server_channel(AudioProfile::Hsp));
+        if let Some(hfp) = &hfp {
+            let _ = mux.register(Slot::Hfp, hfp.server_channel());
+        }
+        #[cfg(feature = "hsp")]
+        if let Some(hsp) = &hsp {
+            let _ = mux.register(Slot::Hsp, hsp.server_channel());
         }
         #[cfg(feature = "spp")]
         if let Some(spp) = &spp {
@@ -431,9 +404,11 @@ impl<
             #[cfg(feature = "avrcp")]
             avrcp,
             #[cfg(feature = "hfp")]
-            audio_gateway,
-            #[cfg(feature = "hfp")]
-            audio_roles: AudioRoles::from_config(config.audio_gateway),
+            hfp,
+            #[cfg(feature = "hsp")]
+            hsp,
+            #[cfg(any(feature = "hfp", feature = "hsp"))]
+            active_audio: None,
             #[cfg(feature = "spp")]
             spp,
             #[cfg(any(feature = "pbap", feature = "map"))]
@@ -477,10 +452,6 @@ impl<
     }
 
     /// Starts listening and accepting for every enabled profile.
-    ///
-    /// The HFP/HSP roles come from [`AgConfig::hfp_enabled`] and
-    /// [`AgConfig::hsp_enabled`]. Use [`Self::listen_for`] to select one audio
-    /// profile at runtime instead.
     #[allow(unused_variables)]
     pub fn listen(&mut self, now: Instant) -> Result<(), Error> {
         #[cfg(feature = "avrcp")]
@@ -489,17 +460,13 @@ impl<
         }
 
         #[cfg(feature = "hfp")]
-        if let Some(gateway) = self.audio_gateway.as_mut() {
-            let roles = self.audio_roles;
-            if roles.hfp {
-                gateway.listen_for(now, AudioProfile::Hfp, &mut self.mux)?;
-            }
-            #[cfg(feature = "hsp")]
-            if roles.hsp {
-                gateway.listen_for(now, AudioProfile::Hsp, &mut self.mux)?;
-            }
-            #[cfg(not(feature = "hsp"))]
-            let _ = roles.hsp;
+        if let Some(hfp) = self.hfp.as_mut() {
+            hfp.listen(now, &mut self.mux)?;
+        }
+
+        #[cfg(feature = "hsp")]
+        if let Some(hsp) = self.hsp.as_mut() {
+            hsp.listen(now, &mut self.mux)?;
         }
 
         #[cfg(feature = "spp")]
@@ -520,31 +487,6 @@ impl<
         Ok(())
     }
 
-    /// Starts listening with only one HFP/HSP Audio Gateway profile enabled.
-    ///
-    /// This is the runtime counterpart to the [`AgConfig`] role flags. Call it
-    /// instead of [`Self::listen`] to select one audio profile at listen time;
-    /// it then starts the non-audio profiles exactly as [`Self::listen`] does.
-    /// The other audio engine stays constructed but is not enabled, so its
-    /// server channel is not registered. Roles already enabled by an earlier
-    /// [`Self::listen`] call are not disabled; to suppress a role from the
-    /// start, set its [`AgConfig`] flag before listening.
-    ///
-    /// Returns [`Error::Unsupported`] when no Audio Gateway is configured, or
-    /// when `profile` is HSP in a build without the `hsp` feature.
-    #[cfg(feature = "hfp")]
-    pub fn listen_for(&mut self, now: Instant, profile: AudioProfile) -> Result<(), Error> {
-        if self.audio_gateway.is_none() {
-            return Err(Error::Unsupported("audio gateway"));
-        }
-        #[cfg(not(feature = "hsp"))]
-        if profile == AudioProfile::Hsp {
-            return Err(Error::Unsupported("HSP"));
-        }
-        self.audio_roles = AudioRoles::only(profile);
-        self.listen(now)
-    }
-
     /// Routes one core event to the facades that own it.
     ///
     /// The shared RFCOMM session consumes link and L2CAP events, then every
@@ -561,9 +503,9 @@ impl<
             // before this point; clear the routing table anyway so a session
             // that reset without events cannot leave a stale DLCI owner.
             self.mux.clear_dlcis();
-            #[cfg(feature = "hfp")]
-            if let Some(gateway) = self.audio_gateway.as_mut() {
-                gateway.clear_dlcis();
+            #[cfg(any(feature = "hfp", feature = "hsp"))]
+            {
+                self.active_audio = None;
             }
         }
 
@@ -581,11 +523,34 @@ impl<
             let _ = target.handle_core_event(now, &routed.event);
         }
 
-        #[cfg(feature = "hfp")]
-        if routed.is_for(AUDIO_GATEWAY_OWNER)
-            && let Some(gateway) = self.audio_gateway.as_mut()
-        {
-            let _ = gateway.handle_core_event(now, &routed.event, &mut self.mux);
+        #[cfg(any(feature = "hfp", feature = "hsp"))]
+        if routed.is_for(AUDIO_OWNER) {
+            if is_sco_event(&routed.event) {
+                match self.active_audio {
+                    #[cfg(feature = "hfp")]
+                    Some(Slot::Hfp) => {
+                        if let Some(hfp) = self.hfp.as_mut() {
+                            let _ = hfp.handle_core_event(now, &routed.event, &mut self.mux);
+                        }
+                    }
+                    #[cfg(feature = "hsp")]
+                    Some(Slot::Hsp) => {
+                        if let Some(hsp) = self.hsp.as_mut() {
+                            let _ = hsp.handle_core_event(now, &routed.event, &mut self.mux);
+                        }
+                    }
+                    _ => {}
+                }
+            } else {
+                #[cfg(feature = "hfp")]
+                if let Some(hfp) = self.hfp.as_mut() {
+                    let _ = hfp.handle_core_event(now, &routed.event, &mut self.mux);
+                }
+                #[cfg(feature = "hsp")]
+                if let Some(hsp) = self.hsp.as_mut() {
+                    let _ = hsp.handle_core_event(now, &routed.event, &mut self.mux);
+                }
+            }
         }
 
         #[cfg(feature = "spp")]
@@ -626,10 +591,18 @@ impl<
         }
 
         #[cfg(feature = "hfp")]
-        if let Some(gateway) = self.audio_gateway.as_mut() {
-            gateway.flush(&mut self.mux);
-            while let Some(action) = gateway.poll_action(&mut self.mux) {
-                action.apply_for(AUDIO_GATEWAY_OWNER, core, now, &mut self.pending)?;
+        if let Some(hfp) = self.hfp.as_mut() {
+            hfp.flush(&mut self.mux);
+            while let Some(action) = hfp.poll_action(&mut self.mux) {
+                action.apply_for(AUDIO_OWNER, core, now, &mut self.pending)?;
+            }
+        }
+
+        #[cfg(feature = "hsp")]
+        if let Some(hsp) = self.hsp.as_mut() {
+            hsp.flush(&mut self.mux);
+            while let Some(action) = hsp.poll_action(&mut self.mux) {
+                action.apply_for(AUDIO_OWNER, core, now, &mut self.pending)?;
             }
         }
 
@@ -689,8 +662,13 @@ impl<
         }
 
         #[cfg(feature = "hfp")]
-        if let Some(gateway) = self.audio_gateway.as_mut() {
-            gateway.handle_timeout(now, &mut self.mux);
+        if let Some(hfp) = self.hfp.as_mut() {
+            hfp.handle_timeout(now, &mut self.mux);
+        }
+
+        #[cfg(feature = "hsp")]
+        if let Some(hsp) = self.hsp.as_mut() {
+            hsp.handle_timeout(now, &mut self.mux);
         }
 
         #[cfg(feature = "spp")]
@@ -728,8 +706,13 @@ impl<
         }
 
         #[cfg(feature = "hfp")]
-        if let Some(gateway) = &self.audio_gateway {
-            deadline = bt_classic_core::earliest([deadline, gateway.next_deadline()]);
+        if let Some(hfp) = &self.hfp {
+            deadline = bt_classic_core::earliest([deadline, hfp.next_deadline()]);
+        }
+
+        #[cfg(feature = "hsp")]
+        if let Some(hsp) = &self.hsp {
+            deadline = bt_classic_core::earliest([deadline, hsp.next_deadline()]);
         }
 
         #[cfg(feature = "spp")]
@@ -765,9 +748,9 @@ impl<
     pub fn disconnect_rfcomm(&mut self, now: Instant) -> Result<(), Error> {
         let result = self.mux.disconnect(now);
         self.mux.clear_dlcis();
-        #[cfg(feature = "hfp")]
-        if let Some(gateway) = self.audio_gateway.as_mut() {
-            gateway.clear_dlcis();
+        #[cfg(any(feature = "hfp", feature = "hsp"))]
+        {
+            self.active_audio = None;
         }
         self.drain_rfcomm(now);
         match result {
@@ -785,7 +768,11 @@ impl<
         let mut used = false;
         #[cfg(feature = "hfp")]
         {
-            used |= self.audio_gateway.is_some();
+            used |= self.hfp.is_some();
+        }
+        #[cfg(feature = "hsp")]
+        {
+            used |= self.hsp.is_some();
         }
         #[cfg(feature = "spp")]
         {
@@ -816,7 +803,7 @@ impl<
         self.avrcp.as_mut()
     }
 
-    /// Returns the combined HFP/HSP Audio Gateway core, when enabled.
+    /// Returns the HFP Audio Gateway core, when enabled.
     ///
     /// The caller can drive profile-specific state and control through the
     /// returned core. Session operations (`listen`, `poll_action`, `connect`,
@@ -824,10 +811,20 @@ impl<
     /// the shared multiplexer keeps its routing state.
     #[cfg(feature = "hfp")]
     #[must_use]
-    pub fn audio_gateway(
-        &mut self,
-    ) -> Option<&mut GatewayCore<'a, AUDIO_SCO_PACKET, AUDIO_EVENTS>> {
-        self.audio_gateway.as_mut()
+    pub fn hfp(&mut self) -> Option<&mut HfpCore<'a, AUDIO_SCO_PACKET, AUDIO_EVENTS>> {
+        self.hfp.as_mut()
+    }
+
+    /// Returns the HSP Audio Gateway core, when enabled.
+    ///
+    /// The caller can drive profile-specific state and control through the
+    /// returned core. Session operations (`listen`, `poll_action`, `connect`,
+    /// `handle_core_event`, `disconnect`) still go through [`BluetoothStack`] so
+    /// the shared multiplexer keeps its routing state.
+    #[cfg(feature = "hsp")]
+    #[must_use]
+    pub fn hsp(&mut self) -> Option<&mut HspCore<'a, AUDIO_SCO_PACKET, AUDIO_EVENTS>> {
+        self.hsp.as_mut()
     }
 
     /// Returns the SPP serial port view, when enabled.
@@ -928,9 +925,9 @@ impl<
         #[cfg(feature = "hfp")]
         if slot == Slot::Hfp {
             let claimed = self
-                .audio_gateway
-                .as_mut()
-                .is_some_and(|gateway| gateway.claim_incoming(dlci, server_channel));
+                .hfp
+                .as_ref()
+                .is_some_and(|hfp| hfp.owns_channel(server_channel));
             if claimed {
                 let _ = self.mux.accept(now, dlci);
             } else {
@@ -943,9 +940,9 @@ impl<
         #[cfg(feature = "hsp")]
         if slot == Slot::Hsp {
             let claimed = self
-                .audio_gateway
-                .as_mut()
-                .is_some_and(|gateway| gateway.claim_incoming(dlci, server_channel));
+                .hsp
+                .as_ref()
+                .is_some_and(|hsp| hsp.owns_channel(server_channel));
             if claimed {
                 let _ = self.mux.accept(now, dlci);
             } else {
@@ -1014,15 +1011,17 @@ impl<
     }
 
     fn infer_slot(&mut self) -> Option<Slot> {
+        #[cfg(feature = "hsp")]
+        if let Some(hsp) = self.hsp.as_ref()
+            && hsp.state() == HspState::Connecting
+        {
+            return Some(Slot::Hsp);
+        }
         #[cfg(feature = "hfp")]
-        if let Some(gateway) = self.audio_gateway.as_mut() {
-            #[cfg(feature = "hsp")]
-            if gateway.hsp().state() == HspState::Connecting {
-                return Some(Slot::Hsp);
-            }
-            if gateway.hfp().state() == HfpState::Connecting {
-                return Some(Slot::Hfp);
-            }
+        if let Some(hfp) = self.hfp.as_ref()
+            && hfp.state() == HfpState::Connecting
+        {
+            return Some(Slot::Hfp);
         }
         #[cfg(feature = "spp")]
         if let Some(spp) = &self.spp
@@ -1035,17 +1034,27 @@ impl<
 
     fn deliver(&mut self, slot: Option<Slot>, now: Instant, event: &RfcommEvent<'_>) {
         let _ = (now, event);
+        #[cfg(any(feature = "hfp", feature = "hsp"))]
+        if matches!(event, RfcommEvent::ChannelOpened { .. }) && self.active_audio.is_none() {
+            match slot {
+                #[cfg(feature = "hfp")]
+                Some(Slot::Hfp) => self.active_audio = Some(Slot::Hfp),
+                #[cfg(feature = "hsp")]
+                Some(Slot::Hsp) => self.active_audio = Some(Slot::Hsp),
+                _ => {}
+            }
+        }
         match slot {
             #[cfg(feature = "hfp")]
             Some(Slot::Hfp) => {
-                if let Some(gateway) = self.audio_gateway.as_mut() {
-                    gateway.handle_rfcomm_event(now, event);
+                if let Some(hfp) = self.hfp.as_mut() {
+                    hfp.handle_rfcomm_event(now, event);
                 }
             }
             #[cfg(feature = "hsp")]
             Some(Slot::Hsp) => {
-                if let Some(gateway) = self.audio_gateway.as_mut() {
-                    gateway.handle_rfcomm_event(now, event);
+                if let Some(hsp) = self.hsp.as_mut() {
+                    hsp.handle_rfcomm_event(now, event);
                 }
             }
             #[cfg(feature = "spp")]
@@ -1068,13 +1077,27 @@ impl<
             }
             _ => {}
         }
+        #[cfg(any(feature = "hfp", feature = "hsp"))]
+        if matches!(event, RfcommEvent::Closed { .. }) {
+            self.recompute_active_audio();
+        }
     }
 
     fn broadcast(&mut self, now: Instant, event: &RfcommEvent<'_>) {
         let _ = (now, event);
+        // An unrouted `ChannelOpened` has no valid audio slot; `infer_slot`
+        // already failed above. Do not let both audio cores race to claim it.
         #[cfg(feature = "hfp")]
-        if let Some(gateway) = self.audio_gateway.as_mut() {
-            gateway.handle_rfcomm_event(now, event);
+        if !matches!(event, RfcommEvent::ChannelOpened { .. })
+            && let Some(hfp) = self.hfp.as_mut()
+        {
+            hfp.handle_rfcomm_event(now, event);
+        }
+        #[cfg(feature = "hsp")]
+        if !matches!(event, RfcommEvent::ChannelOpened { .. })
+            && let Some(hsp) = self.hsp.as_mut()
+        {
+            hsp.handle_rfcomm_event(now, event);
         }
         #[cfg(feature = "spp")]
         if let Some(spp) = self.spp.as_mut() {
@@ -1088,6 +1111,25 @@ impl<
         if let Some(mns) = self.map_notification.as_mut() {
             let _ = mns.handle_rfcomm_event(now, event);
         }
+        #[cfg(any(feature = "hfp", feature = "hsp"))]
+        if matches!(event, RfcommEvent::Closed { .. }) {
+            self.recompute_active_audio();
+        }
+    }
+
+    #[cfg(any(feature = "hfp", feature = "hsp"))]
+    fn recompute_active_audio(&mut self) {
+        #[allow(unused_mut)]
+        let mut active = None;
+        #[cfg(feature = "hfp")]
+        if self.hfp.as_ref().is_some_and(|hfp| hfp.dlci().is_some()) {
+            active = Some(Slot::Hfp);
+        }
+        #[cfg(feature = "hsp")]
+        if active.is_none() && self.hsp.as_ref().is_some_and(|hsp| hsp.dlci().is_some()) {
+            active = Some(Slot::Hsp);
+        }
+        self.active_audio = active;
     }
 }
 
@@ -1117,6 +1159,19 @@ impl<
     pub fn is_listening_on(&self, server_channel: u8) -> bool {
         self.mux.is_listening(server_channel)
     }
+}
+
+#[cfg(any(feature = "hfp", feature = "hsp"))]
+fn is_sco_event(event: &Event<'_>) -> bool {
+    matches!(
+        event,
+        Event::ScoConnectionRequest { .. }
+            | Event::ScoConnected { .. }
+            | Event::ScoConnectionFailed { .. }
+            | Event::ScoDisconnected { .. }
+            | Event::ScoData { .. }
+            | Event::ScoTxReady { .. }
+    )
 }
 
 fn is_rfcomm_event(event: &Event<'_>) -> bool {

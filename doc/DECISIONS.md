@@ -199,26 +199,31 @@ or change the transparent voice setting to `0x0003`.
 support; always using the enhanced command fails on controllers that reject the
 parameters.
 
-## D12 — HFP and HSP share one crate and one combined gateway core
+## D12 — HFP and HSP are separate crates; the stack composes them
 
 **Context:** HSP and HFP both use RFCOMM, SCO, and AT command framing. A device
-that implements both must share one RFCOMM multiplexer per ACL link.
+that implements both must share one RFCOMM multiplexer per ACL link. The
+protocol engines are independent. The one genuinely shared helper, the bounded
+byte queue, now lives in `bt_classic_core::collections`; each profile crate
+keeps a private error enum and RFCOMM session alias.
 
-**Decision:** Keep `hsp` and `hfp` as separate modules in `bt-classic-hfp`, and
-provide `bt_classic_hfp::GatewayCore` as the session-less combined Audio Gateway
-core with one server channel per profile. The caller owns the `RfcommSession`;
-`bt-classic-stack` owns it for composed applications.
+**Decision:** Ship `bt-classic-hfp` and `bt-classic-hsp` as separate crates.
+Each exposes a session-less core (`HfpCore`/`HspCore`) plus standalone facades
+that own their own multiplexer. `bt-classic-stack` owns the one shared
+`RfcommSession` and composes the cores when an application enables both
+features.
 
 **Consequences:** The two server channels must differ and the SDP records must
-advertise them. Do not create two RFCOMM facades for one link; each owns a
-multiplexer and both would accept the same L2CAP channel. The profile crate
-stays independent of the composed stack: it exposes the session-less core, and
-the combination of HFP/HSP with SPP and the other RFCOMM profiles lives in
-`bt-classic-stack`.
+advertise them. Do not create two owned RFCOMM facades for one link; each owns a
+multiplexer and both would accept the same L2CAP channel. The stack is the only
+place that composes profiles over one session; it routes RFCOMM events by slot
+and arbitrates the single SCO link between HFP and HSP.
 
-**Alternatives rejected:** separate crates would duplicate the shared RFCOMM/SCO
-infrastructure and make the combined gateway awkward. Split only if the shared
-code stops justifying the combination.
+**Alternatives rejected:** keeping a combined gateway core inside the profile
+crate duplicated the stack's DLCI/server-channel routing and made profile
+selection a feature matrix. Adding a third helper crate for the error enum and
+session alias was not worth the extra dependency; each profile crate keeps its
+private copy, while the reusable byte queue lives in the core.
 
 ## D13 — AVRCP 1.6 cover art over BIP/OBEX, not AVCTP
 

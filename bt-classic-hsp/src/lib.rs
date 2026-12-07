@@ -27,26 +27,47 @@
 //! samples with [`HspFacade::write_pcm`] and reads received samples with
 //! [`HspFacade::read_pcm`]. The controller performs CVSD coding; the profile
 //! only buffers and paces the HCI payload.
+//!
+//! # Related crates
+//!
+//! HSP lives separately from HFP in its own crate. The two profiles are
+//! independent and are composed by `bt-classic-stack` when an application wants
+//! both.
+
+#![no_std]
+#![deny(unsafe_code)]
+#![deny(missing_docs)]
+
+#[cfg(test)]
+extern crate std;
 
 use bt_classic_core::{
     ConnHandle, Error as CoreError, Event, Instant, L2capAction, Listening, OwnerId,
     PendingActions, ProfileAction, Registrar, ScoParams, SecurityRequirements, StackOps, Status,
     Timeline,
 };
-use bt_classic_rfcomm::RfcommConfig;
-
-use crate::error::Error;
+use bt_classic_rfcomm::{RfcommConfig, RfcommSession};
 
 mod at;
 mod audio_gateway;
+mod core;
+mod error;
 mod headset;
-pub(crate) mod queue;
 pub mod sdp;
 pub(crate) mod session;
 
 pub use audio_gateway::{DefaultHspAudioGateway, HspAudioGateway};
+pub use bt_classic_core::pcm::PcmBuffers;
+#[doc(hidden)]
+pub use bt_classic_core::sdp::ServiceRecord;
+pub use bt_classic_core::{sdp_record, sdp_record_value};
+pub use core::HspCore;
+pub use error::Error;
 pub use headset::{DefaultHspHeadset, HspHeadset};
 pub use sdp::RecordInfo;
+
+/// The bounded RFCOMM session used by the standalone HSP facades.
+pub type Rfcomm = RfcommSession<8, 1024, 1024, 16>;
 
 /// Recommended capacity of the caller-provided PCM rings, in samples.
 ///

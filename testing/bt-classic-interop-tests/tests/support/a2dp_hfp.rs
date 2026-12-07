@@ -17,10 +17,10 @@ use bt_classic_a2dp::{A2dpEvent, A2dpSource, SourceConfig, SourceState};
 use bt_classic_core::{
     DefaultStack, Event as CoreEvent, Instant, SdpConfig, ServiceRecord, StackConfig, sdp_records,
 };
-use bt_classic_hfp::hfp::{
+use bt_classic_hfp::{AudioCodec, CallState, Error as HfpError};
+use bt_classic_hfp::{
     DefaultHfpAudioGateway, DefaultHfpHandsFree, HfpAction, HfpConfig, HfpEvent, HfpFacade,
 };
-use bt_classic_hfp::{AudioCodec, CallState, Error as HfpError};
 use bt_classic_tests::support::{
     a2dp as shared_a2dp, hfp as shared_hfp, pcm as shared_pcm, pending::PendingSco,
     record::CoreRecord,

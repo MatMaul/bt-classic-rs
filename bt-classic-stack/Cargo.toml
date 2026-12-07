@@ -17,6 +17,7 @@ bt-classic-rfcomm = { workspace = true }
 bt-classic-a2dp = { workspace = true, optional = true }
 bt-classic-avrcp = { workspace = true, optional = true }
 bt-classic-hfp = { workspace = true, optional = true }
+bt-classic-hsp = { workspace = true, optional = true }
 bt-classic-spp = { workspace = true, optional = true }
 bt-classic-obex = { workspace = true, optional = true }
 bt-classic-pbap = { workspace = true, optional = true }
@@ -29,10 +30,11 @@ default = ["a2dp", "avrcp", "hfp", "hsp", "spp"]
 # Audio distribution and control.
 a2dp = ["dep:bt-classic-a2dp"]
 avrcp = ["dep:bt-classic-avrcp"]
-# Hands-Free and Headset Audio Gateway. Both use `bt-classic-hfp`; the stack
-# constructs both engines and enables the roles selected by these features.
+# Hands-Free and Headset Audio Gateway. HFP and HSP are separate crates, so
+# `hsp` does not imply `hfp`. Enabling both composes them over the one shared
+# RFCOMM session.
 hfp = ["dep:bt-classic-hfp"]
-hsp = ["hfp"]
+hsp = ["dep:bt-classic-hsp"]
 # Serial Port Profile over the shared RFCOMM session.
 spp = ["dep:bt-classic-spp"]
 # PBAP Phonebook Server (PSE) over OBEX. Opt-in because it uses the shared
@@ -48,6 +50,7 @@ alloc = [
     "bt-classic-a2dp?/alloc",
     "bt-classic-avrcp?/alloc",
     "bt-classic-hfp?/alloc",
+    "bt-classic-hsp?/alloc",
     "bt-classic-spp?/alloc",
     "bt-classic-obex?/alloc",
     "bt-classic-pbap?/alloc",
@@ -60,6 +63,7 @@ defmt = [
     "bt-classic-a2dp?/defmt",
     "bt-classic-avrcp?/defmt",
     "bt-classic-hfp?/defmt",
+    "bt-classic-hsp?/defmt",
     "bt-classic-spp?/defmt",
     "bt-classic-obex?/defmt",
     "bt-classic-pbap?/defmt",
@@ -72,6 +76,7 @@ log = [
     "bt-classic-a2dp?/log",
     "bt-classic-avrcp?/log",
     "bt-classic-hfp?/log",
+    "bt-classic-hsp?/log",
     "bt-classic-spp?/log",
     "bt-classic-obex?/log",
     "bt-classic-pbap?/log",

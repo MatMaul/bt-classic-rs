@@ -19,10 +19,14 @@ pub enum Error {
     #[cfg(feature = "avrcp")]
     #[display("avrcp error: {_0}")]
     Avrcp(bt_classic_avrcp::Error),
-    /// An HFP or HSP operation failed.
+    /// An HFP operation failed.
     #[cfg(feature = "hfp")]
     #[display("hfp error: {_0}")]
     Hfp(bt_classic_hfp::Error),
+    /// An HSP operation failed.
+    #[cfg(feature = "hsp")]
+    #[display("hsp error: {_0}")]
+    Hsp(bt_classic_hsp::Error),
     /// An SPP operation failed.
     #[cfg(feature = "spp")]
     #[display("spp error: {_0}")]
@@ -64,6 +68,8 @@ impl Error {
             Self::Avrcp(error) => error.is_would_block(),
             #[cfg(feature = "hfp")]
             Self::Hfp(error) => error.is_would_block(),
+            #[cfg(feature = "hsp")]
+            Self::Hsp(error) => error.is_would_block(),
             #[cfg(feature = "spp")]
             Self::Spp(error) => error.is_would_block(),
             #[cfg(feature = "pbap")]

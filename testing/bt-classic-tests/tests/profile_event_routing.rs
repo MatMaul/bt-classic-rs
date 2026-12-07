@@ -12,13 +12,12 @@ use bt_classic_core::{
     ChannelDirection, ChannelId, ConnHandle, ConnectionResult, Event, Instant, L2capAction,
     L2capChannelParams, PendingActions,
 };
-use bt_classic_hfp::{
-    DefaultHfpHandsFree, DefaultHspHeadset, HfpConfig, HfpFacade, HspConfig, HspFacade,
-};
+use bt_classic_hfp::{DefaultHfpHandsFree, HfpConfig, HfpFacade};
 use bt_classic_hid::{
     CONTROL_PSM as HID_CONTROL_PSM, DefaultHidDevice, DefaultHidHost, HidDeviceConfig,
     HidHostConfig, INTERRUPT_PSM as HID_INTERRUPT_PSM,
 };
+use bt_classic_hsp::{DefaultHspHeadset, HspConfig, HspFacade};
 use bt_classic_obex::{DefaultObexL2cap, ObexL2capConfig, ObexRole};
 use bt_classic_rfcomm::{DefaultRfcommSession, RfcommConfig};
 use bt_classic_spp::{DefaultSpp, SppConfig};

@@ -28,8 +28,9 @@
 //!
 //! - `stack` — the composed [`stack`] module (`bt-classic-stack`).
 //! - `a2dp`, `avrcp`, `hfp`, `hsp`, `spp`, `pbap`, `map`, `hid`, `pan` — the
-//!   matching profile module. When `stack` is also enabled, the profile is
-//!   composed into the stack as well.
+//!   matching profile module. `hfp` and `hsp` are separate crates and separate
+//!   features. When `stack` is also enabled, the profile is composed into the
+//!   stack as well.
 //! - `audio-gateway` — `a2dp`, `avrcp`, `hfp`, and `hsp`.
 //! - `obex-server` — `pbap` and `map`.
 //! - `alloc`, `log`, `defmt` — forwarded to the enabled crates.
@@ -53,11 +54,14 @@ pub use bt_classic_a2dp as a2dp;
 /// The AVRCP Target profile.
 pub use bt_classic_avrcp as avrcp;
 #[cfg(feature = "hfp")]
-/// The HSP and HFP profiles.
+/// The Hands-Free Profile.
 pub use bt_classic_hfp as hfp;
 #[cfg(feature = "hid")]
 /// The HID Profile (HIDP) host and device.
 pub use bt_classic_hid as hid;
+#[cfg(feature = "hsp")]
+/// The Headset Profile.
+pub use bt_classic_hsp as hsp;
 #[cfg(feature = "map")]
 /// The Message Access Profile.
 pub use bt_classic_map as map;

@@ -24,7 +24,8 @@ use bt_classic_core::{
     pcm::PcmBuffers, pcm::PcmRing, sdp_records,
 };
 use bt_classic_embassy::{Application, Runner};
-use bt_classic_hfp::DEFAULT_PCM_SAMPLES;
+use bt_classic_hfp::{DEFAULT_PCM_SAMPLES, HfpConfig};
+use bt_classic_hsp::HspConfig;
 use static_cell::StaticCell;
 
 use crate::common::{earlier_deadline, print_security_notice, security_manager};
@@ -45,7 +46,7 @@ static AVRCP_TARGET_RECORD: ServiceRecord = bt_classic_avrcp::avrcp_target_recor
 );
 static HFP_RECORD: ServiceRecord =
     bt_classic_hfp::hfp_audio_gateway_record!(HFP_CHANNEL, AG_FEATURES, AG_VERSION);
-static HSP_RECORD: ServiceRecord = bt_classic_hfp::hsp_audio_gateway_record!(HSP_CHANNEL);
+static HSP_RECORD: ServiceRecord = bt_classic_hsp::hsp_audio_gateway_record!(HSP_CHANNEL);
 static SPP_RECORD: ServiceRecord = bt_classic_spp::spp_record!(SPP_CHANNEL);
 
 static SDP_RECORDS: &[ServiceRecord] = sdp_records![
@@ -86,22 +87,21 @@ impl ComposedApp {
         }
 
         let mut config = Config::default();
-        config.audio_gateway = Some(bt_classic::stack::AgConfig::new(HFP_CHANNEL, HSP_CHANNEL));
+        config.hfp = Some(HfpConfig::audio_gateway(HFP_CHANNEL));
+        config.hsp = Some(HspConfig::audio_gateway(HSP_CHANNEL));
         config.spp = Some(bt_classic_spp::SppConfig::server(SPP_CHANNEL));
         let media = Media::new()
             .with_a2dp(PcmRing::new(
                 A2DP_PCM.init([0; bt_classic_a2dp::source::DEFAULT_PCM_SAMPLES]),
             ))
-            .with_audio_gateway(
-                PcmBuffers::new(
-                    HFP_TX.init([0; DEFAULT_PCM_SAMPLES]),
-                    HFP_RX.init([0; DEFAULT_PCM_SAMPLES]),
-                ),
-                PcmBuffers::new(
-                    HSP_TX.init([0; DEFAULT_PCM_SAMPLES]),
-                    HSP_RX.init([0; DEFAULT_PCM_SAMPLES]),
-                ),
-            );
+            .with_hfp(PcmBuffers::new(
+                HFP_TX.init([0; DEFAULT_PCM_SAMPLES]),
+                HFP_RX.init([0; DEFAULT_PCM_SAMPLES]),
+            ))
+            .with_hsp(PcmBuffers::new(
+                HSP_TX.init([0; DEFAULT_PCM_SAMPLES]),
+                HSP_RX.init([0; DEFAULT_PCM_SAMPLES]),
+            ));
 
         Self {
             stack: BluetoothStack::new(config, media).expect("composed stack configuration"),
@@ -185,12 +185,11 @@ impl Application for ComposedApp {
         while let Some(event) = self.stack.avrcp().and_then(|target| target.poll_event()) {
             println!("avrcp: {event:?}");
         }
-        while let Some(event) = self
-            .stack
-            .audio_gateway()
-            .and_then(|gateway| gateway.poll_event())
-        {
-            println!("audio gateway: {event:?}");
+        while let Some(event) = self.stack.hfp().and_then(|hfp| hfp.poll_event()) {
+            println!("hfp: {event:?}");
+        }
+        while let Some(event) = self.stack.hsp().and_then(|hsp| hsp.poll_event()) {
+            println!("hsp: {event:?}");
         }
         if let Some(mut spp) = self.stack.spp() {
             while let Some(event) = spp.poll_event() {

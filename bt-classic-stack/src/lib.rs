@@ -24,10 +24,9 @@
 //!
 //! - `a2dp` — A2DP Audio Source.
 //! - `avrcp` — AVRCP Target.
-//! - `hfp` — HFP and HSP Audio Gateway engines (both are always constructed;
-//!   [`AgConfig`] role flags or [`BluetoothStack::listen_for`] select which are
-//!   enabled at listen time).
-//! - `hsp` — also allow HSP to be enabled. Implies `hfp`.
+//! - `hfp` — the HFP Audio Gateway core (`bt-classic-hfp`).
+//! - `hsp` — the HSP Audio Gateway core (`bt-classic-hsp`). Independent of
+//!   `hfp`.
 //! - `spp` — SPP serial port over the shared session.
 //! - `pbap` — PBAP Phonebook Server (PSE) over OBEX. Opt-in.
 //! - `map` — MAP MAS and MNS servers over OBEX. Opt-in.
@@ -57,10 +56,8 @@
 //! ```rust,ignore
 //! let mut stack = BluetoothStack::new(Config::default(), Media::new()
 //!     .with_a2dp(PcmRing::new(&mut A2DP_PCM))
-//!     .with_audio_gateway(
-//!         PcmBuffers::new(&mut HFP_TX, &mut HFP_RX),
-//!         PcmBuffers::new(&mut HSP_TX, &mut HSP_RX),
-//!     ))?;
+//!     .with_hfp(PcmBuffers::new(&mut HFP_TX, &mut HFP_RX))
+//!     .with_hsp(PcmBuffers::new(&mut HSP_TX, &mut HSP_RX)))?;
 //! // After Event::Ready:
 //! stack.register(&mut core)?;
 //! stack.listen(now)?;
@@ -93,8 +90,6 @@ mod config;
 mod error;
 mod stack;
 
-#[cfg(feature = "hfp")]
-pub use config::AgConfig;
 #[cfg(any(feature = "pbap", feature = "map"))]
 pub use config::ObexServerConfig;
 pub use config::{
@@ -109,8 +104,8 @@ pub use stack::{BluetoothStack, DefaultBluetoothStack, RFCOMM_OWNER};
 pub use bt_classic_spp::SppView;
 #[cfg(feature = "a2dp")]
 pub use stack::A2DP_OWNER;
-#[cfg(feature = "hfp")]
-pub use stack::AUDIO_GATEWAY_OWNER;
+#[cfg(any(feature = "hfp", feature = "hsp"))]
+pub use stack::AUDIO_OWNER;
 #[cfg(feature = "avrcp")]
 pub use stack::AVRCP_OWNER;
 #[cfg(feature = "map")]

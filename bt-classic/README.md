@@ -62,16 +62,13 @@ bt-classic = { version = "0.0.4", features = ["stack", "audio-gateway"] }
 
 ```rust,ignore
 use bt_classic::core::pcm::{PcmBuffers, PcmRing};
-use bt_classic::stack::{AgConfig, BluetoothStack, Config, Media};
+use bt_classic::stack::{BluetoothStack, Config, Media};
 
 let mut config = Config::default();
-config.audio_gateway = Some(AgConfig::new(3, 4));
 let media = Media::new()
     .with_a2dp(PcmRing::new(&mut A2DP_PCM))
-    .with_audio_gateway(
-        PcmBuffers::new(&mut HFP_TX, &mut HFP_RX),
-        PcmBuffers::new(&mut HSP_TX, &mut HSP_RX),
-    );
+    .with_hfp(PcmBuffers::new(&mut HFP_TX, &mut HFP_RX))
+    .with_hsp(PcmBuffers::new(&mut HSP_TX, &mut HSP_RX));
 
 let mut stack = BluetoothStack::new(config, media)?;
 
@@ -92,7 +89,7 @@ stack.service(now, &mut core)?;
 | `a2dp` | `bt-classic-a2dp`, re-exported as `a2dp` |
 | `avrcp` | `bt-classic-avrcp`, re-exported as `avrcp` |
 | `hfp` | `bt-classic-hfp`, re-exported as `hfp` |
-| `hsp` | HSP support (implies `hfp`) |
+| `hsp` | `bt-classic-hsp`, re-exported as `hsp` |
 | `spp` | `bt-classic-spp`, re-exported as `spp` |
 | `pbap` | `bt-classic-pbap`, re-exported as `pbap` |
 | `map` | `bt-classic-map`, re-exported as `map` |

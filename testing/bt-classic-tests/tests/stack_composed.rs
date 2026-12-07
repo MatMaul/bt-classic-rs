@@ -3,8 +3,8 @@
 #[cfg(feature = "map")]
 use bt_classic::stack::MAP_NOTIFICATION_OWNER;
 use bt_classic::stack::{
-    A2DP_OWNER, AUDIO_GATEWAY_OWNER, AVRCP_OWNER, AgConfig, BluetoothStack, Config,
-    DefaultBluetoothStack, Media, RFCOMM_OWNER, SPP_OWNER,
+    A2DP_OWNER, AUDIO_OWNER, AVRCP_OWNER, BluetoothStack, Config, DefaultBluetoothStack, Media,
+    RFCOMM_OWNER, SPP_OWNER,
 };
 #[cfg(any(feature = "pbap", feature = "map"))]
 use bt_classic::stack::{OBEX_OWNER, ObexServerConfig};
@@ -14,7 +14,8 @@ use bt_classic_core::{
     L2capChannelParams, OwnerId, PendingActions, PsmPolicy, Role, RoutedEvent, ScoParams, StackOps,
     Status, Uuid,
 };
-use bt_classic_hfp::AudioProfile;
+use bt_classic_hfp::HfpConfig;
+use bt_classic_hsp::HspConfig;
 use bt_classic_rfcomm::{MccType, Pn, frame, mcc};
 
 const HFP_CHANNEL: u8 = 3;
@@ -42,6 +43,7 @@ struct FakeStack {
     accepts: usize,
     rejects: usize,
     disconnects: usize,
+    sco_accepts: usize,
 }
 
 impl FakeStack {
@@ -56,6 +58,7 @@ impl FakeStack {
             accepts: 0,
             rejects: 0,
             disconnects: 0,
+            sco_accepts: 0,
         }
     }
 
@@ -170,6 +173,7 @@ impl StackOps for FakeStack {
         _handle: ConnHandle,
         _params: ScoParams,
     ) -> Result<(), Error> {
+        self.sco_accepts += 1;
         Ok(())
     }
 
@@ -209,15 +213,14 @@ fn fixture_unlistened_with(configure: impl FnOnce(&mut Config)) -> Fixture {
     let hsp_rx = std::boxed::Box::leak(std::boxed::Box::new([0u8; 256]));
 
     let mut config = Config::default();
-    config.audio_gateway = Some(AgConfig::new(HFP_CHANNEL, HSP_CHANNEL));
+    config.hfp = Some(HfpConfig::audio_gateway(HFP_CHANNEL));
+    config.hsp = Some(HspConfig::audio_gateway(HSP_CHANNEL));
     config.spp = Some(bt_classic_spp::SppConfig::server(SPP_CHANNEL));
     configure(&mut config);
     let media = Media::new()
         .with_a2dp(PcmRing::new(a2dp))
-        .with_audio_gateway(
-            PcmBuffers::new(hfp_tx, hfp_rx),
-            PcmBuffers::new(hsp_tx, hsp_rx),
-        );
+        .with_hfp(PcmBuffers::new(hfp_tx, hfp_rx))
+        .with_hsp(PcmBuffers::new(hsp_tx, hsp_rx));
 
     let stack = BluetoothStack::new(config, media).unwrap();
     let mut fake = FakeStack::new();
@@ -256,6 +259,34 @@ fn pn_frame(dlci: u8) -> std::vec::Vec<u8> {
     )
     .unwrap();
     buffer[..frame_len].to_vec()
+}
+
+fn data_frame(dlci: u8, data: &[u8]) -> std::vec::Vec<u8> {
+    let mut buffer = [0u8; 128];
+    let len = frame::encode(
+        &mut buffer,
+        dlci,
+        true,
+        frame::control(frame::FrameType::Uih, false),
+        None,
+        data,
+    )
+    .unwrap();
+    buffer[..len].to_vec()
+}
+
+fn open_dlc(fixture: &mut Fixture, dlci: u8) {
+    let now = bt_classic_core::Instant::ZERO;
+    let pn = pn_frame(dlci);
+    fixture
+        .stack
+        .handle_event(now, RoutedEvent::new(l2cap_data(&pn), Some(RFCOMM_OWNER)));
+    fixture.stack.service(now, &mut fixture.fake).unwrap();
+    let sabm = control_frame(dlci, true, frame::control(frame::FrameType::Sabm, true));
+    fixture
+        .stack
+        .handle_event(now, RoutedEvent::new(l2cap_data(&sabm), Some(RFCOMM_OWNER)));
+    fixture.stack.service(now, &mut fixture.fake).unwrap();
 }
 
 fn connected_event() -> bt_classic_core::Event<'static> {
@@ -323,7 +354,7 @@ fn register_assigns_one_owner_per_profile() {
     assert_eq!(fixture.fake.owner_of(0x0100), None);
     assert_ne!(A2DP_OWNER, AVRCP_OWNER);
     assert_ne!(A2DP_OWNER, RFCOMM_OWNER);
-    assert_ne!(SPP_OWNER, AUDIO_GATEWAY_OWNER);
+    assert_ne!(SPP_OWNER, AUDIO_OWNER);
 }
 
 #[test]
@@ -399,38 +430,9 @@ fn map_servers_register_their_psms_and_server_channels() {
 }
 
 #[test]
-fn listen_for_selects_one_audio_role_at_runtime() {
-    let mut fixture = fixture_unlistened();
-    let now = bt_classic_core::Instant::ZERO;
-    fixture.stack.listen_for(now, AudioProfile::Hfp).unwrap();
-    fixture
-        .stack
-        .handle_event(now, RoutedEvent::new(connected_event(), None));
-    assert!(fixture.stack.is_listening_on(HFP_CHANNEL));
-    assert!(!fixture.stack.is_listening_on(HSP_CHANNEL));
-    // Non-audio RFCOMM profiles still listen.
-    assert!(fixture.stack.is_listening_on(SPP_CHANNEL));
-    assert!(
-        fixture
-            .stack
-            .audio_gateway()
-            .unwrap()
-            .is_enabled(AudioProfile::Hfp)
-    );
-    assert!(
-        !fixture
-            .stack
-            .audio_gateway()
-            .unwrap()
-            .is_enabled(AudioProfile::Hsp)
-    );
-}
-
-#[test]
-fn config_role_flags_select_audio_roles_at_listen() {
+fn config_selects_audio_profiles_at_listen() {
     let mut fixture = fixture_unlistened_with(|config| {
-        config.audio_gateway =
-            Some(AgConfig::new(HFP_CHANNEL, HSP_CHANNEL).with_roles(true, false));
+        config.hsp = None;
     });
     let now = bt_classic_core::Instant::ZERO;
     fixture.stack.listen(now).unwrap();
@@ -439,6 +441,10 @@ fn config_role_flags_select_audio_roles_at_listen() {
         .handle_event(now, RoutedEvent::new(connected_event(), None));
     assert!(fixture.stack.is_listening_on(HFP_CHANNEL));
     assert!(!fixture.stack.is_listening_on(HSP_CHANNEL));
+    // Non-audio RFCOMM profiles still listen.
+    assert!(fixture.stack.is_listening_on(SPP_CHANNEL));
+    assert!(fixture.stack.hfp().is_some());
+    assert!(fixture.stack.hsp().is_none());
 }
 
 #[test]
@@ -477,10 +483,7 @@ fn rfcomm_routes_each_inbound_dlc_to_the_owning_profile() {
         .handle_event(now, RoutedEvent::new(l2cap_data(&sabm), Some(RFCOMM_OWNER)));
     fixture.stack.service(now, &mut fixture.fake).unwrap();
 
-    assert_eq!(
-        fixture.stack.audio_gateway().unwrap().dlci_mapping().0,
-        Some(6)
-    );
+    assert_eq!(fixture.stack.hfp().unwrap().dlci(), Some(6));
     // The SPP facade must not answer another profile's DLC.
     assert!(!fixture.stack.spp().unwrap().is_connected());
 
@@ -489,11 +492,12 @@ fn rfcomm_routes_each_inbound_dlc_to_the_owning_profile() {
     fixture
         .stack
         .handle_event(now, RoutedEvent::new(l2cap_data(&pn), Some(RFCOMM_OWNER)));
+    let sabm = control_frame(8, true, frame::control(frame::FrameType::Sabm, true));
+    fixture
+        .stack
+        .handle_event(now, RoutedEvent::new(l2cap_data(&sabm), Some(RFCOMM_OWNER)));
     fixture.stack.service(now, &mut fixture.fake).unwrap();
-    assert_eq!(
-        fixture.stack.audio_gateway().unwrap().dlci_mapping().1,
-        Some(8)
-    );
+    assert_eq!(fixture.stack.hsp().unwrap().dlci(), Some(8));
 
     // DLCI 10 is server channel 5: SPP.
     let pn = pn_frame(10);
@@ -508,10 +512,95 @@ fn rfcomm_routes_each_inbound_dlc_to_the_owning_profile() {
     fixture.stack.service(now, &mut fixture.fake).unwrap();
     assert!(fixture.stack.spp().unwrap().is_connected());
     // HFP still owns only its own DLC.
-    assert_eq!(
-        fixture.stack.audio_gateway().unwrap().dlci_mapping().0,
-        Some(6)
+    assert_eq!(fixture.stack.hfp().unwrap().dlci(), Some(6));
+}
+
+#[test]
+fn hfp_and_hsp_share_one_rfcomm_session() {
+    let mut fixture = fixture();
+    let now = bt_classic_core::Instant::ZERO;
+    fixture
+        .stack
+        .handle_event(now, RoutedEvent::new(connected_event(), None));
+    open_inbound_mux(&mut fixture);
+
+    open_dlc(&mut fixture, 6);
+    open_dlc(&mut fixture, 8);
+
+    assert_eq!(fixture.stack.hfp().unwrap().dlci(), Some(6));
+    assert_eq!(fixture.stack.hsp().unwrap().dlci(), Some(8));
+
+    // HSP data on DLCI 8 reaches only the HSP engine. `AT+CKPD` makes the HSP
+    // Audio Gateway emit a button event and queue one `OK`.
+    let before = fixture.fake.sends;
+    let frame = data_frame(8, b"AT+CKPD=200\r");
+    fixture.stack.handle_event(
+        now,
+        RoutedEvent::new(l2cap_data(&frame), Some(RFCOMM_OWNER)),
     );
+    fixture.stack.service(now, &mut fixture.fake).unwrap();
+
+    let hsp_events: std::vec::Vec<_> =
+        std::iter::from_fn(|| fixture.stack.hsp().and_then(|hsp| hsp.poll_event())).collect();
+    assert!(
+        hsp_events
+            .iter()
+            .any(|event| matches!(event, bt_classic_hsp::HspEvent::ButtonPressed { .. }))
+    );
+    assert_eq!(
+        fixture.fake.sends,
+        before + 1,
+        "only the HSP engine answered the HSP command"
+    );
+
+    // HFP data on DLCI 6 reaches only the HFP engine. The Audio Gateway answers
+    // `AT+BRSF` without producing an HSP button event.
+    let before = fixture.fake.sends;
+    let frame = data_frame(6, b"AT+BRSF=0\r");
+    fixture.stack.handle_event(
+        now,
+        RoutedEvent::new(l2cap_data(&frame), Some(RFCOMM_OWNER)),
+    );
+    fixture.stack.service(now, &mut fixture.fake).unwrap();
+    assert!(
+        fixture.fake.sends > before,
+        "the HFP engine answered the HFP command"
+    );
+    assert!(
+        !std::iter::from_fn(|| fixture.stack.hsp().and_then(|hsp| hsp.poll_event()))
+            .any(|event| matches!(event, bt_classic_hsp::HspEvent::ButtonPressed { .. }))
+    );
+
+    // The first opened audio profile owns the single SCO link. A broadcast SCO
+    // request must reach only HFP, not both engines.
+    fixture.stack.handle_event(
+        now,
+        RoutedEvent::new(
+            bt_classic_core::Event::ScoConnectionRequest {
+                addr: bt_classic_core::BdAddr::NULL,
+                link_type: bt_classic_core::ScoLinkType::Sco,
+            },
+            None,
+        ),
+    );
+    fixture.stack.service(now, &mut fixture.fake).unwrap();
+    assert_eq!(fixture.fake.sco_accepts, 1);
+
+    fixture.stack.handle_event(
+        now,
+        RoutedEvent::new(
+            bt_classic_core::Event::ScoConnected {
+                handle: ConnHandle::new(2).unwrap(),
+                acl_handle: handle(),
+                addr: bt_classic_core::BdAddr::NULL,
+                link_type: bt_classic_core::ScoLinkType::Sco,
+            },
+            None,
+        ),
+    );
+    fixture.stack.service(now, &mut fixture.fake).unwrap();
+    assert!(fixture.stack.hfp().unwrap().is_audio_active());
+    assert!(!fixture.stack.hsp().unwrap().is_audio_active());
 }
 
 #[test]
@@ -549,7 +638,10 @@ fn link_teardown_resets_every_rfcomm_profile() {
 
     assert!(!fixture.stack.spp().unwrap().is_connected());
     assert_eq!(
-        fixture.stack.audio_gateway().unwrap().dlci_mapping(),
+        (
+            fixture.stack.hfp().unwrap().dlci(),
+            fixture.stack.hsp().unwrap().dlci()
+        ),
         (None, None)
     );
     assert_eq!(fixture.stack.rfcomm_handle(), None);
@@ -580,7 +672,10 @@ fn disconnect_rfcomm_tears_down_every_rfcomm_profile() {
 
     assert!(!fixture.stack.spp().unwrap().is_connected());
     assert_eq!(
-        fixture.stack.audio_gateway().unwrap().dlci_mapping(),
+        (
+            fixture.stack.hfp().unwrap().dlci(),
+            fixture.stack.hsp().unwrap().dlci()
+        ),
         (None, None)
     );
 

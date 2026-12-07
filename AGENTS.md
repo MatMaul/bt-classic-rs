@@ -57,8 +57,10 @@ Library crates:
   credits, timers, and RFCOMM SDP helpers.
 - [`bt-classic-spp`](bt-classic-spp/README.md) — the Serial Port Profile facade, SPP SDP records, and
   client-side serial-port discovery.
-- [`bt-classic-hfp`](bt-classic-hfp/README.md) — HSP 1.2 and HFP facades, AT engines, the SLC, codec
-  negotiation, SDP records, and PCM rings over SCO/eSCO.
+- [`bt-classic-hfp`](bt-classic-hfp/README.md) — HFP facades, the session-less `HfpCore`, the AT engine,
+  the SLC, codec negotiation, SDP records, and PCM rings over SCO/eSCO.
+- [`bt-classic-hsp`](bt-classic-hsp/README.md) — HSP 1.2 facades, the session-less `HspCore`, the AT
+  engine, ring/volume handling, SDP records, and PCM over SCO.
 - [`bt-classic-avrcp`](bt-classic-avrcp/README.md) — AVCTP, AV/C, AVRCP through 1.6, facades, cover art, and
   SDP records.
 - [`bt-classic-obex`](bt-classic-obex/README.md) — a transport-neutral OBEX/GOEP core,
@@ -77,8 +79,8 @@ Library crates:
   re-export facade: `core` (always), each profile crate behind a feature, and
   the composed stack as `stack`.
 - [`bt-classic-stack`](bt-classic-stack/README.md) — the composed stack: one
-  shared RFCOMM session, a configurable set of A2DP source, AVRCP target,
-  HFP/HSP Audio Gateway, SPP, and OBEX server facades, owner routing, and
+  shared RFCOMM session, a configurable set of A2DP source, AVRCP target, HFP
+  and HSP Audio Gateway, SPP, and OBEX server facades, owner routing, and
   aggregated deadlines.
 - [`bt-classic-embassy`](bt-classic-embassy/README.md) — async and blocking `bt-hci` adapters.
 

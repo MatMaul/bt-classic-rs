@@ -1,4 +1,4 @@
-//! Errors produced by the HSP and HFP profiles.
+//! Errors produced by the HFP profile.
 
 use bt_classic_core::Status;
 
@@ -37,7 +37,7 @@ pub enum Error {
     /// The requested operation does not apply in the current state.
     #[display("unexpected state")]
     UnexpectedState,
-    /// The peer violated the HSP protocol.
+    /// The peer violated the HFP protocol.
     #[display("profile protocol error")]
     Protocol,
     /// A procedure timed out.

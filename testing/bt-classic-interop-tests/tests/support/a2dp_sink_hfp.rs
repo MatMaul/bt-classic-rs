@@ -21,7 +21,7 @@ use bt_classic_core::{
     DefaultStack, Event as CoreEvent, Instant, SdpConfig, ServiceRecord, StackConfig, sdp_records,
 };
 use bt_classic_hfp::CallState;
-use bt_classic_hfp::hfp::{DefaultHfpHandsFree, HfpConfig, HfpEvent, HfpFacade};
+use bt_classic_hfp::{DefaultHfpHandsFree, HfpConfig, HfpEvent, HfpFacade};
 use bt_classic_tests::support::{
     a2dp as shared_a2dp, hfp as shared_hfp, pcm as shared_pcm, pending::PendingSco,
     record::CoreRecord,

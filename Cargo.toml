@@ -5,6 +5,7 @@ members = [
     "bt-classic-sbc",
     "bt-classic-rfcomm",
     "bt-classic-hfp",
+    "bt-classic-hsp",
     "bt-classic-spp",
     "bt-classic-avrcp",
     "bt-classic-obex",
@@ -41,6 +42,7 @@ bt-classic-rfcomm = { version = "0.0.4", path = "bt-classic-rfcomm" }
 bt-classic-a2dp = { version = "0.0.4", path = "bt-classic-a2dp" }
 bt-classic-spp = { version = "0.0.4", path = "bt-classic-spp" }
 bt-classic-hfp = { version = "0.0.4", path = "bt-classic-hfp" }
+bt-classic-hsp = { version = "0.0.4", path = "bt-classic-hsp" }
 bt-classic-avrcp = { version = "0.0.4", path = "bt-classic-avrcp" }
 bt-classic-obex = { version = "0.0.4", path = "bt-classic-obex" }
 bt-classic-pbap = { version = "0.0.4", path = "bt-classic-pbap" }

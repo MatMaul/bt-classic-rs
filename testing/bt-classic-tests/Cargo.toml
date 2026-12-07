@@ -10,6 +10,7 @@ bt-classic-core = { workspace = true, features = ["raw-acl"] }
 bt-classic-a2dp = { workspace = true }
 bt-classic-rfcomm = { workspace = true }
 bt-classic-hfp = { workspace = true }
+bt-classic-hsp = { workspace = true }
 bt-classic-spp = { workspace = true }
 bt-classic-avrcp = { workspace = true }
 bt-classic-sbc = { workspace = true }
@@ -43,6 +44,7 @@ log = [
     "bt-classic-a2dp/log",
     "bt-classic-rfcomm/log",
     "bt-classic-hfp/log",
+    "bt-classic-hsp/log",
     "bt-classic-spp/log",
     "bt-classic-avrcp/log",
     "bt-classic-hid/log",
@@ -57,6 +59,7 @@ alloc = [
     "bt-classic-a2dp/alloc",
     "bt-classic-rfcomm/alloc",
     "bt-classic-hfp/alloc",
+    "bt-classic-hsp/alloc",
     "bt-classic-spp/alloc",
     "bt-classic-avrcp/alloc",
     "bt-classic-hid/alloc",

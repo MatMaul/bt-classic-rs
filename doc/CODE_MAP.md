@@ -91,22 +91,20 @@ Where the implementation lives. Paths are relative to the repository root.
   client discovery.
 - `bt-classic-spp/src/profile.rs` — the public configuration, state, and event
   types.
-- `bt-classic-hfp/src/hsp/` — HSP facades (`headset.rs`, `audio_gateway.rs`),
-  the shared state machine (`session.rs`), the AT parser (`at.rs`), SDP records
-  and discovery (`sdp.rs`), and the bounded byte ring (`queue.rs`) used for AT
-  output.
-- `bt-classic-hfp/src/hfp/` — HFP facades (`hands_free.rs`,
-  `audio_gateway.rs`), the shared SLC/audio engine (`session.rs`), the bounded
-  HFP AT parser and writer (`at.rs`), and HFP SDP records and discovery
-  (`sdp.rs`). The engine is split into `api`, `roles`, `pcm`, `polling`,
-  `link`, `at`, `slc`, `indicators`, `output`, `codec`, `audio`, and `events`
-  submodules.
-- `bt-classic-hfp/src/gateway.rs` — the combined HFP/HSP Audio Gateway core
-  (`GatewayCore`): an HFP engine and an HSP engine, server-channel dispatch,
-  profile selection, the combined input/event/action types, and the
-  `HfpView`/`HspView` typed profile accessors. The core does not own a session;
-  every session operation takes `&mut RfcommSession`, and `bt-classic-stack`
-  supplies the shared multiplexer.
+- `bt-classic-hfp/src/` — the HFP crate: facades (`hands_free.rs`,
+  `audio_gateway.rs`), the session-less `HfpCore` (`core.rs`), the SLC/audio
+  engine (`session.rs`), the bounded AT parser and writer (`at.rs`), and HFP SDP
+  records and discovery (`sdp.rs`). The engine is split into `api`, `roles`,
+  `pcm`, `polling`, `link`, `at`,
+  `slc`, `indicators`, `output`, `codec`, `audio`, and `events` submodules.
+- `bt-classic-hsp/src/` — the HSP crate: facades (`headset.rs`,
+  `audio_gateway.rs`), the session-less `HspCore` (`core.rs`), the HSP state
+  machine (`session.rs`), the AT parser (`at.rs`), and HSP SDP records and
+  discovery (`sdp.rs`). The engine is split into `api`, `roles`, `pcm`,
+  `polling`, `link`, `at`, `output`, `audio`, and `events` submodules.
+  `bt-classic-stack` composes the two cores over one RFCOMM session, and
+  `bt_classic_core::collections::ByteQueue` provides the shared bounded AT
+  output ring.
 - `bt-classic-avrcp/src/avctp.rs` — AVCTP transport header, fragmentation,
   reassembly, and transaction labels.
 - `bt-classic-avrcp/src/avc.rs` — AV/C ctype, subunit address, opcode, passthrough,
@@ -203,8 +201,8 @@ Where the implementation lives. Paths are relative to the repository root.
   `RfcommSession`, PSM registration and owner assignment, core-event owner
   routing, RFCOMM DLCI routing, action polling/application, deadline
   aggregation, and the `SppView`.
-- `bt-classic-stack/src/config.rs` — `Config`, `AgConfig`, and the caller-owned
-  `Media` PCM bundle.
+- `bt-classic-stack/src/config.rs` — `Config`, the per-profile audio configs,
+  and the caller-owned `Media` PCM bundle.
 - `bt-classic/src/lib.rs` — the entry-point facade: `core` (always), the
   feature-gated profile modules, the feature-gated `stack` module, and the
   core-only `prelude`. No protocol or composition code.

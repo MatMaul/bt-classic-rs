@@ -1,19 +1,15 @@
 # bt-classic-hfp
 
-Sans-IO HSP 1.2 and HFP profiles for Bluetooth Classic, built on RFCOMM and
-SCO/eSCO.
+Sans-IO HFP profile for Bluetooth Classic, built on RFCOMM and SCO/eSCO.
 
-The crate provides `HspHeadset`/`HspAudioGateway` and
-`HfpHandsFree`/`HfpAudioGateway` single-profile facades, bounded AT engines, the
-HFP SLC state machine, feature/indicator and codec negotiation, call control,
-HSP/HFP SDP records, link security gating, and 8 kHz/16 kHz PCM rings. The
-session-less `GatewayCore` combines the two Audio Gateway engines over a
-caller-owned RFCOMM session; `bt-classic-hfp` itself never depends on the
-composed stack.
+The crate provides `HfpHandsFree`/`HfpAudioGateway` single-profile facades, the
+session-less `HfpCore`, a bounded AT engine, the HFP SLC state machine,
+feature/indicator and codec negotiation, call control, HFP SDP records, link
+security gating, and 8 kHz/16 kHz PCM rings.
 
-Profile crates expose single-profile facades and session-less cores.
-Combinations of profiles that share one RFCOMM multiplexer live in
-`bt-classic-stack`.
+HSP lives in its own crate, [`bt-classic-hsp`](../bt-classic-hsp/). Both crates
+are independent; `bt-classic-stack` composes them when an application wants both
+profiles over one RFCOMM multiplexer.
 
 PCM storage is caller-provided. Each facade borrows a `PcmBuffers` pair, so the
 application chooses a static, a `StaticCell`, or DMA-capable memory, and the
@@ -40,7 +36,7 @@ let hands_free = HfpHandsFree::new(
 ## Documentation
 
 - API reference: <https://docs.rs/bt-classic-hfp>
-- HSP/HFP design, SDP records, PCM formats, and pitfalls:
+- HFP design, SDP records, PCM formats, and pitfalls:
   <https://github.com/MatMaul/bt-classic-rs/blob/main/doc/profiles/HFP.md>
 - SCO/eSCO details:
   <https://github.com/MatMaul/bt-classic-rs/blob/main/doc/HCI.md>

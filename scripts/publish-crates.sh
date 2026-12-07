@@ -32,6 +32,7 @@ crates=(
   bt-classic-obex
   bt-classic-spp
   bt-classic-hfp
+  bt-classic-hsp
   bt-classic-avrcp
   bt-classic-pbap
   bt-classic-map

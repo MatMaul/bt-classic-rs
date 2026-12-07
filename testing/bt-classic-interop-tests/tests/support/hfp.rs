@@ -16,11 +16,11 @@ use std::ops::{Deref, DerefMut};
 use std::time::Duration as StdDuration;
 
 use bt_classic_core::{BdAddr, Instant, ScanEnable, SdpConfig, StackConfig};
-use bt_classic_hfp::hfp::{
+use bt_classic_hfp::{AudioCodec, CallState, Error as HfpError, PhoneNumber};
+use bt_classic_hfp::{
     DefaultHfpAudioGateway, DefaultHfpHandsFree, HfpAudioGateway, HfpConfig, HfpEvent, HfpFacade,
     HfpHandsFree, HfpRole,
 };
-use bt_classic_hfp::{AudioCodec, CallState, Error as HfpError, PhoneNumber};
 use bt_classic_tests::support::{
     hfp as shared_hfp, pcm as shared_pcm, pending::PendingSco, record::CoreRecord,
 };

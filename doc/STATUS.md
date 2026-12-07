@@ -71,15 +71,12 @@ forward-looking plan is in [`PLAN.md`](../PLAN.md).
   RFCOMM DLC on its server channel, and a Hands-Free unit can listen for such a
   connection. HFP SDP records are built with `hfp_hands_free_record!`,
   `hfp_audio_gateway_record!`, or `hfp_records!`.
-- Combined HFP/HSP Audio Gateway: `bt_classic_hfp::GatewayCore` holds an HFP
-  engine and an HSP engine, registers a distinct server channel for each, and
-  routes inbound DLCIs by server channel over a caller-owned `RfcommSession`.
-  It exposes `handle_core_event`, `AudioGatewayEvent`, and `AudioGatewayAction`,
-  and offers `hfp()`/`hsp()` typed views for profile-specific state, control, and
-  PCM. HFP and HSP still have their standalone facades. `bt-classic-stack` owns
-  the shared session and enables either role at listen time. Simulated
-  two-stack tests cover an HFP Hands-Free unit and an HSP headset reaching their
-  engines through one shared session.
+- HFP and HSP are separate crates. Each exposes a session-less core
+  (`HfpCore`, `HspCore`) and standalone facades. `bt-classic-stack` owns the
+  shared `RfcommSession`, registers a distinct server channel per configured
+  audio profile, routes inbound DLCIs by server channel, and arbitrates the one
+  SCO link between the two cores. Simulated two-stack tests cover an HFP
+  Hands-Free unit and an HSP headset over one shared session.
 - AVRCP: AVCTP over L2CAP PSMs `0x0017` and `0x001B` with transaction
   labels, single/start/continue/end packets, fragmentation, reassembly, and
   transaction timeouts; the AV/C ctype/address/opcode codec; capabilities,

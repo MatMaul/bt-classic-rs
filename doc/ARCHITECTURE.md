@@ -177,6 +177,7 @@ bt-classic-rs/
 ├── bt-classic-rfcomm/
 ├── bt-classic-spp/
 ├── bt-classic-hfp/
+├── bt-classic-hsp/
 ├── bt-classic-avrcp/
 ├── bt-classic-obex/
 ├── bt-classic-hid/
@@ -204,7 +205,8 @@ bt-classic-core
 │   └── bt-classic-hfp        (mSBC via bt-classic-sbc)
 ├── bt-classic-rfcomm
 │   ├── bt-classic-spp
-│   └── bt-classic-hfp
+│   ├── bt-classic-hfp
+│   └── bt-classic-hsp
 ├── bt-classic-rfcomm
 │   └── bt-classic-obex       (RFCOMM bearer adapter)
 │       ├── bt-classic-avrcp  (cover art)
@@ -214,8 +216,8 @@ bt-classic-core
 └── bt-classic-pan
 
 bt-classic-stack
-└── bt-classic-a2dp, bt-classic-avrcp, bt-classic-hfp, bt-classic-spp,
-    bt-classic-pbap, bt-classic-map
+└── bt-classic-a2dp, bt-classic-avrcp, bt-classic-hfp, bt-classic-hsp,
+    bt-classic-spp, bt-classic-pbap, bt-classic-map
     (plus bt-classic-core and bt-classic-rfcomm)
 
 bt-classic
@@ -231,6 +233,7 @@ bt-classic
   lower-level crates (`bt-classic-rfcomm`, `bt-classic-sbc`,
   `bt-classic-obex`) are dependencies where appropriate.
 - `bt-classic-hfp` depends on `bt-classic-rfcomm` and `bt-classic-sbc`.
+- `bt-classic-hsp` depends on `bt-classic-rfcomm`.
 - `bt-classic-spp` depends on `bt-classic-rfcomm` and the core's SDP APIs.
 - `bt-classic-obex` depends on the core's L2CAP/SDP APIs and on
   `bt-classic-rfcomm` for the RFCOMM adapter and action model. Its pure protocol
@@ -248,7 +251,7 @@ bt-classic
   `bt-hci` or `embassy`.
 - `bt-classic-stack` depends on `bt-classic-core`, `bt-classic-rfcomm`, and the
   profile crates it composes. It owns one shared RFCOMM session and the
-  session-less `GatewayCore`/`SppCore` facades; see
+  session-less `HfpCore`/`HspCore`/`SppCore` facades; see
   [Multi-profile composition](#multi-profile-composition).
 - `bt-classic` depends on `bt-classic-core` always and re-exports the profile
   crates and `bt-classic-stack` behind features. It has no composition code.
@@ -277,6 +280,7 @@ members = [
     "bt-classic-rfcomm",
     "bt-classic-spp",
     "bt-classic-hfp",
+    "bt-classic-hsp",
     "bt-classic-avrcp",
     "bt-classic-obex",
     "bt-classic-pbap",
@@ -535,13 +539,14 @@ The core provides the bounded `PendingActions` bundle (`PendingL2cap`,
 
 `bt-classic-stack` packages this composition. It owns one `RfcommMux` (an
 `RfcommSession` plus an `RfcommRouter`) per ACL link and the session-less
-profile cores (`bt_classic_hfp::GatewayCore` and `bt_classic_spp::SppCore`)
+profile cores (`bt_classic_hfp::HfpCore`, `bt_classic_hsp::HspCore`, and
+`bt_classic_spp::SppCore`)
 that take the session on every call. It registers PSM owners, assigns one owner
 per profile, routes `RoutedEvent`s by owner, drains the shared mux, routes
 inbound DLCs by server channel and later traffic by DLCI, applies each facade's
 queued actions with its owner, and aggregates timers. RFCOMM profiles therefore
-never instantiate their own multiplexer. `listen`/`listen_for` select the
-HFP/HSP roles at listen time, and `disconnect_rfcomm` tears down the one
+never instantiate their own multiplexer. `Config::hfp`/`Config::hsp` select the
+audio profiles, and `disconnect_rfcomm` tears down the one
 multiplexer (and therefore every RFCOMM profile). The stack is const-generic
 over the session and profile queue capacities, with `DefaultBluetoothStack`
 naming the defaults. See

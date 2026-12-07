@@ -566,7 +566,9 @@ core together with a caller-owned session, which is the same ergonomic surface
 `bt-classic-stack` exposes through `BluetoothStack::spp` (re-exported as
 `bt_classic::stack` by the facade).
 
-## HSP and HFP
+## HSP and HFP (separate crates)
+
+`Hsp*` types live in `bt-classic-hsp`; `Hfp*` types live in `bt-classic-hfp`.
 
 ```rust
 pub struct HspHeadset<'a, ...>;
@@ -580,7 +582,7 @@ impl<'a, T> PcmBuffers<'a, T> {
 }
 
 // HFP facades borrow 16-bit rings; HSP facades borrow 8-bit rings.
-// PcmBuffers lives in `bt_classic_core::pcm` and is re-exported by the HFP crate.
+// PcmBuffers lives in `bt_classic_core::pcm` and is re-exported by both crates.
 HfpHandsFree::new(config, PcmBuffers::new(&mut tx_i16, &mut rx_i16));
 HspHeadset::new(config, PcmBuffers::new(&mut tx_u8, &mut rx_u8));
 ```
@@ -675,60 +677,39 @@ pub enum HfpEvent {
   16-bit accessors for wideband mSBC, and reports underrun/overrun and state
   changes.
 
-The combined `bt_classic_hfp::GatewayCore` adds `AudioGatewayEvent` and
-`AudioGatewayAction` over a caller-owned `RfcommSession`. It accepts core events
-through `handle_core_event`, and `poll_action(&mut rfcomm)` yields the next
-action from either profile (HFP first, then HSP); see [HFP](profiles/HFP.md).
-Profile crates expose single-profile facades and session-less cores;
-combinations of profiles that share one multiplexer live in `bt-classic-stack`.
+HFP and HSP are separate crates. Each exposes a session-less core over a
+caller-owned `RfcommSession`; `bt-classic-stack` owns the shared multiplexer and
+composes the two cores when both features are enabled. See
+[HFP](profiles/HFP.md).
 
 ```rust
-pub struct GatewayCore<'a, ...>;
-pub struct HfpView<'g, 'a, ...>;
-pub struct HspView<'g, 'a, ...>;
+pub struct HfpCore<'a, ...>;
+pub struct HspCore<'a, ...>;
 
-impl<'a, ...> GatewayCore<'a, ...> {
-    pub fn new(
-        hfp: HfpConfig,
-        hsp: HspConfig,
-        hfp_pcm: PcmBuffers<'a, i16>,
-        hsp_pcm: PcmBuffers<'a, u8>,
-    ) -> Result<Self, Error>;
+impl<'a, ...> HfpCore<'a, ...> {
+    pub fn new(role: HfpRole, config: HfpConfig, pcm: PcmBuffers<'a, i16>)
+        -> Result<Self, Error>;
     pub fn listen(&mut self, now: Instant, rfcomm: &mut RfcommSession<...>) -> Result<(), Error>;
-    pub fn listen_for(
-        &mut self,
-        now: Instant,
-        profile: AudioProfile,
-        rfcomm: &mut RfcommSession<...>,
-    ) -> Result<(), Error>;
     pub fn handle_core_event(
         &mut self,
         now: Instant,
         event: &Event<'_>,
         rfcomm: &mut RfcommSession<...>,
     ) -> Result<(), Error>;
-    pub fn poll_action<'b>(
-        &'b mut self,
-        rfcomm: &'b mut RfcommSession<...>,
-    ) -> Option<AudioGatewayAction<'b>>;
+    pub fn handle_rfcomm_event(&mut self, now: Instant, event: &RfcommEvent<'_>);
+    pub fn poll_action<'b>(&'b mut self, rfcomm: &'b mut RfcommSession<...>)
+        -> Option<HfpAction<'b>>;
     pub fn handle_timeout(&mut self, now: Instant, rfcomm: &mut RfcommSession<...>);
     pub fn disconnect(&mut self, now: Instant, rfcomm: &mut RfcommSession<...>)
         -> Result<(), Error>;
-    pub fn hfp(&mut self) -> HfpView<'_, ...>;
-    pub fn hsp(&mut self) -> HspView<'_, ...>;
-    pub fn split(&mut self) -> (HfpView<'_, ...>, HspView<'_, ...>);
 }
 ```
 
-`hfp()` and `hsp()` return typed views that carry the profile-specific state,
-control, and PCM methods without an `AudioProfile` argument. HFP-only calls
-(call state, indicators, `+CLIP`, mSBC 16-bit PCM) exist only on `HfpView`;
-`HspView` is narrowband and exposes only 8-bit PCM. `AudioProfile` remains on
-routing and configuration calls (`listen_for`, `is_enabled`, `server_channel`,
-`active_profile`) and in the event/action variants. Session operations
-(`poll_action`, `poll_event`, `handle_core_event`, `handle_timeout`,
-`disconnect`, `next_deadline`) stay on `GatewayCore` because they take the
-shared RFCOMM session.
+`HspCore` mirrors it with `HspRole`, `HspConfig`, `HspAction`, and an 8-bit PCM
+pair. The cores expose profile-specific state, control, and PCM methods
+directly; there is no combined event or action enum. The stack routes RFCOMM
+events to the owning core by slot and routes SCO events to the active audio
+profile.
 
 ## AVCTP and AVRCP
 
@@ -1129,7 +1110,8 @@ pub struct Config {
     pub rfcomm: bt_classic_rfcomm::RfcommConfig,
     #[cfg(feature = "a2dp")] pub a2dp: Option<bt_classic_a2dp::SourceConfig>,
     #[cfg(feature = "avrcp")] pub avrcp: Option<bt_classic_avrcp::AvrcpConfig>,
-    #[cfg(feature = "hfp")] pub audio_gateway: Option<AgConfig>,
+    #[cfg(feature = "hfp")] pub hfp: Option<bt_classic_hfp::HfpConfig>,
+    #[cfg(feature = "hsp")] pub hsp: Option<bt_classic_hsp::HspConfig>,
     #[cfg(feature = "spp")] pub spp: Option<bt_classic_spp::SppConfig>,
     #[cfg(any(feature = "pbap", feature = "map"))]
     pub obex_server: Option<ObexServerConfig>,
@@ -1143,22 +1125,12 @@ pub enum ObexServerConfig {
     #[cfg(feature = "map")] Map(bt_classic_map::MapConfig),
 }
 
-#[cfg(feature = "hfp")]
-pub struct AgConfig {
-    pub hfp: bt_classic_hfp::HfpConfig,
-    pub hsp: bt_classic_hfp::HspConfig,
-    pub hfp_enabled: bool,
-    pub hsp_enabled: bool,
-}
-
 pub struct Media<'a> { /* A2DP ring, HFP 16-bit pair, HSP 8-bit pair */ }
 
 impl<'a, const ...> BluetoothStack<'a, ...> {
     pub fn new(config: Config, media: Media<'a>) -> Result<Self, Error>;
     pub fn register(&self, core: &mut impl StackOps) -> Result<(), Error>;
     pub fn listen(&mut self, now: Instant) -> Result<(), Error>;
-    #[cfg(feature = "hfp")]
-    pub fn listen_for(&mut self, now: Instant, profile: AudioProfile) -> Result<(), Error>;
     pub fn handle_event(&mut self, now: Instant, routed: RoutedEvent<'_>);
     pub fn service(&mut self, now: Instant, core: &mut impl StackOps) -> Result<(), Error>;
     pub fn handle_timeout(&mut self, now: Instant);
@@ -1168,8 +1140,9 @@ impl<'a, const ...> BluetoothStack<'a, ...> {
     #[cfg(feature = "a2dp")] pub fn a2dp(&mut self) -> Option<&mut bt_classic_a2dp::DefaultSource<'a>>;
     #[cfg(feature = "avrcp")] pub fn avrcp(&mut self) -> Option<&mut bt_classic_avrcp::DefaultAvrcpTarget>;
     #[cfg(feature = "hfp")]
-    pub fn audio_gateway(&mut self)
-        -> Option<&mut bt_classic_hfp::GatewayCore<'a, AUDIO_SCO_PACKET, AUDIO_EVENTS>>;
+    pub fn hfp(&mut self) -> Option<&mut bt_classic_hfp::HfpCore<'a, AUDIO_SCO_PACKET, AUDIO_EVENTS>>;
+    #[cfg(feature = "hsp")]
+    pub fn hsp(&mut self) -> Option<&mut bt_classic_hsp::HspCore<'a, AUDIO_SCO_PACKET, AUDIO_EVENTS>>;
     #[cfg(feature = "spp")] pub fn spp(&mut self) -> Option<SppView<'_>>;
     #[cfg(feature = "pbap")] pub fn pbap(&mut self) -> Option<&mut bt_classic_pbap::DefaultPbapServer>;
     #[cfg(feature = "map")] pub fn map(&mut self) -> Option<&mut bt_classic_map::DefaultMapServer>;
@@ -1181,7 +1154,7 @@ impl<'a, const ...> BluetoothStack<'a, ...> {
 `register` registers PSM `0x0003` once through the shared session (with
 auto-accept disabled), registers the AVDTP and AVCTP PSMs, and, when enabled,
 the OBEX L2CAP PSMs. It assigns `RFCOMM_OWNER`, `A2DP_OWNER`, `AVRCP_OWNER`,
-`AUDIO_GATEWAY_OWNER`, `SPP_OWNER`, `OBEX_OWNER`, and, for MAP MNS,
+`AUDIO_OWNER`, `SPP_OWNER`, `OBEX_OWNER`, and, for MAP MNS,
 `MAP_NOTIFICATION_OWNER`. `handle_event` forwards link and L2CAP events
 to the session, drains `RfcommEvent`s, routes inbound DLCs by server channel and
 later traffic by DLCI, and delivers the core event to each facade whose owner
@@ -1191,8 +1164,7 @@ new RFCOMM events. `SppView` borrows the SPP core and the session together so
 the application can call `send`, `accept`, `reject`, `connect`, `close`, and
 `disconnect` without touching the multiplexer.
 
-`listen` enables the audio roles selected by `AgConfig::hfp_enabled` and
-`AgConfig::hsp_enabled`; `listen_for` selects one role at runtime instead.
+`listen` starts every audio profile whose `Config::hfp`/`Config::hsp` is set.
 `disconnect_rfcomm` tears down the one shared multiplexer and therefore affects
 every RFCOMM profile (HFP/HSP SLCs and SPP), not just one; the independent A2DP
 and AVRCP L2CAP channels stay open. The const parameters default to the profile
@@ -1202,8 +1174,8 @@ the common case and a constrained target can spell out smaller values.
 Profile crates expose single-profile facades and session-less cores;
 combinations of profiles that share one multiplexer live in `bt-classic-stack`.
 The standalone `HfpAudioGateway`, `HspAudioGateway`, and `Spp` facades own a
-session for one-profile applications, while `GatewayCore` and `SppCore` are the
-session-less forms the composed stack drives.
+session for one-profile applications, while `HfpCore`, `HspCore`, and `SppCore`
+are the session-less forms the composed stack drives.
 
 ## Entry-point facade (`bt-classic`)
 
@@ -1213,7 +1185,8 @@ The facade contains no types of its own:
 pub use bt_classic_core as core;                 // always
 pub use bt_classic_a2dp as a2dp;                 // feature `a2dp`
 pub use bt_classic_avrcp as avrcp;               // feature `avrcp`
-pub use bt_classic_hfp as hfp;                   // feature `hfp`/`hsp`
+pub use bt_classic_hfp as hfp;                   // feature `hfp`
+pub use bt_classic_hsp as hsp;                   // feature `hsp`
 pub use bt_classic_spp as spp;                   // feature `spp`
 pub use bt_classic_pbap as pbap;                 // feature `pbap`
 pub use bt_classic_map as map;                   // feature `map`

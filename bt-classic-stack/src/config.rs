@@ -3,7 +3,7 @@
 use bt_classic_rfcomm::RfcommConfig;
 use core::marker::PhantomData;
 
-#[cfg(feature = "hfp")]
+#[cfg(any(feature = "hfp", feature = "hsp"))]
 use bt_classic_core::pcm::PcmBuffers;
 #[cfg(feature = "a2dp")]
 use bt_classic_core::pcm::PcmRing;
@@ -13,7 +13,9 @@ use bt_classic_a2dp::SourceConfig;
 #[cfg(feature = "avrcp")]
 use bt_classic_avrcp::AvrcpConfig;
 #[cfg(feature = "hfp")]
-use bt_classic_hfp::{HfpConfig, HspConfig};
+use bt_classic_hfp::HfpConfig;
+#[cfg(feature = "hsp")]
+use bt_classic_hsp::HspConfig;
 #[cfg(feature = "map")]
 use bt_classic_map::MapConfig;
 #[cfg(feature = "pbap")]
@@ -36,7 +38,7 @@ pub const DEFAULT_RFCOMM_TX_CAPACITY: usize = 1024;
 pub const DEFAULT_RFCOMM_RX_BACKLOG: usize = 1024;
 /// The default shared RFCOMM event-queue capacity.
 pub const DEFAULT_RFCOMM_EVENTS: usize = 16;
-/// The default largest SCO packet the Audio Gateway engines can return.
+/// The default largest SCO packet the audio profiles can return.
 pub const DEFAULT_AUDIO_SCO_PACKET: usize = 60;
 /// The default HFP/HSP application event-queue capacity.
 pub const DEFAULT_AUDIO_EVENTS: usize = 16;
@@ -44,9 +46,13 @@ pub const DEFAULT_AUDIO_EVENTS: usize = 16;
 pub const DEFAULT_SPP_EVENTS: usize = 16;
 
 #[cfg(feature = "hfp")]
-const _: () = assert!(DEFAULT_AUDIO_SCO_PACKET == bt_classic_hfp::hsp::DEFAULT_SCO_PACKET);
+const _: () = assert!(DEFAULT_AUDIO_SCO_PACKET == bt_classic_hfp::DEFAULT_SCO_PACKET);
 #[cfg(feature = "hfp")]
-const _: () = assert!(DEFAULT_AUDIO_EVENTS == bt_classic_hfp::hsp::DEFAULT_MAX_EVENTS);
+const _: () = assert!(DEFAULT_AUDIO_EVENTS == bt_classic_hfp::DEFAULT_MAX_EVENTS);
+#[cfg(feature = "hsp")]
+const _: () = assert!(DEFAULT_AUDIO_SCO_PACKET == bt_classic_hsp::DEFAULT_SCO_PACKET);
+#[cfg(feature = "hsp")]
+const _: () = assert!(DEFAULT_AUDIO_EVENTS == bt_classic_hsp::DEFAULT_MAX_EVENTS);
 #[cfg(feature = "spp")]
 const _: () = assert!(DEFAULT_SPP_EVENTS == 16);
 
@@ -91,9 +97,12 @@ pub struct Config {
     /// AVRCP Target, or `None` to leave it out.
     #[cfg(feature = "avrcp")]
     pub avrcp: Option<AvrcpConfig>,
-    /// HFP and HSP Audio Gateway engines, or `None` to leave them out.
+    /// HFP Audio Gateway, or `None` to leave it out.
     #[cfg(feature = "hfp")]
-    pub audio_gateway: Option<AgConfig>,
+    pub hfp: Option<HfpConfig>,
+    /// HSP Audio Gateway, or `None` to leave it out.
+    #[cfg(feature = "hsp")]
+    pub hsp: Option<HspConfig>,
     /// SPP serial port, or `None` to leave it out.
     #[cfg(feature = "spp")]
     pub spp: Option<SppConfig>,
@@ -108,73 +117,6 @@ pub struct Config {
     /// server channel must not collide with another enabled profile's channel.
     #[cfg(feature = "map")]
     pub map_notification: Option<MapConfig>,
-}
-
-/// The HFP and HSP Audio Gateway configuration.
-///
-/// Both engines always exist because they share the RFCOMM routing table. The
-/// `hfp_enabled` and `hsp_enabled` flags select which profiles
-/// [`crate::BluetoothStack::listen`] enables; either role can also be selected
-/// at listen time with [`crate::BluetoothStack::listen_for`]. The server
-/// channels must differ.
-#[cfg(feature = "hfp")]
-#[derive(Clone, Copy, Debug)]
-pub struct AgConfig {
-    /// HFP Audio Gateway configuration.
-    pub hfp: HfpConfig,
-    /// HSP Audio Gateway configuration.
-    pub hsp: HspConfig,
-    /// Enable the HFP Audio Gateway in [`crate::BluetoothStack::listen`].
-    pub hfp_enabled: bool,
-    /// Enable the HSP Audio Gateway in [`crate::BluetoothStack::listen`].
-    ///
-    /// Ignored in a build without the `hsp` crate feature.
-    pub hsp_enabled: bool,
-}
-
-#[cfg(feature = "hfp")]
-impl Default for AgConfig {
-    fn default() -> Self {
-        Self {
-            hfp: HfpConfig::audio_gateway(3),
-            hsp: HspConfig::audio_gateway(4),
-            hfp_enabled: true,
-            hsp_enabled: true,
-        }
-    }
-}
-
-#[cfg(feature = "hfp")]
-impl AgConfig {
-    /// Creates a gateway configuration with explicit server channels.
-    #[must_use]
-    pub fn new(hfp_server_channel: u8, hsp_server_channel: u8) -> Self {
-        Self {
-            hfp: HfpConfig::audio_gateway(hfp_server_channel),
-            hsp: HspConfig::audio_gateway(hsp_server_channel),
-            hfp_enabled: true,
-            hsp_enabled: true,
-        }
-    }
-
-    /// Restricts both engines to the given link-security policy.
-    #[must_use]
-    pub fn with_security(
-        mut self,
-        security: Option<bt_classic_core::SecurityRequirements>,
-    ) -> Self {
-        self.hfp.security = security;
-        self.hsp.security = security;
-        self
-    }
-
-    /// Selects which roles [`crate::BluetoothStack::listen`] enables.
-    #[must_use]
-    pub const fn with_roles(mut self, hfp: bool, hsp: bool) -> Self {
-        self.hfp_enabled = hfp;
-        self.hsp_enabled = hsp;
-        self
-    }
 }
 
 #[cfg(feature = "pbap")]
@@ -219,7 +161,9 @@ impl Default for Config {
             #[cfg(feature = "avrcp")]
             avrcp: Some(AvrcpConfig::default()),
             #[cfg(feature = "hfp")]
-            audio_gateway: Some(AgConfig::default()),
+            hfp: Some(HfpConfig::audio_gateway(3)),
+            #[cfg(feature = "hsp")]
+            hsp: Some(HspConfig::audio_gateway(4)),
             #[cfg(feature = "spp")]
             spp: Some(SppConfig::default()),
             #[cfg(any(feature = "pbap", feature = "map"))]
@@ -245,7 +189,9 @@ impl Config {
             #[cfg(feature = "avrcp")]
             avrcp: None,
             #[cfg(feature = "hfp")]
-            audio_gateway: None,
+            hfp: None,
+            #[cfg(feature = "hsp")]
+            hsp: None,
             #[cfg(feature = "spp")]
             spp: None,
             #[cfg(any(feature = "pbap", feature = "map"))]
@@ -262,7 +208,11 @@ impl Config {
         let mut used = false;
         #[cfg(feature = "hfp")]
         {
-            used |= self.audio_gateway.is_some();
+            used |= self.hfp.is_some();
+        }
+        #[cfg(feature = "hsp")]
+        {
+            used |= self.hsp.is_some();
         }
         #[cfg(feature = "spp")]
         {
@@ -282,16 +232,15 @@ impl Config {
 
 /// Caller-owned PCM storage for the media profiles.
 ///
-/// A2DP borrows an interleaved 16-bit ring. The combined Audio Gateway borrows
-/// one 16-bit pair for HFP and one 8-bit pair for HSP, so the two profiles can
-/// live in different memory regions.
+/// A2DP borrows an interleaved 16-bit ring. HFP and HSP borrow their own PCM
+/// pairs, so the two profiles can live in different memory regions.
 #[derive(Default)]
 pub struct Media<'a> {
     #[cfg(feature = "a2dp")]
     a2dp: Option<PcmRing<'a, i16>>,
     #[cfg(feature = "hfp")]
     hfp: Option<PcmBuffers<'a, i16>>,
-    #[cfg(feature = "hfp")]
+    #[cfg(feature = "hsp")]
     hsp: Option<PcmBuffers<'a, u8>>,
     marker: PhantomData<&'a ()>,
 }
@@ -305,7 +254,7 @@ impl<'a> Media<'a> {
             a2dp: None,
             #[cfg(feature = "hfp")]
             hfp: None,
-            #[cfg(feature = "hfp")]
+            #[cfg(feature = "hsp")]
             hsp: None,
             marker: PhantomData,
         }
@@ -319,17 +268,31 @@ impl<'a> Media<'a> {
         self
     }
 
-    /// Supplies the HFP 16-bit and HSP 8-bit PCM pairs.
+    /// Supplies the HFP PCM pair.
     #[cfg(feature = "hfp")]
     #[must_use]
+    pub const fn with_hfp(mut self, pcm: PcmBuffers<'a, i16>) -> Self {
+        self.hfp = Some(pcm);
+        self
+    }
+
+    /// Supplies the HSP PCM pair.
+    #[cfg(feature = "hsp")]
+    #[must_use]
+    pub const fn with_hsp(mut self, pcm: PcmBuffers<'a, u8>) -> Self {
+        self.hsp = Some(pcm);
+        self
+    }
+
+    /// Supplies both HFP and HSP PCM pairs.
+    #[cfg(all(feature = "hfp", feature = "hsp"))]
+    #[must_use]
     pub const fn with_audio_gateway(
-        mut self,
+        self,
         hfp: PcmBuffers<'a, i16>,
         hsp: PcmBuffers<'a, u8>,
     ) -> Self {
-        self.hfp = Some(hfp);
-        self.hsp = Some(hsp);
-        self
+        self.with_hfp(hfp).with_hsp(hsp)
     }
 
     #[cfg(feature = "a2dp")]
@@ -338,12 +301,12 @@ impl<'a> Media<'a> {
     }
 
     #[cfg(feature = "hfp")]
-    pub(crate) fn take_audio_gateway(
-        &mut self,
-    ) -> Option<(PcmBuffers<'a, i16>, PcmBuffers<'a, u8>)> {
-        match (self.hfp.take(), self.hsp.take()) {
-            (Some(hfp), Some(hsp)) => Some((hfp, hsp)),
-            _ => None,
-        }
+    pub(crate) fn take_hfp(&mut self) -> Option<PcmBuffers<'a, i16>> {
+        self.hfp.take()
+    }
+
+    #[cfg(feature = "hsp")]
+    pub(crate) fn take_hsp(&mut self) -> Option<PcmBuffers<'a, u8>> {
+        self.hsp.take()
     }
 }

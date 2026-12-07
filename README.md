@@ -29,12 +29,15 @@ example workspace:
   `Spp` client/server facades over RFCOMM, SPP Serial Port SDP records,
   client-side server-channel discovery, bounded byte-stream data transfer,
   write-readiness reporting and link-security gating.
-- [`bt-classic-hfp`](bt-classic-hfp/) — the sans-IO HSP 1.2 and HFP profiles:
-  `HspHeadset`/`HspAudioGateway` and `HfpHandsFree`/`HfpAudioGateway`
-  facades, the bounded AT command engines, the HFP SLC state machine,
-  feature/indicator negotiation, call control, CVSD and mSBC codec negotiation,
-  HSP/HFP SDP records, link security gating, and 8 kHz/16 kHz PCM rings over
-  SCO/eSCO audio.
+- [`bt-classic-hfp`](bt-classic-hfp/) — the sans-IO HFP profile:
+  `HfpHandsFree`/`HfpAudioGateway` facades, the session-less `HfpCore`, the
+  bounded AT command engine, the HFP SLC state machine, feature/indicator
+  negotiation, call control, CVSD and mSBC codec negotiation, HFP SDP records,
+  link security gating, and 8 kHz/16 kHz PCM rings over SCO/eSCO audio.
+- [`bt-classic-hsp`](bt-classic-hsp/) — the sans-IO HSP 1.2 profile:
+  `HspHeadset`/`HspAudioGateway` facades, the session-less `HspCore`, the
+  bounded AT command engine, ring/volume handling, HSP SDP records, link
+  security gating, and an 8 kHz 8-bit PCM ring over SCO audio.
 - [`bt-classic-avrcp`](bt-classic-avrcp/) — the sans-IO AVCTP and AVRCP
   controller/target profiles: transaction labels, fragmentation and
   reassembly, the AV/C codec, control and browsing PDUs through AVRCP 1.6,
@@ -58,12 +61,12 @@ example workspace:
   network-type and multicast filters, and PAN SDP records.
 - [`bt-classic`](bt-classic/) — the documented entry point and re-export facade:
   `core` is always available, each profile crate is a feature-gated module
-  (`a2dp`, `avrcp`, `hfp`, `spp`, `pbap`, `map`, `hid`, `pan`), the composed
+  (`a2dp`, `avrcp`, `hfp`, `hsp`, `spp`, `pbap`, `map`, `hid`, `pan`), the composed
   stack is the feature-gated `stack` module, and `prelude` carries the common
   core types. It contains no composition logic.
 - [`bt-classic-stack`](bt-classic-stack/) — the composed stack: one shared
-  RFCOMM multiplexer, optional A2DP Audio Source, AVRCP Target, HFP/HSP Audio
-  Gateway, and SPP facades, plus the opt-in PBAP PSE and MAP MAS/MNS servers,
+  RFCOMM multiplexer, optional A2DP Audio Source, AVRCP Target, HFP and HSP
+  Audio Gateway, and SPP facades, plus the opt-in PBAP PSE and MAP MAS/MNS servers,
   one owner ID per profile, core-event routing, action application, and
   aggregated deadlines.
 - [`bt-classic-pbap`](bt-classic-pbap/) — the sans-IO Phonebook Access Profile:
@@ -250,7 +253,8 @@ PAN/BNEP, the composed `BluetoothStack`, the `bt-hci` adapter, and live profile
 interoperability are implemented.
 
 A2DP Source has been tested on an Intel laptop, a Raspberry Pico 2W and an ESP32.
-HFP/HSP Audio Gateway is mostly working too, but it's still not well tested.
+HFP and HSP Audio Gateway are mostly working too, but they are still not well
+tested.
 
 The rest of the profiles are untested on hardware for now, but has been checked
 against other implementations through the interop harness.

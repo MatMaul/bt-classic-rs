@@ -9,10 +9,9 @@ use bt_classic_core::{
     Status, Value, hci::codes::op, sdp::well_known,
 };
 use bt_classic_hfp::{
-    AudioCodec, CallState, DefaultHfpHandsFree, HfpAudioGateway, HfpConfig, HfpEvent, HfpFacade,
-    HfpHandsFree, Indicators, PhoneNumber,
-    hfp::{HfpAction, sdp::SUPPORTED_FEATURES},
-    hfp_hands_free_record,
+    AudioCodec, CallState, DefaultHfpHandsFree, HfpAction, HfpAudioGateway, HfpConfig, HfpEvent,
+    HfpFacade, HfpHandsFree, Indicators, PhoneNumber, hfp_hands_free_record,
+    sdp::SUPPORTED_FEATURES,
 };
 use bt_classic_rfcomm::{
     frame,
@@ -65,7 +64,7 @@ static HF_DATABASE: &[ServiceRecord] = &HF_RECORDS;
 // `BluetoothProfileDescriptorList`, so a lookup of the Hands-Free profile UUID
 // finds no version. The record is otherwise valid and must still drive the
 // feature exchange.
-const BUMBLE_AG_HANDLE: u32 = bt_classic_hfp::hfp::sdp::AUDIO_GATEWAY_HANDLE;
+const BUMBLE_AG_HANDLE: u32 = bt_classic_hfp::sdp::AUDIO_GATEWAY_HANDLE;
 static BUMBLE_AG_L2CAP: [Value<'static>; 2] = l2cap_protocol();
 static BUMBLE_AG_RFCOMM: [Value<'static>; 2] = rfcomm_protocol(SERVER_CHANNEL);
 static BUMBLE_AG_PROTOCOLS: [Value<'static>; 2] = [
@@ -1236,7 +1235,7 @@ fn security_is_required_before_discovery() {
 #[test]
 fn hfp_records_are_valid_for_the_stack() {
     use bt_classic_core::sdp::{BLUETOOTH_PROFILE_DESCRIPTOR_LIST, Value};
-    use bt_classic_hfp::hfp::sdp::{HFP_PROFILE, HFP_VERSION_CVSD, HFP_VERSION_WIDEBAND};
+    use bt_classic_hfp::sdp::{HFP_PROFILE, HFP_VERSION_CVSD, HFP_VERSION_WIDEBAND};
 
     static RECORDS: [ServiceRecord; 2] = *bt_classic_hfp::hfp_records!(
         SERVER_CHANNEL,

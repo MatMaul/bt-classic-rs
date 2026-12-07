@@ -5,7 +5,8 @@ They are layered so an application pays only for what it uses:
 
 ```text
 bt-classic-core
-├── bt-classic-a2dp, bt-classic-avrcp, bt-classic-hfp, bt-classic-hid, …
+├── bt-classic-a2dp, bt-classic-avrcp, bt-classic-hfp, bt-classic-hsp,
+│   bt-classic-hid, …
 ├── bt-classic-rfcomm
 └── bt-classic-stack
     └── the shared-session profiles it composes
@@ -27,7 +28,7 @@ profile crate, or `bt-classic-stack`.
 |---|---|---|
 | A raw BR/EDR host | `bt-classic` (no features) | `bt_classic::core::DefaultStack` |
 | One L2CAP/SDP profile (HID, PAN) | `bt-classic` with `hid` or `pan` | the profile facade + `core::DefaultStack` |
-| One RFCOMM profile (SPP, HFP/HSP) | `bt-classic` with the profile feature | the profile facade + `core::DefaultStack` |
+| One RFCOMM profile (SPP, HFP, HSP) | `bt-classic` with the profile feature | the profile facade + `core::DefaultStack` |
 | Several profiles sharing one RFCOMM multiplexer | `bt-classic` with `stack` + profile features | `bt_classic::stack::BluetoothStack` |
 | An audio source / gateway | `bt-classic` with `stack,audio-gateway` | `bt_classic::stack::BluetoothStack` |
 | OBEX servers (PBAP PSE, MAP MAS/MNS) | `bt-classic` with `stack,obex-server` | `bt_classic::stack::BluetoothStack` |
@@ -41,6 +42,8 @@ Notes:
 - `stack` alone enables `bt-classic-stack` with no profiles compiled. Add the
   profile features you want and they are forwarded to the stack
   (`bt-classic-stack?/a2dp`, and so on).
+- `hfp` and `hsp` are separate crates and separate features. Enabling `hsp` no
+  longer pulls in HFP (or vice versa).
 - The presets are convenience bundles: `audio-gateway = ["a2dp", "avrcp",
   "hfp", "hsp"]` and `obex-server = ["pbap", "map"]`.
 - `alloc`, `log`, and `defmt` forward to every enabled crate.
@@ -95,18 +98,15 @@ bt-classic = { version = "0.0.4", features = ["stack", "audio-gateway", "spp"] }
 
 ```rust,ignore
 use bt_classic::core::pcm::{PcmBuffers, PcmRing};
-use bt_classic::stack::{AgConfig, BluetoothStack, Config, Media};
+use bt_classic::stack::{BluetoothStack, Config, Media};
 
 let mut config = Config::default();
-config.audio_gateway = Some(AgConfig::new(3, 4));
 config.spp = Some(bt_classic::spp::SppConfig::server(5));
 
 let media = Media::new()
     .with_a2dp(PcmRing::new(&mut A2DP_PCM))
-    .with_audio_gateway(
-        PcmBuffers::new(&mut HFP_TX, &mut HFP_RX),
-        PcmBuffers::new(&mut HSP_TX, &mut HSP_RX),
-    );
+    .with_hfp(PcmBuffers::new(&mut HFP_TX, &mut HFP_RX))
+    .with_hsp(PcmBuffers::new(&mut HSP_TX, &mut HSP_RX));
 
 let mut stack = BluetoothStack::new(config, media)?;
 

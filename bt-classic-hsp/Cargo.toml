@@ -1,0 +1,32 @@
+[package]
+name = "bt-classic-hsp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Sans-IO HSP 1.2 Headset and Audio Gateway profiles for Bluetooth Classic"
+license.workspace = true
+keywords = ["bluetooth", "hsp", "rfcomm", "no-std"]
+categories = ["embedded", "network-programming", "no-std"]
+readme = "README.md"
+repository.workspace = true
+documentation = "https://docs.rs/bt-classic-hsp"
+
+[dependencies]
+bt-classic-core = { workspace = true }
+bt-classic-rfcomm = { workspace = true }
+defmt = { workspace = true, optional = true }
+derive_more = { workspace = true, features = ["debug", "display", "from", "error"] }
+
+[features]
+default = []
+# Heap-backed collections; see `bt_classic_core::collections`.
+alloc = ["bt-classic-core/alloc", "bt-classic-rfcomm/alloc"]
+defmt = ["dep:defmt", "bt-classic-core/defmt", "bt-classic-rfcomm/defmt"]
+# Render log records through the `log` crate; see `bt_classic_core::log`.
+log = ["bt-classic-core/log", "bt-classic-rfcomm/log"]
+
+[lints]
+workspace = true
+
+[package.metadata.docs.rs]
+all-features = true

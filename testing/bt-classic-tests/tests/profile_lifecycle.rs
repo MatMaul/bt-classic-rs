@@ -30,8 +30,8 @@ fn every_facade_shares_the_lifecycle() {
     action_profile::<bt_classic_obex::DefaultBipServer>();
     action_profile::<bt_classic_hfp::DefaultHfpHandsFree<'static>>();
     action_profile::<bt_classic_hfp::DefaultHfpAudioGateway<'static>>();
-    action_profile::<bt_classic_hfp::DefaultHspHeadset<'static>>();
-    action_profile::<bt_classic_hfp::DefaultHspAudioGateway<'static>>();
+    action_profile::<bt_classic_hsp::DefaultHspHeadset<'static>>();
+    action_profile::<bt_classic_hsp::DefaultHspAudioGateway<'static>>();
     action_profile::<bt_classic_rfcomm::DefaultRfcommSession>();
 
     // OBEX-action profiles.
@@ -53,8 +53,8 @@ fn every_facade_shares_the_lifecycle() {
     listening_profile::<bt_classic_obex::DefaultBipServer>();
     listening_profile::<bt_classic_hfp::DefaultHfpHandsFree<'static>>();
     listening_profile::<bt_classic_hfp::DefaultHfpAudioGateway<'static>>();
-    listening_profile::<bt_classic_hfp::DefaultHspHeadset<'static>>();
-    listening_profile::<bt_classic_hfp::DefaultHspAudioGateway<'static>>();
+    listening_profile::<bt_classic_hsp::DefaultHspHeadset<'static>>();
+    listening_profile::<bt_classic_hsp::DefaultHspAudioGateway<'static>>();
 
     listening_obex_profile::<bt_classic_obex::DefaultObexRfcomm>();
     listening_obex_profile::<bt_classic_pbap::DefaultPbapServer>();

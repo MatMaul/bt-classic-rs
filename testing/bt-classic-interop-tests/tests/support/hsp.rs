@@ -14,8 +14,8 @@
 use std::ops::{Deref, DerefMut};
 
 use bt_classic_core::{BdAddr, Instant, ScanEnable, SdpConfig, StackConfig};
-use bt_classic_hfp::Error as HspError;
-use bt_classic_hfp::hsp::{
+use bt_classic_hsp::Error as HspError;
+use bt_classic_hsp::{
     DefaultHspAudioGateway, DefaultHspHeadset, HspAudioGateway, HspConfig, HspEvent, HspFacade,
     HspHeadset, HspRole,
 };
@@ -195,7 +195,7 @@ impl HspHarness {
     }
 
     /// Returns the current profile state.
-    pub fn state(&self) -> bt_classic_hfp::HspState {
+    pub fn state(&self) -> bt_classic_hsp::HspState {
         self.device.state()
     }
 
@@ -292,7 +292,7 @@ fn stack_config(role: HspRole) -> StackConfig {
         HspRole::AudioGateway => (
             ScanEnable::Page,
             true,
-            Some(bt_classic_hfp::hsp_records!(SERVER_CHANNEL)),
+            Some(bt_classic_hsp::hsp_records!(SERVER_CHANNEL)),
         ),
     };
     StackConfig {
