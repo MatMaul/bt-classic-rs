@@ -13,7 +13,7 @@ independent facades over the shared RFCOMM session and SCO audio path.
 
 Profile crates expose single-profile facades and session-less cores;
 combinations of profiles that share one RFCOMM multiplexer live in
-`bt-classic`.
+`bt-classic-stack`.
 
 ## HSP 1.2
 
@@ -110,9 +110,10 @@ Audio:
   `handle_timeout`, `disconnect`, `next_deadline`) stay on `GatewayCore`
   because they take the shared RFCOMM session.
 - A composed application reaches this core through
-  `bt_classic::BluetoothStack`, which owns the session, enables HFP and/or
-  HSP at listen time with `AgConfig` role flags or `BluetoothStack::listen_for`,
-  and composes the gateway with SPP over the same multiplexer.
+  `bt_classic::stack::BluetoothStack` (or `bt_classic_stack::BluetoothStack`
+  directly), which owns the session, enables HFP and/or HSP at listen time with
+  `AgConfig` role flags or `BluetoothStack::listen_for`, and composes the
+  gateway with SPP over the same multiplexer.
 
 ## Service records
 
@@ -264,10 +265,10 @@ accepts an optional `name: b"..."` override; `SERVICE_NAME` and
   events are routed only to the first profile whose SLC opened because the core
   has one synchronous link per ACL connection.
 - **Session-less gateway:** `GatewayCore` takes `&mut RfcommSession` on every
-  session operation, matching the OBEX RFCOMM adapter. `bt-classic` owns
+  session operation, matching the OBEX RFCOMM adapter. `bt-classic-stack` owns
   the session so HFP, HSP, SPP, and the OBEX profiles can share one multiplexer.
-  `GatewayCore` accepts any `RfcommSession` capacities, so the umbrella's const
-  generics can shrink the session for constrained targets.
+  `GatewayCore` accepts any `RfcommSession` capacities, so the composed stack's
+  const generics can shrink the session for constrained targets.
 - **AG-initiated SLC:** both HFP and HSP let either side open the service-level
   connection. A headset that only probes A2DP and never opens RFCOMM by itself
   is served by `HfpAudioGateway::connect` / `HspAudioGateway::connect` (or

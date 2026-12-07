@@ -77,7 +77,7 @@
 
 mod common;
 
-use bt_classic::{A2DP_OWNER, AgConfig, BluetoothStack, Config, Media};
+use bt_classic::stack::{A2DP_OWNER, AgConfig, BluetoothStack, Config, Media};
 use bt_classic_a2dp::{A2dpEvent, SourceState};
 use bt_classic_avrcp::{AvrcpConfig, AvrcpEvent};
 use bt_classic_core::{
@@ -1289,7 +1289,7 @@ impl Application for AudioSourceApp {
             }
         }
 
-        // The umbrella delivers the core event to the owning facade and
+        // The composed stack delivers the core event to the owning facade and
         // drains the shared RFCOMM session.
         self.stack.handle_event(now, RoutedEvent::new(event, owner));
     }

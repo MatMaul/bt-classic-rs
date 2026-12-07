@@ -207,14 +207,14 @@ that implements both must share one RFCOMM multiplexer per ACL link.
 **Decision:** Keep `hsp` and `hfp` as separate modules in `bt-classic-hfp`, and
 provide `bt_classic_hfp::GatewayCore` as the session-less combined Audio Gateway
 core with one server channel per profile. The caller owns the `RfcommSession`;
-`bt-classic` owns it for composed applications.
+`bt-classic-stack` owns it for composed applications.
 
 **Consequences:** The two server channels must differ and the SDP records must
 advertise them. Do not create two RFCOMM facades for one link; each owns a
 multiplexer and both would accept the same L2CAP channel. The profile crate
-stays independent of the umbrella: it exposes the session-less core, and the
-combination of HFP/HSP with SPP and the other RFCOMM profiles lives in
-`bt-classic`.
+stays independent of the composed stack: it exposes the session-less core, and
+the combination of HFP/HSP with SPP and the other RFCOMM profiles lives in
+`bt-classic-stack`.
 
 **Alternatives rejected:** separate crates would duplicate the shared RFCOMM/SCO
 infrastructure and make the combined gateway awkward. Split only if the shared

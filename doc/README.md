@@ -4,6 +4,8 @@ Entry points:
 
 - [`README.md`](../README.md) — project overview, crate list, quick start, and
   features.
+- [`ENTRY_POINTS.md`](ENTRY_POINTS.md) — choosing between the core, a standalone
+  profile crate, the `bt-classic` facade, and the composed `bt-classic-stack`.
 - [`PLAN.md`](../PLAN.md) — scope changes, roadmap, milestones, and open
   decisions.
 - [`AGENTS.md`](../AGENTS.md) — working invariants and a map to these documents.

@@ -9,11 +9,11 @@ HFP SLC state machine, feature/indicator and codec negotiation, call control,
 HSP/HFP SDP records, link security gating, and 8 kHz/16 kHz PCM rings. The
 session-less `GatewayCore` combines the two Audio Gateway engines over a
 caller-owned RFCOMM session; `bt-classic-hfp` itself never depends on the
-umbrella that composes it.
+composed stack.
 
 Profile crates expose single-profile facades and session-less cores.
 Combinations of profiles that share one RFCOMM multiplexer live in
-`bt-classic`.
+`bt-classic-stack`.
 
 PCM storage is caller-provided. Each facade borrows a `PcmBuffers` pair, so the
 application chooses a static, a `StaticCell`, or DMA-capable memory, and the

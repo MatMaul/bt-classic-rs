@@ -1,0 +1,85 @@
+[package]
+name = "bt-classic-stack"
+version.workspace = true
+edition = "2024"
+rust-version = "1.95"
+description = "Sans-IO composed Bluetooth Classic stack over the core and profile crates"
+license = "MIT OR Apache-2.0"
+keywords = ["bluetooth", "classic", "profiles", "stack", "no-std"]
+categories = ["embedded", "network-programming", "no-std"]
+readme = "README.md"
+repository = "https://github.com/MatMaul/bt-classic-rs"
+documentation = "https://docs.rs/bt-classic-stack"
+
+[dependencies]
+bt-classic-core = { workspace = true }
+bt-classic-rfcomm = { workspace = true }
+bt-classic-a2dp = { workspace = true, optional = true }
+bt-classic-avrcp = { workspace = true, optional = true }
+bt-classic-hfp = { workspace = true, optional = true }
+bt-classic-spp = { workspace = true, optional = true }
+bt-classic-obex = { workspace = true, optional = true }
+bt-classic-pbap = { workspace = true, optional = true }
+bt-classic-map = { workspace = true, optional = true }
+defmt = { version = "1", optional = true }
+derive_more = { version = "2", default-features = false, features = ["display", "from", "error"] }
+
+[features]
+default = ["a2dp", "avrcp", "hfp", "hsp", "spp"]
+# Audio distribution and control.
+a2dp = ["dep:bt-classic-a2dp"]
+avrcp = ["dep:bt-classic-avrcp"]
+# Hands-Free and Headset Audio Gateway. Both use `bt-classic-hfp`; the stack
+# constructs both engines and enables the roles selected by these features.
+hfp = ["dep:bt-classic-hfp"]
+hsp = ["hfp"]
+# Serial Port Profile over the shared RFCOMM session.
+spp = ["dep:bt-classic-spp"]
+# PBAP Phonebook Server (PSE) over OBEX. Opt-in because it uses the shared
+# OBEX L2CAP PSM; enable either `pbap` or `map`, not both on one stack.
+pbap = ["dep:bt-classic-obex", "dep:bt-classic-pbap"]
+# MAP MAS and MNS servers over OBEX. Opt-in; MAS shares the OBEX L2CAP PSM
+# with PBAP, so configure it through `ObexServerConfig` when both are built.
+map = ["dep:bt-classic-obex", "dep:bt-classic-map"]
+# Heap-backed collections; see `bt_classic_core::collections`.
+alloc = [
+    "bt-classic-core/alloc",
+    "bt-classic-rfcomm/alloc",
+    "bt-classic-a2dp?/alloc",
+    "bt-classic-avrcp?/alloc",
+    "bt-classic-hfp?/alloc",
+    "bt-classic-spp?/alloc",
+    "bt-classic-obex?/alloc",
+    "bt-classic-pbap?/alloc",
+    "bt-classic-map?/alloc",
+]
+defmt = [
+    "dep:defmt",
+    "bt-classic-core/defmt",
+    "bt-classic-rfcomm/defmt",
+    "bt-classic-a2dp?/defmt",
+    "bt-classic-avrcp?/defmt",
+    "bt-classic-hfp?/defmt",
+    "bt-classic-spp?/defmt",
+    "bt-classic-obex?/defmt",
+    "bt-classic-pbap?/defmt",
+    "bt-classic-map?/defmt",
+]
+# Render log records through the `log` crate; see `bt_classic_core::log`.
+log = [
+    "bt-classic-core/log",
+    "bt-classic-rfcomm/log",
+    "bt-classic-a2dp?/log",
+    "bt-classic-avrcp?/log",
+    "bt-classic-hfp?/log",
+    "bt-classic-spp?/log",
+    "bt-classic-obex?/log",
+    "bt-classic-pbap?/log",
+    "bt-classic-map?/log",
+]
+
+[lints.rust]
+unsafe_code = "deny"
+
+[package.metadata.docs.rs]
+all-features = true

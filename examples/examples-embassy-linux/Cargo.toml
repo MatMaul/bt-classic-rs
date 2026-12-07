@@ -16,14 +16,19 @@ path = "audio_source.rs"
 name = "composed_source"
 path = "composed_source.rs"
 
+[[example]]
+name = "hid_host"
+path = "hid_host.rs"
+
 [dependencies]
 bt-classic-a2dp = { workspace = true }
 bt-classic-avrcp = { workspace = true }
 bt-classic-core = { workspace = true }
 bt-classic-embassy = { workspace = true }
 bt-classic-hfp = { workspace = true }
+bt-classic-hid = { workspace = true }
 bt-classic-spp = { workspace = true }
-bt-classic = { workspace = true }
+bt-classic = { workspace = true, features = ["stack", "audio-gateway", "spp"] }
 bt-hci-linux = "0.2"
 # The runner samples `embassy-time`; the std driver supplies the host clock and
 # timer queue for these applications.
@@ -41,6 +46,7 @@ alloc = [
     "bt-classic-core/alloc",
     "bt-classic-embassy/alloc",
     "bt-classic-hfp/alloc",
+    "bt-classic-hid/alloc",
     "bt-classic-spp/alloc",
     "bt-classic/alloc",
 ]
@@ -52,6 +58,7 @@ log = [
     "bt-classic-core/log",
     "bt-classic-embassy/log",
     "bt-classic-hfp/log",
+    "bt-classic-hid/log",
     "bt-classic-spp/log",
     "bt-classic/log",
 ]

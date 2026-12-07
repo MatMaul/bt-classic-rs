@@ -7,8 +7,8 @@
 //! share it with HFP/HSP, SPP, and the OBEX profiles.
 //!
 //! [`super::Spp`] wraps this type with an owned session for applications that
-//! use SPP alone. A shared session must have routing enabled (the umbrella
-//! disables `auto_accept` and routes inbound DLCs by server channel).
+//! use SPP alone. A shared session must have routing enabled (the composed
+//! stack disables `auto_accept` and routes inbound DLCs by server channel).
 
 use bt_classic_core::collections::Deque;
 use bt_classic_core::{

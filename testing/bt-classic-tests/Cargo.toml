@@ -25,7 +25,7 @@ bt-classic-map = { workspace = true }
 bt-classic-obex = { workspace = true }
 bt-classic-pan = { workspace = true }
 bt-classic-pbap = { workspace = true }
-bt-classic = { workspace = true }
+bt-classic = { workspace = true, features = ["stack", "audio-gateway", "spp"] }
 bt-classic-test-vectors = { workspace = true }
 heapless = "0.9"
 

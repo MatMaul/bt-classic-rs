@@ -8,7 +8,7 @@ The `examples-embassy-linux` crate is unpublished. It drives the profiles throug
 `audio_source` always advertises all four services in SDP (A2DP Audio Source,
 AVRCP Target, HFP Audio Gateway on RFCOMM channel 3, and HSP Audio Gateway on
 RFCOMM channel 4) and serves whichever one the peer uses. It drives the composed
-`bt_classic::BluetoothStack`, which owns the one shared RFCOMM
+`bt_classic::stack::BluetoothStack`, which owns the one shared RFCOMM
 multiplexer and routes core events and actions for it:
 
 - an A2DP sink gets a 440 Hz tone for a short preview after AVDTP setup;
@@ -102,11 +102,12 @@ or a userspace USB transport to carry SCO.
 ## `composed_source`
 
 `composed_source` advertises the same four services plus SPP and drives them
-through `bt_classic::BluetoothStack`. The application constructs one
+through `bt_classic::stack::BluetoothStack`. The application constructs one
 `Config` and `Media` bundle, calls `register`, `listen`, `handle_event`,
 `service`, `handle_timeout`, and `next_deadline`, and reaches the profiles
-through the typed accessors. The umbrella owns the one RFCOMM multiplexer,
-assigns one owner per profile, routes inbound DLCs, and aggregates deadlines.
+through the typed accessors. The composed stack owns the one RFCOMM
+multiplexer, assigns one owner per profile, routes inbound DLCs, and aggregates
+deadlines.
 
 ```sh
 cargo run -p examples-embassy-linux --example composed_source -- 0 AA:BB:CC:DD:EE:FF
@@ -116,6 +117,22 @@ The example pages the peer, starts A2DP when the link is up, streams a 440 Hz
 tone, and prints AVRCP target, Audio Gateway, and SPP events. It is a smaller
 companion to `audio_source`, which now drives the same composed stack while
 keeping the full call flow.
+
+## `hid_host`
+
+`hid_host` is the standalone-profile counterpart: it depends on
+`bt-classic-core` and `bt-classic-hid` directly and never constructs the composed
+stack. It pages the target, pairs, discovers the HID service, opens the control
+and interrupt channels, and prints input reports. The application forwards core
+events to `HidHost`, applies its queued actions with
+`bt_classic_core::drive`, and reports profile events from `poll_event`.
+
+```sh
+cargo run -p examples-embassy-linux --example hid_host -- 0 AA:BB:CC:DD:EE:FF
+```
+
+See [`ENTRY_POINTS.md`](ENTRY_POINTS.md) for the HID-only and composed-stack
+entry points side by side.
 
 
 - **Example link security:** `bt_classic_core::SecurityManager` authenticates

@@ -25,7 +25,7 @@ use bt_classic_spp::SppConfig;
 ///
 /// The Hands-Free Profile needs at least 290 bytes and its default is 512. The
 /// generic RFCOMM default of 127 cannot carry the `+CIND` indicator list, so
-/// the umbrella raises the shared session's information-field size.
+/// the composed stack raises the shared session's information-field size.
 pub const DEFAULT_RFCOMM_FRAME_SIZE: u16 = 512;
 
 /// The default number of RFCOMM DLCs tracked by the shared session.
@@ -53,7 +53,7 @@ const _: () = assert!(DEFAULT_SPP_EVENTS == 16);
 /// The OBEX server composed into a [`BluetoothStack`](crate::BluetoothStack).
 ///
 /// PBAP and MAP MAS both use the OBEX L2CAP PSM `0x1001`. A stack can run one of
-/// them on L2CAP, so the umbrella exposes a single choice instead of two
+/// them on L2CAP, so the composed stack exposes a single choice instead of two
 /// independent config fields. Both can still share the RFCOMM multiplexer by
 /// disabling the other profile.
 ///
@@ -80,10 +80,10 @@ pub enum ObexServerConfig {
 pub struct Config {
     /// RFCOMM configuration for the one shared multiplexer.
     ///
-    /// The umbrella forces `auto_accept = false` so it can route each inbound
-    /// DLC by server channel. The profile crates' own RFCOMM configurations are
-    /// ignored by the umbrella; use this field to tune frame size, credits,
-    /// timers, and L2CAP parameters.
+    /// The composed stack forces `auto_accept = false` so it can route each
+    /// inbound DLC by server channel. The profile crates' own RFCOMM
+    /// configurations are ignored by the stack; use this field to tune frame
+    /// size, credits, timers, and L2CAP parameters.
     pub rfcomm: RfcommConfig,
     /// A2DP Audio Source, or `None` to leave it out.
     #[cfg(feature = "a2dp")]

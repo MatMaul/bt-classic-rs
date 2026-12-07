@@ -76,7 +76,7 @@ forward-looking plan is in [`PLAN.md`](../PLAN.md).
   routes inbound DLCIs by server channel over a caller-owned `RfcommSession`.
   It exposes `handle_core_event`, `AudioGatewayEvent`, and `AudioGatewayAction`,
   and offers `hfp()`/`hsp()` typed views for profile-specific state, control, and
-  PCM. HFP and HSP still have their standalone facades. `bt-classic` owns
+  PCM. HFP and HSP still have their standalone facades. `bt-classic-stack` owns
   the shared session and enables either role at listen time. Simulated
   two-stack tests cover an HFP Hands-Free unit and an HSP headset reaching their
   engines through one shared session.
@@ -168,19 +168,22 @@ forward-looking plan is in [`PLAN.md`](../PLAN.md).
   address recovery, and an acceptor that is not listening. Live PAN
   interoperability is not implemented yet; the interop harness has no virtual
   Ethernet peer.
-- Composed stack: `bt-classic` provides `BluetoothStack`, one shared
+- Composed stack: `bt-classic-stack` provides `BluetoothStack`, one shared
   RFCOMM multiplexer for HFP, HSP, SPP, PBAP, and MAP, owner-tagged
   core-event routing, action application with per-profile owners, deferred
   action retries, and aggregated deadlines. It composes the A2DP source, AVRCP
   target, HFP/HSP Audio Gateway, and SPP facades behind feature flags, plus the
   opt-in PBAP PSE, MAP MAS, and MAP MNS servers. PBAP and MAP MAS share the OBEX
   L2CAP PSM, so `Config::obex_server` selects one; MAP MNS has its own PSM. The
-  shared-session machinery is reusable outside the umbrella:
+  shared-session machinery is reusable outside the stack:
   `bt-classic-rfcomm::RfcommRouter`/`RfcommMux` provide the channel/DLCI routing
   and event pump, `bt-classic-spp::SppView` pairs a session-less SPP core with a
   caller-owned session, and `bt-classic-obex::drive_obex_for` applies an OBEX
   facade's L2CAP/SDP and RFCOMM actions. The `composed_source` example drives
-  the same services as `audio_source` through it.
+  the same services as `audio_source` through it. The `bt-classic` facade
+  re-exports this stack as `bt_classic::stack` behind the `stack` feature and
+  re-exports each profile crate as a feature-gated module; it contains no
+  composition logic of its own.
 - `bt-classic-embassy` adapter: the async `Runner` selects between `bt-hci`
   controller input, the earliest core/profile deadline, and outbound writes;
   the blocking `BlockingRunner` mirrors it with a non-blocking `step` loop and

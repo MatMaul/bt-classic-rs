@@ -183,7 +183,8 @@ bt-classic-rs/
 ├── bt-classic-pan/
 ├── bt-classic-pbap/
 ├── bt-classic-map/
-├── bt-classic/               # main entry point / composed umbrella facade
+├── bt-classic-stack/          # composed stack
+├── bt-classic/                # documented entry point / re-export facade
 ├── bt-classic-embassy/       # bt-hci async and blocking adapters
 ├── examples/
 │   ├── examples-embassy-linux/
@@ -212,13 +213,19 @@ bt-classic-core
 ├── bt-classic-hid
 └── bt-classic-pan
 
-bt-classic
-└── bt-classic-a2dp, bt-classic-avrcp, bt-classic-hfp, bt-classic-spp
+bt-classic-stack
+└── bt-classic-a2dp, bt-classic-avrcp, bt-classic-hfp, bt-classic-spp,
+    bt-classic-pbap, bt-classic-map
     (plus bt-classic-core and bt-classic-rfcomm)
+
+bt-classic
+└── bt-classic-core (always), the profile crates and bt-classic-stack
+    (feature-gated re-exports; no composition logic)
 ```
 
-- `bt-classic` is the main entry point and the only crate that depends on
-  several profile crates. The core and profile crates never depend on it.
+- `bt-classic-stack` is the only crate that depends on several profile
+  crates. The core and profile crates never depend on it, and it never depends
+  on `bt-classic`. `bt-classic` is a facade that re-exports the other crates.
 
 - Profile crates do not depend on each other's profile logic; shared
   lower-level crates (`bt-classic-rfcomm`, `bt-classic-sbc`,
@@ -239,10 +246,12 @@ bt-classic
 - `bt-classic-embassy` depends on `bt-classic-core` and `bt-hci`; its tests use
   the profile crates and the shared harness support. The core never depends on
   `bt-hci` or `embassy`.
-- `bt-classic` depends on `bt-classic-core`, `bt-classic-rfcomm`, and the
+- `bt-classic-stack` depends on `bt-classic-core`, `bt-classic-rfcomm`, and the
   profile crates it composes. It owns one shared RFCOMM session and the
   session-less `GatewayCore`/`SppCore` facades; see
   [Multi-profile composition](#multi-profile-composition).
+- `bt-classic` depends on `bt-classic-core` always and re-exports the profile
+  crates and `bt-classic-stack` behind features. It has no composition code.
 - `examples-embassy-linux` depends on the profile crates and `bt-classic-embassy` and
   is not published. It keeps its own event/action adapters so it does not
   depend on the test harness in `testing/`.
@@ -515,7 +524,7 @@ The core provides the bounded `PendingActions` bundle (`PendingL2cap`,
 - The core has a single per-link SDP client, so start one discovery at a time
   per link. See [Examples](EXAMPLES.md) for the A2DP/AVRCP ordering.
 
-`bt-classic` packages this composition. It owns one `RfcommMux` (an
+`bt-classic-stack` packages this composition. It owns one `RfcommMux` (an
 `RfcommSession` plus an `RfcommRouter`) per ACL link and the session-less
 profile cores (`bt_classic_hfp::GatewayCore` and `bt_classic_spp::SppCore`)
 that take the session on every call. It registers PSM owners, assigns one owner
@@ -526,10 +535,12 @@ never instantiate their own multiplexer. `listen`/`listen_for` select the
 HFP/HSP roles at listen time, and `disconnect_rfcomm` tears down the one
 multiplexer (and therefore every RFCOMM profile). The stack is const-generic
 over the session and profile queue capacities, with `DefaultBluetoothStack`
-naming the defaults. See [`bt-classic/README.md`](../bt-classic/README.md).
+naming the defaults. See
+[`bt-classic-stack/README.md`](../bt-classic-stack/README.md) and
+[`ENTRY_POINTS.md`](ENTRY_POINTS.md).
 
-PBAP PSE, MAP MAS, and MAP MNS are optional servers in the umbrella. PBAP and
-MAP MAS both use the OBEX L2CAP PSM `0x1001`, so `Config` exposes a single
+PBAP PSE, MAP MAS, and MAP MNS are optional servers in the composed stack. PBAP
+and MAP MAS both use the OBEX L2CAP PSM `0x1001`, so `Config` exposes a single
 `ObexServerConfig` rather than two independent fields; MAP MNS uses PSM `0x1003`
 and can run alongside PBAP. Their RFCOMM server channels are registered in the
 same mux, and `service` drives their combined L2CAP/SDP and RFCOMM action queues

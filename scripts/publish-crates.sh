@@ -37,6 +37,7 @@ crates=(
   bt-classic-map
   bt-classic-hid
   bt-classic-pan
+  bt-classic-stack
   bt-classic-embassy
   bt-classic
 )

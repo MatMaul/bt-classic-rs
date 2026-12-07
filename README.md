@@ -4,8 +4,10 @@
 
 A `no_std`, allocation-free-by-default, sans-IO host protocol core for Bluetooth
 Classic (BR/EDR). Applications should normally start with
-[`bt-classic`](bt-classic/), the composed entry point that ties the profiles
-and the shared RFCOMM session together.
+[`bt-classic`](bt-classic/), the documented entry point: it always re-exports
+the core and re-exports each profile crate and the composed stack behind
+features. See [`doc/ENTRY_POINTS.md`](doc/ENTRY_POINTS.md) to choose between a
+standalone profile crate and the composed stack.
 
 The workspace contains the following crates, plus a standalone ESP32
 example workspace:
@@ -54,10 +56,16 @@ example workspace:
   profile: the BNEP codec over L2CAP PSM `0x000F`, the `Pan` NAP/GN/PANU
   facade, the setup connection handshake, Ethernet frame transport,
   network-type and multicast filters, and PAN SDP records.
-- [`bt-classic`](bt-classic/) — the main entry point and composed facade: one
-  shared RFCOMM multiplexer, optional A2DP Audio Source, AVRCP Target,
-  HFP/HSP Audio Gateway, and SPP facades, one owner ID per profile, core-event
-  routing, action application, and aggregated deadlines.
+- [`bt-classic`](bt-classic/) — the documented entry point and re-export facade:
+  `core` is always available, each profile crate is a feature-gated module
+  (`a2dp`, `avrcp`, `hfp`, `spp`, `pbap`, `map`, `hid`, `pan`), the composed
+  stack is the feature-gated `stack` module, and `prelude` carries the common
+  core types. It contains no composition logic.
+- [`bt-classic-stack`](bt-classic-stack/) — the composed stack: one shared
+  RFCOMM multiplexer, optional A2DP Audio Source, AVRCP Target, HFP/HSP Audio
+  Gateway, and SPP facades, plus the opt-in PBAP PSE and MAP MAS/MNS servers,
+  one owner ID per profile, core-event routing, action application, and
+  aggregated deadlines.
 - [`bt-classic-pbap`](bt-classic-pbap/) — the sans-IO Phonebook Access Profile:
   `PbapClient`/`PbapServer` facades over OBEX on L2CAP or RFCOMM, PCE/PSE SDP
   records including RFCOMM and dual-bearer variants, bearer selection, the PBAP
@@ -79,8 +87,9 @@ example workspace:
 - [`examples-embassy-linux`](examples/examples-embassy-linux/) — A2DP source, HFP Audio Gateway, and
   HSP Audio Gateway applications over `bt-hci-linux` that demonstrate driving
   the profiles through the embassy runner (`audio_source`), plus a composed
-  `composed_source` example driven through `bt-classic`. This crate is not
-  published.
+  `composed_source` example driven through `bt_classic::stack` and a standalone
+  `hid_host` example driven by `bt-classic-core` + `bt-classic-hid`. This crate
+  is not published.
 - [`examples-embassy-esp32`](examples/examples-embassy-esp32/) — an ESP32
   Bluetooth Classic audio source over `esp-hal`/`esp-radio`, driven through the
   embassy runner. It is its own `esp`-toolchain workspace and is not published.
@@ -109,6 +118,8 @@ the code, a LLM did.
 
 Start at [`doc/README.md`](doc/README.md). The main entry points are:
 
+- [`doc/ENTRY_POINTS.md`](doc/ENTRY_POINTS.md) — choosing between the core, a
+  standalone profile crate, the `bt-classic` facade, and the composed stack.
 - [`doc/ARCHITECTURE.md`](doc/ARCHITECTURE.md) — scope, design principles, crate
   layout, the sans-IO contract, and the adapter.
 - [`doc/API.md`](doc/API.md) — the public type surface.

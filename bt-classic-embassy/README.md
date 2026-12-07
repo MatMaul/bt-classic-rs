@@ -1,6 +1,6 @@
 # bt-classic-embassy
 
-Async and blocking `bt-hci` adapters for the `bt-classic` sans-IO Bluetooth
+Async and blocking `bt-hci` adapters for the `bt-classic-rs` sans-IO Bluetooth
 Classic core and profiles.
 
 The async `Runner` selects between controller input, the earliest core/profile

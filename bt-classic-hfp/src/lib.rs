@@ -14,7 +14,7 @@
 //!
 //! Profile crates expose single-profile facades and session-less cores;
 //! combinations of profiles that share one multiplexer live in
-//! `bt-classic`.
+//! `bt-classic-stack`.
 //!
 //! # Contract
 //!
@@ -29,8 +29,8 @@
 //! caller-owned RFCOMM multiplexer: it consumes the core event stream through
 //! [`gateway::GatewayCore::handle_core_event`], and routes each inbound DLCI to
 //! the HFP or HSP engine that advertised the server channel. A combined
-//! application normally reaches this type through `bt-classic`, which owns
-//! the session and composes it with the other RFCOMM profiles.
+//! application normally reaches this type through `bt-classic-stack`, which
+//! owns the session and composes it with the other RFCOMM profiles.
 //!
 //! PCM is application-owned and caller-provided. Every facade borrows a
 //! [`PcmBuffers`] pair, so the application chooses where the rings live:

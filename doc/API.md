@@ -453,8 +453,9 @@ and `close_at` is the time-aware form of `close`.
 profile registers each server channel once; `RfcommMux::poll_step` yields
 `MuxEvent::Routed` for DLCs bound to that channel and `MuxEvent::Unrouted` for
 events no route claimed. `RoutedRfcommEvent` owns a copy of the data, so the
-caller can keep the session borrowed while dispatching to facades. `bt-classic`
-is built on this mux instead of carrying its own routing table.
+caller can keep the session borrowed while dispatching to facades.
+`bt-classic-stack` is built on this mux instead of carrying its own routing
+table.
 
 ## SPP
 
@@ -515,7 +516,8 @@ L2CAP channel.
 
 `SppCore` is the session-less form. `SppView::new(core, &mut rfcomm)` borrows the
 core together with a caller-owned session, which is the same ergonomic surface
-`bt-classic` exposes through `BluetoothStack::spp`.
+`bt-classic-stack` exposes through `BluetoothStack::spp` (re-exported as
+`bt_classic::stack` by the facade).
 
 ## HSP and HFP
 
@@ -631,7 +633,7 @@ The combined `bt_classic_hfp::GatewayCore` adds `AudioGatewayEvent` and
 through `handle_core_event`, and `poll_action(&mut rfcomm)` yields the next
 action from either profile (HFP first, then HSP); see [HFP](profiles/HFP.md).
 Profile crates expose single-profile facades and session-less cores;
-combinations of profiles that share one multiplexer live in `bt-classic`.
+combinations of profiles that share one multiplexer live in `bt-classic-stack`.
 
 ```rust
 pub struct GatewayCore<'a, ...>;
@@ -1056,11 +1058,12 @@ pub enum PanEvent<'a> {
 - `PanRole`, `EthernetFrame`, `MacAddr`, `NetTypeRange`, and `MulticastRange`
   are in `bt_classic_pan`; the BNEP codec is in `bt_classic_pan::bnep`.
 
-## Composed stack (`bt-classic`)
+## Composed stack (`bt-classic-stack`)
 
-`bt-classic` composes the A2DP source, AVRCP target, HFP/HSP Audio
+`bt-classic-stack` composes the A2DP source, AVRCP target, HFP/HSP Audio
 Gateway core, SPP core, and the opt-in PBAP PSE / MAP MAS / MAP MNS servers
-around one shared RFCOMM multiplexer:
+around one shared RFCOMM multiplexer. The `bt-classic` facade re-exports it as
+`bt_classic::stack` behind the `stack` feature.
 
 ```rust
 pub struct BluetoothStack<
@@ -1150,10 +1153,37 @@ crates' capacities, so `BluetoothStack<'a>` and `DefaultBluetoothStack<'a>` are
 the common case and a constrained target can spell out smaller values.
 
 Profile crates expose single-profile facades and session-less cores;
-combinations of profiles that share one multiplexer live in `bt-classic`.
+combinations of profiles that share one multiplexer live in `bt-classic-stack`.
 The standalone `HfpAudioGateway`, `HspAudioGateway`, and `Spp` facades own a
 session for one-profile applications, while `GatewayCore` and `SppCore` are the
-session-less forms the umbrella drives.
+session-less forms the composed stack drives.
+
+## Entry-point facade (`bt-classic`)
+
+The facade contains no types of its own:
+
+```rust
+pub use bt_classic_core as core;                 // always
+pub use bt_classic_a2dp as a2dp;                 // feature `a2dp`
+pub use bt_classic_avrcp as avrcp;               // feature `avrcp`
+pub use bt_classic_hfp as hfp;                   // feature `hfp`/`hsp`
+pub use bt_classic_spp as spp;                   // feature `spp`
+pub use bt_classic_pbap as pbap;                 // feature `pbap`
+pub use bt_classic_map as map;                   // feature `map`
+pub use bt_classic_hid as hid;                   // feature `hid`
+pub use bt_classic_pan as pan;                   // feature `pan`
+pub use bt_classic_stack as stack;               // feature `stack`
+
+pub mod prelude {
+    pub use crate::core::{/* common core types */};
+}
+```
+
+`default = []`. Each profile feature enables its crate and, when `stack` is
+enabled, forwards the profile into the composed stack
+(`bt-classic-stack?/a2dp`). `audio-gateway` and `obex-server` are presets.
+`bt-classic-rfcomm` and the composed stack stay out of a HID- or PAN-only build.
+See [`ENTRY_POINTS.md`](ENTRY_POINTS.md).
 
 ## Embassy adapter (`bt-classic-embassy`)
 

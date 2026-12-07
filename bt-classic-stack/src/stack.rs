@@ -304,6 +304,7 @@ impl<
         let _ = &mut media;
         let mut rfcomm_config = config.rfcomm;
         rfcomm_config.auto_accept = false;
+        #[allow(unused_mut)]
         let mut mux = RfcommMux::new(rfcomm_config)?;
 
         #[cfg(feature = "a2dp")]
@@ -879,6 +880,7 @@ impl<
         server_channel: u8,
     ) {
         let _ = handle;
+        let _ = server_channel;
 
         #[cfg(feature = "hfp")]
         if slot == Slot::Hfp {

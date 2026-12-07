@@ -16,13 +16,13 @@ dependencies = [
  "bt-classic-avrcp",
  "bt-classic-core",
  "bt-classic-hfp",
+ "bt-classic-hid",
  "bt-classic-map",
- "bt-classic-obex",
+ "bt-classic-pan",
  "bt-classic-pbap",
  "bt-classic-rfcomm",
  "bt-classic-spp",
- "defmt",
- "derive_more",
+ "bt-classic-stack",
 ]
 
 [[package]]
@@ -183,6 +183,23 @@ version = "0.0.4"
 dependencies = [
  "bt-classic-core",
  "bt-classic-rfcomm",
+ "defmt",
+ "derive_more",
+]
+
+[[package]]
+name = "bt-classic-stack"
+version = "0.0.4"
+dependencies = [
+ "bt-classic-a2dp",
+ "bt-classic-avrcp",
+ "bt-classic-core",
+ "bt-classic-hfp",
+ "bt-classic-map",
+ "bt-classic-obex",
+ "bt-classic-pbap",
+ "bt-classic-rfcomm",
+ "bt-classic-spp",
  "defmt",
  "derive_more",
 ]
@@ -477,6 +494,7 @@ dependencies = [
  "bt-classic-core",
  "bt-classic-embassy",
  "bt-classic-hfp",
+ "bt-classic-hid",
  "bt-classic-spp",
  "bt-hci-linux",
  "embassy-time",

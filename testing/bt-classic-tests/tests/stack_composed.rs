@@ -1,13 +1,13 @@
-//! Composed-facade tests for `bt-classic`.
+//! Composed-facade tests for `bt_classic::stack`.
 
 #[cfg(feature = "map")]
-use bt_classic::MAP_NOTIFICATION_OWNER;
-use bt_classic::{
+use bt_classic::stack::MAP_NOTIFICATION_OWNER;
+use bt_classic::stack::{
     A2DP_OWNER, AUDIO_GATEWAY_OWNER, AVRCP_OWNER, AgConfig, BluetoothStack, Config,
     DefaultBluetoothStack, Media, RFCOMM_OWNER, SPP_OWNER,
 };
 #[cfg(any(feature = "pbap", feature = "map"))]
-use bt_classic::{OBEX_OWNER, ObexServerConfig};
+use bt_classic::stack::{OBEX_OWNER, ObexServerConfig};
 use bt_classic_core::pcm::{PcmBuffers, PcmRing};
 use bt_classic_core::{
     AttributeRange, ChannelDirection, ChannelId, ConnHandle, ConnectionResult, Error, L2capAction,

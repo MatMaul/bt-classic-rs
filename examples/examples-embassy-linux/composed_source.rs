@@ -1,13 +1,14 @@
 //! A composed A2DP source, AVRCP target, HFP/HSP Audio Gateway, and SPP serial
-//! port driven through `bt_classic::BluetoothStack`.
+//! port driven through `bt_classic::stack::BluetoothStack`.
 //!
 //! ```text
 //! cargo run -p examples-embassy-linux --example composed_source -- 0 AA:BB:CC:DD:EE:FF
 //! ```
 //!
 //! This is the `BluetoothStack` counterpart of `audio_source`: it advertises the
-//! same services, but the umbrella owns one RFCOMM multiplexer, registers every
-//! profile's PSMs, assigns owners, routes core events, applies queued actions,
+//! same services, but the composed stack owns one RFCOMM multiplexer, registers
+//! every profile's PSMs, assigns owners, routes core events, applies queued
+//! actions,
 //! and aggregates deadlines. The application only drives the profile-specific
 //! controls through the typed accessors.
 //!
@@ -16,7 +17,7 @@
 
 mod common;
 
-use bt_classic::{BluetoothStack, Config, Media};
+use bt_classic::stack::{BluetoothStack, Config, Media};
 use bt_classic_core::{
     AUTH_REQUIREMENT_BONDING, BdAddr, ClassOfDevice, Error, Event, Instant, IoCapabilities,
     LinkKey, Role, RoutedEvent, ScanEnable, SdpConfig, SecurityManager, ServiceRecord,
@@ -85,7 +86,7 @@ impl ComposedApp {
         }
 
         let mut config = Config::default();
-        config.audio_gateway = Some(bt_classic::AgConfig::new(HFP_CHANNEL, HSP_CHANNEL));
+        config.audio_gateway = Some(bt_classic::stack::AgConfig::new(HFP_CHANNEL, HSP_CHANNEL));
         config.spp = Some(bt_classic_spp::SppConfig::server(SPP_CHANNEL));
         let media = Media::new()
             .with_a2dp(PcmRing::new(
@@ -168,8 +169,8 @@ impl Application for ComposedApp {
             print_security_notice(&notice);
         }
 
-        // The umbrella routes this event to the owning facade and drains the
-        // shared RFCOMM session.
+        // The composed stack routes this event to the owning facade and drains
+        // the shared RFCOMM session.
         self.stack.handle_event(now, RoutedEvent::new(event, owner));
 
         while let Some(event) = self.stack.a2dp().and_then(|source| source.poll_event()) {

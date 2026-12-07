@@ -7,6 +7,8 @@ under [`doc/`](doc/README.md). Read:
 
 - [`doc/ARCHITECTURE.md`](doc/ARCHITECTURE.md) for scope, design principles,
   crate layout, the sans-IO contract, and the adapter.
+- [`doc/ENTRY_POINTS.md`](doc/ENTRY_POINTS.md) for choosing between the core,
+  a standalone profile crate, the `bt-classic` facade, and `bt-classic-stack`.
 - [`doc/DECISIONS.md`](doc/DECISIONS.md) for why non-obvious constraints exist.
 - [`doc/API.md`](doc/API.md) for the public type surface.
 - [`doc/CODE_MAP.md`](doc/CODE_MAP.md) for where things live.
@@ -71,10 +73,13 @@ Library crates:
   descriptor walker, and HID SDP records.
 - [`bt-classic-pan`](bt-classic-pan/README.md) — the BNEP codec, NAP/GN/PANU roles,
   the setup handshake, Ethernet frame transport, filters, and PAN SDP records.
-- [`bt-classic`](bt-classic/README.md) — the main entry point and composed
-  facade: one shared RFCOMM session, a configurable set of A2DP source, AVRCP
-  target, HFP/HSP Audio Gateway, and SPP facades, owner routing, and aggregated
-  deadlines.
+- [`bt-classic`](bt-classic/README.md) — the documented entry point and
+  re-export facade: `core` (always), each profile crate behind a feature, and
+  the composed stack as `stack`.
+- [`bt-classic-stack`](bt-classic-stack/README.md) — the composed stack: one
+  shared RFCOMM session, a configurable set of A2DP source, AVRCP target,
+  HFP/HSP Audio Gateway, SPP, and OBEX server facades, owner routing, and
+  aggregated deadlines.
 - [`bt-classic-embassy`](bt-classic-embassy/README.md) — async and blocking `bt-hci` adapters.
 
 Example crates: `examples-embassy-linux` and `examples-embassy-esp32` (both
@@ -99,9 +104,11 @@ Test-only crates: `bt-classic-tests`,
 - Profile crates depend on `bt-classic-core`; the core never depends on a
   profile. `bt-classic-obex` depends on `bt-classic-rfcomm` only for its RFCOMM
   adapter; the OBEX protocol core stays transport-neutral.
-- `bt-classic` may depend on the profile crates; the core and profile
-  crates never depend on the umbrella. It owns exactly one `RfcommSession` per
-  ACL link and does not let a profile create its own multiplexer.
+- `bt-classic-stack` may depend on the profile crates; the core and profile
+  crates never depend on it, and it never depends on `bt-classic`. It owns
+  exactly one `RfcommSession` per ACL link and does not let a profile create its
+  own multiplexer. `bt-classic` is a facade: it re-exports the other crates and
+  contains no composition behavior.
 - Actions returned by `poll_*` must be delivered before polling again. OBEX
   facades that emit RFCOMM sends must call `send_complete` so a `WouldBlock`
   retry keeps the same packet.
