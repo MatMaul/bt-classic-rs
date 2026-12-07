@@ -1,35 +1,36 @@
-//! A combined HFP and HSP Audio Gateway.
+//! A combined HFP and HSP Audio Gateway core.
 //!
 //! Both Audio Gateway profiles normally share one RFCOMM multiplexer: RFCOMM
 //! has a single L2CAP PSM (`0x0003`) and demultiplexes services by server
-//! channel. [`AudioGateway`] therefore owns one
-//! [`bt_classic_rfcomm::RfcommSession`] plus an HFP
-//! engine and an HSP engine, registers one server channel per profile, and
-//! routes each inbound DLC to the engine that advertised it.
+//! channel. [`GatewayCore`] therefore holds an HFP engine and an HSP engine,
+//! registers one server channel per profile, and routes each inbound DLC to the
+//! engine that advertised it. It does not own a session: a composed application
+//! (such as `bt-classic-stack`) owns one
+//! [`bt_classic_rfcomm::RfcommSession`] and passes it to `GatewayCore` so HFP,
+//! HSP, SPP, and the OBEX profiles share one multiplexer.
 //!
 //! The two profiles must use different server channels; the SDP records must
 //! advertise those same channels. A device that supports both profiles picks
 //! the channel from the record it uses, so no RFCOMM payload inspection is
 //! needed.
 //!
-//! [`GatewayCore`] is the same state machine without an owned session. A
-//! composed application (such as `bt-classic-stack`) owns one
-//! [`bt_classic_rfcomm::RfcommSession`] and passes it to `GatewayCore` so HFP,
-//! HSP, SPP, and the OBEX profiles share one multiplexer.
+//! For a single profile, use the standalone
+//! [`HfpAudioGateway`](crate::HfpAudioGateway) or
+//! [`HspAudioGateway`](crate::HspAudioGateway), each of which owns its own
+//! multiplexer.
 
 use bt_classic_core::{debug, info, warn};
 
 use bt_classic_core::Error as CoreError;
 use bt_classic_core::collections::Deque;
 use bt_classic_core::{
-    BdAddr, ConnHandle, CoreEventHandler, Event, Instant, OwnerId, PendingActions, Profile,
-    ProfileAction, StackOps, Status,
+    BdAddr, ConnHandle, Event, Instant, OwnerId, PendingActions, ProfileAction, StackOps, Status,
 };
-use bt_classic_rfcomm::{MAX_DATA_EVENT, RfcommEvent};
+use bt_classic_rfcomm::{MAX_DATA_EVENT, RfcommEvent, RfcommSession};
 
 use crate::error::Error;
 use crate::hfp::PhoneNumber;
-use crate::hfp::session::{Engine as HfpEngine, Rfcomm};
+use crate::hfp::session::Engine as HfpEngine;
 use crate::hfp::{
     AudioCodec, CallState, HfpAction, HfpConfig, HfpEvent, HfpRole, HfpState, Indicators,
 };
@@ -124,34 +125,26 @@ impl ProfileAction for AudioGatewayAction<'_> {
     }
 }
 
-/// A combined HFP and HSP Audio Gateway over one RFCOMM multiplexer.
+/// The HFP and HSP Audio Gateway core without an owned RFCOMM session.
 ///
-/// This type always contains both engines and one shared session, so use the
-/// standalone [`HfpAudioGateway`](crate::HfpAudioGateway) or
-/// [`HspAudioGateway`](crate::HspAudioGateway) when only one profile is needed.
-/// [`AudioGateway::listen_for`] selects a profile at runtime; it does not remove
-/// the other engine's state.
+/// The caller owns the shared [`bt_classic_rfcomm::RfcommSession`] and passes it
+/// to [`Self::listen`], [`Self::listen_for`], [`Self::handle_core_event`],
+/// [`Self::poll_action`], [`Self::handle_timeout`], and [`Self::disconnect`].
+/// This lets one multiplexer serve HFP, HSP, SPP, and the OBEX profiles.
+///
+/// [`Self::listen`] enables both profiles; [`Self::listen_for`] enables one at
+/// runtime without removing the other engine's state. Use the standalone
+/// [`HfpAudioGateway`](crate::HfpAudioGateway) or
+/// [`HspAudioGateway`](crate::HspAudioGateway) when only one profile is needed
+/// and a dedicated session is acceptable.
 ///
 /// Use [`Self::hfp`] and [`Self::hsp`] for profile-specific state, control, and
-/// PCM. The gateway itself keeps the shared session, event loop, action loop,
-/// and timers.
+/// PCM. The core itself keeps the event loop, action loop, and timers.
 ///
 /// Both profiles borrow their PCM rings from the caller: HFP takes
 /// `PcmBuffers<'_, i16>` and HSP takes `PcmBuffers<'_, u8>`. `SCO_PACKET` bounds
 /// the largest audio packet a profile can return, and `EVENT_COUNT` bounds each
-/// profile's event queue and the gateway's own pushed events.
-/// The session-less HFP and HSP Audio Gateway core.
-///
-/// [`AudioGateway`] wraps this type with an owned RFCOMM session for the
-/// common single-profile-per-stack case. Composed applications (such as
-/// `bt-classic-stack`) own one shared
-/// [`bt_classic_rfcomm::RfcommSession`] and pass it to every method that needs
-/// it, so the same multiplexer serves HFP, HSP, SPP, and the OBEX profiles.
-///
-/// Both profiles borrow their PCM rings from the caller: HFP takes
-/// `PcmBuffers<'_, i16>` and HSP takes `PcmBuffers<'_, u8>`. `SCO_PACKET` bounds
-/// the largest audio packet a profile can return, and `EVENT_COUNT` bounds each
-/// profile's event queue and the gateway's own pushed events.
+/// profile's event queue and the core's own pushed events.
 pub struct GatewayCore<
     'a,
     const SCO_PACKET: usize = { crate::hsp::DEFAULT_SCO_PACKET },
@@ -169,21 +162,21 @@ pub struct GatewayCore<
     events: Deque<AudioGatewayEvent, EVENT_COUNT>,
 }
 
-/// A typed view into the HFP engine of a combined [`AudioGateway`].
+/// A typed view into the HFP engine of a [`GatewayCore`].
 ///
 /// The view exposes the engine's profile-specific state, control, and PCM
 /// without an [`AudioProfile`] argument, so calls cannot be made on the wrong
 /// profile. Session operations (`poll_action`, `poll_event`,
 /// `handle_core_event`, `handle_timeout`, `disconnect`) stay on
-/// [`AudioGateway`] because they use the shared RFCOMM session.
+/// [`GatewayCore`] because they take the shared RFCOMM session.
 pub struct HfpView<'g, 'a, const SCO_PACKET: usize, const EVENT_COUNT: usize> {
     engine: &'g mut HfpEngine<'a, SCO_PACKET, EVENT_COUNT>,
 }
 
-/// A typed view into the HSP engine of a combined [`AudioGateway`].
+/// A typed view into the HSP engine of a [`GatewayCore`].
 ///
 /// HSP is narrowband, so its view has only the 8-bit PCM accessors. Session
-/// operations stay on [`AudioGateway`].
+/// operations stay on [`GatewayCore`].
 pub struct HspView<'g, 'a, const SCO_PACKET: usize, const EVENT_COUNT: usize> {
     engine: &'g mut HspEngine<'a, SCO_PACKET, EVENT_COUNT>,
 }
@@ -203,8 +196,7 @@ impl<'a, const SCO_PACKET: usize, const EVENT_COUNT: usize>
     ///
     /// `hfp` and `hsp` must advertise different RFCOMM server channels. Each
     /// profile borrows its own PCM buffers, so the caller can place the HFP and
-    /// HSP rings in different memory regions. Use [`AudioGateway::new`] when
-    /// the facade should own its own multiplexer.
+    /// HSP rings in different memory regions.
     pub fn new(
         hfp: HfpConfig,
         hsp: HspConfig,
@@ -231,7 +223,11 @@ impl<'a, const SCO_PACKET: usize, const EVENT_COUNT: usize>
     }
 
     /// Enables both profiles and registers their server channels.
-    pub fn listen(&mut self, now: Instant, rfcomm: &mut Rfcomm) -> Result<(), Error> {
+    pub fn listen<const D: usize, const T: usize, const R: usize, const E: usize>(
+        &mut self,
+        now: Instant,
+        rfcomm: &mut RfcommSession<D, T, R, E>,
+    ) -> Result<(), Error> {
         self.hfp.listen(now, rfcomm)?;
         self.hsp.listen(now, rfcomm)?;
         self.hfp_enabled = true;
@@ -244,11 +240,11 @@ impl<'a, const SCO_PACKET: usize, const EVENT_COUNT: usize>
     /// The other engine remains constructed (and keeps receiving link events);
     /// this selects the runtime role, it does not save memory. Use the
     /// standalone facade for a one-profile build.
-    pub fn listen_for(
+    pub fn listen_for<const D: usize, const T: usize, const R: usize, const E: usize>(
         &mut self,
         now: Instant,
         profile: AudioProfile,
-        rfcomm: &mut Rfcomm,
+        rfcomm: &mut RfcommSession<D, T, R, E>,
     ) -> Result<(), Error> {
         match profile {
             AudioProfile::Hfp => {
@@ -336,12 +332,18 @@ impl<'a, const SCO_PACKET: usize, const EVENT_COUNT: usize>
     /// SCO, and SDP events to the engines. SCO events go only to the active
     /// profile because the core has a single synchronous link per ACL
     /// connection.
-    pub fn handle_core_event(
+    pub fn handle_core_event<const D: usize, const T: usize, const R: usize, const E: usize>(
         &mut self,
         now: Instant,
         event: &Event<'_>,
-        rfcomm: &mut Rfcomm,
+        rfcomm: &mut RfcommSession<D, T, R, E>,
     ) -> Result<(), Error> {
+        if matches!(event, Event::Disconnected { .. }) {
+            // The link is gone, so every DLCI in the routing table is stale.
+            self.hfp_dlci = None;
+            self.hsp_dlci = None;
+            self.active = None;
+        }
         if is_sco_event(event) {
             return match self.active {
                 Some(AudioProfile::Hfp) => self.hfp.handle_core_event(now, event, rfcomm),
@@ -398,7 +400,10 @@ impl<'a, const SCO_PACKET: usize, const EVENT_COUNT: usize>
     ///
     /// HFP is asked first, then HSP, so the profile that produced the action is
     /// already identified by the returned variant.
-    pub fn poll_action<'b>(&'b mut self, rfcomm: &'b mut Rfcomm) -> Option<AudioGatewayAction<'b>> {
+    pub fn poll_action<'b, const D: usize, const T: usize, const R: usize, const E: usize>(
+        &'b mut self,
+        rfcomm: &'b mut RfcommSession<D, T, R, E>,
+    ) -> Option<AudioGatewayAction<'b>> {
         // Pick one engine first, then borrow the shared session exactly once.
         // Polling HFP and falling back to HSP in the same expression would
         // require two overlapping mutable borrows of `rfcomm`.
@@ -426,7 +431,10 @@ impl<'a, const SCO_PACKET: usize, const EVENT_COUNT: usize>
     ///
     /// Profile control methods queue lines; a composed application calls this
     /// before polling the shared session so new output reaches the DLC.
-    pub fn flush(&mut self, rfcomm: &mut Rfcomm) {
+    pub fn flush<const D: usize, const T: usize, const R: usize, const E: usize>(
+        &mut self,
+        rfcomm: &mut RfcommSession<D, T, R, E>,
+    ) {
         self.hfp.flush_at(rfcomm);
         self.hsp.flush_at(rfcomm);
     }
@@ -434,7 +442,11 @@ impl<'a, const SCO_PACKET: usize, const EVENT_COUNT: usize>
     /// Expires the profile timers and flushes pending AT lines into `rfcomm`.
     ///
     /// The caller advances the shared session itself.
-    pub fn handle_timeout(&mut self, now: Instant, rfcomm: &mut Rfcomm) {
+    pub fn handle_timeout<const D: usize, const T: usize, const R: usize, const E: usize>(
+        &mut self,
+        now: Instant,
+        rfcomm: &mut RfcommSession<D, T, R, E>,
+    ) {
         self.hfp.flush_at(rfcomm);
         self.hsp.flush_at(rfcomm);
         self.hfp.handle_timeout(now);
@@ -462,7 +474,11 @@ impl<'a, const SCO_PACKET: usize, const EVENT_COUNT: usize>
     ///
     /// The caller drains the resulting session events and routes them back
     /// through [`Self::handle_rfcomm_event`].
-    pub fn disconnect(&mut self, now: Instant, rfcomm: &mut Rfcomm) -> Result<(), Error> {
+    pub fn disconnect<const D: usize, const T: usize, const R: usize, const E: usize>(
+        &mut self,
+        now: Instant,
+        rfcomm: &mut RfcommSession<D, T, R, E>,
+    ) -> Result<(), Error> {
         let result = rfcomm.disconnect(now);
         self.hfp_dlci = None;
         self.hsp_dlci = None;
@@ -707,205 +723,6 @@ impl<'a, const SCO_PACKET: usize, const EVENT_COUNT: usize>
             Some(AudioProfile::Hfp) => self.hfp.emit_rfcomm_error(error),
             Some(AudioProfile::Hsp) => self.hsp.emit_rfcomm_error(error),
             None => self.push_error(Error::Rfcomm(error)),
-        }
-    }
-}
-
-/// A combined HFP and HSP Audio Gateway that owns one RFCOMM multiplexer.
-///
-/// This is [`GatewayCore`] plus a session for the common case where one facade
-/// owns the whole RFCOMM link. Composed applications (such as
-/// `bt-classic-stack`) use [`GatewayCore`] and supply the shared session
-/// themselves.
-pub struct AudioGateway<
-    'a,
-    const SCO_PACKET: usize = { crate::hsp::DEFAULT_SCO_PACKET },
-    const EVENT_COUNT: usize = { crate::hsp::DEFAULT_MAX_EVENTS },
-> {
-    core: GatewayCore<'a, SCO_PACKET, EVENT_COUNT>,
-    rfcomm: Rfcomm,
-}
-
-impl<'a, const SCO_PACKET: usize, const EVENT_COUNT: usize>
-    AudioGateway<'a, SCO_PACKET, EVENT_COUNT>
-{
-    /// Creates an Audio Gateway that owns one RFCOMM session.
-    ///
-    /// `hfp` and `hsp` must advertise different RFCOMM server channels. Each
-    /// profile borrows its own PCM buffers, so the caller can place the HFP and
-    /// HSP rings in different memory regions.
-    pub fn new(
-        hfp: HfpConfig,
-        hsp: HspConfig,
-        hfp_pcm: PcmBuffers<'a, i16>,
-        hsp_pcm: PcmBuffers<'a, u8>,
-    ) -> Result<Self, Error> {
-        if hfp.server_channel == hsp.server_channel {
-            return Err(Error::InvalidParameter);
-        }
-        // The shared session uses the HFP RFCOMM configuration: it has the
-        // larger frame size, which also carries HSP's shorter AT lines. The
-        // gateway accepts inbound DLCs itself so it can route them by server
-        // channel, so the session must not auto-accept.
-        let mut hfp = hfp;
-        hfp.rfcomm.auto_accept = false;
-        let rfcomm = Rfcomm::new(hfp.rfcomm)?;
-        let core = GatewayCore::new(hfp, hsp, hfp_pcm, hsp_pcm)?;
-        Ok(Self { core, rfcomm })
-    }
-
-    /// Registers the RFCOMM PSM with the shared session's policy.
-    pub fn register_psms(&self, stack: &mut impl StackOps) -> Result<(), CoreError> {
-        self.rfcomm.register_psms(stack)
-    }
-
-    /// Enables both profiles and registers their server channels.
-    pub fn listen(&mut self, now: Instant) -> Result<(), Error> {
-        self.core.listen(now, &mut self.rfcomm)
-    }
-
-    /// Enables one profile and registers its server channel.
-    pub fn listen_for(&mut self, now: Instant, profile: AudioProfile) -> Result<(), Error> {
-        self.core.listen_for(now, profile, &mut self.rfcomm)
-    }
-
-    /// Initiates the HFP service-level connection to the Hands-Free at `addr`.
-    pub fn connect_hfp(&mut self, now: Instant, addr: BdAddr) -> Result<(), Error> {
-        self.core.connect_hfp(now, addr)
-    }
-
-    /// Initiates the HSP service-level connection to the headset at `addr`.
-    pub fn connect_hsp(&mut self, now: Instant, addr: BdAddr) -> Result<(), Error> {
-        self.core.connect_hsp(now, addr)
-    }
-
-    /// Returns the profile currently serving the ACL link, if any.
-    #[must_use]
-    pub const fn active_profile(&self) -> Option<AudioProfile> {
-        self.core.active_profile()
-    }
-
-    /// Returns the RFCOMM server channel advertised for `profile`.
-    #[must_use]
-    pub const fn server_channel(&self, profile: AudioProfile) -> u8 {
-        self.core.server_channel(profile)
-    }
-
-    /// Returns the open DLCI for each profile, when one is open.
-    #[must_use]
-    pub const fn dlci_mapping(&self) -> (Option<u8>, Option<u8>) {
-        self.core.dlci_mapping()
-    }
-
-    /// Returns whether `profile` is enabled for inbound sessions.
-    #[must_use]
-    pub const fn is_enabled(&self, profile: AudioProfile) -> bool {
-        self.core.is_enabled(profile)
-    }
-
-    /// Consumes one core event, routing RFCOMM traffic to the right profile.
-    pub fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Error> {
-        let rfcomm = matches!(event, Event::Connected { .. } | Event::Disconnected { .. })
-            || event.l2cap().is_some();
-        if rfcomm {
-            let disconnected = matches!(event, Event::Disconnected { .. });
-            if let Err(error) = self.rfcomm.handle_core_event(now, event) {
-                self.core.push_error(Error::Rfcomm(error));
-            }
-            if disconnected {
-                while self.rfcomm.poll_event().is_some() {}
-                self.core.clear_dlcis();
-            } else {
-                self.drain_rfcomm(now);
-            }
-        }
-        self.core.handle_core_event(now, event, &mut self.rfcomm)
-    }
-
-    /// Returns the next queued action from either profile.
-    pub fn poll_action(&mut self) -> Option<AudioGatewayAction<'_>> {
-        self.core.poll_action(&mut self.rfcomm)
-    }
-
-    /// Returns the next application event.
-    pub fn poll_event(&mut self) -> Option<AudioGatewayEvent> {
-        self.core.poll_event()
-    }
-
-    /// Expires timers and drains the shared session.
-    pub fn handle_timeout(&mut self, now: Instant) {
-        self.rfcomm.handle_timeout(now);
-        self.drain_rfcomm(now);
-        self.core.handle_timeout(now, &mut self.rfcomm);
-    }
-
-    /// Returns the earliest deadline of the session or either profile.
-    pub fn next_deadline(&self) -> Option<Instant> {
-        let session = self.rfcomm.next_deadline();
-        let core = self.core.next_deadline();
-        match (session, core) {
-            (Some(a), Some(b)) => Some(if Instant::reached(b, a) { a } else { b }),
-            (Some(a), None) => Some(a),
-            (None, Some(b)) => Some(b),
-            (None, None) => None,
-        }
-    }
-
-    /// Tears down the shared multiplexer.
-    pub fn disconnect(&mut self, now: Instant) -> Result<(), Error> {
-        let result = self.core.disconnect(now, &mut self.rfcomm);
-        self.drain_rfcomm(now);
-        result
-    }
-
-    /// Returns a typed view of the HFP engine.
-    #[must_use]
-    pub fn hfp(&mut self) -> HfpView<'_, 'a, SCO_PACKET, EVENT_COUNT> {
-        self.core.hfp()
-    }
-
-    /// Returns a typed view of the HSP engine.
-    #[must_use]
-    pub fn hsp(&mut self) -> HspView<'_, 'a, SCO_PACKET, EVENT_COUNT> {
-        self.core.hsp()
-    }
-
-    /// Returns typed views of both engines.
-    #[must_use]
-    pub fn split(
-        &mut self,
-    ) -> (
-        HfpView<'_, 'a, SCO_PACKET, EVENT_COUNT>,
-        HspView<'_, 'a, SCO_PACKET, EVENT_COUNT>,
-    ) {
-        self.core.split()
-    }
-
-    #[allow(clippy::while_let_loop)]
-    fn drain_rfcomm(&mut self, now: Instant) {
-        loop {
-            let Some(event) = self.rfcomm.poll_event() else {
-                break;
-            };
-            let incoming = match &event {
-                RfcommEvent::Incoming {
-                    dlci,
-                    server_channel,
-                    ..
-                } => Some((*dlci, *server_channel)),
-                _ => None,
-            };
-            self.core.handle_rfcomm_event(now, &event);
-            if let Some((dlci, server_channel)) = incoming {
-                let result = if self.core.claim_incoming(dlci, server_channel) {
-                    self.rfcomm.accept(now, dlci)
-                } else {
-                    self.rfcomm.reject(now, dlci)
-                };
-                if let Err(error) = result {
-                    self.core.push_error(Error::Rfcomm(error));
-                }
-            }
         }
     }
 }
@@ -1221,42 +1038,6 @@ impl<'g, 'a, const SCO_PACKET: usize, const EVENT_COUNT: usize>
     }
 }
 
-impl<'a, const SCO_PACKET: usize, const EVENT_COUNT: usize> bt_classic_core::ActionSource
-    for AudioGateway<'a, SCO_PACKET, EVENT_COUNT>
-{
-    type Action<'b>
-        = AudioGatewayAction<'b>
-    where
-        Self: 'b;
-
-    fn poll_action(&mut self) -> Option<AudioGatewayAction<'_>> {
-        AudioGateway::poll_action(self)
-    }
-}
-
-impl<'a, const SCO_PACKET: usize, const EVENT_COUNT: usize> Profile
-    for AudioGateway<'a, SCO_PACKET, EVENT_COUNT>
-{
-    type Error = Error;
-
-    fn register(&self, stack: &mut impl StackOps) -> Result<(), CoreError> {
-        self.register_psms(stack)
-    }
-
-    fn listen(&mut self, now: Instant) -> Result<(), Error> {
-        AudioGateway::listen(self, now)
-    }
-
-    /// The gateway is listening when either profile is enabled.
-    fn is_listening(&self) -> bool {
-        self.core.is_listening()
-    }
-
-    fn next_deadline(&self) -> Option<Instant> {
-        AudioGateway::next_deadline(self)
-    }
-}
-
 fn is_sco_event(event: &Event<'_>) -> bool {
     matches!(
         event,
@@ -1319,24 +1100,12 @@ impl RfcommStep {
     }
 }
 
-impl<'a, const SCO_PACKET: usize, const EVENT_COUNT: usize> CoreEventHandler
-    for AudioGateway<'a, SCO_PACKET, EVENT_COUNT>
-{
-    type Error = Error;
-
-    fn owned_psms(&self) -> &[u16] {
-        &[bt_classic_rfcomm::PSM]
-    }
-
-    fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Self::Error> {
-        AudioGateway::handle_core_event(self, now, event)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hfp::session::Rfcomm;
     use bt_classic_core::{BdAddr, Role};
+    use bt_classic_rfcomm::RfcommConfig;
 
     fn i16_pcm() -> PcmBuffers<'static, i16> {
         let tx = std::boxed::Box::leak(std::boxed::Box::new([0i16; 64]));
@@ -1350,8 +1119,8 @@ mod tests {
         PcmBuffers::new(tx, rx)
     }
 
-    fn gateway() -> AudioGateway<'static> {
-        AudioGateway::new(
+    fn gateway() -> GatewayCore<'static> {
+        GatewayCore::new(
             HfpConfig::audio_gateway(3),
             HspConfig::audio_gateway(4),
             i16_pcm(),
@@ -1360,9 +1129,13 @@ mod tests {
         .unwrap()
     }
 
+    fn session() -> Rfcomm {
+        Rfcomm::new(RfcommConfig::default()).unwrap()
+    }
+
     #[test]
     fn profiles_must_use_different_channels() {
-        let gateway: Result<AudioGateway<'static>, Error> = AudioGateway::new(
+        let gateway: Result<GatewayCore<'static>, Error> = GatewayCore::new(
             HfpConfig::audio_gateway(3),
             HspConfig::audio_gateway(3),
             i16_pcm(),
@@ -1376,25 +1149,25 @@ mod tests {
         let now = Instant::from_micros(0);
         let handle = ConnHandle::new(1).unwrap();
         let mut gateway = gateway();
-        gateway.core.hfp_dlci = Some(2);
-        gateway.core.hsp_dlci = Some(6);
+        gateway.hfp_dlci = Some(2);
+        gateway.hsp_dlci = Some(6);
 
-        gateway.core.on_opened(now, handle, 2);
+        gateway.on_opened(now, handle, 2);
         assert_eq!(gateway.active_profile(), Some(AudioProfile::Hfp));
-        assert_eq!(gateway.core.hfp.dlci(), Some(2));
-        assert_eq!(gateway.core.hsp.dlci(), None);
+        assert_eq!(gateway.hfp.dlci(), Some(2));
+        assert_eq!(gateway.hsp.dlci(), None);
 
-        gateway.core.on_opened(now, handle, 6);
+        gateway.on_opened(now, handle, 6);
         assert_eq!(
             gateway.active_profile(),
             Some(AudioProfile::Hfp),
             "the first open session stays active for the single SCO link"
         );
-        assert_eq!(gateway.core.hsp.dlci(), Some(6));
+        assert_eq!(gateway.hsp.dlci(), Some(6));
 
-        gateway.core.on_closed(now, handle, 2, Status::SUCCESS);
+        gateway.on_closed(now, handle, 2, Status::SUCCESS);
         assert_eq!(gateway.active_profile(), Some(AudioProfile::Hsp));
-        gateway.core.on_closed(now, handle, 6, Status::SUCCESS);
+        gateway.on_closed(now, handle, 6, Status::SUCCESS);
         assert_eq!(gateway.active_profile(), None);
     }
 
@@ -1403,21 +1176,19 @@ mod tests {
         let now = Instant::from_micros(0);
         let handle = ConnHandle::new(1).unwrap();
         let mut gateway = gateway();
+        let mut rfcomm = session();
+        let event = Event::Connected {
+            handle,
+            addr: BdAddr::NULL,
+            role: Role::Central,
+        };
 
-        gateway
-            .handle_core_event(
-                now,
-                &Event::Connected {
-                    handle,
-                    addr: BdAddr::NULL,
-                    role: Role::Central,
-                },
-            )
-            .unwrap();
+        rfcomm.handle_core_event(now, &event).unwrap();
+        gateway.handle_core_event(now, &event, &mut rfcomm).unwrap();
 
-        assert_eq!(gateway.rfcomm.handle(), Some(handle));
-        assert_eq!(gateway.core.hfp.handle(), Some(handle));
-        assert_eq!(gateway.core.hsp.handle(), Some(handle));
+        assert_eq!(rfcomm.handle(), Some(handle));
+        assert_eq!(gateway.hfp.handle(), Some(handle));
+        assert_eq!(gateway.hsp.handle(), Some(handle));
     }
 
     #[test]
@@ -1425,20 +1196,18 @@ mod tests {
         let now = Instant::from_micros(0);
         let handle = ConnHandle::new(1).unwrap();
         let mut gateway = gateway();
-        gateway.core.hfp_dlci = Some(2);
-        gateway.core.hsp_dlci = Some(6);
-        gateway.core.active = Some(AudioProfile::Hfp);
+        let mut rfcomm = session();
+        gateway.hfp_dlci = Some(2);
+        gateway.hsp_dlci = Some(6);
+        gateway.active = Some(AudioProfile::Hfp);
+        let event = Event::Disconnected {
+            handle,
+            addr: BdAddr::NULL,
+            reason: Status::SUCCESS,
+        };
 
-        gateway
-            .handle_core_event(
-                now,
-                &Event::Disconnected {
-                    handle,
-                    addr: BdAddr::NULL,
-                    reason: Status::SUCCESS,
-                },
-            )
-            .unwrap();
+        rfcomm.handle_core_event(now, &event).unwrap();
+        gateway.handle_core_event(now, &event, &mut rfcomm).unwrap();
 
         assert_eq!(gateway.dlci_mapping(), (None, None));
         assert_eq!(gateway.active_profile(), None);
@@ -1450,18 +1219,16 @@ mod tests {
         let handle = ConnHandle::new(1).unwrap();
         let sco_handle = ConnHandle::new(2).unwrap();
         let mut gateway = gateway();
+        let mut rfcomm = session();
+        let event = Event::Connected {
+            handle,
+            addr: BdAddr::NULL,
+            role: Role::Central,
+        };
 
-        gateway
-            .handle_core_event(
-                now,
-                &Event::Connected {
-                    handle,
-                    addr: BdAddr::NULL,
-                    role: Role::Central,
-                },
-            )
-            .unwrap();
-        gateway.core.active = Some(AudioProfile::Hfp);
+        rfcomm.handle_core_event(now, &event).unwrap();
+        gateway.handle_core_event(now, &event, &mut rfcomm).unwrap();
+        gateway.active = Some(AudioProfile::Hfp);
 
         gateway
             .handle_core_event(
@@ -1472,11 +1239,12 @@ mod tests {
                     addr: BdAddr::NULL,
                     link_type: bt_classic_core::ScoLinkType::Sco,
                 },
+                &mut rfcomm,
             )
             .unwrap();
 
-        assert!(gateway.core.hfp.is_audio_active());
-        assert!(!gateway.core.hsp.is_audio_active());
+        assert!(gateway.hfp.is_audio_active());
+        assert!(!gateway.hsp.is_audio_active());
         assert_eq!(
             gateway.poll_event(),
             Some(AudioGatewayEvent::Hfp(HfpEvent::AudioConnected {

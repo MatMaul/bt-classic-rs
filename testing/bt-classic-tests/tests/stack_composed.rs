@@ -6,10 +6,11 @@ use bt_classic_core::{
     L2capChannelParams, OwnerId, PendingActions, PsmPolicy, Role, RoutedEvent, ScoParams, StackOps,
     Status, Uuid,
 };
+use bt_classic_hfp::AudioProfile;
 use bt_classic_rfcomm::{MccType, Pn, frame, mcc};
 use bt_classic_stack::{
-    A2DP_OWNER, AUDIO_GATEWAY_OWNER, AVRCP_OWNER, AgConfig, BluetoothStack, Config, Media,
-    RFCOMM_OWNER, SPP_OWNER,
+    A2DP_OWNER, AUDIO_GATEWAY_OWNER, AVRCP_OWNER, AgConfig, BluetoothStack, Config,
+    DefaultBluetoothStack, Media, RFCOMM_OWNER, SPP_OWNER,
 };
 
 const HFP_CHANNEL: u8 = 3;
@@ -183,6 +184,19 @@ struct Fixture {
 }
 
 fn fixture() -> Fixture {
+    let mut fixture = fixture_unlistened();
+    fixture
+        .stack
+        .listen(bt_classic_core::Instant::ZERO)
+        .unwrap();
+    fixture
+}
+
+fn fixture_unlistened() -> Fixture {
+    fixture_unlistened_with(|_| {})
+}
+
+fn fixture_unlistened_with(configure: impl FnOnce(&mut Config)) -> Fixture {
     // Leak the PCM storage so the stack can borrow it for the test's lifetime.
     let a2dp = std::boxed::Box::leak(std::boxed::Box::new([0i16; 512]));
     let hfp_tx = std::boxed::Box::leak(std::boxed::Box::new([0i16; 256]));
@@ -193,6 +207,7 @@ fn fixture() -> Fixture {
     let mut config = Config::default();
     config.audio_gateway = Some(AgConfig::new(HFP_CHANNEL, HSP_CHANNEL));
     config.spp = Some(bt_classic_spp::SppConfig::server(SPP_CHANNEL));
+    configure(&mut config);
     let media = Media::new()
         .with_a2dp(PcmRing::new(a2dp))
         .with_audio_gateway(
@@ -200,10 +215,9 @@ fn fixture() -> Fixture {
             PcmBuffers::new(hsp_tx, hsp_rx),
         );
 
-    let mut stack = BluetoothStack::new(config, media).unwrap();
+    let stack = BluetoothStack::new(config, media).unwrap();
     let mut fake = FakeStack::new();
     stack.register(&mut fake).unwrap();
-    stack.listen(bt_classic_core::Instant::ZERO).unwrap();
     Fixture { stack, fake }
 }
 
@@ -322,6 +336,49 @@ fn listen_registers_every_server_channel_once_the_link_is_up() {
 }
 
 #[test]
+fn listen_for_selects_one_audio_role_at_runtime() {
+    let mut fixture = fixture_unlistened();
+    let now = bt_classic_core::Instant::ZERO;
+    fixture.stack.listen_for(now, AudioProfile::Hfp).unwrap();
+    fixture
+        .stack
+        .handle_event(now, RoutedEvent::new(connected_event(), None));
+    assert!(fixture.stack.is_listening_on(HFP_CHANNEL));
+    assert!(!fixture.stack.is_listening_on(HSP_CHANNEL));
+    // Non-audio RFCOMM profiles still listen.
+    assert!(fixture.stack.is_listening_on(SPP_CHANNEL));
+    assert!(
+        fixture
+            .stack
+            .audio_gateway()
+            .unwrap()
+            .is_enabled(AudioProfile::Hfp)
+    );
+    assert!(
+        !fixture
+            .stack
+            .audio_gateway()
+            .unwrap()
+            .is_enabled(AudioProfile::Hsp)
+    );
+}
+
+#[test]
+fn config_role_flags_select_audio_roles_at_listen() {
+    let mut fixture = fixture_unlistened_with(|config| {
+        config.audio_gateway =
+            Some(AgConfig::new(HFP_CHANNEL, HSP_CHANNEL).with_roles(true, false));
+    });
+    let now = bt_classic_core::Instant::ZERO;
+    fixture.stack.listen(now).unwrap();
+    fixture
+        .stack
+        .handle_event(now, RoutedEvent::new(connected_event(), None));
+    assert!(fixture.stack.is_listening_on(HFP_CHANNEL));
+    assert!(!fixture.stack.is_listening_on(HSP_CHANNEL));
+}
+
+#[test]
 fn a_foreign_action_on_an_owned_channel_is_rejected() {
     let mut fake = FakeStack::new();
     fake.l2cap_set_owner(cid(), A2DP_OWNER).unwrap();
@@ -433,6 +490,49 @@ fn link_teardown_resets_every_rfcomm_profile() {
         (None, None)
     );
     assert_eq!(fixture.stack.rfcomm_handle(), None);
+}
+
+#[test]
+fn disconnect_rfcomm_tears_down_every_rfcomm_profile() {
+    let mut fixture = fixture();
+    let now = bt_classic_core::Instant::ZERO;
+    fixture
+        .stack
+        .handle_event(now, RoutedEvent::new(connected_event(), None));
+    open_inbound_mux(&mut fixture);
+
+    let pn = pn_frame(10);
+    fixture
+        .stack
+        .handle_event(now, RoutedEvent::new(l2cap_data(&pn), Some(RFCOMM_OWNER)));
+    let sabm = control_frame(10, true, frame::control(frame::FrameType::Sabm, true));
+    fixture
+        .stack
+        .handle_event(now, RoutedEvent::new(l2cap_data(&sabm), Some(RFCOMM_OWNER)));
+    fixture.stack.service(now, &mut fixture.fake).unwrap();
+    assert!(fixture.stack.spp().unwrap().is_connected());
+
+    fixture.stack.disconnect_rfcomm(now).unwrap();
+    fixture.stack.service(now, &mut fixture.fake).unwrap();
+
+    assert!(!fixture.stack.spp().unwrap().is_connected());
+    assert_eq!(
+        fixture.stack.audio_gateway().unwrap().dlci_mapping(),
+        (None, None)
+    );
+
+    // A second teardown on an already-closing session is a no-op.
+    fixture.stack.disconnect_rfcomm(now).unwrap();
+}
+
+#[test]
+fn custom_const_capacities_and_default_alias_construct() {
+    type Small = BluetoothStack<'static, 4, 512, 512, 8, 60, 8, 8>;
+    let stack: Small = BluetoothStack::new(Config::empty(), Media::new()).unwrap();
+    assert!(!stack.uses_rfcomm());
+
+    let _: DefaultBluetoothStack<'static> =
+        BluetoothStack::new(Config::empty(), Media::new()).unwrap();
 }
 
 #[test]

@@ -520,7 +520,11 @@ ACL link and the session-less profile cores (`bt_classic_hfp::GatewayCore` and
 PSMs, assigns one owner per profile, routes `RoutedEvent`s by owner, drains the
 shared RFCOMM session, routes inbound DLCs by server channel and later traffic
 by DLCI, applies each facade's queued actions with its owner, and aggregates
-timers. RFCOMM profiles therefore never instantiate their own multiplexer. See
+timers. RFCOMM profiles therefore never instantiate their own multiplexer.
+`listen`/`listen_for` select the HFP/HSP roles at listen time, and
+`disconnect_rfcomm` tears down the one multiplexer (and therefore every RFCOMM
+profile). The stack is const-generic over the session and profile queue
+capacities, with `DefaultBluetoothStack` naming the defaults. See
 [`bt-classic-stack/README.md`](../bt-classic-stack/README.md).
 
 ## `bt-classic-embassy` adapter

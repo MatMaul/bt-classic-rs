@@ -3,7 +3,11 @@
 use super::*;
 
 impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EVENTS> {
-    pub(crate) fn listen(&mut self, now: Instant, rfcomm: &mut Rfcomm) -> Result<(), Error> {
+    pub(crate) fn listen<const D: usize, const T: usize, const R: usize, const E: usize>(
+        &mut self,
+        now: Instant,
+        rfcomm: &mut RfcommSession<D, T, R, E>,
+    ) -> Result<(), Error> {
         self.now = now;
         if !matches!(
             self.state,
@@ -222,7 +226,11 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
         }
     }
 
-    pub(crate) fn disconnect(&mut self, now: Instant, rfcomm: &mut Rfcomm) -> Result<(), Error> {
+    pub(crate) fn disconnect<const D: usize, const T: usize, const R: usize, const E: usize>(
+        &mut self,
+        now: Instant,
+        rfcomm: &mut RfcommSession<D, T, R, E>,
+    ) -> Result<(), Error> {
         self.now = now;
         if let Some(handle) = self.handle {
             self.discovery.abort(handle);

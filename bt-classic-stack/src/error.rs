@@ -30,6 +30,10 @@ pub enum Error {
     /// A configuration value is outside its protocol-defined range.
     #[display("invalid parameter")]
     InvalidParameter,
+    /// A profile or operation is not available in this build.
+    #[from(ignore)]
+    #[display("unsupported: {_0}")]
+    Unsupported(&'static str),
     /// An enabled profile was not given its PCM buffers.
     #[display("missing PCM buffers for {_0}")]
     MissingMedia(&'static str),

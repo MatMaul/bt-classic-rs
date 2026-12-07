@@ -77,29 +77,23 @@
 
 mod common;
 
-use bt_classic_a2dp::{A2dpEvent, A2dpSource, SourceConfig, SourceState};
-use bt_classic_avrcp::{AvrcpConfig, AvrcpEvent, SmallAvrcpTarget};
+use bt_classic_a2dp::{A2dpEvent, SourceState};
+use bt_classic_avrcp::{AvrcpConfig, AvrcpEvent};
 use bt_classic_core::{
     AUTH_REQUIREMENT_BONDING, AttributeList, BdAddr, ClassOfDevice, ConnHandle, DefaultStack,
-    Duration, Error, Event, InquiryParams, Instant, IoCapabilities, LinkKey, OwnerId,
-    PendingActions, RecordView, Role, RoutedEvent, RoutedHandler, ScanEnable, SdpConfig,
-    SecurityManager, ServiceRecord, Status, assign_owners, dispatch, pcm::PcmRing, sdp_records,
+    Duration, Error, Event, InquiryParams, Instant, IoCapabilities, LinkKey, RecordView, Role,
+    RoutedEvent, ScanEnable, SdpConfig, SecurityManager, ServiceRecord, Status, pcm::PcmRing,
+    sdp_records,
 };
 use bt_classic_embassy::{Application, Runner};
 use bt_classic_hfp::{
-    AudioCodec, AudioGateway, AudioGatewayEvent, AudioProfile, CallState, DEFAULT_PCM_SAMPLES,
-    HfpConfig, HfpEvent, HspConfig, HspEvent, PcmBuffers,
+    AudioCodec, AudioGatewayEvent, AudioProfile, CallState, DEFAULT_PCM_SAMPLES, HfpConfig,
+    HfpEvent, HspEvent, PcmBuffers,
 };
+use bt_classic_stack::{A2DP_OWNER, AgConfig, BluetoothStack, Config, Media};
 use static_cell::StaticCell;
 
 use crate::common::{earlier_deadline, print_security_notice, security_manager};
-
-/// The owner assigned to the A2DP source facade.
-const A2DP_OWNER: OwnerId = OwnerId::new(1);
-/// The owner assigned to the AVRCP target facade.
-const AVRCP_OWNER: OwnerId = OwnerId::new(2);
-/// The owner assigned to the Audio Gateway facade.
-const GATEWAY_OWNER: OwnerId = OwnerId::new(3);
 
 /// The HFP Audio Gateway's RFCOMM server channel.
 const HFP_CHANNEL: u8 = 3;
@@ -298,16 +292,12 @@ struct Options {
 /// Audio source application: inquiry, link security, A2DP/AVRCP streaming, and
 /// an HFP/HSP Audio Gateway over the same ACL link.
 struct AudioSourceApp {
-    source: A2dpSource<'static>,
-    avrcp: SmallAvrcpTarget,
-    gateway: AudioGateway<'static>,
-    pending: PendingActions,
+    stack: BluetoothStack<'static>,
     selection: Selection,
     target: Option<BdAddr>,
     ready: bool,
     psms_registered: bool,
-    gateway_listening: bool,
-    avrcp_listening: bool,
+    listening: bool,
     inquiry_started: bool,
     acl_requested: bool,
     profile_requested: bool,
@@ -369,21 +359,30 @@ impl AudioSourceApp {
         // The example never streams ring audio over SCO, so let the headset
         // generate its own ring tone instead of waiting for an in-band one.
         hfp_config.features.in_band_ring = false;
-        Self {
-            source: A2dpSource::new(
-                SourceConfig::default(),
-                PcmRing::new(A2DP_PCM.init([0; bt_classic_a2dp::source::DEFAULT_PCM_SAMPLES])),
-            )
-            .expect("A2DP source config"),
-            avrcp: SmallAvrcpTarget::new(AvrcpConfig {
-                browsing: false,
-                transaction_timeout: Duration::from_secs(5),
-                ..AvrcpConfig::default()
-            })
-            .expect("AVRCP target config"),
-            gateway: AudioGateway::new(
-                hfp_config,
-                HspConfig::audio_gateway(HSP_CHANNEL),
+
+        // An A2DP-only run still serves the AVRCP target, but has no reason to
+        // register the RFCOMM PSM, so leave the Audio Gateway out entirely.
+        let audio_gateway = if selection == Selection::A2dp {
+            None
+        } else {
+            let mut audio = AgConfig::new(HFP_CHANNEL, HSP_CHANNEL);
+            audio.hfp = hfp_config;
+            Some(audio)
+        };
+        let mut config = Config::default();
+        config.audio_gateway = audio_gateway;
+        // This example does not advertise or serve SPP.
+        config.spp = None;
+        config.avrcp = Some(AvrcpConfig {
+            browsing: false,
+            transaction_timeout: Duration::from_secs(5),
+            ..AvrcpConfig::default()
+        });
+        let media = Media::new()
+            .with_a2dp(PcmRing::new(
+                A2DP_PCM.init([0; bt_classic_a2dp::source::DEFAULT_PCM_SAMPLES]),
+            ))
+            .with_audio_gateway(
                 PcmBuffers::new(
                     HFP_TX.init([0; DEFAULT_PCM_SAMPLES]),
                     HFP_RX.init([0; DEFAULT_PCM_SAMPLES]),
@@ -392,15 +391,15 @@ impl AudioSourceApp {
                     HSP_TX.init([0; DEFAULT_PCM_SAMPLES]),
                     HSP_RX.init([0; DEFAULT_PCM_SAMPLES]),
                 ),
-            )
-            .expect("HFP/HSP Audio Gateway config"),
-            pending: PendingActions::default(),
+            );
+
+        Self {
+            stack: BluetoothStack::new(config, media).expect("composed stack configuration"),
             selection,
             target,
             ready: false,
             psms_registered: false,
-            gateway_listening: false,
-            avrcp_listening: false,
+            listening: false,
             inquiry_started: false,
             acl_requested: false,
             profile_requested: false,
@@ -501,7 +500,9 @@ impl AudioSourceApp {
         }
         self.profile_requested = true;
         println!("starting A2DP discovery");
-        if let Err(error) = self.source.connect(now, addr) {
+        if let Some(source) = self.stack.a2dp()
+            && let Err(error) = source.connect(now, addr)
+        {
             println!("A2DP connect failed: {error:?}");
         }
     }
@@ -520,16 +521,21 @@ impl AudioSourceApp {
                 self.phase -= core::f32::consts::TAU;
             }
         }
-        let _ = self.source.write_pcm(&self.pcm);
+        if let Some(source) = self.stack.a2dp() {
+            let _ = source.write_pcm(&self.pcm);
+        }
     }
 
     fn fill_ag_pcm(&mut self) {
         let Some(profile) = self.ag_audio else {
             return;
         };
+        let Some(gateway) = self.stack.audio_gateway() else {
+            return;
+        };
         let buffered = match profile {
-            AudioProfile::Hfp => self.gateway.hfp().buffered_samples(),
-            AudioProfile::Hsp => self.gateway.hsp().buffered_samples(),
+            AudioProfile::Hfp => gateway.hfp().buffered_samples(),
+            AudioProfile::Hsp => gateway.hsp().buffered_samples(),
         };
         if buffered >= 240 {
             return;
@@ -551,7 +557,7 @@ impl AudioSourceApp {
                 phase = advance_phase(phase, step);
             }
             self.ag_phase = phase;
-            let _ = self.gateway.hfp().write_pcm_i16(&self.ag_pcm_i16);
+            let _ = gateway.hfp().write_pcm_i16(&self.ag_pcm_i16);
         } else {
             for sample in &mut self.ag_pcm {
                 *sample = (phase.sin() * 40.0) as i8;
@@ -560,10 +566,10 @@ impl AudioSourceApp {
             self.ag_phase = phase;
             match profile {
                 AudioProfile::Hfp => {
-                    let _ = self.gateway.hfp().write_pcm(&self.ag_pcm);
+                    let _ = gateway.hfp().write_pcm(&self.ag_pcm);
                 }
                 AudioProfile::Hsp => {
-                    let _ = self.gateway.hsp().write_pcm(&self.ag_pcm);
+                    let _ = gateway.hsp().write_pcm(&self.ag_pcm);
                 }
             }
         }
@@ -592,7 +598,12 @@ impl AudioSourceApp {
         };
         self.hfp_requested = true;
         println!("asking the headset to open the HFP SLC");
-        if let Err(error) = self.gateway.connect_hfp(now, addr) {
+        let result = self
+            .stack
+            .audio_gateway()
+            .ok_or(bt_classic_hfp::Error::UnexpectedState)
+            .and_then(|gateway| gateway.connect_hfp(now, addr));
+        if let Err(error) = result {
             println!("HFP connect failed: {error:?}");
         }
     }
@@ -606,7 +617,12 @@ impl AudioSourceApp {
         };
         self.hsp_requested = true;
         println!("asking the headset to open the HSP SLC");
-        if let Err(error) = self.gateway.connect_hsp(now, addr) {
+        let result = self
+            .stack
+            .audio_gateway()
+            .ok_or(bt_classic_hfp::Error::UnexpectedState)
+            .and_then(|gateway| gateway.connect_hsp(now, addr));
+        if let Err(error) = result {
             println!("HSP connect failed: {error:?}");
         }
     }
@@ -614,10 +630,16 @@ impl AudioSourceApp {
     /// Pauses the A2DP stream when call audio takes over, the way a phone
     /// suspends media for a call.
     fn suspend_a2dp(&mut self, now: Instant) {
-        if self.media_paused || self.source.state() != SourceState::Streaming {
+        if self.media_paused {
             return;
         }
-        match self.source.suspend(now) {
+        let Some(source) = self.stack.a2dp() else {
+            return;
+        };
+        if source.state() != SourceState::Streaming {
+            return;
+        }
+        match source.suspend(now) {
             Ok(()) => {
                 self.media_paused = true;
                 println!("suspending A2DP for the HFP/HSP call");
@@ -704,11 +726,14 @@ impl AudioSourceApp {
         now: Instant,
         profile: AudioProfile,
     ) -> Result<(), bt_classic_hfp::Error> {
+        let Some(gateway) = self.stack.audio_gateway() else {
+            return Err(bt_classic_hfp::Error::UnexpectedState);
+        };
         match profile {
-            AudioProfile::Hfp => self.gateway.hfp().start_audio(now),
+            AudioProfile::Hfp => gateway.hfp().start_audio(now),
             // The HSP Audio Gateway has no separate "start audio" entry point:
             // answering the call is what opens the SCO link.
-            AudioProfile::Hsp => self.gateway.hsp().answer(now),
+            AudioProfile::Hsp => gateway.hsp().answer(now),
         }
     }
 
@@ -761,9 +786,12 @@ impl AudioSourceApp {
             profile_name(profile)
         );
         self.start_call(now, profile);
+        let Some(gateway) = self.stack.audio_gateway() else {
+            return;
+        };
         let result = match profile {
-            AudioProfile::Hfp => self.gateway.hfp().incoming_call(now, None),
-            AudioProfile::Hsp => self.gateway.hsp().ring(now),
+            AudioProfile::Hfp => gateway.hfp().incoming_call(now, None),
+            AudioProfile::Hsp => gateway.hsp().ring(now),
         };
         if let Err(error) = result {
             println!("{} ring failed: {error:?}", profile_name(profile));
@@ -786,17 +814,21 @@ impl AudioSourceApp {
             self.ring_at = None;
             return;
         };
+        let Some(gateway) = self.stack.audio_gateway() else {
+            self.ring_at = None;
+            return;
+        };
         let still_ringing = match profile {
             AudioProfile::Hfp => self.hfp_call_state == CallState::Incoming,
-            AudioProfile::Hsp => self.hsp_call_active && !self.gateway.hsp().is_audio_active(),
+            AudioProfile::Hsp => self.hsp_call_active && !gateway.hsp().is_audio_active(),
         };
         if !self.call_sent || !still_ringing {
             self.ring_at = None;
             return;
         }
         let result = match profile {
-            AudioProfile::Hfp => self.gateway.hfp().ring(now),
-            AudioProfile::Hsp => self.gateway.hsp().ring(now),
+            AudioProfile::Hfp => gateway.hfp().ring(now),
+            AudioProfile::Hsp => gateway.hsp().ring(now),
         };
         if let Err(error) = result {
             println!("{} ring failed: {error:?}", profile_name(profile));
@@ -882,14 +914,6 @@ impl AudioSourceApp {
         println!("{} PCM overrun: {frames}", profile_name(profile));
     }
 
-    fn apply_gateway_actions(&mut self, now: Instant, stack: &mut DefaultStack) {
-        while let Some(action) = self.gateway.poll_action() {
-            action
-                .apply_for(GATEWAY_OWNER, stack, now, &mut self.pending)
-                .unwrap_or_else(|error| println!("audio gateway action failed: {error:?}"));
-        }
-    }
-
     fn handle_gateway_event(&mut self, now: Instant, event: AudioGatewayEvent) {
         match event {
             AudioGatewayEvent::Hfp(event) => self.handle_hfp_event(now, event),
@@ -934,14 +958,18 @@ impl AudioSourceApp {
                 println!("headset dialled {number:?}");
                 // The example has no network, so answer immediately.
                 self.start_call(now, AudioProfile::Hfp);
-                if let Err(error) = self.gateway.hfp().set_call_state(now, CallState::Active) {
+                if let Some(gateway) = self.stack.audio_gateway()
+                    && let Err(error) = gateway.hfp().set_call_state(now, CallState::Active)
+                {
                     println!("HFP call state failed: {error:?}");
                 }
             }
             HfpEvent::Redial { .. } => {
                 println!("headset redialled");
                 self.start_call(now, AudioProfile::Hfp);
-                if let Err(error) = self.gateway.hfp().set_call_state(now, CallState::Active) {
+                if let Some(gateway) = self.stack.audio_gateway()
+                    && let Err(error) = gateway.hfp().set_call_state(now, CallState::Active)
+                {
                     println!("HFP call state failed: {error:?}");
                 }
             }
@@ -954,7 +982,11 @@ impl AudioSourceApp {
             HfpEvent::Error(error) => {
                 self.on_audio_error(now, AudioProfile::Hfp, error);
                 // A headset with no Hands-Free record may still offer HSP.
-                if self.gateway.active_profile().is_none() {
+                if self
+                    .stack
+                    .audio_gateway()
+                    .is_none_or(|gateway| gateway.active_profile().is_none())
+                {
                     self.request_hsp(now);
                 }
             }
@@ -969,12 +1001,22 @@ impl AudioSourceApp {
             }
             HspEvent::ButtonPressed { duration, .. } => {
                 println!("headset button pressed ({duration} ms)");
-                let result = if self.gateway.hsp().is_audio_active() {
+                let active = self
+                    .stack
+                    .audio_gateway()
+                    .is_some_and(|gateway| gateway.hsp().is_audio_active());
+                let result = if active {
                     self.end_call(AudioProfile::Hsp);
-                    self.gateway.hsp().hang_up(now)
+                    self.stack
+                        .audio_gateway()
+                        .map(|gateway| gateway.hsp().hang_up(now))
+                        .unwrap_or(Ok(()))
                 } else {
                     self.start_call(now, AudioProfile::Hsp);
-                    self.gateway.hsp().answer(now)
+                    self.stack
+                        .audio_gateway()
+                        .map(|gateway| gateway.hsp().answer(now))
+                        .unwrap_or(Ok(()))
                 };
                 if let Err(error) = result {
                     println!("HSP call control failed: {error:?}");
@@ -1012,13 +1054,7 @@ impl AudioSourceApp {
             self.start_a2dp(now, addr);
         }
 
-        while let Some(action) = self.source.poll_action() {
-            action
-                .apply_for(A2DP_OWNER, stack, now, &mut self.pending)
-                .unwrap_or_else(|error| println!("A2DP action failed: {error}"));
-        }
-
-        while let Some(event) = self.source.poll_event() {
+        while let Some(event) = self.stack.a2dp().and_then(|source| source.poll_event()) {
             match event {
                 A2dpEvent::Configured { codec, .. } => {
                     self.channels = codec.channels().max(1);
@@ -1058,7 +1094,7 @@ impl AudioSourceApp {
             }
         }
 
-        while let Some(media) = self.source.poll_media() {
+        while let Some(media) = self.stack.a2dp().and_then(|source| source.poll_media()) {
             if let Err(error) = media.apply_for(A2DP_OWNER, stack) {
                 // A busy channel means the packet is lost; this is acceptable
                 // for a generated test tone.
@@ -1068,7 +1104,15 @@ impl AudioSourceApp {
             }
         }
 
-        if self.source.state() == SourceState::Streaming && self.source.buffered_frames() < 20 {
+        let streaming = self
+            .stack
+            .a2dp()
+            .is_some_and(|source| source.state() == SourceState::Streaming);
+        let buffered = self
+            .stack
+            .a2dp()
+            .is_some_and(|source| source.buffered_frames() < 20);
+        if streaming && buffered {
             self.fill_pcm();
         }
     }
@@ -1076,7 +1120,8 @@ impl AudioSourceApp {
     /// Drains the AVRCP target: a headset or speaker acts as the controller and
     /// sends its media commands to us.
     fn service_avrcp(&mut self, now: Instant, stack: &mut DefaultStack) {
-        while let Some(event) = self.avrcp.poll_event() {
+        let _ = (now, stack);
+        while let Some(event) = self.stack.avrcp().and_then(|target| target.poll_event()) {
             match event {
                 AvrcpEvent::Connected { handle, role } => {
                     println!("AVRCP connected on {handle:?} ({role:?})");
@@ -1098,29 +1143,31 @@ impl AudioSourceApp {
                 _ => {}
             }
         }
-        while let Some(action) = self.avrcp.poll_action() {
-            action
-                .apply_for(AVRCP_OWNER, stack, now, &mut self.pending)
-                .unwrap_or_else(|error| println!("AVRCP action failed: {error}"));
-        }
     }
 
     fn service_gateway(&mut self, now: Instant) {
-        while let Some(event) = self.gateway.poll_event() {
+        while let Some(event) = self
+            .stack
+            .audio_gateway()
+            .and_then(|gateway| gateway.poll_event())
+        {
             self.handle_gateway_event(now, event);
         }
 
         if let Some(profile) = self.ag_audio {
             self.fill_ag_pcm();
+            let Some(gateway) = self.stack.audio_gateway() else {
+                return;
+            };
             if profile == AudioProfile::Hfp && matches!(self.ag_codec, Some(AudioCodec::Msbc)) {
-                let _ = self.gateway.hfp().read_pcm_i16(&mut self.ag_received_i16);
+                let _ = gateway.hfp().read_pcm_i16(&mut self.ag_received_i16);
             } else {
                 match profile {
                     AudioProfile::Hfp => {
-                        let _ = self.gateway.hfp().read_pcm(&mut self.ag_received);
+                        let _ = gateway.hfp().read_pcm(&mut self.ag_received);
                     }
                     AudioProfile::Hsp => {
-                        let _ = self.gateway.hsp().read_pcm(&mut self.ag_received);
+                        let _ = gateway.hsp().read_pcm(&mut self.ag_received);
                     }
                 }
             }
@@ -1242,23 +1289,9 @@ impl Application for AudioSourceApp {
             }
         }
 
-        // The dispatcher delivers channel-scoped L2CAP events only to the
-        // facade that owns the PSM or channel, and broadcasts link, security,
-        // GAP, SDP, and SCO events to all three.
-        let mut handlers = [
-            RoutedHandler::new(A2DP_OWNER, &mut self.source),
-            RoutedHandler::new(AVRCP_OWNER, &mut self.avrcp),
-            RoutedHandler::new(GATEWAY_OWNER, &mut self.gateway),
-        ];
-        let mut on_error = |error: &dyn core::fmt::Debug| {
-            println!("profile input error: {error:?}");
-        };
-        dispatch(
-            now,
-            RoutedEvent::new(event, owner),
-            &mut handlers,
-            &mut on_error,
-        );
+        // The umbrella delivers the core event to the owning facade and
+        // drains the shared RFCOMM session.
+        self.stack.handle_event(now, RoutedEvent::new(event, owner));
     }
 
     fn handle_core_error(&mut self, error: Error) {
@@ -1266,8 +1299,7 @@ impl Application for AudioSourceApp {
     }
 
     fn next_deadline(&self) -> Option<Instant> {
-        let deadline = earlier_deadline(self.source.next_deadline(), self.avrcp.next_deadline());
-        let deadline = earlier_deadline(deadline, self.gateway.next_deadline());
+        let deadline = self.stack.next_deadline();
         let deadline = earlier_deadline(deadline, self.reconnect_at);
         let deadline = earlier_deadline(deadline, self.call_at);
         let deadline = earlier_deadline(deadline, self.ring_at);
@@ -1276,9 +1308,7 @@ impl Application for AudioSourceApp {
     }
 
     fn handle_timeout(&mut self, now: Instant) {
-        self.source.handle_timeout(now);
-        self.avrcp.handle_timeout(now);
-        self.gateway.handle_timeout(now);
+        self.stack.handle_timeout(now);
         self.service_call(now);
         self.service_ring(now);
         if self
@@ -1310,57 +1340,24 @@ impl Application for AudioSourceApp {
     fn service(&mut self, now: Instant, stack: &mut DefaultStack) -> Result<(), Error> {
         if self.ready && !self.psms_registered {
             self.psms_registered = true;
-            // The A2DP source is served in every selection: its record is
-            // always advertised and a headset that probes it and finds no
-            // source hangs up before it opens the HFP SLC.
-            if let Err(error) = self.source.register_psms(stack) {
-                println!("A2DP PSM registration failed: {error:?}");
-            }
-            // The AVRCP target is served in every profile selection: the
-            // record is always advertised and a headset is the controller.
-            if let Err(error) = self.avrcp.register_psms(stack) {
-                println!("AVRCP PSM registration failed: {error:?}");
-            }
-            if (self.selection.hfp() || self.selection.hsp())
-                && let Err(error) = self.gateway.register_psms(stack)
-            {
-                println!("RFCOMM PSM registration failed: {error:?}");
-            }
-
-            let source = [RoutedHandler::new(A2DP_OWNER, &mut self.source)];
-            if let Err(error) = assign_owners(stack, &source) {
-                println!("A2DP owner assignment failed: {error:?}");
-            }
-            let avrcp = [RoutedHandler::new(AVRCP_OWNER, &mut self.avrcp)];
-            if let Err(error) = assign_owners(stack, &avrcp) {
-                println!("AVRCP owner assignment failed: {error:?}");
-            }
-            if self.selection.hfp() || self.selection.hsp() {
-                let gateway = [RoutedHandler::new(GATEWAY_OWNER, &mut self.gateway)];
-                if let Err(error) = assign_owners(stack, &gateway) {
-                    println!("Audio Gateway owner assignment failed: {error:?}");
-                }
-            }
-        }
-        if self.ready && !self.avrcp_listening {
-            self.avrcp_listening = true;
-            if let Err(error) = self.avrcp.listen(now) {
-                println!("AVRCP listen failed: {error:?}");
+            // One call registers the A2DP and AVCTP PSMs plus the RFCOMM PSM
+            // when an Audio Gateway is configured, and assigns every owner.
+            if let Err(error) = self.stack.register(stack) {
+                println!("profile PSM registration failed: {error:?}");
             }
         }
         // Listen from the first service pass: a headset opens the RFCOMM
         // channel as soon as it sees the ACL link, which can be before the link
         // security procedure finishes.
-        if self.ready && !self.gateway_listening {
-            self.gateway_listening = true;
+        if self.ready && !self.listening {
+            self.listening = true;
             let result = match self.selection {
-                Selection::Auto => self.gateway.listen(now),
-                Selection::Hfp => self.gateway.listen_for(now, AudioProfile::Hfp),
-                Selection::Hsp => self.gateway.listen_for(now, AudioProfile::Hsp),
-                Selection::A2dp => Ok(()),
+                Selection::Auto | Selection::A2dp => self.stack.listen(now),
+                Selection::Hfp => self.stack.listen_for(now, AudioProfile::Hfp),
+                Selection::Hsp => self.stack.listen_for(now, AudioProfile::Hsp),
             };
             if let Err(error) = result {
-                println!("Audio Gateway listen failed: {error:?}");
+                println!("profile listen failed: {error:?}");
             }
         }
 
@@ -1398,11 +1395,11 @@ impl Application for AudioSourceApp {
         self.service_ring(now);
         self.service_a2dp(now, stack);
         self.service_avrcp(now, stack);
-        self.apply_gateway_actions(now, stack);
-        self.pending
-            .retry(stack, now)
-            .unwrap_or_else(|error| println!("deferred action retry failed: {error}"));
         self.service_gateway(now);
+        self.stack.service(now, stack).map_err(|error| {
+            println!("service error: {error:?}");
+            Error::NoResources
+        })?;
         Ok(())
     }
 }

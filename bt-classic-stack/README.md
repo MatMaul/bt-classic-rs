@@ -32,7 +32,7 @@ It also removes the per-application glue:
 
 ```rust,ignore
 use bt_classic_core::pcm::{PcmBuffers, PcmRing};
-use bt_classic_stack::{BluetoothStack, Config, Media};
+use bt_classic_stack::{AgConfig, BluetoothStack, Config, Media};
 
 let media = Media::new()
     .with_a2dp(PcmRing::new(&mut A2DP_PCM))
@@ -41,17 +41,26 @@ let media = Media::new()
         PcmBuffers::new(&mut HSP_TX, &mut HSP_RX),
     );
 
-let mut stack = BluetoothStack::new(Config::default(), media)?;
+let mut config = Config::default();
+// Optional: select the Audio Gateway roles enabled by `listen`.
+config.audio_gateway = Some(AgConfig::new(3, 4).with_roles(true, false));
+
+let mut stack = BluetoothStack::new(config, media)?;
 
 // After `Event::Ready`:
 stack.register(&mut core)?;
 stack.listen(now)?;
+// Or select one Audio Gateway role at runtime instead of using `listen`:
+// stack.listen_for(now, bt_classic_hfp::AudioProfile::Hsp)?;
 
 // For every routed core event:
 stack.handle_event(now, routed);
 
 // Every service pass:
 stack.service(now, &mut core)?;
+
+// Teardown the one shared RFCOMM multiplexer (affects HFP/HSP and SPP):
+// stack.disconnect_rfcomm(now)?;
 
 // Application-level events and controls:
 while let Some(event) = stack.a2dp().and_then(|source| source.poll_event()) { /* ... */ }
@@ -61,9 +70,10 @@ if let Some(mut spp) = stack.spp() {
 }
 ```
 
-The stack uses the default capacities of the profile crates; there is no
-const-generic surface to spell out. The shared RFCOMM session uses
-`bt_classic_rfcomm::DefaultRfcommSession` (8 DLCs, 1024-byte TX/RX, 16 events).
+The const parameters default to the profile crates' capacities. Use
+`DefaultBluetoothStack<'a>` (or just `BluetoothStack<'a>`) for the common case,
+and spell out smaller values on a constrained target, for example
+`BluetoothStack<'a, 4, 512, 512, 8, 60, 8, 8>`.
 
 ## Features
 
@@ -95,7 +105,14 @@ minimal stack.
   RFCOMM configurations are ignored in the composed path; the umbrella forces
   `auto_accept = false` to route DLCs itself.
 - `hsp` implies `hfp`; there is no HSP-only build because both engines share the
-  gateway type.
+  gateway core. Either role can be disabled at runtime through `AgConfig` role
+  flags or selected with `BluetoothStack::listen_for`.
+- `BluetoothStack::disconnect_rfcomm` tears down the one shared multiplexer and
+  therefore every RFCOMM profile (HFP/HSP SLCs and SPP); A2DP and AVRCP use
+  independent L2CAP channels and are unaffected.
+
+Profile crates expose single-profile facades and session-less cores;
+combinations of profiles that share one multiplexer live in this crate.
 
 See [`doc/ARCHITECTURE.md`](../doc/ARCHITECTURE.md) for the composition model and
 [`doc/API.md`](../doc/API.md) for the type surface.

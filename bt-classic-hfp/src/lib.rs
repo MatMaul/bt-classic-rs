@@ -7,9 +7,14 @@
 //! - [`hfp`] — Hands-Free Profile: the Hands-Free unit and Audio Gateway
 //!   facades, the SLC state machine, indicator and call control, CVSD and mSBC
 //!   codec negotiation, HFP SDP records, and SCO/eSCO audio routing.
-//! - [`gateway`] — a combined HFP and HSP Audio Gateway that owns one RFCOMM
-//!   multiplexer and routes each inbound DLCI to the engine that advertised the
-//!   server channel.
+//! - [`gateway`] — a combined HFP and HSP Audio Gateway core. It does not own
+//!   an RFCOMM session; a composed application supplies one multiplexer and the
+//!   core routes each inbound DLCI to the engine that advertised the server
+//!   channel.
+//!
+//! Profile crates expose single-profile facades and session-less cores;
+//! combinations of profiles that share one multiplexer live in
+//! `bt-classic-stack`.
 //!
 //! # Contract
 //!
@@ -20,11 +25,12 @@
 //! applied to the core: SDP, L2CAP/RFCOMM, and SCO operations. Actions must be
 //! delivered before polling again.
 //!
-//! [`gateway::AudioGateway`] serves both Audio Gateway profiles over one
-//! RFCOMM multiplexer: it consumes the core event stream through
-//! [`gateway::AudioGateway::handle_core_event`], owns the shared
-//! [`bt_classic_rfcomm::RfcommSession`], and routes each inbound DLCI to the HFP
-//! or HSP engine that advertised the server channel.
+//! [`gateway::GatewayCore`] serves both Audio Gateway profiles over one
+//! caller-owned RFCOMM multiplexer: it consumes the core event stream through
+//! [`gateway::GatewayCore::handle_core_event`], and routes each inbound DLCI to
+//! the HFP or HSP engine that advertised the server channel. A combined
+//! application normally reaches this type through `bt-classic-stack`, which owns
+//! the session and composes it with the other RFCOMM profiles.
 //!
 //! PCM is application-owned and caller-provided. Every facade borrows a
 //! [`PcmBuffers`] pair, so the application chooses where the rings live:
@@ -64,10 +70,10 @@ pub use bt_classic_core::sdp::ServiceRecord;
 pub use bt_classic_core::pcm::PcmBuffers;
 pub use error::Error;
 pub use gateway::{
-    AudioGateway, AudioGatewayAction, AudioGatewayEvent, AudioProfile, DefaultHfpView,
-    DefaultHspView, GatewayCore, HfpView, HspView,
+    AudioGatewayAction, AudioGatewayEvent, AudioProfile, DefaultHfpView, DefaultHspView,
+    GatewayCore, HfpView, HspView,
 };
-/// The shared RFCOMM session type used by the HFP/HSP engines and the gateways.
+/// The shared RFCOMM session type used by the HFP/HSP engines and [`GatewayCore`].
 pub use hfp::session::Rfcomm as GatewayRfcommSession;
 pub use hfp::{
     AudioCodec, CallState, CodecSet, DefaultHfpAudioGateway, DefaultHfpHandsFree, HfpAction,

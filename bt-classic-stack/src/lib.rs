@@ -20,12 +20,21 @@
 //! - `a2dp` — A2DP Audio Source.
 //! - `avrcp` — AVRCP Target.
 //! - `hfp` — HFP and HSP Audio Gateway engines (both are always constructed;
-//!   `hsp` selects whether HSP is enabled at listen time).
-//! - `hsp` — also listen HSP. Implies `hfp`.
+//!   [`AgConfig`] role flags or [`BluetoothStack::listen_for`] select which are
+//!   enabled at listen time).
+//! - `hsp` — also allow HSP to be enabled. Implies `hfp`.
 //! - `spp` — SPP serial port over the shared session.
 //! - `alloc`, `defmt`, `log` — forwarded to the profile crates.
 //!
 //! The default set enables every implemented profile.
+//!
+//! # Const generics
+//!
+//! [`BluetoothStack`] is generic over the shared RFCOMM capacities and the
+//! profile event queues. All parameters default to the profile crates' defaults,
+//! so `BluetoothStack<'a>` and [`DefaultBluetoothStack`] name the common case.
+//! A constrained target can spell out smaller values directly, for example
+//! `BluetoothStack<'a, 4, 512, 512, 8, 60, 8, 8>`.
 //!
 //! # Usage
 //!
@@ -69,7 +78,11 @@ mod stack;
 
 #[cfg(feature = "hfp")]
 pub use config::AgConfig;
-pub use config::{Config, DEFAULT_RFCOMM_FRAME_SIZE, Media};
+pub use config::{
+    Config, DEFAULT_AUDIO_EVENTS, DEFAULT_AUDIO_SCO_PACKET, DEFAULT_RFCOMM_DLCS,
+    DEFAULT_RFCOMM_EVENTS, DEFAULT_RFCOMM_FRAME_SIZE, DEFAULT_RFCOMM_RX_BACKLOG,
+    DEFAULT_RFCOMM_TX_CAPACITY, DEFAULT_SPP_EVENTS, Media,
+};
 pub use error::Error;
 pub use stack::{BluetoothStack, DefaultBluetoothStack, RFCOMM_OWNER};
 

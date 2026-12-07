@@ -42,7 +42,11 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
     // The explicit `loop` keeps the RFCOMM event borrow short enough to copy
     // its payload before the session is mutated again.
     #[allow(clippy::while_let_loop)]
-    pub(crate) fn drain_rfcomm(&mut self, now: Instant, rfcomm: &mut Rfcomm) {
+    pub(crate) fn drain_rfcomm<const D: usize, const T: usize, const R: usize, const E: usize>(
+        &mut self,
+        now: Instant,
+        rfcomm: &mut RfcommSession<D, T, R, E>,
+    ) {
         self.now = now;
         loop {
             let Some(event) = rfcomm.poll_event() else {

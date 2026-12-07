@@ -3,7 +3,16 @@
 use super::*;
 
 impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EVENTS> {
-    pub(crate) fn poll_action<'b>(&'b mut self, rfcomm: &'b mut Rfcomm) -> Option<HfpAction<'b>> {
+    pub(crate) fn poll_action<
+        'b,
+        const D: usize,
+        const T: usize,
+        const R: usize,
+        const E: usize,
+    >(
+        &'b mut self,
+        rfcomm: &'b mut RfcommSession<D, T, R, E>,
+    ) -> Option<HfpAction<'b>> {
         match self.next_action_kind(rfcomm)? {
             ActionKind::Control => {
                 let action = self.control.pop_front()?;
@@ -46,7 +55,10 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
     /// shared session can pick the engine to poll without borrowing the
     /// session twice.
     #[must_use]
-    pub(crate) fn has_action(&mut self, rfcomm: &mut Rfcomm) -> bool {
+    pub(crate) fn has_action<const D: usize, const T: usize, const R: usize, const E: usize>(
+        &mut self,
+        rfcomm: &mut RfcommSession<D, T, R, E>,
+    ) -> bool {
         self.next_action_kind(rfcomm).is_some()
     }
 
@@ -54,7 +66,15 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
     ///
     /// This is the single source of truth shared by [`Self::poll_action`] and
     /// [`Self::has_action`], including the pacing underrun side effect.
-    pub(super) fn next_action_kind(&mut self, rfcomm: &mut Rfcomm) -> Option<ActionKind> {
+    pub(super) fn next_action_kind<
+        const D: usize,
+        const T: usize,
+        const R: usize,
+        const E: usize,
+    >(
+        &mut self,
+        rfcomm: &mut RfcommSession<D, T, R, E>,
+    ) -> Option<ActionKind> {
         self.flush_at(rfcomm);
 
         if !self.control.is_empty() {
@@ -84,11 +104,16 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
         self.emit(HfpEvent::Error(Error::Rfcomm(error)));
     }
 
-    pub(crate) fn handle_core_event(
+    pub(crate) fn handle_core_event<
+        const D: usize,
+        const T: usize,
+        const R: usize,
+        const E: usize,
+    >(
         &mut self,
         now: Instant,
         event: &Event<'_>,
-        rfcomm: &mut Rfcomm,
+        rfcomm: &mut RfcommSession<D, T, R, E>,
     ) -> Result<(), Error> {
         self.now = now;
         if let Some(link) = event.link() {

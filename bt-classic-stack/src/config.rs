@@ -24,6 +24,28 @@ use bt_classic_spp::SppConfig;
 /// the umbrella raises the shared session's information-field size.
 pub const DEFAULT_RFCOMM_FRAME_SIZE: u16 = 512;
 
+/// The default number of RFCOMM DLCs tracked by the shared session.
+pub const DEFAULT_RFCOMM_DLCS: usize = 8;
+/// The default per-DLC RFCOMM transmit capacity.
+pub const DEFAULT_RFCOMM_TX_CAPACITY: usize = 1024;
+/// The default RFCOMM receive backlog.
+pub const DEFAULT_RFCOMM_RX_BACKLOG: usize = 1024;
+/// The default shared RFCOMM event-queue capacity.
+pub const DEFAULT_RFCOMM_EVENTS: usize = 16;
+/// The default largest SCO packet the Audio Gateway engines can return.
+pub const DEFAULT_AUDIO_SCO_PACKET: usize = 60;
+/// The default HFP/HSP application event-queue capacity.
+pub const DEFAULT_AUDIO_EVENTS: usize = 16;
+/// The default SPP application event-queue capacity.
+pub const DEFAULT_SPP_EVENTS: usize = 16;
+
+#[cfg(feature = "hfp")]
+const _: () = assert!(DEFAULT_AUDIO_SCO_PACKET == bt_classic_hfp::hsp::DEFAULT_SCO_PACKET);
+#[cfg(feature = "hfp")]
+const _: () = assert!(DEFAULT_AUDIO_EVENTS == bt_classic_hfp::hsp::DEFAULT_MAX_EVENTS);
+#[cfg(feature = "spp")]
+const _: () = assert!(DEFAULT_SPP_EVENTS == 16);
+
 /// Configuration for the profiles enabled in a [`crate::BluetoothStack`].
 ///
 /// Every field is optional so an application can build a feature-enabled crate
@@ -55,8 +77,10 @@ pub struct Config {
 /// The HFP and HSP Audio Gateway configuration.
 ///
 /// Both engines always exist because they share the RFCOMM routing table. The
-/// `hfp` and `hsp` crate features select which profile is enabled by
-/// [`crate::BluetoothStack::listen`]. The server channels must differ.
+/// `hfp_enabled` and `hsp_enabled` flags select which profiles
+/// [`crate::BluetoothStack::listen`] enables; either role can also be selected
+/// at listen time with [`crate::BluetoothStack::listen_for`]. The server
+/// channels must differ.
 #[cfg(feature = "hfp")]
 #[derive(Clone, Copy, Debug)]
 pub struct AgConfig {
@@ -64,6 +88,12 @@ pub struct AgConfig {
     pub hfp: HfpConfig,
     /// HSP Audio Gateway configuration.
     pub hsp: HspConfig,
+    /// Enable the HFP Audio Gateway in [`crate::BluetoothStack::listen`].
+    pub hfp_enabled: bool,
+    /// Enable the HSP Audio Gateway in [`crate::BluetoothStack::listen`].
+    ///
+    /// Ignored in a build without the `hsp` crate feature.
+    pub hsp_enabled: bool,
 }
 
 #[cfg(feature = "hfp")]
@@ -72,6 +102,8 @@ impl Default for AgConfig {
         Self {
             hfp: HfpConfig::audio_gateway(3),
             hsp: HspConfig::audio_gateway(4),
+            hfp_enabled: true,
+            hsp_enabled: true,
         }
     }
 }
@@ -84,6 +116,8 @@ impl AgConfig {
         Self {
             hfp: HfpConfig::audio_gateway(hfp_server_channel),
             hsp: HspConfig::audio_gateway(hsp_server_channel),
+            hfp_enabled: true,
+            hsp_enabled: true,
         }
     }
 
@@ -95,6 +129,14 @@ impl AgConfig {
     ) -> Self {
         self.hfp.security = security;
         self.hsp.security = security;
+        self
+    }
+
+    /// Selects which roles [`crate::BluetoothStack::listen`] enables.
+    #[must_use]
+    pub const fn with_roles(mut self, hfp: bool, hsp: bool) -> Self {
+        self.hfp_enabled = hfp;
+        self.hsp_enabled = hsp;
         self
     }
 }

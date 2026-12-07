@@ -1,7 +1,7 @@
 //! The composed Bluetooth Classic stack.
 
 use bt_classic_core::{Event, Instant, OwnerId, PendingActions, RoutedEvent, StackOps};
-use bt_classic_rfcomm::{DefaultRfcommSession, MAX_DATA_EVENT, RfcommEvent};
+use bt_classic_rfcomm::{MAX_DATA_EVENT, RfcommEvent, RfcommSession};
 
 #[cfg(feature = "a2dp")]
 use bt_classic_a2dp::{AVDTP_PSM, DefaultSource};
@@ -12,9 +12,15 @@ use bt_classic_hfp::HspState;
 #[cfg(feature = "hfp")]
 use bt_classic_hfp::{AudioProfile, GatewayCore, HfpState};
 #[cfg(feature = "spp")]
-use bt_classic_spp::{DefaultSppCore, SppEvent, SppState};
+use bt_classic_spp::{SppCore, SppEvent, SppState};
 
-use crate::config::{Config, Media};
+#[cfg(feature = "hfp")]
+use crate::config::AgConfig;
+use crate::config::{
+    Config, DEFAULT_AUDIO_EVENTS, DEFAULT_AUDIO_SCO_PACKET, DEFAULT_RFCOMM_DLCS,
+    DEFAULT_RFCOMM_EVENTS, DEFAULT_RFCOMM_RX_BACKLOG, DEFAULT_RFCOMM_TX_CAPACITY,
+    DEFAULT_SPP_EVENTS, Media,
+};
 use crate::error::Error;
 
 /// The owner assigned to the one shared RFCOMM multiplexer.
@@ -93,6 +99,45 @@ impl DlciTable {
     }
 }
 
+/// The HFP/HSP roles enabled at listen time.
+#[cfg(feature = "hfp")]
+#[derive(Clone, Copy, Debug)]
+struct AudioRoles {
+    hfp: bool,
+    hsp: bool,
+}
+
+#[cfg(feature = "hfp")]
+impl AudioRoles {
+    const NONE: Self = Self {
+        hfp: false,
+        hsp: false,
+    };
+
+    fn from_config(config: Option<AgConfig>) -> Self {
+        match config {
+            Some(config) => Self {
+                hfp: config.hfp_enabled,
+                hsp: config.hsp_enabled,
+            },
+            None => Self::NONE,
+        }
+    }
+
+    const fn only(profile: AudioProfile) -> Self {
+        match profile {
+            AudioProfile::Hfp => Self {
+                hfp: true,
+                hsp: false,
+            },
+            AudioProfile::Hsp => Self {
+                hfp: false,
+                hsp: true,
+            },
+        }
+    }
+}
+
 /// A composed stack that owns one RFCOMM multiplexer and a configurable set of
 /// profile facades.
 ///
@@ -100,8 +145,21 @@ impl DlciTable {
 /// which compiled profiles are actually constructed. One `BluetoothStack`
 /// represents one controller and one active ACL link at a time, matching the
 /// single-session model of the profile crates.
-pub struct BluetoothStack<'a> {
-    rfcomm: DefaultRfcommSession,
+///
+/// The const parameters bound the shared session and the profile queues so a
+/// constrained target can shrink them. Use [`DefaultBluetoothStack`] for the
+/// profile crates' default capacities.
+pub struct BluetoothStack<
+    'a,
+    const RFCOMM_DLCS: usize = DEFAULT_RFCOMM_DLCS,
+    const RFCOMM_TX_CAPACITY: usize = DEFAULT_RFCOMM_TX_CAPACITY,
+    const RFCOMM_RX_BACKLOG: usize = DEFAULT_RFCOMM_RX_BACKLOG,
+    const RFCOMM_EVENTS: usize = DEFAULT_RFCOMM_EVENTS,
+    const AUDIO_SCO_PACKET: usize = DEFAULT_AUDIO_SCO_PACKET,
+    const AUDIO_EVENTS: usize = DEFAULT_AUDIO_EVENTS,
+    const SPP_EVENTS: usize = DEFAULT_SPP_EVENTS,
+> {
+    rfcomm: RfcommSession<RFCOMM_DLCS, RFCOMM_TX_CAPACITY, RFCOMM_RX_BACKLOG, RFCOMM_EVENTS>,
     pending: PendingActions,
     dlcis: DlciTable,
     #[cfg(feature = "a2dp")]
@@ -109,16 +167,47 @@ pub struct BluetoothStack<'a> {
     #[cfg(feature = "avrcp")]
     avrcp: Option<DefaultAvrcpTarget>,
     #[cfg(feature = "hfp")]
-    audio_gateway: Option<GatewayCore<'a>>,
+    audio_gateway: Option<GatewayCore<'a, AUDIO_SCO_PACKET, AUDIO_EVENTS>>,
+    #[cfg(feature = "hfp")]
+    audio_roles: AudioRoles,
     #[cfg(feature = "spp")]
-    spp: Option<DefaultSppCore>,
+    spp: Option<SppCore<SPP_EVENTS>>,
     marker: core::marker::PhantomData<&'a ()>,
 }
 
-/// The default composed stack type.
-pub type DefaultBluetoothStack<'a> = BluetoothStack<'a>;
+/// The composed stack with the profile crates' default capacities.
+pub type DefaultBluetoothStack<'a> = BluetoothStack<
+    'a,
+    DEFAULT_RFCOMM_DLCS,
+    DEFAULT_RFCOMM_TX_CAPACITY,
+    DEFAULT_RFCOMM_RX_BACKLOG,
+    DEFAULT_RFCOMM_EVENTS,
+    DEFAULT_AUDIO_SCO_PACKET,
+    DEFAULT_AUDIO_EVENTS,
+    DEFAULT_SPP_EVENTS,
+>;
 
-impl<'a> BluetoothStack<'a> {
+impl<
+    'a,
+    const RFCOMM_DLCS: usize,
+    const RFCOMM_TX_CAPACITY: usize,
+    const RFCOMM_RX_BACKLOG: usize,
+    const RFCOMM_EVENTS: usize,
+    const AUDIO_SCO_PACKET: usize,
+    const AUDIO_EVENTS: usize,
+    const SPP_EVENTS: usize,
+>
+    BluetoothStack<
+        'a,
+        RFCOMM_DLCS,
+        RFCOMM_TX_CAPACITY,
+        RFCOMM_RX_BACKLOG,
+        RFCOMM_EVENTS,
+        AUDIO_SCO_PACKET,
+        AUDIO_EVENTS,
+        SPP_EVENTS,
+    >
+{
     /// Creates a stack from a profile configuration and the caller's PCM
     /// buffers.
     ///
@@ -130,7 +219,12 @@ impl<'a> BluetoothStack<'a> {
         let _ = &mut media;
         let mut rfcomm_config = config.rfcomm;
         rfcomm_config.auto_accept = false;
-        let rfcomm = DefaultRfcommSession::new(rfcomm_config)?;
+        let rfcomm = RfcommSession::<
+            RFCOMM_DLCS,
+            RFCOMM_TX_CAPACITY,
+            RFCOMM_RX_BACKLOG,
+            RFCOMM_EVENTS,
+        >::new(rfcomm_config)?;
 
         #[cfg(feature = "a2dp")]
         let a2dp = match config.a2dp {
@@ -150,13 +244,18 @@ impl<'a> BluetoothStack<'a> {
                 let (hfp, hsp) = media
                     .take_audio_gateway()
                     .ok_or(Error::MissingMedia("audio gateway"))?;
-                Some(GatewayCore::new(gateway.hfp, gateway.hsp, hfp, hsp)?)
+                Some(GatewayCore::<AUDIO_SCO_PACKET, AUDIO_EVENTS>::new(
+                    gateway.hfp,
+                    gateway.hsp,
+                    hfp,
+                    hsp,
+                )?)
             }
             None => None,
         };
 
         #[cfg(feature = "spp")]
-        let spp = config.spp.map(DefaultSppCore::new).transpose()?;
+        let spp = config.spp.map(SppCore::<SPP_EVENTS>::new).transpose()?;
 
         Ok(Self {
             rfcomm,
@@ -168,6 +267,8 @@ impl<'a> BluetoothStack<'a> {
             avrcp,
             #[cfg(feature = "hfp")]
             audio_gateway,
+            #[cfg(feature = "hfp")]
+            audio_roles: AudioRoles::from_config(config.audio_gateway),
             #[cfg(feature = "spp")]
             spp,
             marker: core::marker::PhantomData,
@@ -201,6 +302,10 @@ impl<'a> BluetoothStack<'a> {
     }
 
     /// Starts listening and accepting for every enabled profile.
+    ///
+    /// The HFP/HSP roles come from [`AgConfig::hfp_enabled`] and
+    /// [`AgConfig::hsp_enabled`]. Use [`Self::listen_for`] to select one audio
+    /// profile at runtime instead.
     #[allow(unused_variables)]
     pub fn listen(&mut self, now: Instant) -> Result<(), Error> {
         #[cfg(feature = "avrcp")]
@@ -210,14 +315,16 @@ impl<'a> BluetoothStack<'a> {
 
         #[cfg(feature = "hfp")]
         if let Some(gateway) = self.audio_gateway.as_mut() {
-            #[cfg(feature = "hsp")]
-            {
-                gateway.listen(now, &mut self.rfcomm)?;
-            }
-            #[cfg(not(feature = "hsp"))]
-            {
+            let roles = self.audio_roles;
+            if roles.hfp {
                 gateway.listen_for(now, AudioProfile::Hfp, &mut self.rfcomm)?;
             }
+            #[cfg(feature = "hsp")]
+            if roles.hsp {
+                gateway.listen_for(now, AudioProfile::Hsp, &mut self.rfcomm)?;
+            }
+            #[cfg(not(feature = "hsp"))]
+            let _ = roles.hsp;
         }
 
         #[cfg(feature = "spp")]
@@ -226,6 +333,31 @@ impl<'a> BluetoothStack<'a> {
         }
 
         Ok(())
+    }
+
+    /// Starts listening with only one HFP/HSP Audio Gateway profile enabled.
+    ///
+    /// This is the runtime counterpart to the [`AgConfig`] role flags. Call it
+    /// instead of [`Self::listen`] to select one audio profile at listen time;
+    /// it then starts the non-audio profiles exactly as [`Self::listen`] does.
+    /// The other audio engine stays constructed but is not enabled, so its
+    /// server channel is not registered. Roles already enabled by an earlier
+    /// [`Self::listen`] call are not disabled; to suppress a role from the
+    /// start, set its [`AgConfig`] flag before listening.
+    ///
+    /// Returns [`Error::Unsupported`] when no Audio Gateway is configured, or
+    /// when `profile` is HSP in a build without the `hsp` feature.
+    #[cfg(feature = "hfp")]
+    pub fn listen_for(&mut self, now: Instant, profile: AudioProfile) -> Result<(), Error> {
+        if self.audio_gateway.is_none() {
+            return Err(Error::Unsupported("audio gateway"));
+        }
+        #[cfg(not(feature = "hsp"))]
+        if profile == AudioProfile::Hsp {
+            return Err(Error::Unsupported("HSP"));
+        }
+        self.audio_roles = AudioRoles::only(profile);
+        self.listen(now)
     }
 
     /// Routes one core event to the facades that own it.
@@ -375,6 +507,34 @@ impl<'a> BluetoothStack<'a> {
         deadline
     }
 
+    /// Tears down the shared RFCOMM multiplexer and every RFCOMM profile.
+    ///
+    /// This closes every DLC on the one shared session (the HFP/HSP service
+    /// links and any SPP channel) and disconnects its L2CAP channel. It affects
+    /// every RFCOMM profile sharing the session, not just one. The A2DP and
+    /// AVRCP L2CAP channels are independent and stay open.
+    ///
+    /// The resulting [`RfcommEvent`]s are drained and delivered to the facades,
+    /// and the per-DLC routing table is cleared. The session may queue an L2CAP
+    /// disconnect action; run [`Self::service`] afterwards to apply it.
+    ///
+    /// A session with no open multiplexer is treated as already torn down.
+    pub fn disconnect_rfcomm(&mut self, now: Instant) -> Result<(), Error> {
+        let result = self.rfcomm.disconnect(now);
+        self.dlcis.clear_all();
+        #[cfg(feature = "hfp")]
+        if let Some(gateway) = self.audio_gateway.as_mut() {
+            gateway.clear_dlcis();
+        }
+        self.drain_rfcomm(now);
+        match result {
+            Ok(()) => Ok(()),
+            Err(bt_classic_rfcomm::Error::UnexpectedState)
+            | Err(bt_classic_rfcomm::Error::NotFound) => Ok(()),
+            Err(error) => Err(Error::Rfcomm(error)),
+        }
+    }
+
     /// Returns whether any enabled profile uses the shared RFCOMM session.
     #[must_use]
     pub fn uses_rfcomm(&self) -> bool {
@@ -407,19 +567,26 @@ impl<'a> BluetoothStack<'a> {
 
     /// Returns the combined HFP/HSP Audio Gateway core, when enabled.
     ///
-    /// The caller still drives session operations (`poll_action`, `listen`,
-    /// `connect`, `handle_core_event`) through [`BluetoothStack`] so the shared
-    /// multiplexer keeps its routing state.
+    /// The caller can drive profile-specific state and control through the
+    /// returned core. Session operations (`listen`, `poll_action`, `connect`,
+    /// `handle_core_event`, `disconnect`) still go through [`BluetoothStack`] so
+    /// the shared multiplexer keeps its routing state.
     #[cfg(feature = "hfp")]
     #[must_use]
-    pub fn audio_gateway(&mut self) -> Option<&mut GatewayCore<'a>> {
+    pub fn audio_gateway(
+        &mut self,
+    ) -> Option<&mut GatewayCore<'a, AUDIO_SCO_PACKET, AUDIO_EVENTS>> {
         self.audio_gateway.as_mut()
     }
 
     /// Returns the SPP serial port view, when enabled.
     #[cfg(feature = "spp")]
     #[must_use]
-    pub fn spp(&mut self) -> Option<SppView<'_>> {
+    pub fn spp<'s>(
+        &'s mut self,
+    ) -> Option<
+        SppView<'s, RFCOMM_DLCS, RFCOMM_TX_CAPACITY, RFCOMM_RX_BACKLOG, RFCOMM_EVENTS, SPP_EVENTS>,
+    > {
         let core = self.spp.as_mut()?;
         Some(SppView {
             core,
@@ -685,7 +852,27 @@ impl<'a> BluetoothStack<'a> {
     }
 }
 
-impl BluetoothStack<'_> {
+impl<
+    'a,
+    const RFCOMM_DLCS: usize,
+    const RFCOMM_TX_CAPACITY: usize,
+    const RFCOMM_RX_BACKLOG: usize,
+    const RFCOMM_EVENTS: usize,
+    const AUDIO_SCO_PACKET: usize,
+    const AUDIO_EVENTS: usize,
+    const SPP_EVENTS: usize,
+>
+    BluetoothStack<
+        'a,
+        RFCOMM_DLCS,
+        RFCOMM_TX_CAPACITY,
+        RFCOMM_RX_BACKLOG,
+        RFCOMM_EVENTS,
+        AUDIO_SCO_PACKET,
+        AUDIO_EVENTS,
+        SPP_EVENTS,
+    >
+{
     /// Returns whether the shared session is listening on `server_channel`.
     #[must_use]
     pub fn is_listening_on(&self, server_channel: u8) -> bool {
@@ -748,13 +935,29 @@ enum Step {
 /// The view borrows the facade and the session together, so the application
 /// can drive SPP control and data transfer without touching the multiplexer.
 #[cfg(feature = "spp")]
-pub struct SppView<'s> {
-    core: &'s mut DefaultSppCore,
-    rfcomm: &'s mut DefaultRfcommSession,
+pub struct SppView<
+    's,
+    const RFCOMM_DLCS: usize,
+    const RFCOMM_TX_CAPACITY: usize,
+    const RFCOMM_RX_BACKLOG: usize,
+    const RFCOMM_EVENTS: usize,
+    const SPP_EVENTS: usize,
+> {
+    core: &'s mut SppCore<SPP_EVENTS>,
+    rfcomm:
+        &'s mut RfcommSession<RFCOMM_DLCS, RFCOMM_TX_CAPACITY, RFCOMM_RX_BACKLOG, RFCOMM_EVENTS>,
 }
 
 #[cfg(feature = "spp")]
-impl SppView<'_> {
+impl<
+    's,
+    const RFCOMM_DLCS: usize,
+    const RFCOMM_TX_CAPACITY: usize,
+    const RFCOMM_RX_BACKLOG: usize,
+    const RFCOMM_EVENTS: usize,
+    const SPP_EVENTS: usize,
+> SppView<'s, RFCOMM_DLCS, RFCOMM_TX_CAPACITY, RFCOMM_RX_BACKLOG, RFCOMM_EVENTS, SPP_EVENTS>
+{
     /// Returns the current SPP state.
     #[must_use]
     pub fn state(&self) -> SppState {

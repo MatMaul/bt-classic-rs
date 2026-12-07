@@ -7,8 +7,13 @@ independent facades over the shared RFCOMM session and SCO audio path.
 - HSP 1.2: Headset (HS) and Audio Gateway (AG), RFCOMM AT commands, SCO audio.
 - HFP: Hands-Free (HF) and Audio Gateway (AG), the Service Level Connection
   (SLC), indicators, call control, volume, and CVSD or mSBC audio.
-- `bt_classic_hfp::AudioGateway` combines both profiles over one shared
-  `RfcommSession`.
+- `bt_classic_hfp::GatewayCore` holds both Audio Gateway engines and the
+  routing table over a caller-owned `RfcommSession`. It does not own a session
+  itself.
+
+Profile crates expose single-profile facades and session-less cores;
+combinations of profiles that share one RFCOMM multiplexer live in
+`bt-classic-stack`.
 
 ## HSP 1.2
 
@@ -86,9 +91,12 @@ Audio:
 
 - HFP and HSP share the RFCOMM L2CAP PSM (`0x0003`) and demultiplex by server
   channel.
-- `bt_classic_hfp::AudioGateway` owns one `RfcommSession`, registers one server
-  channel per profile, and routes each inbound DLCI to the HFP or HSP engine.
-  The two channels must differ, and the SDP records advertise them.
+- `bt_classic_hfp::GatewayCore` holds the HFP and HSP engines and the routing
+  table, registering one server channel per profile and routing each inbound
+  DLCI to the owning engine. It does not own a session: the caller owns one
+  `RfcommSession` and passes it to `listen`, `listen_for`,
+  `handle_core_event`, `poll_action`, `handle_timeout`, and `disconnect`. The
+  two channels must differ, and the SDP records advertise them.
 - The shared session is built with `auto_accept = false` so the gateway accepts
   inbound DLCs itself and reports `RfcommEvent::Incoming` with the server
   channel. SCO events go to the profile whose SLC opened first, because the core
@@ -99,8 +107,12 @@ Audio:
   and HFP-only calls cannot be made on the HSP view. `HspView` is narrowband
   and has only the 8-bit PCM accessors; `HfpView` also has the 16-bit ones.
   Session operations (`poll_action`, `poll_event`, `handle_core_event`,
-  `handle_timeout`, `disconnect`, `next_deadline`) stay on `AudioGateway`
-  because they use the shared RFCOMM session.
+  `handle_timeout`, `disconnect`, `next_deadline`) stay on `GatewayCore`
+  because they take the shared RFCOMM session.
+- A composed application reaches this core through
+  `bt_classic_stack::BluetoothStack`, which owns the session, enables HFP and/or
+  HSP at listen time with `AgConfig` role flags or `BluetoothStack::listen_for`,
+  and composes the gateway with SPP over the same multiplexer.
 
 ## Service records
 
@@ -241,30 +253,30 @@ accepts an optional `name: b"..."` override; `SERVICE_NAME` and
   implement are `AtCommand::Unsupported`, not `AtCommand::Invalid`. The Audio
   Gateway answers `ERROR` without incrementing `protocol_errors`. Peers query
   optional commands such as `AT+COPS?` during SLC.
-- **Shared RFCOMM session:** `bt_classic_hfp::AudioGateway` owns one
-  `RfcommSession` and registers one server channel per profile; the two
-  channels must differ and the SDP records must advertise them. It builds the
-  session with `auto_accept = false` so it can accept inbound DLCs itself and
-  route them by server channel (`RfcommEvent::Incoming`), then feeds the
-  selected engine `ChannelOpened`/`Data`/`Closed`. Do not create two RFCOMM
-  facades for one link: each owns a multiplexer and they would both accept the
-  same L2CAP channel. SCO events are routed only to the first profile whose SLC
-  opened because the core has one synchronous link per ACL connection.
-- **Session-less gateway:** `GatewayCore` is the same state machine without an
-  owned session. Every session operation takes `&mut RfcommSession`, matching
-  the OBEX RFCOMM adapter. `bt-classic-stack` uses it so HFP, HSP, SPP, and the
-  OBEX profiles share one multiplexer. The engines and both gateways use
-  `bt_classic_rfcomm::DefaultRfcommSession` (8 DLCs, 1024-byte TX/RX, 16 events)
-  so that shared session can carry every channel.
+- **Shared RFCOMM session:** `bt_classic_hfp::GatewayCore` registers one server
+  channel per Audio Gateway profile over a caller-owned `RfcommSession`; the two
+  channels must differ and the SDP records must advertise them. The composed
+  application builds the session with `auto_accept = false` so the gateway can
+  accept inbound DLCs itself and route them by server channel
+  (`RfcommEvent::Incoming`), then feeds the selected engine
+  `ChannelOpened`/`Data`/`Closed`. Do not create two RFCOMM facades for one link:
+  each owns a multiplexer and they would both accept the same L2CAP channel. SCO
+  events are routed only to the first profile whose SLC opened because the core
+  has one synchronous link per ACL connection.
+- **Session-less gateway:** `GatewayCore` takes `&mut RfcommSession` on every
+  session operation, matching the OBEX RFCOMM adapter. `bt-classic-stack` owns
+  the session so HFP, HSP, SPP, and the OBEX profiles can share one multiplexer.
+  `GatewayCore` accepts any `RfcommSession` capacities, so the umbrella's const
+  generics can shrink the session for constrained targets.
 - **AG-initiated SLC:** both HFP and HSP let either side open the service-level
   connection. A headset that only probes A2DP and never opens RFCOMM by itself
-  is served by `HfpAudioGateway::connect` / `HspAudioGateway::connect` (or the
-  combined `AudioGateway::connect_hfp` / `connect_hsp`), which discovers the
-  peer's Hands-Free (`0x111E`) or Headset (`0x1108`) record and opens the DLC on
-  its RFCOMM server channel. `HfpHandsFree::listen` and `HspHeadset::listen`
-  accept an Audio-Gateway-initiated SLC, and the AG's own `listen` still covers
-  the headset-initiated direction. Do not page the headset to force the SLC;
-  paging leaves it idle on a link it never uses for the profile.
+  is served by `HfpAudioGateway::connect` / `HspAudioGateway::connect` (or
+  `GatewayCore::connect_hfp` / `connect_hsp`), which discovers the peer's
+  Hands-Free (`0x111E`) or Headset (`0x1108`) record and opens the DLC on its
+  RFCOMM server channel. `HfpHandsFree::listen` and `HspHeadset::listen` accept
+  an Audio-Gateway-initiated SLC, and the AG's own `listen` still covers the
+  headset-initiated direction. Do not page the headset to force the SLC; paging
+  leaves it idle on a link it never uses for the profile.
 - **HFP mSBC payload fidelity:** `wideband_pcm_round_trip_keeps_the_tone`
   (`stack_hfp.rs`) runs a tone through the Audio Gateway's encoder, the H2
   framing, the Hands-Free unit's decoder, and asserts the decoded pitch. Use it

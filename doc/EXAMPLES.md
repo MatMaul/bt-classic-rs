@@ -7,7 +7,9 @@ The `examples-embassy-linux` crate is unpublished. It drives the profiles throug
 
 `audio_source` always advertises all four services in SDP (A2DP Audio Source,
 AVRCP Target, HFP Audio Gateway on RFCOMM channel 3, and HSP Audio Gateway on
-RFCOMM channel 4) and serves whichever one the peer uses:
+RFCOMM channel 4) and serves whichever one the peer uses. It drives the composed
+`bt_classic_stack::BluetoothStack`, which owns the one shared RFCOMM
+multiplexer and routes core events and actions for it:
 
 - an A2DP sink gets a 440 Hz tone for a short preview after AVDTP setup;
 - a headset or speaker acting as the AVRCP controller drives the local player
@@ -73,7 +75,7 @@ connection.
 The HFP and HSP selections set `ScanEnable::Page`, `auto_accept_connections =
 true`, `accept_incoming_sco = true`, and a smartphone Class of Device
 (`0x5a020c`), because a real headset is the client in HFP/HSP. Call
-`AudioGateway::listen`/`listen_for` in the first post-`Ready` service pass,
+`BluetoothStack::listen`/`listen_for` in the first post-`Ready` service pass,
 before the ACL link arrives, or the headset's RFCOMM request can be rejected
 because no server channel is registered yet.
 
@@ -111,8 +113,9 @@ cargo run -p examples-embassy-linux --example composed_source -- 0 AA:BB:CC:DD:E
 ```
 
 The example pages the peer, starts A2DP when the link is up, streams a 440 Hz
-tone, and prints AVRCP target, Audio Gateway, and SPP events. It is smaller than
-`audio_source` on purpose: it demonstrates the composed integration surface.
+tone, and prints AVRCP target, Audio Gateway, and SPP events. It is a smaller
+companion to `audio_source`, which now drives the same composed stack while
+keeping the full call flow.
 
 
 - **Example link security:** `bt_classic_core::SecurityManager` authenticates
@@ -159,7 +162,7 @@ tone, and prints AVRCP target, Audio Gateway, and SPP events. It is smaller than
   (`hfp_audio_gateway_record!`, `hsp_audio_gateway_record!`) and listens on its
   RFCOMM server channel; the headset opens the service-level connection and,
   for HFP, answers `RING` with `ATA` (HSP uses `AT+CKPD`). Call
-  `AudioGateway::listen`/`listen_for` in the first post-`Ready` service pass,
+  `BluetoothStack::listen`/`listen_for` in the first post-`Ready` service pass,
   before the ACL link arrives, or the headset's RFCOMM request can be rejected
   because no server channel is registered yet.
 - **Example Audio Gateway link setup:** the `StackConfig` defaults leave the
@@ -178,9 +181,9 @@ tone, and prints AVRCP target, Audio Gateway, and SPP events. It is smaller than
   A2DP source is the client. The example serves the A2DP source and the AVRCP
   target in **every** selection because it always advertises them, and a headset
   that probes A2DP and finds no stream hangs up before it opens the HFP SLC.
-  When the A2DP stream starts, the example asks the Audio Gateway to open the
-  HFP SLC (`AudioGateway::connect_hfp`), or the HSP SLC in `--hsp` mode, because
-  some headsets never open RFCOMM themselves. The example plays a short A2DP
+  When the A2DP stream starts, the example asks the Audio Gateway core to open
+  the HFP SLC (`GatewayCore::connect_hfp`), or the HSP SLC in `--hsp` mode,
+  because some headsets never open RFCOMM themselves. The example plays a short A2DP
   preview before simulating an incoming call; the call timer is anchored to the
   `A2dpEvent::Streaming` event and falls back to the SLC when no stream ever
   starts. Ringing suspends the A2DP stream before the SCO/eSCO setup, the way a

@@ -54,7 +54,7 @@ Per-unit costs:
 | `Spp` | 10,384 | RFCOMM 2 × 1,024-B DLC TX + 1,024 RX backlog + event queue |
 | `HfpHandsFree` / `HfpAudioGateway` | 12,336 | RFCOMM + SBC 4,064 + AT TX 512; PCM rings are caller-provided |
 | `HspHeadset` / `HspAudioGateway` | 6,512 | RFCOMM + AT TX 128; PCM rings are caller-provided |
-| `AudioGateway` (combined) | 14,240 | shared RFCOMM + HFP engine + HSP engine; both PCM pairs are caller-provided |
+| `GatewayCore` (combined HFP/HSP) | 14,240 | HFP engine + HSP engine + routing table; the RFCOMM session and both PCM pairs are caller-provided |
 | `AvrcpController` / `AvrcpTarget` | 9,072 | metadata 2 × 512 + two AVCTP channels; no cover-art state |
 | `AvrcpTarget` with `SmallBufferProfile` | 5,072 | 256-B messages, 336-B packets, 256-B metadata |
 | `AvrcpCoverArt` | 7,904 | 8 × 512-B event bodies + 4 × 512-B out packets |

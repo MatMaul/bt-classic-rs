@@ -23,11 +23,12 @@ use crate::error::Error;
 use crate::hsp::queue::ByteQueue;
 use bt_classic_core::pcm::{PcmBuffers, PcmRing};
 
-/// The shared RFCOMM session type used by the HFP engines.
+/// The shared RFCOMM session type owned by the standalone HFP facades.
 ///
 /// It matches [`bt_classic_rfcomm::DefaultRfcommSession`] so an application can
-/// hand the same session to the combined Audio Gateway, SPP, and the OBEX
-/// profiles. A HFP-only build can still shrink the session in the core stack.
+/// hand the same session to SPP and the OBEX profiles. The session-less
+/// [`crate::GatewayCore`] accepts any [`RfcommSession`] capacities, so a
+/// composed application can shrink it for a constrained target.
 pub type Rfcomm = RfcommSession<8, 1024, 1024, 16>;
 
 const HF_FEATURE_CODEC_NEGOTIATION: u32 = 1 << 7;

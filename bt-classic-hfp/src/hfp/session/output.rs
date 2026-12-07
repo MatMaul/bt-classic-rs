@@ -110,7 +110,10 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
         Ok(())
     }
 
-    pub(crate) fn flush_at(&mut self, rfcomm: &mut Rfcomm) {
+    pub(crate) fn flush_at<const D: usize, const T: usize, const R: usize, const E: usize>(
+        &mut self,
+        rfcomm: &mut RfcommSession<D, T, R, E>,
+    ) {
         let Some(dlci) = self.dlci else {
             return;
         };

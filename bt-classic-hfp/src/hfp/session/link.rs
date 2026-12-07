@@ -3,11 +3,11 @@
 use super::*;
 
 impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EVENTS> {
-    pub(super) fn on_connected(
+    pub(super) fn on_connected<const D: usize, const T: usize, const R: usize, const E: usize>(
         &mut self,
         handle: ConnHandle,
         addr: BdAddr,
-        rfcomm: &mut Rfcomm,
+        rfcomm: &mut RfcommSession<D, T, R, E>,
     ) -> Result<(), Error> {
         if self.handle.is_some() && self.handle != Some(handle) {
             return Ok(());
@@ -53,11 +53,11 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
         Ok(())
     }
 
-    pub(super) fn on_security(
+    pub(super) fn on_security<const D: usize, const T: usize, const R: usize, const E: usize>(
         &mut self,
         handle: ConnHandle,
         state: SecurityState,
-        rfcomm: &mut Rfcomm,
+        rfcomm: &mut RfcommSession<D, T, R, E>,
     ) -> Result<(), Error> {
         if self.handle.is_some() && self.handle != Some(handle) {
             return Ok(());
@@ -70,7 +70,10 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
         Ok(())
     }
 
-    pub(super) fn link_ready(&mut self, rfcomm: &mut Rfcomm) -> Result<(), Error> {
+    pub(super) fn link_ready<const D: usize, const T: usize, const R: usize, const E: usize>(
+        &mut self,
+        rfcomm: &mut RfcommSession<D, T, R, E>,
+    ) -> Result<(), Error> {
         let Some(handle) = self.handle else {
             return Err(Error::UnexpectedState);
         };
@@ -108,11 +111,11 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
         Ok(())
     }
 
-    pub(super) fn begin_rfcomm(
+    pub(super) fn begin_rfcomm<const D: usize, const T: usize, const R: usize, const E: usize>(
         &mut self,
         handle: ConnHandle,
         channel: u8,
-        rfcomm: &mut Rfcomm,
+        rfcomm: &mut RfcommSession<D, T, R, E>,
     ) -> Result<(), Error> {
         self.state = HfpState::Connecting;
         rfcomm.connect(self.now, handle, channel)?;

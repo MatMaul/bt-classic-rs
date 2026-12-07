@@ -101,11 +101,12 @@ Where the implementation lives. Paths are relative to the repository root.
   (`sdp.rs`). The engine is split into `api`, `roles`, `pcm`, `polling`,
   `link`, `at`, `slc`, `indicators`, `output`, `codec`, `audio`, and `events`
   submodules.
-- `bt-classic-hfp/src/gateway.rs` — the combined `AudioGateway` facade and the
-  session-less `GatewayCore`: an HFP engine and an HSP engine, server-channel
-  dispatch, profile selection, the combined input/event/action types, and the
-  `HfpView`/`HspView` typed profile accessors. `AudioGateway` owns one
-  `RfcommSession`; `GatewayCore` takes the caller's session on each call.
+- `bt-classic-hfp/src/gateway.rs` — the combined HFP/HSP Audio Gateway core
+  (`GatewayCore`): an HFP engine and an HSP engine, server-channel dispatch,
+  profile selection, the combined input/event/action types, and the
+  `HfpView`/`HspView` typed profile accessors. The core does not own a session;
+  every session operation takes `&mut RfcommSession`, and `bt-classic-stack`
+  supplies the shared multiplexer.
 - `bt-classic-avrcp/src/avctp.rs` — AVCTP transport header, fragmentation,
   reassembly, and transaction labels.
 - `bt-classic-avrcp/src/avc.rs` — AV/C ctype, subunit address, opcode, passthrough,

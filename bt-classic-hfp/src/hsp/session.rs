@@ -7,7 +7,7 @@ use bt_classic_core::{
     BdAddr, ChannelDirection, ConnHandle, Duration, Event, Instant, L2capAction, L2capEvent,
     LinkEvent, ScoLinkType, ScoParams, SecurityState, Status, sdp::SDP_PSM,
 };
-use bt_classic_rfcomm::{MAX_DATA_EVENT, RfcommEvent};
+use bt_classic_rfcomm::{MAX_DATA_EVENT, RfcommEvent, RfcommSession};
 
 use super::at::{AtCommand, AtParser};
 use super::queue::ByteQueue;
@@ -218,7 +218,11 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
 
     // ---- Role commands -------------------------------------------------
 
-    pub(crate) fn listen(&mut self, now: Instant, rfcomm: &mut Rfcomm) -> Result<(), Error> {
+    pub(crate) fn listen<const D: usize, const T: usize, const R: usize, const E: usize>(
+        &mut self,
+        now: Instant,
+        rfcomm: &mut RfcommSession<D, T, R, E>,
+    ) -> Result<(), Error> {
         self.now = now;
         if !matches!(
             self.state,
@@ -343,7 +347,11 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
         Ok(())
     }
 
-    pub(crate) fn disconnect(&mut self, now: Instant, rfcomm: &mut Rfcomm) -> Result<(), Error> {
+    pub(crate) fn disconnect<const D: usize, const T: usize, const R: usize, const E: usize>(
+        &mut self,
+        now: Instant,
+        rfcomm: &mut RfcommSession<D, T, R, E>,
+    ) -> Result<(), Error> {
         self.now = now;
         if let Some(handle) = self.handle {
             self.discovery.abort(handle);
@@ -433,7 +441,16 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
 
     // ---- Polling -------------------------------------------------------
 
-    pub(crate) fn poll_action<'b>(&'b mut self, rfcomm: &'b mut Rfcomm) -> Option<HspAction<'b>> {
+    pub(crate) fn poll_action<
+        'b,
+        const D: usize,
+        const T: usize,
+        const R: usize,
+        const E: usize,
+    >(
+        &'b mut self,
+        rfcomm: &'b mut RfcommSession<D, T, R, E>,
+    ) -> Option<HspAction<'b>> {
         match self.next_action_kind(rfcomm)? {
             ActionKind::Control => {
                 let action = self.control.pop_front()?;
@@ -476,7 +493,10 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
     /// shared session can pick the engine to poll without borrowing the
     /// session twice.
     #[must_use]
-    pub(crate) fn has_action(&mut self, rfcomm: &mut Rfcomm) -> bool {
+    pub(crate) fn has_action<const D: usize, const T: usize, const R: usize, const E: usize>(
+        &mut self,
+        rfcomm: &mut RfcommSession<D, T, R, E>,
+    ) -> bool {
         self.next_action_kind(rfcomm).is_some()
     }
 
@@ -484,7 +504,10 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
     ///
     /// This is the single source of truth shared by [`Self::poll_action`] and
     /// [`Self::has_action`], including the pacing underrun side effect.
-    fn next_action_kind(&mut self, rfcomm: &mut Rfcomm) -> Option<ActionKind> {
+    fn next_action_kind<const D: usize, const T: usize, const R: usize, const E: usize>(
+        &mut self,
+        rfcomm: &mut RfcommSession<D, T, R, E>,
+    ) -> Option<ActionKind> {
         self.flush_at(rfcomm);
 
         if !self.control.is_empty() {
@@ -514,11 +537,16 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
         self.emit(HspEvent::Error(Error::Rfcomm(error)));
     }
 
-    pub(crate) fn handle_core_event(
+    pub(crate) fn handle_core_event<
+        const D: usize,
+        const T: usize,
+        const R: usize,
+        const E: usize,
+    >(
         &mut self,
         now: Instant,
         event: &Event<'_>,
-        rfcomm: &mut Rfcomm,
+        rfcomm: &mut RfcommSession<D, T, R, E>,
     ) -> Result<(), Error> {
         self.now = now;
         if let Some(link) = event.link() {
@@ -610,11 +638,11 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
 
     // ---- Link handling -------------------------------------------------
 
-    fn on_connected(
+    fn on_connected<const D: usize, const T: usize, const R: usize, const E: usize>(
         &mut self,
         handle: ConnHandle,
         addr: BdAddr,
-        rfcomm: &mut Rfcomm,
+        rfcomm: &mut RfcommSession<D, T, R, E>,
     ) -> Result<(), Error> {
         if self.handle.is_some() && self.handle != Some(handle) {
             return Ok(());
@@ -662,11 +690,11 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
         Ok(())
     }
 
-    fn on_security(
+    fn on_security<const D: usize, const T: usize, const R: usize, const E: usize>(
         &mut self,
         handle: ConnHandle,
         state: SecurityState,
-        rfcomm: &mut Rfcomm,
+        rfcomm: &mut RfcommSession<D, T, R, E>,
     ) -> Result<(), Error> {
         if self.handle.is_some() && self.handle != Some(handle) {
             return Ok(());
@@ -679,7 +707,10 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
         Ok(())
     }
 
-    fn link_ready(&mut self, rfcomm: &mut Rfcomm) -> Result<(), Error> {
+    fn link_ready<const D: usize, const T: usize, const R: usize, const E: usize>(
+        &mut self,
+        rfcomm: &mut RfcommSession<D, T, R, E>,
+    ) -> Result<(), Error> {
         let Some(handle) = self.handle else {
             return Err(Error::UnexpectedState);
         };
@@ -717,11 +748,11 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
         Ok(())
     }
 
-    fn begin_rfcomm(
+    fn begin_rfcomm<const D: usize, const T: usize, const R: usize, const E: usize>(
         &mut self,
         handle: ConnHandle,
         channel: u8,
-        rfcomm: &mut Rfcomm,
+        rfcomm: &mut RfcommSession<D, T, R, E>,
     ) -> Result<(), Error> {
         self.state = HspState::Connecting;
         rfcomm.connect(self.now, handle, channel)?;
@@ -815,7 +846,11 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
     // The explicit `loop` keeps the RFCOMM event borrow short enough to copy
     // its payload before the session is mutated again.
     #[allow(clippy::while_let_loop)]
-    pub(crate) fn drain_rfcomm(&mut self, now: Instant, rfcomm: &mut Rfcomm) {
+    pub(crate) fn drain_rfcomm<const D: usize, const T: usize, const R: usize, const E: usize>(
+        &mut self,
+        now: Instant,
+        rfcomm: &mut RfcommSession<D, T, R, E>,
+    ) {
         self.now = now;
         loop {
             let Some(event) = rfcomm.poll_event() else {
@@ -978,7 +1013,10 @@ impl<'a, const SCO_PACKET: usize, const EVENTS: usize> Engine<'a, SCO_PACKET, EV
         self.at_tx.push_slice(bytes).map_err(|_| Error::NoResources)
     }
 
-    pub(crate) fn flush_at(&mut self, rfcomm: &mut Rfcomm) {
+    pub(crate) fn flush_at<const D: usize, const T: usize, const R: usize, const E: usize>(
+        &mut self,
+        rfcomm: &mut RfcommSession<D, T, R, E>,
+    ) {
         let Some(dlci) = self.dlci else {
             return;
         };

@@ -7,13 +7,15 @@
 mod support;
 
 use bt_classic_core::{
-    ConnHandle, Event, Instant, L2capAction, PendingActions, Profile, Role, SecurityRequirements,
+    ConnHandle, Event, Instant, L2capAction, PendingActions, Role, SecurityRequirements,
     SecurityState, ServiceRecord, Status,
 };
 use bt_classic_hfp::{
-    AudioGateway, AudioGatewayAction, AudioGatewayEvent, AudioProfile, HfpAction, HfpConfig,
-    HfpEvent, HfpFacade, HfpHandsFree, HspConfig, HspEvent, HspFacade, HspHeadset,
+    AudioGatewayAction, AudioGatewayEvent, AudioProfile, GatewayCore, GatewayRfcommSession,
+    HfpAction, HfpConfig, HfpEvent, HfpFacade, HfpHandsFree, HspConfig, HspEvent, HspFacade,
+    HspHeadset,
 };
+use bt_classic_rfcomm::{RfcommConfig, RfcommEvent};
 use bt_classic_tests::support::{
     hfp as shared_hfp, hsp as shared_hsp, pcm as shared_pcm,
     pending::{PendingL2cap, PendingSco},
@@ -156,7 +158,8 @@ impl Peer {
 
 struct Harness {
     pair: Pair,
-    gateway: AudioGateway<'static>,
+    gateway: GatewayCore<'static>,
+    rfcomm: GatewayRfcommSession,
     peer: Peer,
     profile: AudioProfile,
     pending_gateway: PendingActions,
@@ -186,26 +189,26 @@ impl Harness {
 
         let now = pair.now;
         let handle = pair.handle;
-        let mut gateway = AudioGateway::new(
+        let mut gateway = GatewayCore::new(
             HfpConfig::audio_gateway(HFP_CHANNEL),
             HspConfig::audio_gateway(HSP_CHANNEL),
             shared_pcm::pcm_i16(),
             shared_pcm::pcm_u8(),
         )
         .unwrap();
+        let mut rfcomm = GatewayRfcommSession::new(RfcommConfig::default()).unwrap();
         let mut peer = Peer::new(profile);
-        gateway.register_psms(&mut pair.a).unwrap();
+        rfcomm.register_psms(&mut pair.a).unwrap();
         peer.register_psms(&mut pair.b).unwrap();
 
+        let connected = Event::Connected {
+            handle,
+            addr: PEER_A,
+            role: Role::Central,
+        };
+        rfcomm.handle_core_event(now, &connected).unwrap();
         gateway
-            .handle_core_event(
-                now,
-                &Event::Connected {
-                    handle,
-                    addr: PEER_A,
-                    role: Role::Central,
-                },
-            )
+            .handle_core_event(now, &connected, &mut rfcomm)
             .unwrap();
         peer.handle_core_event(
             now,
@@ -214,7 +217,7 @@ impl Harness {
                 addr: PEER_B,
             },
         );
-        gateway.listen(now).unwrap();
+        gateway.listen(now, &mut rfcomm).unwrap();
         if initiate {
             peer.listen(now);
             match profile {
@@ -228,6 +231,7 @@ impl Harness {
         let mut harness = Self {
             pair,
             gateway,
+            rfcomm,
             peer,
             profile,
             pending_gateway: PendingActions::default(),
@@ -239,12 +243,54 @@ impl Harness {
         harness
     }
 
+    fn handle_core_event(&mut self, event: &Event<'_>) {
+        let session_event = matches!(event, Event::Connected { .. } | Event::Disconnected { .. })
+            || event.l2cap().is_some();
+        if session_event {
+            let disconnected = matches!(event, Event::Disconnected { .. });
+            let _ = self.rfcomm.handle_core_event(self.now, event);
+            if disconnected {
+                while self.rfcomm.poll_event().is_some() {}
+                self.gateway.clear_dlcis();
+            } else {
+                self.drain_rfcomm();
+            }
+        }
+        let _ = self
+            .gateway
+            .handle_core_event(self.now, event, &mut self.rfcomm);
+    }
+
+    #[allow(clippy::while_let_loop)]
+    fn drain_rfcomm(&mut self) {
+        loop {
+            let Some(event) = self.rfcomm.poll_event() else {
+                break;
+            };
+            let incoming = match &event {
+                RfcommEvent::Incoming {
+                    dlci,
+                    server_channel,
+                    ..
+                } => Some((*dlci, *server_channel)),
+                _ => None,
+            };
+            self.gateway.handle_rfcomm_event(self.now, &event);
+            if let Some((dlci, server_channel)) = incoming {
+                let result = if self.gateway.claim_incoming(dlci, server_channel) {
+                    self.rfcomm.accept(self.now, dlci)
+                } else {
+                    self.rfcomm.reject(self.now, dlci)
+                };
+                result.expect("route the inbound DLC");
+            }
+        }
+    }
+
     fn run(&mut self) {
         for _ in 0..64 {
             for record in drain_core(&mut self.pair.a) {
-                self.gateway
-                    .handle_core_event(self.now, &record.event())
-                    .unwrap();
+                self.handle_core_event(&record.event());
             }
             let peer_records = drain_core(&mut self.pair.b);
             for record in &peer_records {
@@ -258,7 +304,7 @@ impl Harness {
                 .retry(&mut self.pair.b, self.now)
                 .expect("retry peer actions");
 
-            while let Some(action) = self.gateway.poll_action() {
+            while let Some(action) = self.gateway.poll_action(&mut self.rfcomm) {
                 action
                     .apply(&mut self.pair.a, self.now, &mut self.pending_gateway)
                     .unwrap();
@@ -314,7 +360,7 @@ impl Harness {
 #[test]
 fn hands_free_reaches_the_hfp_engine() {
     let mut harness = Harness::new(AudioProfile::Hfp);
-    assert!(Profile::is_listening(&harness.gateway));
+    assert!(harness.gateway.is_listening());
     assert_eq!(harness.gateway.active_profile(), Some(AudioProfile::Hfp));
     assert!(harness.gateway.hfp().is_connected());
     assert!(!harness.gateway.hsp().is_connected());
@@ -328,7 +374,10 @@ fn hands_free_reaches_the_hfp_engine() {
     );
 
     // The shared session survives the HFP session going away.
-    harness.gateway.disconnect(harness.now).unwrap();
+    harness
+        .gateway
+        .disconnect(harness.now, &mut harness.rfcomm)
+        .unwrap();
     assert_eq!(harness.gateway.active_profile(), None);
 }
 
@@ -367,27 +416,27 @@ fn security_state_reaches_the_engines() {
     let mut hsp = HspConfig::audio_gateway(HSP_CHANNEL);
     hsp.security = Some(SecurityRequirements::authenticated());
 
-    let mut gateway = AudioGateway::new(hfp, hsp, shared_pcm::pcm_i16(), shared_pcm::pcm_u8())
+    let mut gateway = GatewayCore::new(hfp, hsp, shared_pcm::pcm_i16(), shared_pcm::pcm_u8())
         .expect("valid gateway configuration");
+    let mut rfcomm = GatewayRfcommSession::new(RfcommConfig::default()).unwrap();
     let now = Instant::from_micros(0);
     let handle = ConnHandle::new(1).expect("valid handle");
+    let connected = Event::Connected {
+        handle,
+        addr: PEER_A,
+        role: Role::Central,
+    };
 
-    gateway.listen(now).unwrap();
+    gateway.listen(now, &mut rfcomm).unwrap();
+    rfcomm.handle_core_event(now, &connected).unwrap();
     gateway
-        .handle_core_event(
-            now,
-            &Event::Connected {
-                handle,
-                addr: PEER_A,
-                role: Role::Central,
-            },
-        )
+        .handle_core_event(now, &connected, &mut rfcomm)
         .unwrap();
     gateway.connect_hfp(now, PEER_A).unwrap();
 
     // The link is not authenticated yet, so the engine waits instead of
     // starting SDP.
-    assert!(!drains_to_sdp(&mut gateway));
+    assert!(!drains_to_sdp(&mut gateway, &mut rfcomm));
 
     gateway
         .handle_core_event(
@@ -401,18 +450,19 @@ fn security_state_reaches_the_engines() {
                     ..SecurityState::NONE
                 },
             },
+            &mut rfcomm,
         )
         .unwrap();
 
     assert!(
-        drains_to_sdp(&mut gateway),
+        drains_to_sdp(&mut gateway, &mut rfcomm),
         "the gateway must forward AuthenticationComplete to the profiles"
     );
 }
 
-fn drains_to_sdp(gateway: &mut AudioGateway<'static>) -> bool {
+fn drains_to_sdp(gateway: &mut GatewayCore<'static>, rfcomm: &mut GatewayRfcommSession) -> bool {
     let mut found = false;
-    while let Some(action) = gateway.poll_action() {
+    while let Some(action) = gateway.poll_action(rfcomm) {
         if matches!(
             action,
             AudioGatewayAction::Hfp(HfpAction::L2cap(L2capAction::SdpConnect { .. }))
