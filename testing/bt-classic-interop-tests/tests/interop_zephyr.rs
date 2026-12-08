@@ -71,6 +71,16 @@
 //! transport selects; the peer image enables `CONFIG_BT_L2CAP_FCS` so Zephyr
 //! accepts our FCS option.
 //!
+//! ## HID and PBAP
+//!
+//! Zephyr v4.5 also implements both HID roles and both PBAP roles behind
+//! `CONFIG_BT_HID_*` and `CONFIG_BT_PBAP_*`. Its HID L2CAP servers and GOEP
+//! transport require `BT_SECURITY_L2`, so the HID and PBAP tests secure the
+//! ACL first. PBAP additionally negotiates SRM on the GOEP v2 L2CAP bearer.
+//! Our host/device and PCE/PSE facades run against the corresponding Zephyr
+//! role; the peer reports the same completion fields as the BTstack HID and
+//! PBAP peers.
+//!
 
 #![cfg(unix)]
 
@@ -256,6 +266,48 @@ peer_tests! {
     our_rfcomm_server_exchanges_data_with_a_zephyr_client =>
         support::rfcomm::server_exchanges_data_with_a_peer_client()
             .expect("RFCOMM server interop with Zephyr"),
+}
+
+// ---------------------------------------------------------------------------
+// HID coverage
+// ---------------------------------------------------------------------------
+//
+// Zephyr's pinned classic host implements both HID roles. Its HID L2CAP
+// servers require `BT_SECURITY_L2`, so the harness secures the ACL before the
+// channels open. Our host discovers the peer keyboard record, receives its
+// input report, and drives SET_REPORT/GET_REPORT; our device accepts Zephyr's
+// host, sends the same input report, and answers its control requests.
+
+peer_tests! {
+    ignore = "requires a built Zephyr peer; see testing/bt-classic-interop-tests/scripts/build-interop-zephyr.sh";
+
+    our_hid_host_connects_to_a_zephyr_device =>
+        support::hid::host_connects_to_a_peer_device_encrypted()
+            .expect("HID Host interop with Zephyr"),
+    our_hid_device_accepts_a_zephyr_host =>
+        support::hid::device_accepts_a_peer_host_encrypted()
+            .expect("HID Device interop with Zephyr"),
+}
+
+// ---------------------------------------------------------------------------
+// PBAP coverage
+// ---------------------------------------------------------------------------
+//
+// Zephyr implements both PBAP roles over GOEP/L2CAP. Its GOEP transport
+// requires `BT_SECURITY_L2`, so both directions secure the ACL first. The peer
+// PCE discovers our PSE record and runs the same size/phonebook/folder/list/
+// vCard sequence as the BTstack client; our PCE discovers Zephyr's PSE record
+// and runs the same sequence against the peer's deterministic database.
+
+peer_tests! {
+    ignore = "requires a built Zephyr peer; see testing/bt-classic-interop-tests/scripts/build-interop-zephyr.sh";
+
+    our_pbap_server_serves_a_zephyr_client =>
+        support::pbap::server_serves_a_peer_client_encrypted()
+            .expect("PBAP PSE interop with a Zephyr client"),
+    our_pbap_client_pulls_from_a_zephyr_server =>
+        support::pbap::client_pulls_from_a_peer_server()
+            .expect("PBAP PCE interop with a Zephyr server"),
 }
 
 // ---------------------------------------------------------------------------

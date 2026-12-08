@@ -30,6 +30,10 @@ typedef enum {
 	PEER_ROLE_AVRCP_CONTROLLER,
 	PEER_ROLE_MAP_MSE,
 	PEER_ROLE_MAP_MCE,
+	PEER_ROLE_HID_DEVICE,
+	PEER_ROLE_HID_HOST,
+	PEER_ROLE_PBAP_CLIENT,
+	PEER_ROLE_PBAP_SERVER,
 } peer_role_t;
 
 typedef enum {
@@ -89,6 +93,8 @@ bool peer_role_is_hfp_hf(void);
 bool peer_role_is_hfp(void);
 bool peer_role_is_avrcp(void);
 bool peer_role_is_map(void);
+bool peer_role_is_hid(void);
+bool peer_role_is_pbap(void);
 
 /* Scenario predicates. */
 bool peer_scenario_is_accepting(void);
@@ -154,5 +160,19 @@ int avrcp_register(void);
 void avrcp_handle_security_changed(struct bt_conn *conn);
 bool avrcp_session_done(void);
 void avrcp_report_results(void);
+
+/* HID host/device session. */
+int hid_register(void);
+void hid_handle_connected(struct bt_conn *conn);
+void hid_handle_disconnected(void);
+bool hid_session_done(void);
+void hid_report_results(void);
+
+/* PBAP PCE/PSE session. */
+int pbap_register(void);
+void pbap_handle_connected(struct bt_conn *conn);
+void pbap_handle_disconnected(void);
+bool pbap_session_done(void);
+void pbap_report_results(void);
 
 #endif /* ZEPHYR_PEER_H */

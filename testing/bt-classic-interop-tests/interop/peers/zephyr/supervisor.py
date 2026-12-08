@@ -44,7 +44,16 @@ _IMMEDIATE_SCENARIOS = {"acceptor", "signaling", "multi-endpoint"}
 
 # Roles whose Zephyr app waits for the Rust host before its own scenario starts.
 _DEFERRED_ROLES = frozenset(
-    {"source", "a2dp-source-ag", "rfcomm-client", "hfp-hf", "map-mce"}
+    {
+        "source",
+        "a2dp-source-ag",
+        "rfcomm-client",
+        "hfp-hf",
+        "map-mce",
+        "hid-device",
+        "hid-host",
+        "pbap-client",
+    }
 )
 
 
@@ -321,6 +330,10 @@ def parse_args(argv):
             "avrcp-controller",
             "map-mse",
             "map-mce",
+            "hid-device",
+            "hid-host",
+            "pbap-client",
+            "pbap-server",
         ),
         required=True,
     )
@@ -340,6 +353,8 @@ def parse_args(argv):
             "hfp-session",
             "avrcp-cover-art",
             "map-session",
+            "hid-session",
+            "pbap-session",
         ),
         default="stream",
     )

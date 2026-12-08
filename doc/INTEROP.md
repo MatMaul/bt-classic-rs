@@ -20,22 +20,27 @@ usable.
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | Bumble | yes | yes | no | yes | no | yes | no | no | no | no | no |
 | BTstack | yes | yes | yes | yes | yes | yes | yes (ERTM) | yes (client) | yes | yes (client) | no |
-| Zephyr | yes | yes | no | yes | no | yes | no | yes (both roles) | no | no | yes (both roles) |
+| Zephyr | yes | yes | no | yes | no | yes | no | yes (both roles) | yes (both roles) | yes (both roles) | yes (both roles) |
 | BlueZ | optional | — | — | — | — | — | — | — | — | — | — |
 
 Bumble has no BIP/OBEX implementation, so it does not run cover-art tests.
 BTstack has a cover-art client but no BIP Image Pull responder. Zephyr has both
-cover-art roles. BTstack is the only peer with native HSP, SPP, HID, and PBAP
-client implementations. Zephyr v4.5 implements both MAP roles: its MSE MAS
+cover-art roles. BTstack is the only peer with native HSP and SPP
+implementations. Zephyr v4.5 implements both HID roles and both PBAP roles
+behind `CONFIG_BT_HID_*` and `CONFIG_BT_PBAP_*`: its HID host/device and PBAP
+PCE/PSE drive the matching Rust facades, and the BTstack HID host/device and
+PBAP client cover the same profiles on an unencrypted link. Zephyr v4.5 also
+implements both MAP roles: its MSE MAS
 server serves our MAS client, and its MCE MAS client drives our MAS server over
 L2CAP. Both live directions cover folder navigation, folder and message
 listings, bMessage download/upload, message status, notification registration,
 inbox update, and teardown. Bumble and BTstack have no MAP implementation, so
 they do not run the MAP scenarios. The in-process suite additionally covers MAP
-over shared RFCOMM and the MNS notification path. Its PBAP client discovers our PSE record, opens OBEX
-over L2CAP in ERTM, and pulls the phonebook size, a phonebook, a vCard listing,
-and a vCard. BTstack has no PBAP server, so our client's live PSE path is not
-exercised; the in-process two-stack suite covers it. The live BTstack path is
+over shared RFCOMM and the MNS notification path. The BTstack PBAP client
+discovers our PSE record, opens OBEX over L2CAP in ERTM, and pulls the phonebook
+size, a phonebook, a vCard listing, and a vCard. BTstack has no PBAP server, so
+our client's live PSE path is exercised against Zephyr instead; the in-process
+two-stack suite also covers it. The live BTstack PBAP path is
 L2CAP only. PBAP over RFCOMM is covered by the in-process two-stack suite with
 a shared `RfcommSession`; no pinned peer exposes a PBAP PSE over RFCOMM. Bumble
 and Zephyr expose RFCOMM but no SPP profile, so their suites use the shared
@@ -191,13 +196,19 @@ or pacing-related, to rule out CPU contention.
   `hci_remote_features_query` on ACL connection complete or
   `hci_get_sco_packet_length_for_connection` returns 3 (zero payload). The
   Rust-facing controller must set `sco_status_prefix` in every supervisor.
-- **BTstack HID:** BTstack is the only pinned peer with a native HID
-  implementation. Its HID device uses Report ID 1 and its host is driven via
-  `HID_SUBEVENT_*`. BTstack restores `HID_HOST_CONNECTION_ESTABLISHED` only
-  after the SET_REPORT_RESPONSE callback returns, so issue the follow-up
-  GET_REPORT from a short timer rather than from inside that event. The BTstack
-  HID device also sends an input report immediately on channel open, before SDP
-  discovery, which is why the host drops pre-discovery data.
+- **BTstack HID:** BTstack's HID device uses Report ID 1 and its host is
+  driven via `HID_SUBEVENT_*`. BTstack restores
+  `HID_HOST_CONNECTION_ESTABLISHED` only after the SET_REPORT_RESPONSE callback
+  returns, so issue the follow-up GET_REPORT from a short timer rather than
+  from inside that event. The BTstack HID device also sends an input report
+  immediately on channel open, before SDP discovery, which is why the host
+  drops pre-discovery data.
+- **Zephyr HID and PBAP:** Zephyr's HID L2CAP servers and GOEP transport require
+  `BT_SECURITY_L2`, so both profiles start the peer with `--encrypt` and secure
+  the link before the channels open. Zephyr's SDP server has a 200-byte data
+  MTU; the HID device record must stay small because the Rust host requests the
+  whole optional HID attribute range. GOEP v2 requires SRM on GET requests and
+  on successful responses, so the PBAP peer adds SRM and our PCE negotiates it.
 - **BTstack SPP:** BTstack exposes an SPP server record helper and a generic SDP
   RFCOMM-channel query rather than a dedicated SPP client API. The peer
   publishes `spp_create_sdp_record` in the server role; in the client role it

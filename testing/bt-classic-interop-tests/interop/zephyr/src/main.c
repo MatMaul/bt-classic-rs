@@ -1002,6 +1002,24 @@ static bool scenario_done(void)
 	if (peer_role_is_map()) {
 		return map_session_done();
 	}
+	if (peer_role_is_hid()) {
+		if (!hid_session_done()) {
+			return false;
+		}
+		if (report_deadline_ms == 0) {
+			report_deadline_ms = k_uptime_get_32() + DRAIN_GRACE_MS;
+		}
+		return k_uptime_get_32() >= report_deadline_ms;
+	}
+	if (peer_role_is_pbap()) {
+		if (!pbap_session_done()) {
+			return false;
+		}
+		if (report_deadline_ms == 0) {
+			report_deadline_ms = k_uptime_get_32() + DRAIN_GRACE_MS;
+		}
+		return k_uptime_get_32() >= report_deadline_ms;
+	}
 	uint32_t now = k_uptime_get_32();
 
 	if (peer_results_reported()) {
@@ -1548,6 +1566,16 @@ static void connected(struct bt_conn *conn, uint8_t err)
 		return;
 	}
 
+	if (peer_role_is_hid()) {
+		hid_handle_connected(conn);
+		return;
+	}
+
+	if (role == PEER_ROLE_PBAP_CLIENT) {
+		pbap_handle_connected(conn);
+		return;
+	}
+
 	if (role == PEER_ROLE_HFP_HF && !hfp_hf_connecting) {
 		hfp_hf_connecting = true;
 		if (bt_hfp_hf_connect(conn, &hfp_hf, HFP_SERVER_CHANNEL) != 0) {
@@ -1591,6 +1619,12 @@ static void disconnected(struct bt_conn *conn, uint8_t reason)
 	}
 	if (peer_role_is_map()) {
 		map_handle_disconnected();
+	}
+	if (peer_role_is_hid()) {
+		hid_handle_disconnected();
+	}
+	if (peer_role_is_pbap()) {
+		pbap_handle_disconnected();
 	}
 	stop_media();
 	k_timer_stop(&delay_timer);
@@ -1713,6 +1747,10 @@ static void ready(void)
 		start_paging();
 	} else if (role == PEER_ROLE_MAP_MCE) {
 		start_paging();
+	} else if (peer_role_is_hid()) {
+		start_paging();
+	} else if (role == PEER_ROLE_PBAP_CLIENT) {
+		start_paging();
 	}
 }
 
@@ -1731,6 +1769,27 @@ static void bt_ready(int err)
 		if (map_register() != 0) {
 			return;
 		}
+		started_at_ms = k_uptime_get();
+		k_work_reschedule(&report_work, K_MSEC(REPORT_INTERVAL_MS));
+		ready();
+		return;
+	}
+
+	if (peer_role_is_hid() || peer_role_is_pbap()) {
+		if (peer_role_is_hid()) {
+			if (hid_register() != 0) {
+				return;
+			}
+		} else if (pbap_register() != 0) {
+			return;
+		}
+
+		if (bt_br_set_connectable(true, NULL) != 0) {
+			print_error("cannot make the peer connectable");
+			return;
+		}
+		(void)bt_br_set_discoverable(true, false);
+
 		started_at_ms = k_uptime_get();
 		k_work_reschedule(&report_work, K_MSEC(REPORT_INTERVAL_MS));
 		ready();

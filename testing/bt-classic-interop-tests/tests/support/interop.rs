@@ -269,6 +269,8 @@ pub enum PeerRole {
     HidHost,
     /// The peer is a PBAP Phonebook Access Client; the Rust side is a PSE.
     PbapClient,
+    /// The peer is a PBAP Phonebook Access Server; the Rust side is a PCE.
+    PbapServer,
     /// The peer is a MAP Message Server Equipment MAS; the Rust side is an MCE.
     MapMessageServer,
     /// The peer is a MAP Message Client Equipment MAS client; the Rust side is an MSE.
@@ -297,6 +299,7 @@ impl PeerRole {
             Self::HidDevice => "hid-device",
             Self::HidHost => "hid-host",
             Self::PbapClient => "pbap-client",
+            Self::PbapServer => "pbap-server",
             Self::MapMessageServer => "map-mse",
             Self::MapMessageClient => "map-mce",
         }

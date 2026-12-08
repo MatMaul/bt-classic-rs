@@ -1,14 +1,15 @@
 //! Shared harness for the live HID interoperability tests.
 //!
-//! Each test spawns a BTstack HID peer, brings up a real HCI link, and drives
-//! one of our [`HidHost`] or [`HidDevice`] facades. The host test discovers the
-//! peer's SDP record, opens both channels, receives its input report, and
-//! issues SET_REPORT and GET_REPORT; the device test accepts the peer host's
-//! channels, sends an input report, and answers its SET_REPORT and GET_REPORT.
+//! Each test spawns a HID peer, brings up a real HCI link, and drives one of
+//! our [`HidHost`] or [`HidDevice`] facades. The host test discovers the peer's
+//! SDP record, opens both channels, receives its input report, and issues
+//! SET_REPORT and GET_REPORT; the device test accepts the peer host's channels,
+//! sends an input report, and answers its SET_REPORT and GET_REPORT.
 //!
-//! BTstack is currently the only live peer with a HID implementation. Bumble
-//! and Zephyr do not provide one, so the harness does not instantiate these
-//! tests for them.
+//! BTstack and Zephyr both provide HID host and device implementations. Zephyr
+//! requires an authenticated, encrypted link for its HID L2CAP servers, so the
+//! Zephyr suite starts the peer with `--encrypt` and uses the encrypted entry
+//! points below. BTstack runs the same session on an unencrypted link.
 #![allow(dead_code)]
 
 use std::os::unix::net::UnixStream;
@@ -157,13 +158,22 @@ pub struct HidHarness {
 impl HidHarness {
     /// Spawns a peer, brings up the HCI link, and starts the HID session.
     pub fn start(role: HidInteropRole) -> Result<Self, String> {
+        Self::start_with(role, false)
+    }
+
+    /// Starts the session on a link that the peer requires to be encrypted.
+    pub fn start_encrypted(role: HidInteropRole) -> Result<Self, String> {
+        Self::start_with(role, true)
+    }
+
+    fn start_with(role: HidInteropRole, encrypted: bool) -> Result<Self, String> {
         let peer_role = match role {
             HidInteropRole::Host => PeerRole::HidDevice,
             HidInteropRole::Device => PeerRole::HidHost,
         };
 
         let clock = Clock::new();
-        let mut peer = Peer::spawn(PeerOptions {
+        let options = PeerOptions {
             role: peer_role,
             scenario: PeerScenario::HidSession,
             packets: 1,
@@ -171,7 +181,12 @@ impl HidHarness {
             wideband: false,
             acl_mtu: None,
             tuning: PeerTuning::default(),
-        })
+        };
+        let mut peer = if encrypted {
+            Peer::spawn_encrypted(options)
+        } else {
+            Peer::spawn(options)
+        }
         .map_err(|error| format!("spawn peer: {error}"))?;
         peer.wait_ready(StdDuration::from_secs(20))?;
 
@@ -179,6 +194,9 @@ impl HidHarness {
             .map_err(|error| format!("connect to peer HCI socket: {error}"))?;
         let mut link = HciLink::new(stream, DefaultHost::new(host_config(role)))
             .map_err(|error| format!("wrap HCI socket: {error}"))?;
+        if encrypted {
+            link.answer_security(true);
+        }
         link.stack.init(clock.now());
         wait_initialized(&mut link, &clock, StdDuration::from_secs(10))?;
 
@@ -530,14 +548,26 @@ fn assert_peer(outcome: &PeerOutcome, role: HidInteropRole) -> Result<(), String
 
 /// Runs our HID Host against a BTstack HID Device.
 pub fn host_connects_to_a_peer_device() -> Result<(), String> {
-    let mut harness = HidHarness::start(HidInteropRole::Host)?;
+    host_session(HidHarness::start(HidInteropRole::Host)?)
+}
+
+/// Runs our HID Host against a HID Device that requires an encrypted link.
+pub fn host_connects_to_a_peer_device_encrypted() -> Result<(), String> {
+    host_session(HidHarness::start_encrypted(HidInteropRole::Host)?)
+}
+
+fn host_session(mut harness: HidHarness) -> Result<(), String> {
     harness.wait_for_connected()?;
     let handle = harness.handle().ok_or("no ACL handle")?;
 
     {
         let host = harness.host().ok_or("not a HID host")?;
         if !host.uses_report_ids(handle) {
-            return Err("the host did not detect the peer's report ID".into());
+            return Err(format!(
+                "the host did not detect the peer's report ID; record={:?} descriptor={:?}",
+                host.record(handle),
+                host.report_descriptor(handle)
+            ));
         }
         if host.protocol(handle) != Some(Protocol::Report) {
             return Err(format!("unexpected protocol {:?}", host.protocol(handle)));
@@ -569,7 +599,15 @@ pub fn host_connects_to_a_peer_device() -> Result<(), String> {
 
 /// Runs our HID Device against a BTstack HID Host.
 pub fn device_accepts_a_peer_host() -> Result<(), String> {
-    let mut harness = HidHarness::start(HidInteropRole::Device)?;
+    device_session(HidHarness::start(HidInteropRole::Device)?)
+}
+
+/// Runs our HID Device against a HID Host that requires an encrypted link.
+pub fn device_accepts_a_peer_host_encrypted() -> Result<(), String> {
+    device_session(HidHarness::start_encrypted(HidInteropRole::Device)?)
+}
+
+fn device_session(mut harness: HidHarness) -> Result<(), String> {
     harness.wait_for_connected()?;
 
     harness.send_input_report(KEYBOARD_REPORT)?;

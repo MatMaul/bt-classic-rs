@@ -1,14 +1,17 @@
 //! Shared harness for the live PBAP interoperability tests.
 //!
-//! BTstack provides a Phonebook Access Client (PCE) but no PSE, so the live
-//! direction is BTstack's client against our [`PbapServer`]. The peer discovers
-//! our PSE record over SDP, opens the OBEX channel in ERTM, queries the
-//! phonebook size, pulls the phonebook, navigates to a folder, pulls a vCard
-//! listing, pulls one vCard, and disconnects.
+//! Zephyr implements both PBAP roles, and BTstack provides a Phonebook Access
+//! Client. The suite therefore runs both live directions:
 //!
-//! Bumble and Zephyr do not implement PBAP. The reverse direction (our PCE
-//! against a peer PSE) is covered by the two-stack simulated suite until a
-//! pinned peer grows a PBAP server.
+//! - a peer PCE discovers our [`PbapServer`] record over SDP, opens the OBEX
+//!   channel in ERTM, queries the phonebook size, pulls the phonebook,
+//!   navigates to a folder, pulls a vCard listing and one vCard, and
+//!   disconnects;
+//! - our [`PbapClient`] discovers a Zephyr PSE record and runs the same
+//!   sequence against it.
+//!
+//! Zephyr's GOEP transport requires an encrypted link, so its PBAP suites use
+//! the encrypted entry points below. BTstack's PCE runs on an unencrypted link.
 #![allow(dead_code)]
 
 use std::os::unix::net::UnixStream;
@@ -21,14 +24,14 @@ use bt_classic_core::{
 };
 use bt_classic_obex::{ObexAction, ObexConfig, ObexOperation, ResponseCode, RfcommObexAction};
 use bt_classic_pbap::{
-    ApplicationParameters, DefaultPbapServer, ObjectType, PbapConfig, PbapRequest, ServerEvent,
-    sdp::PSE_SERVICE,
+    ApplicationParameters, ClientEvent, DefaultPbapClient, DefaultPbapServer, ObjectType,
+    PbapConfig, PbapRequest, SETPATH_DONT_CREATE, ServerEvent, sdp::PSE_SERVICE,
 };
 use bt_classic_tests::support::l2cap as shared_l2cap;
 
 use super::interop::{
-    Clock, HciLink, Peer, PeerOptions, PeerOutcome, PeerRole, PeerScenario, PeerTuning,
-    wait_initialized,
+    Clock, HciLink, PEER_ADDR, Peer, PeerOptions, PeerOutcome, PeerRole, PeerScenario, PeerTuning,
+    connect_encrypted, wait_initialized,
 };
 
 /// The phonebook size our PSE reports.
@@ -53,6 +56,7 @@ pub const LISTING: &[u8] = b"<vCard-listing version=\"1.0\">\
 pub const VCARD: &[u8] = b"BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Alice\r\nTEL:12345\r\nEND:VCARD\r\n";
 
 const CONNECT_TIMEOUT: StdDuration = StdDuration::from_secs(25);
+const OPERATION_TIMEOUT: StdDuration = StdDuration::from_secs(25);
 const FINISH_TIMEOUT: StdDuration = StdDuration::from_secs(40);
 const PEER_DURATION: StdDuration = StdDuration::from_secs(60);
 
@@ -80,8 +84,17 @@ pub struct PbapHarness {
 impl PbapHarness {
     /// Spawns a BTstack PBAP client and starts our PSE.
     pub fn start() -> Result<Self, String> {
+        Self::start_with(false)
+    }
+
+    /// Starts our PSE against a peer client that requires an encrypted link.
+    pub fn start_encrypted() -> Result<Self, String> {
+        Self::start_with(true)
+    }
+
+    fn start_with(encrypted: bool) -> Result<Self, String> {
         let clock = Clock::new();
-        let mut peer = Peer::spawn(PeerOptions {
+        let options = PeerOptions {
             role: PeerRole::PbapClient,
             scenario: PeerScenario::PbapSession,
             packets: 1,
@@ -89,7 +102,12 @@ impl PbapHarness {
             wideband: false,
             acl_mtu: None,
             tuning: PeerTuning::default(),
-        })
+        };
+        let mut peer = if encrypted {
+            Peer::spawn_encrypted(options)
+        } else {
+            Peer::spawn(options)
+        }
         .map_err(|error| format!("spawn peer: {error}"))?;
         peer.wait_ready(StdDuration::from_secs(20))?;
 
@@ -97,6 +115,9 @@ impl PbapHarness {
             .map_err(|error| format!("connect to peer HCI socket: {error}"))?;
         let mut link = HciLink::new(stream, DefaultHost::new(host_config()))
             .map_err(|error| format!("wrap HCI socket: {error}"))?;
+        if encrypted {
+            link.answer_security(true);
+        }
         link.stack.init(clock.now());
         wait_initialized(&mut link, &clock, StdDuration::from_secs(10))?;
 
@@ -419,7 +440,15 @@ fn request_count(events: &[ServerApp]) -> usize {
 
 /// Runs a BTstack Phonebook Access Client against our PSE.
 pub fn server_serves_a_peer_client() -> Result<(), String> {
-    let mut harness = PbapHarness::start()?;
+    server_session(PbapHarness::start()?)
+}
+
+/// Runs a peer client that requires an encrypted link against our PSE.
+pub fn server_serves_a_peer_client_encrypted() -> Result<(), String> {
+    server_session(PbapHarness::start_encrypted()?)
+}
+
+fn server_session(mut harness: PbapHarness) -> Result<(), String> {
     harness.wait_for_connected()?;
 
     let outcome = harness.finish()?;
@@ -478,6 +507,478 @@ pub fn server_serves_a_peer_client() -> Result<(), String> {
     }
     if request_count(events) < 8 {
         return Err(format!("our PSE saw too few requests; events: {events:?}"));
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Our PCE against a peer PSE
+// ---------------------------------------------------------------------------
+
+fn client_host_config() -> HostConfig {
+    HostConfig {
+        scan_enable: ScanEnable::Page,
+        auto_accept_connections: true,
+        ..HostConfig::default()
+    }
+}
+
+fn client_config() -> PbapConfig {
+    PbapConfig {
+        obex: ObexConfig {
+            srm: true,
+            ..ObexConfig::default()
+        },
+        security: Some(SecurityRequirements::NONE),
+        l2cap_params: L2capChannelParams::enhanced_retransmission(DEFAULT_MTU, ErtmParams::new()),
+        ..PbapConfig::DEFAULT
+    }
+}
+
+fn apply_client_actions(
+    link: &mut HciLink,
+    client: &mut DefaultPbapClient,
+    now: Instant,
+) -> Result<(), String> {
+    while let Some(action) = client.poll_action() {
+        match action {
+            ObexAction::L2cap(action) => {
+                shared_l2cap::apply_action(&mut link.stack, now, action, &mut link.pending)?;
+            }
+            ObexAction::Rfcomm(RfcommObexAction::Listen { .. }) => {}
+            ObexAction::Rfcomm(_) => {
+                return Err("unexpected RFCOMM action on the L2CAP interop link".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A spawned Zephyr PSE and our PBAP client.
+pub struct PbapClientHarness {
+    peer: Peer,
+    link: HciLink,
+    clock: Clock,
+    client: DefaultPbapClient,
+    events: Vec<ClientApp>,
+    phonebook: Vec<u8>,
+    listing: Vec<u8>,
+    vcard: Vec<u8>,
+    size: Option<u16>,
+    last_complete: Option<(Option<ObjectType>, ResponseCode)>,
+    connected: bool,
+    disconnected: bool,
+}
+
+/// An owned PBAP client event for diagnostics.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ClientApp {
+    Connected(u32),
+    Response(Option<ObjectType>, ResponseCode),
+    Data(ObjectType, Vec<u8>, bool),
+    Complete(Option<ObjectType>, ResponseCode),
+    Disconnected(Status),
+    SecurityRequired,
+    Error(bt_classic_pbap::Error),
+}
+
+impl PbapClientHarness {
+    /// Spawns Zephyr's PSE and connects our client.
+    pub fn start() -> Result<Self, String> {
+        let clock = Clock::new();
+        let mut peer = Peer::spawn_encrypted(PeerOptions {
+            role: PeerRole::PbapServer,
+            scenario: PeerScenario::PbapSession,
+            packets: 1,
+            duration: PEER_DURATION,
+            wideband: false,
+            acl_mtu: None,
+            tuning: PeerTuning::default(),
+        })
+        .map_err(|error| format!("spawn peer: {error}"))?;
+        peer.wait_ready(StdDuration::from_secs(20))?;
+
+        let stream = UnixStream::connect(peer.socket_path())
+            .map_err(|error| format!("connect to peer HCI socket: {error}"))?;
+        let mut link = HciLink::new(stream, DefaultHost::new(client_host_config()))
+            .map_err(|error| format!("wrap HCI socket: {error}"))?;
+        link.answer_security(true);
+        link.stack.init(clock.now());
+        wait_initialized(&mut link, &clock, StdDuration::from_secs(10))?;
+
+        let client = DefaultPbapClient::new(client_config())
+            .map_err(|error| format!("create the PBAP client: {error:?}"))?;
+        let mut harness = Self {
+            peer,
+            link,
+            clock,
+            client,
+            events: Vec::new(),
+            phonebook: Vec::new(),
+            listing: Vec::new(),
+            vcard: Vec::new(),
+            size: None,
+            last_complete: None,
+            connected: false,
+            disconnected: false,
+        };
+        harness
+            .client
+            .register_psms(&mut harness.link.stack, bt_classic_core::OwnerId::UNOWNED)
+            .map_err(|error| format!("register the OBEX PSM: {error:?}"))?;
+        harness
+            .peer
+            .signal_rust_ready()
+            .map_err(|error| format!("signal rust ready: {error}"))?;
+
+        let handle = connect_encrypted(
+            &mut harness.link,
+            &harness.clock,
+            PEER_ADDR,
+            StdDuration::from_secs(25),
+        )?;
+        harness
+            .client
+            .connect(harness.clock.now(), handle)
+            .map_err(|error| format!("cannot start PBAP discovery: {error:?}"))?;
+        harness.wait_until(CONNECT_TIMEOUT, |harness| harness.connected)?;
+        Ok(harness)
+    }
+
+    /// The current time used by the profile.
+    pub fn now(&self) -> Instant {
+        self.clock.now()
+    }
+
+    /// Returns the events observed so far.
+    pub fn events(&self) -> &[ClientApp] {
+        &self.events
+    }
+
+    /// Runs the size, phonebook, folder, listing, and vCard sequence.
+    pub fn exercise(&mut self) -> Result<(), String> {
+        self.last_complete = None;
+        self.client
+            .get_phonebook_size(self.now(), b"telecom/pb.vcf")
+            .map_err(|error| format!("cannot request the phonebook size: {error:?}"))?;
+        let code = self.wait_for_complete(Some(ObjectType::Phonebook))?;
+        if !code.is_success() {
+            return Err(format!("the phonebook-size request failed: {code:?}"));
+        }
+        if self.size != Some(PHONEBOOK_SIZE) {
+            return Err(format!(
+                "unexpected phonebook size {:?}; events: {:?}",
+                self.size, self.events
+            ));
+        }
+
+        self.phonebook.clear();
+        self.last_complete = None;
+        self.client
+            .pull_phonebook(self.now(), b"telecom/pb.vcf", &ApplicationParameters::new())
+            .map_err(|error| format!("cannot pull the phonebook: {error:?}"))?;
+        let code = self.wait_for_complete(Some(ObjectType::Phonebook))?;
+        if !code.is_success() {
+            return Err(format!("the phonebook pull failed: {code:?}"));
+        }
+        if !contains(&self.phonebook, b"BEGIN:VCARD")
+            || !contains(&self.phonebook, b"FN:Alice")
+            || !contains(&self.phonebook, b"FN:Bob")
+        {
+            return Err(format!(
+                "the pulled phonebook was malformed: {:?}",
+                String::from_utf8_lossy(&self.phonebook)
+            ));
+        }
+
+        self.set_path(None)?;
+        self.set_path(Some(b"telecom"))?;
+
+        self.listing.clear();
+        self.last_complete = None;
+        self.client
+            .pull_vcard_listing(self.now(), Some(b"pb"), &ApplicationParameters::new())
+            .map_err(|error| format!("cannot pull the vCard listing: {error:?}"))?;
+        let code = self.wait_for_complete(Some(ObjectType::VCardListing))?;
+        if !code.is_success() {
+            return Err(format!("the vCard listing pull failed: {code:?}"));
+        }
+        if !contains(&self.listing, b"1.vcf")
+            || !contains(&self.listing, b"2.vcf")
+            || !contains(&self.listing, b"Alice")
+            || !contains(&self.listing, b"Bob")
+        {
+            return Err(format!(
+                "the pulled listing was malformed: {:?}",
+                String::from_utf8_lossy(&self.listing)
+            ));
+        }
+
+        self.set_path(None)?;
+        self.set_path(Some(b"telecom"))?;
+        self.set_path(Some(b"pb"))?;
+
+        self.vcard.clear();
+        self.last_complete = None;
+        self.client
+            .pull_vcard(self.now(), b"1.vcf", &ApplicationParameters::new())
+            .map_err(|error| format!("cannot pull the vCard: {error:?}"))?;
+        let code = self.wait_for_complete(Some(ObjectType::VCard))?;
+        if !code.is_success() {
+            return Err(format!("the vCard pull failed: {code:?}"));
+        }
+        if !contains(&self.vcard, b"BEGIN:VCARD") || !contains(&self.vcard, b"FN:Alice") {
+            return Err(format!(
+                "the pulled vCard was malformed: {:?}",
+                String::from_utf8_lossy(&self.vcard)
+            ));
+        }
+
+        self.client
+            .disconnect(self.now())
+            .map_err(|error| format!("cannot disconnect PBAP: {error:?}"))?;
+        self.wait_until(OPERATION_TIMEOUT, |harness| harness.disconnected)?;
+        Ok(())
+    }
+
+    /// Waits for the peer to exit while still servicing the link.
+    pub fn finish(&mut self) -> Result<PeerOutcome, String> {
+        let deadline = StdInstant::now() + FINISH_TIMEOUT;
+        loop {
+            if let Err(error) = self.pump() {
+                if let Some(outcome) = self.peer.try_finish()? {
+                    return Ok(outcome);
+                }
+                return Err(error);
+            }
+            if let Some(outcome) = self.peer.try_finish()? {
+                return Ok(outcome);
+            }
+            if StdInstant::now() >= deadline {
+                return Err(format!(
+                    "the peer did not exit; peer log:\n{}",
+                    self.peer.log_tail()
+                ));
+            }
+            thread::sleep(StdDuration::from_millis(5));
+        }
+    }
+
+    fn set_path(&mut self, name: Option<&[u8]>) -> Result<(), String> {
+        self.last_complete = None;
+        self.client
+            .set_path(self.now(), SETPATH_DONT_CREATE, name)
+            .map_err(|error| {
+                format!(
+                    "cannot set the PBAP path {:?}: {error:?}",
+                    name.map(String::from_utf8_lossy)
+                )
+            })?;
+        let code = self.wait_for_complete(None)?;
+        if !code.is_success() {
+            return Err(format!("the SETPATH failed: {code:?}"));
+        }
+        Ok(())
+    }
+
+    fn wait_for_complete(&mut self, object: Option<ObjectType>) -> Result<ResponseCode, String> {
+        let deadline = StdInstant::now() + OPERATION_TIMEOUT;
+        loop {
+            self.pump()?;
+            if let Some((seen, code)) = self.last_complete
+                && seen == object
+            {
+                return Ok(code);
+            }
+            if self.link.is_closed() {
+                return Err(format!(
+                    "the peer closed the transport; peer log:\n{}",
+                    self.peer.log_tail()
+                ));
+            }
+            if StdInstant::now() >= deadline {
+                return Err(format!(
+                    "timed out waiting for {:?}; last events: {:?}; peer log:\n{}",
+                    object,
+                    self.events,
+                    self.peer.log_tail()
+                ));
+            }
+            thread::sleep(StdDuration::from_millis(1));
+        }
+    }
+
+    /// Services the link for one iteration.
+    pub fn pump(&mut self) -> Result<(), String> {
+        let now = self.clock.now();
+        let Self {
+            link,
+            client,
+            events,
+            phonebook,
+            listing,
+            vcard,
+            size,
+            last_complete,
+            connected,
+            disconnected,
+            ..
+        } = self;
+
+        let mut failure = None;
+        link.service(now, |now, event| {
+            match event {
+                CoreEvent::InitFailed { stage, status } => {
+                    failure = Some(format!(
+                        "HCI initialization failed at {stage:?}: {status:?}"
+                    ));
+                }
+                CoreEvent::ConnectionFailed { addr, status } => {
+                    failure = Some(format!("connection to {addr} failed: {status:?}"));
+                }
+                _ => {}
+            }
+            client
+                .handle_core_event(now, &event)
+                .map_err(|error| format!("the PBAP client rejected a core event: {error:?}"))?;
+            Ok(())
+        })?;
+        if let Some(error) = failure {
+            return Err(error);
+        }
+
+        link.pending
+            .retry(&mut link.stack, now)
+            .map_err(|error| format!("cannot retry L2CAP: {error:?}"))?;
+        apply_client_actions(link, client, now)?;
+        client.handle_timeout(now);
+        link.pending
+            .retry(&mut link.stack, now)
+            .map_err(|error| format!("cannot retry L2CAP: {error:?}"))?;
+        apply_client_actions(link, client, now)?;
+
+        let mut profile_error = None;
+        while let Some(event) = client.poll_event() {
+            let record = match event {
+                ClientEvent::Connected { connection_id, .. } => {
+                    *connected = true;
+                    ClientApp::Connected(connection_id)
+                }
+                ClientEvent::Response {
+                    object,
+                    code,
+                    parameters,
+                    ..
+                } => {
+                    if object == Some(ObjectType::Phonebook)
+                        && let Some(parameters) = parameters
+                    {
+                        *size = parameters.phonebook_size;
+                    }
+                    ClientApp::Response(object, code)
+                }
+                ClientEvent::Data {
+                    object, data, end, ..
+                } => {
+                    match object {
+                        ObjectType::Phonebook => phonebook.extend_from_slice(data),
+                        ObjectType::VCardListing => listing.extend_from_slice(data),
+                        ObjectType::VCard => vcard.extend_from_slice(data),
+                    }
+                    ClientApp::Data(object, data.to_vec(), end)
+                }
+                ClientEvent::Complete {
+                    object, response, ..
+                } => {
+                    *last_complete = Some((object, response));
+                    ClientApp::Complete(object, response)
+                }
+                ClientEvent::Disconnected { reason, .. } => {
+                    *disconnected = true;
+                    ClientApp::Disconnected(reason)
+                }
+                ClientEvent::SecurityRequired { .. } => ClientApp::SecurityRequired,
+                ClientEvent::Error(error) => {
+                    profile_error = Some(error);
+                    ClientApp::Error(error)
+                }
+            };
+            events.push(record);
+        }
+
+        if let Some(error) = profile_error {
+            return Err(format!("the PBAP client reported an error: {error:?}"));
+        }
+        Ok(())
+    }
+
+    fn wait_until<F>(&mut self, timeout: StdDuration, mut predicate: F) -> Result<(), String>
+    where
+        F: FnMut(&Self) -> bool,
+    {
+        let deadline = StdInstant::now() + timeout;
+        loop {
+            self.pump()?;
+            if predicate(self) {
+                return Ok(());
+            }
+            if self.link.is_closed() {
+                return Err(format!(
+                    "the peer closed the transport; peer log:\n{}",
+                    self.peer.log_tail()
+                ));
+            }
+            if StdInstant::now() >= deadline {
+                return Err(format!(
+                    "timed out after {timeout:?}; last events: {:?}; peer log:\n{}",
+                    self.events,
+                    self.peer.log_tail()
+                ));
+            }
+            thread::sleep(StdDuration::from_millis(1));
+        }
+    }
+}
+
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack
+        .windows(needle.len())
+        .any(|window| window == needle)
+}
+
+fn assert_pse(outcome: &PeerOutcome) -> Result<(), String> {
+    outcome.require_success()?;
+    for field in [
+        "pbap_connected",
+        "pbap_phonebook",
+        "pbap_listing",
+        "pbap_vcard",
+        "pbap_disconnect",
+        "pbap_valid",
+    ] {
+        if !outcome.bool(field)? {
+            return Err(format!(
+                "the peer did not observe {field}; result: {:?}; peer log:\n{}",
+                outcome.fields, outcome.log_tail
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Runs our PBAP client against Zephyr's PSE.
+pub fn client_pulls_from_a_peer_server() -> Result<(), String> {
+    let mut harness = PbapClientHarness::start()?;
+    harness.exercise()?;
+    let outcome = harness.finish()?;
+    assert_pse(&outcome)?;
+    if !harness.events().iter().any(|event| {
+        matches!(
+            event,
+            ClientApp::Complete(Some(ObjectType::VCard), code) if code.is_success()
+        )
+    }) {
+        return Err("our client did not complete the vCard pull".into());
     }
     Ok(())
 }

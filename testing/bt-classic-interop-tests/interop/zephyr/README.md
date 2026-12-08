@@ -41,12 +41,14 @@ The workspace, build directory, and venv are git-ignored.
 | Path | Contents |
 |---|---|
 | `src/main.c` | Environment parsing, A2DP, HFP, RFCOMM, connection/security callbacks, and startup. |
-| `src/peer.h` | Role/scenario enums, shared result fields, and the MAP/AVRCP init/start/report API. Scoped to the Zephyr peer only. |
+| `src/peer.h` | Role/scenario enums, shared result fields, and the profile init/start/report API. Scoped to the Zephyr peer only. |
 | `src/peer_result.h` / `src/peer_result.c` | `static const` role/scenario tables, parsing and name lookup, `record_event`, `print_error`, and `report_results`. |
 | `src/map.c` | MAP MAS/MNS session, SDP discovery, report, and deadline state. |
+| `src/hid.c` | HID host/device session and the HID Device SDP record. |
+| `src/pbap.c` | PBAP PCE/PSE session, SDP discovery, phonebook fixtures, and report state. |
 | `src/avrcp.c` | AVRCP 1.6 target/controller cover art over BIP. |
 | `CMakeLists.txt` | Lists the application translation units explicitly. |
-| `prj.conf` | Zephyr Kconfig for the classic host, A2DP, HFP, MAP, AVRCP, and BIP. |
+| `prj.conf` | Zephyr Kconfig for the classic host, A2DP, HFP, MAP, HID, PBAP, AVRCP, and BIP. |
 
 The profile translation units expose only init/start/report entry points through
 `src/peer.h`; their Zephyr callback tables and session state stay private. The
@@ -67,8 +69,8 @@ its configuration from environment variables:
 
 | Variable | Meaning |
 |---|---|
-| `BT_ZEPHYR_ROLE` | `sink`, `source`, `rfcomm-server`, `rfcomm-client`, `hfp-ag`, `hfp-hf`, `avrcp-target`, `avrcp-controller`, `map-mse`, or `map-mce` |
-| `BT_ZEPHYR_SCENARIO` | `stream`, `lifecycle`, `direct-connect`, `acceptor`, `signaling`, `source-lifecycle`, `source-reconfigure`, `source-abort`, `multi-endpoint`, `rfcomm-exchange`, `hfp-session`, `avrcp-cover-art`, or `map-session` |
+| `BT_ZEPHYR_ROLE` | `sink`, `source`, `rfcomm-server`, `rfcomm-client`, `hfp-ag`, `hfp-hf`, `avrcp-target`, `avrcp-controller`, `map-mse`, `map-mce`, `hid-device`, `hid-host`, `pbap-client`, or `pbap-server` |
+| `BT_ZEPHYR_SCENARIO` | `stream`, `lifecycle`, `direct-connect`, `acceptor`, `signaling`, `source-lifecycle`, `source-reconfigure`, `source-abort`, `multi-endpoint`, `rfcomm-exchange`, `hfp-session`, `avrcp-cover-art`, `map-session`, `hid-session`, or `pbap-session` |
 | `BT_ZEPHYR_RUST_ADDRESS` | Rust-side controller address |
 | `BT_ZEPHYR_PEER_ADDRESS` | expected local controller address |
 | `BT_ZEPHYR_PACKETS` | target RTP packet count |
@@ -128,6 +130,18 @@ supervisor terminates it.
   sequence. Both use L2CAP and require an encrypted link because Zephyr's GOEP
   server requires `BT_SECURITY_L2`. The MCE sends SRM on GET requests and the
   required Name/application-parameter headers.
+- `hid-device` / `hid-host` with `hid-session`: exercise Zephyr's HID Device and
+  HID Host. Both roles page the Rust host after it is ready. The device
+  publishes a compact keyboard record with Report ID 1, sends an input report,
+  and answers SET_REPORT/GET_REPORT; the host connects to our device, sends
+  SET_REPORT, reads GET_REPORT, and records the device's input report. Zephyr's
+  HID L2CAP servers require `BT_SECURITY_L2`, so both roles encrypt first.
+- `pbap-server` / `pbap-client` with `pbap-session`: exercise Zephyr's PBAP
+  PSE and PCE. The PSE publishes its record and answers size, phonebook,
+  SETPATH, listing, and vCard requests from one deterministic database; the
+  PCE discovers the Rust PSE record over SDP and drives the same sequence.
+  GOEP requires `BT_SECURITY_L2` and GOEP v2 requires SRM headers on GETs, so
+  both roles encrypt and negotiate single-response mode.
 - `avrcp-target` / `avrcp-controller` with `avrcp-cover-art`: exercise
   Zephyr's AVRCP 1.6 cover-art roles over BIP Image Pull. The target registers
   `bt_avrcp_cover_art_tg_cb_register` and answers image-properties, image, and
@@ -149,6 +163,11 @@ cover-art scenarios pair and encrypt before AVRCP starts. BIP selects GOEP,
 which opens the OBEX channel in Enhanced Retransmission Mode. The peer image
 also enables `CONFIG_BT_L2CAP_FCS`; without it Zephyr rejects our FCS option and
 the OBEX channel never opens.
+
+Zephyr's HID and GOEP (PBAP) transports also require `BT_SECURITY_L2`, so the
+HID and PBAP roles use the encrypted Rust entry points and the supervisor keeps
+SSP enabled. GOEP v2 additionally requires the SRM header on GET requests and
+on successful responses; the PBAP peer and our PCE negotiate it explicitly.
 
 ## Custom SBC source endpoint
 

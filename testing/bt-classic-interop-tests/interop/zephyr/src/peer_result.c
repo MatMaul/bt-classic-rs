@@ -32,6 +32,10 @@ static const peer_role_name_t peer_roles[] = {
 	{PEER_ROLE_AVRCP_CONTROLLER, "avrcp-controller"},
 	{PEER_ROLE_MAP_MSE, "map-mse"},
 	{PEER_ROLE_MAP_MCE, "map-mce"},
+	{PEER_ROLE_HID_DEVICE, "hid-device"},
+	{PEER_ROLE_HID_HOST, "hid-host"},
+	{PEER_ROLE_PBAP_CLIENT, "pbap-client"},
+	{PEER_ROLE_PBAP_SERVER, "pbap-server"},
 };
 
 static const peer_scenario_name_t peer_scenarios[] = {
@@ -163,6 +167,16 @@ bool peer_role_is_map(void)
 	return role == PEER_ROLE_MAP_MSE || role == PEER_ROLE_MAP_MCE;
 }
 
+bool peer_role_is_hid(void)
+{
+	return role == PEER_ROLE_HID_DEVICE || role == PEER_ROLE_HID_HOST;
+}
+
+bool peer_role_is_pbap(void)
+{
+	return role == PEER_ROLE_PBAP_CLIENT || role == PEER_ROLE_PBAP_SERVER;
+}
+
 bool peer_scenario_is_accepting(void)
 {
 	return scenario == PEER_SCENARIO_ACCEPTOR ||
@@ -234,6 +248,16 @@ void report_results(void)
 
 	if (peer_role_is_map()) {
 		map_report_results();
+		return;
+	}
+
+	if (peer_role_is_hid()) {
+		hid_report_results();
+		return;
+	}
+
+	if (peer_role_is_pbap()) {
+		pbap_report_results();
 		return;
 	}
 

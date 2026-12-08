@@ -11,6 +11,8 @@ project(zephyr_peer)
 target_sources(app PRIVATE
 	src/main.c
 	src/peer_result.c
+	src/hid.c
+	src/pbap.c
 	src/map.c
 	src/avrcp.c
 )

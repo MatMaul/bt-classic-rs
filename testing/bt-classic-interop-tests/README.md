@@ -85,9 +85,10 @@ Coverage matrix (`yes` means the suite test is generated for that peer):
 | `Reconfigure` rejection | no | yes | no |
 | Raw L2CAP ERTM (3 tests) | no | yes | no |
 | Peer ERTM MTU / FCS configuration (2 tests) | no | yes | no |
-| Our HID host connects to a peer HID device | no | yes | no |
-| Our HID device accepts a peer HID host | no | yes | no |
-| A peer PBAP client pulls from our PSE | no | yes | no |
+| Our HID host connects to a peer HID device | no | yes | yes |
+| Our HID device accepts a peer HID host | no | yes | yes |
+| A peer PBAP client pulls from our PSE | no | yes | yes |
+| Our PBAP client pulls from a peer PSE | no | no | yes |
 | Our MAP MAS client lists messages from a peer MSE | no | no | yes |
 | Our MAP MAS server serves a peer MCE | no | no | yes |
 
@@ -150,16 +151,15 @@ The gaps are deliberate:
   ERTM role, so the ERTM tests remain BTstack-only.
 - BTstack is currently the only peer whose raw ERTM service can be driven by the
   suite. Bumble and Zephyr expose A2DP only.
-- BTstack is the only peer with native HID host/device implementations, so both
-  HID directions are BTstack-only. The tests cover SDP discovery, both L2CAP
-  channels, an input report from the device, SET_REPORT and GET_REPORT, the
-  boot/report protocol exchange, and teardown. Bumble and Zephyr have no HID
-  profile.
-- BTstack is the only peer with a PBAP client. It discovers our PSE record,
-  opens OBEX over L2CAP in ERTM, queries the phonebook size, pulls a phonebook,
-  navigates folders, pulls a vCard listing and one vCard, and disconnects.
-  BTstack has no PBAP server, so our client against a peer PSE is not
-  generated; the in-process `stack_pbap` suite covers both roles.
+- BTstack and Zephyr implement HID host/device roles, so both HID directions
+  run against both peers. The tests cover SDP discovery, both L2CAP channels,
+  an input report from the device, SET_REPORT and GET_REPORT, the boot/report
+  protocol exchange, and teardown. Zephyr's HID servers require an encrypted
+  link, so its suite secures the ACL first.
+- BTstack provides a PBAP client and Zephyr implements both PBAP roles. Both
+  live directions run against Zephyr: a peer PCE pulls from our PSE and our PCE
+  pulls from a peer PSE. BTstack still covers its PCE against our PSE. BTstack
+  has no PBAP server, so the BTstack suite omits the reverse direction.
 
 Bumble-only coverage for the narrowband (16-block/4-subband) sink and AVDTP
 signaling fragmentation remains in `interop_bumble.rs`. Zephyr-only coverage for
@@ -360,20 +360,20 @@ Known peer differences:
 
 ## HID
 
-BTstack is the only pinned peer with native HID implementations. The suite runs
-two tests in `interop_btstack.rs` using the shared harness in `support/hid.rs`:
+BTstack and Zephyr implement both HID roles. Each HID suite runs the two tests
+in `support/hid.rs`:
 
 | Test | Bumble | BTstack | Zephyr |
 | --- | --- | --- | --- |
-| Our HID Host connects to the peer HID Device | no | yes | no |
-| Our HID Device accepts the peer HID Host | no | yes | no |
+| Our HID Host connects to the peer HID Device | no | yes | yes |
+| Our HID Device accepts the peer HID Host | no | yes | yes |
 
-Our Host discovers BTstack's keyboard SDP record, opens the control and
-interrupt channels, receives the device's Report ID 1 input report, sends
-SET_REPORT for the LED report, and reads the same input report back with
-GET_REPORT. Our Device advertises a boot keyboard record, sends an input report,
-answers BTstack's SET_REPORT with a handshake, and serves its GET_REPORT. The
-peer reports its own connection, report, handshake, and GET_REPORT observations.
+Our Host discovers the peer's keyboard SDP record, opens the control and
+interrupt channels, receives the device's input report, sends SET_REPORT for
+the LED report, and reads the input report back with GET_REPORT. Our Device
+advertises a boot keyboard record, sends an input report, answers SET_REPORT
+with a handshake, and serves GET_REPORT. The peer reports its own connection,
+report, handshake, and GET_REPORT observations.
 
 BTstack restores `HID_HOST_CONNECTION_ESTABLISHED` only after the
 SET_REPORT_RESPONSE callback returns, so the peer issues GET_REPORT from a short
@@ -381,25 +381,34 @@ timer. The HID Device also sends an input report as soon as its channels open,
 which can precede our Host's SDP discovery; the host deliberately drops
 pre-discovery HIDP data because the report-ID declaration is not known yet.
 
+Zephyr's HID host and device L2CAP servers require `BT_SECURITY_L2`, so both
+Zephyr tests start the peer with `--encrypt` and secure the ACL first. Zephyr's
+SDP server has a 200-byte data MTU, so the peer advertises a compact report
+descriptor; the Rust host's HID discovery requests the full optional HID
+attribute range, and a larger descriptor pushes the record over one response.
+
 ## PBAP
 
-BTstack has a Phonebook Access Client (PCE) but no Phonebook Access Server
-(PSE). The BTstack suite therefore runs one live direction from
-`support/pbap.rs`:
+BTstack provides a Phonebook Access Client and Zephyr implements both PBAP
+roles. The live suite runs three tests from `support/pbap.rs`:
 
 | Test | Bumble | BTstack | Zephyr |
 | --- | --- | --- | --- |
-| A peer PBAP client pulls from our PSE | no | yes | no |
-| Our MAP MAS client lists messages from a peer MSE | no | no | yes |
-| Our MAP MAS server serves a peer MCE | no | no | yes |
+| A peer PBAP client pulls from our PSE | no | yes | yes |
+| Our PBAP client pulls from a peer PSE | no | no | yes |
 
-BTstack discovers our `PSE_RECORD` through SDP, opens OBEX over L2CAP in ERTM,
-queries the phonebook size, pulls the aggregate phonebook, navigates
-`telecom` and `telecom/pb` with SETPATH, pulls a vCard listing, pulls one
-vCard, and disconnects. The peer verifies the size, the phonebook and vCard
-contents, and both listing entries. Our side checks the request sequence,
-including the five SETPATH requests that BTstack emits while returning to the
-root and walking each folder.
+The peer PCE (BTstack or Zephyr) discovers our `PSE_RECORD` through SDP, opens
+OBEX over L2CAP in ERTM, queries the phonebook size, pulls the aggregate
+phonebook, navigates `telecom` and `telecom/pb` with SETPATH, pulls a vCard
+listing, pulls one vCard, and disconnects. The peer verifies the size, the
+phonebook and vCard contents, and both listing entries. Our side checks the
+request sequence, including the five SETPATH requests that the clients emit
+while returning to the root and walking each folder.
+
+Our PCE discovers Zephyr's PSE record, opens the same ERTM channel, and runs
+the same sequence against Zephyr's deterministic database. Both Zephyr PBAP
+tests require an encrypted link because its GOEP transport requires
+`BT_SECURITY_L2`; the peer and our client negotiate SRM on the L2CAP bearer.
 
 BTstack advertises a small OBEX maximum packet length on this bearer. The
 interop fixture uses a compact listing so the response fits one packet; a real
@@ -433,7 +442,7 @@ BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/bumble_peer.py" \
 
 `btstack/btstack_peer.c` is a classic-only A2DP source/sink, RFCOMM
 server/client, SPP server/client, HSP Audio Gateway/Headset, HFP Audio
-Gateway/Hands-Free unit, PBAP client,
+Gateway/Hands-Free unit, PBAP client, HID host/device,
 combined A2DP sink plus HFP Hands-Free (`--role a2dp-hf`) or Audio Gateway
 (`--role a2dp-ag`), A2DP source plus Audio Gateway (`--role a2dp-source-ag`),
 and raw L2CAP ERTM server built on BlueKitchen BTstack.
@@ -481,8 +490,9 @@ Scenarios:
 - `signaling`: a sink that accepts AVDTP transactions but expects no media. Our
   side drives `GetAllCapabilities`, `GetConfiguration`, `Reconfigure`, and
   `Abort` directly against BTstack's endpoint state machine.
-- `pbap-session`: BTstack's PBAP client pages our PSE, discovers the PSE record,
-  and runs the size/phonebook/folder/listing/vCard sequence.
+- `pbap-session`: the peer PCE pages our PSE, discovers the PSE record, and
+  runs the size/phonebook/folder/listing/vCard sequence. Zephyr's PSE also
+  serves our PCE the same sequence.
 
 `--role rfcomm-server` registers RFCOMM server channel `3` and lets our client
 open the multiplexer and DLC. `--role rfcomm-client` pages the Rust host and
@@ -522,10 +532,12 @@ restore the older two-SEID body.
 `zephyr_peer.py` (with its supervisor and console parser in `peers/zephyr/`)
 runs Zephyr's BR/EDR host on the `native_sim/native/64` board
 as a normal Linux process. The peer application uses Zephyr's built-in A2DP,
-RFCOMM, HFP, AVRCP, and BIP implementations. Zephyr has no SPP profile, so the
-Zephyr suite exercises the shared RFCOMM harness instead. It also exposes
-combined A2DP sink plus HFP Hands-Free (`a2dp-hf`) or Audio Gateway
-(`a2dp-ag`), and A2DP source plus Audio Gateway (`a2dp-source-ag`) roles.
+RFCOMM, HFP, HID, PBAP, AVRCP, BIP, and MAP implementations. Zephyr has no SPP
+profile, so the Zephyr suite exercises the shared RFCOMM harness instead. It
+also exposes combined A2DP sink plus HFP Hands-Free (`a2dp-hf`) or Audio
+Gateway (`a2dp-ag`), A2DP source plus Audio Gateway (`a2dp-source-ag`), and
+both HID and PBAP roles (`hid-device`, `hid-host`, `pbap-client`,
+`pbap-server`).
 It connects to the harness over an
 HCI H4 Unix socket, so no root, kernel module, `/dev/vhci`, emulator, or hardware
 is required. Bumble still supplies both virtual controllers: one is served to the
