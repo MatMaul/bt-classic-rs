@@ -489,7 +489,10 @@ The core provides the bounded `PendingActions` bundle (`PendingL2cap`,
 - `protocol::ObexSession` owns CONNECT/DISCONNECT/GET/PUT/ABORT/SETPATH,
   headers, application parameters, body streaming, continuation, SRM/SRMP, and
   response timeouts. It has no `ConnHandle`, `ChannelId`, action, RFCOMM, or SDP
-  state.
+  state. It owns the single bounded event queue: adapters translate its events
+  lazily and enqueue adapter-level security/error events through
+  `raise_security_required`/`report_error`, so they do not allocate a second
+  full-capacity queue.
 - `l2cap::ObexL2cap` owns SDP discovery, PSM/MTU and security policy,
   `register_psms`, and the L2CAP lifecycle. One SDU is one OBEX packet.
 - `rfcomm::ObexRfcomm` owns 3-byte OBEX stream reassembly, its server channel,

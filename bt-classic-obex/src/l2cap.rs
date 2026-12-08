@@ -16,8 +16,7 @@ use bt_classic_core::{
 
 use crate::error::Error;
 use crate::profile::{
-    GetRequest, ObexConfig, ObexEvent, ObexRequest, ObexResponse, ObexRole, ObexState, PutRequest,
-    ResponseSpec,
+    GetRequest, ObexConfig, ObexEvent, ObexRole, ObexState, PutRequest, ResponseSpec,
 };
 use crate::protocol::{DisconnectReason, ObexSession};
 use crate::sdp::{self, Discovery, SdpAction};
@@ -90,40 +89,6 @@ enum QueuedAction {
     },
 }
 
-enum QueuedEvent<const BODY: usize> {
-    Connected {
-        handle: ConnHandle,
-        connection_id: u32,
-        max_packet: u16,
-    },
-    Request {
-        handle: ConnHandle,
-        request: ObexRequest,
-    },
-    Response {
-        handle: ConnHandle,
-        response: ObexResponse,
-    },
-    Data {
-        handle: ConnHandle,
-        data: bt_classic_core::collections::Vec<u8, BODY>,
-        end: bool,
-    },
-    Complete {
-        handle: ConnHandle,
-        response: crate::packet::ResponseCode,
-    },
-    Disconnected {
-        handle: ConnHandle,
-        reason: Status,
-    },
-    SecurityRequired {
-        handle: ConnHandle,
-        requirements: SecurityRequirements,
-    },
-    Error(Error),
-}
-
 /// A sans-IO OBEX connection over L2CAP.
 ///
 /// `PACKET`, `BODY`, `ACTIONS`, `EVENTS`, and `OUT` are the corresponding OBEX
@@ -151,11 +116,8 @@ pub struct ObexL2cap<
     listening: bool,
     discovery: Discovery,
     actions: Deque<QueuedAction, ACTIONS>,
-    events: Deque<QueuedEvent<BODY>, EVENTS>,
-    current_event: Option<QueuedEvent<BODY>>,
     now: Instant,
     discovery_deadline: Option<Instant>,
-    events_dropped: u32,
 }
 
 /// The default L2CAP OBEX adapter capacities.
@@ -222,11 +184,8 @@ impl<
             listening: false,
             discovery: sdp::discovery(config.discovery_uuid),
             actions: Deque::new(),
-            events: Deque::new(),
-            current_event: None,
             now: Instant::ZERO,
             discovery_deadline: None,
-            events_dropped: 0,
         })
     }
 
@@ -319,8 +278,7 @@ impl<
     /// Returns the number of events dropped because the queue was full.
     #[must_use]
     pub const fn events_dropped(&self) -> u32 {
-        self.events_dropped
-            .saturating_add(self.core.events_dropped())
+        self.core.events_dropped()
     }
 
     /// Returns the number of malformed packets observed.
@@ -539,10 +497,8 @@ impl<
                     requirements,
                 } => {
                     self.awaiting_security = true;
-                    self.emit(QueuedEvent::SecurityRequired {
-                        handle,
-                        requirements,
-                    });
+                    self.core
+                        .raise_security_required(u32::from(handle.raw()), requirements);
                     Ok(())
                 }
             };
@@ -593,7 +549,7 @@ impl<
                     }
                     Err(error) => {
                         self.state = ObexState::Idle;
-                        self.emit(QueuedEvent::Error(error));
+                        self.core.report_error(error);
                         Err(error)
                     }
                 }
@@ -605,7 +561,7 @@ impl<
                 let _ = self.discovery.on_error(handle, error);
                 self.drain_sdp()?;
                 self.state = ObexState::Idle;
-                self.emit(QueuedEvent::Error(Error::Sdp(error)));
+                self.core.report_error(Error::Sdp(error));
                 Err(Error::Sdp(error))
             }
         }
@@ -625,10 +581,9 @@ impl<
                 self.discovery.reset();
             }
             self.state = ObexState::Idle;
-            self.emit(QueuedEvent::Error(Error::Timeout));
+            self.core.report_error(Error::Timeout);
         }
         self.core.handle_timeout(now);
-        self.drain_core_events();
         self.sync_state();
     }
 
@@ -693,54 +648,54 @@ impl<
     /// Returns whether an application event is queued.
     #[must_use]
     pub fn has_event(&self) -> bool {
-        !self.events.is_empty()
+        self.core.has_event()
     }
 
     /// Returns the next application event.
     pub fn poll_event(&mut self) -> Option<ObexEvent<'_>> {
-        self.current_event = None;
-        let event = self.events.pop_front()?;
-        self.current_event = Some(event);
-        let event = self.current_event.as_ref()?;
+        let fallback = self.handle;
+        let event = self.core.poll_event()?;
         Some(match event {
-            QueuedEvent::Connected {
-                handle,
+            crate::protocol::ObexEvent::Connected {
+                link_id,
                 connection_id,
                 max_packet,
             } => ObexEvent::Connected {
-                handle: *handle,
-                connection_id: *connection_id,
-                max_packet: *max_packet,
+                handle: link_handle(link_id, fallback)?,
+                connection_id,
+                max_packet,
             },
-            QueuedEvent::Request { handle, request } => ObexEvent::Request {
-                handle: *handle,
-                request: *request,
+            crate::protocol::ObexEvent::Request { link_id, request } => ObexEvent::Request {
+                handle: link_handle(link_id, fallback)?,
+                request,
             },
-            QueuedEvent::Response { handle, response } => ObexEvent::Response {
-                handle: *handle,
-                response: *response,
+            crate::protocol::ObexEvent::Response { link_id, response } => ObexEvent::Response {
+                handle: link_handle(link_id, fallback)?,
+                response,
             },
-            QueuedEvent::Data { handle, data, end } => ObexEvent::Data {
-                handle: *handle,
-                data: data.as_slice(),
-                end: *end,
+            crate::protocol::ObexEvent::Data { link_id, data, end } => ObexEvent::Data {
+                handle: link_handle(link_id, fallback)?,
+                data,
+                end,
             },
-            QueuedEvent::Complete { handle, response } => ObexEvent::Complete {
-                handle: *handle,
-                response: *response,
+            crate::protocol::ObexEvent::Complete { link_id, response } => ObexEvent::Complete {
+                handle: link_handle(link_id, fallback)?,
+                response,
             },
-            QueuedEvent::Disconnected { handle, reason } => ObexEvent::Disconnected {
-                handle: *handle,
-                reason: *reason,
-            },
-            QueuedEvent::SecurityRequired {
-                handle,
+            crate::protocol::ObexEvent::Disconnected { link_id, reason } => {
+                ObexEvent::Disconnected {
+                    handle: link_handle(link_id, fallback)?,
+                    reason: disconnect_status(reason),
+                }
+            }
+            crate::protocol::ObexEvent::SecurityRequired {
+                link_id,
                 requirements,
             } => ObexEvent::SecurityRequired {
-                handle: *handle,
-                requirements: *requirements,
+                handle: link_handle(link_id, fallback)?,
+                requirements,
             },
-            QueuedEvent::Error(error) => ObexEvent::Error(*error),
+            crate::protocol::ObexEvent::Error(error) => ObexEvent::Error(error),
         })
     }
 
@@ -763,7 +718,6 @@ impl<
         }
         self.core
             .disconnected(self.now, DisconnectReason::from(reason));
-        self.drain_core_events();
         self.reset_link();
         Ok(())
     }
@@ -872,9 +826,9 @@ impl<
         self.cid = Some(cid);
         self.mtu = mtu;
         self.core.set_bearer_max_packet(mtu);
-        self.core.connected(self.now, u32::from(cid.raw()));
+        self.core
+            .connected_with_link(self.now, u32::from(handle.raw()), u32::from(cid.raw()));
         self.state = ObexState::Negotiating;
-        self.drain_core_events();
         Ok(())
     }
 
@@ -883,14 +837,13 @@ impl<
             return Ok(());
         }
         let result = self.core.received(self.now, data);
-        self.drain_core_events();
         self.sync_state();
         result
     }
 
     fn on_channel_closed(&mut self, cid: ChannelId, reason: Status) -> Result<(), Error> {
         if let Err(error) = self.discovery.on_channel_closed(cid).map_err(Error::from) {
-            self.emit(QueuedEvent::Error(error));
+            self.core.report_error(error);
             if self.role == ObexRole::Client && matches!(self.state, ObexState::Discovering) {
                 self.state = ObexState::Idle;
                 self.discovery_deadline = None;
@@ -901,7 +854,6 @@ impl<
         }
         self.core
             .disconnected(self.now, DisconnectReason::from(reason));
-        self.drain_core_events();
         self.cid = None;
         self.mtu = 0;
         self.core.set_bearer_max_packet(0);
@@ -948,66 +900,6 @@ impl<
         Ok(())
     }
 
-    fn drain_core_events(&mut self) {
-        let default_handle = self.handle;
-        while let Some(event) = self.core.poll_event() {
-            let Some(handle) = default_handle else {
-                continue;
-            };
-            match event {
-                crate::protocol::ObexEvent::Connected {
-                    connection_id,
-                    max_packet,
-                    ..
-                } => {
-                    self.state = ObexState::Connected;
-                    self.emit(QueuedEvent::Connected {
-                        handle,
-                        connection_id,
-                        max_packet,
-                    });
-                }
-                crate::protocol::ObexEvent::Request { request, .. } => {
-                    self.emit(QueuedEvent::Request { handle, request });
-                }
-                crate::protocol::ObexEvent::Response { response, .. } => {
-                    self.emit(QueuedEvent::Response { handle, response });
-                }
-                crate::protocol::ObexEvent::Data { data, end, .. } => {
-                    let mut copy = bt_classic_core::collections::Vec::new();
-                    if copy.extend_from_slice(data).is_ok() {
-                        self.emit(QueuedEvent::Data {
-                            handle,
-                            data: copy,
-                            end,
-                        });
-                    } else {
-                        self.emit(QueuedEvent::Error(Error::NoResources));
-                    }
-                }
-                crate::protocol::ObexEvent::Complete { response, .. } => {
-                    self.state = ObexState::Connected;
-                    self.emit(QueuedEvent::Complete { handle, response });
-                }
-                crate::protocol::ObexEvent::Disconnected { reason, .. } => {
-                    let status = match reason {
-                        DisconnectReason::Local => Status::CONNECTION_TERMINATED_BY_LOCAL_HOST,
-                        DisconnectReason::Remote => Status::SUCCESS,
-                        DisconnectReason::Timeout => Status::CONNECTION_TIMEOUT,
-                        DisconnectReason::LinkLoss => Status::CONNECTION_TERMINATED_BY_LOCAL_HOST,
-                    };
-                    self.emit(QueuedEvent::Disconnected {
-                        handle,
-                        reason: status,
-                    });
-                }
-                crate::protocol::ObexEvent::Error(error) => {
-                    self.emit(QueuedEvent::Error(error));
-                }
-            }
-        }
-    }
-
     fn sync_state(&mut self) {
         if self.cid.is_none() {
             if self.role == ObexRole::Server && self.listening {
@@ -1030,12 +922,6 @@ impl<
             .map_err(|_| Error::NoResources)
     }
 
-    fn emit(&mut self, event: QueuedEvent<BODY>) {
-        if self.events.push_back(event).is_err() {
-            self.events_dropped = self.events_dropped.saturating_add(1);
-        }
-    }
-
     fn security_satisfied(&self) -> bool {
         match self.config.security {
             Some(requirements) => requirements.is_satisfied_by(self.security),
@@ -1050,10 +936,8 @@ impl<
         }
         self.awaiting_security = true;
         if let (Some(handle), Some(requirements)) = (self.handle, self.config.security) {
-            self.emit(QueuedEvent::SecurityRequired {
-                handle,
-                requirements,
-            });
+            self.core
+                .raise_security_required(u32::from(handle.raw()), requirements);
         }
     }
 
@@ -1138,4 +1022,21 @@ impl<
     fn is_listening(&self) -> bool {
         ObexL2cap::is_listening(self)
     }
+}
+
+fn disconnect_status(reason: DisconnectReason) -> Status {
+    match reason {
+        DisconnectReason::Local | DisconnectReason::LinkLoss => {
+            Status::CONNECTION_TERMINATED_BY_LOCAL_HOST
+        }
+        DisconnectReason::Remote => Status::SUCCESS,
+        DisconnectReason::Timeout => Status::CONNECTION_TIMEOUT,
+    }
+}
+
+fn link_handle(link_id: u32, fallback: Option<ConnHandle>) -> Option<ConnHandle> {
+    u16::try_from(link_id)
+        .ok()
+        .and_then(ConnHandle::new)
+        .or(fallback)
 }

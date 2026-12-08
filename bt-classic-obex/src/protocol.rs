@@ -13,7 +13,7 @@
 //! complete OBEX packet.
 
 use bt_classic_core::collections::{Deque, Vec};
-use bt_classic_core::{Instant, Status};
+use bt_classic_core::{Instant, SecurityRequirements, Status};
 
 use crate::error::Error;
 use crate::header::{self, Bytes, PacketWriter};
@@ -120,6 +120,10 @@ enum QueuedEvent<const BODY: usize> {
         link_id: u32,
         reason: DisconnectReason,
     },
+    SecurityRequired {
+        link_id: u32,
+        requirements: SecurityRequirements,
+    },
     Error(Error),
 }
 
@@ -174,6 +178,13 @@ pub enum ObexEvent<'a> {
         link_id: u32,
         /// Why the session closed.
         reason: DisconnectReason,
+    },
+    /// The link does not satisfy the configured security policy.
+    SecurityRequired {
+        /// Opaque bearer link identifier.
+        link_id: u32,
+        /// Missing requirements.
+        requirements: SecurityRequirements,
     },
     /// A recoverable or terminal protocol error.
     Error(Error),
@@ -313,6 +324,12 @@ impl<const PACKET: usize, const BODY: usize, const EVENTS: usize, const OUT: usi
         matches!(self.srm, SrmState::Active)
     }
 
+    /// Returns whether an application event is queued.
+    #[must_use]
+    pub fn has_event(&self) -> bool {
+        !self.events.is_empty()
+    }
+
     /// Returns the number of events dropped because the queue was full.
     #[must_use]
     pub const fn events_dropped(&self) -> u32 {
@@ -332,8 +349,24 @@ impl<const PACKET: usize, const BODY: usize, const EVENTS: usize, const OUT: usi
     /// the DLCI or another stable link value. A client sends `CONNECT`
     /// immediately; a server waits for the peer's `CONNECT`.
     pub fn connected(&mut self, now: Instant, connection_id_hint: u32) {
+        self.connected_with_link(now, connection_id_hint, connection_id_hint);
+    }
+
+    /// Reports that the bearer is ready with an explicit event link identifier.
+    ///
+    /// The OBEX core is bearer-neutral, so an adapter needs a way to carry its
+    /// own connection handle through events without making the core know about
+    /// channel identifiers. `link_id` is opaque to the core and is echoed in
+    /// every [`ObexEvent`]; `connection_id_hint` still seeds the server's
+    /// `ConnectionId`.
+    pub fn connected_with_link(
+        &mut self,
+        now: Instant,
+        link_id: u32,
+        connection_id_hint: u32,
+    ) {
         self.now = now;
-        self.link_id = Some(connection_id_hint);
+        self.link_id = Some(link_id);
         self.connection_id = connection_id_hint;
         self.peer_max_packet = 0;
         self.session_active = false;
@@ -454,6 +487,19 @@ impl<const PACKET: usize, const BODY: usize, const EVENTS: usize, const OUT: usi
         self.current_out = None;
     }
 
+    /// Queues a `SecurityRequired` event for an adapter.
+    pub fn raise_security_required(&mut self, link_id: u32, requirements: SecurityRequirements) {
+        self.emit(QueuedEvent::SecurityRequired {
+            link_id,
+            requirements,
+        });
+    }
+
+    /// Queues an adapter-level error without changing protocol state.
+    pub fn report_error(&mut self, error: Error) {
+        self.emit(QueuedEvent::Error(error));
+    }
+
     /// Returns the next application event.
     pub fn poll_event(&mut self) -> Option<ObexEvent<'_>> {
         self.current_event = None;
@@ -490,6 +536,13 @@ impl<const PACKET: usize, const BODY: usize, const EVENTS: usize, const OUT: usi
             QueuedEvent::Disconnected { link_id, reason } => ObexEvent::Disconnected {
                 link_id: *link_id,
                 reason: *reason,
+            },
+            QueuedEvent::SecurityRequired {
+                link_id,
+                requirements,
+            } => ObexEvent::SecurityRequired {
+                link_id: *link_id,
+                requirements: *requirements,
             },
             QueuedEvent::Error(error) => ObexEvent::Error(*error),
         })

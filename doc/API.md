@@ -784,11 +784,15 @@ pub struct ObexSession<const PACKET, const BODY, const EVENTS, const OUT>;
 impl ObexSession<...> {
     pub fn new(role: ObexRole, config: ObexConfig) -> Result<Self, Error>;
     pub fn connected(&mut self, now: Instant, connection_id_hint: u32);
+    pub fn connected_with_link(&mut self, now: Instant, link_id: u32, connection_id_hint: u32);
     pub fn received(&mut self, now: Instant, packet: &[u8]) -> Result<(), Error>;
     pub fn disconnected(&mut self, now: Instant, reason: DisconnectReason);
     pub fn handle_timeout(&mut self, now: Instant);
     pub fn poll_packet(&mut self) -> Option<&[u8]>;
     pub fn poll_event(&mut self) -> Option<ObexEvent<'_>>;
+    pub fn has_event(&self) -> bool;
+    pub fn raise_security_required(&mut self, link_id: u32, requirements: SecurityRequirements);
+    pub fn report_error(&mut self, error: Error);
     pub fn next_deadline(&self) -> Option<Instant>;
 }
 
@@ -831,6 +835,11 @@ pub struct ObexRfcommConfig {
   L2CAP action, RFCOMM session, or SDP state. `received` takes exactly one
   complete OBEX packet. `poll_packet` returns an outbound packet borrowed until
   the next poll; `current_packet`/`packet_delivered` support RFCOMM send retry.
+  It also owns the only bounded event queue; adapters translate its events
+  lazily when the application calls their `poll_event`, so an adapter adds no
+  second `EVENTS`-sized queue. Adapters use `connected_with_link` to carry their
+  own handle through events and `raise_security_required`/`report_error` to
+  enqueue adapter-level events in protocol order.
 - `ObexL2cap` owns SDP discovery, PSM/MTU/security policy, `register_psms`, and
   the connect/accept/listen/disconnect lifecycle. One L2CAP SDU is one OBEX
   packet. It remains compatible with `Actions::drive`.
