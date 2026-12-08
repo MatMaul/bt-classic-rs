@@ -150,19 +150,7 @@ which opens the OBEX channel in Enhanced Retransmission Mode. The peer image
 also enables `CONFIG_BT_L2CAP_FCS`; without it Zephyr rejects our FCS option and
 the OBEX channel never opens.
 
-## Pinned upstream
-
-Zephyr v4.5.0 already contains the two 64-bit `native_sim` fixes that the
-harness previously carried as patches:
-
-- `br_sig_pool` sizes its net_buf user data from
-  `CONFIG_BT_CONN_TX_USER_DATA_SIZE`, which is 32 bytes on 64-bit builds, so
-  BR/EDR signaling packets are no longer rejected by the closure-size check.
-- The userchan driver sizes its read frame from `BT_BUF_RX_SIZE`, so A2DP media
-  packets are no longer truncated at 512 bytes.
-
-This pin therefore needs no harness patches; re-check harness workarounds when
-moving the pin.
+## Custom SBC source endpoint
 
 The SBC source endpoint is a custom `BT_A2DP_SBC_SOURCE_EP` with delay
 reporting enabled. The default source endpoint disables it, so without this the
