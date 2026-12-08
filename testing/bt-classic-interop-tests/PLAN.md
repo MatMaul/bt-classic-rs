@@ -43,7 +43,8 @@ re-proposed as gaps, and they supersede older statements in
   reverse SDP path where Zephyr pages us and discovers our sink.
 - RFCOMM multiplexer and DLC roles against Bumble, BTstack, and Zephyr.
 - HFP Hands-Free and Audio Gateway roles against all three peers on CVSD, and
-  mSBC negotiation against all three. Bumble also exchanges CVSD PCM.
+  mSBC negotiation against all three. Bumble and BTstack also exchange CVSD and
+  mSBC PCM; BTstack gates SCO payloads behind `--hfp-audio`.
 - HSP against BTstack, including PCM over the raw SCO HCI path.
 - SPP against BTstack.
 - AVRCP control against Bumble and BTstack; AVRCP browsing against BTstack;
@@ -51,29 +52,32 @@ re-proposed as gaps, and they supersede older statements in
 - HID host and device roles against BTstack and Zephyr, including Zephyr's
   encrypted server paths.
 - PBAP: BTstack's client against our PSE over L2CAP, and Zephyr's client and
-  server in both directions over encrypted L2CAP ERTM.
-- MAP: Zephyr's MSE and MCE against our MAS client and server over L2CAP.
+  server in both directions over encrypted L2CAP ERTM and RFCOMM.
+- MAP: Zephyr's MSE and MCE against our MAS client and server over L2CAP and
+  RFCOMM, plus a live MNS event report from Zephyr's MSE to our MNS server.
 - Raw L2CAP ERTM against BTstack, including retransmission, small peer MTU, and
   FCS negotiation.
+- GAP remote name discovery against Bumble, including the device cache across a
+  disconnect and a cancelled request followed by a successful retry.
 
 ## Priority summary
 
-| Priority | Workstream | Peer | Why it matters | Effort |
-|---|---|---|---|---|
-| P1 | Live PAN/BNEP | BTstack | The only implemented profile with no live coverage | Medium |
-| P1 | HFP PCM, CVSD and mSBC | BTstack | HFP PCM is Bumble-only; mSBC is negotiation-only | Low to medium |
-| P2 | AVRCP control and browsing | Zephyr | Zephyr implements both but the suite only runs cover art | Medium |
-| P2 | PBAP and MAP over RFCOMM | Zephyr | Live OBEX/RFCOMM adapters are untested | Medium |
-| P2 | SSP variants and bonding/reconnect | BTstack, Bumble | Security is only Just Works and re-pairs every time | Low to medium |
-| P3 | Multi-profile coexistence | BTstack, Zephyr | Only one combined live profile case exists | Medium to high |
-| P3 | OBEX continuation | BTstack, Zephyr | Fixtures fit one packet; continuations are in-process only | Low to medium |
-| P3 | HID feature coverage | BTstack, Zephyr | Only input and SET/GET report are exercised | Low |
-| P3 | SDP composition | BTstack, Zephyr | Static `ServiceSet` composition is only implicitly tested | Low to medium |
-| P3 | RFCOMM credits and multi-DLC | BTstack | One DLC and one payload shape are exercised | Medium |
-| P3 | A2DP SBC configuration matrix | All | Most tests pin a single codec configuration | Low to medium |
-| P3 | Negative and lifecycle interop | All | Peer-specific teardown and reconnect paths are thin | Low |
-| P4 | Remote name discovery | Bumble | Easy GAP coverage; no live test today | Low |
-| P4 | Optional BlueZ peer | BlueZ | Real-world host coverage, but privileged and optional | High |
+| Priority | Workstream | Peer | Why it matters | Effort | Status |
+|---|---|---|---|---|---|
+| P1 | Live PAN/BNEP | BTstack | The only implemented profile with no live coverage | Medium | open |
+| P1 | HFP PCM, CVSD and mSBC | BTstack | HFP PCM was Bumble-only; mSBC was negotiation-only | Low to medium | covered |
+| P2 | AVRCP control and browsing | Zephyr | Zephyr implements both but the suite only runs cover art | Medium | open |
+| P2 | PBAP and MAP over RFCOMM | Zephyr | Live OBEX/RFCOMM adapters were untested | Medium | covered |
+| P2 | SSP variants and bonding/reconnect | BTstack, Bumble | Security is only Just Works and re-pairs every time | Low to medium | open |
+| P3 | Multi-profile coexistence | BTstack, Zephyr | Only one combined live profile case exists | Medium to high | open |
+| P3 | OBEX continuation | BTstack, Zephyr | Fixtures fit one packet; continuations are in-process only | Low to medium | open |
+| P3 | HID feature coverage | BTstack, Zephyr | Only input and SET/GET report are exercised | Low | open |
+| P3 | SDP composition | BTstack, Zephyr | Static `ServiceSet` composition is only implicitly tested | Low to medium | open |
+| P3 | RFCOMM credits and multi-DLC | BTstack | One DLC and one payload shape are exercised | Medium | open |
+| P3 | A2DP SBC configuration matrix | All | Most tests pin a single codec configuration | Low to medium | open |
+| P3 | Negative and lifecycle interop | All | Peer-specific teardown and reconnect paths are thin | Low | open |
+| P4 | Remote name discovery | Bumble | Easy GAP coverage; there was no live test | Low | covered |
+| P4 | Optional BlueZ peer | BlueZ | Real-world host coverage, but privileged and optional | High | open |
 
 ## P1 — close the largest live gaps
 
@@ -122,6 +126,10 @@ L2CAP/ACL fragmentation. Document BTstack's BNEP service registration and
 security defaults.
 
 ### 2. HFP PCM against BTstack
+
+**Status:** implemented. `our_hands_free_connects_to_a_btstack_audio_gateway`,
+`our_audio_gateway_accepts_a_btstack_hands_free`, and the two mSBC variants
+exercise CVSD and mSBC SCO payloads against BTstack with `--hfp-audio`.
 
 **Goal:** Exchange real CVSD and mSBC audio with BTstack instead of only
 asserting the call and audio-link control plane.
@@ -197,6 +205,9 @@ response fields; AVRCP/BIP L2CAP security level; the browsing PSM and ERTM
 requirements.
 
 ### 4. PBAP and MAP over RFCOMM with Zephyr
+
+**Status:** implemented. Zephyr runs PBAP and MAP over both bearers in both
+directions, and Zephyr's MSE sends a live MNS event report to our MNS server.
 
 **Goal:** Run live PBAP and MAP over RFCOMM against Zephyr, and add a live MAP
 MNS notification test.
@@ -470,6 +481,10 @@ a closed link. Keep the distinction between a peer process exit and an HCI
 ## P4 — optional coverage
 
 ### 13. Remote name discovery
+
+**Status:** implemented. Bumble's controller answers `LMP_NAME_REQ` from the
+peer's configured local name; the tests cover the event, the device cache
+across a disconnect, and a cancelled request followed by a successful retry.
 
 **Goal:** Exercise `Host::remote_name` against a live peer.
 

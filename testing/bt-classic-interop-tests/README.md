@@ -134,6 +134,13 @@ implementation configuration differs from the usual one.
   local MTU and FCS option. `our_ertm_channel_uses_a_small_peer_mtu` pins a
   500-octet peer MTU, and `our_ertm_channel_survives_a_peer_without_fcs` proves
   interoperability with a peer that requests no FCS.
+- BTstack's `--hfp-audio` asks the HFP peer to exchange CVSD or mSBC SCO
+  payloads. `PeerTuning::hfp_audio()` supplies it; the feature is off by default.
+- Zephyr's `--transport l2cap|rfcomm` selects the PBAP/MAP OBEX bearer.
+  `PeerTuning::rfcomm_transport()` supplies `rfcomm`.
+- Bumble's `--local-name NAME` sets the name its controller returns, and
+  `--name-delay-ms N` postpones the LMP name response so the cancellation test
+  is deterministic. `PeerTuning::name_delay_ms(N)` supplies the delay.
 
 Zephyr's L2CAP MTUs are Kconfig values compiled into the image
 (`CONFIG_BT_L2CAP_TX_MTU`, `CONFIG_BT_BUF_ACL_RX_SIZE`).
@@ -222,19 +229,28 @@ inside a peer driver.
 ## MAP
 
 Zephyr v4.5 implements both MAP roles. The Zephyr suite runs both directions
-over L2CAP:
+over L2CAP and over the RFCOMM OBEX bearer:
 
 | Test | Bumble | BTstack | Zephyr |
 | --- | --- | --- | --- |
-| Our MAS client discovers a peer MSE and walks the mailbox | no | no | yes |
-| Our MAS server accepts a peer MCE and serves the mailbox | no | no | yes |
+| Our MAS client discovers a peer MSE and walks the mailbox | no | no | yes (L2CAP + RFCOMM) |
+| Our MAS server accepts a peer MCE and serves the mailbox | no | no | yes (L2CAP + RFCOMM) |
+| Our MNS server receives a peer MSE event report | no | no | yes (RFCOMM) |
 
 Our client discovers Zephyr's MAS record, navigates to `telecom/msg/inbox`,
 pulls the folder listing and a message listing, downloads a bMessage, registers
 notifications, changes a message status, uploads a message, updates the inbox,
 and disconnects. Zephyr's MCE client runs the same sequence against our MAS
 server. Both directions negotiate ERTM on the OBEX L2CAP channel and require an
-encrypted link because Zephyr's GOEP server demands `BT_SECURITY_L2`.
+encrypted link because Zephyr's GOEP server demands `BT_SECURITY_L2`. The
+RFCOMM variants use the RFCOMM-only server facade and a shared `RfcommSession`;
+the peer selects the bearer with `--transport rfcomm` (from
+`PeerTuning::rfcomm_transport()`) and still requires an encrypted link.
+
+Zephyr's MSE also acts as a MAP MNS client: it discovers our MNS record, opens
+the OBEX RFCOMM channel, and sends an event report that our MNS server receives.
+This is the reverse of the in-process notification test and gives the MNS path
+live coverage in one direction.
 
 Bumble and BTstack have no MAP implementation in the pinned peers. The
 in-process `stack_map`, `stack_map_rfcomm`, and `stack_map_notification` suites
@@ -288,17 +304,25 @@ four shared tests from `support/hfp.rs`:
 Both directions exercise SDP discovery, the SLC (`AT+BRSF`, `AT+BAC`,
 `AT+CIND=?`/`?`, `AT+CMER`, `AT+CHLD=?`, and the optional `AT+CLIP`/`AT+CCWA`/
 `AT+NREC`/`AT+CMEE` steps), an incoming call (`RING`, indicators, and `ATA`),
-volume reports, SCO/eSCO establishment, and teardown. The Bumble peer also
-transports the deterministic PCM sequence in both directions, so its CVSD tests
-validate the facade's PCM rings and pacing over a live SCO link. BTstack's and
-Zephyr's HFP integrations expose the audio link's control plane but not a
-host-side SCO payload path, so their tests assert the link state and leave PCM
-coverage to Bumble.
+volume reports, SCO/eSCO establishment, and teardown. Bumble and BTstack
+transport the deterministic PCM sequence in both directions, so their CVSD
+tests validate the facade's PCM rings and pacing over a live SCO link. The
+BTstack peer gates payload exchange behind `--hfp-audio` (rendered from
+`PeerTuning::hfp_audio()`) so the negotiation-only assertions remain available.
+Zephyr's HFP integration exposes the audio link's control plane but not a
+host-side SCO payload path, so its tests assert the link state and leave PCM
+coverage to Bumble and BTstack.
 
-The mSBC tests are negotiation-only: both sides advertise CVSD and mSBC, the
-session asserts `AudioConnected { codec: Msbc }` and the peer's reported
-`hfp_codec=msbc`, then tears down without exchanging PCM. `PeerOptions::wideband`
-(rendered as `--wideband` on the peer command line) enables this mode. Our Audio
+The mSBC tests advertise CVSD and mSBC, assert
+`AudioConnected { codec: Msbc }` and the peer's reported `hfp_codec=msbc`, and
+then tear down. On BTstack they also exchange PCM: the peer encodes the 16-bit
+fixture with `hfp_msbc_encode_audio_frame` and decodes our frames with
+`btstack_sbc_decoder_process_data` in `SBC_MODE_mSBC`. The fixture is 960
+interleaved `i16` samples (8 packets × 120 samples) following
+`((i % 32) - 16) * 1000`. mSBC is lossy, so the Rust side asserts the decoded
+sample count and non-silence rather than sample-for-sample equality. Zephyr's
+mSBC tests remain negotiation-only. `PeerOptions::wideband` (rendered as
+`--wideband` on the peer command line) enables wideband mode. Our Audio
 Gateway publishes the HFP Audio Gateway service record and listens on RFCOMM
 channel `3`; our Hands-Free unit discovers the peer Audio Gateway's advertised
 channel through SDP. Our Hands-Free unit also publishes its own HFP record so the
@@ -350,6 +374,11 @@ Known peer differences:
 - BTstack and Zephyr use the legacy `Setup Synchronous Connection` command even
   for transparent-codec links. `peer_common.py` maps a transparent voice setting
   onto an LMP eSCO request so the Rust side sees an eSCO link.
+- Bumble's controller reports zero eSCO packet lengths, so BTstack's
+  `hci_get_sco_packet_length_for_connection` returns a 3-byte header. The peer
+  falls back to a 60-byte HFP payload and sends `Write Synchronous Flow Control
+  Enable` itself before exchanging audio, because the controller does not
+  advertise the command during initialization.
 - Zephyr's HFP implementation parses only one AT command per RFCOMM frame. The
   HFP engine therefore emits one complete AT line per frame and never appends a
   second line behind a frame that is still waiting for RFCOMM credits.
@@ -360,7 +389,8 @@ Known peer differences:
 - Zephyr's HFP Audio Gateway resets its internal call-setup indicator after the
   application's `connected` callback returns. The peer therefore defers
   `bt_hfp_ag_remote_incoming` to a work item and disables in-band ringing.
-- BTstack and Zephyr report the call and audio-link state but no PCM counts.
+- BTstack reports CVSD PCM byte counts and mSBC PCM sample counts; Zephyr
+  reports the call and audio-link state but no PCM counts.
 
 ## HID
 
@@ -394,12 +424,13 @@ attribute range, and a larger descriptor pushes the record over one response.
 ## PBAP
 
 BTstack provides a Phonebook Access Client and Zephyr implements both PBAP
-roles. The live suite runs three tests from `support/pbap.rs`:
+roles. The live suite runs the shared PBAP scenarios over each bearer the peer
+supports:
 
 | Test | Bumble | BTstack | Zephyr |
 | --- | --- | --- | --- |
-| A peer PBAP client pulls from our PSE | no | yes | yes |
-| Our PBAP client pulls from a peer PSE | no | no | yes |
+| A peer PBAP client pulls from our PSE | no | yes (L2CAP) | yes (L2CAP + RFCOMM) |
+| Our PBAP client pulls from a peer PSE | no | no | yes (L2CAP + RFCOMM) |
 
 The peer PCE (BTstack or Zephyr) discovers our `PSE_RECORD` through SDP, opens
 OBEX over L2CAP in ERTM, queries the phonebook size, pulls the aggregate
@@ -413,6 +444,11 @@ Our PCE discovers Zephyr's PSE record, opens the same ERTM channel, and runs
 the same sequence against Zephyr's deterministic database. Both Zephyr PBAP
 tests require an encrypted link because its GOEP transport requires
 `BT_SECURITY_L2`; the peer and our client negotiate SRM on the L2CAP bearer.
+The RFCOMM variants select `BearerPreference::RfcommOnly`, discover the RFCOMM
+channel from the PSE record, and use the RFCOMM-only PSE facade and a shared
+`RfcommSession`. Zephyr assigns the PBAP PSE channel dynamically and still
+advertises a zero GOEP L2CAP PSM in RFCOMM-only mode because its PSE record is
+internal to the stack; the client's bearer preference ignores the PSM.
 
 BTstack advertises a small OBEX maximum packet length on this bearer. The
 interop fixture uses a compact listing so the response fits one packet; a real
@@ -425,9 +461,16 @@ PSE streams larger listings with `Continue` responses. The in-process
 pure-Python A2DP source/sink, RFCOMM peer, HFP Audio
 Gateway/Hands-Free unit, AVRCP target/controller, and combined A2DP sink plus
 HFP Hands-Free (`--role a2dp-hf`) or Audio Gateway (`--role a2dp-ag`), or A2DP
-source plus Audio Gateway (`--role a2dp-source-ag`). It
-does not provide HSP, SPP, or BIP: Bumble has no implementation of those
-profiles.
+source plus Audio Gateway (`--role a2dp-source-ag`). It also sets a known local
+name (`--local-name`, default `bt-classic Bumble name peer`) so the GAP remote
+name tests can assert the controller's `LMP_NAME_RES`. It does not provide HSP,
+SPP, or BIP: Bumble has no implementation of those profiles.
+
+The Bumble-only GAP tests cover `Host::remote_name`: our host discovers the
+peer's local name, the device cache retains it across a disconnect, and a
+cancelled request is followed by a successful retry. `--name-delay-ms` delays
+the controller's LMP name response so the cancellation path is deterministic;
+the shim only holds the response, it does not change the protocol.
 Install it with:
 
 ```sh
@@ -446,10 +489,11 @@ BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/bumble_peer.py" \
 
 `btstack/btstack_peer.c` is a classic-only A2DP source/sink, RFCOMM
 server/client, SPP server/client, HSP Audio Gateway/Headset, HFP Audio
-Gateway/Hands-Free unit, PBAP client, HID host/device,
-combined A2DP sink plus HFP Hands-Free (`--role a2dp-hf`) or Audio Gateway
-(`--role a2dp-ag`), A2DP source plus Audio Gateway (`--role a2dp-source-ag`),
-and raw L2CAP ERTM server built on BlueKitchen BTstack.
+Gateway/Hands-Free unit with optional CVSD/mSBC SCO payload exchange, PBAP
+client, HID host/device, combined A2DP sink plus HFP Hands-Free (`--role
+a2dp-hf`) or Audio Gateway (`--role a2dp-ag`), A2DP source plus Audio Gateway
+(`--role a2dp-source-ag`), and raw L2CAP ERTM server built on BlueKitchen
+BTstack.
 `btstack_peer.py` (with its supervisor in `peers/btstack/`) runs it behind a PTY
 and bridges its H4 transport to a Bumble virtual BR/EDR controller.
 Bumble supplies only the controller/link emulation here; SDP, AVDTP, RTP, SBC,
@@ -511,6 +555,12 @@ channel, and reports `spp_channel`. Both SPP roles use the same deterministic
 payload and echo validation as the RFCOMM roles and additionally report
 `spp_valid`.
 
+`--role hfp-ag` and `--role hfp-hf` register BTstack's HFP roles. With
+`--hfp-audio` they also exchange deterministic SCO payloads: CVSD bytes use the
+same `(i * 3) & 0xff` sequence as HSP, and mSBC uses BTstack's encoder/decoder
+with the shared 16-bit fixture. Without the flag the peer stops at the audio
+link's control plane, which is what the combined A2DP-to-HFP tests use.
+
 `--role ertm` runs a raw L2CAP Enhanced Retransmission Mode server instead of
 an A2DP profile. It registers a private PSM, accepts our outbound ERTM channel,
 echoes every SDU it receives, and sends a deterministic SDU sequence of its
@@ -539,9 +589,11 @@ as a normal Linux process. The peer application uses Zephyr's built-in A2DP,
 RFCOMM, HFP, HID, PBAP, AVRCP, BIP, and MAP implementations. Zephyr has no SPP
 profile, so the Zephyr suite exercises the shared RFCOMM harness instead. It
 also exposes combined A2DP sink plus HFP Hands-Free (`a2dp-hf`) or Audio
-Gateway (`a2dp-ag`), A2DP source plus Audio Gateway (`a2dp-source-ag`), and
-both HID and PBAP roles (`hid-device`, `hid-host`, `pbap-client`,
-`pbap-server`).
+Gateway (`a2dp-ag`), A2DP source plus Audio Gateway (`a2dp-source-ag`), both HID
+roles (`hid-device`, `hid-host`), both PBAP roles (`pbap-client`,
+`pbap-server`), both MAP roles (`map-mse`, `map-mce`), and the MAP MNS path.
+PBAP and MAP select the OBEX bearer with `--transport l2cap|rfcomm` (default
+`l2cap`).
 It connects to the harness over an
 HCI H4 Unix socket, so no root, kernel module, `/dev/vhci`, emulator, or hardware
 is required. Bumble still supplies both virtual controllers: one is served to the
@@ -624,6 +676,19 @@ Zephyr-specific notes:
   stack rejects our FCS option unless `CONFIG_BT_L2CAP_FCS` is enabled. The Zephyr
   peer image enables both, and the cover-art sessions open the OBEX channel in
   ERTM.
+- Zephyr's RFCOMM OBEX DLC requires an N1 of at least 255 octets. The harness
+  negotiates a 667-octet frame (the largest that fits the 672-octet L2CAP MTU)
+  for PBAP and MAP over RFCOMM. Zephyr clients read the RFCOMM channel from
+  either the primary or the additional protocol descriptor list, which matters
+  for our dual-bearer records. RFCOMM PBAP/MAP sessions also require
+  `BT_SECURITY_L2`, so the tests secure the link first.
+- Zephyr's PBAP PSE record is internal to the stack, so its GOEP L2CAP PSM
+  attribute stays at zero in RFCOMM-only mode. Our PCE selects
+  `BearerPreference::RfcommOnly` and ignores the PSM. The MAP peer omits the PSM
+  attribute from its own RFCOMM-only record.
+- The live MAP MNS direction is a Zephyr MSE event report to our MNS RFCOMM
+  server. The reverse would need an MCE-side MNS server and record in the peer
+  application.
 - Zephyr's SDP client uses a 64-byte L2CAP receive MTU. The SDP server now
   fragments Service Search Attribute responses with continuation state at
   attribute boundaries, so Zephyr-initiated source scenarios work normally.

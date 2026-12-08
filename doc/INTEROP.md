@@ -21,8 +21,8 @@ usable.
 | Peer | A2DP | RFCOMM | SPP | HFP | HSP | AVRCP | AVRCP browsing | Cover art | HID | PBAP | MAP |
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | Bumble | yes | yes | no | yes | no | yes | no | no | no | no | no |
-| BTstack | yes | yes | yes | yes | yes | yes | yes (ERTM) | yes (client) | yes | yes (client) | no |
-| Zephyr | yes | yes | no | yes | no | yes | no | yes (both roles) | yes (both roles) | yes (both roles) | yes (both roles) |
+| BTstack | yes | yes | yes | yes | yes | yes | yes (ERTM) | yes (client) | yes | yes (client, L2CAP) | no |
+| Zephyr | yes | yes | no | yes | no | yes | no | yes (both roles) | yes (both roles) | yes (both roles, L2CAP + RFCOMM) | yes (both roles, L2CAP + RFCOMM; live MNS) |
 | BlueZ | optional | — | — | — | — | — | — | — | — | — | — |
 
 Bumble has no BIP/OBEX implementation, so it does not run cover-art tests.
@@ -34,22 +34,21 @@ PCE/PSE drive the matching Rust facades, and the BTstack HID host/device and
 PBAP client cover the same profiles on an unencrypted link. Zephyr v4.5 also
 implements both MAP roles: its MSE MAS
 server serves our MAS client, and its MCE MAS client drives our MAS server over
-L2CAP. Both live directions cover folder navigation, folder and message
-listings, bMessage download/upload, message status, notification registration,
-inbox update, and teardown. Bumble and BTstack have no MAP implementation, so
-they do not run the MAP scenarios. The in-process suite additionally covers MAP
-over shared RFCOMM and the MNS notification path. The BTstack PBAP client
-discovers our PSE record, opens OBEX over L2CAP in ERTM, and pulls the phonebook
-size, a phonebook, a vCard listing, and a vCard. BTstack has no PBAP server, so
-our client's live PSE path is exercised against Zephyr instead; the in-process
-two-stack suite also covers it. The live BTstack PBAP path is
-L2CAP only. PBAP over RFCOMM is covered by the in-process two-stack suite with
-a shared `RfcommSession`. The current peer applications do not expose a PBAP
-PSE over RFCOMM, although Zephyr's PSE supports RFCOMM; live coverage is
-planned in
-[`testing/bt-classic-interop-tests/PLAN.md`](../testing/bt-classic-interop-tests/PLAN.md).
+the L2CAP and RFCOMM bearers. Both live directions cover folder navigation,
+folder and message listings, bMessage download/upload, message status,
+notification registration, inbox update, and teardown. Zephyr's MSE also sends
+an MNS event report to our MNS server over RFCOMM, so the notification path has
+live coverage in one direction. Bumble and BTstack have no MAP implementation,
+so they do not run the MAP scenarios. The in-process suite additionally covers
+both MAS bearers, both roles, and the reverse MNS direction. The BTstack PBAP
+client discovers our PSE record, opens OBEX over L2CAP in ERTM, and pulls the
+phonebook size, a phonebook, a vCard listing, and a vCard. BTstack has no PBAP
+server, so our client's live PSE path is exercised against Zephyr instead; the
+in-process two-stack suite also covers it. The live BTstack PBAP path is
+L2CAP only; Zephyr runs PBAP over both L2CAP and RFCOMM in both directions.
 Bumble and Zephyr expose RFCOMM but no SPP profile, so their suites use the
-shared RFCOMM scenarios instead. PAN/BNEP has no live peer coverage yet. BTstack
+shared RFCOMM scenarios instead. Bumble's controller covers `Host::remote_name`
+and the device cache for GAP. PAN/BNEP has no live peer coverage yet. BTstack
 implements BNEP and PAN natively, and its `bnep_*` API can be driven over the
 virtual controller without the TAP interface used by its `panu_demo`; live PAN
 coverage is planned in
@@ -247,5 +246,22 @@ or pacing-related, to rule out CPU contention.
   wideband features. BTstack and Zephyr use the legacy setup command for
   transparent-codec links; `peer_common.py` maps a transparent voice setting
   onto an LMP eSCO request.
-- **HFP interop PCM:** only Bumble exchanges PCM. BTstack and Zephyr assert the
-  SLC, call, and audio-link control plane in this harness.
+- **BTstack HFP PCM:** `--hfp-audio` makes the peer exchange SCO payloads. CVSD
+  uses the HSP byte sequence; mSBC uses BTstack's native encoder/decoder and the
+  shared 960-sample `i16` fixture `((i % 32) - 16) * 1000`. Bumble's controller
+  reports zero eSCO packet lengths, so the peer falls back to a 60-byte payload
+  and issues `Write Synchronous Flow Control Enable` itself before sending.
+- **Zephyr RFCOMM OBEX:** Zephyr's GOEP RFCOMM DLC refuses an N1 below 255 and
+  requires `BT_SECURITY_L2`, so the PBAP/MAP RFCOMM tests negotiate a 667-octet
+  frame and secure the link. Zephyr's client reads the RFCOMM channel from the
+  primary or additional protocol descriptor list. Its internal PBAP PSE record
+  keeps a zero GOEP L2CAP PSM in RFCOMM-only mode, which our
+  `BearerPreference::RfcommOnly` ignores; the MAP peer omits the PSM from its
+  RFCOMM-only record. The live MNS direction is Zephyr MSE to our MNS RFCOMM
+  server.
+- **Bumble remote name:** Bumble's controller tracks `Write Local Name` and
+  answers `LMP_NAME_REQ` from `Device.name`. The harness adds a configurable
+  response delay and acknowledges `Remote Name Request Cancel`, which Bumble
+  has no packet class for; this keeps the cancellation test deterministic.
+- **HFP interop PCM:** Bumble and BTstack exchange PCM. Zephyr asserts the SLC,
+  call, and audio-link control plane in this harness.
