@@ -407,6 +407,12 @@ pub struct PeerTuning {
     pub ertm_mtu: Option<u16>,
     /// BTstack raw ERTM FCS option.
     pub ertm_fcs: Option<bool>,
+    /// Ask a BTstack HFP peer to exchange SCO audio payloads.
+    pub hfp_audio: bool,
+    /// Ask a Zephyr PBAP/MAP peer to use the RFCOMM OBEX bearer.
+    pub rfcomm_transport: bool,
+    /// Delay a Bumble controller's LMP name response, in milliseconds.
+    pub name_delay_ms: Option<u16>,
 }
 
 impl PeerTuning {
@@ -425,6 +431,24 @@ impl PeerTuning {
     /// Selects the BTstack raw ERTM FCS option.
     pub const fn ertm_fcs(mut self, enabled: bool) -> Self {
         self.ertm_fcs = Some(enabled);
+        self
+    }
+
+    /// Asks a BTstack HFP peer to exchange SCO audio payloads.
+    pub const fn hfp_audio(mut self) -> Self {
+        self.hfp_audio = true;
+        self
+    }
+
+    /// Asks a Zephyr PBAP/MAP peer to use the RFCOMM OBEX bearer.
+    pub const fn rfcomm_transport(mut self) -> Self {
+        self.rfcomm_transport = true;
+        self
+    }
+
+    /// Delays a Bumble controller's LMP name response.
+    pub const fn name_delay_ms(mut self, delay_ms: u16) -> Self {
+        self.name_delay_ms = Some(delay_ms);
         self
     }
 }
@@ -601,6 +625,15 @@ impl Peer {
         }
         if let Some(fcs) = options.tuning.ertm_fcs {
             command.arg("--ertm-fcs").arg(if fcs { "1" } else { "0" });
+        }
+        if options.tuning.hfp_audio {
+            command.arg("--hfp-audio");
+        }
+        if options.tuning.rfcomm_transport {
+            command.arg("--transport").arg("rfcomm");
+        }
+        if let Some(delay_ms) = options.tuning.name_delay_ms {
+            command.arg("--name-delay-ms").arg(delay_ms.to_string());
         }
         let child = command
             .stdout(Stdio::from(log))
