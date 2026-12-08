@@ -8,8 +8,9 @@
 //!
 //! The peer-independent bodies live here so the Bumble, BTstack, and Zephyr
 //! suites all assert the same Rust-side behavior. Peer capabilities differ:
-//! Bumble can carry PCM over the virtual SCO link, while BTstack and Zephyr only
-//! expose the audio link's control plane in this harness.
+//! Bumble and BTstack can carry PCM over the virtual SCO link (BTstack needs
+//! [`PeerTuning::hfp_audio`]), while Zephyr only exposes the audio link's
+//! control plane in this harness.
 #![allow(dead_code)]
 
 use std::ops::{Deref, DerefMut};
@@ -28,8 +29,11 @@ use bt_classic_tests::support::{
     hfp as shared_hfp, pcm as shared_pcm, pending::PendingSco, record::CoreRecord,
 };
 
-pub use super::audio::{AUDIO_BYTES, AUDIO_PACKETS, AUDIO_SAMPLES_PER_PACKET, audio_payload};
-use super::interop::{HciLink, PEER_ADDR, PeerOutcome, PeerRole, PeerScenario};
+pub use super::audio::{
+    AUDIO_BYTES, AUDIO_PACKETS, AUDIO_SAMPLES_PER_PACKET, MSBC_AUDIO_SAMPLES,
+    MSBC_SAMPLES_PER_PACKET, audio_payload, audio_payload_i16,
+};
+use super::interop::{HciLink, PEER_ADDR, PeerOutcome, PeerRole, PeerScenario, PeerTuning};
 use super::live_audio::{CONNECT_TIMEOUT, EVENT_TIMEOUT, LiveAudioDevice, LiveAudioSession};
 
 /// The RFCOMM server channel an HFP Audio Gateway listens on.
@@ -79,8 +83,8 @@ impl HfpCapabilities {
 pub enum HfpCodec {
     /// Narrowband CVSD, coded by the controller.
     Cvsd,
-    /// Wideband mSBC. The live tests assert the negotiation and audio link but
-    /// deliberately skip PCM exchange.
+    /// Wideband mSBC. PCM is exchanged as 16-bit samples when the peer reports
+    /// [`HfpCapabilities::audio_data`].
     Msbc,
 }
 
@@ -187,7 +191,7 @@ pub struct HfpHarness {
 
 impl HfpHarness {
     /// Spawns a peer, brings up the HCI link, and starts the HFP session.
-    pub fn start(role: HfpRole, codec: HfpCodec) -> Result<Self, String> {
+    pub fn start(role: HfpRole, codec: HfpCodec, tuning: PeerTuning) -> Result<Self, String> {
         let peer_role = match role {
             HfpRole::HandsFree => PeerRole::HfpAudioGateway,
             HfpRole::AudioGateway => PeerRole::HfpHandsFree,
@@ -216,6 +220,7 @@ impl HfpHarness {
             AUDIO_PACKETS,
             wideband,
             host_config(role, wideband),
+            tuning,
             device,
         )?;
 
@@ -339,6 +344,15 @@ impl LiveAudioDevice for Box<dyn HfpDevice> {
     fn read_pcm(&mut self, out: &mut [i8]) -> usize {
         HfpFacade::read_pcm(self.as_mut(), out)
     }
+
+    fn write_pcm_i16(&mut self, samples: &[i16]) -> Result<usize, String> {
+        HfpFacade::write_pcm_i16(self.as_mut(), samples)
+            .map_err(|error| format!("cannot write 16-bit PCM: {error:?}"))
+    }
+
+    fn read_pcm_i16(&mut self, out: &mut [i16]) -> usize {
+        HfpFacade::read_pcm_i16(self.as_mut(), out)
+    }
 }
 
 fn host_config(role: HfpRole, wideband: bool) -> HostConfig {
@@ -453,20 +467,42 @@ fn assert_peer(
     } else if codec != HfpCodec::Cvsd {
         return Err("the peer did not report the negotiated codec".into());
     }
-    if capabilities.audio_data && codec == HfpCodec::Cvsd {
-        let expected = AUDIO_BYTES as u32;
-        let received = outcome.u32("hfp_audio_rx")?;
-        if received < expected.saturating_sub(AUDIO_SAMPLES_PER_PACKET as u32) {
-            return Err(format!(
-                "the peer received {received} of {expected} PCM bytes"
-            ));
-        }
-        let sent = outcome.u32("hfp_audio_tx")?;
-        if sent != expected {
-            return Err(format!("the peer sent {sent} of {expected} PCM bytes"));
-        }
-        if !outcome.bool("hfp_audio_valid")? {
-            return Err("the peer rejected the PCM sequence".into());
+    if capabilities.audio_data {
+        match codec {
+            HfpCodec::Cvsd => {
+                let expected = AUDIO_BYTES as u32;
+                let received = outcome.u32("hfp_audio_rx")?;
+                if received < expected.saturating_sub(AUDIO_SAMPLES_PER_PACKET as u32) {
+                    return Err(format!(
+                        "the peer received {received} of {expected} PCM bytes"
+                    ));
+                }
+                let sent = outcome.u32("hfp_audio_tx")?;
+                if sent != expected {
+                    return Err(format!("the peer sent {sent} of {expected} PCM bytes"));
+                }
+                if !outcome.bool("hfp_audio_valid")? {
+                    return Err("the peer rejected the PCM sequence".into());
+                }
+            }
+            HfpCodec::Msbc => {
+                let expected = MSBC_AUDIO_SAMPLES as u32;
+                let received = outcome.u32("hfp_audio_rx")?;
+                if received < expected.saturating_sub(MSBC_SAMPLES_PER_PACKET as u32) {
+                    return Err(format!(
+                        "the peer decoded {received} of {expected} mSBC PCM samples"
+                    ));
+                }
+                let sent = outcome.u32("hfp_audio_tx")?;
+                if sent != expected {
+                    return Err(format!(
+                        "the peer encoded {sent} of {expected} mSBC PCM samples"
+                    ));
+                }
+                if !outcome.bool("hfp_audio_valid")? {
+                    return Err("the peer rejected the mSBC stream".into());
+                }
+            }
         }
     }
     Ok(())
@@ -536,22 +572,82 @@ pub fn assert_hfp_outcome(
 pub fn hands_free_connects_to_a_peer_audio_gateway(
     capabilities: HfpCapabilities,
 ) -> Result<(), String> {
-    run_hands_free(capabilities, HfpCodec::Cvsd)
+    hands_free_connects_to_a_peer_audio_gateway_with_tuning(capabilities, PeerTuning::default())
+}
+
+/// Runs our Hands-Free unit against a peer Audio Gateway with CVSD and explicit
+/// peer tuning (for example [`PeerTuning::hfp_audio`]).
+pub fn hands_free_connects_to_a_peer_audio_gateway_with_tuning(
+    capabilities: HfpCapabilities,
+    tuning: PeerTuning,
+) -> Result<(), String> {
+    run_hands_free(capabilities, HfpCodec::Cvsd, tuning)
 }
 
 /// Runs our Hands-Free unit against a peer Audio Gateway that offers mSBC.
-///
-/// The session asserts the codec negotiation and the eSCO link, but does not
-/// exchange PCM.
 pub fn hands_free_negotiates_msbc_with_a_peer_audio_gateway(
     capabilities: HfpCapabilities,
 ) -> Result<(), String> {
-    run_hands_free(capabilities, HfpCodec::Msbc)
+    hands_free_negotiates_msbc_with_a_peer_audio_gateway_with_tuning(
+        capabilities,
+        PeerTuning::default(),
+    )
 }
 
-fn run_hands_free(capabilities: HfpCapabilities, codec: HfpCodec) -> Result<(), String> {
+/// Runs our Hands-Free unit against a peer Audio Gateway that offers mSBC, with
+/// explicit peer tuning.
+pub fn hands_free_negotiates_msbc_with_a_peer_audio_gateway_with_tuning(
+    capabilities: HfpCapabilities,
+    tuning: PeerTuning,
+) -> Result<(), String> {
+    run_hands_free(capabilities, HfpCodec::Msbc, tuning)
+}
+
+fn exchange_pcm(
+    harness: &mut HfpHarness,
+    capabilities: HfpCapabilities,
+    codec: HfpCodec,
+) -> Result<(), String> {
+    if !capabilities.audio_data {
+        return Ok(());
+    }
+    match codec {
+        HfpCodec::Cvsd => {
+            let payload = audio_payload();
+            harness.write_pcm(&payload)?;
+            harness.wait_for_tx_drained()?;
+            let received = harness.read_pcm(AUDIO_BYTES)?;
+            if received != payload {
+                return Err("the peer PCM sequence did not match".into());
+            }
+        }
+        HfpCodec::Msbc => {
+            let payload = audio_payload_i16();
+            harness.write_pcm_i16(&payload)?;
+            harness.wait_for_tx_drained()?;
+            let received = harness.read_pcm_i16(MSBC_AUDIO_SAMPLES)?;
+            if received.len() != MSBC_AUDIO_SAMPLES {
+                return Err(format!(
+                    "the peer mSBC stream produced {} of {} samples",
+                    received.len(),
+                    MSBC_AUDIO_SAMPLES
+                ));
+            }
+            if received.iter().all(|&sample| sample == 0) {
+                return Err("the peer mSBC stream decoded to silence".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn run_hands_free(
+    capabilities: HfpCapabilities,
+    codec: HfpCodec,
+    tuning: PeerTuning,
+) -> Result<(), String> {
     let expected = codec.audio_codec();
-    let mut harness = HfpHarness::start(HfpRole::HandsFree, codec)?;
+    let mut harness = HfpHarness::start(HfpRole::HandsFree, codec, tuning)?;
     harness.wait_for_slc()?;
     if codec == HfpCodec::Msbc && harness.device.peer_features() & AG_FEATURE_CODEC_NEGOTIATION == 0
     {
@@ -619,15 +715,7 @@ fn run_hands_free(capabilities: HfpCapabilities, codec: HfpCodec) -> Result<(), 
         )
     })?;
 
-    if capabilities.audio_data && codec == HfpCodec::Cvsd {
-        let payload = audio_payload();
-        harness.write_pcm(&payload)?;
-        harness.wait_for_tx_drained()?;
-        let received = harness.read_pcm(AUDIO_BYTES)?;
-        if received != payload {
-            return Err("the peer PCM sequence did not match".into());
-        }
-    }
+    exchange_pcm(&mut harness, capabilities, codec)?;
 
     let now = harness.now();
     harness
@@ -662,22 +750,44 @@ fn run_hands_free(capabilities: HfpCapabilities, codec: HfpCodec) -> Result<(), 
 pub fn audio_gateway_accepts_a_peer_hands_free(
     capabilities: HfpCapabilities,
 ) -> Result<(), String> {
-    run_audio_gateway(capabilities, HfpCodec::Cvsd)
+    audio_gateway_accepts_a_peer_hands_free_with_tuning(capabilities, PeerTuning::default())
+}
+
+/// Runs our Audio Gateway against a peer Hands-Free unit with CVSD and explicit
+/// peer tuning (for example [`PeerTuning::hfp_audio`]).
+pub fn audio_gateway_accepts_a_peer_hands_free_with_tuning(
+    capabilities: HfpCapabilities,
+    tuning: PeerTuning,
+) -> Result<(), String> {
+    run_audio_gateway(capabilities, HfpCodec::Cvsd, tuning)
 }
 
 /// Runs our Audio Gateway against a peer Hands-Free unit that offers mSBC.
-///
-/// The session asserts the codec negotiation and the eSCO link, but does not
-/// exchange PCM.
 pub fn audio_gateway_negotiates_msbc_with_a_peer_hands_free(
     capabilities: HfpCapabilities,
 ) -> Result<(), String> {
-    run_audio_gateway(capabilities, HfpCodec::Msbc)
+    audio_gateway_negotiates_msbc_with_a_peer_hands_free_with_tuning(
+        capabilities,
+        PeerTuning::default(),
+    )
 }
 
-fn run_audio_gateway(capabilities: HfpCapabilities, codec: HfpCodec) -> Result<(), String> {
+/// Runs our Audio Gateway against a peer Hands-Free unit that offers mSBC, with
+/// explicit peer tuning.
+pub fn audio_gateway_negotiates_msbc_with_a_peer_hands_free_with_tuning(
+    capabilities: HfpCapabilities,
+    tuning: PeerTuning,
+) -> Result<(), String> {
+    run_audio_gateway(capabilities, HfpCodec::Msbc, tuning)
+}
+
+fn run_audio_gateway(
+    capabilities: HfpCapabilities,
+    codec: HfpCodec,
+    tuning: PeerTuning,
+) -> Result<(), String> {
     let expected = codec.audio_codec();
-    let mut harness = HfpHarness::start(HfpRole::AudioGateway, codec)?;
+    let mut harness = HfpHarness::start(HfpRole::AudioGateway, codec, tuning)?;
     harness.wait_for_slc()?;
     if codec == HfpCodec::Msbc && harness.device.peer_features() & HF_FEATURE_CODEC_NEGOTIATION == 0
     {
@@ -739,15 +849,7 @@ fn run_audio_gateway(capabilities: HfpCapabilities, codec: HfpCodec) -> Result<(
         ));
     }
 
-    if capabilities.audio_data && codec == HfpCodec::Cvsd {
-        let payload = audio_payload();
-        harness.write_pcm(&payload)?;
-        harness.wait_for_tx_drained()?;
-        let received = harness.read_pcm(AUDIO_BYTES)?;
-        if received != payload {
-            return Err("the peer PCM sequence did not match".into());
-        }
-    }
+    exchange_pcm(&mut harness, capabilities, codec)?;
 
     let now = harness.now();
     harness

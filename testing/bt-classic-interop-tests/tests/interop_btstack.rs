@@ -133,6 +133,7 @@ mod support;
 
 use bt_classic_a2dp::avdtp;
 use support::avrcp::AvrcpCapabilities;
+use support::interop::PeerTuning;
 use support::interop_suite::{Backend, Events, Reports, peer_tests, suite_tests};
 
 struct Btstack;
@@ -211,12 +212,18 @@ suite_tests! {
 // ---------------------------------------------------------------------------
 //
 // BTstack's built-in HFP Audio Gateway and Hands-Free unit are driven in both
-// directions. BTstack does not expose SCO payload bytes through this harness,
-// so these tests assert the audio link's control plane and let Bumble cover PCM
-// telemetry.
+// directions. The dedicated CVSD and mSBC sessions pass `--hfp-audio` so the
+// peer exchanges real SCO payloads: CVSD compares the deterministic byte
+// sequence and mSBC uses BTstack's native H2 encoder and decoder. The combined
+// A2DP-to-HFP mSBC sessions stay control-only.
 
 const BTSTACK_HFP: support::hfp::HfpCapabilities = support::hfp::HfpCapabilities {
     audio_data: false,
+    peer_volume: true,
+};
+
+const BTSTACK_HFP_AUDIO: support::hfp::HfpCapabilities = support::hfp::HfpCapabilities {
+    audio_data: true,
     peer_volume: true,
 };
 
@@ -224,16 +231,28 @@ peer_tests! {
     ignore = "requires a built BTstack peer; see testing/bt-classic-interop-tests/scripts/build-interop-btstack.sh";
 
     our_hands_free_connects_to_a_btstack_audio_gateway =>
-        support::hfp::hands_free_connects_to_a_peer_audio_gateway(BTSTACK_HFP)
+        support::hfp::hands_free_connects_to_a_peer_audio_gateway_with_tuning(
+            BTSTACK_HFP_AUDIO,
+            PeerTuning::default().hfp_audio(),
+        )
             .expect("HFP Hands-Free interop with BTstack"),
     our_audio_gateway_accepts_a_btstack_hands_free =>
-        support::hfp::audio_gateway_accepts_a_peer_hands_free(BTSTACK_HFP)
+        support::hfp::audio_gateway_accepts_a_peer_hands_free_with_tuning(
+            BTSTACK_HFP_AUDIO,
+            PeerTuning::default().hfp_audio(),
+        )
             .expect("HFP Audio Gateway interop with BTstack"),
     our_hands_free_negotiates_msbc_with_a_btstack_audio_gateway =>
-        support::hfp::hands_free_negotiates_msbc_with_a_peer_audio_gateway(BTSTACK_HFP)
+        support::hfp::hands_free_negotiates_msbc_with_a_peer_audio_gateway_with_tuning(
+            BTSTACK_HFP_AUDIO,
+            PeerTuning::default().hfp_audio(),
+        )
             .expect("HFP mSBC Hands-Free interop with BTstack"),
     our_audio_gateway_negotiates_msbc_with_a_btstack_hands_free =>
-        support::hfp::audio_gateway_negotiates_msbc_with_a_peer_hands_free(BTSTACK_HFP)
+        support::hfp::audio_gateway_negotiates_msbc_with_a_peer_hands_free_with_tuning(
+            BTSTACK_HFP_AUDIO,
+            PeerTuning::default().hfp_audio(),
+        )
             .expect("HFP mSBC Audio Gateway interop with BTstack"),
     our_audio_gateway_switches_from_a2dp_to_msbc_hfp_with_a_btstack_hands_free =>
         support::a2dp_hfp::audio_gateway_switches_from_a2dp_to_hfp(

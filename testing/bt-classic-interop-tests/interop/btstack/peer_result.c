@@ -219,9 +219,10 @@ void write_result(void) {
         fprintf(output, "hfp_answer=%s\n", hfp_answer ? "true" : "false");
         fprintf(output, "hfp_volume=%s\n", hfp_volume ? "true" : "false");
         fprintf(output, "hfp_audio=%s\n", hfp_audio ? "true" : "false");
-        fprintf(output, "hfp_audio_rx=0\n");
-        fprintf(output, "hfp_audio_tx=0\n");
-        fprintf(output, "hfp_audio_valid=%s\n", hfp_audio ? "true" : "false");
+        fprintf(output, "hfp_audio_rx=%" PRIu32 "\n", hfp_audio_rx);
+        fprintf(output, "hfp_audio_tx=%" PRIu32 "\n", hfp_audio_tx);
+        fprintf(output, "hfp_audio_valid=%s\n",
+                hfp_audio_valid ? "true" : "false");
         fprintf(output, "hfp_codec=%s\n", hfp_codec_msbc ? "msbc" : "cvsd");
         fprintf(output, "hfp_valid=%s\n",
                 (valid && hfp_slc && hfp_ring && hfp_answer && hfp_audio)
@@ -241,9 +242,10 @@ void write_result(void) {
         fprintf(output, "hfp_answer=%s\n", hfp_answer ? "true" : "false");
         fprintf(output, "hfp_volume=%s\n", hfp_volume ? "true" : "false");
         fprintf(output, "hfp_audio=%s\n", hfp_audio ? "true" : "false");
-        fprintf(output, "hfp_audio_rx=0\n");
-        fprintf(output, "hfp_audio_tx=0\n");
-        fprintf(output, "hfp_audio_valid=%s\n", hfp_audio ? "true" : "false");
+        fprintf(output, "hfp_audio_rx=%" PRIu32 "\n", hfp_audio_rx);
+        fprintf(output, "hfp_audio_tx=%" PRIu32 "\n", hfp_audio_tx);
+        fprintf(output, "hfp_audio_valid=%s\n",
+                hfp_audio_valid ? "true" : "false");
         fprintf(output, "hfp_codec=%s\n", hfp_codec_msbc ? "msbc" : "cvsd");
         fprintf(output, "hfp_valid=%s\n",
                 (valid && hfp_slc && hfp_ring && hfp_answer && hfp_audio)

@@ -29,9 +29,11 @@
 #include "btstack.h"
 #include "btstack_audio_generator.h"
 #include "btstack_run_loop_posix.h"
+#include "classic/btstack_sbc.h"
 #include "classic/btstack_sbc_bluedroid.h"
 #include "classic/hfp_ag.h"
 #include "classic/hfp_hf.h"
+#include "classic/hfp_msbc.h"
 #include "hci_transport_h4.h"
 #include "peer.h"
 
@@ -207,6 +209,10 @@ static hci_con_handle_t hsp_sco_handle = HCI_CON_HANDLE_INVALID;
 /* ------------------------------------------------------------------------- */
 
 #define HFP_SERVER_CHANNEL 3
+#define HFP_CVSD_SAMPLES_PER_PACKET 60
+#define HFP_MSBC_SAMPLES_PER_PACKET 120
+#define HFP_SCO_PACKET_BYTES 60
+#define HFP_MSBC_PACKET_BYTES 60
 
 static uint8_t hfp_sdp_buffer[400];
 bool hfp_slc;
@@ -215,6 +221,13 @@ bool hfp_answer;
 bool hfp_volume;
 bool hfp_audio;
 bool hfp_codec_msbc;
+bool hfp_audio_valid;
+uint32_t hfp_audio_rx;
+uint32_t hfp_audio_tx;
+static bool hfp_audio_exchange;
+static uint32_t hfp_audio_target;
+static btstack_sbc_decoder_state_t hfp_msbc_decoder;
+static bool hfp_msbc_decoder_active;
 static hci_con_handle_t hfp_acl_handle = HCI_CON_HANDLE_INVALID;
 static hci_con_handle_t hfp_sco_handle = HCI_CON_HANDLE_INVALID;
 
@@ -1543,6 +1556,135 @@ static hfp_ag_indicator_t hfp_ag_indicators[] = {
 
 static const char * hfp_call_hold_services[] = { "1", "1x", "2", "2x", "3" };
 
+/* Deterministic PCM fixtures shared with the Rust harness. The CVSD byte
+ * sequence matches the HSP peer; the mSBC 16-bit fixture is a repeating
+ * sawtooth so the SBC encoder produces a non-trivial bitstream. */
+static uint8_t hfp_audio_payload_byte(uint32_t index) {
+    return (uint8_t)((index * 3u) & 0xffu);
+}
+
+static int16_t hfp_audio_fixture_sample(uint32_t index) {
+    int32_t phase = (int32_t)(index % 32u);
+    return (int16_t)((phase - 16) * 1000);
+}
+
+static void hfp_msbc_audio_callback(int16_t * data, int num_samples,
+                                    int num_channels, int sample_rate,
+                                    void * context) {
+    (void) data;
+    (void) num_channels;
+    (void) sample_rate;
+    (void) context;
+    hfp_audio_rx += (uint32_t) num_samples;
+}
+
+static void hfp_send_audio(hci_con_handle_t sco_handle) {
+    if (sco_handle == HCI_CON_HANDLE_INVALID) return;
+    if (!hfp_audio_exchange) return;
+    if (hfp_audio_tx >= hfp_audio_target) return;
+
+    uint16_t packet_length = hci_get_sco_packet_length_for_connection(sco_handle);
+    uint16_t payload_length = packet_length >= 3 ? (uint16_t)(packet_length - 3) : 0;
+    if (payload_length == 0) {
+        // Bumble's virtual controller reports zero rx/tx packet lengths in the
+        // eSCO connection complete event, so BTstack cannot derive the payload
+        // size. Fall back to the HFP packet size the Rust host sends.
+        payload_length = HFP_SCO_PACKET_BYTES;
+    }
+
+    if (hfp_codec_msbc) {
+        if (payload_length < HFP_MSBC_PACKET_BYTES) return;
+
+        int16_t samples[HFP_MSBC_SAMPLES_PER_PACKET];
+        for (int i = 0; i < HFP_MSBC_SAMPLES_PER_PACKET; i++) {
+            samples[i] = hfp_audio_fixture_sample(hfp_audio_tx + (uint32_t) i);
+        }
+        uint8_t stream[HFP_MSBC_PACKET_BYTES];
+        hfp_msbc_encode_audio_frame(samples);
+        hfp_msbc_read_from_stream(stream, HFP_MSBC_PACKET_BYTES);
+
+        hci_reserve_packet_buffer();
+        uint8_t * packet = hci_get_outgoing_packet_buffer();
+        memcpy(packet + 3, stream, HFP_MSBC_PACKET_BYTES);
+        little_endian_store_16(packet, 0, sco_handle);
+        packet[2] = HFP_MSBC_PACKET_BYTES;
+
+        uint8_t status = hci_send_sco_packet_buffer(3 + HFP_MSBC_PACKET_BYTES);
+        if (status != ERROR_CODE_SUCCESS) {
+            hci_request_sco_can_send_now_event_for_con_handle(sco_handle);
+            return;
+        }
+
+        hfp_audio_tx += HFP_MSBC_SAMPLES_PER_PACKET;
+        if (hfp_audio_tx < hfp_audio_target) {
+            hci_request_sco_can_send_now_event_for_con_handle(sco_handle);
+        }
+        return;
+    }
+
+    uint32_t remaining = hfp_audio_target - hfp_audio_tx;
+    if (remaining < payload_length) {
+        payload_length = (uint16_t) remaining;
+    }
+    if (payload_length == 0) return;
+
+    hci_reserve_packet_buffer();
+    uint8_t * packet = hci_get_outgoing_packet_buffer();
+    for (uint16_t i = 0; i < payload_length; i++) {
+        packet[3 + i] = hfp_audio_payload_byte(hfp_audio_tx + i);
+    }
+    little_endian_store_16(packet, 0, sco_handle);
+    packet[2] = (uint8_t) payload_length;
+
+    uint8_t status = hci_send_sco_packet_buffer(3 + payload_length);
+    if (status != ERROR_CODE_SUCCESS) {
+        hci_request_sco_can_send_now_event_for_con_handle(sco_handle);
+        return;
+    }
+
+    hfp_audio_tx += payload_length;
+    if (hfp_audio_tx < hfp_audio_target) {
+        hci_request_sco_can_send_now_event_for_con_handle(sco_handle);
+    }
+}
+
+static void hfp_sco_packet_handler(uint8_t packet_type, uint16_t channel,
+                                   uint8_t * packet, uint16_t size) {
+    (void) channel;
+
+    if (packet_type == HCI_EVENT_PACKET) {
+        if (hci_event_packet_get_type(packet) == HCI_EVENT_SCO_CAN_SEND_NOW) {
+            hci_con_handle_t handle = hci_event_sco_can_send_now_get_handle(packet);
+            if (handle == hfp_sco_handle) {
+                hfp_send_audio(handle);
+            }
+        }
+        return;
+    }
+
+    if (packet_type != HCI_SCO_DATA_PACKET || size < 3) return;
+    if (READ_SCO_CONNECTION_HANDLE(packet) != hfp_sco_handle) return;
+    if (!hfp_audio_exchange) return;
+
+    uint16_t payload_length = size - 3;
+    if (hfp_codec_msbc) {
+        if (!hfp_msbc_decoder_active) return;
+        btstack_sbc_decoder_process_data(&hfp_msbc_decoder, 0, packet + 3,
+                                         (int) payload_length);
+        if (hfp_msbc_decoder.bad_frames_nr > 0 ||
+            hfp_msbc_decoder.zero_frames_nr > 0) {
+            hfp_audio_valid = false;
+        }
+    } else {
+        for (uint16_t i = 0; i < payload_length; i++) {
+            if (packet[3 + i] != hfp_audio_payload_byte(hfp_audio_rx + i)) {
+                hfp_audio_valid = false;
+            }
+        }
+        hfp_audio_rx += payload_length;
+    }
+}
+
 static void hfp_packet_handler(uint8_t packet_type, uint16_t channel,
                                uint8_t * packet, uint16_t size) {
     (void) channel;
@@ -1608,16 +1750,33 @@ static void hfp_packet_handler(uint8_t packet_type, uint16_t channel,
                 break;
             }
             hfp_audio = true;
+            hfp_audio_valid = true;
             hfp_codec_msbc =
                 hfp_subevent_audio_connection_established_get_negotiated_codec(packet) ==
                 HFP_CODEC_MSBC;
             hfp_sco_handle =
                 hfp_subevent_audio_connection_established_get_sco_handle(packet);
+            if (hfp_audio_exchange) {
+                hfp_audio_rx = 0;
+                hfp_audio_tx = 0;
+                hfp_msbc_decoder_active = false;
+                if (hfp_codec_msbc) {
+                    hfp_audio_target = target_packets * HFP_MSBC_SAMPLES_PER_PACKET;
+                    hfp_msbc_init();
+                    btstack_sbc_decoder_init(&hfp_msbc_decoder, SBC_MODE_mSBC,
+                                             &hfp_msbc_audio_callback, NULL);
+                    hfp_msbc_decoder_active = true;
+                } else {
+                    hfp_audio_target = target_packets * HFP_CVSD_SAMPLES_PER_PACKET;
+                }
+                hci_request_sco_can_send_now_event_for_con_handle(hfp_sco_handle);
+            }
             add_event("audio");
             break;
 
         case HFP_SUBEVENT_AUDIO_CONNECTION_RELEASED:
             hfp_sco_handle = HCI_CON_HANDLE_INVALID;
+            hfp_msbc_decoder_active = false;
             add_event("audio-close");
             break;
 
@@ -1649,6 +1808,8 @@ static void hfp_protocol_setup(void) {
         ag_features |= 1u << HFP_AGSF_CODEC_NEGOTIATION;
         hf_features |= 1u << HFP_HFSF_CODEC_NEGOTIATION;
     }
+
+    hci_register_sco_packet_handler(&hfp_sco_packet_handler);
 
     memset(hfp_sdp_buffer, 0, sizeof(hfp_sdp_buffer));
     if (role == PEER_ROLE_HFP_AG || role == PEER_ROLE_A2DP_AG ||
@@ -1897,6 +2058,14 @@ static void hci_packet_handler(uint8_t packet_type, uint16_t channel,
                     fclose(marker);
                 }
             }
+            if (hfp_audio_exchange) {
+                // The virtual controller implements explicit SCO flow control but
+                // does not advertise the command, so BTstack skips it during
+                // init. Without it BTstack refuses to send on the transparent
+                // eSCO link because the connection-complete event reports a zero
+                // tx packet length.
+                hci_send_cmd(&hci_write_synchronous_flow_control_enable, 1);
+            }
             service_started();
             if (role == PEER_ROLE_SOURCE || role == PEER_ROLE_A2DP_SOURCE_AG ||
                 role == PEER_ROLE_RFCOMM_CLIENT || role == PEER_ROLE_SPP_CLIENT ||
@@ -1973,7 +2142,7 @@ static void usage(const char * program) {
     fprintf(stderr,
             " --rust-address ADDR "
             "--result PATH [--ready PATH] [--start PATH] [--scenario NAME] "
-            "[--encrypt] [--wideband] [--packets N] [--duration SECONDS] "
+            "[--encrypt] [--wideband] [--hfp-audio] [--packets N] [--duration SECONDS] "
             "[--ertm-mtu N] [--ertm-fcs 0|1]\n");
 }
 
@@ -1993,6 +2162,7 @@ int main(int argc, char ** argv) {
         { "packets", required_argument, NULL, 'p' },
         { "duration", required_argument, NULL, 'd' },
         { "wideband", no_argument, NULL, 'w' },
+        { "hfp-audio", no_argument, NULL, 1002 },
         { "ertm-mtu", required_argument, NULL, 1000 },
         { "ertm-fcs", required_argument, NULL, 1001 },
         { "help", no_argument, NULL, 'h' },
@@ -2043,6 +2213,9 @@ int main(int argc, char ** argv) {
                 break;
             case 'w':
                 wideband_speech = true;
+                break;
+            case 1002:
+                hfp_audio_exchange = true;
                 break;
             case 1000: {
                 unsigned long value = strtoul(optarg, NULL, 0);

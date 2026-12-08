@@ -71,6 +71,18 @@ pub trait LiveAudioDevice {
 
     /// Copies received samples out of the receive ring.
     fn read_pcm(&mut self, out: &mut [i8]) -> usize;
+
+    /// Copies 16-bit samples into the transmit ring and returns the accepted
+    /// count. Profiles that only carry narrowband audio reject this.
+    fn write_pcm_i16(&mut self, _samples: &[i16]) -> Result<usize, String> {
+        Err(format!("{} does not support 16-bit PCM", Self::NAME))
+    }
+
+    /// Copies received 16-bit samples out of the receive ring. Profiles that
+    /// only carry narrowband audio return zero.
+    fn read_pcm_i16(&mut self, _out: &mut [i16]) -> usize {
+        0
+    }
 }
 
 /// A spawned peer, our HCI link, and one audio-profile facade.
@@ -93,6 +105,7 @@ impl<D: LiveAudioDevice> LiveAudioSession<D> {
         packets: u32,
         wideband: bool,
         host_config: HostConfig,
+        tuning: PeerTuning,
         device: D,
     ) -> Result<Self, String> {
         let clock = Clock::new();
@@ -103,7 +116,7 @@ impl<D: LiveAudioDevice> LiveAudioSession<D> {
             duration: PEER_DURATION,
             wideband,
             acl_mtu: None,
-            tuning: PeerTuning::default(),
+            tuning,
         })
         .map_err(|error| format!("spawn peer: {error}"))?;
         peer.wait_ready(READY_TIMEOUT)?;
@@ -276,6 +289,28 @@ impl<D: LiveAudioDevice> LiveAudioSession<D> {
         Ok(())
     }
 
+    /// Writes a complete 16-bit PCM buffer to the profile.
+    pub fn write_pcm_i16(&mut self, samples: &[i16]) -> Result<(), String> {
+        let mut offset = 0;
+        let deadline = StdInstant::now() + EVENT_TIMEOUT;
+        while offset < samples.len() {
+            let written = self.device.write_pcm_i16(&samples[offset..])?;
+            offset += written;
+            if offset == samples.len() {
+                break;
+            }
+            if StdInstant::now() >= deadline {
+                return Err(format!(
+                    "the PCM ring did not drain ({} of {} samples buffered)",
+                    self.device.buffered_samples(),
+                    samples.len()
+                ));
+            }
+            self.pump()?;
+        }
+        Ok(())
+    }
+
     /// Waits until the profile has transmitted all buffered PCM.
     pub fn wait_for_tx_drained(&mut self) -> Result<(), String> {
         self.wait_until(EVENT_TIMEOUT, |session| {
@@ -310,6 +345,42 @@ impl<D: LiveAudioDevice> LiveAudioSession<D> {
             if StdInstant::now() >= deadline {
                 return Err(format!(
                     "received {} of {expected} PCM samples; state {}; peer log:\n{}",
+                    received.len(),
+                    self.device.state_text(),
+                    self.peer.log_tail()
+                ));
+            }
+            thread::sleep(StdDuration::from_millis(1));
+        }
+    }
+
+    /// Reads at least `expected` received 16-bit PCM samples.
+    pub fn read_pcm_i16(&mut self, expected: usize) -> Result<Vec<i16>, String> {
+        let deadline = StdInstant::now() + EVENT_TIMEOUT;
+        let mut received = Vec::new();
+        let mut buffer = [0i16; 256];
+        loop {
+            self.pump()?;
+            loop {
+                let read = self.device.read_pcm_i16(&mut buffer);
+                if read == 0 {
+                    break;
+                }
+                received.extend_from_slice(&buffer[..read]);
+            }
+            if received.len() >= expected {
+                received.truncate(expected);
+                return Ok(received);
+            }
+            if self.link.is_closed() {
+                return Err(format!(
+                    "the peer closed the transport before PCM arrived; peer log:\n{}",
+                    self.peer.log_tail()
+                ));
+            }
+            if StdInstant::now() >= deadline {
+                return Err(format!(
+                    "received {} of {expected} 16-bit PCM samples; state {}; peer log:\n{}",
                     received.len(),
                     self.device.state_text(),
                     self.peer.log_tail()

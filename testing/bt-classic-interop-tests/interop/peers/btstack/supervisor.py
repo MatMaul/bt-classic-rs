@@ -118,6 +118,8 @@ async def async_main(args) -> int:
         command.append("--encrypt")
     if args.wideband:
         command.append("--wideband")
+    if getattr(args, "hfp_audio", False):
+        command.append("--hfp-audio")
     if getattr(args, "ertm_mtu", None):
         command.extend(["--ertm-mtu", str(args.ertm_mtu)])
     if getattr(args, "ertm_fcs", None) is not None:
@@ -257,6 +259,11 @@ def parse_args(argv):
         choices=(0, 1),
         default=None,
         help="FCS option advertised by the raw ERTM service",
+    )
+    parser.add_argument(
+        "--hfp-audio",
+        action="store_true",
+        help="Exchange HFP SCO audio payloads with the Rust host",
     )
     return parser.parse_args(argv)
 

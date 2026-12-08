@@ -27,7 +27,7 @@ use bt_classic_tests::support::{
 };
 
 pub use super::audio::{AUDIO_BYTES, AUDIO_PACKETS, AUDIO_SAMPLES_PER_PACKET, audio_payload};
-use super::interop::{HciLink, PEER_ADDR, PeerOutcome, PeerRole, PeerScenario};
+use super::interop::{HciLink, PEER_ADDR, PeerOutcome, PeerRole, PeerScenario, PeerTuning};
 use super::live_audio::{CONNECT_TIMEOUT, EVENT_TIMEOUT, LiveAudioDevice, LiveAudioSession};
 
 /// The RFCOMM server channel an HSP Audio Gateway listens on.
@@ -168,6 +168,7 @@ impl HspHarness {
             AUDIO_PACKETS,
             false,
             host_config(role),
+            PeerTuning::default(),
             device,
         )?;
 
