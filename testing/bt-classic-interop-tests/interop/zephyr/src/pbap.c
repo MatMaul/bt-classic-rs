@@ -60,6 +60,7 @@ static uint16_t pbap_vcard_bytes;
 static struct bt_pbap_pce pbap_pce;
 static struct bt_pbap_pse pbap_pse;
 static struct bt_pbap_pse_l2cap pse_l2cap;
+static struct bt_pbap_pse_rfcomm pse_rfcomm;
 
 static uint32_t pce_conn_id;
 static uint16_t pse_peer_mopl;
@@ -473,15 +474,26 @@ static void pce_disconnect_cb(struct bt_pbap_pce *pce, uint8_t rsp_code,
 	record_event("pbap-close");
 }
 
+static uint16_t goep_mopl(void)
+{
+	return transport == PEER_TRANSPORT_RFCOMM ? CONFIG_BT_GOEP_RFCOMM_MTU
+						  : CONFIG_BT_GOEP_L2CAP_MTU;
+}
+
+static void pce_send_connect(void)
+{
+	if (bt_pbap_pce_connect(&pbap_pce, goep_mopl(), NULL) != 0) {
+		print_error("cannot send the PBAP CONNECT");
+	}
+}
+
 static void pce_l2cap_connected(struct bt_conn *conn,
 				struct bt_pbap_pce *pce)
 {
 	ARG_UNUSED(conn);
 	ARG_UNUSED(pce);
 
-	if (bt_pbap_pce_connect(&pbap_pce, CONFIG_BT_GOEP_L2CAP_MTU, NULL) != 0) {
-		print_error("cannot send the PBAP CONNECT");
-	}
+	pce_send_connect();
 }
 
 static void pce_l2cap_disconnected(struct bt_pbap_pce *pce)
@@ -500,12 +512,17 @@ static void pce_rfcomm_connected(struct bt_conn *conn,
 	ARG_UNUSED(conn);
 	ARG_UNUSED(pce);
 
-	print_error("unexpected PBAP PCE RFCOMM transport");
+	pce_send_connect();
 }
 
 static void pce_rfcomm_disconnected(struct bt_pbap_pce *pce)
 {
 	ARG_UNUSED(pce);
+
+	pbap_disconnected = true;
+	if (pce_step == PCE_STEP_DISCONNECT) {
+		pbap_done = true;
+	}
 }
 
 static struct bt_pbap_pce_cb pbap_pce_cb = {
@@ -521,13 +538,26 @@ static struct bt_pbap_pce_cb pbap_pce_cb = {
 	.set_phone_book = pce_set_phone_book_cb,
 };
 
+/* Reads the RFCOMM channel from either the primary or the additional
+ * protocol descriptor list. Our Rust PSE record advertises the channel in the
+ * additional list when the record offers both bearers.
+ */
+static int sdp_rfcomm_channel(const struct net_buf *buf, uint16_t *channel)
+{
+	if (bt_sdp_get_proto_param(buf, BT_SDP_PROTO_RFCOMM, channel) == 0) {
+		return 0;
+	}
+
+	return bt_sdp_get_addl_proto_param(buf, BT_SDP_PROTO_RFCOMM, 0, channel);
+}
+
 static uint8_t pbap_sdp_cb(struct bt_conn *conn,
 			   struct bt_sdp_client_result *result,
 			   const struct bt_sdp_discover_params *params)
 {
 	struct bt_sdp_attribute attr;
 	struct bt_sdp_attr_value value;
-	uint16_t psm;
+	uint16_t param;
 
 	ARG_UNUSED(params);
 
@@ -536,16 +566,28 @@ static uint8_t pbap_sdp_cb(struct bt_conn *conn,
 		return BT_SDP_DISCOVER_UUID_STOP;
 	}
 
+	if (transport == PEER_TRANSPORT_RFCOMM) {
+		if (sdp_rfcomm_channel(result->resp_buf, &param) != 0) {
+			print_error("the PBAP PSE record has no RFCOMM channel");
+			return BT_SDP_DISCOVER_UUID_STOP;
+		}
+		if (bt_pbap_pce_rfcomm_connect(conn, &pbap_pce, &pbap_pce_cb,
+					       (uint8_t)param) != 0) {
+			print_error("cannot open the PBAP PSE RFCOMM channel");
+		}
+		return BT_SDP_DISCOVER_UUID_STOP;
+	}
+
 	if (bt_sdp_get_attr(result->resp_buf, BT_SDP_ATTR_GOEP_L2CAP_PSM, &attr) != 0 ||
 	    bt_sdp_attr_read(&attr, NULL, &value) != 0 ||
 	    value.type != BT_SDP_ATTR_VALUE_TYPE_UINT ||
-	    value.uint.size != sizeof(psm)) {
+	    value.uint.size != sizeof(param)) {
 		print_error("the PBAP PSE record has no L2CAP PSM");
 		return BT_SDP_DISCOVER_UUID_STOP;
 	}
 
-	psm = value.uint.u16;
-	if (bt_pbap_pce_l2cap_connect(conn, &pbap_pce, &pbap_pce_cb, psm) != 0) {
+	param = value.uint.u16;
+	if (bt_pbap_pce_l2cap_connect(conn, &pbap_pce, &pbap_pce_cb, param) != 0) {
 		print_error("cannot open the PBAP PSE channel");
 	}
 
@@ -564,7 +606,7 @@ static struct bt_sdp_discover_params pbap_sdp_discover = {
 
 static uint16_t pse_mopl(void)
 {
-	return pse_peer_mopl != 0 ? pse_peer_mopl : CONFIG_BT_GOEP_L2CAP_MTU;
+	return pse_peer_mopl != 0 ? pse_peer_mopl : goep_mopl();
 }
 
 static int pse_add_srm(struct net_buf *buf)
@@ -606,7 +648,7 @@ static void pse_connect_cb(struct bt_pbap_pse *pse, uint8_t version,
 	pbap_connected = true;
 	record_event("pbap-connect");
 
-	if (bt_pbap_pse_connect_rsp(pse, CONFIG_BT_GOEP_L2CAP_MTU,
+	if (bt_pbap_pse_connect_rsp(pse, goep_mopl(),
 				    BT_PBAP_RSP_CODE_SUCCESS, NULL) != 0) {
 		print_error("cannot answer the PBAP CONNECT");
 	}
@@ -769,12 +811,14 @@ static void pse_rfcomm_connected(struct bt_conn *conn,
 	ARG_UNUSED(conn);
 	ARG_UNUSED(pse);
 
-	print_error("unexpected PBAP PSE RFCOMM transport");
+	record_event("pbap-transport");
 }
 
 static void pse_rfcomm_disconnected(struct bt_pbap_pse *pse)
 {
 	ARG_UNUSED(pse);
+
+	pbap_disconnected = true;
 }
 
 static struct bt_pbap_pse_cb pbap_pse_cb = {
@@ -801,6 +845,16 @@ static int pse_accept(struct bt_conn *conn, struct bt_pbap_pse_l2cap *server,
 	return 0;
 }
 
+static int pse_accept_rfcomm(struct bt_conn *conn, struct bt_pbap_pse_rfcomm *server,
+			     struct bt_pbap_pse **pse)
+{
+	ARG_UNUSED(conn);
+	ARG_UNUSED(server);
+
+	*pse = &pbap_pse;
+	return 0;
+}
+
 /* ------------------------------------------------------------------------- */
 /* Shared entry points                                                       */
 /* ------------------------------------------------------------------------- */
@@ -808,10 +862,18 @@ static int pse_accept(struct bt_conn *conn, struct bt_pbap_pse_l2cap *server,
 int pbap_register(void)
 {
 	if (role == PEER_ROLE_PBAP_SERVER) {
-		pse_l2cap.accept = pse_accept;
-		if (bt_pbap_pse_l2cap_register(&pse_l2cap) != 0) {
-			print_error("cannot register the PBAP PSE L2CAP server");
-			return -1;
+		if (transport == PEER_TRANSPORT_RFCOMM) {
+			pse_rfcomm.accept = pse_accept_rfcomm;
+			if (bt_pbap_pse_rfcomm_register(&pse_rfcomm) != 0) {
+				print_error("cannot register the PBAP PSE RFCOMM server");
+				return -1;
+			}
+		} else {
+			pse_l2cap.accept = pse_accept;
+			if (bt_pbap_pse_l2cap_register(&pse_l2cap) != 0) {
+				print_error("cannot register the PBAP PSE L2CAP server");
+				return -1;
+			}
 		}
 		if (bt_pbap_pse_register(&pbap_pse, &pbap_pse_cb) != 0) {
 			print_error("cannot register the PBAP PSE");

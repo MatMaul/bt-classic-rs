@@ -69,9 +69,16 @@ typedef struct {
 	const char *name;
 } peer_scenario_name_t;
 
+/* OBEX bearer used by the PBAP and MAP roles. */
+typedef enum {
+	PEER_TRANSPORT_L2CAP,
+	PEER_TRANSPORT_RFCOMM,
+} peer_transport_t;
+
 /* Runtime configuration shared by every translation unit. */
 extern peer_role_t role;
 extern peer_scenario_t scenario;
+extern peer_transport_t transport;
 
 /* Read-only enum/name tables. The tables themselves are static const in
  * peer_result.c; these accessors keep them in one place.
@@ -151,6 +158,7 @@ struct net_buf_pool *peer_sdp_discover_pool(void);
 /* MAP MAS/MNS session. */
 int map_register(void);
 void map_handle_connected(struct bt_conn *conn);
+void map_handle_mns_connected(struct bt_conn *conn);
 void map_handle_disconnected(void);
 bool map_session_done(void);
 void map_report_results(void);

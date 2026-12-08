@@ -52,6 +52,13 @@ static const char map_message_body[] =
 	"END:MSG\r\n"
 	"END:BMSG\r\n";
 
+static const char map_event_report[] =
+	"<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\r\n"
+	"<MAP-event-report version=\"1.0\">\r\n"
+	"<event type=\"NewMessage\" handle=\"1\" folder=\"inbox\" "
+	"msg_type=\"SMS_GSM\"/>\r\n"
+	"</MAP-event-report>";
+
 static bool map_connected;
 static bool map_folder;
 static bool map_listing;
@@ -62,15 +69,22 @@ static bool map_upload;
 static bool map_update;
 static bool map_disconnect;
 static bool map_done;
+static bool map_mns_event;
+static bool map_mns_done;
 static uint8_t map_mce_step;
 
 static struct bt_map_mse_mas mse_mas;
 static struct bt_map_mce_mas mce_mas;
 static struct bt_map_mse_mas_l2cap_server mse_l2cap_server;
+static struct bt_map_mse_mas_rfcomm_server mse_rfcomm_server;
+static struct bt_map_mse_mns mse_mns;
 static uint16_t map_mas_psm;
 static uint16_t map_mse_mopl;
 static uint16_t map_mce_mopl;
+static uint16_t map_mns_mopl;
 static uint32_t map_mce_conn_id;
+static uint32_t map_mns_conn_id;
+static bool map_mns_connected;
 
 static uint8_t map_mas_instance_id;
 static uint8_t map_supported_message_types = MAP_MSG_TYPES;
@@ -148,13 +162,6 @@ static struct bt_sdp_attribute map_mas_attrs[] = {
 	),
 	BT_SDP_SERVICE_NAME("MAP MAS"),
 	{
-		BT_SDP_ATTR_GOEP_L2CAP_PSM,
-		{
-			BT_SDP_TYPE_SIZE(BT_SDP_UINT16),
-			&map_mas_psm
-		}
-	},
-	{
 		BT_SDP_ATTR_MAS_INSTANCE_ID,
 		{
 			BT_SDP_TYPE_SIZE(BT_SDP_UINT8),
@@ -173,6 +180,16 @@ static struct bt_sdp_attribute map_mas_attrs[] = {
 		{
 			BT_SDP_TYPE_SIZE(BT_SDP_UINT32),
 			(uint8_t *)&map_supported_features
+		}
+	},
+	/* Last so the RFCOMM-only configuration can omit it by shortening the
+	 * record's attribute count.
+	 */
+	{
+		BT_SDP_ATTR_GOEP_L2CAP_PSM,
+		{
+			BT_SDP_TYPE_SIZE(BT_SDP_UINT16),
+			&map_mas_psm
 		}
 	},
 };
@@ -223,6 +240,17 @@ static int map_add_body(struct net_buf *buf, uint16_t mopl, const char *body)
 static int map_mse_accept(struct bt_conn *conn,
 			  struct bt_map_mse_mas_l2cap_server *server,
 			  struct bt_map_mse_mas **mse_mas_out)
+{
+	ARG_UNUSED(conn);
+	ARG_UNUSED(server);
+
+	*mse_mas_out = &mse_mas;
+	return 0;
+}
+
+static int map_mse_accept_rfcomm(struct bt_conn *conn,
+				 struct bt_map_mse_mas_rfcomm_server *server,
+				 struct bt_map_mse_mas **mse_mas_out)
 {
 	ARG_UNUSED(conn);
 	ARG_UNUSED(server);
@@ -726,15 +754,11 @@ static bool map_mce_ok(uint8_t rsp_code)
 	return true;
 }
 
-static void map_mce_l2cap_connected(struct bt_conn *conn,
-				    struct bt_map_mce_mas *mas)
+static void map_mce_start_connect(void)
 {
 	uint8_t target[BT_UUID_SIZE_128];
 	struct net_buf *buf;
 	int err;
-
-	ARG_UNUSED(conn);
-	ARG_UNUSED(mas);
 
 	const struct bt_uuid_128 *uuid = BT_MAP_UUID_MAS;
 
@@ -752,6 +776,24 @@ static void map_mce_l2cap_connected(struct bt_conn *conn,
 		net_buf_unref(buf);
 		print_error("cannot send the MAP CONNECT");
 	}
+}
+
+static void map_mce_l2cap_connected(struct bt_conn *conn,
+				    struct bt_map_mce_mas *mas)
+{
+	ARG_UNUSED(conn);
+	ARG_UNUSED(mas);
+
+	map_mce_start_connect();
+}
+
+static void map_mce_rfcomm_connected(struct bt_conn *conn,
+				     struct bt_map_mce_mas *mas)
+{
+	ARG_UNUSED(conn);
+	ARG_UNUSED(mas);
+
+	map_mce_start_connect();
 }
 
 static void map_mce_connect(struct bt_map_mce_mas *mas, uint8_t rsp_code,
@@ -924,6 +966,7 @@ static void map_mce_success_cb(struct bt_map_mce_mas *mas, uint8_t rsp_code,
 }
 
 static const struct bt_map_mce_mas_cb map_mce_mas_cb = {
+	.rfcomm_connected = map_mce_rfcomm_connected,
 	.l2cap_connected = map_mce_l2cap_connected,
 	.connect = map_mce_connect,
 	.disconnect = map_mce_disconnect,
@@ -943,20 +986,49 @@ static const struct bt_map_mce_mas_cb map_mce_mas_cb = {
 	.set_ntf_filter = map_mce_success_cb,
 };
 
+/* Reads the RFCOMM channel from either the primary or the additional
+ * protocol descriptor list. Our Rust peers advertise the channel in the
+ * additional list when the record offers both bearers.
+ */
+static int sdp_rfcomm_channel(const struct net_buf *buf, uint16_t *channel)
+{
+	if (bt_sdp_get_proto_param(buf, BT_SDP_PROTO_RFCOMM, channel) == 0) {
+		return 0;
+	}
+
+	return bt_sdp_get_addl_proto_param(buf, BT_SDP_PROTO_RFCOMM, 0, channel);
+}
+
 static uint8_t map_sdp_discover_cb(struct bt_conn *conn,
 				   struct bt_sdp_client_result *result,
 				   const struct bt_sdp_discover_params *params)
 {
-	uint16_t psm;
+	uint16_t param;
 
 	ARG_UNUSED(params);
 
-	if (result == NULL || result->resp_buf == NULL ||
-	    bt_sdp_get_proto_param(result->resp_buf, BT_SDP_PROTO_L2CAP, &psm) != 0) {
+	if (result == NULL || result->resp_buf == NULL) {
+		print_error("the MAP MAS SDP record was not found");
+		return BT_SDP_DISCOVER_UUID_STOP;
+	}
+
+	if (transport == PEER_TRANSPORT_RFCOMM) {
+		if (sdp_rfcomm_channel(result->resp_buf, &param) != 0) {
+			print_error("MAP SDP record has no RFCOMM channel");
+			return BT_SDP_DISCOVER_UUID_STOP;
+		}
+		if (bt_map_mce_mas_rfcomm_connect(conn, &mce_mas, &map_mce_mas_cb,
+						  (uint8_t)param) != 0) {
+			print_error("cannot open the MAP MAS RFCOMM channel");
+		}
+		return BT_SDP_DISCOVER_UUID_STOP;
+	}
+
+	if (bt_sdp_get_proto_param(result->resp_buf, BT_SDP_PROTO_L2CAP, &param) != 0) {
 		print_error("MAP SDP record has no L2CAP PSM");
 		return BT_SDP_DISCOVER_UUID_STOP;
 	}
-	if (bt_map_mce_mas_l2cap_connect(conn, &mce_mas, &map_mce_mas_cb, psm) != 0) {
+	if (bt_map_mce_mas_l2cap_connect(conn, &mce_mas, &map_mce_mas_cb, param) != 0) {
 		print_error("cannot open the MAP MAS channel");
 	}
 	return BT_SDP_DISCOVER_UUID_STOP;
@@ -968,6 +1040,184 @@ static struct bt_sdp_discover_params map_sdp_discover = {
 	.uuid = BT_UUID_DECLARE_16(BT_SDP_MAP_MSE_SVCLASS),
 };
 
+/* ------------------------------------------------------------------------- */
+/* MSE MNS client (RFCOMM only)                                              */
+/* ------------------------------------------------------------------------- */
+
+static void map_mse_mns_send_event(void)
+{
+	struct net_buf *buf;
+	uint8_t instance_id = map_mas_instance_id;
+	struct bt_obex_tlv params[] = {
+		{BT_MAP_APPL_PARAM_TAG_ID_MAS_INST_ID, sizeof(instance_id), &instance_id},
+	};
+	uint16_t added = 0;
+	uint16_t mopl = map_mns_mopl != 0 ? map_mns_mopl : CONFIG_BT_GOEP_RFCOMM_MTU;
+	int err;
+
+	buf = bt_map_mse_mns_create_pdu(&mse_mns, NULL);
+	if (buf == NULL) {
+		print_error("cannot allocate the MAP event report");
+		return;
+	}
+
+	err = bt_obex_add_header_conn_id(buf, map_mns_conn_id);
+	if (err == 0) {
+		err = map_add_type(buf, BT_MAP_HDR_TYPE_SEND_EVENT);
+	}
+	if (err == 0) {
+		err = bt_obex_add_header_app_param(buf, ARRAY_SIZE(params), params);
+	}
+	if (err == 0) {
+		err = bt_obex_add_header_body_or_end_body(
+			buf, mopl, (uint16_t)(sizeof(map_event_report) - 1),
+			(const uint8_t *)map_event_report, &added);
+	}
+	if (err == 0) {
+		err = bt_map_mse_mns_send_event(&mse_mns, true, buf);
+	}
+	if (err != 0) {
+		net_buf_unref(buf);
+		print_error("cannot send the MAP event report");
+	}
+}
+
+static void map_mse_mns_rfcomm_connected(struct bt_conn *conn,
+					  struct bt_map_mse_mns *mns)
+{
+	uint8_t target[BT_UUID_SIZE_128];
+	const struct bt_uuid_128 *uuid = BT_MAP_UUID_MNS;
+	struct net_buf *buf;
+	int err;
+
+	ARG_UNUSED(conn);
+	ARG_UNUSED(mns);
+
+	sys_memcpy_swap(target, uuid->val, sizeof(target));
+	buf = bt_map_mse_mns_create_pdu(&mse_mns, NULL);
+	if (buf == NULL) {
+		print_error("cannot allocate the MNS CONNECT");
+		return;
+	}
+	err = bt_obex_add_header_target(buf, sizeof(target), target);
+	if (err == 0) {
+		err = bt_map_mse_mns_connect(&mse_mns, buf);
+	}
+	if (err != 0) {
+		net_buf_unref(buf);
+		print_error("cannot send the MNS CONNECT");
+	}
+}
+
+static void map_mse_mns_rfcomm_disconnected(struct bt_map_mse_mns *mns)
+{
+	ARG_UNUSED(mns);
+
+	if (map_mns_event) {
+		map_mns_done = true;
+		map_done = true;
+	}
+}
+
+static void map_mse_mns_connect(struct bt_map_mse_mns *mns, uint8_t rsp_code,
+				uint8_t version, uint16_t mopl, struct net_buf *buf)
+{
+	uint32_t conn_id = 0;
+
+	ARG_UNUSED(mns);
+	ARG_UNUSED(version);
+
+	if (rsp_code != BT_OBEX_RSP_CODE_SUCCESS) {
+		print_error("the MNS connection was rejected");
+		return;
+	}
+	if (bt_obex_get_header_conn_id(buf, &conn_id) == 0) {
+		map_mns_conn_id = conn_id;
+	}
+	map_mns_mopl = mopl;
+	map_mns_connected = true;
+	record_event("map-mns-connect");
+	map_mse_mns_send_event();
+}
+
+static void map_mse_mns_disconnect(struct bt_map_mse_mns *mns, uint8_t rsp_code,
+				   struct net_buf *buf)
+{
+	ARG_UNUSED(mns);
+	ARG_UNUSED(rsp_code);
+	ARG_UNUSED(buf);
+
+	map_mns_done = true;
+	map_done = true;
+	record_event("map-mns-close");
+}
+
+static void map_mse_mns_abort(struct bt_map_mse_mns *mns, uint8_t rsp_code,
+			      struct net_buf *buf)
+{
+	ARG_UNUSED(mns);
+	ARG_UNUSED(rsp_code);
+	ARG_UNUSED(buf);
+}
+
+static void map_mse_mns_send_event_cb(struct bt_map_mse_mns *mns, uint8_t rsp_code,
+				      struct net_buf *buf)
+{
+	ARG_UNUSED(mns);
+	ARG_UNUSED(buf);
+
+	if (rsp_code != BT_OBEX_RSP_CODE_SUCCESS) {
+		print_error("the MNS event report was rejected");
+		return;
+	}
+	map_mns_event = true;
+	record_event("map-mns");
+	if (bt_map_mse_mns_disconnect(&mse_mns, NULL) != 0) {
+		print_error("cannot disconnect the MNS session");
+	}
+}
+
+static const struct bt_map_mse_mns_cb map_mse_mns_cb = {
+	.rfcomm_connected = map_mse_mns_rfcomm_connected,
+	.rfcomm_disconnected = map_mse_mns_rfcomm_disconnected,
+	.connect = map_mse_mns_connect,
+	.disconnect = map_mse_mns_disconnect,
+	.abort = map_mse_mns_abort,
+	.send_event = map_mse_mns_send_event_cb,
+};
+
+static uint8_t map_mns_sdp_cb(struct bt_conn *conn,
+			      struct bt_sdp_client_result *result,
+			      const struct bt_sdp_discover_params *params)
+{
+	uint16_t channel;
+
+	ARG_UNUSED(params);
+
+	if (result == NULL || result->resp_buf == NULL) {
+		/* A peer without an MNS record is not an error: the same MAS peer
+		 * configuration serves both the MAS and the MNS scenarios.
+		 */
+		printk("MAP MNS: peer advertises no MNS record\n");
+		return BT_SDP_DISCOVER_UUID_STOP;
+	}
+	if (sdp_rfcomm_channel(result->resp_buf, &channel) != 0) {
+		printk("MAP MNS: peer record has no RFCOMM channel\n");
+		return BT_SDP_DISCOVER_UUID_STOP;
+	}
+	if (bt_map_mse_mns_rfcomm_connect(conn, &mse_mns, &map_mse_mns_cb,
+					  (uint8_t)channel) != 0) {
+		print_error("cannot open the MAP MNS RFCOMM channel");
+	}
+	return BT_SDP_DISCOVER_UUID_STOP;
+}
+
+static struct bt_sdp_discover_params map_mns_sdp_discover = {
+	.type = BT_SDP_DISCOVER_SERVICE_SEARCH_ATTR,
+	.func = map_mns_sdp_cb,
+	.uuid = BT_UUID_DECLARE_16(BT_SDP_MAP_MCE_SVCLASS),
+};
+
 int map_register(void)
 {
 	if (role == PEER_ROLE_MAP_MSE) {
@@ -975,12 +1225,24 @@ int map_register(void)
 			print_error("cannot register the MAP MSE MAS");
 			return -1;
 		}
-		mse_l2cap_server.accept = map_mse_accept;
-		if (bt_map_mse_mas_l2cap_register(&mse_l2cap_server) != 0) {
-			print_error("cannot register the MAP MAS L2CAP server");
-			return -1;
+		if (transport == PEER_TRANSPORT_RFCOMM) {
+			mse_rfcomm_server.accept = map_mse_accept_rfcomm;
+			/* Pin the channel advertised in the SDP record. */
+			mse_rfcomm_server.server.rfcomm.channel = map_rfcomm_channel;
+			if (bt_map_mse_mas_rfcomm_register(&mse_rfcomm_server) != 0) {
+				print_error("cannot register the MAP MAS RFCOMM server");
+				return -1;
+			}
+			/* The GOEP L2CAP PSM is the last attribute and does not apply. */
+			map_mas_rec.attr_count = ARRAY_SIZE(map_mas_attrs) - 1;
+		} else {
+			mse_l2cap_server.accept = map_mse_accept;
+			if (bt_map_mse_mas_l2cap_register(&mse_l2cap_server) != 0) {
+				print_error("cannot register the MAP MAS L2CAP server");
+				return -1;
+			}
+			map_mas_psm = mse_l2cap_server.server.l2cap.psm;
 		}
-		map_mas_psm = mse_l2cap_server.server.l2cap.psm;
 		if (bt_sdp_register_service(&map_mas_rec) != 0) {
 			print_error("cannot register the MAP MAS SDP record");
 			return -1;
@@ -1002,6 +1264,14 @@ void map_handle_connected(struct bt_conn *conn)
 	}
 }
 
+void map_handle_mns_connected(struct bt_conn *conn)
+{
+	map_mns_sdp_discover.pool = peer_sdp_discover_pool();
+	if (bt_sdp_discover(conn, &map_mns_sdp_discover) != 0) {
+		print_error("cannot start MAP MNS SDP discovery");
+	}
+}
+
 void map_handle_disconnected(void)
 {
 	map_done = true;
@@ -1018,6 +1288,7 @@ void map_report_results(void)
 				map_listing && map_message && map_notification &&
 				map_status && map_upload && map_update &&
 				map_disconnect;
+	bool map_mns_valid = !saw_error && map_mns_event && map_mns_done;
 
 	printk("RESULT map_connected=%s\n", map_connected ? "true" : "false");
 	printk("RESULT map_folder=%s\n", map_folder ? "true" : "false");
@@ -1030,6 +1301,11 @@ void map_report_results(void)
 	printk("RESULT map_update=%s\n", map_update ? "true" : "false");
 	printk("RESULT map_disconnect=%s\n",
 	       map_disconnect ? "true" : "false");
+	printk("RESULT map_mns_connected=%s\n",
+	       map_mns_connected ? "true" : "false");
+	printk("RESULT map_mns_event=%s\n",
+	       map_mns_event ? "true" : "false");
+	printk("RESULT map_mns_valid=%s\n", map_mns_valid ? "true" : "false");
 	printk("RESULT map_valid=%s\n", map_valid_result ? "true" : "false");
 	peer_print_result_tail();
 }

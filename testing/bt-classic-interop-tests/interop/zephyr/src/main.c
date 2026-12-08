@@ -84,6 +84,7 @@
 /* ------------------------------------------------------------------------- */
 peer_role_t role = PEER_ROLE_SINK;
 peer_scenario_t scenario = PEER_SCENARIO_STREAM;
+peer_transport_t transport = PEER_TRANSPORT_L2CAP;
 /* Preserve an unrecognized environment value in the banner even though the
  * dispatch falls back to the default enum value.
  */
@@ -1566,6 +1567,11 @@ static void connected(struct bt_conn *conn, uint8_t err)
 		return;
 	}
 
+	if (role == PEER_ROLE_MAP_MSE && transport == PEER_TRANSPORT_RFCOMM) {
+		map_handle_mns_connected(conn);
+		return;
+	}
+
 	if (peer_role_is_hid()) {
 		hid_handle_connected(conn);
 		return;
@@ -1949,6 +1955,11 @@ static void read_environment(void)
 
 	value = getenv("BT_ZEPHYR_ENCRYPT");
 	encrypt = value != NULL && strcmp(value, "1") == 0;
+
+	value = getenv("BT_ZEPHYR_TRANSPORT");
+	if (value != NULL && strcmp(value, "rfcomm") == 0) {
+		transport = PEER_TRANSPORT_RFCOMM;
+	}
 }
 
 int main(void)
@@ -1958,9 +1969,10 @@ int main(void)
 	read_environment();
 	initialize_discover_param();
 
-	printk("Zephyr peer: role=%s scenario=%s packets=%u duration=%ums\n",
+	printk("Zephyr peer: role=%s scenario=%s transport=%s packets=%u duration=%ums\n",
 	       role_text != NULL ? role_text : peer_role_name(role),
 	       scenario_text != NULL ? scenario_text : peer_scenario_name(scenario),
+	       transport == PEER_TRANSPORT_RFCOMM ? "rfcomm" : "l2cap",
 	       target_packets, target_duration_ms);
 
 	/* The auth callbacks only matter for the encrypted scenario. */

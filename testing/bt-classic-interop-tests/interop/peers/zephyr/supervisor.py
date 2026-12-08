@@ -200,6 +200,7 @@ async def async_main(args) -> int:
             "BT_ZEPHYR_PACKETS": str(args.packets),
             "BT_ZEPHYR_DURATION": str(args.duration),
             "BT_ZEPHYR_ENCRYPT": "1" if args.encrypt else "0",
+            "BT_ZEPHYR_TRANSPORT": args.transport,
             "ZEPHYR_LOGLEVEL": os.environ.get("ZEPHYR_LOGLEVEL", "WARNING"),
         }
     )
@@ -336,6 +337,12 @@ def parse_args(argv):
             "pbap-server",
         ),
         required=True,
+    )
+    parser.add_argument(
+        "--transport",
+        choices=("l2cap", "rfcomm"),
+        default="l2cap",
+        help="OBEX bearer used by the PBAP and MAP roles",
     )
     parser.add_argument(
         "--scenario",

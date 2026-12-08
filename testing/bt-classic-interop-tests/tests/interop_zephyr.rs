@@ -308,6 +308,12 @@ peer_tests! {
     our_pbap_client_pulls_from_a_zephyr_server =>
         support::pbap::client_pulls_from_a_peer_server()
             .expect("PBAP PCE interop with a Zephyr server"),
+    our_pbap_server_serves_a_zephyr_client_over_rfcomm =>
+        support::pbap::server_serves_a_peer_client_rfcomm()
+            .expect("PBAP PSE RFCOMM interop with a Zephyr client"),
+    our_pbap_client_pulls_from_a_zephyr_server_over_rfcomm =>
+        support::pbap::client_pulls_from_a_peer_server_rfcomm()
+            .expect("PBAP PCE RFCOMM interop with a Zephyr server"),
 }
 
 // ---------------------------------------------------------------------------
@@ -489,4 +495,13 @@ peer_tests! {
             .expect("MAP MAS client interop with Zephyr"),
     our_map_server_serves_a_zephyr_mce =>
         support::map::server_serves_a_peer_mce().expect("MAP MAS server interop with Zephyr"),
+    our_map_client_lists_messages_from_a_zephyr_mse_over_rfcomm =>
+        support::map::client_lists_messages_from_a_peer_mse_over_rfcomm()
+            .expect("MAP MAS client RFCOMM interop with Zephyr"),
+    our_map_server_serves_a_zephyr_mce_over_rfcomm =>
+        support::map::server_serves_a_peer_mce_over_rfcomm()
+            .expect("MAP MAS server RFCOMM interop with Zephyr"),
+    our_map_notification_server_receives_a_zephyr_mse_event_over_rfcomm =>
+        support::map::notification_server_receives_a_peer_mse_event()
+            .expect("MAP MNS event-report interop with Zephyr"),
 }

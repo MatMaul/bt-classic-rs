@@ -19,15 +19,22 @@ use std::thread;
 use std::time::{Duration as StdDuration, Instant as StdInstant};
 
 use bt_classic_core::{
-    DEFAULT_MTU, DefaultHost, ErtmParams, Event as CoreEvent, HostConfig, Instant,
-    L2capChannelParams, ScanEnable, SdpConfig, SecurityRequirements, Status, sdp_services,
+    DEFAULT_MTU, DefaultHost, Duration as CoreDuration, ErtmParams, Event as CoreEvent, HostConfig,
+    Instant, L2capChannelParams, Psm, PsmPolicy, ScanEnable, SdpConfig, SecurityRequirements,
+    Service, ServiceRecord, Status, sdp_services,
 };
-use bt_classic_obex::{ObexAction, ObexConfig, ObexOperation, ResponseCode, RfcommObexAction};
+use bt_classic_obex::{
+    DualBearer, ObexAction, ObexBearer, ObexConfig, ObexOperation, ObexRfcommTransport,
+    ResponseCode, RfcommObexAction, sdp::BearerPreference,
+};
 use bt_classic_pbap::{
-    ApplicationParameters, ClientEvent, DefaultPbapClient, DefaultPbapServer, ObjectType,
-    PbapConfig, PbapRequest, SETPATH_DONT_CREATE, ServerEvent, sdp::PSE_SERVICE,
+    ApplicationParameters, ClientEvent, DefaultPbapClient, DefaultPbapRfcommServer,
+    DefaultPbapServer, ObjectType, PbapBearerServer, PbapConfig, PbapRequest, SETPATH_DONT_CREATE,
+    ServerEvent, pbap_pse_record,
+    sdp::{DEFAULT_FEATURES, PSE_SERVICE},
 };
-use bt_classic_tests::support::l2cap as shared_l2cap;
+use bt_classic_rfcomm::{PSM as RFCOMM_PSM, RfcommConfig, RfcommSession, ServerChannel};
+use bt_classic_tests::support::{l2cap as shared_l2cap, rfcomm as shared_rfcomm};
 
 use super::interop::{
     Clock, HciLink, PEER_ADDR, Peer, PeerOptions, PeerOutcome, PeerRole, PeerScenario, PeerTuning,
@@ -60,6 +67,62 @@ const OPERATION_TIMEOUT: StdDuration = StdDuration::from_secs(25);
 const FINISH_TIMEOUT: StdDuration = StdDuration::from_secs(40);
 const PEER_DURATION: StdDuration = StdDuration::from_secs(60);
 
+const RFCOMM_PBAP_CHANNEL: u8 = 6;
+
+static RFCOMM_PSE_RECORD: &[ServiceRecord] = &[pbap_pse_record! {
+    bearer: rfcomm(RFCOMM_PBAP_CHANNEL),
+    features: DEFAULT_FEATURES,
+}];
+static RFCOMM_PSE_SERVICE: Service = Service::new(&RFCOMM_PSE_RECORD[0]);
+
+type Rfcomm = RfcommSession<8, 1024, 1024, 16>;
+
+/// The OBEX bearer a harness drives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TestBearer {
+    L2cap,
+    Rfcomm,
+}
+
+impl TestBearer {
+    const fn is_rfcomm(self) -> bool {
+        matches!(self, Self::Rfcomm)
+    }
+}
+
+fn rfcomm_channel(raw: u8) -> ServerChannel {
+    ServerChannel::new(raw).unwrap()
+}
+
+fn rfcomm_config() -> RfcommConfig {
+    RfcommConfig {
+        l2cap_params: L2capChannelParams::basic(672),
+        // Zephyr's GOEP RFCOMM transport rejects a DLC whose negotiated MTU is
+        // below BT_OBEX_MIN_MTU (255). N1 + 5 must also fit the 672-byte L2CAP
+        // MTU, so 667 is the largest usable frame size here.
+        max_frame_size: 667,
+        initial_credits: 7,
+        response_timeout: CoreDuration::from_secs(5),
+        max_retries: 3,
+        auto_accept: false,
+    }
+}
+
+fn pbap_server_config(bearer: TestBearer) -> PbapConfig {
+    PbapConfig {
+        obex: ObexConfig::default(),
+        security: Some(SecurityRequirements::NONE),
+        l2cap_params: L2capChannelParams::enhanced_retransmission(DEFAULT_MTU, ErtmParams::new()),
+        rfcomm_server_channel: rfcomm_channel(RFCOMM_PBAP_CHANNEL),
+        preference: if bearer.is_rfcomm() {
+            BearerPreference::RfcommOnly
+        } else {
+            BearerPreference::PreferL2cap
+        },
+        ..PbapConfig::DEFAULT
+    }
+}
+
 /// An owned PBAP server event so assertions can outlive the borrowed payload.
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -72,27 +135,57 @@ pub enum ServerApp {
     Error(bt_classic_pbap::Error),
 }
 
-/// A spawned BTstack PBAP client together with our PSE facade and HCI link.
-pub struct PbapHarness {
+/// A spawned peer PBAP client together with our PSE facade and HCI link.
+pub struct PbapHarness<B: ObexBearer> {
     peer: Peer,
     link: HciLink,
     clock: Clock,
-    server: DefaultPbapServer,
+    server: PbapBearerServer<B>,
+    rfcomm: Rfcomm,
+    bearer: TestBearer,
     events: Vec<ServerApp>,
 }
 
-impl PbapHarness {
-    /// Spawns a BTstack PBAP client and starts our PSE.
+impl PbapHarness<DualBearer<512, 512, 8, 8, 4>> {
+    /// Spawns a BTstack PBAP client and starts our PSE over L2CAP.
     pub fn start() -> Result<Self, String> {
-        Self::start_with(false)
+        Self::start_common(
+            TestBearer::L2cap,
+            false,
+            DefaultPbapServer::new(pbap_server_config(TestBearer::L2cap))
+                .map_err(|error| format!("create the PBAP server: {error:?}"))?,
+        )
     }
 
     /// Starts our PSE against a peer client that requires an encrypted link.
     pub fn start_encrypted() -> Result<Self, String> {
-        Self::start_with(true)
+        Self::start_common(
+            TestBearer::L2cap,
+            true,
+            DefaultPbapServer::new(pbap_server_config(TestBearer::L2cap))
+                .map_err(|error| format!("create the PBAP server: {error:?}"))?,
+        )
     }
+}
 
-    fn start_with(encrypted: bool) -> Result<Self, String> {
+impl PbapHarness<ObexRfcommTransport<512, 512, 8, 8, 4>> {
+    /// Starts our RFCOMM-only PSE against an encrypted Zephyr client.
+    pub fn start_rfcomm_encrypted() -> Result<Self, String> {
+        Self::start_common(
+            TestBearer::Rfcomm,
+            true,
+            DefaultPbapRfcommServer::new(pbap_server_config(TestBearer::Rfcomm))
+                .map_err(|error| format!("create the PBAP server: {error:?}"))?,
+        )
+    }
+}
+
+impl<B: ObexBearer> PbapHarness<B> {
+    fn start_common(
+        bearer: TestBearer,
+        encrypted: bool,
+        mut server: PbapBearerServer<B>,
+    ) -> Result<Self, String> {
         let clock = Clock::new();
         let options = PeerOptions {
             role: PeerRole::PbapClient,
@@ -101,7 +194,11 @@ impl PbapHarness {
             duration: PEER_DURATION,
             wideband: false,
             acl_mtu: None,
-            tuning: PeerTuning::default(),
+            tuning: if bearer.is_rfcomm() {
+                PeerTuning::default().rfcomm_transport()
+            } else {
+                PeerTuning::default()
+            },
         };
         let mut peer = if encrypted {
             Peer::spawn_encrypted(options)
@@ -113,26 +210,19 @@ impl PbapHarness {
 
         let stream = UnixStream::connect(peer.socket_path())
             .map_err(|error| format!("connect to peer HCI socket: {error}"))?;
-        let mut link = HciLink::new(stream, DefaultHost::new(host_config()))
+        let mut link = HciLink::new(stream, DefaultHost::new(host_config(bearer)))
             .map_err(|error| format!("wrap HCI socket: {error}"))?;
         if encrypted {
             link.answer_security(true);
         }
         link.stack.init(clock.now());
         wait_initialized(&mut link, &clock, StdDuration::from_secs(10))?;
+        if bearer.is_rfcomm() {
+            link.stack
+                .register_psm(Psm::new(RFCOMM_PSM).unwrap(), PsmPolicy::manual(672))
+                .map_err(|error| format!("register the RFCOMM PSM: {error:?}"))?;
+        }
 
-        // BTstack's PBAP client opens OBEX over L2CAP in ERTM. Prefer ERTM on
-        // the inbound PSE channel; the policy still accepts a Basic-mode peer.
-        let mut server = DefaultPbapServer::new(PbapConfig {
-            obex: ObexConfig::default(),
-            security: Some(SecurityRequirements::NONE),
-            l2cap_params: L2capChannelParams::enhanced_retransmission(
-                DEFAULT_MTU,
-                ErtmParams::new(),
-            ),
-            ..PbapConfig::DEFAULT
-        })
-        .map_err(|error| format!("create the PBAP server: {error:?}"))?;
         server
             .register_psms(&mut link.stack, bt_classic_core::OwnerId::UNOWNED)
             .map_err(|error| format!("cannot register the OBEX PSM: {error:?}"))?;
@@ -148,6 +238,9 @@ impl PbapHarness {
             link,
             clock,
             server,
+            rfcomm: Rfcomm::new(rfcomm_config())
+                .map_err(|error| format!("create the RFCOMM session: {error:?}"))?,
+            bearer,
             events: Vec::new(),
         })
     }
@@ -201,6 +294,8 @@ impl PbapHarness {
         let Self {
             link,
             server,
+            rfcomm,
+            bearer,
             events,
             ..
         } = self;
@@ -221,6 +316,11 @@ impl PbapHarness {
             server
                 .handle_core_event(now, &event)
                 .map_err(|error| format!("the PBAP server rejected a core event: {error:?}"))?;
+            if bearer.is_rfcomm() {
+                rfcomm.handle_core_event(now, &event).map_err(|error| {
+                    format!("the RFCOMM session rejected a core event: {error:?}")
+                })?;
+            }
             Ok(())
         })?;
         if let Some(error) = failure {
@@ -230,12 +330,15 @@ impl PbapHarness {
         link.pending
             .retry(&mut link.stack, now)
             .map_err(|error| format!("cannot retry L2CAP: {error:?}"))?;
-        apply_actions(link, server, now)?;
+        apply_actions(link, server, rfcomm, *bearer, now)?;
         server.handle_timeout(now);
         link.pending
             .retry(&mut link.stack, now)
             .map_err(|error| format!("cannot retry L2CAP: {error:?}"))?;
-        apply_actions(link, server, now)?;
+        apply_actions(link, server, rfcomm, *bearer, now)?;
+        if bearer.is_rfcomm() {
+            pump_server_rfcomm(link, server, rfcomm, now)?;
+        }
 
         let mut pending = Vec::new();
         while let Some(event) = server.poll_event() {
@@ -292,21 +395,28 @@ impl PbapHarness {
     }
 }
 
-fn host_config() -> HostConfig {
+fn host_config(bearer: TestBearer) -> HostConfig {
+    let services = if bearer.is_rfcomm() {
+        sdp_services![RFCOMM_PSE_SERVICE]
+    } else {
+        sdp_services![PSE_SERVICE]
+    };
     HostConfig {
         scan_enable: ScanEnable::Page,
         auto_accept_connections: true,
         sdp: SdpConfig {
-            services: sdp_services![PSE_SERVICE],
+            services,
             ..SdpConfig::default()
         },
         ..HostConfig::default()
     }
 }
 
-fn apply_actions(
+fn apply_actions<B: ObexBearer>(
     link: &mut HciLink,
-    server: &mut DefaultPbapServer,
+    server: &mut PbapBearerServer<B>,
+    rfcomm: &mut Rfcomm,
+    bearer: TestBearer,
     now: Instant,
 ) -> Result<(), String> {
     while let Some(action) = server.poll_action() {
@@ -314,17 +424,65 @@ fn apply_actions(
             ObexAction::L2cap(action) => {
                 shared_l2cap::apply_action(&mut link.stack, now, action, &mut link.pending)?;
             }
-            ObexAction::Rfcomm(RfcommObexAction::Listen { .. }) => {}
-            ObexAction::Rfcomm(_) => {
-                return Err("unexpected RFCOMM action on the L2CAP interop link".into());
+            ObexAction::Rfcomm(RfcommObexAction::Send { dlci, data }) => {
+                if !bearer.is_rfcomm() {
+                    return Err("unexpected RFCOMM action on the L2CAP interop link".into());
+                }
+                let result = rfcomm.send(dlci, data);
+                let blocked = result == Err(bt_classic_rfcomm::Error::WouldBlock);
+                server.send_complete(result);
+                if blocked {
+                    break;
+                }
+            }
+            ObexAction::Rfcomm(action) => {
+                if !bearer.is_rfcomm() {
+                    if matches!(action, RfcommObexAction::Listen { .. }) {
+                        continue;
+                    }
+                    return Err("unexpected RFCOMM action on the L2CAP interop link".into());
+                }
+                action
+                    .apply(rfcomm, now)
+                    .map_err(|error| format!("cannot apply an RFCOMM action: {error:?}"))?;
             }
         }
     }
     Ok(())
 }
 
-fn answer_request(
-    server: &mut DefaultPbapServer,
+fn pump_server_rfcomm<B: ObexBearer>(
+    link: &mut HciLink,
+    server: &mut PbapBearerServer<B>,
+    rfcomm: &mut Rfcomm,
+    now: Instant,
+) -> Result<(), String> {
+    for _ in 0..128 {
+        let mut progress = false;
+        while let Some(action) = rfcomm.poll_action() {
+            shared_rfcomm::apply_action(&mut link.stack, now, action, &mut link.pending)
+                .map_err(|error| format!("cannot apply an RFCOMM action: {error}"))?;
+            progress = true;
+        }
+        link.pending
+            .retry(&mut link.stack, now)
+            .map_err(|error| format!("cannot retry L2CAP: {error:?}"))?;
+        while let Some(event) = rfcomm.poll_event() {
+            server
+                .handle_rfcomm_event(now, &event)
+                .map_err(|error| format!("the PBAP server rejected an RFCOMM event: {error:?}"))?;
+            progress = true;
+        }
+        apply_actions(link, server, rfcomm, TestBearer::Rfcomm, now)?;
+        if !progress {
+            break;
+        }
+    }
+    Ok(())
+}
+
+fn answer_request<B: ObexBearer>(
+    server: &mut PbapBearerServer<B>,
     now: Instant,
     request: PbapRequest,
 ) -> Result<(), String> {
@@ -448,7 +606,12 @@ pub fn server_serves_a_peer_client_encrypted() -> Result<(), String> {
     server_session(PbapHarness::start_encrypted()?)
 }
 
-fn server_session(mut harness: PbapHarness) -> Result<(), String> {
+/// Runs an encrypted Zephyr client against our RFCOMM-only PSE.
+pub fn server_serves_a_peer_client_rfcomm() -> Result<(), String> {
+    server_session(PbapHarness::start_rfcomm_encrypted()?)
+}
+
+fn server_session<B: ObexBearer>(mut harness: PbapHarness<B>) -> Result<(), String> {
     harness.wait_for_connected()?;
 
     let outcome = harness.finish()?;
@@ -523,7 +686,7 @@ fn client_host_config() -> HostConfig {
     }
 }
 
-fn client_config() -> PbapConfig {
+fn client_config(bearer: TestBearer) -> PbapConfig {
     PbapConfig {
         obex: ObexConfig {
             srm: true,
@@ -531,6 +694,11 @@ fn client_config() -> PbapConfig {
         },
         security: Some(SecurityRequirements::NONE),
         l2cap_params: L2capChannelParams::enhanced_retransmission(DEFAULT_MTU, ErtmParams::new()),
+        preference: if bearer.is_rfcomm() {
+            BearerPreference::RfcommOnly
+        } else {
+            BearerPreference::PreferL2cap
+        },
         ..PbapConfig::DEFAULT
     }
 }
@@ -538,6 +706,8 @@ fn client_config() -> PbapConfig {
 fn apply_client_actions(
     link: &mut HciLink,
     client: &mut DefaultPbapClient,
+    rfcomm: &mut Rfcomm,
+    bearer: TestBearer,
     now: Instant,
 ) -> Result<(), String> {
     while let Some(action) = client.poll_action() {
@@ -545,9 +715,27 @@ fn apply_client_actions(
             ObexAction::L2cap(action) => {
                 shared_l2cap::apply_action(&mut link.stack, now, action, &mut link.pending)?;
             }
-            ObexAction::Rfcomm(RfcommObexAction::Listen { .. }) => {}
-            ObexAction::Rfcomm(_) => {
-                return Err("unexpected RFCOMM action on the L2CAP interop link".into());
+            ObexAction::Rfcomm(RfcommObexAction::Send { dlci, data }) => {
+                if !bearer.is_rfcomm() {
+                    return Err("unexpected RFCOMM action on the L2CAP interop link".into());
+                }
+                let result = rfcomm.send(dlci, data);
+                let blocked = result == Err(bt_classic_rfcomm::Error::WouldBlock);
+                client.send_complete(result);
+                if blocked {
+                    break;
+                }
+            }
+            ObexAction::Rfcomm(action) => {
+                if !bearer.is_rfcomm() {
+                    if matches!(action, RfcommObexAction::Listen { .. }) {
+                        continue;
+                    }
+                    return Err("unexpected RFCOMM action on the L2CAP interop link".into());
+                }
+                action
+                    .apply(rfcomm, now)
+                    .map_err(|error| format!("cannot apply an RFCOMM action: {error:?}"))?;
             }
         }
     }
@@ -560,6 +748,8 @@ pub struct PbapClientHarness {
     link: HciLink,
     clock: Clock,
     client: DefaultPbapClient,
+    rfcomm: Rfcomm,
+    bearer: TestBearer,
     events: Vec<ClientApp>,
     phonebook: Vec<u8>,
     listing: Vec<u8>,
@@ -583,8 +773,17 @@ pub enum ClientApp {
 }
 
 impl PbapClientHarness {
-    /// Spawns Zephyr's PSE and connects our client.
+    /// Spawns Zephyr's PSE and connects our client over L2CAP.
     pub fn start() -> Result<Self, String> {
+        Self::start_with(TestBearer::L2cap)
+    }
+
+    /// Spawns Zephyr's PSE and connects our client over RFCOMM.
+    pub fn start_rfcomm() -> Result<Self, String> {
+        Self::start_with(TestBearer::Rfcomm)
+    }
+
+    fn start_with(bearer: TestBearer) -> Result<Self, String> {
         let clock = Clock::new();
         let mut peer = Peer::spawn_encrypted(PeerOptions {
             role: PeerRole::PbapServer,
@@ -593,7 +792,11 @@ impl PbapClientHarness {
             duration: PEER_DURATION,
             wideband: false,
             acl_mtu: None,
-            tuning: PeerTuning::default(),
+            tuning: if bearer.is_rfcomm() {
+                PeerTuning::default().rfcomm_transport()
+            } else {
+                PeerTuning::default()
+            },
         })
         .map_err(|error| format!("spawn peer: {error}"))?;
         peer.wait_ready(StdDuration::from_secs(20))?;
@@ -605,14 +808,22 @@ impl PbapClientHarness {
         link.answer_security(true);
         link.stack.init(clock.now());
         wait_initialized(&mut link, &clock, StdDuration::from_secs(10))?;
+        if bearer.is_rfcomm() {
+            link.stack
+                .register_psm(Psm::new(RFCOMM_PSM).unwrap(), PsmPolicy::manual(672))
+                .map_err(|error| format!("register the RFCOMM PSM: {error:?}"))?;
+        }
 
-        let client = DefaultPbapClient::new(client_config())
+        let client = DefaultPbapClient::new(client_config(bearer))
             .map_err(|error| format!("create the PBAP client: {error:?}"))?;
         let mut harness = Self {
             peer,
             link,
             clock,
             client,
+            rfcomm: Rfcomm::new(rfcomm_config())
+                .map_err(|error| format!("create the RFCOMM session: {error:?}"))?,
+            bearer,
             events: Vec::new(),
             phonebook: Vec::new(),
             listing: Vec::new(),
@@ -622,10 +833,12 @@ impl PbapClientHarness {
             connected: false,
             disconnected: false,
         };
-        harness
-            .client
-            .register_psms(&mut harness.link.stack, bt_classic_core::OwnerId::UNOWNED)
-            .map_err(|error| format!("register the OBEX PSM: {error:?}"))?;
+        if !bearer.is_rfcomm() {
+            harness
+                .client
+                .register_psms(&mut harness.link.stack, bt_classic_core::OwnerId::UNOWNED)
+                .map_err(|error| format!("register the OBEX PSM: {error:?}"))?;
+        }
         harness
             .peer
             .signal_rust_ready()
@@ -814,6 +1027,8 @@ impl PbapClientHarness {
         let Self {
             link,
             client,
+            rfcomm,
+            bearer,
             events,
             phonebook,
             listing,
@@ -841,6 +1056,11 @@ impl PbapClientHarness {
             client
                 .handle_core_event(now, &event)
                 .map_err(|error| format!("the PBAP client rejected a core event: {error:?}"))?;
+            if bearer.is_rfcomm() {
+                rfcomm.handle_core_event(now, &event).map_err(|error| {
+                    format!("the RFCOMM session rejected a core event: {error:?}")
+                })?;
+            }
             Ok(())
         })?;
         if let Some(error) = failure {
@@ -850,12 +1070,15 @@ impl PbapClientHarness {
         link.pending
             .retry(&mut link.stack, now)
             .map_err(|error| format!("cannot retry L2CAP: {error:?}"))?;
-        apply_client_actions(link, client, now)?;
+        apply_client_actions(link, client, rfcomm, *bearer, now)?;
         client.handle_timeout(now);
         link.pending
             .retry(&mut link.stack, now)
             .map_err(|error| format!("cannot retry L2CAP: {error:?}"))?;
-        apply_client_actions(link, client, now)?;
+        apply_client_actions(link, client, rfcomm, *bearer, now)?;
+        if bearer.is_rfcomm() {
+            pump_client_rfcomm(link, client, rfcomm, now)?;
+        }
 
         let mut profile_error = None;
         while let Some(event) = client.poll_event() {
@@ -940,6 +1163,37 @@ impl PbapClientHarness {
     }
 }
 
+/// Drives an RFCOMM session to quiescence for a client facade.
+fn pump_client_rfcomm(
+    link: &mut HciLink,
+    client: &mut DefaultPbapClient,
+    rfcomm: &mut Rfcomm,
+    now: Instant,
+) -> Result<(), String> {
+    for _ in 0..128 {
+        let mut progress = false;
+        while let Some(action) = rfcomm.poll_action() {
+            shared_rfcomm::apply_action(&mut link.stack, now, action, &mut link.pending)
+                .map_err(|error| format!("cannot apply an RFCOMM action: {error}"))?;
+            progress = true;
+        }
+        link.pending
+            .retry(&mut link.stack, now)
+            .map_err(|error| format!("cannot retry L2CAP: {error:?}"))?;
+        while let Some(event) = rfcomm.poll_event() {
+            client
+                .handle_rfcomm_event(now, &event)
+                .map_err(|error| format!("the PBAP client rejected an RFCOMM event: {error:?}"))?;
+            progress = true;
+        }
+        apply_client_actions(link, client, rfcomm, TestBearer::Rfcomm, now)?;
+        if !progress {
+            break;
+        }
+    }
+    Ok(())
+}
+
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
     haystack
         .windows(needle.len())
@@ -968,7 +1222,15 @@ fn assert_pse(outcome: &PeerOutcome) -> Result<(), String> {
 
 /// Runs our PBAP client against Zephyr's PSE.
 pub fn client_pulls_from_a_peer_server() -> Result<(), String> {
-    let mut harness = PbapClientHarness::start()?;
+    client_session(PbapClientHarness::start()?)
+}
+
+/// Runs our PBAP client against Zephyr's PSE over RFCOMM.
+pub fn client_pulls_from_a_peer_server_rfcomm() -> Result<(), String> {
+    client_session(PbapClientHarness::start_rfcomm()?)
+}
+
+fn client_session(mut harness: PbapClientHarness) -> Result<(), String> {
     harness.exercise()?;
     let outcome = harness.finish()?;
     assert_pse(&outcome)?;
