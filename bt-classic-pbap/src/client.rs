@@ -12,7 +12,8 @@ use bt_classic_core::{
 };
 use bt_classic_obex::sdp::{Bearer, BearerPreference};
 use bt_classic_obex::{
-    GetRequest, ObexAction, ObexEvent, ObexL2cap, ObexL2capConfig, ObexRfcomm, ObexRfcommConfig,
+    GetRequest, ObexAction, ObexEvent, ObexL2capConfig, ObexL2capTransport, ObexRfcommConfig,
+    ObexRfcommTransport, ObexRole, ObexSession,
 };
 use bt_classic_rfcomm::{RfcommEvent, ServerChannel};
 
@@ -41,8 +42,9 @@ pub struct PbapClient<
     const EVENTS: usize = 8,
     const OUT: usize = 4,
 > {
-    l2cap: ObexL2cap<PACKET, BODY, ACTIONS, EVENTS, OUT>,
-    rfcomm: ObexRfcomm<PACKET, BODY, ACTIONS, EVENTS, OUT>,
+    core: ObexSession<PACKET, BODY, EVENTS, OUT>,
+    l2cap: ObexL2capTransport<PACKET, BODY, ACTIONS, EVENTS, OUT>,
+    rfcomm: ObexRfcommTransport<PACKET, BODY, ACTIONS, EVENTS, OUT>,
     discovery: Discovery,
     preference: BearerPreference,
     bearer: Option<Bearer>,
@@ -84,16 +86,17 @@ impl<
     pub fn new(config: PbapConfig) -> Result<Self, Error> {
         let mut obex = config.obex;
         obex.target = Some(TARGET);
-        let l2cap = ObexL2cap::new(
-            bt_classic_obex::ObexRole::Client,
+        let core = ObexSession::new(ObexRole::Client, obex)?;
+        let l2cap = ObexL2capTransport::new(
+            ObexRole::Client,
             ObexL2capConfig {
                 obex,
                 security: config.security,
                 params: config.l2cap_params,
             },
         )?;
-        let rfcomm = ObexRfcomm::new(
-            bt_classic_obex::ObexRole::Client,
+        let rfcomm = ObexRfcommTransport::new(
+            ObexRole::Client,
             ObexRfcommConfig {
                 obex,
                 security: config.security,
@@ -101,6 +104,7 @@ impl<
             },
         )?;
         Ok(Self {
+            core,
             l2cap,
             rfcomm,
             discovery: sdp::discovery(config.sdp_max_bytes),
@@ -136,11 +140,7 @@ impl<
 
     /// Returns the OBEX connection identifier.
     pub fn connection_id(&self) -> Option<u32> {
-        match self.bearer {
-            Some(Bearer::L2cap { .. }) => self.l2cap.connection_id(),
-            Some(Bearer::Rfcomm { .. }) => self.rfcomm.connection_id(),
-            None => None,
-        }
+        self.core.connection_id()
     }
 
     /// Returns the local L2CAP channel for the L2CAP bearer.
@@ -158,37 +158,25 @@ impl<
     /// Returns whether the OBEX connection is established.
     #[must_use]
     pub const fn is_connected(&self) -> bool {
-        match self.bearer {
-            Some(Bearer::L2cap { .. }) => self.l2cap.is_connected(),
-            Some(Bearer::Rfcomm { .. }) => self.rfcomm.is_connected(),
-            None => false,
-        }
+        self.core.is_connected()
     }
 
     /// Returns the peer's maximum OBEX packet length.
     #[must_use]
     pub const fn peer_max_packet(&self) -> u16 {
-        match self.bearer {
-            Some(Bearer::L2cap { .. }) => self.l2cap.peer_max_packet(),
-            Some(Bearer::Rfcomm { .. }) => self.rfcomm.peer_max_packet(),
-            None => 0,
-        }
+        self.core.peer_max_packet()
     }
 
     /// Returns the number of dropped events.
     #[must_use]
     pub const fn events_dropped(&self) -> u32 {
-        self.l2cap
-            .events_dropped()
-            .saturating_add(self.rfcomm.events_dropped())
+        self.core.events_dropped()
     }
 
     /// Returns the number of malformed packets observed.
     #[must_use]
     pub const fn protocol_errors(&self) -> u32 {
-        self.l2cap
-            .protocol_errors()
-            .saturating_add(self.rfcomm.protocol_errors())
+        self.core.protocol_errors()
     }
 
     /// Registers the OBEX L2CAP PSM with the L2CAP bearer policy.
@@ -225,7 +213,8 @@ impl<
         self.now = now;
         self.handle = Some(handle);
         self.bearer = Some(Bearer::L2cap { psm });
-        self.l2cap.connect_direct(now, handle, psm)?;
+        self.l2cap
+            .connect_direct(&mut self.core, now, handle, psm)?;
         self.state = ClientState::Connecting;
         Ok(())
     }
@@ -240,7 +229,8 @@ impl<
         self.now = now;
         self.handle = Some(handle);
         self.bearer = Some(Bearer::Rfcomm { server_channel });
-        self.rfcomm.connect_channel(now, handle, server_channel)?;
+        self.rfcomm
+            .connect_channel(&mut self.core, now, handle, server_channel)?;
         self.state = ClientState::Connecting;
         Ok(())
     }
@@ -252,8 +242,8 @@ impl<
         self.pending_folder_step = false;
         self.state = ClientState::Disconnecting;
         match self.bearer {
-            Some(Bearer::L2cap { .. }) => self.l2cap.disconnect(now)?,
-            Some(Bearer::Rfcomm { .. }) => self.rfcomm.disconnect(now)?,
+            Some(Bearer::L2cap { .. }) => self.l2cap.disconnect(&mut self.core, now)?,
+            Some(Bearer::Rfcomm { .. }) => self.rfcomm.disconnect(&mut self.core, now)?,
             None => {}
         }
         Ok(())
@@ -364,8 +354,8 @@ impl<
         self.now = now;
         self.require_connected()?;
         match self.bearer {
-            Some(Bearer::L2cap { .. }) => self.l2cap.abort(now)?,
-            Some(Bearer::Rfcomm { .. }) => self.rfcomm.abort(now)?,
+            Some(Bearer::L2cap { .. }) => self.l2cap.abort(&mut self.core, now)?,
+            Some(Bearer::Rfcomm { .. }) => self.rfcomm.abort(&mut self.core, now)?,
             None => return Err(Error::UnexpectedState),
         }
         self.state = ClientState::Transferring;
@@ -375,8 +365,8 @@ impl<
     /// Handles a normalized core event.
     pub fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Error> {
         self.now = now;
-        self.l2cap.handle_core_event(now, event)?;
-        self.rfcomm.handle_core_event(now, event)?;
+        self.l2cap.handle_core_event(&mut self.core, now, event)?;
+        self.rfcomm.handle_core_event(&mut self.core, now, event)?;
         match event.link() {
             Some(LinkEvent::Connected { handle, .. }) => {
                 if self.handle.is_none() {
@@ -439,25 +429,20 @@ impl<
             return Ok(());
         }
         self.rfcomm
-            .handle_rfcomm_event(now, event)
+            .handle_rfcomm_event(&mut self.core, now, event)
             .map_err(Error::from)
     }
 
     /// Advances time-based state.
     pub fn handle_timeout(&mut self, now: Instant) {
         self.now = now;
-        self.l2cap.handle_timeout(now);
-        self.rfcomm.handle_timeout(now);
+        self.l2cap.handle_timeout(&mut self.core, now);
+        self.rfcomm.handle_timeout(&mut self.core, now);
     }
 
     /// Returns the next timer deadline.
     pub fn next_deadline(&self) -> Option<Instant> {
-        match (self.l2cap.next_deadline(), self.rfcomm.next_deadline()) {
-            (Some(a), Some(b)) => Some(if Instant::reached(b, a) { b } else { a }),
-            (Some(a), None) => Some(a),
-            (None, Some(b)) => Some(b),
-            (None, None) => None,
-        }
+        self.core.next_deadline()
     }
 
     /// Returns the next action to apply.
@@ -476,8 +461,11 @@ impl<
         }
 
         match self.bearer {
-            Some(Bearer::L2cap { .. }) => self.l2cap.poll_action().map(ObexAction::L2cap),
-            Some(Bearer::Rfcomm { .. }) => self.rfcomm.poll_action(),
+            Some(Bearer::L2cap { .. }) => self
+                .l2cap
+                .poll_action(&mut self.core)
+                .map(ObexAction::L2cap),
+            Some(Bearer::Rfcomm { .. }) => self.rfcomm.poll_action(&mut self.core),
             None => None,
         }
     }
@@ -485,7 +473,7 @@ impl<
     /// Commits or retries the RFCOMM send most recently returned by
     /// [`Self::poll_action`].
     pub fn send_complete(&mut self, result: Result<(), bt_classic_rfcomm::Error>) {
-        self.rfcomm.send_complete(result);
+        self.rfcomm.send_complete(&mut self.core, result);
     }
 
     /// Returns the next application event.
@@ -495,8 +483,8 @@ impl<
         }
         let active = self.active;
         let event = match self.bearer {
-            Some(Bearer::L2cap { .. }) => self.l2cap.poll_event()?,
-            Some(Bearer::Rfcomm { .. }) => self.rfcomm.poll_event()?,
+            Some(Bearer::L2cap { .. }) => self.l2cap.poll_event(&mut self.core)?,
+            Some(Bearer::Rfcomm { .. }) => self.rfcomm.poll_event(&mut self.core)?,
             None => return None,
         };
         Some(match event {
@@ -616,13 +604,18 @@ impl<
                     Ok(info) => match info.bearer {
                         Some(Bearer::L2cap { psm }) => {
                             self.bearer = Some(Bearer::L2cap { psm });
-                            self.l2cap.connect_direct(self.now, handle, psm)?;
+                            self.l2cap
+                                .connect_direct(&mut self.core, self.now, handle, psm)?;
                             self.state = ClientState::Connecting;
                         }
                         Some(Bearer::Rfcomm { server_channel }) => {
                             self.bearer = Some(Bearer::Rfcomm { server_channel });
-                            self.rfcomm
-                                .connect_channel(self.now, handle, server_channel)?;
+                            self.rfcomm.connect_channel(
+                                &mut self.core,
+                                self.now,
+                                handle,
+                                server_channel,
+                            )?;
                             self.state = ClientState::Connecting;
                         }
                         None => {
@@ -665,8 +658,8 @@ impl<
             ..GetRequest::default()
         };
         match self.bearer {
-            Some(Bearer::L2cap { .. }) => self.l2cap.get_with(now, request)?,
-            Some(Bearer::Rfcomm { .. }) => self.rfcomm.get_with(now, request)?,
+            Some(Bearer::L2cap { .. }) => self.l2cap.get_with(&mut self.core, now, request)?,
+            Some(Bearer::Rfcomm { .. }) => self.rfcomm.get_with(&mut self.core, now, request)?,
             None => return Err(Error::UnexpectedState),
         }
         self.active = Some(object);
@@ -681,8 +674,13 @@ impl<
         name: Option<&[u8]>,
     ) -> Result<(), Error> {
         match self.bearer {
-            Some(Bearer::L2cap { .. }) => self.l2cap.set_path_with(now, flags, name)?,
-            Some(Bearer::Rfcomm { .. }) => self.rfcomm.set_path_with(now, flags, name)?,
+            Some(Bearer::L2cap { .. }) => {
+                self.l2cap.set_path_with(&mut self.core, now, flags, name)?
+            }
+            Some(Bearer::Rfcomm { .. }) => {
+                self.rfcomm
+                    .set_path_with(&mut self.core, now, flags, name)?
+            }
             None => return Err(Error::UnexpectedState),
         }
         Ok(())
@@ -761,7 +759,7 @@ impl<
 > Registrar for PbapClient<PACKET, BODY, ACTIONS, EVENTS, OUT>
 {
     fn register<S: HostOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Error> {
-        Registrar::register(&self.l2cap, stack, owner)?;
+        self.l2cap.register_psms(stack, owner)?;
         Ok(())
     }
 }

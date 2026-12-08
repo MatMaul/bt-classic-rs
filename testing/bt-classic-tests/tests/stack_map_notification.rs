@@ -10,15 +10,15 @@ use bt_classic_core::{
     Status, sdp_services,
 };
 use bt_classic_map::{
-    EventReport, EventType, MapConfig, MapNotificationClient, MapNotificationServer, MapRequest,
-    NotificationClientEvent, NotificationServerEvent, ObjectType, sdp::MNS_SERVICE,
+    EventReport, EventType, MapConfig, MapNotificationClient, MapNotificationL2capServer,
+    MapRequest, NotificationClientEvent, NotificationServerEvent, ObjectType, sdp::MNS_SERVICE,
 };
 use bt_classic_obex::{ObexAction, ObexConfig, ResponseCode, RfcommObexAction};
 use support::action_queue::ActionQueue;
 use support::stack::{PEER_A, PEER_B, Pair};
 
 type TestClient = MapNotificationClient<1024, 512, 16, 16, 8>;
-type TestServer = MapNotificationServer<1024, 512, 16, 16, 8>;
+type TestServer = MapNotificationL2capServer<1024, 512, 16, 16, 8>;
 
 const MNS_PSM: u16 = 0x1003;
 

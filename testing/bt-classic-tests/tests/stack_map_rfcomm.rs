@@ -12,8 +12,8 @@ use bt_classic_core::{
     ServiceRecord, ServiceSet, sdp_services_from_records,
 };
 use bt_classic_map::{
-    ApplicationParameters, ClientEvent, MapClient, MapConfig, MapRequest, MapServer, ObjectType,
-    ServerEvent, SupportedFeatures, SupportedMessageType, mas_record,
+    ApplicationParameters, ClientEvent, MapClient, MapConfig, MapRequest, MapRfcommServer,
+    ObjectType, ServerEvent, SupportedFeatures, SupportedMessageType, mas_record,
 };
 use bt_classic_obex::{ObexAction, ObexConfig, ObexOperation, ResponseCode, RfcommObexAction};
 use bt_classic_rfcomm::{PSM as RFCOMM_PSM, RfcommConfig, RfcommSession, ServerChannel};
@@ -22,7 +22,7 @@ use support::action_queue::ActionQueue;
 use support::stack::{PEER_A, PEER_B, Pair};
 
 type TestClient = MapClient<1024, 512, 16, 16, 8>;
-type TestServer = MapServer<1024, 512, 16, 16, 8>;
+type TestServer = MapRfcommServer<1024, 512, 16, 16, 8>;
 type Session = RfcommSession<8, 1024, 1024, 16>;
 
 const SERVER_CHANNEL: u8 = 3;

@@ -796,8 +796,9 @@ impl ObexSession<...> {
     pub fn next_deadline(&self) -> Option<Instant>;
 }
 
-pub struct ObexL2cap<...>;   // implements ActionSource<Action = L2capAction>
-pub struct ObexRfcomm<...>;  // implements ObexActionSource
+pub struct ObexL2capTransport<...>;
+pub struct ObexRfcommTransport<...>;
+pub struct DualBearer<...>;
 
 pub enum ObexAction<'a> {
     L2cap(L2capAction<'a>),
@@ -845,15 +846,23 @@ pub struct BipClientConfig {
   second `EVENTS`-sized queue. Adapters use `connected_with_link` to carry their
   own handle through events and `raise_security_required`/`report_error` to
   enqueue adapter-level events in protocol order.
-- `ObexL2cap` owns PSM/MTU/security policy, `register_psms`, and the
-  connect/accept/listen/disconnect lifecycle. One L2CAP SDU is one OBEX packet.
-  It remains compatible with `Actions::drive`. Clients use `connect_direct`
-  with a PSM selected from SDP; the adapter does not run discovery itself.
-- `ObexRfcomm` consumes `RfcommEvent` and emits `ObexAction::Rfcomm`. It does
-  not own an `RfcommSession`; the application shares one per ACL link with SPP,
-  HFP, and PBAP. It reassembles the byte stream by the 3-byte OBEX length,
-  handles partial and coalesced packets, and bounds reassembly by the configured
-  packet limit. Clients use `connect_channel` with a channel selected from SDP.
+- `ObexL2capTransport` owns PSM/MTU/security policy, `register_psms`, and the
+  connect/accept/listen/disconnect lifecycle, but **not** the `ObexSession`.
+  Every operation that needs protocol state takes `&mut ObexSession`. One
+  L2CAP SDU is one OBEX packet.
+- `ObexRfcommTransport` consumes `RfcommEvent` and emits `ObexAction::Rfcomm`.
+  It does not own an `RfcommSession` or an `ObexSession`; the application shares
+  one `RfcommSession` per ACL link with SPP, HFP, and PBAP, and passes the
+  facade's session to the transport. It reassembles the byte stream by the
+  3-byte OBEX length, handles partial and coalesced packets, and bounds
+  reassembly by the configured packet limit.
+- `ObexBearer` is the server-side bearer surface shared by the PBAP and MAP
+  server facades. `ObexL2capTransport` and `ObexRfcommTransport` implement it
+  directly, and `DualBearer` implements it for the first-connection-wins
+  combination of both transports. The profile facade owns exactly one
+  `ObexSession` (the trait's `Core` associated type) and passes it to the
+  bearer operations. Profiles expose L2CAP-only and RFCOMM-only aliases so the
+  bearer is chosen at construction.
 - `ObexDiscovery<T>` is the client-side SDP driver shared by the OBEX facades.
   It wraps `bt_classic_core::sdp::Discovery<T>`, maps queued actions to
   `L2capAction`, and carries the SDP response bound. A client facade owns one and
@@ -890,8 +899,10 @@ Both facades expose `poll_action() -> Option<PbapAction>`, where `PbapAction`
 is `ObexAction`.
 
 ```rust
-pub struct PbapClient<...>;
-pub struct PbapServer<...>;
+pub struct PbapClient<...>;         // one ObexSession + both transports
+pub struct PbapServer<...>;        // both bearers, one shared session
+pub struct PbapL2capServer<...>;   // L2CAP only
+pub struct PbapRfcommServer<...>;  // RFCOMM only
 
 pub struct PbapConfig {
     pub obex: ObexConfig,
@@ -937,11 +948,14 @@ pub enum ServerEvent<'a> {
   PullvCardListing, PullvCardEntry, size queries, number lookup, and ABORT.
   Size queries use `MaxListCount = 0`; number lookup sets `SearchValue` and
   `SearchProperty = Number`.
-- Server: accepts either bearer, exposes normalized `PbapRequest` values, and
-  answers with `respond_phonebook`, `respond_listing`, `respond_vcard`,
-  `respond_size`, `respond_parameters`, or `respond_error`. One facade has one
-  active PBAP connection; an inbound RFCOMM DLC while L2CAP is active is
-  rejected.
+- Server: `PbapL2capServer` accepts L2CAP only, `PbapRfcommServer` accepts
+  RFCOMM only, and `PbapServer` accepts either bearer with the first connection
+  winning. Choose at construction; every variant owns exactly one `ObexSession`,
+  and the dual variant shares it across both transports. Servers expose
+  normalized `PbapRequest` values and answer with `respond_phonebook`,
+  `respond_listing`, `respond_vcard`, `respond_size`, `respond_parameters`, or
+  `respond_error`. The dual type rejects an inbound RFCOMM DLC while L2CAP is
+  active.
 - `ApplicationParameters` is a typed, fixed-size codec for order, search,
   listing limits, property/vCard selectors, format, size, counters, database
   identifier, and supported features.
@@ -962,10 +976,14 @@ adapters. The MAS facades expose `poll_action() -> Option<MapAction>`, where
 `MapAction` is `ObexAction`.
 
 ```rust
-pub struct MapClient<...>;
-pub struct MapServer<...>;
+pub struct MapClient<...>;                  // one ObexSession + both transports
+pub struct MapServer<...>;                  // both MAS bearers, one session
+pub struct MapL2capServer<...>;             // MAS over L2CAP only
+pub struct MapRfcommServer<...>;            // MAS over RFCOMM only
 pub struct MapNotificationClient<...>;
-pub struct MapNotificationServer<...>;
+pub struct MapNotificationServer<...>;      // both MNS bearers, one session
+pub struct MapNotificationL2capServer<...>; // MNS over L2CAP only
+pub struct MapNotificationRfcommServer<...>;// MNS over RFCOMM only
 
 pub struct MapConfig {
     pub obex: ObexConfig,
@@ -992,7 +1010,9 @@ pub struct MapConfig {
 - `MapServer` accepts either MAS bearer, exposes normalized `MapRequest`
   values, and answers with `respond_folder_listing`, `respond_message_listing`,
   `respond_message`, `respond_size`, `respond_parameters`, `respond_success`,
-  or `respond_error`. Collect `PUT` body chunks and answer after the final one.
+  or `respond_error`. Choose `MapL2capServer`, `MapRfcommServer`, or the dual
+  `MapServer` at construction. Collect `PUT` body chunks and answer after the
+  final one.
 - `ApplicationParameters` is a typed, fixed-size codec for the full MAP 1.4
   parameter set: listing limits and filters, status, notifications, MAS
   instance, message/conversation/notification masks, conversation and owner
@@ -1003,8 +1023,10 @@ pub struct MapConfig {
   vCard, and message body.
 - `MapNotificationServer` is the MCE-side MNS OBEX server; the application
   collects `NotificationServerEvent::Data` chunks and calls
-  `respond_event_report`. `MapNotificationClient` is the MSE-side MNS OBEX
-  client and sends reports with `send_event`.
+  `respond_event_report`. Use `MapNotificationL2capServer`,
+  `MapNotificationRfcommServer`, or the dual `MapNotificationServer` at
+  construction. `MapNotificationClient` is the MSE-side MNS OBEX client and
+  sends reports with `send_event`.
 - SDP constructors: `mas_record!` and `mns_record!`, both parameterized by
   `bearer: l2cap(psm)`, `rfcomm(channel)`, or `dual(psm, channel)`. MAS and MNS
   use distinct handles from `MAP_HANDLE_RANGE`.

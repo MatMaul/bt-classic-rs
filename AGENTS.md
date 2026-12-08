@@ -66,11 +66,13 @@ Library crates:
 - [`bt-classic-obex`](bt-classic-obex/README.md) — a transport-neutral OBEX/GOEP core,
   thin L2CAP and RFCOMM adapters, BIP Image Pull, and bearer-aware SDP records.
 - [`bt-classic-pbap`](bt-classic-pbap/README.md) — PBAP client/server facades over OBEX/L2CAP
-  or shared RFCOMM, the application-parameter codec, folder/vCard helpers, and PCE/PSE SDP
-  records including RFCOMM and dual-bearer variants.
+  or shared RFCOMM, per-bearer L2CAP-only and RFCOMM-only server aliases, the
+  application-parameter codec, folder/vCard helpers, and PCE/PSE SDP records
+  including RFCOMM and dual-bearer variants.
 - [`bt-classic-map`](bt-classic-map/README.md) — MAP MAS/MNS client/server facades over
-  OBEX/L2CAP or shared RFCOMM, the application-parameter codec, mailbox/listing helpers,
-  event reports, and MAS/MNS SDP records including RFCOMM and dual-bearer variants.
+  OBEX/L2CAP or shared RFCOMM, per-bearer L2CAP-only and RFCOMM-only server
+  aliases, the application-parameter codec, mailbox/listing helpers, event
+  reports, and MAS/MNS SDP records including RFCOMM and dual-bearer variants.
 - [`bt-classic-hid`](bt-classic-hid/README.md) — HIDP host/device facades, boot/report protocols, a bounded
   descriptor walker, and HID SDP records.
 - [`bt-classic-pan`](bt-classic-pan/README.md) — the BNEP codec, NAP/GN/PANU roles,

@@ -5,10 +5,11 @@
 //! - [`header`] — OBEX header identifiers, parsing, writing, and bounded values.
 //! - [`packet`] — operations, response codes, and packet framing.
 //! - [`protocol::ObexSession`] — the pure, transport-neutral OBEX state machine.
-//! - [`ObexL2cap`] — the L2CAP adapter with SDP, PSM/MTU, security, and the
-//!   L2CAP lifecycle.
-//! - [`ObexRfcomm`] — the RFCOMM adapter with stream reassembly and actions for
-//!   a shared [`bt_classic_rfcomm::RfcommSession`].
+//! - [`ObexL2capTransport`] — the L2CAP transport with PSM/MTU, security, and
+//!   the L2CAP lifecycle, operating on a caller-owned [`protocol::ObexSession`].
+//! - [`ObexRfcommTransport`] — the RFCOMM transport with stream reassembly and
+//!   actions for a shared [`bt_classic_rfcomm::RfcommSession`], operating on a
+//!   caller-owned [`protocol::ObexSession`].
 //! - [`action`] — the composed action surface and apply helpers.
 //! - [`bip`] — Basic Imaging Profile Image Pull client/server helpers and
 //!   image-properties parsing.
@@ -17,11 +18,11 @@
 //! # Contract
 //!
 //! The pure core accepts exactly one complete OBEX packet per
-//! [`protocol::ObexSession::received`] call. The L2CAP adapter maps one SDU to
-//! one packet; the RFCOMM adapter reassembles the byte stream by the 3-byte OBEX
-//! length. Actions must be delivered before polling again. An RFCOMM `Send` that
-//! returns `WouldBlock` is retained and must be completed with
-//! [`ObexRfcomm::send_complete`].
+//! [`protocol::ObexSession::received`] call. The L2CAP transport maps one SDU to
+//! one packet; the RFCOMM transport reassembles the byte stream by the 3-byte
+//! OBEX length. Actions must be delivered before polling again. An RFCOMM `Send`
+//! that returns `WouldBlock` is retained and must be completed with
+//! [`ObexRfcommTransport::send_complete`].
 //!
 //! Large objects are streamed as bounded `Body`/`EndOfBody` chunks. The session
 //! never allocates and never buffers a whole image. Single-response mode is
@@ -43,6 +44,7 @@
 extern crate std;
 
 pub mod action;
+pub mod bearer;
 pub mod bip;
 pub mod drive;
 mod error;
@@ -64,6 +66,7 @@ pub use bt_classic_core::sdp_record_value;
 pub use action::{
     ListeningObexProfile, ObexAction, ObexActionSource, ObexProfile, RfcommObexAction,
 };
+pub use bearer::{DefaultDualBearer, DualBearer, ObexBearer};
 pub use bip::{
     BipClient, BipClientConfig, BipClientEvent, BipObjectType, BipRequest, BipServer,
     BipServerEvent, COVER_ART_TARGET, COVER_ART_UUID, IMAGE_PROPERTIES_TYPE, IMAGE_TYPE,
@@ -72,7 +75,7 @@ pub use bip::{
 pub use drive::{drive_obex, drive_obex_for};
 pub use error::Error;
 pub use header::{Bytes, Header, HeaderIter, PacketWriter};
-pub use l2cap::{DefaultObexL2cap, ObexL2cap, ObexL2capConfig};
+pub use l2cap::{DefaultObexL2capTransport, ObexL2capConfig, ObexL2capTransport};
 pub use packet::{ConnectParams, Message, RequestOpcode, ResponseCode, VERSION as OBEX_VERSION};
 pub use profile::{
     GetRequest, MAX_APPLICATION_PARAMETERS, MAX_IMAGE_DESCRIPTOR, MAX_IMAGE_HANDLE, MAX_NAME,
@@ -80,7 +83,7 @@ pub use profile::{
     ObexResponse, ObexRole, ObexState, PutRequest, ResponseSpec,
 };
 pub use protocol::{DisconnectReason, ObexSession};
-pub use rfcomm::{DefaultObexRfcomm, ObexRfcomm, ObexRfcommConfig};
+pub use rfcomm::{DefaultObexRfcommTransport, ObexRfcommConfig, ObexRfcommTransport};
 
 /// The L2CAP PSM used by OBEX, BIP, and AVRCP cover art.
 pub const PSM: u16 = sdp::PSM;

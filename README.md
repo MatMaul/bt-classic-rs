@@ -72,19 +72,21 @@ example workspace:
   routing, action application, and
   aggregated deadlines.
 - [`bt-classic-pbap`](bt-classic-pbap/) — the sans-IO Phonebook Access Profile:
-  `PbapClient`/`PbapServer` facades over OBEX on L2CAP or RFCOMM, PCE/PSE SDP
-  records including RFCOMM and dual-bearer variants, bearer selection, the PBAP
-  application-parameter codec, folder helpers, a bounded vCard-listing parser,
+  `PbapClient` and per-bearer `PbapL2capServer`/`PbapRfcommServer`/dual
+  `PbapServer` facades over OBEX, PCE/PSE SDP records including RFCOMM and
+  dual-bearer variants, bearer selection, the PBAP application-parameter codec,
+  folder helpers, a bounded vCard-listing parser,
   PullPhoneBook/PullvCardListing/PullvCardEntry, size queries, number lookup,
   and SETPATH navigation.
 - [`bt-classic-map`](bt-classic-map/) — the sans-IO Message Access Profile:
   `MapClient`/`MapServer` MAS facades over OBEX on L2CAP or RFCOMM,
-  `MapNotificationClient`/`MapNotificationServer` MNS facades, MAS/MNS SDP
-  records including RFCOMM and dual-bearer variants, bearer selection, the MAP
-  application-parameter codec, mailbox folder helpers, bounded message/folder
-  listing and event-report parsers, bMessage access, message download/upload,
-  status updates, notification registration and filtering, conversation
-  listings, owner status, and SETPATH navigation.
+  `MapNotificationClient`/`MapNotificationServer` MNS facades, per-bearer
+  L2CAP-only and RFCOMM-only server aliases, MAS/MNS SDP records including
+  RFCOMM and dual-bearer variants, bearer selection, the MAP application-
+  parameter codec, mailbox folder helpers, bounded message/folder listing and
+  event-report parsers, bMessage access, message download/upload, status
+  updates, notification registration and filtering, conversation listings,
+  owner status, and SETPATH navigation.
 - [`bt-classic-embassy`](bt-classic-embassy/) — async and blocking `bt-hci`
   adapters for the core and profiles. The async `Runner` selects between
   controller input, core/profile deadlines, and outbound writes; the

@@ -180,7 +180,8 @@ All parsers are bounded tag or line walkers; malformed input never panics.
 
 ## Client
 
-`MapClient` owns one L2CAP adapter, one RFCOMM adapter, and one SDP discovery:
+`MapClient` owns one `ObexSession`, both bearer transports, and one SDP
+discovery:
 
 ```rust
 client.connect(now, handle)?;                 // discover MAS and select bearer
@@ -211,10 +212,10 @@ large bodies.
 
 ## Server
 
-`MapServer` accepts either bearer. It owns one L2CAP adapter and one RFCOMM
-adapter and exposes `ServerEvent::Request` with a normalized `MapRequest`
-(operation, object type, name, decoded parameters, SRM state). The application
-answers with:
+`MapServer` accepts either bearer. It owns exactly one `ObexSession` plus the
+bearer transport(s) and exposes `ServerEvent::Request` with a normalized
+`MapRequest` (operation, object type, name, decoded parameters, SRM state). The
+application answers with:
 
 - `respond_folder_listing`
 - `respond_message_listing`
@@ -224,6 +225,23 @@ answers with:
 - `respond_success`
 - `respond_error`
 - `respond` for a raw `ResponseSpec`
+
+### Choosing the bearer at construction
+
+Use the alias that matches the bearer the peer will use:
+
+| Alias | Bearers | Storage |
+|---|---|---|
+| `MapL2capServer<...>` / `MapNotificationL2capServer<...>` | L2CAP only | one `ObexSession` + L2CAP transport |
+| `MapRfcommServer<...>` / `MapNotificationRfcommServer<...>` | RFCOMM only | one `ObexSession` + RFCOMM transport |
+| `MapServer<...>` / `MapNotificationServer<...>` | both, first connection wins | one `ObexSession` + both transports |
+
+Every alias owns exactly one `ObexSession`; the dual server shares it across
+the two transports, so enabling both bearers does not duplicate the protocol
+core. The single-bearer aliases omit the unused transport. On a 32-bit MCU the
+L2CAP transport is about 288 B and the RFCOMM transport about 640 B; see
+`doc/MEMORY.md`. All aliases share the same request and response API, and
+`register_psms` is a no-op for an RFCOMM-only server.
 
 For `PUT` requests, collect the body chunks from `ServerEvent::Data` and answer
 after the final chunk. The server does not enforce folder existence,
@@ -235,10 +253,12 @@ authorization, message ownership, or notification policy.
   one per ACL link, shares it with SPP/HFP/PBAP/MAP, forwards every core event
   to it, and forwards its `RfcommEvent` values to
   `MapServer::handle_rfcomm_event`.
-- One MAS facade uses one active connection at a time. An L2CAP session and an
-  RFCOMM session cannot coexist on the same facade; the first bearer that
-  becomes active wins. An inbound RFCOMM DLC on the MAS server channel while
-  L2CAP is active is rejected cleanly through `RfcommObexAction::Reject`.
+- One MAS facade uses one active connection at a time. With the dual
+  `MapServer`, an L2CAP session and an RFCOMM session cannot coexist; the first
+  bearer that becomes active wins. An inbound RFCOMM DLC on the MAS server
+  channel while L2CAP is active is rejected cleanly through
+  `RfcommObexAction::Reject`. The single-bearer aliases only listen on their
+  bearer.
 - Use a separate `MapNotificationServer` (and its own PSM/channel) when the
   MCE must also receive event reports.
 
@@ -248,7 +268,8 @@ authorization, message ownership, or notification policy.
    `MapClient::set_notification_registration(now, NotificationStatus::On)`.
    This is a `PUT` of `x-bt/MAP-NotificationRegistration` to MAS with the
    `NotificationStatus` application parameter.
-2. The MCE advertises an MNS record and runs `MapNotificationServer::listen`.
+2. The MCE advertises an MNS record and runs `MapNotificationServer::listen`
+   (or the L2CAP/RFCOMM-only MNS alias).
 3. The MSE discovers the MNS record with `MapNotificationClient::connect` and
    sends `send_event(now, instance_id, body, end_of_body)`. The request carries
    `x-bt/MAP-event-report` and the `MASInstanceID` application parameter.

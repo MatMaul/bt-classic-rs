@@ -122,7 +122,8 @@ response parameters (`ClientEvent::Response`).
 
 ## Client
 
-`PbapClient` owns one L2CAP adapter, one RFCOMM adapter, and one SDP discovery:
+`PbapClient` owns one `ObexSession`, both bearer transports, and one SDP
+discovery:
 
 ```rust
 client.connect(now, handle)?;              // discover PSE and select bearer
@@ -151,10 +152,10 @@ body without allocating.
 
 ## Server
 
-`PbapServer` can accept either bearer. It owns one L2CAP adapter and one RFCOMM
-adapter and exposes `ServerEvent::Request` with a normalized `PbapRequest`
-(operation, object type, name, decoded parameters, SRM state). The application
-answers with:
+`PbapServer` can accept either bearer. It owns exactly one `ObexSession` plus
+the bearer transport(s) and exposes `ServerEvent::Request` with a normalized
+`PbapRequest` (operation, object type, name, decoded parameters, SRM state).
+The application answers with:
 
 - `respond_phonebook`
 - `respond_listing`
@@ -163,6 +164,26 @@ answers with:
 - `respond_parameters`
 - `respond_error`
 - `respond` for a raw `ResponseSpec`
+
+### Choosing the bearer at construction
+
+Use the alias that matches the bearer the peer will use:
+
+| Alias | Bearers | Storage |
+|---|---|---|
+| `PbapL2capServer<...>` | L2CAP only | one `ObexSession` + L2CAP transport |
+| `PbapRfcommServer<...>` | RFCOMM only | one `ObexSession` + RFCOMM transport |
+| `PbapServer<...>` | both, first connection wins | one `ObexSession` + both transports |
+
+Every alias owns exactly one `ObexSession`; the dual server shares it across
+the two transports, so enabling both bearers does not duplicate the protocol
+core. The single-bearer aliases omit the unused transport. On a 32-bit MCU the
+L2CAP transport is about 288 B and the RFCOMM transport about 640 B; see
+`doc/MEMORY.md`. All three aliases share the same request and response API, and
+`register_psms` is a no-op for the RFCOMM-only server.
+
+`DefaultPbapL2capServer` and `DefaultPbapRfcommServer` are the 512-octet
+presets; `DefaultPbapServer` remains the dual-bearer preset.
 
 The server does not enforce folder existence or authorization. A PSE should
 reject `PUT` (PBAP is read-only) and answer `ABORT` with success; the test
@@ -173,17 +194,20 @@ harness shows one policy.
 - The server facade does not own an `RfcommSession`. The application creates
   one per ACL link, shares it with SPP/HFP/PBAP, forwards every core event to
   it, and forwards its `RfcommEvent` values to `PbapServer::handle_rfcomm_event`.
-- PBAP on one facade uses one active connection at a time. An L2CAP session and
-  an RFCOMM session cannot coexist on the same `PbapServer`; the first bearer
-  that becomes active wins. An inbound RFCOMM DLC on the PBAP server channel
-  while L2CAP is active is rejected cleanly through `RfcommObexAction::Reject`.
+- PBAP on one facade uses one active connection at a time. With the dual
+  `PbapServer`, an L2CAP session and an RFCOMM session cannot coexist; the first
+  bearer that becomes active wins. An inbound RFCOMM DLC on the PBAP server
+  channel while L2CAP is active is rejected cleanly through
+  `RfcommObexAction::Reject`. The single-bearer aliases only listen on their
+  bearer.
 - If the application configures the shared `RfcommSession` with
   `auto_accept = true`, it must still forward `ChannelOpened` and `Data` to the
   PBAP facade. With `auto_accept = false`, the facade's `Accept`/`Reject`
   actions let PBAP decide.
 - `PbapServer::listen` queues an RFCOMM `Listen` action even if the application
   only uses L2CAP. L2CAP-only applications may ignore that action and need not
-  construct an `RfcommSession`.
+  construct an `RfcommSession`. `PbapL2capServer::listen` does not touch RFCOMM
+  at all, and `PbapRfcommServer::listen` does not register the OBEX L2CAP PSM.
 
 ## Known pitfalls
 

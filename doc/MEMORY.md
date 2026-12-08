@@ -60,22 +60,36 @@ Per-unit costs:
 | `AvrcpCoverArt` | 7,904 | 8 × 512-B event bodies + 4 × 512-B out packets |
 | `AvrcpCoverArt` with `SmallCoverArtProfile` | 2,624 | 4 × 256-B event bodies + 2 × 256-B out packets |
 | `ObexSession` | 7,552 | 8 × 512-B event bodies + 4 × 512-B out packets |
-| `ObexL2cap` | 7,856 | `ObexSession` + PSM/security/channel state; no SDP state |
-| `ObexRfcomm` | 8,208 | `ObexSession` + 512-B reassembly buffer; no SDP state |
+| `ObexL2capTransport` | 304 | L2CAP policy/lifecycle only; no session |
+| `ObexRfcommTransport` | 656 | Reassembly buffer and RFCOMM policy only; no session |
+| `DualBearer` | 968 | Two transports plus active-bearer state; no session |
 | `BipClient` | 6,944 | `ObexSession` + `ObexDiscovery` |
 | `BipServer` | 6,832 | `ObexSession` |
-| `PbapClient` | 16,336 | L2CAP + RFCOMM adapters + `ObexDiscovery` |
-| `PbapServer` | 16,072 | L2CAP + RFCOMM adapters |
-| `MapClient` | 16,336 | L2CAP + RFCOMM adapters + `ObexDiscovery` |
-| `MapServer` | 16,072 | L2CAP + RFCOMM adapters |
-| `MapNotificationClient` | 16,200 | L2CAP + RFCOMM adapters + `ObexDiscovery` |
-| `MapNotificationServer` | 16,072 | L2CAP + RFCOMM adapters |
+| `PbapClient` | 8,784 | One `ObexSession` + two transports + `ObexDiscovery` |
+| `PbapServer` (dual) | 8,528 | One `ObexSession` + `DualBearer` + profile state |
+| `PbapL2capServer` | 7,864 | One `ObexSession` + L2CAP transport |
+| `PbapRfcommServer` | 8,216 | One `ObexSession` + RFCOMM transport |
+| `MapClient` | 8,784 | One `ObexSession` + two transports + `ObexDiscovery` |
+| `MapServer` (dual) | 8,528 | One `ObexSession` + `DualBearer` + profile state |
+| `MapL2capServer` | 7,864 | One `ObexSession` + L2CAP transport |
+| `MapRfcommServer` | 8,216 | One `ObexSession` + RFCOMM transport |
+| `MapNotificationClient` | 8,648 | One `ObexSession` + two transports + `ObexDiscovery` |
+| `MapNotificationServer` (dual) | 8,528 | One `ObexSession` + `DualBearer` + profile state |
+| `MapNotificationL2capServer` | 7,864 | One `ObexSession` + L2CAP transport |
+| `MapNotificationRfcommServer` | 8,216 | One `ObexSession` + RFCOMM transport |
 | `HidHost` | 5,976 | 4 devices × (256-B descriptor + 256-B report) |
 | `HidDevice` | 4,120 | descriptor + report + out queue |
 | SBC `Encoder` / `Decoder` | 2,432 / 1,632 | codec state |
 | `PendingActions` | 3,664 | deferred L2CAP/SCO/SDP operations |
 | `SecurityManager` | 472 | |
 | Embassy `Buffers` | ~2,376 | RX 1,028 + command 259 + ACL 1,024 + SCO 64 |
+
+The PBAP and MAP facades own exactly one `ObexSession` regardless of bearer.
+`ObexL2capTransport` and `ObexRfcommTransport` carry only transport state and
+take `&mut ObexSession` in the operations that need it. The dual `PbapServer`,
+`MapServer`, and `MapNotificationServer` aliases hold the two transports plus
+one shared session, so enabling both bearers no longer doubles the protocol
+core. Use the L2CAP-only or RFCOMM-only aliases to omit the unused transport.
 
 ### Estimated totals
 

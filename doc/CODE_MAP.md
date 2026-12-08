@@ -133,11 +133,14 @@ Where the implementation lives. Paths are relative to the repository root.
 - `bt-classic-obex/src/protocol.rs` — the pure `ObexSession` state machine:
   operation tracking, continuation, headers, bounded body streaming, SRM/SRMP,
   and response timeouts, with no transport state.
-- `bt-classic-obex/src/l2cap.rs` — the `ObexL2cap` adapter: PSM/MTU and
-  security policy, `register_psms`, and the L2CAP lifecycle.
-- `bt-classic-obex/src/rfcomm.rs` — the `ObexRfcomm` adapter: 3-byte OBEX stream
+- `bt-classic-obex/src/l2cap.rs` — `ObexL2capTransport` (PSM/MTU/security and
+  the L2CAP lifecycle, taking `&mut ObexSession`).
+- `bt-classic-obex/src/rfcomm.rs` — `ObexRfcommTransport` (3-byte OBEX stream
   reassembly, RFCOMM server channel policy, shared-`RfcommSession` actions, and
-  credit/WouldBlock send retry.
+  credit/WouldBlock send retry, taking `&mut ObexSession`).
+- `bt-classic-obex/src/bearer.rs` — the `ObexBearer` server surface, the
+  `DualBearer` first-connection-wins transport combination, and the shared
+  `ObexSession` ownership model.
 - `bt-classic-obex/src/sdp.rs` — bearer-aware OBEX records, `BearerInfo`,
   `BearerPreference`, and the `ObexDiscovery` client driver shared by the OBEX
   client facades.
@@ -153,9 +156,9 @@ Where the implementation lives. Paths are relative to the repository root.
 - `bt-classic-pbap/src/client.rs` — the `PbapClient` PCE facade: PSE SDP
   discovery, bearer selection, L2CAP/RFCOMM connect, folder navigation, object
   pulls, size queries, and number lookup.
-- `bt-classic-pbap/src/server.rs` — the `PbapServer` PSE facade: inbound OBEX
-  sessions on either bearer, normalized requests, typed responses, and one
-  active connection per facade.
+- `bt-classic-pbap/src/server.rs` — the PBAP PSE facade, generic over one
+  `ObexBearer`: `PbapL2capServer`, `PbapRfcommServer`, or the dual `PbapServer`;
+  normalized requests, typed responses, and one active connection per facade.
 - `bt-classic-pbap/src/params.rs` — the PBAP `ApplicationParameters` codec.
 - `bt-classic-pbap/src/vcard.rs` — the bounded vCard-listing XML parser.
 - `bt-classic-pbap/src/sdp.rs` — L2CAP, RFCOMM, and dual PSE/PCE records,
@@ -166,11 +169,12 @@ Where the implementation lives. Paths are relative to the repository root.
   discovery, bearer selection, L2CAP/RFCOMM connect, folder navigation, folder
   and message listings, downloads, uploads, status, and notification
   registration.
-- `bt-classic-map/src/server.rs` — the `MapServer` MSE MAS facade: inbound OBEX
-  sessions on either bearer, normalized requests, typed responses, and one
-  active connection per facade.
+- `bt-classic-map/src/server.rs` — the MAP MAS facade, generic over one
+  `ObexBearer`: `MapL2capServer`, `MapRfcommServer`, or the dual `MapServer`;
+  normalized requests, typed responses, and one active connection per facade.
 - `bt-classic-map/src/notification.rs` — the MNS client/server facades for
-  event reports.
+  event reports; the server comes in L2CAP-only, RFCOMM-only, and dual-bearer
+  forms.
 - `bt-classic-map/src/params.rs` — the MAP `ApplicationParameters` codec.
 - `bt-classic-map/src/listing.rs` — bounded message and folder listing parsers.
 - `bt-classic-map/src/event_report.rs` — the bounded MNS event-report parser.

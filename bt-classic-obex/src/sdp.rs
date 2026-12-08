@@ -343,8 +343,8 @@ pub(crate) static DISCOVERY_ATTRIBUTES: &[AttributeRange] = bt_classic_core::sdp
 ///
 /// This wraps the core [`CoreDiscovery`] state machine and turns its queued
 /// actions into [`L2capAction`] values, so every OBEX client facade drives
-/// service discovery the same way. The adapter types (`ObexL2cap`,
-/// `ObexRfcomm`) own no discovery state; the client facade owns one of these
+/// service discovery the same way. The transport types (`ObexL2capTransport`,
+/// `ObexRfcommTransport`) own no discovery state; the client facade owns one of these
 /// and calls [`Self::start`] before opening its bearer.
 pub struct ObexDiscovery<T: Copy> {
     inner: CoreDiscovery<T>,

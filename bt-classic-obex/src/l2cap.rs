@@ -1,32 +1,27 @@
-//! The L2CAP bearer adapter for the OBEX protocol core.
+//! The L2CAP bearer transport for the OBEX protocol core.
 //!
-//! One [`ObexL2cap`] owns the transport state for one OBEX connection over one
-//! L2CAP channel: PSM/MTU policy, security gating, and the
-//! connect/accept/listen/disconnect lifecycle. It feeds one complete L2CAP SDU
-//! to [`ObexSession::received`] and turns [`ObexSession::poll_packet`] into
-//! [`L2capAction::Send`].
-//!
-//! Service discovery is a client concern and lives in the profile facades.
-//! Callers that already know the peer's PSM use [`ObexL2cap::connect_direct`].
+//! [`ObexL2capTransport`] owns only the L2CAP transport state: PSM/MTU policy,
+//! security gating, and the connect/accept/listen/disconnect lifecycle. It does
+//! **not** own an [`ObexSession`]; every operation that needs protocol state
+//! takes a `&mut ObexSession`. This lets one session be shared by an L2CAP and
+//! an RFCOMM transport in a dual-bearer facade.
 
 use bt_classic_core::collections::Deque;
 use bt_classic_core::{
-    BdAddr, ChannelDirection, ChannelId, ConnHandle, ConnectionResult, CoreEventHandler, Event,
-    HostOps, Instant, L2capAction, L2capChannelParams, L2capEvent, LinkEvent, Listening, OwnerId,
-    Psm, PsmPolicy, Registrar, SecurityRequirements, SecurityState, Status, Timeline,
+    BdAddr, ChannelDirection, ChannelId, ConnHandle, ConnectionResult, Event, HostOps, Instant,
+    L2capAction, L2capChannelParams, L2capEvent, LinkEvent, OwnerId, Psm, PsmPolicy,
+    SecurityRequirements, SecurityState, Status,
 };
 
 use crate::error::Error;
-use crate::profile::{
-    GetRequest, ObexConfig, ObexEvent, ObexRole, ObexState, PutRequest, ResponseSpec,
-};
+use crate::profile::{GetRequest, ObexEvent, ObexRole, ObexState, PutRequest, ResponseSpec};
 use crate::protocol::{DisconnectReason, ObexSession};
 
 /// L2CAP bearer policy for one OBEX connection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ObexL2capConfig {
     /// Bearer-neutral OBEX policy.
-    pub obex: ObexConfig,
+    pub obex: crate::profile::ObexConfig,
     /// Required link security, or `None` to accept any link.
     pub security: Option<SecurityRequirements>,
     /// L2CAP parameters for the OBEX channel.
@@ -36,7 +31,7 @@ pub struct ObexL2capConfig {
 impl ObexL2capConfig {
     /// The default configuration.
     pub const DEFAULT: Self = Self {
-        obex: ObexConfig::DEFAULT,
+        obex: crate::profile::ObexConfig::DEFAULT,
         security: Some(SecurityRequirements {
             authentication: true,
             encryption: true,
@@ -80,11 +75,11 @@ enum QueuedAction {
     },
 }
 
-/// A sans-IO OBEX connection over L2CAP.
+/// The L2CAP transport state for one OBEX connection.
 ///
-/// `PACKET`, `BODY`, `ACTIONS`, `EVENTS`, and `OUT` are the corresponding OBEX
-/// core capacities. `ACTIONS` also bounds queued SDP/L2CAP lifecycle actions.
-pub struct ObexL2cap<
+/// `PACKET`, `BODY`, `EVENTS`, and `OUT` describe the [`ObexSession`] this
+/// transport is used with; `ACTIONS` bounds queued L2CAP lifecycle actions.
+pub struct ObexL2capTransport<
     const PACKET: usize = 512,
     const BODY: usize = 512,
     const ACTIONS: usize = 8,
@@ -94,7 +89,6 @@ pub struct ObexL2cap<
     role: ObexRole,
     config: ObexL2capConfig,
     local_psm: Psm,
-    core: ObexSession<PACKET, BODY, EVENTS, OUT>,
     state: ObexState,
     handle: Option<ConnHandle>,
     addr: Option<BdAddr>,
@@ -109,8 +103,8 @@ pub struct ObexL2cap<
     now: Instant,
 }
 
-/// The default L2CAP OBEX adapter capacities.
-pub type DefaultObexL2cap = ObexL2cap<512, 512, 8, 8, 4>;
+/// The default L2CAP OBEX transport.
+pub type DefaultObexL2capTransport = ObexL2capTransport<512, 512, 8, 8, 4>;
 
 impl<
     const PACKET: usize,
@@ -118,36 +112,14 @@ impl<
     const ACTIONS: usize,
     const EVENTS: usize,
     const OUT: usize,
-> bt_classic_core::ActionSource for ObexL2cap<PACKET, BODY, ACTIONS, EVENTS, OUT>
+> ObexL2capTransport<PACKET, BODY, ACTIONS, EVENTS, OUT>
 {
-    type Action<'a>
-        = L2capAction<'a>
-    where
-        Self: 'a;
-
-    fn poll_action(&mut self) -> Option<L2capAction<'_>> {
-        ObexL2cap::poll_action(self)
-    }
-}
-
-impl<
-    const PACKET: usize,
-    const BODY: usize,
-    const ACTIONS: usize,
-    const EVENTS: usize,
-    const OUT: usize,
-> ObexL2cap<PACKET, BODY, ACTIONS, EVENTS, OUT>
-{
-    /// Creates an L2CAP OBEX adapter.
+    /// Creates an L2CAP transport.
     pub fn new(role: ObexRole, config: ObexL2capConfig) -> Result<Self, Error> {
         Self::new_with_psm(role, config, Psm::OBEX)
     }
 
-    /// Creates an L2CAP OBEX adapter with an explicit local PSM.
-    ///
-    /// The PSM is used for inbound channels and for [`Self::register_psms`]. A
-    /// client that discovers the peer over SDP still connects to the PSM
-    /// advertised by the peer's service record.
+    /// Creates an L2CAP transport with an explicit local PSM.
     pub fn new_with_psm(
         role: ObexRole,
         config: ObexL2capConfig,
@@ -160,7 +132,6 @@ impl<
             role,
             config,
             local_psm,
-            core: ObexSession::new(role, config.obex)?,
             state: ObexState::Idle,
             handle: None,
             addr: None,
@@ -176,7 +147,7 @@ impl<
         })
     }
 
-    /// Returns the adapter configuration.
+    /// Returns the transport configuration.
     #[must_use]
     pub const fn config(&self) -> ObexL2capConfig {
         self.config
@@ -188,7 +159,7 @@ impl<
         self.local_psm.get()
     }
 
-    /// Registers the OBEX PSM with the adapter's channel policy.
+    /// Registers the OBEX PSM with the transport's channel policy.
     pub fn register_psms(
         &self,
         stack: &mut impl HostOps,
@@ -203,7 +174,7 @@ impl<
         self.role
     }
 
-    /// Returns the adapter state.
+    /// Returns the transport state.
     #[must_use]
     pub const fn state(&self) -> ObexState {
         self.state
@@ -228,14 +199,19 @@ impl<
     }
 
     /// Returns the negotiated OBEX connection identifier.
-    pub fn connection_id(&self) -> Option<u32> {
-        self.core.connection_id()
+    pub fn connection_id(&self, core: &ObexSession<PACKET, BODY, EVENTS, OUT>) -> Option<u32> {
+        core.connection_id()
     }
 
     /// Returns the peer's maximum OBEX packet length.
     #[must_use]
-    pub const fn peer_max_packet(&self) -> u16 {
-        self.core.peer_max_packet()
+    pub const fn peer_max_packet(&self, core: &ObexSession<PACKET, BODY, EVENTS, OUT>) -> u16 {
+        core.peer_max_packet()
+    }
+
+    /// Returns the largest OBEX packet this transport will generate.
+    pub fn outgoing_max_packet(&self, core: &ObexSession<PACKET, BODY, EVENTS, OUT>) -> u16 {
+        core.outgoing_max_packet()
     }
 
     /// Returns the negotiated L2CAP MTU.
@@ -244,39 +220,34 @@ impl<
         self.mtu
     }
 
-    /// Returns the largest OBEX packet this adapter will generate.
-    #[must_use]
-    pub fn outgoing_max_packet(&self) -> u16 {
-        self.core.outgoing_max_packet()
-    }
-
     /// Returns whether the OBEX connection is established.
     #[must_use]
-    pub const fn is_connected(&self) -> bool {
-        self.core.is_connected()
+    pub const fn is_connected(&self, core: &ObexSession<PACKET, BODY, EVENTS, OUT>) -> bool {
+        core.is_connected()
     }
 
     /// Returns whether single-response mode is active.
     #[must_use]
-    pub const fn srm_active(&self) -> bool {
-        self.core.srm_active()
+    pub const fn srm_active(&self, core: &ObexSession<PACKET, BODY, EVENTS, OUT>) -> bool {
+        core.srm_active()
     }
 
     /// Returns the number of events dropped because the queue was full.
     #[must_use]
-    pub const fn events_dropped(&self) -> u32 {
-        self.core.events_dropped()
+    pub const fn events_dropped(&self, core: &ObexSession<PACKET, BODY, EVENTS, OUT>) -> u32 {
+        core.events_dropped()
     }
 
     /// Returns the number of malformed packets observed.
     #[must_use]
-    pub const fn protocol_errors(&self) -> u32 {
-        self.core.protocol_errors()
+    pub const fn protocol_errors(&self, core: &ObexSession<PACKET, BODY, EVENTS, OUT>) -> u32 {
+        core.protocol_errors()
     }
 
     /// Starts a client session against a known OBEX PSM.
     pub fn connect_direct(
         &mut self,
+        core: &mut ObexSession<PACKET, BODY, EVENTS, OUT>,
         now: Instant,
         handle: ConnHandle,
         psm: u16,
@@ -295,20 +266,24 @@ impl<
         self.connect_requested = true;
         self.connect_psm = Some(psm);
         if !self.security_satisfied() {
-            self.require_security();
+            self.require_security(core);
             return Ok(());
         }
         self.begin_connect(handle, psm)
     }
 
-    /// Returns whether the adapter is accepting inbound OBEX channels.
+    /// Returns whether the transport is accepting inbound OBEX channels.
     #[must_use]
     pub const fn is_listening(&self) -> bool {
         self.listening
     }
 
     /// Makes a server session ready to accept inbound OBEX channels.
-    pub fn listen(&mut self, now: Instant) -> Result<(), Error> {
+    pub fn listen(
+        &mut self,
+        core: &mut ObexSession<PACKET, BODY, EVENTS, OUT>,
+        now: Instant,
+    ) -> Result<(), Error> {
         self.now = now;
         if self.role != ObexRole::Server {
             return Err(Error::UnexpectedState);
@@ -325,7 +300,7 @@ impl<
         self.listening = true;
         if self.handle.is_some() {
             if !self.security_satisfied() {
-                self.require_security();
+                self.require_security(core);
                 return Ok(());
             }
             self.state = ObexState::Listening;
@@ -336,7 +311,11 @@ impl<
     }
 
     /// Closes the OBEX connection.
-    pub fn disconnect(&mut self, now: Instant) -> Result<(), Error> {
+    pub fn disconnect(
+        &mut self,
+        core: &mut ObexSession<PACKET, BODY, EVENTS, OUT>,
+        now: Instant,
+    ) -> Result<(), Error> {
         self.now = now;
         if self.cid.is_none() {
             self.state = if self.role == ObexRole::Server && self.listening {
@@ -346,7 +325,7 @@ impl<
             };
             return Ok(());
         }
-        self.core.disconnect(now)?;
+        core.disconnect(now)?;
         self.state = ObexState::Disconnecting;
         Ok(())
     }
@@ -354,27 +333,34 @@ impl<
     /// Issues a `GET` request.
     pub fn get(
         &mut self,
+        core: &mut ObexSession<PACKET, BODY, EVENTS, OUT>,
         now: Instant,
         object_type: &[u8],
         image_handle: Option<&[u8]>,
         image_descriptor: Option<&[u8]>,
     ) -> Result<(), Error> {
-        self.core
-            .get(now, object_type, image_handle, image_descriptor)?;
+        core.get(now, object_type, image_handle, image_descriptor)?;
         self.state = ObexState::Receiving;
         Ok(())
     }
 
     /// Issues a `GET` request with an explicit header set.
-    pub fn get_with(&mut self, now: Instant, request: GetRequest<'_>) -> Result<(), Error> {
-        self.core.get_with(now, request)?;
+    pub fn get_with(
+        &mut self,
+        core: &mut ObexSession<PACKET, BODY, EVENTS, OUT>,
+        now: Instant,
+        request: GetRequest<'_>,
+    ) -> Result<(), Error> {
+        core.get_with(now, request)?;
         self.state = ObexState::Receiving;
         Ok(())
     }
 
     /// Issues a `PUT` request.
+    #[allow(clippy::too_many_arguments)]
     pub fn put(
         &mut self,
+        core: &mut ObexSession<PACKET, BODY, EVENTS, OUT>,
         now: Instant,
         name: Option<&[u8]>,
         object_type: Option<&[u8]>,
@@ -382,29 +368,42 @@ impl<
         body: &[u8],
         end_of_body: bool,
     ) -> Result<(), Error> {
-        self.core
-            .put(now, name, object_type, length, body, end_of_body)?;
+        core.put(now, name, object_type, length, body, end_of_body)?;
         self.state = ObexState::Receiving;
         Ok(())
     }
 
     /// Issues a `PUT` request with an explicit header set.
-    pub fn put_with(&mut self, now: Instant, request: PutRequest<'_>) -> Result<(), Error> {
-        self.core.put_with(now, request)?;
+    pub fn put_with(
+        &mut self,
+        core: &mut ObexSession<PACKET, BODY, EVENTS, OUT>,
+        now: Instant,
+        request: PutRequest<'_>,
+    ) -> Result<(), Error> {
+        core.put_with(now, request)?;
         self.state = ObexState::Receiving;
         Ok(())
     }
 
     /// Issues an `ABORT` request.
-    pub fn abort(&mut self, now: Instant) -> Result<(), Error> {
-        self.core.abort(now)?;
+    pub fn abort(
+        &mut self,
+        core: &mut ObexSession<PACKET, BODY, EVENTS, OUT>,
+        now: Instant,
+    ) -> Result<(), Error> {
+        core.abort(now)?;
         self.state = ObexState::Receiving;
         Ok(())
     }
 
     /// Issues a `SETPATH` request.
-    pub fn set_path(&mut self, now: Instant, flags: u8) -> Result<(), Error> {
-        self.core.set_path(now, flags)?;
+    pub fn set_path(
+        &mut self,
+        core: &mut ObexSession<PACKET, BODY, EVENTS, OUT>,
+        now: Instant,
+        flags: u8,
+    ) -> Result<(), Error> {
+        core.set_path(now, flags)?;
         self.state = ObexState::Receiving;
         Ok(())
     }
@@ -412,18 +411,21 @@ impl<
     /// Issues a `SETPATH` request for one directory element.
     pub fn set_path_with(
         &mut self,
+        core: &mut ObexSession<PACKET, BODY, EVENTS, OUT>,
         now: Instant,
         flags: u8,
         name: Option<&[u8]>,
     ) -> Result<(), Error> {
-        self.core.set_path_with(now, flags, name)?;
+        core.set_path_with(now, flags, name)?;
         self.state = ObexState::Receiving;
         Ok(())
     }
 
     /// Answers the current server request.
+    #[allow(clippy::too_many_arguments)]
     pub fn respond(
         &mut self,
+        core: &mut ObexSession<PACKET, BODY, EVENTS, OUT>,
         now: Instant,
         code: crate::packet::ResponseCode,
         object_type: Option<&[u8]>,
@@ -431,39 +433,50 @@ impl<
         body: &[u8],
         end_of_body: bool,
     ) -> Result<(), Error> {
-        self.core
-            .respond(now, code, object_type, length, body, end_of_body)
+        core.respond(now, code, object_type, length, body, end_of_body)
     }
 
     /// Answers the current server request with an explicit header set.
-    pub fn respond_with(&mut self, now: Instant, spec: ResponseSpec<'_>) -> Result<(), Error> {
-        self.core.respond_with(now, spec)
+    pub fn respond_with(
+        &mut self,
+        core: &mut ObexSession<PACKET, BODY, EVENTS, OUT>,
+        now: Instant,
+        spec: ResponseSpec<'_>,
+    ) -> Result<(), Error> {
+        core.respond_with(now, spec)
     }
 
     /// Answers the current server request with an error.
     pub fn respond_error(
         &mut self,
+        core: &mut ObexSession<PACKET, BODY, EVENTS, OUT>,
         now: Instant,
         code: crate::packet::ResponseCode,
     ) -> Result<(), Error> {
-        self.core.respond_error(now, code)
+        core.respond_error(now, code)
     }
 
     /// Consumes a normalised core event.
-    pub fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Error> {
+    pub fn handle_core_event(
+        &mut self,
+        core: &mut ObexSession<PACKET, BODY, EVENTS, OUT>,
+        now: Instant,
+        event: &Event<'_>,
+    ) -> Result<(), Error> {
         self.now = now;
         if let Some(link) = event.link() {
             return match link {
-                LinkEvent::Connected { handle, addr } => self.on_connected(handle, addr),
-                LinkEvent::Disconnected { handle, reason } => self.on_disconnected(handle, reason),
+                LinkEvent::Connected { handle, addr } => self.on_connected(core, handle, addr),
+                LinkEvent::Disconnected { handle, reason } => {
+                    self.on_disconnected(core, handle, reason)
+                }
                 LinkEvent::SecurityState { handle, state } => self.on_security(handle, state),
                 LinkEvent::SecurityRequired {
                     handle,
                     requirements,
                 } => {
                     self.awaiting_security = true;
-                    self.core
-                        .raise_security_required(u32::from(handle.raw()), requirements);
+                    core.raise_security_required(u32::from(handle.raw()), requirements);
                     Ok(())
                 }
             };
@@ -471,7 +484,7 @@ impl<
         if let Some(l2cap) = event.l2cap() {
             return match l2cap {
                 L2capEvent::Request { handle, cid, psm } => {
-                    self.on_channel_request(handle, cid, psm)
+                    self.on_channel_request(core, handle, cid, psm)
                 }
                 L2capEvent::Opened {
                     handle,
@@ -479,9 +492,9 @@ impl<
                     psm,
                     mtu,
                     direction,
-                } => self.on_channel_opened(handle, cid, psm, mtu, direction),
-                L2capEvent::Data { cid, data, .. } => self.on_data(cid, data),
-                L2capEvent::Closed { cid, reason, .. } => self.on_channel_closed(cid, reason),
+                } => self.on_channel_opened(core, handle, cid, psm, mtu, direction),
+                L2capEvent::Data { cid, data, .. } => self.on_data(core, cid, data),
+                L2capEvent::Closed { cid, reason, .. } => self.on_channel_closed(core, cid, reason),
                 L2capEvent::TxReady { .. } => Ok(()),
             };
         }
@@ -489,19 +502,26 @@ impl<
     }
 
     /// Advances time-based state.
-    pub fn handle_timeout(&mut self, now: Instant) {
+    pub fn handle_timeout(
+        &mut self,
+        core: &mut ObexSession<PACKET, BODY, EVENTS, OUT>,
+        now: Instant,
+    ) {
         self.now = now;
-        self.core.handle_timeout(now);
-        self.sync_state();
+        core.handle_timeout(now);
+        self.sync_state(core);
     }
 
     /// Returns the next timer deadline.
-    pub fn next_deadline(&self) -> Option<Instant> {
-        self.core.next_deadline()
+    pub fn next_deadline(&self, core: &ObexSession<PACKET, BODY, EVENTS, OUT>) -> Option<Instant> {
+        core.next_deadline()
     }
 
     /// Returns the next action to apply to the core.
-    pub fn poll_action(&mut self) -> Option<L2capAction<'_>> {
+    pub fn poll_action<'a>(
+        &'a mut self,
+        core: &'a mut ObexSession<PACKET, BODY, EVENTS, OUT>,
+    ) -> Option<L2capAction<'a>> {
         if let Some(action) = self.actions.pop_front() {
             return Some(match action {
                 QueuedAction::Connect {
@@ -518,13 +538,13 @@ impl<
             });
         }
 
-        if self.core.current_packet().is_none()
-            && self.core.take_disconnect()
+        if core.current_packet().is_none()
+            && core.take_disconnect()
             && let Some(cid) = self.cid
         {
             return Some(L2capAction::Disconnect { cid });
         }
-        if let Some(packet) = self.core.poll_packet() {
+        if let Some(packet) = core.poll_packet() {
             let cid = self.cid?;
             return Some(L2capAction::Send { cid, data: packet });
         }
@@ -533,20 +553,23 @@ impl<
 
     /// Returns whether an action is queued.
     #[must_use]
-    pub fn has_action(&self) -> bool {
-        !self.actions.is_empty() || self.core.current_packet().is_some()
+    pub fn has_action(&self, core: &ObexSession<PACKET, BODY, EVENTS, OUT>) -> bool {
+        !self.actions.is_empty() || core.current_packet().is_some()
     }
 
     /// Returns whether an application event is queued.
     #[must_use]
-    pub fn has_event(&self) -> bool {
-        self.core.has_event()
+    pub fn has_event(&self, core: &ObexSession<PACKET, BODY, EVENTS, OUT>) -> bool {
+        core.has_event()
     }
 
     /// Returns the next application event.
-    pub fn poll_event(&mut self) -> Option<ObexEvent<'_>> {
+    pub fn poll_event<'a>(
+        &'a mut self,
+        core: &'a mut ObexSession<PACKET, BODY, EVENTS, OUT>,
+    ) -> Option<ObexEvent<'a>> {
         let fallback = self.handle;
-        let event = self.core.poll_event()?;
+        let event = core.poll_event()?;
         Some(match event {
             crate::protocol::ObexEvent::Connected {
                 link_id,
@@ -591,26 +614,35 @@ impl<
         })
     }
 
-    fn on_connected(&mut self, handle: ConnHandle, addr: BdAddr) -> Result<(), Error> {
+    fn on_connected(
+        &mut self,
+        core: &mut ObexSession<PACKET, BODY, EVENTS, OUT>,
+        handle: ConnHandle,
+        addr: BdAddr,
+    ) -> Result<(), Error> {
         if self.handle.is_some() && self.handle != Some(handle) {
             return Ok(());
         }
         self.handle = Some(handle);
         self.addr = Some(addr);
         if !self.security_satisfied() {
-            self.require_security();
+            self.require_security(core);
             return Ok(());
         }
         self.link_ready()
     }
 
-    fn on_disconnected(&mut self, handle: ConnHandle, reason: Status) -> Result<(), Error> {
+    fn on_disconnected(
+        &mut self,
+        core: &mut ObexSession<PACKET, BODY, EVENTS, OUT>,
+        handle: ConnHandle,
+        reason: Status,
+    ) -> Result<(), Error> {
         if self.handle.is_some() && self.handle != Some(handle) {
             return Ok(());
         }
-        self.core
-            .disconnected(self.now, DisconnectReason::from(reason));
-        self.reset_link();
+        core.disconnected(self.now, DisconnectReason::from(reason));
+        self.reset_link(core);
         Ok(())
     }
 
@@ -647,6 +679,7 @@ impl<
 
     fn on_channel_request(
         &mut self,
+        core: &mut ObexSession<PACKET, BODY, EVENTS, OUT>,
         handle: ConnHandle,
         cid: ChannelId,
         psm: u16,
@@ -671,7 +704,7 @@ impl<
             });
         }
         if !self.security_satisfied() {
-            self.require_security();
+            self.require_security(core);
             return self.push_action(QueuedAction::Reject {
                 cid,
                 result: ConnectionResult::SecurityBlock,
@@ -684,8 +717,10 @@ impl<
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn on_channel_opened(
         &mut self,
+        core: &mut ObexSession<PACKET, BODY, EVENTS, OUT>,
         handle: ConnHandle,
         cid: ChannelId,
         psm: u16,
@@ -712,31 +747,39 @@ impl<
         self.handle = Some(handle);
         self.cid = Some(cid);
         self.mtu = mtu;
-        self.core.set_bearer_max_packet(mtu);
-        self.core
-            .connected_with_link(self.now, u32::from(handle.raw()), u32::from(cid.raw()));
+        core.set_bearer_max_packet(mtu);
+        core.connected_with_link(self.now, u32::from(handle.raw()), u32::from(cid.raw()));
         self.state = ObexState::Negotiating;
         Ok(())
     }
 
-    fn on_data(&mut self, cid: ChannelId, data: &[u8]) -> Result<(), Error> {
+    fn on_data(
+        &mut self,
+        core: &mut ObexSession<PACKET, BODY, EVENTS, OUT>,
+        cid: ChannelId,
+        data: &[u8],
+    ) -> Result<(), Error> {
         if self.cid != Some(cid) {
             return Ok(());
         }
-        let result = self.core.received(self.now, data);
-        self.sync_state();
+        let result = core.received(self.now, data);
+        self.sync_state(core);
         result
     }
 
-    fn on_channel_closed(&mut self, cid: ChannelId, reason: Status) -> Result<(), Error> {
+    fn on_channel_closed(
+        &mut self,
+        core: &mut ObexSession<PACKET, BODY, EVENTS, OUT>,
+        cid: ChannelId,
+        reason: Status,
+    ) -> Result<(), Error> {
         if self.cid != Some(cid) {
             return Ok(());
         }
-        self.core
-            .disconnected(self.now, DisconnectReason::from(reason));
+        core.disconnected(self.now, DisconnectReason::from(reason));
         self.cid = None;
         self.mtu = 0;
-        self.core.set_bearer_max_packet(0);
+        core.set_bearer_max_packet(0);
         self.state = if self.role == ObexRole::Server && self.listening {
             ObexState::Listening
         } else {
@@ -755,14 +798,14 @@ impl<
         })
     }
 
-    fn sync_state(&mut self) {
+    fn sync_state(&mut self, core: &ObexSession<PACKET, BODY, EVENTS, OUT>) {
         if self.cid.is_none() {
             if self.role == ObexRole::Server && self.listening {
                 self.state = ObexState::Listening;
             }
             return;
         }
-        self.state = match self.core.state() {
+        self.state = match core.state() {
             ObexState::Negotiating => ObexState::Negotiating,
             ObexState::Connected => ObexState::Connected,
             ObexState::Receiving => ObexState::Receiving,
@@ -784,19 +827,18 @@ impl<
         }
     }
 
-    fn require_security(&mut self) {
+    fn require_security(&mut self, core: &mut ObexSession<PACKET, BODY, EVENTS, OUT>) {
         self.state = ObexState::WaitingForSecurity;
         if self.awaiting_security {
             return;
         }
         self.awaiting_security = true;
         if let (Some(handle), Some(requirements)) = (self.handle, self.config.security) {
-            self.core
-                .raise_security_required(u32::from(handle.raw()), requirements);
+            core.raise_security_required(u32::from(handle.raw()), requirements);
         }
     }
 
-    fn reset_link(&mut self) {
+    fn reset_link(&mut self, core: &mut ObexSession<PACKET, BODY, EVENTS, OUT>) {
         self.handle = None;
         self.addr = None;
         self.cid = None;
@@ -806,74 +848,12 @@ impl<
         self.connect_requested = false;
         self.connect_psm = None;
         self.actions.clear();
-        self.core.set_bearer_max_packet(0);
+        core.set_bearer_max_packet(0);
         self.state = if self.listening {
             ObexState::WaitingForLink
         } else {
             ObexState::Idle
         };
-    }
-}
-
-impl<
-    const PACKET: usize,
-    const BODY: usize,
-    const ACTIONS: usize,
-    const EVENTS: usize,
-    const OUT: usize,
-> CoreEventHandler for ObexL2cap<PACKET, BODY, ACTIONS, EVENTS, OUT>
-{
-    type Error = Error;
-
-    fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Self::Error> {
-        ObexL2cap::handle_core_event(self, now, event)
-    }
-}
-
-impl<
-    const PACKET: usize,
-    const BODY: usize,
-    const ACTIONS: usize,
-    const EVENTS: usize,
-    const OUT: usize,
-> Registrar for ObexL2cap<PACKET, BODY, ACTIONS, EVENTS, OUT>
-{
-    fn register<S: HostOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Error> {
-        self.register_psms(stack, owner).map_err(Error::Core)
-    }
-}
-
-impl<
-    const PACKET: usize,
-    const BODY: usize,
-    const ACTIONS: usize,
-    const EVENTS: usize,
-    const OUT: usize,
-> Timeline for ObexL2cap<PACKET, BODY, ACTIONS, EVENTS, OUT>
-{
-    fn handle_timeout(&mut self, now: Instant) {
-        ObexL2cap::handle_timeout(self, now);
-    }
-
-    fn next_deadline(&self) -> Option<Instant> {
-        ObexL2cap::next_deadline(self)
-    }
-}
-
-impl<
-    const PACKET: usize,
-    const BODY: usize,
-    const ACTIONS: usize,
-    const EVENTS: usize,
-    const OUT: usize,
-> Listening for ObexL2cap<PACKET, BODY, ACTIONS, EVENTS, OUT>
-{
-    fn listen(&mut self, now: Instant) -> Result<(), Error> {
-        ObexL2cap::listen(self, now)
-    }
-
-    fn is_listening(&self) -> bool {
-        ObexL2cap::is_listening(self)
     }
 }
 

@@ -12,7 +12,9 @@
 //!   record, connects over OBEX, and pulls phonebooks, vCard listings, and
 //!   individual vCards.
 //! - [`PbapServer`] — accepts inbound PBAP sessions on either bearer and
-//!   exposes normalized requests to the application.
+//!   exposes normalized requests to the application. Every alias owns exactly
+//!   one OBEX session; [`PbapL2capServer`] and [`PbapRfcommServer`] omit the
+//!   unused transport and the dual server shares one session across both.
 //!
 //! # Contract
 //!
@@ -26,8 +28,9 @@
 //!
 //! The application owns the phonebook store, the vCard bodies, folder
 //! authorization, and the shared `RfcommSession`; the server facade only parses
-//! requests and builds responses. One facade has one active PBAP connection and
-//! accepts either bearer, rejecting the unsupported coexistence case.
+//! requests and builds responses. One facade has one active PBAP connection.
+//! The dual [`PbapServer`] accepts either bearer and rejects the unsupported
+//! coexistence case; the single-bearer aliases only listen on their bearer.
 //!
 //! The crate is `no_std`, allocation-free, and denies `unsafe_code`.
 //!
@@ -70,7 +73,7 @@ pub use profile::{
     SupportedFeatures, TARGET, VCARD_LISTING_TYPE, VCARD_TYPE, VCardFormat, VCardSelectorOperator,
     channel_params,
 };
-pub use server::PbapServer;
+pub use server::{PbapBearerServer, PbapL2capServer, PbapRfcommServer, PbapServer};
 pub use vcard::{Card, Cards, Listing};
 
 /// Maximum bytes retained from a PBAP `SearchValue` parameter.
@@ -80,4 +83,14 @@ pub const MAX_SEARCH_VALUE: usize = 255;
 pub type DefaultPbapClient = PbapClient<512, 512, 8, 8, 4>;
 
 /// A server sized for 512-octet packets and body chunks.
+///
+/// This server accepts both L2CAP and RFCOMM connections. Use
+/// [`DefaultPbapL2capServer`] or [`DefaultPbapRfcommServer`] to hold only one
+/// bearer's session buffers.
 pub type DefaultPbapServer = PbapServer<512, 512, 8, 8, 4>;
+
+/// An L2CAP-only server sized for 512-octet packets and body chunks.
+pub type DefaultPbapL2capServer = PbapL2capServer<512, 512, 8, 8, 4>;
+
+/// An RFCOMM-only server sized for 512-octet packets and body chunks.
+pub type DefaultPbapRfcommServer = PbapRfcommServer<512, 512, 8, 8, 4>;

@@ -1,18 +1,22 @@
 //! The sans-IO MAP Message Server Equipment (MSE) MAS facade.
 //!
-//! A server accepts inbound OBEX connections over either L2CAP or RFCOMM,
+//! A server accepts inbound OBEX connections over L2CAP, RFCOMM, or both,
 //! validates the MAS target UUID, and exposes folder navigation, listings,
 //! message downloads, uploads, status changes, notification registration, and
 //! notification filters to the application. One facade has one active MAS
-//! connection at a time; if an L2CAP session is already active, RFCOMM attempts
-//! are ignored.
+//! connection at a time and owns exactly one OBEX session.
+//!
+//! Choose the bearer at construction with [`MapL2capServer`],
+//! [`MapRfcommServer`], or [`MapServer`]. The single-bearer aliases hold only
+//! one transport, so use them when the peer's bearer is known.
 
 use bt_classic_core::{
     ConnHandle, CoreEventHandler, Event, HostOps, Instant, Listening, OwnerId, Registrar, Timeline,
 };
 use bt_classic_obex::sdp::Bearer;
 use bt_classic_obex::{
-    ObexAction, ObexEvent, ObexL2cap, ObexL2capConfig, ObexOperation, ObexRfcomm, ObexRfcommConfig,
+    DualBearer, ObexAction, ObexBearer, ObexEvent, ObexL2capConfig, ObexL2capTransport,
+    ObexOperation, ObexRfcommConfig, ObexRfcommTransport, ObexRole, ObexSession, ObexState,
     ResponseCode, ResponseSpec,
 };
 use bt_classic_rfcomm::{RfcommEvent, ServerChannel};
@@ -21,22 +25,46 @@ use crate::Error;
 use crate::params::ApplicationParameters;
 use crate::profile::{MAS_TARGET, MapConfig, MapRequest, ObjectType, ServerEvent};
 
-/// A sans-IO MAP MAS server.
+/// A sans-IO MAP MAS server over one bearer.
 ///
-/// `PACKET`, `BODY`, `ACTIONS`, `EVENTS`, and `OUT` are the corresponding OBEX
-/// core and adapter capacities.
-pub struct MapServer<
+/// Use the [`MapL2capServer`], [`MapRfcommServer`], or [`MapServer`] aliases
+/// rather than naming this type directly.
+pub struct MapBearerServer<B: ObexBearer> {
+    core: B::Core,
+    bearer: B,
+    error: Option<Error>,
+}
+
+/// A MAP MAS server that accepts both L2CAP and RFCOMM connections.
+///
+/// The first bearer to connect wins. Both transports share the same OBEX
+/// session; use [`MapL2capServer`] or [`MapRfcommServer`] when only one bearer
+/// is needed.
+pub type MapServer<
     const PACKET: usize = 512,
     const BODY: usize = 512,
     const ACTIONS: usize = 8,
     const EVENTS: usize = 8,
     const OUT: usize = 4,
-> {
-    l2cap: ObexL2cap<PACKET, BODY, ACTIONS, EVENTS, OUT>,
-    rfcomm: ObexRfcomm<PACKET, BODY, ACTIONS, EVENTS, OUT>,
-    active: Option<Bearer>,
-    error: Option<Error>,
-}
+> = MapBearerServer<DualBearer<PACKET, BODY, ACTIONS, EVENTS, OUT>>;
+
+/// A MAP MAS server that accepts L2CAP connections only.
+pub type MapL2capServer<
+    const PACKET: usize = 512,
+    const BODY: usize = 512,
+    const ACTIONS: usize = 8,
+    const EVENTS: usize = 8,
+    const OUT: usize = 4,
+> = MapBearerServer<ObexL2capTransport<PACKET, BODY, ACTIONS, EVENTS, OUT>>;
+
+/// A MAP MAS server that accepts RFCOMM connections only.
+pub type MapRfcommServer<
+    const PACKET: usize = 512,
+    const BODY: usize = 512,
+    const ACTIONS: usize = 8,
+    const EVENTS: usize = 8,
+    const OUT: usize = 4,
+> = MapBearerServer<ObexRfcommTransport<PACKET, BODY, ACTIONS, EVENTS, OUT>>;
 
 impl<
     const PACKET: usize,
@@ -44,31 +72,15 @@ impl<
     const ACTIONS: usize,
     const EVENTS: usize,
     const OUT: usize,
-> bt_classic_obex::ObexActionSource for MapServer<PACKET, BODY, ACTIONS, EVENTS, OUT>
+> MapBearerServer<ObexL2capTransport<PACKET, BODY, ACTIONS, EVENTS, OUT>>
 {
-    fn poll_obex_action(&mut self) -> Option<ObexAction<'_>> {
-        MapServer::poll_action(self)
-    }
-
-    fn obex_send_complete(&mut self, result: Result<(), bt_classic_rfcomm::Error>) {
-        MapServer::send_complete(self, result);
-    }
-}
-
-impl<
-    const PACKET: usize,
-    const BODY: usize,
-    const ACTIONS: usize,
-    const EVENTS: usize,
-    const OUT: usize,
-> MapServer<PACKET, BODY, ACTIONS, EVENTS, OUT>
-{
-    /// Creates a MAP MAS server.
+    /// Creates a MAP MAS server that accepts L2CAP connections only.
     pub fn new(config: MapConfig) -> Result<Self, Error> {
         let mut obex = config.obex;
         obex.target = Some(MAS_TARGET);
-        let l2cap = ObexL2cap::new_with_psm(
-            bt_classic_obex::ObexRole::Server,
+        let core = ObexSession::new(ObexRole::Server, obex)?;
+        let bearer = ObexL2capTransport::new_with_psm(
+            ObexRole::Server,
             ObexL2capConfig {
                 obex,
                 security: config.security,
@@ -76,8 +88,29 @@ impl<
             },
             config.mas_psm,
         )?;
-        let rfcomm = ObexRfcomm::new(
-            bt_classic_obex::ObexRole::Server,
+        Ok(Self {
+            core,
+            bearer,
+            error: None,
+        })
+    }
+}
+
+impl<
+    const PACKET: usize,
+    const BODY: usize,
+    const ACTIONS: usize,
+    const EVENTS: usize,
+    const OUT: usize,
+> MapBearerServer<ObexRfcommTransport<PACKET, BODY, ACTIONS, EVENTS, OUT>>
+{
+    /// Creates a MAP MAS server that accepts RFCOMM connections only.
+    pub fn new(config: MapConfig) -> Result<Self, Error> {
+        let mut obex = config.obex;
+        obex.target = Some(MAS_TARGET);
+        let core = ObexSession::new(ObexRole::Server, obex)?;
+        let bearer = ObexRfcommTransport::new(
+            ObexRole::Server,
             ObexRfcommConfig {
                 obex,
                 security: config.security,
@@ -85,213 +118,185 @@ impl<
             },
         )?;
         Ok(Self {
-            l2cap,
-            rfcomm,
-            active: None,
+            core,
+            bearer,
             error: None,
         })
     }
+}
 
+impl<
+    const PACKET: usize,
+    const BODY: usize,
+    const ACTIONS: usize,
+    const EVENTS: usize,
+    const OUT: usize,
+> MapBearerServer<DualBearer<PACKET, BODY, ACTIONS, EVENTS, OUT>>
+{
+    /// Creates a MAP MAS server that accepts both L2CAP and RFCOMM connections.
+    pub fn new(config: MapConfig) -> Result<Self, Error> {
+        let mut obex = config.obex;
+        obex.target = Some(MAS_TARGET);
+        let core = ObexSession::new(ObexRole::Server, obex)?;
+        let l2cap = ObexL2capTransport::new_with_psm(
+            ObexRole::Server,
+            ObexL2capConfig {
+                obex,
+                security: config.security,
+                params: config.l2cap_params,
+            },
+            config.mas_psm,
+        )?;
+        let rfcomm = ObexRfcommTransport::new(
+            ObexRole::Server,
+            ObexRfcommConfig {
+                obex,
+                security: config.security,
+                server_channel: config.mas_rfcomm_server_channel,
+            },
+        )?;
+        Ok(Self {
+            core,
+            bearer: DualBearer::new(l2cap, rfcomm),
+            error: None,
+        })
+    }
+}
+
+impl<B: ObexBearer> MapBearerServer<B> {
     /// Registers the OBEX L2CAP PSM with the server's L2CAP policy.
     ///
-    /// A server using RFCOMM also registers the RFCOMM PSM on the shared
-    /// `RfcommSession` owned by the application.
+    /// This is a no-op for an RFCOMM-only server.
     pub fn register_psms(
         &self,
         stack: &mut impl bt_classic_core::HostOps,
         owner: OwnerId,
     ) -> Result<(), bt_classic_core::Error> {
-        self.l2cap.register_psms(stack, owner)
+        self.bearer.register_psms(stack, owner)
     }
 
-    /// Makes the server ready to accept inbound OBEX connections on both
-    /// bearers.
+    /// Makes the server ready to accept inbound OBEX connections.
     pub fn listen(&mut self, now: Instant) -> Result<(), Error> {
-        self.l2cap.listen(now)?;
-        self.rfcomm.listen(now)?;
-        Ok(())
+        self.bearer.listen(&mut self.core, now).map_err(Error::from)
     }
 
     /// Closes the active OBEX connection.
     pub fn disconnect(&mut self, now: Instant) -> Result<(), Error> {
-        match self.active {
-            Some(Bearer::L2cap { .. }) => self.l2cap.disconnect(now)?,
-            Some(Bearer::Rfcomm { .. }) => self.rfcomm.disconnect(now)?,
-            None => {
-                self.l2cap.disconnect(now)?;
-                self.rfcomm.disconnect(now)?;
-            }
-        }
-        Ok(())
+        self.bearer
+            .disconnect(&mut self.core, now)
+            .map_err(Error::from)
     }
 
-    /// Returns the local L2CAP PSM used for inbound OBEX channels.
+    /// Returns the local L2CAP PSM, when this server uses L2CAP.
     #[must_use]
-    pub const fn l2cap_psm(&self) -> u16 {
-        self.l2cap.psm()
+    pub fn l2cap_psm(&self) -> Option<u16> {
+        self.bearer.l2cap_psm()
     }
 
-    /// Returns the RFCOMM server channel used for inbound OBEX DLCs.
+    /// Returns the RFCOMM server channel, when this server uses RFCOMM.
     #[must_use]
-    pub const fn rfcomm_server_channel(&self) -> ServerChannel {
-        self.rfcomm.config().server_channel
+    pub fn rfcomm_server_channel(&self) -> Option<ServerChannel> {
+        self.bearer.rfcomm_server_channel()
     }
 
-    /// Returns the active OBEX bearer.
+    /// Returns the active or configured OBEX bearer.
     #[must_use]
-    pub const fn bearer(&self) -> Option<Bearer> {
-        self.active
+    pub fn bearer(&self) -> Option<Bearer> {
+        self.bearer.bearer()
     }
 
     /// Returns the OBEX session state.
     #[must_use]
-    pub fn state(&self) -> bt_classic_obex::ObexState {
-        match self.active {
-            Some(Bearer::L2cap { .. }) => self.l2cap.state(),
-            Some(Bearer::Rfcomm { .. }) => self.rfcomm.state(),
-            None => {
-                if self.l2cap.state() == bt_classic_obex::ObexState::Listening
-                    || self.rfcomm.state() == bt_classic_obex::ObexState::Listening
-                {
-                    bt_classic_obex::ObexState::Listening
-                } else {
-                    self.l2cap.state()
-                }
-            }
-        }
+    pub fn state(&self) -> ObexState {
+        self.bearer.state()
     }
 
     /// Returns whether the OBEX connection is established.
     #[must_use]
-    pub const fn is_connected(&self) -> bool {
-        match self.active {
-            Some(Bearer::L2cap { .. }) => self.l2cap.is_connected(),
-            Some(Bearer::Rfcomm { .. }) => self.rfcomm.is_connected(),
-            None => false,
-        }
+    pub fn is_connected(&self) -> bool {
+        self.bearer.is_connected(&self.core)
     }
 
     /// Returns the ACL connection handle.
     #[must_use]
     pub fn handle(&self) -> Option<ConnHandle> {
-        match self.active {
-            Some(Bearer::L2cap { .. }) => self.l2cap.handle(),
-            Some(Bearer::Rfcomm { .. }) => self.rfcomm.handle(),
-            None => self.l2cap.handle().or(self.rfcomm.handle()),
-        }
+        self.bearer.handle()
     }
 
     /// Returns the OBEX connection identifier.
     pub fn connection_id(&self) -> Option<u32> {
-        match self.active {
-            Some(Bearer::L2cap { .. }) => self.l2cap.connection_id(),
-            Some(Bearer::Rfcomm { .. }) => self.rfcomm.connection_id(),
-            None => None,
-        }
+        self.bearer.connection_id(&self.core)
     }
 
     /// Returns the local L2CAP channel for the L2CAP bearer.
     #[must_use]
-    pub const fn channel(&self) -> Option<bt_classic_core::ChannelId> {
-        self.l2cap.channel()
+    pub fn channel(&self) -> Option<bt_classic_core::ChannelId> {
+        self.bearer.channel()
     }
 
     /// Returns the local RFCOMM DLCI for the RFCOMM bearer.
     #[must_use]
-    pub const fn dlci(&self) -> Option<u8> {
-        self.rfcomm.dlci()
+    pub fn dlci(&self) -> Option<u8> {
+        self.bearer.dlci()
     }
 
     /// Returns the peer's maximum OBEX packet length.
     #[must_use]
-    pub const fn peer_max_packet(&self) -> u16 {
-        match self.active {
-            Some(Bearer::L2cap { .. }) => self.l2cap.peer_max_packet(),
-            Some(Bearer::Rfcomm { .. }) => self.rfcomm.peer_max_packet(),
-            None => 0,
-        }
+    pub fn peer_max_packet(&self) -> u16 {
+        self.bearer.peer_max_packet(&self.core)
     }
 
     /// Returns the number of dropped events.
     #[must_use]
-    pub const fn events_dropped(&self) -> u32 {
-        self.l2cap
-            .events_dropped()
-            .saturating_add(self.rfcomm.events_dropped())
+    pub fn events_dropped(&self) -> u32 {
+        self.bearer.events_dropped(&self.core)
     }
 
     /// Returns the number of malformed packets observed.
     #[must_use]
-    pub const fn protocol_errors(&self) -> u32 {
-        self.l2cap
-            .protocol_errors()
-            .saturating_add(self.rfcomm.protocol_errors())
+    pub fn protocol_errors(&self) -> u32 {
+        self.bearer.protocol_errors(&self.core)
     }
 
     /// Handles a normalized core event.
     pub fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Error> {
-        // Link events go to both adapters so whichever bearer arrives first
-        // sees the correct link state. Once a bearer is active, L2CAP events
-        // are hidden from RFCOMM and vice versa.
-        if !matches!(self.active, Some(Bearer::Rfcomm { .. })) || event.link().is_some() {
-            self.l2cap.handle_core_event(now, event)?;
-        }
-        if !matches!(self.active, Some(Bearer::L2cap { .. })) || event.link().is_some() {
-            self.rfcomm.handle_core_event(now, event)?;
-        }
-        Ok(())
+        self.bearer
+            .handle_core_event(&mut self.core, now, event)
+            .map_err(Error::from)
     }
 
     /// Consumes an RFCOMM event from the application's shared session.
+    ///
+    /// This is a no-op for an L2CAP-only server.
     pub fn handle_rfcomm_event(
         &mut self,
         now: Instant,
         event: &RfcommEvent<'_>,
     ) -> Result<(), Error> {
-        if matches!(self.active, Some(Bearer::L2cap { .. })) {
-            if let RfcommEvent::Incoming { dlci, .. } = event {
-                self.rfcomm.reject_dlci(*dlci)?;
-            }
-            return Ok(());
-        }
-        self.rfcomm
-            .handle_rfcomm_event(now, event)
+        self.bearer
+            .handle_rfcomm_event(&mut self.core, now, event)
             .map_err(Error::from)
     }
 
     /// Advances time-based state.
     pub fn handle_timeout(&mut self, now: Instant) {
-        self.l2cap.handle_timeout(now);
-        self.rfcomm.handle_timeout(now);
+        self.bearer.handle_timeout(&mut self.core, now);
     }
 
     /// Returns the next timer deadline.
     pub fn next_deadline(&self) -> Option<Instant> {
-        match (self.l2cap.next_deadline(), self.rfcomm.next_deadline()) {
-            (Some(a), Some(b)) => Some(if Instant::reached(b, a) { b } else { a }),
-            (Some(a), None) => Some(a),
-            (None, Some(b)) => Some(b),
-            (None, None) => None,
-        }
+        self.bearer.next_deadline(&self.core)
     }
 
     /// Returns the next action to apply.
     pub fn poll_action(&mut self) -> Option<ObexAction<'_>> {
-        match self.active {
-            Some(Bearer::L2cap { .. }) => return self.l2cap.poll_action().map(ObexAction::L2cap),
-            Some(Bearer::Rfcomm { .. }) => return self.rfcomm.poll_action(),
-            None => {}
-        }
-        if let Some(action) = self.l2cap.poll_action() {
-            return Some(ObexAction::L2cap(action));
-        }
-        self.rfcomm.poll_action()
+        self.bearer.poll_action(&mut self.core)
     }
 
     /// Commits or retries the RFCOMM send most recently returned by
     /// [`Self::poll_action`].
     pub fn send_complete(&mut self, result: Result<(), bt_classic_rfcomm::Error>) {
-        self.rfcomm.send_complete(result);
+        self.bearer.send_complete(&mut self.core, result);
     }
 
     /// Returns the next application event.
@@ -299,32 +304,7 @@ impl<
         if let Some(error) = self.error.take() {
             return Some(ServerEvent::Error(error));
         }
-        #[derive(Clone, Copy)]
-        enum Source {
-            L2cap,
-            Rfcomm,
-        }
-        let server_channel = self.rfcomm.config().server_channel;
-        let source = match self.active {
-            Some(Bearer::L2cap { .. }) => Source::L2cap,
-            Some(Bearer::Rfcomm { .. }) => Source::Rfcomm,
-            None if self.l2cap.is_connected() => Source::L2cap,
-            None if self.rfcomm.is_connected() => Source::Rfcomm,
-            None if self.l2cap.has_event() => Source::L2cap,
-            None if self.rfcomm.has_event() => Source::Rfcomm,
-            None => return None,
-        };
-        let l2cap_psm = self.l2cap.psm();
-        let event = match source {
-            Source::L2cap => self.l2cap.poll_event()?,
-            Source::Rfcomm => self.rfcomm.poll_event()?,
-        };
-        if matches!(event, ObexEvent::Connected { .. }) {
-            self.active = Some(match source {
-                Source::L2cap => Bearer::L2cap { psm: l2cap_psm },
-                Source::Rfcomm => Bearer::Rfcomm { server_channel },
-            });
-        }
+        let event = self.bearer.poll_event(&mut self.core)?;
         Some(match event {
             ObexEvent::Connected {
                 handle,
@@ -373,7 +353,6 @@ impl<
                 response: response.code,
             },
             ObexEvent::Disconnected { handle, reason } => {
-                self.active = None;
                 ServerEvent::Disconnected { handle, reason }
             }
             ObexEvent::SecurityRequired {
@@ -389,12 +368,9 @@ impl<
 
     /// Answers the current request with an explicit response header set.
     pub fn respond(&mut self, now: Instant, spec: ResponseSpec<'_>) -> Result<(), Error> {
-        match self.active {
-            Some(Bearer::L2cap { .. }) => self.l2cap.respond_with(now, spec)?,
-            Some(Bearer::Rfcomm { .. }) => self.rfcomm.respond_with(now, spec)?,
-            None => return Err(Error::UnexpectedState),
-        }
-        Ok(())
+        self.bearer
+            .respond_with(&mut self.core, now, spec)
+            .map_err(Error::from)
     }
 
     /// Answers a folder-listing request.
@@ -565,65 +541,47 @@ impl<
     }
 }
 
-impl<
-    const PACKET: usize,
-    const BODY: usize,
-    const ACTIONS: usize,
-    const EVENTS: usize,
-    const OUT: usize,
-> CoreEventHandler for MapServer<PACKET, BODY, ACTIONS, EVENTS, OUT>
-{
-    type Error = Error;
+impl<B: ObexBearer> bt_classic_obex::ObexActionSource for MapBearerServer<B> {
+    fn poll_obex_action(&mut self) -> Option<ObexAction<'_>> {
+        MapBearerServer::poll_action(self)
+    }
 
-    fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Self::Error> {
-        MapServer::handle_core_event(self, now, event)
+    fn obex_send_complete(&mut self, result: Result<(), bt_classic_rfcomm::Error>) {
+        MapBearerServer::send_complete(self, result);
     }
 }
 
-impl<
-    const PACKET: usize,
-    const BODY: usize,
-    const ACTIONS: usize,
-    const EVENTS: usize,
-    const OUT: usize,
-> Registrar for MapServer<PACKET, BODY, ACTIONS, EVENTS, OUT>
-{
+impl<B: ObexBearer> CoreEventHandler for MapBearerServer<B> {
+    type Error = Error;
+
+    fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Self::Error> {
+        MapBearerServer::handle_core_event(self, now, event)
+    }
+}
+
+impl<B: ObexBearer> Registrar for MapBearerServer<B> {
     fn register<S: HostOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Error> {
-        Registrar::register(&self.l2cap, stack, owner)?;
+        self.bearer.register_psms(stack, owner)?;
         Ok(())
     }
 }
 
-impl<
-    const PACKET: usize,
-    const BODY: usize,
-    const ACTIONS: usize,
-    const EVENTS: usize,
-    const OUT: usize,
-> Timeline for MapServer<PACKET, BODY, ACTIONS, EVENTS, OUT>
-{
+impl<B: ObexBearer> Timeline for MapBearerServer<B> {
     fn handle_timeout(&mut self, now: Instant) {
-        MapServer::handle_timeout(self, now);
+        MapBearerServer::handle_timeout(self, now);
     }
 
     fn next_deadline(&self) -> Option<Instant> {
-        MapServer::next_deadline(self)
+        MapBearerServer::next_deadline(self)
     }
 }
 
-impl<
-    const PACKET: usize,
-    const BODY: usize,
-    const ACTIONS: usize,
-    const EVENTS: usize,
-    const OUT: usize,
-> Listening for MapServer<PACKET, BODY, ACTIONS, EVENTS, OUT>
-{
+impl<B: ObexBearer> Listening for MapBearerServer<B> {
     fn listen(&mut self, now: Instant) -> Result<(), Error> {
-        MapServer::listen(self, now)
+        MapBearerServer::listen(self, now)
     }
 
     fn is_listening(&self) -> bool {
-        self.l2cap.is_listening()
+        self.bearer.is_listening()
     }
 }

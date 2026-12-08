@@ -16,9 +16,10 @@ pub use crate::sdp;
 
 use crate::error::Error;
 use crate::header::Bytes;
-use crate::l2cap::{ObexL2cap, ObexL2capConfig};
+use crate::l2cap::{ObexL2capConfig, ObexL2capTransport};
 use crate::packet::ResponseCode;
 use crate::profile::{MAX_IMAGE_DESCRIPTOR, ObexEvent, ObexOperation, ObexState};
+use crate::protocol::ObexSession;
 
 /// BIP image-properties object type.
 pub const IMAGE_PROPERTIES_TYPE: &str = "x-bt/img-properties";
@@ -312,7 +313,8 @@ pub struct BipClient<
     const EVENTS: usize = 8,
     const OUT: usize = 2,
 > {
-    session: ObexL2cap<PACKET, BODY, ACTIONS, EVENTS, OUT>,
+    core: ObexSession<PACKET, BODY, EVENTS, OUT>,
+    transport: ObexL2capTransport<PACKET, BODY, ACTIONS, EVENTS, OUT>,
     discovery: sdp::ObexDiscovery<sdp::RecordInfo>,
     handle: Option<ConnHandle>,
     error: Option<Error>,
@@ -350,8 +352,11 @@ impl<
     pub fn new(config: BipClientConfig) -> Result<Self, Error> {
         let mut obex = config.obex;
         obex.obex.target = Some(COVER_ART_TARGET);
+        let core = ObexSession::new(crate::ObexRole::Client, obex.obex)?;
+        let transport = ObexL2capTransport::new(crate::ObexRole::Client, obex)?;
         Ok(Self {
-            session: ObexL2cap::new(crate::ObexRole::Client, obex)?,
+            core,
+            transport,
             discovery: sdp::ObexDiscovery::new(
                 config.discovery_uuid,
                 sdp::DISCOVERY_ATTRIBUTES,
@@ -372,7 +377,7 @@ impl<
         self.now = now;
         if self.discovery.is_active()
             || !matches!(
-                self.session.state(),
+                self.transport.state(),
                 ObexState::Idle | ObexState::WaitingForLink | ObexState::WaitingForSecurity
             )
         {
@@ -394,7 +399,8 @@ impl<
         self.cancel_discovery();
         self.handle = Some(handle);
         self.error = None;
-        self.session.connect_direct(now, handle, psm)
+        self.transport
+            .connect_direct(&mut self.core, now, handle, psm)
     }
 
     /// Closes the connection.
@@ -402,7 +408,7 @@ impl<
         self.now = now;
         self.cancel_discovery();
         self.handle = None;
-        self.session.disconnect(now)
+        self.transport.disconnect(&mut self.core, now)
     }
 
     /// Fetches image properties.
@@ -411,7 +417,8 @@ impl<
         now: bt_classic_core::Instant,
         handle: ImageHandle,
     ) -> Result<(), Error> {
-        self.session.get(
+        self.transport.get(
+            &mut self.core,
             now,
             IMAGE_PROPERTIES_TYPE.as_bytes(),
             Some(handle.as_bytes()),
@@ -428,7 +435,8 @@ impl<
         handle: ImageHandle,
         descriptor: Option<&[u8]>,
     ) -> Result<(), Error> {
-        self.session.get(
+        self.transport.get(
+            &mut self.core,
             now,
             IMAGE_TYPE.as_bytes(),
             Some(handle.as_bytes()),
@@ -444,7 +452,8 @@ impl<
         now: bt_classic_core::Instant,
         handle: ImageHandle,
     ) -> Result<(), Error> {
-        self.session.get(
+        self.transport.get(
+            &mut self.core,
             now,
             LINKED_THUMBNAIL_TYPE.as_bytes(),
             Some(handle.as_bytes()),
@@ -460,42 +469,42 @@ impl<
         if self.discovery.is_active() {
             ObexState::Discovering
         } else {
-            self.session.state()
+            self.transport.state()
         }
     }
 
     /// Returns whether the OBEX connection is established.
     #[must_use]
     pub const fn is_connected(&self) -> bool {
-        self.session.is_connected()
+        self.core.is_connected()
     }
 
     /// Returns the OBEX connection identifier.
     pub fn connection_id(&self) -> Option<u32> {
-        self.session.connection_id()
+        self.core.connection_id()
     }
 
     /// Returns the local L2CAP channel.
     pub const fn channel(&self) -> Option<bt_classic_core::ChannelId> {
-        self.session.channel()
+        self.transport.channel()
     }
 
     /// Returns the peer's maximum OBEX packet length.
     #[must_use]
     pub const fn peer_max_packet(&self) -> u16 {
-        self.session.peer_max_packet()
+        self.core.peer_max_packet()
     }
 
     /// Returns the number of dropped events.
     #[must_use]
     pub const fn events_dropped(&self) -> u32 {
-        self.session.events_dropped()
+        self.core.events_dropped()
     }
 
     /// Returns the number of malformed packets observed.
     #[must_use]
     pub const fn protocol_errors(&self) -> u32 {
-        self.session.protocol_errors()
+        self.core.protocol_errors()
     }
 
     /// Returns the next action to apply to the core.
@@ -503,7 +512,7 @@ impl<
         if let Some(action) = self.discovery.pop_action() {
             return Some(action);
         }
-        self.session.poll_action()
+        self.transport.poll_action(&mut self.core)
     }
 
     /// Returns the next application event.
@@ -512,7 +521,7 @@ impl<
             return Some(BipClientEvent::Error(error));
         }
         let active = self.active;
-        let event = self.session.poll_event()?;
+        let event = self.transport.poll_event(&mut self.core)?;
         Some(match event {
             ObexEvent::Connected {
                 handle,
@@ -569,7 +578,8 @@ impl<
     /// Handles a normalised core event.
     pub fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Error> {
         self.now = now;
-        self.session.handle_core_event(now, event)?;
+        self.transport
+            .handle_core_event(&mut self.core, now, event)?;
         if matches!(event.link(), Some(LinkEvent::Disconnected { .. })) {
             self.discovery.reset();
             self.handle = None;
@@ -603,12 +613,12 @@ impl<
     /// Advances time-based state.
     pub fn handle_timeout(&mut self, now: Instant) {
         self.now = now;
-        self.session.handle_timeout(now)
+        self.transport.handle_timeout(&mut self.core, now)
     }
 
     /// Returns the next timer deadline.
     pub fn next_deadline(&self) -> Option<Instant> {
-        self.session.next_deadline()
+        self.core.next_deadline()
     }
 
     fn cancel_discovery(&mut self) {
@@ -644,7 +654,8 @@ impl<
                     Ok(info) => {
                         let psm = info.l2cap_psm.unwrap_or(sdp::PSM);
                         self.handle = Some(handle);
-                        self.session.connect_direct(self.now, handle, psm)
+                        self.transport
+                            .connect_direct(&mut self.core, self.now, handle, psm)
                     }
                     Err(error) => {
                         self.error = Some(error);
@@ -750,7 +761,8 @@ pub struct BipServer<
     const EVENTS: usize = 8,
     const OUT: usize = 2,
 > {
-    session: ObexL2cap<PACKET, BODY, ACTIONS, EVENTS, OUT>,
+    core: ObexSession<PACKET, BODY, EVENTS, OUT>,
+    transport: ObexL2capTransport<PACKET, BODY, ACTIONS, EVENTS, OUT>,
     active: Option<BipObjectType>,
 }
 
@@ -783,20 +795,23 @@ impl<
     /// Creates a BIP Imaging Responder configured for AVRCP cover art.
     pub fn new(mut config: ObexL2capConfig) -> Result<Self, Error> {
         config.obex.target = Some(COVER_ART_TARGET);
+        let core = ObexSession::new(crate::ObexRole::Server, config.obex)?;
+        let transport = ObexL2capTransport::new(crate::ObexRole::Server, config)?;
         Ok(Self {
-            session: ObexL2cap::new(crate::ObexRole::Server, config)?,
+            core,
+            transport,
             active: None,
         })
     }
 
     /// Accepts inbound OBEX channels.
     pub fn listen(&mut self, now: bt_classic_core::Instant) -> Result<(), Error> {
-        self.session.listen(now)
+        self.transport.listen(&mut self.core, now)
     }
 
     /// Closes the connection.
     pub fn disconnect(&mut self, now: bt_classic_core::Instant) -> Result<(), Error> {
-        self.session.disconnect(now)
+        self.transport.disconnect(&mut self.core, now)
     }
 
     /// Answers an image-properties request.
@@ -808,7 +823,8 @@ impl<
         body: &[u8],
         end_of_body: bool,
     ) -> Result<(), Error> {
-        self.session.respond(
+        self.transport.respond(
+            &mut self.core,
             now,
             code,
             Some(IMAGE_PROPERTIES_TYPE.as_bytes()),
@@ -827,7 +843,8 @@ impl<
         body: &[u8],
         end_of_body: bool,
     ) -> Result<(), Error> {
-        self.session.respond(
+        self.transport.respond(
+            &mut self.core,
             now,
             if end_of_body {
                 ResponseCode::Success
@@ -847,46 +864,46 @@ impl<
         now: bt_classic_core::Instant,
         code: ResponseCode,
     ) -> Result<(), Error> {
-        self.session.respond_error(now, code)
+        self.transport.respond_error(&mut self.core, now, code)
     }
 
     /// Returns the public session state.
     #[must_use]
     pub const fn state(&self) -> ObexState {
-        self.session.state()
+        self.transport.state()
     }
 
     /// Returns whether the OBEX connection is established.
     #[must_use]
     pub const fn is_connected(&self) -> bool {
-        self.session.is_connected()
+        self.core.is_connected()
     }
 
     /// Returns the OBEX connection identifier.
     pub fn connection_id(&self) -> Option<u32> {
-        self.session.connection_id()
+        self.core.connection_id()
     }
 
     /// Returns the local L2CAP channel.
     pub const fn channel(&self) -> Option<bt_classic_core::ChannelId> {
-        self.session.channel()
+        self.transport.channel()
     }
 
     /// Returns the peer's maximum OBEX packet length.
     #[must_use]
     pub const fn peer_max_packet(&self) -> u16 {
-        self.session.peer_max_packet()
+        self.core.peer_max_packet()
     }
 
     /// Returns the next action to apply to the core.
     pub fn poll_action(&mut self) -> Option<L2capAction<'_>> {
-        self.session.poll_action()
+        self.transport.poll_action(&mut self.core)
     }
 
     /// Returns the next application event.
     pub fn poll_event(&mut self) -> Option<BipServerEvent<'_>> {
         let active = self.active;
-        let event = self.session.poll_event()?;
+        let event = self.transport.poll_event(&mut self.core)?;
         Some(match event {
             ObexEvent::Connected {
                 handle,
@@ -959,29 +976,29 @@ impl<
         now: bt_classic_core::Instant,
         event: &Event<'_>,
     ) -> Result<(), Error> {
-        self.session.handle_core_event(now, event)
+        self.transport.handle_core_event(&mut self.core, now, event)
     }
 
     /// Advances time-based state.
     pub fn handle_timeout(&mut self, now: bt_classic_core::Instant) {
-        self.session.handle_timeout(now)
+        self.transport.handle_timeout(&mut self.core, now)
     }
 
     /// Returns the next timer deadline.
     pub fn next_deadline(&self) -> Option<bt_classic_core::Instant> {
-        self.session.next_deadline()
+        self.core.next_deadline()
     }
 
     /// Returns the number of dropped events.
     #[must_use]
     pub const fn events_dropped(&self) -> u32 {
-        self.session.events_dropped()
+        self.core.events_dropped()
     }
 
     /// Returns the number of malformed packets observed.
     #[must_use]
     pub const fn protocol_errors(&self) -> u32 {
-        self.session.protocol_errors()
+        self.core.protocol_errors()
     }
 }
 
@@ -1009,7 +1026,9 @@ impl<
 > Registrar for BipClient<PACKET, BODY, ACTIONS, EVENTS, OUT>
 {
     fn register<S: HostOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Error> {
-        Registrar::register(&self.session, stack, owner)
+        self.transport
+            .register_psms(stack, owner)
+            .map_err(Error::Core)
     }
 }
 
@@ -1054,7 +1073,9 @@ impl<
 > Registrar for BipServer<PACKET, BODY, ACTIONS, EVENTS, OUT>
 {
     fn register<S: HostOps>(&self, stack: &mut S, owner: OwnerId) -> Result<(), Error> {
-        Registrar::register(&self.session, stack, owner)
+        self.transport
+            .register_psms(stack, owner)
+            .map_err(Error::Core)
     }
 }
 
@@ -1088,7 +1109,7 @@ impl<
     }
 
     fn is_listening(&self) -> bool {
-        self.session.is_listening()
+        self.transport.is_listening()
     }
 }
 

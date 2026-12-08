@@ -107,15 +107,17 @@ forward-looking plan is in [`PLAN.md`](../PLAN.md).
 - OBEX/GOEP and BIP Image Pull: the `bt-classic-obex` crate provides a pure,
   transport-neutral `ObexSession` (CONNECT/DISCONNECT/GET/PUT/ABORT/SETPATH,
   headers, application parameters, bounded body streaming, continuation, and
-  SRM/SRMP), a thin `ObexL2cap` adapter, and a thin `ObexRfcomm` adapter. The
-  L2CAP adapter owns PSM/MTU and security policy, `register_psms`, and the
-  L2CAP lifecycle. The RFCOMM adapter reassembles the
-  OBEX byte stream by the 3-byte length and emits actions for a shared
-  `RfcommSession`, with credit-aware `WouldBlock` retry without packet loss or
-  duplication. SDP parsing is bearer-aware (L2CAP, RFCOMM, both, and fallback).
-  The `ObexDiscovery` driver keeps SDP state in the client facades: BIP,
-  PBAP, and MAP each own one and pass the selected bearer to
-  `connect_direct`/`connect_channel`, so the adapters and servers carry no
+  SRM/SRMP), thin `ObexL2capTransport` and `ObexRfcommTransport` transports.
+  The transports own transport policy and lifecycle but take `&mut ObexSession`;
+  a profile facade owns exactly one session even when it listens on both
+  bearers. The L2CAP transport owns PSM/MTU and security policy,
+  `register_psms`, and the L2CAP lifecycle. The RFCOMM transport reassembles the OBEX byte stream by the
+  3-byte length and emits actions for a shared `RfcommSession`, with
+  credit-aware `WouldBlock` retry without packet loss or duplication. SDP
+  parsing is bearer-aware (L2CAP, RFCOMM, both, and fallback). The
+  `ObexDiscovery` driver keeps SDP state in the client facades: BIP, PBAP, and
+  MAP each own one and pass the selected bearer to
+  `connect_direct`/`connect_channel`, so the transports and servers carry no
   discovery state. BIP Image Pull `BipClient`/`BipServer` helpers, image-properties parsing, and
   Imaging Responder records use the L2CAP adapter. Simulated two-stack tests
   cover SDP discovery, direct-PSM connect, image properties, SRM and non-SRM
@@ -124,9 +126,10 @@ forward-looking plan is in [`PLAN.md`](../PLAN.md).
   lengths, disconnect mid-packet, and WouldBlock retry.
 - MAP: `bt-classic-map` provides `MapClient`/`MapServer` MAS facades and
   `MapNotificationClient`/`MapNotificationServer` MNS facades over OBEX on
-  L2CAP or shared RFCOMM. It includes client-side MAS/MNS discovery,
-  L2CAP/RFCOMM/dual-bearer records, bearer selection, the MAP
-  application-parameter codec, mailbox folder helpers, bounded message and
+  L2CAP or shared RFCOMM. The server facades are split by bearer at
+  construction: L2CAP-only, RFCOMM-only, or dual. It includes client-side
+  MAS/MNS discovery, L2CAP/RFCOMM/dual-bearer records, bearer selection, the
+  MAP application-parameter codec, mailbox folder helpers, bounded message and
   folder listing parsers, event-report and bMessage access, folder navigation,
   listings, message download/upload, message status, notification registration
   and filtering, conversation listings, and owner status. Simulated two-stack
@@ -141,7 +144,9 @@ forward-looking plan is in [`PLAN.md`](../PLAN.md).
   selectors, vCard format, size, counters, database identifier, and supported
   features), repository/phonebook path helpers, a bounded vCard-listing parser,
   PullPhoneBook, PullvCardListing, PullvCardEntry, size queries, number lookup,
-  root-relative SETPATH navigation, and ABORT. Simulated two-stack tests cover
+  root-relative SETPATH navigation, and ABORT. The server is split by bearer at
+  construction: `PbapL2capServer`, `PbapRfcommServer`, or dual `PbapServer`.
+  Simulated two-stack tests cover
   L2CAP and shared-RFCOMM PBAP, SDP discovery, bearer selection, folder
   navigation, size queries, phonebook/listing/vCard transfer, number lookup,
   and teardown. Live interop covers BTstack's PCE against our PSE over SDP,

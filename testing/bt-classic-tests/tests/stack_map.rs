@@ -13,15 +13,15 @@ use bt_classic_core::{
 };
 use bt_classic_map::{
     ApplicationParameters, ClientEvent, ClientState, Error, Folder, FolderListing, MapClient,
-    MapConfig, MapRequest, MapServer, MessageListing, NotificationStatus, ObjectType, ReadStatus,
-    ServerEvent, StatusIndicator, sdp::MAS_SERVICE,
+    MapConfig, MapL2capServer, MapRequest, MessageListing, NotificationStatus, ObjectType,
+    ReadStatus, ServerEvent, StatusIndicator, sdp::MAS_SERVICE,
 };
 use bt_classic_obex::{ObexAction, ObexConfig, ObexOperation, ResponseCode, RfcommObexAction};
 use support::action_queue::ActionQueue;
 use support::stack::{PEER_A, PEER_B, Pair};
 
 type TestClient = MapClient<1024, 512, 16, 16, 8>;
-type TestServer = MapServer<1024, 512, 16, 16, 8>;
+type TestServer = MapL2capServer<1024, 512, 16, 16, 8>;
 
 const PSM: u16 = 0x1001;
 

@@ -14,14 +14,14 @@ use bt_classic_core::{
 use bt_classic_obex::{ObexAction, ObexConfig, ObexOperation, ResponseCode, RfcommObexAction};
 use bt_classic_pbap::{
     ApplicationParameters, ClientEvent, ClientState, Error, Listing, ObjectType, PbapClient,
-    PbapConfig, PbapRequest, PbapServer, Phonebook, PropertyMask, Repository, SearchProperty,
+    PbapConfig, PbapL2capServer, PbapRequest, Phonebook, PropertyMask, Repository, SearchProperty,
     ServerEvent, sdp::PSE_SERVICE,
 };
 use support::action_queue::ActionQueue;
 use support::stack::{PEER_A, PEER_B, Pair};
 
 type TestClient = PbapClient<1024, 512, 16, 16, 8>;
-type TestServer = PbapServer<1024, 512, 16, 16, 8>;
+type TestServer = PbapL2capServer<1024, 512, 16, 16, 8>;
 
 const PSM: u16 = 0x1001;
 const PHONEBOOK_SIZE: u16 = 2;

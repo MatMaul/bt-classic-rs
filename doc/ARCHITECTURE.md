@@ -493,13 +493,19 @@ The core provides the bounded `PendingActions` bundle (`PendingL2cap`,
   lazily and enqueue adapter-level security/error events through
   `raise_security_required`/`report_error`, so they do not allocate a second
   full-capacity queue.
-- `l2cap::ObexL2cap` owns PSM/MTU and security policy, `register_psms`, and
-  the L2CAP lifecycle. One SDU is one OBEX packet. It has no SDP state; a client
-  facade runs `ObexDiscovery` and calls `connect_direct`.
-- `rfcomm::ObexRfcomm` owns 3-byte OBEX stream reassembly, its server channel,
-  security gating, and RFCOMM actions. It does **not** own an `RfcommSession`.
-  Applications share one `RfcommSession` per ACL link with SPP, HFP, PBAP, and
-  MAP.
+- `l2cap::ObexL2capTransport` owns PSM/MTU and security policy,
+  `register_psms`, and the L2CAP lifecycle, but not the `ObexSession`. One SDU
+  is one OBEX packet. Client facades run `ObexDiscovery` and call
+  `connect_direct`.
+- `rfcomm::ObexRfcommTransport` owns 3-byte OBEX stream reassembly, its server
+  channel, security gating, and RFCOMM actions, but not the `ObexSession` or an
+  `RfcommSession`. Applications share one `RfcommSession` per ACL link with SPP,
+  HFP, PBAP, and MAP.
+- `bearer::ObexBearer` is the server-side bearer surface. `ObexL2capTransport`
+  and `ObexRfcommTransport` implement it directly, and `DualBearer` implements
+  it for the first-connection-wins combination. PBAP and MAP servers own exactly
+  one `ObexSession` (the trait's `Core` associated type) and pass it to the
+  transports, so enabling both bearers does not double the protocol core.
 - `action::ObexAction` wraps either an `L2capAction` or an
   `RfcommObexAction`. `RfcommObexAction::apply` targets the shared session, and
   `bt_classic_obex::drive_obex_for` (also re-exported by

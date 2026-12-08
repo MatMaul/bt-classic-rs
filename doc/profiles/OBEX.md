@@ -1,9 +1,9 @@
 # OBEX, GOEP, and BIP (`bt-classic-obex`)
 
-The crate provides a transport-neutral OBEX/GOEP protocol core, a thin L2CAP
-adapter, a thin RFCOMM adapter, and the BIP Image Pull client/server used by
-AVRCP 1.6 cover art. MAP is built on this core. The split keeps OPP, FTP, and
-SYNC from duplicating OBEX operation, continuation, SRM, and timeout logic.
+The crate provides a transport-neutral OBEX/GOEP protocol core, thin L2CAP
+and RFCOMM transports, and the BIP Image Pull client/server used by AVRCP 1.6
+cover art. MAP is built on this core. The split keeps OPP, FTP, and SYNC from
+duplicating OBEX operation, continuation, SRM, and timeout logic.
 
 ## Layers
 
@@ -12,12 +12,12 @@ SYNC from duplicating OBEX operation, continuation, SRM, and timeout logic.
   body streaming, client operation tracking, continuation, SRM/SRMP, and
   protocol errors. It has no `ChannelId`, `ConnHandle`, L2CAP action, RFCOMM
   session, or SDP state.
-- `l2cap` — `ObexL2cap`, the bearer adapter for L2CAP. It owns PSM/MTU
-  policy, security gating, and the connect/accept/listen/disconnect lifecycle.
-  One complete L2CAP SDU is one OBEX packet.
-- `rfcomm` — `ObexRfcomm`, the bearer adapter for RFCOMM. It owns stream
+- `l2cap` — `ObexL2capTransport`, the L2CAP transport. It owns PSM/MTU
+  policy, security gating, and the connect/accept/listen/disconnect lifecycle,
+  but not the `ObexSession`. One complete L2CAP SDU is one OBEX packet.
+- `rfcomm` — `ObexRfcommTransport`, the RFCOMM transport. It owns stream
   reassembly, its server channel, security gating, and RFCOMM actions. It does
-  not own an `RfcommSession`.
+  not own an `RfcommSession` or an `ObexSession`.
 - `action` — `ObexAction`, `RfcommObexAction`, and `ObexActionSource`.
 - `bip` — BIP Image Pull helpers on the L2CAP adapter.
 - `sdp` — bearer-aware OBEX records and the `ObexDiscovery` client driver.
@@ -61,24 +61,23 @@ impl ObexSession<...> {
 - Time comes only from the caller. `Instant::reached` makes deadline checks
   wrap-safe.
 
-## L2CAP adapter
+## L2CAP transport
 
-`ObexL2cap` is a transport adapter, not a client. It owns PSM/MTU policy,
+`ObexL2capTransport` is a transport, not a client. It owns PSM/MTU policy,
 `register_psms`, security gating, the connect/accept/listen/disconnect
 lifecycle, and the explicit `connect_direct` path for an already-known PSM. It
 feeds each SDU to `ObexSession::received` and maps `poll_packet` to
-`L2capAction::Send`. It implements the core `ActionSource` trait, so existing
-`Actions::drive` paths and L2CAP-only facades keep working. A client that needs
-SDP discovery owns an `ObexDiscovery` and calls `connect_direct` with the PSM it
-selects.
+`L2capAction::Send`; every protocol operation takes `&mut ObexSession`. A
+client that needs SDP discovery owns an `ObexDiscovery` and calls
+`connect_direct` with the PSM it selects.
 
-## RFCOMM adapter and sharing
+## RFCOMM transport and sharing
 
-`ObexRfcomm` consumes `RfcommEvent` and returns `ObexAction::Rfcomm` values. The
-application owns **one** `RfcommSession` per ACL link and shares it with SPP,
-HFP, PBAP, and MAP. This is the required composition model; the OBEX adapter never
-creates a private multiplexer. Events for DLCIs or server channels owned by
-another profile are ignored.
+`ObexRfcommTransport` consumes `RfcommEvent` and returns `ObexAction::Rfcomm`
+values. The application owns **one** `RfcommSession` per ACL link and shares it
+with SPP, HFP, PBAP, and MAP. This is the required composition model; the OBEX
+transport never creates a private multiplexer. Events for DLCIs or server
+channels owned by another profile are ignored.
 
 `RfcommObexAction` contains `Listen`, `Connect`, `Accept`, `Reject`, `Send`, and
 `Disconnect`. Apply it to the shared session with
@@ -109,7 +108,7 @@ state; it never emits a truncated packet.
 
 Each complete OBEX packet is queued once. `poll_action` returns a `Send`; if
 RFCOMM returns `WouldBlock` (no credits, aggregate flow control off, or no TX
-space), call `ObexRfcomm::send_complete(Err(WouldBlock))`. The packet stays
+space), call `ObexRfcommTransport::send_complete(Err(WouldBlock))`. The packet stays
 queued and the same bytes are returned on the next poll. Call
 `send_complete(Ok(()))` after a successful send. A different RFCOMM error drops
 that packet and reports it; RFCOMM lifecycle/send actions must be delivered

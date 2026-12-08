@@ -14,7 +14,7 @@ use bt_classic_core::{
 use bt_classic_obex::{ObexAction, ObexConfig, ObexOperation, ResponseCode, RfcommObexAction};
 use bt_classic_pbap::{
     ApplicationParameters, ClientEvent, ObjectType, PbapClient, PbapConfig, PbapRequest,
-    PbapServer, Phonebook, Repository, ServerEvent, SupportedFeatures, pbap_pse_record,
+    PbapRfcommServer, Phonebook, Repository, ServerEvent, SupportedFeatures, pbap_pse_record,
 };
 use bt_classic_rfcomm::{
     PSM as RFCOMM_PSM, RfcommConfig, RfcommEvent, RfcommSession, ServerChannel,
@@ -24,7 +24,7 @@ use support::action_queue::ActionQueue;
 use support::stack::{PEER_A, PEER_B, Pair};
 
 type TestClient = PbapClient<1024, 512, 16, 16, 8>;
-type TestServer = PbapServer<1024, 512, 16, 16, 8>;
+type TestServer = PbapRfcommServer<1024, 512, 16, 16, 8>;
 type Session = RfcommSession<8, 1024, 1024, 16>;
 
 const SERVER_CHANNEL: u8 = 3;

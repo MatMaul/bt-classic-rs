@@ -484,6 +484,19 @@ impl<const PACKET: usize, const BODY: usize, const EVENTS: usize, const OUT: usi
 
     /// Queues a `SecurityRequired` event for an adapter.
     pub fn raise_security_required(&mut self, link_id: u32, requirements: SecurityRequirements) {
+        // A shared session is driven by two transports in a dual-bearer facade.
+        // Both see the same link event; queue it once per link.
+        if self.events.iter().any(|event| {
+            matches!(
+                event,
+                QueuedEvent::SecurityRequired {
+                    link_id: queued,
+                    ..
+                } if *queued == link_id
+            )
+        }) {
+            return;
+        }
         self.emit(QueuedEvent::SecurityRequired {
             link_id,
             requirements,

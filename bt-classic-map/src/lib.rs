@@ -11,9 +11,12 @@
 //! - [`MapClient`] — discovers the peer's MAS, selects L2CAP or RFCOMM from the
 //!   record, connects over OBEX, and drives MAS operations.
 //! - [`MapServer`] — accepts inbound MAS sessions on either bearer and exposes
-//!   normalized requests to the application.
+//!   normalized requests to the application. Every alias owns exactly one OBEX
+//!   session; [`MapL2capServer`] and [`MapRfcommServer`] omit the unused
+//!   transport and the dual server shares one session across both.
 //! - [`MapNotificationServer`] — the MCE-side MNS OBEX server that receives
-//!   event reports.
+//!   event reports. [`MapNotificationL2capServer`] and
+//!   [`MapNotificationRfcommServer`] are the single-bearer variants.
 //! - [`MapNotificationClient`] — the MSE-side MNS OBEX client that sends event
 //!   reports.
 //!
@@ -73,7 +76,9 @@ pub use error::Error;
 pub use event_report::{Event as MapEvent, EventReport, EventType};
 pub use listing::{FolderEntry, FolderListing, Folders, Message, MessageListing, Messages};
 pub use notification::{
-    MapNotificationClient, MapNotificationServer, NotificationClientEvent, NotificationServerEvent,
+    MapNotificationBearerServer, MapNotificationClient, MapNotificationL2capServer,
+    MapNotificationRfcommServer, MapNotificationServer, NotificationClientEvent,
+    NotificationServerEvent,
 };
 pub use params::{ApplicationParameters, MAX_IDENTIFIER, MAX_STRING, tag as parameter};
 pub use profile::{
@@ -86,16 +91,37 @@ pub use profile::{
     SUPPORTED_MESSAGE_TYPES_ATTRIBUTE, ServerEvent, StatusIndicator, SupportedFeatures,
     SupportedMessageType, channel_params,
 };
-pub use server::MapServer;
+pub use server::{MapBearerServer, MapL2capServer, MapRfcommServer, MapServer};
 
 /// A client sized for 512-octet packets and body chunks.
 pub type DefaultMapClient = MapClient<512, 512, 8, 8, 4>;
 
 /// A server sized for 512-octet packets and body chunks.
+///
+/// This server accepts both L2CAP and RFCOMM connections. Use
+/// [`DefaultMapL2capServer`] or [`DefaultMapRfcommServer`] to hold only one
+/// bearer's session buffers.
 pub type DefaultMapServer = MapServer<512, 512, 8, 8, 4>;
+
+/// An L2CAP-only server sized for 512-octet packets and body chunks.
+pub type DefaultMapL2capServer = MapL2capServer<512, 512, 8, 8, 4>;
+
+/// An RFCOMM-only server sized for 512-octet packets and body chunks.
+pub type DefaultMapRfcommServer = MapRfcommServer<512, 512, 8, 8, 4>;
 
 /// A default MSE-side MNS client.
 pub type DefaultMapNotificationClient = MapNotificationClient<512, 512, 8, 8, 4>;
 
 /// A default MCE-side MNS server.
+///
+/// This server accepts both L2CAP and RFCOMM connections. Use
+/// [`DefaultMapNotificationL2capServer`] or
+/// [`DefaultMapNotificationRfcommServer`] to hold only one bearer's session
+/// buffers.
 pub type DefaultMapNotificationServer = MapNotificationServer<512, 512, 8, 8, 4>;
+
+/// An L2CAP-only MNS server sized for 512-octet packets and body chunks.
+pub type DefaultMapNotificationL2capServer = MapNotificationL2capServer<512, 512, 8, 8, 4>;
+
+/// An RFCOMM-only MNS server sized for 512-octet packets and body chunks.
+pub type DefaultMapNotificationRfcommServer = MapNotificationRfcommServer<512, 512, 8, 8, 4>;
