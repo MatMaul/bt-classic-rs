@@ -85,13 +85,18 @@
 
 mod support;
 
-use std::time::Duration as StdDuration;
+use std::os::unix::net::UnixStream;
+use std::time::{Duration as StdDuration, Instant as StdInstant};
 
 use bt_classic_a2dp::SourceConfig;
+use bt_classic_core::{ConnHandle, Event as CoreEvent, HostConfig, Status};
 
 use support::a2dp::{PACKETS, SourceHarness};
 use support::avrcp::AvrcpCapabilities;
-use support::interop::PeerScenario;
+use support::interop::{
+    Clock, HciLink, PEER_ADDR, Peer, PeerOptions, PeerRole, PeerScenario, PeerTuning,
+    wait_initialized,
+};
 use support::interop_suite::{Backend, Events, Reports, peer_tests, suite_tests};
 
 struct Bumble;
@@ -299,4 +304,178 @@ fn our_source_fragments_and_reassembles_avdtp_signaling() {
 
     let (outcome, produced) = stream_our_source(PeerScenario::Fragmented, config);
     assert_source_streamed(&outcome, produced, "Bumble sink should succeed");
+}
+
+// ---------------------------------------------------------------------------
+// Remote name discovery
+// ---------------------------------------------------------------------------
+//
+// Bumble's virtual controller answers an LMP Name Request from its
+// `local_name`, which `Device(name=...)` writes on power-on. The peer's HCI
+// controller accepts `Remote Name Request Cancel`, so a cancelled request can
+// be retried on the same link.
+
+/// The local name configured by the Bumble peer supervisor.
+const PEER_NAME: &str = "bt-classic Bumble name peer";
+
+/// Spawns a ready Bumble peer and brings up an initialized HCI link to it.
+fn spawn_name_peer(tuning: PeerTuning) -> (Peer, HciLink, Clock) {
+    let clock = Clock::new();
+    let mut peer = Peer::spawn(PeerOptions {
+        role: PeerRole::Sink,
+        scenario: PeerScenario::Stream,
+        packets: 1,
+        duration: StdDuration::from_secs(60),
+        wideband: false,
+        acl_mtu: None,
+        tuning,
+    })
+    .expect("spawn the Bumble peer");
+    peer.wait_ready(StdDuration::from_secs(20))
+        .expect("the Bumble peer should become ready");
+
+    let stream = UnixStream::connect(peer.socket_path()).expect("connect to the peer HCI socket");
+    let mut link = HciLink::new(
+        stream,
+        bt_classic_core::DefaultHost::new(HostConfig::default()),
+    )
+    .expect("wrap the HCI socket");
+    link.stack.init(clock.now());
+    wait_initialized(&mut link, &clock, StdDuration::from_secs(10))
+        .expect("the link should initialize");
+    (peer, link, clock)
+}
+
+/// Pages the peer and returns as soon as the ACL link exists.
+fn page_peer(link: &mut HciLink, clock: &Clock) -> ConnHandle {
+    link.stack
+        .connect(clock.now(), PEER_ADDR)
+        .expect("page the Bumble peer");
+    let start = StdInstant::now();
+    while start.elapsed() < StdDuration::from_secs(15) {
+        link.service(clock.now(), |_, _| Ok(()))
+            .expect("service the link");
+        if let Some(connection) = link.stack.connections().next() {
+            return connection.handle;
+        }
+        assert!(!link.is_closed(), "peer closed the transport while paging");
+    }
+    panic!("the link was not established in time");
+}
+
+/// Services the link until a `RemoteName` event for the peer arrives.
+fn wait_for_remote_name(link: &mut HciLink, clock: &Clock) -> Option<String> {
+    let start = StdInstant::now();
+    let mut outcome = None;
+    while start.elapsed() < StdDuration::from_secs(10) {
+        link.service(clock.now(), |_, event| {
+            if let CoreEvent::RemoteName { addr, name, .. } = event
+                && addr == PEER_ADDR
+            {
+                outcome = Some(name.map(str::to_string));
+            }
+            Ok(())
+        })
+        .expect("service the link");
+        if outcome.is_some() {
+            return outcome.flatten();
+        }
+        assert!(
+            !link.is_closed(),
+            "peer closed the transport before the name"
+        );
+    }
+    panic!("the remote name response did not arrive in time");
+}
+
+/// Returns the name cached for the peer in the device cache.
+fn cached_name(link: &HciLink) -> Option<String> {
+    link.stack
+        .devices()
+        .find(|device| device.addr == PEER_ADDR)
+        .and_then(|device| device.name.map(str::to_string))
+}
+
+/// Services the link until the ACL connection is gone.
+fn wait_for_disconnect(link: &mut HciLink, clock: &Clock) {
+    let start = StdInstant::now();
+    while start.elapsed() < StdDuration::from_secs(10) {
+        link.service(clock.now(), |_, _| Ok(()))
+            .expect("service the link");
+        if link.stack.connections().next().is_none() {
+            return;
+        }
+        assert!(
+            !link.is_closed(),
+            "peer closed the transport during teardown"
+        );
+    }
+    panic!("the link was not torn down in time");
+}
+
+#[test]
+#[ignore = "requires Python and a pinned Bumble install; see testing/bt-classic-interop-tests/scripts/install-interop-bumble.sh"]
+fn our_host_discovers_a_bumble_peer_name() {
+    let (peer, mut link, clock) = spawn_name_peer(PeerTuning::default());
+
+    let handle = page_peer(&mut link, &clock);
+    link.stack
+        .remote_name(clock.now(), PEER_ADDR)
+        .expect("request the remote name");
+
+    let name = wait_for_remote_name(&mut link, &clock);
+    assert_eq!(name.as_deref(), Some(PEER_NAME));
+    assert_eq!(cached_name(&link).as_deref(), Some(PEER_NAME));
+
+    // The device cache is host state, so it outlives the ACL link.
+    link.stack
+        .disconnect(handle, Status::REMOTE_USER_TERMINATED_CONNECTION)
+        .expect("disconnect the peer");
+    wait_for_disconnect(&mut link, &clock);
+    assert_eq!(cached_name(&link).as_deref(), Some(PEER_NAME));
+
+    drop(peer);
+}
+
+#[test]
+#[ignore = "requires Python and a pinned Bumble install; see testing/bt-classic-interop-tests/scripts/install-interop-bumble.sh"]
+fn a_cancelled_remote_name_request_leaves_the_stack_usable() {
+    // The delay keeps the peer's response outstanding long enough to cancel.
+    let (peer, mut link, clock) = spawn_name_peer(PeerTuning::default().name_delay_ms(500));
+
+    link.stack
+        .remote_name(clock.now(), PEER_ADDR)
+        .expect("request the remote name");
+    link.stack
+        .cancel_remote_name(PEER_ADDR)
+        .expect("cancel the remote name request");
+
+    // Service past the delayed response. A cancelled request must not report a
+    // name even though the peer still answers the LMP request.
+    let start = StdInstant::now();
+    let mut names = Vec::new();
+    while start.elapsed() < StdDuration::from_secs(1) {
+        link.service(clock.now(), |_, event| {
+            if let CoreEvent::RemoteName { addr, name, .. } = event
+                && addr == PEER_ADDR
+            {
+                names.push(name.map(str::to_string));
+            }
+            Ok(())
+        })
+        .expect("service the link");
+    }
+    assert!(
+        names.iter().all(Option::is_none),
+        "cancelled request reported a name: {names:?}"
+    );
+
+    // The cancel path must leave the command slot and the GAP state usable.
+    link.stack
+        .remote_name(clock.now(), PEER_ADDR)
+        .expect("re-request the remote name");
+    let name = wait_for_remote_name(&mut link, &clock);
+    assert_eq!(name.as_deref(), Some(PEER_NAME));
+
+    drop(peer);
 }

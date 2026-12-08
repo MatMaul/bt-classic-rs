@@ -24,6 +24,10 @@ from peer_common import (
 from .roles import start_session
 from .sdp import sdp_records
 
+# The name the controller returns for an LMP Name Request. The Rust tests assert
+# this exact value, and the peer host writes it to its controller on power-on.
+DEFAULT_LOCAL_NAME = "bt-classic Bumble name peer"
+
 
 async def async_main(args) -> int:
     result = Result(args.result)
@@ -35,6 +39,7 @@ async def async_main(args) -> int:
     )
     peer_device = Device(
         address=args.peer_address,
+        name=args.local_name,
         host=Host(peer_controller, AsyncPipeSink(peer_controller)),
     )
     peer_device.classic_enabled = True
@@ -126,6 +131,17 @@ def parse_args(argv):
         type=int,
         default=None,
         help="L2CAP receive MTU advertised on the RFCOMM multiplexer channel",
+    )
+    parser.add_argument(
+        "--local-name",
+        default=DEFAULT_LOCAL_NAME,
+        help="Local name the controller returns for a remote name request",
+    )
+    parser.add_argument(
+        "--name-delay-ms",
+        type=int,
+        default=0,
+        help="Delay the LMP name response, in milliseconds",
     )
     return parser.parse_args(argv)
 

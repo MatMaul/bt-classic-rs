@@ -80,7 +80,7 @@ CLASSIC_LMP_FEATURES = (
 
 
 def classic_controller_class(
-    *, v2_encryption_change: bool = False
+    *, v2_encryption_change: bool = False, name_delay_ms: int = 0
 ) -> type[Controller]:
     """Returns a controller that accepts BR/EDR baseband configuration commands.
 
@@ -92,6 +92,11 @@ def classic_controller_class(
     ``v2_encryption_change`` selects the Encryption Change v2 event. Zephyr's
     BR/EDR host only understands the legacy event, while Bumble's key-size
     reporting relies on the v2 variant.
+
+    ``name_delay_ms`` postpones the LMP Name Response to a remote name
+    request. The default of zero keeps the immediate response every other
+    scenario relies on; a nonzero value gives a test time to cancel the
+    request before the response arrives.
     """
 
     class ClassicController(Controller):
@@ -119,6 +124,8 @@ def classic_controller_class(
         # as a payload prefix for synchronous packets. Set this only on the
         # controller that serves the Rust stack.
         sco_status_prefix = False
+        # Delay before answering an LMP Name Request, in milliseconds.
+        remote_name_delay_ms = name_delay_ms
 
         def on_hci_write_page_timeout_command(
             self, command: hci.HCI_Write_Page_Timeout_Command
@@ -214,6 +221,14 @@ def classic_controller_class(
                 parameters = hci.HCI_GenericStatusReturnParameters(
                     status=hci.HCI_ErrorCode.SUCCESS, data=b""
                 )
+            elif command.op_code == hci.HCI_REMOTE_NAME_REQUEST_CANCEL_COMMAND:
+                # Bumble has no packet class for this opcode, so the base
+                # dispatch cannot complete it. A real controller acknowledges
+                # the cancel; without the reply the host keeps the command slot
+                # occupied until its own timeout.
+                parameters = hci.HCI_StatusReturnParameters(
+                    status=hci.HCI_ErrorCode.SUCCESS
+                )
             else:
                 return super().on_hci_command(command)
 
@@ -225,6 +240,29 @@ def classic_controller_class(
                 )
             )
             return None
+
+        def on_classic_remote_name_request(
+            self, peer_address: hci.Address, name_offset: int
+        ) -> None:
+            """Answers an LMP Name Request with this controller's local name.
+
+            Bumble's default answers immediately. The delayed path lets a test
+            cancel the request before the response is delivered.
+            """
+            response = lmp.LmpNameRes(
+                name_offset=name_offset,
+                name_length=len(self.local_name),
+                name_fregment=self.local_name.encode("utf-8"),
+            )
+            if self.remote_name_delay_ms:
+                asyncio.get_running_loop().call_later(
+                    self.remote_name_delay_ms / 1000,
+                    self.send_lmp_packet,
+                    peer_address,
+                    response,
+                )
+            else:
+                self.send_lmp_packet(peer_address, response)
 
         def on_hci_read_buffer_size_command(
             self, _command: hci.HCI_Read_Buffer_Size_Command
@@ -798,7 +836,8 @@ def create_controller_pair(
     """
     link = LocalLink()
     controller_class = classic_controller_class(
-        v2_encryption_change=v2_encryption_change
+        v2_encryption_change=v2_encryption_change,
+        name_delay_ms=getattr(args, "name_delay_ms", 0),
     )
     rust_controller = controller_class(
         "rust-controller", link=link, public_address=args.rust_address
