@@ -89,26 +89,32 @@ docs. Completed milestones are summarized in [`doc/STATUS.md`](doc/STATUS.md).
 
 **Status:** Planned.
 
-- Complete the remaining A2DP interoperability work: hermetic transcript
-  replay, optional BlueZ peer, and AVDTP/SBC/RTP fuzzing. The pinned Bumble,
-  BTstack, and Zephyr suites already run in CI.
+- Complete the remaining A2DP interoperability work: an optional BlueZ peer
+  and targeted captured-trace regression fixtures. Keep AVDTP/SBC/RTP fuzzing
+  in M9, where it covers every parser. The pinned Bumble, BTstack, and Zephyr
+  suites already run in CI.
 - Extend the rootless Zephyr peer (`native_sim/native/64` plus `BT_USERCHAN`
-  over a Unix HCI endpoint) from A2DP stream/lifecycle coverage to the reverse
-  SDP path, source lifecycle, and encryption variants. RFCOMM, HFP, AVRCP, MAP,
-  and cover art are already covered; HID is not available in Zephyr. The design
-  and remaining phases are in
-  [`testing/bt-classic-interop-tests/interop/zephyr/README.md`](testing/bt-classic-interop-tests/interop/zephyr/README.md).
+  over a Unix HCI endpoint) where profile coverage is still incomplete. A2DP
+  source lifecycle, reconfigure/abort, encrypted variants, and the reverse SDP
+  path are already covered, as are RFCOMM, HFP, AVRCP cover art, MAP, and both
+  HID and PBAP roles. The remaining Zephyr A2DP gaps are the Reconfigure
+  rejection test (blocked by a Zephyr host crash) and raw ERTM (Zephyr has no
+  raw ERTM role). The detailed interop test plan is in
+  [`testing/bt-classic-interop-tests/PLAN.md`](testing/bt-classic-interop-tests/PLAN.md).
 - Extend live SCO data coverage beyond Bumble. Bumble exchanges CVSD PCM over
   its virtual SCO link; BTstack and Zephyr currently assert the SLC, call, and
-  audio-link control plane without PCM.
+  audio-link control plane without PCM. BTstack is the next target because it
+  exposes SCO over HCI and ships an mSBC codec, so both CVSD and mSBC payloads
+  can be exchanged instead of only negotiated.
 - Add golden vectors for all new protocols and cross-check against independent
-  dissectors where applicable.
+  implementations or their test suites where applicable.
 - Keep peer quirks and configuration knobs current in
   [`doc/INTEROP.md`](doc/INTEROP.md) as coverage grows.
 
 **Done when:** the supported profiles pass live interoperability in both
 directions with at least one independent peer, the hermetic suite covers the same
-protocol paths, and the rootless Zephyr peer covers A2DP in both directions.
+protocol paths, and every remaining live gap is either covered or documented as
+a peer limitation in [`doc/INTEROP.md`](doc/INTEROP.md).
 
 ### M9 — Hardening and release readiness
 

@@ -5,7 +5,8 @@ transport from `bt-classic-core`. They are `#[ignore]`d by default because they
 need external toolchains and only run on Unix.
 
 See [`doc/INTEROP.md`](../../doc/INTEROP.md) for the cross-repository peer
-coverage, harness behavior, and peer-specific quirks.
+coverage, harness behavior, and peer-specific quirks. The forward-looking
+interop test plan is in [`PLAN.md`](PLAN.md).
 
 ## Harness invariant
 
@@ -92,9 +93,12 @@ Coverage matrix (`yes` means the suite test is generated for that peer):
 | Our MAP MAS client lists messages from a peer MSE | no | no | yes |
 | Our MAP MAS server serves a peer MCE | no | no | yes |
 
-PAN/BNEP scenarios are not generated for any pinned peer yet: none of them
-provides a usable Ethernet-side PAN role over the virtual controller harness.
-The in-process `bt-classic-tests` suite (`stack_pan.rs`) covers the profile.
+PAN/BNEP scenarios are not generated for any pinned peer yet. BTstack
+implements BNEP and PAN natively, and its `bnep_*` API can be driven over the
+virtual controller without the TAP interface used by its `panu_demo`; live PAN
+coverage is planned in [`PLAN.md`](PLAN.md). No other pinned peer exposes a
+native PAN role. The in-process `bt-classic-tests` suite (`stack_pan.rs`)
+covers the profile.
 
 The raw ERTM tests keep the cross-implementation canaries: the baseline exchange,
 our retransmission path after a dropped outbound fragment, acceptance of the

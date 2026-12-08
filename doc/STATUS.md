@@ -151,8 +151,11 @@ forward-looking plan is in [`PLAN.md`](../PLAN.md).
   navigation, size queries, phonebook/listing/vCard transfer, number lookup,
   and teardown. Live interop covers BTstack's PCE against our PSE over SDP,
   OBEX/L2CAP ERTM, size query, phonebook, folder navigation, listing, and vCard
-  pull. BTstack has no PSE, so our RFCOMM client path is covered by the
-  in-process two-stack suite.
+  pull, plus Zephyr's PCE and PSE in both directions over encrypted OBEX/L2CAP
+  ERTM. BTstack has no PSE, and the peer applications do not yet expose a PBAP
+  PSE over RFCOMM, so that path remains covered by the in-process two-stack
+  suite. Zephyr's PSE supports RFCOMM, and live coverage is planned in
+  [`testing/bt-classic-interop-tests/PLAN.md`](../testing/bt-classic-interop-tests/PLAN.md).
 - HID: `bt-classic-hid` provides `HidHost` and `HidDevice` facades, the
   HIDP message codec (HANDSHAKE, HID_CONTROL, HID_GET/SET_REPORT,
   HID_GET/SET_PROTOCOL, HID_GET/SET_IDLE, HID_DATA), boot and report
@@ -161,8 +164,8 @@ forward-looking plan is in [`PLAN.md`](../PLAN.md).
   records through `hid_device_record!` (plus boot keyboard/mouse records).
   Simulated two-stack tests cover discovery, both channels, reports, protocol
   and idle changes, report IDs, malformed messages, security gating, and
-  teardown. Live HID interop covers both roles against BTstack, the only peer
-  with a native HID implementation.
+  teardown. Live HID interop covers both roles against BTstack and Zephyr;
+  Zephyr's HID servers require an encrypted link.
 - PAN/BNEP: `bt-classic-pan` provides the `Pan` NAP/GN/PANU facade, the BNEP
   codec (general and compressed Ethernet frames, control messages, filter
   requests, and setup handshakes), the L2CAP PSM `0x000F` lifecycle, the setup
@@ -172,8 +175,11 @@ forward-looking plan is in [`PLAN.md`](../PLAN.md).
   filters on outbound frames. Simulated two-stack tests cover discovery, both
   roles, bidirectional frame exchange, filter enforcement, compressed-frame
   address recovery, and an acceptor that is not listening. Live PAN
-  interoperability is not implemented yet; the interop harness has no virtual
-  Ethernet peer.
+  interoperability is not implemented yet. BTstack implements BNEP and PAN
+  natively, and its `bnep_*` API can be driven over the virtual controller
+  without the TAP interface used by its `panu_demo`; live PAN coverage is
+  planned in
+  [`testing/bt-classic-interop-tests/PLAN.md`](../testing/bt-classic-interop-tests/PLAN.md).
 - Composed stack: `bt-classic-stack` provides `ComposedStack`, one shared
   RFCOMM multiplexer for HFP, HSP, SPP, PBAP, and MAP, owner-tagged
   core-event routing, action application with per-profile owners, deferred
@@ -281,10 +287,11 @@ were removed once the work landed. In short:
   BTstack, including metadata, notifications, and volume; BTstack also covers
   live browsing in both directions over ERTM. Bumble has no browsing channel,
   so its coverage stays control-only.
-- The remaining A2DP interop items (hermetic transcript replay, optional BlueZ
-  peer, and A2DP parser fuzzing) are tracked under the interoperability
-  milestone in `PLAN.md`. The pinned Bumble, BTstack, and Zephyr live suites run
-  in CI.
+- The remaining interop items are tracked in `PLAN.md` and
+  [`testing/bt-classic-interop-tests/PLAN.md`](../testing/bt-classic-interop-tests/PLAN.md):
+  the optional BlueZ peer and targeted captured-trace regression fixtures.
+  Parser fuzzing is M9 hardening work. The pinned Bumble, BTstack, and Zephyr
+  live suites run in CI.
 - M6.2 is implemented: `bt-classic-obex` provides OBEX/GOEP and BIP Image Pull,
   the `AvrcpCoverArt` facade owns the client/server and exposes cover-art
   actions/events, the target returns its `DefaultCoverArt` handle, and live
@@ -306,14 +313,16 @@ were removed once the work landed. In short:
   flows. Simulated two-stack tests cover discovery, L2CAP and shared-RFCOMM
   transports, folder navigation, both size queries, the three object types,
   number lookup, and teardown. Live interop runs BTstack's client against our
-  PSE over L2CAP; BTstack has no PSE, so the reverse direction is in-process.
+  PSE over L2CAP and Zephyr's client and server in both directions over
+  encrypted L2CAP ERTM; BTstack has no PSE, so its reverse direction remains
+  in-process.
 - M7 is implemented: `bt-classic-hid` provides the HIDP codec, host/device
   facades, boot and report protocols, report and control transactions, a
   bounded descriptor walker, and HID SDP records. Simulated two-stack tests
   cover discovery, both channels, reports, protocol/idle changes, report IDs,
-  malformed input, security gating, and teardown. Live interop covers our host
-  against BTstack's HID device and our device against BTstack's HID host;
-  Bumble and Zephyr have no HID implementation.
+  malformed input, security gating, and teardown. Live interop covers both
+  roles against BTstack, and against Zephyr's HID device and host over an
+  encrypted link; Bumble has no HID implementation.
 - M10 is implemented: `bt-classic-embassy` drives the core and profiles
   unchanged over `bt-hci` transports. The async `Runner` selects between
   controller input, core/profile deadlines, and outbound writes; the blocking

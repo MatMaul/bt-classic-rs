@@ -185,7 +185,8 @@ timeout, a rejected setup, or a closed channel reports `SetupFailed` or
 
 The simulated two-stack suite covers SDP discovery, role validation, the
 setup handshake, bidirectional frame exchange, network-type filter enforcement,
-and compressed-frame resolution. Live peer interoperability (Linux/BlueZ,
-BTstack, Bumble, or Zephyr) is not implemented yet; those peers vary in whether
-they expose a PAN role, and the interop harness does not yet provide a virtual
-Ethernet peer.
+and compressed-frame resolution. Live peer interoperability is not implemented
+yet. BTstack implements BNEP and PAN natively, and can be driven without a
+kernel TAP interface; live PAN coverage is planned in
+[`testing/bt-classic-interop-tests/PLAN.md`](../../testing/bt-classic-interop-tests/PLAN.md).
+Bumble and Zephyr do not expose a native PAN role.

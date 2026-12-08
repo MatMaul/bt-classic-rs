@@ -146,8 +146,10 @@ or hardware.
 Planned additions:
 
 - Optional fuzz smoke job.
-- Optional BlueZ peer job for A2DP; this one requires `/dev/vhci` and
-  `CAP_NET_ADMIN`.
+- Optional BlueZ peer job; the workstream is described in the interop test plan
+  at
+  [`testing/bt-classic-interop-tests/PLAN.md`](../testing/bt-classic-interop-tests/PLAN.md).
+  It requires `/dev/vhci` and `CAP_NET_ADMIN`, and A2DP needs a media endpoint.
 
 ## Commands
 

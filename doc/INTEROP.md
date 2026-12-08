@@ -6,7 +6,9 @@ independent BR/EDR implementations over a virtual HCI link.
 
 The peer setup, install/build scripts, and exact invocations are in
 [`testing/bt-classic-interop-tests/README.md`](../testing/bt-classic-interop-tests/README.md).
-The peer drivers are in `testing/bt-classic-interop-tests/interop/`.
+The peer drivers are in `testing/bt-classic-interop-tests/interop/`. The
+forward-looking interop test plan is in
+[`testing/bt-classic-interop-tests/PLAN.md`](../testing/bt-classic-interop-tests/PLAN.md).
 
 Peers are comparison targets, not alternative profile implementations. Do not
 add a missing Bluetooth profile or protocol feature to a peer driver or to the
@@ -42,12 +44,19 @@ size, a phonebook, a vCard listing, and a vCard. BTstack has no PBAP server, so
 our client's live PSE path is exercised against Zephyr instead; the in-process
 two-stack suite also covers it. The live BTstack PBAP path is
 L2CAP only. PBAP over RFCOMM is covered by the in-process two-stack suite with
-a shared `RfcommSession`; no pinned peer exposes a PBAP PSE over RFCOMM. Bumble
-and Zephyr expose RFCOMM but no SPP profile, so their suites use the shared
-RFCOMM scenarios instead. PAN/BNEP has no live peer coverage yet: none of the
-pinned peers exposes a usable Ethernet-side PAN role over the virtual
-controller harness. The in-process two-stack suite covers PAN discovery, roles,
-the setup handshake, frame exchange, filters, and compressed frames.
+a shared `RfcommSession`. The current peer applications do not expose a PBAP
+PSE over RFCOMM, although Zephyr's PSE supports RFCOMM; live coverage is
+planned in
+[`testing/bt-classic-interop-tests/PLAN.md`](../testing/bt-classic-interop-tests/PLAN.md).
+Bumble and Zephyr expose RFCOMM but no SPP profile, so their suites use the
+shared RFCOMM scenarios instead. PAN/BNEP has no live peer coverage yet. BTstack
+implements BNEP and PAN natively, and its `bnep_*` API can be driven over the
+virtual controller without the TAP interface used by its `panu_demo`; live PAN
+coverage is planned in
+[`testing/bt-classic-interop-tests/PLAN.md`](../testing/bt-classic-interop-tests/PLAN.md).
+No other pinned peer exposes a native PAN role. The in-process two-stack suite
+covers PAN discovery, roles, the setup handshake, frame exchange, filters, and
+compressed frames.
 
 The live suite also covers a combined A2DP-to-HFP profile switch in both
 directions on one ACL link:
