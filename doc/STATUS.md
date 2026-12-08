@@ -108,12 +108,15 @@ forward-looking plan is in [`PLAN.md`](../PLAN.md).
   transport-neutral `ObexSession` (CONNECT/DISCONNECT/GET/PUT/ABORT/SETPATH,
   headers, application parameters, bounded body streaming, continuation, and
   SRM/SRMP), a thin `ObexL2cap` adapter, and a thin `ObexRfcomm` adapter. The
-  L2CAP adapter keeps SDP discovery, PSM/MTU and security policy,
-  `register_psms`, and the L2CAP lifecycle. The RFCOMM adapter reassembles the
+  L2CAP adapter owns PSM/MTU and security policy, `register_psms`, and the
+  L2CAP lifecycle. The RFCOMM adapter reassembles the
   OBEX byte stream by the 3-byte length and emits actions for a shared
   `RfcommSession`, with credit-aware `WouldBlock` retry without packet loss or
   duplication. SDP parsing is bearer-aware (L2CAP, RFCOMM, both, and fallback).
-  BIP Image Pull `BipClient`/`BipServer` helpers, image-properties parsing, and
+  The `ObexDiscovery` driver keeps SDP state in the client facades: BIP,
+  PBAP, and MAP each own one and pass the selected bearer to
+  `connect_direct`/`connect_channel`, so the adapters and servers carry no
+  discovery state. BIP Image Pull `BipClient`/`BipServer` helpers, image-properties parsing, and
   Imaging Responder records use the L2CAP adapter. Simulated two-stack tests
   cover SDP discovery, direct-PSM connect, image properties, SRM and non-SRM
   chunked images, thumbnails, malformed input, security gating, and teardown.

@@ -5,10 +5,7 @@
 //! and supported-feature attributes. The records use the MAP record-handle
 //! range so they compose with the other profiles.
 
-use bt_classic_core::{
-    AttributeList, Uuid,
-    sdp::{Discovery as CoreDiscovery, RecordView},
-};
+use bt_classic_core::{AttributeList, Uuid, sdp::RecordView};
 use bt_classic_obex::sdp::{Bearer, BearerInfo, BearerPreference};
 use bt_classic_rfcomm::ServerChannel;
 
@@ -289,10 +286,9 @@ pub fn parse_record_with_preference(
     Ok(info)
 }
 
-/// The profile's specialization of the shared SDP discovery machine.
-pub(crate) type Discovery = CoreDiscovery<RecordInfo>;
+/// The profile's specialization of the shared OBEX discovery driver.
+pub(crate) type Discovery = bt_classic_obex::sdp::ObexDiscovery<RecordInfo>;
 
-pub(crate) use bt_classic_core::sdp::DiscoveryAction as SdpAction;
 pub(crate) use bt_classic_core::sdp::DiscoveryError;
 
 static DISCOVERY_ATTRIBUTES_WITH_FEATURES: &[bt_classic_core::sdp::AttributeRange] = bt_classic_core::sdp_discovery_attributes![
@@ -305,14 +301,14 @@ static DISCOVERY_ATTRIBUTES_WITH_FEATURES: &[bt_classic_core::sdp::AttributeRang
 
 /// Creates an idle MAS client discovery.
 #[must_use]
-pub(crate) const fn mas_discovery() -> Discovery {
-    Discovery::new(MAS, DISCOVERY_ATTRIBUTES_WITH_FEATURES)
+pub(crate) const fn mas_discovery(max_bytes: u16) -> Discovery {
+    Discovery::new(MAS, DISCOVERY_ATTRIBUTES_WITH_FEATURES, max_bytes)
 }
 
 /// Creates an idle MNS client discovery.
 #[must_use]
-pub(crate) const fn mns_discovery() -> Discovery {
-    Discovery::new(MNS, DISCOVERY_ATTRIBUTES_WITH_FEATURES)
+pub(crate) const fn mns_discovery(max_bytes: u16) -> Discovery {
+    Discovery::new(MNS, DISCOVERY_ATTRIBUTES_WITH_FEATURES, max_bytes)
 }
 
 /// Returns the SDP UUID searched for a MAS client.
@@ -474,8 +470,8 @@ mod tests {
 
     #[test]
     fn discovery_uses_the_service_uuids() {
-        assert_eq!(mas_discovery().pattern(), &[MAS]);
-        assert_eq!(mns_discovery().pattern(), &[MNS]);
+        assert_eq!(mas_discovery(512).pattern(), &[MAS]);
+        assert_eq!(mns_discovery(512).pattern(), &[MNS]);
         assert!(MAS.matches(Uuid::Uuid16(0x1132)));
         assert!(MNS.matches(Uuid::Uuid16(0x1133)));
         assert!(MAP.matches(Uuid::Uuid16(0x1134)));
@@ -483,14 +479,19 @@ mod tests {
 
     #[test]
     fn failed_discovery_releases_the_sdp_channel() {
+        use bt_classic_core::L2capAction;
+
         let handle = ConnHandle::new(0x0001).unwrap();
-        let mut discovery = mas_discovery();
+        let mut discovery = mas_discovery(512);
         discovery.start(handle).unwrap();
-        assert_eq!(discovery.pop_action(), Some(SdpAction::Connect(handle)));
+        assert_eq!(
+            discovery.pop_action(),
+            Some(L2capAction::SdpConnect { handle })
+        );
         discovery.abort(handle);
         assert_eq!(
             discovery.pop_action(),
-            Some(SdpAction::Disconnect(handle)),
+            Some(L2capAction::SdpDisconnect { handle }),
             "a failed discovery must release the SDP channel"
         );
     }

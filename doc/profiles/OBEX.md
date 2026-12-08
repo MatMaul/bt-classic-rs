@@ -12,20 +12,22 @@ SYNC from duplicating OBEX operation, continuation, SRM, and timeout logic.
   body streaming, client operation tracking, continuation, SRM/SRMP, and
   protocol errors. It has no `ChannelId`, `ConnHandle`, L2CAP action, RFCOMM
   session, or SDP state.
-- `l2cap` — `ObexL2cap`, the bearer adapter for L2CAP. It owns SDP discovery,
-  PSM/MTU policy, security gating, and the connect/accept/listen/disconnect
-  lifecycle. One complete L2CAP SDU is one OBEX packet.
+- `l2cap` — `ObexL2cap`, the bearer adapter for L2CAP. It owns PSM/MTU
+  policy, security gating, and the connect/accept/listen/disconnect lifecycle.
+  One complete L2CAP SDU is one OBEX packet.
 - `rfcomm` — `ObexRfcomm`, the bearer adapter for RFCOMM. It owns stream
   reassembly, its server channel, security gating, and RFCOMM actions. It does
   not own an `RfcommSession`.
 - `action` — `ObexAction`, `RfcommObexAction`, and `ObexActionSource`.
 - `bip` — BIP Image Pull helpers on the L2CAP adapter.
-- `sdp` — bearer-aware OBEX records and discovery.
+- `sdp` — bearer-aware OBEX records and the `ObexDiscovery` client driver.
 
 `ObexConfig` contains only bearer-neutral policy: the OBEX target UUID, SRM,
-maximum packet size, and response timeout. L2CAP PSM/MTU/security/SDP policy
-belongs to `ObexL2capConfig`; the RFCOMM server channel and RFCOMM-specific
-policy belong to `ObexRfcommConfig`.
+maximum packet size, and response timeout. L2CAP PSM/MTU/security policy
+belongs to `ObexL2capConfig`; the RFCOMM server channel and security policy
+belong to `ObexRfcommConfig`. Service discovery is not adapter policy: a client
+facade owns an `ObexDiscovery` and passes the selected PSM or server channel to
+`connect_direct` or `connect_channel`.
 
 ## Protocol core
 
@@ -61,12 +63,14 @@ impl ObexSession<...> {
 
 ## L2CAP adapter
 
-`ObexL2cap` keeps the current L2CAP behavior: SDP discovery of the peer service,
-an explicit `connect_direct` PSM path, `register_psms`, security gating, and
-the connect/accept/listen/disconnect lifecycle. It feeds each SDU to
-`ObexSession::received` and maps `poll_packet` to `L2capAction::Send`. It
-implements the core `ActionSource` trait, so existing `Actions::drive` paths and
-L2CAP-only facades keep working.
+`ObexL2cap` is a transport adapter, not a client. It owns PSM/MTU policy,
+`register_psms`, security gating, the connect/accept/listen/disconnect
+lifecycle, and the explicit `connect_direct` path for an already-known PSM. It
+feeds each SDU to `ObexSession::received` and maps `poll_packet` to
+`L2capAction::Send`. It implements the core `ActionSource` trait, so existing
+`Actions::drive` paths and L2CAP-only facades keep working. A client that needs
+SDP discovery owns an `ObexDiscovery` and calls `connect_direct` with the PSM it
+selects.
 
 ## RFCOMM adapter and sharing
 
@@ -113,7 +117,7 @@ before polling the adapter again.
 
 ## SDP and bearer discovery
 
-`bt-classic-obex::sdp` normalises:
+`bt-classic-obex::sdp` normalises the bearer layout of a service record:
 
 - L2CAP + OBEX (`ProtocolDescriptorList`, or a `GoepL2capPsm` attribute);
 - RFCOMM + OBEX (`L2CAP PSM 0x0003` + `RFCOMM` server channel + `OBEX`);
@@ -125,11 +129,20 @@ default and falls back to RFCOMM; `PreferRfcomm`, `L2capOnly`, and
 `RfcommOnly` are also available. A record whose L2CAP entry is the RFCOMM
 multiplexer PSM is not treated as an OBEX L2CAP bearer.
 
+Client-side discovery is driven by `ObexDiscovery<T>`. It wraps the core
+`Discovery<T>` state machine, maps queued actions to `L2capAction` values, and
+remembers the maximum SDP response size. Each client facade owns one, feeds it
+`Event::sdp` and the SDP channel open/close events, and polls it for actions
+before polling its bearer adapter. The adapters carry no discovery state, so a
+server pays nothing for a feature it never uses.
+
 ## BIP Image Pull
 
 - BIP Image Pull client: connect to the BIP/Imaging Responder service, request
   image properties (`x-bt/img-properties`), images (`x-bt/img-img`), and linked
-  thumbnails (`x-bt/img-thm`).
+  thumbnails (`x-bt/img-thm`). `BipClient::new` takes a `BipClientConfig` that
+  carries the L2CAP policy, the discovery UUID, and `sdp_max_bytes`; `connect`
+  runs SDP and `connect_direct` skips it.
 - BIP Image Pull server: answer CONNECT/GET, expose image properties and image
   bytes, and stream large objects in bounded chunks.
 - Cover Art OBEX target UUID: `7163DD54-4A7E-11E2-B47C-0050C2490048`.

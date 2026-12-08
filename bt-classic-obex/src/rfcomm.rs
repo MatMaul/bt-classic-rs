@@ -27,9 +27,8 @@
 
 use bt_classic_core::collections::Deque;
 use bt_classic_core::{
-    BdAddr, ConnHandle, CoreEventHandler, Event, Instant, L2capAction, L2capEvent, LinkEvent,
-    Listening, OwnerId, Registrar, SdpEvent, SecurityRequirements, SecurityState, Status, Timeline,
-    Uuid, sdp::SDP_PSM,
+    BdAddr, ConnHandle, CoreEventHandler, Event, Instant, LinkEvent, Listening, OwnerId, Registrar,
+    SecurityRequirements, SecurityState, Status, Timeline,
 };
 use bt_classic_rfcomm::{RfcommEvent, ServerChannel};
 
@@ -39,7 +38,6 @@ use crate::profile::{
     GetRequest, ObexConfig, ObexEvent, ObexRole, ObexState, PutRequest, ResponseSpec,
 };
 use crate::protocol::{DisconnectReason, ObexSession};
-use crate::sdp::{self, Bearer, BearerPreference, Discovery, SdpAction};
 
 /// RFCOMM bearer policy for one OBEX connection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,12 +48,6 @@ pub struct ObexRfcommConfig {
     pub security: Option<SecurityRequirements>,
     /// Local RFCOMM server channel used by a server.
     pub server_channel: ServerChannel,
-    /// Service UUID searched during client discovery.
-    pub discovery_uuid: Uuid,
-    /// Maximum SDP response size.
-    pub sdp_max_bytes: u16,
-    /// Bearer preference used when a record advertises both bearers.
-    pub preference: BearerPreference,
 }
 
 impl ObexRfcommConfig {
@@ -69,9 +61,6 @@ impl ObexRfcommConfig {
             authorization: false,
         }),
         server_channel: ServerChannel::new(1).unwrap(),
-        discovery_uuid: bt_classic_core::well_known::IMAGING_RESPONDER,
-        sdp_max_bytes: 512,
-        preference: BearerPreference::PreferRfcomm,
     };
 }
 
@@ -83,10 +72,6 @@ impl Default for ObexRfcommConfig {
 
 #[derive(Clone, Copy, Debug)]
 enum QueuedAction {
-    SdpConnect(ConnHandle),
-    SdpSearch(ConnHandle),
-    SdpContinue(ConnHandle),
-    SdpDisconnect(ConnHandle),
     Listen {
         handle: ConnHandle,
         server_channel: ServerChannel,
@@ -129,8 +114,6 @@ pub struct ObexRfcomm<
     connect_requested: bool,
     connect_channel: Option<ServerChannel>,
     listening: bool,
-    discovery: Discovery,
-    discovery_deadline: Option<Instant>,
     actions: Deque<QueuedAction, ACTIONS>,
     rx: [u8; PACKET],
     rx_len: usize,
@@ -190,8 +173,6 @@ impl<
             connect_requested: false,
             connect_channel: None,
             listening: false,
-            discovery: sdp::discovery(config.discovery_uuid),
-            discovery_deadline: None,
             actions: Deque::new(),
             rx: [0; PACKET],
             rx_len: 0,
@@ -269,28 +250,6 @@ impl<
     #[must_use]
     pub const fn protocol_errors(&self) -> u32 {
         self.core.protocol_errors()
-    }
-
-    /// Starts a client session by discovering the peer's service over SDP.
-    pub fn connect(&mut self, now: Instant, handle: ConnHandle) -> Result<(), Error> {
-        self.now = now;
-        if self.role != ObexRole::Client {
-            return Err(Error::UnexpectedState);
-        }
-        if !matches!(
-            self.state,
-            ObexState::Idle | ObexState::WaitingForLink | ObexState::WaitingForSecurity
-        ) {
-            return Err(Error::UnexpectedState);
-        }
-        self.handle = Some(handle);
-        self.connect_requested = true;
-        self.connect_channel = None;
-        if !self.security_satisfied() {
-            self.require_security();
-            return Ok(());
-        }
-        self.begin_discovery(handle)
     }
 
     /// Starts a client session against a known RFCOMM server channel.
@@ -472,7 +431,7 @@ impl<
         self.core.respond_error(now, code)
     }
 
-    /// Consumes a core event, including link security and SDP discovery.
+    /// Consumes a core event, including link security.
     pub fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Error> {
         self.now = now;
         if let Some(link) = event.link() {
@@ -501,83 +460,7 @@ impl<
                 }
             };
         }
-        if let Some(l2cap) = event.l2cap() {
-            return match l2cap {
-                L2capEvent::Opened {
-                    handle,
-                    cid,
-                    psm,
-                    direction,
-                    ..
-                } if psm == SDP_PSM && self.role == ObexRole::Client => {
-                    self.discovery
-                        .on_channel_opened(handle, cid, psm, direction);
-                    self.drain_sdp()
-                }
-                L2capEvent::Closed { cid, .. } => {
-                    if let Err(error) = self.discovery.on_channel_closed(cid).map_err(Error::from) {
-                        self.core.report_error(error);
-                        if matches!(self.state, ObexState::Discovering) {
-                            self.state = ObexState::Idle;
-                            self.discovery_deadline = None;
-                        }
-                    }
-                    Ok(())
-                }
-                _ => Ok(()),
-            };
-        }
-        let Some(sdp) = event.sdp() else {
-            return Ok(());
-        };
-        match sdp {
-            SdpEvent::ServiceRecord { attributes, .. } => {
-                self.discovery.on_record(
-                    sdp::parse_record_with_preference(attributes, self.config.preference)
-                        .map(|info| info.bearer.is_some().then_some(info))
-                        .map_err(|_| sdp::DiscoveryError::NotFound),
-                );
-                Ok(())
-            }
-            SdpEvent::More { handle } => {
-                self.discovery.on_more(handle);
-                self.drain_sdp()
-            }
-            SdpEvent::Complete { handle, .. } => {
-                if !self.discovery.is_active() {
-                    return Ok(());
-                }
-                let result = self.discovery.on_complete(handle).map_err(Error::from);
-                self.drain_sdp()?;
-                match result {
-                    Ok(info) => match info.bearer {
-                        Some(Bearer::Rfcomm { server_channel }) => {
-                            self.begin_connect(handle, server_channel)
-                        }
-                        Some(Bearer::L2cap { .. }) | None => {
-                            self.state = ObexState::Idle;
-                            self.core.report_error(Error::NotFound);
-                            Err(Error::NotFound)
-                        }
-                    },
-                    Err(error) => {
-                        self.state = ObexState::Idle;
-                        self.core.report_error(error);
-                        Err(error)
-                    }
-                }
-            }
-            SdpEvent::Error { handle, error } => {
-                if !self.discovery.is_active() {
-                    return Ok(());
-                }
-                let _ = self.discovery.on_error(handle, error);
-                self.drain_sdp()?;
-                self.state = ObexState::Idle;
-                self.core.report_error(Error::Sdp(error));
-                Err(Error::Sdp(error))
-            }
-        }
+        Ok(())
     }
 
     /// Consumes an RFCOMM event from the application's shared session.
@@ -678,52 +561,19 @@ impl<
     /// Advances time-based state.
     pub fn handle_timeout(&mut self, now: Instant) {
         self.now = now;
-        if let Some(deadline) = self.discovery_deadline
-            && Instant::reached(now, deadline)
-        {
-            self.discovery_deadline = None;
-            if let Some(handle) = self.handle {
-                self.discovery.abort(handle);
-                let _ = self.drain_sdp();
-            } else {
-                self.discovery.reset();
-            }
-            self.state = ObexState::Idle;
-            self.core.report_error(Error::Timeout);
-        }
         self.core.handle_timeout(now);
         self.sync_state();
     }
 
     /// Returns the next timer deadline.
     pub fn next_deadline(&self) -> Option<Instant> {
-        match (self.discovery_deadline, self.core.next_deadline()) {
-            (Some(a), Some(b)) => Some(if Instant::reached(b, a) { b } else { a }),
-            (Some(a), None) => Some(a),
-            (None, Some(b)) => Some(b),
-            (None, None) => None,
-        }
+        self.core.next_deadline()
     }
 
-    /// Returns the next RFCOMM/SDP action.
+    /// Returns the next RFCOMM action.
     pub fn poll_action(&mut self) -> Option<ObexAction<'_>> {
         if let Some(action) = self.actions.pop_front() {
             return Some(match action {
-                QueuedAction::SdpConnect(handle) => {
-                    ObexAction::L2cap(L2capAction::SdpConnect { handle })
-                }
-                QueuedAction::SdpSearch(handle) => ObexAction::L2cap(L2capAction::SdpSearch {
-                    handle,
-                    pattern: self.discovery.pattern(),
-                    attributes: self.discovery.attributes(),
-                    max_bytes: self.config.sdp_max_bytes,
-                }),
-                QueuedAction::SdpContinue(handle) => {
-                    ObexAction::L2cap(L2capAction::SdpContinue { handle })
-                }
-                QueuedAction::SdpDisconnect(handle) => {
-                    ObexAction::L2cap(L2capAction::SdpDisconnect { handle })
-                }
                 QueuedAction::Listen {
                     handle,
                     server_channel,
@@ -923,20 +773,11 @@ impl<
         }
         if self.role == ObexRole::Client && self.connect_requested {
             self.connect_requested = false;
-            match self.connect_channel {
-                Some(channel) => self.begin_connect(handle, channel)?,
-                None => self.begin_discovery(handle)?,
+            if let Some(channel) = self.connect_channel {
+                self.begin_connect(handle, channel)?;
             }
         }
         Ok(())
-    }
-
-    fn begin_discovery(&mut self, handle: ConnHandle) -> Result<(), Error> {
-        self.discovery
-            .start_with(handle, self.config.discovery_uuid)?;
-        self.state = ObexState::Discovering;
-        self.discovery_deadline = Some(self.now.wrapping_add(self.config.obex.response_timeout));
-        self.drain_sdp()
     }
 
     fn begin_connect(
@@ -945,7 +786,6 @@ impl<
         server_channel: ServerChannel,
     ) -> Result<(), Error> {
         self.state = ObexState::Connecting;
-        self.discovery_deadline = None;
         self.push_action(QueuedAction::Connect {
             handle,
             server_channel,
@@ -970,22 +810,6 @@ impl<
             handle,
             server_channel,
         })
-    }
-
-    fn drain_sdp(&mut self) -> Result<(), Error> {
-        while let Some(action) = self.discovery.pop_action() {
-            match action {
-                SdpAction::Connect(handle) => self.push_action(QueuedAction::SdpConnect(handle))?,
-                SdpAction::Search(handle) => self.push_action(QueuedAction::SdpSearch(handle))?,
-                SdpAction::Continue(handle) => {
-                    self.push_action(QueuedAction::SdpContinue(handle))?
-                }
-                SdpAction::Disconnect(handle) => {
-                    self.push_action(QueuedAction::SdpDisconnect(handle))?
-                }
-            }
-        }
-        Ok(())
     }
 
     fn sync_state(&mut self) {
@@ -1043,14 +867,12 @@ impl<
     }
 
     fn reset_link(&mut self) {
-        self.discovery.reset();
         self.handle = None;
         self.addr = None;
         self.security = SecurityState::NONE;
         self.awaiting_security = false;
         self.connect_requested = false;
         self.connect_channel = None;
-        self.discovery_deadline = None;
         self.reset_session();
         self.state = if self.listening {
             ObexState::WaitingForLink
@@ -1171,7 +993,6 @@ mod tests {
             ObexRole::Client,
             ObexRfcommConfig {
                 security: None,
-                discovery_uuid: bt_classic_core::well_known::PHONEBOOK_ACCESS_PSE,
                 ..ObexRfcommConfig::DEFAULT
             },
         )

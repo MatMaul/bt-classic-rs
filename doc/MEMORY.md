@@ -59,8 +59,17 @@ Per-unit costs:
 | `AvrcpTarget` with `SmallBufferProfile` | 5,072 | 256-B messages, 336-B packets, 256-B metadata |
 | `AvrcpCoverArt` | 7,904 | 8 × 512-B event bodies + 4 × 512-B out packets |
 | `AvrcpCoverArt` with `SmallCoverArtProfile` | 2,624 | 4 × 256-B event bodies + 2 × 256-B out packets |
-| `ObexSession` | 6,808 | 8 × 512-B event bodies + 2 × 512-B out packets |
-| `BipClient` / `BipServer` | 6,816 | wraps `ObexSession` |
+| `ObexSession` | 7,552 | 8 × 512-B event bodies + 4 × 512-B out packets |
+| `ObexL2cap` | 7,856 | `ObexSession` + PSM/security/channel state; no SDP state |
+| `ObexRfcomm` | 8,208 | `ObexSession` + 512-B reassembly buffer; no SDP state |
+| `BipClient` | 6,944 | `ObexSession` + `ObexDiscovery` |
+| `BipServer` | 6,832 | `ObexSession` |
+| `PbapClient` | 16,336 | L2CAP + RFCOMM adapters + `ObexDiscovery` |
+| `PbapServer` | 16,072 | L2CAP + RFCOMM adapters |
+| `MapClient` | 16,336 | L2CAP + RFCOMM adapters + `ObexDiscovery` |
+| `MapServer` | 16,072 | L2CAP + RFCOMM adapters |
+| `MapNotificationClient` | 16,200 | L2CAP + RFCOMM adapters + `ObexDiscovery` |
+| `MapNotificationServer` | 16,072 | L2CAP + RFCOMM adapters |
 | `HidHost` | 5,976 | 4 devices × (256-B descriptor + 256-B report) |
 | `HidDevice` | 4,120 | descriptor + report + out queue |
 | SBC `Encoder` / `Decoder` | 2,432 / 1,632 | codec state |

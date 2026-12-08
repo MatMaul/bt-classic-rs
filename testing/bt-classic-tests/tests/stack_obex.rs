@@ -12,8 +12,9 @@ use bt_classic_core::{
     SecurityRequirements, Status, sdp_services,
 };
 use bt_classic_obex::{
-    BipClient, BipClientEvent, BipObjectType, BipRequest, BipServer, BipServerEvent, Error,
-    ImageHandle, ImageProperties, ObexConfig, ObexL2capConfig, ObexOperation, ResponseCode,
+    BipClient, BipClientConfig, BipClientEvent, BipObjectType, BipRequest, BipServer,
+    BipServerEvent, Error, ImageHandle, ImageProperties, ObexConfig, ObexL2capConfig,
+    ObexOperation, ResponseCode,
     sdp::{self, IMAGING_RESPONDER_SERVICE},
 };
 use support::action_queue::ActionQueue;
@@ -85,13 +86,16 @@ impl Harness {
             )
             .unwrap();
 
-        let client = TestClient::new(ObexL2capConfig {
-            obex: ObexConfig {
-                srm: client_srm,
-                ..ObexConfig::default()
+        let client = TestClient::new(BipClientConfig {
+            obex: ObexL2capConfig {
+                obex: ObexConfig {
+                    srm: client_srm,
+                    ..ObexConfig::default()
+                },
+                security: Some(SecurityRequirements::NONE),
+                ..ObexL2capConfig::DEFAULT
             },
-            security: Some(SecurityRequirements::NONE),
-            ..ObexL2capConfig::DEFAULT
+            ..BipClientConfig::DEFAULT
         })
         .unwrap();
         let server = TestServer::new(ObexL2capConfig {
@@ -520,14 +524,17 @@ fn malformed_headers_are_reported_without_panicking() {
 fn security_requirements_block_connection_until_satisfied() {
     let now = Instant::from_micros(0);
     let pair = Pair::new(1024);
-    let mut client = TestClient::new(ObexL2capConfig {
-        security: Some(SecurityRequirements {
-            authentication: true,
-            encryption: true,
-            mitm_protection: false,
-            authorization: false,
-        }),
-        ..ObexL2capConfig::DEFAULT
+    let mut client = TestClient::new(BipClientConfig {
+        obex: ObexL2capConfig {
+            security: Some(SecurityRequirements {
+                authentication: true,
+                encryption: true,
+                mitm_protection: false,
+                authorization: false,
+            }),
+            ..ObexL2capConfig::DEFAULT
+        },
+        ..BipClientConfig::DEFAULT
     })
     .unwrap();
     client
@@ -540,7 +547,7 @@ fn security_requirements_block_connection_until_satisfied() {
             },
         )
         .unwrap();
-    client.connect(now, pair.handle).unwrap();
+    client.connect_direct(now, pair.handle, PSM).unwrap();
     let mut events = Vec::new();
     while let Some(event) = client.poll_event() {
         if let BipClientEvent::SecurityRequired { .. } = event {
@@ -567,7 +574,7 @@ fn security_requirements_block_connection_until_satisfied() {
             },
         )
         .unwrap();
-    assert_eq!(client.state(), bt_classic_obex::ObexState::Discovering);
+    assert_eq!(client.state(), bt_classic_obex::ObexState::Connecting);
 }
 
 #[test]

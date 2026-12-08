@@ -133,11 +133,14 @@ Where the implementation lives. Paths are relative to the repository root.
 - `bt-classic-obex/src/protocol.rs` — the pure `ObexSession` state machine:
   operation tracking, continuation, headers, bounded body streaming, SRM/SRMP,
   and response timeouts, with no transport state.
-- `bt-classic-obex/src/l2cap.rs` — the `ObexL2cap` adapter: SDP discovery,
-  PSM/MTU and security policy, `register_psms`, and the L2CAP lifecycle.
+- `bt-classic-obex/src/l2cap.rs` — the `ObexL2cap` adapter: PSM/MTU and
+  security policy, `register_psms`, and the L2CAP lifecycle.
 - `bt-classic-obex/src/rfcomm.rs` — the `ObexRfcomm` adapter: 3-byte OBEX stream
   reassembly, RFCOMM server channel policy, shared-`RfcommSession` actions, and
   credit/WouldBlock send retry.
+- `bt-classic-obex/src/sdp.rs` — bearer-aware OBEX records, `BearerInfo`,
+  `BearerPreference`, and the `ObexDiscovery` client driver shared by the OBEX
+  client facades.
 - `bt-classic-obex/src/action.rs` — `ObexAction`, `RfcommObexAction`, apply
   helpers, and `ObexActionSource`.
 - `bt-classic-obex/src/bip.rs` — BIP Image Pull client/server helpers over the

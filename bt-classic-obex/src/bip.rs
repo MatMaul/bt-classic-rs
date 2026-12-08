@@ -7,8 +7,9 @@
 //! typed BIP helpers on top of the generic [`crate::ObexSession`].
 
 use bt_classic_core::{
-    ConnHandle, CoreEventHandler, Event, HostOps, Instant, L2capAction, Listening, OwnerId,
-    Registrar, SecurityRequirements, Status, Timeline, Uuid, sdp::well_known,
+    ConnHandle, CoreEventHandler, Event, HostOps, Instant, L2capAction, L2capEvent, LinkEvent,
+    Listening, OwnerId, Registrar, SdpEvent, SecurityRequirements, Status, Timeline, Uuid,
+    sdp::{SDP_PSM, well_known},
 };
 
 pub use crate::sdp;
@@ -277,6 +278,32 @@ pub enum BipClientEvent<'a> {
     Error(Error),
 }
 
+/// BIP Image Pull client configuration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BipClientConfig {
+    /// OBEX L2CAP transport policy.
+    pub obex: ObexL2capConfig,
+    /// Service UUID searched during SDP discovery.
+    pub discovery_uuid: Uuid,
+    /// Maximum SDP response size.
+    pub sdp_max_bytes: u16,
+}
+
+impl BipClientConfig {
+    /// The default configuration.
+    pub const DEFAULT: Self = Self {
+        obex: ObexL2capConfig::DEFAULT,
+        discovery_uuid: well_known::IMAGING_RESPONDER,
+        sdp_max_bytes: 512,
+    };
+}
+
+impl Default for BipClientConfig {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// A BIP Image Pull client.
 pub struct BipClient<
     const PACKET: usize = 512,
@@ -286,6 +313,10 @@ pub struct BipClient<
     const OUT: usize = 2,
 > {
     session: ObexL2cap<PACKET, BODY, ACTIONS, EVENTS, OUT>,
+    discovery: sdp::ObexDiscovery<sdp::RecordInfo>,
+    handle: Option<ConnHandle>,
+    error: Option<Error>,
+    now: Instant,
     active: Option<BipObjectType>,
 }
 
@@ -316,35 +347,61 @@ impl<
 > BipClient<PACKET, BODY, ACTIONS, EVENTS, OUT>
 {
     /// Creates a BIP Image Pull client configured for AVRCP cover art.
-    pub fn new(mut config: ObexL2capConfig) -> Result<Self, Error> {
-        config.obex.target = Some(COVER_ART_TARGET);
+    pub fn new(config: BipClientConfig) -> Result<Self, Error> {
+        let mut obex = config.obex;
+        obex.obex.target = Some(COVER_ART_TARGET);
         Ok(Self {
-            session: ObexL2cap::new(crate::ObexRole::Client, config)?,
+            session: ObexL2cap::new(crate::ObexRole::Client, obex)?,
+            discovery: sdp::ObexDiscovery::new(
+                config.discovery_uuid,
+                sdp::DISCOVERY_ATTRIBUTES,
+                config.sdp_max_bytes,
+            ),
+            handle: None,
+            error: None,
+            now: Instant::ZERO,
             active: None,
         })
     }
 
     /// Starts BIP service discovery and connects.
-    pub fn connect(
-        &mut self,
-        now: bt_classic_core::Instant,
-        handle: ConnHandle,
-    ) -> Result<(), Error> {
-        self.session.connect(now, handle)
+    ///
+    /// The ACL link must already be established. `handle` is used for the SDP
+    /// search and then for the OBEX channel.
+    pub fn connect(&mut self, now: Instant, handle: ConnHandle) -> Result<(), Error> {
+        self.now = now;
+        if self.discovery.is_active()
+            || !matches!(
+                self.session.state(),
+                ObexState::Idle | ObexState::WaitingForLink | ObexState::WaitingForSecurity
+            )
+        {
+            return Err(Error::UnexpectedState);
+        }
+        self.handle = Some(handle);
+        self.error = None;
+        self.discovery.start(handle).map_err(Error::from)
     }
 
     /// Connects to a known cover-art OBEX PSM.
     pub fn connect_direct(
         &mut self,
-        now: bt_classic_core::Instant,
+        now: Instant,
         handle: ConnHandle,
         psm: u16,
     ) -> Result<(), Error> {
+        self.now = now;
+        self.cancel_discovery();
+        self.handle = Some(handle);
+        self.error = None;
         self.session.connect_direct(now, handle, psm)
     }
 
     /// Closes the connection.
-    pub fn disconnect(&mut self, now: bt_classic_core::Instant) -> Result<(), Error> {
+    pub fn disconnect(&mut self, now: Instant) -> Result<(), Error> {
+        self.now = now;
+        self.cancel_discovery();
+        self.handle = None;
         self.session.disconnect(now)
     }
 
@@ -397,10 +454,14 @@ impl<
         Ok(())
     }
 
-    /// Returns the public session state.
+    /// Returns the public session state, or `Discovering` while SDP is active.
     #[must_use]
     pub const fn state(&self) -> ObexState {
-        self.session.state()
+        if self.discovery.is_active() {
+            ObexState::Discovering
+        } else {
+            self.session.state()
+        }
     }
 
     /// Returns whether the OBEX connection is established.
@@ -439,11 +500,17 @@ impl<
 
     /// Returns the next action to apply to the core.
     pub fn poll_action(&mut self) -> Option<L2capAction<'_>> {
+        if let Some(action) = self.discovery.pop_action() {
+            return Some(action);
+        }
         self.session.poll_action()
     }
 
     /// Returns the next application event.
     pub fn poll_event(&mut self) -> Option<BipClientEvent<'_>> {
+        if let Some(error) = self.error.take() {
+            return Some(BipClientEvent::Error(error));
+        }
         let active = self.active;
         let event = self.session.poll_event()?;
         Some(match event {
@@ -500,22 +567,99 @@ impl<
     }
 
     /// Handles a normalised core event.
-    pub fn handle_core_event(
-        &mut self,
-        now: bt_classic_core::Instant,
-        event: &Event<'_>,
-    ) -> Result<(), Error> {
-        self.session.handle_core_event(now, event)
+    pub fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Error> {
+        self.now = now;
+        self.session.handle_core_event(now, event)?;
+        if matches!(event.link(), Some(LinkEvent::Disconnected { .. })) {
+            self.discovery.reset();
+            self.handle = None;
+        }
+        match event.l2cap() {
+            Some(L2capEvent::Opened {
+                handle,
+                cid,
+                psm,
+                direction,
+                ..
+            }) if psm == SDP_PSM => {
+                self.discovery
+                    .on_channel_opened(handle, cid, psm, direction);
+            }
+            Some(L2capEvent::Closed { cid, .. }) => {
+                let closed_early = self.discovery.on_channel_closed(cid).is_err();
+                if closed_early {
+                    self.discovery.reset();
+                    self.error = Some(Error::NotFound);
+                }
+            }
+            _ => {}
+        }
+        if let Some(sdp) = event.sdp() {
+            self.handle_sdp(sdp)?;
+        }
+        Ok(())
     }
 
     /// Advances time-based state.
-    pub fn handle_timeout(&mut self, now: bt_classic_core::Instant) {
+    pub fn handle_timeout(&mut self, now: Instant) {
+        self.now = now;
         self.session.handle_timeout(now)
     }
 
     /// Returns the next timer deadline.
-    pub fn next_deadline(&self) -> Option<bt_classic_core::Instant> {
+    pub fn next_deadline(&self) -> Option<Instant> {
         self.session.next_deadline()
+    }
+
+    fn cancel_discovery(&mut self) {
+        if self.discovery.is_active() {
+            if let Some(handle) = self.handle {
+                self.discovery.abort(handle);
+            } else {
+                self.discovery.reset();
+            }
+        }
+    }
+
+    fn handle_sdp(&mut self, event: SdpEvent<'_>) -> Result<(), Error> {
+        match event {
+            SdpEvent::ServiceRecord { attributes, .. } => {
+                self.discovery.on_record(
+                    sdp::parse_record(attributes)
+                        .map(|info| info.usable_for_l2cap().then_some(info))
+                        .map_err(|_| sdp::DiscoveryError::NotFound),
+                );
+                Ok(())
+            }
+            SdpEvent::More { handle } => {
+                self.discovery.on_more(handle);
+                Ok(())
+            }
+            SdpEvent::Complete { handle, .. } => {
+                if !self.discovery.is_active() {
+                    return Ok(());
+                }
+                let result = self.discovery.on_complete(handle).map_err(Error::from);
+                match result {
+                    Ok(info) => {
+                        let psm = info.l2cap_psm.unwrap_or(sdp::PSM);
+                        self.handle = Some(handle);
+                        self.session.connect_direct(self.now, handle, psm)
+                    }
+                    Err(error) => {
+                        self.error = Some(error);
+                        Ok(())
+                    }
+                }
+            }
+            SdpEvent::Error { handle, error } => {
+                if self.discovery.is_active() {
+                    let _ = self.discovery.on_error(handle, error);
+                    self.error = Some(Error::Sdp(error));
+                }
+                Ok(())
+            }
+        }
     }
 }
 

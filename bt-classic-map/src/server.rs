@@ -19,7 +19,7 @@ use bt_classic_rfcomm::{RfcommEvent, ServerChannel};
 
 use crate::Error;
 use crate::params::ApplicationParameters;
-use crate::profile::{MAS, MAS_TARGET, MapConfig, MapRequest, ObjectType, ServerEvent};
+use crate::profile::{MAS_TARGET, MapConfig, MapRequest, ObjectType, ServerEvent};
 
 /// A sans-IO MAP MAS server.
 ///
@@ -73,8 +73,6 @@ impl<
                 obex,
                 security: config.security,
                 params: config.l2cap_params,
-                discovery_uuid: MAS,
-                sdp_max_bytes: config.sdp_max_bytes,
             },
             config.mas_psm,
         )?;
@@ -84,9 +82,6 @@ impl<
                 obex,
                 security: config.security,
                 server_channel: config.mas_rfcomm_server_channel,
-                discovery_uuid: MAS,
-                sdp_max_bytes: config.sdp_max_bytes,
-                preference: config.preference,
             },
         )?;
         Ok(Self {

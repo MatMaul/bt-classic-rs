@@ -817,17 +817,22 @@ pub struct ObexL2capConfig {
     pub obex: ObexConfig,
     pub security: Option<SecurityRequirements>,
     pub params: L2capChannelParams,
-    pub discovery_uuid: Uuid,
-    pub sdp_max_bytes: u16,
 }
 
 pub struct ObexRfcommConfig {
     pub obex: ObexConfig,
     pub security: Option<SecurityRequirements>,
     pub server_channel: ServerChannel,
+}
+
+pub struct ObexDiscovery<T: Copy> {
+    /* private core discovery + max SDP response size */
+}
+
+pub struct BipClientConfig {
+    pub obex: ObexL2capConfig,
     pub discovery_uuid: Uuid,
     pub sdp_max_bytes: u16,
-    pub preference: BearerPreference,
 }
 ```
 
@@ -840,14 +845,20 @@ pub struct ObexRfcommConfig {
   second `EVENTS`-sized queue. Adapters use `connected_with_link` to carry their
   own handle through events and `raise_security_required`/`report_error` to
   enqueue adapter-level events in protocol order.
-- `ObexL2cap` owns SDP discovery, PSM/MTU/security policy, `register_psms`, and
-  the connect/accept/listen/disconnect lifecycle. One L2CAP SDU is one OBEX
-  packet. It remains compatible with `Actions::drive`.
+- `ObexL2cap` owns PSM/MTU/security policy, `register_psms`, and the
+  connect/accept/listen/disconnect lifecycle. One L2CAP SDU is one OBEX packet.
+  It remains compatible with `Actions::drive`. Clients use `connect_direct`
+  with a PSM selected from SDP; the adapter does not run discovery itself.
 - `ObexRfcomm` consumes `RfcommEvent` and emits `ObexAction::Rfcomm`. It does
   not own an `RfcommSession`; the application shares one per ACL link with SPP,
   HFP, and PBAP. It reassembles the byte stream by the 3-byte OBEX length,
   handles partial and coalesced packets, and bounds reassembly by the configured
-  packet limit.
+  packet limit. Clients use `connect_channel` with a channel selected from SDP.
+- `ObexDiscovery<T>` is the client-side SDP driver shared by the OBEX facades.
+  It wraps `bt_classic_core::sdp::Discovery<T>`, maps queued actions to
+  `L2capAction`, and carries the SDP response bound. A client facade owns one and
+  feeds it `Event::sdp` and the SDP channel open/close events. `BipClient` owns
+  one internally; PBAP and MAP clients own their own profile-typed instances.
 - Apply RFCOMM actions to the shared session with `RfcommObexAction::apply`.
   After an RFCOMM `Send`, call `send_complete(result)`; `WouldBlock` keeps the
   packet queued and returns the same bytes on the next poll.

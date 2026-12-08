@@ -6,8 +6,8 @@ Bluetooth Classic.
 The crate provides OBEX header and packet codecs; a pure, transport-neutral
 `ObexSession` with CONNECT/DISCONNECT/GET/PUT/ABORT/SETPATH, generic
 `get_with`/`respond_with` headers (including `ApplicationParameters`), Single
-Response Mode, and bounded body streaming; a thin `ObexL2cap` adapter with SDP
-discovery/PSM/MTU/security policy; a thin `ObexRfcomm` adapter that reassembles
+Response Mode, and bounded body streaming; a thin `ObexL2cap` adapter with
+PSM/MTU/security policy; a thin `ObexRfcomm` adapter that reassembles
 the RFCOMM byte stream and emits actions for a shared `RfcommSession`; and
 bearer-aware SDP helpers. BIP Image Pull client/server helpers,
 image-properties parsing, and BIP Imaging Responder records use the L2CAP

@@ -7,7 +7,7 @@
 
 use bt_classic_core::{
     AttributeList, Uuid,
-    sdp::{Discovery as CoreDiscovery, RecordView, well_known},
+    sdp::{RecordView, well_known},
 };
 use bt_classic_obex::sdp::{Bearer, BearerInfo, BearerPreference};
 use bt_classic_rfcomm::ServerChannel;
@@ -224,10 +224,9 @@ pub fn parse_record_with_preference(
     Ok(info)
 }
 
-/// The profile's specialization of the shared SDP discovery machine.
-pub(crate) type Discovery = CoreDiscovery<RecordInfo>;
+/// The profile's specialization of the shared OBEX discovery driver.
+pub(crate) type Discovery = bt_classic_obex::sdp::ObexDiscovery<RecordInfo>;
 
-pub(crate) use bt_classic_core::sdp::DiscoveryAction as SdpAction;
 pub(crate) use bt_classic_core::sdp::DiscoveryError;
 
 static DISCOVERY_ATTRIBUTES: &[bt_classic_core::sdp::AttributeRange] = bt_classic_core::sdp_discovery_attributes![
@@ -238,8 +237,12 @@ static DISCOVERY_ATTRIBUTES: &[bt_classic_core::sdp::AttributeRange] = bt_classi
 
 /// Creates an idle PBAP client discovery.
 #[must_use]
-pub(crate) const fn discovery() -> Discovery {
-    Discovery::new(well_known::PHONEBOOK_ACCESS_PSE, DISCOVERY_ATTRIBUTES)
+pub(crate) const fn discovery(max_bytes: u16) -> Discovery {
+    Discovery::new(
+        well_known::PHONEBOOK_ACCESS_PSE,
+        DISCOVERY_ATTRIBUTES,
+        max_bytes,
+    )
 }
 
 /// Returns the SDP UUID searched by a client.
@@ -251,8 +254,8 @@ pub const fn service_uuid() -> Uuid {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bt_classic_core::Uuid;
     use bt_classic_core::sdp::server;
-    use bt_classic_core::{ConnHandle, Uuid};
 
     #[test]
     fn pse_record_is_valid_and_advertises_pbap() {
@@ -287,7 +290,7 @@ mod tests {
 
     #[test]
     fn discovery_uses_the_pse_uuid() {
-        let machine = discovery();
+        let machine = discovery(512);
         assert_eq!(machine.pattern(), &[PSE]);
         assert!(PSE.matches(Uuid::Uuid16(0x112f)));
         assert!(PCE.matches(Uuid::Uuid16(0x112e)));
@@ -370,14 +373,19 @@ mod tests {
 
     #[test]
     fn failed_discovery_releases_the_sdp_channel() {
+        use bt_classic_core::{ConnHandle, L2capAction};
+
         let handle = ConnHandle::new(0x0001).unwrap();
-        let mut discovery = discovery();
+        let mut discovery = discovery(512);
         discovery.start(handle).unwrap();
-        assert_eq!(discovery.pop_action(), Some(SdpAction::Connect(handle)));
+        assert_eq!(
+            discovery.pop_action(),
+            Some(L2capAction::SdpConnect { handle })
+        );
         discovery.abort(handle);
         assert_eq!(
             discovery.pop_action(),
-            Some(SdpAction::Disconnect(handle)),
+            Some(L2capAction::SdpDisconnect { handle }),
             "a failed discovery must release the SDP channel"
         );
     }

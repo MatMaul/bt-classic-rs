@@ -18,7 +18,7 @@ use bt_classic_rfcomm::{RfcommEvent, ServerChannel};
 
 use crate::Error;
 use crate::params::ApplicationParameters;
-use crate::profile::{ObjectType, PSE, PbapConfig, PbapRequest, ServerEvent, TARGET};
+use crate::profile::{ObjectType, PbapConfig, PbapRequest, ServerEvent, TARGET};
 
 /// A sans-IO Phonebook Access server.
 ///
@@ -72,8 +72,6 @@ impl<
                 obex,
                 security: config.security,
                 params: config.l2cap_params,
-                discovery_uuid: PSE,
-                sdp_max_bytes: config.sdp_max_bytes,
             },
         )?;
         let rfcomm = ObexRfcomm::new(
@@ -82,9 +80,6 @@ impl<
                 obex,
                 security: config.security,
                 server_channel: config.rfcomm_server_channel,
-                discovery_uuid: PSE,
-                sdp_max_bytes: config.sdp_max_bytes,
-                preference: config.preference,
             },
         )?;
         Ok(Self {

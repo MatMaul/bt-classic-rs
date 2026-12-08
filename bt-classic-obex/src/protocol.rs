@@ -359,12 +359,7 @@ impl<const PACKET: usize, const BODY: usize, const EVENTS: usize, const OUT: usi
     /// channel identifiers. `link_id` is opaque to the core and is echoed in
     /// every [`ObexEvent`]; `connection_id_hint` still seeds the server's
     /// `ConnectionId`.
-    pub fn connected_with_link(
-        &mut self,
-        now: Instant,
-        link_id: u32,
-        connection_id_hint: u32,
-    ) {
+    pub fn connected_with_link(&mut self, now: Instant, link_id: u32, connection_id_hint: u32) {
         self.now = now;
         self.link_id = Some(link_id);
         self.connection_id = connection_id_hint;

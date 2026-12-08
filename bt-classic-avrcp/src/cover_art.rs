@@ -17,8 +17,8 @@ use bt_classic_core::{
     SecurityRequirements, Status, Timeline,
 };
 use bt_classic_obex::{
-    BipClient, BipClientEvent, BipObjectType, BipServer, BipServerEvent, ImageHandle,
-    ObexL2capConfig, ObexState, ResponseCode,
+    BipClient, BipClientConfig, BipClientEvent, BipObjectType, BipServer, BipServerEvent,
+    ImageHandle, ObexL2capConfig, ObexState, ResponseCode,
 };
 
 use crate::error::Error;
@@ -383,11 +383,13 @@ impl<
             },
             security: config.security,
             params: config.params,
-            discovery_uuid: bt_classic_core::well_known::IMAGING_RESPONDER,
-            sdp_max_bytes: config.sdp_max_bytes,
         };
         let transport = match role {
-            AvrcpRole::Controller => Transport::Client(BipClient::new(obex)?),
+            AvrcpRole::Controller => Transport::Client(BipClient::new(BipClientConfig {
+                obex,
+                discovery_uuid: bt_classic_core::well_known::IMAGING_RESPONDER,
+                sdp_max_bytes: config.sdp_max_bytes,
+            })?),
             AvrcpRole::Target => Transport::Server(BipServer::new(obex)?),
         };
         Ok(Self {

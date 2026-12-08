@@ -493,8 +493,9 @@ The core provides the bounded `PendingActions` bundle (`PendingL2cap`,
   lazily and enqueue adapter-level security/error events through
   `raise_security_required`/`report_error`, so they do not allocate a second
   full-capacity queue.
-- `l2cap::ObexL2cap` owns SDP discovery, PSM/MTU and security policy,
-  `register_psms`, and the L2CAP lifecycle. One SDU is one OBEX packet.
+- `l2cap::ObexL2cap` owns PSM/MTU and security policy, `register_psms`, and
+  the L2CAP lifecycle. One SDU is one OBEX packet. It has no SDP state; a client
+  facade runs `ObexDiscovery` and calls `connect_direct`.
 - `rfcomm::ObexRfcomm` owns 3-byte OBEX stream reassembly, its server channel,
   security gating, and RFCOMM actions. It does **not** own an `RfcommSession`.
   Applications share one `RfcommSession` per ACL link with SPP, HFP, PBAP, and

@@ -7,8 +7,8 @@
 //! shared `RfcommSession` and applies the RFCOMM actions this facade emits.
 
 use bt_classic_core::{
-    ConnHandle, CoreEventHandler, Event, HostOps, Instant, L2capAction, L2capEvent, LinkEvent,
-    OwnerId, Registrar, SdpEvent, Timeline, sdp::SDP_PSM,
+    ConnHandle, CoreEventHandler, Event, HostOps, Instant, L2capEvent, LinkEvent, OwnerId,
+    Registrar, SdpEvent, Timeline, sdp::SDP_PSM,
 };
 use bt_classic_obex::sdp::{Bearer, BearerPreference};
 use bt_classic_obex::{
@@ -18,10 +18,10 @@ use bt_classic_rfcomm::{RfcommEvent, ServerChannel};
 
 use crate::params::ApplicationParameters;
 use crate::profile::{
-    ClientEvent, ClientState, MAX_PATH, MAX_PATH_ELEMENT, ObjectType, PSE, PbapConfig,
+    ClientEvent, ClientState, MAX_PATH, MAX_PATH_ELEMENT, ObjectType, PbapConfig,
     SETPATH_DONT_CREATE, TARGET,
 };
-use crate::sdp::{self, Discovery, SdpAction};
+use crate::sdp::{self, Discovery};
 use crate::{Error, MAX_SEARCH_VALUE};
 
 struct FolderNavigation {
@@ -90,8 +90,6 @@ impl<
                 obex,
                 security: config.security,
                 params: config.l2cap_params,
-                discovery_uuid: PSE,
-                sdp_max_bytes: config.sdp_max_bytes,
             },
         )?;
         let rfcomm = ObexRfcomm::new(
@@ -100,15 +98,12 @@ impl<
                 obex,
                 security: config.security,
                 server_channel: config.rfcomm_server_channel,
-                discovery_uuid: PSE,
-                sdp_max_bytes: config.sdp_max_bytes,
-                preference: config.preference,
             },
         )?;
         Ok(Self {
             l2cap,
             rfcomm,
-            discovery: sdp::discovery(),
+            discovery: sdp::discovery(config.sdp_max_bytes),
             preference: config.preference,
             bearer: None,
             handle: None,
@@ -477,17 +472,7 @@ impl<
         }
 
         if let Some(action) = self.discovery.pop_action() {
-            return Some(ObexAction::L2cap(match action {
-                SdpAction::Connect(handle) => L2capAction::SdpConnect { handle },
-                SdpAction::Search(handle) => L2capAction::SdpSearch {
-                    handle,
-                    pattern: self.discovery.pattern(),
-                    attributes: self.discovery.attributes(),
-                    max_bytes: self.l2cap.config().sdp_max_bytes,
-                },
-                SdpAction::Continue(handle) => L2capAction::SdpContinue { handle },
-                SdpAction::Disconnect(handle) => L2capAction::SdpDisconnect { handle },
-            }));
+            return Some(ObexAction::L2cap(action));
         }
 
         match self.bearer {

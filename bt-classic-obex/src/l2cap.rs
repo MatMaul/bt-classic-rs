@@ -1,17 +1,19 @@
 //! The L2CAP bearer adapter for the OBEX protocol core.
 //!
 //! One [`ObexL2cap`] owns the transport state for one OBEX connection over one
-//! L2CAP channel: SDP discovery, PSM/MTU policy, security gating, and the
+//! L2CAP channel: PSM/MTU policy, security gating, and the
 //! connect/accept/listen/disconnect lifecycle. It feeds one complete L2CAP SDU
 //! to [`ObexSession::received`] and turns [`ObexSession::poll_packet`] into
 //! [`L2capAction::Send`].
+//!
+//! Service discovery is a client concern and lives in the profile facades.
+//! Callers that already know the peer's PSM use [`ObexL2cap::connect_direct`].
 
 use bt_classic_core::collections::Deque;
 use bt_classic_core::{
     BdAddr, ChannelDirection, ChannelId, ConnHandle, ConnectionResult, CoreEventHandler, Event,
     HostOps, Instant, L2capAction, L2capChannelParams, L2capEvent, LinkEvent, Listening, OwnerId,
-    Psm, PsmPolicy, Registrar, SdpEvent, SecurityRequirements, SecurityState, Status, Timeline,
-    Uuid, sdp::SDP_PSM,
+    Psm, PsmPolicy, Registrar, SecurityRequirements, SecurityState, Status, Timeline,
 };
 
 use crate::error::Error;
@@ -19,7 +21,6 @@ use crate::profile::{
     GetRequest, ObexConfig, ObexEvent, ObexRole, ObexState, PutRequest, ResponseSpec,
 };
 use crate::protocol::{DisconnectReason, ObexSession};
-use crate::sdp::{self, Discovery, SdpAction};
 
 /// L2CAP bearer policy for one OBEX connection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,10 +31,6 @@ pub struct ObexL2capConfig {
     pub security: Option<SecurityRequirements>,
     /// L2CAP parameters for the OBEX channel.
     pub params: L2capChannelParams,
-    /// Service UUID searched during client discovery.
-    pub discovery_uuid: Uuid,
-    /// Maximum SDP response size.
-    pub sdp_max_bytes: u16,
 }
 
 impl ObexL2capConfig {
@@ -47,8 +44,6 @@ impl ObexL2capConfig {
             authorization: false,
         }),
         params: L2capChannelParams::basic(bt_classic_core::DEFAULT_MTU),
-        discovery_uuid: bt_classic_core::well_known::IMAGING_RESPONDER,
-        sdp_max_bytes: 512,
     };
 
     /// Returns the PSM policy for inbound OBEX channels.
@@ -70,20 +65,16 @@ impl Default for ObexL2capConfig {
 
 #[derive(Clone, Copy, Debug)]
 enum QueuedAction {
-    SdpConnect(ConnHandle),
-    SdpSearch(ConnHandle),
-    SdpContinue(ConnHandle),
-    SdpDisconnect(ConnHandle),
-    L2capConnect {
+    Connect {
         handle: ConnHandle,
         psm: u16,
         params: L2capChannelParams,
     },
-    L2capAccept {
+    Accept {
         cid: ChannelId,
         params: L2capChannelParams,
     },
-    L2capReject {
+    Reject {
         cid: ChannelId,
         result: ConnectionResult,
     },
@@ -114,10 +105,8 @@ pub struct ObexL2cap<
     connect_requested: bool,
     connect_psm: Option<u16>,
     listening: bool,
-    discovery: Discovery,
     actions: Deque<QueuedAction, ACTIONS>,
     now: Instant,
-    discovery_deadline: Option<Instant>,
 }
 
 /// The default L2CAP OBEX adapter capacities.
@@ -182,10 +171,8 @@ impl<
             connect_requested: false,
             connect_psm: None,
             listening: false,
-            discovery: sdp::discovery(config.discovery_uuid),
             actions: Deque::new(),
             now: Instant::ZERO,
-            discovery_deadline: None,
         })
     }
 
@@ -285,28 +272,6 @@ impl<
     #[must_use]
     pub const fn protocol_errors(&self) -> u32 {
         self.core.protocol_errors()
-    }
-
-    /// Starts a client session by discovering the peer's service over SDP.
-    pub fn connect(&mut self, now: Instant, handle: ConnHandle) -> Result<(), Error> {
-        self.now = now;
-        if self.role != ObexRole::Client {
-            return Err(Error::UnexpectedState);
-        }
-        if !matches!(
-            self.state,
-            ObexState::Idle | ObexState::WaitingForLink | ObexState::WaitingForSecurity
-        ) {
-            return Err(Error::UnexpectedState);
-        }
-        self.handle = Some(handle);
-        self.connect_requested = true;
-        self.connect_psm = None;
-        if !self.security_satisfied() {
-            self.require_security();
-            return Ok(());
-        }
-        self.begin_discovery(handle)
     }
 
     /// Starts a client session against a known OBEX PSM.
@@ -520,97 +485,26 @@ impl<
                 L2capEvent::TxReady { .. } => Ok(()),
             };
         }
-        let Some(sdp) = event.sdp() else {
-            return Ok(());
-        };
-        match sdp {
-            SdpEvent::ServiceRecord { attributes, .. } => {
-                self.discovery.on_record(
-                    sdp::parse_record(attributes)
-                        .map(|info| info.usable_for_l2cap().then_some(info))
-                        .map_err(|_| sdp::DiscoveryError::NotFound),
-                );
-                Ok(())
-            }
-            SdpEvent::More { handle } => {
-                self.discovery.on_more(handle);
-                self.drain_sdp()
-            }
-            SdpEvent::Complete { handle, .. } => {
-                if !self.discovery.is_active() {
-                    return Ok(());
-                }
-                let result = self.discovery.on_complete(handle).map_err(Error::from);
-                self.drain_sdp()?;
-                match result {
-                    Ok(info) => {
-                        let psm = info.l2cap_psm.unwrap_or(sdp::PSM);
-                        self.begin_connect(handle, psm)
-                    }
-                    Err(error) => {
-                        self.state = ObexState::Idle;
-                        self.core.report_error(error);
-                        Err(error)
-                    }
-                }
-            }
-            SdpEvent::Error { handle, error } => {
-                if !self.discovery.is_active() {
-                    return Ok(());
-                }
-                let _ = self.discovery.on_error(handle, error);
-                self.drain_sdp()?;
-                self.state = ObexState::Idle;
-                self.core.report_error(Error::Sdp(error));
-                Err(Error::Sdp(error))
-            }
-        }
+        Ok(())
     }
 
     /// Advances time-based state.
     pub fn handle_timeout(&mut self, now: Instant) {
         self.now = now;
-        if let Some(deadline) = self.discovery_deadline
-            && Instant::reached(now, deadline)
-        {
-            self.discovery_deadline = None;
-            if let Some(handle) = self.handle {
-                self.discovery.abort(handle);
-                let _ = self.drain_sdp();
-            } else {
-                self.discovery.reset();
-            }
-            self.state = ObexState::Idle;
-            self.core.report_error(Error::Timeout);
-        }
         self.core.handle_timeout(now);
         self.sync_state();
     }
 
     /// Returns the next timer deadline.
     pub fn next_deadline(&self) -> Option<Instant> {
-        match (self.discovery_deadline, self.core.next_deadline()) {
-            (Some(a), Some(b)) => Some(if Instant::reached(b, a) { b } else { a }),
-            (Some(a), None) => Some(a),
-            (None, Some(b)) => Some(b),
-            (None, None) => None,
-        }
+        self.core.next_deadline()
     }
 
     /// Returns the next action to apply to the core.
     pub fn poll_action(&mut self) -> Option<L2capAction<'_>> {
         if let Some(action) = self.actions.pop_front() {
             return Some(match action {
-                QueuedAction::SdpConnect(handle) => L2capAction::SdpConnect { handle },
-                QueuedAction::SdpSearch(handle) => L2capAction::SdpSearch {
-                    handle,
-                    pattern: self.discovery.pattern(),
-                    attributes: self.discovery.attributes(),
-                    max_bytes: self.config.sdp_max_bytes,
-                },
-                QueuedAction::SdpContinue(handle) => L2capAction::SdpContinue { handle },
-                QueuedAction::SdpDisconnect(handle) => L2capAction::SdpDisconnect { handle },
-                QueuedAction::L2capConnect {
+                QueuedAction::Connect {
                     handle,
                     psm,
                     params,
@@ -619,8 +513,8 @@ impl<
                     psm,
                     params,
                 },
-                QueuedAction::L2capAccept { cid, params } => L2capAction::Accept { cid, params },
-                QueuedAction::L2capReject { cid, result } => L2capAction::Reject { cid, result },
+                QueuedAction::Accept { cid, params } => L2capAction::Accept { cid, params },
+                QueuedAction::Reject { cid, result } => L2capAction::Reject { cid, result },
             });
         }
 
@@ -640,9 +534,7 @@ impl<
     /// Returns whether an action is queued.
     #[must_use]
     pub fn has_action(&self) -> bool {
-        !self.actions.is_empty()
-            || self.core.current_packet().is_some()
-            || self.discovery.is_active()
+        !self.actions.is_empty() || self.core.current_packet().is_some()
     }
 
     /// Returns whether an application event is queued.
@@ -743,7 +635,7 @@ impl<
             if let Some(psm) = self.connect_psm {
                 self.begin_connect(handle, psm)
             } else {
-                self.begin_discovery(handle)
+                Ok(())
             }
         } else if self.role == ObexRole::Server && self.listening {
             self.state = ObexState::Listening;
@@ -767,26 +659,26 @@ impl<
         }
         self.handle = Some(handle);
         if self.role != ObexRole::Server || !self.listening {
-            return self.push_action(QueuedAction::L2capReject {
+            return self.push_action(QueuedAction::Reject {
                 cid,
                 result: ConnectionResult::NoResourcesAvailable,
             });
         }
         if self.cid.is_some() {
-            return self.push_action(QueuedAction::L2capReject {
+            return self.push_action(QueuedAction::Reject {
                 cid,
                 result: ConnectionResult::NoResourcesAvailable,
             });
         }
         if !self.security_satisfied() {
             self.require_security();
-            return self.push_action(QueuedAction::L2capReject {
+            return self.push_action(QueuedAction::Reject {
                 cid,
                 result: ConnectionResult::SecurityBlock,
             });
         }
         self.state = ObexState::Connecting;
-        self.push_action(QueuedAction::L2capAccept {
+        self.push_action(QueuedAction::Accept {
             cid,
             params: self.config.params,
         })
@@ -800,13 +692,8 @@ impl<
         mtu: u16,
         direction: ChannelDirection,
     ) -> Result<(), Error> {
-        if psm == SDP_PSM {
-            if self.role != ObexRole::Client || direction != ChannelDirection::Outbound {
-                return Ok(());
-            }
-            self.discovery
-                .on_channel_opened(handle, cid, psm, direction);
-            return self.drain_sdp();
+        if psm == bt_classic_core::sdp::SDP_PSM {
+            return Ok(());
         }
 
         let expected = self.connect_psm.unwrap_or(self.local_psm.get());
@@ -842,13 +729,6 @@ impl<
     }
 
     fn on_channel_closed(&mut self, cid: ChannelId, reason: Status) -> Result<(), Error> {
-        if let Err(error) = self.discovery.on_channel_closed(cid).map_err(Error::from) {
-            self.core.report_error(error);
-            if self.role == ObexRole::Client && matches!(self.state, ObexState::Discovering) {
-                self.state = ObexState::Idle;
-                self.discovery_deadline = None;
-            }
-        }
         if self.cid != Some(cid) {
             return Ok(());
         }
@@ -865,39 +745,14 @@ impl<
         Ok(())
     }
 
-    fn begin_discovery(&mut self, handle: ConnHandle) -> Result<(), Error> {
-        self.discovery
-            .start_with(handle, self.config.discovery_uuid)?;
-        self.state = ObexState::Discovering;
-        self.discovery_deadline = Some(self.now.wrapping_add(self.config.obex.response_timeout));
-        self.drain_sdp()
-    }
-
     fn begin_connect(&mut self, handle: ConnHandle, psm: u16) -> Result<(), Error> {
         self.connect_psm = Some(psm);
         self.state = ObexState::Connecting;
-        self.discovery_deadline = None;
-        self.push_action(QueuedAction::L2capConnect {
+        self.push_action(QueuedAction::Connect {
             handle,
             psm,
             params: self.config.params,
         })
-    }
-
-    fn drain_sdp(&mut self) -> Result<(), Error> {
-        while let Some(action) = self.discovery.pop_action() {
-            match action {
-                SdpAction::Connect(handle) => self.push_action(QueuedAction::SdpConnect(handle))?,
-                SdpAction::Search(handle) => self.push_action(QueuedAction::SdpSearch(handle))?,
-                SdpAction::Continue(handle) => {
-                    self.push_action(QueuedAction::SdpContinue(handle))?
-                }
-                SdpAction::Disconnect(handle) => {
-                    self.push_action(QueuedAction::SdpDisconnect(handle))?
-                }
-            }
-        }
-        Ok(())
     }
 
     fn sync_state(&mut self) {
@@ -942,7 +797,6 @@ impl<
     }
 
     fn reset_link(&mut self) {
-        self.discovery.reset();
         self.handle = None;
         self.addr = None;
         self.cid = None;
@@ -951,7 +805,6 @@ impl<
         self.awaiting_security = false;
         self.connect_requested = false;
         self.connect_psm = None;
-        self.discovery_deadline = None;
         self.actions.clear();
         self.core.set_bearer_max_packet(0);
         self.state = if self.listening {

@@ -10,9 +10,10 @@
 //! HFP, AVRCP, and RFCOMM records.
 
 use bt_classic_core::{
-    AttributeList, Uuid,
+    AttributeList, AttributeRange, ChannelDirection, ChannelId, ConnHandle, L2capAction, Uuid,
     sdp::{
-        Discovery as CoreDiscovery, RecordView, protocol_psm, protocol_rfcomm_channel, well_known,
+        Discovery as CoreDiscovery, RecordView, SdpError, protocol_psm, protocol_rfcomm_channel,
+        well_known,
     },
 };
 
@@ -330,21 +331,132 @@ pub fn parse_record_with_preference(
     Ok(info)
 }
 
-/// The profile's specialization of the shared SDP discovery machine.
-pub(crate) type Discovery = CoreDiscovery<RecordInfo>;
-
 pub(crate) use bt_classic_core::sdp::DiscoveryAction as SdpAction;
 pub(crate) use bt_classic_core::sdp::DiscoveryError;
 
-static DISCOVERY_ATTRIBUTES: &[bt_classic_core::sdp::AttributeRange] = bt_classic_core::sdp_discovery_attributes![
-    bt_classic_core::sdp::AttributeRange::single(ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST),
-    bt_classic_core::sdp::AttributeRange::single(GOEP_L2CAP_PSM),
+pub(crate) static DISCOVERY_ATTRIBUTES: &[AttributeRange] = bt_classic_core::sdp_discovery_attributes![
+    AttributeRange::single(ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST),
+    AttributeRange::single(GOEP_L2CAP_PSM),
 ];
 
-/// Creates an idle OBEX client discovery for `uuid`.
-#[must_use]
-pub(crate) const fn discovery(uuid: Uuid) -> Discovery {
-    Discovery::new(uuid, DISCOVERY_ATTRIBUTES)
+/// An OBEX client-side SDP discovery driver.
+///
+/// This wraps the core [`CoreDiscovery`] state machine and turns its queued
+/// actions into [`L2capAction`] values, so every OBEX client facade drives
+/// service discovery the same way. The adapter types (`ObexL2cap`,
+/// `ObexRfcomm`) own no discovery state; the client facade owns one of these
+/// and calls [`Self::start`] before opening its bearer.
+pub struct ObexDiscovery<T: Copy> {
+    inner: CoreDiscovery<T>,
+    max_bytes: u16,
+}
+
+impl<T: Copy> ObexDiscovery<T> {
+    /// Creates an idle discovery for `pattern` and `attributes`.
+    #[must_use]
+    pub const fn new(pattern: Uuid, attributes: &'static [AttributeRange], max_bytes: u16) -> Self {
+        Self {
+            inner: CoreDiscovery::new(pattern, attributes),
+            max_bytes,
+        }
+    }
+
+    /// Starts discovery on `handle` using the configured pattern.
+    pub fn start(&mut self, handle: ConnHandle) -> Result<(), DiscoveryError> {
+        self.inner.start(handle)
+    }
+
+    /// Starts discovery on `handle` with a different search pattern.
+    pub fn start_with(&mut self, handle: ConnHandle, uuid: Uuid) -> Result<(), DiscoveryError> {
+        self.inner.start_with(handle, uuid)
+    }
+
+    /// Returns whether discovery is in progress.
+    #[must_use]
+    pub const fn is_active(&self) -> bool {
+        self.inner.is_active()
+    }
+
+    /// Abandons an active discovery and queues a channel close.
+    pub fn abort(&mut self, handle: ConnHandle) {
+        self.inner.abort(handle);
+    }
+
+    /// Resets discovery without queueing an action.
+    pub fn reset(&mut self) {
+        self.inner.reset();
+    }
+
+    /// Adopts a locally initiated SDP channel and queues the search.
+    pub fn on_channel_opened(
+        &mut self,
+        handle: ConnHandle,
+        cid: ChannelId,
+        psm: u16,
+        direction: ChannelDirection,
+    ) {
+        self.inner.on_channel_opened(handle, cid, psm, direction);
+    }
+
+    /// Handles the close of the channel discovery owns.
+    pub fn on_channel_closed(&mut self, cid: ChannelId) -> Result<(), DiscoveryError> {
+        self.inner.on_channel_closed(cid)
+    }
+
+    /// Records a parsed service record.
+    pub fn on_record(&mut self, result: Result<Option<T>, DiscoveryError>) {
+        self.inner.on_record(result);
+    }
+
+    /// Completes discovery, queues the channel close, and returns the record.
+    pub fn on_complete(&mut self, handle: ConnHandle) -> Result<T, DiscoveryError> {
+        self.inner.on_complete(handle)
+    }
+
+    /// Queues a continuation after a partial response.
+    pub fn on_more(&mut self, handle: ConnHandle) {
+        self.inner.on_more(handle);
+    }
+
+    /// Abandons discovery after an SDP transaction error.
+    #[must_use]
+    pub fn on_error(&mut self, handle: ConnHandle, error: SdpError) -> DiscoveryError {
+        self.inner.on_error(handle, error)
+    }
+
+    /// Returns the next action to apply to the core, if any.
+    pub fn pop_action(&mut self) -> Option<L2capAction<'_>> {
+        let action = self.inner.pop_action()?;
+        Some(match action {
+            SdpAction::Connect(handle) => L2capAction::SdpConnect { handle },
+            SdpAction::Search(handle) => L2capAction::SdpSearch {
+                handle,
+                pattern: self.inner.pattern(),
+                attributes: self.inner.attributes(),
+                max_bytes: self.max_bytes,
+            },
+            SdpAction::Continue(handle) => L2capAction::SdpContinue { handle },
+            SdpAction::Disconnect(handle) => L2capAction::SdpDisconnect { handle },
+        })
+    }
+
+    /// Returns whether an action is queued.
+    #[must_use]
+    pub fn has_action(&self) -> bool {
+        self.inner.has_action()
+    }
+
+    /// Returns the current service search pattern.
+    #[must_use]
+    pub fn pattern(&self) -> &[Uuid] {
+        self.inner.pattern()
+    }
+
+    /// Returns the attribute ranges to request.
+    #[must_use]
+    pub const fn attributes(&self) -> &'static [AttributeRange] {
+        self.inner.attributes()
+    }
 }
 
 #[cfg(test)]
@@ -357,15 +469,22 @@ mod tests {
         use bt_classic_core::ConnHandle;
 
         let handle = ConnHandle::new(0x0001).unwrap();
-        let mut discovery = discovery(well_known::IMAGING_RESPONDER);
+        let mut discovery = ObexDiscovery::<RecordInfo>::new(
+            well_known::IMAGING_RESPONDER,
+            DISCOVERY_ATTRIBUTES,
+            512,
+        );
         discovery
             .start_with(handle, well_known::IMAGING_RESPONDER)
             .unwrap();
-        assert_eq!(discovery.pop_action(), Some(SdpAction::Connect(handle)));
+        assert_eq!(
+            discovery.pop_action(),
+            Some(L2capAction::SdpConnect { handle })
+        );
         discovery.abort(handle);
         assert_eq!(
             discovery.pop_action(),
-            Some(SdpAction::Disconnect(handle)),
+            Some(L2capAction::SdpDisconnect { handle }),
             "a failed discovery must release the SDP channel"
         );
         discovery.abort(handle);
@@ -405,7 +524,11 @@ mod tests {
 
     #[test]
     fn default_discovery_uses_the_requested_uuid() {
-        let machine = discovery(well_known::IMAGING_RESPONDER);
+        let machine = ObexDiscovery::<RecordInfo>::new(
+            well_known::IMAGING_RESPONDER,
+            DISCOVERY_ATTRIBUTES,
+            512,
+        );
         assert_eq!(machine.pattern(), &[well_known::IMAGING_RESPONDER]);
     }
 
