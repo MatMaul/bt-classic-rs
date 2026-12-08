@@ -30,7 +30,7 @@ use bt_classic_avrcp::{
 use bt_classic_core::{
     BdAddr, ConnHandle, DEFAULT_MTU, DefaultHost, ErtmParams, Event as CoreEvent, HostConfig,
     Instant, L2capAction, L2capChannelParams, L2capModeMask, OBEX_PSM, PsmPolicy, SdpConfig,
-    ServiceRecord,
+    ServiceRecord, ServiceSet, sdp_services_from_records,
 };
 use bt_classic_obex::bip_imaging_responder_record;
 use bt_classic_tests::support::avrcp::{Seen, seen, seen_cover_art};
@@ -52,7 +52,7 @@ pub const TARGET_FEATURES: u16 = 0x0071;
 static TARGET_RECORD: ServiceRecord =
     avrcp_target_record!(TARGET_FEATURES, bt_classic_avrcp::sdp::AVRCP_VERSION_1_5);
 static TARGET_RECORDS: [ServiceRecord; 1] = [TARGET_RECORD];
-static TARGET_DATABASE: &[ServiceRecord] = &TARGET_RECORDS;
+static TARGET_DATABASE: ServiceSet = sdp_services_from_records![TARGET_RECORDS[0]];
 
 /// The target feature mask used by the AVRCP 1.6 cover-art tests.
 pub const COVER_ART_FEATURES: u16 =
@@ -96,7 +96,8 @@ static COVER_ART_BIP_RECORDS: [ServiceRecord; 1] = [bip_imaging_responder_record
 }];
 static COVER_ART_TARGET_RECORDS: [ServiceRecord; 2] =
     [COVER_ART_AVRCP_RECORD, COVER_ART_BIP_RECORDS[0]];
-static COVER_ART_DATABASE: &[ServiceRecord] = &COVER_ART_TARGET_RECORDS;
+static COVER_ART_DATABASE: ServiceSet =
+    sdp_services_from_records![COVER_ART_TARGET_RECORDS[0], COVER_ART_TARGET_RECORDS[1]];
 
 const CONNECT_TIMEOUT: StdDuration = StdDuration::from_secs(25);
 const EVENT_TIMEOUT: StdDuration = StdDuration::from_secs(25);
@@ -1001,14 +1002,14 @@ fn browsing_params(browsing: bool) -> L2capChannelParams {
 
 fn host_config(role: AvrcpSessionRole, cover_art: bool) -> HostConfig {
     let server = match role {
-        AvrcpSessionRole::Controller => None,
-        AvrcpSessionRole::Target if cover_art => Some(COVER_ART_DATABASE),
-        AvrcpSessionRole::Target => Some(TARGET_DATABASE),
+        AvrcpSessionRole::Controller => ServiceSet::empty(),
+        AvrcpSessionRole::Target if cover_art => COVER_ART_DATABASE,
+        AvrcpSessionRole::Target => TARGET_DATABASE,
     };
     HostConfig {
         auto_accept_connections: role == AvrcpSessionRole::Target,
         sdp: SdpConfig {
-            server,
+            services: server,
             ..SdpConfig::default()
         },
         ..HostConfig::default()

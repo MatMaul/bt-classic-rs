@@ -1,5 +1,6 @@
 //! Configuration and application-owned media buffers.
 
+use bt_classic_core::ServiceSet;
 use bt_classic_rfcomm::RfcommConfig;
 #[cfg(any(
     feature = "hfp-ag",
@@ -170,6 +171,14 @@ pub enum ObexServerConfig {
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
 pub struct Config {
+    /// Local services advertised through SDP.
+    ///
+    /// This is the single source of truth for the SDP database and for the
+    /// bearers the enabled profiles must register. [`ComposedStack::new`](crate::ComposedStack::new)
+    /// rejects a configuration whose RFCOMM channels or PSMs are not advertised
+    /// by one of these services. When empty, SDP is disabled and the
+    /// cross-check is skipped.
+    pub services: ServiceSet,
     /// RFCOMM configuration for the one shared multiplexer.
     ///
     /// The composed stack forces `auto_accept = false` so it can route each
@@ -247,6 +256,7 @@ fn default_hsp_role() -> HspRoleConfig {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            services: ServiceSet::empty(),
             rfcomm: RfcommConfig {
                 auto_accept: false,
                 max_frame_size: DEFAULT_RFCOMM_FRAME_SIZE,
@@ -279,6 +289,7 @@ impl Config {
     #[must_use]
     pub fn empty() -> Self {
         Self {
+            services: ServiceSet::empty(),
             rfcomm: RfcommConfig {
                 auto_accept: false,
                 max_frame_size: DEFAULT_RFCOMM_FRAME_SIZE,
@@ -304,9 +315,29 @@ impl Config {
     /// Validates every local RFCOMM channel and L2CAP PSM binding.
     ///
     /// This is the cheap check [`ComposedStack`](crate::ComposedStack) runs
-    /// before constructing any facade. It reports the two conflicting slots.
+    /// before constructing any facade. It reports the two conflicting slots, and
+    /// when [`Self::services`] is non-empty it also verifies that every planned
+    /// bearer is advertised.
     pub fn validate(&self) -> Result<(), crate::PlanError> {
-        crate::ServicePlan::from_config(self).map(|_| ())
+        let plan = crate::ServicePlan::from_config(self)?;
+        if self.services.is_empty() {
+            return Ok(());
+        }
+        plan.validate_services(self.services.as_slice())
+    }
+
+    /// Returns an [`SdpConfig`](bt_classic_core::SdpConfig) carrying this
+    /// configuration's services.
+    ///
+    /// Use the returned value for the [`Host`](bt_classic_core::Host) that the
+    /// composed stack registers with, so the SDP database and the stack plan
+    /// come from the same registry.
+    #[must_use]
+    pub fn sdp(&self) -> bt_classic_core::SdpConfig {
+        bt_classic_core::SdpConfig {
+            services: self.services,
+            ..bt_classic_core::SdpConfig::default()
+        }
     }
 
     /// Returns whether any enabled profile uses the shared RFCOMM session.

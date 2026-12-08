@@ -16,8 +16,8 @@ use bt_classic_core::{
 
 pub use bt_classic_core::sdp::{
     Attribute, BLUETOOTH_PROFILE_DESCRIPTOR_LIST, BROWSE_GROUP_LIST, PROTOCOL_DESCRIPTOR_LIST,
-    SERVICE_CLASS_ID_LIST, SERVICE_NAME, SERVICE_RECORD_HANDLE, SUPPORTED_FEATURES, ServiceRecord,
-    Value, well_known as sdp_well_known,
+    SERVICE_CLASS_ID_LIST, SERVICE_NAME, SERVICE_RECORD_HANDLE, SUPPORTED_FEATURES, Service,
+    ServiceRecord, Value, well_known as sdp_well_known,
 };
 pub use bt_classic_rfcomm::ServerChannel;
 pub use bt_classic_rfcomm::sdp::{l2cap_protocol, rfcomm_protocol};

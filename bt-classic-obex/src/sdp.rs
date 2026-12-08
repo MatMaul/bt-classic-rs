@@ -23,7 +23,8 @@ use crate::error::Error;
 pub use bt_classic_core::sdp::{
     ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST, Attribute, BLUETOOTH_PROFILE_DESCRIPTOR_LIST,
     BROWSE_GROUP_LIST, GOEP_L2CAP_PSM, PROTOCOL_DESCRIPTOR_LIST, SERVICE_CLASS_ID_LIST,
-    SERVICE_NAME, SERVICE_RECORD_HANDLE, ServiceRecord, Value, well_known as sdp_well_known,
+    SERVICE_NAME, SERVICE_RECORD_HANDLE, Service, ServiceRecord, Value,
+    well_known as sdp_well_known,
 };
 
 /// The L2CAP PSM used by OBEX, BIP, and AVRCP cover art.
@@ -208,7 +209,7 @@ fn bearer_from_protocols(
 ///
 /// `bearer` is `l2cap(psm)`, `rfcomm(channel)`, or `dual(psm, channel)`.
 /// The macro expands to a [`ServiceRecord`] value and composes with
-/// `sdp_records!`. Pass `name: b"..."` to override the default service name.
+/// `sdp_services_from_records!`. Pass `name: b"..."` to override the default service name.
 #[macro_export]
 macro_rules! bip_imaging_responder_record {
     {
@@ -259,6 +260,12 @@ pub static IMAGING_RESPONDER_RECORD: &[ServiceRecord] = &[bip_imaging_responder_
 
 /// Alias used by AVRCP 1.6 cover-art applications.
 pub static COVER_ART_RECORD: &[ServiceRecord] = IMAGING_RESPONDER_RECORD;
+
+/// The default BIP Imaging Responder service.
+pub static IMAGING_RESPONDER_SERVICE: Service = Service::new(&IMAGING_RESPONDER_RECORD[0]);
+
+/// Alias used by AVRCP 1.6 cover-art applications.
+pub static COVER_ART_SERVICE: Service = Service::new(&IMAGING_RESPONDER_RECORD[0]);
 
 /// A validated summary of a BIP service record.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

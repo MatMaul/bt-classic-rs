@@ -52,7 +52,8 @@
 //! - [`security`] — the application-facing link-security manager that answers
 //!   pairing prompts and drives authentication and encryption.
 //! - [`sdp`] — SDP data elements, PDUs, the static server, the client, profile
-//!   UUID constants, and static record composition with `sdp_records!`.
+//!   UUID constants, and the [`Service`]/[`ServiceSet`] registry with
+//!   `sdp_services!` composition.
 //! - [`wire`] — the bounded, fallible byte cursors shared by the protocol
 //!   decoders and slice encoders.
 //! - [`pcm`] — caller-provided PCM ring storage shared by the audio profiles.
@@ -153,7 +154,7 @@ pub use sdp::{
     AttributeRange, Element, ElementIter, ElementType, HFP_HANDLE_RANGE, HID_HANDLE_RANGE,
     HSP_HANDLE_RANGE, MAP_HANDLE_RANGE, OBEX_HANDLE_RANGE, OBEX_PSM, PAN_HANDLE_RANGE,
     PBAP_HANDLE_RANGE, RFCOMM_HANDLE_RANGE, RecordView, SdpConfig, SdpError, SdpRecordError,
-    ServiceRecord, Uuid, Value, well_known,
+    Service, ServiceRecord, ServiceSet, Uuid, Value, well_known,
 };
 pub use security::{
     SecurityAction, SecurityManager, SecurityNotice, SecurityPolicy, SecurityStage,

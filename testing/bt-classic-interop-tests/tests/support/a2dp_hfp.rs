@@ -15,7 +15,8 @@ use std::time::{Duration as StdDuration, Instant as StdInstant};
 
 use bt_classic_a2dp::{A2dpEvent, A2dpSource, SourceConfig, SourceState};
 use bt_classic_core::{
-    DefaultHost, Event as CoreEvent, HostConfig, Instant, SdpConfig, ServiceRecord, sdp_records,
+    DefaultHost, Event as CoreEvent, HostConfig, Instant, SdpConfig, ServiceRecord, ServiceSet,
+    sdp_services_from_records,
 };
 use bt_classic_hfp::ServerChannel;
 use bt_classic_hfp::{AudioCodec, CallState, Error as HfpError};
@@ -73,15 +74,15 @@ static WIDEBAND_HF_RECORDS: [ServiceRecord; 1] = [bt_classic_hfp::hfp_hands_free
     WIDEBAND_HF_FEATURES,
     WIDEBAND_AG_VERSION
 )];
-static AG_DATABASE: &[ServiceRecord] =
-    sdp_records![bt_classic_a2dp::sdp::AUDIO_SOURCE_RECORD, AG_HFP_RECORDS[0]];
-static WIDEBAND_AG_DATABASE: &[ServiceRecord] = sdp_records![
+static AG_DATABASE: ServiceSet =
+    sdp_services_from_records![bt_classic_a2dp::sdp::AUDIO_SOURCE_RECORD, AG_HFP_RECORDS[0]];
+static WIDEBAND_AG_DATABASE: ServiceSet = sdp_services_from_records![
     bt_classic_a2dp::sdp::AUDIO_SOURCE_RECORD,
     WIDEBAND_AG_HFP_RECORDS[0]
 ];
-static HF_DATABASE: &[ServiceRecord] =
-    sdp_records![bt_classic_a2dp::sdp::AUDIO_SOURCE_RECORD, HF_RECORDS[0]];
-static WIDEBAND_HF_DATABASE: &[ServiceRecord] = sdp_records![
+static HF_DATABASE: ServiceSet =
+    sdp_services_from_records![bt_classic_a2dp::sdp::AUDIO_SOURCE_RECORD, HF_RECORDS[0]];
+static WIDEBAND_HF_DATABASE: ServiceSet = sdp_services_from_records![
     bt_classic_a2dp::sdp::AUDIO_SOURCE_RECORD,
     WIDEBAND_HF_RECORDS[0]
 ];
@@ -96,7 +97,7 @@ fn host_config(wideband: bool, local_audio_gateway: bool) -> HostConfig {
     HostConfig {
         accept_incoming_sco: true,
         sdp: SdpConfig {
-            server: Some(server),
+            services: server,
             ..SdpConfig::default()
         },
         ..HostConfig::default()

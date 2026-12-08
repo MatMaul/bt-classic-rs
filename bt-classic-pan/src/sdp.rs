@@ -11,7 +11,7 @@ use bt_classic_core::{
 };
 
 // Re-exported for `pan_record!` and for applications that build records by hand.
-pub use bt_classic_core::sdp::{ServiceRecord, Value, well_known};
+pub use bt_classic_core::sdp::{Service, ServiceRecord, Value, well_known};
 
 use crate::bnep::PanRole;
 use crate::error::Error;
@@ -181,6 +181,15 @@ pub static PANU_RECORD: &[ServiceRecord] = &[pan_record! {
         (SECURITY_DESCRIPTION, Value::Uint16(0)),
     ],
 }];
+
+/// A default NAP service.
+pub static NAP_SERVICE: Service = Service::new(&NAP_RECORD[0]);
+
+/// A default GN service.
+pub static GN_SERVICE: Service = Service::new(&GN_RECORD[0]);
+
+/// A default PANU service.
+pub static PANU_SERVICE: Service = Service::new(&PANU_RECORD[0]);
 
 /// A validated summary of a PAN service record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

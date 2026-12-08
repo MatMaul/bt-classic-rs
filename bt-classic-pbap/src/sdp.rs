@@ -23,7 +23,7 @@ pub use crate::profile::PSM;
 pub use bt_classic_core::sdp::{
     ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST, Attribute, BLUETOOTH_PROFILE_DESCRIPTOR_LIST,
     BROWSE_GROUP_LIST, PROTOCOL_DESCRIPTOR_LIST, SERVICE_CLASS_ID_LIST, SERVICE_RECORD_HANDLE,
-    ServiceRecord, Value, well_known as sdp_well_known,
+    Service, ServiceRecord, Value, well_known as sdp_well_known,
 };
 
 /// The default feature set advertised by the PSE record.
@@ -41,7 +41,7 @@ pub const PCE_HANDLE: u32 = bt_classic_core::PBAP_HANDLE_RANGE.0 + 1;
 ///
 /// `bearer` is `l2cap(psm)`, `rfcomm(channel)`, or `dual(psm, channel)`.
 /// The macro expands to a [`ServiceRecord`] value and composes with
-/// `sdp_records!`. Pass `name: b"..."` to override the default service name.
+/// `sdp_services_from_records!`. Pass `name: b"..."` to override the default service name.
 #[macro_export]
 macro_rules! pbap_pse_record {
     {
@@ -100,7 +100,7 @@ macro_rules! __pbap_pse_record {
 /// `bearer` is `l2cap(psm)`, `rfcomm(channel)`, `dual(psm, channel)`, or
 /// `none` (no protocol descriptor list).
 /// The macro expands to a [`ServiceRecord`] value and composes with
-/// `sdp_records!`. Pass `name: b"..."` to override the default service name.
+/// `sdp_services_from_records!`. Pass `name: b"..."` to override the default service name.
 #[macro_export]
 macro_rules! pbap_pce_record {
     {
@@ -144,9 +144,9 @@ macro_rules! __pbap_pce_record {
     }};
 }
 
-/// The default Phonebook Access PSE service record on the OBEX PSM.
+/// The default Phonebook Access PSE service record on both OBEX bearers.
 pub static PSE_RECORD: &[ServiceRecord] = &[pbap_pse_record! {
-    bearer: l2cap(PSM),
+    bearer: dual(PSM, crate::profile::DEFAULT_RFCOMM_SERVER_CHANNEL),
     features: DEFAULT_FEATURES,
 }];
 
@@ -154,6 +154,12 @@ pub static PSE_RECORD: &[ServiceRecord] = &[pbap_pse_record! {
 pub static PCE_RECORD: &[ServiceRecord] = &[pbap_pce_record! {
     bearer: none,
 }];
+
+/// The default Phonebook Access PSE service.
+pub static PSE_SERVICE: Service = Service::new(&PSE_RECORD[0]);
+
+/// The Phonebook Access PCE service.
+pub static PCE_SERVICE: Service = Service::new(&PCE_RECORD[0]);
 
 /// A validated summary of a PBAP PSE service record.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -352,7 +358,10 @@ mod tests {
             parse(&RFCOMM[0], BearerPreference::L2capOnly),
             Err(Error::NotFound)
         );
-        static L2CAP: &[ServiceRecord] = PSE_RECORD;
+        static L2CAP: &[ServiceRecord] = &[crate::pbap_pse_record! {
+            bearer: l2cap(PSM),
+            features: SupportedFeatures::ALL,
+        }];
         assert_eq!(
             parse(&L2CAP[0], BearerPreference::RfcommOnly),
             Err(Error::NotFound)

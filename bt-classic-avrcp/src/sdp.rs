@@ -19,7 +19,8 @@ use crate::error::Error;
 pub use bt_classic_core::sdp::{
     ADDITIONAL_PROTOCOL_DESCRIPTOR_LIST, Attribute, BLUETOOTH_PROFILE_DESCRIPTOR_LIST,
     BROWSE_GROUP_LIST, PROTOCOL_DESCRIPTOR_LIST, SERVICE_CLASS_ID_LIST, SERVICE_NAME,
-    SERVICE_RECORD_HANDLE, SUPPORTED_FEATURES, ServiceRecord, Value, well_known as sdp_well_known,
+    SERVICE_RECORD_HANDLE, SUPPORTED_FEATURES, Service, ServiceRecord, Value,
+    well_known as sdp_well_known,
 };
 
 /// The AVRCP profile UUID.
@@ -128,7 +129,7 @@ pub mod target_features {
 ///
 /// `features` is the controller feature mask and `version` the advertised
 /// AVRCP version. The macro expands to a [`ServiceRecord`] value, so it can be
-/// passed directly to `sdp_records!`; use `avrcp_controller_records!` for the
+/// passed directly to `sdp_services_from_records!`; use `avrcp_controller_records!` for the
 /// array form. Pass `name: b"..."` to override the default service name.
 #[macro_export]
 macro_rules! avrcp_controller_record {

@@ -23,11 +23,12 @@ forward-looking plan is in [`PLAN.md`](../PLAN.md).
   follows a peer's ERTM request and settles on Basic when the peer requires it.
 - SCO/eSCO synchronous audio: setup, accept/reject, enhanced eSCO parameters,
   voice settings, bounded per-link TX/RX buffers, and SCO packet credits.
-- SDP server/client with static records and continuation.
+- SDP server/client with a static `ServiceSet` registry and continuation.
 - Profile SDP UUID constants (HSP, HFP, AVRCP, AVCTP, AVDTP, RFCOMM, Serial
   Port, OBEX, BIP, AVRCP cover art, PBAP, MAP, BNEP, and PAN roles), const record
-  constructors, the `sdp_records!` composition macro, and documented per-profile
-  record-handle ranges.
+  constructors, the `sdp_services!` composition macro, and documented per-profile
+  record-handle ranges. A `Service` exposes the bearer endpoints derived from its
+  record, and the composed stack validates its plan against the registry.
 - A2DP/AVDTP/SBC/RTP source and sink, delay reporting, and live
   Bumble/BTstack/Zephyr interoperability. The Zephyr peer covers streams and
   source-driven lifecycle in both directions, plus multi-endpoint discovery,

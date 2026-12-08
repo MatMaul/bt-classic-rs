@@ -17,12 +17,12 @@ use std::time::{Duration as StdDuration, Instant as StdInstant};
 
 use bt_classic_core::{
     DEFAULT_MTU, DefaultHost, ErtmParams, Event as CoreEvent, HostConfig, Instant,
-    L2capChannelParams, ScanEnable, SdpConfig, SecurityRequirements, Status,
+    L2capChannelParams, ScanEnable, SdpConfig, SecurityRequirements, Status, sdp_services,
 };
 use bt_classic_obex::{ObexAction, ObexConfig, ObexOperation, ResponseCode, RfcommObexAction};
 use bt_classic_pbap::{
     ApplicationParameters, DefaultPbapServer, ObjectType, PbapConfig, PbapRequest, ServerEvent,
-    sdp::PSE_RECORD,
+    sdp::PSE_SERVICE,
 };
 use bt_classic_tests::support::l2cap as shared_l2cap;
 
@@ -276,7 +276,7 @@ fn host_config() -> HostConfig {
         scan_enable: ScanEnable::Page,
         auto_accept_connections: true,
         sdp: SdpConfig {
-            server: Some(PSE_RECORD),
+            services: sdp_services![PSE_SERVICE],
             ..SdpConfig::default()
         },
         ..HostConfig::default()

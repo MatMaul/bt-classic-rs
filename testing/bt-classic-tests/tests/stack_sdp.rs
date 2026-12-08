@@ -2,7 +2,7 @@ mod support;
 
 use bt_classic_core::{
     Attribute, AttributeRange, DefaultHost, ElementType, Event, HostConfig, Instant, SdpError,
-    ServiceRecord, Value, well_known,
+    ServiceRecord, ServiceSet, Value, sdp_services_from_records, well_known,
 };
 use support::{fake_controller::FakeController, stack::Pair};
 
@@ -110,9 +110,9 @@ fn drain(stack: &mut DefaultHost) -> Vec<TestEvent> {
     events
 }
 
-fn connected_pair(server_records: Option<&'static [ServiceRecord]>, acl_mtu: u16) -> Pair {
+fn connected_pair(server_records: ServiceSet, acl_mtu: u16) -> Pair {
     let mut server_config = HostConfig::default();
-    server_config.sdp.server = server_records;
+    server_config.sdp.services = server_records;
     let mut pair = Pair::with_configs(acl_mtu, HostConfig::default(), server_config);
 
     pair.a.sdp_connect(pair.now, pair.handle).unwrap();
@@ -144,7 +144,7 @@ fn record_events(events: &[TestEvent]) -> Vec<(u32, Vec<AttributeView>)> {
 
 #[test]
 fn search_finds_a_record() {
-    let mut pair = connected_pair(Some(RECORDS), 1024);
+    let mut pair = connected_pair(sdp_services_from_records![RECORDS[0]], 1024);
     pair.a
         .sdp_search(pair.handle, &[well_known::SERIAL_PORT], 4)
         .unwrap();
@@ -167,7 +167,7 @@ fn search_finds_a_record() {
 
 #[test]
 fn last_response_is_retained_for_diagnostics() {
-    let mut pair = connected_pair(Some(RECORDS), 1024);
+    let mut pair = connected_pair(sdp_services_from_records![RECORDS[0]], 1024);
     pair.a
         .sdp_search_attributes(
             pair.handle,
@@ -199,7 +199,7 @@ fn last_response_is_retained_for_diagnostics() {
 
 #[test]
 fn get_attributes_returns_a_complete_record() {
-    let mut pair = connected_pair(Some(RECORDS), 1024);
+    let mut pair = connected_pair(sdp_services_from_records![RECORDS[0]], 1024);
     pair.a
         .sdp_get_attributes(
             pair.handle,
@@ -244,7 +244,7 @@ fn get_attributes_returns_a_complete_record() {
 
 #[test]
 fn continuation_retrieves_a_large_attribute_list() {
-    let mut pair = connected_pair(Some(RECORDS), 1024);
+    let mut pair = connected_pair(sdp_services_from_records![RECORDS[0]], 1024);
     pair.a
         .sdp_get_attributes(
             pair.handle,
@@ -282,7 +282,7 @@ fn continuation_retrieves_a_large_attribute_list() {
 fn search_matches_a_uuid_in_the_protocol_descriptor_list() {
     // AVCTP peers search for the AVCTP protocol UUID, not the service class
     // UUID. A record matches when the UUID appears anywhere in the record.
-    let mut pair = connected_pair(Some(AVCTP_RECORDS), 1024);
+    let mut pair = connected_pair(sdp_services_from_records![AVCTP_RECORDS[0]], 1024);
     pair.a
         .sdp_search(pair.handle, &[well_known::AVCTP], 4)
         .unwrap();
@@ -301,7 +301,10 @@ fn search_matches_a_uuid_in_the_protocol_descriptor_list() {
 
 #[test]
 fn search_attributes_continues_across_records() {
-    let mut pair = connected_pair(Some(RECORDS_TWO), 1024);
+    let mut pair = connected_pair(
+        sdp_services_from_records![RECORDS_TWO[0], RECORDS_TWO[1]],
+        1024,
+    );
     pair.a
         .sdp_search_attributes(
             pair.handle,
@@ -337,7 +340,7 @@ fn search_attributes_continues_across_records() {
 
 #[test]
 fn request_timeout_is_reported() {
-    let mut pair = connected_pair(Some(RECORDS), 1024);
+    let mut pair = connected_pair(sdp_services_from_records![RECORDS[0]], 1024);
     pair.a
         .sdp_search(pair.handle, &[well_known::SERIAL_PORT], 4)
         .unwrap();
@@ -354,7 +357,7 @@ fn request_timeout_is_reported() {
 
 #[test]
 fn malformed_request_gets_an_error_response() {
-    let mut pair = connected_pair(Some(RECORDS), 1024);
+    let mut pair = connected_pair(sdp_services_from_records![RECORDS[0]], 1024);
     // Service Search Request with an empty parameter length.
     pair.a
         .sdp_send_raw_pdu(pair.handle, &[0x02, 0x00, 0x2a, 0x00, 0x00])
@@ -376,7 +379,7 @@ fn malformed_request_gets_an_error_response() {
 
 #[test]
 fn missing_record_reports_invalid_handle() {
-    let mut pair = connected_pair(Some(RECORDS), 1024);
+    let mut pair = connected_pair(sdp_services_from_records![RECORDS[0]], 1024);
     pair.a
         .sdp_get_attributes(
             pair.handle,
@@ -396,20 +399,19 @@ fn missing_record_reports_invalid_handle() {
 
 #[test]
 fn invalid_server_configuration_is_reported() {
-    static DUPLICATE: &[ServiceRecord] = &[
-        ServiceRecord {
-            handle: 0x000b_0001,
-            attributes: ATTRIBUTES,
-        },
-        ServiceRecord {
-            handle: 0x000b_0001,
-            attributes: ATTRIBUTES,
-        },
-    ];
+    static DUPLICATE_A: ServiceRecord = ServiceRecord {
+        handle: 0x000b_0001,
+        attributes: ATTRIBUTES,
+    };
+    static DUPLICATE_B: ServiceRecord = ServiceRecord {
+        handle: 0x000b_0001,
+        attributes: ATTRIBUTES,
+    };
+    static DUPLICATE: ServiceSet = sdp_services_from_records![DUPLICATE_A, DUPLICATE_B];
     let now = Instant::from_micros(0);
     let controller = FakeController::default();
     let mut config = HostConfig::default();
-    config.sdp.server = Some(DUPLICATE);
+    config.sdp.services = DUPLICATE;
     let mut stack = DefaultHost::new(config);
     let events = drain(&mut stack);
     assert!(events.iter().any(|event| matches!(

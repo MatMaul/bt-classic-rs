@@ -77,23 +77,30 @@ command completion. Revisit only with profiling and a design update.
 signaling requests adds correlation, timeout, and backpressure complexity
 without a demonstrated need.
 
-## D5 — Static SDP database with composition
+## D5 — Static service registry with composition
 
 **Context:** SDP records are needed by every profile, profiles live in separate
-crates, and the default build cannot allocate a dynamic database.
+crates, and the default build cannot allocate a dynamic database. A record and
+the bearer a profile registers must describe the same endpoint.
 
-**Decision:** `SdpConfig.server` is one `&'static [ServiceRecord]`. The
-`sdp_records!` macro composes records from several profile crates into one
-static database. Each profile uses a disjoint record-handle range. Dynamic
-registration remains a post-core extension.
+**Decision:** `SdpConfig.services` is one `ServiceSet`. A `Service` wraps a
+`ServiceRecord` and derives the L2CAP PSMs and RFCOMM channels from that record;
+the same set drives the SDP database and the composed stack's bearer
+validation. The `sdp_services!` macro composes profile `*_SERVICE` values, and
+`sdp_services_from_records!` wraps records. Each profile uses a disjoint
+record-handle range. Dynamic registration remains a post-core extension.
 
-**Consequences:** Records are selected at build time. A multi-profile device must
-compose them statically. The database is validated at startup (unique handles,
-ascending attribute IDs, well-formed `ServiceClassIDList`). Do not allocate the
-server database in a library crate.
+**Consequences:** Records are selected at build time. A multi-profile device
+composes services statically. The registry is validated at startup (unique
+handles, ascending attribute IDs, well-formed `ServiceClassIDList`). When the
+composed stack receives a non-empty registry, it rejects a configuration whose
+RFCOMM channels or PSMs are not advertised by a service. Do not allocate the
+server registry in a library crate.
 
 **Alternatives rejected:** a dynamic registration API is deferred to M11 because
-it needs allocation and would complicate the static, bounded server.
+it needs allocation and would complicate the static, bounded server. A bare
+`&'static [ServiceRecord]` registry was rejected because it does not expose the
+bearer endpoints and cannot be checked against the stack configuration.
 
 ## D6 — Shared `L2capAction` and `PendingActions`
 

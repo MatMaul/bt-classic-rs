@@ -5,8 +5,8 @@ mod support;
 
 use bt_classic_core::{
     Attribute, ConnHandle, Duration, Event, HostConfig, Instant, L2capAction, Listening, PsmPolicy,
-    Role, ScoLinkType, SdpConfig, SecurityRequirements, SecurityState, ServiceRecord, Status,
-    Value, hci::codes::op, sdp::well_known,
+    Role, ScoLinkType, SdpConfig, SecurityRequirements, SecurityState, ServiceRecord, ServiceSet,
+    Status, Value, hci::codes::op, sdp::well_known, sdp_services_from_records,
 };
 use bt_classic_hfp::ServerChannel;
 use bt_classic_hfp::{
@@ -45,25 +45,25 @@ static AG_RECORDS: [ServiceRecord; 1] = [bt_classic_hfp::hfp_audio_gateway_recor
     CVSD_AG_FEATURES,
     0x0105
 )];
-static AG_DATABASE: &[ServiceRecord] = &AG_RECORDS;
+static AG_DATABASE: ServiceSet = sdp_services_from_records![AG_RECORDS[0]];
 static WIDEBAND_AG_RECORDS: [ServiceRecord; 1] = [bt_classic_hfp::hfp_audio_gateway_record!(
     SERVER_CHANNEL,
     WIDEBAND_AG_FEATURES,
     0x0106
 )];
-static WIDEBAND_AG_DATABASE: &[ServiceRecord] = &WIDEBAND_AG_RECORDS;
+static WIDEBAND_AG_DATABASE: ServiceSet = sdp_services_from_records![WIDEBAND_AG_RECORDS[0]];
 static HFP_096_AG_RECORDS: [ServiceRecord; 1] = [bt_classic_hfp::hfp_audio_gateway_record!(
     SERVER_CHANNEL,
     CVSD_AG_FEATURES,
     0x0096
 )];
-static HFP_096_AG_DATABASE: &[ServiceRecord] = &HFP_096_AG_RECORDS;
+static HFP_096_AG_DATABASE: ServiceSet = sdp_services_from_records![HFP_096_AG_RECORDS[0]];
 static HF_RECORDS: [ServiceRecord; 1] = [hfp_hands_free_record!(
     HF_SERVER_CHANNEL,
     CVSD_HF_FEATURES,
     0x0105
 )];
-static HF_DATABASE: &[ServiceRecord] = &HF_RECORDS;
+static HF_DATABASE: ServiceSet = sdp_services_from_records![HF_RECORDS[0]];
 
 // Bumble's Audio Gateway record puts the Audio Gateway service UUID in
 // `BluetoothProfileDescriptorList`, so a lookup of the Hands-Free profile UUID
@@ -108,7 +108,7 @@ static BUMBLE_AG_ATTRIBUTES: [Attribute; 5] = [
 static BUMBLE_AG_RECORD: ServiceRecord =
     ServiceRecord::new(BUMBLE_AG_HANDLE, &BUMBLE_AG_ATTRIBUTES);
 static BUMBLE_AG_RECORDS: [ServiceRecord; 1] = [BUMBLE_AG_RECORD];
-static BUMBLE_AG_DATABASE: &[ServiceRecord] = &BUMBLE_AG_RECORDS;
+static BUMBLE_AG_DATABASE: ServiceSet = sdp_services_from_records![BUMBLE_AG_RECORDS[0]];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum AtOrigin {
@@ -163,10 +163,10 @@ impl Harness {
     fn with_configs(
         agent_config: HfpConfig,
         hands_free_config: HfpConfig,
-        database: &'static [ServiceRecord],
+        database: ServiceSet,
     ) -> Self {
         let mut agent_stack = HostConfig::default();
-        agent_stack.sdp.server = Some(database);
+        agent_stack.sdp.services = database;
 
         let mut pair = Pair::with_configs(1024, agent_stack, HostConfig::default());
         pair.a
@@ -216,9 +216,9 @@ impl Harness {
     /// An Audio Gateway that initiates the SLC to a listening Hands-Free unit.
     fn ag_initiated() -> Self {
         let mut agent_stack = HostConfig::default();
-        agent_stack.sdp.server = Some(AG_DATABASE);
+        agent_stack.sdp.services = AG_DATABASE;
         let mut hands_free_stack = HostConfig::default();
-        hands_free_stack.sdp.server = Some(HF_DATABASE);
+        hands_free_stack.sdp.services = HF_DATABASE;
 
         let mut pair = Pair::with_configs(1024, agent_stack, hands_free_stack);
         pair.a
@@ -1261,7 +1261,7 @@ fn hfp_records_are_valid_for_the_stack() {
         WIDEBAND_AG_FEATURES,
         HFP_VERSION_WIDEBAND
     );
-    static DATABASE: &[ServiceRecord] = &RECORDS;
+    static DATABASE: ServiceSet = sdp_services_from_records![RECORDS[0], RECORDS[1]];
 
     let hands_free = &RECORDS[0];
     let gateway = &RECORDS[1];
@@ -1325,7 +1325,7 @@ fn hfp_records_are_valid_for_the_stack() {
 
     let config = HostConfig {
         sdp: SdpConfig {
-            server: Some(DATABASE),
+            services: DATABASE,
             ..SdpConfig::default()
         },
         ..HostConfig::default()

@@ -32,8 +32,8 @@ use bt_classic_core::{
     AUTH_REQUIREMENT_BONDING, Attribute, BdAddr, ClassOfDevice, ConnHandle, DeviceInfo, Duration,
     EirAdvertisement, Event, Host, HostConfig, InquiryMode, InquiryParams, Instant, IoCapabilities,
     LinkKey, OwnerId, PairingAuthorization, PendingActions, PinCode, Role, RoutedEvent,
-    RoutedHandler, ScanEnable, SdpConfig, SecurityConfig, SecurityManager, ServiceRecord, Status,
-    Value, dispatch, sdp_records, well_known,
+    RoutedHandler, ScanEnable, SdpConfig, SecurityConfig, SecurityManager, ServiceRecord,
+    ServiceSet, Status, Value, dispatch, sdp_services_from_records, well_known,
 };
 use bt_classic_embassy::Application;
 use defmt::{debug, info, warn};
@@ -63,7 +63,7 @@ static AVRCP_TARGET_RECORD: ServiceRecord = bt_classic_avrcp::avrcp_target_recor
     bt_classic_avrcp::sdp::AVRCP_PROFILE_VERSION
 );
 
-static SDP_RECORDS: &[ServiceRecord] = sdp_records![
+static SDP_SERVICES: ServiceSet = sdp_services_from_records![
     PNP_INFORMATION_RECORD,
     AUDIO_SOURCE_RECORD,
     AVRCP_TARGET_RECORD
@@ -239,7 +239,7 @@ pub fn host_config() -> HostConfig {
         // rejected, so a smaller controller cannot wedge the link.
         controller_to_host_flow_control: true,
         sdp: SdpConfig {
-            server: Some(SDP_RECORDS),
+            services: SDP_SERVICES,
             ..SdpConfig::default()
         },
         ..HostConfig::default()

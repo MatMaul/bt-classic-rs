@@ -72,7 +72,10 @@ pub use profile::{
     A2dpEvent, Codec, CodecConfig, MAX_EVENTS, MAX_SBC_CAPABILITIES_LEN, MediaTx,
     encode_sbc_capabilities,
 };
-pub use sdp::{A2DP_RECORDS, AUDIO_SINK_RECORD, AUDIO_SOURCE_RECORD, RecordInfo};
+pub use sdp::{
+    A2DP_RECORDS, A2DP_SERVICES, AUDIO_SINK_RECORD, AUDIO_SINK_SERVICE, AUDIO_SOURCE_RECORD,
+    AUDIO_SOURCE_SERVICE, RecordInfo,
+};
 pub use sink::{A2dpSink, DEFAULT_PCM_SAMPLES, SinkConfig, SinkState, SinkStats};
 pub use source::{A2dpSource, DEFAULT_MEDIA_LEN, DefaultSource, SourceConfig, SourceState};
 

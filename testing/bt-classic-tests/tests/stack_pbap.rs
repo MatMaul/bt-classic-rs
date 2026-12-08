@@ -9,13 +9,13 @@ mod support;
 
 use bt_classic_core::{
     Event as CoreEvent, HostConfig, Instant, PsmPolicy, Role, SdpConfig, SecurityRequirements,
-    Status,
+    Status, sdp_services,
 };
 use bt_classic_obex::{ObexAction, ObexConfig, ObexOperation, ResponseCode, RfcommObexAction};
 use bt_classic_pbap::{
     ApplicationParameters, ClientEvent, ClientState, Error, Listing, ObjectType, PbapClient,
     PbapConfig, PbapRequest, PbapServer, Phonebook, PropertyMask, Repository, SearchProperty,
-    ServerEvent, sdp::PSE_RECORD,
+    ServerEvent, sdp::PSE_SERVICE,
 };
 use support::action_queue::ActionQueue;
 use support::stack::{PEER_A, PEER_B, Pair};
@@ -79,7 +79,7 @@ impl Harness {
         let now = Instant::from_micros(0);
         let server_stack = HostConfig {
             sdp: SdpConfig {
-                server: Some(PSE_RECORD),
+                services: sdp_services![PSE_SERVICE],
                 ..SdpConfig::default()
             },
             ..HostConfig::default()

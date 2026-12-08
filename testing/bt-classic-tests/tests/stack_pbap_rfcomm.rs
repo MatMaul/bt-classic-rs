@@ -9,7 +9,7 @@ mod support;
 
 use bt_classic_core::{
     Event as CoreEvent, HostConfig, Instant, PsmPolicy, Role, SdpConfig, SecurityRequirements,
-    ServiceRecord,
+    ServiceRecord, ServiceSet, sdp_services_from_records,
 };
 use bt_classic_obex::{ObexAction, ObexConfig, ObexOperation, ResponseCode, RfcommObexAction};
 use bt_classic_pbap::{
@@ -35,10 +35,11 @@ fn channel(raw: u8) -> ServerChannel {
 const PHONEBOOK_SIZE: u16 = 1;
 const PHONEBOOK: &[u8] = b"BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Alice\r\nTEL:12345\r\nEND:VCARD\r\n";
 
-static PSE_RECORD: &[ServiceRecord] = &[pbap_pse_record! {
+static PSE_RECORDS: &[ServiceRecord] = &[pbap_pse_record! {
     bearer: rfcomm(SERVER_CHANNEL),
     features: SupportedFeatures::ALL,
 }];
+static PSE_DATABASE: ServiceSet = sdp_services_from_records![PSE_RECORDS[0]];
 
 struct Harness {
     pair: Pair,
@@ -62,7 +63,7 @@ impl Harness {
         let now = Instant::from_micros(0);
         let server_stack = HostConfig {
             sdp: SdpConfig {
-                server: Some(PSE_RECORD),
+                services: PSE_DATABASE,
                 ..SdpConfig::default()
             },
             ..HostConfig::default()

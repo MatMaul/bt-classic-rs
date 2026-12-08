@@ -16,7 +16,7 @@ use std::time::{Duration as StdDuration, Instant as StdInstant};
 
 use bt_classic_core::{
     ConnHandle, DefaultHost, Duration, Event as CoreEvent, HostConfig, Instant, L2capChannelParams,
-    PsmPolicy, ScanEnable, SdpConfig, ServiceRecord, Status,
+    PsmPolicy, ScanEnable, SdpConfig, ServiceRecord, ServiceSet, Status, sdp_services_from_records,
 };
 use bt_classic_rfcomm::{PSM, ServerChannel};
 use bt_classic_spp::{DefaultSpp, Error as SppError, SppConfig, SppEvent, spp_record};
@@ -48,7 +48,7 @@ const EXCHANGE_TIMEOUT: StdDuration = StdDuration::from_secs(20);
 const FINISH_TIMEOUT: StdDuration = StdDuration::from_secs(35);
 
 static SPP_RECORDS: [ServiceRecord; 1] = [spp_record!(SERVER_CHANNEL)];
-static SPP_DATABASE: &[ServiceRecord] = &SPP_RECORDS;
+static SPP_DATABASE: ServiceSet = sdp_services_from_records![SPP_RECORDS[0]];
 
 /// The deterministic payload both sides exchange.
 pub fn exchange_payload() -> Vec<u8> {
@@ -432,7 +432,7 @@ fn host_config(server: bool) -> HostConfig {
             scan_enable: ScanEnable::Page,
             auto_accept_connections: true,
             sdp: SdpConfig {
-                server: Some(SPP_DATABASE),
+                services: SPP_DATABASE,
                 ..SdpConfig::default()
             },
             ..HostConfig::default()

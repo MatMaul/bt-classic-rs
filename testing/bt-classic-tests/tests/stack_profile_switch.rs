@@ -17,7 +17,8 @@ use bt_classic_a2dp::{
     sdp as a2dp_sdp,
 };
 use bt_classic_core::{
-    ConnHandle, Duration, Event, PsmPolicy, Role, ScoLinkType, ServiceRecord, Status, sdp_records,
+    ConnHandle, Duration, Event, PsmPolicy, Role, ScoLinkType, ServiceRecord, ServiceSet, Status,
+    sdp_services_from_records,
 };
 use bt_classic_hfp::{CallState, HfpAudioGateway, HfpConfig, HfpEvent, HfpFacade, HfpHandsFree};
 use bt_classic_tests::support::{
@@ -50,10 +51,11 @@ static HF_RECORDS: [ServiceRecord; 1] = [bt_classic_hfp::hfp_hands_free_record!(
 
 /// The Audio Gateway advertises the A2DP source it streams from and the HFP
 /// Audio Gateway it becomes when a call arrives.
-static AG_DATABASE: &[ServiceRecord] =
-    sdp_records![a2dp_sdp::AUDIO_SOURCE_RECORD, AG_HFP_RECORDS[0]];
+static AG_DATABASE: ServiceSet =
+    sdp_services_from_records![a2dp_sdp::AUDIO_SOURCE_RECORD, AG_HFP_RECORDS[0]];
 /// The headset advertises the A2DP sink and the Hands-Free unit.
-static HF_DATABASE: &[ServiceRecord] = sdp_records![a2dp_sdp::AUDIO_SINK_RECORD, HF_RECORDS[0]];
+static HF_DATABASE: ServiceSet =
+    sdp_services_from_records![a2dp_sdp::AUDIO_SINK_RECORD, HF_RECORDS[0]];
 
 struct Harness {
     pair: Pair,
@@ -87,11 +89,11 @@ impl Harness {
         let mut a_config = bt_classic_core::HostConfig::default();
         let mut b_config = bt_classic_core::HostConfig::default();
         if local_audio_gateway {
-            a_config.sdp.server = Some(AG_DATABASE);
-            b_config.sdp.server = Some(HF_DATABASE);
+            a_config.sdp.services = AG_DATABASE;
+            b_config.sdp.services = HF_DATABASE;
         } else {
-            a_config.sdp.server = Some(HF_DATABASE);
-            b_config.sdp.server = Some(AG_DATABASE);
+            a_config.sdp.services = HF_DATABASE;
+            b_config.sdp.services = AG_DATABASE;
         }
 
         let mut pair = Pair::with_configs(1024, a_config, b_config);

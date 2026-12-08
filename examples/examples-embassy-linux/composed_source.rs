@@ -20,8 +20,8 @@ mod common;
 use bt_classic::stack::{ComposedStack, Config, HfpRoleConfig, HspRoleConfig, Media};
 use bt_classic_core::{
     AUTH_REQUIREMENT_BONDING, BdAddr, ClassOfDevice, Error, Event, Instant, IoCapabilities,
-    LinkKey, Role, RoutedEvent, ScanEnable, SdpConfig, SecurityManager, ServiceRecord,
-    pcm::PcmBuffers, pcm::PcmRing, sdp_records,
+    LinkKey, Role, RoutedEvent, ScanEnable, SdpConfig, SecurityManager, Service, ServiceRecord,
+    ServiceSet, pcm::PcmBuffers, pcm::PcmRing, sdp_services,
 };
 use bt_classic_embassy::{Application, Runner};
 use bt_classic_hfp::{DEFAULT_PCM_SAMPLES, HfpConfig};
@@ -49,12 +49,17 @@ static HFP_RECORD: ServiceRecord =
 static HSP_RECORD: ServiceRecord = bt_classic_hsp::hsp_audio_gateway_record!(HSP_CHANNEL);
 static SPP_RECORD: ServiceRecord = bt_classic_spp::spp_record!(SPP_CHANNEL);
 
-static SDP_RECORDS: &[ServiceRecord] = sdp_records![
-    bt_classic_a2dp::AUDIO_SOURCE_RECORD,
-    AVRCP_TARGET_RECORD,
-    HFP_RECORD,
-    HSP_RECORD,
-    SPP_RECORD,
+static AVRCP_TARGET_SERVICE: Service = Service::new(&AVRCP_TARGET_RECORD);
+static HFP_SERVICE: Service = Service::new(&HFP_RECORD);
+static HSP_SERVICE: Service = Service::new(&HSP_RECORD);
+static SPP_SERVICE: Service = Service::new(&SPP_RECORD);
+
+static SDP_SERVICES: ServiceSet = sdp_services![
+    bt_classic_a2dp::AUDIO_SOURCE_SERVICE,
+    AVRCP_TARGET_SERVICE,
+    HFP_SERVICE,
+    HSP_SERVICE,
+    SPP_SERVICE,
 ];
 
 static A2DP_PCM: StaticCell<[i16; bt_classic_a2dp::source::DEFAULT_PCM_SAMPLES]> =
@@ -87,6 +92,7 @@ impl ComposedApp {
         }
 
         let mut config = Config::default();
+        config.services = SDP_SERVICES;
         config.hfp = Some(HfpRoleConfig::AudioGateway(HfpConfig::audio_gateway(
             bt_classic_hfp::ServerChannel::new(HFP_CHANNEL).unwrap(),
         )));
@@ -302,7 +308,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut config = common::host_config("bt-classic composed source");
     config.controller_to_host_flow_control = true;
     config.sdp = SdpConfig {
-        server: Some(SDP_RECORDS),
+        services: SDP_SERVICES,
         ..SdpConfig::default()
     };
     config.security.io_capability = IoCapabilities::NoInputNoOutput;

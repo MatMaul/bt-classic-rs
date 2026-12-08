@@ -17,11 +17,11 @@ use std::time::{Duration as StdDuration, Instant as StdInstant};
 
 use bt_classic_core::{
     ConnHandle, DefaultHost, Event as CoreEvent, HostConfig, Instant, PendingSdp, ScanEnable,
-    SdpConfig, SecurityRequirements, Status,
+    SdpConfig, SecurityRequirements, Status, sdp_services,
 };
 use bt_classic_hid::{
     DefaultHidDevice, DefaultHidHost, HandshakeStatus, HidAction, HidDeviceConfig, HidEvent,
-    HidHostConfig, HidReportRequest, KEYBOARD_RECORD, Protocol, ReportType,
+    HidHostConfig, HidReportRequest, Protocol, ReportType, sdp::KEYBOARD_SERVICE,
 };
 use bt_classic_tests::support::{hid as shared_hid, record::CoreRecord};
 
@@ -447,7 +447,7 @@ fn host_config(role: HidInteropRole) -> HostConfig {
             scan_enable: ScanEnable::Page,
             auto_accept_connections: true,
             sdp: SdpConfig {
-                server: Some(KEYBOARD_RECORD),
+                services: sdp_services![KEYBOARD_SERVICE],
                 ..SdpConfig::default()
             },
             ..HostConfig::default()

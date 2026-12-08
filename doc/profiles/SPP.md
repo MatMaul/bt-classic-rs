@@ -35,8 +35,8 @@ record-handle range (`RFCOMM_HANDLE_RANGE`):
   argument or use `name: b"..."` to override it.
 
 `spp_record!` expands to a `&'static [ServiceRecord; 1]`, like the records in
-the other profile crates. It can be composed with `sdp_records!` and other
-profile records.
+the other profile crates. Wrap it with `Service::new` or compose it with
+`sdp_services_from_records!` alongside other profile services.
 
 Client discovery searches for the Serial Port service class and requests the
 common `sdp_discovery_attributes!` set (class list, protocol list, profile

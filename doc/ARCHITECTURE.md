@@ -726,10 +726,10 @@ does not poll a second outbound packet until that one is delivered.
    reconnect, output reports, and remote wake vary across devices. Mitigation:
    implement boot and report modes, expose SDP flags, and test against a real
    host/device where possible.
-9. **SDP record composition.** The static single-slice database makes
-   multi-profile devices awkward. Mitigation: the `sdp_records!` composition
-   macro and per-profile handle ranges; dynamic registration remains available
-   in M11.
+9. **SDP record composition.** The static registry makes multi-profile devices
+   awkward. Mitigation: the `Service`/`ServiceSet` registry, the `sdp_services!`
+   composition macro, and per-profile handle ranges; dynamic registration remains
+   available in M11.
 10. **Local EIR advertisement.** Controllers may reject `Write Extended Inquiry
     Response`. Mitigation: initialization treats the stage as optional and SDP
     remains authoritative.

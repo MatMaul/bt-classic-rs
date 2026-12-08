@@ -1,19 +1,19 @@
 //! A2DP service records for the core SDP server.
 //!
-//! The core SDP server is profile-agnostic: it serves a `&'static
-//! [ServiceRecord]` supplied through [`bt_classic_core::SdpConfig`]. This module
-//! provides the Audio Source and Audio Sink records recommended by the A2DP
-//! specification.
+//! The core SDP server is profile-agnostic: it serves a
+//! [`ServiceSet`](bt_classic_core::ServiceSet) supplied through
+//! [`bt_classic_core::SdpConfig`]. This module provides the Audio Source and
+//! Audio Sink records recommended by the A2DP specification.
 //!
-//! Register the records for the role a device implements:
+//! Register the services for the role a device implements:
 //!
 //! ```no_run
 //! use bt_classic_a2dp::sdp;
-//! use bt_classic_core::{SdpConfig, HostConfig};
+//! use bt_classic_core::{SdpConfig, HostConfig, sdp_services};
 //!
 //! let config = HostConfig {
 //!     sdp: SdpConfig {
-//!         server: Some(&sdp::A2DP_RECORDS),
+//!         services: sdp_services![sdp::AUDIO_SOURCE_SERVICE, sdp::AUDIO_SINK_SERVICE],
 //!         ..SdpConfig::default()
 //!     },
 //!     ..HostConfig::default()
@@ -37,7 +37,7 @@
 //! [`bt_classic_core::Host::set_eir`].
 
 use bt_classic_core::{
-    AttributeList, ServiceRecord, Uuid,
+    AttributeList, Service, ServiceRecord, Uuid,
     sdp::{RecordView, well_known},
 };
 
@@ -103,7 +103,8 @@ pub mod sink_features {
 /// `SupportedFeatures`.
 ///
 /// The macro expands to a [`ServiceRecord`] value, so it composes with
-/// `sdp_records!`. The caller owns the feature mask and typically passes
+/// `sdp_services_from_records!` or [`Service`](bt_classic_core::Service). The
+/// caller owns the feature mask and typically passes
 /// `sdp::source_features::DEFAULT`. Pass `name: b"..."` to override the
 /// default service name.
 #[macro_export]
@@ -246,6 +247,19 @@ pub static AUDIO_SINK_RECORD: ServiceRecord = AUDIO_SINK;
 /// Both default A2DP service records, suitable for a device that implements
 /// both roles.
 pub static A2DP_RECORDS: [ServiceRecord; 2] = [AUDIO_SOURCE, AUDIO_SINK];
+
+/// The default Audio Source service.
+pub static AUDIO_SOURCE_SERVICE: Service = Service::new(&AUDIO_SOURCE_RECORD);
+
+/// The default Audio Sink service.
+pub static AUDIO_SINK_SERVICE: Service = Service::new(&AUDIO_SINK_RECORD);
+
+/// Both default A2DP services, suitable for a device that implements both
+/// roles.
+pub static A2DP_SERVICES: [Service; 2] = [
+    Service::new(&AUDIO_SOURCE_RECORD),
+    Service::new(&AUDIO_SINK_RECORD),
+];
 
 /// A validated summary of an A2DP service record.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

@@ -463,6 +463,7 @@ pub struct ComposedStack<
     obex: Option<ObexFacade>,
     #[cfg(feature = "map-server")]
     map_notification: Option<DefaultMapNotificationServer>,
+    services: bt_classic_core::ServiceSet,
     plan: ServicePlan,
     marker: core::marker::PhantomData<&'a ()>,
 }
@@ -514,6 +515,10 @@ impl<
     /// cannot silently overwrite a route.
     pub fn new(config: Config, mut media: Media<'a>) -> Result<Self, Error> {
         let plan = ServicePlan::from_config(&config)?;
+        if !config.services.is_empty() {
+            plan.validate_services(config.services.as_slice())?;
+        }
+        let services = config.services;
         let _ = &mut media;
         let mut rfcomm_config = config.rfcomm;
         rfcomm_config.auto_accept = false;
@@ -626,6 +631,7 @@ impl<
             obex,
             #[cfg(feature = "map-server")]
             map_notification,
+            services,
             plan,
             marker: core::marker::PhantomData,
         })
@@ -676,6 +682,16 @@ impl<
     #[must_use]
     pub const fn service_plan(&self) -> &ServicePlan {
         &self.plan
+    }
+
+    /// Returns the service registry used to construct this stack.
+    ///
+    /// Pass the same set to [`bt_classic_core::SdpConfig::services`] when
+    /// constructing the [`Host`](bt_classic_core::Host); the stack has already
+    /// verified that every bearer it registers is advertised by this set.
+    #[must_use]
+    pub const fn services(&self) -> bt_classic_core::ServiceSet {
+        self.services
     }
 
     /// Starts listening and accepting for every enabled profile.

@@ -8,7 +8,7 @@
 use std::time::{Duration as StdDuration, Instant as StdInstant};
 
 use bt_classic_a2dp::{A2dpEvent, A2dpSink, A2dpSource, SourceConfig, sdp};
-use bt_classic_core::{ConnHandle, HostConfig, Instant, Role, ScanEnable};
+use bt_classic_core::{ConnHandle, HostConfig, Instant, Role, ScanEnable, sdp_services};
 pub use bt_classic_tests::support::a2dp::{PSM as A2DP_PSM, narrow_sink_config, policy};
 use bt_classic_tests::support::pcm::pcm_ring_i16;
 
@@ -26,7 +26,7 @@ pub const PACKETS: u32 = 60;
 /// connection.
 pub fn host_config(incoming: bool) -> HostConfig {
     let mut config = HostConfig::default();
-    config.sdp.server = Some(&sdp::A2DP_RECORDS);
+    config.sdp.services = sdp_services![sdp::AUDIO_SOURCE_SERVICE, sdp::AUDIO_SINK_SERVICE];
     if incoming {
         config.scan_enable = ScanEnable::Page;
         config.auto_accept_connections = true;

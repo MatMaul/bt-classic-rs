@@ -60,10 +60,15 @@
 //! # Usage
 //!
 //! ```rust,ignore
-//! let mut stack = ComposedStack::new(Config::default(), Media::new()
+//! let mut config = Config::default();
+//! // The same registry drives SDP and the stack's bearer registration.
+//! config.services = SERVICES;
+//! let sdp = config.sdp();
+//! let mut stack = ComposedStack::new(config, Media::new()
 //!     .with_a2dp(PcmRing::new(&mut A2DP_PCM))
 //!     .with_hfp(PcmBuffers::new(&mut HFP_TX, &mut HFP_RX))
 //!     .with_hsp(PcmBuffers::new(&mut HSP_TX, &mut HSP_RX)))?;
+//! // Build the Host with `HostConfig { sdp, ..Default::default() }`.
 //! // After Event::Ready:
 //! stack.register(&mut core)?;
 //! stack.listen(now)?;

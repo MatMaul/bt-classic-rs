@@ -10,8 +10,9 @@ mod support;
 
 use bt_classic_core::{
     ConnHandle, Event, HostConfig, Instant, L2capAction, Role, SdpConfig, SecurityRequirements,
-    SecurityState, ServiceRecord, Status,
+    SecurityState, ServiceRecord, ServiceSet, Status, sdp_services, sdp_services_from_records,
 };
+use bt_classic_hid::sdp::{KEYBOARD_SERVICE, MOUSE_SERVICE};
 use bt_classic_hid::{
     CONTROL_PSM, HandshakeStatus, HidChannels, HidDevice, HidDeviceConfig, HidEvent, HidHost,
     HidHostConfig, HidReportRequest, HidState, INTERRUPT_PSM, KEYBOARD_RECORD, MOUSE_RECORD,
@@ -88,11 +89,11 @@ struct Harness {
 }
 
 impl Harness {
-    fn new(record: &'static [ServiceRecord], device_protocol: Protocol, report_ids: bool) -> Self {
+    fn new(record: ServiceSet, device_protocol: Protocol, report_ids: bool) -> Self {
         let now = Instant::from_micros(0);
         let device_stack = HostConfig {
             sdp: SdpConfig {
-                server: Some(record),
+                services: record,
                 ..SdpConfig::default()
             },
             ..HostConfig::default()
@@ -317,7 +318,7 @@ impl Harness {
 
 #[test]
 fn host_and_device_exchange_boot_and_report_protocol_traffic() {
-    let mut harness = Harness::new(KEYBOARD_RECORD, Protocol::Report, false);
+    let mut harness = Harness::new(sdp_services![KEYBOARD_SERVICE], Protocol::Report, false);
     harness.start();
 
     let handle = harness.handle();
@@ -440,7 +441,7 @@ fn host_and_device_exchange_boot_and_report_protocol_traffic() {
 
 #[test]
 fn boot_mouse_reports_are_delivered() {
-    let mut harness = Harness::new(MOUSE_RECORD, Protocol::Boot, false);
+    let mut harness = Harness::new(sdp_services![MOUSE_SERVICE], Protocol::Boot, false);
     harness.start();
 
     let handle = harness.handle();
@@ -459,7 +460,11 @@ fn boot_mouse_reports_are_delivered() {
 
 #[test]
 fn report_protocol_uses_report_ids() {
-    let mut harness = Harness::new(REPORT_ID_RECORD, Protocol::Report, true);
+    let mut harness = Harness::new(
+        sdp_services_from_records![REPORT_ID_RECORD[0]],
+        Protocol::Report,
+        true,
+    );
     harness.report_reply = vec![0xab, 0xcd];
     harness.start();
 
@@ -500,7 +505,7 @@ fn report_protocol_uses_report_ids() {
 
 #[test]
 fn malformed_and_unsupported_hidp_messages_are_contained() {
-    let mut harness = Harness::new(KEYBOARD_RECORD, Protocol::Report, false);
+    let mut harness = Harness::new(sdp_services![KEYBOARD_SERVICE], Protocol::Report, false);
     harness.start();
 
     let device_control = harness.device.channels().expect("device channels").control;
@@ -526,7 +531,7 @@ fn malformed_and_unsupported_hidp_messages_are_contained() {
 
 #[test]
 fn device_answers_malformed_control_requests_with_a_handshake() {
-    let mut harness = Harness::new(KEYBOARD_RECORD, Protocol::Report, false);
+    let mut harness = Harness::new(sdp_services![KEYBOARD_SERVICE], Protocol::Report, false);
     harness.start();
     let host_control = harness.host.channels(harness.handle()).unwrap().control;
 
@@ -554,7 +559,11 @@ fn device_answers_malformed_control_requests_with_a_handshake() {
 fn device_reports_a_missing_report_id() {
     // The descriptor declares report IDs, so a GET_REPORT without the ID octet
     // is an invalid report ID rather than a generic malformed request.
-    let mut harness = Harness::new(REPORT_ID_RECORD, Protocol::Report, true);
+    let mut harness = Harness::new(
+        sdp_services_from_records![REPORT_ID_RECORD[0]],
+        Protocol::Report,
+        true,
+    );
     harness.start();
     let host_control = harness.host.channels(harness.handle()).unwrap().control;
     harness.pair.a.l2cap_send(host_control, &[0x41]).unwrap();
@@ -568,7 +577,7 @@ fn device_reports_a_missing_report_id() {
 
 #[test]
 fn device_can_initiate_the_connection() {
-    let mut harness = Harness::new(KEYBOARD_RECORD, Protocol::Report, false);
+    let mut harness = Harness::new(sdp_services![KEYBOARD_SERVICE], Protocol::Report, false);
     harness.start_from_device();
 
     let handle = harness.handle();
@@ -590,7 +599,7 @@ fn device_can_initiate_the_connection() {
 
 #[test]
 fn disconnect_tears_down_both_channels() {
-    let mut harness = Harness::new(KEYBOARD_RECORD, Protocol::Report, false);
+    let mut harness = Harness::new(sdp_services![KEYBOARD_SERVICE], Protocol::Report, false);
     harness.start();
 
     let handle = harness.handle();

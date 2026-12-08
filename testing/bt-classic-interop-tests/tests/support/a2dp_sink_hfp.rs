@@ -18,7 +18,8 @@ use std::time::{Duration as StdDuration, Instant as StdInstant};
 
 use bt_classic_a2dp::{A2dpEvent, A2dpSink, SinkConfig, SinkState};
 use bt_classic_core::{
-    DefaultHost, Event as CoreEvent, HostConfig, Instant, SdpConfig, ServiceRecord, sdp_records,
+    DefaultHost, Event as CoreEvent, HostConfig, Instant, SdpConfig, ServiceRecord, ServiceSet,
+    sdp_services_from_records,
 };
 use bt_classic_hfp::CallState;
 use bt_classic_hfp::ServerChannel;
@@ -64,9 +65,9 @@ static WIDEBAND_HF_RECORDS: [ServiceRecord; 1] = [bt_classic_hfp::hfp_hands_free
     WIDEBAND_HF_FEATURES,
     WIDEBAND_PROFILE_VERSION
 )];
-static HF_DATABASE: &[ServiceRecord] =
-    sdp_records![bt_classic_a2dp::sdp::AUDIO_SINK_RECORD, HF_RECORDS[0]];
-static WIDEBAND_HF_DATABASE: &[ServiceRecord] = sdp_records![
+static HF_DATABASE: ServiceSet =
+    sdp_services_from_records![bt_classic_a2dp::sdp::AUDIO_SINK_RECORD, HF_RECORDS[0]];
+static WIDEBAND_HF_DATABASE: ServiceSet = sdp_services_from_records![
     bt_classic_a2dp::sdp::AUDIO_SINK_RECORD,
     WIDEBAND_HF_RECORDS[0]
 ];
@@ -79,11 +80,11 @@ fn host_config(wideband: bool) -> HostConfig {
         auto_accept_connections: true,
         accept_incoming_sco: true,
         sdp: SdpConfig {
-            server: Some(if wideband {
+            services: if wideband {
                 WIDEBAND_HF_DATABASE
             } else {
                 HF_DATABASE
-            }),
+            },
             ..SdpConfig::default()
         },
         ..HostConfig::default()

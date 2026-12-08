@@ -85,8 +85,8 @@ use bt_classic_avrcp::{AvrcpConfig, AvrcpEvent};
 use bt_classic_core::{
     AUTH_REQUIREMENT_BONDING, AttributeList, BdAddr, ClassOfDevice, ConnHandle, DefaultHost,
     Duration, Error, Event, InquiryParams, Instant, IoCapabilities, LinkKey, RecordView, Role,
-    RoutedEvent, ScanEnable, SdpConfig, SecurityManager, ServiceRecord, Status, pcm::PcmRing,
-    sdp_records,
+    RoutedEvent, ScanEnable, SdpConfig, SecurityManager, Service, ServiceRecord, ServiceSet,
+    Status, pcm::PcmRing, sdp_services,
 };
 use bt_classic_embassy::{Application, Runner};
 use bt_classic_hfp::{
@@ -302,11 +302,15 @@ static HFP_RECORD: ServiceRecord =
     bt_classic_hfp::hfp_audio_gateway_record!(HFP_CHANNEL, AG_FEATURES, AG_VERSION);
 static HSP_RECORD: ServiceRecord = bt_classic_hsp::hsp_audio_gateway_record!(HSP_CHANNEL);
 
-static SDP_RECORDS: &[ServiceRecord] = sdp_records![
-    bt_classic_a2dp::AUDIO_SOURCE_RECORD,
-    AVRCP_TARGET_RECORD,
-    HFP_RECORD,
-    HSP_RECORD,
+static AVRCP_TARGET_SERVICE: Service = Service::new(&AVRCP_TARGET_RECORD);
+static HFP_SERVICE: Service = Service::new(&HFP_RECORD);
+static HSP_SERVICE: Service = Service::new(&HSP_RECORD);
+
+static SDP_SERVICES: ServiceSet = sdp_services![
+    bt_classic_a2dp::AUDIO_SOURCE_SERVICE,
+    AVRCP_TARGET_SERVICE,
+    HFP_SERVICE,
+    HSP_SERVICE,
 ];
 
 // The HFP/HSP PCM rings are statically allocated and borrowed by the gateway.
@@ -1608,7 +1612,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // initial SCO buffer count.
     config.controller_to_host_flow_control = true;
     config.sdp = SdpConfig {
-        server: Some(SDP_RECORDS),
+        services: SDP_SERVICES,
         ..SdpConfig::default()
     };
     config.security.io_capability = IoCapabilities::NoInputNoOutput;

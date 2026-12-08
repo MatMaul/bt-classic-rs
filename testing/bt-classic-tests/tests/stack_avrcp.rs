@@ -16,6 +16,7 @@ use bt_classic_avrcp::{
 use bt_classic_core::{
     ChannelId, ChannelState, DEFAULT_MTU, ErtmParams, Event, HostConfig, Instant, L2capAction,
     L2capChannelParams, L2capMode, L2capModeMask, PsmPolicy, Role, SdpConfig, ServiceRecord,
+    ServiceSet, sdp_services_from_records,
 };
 use bt_classic_obex::{ImageProperties, ResponseCode, bip_imaging_responder_record};
 use bt_classic_tests::support::avrcp::{Seen, seen, seen_cover_art};
@@ -37,7 +38,8 @@ static BIP_RECORDS: [ServiceRecord; 1] = [bip_imaging_responder_record! {
     bearer: l2cap(COVER_ART_PSM),
 }];
 static TARGET_RECORDS: [ServiceRecord; 2] = [AVRCP_RECORD, BIP_RECORDS[0]];
-static TARGET_DATABASE: &[ServiceRecord] = &TARGET_RECORDS;
+static TARGET_DATABASE: ServiceSet =
+    sdp_services_from_records![TARGET_RECORDS[0], TARGET_RECORDS[1]];
 
 struct Harness {
     pair: Pair,
@@ -102,7 +104,7 @@ impl Harness {
     ) -> Self {
         let target_config = HostConfig {
             sdp: SdpConfig {
-                server: Some(TARGET_DATABASE),
+                services: TARGET_DATABASE,
                 ..SdpConfig::default()
             },
             ..HostConfig::default()

@@ -38,6 +38,11 @@ pub const MNS_TARGET: [u8; 16] = [
 
 /// The default OBEX over L2CAP PSM used by MAS.
 pub const PSM: u16 = bt_classic_core::OBEX_PSM;
+
+/// The default RFCOMM server channel advertised by a MAS.
+pub const DEFAULT_MAS_RFCOMM_SERVER_CHANNEL: u8 = 7;
+/// The default RFCOMM server channel advertised by an MNS.
+pub const DEFAULT_MNS_RFCOMM_SERVER_CHANNEL: u8 = 8;
 /// The default OBEX over L2CAP PSM used by MNS.
 pub const MNS_PSM: u16 = 0x1003;
 const _: () = assert!(PSM == Psm::OBEX.get());
@@ -1136,8 +1141,8 @@ impl MapConfig {
         sdp_max_bytes: 512,
         mas_psm: Psm::OBEX,
         mns_psm: Psm::from_static(MNS_PSM),
-        mas_rfcomm_server_channel: ServerChannel::new(7).unwrap(),
-        mns_rfcomm_server_channel: ServerChannel::new(8).unwrap(),
+        mas_rfcomm_server_channel: ServerChannel::new(DEFAULT_MAS_RFCOMM_SERVER_CHANNEL).unwrap(),
+        mns_rfcomm_server_channel: ServerChannel::new(DEFAULT_MNS_RFCOMM_SERVER_CHANNEL).unwrap(),
         preference: bt_classic_obex::sdp::BearerPreference::PreferL2cap,
     };
 }

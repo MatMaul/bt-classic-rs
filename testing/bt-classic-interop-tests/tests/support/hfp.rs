@@ -15,7 +15,9 @@
 use std::ops::{Deref, DerefMut};
 use std::time::Duration as StdDuration;
 
-use bt_classic_core::{BdAddr, HostConfig, Instant, ScanEnable, SdpConfig};
+use bt_classic_core::{
+    BdAddr, HostConfig, Instant, ScanEnable, SdpConfig, ServiceSet, sdp_services_from_records,
+};
 use bt_classic_hfp::ServerChannel;
 use bt_classic_hfp::{AudioCodec, CallState, Error as HfpError, PhoneNumber};
 use bt_classic_hfp::{
@@ -340,25 +342,22 @@ impl LiveAudioDevice for Box<dyn HfpDevice> {
 }
 
 fn host_config(role: HfpRole, wideband: bool) -> HostConfig {
-    let (scan_enable, auto_accept_connections, server): (
-        ScanEnable,
-        bool,
-        Option<&'static [bt_classic_core::ServiceRecord]>,
-    ) = match role {
+    let (scan_enable, auto_accept_connections, server): (ScanEnable, bool, ServiceSet) = match role
+    {
         // The Hands-Free unit advertises its own record so a peer Audio
         // Gateway that queries it (Zephyr, for example) sees the profile
         // version and supported features.
         HfpRole::HandsFree => (
             ScanEnable::None,
             false,
-            Some(if wideband {
+            if wideband {
                 static RECORD: [bt_classic_core::ServiceRecord; 1] =
                     [bt_classic_hfp::hfp_hands_free_record!(
                         SERVER_CHANNEL,
                         WIDEBAND_HF_FEATURES,
                         WIDEBAND_PROFILE_VERSION
                     )];
-                &RECORD
+                sdp_services_from_records![RECORD[0]]
             } else {
                 static RECORD: [bt_classic_core::ServiceRecord; 1] =
                     [bt_classic_hfp::hfp_hands_free_record!(
@@ -366,20 +365,20 @@ fn host_config(role: HfpRole, wideband: bool) -> HostConfig {
                         HF_FEATURES,
                         PROFILE_VERSION
                     )];
-                &RECORD
-            }),
+                sdp_services_from_records![RECORD[0]]
+            },
         ),
         HfpRole::AudioGateway => (
             ScanEnable::Page,
             true,
-            Some(if wideband {
+            if wideband {
                 static RECORD: [bt_classic_core::ServiceRecord; 1] =
                     [bt_classic_hfp::hfp_audio_gateway_record!(
                         SERVER_CHANNEL,
                         WIDEBAND_AG_FEATURES,
                         WIDEBAND_PROFILE_VERSION
                     )];
-                &RECORD
+                sdp_services_from_records![RECORD[0]]
             } else {
                 static RECORD: [bt_classic_core::ServiceRecord; 1] =
                     [bt_classic_hfp::hfp_audio_gateway_record!(
@@ -387,8 +386,8 @@ fn host_config(role: HfpRole, wideband: bool) -> HostConfig {
                         AG_FEATURES,
                         PROFILE_VERSION
                     )];
-                &RECORD
-            }),
+                sdp_services_from_records![RECORD[0]]
+            },
         ),
     };
     HostConfig {
@@ -400,7 +399,7 @@ fn host_config(role: HfpRole, wideband: bool) -> HostConfig {
         scan_enable,
         auto_accept_connections,
         sdp: SdpConfig {
-            server,
+            services: server,
             ..SdpConfig::default()
         },
         ..HostConfig::default()

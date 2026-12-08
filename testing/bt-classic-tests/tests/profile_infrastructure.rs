@@ -9,14 +9,14 @@ mod support;
 use bt_classic_a2dp::sdp as a2dp_sdp;
 use bt_classic_core::{
     ClassOfDevice, DefaultHost, EirAdvertisement, HostConfig, Instant, SdpConfig, ServiceRecord,
-    Uuid,
+    ServiceSet, Uuid,
     hci::codes::op,
     sdp::{
         self, A2DP_HANDLE_RANGE, AVRCP_HANDLE_RANGE, HFP_HANDLE_RANGE, HID_HANDLE_RANGE,
         HSP_HANDLE_RANGE, MAP_HANDLE_RANGE, OBEX_HANDLE_RANGE, OBEX_PSM, PBAP_HANDLE_RANGE,
         RFCOMM_HANDLE_RANGE, well_known,
     },
-    sdp_records,
+    sdp_services_from_records,
 };
 use bt_classic_test_vectors::{EirBuildOp, EirEncodeVector, ProfileKind, ProfileUuid, load};
 use support::fake_controller::FakeController;
@@ -274,7 +274,21 @@ static PBAP_RECORD: ServiceRecord = ServiceRecord::new(PBAP_HANDLE_RANGE.0 + 1, 
 static MAP_MAS_RECORD: ServiceRecord = ServiceRecord::new(MAP_HANDLE_RANGE.0, &[]);
 static MAP_MNS_RECORD: ServiceRecord = ServiceRecord::new(MAP_HANDLE_RANGE.0 + 1, &[]);
 
-static COMBINED_RECORDS: &[ServiceRecord] = sdp_records![
+static COMBINED_RECORDS: &[ServiceRecord] = &[
+    a2dp_sdp::AUDIO_SOURCE_RECORD,
+    a2dp_sdp::AUDIO_SINK_RECORD,
+    HSP_RECORD,
+    HFP_RECORD,
+    AVRCP_RECORD,
+    BIP_RECORD,
+    RFCOMM_RECORD,
+    HID_RECORD,
+    PBAP_RECORD,
+    MAP_MAS_RECORD,
+    MAP_MNS_RECORD,
+];
+
+static COMBINED_SERVICES: ServiceSet = sdp_services_from_records![
     a2dp_sdp::AUDIO_SOURCE_RECORD,
     a2dp_sdp::AUDIO_SINK_RECORD,
     HSP_RECORD,
@@ -295,7 +309,7 @@ fn records_from_several_profiles_compose() {
 
     let config = HostConfig {
         sdp: SdpConfig {
-            server: Some(COMBINED_RECORDS),
+            services: COMBINED_SERVICES,
             ..SdpConfig::default()
         },
         ..HostConfig::default()
@@ -313,9 +327,9 @@ fn records_from_several_profiles_compose() {
 
 #[test]
 fn duplicate_handles_fail_validation() {
-    let duplicate = sdp_records![a2dp_sdp::AUDIO_SOURCE_RECORD, a2dp_sdp::AUDIO_SOURCE_RECORD,];
+    let duplicate = [a2dp_sdp::AUDIO_SOURCE_RECORD, a2dp_sdp::AUDIO_SOURCE_RECORD];
     assert_eq!(
-        sdp::server::validate_records(duplicate),
+        sdp::server::validate_records(&duplicate),
         Err(sdp::SdpError::InvalidServiceRecordHandle)
     );
 }

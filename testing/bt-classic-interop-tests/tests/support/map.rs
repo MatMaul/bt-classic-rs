@@ -20,11 +20,12 @@ use std::time::{Duration as StdDuration, Instant as StdInstant};
 use bt_classic_core::{
     ChannelId, DEFAULT_MTU, DefaultHost, ErtmParams, Event as CoreEvent, HostConfig, Instant,
     L2capAction, L2capChannelParams, ScanEnable, SdpConfig, SecurityRequirements, Status,
+    sdp_services,
 };
 use bt_classic_map::{
     ApplicationParameters, ClientEvent, DefaultMapClient, DefaultMapServer, Folder, FolderListing,
     MapClient, MapConfig, MapRequest, MapServer, MessageListing, NotificationStatus, ObjectType,
-    ReadStatus, ServerEvent, StatusIndicator, sdp::MAS_RECORD,
+    ReadStatus, ServerEvent, StatusIndicator, sdp::MAS_SERVICE,
 };
 use bt_classic_obex::{
     Bytes, ObexAction, ObexConfig, ObexOperation, ResponseCode, RfcommObexAction,
@@ -77,7 +78,7 @@ fn server_host_config() -> HostConfig {
         scan_enable: ScanEnable::Page,
         auto_accept_connections: true,
         sdp: SdpConfig {
-            server: Some(MAS_RECORD),
+            services: sdp_services![MAS_SERVICE],
             ..SdpConfig::default()
         },
         ..HostConfig::default()

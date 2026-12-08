@@ -9,7 +9,7 @@ per-profile service records live in the profile documents under
 
 - SDP server and client over L2CAP PSM `0x0001`.
 - Basic-mode L2CAP is sufficient.
-- Initial server database is static (`&'static [ServiceRecord]`).
+- Initial server registry is static (`ServiceSet` over `ServiceRecord`s).
 - Dynamic registration remains a post-core extension (M11).
 - Client support covers the three request/response pairs and app-driven
   continuation.
@@ -190,29 +190,39 @@ discovery at a time per link.
 - Treat unknown PDU IDs as an error response or drop with a counter.
 - Fuzz all SDP parsers.
 
-## Record composition and registration
+## Record composition and service registration
 
-`SdpConfig.server` accepts one `&'static [ServiceRecord]`. The `sdp_records!`
-macro composes records exported by several profile crates into a single static
-database:
+`SdpConfig.services` accepts one [`ServiceSet`]. A [`Service`] wraps the
+`ServiceRecord` advertised to peers and exposes the L2CAP PSMs and RFCOMM
+channels encoded in that record, so one registry drives both SDP and the
+stack's bearer registration. Profile crates export `*_SERVICE` values and the
+`sdp_services!` macro composes them into a static set:
 
 ```rust
-static DATABASE: &[ServiceRecord] = sdp_records![
-    a2dp::sdp::AUDIO_SINK_RECORD,
-    hfp::sdp::HANDS_FREE_RECORD,
-    avrcp::sdp::TARGET_RECORD,
-    bip::sdp::COVER_ART_RECORD,
+static SERVICES: ServiceSet = sdp_services![
+    a2dp::sdp::AUDIO_SINK_SERVICE,
+    hfp::sdp::HANDS_FREE_SERVICE,
+    avrcp::sdp::TARGET_SERVICE,
+    bip::sdp::COVER_ART_SERVICE,
 ];
 ```
 
-`ServiceRecord::new` and `Attribute::new` are `const` constructors for
-application records. `sdp_record!` expands to a `&'static [ServiceRecord; 1]`;
-`sdp_record_value!` yields the bare `ServiceRecord`, which is the form
-`sdp_records!` takes. Profile record macros follow the same convention: the
-AVRCP `avrcp_*_record!` macros return a `ServiceRecord`, and the
-`avrcp_*_records!` variants return the one-element array. The server validates
-the database when the stack is created: handles must be unique, attribute IDs
+Callers that already have records can use `sdp_services_from_records!`, which
+wraps each record in `Service::new`. `ServiceRecord::new` and `Attribute::new`
+are `const` constructors for application records. `sdp_record!` expands to a
+`&'static [ServiceRecord; 1]`; `sdp_record_value!` yields the bare
+`ServiceRecord`. Profile record macros keep that shape: the AVRCP
+`avrcp_*_record!` macros return a `ServiceRecord`, and the
+`avrcp_*_records!` variants return the one-element array. The registry is
+validated when the stack is created: handles must be unique, attribute IDs
 strictly ascending, and `ServiceClassIDList` well formed.
+
+The composed stack takes the same `ServiceSet` in its `Config`. When the set is
+non-empty, `ComposedStack::new` rejects a configuration whose RFCOMM channels
+or L2CAP PSMs are not advertised by a service, so a profile cannot listen on a
+bearer that peers cannot discover. The stack exposes the validated set through
+`ComposedStack::services` for `HostConfig.sdp`. An empty set disables SDP and
+skips the cross-check.
 
 The specification reserves handles below `0x0001_0000`; `0x0000_0000` is the
 SDP Server service record. Profile crates allocate handles from the disjoint
@@ -222,7 +232,9 @@ ranges documented in `bt-classic-core::sdp` (`A2DP_HANDLE_RANGE`,
 `PAN_HANDLE_RANGE`, `PBAP_HANDLE_RANGE`, and `MAP_HANDLE_RANGE`). Application
 records use handles outside those ranges, for example `0x000b_0001`.
 
-Dynamic SDP registration remains a post-core extension (M11).
+Dynamic SDP registration remains a post-core extension (M11). The `alloc`
+build is the intended home for an owned service source; the static `ServiceSet`
+API is designed so that addition does not change callers.
 
 ## Record views and client discovery
 
@@ -312,11 +324,14 @@ split across continuation chunks; see [Interoperability](INTEROP.md).
 
 ## Known pitfalls
 
-- **SDP composition:** `SdpConfig.server` is one `&'static [ServiceRecord]`.
-  Combine records from separate profile crates with the `sdp_records!` macro;
-  it expands to a `const` block, so it works in both `static` initializers and
-  function scope. Keep handles inside each profile's documented range. Dynamic
-  registration is not implemented.
+- **SDP composition:** `SdpConfig.services` is one `ServiceSet`. Compose
+  profile `*_SERVICE` values with `sdp_services!`, or records with
+  `sdp_services_from_records!`; both expand to a `const` block, so they work in
+  `static` initializers and function scope. Keep handles inside each profile's
+  documented range. Dynamic registration is not implemented.
+- **Service/config coherency:** when `bt-classic-stack`'s `Config.services` is
+  non-empty, every RFCOMM channel and PSM the plan registers must be advertised
+  by a service. Add the matching record or the stack rejects the configuration.
 - **Static SDP DB:** validate record handles and attribute ordering at startup.
 - **SDP service search:** a record matches when every UUID in the search
   pattern appears anywhere in the record, not only in `ServiceClassIDList`.

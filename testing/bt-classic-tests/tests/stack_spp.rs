@@ -6,7 +6,7 @@ mod support;
 
 use bt_classic_core::{
     Duration, Event, HostConfig, Instant, Role, SdpConfig, SecurityRequirements, SecurityState,
-    ServiceRecord, Status,
+    ServiceRecord, ServiceSet, Status, sdp_services_from_records,
 };
 use bt_classic_rfcomm::{RfcommConfig, ServerChannel};
 use bt_classic_spp::{DefaultSpp, Error as SppError, SppConfig, SppEvent, SppState, spp_record};
@@ -25,7 +25,7 @@ fn channel(raw: u8) -> ServerChannel {
 const PAYLOAD_LEN: usize = 300;
 
 static SERVER_RECORDS: [ServiceRecord; 1] = [spp_record!(SERVER_CHANNEL)];
-static SERVER_DATABASE: &[ServiceRecord] = &SERVER_RECORDS;
+static SERVER_DATABASE: ServiceSet = sdp_services_from_records![SERVER_RECORDS[0]];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum AppEvent {
@@ -87,7 +87,7 @@ impl Harness {
 
         let server_stack = HostConfig {
             sdp: SdpConfig {
-                server: Some(SERVER_DATABASE),
+                services: SERVER_DATABASE,
                 ..SdpConfig::default()
             },
             ..HostConfig::default()

@@ -6,7 +6,7 @@
 //! [`ServicePlan`] collects every binding from a [`Config`] and rejects
 //! duplicates before any facade or session is constructed.
 
-use bt_classic_core::Psm;
+use bt_classic_core::{Psm, Service};
 use bt_classic_rfcomm::ServerChannel;
 
 #[cfg(feature = "avrcp-target")]
@@ -99,6 +99,22 @@ pub enum PlanError {
         /// The missing or mis-owned PSM.
         psm: Psm,
         /// The slot expected to own it.
+        slot: Slot,
+    },
+    /// No service advertises an RFCOMM channel the plan must register.
+    #[display("{slot} does not advertise RFCOMM channel {channel}")]
+    ServiceMissingRfcomm {
+        /// The unadvertised RFCOMM channel.
+        channel: ServerChannel,
+        /// The slot that owns the binding.
+        slot: Slot,
+    },
+    /// No service advertises an L2CAP PSM the plan must register.
+    #[display("{slot} does not advertise L2CAP PSM {psm}")]
+    ServiceMissingPsm {
+        /// The unadvertised PSM.
+        psm: Psm,
+        /// The slot that owns the binding.
         slot: Slot,
     },
 }
@@ -277,6 +293,38 @@ impl ServicePlan {
     pub fn psm_bindings(&self) -> impl Iterator<Item = (Slot, Psm)> + '_ {
         self.psms.iter().copied().flatten()
     }
+
+    /// Verifies that every bearer the plan registers is advertised by a
+    /// service record.
+    ///
+    /// The SDP server PSM is reserved by the core and has no service record of
+    /// its own, so it is skipped. The check is one-directional: a record may
+    /// advertise a bearer the local role does not listen on (an AVRCP
+    /// controller advertises the browsing PSM but only opens it outbound).
+    pub fn validate_services(&self, services: &[Service]) -> Result<(), PlanError> {
+        for (slot, channel) in self.rfcomm_bindings() {
+            let advertised = services
+                .iter()
+                .any(|service| service.advertises_rfcomm_channel(channel.get()));
+            if !advertised {
+                return Err(PlanError::ServiceMissingRfcomm { channel, slot });
+            }
+        }
+
+        for (slot, psm) in self.psm_bindings() {
+            if slot == Slot::Sdp {
+                continue;
+            }
+            let advertised = services
+                .iter()
+                .any(|service| service.advertises_l2cap_psm(psm.get()));
+            if !advertised {
+                return Err(PlanError::ServiceMissingPsm { psm, slot });
+            }
+        }
+
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -327,6 +375,48 @@ mod tests {
         ServicePlan::from_config(&Config::default()).unwrap();
     }
 
+    #[cfg(feature = "spp")]
+    #[test]
+    fn services_must_advertise_the_planned_bearers() {
+        use bt_classic_core::sdp::{Attribute, ServiceRecord, Value, well_known};
+        use bt_classic_core::{Service, ServiceSet};
+
+        static CLASSES: &[Value<'static>] = &[Value::Uuid(well_known::SERIAL_PORT)];
+        static L2CAP: &[Value<'static>] = &[Value::Uuid(well_known::L2CAP), Value::Uint16(0x0003)];
+        static RFCOMM: &[Value<'static>] = &[Value::Uuid(well_known::RFCOMM), Value::Uint(5)];
+        static PROTOCOLS: &[Value<'static>] = &[Value::Sequence(L2CAP), Value::Sequence(RFCOMM)];
+        static ATTRIBUTES: &[Attribute] = &[
+            Attribute::new(0x0001, Value::Sequence(CLASSES)),
+            Attribute::new(0x0004, Value::Sequence(PROTOCOLS)),
+        ];
+        static RECORD: ServiceRecord = ServiceRecord::new(0x0006_0001, ATTRIBUTES);
+        static SERVICES: [Service; 1] = [Service::new(&RECORD)];
+        static SET: ServiceSet = ServiceSet::new(&SERVICES);
+
+        let matching = Config {
+            spp: Some(bt_classic_spp::SppConfig::server(channel(5))),
+            ..Config::empty()
+        };
+        ServicePlan::from_config(&matching)
+            .unwrap()
+            .validate_services(SET.as_slice())
+            .unwrap();
+
+        let missing = Config {
+            spp: Some(bt_classic_spp::SppConfig::server(channel(6))),
+            ..Config::empty()
+        };
+        assert_eq!(
+            ServicePlan::from_config(&missing)
+                .unwrap()
+                .validate_services(SET.as_slice()),
+            Err(PlanError::ServiceMissingRfcomm {
+                channel: channel(6),
+                slot: Slot::Spp,
+            })
+        );
+    }
+
     #[cfg(all(feature = "hfp-ag", feature = "spp"))]
     #[test]
     fn config_rejects_two_profiles_on_the_same_rfcomm_channel() {
@@ -368,6 +458,42 @@ mod tests {
                 second: Slot::Obex,
             })
         );
+    }
+
+    #[cfg(feature = "pbap-server")]
+    #[test]
+    fn default_pbap_service_matches_the_default_config() {
+        use bt_classic_core::{Service, ServiceSet};
+
+        let config = Config {
+            obex_server: Some(ObexServerConfig::Pbap(bt_classic_pbap::PbapConfig::DEFAULT)),
+            ..Config::empty()
+        };
+        static SERVICES: [Service; 1] = [bt_classic_pbap::sdp::PSE_SERVICE];
+        ServicePlan::from_config(&config)
+            .unwrap()
+            .validate_services(ServiceSet::new(&SERVICES).as_slice())
+            .unwrap();
+    }
+
+    #[cfg(feature = "map-server")]
+    #[test]
+    fn default_map_services_match_the_default_config() {
+        use bt_classic_core::{Service, ServiceSet};
+
+        let config = Config {
+            obex_server: Some(ObexServerConfig::Map(bt_classic_map::MapConfig::DEFAULT)),
+            map_notification: Some(bt_classic_map::MapConfig::DEFAULT),
+            ..Config::empty()
+        };
+        static SERVICES: [Service; 2] = [
+            bt_classic_map::sdp::MAS_SERVICE,
+            bt_classic_map::sdp::MNS_SERVICE,
+        ];
+        ServicePlan::from_config(&config)
+            .unwrap()
+            .validate_services(ServiceSet::new(&SERVICES).as_slice())
+            .unwrap();
     }
 
     #[cfg(all(feature = "pbap-server", feature = "map-server"))]

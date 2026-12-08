@@ -168,7 +168,8 @@ All parsers are bounded tag or line walkers; malformed input never panics.
 - MNS records use Message Notification Server (`0x1133`) with the same
   `mns_record!` builder and `bearer: l2cap(psm)`, `rfcomm(channel)`, or
   `dual(psm, channel)`.
-- Use `sdp::MAS_RECORD` and `sdp::MNS_RECORD` for the default L2CAP records.
+- Use `sdp::MAS_RECORD` and `sdp::MNS_RECORD` for the default records. They
+  advertise both L2CAP PSMs and the default RFCOMM channels.
 - `mas_record!` and `mns_record!` accept an optional `name: b"..."` override for
   `ServiceName`. `GOEP_L2CAP_PSM_ATTRIBUTE` is an alias of
   `bt_classic_core::sdp::GOEP_L2CAP_PSM`.

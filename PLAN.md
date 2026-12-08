@@ -59,11 +59,13 @@ async runner and a blocking step loop.
   transport, the clock, link keys, PCM capture/playback, and application policy.
 - The core keeps at most one HCI command in flight. L2CAP keeps one SDU buffered
   per channel and direction.
-- The SDP server database is static (`&'static [ServiceRecord]`). The
-  `sdp_records!` macro composes records from several profile crates into one
-  static database, and local EIR advertisement is implemented. Full dynamic
+- The SDP server registry is static (`ServiceSet` over `ServiceRecord`s). A
+  `Service` derives the advertised L2CAP PSMs and RFCOMM channels from its
+  record, and the composed stack validates its bearer plan against the same
+  set. The `sdp_services!` macro composes profile services into one static
+  registry, and local EIR advertisement is implemented. Full dynamic
   registration remains a post-core extension (M11). Profiles must work with
-  static records until then.
+  static services until then.
 - L2CAP basic mode is sufficient for SDP, RFCOMM, and OBEX/BIP. AVCTP uses L2CAP
   basic mode. ERTM is available for A2DP media and for applications that request
   it.

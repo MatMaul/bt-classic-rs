@@ -15,14 +15,16 @@ use super::error::SdpError;
 use super::pdu::{
     self, AttributeRange, MAX_ATTRIBUTE_RANGES, MAX_CONTINUATION_STATE, MAX_SERVICE_UUIDS,
 };
-use super::server::{self, ServerState, ServiceRecord};
+use super::server::ServerState;
+use super::service::ServiceSet;
 
 /// SDP configuration.
 #[derive(Clone, Copy, Debug)]
 pub struct SdpConfig {
-    /// Static service record database. When present and valid, SDP is served on
-    /// PSM `0x0001` and incoming channels are accepted automatically.
-    pub server: Option<&'static [ServiceRecord]>,
+    /// Local services advertised by the SDP server. When non-empty and valid, SDP
+    /// is served on PSM `0x0001` and incoming channels are accepted
+    /// automatically.
+    pub services: ServiceSet,
     /// Maximum time to wait for a response or continuation.
     pub response_timeout: Duration,
     /// Maximum number of continuation rounds for one client transaction.
@@ -32,7 +34,7 @@ pub struct SdpConfig {
 impl Default for SdpConfig {
     fn default() -> Self {
         Self {
-            server: None,
+            services: ServiceSet::empty(),
             response_timeout: Duration::from_secs(30),
             max_continuations: 8,
         }
@@ -40,12 +42,9 @@ impl Default for SdpConfig {
 }
 
 impl SdpConfig {
-    /// Validates the configured server database.
+    /// Validates the configured service registry.
     pub fn validate(&self) -> Result<(), SdpError> {
-        match self.server {
-            Some(records) => server::validate_records(records),
-            None => Ok(()),
-        }
+        self.services.validate()
     }
 }
 
@@ -155,7 +154,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
 
     #[must_use]
     pub(crate) const fn server_enabled(&self) -> bool {
-        self.config_error.is_none() && self.config.server.is_some()
+        self.config_error.is_none() && !self.config.services.is_empty()
     }
 
     #[must_use]
@@ -676,13 +675,17 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         data: &[u8],
         remote_mtu: u16,
     ) -> Option<usize> {
-        let records = self.config.server?;
-        if self.config_error.is_some() {
+        if self.config_error.is_some() || self.config.services.is_empty() {
             return None;
         }
-        let length =
-            self.server
-                .handle_pdu(handle, cid, data, records, remote_mtu, &mut self.tx_scratch);
+        let length = self.server.handle_pdu(
+            handle,
+            cid,
+            data,
+            self.config.services.as_slice(),
+            remote_mtu,
+            &mut self.tx_scratch,
+        );
         self.tx_len = length;
         Some(length)
     }

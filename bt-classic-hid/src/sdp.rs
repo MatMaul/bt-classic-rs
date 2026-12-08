@@ -22,8 +22,8 @@ pub use crate::hidp::{CONTROL_PSM, HIDP_PROTOCOL, INTERRUPT_PSM};
 /// The HIDP protocol UUID advertised in a HID service record.
 pub const HIDP_UUID: Uuid = well_known::HIDP;
 pub use bt_classic_core::sdp::{
-    Attribute, BROWSE_GROUP_LIST, SERVICE_NAME, SERVICE_RECORD_HANDLE, ServiceRecord, Value,
-    well_known as sdp_well_known,
+    Attribute, BROWSE_GROUP_LIST, SERVICE_NAME, SERVICE_RECORD_HANDLE, Service, ServiceRecord,
+    Value, well_known as sdp_well_known,
 };
 
 /// The Human Interface Device service class and profile UUID.
@@ -268,6 +268,12 @@ pub static MOUSE_RECORD: &[ServiceRecord] = &[hid_device_record! {
     normally_connectable: true,
     boot_device: true,
 }];
+
+/// The default boot keyboard service.
+pub static KEYBOARD_SERVICE: Service = Service::new(&KEYBOARD_RECORD[0]);
+
+/// The default boot mouse service.
+pub static MOUSE_SERVICE: Service = Service::new(&MOUSE_RECORD[0]);
 
 /// A validated summary of a HID Device service record.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

@@ -9,12 +9,12 @@ mod support;
 
 use bt_classic_core::{
     Event as CoreEvent, HostConfig, Instant, PsmPolicy, Role, SdpConfig, SecurityRequirements,
-    Status,
+    Status, sdp_services,
 };
 use bt_classic_map::{
     ApplicationParameters, ClientEvent, ClientState, Error, Folder, FolderListing, MapClient,
     MapConfig, MapRequest, MapServer, MessageListing, NotificationStatus, ObjectType, ReadStatus,
-    ServerEvent, StatusIndicator, sdp::MAS_RECORD,
+    ServerEvent, StatusIndicator, sdp::MAS_SERVICE,
 };
 use bt_classic_obex::{ObexAction, ObexConfig, ObexOperation, ResponseCode, RfcommObexAction};
 use support::action_queue::ActionQueue;
@@ -83,7 +83,7 @@ impl Harness {
         let now = Instant::from_micros(0);
         let server_stack = HostConfig {
             sdp: SdpConfig {
-                server: Some(MAS_RECORD),
+                services: sdp_services![MAS_SERVICE],
                 ..SdpConfig::default()
             },
             ..HostConfig::default()

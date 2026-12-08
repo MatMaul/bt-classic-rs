@@ -153,7 +153,7 @@ impl<
         self.sdp.client_response(handle)
     }
 
-    /// Returns the SDP server configuration error, if the static database is
+    /// Returns the SDP server configuration error, if the service registry is
     /// invalid.
     pub const fn sdp_config_error(&self) -> Option<SdpError> {
         self.sdp.config_error()

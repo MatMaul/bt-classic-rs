@@ -89,7 +89,7 @@ pub mod prelude {
         BdAddr, ClassOfDevice, ConnHandle, Duration, Error, Event, Host, HostConfig, HostOps,
         Instant, IoCapabilities, L2capAction, L2capEvent, LinkEvent, LinkKey, OwnerId,
         PendingActions, PinCode, RoutedEvent, SdpConfig, SdpEvent, SecurityManager,
-        SecurityRequirements, ServiceRecord, Status, Uuid, well_known,
+        SecurityRequirements, Service, ServiceRecord, ServiceSet, Status, Uuid, well_known,
     };
-    pub use crate::core::{DefaultHost, sdp_records};
+    pub use crate::core::{DefaultHost, sdp_services, sdp_services_from_records};
 }

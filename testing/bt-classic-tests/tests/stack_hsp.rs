@@ -5,8 +5,8 @@ mod support;
 
 use bt_classic_core::{
     ConnHandle, Duration, Event, HostConfig, Instant, L2capAction, Listening, PsmPolicy, Role,
-    ScoLinkType, SdpConfig, SecurityRequirements, SecurityState, ServiceRecord, Status,
-    sdp::well_known,
+    ScoLinkType, SdpConfig, SecurityRequirements, SecurityState, ServiceRecord, ServiceSet, Status,
+    sdp::well_known, sdp_services_from_records,
 };
 use bt_classic_hsp::{
     DefaultHspHeadset, HspAction, HspAudioGateway, HspConfig, HspEvent, HspFacade, HspHeadset,
@@ -27,9 +27,9 @@ const SERVER_CHANNEL: u8 = 3;
 const HS_SERVER_CHANNEL: u8 = 7;
 
 static AG_RECORDS: [ServiceRecord; 1] = [bt_classic_hsp::hsp_audio_gateway_record!(SERVER_CHANNEL)];
-static AG_DATABASE: &[ServiceRecord] = &AG_RECORDS;
+static AG_DATABASE: ServiceSet = sdp_services_from_records![AG_RECORDS[0]];
 static HS_RECORDS: [ServiceRecord; 1] = [bt_classic_hsp::hsp_headset_record!(HS_SERVER_CHANNEL)];
-static HS_DATABASE: &[ServiceRecord] = &HS_RECORDS;
+static HS_DATABASE: ServiceSet = sdp_services_from_records![HS_RECORDS[0]];
 
 struct Harness {
     pair: Pair,
@@ -57,7 +57,7 @@ impl Harness {
 
     fn with_configs(agent_config: HspConfig, headset_config: HspConfig) -> Self {
         let mut agent_stack = HostConfig::default();
-        agent_stack.sdp.server = Some(AG_DATABASE);
+        agent_stack.sdp.services = AG_DATABASE;
 
         let mut pair = Pair::with_configs(1024, agent_stack, HostConfig::default());
         pair.a
@@ -107,9 +107,9 @@ impl Harness {
     /// An Audio Gateway that initiates the SLC to a listening Headset.
     fn ag_initiated() -> Self {
         let mut agent_stack = HostConfig::default();
-        agent_stack.sdp.server = Some(AG_DATABASE);
+        agent_stack.sdp.services = AG_DATABASE;
         let mut headset_stack = HostConfig::default();
-        headset_stack.sdp.server = Some(HS_DATABASE);
+        headset_stack.sdp.services = HS_DATABASE;
 
         let mut pair = Pair::with_configs(1024, agent_stack, headset_stack);
         pair.a
@@ -657,7 +657,7 @@ fn hsp_records_are_valid_for_the_stack() {
     use bt_classic_hsp::sdp::{HSP_PROFILE, HSP_VERSION, REMOTE_AUDIO_VOLUME_CONTROL};
 
     static RECORDS: [ServiceRecord; 2] = *bt_classic_hsp::hsp_records!(SERVER_CHANNEL);
-    static DATABASE: &[ServiceRecord] = &RECORDS;
+    static DATABASE: ServiceSet = sdp_services_from_records![RECORDS[0], RECORDS[1]];
 
     let headset = &RECORDS[0];
     let gateway = &RECORDS[1];
@@ -702,7 +702,7 @@ fn hsp_records_are_valid_for_the_stack() {
 
     let config = HostConfig {
         sdp: SdpConfig {
-            server: Some(DATABASE),
+            services: DATABASE,
             ..SdpConfig::default()
         },
         ..HostConfig::default()

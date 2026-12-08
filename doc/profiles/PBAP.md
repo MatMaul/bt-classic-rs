@@ -110,7 +110,8 @@ response parameters (`ClientEvent::Response`).
 - PCE: `ServiceClassIDList` contains Phonebook Access PCE (`0x112e`).
   `pbap_pce_record!` accepts `bearer: l2cap(psm)`, `rfcomm(channel)`,
   `dual(psm, channel)`, or `none`.
-- Use `sdp::PSE_RECORD`/`sdp::PCE_RECORD` for the default L2CAP records.
+- Use `sdp::PSE_RECORD`/`sdp::PCE_RECORD` for the default records. The PSE
+  record advertises both the OBEX L2CAP PSM and the default RFCOMM channel.
 - `pbap_pse_record!` and `pbap_pce_record!` accept an optional `name: b"..."`
   override for `ServiceName`. `GOEP_L2CAP_PSM_ATTRIBUTE` is an alias of
   `bt_classic_core::sdp::GOEP_L2CAP_PSM`.

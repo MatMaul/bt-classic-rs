@@ -1,7 +1,7 @@
 //! SDP server: static service records, matching, and continuation.
 //!
-//! The server database is a `&'static [ServiceRecord]` supplied through
-//! [`crate::HostConfig`]. Records are validated when the stack is created.
+//! The server database is a [`ServiceSet`](super::ServiceSet) supplied through
+//! [`crate::HostConfig`]. The set is validated when the stack is created.
 //! Requests are processed synchronously into the caller's bounded buffer.
 
 use crate::collections::Vec;
@@ -12,6 +12,7 @@ use super::Uuid;
 use super::element::Value;
 use super::error::SdpError;
 use super::pdu::{self, AttributeRange, HEADER_LEN, MAX_ATTRIBUTE_RANGES, MAX_SERVICE_UUIDS};
+use super::service::Service;
 
 /// The L2CAP PSM used by SDP.
 pub const SDP_PSM: u16 = 0x0001;
@@ -189,6 +190,42 @@ pub const fn const_validate(record: &ServiceRecord) {
     }
 }
 
+/// Validates one service record.
+///
+/// This is the per-record part of [`validate_records`]. It is also used by the
+/// service registry, which stores records behind [`Service`] wrappers.
+pub fn validate_record(record: &ServiceRecord) -> Result<(), SdpError> {
+    let mut previous_id = None;
+    for attribute in record.attributes {
+        if let Some(previous) = previous_id
+            && attribute.id <= previous
+        {
+            return Err(SdpError::InvalidRequestSyntax);
+        }
+        previous_id = Some(attribute.id);
+
+        if attribute.id == SERVICE_RECORD_HANDLE {
+            match attribute.value {
+                Value::Uint(value) if value == u64::from(record.handle) => {}
+                _ => return Err(SdpError::InvalidServiceRecordHandle),
+            }
+        }
+
+        if attribute.id == SERVICE_CLASS_ID_LIST {
+            let Value::Sequence(values) = attribute.value else {
+                return Err(SdpError::InvalidRequestSyntax);
+            };
+            if values.is_empty() {
+                return Err(SdpError::InvalidRequestSyntax);
+            }
+            if !values.iter().all(|value| matches!(value, Value::Uuid(_))) {
+                return Err(SdpError::InvalidRequestSyntax);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Validates a static service database.
 ///
 /// The check enforces unique record handles, strictly ascending unique
@@ -200,35 +237,7 @@ pub fn validate_records(records: &[ServiceRecord]) -> Result<(), SdpError> {
                 return Err(SdpError::InvalidServiceRecordHandle);
             }
         }
-
-        let mut previous_id = None;
-        for attribute in record.attributes {
-            if let Some(previous) = previous_id
-                && attribute.id <= previous
-            {
-                return Err(SdpError::InvalidRequestSyntax);
-            }
-            previous_id = Some(attribute.id);
-
-            if attribute.id == SERVICE_RECORD_HANDLE {
-                match attribute.value {
-                    Value::Uint(value) if value == u64::from(record.handle) => {}
-                    _ => return Err(SdpError::InvalidServiceRecordHandle),
-                }
-            }
-
-            if attribute.id == SERVICE_CLASS_ID_LIST {
-                let Value::Sequence(values) = attribute.value else {
-                    return Err(SdpError::InvalidRequestSyntax);
-                };
-                if values.is_empty() {
-                    return Err(SdpError::InvalidRequestSyntax);
-                }
-                if !values.iter().all(|value| matches!(value, Value::Uuid(_))) {
-                    return Err(SdpError::InvalidRequestSyntax);
-                }
-            }
-        }
+        validate_record(record)?;
     }
     Ok(())
 }
@@ -319,7 +328,7 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
         _handle: ConnHandle,
         cid: super::ChannelId,
         pdu: &[u8],
-        records: &'static [ServiceRecord],
+        records: &[Service],
         remote_mtu: u16,
         out: &mut [u8],
     ) -> usize {
@@ -367,7 +376,7 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
         &mut self,
         cid: super::ChannelId,
         request: pdu::Request<'_>,
-        records: &'static [ServiceRecord],
+        records: &[Service],
         mtu: usize,
         out: &mut [u8],
     ) -> Result<usize, SdpError> {
@@ -517,7 +526,7 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
     fn write_search_response(
         &mut self,
         transaction: &mut Transaction,
-        records: &'static [ServiceRecord],
+        records: &[Service],
         mtu: usize,
         out: &mut [u8],
     ) -> Result<usize, SdpError> {
@@ -572,7 +581,7 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
     fn write_attribute_response(
         &mut self,
         transaction: &mut Transaction,
-        records: &'static [ServiceRecord],
+        records: &[Service],
         requested_max: u16,
         mtu: usize,
         out: &mut [u8],
@@ -650,7 +659,7 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
     fn write_search_attribute_response(
         &mut self,
         transaction: &mut Transaction,
-        records: &'static [ServiceRecord],
+        records: &[Service],
         requested_max: u16,
         mtu: usize,
         out: &mut [u8],
@@ -686,7 +695,7 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
     fn write_search_attribute_response_whole(
         &mut self,
         transaction: &mut Transaction,
-        records: &'static [ServiceRecord],
+        records: &[Service],
         requested_max: u16,
         mtu: usize,
         out: &mut [u8],
@@ -780,7 +789,7 @@ impl<const MAX_CHANNELS: usize> ServerState<MAX_CHANNELS> {
     fn write_search_attribute_response_split(
         &mut self,
         transaction: &mut Transaction,
-        records: &'static [ServiceRecord],
+        records: &[Service],
         requested_max: u16,
         mtu: usize,
         out: &mut [u8],
@@ -937,7 +946,7 @@ impl Iterator for SelectedAttributes<'_> {
 /// Returns whether the first matching record fits completely in one response,
 /// leaving room for the outer sequence header and a continuation token.
 fn whole_record_fits(
-    records: &[ServiceRecord],
+    records: &[Service],
     transaction: &Transaction,
     requested_max: u16,
     mtu: usize,
@@ -966,7 +975,7 @@ fn whole_record_fits(
 }
 
 fn next_matching_record(
-    records: &[ServiceRecord],
+    records: &[Service],
     pattern: &[Uuid],
     ranges: &[AttributeRange],
     start: usize,
@@ -982,7 +991,7 @@ fn next_matching_record(
 /// Returns the total encoded size of every matching record's attribute list,
 /// including the per-record sequence headers. This is the length advertised by
 /// the outer sequence header of a Service Search Attribute response.
-fn search_attribute_payload_len(records: &[ServiceRecord], transaction: &Transaction) -> usize {
+fn search_attribute_payload_len(records: &[Service], transaction: &Transaction) -> usize {
     records
         .iter()
         .filter(|record| record.matches(&transaction.pattern))
@@ -1008,7 +1017,7 @@ fn search_attribute_payload_len(records: &[ServiceRecord], transaction: &Transac
 /// first chunk.
 fn write_search_attribute_lists(
     transaction: &mut Transaction,
-    records: &'static [ServiceRecord],
+    records: &[Service],
     out: &mut [u8],
     start: usize,
     limit: usize,
@@ -1110,6 +1119,7 @@ mod tests {
             attributes: ATTRS,
         },
     ];
+    static SERVICES: [Service; 2] = [Service::new(&RECORDS[0]), Service::new(&RECORDS[1])];
 
     static BULK_TEXT: &[u8] = b"0123456789abcdefghij";
     static BULK_ATTRS: &[Attribute] = &[
@@ -1138,6 +1148,7 @@ mod tests {
         handle: 0x000b_0001,
         attributes: BULK_ATTRS,
     }];
+    static BULK_SERVICES: [Service; 1] = [Service::new(&BULK_RECORDS[0])];
 
     #[test]
     fn selected_sizes_are_small() {
@@ -1167,7 +1178,7 @@ mod tests {
                 state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
                 *byte = (state >> 16) as u8;
             }
-            let _ = server.handle_pdu(handle, cid, &bytes[..len], RECORDS, 672, &mut response);
+            let _ = server.handle_pdu(handle, cid, &bytes[..len], &SERVICES, 672, &mut response);
         }
     }
 
@@ -1205,7 +1216,7 @@ mod tests {
                 handle,
                 cid,
                 &request[..request_len],
-                BULK_RECORDS,
+                &BULK_SERVICES,
                 64,
                 &mut response,
             );
@@ -1261,7 +1272,7 @@ mod tests {
             ConnHandle::new(1).unwrap(),
             super::super::ChannelId::new(0x42).unwrap(),
             REQUEST,
-            RECORDS,
+            &SERVICES,
             679,
             &mut response,
         );
@@ -1296,7 +1307,7 @@ mod tests {
             ConnHandle::new(1).unwrap(),
             super::super::ChannelId::new(0x40).unwrap(),
             &request[..request_len],
-            RECORDS,
+            &SERVICES,
             672,
             &mut response,
         );
@@ -1323,6 +1334,7 @@ mod tests {
         handle: 0x0001_2345,
         attributes: VECTOR_ATTRS,
     }];
+    static VECTOR_SERVICES: [Service; 1] = [Service::new(&VECTOR_RECORDS[0])];
 
     #[test]
     fn golden_server_responses_match_the_corpus() {
@@ -1338,7 +1350,7 @@ mod tests {
 
             for (request, expected) in vector.requests.iter().zip(&vector.responses) {
                 let len =
-                    server.handle_pdu(handle, cid, request, VECTOR_RECORDS, 1024, &mut response);
+                    server.handle_pdu(handle, cid, request, &VECTOR_SERVICES, 1024, &mut response);
                 assert_eq!(
                     &response[..len],
                     expected.as_slice(),
@@ -1393,6 +1405,7 @@ mod tests {
         handle: 0x000b_0001,
         attributes: PNP_ATTRS,
     }];
+    static PNP_SERVICES: [Service; 1] = [Service::new(&PNP_RECORDS[0])];
 
     #[test]
     fn pnp_information_query_returns_the_device_id_record() {
@@ -1426,7 +1439,7 @@ mod tests {
             handle,
             cid,
             &request[..len],
-            PNP_RECORDS,
+            &PNP_SERVICES,
             679,
             &mut response,
         );

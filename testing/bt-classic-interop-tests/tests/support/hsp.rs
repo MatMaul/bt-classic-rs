@@ -13,7 +13,9 @@
 
 use std::ops::{Deref, DerefMut};
 
-use bt_classic_core::{BdAddr, HostConfig, Instant, ScanEnable, SdpConfig};
+use bt_classic_core::{
+    BdAddr, HostConfig, Instant, ScanEnable, SdpConfig, ServiceSet, sdp_services_from_records,
+};
 use bt_classic_hsp::Error as HspError;
 use bt_classic_hsp::ServerChannel;
 use bt_classic_hsp::{
@@ -288,17 +290,18 @@ impl LiveAudioDevice for Box<dyn HspDevice> {
     }
 }
 fn host_config(role: HspRole) -> HostConfig {
-    let (scan_enable, auto_accept_connections, server): (
-        ScanEnable,
-        bool,
-        Option<&'static [bt_classic_core::ServiceRecord]>,
-    ) = match role {
-        HspRole::Headset => (ScanEnable::None, false, None),
-        HspRole::AudioGateway => (
-            ScanEnable::Page,
-            true,
-            Some(bt_classic_hsp::hsp_records!(SERVER_CHANNEL)),
-        ),
+    let (scan_enable, auto_accept_connections, server): (ScanEnable, bool, ServiceSet) = match role
+    {
+        HspRole::Headset => (ScanEnable::None, false, ServiceSet::empty()),
+        HspRole::AudioGateway => {
+            static RECORDS: [bt_classic_core::ServiceRecord; 2] =
+                *bt_classic_hsp::hsp_records!(SERVER_CHANNEL);
+            (
+                ScanEnable::Page,
+                true,
+                sdp_services_from_records![RECORDS[0], RECORDS[1]],
+            )
+        }
     };
     HostConfig {
         // Both roles receive an SCO request: the Audio Gateway initiates it in
@@ -308,7 +311,7 @@ fn host_config(role: HspRole) -> HostConfig {
         scan_enable,
         auto_accept_connections,
         sdp: SdpConfig {
-            server,
+            services: server,
             ..SdpConfig::default()
         },
         ..HostConfig::default()

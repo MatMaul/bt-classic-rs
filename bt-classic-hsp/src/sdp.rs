@@ -13,7 +13,7 @@ use bt_classic_core::{
 
 pub use bt_classic_core::sdp::{
     Attribute, BLUETOOTH_PROFILE_DESCRIPTOR_LIST, BROWSE_GROUP_LIST, PROTOCOL_DESCRIPTOR_LIST,
-    SERVICE_CLASS_ID_LIST, SERVICE_NAME, SERVICE_RECORD_HANDLE, ServiceRecord, Value,
+    SERVICE_CLASS_ID_LIST, SERVICE_NAME, SERVICE_RECORD_HANDLE, Service, ServiceRecord, Value,
     well_known as sdp_well_known,
 };
 pub use bt_classic_rfcomm::ServerChannel;

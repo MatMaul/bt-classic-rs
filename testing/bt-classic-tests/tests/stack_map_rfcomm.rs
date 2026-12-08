@@ -9,7 +9,7 @@ mod support;
 
 use bt_classic_core::{
     Event as CoreEvent, HostConfig, Instant, PsmPolicy, Role, SdpConfig, SecurityRequirements,
-    ServiceRecord,
+    ServiceRecord, ServiceSet, sdp_services_from_records,
 };
 use bt_classic_map::{
     ApplicationParameters, ClientEvent, MapClient, MapConfig, MapRequest, MapServer, ObjectType,
@@ -41,6 +41,7 @@ static MAS_RECORD: &[ServiceRecord] = &[mas_record! {
     message_types: SupportedMessageType::ALL,
     features: SupportedFeatures::MANDATORY,
 }];
+static MAS_DATABASE: ServiceSet = sdp_services_from_records![MAS_RECORD[0]];
 
 struct Harness {
     pair: Pair,
@@ -64,7 +65,7 @@ impl Harness {
         let now = Instant::from_micros(0);
         let server_stack = HostConfig {
             sdp: SdpConfig {
-                server: Some(MAS_RECORD),
+                services: MAS_DATABASE,
                 ..SdpConfig::default()
             },
             ..HostConfig::default()

@@ -4,10 +4,12 @@
 
 mod support;
 
-use bt_classic_core::{Event, HostConfig, Instant, Role, SdpConfig, ServiceRecord, Status};
+use bt_classic_core::{
+    Event, HostConfig, Instant, Role, SdpConfig, ServiceSet, Status, sdp_services,
+};
 use bt_classic_pan::{
-    EthernetFrame, FilterResponse, MacAddr, NAP_RECORD, NET_PROTOCOL_ARP, NET_PROTOCOL_IPV4,
-    NetTypeRange, Pan, PanConfig, PanEvent, PanRole, SetupResponse,
+    EthernetFrame, FilterResponse, MacAddr, NET_PROTOCOL_ARP, NET_PROTOCOL_IPV4, NetTypeRange, Pan,
+    PanConfig, PanEvent, PanRole, SetupResponse, sdp::NAP_SERVICE,
 };
 use support::action_queue::ActionQueue;
 use support::stack::{PEER_A, PEER_B, Pair};
@@ -72,11 +74,11 @@ struct Harness {
 }
 
 impl Harness {
-    fn new(server_record: &'static [ServiceRecord]) -> Self {
+    fn new(server_record: ServiceSet) -> Self {
         let now = Instant::from_micros(0);
         let server_stack = HostConfig {
             sdp: SdpConfig {
-                server: Some(server_record),
+                services: server_record,
                 ..SdpConfig::default()
             },
             ..HostConfig::default()
@@ -271,7 +273,7 @@ impl Harness {
 
 #[test]
 fn panu_discovers_nap_and_exchanges_frames() {
-    let mut harness = Harness::new(NAP_RECORD);
+    let mut harness = Harness::new(sdp_services![NAP_SERVICE]);
     harness.connect();
 
     assert!(
@@ -345,7 +347,7 @@ fn panu_discovers_nap_and_exchanges_frames() {
 
 #[test]
 fn peer_network_type_filters_are_enforced() {
-    let mut harness = Harness::new(NAP_RECORD);
+    let mut harness = Harness::new(sdp_services![NAP_SERVICE]);
     harness.connect();
     harness.server_events.clear();
     harness.client_events.clear();
@@ -397,7 +399,7 @@ fn peer_network_type_filters_are_enforced() {
 
 #[test]
 fn compressed_frames_reuse_the_last_addresses() {
-    let mut harness = Harness::new(NAP_RECORD);
+    let mut harness = Harness::new(sdp_services![NAP_SERVICE]);
     harness.connect();
 
     harness.server_send(NET_PROTOCOL_IPV4, b"general").unwrap();
@@ -436,7 +438,7 @@ fn an_acceptor_that_is_not_listening_rejects_the_channel() {
     let now = Instant::from_micros(0);
     let server_stack = HostConfig {
         sdp: SdpConfig {
-            server: Some(NAP_RECORD),
+            services: sdp_services![NAP_SERVICE],
             ..SdpConfig::default()
         },
         ..HostConfig::default()

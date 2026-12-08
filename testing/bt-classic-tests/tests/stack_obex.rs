@@ -9,12 +9,12 @@ mod support;
 
 use bt_classic_core::{
     ConnHandle, Event as CoreEvent, HostConfig, Instant, PsmPolicy, Role, SdpConfig,
-    SecurityRequirements, Status,
+    SecurityRequirements, Status, sdp_services,
 };
 use bt_classic_obex::{
     BipClient, BipClientEvent, BipObjectType, BipRequest, BipServer, BipServerEvent, Error,
     ImageHandle, ImageProperties, ObexConfig, ObexL2capConfig, ObexOperation, ResponseCode,
-    sdp::{self, IMAGING_RESPONDER_RECORD},
+    sdp::{self, IMAGING_RESPONDER_SERVICE},
 };
 use support::action_queue::ActionQueue;
 use support::stack::{PEER_A, PEER_B, Pair};
@@ -72,7 +72,7 @@ impl Harness {
         let now = Instant::from_micros(0);
         let server_stack = HostConfig {
             sdp: SdpConfig {
-                server: Some(IMAGING_RESPONDER_RECORD),
+                services: sdp_services![IMAGING_RESPONDER_SERVICE],
                 ..SdpConfig::default()
             },
             ..HostConfig::default()

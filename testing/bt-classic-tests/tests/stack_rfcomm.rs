@@ -6,8 +6,8 @@ mod support;
 
 use bt_classic_core::{
     Attribute, ChannelDirection, ChannelId, ConnHandle, DefaultHost, Duration, Event, HostConfig,
-    Instant, L2capChannelParams, PsmPolicy, SdpConfig, ServiceRecord, Status, Value,
-    sdp::well_known, sdp_records,
+    Instant, L2capChannelParams, PsmPolicy, SdpConfig, ServiceRecord, ServiceSet, Status, Value,
+    sdp::well_known, sdp_services_from_records,
 };
 use bt_classic_rfcomm::{
     PSM, RfcommConfig, RfcommEvent, RfcommSession, ServerChannel,
@@ -508,7 +508,7 @@ fn rfcomm_sdp_record_is_valid_for_the_stack() {
         },
     ];
     static RECORD: ServiceRecord = ServiceRecord::new(0x0006_0001, &ATTRIBUTES);
-    static DATABASE: &[ServiceRecord] = sdp_records![RECORD];
+    static DATABASE: ServiceSet = sdp_services_from_records![RECORD];
 
     assert_eq!(
         server_channel_from_record(&RECORD),
@@ -517,7 +517,7 @@ fn rfcomm_sdp_record_is_valid_for_the_stack() {
 
     let config = HostConfig {
         sdp: SdpConfig {
-            server: Some(DATABASE),
+            services: DATABASE,
             ..SdpConfig::default()
         },
         ..HostConfig::default()

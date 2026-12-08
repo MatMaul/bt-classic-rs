@@ -29,6 +29,9 @@ pub const VCARD_TYPE: &str = "x-bt/vcard";
 
 /// The L2CAP PSM used by OBEX, including PBAP.
 pub const PSM: u16 = bt_classic_core::OBEX_PSM;
+
+/// The default RFCOMM server channel advertised by a PSE.
+pub const DEFAULT_RFCOMM_SERVER_CHANNEL: u8 = 6;
 const _: () = assert!(PSM == Psm::OBEX.get());
 
 /// The PBAP profile version advertised in service records (1.2).
@@ -738,7 +741,7 @@ impl PbapConfig {
         }),
         l2cap_params: channel_params(),
         sdp_max_bytes: 512,
-        rfcomm_server_channel: ServerChannel::new(6).unwrap(),
+        rfcomm_server_channel: ServerChannel::new(DEFAULT_RFCOMM_SERVER_CHANNEL).unwrap(),
         preference: bt_classic_obex::sdp::BearerPreference::PreferL2cap,
     };
 }

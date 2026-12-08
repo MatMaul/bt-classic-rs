@@ -9,25 +9,27 @@
 //! - an app-driven client transaction state machine with continuation.
 //!
 //! The stack integrates the server automatically when
-//! [`crate::HostConfig::sdp`] contains a database. Client requests are issued
-//! through the `Host::sdp_*` methods.
+//! [`crate::HostConfig::sdp`] carries a non-empty [`ServiceSet`]. Client
+//! requests are issued through the `Host::sdp_*` methods.
 //!
 //! # Composing a multi-profile database
 //!
-//! Each profile crate exports its own static records. Stable Rust cannot build a
-//! `static` slice by concatenating slices from separate crates, so the
-//! `sdp_records!` macro materializes the combined array in one place:
+//! A [`Service`] wraps the record advertised to peers and exposes the local
+//! L2CAP PSMs and RFCOMM channels encoded in that record. The same
+//! [`ServiceSet`] can therefore drive the SDP database and the stack's bearer
+//! registration. Each profile crate exports `*_SERVICE` values, and
+//! [`sdp_services!`] materializes the combined set in one place:
 //!
 //! ```
-//! use bt_classic_core::{ServiceRecord, SdpConfig, HostConfig, sdp_records};
+//! use bt_classic_core::{HostConfig, SdpConfig, Service, ServiceRecord, sdp_services};
 //!
-//! static RECORD_A: ServiceRecord = ServiceRecord::new(0x000b_0001, &[]);
-//! static RECORD_B: ServiceRecord = ServiceRecord::new(0x000b_0002, &[]);
-//! static DATABASE: &[ServiceRecord] = sdp_records![RECORD_A, RECORD_B];
+//! static RECORD: ServiceRecord = ServiceRecord::new(0x000b_0001, &[]);
+//! static SERVICE: Service = Service::new(&RECORD);
+//! static DATABASE: bt_classic_core::ServiceSet = sdp_services![SERVICE];
 //!
 //! let config = HostConfig {
 //!     sdp: SdpConfig {
-//!         server: Some(DATABASE),
+//!         services: DATABASE,
 //!         ..SdpConfig::default()
 //!     },
 //!     ..HostConfig::default()
@@ -35,7 +37,10 @@
 //! # let _ = config;
 //! ```
 //!
-//! The database is validated when the stack is created: handles must be unique
+//! [`sdp_services_from_records!`] wraps record expressions for callers that do
+//! not need the explicit [`Service`] values.
+//!
+//! The registry is validated when the stack is created: handles must be unique
 //! and attributes must be strictly ordered by ID.
 //!
 //! # Record-handle ranges
@@ -98,6 +103,7 @@ mod error;
 pub mod pdu;
 mod record;
 pub mod server;
+mod service;
 mod state;
 mod uuid;
 
@@ -130,6 +136,7 @@ pub use server::{
     SERVICE_INFO_TIME_TO_LIVE, SERVICE_NAME, SERVICE_RECORD_HANDLE, SERVICE_RECORD_STATE,
     SUPPORTED_FEATURES, ServiceRecord,
 };
+pub use service::{Service, ServiceSet};
 pub use state::SdpConfig;
 pub use uuid::{BLUETOOTH_BASE_UUID, Uuid, well_known};
 
@@ -157,24 +164,42 @@ pub const MAP_HANDLE_RANGE: (u32, u32) = (0x0009_0000, 0x0009_00ff);
 /// Record-handle range owned by the Personal Area Networking profile.
 pub const PAN_HANDLE_RANGE: (u32, u32) = (0x000a_0000, 0x000a_00ff);
 
-/// Builds a `&'static [ServiceRecord]` database from records supplied by
-/// multiple profile crates.
+/// Builds a [`ServiceSet`] from [`Service`] values supplied by multiple
+/// profile crates.
 ///
-/// The expansion is a constant expression, so it can initialize a `static` or
-/// be passed directly to [`SdpConfig::server`]:
+/// Each argument is a `Service`, usually a profile's exported
+/// `*_SERVICE` constant. A custom record is wrapped with [`Service::new`]. The
+/// expansion is a constant expression, so it can initialize a `static` or be
+/// passed directly to [`SdpConfig::services`]:
 ///
 /// ```
-/// use bt_classic_core::{ServiceRecord, sdp_records};
+/// use bt_classic_core::{Service, ServiceRecord, ServiceSet, sdp_services};
 ///
-/// static A: ServiceRecord = ServiceRecord::new(0x000b_0001, &[]);
-/// static B: ServiceRecord = ServiceRecord::new(0x000b_0002, &[]);
-/// static DATABASE: &[ServiceRecord] = sdp_records![A, B];
+/// static RECORD: ServiceRecord = ServiceRecord::new(0x000b_0001, &[]);
+/// static SERVICE: Service = Service::new(&RECORD);
+/// static DATABASE: ServiceSet = sdp_services![SERVICE];
 /// # let _ = DATABASE;
 /// ```
 #[macro_export]
-macro_rules! sdp_records {
+macro_rules! sdp_services {
+    ($($service:expr),* $(,)?) => {
+        $crate::sdp::ServiceSet::new(
+            const {
+                &[$($service),*] as &'static [$crate::sdp::Service]
+            },
+        )
+    };
+}
+
+/// Builds a [`ServiceSet`] from `ServiceRecord` expressions.
+///
+/// This is a convenience over [`sdp_services`] for callers that already have
+/// records rather than [`Service`] values: each record is wrapped in
+/// [`Service::new`].
+#[macro_export]
+macro_rules! sdp_services_from_records {
     ($($record:expr),* $(,)?) => {
-        const { &[$($record),*] as &'static [$crate::sdp::ServiceRecord] }
+        $crate::sdp_services![$($crate::sdp::Service::new(&$record)),*]
     };
 }
 
@@ -217,10 +242,12 @@ macro_rules! sdp_discovery_attributes {
 ///
 /// This is the value form of `sdp_record!`, whose expansion is a
 /// `&'static [ServiceRecord; 1]`. Use it when composing a database with
-/// `sdp_records!`, which takes `ServiceRecord` expressions:
+/// [`sdp_services_from_records!`] or [`sdp_services!`]:
 ///
 /// ```
-/// use bt_classic_core::{ServiceRecord, Uuid, sdp_record_value, sdp_records};
+/// use bt_classic_core::{
+///     Service, ServiceRecord, Uuid, sdp_record_value, sdp_services, sdp_services_from_records,
+/// };
 /// use bt_classic_core::sdp::{well_known, Value};
 ///
 /// static RECORD: ServiceRecord = sdp_record_value! {
@@ -234,8 +261,10 @@ macro_rules! sdp_discovery_attributes {
 ///     name: b"Serial Port",
 ///     attributes: [],
 /// };
-/// static DATABASE: &[ServiceRecord] = sdp_records![RECORD];
-/// # let _ = DATABASE;
+/// static SERVICES: bt_classic_core::ServiceSet =
+///     sdp_services_from_records![RECORD];
+/// static EXPLICIT: Service = Service::new(&RECORD);
+/// # let _ = (SERVICES, EXPLICIT);
 /// ```
 #[macro_export]
 macro_rules! sdp_record_value {
