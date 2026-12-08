@@ -11,8 +11,8 @@ pointer that grows on 32-bit.
 Enable the heap-backed build on each crate you use:
 
 ```toml
-bt-classic-core = { version = "0.0.1", features = ["alloc"] }
-bt-classic-a2dp = { version = "0.0.1", features = ["alloc"] }
+bt-classic-core = { version = "0.0", features = ["alloc"] }
+bt-classic-a2dp = { version = "0.0", features = ["alloc"] }
 ```
 
 Each profile crate forwards `alloc` to its dependencies, and the default build
@@ -143,7 +143,7 @@ are the lengths of the slices passed to the facade:
 | `Host<1, 4, 256, 256, 8, 64>` | 16,072 (vs 37,312) |
 | `HfpHandsFree<60, 8>` | 12,016 (vs 12,336) |
 | `HidHost<2, 128, 128, 8, 8, 2>` | 2,720 (vs 5,976) |
-| `ObexSession<256, 256, 8, 4, 2>` | 2,648 (vs 6,808) |
+| `ObexSession<256, 256, 8, 2>` | 2,648 (vs 7,552) |
 
 With `alloc`, the `Host` row is 1,136 B for every capacity combination: the
 capacities act as caps on demand-grown heap tables, so they cost nothing until

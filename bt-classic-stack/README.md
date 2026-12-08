@@ -115,7 +115,7 @@ feature set is `a2dp-source`, `avrcp-target`, `hfp-ag`, `hsp-ag`, and `spp`.
 A sink or headset build should disable the defaults and enable the sink roles:
 
 ```toml
-bt-classic-stack = { version = "0.0.4", default-features = false, features = [
+bt-classic-stack = { version = "0.0", default-features = false, features = [
     "a2dp-sink", "avrcp-controller", "hfp-hf", "hsp-hs",
 ] }
 ```
@@ -155,4 +155,5 @@ combinations of profiles that share one multiplexer live in this crate.
 See [`doc/ENTRY_POINTS.md`](../doc/ENTRY_POINTS.md) for choosing between the
 standalone profile crates, the `bt-classic` facade, and this stack;
 [`doc/ARCHITECTURE.md`](../doc/ARCHITECTURE.md) for the composition model; and
-[`doc/API.md`](../doc/API.md) for the type surface.
+[`doc/API.md`](../doc/API.md) for a conceptual API map. Exact signatures are in
+the [crate rustdoc](https://docs.rs/bt-classic-stack/latest/bt_classic_stack/).

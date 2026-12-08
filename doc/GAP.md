@@ -177,7 +177,8 @@ Representative events include `Ready`, `InitFailed`, `DeviceDiscovered`,
 `ConnectionFailed`, `Disconnected`, security request/completion events, L2CAP
 channel/data events, SDP events, and hardware errors.
 
-The core also emits SCO events (see [HCI](HCI.md) and [API](API.md)):
+The core also emits SCO events (see [HCI](HCI.md); the exact event type is in
+the [core rustdoc](https://docs.rs/bt-classic-core/latest/bt_classic_core/)):
 `ScoConnectionRequest`, `ScoConnected`, `ScoConnectionFailed`,
 `ScoDisconnected`, `ScoData`, `ScoTxReady`, `ScoRxOverrun`, and
 `ScoConnectionChanged`.

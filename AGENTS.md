@@ -10,7 +10,8 @@ under [`doc/`](doc/README.md). Read:
 - [`doc/ENTRY_POINTS.md`](doc/ENTRY_POINTS.md) for choosing between the core,
   a standalone profile crate, the `bt-classic` facade, and `bt-classic-stack`.
 - [`doc/DECISIONS.md`](doc/DECISIONS.md) for why non-obvious constraints exist.
-- [`doc/API.md`](doc/API.md) for the public type surface.
+- [`doc/API.md`](doc/API.md) for a conceptual map of the public API; each
+  crate's docs.rs rustdoc is the source of truth for signatures.
 - [`doc/CODE_MAP.md`](doc/CODE_MAP.md) for where things live.
 - [`doc/STATUS.md`](doc/STATUS.md) for the implemented baseline and milestone
   history.

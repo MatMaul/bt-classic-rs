@@ -217,10 +217,12 @@ forward-looking plan is in [`PLAN.md`](../PLAN.md).
   `alloc::vec::Vec`, `alloc::collections::VecDeque`, and `alloc::string::String`
   with the `alloc` feature. Capacity `N` stays a hard bound, so protocol limits,
   overflow handling, and failure modes are unchanged; only the storage location
-  differs. Every library crate forwards `alloc`. The `alloc` build's
-  `DefaultHost` also uses larger table capacities (16 connections, 64 L2CAP
-  channels, 128 events) while keeping the ACL/L2CAP/SCO payload bounds. See
-  [Memory](MEMORY.md) for the measured footprints.
+  differs. The core, profiles, composed stack, and embassy adapter forward
+  `alloc`; `bt-classic-sbc` has no `alloc` feature because its codec state is
+  fixed-size. The `alloc` build's `DefaultHost` also uses larger table
+  capacities (16 connections, 64 L2CAP channels, 128 events) while keeping the
+  ACL/L2CAP/SCO payload bounds. See [Memory](MEMORY.md) for the measured
+  footprints.
 - Opt-in logging: `bt-classic-core::log` renders bounded single-line records
   and provides the `error!`, `warn!`, `info!`, `debug!`, and `trace!` macros.
   Packet byte dumps are emitted once, at the HCI boundary; the core and every
@@ -235,9 +237,9 @@ forward-looking plan is in [`PLAN.md`](../PLAN.md).
 
 - Dynamic SDP record registration (static multi-profile composition is
   implemented).
-- Remaining classic profiles: OPP/FTP/SYNC, DUN, SAP, and Device ID/PnP.
-  PAN/BNEP, PBAP, and MAP are implemented; the other OBEX profiles can reuse the
-  shared core and adapters.
+- Remaining classic profiles: OPP, FTP, SYNC, DUN, SAP, and Device ID/PnP.
+  PAN/BNEP, PBAP, and MAP are implemented, and the shared OBEX core plus both
+  bearers can host OPP, FTP, and SYNC without another session implementation.
 
 Next work is M8 (interoperability and conformance completion). See the roadmap
 in [`PLAN.md`](../PLAN.md).

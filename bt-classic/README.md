@@ -60,10 +60,10 @@ Several profiles that share one RFCOMM multiplexer are composed by
 role each profile builds on `bt-classic-stack`:
 
 ```toml
-bt-classic = { version = "0.0.4", features = [
+bt-classic = { version = "0.0", features = [
     "stack", "a2dp", "avrcp", "hfp", "hsp", "spp",
 ] }
-bt-classic-stack = { version = "0.0.4", default-features = false, features = [
+bt-classic-stack = { version = "0.0", default-features = false, features = [
     "a2dp-source", "avrcp-target", "hfp-ag", "hsp-ag", "spp",
 ] }
 ```
@@ -117,10 +117,10 @@ does not pull in RFCOMM or the composed stack.
 build should disable them and enable only the roles it needs:
 
 ```toml
-bt-classic = { version = "0.0.4", features = [
+bt-classic = { version = "0.0", features = [
     "stack", "a2dp", "avrcp", "hfp", "hsp",
 ] }
-bt-classic-stack = { version = "0.0.4", default-features = false, features = [
+bt-classic-stack = { version = "0.0", default-features = false, features = [
     "a2dp-sink", "avrcp-controller", "hfp-hf", "hsp-hs",
 ] }
 ```

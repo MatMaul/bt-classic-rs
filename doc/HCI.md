@@ -2,23 +2,16 @@
 
 This document covers the HCI boundary, the command and event subset, the
 initialization sequence, ACL/SCO flow control, and the HCI synchronous-audio
-path. The public `Host` methods for SCO are listed in [API](API.md).
+path. The public `Host` methods for SCO are in the
+[`bt-classic-core` rustdoc](https://docs.rs/bt-classic-core/latest/bt_classic_core/).
 
 ## Boundary
 
-The core deliberately does not define an HCI transport trait. The adapter
-boundary is packet-shaped:
-
-- Ingress event: event code plus parameter bytes.
-- Ingress ACL: connection handle, packet-boundary flag, data bytes.
-- Ingress SCO: connection handle, packet-status byte, data bytes.
-- Egress command: typed `hci::Command`.
-- Egress ACL: handle, packet-boundary flag, data bytes.
-- Egress SCO: handle, data bytes.
-
-The adapter maps these to `bt-hci`, a blocking UART, or a simulator. H4 framing
-uses indicator `0x01` for commands, `0x02` for ACL, and `0x03` for synchronous
-data.
+The core deliberately does not define an HCI transport trait; the adapter
+boundary is packet-shaped. [Architecture](ARCHITECTURE.md#sans-io-contract)
+lists the ingress and egress shapes. The adapter maps them to `bt-hci`, a
+blocking UART, or a simulator. H4 framing uses indicator `0x01` for commands,
+`0x02` for ACL, and `0x03` for synchronous data.
 
 ## Command subset
 

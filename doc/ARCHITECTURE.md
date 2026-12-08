@@ -2,61 +2,29 @@
 
 This document describes the project scope, design principles, crate layout, the
 sans-IO contract, core state, application integration, and the `bt-hci`/embassy
-adapter. The public type surface is in [API](API.md); measured sizes are in
-[Memory](MEMORY.md).
+adapter. The public API is mapped conceptually in [API](API.md); signatures live
+in each crate's docs.rs rustdoc. Measured sizes are in [Memory](MEMORY.md).
 
 ## Scope
 
 ### In scope
 
-- The implemented BR/EDR core: HCI, GAP connectivity/security, L2CAP
-  basic/ERTM, and SDP.
-- The A2DP track: AVDTP, SBC, RTP, source/sink facades, and Audio Source/Sink
-  SDP records.
-- **Synchronous audio:** SCO and eSCO setup/teardown, voice settings, voice PCM
-  transport, SCO buffer flow control, and transparent eSCO data for host-side
-  codecs.
-- **RFCOMM:** the TS 07.10 multiplexer, DLCI state machines, modem status,
-  parameter negotiation, and credit-based flow control over L2CAP PSM `0x0003`.
-- **SPP:** the Serial Port Profile over RFCOMM, with the Serial Port SDP
-  record (`0x1101`), client-side server-channel discovery, a byte-stream
-  serial-port facade, and write-readiness reporting.
-- **HSP 1.2:** Headset and Audio Gateway roles, RFCOMM, SCO audio, and the HSP
-  SDP record.
-- **HFP:** Hands-Free and Audio Gateway roles, SLC establishment, indicators,
-  call control, volume, CVSD audio, and optional mSBC/wideband speech. The
-  baseline target is HFP 1.5; mSBC is the extension toward HFP 1.6/1.7.
-- **AVRCP through 1.6:** AVCTP over L2CAP PSM `0x0017`, optional browsing over
-  PSM `0x001B`, AV/C frames, passthrough, capabilities, player settings,
-  metadata, play status, notifications, absolute volume (1.4+), browsing
-  (1.4+), and AVRCP 1.6 cover art through BIP Image Pull over OBEX/GOEP.
-  AVRCP 1.0, 1.3, 1.4, 1.5, and 1.6 are the target versions.
-- **OBEX/GOEP and BIP:** a transport-neutral OBEX state machine with thin
-  L2CAP and RFCOMM adapters, and the BIP Image Pull client/server needed for
-  AVRCP 1.6 cover art, including image handles, image-property/type headers,
-  chunked transfers, and Single Response Mode.
-- **PBAP:** Phonebook Access Client/Server over OBEX on either L2CAP or RFCOMM,
-  the PBAP application parameters, PullPhoneBook, PullvCardListing,
-  PullvCardEntry, size queries, number lookup, folder navigation, and PCE/PSE
-  SDP records including RFCOMM and dual-bearer records. The application owns
-  the phonebook store, vCards, and the shared `RfcommSession`.
-- **MAP:** Message Access Client/Server and Message Notification over OBEX on
-  either L2CAP or RFCOMM, the MAP application parameters, MAS mailbox
-  operations, MNS event reports, folder navigation, and MAS/MNS SDP records
-  including RFCOMM and dual-bearer records. The application owns the mailbox,
-  message bodies, notification policy, and the shared `RfcommSession`.
-- **HID:** the HID Profile (HIDP) host and device roles over L2CAP control
-  (`0x0011`) and interrupt (`0x0013`) channels, boot and report protocols,
-  input/output/feature reports, virtual cable, reconnect handling, and HID SDP
-  records with report descriptors.
-- **PAN:** the Personal Area Networking profile over BNEP on L2CAP PSM
-  `0x000F`, with NAP, GN, and PANU roles, the setup connection handshake,
-  general Ethernet frames, compressed-frame address recovery, network-type and
-  multicast filters, and PAN SDP records (`0x1115`/`0x1116`/`0x1117`).
-- Separate `no_std`, allocation-free, sans-IO profile crates that compose the
-  core through its public L2CAP/SDP/HCI APIs.
+- The BR/EDR core: HCI, GAP connectivity/security, L2CAP basic/ERTM, SCO/eSCO,
+  and SDP. Layer behavior is in [HCI](HCI.md), [L2CAP](L2CAP.md), [GAP](GAP.md),
+  and [SDP](SDP.md).
+- The profile crates in the [README](../README.md#bt-classic-rs): A2DP/SBC,
+  RFCOMM, SPP, HSP/HFP, AVCTP/AVRCP through 1.6 including BIP cover art,
+  OBEX/GOEP, PBAP, MAP, HID, and PAN/BNEP. Each profile crate is `no_std`,
+  allocation-free by default, and sans-IO, and composes the core through its
+  public L2CAP/SDP/HCI APIs.
+- The composed `bt-classic-stack` over one shared RFCOMM multiplexer and the
+  role-neutral `bt-classic` facade.
 - Hardware-free simulation tests, golden vectors, and live Bumble/BTstack/Zephyr
   interoperability where the peer supports the profile.
+
+The protocol and transport constraints that shape the design are in
+[Assumptions](#assumptions); the current implemented baseline is in
+[Status](STATUS.md).
 
 ### Out of scope
 
@@ -74,15 +42,14 @@ adapter. The public type surface is in [API](API.md); measured sizes are in
   framing, CRC, and packet boundaries.
 - Multiple simultaneous SCO links per ACL connection. The implementation
   supports one active synchronous link per ACL connection.
-- Dynamic SDP registration, fixed ATT/SMP channels, and an `alloc` feature are
-  not required for the profile milestones; see M11 for the intended sequencing.
-  (`alloc` is implemented as an opt-in storage strategy; dynamic SDP
-  registration is not.)
+- Dynamic SDP registration and fixed ATT/SMP channels. `alloc` exists as an
+  opt-in storage strategy but is not required for the profile milestones; see
+  M11 in [`PLAN.md`](../PLAN.md) for the intended sequencing.
 
 ### Deferred classic profiles
 
-The following common BR/EDR profiles are not in the current roadmap and remain
-candidates for M11 or later:
+The following common BR/EDR profiles are deferred beyond the current
+milestones and remain candidates for M11 or later:
 
 - **OBEX profiles:** OPP (`0x1105`), FTP (`0x1106`), and SYNC. The OBEX core
   and both bearers are in scope and used by AVRCP cover art, PBAP, and MAP;
@@ -113,7 +80,9 @@ candidates for M11 or later:
 - A2DP signaling uses L2CAP basic mode. Media defaults to basic mode for
   BlueZ/BTstack compatibility and can opt into ERTM.
 - HFP/HSP audio uses SCO or eSCO depending on the negotiated codec and
-  controller support. CVSD is controller-side; mSBC is host-side.
+  controller support. CVSD is controller-side; mSBC is host-side. The HFP
+  baseline is 1.5, with mSBC as the extension toward 1.6/1.7; AVRCP targets
+  1.0, 1.3, 1.4, 1.5, and 1.6.
 - RFCOMM and AVCTP use L2CAP basic mode.
 - SPP runs over RFCOMM and therefore uses the same L2CAP basic-mode policy;
   its serial data is a byte stream with no application message boundaries.
@@ -162,138 +131,36 @@ candidates for M11 or later:
     only for computed or conditional output and for conversions that map one
     input onto several variants.
 
+The rationale for each principle is in [Decisions](DECISIONS.md).
+
 ## Workspace and crate layout
 
-```text
-bt-classic-rs/
-├── Cargo.toml
-├── PLAN.md
-├── README.md
-├── AGENTS.md
-├── doc/
-├── bt-classic-core/
-├── bt-classic-a2dp/
-├── bt-classic-sbc/
-├── bt-classic-rfcomm/
-├── bt-classic-spp/
-├── bt-classic-hfp/
-├── bt-classic-hsp/
-├── bt-classic-avrcp/
-├── bt-classic-obex/
-├── bt-classic-hid/
-├── bt-classic-pan/
-├── bt-classic-pbap/
-├── bt-classic-map/
-├── bt-classic-stack/          # composed stack
-├── bt-classic/                # documented entry point / re-export facade
-├── bt-classic-embassy/       # bt-hci async and blocking adapters
-├── examples/
-│   ├── examples-embassy-linux/
-│   └── examples-embassy-esp32/   # separate `esp`-toolchain workspace
-└── testing/
-    ├── bt-classic-tests/
-    ├── bt-classic-interop-tests/
-    └── bt-classic-test-vectors/
-```
+The crate list and one-line descriptions are in the
+[README](../README.md#bt-classic-rs); workspace membership is the root
+`Cargo.toml`. The layout enforces one dependency direction:
 
-Dependency direction:
-
-```text
-bt-classic-core
-├── bt-classic-sbc
-│   ├── bt-classic-a2dp
-│   └── bt-classic-hfp        (mSBC via bt-classic-sbc)
-├── bt-classic-rfcomm
-│   ├── bt-classic-spp
-│   ├── bt-classic-hfp
-│   └── bt-classic-hsp
-├── bt-classic-rfcomm
-│   └── bt-classic-obex       (RFCOMM bearer adapter)
-│       ├── bt-classic-avrcp  (cover art)
-│       ├── bt-classic-pbap
-│       └── bt-classic-map
-├── bt-classic-hid
-└── bt-classic-pan
-
-bt-classic-stack
-└── bt-classic-a2dp, bt-classic-avrcp, bt-classic-hfp, bt-classic-hsp,
-    bt-classic-spp, bt-classic-pbap, bt-classic-map
-    (plus bt-classic-core and bt-classic-rfcomm)
-
-bt-classic
-└── bt-classic-core (always), the profile crates and bt-classic-stack
-    (feature-gated re-exports; no composition logic)
-```
-
-- `bt-classic-stack` is the only crate that depends on several profile
-  crates. The core and profile crates never depend on it, and it never depends
-  on `bt-classic`. `bt-classic` is a facade that re-exports the other crates.
-
-- Profile crates do not depend on each other's profile logic; shared
-  lower-level crates (`bt-classic-rfcomm`, `bt-classic-sbc`,
-  `bt-classic-obex`) are dependencies where appropriate.
-- `bt-classic-hfp` depends on `bt-classic-rfcomm` and `bt-classic-sbc`.
-- `bt-classic-hsp` depends on `bt-classic-rfcomm`.
-- `bt-classic-spp` depends on `bt-classic-rfcomm` and the core's SDP APIs.
-- `bt-classic-obex` depends on the core's L2CAP/SDP APIs and on
-  `bt-classic-rfcomm` for the RFCOMM adapter and action model. Its pure protocol
-  core has no transport dependency.
-- `bt-classic-avrcp` depends on `bt-classic-obex` for cover art over the L2CAP
-  adapter.
-- `bt-classic-hid` depends only on `bt-classic-core` (L2CAP and SDP).
-- `bt-classic-pan` depends only on `bt-classic-core` (L2CAP and SDP).
-- `bt-classic-pbap` depends on `bt-classic-obex`, `bt-classic-rfcomm`, and the
-  core's SDP APIs.
-- `bt-classic-map` depends on `bt-classic-obex`, `bt-classic-rfcomm`, and the
-  core's SDP APIs.
-- `bt-classic-embassy` depends on `bt-classic-core` and `bt-hci`; its tests use
-  the profile crates and the shared harness support. The core never depends on
-  `bt-hci` or `embassy`.
-- `bt-classic-stack` depends on `bt-classic-core`, `bt-classic-rfcomm`, and the
-  profile crates it composes. It owns one shared RFCOMM session and the
-  session-less `HfpCore`/`HspCore`/`SppCore` facades; see
+- `bt-classic-core` depends on no profile crate.
+- Profile crates depend on the core and, where appropriate, on the shared
+  lower-level crates: `bt-classic-rfcomm`, `bt-classic-sbc`, and
+  `bt-classic-obex`. A profile never depends on another profile's protocol
+  logic.
+- `bt-classic-hfp` uses `bt-classic-rfcomm` and `bt-classic-sbc`;
+  `bt-classic-hsp`, `bt-classic-spp`, `bt-classic-obex`, `bt-classic-pbap`, and
+  `bt-classic-map` use `bt-classic-rfcomm`; `bt-classic-avrcp` uses
+  `bt-classic-obex` for cover art; `bt-classic-hid` and `bt-classic-pan` use the
+  core only. HSP and HFP are separate crates, and the composed stack arbitrates
+  the one SCO link between them.
+- `bt-classic-stack` is the only crate that depends on several profile crates.
+  It owns one shared `RfcommSession` per ACL link and the session-less
+  `HfpCore`/`HspCore`/`SppCore` facades; see
   [Multi-profile composition](#multi-profile-composition).
-- `bt-classic` depends on `bt-classic-core` always and re-exports the profile
-  crates and `bt-classic-stack` behind features. It has no composition code.
-- `examples-embassy-linux` depends on the profile crates and `bt-classic-embassy` and
-  is not published. It keeps its own event/action adapters so it does not
-  depend on the test harness in `testing/`.
-- `examples-embassy-esp32` depends on the profile crates, `bt-classic-embassy`,
-  and the `esp-hal` crates (pinned to a git commit). It is a separate workspace
-  because it builds for `xtensa-esp32-none-elf` with the `esp` toolchain, and it
-  is not published.
-- HSP and HFP are separate crates (`bt-classic-hsp` and `bt-classic-hfp`).
-  They still share the core RFCOMM, SCO, and AT infrastructure, and the
-  composed stack arbitrates the one SCO link between them.
-- `bt-classic-a2dp` and `bt-classic-avrcp` remain independent; an application
-  can compose them.
+- `bt-classic` depends on the core always and re-exports the profile crates and
+  `bt-classic-stack` behind features. It has no composition code.
+- `examples-embassy-linux` and `examples-embassy-esp32` are unpublished. The
+  ESP32 example is a separate workspace because it builds for
+  `xtensa-esp32-none-elf` with the `esp` toolchain.
 - `bt-classic-tests`, `bt-classic-interop-tests`, and
   `bt-classic-test-vectors` are unpublished test-only crates.
-
-Root `Cargo.toml`:
-
-```toml
-[workspace]
-members = [
-    "bt-classic-core",
-    "bt-classic-a2dp",
-    "bt-classic-sbc",
-    "bt-classic-rfcomm",
-    "bt-classic-spp",
-    "bt-classic-hfp",
-    "bt-classic-hsp",
-    "bt-classic-avrcp",
-    "bt-classic-obex",
-    "bt-classic-pbap",
-    "bt-classic-map",
-    "bt-classic-hid",
-    "bt-classic-pan",
-    "bt-classic-embassy",
-    "examples/examples-embassy-linux",
-    "testing/*",
-]
-resolver = "3"
-```
 
 Each library crate is `no_std` and denies `unsafe_code`. Test-only crates may
 use `std`.
@@ -321,40 +188,14 @@ No method calls into the application, the controller, or a clock.
 
 ## Driving loop
 
-```rust
-stack.init(now);
-
-loop {
-    while let Some(cmd) = stack.poll_command() {
-        controller.send_command(&cmd)?;
-    }
-
-    let mut acl = [0u8; MAX_ACL];
-    while let Some(tx) = stack.poll_acl(&mut acl) {
-        controller.send_acl(tx.handle, tx.pb, tx.data)?;
-    }
-
-    let mut sco = [0u8; MAX_SCO];
-    while let Some(tx) = stack.poll_sco(&mut sco) {
-        controller.send_sco(tx.handle, tx.data)?;
-    }
-
-    while let Some(event) = stack.poll_event() {
-        application.handle(event);
-    }
-
-    match controller.next_input(stack.next_deadline()) {
-        Input::Event(code, params) => stack.handle_hci_event(now, code, params)?,
-        Input::Acl(handle, pb, data) => stack.handle_acl_data(now, handle, pb, data)?,
-        Input::Sco(handle, status, data) => stack.handle_sco_data(now, handle, status, data)?,
-        Input::Timeout => stack.handle_timeout(now),
-        Input::None => {}
-    }
-}
-```
-
-Actions returned by `poll_*` must be delivered before polling again. The caller
-should drain events promptly.
+The caller repeats the same sequence: deliver every pending HCI command, ACL
+fragment, and SCO packet; drain application events; then wait for controller
+input or the nearest deadline and dispatch it to the matching ingress method or
+`handle_timeout`. Actions returned by `poll_*` must be delivered before the next
+poll, and events should be drained promptly. The complete sketch, including the
+transport placeholders, is the minimal usage example in the
+[README](../README.md#minimal-usage-sketch); [HCI](HCI.md) covers command
+scheduling and flow control in detail.
 
 ## Time and timers
 
@@ -484,45 +325,25 @@ The core provides the bounded `PendingActions` bundle (`PendingL2cap`,
 
 ### OBEX transport split
 
-`bt-classic-obex` separates protocol semantics from bearer state:
+`bt-classic-obex` separates protocol semantics from bearer state.
+`ObexSession` owns OBEX operations, headers, body streaming, continuation,
+SRM/SRMP, timeouts, and the single bounded event queue; it carries no handle,
+channel, action, RFCOMM, or SDP state. `ObexL2capTransport` and
+`ObexRfcommTransport` own bearer policy and lifecycle but take
+`&mut ObexSession`. `ObexBearer` is the server-side bearer surface that both
+transports implement, and `DualBearer` combines them with first-connection-wins
+semantics. A profile facade therefore owns exactly one `ObexSession` even when
+it listens on both bearers.
 
-- `protocol::ObexSession` owns CONNECT/DISCONNECT/GET/PUT/ABORT/SETPATH,
-  headers, application parameters, body streaming, continuation, SRM/SRMP, and
-  response timeouts. It has no `ConnHandle`, `ChannelId`, action, RFCOMM, or SDP
-  state. It owns the single bounded event queue: adapters translate its events
-  lazily and enqueue adapter-level security/error events through
-  `raise_security_required`/`report_error`, so they do not allocate a second
-  full-capacity queue.
-- `l2cap::ObexL2capTransport` owns PSM/MTU and security policy,
-  `register_psms`, and the L2CAP lifecycle, but not the `ObexSession`. One SDU
-  is one OBEX packet. Client facades run `ObexDiscovery` and call
-  `connect_direct`.
-- `rfcomm::ObexRfcommTransport` owns 3-byte OBEX stream reassembly, its server
-  channel, security gating, and RFCOMM actions, but not the `ObexSession` or an
-  `RfcommSession`. Applications share one `RfcommSession` per ACL link with SPP,
-  HFP, PBAP, and MAP.
-- `bearer::ObexBearer` is the server-side bearer surface. `ObexL2capTransport`
-  and `ObexRfcommTransport` implement it directly, and `DualBearer` implements
-  it for the first-connection-wins combination. PBAP and MAP servers own exactly
-  one `ObexSession` (the trait's `Core` associated type) and pass it to the
-  transports, so enabling both bearers does not double the protocol core.
-- `action::ObexAction` wraps either an `L2capAction` or an
-  `RfcommObexAction`. `RfcommObexAction::apply` targets the shared session, and
-  `bt_classic_obex::drive_obex_for` (also re-exported by
-  `bt_classic_embassy::Actions`) drives a facade with both surfaces.
-- A facade that emits RFCOMM sends must call `send_complete` after each send so
-  `WouldBlock` retains the same packet for a retry.
-- `bt-classic-obex::sdp` extracts L2CAP and RFCOMM bearers from primary and
-  additional protocol descriptor lists. `BearerPreference` defaults to L2CAP
-  with RFCOMM fallback.
+See [OBEX and BIP](profiles/OBEX.md) for the full split, action model, and
+stream reassembly rules.
 
 ### Multi-profile composition
 
-
-- The core tags channel-scoped L2CAP events with the [`OwnerId`] assigned to
+- The core tags channel-scoped L2CAP events with the `OwnerId` assigned to
   their PSM or channel. `Host::poll_routed_event` returns a `RoutedEvent`; the
   ownerless `Host::poll_event` remains available when routing is not needed.
-- An application calls `Registrar::register(facade, stack, owner)` for each
+- An application calls `Registrar::register(facade, host, owner)` for each
   facade, using the same owner it passes to `RoutedHandler`. Registration
   installs the PSM policies and assigns their owner in one step, so routing and
   registration cannot drift. `dispatch(now, routed, handlers, on_error)` then
@@ -666,14 +487,14 @@ does not poll a second outbound packet until that one is delivered.
   that returned `WouldBlock`; every service pass must call `retry` or the
   operation is silently dropped. The queues have fixed capacities and report
   `NoResources` when full. `L2capAction::apply` and the profile action helpers
-  use them. The A2DP example hit this after an AVRCP SDP failure, when the
-  AVRCP control-channel connect was deferred while the SDP channel was still
-  closing.
+  use them. The `audio_source` example hit this after an AVRCP SDP failure,
+  when the AVRCP control-channel connect was deferred while the SDP channel was
+  still closing.
 - **PSM registration requires `Ready`:** `Host::register_psm` calls
   `require_ready` and returns `Error::NotInitialized` before initialization
   completes. Register PSMs from `Application::service` after the `Event::Ready`
-  event, not in `main` before `Runner::run`. The A2DP, HFP, and HSP examples do
-  this on their first post-`Ready` service pass.
+  event, not in `main` before `Runner::run`. The `audio_source` example does
+  this on its first post-`Ready` service pass.
 - **Multi-profile event fan-out:** use `poll_routed_event` plus `dispatch` so
   each facade only receives channel-scoped L2CAP events for the owner assigned
   to its PSMs. If an application still calls every facade's
@@ -703,60 +524,12 @@ does not poll a second outbound packet until that one is delivered.
   the controller ACL MTU, and the SCO buffer must hold a complete
   `max_sco_packet` because synchronous packets are never fragmented.
   `poll_acl` and `poll_sco` borrow their buffers until the packet is written.
-- **Blocking adapter backpressure:** when `try_write` reports `Busy`, the
-  `BlockingRunner` keeps the encoded command or ACL/SCO bytes pending and must
-  not poll another outbound packet until they are delivered.
 
 ## Risks and open decisions
 
-1. **SCO/eSCO controller variability.** Voice setting, eSCO support, packet
-   types, and transparent-mode behavior vary. Mitigation: feature checks from
-   local/remote features, conservative defaults, configurable `ScoParams`, and
-   live interop.
-2. **HFP scope.** HFP is much larger than HSP. The plan targets HFP 1.5 CVSD
-   first, then mSBC/wideband.
-3. **RFCOMM interoperability.** Credit-based flow control, PN/RPN defaults, and
-   multiplexer startup ordering vary across stacks. Mitigation: conservative
-   defaults, explicit credit accounting, and BTstack interop.
-4. **AVRCP version/features.** The target is AVRCP 1.6. Browsing and absolute
-   volume are 1.4+ features; cover art is 1.6 and uses BIP/OBEX rather than
-   AVCTP. Do not advertise cover art unless the OBEX/BIP path is implemented and
-   the image store is available.
-5. **OBEX/BIP complexity.** Cover art adds an OBEX session layer, BIP Image Pull
-   semantics, image handles, SRM, chunked transfers, and a second L2CAP
-   connection. Mitigation: keep the OBEX/BIP layer independent, bound every
-   buffer, stream images in chunks, and test SRM and non-SRM paths.
-6. **Cover-art memory.** Image data can be much larger than audio/control PDUs.
-   Mitigation: never buffer a whole image; expose bounded chunks and let the
-   application own the image store.
-7. **HID report descriptors.** A full HID parser can be large and stateful.
-   Mitigation: treat descriptors as application data, provide an optional
-   bounded walker, and keep the transport usable without one.
-8. **HID interoperability.** Boot protocol, report IDs, virtual cable,
-   reconnect, output reports, and remote wake vary across devices. Mitigation:
-   implement boot and report modes, expose SDP flags, and test against a real
-   host/device where possible.
-9. **SDP record composition.** The static registry makes multi-profile devices
-   awkward. Mitigation: the `Service`/`ServiceSet` registry, the `sdp_services!`
-   composition macro, and per-profile handle ranges; dynamic registration remains
-   available in M11.
-10. **Local EIR advertisement.** Controllers may reject `Write Extended Inquiry
-    Response`. Mitigation: initialization treats the stage as optional and SDP
-    remains authoritative.
-11. **Buffer strategy.** Per-channel and per-DLC buffers are memory-heavy.
-    Mitigation: const-generic capacities, shared pools/`alloc`, and documented
-    memory profiles.
-12. **HCI command concurrency.** One command in flight may slow SCO/call setup.
-    Revisit if profiling shows a problem.
-13. **Event payload lifetime.** The borrow model requires prompt event
-    draining. Validate with examples; consider a caller-provided event buffer if
-    awkward.
-14. **Role and link policy.** HFP/HSP may benefit from role switching and sniff
-    mode, but these are out of scope initially. Observe role changes and leave
-    policy to the application.
-15. **Audio pacing in sans-IO.** The application owns the clock and PCM. Expose
-    `next_deadline`, document buffer sizing, and report underrun/overrun.
-16. **Profile memory.** PCM rings, codec state, OBEX/BIP buffers, and HID report
-    buffers dominate small-MCU budgets. Keep collection capacities const-generic
-    and document tradeoffs; the A2DP and HFP/HSP PCM rings are caller-provided
-    slices so the application can place them in DMA-capable memory.
+The rationale for the non-obvious constraints (sans-IO, bounded storage, one
+`Host` per controller, one SCO link per ACL, separate HFP/HSP crates, the
+static SDP registry, cover art over BIP, and so on) is recorded in
+[Decisions](DECISIONS.md). Forward-looking work, including the remaining
+interoperability and hardening items, is in [`PLAN.md`](../PLAN.md) and
+[Status](STATUS.md). Keeping those lists there avoids a second, drifting copy.

@@ -17,8 +17,9 @@ Entry points:
   `bt-hci`/embassy adapter.
 - [Decisions](DECISIONS.md) — why non-obvious constraints exist and what not to
   change casually.
-- [API](API.md) — the core `Host`, shared `L2capAction`, and the profile facade
-  surfaces.
+- [API](API.md) — a conceptual map of the core `Host`, the shared lifecycle
+  and action types, and the profile facade surfaces. Signatures live in the
+  per-crate docs.rs rustdoc.
 - [Code map](CODE_MAP.md) — where each implementation lives.
 - [Memory](MEMORY.md) — measured footprints and capacity tuning.
 - [Status](STATUS.md) — what is implemented and the milestone history.
@@ -58,7 +59,8 @@ Entry points:
 - [Testing](TESTING.md) — test layers, CI matrix, and commands.
 - [Releasing](RELEASING.md) — crates.io publishing order, script, and follow-up.
 - [Interoperability](INTEROP.md) — live peers, coverage, and peer quirks.
-- [Examples](EXAMPLES.md) — the `audio_source` and `composed_source` applications.
+- [Examples](EXAMPLES.md) — the `audio_source`, `composed_source`, and
+  `hid_host` applications.
 - [Logging](LOGGING.md) — opt-in logging, `BT_LOG`, and record conventions.
 
 ## Reading order

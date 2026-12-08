@@ -91,9 +91,9 @@ example workspace:
   adapters for the core and profiles. The async `Runner` selects between
   controller input, core/profile deadlines, and outbound writes; the
   `BlockingRunner` provides a non-blocking `step` loop.
-- [`examples-embassy-linux`](examples/examples-embassy-linux/) — A2DP source, HFP Audio Gateway, and
-  HSP Audio Gateway applications over `bt-hci-linux` that demonstrate driving
-  the profiles through the embassy runner (`audio_source`), plus a composed
+- [`examples-embassy-linux`](examples/examples-embassy-linux/) — a merged
+  `audio_source` application (A2DP source, AVRCP target, and HFP/HSP Audio
+  Gateways over one ACL link) over `bt-hci-linux`, plus a composed
   `composed_source` example driven through `bt_classic::stack` and a standalone
   `hid_host` example driven by `bt-classic-core` + `bt-classic-hid`. This crate
   is not published.
@@ -118,7 +118,7 @@ This has been almost fully vibe-coded using DeepSeek V4.1 Flash.
 Current costs is less than 100 euros of tokens at API rate
 (mostly offpeak hours), and about 50 hours of senior engineer work.
 
-MIT or Apache-2.0 licences were choosen because, let's be honest, I didn't wrote
+MIT or Apache-2.0 licences were chosen because, let's be honest, I didn't write
 the code, a LLM did.
 
 ## Documentation
@@ -129,7 +129,8 @@ Start at [`doc/README.md`](doc/README.md). The main entry points are:
   standalone profile crate, the `bt-classic` facade, and the composed stack.
 - [`doc/ARCHITECTURE.md`](doc/ARCHITECTURE.md) — scope, design principles, crate
   layout, the sans-IO contract, and the adapter.
-- [`doc/API.md`](doc/API.md) — the public type surface.
+- [`doc/API.md`](doc/API.md) — a conceptual map of the public API. Each
+  crate's docs.rs rustdoc is the source of truth for signatures.
 - [`doc/STATUS.md`](doc/STATUS.md) — what is implemented and the milestone
   history.
 - [`PLAN.md`](PLAN.md) — the roadmap and planned milestones.
@@ -138,28 +139,15 @@ Start at [`doc/README.md`](doc/README.md). The main entry points are:
 ## Sans-IO contract
 
 The core never performs I/O, never blocks, and never reads a clock. The caller
-owns the HCI transport, the time source, and the application loop.
+owns the HCI transport, the time source, and the application loop. Ingress is
+controller input plus `Instant`; egress is typed HCI commands, ACL/SCO packets,
+borrowed events, and a single `next_deadline()` value. Actions returned by
+`poll_*` must be delivered before polling again, and events should be drained
+promptly.
 
-The core consumes:
-
-- HCI events: `(event_code: u8, params: &[u8])`
-- HCI ACL data: `(handle: ConnHandle, pb: PbFlag, data: &[u8])`
-- HCI synchronous data: `(handle: ConnHandle, packet_status: u8, data: &[u8])`
-- Time: `Instant`
-- Application requests through `Host` methods
-
-The core produces:
-
-- HCI commands: typed `hci::Command` values, encodable to HCI packet bytes
-- HCI ACL fragments: `AclTx`, borrowing a caller-supplied output buffer
-- HCI synchronous packets: `ScoTx`, borrowing a caller-supplied output buffer
-- Application events: `Event<'_>`
-- Timer state: `next_deadline() -> Option<Instant>`
-
-Actions returned by `poll_command`, `poll_acl`, and `poll_sco` must be delivered
-to the controller before polling again. The caller should drain events promptly.
-See [`doc/ARCHITECTURE.md`](doc/ARCHITECTURE.md) for the full contract, the
-driving loop, and the borrow/backpressure rules.
+[`doc/ARCHITECTURE.md`](doc/ARCHITECTURE.md) defines the full contract and the
+borrow and backpressure rules; the sketch below shows the loop, and
+[`doc/HCI.md`](doc/HCI.md) covers command scheduling and flow control in detail.
 
 ## Minimal usage sketch
 
@@ -228,26 +216,35 @@ dependency on any transport crate, async runtime, or HCI library.
 
 ## Features
 
-- `default = []`
-- `alloc` — back the bounded collections (`bt_classic_core::collections`) with
-  `alloc::vec::Vec`, `alloc::collections::VecDeque`, and `alloc::string::String`.
-  Storage is allocated lazily on the heap, so an idle object carries pointers
-  instead of inline buffers. The capacity bound `N` and the fallible API are
-  unchanged, so protocol behaviour, overflow handling, and failure modes are
-  identical to the default build for a given `N`. `DefaultHost` also uses
-  larger table capacities in this build (16 connections, 64 L2CAP channels, 128
-  events instead of 4/8/16); those tables grow on demand, so the `Host` object
-  is the same size for any `N` and memory is only charged for live slots. The
-  ACL, L2CAP, and SCO payload bounds are unchanged. Requires a global allocator
-  in the final binary; the library crates remain `no_std`. See
-  [Footprint](doc/MEMORY.md).
-- `defmt` — derive `defmt::Format` for logging-friendly value types and render
-  log records through `defmt` (see [Logging](doc/LOGGING.md)). Secret material
-  (`LinkKey`, `PinCode`) is redacted.
-- `log` — render log records through the `log` crate (see [Logging](doc/LOGGING.md)).
-  With neither `log` nor `defmt` the macros expand to nothing.
+Every library crate is `no_std`, allocation-free by default, and denies
+`unsafe_code`. The shared features (each crate documents which apply) are:
 
-The core builds for targets without `std` and denies `unsafe_code`.
+- `alloc` — back the bounded collections (`bt_classic_core::collections`) with
+  heap containers. The capacity bound `N` and the fallible API are unchanged,
+  so protocol behaviour, overflow handling, and failure modes are identical to
+  the default build for a given `N`. Requires a global allocator in the final
+  binary; the library crates remain `no_std`. With `alloc`, `DefaultHost` also
+  uses larger table capacities (16 connections, 64 L2CAP channels, 128 events
+  instead of 4/8/16). See [Footprint](doc/MEMORY.md).
+- `log` — render log records through the `log` crate (see
+  [Logging](doc/LOGGING.md)).
+- `defmt` — derive `defmt::Format` for logging-friendly value types and render
+  log records through `defmt`. Secret material (`LinkKey`, `PinCode`) stays
+  redacted. With neither `log` nor `defmt` the macros expand to nothing.
+- `raw-acl` (`bt-classic-core` only) — expose the low-level raw ACL send path.
+  It stages up to two fragments inline, so leave it off for firmware that only
+  sends L2CAP data.
+
+The facade and stack features are documented where they live:
+
+- [`bt-classic`](bt-classic/README.md#features) — `stack` plus the `a2dp`,
+  `avrcp`, `hfp`, `hsp`, `spp`, `pbap`, `map`, `hid`, and `pan` module
+  re-exports. Profile features are role-neutral.
+- [`bt-classic-stack`](bt-classic-stack/README.md#features) —
+  `a2dp-source`/`a2dp-sink`, `avrcp-target`/`avrcp-controller`,
+  `hfp-ag`/`hfp-hf`, `hsp-ag`/`hsp-hs`, `spp`, `pbap-server`, and `map-server`.
+  A composed application depends on both crates.
+- Each profile crate's `README.md` and docs.rs page list only its own features.
 
 ## Status
 
@@ -260,8 +257,8 @@ A2DP Source has been tested on an Intel laptop, a Raspberry Pico 2W and an ESP32
 HFP and HSP Audio Gateway are mostly working too, but they are still not well
 tested.
 
-The rest of the profiles are untested on hardware for now, but has been checked
-against other implementations through the interop harness.
+The rest of the profiles are not yet tested on hardware, but each has been
+checked against other implementations through the interop harness.
 
 See [`doc/STATUS.md`](doc/STATUS.md) for the detailed baseline and milestone
 history, and [`PLAN.md`](PLAN.md) for the roadmap.

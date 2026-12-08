@@ -57,7 +57,7 @@ enables just `hid` and drives the facade alongside the core:
 
 ```toml
 [dependencies]
-bt-classic = { version = "0.0.4", features = ["hid"] }
+bt-classic = { version = "0.0", features = ["hid"] }
 ```
 
 ```rust,ignore
@@ -96,10 +96,10 @@ profile modules on `bt-classic`, then select the role each profile builds on
 
 ```toml
 [dependencies]
-bt-classic = { version = "0.0.4", features = [
+bt-classic = { version = "0.0", features = [
     "stack", "a2dp", "avrcp", "hfp", "hsp", "spp",
 ] }
-bt-classic-stack = { version = "0.0.4", default-features = false, features = [
+bt-classic-stack = { version = "0.0", default-features = false, features = [
     "a2dp-source", "avrcp-target", "hfp-ag", "hsp-ag", "spp",
 ] }
 ```
@@ -136,5 +136,6 @@ this path. `ComposedStack::disconnect_rfcomm` tears down the whole shared
 session, so it affects every RFCOMM profile at once.
 
 See [`ARCHITECTURE.md`](ARCHITECTURE.md#multi-profile-composition) for the
-composition contract, [`API.md`](API.md#composed-stack-bt-classic-stack) for the
-type surface, and [`EXAMPLES.md`](EXAMPLES.md) for the Linux applications.
+composition contract, [`API.md`](API.md#composed-stack-bt-classic-stack) for a
+conceptual map of the composed-stack API (exact signatures are in the crate
+rustdoc), and [`EXAMPLES.md`](EXAMPLES.md) for the Linux applications.

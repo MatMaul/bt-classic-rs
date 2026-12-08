@@ -87,6 +87,15 @@ Guidelines:
 
 - Keep one canonical copy. Do not paste a `doc/` section into `lib.rs`; write a
   short rustdoc summary and point at the document instead.
+- Treat rustdoc as the source of truth for signatures, generics, type aliases,
+  and enum variants. `doc/API.md` is a conceptual map: describe the roles,
+  cross-crate patterns, and links to docs.rs or the topical document, but do
+  not reproduce the type surface there.
+- Keep feature flags, crate roles, and status in one canonical place per
+  audience: each crate's `README.md`/`Cargo.toml` for its own feature matrix,
+  the `bt-classic` and `bt-classic-stack` READMEs for facade and role
+  features, and `doc/STATUS.md`/`PLAN.md` for status and roadmap. Link rather
+  than duplicate, so a feature or milestone change updates one file.
 - A rule tightly coupled to one module's wire format may live in that module's
   rustdoc (for example RFCOMM FCS coverage or HID report-ID detection). A rule
   that explains how to integrate or debug the stack belongs in `doc/`.

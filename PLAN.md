@@ -94,20 +94,17 @@ docs. Completed milestones are summarized in [`doc/STATUS.md`](doc/STATUS.md).
   BTstack, and Zephyr suites already run in CI.
 - Extend the rootless Zephyr peer (`native_sim/native/64` plus `BT_USERCHAN`
   over a Unix HCI endpoint) from A2DP stream/lifecycle coverage to the reverse
-  SDP path, source lifecycle, encryption variants, and RFCOMM/HFP/AVRCP/HID/OBEX/MAP
-  as those land. RFCOMM, HFP, AVRCP, and MAP are now covered. The design and
-  remaining phases are in
+  SDP path, source lifecycle, and encryption variants. RFCOMM, HFP, AVRCP, MAP,
+  and cover art are already covered; HID is not available in Zephyr. The design
+  and remaining phases are in
   [`testing/bt-classic-interop-tests/interop/zephyr/README.md`](testing/bt-classic-interop-tests/interop/zephyr/README.md).
-- Add AVRCP interop scenarios to the BTstack, Bumble, and Zephyr harnesses.
-  RFCOMM and HFP scenarios are now covered against every peer; HSP and SPP are
-  covered against BTstack.
-- Add AVRCP 1.6 cover-art interop: use BTstack's cover-art client against our
-  target and Zephyr's BIP Image Pull responder for our controller.
-- Add SCO data support to the live HCI harness.
+- Extend live SCO data coverage beyond Bumble. Bumble exchanges CVSD PCM over
+  its virtual SCO link; BTstack and Zephyr currently assert the SLC, call, and
+  audio-link control plane without PCM.
 - Add golden vectors for all new protocols and cross-check against independent
   dissectors where applicable.
-- Document known peer quirks and configuration knobs. See
-  [`doc/INTEROP.md`](doc/INTEROP.md).
+- Keep peer quirks and configuration knobs current in
+  [`doc/INTEROP.md`](doc/INTEROP.md) as coverage grows.
 
 **Done when:** the supported profiles pass live interoperability in both
 directions with at least one independent peer, the hermetic suite covers the same

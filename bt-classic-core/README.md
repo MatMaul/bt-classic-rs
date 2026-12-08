@@ -16,6 +16,8 @@ the HCI transport, `Instant`, link keys, and application policy.
   are unchanged).
 - `log` — render log records through the `log` crate.
 - `defmt` — derive `defmt::Format` and render log records through `defmt`.
+- `raw-acl` — expose the low-level raw ACL send path. It stages up to two
+  fragments inline, so leave it off for firmware that only sends L2CAP data.
 
 ## Documentation
 

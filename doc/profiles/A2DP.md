@@ -36,7 +36,8 @@ depends on the profile crate.
 - `A2dpSink::is_listening` mirrors the listen state that `listen` sets and
   `disconnect` clears, so callers do not track it separately.
 
-Representative types are listed in [API](../API.md).
+Representative types are in the
+[`bt-classic-a2dp` rustdoc](https://docs.rs/bt-classic-a2dp/latest/bt_classic_a2dp/).
 
 ## AVDTP and RTP
 
