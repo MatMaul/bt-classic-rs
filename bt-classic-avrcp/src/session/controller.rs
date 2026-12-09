@@ -40,9 +40,11 @@ impl<
         let frame = avc::Frame {
             ctype: Ctype::Status,
             subunit_type: SUBUNIT_UNIT,
-            subunit_id: 0,
+            subunit_id: SUBUNIT_ID_IGNORE,
             opcode: OPCODE_UNIT_INFO,
-            operands: &[],
+            // AV/C requires five operand octets here (all 0xff); Zephyr
+            // also rejects a shorter block.
+            operands: &[0xff; 5],
         };
         let mut encoded = [0u8; 8];
         let len = frame.encode(&mut encoded)?;
@@ -62,10 +64,11 @@ impl<
         self.require_controller_connected()?;
         let frame = avc::Frame {
             ctype: Ctype::Status,
-            subunit_type: SUBUNIT_PANEL,
+            subunit_type: SUBUNIT_UNIT,
             subunit_id: SUBUNIT_ID_IGNORE,
             opcode: OPCODE_SUBUNIT_INFO,
-            operands: &[0x07, 0xff, 0xff],
+            // Page 0 with extension code 7, followed by four page_data octets.
+            operands: &[0x07, 0xff, 0xff, 0xff, 0xff],
         };
         let mut encoded = [0u8; 8];
         let len = frame.encode(&mut encoded)?;

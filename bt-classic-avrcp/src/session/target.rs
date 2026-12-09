@@ -18,14 +18,11 @@ impl<
     ) -> Result<(), Error> {
         match message {
             AvcMessage::UnitInfo { .. } => {
-                let mut operands = [0u8; 13];
-                operands[0] = 0x07;
-                operands[1] = (SUBUNIT_PANEL & 0x1f) << 3;
-                operands[2..5].copy_from_slice(&[0x00, 0x19, 0x58]);
+                let operands = [0x07, (SUBUNIT_PANEL & 0x1f) << 3, 0x00, 0x19, 0x58];
                 self.respond_unit_info(transaction, &operands)
             }
             AvcMessage::SubunitInfo { .. } => {
-                let operands = [0x07, 0x48, 0x00, 0x00, 0x00];
+                let operands = [0x07, (SUBUNIT_PANEL & 0x1f) << 3, 0xff, 0xff, 0xff];
                 self.respond_subunit_info(transaction, &operands)
             }
             AvcMessage::Passthrough {
@@ -396,7 +393,7 @@ impl<
         let frame = avc::Frame {
             ctype: Ctype::ImplementedStable,
             subunit_type: SUBUNIT_UNIT,
-            subunit_id: 0,
+            subunit_id: SUBUNIT_ID_IGNORE,
             opcode: OPCODE_UNIT_INFO,
             operands,
         };
@@ -413,7 +410,7 @@ impl<
     ) -> Result<(), Error> {
         let frame = avc::Frame {
             ctype: Ctype::ImplementedStable,
-            subunit_type: SUBUNIT_PANEL,
+            subunit_type: SUBUNIT_UNIT,
             subunit_id: SUBUNIT_ID_IGNORE,
             opcode: OPCODE_SUBUNIT_INFO,
             operands,
