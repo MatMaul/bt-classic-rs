@@ -47,8 +47,9 @@ re-proposed as gaps, and they supersede older statements in
   mSBC PCM; BTstack gates SCO payloads behind `--hfp-audio`.
 - HSP against BTstack, including PCM over the raw SCO HCI path.
 - SPP against BTstack.
-- AVRCP control against Bumble and BTstack; AVRCP browsing against BTstack;
-  cover art against BTstack's client and Zephyr's target and controller.
+- AVRCP control against Bumble, BTstack, and Zephyr; AVRCP browsing against
+  BTstack and Zephyr; cover art against BTstack's client and Zephyr's target and
+  controller.
 - HID host and device roles against BTstack and Zephyr, including Zephyr's
   encrypted server paths.
 - PBAP: BTstack's client against our PSE over L2CAP, and Zephyr's client and
@@ -72,7 +73,7 @@ re-proposed as gaps, and they supersede older statements in
 |---|---|---|---|---|---|
 | P1 | Live PAN/BNEP | BTstack | The only implemented profile with no live coverage | Medium | covered |
 | P1 | HFP PCM, CVSD and mSBC | BTstack | HFP PCM was Bumble-only; mSBC was negotiation-only | Low to medium | covered |
-| P2 | AVRCP control and browsing | Zephyr | Zephyr implements both but the suite only runs cover art | Medium | open |
+| P2 | AVRCP control and browsing | Zephyr | Zephyr implements both but the suite only runs cover art | Medium | covered |
 | P2 | PBAP and MAP over RFCOMM | Zephyr | Live OBEX/RFCOMM adapters were untested | Medium | covered |
 | P2 | SSP variants and bonding/reconnect | BTstack, Bumble | Security is only Just Works and re-pairs every time | Low to medium | open |
 | P3 | Multi-profile coexistence | BTstack, Zephyr | Only one combined live profile case exists | Medium to high | open |
@@ -189,6 +190,14 @@ Document the mSBC 16-bit PCM fixture and any BTstack H2 framing behavior.
 
 ### 3. Zephyr AVRCP control and browsing
 
+**Status:** implemented. `our_controller_drives_a_zephyr_avrcp_target` and
+`our_target_serves_a_zephyr_avrcp_controller` run in the Zephyr suite. Zephyr's
+`--role avrcp-target` and `--role avrcp-controller` now answer or drive the full
+control plane and the browsing channel under `--scenario avrcp-session`. The
+shared browsing sequence is `SetBrowsedPlayer` followed by
+`GetTotalNumberOfItems` in both directions, matching the BTstack browsing
+coverage.
+
 **Goal:** Run the AVRCP control-plane and browsing tests against Zephyr, not
 only cover art.
 
@@ -218,7 +227,13 @@ AVRCP and BIP L2CAP servers.
 
 **Risks and quirks to document:** Zephyr's callback signatures and required
 response fields; AVRCP/BIP L2CAP security level; the browsing PSM and ERTM
-requirements.
+requirements. Zephyr validates the UNIT_INFO and SUBUNIT_INFO commands
+strictly: the unit subunit type and the five-octet operand block are required.
+Its browsing channel MTU is `CONFIG_BT_AVRCP_BROWSING_L2CAP_MTU` (339) and it
+rejects a peer that advertises a larger receive MTU, so the live harness pins
+the browsing MTU to 339 in both directions. `bt_avrcp_disconnect` closes the
+browsing channel before the control channel; call it directly instead of
+disconnecting browsing separately.
 
 ### 4. PBAP and MAP over RFCOMM with Zephyr
 

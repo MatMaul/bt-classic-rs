@@ -45,6 +45,13 @@ use super::interop::{
 pub const CONTROL_PSM: u16 = 0x0017;
 /// The AVCTP browsing PSM.
 pub const BROWSING_PSM: u16 = 0x001b;
+/// The browsing L2CAP receive MTU our side advertises.
+///
+/// Zephyr's AVCTP browsing channel is configured with
+/// `CONFIG_BT_AVRCP_BROWSING_L2CAP_MTU` (339) and rejects a peer that proposes
+/// a larger value, so both the outgoing controller channel and the listening
+/// browsing PSM use the same MTU in this live harness.
+const BROWSING_MTU: u16 = 339;
 
 /// The target feature mask our AVRCP target advertises.
 pub const TARGET_FEATURES: u16 = 0x0071;
@@ -350,7 +357,7 @@ impl AvrcpHarness {
             )
             .map_err(|error| format!("register the AVCTP control PSM: {error:?}"))?;
         if browsing && role == AvrcpSessionRole::Target {
-            let policy = PsmPolicy::manual(DEFAULT_MTU)
+            let policy = PsmPolicy::manual(BROWSING_MTU)
                 .with_accept_modes(
                     L2capModeMask::BASIC.union(L2capModeMask::ENHANCED_RETRANSMISSION),
                 )
@@ -871,10 +878,16 @@ impl AvrcpHarness {
     pub fn set_browsed_player(&mut self, player_id: u16) -> Result<(), String> {
         self.last_command = "set_browsed_player";
         let now = self.clock.now();
-        self.device
-            .controller()?
-            .set_browsed_player(now, player_id)
-            .map_err(|error| format!("cannot select the browsed player: {error:?}"))
+        let result = { self.device.controller()?.set_browsed_player(now, player_id) };
+        result.map_err(|error| {
+            format!(
+                "cannot select the browsed player: {error:?}; state {:?}, events {:?}; \
+                 peer log:\n{}",
+                self.state(),
+                self.events,
+                self.peer.log_tail()
+            )
+        })
     }
 
     pub fn get_total_number_of_items(&mut self, scope: u8) -> Result<(), String> {
@@ -994,7 +1007,7 @@ fn respond_to_cover_art(
 
 fn browsing_params(browsing: bool) -> L2capChannelParams {
     if browsing {
-        L2capChannelParams::enhanced_retransmission(DEFAULT_MTU, ErtmParams::new())
+        L2capChannelParams::enhanced_retransmission(BROWSING_MTU, ErtmParams::new())
     } else {
         L2capChannelParams::basic(DEFAULT_MTU)
     }

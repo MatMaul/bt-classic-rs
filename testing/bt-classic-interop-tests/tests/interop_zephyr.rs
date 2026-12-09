@@ -61,15 +61,23 @@
 //! boundaries, which is what lets Zephyr-initiated source scenarios discover
 //! our sink.
 //!
-//! ## AVRCP 1.6 cover art
+//! ## AVRCP control and cover art
 //!
-//! Zephyr implements OBEX/GOEP, BIP Image Pull, and both AVRCP 1.6 cover-art
-//! roles. Our Controller discovers the cover-art PSM from Zephyr's AVRCP target
-//! record and fetches image properties, an image, and a linked thumbnail; our
-//! Target serves Zephyr's controller the same objects. Both directions secure
-//! the ACL link and open the OBEX channel in ERTM, which is what Zephyr's BIP
-//! transport selects; the peer image enables `CONFIG_BT_L2CAP_FCS` so Zephyr
-//! accepts our FCS option.
+//! Zephyr implements the AVRCP control plane in both roles. Our Controller
+//! drives Zephyr's Target through SDP discovery, capabilities, play status,
+//! metadata, passthrough, absolute volume, a volume notification, and the
+//! browsing channel (`SetBrowsedPlayer` and `GetTotalNumberOfItems`). Our Target
+//! serves Zephyr's Controller through the same sequence and answers its
+//! browsing requests. Both directions secure the ACL link and use ERTM for the
+//! browsing channel, which is what Zephyr's AVCTP browsing server requires.
+//!
+//! Zephyr also implements OBEX/GOEP, BIP Image Pull, and both AVRCP 1.6
+//! cover-art roles. Our Controller discovers the cover-art PSM from Zephyr's
+//! AVRCP target record and fetches image properties, an image, and a linked
+//! thumbnail; our Target serves Zephyr's controller the same objects. Both
+//! directions secure the ACL link and open the OBEX channel in ERTM, which is
+//! what Zephyr's BIP transport selects; the peer image enables
+//! `CONFIG_BT_L2CAP_FCS` so Zephyr accepts our FCS option.
 //!
 //! ## HID and PBAP
 //!
@@ -314,6 +322,35 @@ peer_tests! {
     our_pbap_client_pulls_from_a_zephyr_server_over_rfcomm =>
         support::pbap::client_pulls_from_a_peer_server_rfcomm()
             .expect("PBAP PCE RFCOMM interop with a Zephyr server"),
+}
+
+// ---------------------------------------------------------------------------
+// AVRCP control-plane and browsing coverage
+// ---------------------------------------------------------------------------
+//
+// Zephyr implements AVRCP 1.6 in both roles with `CONFIG_BT_AVRCP_BROWSING`.
+// Our Controller drives Zephyr's Target through SDP discovery, capabilities,
+// play status, metadata, passthrough, absolute volume, a volume notification,
+// and the browsing channel. Our Target answers Zephyr's Controller through the
+// same sequence. Both directions secure the ACL link because Zephyr's AVCTP
+// servers require `BT_SECURITY_L2`, and the browsing channel uses ERTM.
+
+const ZEPHYR_AVRCP: support::avrcp::AvrcpCapabilities = support::avrcp::AvrcpCapabilities {
+    unit_info: true,
+    company_ids: true,
+    metadata: true,
+    browsing: true,
+};
+
+peer_tests! {
+    ignore = "requires a built Zephyr peer; see testing/bt-classic-interop-tests/scripts/build-interop-zephyr.sh";
+
+    our_controller_drives_a_zephyr_avrcp_target =>
+        support::avrcp::controller_drives_a_peer_target(ZEPHYR_AVRCP)
+            .expect("AVRCP control-plane interop with a Zephyr target"),
+    our_target_serves_a_zephyr_avrcp_controller =>
+        support::avrcp::target_serves_a_peer_controller(ZEPHYR_AVRCP)
+            .expect("AVRCP control-plane interop with a Zephyr controller"),
 }
 
 // ---------------------------------------------------------------------------

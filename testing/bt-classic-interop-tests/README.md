@@ -725,31 +725,32 @@ Zephyr-specific notes:
 
 ## AVRCP
 
-Bumble and BTstack both implement AVRCP, so their `interop_*.rs` files run the
-two shared control-plane tests from `support/avrcp.rs`. Zephyr's classic host
-also has AVRCP and both AVRCP 1.6 cover-art roles, but the Zephyr suite runs
-only the cover-art tests for now.
+Bumble, BTstack, and Zephyr all implement AVRCP, so their `interop_*.rs` files
+run the two shared control-plane tests from `support/avrcp.rs`. Zephyr's
+classic host also has both AVRCP 1.6 cover-art roles.
 
 | Test | Bumble | BTstack | Zephyr |
 | --- | --- | --- | --- |
-| Our Controller drives the peer Target | yes | yes | no |
-| Our Target serves the peer Controller | yes | yes | no |
+| Our Controller drives the peer Target | yes | yes | yes |
+| Our Target serves the peer Controller | yes | yes | yes |
 | Our Controller fetches cover art from the peer | no | no | yes |
 | Our Target serves the peer cover-art client | no | yes | yes |
 
 Both control-plane directions cover SDP discovery, the AVCTP control channel,
-unit and subunit information (BTstack only), capability queries, play status,
-passthrough operations, absolute volume, a registered volume notification and
-its `CHANGED_STABLE` update, and teardown. The Controller-side test also reads
-now-playing metadata from both peers; the Target-side test answers the peer
-Controller's metadata query from `TargetConfig`.
+unit and subunit information (BTstack and Zephyr), capability queries, play
+status, passthrough operations, absolute volume, a registered volume
+notification and its `CHANGED_STABLE` update, and teardown. The Controller-side
+test also reads now-playing metadata from both peers; the Target-side test
+answers the peer Controller's metadata query from `TargetConfig`.
 
-BTstack additionally covers the AVRCP browsing channel in both directions:
-SDP discovery of the browsing PSM, an ERTM L2CAP channel, `SetBrowsedPlayer`,
-and `GetTotalNumberOfItems`. BTstack's browsing service is registered at L2CAP
-security level 2, so browsing-enabled sessions authenticate and encrypt the ACL
-link before AVRCP starts, and the profile uses ERTM for the browsing channel.
-Bumble has no browsing-channel implementation, so its tests run unencrypted and
+BTstack and Zephyr cover the AVRCP browsing channel in both directions: SDP
+discovery of the browsing PSM (BTstack), an ERTM L2CAP channel,
+`SetBrowsedPlayer`, and `GetTotalNumberOfItems`. Their browsing services are
+registered at L2CAP security level 2, so browsing-enabled sessions authenticate
+and encrypt the ACL link before AVRCP starts, and the profile uses ERTM for the
+browsing channel. Zephyr's browsing MTU is 339 and it rejects a larger peer
+receive MTU, so the live harness advertises 339 in both directions. Bumble has
+no browsing-channel implementation, so its tests run unencrypted and
 control-only.
 
 BTstack and Zephyr implement parts of AVRCP 1.6 cover art (BIP Image Pull over
@@ -771,7 +772,9 @@ with the `avrcp-session` or `avrcp-cover-art` scenario. As with HFP, the Rust
 side brings up the ACL link; the peer Target waits for it, and the peer
 Controller starts AVRCP when the link is reported complete. Browsing-enabled
 and cover-art sessions pass `--encrypt` to the peer and run SSP before starting
-AVRCP.
+AVRCP. Zephyr validates the five-octet UNIT_INFO and SUBUNIT_INFO operand block
+and the unit subunit type, so the shared controller sends the same shape that
+BTstack uses.
 
 ## Encryption
 

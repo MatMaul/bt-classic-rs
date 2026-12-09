@@ -22,7 +22,7 @@ usable.
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
 | Bumble | yes | yes | no | yes | no | yes | no | no | no | no | no | no |
 | BTstack | yes | yes | yes | yes | yes | yes | yes (ERTM) | yes (client) | yes | yes (client, L2CAP) | no | yes (both directions, NAP/GN/PANU) |
-| Zephyr | yes | yes | no | yes | no | yes | no | yes (both roles) | yes (both roles) | yes (both roles, L2CAP + RFCOMM) | yes (both roles, L2CAP + RFCOMM; live MNS) | no |
+| Zephyr | yes | yes | no | yes | no | yes | yes (ERTM) | yes (both roles) | yes (both roles) | yes (both roles, L2CAP + RFCOMM) | yes (both roles, L2CAP + RFCOMM; live MNS) | no |
 | BlueZ | optional | — | — | — | — | — | — | — | — | — | — | — |
 
 Bumble has no BIP/OBEX implementation, so it does not run cover-art tests.
@@ -147,6 +147,15 @@ or pacing-related, to rule out CPU contention.
   The peer app briefly pushes it back from the net_buf headroom to report the
   payload type, SSRC, and packet size. Re-check that assumption when moving the
   Zephyr pin.
+- **Zephyr AVRCP control:** Zephyr's AVCTP control and browsing servers require
+  `BT_SECURITY_L2`, and its browsing channel uses ERTM with
+  `CONFIG_BT_AVRCP_BROWSING_L2CAP_MTU` (339). It rejects a peer that advertises
+  a larger receive MTU, so the live harness pins the browsing MTU to 339 in both
+  directions. Zephyr also validates UNIT_INFO and SUBUNIT_INFO strictly: the
+  command must use the unit subunit type with the subunit id ignored and carry
+  the five-octet operand block. Call `bt_avrcp_disconnect` to close a browsing
+  session; it tears down browsing before control, while a separate browsing
+  disconnect leaves the control-channel path returning `-EALREADY`.
 - **Zephyr cover art:** BIP selects GOEP, which opens the OBEX channel in ERTM,
   and Zephyr's AVRCP and BIP L2CAP servers require `BT_SECURITY_L2`. Its host
   also needs `CONFIG_BT_L2CAP_FCS` to accept our FCS option. Queue each

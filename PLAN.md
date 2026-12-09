@@ -36,7 +36,7 @@ See [`doc/README.md`](doc/README.md) for the documentation index.
 | M3 | RFCOMM | Implemented |
 | M4 | HSP 1.2 | Implemented (simulated and live interop) |
 | M5 | HFP (CVSD and mSBC) | Implemented (simulated and live interop) |
-| M6 | AVCTP, AVRCP 1.6, and cover art (OBEX/BIP) | Implemented (simulated and live interop, including BTstack browsing and BTstack/Zephyr cover art) |
+| M6 | AVCTP, AVRCP 1.6, and cover art (OBEX/BIP) | Implemented (simulated and live interop, including BTstack/Zephyr browsing and cover art) |
 | M7 | HID profile (HIDP host/device) | Implemented (simulated and live interop against BTstack) |
 | M8 | Interoperability and conformance completion | Planned |
 | M9 | Hardening and release readiness | Planned |
@@ -96,8 +96,9 @@ docs. Completed milestones are summarized in [`doc/STATUS.md`](doc/STATUS.md).
 - Extend the rootless Zephyr peer (`native_sim/native/64` plus `BT_USERCHAN`
   over a Unix HCI endpoint) where profile coverage is still incomplete. A2DP
   source lifecycle, reconfigure/abort, encrypted variants, and the reverse SDP
-  path are already covered, as are RFCOMM, HFP, AVRCP cover art, MAP, and both
-  HID and PBAP roles. The remaining Zephyr A2DP gaps are the Reconfigure
+  path are already covered, as are RFCOMM, HFP, AVRCP control and browsing,
+  cover art, MAP, and both HID and PBAP roles. The remaining Zephyr A2DP gaps
+  are the Reconfigure
   rejection test (blocked by a Zephyr host crash) and raw ERTM (Zephyr has no
   raw ERTM role). The detailed interop test plan is in
   [`testing/bt-classic-interop-tests/PLAN.md`](testing/bt-classic-interop-tests/PLAN.md).

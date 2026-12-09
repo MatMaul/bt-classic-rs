@@ -358,6 +358,7 @@ def parse_args(argv):
             "multi-endpoint",
             "rfcomm-exchange",
             "hfp-session",
+            "avrcp-session",
             "avrcp-cover-art",
             "map-session",
             "hid-session",

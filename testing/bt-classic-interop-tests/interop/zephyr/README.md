@@ -46,7 +46,7 @@ The workspace, build directory, and venv are git-ignored.
 | `src/map.c` | MAP MAS/MNS session, SDP discovery, report, and deadline state. |
 | `src/hid.c` | HID host/device session and the HID Device SDP record. |
 | `src/pbap.c` | PBAP PCE/PSE session, SDP discovery, phonebook fixtures, and report state. |
-| `src/avrcp.c` | AVRCP 1.6 target/controller cover art over BIP. |
+| `src/avrcp.c` | AVRCP control plane, browsing, and 1.6 cover art over BIP. |
 | `CMakeLists.txt` | Lists the application translation units explicitly. |
 | `prj.conf` | Zephyr Kconfig for the classic host, A2DP, HFP, MAP, HID, PBAP, AVRCP, and BIP. |
 
@@ -70,7 +70,7 @@ its configuration from environment variables:
 | Variable | Meaning |
 |---|---|
 | `BT_ZEPHYR_ROLE` | `sink`, `source`, `rfcomm-server`, `rfcomm-client`, `hfp-ag`, `hfp-hf`, `avrcp-target`, `avrcp-controller`, `map-mse`, `map-mce`, `hid-device`, `hid-host`, `pbap-client`, or `pbap-server` |
-| `BT_ZEPHYR_SCENARIO` | `stream`, `lifecycle`, `direct-connect`, `acceptor`, `signaling`, `source-lifecycle`, `source-reconfigure`, `source-abort`, `multi-endpoint`, `rfcomm-exchange`, `hfp-session`, `avrcp-cover-art`, `map-session`, `hid-session`, or `pbap-session` |
+| `BT_ZEPHYR_SCENARIO` | `stream`, `lifecycle`, `direct-connect`, `acceptor`, `signaling`, `source-lifecycle`, `source-reconfigure`, `source-abort`, `multi-endpoint`, `rfcomm-exchange`, `hfp-session`, `avrcp-session`, `avrcp-cover-art`, `map-session`, `hid-session`, or `pbap-session` |
 | `BT_ZEPHYR_RUST_ADDRESS` | Rust-side controller address |
 | `BT_ZEPHYR_PEER_ADDRESS` | expected local controller address |
 | `BT_ZEPHYR_PACKETS` | target RTP packet count |
@@ -142,6 +142,14 @@ supervisor terminates it.
   PCE discovers the Rust PSE record over SDP and drives the same sequence.
   GOEP requires `BT_SECURITY_L2` and GOEP v2 requires SRM headers on GETs, so
   both roles encrypt and negotiate single-response mode.
+- `avrcp-target` / `avrcp-controller` with `avrcp-session`: exercise Zephyr's
+  AVRCP control plane and browsing channel. The target answers unit/subunit
+  information, capabilities, play status, metadata, passthrough, absolute
+  volume, registered notifications, `SetBrowsedPlayer`, and
+  `GetTotalNumberOfItems`. The controller drives the same sequence, registers
+  the volume notification, and uses `bt_avrcp_disconnect` to close browsing
+  before control. Both channels require an encrypted link and use ERTM for
+  browsing, with a 339-octet receive MTU.
 - `avrcp-target` / `avrcp-controller` with `avrcp-cover-art`: exercise
   Zephyr's AVRCP 1.6 cover-art roles over BIP Image Pull. The target registers
   `bt_avrcp_cover_art_tg_cb_register` and answers image-properties, image, and
@@ -159,10 +167,12 @@ both virtual controllers so other peers are not forced to pair; Zephyr still
 requires security, which is why its A2DP tests always secure the link.
 
 Zephyr's AVRCP and BIP L2CAP servers also require `BT_SECURITY_L2`, so the
-cover-art scenarios pair and encrypt before AVRCP starts. BIP selects GOEP,
-which opens the OBEX channel in Enhanced Retransmission Mode. The peer image
-also enables `CONFIG_BT_L2CAP_FCS`; without it Zephyr rejects our FCS option and
-the OBEX channel never opens.
+control and cover-art scenarios pair and encrypt before AVRCP starts. The
+control plane's browsing channel uses ERTM and a 339-octet receive MTU;
+Zephyr rejects a peer that advertises a larger MTU. BIP selects GOEP, which
+opens the OBEX channel in Enhanced Retransmission Mode. The peer image also
+enables `CONFIG_BT_L2CAP_FCS`; without it Zephyr rejects our FCS option and the
+OBEX channel never opens.
 
 Zephyr's HID and GOEP (PBAP) transports also require `BT_SECURITY_L2`, so the
 HID and PBAP roles use the encrypted Rust entry points and the supervisor keeps
