@@ -33,8 +33,6 @@ struct Link<const FILTERS: usize> {
     disconnect_after_out: bool,
     peer_net_type_filters: Vec<NetTypeRange, FILTERS>,
     peer_multicast_filters: Vec<MulticastRange, FILTERS>,
-    last_source: Option<MacAddr>,
-    last_destination: Option<MacAddr>,
     deadline: Option<Instant>,
 }
 
@@ -57,8 +55,6 @@ impl<const FILTERS: usize> Link<FILTERS> {
             disconnect_after_out: false,
             peer_net_type_filters: Vec::new(),
             peer_multicast_filters: Vec::new(),
-            last_source: None,
-            last_destination: None,
             deadline: None,
         }
     }
@@ -74,8 +70,6 @@ impl<const FILTERS: usize> Link<FILTERS> {
         self.peer_role = None;
         self.peer_net_type_filters.clear();
         self.peer_multicast_filters.clear();
-        self.last_source = None;
-        self.last_destination = None;
     }
 
     fn allows_net_type(&self, protocol: u16) -> bool {
@@ -122,6 +116,7 @@ pub struct Pan<
     current_event: Option<QueuedEvent<BUFFER>>,
     now: Instant,
     listening: bool,
+    local_addr: BdAddr,
     events_dropped: u32,
     protocol_errors: u32,
 }
@@ -170,6 +165,7 @@ impl<
             current_event: None,
             now: Instant::ZERO,
             listening: false,
+            local_addr: BdAddr::NULL,
             events_dropped: 0,
             protocol_errors: 0,
         })
@@ -201,6 +197,16 @@ impl<
     #[must_use]
     pub const fn is_listening(&self) -> bool {
         self.listening
+    }
+
+    /// Returns the local BD_ADDR learned from [`Event::Ready`], if any.
+    ///
+    /// Compressed BNEP headers omit addresses that equal the link endpoints,
+    /// so the facade needs both this address and the link's remote address to
+    /// resolve them.
+    #[must_use]
+    pub fn local_addr(&self) -> Option<BdAddr> {
+        (self.local_addr != BdAddr::NULL).then_some(self.local_addr)
     }
 
     /// Returns the number of tracked links.
@@ -389,6 +395,10 @@ impl<
     /// Handles a core event.
     pub fn handle_core_event(&mut self, now: Instant, event: &Event<'_>) -> Result<(), Error> {
         self.now = now;
+        if let Event::Ready { bd_addr, .. } = event {
+            self.local_addr = *bd_addr;
+            return Ok(());
+        }
         if let Some(link) = event.link() {
             return match link {
                 LinkEvent::Connected { handle, addr } => self.on_connected(handle, addr),
@@ -661,8 +671,15 @@ impl<
     }
 
     fn on_connected(&mut self, handle: ConnHandle, addr: BdAddr) -> Result<(), Error> {
-        let Some(index) = self.link_index(handle) else {
-            return Ok(());
+        // Remember the remote address even for an inbound link: a NAP or GN
+        // learns the ACL handle before the peer opens BNEP, and compressed
+        // headers need the remote BD_ADDR to resolve an omitted source.
+        let index = match self.link_index(handle) {
+            Some(index) => index,
+            None => match self.link_index_or_insert(handle) {
+                Ok(index) => index,
+                Err(_) => return Ok(()),
+            },
         };
         self.links[index].addr = Some(addr);
         if !self.links[index].connect_requested {
@@ -926,12 +943,15 @@ impl<
                 protocol,
                 payload,
             }) => {
-                let stored_destination = self.links[index].last_destination;
-                let stored_source = self.links[index].last_source;
-                let Some(destination) = destination.or(stored_destination) else {
+                // A compressed header omits the address of the link endpoint:
+                // the local BD_ADDR for the destination and the remote
+                // BD_ADDR for the source. Both are carried as displayed
+                // (big-endian) Ethernet MAC addresses.
+                let Some(destination) = destination.or_else(|| self.local_mac()) else {
                     return self.protocol_error(index, Error::Malformed);
                 };
-                let Some(source) = source.or(stored_source) else {
+                let Some(source) = source.or_else(|| self.links[index].addr.map(mac_from_bd_addr))
+                else {
                     return self.protocol_error(index, Error::Malformed);
                 };
                 self.on_frame(index, destination, source, protocol, payload)
@@ -949,8 +969,6 @@ impl<
         protocol: u16,
         payload: &[u8],
     ) -> Result<(), Error> {
-        self.links[index].last_destination = Some(destination);
-        self.links[index].last_source = Some(source);
         if self.links[index].state != PanState::Connected {
             return Ok(());
         }
@@ -1172,6 +1190,10 @@ impl<
         Ok(())
     }
 
+    fn local_mac(&self) -> Option<MacAddr> {
+        (self.local_addr != BdAddr::NULL).then(|| mac_from_bd_addr(self.local_addr))
+    }
+
     // ---- Helpers ------------------------------------------------------
 
     fn security_satisfied(&self, index: usize) -> bool {
@@ -1207,6 +1229,18 @@ impl<
             self.events_dropped = self.events_dropped.saturating_add(1);
         }
     }
+}
+
+/// Returns the Ethernet MAC address corresponding to a BD_ADDR.
+///
+/// BNEP uses the conventional, displayed (`AA:BB:CC:DD:EE:FF`) BD_ADDR order
+/// as the Ethernet address; [`BdAddr`] stores the HCI wire order, so the
+/// octets are reversed here.
+fn mac_from_bd_addr(addr: BdAddr) -> MacAddr {
+    let octets = addr.octets();
+    MacAddr::new([
+        octets[5], octets[4], octets[3], octets[2], octets[1], octets[0],
+    ])
 }
 
 /// A PAN facade with the default capacities.

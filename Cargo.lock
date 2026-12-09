@@ -122,6 +122,7 @@ dependencies = [
  "bt-classic-hsp",
  "bt-classic-map",
  "bt-classic-obex",
+ "bt-classic-pan",
  "bt-classic-pbap",
  "bt-classic-rfcomm",
  "bt-classic-sbc",

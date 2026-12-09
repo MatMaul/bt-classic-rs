@@ -92,13 +92,17 @@ Coverage matrix (`yes` means the suite test is generated for that peer):
 | Our PBAP client pulls from a peer PSE | no | no | yes |
 | Our MAP MAS client lists messages from a peer MSE | no | no | yes |
 | Our MAP MAS server serves a peer MCE | no | no | yes |
+| PAN/BNEP, all four role directions | no | yes | no |
 
-PAN/BNEP scenarios are not generated for any pinned peer yet. BTstack
-implements BNEP and PAN natively, and its `bnep_*` API can be driven over the
-virtual controller without the TAP interface used by its `panu_demo`; live PAN
-coverage is planned in [`PLAN.md`](PLAN.md). No other pinned peer exposes a
-native PAN role. The in-process `bt-classic-tests` suite (`stack_pan.rs`)
-covers the profile.
+PAN/BNEP runs against BTstack in both directions: our PAN user discovers and
+connects to a BTstack NAP or GN, and our NAP or GN accepts a BTstack PAN user.
+Each session exchanges general, source-only, destination-only, and fully
+compressed frames, one larger frame, both filter-request directions, and a
+link teardown. ACL-MTU fragmentation stays covered by the in-process suite
+because the shared live host reassembles L2CAP SDUs into a 672-octet buffer and
+the virtual controller does not fragment HCI ACL packets. Bumble and Zephyr
+do not expose a native PAN role. The in-process `bt-classic-tests` suite
+(`stack_pan.rs`) covers the profile in depth.
 
 The raw ERTM tests keep the cross-implementation canaries: the baseline exchange,
 our retransmission path after a dropped outbound fragment, acceptance of the
@@ -136,6 +140,9 @@ implementation configuration differs from the usual one.
   interoperability with a peer that requests no FCS.
 - BTstack's `--hfp-audio` asks the HFP peer to exchange CVSD or mSBC SCO
   payloads. `PeerTuning::hfp_audio()` supplies it; the feature is off by default.
+- BTstack's `--pan-destination nap|gn` selects the destination role a PAN user
+  requests in its BNEP setup frame. `PeerTuning::pan_destination()` supplies it
+  when the Rust side accepts that PAN user as a NAP or GN.
 - Zephyr's `--transport l2cap|rfcomm` selects the PBAP/MAP OBEX bearer.
   `PeerTuning::rfcomm_transport()` supplies `rfcomm`.
 - Bumble's `--local-name NAME` sets the name its controller returns, and
@@ -490,14 +497,15 @@ BT_INTEROP_PEER="$PWD/testing/bt-classic-interop-tests/interop/bumble_peer.py" \
 `btstack/btstack_peer.c` is a classic-only A2DP source/sink, RFCOMM
 server/client, SPP server/client, HSP Audio Gateway/Headset, HFP Audio
 Gateway/Hands-Free unit with optional CVSD/mSBC SCO payload exchange, PBAP
-client, HID host/device, combined A2DP sink plus HFP Hands-Free (`--role
-a2dp-hf`) or Audio Gateway (`--role a2dp-ag`), A2DP source plus Audio Gateway
+client, HID host/device, PAN user (`--role panu`), NAP (`--role nap`), GN
+(`--role gn`), combined A2DP sink plus HFP Hands-Free (`--role a2dp-hf`) or
+Audio Gateway (`--role a2dp-ag`), A2DP source plus Audio Gateway
 (`--role a2dp-source-ag`), and raw L2CAP ERTM server built on BlueKitchen
 BTstack.
 `btstack_peer.py` (with its supervisor in `peers/btstack/`) runs it behind a PTY
 and bridges its H4 transport to a Bumble virtual BR/EDR controller.
 Bumble supplies only the controller/link emulation here; SDP, AVDTP, RTP, SBC,
-RFCOMM, SPP, and ERTM on the peer side are BTstack.
+RFCOMM, SPP, BNEP, and ERTM on the peer side are BTstack.
 
 Build the peer with:
 
@@ -541,6 +549,9 @@ Scenarios:
 - `pbap-session`: the peer PCE pages our PSE, discovers the PSE record, and
   runs the size/phonebook/folder/listing/vCard sequence. Zephyr's PSE also
   serves our PCE the same sequence.
+- `pan-session`: a PAN role registers its BNEP service and SDP record, opens or
+  accepts the BNEP channel, and exchanges the deterministic frame and filter
+  sequence described below.
 
 `--role rfcomm-server` registers RFCOMM server channel `3` and lets our client
 open the multiplexer and DLC. `--role rfcomm-client` pages the Rust host and
@@ -554,6 +565,20 @@ the Rust host, queries its SPP record through SDP, opens the discovered RFCOMM
 channel, and reports `spp_channel`. Both SPP roles use the same deterministic
 payload and echo validation as the RFCOMM roles and additionally report
 `spp_valid`.
+
+`--role panu` registers BTstack's PAN User service and pages the Rust host with
+`bnep_connect`; `--pan-destination nap|gn` selects the destination UUID used in
+the setup request. `--role nap` and `--role gn` register the matching BNEP
+service and SDP record and accept the Rust PAN user. All three PAN roles send
+eight Ethernet frames that cover the general, source-only, destination-only,
+and fully compressed BNEP headers and one larger 640-octet payload, request an
+IPv4-only network-type filter and a multicast range, validate every frame the
+Rust side returns, and report `pan_role`, `pan_frames_sent`,
+`pan_frames_received`, `pan_bytes_received`, `pan_net_filter_sent`,
+`pan_multicast_filter_sent`, and `pan_valid`. Linux/BlueZ and BTstack resolve a
+compressed header's omitted destination from the local BD_ADDR and its omitted
+source from the remote BD_ADDR; the peer uses bytes from the link endpoints to
+force each form.
 
 `--role hfp-ag` and `--role hfp-hf` register BTstack's HFP roles. With
 `--hfp-audio` they also exchange deterministic SCO payloads: CVSD bytes use the

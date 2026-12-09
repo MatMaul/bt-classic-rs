@@ -24,6 +24,8 @@ pub mod live_audio;
 #[cfg(unix)]
 pub mod map;
 #[cfg(unix)]
+pub mod pan;
+#[cfg(unix)]
 pub mod pbap;
 #[cfg(unix)]
 pub mod rfcomm;

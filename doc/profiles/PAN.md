@@ -54,10 +54,12 @@ All multi-octet fields are big-endian. A general header is 15 octets; the L2CAP
 MTU should be at least 1691 octets. The codec decodes every packet type, and
 the facade always encodes general frames, which every peer accepts.
 
-Compressed frames reuse the source and/or destination address remembered from
-an earlier frame on the same channel. The facade tracks those addresses per
-link and resolves a `None` address before reporting the frame. A compressed
-frame that arrives before any address is known is a protocol error.
+Compressed frames omit the addresses that equal the link endpoints: the
+destination is the local BD_ADDR and the source is the remote BD_ADDR. The
+facade learns the local address from `Event::Ready` and the remote address from
+`Event::Connected`, then resolves a `None` address before reporting the frame.
+A compressed frame that arrives before both endpoints are known is a protocol
+error. This matches the Linux/BlueZ and BTstack implementations.
 
 Extension headers are skipped. They follow the type-specific header for
 Ethernet frames and the control payload for control packets, so an extension
@@ -159,10 +161,11 @@ timeout, a rejected setup, or a closed channel reports `SetupFailed` or
   the extension headers come after the type-specific header or control
   payload. Parsing them immediately after the type octet misreads every
   general frame with an extension.
-- **Compressed frames:** a compressed frame is only meaningful after a general
-  frame has established the addresses. Do not reset the remembered addresses
-  on every frame, and do not deliver a compressed frame before the session is
-  fully set up.
+- **Compressed frames:** a compressed frame only carries the header fields
+  that differ from the link endpoints. Forward `Event::Ready` and
+  `Event::Connected` so the facade knows the local and remote BD_ADDRs; do not
+  resolve omitted addresses from a previous frame. Do not deliver a compressed
+  frame before the session is fully set up.
 - **Big-endian fields:** network protocol types, setup UUIDs, filter lengths,
   ranges, and response codes are big-endian. MAC addresses are raw octet
   strings.
@@ -185,8 +188,9 @@ timeout, a rejected setup, or a closed channel reports `SetupFailed` or
 
 The simulated two-stack suite covers SDP discovery, role validation, the
 setup handshake, bidirectional frame exchange, network-type filter enforcement,
-and compressed-frame resolution. Live peer interoperability is not implemented
-yet. BTstack implements BNEP and PAN natively, and can be driven without a
-kernel TAP interface; live PAN coverage is planned in
-[`testing/bt-classic-interop-tests/PLAN.md`](../../testing/bt-classic-interop-tests/PLAN.md).
+and compressed-frame resolution. Live interoperability against BTstack covers
+PANU-to-NAP, PANU-to-GN, NAP-to-PANU, and GN-to-PANU in both directions,
+including general and all three compressed header forms, filters, and teardown;
+see
+[`testing/bt-classic-interop-tests/README.md`](../../testing/bt-classic-interop-tests/README.md).
 Bumble and Zephyr do not expose a native PAN role.

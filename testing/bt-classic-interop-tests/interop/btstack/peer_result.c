@@ -40,6 +40,9 @@ static const peer_role_name_t peer_roles[] = {
     { PEER_ROLE_HID_DEVICE, "hid-device" },
     { PEER_ROLE_HID_HOST, "hid-host" },
     { PEER_ROLE_PBAP_CLIENT, "pbap-client" },
+    { PEER_ROLE_PANU, "panu" },
+    { PEER_ROLE_NAP, "nap" },
+    { PEER_ROLE_GN, "gn" },
 };
 
 static const peer_scenario_name_t peer_scenarios[] = {
@@ -59,6 +62,7 @@ static const peer_scenario_name_t peer_scenarios[] = {
     { PEER_SCENARIO_AVRCP_COVER_ART, "avrcp-cover-art" },
     { PEER_SCENARIO_HID_SESSION, "hid-session" },
     { PEER_SCENARIO_PBAP_SESSION, "pbap-session" },
+    { PEER_SCENARIO_PAN_SESSION, "pan-session" },
 };
 
 const peer_role_name_t * peer_role_table(size_t * count) {
@@ -213,6 +217,23 @@ void write_result(void) {
         peer_pbap_write_result(output);
     } else if (role == PEER_ROLE_HID_DEVICE || role == PEER_ROLE_HID_HOST) {
         peer_hid_write_result(output);
+    } else if (role == PEER_ROLE_PANU || role == PEER_ROLE_NAP || role == PEER_ROLE_GN) {
+        fprintf(output, "pan_role=%s\n", peer_role_name(role));
+        fprintf(output, "pan_connected=%s\n", pan_connected ? "true" : "false");
+        fprintf(output, "pan_closed=%s\n", pan_closed ? "true" : "false");
+        fprintf(output, "pan_frames_sent=%" PRIu32 "\n", pan_frames_sent);
+        fprintf(output, "pan_frames_received=%" PRIu32 "\n", pan_frames_received);
+        fprintf(output, "pan_bytes_received=%" PRIu32 "\n", pan_bytes_received);
+        fprintf(output, "pan_net_filter_sent=%s\n",
+                pan_net_filter_sent ? "true" : "false");
+        fprintf(output, "pan_multicast_filter_sent=%s\n",
+                pan_multicast_filter_sent ? "true" : "false");
+        fprintf(output, "pan_valid=%s\n",
+                (valid && pan_connected && pan_closed &&
+                 pan_frames_sent == pan_expected_frames &&
+                 pan_frames_received == pan_expected_frames &&
+                 pan_net_filter_sent && pan_multicast_filter_sent)
+                    ? "true" : "false");
     } else if (role == PEER_ROLE_HFP_AG || role == PEER_ROLE_HFP_HF) {
         fprintf(output, "hfp_slc=%s\n", hfp_slc ? "true" : "false");
         fprintf(output, "hfp_ring=%s\n", hfp_ring ? "true" : "false");

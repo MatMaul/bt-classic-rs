@@ -17,6 +17,7 @@ bt-classic-hid = { workspace = true }
 bt-classic-obex = { workspace = true }
 bt-classic-pbap = { workspace = true }
 bt-classic-map = { workspace = true }
+bt-classic-pan = { workspace = true }
 bt-classic-sbc = { workspace = true }
 bt-classic-tests = { workspace = true }
 
@@ -40,6 +41,7 @@ log = [
     "bt-classic-hid/log",
     "bt-classic-pbap/log",
     "bt-classic-map/log",
+    "bt-classic-pan/log",
 ]
 alloc = [
     "bt-classic-tests/alloc",
@@ -54,4 +56,5 @@ alloc = [
     "bt-classic-hid/alloc",
     "bt-classic-pbap/alloc",
     "bt-classic-map/alloc",
+    "bt-classic-pan/alloc",
 ]

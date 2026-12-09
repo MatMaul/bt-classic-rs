@@ -59,12 +59,18 @@ re-proposed as gaps, and they supersede older statements in
   FCS negotiation.
 - GAP remote name discovery against Bumble, including the device cache across a
   disconnect and a cancelled request followed by a successful retry.
+- PAN/BNEP against BTstack in both directions: our PAN user connects to a
+  BTstack NAP or GN, and our NAP or GN accepts a BTstack PAN user. The sessions
+  cover the setup handshake, general and all three compressed headers, both
+  filter directions, a larger frame, and teardown. ACL-MTU fragmentation stays
+  in-process because the shared live host's L2CAP reassembly buffer is 672
+  octets and the virtual controller does not fragment HCI ACL packets.
 
 ## Priority summary
 
 | Priority | Workstream | Peer | Why it matters | Effort | Status |
 |---|---|---|---|---|---|
-| P1 | Live PAN/BNEP | BTstack | The only implemented profile with no live coverage | Medium | open |
+| P1 | Live PAN/BNEP | BTstack | The only implemented profile with no live coverage | Medium | covered |
 | P1 | HFP PCM, CVSD and mSBC | BTstack | HFP PCM was Bumble-only; mSBC was negotiation-only | Low to medium | covered |
 | P2 | AVRCP control and browsing | Zephyr | Zephyr implements both but the suite only runs cover art | Medium | open |
 | P2 | PBAP and MAP over RFCOMM | Zephyr | Live OBEX/RFCOMM adapters were untested | Medium | covered |
@@ -82,6 +88,12 @@ re-proposed as gaps, and they supersede older statements in
 ## P1 — close the largest live gaps
 
 ### 1. PAN/BNEP against BTstack
+
+**Status:** implemented. `our_panu_connects_to_a_btstack_nap`,
+`our_panu_connects_to_a_btstack_gn`, `our_nap_accepts_a_btstack_panu`, and
+`our_gn_accepts_a_btstack_panu` run in the BTstack suite. The peer roles are
+`--role panu`, `--role nap`, and `--role gn`, with `--pan-destination nap|gn`
+selecting the PANU destination.
 
 **Goal:** Exercise NAP, GN, and PANU against an independent BNEP
 implementation in both directions.
@@ -120,10 +132,14 @@ multicast filter requests, compressed frames, and teardown.
 - The peer reports the expected role and frame counts.
 
 **Risks and quirks to document:** BTstack uses a 1691-octet BNEP MTU while the
-virtual controller advertises 1021-octet ACL payloads. Start with frames small
-enough to fragment safely, then add one deliberately larger frame to exercise
-L2CAP/ACL fragmentation. Document BTstack's BNEP service registration and
-security defaults.
+virtual controller advertises 1021-octet ACL payloads. The shared live host
+reassembles L2CAP SDUs into a 672-octet buffer, and the virtual controller does
+not fragment HCI ACL packets, so the live PAN session uses 64-octet frames plus
+one 640-octet payload and leaves ACL-MTU fragmentation to the in-process suite.
+BTstack resolves compressed headers against the local and remote BD_ADDRs, as
+Linux/BlueZ does; the facade learns them from `Event::Ready` and
+`Event::Connected`. Document BTstack's per-UUID `bnep_register_service` and the
+separate SDP record registration.
 
 ### 2. HFP PCM against BTstack
 

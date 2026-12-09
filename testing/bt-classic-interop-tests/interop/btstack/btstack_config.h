@@ -1,8 +1,9 @@
 /*
  * Minimal BTstack configuration for the bt-classic-rs interoperability peer.
  *
- * The peer only needs BR/EDR, L2CAP, SDP, AVDTP, A2DP, and SBC. Keeping the
- * configuration classic-only makes the build small and deterministic.
+ * The peer only needs BR/EDR, L2CAP, SDP, AVDTP, A2DP, SBC, RFCOMM, and
+ * BNEP/PAN. Keeping the configuration classic-only makes the build small and
+ * deterministic.
  */
 
 #ifndef BTSTACK_CONFIG_H

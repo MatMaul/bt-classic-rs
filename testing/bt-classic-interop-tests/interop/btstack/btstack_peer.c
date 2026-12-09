@@ -175,6 +175,272 @@ l2cap_ertm_config_t ertm_config = {
 };
 
 /* ------------------------------------------------------------------------- */
+/* PAN/BNEP peer                                                             */
+/* ------------------------------------------------------------------------- */
+
+#define PAN_SDP_BUFFER_SIZE 400
+#define PAN_FRAME_BYTES 64
+#define PAN_LARGE_FRAME_INDEX 3
+/* The shared live HCI host reassembles L2CAP SDUs into a 672-octet buffer, so
+ * the "larger" frame must stay below that even though the BNEP MTU is 1691.
+ * ACL-MTU fragmentation remains covered in-process, as it is for the other
+ * profiles. */
+#define PAN_LARGE_FRAME_BYTES 640
+#define PAN_MTU 1691
+
+bool pan_connected;
+bool pan_closed;
+uint32_t pan_frames_sent;
+uint32_t pan_frames_received;
+uint32_t pan_bytes_received;
+bool pan_net_filter_sent;
+bool pan_multicast_filter_sent;
+uint32_t pan_expected_frames;
+
+static uint8_t pan_sdp_buffer[PAN_SDP_BUFFER_SIZE];
+static uint16_t pan_cid;
+static uint16_t pan_destination_uuid = BLUETOOTH_SERVICE_CLASS_NAP;
+static uint32_t pan_next_frame;
+static bool pan_started;
+static btstack_timer_source_t pan_exchange_timer;
+static bd_addr_t pan_local_addr;
+
+static const uint8_t pan_peer_mac[6] = {0x02, 0x00, 0x00, 0x00, 0x00, 0x0a};
+static const uint8_t pan_rust_mac[6] = {0x02, 0x00, 0x00, 0x00, 0x00, 0x0b};
+static const uint8_t pan_alt_mac_1[6] = {0x02, 0x00, 0x00, 0x00, 0x00, 0x0c};
+static const uint8_t pan_alt_mac_2[6] = {0x02, 0x00, 0x00, 0x00, 0x00, 0x0d};
+
+static bnep_net_filter_t pan_net_filter = {0x0800, 0x0800};
+static bnep_multi_filter_t pan_multicast_filter = {
+    {0x01, 0x00, 0x5e, 0x00, 0x00, 0x00},
+    {0x01, 0x00, 0x5e, 0x7f, 0xff, 0xff},
+};
+
+static uint16_t pan_frame_len(uint32_t index) {
+    return index == PAN_LARGE_FRAME_INDEX ? PAN_LARGE_FRAME_BYTES : PAN_FRAME_BYTES;
+}
+
+static void pan_frame_payload(uint32_t index, uint8_t *out) {
+    uint16_t len = pan_frame_len(index);
+    for (uint16_t i = 0; i < len; i++) {
+        out[i] = (uint8_t) ((index * 37u + i) & 0xffu);
+    }
+}
+
+static void pan_send_frame(uint32_t index) {
+    uint8_t frame[14 + PAN_LARGE_FRAME_BYTES];
+    const uint8_t *destination;
+    const uint8_t *source;
+
+    switch (index % 8) {
+        case 1:
+        case 5:
+            /* The destination equals the remote BD_ADDR, so BTstack sends the
+             * compressed source-only form. */
+            destination = rust_addr;
+            source = pan_peer_mac;
+            break;
+        case 2:
+        case 6:
+            /* The source equals the local BD_ADDR, so BTstack sends the
+             * compressed destination-only form. */
+            destination = pan_alt_mac_2;
+            source = pan_local_addr;
+            break;
+        case 4:
+            /* Both addresses equal the link endpoints. */
+            destination = rust_addr;
+            source = pan_local_addr;
+            break;
+        default:
+            destination = pan_alt_mac_1;
+            source = pan_peer_mac;
+            break;
+    }
+
+    uint16_t payload_len = pan_frame_len(index);
+    memcpy(frame, destination, 6);
+    memcpy(frame + 6, source, 6);
+    big_endian_store_16(frame, 12, 0x0800);
+    pan_frame_payload(index, frame + 14);
+
+    int err = bnep_send(pan_cid, frame, (uint16_t) (14 + payload_len));
+    if (err) {
+        set_error("BTstack could not send a BNEP frame");
+        schedule_finish(100);
+        return;
+    }
+    pan_frames_sent++;
+}
+
+static void pan_send_filters(void) {
+    if (!pan_net_filter_sent) {
+        if (bnep_set_net_type_filter(pan_cid, &pan_net_filter, 1) != 0) {
+            set_error("BTstack could not request the network-type filter");
+            schedule_finish(100);
+            return;
+        }
+        pan_net_filter_sent = true;
+    }
+    if (!pan_multicast_filter_sent) {
+        if (bnep_set_multicast_filter(pan_cid, &pan_multicast_filter, 1) != 0) {
+            set_error("BTstack could not request the multicast filter");
+            schedule_finish(100);
+            return;
+        }
+        pan_multicast_filter_sent = true;
+    }
+}
+
+static void pan_send_pending(void) {
+    if (!pan_connected || !pan_started) return;
+
+    while (pan_next_frame < pan_expected_frames) {
+        if (!bnep_can_send_packet_now(pan_cid)) {
+            bnep_request_can_send_now_event(pan_cid);
+            return;
+        }
+        pan_send_frame(pan_next_frame);
+        if (!valid) return;
+        pan_next_frame++;
+    }
+
+    pan_send_filters();
+}
+
+static void pan_exchange_timer_handler(btstack_timer_source_t *timer) {
+    (void) timer;
+    pan_started = true;
+    pan_send_pending();
+}
+
+static void pan_packet_handler(uint8_t packet_type, uint16_t channel,
+                               uint8_t * packet, uint16_t size) {
+    (void) channel;
+
+    if (packet_type == BNEP_DATA_PACKET) {
+        if (pan_frames_received >= pan_expected_frames) {
+            set_error("BTstack received an unexpected extra BNEP frame");
+            return;
+        }
+        uint16_t expected_len = (uint16_t) (14 + pan_frame_len(pan_frames_received));
+        if (size != expected_len) {
+            set_error("BTstack received a BNEP frame with the wrong size");
+            return;
+        }
+        if (big_endian_read_16(packet, 12) != 0x0800) {
+            set_error("BTstack received a non-IPv4 BNEP frame");
+            return;
+        }
+        if (memcmp(packet, pan_peer_mac, 6) != 0 ||
+            memcmp(packet + 6, pan_rust_mac, 6) != 0) {
+            set_error("BTstack received a BNEP frame with unexpected addresses");
+            return;
+        }
+        uint8_t expected[PAN_LARGE_FRAME_BYTES];
+        pan_frame_payload(pan_frames_received, expected);
+        if (memcmp(packet + 14, expected, size - 14) != 0) {
+            set_error("BTstack received a BNEP frame with an invalid payload");
+            return;
+        }
+        pan_frames_received++;
+        pan_bytes_received += size;
+        return;
+    }
+
+    if (packet_type != HCI_EVENT_PACKET) return;
+
+    switch (hci_event_packet_get_type(packet)) {
+        case BNEP_EVENT_CHANNEL_OPENED: {
+            uint8_t status = bnep_event_channel_opened_get_status(packet);
+            if (status != ERROR_CODE_SUCCESS) {
+                set_error("BTstack could not open the BNEP channel");
+                schedule_finish(100);
+                return;
+            }
+            pan_cid = bnep_event_channel_opened_get_bnep_cid(packet);
+            pan_connected = true;
+            gap_local_bd_addr(pan_local_addr);
+            add_event("pan-open");
+
+            /* Give the Rust side time to process the setup handshake before
+             * the first data frame arrives. */
+            btstack_run_loop_remove_timer(&pan_exchange_timer);
+            btstack_run_loop_set_timer_handler(&pan_exchange_timer,
+                                               &pan_exchange_timer_handler);
+            btstack_run_loop_set_timer(&pan_exchange_timer, 100);
+            btstack_run_loop_add_timer(&pan_exchange_timer);
+            break;
+        }
+
+        case BNEP_EVENT_CHANNEL_CLOSED:
+            pan_closed = true;
+            add_event("pan-closed");
+            /* Let BTstack finish the L2CAP teardown before the process exits. */
+            schedule_finish(300);
+            break;
+
+        case BNEP_EVENT_CHANNEL_TIMEOUT:
+            set_error("BTstack's BNEP setup timed out");
+            schedule_finish(100);
+            break;
+
+        case BNEP_EVENT_CAN_SEND_NOW:
+            pan_send_pending();
+            break;
+
+        default:
+            break;
+    }
+}
+
+static void pan_setup(void) {
+    l2cap_init();
+    sdp_init();
+    bnep_init();
+
+    pan_expected_frames = target_packets;
+
+    uint16_t network_packet_types[] = {0x0800, 0x0806, 0x0000};
+    uint32_t record_handle = sdp_create_service_record_handle();
+    memset(pan_sdp_buffer, 0, sizeof(pan_sdp_buffer));
+    if (role == PEER_ROLE_NAP) {
+        pan_create_nap_sdp_record(pan_sdp_buffer, record_handle, network_packet_types,
+                                  "bt-classic PAN NAP", NULL, BNEP_SECURITY_NONE,
+                                  PAN_NET_ACCESS_TYPE_OTHER, 0, NULL, NULL);
+    } else if (role == PEER_ROLE_GN) {
+        pan_create_gn_sdp_record(pan_sdp_buffer, record_handle, network_packet_types,
+                                 "bt-classic PAN GN", NULL, BNEP_SECURITY_NONE, NULL, NULL);
+    } else {
+        pan_create_panu_sdp_record(pan_sdp_buffer, record_handle, network_packet_types,
+                                   "bt-classic PANU", NULL, BNEP_SECURITY_NONE);
+    }
+    uint8_t status = sdp_register_service(pan_sdp_buffer);
+    if (status != ERROR_CODE_SUCCESS) {
+        set_error("BTstack could not register the PAN SDP record");
+        finish(1);
+    }
+
+    uint16_t service_uuid = role == PEER_ROLE_NAP ? BLUETOOTH_SERVICE_CLASS_NAP
+                           : role == PEER_ROLE_GN ? BLUETOOTH_SERVICE_CLASS_GN
+                                                  : BLUETOOTH_SERVICE_CLASS_PANU;
+    status = bnep_register_service(&pan_packet_handler, service_uuid, PAN_MTU);
+    if (status != ERROR_CODE_SUCCESS) {
+        set_error("BTstack could not register the BNEP service");
+        finish(1);
+    }
+}
+
+static void pan_start(void) {
+    int err = bnep_connect(&pan_packet_handler, rust_addr, BLUETOOTH_PSM_BNEP,
+                           BLUETOOTH_SERVICE_CLASS_PANU, pan_destination_uuid);
+    if (err) {
+        set_error("BTstack could not start the BNEP connection");
+        finish(1);
+    }
+}
+
+/* ------------------------------------------------------------------------- */
 /* RFCOMM peer                                                               */
 /* ------------------------------------------------------------------------- */
 
@@ -2000,6 +2266,10 @@ static void start_timer_handler(btstack_timer_source_t * timer) {
         peer_pbap_client_start();
         return;
     }
+    if (role == PEER_ROLE_PANU) {
+        pan_start();
+        return;
+    }
     if (role == PEER_ROLE_HSP_HS) {
         hsp_hs_connect(rust_addr);
         return;
@@ -2071,7 +2341,7 @@ static void hci_packet_handler(uint8_t packet_type, uint16_t channel,
                 role == PEER_ROLE_RFCOMM_CLIENT || role == PEER_ROLE_SPP_CLIENT ||
                 role == PEER_ROLE_HSP_HS || role == PEER_ROLE_HFP_HF ||
                 role == PEER_ROLE_HID_HOST || role == PEER_ROLE_HID_DEVICE ||
-                role == PEER_ROLE_PBAP_CLIENT) {
+                role == PEER_ROLE_PBAP_CLIENT || role == PEER_ROLE_PANU) {
                 if (start_path) {
                     btstack_run_loop_remove_timer(&start_timer);
                     btstack_run_loop_set_timer_handler(&start_timer, &start_timer_handler);
@@ -2092,6 +2362,8 @@ static void hci_packet_handler(uint8_t packet_type, uint16_t channel,
                     peer_hid_start();
                 } else if (role == PEER_ROLE_PBAP_CLIENT) {
                     peer_pbap_client_start();
+                } else if (role == PEER_ROLE_PANU) {
+                    pan_start();
                 } else {
                     a2dp_source_establish_stream(rust_addr, &a2dp_cid);
                 }
@@ -2143,7 +2415,7 @@ static void usage(const char * program) {
             " --rust-address ADDR "
             "--result PATH [--ready PATH] [--start PATH] [--scenario NAME] "
             "[--encrypt] [--wideband] [--hfp-audio] [--packets N] [--duration SECONDS] "
-            "[--ertm-mtu N] [--ertm-fcs 0|1]\n");
+            "[--pan-destination nap|gn] [--ertm-mtu N] [--ertm-fcs 0|1]\n");
 }
 
 int main(int argc, char ** argv) {
@@ -2163,6 +2435,7 @@ int main(int argc, char ** argv) {
         { "duration", required_argument, NULL, 'd' },
         { "wideband", no_argument, NULL, 'w' },
         { "hfp-audio", no_argument, NULL, 1002 },
+        { "pan-destination", required_argument, NULL, 1003 },
         { "ertm-mtu", required_argument, NULL, 1000 },
         { "ertm-fcs", required_argument, NULL, 1001 },
         { "help", no_argument, NULL, 'h' },
@@ -2216,6 +2489,16 @@ int main(int argc, char ** argv) {
                 break;
             case 1002:
                 hfp_audio_exchange = true;
+                break;
+            case 1003:
+                if (strcmp(optarg, "nap") == 0) {
+                    pan_destination_uuid = BLUETOOTH_SERVICE_CLASS_NAP;
+                } else if (strcmp(optarg, "gn") == 0) {
+                    pan_destination_uuid = BLUETOOTH_SERVICE_CLASS_GN;
+                } else {
+                    fprintf(stderr, "invalid PAN destination: %s\n", optarg);
+                    return 2;
+                }
                 break;
             case 1000: {
                 unsigned long value = strtoul(optarg, NULL, 0);
@@ -2300,6 +2583,8 @@ int main(int argc, char ** argv) {
         peer_hid_setup();
     } else if (role == PEER_ROLE_PBAP_CLIENT) {
         peer_pbap_client_setup();
+    } else if (role == PEER_ROLE_PANU || role == PEER_ROLE_NAP || role == PEER_ROLE_GN) {
+        pan_setup();
     } else {
         rfcomm_setup();
     }

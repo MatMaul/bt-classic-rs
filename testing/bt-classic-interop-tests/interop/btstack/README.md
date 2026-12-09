@@ -30,7 +30,8 @@ invoked as:
 ```sh
 btstack_peer --uart PATH --role ROLE --rust-address ADDRESS --result PATH \
     [--ready PATH] [--start PATH] [--scenario NAME] [--encrypt] [--wideband] \
-    [--packets N] [--duration SECONDS] [--ertm-mtu N] [--ertm-fcs 0|1]
+    [--packets N] [--duration SECONDS] [--pan-destination nap|gn] \
+    [--ertm-mtu N] [--ertm-fcs 0|1]
 ```
 
 `--uart` is the H4 transport, normally the PTY slave created by the supervisor.
@@ -67,19 +68,24 @@ read the same `static const` tables in `peer_result.c`. The role list is the
 | `avrcp-target` / `avrcp-controller` | AVRCP target / controller |
 | `hid-device` / `hid-host` | HID device / host |
 | `pbap-client` | PBAP Phonebook Access Client against the Rust PSE |
+| `panu` / `nap` / `gn` | PAN user / Network Access Point / Group Network |
 
 The scenarios are:
 
 `stream`, `lifecycle`, `source-lifecycle`, `acceptor`, `signaling`,
 `source-reconfigure`, `source-abort`, `multi-endpoint`, `rfcomm-exchange`,
 `spp-session`, `hsp-session`, `hfp-session`, `avrcp-session`,
-`avrcp-cover-art`, `hid-session`, and `pbap-session`.
+`avrcp-cover-art`, `hid-session`, `pan-session`, and `pbap-session`.
+
+`--pan-destination nap|gn` selects the destination UUID a `panu` sends in its
+BNEP setup request. A `nap` or `gn` peer registers its BNEP service and SDP
+record and waits for the Rust PAN user.
 
 ## Source layout
 
 | File | Contents |
 |---|---|
-| `btstack_peer.c` | CLI, HCI startup, A2DP source/sink, raw ERTM, RFCOMM/SPP, HSP, HFP, and the profile dispatch. |
+| `btstack_peer.c` | CLI, HCI startup, A2DP source/sink, raw ERTM, RFCOMM/SPP, HSP, HFP, PAN/BNEP, and the profile dispatch. |
 | `peer.h` | Role/scenario enums, shared config and result fields, and the profile init/start/report API. Scoped to the BTstack peer only. |
 | `peer_result.h` / `peer_result.c` | `static const` role/scenario tables, parsing and name lookup, `add_event`, `set_error`, `write_result`, `finish`, and `schedule_finish`. |
 | `peer_hid.c` | HID device/host setup, handlers, reports, and deadline check. |

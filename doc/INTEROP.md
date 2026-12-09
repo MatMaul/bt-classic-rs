@@ -18,12 +18,12 @@ usable.
 
 ## Peer coverage
 
-| Peer | A2DP | RFCOMM | SPP | HFP | HSP | AVRCP | AVRCP browsing | Cover art | HID | PBAP | MAP |
-|---|---|---|---|---|---|---|---|---|---|---|---|
-| Bumble | yes | yes | no | yes | no | yes | no | no | no | no | no |
-| BTstack | yes | yes | yes | yes | yes | yes | yes (ERTM) | yes (client) | yes | yes (client, L2CAP) | no |
-| Zephyr | yes | yes | no | yes | no | yes | no | yes (both roles) | yes (both roles) | yes (both roles, L2CAP + RFCOMM) | yes (both roles, L2CAP + RFCOMM; live MNS) |
-| BlueZ | optional | — | — | — | — | — | — | — | — | — | — |
+| Peer | A2DP | RFCOMM | SPP | HFP | HSP | AVRCP | AVRCP browsing | Cover art | HID | PBAP | MAP | PAN |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Bumble | yes | yes | no | yes | no | yes | no | no | no | no | no | no |
+| BTstack | yes | yes | yes | yes | yes | yes | yes (ERTM) | yes (client) | yes | yes (client, L2CAP) | no | yes (both directions, NAP/GN/PANU) |
+| Zephyr | yes | yes | no | yes | no | yes | no | yes (both roles) | yes (both roles) | yes (both roles, L2CAP + RFCOMM) | yes (both roles, L2CAP + RFCOMM; live MNS) | no |
+| BlueZ | optional | — | — | — | — | — | — | — | — | — | — | — |
 
 Bumble has no BIP/OBEX implementation, so it does not run cover-art tests.
 BTstack has a cover-art client but no BIP Image Pull responder. Zephyr has both
@@ -48,12 +48,15 @@ in-process two-stack suite also covers it. The live BTstack PBAP path is
 L2CAP only; Zephyr runs PBAP over both L2CAP and RFCOMM in both directions.
 Bumble and Zephyr expose RFCOMM but no SPP profile, so their suites use the
 shared RFCOMM scenarios instead. Bumble's controller covers `Host::remote_name`
-and the device cache for GAP. PAN/BNEP has no live peer coverage yet. BTstack
-implements BNEP and PAN natively, and its `bnep_*` API can be driven over the
-virtual controller without the TAP interface used by its `panu_demo`; live PAN
-coverage is planned in
-[`testing/bt-classic-interop-tests/PLAN.md`](../testing/bt-classic-interop-tests/PLAN.md).
-No other pinned peer exposes a native PAN role. The in-process two-stack suite
+and the device cache for GAP. BTstack implements BNEP and PAN natively, so our
+PAN user connects to a BTstack NAP or GN and our NAP or GN accepts a BTstack
+PAN user. Both directions exchange general, source-only, destination-only, and
+fully compressed frames, exercise both filter directions, and tear the link
+down. BTstack's `bnep_*` API is driven directly over the virtual controller,
+without the TAP interface used by its `panu_demo`. No other pinned peer exposes
+a native PAN role. ACL-MTU fragmentation remains in-process because the shared
+live host reassembles L2CAP SDUs into a 672-octet buffer and the virtual
+controller does not fragment HCI ACL packets. The in-process two-stack suite
 covers PAN discovery, roles, the setup handshake, frame exchange, filters, and
 compressed frames.
 
@@ -222,6 +225,23 @@ or pacing-related, to rule out CPU contention.
   publishes `spp_create_sdp_record` in the server role; in the client role it
   queries `BLUETOOTH_SERVICE_CLASS_SERIAL_PORT` and then calls
   `rfcomm_create_channel_with_initial_credits` on the reported channel.
+- **BTstack PAN/BNEP:** BTstack's `bnep_register_service` registers the L2CAP
+  PSM and one role service per UUID; the role's SDP record must be registered
+  separately with `pan_create_*_sdp_record`. `bnep_init` copies the current GAP
+  security level when the BNEP service is registered, so the peer keeps the
+  harness-wide `LEVEL_0`; a production NAP would normally require encryption.
+  A PAN user connects directly with `bnep_connect` (no SDP). BTstack resolves
+  compressed headers against the local and remote BD_ADDRs (as Linux/BlueZ
+  does): an omitted destination is the local BD_ADDR and an omitted source is
+  the remote BD_ADDR, not an address remembered from the previous frame. The
+  Rust facade therefore forwards `Event::Ready` and `Event::Connected`; the PAN
+  regression test pins that behavior. `bnep_send` caps a frame at
+  `l2cap_max_mtu()` (`HCI_ACL_PAYLOAD_SIZE - 4`) and the virtual controller does
+  not fragment host ACL packets, so the live PAN frame sizes stay within the
+  shared host's 672-octet L2CAP receive buffer; ACL-MTU fragmentation remains an
+  in-process test. BTstack emits `BNEP_EVENT_CHANNEL_CLOSED` before calling
+  `l2cap_disconnect`, so the peer waits briefly before exiting to let the
+  teardown response reach the Rust side.
 - **Zephyr MAP transport:** Zephyr's GOEP L2CAP server requires an encrypted
   link and Enhanced Retransmission Mode. The harness starts the peer with
   `--encrypt`, secures Rust-initiated links, and configures the MAP L2CAP

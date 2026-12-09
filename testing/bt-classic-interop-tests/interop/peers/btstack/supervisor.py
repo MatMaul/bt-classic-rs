@@ -51,6 +51,7 @@ _DEFERRED_START_ROLES = frozenset(
         "hid-host",
         "hid-device",
         "pbap-client",
+        "panu",
     }
 )
 
@@ -124,6 +125,8 @@ async def async_main(args) -> int:
         command.extend(["--ertm-mtu", str(args.ertm_mtu)])
     if getattr(args, "ertm_fcs", None) is not None:
         command.extend(["--ertm-fcs", str(args.ertm_fcs)])
+    if getattr(args, "pan_destination", None):
+        command.extend(["--pan-destination", args.pan_destination])
 
     child = subprocess.Popen(
         command,
@@ -222,6 +225,9 @@ def parse_args(argv):
             "hid-device",
             "hid-host",
             "pbap-client",
+            "panu",
+            "nap",
+            "gn",
         ),
         required=True,
     )
@@ -244,6 +250,7 @@ def parse_args(argv):
             "avrcp-cover-art",
             "hid-session",
             "pbap-session",
+            "pan-session",
         ),
         default="stream",
     )
@@ -264,6 +271,12 @@ def parse_args(argv):
         "--hfp-audio",
         action="store_true",
         help="Exchange HFP SCO audio payloads with the Rust host",
+    )
+    parser.add_argument(
+        "--pan-destination",
+        choices=("nap", "gn"),
+        default=None,
+        help="Destination role a PAN user requests in its BNEP setup frame",
     )
     return parser.parse_args(argv)
 

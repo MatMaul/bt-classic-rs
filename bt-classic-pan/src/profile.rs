@@ -98,8 +98,9 @@ pub enum PanEvent<'a> {
     Frame {
         /// ACL connection handle.
         handle: ConnHandle,
-        /// The decoded frame. Compressed headers have been resolved using the
-        /// addresses remembered on this channel.
+        /// The decoded frame. A compressed header's omitted destination is
+        /// filled with the local BD_ADDR and its omitted source with the
+        /// remote BD_ADDR, both as Ethernet MAC addresses.
         frame: EthernetFrame<'a>,
     },
     /// The peer's network-type or multicast filter changed.

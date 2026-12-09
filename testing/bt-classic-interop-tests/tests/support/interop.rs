@@ -275,6 +275,12 @@ pub enum PeerRole {
     MapMessageServer,
     /// The peer is a MAP Message Client Equipment MAS client; the Rust side is an MSE.
     MapMessageClient,
+    /// The peer is a PAN User; the Rust side is a NAP or GN.
+    Panu,
+    /// The peer is a Network Access Point; the Rust side is a PAN User.
+    Nap,
+    /// The peer is a Group Network; the Rust side is a PAN User.
+    Gn,
 }
 
 impl PeerRole {
@@ -302,6 +308,9 @@ impl PeerRole {
             Self::PbapServer => "pbap-server",
             Self::MapMessageServer => "map-mse",
             Self::MapMessageClient => "map-mce",
+            Self::Panu => "panu",
+            Self::Nap => "nap",
+            Self::Gn => "gn",
         }
     }
 }
@@ -364,6 +373,9 @@ pub enum PeerScenario {
     /// folder navigation, listings, message download/upload, status, and
     /// notification registration.
     MapSession,
+    /// The peer runs a PAN/BNEP session. A NAP or GN peer accepts the Rust
+    /// PANU; a PANU peer pages the Rust NAP or GN.
+    PanSession,
 }
 
 impl PeerScenario {
@@ -389,6 +401,7 @@ impl PeerScenario {
             Self::HidSession => "hid-session",
             Self::PbapSession => "pbap-session",
             Self::MapSession => "map-session",
+            Self::PanSession => "pan-session",
         }
     }
 }
@@ -413,6 +426,8 @@ pub struct PeerTuning {
     pub rfcomm_transport: bool,
     /// Delay a Bumble controller's LMP name response, in milliseconds.
     pub name_delay_ms: Option<u16>,
+    /// Destination role a BTstack PANU peer requests in its BNEP setup frame.
+    pub pan_destination: Option<PeerRole>,
 }
 
 impl PeerTuning {
@@ -449,6 +464,12 @@ impl PeerTuning {
     /// Delays a Bumble controller's LMP name response.
     pub const fn name_delay_ms(mut self, delay_ms: u16) -> Self {
         self.name_delay_ms = Some(delay_ms);
+        self
+    }
+
+    /// Sets the destination role a BTstack PANU peer requests.
+    pub const fn pan_destination(mut self, role: PeerRole) -> Self {
+        self.pan_destination = Some(role);
         self
     }
 }
@@ -634,6 +655,25 @@ impl Peer {
         }
         if let Some(delay_ms) = options.tuning.name_delay_ms {
             command.arg("--name-delay-ms").arg(delay_ms.to_string());
+        }
+        if let Some(role) = options.tuning.pan_destination {
+            let destination = match role {
+                PeerRole::Nap => "nap",
+                PeerRole::Gn => "gn",
+                PeerRole::Panu => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "a PAN user cannot be the destination of another PAN user",
+                    ));
+                }
+                _ => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "a PAN destination must be NAP or GN",
+                    ));
+                }
+            };
+            command.arg("--pan-destination").arg(destination);
         }
         let child = command
             .stdout(Stdio::from(log))

@@ -116,12 +116,34 @@ impl Harness {
             server_events: Vec::new(),
             now,
         };
+        harness.feed_ready();
         harness.feed_connected();
         harness
     }
 
     fn handle(&self) -> bt_classic_core::ConnHandle {
         self.pair.handle
+    }
+
+    fn feed_ready(&mut self) {
+        self.client
+            .handle_core_event(
+                self.now,
+                &Event::Ready {
+                    bd_addr: PEER_B,
+                    acl_mtu: 1024,
+                },
+            )
+            .unwrap();
+        self.server
+            .handle_core_event(
+                self.now,
+                &Event::Ready {
+                    bd_addr: PEER_A,
+                    acl_mtu: 1024,
+                },
+            )
+            .unwrap();
     }
 
     fn feed_connected(&mut self) {
@@ -398,7 +420,7 @@ fn peer_network_type_filters_are_enforced() {
 }
 
 #[test]
-fn compressed_frames_reuse_the_last_addresses() {
+fn compressed_frames_resolve_the_link_addresses() {
     let mut harness = Harness::new(sdp_services![NAP_SERVICE]);
     harness.connect();
 
@@ -427,10 +449,19 @@ fn compressed_frames_reuse_the_last_addresses() {
     else {
         unreachable!()
     };
-    assert_eq!(*destination, CLIENT_MAC);
+    // The omitted destination is the client's local BD_ADDR, not an address
+    // remembered from the previous frame.
+    assert_eq!(*destination, mac(PEER_B));
     assert_eq!(*source, THIRD_MAC);
     assert_eq!(*protocol, NET_PROTOCOL_IPV4);
     assert_eq!(payload.as_slice(), b"compressed");
+}
+
+fn mac(addr: bt_classic_core::BdAddr) -> MacAddr {
+    let octets = addr.octets();
+    MacAddr::new([
+        octets[5], octets[4], octets[3], octets[2], octets[1], octets[0],
+    ])
 }
 
 #[test]

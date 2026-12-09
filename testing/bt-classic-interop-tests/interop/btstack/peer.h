@@ -37,6 +37,9 @@ typedef enum {
     PEER_ROLE_HID_DEVICE,
     PEER_ROLE_HID_HOST,
     PEER_ROLE_PBAP_CLIENT,
+    PEER_ROLE_PANU,
+    PEER_ROLE_NAP,
+    PEER_ROLE_GN,
 } peer_role_t;
 
 typedef enum {
@@ -56,6 +59,7 @@ typedef enum {
     PEER_SCENARIO_AVRCP_COVER_ART,
     PEER_SCENARIO_HID_SESSION,
     PEER_SCENARIO_PBAP_SESSION,
+    PEER_SCENARIO_PAN_SESSION,
 } peer_scenario_t;
 
 typedef struct {
@@ -136,6 +140,16 @@ extern uint32_t ertm_sdus_sent;
 extern uint32_t ertm_bytes_sent;
 extern uint32_t ertm_sdus_received;
 extern uint32_t ertm_bytes_received;
+
+/* PAN/BNEP profile. */
+extern bool pan_connected;
+extern bool pan_closed;
+extern uint32_t pan_frames_sent;
+extern uint32_t pan_frames_received;
+extern uint32_t pan_bytes_received;
+extern bool pan_net_filter_sent;
+extern bool pan_multicast_filter_sent;
+extern uint32_t pan_expected_frames;
 
 /* HID device/host profile. */
 void peer_hid_setup(void);

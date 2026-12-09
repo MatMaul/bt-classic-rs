@@ -7,10 +7,10 @@
 //!
 //! This codec decodes every defined packet type. Ethernet headers are reported
 //! with the addresses they carry; a compressed frame reports `None` for a
-//! header field the peer expects the receiver to remember from an earlier
-//! frame. The facade resolves those fields per link before delivering a frame
-//! to the application. Frames are always encoded in the general form, which
-//! every peer accepts.
+//! header field that equals the link endpoint: the local BD_ADDR for the
+//! destination or the remote BD_ADDR for the source. The facade fills those
+//! fields in per link before delivering a frame to the application. Frames are
+//! always encoded in the general form, which every peer accepts.
 //!
 //! All multi-octet fields are big-endian, matching the BNEP specification and
 //! the Linux and BlueZ implementations.
@@ -374,8 +374,9 @@ pub enum Packet<'a> {
     Ethernet(EthernetFrame<'a>),
     /// A compressed Ethernet frame.
     ///
-    /// A `None` address is omitted on the wire and must be replaced with the
-    /// address remembered from an earlier frame on the same L2CAP channel.
+    /// A `None` address is omitted on the wire because it equals the link
+    /// endpoint: the local BD_ADDR for the destination or the remote BD_ADDR
+    /// for the source.
     Compressed {
         /// Destination address, when carried.
         destination: Option<MacAddr>,

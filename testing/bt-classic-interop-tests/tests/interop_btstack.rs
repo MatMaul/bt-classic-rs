@@ -127,13 +127,34 @@
 //! of the SBC endpoint in both roles. The suite checks that our source and our
 //! sink discover past it and configure the SBC endpoint.
 
+//! ## PAN/BNEP coverage
+//!
+//! BTstack implements BNEP/PAN natively, so the suite drives both directions:
+//! our PAN user discovers and connects to a BTstack NAP or GN, and our NAP or
+//! GN accepts a BTstack PAN user. The peer registers its BNEP service and SDP
+//! record with `bnep_register_service` and `pan_create_*_sdp_record`; a PAN
+//! user connects directly with `bnep_connect` (no SDP).
+//!
+//! Each session exchanges eight frames that cover the general header, all
+//! three compressed forms, and one larger payload. BTstack resolves an omitted
+//! compressed destination from the local BD_ADDR and an omitted source from the
+//! remote BD_ADDR, matching Linux/BlueZ; the Rust facade therefore learns both
+//! addresses from `Event::Ready` and `Event::Connected`. Both filter-request
+//! directions and the L2CAP teardown are exercised as well. The peer reports
+//! its role, frame and byte counts, filter requests, and payload validation.
+//!
+//! Frames stay within the shared live host's 672-octet L2CAP reassembly buffer,
+//! and the virtual controller does not fragment HCI ACL packets, so ACL-MTU
+//! fragmentation remains an in-process test.
+
 #![cfg(unix)]
 
 mod support;
 
 use bt_classic_a2dp::avdtp;
+use bt_classic_pan::PanRole;
 use support::avrcp::AvrcpCapabilities;
-use support::interop::PeerTuning;
+use support::interop::{PeerRole, PeerTuning};
 use support::interop_suite::{Backend, Events, Reports, peer_tests, suite_tests};
 
 struct Btstack;
@@ -416,4 +437,33 @@ peer_tests! {
     our_pbap_server_serves_a_btstack_client =>
         support::pbap::server_serves_a_peer_client()
             .expect("PBAP PSE interop with a BTstack client"),
+}
+
+// ---------------------------------------------------------------------------
+// PAN/BNEP coverage
+// ---------------------------------------------------------------------------
+//
+// BTstack implements BNEP and PAN natively. Both directions run: our PAN user
+// discovers and connects to BTstack's NAP or GN, and our NAP or GN accepts
+// BTstack's PAN user. Each session exchanges a deterministic frame sequence
+// that exercises general, source-only, destination-only, and fully compressed
+// headers, one larger payload, both filter request directions, and teardown.
+// BTstack reports its role, frame and byte counts, filter requests, and payload
+// validation in the result file.
+
+peer_tests! {
+    ignore = "requires a built BTstack peer; see testing/bt-classic-interop-tests/scripts/build-interop-btstack.sh";
+
+    our_panu_connects_to_a_btstack_nap =>
+        support::pan::panu_connects_to_a_btstack_gateway(PeerRole::Nap)
+            .expect("PAN user interop with a BTstack NAP"),
+    our_panu_connects_to_a_btstack_gn =>
+        support::pan::panu_connects_to_a_btstack_gateway(PeerRole::Gn)
+            .expect("PAN user interop with a BTstack GN"),
+    our_nap_accepts_a_btstack_panu =>
+        support::pan::gateway_accepts_a_btstack_panu(PanRole::Nap)
+            .expect("PAN NAP interop with a BTstack PAN user"),
+    our_gn_accepts_a_btstack_panu =>
+        support::pan::gateway_accepts_a_btstack_panu(PanRole::Gn)
+            .expect("PAN GN interop with a BTstack PAN user"),
 }

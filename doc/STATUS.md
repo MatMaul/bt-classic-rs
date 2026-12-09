@@ -172,14 +172,16 @@ forward-looking plan is in [`PLAN.md`](../PLAN.md).
   connection handshake with role validation, NAP/GN/PANU SDP records through
   `pan_record!`, client-side discovery, Ethernet frame transport, explicit
   network-type and multicast filter requests, and enforcement of the peer's
-  filters on outbound frames. Simulated two-stack tests cover discovery, both
+  filters on outbound frames. Compressed headers resolve an omitted destination
+  from the local BD_ADDR and an omitted source from the remote BD_ADDR, matching
+  Linux/BlueZ and BTstack. Simulated two-stack tests cover discovery, both
   roles, bidirectional frame exchange, filter enforcement, compressed-frame
-  address recovery, and an acceptor that is not listening. Live PAN
-  interoperability is not implemented yet. BTstack implements BNEP and PAN
-  natively, and its `bnep_*` API can be driven over the virtual controller
-  without the TAP interface used by its `panu_demo`; live PAN coverage is
-  planned in
-  [`testing/bt-classic-interop-tests/PLAN.md`](../testing/bt-classic-interop-tests/PLAN.md).
+  address recovery, and an acceptor that is not listening. Live interop runs
+  both directions against BTstack: our PAN user connects to a BTstack NAP or
+  GN, and our NAP or GN accepts a BTstack PAN user, including all compressed
+  header forms, both filter directions, and teardown. BTstack's `bnep_*` API is
+  driven over the virtual controller without the TAP interface used by its
+  `panu_demo`.
 - Composed stack: `bt-classic-stack` provides `ComposedStack`, one shared
   RFCOMM multiplexer for HFP, HSP, SPP, PBAP, and MAP, owner-tagged
   core-event routing, action application with per-profile owners, deferred
