@@ -241,6 +241,15 @@ RX:
   an owned or core-reserved PSM.
 - `PsmPolicy` includes auto-accept, security requirements, MTU, mode/accept
   modes, ERTM parameters, and flush timeout.
+- `Psm` accepts the two-octet PSM encoding only: the raw value must be odd and
+  its high octet even (`raw & 0x0001 == 1 && (raw >> 8) & 0x0001 == 0`). This
+  rejects all even values and the ranges in Table 4.5 note 1 (`0x0100-0x01FF`,
+  `0x0300-0x03FF`, …); one-octet values such as `0x0001` remain valid because
+  their high octet is zero. Multi-octet PSMs are not supported. Fixed PSMs are
+  `0x0001-0x0EFF` and dynamic PSMs are above `0x1000`.
+- An invalid PSM is rejected at registration (`Error::InvalidParameter`), on an
+  outbound connect (`Error::InvalidParameter`), and on an inbound Connection
+  Request (`PSM Not Supported`).
 - The SDP server automatically reserves PSM `0x0001`; profiles cannot claim it.
 - Profile PSMs:
   - RFCOMM: `0x0003`

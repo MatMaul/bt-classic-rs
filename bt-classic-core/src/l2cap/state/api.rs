@@ -18,6 +18,9 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         owner: OwnerId,
         policy: PsmPolicy,
     ) -> Result<(), Error> {
+        if !Self::valid_psm(psm) {
+            return Err(Error::InvalidParameter);
+        }
         let policy = self.normalize_psm_policy(policy)?;
         debug!("l2cap", "psm registered", |line| {
             line.u16("psm", psm);
@@ -57,6 +60,9 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         psm: u16,
         policy: PsmPolicy,
     ) -> Result<(), Error> {
+        if !Self::valid_psm(psm) {
+            return Err(Error::InvalidParameter);
+        }
         let policy = self.normalize_psm_policy(policy)?;
         if let Some(entry) = self.psms.iter_mut().find(|entry| entry.psm == psm) {
             if !entry.reserved {

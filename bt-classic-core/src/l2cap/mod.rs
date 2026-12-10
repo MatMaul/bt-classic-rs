@@ -35,8 +35,19 @@ use crate::gap::SecurityRequirements;
 
 /// A validated L2CAP Protocol/Service Multiplexer value.
 ///
-/// PSMs are non-zero, odd 16-bit values. The newtype keeps an invalid value
-/// from reaching the PSM registry or a profile configuration.
+/// PSMs are encoded with the least significant bit of the most significant
+/// octet equal to `0` and the least significant bit of every other octet equal
+/// to `1` (Vol 3 Part A §4.2). This implementation accepts the two-octet PSM
+/// encoding only, so a raw value is valid when it is odd and its high octet is
+/// even:
+///
+/// ```text
+/// raw & 0x0001 == 1  &&  (raw >> 8) & 0x0001 == 0
+/// ```
+///
+/// The rule covers one-octet values such as `0x0001` (`SDP`) because their high
+/// octet is zero. The newtype keeps an invalid value from reaching the PSM
+/// registry or a profile configuration.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, derive_more::Display)]
 #[display("{_0}")]
@@ -65,12 +76,24 @@ impl Psm {
     /// MAP notification (`0x1003`).
     pub const MAP_NOTIFICATION: Self = Self::from_static(0x1003);
 
-    /// Creates a PSM from a raw value, returning `None` for zero or an even
-    /// value.
+    /// Returns whether a raw value is a valid two-octet PSM encoding.
+    ///
+    /// The low octet must be odd and the high octet even (§4.2). Zero is
+    /// rejected by the odd-low-octet check.
+    #[must_use]
+    pub(crate) const fn is_valid_raw(raw: u16) -> bool {
+        raw & 0x0001 == 1 && (raw >> 8) & 0x0001 == 0
+    }
+
+    /// Creates a PSM from a raw value, returning `None` for an invalid value.
+    ///
+    /// A value is invalid when it is zero, when its low octet is even, or when
+    /// its high octet is odd (for example `0x0101`, `0x0305`, and the
+    /// `0x0100-0x01FF` / `0x0300-0x03FF` ranges from Table 4.5 note 1).
     #[must_use]
     pub const fn new(raw: u16) -> Option<Self> {
         match NonZeroU16::new(raw) {
-            Some(value) if raw & 1 == 1 => Some(Self(value)),
+            Some(value) if Self::is_valid_raw(raw) => Some(Self(value)),
             _ => None,
         }
     }
@@ -79,10 +102,10 @@ impl Psm {
     ///
     /// # Panics
     ///
-    /// Panics at compile time when `raw` is zero or even.
+    /// Panics at compile time when `raw` is not a valid two-octet PSM encoding.
     #[must_use]
     pub const fn from_static(raw: u16) -> Self {
-        assert!(raw != 0 && raw & 1 == 1, "invalid L2CAP PSM");
+        assert!(Self::is_valid_raw(raw), "invalid L2CAP PSM");
         match NonZeroU16::new(raw) {
             Some(value) => Self(value),
             None => panic!("invalid L2CAP PSM"),
@@ -95,16 +118,25 @@ impl Psm {
         self.0.get()
     }
 
-    /// Returns whether this is a fixed/well-known PSM.
+    /// Returns whether this is a fixed, SIG-assigned PSM.
+    ///
+    /// Table 4.5 defines the fixed range as `0x0001` through `0x0EFF`; values
+    /// above `0x1000` are dynamically assigned. The intervening `0x0F00-0x1000`
+    /// span contains no valid PSM because a high octet of `0x0F` is odd, so the
+    /// two ranges are exhaustive for valid values. Classifying by the parsed
+    /// value (rather than only testing `< 0x1000`) keeps the answer independent
+    /// of the encoding rule.
     #[must_use]
     pub const fn is_fixed(self) -> bool {
-        self.get() < 0x1000
+        self.get() <= 0x0EFF
     }
 
     /// Returns whether this is a dynamically assigned PSM.
+    ///
+    /// Dynamic PSMs are those above `0x1000` (Table 4.5).
     #[must_use]
     pub const fn is_dynamic(self) -> bool {
-        !self.is_fixed()
+        self.get() > 0x1000
     }
 }
 
@@ -821,6 +853,54 @@ impl ConnectionResult {
             Self::InvalidSourceCid | Self::SourceCidAlreadyAllocated => {
                 Status::INVALID_HCI_COMMAND_PARAMETERS
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Psm;
+
+    #[test]
+    fn valid_fixed_psms_are_accepted() {
+        // One-octet values (high octet zero) and two-octet fixed values.
+        for raw in [0x0001u16, 0x0003, 0x0005, 0x0011, 0x0013, 0x001b, 0x0eff] {
+            let psm = Psm::new(raw).unwrap_or_else(|| panic!("{raw:#06x} should be valid"));
+            assert_eq!(psm.get(), raw);
+            assert!(psm.is_fixed(), "{raw:#06x} should be fixed");
+            assert!(!psm.is_dynamic(), "{raw:#06x} should not be dynamic");
+        }
+    }
+
+    #[test]
+    fn valid_dynamic_psms_are_accepted() {
+        for raw in [0x1001u16, 0x1003, 0x10ff, 0x1201, 0xeeff] {
+            let psm = Psm::new(raw).unwrap_or_else(|| panic!("{raw:#06x} should be valid"));
+            assert_eq!(psm.get(), raw);
+            assert!(psm.is_dynamic(), "{raw:#06x} should be dynamic");
+            assert!(!psm.is_fixed(), "{raw:#06x} should not be fixed");
+        }
+    }
+
+    #[test]
+    fn invalid_psms_are_rejected() {
+        for raw in [
+            0x0000u16, // zero
+            0x0002,    // even low octet
+            0x0100,    // even low octet and odd high octet
+            0x0101,    // odd high octet
+            0x01ff,    // odd high octet
+            0x0300,    // even low octet and odd high octet
+            0x0305,    // odd high octet
+            0x0f01,    // odd high octet
+            0x1000,    // even low octet
+            0x1101,    // odd high octet
+        ] {
+            assert_eq!(Psm::new(raw), None, "{raw:#06x} should be invalid");
+            assert!(
+                <Psm as TryFrom<u16>>::try_from(raw).is_err(),
+                "{raw:#06x} should fail TryFrom"
+            );
         }
     }
 }

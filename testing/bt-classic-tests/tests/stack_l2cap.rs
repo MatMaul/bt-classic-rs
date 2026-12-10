@@ -366,6 +366,71 @@ fn unknown_psm_is_rejected() {
 }
 
 #[test]
+fn outbound_connect_rejects_an_invalid_psm() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized(&controller, now);
+    let handle = ConnHandle::new(20).unwrap();
+    establish_link(&mut stack, &controller, now, handle, PEER_A);
+    drain(&mut stack);
+
+    // `0x0305` has an odd high octet (Vol 3 Part A §4.2, Table 4.5 note 1).
+    let mut pending = bt_classic_core::PendingL2cap::default();
+    assert_eq!(
+        pending.connect(
+            &mut stack,
+            now,
+            handle,
+            0x0305,
+            L2capChannelParams::basic(672),
+        ),
+        Err(Error::InvalidParameter)
+    );
+
+    assert_eq!(stack.l2cap_channels().count(), 0);
+    assert!(
+        stack.poll_acl(&mut [0u8; 64]).is_none(),
+        "an invalid PSM must not produce a Connection Request"
+    );
+}
+
+#[test]
+fn inbound_connection_request_with_an_invalid_psm_is_rejected() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized(&controller, now);
+    let handle = ConnHandle::new(21).unwrap();
+    establish_link(&mut stack, &controller, now, handle, PEER_A);
+    drain(&mut stack);
+
+    // `0x0101` has an odd high octet; a peer that follows the encoding rule
+    // must treat it as invalid (Vol 3 Part A §4.2, Table 4.5 note 1).
+    let request = signal_command(0x02, 7, &[0x01, 0x01, 0x42, 0x00]);
+    let packet = l2cap_pdu(SIGNALING_CID, &request);
+    stack
+        .handle_acl_data(now, handle, PbFlag::Complete, &packet)
+        .unwrap();
+
+    let response = poll_pdu(&mut stack, &controller, now);
+    assert_eq!(
+        &response[4..6],
+        &[0x03, 7],
+        "expected a Connection Response"
+    );
+    // Destination CID 0, echoed Source CID, result `PSM Not Supported`.
+    assert_eq!(&response[8..12], &[0x00, 0x00, 0x42, 0x00]);
+    assert_eq!(&response[12..14], &0x0002u16.to_le_bytes());
+
+    assert_eq!(stack.l2cap_channels().count(), 0);
+    assert!(
+        !drain(&mut stack)
+            .iter()
+            .any(|event| matches!(event, TestEvent::Request { .. })),
+        "an invalid PSM must not reach the application"
+    );
+}
+
+#[test]
 fn unknown_cid_in_configuration_gets_a_command_reject() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();

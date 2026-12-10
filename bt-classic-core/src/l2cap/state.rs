@@ -16,7 +16,7 @@ use super::signal::{
 use super::{
     ChannelDirection, ChannelId, ChannelInfo, ChannelState, ConnectionResult, DEFAULT_MTU,
     ErtmCounters, ErtmParams, L2capChannelParams, L2capMode, L2capModeMask, MIN_DYNAMIC_CID,
-    MIN_MTU, OwnerId, PsmPolicy, SIGNALING_CID,
+    MIN_MTU, OwnerId, Psm, PsmPolicy, SIGNALING_CID,
 };
 use crate::addr::ConnHandle;
 use crate::error::Error;
@@ -549,7 +549,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
     }
 
     fn valid_psm(psm: u16) -> bool {
-        psm != 0 && psm & 1 == 1
+        Psm::is_valid_raw(psm)
     }
 
     fn psm_policy(&self, psm: u16) -> Option<PsmPolicy> {

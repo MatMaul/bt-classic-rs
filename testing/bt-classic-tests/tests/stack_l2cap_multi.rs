@@ -488,13 +488,13 @@ fn disconnect_uses_the_peer_cid_with_asymmetric_identifiers() {
 
     // A rejected connection still consumes a local CID on the initiator, so
     // the two stacks no longer allocate matching identifiers for the next
-    // channel.
+    // channel. `0x0EFF` is a valid fixed PSM that neither stack registered.
     let rejected = pair
         .a
         .l2cap_connect_with_params(
             pair.now,
             pair.handle,
-            bt_classic_core::Psm::new(0x0fff).unwrap(),
+            bt_classic_core::Psm::new(0x0eff).unwrap(),
             basic(672),
         )
         .unwrap();
