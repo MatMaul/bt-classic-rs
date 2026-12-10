@@ -186,6 +186,32 @@ impl<
                         owner,
                     });
                 }
+                L2capEvent::Reconfiguring {
+                    handle,
+                    cid,
+                    mtu,
+                    owner,
+                } => {
+                    let _ = self.push_event(EventMeta::L2capChannelReconfiguring {
+                        handle,
+                        cid,
+                        mtu,
+                        owner,
+                    });
+                }
+                L2capEvent::Reconfigured {
+                    handle,
+                    cid,
+                    mtu,
+                    owner,
+                } => {
+                    let _ = self.push_event(EventMeta::L2capChannelReconfigured {
+                        handle,
+                        cid,
+                        mtu,
+                        owner,
+                    });
+                }
                 L2capEvent::ChannelClosed {
                     handle,
                     cid,
@@ -438,6 +464,18 @@ pub(super) enum EventMeta {
         direction: ChannelDirection,
         owner: OwnerId,
     },
+    L2capChannelReconfiguring {
+        handle: ConnHandle,
+        cid: ChannelId,
+        mtu: u16,
+        owner: OwnerId,
+    },
+    L2capChannelReconfigured {
+        handle: ConnHandle,
+        cid: ChannelId,
+        mtu: u16,
+        owner: OwnerId,
+    },
     L2capData {
         handle: ConnHandle,
         cid: ChannelId,
@@ -633,6 +671,18 @@ impl EventMeta {
                 mtu,
                 direction,
             }),
+            Self::L2capChannelReconfiguring {
+                handle,
+                cid,
+                mtu,
+                owner: _,
+            } => Some(Event::L2capChannelReconfiguring { handle, cid, mtu }),
+            Self::L2capChannelReconfigured {
+                handle,
+                cid,
+                mtu,
+                owner: _,
+            } => Some(Event::L2capChannelReconfigured { handle, cid, mtu }),
             Self::L2capChannelClosed {
                 handle,
                 cid,
@@ -756,6 +806,8 @@ impl EventMeta {
         match self {
             Self::L2capChannelRequest { owner, .. }
             | Self::L2capChannelOpened { owner, .. }
+            | Self::L2capChannelReconfiguring { owner, .. }
+            | Self::L2capChannelReconfigured { owner, .. }
             | Self::L2capData { owner, .. }
             | Self::L2capChannelClosed { owner, .. }
             | Self::L2capTxReady { owner, .. }

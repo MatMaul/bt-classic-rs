@@ -291,6 +291,53 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         self.send_response(conn_index, identifier, code::CONFIGURE_RESPONSE, &response)
     }
 
+    /// Moves an OPEN channel into CONFIG for a peer-initiated reconfiguration
+    /// (Vol 3 Part A §6.1.5 Table 6.7).
+    ///
+    /// The channel enters the WAIT_SEND_CONFIG substate: the peer's acceptable
+    /// request still has to be answered, and the local Configure Request for the
+    /// reverse direction has not been sent. Both directions are renegotiated
+    /// from scratch; [`Self::try_open`] reports `Reconfigured` once both
+    /// complete. An SDU already handed to the TX path keeps draining, so the
+    /// outgoing SDU is completed without accepting new data.
+    pub(super) fn enter_reconfiguration(
+        &mut self,
+        index: usize,
+        mtu: u16,
+        now: Instant,
+        effects: &mut Effects,
+    ) {
+        let rtx = self.rtx;
+        let Some(channel) = self.channels[index].as_mut() else {
+            return;
+        };
+        if channel.state != ChannelState::Open {
+            return;
+        }
+        channel.state = ChannelState::Config;
+        channel.local_cfg_sent = false;
+        channel.local_cfg_rsp_received = false;
+        channel.local_cfg_retried = false;
+        channel.local_cfg_superseded = false;
+        channel.deferred_config_response = None;
+        channel.remote_cfg_received = false;
+        channel.remote_cfg_rsp_sent = false;
+        channel.remote_cfg_options.clear();
+        channel.local_cfg_rsp_options.clear();
+        channel.local_cfg_rsp_result = config_result::SUCCESS;
+        channel.reconfiguring = true;
+        channel.deadline = Some(now.wrapping_add(rtx));
+        emit(
+            effects,
+            L2capEvent::Reconfiguring {
+                handle: channel.handle,
+                cid: ChannelId::from_raw(channel.local_cid),
+                mtu,
+                owner: channel.owner,
+            },
+        );
+    }
+
     pub(super) fn try_open(&mut self, index: usize, effects: &mut Effects) {
         let Some(channel) = self.channels[index].as_ref() else {
             return;
@@ -314,20 +361,30 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         let mode = channel.mode;
         let params = channel.params;
         let remote_ertm = channel.remote_ertm;
-        info!("l2cap", "channel opened", |line| {
-            line.u16("handle", handle.raw());
-            line.u16("cid", local_cid);
-            line.u16("psm", psm);
-            line.text(match direction {
-                ChannelDirection::Outbound => "outbound",
-                ChannelDirection::Inbound => "inbound",
+        let reconfiguring = channel.reconfiguring;
+        if reconfiguring {
+            info!("l2cap", "channel reconfigured", |line| {
+                line.u16("handle", handle.raw());
+                line.u16("cid", local_cid);
+                line.u16("mtu", mtu);
             });
-        });
+        } else {
+            info!("l2cap", "channel opened", |line| {
+                line.u16("handle", handle.raw());
+                line.u16("cid", local_cid);
+                line.u16("psm", psm);
+                line.text(match direction {
+                    ChannelDirection::Outbound => "outbound",
+                    ChannelDirection::Inbound => "inbound",
+                });
+            });
+        }
 
         let mut pending_rx = false;
         if let Some(channel) = self.channels[index].as_mut() {
             channel.state = ChannelState::Open;
             channel.deadline = None;
+            channel.reconfiguring = false;
             pending_rx = channel.rx_ready;
             if mode.is_ertm()
                 && let Some(remote) = remote_ertm
@@ -337,17 +394,33 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             }
         }
 
-        emit(
-            effects,
-            L2capEvent::ChannelOpened {
-                handle,
-                cid: ChannelId::from_raw(local_cid),
-                psm,
-                mtu,
-                direction,
-                owner,
-            },
-        );
+        // A reconfiguration re-enters OPEN through the same two-phase exchange.
+        // It must not look like a fresh channel open: profiles treat
+        // `ChannelOpened` as the start of a new stream and would tear it down a
+        // second time.
+        if reconfiguring {
+            emit(
+                effects,
+                L2capEvent::Reconfigured {
+                    handle,
+                    cid: ChannelId::from_raw(local_cid),
+                    mtu,
+                    owner,
+                },
+            );
+        } else {
+            emit(
+                effects,
+                L2capEvent::ChannelOpened {
+                    handle,
+                    cid: ChannelId::from_raw(local_cid),
+                    psm,
+                    mtu,
+                    direction,
+                    owner,
+                },
+            );
+        }
         // Data received while the channel was still in CONFIG was buffered
         // rather than discarded (Vol 3 Part A §6.1.4 Table 6.6). Report it now
         // that the channel is OPEN.
@@ -579,5 +652,70 @@ mod tests {
         let channel = state.channels[index].as_ref().unwrap();
         assert!(channel.local_cfg_rsp_options.is_empty());
         assert_eq!(channel.local_cfg_rsp_result, config_result::SUCCESS);
+    }
+
+    /// A reconfiguration is a second CONFIG→OPEN pass: the channel enters
+    /// WAIT_SEND_CONFIG, sends its reverse Configure Request, and `try_open`
+    /// reports it as `Reconfigured` exactly once.
+    #[test]
+    fn reconfiguration_reopens_with_a_reconfigured_event() {
+        let now = Instant::from_micros(0);
+        let (mut state, index, conn_index) = config_channel();
+        if let Some(conn) = state.connections[conn_index].as_mut() {
+            conn.pending = None;
+        }
+        // The channel is OPEN and the peer sent an acceptable request.
+        if let Some(channel) = state.channels[index].as_mut() {
+            channel.state = ChannelState::Open;
+            channel.deadline = None;
+            channel.remote_mode = Some(channel.mode);
+            channel.remote_mtu = Some(123);
+        }
+
+        let mut effects = Effects::new();
+        state.enter_reconfiguration(index, 123, now, &mut effects);
+        assert!(
+            matches!(
+                effects.as_slice(),
+                [L2capEvent::Reconfiguring { mtu: 123, .. }]
+            ),
+            "the reconfiguration start must be reported: {effects:?}"
+        );
+        let channel = state.channels[index].as_ref().unwrap();
+        assert_eq!(channel.state, ChannelState::Config);
+        assert!(!channel.local_cfg_sent);
+        assert!(channel.reconfiguring);
+
+        // WAIT_SEND_CONFIG: the reverse direction is negotiated now.
+        let _ = state.start_next_configuration(conn_index, now);
+        let request = poll_signaling(&mut state, now);
+        assert_eq!(request[4], code::CONFIGURE_REQUEST);
+        assert!(state.channels[index].as_ref().unwrap().local_cfg_sent);
+
+        // Complete the peer's direction and the local response.
+        if let Some(channel) = state.channels[index].as_mut() {
+            channel.remote_cfg_received = true;
+            channel.remote_cfg_rsp_sent = true;
+            channel.local_cfg_rsp_received = true;
+        }
+        let mut effects = Effects::new();
+        state.try_open(index, &mut effects);
+        assert!(
+            matches!(
+                effects.as_slice(),
+                [L2capEvent::Reconfigured { mtu: 123, .. }]
+            ),
+            "the completion must be reported as a reconfiguration: {effects:?}"
+        );
+        let channel = state.channels[index].as_ref().unwrap();
+        assert_eq!(channel.state, ChannelState::Open);
+        assert!(!channel.reconfiguring);
+
+        let mut effects = Effects::new();
+        state.try_open(index, &mut effects);
+        assert!(
+            effects.is_empty(),
+            "a completed reconfiguration must not reopen twice"
+        );
     }
 }

@@ -39,6 +39,14 @@ enum TestEvent {
         cid: ChannelId,
         reason: Status,
     },
+    Reconfiguring {
+        cid: ChannelId,
+        mtu: u16,
+    },
+    Reconfigured {
+        cid: ChannelId,
+        mtu: u16,
+    },
     TxReady {
         cid: ChannelId,
     },
@@ -79,6 +87,12 @@ fn drain(stack: &mut DefaultHost) -> Vec<TestEvent> {
                 cid,
                 reason,
             },
+            Event::L2capChannelReconfiguring { cid, mtu, .. } => {
+                TestEvent::Reconfiguring { cid, mtu }
+            }
+            Event::L2capChannelReconfigured { cid, mtu, .. } => {
+                TestEvent::Reconfigured { cid, mtu }
+            }
             Event::L2capTxReady { cid } => TestEvent::TxReady { cid },
             Event::RxOverrun { cid, .. } => TestEvent::Overrun { cid },
             _ => TestEvent::Other,
@@ -2006,5 +2020,143 @@ fn pending_configure_response_waits_for_the_final_response() {
     assert_eq!(
         stack.l2cap_channel(cid).map(|info| info.state),
         Some(ChannelState::Open)
+    );
+}
+
+/// Vol 3 Part A §6.1.5 Table 6.7: an acceptable Configure Request on an OPEN
+/// channel starts a reconfiguration. The stack answers it, sends the reverse
+/// Configure Request for the other direction, and only returns to OPEN (as
+/// `L2capChannelReconfigured`, not a second `L2capChannelOpened`) once both
+/// directions are configured. The new peer MTU is applied.
+#[test]
+fn peer_initiated_reconfiguration_reopens_with_new_mtu() {
+    let mut pair = open_pair(1024, true);
+    let cid_a = pair.cid_a;
+
+    let mut request = Vec::new();
+    request.extend_from_slice(&cid_a.raw().to_le_bytes());
+    request.extend_from_slice(&0u16.to_le_bytes());
+    request.extend_from_slice(&[0x01, 0x02]); // MTU option
+    request.extend_from_slice(&512u16.to_le_bytes());
+    inject_signaling(
+        &mut pair.a,
+        pair.now,
+        pair.handle,
+        &signal_command(0x04, 40, &request),
+    );
+
+    let events = drain(&mut pair.a);
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, TestEvent::Reconfiguring { cid, mtu } if *cid == cid_a && *mtu == 512)),
+        "the peer request did not start a reconfiguration: {events:?}"
+    );
+    assert!(
+        events
+            .iter()
+            .all(|event| !matches!(event, TestEvent::Opened { .. } | TestEvent::Closed { .. })),
+        "a reconfiguration must not open or close the channel: {events:?}"
+    );
+    let info = pair.a.l2cap_channel(cid_a).expect("channel is visible");
+    assert_eq!(info.state, ChannelState::Config);
+    assert_eq!(info.remote_mtu, Some(512));
+
+    // The mode did not change: the positive response is queued first, then the
+    // reverse Configure Request for this side's direction.
+    let response = poll_pdu(&mut pair.a, &pair.ca, pair.now);
+    assert_eq!(response[4], 0x05, "expected a Configure Response");
+    assert_eq!(response[5], 40);
+    assert_eq!(
+        u16::from_le_bytes([response[12], response[13]]),
+        0,
+        "the reconfiguration must be accepted"
+    );
+    let reverse = poll_pdu(&mut pair.a, &pair.ca, pair.now);
+    assert_eq!(
+        reverse[4], 0x04,
+        "the reverse direction must get its own Configure Request"
+    );
+    let reverse_id = reverse[5];
+
+    let mut acceptance = Vec::new();
+    acceptance.extend_from_slice(&cid_a.raw().to_le_bytes());
+    acceptance.extend_from_slice(&0u16.to_le_bytes());
+    acceptance.extend_from_slice(&0u16.to_le_bytes());
+    inject_signaling(
+        &mut pair.a,
+        pair.now,
+        pair.handle,
+        &signal_command(0x05, reverse_id, &acceptance),
+    );
+
+    let events = drain(&mut pair.a);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, TestEvent::Reconfigured { .. }))
+            .count(),
+        1,
+        "expected exactly one reconfiguration completion: {events:?}"
+    );
+    assert!(
+        events
+            .iter()
+            .all(|event| !matches!(event, TestEvent::Opened { .. })),
+        "a reconfiguration must not look like a fresh open: {events:?}"
+    );
+    let info = pair.a.l2cap_channel(cid_a).expect("channel is visible");
+    assert_eq!(info.state, ChannelState::Open);
+    assert_eq!(info.remote_mtu, Some(512));
+}
+
+/// An unacceptable Configure Request on an OPEN channel is refused with a
+/// negative response and leaves the channel open with its previous parameters:
+/// no half-applied reconfiguration and no reverse request.
+#[test]
+fn unacceptable_reconfiguration_request_keeps_the_channel_open() {
+    let mut pair = open_pair(1024, true);
+    let cid_a = pair.cid_a;
+
+    let mut request = Vec::new();
+    request.extend_from_slice(&cid_a.raw().to_le_bytes());
+    request.extend_from_slice(&0u16.to_le_bytes());
+    // Unknown option type in the mandatory range: answered with "Unknown
+    // Options", which is a soft failure.
+    request.extend_from_slice(&[0x20, 0x02, 0xaa, 0xbb]);
+    inject_signaling(
+        &mut pair.a,
+        pair.now,
+        pair.handle,
+        &signal_command(0x04, 41, &request),
+    );
+
+    let events = drain(&mut pair.a);
+    assert!(
+        events.iter().all(|event| !matches!(
+            event,
+            TestEvent::Reconfiguring { .. }
+                | TestEvent::Reconfigured { .. }
+                | TestEvent::Opened { .. }
+                | TestEvent::Closed { .. }
+        )),
+        "a refused request must not change the channel state: {events:?}"
+    );
+
+    let response = poll_pdu(&mut pair.a, &pair.ca, pair.now);
+    assert_eq!(response[4], 0x05);
+    assert_eq!(response[5], 41);
+    assert_eq!(
+        u16::from_le_bytes([response[12], response[13]]),
+        0x0003,
+        "the unknown option must be reported"
+    );
+
+    let info = pair.a.l2cap_channel(cid_a).expect("channel is visible");
+    assert_eq!(info.state, ChannelState::Open);
+    assert_eq!(
+        info.remote_mtu,
+        Some(672),
+        "the refused request must not change the peer MTU"
     );
 }

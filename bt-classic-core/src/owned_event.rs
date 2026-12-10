@@ -230,6 +230,24 @@ pub enum OwnedEvent {
         /// peer.
         direction: ChannelDirection,
     },
+    /// A peer-initiated reconfiguration of an open channel started.
+    L2capChannelReconfiguring {
+        /// Connection handle.
+        handle: ConnHandle,
+        /// Local channel identifier.
+        cid: ChannelId,
+        /// Peer receive MTU proposed by the reconfiguration request.
+        mtu: u16,
+    },
+    /// A reconfiguration completed and the channel is open again.
+    L2capChannelReconfigured {
+        /// Connection handle.
+        handle: ConnHandle,
+        /// Local channel identifier.
+        cid: ChannelId,
+        /// Peer receive MTU after the reconfiguration.
+        mtu: u16,
+    },
     /// A complete SDU was received on an open channel.
     L2capData {
         /// Connection handle.
@@ -522,6 +540,12 @@ impl Event<'_> {
                 mtu,
                 direction,
             },
+            Self::L2capChannelReconfiguring { handle, cid, mtu } => {
+                OwnedEvent::L2capChannelReconfiguring { handle, cid, mtu }
+            }
+            Self::L2capChannelReconfigured { handle, cid, mtu } => {
+                OwnedEvent::L2capChannelReconfigured { handle, cid, mtu }
+            }
             Self::L2capData { handle, cid, data } => OwnedEvent::L2capData {
                 handle,
                 cid,

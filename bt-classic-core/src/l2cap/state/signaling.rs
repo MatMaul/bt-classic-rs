@@ -768,7 +768,9 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             // before answering the peer so the peer is still configuring when
             // it arrives: once the peer has our response it may open the
             // channel, and a Configure Request on an open channel is a
-            // reconfiguration that many peers ignore or reject.
+            // reconfiguration that many peers ignore or reject. The same is
+            // true for a reconfiguration already in flight: the replacement
+            // request must reach the peer before it leaves CONFIG.
             let pending = self.connections[conn_index]
                 .as_ref()
                 .and_then(|conn| conn.pending);
@@ -787,15 +789,40 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             // supersede the outstanding request instead. Its response describes
             // the old mode and is replaced when it arrives.
             let supersede_outstanding = own_config_pending && local_mode.is_ertm();
-            let may_switch =
-                state == ChannelState::Config && !deferred && accept_modes.contains(requested_mode);
+            let may_switch = matches!(state, ChannelState::Config | ChannelState::Open)
+                && !deferred
+                && accept_modes.contains(requested_mode);
             if may_switch {
+                // Vol 3 Part A §6.1.5 Table 6.7: an acceptable Configure
+                // Request on an OPEN channel starts a reconfiguration. Move to
+                // CONFIG (WAIT_SEND_CONFIG), suspend new SDUs and tell the owner
+                // to finish its outgoing one before both directions are
+                // renegotiated.
+                if state == ChannelState::Open {
+                    self.enter_reconfiguration(
+                        index,
+                        parsed.mtu.unwrap_or(DEFAULT_MTU),
+                        now,
+                        effects,
+                    );
+                }
+                let mut dropped_ertm = None;
+                let mut tx_released = false;
                 if let Some(channel) = self.channels[index].as_mut() {
                     let mut params = channel.params;
                     params.mode = requested_mode;
                     if requested_mode.is_ertm() {
                         // The flush timeout option belongs to Basic mode.
                         params.flush_timeout = None;
+                    } else if let Some(ertm) = channel.ertm.take() {
+                        // Leaving ERTM: its sequence state does not carry over
+                        // into Basic mode. Release an SDU that can no longer be
+                        // acknowledged so the owner can resend it.
+                        if ertm.tx_active() {
+                            channel.tx_buf.clear();
+                            tx_released = true;
+                        }
+                        dropped_ertm = Some(ertm.counters());
                     }
                     channel.set_params(params);
                     channel.local_cfg_sent = false;
@@ -812,6 +839,18 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                     channel.remote_cfg_received = true;
                     channel.remote_cfg_rsp_sent = false;
                     channel.deadline = Some(now.wrapping_add(self.rtx));
+                }
+                if let Some(counters) = dropped_ertm {
+                    self.removed_ertm.accumulate(counters);
+                }
+                if tx_released && let Some(channel) = self.channels[index].as_ref() {
+                    emit(
+                        effects,
+                        L2capEvent::TxReady {
+                            cid: ChannelId::from_raw(channel.local_cid),
+                            owner: channel.owner,
+                        },
+                    );
                 }
 
                 debug!("l2cap", "follower mode switch", |line| {
@@ -904,6 +943,13 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         } else {
             None
         };
+        // Vol 3 Part A §6.1.5 Table 6.7: an acceptable Configure Request on an
+        // OPEN channel starts a reconfiguration even when the mode does not
+        // change. MTU and mode changes are applied by the same two-phase
+        // configuration as the initial exchange.
+        if state == ChannelState::Open {
+            self.enter_reconfiguration(index, parsed.mtu.unwrap_or(DEFAULT_MTU), now, effects);
+        }
         if let Some(channel) = self.channels[index].as_mut() {
             channel.remote_mtu = Some(parsed.mtu.unwrap_or(DEFAULT_MTU));
             channel.remote_mode = Some(requested_mode);
@@ -915,6 +961,10 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             channel.remote_cfg_rsp_sent = true;
         }
         self.try_open(index, effects);
+        // WAIT_SEND_CONFIG: the reverse direction still needs a Configure
+        // Request. This is a no-op when it was already sent or another
+        // transaction is outstanding; the pending completion resumes it.
+        merge_effects(effects, self.start_next_configuration(conn_index, now));
 
         Ok(())
     }
@@ -2051,12 +2101,24 @@ mod tests {
 
     /// Advances a channel straight to OPEN so the disconnection paths can be
     /// exercised without replaying the whole configuration exchange.
+    fn open_channel_with_modes(
+        direction: ChannelDirection,
+        accept_modes: L2capModeMask,
+    ) -> (L2capState<2, 4, 64>, ConnHandle, u16) {
+        let (mut state, handle, local_cid, _) = configure_state(direction, accept_modes);
+        force_open(&mut state, handle, local_cid);
+        (state, handle, local_cid)
+    }
+
     fn open_channel(direction: ChannelDirection) -> (L2capState<2, 4, 64>, ConnHandle, u16) {
-        let (mut state, handle, local_cid, _) = configure_state(direction, L2capModeMask::ALL);
+        open_channel_with_modes(direction, L2capModeMask::ALL)
+    }
+
+    /// Puts an existing channel straight into OPEN and releases its outstanding
+    /// Configure transaction.
+    fn force_open(state: &mut L2capState<2, 4, 64>, handle: ConnHandle, local_cid: u16) {
         let conn_index = state.connection_index(handle).unwrap();
         if let Some(conn) = state.connections[conn_index].as_mut() {
-            // Drop the outstanding Configure transaction; the tests start from
-            // a settled OPEN channel.
             conn.pending = None;
         }
         if let Some(channel) = state
@@ -2068,7 +2130,6 @@ mod tests {
             channel.state = ChannelState::Open;
             channel.deadline = None;
         }
-        (state, handle, local_cid)
     }
 
     fn disconnection(
@@ -2091,6 +2152,381 @@ mod tests {
             .find(|channel| channel.local_cid == local_cid)
             .and_then(|channel| channel.remote_cid)
             .unwrap()
+    }
+
+    /// Vol 3 Part A §6.1.5 Table 6.7: an acceptable Configure Request on an OPEN
+    /// channel is a reconfiguration. The channel re-enters CONFIG, the reverse
+    /// direction is renegotiated, and it returns to OPEN once both directions
+    /// are configured. The peer's mode wins per the §5.4 state-1 rule.
+    #[test]
+    fn configure_request_in_open_reconfigures_and_reopens() {
+        let now = Instant::from_micros(0);
+        let (mut state, handle, local_cid) = open_channel(ChannelDirection::Outbound);
+
+        // The channel prefers ERTM; the peer proposes Basic, which wins in
+        // state 1 and is followed in both directions.
+        let effects = state
+            .receive(
+                handle,
+                PbFlag::Complete,
+                &basic_configure_request(local_cid, 9),
+                now,
+            )
+            .unwrap();
+        assert!(
+            matches!(
+                effects.as_slice(),
+                [L2capEvent::Reconfiguring { cid, mtu, .. }]
+                    if *cid == ChannelId::from_raw(local_cid) && *mtu == MIN_MTU
+            ),
+            "the peer request must start a reconfiguration: {effects:?}"
+        );
+
+        // The replacement request is sent before the response, while the peer
+        // is still configuring.
+        let request = poll_signaling(&mut state, now);
+        assert_eq!(request[4], code::CONFIGURE_REQUEST);
+        assert_eq!(
+            &request[12..],
+            &[
+                option::MTU,
+                2,
+                MIN_MTU.to_le_bytes()[0],
+                MIN_MTU.to_le_bytes()[1],
+            ],
+            "the reverse request must propose the accepted mode"
+        );
+        let reverse_id = request[5];
+
+        let response = poll_signaling(&mut state, now);
+        assert_eq!(response[4], code::CONFIGURE_RESPONSE);
+        assert_eq!(response[5], 9, "the response keeps the request identifier");
+        assert_eq!(response_result(&response), config_result::SUCCESS);
+
+        let channel = state.channels.iter().flatten().next().unwrap();
+        assert_eq!(channel.state, ChannelState::Config);
+        assert_eq!(channel.mode, L2capMode::Basic);
+        assert_eq!(channel.remote_mode, Some(L2capMode::Basic));
+        assert_eq!(channel.remote_mtu, Some(MIN_MTU));
+        assert!(channel.remote_cfg_received);
+        assert!(channel.remote_cfg_rsp_sent);
+        assert!(channel.local_cfg_sent);
+        assert!(!channel.local_cfg_rsp_received);
+
+        // The reverse direction completes; the channel reopens exactly once and
+        // is reported as a reconfiguration, not as a second open.
+        let effects = state
+            .receive(
+                handle,
+                PbFlag::Complete,
+                &configure_response(local_cid, reverse_id, config_result::SUCCESS),
+                now,
+            )
+            .unwrap();
+        assert!(
+            matches!(
+                effects.as_slice(),
+                [L2capEvent::Reconfigured { cid, mtu, .. }]
+                    if *cid == ChannelId::from_raw(local_cid) && *mtu == MIN_MTU
+            ),
+            "expected one reconfiguration completion: {effects:?}"
+        );
+        let channel = state.channels.iter().flatten().next().unwrap();
+        assert_eq!(channel.state, ChannelState::Open);
+        assert_eq!(channel.remote_mtu, Some(MIN_MTU));
+
+        // A duplicate response cannot open the channel a second time.
+        let duplicate = state
+            .receive(
+                handle,
+                PbFlag::Complete,
+                &configure_response(local_cid, reverse_id, config_result::SUCCESS),
+                now,
+            )
+            .unwrap();
+        assert!(duplicate.is_empty());
+        assert_eq!(state.protocol_errors, 1);
+        assert_eq!(
+            state
+                .channels
+                .iter()
+                .flatten()
+                .filter(|channel| channel.local_cid == local_cid)
+                .count(),
+            1
+        );
+    }
+
+    /// A reconfiguration that keeps the mode still renegotiates both
+    /// directions: the response is accepted, then the stack sends its own
+    /// Configure Request and only reopens when that is answered.
+    #[test]
+    fn configure_request_in_open_renegotiates_both_directions() {
+        let now = Instant::from_micros(0);
+        let (mut state, handle, local_cid) = open_channel(ChannelDirection::Inbound);
+        let remote_cid = remote_cid_of(&state, local_cid);
+
+        let mut options = std::vec::Vec::new();
+        options.extend_from_slice(&[option::MTU, 2]);
+        options.extend_from_slice(&512u16.to_le_bytes());
+        options.extend_from_slice(&signal::encode_rfc_option(&ErtmParams::new()));
+        options.extend_from_slice(&signal::encode_fcs_option(true));
+        let effects = state
+            .receive(
+                handle,
+                PbFlag::Complete,
+                &configure_request_with_flags(local_cid, 7, 0, &options),
+                now,
+            )
+            .unwrap();
+        assert!(
+            matches!(
+                effects.as_slice(),
+                [L2capEvent::Reconfiguring { mtu: 512, .. }]
+            ),
+            "the request must start a reconfiguration: {effects:?}"
+        );
+
+        let response = poll_signaling(&mut state, now);
+        assert_eq!(response[4], code::CONFIGURE_RESPONSE);
+        assert_eq!(response[5], 7);
+        assert_eq!(response_result(&response), config_result::SUCCESS);
+
+        let request = poll_signaling(&mut state, now);
+        assert_eq!(request[4], code::CONFIGURE_REQUEST);
+        assert_eq!(
+            u16::from_le_bytes([request[8], request[9]]),
+            remote_cid,
+            "the reverse request addresses the peer channel"
+        );
+        let reverse_id = request[5];
+
+        let channel = state.channels.iter().flatten().next().unwrap();
+        assert_eq!(channel.state, ChannelState::Config);
+        assert_eq!(channel.mode, L2capMode::EnhancedRetransmission);
+        assert_eq!(channel.remote_mtu, Some(512));
+        assert!(channel.local_cfg_sent);
+        assert!(!channel.local_cfg_rsp_received);
+
+        let effects = state
+            .receive(
+                handle,
+                PbFlag::Complete,
+                &configure_response(local_cid, reverse_id, config_result::SUCCESS),
+                now,
+            )
+            .unwrap();
+        assert!(
+            matches!(
+                effects.as_slice(),
+                [L2capEvent::Reconfigured { mtu: 512, .. }]
+            ),
+            "expected a reconfiguration completion: {effects:?}"
+        );
+        assert_eq!(
+            state
+                .channels
+                .iter()
+                .flatten()
+                .next()
+                .map(|channel| channel.state),
+            Some(ChannelState::Open)
+        );
+        assert_eq!(
+            state
+                .channels
+                .iter()
+                .flatten()
+                .next()
+                .and_then(|channel| channel.remote_mtu),
+            Some(512)
+        );
+    }
+
+    /// A mode change from Basic to ERTM on an OPEN channel follows the state-1
+    /// precedence rule and reopens in the requested mode.
+    #[test]
+    fn mode_upgrade_in_open_is_accepted() {
+        let now = Instant::from_micros(0);
+        let (mut state, handle, local_cid) = basic_inbound_config();
+        if let Some(channel) = state
+            .channels
+            .iter_mut()
+            .flatten()
+            .find(|channel| channel.local_cid == local_cid)
+        {
+            channel.accept_modes = L2capModeMask::ALL;
+        }
+        force_open(&mut state, handle, local_cid);
+
+        let effects = state
+            .receive(
+                handle,
+                PbFlag::Complete,
+                &ertm_configure_request(local_cid, 5),
+                now,
+            )
+            .unwrap();
+        assert!(
+            matches!(effects.as_slice(), [L2capEvent::Reconfiguring { .. }]),
+            "the request must start a reconfiguration: {effects:?}"
+        );
+
+        let request = poll_signaling(&mut state, now);
+        assert_eq!(request[4], code::CONFIGURE_REQUEST);
+        assert_eq!(request[12], option::MTU);
+        assert_eq!(
+            request[16],
+            option::RETRANSMISSION_AND_FLOW_CONTROL,
+            "the reverse request must propose ERTM"
+        );
+        let reverse_id = request[5];
+
+        let response = poll_signaling(&mut state, now);
+        assert_eq!(response[4], code::CONFIGURE_RESPONSE);
+        assert_eq!(response[5], 5);
+
+        let channel = state.channels.iter().flatten().next().unwrap();
+        assert_eq!(channel.state, ChannelState::Config);
+        assert_eq!(channel.mode, L2capMode::EnhancedRetransmission);
+        assert_eq!(channel.remote_mode, Some(L2capMode::EnhancedRetransmission));
+
+        let effects = state
+            .receive(
+                handle,
+                PbFlag::Complete,
+                &configure_response(local_cid, reverse_id, config_result::SUCCESS),
+                now,
+            )
+            .unwrap();
+        assert!(
+            matches!(effects.as_slice(), [L2capEvent::Reconfigured { .. }]),
+            "expected a reconfiguration completion: {effects:?}"
+        );
+        assert_eq!(
+            state
+                .channels
+                .iter()
+                .flatten()
+                .next()
+                .map(|channel| channel.mode),
+            Some(L2capMode::EnhancedRetransmission)
+        );
+    }
+
+    /// A reconfiguration whose reverse request cannot be sent yet (a sibling
+    /// transaction owns the signaling channel) waits for it instead of
+    /// deadlocking, and the requested direction is still answered immediately.
+    #[test]
+    fn reconfiguration_waits_for_a_sibling_transaction_without_deadlocking() {
+        let now = Instant::from_micros(0);
+        let (mut state, handle, local_cid) = open_channel(ChannelDirection::Inbound);
+        let conn_index = state.connection_index(handle).unwrap();
+        // A sibling channel's Connection Request now owns the signaling
+        // transaction.
+        let _sibling = state
+            .connect_with(handle, TEST_PSM, L2capChannelParams::basic(MIN_MTU), now)
+            .unwrap();
+
+        let effects = state
+            .receive(
+                handle,
+                PbFlag::Complete,
+                &basic_configure_request(local_cid, 9),
+                now,
+            )
+            .unwrap();
+        assert!(matches!(
+            effects.as_slice(),
+            [L2capEvent::Reconfiguring { .. }]
+        ));
+        assert_eq!(
+            state
+                .channels
+                .iter()
+                .flatten()
+                .find(|channel| channel.local_cid == local_cid)
+                .map(|channel| channel.state),
+            Some(ChannelState::Config)
+        );
+        assert_eq!(
+            state.next_deadline(),
+            Some(now.wrapping_add(Duration::from_secs(30))),
+            "the reconfiguration must be bounded by RTX while it waits"
+        );
+
+        // The sibling's Connection Request is queued first, then this stack's
+        // positive response. The reverse Configure Request must wait.
+        let sibling_request = poll_signaling(&mut state, now);
+        assert_eq!(sibling_request[4], code::CONNECTION_REQUEST);
+        let response = poll_signaling(&mut state, now);
+        assert_eq!(response[4], code::CONFIGURE_RESPONSE);
+        assert_eq!(response[5], 9);
+        let mut out = [0u8; 64];
+        assert!(
+            state.poll_tx(&mut out, 64, now).is_none(),
+            "the reverse request must wait for the sibling transaction"
+        );
+
+        // The sibling transaction ends; the pending replacement request is
+        // sent for the reverse direction.
+        state.connections[conn_index].as_mut().unwrap().pending = None;
+        let _ = state.start_next_configuration(conn_index, now);
+        let request = poll_signaling(&mut state, now);
+        assert_eq!(request[4], code::CONFIGURE_REQUEST);
+        assert_eq!(
+            u16::from_le_bytes([request[8], request[9]]),
+            remote_cid_of(&state, local_cid)
+        );
+    }
+
+    /// An unacceptable request on an OPEN channel is refused and leaves the
+    /// channel open with its previous parameters, without a half-applied
+    /// reconfiguration or a spurious reverse request.
+    #[test]
+    fn unacceptable_configure_request_in_open_keeps_the_channel_open() {
+        let now = Instant::from_micros(0);
+        let (mut state, handle, local_cid) = open_channel_with_modes(
+            ChannelDirection::Outbound,
+            L2capModeMask::ENHANCED_RETRANSMISSION,
+        );
+
+        let effects = state
+            .receive(
+                handle,
+                PbFlag::Complete,
+                &basic_configure_request(local_cid, 9),
+                now,
+            )
+            .unwrap();
+        assert!(
+            effects.is_empty(),
+            "a refused reconfiguration must not report a state change: {effects:?}"
+        );
+
+        let response = poll_signaling(&mut state, now);
+        assert_eq!(response[4], code::CONFIGURE_RESPONSE);
+        assert_eq!(response[5], 9);
+        assert_eq!(
+            response_result(&response),
+            config_result::UNACCEPTABLE_PARAMETERS
+        );
+        assert_eq!(
+            &response[14..16],
+            &[option::RETRANSMISSION_AND_FLOW_CONTROL, 9],
+            "the rejection must propose the required mode"
+        );
+        let mut out = [0u8; 64];
+        assert!(
+            state.poll_tx(&mut out, 64, now).is_none(),
+            "no reverse Configure Request may be sent for a refused reconfiguration"
+        );
+
+        let channel = state.channels.iter().flatten().next().unwrap();
+        assert_eq!(channel.state, ChannelState::Open);
+        assert_eq!(channel.mode, L2capMode::EnhancedRetransmission);
+        assert_eq!(channel.remote_mtu, None, "the request must not be applied");
+        assert!(!channel.remote_cfg_received);
     }
 
     fn disconnection_request_with_wrong_scid_is_discarded(direction: ChannelDirection) {

@@ -194,6 +194,35 @@ pub enum Event<'a> {
         /// peer.
         direction: ChannelDirection,
     },
+    /// A peer-initiated reconfiguration of an open channel started.
+    ///
+    /// The peer sent an acceptable Configure Request on a channel that was
+    /// already open (Vol 3 Part A §6.1.5 Table 6.7). The channel has moved back
+    /// to CONFIG and both directions are being renegotiated. New SDUs are
+    /// refused until [`Self::L2capChannelReconfigured`]; an SDU already accepted
+    /// still drains, so the application should stop feeding the channel.
+    L2capChannelReconfiguring {
+        /// Connection handle.
+        handle: ConnHandle,
+        /// Local channel identifier.
+        cid: ChannelId,
+        /// Peer receive MTU proposed by the reconfiguration request.
+        mtu: u16,
+    },
+    /// A reconfiguration completed and the channel is open again.
+    ///
+    /// The negotiated MTU and mode are available through
+    /// [`crate::Host::l2cap_channel`]. Unlike [`Self::L2capChannelOpened`], this
+    /// does not start a new channel: it reports updated parameters for one that
+    /// stayed the same.
+    L2capChannelReconfigured {
+        /// Connection handle.
+        handle: ConnHandle,
+        /// Local channel identifier.
+        cid: ChannelId,
+        /// Peer receive MTU after the reconfiguration.
+        mtu: u16,
+    },
     /// A complete SDU was received on an open channel.
     L2capData {
         /// Connection handle.

@@ -285,6 +285,8 @@ pub fn event_name(event: &Event<'_>) -> &'static str {
         Event::FlushOccurred { .. } => "FlushOccurred",
         Event::L2capChannelRequest { .. } => "L2capChannelRequest",
         Event::L2capChannelOpened { .. } => "L2capChannelOpened",
+        Event::L2capChannelReconfiguring { .. } => "L2capChannelReconfiguring",
+        Event::L2capChannelReconfigured { .. } => "L2capChannelReconfigured",
         Event::L2capData { .. } => "L2capData",
         Event::L2capChannelClosed { .. } => "L2capChannelClosed",
         Event::L2capTxReady { .. } => "L2capTxReady",

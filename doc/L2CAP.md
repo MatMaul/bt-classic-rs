@@ -103,6 +103,7 @@ stateDiagram-v2
     WaitConnect --> Config: security satisfied / accept
     WaitConnect --> Closed: local disconnect / reject / security failure
     Config --> Open: local and remote configuration complete
+    Open --> Config: peer Configure Request (acceptable)
     Open --> WaitDisconnect: local disconnect
     Open --> Closed: remote Disconnection Request
     Config --> WaitDisconnect: local disconnect
@@ -127,6 +128,20 @@ stateDiagram-v2
 
 - Configuration directions are independent; both sides may send Configure
   Requests simultaneously.
+- A Configure Request that arrives in `Open` is a **reconfiguration** (Vol 3
+  Part A §6.1.5 Table 6.7, §7.1). When its options are acceptable and the mode
+  is allowed by the §5.4 state-1 rule, the channel moves back to `Config`
+  (substate WAIT_SEND_CONFIG), reports `Event::L2capChannelReconfiguring`,
+  answers with a positive Configure Response, and sends its own Configure
+  Request for the reverse direction. The channel returns to `Open` only when
+  both directions are configured and reports `Event::L2capChannelReconfigured`
+  (with the new peer MTU) instead of a second `Event::L2capChannelOpened`, so
+  profiles do not mistake it for a new channel. An SDU already accepted by the
+  TX path keeps draining; new `l2cap_send` calls are refused until the
+  reconfiguration completes. If the request is unacceptable (mode not in
+  `accept_modes`, unknown options), the stack answers negatively and the
+  channel stays `Open` with its previous parameters: nothing is half-applied
+  and no reverse request is sent.
 - `WaitConnect` may auto-accept (SDP, configured PSMs) or emit
   `Event::L2capChannelRequest`.
 - L2CAP_Data received in a non-`Open` state follows Vol 3 Part A §6.1
@@ -250,7 +265,8 @@ RX:
   `WouldBlock` if busy.
 - `poll_acl` drains one fragment at a time.
 - Received data is surfaced as `Event::L2capData`; lifecycle and backpressure
-  use `L2capChannelOpened`, `L2capChannelClosed`, and `L2capTxReady`.
+  use `L2capChannelOpened`, `L2capChannelReconfiguring`,
+  `L2capChannelReconfigured`, `L2capChannelClosed`, and `L2capTxReady`.
 
 ## Security hook
 

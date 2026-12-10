@@ -119,6 +119,28 @@ pub(crate) enum L2capEvent {
         last_seq: u8,
         owner: OwnerId,
     },
+    /// An acceptable Configure Request arrived on an OPEN channel and started a
+    /// reconfiguration (Vol 3 Part A §6.1.5 Table 6.7).
+    ///
+    /// New SDUs are refused while the channel is re-configured; an SDU already
+    /// accepted continues to drain, so the owner should stop feeding the
+    /// channel until [`L2capEvent::Reconfigured`] reports the outcome.
+    Reconfiguring {
+        handle: ConnHandle,
+        cid: ChannelId,
+        /// Peer receive MTU declared by the reconfiguration request.
+        mtu: u16,
+        owner: OwnerId,
+    },
+    /// A reconfiguration completed and the channel is OPEN again with the
+    /// negotiated parameters.
+    Reconfigured {
+        handle: ConnHandle,
+        cid: ChannelId,
+        /// Peer receive MTU declared by the reconfiguration exchange.
+        mtu: u16,
+        owner: OwnerId,
+    },
     SecurityRequired {
         handle: ConnHandle,
         psm: u16,
@@ -369,6 +391,11 @@ struct Channel<const L2CAP_MTU: usize> {
     local_cfg_rsp_result: u16,
     remote_cfg_received: bool,
     remote_cfg_rsp_sent: bool,
+    /// The channel is being re-opened through CONFIG after a peer-initiated
+    /// reconfiguration from OPEN (Vol 3 Part A §6.1.5 Table 6.7). Its next
+    /// CONFIG→OPEN transition reports [`L2capEvent::Reconfigured`] instead of
+    /// a second [`L2capEvent::ChannelOpened`].
+    reconfiguring: bool,
     connect_request_id: Option<u8>,
     /// The peer's connection request was answered with `Pending` and is held
     /// while the link's `SecurityState` does not satisfy the PSM policy.
@@ -429,6 +456,7 @@ impl<const L2CAP_MTU: usize> Channel<L2CAP_MTU> {
             local_cfg_rsp_result: config_result::SUCCESS,
             remote_cfg_received: false,
             remote_cfg_rsp_sent: false,
+            reconfiguring: false,
             connect_request_id: None,
             security_pending: false,
             disconnect_deferred: false,
