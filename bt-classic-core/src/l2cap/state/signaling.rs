@@ -1318,17 +1318,18 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         }
 
         // FCS is channel-wide: either side requesting it enables it in both
-        // directions. The response's TxWindow/MPS describe the responder's
-        // outgoing flow (our receive direction), so they do not replace the
-        // peer-receive parameters learned from its own Configure Request.
+        // directions. Fold the response into the local parameters only; the
+        // peer's own request stays untouched in `remote_ertm`, which must keep
+        // reporting what the peer asked for. `ErtmChannel::new` unions the two
+        // sides when it builds the effective state. The response's TxWindow/MPS
+        // describe the responder's outgoing flow (our receive direction), so
+        // they do not replace the peer-receive parameters learned from its own
+        // Configure Request.
         if let Some(response) = options.ertm {
             channel.params.ertm.fcs |= response.fcs;
         }
         if let Some(fcs) = options.fcs {
             channel.params.ertm.fcs |= fcs;
-        }
-        if let Some(remote) = channel.remote_ertm.as_mut() {
-            remote.fcs |= channel.params.ertm.fcs;
         }
     }
 
