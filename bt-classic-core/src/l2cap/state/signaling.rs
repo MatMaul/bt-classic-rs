@@ -1452,6 +1452,204 @@ mod tests {
         required_mode_is_rejected(ChannelDirection::Outbound);
     }
 
+    /// Returns a channel in CONFIG with no outstanding signaling request.
+    fn settled_config(direction: ChannelDirection) -> (L2capState<2, 4, 64>, ConnHandle, u16) {
+        let (mut state, handle, local_cid, _) = configure_state(direction, L2capModeMask::ALL);
+        let conn_index = state.connection_index(handle).unwrap();
+        if let Some(conn) = state.connections[conn_index].as_mut() {
+            // The test starts from a settled CONFIG channel, not one waiting
+            // for its own Configure Response.
+            conn.pending = None;
+        }
+        (state, handle, local_cid)
+    }
+
+    fn disconnect_in_config_sends_request_and_waits(direction: ChannelDirection) {
+        let now = Instant::from_micros(0);
+        let (mut state, handle, local_cid) = settled_config(direction);
+        let remote_cid = remote_cid_of(&state, local_cid);
+
+        let effects = state
+            .disconnect(ChannelId::from_raw(local_cid), now)
+            .unwrap();
+        assert!(effects.is_empty(), "the close is reported on completion");
+
+        let channel = state
+            .channels
+            .iter()
+            .flatten()
+            .find(|channel| channel.local_cid == local_cid)
+            .unwrap();
+        assert_eq!(channel.state, ChannelState::WaitDisconnect);
+        assert!(!channel.disconnect_deferred);
+
+        let request = poll_signaling(&mut state, now);
+        assert_eq!(request[4], code::DISCONNECTION_REQUEST);
+        assert_eq!(u16::from_le_bytes([request[8], request[9]]), remote_cid);
+        assert_eq!(u16::from_le_bytes([request[10], request[11]]), local_cid);
+
+        // The peer's response completes the transaction and closes the
+        // channel exactly once.
+        let effects = state
+            .receive(
+                handle,
+                PbFlag::Complete,
+                &disconnection(
+                    code::DISCONNECTION_RESPONSE,
+                    request[5],
+                    remote_cid,
+                    local_cid,
+                ),
+                now,
+            )
+            .unwrap();
+        assert!(matches!(
+            effects.as_slice(),
+            [L2capEvent::ChannelClosed { cid, .. }] if *cid == ChannelId::from_raw(local_cid)
+        ));
+        assert!(
+            state
+                .channels
+                .iter()
+                .flatten()
+                .all(|channel| channel.local_cid != local_cid)
+        );
+        let conn_index = state.connection_index(handle).unwrap();
+        assert!(
+            state.connections[conn_index]
+                .as_ref()
+                .unwrap()
+                .pending
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn disconnect_in_config_sends_request_and_waits_in_both_directions() {
+        disconnect_in_config_sends_request_and_waits(ChannelDirection::Inbound);
+        disconnect_in_config_sends_request_and_waits(ChannelDirection::Outbound);
+    }
+
+    #[test]
+    fn disconnect_in_wait_connect_is_local() {
+        let now = Instant::from_micros(0);
+        let mut state =
+            L2capState::<2, 4, 64>::new(Duration::from_secs(30), Duration::from_secs(300));
+        let handle = ConnHandle::new(1).unwrap();
+        state
+            .register_psm(TEST_PSM, PsmPolicy::manual(MIN_MTU))
+            .unwrap();
+        state.add_connection(handle).unwrap();
+
+        let mut data = std::vec::Vec::new();
+        data.extend_from_slice(&TEST_PSM.to_le_bytes());
+        data.extend_from_slice(&PEER_CID.to_le_bytes());
+        state
+            .receive(
+                handle,
+                PbFlag::Complete,
+                &signal_pdu(&command(code::CONNECTION_REQUEST, 1, &data)),
+                now,
+            )
+            .unwrap();
+
+        let local_cid = state
+            .channels
+            .iter()
+            .flatten()
+            .find(|channel| channel.state == ChannelState::WaitConnect)
+            .unwrap()
+            .local_cid;
+
+        let effects = state
+            .disconnect(ChannelId::from_raw(local_cid), now)
+            .unwrap();
+        assert!(matches!(
+            effects.as_slice(),
+            [L2capEvent::ChannelClosed { cid, .. }] if *cid == ChannelId::from_raw(local_cid)
+        ));
+        assert!(
+            state
+                .channels
+                .iter()
+                .flatten()
+                .all(|channel| channel.local_cid != local_cid)
+        );
+        // The peer never received an accepted channel, so no Disconnection
+        // Request is sent.
+        let mut out = [0u8; 64];
+        assert!(state.poll_tx(&mut out, 64, now).is_none());
+    }
+
+    #[test]
+    fn disconnect_in_config_defers_behind_own_configure_request() {
+        let now = Instant::from_micros(0);
+        let (mut state, handle, local_cid, configure_id) =
+            configure_state(ChannelDirection::Outbound, L2capModeMask::ALL);
+
+        let effects = state
+            .disconnect(ChannelId::from_raw(local_cid), now)
+            .unwrap();
+        assert!(effects.is_empty());
+        let channel = state
+            .channels
+            .iter()
+            .flatten()
+            .find(|channel| channel.local_cid == local_cid)
+            .unwrap();
+        assert_eq!(channel.state, ChannelState::WaitDisconnect);
+        assert!(channel.disconnect_deferred);
+
+        // The signaling transaction is still owned by the Configure Request,
+        // so the Disconnection Request must wait.
+        let mut out = [0u8; 64];
+        assert!(state.poll_tx(&mut out, 64, now).is_none());
+
+        // A successful Configure Response releases the transaction, after which
+        // the deferred Disconnection Request is sent before anything else.
+        let effects = state
+            .receive(
+                handle,
+                PbFlag::Complete,
+                &configure_response(local_cid, configure_id, config_result::SUCCESS),
+                now,
+            )
+            .unwrap();
+        assert!(effects.is_empty(), "the channel is not open or closed yet");
+        let request = poll_signaling(&mut state, now);
+        assert_eq!(request[4], code::DISCONNECTION_REQUEST);
+        let remote_cid = u16::from_le_bytes([request[8], request[9]]);
+        assert_eq!(u16::from_le_bytes([request[10], request[11]]), local_cid);
+
+        let channel = state
+            .channels
+            .iter()
+            .flatten()
+            .find(|channel| channel.local_cid == local_cid)
+            .unwrap();
+        assert_eq!(channel.state, ChannelState::WaitDisconnect);
+        assert!(!channel.disconnect_deferred);
+
+        // The peer's response closes the channel normally, once.
+        let effects = state
+            .receive(
+                handle,
+                PbFlag::Complete,
+                &disconnection(
+                    code::DISCONNECTION_RESPONSE,
+                    request[5],
+                    remote_cid,
+                    local_cid,
+                ),
+                now,
+            )
+            .unwrap();
+        assert!(matches!(
+            effects.as_slice(),
+            [L2capEvent::ChannelClosed { cid, .. }] if *cid == ChannelId::from_raw(local_cid)
+        ));
+    }
+
     /// Advances a channel straight to OPEN so the disconnection paths can be
     /// exercised without replaying the whole configuration exchange.
     fn open_channel(direction: ChannelDirection) -> (L2capState<2, 4, 64>, ConnHandle, u16) {

@@ -938,6 +938,100 @@ fn disconnect_before_connection_response_closes_locally() {
 }
 
 #[test]
+fn disconnect_during_configuration_sends_disconnection_request() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized(&controller, now);
+    let handle = ConnHandle::new(10).unwrap();
+    establish_link(&mut stack, &controller, now, handle, PEER_A);
+    drain(&mut stack);
+
+    let cid = stack
+        .l2cap_connect(now, handle, bt_classic_core::Psm::new(PSM).unwrap())
+        .unwrap();
+    let connect = poll_pdu(&mut stack, &controller, now);
+    assert_eq!(connect[4], 0x02, "Connection Request");
+
+    // The peer accepts, which moves the channel into CONFIG and makes our
+    // Configure Request outstanding.
+    let mut response = Vec::new();
+    response.extend_from_slice(&0x0042u16.to_le_bytes()); // peer's channel
+    response.extend_from_slice(&cid.raw().to_le_bytes()); // local channel
+    response.extend_from_slice(&0u16.to_le_bytes()); // success
+    response.extend_from_slice(&0u16.to_le_bytes());
+    inject_signaling(
+        &mut stack,
+        now,
+        handle,
+        &signal_command(0x03, connect[5], &response),
+    );
+    let configure = poll_pdu(&mut stack, &controller, now);
+    assert_eq!(configure[4], 0x04, "Configure Request");
+    assert_eq!(
+        stack.l2cap_channel(cid).map(|info| info.state),
+        Some(ChannelState::Config)
+    );
+
+    // §6.1.4 Table 6.6: closing in CONFIG sends a Disconnection Request rather
+    // than dropping the channel locally. The request is deferred behind the
+    // outstanding Configure transaction.
+    stack.l2cap_disconnect(cid).unwrap();
+    let events = drain(&mut stack);
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, TestEvent::Closed { .. })),
+        "CONFIG disconnect must not close locally: {events:?}"
+    );
+    assert_eq!(
+        stack.l2cap_channel(cid).map(|info| info.state),
+        Some(ChannelState::WaitDisconnect)
+    );
+
+    // Answer the Configure Request; the deferred Disconnection Request follows.
+    // A Configure Response carries Source CID, Flags, and Result.
+    let mut configure_ok = Vec::new();
+    configure_ok.extend_from_slice(&cid.raw().to_le_bytes());
+    configure_ok.extend_from_slice(&0u16.to_le_bytes()); // flags
+    configure_ok.extend_from_slice(&0u16.to_le_bytes()); // success
+    inject_signaling(
+        &mut stack,
+        now,
+        handle,
+        &signal_command(0x05, configure[5], &configure_ok),
+    );
+    let disconnect = poll_pdu(&mut stack, &controller, now);
+    assert_eq!(disconnect[4], 0x06, "Disconnection Request");
+    assert_eq!(u16::from_le_bytes([disconnect[8], disconnect[9]]), 0x0042);
+    assert_eq!(
+        u16::from_le_bytes([disconnect[10], disconnect[11]]),
+        cid.raw()
+    );
+
+    // The peer's response closes the channel exactly once.
+    let mut answer = Vec::new();
+    answer.extend_from_slice(&disconnect[8..12]);
+    inject_signaling(
+        &mut stack,
+        now,
+        handle,
+        &signal_command(0x07, disconnect[5], &answer),
+    );
+    let events = drain(&mut stack);
+    assert_eq!(
+        events
+            .iter()
+            .filter(
+                |event| matches!(event, TestEvent::Closed { cid: closed, .. } if *closed == cid)
+            )
+            .count(),
+        1,
+        "expected exactly one closure: {events:?}"
+    );
+    assert!(stack.l2cap_channel(cid).is_none());
+}
+
+#[test]
 fn inbound_waiting_channel_can_be_disconnected() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();

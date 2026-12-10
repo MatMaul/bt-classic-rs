@@ -147,8 +147,12 @@ impl<
 
     /// Closes a channel.
     ///
-    /// Open channels send a Disconnection Request; channels that have not
-    /// completed configuration are closed locally.
+    /// Channels in `Open` or `Config` send a Disconnection Request and enter
+    /// `WaitDisconnect` (the request is deferred while another signaling
+    /// transaction is outstanding). Channels that never reached configuration
+    /// (`WaitConnect`, `WaitConnectRsp`) are closed locally: no remote CID is
+    /// available to name in a request, and the peer has no established channel
+    /// to tear down (Vol 3 Part A §6.1.2, §6.1.3).
     pub fn l2cap_disconnect(&mut self, cid: ChannelId) -> Result<(), Error> {
         self.require_ready()?;
         let effects = self.l2cap.disconnect(cid, self.now)?;

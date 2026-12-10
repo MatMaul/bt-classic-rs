@@ -367,16 +367,21 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         let conn_index = self.connection_index(handle).ok_or(Error::NotFound)?;
 
         match state {
-            ChannelState::Open => {
+            // §6.1.4 Table 6.6: a CloseChannel_Req in CONFIG (like OPEN) sends
+            // a Disconnection Request and enters WAIT_DISCONNECT. Removing the
+            // channel locally would leave the peer configuring a stale channel
+            // until its own RTX expires. The peer has a channel endpoint in
+            // both states, so the request can name it.
+            ChannelState::Open | ChannelState::Config => {
                 if self.connections[conn_index]
                     .as_ref()
                     .is_some_and(|conn| conn.pending.is_some())
                 {
-                    // Another channel owns the single outstanding signaling
-                    // transaction. Keep the channel open and send the
-                    // Disconnection Request as soon as that transaction
-                    // completes; dropping it locally would leave the peer with
-                    // a stale channel.
+                    // Another channel (or this channel's own Configure Request)
+                    // owns the single outstanding signaling transaction. Keep
+                    // the channel and send the Disconnection Request as soon as
+                    // that transaction completes; dropping it locally would
+                    // leave the peer with a stale channel.
                     if let Some(channel) = self.channels[index].as_mut() {
                         channel.state = ChannelState::WaitDisconnect;
                         channel.disconnect_deferred = true;
@@ -405,8 +410,14 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 Ok(effects)
             }
             ChannelState::WaitDisconnect => Err(Error::WouldBlock),
-            _ => {
-                debug!("l2cap", "disconnect before open", u16("cid", cid.raw()));
+            // §6.1.2/§6.1.3: there is no established channel at the peer to
+            // tear down and no remote CID to name in a Disconnection Request.
+            // WAIT_CONNECT_RSP has only sent a Connection Request that the peer
+            // has not answered (its DCID is unknown); WAIT_CONNECT received a
+            // request this device never accepted. Withdraw the queued request
+            // and drop the channel locally, as §6.2.1 permits on RTX expiry.
+            ChannelState::WaitConnect | ChannelState::WaitConnectRsp | ChannelState::Closed => {
+                debug!("l2cap", "disconnect before config", u16("cid", cid.raw()));
                 self.remove_channel(index, Status::SUCCESS, &mut effects);
                 merge_effects(&mut effects, self.start_next_configuration(conn_index, now));
                 Ok(effects)

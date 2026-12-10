@@ -77,16 +77,32 @@ stateDiagram-v2
     Closed --> WaitConnect: inbound Connection Request
     WaitConnectRsp --> WaitConnectRsp: Pending response
     WaitConnectRsp --> Config: success response
-    WaitConnectRsp --> Closed: failure / timeout
+    WaitConnectRsp --> Closed: local disconnect / failure / timeout
     WaitConnect --> WaitConnect: Pending (security)
     WaitConnect --> Config: security satisfied / accept
-    WaitConnect --> Closed: reject / security failure
+    WaitConnect --> Closed: local disconnect / reject / security failure
     Config --> Open: local and remote configuration complete
     Open --> WaitDisconnect: local disconnect
-    Open --> WaitDisconnect: remote Disconnection Request
+    Open --> Closed: remote Disconnection Request
+    Config --> WaitDisconnect: local disconnect
+    Config --> Closed: remote Disconnection Request
+    Config --> Closed: configuration failure / RTX expiry
     WaitDisconnect --> Closed: response / timeout
-    Config --> Closed: disconnect / failure
 ```
+
+- A local disconnect follows Vol 3 Part A §6.1.4 Table 6.6 and §6.1.5:
+  - `Open` and `Config` send `L2CAP_DISCONNECTION_REQ` and enter
+    `WaitDisconnect`. When another signaling transaction is outstanding (for
+    example this channel's own Configure Request, or a sibling channel's
+    request), the disconnect is deferred and sent when that transaction
+    completes; the channel stays visible to the application until the peer
+    answers or RTX expires.
+  - `WaitConnect` and `WaitConnectRsp` are closed locally. In
+    `WaitConnectRsp` the peer has not answered our Connection Request, so its
+    DCID is unknown and a Disconnection Request cannot be addressed; in
+    `WaitConnect` the inbound request was never accepted, so the peer has no
+    established channel. Section 6.2.1 permits a direct transition to CLOSED
+    when a request's RTX expires without a response.
 
 - Configuration directions are independent; both sides may send Configure
   Requests simultaneously.
