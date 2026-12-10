@@ -269,18 +269,18 @@ impl<
                 self.hci.sco_mtu = bytes[2];
                 self.hci.acl_total_packets = u16::from_le_bytes([bytes[3], bytes[4]]);
                 self.hci.sco_total_packets = u16::from_le_bytes([bytes[5], bytes[6]]);
+                // Host-to-controller ACL credits are active as soon as the
+                // controller's buffer count is known.
+                self.hci.acl_flow_control = true;
             }
             InitStage::ReadLocalSupportedFeatures => {
                 let bytes = payload.get(..8).ok_or(Error::Malformed)?;
                 self.hci.local_features.copy_from_slice(bytes);
             }
             InitStage::SetControllerToHostFlowControl => {
-                // The controller now reports `NumberOfCompletedPackets` for
-                // outbound ACL traffic, and expects `Host Number Of Completed
-                // Packets` for the inbound direction. Both flags are set by
-                // this stage; without the second command the controller stalls
-                // inbound data after the advertised host buffer count.
-                self.hci.acl_flow_control = true;
+                // This command enables flow control from the controller to the
+                // host. Host-to-controller ACL credits from `Read Buffer Size`
+                // are independent and are always enforced.
                 self.hci.host_flow_control = true;
             }
             _ => {}

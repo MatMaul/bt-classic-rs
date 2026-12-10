@@ -97,27 +97,33 @@ fn disconnection_returns_outstanding_acl_credit() {
 }
 
 #[test]
-fn rejected_flow_control_does_not_stall_acl_transmission() {
-    // Some controllers reject the synchronous bit in `Set Controller To Host
-    // Flow Control`. Without the command nothing decrements the outstanding
-    // count, so the advertised buffer count must not gate transmission.
+fn acl_credits_gate_without_controller_to_host_flow_control() {
+    // Host-to-controller ACL credit accounting is independent of
+    // `Set Controller To Host Flow Control`, which enables the opposite
+    // direction (Core Vol 4 Part E §4.1.1).
     let now = Instant::from_micros(0);
     let mut controller = FakeController::default();
     controller.acl_packets = 1;
-    controller.set_status(
-        op::SET_CONTROLLER_TO_HOST_FLOW_CONTROL,
-        Status::COMMAND_DISALLOWED.raw(),
-    );
-    let mut stack = initialized_with(&controller, flow_controlled(), now);
+    let mut stack = initialized(&controller, now);
     let handle = ConnHandle::new(1).unwrap();
+    establish_link(&mut stack, &controller, now, handle, PEER_A);
 
+    stack
+        .queue_acl(handle, PbFlag::Complete, &[1, 2, 3])
+        .unwrap();
+    stack
+        .queue_acl(handle, PbFlag::Complete, &[4, 5, 6])
+        .unwrap();
     let mut out = [0u8; 16];
-    for byte in 0..3u8 {
-        stack.queue_acl(handle, PbFlag::Complete, &[byte]).unwrap();
-        let tx = stack.poll_acl(&mut out).unwrap();
-        assert_eq!(tx.data, &[byte]);
-    }
-    assert_eq!(stack.outstanding_acl_packets(), 3);
+    assert!(stack.poll_acl(&mut out).is_some());
+    assert!(
+        stack.poll_acl(&mut out).is_none(),
+        "the single controller credit is exhausted"
+    );
+
+    controller.completed_packets(&mut stack, now, handle, 1);
+    let tx = stack.poll_acl(&mut out).unwrap();
+    assert_eq!(tx.data, &[4, 5, 6]);
 }
 
 #[test]

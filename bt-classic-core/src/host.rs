@@ -648,12 +648,11 @@ impl<
         self.hci.acl_total_packets
     }
 
-    /// Returns whether host ACL flow control is enabled, so the advertised
-    /// buffer count is enforced as a credit limit.
+    /// Returns whether the host-to-controller ACL credit limit is active.
     ///
-    /// When it is off the controller does not report ACL completions, so
-    /// [`Self::poll_acl`] cannot gate on the advertised count without stalling
-    /// after it; the host then relies on the link to carry what it queues.
+    /// This becomes true once `Read Buffer Size` reports the controller's ACL
+    /// packet count. It is independent of controller-to-host flow control and
+    /// of [`HostConfig::controller_to_host_flow_control`].
     #[must_use]
     pub const fn acl_flow_control(&self) -> bool {
         self.hci.acl_flow_control
@@ -750,12 +749,11 @@ struct HciState {
     sco_total_packets: u16,
     acl_outstanding: u16,
     sco_outstanding: u16,
-    /// Whether the controller reports ACL completions.
+    /// Whether the host-to-controller ACL credit limit is active.
     ///
-    /// Set once `Set Controller To Host Flow Control` succeeds. Until then the
-    /// advertised ACL buffer count is not a credit limit: the controller does
-    /// not report `NumberOfCompletedPackets` for ACL traffic, so the
-    /// outstanding count would never decrease and gating on it would stall.
+    /// Set once `Read Buffer Size` reports the controller's ACL packet count.
+    /// This direction is independent of `Set Controller To Host Flow Control`,
+    /// which enables controller-to-host flow control.
     acl_flow_control: bool,
     /// Whether controller-to-host flow control is enabled.
     ///
@@ -866,9 +864,6 @@ mod tests {
         let mut stack = test_stack();
         stack.hci.acl_mtu = 16;
         stack.hci.acl_total_packets = 1;
-        // Host flow control succeeded, so the controller reports completions
-        // and the advertised buffer count is a real credit limit.
-        stack.hci.acl_flow_control = true;
         let handle = ConnHandle::new(1).unwrap();
 
         stack
@@ -893,23 +888,34 @@ mod tests {
 
     #[test]
     #[cfg(feature = "raw-acl")]
-    fn acl_buffer_count_does_not_gate_without_flow_control() {
+    fn acl_buffer_count_gates_without_controller_to_host_flow_control() {
         let mut stack = test_stack();
         stack.hci.acl_mtu = 16;
         stack.hci.acl_total_packets = 1;
-        // Host flow control is off, so the controller does not report ACL
-        // completions. Gating on the advertised count would stall after one
-        // fragment because `acl_outstanding` would never decrease.
-        assert!(!stack.hci.acl_flow_control);
+        // Host-to-controller credit accounting is independent of
+        // `Set Controller To Host Flow Control`, which enables the opposite
+        // direction.
+        assert!(!stack.hci.host_flow_control);
 
         let handle = ConnHandle::new(1).unwrap();
         let mut out = [0u8; 16];
-        for byte in 0..3u8 {
-            stack.queue_acl(handle, PbFlag::Complete, &[byte]).unwrap();
-            let tx = stack.poll_acl(&mut out).unwrap();
-            assert_eq!(tx.data, &[byte]);
-        }
-        assert_eq!(stack.outstanding_acl_packets(), 3);
+        stack
+            .queue_acl(handle, PbFlag::Complete, &[1, 2, 3])
+            .unwrap();
+        assert!(stack.poll_acl(&mut out).is_some());
+
+        stack
+            .queue_acl(handle, PbFlag::Complete, &[4, 5, 6])
+            .unwrap();
+        assert!(stack.poll_acl(&mut out).is_none());
+
+        // The controller reports the first fragment as completed.
+        let params = [0x01, 0x01, 0x00, 0x01, 0x00];
+        stack
+            .handle_hci_event(Instant::ZERO, 0x13, &params)
+            .unwrap();
+        let tx = stack.poll_acl(&mut out).unwrap();
+        assert_eq!(tx.data, &[4, 5, 6]);
     }
 
     #[test]

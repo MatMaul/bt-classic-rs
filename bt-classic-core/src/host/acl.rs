@@ -14,20 +14,17 @@ impl<
     /// Returns the next ACL fragment to send, if controller ACL credit is
     /// available.
     ///
-    /// The controller's advertised buffer count is a credit limit only while
-    /// host ACL flow control is enabled, because that is what makes the
-    /// controller report `NumberOfCompletedPackets` and decrement the
-    /// outstanding count. Without it the count would never decrease, so gating
-    /// on it would stall transmission after `acl_total_packets` fragments.
+    /// The controller's advertised `Total_Num_ACL_Data_Packets` is the
+    /// host-to-controller credit limit (Core Vol 4 Part E §4.1.1). It is
+    /// independent of `Set Controller To Host Flow Control`, which enables
+    /// flow control in the opposite direction.
     ///
     /// `out` must have room for the next fragment; see
     /// [`Self::max_acl_fragment`]. Raw queued messages are drained first, then
     /// pending L2CAP PDUs. A message larger than `out` is split and subsequent
     /// fragments use [`PbFlag::Continuing`].
     pub fn poll_acl<'a>(&'a mut self, out: &'a mut [u8]) -> Option<AclTx<'a>> {
-        if self.hci.acl_flow_control
-            && (self.hci.acl_total_packets == 0
-                || self.hci.acl_outstanding >= self.hci.acl_total_packets)
+        if self.hci.acl_total_packets == 0 || self.hci.acl_outstanding >= self.hci.acl_total_packets
         {
             return None;
         }
