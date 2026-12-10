@@ -488,6 +488,16 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             conn.signal_tx = kept;
         }
 
+        // A channel closed through the disconnection procedure reports the
+        // procedure's own reason (`SUCCESS` from the peer's response, or
+        // `HOST_TIMEOUT` when RTX expires). Preserve the fatal ERTM reason that
+        // initiated it so the application still learns why the channel went
+        // away (§8.6.5.6 "Close Channel", §5.4 MaxTransmit).
+        let reason = match channel.close_reason {
+            Some(stored) if reason == Status::SUCCESS || reason == Status::HOST_TIMEOUT => stored,
+            _ => reason,
+        };
+
         info!(
             "l2cap",
             "channel closed",

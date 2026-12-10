@@ -328,6 +328,16 @@ media when configured.
   duplicate discard, reordering recovery, RR/RNR, retransmission/monitor timers,
   maximum transmit (`MaxTransmit = 0` means unlimited), flush recovery, and
   per-channel counters.
+- A fatal ERTM outcome (a Retransmission or Monitor timeout reaching
+  `MaxTransmit`) closes the channel through the normal disconnection procedure
+  rather than removing it locally: the stack sends `L2CAP_DISCONNECTION_REQ`,
+  enters `WAIT_DISCONNECT`, and reports `L2capChannelClosed` with
+  `CONNECTION_TIMEOUT` once the peer answers (or RTX expires). If no signaling
+  slot is free, it closes the channel locally as a fallback, and the peer
+  releases its half when its own timers expire. This follows Vol 3 Part A
+  §8.6.5.6 "Close Channel" and §5.4 MaxTransmit. The channel is never
+  disconnected this way before it has a peer endpoint (`WaitConnect` /
+  `WaitConnectRsp`).
 - ERTM Configure Requests send zero for the Retransmission and Monitor timeout
   fields (Core Vol 3 Part A §8.6.2.1); the effective timers are derived locally
   with the ACL-U no-flush floors of 2 s and 12 s (see Known pitfalls).

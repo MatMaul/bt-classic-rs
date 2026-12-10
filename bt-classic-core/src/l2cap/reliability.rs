@@ -655,6 +655,32 @@ impl ErtmChannel {
         ErtmFlush { lost, aborted }
     }
 
+    /// Stops retransmission after a fatal expiry.
+    ///
+    /// The fatal outcome of a Retransmission or Monitor timeout hands the
+    /// channel to the normal disconnection procedure (§8.6.5.6 "Close
+    /// Channel"). No further I-frames, polls, or acknowledgements may be sent
+    /// while `WAIT_DISCONNECT` runs, and the already-expired deadline must not
+    /// fire again. The counters and the buffered SDU are left untouched.
+    pub(crate) fn abort(&mut self) {
+        self.tx_active = false;
+        self.seg_count = 0;
+        self.seg_base = 0;
+        self.unacked = 0;
+        self.selective = None;
+        self.remote_busy = false;
+        self.retransmission_deadline = None;
+        self.monitor_deadline = None;
+        self.wait_f = false;
+        self.retry_count = 0;
+        self.send_poll = false;
+        self.stalled = false;
+        self.pending_ack = false;
+        self.pending_rnr = false;
+        self.pending_srej = None;
+        self.respond_poll = false;
+    }
+
     /// Marks the receive buffer as consumed and acknowledges it on the next
     /// opportunity.
     pub(crate) fn rx_consumed(&mut self) {

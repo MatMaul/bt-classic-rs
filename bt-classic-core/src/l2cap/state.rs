@@ -409,6 +409,13 @@ struct Channel<const L2CAP_MTU: usize> {
     /// A local disconnect could not be sent yet because another signaling
     /// transaction was outstanding. It is sent when that transaction finishes.
     disconnect_deferred: bool,
+    /// The reason to report when the close follows a signaling procedure.
+    ///
+    /// A fatal ERTM expiry closes the channel through the normal disconnection
+    /// procedure (§8.6.5.6 "Close Channel"), whose completion reports
+    /// `SUCCESS`; the fatal reason is kept here so `ChannelClosed` still
+    /// reports why the channel was torn down.
+    close_reason: Option<Status>,
     deadline: Option<Instant>,
 }
 
@@ -460,6 +467,7 @@ impl<const L2CAP_MTU: usize> Channel<L2CAP_MTU> {
             connect_request_id: None,
             security_pending: false,
             disconnect_deferred: false,
+            close_reason: None,
             deadline,
         }
     }

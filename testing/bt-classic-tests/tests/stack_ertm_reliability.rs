@@ -170,6 +170,66 @@ fn received_on_b(pair: &mut Pair, cid: ChannelId) -> Option<Vec<u8>> {
         })
 }
 
+/// Asserts that a fatal ERTM close queued a Disconnection Request, completes
+/// the disconnection against the peer, and returns the reason reported to the
+/// local application (exactly once).
+fn complete_fatal_disconnection(pair: &mut Pair, from_a: bool, cid: ChannelId) -> Status {
+    let info = if from_a {
+        pair.a.l2cap_channel(cid)
+    } else {
+        pair.b.l2cap_channel(cid)
+    }
+    .expect("the channel closed before the peer answered");
+    assert_eq!(info.state, ChannelState::WaitDisconnect);
+    let remote_cid = info.remote_cid.expect("channel has no remote CID");
+
+    let request = poll_all(pair, from_a);
+    assert_eq!(
+        request.len(),
+        1,
+        "expected a single Disconnection Request, got {request:?}"
+    );
+    assert_eq!(request[0].2[4], 0x06, "not a Disconnection Request");
+    assert_eq!(
+        u16::from_le_bytes([request[0].2[8], request[0].2[9]]),
+        remote_cid,
+        "the request must name the peer's channel"
+    );
+    assert_eq!(
+        u16::from_le_bytes([request[0].2[10], request[0].2[11]]),
+        cid.raw(),
+        "the request must name our channel"
+    );
+
+    pair.deliver(from_a, request[0].clone());
+    let response = poll_all(pair, !from_a);
+    assert_eq!(
+        response.len(),
+        1,
+        "expected a single Disconnection Response, got {response:?}"
+    );
+    assert_eq!(response[0].2[4], 0x07, "not a Disconnection Response");
+    pair.deliver(!from_a, response[0].clone());
+
+    let stack = if from_a { &mut pair.a } else { &mut pair.b };
+    assert!(
+        stack.l2cap_channel(cid).is_none(),
+        "channel survived the disconnection procedure"
+    );
+    let closed: Vec<_> = drain(stack)
+        .into_iter()
+        .filter_map(|event| match event {
+            TestEvent::Closed {
+                cid: event_cid,
+                reason,
+            } if event_cid == cid => Some(reason),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(closed.len(), 1, "expected exactly one ChannelClosed");
+    closed[0]
+}
+
 /// Drains an SDU delivered on `cid` to the initiator.
 fn received_on_a(pair: &mut Pair, cid: ChannelId) -> Option<Vec<u8>> {
     drain(&mut pair.a)
@@ -593,13 +653,17 @@ fn maximum_transmit_limit_closes_the_channel() {
         );
     }
 
-    // RetryCount reached MaxTransmit: the next expiry closes the channel.
+    // RetryCount reached MaxTransmit: the next expiry starts the normal
+    // disconnection procedure (§8.6.5.6 "Close Channel", §5.4 MaxTransmit)
+    // instead of dropping the channel locally.
     pair.now = pair.now.wrapping_add(Duration::from_millis(12_100));
     pair.a.handle_timeout(pair.now);
 
-    assert!(
-        pair.a.l2cap_channel(cid_a).is_none(),
-        "channel survived the maximum-transmit limit"
+    let reason = complete_fatal_disconnection(&mut pair, true, cid_a);
+    assert_eq!(
+        reason,
+        Status::CONNECTION_TIMEOUT,
+        "the application must learn why the channel closed"
     );
     let totals = pair.a.l2cap_ertm_totals();
     assert_eq!(totals.max_transmit_exceeded, 1);
@@ -673,13 +737,12 @@ fn peer_max_transmit_overrides_the_local_preference() {
         );
     }
 
-    // RetryCount reached the peer's MaxTransmit (5): the next expiry closes.
+    // RetryCount reached the peer's MaxTransmit (5): the next expiry starts
+    // the normal disconnection procedure.
     pair.now = pair.now.wrapping_add(Duration::from_millis(12_100));
     pair.a.handle_timeout(pair.now);
-    assert!(
-        pair.a.l2cap_channel(cid_a).is_none(),
-        "the channel outlived the peer's MaxTransmit"
-    );
+    let reason = complete_fatal_disconnection(&mut pair, true, cid_a);
+    assert_eq!(reason, Status::CONNECTION_TIMEOUT);
     let totals = pair.a.l2cap_ertm_totals();
     assert_eq!(totals.max_transmit_exceeded, 1);
     assert_eq!(totals.monitor_timeouts, 5);
