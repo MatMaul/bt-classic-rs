@@ -351,7 +351,14 @@ pub(crate) fn parse_config_options(data: &[u8]) -> Result<ConfigOptions, Error> 
                     }
                 }
             }
-            _ => mark_failure(&mut options, config_result::UNKNOWN_OPTIONS, raw),
+            _ => {
+                // The most significant bit marks an option hint. Unknown hints
+                // (0x80-0xFF) must be ignored, not echoed or used as the sole
+                // reason to reject the request (Core Vol 3 Part A §4.5/§5).
+                if kind & 0x80 == 0 {
+                    mark_failure(&mut options, config_result::UNKNOWN_OPTIONS, raw);
+                }
+            }
         }
     }
 
@@ -649,6 +656,17 @@ mod tests {
         let options = parse_config_options(&data).unwrap();
         assert_eq!(options.result, config_result::UNKNOWN_OPTIONS);
         assert_eq!(options.echo.as_slice(), &data[..]);
+    }
+
+    #[test]
+    fn config_options_ignore_unknown_hint_option() {
+        // Types with bit 7 set are hints: ignore them without echoing and keep
+        // processing the remaining options.
+        let data = [0xff, 2, 0xaa, 0xbb, option::MTU, 2, 0x58, 0x02];
+        let options = parse_config_options(&data).unwrap();
+        assert_eq!(options.result, config_result::SUCCESS);
+        assert_eq!(options.mtu, Some(600));
+        assert!(options.echo.is_empty());
     }
 
     #[test]
