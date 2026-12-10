@@ -137,16 +137,23 @@ initialization with `Event::InitFailed`.
   `Host::retry_init` resets the controller and re-reads the credit.
 - `Read Buffer Size` supplies the controller ACL MTU, SCO MTU, ACL packet count,
   and SCO packet count. The stack retains all four.
-- `Host Buffer Size` advertises configurable ACL and SCO buffer sizes.
+- `Host Buffer Size` advertises the host's inbound ACL and SCO buffers. It is
+  sent at initialization even when controller-to-host flow control is off,
+  because the host buffers are always bounded by `ACL_MTU`/`SCO_MTU` and the
+  controller otherwise assumes unlimited host buffers (Vol 4 Part E §7.3.39).
 - The stack maintains outstanding ACL and SCO counts. `Number Of Completed
   Packets` decrements the matching counter; reports for unknown handles are
   counted and exposed.
 - `ACL_MTU` and `SCO_MTU` const generics bound host buffers. The runtime
-  fragment/packet size is `min(const, controller limit, caller buffer)`.
+  fragment/packet size is `min(const, controller limit, caller buffer)`. The
+  advertised `Host Buffer Size` lengths are clamped the same way and are never
+  zero: `0x0001..=0xFFFF` for ACL and `0x01..=0xFF` for SCO.
 - SCO packets are not fragmented by L2CAP; they are HCI synchronous data with a
   2-byte handle/length header and a received packet-status byte.
-- If controller-to-host flow control is configured, the host advertises both ACL
-  and SCO buffers.
+- If controller-to-host flow control is configured, the host advertises finite
+  ACL and (when SCO is routed over HCI) SCO packet counts and returns each
+  consumed packet. Without it the packet counts are advertised as `0xFFFF`
+  (effectively unlimited) because no completions are returned.
 
 ## Status and error codes
 
@@ -227,11 +234,23 @@ SCO/eSCO support belongs to the core. Profiles use it as follows:
   (see the next bullet) before enabling it.
 - **Host buffer size:** `Host Buffer Size` advertises the configured host
   buffers clamped to the controller's own data packet length from `Read Buffer
-  Size`. The clamp is an upper bound only: some controllers reject a host ACL
-  length *smaller* than their own ACL MTU. The ESP32 in dual mode, for example,
-  returns `Unsupported Feature or Parameter Value` (0x11) below 1021 bytes, so
-  configure `host_acl_mtu` at least as large as the controller's ACL MTU and
-  size the receive path for it.
+  Size` **and** to the `ACL_MTU`/`SCO_MTU` const generics that bound the receive
+  path. Advertising more than `ACL_MTU` would make the controller send packets
+  that `handle_acl_data` rejects with `BufferTooSmall`; advertising more than the
+  controller's length is rejected by some controllers. A zero
+  `host_acl_mtu`/`host_sco_mtu` means "use the const capacity", and zero packet
+  counts are repaired to the spec minimum of one. The clamp is an upper bound
+  only: some controllers reject a host ACL length *smaller* than their own ACL
+  MTU. The ESP32 in dual mode, for example, returns `Unsupported Feature or
+  Parameter Value` (0x11) below 1021 bytes, so configure `host_acl_mtu` at least
+  as large as the controller's ACL MTU and size the receive path for it.
+- **Host buffers without flow control:** `Host Buffer Size` is sent even when
+  `controller_to_host_flow_control` is `false`. Vol 4 Part E §7.3.39 lets the
+  controller assume unlimited host buffers only when the command was never
+  issued, while this stack's `ACL_MTU`/`SCO_MTU` receive buffers are always
+  bounded. Because the host does not return completions in that mode, the
+  advertised packet counts are `0xFFFF` so a finite credit cannot stall inbound
+  data; the advertised lengths still bound each packet.
 - **One SCO per ACL:** the SCO table is sized like the ACL connection table and
   each ACL link owns at most one synchronous link. Opening a second one returns
   `WouldBlock`.

@@ -142,6 +142,13 @@ pub struct HostConfig {
     /// [`Self::sco_over_hci`] is set, the [`Self::host_sco_packets`] buffers,
     /// then returns them to the controller with
     /// `Host Number Of Completed Packets` as inbound data is consumed.
+    ///
+    /// `Host Buffer Size` is sent even when this is `false`: the host buffers
+    /// are bounded by the `ACL_MTU`/`SCO_MTU` const generics regardless, and
+    /// Vol 4 Part E §7.3.39 only lets the controller assume unlimited host
+    /// buffers when the command was never issued. Without flow control the
+    /// advertised packet counts are effectively unlimited because the host
+    /// cannot return completions.
     pub controller_to_host_flow_control: bool,
     /// Route synchronous (SCO/eSCO) audio over the HCI transport.
     ///
@@ -163,15 +170,31 @@ pub struct HostConfig {
     pub sco_over_hci: bool,
     /// Host ACL buffer size advertised when controller-to-host flow control is
     /// configured.
+    ///
+    /// Clamped to the `ACL_MTU` const generic, the controller's `Read Buffer
+    /// Size` length, and at least one octet (Vol 4 Part E §7.3.39). A zero
+    /// value means "use `ACL_MTU`". Size the transport for
+    /// [`Host::MAX_CONTROLLER_PACKET`] to receive the advertised maximum.
     pub host_acl_mtu: u16,
     /// Host ACL packet count advertised when controller-to-host flow control is
     /// configured.
+    ///
+    /// Vol 4 Part E §7.3.39 sets the range to `1..=0xFFFF`; a zero value is
+    /// repaired to one. Without controller-to-host flow control the stack
+    /// advertises `0xFFFF` instead, because it does not return completions.
     pub host_acl_packets: u16,
     /// Host synchronous data packet length advertised when controller-to-host
     /// flow control is configured and SCO is routed over HCI.
+    ///
+    /// Clamped to the `SCO_MTU` const generic and the controller's `Read
+    /// Buffer Size` length, and at least one octet. A zero value means "use
+    /// `SCO_MTU`".
     pub host_sco_mtu: u8,
     /// Host synchronous data packet count advertised when controller-to-host
     /// flow control is configured and SCO is routed over HCI.
+    ///
+    /// Clamped to at least one when synchronous flow control is active. Zero
+    /// tells the controller the host does not support SCO over HCI.
     pub host_sco_packets: u16,
     /// Voice setting written during initialization.
     ///

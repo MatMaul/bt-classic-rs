@@ -117,9 +117,19 @@ impl<
             InitStage::WriteAuthenticationEnable => self.config.security.authentication,
             InitStage::WriteExtendedInquiryResponse => self.config.eir.is_some(),
             InitStage::WriteInquiryMode => self.config.inquiry_mode.is_some(),
-            InitStage::SetControllerToHostFlowControl | InitStage::HostBufferSize => {
+            InitStage::SetControllerToHostFlowControl => {
                 self.config.controller_to_host_flow_control
             }
+            // The host's buffers are bounded by `ACL_MTU`/`SCO_MTU` whether or
+            // not controller-to-host flow control is enabled. Vol 4 Part E
+            // §7.3.39 only leaves the controller free to send packets of any
+            // length when flow control is off *and* `Host Buffer Size` was
+            // never issued; a bounded host that stays silent then rejects
+            // oversized packets with `BufferTooSmall`. Advertise the length
+            // bound in both modes. The advertised packet counts stay
+            // effectively unlimited when the host will not return completions
+            // (see `host_acl_packet_count`).
+            InitStage::HostBufferSize => true,
             InitStage::WriteSynchronousFlowControlEnable => {
                 // Only enable the controller's synchronous completion reporting
                 // when the combined flow-control command actually enabled
@@ -199,35 +209,19 @@ impl<
                 Command::SetControllerToHostFlowControl(enable)
             }
             InitStage::HostBufferSize => {
-                // Advertise host buffers no longer than the controller's own
-                // data packet lengths. Some controllers reject a
-                // `Host Buffer Size` that exceeds the values they reported in
-                // `Read Buffer Size`; the static capacities are the fallback
-                // when the controller reported nothing.
-                let acl_limit = if self.hci.acl_mtu == 0 {
-                    ACL_MTU.min(usize::from(u16::MAX)) as u16
-                } else {
-                    self.hci.acl_mtu
-                };
-                let sco_limit = if self.hci.sco_mtu == 0 {
-                    SCO_MTU.min(usize::from(u8::MAX)) as u8
-                } else {
-                    self.hci.sco_mtu
-                };
-                // Vol 4 Part E §7.3.39: a host that does not support SCO/eSCO
-                // over HCI advertises zero synchronous buffers, and the
-                // controller then ignores the synchronous length. Keep the
-                // length clamped so the command stays valid either way.
-                let sco_packets = if self.hci.sco_host_flow_control {
-                    self.config.host_sco_packets
-                } else {
-                    0
-                };
+                // Advertise buffers no longer than the host can actually
+                // receive (the `ACL_MTU`/`SCO_MTU` const generics) nor than
+                // the controller reported in `Read Buffer Size`. Some
+                // controllers reject a `Host Buffer Size` that exceeds the
+                // lengths they reported; the static capacities are the
+                // fallback when the controller reported nothing. Vol 4 Part E
+                // §7.3.39 also excludes zero lengths, so the result is never
+                // below one.
                 Command::HostBufferSize {
-                    acl_mtu: self.config.host_acl_mtu.min(acl_limit),
-                    sco_mtu: self.config.host_sco_mtu.min(sco_limit),
-                    acl_packets: self.config.host_acl_packets,
-                    sco_packets,
+                    acl_mtu: self.host_acl_packet_length(),
+                    sco_mtu: self.host_sco_packet_length(),
+                    acl_packets: self.host_acl_packet_count(),
+                    sco_packets: self.host_sco_packet_count(),
                 }
             }
             InitStage::WriteSynchronousFlowControlEnable => {
@@ -242,6 +236,127 @@ impl<
             InitStage::Ready => return None,
         };
         Some(command)
+    }
+
+    /// Returns the `Host_ACL_Data_Packet_Length` to advertise.
+    ///
+    /// The host reassembly buffer is bounded by `ACL_MTU`
+    /// ([`super::Host::handle_acl_data`] rejects larger packets with
+    /// [`Error::BufferTooSmall`]), so advertising anything larger promises the
+    /// controller a packet the host cannot accept. The value is clamped to the
+    /// controller's own `Read Buffer Size` length, the configured
+    /// [`HostConfig::host_acl_mtu`], and `ACL_MTU`, and is at least one as
+    /// Vol 4 Part E §7.3.39 requires (`0x0001..=0xFFFF`).
+    fn host_acl_packet_length(&self) -> u16 {
+        let capacity = ACL_MTU.min(usize::from(u16::MAX)) as u16;
+        // A controller that reported zero has no usable limit yet; fall back
+        // to the host capacity.
+        let controller = if self.hci.acl_mtu == 0 {
+            capacity
+        } else {
+            self.hci.acl_mtu
+        };
+        // A configured zero is outside the command's range; treat it as "use
+        // the host capacity" rather than emitting an invalid length.
+        let configured = if self.config.host_acl_mtu == 0 {
+            capacity
+        } else {
+            self.config.host_acl_mtu
+        };
+        let advertised = configured.min(controller).min(capacity);
+        if configured > capacity {
+            // The configured value exceeds what this build can receive: that is
+            // a configuration error the caller should see.
+            warn!(
+                "hci",
+                "host acl buffer length exceeds ACL_MTU",
+                u16("configured", configured),
+                u16("advertised", advertised)
+            );
+        } else if advertised < configured {
+            // Clamping to the controller's own length is expected.
+            debug!(
+                "hci",
+                "host acl buffer length clamped to controller",
+                u16("configured", configured),
+                u16("advertised", advertised)
+            );
+        }
+        advertised.max(1)
+    }
+
+    /// Returns the `Host_Total_Num_ACL_Data_Packets` to advertise.
+    ///
+    /// The host only returns `Host Number Of Completed Packets` while
+    /// controller-to-host flow control is enabled. Advertising a finite count
+    /// without returning completions would let the controller exhaust its
+    /// credit and stop delivering data (Vol 4 Part E §4.2), so the count is the
+    /// maximum otherwise — the same "unlimited" assumption §7.3.39 makes when
+    /// the command is not issued at all.
+    fn host_acl_packet_count(&self) -> u16 {
+        if self.hci.host_flow_control {
+            // Vol 4 Part E §7.3.39: the range starts at one.
+            self.config.host_acl_packets.max(1)
+        } else {
+            u16::MAX
+        }
+    }
+
+    /// Returns the `Host_Synchronous_Data_Packet_Length` to advertise.
+    ///
+    /// Same bound as [`Self::host_acl_packet_length`], using `SCO_MTU`, the
+    /// controller's synchronous length, and
+    /// [`HostConfig::host_sco_mtu`]. The range is `0x01..=0xFF`; the length is
+    /// ignored by the controller when the synchronous packet count is zero.
+    fn host_sco_packet_length(&self) -> u8 {
+        let capacity = SCO_MTU.min(usize::from(u8::MAX)) as u8;
+        let controller = if self.hci.sco_mtu == 0 {
+            capacity
+        } else {
+            self.hci.sco_mtu
+        };
+        let configured = if self.config.host_sco_mtu == 0 {
+            capacity
+        } else {
+            self.config.host_sco_mtu
+        };
+        let advertised = configured.min(controller).min(capacity);
+        if configured > capacity {
+            warn!(
+                "hci",
+                "host sco buffer length exceeds SCO_MTU",
+                u8("configured", configured),
+                u8("advertised", advertised)
+            );
+        } else if advertised < configured {
+            debug!(
+                "hci",
+                "host sco buffer length clamped to controller",
+                u8("configured", configured),
+                u8("advertised", advertised)
+            );
+        }
+        advertised.max(1)
+    }
+
+    /// Returns the `Host_Total_Num_Synchronous_Data_Packets` to advertise.
+    fn host_sco_packet_count(&self) -> u16 {
+        if self.hci.sco_host_flow_control {
+            // The combined flow-control value was accepted, so the host reports
+            // synchronous completions. §7.3.39 reserves zero for "no SCO over
+            // HCI"; a configured zero here would contradict `sco_over_hci`.
+            self.config.host_sco_packets.max(1)
+        } else if self.config.sco_over_hci && !self.hci.host_flow_control {
+            // SCO is routed over HCI but controller-to-host flow control is
+            // off entirely: no completion will be returned, so the count is
+            // effectively unlimited. Zero would tell the controller the host
+            // does not support SCO over HCI and stop synchronous data.
+            u16::MAX
+        } else {
+            // Either SCO is not routed over HCI or the controller rejected the
+            // combined flow-control value: advertise no synchronous buffers.
+            0
+        }
     }
 
     pub(super) fn complete_init_stage(
@@ -440,5 +555,125 @@ mod tests {
             ..HostConfig::default()
         };
         assert_eq!(flow_control_enable(config), 0x03);
+    }
+
+    fn host_buffer_size_params<const ACL_MTU: usize, const SCO_MTU: usize>(
+        stack: &Host<4, 8, ACL_MTU, 672, 16, SCO_MTU>,
+    ) -> [u8; 7] {
+        let command = stack
+            .command_for_stage(InitStage::HostBufferSize)
+            .expect("the host buffer size stage has a command");
+        let mut buffer = [0u8; 259];
+        let len = command
+            .encode(&mut buffer)
+            .expect("command buffer too small");
+        assert_eq!(len, 10);
+        let mut params = [0u8; 7];
+        params.copy_from_slice(&buffer[3..len]);
+        params
+    }
+
+    #[test]
+    fn host_buffer_size_is_sent_without_controller_to_host_flow_control() {
+        // The host's buffers are bounded even when inbound flow control is off,
+        // so the advertisement must not be skipped (CORE-HOST-006).
+        let stack: Host<4, 8, 1024, 672, 16, 64> = Host::new(HostConfig::default());
+        assert!(stack.init_stage_applicable(InitStage::HostBufferSize));
+    }
+
+    #[test]
+    fn host_buffer_size_clamps_to_the_const_capacities() {
+        let config = HostConfig {
+            controller_to_host_flow_control: true,
+            ..HostConfig::default()
+        };
+        let mut stack: Host<4, 8, 512, 672, 16, 32> = Host::new(config);
+        // The controller reports more than the host can receive; the defaults
+        // (`host_acl_mtu = 1024`, `host_sco_mtu = 64`) are also too large.
+        stack.hci.acl_mtu = 1024;
+        stack.hci.sco_mtu = 60;
+        stack.hci.host_flow_control = true;
+        stack.hci.sco_host_flow_control = true;
+
+        assert_eq!(
+            host_buffer_size_params(&stack),
+            [0x00, 0x02, 32, 0x08, 0x00, 0x04, 0x00],
+            "ACL length is ACL_MTU (512) and SCO length is SCO_MTU (32)"
+        );
+    }
+
+    #[test]
+    fn host_buffer_size_respects_the_controller_limits() {
+        let config = HostConfig {
+            controller_to_host_flow_control: true,
+            ..HostConfig::default()
+        };
+        let mut stack: Host<4, 8, 1024, 672, 16, 64> = Host::new(config);
+        stack.hci.acl_mtu = 128;
+        stack.hci.sco_mtu = 20;
+        stack.hci.host_flow_control = true;
+        stack.hci.sco_host_flow_control = true;
+
+        assert_eq!(
+            host_buffer_size_params(&stack),
+            [0x80, 0x00, 20, 0x08, 0x00, 0x04, 0x00]
+        );
+    }
+
+    #[test]
+    fn host_buffer_size_repairs_zero_lengths_and_counts() {
+        let config = HostConfig {
+            controller_to_host_flow_control: true,
+            host_acl_mtu: 0,
+            host_acl_packets: 0,
+            host_sco_mtu: 0,
+            host_sco_packets: 0,
+            ..HostConfig::default()
+        };
+        let mut stack: Host<4, 8, 1024, 672, 16, 64> = Host::new(config);
+        stack.hci.acl_mtu = 1024;
+        stack.hci.sco_mtu = 60;
+        stack.hci.host_flow_control = true;
+        stack.hci.sco_host_flow_control = true;
+
+        // Zero lengths fall back to the host capacities and zero counts are
+        // repaired to the spec's minimum of one (Vol 4 Part E §7.3.39).
+        assert_eq!(
+            host_buffer_size_params(&stack),
+            [0x00, 0x04, 60, 0x01, 0x00, 0x01, 0x00]
+        );
+    }
+
+    #[test]
+    fn host_buffer_size_without_flow_control_advertises_unlimited_counts() {
+        let config = HostConfig::default();
+        let mut stack: Host<4, 8, 512, 672, 16, 32> = Host::new(config);
+        stack.hci.acl_mtu = 1024;
+        stack.hci.sco_mtu = 60;
+
+        // The lengths stay clamped, but the host cannot return completions,
+        // so a finite count would let the controller stall.
+        assert_eq!(
+            host_buffer_size_params(&stack),
+            [0x00, 0x02, 32, 0xFF, 0xFF, 0x00, 0x00]
+        );
+    }
+
+    #[test]
+    fn host_buffer_size_keeps_sco_open_without_flow_control() {
+        let config = HostConfig {
+            sco_over_hci: true,
+            ..HostConfig::default()
+        };
+        let mut stack: Host<4, 8, 1024, 672, 16, 64> = Host::new(config);
+        stack.hci.acl_mtu = 1024;
+        stack.hci.sco_mtu = 60;
+
+        // Zero synchronous packets would tell the controller the host does not
+        // support SCO over HCI and block audio entirely.
+        assert_eq!(
+            host_buffer_size_params(&stack),
+            [0x00, 0x04, 60, 0xFF, 0xFF, 0xFF, 0xFF]
+        );
     }
 }
