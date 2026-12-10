@@ -821,6 +821,9 @@ fn encode_esco_parameters(out: &mut Writer<'_>, params: ScoParams) -> Result<(),
     let esco = params
         .esco
         .unwrap_or(EscoParams::transparent(8000, 0, 0xffff, 0));
+    // Vol 4 Part E 7.1.45/7.1.46: drop a hand-built block whose transport unit
+    // sizes disagree with the data paths instead of emitting invalid bytes.
+    esco.validate()?;
 
     out.le_u32(esco.transmit_bandwidth)?;
     out.le_u32(esco.receive_bandwidth)?;
@@ -863,6 +866,7 @@ impl HciWriter for Writer<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sco::DataPath;
 
     fn encoded<'a>(command: &Command, buffer: &'a mut [u8]) -> &'a [u8] {
         let len = command.encode(buffer).unwrap();
@@ -1086,6 +1090,65 @@ mod tests {
         assert_eq!(&packet[13..18], &[0x03, 0x00, 0x00, 0x00, 0x00]);
         // Max_Latency, Packet_Type, then Retransmission_Effort.
         assert_eq!(&packet[57..62], &[0xff, 0xff, 0x88, 0x03, 0x02]);
+    }
+
+    #[test]
+    fn enhanced_synchronous_connection_uses_zero_transport_unit_sizes() {
+        let mut buffer = [0u8; 72];
+        let params = ScoParams::transparent_esco(EscoParams::transparent(8_000, 60, 0xffff, 0x02));
+
+        let setup = Command::EnhancedSetupSynchronousConnection {
+            handle: ConnHandle::new(0x0123).unwrap(),
+            params,
+        };
+        let packet = encoded(&setup, &mut buffer);
+        // The 2-octet handle occupies 3..5, so the eSCO block starts at 5;
+        // Input/Output_Transport_Unit_Size are its 51st and 52nd fields.
+        assert_eq!(&packet[3..5], &[0x23, 0x01]);
+        assert_eq!(&packet[55..57], &[0x00, 0x00]);
+
+        let accept = Command::EnhancedAcceptSynchronousConnectionRequest {
+            addr: BdAddr::NULL,
+            params,
+        };
+        let packet = encoded(&accept, &mut buffer);
+        // The BD_ADDR occupies 3..9, so the eSCO block starts at 9.
+        assert_eq!(&packet[3..9], &[0; 6]);
+        assert_eq!(&packet[59..61], &[0x00, 0x00]);
+        assert_eq!(packet.len(), 66);
+    }
+
+    #[test]
+    fn enhanced_synchronous_connection_encodes_non_hci_transport_units() {
+        let mut buffer = [0u8; 64];
+        let mut esco = EscoParams::transparent(8_000, 60, 0xffff, 0x02);
+        esco.input_data_path = DataPath::new(0x01);
+        esco.output_data_path = DataPath::new(0x01);
+        esco.input_transport_unit_size = 16;
+        esco.output_transport_unit_size = 16;
+        let command = Command::EnhancedSetupSynchronousConnection {
+            handle: ConnHandle::new(0x0123).unwrap(),
+            params: ScoParams::transparent_esco(esco),
+        };
+        let packet = encoded(&command, &mut buffer);
+        assert_eq!(&packet[55..57], &[16, 16]);
+    }
+
+    #[test]
+    fn enhanced_synchronous_connection_rejects_invalid_transport_unit_sizes() {
+        let mut buffer = [0u8; 64];
+        let mut esco = EscoParams::transparent(8_000, 60, 0xffff, 0x02);
+        esco.input_transport_unit_size = 1;
+        esco.output_transport_unit_size = 1;
+        let command = Command::EnhancedSetupSynchronousConnection {
+            handle: ConnHandle::new(0x0123).unwrap(),
+            params: ScoParams::transparent_esco(esco),
+        };
+        assert_eq!(
+            command.encode(&mut buffer),
+            Err(Error::InvalidParameter),
+            "HCI data path requires zero transport unit sizes"
+        );
     }
 
     #[test]

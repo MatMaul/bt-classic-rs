@@ -8,6 +8,7 @@
 use crate::collections::{Deque, Vec};
 
 use crate::addr::{BdAddr, ConnHandle};
+use crate::error::Error;
 use crate::hci::ScoHeader;
 use crate::time::Instant;
 
@@ -221,6 +222,12 @@ impl DataPath {
     pub const fn raw(self) -> u8 {
         self.0
     }
+
+    /// Returns whether this is the HCI data path.
+    #[must_use]
+    pub const fn is_hci(self) -> bool {
+        self.0 == Self::HCI.0
+    }
 }
 
 /// The enhanced (eSCO) parameters of `Enhanced Setup Synchronous Connection`.
@@ -228,7 +235,8 @@ impl DataPath {
 /// The defaults describe the common host-side-codec configuration: transparent
 /// coding over the HCI data path with 16-bit linear PCM input. Use
 /// [`Self::transparent`] to fill in the bandwidth, frame size, latency, and
-/// retransmission fields.
+/// retransmission fields. Vol 4 Part E §7.1.45/§7.1.46 require the transport
+/// unit sizes to be zero for the HCI data path, so both default to `0`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct EscoParams {
@@ -268,9 +276,9 @@ pub struct EscoParams {
     pub input_data_path: DataPath,
     /// Output data path.
     pub output_data_path: DataPath,
-    /// Input transport unit size in octets.
+    /// Input transport unit size in bits, or `0` for the HCI data path.
     pub input_transport_unit_size: u8,
-    /// Output transport unit size in octets.
+    /// Output transport unit size in bits, or `0` for the HCI data path.
     pub output_transport_unit_size: u8,
     /// Maximum latency in milliseconds.
     pub max_latency: u16,
@@ -285,10 +293,10 @@ impl EscoParams {
     /// frame size is used for both directions, and the coded data is carried
     /// over the HCI data path. The input/output coding formats are transparent
     /// as well: the host supplies already-coded frames, so the controller must
-    /// not try to interpret them as PCM. These values match the block the
-    /// Linux kernel sends for `BT_CODEC_TRANSPARENT`; a controller rejects the
-    /// linear-PCM block (coding format `0x04`, transport unit size zero) with
-    /// `Invalid HCI Command Parameters`.
+    /// not try to interpret them as PCM. Because the data path is HCI, both
+    /// transport unit sizes are `0` ("not applicable") as required by Vol 4
+    /// Part E §7.1.45/§7.1.46. A linear-PCM block (coding format `0x04`) is a
+    /// different configuration and is not what this helper describes.
     #[must_use]
     pub const fn transparent(
         bandwidth: u32,
@@ -315,10 +323,42 @@ impl EscoParams {
             output_pcm_sample_payload_msb_position: 0,
             input_data_path: DataPath::HCI,
             output_data_path: DataPath::HCI,
-            input_transport_unit_size: 1,
-            output_transport_unit_size: 1,
+            input_transport_unit_size: 0,
+            output_transport_unit_size: 0,
             max_latency,
             retransmission_effort,
+        }
+    }
+
+    /// Returns whether the transport-unit-size fields obey Vol 4 Part E
+    /// §7.1.45/§7.1.46.
+    ///
+    /// The two sizes "shall" be equal. For an HCI data path both must be `0`
+    /// ("not applicable"); for any other data path they carry the number of
+    /// bits in each unit and must be non-zero.
+    #[must_use]
+    pub const fn transport_unit_sizes_valid(&self) -> bool {
+        let size = self.input_transport_unit_size;
+        if size != self.output_transport_unit_size {
+            return false;
+        }
+        if self.input_data_path.is_hci() || self.output_data_path.is_hci() {
+            size == 0
+        } else {
+            size != 0
+        }
+    }
+
+    /// Rejects enhanced-parameter combinations the controller must refuse.
+    ///
+    /// Callers that build an [`EscoParams`] by hand use this before queuing an
+    /// enhanced setup, accept, or `Command` encoding; the HCI encoder and the
+    /// host setup/accept paths enforce the same rule.
+    pub const fn validate(&self) -> Result<(), Error> {
+        if self.transport_unit_sizes_valid() {
+            Ok(())
+        } else {
+            Err(Error::InvalidParameter)
         }
     }
 }
@@ -685,8 +725,8 @@ mod tests {
     #[test]
     fn transparent_esco_matches_the_controller_valid_block() {
         // The Linux kernel sends this block for a transparent host-side codec.
-        // Controllers reject the linear-PCM variant (coding format 0x04 and a
-        // zero transport unit size) with Invalid HCI Command Parameters.
+        // The data path is HCI, so Vol 4 Part E 7.1.45 requires both transport
+        // unit sizes to be zero ("not applicable").
         let esco = EscoParams::transparent(8_000, 60, 8, 0x02);
         assert_eq!(esco.transmit_coding_format, CodingFormat::TRANSPARENT);
         assert_eq!(esco.receive_coding_format, CodingFormat::TRANSPARENT);
@@ -696,10 +736,47 @@ mod tests {
         assert_eq!(esco.output_pcm_data_format, 2);
         assert_eq!(esco.input_data_path, DataPath::HCI);
         assert_eq!(esco.output_data_path, DataPath::HCI);
-        assert_eq!(esco.input_transport_unit_size, 1);
-        assert_eq!(esco.output_transport_unit_size, 1);
+        assert_eq!(esco.input_transport_unit_size, 0);
+        assert_eq!(esco.output_transport_unit_size, 0);
         assert_eq!(esco.max_latency, 8);
         assert_eq!(esco.retransmission_effort, 0x02);
+        assert_eq!(esco.validate(), Ok(()));
+    }
+
+    #[test]
+    fn transport_unit_sizes_follow_the_data_path() {
+        let mut esco = EscoParams::transparent(8_000, 60, 8, 0x02);
+        assert!(esco.transport_unit_sizes_valid());
+
+        // A non-HCI transport carries a bit count; 16 is the common PCM value.
+        esco.input_data_path = DataPath::new(0x01);
+        esco.output_data_path = DataPath::new(0x01);
+        esco.input_transport_unit_size = 16;
+        esco.output_transport_unit_size = 16;
+        assert!(esco.transport_unit_sizes_valid());
+        assert_eq!(esco.validate(), Ok(()));
+
+        // Zero means "not applicable" and only applies to the HCI path.
+        esco.input_transport_unit_size = 0;
+        esco.output_transport_unit_size = 0;
+        assert!(!esco.transport_unit_sizes_valid());
+        assert_eq!(esco.validate(), Err(Error::InvalidParameter));
+
+        // HCI requires zero, not a bit count.
+        esco.input_data_path = DataPath::HCI;
+        esco.output_data_path = DataPath::HCI;
+        esco.input_transport_unit_size = 1;
+        esco.output_transport_unit_size = 1;
+        assert!(!esco.transport_unit_sizes_valid());
+        assert_eq!(esco.validate(), Err(Error::InvalidParameter));
+
+        // The two sizes "shall" be equal.
+        esco.input_data_path = DataPath::new(0x01);
+        esco.output_data_path = DataPath::new(0x01);
+        esco.input_transport_unit_size = 16;
+        esco.output_transport_unit_size = 8;
+        assert!(!esco.transport_unit_sizes_valid());
+        assert_eq!(esco.validate(), Err(Error::InvalidParameter));
     }
 
     #[test]

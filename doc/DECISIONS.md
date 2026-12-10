@@ -202,7 +202,8 @@ linear 16-bit input).
 **Consequences:** The fallback is deliberate: a `ScoLinkType::Sco` plus an eSCO
 mask still lets the controller report an eSCO link. Do not remove the fallback,
 and keep input coding (bits 8–9) at 0: `0x0303` sets the reserved value 3, and
-`0x0003` switches to 8-bit input.
+`0x0003` switches to 8-bit input. Both transport unit sizes are `0` because the
+data path is HCI, as Vol 4 Part E §7.1.45 requires.
 
 **Alternatives rejected:** always using the legacy command loses 2M/transparent
 support; always using the enhanced command fails on controllers that reject the

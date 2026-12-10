@@ -255,8 +255,11 @@ impl<
         else {
             return Err(Error::NotFound);
         };
-        if params.esco.is_some() && params.link_type != ScoLinkType::Esco {
-            return Err(Error::InvalidParameter);
+        if let Some(esco) = params.esco {
+            if params.link_type != ScoLinkType::Esco {
+                return Err(Error::InvalidParameter);
+            }
+            esco.validate()?;
         }
         if self.sco.link_for_acl(handle).is_some()
             || self.sco.pending_setup_for_acl(handle).is_some()
@@ -292,8 +295,11 @@ impl<
         let Some(index) = self.sco.pending_incoming_for_acl(handle) else {
             return Err(Error::NotFound);
         };
-        if params.esco.is_some() && params.link_type != ScoLinkType::Esco {
-            return Err(Error::InvalidParameter);
+        if let Some(esco) = params.esco {
+            if params.link_type != ScoLinkType::Esco {
+                return Err(Error::InvalidParameter);
+            }
+            esco.validate()?;
         }
 
         let addr = self.sco.pending_incoming[index].addr;

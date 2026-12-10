@@ -301,8 +301,13 @@ SCO/eSCO support belongs to the core. Profiles use it as follows:
 - **Transparent eSCO parameters:** `EscoParams::transparent` must describe a
   host-side codec, not linear PCM. The Linux kernel's controller-validated
   block uses transparent input/output coding formats (`0x03`), PCM data format
-  `0x02`, and transport unit size `1` over the HCI data path, with coded data
-  size `16`. The mSBC default uses the kernel's **T2** timing (13 ms,
+  `0x02`, and transport unit size `0` over the HCI data path, with coded data
+  size `16`. Vol 4 Part E §7.1.45/§7.1.46 define the transport unit size as a
+  bit count for non-HCI transports and require both sizes to be equal; for the
+  HCI data path both **shall** be `0` ("not applicable"). `EscoParams::validate`
+  enforces that rule, and the host setup/accept paths plus the HCI encoder
+  reject an invalid hand-built block with `InvalidParameter`. The mSBC default
+  uses the kernel's **T2** timing (13 ms,
   retransmission effort `0x02`). The T2 packet-type mask (3-EV3, 2-EV5, and
   3-EV5, `0x0380`) is carried by both setup forms. `Enhanced Setup Synchronous
   Connection` places `Packet_Type` between `Max_Latency` and

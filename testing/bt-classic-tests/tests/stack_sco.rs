@@ -49,6 +49,19 @@ fn establish_sco(
         // between Max_Latency and Retransmission_Effort.
         assert_eq!(commands[0].packet[2], 59, "enhanced setup parameter length");
         assert_eq!(commands[0].packet.len(), 62, "enhanced setup packet length");
+        // The 2-octet handle occupies 3..5, so the 55-octet eSCO block starts
+        // at 5 and its 51st/52nd fields are the transport unit sizes. The data
+        // path is HCI, so Vol 4 Part E 7.1.45 requires both to be zero.
+        assert_eq!(
+            &commands[0].packet[3..5],
+            &[0x01, 0x00],
+            "connection handle"
+        );
+        assert_eq!(
+            &commands[0].packet[55..57],
+            &[0x00, 0x00],
+            "HCI transport unit sizes"
+        );
         let packet_type = u16::from_le_bytes([commands[0].packet[59], commands[0].packet[60]]);
         assert_eq!(
             packet_type, params.packet_type,
@@ -497,6 +510,52 @@ fn incoming_sco_request_can_be_accepted() {
     assert!(stack.sco_connection(sco_handle()).is_some());
 }
 
+/// Inconsistent transport unit sizes are rejected before any command is sent.
+#[test]
+fn enhanced_setup_rejects_inconsistent_transport_unit_sizes() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = connected(&controller, now);
+
+    let mut esco = EscoParams::transparent(8_000, 60, 13, 0x02);
+    esco.input_transport_unit_size = 1;
+    esco.output_transport_unit_size = 1;
+    assert_eq!(
+        stack.setup_sco(now, acl_handle(), ScoParams::transparent_esco(esco)),
+        Err(Error::InvalidParameter)
+    );
+    assert!(controller.poll_commands(&mut stack).is_empty());
+}
+
+#[test]
+fn enhanced_accept_rejects_inconsistent_transport_unit_sizes() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = connected(&controller, now);
+    stack.set_sco_acceptance(true);
+
+    controller.connection_request(
+        &mut stack,
+        now,
+        PEER_A,
+        bt_classic_core::ClassOfDevice::UNSPECIFIED,
+        ScoLinkType::Esco.to_hci(),
+    );
+    assert!(matches!(
+        stack.poll_event(),
+        Some(Event::ScoConnectionRequest { .. })
+    ));
+
+    let mut esco = EscoParams::transparent(8_000, 60, 13, 0x02);
+    esco.input_transport_unit_size = 1;
+    esco.output_transport_unit_size = 1;
+    assert_eq!(
+        stack.accept_sco(now, acl_handle(), ScoParams::transparent_esco(esco)),
+        Err(Error::InvalidParameter)
+    );
+    assert!(controller.poll_commands(&mut stack).is_empty());
+}
+
 /// An incoming eSCO request accepted with enhanced parameters must use the
 /// enhanced accept command with the spec's 63-octet payload and Packet_Type
 /// between Max_Latency and Retransmission_Effort.
@@ -538,6 +597,53 @@ fn incoming_esco_request_uses_the_enhanced_accept_layout() {
 
     let link = stack.sco_connection(sco_handle()).expect("eSCO link");
     assert_eq!(link.link_type, ScoLinkType::Esco);
+}
+
+#[test]
+fn incoming_esco_accept_carries_zero_transport_unit_sizes() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = connected(&controller, now);
+    stack.set_sco_acceptance(true);
+
+    controller.connection_request(
+        &mut stack,
+        now,
+        PEER_A,
+        bt_classic_core::ClassOfDevice::UNSPECIFIED,
+        ScoLinkType::Esco.to_hci(),
+    );
+    assert!(matches!(
+        stack.poll_event(),
+        Some(Event::ScoConnectionRequest { .. })
+    ));
+
+    let params = ScoParams::transparent_esco(EscoParams::transparent(8_000, 60, 13, 0x02));
+    stack.accept_sco(now, acl_handle(), params).unwrap();
+
+    let commands = controller.poll_commands(&mut stack);
+    assert_eq!(commands.len(), 1);
+    assert_eq!(
+        commands[0].opcode,
+        op::ENHANCED_ACCEPT_SYNCHRONOUS_CONNECTION_REQUEST
+    );
+    assert_eq!(
+        commands[0].packet[2], 63,
+        "enhanced accept parameter length"
+    );
+    assert_eq!(
+        commands[0].packet.len(),
+        66,
+        "enhanced accept packet length"
+    );
+    // The 6-octet BD_ADDR occupies 3..9, so the eSCO block starts at 9 and its
+    // transport unit sizes are the bytes at 59 and 60.
+    assert_eq!(&commands[0].packet[3..9], &PEER_A.octets()[..]);
+    assert_eq!(
+        &commands[0].packet[59..61],
+        &[0x00, 0x00],
+        "HCI transport unit sizes"
+    );
 }
 
 #[test]
