@@ -18,7 +18,7 @@ mod common;
 use bt_classic_core::{
     AuthenticationRequirements, BdAddr, ClassOfDevice, ConnHandle, DefaultHost, Duration, Error,
     Event, Instant, IoCapabilities, LinkKey, PendingActions, RoutedEvent, ScanEnable,
-    SecurityManager,
+    SecurityManager, StoredLinkKey,
 };
 use bt_classic_embassy::{Application, Runner};
 use bt_classic_hid::{DefaultHidHost, HidEvent, HidHostConfig};
@@ -45,7 +45,7 @@ impl HidHostApp {
     fn new(target: Option<BdAddr>, link_key: Option<LinkKey>) -> Result<Self, Error> {
         let mut security = security_manager("BT_HID_PIN");
         if let (Some(addr), Some(key)) = (target, link_key) {
-            security.set_link_key(addr, key);
+            security.store_link_key(StoredLinkKey::new(addr, key));
         }
 
         Ok(Self {

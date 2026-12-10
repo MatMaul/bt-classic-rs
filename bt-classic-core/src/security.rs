@@ -52,7 +52,7 @@ const MAX_SECURITY_NOTICES: usize = 4;
 /// Bonds outlive connections, so this is deliberately independent of the
 /// host's `MAX_CONNECTIONS`. When the store is full, storing a key for a new
 /// peer evicts the least-recently used entry; keys can be re-seeded from
-/// application persistence with [`SecurityManager::set_link_key`].
+/// application persistence with [`SecurityManager::store_link_key`].
 pub const MAX_STORED_LINK_KEYS: usize = 8;
 
 /// How far the link-security procedure has progressed.
@@ -358,15 +358,41 @@ impl Default for SecurityPolicy {
     }
 }
 
-/// One peer's link key and the type reported with it.
+/// One peer's stored link key and the type reported with it.
 ///
 /// The store is ordered from least- to most-recently used so it can evict the
 /// oldest bond when [`MAX_STORED_LINK_KEYS`] is reached.
-#[derive(Clone, Copy, Debug)]
-struct StoredLinkKey {
-    addr: BdAddr,
-    key: LinkKey,
-    key_type: Option<LinkKeyType>,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct StoredLinkKey {
+    /// Remote peer address.
+    pub addr: BdAddr,
+    /// The link key.
+    pub key: LinkKey,
+    /// Reported key type, or `None` when the type is unknown.
+    pub key_type: Option<LinkKeyType>,
+}
+
+impl StoredLinkKey {
+    /// A key with no reported type.
+    #[must_use]
+    pub const fn new(addr: BdAddr, key: LinkKey) -> Self {
+        Self {
+            addr,
+            key,
+            key_type: None,
+        }
+    }
+
+    /// A key with its reported type.
+    #[must_use]
+    pub const fn with_type(addr: BdAddr, key: LinkKey, key_type: LinkKeyType) -> Self {
+        Self {
+            addr,
+            key,
+            key_type: Some(key_type),
+        }
+    }
 }
 
 /// A bounded link-security state machine.
@@ -502,73 +528,45 @@ impl SecurityManager {
         matches!(self.stage, SecurityStage::Failed)
     }
 
-    /// Returns the link key stored for `addr`, if the manager has one.
+    /// Returns the stored entry for `addr`, if the manager has one.
     ///
-    /// The reported key type is available through [`Self::link_key_type`].
+    /// The entry carries both the key and the type reported with it. A key
+    /// seeded with [`StoredLinkKey::new`] has no reported type and therefore
+    /// cannot prove a link-key strength requirement; use
+    /// [`StoredLinkKey::with_type`] when a persisted type is known.
     #[must_use]
-    pub fn link_key(&self, addr: BdAddr) -> Option<LinkKey> {
-        self.link_key_entry(addr).map(|entry| entry.key)
-    }
-
-    /// Returns the link key and reported type stored for `addr`.
-    ///
-    /// The type is `None` for a key seeded through [`Self::set_link_key`]
-    /// (which has no reported type) and for a `Changed Combination` key whose
-    /// predecessor is unknown. The outer `None` means no key is stored for
-    /// `addr`.
-    #[must_use]
-    pub fn link_key_with_type(&self, addr: BdAddr) -> Option<(LinkKey, Option<LinkKeyType>)> {
+    pub fn link_key(&self, addr: BdAddr) -> Option<StoredLinkKey> {
         self.link_key_entry(addr)
-            .map(|entry| (entry.key, entry.key_type))
-    }
-
-    /// Returns the type of the link key stored for `addr`, if one is known.
-    ///
-    /// The controller reports the type with `Link Key Notification`. A key
-    /// seeded through [`Self::set_link_key`] has no type and therefore cannot
-    /// prove a link-key strength requirement; use
-    /// [`Self::set_link_key_with_type`] when the persisted type is known.
-    #[must_use]
-    pub fn link_key_type(&self, addr: BdAddr) -> Option<LinkKeyType> {
-        self.link_key_entry(addr).and_then(|entry| entry.key_type)
-    }
-
-    /// Returns the number of peers with a stored link key.
-    #[must_use]
-    pub fn link_key_count(&self) -> usize {
-        self.link_keys.len()
     }
 
     /// Iterates over the stored peers in least- to most-recently used order.
     ///
-    /// Each item is `(address, key, reported type)`. This is intended for an
-    /// application that persists bonds: the manager itself never writes them
-    /// to storage. A key seeded through [`Self::set_link_key`] has no type.
-    pub fn link_keys(&self) -> impl Iterator<Item = (BdAddr, LinkKey, Option<LinkKeyType>)> + '_ {
-        self.link_keys
-            .iter()
-            .map(|entry| (entry.addr, entry.key, entry.key_type))
+    /// This is intended for an application that persists bonds: the manager
+    /// itself never writes them to storage. Each entry carries the address,
+    /// key, and reported type, so an application can seed the store again with
+    /// [`Self::store_link_key`].
+    pub fn link_keys(&self) -> impl Iterator<Item = StoredLinkKey> + '_ {
+        self.link_keys.iter().copied()
     }
 
-    /// Seeds the link key for `addr` with an unknown type.
+    /// Stores or replaces the link key for `entry.addr`.
     ///
-    /// A generated key reported by the controller replaces it. Because an
-    /// unknown type cannot prove a Table 5.8 strength requirement, this key is
-    /// only offered when the active level does not constrain the key type
-    /// (Level 0 or 1); use [`Self::set_link_key_with_type`] for a persisted
-    /// key whose type is known.
-    ///
-    /// When the store is full, the least-recently used peer is evicted first.
-    pub fn set_link_key(&mut self, addr: BdAddr, key: LinkKey) {
-        self.store_link_key(addr, key, None);
-    }
-
-    /// Seeds the link key for `addr` with its reported type.
-    ///
-    /// A generated key reported by the controller replaces it. When the store
-    /// is full, the least-recently used peer is evicted first.
-    pub fn set_link_key_with_type(&mut self, addr: BdAddr, key: LinkKey, key_type: LinkKeyType) {
-        self.store_link_key(addr, key, Some(key_type));
+    /// An entry with a reported type can satisfy the matching link-key
+    /// strength requirement; an entry without one cannot prove a Table 5.8
+    /// requirement and is only offered when the active level does not
+    /// constrain the key type. Storing again for an existing peer refreshes its
+    /// recency, and when the store is full the least-recently used peer is
+    /// evicted first.
+    pub fn store_link_key(&mut self, entry: StoredLinkKey) {
+        if let Some(index) = self.find_link_key(entry.addr) {
+            // Re-pairing or re-seeding refreshes the entry's recency.
+            let _ = self.link_keys.remove(index);
+        } else if self.link_keys.is_full() {
+            // Keep the newest bond: drop the least-recently used entry. The
+            // evicted key can be re-seeded from application persistence.
+            let _ = self.link_keys.remove(0);
+        }
+        let _ = self.link_keys.push(entry);
     }
 
     /// Clears every stored link key.
@@ -599,24 +597,6 @@ impl SecurityManager {
     /// Returns the index of the entry for `addr`, if any.
     fn find_link_key(&self, addr: BdAddr) -> Option<usize> {
         self.link_keys.iter().position(|entry| entry.addr == addr)
-    }
-
-    /// Inserts or updates an entry, moving it to the most-recently used end.
-    fn store_link_key(&mut self, addr: BdAddr, key: LinkKey, key_type: Option<LinkKeyType>) {
-        let entry = StoredLinkKey {
-            addr,
-            key,
-            key_type,
-        };
-        if let Some(index) = self.find_link_key(addr) {
-            // Re-pairing or re-seeding refreshes the entry's recency.
-            let _ = self.link_keys.remove(index);
-        } else if self.link_keys.is_full() {
-            // Keep the newest bond: drop the least-recently used entry. The
-            // evicted key can be re-seeded from application persistence.
-            let _ = self.link_keys.remove(0);
-        }
-        let _ = self.link_keys.push(entry);
     }
 
     /// Starts authenticating a freshly connected link.
@@ -688,7 +668,11 @@ impl SecurityManager {
                     (LinkKeyType::ChangedCombination, None) => None,
                     (reported, _) => Some(reported),
                 };
-                self.store_link_key(*addr, *key, stored_type);
+                self.store_link_key(StoredLinkKey {
+                    addr: *addr,
+                    key: *key,
+                    key_type: stored_type,
+                });
                 Some(SecurityNotice::LinkKeyGenerated {
                     addr: *addr,
                     key_type: *key_type,
@@ -1243,7 +1227,14 @@ mod tests {
             key,
             key_type: LinkKeyType::AuthenticatedCombination,
         });
-        assert_eq!(security.link_key(PEER), Some(key));
+        assert_eq!(
+            security.link_key(PEER),
+            Some(StoredLinkKey::with_type(
+                PEER,
+                key,
+                LinkKeyType::AuthenticatedCombination
+            ))
+        );
 
         security.handle_event(&Event::LinkKeyRequest { addr: PEER });
         assert_eq!(
@@ -1256,7 +1247,7 @@ mod tests {
     fn clearing_stored_keys_forces_a_new_pairing() {
         let mut security = manager();
         let key = LinkKey::new([0x5a; 16]);
-        security.set_link_key(PEER, key);
+        security.store_link_key(StoredLinkKey::new(PEER, key));
         security.clear_link_key();
         assert_eq!(security.link_key(PEER), None);
 
@@ -1280,7 +1271,7 @@ mod tests {
             key_type: LinkKeyType::AuthenticatedCombination,
         });
         assert_eq!(
-            security.link_key_type(PEER),
+            security.link_key(PEER).and_then(|entry| entry.key_type),
             Some(LinkKeyType::AuthenticatedCombination)
         );
 
@@ -1345,8 +1336,8 @@ mod tests {
     fn unknown_link_key_type_fails_a_requirement_it_cannot_prove() {
         let key = LinkKey::new([0x8d; 16]);
         let mut strict = manager().with_level(SecurityLevel::Level2);
-        strict.set_link_key(PEER, key);
-        assert_eq!(strict.link_key_type(PEER), None);
+        strict.store_link_key(StoredLinkKey::new(PEER, key));
+        assert_eq!(strict.link_key(PEER).and_then(|entry| entry.key_type), None);
         strict.handle_event(&Event::LinkKeyRequest { addr: PEER });
         assert_eq!(
             strict.pop_action(),
@@ -1358,7 +1349,7 @@ mod tests {
 
         // Level 1 does not constrain the key type, so an unranked key is used.
         let mut relaxed = manager().with_level(SecurityLevel::Level1);
-        relaxed.set_link_key(PEER, key);
+        relaxed.store_link_key(StoredLinkKey::new(PEER, key));
         relaxed.handle_event(&Event::LinkKeyRequest { addr: PEER });
         assert_eq!(
             relaxed.pop_action(),
@@ -1396,10 +1387,10 @@ mod tests {
         const OTHER: BdAddr = BdAddr::new([0x01, 0x02, 0x03, 0x04, 0x05, 0x06]);
         let mut security = manager();
         let key = LinkKey::new([0x5a; 16]);
-        security.set_link_key(PEER, key);
+        security.store_link_key(StoredLinkKey::new(PEER, key));
 
         security.forget(OTHER);
-        assert_eq!(security.link_key(PEER), Some(key));
+        assert_eq!(security.link_key(PEER), Some(StoredLinkKey::new(PEER, key)));
 
         security.forget(PEER);
         assert_eq!(security.link_key(PEER), None);
@@ -1420,9 +1411,23 @@ mod tests {
             });
         }
 
-        assert_eq!(security.link_key_count(), 2);
-        assert_eq!(security.link_key(PEER), Some(first));
-        assert_eq!(security.link_key(OTHER), Some(second));
+        assert_eq!(security.link_keys().count(), 2);
+        assert_eq!(
+            security.link_key(PEER),
+            Some(StoredLinkKey::with_type(
+                PEER,
+                first,
+                LinkKeyType::AuthenticatedCombination
+            ))
+        );
+        assert_eq!(
+            security.link_key(OTHER),
+            Some(StoredLinkKey::with_type(
+                OTHER,
+                second,
+                LinkKeyType::AuthenticatedCombination
+            ))
+        );
 
         security.handle_event(&Event::LinkKeyRequest { addr: PEER });
         assert_eq!(
@@ -1449,8 +1454,16 @@ mod tests {
         let first = LinkKey::new([0x41; 16]);
         let other = LinkKey::new([0x42; 16]);
         let replacement = LinkKey::new([0x43; 16]);
-        security.set_link_key_with_type(PEER, first, LinkKeyType::Combination);
-        security.set_link_key_with_type(OTHER, other, LinkKeyType::AuthenticatedCombination);
+        security.store_link_key(StoredLinkKey::with_type(
+            PEER,
+            first,
+            LinkKeyType::Combination,
+        ));
+        security.store_link_key(StoredLinkKey::with_type(
+            OTHER,
+            other,
+            LinkKeyType::AuthenticatedCombination,
+        ));
 
         security.handle_event(&Event::LinkKeyNotification {
             addr: PEER,
@@ -1458,13 +1471,27 @@ mod tests {
             key_type: LinkKeyType::AuthenticatedCombination,
         });
 
-        assert_eq!(security.link_key_count(), 2);
-        assert_eq!(security.link_key(PEER), Some(replacement));
+        assert_eq!(security.link_keys().count(), 2);
         assert_eq!(
-            security.link_key_type(PEER),
+            security.link_key(PEER),
+            Some(StoredLinkKey::with_type(
+                PEER,
+                replacement,
+                LinkKeyType::AuthenticatedCombination
+            ))
+        );
+        assert_eq!(
+            security.link_key(PEER).and_then(|entry| entry.key_type),
             Some(LinkKeyType::AuthenticatedCombination)
         );
-        assert_eq!(security.link_key(OTHER), Some(other));
+        assert_eq!(
+            security.link_key(OTHER),
+            Some(StoredLinkKey::with_type(
+                OTHER,
+                other,
+                LinkKeyType::AuthenticatedCombination
+            ))
+        );
     }
 
     #[test]
@@ -1484,9 +1511,16 @@ mod tests {
             key_type: LinkKeyType::ChangedCombination,
         });
 
-        assert_eq!(security.link_key(PEER), Some(changed));
         assert_eq!(
-            security.link_key_type(PEER),
+            security.link_key(PEER),
+            Some(StoredLinkKey::with_type(
+                PEER,
+                changed,
+                LinkKeyType::AuthenticatedCombination
+            ))
+        );
+        assert_eq!(
+            security.link_key(PEER).and_then(|entry| entry.key_type),
             Some(LinkKeyType::AuthenticatedCombination)
         );
     }
@@ -1495,13 +1529,13 @@ mod tests {
     fn clearing_removes_every_peer_key() {
         const OTHER: BdAddr = BdAddr::new([0x11, 0x12, 0x13, 0x14, 0x15, 0x16]);
         let mut security = manager();
-        security.set_link_key(PEER, LinkKey::new([0x61; 16]));
-        security.set_link_key(OTHER, LinkKey::new([0x62; 16]));
-        assert_eq!(security.link_key_count(), 2);
+        security.store_link_key(StoredLinkKey::new(PEER, LinkKey::new([0x61; 16])));
+        security.store_link_key(StoredLinkKey::new(OTHER, LinkKey::new([0x62; 16])));
+        assert_eq!(security.link_keys().count(), 2);
 
         security.clear_link_key();
 
-        assert_eq!(security.link_key_count(), 0);
+        assert_eq!(security.link_keys().count(), 0);
         assert_eq!(security.link_key(PEER), None);
         assert_eq!(security.link_key(OTHER), None);
     }
@@ -1512,27 +1546,41 @@ mod tests {
             core::array::from_fn(|index| BdAddr::new([index as u8, 0xa0, 0, 0, 0, 0]));
         let mut security = manager();
         for (index, addr) in addrs.iter().enumerate() {
-            security.set_link_key(*addr, LinkKey::new([index as u8; 16]));
+            security.store_link_key(StoredLinkKey::new(*addr, LinkKey::new([index as u8; 16])));
         }
-        assert_eq!(security.link_key_count(), MAX_STORED_LINK_KEYS);
+        assert_eq!(security.link_keys().count(), MAX_STORED_LINK_KEYS);
 
         // Refreshing an entry moves it to the most-recently used end, so the
         // next eviction falls on the entry that is now the oldest.
         let refreshed = LinkKey::new([0xee; 16]);
-        security.set_link_key_with_type(addrs[0], refreshed, LinkKeyType::AuthenticatedCombination);
+        security.store_link_key(StoredLinkKey::with_type(
+            addrs[0],
+            refreshed,
+            LinkKeyType::AuthenticatedCombination,
+        ));
 
         const NEW: BdAddr = BdAddr::new([0xff, 0, 0, 0, 0, 0]);
         let new_key = LinkKey::new([0xdd; 16]);
-        security.set_link_key(NEW, new_key);
+        security.store_link_key(StoredLinkKey::new(NEW, new_key));
 
-        assert_eq!(security.link_key_count(), MAX_STORED_LINK_KEYS);
-        assert_eq!(security.link_key(addrs[0]), Some(refreshed));
+        assert_eq!(security.link_keys().count(), MAX_STORED_LINK_KEYS);
+        assert_eq!(
+            security.link_key(addrs[0]),
+            Some(StoredLinkKey::with_type(
+                addrs[0],
+                refreshed,
+                LinkKeyType::AuthenticatedCombination
+            ))
+        );
         assert_eq!(
             security.link_key(addrs[1]),
             None,
             "the least-recently used peer is evicted"
         );
-        assert_eq!(security.link_key(NEW), Some(new_key));
+        assert_eq!(
+            security.link_key(NEW),
+            Some(StoredLinkKey::new(NEW, new_key))
+        );
     }
 
     #[test]
@@ -1547,7 +1595,14 @@ mod tests {
 
         security.on_connected(handle());
         security.reset();
-        assert_eq!(security.link_key(PEER), Some(key));
+        assert_eq!(
+            security.link_key(PEER),
+            Some(StoredLinkKey::with_type(
+                PEER,
+                key,
+                LinkKeyType::AuthenticatedCombination
+            ))
+        );
     }
 
     #[test]

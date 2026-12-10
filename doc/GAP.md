@@ -305,13 +305,13 @@ pairing and, if the active requirement needs an authenticated key, calls
 `Host::request_mitm_protection` so the next IO capability reply reports a
 `MITM Protection Required` authentication requirement.
 
-`SecurityManager::set_link_key` seeds a key with an unknown type, so it only
-satisfies Level 0/1 (the levels that do not constrain the key type). Use
-`SecurityManager::set_link_key_with_type` when a persisted bond's reported type
-is known; `SecurityManager::link_key(addr)` and `link_key_type(addr)` expose the
-stored entry, and `SecurityManager::link_keys()` iterates every stored peer for
-persistence. A `Changed Combination` notification keeps the type it replaces,
-matching `SecurityState`.
+`SecurityManager::store_link_key(StoredLinkKey::new(addr, key))` seeds a key
+with an unknown type, so it only satisfies Level 0/1 (the levels that do not
+constrain the key type). Use `StoredLinkKey::with_type(addr, key, key_type)`
+when a persisted bond's reported type is known. `SecurityManager::link_key(addr)`
+returns the stored `StoredLinkKey`, and `SecurityManager::link_keys()` iterates
+every stored peer for persistence. A `Changed Combination` notification keeps
+the type it replaces, matching `SecurityState`.
 
 Pairing authorization:
 

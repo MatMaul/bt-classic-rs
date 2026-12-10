@@ -21,7 +21,7 @@ use bt_classic::stack::{ComposedStack, Config, HfpRoleConfig, HspRoleConfig, Med
 use bt_classic_core::{
     AuthenticationRequirements, BdAddr, ClassOfDevice, Error, Event, Instant, IoCapabilities,
     LinkKey, Role, RoutedEvent, ScanEnable, SdpConfig, SecurityManager, Service, ServiceRecord,
-    ServiceSet, pcm::PcmBuffers, pcm::PcmRing, sdp_services,
+    ServiceSet, StoredLinkKey, pcm::PcmBuffers, pcm::PcmRing, sdp_services,
 };
 use bt_classic_embassy::{Application, Runner};
 use bt_classic_hfp::{DEFAULT_PCM_SAMPLES, HfpConfig};
@@ -88,7 +88,7 @@ impl ComposedApp {
     fn new(target: Option<BdAddr>, link_key: Option<LinkKey>) -> Self {
         let mut security = security_manager("BT_AUDIO_PIN");
         if let (Some(addr), Some(key)) = (target, link_key) {
-            security.set_link_key(addr, key);
+            security.store_link_key(StoredLinkKey::new(addr, key));
         }
 
         let mut config = Config::default();

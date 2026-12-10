@@ -86,7 +86,7 @@ use bt_classic_core::{
     AttributeList, AuthenticationRequirements, BdAddr, ClassOfDevice, ConnHandle, DefaultHost,
     Duration, Error, Event, InquiryParams, Instant, IoCapabilities, LinkKey, RecordView, Role,
     RoutedEvent, ScanEnable, SdpConfig, SecurityManager, Service, ServiceRecord, ServiceSet,
-    Status, pcm::PcmRing, sdp_services,
+    Status, StoredLinkKey, pcm::PcmRing, sdp_services,
 };
 use bt_classic_embassy::{Application, Runner};
 use bt_classic_hfp::{
@@ -433,7 +433,7 @@ impl AudioSourceApp {
         if let (Some(addr), Some(key)) = (target, link_key) {
             // A key from a previous run lets the controller answer the
             // `LinkKey Request` without going through pairing again.
-            security.set_link_key(addr, key);
+            security.store_link_key(StoredLinkKey::new(addr, key));
         }
         let mut hfp_config =
             HfpConfig::audio_gateway(bt_classic_hfp::ServerChannel::new(HFP_CHANNEL).unwrap())

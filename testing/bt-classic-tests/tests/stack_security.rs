@@ -5,7 +5,7 @@ use bt_classic_core::{
     Duration, EncryptionEnabled, Error, Event, HostConfig, Instant, IoCapabilities, LinkKey,
     LinkKeyType, OobData, PbFlag, PinCode, PsmPolicy, SecurityLevel, SecurityManager,
     SecurityNotice, SecurityRequestKind, SecurityRequirements, SecurityStage, SecurityState,
-    Status, hci::codes::op,
+    Status, StoredLinkKey, hci::codes::op,
 };
 use support::{
     fake_controller::FakeController,
@@ -2059,8 +2059,22 @@ fn security_manager_answers_two_reconnecting_peers_with_their_own_keys() {
         let event = stack.poll_event().expect("link key notification");
         security.handle_event(&event);
     }
-    assert_eq!(security.link_key(PEER), Some(first_key));
-    assert_eq!(security.link_key(PEER_TWO), Some(second_key));
+    assert_eq!(
+        security.link_key(PEER),
+        Some(StoredLinkKey::with_type(
+            PEER,
+            first_key,
+            LinkKeyType::AuthenticatedCombination
+        ))
+    );
+    assert_eq!(
+        security.link_key(PEER_TWO),
+        Some(StoredLinkKey::with_type(
+            PEER_TWO,
+            second_key,
+            LinkKeyType::AuthenticatedCombination
+        ))
+    );
 
     // Both peers drop and later reconnect.
     for handle in [first_handle, second_handle] {

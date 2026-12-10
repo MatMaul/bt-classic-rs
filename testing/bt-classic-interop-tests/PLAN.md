@@ -289,7 +289,7 @@ against a live peer.
 **Why:** The encrypted interop tests currently use Just Works and always pair
 from scratch. `bt-classic-core` already exposes `SecurityPolicy::passkey`,
 `accept_user_confirmation`, `HostConfig::security.io_capability`,
-`SecurityManager::set_link_key`, and `LinkKeyNotification`, but the live suite
+`SecurityManager::store_link_key`, and `LinkKeyNotification`, but the live suite
 does not drive them.
 
 **Peer work:** Add peer options for IO capability and passkey behavior.
@@ -301,7 +301,7 @@ does not drive them.
   was requested or generated.
 
 **Rust/harness work:** Add a harness that captures `LinkKeyNotification`, stores
-the key, disconnects, reconnects, seeds `SecurityManager::set_link_key`, and
+the key, disconnects, reconnects, seeds `SecurityManager::store_link_key`, and
 verifies that encryption succeeds without a second pairing. Add variants for
 numeric comparison, our passkey entry, peer passkey notification, and
 authentication without encryption.

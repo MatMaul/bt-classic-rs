@@ -33,7 +33,7 @@ use bt_classic_core::{
     EirAdvertisement, Event, Host, HostConfig, InquiryMode, InquiryParams, Instant, IoCapabilities,
     LinkKey, OwnerId, PairingAuthorization, PendingActions, PinCode, Role, RoutedEvent,
     RoutedHandler, ScanEnable, SdpConfig, SecurityConfig, SecurityManager, ServiceRecord,
-    ServiceSet, Status, Value, dispatch, sdp_services_from_records, well_known,
+    ServiceSet, Status, StoredLinkKey, Value, dispatch, sdp_services_from_records, well_known,
 };
 use bt_classic_embassy::Application;
 use defmt::{debug, info, warn};
@@ -318,7 +318,7 @@ impl App {
                 bond.addr,
                 defmt::Display2Format(&bond.addr)
             );
-            security.set_link_key(bond.addr, bond.key);
+            security.store_link_key(StoredLinkKey::new(bond.addr, bond.key));
         } else if bonds.is_some() && !IGNORE_STORED_BOND {
             info!("bond: none stored; the first pairing will be saved");
         }

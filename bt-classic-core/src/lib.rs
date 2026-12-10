@@ -161,6 +161,6 @@ pub use sdp::{
 };
 pub use security::{
     MAX_STORED_LINK_KEYS, SecurityAction, SecurityManager, SecurityNotice, SecurityPolicy,
-    SecurityStage,
+    SecurityStage, StoredLinkKey,
 };
 pub use time::{Duration, Instant, earliest};
