@@ -44,6 +44,15 @@ Implementation details:
   requests are answered independently.
 - Match responses by identifier and expected command type. Unknown identifiers
   are ignored and counted.
+- A Disconnection Request is matched by DCID. If the SCID does not equal the
+  resolved channel's remote CID the request is silently discarded: no response
+  is sent and the channel is left untouched (§4.6). A matching request is
+  answered and closed.
+- A Disconnection Response completes the outstanding local Disconnect only when
+  both CIDs match the pending channel (DCID = its remote CID, SCID = its local
+  CID). A mismatch is silently discarded, so the transaction stays pending and
+  keeps its RTX deadline; an unknown or mismatched identifier is likewise
+  ignored (§4.7).
 - `Connection Response` with `Pending` keeps the channel waiting; a final
   response completes it. A peer that retransmits its Connection Request with the
   same identifier receives the same Pending (or final) response again.

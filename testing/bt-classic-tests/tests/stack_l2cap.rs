@@ -379,6 +379,127 @@ fn unknown_cid_in_configuration_gets_a_command_reject() {
 }
 
 #[test]
+fn disconnection_request_with_wrong_source_cid_is_silently_discarded() {
+    let mut pair = open_pair(1024, true);
+
+    // The DCID names B's channel, but the SCID names no channel A owns.
+    let mut wrong = Vec::new();
+    wrong.extend_from_slice(&pair.cid_b.raw().to_le_bytes());
+    wrong.extend_from_slice(&(pair.cid_a.raw() + 1).to_le_bytes());
+    inject_signaling(
+        &mut pair.b,
+        pair.now,
+        pair.handle,
+        &signal_command(0x06, 20, &wrong),
+    );
+
+    let events = drain(&mut pair.b);
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, TestEvent::Closed { .. })),
+        "a wrong SCID must not close the channel: {events:?}"
+    );
+    let mut buffer = [0u8; 64];
+    assert!(
+        pair.b.poll_acl(&mut buffer).is_none(),
+        "a wrong SCID must not be answered"
+    );
+    assert_eq!(
+        pair.b.l2cap_channel(pair.cid_b).map(|info| info.state),
+        Some(ChannelState::Open)
+    );
+    assert_eq!(pair.b.l2cap_protocol_errors(), 0);
+
+    // The matching request is answered and closes the channel.
+    let mut correct = Vec::new();
+    correct.extend_from_slice(&pair.cid_b.raw().to_le_bytes());
+    correct.extend_from_slice(&pair.cid_a.raw().to_le_bytes());
+    inject_signaling(
+        &mut pair.b,
+        pair.now,
+        pair.handle,
+        &signal_command(0x06, 21, &correct),
+    );
+    let response = poll_pdu(&mut pair.b, &pair.cb, pair.now);
+    assert_eq!(response[4], 0x07, "Disconnection Response");
+    assert_eq!(response[5], 21);
+    assert_eq!(
+        u16::from_le_bytes([response[8], response[9]]),
+        pair.cid_b.raw()
+    );
+    assert_eq!(
+        u16::from_le_bytes([response[10], response[11]]),
+        pair.cid_a.raw()
+    );
+    assert!(pair.b.l2cap_channel(pair.cid_b).is_none());
+}
+
+#[test]
+fn disconnection_response_with_wrong_cids_is_silently_discarded() {
+    let mut pair = open_pair(1024, true);
+
+    pair.a.l2cap_disconnect(pair.cid_a).unwrap();
+    let request = poll_pdu(&mut pair.a, &pair.ca, pair.now);
+    assert_eq!(request[4], 0x06, "Disconnection Request");
+    let identifier = request[5];
+    let remote_cid = u16::from_le_bytes([request[8], request[9]]);
+    let local_cid = u16::from_le_bytes([request[10], request[11]]);
+    assert_eq!(remote_cid, pair.cid_b.raw());
+    assert_eq!(local_cid, pair.cid_a.raw());
+
+    // A response with either CID changed must not complete the transaction.
+    for (destination_cid, source_cid) in [
+        (remote_cid.wrapping_add(1), local_cid),
+        (remote_cid, local_cid.wrapping_add(1)),
+    ] {
+        let mut wrong = Vec::new();
+        wrong.extend_from_slice(&destination_cid.to_le_bytes());
+        wrong.extend_from_slice(&source_cid.to_le_bytes());
+        inject_signaling(
+            &mut pair.a,
+            pair.now,
+            pair.handle,
+            &signal_command(0x07, identifier, &wrong),
+        );
+
+        let events = drain(&mut pair.a);
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, TestEvent::Closed { .. })),
+            "a mismatched response must be discarded: {events:?}"
+        );
+        assert_eq!(
+            pair.a.l2cap_channel(pair.cid_a).map(|info| info.state),
+            Some(ChannelState::WaitDisconnect),
+            "the channel must stay in WaitDisconnect"
+        );
+        assert_eq!(pair.a.l2cap_protocol_errors(), 0);
+    }
+
+    // The matching response completes the transaction.
+    let mut correct = Vec::new();
+    correct.extend_from_slice(&remote_cid.to_le_bytes());
+    correct.extend_from_slice(&local_cid.to_le_bytes());
+    inject_signaling(
+        &mut pair.a,
+        pair.now,
+        pair.handle,
+        &signal_command(0x07, identifier, &correct),
+    );
+    let events = drain(&mut pair.a);
+    assert!(
+        events.iter().any(
+            |event| matches!(event, TestEvent::Closed { cid, reason, .. } if *cid == pair.cid_a && *reason == Status::SUCCESS)
+        ),
+        "a matching response must close the channel: {events:?}"
+    );
+    assert!(pair.a.l2cap_channel(pair.cid_a).is_none());
+    assert_eq!(pair.a.l2cap_protocol_errors(), 0);
+}
+
+#[test]
 fn unknown_cid_in_disconnection_gets_a_command_reject() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();

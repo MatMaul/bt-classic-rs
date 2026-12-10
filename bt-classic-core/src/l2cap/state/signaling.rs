@@ -990,6 +990,18 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 source_cid,
             );
         }
+        // §4.6: the SCID must name the same channel the DCID resolved to. A
+        // DCID match with a wrong SCID is a stray or injected request, so it is
+        // silently discarded instead of tearing down the matched channel.
+        if channel.remote_cid != Some(source_cid) {
+            debug!(
+                "l2cap",
+                "disconnection request SCID mismatch",
+                u16("dcid", destination_cid),
+                u16("scid", source_cid)
+            );
+            return Ok(());
+        }
         let local_cid = channel.local_cid;
 
         let response = disconnection_data(local_cid, source_cid);
@@ -1034,6 +1046,31 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             self.protocol_errors = self.protocol_errors.saturating_add(1);
             return Ok(());
         };
+
+        let mut data = Reader::new(command.data);
+        let destination_cid = data.le_u16()?;
+        let source_cid = data.le_u16()?;
+
+        // §4.7: the response repeats the request's CIDs relative to this device,
+        // so the DCID names the peer endpoint and the SCID the local one. A
+        // mismatch must not complete the transaction or close the channel, and
+        // the pending Disconnect (with its deadline) is left untouched.
+        let matches = self
+            .channels
+            .get(index)
+            .and_then(|slot| slot.as_ref())
+            .is_some_and(|channel| {
+                channel.remote_cid == Some(destination_cid) && channel.local_cid == source_cid
+            });
+        if !matches {
+            debug!(
+                "l2cap",
+                "disconnection response CID mismatch",
+                u16("dcid", destination_cid),
+                u16("scid", source_cid)
+            );
+            return Ok(());
+        }
 
         self.connections[conn_index]
             .as_mut()
@@ -1413,5 +1450,259 @@ mod tests {
     fn required_mode_is_rejected_in_both_directions() {
         required_mode_is_rejected(ChannelDirection::Inbound);
         required_mode_is_rejected(ChannelDirection::Outbound);
+    }
+
+    /// Advances a channel straight to OPEN so the disconnection paths can be
+    /// exercised without replaying the whole configuration exchange.
+    fn open_channel(direction: ChannelDirection) -> (L2capState<2, 4, 64>, ConnHandle, u16) {
+        let (mut state, handle, local_cid, _) = configure_state(direction, L2capModeMask::ALL);
+        let conn_index = state.connection_index(handle).unwrap();
+        if let Some(conn) = state.connections[conn_index].as_mut() {
+            // Drop the outstanding Configure transaction; the tests start from
+            // a settled OPEN channel.
+            conn.pending = None;
+        }
+        if let Some(channel) = state
+            .channels
+            .iter_mut()
+            .flatten()
+            .find(|channel| channel.local_cid == local_cid)
+        {
+            channel.state = ChannelState::Open;
+            channel.deadline = None;
+        }
+        (state, handle, local_cid)
+    }
+
+    fn disconnection(
+        command_code: u8,
+        identifier: u8,
+        destination_cid: u16,
+        source_cid: u16,
+    ) -> std::vec::Vec<u8> {
+        let mut data = std::vec::Vec::new();
+        data.extend_from_slice(&destination_cid.to_le_bytes());
+        data.extend_from_slice(&source_cid.to_le_bytes());
+        signal_pdu(&command(command_code, identifier, &data))
+    }
+
+    fn remote_cid_of(state: &L2capState<2, 4, 64>, local_cid: u16) -> u16 {
+        state
+            .channels
+            .iter()
+            .flatten()
+            .find(|channel| channel.local_cid == local_cid)
+            .and_then(|channel| channel.remote_cid)
+            .unwrap()
+    }
+
+    fn disconnection_request_with_wrong_scid_is_discarded(direction: ChannelDirection) {
+        let now = Instant::from_micros(0);
+        let (mut state, handle, local_cid) = open_channel(direction);
+        let remote_cid = remote_cid_of(&state, local_cid);
+
+        // The DCID resolves, but the SCID names no channel on this link.
+        state
+            .receive(
+                handle,
+                PbFlag::Complete,
+                &disconnection(
+                    code::DISCONNECTION_REQUEST,
+                    20,
+                    local_cid,
+                    remote_cid.wrapping_add(1),
+                ),
+                now,
+            )
+            .unwrap();
+
+        let conn_index = state.connection_index(handle).unwrap();
+        assert!(
+            state.connections[conn_index]
+                .as_ref()
+                .unwrap()
+                .signal_tx
+                .is_empty(),
+            "a mismatched SCID must not be answered"
+        );
+        assert_eq!(state.protocol_errors, 0, "silent discard is not an error");
+        assert!(
+            state
+                .channels
+                .iter()
+                .flatten()
+                .any(|channel| channel.local_cid == local_cid),
+            "the matched channel must survive a wrong SCID"
+        );
+    }
+
+    fn disconnection_request_with_matching_cids_closes(direction: ChannelDirection) {
+        let now = Instant::from_micros(0);
+        let (mut state, handle, local_cid) = open_channel(direction);
+        let remote_cid = remote_cid_of(&state, local_cid);
+
+        state
+            .receive(
+                handle,
+                PbFlag::Complete,
+                &disconnection(code::DISCONNECTION_REQUEST, 21, local_cid, remote_cid),
+                now,
+            )
+            .unwrap();
+
+        let response = poll_signaling(&mut state, now);
+        assert_eq!(response[4], code::DISCONNECTION_RESPONSE);
+        assert_eq!(response[5], 21);
+        assert_eq!(
+            u16::from_le_bytes([response[8], response[9]]),
+            local_cid,
+            "the response repeats the request's DCID"
+        );
+        assert_eq!(
+            u16::from_le_bytes([response[10], response[11]]),
+            remote_cid,
+            "the response repeats the request's SCID"
+        );
+        assert!(
+            state
+                .channels
+                .iter()
+                .flatten()
+                .all(|channel| channel.local_cid != local_cid),
+            "a matching request closes the channel"
+        );
+    }
+
+    fn disconnection_response_with_wrong_cids_is_discarded(direction: ChannelDirection) {
+        let now = Instant::from_micros(0);
+        let (mut state, handle, local_cid) = open_channel(direction);
+        state
+            .disconnect(ChannelId::from_raw(local_cid), now)
+            .unwrap();
+        let request = poll_signaling(&mut state, now);
+        assert_eq!(request[4], code::DISCONNECTION_REQUEST);
+        let identifier = request[5];
+        let remote_cid = u16::from_le_bytes([request[8], request[9]]);
+        assert_eq!(u16::from_le_bytes([request[10], request[11]]), local_cid);
+
+        for (destination_cid, source_cid) in [
+            (remote_cid.wrapping_add(1), local_cid),
+            (remote_cid, local_cid.wrapping_add(1)),
+        ] {
+            state
+                .receive(
+                    handle,
+                    PbFlag::Complete,
+                    &disconnection(
+                        code::DISCONNECTION_RESPONSE,
+                        identifier,
+                        destination_cid,
+                        source_cid,
+                    ),
+                    now,
+                )
+                .unwrap();
+
+            let conn_index = state.connection_index(handle).unwrap();
+            assert!(matches!(
+                state.connections[conn_index].as_ref().unwrap().pending,
+                Some(PendingRequest {
+                    kind: PendingKind::Disconnect(_),
+                    ..
+                })
+            ));
+            let channel = state
+                .channels
+                .iter()
+                .flatten()
+                .find(|channel| channel.local_cid == local_cid)
+                .unwrap();
+            assert_eq!(channel.state, ChannelState::WaitDisconnect);
+            assert_eq!(state.protocol_errors, 0, "silent discard is not an error");
+        }
+
+        // The transaction is still supervised and expires under RTX.
+        let _ = state.handle_timeout(now.wrapping_add(Duration::from_secs(31)));
+        assert!(
+            state
+                .channels
+                .iter()
+                .flatten()
+                .all(|channel| channel.local_cid != local_cid)
+        );
+        let conn_index = state.connection_index(handle).unwrap();
+        assert!(
+            state.connections[conn_index]
+                .as_ref()
+                .unwrap()
+                .pending
+                .is_none()
+        );
+    }
+
+    fn disconnection_response_with_matching_cids_closes(direction: ChannelDirection) {
+        let now = Instant::from_micros(0);
+        let (mut state, handle, local_cid) = open_channel(direction);
+        state
+            .disconnect(ChannelId::from_raw(local_cid), now)
+            .unwrap();
+        let request = poll_signaling(&mut state, now);
+        let identifier = request[5];
+        let remote_cid = u16::from_le_bytes([request[8], request[9]]);
+
+        state
+            .receive(
+                handle,
+                PbFlag::Complete,
+                &disconnection(
+                    code::DISCONNECTION_RESPONSE,
+                    identifier,
+                    remote_cid,
+                    local_cid,
+                ),
+                now,
+            )
+            .unwrap();
+
+        assert!(
+            state
+                .channels
+                .iter()
+                .flatten()
+                .all(|channel| channel.local_cid != local_cid),
+            "a matching response closes the channel"
+        );
+        let conn_index = state.connection_index(handle).unwrap();
+        assert!(
+            state.connections[conn_index]
+                .as_ref()
+                .unwrap()
+                .pending
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn disconnection_request_with_wrong_scid_is_discarded_in_both_directions() {
+        disconnection_request_with_wrong_scid_is_discarded(ChannelDirection::Inbound);
+        disconnection_request_with_wrong_scid_is_discarded(ChannelDirection::Outbound);
+    }
+
+    #[test]
+    fn disconnection_request_with_matching_cids_closes_in_both_directions() {
+        disconnection_request_with_matching_cids_closes(ChannelDirection::Inbound);
+        disconnection_request_with_matching_cids_closes(ChannelDirection::Outbound);
+    }
+
+    #[test]
+    fn disconnection_response_with_wrong_cids_is_discarded_in_both_directions() {
+        disconnection_response_with_wrong_cids_is_discarded(ChannelDirection::Inbound);
+        disconnection_response_with_wrong_cids_is_discarded(ChannelDirection::Outbound);
+    }
+
+    #[test]
+    fn disconnection_response_with_matching_cids_closes_in_both_directions() {
+        disconnection_response_with_matching_cids_closes(ChannelDirection::Inbound);
+        disconnection_response_with_matching_cids_closes(ChannelDirection::Outbound);
     }
 }
