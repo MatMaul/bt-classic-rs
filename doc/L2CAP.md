@@ -50,6 +50,13 @@ Implementation details:
 - Unknown command codes produce a Command Reject.
 - Requests referencing unknown CIDs produce the appropriate Command Reject or
   Connection Response error.
+- `MTU_sig` is 64 octets (`MAX_PDU`). An inbound C-frame longer than that is
+  discarded and answered with a single Command Reject, reason `0x0001`
+  (signaling MTU exceeded), whose Reason Data carries the local `MTU_sig`.
+  The Identifier comes from the frame's first command, so a multi-command
+  frame gets one reject. A frame whose first command is a response is silently
+  discarded (§4.1), and a truncated frame has no identifier to reject, so it
+  is dropped and counted as a protocol error.
 - Multi-byte fields are little-endian; enforce the signaled length exactly.
 
 ## Channel state machine

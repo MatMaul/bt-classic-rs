@@ -1086,6 +1086,21 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         )
     }
 
+    /// Sends the Command Reject owed for a C-frame longer than `MTU_sig`.
+    ///
+    /// The Reason Data field carries the local MTU_sig, so the peer knows the
+    /// largest C-frame this device accepts and can retry a shorter one.
+    pub(super) fn send_signaling_mtu_reject(
+        &mut self,
+        conn_index: usize,
+        identifier: u8,
+    ) -> Result<(), Error> {
+        let mut data = [0u8; 4];
+        data[..2].copy_from_slice(&signal::reject_reason::SIGNALING_MTU_EXCEEDED.to_le_bytes());
+        data[2..4].copy_from_slice(&(signal::MAX_PDU as u16).to_le_bytes());
+        self.send_response(conn_index, identifier, code::COMMAND_REJECT, &data)
+    }
+
     /// Sends a Command Reject for an invalid CID. The reason-specific payload
     /// echoes the rejected request's destination and source CIDs.
     pub(super) fn send_invalid_cid_reject(

@@ -180,6 +180,9 @@ enum RxTarget {
     Signaling,
     Channel(usize),
     Ertm(usize),
+    /// An oversized signaling C-frame. Only its first command header is kept,
+    /// to answer with a single Command Reject.
+    OversizeSignaling,
     Discard,
 }
 
@@ -193,6 +196,10 @@ struct RxPdu {
     received: usize,
     cid: u16,
     target: RxTarget,
+    /// The first bytes of an oversized signaling C-frame: Code, Identifier,
+    /// and Length are enough to build the Command Reject.
+    signal_head: [u8; signal::HEADER_LEN],
+    signal_head_len: usize,
 }
 
 impl RxPdu {
@@ -205,6 +212,8 @@ impl RxPdu {
             received: 0,
             cid: 0,
             target: RxTarget::None,
+            signal_head: [0; signal::HEADER_LEN],
+            signal_head_len: 0,
         }
     }
 
@@ -215,6 +224,7 @@ impl RxPdu {
         self.received = 0;
         self.cid = 0;
         self.target = RxTarget::None;
+        self.signal_head_len = 0;
     }
 
     fn reset(&mut self) {
@@ -224,6 +234,10 @@ impl RxPdu {
         self.received = 0;
         self.cid = 0;
         self.target = RxTarget::None;
+        // `signal_head` keeps its previous bytes; they are only read once
+        // `signal_head_len` reaches `HEADER_LEN`, and every byte is written
+        // before that.
+        self.signal_head_len = 0;
     }
 }
 

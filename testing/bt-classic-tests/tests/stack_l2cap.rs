@@ -431,6 +431,34 @@ fn connection_request_with_source_cid_zero_gets_invalid_source_cid() {
 }
 
 #[test]
+fn oversized_signaling_frame_gets_mtu_exceeded_reject() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized(&controller, now);
+    let handle = ConnHandle::new(11).unwrap();
+    establish_link(&mut stack, &controller, now, handle, PEER_A);
+    drain(&mut stack);
+
+    // 72 octets of Echo data push the C-frame past the local 64-octet MTU_sig.
+    let oversized = signal_command(0x08, 0x2a, &[0u8; 72]);
+    let packet = l2cap_pdu(SIGNALING_CID, &oversized);
+    stack
+        .handle_acl_data(now, handle, PbFlag::Complete, &packet)
+        .unwrap();
+
+    let response = poll_pdu(&mut stack, &controller, now);
+    // L2CAP header (4) + signaling header (4): Command Reject, identifier
+    // 0x2a, and a 4-octet reason payload.
+    assert_eq!(
+        &response[..8],
+        &[0x08, 0x00, 0x01, 0x00, 0x01, 0x2a, 0x04, 0x00]
+    );
+    // Reason 0x0001 (signaling MTU exceeded) and Reason Data = local MTU_sig.
+    assert_eq!(&response[8..10], &0x0001u16.to_le_bytes());
+    assert_eq!(&response[10..12], &64u16.to_le_bytes());
+}
+
+#[test]
 fn malformed_pdu_is_rejected_and_stack_remains_usable() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();

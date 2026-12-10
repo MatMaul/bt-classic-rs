@@ -102,6 +102,11 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 if length <= signal::MAX_PDU {
                     target = RxTarget::Signaling;
                 } else {
+                    // The C-frame exceeds the local MTU_sig. §4 requires a
+                    // Command Reject that reports the supported MTU, and §4.1
+                    // requires a single reject matching the first request, so
+                    // keep the first command header and discard the rest.
+                    target = RxTarget::OversizeSignaling;
                     self.protocol_errors = self.protocol_errors.saturating_add(1);
                     emit(
                         &mut effects,
@@ -219,7 +224,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                     }
                 }
                 RxTarget::Ertm(_) => {}
-                RxTarget::None | RxTarget::Discard => {}
+                RxTarget::None | RxTarget::Discard | RxTarget::OversizeSignaling => {}
             }
 
             if let Some(index) = close_channel.take() {
@@ -298,15 +303,34 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                         .rx
                         .received += count;
                 }
+                RxTarget::OversizeSignaling => {
+                    let conn = self.connections[conn_index]
+                        .as_mut()
+                        .ok_or(Error::NotFound)?;
+                    let room = signal::HEADER_LEN - conn.rx.signal_head_len;
+                    let keep = room.min(count);
+                    if keep > 0 {
+                        let head_len = conn.rx.signal_head_len;
+                        conn.rx.signal_head[head_len..head_len + keep]
+                            .copy_from_slice(&data[offset..offset + keep]);
+                        conn.rx.signal_head_len = head_len + keep;
+                    }
+                    conn.rx.received += count;
+                }
             }
             offset += count;
         }
 
-        let (target, _cid) = {
+        let (target, _cid, signal_head, signal_head_len) = {
             let conn = self.connections[conn_index]
                 .as_ref()
                 .ok_or(Error::NotFound)?;
-            (conn.rx.target, conn.rx.cid)
+            (
+                conn.rx.target,
+                conn.rx.cid,
+                conn.rx.signal_head,
+                conn.rx.signal_head_len,
+            )
         };
         self.connections[conn_index]
             .as_mut()
@@ -381,6 +405,19 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 }
             }
             RxTarget::None | RxTarget::Discard => {}
+            RxTarget::OversizeSignaling => {
+                // §4.1: the identifier matches the first request command and a
+                // frame carrying only responses is silently discarded. A
+                // truncated frame is not identifiable, so it is dropped.
+                if signal_head_len == signal::HEADER_LEN
+                    && !signal::is_response(signal_head[0])
+                    && self
+                        .send_signaling_mtu_reject(conn_index, signal_head[1])
+                        .is_err()
+                {
+                    self.protocol_errors = self.protocol_errors.saturating_add(1);
+                }
+            }
         }
 
         if offset < data.len() {
@@ -390,5 +427,175 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         }
 
         Ok(effects)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state_with_link() -> (L2capState<2, 4, 64>, ConnHandle) {
+        let mut state = L2capState::<2, 4, 64>::new(Duration::from_millis(100));
+        let handle = ConnHandle::new(1).unwrap();
+        state.add_connection(handle).unwrap();
+        (state, handle)
+    }
+
+    fn signaling_pdu(payload: &[u8]) -> std::vec::Vec<u8> {
+        let mut pdu = std::vec::Vec::new();
+        pdu.extend_from_slice(&(payload.len() as u16).to_le_bytes());
+        pdu.extend_from_slice(&SIGNALING_CID.to_le_bytes());
+        pdu.extend_from_slice(payload);
+        pdu
+    }
+
+    fn command(code: u8, identifier: u8, data: &[u8]) -> std::vec::Vec<u8> {
+        let mut out = std::vec::Vec::new();
+        out.push(code);
+        out.push(identifier);
+        out.extend_from_slice(&(data.len() as u16).to_le_bytes());
+        out.extend_from_slice(data);
+        out
+    }
+
+    fn poll_signaling(state: &mut L2capState<2, 4, 64>, now: Instant) -> Option<std::vec::Vec<u8>> {
+        let mut out = [0u8; 64];
+        let capacity = out.len();
+        state
+            .poll_tx(&mut out, capacity, now)
+            .map(|tx| out[..tx.len].to_vec())
+    }
+
+    #[test]
+    fn oversized_single_command_gets_mtu_exceeded_reject() {
+        let now = Instant::from_micros(0);
+        let (mut state, handle) = state_with_link();
+
+        let oversized = command(code::ECHO_REQUEST, 0x21, &[0u8; 72]);
+        assert!(oversized.len() > signal::MAX_PDU);
+        let packet = signaling_pdu(&oversized);
+
+        let effects = state
+            .receive(handle, PbFlag::Complete, &packet, now)
+            .unwrap();
+        assert_eq!(
+            effects.as_slice(),
+            &[L2capEvent::RxOverrun {
+                handle,
+                cid: None,
+                owner: OwnerId::UNOWNED,
+            }]
+        );
+
+        let reject = poll_signaling(&mut state, now).expect("expected a Command Reject");
+        assert_eq!(
+            reject,
+            [
+                0x08, 0x00, 0x01, 0x00, // L2CAP header: length 8, CID 0x0001
+                0x01, 0x21, 0x04, 0x00, // Command Reject, identifier 0x21, data length 4
+                0x01, 0x00, // reason 0x0001, signaling MTU exceeded
+                0x40, 0x00, // Reason Data: the local MTU_sig (64)
+            ]
+        );
+        assert!(
+            poll_signaling(&mut state, now).is_none(),
+            "an oversized frame earns exactly one reject"
+        );
+    }
+
+    #[test]
+    fn oversized_multi_command_gets_one_reject_for_the_first_request() {
+        let now = Instant::from_micros(0);
+        let (mut state, handle) = state_with_link();
+
+        let mut oversized = command(code::ECHO_REQUEST, 7, &[0xaa, 0xbb]);
+        oversized.extend_from_slice(&command(code::ECHO_REQUEST, 8, &[0u8; 60]));
+        assert!(oversized.len() > signal::MAX_PDU);
+        let packet = signaling_pdu(&oversized);
+
+        state
+            .receive(handle, PbFlag::Complete, &packet, now)
+            .unwrap();
+
+        let reject = poll_signaling(&mut state, now).expect("expected a Command Reject");
+        assert_eq!(&reject[4..6], &[code::COMMAND_REJECT, 7]);
+        assert_eq!(
+            &reject[8..10],
+            &signal::reject_reason::SIGNALING_MTU_EXCEEDED.to_le_bytes()
+        );
+        assert_eq!(&reject[10..12], &(signal::MAX_PDU as u16).to_le_bytes());
+        assert!(
+            poll_signaling(&mut state, now).is_none(),
+            "a multi-command frame earns a single reject"
+        );
+    }
+
+    #[test]
+    fn oversized_frame_split_across_fragments_gets_one_reject() {
+        let now = Instant::from_micros(0);
+        let (mut state, handle) = state_with_link();
+
+        let packet = signaling_pdu(&command(code::ECHO_REQUEST, 0x30, &[0u8; 72]));
+
+        // The first fragment stops inside the first command header; the rest
+        // arrives in a continuation fragment.
+        state
+            .receive(handle, PbFlag::FirstFlushable, &packet[..6], now)
+            .unwrap();
+        state
+            .receive(handle, PbFlag::Continuing, &packet[6..], now)
+            .unwrap();
+
+        let reject = poll_signaling(&mut state, now).expect("expected a Command Reject");
+        assert_eq!(&reject[4..6], &[code::COMMAND_REJECT, 0x30]);
+        assert_eq!(
+            &reject[8..10],
+            &signal::reject_reason::SIGNALING_MTU_EXCEEDED.to_le_bytes()
+        );
+        assert!(poll_signaling(&mut state, now).is_none());
+    }
+
+    #[test]
+    fn oversized_response_frame_is_silently_discarded() {
+        let now = Instant::from_micros(0);
+        let (mut state, handle) = state_with_link();
+
+        // §4.1: a frame carrying only responses is discarded, not rejected.
+        let oversized = command(code::CONNECTION_RESPONSE, 3, &[0u8; 72]);
+        let packet = signaling_pdu(&oversized);
+        state
+            .receive(handle, PbFlag::Complete, &packet, now)
+            .unwrap();
+
+        assert!(poll_signaling(&mut state, now).is_none());
+    }
+
+    #[test]
+    fn truncated_oversized_frame_is_dropped_without_panic() {
+        let now = Instant::from_micros(0);
+        let (mut state, handle) = state_with_link();
+
+        // The L2CAP header promises an oversized frame, but only two payload
+        // bytes arrive in a complete ACL packet.
+        let mut packet = std::vec::Vec::new();
+        packet.extend_from_slice(&100u16.to_le_bytes());
+        packet.extend_from_slice(&SIGNALING_CID.to_le_bytes());
+        packet.extend_from_slice(&[code::ECHO_REQUEST, 9]);
+
+        assert_eq!(
+            state.receive(handle, PbFlag::Complete, &packet, now),
+            Err(Error::Malformed)
+        );
+        assert!(
+            poll_signaling(&mut state, now).is_none(),
+            "a truncated frame has no identifier to reject"
+        );
+        assert!(state.protocol_errors() >= 1);
+
+        // The connection still serves a well-formed frame afterwards.
+        let echo = signaling_pdu(&command(code::ECHO_REQUEST, 5, &[]));
+        state.receive(handle, PbFlag::Complete, &echo, now).unwrap();
+        let response = poll_signaling(&mut state, now).expect("echo response");
+        assert_eq!(&response[4..6], &[code::ECHO_RESPONSE, 5]);
     }
 }

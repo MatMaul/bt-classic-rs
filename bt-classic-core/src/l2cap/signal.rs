@@ -41,6 +41,11 @@ pub(crate) mod code {
 /// Command Reject reason codes.
 pub(crate) mod reject_reason {
     pub const NOT_UNDERSTOOD: u16 = 0x0000;
+    /// The C-frame was longer than this device's signaling MTU.
+    ///
+    /// The Reason Data field carries the local `MTU_sig` so the peer learns
+    /// the supported limit.
+    pub const SIGNALING_MTU_EXCEEDED: u16 = 0x0001;
     pub const INVALID_CID_IN_REQUEST: u16 = 0x0002;
 }
 
@@ -95,6 +100,25 @@ pub(crate) mod extended_features {
     pub const FCS: u32 = 1 << 5;
     /// The features supported by this implementation.
     pub const SUPPORTED: u32 = ENHANCED_RETRANSMISSION | FCS;
+}
+
+/// Returns whether `code` identifies a signaling response.
+///
+/// When a C-frame exceeds `MTU_sig`, §4.1 requires a single Command Reject
+/// that matches the first request command, but a frame that carries only
+/// responses is silently discarded. The receiver can only inspect the first
+/// command without buffering a frame it has already rejected, so it uses this
+/// classification for that command.
+pub(crate) const fn is_response(code: u8) -> bool {
+    matches!(
+        code,
+        code::COMMAND_REJECT
+            | code::CONNECTION_RESPONSE
+            | code::CONFIGURE_RESPONSE
+            | code::DISCONNECTION_RESPONSE
+            | code::ECHO_RESPONSE
+            | code::INFORMATION_RESPONSE
+    )
 }
 
 /// A decoded signaling command.
@@ -424,6 +448,30 @@ mod tests {
 
         let mut iter = CommandIter::new(&[code::ECHO_REQUEST, 1]);
         assert_eq!(iter.next(), Some(Err(Error::Malformed)));
+    }
+
+    #[test]
+    fn response_codes_are_classified() {
+        for code in [
+            code::COMMAND_REJECT,
+            code::CONNECTION_RESPONSE,
+            code::CONFIGURE_RESPONSE,
+            code::DISCONNECTION_RESPONSE,
+            code::ECHO_RESPONSE,
+            code::INFORMATION_RESPONSE,
+        ] {
+            assert!(is_response(code), "0x{code:02x} is a response");
+        }
+        for code in [
+            code::CONNECTION_REQUEST,
+            code::CONFIGURE_REQUEST,
+            code::DISCONNECTION_REQUEST,
+            code::ECHO_REQUEST,
+            code::INFORMATION_REQUEST,
+            0x7f,
+        ] {
+            assert!(!is_response(code), "0x{code:02x} is not a response");
+        }
     }
 
     #[test]
