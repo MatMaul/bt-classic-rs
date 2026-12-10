@@ -1006,6 +1006,19 @@ mod tests {
     }
 
     #[test]
+    fn pin_reply_length_stays_in_spec_range() {
+        let mut buffer = [0u8; 32];
+        let command = Command::PinCodeRequestReply {
+            addr: BdAddr::new([1, 2, 3, 4, 5, 6]),
+            pin: PinCode::new(&[0xaa; PinCode::MAX_LEN]).unwrap(),
+        };
+        let packet = encoded(&command, &mut buffer);
+        assert_eq!(packet[2], 23);
+        assert_eq!(packet[9], 0x10);
+        assert_eq!(&packet[10..26], &[0xaa; PinCode::MAX_LEN]);
+    }
+
+    #[test]
     fn buffer_too_small_is_reported() {
         let mut buffer = [0u8; 2];
         assert_eq!(

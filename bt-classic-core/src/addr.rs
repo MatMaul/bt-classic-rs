@@ -173,10 +173,11 @@ impl defmt::Format for LinkKey {
     }
 }
 
-/// A legacy PIN code of up to 16 octets.
+/// A legacy PIN code of 1 to 16 octets.
 ///
-/// The PIN is secret material. Its `Debug` and `defmt` representations are
-/// always redacted.
+/// The HCI `PIN_Code_Length` parameter ranges from `0x01` to `0x10`, so empty
+/// PINs are rejected. The PIN is secret material; its `Debug` and `defmt`
+/// representations are always redacted.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, derive_more::Debug)]
 #[debug("PinCode(***)")]
 pub struct PinCode {
@@ -194,9 +195,12 @@ impl PinCode {
         len: 4,
     };
 
-    /// Creates a PIN code from up to 16 octets.
+    /// Creates a PIN code from 1 to 16 octets.
+    ///
+    /// Returns [`Error::InvalidParameter`] for an empty PIN or one longer than
+    /// [`Self::MAX_LEN`].
     pub fn new(bytes: &[u8]) -> Result<Self, Error> {
-        if bytes.len() > Self::MAX_LEN {
+        if bytes.is_empty() || bytes.len() > Self::MAX_LEN {
             return Err(Error::InvalidParameter);
         }
 
@@ -221,6 +225,8 @@ impl PinCode {
     }
 
     /// Returns whether the PIN is empty.
+    ///
+    /// Always `false`: [`Self::new`] rejects empty PINs.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.len == 0
@@ -375,6 +381,8 @@ mod tests {
 
     #[test]
     fn pin_length_is_bounded() {
+        assert_eq!(PinCode::new(b""), Err(Error::InvalidParameter));
+        assert!(PinCode::new(&[0u8; 1]).is_ok());
         assert!(PinCode::new(&[0u8; 16]).is_ok());
         assert_eq!(PinCode::new(&[0u8; 17]), Err(Error::InvalidParameter));
         assert_eq!(PinCode::default().as_bytes(), b"0000");

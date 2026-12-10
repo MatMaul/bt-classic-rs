@@ -193,12 +193,13 @@ fn legacy_pin_and_authentication_update_security_state() {
     assert!(packet[14..].iter().all(|byte| *byte == 0));
     controller.command_status(&mut stack, now, command.opcode(), Status::SUCCESS);
 
-    // An over-long PIN is rejected without consuming the request.
+    // An empty or over-long PIN is rejected without consuming the request.
     controller.pin_code_request(&mut stack, now, PEER);
     assert_eq!(
         stack.poll_event(),
         Some(Event::PinCodeRequest { addr: PEER })
     );
+    assert_eq!(stack.reply_pin(PEER, b""), Err(Error::InvalidParameter));
     assert_eq!(
         stack.reply_pin(PEER, &[0u8; 17]),
         Err(Error::InvalidParameter)
