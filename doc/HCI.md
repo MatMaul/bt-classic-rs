@@ -181,6 +181,17 @@ SCO/eSCO support belongs to the core. Profiles use it as follows:
   with `esco == None`, so the default `ScoParams::cvsd()` cannot accept an eSCO
   request and `ScoParams::transparent_esco` cannot accept an SCO request; a
   mismatch returns `Error::InvalidParameter` before any command is queued.
+- Vol 4 Part E §7.1.26/§7.1.27, Vol 2 Part C §4.6.1, and Vol 2 Part B
+  §6.5.2 forbid SCO while the ACL link uses AES-CCM encryption.
+  `Host::setup_sco` returns `Error::InsufficientSecurity` when the requested
+  `Packet_Type` selects no eSCO packet type, and `Host::accept_sco` returns it
+  for an incoming SCO request; eSCO requests remain allowed. The basic setup
+  command has no explicit link-type field, so an eSCO bit in the mask keeps the
+  request valid even when `ScoParams::transparent_basic` reports
+  `link_type == Sco`. A reserved `Encryption_Enabled` value is treated as
+  AES-CCM (fail closed) because the Host cannot prove the link is safe for SCO.
+  After `accept_sco` returns this error, the pending request is still available
+  for `reject_sco(.., Status::CONNECTION_REJECTED_SECURITY_REASONS)`.
 - The controller performs CVSD encoding/decoding for CVSD links; the
   application/host performs mSBC encoding/decoding for mSBC links.
 - HFP/HSP facades read/write 8 kHz or 16 kHz mono PCM through bounded rings and

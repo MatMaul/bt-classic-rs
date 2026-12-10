@@ -235,11 +235,34 @@ impl<
         self.sco.rx_overruns
     }
 
+    /// Returns whether the ACL link's encryption mode forbids SCO.
+    ///
+    /// Vol 4 Part E §7.1.26/§7.1.27, Vol 2 Part C §4.6.1, and Vol 2 Part B
+    /// §6.5.2 forbid SCO while AES-CCM is in use. A reserved
+    /// `Encryption_Enabled` value blocks SCO as well: the Host cannot prove the
+    /// link is not using AES-CCM, so it fails closed rather than risk sending
+    /// SCO packets on an AES-CCM link.
+    fn acl_blocks_sco(&self, acl_handle: ConnHandle) -> bool {
+        matches!(
+            self.gap
+                .connection(acl_handle)
+                .map(|connection| connection.security.encryption),
+            Some(EncryptionEnabled::OnAesCcm | EncryptionEnabled::Unknown(_))
+        )
+    }
+
     /// Sets up a synchronous link on an established ACL connection.
     ///
     /// The outcome is reported through [`Event::ScoConnected`] or
     /// [`Event::ScoConnectionFailed`]. Only one synchronous link per ACL
     /// connection is supported.
+    ///
+    /// A request whose `Packet_Type` selects no eSCO packet type is refused
+    /// with [`Error::InsufficientSecurity`] when the ACL link uses AES-CCM
+    /// encryption (Vol 4 Part E §7.1.26, Vol 2 Part B §6.5.2). The basic
+    /// command has no link-type field: the controller derives the transport
+    /// from `Packet_Type`, so an eSCO bit keeps the request allowed, including
+    /// the basic [`ScoParams::transparent_basic`] path.
     pub fn setup_sco(
         &mut self,
         now: Instant,
@@ -260,6 +283,14 @@ impl<
                 return Err(Error::InvalidParameter);
             }
             esco.validate()?;
+        }
+        // Vol 4 Part E §7.1.26 requires the controller to reject the setup when
+        // AES-CCM is active and the packet list cannot produce an eSCO
+        // transport. Reject it here first so the caller sees a clear reason.
+        if params.packet_type & ScoParams::ESCO_PACKET_VALID_MASK == 0
+            && self.acl_blocks_sco(handle)
+        {
+            return Err(Error::InsufficientSecurity);
         }
         if self.sco.link_for_acl(handle).is_some()
             || self.sco.pending_setup_for_acl(handle).is_some()
@@ -291,6 +322,12 @@ impl<
     /// packet type. Vol 4 Part E §7.1.27/§7.1.46 require the accept command to
     /// carry at least one packet type for the requested transport; the
     /// controller ignores the other transport's bits.
+    ///
+    /// An incoming SCO request is refused with
+    /// [`Error::InsufficientSecurity`] when the ACL link uses AES-CCM
+    /// encryption (Vol 4 Part E §7.1.27, Vol 2 Part C §4.6.1); eSCO requests
+    /// remain allowed. The pending request is left in place so the caller can
+    /// reject it with `Status::CONNECTION_REJECTED_SECURITY_REASONS`.
     pub fn accept_sco(
         &mut self,
         now: Instant,
@@ -314,6 +351,11 @@ impl<
         }
         if params.packet_type & ScoParams::packet_type_mask(requested) == 0 {
             return Err(Error::InvalidParameter);
+        }
+        // Vol 4 Part E §7.1.27: the Host shall not accept a SCO request while
+        // the ACL link uses AES-CCM. eSCO requests are unaffected.
+        if requested == ScoLinkType::Sco && self.acl_blocks_sco(handle) {
+            return Err(Error::InsufficientSecurity);
         }
 
         let addr = self.sco.pending_incoming[index].addr;
@@ -835,6 +877,149 @@ mod tests {
             })
             .unwrap();
         acl_handle
+    }
+
+    /// Inserts an established ACL connection with the given encryption mode.
+    fn acl_link(stack: &mut TestHost, encryption: EncryptionEnabled) -> ConnHandle {
+        let handle = ConnHandle::new(1).unwrap();
+        let security = SecurityState {
+            encrypted: encryption.is_enabled(),
+            encryption,
+            ..SecurityState::NONE
+        };
+        stack
+            .gap
+            .insert_connection(Connection {
+                handle,
+                addr: BdAddr::new([1, 2, 3, 4, 5, 6]),
+                role: Role::Central,
+                encryption_enabled: encryption.is_enabled(),
+                security,
+                security_procedure: None,
+                pairing_authorized: false,
+                remote_io_capability: None,
+                remote_oob_data_present: 0,
+                remote_authentication_requirements: 0,
+                features: None,
+                extended_features: [None; 2],
+                max_feature_page: 0,
+                version: None,
+                link_info: None,
+                disconnecting: false,
+                outstanding_acl: 0,
+                host_completions: 0,
+            })
+            .expect("free connection slot");
+        handle
+    }
+
+    #[test]
+    fn setup_rejects_sco_on_aes_ccm() {
+        let now = Instant::from_micros(0);
+        let mut stack = ready_host();
+        let acl_handle = acl_link(&mut stack, EncryptionEnabled::OnAesCcm);
+
+        assert_eq!(
+            stack.setup_sco(now, acl_handle, ScoParams::cvsd()),
+            Err(Error::InsufficientSecurity)
+        );
+        assert!(stack.commands.is_empty(), "no command may be sent");
+        assert!(stack.sco.pending_setup_for_acl(acl_handle).is_none());
+    }
+
+    #[test]
+    fn setup_allows_esco_on_aes_ccm() {
+        let esco = EscoParams::transparent(8_000, 60, 13, 0x02);
+        for params in [
+            ScoParams::transparent_esco(esco),
+            // The basic command reaches an eSCO link through the packet-type
+            // mask even though it reports `link_type == Sco`.
+            ScoParams::transparent_basic(esco),
+        ] {
+            let now = Instant::from_micros(0);
+            let mut stack = ready_host();
+            let acl_handle = acl_link(&mut stack, EncryptionEnabled::OnAesCcm);
+
+            assert_eq!(stack.setup_sco(now, acl_handle, params), Ok(()));
+            assert!(stack.poll_command().is_some(), "setup command expected");
+        }
+    }
+
+    #[test]
+    fn setup_allows_sco_on_e0() {
+        let now = Instant::from_micros(0);
+        let mut stack = ready_host();
+        let acl_handle = acl_link(&mut stack, EncryptionEnabled::OnE0);
+
+        assert_eq!(stack.setup_sco(now, acl_handle, ScoParams::cvsd()), Ok(()));
+    }
+
+    #[test]
+    fn setup_rejects_sco_for_an_unknown_encryption_mode() {
+        let now = Instant::from_micros(0);
+        let mut stack = ready_host();
+        let acl_handle = acl_link(&mut stack, EncryptionEnabled::Unknown(0x03));
+
+        assert_eq!(
+            stack.setup_sco(now, acl_handle, ScoParams::cvsd()),
+            Err(Error::InsufficientSecurity)
+        );
+    }
+
+    #[test]
+    fn accept_rejects_sco_on_aes_ccm() {
+        let now = Instant::from_micros(0);
+        let mut stack = ready_host();
+        let acl_handle = pending_request(&mut stack, ScoLinkType::Sco);
+        acl_link(&mut stack, EncryptionEnabled::OnAesCcm);
+
+        assert_eq!(
+            stack.accept_sco(now, acl_handle, ScoParams::cvsd()),
+            Err(Error::InsufficientSecurity)
+        );
+        assert!(stack.commands.is_empty(), "no command may be sent");
+        assert!(
+            stack.sco.pending_incoming_for_acl(acl_handle).is_some(),
+            "the request stays available for reject_sco"
+        );
+    }
+
+    #[test]
+    fn accept_allows_esco_on_aes_ccm() {
+        let now = Instant::from_micros(0);
+        let mut stack = ready_host();
+        let acl_handle = pending_request(&mut stack, ScoLinkType::Esco);
+        acl_link(&mut stack, EncryptionEnabled::OnAesCcm);
+
+        let params = ScoParams::transparent_esco(EscoParams::transparent(8_000, 60, 13, 0x02));
+        assert_eq!(stack.accept_sco(now, acl_handle, params), Ok(()));
+        assert!(matches!(
+            stack.poll_command(),
+            Some(Command::EnhancedAcceptSynchronousConnectionRequest { .. })
+        ));
+    }
+
+    #[test]
+    fn accept_allows_sco_on_e0() {
+        let now = Instant::from_micros(0);
+        let mut stack = ready_host();
+        let acl_handle = pending_request(&mut stack, ScoLinkType::Sco);
+        acl_link(&mut stack, EncryptionEnabled::OnE0);
+
+        assert_eq!(stack.accept_sco(now, acl_handle, ScoParams::cvsd()), Ok(()));
+    }
+
+    #[test]
+    fn accept_rejects_sco_for_an_unknown_encryption_mode() {
+        let now = Instant::from_micros(0);
+        let mut stack = ready_host();
+        let acl_handle = pending_request(&mut stack, ScoLinkType::Sco);
+        acl_link(&mut stack, EncryptionEnabled::Unknown(0x03));
+
+        assert_eq!(
+            stack.accept_sco(now, acl_handle, ScoParams::cvsd()),
+            Err(Error::InsufficientSecurity)
+        );
     }
 
     #[test]

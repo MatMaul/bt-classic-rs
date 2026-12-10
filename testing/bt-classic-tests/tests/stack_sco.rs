@@ -4,7 +4,8 @@ mod support;
 
 use bt_classic_core::{
     ConnHandle, DefaultHost, Error, EscoParams, Event, HostConfig, Instant, PacketStatusFlag,
-    ScoHeader, ScoLinkType, ScoParams, Status, VoiceSetting, hci::codes::op,
+    ScoHeader, ScoLinkType, ScoParams, Status, VoiceSetting, hci::EncryptionEnabled,
+    hci::codes::op,
 };
 use support::fake_controller::FakeController;
 use support::stack::{PEER_A, establish_link, initialized, initialized_with, service_sco_commands};
@@ -96,6 +97,21 @@ fn establish_sco(
         }
     }
     assert!(connected, "expected an ScoConnected event");
+}
+
+/// Moves the established ACL link to the requested encryption mode without
+/// leaving any pending host-side procedure or event behind.
+fn set_encryption(
+    stack: &mut DefaultHost,
+    controller: &FakeController,
+    now: Instant,
+    encryption: EncryptionEnabled,
+) {
+    // A v2 event with a usable key size also suppresses the follow-up
+    // `Read Encryption Key Size` command, so the next `poll_commands` only
+    // sees the command under test.
+    controller.encryption_change_v2(stack, now, Status::SUCCESS, acl_handle(), encryption, 16);
+    while stack.poll_event().is_some() {}
 }
 
 #[test]
@@ -203,6 +219,131 @@ fn transparent_basic_setup_sends_transparent_air_and_linear_input() {
         "16-bit input samples"
     );
     assert_eq!(voice_setting, 0x0063);
+}
+
+#[test]
+fn sco_setup_is_rejected_on_an_aes_ccm_link() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = connected(&controller, now);
+    set_encryption(&mut stack, &controller, now, EncryptionEnabled::OnAesCcm);
+
+    assert_eq!(
+        stack.setup_sco(now, acl_handle(), ScoParams::default()),
+        Err(Error::InsufficientSecurity)
+    );
+    assert!(
+        controller.poll_commands(&mut stack).is_empty(),
+        "no setup command may be sent"
+    );
+}
+
+#[test]
+fn esco_setup_is_allowed_on_an_aes_ccm_link() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = connected(&controller, now);
+    set_encryption(&mut stack, &controller, now, EncryptionEnabled::OnAesCcm);
+
+    let params = ScoParams::transparent_esco(EscoParams::transparent(8_000, 60, 13, 0x02));
+    assert_eq!(stack.setup_sco(now, acl_handle(), params), Ok(()));
+    let commands = controller.poll_commands(&mut stack);
+    assert_eq!(commands.len(), 1);
+    assert_eq!(
+        commands[0].opcode,
+        op::ENHANCED_SETUP_SYNCHRONOUS_CONNECTION
+    );
+}
+
+#[test]
+fn sco_setup_is_allowed_on_an_e0_link() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = connected(&controller, now);
+    set_encryption(&mut stack, &controller, now, EncryptionEnabled::OnE0);
+
+    assert_eq!(
+        stack.setup_sco(now, acl_handle(), ScoParams::default()),
+        Ok(())
+    );
+}
+
+#[test]
+fn incoming_sco_request_cannot_be_accepted_on_an_aes_ccm_link() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = connected(&controller, now);
+    set_encryption(&mut stack, &controller, now, EncryptionEnabled::OnAesCcm);
+    stack.set_sco_acceptance(true);
+
+    controller.connection_request(
+        &mut stack,
+        now,
+        PEER_A,
+        bt_classic_core::ClassOfDevice::UNSPECIFIED,
+        ScoLinkType::Sco.to_hci(),
+    );
+    assert!(matches!(
+        stack.poll_event(),
+        Some(Event::ScoConnectionRequest {
+            link_type: ScoLinkType::Sco,
+            ..
+        })
+    ));
+
+    assert_eq!(
+        stack.accept_sco(now, acl_handle(), ScoParams::default()),
+        Err(Error::InsufficientSecurity)
+    );
+    assert!(
+        controller.poll_commands(&mut stack).is_empty(),
+        "no accept command may be sent"
+    );
+
+    // The request is still pending, so the application can reject it with the
+    // reason the core reported instead of waiting for the accept timeout.
+    stack
+        .reject_sco(acl_handle(), Status::CONNECTION_REJECTED_SECURITY_REASONS)
+        .unwrap();
+    let commands = controller.poll_commands(&mut stack);
+    assert_eq!(commands.len(), 1);
+    assert_eq!(
+        commands[0].opcode,
+        op::REJECT_SYNCHRONOUS_CONNECTION_REQUEST
+    );
+}
+
+#[test]
+fn incoming_esco_request_can_be_accepted_on_an_aes_ccm_link() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = connected(&controller, now);
+    set_encryption(&mut stack, &controller, now, EncryptionEnabled::OnAesCcm);
+    stack.set_sco_acceptance(true);
+
+    controller.connection_request(
+        &mut stack,
+        now,
+        PEER_A,
+        bt_classic_core::ClassOfDevice::UNSPECIFIED,
+        ScoLinkType::Esco.to_hci(),
+    );
+    assert!(matches!(
+        stack.poll_event(),
+        Some(Event::ScoConnectionRequest {
+            link_type: ScoLinkType::Esco,
+            ..
+        })
+    ));
+
+    let params = ScoParams::transparent_esco(EscoParams::transparent(8_000, 60, 13, 0x02));
+    assert_eq!(stack.accept_sco(now, acl_handle(), params), Ok(()));
+    let commands = controller.poll_commands(&mut stack);
+    assert_eq!(commands.len(), 1);
+    assert_eq!(
+        commands[0].opcode,
+        op::ENHANCED_ACCEPT_SYNCHRONOUS_CONNECTION_REQUEST
+    );
 }
 
 #[test]
