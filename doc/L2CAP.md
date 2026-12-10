@@ -326,7 +326,8 @@ media when configured.
   extended control field, SAR, MPS-boundary rules, and FCS.
 - The reliability state machine covers sequence assignment, retransmission,
   duplicate discard, reordering recovery, RR/RNR, retransmission/monitor timers,
-  maximum transmit, flush recovery, and per-channel counters.
+  maximum transmit (`MaxTransmit = 0` means unlimited), flush recovery, and
+  per-channel counters.
 - Several channels may share a PSM; each negotiates its own mode, parameters,
   windows, and timers.
 - The signaling channel remains in basic mode.
@@ -413,6 +414,13 @@ media when configured.
   retransmission and monitor timeout fields zero in their Configure Request.
   `parse_config_options` reads zero as "use the default" instead of rejecting the
   request; rejecting it stalls the configuration procedure.
+- **ERTM infinite retransmissions:** in Enhanced Retransmission mode
+  `MaxTransmit = 0` means unlimited retransmissions (Core Vol 3 Part A §5.4).
+  `ErtmParams::is_valid` accepts it, the parser accepts it in a peer's
+  Configure Request, and the retransmission and monitor (`WAIT_F`) close checks
+  are skipped so a zero-`MaxTransmit` channel never closes on the retry limit.
+  Set `max_transmit: ERTM_INFINITE_MAX_TRANSMIT` (or `0`) to request it locally;
+  `0` is invalid only in legacy Retransmission mode, which is not implemented.
 - **Unacceptable configuration parameters:** a responder that answers
   `Unacceptable Parameters` must keep the channel in the configuration state so
   the requester can retry; the configuration deadline still bounds it. Removing

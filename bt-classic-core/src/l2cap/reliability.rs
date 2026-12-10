@@ -586,6 +586,8 @@ impl ErtmChannel {
         {
             return ErtmTimeout::None;
         }
+        // MaxTransmit = 0 means infinite retransmissions (CORE-ERTM-003); it
+        // must never trip the I-frame retry limit.
         if self.max_transmit != 0 && self.tx_counts[usize::from(self.base_seq)] >= self.max_transmit
         {
             self.counters.max_transmit_exceeded =

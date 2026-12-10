@@ -571,6 +571,38 @@ fn maximum_transmit_limit_closes_the_channel() {
 }
 
 #[test]
+fn zero_max_transmit_never_closes_the_channel() {
+    let sdu = [0x77u8; 150];
+    // MaxTransmit 0 means infinite retransmissions in ERTM (§5.4).
+    let (mut pair, cid_a, _) = establish_pair(1024, params(4, 64, 0, 200, 1_000));
+    pair.a.l2cap_send(cid_a, &sdu).unwrap();
+    while pair.poll_pdu(true).is_some() {}
+
+    // The Retransmission Timer expiry sends the first poll (RetryCount := 1).
+    pair.now = pair.now.wrapping_add(Duration::from_millis(250));
+    pair.a.handle_timeout(pair.now);
+    let polls = poll_all(&mut pair, true);
+    assert_eq!(polls.len(), 1);
+    assert!(ertm::poll(&polls[0].2));
+
+    // Exceed the finite retry limit that would close a MaxTransmit=3 channel:
+    // every Monitor expiry resends the poll and the channel stays open.
+    for expected in 1..=6 {
+        pair.now = pair.now.wrapping_add(Duration::from_millis(1_000));
+        pair.a.handle_timeout(pair.now);
+        let polls = poll_all(&mut pair, true);
+        assert_eq!(polls.len(), 1, "the poll was not resent");
+        assert!(ertm::poll(&polls[0].2));
+        assert_eq!(pair.a.l2cap_ertm_totals().monitor_timeouts, expected);
+        assert_eq!(pair.a.l2cap_ertm_totals().max_transmit_exceeded, 0);
+        assert!(
+            pair.a.l2cap_channel(cid_a).is_some(),
+            "the channel closed despite MaxTransmit = 0 (infinite)"
+        );
+    }
+}
+
+#[test]
 fn flush_aborts_the_sdu_and_reports_the_lost_range() {
     let sdu = [0x66u8; 150];
     let (mut pair, cid_a, cid_b) = establish_pair(1024, params(4, 64, 3, 200, 12_000));

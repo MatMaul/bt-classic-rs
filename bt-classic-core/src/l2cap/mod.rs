@@ -190,6 +190,13 @@ pub const ERTM_DEFAULT_TX_WINDOW: u8 = ERTM_MAX_TX_WINDOW;
 /// The default ERTM maximum transmit count.
 pub const ERTM_DEFAULT_MAX_TRANSMIT: u8 = 3;
 
+/// The ERTM `MaxTransmit` value that requests unlimited retransmissions.
+///
+/// In Enhanced Retransmission mode a `MaxTransmit` of zero means infinite
+/// retransmissions (Core Vol 3 Part A §5.4). It is invalid only in legacy
+/// Retransmission mode, which this stack does not implement.
+pub const ERTM_INFINITE_MAX_TRANSMIT: u8 = 0;
+
 /// The default ERTM retransmission timeout, in milliseconds.
 pub const ERTM_DEFAULT_RETRANSMISSION_TIMEOUT: u16 = ERTM_MIN_RETRANSMISSION_TIMEOUT;
 
@@ -310,7 +317,11 @@ impl core::ops::BitOr for L2capModeMask {
 pub struct ErtmParams {
     /// Transmit window size (1-63).
     pub tx_window: u8,
-    /// Maximum number of transmissions (1-255).
+    /// Maximum number of transmissions (0-255).
+    ///
+    /// In Enhanced Retransmission mode zero means unlimited retransmissions
+    /// (see [`ERTM_INFINITE_MAX_TRANSMIT`]). A non-zero value caps the retries
+    /// of both I-frames and the WAIT_F poll before the channel closes.
     pub max_transmit: u8,
     /// Retransmission timeout in milliseconds (200-12000).
     pub retransmission_timeout: u16,
@@ -338,13 +349,14 @@ impl ErtmParams {
 
     /// Returns whether every field is within the specification range.
     ///
-    /// The MPS is additionally required to be non-zero; upper bounds relative
-    /// to the local MTU are checked when a channel is created.
+    /// `max_transmit` is accepted over its full range, including zero, which
+    /// means unlimited retransmissions in Enhanced Retransmission mode. The MPS
+    /// is additionally required to be non-zero; upper bounds relative to the
+    /// local MTU are checked when a channel is created.
     #[must_use]
     pub const fn is_valid(&self) -> bool {
         self.tx_window >= ERTM_MIN_TX_WINDOW
             && self.tx_window <= ERTM_MAX_TX_WINDOW
-            && self.max_transmit >= 1
             && self.retransmission_timeout >= ERTM_MIN_RETRANSMISSION_TIMEOUT
             && self.retransmission_timeout <= ERTM_MAX_RETRANSMISSION_TIMEOUT
             && self.monitor_timeout >= ERTM_MIN_MONITOR_TIMEOUT

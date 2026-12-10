@@ -522,6 +522,7 @@ fn mark_failure(options: &mut ConfigOptions, result: u16, raw: &[u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::l2cap::ERTM_INFINITE_MAX_TRANSMIT;
 
     #[test]
     fn command_iter_parses_multiple_commands() {
@@ -707,7 +708,6 @@ mod tests {
         for (offset, value) in [
             (3, 0u8),  // TX window below minimum
             (3, 64),   // TX window above maximum
-            (4, 0),    // Max Transmit below minimum
             (5, 0xc7), // Retransmission timeout (199 ms)
             (7, 0xe7), // Monitor timeout (999 ms)
             (9, 0x00), // MPS 0
@@ -731,6 +731,24 @@ mod tests {
             );
             assert_eq!(options.echo.as_slice(), &data[..], "offset {offset}");
         }
+    }
+
+    #[test]
+    fn config_options_accept_zero_max_transmit_as_infinite() {
+        // In Enhanced Retransmission mode MaxTransmit 0 means unlimited
+        // retransmissions (Core Vol 3 Part A §5.4), so a peer may request it.
+        let mut data = ERTM_OPTION;
+        data[4] = ERTM_INFINITE_MAX_TRANSMIT;
+        let options = parse_config_options(&data).unwrap();
+        assert_eq!(options.result, config_result::SUCCESS);
+        assert!(options.echo.is_empty());
+        assert!(!options.rfc_rejected);
+        assert_eq!(
+            options.mode,
+            Some(super::super::L2capMode::EnhancedRetransmission)
+        );
+        let params = options.ertm.expect("ERTM parameters");
+        assert_eq!(params.max_transmit, 0);
     }
 
     #[test]
