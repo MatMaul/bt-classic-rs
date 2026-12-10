@@ -389,6 +389,17 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
 
         match target {
             RxTarget::Signaling => {
+                // If a previous frame was retained because the TX queue was full,
+                // try to answer it now (the ACL path may have drained in the
+                // meantime) before queueing this frame behind it. Do not resume
+                // while a PDU is mid-fragment: a resumed command can remove a
+                // channel and drop that PDU.
+                if self.connections[conn_index]
+                    .as_ref()
+                    .is_some_and(|conn| conn.tx_active.is_none())
+                {
+                    self.service_deferred(conn_index, now, &mut effects);
+                }
                 let mut pdu = [0u8; signal::MAX_PDU];
                 let length = {
                     let conn = self.connections[conn_index]

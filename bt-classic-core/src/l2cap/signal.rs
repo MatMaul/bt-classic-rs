@@ -161,6 +161,13 @@ impl<'a> CommandIter<'a> {
             failed: false,
         }
     }
+
+    /// The command bytes not yet yielded, so a caller can retain the tail of a
+    /// frame it cannot process yet.
+    #[must_use]
+    pub(crate) const fn remaining(&self) -> &'a [u8] {
+        self.rest
+    }
 }
 
 impl<'a> Iterator for CommandIter<'a> {

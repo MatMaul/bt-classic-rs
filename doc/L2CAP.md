@@ -79,6 +79,13 @@ Implementation details:
   frame gets one reject. A frame whose first command is a response is silently
   discarded (§4.1), and a truncated frame has no identifier to reject, so it
   is dropped and counted as a protocol error.
+- A C-frame may carry several commands and every request in it is answered
+  (§4, §4.1). The outbound signaling queue is sized for the largest legal frame
+  (`MTU_sig / 4` minimum-size commands) plus the single outstanding local
+  Request, which shares the queue. If it is still full, the remaining commands
+  are retained in order and resumed as the ACL TX path frees slots: a full
+  queue is flow control, not a protocol error, and no command is dropped while
+  it fits the retained buffer.
 - Multi-byte fields are little-endian; enforce the signaled length exactly.
 
 ## Channel state machine

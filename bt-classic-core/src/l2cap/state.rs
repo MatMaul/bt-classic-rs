@@ -37,7 +37,27 @@ mod tx;
 pub(crate) const MAX_PSMS: usize = 8;
 
 /// Maximum number of signaling PDUs waiting to be sent per connection.
-const MAX_SIGNALING_TX: usize = 4;
+///
+/// A legal C-frame can carry up to `MTU_sig / 4` minimum-size commands and each
+/// command is answered by at least one PDU (§4, §4.1). One further slot is
+/// reserved for the single outstanding local request, which shares this queue,
+/// so a full inbound C-frame can always be answered while that request waits.
+const MAX_SIGNALING_TX: usize = MAX_PDU / 4 + 1;
+
+/// Bytes of inbound commands retained when the signaling TX queue is full.
+///
+/// The queue above already holds one full C-frame's responses. This buffer keeps
+/// the tail of a frame that still does not fit plus the next frame that arrives
+/// before the ACL TX path frees a slot, so commands are processed as room frees
+/// instead of being dropped.
+const MAX_DEFERRED_SIGNALING: usize = 2 * MAX_PDU;
+
+/// The most signaling PDUs one inbound command can emit.
+///
+/// A command is answered with a response and may also complete a connection, a
+/// mode switch, or a disconnection that queues one replacement request *and*
+/// answers a sibling's deferred Configure Response.
+const SIGNALING_PDUS_PER_COMMAND: usize = 3;
 
 /// Maximum number of application events produced by one operation.
 pub(crate) const MAX_EFFECTS: usize = 16;
@@ -262,6 +282,9 @@ struct ConnectionState {
     pending: Option<PendingRequest>,
     signal_rx: Vec<u8, MAX_PDU>,
     signal_tx: Deque<SignalPdu, MAX_SIGNALING_TX>,
+    /// Commands from a C-frame that could not be answered yet because the TX
+    /// queue was full. They are processed, in order, as slots free.
+    deferred_signaling: Vec<u8, MAX_DEFERRED_SIGNALING>,
     tx_active: Option<TxActive>,
     rx: RxPdu,
 }
@@ -275,6 +298,7 @@ impl ConnectionState {
             pending: None,
             signal_rx: Vec::new(),
             signal_tx: Deque::new(),
+            deferred_signaling: Vec::new(),
             tx_active: None,
             rx: RxPdu::new(),
         }
@@ -455,6 +479,9 @@ pub(crate) struct L2capState<
     ertx: Duration,
     protocol_errors: u32,
     removed_ertm: ErtmCounters,
+    /// Effects produced while retained inbound commands are resumed from the TX
+    /// path, where the original `receive` call can no longer return them.
+    deferred_effects: Effects,
 }
 
 impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: usize>
@@ -476,6 +503,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             ertx: ertx.clamp(MIN_ERTX, MAX_ERTX),
             protocol_errors: 0,
             removed_ertm: ErtmCounters::default(),
+            deferred_effects: Effects::new(),
         }
     }
 

@@ -13,10 +13,108 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         now: Instant,
         effects: &mut Effects,
     ) -> Result<(), Error> {
-        for command in CommandIter::new(pdu) {
-            self.handle_command(conn_index, command?, now, effects)?;
+        // Retained commands must be answered before this frame so the peer's
+        // command order is preserved. Queue the frame behind them.
+        if self.connections[conn_index]
+            .as_ref()
+            .is_some_and(|conn| !conn.deferred_signaling.is_empty())
+        {
+            self.retain_signaling(conn_index, pdu, effects);
+            return Ok(());
+        }
+
+        let mut rest = pdu;
+        while !rest.is_empty() {
+            // A command can emit a response and, when it completes a connection
+            // or a mode switch, one replacement request. Leave room for both so
+            // a full queue never aborts the frame part-way through a command;
+            // the untouched tail is retained and resumed instead (§4, §4.1).
+            if !self.signaling_has_room(conn_index) {
+                self.retain_signaling(conn_index, rest, effects);
+                return Ok(());
+            }
+
+            let mut commands = CommandIter::new(rest);
+            let Some(command) = commands.next() else {
+                break;
+            };
+            let command = command?;
+            rest = commands.remaining();
+            self.handle_command(conn_index, command, now, effects)?;
         }
         Ok(())
+    }
+
+    /// Whether the signaling queue can accept the PDUs one more command may
+    /// emit.
+    fn signaling_has_room(&self, conn_index: usize) -> bool {
+        self.connections
+            .get(conn_index)
+            .and_then(|slot| slot.as_ref())
+            .is_some_and(|conn| {
+                conn.signal_tx.len() + SIGNALING_PDUS_PER_COMMAND <= MAX_SIGNALING_TX
+            })
+    }
+
+    /// Retains commands that cannot be answered yet.
+    ///
+    /// They are processed as the ACL TX path frees signaling slots, so a legal
+    /// C-frame is never abandoned part-way through. The buffer is bounded; a
+    /// peer that floods C-frames faster than they can be transmitted eventually
+    /// overruns it, which is reported as an RX overrun, not as a protocol error.
+    fn retain_signaling(&mut self, conn_index: usize, rest: &[u8], effects: &mut Effects) {
+        let Some(conn) = self.connections[conn_index].as_mut() else {
+            return;
+        };
+        if conn.deferred_signaling.extend_from_slice(rest).is_err() {
+            let handle = conn.handle;
+            emit(
+                effects,
+                L2capEvent::RxOverrun {
+                    handle,
+                    cid: None,
+                    owner: OwnerId::UNOWNED,
+                },
+            );
+        }
+    }
+
+    /// Resumes retained inbound commands once the TX queue has room.
+    ///
+    /// Called from [`poll_tx`](Self::poll_tx), where a signaling slot becomes
+    /// free. Effects are collected in `deferred_effects` for the host to
+    /// deliver after the poll.
+    pub(super) fn service_deferred(
+        &mut self,
+        conn_index: usize,
+        now: Instant,
+        effects: &mut Effects,
+    ) {
+        let mut buf = [0u8; MAX_DEFERRED_SIGNALING];
+        let len = {
+            let Some(conn) = self.connections[conn_index].as_mut() else {
+                return;
+            };
+            if conn.deferred_signaling.is_empty() {
+                return;
+            }
+            let len = conn.deferred_signaling.len();
+            buf[..len].copy_from_slice(&conn.deferred_signaling);
+            conn.deferred_signaling.clear();
+            len
+        };
+        if self
+            .process_signaling(conn_index, &buf[..len], now, effects)
+            .is_err()
+        {
+            self.protocol_errors = self.protocol_errors.saturating_add(1);
+        }
+    }
+
+    /// Takes the effects produced while resuming retained commands from the TX
+    /// path.
+    pub(crate) fn take_deferred_effects(&mut self) -> Effects {
+        core::mem::take(&mut self.deferred_effects)
     }
 
     pub(super) fn handle_command(
@@ -2746,5 +2844,223 @@ mod tests {
         );
         assert_eq!(state.protocol_errors, 0);
         assert!(state.channels.iter().flatten().next().is_none());
+    }
+
+    fn linked_state() -> (L2capState<2, 4, 64>, ConnHandle) {
+        let mut state =
+            L2capState::<2, 4, 64>::new(Duration::from_secs(30), Duration::from_secs(300));
+        let handle = ConnHandle::new(1).unwrap();
+        state.add_connection(handle).unwrap();
+        (state, handle)
+    }
+
+    /// Builds a signaling frame payload from several commands.
+    fn frame(commands: &[std::vec::Vec<u8>]) -> std::vec::Vec<u8> {
+        let mut payload = std::vec::Vec::new();
+        for command in commands {
+            payload.extend_from_slice(command);
+        }
+        payload
+    }
+
+    fn poll_all_signaling(
+        state: &mut L2capState<2, 4, 64>,
+        now: Instant,
+    ) -> std::vec::Vec<std::vec::Vec<u8>> {
+        let mut pdus = std::vec::Vec::new();
+        loop {
+            let mut out = [0u8; 64];
+            let capacity = out.len();
+            let Some(tx) = state.poll_tx(&mut out, capacity, now) else {
+                break;
+            };
+            assert_eq!(tx.pb, PbFlag::Complete);
+            pdus.push(out[..tx.len].to_vec());
+        }
+        pdus
+    }
+
+    /// A C-frame may carry up to `MTU_sig / 4` minimum-size commands (§4).
+    /// Every Echo Request in such a frame must be answered, in order, even
+    /// though the old four-slot queue could hold only a quarter of them.
+    #[test]
+    fn full_echo_frame_is_answered_without_dropping_commands() {
+        let now = Instant::from_micros(0);
+        let (mut state, handle) = linked_state();
+
+        // 16 four-octet Echo Requests fill the 64-octet MTU_sig exactly.
+        let commands: std::vec::Vec<_> = (1..=16u8)
+            .map(|identifier| command(code::ECHO_REQUEST, identifier, &[]))
+            .collect();
+        state
+            .receive(
+                handle,
+                PbFlag::Complete,
+                &signal_pdu(&frame(&commands)),
+                now,
+            )
+            .unwrap();
+
+        let conn_index = state.connection_index(handle).unwrap();
+        {
+            let conn = state.connections[conn_index].as_ref().unwrap();
+            assert!(
+                conn.deferred_signaling.len() <= 4,
+                "at most one four-octet command waits for a slot"
+            );
+        }
+        assert_eq!(state.protocol_errors, 0, "a full queue is flow control");
+
+        let responses = poll_all_signaling(&mut state, now);
+        assert_eq!(responses.len(), 16, "every Echo Request must be answered");
+        for (offset, response) in responses.iter().enumerate() {
+            assert_eq!(response[4], code::ECHO_RESPONSE);
+            assert_eq!(response[5], offset as u8 + 1, "responses stay in order");
+        }
+
+        let conn = state.connections[conn_index].as_ref().unwrap();
+        assert!(conn.signal_tx.is_empty());
+        assert!(conn.deferred_signaling.is_empty());
+        assert_eq!(state.protocol_errors, 0);
+    }
+
+    /// The response queue is shared with the single outstanding local request.
+    /// A full inbound frame plus that request must still be answered; a command
+    /// that does not fit yet is retained and resumed as TX slots free.
+    #[test]
+    fn shared_queue_keeps_a_local_request_and_answers_a_full_frame() {
+        let now = Instant::from_micros(0);
+        let (mut state, handle) = linked_state();
+        state
+            .connect_with(handle, TEST_PSM, L2capChannelParams::basic(MIN_MTU), now)
+            .unwrap();
+        let conn_index = state.connection_index(handle).unwrap();
+        assert_eq!(
+            state.connections[conn_index]
+                .as_ref()
+                .unwrap()
+                .signal_tx
+                .len(),
+            1,
+            "the local Connection Request occupies the first slot"
+        );
+
+        let commands: std::vec::Vec<_> = (1..=16u8)
+            .map(|identifier| command(code::ECHO_REQUEST, identifier, &[]))
+            .collect();
+        state
+            .receive(
+                handle,
+                PbFlag::Complete,
+                &signal_pdu(&frame(&commands)),
+                now,
+            )
+            .unwrap();
+
+        // The last two commands still wait for room, but they are retained, not
+        // dropped.
+        let conn = state.connections[conn_index].as_ref().unwrap();
+        assert_eq!(conn.deferred_signaling.len(), 8);
+        assert_eq!(state.protocol_errors, 0, "a full queue is flow control");
+
+        let responses = poll_all_signaling(&mut state, now);
+        assert_eq!(responses.len(), 17, "the request and all 16 responses");
+        assert_eq!(responses[0][4], code::CONNECTION_REQUEST);
+        for (offset, response) in responses[1..].iter().enumerate() {
+            assert_eq!(response[4], code::ECHO_RESPONSE);
+            assert_eq!(response[5], offset as u8 + 1, "responses stay in order");
+        }
+
+        let conn = state.connections[conn_index].as_ref().unwrap();
+        assert!(conn.signal_tx.is_empty());
+        assert!(
+            conn.deferred_signaling.is_empty(),
+            "the retained command must be resumed, not lost"
+        );
+        assert!(
+            conn.pending.is_some(),
+            "the local transaction stays outstanding"
+        );
+        assert_eq!(state.protocol_errors, 0);
+    }
+
+    /// A command resumed from the TX path can produce application events, which
+    /// are returned through `deferred_effects` because the original `receive`
+    /// call is already gone.
+    #[test]
+    fn effects_from_a_resumed_command_are_returned_from_the_tx_path() {
+        let now = Instant::from_micros(0);
+        let (mut state, handle, local_cid) = settled_config(ChannelDirection::Inbound);
+        let conn_index = state.connection_index(handle).unwrap();
+        let index = state
+            .channels
+            .iter()
+            .position(|slot| {
+                slot.as_ref()
+                    .is_some_and(|channel| channel.local_cid == local_cid)
+            })
+            .unwrap();
+        // The local direction is already configured; the peer's request opens it.
+        state.channels[index]
+            .as_mut()
+            .unwrap()
+            .local_cfg_rsp_received = true;
+
+        let commands: std::vec::Vec<_> = (1..=16u8)
+            .map(|identifier| command(code::ECHO_REQUEST, identifier, &[]))
+            .collect();
+        state
+            .receive(
+                handle,
+                PbFlag::Complete,
+                &signal_pdu(&frame(&commands)),
+                now,
+            )
+            .unwrap();
+        state
+            .receive(
+                handle,
+                PbFlag::Complete,
+                &ertm_configure_request(local_cid, 99),
+                now,
+            )
+            .unwrap();
+        assert!(
+            !state.connections[conn_index]
+                .as_ref()
+                .unwrap()
+                .deferred_signaling
+                .is_empty(),
+            "the Configure Request waits behind the queued responses"
+        );
+
+        let mut events = std::vec::Vec::new();
+        loop {
+            let mut out = [0u8; 64];
+            let capacity = out.len();
+            let Some(tx) = state.poll_tx(&mut out, capacity, now) else {
+                break;
+            };
+            assert_eq!(tx.pb, PbFlag::Complete);
+            events.extend(state.take_deferred_effects());
+        }
+        events.extend(state.take_deferred_effects());
+
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                L2capEvent::ChannelOpened { cid, .. }
+                    if *cid == ChannelId::from_raw(local_cid)
+            )),
+            "a resumed command's effects must reach the host: {events:?}"
+        );
+        assert_eq!(state.protocol_errors, 0);
+        assert!(
+            state.connections[conn_index]
+                .as_ref()
+                .unwrap()
+                .deferred_signaling
+                .is_empty()
+        );
     }
 }

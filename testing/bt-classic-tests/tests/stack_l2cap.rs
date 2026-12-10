@@ -580,6 +580,68 @@ fn oversized_signaling_frame_gets_mtu_exceeded_reject() {
 }
 
 #[test]
+fn multi_command_signaling_frame_is_answered_in_full() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized(&controller, now);
+    let handle = ConnHandle::new(12).unwrap();
+    establish_link(&mut stack, &controller, now, handle, PEER_A);
+    drain(&mut stack);
+
+    // One C-frame carrying eight minimum-size commands. The old four-slot TX
+    // queue answered only the first four and dropped the rest.
+    let mut frame = Vec::new();
+    for identifier in 1..=8u8 {
+        frame.extend_from_slice(&signal_command(0x08, identifier, &[identifier]));
+    }
+    inject_signaling(&mut stack, now, handle, &frame);
+
+    for identifier in 1..=8u8 {
+        let response = poll_pdu(&mut stack, &controller, now);
+        assert_eq!(response[4], 0x09, "Echo Response");
+        assert_eq!(response[5], identifier, "responses stay in order");
+        assert_eq!(&response[8..], &[identifier], "echo data is returned");
+    }
+    assert!(stack.poll_acl(&mut [0u8; 1024]).is_none());
+    assert_eq!(stack.l2cap_protocol_errors(), 0);
+}
+
+#[test]
+fn multi_command_frame_is_answered_behind_a_local_request() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized(&controller, now);
+    let handle = ConnHandle::new(13).unwrap();
+    establish_link(&mut stack, &controller, now, handle, PEER_A);
+    drain(&mut stack);
+
+    // The local Connection Request shares the signaling queue with the
+    // responses to the peer's frame.
+    stack
+        .l2cap_connect(now, handle, bt_classic_core::Psm::new(PSM).unwrap())
+        .unwrap();
+
+    // A full 64-octet C-frame of 16 four-octet Echo Requests. With the local
+    // request queued, the last command only fits once a slot frees, so it is
+    // retained and resumed rather than dropped.
+    let mut frame = Vec::new();
+    for identifier in 1..=16u8 {
+        frame.extend_from_slice(&signal_command(0x08, identifier, &[]));
+    }
+    inject_signaling(&mut stack, now, handle, &frame);
+
+    let request = poll_pdu(&mut stack, &controller, now);
+    assert_eq!(request[4], 0x02, "the local Connection Request goes first");
+    for identifier in 1..=16u8 {
+        let response = poll_pdu(&mut stack, &controller, now);
+        assert_eq!(response[4], 0x09, "Echo Response {identifier}");
+        assert_eq!(response[5], identifier, "responses stay in order");
+    }
+    assert!(stack.poll_acl(&mut [0u8; 1024]).is_none());
+    assert_eq!(stack.l2cap_protocol_errors(), 0);
+}
+
+#[test]
 fn malformed_pdu_is_rejected_and_stack_remains_usable() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();

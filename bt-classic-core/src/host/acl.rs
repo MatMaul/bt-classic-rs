@@ -51,7 +51,12 @@ impl<
             });
         }
 
-        let tx = self.l2cap.poll_tx(out, max, self.now)?;
+        let tx = self.l2cap.poll_tx(out, max, self.now);
+        // Effects produced while resuming retained inbound commands from the TX
+        // path are delivered even when this poll produced no fragment.
+        let deferred = self.l2cap.take_deferred_effects();
+        self.push_l2cap_effects(deferred);
+        let tx = tx?;
         self.note_acl_sent(tx.handle);
         trace!(
             "hci",

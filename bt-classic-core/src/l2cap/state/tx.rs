@@ -20,6 +20,22 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 continue;
             };
 
+            // A completed signaling PDU frees a slot, so retry commands retained
+            // from an earlier C-frame before choosing the next source. Only do
+            // this between PDUs: resuming could remove a channel and drop the
+            // PDU that is currently being fragmented. The effects they produce
+            // are delivered by the host after this poll.
+            if self.connections[conn_index]
+                .as_ref()
+                .is_some_and(|conn| conn.tx_active.is_none())
+            {
+                let mut resumed = Effects::new();
+                self.service_deferred(conn_index, now, &mut resumed);
+                for effect in resumed {
+                    let _ = self.deferred_effects.push(effect);
+                }
+            }
+
             let source = match self.connections[conn_index]
                 .as_ref()
                 .and_then(|conn| conn.tx_active)
