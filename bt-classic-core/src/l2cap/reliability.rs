@@ -143,6 +143,10 @@ pub(crate) struct ErtmChannel {
     rx_window: u8,
     max_transmit: u8,
     retransmission_timeout: Duration,
+    // Kept for the P=1 poll handshake (CORE-ERTM-002). The Monitor Timer only
+    // detects lost S-frames sent with P=1, so it is not armed until polls are
+    // implemented; ordinary unacknowledged data must never start it.
+    #[allow(dead_code)]
     monitor_timeout: Duration,
 
     // Transmit state.
@@ -422,9 +426,11 @@ impl ErtmChannel {
         if self.retransmission_deadline.is_none() {
             self.retransmission_deadline = Some(now.wrapping_add(self.retransmission_timeout));
         }
-        if self.monitor_deadline.is_none() {
-            self.monitor_deadline = Some(now.wrapping_add(self.monitor_timeout));
-        }
+        // The Monitor Timer is deliberately not armed here: it only detects a
+        // lost S-frame carrying P=1 (Core v5.4 Vol 3 Part A §8.6.1.5 and
+        // §8.6.2) and polls are not transmitted yet (CORE-ERTM-002). Arming it
+        // for ordinary unacknowledged I-frames would close idle or remote-busy
+        // channels that the peer is still able to acknowledge.
         self.update_stall();
 
         Some(ErtmTxFrame::I {
@@ -486,7 +492,8 @@ impl ErtmChannel {
             self.monitor_deadline = None;
         } else {
             self.retransmission_deadline = Some(now.wrapping_add(self.retransmission_timeout));
-            self.monitor_deadline = Some(now.wrapping_add(self.monitor_timeout));
+            // As in `build_i_frame`, the Monitor Timer is only for an
+            // outstanding P=1 poll, which this implementation does not send.
         }
 
         if self.tx_active && self.seg_base >= self.seg_count {
@@ -508,13 +515,10 @@ impl ErtmChannel {
         if !self.tx_active {
             return ErtmTimeout::None;
         }
-        if self
-            .monitor_deadline
-            .is_some_and(|deadline| Instant::reached(now, deadline))
-        {
-            self.counters.monitor_timeouts = self.counters.monitor_timeouts.saturating_add(1);
-            return ErtmTimeout::Fatal;
-        }
+        // The Monitor Timer is never armed until a frame with P=1 can be sent
+        // (CORE-ERTM-002), so it cannot expire here. In particular a remote
+        // busy peer must only push out the Retransmission Timer below, not tear
+        // the channel down as if a lost poll had been retried too often.
         if !self
             .retransmission_deadline
             .is_some_and(|deadline| Instant::reached(now, deadline))
@@ -806,9 +810,9 @@ impl ErtmChannel {
             RxAction::Pending | RxAction::Discard => {}
         }
 
-        if self.unacked > 0 {
-            self.monitor_deadline = Some(now.wrapping_add(self.monitor_timeout));
-        }
+        // Receiving a partially-acknowledging frame no longer restarts the
+        // Monitor Timer: only a transmitted P=1 poll may arm it (§8.6.2), and
+        // polls are not implemented yet (CORE-ERTM-002).
         self.update_stall();
         result
     }

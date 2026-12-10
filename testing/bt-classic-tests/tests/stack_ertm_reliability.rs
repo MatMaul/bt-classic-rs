@@ -349,42 +349,79 @@ fn full_window_stalls_tx_and_is_observable() {
 }
 
 #[test]
-fn monitor_timeout_closes_the_channel_and_keeps_counters() {
+fn idle_channel_survives_past_the_monitor_timeout() {
     let sdu = [0x44u8; 150];
     let (mut pair, cid_a, _) = establish_pair(1024, params(2, 64, 255, 200, 1_000));
     pair.a.l2cap_send(cid_a, &sdu).unwrap();
 
-    // Transmit but never deliver the frames.
+    // Transmit but never deliver the frames, leaving data unacknowledged.
     while pair.poll_pdu(true).is_some() {}
 
-    // Step through two retransmissions, then reach the monitor deadline.
-    for _ in 0..2 {
-        pair.now = pair.now.wrapping_add(Duration::from_millis(250));
-        pair.a.handle_timeout(pair.now);
-        while pair.poll_pdu(true).is_some() {}
-    }
-    pair.now = pair.now.wrapping_add(Duration::from_millis(600));
+    // The Monitor Timer detects lost P=1 polls, not ordinary outstanding data,
+    // so a long idle period must not close the channel. The Retransmission
+    // Timer still drives recovery (here one retransmission).
+    pair.now = pair.now.wrapping_add(Duration::from_millis(13_000));
     pair.a.handle_timeout(pair.now);
+    while pair.poll_pdu(true).is_some() {}
 
     assert!(
-        pair.a.l2cap_channel(cid_a).is_none(),
-        "channel survived the monitor timeout"
+        pair.a.l2cap_channel(cid_a).is_some(),
+        "an idle channel with unacknowledged data was closed"
     );
     let events = drain(&mut pair.a);
     assert!(
-        events.iter().any(|event| matches!(
+        !events.iter().any(|event| matches!(
             event,
             TestEvent::Closed {
                 cid,
                 reason: Status::CONNECTION_TIMEOUT,
             } if *cid == cid_a
         )),
-        "no connection-timeout close event: {events:?}"
+        "unexpected connection-timeout close: {events:?}"
     );
 
     let totals = pair.a.l2cap_ertm_totals();
-    assert_eq!(totals.monitor_timeouts, 1);
+    assert_eq!(totals.monitor_timeouts, 0);
+    assert_eq!(totals.max_transmit_exceeded, 0);
     assert!(totals.retransmissions > 0);
+}
+
+#[test]
+fn remote_busy_channel_survives_past_the_monitor_timeout() {
+    let first = [0x10u8; 40];
+    let second = [0x20u8; 40];
+    let (mut pair, cid_a, _) = establish_pair(1024, params(4, 64, 255, 200, 1_000));
+
+    pair.a.l2cap_send(cid_a, &first).unwrap();
+    pair.pump();
+    // Leaving the first SDU undrained keeps B busy and makes it answer with RNR.
+    pair.a.l2cap_send(cid_a, &second).unwrap();
+    pair.pump();
+
+    let info = pair.a.l2cap_channel(cid_a).unwrap();
+    assert!(info.ertm_stalled, "remote-busy was not observable");
+
+    // Remote-busy only postpones the Retransmission Timer; no P=1 poll is
+    // outstanding, so the Monitor Timer must not tear the channel down.
+    pair.now = pair.now.wrapping_add(Duration::from_millis(13_000));
+    pair.a.handle_timeout(pair.now);
+
+    assert!(
+        pair.a.l2cap_channel(cid_a).is_some(),
+        "a remote-busy channel was closed"
+    );
+    let events = drain(&mut pair.a);
+    assert!(
+        !events.iter().any(|event| matches!(
+            event,
+            TestEvent::Closed {
+                cid,
+                reason: Status::CONNECTION_TIMEOUT,
+            } if *cid == cid_a
+        )),
+        "unexpected connection-timeout close: {events:?}"
+    );
+    assert_eq!(pair.a.l2cap_ertm_totals().monitor_timeouts, 0);
 }
 
 #[test]
