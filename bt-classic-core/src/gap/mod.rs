@@ -13,7 +13,8 @@ pub(crate) mod state;
 pub use crate::hci::ScanEnable;
 pub use config::{
     AUTH_REQUIREMENT_BONDING, AUTH_REQUIREMENT_DEDICATED_BONDING, AUTH_REQUIREMENT_MITM,
-    PairingAuthorization, SecurityConfig,
+    PairingAuthorization, SecurityConfig, authentication_requirements_request_bonding,
+    authentication_requirements_require_mitm,
 };
 pub use eir::{
     EIR_CLASS_OF_DEVICE, EIR_FLAGS, EIR_MANUFACTURER_DATA, EIR_NAME_COMPLETE, EIR_NAME_SHORT,
@@ -22,8 +23,8 @@ pub use eir::{
     EirAdvertisement, EirRecord, EirRecords, NameKind, Uuids16, Uuids32, Uuids128,
 };
 pub use security::{
-    MIN_ENCRYPTION_KEY_SIZE, OobData, STRONG_ENCRYPTION_KEY_SIZE, SecurityLevel,
-    SecurityRequirements, SecurityState, link_key_meets_level,
+    AssociationModel, MIN_ENCRYPTION_KEY_SIZE, OobData, STRONG_ENCRYPTION_KEY_SIZE, SecurityLevel,
+    SecurityRequirements, SecurityState, association_model, link_key_meets_level,
 };
 
 use crate::addr::{BdAddr, ClassOfDevice, ConnHandle, Role};

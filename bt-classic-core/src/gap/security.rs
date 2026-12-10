@@ -9,7 +9,8 @@
 //! module never stores link keys and redacts secret values from `Debug` and
 //! `defmt` output.
 
-use crate::addr::LinkKeyType;
+use crate::addr::{IoCapabilities, LinkKeyType};
+use crate::gap::config::authentication_requirements_require_mitm;
 use crate::hci::EncryptionEnabled;
 
 /// Minimum encryption key size for Security Mode 4 levels 1-3, in octets.
@@ -21,6 +22,106 @@ pub const MIN_ENCRYPTION_KEY_SIZE: u8 = 7;
 ///
 /// Table 5.8 requires 128-bit equivalent strength (16 octets).
 pub const STRONG_ENCRYPTION_KEY_SIZE: u8 = 16;
+
+/// Secure Simple Pairing association model implied by both sides' IO
+/// capabilities, OOB data, and authentication requirements.
+///
+/// This models the authenticated/unauthenticated outcome of Vol 3 Part C
+/// §5.2.2.6 (Table 5.7) so the host can check the link-key type the controller
+/// reports. It deliberately does not model which side displays or enters a
+/// passkey: that role selection remains the controller's job, and only the
+/// resulting authenticated/unauthenticated property is needed here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum AssociationModel {
+    /// OOB authentication data is present on at least one side.
+    OutOfBand,
+    /// Both sides requested MITM protection not required, so Just Works is
+    /// used (Table 5.7 only applies when one side requires MITM).
+    JustWorks,
+    /// Numeric Comparison with confirmation on both sides.
+    NumericComparison,
+    /// Numeric Comparison where at least one side confirms automatically.
+    NumericComparisonAutoConfirm,
+    /// Passkey Entry.
+    PasskeyEntry,
+}
+
+impl AssociationModel {
+    /// Returns whether the model produces an authenticated (MITM-protected)
+    /// link key.
+    #[must_use]
+    pub const fn is_authenticated(self) -> bool {
+        matches!(
+            self,
+            Self::OutOfBand | Self::NumericComparison | Self::PasskeyEntry
+        )
+    }
+
+    /// Returns the minimum GAP Security Mode 4 level the resulting link key
+    /// must prove.
+    #[must_use]
+    pub const fn expected_level(self) -> SecurityLevel {
+        if self.is_authenticated() {
+            SecurityLevel::Level3
+        } else {
+            // An unauthenticated SSP key still outranks a legacy combination
+            // key (Table 5.8), so Level 2 rejects a legacy downgrade.
+            SecurityLevel::Level2
+        }
+    }
+}
+
+/// Determines the Secure Simple Pairing association model implied by the two
+/// sides' IO capabilities, OOB data, and authentication requirements.
+///
+/// Returns `None` when the model cannot be determined from the recorded values,
+/// for example when the peer's IO capability is unknown or either side reported
+/// `KeyboardDisplay` (`0x04`), which BR/EDR Table 5.7 does not define.
+#[must_use]
+pub fn association_model(
+    local_io_capability: IoCapabilities,
+    local_oob_data: bool,
+    local_requirements: u8,
+    remote_io_capability: Option<IoCapabilities>,
+    remote_oob_data: bool,
+    remote_requirements: u8,
+) -> Option<AssociationModel> {
+    // Table 5.6: OOB wins as soon as either side has the other's OOB data.
+    if local_oob_data || remote_oob_data {
+        return Some(AssociationModel::OutOfBand);
+    }
+    let remote_io_capability = remote_io_capability?;
+
+    // Table 5.7 step 2: when neither side requires MITM protection the Link
+    // Managers use Numeric Comparison with automatic confirmation (Just Works).
+    if !authentication_requirements_require_mitm(local_requirements)
+        && !authentication_requirements_require_mitm(remote_requirements)
+    {
+        return Some(AssociationModel::JustWorks);
+    }
+
+    use IoCapabilities::{DisplayOnly, DisplayYesNo, KeyboardOnly, NoInputNoOutput};
+    if matches!(local_io_capability, IoCapabilities::KeyboardDisplay)
+        || matches!(remote_io_capability, IoCapabilities::KeyboardDisplay)
+    {
+        return None;
+    }
+
+    // The authenticated/unauthenticated result of Table 5.7 is symmetric in
+    // the two roles, so only the capability pair matters here.
+    match (local_io_capability, remote_io_capability) {
+        (NoInputNoOutput, _) | (_, NoInputNoOutput) => {
+            Some(AssociationModel::NumericComparisonAutoConfirm)
+        }
+        (KeyboardOnly, _) | (_, KeyboardOnly) => Some(AssociationModel::PasskeyEntry),
+        (DisplayYesNo, DisplayYesNo) => Some(AssociationModel::NumericComparison),
+        (DisplayOnly, DisplayOnly) | (DisplayOnly, DisplayYesNo) | (DisplayYesNo, DisplayOnly) => {
+            Some(AssociationModel::NumericComparisonAutoConfirm)
+        }
+        _ => None,
+    }
+}
 
 /// GAP Security Mode 4 security level.
 ///
@@ -425,6 +526,125 @@ impl defmt::Format for OobData {
 mod tests {
     use super::*;
     use std::format;
+
+    #[test]
+    fn association_model_follows_table_5_7() {
+        use IoCapabilities::{DisplayOnly, DisplayYesNo, KeyboardOnly, NoInputNoOutput};
+
+        // OOB data on either side selects the OOB model regardless of IO caps.
+        assert_eq!(
+            association_model(DisplayOnly, true, 0x00, Some(NoInputNoOutput), false, 0x00),
+            Some(AssociationModel::OutOfBand)
+        );
+        assert_eq!(
+            association_model(NoInputNoOutput, false, 0x00, None, true, 0x00),
+            Some(AssociationModel::OutOfBand)
+        );
+
+        // Neither side requires MITM protection: Just Works.
+        assert_eq!(
+            association_model(KeyboardOnly, false, 0x00, Some(DisplayOnly), false, 0x04),
+            Some(AssociationModel::JustWorks)
+        );
+
+        // One side requires MITM protection: Table 5.7 decides.
+        for (local, remote, expected) in [
+            (
+                DisplayOnly,
+                DisplayOnly,
+                AssociationModel::NumericComparisonAutoConfirm,
+            ),
+            (
+                DisplayOnly,
+                DisplayYesNo,
+                AssociationModel::NumericComparisonAutoConfirm,
+            ),
+            (
+                DisplayYesNo,
+                DisplayYesNo,
+                AssociationModel::NumericComparison,
+            ),
+            (KeyboardOnly, DisplayOnly, AssociationModel::PasskeyEntry),
+            (KeyboardOnly, DisplayYesNo, AssociationModel::PasskeyEntry),
+            (KeyboardOnly, KeyboardOnly, AssociationModel::PasskeyEntry),
+            (DisplayOnly, KeyboardOnly, AssociationModel::PasskeyEntry),
+            (
+                NoInputNoOutput,
+                KeyboardOnly,
+                AssociationModel::NumericComparisonAutoConfirm,
+            ),
+            (
+                NoInputNoOutput,
+                DisplayYesNo,
+                AssociationModel::NumericComparisonAutoConfirm,
+            ),
+            (
+                NoInputNoOutput,
+                NoInputNoOutput,
+                AssociationModel::NumericComparisonAutoConfirm,
+            ),
+        ] {
+            assert_eq!(
+                association_model(local, false, 0x01, Some(remote), false, 0x00),
+                Some(expected),
+                "local {local:?}, remote {remote:?}"
+            );
+        }
+
+        // KeyboardDisplay (0x04) is not part of BR/EDR Table 5.7 and cannot be
+        // mapped conservatively.
+        assert_eq!(
+            association_model(
+                IoCapabilities::KeyboardDisplay,
+                false,
+                0x01,
+                Some(DisplayOnly),
+                false,
+                0x00
+            ),
+            None
+        );
+        // An unknown remote IO capability also prevents mapping.
+        assert_eq!(
+            association_model(DisplayOnly, false, 0x01, None, false, 0x00),
+            None
+        );
+    }
+
+    #[test]
+    fn association_model_expected_levels_require_the_matching_key_strength() {
+        assert_eq!(
+            AssociationModel::OutOfBand.expected_level(),
+            SecurityLevel::Level3
+        );
+        assert_eq!(
+            AssociationModel::PasskeyEntry.expected_level(),
+            SecurityLevel::Level3
+        );
+        assert_eq!(
+            AssociationModel::NumericComparison.expected_level(),
+            SecurityLevel::Level3
+        );
+        assert!(!AssociationModel::NumericComparisonAutoConfirm.is_authenticated());
+        assert_eq!(
+            AssociationModel::NumericComparisonAutoConfirm.expected_level(),
+            SecurityLevel::Level2
+        );
+        // Just Works expects an unauthenticated SSP key, which still outranks a
+        // legacy combination key.
+        assert_eq!(
+            AssociationModel::JustWorks.expected_level(),
+            SecurityLevel::Level2
+        );
+        assert!(!link_key_meets_level(
+            Some(LinkKeyType::Combination),
+            AssociationModel::JustWorks.expected_level()
+        ));
+        assert!(link_key_meets_level(
+            Some(LinkKeyType::UnauthenticatedCombination),
+            AssociationModel::JustWorks.expected_level()
+        ));
+    }
 
     #[test]
     fn link_key_type_ranks_follow_table_5_8() {

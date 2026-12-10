@@ -511,6 +511,12 @@ pub(super) enum EventMeta {
         requirements: SecurityRequirements,
         owner: OwnerId,
     },
+    SecurityMismatch {
+        handle: Option<ConnHandle>,
+        addr: BdAddr,
+        expected: Option<AssociationModel>,
+        key_type: LinkKeyType,
+    },
     SdpServiceRecord {
         handle: ConnHandle,
         record_handle: u32,
@@ -705,6 +711,17 @@ impl EventMeta {
                 handle,
                 psm,
                 requirements,
+            }),
+            Self::SecurityMismatch {
+                handle,
+                addr,
+                expected,
+                key_type,
+            } => Some(Event::SecurityMismatch {
+                handle,
+                addr,
+                expected,
+                key_type,
             }),
             Self::SdpComplete {
                 handle,

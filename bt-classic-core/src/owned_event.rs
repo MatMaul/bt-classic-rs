@@ -12,7 +12,7 @@ use alloc::{string::String, vec::Vec};
 
 use crate::addr::{BdAddr, ClassOfDevice, ConnHandle, LinkKey, LinkKeyType, Role};
 use crate::event::Event;
-use crate::gap::{DeviceInfo, Eir, SecurityRequirements, SecurityState};
+use crate::gap::{AssociationModel, DeviceInfo, Eir, SecurityRequirements, SecurityState};
 use crate::hci::{EncryptionEnabled, Status};
 use crate::host::InitStage;
 use crate::l2cap::{ChannelDirection, ChannelId};
@@ -351,6 +351,19 @@ pub enum OwnedEvent {
         /// Requirements that were not satisfied.
         requirements: SecurityRequirements,
     },
+    /// The generated link key does not match the association model implied by
+    /// the peer's IO capability/OOB data, or does not satisfy the locally
+    /// requested MITM protection.
+    SecurityMismatch {
+        /// Connection handle, when the link is known.
+        handle: Option<ConnHandle>,
+        /// Remote address.
+        addr: BdAddr,
+        /// Association model implied by the recorded SSP parameters.
+        expected: Option<AssociationModel>,
+        /// Key type reported by the controller.
+        key_type: LinkKeyType,
+    },
     /// A service record returned by an SDP client transaction.
     SdpServiceRecord {
         /// Connection handle.
@@ -579,6 +592,17 @@ impl Event<'_> {
                 handle,
                 psm,
                 requirements,
+            },
+            Self::SecurityMismatch {
+                handle,
+                addr,
+                expected,
+                key_type,
+            } => OwnedEvent::SecurityMismatch {
+                handle,
+                addr,
+                expected,
+                key_type,
             },
             Self::SdpServiceRecord {
                 handle,

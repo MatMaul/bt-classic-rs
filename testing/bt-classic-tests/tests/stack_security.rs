@@ -1,10 +1,10 @@
 mod support;
 
 use bt_classic_core::{
-    AUTH_REQUIREMENT_MITM, BdAddr, ChannelState, ConnHandle, DefaultHost, Duration,
-    EncryptionEnabled, Error, Event, HostConfig, Instant, IoCapabilities, LinkKey, LinkKeyType,
-    OobData, PbFlag, PinCode, PsmPolicy, SecurityLevel, SecurityManager, SecurityNotice,
-    SecurityRequirements, SecurityStage, SecurityState, Status, hci::codes::op,
+    AUTH_REQUIREMENT_MITM, AssociationModel, BdAddr, ChannelState, ConnHandle, DefaultHost,
+    Duration, EncryptionEnabled, Error, Event, HostConfig, Instant, IoCapabilities, LinkKey,
+    LinkKeyType, OobData, PbFlag, PinCode, PsmPolicy, SecurityLevel, SecurityManager,
+    SecurityNotice, SecurityRequirements, SecurityStage, SecurityState, Status, hci::codes::op,
 };
 use support::{
     fake_controller::FakeController,
@@ -1744,4 +1744,228 @@ fn level_four_requirement_rejects_legacy_56_bit_and_accepts_p256_128_bit() {
         .l2cap_connect(now, handle, bt_classic_core::Psm::new(PSM).unwrap())
         .expect("Level 4 link must accept the channel");
     assert!(stack.l2cap_channel(cid).is_some());
+}
+
+#[test]
+fn non_bondable_mode_rejects_bonding_io_capability_requests() {
+    let now = Instant::from_micros(0);
+
+    for requirements in [0x02, 0x03, 0x04, 0x05] {
+        let controller = FakeController::default();
+        let config = HostConfig {
+            security: bt_classic_core::SecurityConfig::new().with_bondable(false),
+            ..HostConfig::default()
+        };
+        let mut stack = initialized_with(&controller, config, now);
+        let handle = ConnHandle::new(30 + u16::from(requirements)).unwrap();
+        establish_link(&mut stack, &controller, now, handle, PEER);
+
+        controller.io_capability_response(
+            &mut stack,
+            now,
+            PEER,
+            IoCapabilities::DisplayOnly.to_hci(),
+            0,
+            requirements,
+        );
+        controller.io_capability_request(&mut stack, now, PEER);
+
+        let command = poll_one(&mut stack);
+        assert_eq!(command.opcode(), op::IO_CAPABILITY_REQUEST_NEGATIVE_REPLY);
+        let packet = encode(&command);
+        assert_eq!(&packet[3..9], &PEER.octets());
+        assert_eq!(packet[9], Status::PAIRING_NOT_ALLOWED.raw());
+        assert_eq!(
+            stack.poll_event(),
+            None,
+            "a declined request must not reach the application"
+        );
+    }
+}
+
+#[test]
+fn non_bondable_mode_rejects_bonding_after_the_peer_response_arrives() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let config = HostConfig {
+        security: bt_classic_core::SecurityConfig::new().with_bondable(false),
+        ..HostConfig::default()
+    };
+    let mut stack = initialized_with(&controller, config, now);
+    let handle = ConnHandle::new(43).unwrap();
+    establish_link(&mut stack, &controller, now, handle, PEER);
+
+    // The request reaches the application before the controller reports the
+    // peer's requirements; the reply still declines the bond.
+    controller.io_capability_request(&mut stack, now, PEER);
+    assert_eq!(
+        stack.poll_event(),
+        Some(Event::IoCapabilityRequest { addr: PEER })
+    );
+    controller.io_capability_response(
+        &mut stack,
+        now,
+        PEER,
+        IoCapabilities::DisplayOnly.to_hci(),
+        0,
+        0x02,
+    );
+
+    stack
+        .reply_io_capability(PEER, IoCapabilities::DisplayOnly)
+        .unwrap();
+    let command = poll_one(&mut stack);
+    assert_eq!(command.opcode(), op::IO_CAPABILITY_REQUEST_NEGATIVE_REPLY);
+    assert_eq!(encode(&command)[9], Status::PAIRING_NOT_ALLOWED.raw());
+}
+
+#[test]
+fn bondable_mode_still_accepts_bonding_io_capability_requests() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let config = HostConfig {
+        security: bt_classic_core::SecurityConfig::new()
+            .with_bondable(true)
+            .with_authentication_requirements(bt_classic_core::AUTH_REQUIREMENT_BONDING),
+        ..HostConfig::default()
+    };
+    let mut stack = initialized_with(&controller, config, now);
+    let handle = ConnHandle::new(40).unwrap();
+    establish_link(&mut stack, &controller, now, handle, PEER);
+
+    controller.io_capability_response(
+        &mut stack,
+        now,
+        PEER,
+        IoCapabilities::DisplayOnly.to_hci(),
+        0,
+        0x04,
+    );
+    controller.io_capability_request(&mut stack, now, PEER);
+    assert_eq!(
+        stack.poll_event(),
+        Some(Event::IoCapabilityRequest { addr: PEER })
+    );
+
+    stack
+        .reply_io_capability(PEER, IoCapabilities::DisplayOnly)
+        .unwrap();
+    let command = poll_one(&mut stack);
+    assert_eq!(command.opcode(), op::IO_CAPABILITY_REQUEST_REPLY);
+    assert_eq!(
+        encode(&command)[11] & 0x06,
+        0x04,
+        "general bonding is preserved in bondable mode"
+    );
+}
+
+#[test]
+fn mitm_requirement_that_the_io_capabilities_cannot_meet_is_rejected() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let config = HostConfig {
+        security: bt_classic_core::SecurityConfig::new()
+            .with_io_capability(IoCapabilities::DisplayOnly)
+            .with_authentication_requirements(AUTH_REQUIREMENT_MITM),
+        ..HostConfig::default()
+    };
+    let mut stack = initialized_with(&controller, config, now);
+    let handle = ConnHandle::new(41).unwrap();
+    establish_link(&mut stack, &controller, now, handle, PEER);
+
+    // Both sides are DisplayOnly and require MITM protection. Table 5.7 maps
+    // that pair to Numeric Comparison with automatic confirmation, which yields
+    // an unauthenticated key, so the requested protection cannot be achieved.
+    controller.io_capability_response(
+        &mut stack,
+        now,
+        PEER,
+        IoCapabilities::DisplayOnly.to_hci(),
+        0,
+        0x01,
+    );
+    controller.io_capability_request(&mut stack, now, PEER);
+
+    let command = poll_one(&mut stack);
+    assert_eq!(command.opcode(), op::IO_CAPABILITY_REQUEST_NEGATIVE_REPLY);
+    assert_eq!(encode(&command)[9], Status::INSUFFICIENT_SECURITY.raw());
+}
+
+#[test]
+fn association_model_mismatch_is_reported_for_a_weaker_key() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let config = HostConfig {
+        security: bt_classic_core::SecurityConfig::new()
+            .with_io_capability(IoCapabilities::KeyboardOnly)
+            .with_authentication_requirements(AUTH_REQUIREMENT_MITM),
+        ..HostConfig::default()
+    };
+    let mut stack = initialized_with(&controller, config, now);
+    let handle = ConnHandle::new(42).unwrap();
+    establish_link(&mut stack, &controller, now, handle, PEER);
+
+    // KeyboardOnly + DisplayOnly maps to Passkey Entry, which must produce an
+    // authenticated key.
+    controller.io_capability_response(
+        &mut stack,
+        now,
+        PEER,
+        IoCapabilities::DisplayOnly.to_hci(),
+        0,
+        0x00,
+    );
+    controller.io_capability_request(&mut stack, now, PEER);
+    assert_eq!(
+        stack.poll_event(),
+        Some(Event::IoCapabilityRequest { addr: PEER })
+    );
+    stack
+        .reply_io_capability(PEER, IoCapabilities::KeyboardOnly)
+        .unwrap();
+    let command = poll_one(&mut stack);
+    assert_eq!(command.opcode(), op::IO_CAPABILITY_REQUEST_REPLY);
+    controller.command_complete(&mut stack, now, command.opcode(), &[Status::SUCCESS.raw()]);
+
+    controller.link_key_notification(
+        &mut stack,
+        now,
+        PEER,
+        &LinkKey::new([0x55; 16]),
+        LinkKeyType::UnauthenticatedCombination,
+    );
+    assert!(matches!(
+        stack.poll_event(),
+        Some(Event::LinkKeyNotification {
+            addr: PEER,
+            key_type: LinkKeyType::UnauthenticatedCombination,
+            ..
+        })
+    ));
+    assert!(matches!(
+        stack.poll_event(),
+        Some(Event::SecurityMismatch {
+            handle: Some(event_handle),
+            addr: PEER,
+            expected: Some(AssociationModel::PasskeyEntry),
+            key_type: LinkKeyType::UnauthenticatedCombination,
+        }) if event_handle == handle
+    ));
+    let security = stack.security(handle).unwrap();
+    assert!(!security.authenticated);
+    assert!(!security.mitm_protected);
+
+    // An authenticated key matches the model and produces no notice.
+    controller.link_key_notification(
+        &mut stack,
+        now,
+        PEER,
+        &LinkKey::new([0x66; 16]),
+        LinkKeyType::AuthenticatedCombination,
+    );
+    assert!(matches!(
+        stack.poll_event(),
+        Some(Event::LinkKeyNotification { .. })
+    ));
+    assert_eq!(stack.poll_event(), None);
 }

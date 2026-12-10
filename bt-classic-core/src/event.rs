@@ -1,7 +1,7 @@
 //! Application-facing events.
 
 use crate::addr::{BdAddr, ClassOfDevice, ConnHandle, LinkKey, LinkKeyType, Role};
-use crate::gap::{DeviceInfo, SecurityRequirements, SecurityState};
+use crate::gap::{AssociationModel, DeviceInfo, SecurityRequirements, SecurityState};
 use crate::hci::{EncryptionEnabled, Status};
 use crate::host::InitStage;
 use crate::l2cap::{ChannelDirection, ChannelId, OwnerId};
@@ -344,6 +344,28 @@ pub enum Event<'a> {
         psm: u16,
         /// Requirements that were not satisfied.
         requirements: SecurityRequirements,
+    },
+    /// The generated link key does not match the association model implied by
+    /// the peer's IO capability/OOB data, or does not satisfy the locally
+    /// requested MITM protection.
+    ///
+    /// The key is still reported through [`Self::LinkKeyNotification`] because
+    /// the application owns key persistence. The host keeps
+    /// [`SecurityState::authenticated`] and [`SecurityState::mitm_protected`]
+    /// clear, so a service requiring them remains blocked. This is the
+    /// host-side check required by Vol 3 Part C §5.2.2.6 and Vol 4 Part E
+    /// §7.1.29; the controller cannot be asked to withdraw a key it already
+    /// generated.
+    SecurityMismatch {
+        /// Connection handle, when the link is known.
+        handle: Option<ConnHandle>,
+        /// Remote address.
+        addr: BdAddr,
+        /// Association model implied by both sides' IO capability/OOB data,
+        /// when it could be determined.
+        expected: Option<AssociationModel>,
+        /// Key type reported by the controller.
+        key_type: LinkKeyType,
     },
     /// A service record returned by an SDP client transaction.
     ///

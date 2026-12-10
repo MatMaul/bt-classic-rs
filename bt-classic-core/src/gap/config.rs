@@ -21,6 +21,25 @@ pub const AUTH_REQUIREMENT_MITM: u8 = 0x01;
 /// with [`AUTH_REQUIREMENT_BONDING`]; the HCI parameter has one bonding value.
 pub const AUTH_REQUIREMENT_DEDICATED_BONDING: u8 = 0x02;
 
+/// Returns whether an HCI `Authentication_Requirements` value requests bonding.
+///
+/// The parameter is not a bit field: `0x02`/`0x03` request dedicated bonding
+/// and `0x04`/`0x05` request general bonding (Vol 4 Part E §7.1.29). A device in
+/// non-bondable mode must decline those requests (Vol 3 Part C §4.3.1.1).
+#[must_use]
+pub const fn authentication_requirements_request_bonding(requirements: u8) -> bool {
+    matches!(requirements, 0x02..=0x05)
+}
+
+/// Returns whether an HCI `Authentication_Requirements` value requires MITM
+/// protection.
+///
+/// MITM protection is bit 0 in the six defined values (Vol 4 Part E §7.1.29).
+#[must_use]
+pub const fn authentication_requirements_require_mitm(requirements: u8) -> bool {
+    requirements & AUTH_REQUIREMENT_MITM != 0
+}
+
 /// Whether controller pairing prompts are answered automatically or gated on
 /// the application.
 ///
@@ -60,6 +79,14 @@ pub struct SecurityConfig {
     ///
     /// See [`AUTH_REQUIREMENT_BONDING`] and [`AUTH_REQUIREMENT_MITM`].
     pub authentication_requirements: u8,
+    /// Whether the local device accepts bonding (Vol 3 Part C §4.3).
+    ///
+    /// In non-bondable mode the host declines an IO capability request whose
+    /// recorded peer `Authentication_Requirements` requests dedicated
+    /// (`0x02`/`0x03`) or general (`0x04`/`0x05`) bonding, and masks the bonding
+    /// bits out of its own reply so it never requests a bond either. Connections
+    /// that do not request bonding remain possible.
+    pub bondable: bool,
     /// Reply to `IO Capability Request` automatically from this configuration.
     ///
     /// When disabled, the stack emits [`crate::Event::IoCapabilityRequest`] and
@@ -90,6 +117,7 @@ impl SecurityConfig {
             io_capability: IoCapabilities::NoInputNoOutput,
             oob_data_present: 0,
             authentication_requirements: 0,
+            bondable: true,
             auto_reply_io_capability: false,
             pairing_authorization: PairingAuthorization::Always,
             oob_data: None,
@@ -115,6 +143,38 @@ impl SecurityConfig {
     pub const fn with_auto_reply_io_capability(mut self, enabled: bool) -> Self {
         self.auto_reply_io_capability = enabled;
         self
+    }
+
+    /// Sets whether the device is bondable.
+    #[must_use]
+    pub const fn with_bondable(mut self, bondable: bool) -> Self {
+        self.bondable = bondable;
+        self
+    }
+
+    /// Returns the `OOB_Data_Present` value to report to the peer.
+    ///
+    /// A structured [`OobData`] value implies P-192 OOB data is present even
+    /// when [`Self::oob_data_present`] was left at zero, because the host can
+    /// answer a `Remote OOB Data Request` with it.
+    #[must_use]
+    pub const fn reported_oob_data_present(&self) -> u8 {
+        if self.oob_data_present != 0 {
+            self.oob_data_present
+        } else if self.oob_data.is_some() {
+            0x01
+        } else {
+            0
+        }
+    }
+
+    /// Returns whether local OOB authentication data is available to report.
+    ///
+    /// The HCI `OOB_Data_Present` parameter is set when either the structured
+    /// [`OobData`] or the raw flag is configured.
+    #[must_use]
+    pub const fn has_oob_data(&self) -> bool {
+        self.reported_oob_data_present() != 0
     }
 
     /// Sets how pairing prompts are authorized.
@@ -155,5 +215,43 @@ mod tests {
             0x03
         );
         assert_eq!(AUTH_REQUIREMENT_BONDING | AUTH_REQUIREMENT_MITM, 0x05);
+    }
+
+    #[test]
+    fn authentication_requirement_helpers_classify_the_hci_values() {
+        for requirements in [0x02, 0x03, 0x04, 0x05] {
+            assert!(authentication_requirements_request_bonding(requirements));
+        }
+        for requirements in [0x00, 0x01, 0x06, 0xff] {
+            assert!(!authentication_requirements_request_bonding(requirements));
+        }
+
+        for requirements in [0x01, 0x03, 0x05] {
+            assert!(authentication_requirements_require_mitm(requirements));
+        }
+        for requirements in [0x00, 0x02, 0x04] {
+            assert!(!authentication_requirements_require_mitm(requirements));
+        }
+    }
+
+    #[test]
+    fn bondable_defaults_to_true_and_can_be_disabled() {
+        assert!(SecurityConfig::new().bondable);
+        assert!(!SecurityConfig::new().with_bondable(false).bondable);
+    }
+
+    #[test]
+    fn structured_oob_data_counts_as_present() {
+        assert!(!SecurityConfig::new().has_oob_data());
+        assert!(
+            SecurityConfig::new()
+                .with_oob_data(OobData::new([0x11; 16], [0x22; 16]))
+                .has_oob_data()
+        );
+        let config = SecurityConfig {
+            oob_data_present: 0x01,
+            ..SecurityConfig::new()
+        };
+        assert!(config.has_oob_data());
     }
 }

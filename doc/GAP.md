@@ -13,8 +13,8 @@ Service discovery is SDP.
 - Inquiry result reporting mode (`inquiry_mode`).
 - Discoverable/connectable mode.
 - Page timeout and connection accept timeout.
-- Security configuration (IO capability, OOB data, authentication requirements,
-  SSP policy, optional auto-reply).
+- Security configuration (bondable mode, IO capability, OOB data,
+  authentication requirements, SSP policy, optional auto-reply).
 - SDP server records and whether SDP is enabled.
 - L2CAP capacity/PSM configuration.
 - Host ACL/SCO buffer sizes when controller-to-host flow control is enabled.
@@ -147,6 +147,42 @@ SSP and legacy pairing:
   Complete, and keypress notifications.
 - Handle legacy PIN requests.
 - Do not log keys, PINs, or passkeys.
+
+Bondable mode (Vol 3 Part C §4.3):
+
+- `SecurityConfig::bondable` defaults to `true`. In non-bondable mode the host
+  declines an `IO Capability Request` whose recorded peer
+  `Authentication_Requirements` requests dedicated (`0x02`/`0x03`) or general
+  (`0x04`/`0x05`) bonding with `IO Capability Request Negative Reply`
+  (`Pairing Not Allowed`), and masks those bits out of its own reply so it never
+  requests a bond either. A peer that does not request bonding is still
+  accepted.
+- The peer's requirements come from the `IO Capability Response` event. If the
+  controller has not reported them yet (for example before the local host
+  replies on the initiating side), the request proceeds and the key-type check
+  below still applies. Legacy (non-SSP) pairing in non-bondable mode is not
+  intercepted at this layer.
+
+Association model and key-type verification (Vol 3 Part C §5.2.2.6, Vol 4
+Part E §7.1.29):
+
+- The recorded peer IO capability/OOB/authentication requirements and the
+  local configuration are mapped to an `AssociationModel` (OOB, Just Works,
+  Numeric Comparison, Numeric Comparison with automatic confirmation, Passkey
+  Entry). `KeyboardDisplay` (`0x04`) is not defined by BR/EDR Table 5.7, so it
+  yields no model rather than guessing. When either side requires MITM
+  protection and the mapping yields an unauthenticated model, the IO capability
+  request is declined with `Insufficient Security` instead of pairing a key that
+  cannot satisfy the requirement.
+- On `Link Key Notification` the effective key type (honouring `Changed
+  Combination`) is ranked with `link_key_meets_level` against the level implied
+  by the model (Level 3 for authenticated, Level 2 for unauthenticated) or
+  Level 3 when either side requested MITM without a known model. A weaker key
+  raises `Event::SecurityMismatch`; the link's `authenticated` and
+  `mitm_protected` flags stay clear, so a service requiring them remains
+  blocked. The controller cannot be asked to withdraw an already generated key,
+  and the key is still reported through `LinkKeyNotification` because the
+  application owns persistence.
 
 Encryption:
 

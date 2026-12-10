@@ -119,10 +119,12 @@ pub use error::Error;
 pub use event::{Event, L2capEvent, LinkEvent, RoutedEvent, SdpEvent};
 pub use gap::{
     AUTH_REQUIREMENT_BONDING, AUTH_REQUIREMENT_DEDICATED_BONDING, AUTH_REQUIREMENT_MITM,
-    ConnectionInfo, DeviceInfo, DisconnectReason, Eir, EirAdvertisement, EirRecord, EirRecords,
-    InquiryAccessCode, InquiryParams, NameKind, OobData, PairingAuthorization, RejectReason,
-    RemoteFeatures, RemoteVersion, SecurityConfig, SecurityLevel, SecurityRequirements,
-    SecurityState, Uuids16, Uuids32, Uuids128, link_key_meets_level,
+    AssociationModel, ConnectionInfo, DeviceInfo, DisconnectReason, Eir, EirAdvertisement,
+    EirRecord, EirRecords, InquiryAccessCode, InquiryParams, NameKind, OobData,
+    PairingAuthorization, RejectReason, RemoteFeatures, RemoteVersion, SecurityConfig,
+    SecurityLevel, SecurityRequirements, SecurityState, Uuids16, Uuids32, Uuids128,
+    association_model, authentication_requirements_request_bonding,
+    authentication_requirements_require_mitm, link_key_meets_level,
 };
 pub use hci::{
     AclHeader, AclPacket, BroadcastFlag, Command, EncryptionEnabled, HciEvent, InquiryMode,

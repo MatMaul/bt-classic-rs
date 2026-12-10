@@ -15,9 +15,11 @@ use crate::addr::{
 use crate::error::Error;
 use crate::event::{Event, RoutedEvent};
 use crate::gap::{
-    ConnectionInfo, DeviceInfo, DisconnectReason, Eir, EirAdvertisement, InquiryParams,
-    MAX_EIR_LEN, NameKind, PairingAuthorization, RejectReason, RemoteVersion, ScanEnable,
-    SecurityConfig, SecurityRequirements, SecurityState,
+    AssociationModel, ConnectionInfo, DeviceInfo, DisconnectReason, Eir, EirAdvertisement,
+    InquiryParams, MAX_EIR_LEN, NameKind, PairingAuthorization, RejectReason, RemoteVersion,
+    ScanEnable, SecurityConfig, SecurityLevel, SecurityRequirements, SecurityState,
+    association_model, authentication_requirements_request_bonding,
+    authentication_requirements_require_mitm, link_key_meets_level,
     state::{
         Connection, DEFAULT_MAX_DEVICES, GapState, InquiryState, LinkInfoStage, NameOrigin,
         PendingConnect, PendingIncoming, PendingPairing, PendingRemoteName, PendingSecurityRequest,
