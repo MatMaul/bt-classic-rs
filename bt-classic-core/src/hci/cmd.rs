@@ -637,6 +637,10 @@ impl Command {
             | Self::WriteAuthenticationEnable(enabled) => out.u8(u8::from(*enabled))?,
             Self::SetControllerToHostFlowControl(mode) => out.u8(*mode)?,
             Self::WriteSynchronousFlowControlEnable(enabled) => out.u8(u8::from(*enabled))?,
+            // Vendor-defined 5-octet block, not Core: routing, rate, frame
+            // type, sync mode, clock mode. Matches BlueZ `monitor/broadcom.c`
+            // and BTstack `src/hci_cmd.c`; see
+            // [`codes::op::WRITE_SCO_PCM_INT_PARAM`].
             Self::WriteScoPcmIntParam(params) => {
                 out.u8(params.routing)?;
                 out.u8(params.pcm_interface_rate)?;

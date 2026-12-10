@@ -85,6 +85,14 @@ pub mod op {
     ///
     /// Selects whether the controller routes synchronous audio over its PCM/I2S
     /// interface or over the HCI transport.
+    ///
+    /// This command is defined by the Broadcom/Cypress/Infineon vendor HCI
+    /// extensions, not by the Core specification (OGF `0x3F` is reserved for
+    /// vendor commands). The 5-octet parameter layout comes from that vendor
+    /// definition, as mirrored in BlueZ (`monitor/broadcom.c`,
+    /// `write_sco_pcm_int_param_cmd`) and BTstack (`src/hci_cmd.c`,
+    /// `hci_bcm_write_sco_pcm_int`). There is no Core 6.3 text to verify it
+    /// against.
     pub const WRITE_SCO_PCM_INT_PARAM: u16 = opcode(ogf::VENDOR, 0x001c);
 
     // Informational Parameters.
