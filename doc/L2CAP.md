@@ -83,7 +83,20 @@ stateDiagram-v2
   Requests simultaneously.
 - `WaitConnect` may auto-accept (SDP, configured PSMs) or emit
   `Event::L2capChannelRequest`.
-- Protocol violations close/reject the channel and emit an error.
+- L2CAP_Data received in a non-`Open` state follows Vol 3 Part A §6.1
+  (Tables 6.1–6.6, 6.8) instead of closing the channel:
+  - `Config`: the PDU is processed and the channel stays in its CONFIG
+    substate. Basic-mode SDUs are buffered (one outstanding SDU, as in `Open`)
+    and delivered once the channel reaches `Open`; ERTM S-frames run their
+    normal acknowledgement/poll processing, and ERTM I-frames are held when an
+    ERTM receive state already exists (a reconfiguration) or discarded when it
+    does not (discarding during ERTM configuration is allowed).
+  - `WaitDisconnect`, `WaitConnect`, `WaitConnectRsp`: data is silently
+    discarded.
+- A malformed PDU (an MTU/MPS violation or a bad ERTM frame) increments the
+  protocol-error counter and may emit `RxOverrun`, but never tears the channel
+  down on its own. Other protocol violations close/reject the channel and emit
+  an error.
 - Deadlines follow the two signaling timers in Vol 3 Part A §6.2:
 
 | Timer | Guards | `HostConfig` field | Range | Default |
@@ -115,6 +128,10 @@ stateDiagram-v2
   built from `mtu_rejected`/`rfc_rejected`/`fcs_rejected`/`unknown`.
 - Record the peer's MTU for TX sizing. Validate option lengths and reject
   malformed options.
+- Data that arrives while the channel is still in CONFIG is not a protocol
+  error: it is buffered and reported with `Event::L2capData` immediately after
+  `Event::L2capChannelOpened`, so a peer that sends right after its Configure
+  Response is not torn down.
 
 ## Fragmentation and reassembly
 
@@ -136,7 +153,8 @@ RX:
 - A new start while incomplete discards the incomplete PDU and increments an
   error counter.
 - Reject PDUs larger than the destination channel RX capacity; never truncate
-  silently.
+  silently. In a non-`Open` channel this is counted as a protocol error and may
+  emit `RxOverrun`, but the channel is retained.
 - Signaling is processed immediately; application PDUs become events; SDP PDUs
   are routed to the SDP client/server.
 

@@ -495,8 +495,10 @@ fn configure_response_applies_mtu_and_ertm_adjustments() {
     establish_link(&mut stack, &controller, now, handle, PEER_A);
     drain(&mut stack);
 
-    let mut ertm = bt_classic_core::ErtmParams::default();
-    ertm.fcs = false;
+    let ertm = bt_classic_core::ErtmParams {
+        fcs: false,
+        ..Default::default()
+    };
     stack
         .register_psm(
             bt_classic_core::Psm::new(PSM).unwrap(),
@@ -1299,5 +1301,114 @@ fn channel_events_carry_the_psm_owner() {
     assert!(
         saw_initiator_opened,
         "initiator did not report an opened channel"
+    );
+}
+
+#[test]
+fn data_after_config_response_is_buffered_and_delivered_on_open() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized(&controller, now);
+    let handle = ConnHandle::new(21).unwrap();
+    establish_link(&mut stack, &controller, now, handle, PEER_A);
+    drain(&mut stack);
+
+    let cid = stack
+        .l2cap_connect(now, handle, bt_classic_core::Psm::new(PSM).unwrap())
+        .unwrap();
+
+    // Complete the connection: peer destination CID, our source CID, success.
+    let connect = poll_pdu(&mut stack, &controller, now);
+    let mut response_data = Vec::new();
+    response_data.extend_from_slice(&0x0042u16.to_le_bytes());
+    response_data.extend_from_slice(&cid.raw().to_le_bytes());
+    response_data.extend_from_slice(&0u16.to_le_bytes());
+    response_data.extend_from_slice(&0u16.to_le_bytes());
+    inject_signaling(
+        &mut stack,
+        now,
+        handle,
+        &signal_command(0x03, connect[5], &response_data),
+    );
+
+    // Accept our own Configure Request but withhold the peer's Configure
+    // Request, so the channel is still in CONFIG when data arrives.
+    let configure = poll_pdu(&mut stack, &controller, now);
+    let mut configure_response = Vec::new();
+    configure_response.extend_from_slice(&cid.raw().to_le_bytes()); // source CID
+    configure_response.extend_from_slice(&0u16.to_le_bytes()); // flags
+    configure_response.extend_from_slice(&0u16.to_le_bytes()); // result: success
+    inject_signaling(
+        &mut stack,
+        now,
+        handle,
+        &signal_command(0x05, configure[5], &configure_response),
+    );
+    assert_eq!(
+        stack.l2cap_channel(cid).map(|info| info.state),
+        Some(ChannelState::Config)
+    );
+
+    // The peer starts sending immediately after its Configure Response,
+    // before the channel has completed configuration. This must not tear the
+    // channel down or report an error.
+    let payload = [0xde, 0xad, 0xbe, 0xef];
+    stack
+        .handle_acl_data(
+            now,
+            handle,
+            PbFlag::Complete,
+            &l2cap_pdu(cid.raw(), &payload),
+        )
+        .unwrap();
+
+    let events = drain(&mut stack);
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, TestEvent::Closed { .. })),
+        "data in CONFIG closed the channel: {events:?}"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, TestEvent::Overrun { .. })),
+        "data in CONFIG raised an overrun: {events:?}"
+    );
+    assert_eq!(
+        stack.l2cap_channel(cid).map(|info| info.state),
+        Some(ChannelState::Config),
+        "the channel must remain configured"
+    );
+
+    // The peer's Configure Request completes configuration. The buffered SDU
+    // must be delivered with the opened channel.
+    let mut request = Vec::new();
+    request.extend_from_slice(&cid.raw().to_le_bytes());
+    request.extend_from_slice(&0u16.to_le_bytes()); // flags
+    inject_signaling(&mut stack, now, handle, &signal_command(0x04, 31, &request));
+
+    let events = drain(&mut stack);
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, TestEvent::Opened { cid: opened, .. } if *opened == cid)),
+        "channel did not open: {events:?}"
+    );
+    let received = events
+        .iter()
+        .find_map(|event| match event {
+            TestEvent::Data {
+                cid: received_cid,
+                data,
+                ..
+            } if *received_cid == cid => Some(data.clone()),
+            _ => None,
+        })
+        .expect("the SDU buffered in CONFIG was not delivered on open");
+    assert_eq!(received, payload);
+    assert_eq!(
+        stack.l2cap_channel(cid).map(|info| info.state),
+        Some(ChannelState::Open)
     );
 }

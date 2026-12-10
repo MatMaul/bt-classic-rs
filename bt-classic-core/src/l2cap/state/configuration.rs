@@ -276,11 +276,14 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             });
         });
 
+        let mut pending_rx = false;
         if let Some(channel) = self.channels[index].as_mut() {
             channel.state = ChannelState::Open;
             channel.deadline = None;
+            pending_rx = channel.rx_ready;
             if mode.is_ertm()
                 && let Some(remote) = remote_ertm
+                && channel.ertm.is_none()
             {
                 channel.ertm = Some(ErtmChannel::new(&params.ertm, &remote));
             }
@@ -297,6 +300,19 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 owner,
             },
         );
+        // Data received while the channel was still in CONFIG was buffered
+        // rather than discarded (Vol 3 Part A §6.1.4 Table 6.6). Report it now
+        // that the channel is OPEN.
+        if pending_rx {
+            emit(
+                effects,
+                L2capEvent::Data {
+                    handle,
+                    cid: ChannelId::from_raw(local_cid),
+                    owner,
+                },
+            );
+        }
     }
 
     pub(super) fn remove_channel(&mut self, index: usize, reason: Status, effects: &mut Effects) {

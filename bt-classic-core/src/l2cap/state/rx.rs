@@ -45,7 +45,6 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
 
         let complete = pb.is_complete();
         let mut offset = 0usize;
-        let mut close_channel = None;
 
         // Collect the four-byte L2CAP header, possibly across fragments.
         let initial_header_len = self.connections[conn_index]
@@ -148,8 +147,63 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                         },
                     );
                 } else if state != ChannelState::Open {
-                    self.protocol_errors = self.protocol_errors.saturating_add(1);
-                    close_channel = Some(index);
+                    // Vol 3 Part A §6.1.4 Table 6.6 and §6.1.6 Table 6.8:
+                    // L2CAP_Data never closes the channel. In CONFIG the PDU
+                    // must be processed: Basic SDUs are buffered and delivered
+                    // when the channel opens, ERTM S-frames run their normal
+                    // processing, and ERTM I-frames are held when a receive
+                    // state already exists (a reconfiguration) or discarded
+                    // when it does not (discarding during ERTM configuration is
+                    // allowed). WAIT_DISCONNECT and the pre-configuration
+                    // states ignore data. Only an MTU/MPS violation is a
+                    // protocol error, and even then the channel is kept.
+                    if state == ChannelState::Config {
+                        if mode.is_ertm() {
+                            let fcs_len = if fcs { 2 } else { 0 };
+                            if length < 2 + fcs_len || length - 2 - fcs_len > usize::from(local_mps)
+                            {
+                                self.protocol_errors = self.protocol_errors.saturating_add(1);
+                                emit(
+                                    &mut effects,
+                                    L2capEvent::RxOverrun {
+                                        handle,
+                                        cid: ChannelId::new(cid),
+                                        owner,
+                                    },
+                                );
+                            } else {
+                                let info_len = length - 2 - fcs_len;
+                                let header = self.connections[conn_index]
+                                    .as_ref()
+                                    .ok_or(Error::NotFound)?
+                                    .rx
+                                    .header;
+                                if let Some(channel) = self.channels[index].as_mut()
+                                    && let Some(ertm) = channel.ertm.as_mut()
+                                {
+                                    ertm.begin_pdu(&header, info_len, fcs_len);
+                                    target = RxTarget::Ertm(index);
+                                }
+                                // Without an ERTM receive state the frame
+                                // cannot be processed; discarding it during
+                                // configuration is allowed.
+                            }
+                        } else if length > capacity {
+                            self.protocol_errors = self.protocol_errors.saturating_add(1);
+                            emit(
+                                &mut effects,
+                                L2capEvent::RxOverrun {
+                                    handle,
+                                    cid: ChannelId::new(cid),
+                                    owner,
+                                },
+                            );
+                        } else if !busy {
+                            // Buffer the SDU; it is delivered once the channel
+                            // reaches OPEN (`try_open`).
+                            target = RxTarget::Channel(index);
+                        }
+                    }
                 } else if mode.is_ertm() {
                     let fcs_len = if fcs { 2 } else { 0 };
                     if length < 2 + fcs_len || length - 2 - fcs_len > usize::from(local_mps) {
@@ -225,11 +279,6 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 }
                 RxTarget::Ertm(_) => {}
                 RxTarget::None | RxTarget::Discard | RxTarget::OversizeSignaling => {}
-            }
-
-            if let Some(index) = close_channel.take() {
-                self.remove_channel(index, Status::HOST_PROTOCOL_ERROR, &mut effects);
-                merge_effects(&mut effects, self.start_next_configuration(conn_index, now));
             }
         }
 
@@ -357,24 +406,29 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             }
             RxTarget::Channel(index) => {
                 if let Some(channel) = self.channels[index].as_mut()
-                    && channel.state == ChannelState::Open
                     && !channel.rx_ready
                 {
                     channel.rx_ready = true;
-                    emit(
-                        &mut effects,
-                        L2capEvent::Data {
-                            handle,
-                            cid: ChannelId::from_raw(channel.local_cid),
-                            owner: channel.owner,
-                        },
-                    );
+                    // Data received during CONFIG is buffered but only
+                    // reported once the channel opens; `try_open` emits the
+                    // deferred event.
+                    if channel.state == ChannelState::Open {
+                        emit(
+                            &mut effects,
+                            L2capEvent::Data {
+                                handle,
+                                cid: ChannelId::from_raw(channel.local_cid),
+                                owner: channel.owner,
+                            },
+                        );
+                    }
                 }
             }
             RxTarget::Ertm(index) => {
                 let mut result = ErtmRxResult::default();
                 let mut cid = None;
                 let mut owner = OwnerId::UNOWNED;
+                let mut deliver = false;
                 if let Some(channel) = self.channels[index].as_mut() {
                     cid = Some(ChannelId::from_raw(channel.local_cid));
                     owner = channel.owner;
@@ -383,6 +437,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                         rx_buf,
                         tx_buf,
                         rx_ready,
+                        state,
                         ..
                     } = channel;
                     if let Some(ertm) = ertm.as_mut() {
@@ -394,9 +449,13 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                     if result.data && !*rx_ready {
                         *rx_ready = true;
                     }
+                    // A complete SDU is only reported in OPEN. S-frames are
+                    // still processed above (acknowledgements and poll
+                    // handling) while the channel is in CONFIG.
+                    deliver = result.data && *state == ChannelState::Open;
                 }
                 if let Some(cid) = cid {
-                    if result.data {
+                    if deliver {
                         emit(&mut effects, L2capEvent::Data { handle, cid, owner });
                     }
                     if result.tx_complete {
@@ -465,6 +524,36 @@ mod tests {
         state
             .poll_tx(&mut out, capacity, now)
             .map(|tx| out[..tx.len].to_vec())
+    }
+
+    /// Builds a connection-oriented data PDU (no ERTM control field).
+    fn channel_pdu(cid: u16, payload: &[u8]) -> std::vec::Vec<u8> {
+        let mut pdu = std::vec::Vec::new();
+        pdu.extend_from_slice(&(payload.len() as u16).to_le_bytes());
+        pdu.extend_from_slice(&cid.to_le_bytes());
+        pdu.extend_from_slice(payload);
+        pdu
+    }
+
+    /// Creates a link with a single Basic-mode channel in `channel_state`.
+    fn state_with_channel(channel_state: ChannelState) -> (L2capState<2, 4, 64>, ConnHandle, u16) {
+        let (mut state, handle) = state_with_link();
+        let local_cid = MIN_DYNAMIC_CID;
+        let params = L2capChannelParams::basic(672);
+        let index = state.free_channel_slot().expect("free channel slot");
+        state.channels[index] = Some(Channel::new(
+            handle,
+            local_cid,
+            Some(0x0042),
+            0x1001,
+            OwnerId::UNOWNED,
+            ChannelDirection::Inbound,
+            channel_state,
+            params,
+            params.accept_modes,
+            None,
+        ));
+        (state, handle, local_cid)
     }
 
     #[test]
@@ -598,5 +687,56 @@ mod tests {
         state.receive(handle, PbFlag::Complete, &echo, now).unwrap();
         let response = poll_signaling(&mut state, now).expect("echo response");
         assert_eq!(&response[4..6], &[code::ECHO_RESPONSE, 5]);
+    }
+
+    #[test]
+    fn data_in_config_is_buffered_without_teardown() {
+        let now = Instant::from_micros(0);
+        let (mut state, handle, cid) = state_with_channel(ChannelState::Config);
+        let payload = [0xaa, 0xbb, 0xcc];
+        let packet = channel_pdu(cid, &payload);
+
+        let effects = state
+            .receive(handle, PbFlag::Complete, &packet, now)
+            .unwrap();
+
+        // §6.1.4 Table 6.6: CONFIG processes the PDU and remains in the
+        // substate. Nothing is reported and no protocol error is raised.
+        assert!(effects.is_empty(), "CONFIG data must not emit an event");
+        assert_eq!(state.protocol_errors(), 0);
+        assert_eq!(
+            state.channels().next().map(|channel| channel.state),
+            Some(ChannelState::Config),
+            "the channel must not be torn down"
+        );
+        assert_eq!(
+            state.rx_data(ChannelId::from_raw(cid)),
+            Some(payload.as_slice()),
+            "the SDU is buffered until the channel opens"
+        );
+    }
+
+    #[test]
+    fn data_in_wait_disconnect_is_discarded_silently() {
+        let now = Instant::from_micros(0);
+        let (mut state, handle, cid) = state_with_channel(ChannelState::WaitDisconnect);
+        let packet = channel_pdu(cid, &[0xaa, 0xbb, 0xcc]);
+
+        let effects = state
+            .receive(handle, PbFlag::Complete, &packet, now)
+            .unwrap();
+
+        // §6.1.6 Table 6.8: data is ignored in WAIT_DISCONNECT.
+        assert!(effects.is_empty(), "WAIT_DISCONNECT data is silent");
+        assert_eq!(state.protocol_errors(), 0);
+        assert_eq!(
+            state.channels().next().map(|channel| channel.state),
+            Some(ChannelState::WaitDisconnect),
+            "the channel must not be torn down"
+        );
+        assert!(
+            !state.has_rx(ChannelId::from_raw(cid)),
+            "nothing is queued for the application"
+        );
     }
 }
