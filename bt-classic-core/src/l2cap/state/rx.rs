@@ -473,6 +473,20 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                         emit(&mut effects, L2capEvent::TxReady { cid, owner });
                     }
                 }
+                if result.fatal {
+                    // §8.6.5.9: an invalid ReqSeq, or an invalid TxSeq on a
+                    // large window, is a protocol error that closes the channel
+                    // through the normal disconnection procedure, exactly like
+                    // a fatal ERTM timer expiry.
+                    self.protocol_errors = self.protocol_errors.saturating_add(1);
+                    self.close_after_ertm_fatal(
+                        index,
+                        Some(conn_index),
+                        now,
+                        Status::CONNECTION_TERMINATED_BY_LOCAL_HOST,
+                        &mut effects,
+                    );
+                }
             }
             RxTarget::None | RxTarget::Discard => {}
             RxTarget::OversizeSignaling => {

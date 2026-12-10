@@ -411,10 +411,11 @@ struct Channel<const L2CAP_MTU: usize> {
     disconnect_deferred: bool,
     /// The reason to report when the close follows a signaling procedure.
     ///
-    /// A fatal ERTM expiry closes the channel through the normal disconnection
-    /// procedure (§8.6.5.6 "Close Channel"), whose completion reports
-    /// `SUCCESS`; the fatal reason is kept here so `ChannelClosed` still
-    /// reports why the channel was torn down.
+    /// A fatal ERTM outcome (a timer expiry or an invalid ReqSeq/TxSeq) closes
+    /// the channel through the normal disconnection procedure (§8.6.5.6 and
+    /// §8.6.5.9 "Close Channel"), whose completion reports `SUCCESS`; the fatal
+    /// reason is kept here so `ChannelClosed` still reports why the channel was
+    /// torn down.
     close_reason: Option<Status>,
     deadline: Option<Instant>,
 }

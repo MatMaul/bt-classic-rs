@@ -92,6 +92,10 @@ pub(crate) struct ErtmRxResult {
     pub data: bool,
     /// The current transmit SDU is fully acknowledged.
     pub tx_complete: bool,
+    /// The frame carried a protocol error that requires the channel to be
+    /// closed through the normal disconnection procedure (§8.6.5.5
+    /// `With-Invalid-ReqSeq` / `With-Invalid-TxSeq`, §8.6.5.9).
+    pub fatal: bool,
 }
 
 /// The outcome of a controller flush.
@@ -110,6 +114,9 @@ enum RxAction {
     Deliver,
     Duplicate,
     OutOfOrder,
+    /// The I-frame's TxSeq is ahead of the receive window and outside the
+    /// window advertised to the peer (§8.6.5.5 `With-Invalid-TxSeq`).
+    InvalidTxSeq,
     RemoteBusy,
     Supervisory,
     Discard,
@@ -172,6 +179,10 @@ pub(crate) struct ErtmChannel {
 
     // Receive state.
     rx_expected: u8,
+    // The next sequence number last acknowledged to the peer. It anchors the
+    // sender's window (`BufferSeq` in §8.6.5.5) and only advances when a frame
+    // carrying the acknowledgement is actually built.
+    rx_buffer_seq: u8,
     rx_highest: Option<u8>,
     rx_sdu_len: usize,
     rx_sdu_expected: Option<usize>,
@@ -234,6 +245,7 @@ impl ErtmChannel {
             send_poll: false,
             stalled: false,
             rx_expected: 0,
+            rx_buffer_seq: 0,
             rx_highest: None,
             rx_sdu_len: 0,
             rx_sdu_expected: None,
@@ -354,6 +366,21 @@ impl ErtmChannel {
     /// Control frames take priority over information frames. When there is
     /// nothing to send, `None` is returned.
     pub(crate) fn next_frame(&mut self, now: Instant, sdu: &[u8]) -> Option<ErtmTxFrame> {
+        let frame = self.select_frame(now, sdu)?;
+        // Track the next expected sequence that went on the wire. The sender's
+        // window is anchored at the last acknowledged sequence, so the
+        // invalid-TxSeq check below must not assume every received frame has
+        // already been acknowledged.
+        let req_seq = match frame {
+            ErtmTxFrame::I { req_seq, .. } | ErtmTxFrame::S { req_seq, .. } => req_seq,
+        };
+        if distance(self.rx_buffer_seq, req_seq) <= distance(self.rx_buffer_seq, self.rx_expected) {
+            self.rx_buffer_seq = req_seq;
+        }
+        Some(frame)
+    }
+
+    fn select_frame(&mut self, now: Instant, sdu: &[u8]) -> Option<ErtmTxFrame> {
         if let Some(req_seq) = self.pending_srej.take() {
             let final_bit = core::mem::take(&mut self.respond_poll);
             return Some(ErtmTxFrame::S {
@@ -503,15 +530,17 @@ impl ErtmChannel {
 
     /// Acknowledges every frame before `req_seq`.
     ///
-    /// Returns `true` when the current transmit SDU is fully acknowledged.
-    fn acknowledge(&mut self, req_seq: u8, now: Instant) -> bool {
+    /// Returns `None` when `req_seq` is outside the range the peer may
+    /// acknowledge (ExpectedAckSeq ≤ ReqSeq ≤ NextTxSeq, §8.6.5.5
+    /// `With-Invalid-ReqSeq`). Otherwise returns `Some(true)` when the current
+    /// transmit SDU is fully acknowledged.
+    fn acknowledge(&mut self, req_seq: u8, now: Instant) -> Option<bool> {
         let count = distance(self.base_seq, req_seq);
         if count > self.unacked {
-            self.counters.sequence_errors = self.counters.sequence_errors.saturating_add(1);
-            return false;
+            return None;
         }
         if count == 0 {
-            return false;
+            return Some(false);
         }
 
         let mut seq = self.base_seq;
@@ -550,9 +579,9 @@ impl ErtmChannel {
         if self.tx_active && self.seg_base >= self.seg_count {
             self.tx_active = false;
             self.stalled = false;
-            return true;
+            return Some(true);
         }
-        false
+        Some(false)
     }
 
     /// Handles a retransmission or monitor timer expiry.
@@ -724,6 +753,7 @@ impl ErtmChannel {
         let local_mps = self.local_mps;
         let rx_window = self.rx_window;
         let rx_expected = self.rx_expected;
+        let rx_buffer_seq = self.rx_buffer_seq;
         let rx_sdu_len = self.rx_sdu_len;
         let rx_sdu_expected = self.rx_sdu_expected;
 
@@ -747,6 +777,7 @@ impl ErtmChannel {
                         local_mps,
                         rx_window,
                         rx_expected,
+                        rx_buffer_seq,
                         rx_sdu_len,
                         rx_sdu_expected,
                     );
@@ -816,16 +847,45 @@ impl ErtmChannel {
             return ErtmRxResult::default();
         }
 
+        // §8.6.5.9: an I-frame whose TxSeq is outside the receive window is
+        // either closed or, when the window is small enough that a wrapped
+        // sequence is ambiguous, ignored. Its ReqSeq is not processed. Do this
+        // before acknowledging so an invalid frame never advances the transmit
+        // state or delivers a payload.
+        if pdu.action == RxAction::InvalidTxSeq {
+            self.counters.invalid_tx_seq = self.counters.invalid_tx_seq.saturating_add(1);
+            return ErtmRxResult {
+                data: false,
+                tx_complete: false,
+                fatal: self.rx_window > SEQ_MODULUS / 2,
+            };
+        }
+
         let req_seq = match control {
             Control::I { req_seq, .. } | Control::S { req_seq, .. } => req_seq,
         };
         let final_bit = match control {
             Control::I { final_bit, .. } | Control::S { final_bit, .. } => final_bit,
         };
-        let tx_complete = self.acknowledge(req_seq, now);
+        let Some(tx_complete) = self.acknowledge(req_seq, now) else {
+            // §8.6.5.5 With-Invalid-ReqSeq / §8.6.5.9: the peer acknowledged
+            // frames it never sent, or acknowledged behind ExpectedAckSeq.
+            // Abort this frame without delivering or acknowledging it and hand
+            // the channel to the disconnection procedure.
+            if pdu.action == RxAction::Deliver {
+                self.rollback(sdu, &pdu);
+            }
+            self.counters.invalid_req_seq = self.counters.invalid_req_seq.saturating_add(1);
+            return ErtmRxResult {
+                data: false,
+                tx_complete: false,
+                fatal: true,
+            };
+        };
         let mut result = ErtmRxResult {
             data: false,
             tx_complete,
+            fatal: false,
         };
 
         match pdu.action {
@@ -928,7 +988,8 @@ impl ErtmChannel {
                     self.respond_poll = true;
                 }
             }
-            RxAction::Pending | RxAction::Discard => {}
+            // InvalidTxSeq is handled before the ReqSeq is processed.
+            RxAction::InvalidTxSeq | RxAction::Pending | RxAction::Discard => {}
         }
 
         // §8.6.5.8 WAIT_F, `Recv ReqSeqAndFbit` with F=1: the outstanding poll
@@ -965,12 +1026,14 @@ impl ErtmChannel {
 }
 
 /// Selects the receive action for a frame once its control field is known.
+#[allow(clippy::too_many_arguments)]
 fn decide(
     pdu: &mut RxPdu,
     rx_ready: bool,
     local_mps: u16,
     rx_window: u8,
     rx_expected: u8,
+    rx_buffer_seq: u8,
     rx_sdu_len: usize,
     rx_sdu_expected: Option<usize>,
 ) {
@@ -1019,18 +1082,30 @@ fn decide(
                     pdu.action = RxAction::Deliver;
                     pdu.needs_clear = matches!(sar, Sar::Complete | Sar::Start);
                 }
-            } else if offset < rx_window {
-                // Out-of-order frames are discarded and selectively rejected.
-                // Reassembly constraints depend on the missing frames, so only
-                // the frame shape is validated here.
+            } else if offset > SEQ_MODULUS / 2 {
+                // A sequence that is more than half the 6-bit space ahead of
+                // ExpectedTxSeq is actually behind it: the I-frame has already
+                // been received and is a duplicate (with a lost acknowledgement
+                // being the usual cause). Keep the benign duplicate behaviour.
+                pdu.action = RxAction::Duplicate;
+            } else {
+                // The frame is ahead of ExpectedTxSeq. It is only valid if it
+                // is still inside the sender's window, which is anchored at the
+                // last sequence number we acknowledged (`BufferSeq`), not at
+                // ExpectedTxSeq. A frame beyond that window is §8.6.5.5
+                // `With-Invalid-TxSeq`. Out-of-order frames are discarded and
+                // selectively rejected, so only the frame shape is validated
+                // here.
                 if !shape_valid {
                     pdu.malformed = true;
                     pdu.action = RxAction::Discard;
                     return;
                 }
-                pdu.action = RxAction::OutOfOrder;
-            } else {
-                pdu.action = RxAction::Duplicate;
+                if distance(rx_buffer_seq, tx_seq) < rx_window {
+                    pdu.action = RxAction::OutOfOrder;
+                } else {
+                    pdu.action = RxAction::InvalidTxSeq;
+                }
             }
         }
     }
@@ -1502,5 +1577,138 @@ mod tests {
         assert!(result.data);
         assert_eq!(&sdu[..], &payload[..]);
         assert_eq!(channel.counters().sequence_errors, 0);
+    }
+
+    /// Builds an I-frame control field with an explicit ReqSeq.
+    fn i_frame_with_req(sar: Sar, req_seq: u8, tx_seq: u8) -> Control {
+        Control::I {
+            sar,
+            req_seq,
+            tx_seq,
+            final_bit: false,
+        }
+    }
+
+    #[test]
+    fn invalid_req_seq_aborts_and_requests_close() {
+        let local = ErtmParams::new();
+        let remote = ErtmParams::new();
+        let mut channel = ErtmChannel::new(&local, &remote);
+        let mut sdu = Vec::<u8, 1024>::new();
+
+        // No frame is outstanding, so any ReqSeq other than the initial
+        // ExpectedAckSeq acknowledges frames that were never sent.
+        let result = receive(
+            &mut channel,
+            &mut sdu,
+            i_frame_with_req(Sar::Complete, 5, 0),
+            &[0x11, 0x22, 0x33],
+            true,
+        );
+
+        assert!(result.fatal, "invalid ReqSeq must request a close");
+        assert!(!result.data, "invalid ReqSeq must not deliver a payload");
+        assert!(sdu.is_empty(), "the payload was partially delivered");
+        assert_eq!(channel.counters().invalid_req_seq, 1);
+        assert_eq!(channel.counters().sequence_errors, 0);
+    }
+
+    #[test]
+    fn ahead_of_window_tx_seq_closes() {
+        // A window wider than half the 6-bit space leaves room for an I-frame
+        // that is ahead of the receive window while its acknowledgement is
+        // still pending (the sender's window is anchored at our last ReqSeq).
+        let mut local = ErtmParams::new();
+        local.tx_window = 40;
+        let remote = ErtmParams::new();
+        let mut channel = ErtmChannel::new(&local, &remote);
+        let mut sdu = Vec::<u8, 1024>::new();
+
+        // Receive in order without building any acknowledgement, so the buffer
+        // sequence stays at 0 while the expected sequence advances to 10.
+        for tx_seq in 0..10 {
+            let result = receive(
+                &mut channel,
+                &mut sdu,
+                i_frame(Sar::Complete, tx_seq),
+                &[tx_seq],
+                true,
+            );
+            assert!(result.data);
+            assert!(!result.fatal);
+        }
+
+        // Forward distance from ExpectedTxSeq is 32, but from the last
+        // acknowledged sequence it is 42, outside the window of 40.
+        let result = receive(
+            &mut channel,
+            &mut sdu,
+            i_frame(Sar::Complete, 42),
+            &[0x42],
+            true,
+        );
+
+        assert!(result.fatal, "ahead-of-window TxSeq must close");
+        assert!(!result.data);
+        assert_eq!(channel.counters().invalid_tx_seq, 1);
+        assert_eq!(channel.counters().sequence_errors, 0);
+    }
+
+    #[test]
+    fn behind_window_duplicate_only_acks() {
+        let mut local = ErtmParams::new();
+        local.tx_window = 4;
+        let remote = ErtmParams::new();
+        let mut channel = ErtmChannel::new(&local, &remote);
+        let mut sdu = Vec::<u8, 1024>::new();
+
+        let first = receive(
+            &mut channel,
+            &mut sdu,
+            i_frame(Sar::Complete, 0),
+            &[0x01],
+            true,
+        );
+        assert!(first.data);
+        let delivered = sdu.len();
+
+        // Retransmit the already received I-frame; it is behind ExpectedTxSeq.
+        let duplicate = receive(
+            &mut channel,
+            &mut sdu,
+            i_frame(Sar::Complete, 0),
+            &[0x01],
+            true,
+        );
+
+        assert!(!duplicate.fatal, "a duplicate must not close the channel");
+        assert!(!duplicate.data, "a duplicate must not be delivered again");
+        assert_eq!(sdu.len(), delivered, "duplicate data reached the buffer");
+        assert!(channel.pending_ack, "the duplicate must be acknowledged");
+        assert_eq!(channel.counters().invalid_tx_seq, 0);
+        assert_eq!(channel.counters().sequence_errors, 0);
+    }
+
+    #[test]
+    fn small_window_invalid_tx_seq_is_ignored() {
+        // With TxWindow <= MaxTxWin/2 the state table allows CloseChannelOrIgnore.
+        let mut local = ErtmParams::new();
+        local.tx_window = 8;
+        let remote = ErtmParams::new();
+        let mut channel = ErtmChannel::new(&local, &remote);
+        let mut sdu = Vec::<u8, 1024>::new();
+
+        let result = receive(
+            &mut channel,
+            &mut sdu,
+            i_frame(Sar::Complete, 8),
+            &[0x08],
+            true,
+        );
+
+        assert!(!result.fatal, "a small window may ignore the frame");
+        assert!(!result.data);
+        assert!(sdu.is_empty());
+        assert_eq!(channel.counters().invalid_tx_seq, 1);
     }
 }

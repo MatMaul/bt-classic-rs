@@ -114,26 +114,33 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                         .map_or(0, |channel| channel.local_cid),
                 )
             );
-            self.close_after_ertm_fatal(index, conn_index, now, &mut effects);
+            self.close_after_ertm_fatal(
+                index,
+                conn_index,
+                now,
+                Status::CONNECTION_TIMEOUT,
+                &mut effects,
+            );
         }
         effects
     }
 
-    /// Closes a channel whose ERTM timers reached a fatal outcome.
+    /// Closes a channel after a fatal ERTM outcome.
     ///
-    /// §8.6.5.6 "Close Channel" and §5.4 MaxTransmit require the normal
-    /// disconnection procedure (Section 4.6) rather than a silent local
-    /// removal, so the peer releases its half of the channel too. The channel
-    /// stays until the Disconnection Response arrives (or RTX expires);
-    /// `close_reason` preserves the fatal status for the eventual
-    /// `ChannelClosed`. When no signaling slot is available the channel is
-    /// removed locally as a documented fallback, and the peer releases its half
-    /// when its own timers expire.
-    fn close_after_ertm_fatal(
+    /// §8.6.5.6 "Close Channel", §8.6.5.9 (invalid ReqSeq/TxSeq), and §5.4
+    /// MaxTransmit require the normal disconnection procedure (Section 4.6)
+    /// rather than a silent local removal, so the peer releases its half of the
+    /// channel too. The channel stays until the Disconnection Response arrives
+    /// (or RTX expires); `close_reason` preserves the fatal status for the
+    /// eventual `ChannelClosed`. When no signaling slot is available the channel
+    /// is removed locally as a documented fallback, and the peer releases its
+    /// half when its own timers expire.
+    pub(super) fn close_after_ertm_fatal(
         &mut self,
         index: usize,
         conn_index: Option<usize>,
         now: Instant,
+        reason: Status,
         effects: &mut Effects,
     ) {
         let Some(channel) = self.channels[index].as_mut() else {
@@ -172,7 +179,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         let can_disconnect =
             has_remote_cid && matches!(state, ChannelState::Open | ChannelState::Config);
         if !can_disconnect {
-            self.remove_channel(index, Status::CONNECTION_TIMEOUT, effects);
+            self.remove_channel(index, reason, effects);
             if let Some(conn_index) = conn_index {
                 merge_effects(effects, self.start_next_configuration(conn_index, now));
             }
@@ -180,7 +187,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
         }
 
         if let Some(channel) = self.channels[index].as_mut() {
-            channel.close_reason = Some(Status::CONNECTION_TIMEOUT);
+            channel.close_reason = Some(reason);
         }
         match self.disconnect(ChannelId::from_raw(local_cid), now) {
             Ok(disconnect_effects) => merge_effects(effects, disconnect_effects),
@@ -189,7 +196,7 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
                 // fall back to a local close so the channel is not leaked. The
                 // peer is not told in this case; its own timers release its
                 // half.
-                self.remove_channel(index, Status::CONNECTION_TIMEOUT, effects);
+                self.remove_channel(index, reason, effects);
                 if let Some(conn_index) = conn_index {
                     merge_effects(effects, self.start_next_configuration(conn_index, now));
                 }

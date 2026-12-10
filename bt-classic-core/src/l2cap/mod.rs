@@ -861,6 +861,12 @@ pub struct ErtmCounters {
     pub retransmissions: u32,
     /// Frames or acknowledgements rejected as out of sequence or malformed.
     pub sequence_errors: u32,
+    /// Frames rejected because their ReqSeq was outside
+    /// `ExpectedAckSeq..=NextTxSeq` (§8.6.5.5 `With-Invalid-ReqSeq`).
+    pub invalid_req_seq: u32,
+    /// I-frames rejected because their TxSeq was outside the receive window
+    /// (§8.6.5.5 `With-Invalid-TxSeq`).
+    pub invalid_tx_seq: u32,
     /// Times sending stalled because the negotiated transmit window was full.
     pub window_stalls: u32,
     /// Monitor Timer expiries, each of which retried the outstanding P=1 poll.
@@ -878,6 +884,8 @@ impl ErtmCounters {
     pub(crate) fn accumulate(&mut self, other: Self) {
         self.retransmissions = self.retransmissions.saturating_add(other.retransmissions);
         self.sequence_errors = self.sequence_errors.saturating_add(other.sequence_errors);
+        self.invalid_req_seq = self.invalid_req_seq.saturating_add(other.invalid_req_seq);
+        self.invalid_tx_seq = self.invalid_tx_seq.saturating_add(other.invalid_tx_seq);
         self.window_stalls = self.window_stalls.saturating_add(other.window_stalls);
         self.monitor_timeouts = self.monitor_timeouts.saturating_add(other.monitor_timeouts);
         self.max_transmit_exceeded = self

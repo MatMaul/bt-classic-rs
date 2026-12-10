@@ -338,6 +338,18 @@ media when configured.
   §8.6.5.6 "Close Channel" and §5.4 MaxTransmit. The channel is never
   disconnected this way before it has a peer endpoint (`WaitConnect` /
   `WaitConnectRsp`).
+- A frame whose ReqSeq is outside `ExpectedAckSeq..=NextTxSeq`
+  (`With-Invalid-ReqSeq`) is a protocol error: it is not acknowledged, its
+  payload is discarded, and the channel is closed through the same Section 4.6
+  disconnection procedure as a fatal timer. `invalid_req_seq` counts it.
+  `L2capChannelClosed` reports `CONNECTION_TERMINATED_BY_LOCAL_HOST`.
+- An I-frame whose TxSeq is ahead of the receive window (`With-Invalid-TxSeq`)
+  is distinguished from a behind-window duplicate using the window advertised
+  to the peer (`BufferSeq .. BufferSeq + TxWindow`). A duplicate still only
+  prompts an acknowledgement. An ahead-of-window frame never delivers data and
+  is counted in `invalid_tx_seq`; when `TxWindow > MaxTxWin/2` it closes the
+  channel, and when `TxWindow <= MaxTxWin/2` the ambiguous frame is ignored so a
+  wrapped sequence does not tear down a small-window channel.
 - ERTM Configure Requests send zero for the Retransmission and Monitor timeout
   fields (Core Vol 3 Part A §8.6.2.1); the effective timers are derived locally
   with the ACL-U no-flush floors of 2 s and 12 s (see Known pitfalls).
