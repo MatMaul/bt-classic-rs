@@ -848,6 +848,9 @@ fn write_sequence_header_to(
     Ok(())
 }
 
+/// Encoded length of an attribute ID (a 16-bit unsigned data element).
+pub(crate) const ATTRIBUTE_ID_LEN: usize = 3;
+
 /// Writes an attribute ID as a 16-bit unsigned data element.
 pub(crate) fn write_attribute_id(out: &mut [u8], id: u16) -> Result<usize, Error> {
     let mut writer = Writer::new(out);
@@ -867,7 +870,38 @@ fn write_attribute_id_to(writer: &mut Writer<'_>, id: u16) -> Result<(), Error> 
 #[must_use]
 pub(crate) fn attribute_pair_len(id: u16, value: &Value<'_>) -> usize {
     let _ = id;
-    3 + value.encoded_len()
+    ATTRIBUTE_ID_LEN + value.encoded_len()
+}
+
+/// Writes up to `out.len()` bytes of an attribute pair, starting at byte
+/// `skip`, and returns `(written, total_len)`.
+///
+/// This lets the server split a single attribute across continuation PDUs at
+/// any byte boundary (Core Spec Vol 3 Part B §4.3/§4.6.2). The attribute ID is
+/// re-encoded from the start of each PDU as needed.
+pub(crate) fn write_attribute_pair_slice(
+    out: &mut [u8],
+    id: u16,
+    value: &Value<'_>,
+    skip: usize,
+) -> Result<(usize, usize), Error> {
+    let total = attribute_pair_len(id, value);
+    let mut written = 0usize;
+    if skip < ATTRIBUTE_ID_LEN {
+        let id_bytes = [0x09, (id >> 8) as u8, id as u8];
+        let end = ATTRIBUTE_ID_LEN.min(total);
+        let n = (end - skip).min(out.len());
+        out[..n].copy_from_slice(&id_bytes[skip..skip + n]);
+        written = n;
+    }
+    if written < out.len() {
+        let position = skip + written;
+        if position >= ATTRIBUTE_ID_LEN {
+            let value_skip = position - ATTRIBUTE_ID_LEN;
+            written += value.write_slice(value_skip, &mut out[written..]);
+        }
+    }
+    Ok((written, total))
 }
 
 /// Writes an attribute pair.

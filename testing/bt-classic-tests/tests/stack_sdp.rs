@@ -92,6 +92,24 @@ static AVCTP_RECORDS: &[ServiceRecord] = &[ServiceRecord {
     attributes: AVCTP_ATTRIBUTES,
 }];
 
+/// A `ServiceName` that does not fit the seven-byte response budget, so its
+/// value must span continuation PDUs.
+const OVERSIZED_NAME: &[u8] = b"oversized-service-name";
+static OVERSIZED_ATTRIBUTES: &[Attribute] = &[
+    Attribute {
+        id: 0x0001,
+        value: Value::Sequence(SERVICE_CLASSES),
+    },
+    Attribute {
+        id: 0x0100,
+        value: Value::Text(OVERSIZED_NAME),
+    },
+];
+static OVERSIZED_RECORD: ServiceRecord = ServiceRecord {
+    handle: 0x000b_0301,
+    attributes: OVERSIZED_ATTRIBUTES,
+};
+
 const MANY_RECORD_COUNT: usize = 24;
 
 const fn many_records() -> [ServiceRecord; MANY_RECORD_COUNT] {
@@ -353,6 +371,111 @@ fn continuation_retrieves_a_large_attribute_list() {
         events
             .iter()
             .any(|event| matches!(event, TestEvent::Complete { total_records: 1 }))
+    );
+}
+
+#[test]
+fn get_attributes_reassembles_an_oversized_value() {
+    let mut pair = connected_pair(sdp_services_from_records![OVERSIZED_RECORD], 1024);
+    pair.a
+        .sdp_get_attributes(
+            pair.handle,
+            OVERSIZED_RECORD.handle,
+            &[AttributeRange::single(0x0100)],
+            7,
+        )
+        .unwrap();
+
+    let mut records = Vec::new();
+    let mut rounds = 0;
+    loop {
+        pair.pump();
+        let events = drain(&mut pair.a);
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, TestEvent::SdpError(_))),
+            "oversized value failed: {events:?}"
+        );
+        records.extend(record_events(&events));
+        if events
+            .iter()
+            .any(|event| matches!(event, TestEvent::Complete { .. }))
+        {
+            break;
+        }
+        assert!(
+            events.iter().any(|event| matches!(event, TestEvent::More)),
+            "expected a continuation: {events:?}"
+        );
+        rounds += 1;
+        assert!(rounds < 8, "continuation never completed");
+        pair.a.sdp_continue(pair.handle).unwrap();
+    }
+
+    assert!(rounds > 1, "the value was not split");
+    assert_eq!(records.len(), 1, "the record is delivered exactly once");
+    assert_eq!(records[0].0, OVERSIZED_RECORD.handle);
+    assert!(
+        records[0].1.iter().any(|(id, kind, data)| *id == 0x0100
+            && *kind == ElementType::Text
+            && data == OVERSIZED_NAME),
+        "reassembled ServiceName mismatch: {:?}",
+        records[0].1
+    );
+}
+
+#[test]
+fn search_attributes_reassembles_an_oversized_value() {
+    let mut pair = connected_pair(sdp_services_from_records![OVERSIZED_RECORD], 1024);
+    pair.a
+        .sdp_search_attributes(
+            pair.handle,
+            &[well_known::SERIAL_PORT],
+            &[
+                AttributeRange::single(0x0000),
+                AttributeRange::single(0x0100),
+            ],
+            7,
+        )
+        .unwrap();
+
+    let mut records = Vec::new();
+    let mut rounds = 0;
+    loop {
+        pair.pump();
+        let events = drain(&mut pair.a);
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, TestEvent::SdpError(_))),
+            "oversized value failed: {events:?}"
+        );
+        records.extend(record_events(&events));
+        if events
+            .iter()
+            .any(|event| matches!(event, TestEvent::Complete { .. }))
+        {
+            break;
+        }
+        assert!(
+            events.iter().any(|event| matches!(event, TestEvent::More)),
+            "expected a continuation: {events:?}"
+        );
+        rounds += 1;
+        assert!(rounds < 8, "continuation never completed");
+        pair.a.sdp_continue(pair.handle).unwrap();
+    }
+
+    assert!(rounds > 1, "the value was not split");
+    assert_eq!(records.len(), 1, "the record is delivered exactly once");
+    assert_eq!(records[0].0, OVERSIZED_RECORD.handle);
+    assert!(
+        records[0].1.iter().any(|(id, kind, data)| *id == 0x0100
+            && *kind == ElementType::Text
+            && data == OVERSIZED_NAME),
+        "reassembled ServiceName mismatch: {:?}",
+        records[0].1
     );
 }
 

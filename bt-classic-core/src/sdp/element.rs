@@ -129,6 +129,162 @@ impl Value<'_> {
         }
     }
 
+    /// Writes up to `out.len()` bytes of the encoding, starting at byte
+    /// `skip`.
+    ///
+    /// The SDP server uses this to continue an attribute value across response
+    /// PDUs: a partial response may end at any byte of the encoded data element
+    /// sequence, not only at an attribute boundary (Core Spec Vol 3 Part B
+    /// §4.3, §4.6.2, and §4.7.2). Returns the number of bytes written.
+    pub(crate) fn write_slice(&self, skip: usize, out: &mut [u8]) -> usize {
+        let mut written = 0;
+        let total = self.encoded_len();
+        if skip < total {
+            self.write_range(skip, total, out, &mut written);
+        }
+        written
+    }
+
+    fn write_range(&self, start: usize, end: usize, out: &mut [u8], written: &mut usize) {
+        if start >= end || *written >= out.len() {
+            return;
+        }
+        let header_len = self.header_len();
+        if start < header_len {
+            let mut header = [0u8; 5];
+            let len = self.write_header(&mut header);
+            debug_assert_eq!(len, header_len);
+            let to = end.min(header_len);
+            copy_range(&header[..header_len], start, to, out, written);
+        }
+        if *written >= out.len() || end <= header_len {
+            return;
+        }
+        let payload_start = start.saturating_sub(header_len);
+        let payload_end = end - header_len;
+        self.write_payload_range(payload_start, payload_end, out, written);
+    }
+
+    fn header_len(&self) -> usize {
+        match self {
+            Self::Nil
+            | Self::Uint(_)
+            | Self::Uint16(_)
+            | Self::Uint32(_)
+            | Self::Int(_)
+            | Self::Uuid(_)
+            | Self::Bool(_) => 1,
+            Self::Text(text) | Self::Url(text) => variable_header_len(text.len()),
+            Self::Sequence(values) | Self::Alternative(values) => {
+                let payload: usize = values.iter().map(Value::encoded_len).sum();
+                variable_header_len(payload)
+            }
+        }
+    }
+
+    fn write_header(&self, out: &mut [u8]) -> usize {
+        match self {
+            Self::Nil => {
+                out[0] = 0;
+                1
+            }
+            Self::Uint(value) => {
+                out[0] =
+                    (ElementType::Uint.descriptor() << 3) | width_size_index(uint_width(*value));
+                1
+            }
+            Self::Uint16(_) => {
+                out[0] = (ElementType::Uint.descriptor() << 3) | width_size_index(2);
+                1
+            }
+            Self::Uint32(_) => {
+                out[0] = (ElementType::Uint.descriptor() << 3) | width_size_index(4);
+                1
+            }
+            Self::Int(value) => {
+                out[0] = (ElementType::Int.descriptor() << 3) | width_size_index(int_width(*value));
+                1
+            }
+            Self::Uuid(uuid) => {
+                let size = match uuid {
+                    Uuid::Uuid16(_) => 1,
+                    Uuid::Uuid32(_) => 2,
+                    Uuid::Uuid128(_) => 4,
+                };
+                out[0] = (ElementType::Uuid.descriptor() << 3) | size;
+                1
+            }
+            Self::Text(text) => write_variable_header(out, ElementType::Text, text.len()),
+            Self::Url(text) => write_variable_header(out, ElementType::Url, text.len()),
+            Self::Bool(_) => {
+                out[0] = ElementType::Bool.descriptor() << 3;
+                1
+            }
+            Self::Sequence(values) => {
+                let payload: usize = values.iter().map(Value::encoded_len).sum();
+                write_variable_header(out, ElementType::Sequence, payload)
+            }
+            Self::Alternative(values) => {
+                let payload: usize = values.iter().map(Value::encoded_len).sum();
+                write_variable_header(out, ElementType::Alternative, payload)
+            }
+        }
+    }
+
+    fn write_payload_range(&self, start: usize, end: usize, out: &mut [u8], written: &mut usize) {
+        if start >= end || *written >= out.len() {
+            return;
+        }
+        match self {
+            Self::Nil => {}
+            Self::Uint(value) => {
+                let width = uint_width(*value);
+                copy_range(&value.to_be_bytes()[8 - width..], start, end, out, written);
+            }
+            Self::Uint16(value) => {
+                copy_range(&value.to_be_bytes(), start, end, out, written);
+            }
+            Self::Uint32(value) => {
+                copy_range(&value.to_be_bytes(), start, end, out, written);
+            }
+            Self::Int(value) => {
+                let width = int_width(*value);
+                copy_range(&value.to_be_bytes()[8 - width..], start, end, out, written);
+            }
+            Self::Uuid(uuid) => match uuid {
+                Uuid::Uuid16(value) => copy_range(&value.to_be_bytes(), start, end, out, written),
+                Uuid::Uuid32(value) => copy_range(&value.to_be_bytes(), start, end, out, written),
+                Uuid::Uuid128(value) => copy_range(value, start, end, out, written),
+            },
+            Self::Text(text) | Self::Url(text) => {
+                copy_range(text, start, end, out, written);
+            }
+            Self::Bool(value) => {
+                copy_range(&[u8::from(*value)], start, end, out, written);
+            }
+            Self::Sequence(values) | Self::Alternative(values) => {
+                let mut position = 0;
+                for value in *values {
+                    let len = value.encoded_len();
+                    if position + len <= start {
+                        position += len;
+                        continue;
+                    }
+                    if position >= end {
+                        break;
+                    }
+                    let child_start = start.saturating_sub(position);
+                    let child_end = (end - position).min(len);
+                    value.write_range(child_start, child_end, out, written);
+                    if *written >= out.len() {
+                        return;
+                    }
+                    position += len;
+                }
+            }
+        }
+    }
+
     /// Encodes the value at the start of `out` and returns the number of bytes
     /// written.
     pub fn encode(&self, out: &mut [u8]) -> Result<usize, Error> {
@@ -197,6 +353,17 @@ impl Value<'_> {
             Self::Alternative(values) => encode_sequence(out, ElementType::Alternative, values),
         }
     }
+}
+
+fn copy_range(src: &[u8], start: usize, end: usize, out: &mut [u8], written: &mut usize) {
+    if *written >= out.len() {
+        return;
+    }
+    let end = end.min(src.len());
+    let start = start.min(end);
+    let n = (end - start).min(out.len() - *written);
+    out[*written..*written + n].copy_from_slice(&src[start..start + n]);
+    *written += n;
 }
 
 fn uint_width(value: u64) -> usize {
@@ -782,6 +949,48 @@ mod tests {
             }
         }
         assert!(depth <= usize::from(MAX_ELEMENT_DEPTH));
+    }
+
+    #[test]
+    fn write_slice_reassembles_every_value() {
+        let text = [0x5a_u8; 300];
+        let children = [Value::Uuid(Uuid::Uuid128([0x11; 16])), Value::Bool(true)];
+        let nested = [
+            Value::Uint(7),
+            Value::Text(&text),
+            Value::Sequence(&children),
+        ];
+        let values = [
+            Value::Nil,
+            Value::Uint(0x1234),
+            Value::Uint16(0x0102),
+            Value::Uint32(0x0102_0304),
+            Value::Int(-5),
+            Value::Uuid(Uuid::Uuid16(0x1101)),
+            Value::Uuid(Uuid::Uuid32(0x1101_0002)),
+            Value::Uuid(Uuid::Uuid128([0x22; 16])),
+            Value::Text(b"hello"),
+            Value::Url(b"http://example"),
+            Value::Bool(false),
+            Value::Sequence(&nested),
+        ];
+
+        for value in &values {
+            let mut full = [0u8; 512];
+            let len = value.encode(&mut full).unwrap();
+            for chunk in [1usize, 2, 3, 5, 7, 64] {
+                let mut assembled = [0u8; 512];
+                let mut written = 0;
+                while written < len {
+                    let end = (written + chunk).min(len);
+                    let n = value.write_slice(written, &mut assembled[written..end]);
+                    assert!(n > 0, "no progress at {written} with chunk {chunk}");
+                    written += n;
+                }
+                assert_eq!(written, len);
+                assert_eq!(&assembled[..len], &full[..len], "chunk {chunk}");
+            }
+        }
     }
 
     #[test]

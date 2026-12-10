@@ -156,6 +156,32 @@ pub struct Attribute {
   stale continuation state, oversized PDUs, and insufficient resources.
 - Bound simultaneous server transactions per connection.
 
+### Response fragmentation
+
+- The server keeps the traditional per-record chunk shape when every selected
+  attribute fits a response: a complete record is emitted per PDU, and a record
+  that does not fit is split at attribute-pair boundaries.
+- When a single attribute pair is too large for the response budget (a large
+  `ServiceName`/`IconURL` value, or a small `MaximumAttributeByteCount`), the
+  transaction switches to a byte-stream continuation. The first response
+  carries the outer sequence header and declares the length of the complete
+  assembled attribute list; continuation responses append raw bytes without a
+  repeated header (the Appendix B.3 shape). A value, an attribute ID, or a
+  per-record sequence header may therefore span PDUs, as §4.3, §4.6.2, and
+  §4.7.2 allow. A continuation continues from the exact byte where the previous
+  response stopped; the server does not revisit an attribute boundary unless the
+  budget permits it.
+- The client's continuation reassembly (see below) consumes this shape: it
+  appends the raw payloads until the declared length is reached and then parses
+  the assembled attribute list once.
+- If nothing can make progress (for example, not even the sequence header fits
+  the budget), the server returns `SDP_ERROR_RSP` 0x0006
+  (`InsufficientResources`). It never answers with an empty attribute list and
+  a zero continuation state while data remains.
+- An oversized `ServiceName` is exercised end to end through the real server
+  and client by the `stack_sdp` tests for `sdp_get_attributes` and
+  `sdp_search_attributes`.
+
 ## Client
 
 States: `Idle`, `ConnectingL2cap`, `WaitingResponse`, `Parsing`,
@@ -187,7 +213,13 @@ discovery at a time per link.
 - SDP PDUs fit within the L2CAP MTU; the client uses the channel buffers.
 - The server generates responses directly into the channel TX buffer.
 - Retained request context and continuation cursors are small and bounded.
-- Never emit a truncated data element; use continuation instead.
+- A partial response may end inside a data element (Core Spec §4.3 permits an
+  arbitrary split boundary); the declared sequence length always describes the
+  complete assembled list, not the bytes in the current PDU. Use continuation
+  rather than emitting a silently shortened list.
+- Only use the byte-stream continuation when a pair does not fit; otherwise
+  keep the per-record chunk shape so peers that do not reassemble mid-element
+  splits still see complete attributes.
 - Choose the default maximum response size to fit the default 672-byte L2CAP
   MTU.
 - A client reassembles an attribute list that spans continuation responses in
