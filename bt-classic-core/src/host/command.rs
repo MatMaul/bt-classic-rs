@@ -204,6 +204,15 @@ impl<
 
     fn handle_command_result(&mut self, context: CommandContext, status: Status) {
         if status.is_success() {
+            // The controller does not send `Inquiry Complete` after a
+            // successful `Inquiry Cancel`, so the command completion is the
+            // only signal that ends the local inquiry procedure.
+            if matches!(context, CommandContext::GapInquiryCancel)
+                && self.gap.inquiry.active
+            {
+                self.gap.inquiry.active = false;
+                self.push_event(EventMeta::InquiryComplete { status });
+            }
             return;
         }
 

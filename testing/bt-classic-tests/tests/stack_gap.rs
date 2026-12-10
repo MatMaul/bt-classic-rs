@@ -564,7 +564,8 @@ fn inquiry_cancel_waits_for_completion_and_ignores_late_events() {
     assert_eq!(commands[0].opcode, op::INQUIRY_CANCEL);
     controller.command_complete(&mut stack, now, op::INQUIRY_CANCEL, &[0x00]);
 
-    controller.inquiry_complete(&mut stack, now, Status::SUCCESS);
+    // A successful cancel is complete on the command-complete event: the
+    // controller will not send `Inquiry Complete` afterwards.
     assert_eq!(
         stack.poll_event(),
         Some(Event::InquiryComplete {
@@ -576,6 +577,7 @@ fn inquiry_cancel_waits_for_completion_and_ignores_late_events() {
         Err(bt_classic_core::Error::NotFound)
     );
 
+    // Some controllers still send a late completion; it is ignored.
     controller.inquiry_complete(&mut stack, now, Status::SUCCESS);
     assert!(stack.poll_event().is_none(), "late completion is ignored");
 }
