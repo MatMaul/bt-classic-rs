@@ -138,7 +138,9 @@ Link key handling:
 - The application calls `reply_link_key` or `reject_pairing`.
 - `Link Key Notification` is emitted so the application can persist the key.
 - Authentication and Simple Pairing completion update state and emit results.
-- The stack does not store link keys.
+- The host core does not persist link keys. `SecurityManager` keeps a bounded
+  per-peer cache of the keys it has seen (see below); persistence remains
+  application-owned.
 
 SSP and legacy pairing:
 
@@ -271,24 +273,28 @@ opt-in for SDP-only/Level 0 traffic. Levels 1-4 keep requiring encryption;
 link-key-type and key-size constraints remain enforced by
 `SecurityState::satisfies` and the per-PSM requirements.
 
-Link-key replies follow Vol 4 Part E §7.7.23. The manager stores the
-`LinkKeyType` reported by `Link Key Notification` next to the session key and
-answers a `Link Key Request` with the key only when
-`link_key_meets_level` accepts that type for the active level. The active level
-is the configured `SecurityLevel`, raised by the most recent
-`Event::SecurityRequired` requirements (a MITM requirement implies Level 3).
-When the stored key is too weak, the manager sends `Link Key Request Negative
-Reply` so the controller falls back to pairing and, if the active requirement
-needs an authenticated key, calls `Host::request_mitm_protection` so the next
-IO capability reply reports a `MITM Protection Required` authentication
-requirement.
+Link-key replies follow Vol 4 Part E §7.7.23. The manager keeps a bounded
+per-peer store keyed by `BdAddr`, holding each key next to the `LinkKeyType`
+reported by `Link Key Notification`, and answers a `Link Key Request` from that
+peer's own entry (Vol 4 Part E §7.7.24, Vol 3 Part C §6.5). The store retains up
+to `MAX_STORED_LINK_KEYS` (8) peers; a new peer evicts the least-recently used
+bond, and re-pairing or re-seeding an existing peer refreshes its recency. The
+key is offered only when `link_key_meets_level` accepts its type for the active
+level. The active level is the configured `SecurityLevel`, raised by the most
+recent `Event::SecurityRequired` requirements (a MITM requirement implies
+Level 3). When the stored key is too weak, or no key is stored for the peer, the
+manager sends `Link Key Request Negative Reply` so the controller falls back to
+pairing and, if the active requirement needs an authenticated key, calls
+`Host::request_mitm_protection` so the next IO capability reply reports a
+`MITM Protection Required` authentication requirement.
 
 `SecurityManager::set_link_key` seeds a key with an unknown type, so it only
 satisfies Level 0/1 (the levels that do not constrain the key type). Use
 `SecurityManager::set_link_key_with_type` when a persisted bond's reported type
-is known; `SecurityManager::link_key_type()` exposes the stored type. A
-`Changed Combination` notification keeps the type it replaces, matching
-`SecurityState`.
+is known; `SecurityManager::link_key(addr)` and `link_key_type(addr)` expose the
+stored entry, and `SecurityManager::link_keys()` iterates every stored peer for
+persistence. A `Changed Combination` notification keeps the type it replaces,
+matching `SecurityState`.
 
 Pairing authorization:
 
@@ -305,10 +311,11 @@ Pairing authorization:
 - Authorization is independent of `auto_reply_io_capability`: authorization
   decides *whether* to pair, while the auto-reply flag decides who answers the
   IO capability stage after the application accepts.
-- `SecurityManager::clear_link_key()` and `forget(addr)` drop a session key
-  without discarding the configured policy. `reset()` already keeps the key.
-  Such a request is answered with `Link Key Request Negative Reply` when the
-  active level constrains the key type.
+- `SecurityManager::clear_link_key()` drops every stored peer key and
+  `forget(addr)` drops one, without discarding the configured policy.
+  `reset()` already keeps the stored keys. Such a request is answered with
+  `Link Key Request Negative Reply` when no key is stored for the peer or the
+  active level rejects its type.
 
 ## Events and accessors
 

@@ -12,6 +12,7 @@ use support::{
 };
 
 const PEER: BdAddr = BdAddr::new([0x99, 0x88, 0x77, 0x66, 0x55, 0x44]);
+const PEER_TWO: BdAddr = BdAddr::new([0x11, 0x22, 0x33, 0x44, 0x55, 0x66]);
 const PSM: u16 = 0x1001;
 const SIGNALING_CID: u16 = 0x0001;
 
@@ -1968,4 +1969,68 @@ fn association_model_mismatch_is_reported_for_a_weaker_key() {
         Some(Event::LinkKeyNotification { .. })
     ));
     assert_eq!(stack.poll_event(), None);
+}
+
+#[test]
+fn security_manager_answers_two_reconnecting_peers_with_their_own_keys() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized_with(&controller, HostConfig::default(), now);
+    let first_handle = ConnHandle::new(31).unwrap();
+    let second_handle = ConnHandle::new(32).unwrap();
+    let mut security = SecurityManager::new(PinCode::new(b"1234").unwrap());
+    let first_key = LinkKey::new([0x71; 16]);
+    let second_key = LinkKey::new([0x72; 16]);
+
+    // Two peers bond in turn. The second notification must not discard the
+    // first peer's key.
+    for (handle, peer, key) in [
+        (first_handle, PEER, first_key),
+        (second_handle, PEER_TWO, second_key),
+    ] {
+        establish_link(&mut stack, &controller, now, handle, peer);
+        controller.link_key_notification(
+            &mut stack,
+            now,
+            peer,
+            &key,
+            LinkKeyType::AuthenticatedCombination,
+        );
+        let event = stack.poll_event().expect("link key notification");
+        security.handle_event(&event);
+    }
+    assert_eq!(security.link_key(PEER), Some(first_key));
+    assert_eq!(security.link_key(PEER_TWO), Some(second_key));
+
+    // Both peers drop and later reconnect.
+    for handle in [first_handle, second_handle] {
+        controller.disconnection_complete(
+            &mut stack,
+            now,
+            Status::SUCCESS,
+            handle,
+            Status::REMOTE_USER_TERMINATED_CONNECTION,
+        );
+    }
+    while stack.poll_event().is_some() {}
+
+    // Each `Link Key Request` is answered from that peer's own entry.
+    for (handle, peer, key) in [
+        (first_handle, PEER, first_key),
+        (second_handle, PEER_TWO, second_key),
+    ] {
+        establish_link(&mut stack, &controller, now, handle, peer);
+        controller.link_key_request(&mut stack, now, peer);
+        let event = stack.poll_event().expect("link key request");
+        assert_eq!(event, Event::LinkKeyRequest { addr: peer });
+        security.handle_event(&event);
+        security.service(now, &mut stack);
+
+        let command = poll_one(&mut stack);
+        assert_eq!(command.opcode(), op::LINK_KEY_REQUEST_REPLY);
+        let packet = encode(&command);
+        assert_eq!(&packet[3..9], &peer.octets());
+        assert_eq!(&packet[9..25], key.as_bytes());
+        controller.command_status(&mut stack, now, op::LINK_KEY_REQUEST_REPLY, Status::SUCCESS);
+    }
 }

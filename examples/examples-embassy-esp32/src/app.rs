@@ -386,7 +386,7 @@ impl App {
         self.pending_bond = Some((addr, key));
     }
 
-    /// Forgets the session key and asks for the stored record to be erased.
+    /// Forgets the stored link keys and asks for the stored record to be erased.
     fn reject_bond(&mut self) {
         self.security.clear_link_key();
         self.pending_bond = None;
