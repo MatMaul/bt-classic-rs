@@ -9,8 +9,9 @@
 mod support;
 
 use bt_classic_core::{
-    ConnHandle, Event, HostConfig, Instant, L2capAction, Role, SdpConfig, SecurityRequirements,
-    SecurityState, ServiceRecord, ServiceSet, Status, sdp_services, sdp_services_from_records,
+    ConnHandle, EncryptionEnabled, Event, HostConfig, Instant, L2capAction, Role, SdpConfig,
+    SecurityRequirements, SecurityState, ServiceRecord, ServiceSet, Status, sdp_services,
+    sdp_services_from_records,
 };
 use bt_classic_hid::sdp::{KEYBOARD_SERVICE, MOUSE_SERVICE};
 use bt_classic_hid::{
@@ -661,8 +662,8 @@ fn security_requirements_block_discovery() {
         now,
         &Event::EncryptionChanged {
             handle: pair.handle,
-            enabled: false,
-            key_size: 0,
+            encryption: EncryptionEnabled::Off,
+            key_size: None,
             security: SecurityState::NONE,
         },
     )
@@ -673,11 +674,12 @@ fn security_requirements_block_discovery() {
         now,
         &Event::EncryptionChanged {
             handle: pair.handle,
-            enabled: true,
-            key_size: 16,
+            encryption: EncryptionEnabled::OnAesCcm,
+            key_size: Some(16),
             security: SecurityState {
                 authenticated: true,
                 encrypted: true,
+                encryption: EncryptionEnabled::OnAesCcm,
                 ..SecurityState::NONE
             },
         },

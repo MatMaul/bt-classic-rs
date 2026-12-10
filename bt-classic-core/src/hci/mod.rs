@@ -15,5 +15,5 @@ mod sco;
 pub use acl::{AclHeader, AclPacket, BroadcastFlag, PbFlag};
 pub use cmd::{Command, InquiryMode, ScanEnable, ScoPcmIntParams};
 pub use codes::Status;
-pub use event::{CompletedPackets, HciEvent, InquiryResult, InquiryResults};
+pub use event::{CompletedPackets, EncryptionEnabled, HciEvent, InquiryResult, InquiryResults};
 pub use sco::{PacketStatusFlag, ScoHeader, ScoPacket};

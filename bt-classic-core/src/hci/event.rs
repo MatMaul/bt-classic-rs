@@ -12,6 +12,58 @@ use crate::error::Error;
 use crate::hci::codes::{self, Status};
 use crate::wire::Reader;
 
+/// The `Encryption_Enabled` value reported by the controller.
+///
+/// The parameter is a one-octet value with three defined encodings. Reserved
+/// values are preserved in [`Self::Unknown`] so an otherwise well-formed event
+/// is not rejected and the application still sees the raw octet.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum EncryptionEnabled {
+    /// Link-level encryption is off.
+    #[default]
+    Off,
+    /// Link-level encryption is on with the legacy E0 cipher for BR/EDR.
+    OnE0,
+    /// Link-level encryption is on with AES-CCM for BR/EDR.
+    OnAesCcm,
+    /// A reserved value this host does not define.
+    Unknown(u8),
+}
+
+impl EncryptionEnabled {
+    /// Decodes a raw `Encryption_Enabled` octet.
+    #[must_use]
+    pub const fn from_hci(raw: u8) -> Self {
+        match raw {
+            0x00 => Self::Off,
+            0x01 => Self::OnE0,
+            0x02 => Self::OnAesCcm,
+            other => Self::Unknown(other),
+        }
+    }
+
+    /// Returns the raw `Encryption_Enabled` octet.
+    #[must_use]
+    pub const fn raw(self) -> u8 {
+        match self {
+            Self::Off => 0x00,
+            Self::OnE0 => 0x01,
+            Self::OnAesCcm => 0x02,
+            Self::Unknown(raw) => raw,
+        }
+    }
+
+    /// Returns whether encryption is positively known to be enabled.
+    ///
+    /// Reserved values are not known to mean "on", so they report `false` to
+    /// keep security decisions conservative.
+    #[must_use]
+    pub const fn is_enabled(self) -> bool {
+        matches!(self, Self::OnE0 | Self::OnAesCcm)
+    }
+}
+
 /// A parsed HCI event.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HciEvent<'a> {
@@ -55,8 +107,8 @@ pub enum HciEvent<'a> {
         addr: BdAddr,
         /// Link type value.
         link_type: u8,
-        /// Whether encryption is enabled.
-        encryption_enabled: bool,
+        /// Reported `Encryption_Enabled` value.
+        encryption: EncryptionEnabled,
     },
     /// Synchronous connection completed (successfully or not).
     SynchronousConnectionComplete {
@@ -134,8 +186,8 @@ pub enum HciEvent<'a> {
         status: Status,
         /// Connection handle.
         handle: ConnHandle,
-        /// Whether encryption is enabled.
-        enabled: bool,
+        /// Reported `Encryption_Enabled` value.
+        encryption: EncryptionEnabled,
         /// Encryption key size for the v2 event, otherwise `None`.
         key_size: Option<u8>,
     },
@@ -518,7 +570,7 @@ pub fn parse(code: u8, params: &[u8]) -> Result<Option<HciEvent<'_>>, Error> {
             handle: reader.handle()?,
             addr: reader.addr()?,
             link_type: reader.u8()?,
-            encryption_enabled: reader.u8()? != 0,
+            encryption: EncryptionEnabled::from_hci(reader.u8()?),
         },
         ev::CONNECTION_REQUEST => HciEvent::ConnectionRequest {
             addr: reader.addr()?,
@@ -567,13 +619,13 @@ pub fn parse(code: u8, params: &[u8]) -> Result<Option<HciEvent<'_>>, Error> {
         ev::ENCRYPTION_CHANGE => HciEvent::EncryptionChange {
             status: reader.status()?,
             handle: reader.handle()?,
-            enabled: reader.u8()? != 0,
+            encryption: EncryptionEnabled::from_hci(reader.u8()?),
             key_size: None,
         },
         ev::ENCRYPTION_CHANGE_V2 => HciEvent::EncryptionChange {
             status: reader.status()?,
             handle: reader.handle()?,
-            enabled: reader.u8()? != 0,
+            encryption: EncryptionEnabled::from_hci(reader.u8()?),
             key_size: Some(reader.u8()?),
         },
         ev::READ_REMOTE_SUPPORTED_FEATURES_COMPLETE => {
@@ -948,6 +1000,87 @@ mod tests {
             parse(codes::event_code::SYNCHRONOUS_CONNECTION_COMPLETE, &params),
             Err(Error::Malformed)
         );
+    }
+
+    #[test]
+    fn encryption_change_v1_preserves_e0() {
+        let params = [0x00, 0x23, 0x01, 0x01];
+        let event = parse(codes::event_code::ENCRYPTION_CHANGE, &params)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            event,
+            HciEvent::EncryptionChange {
+                status: Status::SUCCESS,
+                handle: ConnHandle::new(0x0123).unwrap(),
+                encryption: EncryptionEnabled::OnE0,
+                key_size: None,
+            }
+        );
+    }
+
+    #[test]
+    fn encryption_change_v1_preserves_aes_ccm() {
+        // A v1 event has no key-size octet but the parameter table still allows
+        // the AES-CCM encoding, which must not be collapsed to a bool.
+        let params = [0x00, 0x23, 0x01, 0x02];
+        let event = parse(codes::event_code::ENCRYPTION_CHANGE, &params)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            event,
+            HciEvent::EncryptionChange {
+                status: Status::SUCCESS,
+                handle: ConnHandle::new(0x0123).unwrap(),
+                encryption: EncryptionEnabled::OnAesCcm,
+                key_size: None,
+            }
+        );
+    }
+
+    #[test]
+    fn encryption_change_v2_carries_key_size() {
+        let params = [0x00, 0x23, 0x01, 0x02, 0x10];
+        let event = parse(codes::event_code::ENCRYPTION_CHANGE_V2, &params)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            event,
+            HciEvent::EncryptionChange {
+                status: Status::SUCCESS,
+                handle: ConnHandle::new(0x0123).unwrap(),
+                encryption: EncryptionEnabled::OnAesCcm,
+                key_size: Some(16),
+            }
+        );
+    }
+
+    #[test]
+    fn encryption_change_preserves_reserved_values() {
+        let params = [0x00, 0x23, 0x01, 0x7f];
+        let event = parse(codes::event_code::ENCRYPTION_CHANGE, &params)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            event,
+            HciEvent::EncryptionChange {
+                status: Status::SUCCESS,
+                handle: ConnHandle::new(0x0123).unwrap(),
+                encryption: EncryptionEnabled::Unknown(0x7f),
+                key_size: None,
+            }
+        );
+    }
+
+    #[test]
+    fn encryption_enabled_round_trips_and_reserved_is_not_enabled() {
+        for raw in [0x00, 0x01, 0x02, 0x03, 0x7f, 0xff] {
+            assert_eq!(EncryptionEnabled::from_hci(raw).raw(), raw);
+        }
+        assert!(!EncryptionEnabled::Off.is_enabled());
+        assert!(EncryptionEnabled::OnE0.is_enabled());
+        assert!(EncryptionEnabled::OnAesCcm.is_enabled());
+        assert!(!EncryptionEnabled::Unknown(0x03).is_enabled());
     }
 
     #[test]

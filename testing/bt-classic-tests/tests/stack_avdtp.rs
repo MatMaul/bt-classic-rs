@@ -7,8 +7,8 @@ use bt_classic_a2dp::avdtp::{
     Event, MediaType, ProtocolError, SepType, Session, SessionConfig, SignalId, StreamState,
 };
 use bt_classic_core::{
-    BdAddr, ChannelId, ConnectionResult, Event as CoreEvent, L2capAction, SecurityRequirements,
-    SecurityState, Status,
+    BdAddr, ChannelId, ConnectionResult, EncryptionEnabled, Event as CoreEvent, L2capAction,
+    SecurityRequirements, SecurityState, Status,
 };
 use bt_classic_tests::support::{
     a2dp::{PSM, policy},
@@ -586,10 +586,11 @@ fn security_requirement_blocks_setup_until_satisfied() {
         pair.now,
         &CoreEvent::EncryptionChanged {
             handle: pair.handle,
-            enabled: true,
-            key_size: 16,
+            encryption: EncryptionEnabled::OnAesCcm,
+            key_size: Some(16),
             security: SecurityState {
                 encrypted: true,
+                encryption: EncryptionEnabled::OnAesCcm,
                 ..SecurityState::NONE
             },
         },

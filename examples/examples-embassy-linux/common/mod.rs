@@ -268,12 +268,12 @@ pub fn print_security_notice(notice: &SecurityNotice) {
             println!("authentication complete for {addr}: {status:?}");
         }
         SecurityNotice::EncryptionChanged {
-            enabled, key_size, ..
+            encryption,
+            key_size,
+            ..
         } => {
-            println!(
-                "encryption {} (key size {key_size})",
-                if *enabled { "enabled" } else { "disabled" }
-            );
+            let key_size = key_size.map_or_else(|| "unknown".to_string(), |size| size.to_string());
+            println!("encryption {encryption:?} (key size {key_size})");
         }
         SecurityNotice::SecurityRequired {
             handle,

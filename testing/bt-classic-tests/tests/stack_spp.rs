@@ -5,8 +5,8 @@
 mod support;
 
 use bt_classic_core::{
-    Duration, Event, HostConfig, Instant, Role, SdpConfig, SecurityRequirements, SecurityState,
-    ServiceRecord, ServiceSet, Status, sdp_services_from_records,
+    Duration, EncryptionEnabled, Event, HostConfig, Instant, Role, SdpConfig, SecurityRequirements,
+    SecurityState, ServiceRecord, ServiceSet, Status, sdp_services_from_records,
 };
 use bt_classic_rfcomm::{RfcommConfig, ServerChannel};
 use bt_classic_spp::{DefaultSpp, Error as SppError, SppConfig, SppEvent, SppState, spp_record};
@@ -446,11 +446,12 @@ fn security_gates_discovery_and_connection() {
             now,
             &Event::EncryptionChanged {
                 handle,
-                enabled: true,
-                key_size: 16,
+                encryption: EncryptionEnabled::OnAesCcm,
+                key_size: Some(16),
                 security: SecurityState {
                     authenticated: true,
                     encrypted: true,
+                    encryption: EncryptionEnabled::OnAesCcm,
                     ..SecurityState::NONE
                 },
             },

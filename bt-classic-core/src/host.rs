@@ -25,7 +25,7 @@ use crate::gap::{
     },
 };
 use crate::hci::{
-    Command, InquiryMode, PbFlag, ScoPcmIntParams, Status,
+    Command, EncryptionEnabled, InquiryMode, PbFlag, ScoPcmIntParams, Status,
     codes::{EVENT_MASK_DEFAULT, EVENT_MASK_PAGE_2_DEFAULT, manufacturer},
     event::{self, HciEvent, InquiryResult},
 };

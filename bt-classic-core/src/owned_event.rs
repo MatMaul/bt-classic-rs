@@ -13,7 +13,7 @@ use alloc::{string::String, vec::Vec};
 use crate::addr::{BdAddr, ClassOfDevice, ConnHandle, LinkKey, LinkKeyType, Role};
 use crate::event::Event;
 use crate::gap::{DeviceInfo, Eir, SecurityRequirements, SecurityState};
-use crate::hci::Status;
+use crate::hci::{EncryptionEnabled, Status};
 use crate::host::InitStage;
 use crate::l2cap::{ChannelDirection, ChannelId};
 use crate::sco::ScoLinkType;
@@ -327,10 +327,10 @@ pub enum OwnedEvent {
     EncryptionChanged {
         /// Connection handle.
         handle: ConnHandle,
-        /// Whether encryption is now enabled.
-        enabled: bool,
-        /// Negotiated key size in octets, or zero when unknown.
-        key_size: u8,
+        /// Reported `Encryption_Enabled` value.
+        encryption: EncryptionEnabled,
+        /// Negotiated key size in octets, or `None` when unknown.
+        key_size: Option<u8>,
         /// The link's security state after the change.
         security: SecurityState,
     },
@@ -555,12 +555,12 @@ impl Event<'_> {
             },
             Self::EncryptionChanged {
                 handle,
-                enabled,
+                encryption,
                 key_size,
                 security,
             } => OwnedEvent::EncryptionChanged {
                 handle,
-                enabled,
+                encryption,
                 key_size,
                 security,
             },

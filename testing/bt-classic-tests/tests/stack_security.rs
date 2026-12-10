@@ -1,9 +1,9 @@
 mod support;
 
 use bt_classic_core::{
-    BdAddr, ChannelState, ConnHandle, DefaultHost, Duration, Error, Event, HostConfig, Instant,
-    IoCapabilities, LinkKey, LinkKeyType, OobData, PbFlag, PinCode, PsmPolicy, SecurityManager,
-    SecurityRequirements, SecurityStage, SecurityState, Status, hci::codes::op,
+    BdAddr, ChannelState, ConnHandle, DefaultHost, Duration, EncryptionEnabled, Error, Event,
+    HostConfig, Instant, IoCapabilities, LinkKey, LinkKeyType, OobData, PbFlag, PinCode, PsmPolicy,
+    SecurityManager, SecurityRequirements, SecurityStage, SecurityState, Status, hci::codes::op,
 };
 use support::{
     fake_controller::FakeController,
@@ -567,13 +567,20 @@ fn authenticate_and_encrypt_commands_update_state() {
         Status::SUCCESS,
     );
 
-    controller.encryption_change_v2(&mut stack, now, Status::SUCCESS, handle, true, 16);
+    controller.encryption_change_v2(
+        &mut stack,
+        now,
+        Status::SUCCESS,
+        handle,
+        EncryptionEnabled::OnAesCcm,
+        16,
+    );
     assert!(matches!(
         stack.poll_event(),
         Some(Event::EncryptionChanged {
             handle: event_handle,
-            enabled: true,
-            key_size: 16,
+            encryption: EncryptionEnabled::OnAesCcm,
+            key_size: Some(16),
             ..
         }) if event_handle == handle
     ));
@@ -581,13 +588,19 @@ fn authenticate_and_encrypt_commands_update_state() {
     assert!(security.encrypted);
     assert_eq!(security.key_size, 16);
 
-    controller.encryption_change(&mut stack, now, Status::SUCCESS, handle, false);
+    controller.encryption_change(
+        &mut stack,
+        now,
+        Status::SUCCESS,
+        handle,
+        EncryptionEnabled::Off,
+    );
     assert!(matches!(
         stack.poll_event(),
         Some(Event::EncryptionChanged {
             handle: event_handle,
-            enabled: false,
-            key_size: 0,
+            encryption: EncryptionEnabled::Off,
+            key_size: None,
             ..
         }) if event_handle == handle
     ));
@@ -602,19 +615,59 @@ fn authenticate_and_encrypt_commands_update_state() {
         op::SET_CONNECTION_ENCRYPTION,
         Status::SUCCESS,
     );
-    controller.encryption_change_v2(&mut stack, now, Status::SUCCESS, handle, true, 16);
+    controller.encryption_change_v2(
+        &mut stack,
+        now,
+        Status::SUCCESS,
+        handle,
+        EncryptionEnabled::OnAesCcm,
+        16,
+    );
     assert!(matches!(
         stack.poll_event(),
         Some(Event::EncryptionChanged {
             handle: event_handle,
-            enabled: true,
-            key_size: 16,
+            encryption: EncryptionEnabled::OnAesCcm,
+            key_size: Some(16),
             ..
         }) if event_handle == handle
     ));
     let security = stack.security(handle).unwrap();
     assert!(security.encrypted);
     assert_eq!(security.key_size, 16);
+}
+
+#[test]
+fn encryption_change_v1_reports_cipher_without_key_size() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized_with(&controller, HostConfig::default(), now);
+    let handle = ConnHandle::new(12).unwrap();
+    establish_link(&mut stack, &controller, now, handle, PEER);
+
+    // A v1 Encryption Change never carries a key size, yet its parameter table
+    // still distinguishes E0 from AES-CCM. The event must preserve that
+    // distinction and the state must not invent a 16-octet key.
+    for cipher in [
+        EncryptionEnabled::OnE0,
+        EncryptionEnabled::OnAesCcm,
+        EncryptionEnabled::Unknown(0x7f),
+    ] {
+        controller.encryption_change(&mut stack, now, Status::SUCCESS, handle, cipher);
+        assert!(matches!(
+            stack.poll_event(),
+            Some(Event::EncryptionChanged {
+                handle: event_handle,
+                encryption,
+                key_size: None,
+                ..
+            }) if event_handle == handle && encryption == cipher
+        ));
+        let security = stack.security(handle).unwrap();
+        assert_eq!(security.encryption, cipher);
+        assert_eq!(security.encrypted, cipher.is_enabled());
+        assert_eq!(security.key_size, 0, "v1 has no key size");
+    }
 }
 
 #[test]
@@ -681,13 +734,20 @@ fn encryption_requirement_blocks_until_link_is_encrypted() {
     );
 
     // Encryption alone satisfies the requirement.
-    controller.encryption_change_v2(&mut stack, now, Status::SUCCESS, handle, true, 16);
+    controller.encryption_change_v2(
+        &mut stack,
+        now,
+        Status::SUCCESS,
+        handle,
+        EncryptionEnabled::OnAesCcm,
+        16,
+    );
     assert!(matches!(
         stack.poll_event(),
         Some(Event::EncryptionChanged {
             handle: event_handle,
-            enabled: true,
-            key_size: 16,
+            encryption: EncryptionEnabled::OnAesCcm,
+            key_size: Some(16),
             ..
         }) if event_handle == handle
     ));
@@ -718,7 +778,7 @@ fn encryption_failure_is_reported_and_can_be_retried() {
         now,
         Status::AUTHENTICATION_FAILURE,
         handle,
-        false,
+        EncryptionEnabled::Off,
         0,
     );
 
@@ -726,8 +786,8 @@ fn encryption_failure_is_reported_and_can_be_retried() {
         stack.poll_event(),
         Some(Event::EncryptionChanged {
             handle: event_handle,
-            enabled: false,
-            key_size: 0,
+            encryption: EncryptionEnabled::Off,
+            key_size: None,
             ..
         }) if event_handle == handle
     ));
@@ -765,8 +825,8 @@ fn encryption_timeout_clears_the_procedure() {
         stack.poll_event(),
         Some(Event::EncryptionChanged {
             handle: event_handle,
-            enabled: false,
-            key_size: 0,
+            encryption: EncryptionEnabled::Off,
+            key_size: None,
             ..
         }) if event_handle == handle
     ));
@@ -960,7 +1020,14 @@ fn security_manager_drives_authentication_and_encryption() {
         op::SET_CONNECTION_ENCRYPTION,
         Status::SUCCESS,
     );
-    controller.encryption_change_v2(&mut stack, now, Status::SUCCESS, handle, true, 16);
+    controller.encryption_change_v2(
+        &mut stack,
+        now,
+        Status::SUCCESS,
+        handle,
+        EncryptionEnabled::OnAesCcm,
+        16,
+    );
     let event = stack.poll_event().expect("encryption event");
     security.handle_event(&event);
     assert!(security.is_ready());
@@ -1013,7 +1080,14 @@ fn security_manager_waits_for_authentication_before_encrypting_after_pairing() {
         op::SET_CONNECTION_ENCRYPTION,
         Status::SUCCESS,
     );
-    controller.encryption_change_v2(&mut stack, now, Status::SUCCESS, handle, true, 16);
+    controller.encryption_change_v2(
+        &mut stack,
+        now,
+        Status::SUCCESS,
+        handle,
+        EncryptionEnabled::OnAesCcm,
+        16,
+    );
     let event = stack.poll_event().expect("encryption event");
     security.handle_event(&event);
     assert!(security.is_ready());

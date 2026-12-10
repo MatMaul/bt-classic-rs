@@ -6,8 +6,8 @@
 #![allow(dead_code)]
 
 use bt_classic_core::{
-    BdAddr, ClassOfDevice, ConnHandle, DefaultHost, Event, Instant, LinkKey, LinkKeyType, Role,
-    Status,
+    BdAddr, ClassOfDevice, ConnHandle, DefaultHost, EncryptionEnabled, Event, Instant, LinkKey,
+    LinkKeyType, Role, Status,
     hci::codes::{self, op},
 };
 
@@ -711,12 +711,12 @@ impl FakeController {
         now: Instant,
         status: Status,
         handle: ConnHandle,
-        enabled: bool,
+        encryption: EncryptionEnabled,
     ) {
         let mut params = Vec::with_capacity(4);
         params.push(status.raw());
         params.extend_from_slice(&handle.raw().to_le_bytes());
-        params.push(u8::from(enabled));
+        params.push(encryption.raw());
         self.event(stack, now, codes::event_code::ENCRYPTION_CHANGE, &params);
     }
 
@@ -727,13 +727,13 @@ impl FakeController {
         now: Instant,
         status: Status,
         handle: ConnHandle,
-        enabled: bool,
+        encryption: EncryptionEnabled,
         key_size: u8,
     ) {
         let mut params = Vec::with_capacity(5);
         params.push(status.raw());
         params.extend_from_slice(&handle.raw().to_le_bytes());
-        params.push(u8::from(enabled));
+        params.push(encryption.raw());
         params.push(key_size);
         self.event(stack, now, codes::event_code::ENCRYPTION_CHANGE_V2, &params);
     }

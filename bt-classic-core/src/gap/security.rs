@@ -9,6 +9,8 @@
 //! module never stores link keys and redacts secret values from `Debug` and
 //! `defmt` output.
 
+use crate::hci::EncryptionEnabled;
+
 /// Security properties of an established ACL link.
 ///
 /// All fields are updated from HCI authentication, encryption, and pairing
@@ -21,6 +23,8 @@ pub struct SecurityState {
     pub authenticated: bool,
     /// Link encryption is enabled.
     pub encrypted: bool,
+    /// The reported encryption mode, including reserved values.
+    pub encryption: EncryptionEnabled,
     /// Authentication was protected against a man-in-the-middle.
     pub mitm_protected: bool,
     /// Negotiated encryption key size in octets, or zero when unknown.
@@ -34,6 +38,7 @@ impl SecurityState {
     pub const NONE: Self = Self {
         authenticated: false,
         encrypted: false,
+        encryption: EncryptionEnabled::Off,
         mitm_protected: false,
         key_size: 0,
         bonded: false,

@@ -521,7 +521,9 @@ pub enum AvrcpEvent<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bt_classic_core::{ErtmParams, Event, L2capMode, L2capModeMask, LinkEvent, SecurityState};
+    use bt_classic_core::{
+        EncryptionEnabled, ErtmParams, Event, L2capMode, L2capModeMask, LinkEvent, SecurityState,
+    };
 
     #[test]
     fn security_events_expose_the_link_security_state() {
@@ -544,8 +546,8 @@ mod tests {
 
         let changed = Event::EncryptionChanged {
             handle,
-            enabled: true,
-            key_size: 16,
+            encryption: EncryptionEnabled::OnAesCcm,
+            key_size: Some(16),
             security,
         };
         assert!(matches!(

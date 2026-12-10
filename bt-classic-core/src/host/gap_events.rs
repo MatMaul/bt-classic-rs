@@ -195,7 +195,7 @@ impl<
         handle: ConnHandle,
         addr: BdAddr,
         link_type: u8,
-        encryption_enabled: bool,
+        encryption: EncryptionEnabled,
     ) -> Result<(), Error> {
         if link_type == SCO_LINK_TYPE || link_type == ESCO_LINK_TYPE {
             // Some controllers report synchronous links through the generic
@@ -285,15 +285,18 @@ impl<
         }
 
         let security = SecurityState {
-            encrypted: encryption_enabled,
-            key_size: if encryption_enabled { 16 } else { 0 },
+            encrypted: encryption.is_enabled(),
+            encryption,
+            // The Connection Complete event carries no key size, so the
+            // negotiated size stays unknown until a v2 change reports it.
+            key_size: 0,
             ..SecurityState::NONE
         };
         let connection = Connection {
             handle,
             addr,
             role,
-            encryption_enabled,
+            encryption_enabled: encryption.is_enabled(),
             security,
             security_procedure: None,
             pairing_authorized: false,

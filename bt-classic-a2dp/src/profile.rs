@@ -365,7 +365,7 @@ pub fn encode_sbc_capabilities(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bt_classic_core::{LinkEvent, SdpError, SecurityState};
+    use bt_classic_core::{EncryptionEnabled, LinkEvent, SdpError, SecurityState};
 
     const HANDLE: ConnHandle = ConnHandle::new(0x0001).unwrap();
 
@@ -393,13 +393,14 @@ mod tests {
         let encrypted = SecurityState {
             authenticated: true,
             encrypted: true,
+            encryption: EncryptionEnabled::OnAesCcm,
             key_size: 16,
             ..SecurityState::NONE
         };
         let changed = Event::EncryptionChanged {
             handle: HANDLE,
-            enabled: true,
-            key_size: 16,
+            encryption: EncryptionEnabled::OnAesCcm,
+            key_size: Some(16),
             security: encrypted,
         };
         assert!(matches!(

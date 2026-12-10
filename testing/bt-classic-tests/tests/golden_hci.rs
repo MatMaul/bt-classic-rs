@@ -491,7 +491,7 @@ fn assert_event(vector: &HciEventVector, expected: &EventExpect) {
                 handle,
                 addr,
                 link_type,
-                encryption_enabled,
+                encryption,
             },
         ) => {
             assert_eq!(
@@ -519,7 +519,7 @@ fn assert_event(vector: &HciEventVector, expected: &EventExpect) {
                 vector.id
             );
             assert_eq!(
-                encryption_enabled,
+                encryption.is_enabled(),
                 required(vector, "encryption_enabled", expected.encryption_enabled),
                 "{}",
                 vector.id
@@ -754,7 +754,7 @@ fn assert_event(vector: &HciEventVector, expected: &EventExpect) {
             HciEvent::EncryptionChange {
                 status,
                 handle,
-                enabled,
+                encryption,
                 key_size,
             },
         ) => {
@@ -771,7 +771,7 @@ fn assert_event(vector: &HciEventVector, expected: &EventExpect) {
                 vector.id
             );
             assert_eq!(
-                enabled,
+                encryption.is_enabled(),
                 required(vector, "enabled", expected.enabled),
                 "{}",
                 vector.id

@@ -8,8 +8,8 @@
 mod support;
 
 use bt_classic_core::{
-    ConnHandle, Event as CoreEvent, HostConfig, Instant, PsmPolicy, Role, SdpConfig,
-    SecurityRequirements, Status, sdp_services,
+    ConnHandle, EncryptionEnabled, Event as CoreEvent, HostConfig, Instant, PsmPolicy, Role,
+    SdpConfig, SecurityRequirements, Status, sdp_services,
 };
 use bt_classic_obex::{
     BipClient, BipClientConfig, BipClientEvent, BipObjectType, BipRequest, BipServer,
@@ -561,6 +561,7 @@ fn security_requirements_block_connection_until_satisfied() {
     let security = bt_classic_core::SecurityState {
         authenticated: true,
         encrypted: true,
+        encryption: EncryptionEnabled::OnAesCcm,
         ..bt_classic_core::SecurityState::NONE
     };
     client
@@ -568,8 +569,8 @@ fn security_requirements_block_connection_until_satisfied() {
             now,
             &CoreEvent::EncryptionChanged {
                 handle: pair.handle,
-                enabled: security.encrypted,
-                key_size: 16,
+                encryption: EncryptionEnabled::OnAesCcm,
+                key_size: Some(16),
                 security,
             },
         )

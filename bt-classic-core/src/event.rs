@@ -2,7 +2,7 @@
 
 use crate::addr::{BdAddr, ClassOfDevice, ConnHandle, LinkKey, LinkKeyType, Role};
 use crate::gap::{DeviceInfo, SecurityRequirements, SecurityState};
-use crate::hci::Status;
+use crate::hci::{EncryptionEnabled, Status};
 use crate::host::InitStage;
 use crate::l2cap::{ChannelDirection, ChannelId, OwnerId};
 use crate::sco::ScoLinkType;
@@ -315,10 +315,12 @@ pub enum Event<'a> {
     EncryptionChanged {
         /// Connection handle.
         handle: ConnHandle,
-        /// Whether encryption is now enabled.
-        enabled: bool,
-        /// Negotiated key size in octets, or zero when unknown.
-        key_size: u8,
+        /// Reported `Encryption_Enabled` value.
+        encryption: EncryptionEnabled,
+        /// Negotiated key size in octets, or `None` when unknown.
+        ///
+        /// The v1 event never reports a key size, so it stays `None`.
+        key_size: Option<u8>,
         /// The link's security state after the change.
         security: SecurityState,
     },
@@ -796,8 +798,8 @@ mod tests {
         assert!(matches!(
             Event::EncryptionChanged {
                 handle: HANDLE,
-                enabled: true,
-                key_size: 16,
+                encryption: EncryptionEnabled::OnAesCcm,
+                key_size: Some(16),
                 security,
             }
             .link(),

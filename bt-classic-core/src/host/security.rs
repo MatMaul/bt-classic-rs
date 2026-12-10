@@ -542,15 +542,22 @@ impl<
         &mut self,
         status: Status,
         handle: ConnHandle,
-        enabled: bool,
+        encryption: EncryptionEnabled,
         key_size: Option<u8>,
     ) {
         let Some(connection) = self.gap.connection_mut(handle) else {
             return;
         };
         if status.is_success() {
-            connection.security.encrypted = enabled;
-            connection.security.key_size = if enabled { key_size.unwrap_or(16) } else { 0 };
+            connection.security.encryption = encryption;
+            connection.security.encrypted = encryption.is_enabled();
+            // The v1 event has no key size. Keep the state's unknown marker
+            // (zero) instead of guessing that a 16-octet key was negotiated.
+            connection.security.key_size = if encryption.is_enabled() {
+                key_size.unwrap_or(0)
+            } else {
+                0
+            };
         }
         connection.security_procedure = None;
         let security = connection.security;
@@ -572,8 +579,8 @@ impl<
         }
         self.push_event(EventMeta::EncryptionChanged {
             handle,
-            enabled: security.encrypted,
-            key_size: security.key_size,
+            encryption: security.encryption,
+            key_size: key_size_or_unknown(security.key_size),
             security,
         });
     }
@@ -640,8 +647,8 @@ impl<
             let security = connection.security;
             self.push_event(EventMeta::EncryptionChanged {
                 handle,
-                enabled: security.encrypted,
-                key_size: security.key_size,
+                encryption: security.encryption,
+                key_size: key_size_or_unknown(security.key_size),
                 security,
             });
         }
@@ -663,6 +670,11 @@ impl<
             self.sync_l2cap_security(handle);
         }
     }
+}
+
+/// Maps the state's zero-means-unknown key size onto an optional value.
+const fn key_size_or_unknown(key_size: u8) -> Option<u8> {
+    if key_size == 0 { None } else { Some(key_size) }
 }
 
 /// Builds the negative reply that aborts the controller prompt of `kind`.

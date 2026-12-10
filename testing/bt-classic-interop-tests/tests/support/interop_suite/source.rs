@@ -216,8 +216,8 @@ pub fn source_retries_after_security_required<B: Backend>() {
             session.clock.now(),
             &CoreEvent::EncryptionChanged {
                 handle,
-                enabled: security.encrypted,
-                key_size: security.key_size,
+                encryption: security.encryption,
+                key_size: (security.key_size != 0).then_some(security.key_size),
                 security,
             },
         )

@@ -19,7 +19,7 @@ use crate::addr::{BdAddr, ConnHandle, LinkKey, LinkKeyType, PinCode};
 use crate::error::Error;
 use crate::event::Event;
 use crate::gap::SecurityRequirements;
-use crate::hci::Status;
+use crate::hci::{EncryptionEnabled, Status};
 use crate::host::Host;
 use crate::time::Instant;
 
@@ -170,10 +170,10 @@ pub enum SecurityNotice {
     EncryptionChanged {
         /// Connection handle.
         handle: ConnHandle,
-        /// Whether encryption is now enabled.
-        enabled: bool,
-        /// Negotiated key size in octets, or zero when unknown.
-        key_size: u8,
+        /// Reported `Encryption_Enabled` value.
+        encryption: EncryptionEnabled,
+        /// Negotiated key size in octets, or `None` when unknown.
+        key_size: Option<u8>,
     },
     /// An L2CAP service was blocked by its security requirements.
     SecurityRequired {
@@ -497,11 +497,11 @@ impl SecurityManager {
             }
             Event::EncryptionChanged {
                 handle,
-                enabled,
+                encryption,
                 key_size,
                 ..
             } => {
-                if *enabled {
+                if encryption.is_enabled() {
                     if self.authenticated {
                         self.encryption_requested = false;
                         self.stage = SecurityStage::Ready;
@@ -513,7 +513,7 @@ impl SecurityManager {
                 }
                 Some(SecurityNotice::EncryptionChanged {
                     handle: *handle,
-                    enabled: *enabled,
+                    encryption: *encryption,
                     key_size: *key_size,
                 })
             }
@@ -937,8 +937,8 @@ mod tests {
 
         security.handle_event(&Event::EncryptionChanged {
             handle,
-            enabled: true,
-            key_size: 16,
+            encryption: EncryptionEnabled::OnAesCcm,
+            key_size: Some(16),
             security: SecurityState::NONE,
         });
         assert!(security.is_ready());
@@ -973,8 +973,8 @@ mod tests {
         });
         security.handle_event(&Event::EncryptionChanged {
             handle,
-            enabled: false,
-            key_size: 0,
+            encryption: EncryptionEnabled::Off,
+            key_size: None,
             security: SecurityState::NONE,
         });
         assert!(security.is_ready());

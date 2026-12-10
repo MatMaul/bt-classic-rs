@@ -137,10 +137,8 @@ impl<
                 handle,
                 addr,
                 link_type,
-                encryption_enabled,
-            } => {
-                self.handle_connection_complete(status, handle, addr, link_type, encryption_enabled)
-            }
+                encryption,
+            } => self.handle_connection_complete(status, handle, addr, link_type, encryption),
             HciEvent::SynchronousConnectionComplete {
                 status,
                 handle,
@@ -310,10 +308,10 @@ impl<
             HciEvent::EncryptionChange {
                 status,
                 handle,
-                enabled,
+                encryption,
                 key_size,
             } => {
-                self.handle_encryption_change(status, handle, enabled, key_size);
+                self.handle_encryption_change(status, handle, encryption, key_size);
                 Ok(())
             }
         }

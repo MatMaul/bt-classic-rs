@@ -501,8 +501,8 @@ pub(super) enum EventMeta {
     },
     EncryptionChanged {
         handle: ConnHandle,
-        enabled: bool,
-        key_size: u8,
+        encryption: EncryptionEnabled,
+        key_size: Option<u8>,
         security: SecurityState,
     },
     SecurityRequired {
@@ -687,12 +687,12 @@ impl EventMeta {
             }),
             Self::EncryptionChanged {
                 handle,
-                enabled,
+                encryption,
                 key_size,
                 security,
             } => Some(Event::EncryptionChanged {
                 handle,
-                enabled,
+                encryption,
                 key_size,
                 security,
             }),
