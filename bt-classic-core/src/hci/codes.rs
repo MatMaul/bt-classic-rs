@@ -323,8 +323,6 @@ impl Status {
     pub const PAIRING_NOT_ALLOWED: Self = Self(0x18);
     /// Unspecified error.
     pub const UNSPECIFIED_ERROR: Self = Self(0x1f);
-    /// Connection failed to be established (synchronization timeout).
-    pub const CONNECTION_FAILED_TO_BE_ESTABLISHED: Self = Self(0x20);
     /// Role change not allowed.
     pub const ROLE_CHANGE_NOT_ALLOWED: Self = Self(0x21);
     /// LMP or LL response timeout.
@@ -335,6 +333,8 @@ impl Status {
     pub const INSUFFICIENT_SECURITY: Self = Self(0x2f);
     /// Controller busy.
     pub const CONTROLLER_BUSY: Self = Self(0x3a);
+    /// Connection failed to be established (synchronization timeout).
+    pub const CONNECTION_FAILED_TO_BE_ESTABLISHED: Self = Self(0x3e);
 
     /// Host-internal: the command did not complete before the timeout.
     ///
@@ -394,12 +394,12 @@ impl Status {
             Self::CONNECTION_TERMINATED_BY_LOCAL_HOST => "connection terminated by local host",
             Self::PAIRING_NOT_ALLOWED => "pairing not allowed",
             Self::UNSPECIFIED_ERROR => "unspecified error",
-            Self::CONNECTION_FAILED_TO_BE_ESTABLISHED => "connection failed to be established",
             Self::ROLE_CHANGE_NOT_ALLOWED => "role change not allowed",
             Self::LMP_OR_LL_RESPONSE_TIMEOUT => "LMP or LL response timeout",
             Self::LINK_KEY_CANNOT_BE_CHANGED => "link key cannot be changed",
             Self::INSUFFICIENT_SECURITY => "insufficient security",
             Self::CONTROLLER_BUSY => "controller busy",
+            Self::CONNECTION_FAILED_TO_BE_ESTABLISHED => "connection failed to be established",
             Self::HOST_PROTOCOL_ERROR => "host protocol error",
             Self::HOST_TIMEOUT => "host command timeout",
             _ => "unknown status",
@@ -443,10 +443,29 @@ mod tests {
         assert!(Status::SUCCESS.is_success());
         assert!(!Status::PAGE_TIMEOUT.is_success());
         assert_eq!(Status::PAGE_TIMEOUT.raw(), 0x04);
-        assert_eq!(Status::CONNECTION_FAILED_TO_BE_ESTABLISHED.raw(), 0x20);
+        assert_eq!(Status::CONNECTION_FAILED_TO_BE_ESTABLISHED.raw(), 0x3e);
         assert_eq!(
             Status::CONNECTION_FAILED_TO_BE_ESTABLISHED.name(),
             "connection failed to be established"
+        );
+    }
+
+    #[test]
+    fn connection_failed_to_be_established_uses_the_synchronization_timeout_code() {
+        // Vol 1 Part F Table 1.1 / §2.59: 0x3E is "Connection Failed to be
+        // Established / Synchronization Timeout"; 0x20 is "Unsupported LMP
+        // Parameter Value / Unsupported LL Parameter Value".
+        assert_eq!(
+            Status::new(0x3e),
+            Status::CONNECTION_FAILED_TO_BE_ESTABLISHED
+        );
+        assert_eq!(
+            Status::new(0x3e).name(),
+            "connection failed to be established"
+        );
+        assert_ne!(
+            Status::new(0x20),
+            Status::CONNECTION_FAILED_TO_BE_ESTABLISHED
         );
     }
 }
