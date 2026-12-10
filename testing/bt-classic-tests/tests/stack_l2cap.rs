@@ -457,6 +457,68 @@ fn malformed_pdu_is_rejected_and_stack_remains_usable() {
 }
 
 #[test]
+fn configure_response_applies_mtu_and_ertm_adjustments() {
+    let now = Instant::from_micros(0);
+    let controller = FakeController::default();
+    let mut stack = initialized(&controller, now);
+    let handle = ConnHandle::new(11).unwrap();
+    establish_link(&mut stack, &controller, now, handle, PEER_A);
+    drain(&mut stack);
+
+    let mut ertm = bt_classic_core::ErtmParams::default();
+    ertm.fcs = false;
+    stack
+        .register_psm(
+            bt_classic_core::Psm::new(PSM).unwrap(),
+            PsmPolicy::accepting_ertm(672, ertm),
+        )
+        .unwrap();
+    let cid = stack
+        .l2cap_connect(now, handle, bt_classic_core::Psm::new(PSM).unwrap())
+        .unwrap();
+
+    let connect = poll_pdu(&mut stack, &controller, now);
+    let mut response_data = Vec::new();
+    response_data.extend_from_slice(&0x0042u16.to_le_bytes()); // peer CID
+    response_data.extend_from_slice(&cid.raw().to_le_bytes()); // our CID
+    response_data.extend_from_slice(&0u16.to_le_bytes()); // result: success
+    response_data.extend_from_slice(&0u16.to_le_bytes()); // status
+    inject_signaling(
+        &mut stack,
+        now,
+        handle,
+        &signal_command(0x03, connect[5], &response_data),
+    );
+
+    let configure = poll_pdu(&mut stack, &controller, now);
+    assert_eq!(configure[4], 0x04, "expected a Configure Request");
+    let mut response = Vec::new();
+    response.extend_from_slice(&cid.raw().to_le_bytes()); // source CID
+    response.extend_from_slice(&0u16.to_le_bytes()); // flags
+    response.extend_from_slice(&0u16.to_le_bytes()); // result: success
+    // MTU adjustment: 128 octets.
+    response.extend_from_slice(&[0x01, 0x02, 0x80, 0x00]);
+    // RFC: ERTM, TxWindow 2, MaxTransmit 1, 200 ms, 12000 ms, MPS 128.
+    response.extend_from_slice(&[
+        0x04, 0x09, 0x03, 0x02, 0x01, 0xc8, 0x00, 0xe0, 0x2e, 0x80, 0x00,
+    ]);
+    // FCS enabled.
+    response.extend_from_slice(&[0x05, 0x01, 0x01]);
+    inject_signaling(
+        &mut stack,
+        now,
+        handle,
+        &signal_command(0x05, configure[5], &response),
+    );
+
+    let info = stack.l2cap_channel(cid).unwrap();
+    assert_eq!(info.local_mtu, 128);
+    // The response FCS option is channel-wide, so it enables FCS even though
+    // the local request had it off.
+    assert!(info.ertm.expect("local ERTM parameters").fcs);
+}
+
+#[test]
 fn configuration_rejection_closes_the_channel() {
     let now = Instant::from_micros(0);
     let controller = FakeController::default();

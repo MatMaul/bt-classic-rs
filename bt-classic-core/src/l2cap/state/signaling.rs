@@ -679,6 +679,15 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
             return Ok(());
         }
 
+        // A Configure Response may adjust the parameters we proposed. The MTU
+        // option is the actual receive MTU for traffic into this device; the
+        // RFC/FCS options describe the peer's receive-side agreement and bound
+        // what this side may send.
+        if let Ok(options) = signal::parse_config_options(&command.data[6..]) {
+            let success = result == config_result::SUCCESS;
+            self.apply_configure_response_options(index, &options, success);
+        }
+
         if result == config_result::SUCCESS {
             if let Some(channel) = self.channels[index].as_mut() {
                 channel.local_cfg_rsp_received = true;
@@ -719,6 +728,41 @@ impl<const MAX_CONNECTIONS: usize, const MAX_CHANNELS: usize, const L2CAP_MTU: u
 
         merge_effects(effects, self.start_next_configuration(conn_index, now));
         Ok(())
+    }
+
+    fn apply_configure_response_options(
+        &mut self,
+        index: usize,
+        options: &signal::ConfigOptions,
+        success: bool,
+    ) {
+        let Some(channel) = self.channels[index].as_mut() else {
+            return;
+        };
+
+        if let Some(mtu) = options.mtu {
+            let agreed = channel.local_mtu.min(mtu);
+            channel.local_mtu = agreed;
+            channel.params.mtu = agreed;
+        }
+
+        if !success || !channel.mode.is_ertm() {
+            return;
+        }
+
+        // FCS is channel-wide: either side requesting it enables it in both
+        // directions. The response's TxWindow/MPS describe the responder's
+        // outgoing flow (our receive direction), so they do not replace the
+        // peer-receive parameters learned from its own Configure Request.
+        if let Some(response) = options.ertm {
+            channel.params.ertm.fcs |= response.fcs;
+        }
+        if let Some(fcs) = options.fcs {
+            channel.params.ertm.fcs |= fcs;
+        }
+        if let Some(remote) = channel.remote_ertm.as_mut() {
+            remote.fcs |= channel.params.ertm.fcs;
+        }
     }
 
     /// Switches a rejected channel to its other accepted mode and re-queues its
