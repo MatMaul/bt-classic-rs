@@ -44,8 +44,7 @@ pub enum SecurityStage {
 
 /// The replies and procedures [`SecurityManager`] applies on the application's
 /// behalf.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[derive(Clone, Copy, PartialEq, Eq, derive_more::Debug)]
 pub enum SecurityAction {
     /// Answer `IO Capability Request`.
     ///
@@ -81,7 +80,8 @@ pub enum SecurityAction {
     ReplyPasskey {
         /// Remote address.
         addr: BdAddr,
-        /// Passkey value.
+        /// Passkey value. Redacted from `Debug` and `defmt` output.
+        #[debug("{:?}", "***")]
         passkey: u32,
     },
     /// Authorize a pairing request reported as `Event::PairingRequest`.
@@ -192,18 +192,61 @@ pub enum SecurityNotice {
 /// answers `IO Capability Request` with the stack's
 /// [`crate::gap::SecurityConfig::io_capability`], so the manual and automatic
 /// reply paths cannot disagree.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[derive(Clone, Copy, PartialEq, Eq, derive_more::Debug)]
 pub struct SecurityPolicy {
     /// Accept numeric comparison confirmations (Just Works).
     pub accept_user_confirmation: bool,
     /// Passkey to enter for a `User Passkey Request`.
     ///
     /// `None` rejects the request, which is appropriate for a
-    /// `NoInputNoOutput` device that cannot enter a passkey.
+    /// `NoInputNoOutput` device that cannot enter a passkey. The value is
+    /// redacted from `Debug` and `defmt` output.
+    #[debug("{:?}", "***")]
     pub passkey: Option<u32>,
     /// Legacy PIN used for `PIN Code Request`.
     pub pin: PinCode,
+}
+
+#[cfg(feature = "defmt")]
+impl defmt::Format for SecurityAction {
+    fn format(&self, f: defmt::Formatter<'_>) {
+        match self {
+            Self::ReplyIoCapability { addr } => {
+                defmt::write!(f, "ReplyIoCapability(addr={})", addr)
+            }
+            Self::ReplyUserConfirmation { addr, accept } => {
+                defmt::write!(f, "ReplyUserConfirmation(addr={}, accept={})", addr, accept)
+            }
+            Self::ReplyLinkKey { addr, key } => {
+                defmt::write!(f, "ReplyLinkKey(addr={}, key={})", addr, key)
+            }
+            Self::ReplyPin { addr, pin } => {
+                defmt::write!(f, "ReplyPin(addr={}, pin={})", addr, pin)
+            }
+            Self::ReplyPasskey { addr, .. } => {
+                defmt::write!(f, "ReplyPasskey(addr={}, passkey=***)", addr)
+            }
+            Self::AcceptPairing { addr } => defmt::write!(f, "AcceptPairing(addr={})", addr),
+            Self::Reject { addr, reason } => {
+                defmt::write!(f, "Reject(addr={}, reason={})", addr, reason)
+            }
+            Self::Disconnect { handle, reason } => {
+                defmt::write!(f, "Disconnect(handle={}, reason={})", handle, reason)
+            }
+        }
+    }
+}
+
+#[cfg(feature = "defmt")]
+impl defmt::Format for SecurityPolicy {
+    fn format(&self, f: defmt::Formatter<'_>) {
+        defmt::write!(
+            f,
+            "SecurityPolicy(accept_user_confirmation={}, passkey=***, pin={})",
+            self.accept_user_confirmation,
+            self.pin
+        )
+    }
 }
 
 impl SecurityPolicy {
@@ -959,6 +1002,30 @@ mod tests {
             passkey: 987_654,
         };
         let text = format!("{notice:?}");
+        assert!(!text.contains("987654"), "{text}");
+        assert!(text.contains("***"), "{text}");
+    }
+
+    #[test]
+    fn security_actions_and_policy_redact_passkeys_in_debug() {
+        let action = SecurityAction::ReplyPasskey {
+            addr: PEER,
+            passkey: 987_654,
+        };
+        let text = format!("{action:?}");
+        assert!(!text.contains("987654"), "{text}");
+        assert!(text.contains("***"), "{text}");
+
+        let policy = SecurityPolicy {
+            passkey: Some(987_654),
+            ..SecurityPolicy::default()
+        };
+        let text = format!("{policy:?}");
+        assert!(!text.contains("987654"), "{text}");
+        assert!(text.contains("***"), "{text}");
+
+        let manager = SecurityManager::with_policy(policy);
+        let text = format!("{manager:?}");
         assert!(!text.contains("987654"), "{text}");
         assert!(text.contains("***"), "{text}");
     }
